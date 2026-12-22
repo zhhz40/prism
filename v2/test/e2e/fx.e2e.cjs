@@ -1,6 +1,6 @@
 // Fx end-to-end checks in headless Chromium (uses the Fx demo page): node test/e2e/fx.e2e.cjs
 // Budgets, pooling (everything drains, nothing leaks, nothing allocates per frame), damage-number rules, AR rules,
-// pause / clear behaviour and tolerance of malformed events.
+// pause / clear behaviour, tolerance of malformed events, and Last Stand's bursts (boss down, upgrade taken / offered).
 const path = require('path');
 const { buildPage, ROOT } = require('../../build.cjs');
 const { startServer } = require('../../tools/serve.cjs');
@@ -79,7 +79,11 @@ async function sampleAllocations(page, run) {
     // --- per-frame allocations ---------------------------------------------------------------------------------------
     // Sampled with the heap profiler, garbage included. No forced GC before sampling: that would flush the optimised
     // code, and the interpreter boxes every float it touches (that garbage is the engine's, not Fx's).
-    const scene = () => { window.__step('budget'); const { confirm } = window.__fx; confirm('b1', 11, false, false); confirm('b2', 140, true, false); confirm('b3', 70, false, true); };
+    const scene = () => {
+      window.__step('budget'); const { confirm, addBoss, bus } = window.__fx; confirm('b1', 11, false, false); confirm('b2', 140, true, false); confirm('b3', 70, false, true);
+      addBoss('tempest', -20, -3, 270); confirm('tempest', 24, false, false);                      // a number on a boss, and an offer whose targets never arrive
+      bus.emit('perk', { op: 'offer', ids: ['late1', 'late2', 'late3'], id: null, by: null, at: null, mine: false });
+    };
     const frames = (n) => { const { Fx } = window.__fx; for (let i = 0; i < n; i++) Fx.update(1 / 60000, 0); return Fx.stats(); };   // tiny steps: everything stays alive
     for (let k = 0; k < 4; k++) { await ev(scene); await ev(frames, 2500); }                 // warm up every path in the JIT
     await ev(scene);
@@ -199,6 +203,73 @@ async function sampleAllocations(page, run) {
     check('turret hit: splash on the target, no Fx tracer', misc.turretHit > 0 && misc.turretTracers === 0 && misc.turretHitById > 0, JSON.stringify([misc.turretHit, misc.turretTracers, misc.turretHitById]));
     check('drop pick sparkles, drop land raises dust', misc.pick > 10 && misc.land >= 5, JSON.stringify([misc.pick, misc.land]));
     check('malformed events: nothing thrown, no NaN drawn', misc.junkBad === 0, JSON.stringify(misc.junkStats));
+
+    // --- Last Stand (SPEC 13.7): a boss going down, an upgrade taken, upgrades appearing ----------------------------------
+    const ls = await ev(() => {
+      const { Fx, G, bus, tick, reset, place, addPlayer, addBoss, addPerk, confirm, C } = window.__fx, out = {}, { S, P, SPR, F } = Fx._debug;
+      const near = (a, b) => Math.abs(a - b) < 0.02, rgb = (h) => [((h >> 16) & 255) / 255, ((h >> 8) & 255) / 255, (h & 255) / 255];
+      /** Live glow particles of one sprite: [count, widest end size, tint of the widest (unit scale), its x, y, z]. */
+      const scan = (sprite) => {
+        const d = P.glow.d; let n = 0, best = -1;
+        for (let i = 0; i < P.glow.n; i++) { const o = i * F.STRIDE; if (d[o + F.SPRITE] !== sprite) continue; n++; if (best < 0 || d[o + F.S1] > d[best + F.S1]) best = o; }
+        if (best < 0) return { n: 0, size: 0, at: [0, 0, 0] };
+        return { n, size: d[best + F.S1], at: [d[best + F.PX], d[best + F.PY], d[best + F.PZ]] };
+      };
+      /** How many live particles of a sprite carry exactly this colour (whatever its brightness). */
+      const tinted = (sprite, hex) => {
+        const d = P.glow.d, w = rgb(hex), wm = Math.max(...w); let n = 0;
+        for (let i = 0; i < P.glow.n; i++) { const o = i * F.STRIDE, m = Math.max(d[o + F.TR], d[o + F.TG], d[o + F.TBL]) || 1; if (d[o + F.SPRITE] === sprite && near(d[o + F.TR] / m, w[0] / wm) && near(d[o + F.TG] / m, w[1] / wm) && near(d[o + F.TBL] / m, w[2] / wm)) n++; }
+        return n;
+      };
+      const kill = (to) => bus.emit('kill', { by: 'host', to, src: 'pulse', head: false, streak: 1, assists: [], first: false, mine: false, me: false });
+      const fresh = () => { reset(); place(-28, -6, 90, 0); };
+      // a drone, then a boss, each on its own
+      fresh(); addPlayer('d', -20, -6, 270, 0); kill('d'); tick(1 / 60); out.drone = { glow: Fx.stats().glow, ring: scan(SPR.ring).size, shake: window.__info().shake.length };
+      tick(1.1); out.droneLate = Fx.stats().glow;
+      fresh(); const boss = addBoss('lancer', -20, -6, 270), def = C.bossOf('lancer'); kill(boss.id); tick(1 / 60);
+      out.boss = { glow: Fx.stats().glow, ring: scan(SPR.ring).size, tinted: tinted(SPR.ring, def.tint), hostile: tinted(SPR.ring, C.HOSTILE.int), shake: window.__info().shake.length };
+      tick(1.1); out.bossLate = Fx.stats().glow; out.bossColumn = scan(SPR.beam).n;
+      tick(4); out.bossGone = Fx.stats().glow + Fx.stats().smoke;
+      // numbers on a boss hang beside its shoulder
+      fresh(); const b2 = addBoss('colossus', -20, -6, 270); confirm(b2.id, 24, false, false); tick(0.05);
+      out.numDigits = Fx.stats().digits; out.numY = +S.numBuf.array[1].toFixed(2); out.numSide = Math.round(S.numBuf.array[4]); out.numWantY = +(1.5 * C.bossOf('colossus').size).toFixed(2);
+      // an upgrade target is never "tagged out" and never "respawns"
+      fresh(); const u = addPerk('medic', -22, -6); kill(u.id); bus.emit('spawn', { id: u.id, x: u.x, z: u.z, yaw: 0, me: false }); tick(1 / 60); out.perkKill = Fx.stats().glow;
+      // taken: rings in its colour at `at`
+      fresh(); bus.emit('perk', { op: 'take', ids: [], id: 'plating', by: 'host', at: [-22, 1.1, -5], mine: true }); tick(1 / 60);
+      const tr = scan(SPR.ring);
+      out.take = { glow: Fx.stats().glow, rings: tr.n, ring: tr.size, at: tr.at.map((v) => +v.toFixed(2)), tinted: tinted(SPR.ring, C.PERKS.plating.tint) };
+      tick(3); out.takeGone = Fx.stats().glow;
+      // offered: a shimmer at each target; targets that are not in my state yet get theirs when they arrive, or never
+      fresh(); const ps = ['medic', 'overclock', 'siphon'].map((id, i) => addPerk(id, -24, -8 + i * 2));
+      bus.emit('perk', { op: 'offer', ids: ps.map((p) => p.id), id: null, by: null, at: null, mine: false }); tick(1 / 60);
+      out.offer = { rings: scan(SPR.ring).n, columns: scan(SPR.beam).n, glow: Fx.stats().glow };
+      fresh(); bus.emit('perk', { op: 'offer', ids: ['u_medic', 'u_siphon'], id: null, by: null, at: null, mine: false }); tick(0.2); out.offerEarly = Fx.stats().glow;
+      addPerk('medic', -24, -6); tick(1 / 60); out.offerArrived = scan(SPR.ring).n; tick(1); addPerk('siphon', -24, -4); tick(0.1); out.offerTooLate = scan(SPR.ring).n;
+      // junk
+      fresh();
+      for (const e of [null, {}, { op: 'take' }, { op: 'take', id: 'nope', at: [0, 1, 0] }, { op: 'take', id: 'medic', at: [NaN, 1, 0] }, { op: 'take', id: 'medic', at: 'x' }, { op: 'take', id: 'toString', at: [0, 1, 0] },
+        { op: 'offer' }, { op: 'offer', ids: 'abc' }, { op: 'offer', ids: [null, 5, {}] }, { op: 'offer', ids: ['a', 'b', 'c', 'd', 'e', 'f'] }, { op: 'gone' }, { op: 'what', id: 'medic', at: [0, 1, 0] }]) bus.emit('perk', e);
+      addPlayer('odd', -20, -6, 270, 0).boss = 'nobody'; kill('odd'); addPlayer('odd2', -20, -4, 270, 0).boss = 'constructor'; kill('odd2');
+      tick(0.5);
+      const a = S.buf.array; let bad = 0;
+      for (let i = 0; i < S.count * 20; i++) if (!Number.isFinite(a[i])) bad++;
+      out.junk = { bad, rings: scan(SPR.ring).n };
+      return out;
+    });
+    check('boss down: a bigger burst than a drone (more than twice the particles, rings more than twice as wide, shakes the camera)',
+      ls.boss.glow > ls.drone.glow * 2 && ls.boss.ring > ls.drone.ring * 2 && ls.boss.shake > 0 && ls.drone.shake === 0, JSON.stringify({ drone: ls.drone, boss: ls.boss }));
+    check('boss down: in the boss\'s own tint, not hostile red', ls.boss.tinted >= 2 && ls.boss.hostile === 0, JSON.stringify([ls.boss.tinted, ls.boss.hostile]));
+    check('boss down: keeps going while the rig sinks (column of light after 1.1 s, a drone\'s burst is nearly over), then drains', ls.bossColumn >= 1 && ls.bossLate > ls.droneLate * 3 && ls.bossGone === 0, JSON.stringify([ls.bossLate, ls.droneLate, ls.bossColumn, ls.bossGone]));
+    check('numbers on a boss hang beside its shoulder', ls.numDigits === 2 && ls.numY === ls.numWantY && ls.numSide > 20, JSON.stringify([ls.numDigits, ls.numY, ls.numWantY, ls.numSide]));
+    check('an upgrade target: no tag burst, no respawn beam', ls.perkKill === 0, String(ls.perkKill));
+    check('upgrade taken: a ring burst in its tint at `at`, then drains', ls.take.rings >= 3 && ls.take.glow > 30 && ls.take.tinted >= 2 && ls.take.at[0] === -22 && ls.take.at[2] === -5 && ls.take.ring > 4 && ls.takeGone === 0, JSON.stringify(ls.take));
+    check('upgrades offered: a shimmer at each of the three', ls.offer.rings === 3 && ls.offer.columns === 3, JSON.stringify(ls.offer));
+    check('offer before the targets are known: shimmer when one arrives within 0.6 s, none after', ls.offerEarly === 0 && ls.offerArrived === 1 && ls.offerTooLate === 0, JSON.stringify([ls.offerEarly, ls.offerArrived, ls.offerTooLate]));
+    check('malformed perk events and unknown boss ids: nothing thrown, no NaN, a plain drone burst', ls.junk.bad === 0 && ls.junk.rings >= 2, JSON.stringify(ls.junk));
+    const lsSteps = [];
+    for (const n of ['boss_down', 'boss_down_end', 'boss_down_q0', 'boss_numbers', 'perk_take', 'perk_offer', 'ar_boss_down', 'ar_perk_take', 'ar_perk_offer']) { const i = await step(n); lsSteps.push(`${n} ${i.fxCalls}/${i.fxTriangles}`); if (i.fxCalls > 2) lsSteps.push('TOO MANY'); }
+    check('Last Stand steps render within 2 draw calls', !lsSteps.includes('TOO MANY'), lsSteps.join(', '));
 
     // --- other viewports ---------------------------------------------------------------------------------------------------
     for (const [w, h] of [[667, 375], [1280, 720]]) {

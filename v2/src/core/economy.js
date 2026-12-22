@@ -1,7 +1,7 @@
 // Prism Tag v2 — Economy (SPEC 12): cash, the shop, blaster upgrades, boosts, the daily reward, daily tasks and the
 // real-money products. Pure logic on a profile object: no DOM, no storage, no clock. Callers pass `now` (ms since
 // epoch) and save the profile afterwards (store.js: commit). READ-ONLY for module authors (ask for changes).
-import { WEAPONS, WEAPON_IDS, DEFAULT_SLOTS, SKINS, BEAMS, BOOSTS, BOOST_IDS, MARKS, levelForXp } from './const.js';
+import { WEAPONS, WEAPON_IDS, DEFAULT_SLOTS, SKINS, BEAMS, BOOSTS, BOOST_IDS, MARKS, XP, levelForXp } from './const.js';
 
 export const ECON_V = 1;
 export const START_CASH = 300;
@@ -10,10 +10,11 @@ export const MAX_ARMED = 2;           // boosts that can ride into one match
 export const MAX_STOCK = 99;          // of one boost
 export const MAX_CODES = 5000;        // redeemed code serials a profile remembers (pay.js stops redeeming there: none is ever forgotten)
 export const XP_CAP = 1e9;            // far past the top level; keeps XP a number that survives a save
-export const MAX_COUNT = 9999;        // most tags, assists, headshots, waves or zone points one match is paid for (a board is only as honest as its host)
+export const MAX_COUNT = 9999;        // most tags, assists, headshots, waves, bosses or zone points one match is paid for (a board is only as honest as its host)
+export const FULL_SECS = 90;          // a match this long pays in full for playing and winning (SPEC 13.2)
 
 /** Cash paid at the end of a match. friends = extra share when another person played; level rewards on top. */
-export const CASH = { played: 60, win: 100, tag: 15, assist: 8, head: 5, wave: 30, zone: 1, friends: 0.5, levelBase: 150, levelStep: 50, tasksBonus: 300 };
+export const CASH = { played: 60, win: 100, tag: 15, assist: 8, head: 5, wave: 30, boss: 100, zone: 1, friends: 0.5, levelBase: 150, levelStep: 50, tasksBonus: 300 };
 /** Daily reward ladder: day 1..7 of a streak, then it starts over. Missing a day starts over too. */
 export const DAILY = [100, 150, 200, 250, 300, 400, 800];
 /** Blasters: [cash, level]. The two starters are free. */
@@ -222,19 +223,39 @@ export function takeBoosts(p, now, fair) {
 
 // ---------------------------------------------------------------- earning
 export const levelCash = (level) => CASH.levelBase + CASH.levelStep * int(level);
-/** Cash for one finished match. m: { result, row, outcome, humans }. Returns { total, parts: [{ label, cash, bonus? }] }. */
+/** The share of the "played" and "win" pay a match of this length earns (SPEC 13.2): secs / FULL_SECS, at most 1.
+ *  A result that does not say how long it ran (an older host) counts as full length. */
+export function lengthMul(result) {
+  const secs = result && typeof result === 'object' ? result.secs : undefined;
+  return typeof secs === 'number' && Number.isFinite(secs) ? Math.min(1, Math.max(0, secs / FULL_SECS)) : 1;
+}
+/** What one board row is paid for, every count capped: tags, assists, headshots, and by mode waves, bosses, zone points. */
+function tally(result, row) {
+  const horde = result.mode === 'horde', zone = result.mode === 'zone' && row.team && result.teamScore;
+  return { k: count(row.k), a: count(row.a), heads: count(row.heads), waves: horde ? count(result.waves) : 0, bosses: horde ? count(result.bosses) : 0,
+    zone: zone ? count(result.teamScore[row.team]) : 0 };
+}
+/** XP for one finished match, from the XP table (0 without a board row: spectators earn nothing). */
+export function matchXp(result, row, outcome) {
+  if (!row || typeof row !== 'object') return 0;
+  const r = result && typeof result === 'object' ? result : {}, t = tally(r, row);
+  return Math.round((XP.played + (outcome === 'win' ? XP.win : 0)) * lengthMul(r) + XP.tag * t.k + XP.assist * t.a + XP.head * t.heads
+    + XP.wave * t.waves + XP.boss * t.bosses + XP.zone * t.zone);
+}
+/** Cash for one finished match. m: { result, row, outcome, humans }. Returns { total, parts: [{ label, cash, bonus? }] }.
+ *  A part that pays nothing is left out. */
 export function matchCash(m, p) {
-  const result = (m && m.result) || {}, row = m && m.row, parts = [];
-  if (!row) return { total: 0, parts };
-  const k = count(row.k), a = count(row.a), heads = count(row.heads), waves = result.mode === 'horde' ? count(result.waves) : 0;
-  const zone = result.mode === 'zone' && row.team && result.teamScore ? count(result.teamScore[row.team]) : 0;
-  parts.push({ label: 'Match played', cash: CASH.played });
-  if (m.outcome === 'win') parts.push({ label: 'Win', cash: CASH.win });
-  if (k) parts.push({ label: plural(k, 'tag'), cash: k * CASH.tag });
-  if (a) parts.push({ label: plural(a, 'assist'), cash: a * CASH.assist });
-  if (heads) parts.push({ label: plural(heads, 'headshot'), cash: heads * CASH.head });
-  if (waves) parts.push({ label: plural(waves, 'wave'), cash: waves * CASH.wave });
-  if (zone) parts.push({ label: 'Zone points', cash: zone * CASH.zone });
+  const result = m && m.result && typeof m.result === 'object' ? m.result : {}, row = m && m.row, parts = [];
+  if (!row || typeof row !== 'object') return { total: 0, parts };
+  const t = tally(result, row), mul = lengthMul(result), played = Math.round(CASH.played * mul), win = m.outcome === 'win' ? Math.round(CASH.win * mul) : 0;
+  if (played) parts.push({ label: 'Match played', cash: played });
+  if (win) parts.push({ label: 'Win', cash: win });
+  if (t.k) parts.push({ label: plural(t.k, 'tag'), cash: t.k * CASH.tag });
+  if (t.a) parts.push({ label: plural(t.a, 'assist'), cash: t.a * CASH.assist });
+  if (t.heads) parts.push({ label: plural(t.heads, 'headshot'), cash: t.heads * CASH.head });
+  if (t.waves) parts.push({ label: plural(t.waves, 'wave'), cash: t.waves * CASH.wave });
+  if (t.bosses) parts.push({ label: t.bosses + (t.bosses === 1 ? ' boss' : ' bosses'), cash: t.bosses * CASH.boss });
+  if (t.zone) parts.push({ label: 'Zone points', cash: t.zone * CASH.zone });
   let total = parts.reduce((s, x) => s + x.cash, 0);
   if (int(m.humans) >= 2) { const b = Math.round(total * CASH.friends); parts.push({ label: 'Friends bonus', cash: b, bonus: true }); total += b; }
   if (p && p.perks && p.perks.double === true) { parts.push({ label: 'Double Cash', cash: total, bonus: true }); total *= 2; }
@@ -275,14 +296,15 @@ export function claimDaily(p, now) {
 }
 
 /** A match ended: add XP and cash, pay level rewards, move the daily tasks along. Mutates the profile.
- *  m: { xp (from the XP table), result, row, outcome ('win'|'lose'|'draw'), humans (people in the match), used: [boost ids], now }.
+ *  m: { xp (what the caller worked out from the XP table; left out, matchXp works it out), result, row, outcome ('win'|'lose'|'draw'),
+ *  humans (people in the match), used: [boost ids], now }.
  *  Returns what the end screen shows:
  *  { xp: { gained, before, after, levelBefore, levelAfter, boosted }, cash: { gained, before, after, parts },
  *    levels: [{ level, cash }], tasks: [{ id, text, cash }], bonus (all-tasks bonus paid, or 0) }. */
 export function applyMatch(p, m) {
   const now = m.now, row = m.row, used = Array.isArray(m.used) ? m.used : [];
   let xpMul = 1; for (const id of used) if (has(BOOSTS, id) && BOOSTS[id].xp > 1) xpMul = Math.max(xpMul, BOOSTS[id].xp);
-  const xpBefore = Math.min(XP_CAP, int(p.xp)), xpGain = row ? Math.min(XP_CAP - xpBefore, Math.round(int(m.xp) * xpMul)) : 0, xpAfter = xpBefore + xpGain;
+  const xpBefore = Math.min(XP_CAP, int(p.xp)), xpGain = row ? Math.min(XP_CAP - xpBefore, Math.round((m.xp === undefined ? matchXp(m.result, row, m.outcome) : int(m.xp)) * xpMul)) : 0, xpAfter = xpBefore + xpGain;
   const levelBefore = levelForXp(xpBefore), levelAfter = levelForXp(xpAfter);
   const cashBefore = int(p.cash), mc = matchCash(m, p), parts = mc.parts.slice(), levels = [], tasks = [];
   let bonus = 0;

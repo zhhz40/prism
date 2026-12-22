@@ -7,12 +7,12 @@ import { Host } from '../../src/host/host.js';
 import { Bots } from '../../src/host/bots.js';
 import * as Arena from '../../src/core/arena.js';
 import * as U from '../../src/core/util.js';
-import { VERSION, TICK_HZ, RULES, WEAPONS, GADGETS, MODES, BOOSTS, BEAM_IDS, gunAt } from '../../src/core/const.js';
+import { VERSION, TICK_HZ, RULES, WEAPONS, GADGETS, MODES, BOOSTS, BEAM_IDS, BOSSES, PERKS, PERK_IDS, PICK_S, gunAt } from '../../src/core/const.js';
 
 const STEP = 1 / TICK_HZ;
 const H = Host.H;
 const TYPES = ['welcome', 'kick', 'hostbye', 'lobby', 'phase', 'snap', 'ev', 'end'];
-const KINDS = ['shot', 'dmg', 'kill', 'spawn', 'reload', 'swap', 'gadget', 'boom', 'blind', 'turret', 'drop', 'zone', 'wave', 'say', 'energy', 'toast'];
+const KINDS = ['shot', 'dmg', 'kill', 'spawn', 'reload', 'swap', 'gadget', 'boom', 'blind', 'turret', 'drop', 'zone', 'wave', 'say', 'energy', 'toast', 'perk'];
 const NUMS = ['x', 'z', 'yaw', 'pitch', 'hp', 'shield', 'energy', 'k', 'd', 'a', 'score', 'streak', 'lives'];
 const bump = (o, k, n = 1) => { o[k] = (o[k] || 0) + n; };
 
@@ -48,15 +48,16 @@ function person(id, rng, world, hitRate) {
 }
 
 /** Play one whole match; every message is checked as it is sent. Returns the message stream and what happened. */
-/** kit: every person brings upgraded blasters (Mk III, Mk II) and hands in a receipt for Armor and Fast Hands at GO. fair: the host's fair-play switch. */
-function play({ mode, world = 'sim', seed = '1', mins = 1.5, bots = 5, level = 2, guests = 0, hitRate = 0.45, idle = false, kit = false, fair = false }) {
+/** kit: every person brings upgraded blasters (Mk III, Mk II) and hands in a receipt for Armor and Fast Hands at GO. fair: the host's fair-play switch.
+ *  lives: 1 = a one-life round (SPEC 13.2). wave: Last Stand starts at this wave (the test hook of SPEC 13.3). */
+function play({ mode, world = 'sim', seed = '1', mins = 1.5, bots = 5, level = 2, guests = 0, hitRate = 0.45, idle = false, kit = false, fair = false, lives = 0, wave = 0 }) {
   if (Host.active) {                                             // a session left behind by a failed test: end it quietly
     Host.init({ G: { paused: false }, mods: { Net: { role: 'host', id: 'host', toAll() {}, to() {} }, Bots }, query: new URLSearchParams('') });
     Host.close();
   }
   const sent = [], solo = guests === 0, rng = U.makeRng(4711);
   const book = { k: {}, d: {}, a: {}, shots: {}, pulls: {}, down: new Set(), kinds: {}, says: {}, gadgets: {}, clears: 0, ends: 0, ticks: 0, playTicks: 0, closing: false,
-    paid: false, fresh: new Set(), armored: 0, marks: new Set(), reloads: new Set() };
+    paid: false, fresh: new Set(), armored: 0, marks: new Set(), reloads: new Set(), spawns: {}, back: {}, perks: [], big: new Map(), targets: new Map(), waves: [], healed: 0, last: new Map() };
   const note = (to, m) => { check(m, to); sent.push({ to, m }); };
   const check = (m) => {
     assert.deepEqual(JSON.parse(JSON.stringify(m)), m, 'wire-clean ' + m.t);
@@ -64,7 +65,18 @@ function play({ mode, world = 'sim', seed = '1', mins = 1.5, bots = 5, level = 2
     assert.equal(book.ends && m.t !== 'ev' && !book.closing ? m.t : null, null, 'nothing but keepalives after the result');
     if (m.t === 'snap') for (const q of m.players) {
       for (const k of NUMS) assert.ok(Number.isFinite(q[k]), 'snap ' + k + ' of ' + q.id + ' is ' + q[k]);
-      assert.ok(q.hp >= 0 && q.hp <= RULES.hp && q.energy >= 0 && q.energy <= RULES.energyMax && q.shield >= 0, 'in range: ' + JSON.stringify(q));
+      assert.ok(q.hp >= 0 && q.hp <= (q.hpMax || RULES.hp) && q.energy >= 0 && q.energy <= RULES.energyMax && q.shield >= 0, 'in range: ' + JSON.stringify(q));
+      const was = book.last.get(q.id);
+      if (q.boss || q.perk || (q.bot && mode === 'horde')) assert.ok(!was || !was.alive || q.hp <= was.hp, 'nothing of a wave ever heals: ' + JSON.stringify([was, q]));
+      else if (was && was.alive && q.alive && q.hp > was.hp && q.hp - was.hp <= 2) book.healed++;           // regenRate / TICK_HZ = 0.8 a tick: the slow climb, not a med kit
+      book.last.set(q.id, { hp: q.hp, alive: q.alive });
+      if (q.boss) { assert.ok(q.bot === 3 && q.hpMax > RULES.hp && BOSSES.some((b) => b.id === q.boss), 'a boss: ' + JSON.stringify(q)); book.big.set(q.id, q.hpMax); }
+      if (q.perk) {                                                 // an upgrade target: stands where it was set down, as it was set down
+        const t = book.targets.get(q.id), now = [q.perk, q.x, q.z, q.yaw, q.hp, q.hpMax, q.alive, q.bot];
+        assert.ok(PERK_IDS.includes(q.perk) && q.hp === 1 && q.hpMax === 1 && q.alive && q.bot === 1, 'a target: ' + JSON.stringify(q));
+        if (t) assert.deepEqual(now, t, q.id + ' never changes');
+        book.targets.set(q.id, now);
+      }
       assert.equal(q.alive, q.hp > 0, 'alive means health');
       assert.equal(q.acc, world === 'sim' || q.bot ? 0 : null, 'only a real-world person has a GPS error, unknown here (no fix)');
       if (world === 'sim') assert.ok(Math.abs(q.x) <= Arena.ARENA.w / 2 && Math.abs(q.z) <= Arena.ARENA.d / 2, q.id + ' is on the range');
@@ -72,9 +84,16 @@ function play({ mode, world = 'sim', seed = '1', mins = 1.5, bots = 5, level = 2
       if (q.bot || fair || !kit) assert.equal(q.mk, 1, 'drones, fair matches and stock players are Mk I');
       else book.marks.add(q.mk);
       if (book.fresh.has(q.id)) {                                 // the snapshot after a respawn: still guarded, so nothing was shot away
-        assert.equal(q.shield, kit && !fair ? BOOSTS.armor.shield : 0, q.id + ' comes back with' + (kit && !fair ? '' : 'out') + ' Armor');
+        const armor = kit && !fair ? BOOSTS.armor.shield : 0;         // a Shield raised in the first tick back stands on top of it
+        assert.ok(q.shield === armor || q.shield === armor + GADGETS.shield.absorb, q.id + ' comes back with' + (armor ? '' : 'out') + ' Armor: ' + q.shield);
         book.armored++;
       }
+    }
+    if (m.t === 'snap' && m.ents.wave) {
+      const w = m.ents.wave, standing = m.players.filter((q) => q.perk).length;
+      assert.ok(w.pick >= 0 && w.pick <= PICK_S && (standing > 0) === (w.pick > 0), 'targets stand exactly while the pick runs: ' + JSON.stringify(w));
+      assert.equal(w.left >= m.players.filter((q) => q.bot && q.alive && !q.perk).length, true, 'targets are no drones of the wave');
+      for (const id of PERK_IDS) assert.ok(w.perks[id] >= 0 && w.perks[id] <= PERKS[id].max);
     }
     if (m.t === 'snap') book.fresh.clear();
     if (m.t === 'end') book.ends++;
@@ -85,33 +104,39 @@ function play({ mode, world = 'sim', seed = '1', mins = 1.5, bots = 5, level = 2
       const actor = e.k === 'shot' || e.k === 'gadget' || e.k === 'reload' || e.k === 'swap' ? e.by : null;
       if (actor) assert.equal(book.down.has(actor), false, actor + ' is down and cannot ' + e.k);
       if (e.k === 'shot') { bump(book.shots, e.by); bump(book.pulls, e.by + ' ' + e.w); assert.ok(e.hits.length <= WEAPONS[e.w].pellets && e.n === WEAPONS[e.w].pellets); }
-      if (e.k === 'dmg') assert.ok(e.amt >= 1 && e.hp >= 0 && e.hp <= RULES.hp && e.absorbed >= 0 && e.absorbed <= e.amt, 'dmg ' + JSON.stringify(e));
+      if (e.k === 'dmg') assert.ok(e.amt >= 1 && e.hp >= 0 && e.hp <= (book.big.get(e.to) || RULES.hp) && e.absorbed >= 0 && e.absorbed <= e.amt, 'dmg ' + JSON.stringify(e));
+      if (e.k === 'dmg' || e.k === 'kill') assert.equal(book.targets.has(e.to) || book.targets.has(e.by), false, 'an upgrade target is never hurt and never hurts');
+      if (actor) assert.equal(book.targets.has(actor), false, 'an upgrade target does nothing');
+      if (e.k === 'perk') book.perks.push(e);
+      if (e.k === 'wave') book.waves.push(e);
       if (e.k === 'kill') {
         bump(book.d, e.to); book.down.add(e.to);
         if (e.by !== e.to) bump(book.k, e.by);
         for (const id of e.assists) { bump(book.a, id); assert.ok(id !== e.by && id !== e.to); }
       }
       if (e.k === 'spawn') {
-        book.down.delete(e.id);
+        if (book.down.has(e.id)) bump(book.back, e.id);                 // set down again after being tagged out: a respawn
+        book.down.delete(e.id); bump(book.spawns, e.id);
         if (world === 'sim') assert.equal(Arena.blocked('sim', e.x, e.z, 0.3), false, 'spawn in the open: ' + JSON.stringify(e));
         if (book.paid && ids.includes(e.id)) book.fresh.add(e.id);
       }
       if (e.k === 'reload') { assert.ok(e.dur > 0.5 && e.dur <= WEAPONS[e.w].reload + 1e-9, 'a reload never takes longer than stock: ' + JSON.stringify(e)); if (ids.includes(e.by)) book.reloads.add(e.w + ' ' + e.dur); }
       if (e.k === 'gadget') bump(book.gadgets, e.g);
-      if (e.k === 'say') { bump(book.says, e.line); if (e.line === 'wave_clear') book.clears++; }
+      if (e.k === 'say') { bump(book.says, e.line); if (e.line === 'wave_clear' || e.line === 'perk') book.clears++; }
     }
   };
   const Net = { role: solo ? 'solo' : 'host', id: 'host', toAll: (m) => note(null, m), to: (id, m) => note(id, m) };
-  Host.init({ G: { paused: false }, mods: { Net, Bots }, query: new URLSearchParams('seed=' + seed) });
+  Host.init({ G: { paused: false, test: wave > 0 }, mods: { Net, Bots }, query: new URLSearchParams('seed=' + seed) });
   const ids = ['host'];
   for (let i = 1; i <= guests; i++) ids.push('pguest' + i);
-  Host.open({ mode, world, mins, botCount: bots, botLevel: level, hit: 'cam', fair });
+  Host.open({ mode, world, mins, botCount: bots, botLevel: level, hit: 'cam', fair, lives });
   let clock = 50;
   Host.update(clock);
   ids.forEach((id, i) => Host.onMessage(id, { t: 'hello', pid: 'pid-soak-' + i, name: 'Player ' + (i + 1), ver: VERSION, slots: i % 2 ? ['volt', 'longshot'] : ['pulse', 'scatter'], skin: 'stock', level: 2,
     ...(kit ? { mk: [3, 2], beam: 'ice', use: ['armor', 'hands'] } : {}) }));
   if (!solo && mode !== 'horde') for (let i = 0; i < bots; i++) Host.addBot(level);
   assert.equal(Host.start(), true, 'the match starts');
+  if (wave) assert.equal(Host.skipToWave(wave), true);
   const people = idle ? [] : ids.map((id) => person(id, rng, world, hitRate));
   const quiet = () => { for (const id of ids) Host.onMessage(id, { t: 'in', x: 0, z: 0, yaw: 0, pitch: 0, w: 'pulse', ads: false, fix: false, acc: null, seen: null }); };
   while (H.phase !== 'end') {
@@ -130,7 +155,7 @@ function play({ mode, world = 'sim', seed = '1', mins = 1.5, bots = 5, level = 2
   book.closing = true;
   Host.close();
   assert.deepEqual(sent.filter((s) => s.m.t === 'hostbye').map((s) => s.to), ids.slice(1), 'closing tells every guest');
-  return { sent, result, book, secs: book.playTicks * STEP };
+  return { sent, result, book, secs: book.playTicks * STEP, from: wave };
 }
 
 /** The result must agree with the event stream every client saw. */
@@ -143,8 +168,10 @@ function audit(g, mode) {
     assert.ok(r.hits <= r.shots && r.heads <= r.k && r.best <= r.k && r.dmg >= 0 && r.awards.length <= 1, 'row makes sense: ' + JSON.stringify(r));
     if (mode === 'ffa') assert.equal(r.score, 100 * r.k, 'free for all is scored by tags');
   }
-  const scores = result.board.map((r) => r.score);
-  assert.deepEqual(scores, scores.slice().sort((a, b) => b - a), 'sorted by score');
+  const scores = result.board.map((r) => r.score), one = result.board.some((r) => r.out) && mode !== 'horde';
+  if (!one) assert.deepEqual(scores, scores.slice().sort((a, b) => b - a), 'sorted by score');
+  assert.ok(Math.abs(result.secs - secs) <= 1 && Number.isInteger(result.secs), 'the result says how long it ran: ' + result.secs + ' of ' + secs.toFixed(1) + ' s');
+  assert.equal(result.bosses, mode === 'horde' ? book.says.boss_down || 0 : 0, 'bosses brought down');
   const awards = result.board.flatMap((r) => r.awards);
   assert.equal(new Set(awards).size, awards.length, 'no award twice');
   for (const key in book.pulls) {                                // nobody fires faster than their blaster
@@ -156,7 +183,7 @@ function audit(g, mode) {
     for (const r of result.board) tags[r.team] += r.k;
     assert.deepEqual(result.teamScore, tags, 'team score is team tags');
   }
-  if (mode === 'horde') assert.equal(result.waves, book.clears, 'waves cleared');
+  if (mode === 'horde') assert.equal(result.waves, book.clears && g.from ? g.from - 1 + book.clears : book.clears, 'waves cleared (counted on from the wave a test started at)');
   if (result.reason === 'limit') {
     const lim = MODES[mode].limit;
     assert.ok(MODES[mode].teams ? Math.max(result.teamScore[1], result.teamScore[2]) >= lim : result.board[0].k >= lim, 'the limit was reached');
@@ -245,4 +272,77 @@ test('the same seed replays the same match with the real drone AI, message for m
   const c = JSON.stringify(play({ mode: 'zone', seed: '32', mins: 1 }).sent);
   assert.equal(a === b, true, 'seed 31 twice');
   assert.equal(a === c, false, 'seed 32 differs');
+});
+
+// =====================================================================================================================
+// One-life rounds, healing, boss waves and upgrades (SPEC 13) with the real drone AI
+// =====================================================================================================================
+
+test('one-life rounds: nobody comes back, the round ends with the last side standing, and the board lists who is still in first', () => {
+  const cases = [{ mode: 'ffa', bots: 5 }, { mode: 'team', bots: 7 }, { mode: 'team', guests: 2, bots: 4, level: 3 }, { mode: 'ffa', guests: 3, bots: 2 }, { mode: 'ffa', guests: 3, bots: 0, mins: 2 },
+    { mode: 'team', world: 'ar', bots: 3, mins: 1 }];
+  let healed = 0;
+  for (const cfg of cases) {
+    const g = play({ ...cfg, lives: 1 }), r = audit(g, cfg.mode), tag = JSON.stringify(cfg), still = r.board.filter((x) => !x.out), people = r.board.filter((x) => !x.bot);
+    assert.ok(g.sent.filter((x) => x.m.set).every((x) => x.m.set.lives === 1), tag + ': every settings message says one life');
+    assert.ok(r.reason === 'last' && r.secs < 90, tag + ': over in ' + r.secs + ' s, long before the clock (' + r.reason + ')');
+    for (const x of r.board) {
+      assert.equal(g.book.back[x.id] || 0, 0, tag + ': ' + x.id + ' never comes back');
+      // a drone in the real world may be brought round to the front once, at "Go" (SPEC 11.4)
+      assert.ok(g.book.spawns[x.id] >= 1 && g.book.spawns[x.id] <= (cfg.world === 'ar' && x.bot ? 2 : 1), tag + ': ' + x.id + ' was set down at the start (' + g.book.spawns[x.id] + ' times)');
+      assert.deepEqual([x.d, x.out], x.out ? [1, true] : [0, false], tag + ': out means tagged out once: ' + JSON.stringify(x));
+    }
+    assert.deepEqual(r.board.map((x) => x.out), r.board.map((x) => x.out).sort((a, b) => a - b), tag + ': still in first');
+    const ks = still.map((x) => x.k);
+    assert.deepEqual(ks, ks.slice().sort((a, b) => b - a), tag + ': those still in by tags');
+    const sides = new Set(still.map((x) => (cfg.mode === 'team' ? x.team : x.id)));
+    assert.ok(sides.size <= 1 || !still.some((x) => !x.bot), tag + ': one side left, or no person left to play on: ' + [...sides]);
+    if (sides.size === 1) assert.deepEqual(r.winner, cfg.mode === 'team' ? { team: still[0].team, id: null, draw: false } : { team: 0, id: still[0].id, draw: false }, tag + ': the last side standing wins');
+    else if (!r.winner.draw) assert.equal(cfg.mode === 'team' ? still.some((x) => x.team === r.winner.team) : still[0].id === r.winner.id, true, tag + ': the winner is still in');
+    assert.equal(g.book.says.last_life || 0, 0, tag + ': no last-life call outside Last Stand');
+    assert.equal(people.length, 1 + (cfg.guests || 0));
+    healed += g.book.healed;
+  }
+  assert.ok(healed > 100, 'people and drones out of fire grew health back (' + healed + ' snapshots with a small climb)');
+});
+
+test('healing with respawns: a whole Team Tag match heals between fights, and nothing climbs in its final minute', () => {
+  if (Host.active) Host.close();
+  const g = play({ mode: 'team', bots: 7, mins: 2.5 }), r = audit(g, 'team');
+  assert.ok(g.book.healed > 200, 'health grew back: ' + g.book.healed);
+  assert.deepEqual([g.book.says.final_min, g.book.says.one_min || 0], [1, 0], 'the last minute is called as the one without healing');
+  // from the call on, a living player's health only ever falls (a med kit aside: +100 at once)
+  const stream = g.sent.filter((x) => x.to === null), from = stream.findIndex((x) => x.m.t === 'ev' && x.m.e.some((e) => e.k === 'say' && e.line === 'final_min'));
+  const last = new Map();
+  let climbs = 0, snaps = 0;
+  for (const x of stream.slice(from)) {
+    if (x.m.t !== 'snap') continue;
+    snaps++;
+    for (const q of x.m.players) { const was = last.get(q.id); if (was && was.alive && q.alive && q.hp > was.hp && q.hp - was.hp < 20) climbs++; last.set(q.id, { hp: q.hp, alive: q.alive }); }
+  }
+  assert.ok(snaps > 800 && climbs === 0, climbs + ' small climbs in the ' + snaps + ' snapshots of the final minute');
+  assert.equal(r.reason === 'time' || r.reason === 'limit', true);
+});
+
+test('Last Stand from wave five: the boss walks in with its escorts, falls, an upgrade is taken by tagging its target, and the waves go on', () => {
+  const solo = play({ mode: 'horde', mins: 4, wave: 5, hitRate: 0.9, seed: '3' }), squad = play({ mode: 'horde', mins: 4, wave: 5, hitRate: 0.7, seed: '6', guests: 2 });
+  const out = play({ mode: 'horde', mins: 4, wave: 5, hitRate: 0.95, seed: '5', world: 'ar' });
+  for (const [what, g, humans] of [['alone', solo, 1], ['three people', squad, 3], ['the real world', out, 1]]) {
+    const r = audit(g, 'horde'), b = g.book, first = b.waves[0];
+    assert.deepEqual([first.n, first.count, first.boss], [5, BOSSES[0].escorts + humans, 'anvil'], what + ': the first wave is the boss wave');
+    assert.ok(b.says.boss >= 1 && b.says.boss_down >= 1 && r.bosses === b.says.boss_down, what + ': announced, and brought down ' + r.bosses + ' time(s)');
+    assert.deepEqual([...b.big.values()].slice(0, 1), [Math.round(BOSSES[0].hp * (1 + 0.35 * (humans - 1)))], what + ': its health for ' + humans);
+    const ops = b.perks.map((e) => e.op);
+    assert.ok(ops.length >= 2 && ops.length % 2 === 0 && ops.every((op, i) => op === (i % 2 ? 'take' : 'offer')), what + ': every offer was taken: ' + ops);
+    assert.equal(b.says.perk, ops.length / 2, what + ': "choose an upgrade" each time');
+    assert.equal(b.targets.size, 3 * ops.length / 2, what + ': three targets an offer');
+    const taken = b.perks.filter((e) => e.op === 'take'), counts = g.sent.filter((x) => x.m.t === 'snap').pop().m.ents.wave.perks;
+    assert.ok(taken.every((e) => PERK_IDS.includes(e.id) && !e.by.startsWith('b')), what + ': by a person');
+    for (const id of PERK_IDS) assert.equal(counts[id], taken.filter((e) => e.id === id).length, what + ': ' + id + ' stacks');
+    assert.ok(b.waves.length >= 3 && b.waves.slice(1, 4).every((e, i) => e.n === 6 + i && e.boss === null), what + ': on to waves six and seven');
+    assert.ok(b.waves.every((e) => (e.n % 5 === 0) === (e.boss !== null)));
+    assert.ok(b.kinds.shot > 500 && r.board.length === humans);
+  }
+  assert.deepEqual(squad.book.waves.filter((e) => e.boss).map((e) => [e.n, e.boss]), [[5, 'anvil'], [10, 'mauler']], 'three people reach the second boss');
+  assert.equal(squad.result.bosses, 2);
 });

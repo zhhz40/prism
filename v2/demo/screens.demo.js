@@ -3,6 +3,8 @@
 //   node tools/shot.cjs demo/screens.demo.js --steps home,practice,lobby-host,end-win --w 844 --h 390
 // Query flags: live=1 runs the real entrance / count-up animations (the harness opens pages with ?test=1, which skips them).
 // The shop and money steps live in demo/shop.demo.js, which starts this bench and adds to window.__demo.STEPS.
+// The real src/flow.js runs here too, on recording stand-ins for the modules it drives (window.__demo.RealFlow): it
+// marks the stage and times the wait before the results, and the tests read what it hands to Host.open.
 import * as C from '../src/core/const.js';
 import * as Arena from '../src/core/arena.js';
 import * as U from '../src/core/util.js';
@@ -13,6 +15,7 @@ import * as Econ from '../src/core/economy.js';
 const { PRODUCTS, packBonus, deliver, grant, equip, setSlot, arm, claimDaily, applyMatch } = Econ;
 import { G, setPhase, resetSelf } from '../src/core/state.js';
 import { Screens } from '../src/ui/screens.js';
+import { Flow as RealFlow } from '../src/flow.js';
 
 const $ = (id) => document.getElementById(id);
 const query = new URLSearchParams(window.location.search);
@@ -44,7 +47,7 @@ const Flow = {
   goFullscreen() { rec('goFullscreen'); },
   async practice(opts = {}) {
     rec('practice', opts);
-    G.role = 'solo'; G.meId = ME; G.set = { mode: 'ffa', mins: 5, world: 'sim', botCount: 3, botLevel: 2, hit: 'both', space: 'yard', fair: false, ...opts }; G.world = G.set.world;
+    G.role = 'solo'; G.meId = ME; G.set = { mode: 'ffa', mins: 5, lives: 0, world: 'sim', botCount: 3, botLevel: 2, hit: 'both', space: 'yard', fair: false, ...opts }; G.world = G.set.world;
     setPhase('countdown');
     return true;
   },
@@ -53,7 +56,7 @@ const Flow = {
     await new Promise((r) => setTimeout(r, 30));
     if (demo.hostFails) throw new Error('Could not reach the match service. Check your connection and try again.');
     G.role = 'host'; G.meId = ME; G.net.code = 'KRWT'; G.net.status = 'open';
-    G.set = { mode: 'team', mins: 5, world: 'sim', botCount: 0, botLevel: 2, hit: 'both', space: 'yard', fair: false, ...set }; G.world = G.set.world;
+    G.set = { mode: 'team', mins: 5, lives: 0, world: 'sim', botCount: 0, botLevel: 2, hit: 'both', space: 'yard', fair: false, ...set }; G.world = G.set.world;
     G.lobby = { players: [human(ME, G.profile.name, 1, C.levelForXp(G.profile.xp), { host: true })], canStart: false, why: '' };
     relobby(); setPhase('lobby');
     return 'KRWT';
@@ -63,7 +66,7 @@ const Flow = {
     await new Promise((r) => setTimeout(r, 30));
     if (demo.joinFails || code === 'NOPE') throw new Error('No match with the code ' + code + '. Check it with the host.');
     G.role = 'guest'; G.meId = ME; G.net.code = code; G.net.status = 'open';
-    G.set = { mode: 'team', mins: 8, world: 'sim', botCount: 0, botLevel: 2, hit: 'both', space: 'yard', fair: false }; G.world = 'sim';
+    G.set = { mode: 'team', mins: 8, lives: 0, world: 'sim', botCount: 0, botLevel: 2, hit: 'both', space: 'yard', fair: false }; G.world = 'sim';
     G.lobby = { players: [human('h1', 'Mika', 1, 9, { host: true }), human(ME, G.profile.name, 2, C.levelForXp(G.profile.xp))], canStart: true, why: '' };
     setPhase('lobby'); bus.emit('net', { status: 'open' });
     return true;
@@ -82,7 +85,12 @@ const Flow = {
   },
   start() { rec('start'); if (G.lobby.canStart) setPhase('countdown'); },
   again() { rec('again'); setPhase('countdown'); },
-  setOption(key, value) { rec('setOption', key, value); G.set = { ...G.set, [key]: value }; if (key === 'world') G.world = value; relobby(); },
+  endWait() { return RealFlow.endWait(); },                       // the real gate: Screens opens the results when it says 0
+  setOption(key, value) {
+    rec('setOption', key, value);
+    if (key === demo.refuse || (key === 'lives' && value !== 0 && value !== 1)) return;   // the host refuses what it does not know (SPEC 13.2)
+    G.set = { ...G.set, [key]: value }; if (key === 'world') G.world = value; relobby();
+  },
   addBot(level) {
     rec('addBot', level);
     if (G.lobby.players.length >= C.RULES.maxPlayers) return;
@@ -93,6 +101,7 @@ const Flow = {
   setTeam(team) { rec('setTeam', team); const me = G.lobby.players.find((p) => p.id === ME); if (me) me.team = team; relobby(); },
   pause(on) { rec('pause', !!on); G.paused = !!on; bus.emit('pause', { on: !!on }); },
   reset() { G.paused = false; },
+  endMatch() { rec('endMatch'); G.paused = false; bus.emit('pause', { on: false }); return true; },      // the host would now end the match (SPEC 13.11)
   leave(reason) {
     rec('leave', reason || null);
     G.role = null; G.paused = false; G.net.code = ''; G.net.status = 'idle'; G.result = null; G.world = 'sim';
@@ -100,12 +109,18 @@ const Flow = {
     if (reason) Screens.toast(reason, 'warn');
   },
 };
-bus.on('phase', ({ to }) => {
-  const inMatch = to === 'countdown' || to === 'play';
-  dom.stage.dataset.phase = to;
-  View.setLock(inMatch);
-  paintScene();
-});
+// The real Flow marks the stage (data-phase, data-moment) and locks the view; it is started before Screens, as in main.js.
+const bench = [], recB = (name, ...args) => { bench.push({ name, args: JSON.parse(JSON.stringify(args)) }); if (bench.length > 200) bench.shift(); };   // what the real Flow asked of its modules
+const benchMods = {
+  Sensors: { support: () => ({ ...demo.sup }), prep: async (o) => { recB('Sensors.prep', o); return { camera: !!demo.sup.camera, motion: !!demo.sup.motion, gps: !!demo.sup.gps, errors: [] }; }, stop() {} },
+  Input: { setMode() {} }, Engine: { setWorld() {} },
+  Net: { code: 'KRWT', host: async () => 'KRWT', join: async () => true, solo: async () => true, send() {}, flush() {}, close() {} },
+  Host: { active: false, open(set) { recB('Host.open', set); }, start() { recB('Host.start'); }, close() {}, rematch() {}, setOption() {}, addBot() {}, removeBot() {} },
+  Client: { hello: () => ({ t: 'hello' }), setTeam() {} },
+  Screens: { toast() {} },
+};
+RealFlow.init({ mods: benchMods, dom });
+bus.on('phase', () => paintScene());
 
 // ------------------------------------------------------------------ the stand-in scene (2D canvas, not the game renderer)
 function paintScene() {
@@ -213,7 +228,43 @@ function ghostHud(g, w, h) {
 // ------------------------------------------------------------------ fake data
 const row = (id, name, team, bot, k, d, a, heads, shots, hits, awards) => ({ id, name, team, bot, k, d, a, heads, shots, hits, score: k * 100 + a * 50 + heads * 25, dmg: hits * 11, best: Math.max(1, Math.round(k / 3)), awards: awards || [] });
 const byScore = (list) => list.sort((p, q) => q.score - p.score);
+/** What the rules add this round (SPEC 13.2, 13.3): every row has the blaster in hand (w) and out; the result has secs. */
+function stamp(r, o = {}) {
+  r.board.forEach((b, i) => { b.w = C.WEAPON_IDS[(i * 3) % C.WEAPON_IDS.length]; b.out = (o.out || []).includes(b.id); });
+  r.secs = o.secs == null ? 300 : o.secs;
+  return r;
+}
 function results(kind) {
+  const n = G.profile.name, one = (k) => kind === 'one-' + k;
+  if (one('win') || one('out') || one('time') || one('draw')) {     // a one-life Free For All: still in first, then the last one out first
+    const list = [row(ME, n, 0, 0, 3, 0, 0, 2, 96, 41, ['mvp']), row('b1', 'Viper', 0, 2, 2, 1, 0, 1, 120, 33), row('h2', 'Mika', 0, 0, 1, 1, 0, 0, 88, 19, ['survivor']), row('b2', 'Mako', 0, 2, 0, 1, 0, 0, 61, 9), row('b3', 'Onyx', 0, 2, 0, 1, 0, 0, 40, 5)];
+    if (one('win')) return stamp({ mode: 'ffa', reason: 'last', winner: { id: ME }, teamScore: { 1: 0, 2: 0 }, waves: 0, board: list }, { out: ['b1', 'h2', 'b2', 'b3'], secs: 84 });
+    if (one('time')) return stamp({ mode: 'ffa', reason: 'time', winner: { id: ME }, teamScore: { 1: 0, 2: 0 }, waves: 0, board: list }, { out: ['b2', 'b3'], secs: 180 });
+    if (one('draw')) return stamp({ mode: 'ffa', reason: 'last', winner: { draw: true }, teamScore: { 1: 0, 2: 0 }, waves: 0, board: list }, { out: [ME, 'b1', 'h2', 'b2', 'b3'], secs: 71 });
+    // I was the last player out: two drones are still in, and the round ends because no player is (SPEC 13.2)
+    const out = [row('b1', 'Viper', 0, 2, 2, 0, 0, 1, 120, 33), row('b2', 'Mako', 0, 2, 1, 0, 0, 0, 61, 9), row(ME, n, 0, 0, 3, 1, 0, 2, 96, 41, ['mvp']), row('h2', 'Mika', 0, 0, 1, 1, 0, 0, 88, 19), row('b3', 'Onyx', 0, 2, 0, 1, 0, 0, 40, 5)];
+    return stamp({ mode: 'ffa', reason: 'last', winner: { id: 'b1' }, teamScore: { 1: 0, 2: 0 }, waves: 0, board: out }, { out: [ME, 'h2', 'b3'], secs: 52 });
+  }
+  if (one('team') || one('team-lose')) {
+    const won = one('team');
+    return stamp({ mode: 'team', reason: 'last', winner: { team: won ? 1 : 2 }, teamScore: { 1: won ? 3 : 1, 2: won ? 1 : 3 }, waves: 0, board: [
+      row(won ? ME : 'h3', won ? n : 'Jonas', won ? 1 : 2, 0, 2, 0, 1, 1, 90, 38, ['mvp']), row(won ? 'h2' : 'h4', won ? 'Mika' : 'Priya', won ? 1 : 2, 0, 1, 1, 0, 0, 70, 22),
+      row(won ? 'h3' : ME, won ? 'Jonas' : n, won ? 2 : 1, 0, 1, 1, 0, 0, 80, 25), row(won ? 'h4' : 'h2', won ? 'Priya' : 'Mika', won ? 2 : 1, 0, 0, 1, 1, 0, 66, 14),
+    ] }, { out: won ? ['h2', 'h3', 'h4'] : [ME, 'h2', 'h4'], secs: 97 });
+  }
+  if (kind === 'alone') return stamp({ mode: 'ffa', reason: 'left', winner: { id: ME }, teamScore: { 1: 0, 2: 0 }, waves: 0, board: [row(ME, n, 0, 0, 4, 2, 0, 1, 80, 30)] });
+  if (kind === 'two') {
+    return stamp({ mode: 'ffa', reason: 'limit', winner: { id: ME }, teamScore: { 1: 0, 2: 0 }, waves: 0, board: byScore([row(ME, n, 0, 0, 20, 11, 0, 6, 260, 121, ['mvp']), row('h2', 'Mika', 0, 0, 14, 20, 0, 2, 240, 90)]) });
+  }
+  if (kind === 'eight') {
+    return stamp({ mode: 'ffa', reason: 'time', winner: { id: 'h2' }, teamScore: { 1: 0, 2: 0 }, waves: 0, board: byScore([
+      row(ME, n, 0, 0, 9, 9, 0, 2, 201, 70), row('h2', 'Commander Long', 0, 0, 17, 8, 0, 5, 260, 101, ['mvp', 'headhunter']), row('b2', 'Mako', 0, 3, 11, 12, 0, 1, 255, 77), row('b3', 'Onyx', 0, 3, 10, 13, 0, 2, 240, 66),
+      row('h3', 'Jonas', 0, 0, 8, 7, 0, 0, 120, 41, ['survivor']), row('h4', 'Priya', 0, 0, 7, 12, 0, 1, 180, 51), row('b4', 'Kestrel', 0, 2, 5, 14, 0, 0, 150, 30), row('b5', 'Rook', 0, 1, 2, 15, 0, 0, 90, 12),
+    ]) });
+  }
+  return stamp(resultsOld(kind), kind === 'horde' ? { secs: 412 } : {});
+}
+function resultsOld(kind) {
   const n = G.profile.name;
   if (kind === 'win') {
     return { mode: 'team', reason: 'limit', winner: { team: 1 }, teamScore: { 1: 40, 2: 33 }, waves: 0, board: byScore([
@@ -228,10 +279,10 @@ function results(kind) {
     ]), xp: { gained: 1043, before: 4600, after: 5643, levelBefore: 6, levelAfter: 6, unlocked: [] } };
   }
   if (kind === 'horde') {
-    return { mode: 'horde', reason: 'wiped', winner: {}, teamScore: { 1: 0, 2: 0 }, waves: 7, board: byScore([
+    return { mode: 'horde', reason: 'wiped', winner: {}, teamScore: { 1: 0, 2: 0 }, waves: 7, bosses: 1, board: byScore([
       row(ME, n, 0, 0, 31, 3, 6, 9, 420, 188, ['mvp', 'headhunter']), row('h2', 'Mika', 0, 0, 24, 3, 11, 3, 398, 151, ['support']), row('h3', 'Jonas', 0, 0, 19, 3, 5, 4, 260, 122, ['sharpshooter']),
       row('b1', 'Viper', 0, 1, 2, 14, 0, 0, 90, 14), row('b2', 'Mako', 0, 2, 3, 11, 0, 0, 80, 19),
-    ]), xp: { gained: 4565, before: 900, after: 5465, levelBefore: 2, levelAfter: 6, unlocked: ['Mk II upgrades', 'Longshot'] } };
+    ]), xp: { gained: 4715, before: 900, after: 5615, levelBefore: 2, levelAfter: 6, unlocked: ['Mk II upgrades', 'Longshot'] } };
   }
   if (kind === 'draw') {
     return { mode: 'ffa', reason: 'time', winner: { draw: true }, teamScore: { 1: 0, 2: 0 }, waves: 0, board: byScore([
@@ -243,10 +294,17 @@ function results(kind) {
     row('b3', 'Onyx', 0, 3, 9, 13, 0, 2, 240, 66), row('h2', 'Mika', 0, 0, 8, 7, 0, 0, 120, 41, ['survivor']),
   ]) };
 }
+/** Build the results again from G.result (after a test changed it): the results screen is built once per visit. */
+function reEnd() { const r = G.result; setPhase('home'); G.result = r; setPhase('end'); }
+/** XP of a row the way Client works it out (XP table; a round under 90 s pays part of "played" and "win", SPEC 13.2). */
+function matchXp(r, row, won) {
+  const X = C.XP, short = typeof r.secs === 'number' ? Math.min(1, r.secs / 90) : 1;
+  return Math.round((X.played + (won ? X.win : 0)) * short + X.tag * row.k + X.assist * row.a + X.head * row.heads + (r.mode === 'horde' ? X.wave * r.waves + X.boss * (r.bosses || 0) : 0));
+}
 function fullLobby(o = {}) {
   const lvl = C.levelForXp(G.profile.xp), ar = o.world === 'ar';
   G.role = o.guest ? 'guest' : 'host'; G.meId = ME; G.net.code = 'KRWT'; G.net.status = 'open';
-  G.set = { mode: o.mode || 'team', mins: 5, world: o.world || 'sim', botCount: 0, botLevel: 2, hit: 'both', space: 'yard', fair: !!o.fair }; G.world = G.set.world;
+  G.set = { mode: o.mode || 'team', mins: o.lives ? 3 : 5, lives: o.lives ? 1 : 0, world: o.world || 'sim', botCount: 0, botLevel: 2, hit: 'both', space: 'yard', fair: !!o.fair }; G.world = G.set.world;
   const mika = human('h2', 'Mika', 1, 9, { host: !!o.guest }), me = human(ME, G.profile.name, o.guest ? 2 : 1, lvl, { host: !o.guest });
   const list = ar
     ? [me, mika, human('h3', 'Jonas', 2, 4, { fix: false }), human('h4', 'Priya', 2, 12)]
@@ -261,6 +319,7 @@ function fullLobby(o = {}) {
 const frames = (n = 2) => new Promise((res) => { const go = () => (n-- > 0 ? window.requestAnimationFrame(go) : res()); go(); });
 const tap = (sel) => { const el = document.querySelector(sel); if (!el) throw new Error('demo: nothing matches ' + sel); el.click(); return el; };
 function goHome(o = {}) {
+  demo.refuse = '';
   window.history.replaceState(null, '', window.location.pathname + window.location.search + (o.hash ? '#' + o.hash : ''));
   ctx.R = o.no3d ? null : {};
   G.role = null; G.paused = false; G.result = null; G.world = 'sim'; G.net.code = ''; G.net.status = 'idle'; demo.scene = 'dusk';
@@ -269,25 +328,33 @@ function goHome(o = {}) {
   setPhase('home');
 }
 function goLobby(o) { goHome(); fullLobby(o); setPhase('lobby'); bus.emit('net', { status: 'open' }); }
-/** o: { role, pay: false = a result without pay (an older host), spectate: true = I am not on the board, used: [boost ids] }.
+/** o: { role, pay: false = a result without pay (an older host), spectate: true = I am not on the board, used: [boost ids],
+ *  old: true = a result from a host of before this round (no w, out, secs or bosses),
+ *  moment: true = the match ends now, as in the game: the results wait for the win or lose moment (G.endAt, Flow.endWait).
+ *  Without it the results stand at once, as on a page that opens on them: there is no match to wait for. }
  *  The cash is paid the way Client pays it: economy.applyMatch on the profile, then commit. */
 function goEnd(kind, o = {}) {
   if (typeof o === 'string') o = { role: o };
   goHome();
-  const r = results(kind), solo = kind === 'ffa' || kind === 'draw' || kind === 'horde';
+  const r = results(kind), solo = /^(ffa|draw|horde|alone|one-(win|out|time|draw))$/.test(kind);
+  if (o.old) { delete r.secs; delete r.bosses; r.board.forEach((b) => { delete b.w; delete b.out; }); }     // a host from before this round
   G.role = o.role || (solo ? 'solo' : 'host'); G.meId = o.spectate ? 'watcher' : ME; G.set = { ...G.set, mode: r.mode };
   const row = r.board.find((b) => b.id === G.meId) || null;
   if (r.xp) G.profile.xp = r.xp.before;
   if (o.pay === false) { if (r.xp) G.profile.xp = r.xp.after; }
   else {
-    const mode = C.MODES[r.mode], w = r.winner || {}, won = !!row && !w.draw && r.mode !== 'horde' && (mode.teams ? w.team === row.team : w.id === row.id);
+    const mode = C.MODES[r.mode], w = r.winner || {}, won = !!row && !w.draw && (r.mode === 'horde' ? r.reason === 'time' : mode.teams ? w.team === row.team : w.id === row.id);
     const humans = r.board.filter((b) => !b.bot).length;
-    r.pay = row ? applyMatch(G.profile, { xp: r.xp ? r.xp.gained : 1500, result: r, row, outcome: won ? 'win' : w.draw ? 'draw' : 'lose', humans, used: o.used || [], now: Date.now() }) : null;
+    r.pay = row ? applyMatch(G.profile, { xp: r.xp ? r.xp.gained : matchXp(r, row, won), result: r, row, outcome: won ? 'win' : w.draw ? 'draw' : 'lose', humans, used: o.used || [], now: Date.now() }) : null;
     if (r.xp && r.pay) r.xp = { ...r.xp, gained: r.pay.xp.gained, after: r.pay.xp.after, levelAfter: r.pay.xp.levelAfter };
     commit(G, 'match');
   }
-  G.result = r;
-  setPhase('countdown'); setPhase('play'); setPhase('end');
+  G.result = r; G.endAt = 0;
+  G.set = { ...G.set, lives: /^one-/.test(kind) ? 1 : 0 };
+  if (!o.moment) { setPhase('end'); return; }
+  setPhase('countdown'); setPhase('play');
+  G.endAt = o.stamp === false ? 0 : G.now - (o.ago || 0);          // Client stamps the moment the result arrived (stamp: false = a client that does not)
+  setPhase('end');
 }
 function goPlay(role) { goHome(); G.role = role || 'solo'; G.meId = ME; setPhase('countdown'); setPhase('play'); }
 
@@ -296,7 +363,10 @@ const STEPS = {
   'home-invite': () => goHome({ hash: 'KRWT' }),
   'home-no3d': () => goHome({ no3d: true }),
   'home-error': async () => { goHome(); demo.joinFails = true; document.querySelector('#joinCode').value = 'QQQQ'; tap('#btnJoin'); await new Promise((r) => setTimeout(r, 80)); demo.joinFails = false; },
-  practice: () => { goHome(); tap('#btnPractice'); },
+  practice: () => { goHome(); tap('#btnPractice'); },                 // nothing saved: a new player starts on Last Stand
+  'practice-ffa': () => { goHome(); tap('#btnPractice'); tap('.sc-m-practice [data-v="ffa"]'); },
+  'practice-one': () => { goHome(); tap('#btnPractice'); tap('.sc-m-practice [data-v="team"]'); tap('#scLives [data-v="1"]'); },
+  'practice-one-2': () => { goHome(); tap('#btnPractice'); tap('.sc-m-practice [data-v="ffa"]'); tap('#scLives [data-v="1"]'); const b = document.querySelector('.sc-modal-body'); b.scrollTop = b.scrollHeight; },
   'practice-horde': () => { goHome(); tap('#btnPractice'); tap('.sc-m-practice [data-v="horde"]'); },
   'practice-ar': () => { goHome(); tap('#btnPractice'); tap('#scWorld [data-v="room"]'); },
   'practice-ar-2': () => { goHome(); tap('#btnPractice'); tap('#scWorld [data-v="field"]'); const b = document.querySelector('.sc-modal-body'); b.scrollTop = b.scrollHeight; },
@@ -304,9 +374,16 @@ const STEPS = {
   'settings-2': () => { goHome(); tap('#btnSettings'); const b = document.querySelector('.sc-modal-body'); b.scrollTop = b.scrollHeight; },
   howto: () => { goHome(); tap('#btnHowTo'); },
   'howto-2': () => { goHome(); tap('#btnHowTo'); const b = document.querySelector('.sc-modal-body'); b.scrollTop = b.scrollHeight; },
+  'howto-cover': () => { goHome(); tap('#btnHowTo'); const hs = [...document.querySelectorAll('.sc-m-howto .sc-h')].find((x) => x.textContent === 'Real cover'); hs.scrollIntoView(); },
+  'howto-boss': () => { goHome(); tap('#btnHowTo'); const hs = [...document.querySelectorAll('.sc-m-howto .sc-h')].find((x) => x.textContent === 'One-life rounds'); hs.scrollIntoView(); },
   'lobby-host': () => goLobby({}),
   'lobby-host-2': async () => { goLobby({}); await frames(3); const b = document.querySelector('.sc-lb-body'); b.scrollTop = b.scrollHeight; },
   'lobby-ffa': () => goLobby({ mode: 'ffa' }),
+  'lobby-one': () => goLobby({ mode: 'ffa', lives: 1 }),
+  'lobby-one-team': () => goLobby({ mode: 'team', lives: 1, world: 'ar', ready: true }),
+  'lobby-one-guest': () => goLobby({ mode: 'team', lives: 1, guest: true }),
+  'lobby-one-guest-2': async () => { goLobby({ mode: 'team', lives: 1, guest: true }); await frames(3); document.querySelector('#lbLivesNote').scrollIntoView({ block: 'center' }); },
+  'lobby-one-2': async () => { goLobby({ mode: 'ffa', lives: 1 }); await frames(3); const f = document.querySelector('#lbLives').closest('.sc-field'); f.scrollIntoView({ block: 'center' }); },
   'lobby-alone': () => goLobby({ alone: true }),
   'lobby-guest': () => goLobby({ guest: true }),
   'lobby-ar': () => goLobby({ world: 'ar', ready: true }),
@@ -324,8 +401,21 @@ const STEPS = {
   'end-guest': () => goEnd('win', 'guest'),
   'end-nopay': () => goEnd('win', { pay: false }),
   'end-watch': () => goEnd('win', { role: 'guest', spectate: true }),
+  'end-one': () => goEnd('one-win'),
+  'end-one-out': () => goEnd('one-out'),
+  'end-one-time': () => goEnd('one-time'),
+  'end-one-draw': () => goEnd('one-draw'),
+  'end-one-team': () => goEnd('one-team', 'host'),
+  'end-one-team-lose': () => goEnd('one-team-lose', 'guest'),
+  'end-two': () => goEnd('two', 'host'),
+  'end-eight': () => goEnd('eight', 'host'),
+  'end-eight-2': async () => { goEnd('eight', 'host'); await frames(3); const b = document.querySelector('.sc-end-body'); b.scrollTop = b.scrollHeight; },
+  'end-old': () => goEnd('ffa', { old: true }),
+  'end-alone': () => goEnd('alone'),
+  'end-moment': () => goEnd('one-win', { moment: true }),          // the match ends now: nothing of the results shows yet
   pause: () => { goPlay('solo'); Flow.pause(true); },
   'pause-online': () => { goPlay('guest'); Flow.pause(true); },
+  'pause-host': () => { goPlay('host'); Flow.pause(true); },
   'pause-settings': () => { goPlay('solo'); Flow.pause(true); tap('#btnPauseSettings'); },
   play: () => goPlay('solo'),
   toasts: () => { goHome(); Screens.toast('Link copied.', 'info'); Screens.toast('Jonas joined the match.', 'good'); Screens.toast('The host ended the match.', 'warn'); },
@@ -436,7 +526,7 @@ function frame(t) {
 window.requestAnimationFrame(frame);
 
 window.__calls = calls;
-window.__demo = { G, bus, ctx, demo, Flow, Screens, View, Store, C, results, fullLobby, relobby, STEPS, Pay, Ads, DEMO_CODE, Econ, reseed, goHome, goLobby, goEnd, tap, frames, get steps() { return Object.keys(STEPS); } };
+window.__demo = { RealFlow, bench, setPhase, reEnd, G, bus, ctx, demo, Flow, Screens, View, Store, C, results, fullLobby, relobby, STEPS, Pay, Ads, DEMO_CODE, Econ, reseed, goHome, goLobby, goEnd, tap, frames, get steps() { return Object.keys(STEPS); } };
 window.__audit = audit;
 window.__step = async (name) => {
   if (!STEPS[name]) throw new Error('demo: unknown step ' + name);

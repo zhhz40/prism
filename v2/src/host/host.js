@@ -2,7 +2,7 @@
 // The host owns health, score, energy, gadgets, drops, objectives and the clock. Every client (the host's own one
 // included, through the Net loopback) sends poses and hit claims; what they see comes back as one snap + one ev a tick.
 import { VERSION, TICK_HZ, EYE, HEAD_Y, RULES, WEAPONS, DEFAULT_SLOTS, GADGETS, MODES, MODE_IDS, BOT_NAMES, STREAKS, DROPS, SKINS, BEAM_IDS,
-  BOOSTS, SPACE_IDS, gunAt, spaceOf } from '../core/const.js';
+  BOOSTS, SPACE_IDS, gunAt, livesOf, oneLife, noHeal, spaceOf, BOSS_EVERY, BOSSES, bossOf, PERKS, PERK_IDS, PICK_S } from '../core/const.js';
 import { MAX_ARMED } from '../core/economy.js';
 import * as RealArena from '../core/arena.js';
 import * as U from '../core/util.js';
@@ -24,14 +24,18 @@ const TURRET_TURN = 240, TURRET_LOCK = 0.45, TURRET_ARM = 1, TURRET_R = 0.5, TUR
 const GADGET_GAP = 0.35, SWAP_S = 0.35, TELL_GAP = 0.25, MED_SHIELD_S = 20, CORPSE_S = 3;
 const CHEST_Y = 1.1, BLAST_Y = 0.5;
 const OVER_MUL = DROPS.overcharge.mul;
+const BOSS_MORE = 0.35, BOSS_AGAIN = 0.25, BOSS_CALL = 2;   // boss health per extra human / per round past the list; escorts per call
+const BOSS_SLOTS = ['pulse', 'volt'];
+const PERK_NEXT = 3, PERK_ARM = 1, PERK_SIM_R = 6, PERK_FAN = 24;   // s to the next wave after a take · s before a target can be tagged · m · degrees
 const PTS = { tag: 100, assist: 50, zone: 10, wave: 100 };
-const SET_KEYS = ['mode', 'mins', 'world', 'botCount', 'botLevel', 'hit', 'space', 'fair'];
+const SET_KEYS = ['mode', 'mins', 'world', 'botCount', 'botLevel', 'hit', 'space', 'fair', 'lives'];
 
 /** The geometry in use: core/arena.js, or ctx.Arena when the caller hands one in (tests stand blockers on the open range). */
 let Arena = RealArena;
 let ctx = null, gen = U.makeRng(1), events = [], M = freshMatch();
 let lastWall = null, acc = 0, stepN = 0, lobbyAt = 0, botSeq = 0, turretSeq = 0, dropSeq = 0, botErr = null;
 let matchN = 0;                           // matches started in this session: phase and end messages carry it
+let skipTo = 0;                           // test hook (skipToWave): the number of the next wave that starts
 
 /** Host state. One object for the whole session (the drone AI keeps a live reference through api.H). */
 const H = {
@@ -48,9 +52,10 @@ const H = {
   playAt: 0, endsAt: 0, result: null,
 };
 
-function defaultSet() { return { mode: 'ffa', mins: 5, world: 'sim', botCount: 3, botLevel: 2, hit: 'both', space: 'yard', fair: false }; }
+function defaultSet() { return { mode: 'ffa', mins: 5, world: 'sim', botCount: 3, botLevel: 2, hit: 'both', space: 'yard', fair: false, lives: 0 }; }
 function freshMatch() {
-  return { firstTag: false, leader: null, oneMin: false, tenSec: false, dropAt: 0, queue: [], spawnAt: 0, waves: 0, ending: null, leftAt: 0 };
+  return { firstTag: false, leader: null, oneMin: false, tenSec: false, dropAt: 0, queue: [], spawnAt: 0, waves: 0, bosses: 0, ending: null, leftAt: 0,
+    t0: 0, contest: false };
 }
 
 const r1 = (v) => Math.round(v * 10) / 10 + 0;          // "+ 0": never -0 on the wire
@@ -82,9 +87,10 @@ function botCall(fn, a, b) {
   try { if (B && typeof B[fn] === 'function') B[fn](a, b); } catch (err) { if (!botErr) botErr = err; }
 }
 
-/** Opposite sides? Same rule as core/state.js isFoe, on host records. */
+/** Opposite sides? Same rule as core/state.js isFoe, on host records. An upgrade target is nobody's foe: only a
+ *  person's blaster shot touches it (onFire). */
 function isFoe(a, b) {
-  if (!a || !b || a === b) return false;
+  if (!a || !b || a === b || a.perk || b.perk) return false;
   if (H.set.mode === 'horde') return !!a.bot !== !!b.bot;
   if (a.team && b.team) return a.team !== b.team;
   return true;
@@ -94,7 +100,7 @@ const foesOf = (p) => everyone().filter((q) => q.alive && !q.away && isFoe(p, q)
 // ---------- player records ----------
 function matchFields() {
   return { hp: RULES.hp, alive: true, respawnAt: 0, guardUntil: 0, shield: 0, shieldUntil: 0, overUntil: 0, blindUntil: 0,
-    energy: RULES.energyStart, energyT: 0, k: 0, d: 0, a: 0, score: 0, obj: 0, streak: 0, best: 0, lives: 0, out: false,
+    energy: RULES.energyStart, energyT: 0, k: 0, d: 0, a: 0, score: 0, obj: 0, streak: 0, best: 0, lives: 0, out: false, outAt: 0, hurtAt: -99,
     heads: 0, shots: 0, hits: 0, dmg: 0, tok: {}, tokAt: {}, ammo: {}, reloadUntil: 0, reloadW: null,
     swapUntil: 0, gadgetAt: 0, toldAt: { reload: -9, swap: -9 }, hurtBy: new Map(), lastKiller: null, removeAt: 0, hold: null,
     hist: [], ads: false, pitch: 0, boosts: [], paid: false, armor: 0 };
@@ -140,7 +146,7 @@ function newPlayer(id, over) {
 function resetForMatch(p) {
   Object.assign(p, matchFields());
   loadWeapons(p);
-  p.lives = H.set.mode === 'horde' && !p.bot ? MODES.horde.lives : 0;
+  p.lives = p.wave ? 0 : livesOf(H.set);
 }
 function cleanName(raw, id) {
   const base = String(raw == null ? '' : raw).replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 14).trim() || 'Player';
@@ -189,7 +195,7 @@ function makeBot(level, team, wave) {
   return p;
 }
 function removeBotRec(p) {
-  botCall('remove', p);
+  if (!p.perk) botCall('remove', p);      // an upgrade target was never handed to the AI
   H.players.delete(p.id);
   dropOwned(p.id);
 }
@@ -206,6 +212,7 @@ function applyOption(set, key, v) {
   else if (key === 'hit') { if (!['both', 'cam', 'gps'].includes(v)) return false; set.hit = v; }
   else if (key === 'space') { if (!SPACE_IDS.includes(v)) return false; set.space = v; }
   else if (key === 'fair') { if (typeof v !== 'boolean') return false; set.fair = v; }
+  else if (key === 'lives') { if (v !== 0 && v !== 1) return false; set.lives = v; }
   else return false;
   return true;
 }
@@ -226,9 +233,13 @@ function gpsSlack(p, most) {
   return a === null ? most : Math.min(a, most);
 }
 function pubPlayer(p) {
-  return { id: p.id, name: p.name, team: p.team, bot: p.bot, skin: p.skin, beam: p.beam, mk: markOf(p, p.w), w: p.w, x: r2(p.x), z: r2(p.z), yaw: r1(p.yaw), pitch: r1(p.pitch),
+  const o = { id: p.id, name: p.name, team: p.team, bot: p.bot, skin: p.skin, beam: p.beam, mk: markOf(p, p.w), w: p.w, x: r2(p.x), z: r2(p.z), yaw: r1(p.yaw), pitch: r1(p.pitch),
     ads: !!p.ads, hp: p.alive ? Math.ceil(p.hp) : 0, alive: p.alive, guard: p.alive && H.now < p.guardUntil, shield: Math.round(p.shield),
     over: H.now < p.overUntil, energy: p.energy, k: p.k, d: p.d, a: p.a, score: p.score, streak: p.streak, lives: p.lives, away: p.away, acc: pubAcc(p) };
+  if (p.boss) o.boss = p.boss;
+  if (p.hpMax && p.hpMax !== RULES.hp) o.hpMax = p.hpMax;
+  if (p.perk) o.perk = p.perk;
+  return o;
 }
 function pubEnts() {
   const z = H.ents.zone, w = H.ents.wave;
@@ -236,7 +247,7 @@ function pubEnts() {
     turrets: H.ents.turrets.map((u) => ({ id: u.id, owner: u.owner, team: u.team, x: r2(u.x), z: r2(u.z), yaw: r1(u.yaw), hp: Math.max(0, Math.ceil(u.hp)) })),
     drops: H.ents.drops.map((d) => ({ id: d.id, kind: d.kind, x: r2(d.x), z: r2(d.z), state: d.state })),
     zone: z ? { x: r2(z.x), z: r2(z.z), r: z.r, owner: z.owner, cap: z.cap, prog: r2(z.prog), contested: z.contested } : null,
-    wave: w ? { n: w.n, left: w.left, next: r1(w.next) } : null,
+    wave: w ? { n: w.n, left: w.left, next: r1(w.next), boss: w.boss, perks: { ...w.perks }, pick: r1(w.pick) } : null,
   };
 }
 const leftNow = () => (H.phase === 'play' ? Math.max(0, H.endsAt - H.now) : H.phase === 'countdown' ? H.set.mins * 60 : 0);
@@ -334,10 +345,15 @@ function helloAtEnd(id, back) {
   if (back || !played) net().to(id, lobbyMsg());
   if (played) net().to(id, { t: 'end', n: matchN, result: H.result });
 }
-/** Someone joins or returns while the match is running. */
+/** Someone joins or returns while the match is running. A one-life round that is being played has no way in:
+ *  whoever is new to it or comes back to it is out until the next round. A newcomer is listed last on the board; a
+ *  returning player keeps the record they had and is listed by when they went. */
 function enterRunning(p, fresh) {
-  emit('toast', { text: p.name + (fresh ? ' joined the match.' : ' is back.'), to: null });
-  if (fresh) { resetForMatch(p); respawn(p); }
+  const shut = oneLife(H.set) && H.phase === 'play', late = shut && (fresh || !p.out);
+  emit('toast', { text: p.name + (fresh ? (late ? ' joined.' : ' joined the match.') : ' is back.') + (late ? ' In from the next round.' : ''), to: null });
+  if (fresh) resetForMatch(p);
+  if (late) Object.assign(p, { alive: false, hp: 0, shield: 0, armor: 0, lives: 0, out: true, outAt: fresh ? 0 : p.outAt || H.now, respawnAt: Infinity });
+  else if (fresh) respawn(p);
   else if (p.alive) place(p, p.x, p.z, p.yaw);
   else if (!p.out) p.respawnAt = Math.min(p.respawnAt, H.now + RULES.respawn);
 }
@@ -355,6 +371,7 @@ function dropPlayer(id) {
   if (p.pid) H.gone.set(p.pid, p);
   dropOwned(id);
   if (!inMatch()) return;
+  if (!p.out) p.outAt = H.now;              // a one-life board lists whoever walked away by when they went
   emit('toast', { text: p.name + ' left the match.', to: null });
   if (sidesLeft() < 2 && !M.leftAt) M.leftAt = H.now + LEFT_GRACE;
 }
@@ -555,12 +572,13 @@ function startMatch() {
   return true;
 }
 function beginPlay() {
-  H.phase = 'play'; H.endsAt = H.now + H.set.mins * 60;
+  H.phase = 'play'; H.endsAt = H.now + H.set.mins * 60; M.t0 = H.now;
+  M.contest = sidesIn().n > 1;              // practice alone on the range is not a round somebody can be the last of
   M.dropAt = H.now + U.rand(H.rng, RULES.dropEvery[0], RULES.dropEvery[1]);
   for (const p of everyone()) p.guardUntil = H.now + RULES.spawnGuard;
   if (H.world !== 'sim') placeDrones(true);
   if (H.set.mode === 'zone') newZone(null);
-  if (H.set.mode === 'horde') H.ents.wave = { n: 0, left: 0, next: FIRST_WAVE };
+  if (H.set.mode === 'horde') H.ents.wave = { n: 0, left: 0, next: FIRST_WAVE, boss: null, perks: Object.fromEntries(PERK_IDS.map((id) => [id, 0])), pick: 0 };
   net().toAll(phaseMsg());
 }
 /** Back to the lobby with the same people (and lobby drones). */
@@ -577,7 +595,7 @@ function toLobby() {
 }
 function tickClock() {
   const left = H.endsAt - H.now, total = H.set.mins * 60;
-  if (!M.oneMin && total > 90 && left <= 60) { M.oneMin = true; say('one_min'); }
+  if (!M.oneMin && total > 90 && left <= 60) { M.oneMin = true; say(noHeal(H.set, left) ? 'final_min' : 'one_min'); }
   if (!M.tenSec && total > 20 && left <= 10) { M.tenSec = true; say('ten_sec'); }
   if (left <= 1e-6) endMatch('time');
 }
@@ -595,10 +613,40 @@ function finish() {
   net().toAll({ t: 'end', n: matchN, result: H.result });
 }
 
+// ---------- one-life rounds (SPEC 13.2) ----------
+/** Still in the round: present and not tagged out. */
+const stillIn = (p) => !p.out && !p.wave && H.players.get(p.id) === p;
+const byStanding = (a, b) => b.k - a.k || Math.ceil(b.hp) - Math.ceil(a.hp);
+/** Sides that can still win (ffa: players, team: teams), and whether a person who is here is among them. */
+function sidesIn() {
+  const inn = everyone().filter(stillIn);
+  return { n: mode().teams ? new Set(inn.map((p) => p.team)).size : inn.length, human: inn.some((p) => !p.bot && !p.away) };
+}
+/** The round is over once one side is left, or once every person here has been tagged out (nobody watches drones). */
+function tickLast() {
+  const s = sidesIn();
+  if (M.contest && (s.n < 2 || !s.human)) endMatch('last');
+}
+/** However the round ended: ffa - the only player still in, else most tags, then most health; team - more players
+ *  still in, then more team tags. Level, or nobody in: a draw. */
+function lastWinner(present) {
+  const draw = { team: 0, id: null, draw: true }, inn = present.filter(stillIn);
+  if (!inn.length) return draw;
+  if (mode().teams) {
+    const a = inn.filter((p) => p.team === 1).length, b = inn.length - a;
+    const t = a !== b ? (a > b ? 1 : 2) : H.score[1] !== H.score[2] ? (H.score[1] > H.score[2] ? 1 : 2) : 0;
+    return t ? { team: t, id: null, draw: false } : draw;
+  }
+  inn.sort(byStanding);
+  return inn.length > 1 && !byStanding(inn[0], inn[1]) ? draw : { team: 0, id: inn[0].id, draw: false };
+}
+
 // ---------- results ----------
 function winnerOf(reason, present) {
   const none = { team: 0, id: null, draw: false };
   if (H.set.mode === 'horde') return none;
+  if (reason === 'quit') return { ...none, draw: true };      // ended from the menu: nobody wins it (SPEC 13.11)
+  if (oneLife(H.set)) return lastWinner(present);
   if (mode().teams) {
     if (reason === 'left') { const t = teamSize(1) ? 1 : teamSize(2) ? 2 : 0; return t ? { team: t, id: null, draw: false } : { ...none, draw: true }; }
     if (H.score[1] === H.score[2]) return { ...none, draw: true };
@@ -608,7 +656,9 @@ function winnerOf(reason, present) {
   if (!top || (present.length > 1 && present.filter((p) => p.k === top.k).length > 1)) return { ...none, draw: true };
   return { team: 0, id: top.id, draw: false };
 }
-/** One award per player and one player per award, handed out in this order down the board. */
+/** One award per player and one player per award, handed out in this order down the board. "Best accuracy" is not
+ *  said of someone who missed more than three shots in four (the MVP's award is taken, so it falls to the next). */
+const SHARP_MIN = 0.25;
 function giveAwards(board) {
   const give = (name, val, ok) => {
     let best = null, bv = -Infinity;
@@ -616,19 +666,23 @@ function giveAwards(board) {
     if (best) best.awards.push(name);
   };
   give('mvp', (r) => r.score, (r) => r.score > 0);
-  give('sharpshooter', (r) => r.hits / r.shots, (r) => r.shots >= 8 && r.hits > 0);
+  give('sharpshooter', (r) => r.hits / r.shots, (r) => r.shots >= 8 && r.hits / r.shots >= SHARP_MIN);
   give('headhunter', (r) => r.heads, (r) => r.heads > 0);
   give('support', (r) => r.a, (r) => r.a > 0);
   give('survivor', (r) => -r.d, (r) => r.k + r.a > 0);
 }
+/** secs: whole seconds of play (0 when it ended in the countdown) - the economy pays short rounds less. A one-life
+ *  board lists who is still in first (tags, then health), then the others, the last one out first. */
 function buildResult(reason) {
-  const present = everyone().filter((p) => !p.wave);
+  const present = everyone().filter((p) => !p.wave), one = oneLife(H.set), inn = (p) => (one && stillIn(p) ? 1 : 0);
   const rows = present.concat([...H.gone.values()]).filter((p) => H.set.mode !== 'horde' || !p.bot);
-  rows.sort((a, b) => b.score - a.score || b.k - a.k || a.d - b.d || b.a - a.a || (a.name < b.name ? -1 : 1));
+  rows.sort((a, b) => (one ? inn(b) - inn(a) || (inn(a) ? byStanding(a, b) : b.outAt - a.outAt) : 0)
+    || b.score - a.score || b.k - a.k || a.d - b.d || b.a - a.a || (a.name < b.name ? -1 : 1));
   const board = rows.map((p) => ({ id: p.id, name: p.name, team: p.team, bot: p.bot, k: p.k, d: p.d, a: p.a, score: p.score, heads: p.heads,
-    shots: p.shots, hits: p.hits, dmg: Math.round(p.dmg), best: p.best, obj: p.obj, awards: [] }));
+    shots: p.shots, hits: p.hits, dmg: Math.round(p.dmg), best: p.best, obj: p.obj, out: one ? !inn(p) : p.out, w: p.w, awards: [] }));
   giveAwards(board);
-  return { mode: H.set.mode, reason, winner: winnerOf(reason, present), teamScore: { 1: H.score[1], 2: H.score[2] }, waves: M.waves, board };
+  return { mode: H.set.mode, reason, winner: winnerOf(reason, present), teamScore: { 1: H.score[1], 2: H.score[2] }, waves: M.waves, bosses: M.bosses,
+    secs: H.phase === 'play' ? Math.floor(H.now - M.t0 + 1e-6) : 0, board };
 }
 
 // ---------- damage, tags, energy ----------
@@ -688,25 +742,32 @@ function down(v, by, src, head) {
   }
   emit('kill', { by: killer ? killer.id : v.id, to: v.id, src, head: !!head && !!killer, streak: killer ? killer.streak : 0, assists, first });
   if (killer) announceTag(killer, v, first);
-  if (H.set.mode === 'horde') {
-    if (v.bot) { v.respawnAt = Infinity; v.removeAt = H.now + CORPSE_S; }
-    else { v.lives = Math.max(0, v.lives - 1); if (!v.lives) { v.out = true; v.respawnAt = Infinity; } }
+  if (v.wave) {
+    v.respawnAt = Infinity; v.removeAt = H.now + CORPSE_S;
+    if (killer && !killer.bot && killer.alive) killer.hp = Math.min(RULES.hp, killer.hp + PERKS.siphon.heal * perkN('siphon'));
+    if (v.boss) { M.bosses++; H.ents.wave.boss = null; say('boss_down'); }
+  } else if (livesOf(H.set)) {              // Last Stand and one-life rounds: out of lives is out
+    v.lives = Math.max(0, v.lives - 1);
+    if (!v.lives) { v.out = true; v.outAt = H.now; v.respawnAt = Infinity; }
   }
   checkLimit();
 }
 /** Apply damage. from === to: own explosive (already halved by the caller). Shields soak first; spawn guard, friends
- *  and players who lost their connection take nothing. Returns the points that landed. */
+ *  and players who lost their connection take nothing. In a one-life round everything that hits a player counts
+ *  RULES.oneLifeDmg. Returns the points that landed. */
 function damage(from, to, amt, src, zone) {
   if (!to || !to.alive || !(amt > 0) || H.now < to.guardUntil) return 0;
   if (from !== to && (to.away || !isFoe(from, to))) return 0;
+  if (oneLife(H.set)) amt *= RULES.oneLifeDmg;
   const absorbed = Math.min(to.shield, amt), taken = Math.min(to.hp, amt - absorbed);
-  to.shield -= absorbed; to.hp -= taken;
+  to.shield -= absorbed; to.hp -= taken; to.hurtAt = H.now;
   if (to.shield < 0.5) { to.shield = 0; to.shieldUntil = 0; }
   if (to.armor > to.shield) to.armor = to.shield;         // a timed shield on top of the armor is shot away first
   if (from !== to) { to.hurtBy.set(from.id, H.now); from.dmg += absorbed + taken; }
   const dead = to.hp < 0.01;
   emit('dmg', { to: to.id, by: from.id, amt: Math.max(1, Math.round(amt)), src, zone, hp: dead ? 0 : Math.ceil(to.hp), absorbed: Math.round(absorbed) });
   if (dead) down(to, from, src, zone === 'head');
+  else if (to.boss) bossCalls(to);
   return absorbed + taken;
 }
 
@@ -732,19 +793,22 @@ function sees(a, b) {
   }
   return false;
 }
-/** Host distance to a claimed victim, or -1 when the claim cannot be true. */
+/** How much bigger than a player this record's body and head are (a boss: BOSSES size). */
+const sizeOf = (v) => (v.boss ? bossOf(v.boss).size : 1);
+/** Host distance to a claimed victim (a foe, or an upgrade target), or -1 when the claim cannot be true. Every
+ *  allowance for the body grows with a boss's size. */
 function claimDist(p, w, v, c, yaw) {
-  if (!v || v === p || !v.alive || v.away || !isFoe(p, v) || H.now < v.guardUntil) return -1;
-  const dist = U.dist2(p.x, p.z, v.x, v.z);
+  if (!v || v === p || !v.alive || v.away || !(isFoe(p, v) || v.perk) || H.now < v.guardUntil) return -1;
+  const dist = U.dist2(p.x, p.z, v.x, v.z), s = sizeOf(v);
   if (H.world !== 'sim') {
-    if (v.bot) return dist <= w.range * 1.15 + 2 + gpsSlack(p, 15) ? dist : -1;
+    if (v.bot) return dist <= w.range * 1.15 + 2 * s + gpsSlack(p, 15) ? dist : -1;
     // two real people (v1): camera and compass picked the victim; GPS may only veto while both fixes are live
     const strict = H.set.hit === 'gps' || (H.set.hit === 'both' && foesOf(p).length > 1);
     return strict && liveFix(p) && liveFix(v) && dist > w.range + p.acc + v.acc + 10 ? -1 : dist;
   }
-  if (dist > w.range * 1.15 + 2) return -1;
-  if (Math.abs(num(c.dist, dist) - dist) > 4 + dist * 0.15) return -1;
-  if (dist > 2.5 && Math.abs(U.angDiff(U.bearing(p.x, p.z, v.x, v.z), yaw)) > 10 + w.spreadHip * 2 + Math.atan2(3, dist) / U.DEG) return -1;
+  if (dist > w.range * 1.15 + 2 * s) return -1;
+  if (Math.abs(num(c.dist, dist) - dist) > 4 * s + dist * 0.15) return -1;
+  if (dist > 2.5 * s && Math.abs(U.angDiff(U.bearing(p.x, p.z, v.x, v.z), yaw)) > 10 + w.spreadHip * 2 + Math.atan2(3 * s, dist) / U.DEG) return -1;
   return sees(p, v) ? dist : -1;
 }
 function turretClaim(p, w, id) {
@@ -757,28 +821,33 @@ function shotEvent(p, w, d, hits, stop) {
   const wall = Arena.ray(H.world, p.x, EYE, p.z, d[0], d[1], d[2], w.range);
   emit('shot', { by: p.id, w: w.id, o: P3(p.x, EYE, p.z), d: D3(d), len: r2(Math.min(wall.t, stop)), n: w.pellets, hits });
 }
-/** One trigger pull from a client: every pellet's claim is checked, damage is summed per target. */
+/** One trigger pull from a client: every pellet's claim is checked, damage is summed per target. A pellet on an
+ *  upgrade target takes the upgrade instead (the first one, if the pattern covers two). */
 function onFire(p, m) {
   if (H.phase !== 'play' || M.ending || !p.alive) return;
   const w = own(WEAPONS, m.w) && p.slots.includes(m.w) ? gun(p, m.w) : null;
   if (!w || !takeToken(p, w)) return;
   p.w = w.id; p.guardUntil = 0; p.shots++;
-  const yaw = U.wrap360(num(m.yaw, p.yaw)), pitch = U.clamp(num(m.pitch, p.pitch), -89, 89), over = H.now < p.overUntil ? OVER_MUL : 1;
+  const yaw = U.wrap360(num(m.yaw, p.yaw)), pitch = U.clamp(num(m.pitch, p.pitch), -89, 89);
+  const over = (H.now < p.overUntil ? OVER_MUL : 1) * (1 + PERKS.overclock.dmg * perkN('overclock'));
   const claims = Array.isArray(m.hits) ? m.hits.slice(0, w.pellets) : [], hits = [], tally = new Map();
-  let reach = Infinity;
+  let reach = Infinity, pick = null;
   for (const c of claims) {
     if (!c || typeof c !== 'object') continue;
     const u = typeof c.turret === 'string' ? turretClaim(p, w, c.turret) : null, v = u ? null : H.players.get(c.id);
     const dist = u ? U.dist2(p.x, p.z, u.x, u.z) : claimDist(p, w, v, c, yaw);
     if (dist < 0) continue;
-    const head = !u && c.zone === 'head', sum = tally.get(u || v) || { amt: 0, head: false, turret: !!u };
+    const head = !u && c.zone === 'head' && !v.perk, sum = tally.get(u || v) || { amt: 0, head: false, turret: !!u };
+    reach = Math.min(reach, dist);
+    hits.push(u ? { turret: u.id, zone: 'body', p: P3(u.x, TURRET_Y, u.z) } : { id: v.id, zone: head ? 'head' : 'body', p: P3(v.x, (head ? HEAD_Y : CHEST_Y) * sizeOf(v), v.z) });
+    if (v && v.perk) { pick = pick || v; continue; }
     sum.amt += w.dmg * U.falloffMul(dist, w.falloff, w.range) * (head ? w.headMul : 1) * over;
     sum.head = sum.head || head;
-    tally.set(u || v, sum); reach = Math.min(reach, dist);
-    hits.push(u ? { turret: u.id, zone: 'body', p: P3(u.x, TURRET_Y, u.z) } : { id: v.id, zone: head ? 'head' : 'body', p: P3(v.x, head ? HEAD_Y : CHEST_Y, v.z) });
+    tally.set(u || v, sum);
   }
   shotEvent(p, w, U.dirFrom(yaw, pitch), hits, w.pellets === 1 ? reach : Infinity);
-  let landed = false;
+  let landed = !!pick;
+  if (pick) takePerk(p, pick);
   for (const [t, sum] of tally) landed = (sum.turret ? hurtTurret(t, sum.amt, p) : damage(p, t, sum.amt, w.id, sum.head ? 'head' : 'body') > 0) || landed;
   if (landed) p.hits++;
 }
@@ -928,7 +997,7 @@ function flashBang(f, o) {
   const g = GADGETS.flash;
   emit('boom', { kind: 'flash', p: P3(f.x, f.y, f.z), r: g.radius });
   for (const q of everyone()) {
-    if (!q.alive || q.away || H.now < q.guardUntil || U.dist2(q.x, q.z, f.x, f.z) > g.radius) continue;
+    if (!q.alive || q.away || q.perk || H.now < q.guardUntil || U.dist2(q.x, q.z, f.x, f.z) > g.radius) continue;
     if (H.world === 'sim' && !Arena.los('sim', f.x, f.y, f.z, q.x, EYE, q.z)) continue;
     const dur = g.blind * (q === o || !isFoe(o, q) ? 0.5 : 1);     // friends (and the thrower) recover in half the time
     q.blindUntil = Math.max(q.blindUntil, H.now + dur);
@@ -944,8 +1013,8 @@ function flyRocket(f, o) {
     const c = at(f.t + ((t1 - f.t) * s) / 4);
     for (const q of everyone()) {
       if (!q.alive || q.away || !isFoe(o, q)) continue;
-      const qy = U.clamp(c[1], 0.3, 1.5);
-      if (Math.hypot(q.x - c[0], qy - c[1], q.z - c[2]) > ROCKET_PROX) continue;
+      const s = sizeOf(q), qy = U.clamp(c[1], 0.3, 1.5 * s);
+      if (Math.hypot(q.x - c[0], qy - c[1], q.z - c[2]) > ROCKET_PROX * s) continue;
       if (H.world === 'sim' && !Arena.los('sim', c[0], c[1], c[2], q.x, qy, q.z)) continue;
       hit = c; break;
     }
@@ -1112,38 +1181,100 @@ function tickZone() {
 }
 
 // ---------- Last Stand ----------
-const waveDrones = () => everyone().filter((p) => p.wave && p.alive).length;
-function spawnDrone(level) {
-  const p = newPlayer('b' + (++botSeq), { name: botName(), bot: level, wave: true, slots: botSlots(level) });
+const waveDrones = () => everyone().filter((p) => p.wave && p.alive && !p.perk).length;
+/** Stacks of an upgrade the squad holds (0 outside Last Stand). */
+const perkN = (id) => (H.ents.wave ? H.ents.wave.perks[id] : 0);
+const droneLevel = (n, least) => U.clamp(Math.floor(1 + (n - 1) / 4 + H.rng()), least, 3);
+/** q: a skill level, or { def, hp } for the boss - a wave drone with the boss's name, body and health. */
+function spawnDrone(q) {
+  const b = typeof q === 'object' ? q : null, level = b ? b.def.level : q;
+  const p = newPlayer('b' + (++botSeq), b ? { name: b.def.name.toUpperCase(), bot: level, wave: true, slots: BOSS_SLOTS.slice(), boss: b.def.id, hpMax: b.hp, hp: b.hp, calls: 0 }
+    : { name: botName(), bot: level, wave: true, slots: botSlots(level) });
   H.players.set(p.id, p);
   const s = edgeSpawn(p);
   place(p, s.x, s.z, s.yaw);
   p.guardUntil = H.now + 1;
+  if (b) H.ents.wave.boss = p.id;
   botCall('create', p);
 }
-/** Wave n brings 2 + n + humans drones; their skill climbs from Rookie to Elite over the first nine waves. */
+/** The boss of wave n (SPEC 13.3): the next one on the list, the last one again with more health once the list is
+ *  through; more health for every further human. */
+function bossFor(n, hn) {
+  const i = n / BOSS_EVERY - 1, def = BOSSES[Math.min(i, BOSSES.length - 1)], again = Math.max(0, i - BOSSES.length + 1);
+  return { def, hp: Math.round(def.hp * (1 + BOSS_AGAIN * again) * (1 + BOSS_MORE * (hn - 1))) };
+}
+/** A boss calls two more escorts the first time its health drops under two thirds, and again under one third. */
+function bossCalls(b) {
+  for (; b.calls < 2 && b.hp < (b.hpMax * (2 - b.calls)) / 3; b.calls++) for (let i = 0; i < BOSS_CALL; i++) M.queue.push(droneLevel(H.ents.wave.n, 2));
+}
+/** Wave n brings 2 + n + humans drones; their skill climbs from Rookie to Elite over the first nine waves. Every
+ *  BOSS_EVERY-th wave is a boss with its escorts (Veterans or better) instead. Plating is topped up as a wave starts. */
 function startWave(w) {
-  w.n++; w.next = 0;
-  const count = 2 + w.n + humans().filter((h) => !h.away).length, base = 1 + (w.n - 1) / 4;
-  M.queue = [];
-  for (let i = 0; i < count; i++) M.queue.push(U.clamp(Math.floor(base + H.rng()), 1, 3));
+  w.n = skipTo || w.n + 1; skipTo = 0; w.next = 0;
+  const hn = humans().filter((h) => !h.away).length, boss = w.n % BOSS_EVERY ? null : bossFor(w.n, Math.max(1, hn));
+  const count = boss ? boss.def.escorts + hn : 2 + w.n + hn, plate = PERKS.plating.armor * w.perks.plating;
+  M.queue = boss ? [boss] : [];
+  while (M.queue.length < count) M.queue.push(droneLevel(w.n, boss ? 2 : 1));
+  if (plate) for (const h of humans()) if (h.alive && h.armor < plate) { h.shield += plate - h.armor; h.armor = plate; }
   w.left = count; M.spawnAt = H.now;
-  emit('wave', { n: w.n, count });
-  say('wave');
+  emit('wave', { n: w.n, count, boss: boss ? boss.def.id : null });
+  say(boss ? 'boss' : 'wave');
 }
 function clearWave(w) {
+  const boss = w.n % BOSS_EVERY === 0;
   M.waves = w.n; w.next = WAVE_GAP;
-  say('wave_clear');
+  if (!boss) say('wave_clear');
   for (const h of humans()) {
     if (h.away) continue;
     if (h.out) { h.out = false; h.lives = 1; respawn(h); }           // reinforcements: back in with one life
     else { h.obj++; addScore(h, PTS.wave, false); }
     gain(h, 2, 'wave');
   }
+  if (boss && !offerPerks(w)) say('wave_clear');
+}
+
+// ---------- upgrades (SPEC 13.4): "tag one to take it" ----------
+/** Three different upgrades (none at its limit) stand in a fan in front of the first living human: wave records
+ *  without a mind. They cannot be tagged for a moment, so the burst that felled the last drone does not choose. */
+function offerPerks(w) {
+  const pool = shuffled(PERK_IDS.filter((id) => w.perks[id] < PERKS[id].max)).slice(0, 3), ids = [];
+  const h = humans().find((q) => q.alive && !q.away) || humans()[0], r = H.world === 'sim' ? PERK_SIM_R : spaceOf(H.set).near + 1;
+  if (!pool.length || !h) return false;
+  pool.forEach((id, i) => {
+    const b = (h.yaw + (i - (pool.length - 1) / 2) * PERK_FAN) * U.DEG, x = h.x + Math.sin(b) * r, z = h.z - Math.cos(b) * r;
+    const at = H.world === 'sim' ? Arena.collide('sim', x, z) : { x, z };
+    const t = newPlayer('b' + (++botSeq), { name: PERKS[id].name.toUpperCase(), bot: 1, wave: true, perk: id, hp: 1, hpMax: 1, x: at.x, z: at.z,
+      yaw: U.bearing(at.x, at.z, h.x, h.z), guardUntil: H.now + PERK_ARM });
+    H.players.set(t.id, t); ids.push(t.id);
+  });
+  w.pick = PICK_S; w.next = PICK_S + PERK_NEXT;
+  emit('perk', { op: 'offer', ids });
+  say('perk');
+  return true;
+}
+/** The pick is over: all the targets leave at once. */
+function endPick(w) {
+  w.pick = 0;
+  for (const q of everyone()) if (q.perk) H.players.delete(q.id);
+}
+/** Medic: full health and a life back (never more than a fresh start); whoever is out comes back. */
+function patchUp(h) {
+  if (h.out) { h.out = false; h.lives = 1; respawn(h); return; }
+  h.lives = Math.min(MODES.horde.lives, h.lives + 1);
+  if (h.alive) h.hp = RULES.hp;
+}
+/** A person's shot hit a target: the whole squad has the upgrade. No tag: nothing is scored and nobody is told of one. */
+function takePerk(p, t) {
+  const w = H.ents.wave;
+  w.perks[t.perk]++;
+  if (t.perk === 'medic') for (const h of humans()) patchUp(h);
+  emit('perk', { op: 'take', id: t.perk, by: p.id, at: P3(t.x, CHEST_Y, t.z) });
+  endPick(w); w.next = PERK_NEXT;
 }
 function tickHorde() {
   const w = H.ents.wave, hs = humans().filter((h) => !h.away);
   if (!hs.length || hs.every((h) => h.out)) { endMatch('wiped'); return; }
+  if (w.pick > 0 && (w.pick = Math.max(0, w.pick - STEP)) < 1e-6) { endPick(w); emit('perk', { op: 'gone' }); }
   if (w.next > 0) {
     w.next = Math.max(0, w.next - STEP);
     if (w.next < 1e-6) startWave(w);
@@ -1156,13 +1287,17 @@ function tickHorde() {
 
 // ---------- the fixed step ----------
 function tickPlayers() {
+  const heal = !noHeal(H.set, H.endsAt - H.now);
   for (const p of everyone()) {
+    if (p.perk) continue;
     if (!p.alive) {
       if (p.wave) { if (due(p.removeAt)) removeBotRec(p); continue; }
       if (p.out || !due(p.respawnAt)) continue;
       respawn(p);
     }
     if (p.shield > p.armor && due(p.shieldUntil)) { p.shield = p.armor; p.shieldUntil = 0; }   // the timed part ends, armor stays
+    // out of fire for a while: health grows back (never a wave drone's, never in the final minute)
+    if (heal && !p.wave && p.hp < RULES.hp && H.now - p.hurtAt >= RULES.regenDelay - 1e-6) p.hp = Math.min(RULES.hp, p.hp + RULES.regenRate * STEP);
     if (!p.away && p.energy < RULES.energyMax) {
       p.energyT += STEP;
       if (p.energyT >= RULES.energyEvery - 1e-6) { p.energyT = 0; gain(p, 1, 'time'); }
@@ -1177,6 +1312,7 @@ function tickPlay() {
   tickPlayers(); tickFx(); tickTurrets(); tickDrops();
   if (H.set.mode === 'zone') tickZone();
   if (H.set.mode === 'horde') tickHorde();
+  if (oneLife(H.set)) tickLast();
   tickClock();
 }
 function step() {
@@ -1208,7 +1344,7 @@ function wipe() {
   H.players.clear(); H.gone.clear(); H.byPid.clear();
   clearMatch();
   H.phase = 'lobby'; H.origin = null; H.centre.x = 0; H.centre.z = 0;
-  botSeq = 0; turretSeq = 0; dropSeq = 0; matchN = 0; lastWall = null; acc = 0; stepN = 0; H.now = 0; lobbyAt = 0;
+  botSeq = 0; turretSeq = 0; dropSeq = 0; matchN = 0; skipTo = 0; lastWall = null; acc = 0; stepN = 0; H.now = 0; lobbyAt = 0;
   botCall('reset');
 }
 
@@ -1257,7 +1393,8 @@ export const Host = {
   onPeer(id, what) {
     if (this.active && what === 'close') dropPlayer(id);
   },
-  /** Host-only lobby settings: mode, mins, world, botCount, botLevel, hit, space, fair (stock blasters, no boosts). */
+  /** Host-only lobby settings: mode, mins, world, botCount, botLevel, hit, space, fair (stock blasters, no boosts),
+   *  lives (0 respawn, 1 one life each: ffa and team only). */
   setOption(key, value) {
     if (!this.active || H.phase !== 'lobby') return false;
     const before = H.set.mode;
@@ -1300,6 +1437,19 @@ export const Host = {
     const p = H.players.get(id);
     if (!this.active || !p || !p.alive || !Number.isFinite(x) || !Number.isFinite(z)) return false;
     place(p, x, z, Number.isFinite(yaw) ? yaw : p.yaw);
+    return true;
+  },
+  /** The person who runs the match ends it now (SPEC 13.11): a proper end with reason 'quit', so everybody gets the
+   *  results and is paid for what they did. True when a running match was ended. */
+  endNow() {
+    if (!this.active || H.phase !== 'play' || M.ending) return false;
+    endMatch('quit');
+    return true;
+  },
+  /** Test hook (SPEC 13.3), only with ?test=1 (ctx.G.test): the next wave that starts is wave n. True when it took. */
+  skipToWave(n) {
+    if (!this.active || !ctx.G || !ctx.G.test || !(n >= 1)) return false;
+    skipTo = Math.min(999, Math.floor(n));
     return true;
   },
   /** After a match: everyone back to the lobby with the same settings. Solo practice starts again straight away. */

@@ -2,8 +2,9 @@
 // Two instanced meshes draw everything: one premultiplied-alpha particle batch (a particle can go from additive fire
 // to occluding smoke inside a single draw call) and one batch of pixel-sized digits. One pooled PointLight.
 // Nothing allocates per frame: particles live in flat Float32Array pools and are written into one instance buffer.
-import { WEAPONS, TEAM, HOSTILE, FRIENDLY, EYE, BEAMS } from '../core/const.js';
-import { clamp, DEG, makeRng } from '../core/util.js';
+import { WEAPONS, TEAM, HOSTILE, FRIENDLY, EYE, BEAMS, BOSSES, PERKS } from '../core/const.js';
+import { clamp, DEG, makeRng, located } from '../core/util.js';
+import { Lock } from './lock.js';
 
 const TAU = Math.PI * 2;
 const sat = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
@@ -827,6 +828,102 @@ function killBurst(x, z, c, me) {
   pulseLight(x, y, z, c, 2.4, 9, 0.28);
 }
 
+/** A boss goes down (SPEC 13.7): everything a drone's burst has, at the boss's size k, and then it keeps going while the
+ *  big rig sinks - pops up the body, and a column of light with a last wide ring when it comes apart. */
+function bossBurst(x, z, c, k) {
+  const g = P.glow, d = g.d, y = 1.05 * k, end = 0.95;
+  let o;
+  A[0] = lerp3(1, c[0], 0.4); A[1] = lerp3(1, c[1], 0.4); A[2] = lerp3(1, c[2], 0.4);
+  backing(x, y, z, 5.5 * k, 1.3, 0);
+  for (let i = 0; i < 3; i++) {                              // three rings run out over the ground, the last with the column
+    o = emit(g, SPR.ring, RAMP.ring, x, 0.05, z, 0.7 + 0.12 * i, 0.8 * k, (5 + 3.5 * i) * k);
+    axis(d, o, M_PLANE, 0, 1, 0); d[o + GROW] = 2.4; d[o + AGE] = -(i < 2 ? 0.14 * i : end); tint(d, o, i === 2 ? A : c, 1.15);
+  }
+  o = emit(g, SPR.glow, RAMP.flash, x, y, z, 0.24, 4.2 * k, 2.4 * k); tint(d, o, c, 1.2); d[o + HOTK] = 1.5;
+  o = emit(g, SPR.flare, RAMP.flash, x, y, z, 0.2, 5 * k, 2 * k); tint(d, o, A, 1.25); d[o + ROT] = rng() * TAU; d[o + HOTK] = 1.6;
+  o = emit(g, SPR.ring, RAMP.ring, x, y, z, 0.32, 0.8 * k, 4.2 * k); d[o + GROW] = 2.6; tint(d, o, A, 1.15);
+  sparks(g, many(56), RAMP.tspark, x, y, z, 0, 1, 0, 1.8, 4, 15, 0.45, 1.25, 0.062, c, 1.2, 0, 9, 0.4);
+  for (let i = 0; i < 5; i++) {                              // charge lets go up the body, one pop after another
+    const t = 0.12 + 0.17 * i + rnd(0, 0.06), a = rng() * TAU, r = 0.32 * k, px = x + Math.cos(a) * r, pz = z + Math.sin(a) * r, py = rnd(0.5, 1.55) * k;
+    o = emit(g, SPR.glow, RAMP.flash, px, py, pz, 0.16, 1.9 * k, 0.9 * k); tint(d, o, A, 1.2); d[o + AGE] = -t; d[o + HOTK] = 1.4;
+    o = emit(g, SPR.flare, RAMP.flash, px, py, pz, 0.13, 2.4 * k, 0.8 * k); tint(d, o, A, 1.2); d[o + AGE] = -t; d[o + ROT] = rng() * TAU; d[o + HOTK] = 1.5;
+    sparks(g, many(9), RAMP.tspark, px, py, pz, Math.cos(a), 0.5, Math.sin(a), 1.1, 3, 9, 0.3, 0.8, 0.05, c, 1.15, t, 9, 0.35);
+  }
+  let n = S.q > 0 ? 9 : 4;
+  for (let i = 0; i < n; i++) {                              // a cloud of light that thins out
+    randSphere(D);
+    o = emit(g, i & 1 ? SPR.smokeA : SPR.smokeB, RAMP.fade, x + D[0] * 0.3 * k, rnd(0.5, 1.6) * k, z + D[2] * 0.3 * k, rnd(0.6, 0.95), 0.9 * k, rnd(1.7, 2.4) * k);
+    vel(d, o, D[0] * 2.2, rnd(0.4, 1.8), D[2] * 2.2); d[o + DRAG] = 2; d[o + GROW] = 2.2; d[o + ROT] = rng() * TAU; d[o + SPIN] = rnd(-1.2, 1.2);
+    tint(d, o, c, 0.6); d[o + HOTK] = 0.35; d[o + ALPHA] = 0.85; d[o + AGE] = -rnd(0, 0.5);
+  }
+  n = many(18);
+  for (let i = 0; i < n; i++) {                              // glowing fragments that arc out and bounce
+    randSphere(D);
+    o = emit(g, SPR.dot, RAMP.mote, x, rnd(0.7, 1.5) * k, z, rnd(0.8, 1.5), rnd(0.13, 0.22), 0.06);
+    vel(d, o, D[0] * rnd(3, 8), Math.abs(D[1]) * 6 + 2, D[2] * rnd(3, 8)); d[o + GRAV] = 11; d[o + BOUNCE] = 0.45; d[o + DRAG] = 0.4; tint(d, o, A, 1.2); d[o + HOTK] = 1.3;
+    d[o + AGE] = -(i & 1 ? end : 0);
+  }
+  // the end: a column of light where it stood, and shards rising out of what is left
+  o = emit(g, SPR.beam, RAMP.beam, x, 2.2 * k, z, 0.75, 2.2 * k, 0.5); axis(d, o, M_AXIS, 0, 1, 0); d[o + STRETCH] = 4.4 * k; d[o + MINPX] = 3; tint(d, o, c, 1.1); d[o + HOTK] = 0.3; d[o + AGE] = -end;
+  o = emit(g, SPR.beam, RAMP.beam, x, 2.2 * k, z, 0.5, 0.5 * k, 0.06); axis(d, o, M_AXIS, 0, 1, 0); d[o + STRETCH] = 4.4 * k; d[o + MINPX] = 1.6; tint(d, o, A); d[o + HOTK] = 1.6; d[o + AGE] = -end;
+  o = emit(g, SPR.glow, RAMP.flash, x, y * 0.8, z, 0.3, 4.6 * k, 2.2 * k); tint(d, o, A, 1.2); d[o + HOTK] = 1.5; d[o + AGE] = -end;
+  n = many(26);
+  for (let i = 0; i < n; i++) {
+    const a = rng() * TAU, r = rnd(0.1, 0.5) * k;
+    o = emit(g, SPR.streak, RAMP.mote, x + Math.cos(a) * r, rnd(0.2, 1.6) * k, z + Math.sin(a) * r, rnd(0.6, 1.2), rnd(0.05, 0.085), 0.02);
+    vel(d, o, Math.cos(a) * 0.5, rnd(2, 5), Math.sin(a) * 0.5); axis(d, o, M_AXIS, 0, 1, 0);
+    d[o + STRETCH] = rnd(0.4, 0.8); d[o + DRAG] = 1.1; d[o + FLICK] = 0.3; d[o + MINPX] = 1.6; d[o + AGE] = -(end + rnd(0, 0.2)); tint(d, o, c, 1.1);
+  }
+  if (!S.ar) dustRing(x, z, S.q > 0 ? 10 : 6, 4.2, 0.9 * k, 0.4);
+  pulseLight(x, y, z, c, 4.2, 16, 0.55);
+  shake(0.55, x, y, z, 6);
+}
+
+/** An upgrade is taken (SPEC 13.4): rings in its colour run out from where it hung, level with it and on the ground. */
+function perkBurst(x, y, z, c) {
+  const g = P.glow, d = g.d;
+  let o;
+  A[0] = lerp3(1, c[0], 0.45); A[1] = lerp3(1, c[1], 0.45); A[2] = lerp3(1, c[2], 0.45);
+  backing(x, y, z, 3.2, 0.7, 0);
+  for (let i = 0; i < 2; i++) {                              // two flat rings at its height, one after the other
+    o = emit(g, SPR.ring, RAMP.ring, x, y, z, 0.55 + 0.15 * i, 0.4, 5.2 + 2.2 * i);
+    axis(d, o, M_PLANE, 0, 1, 0); d[o + GROW] = 2.4; d[o + AGE] = -0.1 * i; tint(d, o, i ? A : c, 1.2); d[o + HOTK] = 1.2;
+  }
+  o = emit(g, SPR.ring, RAMP.ring, x, 0.05, z, 0.6, 0.5, 4.4); axis(d, o, M_PLANE, 0, 1, 0); d[o + GROW] = 2.2; tint(d, o, c, 1.1);
+  o = emit(g, SPR.ring, RAMP.ring, x, y, z, 0.34, 0.4, 2.6); d[o + GROW] = 2.6; tint(d, o, A, 1.2);        // and one facing me
+  o = emit(g, SPR.glow, RAMP.flash, x, y, z, 0.22, 2.6, 1.3); tint(d, o, c, 1.2); d[o + HOTK] = 1.4;
+  o = emit(g, SPR.flare, RAMP.flash, x, y, z, 0.18, 3.2, 1.2); tint(d, o, A, 1.25); d[o + ROT] = rng() * TAU; d[o + HOTK] = 1.6;
+  let n = many(26);
+  for (let i = 0; i < n; i++) {                              // a wheel of sparks, level with the ring
+    const a = (i + rng()) / n * TAU, ca = Math.cos(a), sa = Math.sin(a), sp = rnd(4.5, 8);
+    o = emit(g, SPR.streak, RAMP.tspark, x + ca * 0.25, y + rnd(-0.06, 0.06), z + sa * 0.25, rnd(0.3, 0.6), rnd(0.045, 0.065), 0.02);
+    vel(d, o, ca * sp, rnd(-0.3, 0.9), sa * sp); axis(d, o, M_VEL, ca, 0, sa);
+    d[o + ASPECT] = 2.2; d[o + STRETCH] = 0.04; d[o + GRAV] = 2.5; d[o + DRAG] = 2.4; d[o + FLICK] = 0.25; tint(d, o, c, 1.2);
+  }
+  n = many(10);
+  for (let i = 0; i < n; i++) {                              // stars that hang and twinkle
+    const a = rng() * TAU, r = rnd(0.2, 0.9);
+    o = emit(g, SPR.flare, RAMP.mote, x + Math.cos(a) * r, y + rnd(-0.4, 0.5), z + Math.sin(a) * r, rnd(0.5, 1.0), rnd(0.18, 0.4), 0.06);
+    vel(d, o, Math.cos(a) * 0.8, rnd(0.6, 1.8), Math.sin(a) * 0.8);
+    d[o + DRAG] = 1.4; d[o + FLICK] = 0.5; d[o + ROT] = rng() * TAU; d[o + SPIN] = rnd(-3, 3); d[o + AGE] = -rng() * 0.15; tint(d, o, A, 1.15); d[o + HOTK] = 1.4;
+  }
+  pulseLight(x, y, z, c, 2.8, 10, 0.4);
+}
+/** Where an upgrade target appears: a short shimmer in its colour, rising through the place the canister takes. */
+function perkShimmer(x, z, c) {
+  const g = P.glow, d = g.d;
+  let o = emit(g, SPR.ring, RAMP.ring, x, 0.05, z, 0.6, 1.6, 0.5); axis(d, o, M_PLANE, 0, 1, 0); tint(d, o, c, 1.1);      // a ring closing in
+  o = emit(g, SPR.beam, RAMP.beam, x, 1.3, z, 0.6, 0.9, 0.2); axis(d, o, M_AXIS, 0, 1, 0); d[o + STRETCH] = 2.6; d[o + MINPX] = 2.4; tint(d, o, c, 1.1); d[o + HOTK] = 0.3;
+  o = emit(g, SPR.glow, RAMP.flash, x, 1.1, z, 0.35, 0.6, 1.8); tint(d, o, c); d[o + ALPHA] = 0.7; d[o + SOFTG] = 0.3;
+  const n = many(12);
+  for (let i = 0; i < n; i++) {
+    const a = rng() * TAU, r = rnd(0.15, 0.5);
+    o = emit(g, SPR.streak, RAMP.mote, x + Math.cos(a) * r, rnd(0.05, 0.9), z + Math.sin(a) * r, rnd(0.4, 0.8), rnd(0.03, 0.05), 0.02);
+    vel(d, o, 0, rnd(1.2, 3), 0); axis(d, o, M_AXIS, 0, 1, 0);
+    d[o + STRETCH] = rnd(0.16, 0.4); d[o + DRAG] = 1; d[o + FLICK] = 0.35; d[o + AGE] = -rng() * 0.2; d[o + MINPX] = 1.5; tint(d, o, c, 1.1);
+  }
+}
+
 /** My own tag, seen from inside: sparks leave in every direction, none of them through the camera. */
 function burstAway(x, z, c) {
   const g = P.glow, d = g.d, n = many(30);
@@ -1032,8 +1129,9 @@ const seenH = new Map(), seenD = new Map();                 // per-frame event c
 // Numbers never cover what I am aiming at. Actors shows a nameplate with an hp bar on whoever I hurt (SPEC 6.8), in
 // pixels above a point over the head: the number pops up at the right end of that plate (its metrics are mirrored
 // here) and its stack grows upwards from there. Targets without a plate get their numbers straight above them.
-const N_NONE = 0, N_PLATE = 1, N_MARK = 2, N_FREE = 3;      // anchor kinds: actor with a plate, AR marker, no plate
-const PLATE_Y = 2.0, MARK_Y = 2.15, PL = new Float32Array(2);
+const N_NONE = 0, N_PLATE = 1, N_MARK = 2, N_FREE = 3, N_BOSS = 4;      // anchor kinds: actor with a plate, AR marker, no plate, boss
+const BOSS_NUM_Y = 1.5, BOSS_NUM_X = 0.66;                  // a boss's numbers hang beside its shoulder (x its size): its card can be off the stage
+const PLATE_Y = 2.0, MARK_Y = 2.15, PL = new Float32Array(2), NK = new Float64Array(1);      // NK = size of the boss anchorOf just found
 /** Nameplate of a target `dist` metres away -> PL = [half width, height of its centre line], px from the anchor. */
 function plateBox(kind, dist) {
   let sc;
@@ -1047,6 +1145,8 @@ function anchorOf(id, out) {
   if (p) {
     const mark = S.ar && !(p.bot > 0);                      // a real person in AR is a floating marker
     out[0] = p.rx !== undefined ? p.rx : p.x; out[1] = mark ? MARK_Y : PLATE_Y; out[2] = p.rz !== undefined ? p.rz : p.z;
+    if (mark && Lock.on(id)) Lock.anchor(id, out[0], MARK_Y, out[2], located(p), out);      // the camera has them: beside the plate over the person (SPEC 13.10)
+    if (p.bot > 0 && own(BOSS_K, p.boss)) { NK[0] = BOSS_K[p.boss]; out[1] = BOSS_NUM_Y * NK[0]; return N_BOSS; }
     return mark ? N_MARK : N_PLATE;
   }
   const ts = G.ents && G.ents.turrets;
@@ -1059,7 +1159,7 @@ function follow(m) {
   if (!anchorOf(m.id, A)) { m.follow = false; return; }
   const dx = A[0] - m.x, dz = A[2] - m.z;
   if (dx * dx + dz * dz > 9) { m.follow = false; return; }
-  m.x = A[0]; m.z = A[2];
+  m.x = A[0]; m.y = A[1]; m.z = A[2];
 }
 function addNumber(id, amount, head, kill) {
   amount = Math.round(amount);
@@ -1088,13 +1188,14 @@ function addNumber(id, amount, head, kill) {
   }
   m.on = true; m.id = id; m.val = clamp(amount, 1, 9999); m.head = head; m.kill = kill; m.t0 = S.time; m.age = 0; m.pop = 0;
   m.lift = 0; m.shown = 0; m.jx = rnd(-0.32, 0.32);
-  m.x = A[0]; m.y = A[1]; m.z = A[2]; m.kind = kind; m.follow = kind !== N_NONE && !kill;
+  m.x = A[0]; m.y = A[1]; m.z = A[2]; m.kind = kind; m.k = kind === N_BOSS ? NK[0] : 1; m.follow = kind !== N_NONE && !kill;
   m.life = kill ? 1.25 : 0.95;
 }
-const DIG = new Int8Array(4);
-/** Age one number and work out where it hangs this frame (m.h, m.rise, m.top in px above its anchor). */
-function placeNumber(m, base, ease) {
-  const dt = S.dt;
+const DIG = new Int8Array(4), NF = new Float64Array(3);    // NF = [digit height in px, stack easing, px per unit of view tangent] of this frame
+/** Age one number and work out where it hangs this frame (m.h, m.rise, m.top in px above its anchor).
+ *  The frame's scalars come from NF, not as arguments: V8 boxes a float argument of a call it does not inline. */
+function placeNumber(m) {
+  const dt = S.dt, base = NF[0], ease = NF[1];
   m.age += dt; m.pop += dt; m.shown += (m.lift - m.shown) * ease;
   if (m.age >= m.life) { m.on = false; return; }
   follow(m);
@@ -1104,14 +1205,16 @@ function placeNumber(m, base, ease) {
   const drift = h0 * 0.9 * (1 - Math.exp(-m.age * 3.2)) + m.shown * base * 1.5;
   m.h0 = h0; m.h = h0 * pop;
   if (m.kind === N_PLATE || m.kind === N_MARK) { plateBox(m.kind, dist); m.side = PL[0] + 7; m.rise = PL[1] + drift; }
+  else if (m.kind === N_BOSS) { m.side = BOSS_NUM_X * m.k / Math.max(1, dist) * NF[2] + 6; m.rise = drift; }
   else { m.side = -1; m.rise = h0 * 0.6 + drift; }
   m.top = m.rise + h0 * 0.75;
 }
 function writeNumbers() {
-  const out = S.numBuf.array, View = S.View;
-  const base = clamp(View.h * 0.056, 20, 44);            // digit height in CSS px before distance / emphasis
-  const ease = 1 - Math.exp(-S.dt * 16);
-  for (let i = 0; i < NUM_MAX; i++) if (NUMS[i].on) placeNumber(NUMS[i], base, ease);
+  const out = S.numBuf.array;
+  NF[0] = clamp(S.View.h * 0.056, 20, 44);               // digit height in CSS px before distance / emphasis
+  NF[1] = 1 - Math.exp(-S.dt * 16);
+  NF[2] = S.R.camera ? 0.5 * S.View.h * S.R.camera.projectionMatrix.elements[5] : S.View.h;
+  for (let i = 0; i < NUM_MAX; i++) if (NUMS[i].on) placeNumber(NUMS[i]);
   let n = 0;
   for (let i = 0; i < NUM_MAX; i++) {
     const m = NUMS[i];
@@ -1172,10 +1275,15 @@ function writeAmbient(out, n) {
 /** Display colour of a player relative to me (SPEC 2). */
 function colourOf(p) {
   if (!p) return HOSTILE_C;
+  if (own(BOSS_C, p.boss)) return BOSS_C[p.boss];
   if (p.team) return TEAM_C[p.team] || HOSTILE_C;
   return p.foe ? HOSTILE_C : FRIEND_C;
 }
 const HOSTILE_C = rgb(HOSTILE.int), FRIEND_C = rgb(FRIENDLY.int), TEAM_C = { 1: rgb(TEAM[1].int), 2: rgb(TEAM[2].int) };
+const BOSS_C = {}, BOSS_K = {}, PERK_C = {};                // Last Stand (SPEC 13): a boss and an upgrade keep their own colour; BOSS_K = a boss's size
+for (const b of BOSSES) { BOSS_C[b.id] = rgb(b.tint); BOSS_K[b.id] = clamp(+b.size || 1.8, 1, 3); }
+for (const id of Object.keys(PERKS)) PERK_C[id] = rgb(PERKS[id].tint);
+const own = (o, k) => typeof k === 'string' && Object.prototype.hasOwnProperty.call(o, k);
 
 /** Where my own bolts start: the viewmodel muzzle, else just below-right of the eye. */
 function myMuzzle(e, out) {
@@ -1288,11 +1396,36 @@ function onKill(e) {
   const p = S.G.players.get(e.to), me = S.G.self;
   if (e.mine) upgradeNumber(e.to, !!e.head, true);
   if (!p) { if (e.me && me) killBurst(me.x, me.z, FRIEND_C, true); return; }
-  killBurst(p.rx !== undefined ? p.rx : p.x, p.rz !== undefined ? p.rz : p.z, colourOf(p), !!e.me);
+  if (p.perk) return;                                       // an upgrade target is taken, not tagged out (SPEC 13.4)
+  const x = p.rx !== undefined ? p.rx : p.x, z = p.rz !== undefined ? p.rz : p.z, boss = !e.me && own(BOSS_C, p.boss);
+  if (boss) bossBurst(x, z, BOSS_C[p.boss], BOSS_K[p.boss]); else killBurst(x, z, colourOf(p), !!e.me);
+}
+const PEND = [null, null, null, null], PD = new Float64Array(1);      // offered targets not in my state yet, and how long to keep looking
+/** Shimmer on every pending target that has arrived; true while some are still missing. */
+function shimmerPending() {
+  const ps = S.G.players;
+  let left = false;
+  for (let i = 0; i < PEND.length; i++) {
+    const id = PEND[i], p = id === null ? undefined : ps.get(id);
+    if (id === null) continue;
+    if (!p) { left = true; continue; }
+    PEND[i] = null;
+    if (own(PERK_C, p.perk)) perkShimmer(p.rx !== undefined ? p.rx : p.x, p.rz !== undefined ? p.rz : p.z, PERK_C[p.perk]);
+  }
+  return left;
+}
+/** Upgrades (SPEC 13.4): {op: 'offer', ids} -> a shimmer where each target appears; {op: 'take', id, at} -> the ring burst. */
+function onPerk(e) {
+  if (!S.ready || !e) return;
+  if (e.op === 'take') { if (own(PERK_C, e.id) && vec3of(e.at, A)) perkBurst(A[0], clamp(A[1], 0.3, 3), A[2], PERK_C[e.id]); return; }
+  if (e.op !== 'offer' || !Array.isArray(e.ids)) return;
+  for (let i = 0; i < PEND.length; i++) PEND[i] = i < e.ids.length && typeof e.ids[i] === 'string' ? e.ids[i] : null;
+  PD[0] = shimmerPending() ? S.time + 0.6 : 0;
 }
 function onSpawn(e) {
   if (!S.ready || !e || typeof e.x !== 'number') return;
   const p = S.G.players.get(e.id);
+  if (p && p.perk) return;                                  // an upgrade target shimmers in (see onPerk)
   spawnBeam(e.x, e.z, e.me ? (p && p.team ? TEAM_C[p.team] : ICE) : colourOf(p), !!e.me);
 }
 function onDrop(e) {
@@ -1327,6 +1460,7 @@ function clearAll() {
   P.decal.n = P.smoke.n = P.glow.n = 0; trN = 0;
   for (let i = 0; i < NUM_MAX; i++) NUMS[i].on = false;
   lastHit.clear(); seenH.clear(); seenD.clear();
+  PEND.fill(null); PD[0] = 0;
   S.lightPeak = 0; S.light.intensity = 0;
   S.count = S.digits = 0; S.inst.instanceCount = 0; S.numInst.instanceCount = 0; S.mesh.visible = S.numMesh.visible = false;
 }
@@ -1394,14 +1528,14 @@ export const Fx = {
     ATLAS = buildAtlas(THREE);
     P.decal = makePool(CAP.decal, false); P.smoke = makePool(CAP.smoke, true); P.glow = makePool(CAP.glow, false);
     for (let i = 0; i < TRACER_MAX; i++) TRC.push({ x: 0, y: 0, z: 0, dx: 0, dy: 0, dz: 1, len: 0, head: 0, age: 0, style: 0, speed: 0, bolt: 0, trail: 0, linger: 0, core: 0, halo: 0, glow: 0, k: 1, c: WHITE });
-    for (let i = 0; i < NUM_MAX; i++) NUMS.push({ on: false, id: null, val: 0, head: false, kill: false, t0: 0, age: 0, pop: 0, life: 1, lift: 0, shown: 0, x: 0, y: 0, z: 0, jx: 0, kind: 0, follow: false, h: 0, h0: 0, rise: 0, top: 0, side: -1 });
+    for (let i = 0; i < NUM_MAX; i++) NUMS.push({ on: false, id: null, val: 0, head: false, kill: false, t0: 0, age: 0, pop: 0, life: 1, lift: 0, shown: 0, x: 0, y: 0, z: 0, jx: 0, kind: 0, k: 1, follow: false, h: 0, h0: 0, rise: 0, top: 0, side: -1 });
     const mr = makeRng(0x0d057);
     for (let i = 0; i < MOTE.length; i++) MOTE[i] = mr();
     S.q = clamp(R.quality == null ? 2 : R.quality | 0, 0, 2);
     buildMeshes(THREE, R);
     const bus = ctx.bus;
     bus.on('shot', onShot); bus.on('hitconfirm', onHitConfirm); bus.on('damage', onDamage); bus.on('kill', onKill);
-    bus.on('spawn', onSpawn); bus.on('drop', onDrop); bus.on('boom', onBoom); bus.on('turret', onTurret);
+    bus.on('spawn', onSpawn); bus.on('drop', onDrop); bus.on('boom', onBoom); bus.on('turret', onTurret); bus.on('perk', onPerk);
     bus.on('phase', (e) => { if (e && (e.to === 'countdown' || e.to === 'home' || e.to === 'lobby')) clearAll(); });
     S.ready = true;
   },
@@ -1414,6 +1548,7 @@ export const Fx = {
     if (seenD.size) seenD.clear();
     if (frozen && S.frame > 0) return;                        // a paused practice match stands still, flicker and all
     S.dt = sdt; S.time += sdt; S.frame++;
+    if (PD[0] > 0 && (!shimmerPending() || S.time > PD[0])) PD[0] = 0;
     stepPool(P.decal); stepPool(P.smoke); stepPool(P.glow);
     const out = S.buf.array;
     let n = writePool(P.decal, out, 0);
@@ -1435,5 +1570,5 @@ export const Fx = {
     return S.ready ? { instances: S.count, digits: S.digits, decals: P.decal.n, smoke: P.smoke.n, glow: P.glow.n, tracers: trN,
       drawCalls: (S.mesh.visible ? 1 : 0) + (S.numMesh.visible ? 1 : 0), triangles: (S.count + S.digits) * 2, quality: S.q, ar: S.ar } : null;
   },
-  _debug: { S, P, SPR, atlas: () => ATLAS, AW, AH },
+  _debug: { S, P, SPR, atlas: () => ATLAS, AW, AH, F: { PX, PY, PZ, AGE, S1, TR, TG, TBL, SPRITE, STRIDE } },
 };

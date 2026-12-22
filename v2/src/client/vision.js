@@ -8,7 +8,9 @@
 //   Vision.state               'off' | 'loading' | 'on' | 'failed'
 //   Vision.why                 '' or why it failed: 'load' (could not fetch or start) | 'slow' (phone too slow) | 'error'
 //   Vision.seen                true: a person is in the sights | false: nobody is | null: not known (yet)
-//   Vision.box                 the person in the sights as {x, y, w, h, score} in stage px (for a lock cue), or null
+//   Vision.box                 the person in the sights as {x, y, w, h, score, cut} in stage px, or null; a new object every
+//                              pass. cut: the top or a side of the box lies on the edge of what the pass looked at, so the
+//                              head or the middle of the person is not where the box says (SPEC 13.10)
 //
 // How it looks: only the middle of the picture matters, so each pass feeds the detector a square cut out around the
 // crosshair — the full height of the view, then a tight cut for people far away, then (when aiming down sights) a
@@ -29,12 +31,13 @@ const MAX_GAP = 1.0;      // ... and never less often than this
 const DUTY = 0.22;        // share of the main thread the detector may take
 const SLOW_MS = 170;      // a phone whose passes cost more than this cannot keep the game smooth: give up
 const SCORE = 0.32;
+const EDGE = 0.02;        // a box this close to the edge of the cut (share of its side) is cut off there
 
 /** The library is an ES module on a CDN; a computed specifier keeps the bundler from trying to inline it. */
 const load = (file) => import(LIB + '/' + file);
 
 let lib = null, detector = null, loading = null, canvas = null, ctx2d = null, video = null;
-let nextAt = 0, passAt = -9, turn = 0, cycle = 0, hitAt = -9, sinceHit = 0, errors = 0, lastScale = WIDE;
+let nextAt = 0, passAt = -9, turn = 0, cycle = 0, hitAt = -9, sinceHit = 0, errors = 0, lastScale = WIDE, wideMissAt = -9;
 const costs = [];
 
 const V = {
@@ -75,13 +78,19 @@ const V = {
     if (V.passes > 2) { costs.push(V.ms); if (costs.length > 9) costs.shift(); }      // the first passes compile shaders
     if (costs.length >= 6 && median(costs) > V.slowMs) { fail('slow'); return; }
     nextAt = now + Math.min(MAX_GAP, Math.max(MIN_GAP, (V.ms / 1000) / DUTY));
-    if (found) { hitAt = now; sinceHit = 0; lastScale = scale; V.seen = true; V.box = found; }
-    else if (++sinceHit >= list.length && now - hitAt >= HOLD) { V.seen = false; V.box = null; }
+    if (found) {
+      // Someone cut off by a tight cut is too big for it: the whole-height cut shows all of them, which is what a plate
+      // over their head needs. Go back to it, unless it has just failed to find them (a person half behind cover).
+      hitAt = now; sinceHit = 0; lastScale = found.cut && scale !== list[0] && now - wideMissAt > 2 ? list[0] : scale; V.seen = true; V.box = found;
+    } else {
+      if (scale === list[0]) wideMissAt = now;
+      if (++sinceHit >= list.length && now - hitAt >= HOLD) { V.seen = false; V.box = null; }
+    }
   },
 };
 
 function fail(why) { V.state = 'failed'; V.why = why; V.seen = null; V.box = null; return 'failed'; }
-function reset() { nextAt = 0; passAt = -9; turn = 0; cycle = 0; hitAt = -9; sinceHit = 0; errors = 0; costs.length = 0; V.seen = null; V.box = null; V.passes = 0; }
+function reset() { nextAt = 0; passAt = -9; turn = 0; cycle = 0; hitAt = -9; sinceHit = 0; errors = 0; wideMissAt = -9; costs.length = 0; V.seen = null; V.box = null; V.passes = 0; }
 function median(a) { const s = a.slice().sort((x, y) => x - y); return s[s.length >> 1]; }
 
 /** The cuts to look at, as fractions of the visible (unzoomed) picture height. */
@@ -130,7 +139,8 @@ function look(scale, zoom) {
   }
   if (!best) return null;
   const px = (side * cover) * zoom;                                    // the cut as it appears on the stage, px
-  return { x: View.w / 2 + (best.x - 0.5) * px, y: View.h / 2 + (best.y - 0.5) * px, w: best.w * px, h: best.h * px, score: bestScore };
+  const cut = best.y < EDGE || best.x < EDGE || best.x + best.w > 1 - EDGE;
+  return { x: View.w / 2 + (best.x - 0.5) * px, y: View.h / 2 + (best.y - 0.5) * px, w: best.w * px, h: best.h * px, score: bestScore, cut };
 }
 
 export { V as Vision };

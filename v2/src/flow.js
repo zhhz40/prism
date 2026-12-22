@@ -2,8 +2,10 @@
 import { G, setPhase, resetMatch, resetSelf } from './core/state.js';
 import { bus } from './core/bus.js';
 import { View } from './core/view.js';
+import { END_MOMENT } from './core/const.js';
 
 let M = null, dom = null, lastPractice = null, wake = null, aimAsked = false;
+let endFrom = -1;                      // G.now when a match I was in ended (-1 = no end moment to wait for)
 
 /** On a phone the phone itself is the aim, in both worlds: switch its motion sensors on. Asked once per session, from
  *  the tap that starts or joins a game where there is one (an iPhone answers only inside a tap). Never waited for:
@@ -21,11 +23,20 @@ async function keepAwake(on) {
   } catch (e) { /* not available */ }
 }
 
-function onPhase({ to }) {
+/** The win or lose moment plays over the live view (SPEC 13.5): the stage says so (data-moment="end") for as long as
+ *  the results wait. Checked once a frame, after the frame loop, so the mark goes in the frame the results open in. */
+function endMoment() {
+  if (Flow.endWait() > 0) { dom.stage.dataset.moment = 'end'; window.requestAnimationFrame(endMoment); }
+  else { delete dom.stage.dataset.moment; if (G.phase === 'end' && View.lock) View.setLock(false); }
+}
+
+function onPhase({ from, to }) {
   const inMatch = to === 'countdown' || to === 'play';
+  endFrom = to === 'end' && (from === 'countdown' || from === 'play') ? G.now : -1;
   dom.stage.dataset.phase = to;
+  endMoment();
   document.body.classList.toggle('ar', G.world === 'ar' && to !== 'home');
-  View.setLock(inMatch);
+  View.setLock(inMatch || Flow.endWait() > 0);                        // the moment plays in the match's landscape; the results open as the phone is held
   M.Input.setMode(inMatch ? 'play' : 'menu');
   M.Engine.setWorld(to === 'home' ? 'sim' : G.world);
   keepAwake(to !== 'home');
@@ -60,10 +71,20 @@ export const Flow = {
     } catch (e) { return false; }
   },
 
-  /** Solo match against drones. opts: {mode, world:'sim'|'ar', botCount, botLevel, mins}. Call from a click handler.
-   *  No world given = defaultWorld(). When the camera or motion sensors are refused the match runs on the range. */
+  /** Seconds until the results may open: the win or lose moment plays for END_MOMENT s from the moment the result
+   *  arrived (G.endAt; where Client set none for this match, the moment the phase turned). 0 outside that wait: a
+   *  match that was left or started again has no results to wait for. */
+  endWait() {
+    if (G.phase !== 'end' || endFrom < 0) return 0;
+    const at = G.endAt > 0 && G.endAt <= endFrom && endFrom - G.endAt < END_MOMENT ? G.endAt : endFrom;
+    return Math.max(0, Math.min(END_MOMENT, END_MOMENT - (G.now - at)));
+  },
+
+  /** Solo match against drones. opts: {mode, world:'sim'|'ar', botCount, botLevel, mins, lives: 0 respawn | 1 one life}.
+   *  Call from a click handler. No world given = defaultWorld(). When the camera or motion sensors are refused the
+   *  match runs on the range. */
   async practice(opts = {}) {
-    const set = { mode: 'ffa', mins: 5, world: this.defaultWorld(), botCount: 3, botLevel: 2, hit: 'both', space: (G.cfg && G.cfg.arSpace) || 'room', ...opts };
+    const set = { mode: 'ffa', mins: 5, lives: 0, world: this.defaultWorld(), botCount: 3, botLevel: 2, hit: 'both', space: (G.cfg && G.cfg.arSpace) || 'room', ...opts };
     this.reset();
     if (set.world === 'ar') {
       const s = await M.Sensors.prep({ camera: true, motion: true, gps: false });
@@ -83,13 +104,17 @@ export const Flow = {
     return true;
   },
 
-  /** Open an online lobby as host. Resolves with the 4-letter code. Throws with a readable message on failure. */
+  /** Open an online lobby as host. Resolves with the 4-letter code. Throws with a readable message on failure.
+   *  A game with friends in the real world starts as a short one-life round; on the range it starts with respawns
+   *  (SPEC 13.2). `set` (what the host chose last time) goes on top. */
   async host(set = {}) {
     this.reset();
     wantAim();                                                         // inside the tap, whichever world the match will use
     const code = await M.Net.host();
     G.role = 'host'; G.net.code = code;
-    M.Host.open({ mode: 'team', mins: 5, world: this.defaultWorld(), botCount: 0, botLevel: 2, hit: 'both', space: (G.cfg && G.cfg.arSpace) || 'room', ...set });
+    const world = set.world === 'sim' || set.world === 'ar' ? set.world : this.defaultWorld();
+    const round = world === 'ar' ? { lives: 1, mins: 3 } : { lives: 0, mins: 5 };
+    M.Host.open({ mode: 'team', ...round, world, botCount: 0, botLevel: 2, hit: 'both', space: (G.cfg && G.cfg.arSpace) || 'room', ...set });
     M.Net.send(M.Client.hello());
     M.Net.flush();
     return code;
@@ -118,6 +143,15 @@ export const Flow = {
   removeBot(id) { if (M.Host.active) M.Host.removeBot(id); },
   setTeam(team) { M.Client.setTeam(team); },
   pause(on) { G.paused = !!on; bus.emit('pause', { on: G.paused }); },
+
+  /** End the match I run (solo, or as the host) now: the results come up and everyone is paid for what they did, with
+   *  no win bonus (SPEC 13.11). With nothing to end (countdown, a guest) this is a plain leave. True when it ended one. */
+  endMatch() {
+    const mine = G.role === 'solo' || G.role === 'host';
+    if (mine && G.phase === 'play' && M.Host.active && M.Host.endNow()) { this.pause(false); return true; }
+    this.leave();
+    return false;
+  },
 
   /** Tear down any session without changing screen. */
   reset() {

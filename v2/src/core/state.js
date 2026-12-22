@@ -11,11 +11,14 @@ export const G = {
   meId: null,
   now: 0,                 // seconds, performance clock at frame start
   dt: 0,
-  set: { mode: 'ffa', mins: 5, world: 'sim', botCount: 3, botLevel: 2, hit: 'both', space: 'yard', fair: false },   // space: room | yard | field (real world); fair: stock blasters, no boosts
+  // space: room | yard | field (real world); fair: stock blasters, no boosts; lives: 0 = respawn, 1 = one life each (ask livesOf / oneLife)
+  set: { mode: 'ffa', mins: 5, world: 'sim', botCount: 3, botLevel: 2, hit: 'both', space: 'yard', fair: false, lives: 0 },
   clock: { left: 0, countdown: 0 },
+  noHeal: false,          // the final minute of a match against people: health no longer grows back (SPEC 13.1)
+  endAt: 0,               // G.now when the result arrived; 0 outside a finished match
   players: new Map(),     // id -> player view (SPEC 4.2)
   self: null,             // local player sim (SPEC 4.3) — created by resetSelf()
-  ents: { turrets: [], drops: [], zone: null, wave: null },
+  ents: { turrets: [], drops: [], zone: null, wave: null },   // wave: { n, left, next, boss (player id | null), perks { medic, overclock, plating, siphon }, pick }
   teamScore: { 1: 0, 2: 0 },
   lobby: { players: [], canStart: false, why: '' },
   result: null,
@@ -44,6 +47,7 @@ export function resetSelf(slots, marks) {
   G.self = {
     x: 0, z: 0, yaw: 0, pitch: 0, vx: 0, vz: 0, speed: 0,
     hp: RULES.hp, alive: true, respawnAt: 0, guard: false, shield: 0, overcharge: 0,
+    healing: false,                             // my health grew back within the last 0.4 s (not a respawn, not a med kit)
     slots: s, weapon: s[0], ammo: { [s[0]]: gunAt(s[0], m0).mag, [s[1]]: gunAt(s[1], m1).mag },
     marks: { [s[0]]: m0, [s[1]]: m1 },         // upgrade mark (1-3) of each carried blaster: use gunOf(G.self) for its numbers
     boosts: [],                                 // boost ids in effect this match (SPEC 12.4)
@@ -59,7 +63,7 @@ export function resetSelf(slots, marks) {
 }
 export function resetMatch() {
   G.players.clear(); G.ents = { turrets: [], drops: [], zone: null, wave: null };
-  G.teamScore = { 1: 0, 2: 0 }; G.result = null; G.clock = { left: 0, countdown: 0 }; G.paused = false;
+  G.teamScore = { 1: 0, 2: 0 }; G.result = null; G.clock = { left: 0, countdown: 0 }; G.paused = false; G.noHeal = false; G.endAt = 0;
 }
 export const me = () => G.players.get(G.meId) || null;
 /** The numbers of the blaster in hand of a self-shaped object (weapon + marks), upgrades included. */
@@ -71,5 +75,11 @@ export function isFoe(a, b) {
   if (a.team && b.team) return a.team !== b.team;
   return true;
 }
-/** The only way to change G.phase. Emits 'phase' {from, to}. */
-export function setPhase(to) { const from = G.phase; if (from === to) return; G.phase = to; bus.emit('phase', { from, to }); }
+/** The only way to change G.phase. Emits 'phase' {from, to}. The end moment and the no-healing minute end with their phase. */
+export function setPhase(to) {
+  const from = G.phase;
+  if (from === to) return;
+  if (from === 'end') G.endAt = 0;
+  if (to !== 'play') G.noHeal = false;
+  G.phase = to; bus.emit('phase', { from, to });
+}

@@ -13,7 +13,7 @@ import * as Econ from '../../src/core/economy.js';
 import { createNet } from '../../src/net/net.js';
 import { Host } from '../../src/host/host.js';
 import { Bots } from '../../src/host/bots.js';
-import { Client, matchOutcome, matchXp } from '../../src/client/client.js';
+import { Client, matchOutcome, matchXp, rayBody } from '../../src/client/client.js';
 
 const { EYE, RULES, WEAPONS, GADGETS, XP, LINES, MODES, BOOSTS, gunAt } = C;
 const near = (a, b, eps, msg = '') => assert.ok(Math.abs(a - b) <= eps, `${msg} expected ${b} +/- ${eps}, got ${a}`);
@@ -35,7 +35,7 @@ const SHAPES = {
   shot: 'by,w,o,d,len,pellet,mine,hit', hitconfirm: 'to,zone,dmg,kill,head', damage: 'to,by,amt,src,zone,hp,absorbed,me,mine,fromYaw',
   kill: 'by,to,src,head,streak,assists,first,mine,me,byName,toName', streak: 'n,label,line', spawn: 'id,x,z,yaw,me',
   reload: 'by,w,dur,mine', swap: 'by,w,mine', dry: '', gadget: 'by,g,from,to,dur,d,speed,maxT,mine', boom: 'kind,p,r', blind: 'id,dur,me',
-  turret: 'op,id,to,hit', drop: 'op,id,kind,x,z,eta,by,me', zone: 'op,team,x,z,mine', wave: 'n,count', say: 'line,text', energy: 'amt,why',
+  turret: 'op,id,to,hit', drop: 'op,id,kind,x,z,eta,by,me', zone: 'op,team,x,z,mine', wave: 'n,count,boss', perk: 'op,ids,id,by,at,mine', say: 'line,text', energy: 'amt,why',
   result: 'result', toast: 'text,kind', phase: 'from,to',
 };
 const misshapen = [];
@@ -126,6 +126,8 @@ function autoplay() {
   G.input.fire = off < 2.5;
 }
 const finite = (o, keys) => keys.every((k) => Number.isFinite(o[k]));
+/** XP for playing (and winning) a match of this length: a round shorter than 90 s pays its share (SPEC 13.2). */
+const basePay = (r, outcome) => (XP.played + (outcome === 'win' ? XP.win : 0)) * (Number.isFinite(r.secs) ? Math.min(1, r.secs / 90) : 1);
 
 /** The host acts on a message when it arrives but tells everyone at its next tick: allow that long to catch up. */
 const behind = new Map();
@@ -198,7 +200,7 @@ test('practice (free for all): a played match stays in step with the host and pa
   assert.ok(got('shot').some((e) => !e.mine && e.hit === null) && got('shot').some((e) => !e.mine), 'the drones shoot too');
   for (const e of got('say')) assert.equal(e.text, LINES[e.line]);
   // the pay-out
-  const outcome = matchOutcome(r, G.meId, 0), gained = XP.played + (outcome === 'win' ? XP.win : 0) + XP.tag * row.k + XP.assist * row.a + XP.head * row.heads;
+  const outcome = matchOutcome(r, G.meId, 0), gained = Math.round(basePay(r, outcome) + XP.tag * row.k + XP.assist * row.a + XP.head * row.heads);
   assert.equal(matchXp(r, row, outcome), gained); const level = C.levelForXp(gained), opens = [[2, 'Volt'], [3, 'Mk II upgrades'], [4, 'Longshot'], [8, 'Mk III upgrades']].filter((x) => x[0] <= level).map((x) => x[1]);
   assert.deepEqual(r.xp, { gained, before: 0, after: gained, levelBefore: 1, levelAfter: level, unlocked: opens });
   // cash: the match pay and a reward for every level gained, on the profile and saved
@@ -240,7 +242,7 @@ test('practice (hold the zone): my team, the zone and its lines', async () => {
   assert.deepEqual(G.teamScore, { 1: G.result.teamScore[1], 2: G.result.teamScore[2] });
   const outcome = matchOutcome(G.result, G.meId, team);
   assert.equal(outcome, G.result.winner.draw ? 'draw' : G.result.winner.team === team ? 'win' : 'lose');
-  assert.equal(G.result.xp.gained, XP.played + (outcome === 'win' ? XP.win : 0) + XP.tag * me.k + XP.assist * me.a + XP.head * me.heads + XP.zone * G.result.teamScore[team]);
+  assert.equal(G.result.xp.gained, Math.round(basePay(G.result, outcome) + XP.tag * me.k + XP.assist * me.a + XP.head * me.heads + XP.zone * G.result.teamScore[team]));
 });
 
 test('practice (last stand): lives run down with the host, the last one is called, and out means out', async () => {
@@ -262,8 +264,123 @@ test('practice (last stand): lives run down with the host, the last one is calle
   const lines = got('say').map((e) => e.line);
   assert.ok(lines.includes('wave') && lines.includes('last_life')); assert.equal(lines.pop(), 'lose');
   assert.ok(got('wave').length >= 1 && got('wave')[0].n === 1 && got('wave')[0].count === 4);
-  assert.equal(G.result.reason, 'wiped'); assert.equal(G.result.xp.gained, XP.played + XP.wave * G.result.waves + XP.tag * 0);
+  assert.equal(G.result.reason, 'wiped'); assert.equal(G.result.xp.gained, Math.round(basePay(G.result, 'lose') + XP.wave * G.result.waves + XP.boss * G.result.bosses));
   assert.equal(G.profile.stats.wins, 0); assert.equal(G.profile.stats.downs, 3); assert.equal(G.profile.stats.waves, G.result.waves);
+});
+
+// ------------------------------------------------------------------------------------------------ the feel round (SPEC 13)
+test('practice: health grows back out of fire, G.self.healing shows it, and the final minute stops it', async () => {
+  await practice({ mode: 'ffa', mins: 3, botCount: 0 });
+  run(RULES.countdown + 0.5);
+  const s = G.self, r = rec();
+  assert.equal(s.healing, false); assert.equal(G.noHeal, false); assert.equal(s.hp, RULES.hp);
+  r.hp = 40; r.hurtAt = Host.H.now;
+  run(RULES.regenDelay - 1); assert.equal(s.hp, 40, 'nothing for the first seconds out of fire'); assert.equal(s.healing, false);
+  let first = 0, full = 0, off = 0;
+  run(RULES.regenDelay + 60 / RULES.regenRate + 3, () => {
+    if (!first && s.hp > 40) first = T;
+    if (first && !full && s.hp >= RULES.hp) full = T;
+    if (first && !full && T - first > 0.05) off += s.healing ? 0 : 1;
+    assert.equal(G.noHeal, false);
+  });
+  assert.ok(first && full, 'back to full health'); near(full - first, 60 / RULES.regenRate, 0.4, 'at the pace of the rules');
+  assert.equal(off, 0, 'healing shows on every frame of the way up'); assert.equal(s.healing, false, 'and stops when I am whole'); assert.equal(s.hp, RULES.hp);
+  // the final minute: the host calls it, G.noHeal says so, and nothing grows back
+  Host.H.endsAt = Host.H.now + 60.6; run(1.2);
+  assert.equal(G.noHeal, true); assert.ok(G.clock.left < 60);
+  const lines = got('say').map((e) => e.line); assert.ok(lines.includes('final_min') && !lines.includes('one_min'), 'final minute instead of one minute: ' + lines.join(' '));
+  r.hp = 40; r.hurtAt = -99; run(3);
+  assert.equal(s.hp, 40); assert.equal(s.healing, false); assert.deepEqual(misshapen, []);
+});
+
+test('practice (one life): tagged out is out, the last one standing ends the round, the end moment is stamped', async () => {
+  await practice({ mode: 'ffa', mins: 3, botCount: 1, botLevel: 3, lives: 1 });
+  const s = G.self;
+  assert.equal(G.set.lives, 1); assert.equal(s.lives, 1); assert.equal(G.endAt, 0);
+  let endT = 0;
+  run(150, () => {
+    hands();
+    if (G.phase === 'end') { endT = T; return false; }
+    if (!s.alive) assert.equal(s.respawnAt, 0, 'no respawn countdown in a one-life round');
+  });
+  assert.equal(G.phase, 'end', 'standing still in front of an Elite drone ends it'); assert.deepEqual(misshapen, []);
+  const r = G.result, mine = r.board.find((b) => b.id === G.meId), drone = r.board.find((b) => b.bot);
+  assert.equal(r.reason, 'last'); assert.equal(r.winner.id, drone.id); assert.equal(got('say').pop().line, 'lose');
+  assert.deepEqual([mine.out, drone.out], [true, false]); assert.ok(WEAPONS[mine.w] && WEAPONS[drone.w], 'every row names a blaster');
+  assert.ok(Number.isInteger(r.secs) && r.secs > 0 && r.secs < 150); assert.equal(r.bosses, 0);
+  assert.equal(s.alive, false); assert.equal(s.lives, 0); assert.equal(s.respawnAt, 0); assert.equal(got('kill').filter((k) => k.me).length, 1, 'tagged exactly once');
+  near(G.endAt, endT, 0.02, 'G.endAt is when the result arrived'); assert.equal(G.noHeal, false);
+  assert.equal(r.xp.gained, Math.round(basePay(r, 'lose')), 'a short round pays its share');
+  // play again: a clean slate, and this time the drone goes first
+  Host.rematch(); Net.flush();
+  assert.equal(G.phase, 'countdown'); assert.equal(G.endAt, 0); assert.equal(s === G.self, false); assert.equal(G.self.lives, 1); assert.equal(G.self.alive, true);
+  run(120, () => {
+    if (G.phase === 'end') return false;
+    for (const v of foes()) rec(v.id).hp = Math.min(rec(v.id).hp, 1);
+    rec().hp = RULES.hp; autoplay();
+  });
+  assert.equal(G.phase, 'end'); assert.equal(G.result.reason, 'last'); assert.equal(G.result.winner.id, G.meId); assert.equal(got('say').pop().line, 'win');
+  assert.deepEqual(G.result.board.map((b) => [!!b.bot, b.out]), [[false, false], [true, true]], 'those still in come first');
+  assert.equal(G.self.alive, true); assert.equal(G.self.lives, 1);
+});
+
+test('practice (last stand): the boss wave, a hit only a boss can take, and an upgrade taken by tagging it', async () => {
+  G.test = true;
+  try {
+    await practice({ mode: 'horde', mins: 10 });
+    assert.equal(Host.skipToWave(C.BOSS_EVERY), true);
+    const s = G.self, def = C.BOSSES[0], drones = () => [...Host.H.players.values()].filter((p) => p.wave && !p.perk);
+    const safe = () => { rec().hp = RULES.hp; };
+    run(20, () => { safe(); hands(); return !(G.ents.wave && G.ents.wave.boss); });
+    // the wave, the announcer, the boss on the roster
+    assert.deepEqual(got('wave'), [{ n: C.BOSS_EVERY, count: def.escorts + 1, boss: def.id }]); assert.ok(got('say').some((e) => e.line === 'boss') && !got('say').some((e) => e.line === 'wave'));
+    const b = G.players.get(G.ents.wave.boss);
+    assert.ok(b, 'G.ents.wave.boss is a player I know'); assert.deepEqual([b.boss, b.hpMax, b.hp, b.name, b.bot, b.foe, b.perk], [def.id, def.hp, def.hp, def.name.toUpperCase(), def.level, true, null]);
+    assert.deepEqual(G.ents.wave.perks, { medic: 0, overclock: 0, plating: 0, siphon: 0 }); assert.equal(G.ents.wave.pick, 0);
+    // sights up, aimed over the head of any drone: only the size of the boss makes this a hit, and the host takes it
+    const high = C.HEAD_Y + C.HEAD_R + 0.35, hitsOn = () => got('hitconfirm').filter((h) => h.to === b.id).length, claimed = [];
+    assert.ok(high < C.BODY_H * def.size - 0.2);
+    // for every shot of mine that lands on the boss: would a drone standing there have taken it? (asked as the tracer is drawn)
+    const unhook = bus.on('shot', (e) => { if (e.mine && e.hit && e.hit.id === b.id) claimed.push(rayBody(e.o[0], e.o[1], e.o[2], e.d[0], e.d[1], e.d[2], b.rx, b.rz)); });
+    run(40, () => {
+      safe(); hands(); G.input.ads = true;
+      const off = turnTo(b.rx, b.rz, high), far = U.dist2(s.x, s.z, b.rx, b.rz);
+      if (far > 14) walkTo(b.rx, b.rz);                             // close in, then stand: single aimed shots, sights up
+      G.input.fire = off < 0.4 && far < 20 && s.spread < 0.3;
+      return hitsOn() < 3;
+    });
+    unhook();
+    assert.ok(hitsOn() >= 3, 'the host confirmed hits on the boss');
+    assert.ok(claimed.length >= 3 && claimed.every((h) => h === null), 'and every one of them passed over where a drone would be');
+    assert.ok(rec(b.id).hp < def.hp && b.hp < def.hp, 'and its health went down');
+    // bring the wave down (every drone on its last point), then the upgrades stand there
+    const done = !run(240, () => { safe(); for (const d of drones()) if (d.alive) d.hp = Math.min(d.hp, 1); autoplay(); return !got('perk').length; });
+    assert.ok(done, 'the boss wave was cleared and upgrades were offered'); hands();
+    const offer = got('perk')[0], lines = got('say').map((e) => e.line);
+    assert.equal(offer.op, 'offer'); assert.equal(offer.ids.length, 3); assert.ok(lines.includes('boss_down') && lines.includes('perk'));
+    run(0.3, safe);
+    const ups = offer.ids.map((id) => G.players.get(id));
+    assert.ok(ups.every((v) => v && v.alive && v.foe && v.boss === null && C.PERK_IDS.includes(v.perk) && v.name === C.PERKS[v.perk].name.toUpperCase()), 'three upgrade targets on the roster');
+    assert.equal(new Set(ups.map((v) => v.perk)).size, 3); assert.equal(G.ents.wave.boss, null); assert.ok(G.ents.wave.pick > C.PICK_S - 1.5 && G.ents.wave.pick <= C.PICK_S);
+    assert.ok(ups.every((v) => { const d = U.dist2(s.x, s.z, v.rx, v.rz); return d > 3 && d < 9; }), 'within reach');
+    // tag one: taken for the squad, and never a tag
+    const pick = ups[1], kills = got('kill').length, tags = rec().k, score = rec().score;
+    const taken = () => got('perk').find((e) => e.op === 'take');
+    run(8, () => { safe(); hands(); const off = turnTo(pick.rx, pick.rz, 1.1); G.input.fire = off < 0.5; return !taken(); });
+    hands(); run(0.4, safe);
+    const take = taken();
+    assert.ok(take, 'my shot took it'); assert.deepEqual([take.id, take.by, take.mine, take.ids], [pick.perk, G.meId, true, []]);
+    near(take.at[0], pick.x, 0.02); near(take.at[2], pick.z, 0.02); assert.ok(take.at[1] > 0.5 && take.at[1] < 1.6);
+    assert.equal(G.ents.wave.perks[pick.perk], 1); assert.equal(G.ents.wave.pick, 0); assert.equal([...G.players.values()].filter((v) => v.perk).length, 0, 'all three left together');
+    assert.equal(got('kill').length, kills, 'no feed line'); assert.equal(rec().k, tags); assert.equal(rec().score, score);
+    for (const name of ['kill', 'damage', 'hitconfirm']) assert.ok(got(name).every((e) => !offer.ids.includes(e.to)), 'no ' + name + ' event names an upgrade target');
+    assert.equal(got('perk').length, 2); assert.deepEqual(misshapen, []);
+    // the end: the boss is on the result and in the pay
+    run(120, () => { hands(); const r = rec(); r.lives = Math.min(r.lives, 1); if (r.alive) r.hp = Math.min(r.hp, 1); return G.phase !== 'end'; });
+    assert.equal(G.phase, 'end'); assert.equal(G.result.reason, 'wiped'); assert.equal(G.result.bosses, 1); assert.ok(G.result.waves >= C.BOSS_EVERY);
+    const row = G.result.board.find((r) => r.id === G.meId);
+    assert.equal(G.result.xp.gained, Math.round(basePay(G.result, 'lose') + XP.tag * row.k + XP.assist * row.a + XP.head * row.heads + XP.wave * G.result.waves + XP.boss));
+  } finally { G.test = false; }
 });
 
 test('practice: a pause stops the whole match, and it carries on seamlessly', async () => {
@@ -497,15 +614,15 @@ test('hosted match: lobby, teams, tagging a person, being tagged, results, remat
   // to the whistle: one tag each is a draw
   run(80, () => { guestIn(); hands(); return G.phase !== 'end'; });
   assert.equal(G.phase, 'end'); assert.equal(G.result.winner.draw, true); assert.equal(got('say').pop().line, 'draw');
-  const head = kill.head ? XP.head : 0;
-  assert.equal(G.result.xp.gained, XP.played + XP.tag + head); assert.deepEqual(misshapen, []);
+  const paid = Math.round(basePay(G.result, 'draw') + XP.tag + (kill.head ? XP.head : 0));
+  assert.equal(G.result.xp.gained, paid); assert.deepEqual(misshapen, []);
   // results stay up while the host keeps in touch; rematch reopens the lobby; the next match starts clean
   run(4, guestIn); assert.equal(G.phase, 'end');
   assert.equal(Host.rematch(), true); Net.flush();
   assert.equal(G.phase, 'lobby'); assert.deepEqual(G.lobby.players.map((p) => p.name), ['Ada', 'Grace']);
   Host.start(); Net.flush();
   assert.equal(G.phase, 'countdown'); assert.equal(G.result, null); assert.equal(s === G.self, false, 'a fresh local player'); assert.equal(G.self.hp, RULES.hp); assert.deepEqual(G.teamScore, { 1: 0, 2: 0 });
-  assert.equal(G.profile.xp, XP.played + XP.tag + head, 'paid once'); assert.deepEqual(left, []);
+  assert.equal(G.profile.xp, paid, 'paid once'); assert.deepEqual(left, []);
 });
 
 test('hosted match: an enemy turret hurts me from where it stands, takes my shots and is destroyed', async () => {

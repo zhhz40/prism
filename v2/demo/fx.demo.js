@@ -551,8 +551,64 @@ function atlas() {
   stepNote = `atlas: red = body, green = hot core, blue = coverage   built in ${atlasMs.toFixed(0)} ms`;
 }
 
+// ---- Last Stand (SPEC 13.7): what the client supplies is faked here (boss, hpMax, perk on the records; bus 'perk')
+/** A boss dummy at its size, standing where the lane is clear. */
+function addBoss(id, x, z, yaw) {
+  const b = C.bossOf(id), p = addPlayer(id, x, z, yaw, 0, 3);
+  Object.assign(p, { name: b.name.toUpperCase(), wave: true, boss: id, hpMax: b.hp, hp: b.hp });
+  const m = dummies.get(id); m.scale.setScalar(b.size);
+  m.traverse((o) => { if (o.material && o.material.emissive && o.material.emissiveIntensity > 0) { o.material.color.setHex(b.tint); o.material.emissive.setHex(b.tint); } else if (o.material && o.material.isMeshBasicMaterial) o.material.color.setHex(b.tint); });
+  return p;
+}
+function addPerk(id, x, z) {
+  const p = addPlayer('u_' + id, x, z, 0, 0, 1);
+  Object.assign(p, { name: C.PERKS[id].name.toUpperCase(), wave: true, perk: id, hp: 1 });
+  dummies.get(p.id).visible = false;                         // Actors draws the canister; here only the effects are judged
+  return p;
+}
+/** A boss (left) and an ordinary drone (right) go down in the same frame: the boss's burst has to be the bigger one. */
+function bossDown(t, opts = {}) {
+  reset(opts);
+  const id = opts.id || 'colossus', bx = opts.ar ? -2 : -21.5, bz = opts.ar ? -11 : -8.2;
+  if (opts.ar) place(0, 0, 0, 6); else place(-29.6, -5.2, U.bearing(-29.6, -5.2, bx + 1.5, bz + 0.6), 7);
+  const boss = addBoss(id, bx, bz, 270), drone = addPlayer('b2', bx + 4.6, bz + (opts.ar ? 0 : 3), 280, 0);
+  drone.wave = true;
+  confirm(boss.id, 34, false, true); boss.alive = false; boss.hp = 0;
+  confirm(drone.id, 22, false, true); drone.alive = false; dummies.get('b2').visible = false;
+  if (t > 0.9) dummies.get(id).visible = false;
+  tick(t);
+  stepNote = `boss down: ${boss.name} (left) beside an ordinary drone (right)  t=${Math.round(t * 1000)} ms`;
+}
+/** Three upgrade targets 24 degrees apart around me; the middle one is taken. */
+function perkFx(op, t, opts = {}) {
+  reset(opts);
+  const r = opts.r || 3.5, ids = ['medic', 'overclock', 'plating'], me = opts.ar ? [0, 0] : [-27, -6.1], face = opts.ar ? 0 : 90;
+  place(me[0], me[1], face, -4);
+  const ps = ids.map((id, i) => { const a = (face + (i - 1) * 24) * DEG; return addPerk(id, me[0] + Math.sin(a) * r, me[1] - Math.cos(a) * r); });
+  if (op === 'offer') bus.emit('perk', { op: 'offer', ids: ps.map((p) => p.id), id: null, by: null, at: null, mine: false });
+  else {
+    const p = ps[1];
+    for (const q of ps) G.players.delete(q.id);              // all three leave in the same tick (SPEC 13.4)
+    bus.emit('perk', { op: 'take', ids: [], id: p.perk, by: G.meId, at: [p.x, 1.1, p.z], mine: true });
+  }
+  tick(t);
+  stepNote = op === 'offer' ? `upgrades appear: a shimmer where each one hangs  t=${Math.round(t * 1000)} ms` : `upgrade taken (${ids[1]}): ring burst in its colour  t=${Math.round(t * 1000)} ms`;
+}
+function bossNumbers() {
+  reset();
+  place(-29.6, -5.2, U.bearing(-29.6, -5.2, -22, -7.4), 9);
+  const boss = addBoss('tempest', -22, -7.4, 270);
+  confirm(boss.id, 24, false, false); tick(0.2); confirm(boss.id, 61, true, false); tick(0.25);
+  stepNote = 'numbers on a boss hang beside its shoulder, clear of its head and its card';
+}
+
 const STEPS = {
   atlas,
+  boss_down: () => bossDown(0.08), boss_down_mid: () => bossDown(0.5), boss_down_end: () => bossDown(1.05), boss_down_late: () => bossDown(1.4),
+  boss_down_q0: () => bossDown(0.08, { q: 0 }), boss_numbers: bossNumbers,
+  perk_take: () => perkFx('take', 0.08), perk_take_late: () => perkFx('take', 0.3), perk_offer: () => perkFx('offer', 0.22),
+  ar_boss_down: () => bossDown(0.08, { ar: true, id: 'mauler' }), ar_boss_down_end: () => bossDown(1.05, { ar: true, id: 'mauler' }),
+  ar_perk_take: () => perkFx('take', 0.1, { ar: true }), ar_perk_take_late: () => perkFx('take', 0.3, { ar: true }), ar_perk_offer: () => perkFx('offer', 0.22, { ar: true }),
   fp_pulse: () => firstPerson('pulse', 0.034), fp_scatter: () => firstPerson('scatter', 0.034), fp_longshot: () => firstPerson('longshot', 0.05), fp_volt: () => firstPerson('volt', 0.034),
   fp_pulse_first: () => firstPerson('pulse', 0.0167), fp_pulse_miss: () => firstPerson('pulse', 0.05, { miss: true }), fp_nomuzzle: () => firstPerson('pulse', 0.034, { noMuzzle: true }),
   fp_longshot_late: () => firstPerson('longshot', 0.3),
@@ -582,7 +638,7 @@ function runStep(raw) {
 window.__step = runStep;
 window.__info = () => ({ step: stepName, calls: last.calls, triangles: last.triangles, fxCalls: last.calls - last.baseCalls, fxTriangles: last.triangles - last.baseTriangles,
   fx: Fx.stats(), shake: shakeLog.slice(0, 4), atlasMs: Math.round(atlasMs), view: [View.w, View.h] });
-window.__fx = { Fx, G, bus, R, tick, render, fire, confirm, reset, place, watch, addPlayer };
+window.__fx = { Fx, G, bus, R, tick, render, fire, confirm, reset, place, watch, addPlayer, addBoss, addPerk, C };
 
 buildYard();
 const t0 = performance.now();

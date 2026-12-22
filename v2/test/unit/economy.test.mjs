@@ -554,6 +554,106 @@ test('matchCash: junk on the board never pays a negative or a broken amount', ()
   assertClean();
 });
 
+// ------------------------------------------------------------------------------------------------ SPEC 13.2 / 13.3
+const cashOf = (mc, label) => (mc.parts.find((x) => x.label === label) || { cash: 0 }).cash;
+
+test('match length: under 90 s "played" and "win" pay their share, in cash and in XP; the rest pays in full', () => {
+  const p = fresh(), r = row({ k: 2, a: 1, heads: 1 }), rest = 2 * CASH.tag + CASH.assist + CASH.head, restXp = 2 * XP.tag + XP.assist + XP.head;
+  for (const [secs, mul] of [[0, 0], [45, 0.5], [90, 1], [30, 1 / 3], [89, 89 / 90], [91, 1], [600, 1]]) {
+    const result = { mode: 'ffa', reason: 'last', secs }, mc = E.matchCash(match({ outcome: 'win', row: r, result }), p);
+    assert.equal(E.lengthMul(result), mul, secs + ' s');
+    assert.deepEqual([cashOf(mc, 'Match played'), cashOf(mc, 'Win')], [Math.round(CASH.played * mul), Math.round(CASH.win * mul)], secs + ' s of cash');
+    assert.equal(mc.total, Math.round(CASH.played * mul) + Math.round(CASH.win * mul) + rest);
+    assert.equal(sum(mc.parts), mc.total);
+    assert.ok(mc.parts.every((x) => Number.isInteger(x.cash) && x.cash > 0), 'no empty parts: ' + JSON.stringify(mc.parts));
+    assert.equal(E.matchXp(result, r, 'win'), Math.round((XP.played + XP.win) * mul + restXp), secs + ' s of XP');
+    assert.equal(E.matchXp(result, r, 'lose'), Math.round(XP.played * mul + restXp));
+  }
+  const at = (secs, outcome = 'win') => E.matchCash(match({ outcome, row: row(), result: { mode: 'team', secs } }), p);
+  assert.deepEqual(at(0), { total: 0, parts: [] }, 'a round that never ran pays nothing for showing up');
+  assert.deepEqual(at(45), { total: 80, parts: [{ label: 'Match played', cash: 30 }, { label: 'Win', cash: 50 }] });
+  assert.deepEqual(at(90), { total: 160, parts: [{ label: 'Match played', cash: 60 }, { label: 'Win', cash: 100 }] });
+  assert.deepEqual(at(45, 'lose'), { total: 30, parts: [{ label: 'Match played', cash: 30 }] });
+  assert.deepEqual([E.matchXp({ mode: 'ffa', secs: 0 }, row(), 'win'), E.matchXp({ mode: 'ffa', secs: 45 }, row(), 'win'), E.matchXp({ mode: 'ffa', secs: 90 }, row(), 'win')], [0, 200, 400]);
+});
+
+test('match length: a result that does not say how long it ran counts as full length, and junk is no way to a bigger share', () => {
+  const p = fresh(), full = CASH.played + CASH.win;
+  for (const result of [{ mode: 'ffa' }, { mode: 'ffa', secs: undefined }, { mode: 'ffa', secs: null }, { mode: 'ffa', secs: 'x' }, { mode: 'ffa', secs: '45' }, { mode: 'ffa', secs: NaN },
+    { mode: 'ffa', secs: {} }, { mode: 'ffa', secs: [] }, { mode: 'ffa', secs: true }, undefined, null, 'x', 7]) {
+    assert.equal(E.lengthMul(result), 1, JSON.stringify(result));
+    assert.equal(E.matchCash(match({ outcome: 'win', result }), p).total, full);
+    assert.equal(E.matchXp(result, row(), 'win'), XP.played + XP.win);
+  }
+  for (const secs of [-1, -1e9, -Number.MAX_VALUE]) { assert.equal(E.lengthMul({ secs }), 0, String(secs)); assert.equal(E.matchCash(match({ outcome: 'win', result: { mode: 'ffa', secs } }), p).total, 0); }
+  for (const secs of [1e9, 1e308, Number.MAX_VALUE, Infinity, -Infinity]) assert.equal(E.matchCash(match({ outcome: 'win', result: { mode: 'ffa', secs } }), p).total, full, 'never more than the full amount: ' + secs);
+  assert.equal(E.lengthMul({ secs: Infinity }), 1);
+  assertClean();
+});
+
+test('a one-life win is a win: the last one standing is paid for the win, by the length of the round', () => {
+  const p = fresh(), result = { mode: 'ffa', reason: 'last', winner: { team: 0, id: 'me', draw: false }, secs: 72 };
+  const won = E.matchCash(match({ outcome: 'win', result, row: row({ k: 3 }) }), p), lost = E.matchCash(match({ outcome: 'lose', result, row: row({ k: 3 }) }), p);
+  assert.deepEqual(won.parts, [{ label: 'Match played', cash: 48 }, { label: 'Win', cash: 80 }, { label: '3 tags', cash: 45 }]);
+  assert.equal(won.total - lost.total, 80);
+  assert.equal(E.matchCash(match({ outcome: 'draw', result, row: row({ k: 3 }) }), p).total, lost.total, 'a draw is not');
+  const q = fresh(), pay = E.applyMatch(q, match({ xp: undefined, outcome: 'win', result, row: row({ k: 3 }) }));
+  assert.equal(pay.xp.gained, Math.round((XP.played + XP.win) * 0.8 + 3 * XP.tag));
+  assert.equal(q.tasks.list.filter((t) => TASKS[t.id].stat === 'win').every((t) => t.have === 1), true, 'and it counts for the daily tasks');
+});
+
+test('bosses: each one brought down in Last Stand pays CASH.boss and XP.boss; the count is capped like the others', () => {
+  const p = fresh();
+  assert.deepEqual([CASH.boss, XP.boss], [100, 150]);
+  const horde = (bosses, waves = 5) => ({ mode: 'horde', reason: 'wiped', waves, bosses, secs: 300 });
+  let mc = E.matchCash(match({ result: horde(1) }), p);
+  assert.deepEqual(mc.parts, [{ label: 'Match played', cash: CASH.played }, { label: '5 waves', cash: 5 * CASH.wave }, { label: '1 boss', cash: 100 }]);
+  mc = E.matchCash(match({ result: horde(3, 15) }), p);
+  assert.deepEqual(mc.parts.at(-1), { label: '3 bosses', cash: 300 });
+  assert.equal(mc.total, CASH.played + 15 * CASH.wave + 300);
+  assert.equal(E.matchXp(horde(3, 15), row({ k: 4 }), 'lose'), XP.played + 4 * XP.tag + 15 * XP.wave + 3 * XP.boss);
+  for (const mode of ['ffa', 'team', 'zone']) {
+    assert.equal(E.matchCash(match({ result: { mode, bosses: 4 } }), p).total, CASH.played, 'only in Last Stand: ' + mode);
+    assert.equal(E.matchXp({ mode, bosses: 4 }, row(), 'lose'), XP.played);
+  }
+  for (const v of [0, -5, NaN, Infinity, -Infinity, null, undefined, 'x', {}, [], '__proto__']) {
+    assert.equal(E.matchCash(match({ result: { mode: 'horde', bosses: v } }), p).total, CASH.played, 'junk ' + String(v));
+    assert.equal(E.matchXp({ mode: 'horde', bosses: v }, row(), 'lose'), XP.played);
+  }
+  for (const big of [1e12, 1e300, 1e308, Number.MAX_VALUE]) {
+    mc = E.matchCash(match({ result: horde(big, 0) }), p);
+    assert.deepEqual(mc.parts.at(-1), { label: E.MAX_COUNT + ' bosses', cash: E.MAX_COUNT * CASH.boss });
+    assert.ok(mc.parts.every((x) => x.label.length <= 16 && Number.isInteger(x.cash)));
+    assert.equal(E.matchXp(horde(big, big), row({ k: big, a: big, heads: big }), 'win'),
+      XP.played + XP.win + E.MAX_COUNT * (XP.tag + XP.assist + XP.head + XP.wave + XP.boss), 'XP for a sane number of everything');
+  }
+  assert.equal(E.matchCash(match({ result: horde(2.9, 0) }), p).parts.at(-1).label, '2 bosses');
+  assertClean();
+});
+
+test('matchXp: the XP table by mode, nothing without a row, and applyMatch uses it when the caller sends no XP', () => {
+  assert.equal(E.matchXp({ mode: 'ffa' }, null, 'win'), 0);
+  assert.equal(E.matchXp({ mode: 'ffa' }, undefined, 'win'), 0);
+  assert.equal(E.matchXp({ mode: 'ffa' }, row({ k: 7, a: 2, heads: 3 }), 'win'), XP.played + XP.win + 7 * XP.tag + 2 * XP.assist + 3 * XP.head);
+  const zone = { mode: 'zone', teamScore: { 1: 100, 2: 37 }, waves: 9, bosses: 9 };
+  assert.equal(E.matchXp(zone, row({ team: 2 }), 'lose'), XP.played + 37 * XP.zone);
+  assert.equal(E.matchXp(zone, row({ team: 0 }), 'lose'), XP.played);
+  for (const team of ['__proto__', 'constructor', 'toString']) assert.equal(E.matchXp(zone, row({ team }), 'lose'), XP.played);
+  for (const v of [-5, NaN, Infinity, null, undefined, 'x', {}, []]) {
+    const xp = E.matchXp({ mode: 'horde', waves: v, bosses: v, secs: v, teamScore: v }, row({ k: v, a: v, heads: v, team: v }), v);
+    assert.ok(Number.isInteger(xp) && xp >= 0 && xp <= XP.played, 'junk ' + String(v) + ' gives ' + xp);
+  }
+  for (const outcome of ['lose', 'draw', 'WIN', true, 1, null]) assert.equal(E.matchXp({ mode: 'ffa' }, row(), outcome), XP.played, 'only a win pays the win part');
+  const result = { mode: 'horde', waves: 5, bosses: 1, secs: 400 }, r = row({ k: 9 });
+  const a = fresh(), b = fresh(), c = fresh();
+  assert.equal(E.applyMatch(a, match({ xp: undefined, result, row: r })).xp.gained, E.matchXp(result, r, 'lose'));
+  assert.equal(E.applyMatch(b, match({ xp: 1234, result, row: r })).xp.gained, 1234, 'a caller that worked it out is believed');
+  assert.equal(E.applyMatch(c, match({ xp: undefined, result, row: null })).xp.gained, 0, 'no row, no XP');
+  const d = fresh(), m = match({ result, row: r }); delete m.xp;
+  assert.equal(E.applyMatch(d, m).xp.gained, XP.played + 9 * XP.tag + 5 * XP.wave + XP.boss);
+  assertClean();
+});
+
 test('levelCash: grows with the level', () => {
   assert.equal(E.levelCash(2), CASH.levelBase + 2 * CASH.levelStep);
   for (let l = 2; l < 99; l++) assert.ok(E.levelCash(l + 1) > E.levelCash(l));

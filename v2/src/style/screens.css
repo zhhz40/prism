@@ -270,6 +270,7 @@
 .sc-stack .sc-modal-foot .sc-btn { flex: 1 1 auto; }
 
 /* practice */
+.sc-m-safety .sc-note { margin-top: 12px; }
 .sc-m-practice .sc-modal-body { display: grid; grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr); gap: 14px 20px; align-items: start; }
 .sc-pr-modes, .sc-pr-opts { display: grid; gap: 12px; min-width: 0; }
 .sc-pr-modeline { display: none; }
@@ -493,9 +494,51 @@ button.sc-prow:active { background: rgba(233, 238, 228, .2); }
 .sc-board-team b { font: 700 18px/1 var(--display); letter-spacing: .1em; text-transform: uppercase; }
 .sc-board-team span { float: right; font-size: 16px; font-weight: 700; }
 .sc-board tbody + tbody .sc-board-team th { height: 38px; vertical-align: bottom; padding-bottom: 5px; }
+/* one-life rounds: who was out when the round ended */
+.sc-board .sc-who .sc-out-m { color: var(--hostile); }
+.sc-board tr.sc-out td { color: var(--dim); }
+/* Free For All: places 1 to 3 as blocks, the winner the tallest and in the middle. Where the podium and the whole board
+   do not fit the screen together (.sc-pod-swap, set by the module), the podium stands in for the board's top rows. */
+.sc-podium { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: end; gap: 6px; margin: 4px 0 2px; padding-bottom: 8px; border-bottom: 1px solid var(--line); list-style: none; }
+.sc-pod {
+  grid-row: 1; display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: end; gap: 4px 8px; min-width: 0; padding: 6px 8px 7px;
+  background: rgba(233, 238, 228, .06); border: 1px solid var(--line); border-top: 3px solid var(--dim); border-radius: var(--r); animation: sc-rise .28s both;
+}
+.sc-pod[data-place="1"] { grid-column: 2; background: rgba(233, 238, 228, .15); border-top-color: var(--ink); }
+.sc-pod[data-place="2"] { grid-column: 1; animation-delay: .08s; }
+.sc-pod[data-place="3"] { grid-column: 3; animation-delay: .16s; }
+.sc-pod-n { grid-column: 1; font: 900 30px/.8 var(--display); color: var(--dim); }
+.sc-pod[data-place="1"] .sc-pod-n { font-size: 52px; color: var(--ink); }
+.sc-pod[data-place="3"] .sc-pod-n { font-size: 20px; }
+.sc-pod-gun { grid-column: 2; justify-self: end; }
+.sc-pod-gun .sc-gun { display: block; width: 44px; height: 15px; max-height: none; fill: var(--ink); }
+.sc-pod[data-place="1"] .sc-pod-gun .sc-gun { width: 62px; height: 21px; }
+.sc-pod-who, .sc-pod-w, .sc-pod-k { grid-column: 1 / -1; min-width: 0; }
+.sc-pod-who { font: 600 17px/1.1 var(--ui); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sc-pod-w { font: 600 10.5px/1 var(--ui); letter-spacing: .1em; text-transform: uppercase; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sc-pod-k { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; font-size: 13px; line-height: 1; white-space: nowrap; }
+.sc-pod-k em { font: 600 10.5px/1 var(--ui); letter-spacing: .1em; text-transform: uppercase; font-style: normal; }
+.compact .sc-podium { margin: 2px 0 0; padding-bottom: 6px; }
+.compact .sc-pod { gap: 3px 8px; padding: 5px 8px 6px; }
+.compact .sc-pod[data-place="1"] .sc-pod-n { font-size: 46px; }
+.sc-tight .sc-pod-who { font-size: 15.5px; }
+.sc-wide .sc-podium { gap: 10px; padding-bottom: 12px; }
+.sc-wide .sc-pod { gap: 6px 10px; padding: 10px 12px 11px; }
+.sc-wide .sc-pod-n { font-size: 44px; }
+.sc-wide .sc-pod[data-place="1"] .sc-pod-n { font-size: 84px; }
+.sc-wide .sc-pod[data-place="3"] .sc-pod-n { font-size: 28px; }
+.sc-wide .sc-pod-who { font-size: 22px; }
+.sc-wide .sc-pod-gun .sc-gun { width: 74px; height: 25px; }
+.sc-wide .sc-pod[data-place="1"] .sc-pod-gun .sc-gun { width: 106px; height: 36px; }
+.sc-wide .sc-pod-w { font-size: 12px; }
+.sc-wide .sc-pod-k { font-size: 15px; }
+.sc-pod.sc-me { border-color: rgba(233, 238, 228, .6); border-top-color: var(--ink); }
+.sc-pod-swap .sc-board tr[data-pod], .sc-pod-swap .sc-board.sc-all-pod { display: none; }
+.sc-pod-swap .sc-podium:has(+ .sc-all-pod) { padding-bottom: 0; border-bottom: 0; }
 .sc-short { display: none; }
 .narrow .sc-long, .compact .sc-long { display: none; }
-.narrow .sc-short, .compact .sc-short { display: inline; }
+.narrow .sc-short, .compact .sc-short, .sc-cols-short .sc-short { display: inline; }
+.sc-cols-short .sc-long { display: none; }
 .sc-stack .sc-opt2, .narrow .sc-opt2 { display: none; }
 .compact .sc-board th, .compact .sc-board td { height: 27px; }
 .compact .sc-board thead th { height: 22px; }
@@ -559,13 +602,14 @@ button.sc-prow:active { background: rgba(233, 238, 228, .2); }
 .sc-toasts.sc-stack { top: 44%; }
 /* lobby and results: just above the action bar (its height comes from the module as --foot) */
 #stage[data-phase="lobby"] .sc-toasts, #stage[data-phase="end"] .sc-toasts { top: auto; bottom: calc(var(--foot, 64px) + 10px); }
-/* in a match they sit under the radar on the move-thumb side, clear of the crosshair, the score and the kill feed */
-#stage[data-phase="countdown"] .sc-toasts, #stage[data-phase="play"] .sc-toasts {
+/* in a match they sit under the radar on the move-thumb side, clear of the crosshair, the score and the kill feed; they
+   stay there through the win or lose moment (Flow marks the stage with data-moment while the results wait) */
+#stage[data-phase="countdown"] .sc-toasts, #stage[data-phase="play"] .sc-toasts, #stage[data-moment="end"] .sc-toasts {
   --hu: clamp(.9px, calc(var(--vh) * .2564), 1.3px);
   top: calc(max(8px, var(--sa-t)) + max(82px, calc(92 * var(--hu))) + 10px); align-items: flex-start;
   right: auto; width: min(46%, 340px); padding: 0 0 0 max(10px, var(--sa-l));
 }
-#stage[data-phase="countdown"] .sc-toasts.sc-lefty, #stage[data-phase="play"] .sc-toasts.sc-lefty { left: auto; right: 0; align-items: flex-end; padding: 0 max(10px, var(--sa-r)) 0 0; }
+#stage[data-phase="countdown"] .sc-toasts.sc-lefty, #stage[data-phase="play"] .sc-toasts.sc-lefty, #stage[data-moment="end"] .sc-toasts.sc-lefty { left: auto; right: 0; align-items: flex-end; padding: 0 max(10px, var(--sa-r)) 0 0; }
 .sc-toast {
   display: flex; align-items: stretch; gap: 10px; max-width: min(100%, 470px); padding: 9px 14px 9px 9px;
   font: 600 16px/1.25 var(--ui); color: var(--ink); background: rgba(9, 12, 10, .95); border: 1px solid var(--line); border-radius: var(--r);

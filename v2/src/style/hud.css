@@ -2,7 +2,7 @@
    Geometry scales with --u (1px on a 390px-tall stage); type and plates with --f (never below the phone design).
    Side-anchored blocks carry .h-sm (move-thumb side, left) or .h-sa (aim-thumb side, right) plus an offset --o;
    #hud.lefty swaps the two sides. State on #hud: lefty locked ar slim short tight dead cd paused scoped aiming reloading
-   boarding + data-mode. Element state: .is-*. Everything that animates moves by transform / opacity only. */
+   boarding simple noradar one noheal boss picking watch ending + data-mode. Element state: .is-*. Everything that animates moves by transform / opacity only. */
 #hud {
   --u: clamp(.9px, calc(var(--vh) * .2564), 1.3px);
   --f: clamp(1px, calc(var(--vh) * .2564), 1.22px);
@@ -27,7 +27,7 @@
 #hud.lefty .h-sm { left: auto; right: calc(var(--pr) + var(--o, 0px)); }
 #hud.lefty .h-sa { right: auto; left: calc(var(--pl) + var(--o, 0px)); }
 /* centred blocks: auto margins, so transform stays free for motion */
-.h-top, .h-dash, .h-target, .h-confirm, .h-alert, .h-prompt, .h-say, .h-banner, .h-toast, .h-respawn, .h-brief, .h-board { left: 0; right: 0; margin-left: auto; margin-right: auto; width: max-content; }
+.h-top, .h-dash, .h-target, .h-confirm, .h-alert, .h-prompt, .h-say, .h-banner, .h-toast, .h-respawn, .h-brief, .h-board, .h-pick, .h-boss, .h-end { left: 0; right: 0; margin-left: auto; margin-right: auto; width: max-content; }
 
 /* ---------------- full-screen feedback ---------------- */
 .h-fx { inset: 0; z-index: 1; overflow: hidden; }
@@ -35,8 +35,8 @@
 .h-dim { background: rgba(5, 7, 6, .5); opacity: 0; transition: opacity .35s; }
 #hud.dead .h-dim, #hud.boarding .h-dim { opacity: 1; }
 /* scoped in: everything that is not the sights, the ammo count or a button steps back */
-.h-top, .h-vitals, .h-feed, .h-chips, .h-radar { transition: opacity .16s ease-out; }
-#hud.aiming .h-top, #hud.aiming .h-vitals, #hud.aiming .h-feed, #hud.aiming .h-chips, #hud.aiming .h-radar { opacity: .38; }
+.h-top, .h-vitals, .h-feed, .h-chips, .h-radar, .h-pick { transition: opacity .16s ease-out; }
+#hud.aiming .h-top, #hud.aiming .h-vitals, #hud.aiming .h-feed, #hud.aiming .h-chips, #hud.aiming .h-radar, #hud.aiming .h-pick { opacity: .38; }
 
 .h-scope {
   opacity: 0; visibility: hidden; transform-origin: 50% 50%;
@@ -106,8 +106,8 @@
 .h-confirm { top: calc(50% + 28px); height: calc(20 * var(--f)); display: flex; align-items: center; gap: calc(6 * var(--f)); padding: 0 calc(8 * var(--f)); background: var(--plate); border-radius: 2px; box-shadow: inset 0 -2px 0 var(--hot); font: 700 calc(13 * var(--f)) / 1 var(--ui); letter-spacing: .1em; text-transform: uppercase; opacity: 0; }
 .h-confirm b { color: var(--hot); font-weight: 700; max-width: 12ch; overflow: hidden; text-overflow: ellipsis; }
 
-.h-alert { top: calc(50% + 52px); height: calc(22 * var(--f)); display: flex; align-items: center; gap: calc(6 * var(--f)); padding-right: calc(7 * var(--f)); background: rgba(9, 12, 10, .9); border-radius: 2px; overflow: hidden; color: var(--warn); font: 700 calc(13 * var(--f)) / 1 var(--ui); letter-spacing: .1em; text-transform: uppercase; opacity: 0; transition: opacity .12s; }
-.h-alert.is-on { opacity: 1; }
+.h-alert { top: calc(50% + 32px + 20 * var(--f)); height: calc(22 * var(--f)); display: flex; align-items: center; gap: calc(6 * var(--f)); padding-right: calc(7 * var(--f)); background: rgba(9, 12, 10, .9); border-radius: 2px; overflow: hidden; color: var(--warn); font: 700 calc(13 * var(--f)) / 1 var(--ui); letter-spacing: .1em; text-transform: uppercase; opacity: 0; }
+.h-alert.is-on { opacity: 1; transition: opacity .12s; }      /* in with a fade, out at once: the prompt shares this line */
 .h-alert .h-stripe { width: calc(12 * var(--f)); align-self: stretch; background: repeating-linear-gradient(-45deg, var(--warn) 0 4px, #15140a 4px 8px); }
 .h-alert .h-gl { width: calc(14 * var(--f)); height: calc(14 * var(--f)); }
 .h-alert .h-m { font: 700 calc(13 * var(--f)) / 1 var(--mono); letter-spacing: 0; color: var(--ink); min-width: 4.2ch; text-align: right; }
@@ -116,14 +116,14 @@
 .h-alert.is-in { animation: h-blink .32s steps(2, jump-none) infinite; }
 @keyframes h-blink { 0% { background-color: rgba(9, 12, 10, .9); } 100% { background-color: rgba(96, 74, 0, .92); } }
 
-.h-prompt { top: calc(50% + 52px); height: calc(22 * var(--f)); display: flex; align-items: center; gap: calc(6 * var(--f)); padding: 0 calc(9 * var(--f)); background: var(--plate-lo); border-radius: 2px; font: 700 calc(12.5 * var(--f)) / 1 var(--ui); letter-spacing: .14em; text-transform: uppercase; color: var(--hot); opacity: 0; transition: opacity .12s; }
-.h-prompt.is-on { opacity: 1; }
+.h-prompt { top: calc(50% + 32px + 20 * var(--f)); height: calc(22 * var(--f)); display: flex; align-items: center; gap: calc(6 * var(--f)); padding: 0 calc(9 * var(--f)); background: var(--plate-lo); border-radius: 2px; font: 700 calc(12.5 * var(--f)) / 1 var(--ui); letter-spacing: .14em; text-transform: uppercase; color: var(--hot); opacity: 0; }
+.h-prompt.is-on { opacity: 1; transition: opacity .12s; }
 .h-prompt kbd, .h-keys kbd, .h-key { font: 700 calc(10 * var(--f)) / 1 var(--mono); letter-spacing: 0; color: var(--ink); padding: calc(3 * var(--f)) calc(5 * var(--f)); border-radius: 2px; background: rgba(233, 238, 228, .12); box-shadow: inset 0 0 0 1px rgba(233, 238, 228, .3); }
 .h-prompt kbd { display: none; }
 #hud.locked .h-prompt kbd:not(:empty) { display: block; }
 
-.h-say { top: calc(var(--pt) + 72 * var(--f)); height: calc(20 * var(--f)); display: flex; align-items: center; padding: 0 calc(10 * var(--f)); background: var(--plate-lo); border-radius: 2px; box-shadow: inset 2px 0 0 var(--hot), inset -2px 0 0 var(--hot); font: 700 calc(13 * var(--f)) / 1 var(--ui); letter-spacing: .16em; text-transform: uppercase; opacity: 0; }
-.h-banner { top: calc(var(--pt) + 97 * var(--f)); text-align: center; opacity: 0; padding: 0 calc(30 * var(--u)); }
+.h-say { top: calc(var(--pt) + 72 * var(--f) + var(--drop, 0px)); height: calc(20 * var(--f)); display: flex; align-items: center; padding: 0 calc(10 * var(--f)); background: var(--plate-lo); border-radius: 2px; box-shadow: inset 2px 0 0 var(--hot), inset -2px 0 0 var(--hot); font: 700 calc(13 * var(--f)) / 1 var(--ui); letter-spacing: .16em; text-transform: uppercase; opacity: 0; }
+.h-banner { top: calc(var(--pt) + 97 * var(--f) + var(--drop, 0px)); transform-origin: 50% 0; text-align: center; opacity: 0; padding: 0 calc(30 * var(--u)); }
 .h-banner::before { content: ''; position: absolute; inset: calc(-5 * var(--u)) 0; z-index: -1; background: linear-gradient(90deg, rgba(9, 12, 10, 0), rgba(9, 12, 10, .62) 22%, rgba(9, 12, 10, .62) 78%, rgba(9, 12, 10, 0)); }
 .h-banner b { display: block; font: 900 calc(34 * var(--u)) / .92 var(--display); letter-spacing: .05em; text-transform: uppercase; text-shadow: 0 2px 0 rgba(0, 0, 0, .6); }
 .h-banner i { display: block; margin-top: calc(3 * var(--u)); font: 700 calc(11 * var(--f)) / 1 var(--ui); letter-spacing: .26em; text-transform: uppercase; color: var(--hot); text-shadow: var(--sh); }
@@ -138,7 +138,7 @@
 .h-toast em:empty, #hud.slim .h-toast em { display: none; }
 .h-toast.is-cash .h-gl { color: #ffd24a; }
 .h-toast.is-cash b { color: #ffd24a; font-size: calc(13 * var(--f)); }
-#hud.tight .h-alert.is-on ~ .h-toast, #hud.tight .h-prompt.is-on ~ .h-toast { visibility: hidden; }
+#hud.tight .h-alert.is-on ~ .h-toast, #hud.tight .h-prompt.is-on ~ .h-toast, #hud.tight.dead:not(.watch) .h-toast { visibility: hidden; }
 
 /* ---------------- top centre: score block + compass ---------------- */
 .h-top { top: var(--pt); z-index: 3; display: flex; flex-direction: column; align-items: center; gap: calc(4 * var(--f)); }
@@ -215,6 +215,7 @@
 .h-feed { top: calc(var(--pt) + 50px); z-index: 3; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
 #hud.lefty .h-feed { align-items: flex-start; }
 #hud.locked .h-feed { top: var(--pt); }
+#hud.locked.short .h-feed { top: calc(var(--pt) + 50px); }
 .h-kl { display: none; height: calc(17 * var(--f)); align-items: center; gap: calc(5 * var(--f)); padding: 0 calc(6 * var(--f)); background: var(--plate-lo); border-radius: 2px; font: 600 calc(12.5 * var(--f)) / 1 var(--ui); letter-spacing: .03em; white-space: nowrap; }
 .h-kl.is-on { display: flex; }
 .h-kl.is-old { opacity: .62; }
@@ -464,8 +465,8 @@ body:has(#hud.dead) #cam, body:has(#hud.dead) #gl { filter: grayscale(1) brightn
 #hud.simple .h-val { font-size: calc(18 * var(--f)); }
 #hud.simple .h-riv > span { font-size: calc(13 * var(--f)); max-width: calc(74 * var(--f)); }
 #hud.simple .h-big { font-size: calc(20 * var(--f)); }
-#hud.simple .h-say { top: calc(var(--pt) + 38 * var(--f)); }
-#hud.simple .h-banner { top: calc(var(--pt) + 64 * var(--f)); }
+#hud.simple .h-say { top: calc(var(--pt) + 38 * var(--f) + var(--drop, 0px)); }
+#hud.simple .h-banner { top: calc(var(--pt) + 64 * var(--f) + var(--drop, 0px)); }
 #hud.simple .h-brief { top: calc(var(--pt) + 36 * var(--f)); }
 
 /* health: one number, one bar */
@@ -511,3 +512,106 @@ body:has(#hud.dead) #cam, body:has(#hud.dead) #gl { filter: grayscale(1) brightn
 .h-cross .h-dot { left: -3.5px; top: -3.5px; width: 7px; height: 7px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 1.5px rgba(0, 0, 0, .5), 0 0 8px 3px rgba(0, 0, 0, .55); }
 .h-cross.is-head .h-dot, .h-cross.is-lock .h-dot { background: #fff; }
 #hud.scoped .h-cross .h-dot { opacity: 0; }
+
+/* ================= feel round (SPEC 13.5): healing, one-life rounds, the boss, upgrades, the end moment =================
+   What hangs under the score block (the no-healing tab, the boss bar) pushes the announcer line and the banner down
+   by --drop, so the top-centre column never stacks two things in one place. */
+#hud.noheal:not(.simple) { --drop: calc(4 * var(--f)); }
+#hud.simple.noheal { --drop: calc(9 * var(--f)); }
+#hud.simple.boss { --drop: calc(23 * var(--f)); }
+
+/* healing: the bar breathes green and carries a small plus */
+.h-heal { position: absolute; right: 2px; top: 12%; width: auto; height: 76%; aspect-ratio: 1; color: var(--ok); opacity: 0; filter: drop-shadow(0 0 1px rgba(0, 0, 0, .9)); }
+#hud.simple .h-heal { color: #fff; }
+.h-vitals.is-heal .h-heal { opacity: 1; }
+.h-vitals.is-heal .h-fill::after { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg, rgba(123, 227, 107, .25), #7be36b); animation: h-mend 1s ease-in-out infinite; }
+#hud.simple .h-vitals.is-heal .h-fill::after { background: linear-gradient(90deg, rgba(220, 255, 210, 0) 30%, #e2ffd9); }
+.h-vitals.is-heal::after { content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; box-shadow: inset 0 0 0 1px rgba(123, 227, 107, .8), 0 0 calc(9 * var(--f)) rgba(123, 227, 107, .55); animation: h-mend 1s ease-in-out infinite; }
+@keyframes h-mend { 0%, 100% { opacity: .2; } 50% { opacity: 1; } }
+
+/* final minute: a tab under the clock */
+.h-noheal { display: none; margin-top: calc(-4 * var(--f)); height: calc(13 * var(--f)); align-items: center; padding: 0 calc(8 * var(--f)); background: var(--plate); border-radius: 0 0 2px 2px; box-shadow: inset 0 -2px 0 var(--warn); font: 700 calc(9.5 * var(--f)) / 1 var(--ui); letter-spacing: .16em; text-transform: uppercase; color: var(--warn); white-space: nowrap; }
+#hud.noheal .h-noheal { display: flex; }
+
+/* one-life rounds: who is still in */
+#hud.one[data-mode="ffa"] .h-m-ffa.h-sr { display: none; }
+#hud.one[data-mode="ffa"] .h-m-one { display: flex; }
+#hud.simple .h-m-one .h-col { flex-direction: row; align-items: baseline; gap: calc(7 * var(--f)); }
+#hud.simple .h-m-one .h-lab { font-size: calc(11 * var(--f)); color: var(--ink); opacity: .78; }
+.h-ins { display: none; gap: 2px; height: calc(6 * var(--f)); }
+.h-sl .h-ins { flex-direction: row-reverse; }
+.h-ins i { display: none; width: calc(7 * var(--f)); background: rgba(233, 238, 228, .2); }
+.h-ins i.is-on { display: block; }
+.h-ins.h-t1 i.is-in { background: var(--ember); } .h-ins.h-t2 i.is-in { background: var(--frost); }
+#hud.one .h-m-team .h-tbar { display: none; }
+#hud.one .h-m-team .h-ins { display: flex; }
+
+#hud.slim:not(.simple) .h-respawn:not(.is-dock) { width: calc(190 * var(--f)); }      /* pro on a narrow stage: the card stays between the gear columns */
+#hud.slim:not(.simple) .h-out { font-size: calc(22 * var(--f)); }
+/* tagged out in a one-life round: the card names the round, then makes room to watch the rest of it */
+.h-out { display: none; font: 900 calc(24 * var(--f)) / .9 var(--display); letter-spacing: .06em; text-transform: uppercase; white-space: nowrap; }
+.h-who { align-self: stretch; display: flex; flex-direction: column; align-items: center; gap: calc(5 * var(--f)); min-width: 0; }
+.h-who:has(.h-by:empty) { display: none; }
+.h-respawn.is-one { top: calc(50% - 50 * var(--f)); box-shadow: 0 0 0 1px rgba(0, 0, 0, .4), inset 0 2px 0 var(--warn); }
+.h-respawn.is-one .h-out { display: block; }
+.h-respawn.is-one .h-who { flex-direction: row; justify-content: center; align-items: baseline; gap: calc(7 * var(--f)); }
+.h-respawn.is-one .h-by { font-size: calc(19 * var(--f)); max-width: none; min-width: 0; }
+.h-respawn.is-one .h-in b { order: -1; }
+.h-respawn.is-one .h-bar { display: none; }
+.h-respawn.is-dock { top: calc(var(--pt) + 97 * var(--f) + var(--drop, 0px)); width: max-content; flex-direction: row; align-items: baseline; gap: calc(10 * var(--f)); padding: calc(6 * var(--f)) calc(11 * var(--f)); }
+#hud.simple .h-respawn.is-dock { top: calc(var(--pt) + 64 * var(--f) + var(--drop, 0px)); }
+.h-respawn.is-dock .h-who, .h-respawn.is-dock .h-how { display: none; }
+.h-respawn.is-dock .h-out { font-size: calc(17 * var(--f)); }
+.h-respawn.is-dock .h-in { margin: 0; }
+.h-respawn.is-dock .h-in b { font-size: calc(15 * var(--f)); }
+#hud.watch .h-dim { opacity: .25; }
+
+/* the boss: name and health under the score block; it stays readable while scoped in */
+.h-boss { --tint: var(--foe); top: calc(var(--pt) + 41 * var(--f)); z-index: 3; width: calc(210 * var(--f)); display: none; flex-direction: column; gap: calc(2 * var(--f)); padding: calc(3 * var(--f)) calc(6 * var(--f)) calc(4 * var(--f)); background: var(--plate-lo); border-radius: 2px; }
+#hud.boss .h-boss { display: flex; }
+#hud.simple .h-boss { top: calc(var(--pt) + 32 * var(--f)); }
+#hud.boss:not(.simple) .h-compass { visibility: hidden; }
+.h-boss .h-row { display: flex; align-items: center; justify-content: space-between; gap: calc(8 * var(--f)); height: calc(10 * var(--f)); white-space: nowrap; }
+.h-boss b { min-width: 0; overflow: hidden; text-overflow: ellipsis; font: 700 calc(12 * var(--f)) / 1 var(--ui); letter-spacing: .2em; text-transform: uppercase; color: var(--tint); }
+.h-boss em { display: none; flex: none; align-items: center; gap: calc(4 * var(--f)); font: 700 calc(10 * var(--f)) / 1 var(--ui); letter-spacing: .12em; text-transform: uppercase; color: var(--warn); }
+.h-boss.is-tip em { display: flex; }
+.h-boss em .h-ic { width: calc(9 * var(--f)); height: calc(9 * var(--f)); }
+.h-boss .h-bar { height: calc(6 * var(--f)); background: rgba(233, 238, 228, .16); overflow: hidden; }
+.h-boss .h-bar i { display: block; height: 100%; background: var(--tint); transform-origin: 0 50%; transition: transform .14s linear; }
+
+/* upgrades: the pick banner takes the banner's place; owned upgrades are chips after the status chips */
+.h-pick { top: calc(var(--pt) + 97 * var(--f) + var(--drop, 0px)); z-index: 2; display: none; flex-direction: column; align-items: center; gap: calc(4 * var(--f)); padding: calc(7 * var(--f)) calc(14 * var(--f)) 0; background: var(--plate); border-radius: var(--r); box-shadow: inset 0 2px 0 var(--hot); overflow: hidden; white-space: nowrap; text-align: center; }
+#hud.simple .h-pick { top: calc(var(--pt) + 64 * var(--f) + var(--drop, 0px)); }
+#hud.picking .h-pick { display: flex; }
+#hud.picking .h-banner, #hud.dead .h-pick { visibility: hidden; }
+#hud.picking .h-feed { visibility: hidden; }     /* the wave is over: old news would only lie over an upgrade's card */
+.h-pick b { font: 900 calc(21 * var(--f)) / .9 var(--display); letter-spacing: .08em; text-transform: uppercase; }
+.h-pick .h-sub { display: flex; align-items: baseline; gap: calc(8 * var(--f)); font: 600 calc(12 * var(--f)) / 1 var(--ui); letter-spacing: .1em; text-transform: uppercase; opacity: .9; }
+.h-pick em { min-width: 3.4ch; text-align: right; font: 700 calc(13 * var(--f)) / 1 var(--mono); letter-spacing: 0; text-transform: none; color: var(--hot); }
+.h-pick .h-bar { align-self: stretch; height: 3px; margin: calc(3 * var(--f)) calc(-14 * var(--f)) 0; background: rgba(233, 238, 228, .16); }
+.h-pick .h-bar i { display: block; height: 100%; background: var(--hot); transform-origin: 0 50%; }
+.h-target.is-perk { color: var(--tint); }
+.h-target.is-perk .h-bar { display: none; }
+.h-target.is-perk .h-nm { max-width: none; }
+.h-target.is-perk .h-m { font: 600 calc(12 * var(--f)) / 1 var(--ui); letter-spacing: .04em; }
+.h-perks { display: flex; flex-wrap: wrap; gap: 3px; max-width: 100%; }
+#hud.lefty .h-perks { justify-content: flex-end; }
+.h-perk { display: none; max-width: 100%; height: calc(17 * var(--f)); align-items: center; gap: calc(4 * var(--f)); padding: 0 calc(6 * var(--f)) 0 calc(2 * var(--f)); background: var(--plate-lo); border-radius: 2px; font: 700 calc(10.5 * var(--f)) / 1 var(--ui); letter-spacing: .08em; text-transform: uppercase; white-space: nowrap; }
+.h-perk.is-on { display: flex; }
+.h-perk span { min-width: 0; overflow: hidden; text-overflow: ellipsis; order: 2; }
+.h-perk b { flex: none; min-width: calc(13 * var(--f)); height: calc(13 * var(--f)); padding: 0 calc(2 * var(--f)); display: grid; place-items: center; border-radius: 1px; background: var(--tint); color: #0b0e0c; font: 700 calc(10.5 * var(--f)) / 1 var(--mono); letter-spacing: 0; }
+#hud.short:not(.simple) .h-perk, #hud.slim:not(.simple) .h-perk { padding-right: calc(2 * var(--f)); }      /* pro on a small stage: the gear column needs the room, the counts stay */
+#hud.short:not(.simple) .h-perk span, #hud.slim:not(.simple) .h-perk span { display: none; }
+
+/* the end moment: the fight is over, the controls are gone, the word stands over the live view */
+#stage[data-phase="end"] #hud.ending { display: block; }
+#hud.ending .h-btn, #hud.ending .h-sys, #hud.ending #stickZone, #hud.ending .h-keys, #hud.ending .h-dash, #hud.ending .h-cross, #hud.ending .h-hit, #hud.ending .h-target,
+#hud.ending .h-confirm, #hud.ending .h-alert, #hud.ending .h-prompt, #hud.ending .h-toast, #hud.ending .h-say, #hud.ending .h-banner, #hud.ending .h-pick, #hud.ending .h-boss,
+#hud.ending .h-respawn, #hud.ending .h-count, #hud.ending .h-brief, #hud.ending .h-board, #hud.ending .h-fx, #hud.ending .h-radar, #hud.ending .h-noheal, #hud.ending .h-compass { display: none; }
+.h-end { top: calc(50% - 62 * var(--u)); z-index: 7; display: none; flex-direction: column; align-items: center; gap: calc(9 * var(--u)); text-align: center; white-space: nowrap; }
+#hud.ending .h-end { display: flex; }
+.h-end::before { content: ''; position: absolute; inset: calc(-12 * var(--u)) calc(-64 * var(--u)) calc(-14 * var(--u)); z-index: -1; background: linear-gradient(90deg, rgba(9, 12, 10, 0), rgba(9, 12, 10, .7) 20%, rgba(9, 12, 10, .7) 80%, rgba(9, 12, 10, 0)); }
+.h-end b { font: 900 calc(86 * var(--u)) / .84 var(--display); letter-spacing: .04em; text-transform: uppercase; text-shadow: 0 4px 0 rgba(0, 0, 0, .55); }
+.h-end span { font: 700 calc(12 * var(--f)) / 1 var(--ui); letter-spacing: .2em; text-transform: uppercase; text-shadow: var(--sh); }
+.h-end.is-win b { color: var(--hot); }
+.h-end.is-lose b { color: #c3c9be; }

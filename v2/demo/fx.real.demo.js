@@ -5,6 +5,8 @@
 // Beams (SPEC 12): `beams` = every beam at once, each from its own shooter (a tag on a drone, then a shot into the sky);
 // `my-<beam>[-<weapon>]` = my own shots in that beam. Prefix a step with `ar-` for the real world; there the backdrop is
 // a bright gradient, or any picture given at run time with --query "bg=<url>" (a camera photo, for example).
+// Last Stand (SPEC 13.7): bossdown, bossdown-mid, bossdown-end (a boss and one escort tagged in the same frame),
+// bosshit (numbers beside a boss), perkoffer, perktake, perktake-late, laststand (the budget picture).
 import * as C from '../src/core/const.js';
 import * as Arena from '../src/core/arena.js';
 import * as U from '../src/core/util.js';
@@ -233,20 +235,72 @@ function mine(world, beam, w) {
     run(i < shots - 1 ? Math.max(0.05, C.WEAPONS[w].gap) : +(query.get('t') || 0.02));
   }
 }
+// ---- Last Stand: what the client supplies is faked here (boss, hpMax, hp, perk on the records; bus 'perk')
+function lastStand(world, id, dist, hpK) {
+  const b = C.bossOf(id);
+  stand(world, world === 'ar' ? 0 : -29.5, 0, 90, Math.atan2(1.3 * b.size - C.EYE, dist) / U.DEG, 'pulse');
+  G.set.mode = 'horde';
+  const at = ahead(dist, 2), k = world === 'ar' ? 0.6 : 1;
+  const boss = actor({ id: 'boss', name: b.name.toUpperCase(), bot: 3, team: 0, wave: true, boss: id, hpMax: b.hp, hp: Math.round(b.hp * hpK), x: at[0], z: at[1] });
+  const escorts = [[-24, 1.5, 1, 'pulse'], [-13, -1.6, 2, 'scatter'], [14, -1.2, 3, 'longshot'], [25, 1.6, 2, 'volt']].map(([off, dd, bot, w]) => { const q = ahead(dist + dd, off * k); return actor({ bot, team: 0, wave: true, w, x: q[0], z: q[1] }); });
+  for (const f of [boss, ...escorts]) face(f, G.self.x, G.self.z);
+  run(0.5);
+  return { boss, escorts };
+}
+function bossDown(world, t) {
+  const { boss, escorts } = lastStand(world, world === 'ar' ? 'mauler' : 'colossus', 11, 0.05);
+  fire('host', 'pulse', boss.x, 2.6, boss.z); run(0.04);
+  confirm(boss.id, 34, false, true); confirm(escorts[2].id, 22, false, true);
+  run(t);
+}
+function bossHit(world) {
+  const { boss } = lastStand(world, 'tempest', 9, 0.6);
+  fire('host', 'pulse', boss.x, 2.5, boss.z); run(0.04); confirm(boss.id, 24, false, false); run(0.2);
+  fire(boss.id, 'pulse', G.self.x + 0.6, 1.3, G.self.z + 0.4);
+  fire('host', 'pulse', boss.x, 3.1, boss.z); run(0.04); confirm(boss.id, 61, true, false);
+  run(0.2);
+}
+function perks(world, op, t, r) {
+  stand(world, world === 'ar' ? 0 : -29.5, 0, 90, -5, 'pulse');
+  G.set.mode = 'horde';
+  const ps = ['medic', 'overclock', 'plating'].map((id, i) => { const q = ahead(r || 3.5, (i - 1) * 24); return actor({ id: 'up' + i, name: C.PERKS[id].name.toUpperCase(), bot: 1, team: 0, wave: true, perk: id, hp: 1, x: q[0], z: q[1], yaw: 0 }); });
+  bus.emit('perk', { op: 'offer', ids: ps.map((p) => p.id), id: null, by: null, at: null, mine: false });
+  if (op === 'offer') { run(t); return; }
+  run(1.2);
+  fire('host', 'pulse', ps[1].x, 1.1, ps[1].z); run(0.03);
+  for (const p of ps) G.players.delete(p.id);                // all three leave in the same tick (SPEC 13.4)
+  bus.emit('perk', { op: 'take', ids: [], id: 'overclock', by: 'host', at: [ps[1].x, 1.1, ps[1].z], mine: true });
+  run(t);
+}
+/** The busiest Last Stand picture, effects included: boss and escorts firing, three upgrade targets, one being taken. */
+function lastStandBudget(world) {
+  const { boss, escorts } = lastStand(world, 'colossus', 11, 0.4);
+  const ps = ['siphon', 'overclock', 'plating'].map((id, i) => { const q = ahead(4.5, (i - 1) * 24); return actor({ id: 'up' + i, name: C.PERKS[id].name.toUpperCase(), bot: 1, team: 0, wave: true, perk: id, hp: 1, x: q[0], z: q[1], yaw: 0 }); });
+  bus.emit('perk', { op: 'offer', ids: ps.map((p) => p.id), id: null, by: null, at: null, mine: false });
+  run(0.3);
+  for (const f of [boss, ...escorts]) fire(f.id, f.w, G.self.x + 0.5, 1.3, G.self.z + 0.4);
+  fire('host', 'pulse', boss.x, 2.6, boss.z); run(0.04); confirm(boss.id, 24, false, false);
+  bus.emit('perk', { op: 'take', ids: [], id: 'siphon', by: 'host', at: [ps[0].x, 1.1, ps[0].z], mine: true });
+  run(0.06);
+}
 const STEPS = {
+  bossdown: (w) => bossDown(w, 0.1), 'bossdown-mid': (w) => bossDown(w, 0.5), 'bossdown-end': (w) => bossDown(w, 1.08), 'bossdown-late': (w) => bossDown(w, 1.5), bosshit: bossHit,
+  perkoffer: (w) => perks(w, 'offer', 0.2), 'perkoffer-late': (w) => perks(w, 'offer', 0.5), perktake: (w) => perks(w, 'take', 0.1), 'perktake-late': (w) => perks(w, 'take', 0.3), perktake9: (w) => perks(w, 'take', 0.12, 9),
+  laststand: lastStandBudget,
   beams,
   fight: (w) => fight(w, 0.034), 'fight-late': (w) => fight(w, 0.25), tag, boom: (w) => boom(w, 'nade', 0.15), 'boom-late': (w) => boom(w, 'nade', 0.7),
   rocket: (w) => boom(w, 'rocket', 0.15), flash: (w) => boom(w, 'flash', 0.1), turret, spawn, budget, plates,
 };
 const log = {};
-window.__step = (name) => {
+window.__step = (raw) => {
+  const name = String(raw).split('@')[0];                    // a suffix after '@' keeps shots of several sizes apart
   const ar = name.startsWith('ar-'), key = ar ? name.slice(3) : name, my = /^my-([a-z]+)(?:-([a-z]+))?$/.exec(key);
   if (!STEPS[key] && !my) throw new Error('unknown step ' + name);
   if (my) mine(ar ? 'ar' : 'sim', my[1], my[2]); else STEPS[key](ar ? 'ar' : 'sim');
   draw();
   const all = Engine.stats(), fx = R.world.children.filter((o) => /^fx-/.test(o.name)), vis = fx.map((o) => o.visible);
   fx.forEach((o) => { o.visible = false; }); draw(); const rest = Engine.stats(); fx.forEach((o, i) => { o.visible = vis[i]; }); draw();
-  log[name] = { frameCalls: all.calls, frameTris: all.triangles, fxCalls: all.calls - rest.calls, fxTris: all.triangles - rest.triangles, fx: Fx.stats(), quality: all.quality, pixelRatio: all.pixelRatio };
+  log[raw] = { frameCalls: all.calls, frameTris: all.triangles, fxCalls: all.calls - rest.calls, fxTris: all.triangles - rest.triangles, fx: Fx.stats(), quality: all.quality, pixelRatio: all.pixelRatio };
 };
 window.__info = () => ({ size: [View.w, View.h], errors, steps: log, muzzle: R && typeof R.muzzle, order: R ? R.world.children.map((o) => [o.name, o.renderOrder]) : null });
 window.__demo = { G, bus, R, Fx, tick, run, draw, fire, confirm };

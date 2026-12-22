@@ -1288,6 +1288,132 @@ test('repeatability: the same seed plays the same match, another seed another on
 });
 
 // =====================================================================================================================
+// Bosses and upgrade targets (SPEC 13.3, 13.4)
+// =====================================================================================================================
+
+/** A boss wave of one: the boss walks in on a person who stands still and cannot be tagged out. */
+function bossRun({ world = 'sim', space, seed = 5, seconds = 150, slots = ['pulse', 'volt'], at = { x: 0, z: 6 } }) {
+  const w = makeWorld({ seed, mode: 'horde', world, space: space || 'yard' });
+  if (!space) delete w.H.set.space;                                     // no space set: the host falls back to a yard
+  const human = w.add({ id: 'host', x: at.x, z: at.z, immortal: true });
+  w.H.ents.wave = { n: 5, left: 1, next: 0, boss: 'boss', perks: { medic: 0, overclock: 0, plating: 0, siphon: 0 }, pick: 0 };
+  const s = world === 'sim' ? { x: -29, z: -15 } : w.arrive(0);
+  const boss = w.add({ id: 'boss', bot: 3, wave: true, slots, raw: true, x: s.x, z: s.z, guard: 1 });
+  Object.assign(boss, { boss: 'anvil', hpMax: 600, hp: 600 });
+  Bots.create(boss);
+  const m = { top: 0, d: [], settled: -1 };
+  let last = null;
+  w.on((now) => {
+    const d = far(boss, human);
+    if (last) m.top = Math.max(m.top, far(boss, last) / DT);
+    last = { x: boss.x, z: boss.z };
+    if (m.settled < 0 && (world === 'sim' ? d <= 17.5 : now >= 20)) m.settled = now;      // walked in (the range) or swung onto its circle (the real world)
+    if (m.settled >= 0) m.d.push(d);
+  });
+  w.run(seconds);
+  const d = m.d.slice().sort((a, b) => a - b), q = (f) => d[Math.floor(f * (d.length - 1))];
+  return { w, boss, human, top: m.top, settled: m.settled, min: d[0], lo: q(0.05), mid: q(0.5), hi: q(0.95), max: d[d.length - 1] };
+}
+/** Shots cut into bursts: a pause longer than the blaster's own gap ends one. */
+function burstsOf(shots) {
+  const bursts = [], pauses = [];
+  let run = 1;
+  for (let i = 1; i < shots.length; i++) {
+    const dt = shots[i].t - shots[i - 1].t;
+    if (dt > WEAPONS[shots[i - 1].w].gap + DT + 1e-6) { bursts.push({ n: run, w: shots[i - 1].w }); pauses.push(dt); run = 1; } else run++;
+  }
+  return { bursts, pauses };
+}
+
+test('boss on the range: an Elite that keeps 16 m away, walks at 60 % speed and fires bursts of 6-10 with rests of 0.8-1.4 s', () => {
+  const r = bossRun({ slots: ['pulse'], seconds: 300 }), L = r.boss.ai.lvl, E = BOT_LEVELS[3], s = r.w.log.shots;
+  assert.deepEqual([L.id, L.react, L.aimErr, L.hitBase, L.gadgets], [3, E.react, E.aimErr, E.hitBase, E.gadgets], 'Elite aim and reactions');
+  assert.deepEqual([L.move, L.burst, L.rest], [E.move * 0.6, [6, 10], [0.8, 1.4]]);
+  assert.deepEqual(BOT_LEVELS[3], { id: 3, name: 'Elite', react: 0.28, aimErr: 2.0, burst: [4, 8], rest: [0.25, 0.6], move: 1.0, gadgets: 0.8, hitBase: 0.52 }, 'the Elite table itself is untouched');
+  const cap = RULES.walk * WEAPONS.pulse.move * 0.6;
+  assert.ok(r.top <= cap + 1e-6 && r.top >= cap * 0.97, `tops out at ${r.top.toFixed(2)} m/s (60 % of an Elite's ${(cap / 0.6).toFixed(2)})`);
+  assert.ok(r.settled > 0 && r.settled < 31 / cap + 6, `walks straight in: at 17.5 m after ${r.settled.toFixed(1)} s`);
+  assert.ok(r.min >= 14 && r.lo >= 14.5 && r.hi <= 17.5 && Math.abs(r.mid - 16) <= 1, `keeps its distance: ${r.min.toFixed(1)} m at the closest, ${r.lo.toFixed(1)}-${r.hi.toFixed(1)} m for 90 % of the time, median ${r.mid.toFixed(1)} m`);
+  const { bursts, pauses } = burstsOf(s), sizes = bursts.map((b) => b.n), rests = pauses.filter((dt) => dt < WEAPONS.pulse.reload);
+  assert.ok(Math.max(...sizes) <= 10, 'no burst longer than 10: ' + Math.max(...sizes));
+  assert.ok(sizes.filter((n) => n >= 6).length / sizes.length > 0.8, 'bursts of at least 6 unless the magazine ends them: ' + sizes.join(' '));
+  assert.ok(Math.min(...rests) >= 0.8 - 1e-6 && Math.max(...rests) <= 1.4 + 2 * DT, `rests of ${Math.min(...rests).toFixed(2)}-${Math.max(...rests).toFixed(2)} s`);
+  const hits = s.filter((x) => x.hit).length;
+  assert.ok(s.length > 600 && hits / s.length > 0.2 && hits / s.length < 0.6, `it does hit at 16 m: ${hits} of ${s.length}`);
+  assert.ok(s.every((x) => !x.hit || x.hit.id === 'host'));
+  assert.ok(r.w.log.uses.every((u) => u.ok), 'gadgets as an Elite uses them');
+  assert.deepEqual([r.w.log.stuck, r.w.log.blockedTicks, r.w.log.nan, r.w.log.faults, r.w.log.refused], [[], 0, 0, [], {}]);
+  row('boss', 'range, pulse, 300 s: top speed / distance closest, 5 %, median, 95 % / bursts median, longest / rests shortest, longest / hit rate',
+    `${r.top.toFixed(2)} m/s / ${r.min.toFixed(1)}, ${r.lo.toFixed(1)}, ${r.mid.toFixed(1)}, ${r.hi.toFixed(1)} m / ${median(sizes)}, ${Math.max(...sizes)} / ${Math.min(...rests).toFixed(2)}, ${Math.max(...rests).toFixed(2)} s / ${(hits / s.length).toFixed(2)}`);
+  // with the blasters the host gives it: the same burst length in time, whatever the fire rate (as for every drone)
+  const both = bossRun({ seed: 6 }), cut = burstsOf(both.w.log.shots);
+  for (const b of cut.bursts) assert.ok(b.n <= Math.round(10 * Math.min(2.2, 0.15 / WEAPONS[b.w].gap)), `a ${b.w} burst of ${b.n}`);
+  assert.ok(both.min >= 14 && both.hi <= 17.5, `pulse and volt: ${both.min.toFixed(1)}-${both.hi.toFixed(1)} m`);
+  assert.deepEqual([both.w.log.stuck, both.w.log.faults, both.w.log.refused], [[], [], {}]);
+  // an escort beside it is an ordinary drone: it closes in
+  const w = makeWorld({ seed: 8, mode: 'horde' }), human = w.add({ id: 'host', x: 0, z: 6, immortal: true });
+  const esc = w.add({ id: 'b1', bot: 2, wave: true, x: -29, z: -15, slots: ['pulse', 'scatter'], guard: 1 });
+  let close = 99;
+  w.on(() => { close = Math.min(close, far(esc, human)); });
+  w.run(60);
+  assert.ok(close < 12, 'a Veteran comes to ' + close.toFixed(1) + ' m');
+});
+
+test('boss in the real world: it circles at 1.3 x the fight distance of the play space, at 60 % speed', () => {
+  for (const [space, fight] of [['room', 4], ['yard', 8], ['field', 14], [undefined, 8]]) {
+    const r = bossRun({ world: 'ar', space, seed: 31 }), keep = fight * 1.3, cap = 2.2 * 0.6 * U.clamp(fight / 12, 0.5, 1), tag = space || 'no space set (a yard)';   // drones fly slower in a small space (SPEC 11.4)
+    assert.ok(r.top <= cap + 1e-6 && r.top >= cap * 0.97, `${tag}: tops out at ${r.top.toFixed(2)} m/s`);
+    assert.ok(Math.abs(r.mid - keep) <= 0.8 && r.lo >= keep - 1.6 && r.hi <= keep + 2.2, `${tag}: ${keep.toFixed(1)} m asked, median ${r.mid.toFixed(1)} m, ${r.lo.toFixed(1)}-${r.hi.toFixed(1)} m for 90 % of the time`);
+    assert.ok(r.min >= Math.min(keep - 3, fight), `${tag}: never closer than ${r.min.toFixed(1)} m`);
+    assert.ok(r.w.log.shots.length > 200, `${tag}: it fights from there (${r.w.log.shots.length} shots)`);
+    assert.deepEqual([r.w.log.outside, r.w.log.nan, r.w.log.faults, r.w.log.refused, r.w.log.stuck], [0, 0, [], {}, []], tag);
+    row('boss', `real world, ${tag}: asked / median / 5 %-95 % / closest / top speed`, `${keep.toFixed(1)} m / ${r.mid.toFixed(1)} m / ${r.lo.toFixed(1)}-${r.hi.toFixed(1)} m / ${r.min.toFixed(1)} m / ${r.top.toFixed(2)} m/s`);
+  }
+});
+
+/** Three upgrade targets the way the host sets them down: wave drone records without a mind. */
+function setTargets(w, spots, team = 0) {
+  return spots.map(([x, z], i) => {
+    const t = w.add({ id: 'perk' + i, bot: 1, wave: true, team, raw: true, x, z, yaw: 180 });
+    Object.assign(t, { perk: ['medic', 'overclock', 'siphon'][i], hp: 1, hpMax: 1 });
+    Bots.create(t);                                                     // even a host that asks gets no mind for one
+    return t;
+  });
+}
+
+test('upgrade targets: drones never shoot at them, follow them or walk around them - a wave plays out exactly as if they were not there', () => {
+  const play = (targets) => {
+    const w = makeWorld({ seed: 61, mode: 'horde' }), human = w.add({ id: 'host', x: 0, z: 10, immortal: true });
+    const made = targets ? setTargets(w, [[-2.4, 4.5], [0, 4], [2.4, 4.5]]) : [];
+    const wave = spawnWave(w, 6, 8, 3);
+    w.run(60);
+    return { w, human, made, wave, digest: JSON.stringify([wave.map((b) => [b.id, b.x, b.z, b.yaw, b.pitch, b.w, b.energy]), w.log.shots.map((s) => [s.t, s.by, s.w, s.hit && s.hit.id]), w.log.uses.map((u) => [u.t, u.by, u.g, u.x, u.z])]) };
+  };
+  const plain = play(false), withThem = play(true);
+  assert.ok(plain.w.log.shots.length > 500 && plain.w.log.uses.length > 0, 'the wave is a real fight: ' + plain.w.log.shots.length + ' shots');
+  assert.equal(withThem.digest, plain.digest, 'every step, shot and gadget of eight Elites is the same with three targets standing in their way');
+  for (const t of withThem.made) {
+    assert.deepEqual([t.ai, t.x, t.z, t.yaw, t.hp, t.alive, t.taken], [null, t.id === 'perk1' ? 0 : t.id === 'perk0' ? -2.4 : 2.4, t.id === 'perk1' ? 4 : 4.5, 180, 1, true, 0], t.id + ' has no mind, never moved and was never hurt');
+  }
+  assert.equal(withThem.w.log.shots.some((s) => s.by.startsWith('perk') || (s.hit && s.hit.id.startsWith('perk'))), false);
+  assert.deepEqual([withThem.w.log.faults, withThem.w.log.refused, withThem.w.log.stuck.filter((x) => !x.id.startsWith('perk'))], [[], {}, []], 'only the targets stand still');
+  // on a host that calls them foes (any record of another team), drones still leave them alone - a person in their place is shot at
+  const stand = (asTargets) => {
+    const w = makeWorld({ seed: 62, mode: 'team' }), spots = [[-3, 0], [0, -1], [3, 0]];
+    if (asTargets) setTargets(w, spots, 1); else spots.forEach(([x, z], i) => w.add({ id: 'p' + i, team: 1, x, z, immortal: true }));
+    const bots = [1, 2, 3, 4].map((i) => w.add({ id: 'b' + i, bot: 3, team: 2, x: -6 + i * 2.4, z: 14, yaw: 0, slots: ['pulse', 'volt'] }));
+    const from = bots.map((b) => [b.x, b.z]), states = new Set();
+    w.on(() => bots.forEach((b) => states.add(b.ai.target)));
+    w.run(30);
+    return { w, bots, from, states };
+  };
+  const people = stand(false), targets = stand(true);
+  assert.ok(people.w.log.shots.length > 100, 'people 14 m away are fought');
+  assert.deepEqual([targets.w.log.shots.length, targets.w.log.uses.length, [...targets.states].filter(Boolean)], [0, 0, []], 'targets are not: no shot, no gadget, never a target');
+  assert.deepEqual([targets.w.log.faults, targets.w.log.refused, targets.w.log.nan], [[], {}, 0]);
+});
+
+// =====================================================================================================================
 // The real host (src/host/host.js, another module of this game), with a scripted person in every match
 // =====================================================================================================================
 

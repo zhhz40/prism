@@ -9,6 +9,8 @@ export const wrap360 = (d) => ((d % 360) + 360) % 360;
 export const angDiff = (a, b) => { let d = (a - b) % 360; if (d > 180) d -= 360; if (d <= -180) d += 360; return d; };
 export const lerpAngle = (a, b, t) => wrap360(a + angDiff(b, a) * t);
 export const dist2 = (ax, az, bx, bz) => { const dx = ax - bx, dz = az - bz; return Math.sqrt(dx * dx + dz * dz); };
+/** Does this player (a view or a record) have a known position? `acc` null, or 500 m and worse, means no usable fix. */
+export const located = (o) => Number.isFinite(o.x) && Number.isFinite(o.z) && o.acc !== null && !(o.acc >= 500);
 /** Compass bearing (deg) from a to b in the arena frame (x east, z south). */
 export const bearing = (ax, az, bx, bz) => wrap360(Math.atan2(bx - ax, -(bz - az)) / DEG);
 /** Unit direction for yaw/pitch (deg): x east, y up, z south. yaw 0 looks north (-z). */

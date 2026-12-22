@@ -1,6 +1,6 @@
 // Prism Tag v2 — renderer, cameras, lights, dusk sky, fog, environment map, adaptive quality and the camera rig.
 // Contract: SPEC.md 6.7. The Foundry Yard itself is built in arena3d.js.
-import { EYE, WEAPONS } from '../core/const.js';
+import { EYE, WEAPONS, END_MOMENT } from '../core/const.js';
 import { clamp, lerp, damp, DEG } from '../core/util.js';
 import { ray as castRay } from '../core/arena.js';
 
@@ -299,7 +299,7 @@ function poseFlight(dt) {
 }
 function poseMatch(s, dt, now) {
   const G = S.ctx.G, cam = R.camera, wpn = WEAPONS[s.weapon] || WEAPONS.pulse;
-  const down = G.phase === 'play' && s.alive === false;
+  const down = (G.phase === 'play' || G.phase === 'end') && s.alive === false;   // tagged out stays the view while the end moment plays
   if (down && S.wasAlive) {
     S.downAt = now; S.downYaw = s.yaw;
     const y = s.yaw * DEG, hit = castRay('sim', s.x, 1.3, s.z, -Math.sin(y), 0, Math.cos(y), 3.2);
@@ -348,9 +348,11 @@ function applyShake(dt, now) {
   R.camera.position.y += k * 0.035 * Math.sin(t * 2.9);
   S.trauma = Math.max(0, S.trauma - dt * 1.7);
 }
+/** The win or lose moment (SPEC 13.5): for END_MOMENT s after the result the view stays where the player stands. */
+const endMoment = (G, now) => G.phase === 'end' && G.endAt > 0 && now >= G.endAt && now - G.endAt < END_MOMENT;
 function updateCamera(dt, now) {
   const G = S.ctx.G, s = G.self, cam = R.camera;
-  const inMatch = G.phase === 'countdown' || G.phase === 'play';
+  const inMatch = G.phase === 'countdown' || G.phase === 'play' || endMoment(G, now);
   if (inMatch && !S.wasMatch) { S.matchAt = now; S.wasAlive = true; }
   S.wasMatch = inMatch;
   if (R.isAR) poseAR(s); else if (inMatch && s) poseMatch(s, dt, now); else poseFlight(dt);

@@ -35,7 +35,13 @@ const ROOM = 1.3;                // personal space kept from other players
 const CAMP_R = 2.5, CAMP_T = 3.5; // a player who stays inside CAMP_R for CAMP_T seconds is camping
 const BOOM_GAP = 10, ZONE_GAP = 25; // seconds before another explosive is sent at the same player / at the zone
 const SWAP_TIME = 0.45;
+/** A boss (SPEC 13.3) is an Elite that walks at 60% speed, fires longer bursts with longer rests, and keeps its
+ *  distance: 16 m on the range, 1.3 x the play space's fight distance in the real world (within BOSS_BAND metres). */
+const BOSS_LVL = { ...BOT_LEVELS[3], move: BOT_LEVELS[3].move * 0.6, burst: [6, 10], rest: [0.8, 1.4] };
+const BOSS_SIM = 16, BOSS_KEEP = 1.3, BOSS_BAND = 1.5;
 const NONE = [], ORIGIN = { x: 0, z: 0 };
+/** An upgrade target (SPEC 13.4): a wave record without a mind that drones take no notice of. */
+const isPerk = (q) => !!q.perk, noPerk = (q) => !q.perk;
 
 let api = null, H = null;
 /** The real world is as big as the players said (set.space, SPEC 11.4): drones keep AR.near clear of a person, work
@@ -72,6 +78,8 @@ const zoneNow = () => (H.set.mode === 'zone' && H.ents ? H.ents.zone || null : n
 const run = (p, a) => (sim() ? RULES.walk * (WEAPONS[p.w] ? WEAPONS[p.w].move : 1) : AR_SPEED * arPace) * a.lvl.move;
 const fight = (p, a) => run(p, a) * (sim() ? FIGHT_PACE : 0.55);
 const heading = (p, a) => (a.speed > 0.5 ? wrap360(Math.atan2(a.vx, -a.vz) / DEG) : p.yaw);
+/** The distance a boss keeps from the people it fights (0: not a boss). */
+const keepOf = (a) => (a.boss ? (sim() ? BOSS_SIM : spaceOf(H.set).fight * BOSS_KEEP) : 0);
 
 // ---------- the hit model ----------
 
@@ -119,9 +127,9 @@ function weaponScore(a, id, d) {
 // ---------- mind ----------
 
 function makeAi(p) {
-  const id = levelOf(p);
+  const id = levelOf(p), boss = !!p.boss;
   return {
-    epoch, lvl: BOT_LEVELS[id], tr: TRAITS[id], seed: rnd(), saver: rnd() < 0.5, fav: 'pulse',
+    epoch, boss, lvl: boss ? BOSS_LVL : BOT_LEVELS[id], tr: TRAITS[id], seed: rnd(), saver: rnd() < 0.5, fav: 'pulse',
     live: false, bornAt: 0, foes: NONE, blind: false,
     state: 'patrol', px: 0, pz: 0, vx: 0, vz: 0, speed: 0, bump: 0,
     mem: new Map(), scan: 0, target: null, visible: false, pickedAt: 0, readyAt: 0, settle: 0,
@@ -151,7 +159,7 @@ function spawn(p, a, now) {
   a.errY = 0; a.errP = 0; a.wobAt = 0; a.lookYaw = p.yaw; a.lookPitch = 0;
   dropGoal(a); a.state = 'patrol'; a.standUntil = 0; a.trail.fill(Infinity); a.ti = 0; a.trailAt = -9;
   a.strafe = 0; a.strafeUntil = 0; a.repos = false; a.reposAt = now + span(a.tr.repos); a.closing = false;
-  a.coverAt = now + 2; a.inCover = false; a.gadgetAt = now + rr(2, 5); a.skipDrop = null; a.flank = null;
+  a.coverAt = now + 2; a.inCover = false; a.gadgetAt = now + rr(2, 5); a.skipDrop = null; a.flank = a.boss ? 0 : null;   // a boss comes straight on
   a.orbit.dir = rnd() < 0.5 ? 1 : -1; a.orbit.swingAt = now + rr(3, 8); a.orbit.rangeAt = 0;
 }
 
@@ -166,7 +174,7 @@ function enter(a, state) {
 function trackPlayers(dt, now) {
   const k = 1 - Math.exp(-dt / (sim() ? 0.22 : 0.7)), top = sim() ? 7 : 3;
   for (const q of H.players.values()) {
-    if (!finite(q)) continue;
+    if (!finite(q) || q.perk) continue;
     let t = tracks.get(q.id);
     if (!t) { t = { x: q.x, z: q.z, vx: 0, vz: 0, speed: 0, ax: q.x, az: q.z, since: now, frame: 0 }; tracks.set(q.id, t); }
     const dx = q.x - t.x, dz = q.z - t.z;
@@ -369,7 +377,7 @@ function makeRoom(p, a) {
   const ar = !sim();
   for (const q of H.players.values()) {
     const person = ar && !q.bot && !q.away;
-    if (q === p || !(q.alive || person) || !finite(q)) continue;
+    if (q === p || q.perk || !(q.alive || person) || !finite(q)) continue;       // an upgrade target is not in anyone's way
     let dx = p.x - q.x, dz = p.z - q.z;
     const d2 = dx * dx + dz * dz, room = person ? arRoom : ROOM;
     if (d2 > room * room) continue;
@@ -439,6 +447,7 @@ function huntStep(p, a, m, now) {
 }
 
 function wantRange(a, f, band) {
+  if (a.boss) return keepOf(a);
   if (H.set.mode === 'horde') return band.lo + 2;                         // a wave keeps coming
   if (a.lvl.id > 1 && vitality(f) < 40) return Math.max(band.lo + 1, band.best * 0.6);   // finish a weak target
   return band.best;
@@ -476,8 +485,8 @@ function relocate(p, a, f, band, now) {
 /** Fight a foe in view: close to the weapon's range, strafe, give ground when crowded, change position now and then. */
 function engageStep(p, a, f, now) {
   enter(a, 'engage');
-  const band = BANDS[a.fav], dx = f.x - p.x, dz = f.z - p.z, d = Math.hypot(dx, dz) || 0.01;
-  const far = wantRange(a, f, band) + 3;
+  const keep = keepOf(a), band = keep ? { lo: keep - BOSS_BAND, hi: keep + BOSS_BAND } : BANDS[a.fav];
+  const dx = f.x - p.x, dz = f.z - p.z, d = Math.hypot(dx, dz) || 0.01, far = keep ? band.hi : wantRange(a, f, band) + 3;
   a.closing = d > far;
   if (a.closing) {                                                       // too far: walk a route towards it
     a.repos = false; chase(a, f.x, f.z, f.id, now);
@@ -488,7 +497,7 @@ function engageStep(p, a, f, now) {
   if (now >= a.reposAt && relocate(p, a, f, band, now)) return;
   const ux = dx / d, uz = dz / d;
   if (now >= a.strafeUntil || a.bump >= 2) pickStrafe(p, a, f, ux, uz, now);
-  const back = d < Math.max(band.lo, Math.min(far - 8, band.lo * 1.4)) ? -0.8 : 0;   // crowded: give ground
+  const back = d < (keep ? band.lo : Math.max(band.lo, Math.min(far - 8, band.lo * 1.4))) ? -0.8 : 0;   // crowded: give ground
   const vx = ux * back - uz * a.strafe, vz = uz * back + ux * a.strafe, n = Math.hypot(vx, vz), v = fight(p, a);
   if (n > 0.01) { want.vx = vx / n * v; want.vz = vz / n * v; }
 }
@@ -593,6 +602,7 @@ function advanceStep(p, a, foes, now) {
   let f = null, least = 1e9;
   for (const q of foes) { if (!finite(q)) continue; const d = dist2(p.x, p.z, q.x, q.z); if (d < least) { least = d; f = q; } }
   if (!f) return patrolStep(p, a, foes, now);
+  if (a.boss && least <= keepOf(a)) { dropGoal(a); a.lookYaw = bearing(p.x, p.z, f.x, f.z); a.lookPitch = 0; return; }   // close enough: face them
   if (a.flank === null) {
     const n = H.ents && H.ents.wave ? H.ents.wave.n || 1 : 1;
     a.flank = n >= 3 && rnd() < Math.min(0.66, (n - 2) * 0.22) ? (rnd() < 0.5 ? 1 : -1) : 0;
@@ -658,8 +668,10 @@ function arRange(a, idle) {
 function orbitStep(p, a, foes, now) {
   enter(a, a.visible ? 'engage' : 'patrol');
   const c = H.centre || ORIGIN, o = a.orbit, f = a.target ? H.players.get(a.target) : null, hub = arHub(p, foes, f) || c;
+  const keep = hub === c ? 0 : keepOf(a), room = keep ? Math.min(AR.near + 0.5, keep - 1) : AR.near + 0.5;
   if (now >= o.swingAt || a.bump >= 3) { o.dir = -o.dir; o.swingAt = now + rr(3, 8); a.bump = 0; }
-  if (now >= o.rangeAt) { o.r = arRange(a, hub === c); o.rangeAt = now + rr(4, 9); }
+  if (keep) o.r = keep;
+  else if (now >= o.rangeAt) { o.r = arRange(a, hub === c); o.rangeAt = now + rr(4, 9); }
   let rx = p.x - hub.x, rz = p.z - hub.z;
   const d = Math.hypot(rx, rz);
   if (d < 0.01) { rx = Math.sin(a.seed * 6.283); rz = Math.cos(a.seed * 6.283); } else { rx /= d; rz /= d; }
@@ -668,7 +680,7 @@ function orbitStep(p, a, foes, now) {
   for (const q of H.players.values()) {                                  // never crowd a real person, tagged out or not
     if (q.bot || q.away || !finite(q)) continue;
     const qd = dist2(p.x, p.z, q.x, q.z);
-    if (qd < AR.near + 0.5 && qd > 0.01) { const push = (AR.near + 0.5 - qd) * 1.2; vx += (p.x - q.x) / qd * push; vz += (p.z - q.z) / qd * push; pressed = true; }
+    if (qd < room && qd > 0.01) { const push = (room - qd) * 1.2; vx += (p.x - q.x) / qd * push; vz += (p.z - q.z) / qd * push; pressed = true; }
   }
   const ox = p.x - c.x, oz = p.z - c.z, od = Math.hypot(ox, oz), edge = arLim - Math.min(4, arLim * 0.12);
   if (od > edge) {                                                       // near the rim: slide along it and drift back in
@@ -915,7 +927,7 @@ function hidden(a, now) {
 function safeSpot(p, foes, x, z, range, clear) {
   const d = dist2(p.x, p.z, x, z);
   if (d > range - 0.5 || d < clear || !inPlay(x, z)) return false;
-  for (const q of H.players.values()) if (q !== p && q.alive && finite(q) && !foes.includes(q) && dist2(q.x, q.z, x, z) < clear) return false;
+  for (const q of H.players.values()) if (q !== p && q.alive && !q.perk && finite(q) && !foes.includes(q) && dist2(q.x, q.z, x, z) < clear) return false;
   return true;
 }
 
@@ -996,10 +1008,11 @@ function gadgets(p, a, foes, now) {
 
 function sense(p, now) {
   let a = p.ai;
-  if (!a || a.epoch !== epoch || a.lvl.id !== levelOf(p)) a = p.ai = makeAi(p);
+  if (!a || a.epoch !== epoch || a.lvl.id !== levelOf(p) || a.boss !== !!p.boss) a = p.ai = makeAi(p);
   if (!p.alive) { a.live = false; return; }
   if (!a.live || !finite(p) || dist2(p.x, p.z, a.px, a.pz) > TELEPORT) spawn(p, a, now);
-  a.foes = api.foes(p) || NONE;
+  const foes = api.foes(p) || NONE;
+  a.foes = foes.some(isPerk) ? foes.filter(noPerk) : foes;               // never a foe, whatever the host says
   a.blind = (p.blindUntil || 0) > now;
   feel(p, a, a.foes, now);
   if (a.blind) { a.mem.clear(); a.target = null; a.visible = false; a.burst = 0; }
@@ -1025,7 +1038,7 @@ function reset() { epoch++; frame = 0; tracks.clear(); booms.clear(); forgetTrus
 function init(ctx, hostApi) { api = hostApi; reset(); }
 
 /** Attach AI state to a bot player record (tick() also adopts any bot record it meets without one). */
-function create(p) { H = api ? api.H : null; if (p) p.ai = makeAi(p); }
+function create(p) { H = api ? api.H : null; if (p && !p.perk) p.ai = makeAi(p); }
 
 function remove(p) { if (!p) return; p.ai = null; tracks.delete(p.id); booms.delete(p.id); }
 
@@ -1036,8 +1049,8 @@ function tick(dt, now) {
   frame++; searches = SEARCHES; tickLen = dt;
   if (!sim()) readSpace();
   trackPlayers(dt, now);
-  for (const p of H.players.values()) if (p.bot) sense(p, now);
-  for (const p of H.players.values()) if (p.bot && p.ai) act(p, dt, now);
+  for (const p of H.players.values()) if (p.bot && !p.perk) sense(p, now);        // an upgrade target has no mind
+  for (const p of H.players.values()) if (p.bot && p.ai && !p.perk) act(p, dt, now);
 }
 
 /** Hit chance of one trigger pull (the same function the drones use). opts: {drift, own, settle, crowd, ar}. */

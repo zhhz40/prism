@@ -15,6 +15,10 @@
 .p-it.is-on { opacity: 1; }
 .p-it[data-side="l"] { left: max(8px, var(--sa-l)); }
 .p-it[data-side="r"] { right: max(8px, var(--sa-r)); flex-direction: row-reverse; padding: 0 calc(5 * var(--f)) 0 calc(7 * var(--f)); }
+/* Training range, simple controls: the scope button sits at this edge above the stick, where the top pointer would be.
+   The pointer stands beside the button, not under it. */
+#stage:has(> #hud.simple:not(.ar):not(.lefty):not(.locked)) .p-it[data-side="l"]:nth-child(1) { left: calc(max(10px, var(--sa-l)) + 82 * clamp(.9px, calc(var(--vh) * .2564), 1.3px)); }
+#stage:has(> #hud.simple.lefty:not(.ar):not(.locked)) .p-it[data-side="r"]:nth-child(4) { right: calc(max(10px, var(--sa-r)) + 82 * clamp(.9px, calc(var(--vh) * .2564), 1.3px)); }
 .p-it b { font-weight: 700; color: #e9eee4; margin: 0 calc(4 * var(--f)); white-space: nowrap; }
 .p-ch { display: block; flex: none; width: calc(8 * var(--f)); height: calc(13 * var(--f)); fill: none; stroke: currentColor; stroke-width: 2.6; stroke-linecap: square; animation: p-nudge 1.1s ease-in-out infinite; }
 .p-it[data-side="r"] .p-ch { transform: scaleX(-1); animation-name: p-nudge-r; }

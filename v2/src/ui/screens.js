@@ -6,11 +6,11 @@ import qrcode from 'qrcode-generator';
 import { DEFAULT_CFG, setCfg, saveProfile, commit } from '../core/store.js';
 import { makeRng } from '../core/util.js';
 import {
-  VERSION, RULES, GADGETS, GADGET_IDS, MODES, MODE_IDS, MINUTES, BOT_LEVELS, SPACES, SPACE_IDS,
-  TEAM, XP, xpForLevel, levelForXp, rankForLevel,
+  VERSION, RULES, WEAPONS, GADGETS, GADGET_IDS, MODES, MODE_IDS, MINUTES, BOT_LEVELS, SPACES, SPACE_IDS,
+  TEAM, XP, BOSS_EVERY, PERKS, PERK_IDS, oneLife, xpForLevel, levelForXp, rankForLevel,
 } from '../core/const.js';
-import { ITEMS, grant } from '../core/economy.js';
-import { Shop, cashAmount, counter, dailyInfo, claimDailyNow } from './shop.js';
+import { ITEMS, grant, lengthMul } from '../core/economy.js';
+import { Shop, cashAmount, counter, dailyInfo, claimDailyNow, gunArt } from './shop.js';
 
 let ctx = null, G = null, bus = null, View = null, Store = null, Flow = null;
 let root = null, layerEl = null, pauseHost = null, modalHost = null, toastBox = null;
@@ -20,7 +20,7 @@ const S = {
   modal: null, pause: null, net: 'idle', introDone: false,
   lobbyAt: 0, arAsked: false, arErrors: [], arBusy: false, botSkill: 2,
   end: null, toasts: [], sticky: {}, clock: 0, sup: null, supAt: -9, busyToken: 0, xpShown: -1, dayShown: '', dayAt: 0,
-  matchAt: 0, aimAsk: null, aimBusy: false, aimOff: false,
+  matchAt: 0, aimAsk: null, aimBusy: false, aimOff: false, endHold: false,
 };
 const adPaid = new WeakSet();          // results whose "double the match cash" was already granted
 
@@ -88,6 +88,18 @@ const cleanCode = (v) => String(v || '').toUpperCase().replace(/[^A-Z]/g, '').sl
 const cleanName = (v) => String(v || '').replace(/[\u0000-\u001f\u007f]/g, '').replace(/\s+/g, ' ').trim().slice(0, NAME_MAX).trim();
 const inMatch = (ph) => ph === 'countdown' || ph === 'play';
 const hasTeams = (mode) => !!(MODES[mode] && MODES[mode].teams);
+// Lives (SPEC 13.2): a choice in Free For All and Team Battle only. const.js decides what a set means (oneLife).
+const LIVES = [{ v: 0, label: 'Respawn' }, { v: 1, label: 'One life' }];
+const livesMatter = (mode) => mode === 'ffa' || mode === 'team';
+const livesWhy = (set) => (oneLife(set) ? 'Tagged out means out for the round. Shots do ' + (RULES.oneLifeDmg === 0.5 ? 'half' : Math.round(RULES.oneLifeDmg * 100) + '%') + ' damage.'
+  : 'Tagged players are back after ' + RULES.respawn + ' seconds.');
+/** What a mode is about under these settings: a one-life round is won by staying in, not by tags. */
+function modeDesc(set) {
+  const m = MODES[set.mode] || MODES.ffa;
+  return !oneLife(set) ? m.desc : m.teams ? TEAM[1].name + ' against ' + TEAM[2].name + '. Last team standing wins.' : 'Everyone for themselves. Last one standing wins.';
+}
+const NTH = ['', 'first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth'];
+const stillNumbers = () => !!G.test || !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
 function changed(key, value) {
   const s = typeof value === 'string' ? value : JSON.stringify(value);
   if (S.sig[key] === s) return false;
@@ -231,6 +243,27 @@ function sticky(key, text, kind) {
 }
 
 // ---------------------------------------------------------------- modal sheets
+/** Once per phone, before the camera is first asked for in the real world (SPEC 13.12): how to play safely and what
+ *  the camera and the position are used for. then() runs inside the tap on "Got it", so it may ask for permissions. */
+function safetyFirst(then, opener) {
+  if (G.cfg.arSafety) { then(); return; }
+  openModal('safety', 'Before you play', (body, foot) => {
+    add(body, [
+      h('ul', { class: 'sc-list' }, SAFETY.map((t) => h('li', { text: t }))),
+      h('p', { class: 'sc-note', id: 'scPrivacy', text: PRIVACY }),
+    ]);
+    const ok = button('Got it', { id: 'btnSafetyOk', cls: 'sc-primary', tail: 'arrow', on: () => { setCfg(G, 'arSafety', true); closeModal(); then(); } });
+    ok.setAttribute('data-autofocus', '');
+    foot.append(ok);
+  }, opener);
+}
+const SAFETY = [
+  'Look around first. Clear the floor and keep away from stairs, roads, water and roofs.',
+  'Stop walking before you look at the screen.',
+  'Mind people who are not playing.',
+];
+const PRIVACY = 'Your camera picture stays on this phone. It shows the game over your surroundings and tells the game who is in your sights; it is never sent or saved. '
+  + 'With friends, your position goes only to the phones in your match, while it runs.';
 function openModal(name, title, build, opener) {
   closeModal();
   const body = h('div', { class: 'sc-modal-body' }), foot = h('div', { class: 'sc-modal-foot' });
@@ -379,6 +412,7 @@ async function doHost() {
   const saved = Store.get('hostSet', null) || {}, set = {};
   if (MODE_IDS.includes(saved.mode)) set.mode = saved.mode;
   if (MINUTES.includes(saved.mins)) set.mins = saved.mins;
+  if (saved.lives === 0 || saved.lives === 1) set.lives = saved.lives;
   try { await Flow.host(set); } catch (e) { homeBusy(null); homeError(errText(e, 'Could not open a lobby. Check your connection and try again.')); return; }
   releaseLater();
 }
@@ -455,9 +489,10 @@ const modeFacts = (m) => (m.coop ? 'Co-op · ' + plural(m.lives || 3, 'life', 'l
 function openPractice(opener) {
   const sup = support(), canAR = !!(sup.secure && sup.camera && sup.motion), saved = Store.get('practice', null) || {};
   const int = (v, a, b, d) => (Number.isInteger(v) && v >= a && v <= b ? v : d);
+  // A new player (nothing saved) starts on Last Stand: waves that build up to a boss show the game at its best.
   const st = {
-    mode: MODE_IDS.includes(saved.mode) ? saved.mode : 'ffa', botCount: int(saved.botCount, 1, 7, 3), botLevel: int(saved.botLevel, 1, 3, 2),
-    mins: MINUTES.includes(saved.mins) ? saved.mins : 5, world: 'sim', space: SPACE_IDS.includes(saved.space) ? saved.space : 'room',
+    mode: MODE_IDS.includes(saved.mode) ? saved.mode : 'horde', botCount: int(saved.botCount, 1, 7, 3), botLevel: int(saved.botLevel, 1, 3, 2),
+    mins: MINUTES.includes(saved.mins) ? saved.mins : 5, world: 'sim', space: SPACE_IDS.includes(saved.space) ? saved.space : 'room', lives: saved.lives === 1 ? 1 : 0,
   };
   // the real world is the game: it is preselected wherever the phone can run it, until the player picks the range.
   // A new player starts in a room: drones a few steps away fill the picture and nobody has to walk.
@@ -478,24 +513,32 @@ function openPractice(opener) {
     const world = canAR ? seg({ label: 'Where are you?', k: 'world', id: 'scWorld', value: st.world === 'ar' ? st.space : 'sim',
       onpick: (v) => { if (v === 'sim') st.world = 'sim'; else { st.world = 'ar'; st.space = v; } sync(); },
       options: SPACE_IDS.map((id) => ({ v: id, label: SPACES[id].name })).concat([{ v: 'sim', label: 'Range' }]) }) : null;
+    const lives = seg({ label: 'Lives', k: 'lives', id: 'scLives', value: st.lives, onpick: (v) => { st.lives = v; sync(); }, options: LIVES });
+    const livesHint = hintEl(''), livesF = field('Lives', lives.el, livesHint);
     const dronesF = field('Drones', drones.el, dronesHint), skillF = field('Drone skill', skill.el);
     const start = button('Start practice', { id: 'btnPracticeStart', cls: 'sc-primary', tail: 'arrow', on: go });
     start.setAttribute('data-autofocus', '');
 
     function sync() {
       const m = MODES[st.mode], horde = st.mode === 'horde';
-      dronesF.hidden = horde; skillF.hidden = horde; hordeNote.hidden = !horde; modeLine.textContent = m.desc;
-      hordeNote.textContent = 'Drones arrive in waves and get sharper each wave. You have ' + plural(m.lives || 3, 'life', 'lives') + '.';
+      dronesF.hidden = horde; skillF.hidden = horde; hordeNote.hidden = !horde; modeLine.textContent = modeDesc(st);
+      livesF.hidden = !livesMatter(st.mode); livesHint.textContent = livesWhy(st);
+      hordeNote.textContent = 'Drones arrive in waves and get sharper each wave. Every ' + (NTH[BOSS_EVERY] || BOSS_EVERY + 'th') + ' wave brings a boss: bring it down, then tag an upgrade to take it. You have '
+        + plural(m.lives || 3, 'life', 'lives') + '.';
       dronesHint.textContent = m.teams ? 'You play for Ember. Drones fill both teams.' : 'Every drone is against you.';
       const sp = SPACES[st.space];
       worldHint.textContent = st.world === 'ar' ? sp.hint + '. Drones fly into your camera view, as close as ' + sp.near + ' m. Turn to aim.'
         : motionAimHere() ? 'Training range: a 3D range on your screen. Move your phone to aim, walk with the stick.' : 'Training range: a 3D range you move through with a stick or keys.';
       const who = horde ? 'Waves of drones' : plural(st.botCount, BOT_LEVELS[st.botLevel].name + ' drone');
-      summary.textContent = [m.name, who, st.mins + ' min', st.world === 'ar' ? 'Real world, ' + sp.name.toLowerCase() : 'Training range'].join(' · ');
+      summary.textContent = [m.name, oneLife(st) ? 'One life' : null, who, st.mins + ' min', st.world === 'ar' ? 'Real world, ' + sp.name.toLowerCase() : 'Training range'].filter(Boolean).join(' · ');
     }
     async function go() {
-      const opts = { mode: st.mode, world: st.world, botCount: st.botCount, botLevel: st.botLevel, mins: st.mins, space: st.space };
+      const opts = { mode: st.mode, world: st.world, botCount: st.botCount, botLevel: st.botLevel, mins: st.mins, space: st.space, lives: st.lives };
       Store.set('practice', opts);
+      if (opts.world === 'ar' && !G.cfg.arSafety) {              // the first real-world match on this phone: the note first, then straight in
+        safetyFirst(() => { goFull(); Promise.resolve().then(() => Flow.practice(opts)).catch((e) => toast(errText(e, 'Could not start the match. Try again.'), 'warn')); });
+        return;
+      }
       goFull();
       err.textContent = ''; start.disabled = true; setBusy(start, 'Starting…');
       try { await Flow.practice(opts); } catch (e) { err.textContent = errText(e, 'Could not start the match. Try again.'); }
@@ -503,7 +546,7 @@ function openPractice(opener) {
     }
     add(body, [
       h('div', { class: 'sc-pr-modes' }, field('Mode', modes.el, modeLine), world ? field('Where are you?', world.el, worldHint) : null),
-      h('div', { class: 'sc-pr-opts' }, dronesF, skillF, hordeNote, field('Match length', mins.el)),
+      h('div', { class: 'sc-pr-opts' }, dronesF, skillF, hordeNote, livesF, field('Match length', mins.el)),
     ]);
     add(foot, [h('div', { class: 'sc-foot-text' }, summary, err), start]);
     sync();
@@ -608,9 +651,20 @@ function openHowTo(opener) {
       ])),
       sec('Real cover', bullets([
         'Real walls, cars and trees are your cover.',
+        'Out of fire for ' + RULES.regenDelay + ' seconds, your health grows back. Step behind a real wall and you are back in the fight.',
+        'In the final minute nobody heals. Last Stand is the exception.',
         'A tag on a person counts when your camera sees them in your sights.',
         'Drones are holograms. Nothing real blocks them, so keep moving.',
       ])),
+      sec('One-life rounds', bullets([
+        'The host can give everyone one life. Tagged out means out until the round ends.',
+        'Shots do half damage, so cover and patience win.',
+        'The last one standing wins. In Team Battle, the last team.',
+      ])),
+      sec('Bosses and upgrades', bullets([
+        'In Last Stand every ' + (NTH[BOSS_EVERY] || BOSS_EVERY + 'th') + ' wave brings a boss. Aim for the head.',
+        'Bring it down and three upgrades appear. Tag one to take it for the whole squad.',
+      ]), rows(PERK_IDS.map((id) => [PERKS[id].name, PERKS[id].text]))),
       sec('Keyboard and mouse', rows([
         ['Move', 'W A S D or the arrow keys'], ['Look', 'Mouse. Click the view to capture it.'], ['Fire', 'Left mouse button'], ['Aim', 'Hold the right mouse button'],
         ['Reload', 'R'], ['Swap blaster', 'Q or the mouse wheel'], ['Gadgets', '1 to 6'], ['Scoreboard', 'Hold Tab'], ['Pause', 'Esc or P'],
@@ -689,7 +743,7 @@ function buildLobby() {
   const playersBox = h('section', { class: 'sc-plate sc-lb-players', 'aria-label': 'Players' }, h('div', { class: 'sc-lb-head' }, h('h2', { class: 'sc-h', text: 'Players' }), P.count), P.list, host ? P.bots : null);
 
   P.arList = h('ul', { class: 'sc-checks' });
-  P.arBtn = button('Enable camera and location', { id: 'btnPrepAR', k: 'prep', on: prepAR });
+  P.arBtn = button('Enable camera and location', { id: 'btnPrepAR', k: 'prep', on: () => (G.set.world === 'ar' ? safetyFirst(prepAR) : prepAR()) });
   P.arErr = h('div', { class: 'sc-ar-errs', role: 'alert' });
   P.ar = h('section', { class: 'sc-plate sc-lb-ar', 'aria-label': 'Real world checks', hidden: true },
     h('div', { class: 'sc-lb-head' }, h('h2', { class: 'sc-h', text: 'Your phone' })), P.arList, P.arBtn, P.arErr,
@@ -710,12 +764,16 @@ function buildLobby() {
       h('div', { class: 'sc-lb-col sc-lb-b' }, playersBox),
       h('div', { class: 'sc-lb-col sc-lb-c' }, setupBox, host ? P.ar : null)), foot);
 }
-function rememberHostSet() { Store.set('hostSet', { mode: G.set.mode, mins: G.set.mins }); }
+/** What this host picked is the start of their next lobby; what they never touched keeps Flow's start values. */
+function rememberHostSet(key) { Store.set('hostSet', { ...(Store.get('hostSet', null) || {}), [key]: G.set[key] }); }
 function buildHostSetup(P) {
   // The host's answer comes back through G.set; repaint from it shortly after in case a change was refused.
-  const set = (key) => (v) => { Flow.setOption(key, v); setTimeout(() => { if (key === 'mode' || key === 'mins') rememberHostSet(); S.sig.setup = null; }, 700); };
+  const set = (key) => (v) => { Flow.setOption(key, v); setTimeout(() => { if (key === 'mode' || key === 'mins' || key === 'lives') rememberHostSet(key); S.sig.setup = null; }, 700); };
   P.mode = seg({ label: 'Mode', k: 'lmode', id: 'lbMode', cls: 'sc-grid2', value: G.set.mode, onpick: set('mode'), options: MODE_IDS.map((id) => ({ v: id, label: MODES[id].name })) });
   P.modeHint = hintEl('');
+  P.lives = seg({ label: 'Lives', k: 'llives', id: 'lbLives', value: G.set.lives === 1 ? 1 : 0, onpick: set('lives'), options: LIVES });
+  P.livesHint = hintEl('');
+  P.livesF = field('Lives', P.lives.el, P.livesHint);
   P.mins = seg({ label: 'Match length', k: 'lmins', id: 'lbMins', cls: 'sc-digits', value: G.set.mins, onpick: set('mins'), options: MINUTES.map((n) => ({ v: n, label: n + ' min' })) });
   P.world = seg({ label: 'World', k: 'lworld', id: 'lbWorld', value: G.set.world, onpick: set('world'), options: [{ v: 'ar', label: 'Real world' }, { v: 'sim', label: 'Training range' }] });
   P.worldHint = hintEl('');
@@ -730,7 +788,7 @@ function buildHostSetup(P) {
   P.space = seg({ label: 'Play space', k: 'lspace', id: 'lbSpace', value: G.set.space, onpick: set('space'), options: SPACE_IDS.map((id) => ({ v: id, label: SPACES[id].name })) });
   P.spaceHint = hintEl('');
   P.spaceF = field('Play space', P.space.el, P.spaceHint);
-  add(P.setup, [field('Mode', P.mode.el, P.modeHint), field('Match length', P.mins.el), field('World', P.world.el, P.worldHint), P.spaceF, P.hitF, P.fair.el]);
+  add(P.setup, [field('Mode', P.mode.el, P.modeHint), P.livesF, field('Match length', P.mins.el), field('World', P.world.el, P.worldHint), P.spaceF, P.hitF, P.fair.el]);
 }
 
 function paintCode() {
@@ -788,7 +846,8 @@ function spaceMatters() {
 function setupSummary() {
   const set = G.set, m = MODES[set.mode] || MODES.ffa, ar = set.world === 'ar', hit = HITS.find((x) => x.v === set.hit) || HITS[0], sp = SPACES[set.space] || SPACES.yard;
   const row = (k, v, why, id) => [h('dt', { text: k }), h('dd', { id }, h('b', { text: v }), why ? h('small', { text: why }) : null)];
-  return h('dl', { class: 'sc-facts' }, row('Mode', m.name, m.desc), row('Match length', set.mins + ' minutes'),
+  return h('dl', { class: 'sc-facts' }, row('Mode', m.name, modeDesc(set)), livesMatter(set.mode) ? row('Lives', oneLife(set) ? 'One life' : 'Respawn', livesWhy(set), 'lbLivesNote') : null,
+    row('Match length', set.mins + ' minutes'),
     row('World', ar ? 'Real world' : 'Training range', WORLD_WHY[ar ? 'ar' : 'sim']), spaceMatters() ? row('Play space', sp.name, sp.hint, 'lbSpaceNote') : null,
     ar ? row('Tags confirmed by', hit.label, hit.why) : null,
     row('Fair play', set.fair ? 'On' : 'Off', FAIR_WHY[set.fair ? 1 : 0], 'lbFairNote'));
@@ -798,7 +857,8 @@ function paintSetup() {
   if (!isHost()) { swapKids(P.setup, [setupSummary()]); return; }
   const sup = support(), canAR = !!(sup.secure && sup.camera && sup.motion && sup.gps), n = ((G.lobby && G.lobby.players) || []).length;
   P.mode.set(set.mode); P.mins.set(set.mins); P.world.set(set.world); P.hit.set(set.hit); P.skill.set(S.botSkill); P.fair.set(!!set.fair);
-  P.modeHint.textContent = m.desc;
+  P.modeHint.textContent = modeDesc(set);
+  P.lives.set(set.lives === 1 ? 1 : 0); P.livesF.hidden = !livesMatter(set.mode); P.livesHint.textContent = livesWhy(set);
   P.world.off('ar', !canAR && !ar);
   P.worldHint.textContent = !canAR && !ar ? 'Real world needs a phone with a camera, motion sensors and GPS, opened over https.' : WORLD_WHY[ar ? 'ar' : 'sim'];
   P.hitF.hidden = !ar;
@@ -909,25 +969,53 @@ const AWARDS = {
 };
 const accOf = (b) => (b.shots > 0 ? Math.round(100 * Math.min(b.shots, b.hits || 0) / b.shots) + '%' : '–');
 
+/** A one-life round (SPEC 13.2): it ended with one side left, or somebody on its board is out for the round. */
+const oneLifeResult = (r) => r.mode !== 'horde' && (r.reason === 'last' || (r.board || []).some((b) => b.out === true));
 function outcome(r, mine) {
   const mode = MODES[r.mode] || MODES.ffa, w = r.winner || {}, board = r.board || [];
-  if (r.mode === 'horde') return { kind: 'horde', title: 'Wave ' + (r.waves || 0) + ' reached' };
+  if (r.mode === 'horde') return { kind: 'horde', title: r.waves > 0 ? 'Wave ' + r.waves + ' reached' : 'Run over' };      // no wave cleared: no "Wave 0"
+  if (r.reason === 'quit') return { kind: 'draw', title: 'Match ended' };
   if (w.draw) return { kind: 'draw', title: 'Draw' };
   if (!mine) {
     const who = mode.teams ? (TEAM[w.team] && TEAM[w.team].name) : (board.find((b) => b.id === w.id) || {}).name;
     return { kind: 'over', title: who ? who + ' wins' : 'Match over' };
   }
   const won = mode.teams ? w.team === mine.team : w.id === mine.id;
-  return { kind: won ? 'win' : 'lose', title: won ? 'Victory' : 'Defeat' };
+  if (!oneLifeResult(r)) return { kind: won ? 'win' : 'lose', title: won ? 'Victory' : 'Defeat' };
+  // The headline says what happened: "last one standing" only when one side is all that is left (a round also ends on
+  // time, or when no player who is present is still in), "tagged out" only for someone who was.
+  const left = board.filter((b) => !b.out), sides = mode.teams ? new Set(left.map((b) => b.team)).size : left.length;
+  const alone = board.some((b) => typeof b.out === 'boolean') ? sides === 1 : r.reason === 'last';
+  if (won) return { kind: 'win', title: !alone ? 'Victory' : mode.teams ? 'Last team standing' : 'Last one standing' };
+  return { kind: 'lose', title: mine.out ? 'Tagged out' : 'Defeat' };
+}
+/** How a one-life round ended, in one line. A round also ends when no player who is present is still in. */
+function lastLine(r, mine, out) {
+  const mode = MODES[r.mode] || MODES.ffa, board = r.board || [], w = r.winner || {}, left = board.filter((b) => !b.out), time = r.reason !== 'last';
+  if (mode.teams) {
+    const n = (t) => left.filter((b) => b.team === t).length, win = TEAM[w.team], t2 = w.team === 1 ? 2 : 1;
+    if (!win) return time ? 'Time is up, and the teams are level.' : 'Nobody is left standing.';
+    if (!time && !n(t2)) return win.name + ' tagged out all of ' + TEAM[t2].name + '.';
+    return (time ? 'Time is up. ' : 'Every player is out. ') + win.name + ' had ' + n(w.team) + ' still in, ' + TEAM[t2].name + ' ' + n(t2) + '.';
+  }
+  const top = board.find((b) => b.id === w.id);
+  if (!top) return time ? 'Time is up, and nobody is ahead.' : 'Nobody is left standing.';
+  const me = !!mine && top.id === mine.id;
+  if (!time && left.length === 1) return me ? 'Everyone else is out.' : top.name + ' is the last one standing.';
+  if (!time) return 'Every player is out. ' + top.name + ' wins with ' + plural(top.k || 0, 'tag') + '.';
+  return 'Time is up. ' + (me ? 'You' : top.name) + ' led the ' + left.length + ' still in with ' + plural(top.k || 0, 'tag') + '.';
 }
 function reasonLine(r, mine, out) {
   const mode = MODES[r.mode] || MODES.ffa, board = r.board || [], ts = r.teamScore || {}, w = r.winner || {};
   if (r.reason === 'left') return 'The other players left the match.';
+  if (r.reason === 'quit' && r.mode !== 'horde') return 'Ended early from the menu. You keep what you earned; nobody gets the win bonus.';
   if (r.mode === 'horde') {
     const squad = board.filter((b) => !b.bot), tags = squad.reduce((s, b) => s + (b.k || 0), 0);
+    if (r.reason === 'quit') return 'Run ended from the menu. ' + plural(tags, 'drone') + ' tagged, and you keep what you earned.';
     const how = r.reason === 'time' ? 'You held out to the final whistle. ' : squad.length > 1 ? 'The whole squad is down. ' : 'You are out of lives. ';
     return how + plural(tags, 'drone') + ' tagged.';
   }
+  if (oneLifeResult(r)) return lastLine(r, mine, out);
   const unit = r.mode === 'zone' ? 'points' : 'tags';
   if (mode.teams) {
     const score = TEAM[1].name + ' ' + (ts[1] || 0) + ', ' + TEAM[2].name + ' ' + (ts[2] || 0) + '.';
@@ -977,24 +1065,53 @@ function shortUnlocks(names) {
   return out.slice(0, 4);
 }
 function xpParts(r, mine, out) {
-  const parts = [{ label: 'Match played', xp: XP.played }];
-  if (out.kind === 'win' || (out.kind === 'horde' && r.reason === 'time')) parts.push({ label: out.kind === 'win' ? 'Win' : 'Held to the end', xp: XP.win });
+  // A short round pays part of "played" and "win" (SPEC 13.2). Client rounds the two together, so "win" is what is
+  // left of that sum: the lines add up to the gain.
+  const short = lengthMul(r), played = Math.round(XP.played * short);
+  const parts = [{ label: 'Match played', xp: played }];
+  if (out.kind === 'win' || (out.kind === 'horde' && r.reason === 'time')) parts.push({ label: out.kind === 'win' ? 'Win' : 'Held to the end', xp: Math.round((XP.played + XP.win) * short) - played });
   if (mine.k) parts.push({ label: plural(mine.k, 'tag'), xp: mine.k * XP.tag });
   if (mine.a) parts.push({ label: plural(mine.a, 'assist'), xp: mine.a * XP.assist });
   if (mine.heads) parts.push({ label: plural(mine.heads, 'headshot'), xp: mine.heads * XP.head });
   if (r.mode === 'horde' && r.waves) parts.push({ label: plural(r.waves, 'wave'), xp: r.waves * XP.wave });
+  if (r.mode === 'horde' && r.bosses > 0) parts.push({ label: plural(r.bosses, 'boss', 'bosses'), xp: r.bosses * XP.boss });
   if (r.mode === 'zone' && mine.team && r.teamScore) parts.push({ label: 'Zone points', xp: (r.teamScore[mine.team] || 0) * XP.zone });
   return parts;
 }
-function boardTable(r, mine) {
-  const mode = MODES[r.mode] || MODES.ffa, board = r.board || [], ts = r.teamScore || {};
+/** Free For All with two or more players: places 1 to 3 of the board as blocks, the winner tallest and in the middle. */
+function podium(r, mine) {
+  const board = r.board || [];
+  if (r.mode !== 'ffa' || board.length < 2) return null;
+  return h('ol', { id: 'scPodium', class: 'sc-podium', 'aria-label': 'Top ' + Math.min(3, board.length) }, board.slice(0, 3).map((b, i) => {
+    const w = typeof b.w === 'string' && Object.prototype.hasOwnProperty.call(WEAPONS, b.w) ? WEAPONS[b.w] : null, me = !!mine && b.id === mine.id;
+    return h('li', { class: 'sc-pod' + (me ? ' sc-me' : ''), 'data-place': String(i + 1) },
+      h('b', { class: 'sc-pod-n', text: String(i + 1) }), w ? h('span', { class: 'sc-pod-gun' }, gunArt(w.id)) : null,
+      h('span', { class: 'sc-pod-who', text: b.name || 'Player' }), w ? h('small', { class: 'sc-pod-w', text: w.name }) : null,
+      h('span', { class: 'sc-pod-k sc-mono' }, plural(b.k || 0, 'tag'), me ? h('em', { text: 'You' }) : null));
+  }));
+}
+/** Fits the board to its plate. Column heads: the short ones where the long ones are too wide (fallback fonts are
+ *  wider). The podium and the whole board when both fit the screen; where they do not, the podium stands in for the
+ *  board's top rows, so nothing is pushed off screen. */
+function fitBoard() {
+  const E = S.end, plate = E && E.board && E.board.parentNode, body = plate && plate.parentNode;
+  if (!body || !plate.isConnected) return;
+  plate.classList.remove('sc-pod-swap', 'sc-cols-short');
+  const ps = window.getComputedStyle(plate);
+  if (E.board.offsetWidth > plate.clientWidth - parseFloat(ps.paddingLeft) - parseFloat(ps.paddingRight) + 0.5) plate.classList.add('sc-cols-short');
+  if (!E.pod) return;
+  const cs = window.getComputedStyle(body), room = body.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+  plate.classList.toggle('sc-pod-swap', plate.offsetHeight > room + 0.5);
+}
+function boardTable(r, mine, pod) {
+  const mode = MODES[r.mode] || MODES.ffa, board = r.board || [], ts = r.teamScore || {}, one = oneLifeResult(r);
   const th = (long, short, cls) => h('th', { scope: 'col', class: cls || 'sc-n' }, h('span', { class: 'sc-long', text: long }), h('span', { class: 'sc-short', 'aria-hidden': 'true', text: short }));
   const td = (v, cls) => h('td', { class: 'sc-mono ' + (cls || 'sc-n'), text: String(v) });
   const line = (b, i) => {
     const me = !!mine && b.id === mine.id;
-    const tr = h('tr', { class: (me ? 'sc-me' : '') + (b.bot ? ' sc-drone' : '') },
+    const tr = h('tr', { class: (me ? 'sc-me' : '') + (b.bot ? ' sc-drone' : '') + (one && b.out ? ' sc-out' : ''), 'data-pod': pod && i < 3 },
       h('td', { class: 'sc-mono sc-rk', text: String(i + 1) }),
-      h('th', { scope: 'row', class: 'sc-who' }, h('b', { text: b.name || 'Player' }), me ? h('em', { text: 'You' }) : b.bot ? h('em', { text: 'Drone' }) : null,
+      h('th', { scope: 'row', class: 'sc-who' }, h('b', { text: b.name || 'Player' }), me ? h('em', { text: 'You' }) : b.bot ? h('em', { text: 'Drone' }) : null, one && b.out ? h('em', { class: 'sc-out-m', text: 'Out' }) : null,
         (b.awards || []).filter((a) => AWARDS[a]).map((a) => h('span', { class: 'sc-award', title: AWARDS[a][1], text: AWARDS[a][0] }))),
       td(b.k || 0), td(b.d || 0), td(b.a || 0), td(b.heads || 0, 'sc-n sc-opt'), td(accOf(b)), td(num(b.score), 'sc-n sc-opt2'));
     if (b.team) tr.style.setProperty('--tc', TEAM[b.team] ? TEAM[b.team].hex : 'transparent');
@@ -1006,7 +1123,7 @@ function boardTable(r, mine) {
     const order = mine && mine.team === 2 ? [2, 1] : [1, 2];
     for (const t of order) groups.push({ team: t, title: TEAM[t].name, score: ts[t] || 0, rows: board.filter((b) => b.team === t) });
   } else groups.push({ title: null, score: null, rows: board });
-  const table = h('table', { class: 'sc-board' }, h('thead', {}, h('tr', {}, h('th', { class: 'sc-rk' }), h('th', { scope: 'col', class: 'sc-who', text: 'Player' }),
+  const table = h('table', { class: 'sc-board' + (pod && board.length <= 3 ? ' sc-all-pod' : '') }, h('thead', {}, h('tr', {}, h('th', { class: 'sc-rk' }), h('th', { scope: 'col', class: 'sc-who', text: 'Player' }),
     th('Tags', 'T'), th('Downs', 'D'), th('Assists', 'A'), th('Heads', 'HS', 'sc-n sc-opt'), th('Accuracy', 'Acc'), th('Score', 'Pts', 'sc-n sc-opt2'))));
   for (const g of groups) {
     const body = h('tbody', { class: g.team ? 'sc-t' + g.team : '' });
@@ -1022,12 +1139,13 @@ function boardTable(r, mine) {
 }
 function buildEnd() {
   const r = G.result || { mode: G.set.mode, reason: 'time', winner: {}, board: [], teamScore: {}, waves: 0 };
-  const mine = (r.board || []).find((b) => b.id === G.meId) || null, out = outcome(r, mine), E = { r, out, xp: null, t: 0, hold: 0.55, done: false, lvl: 0 };
+  const mine = (r.board || []).find((b) => b.id === G.meId) || null, out = outcome(r, mine), E = { r, out, xp: null, n: 0, t: 0, hold: 0.2, done: false, lvl: 0 };
   const myAwards = mine ? (mine.awards || []).filter((a) => AWARDS[a]) : [];
+  const bosses = r.mode === 'horde' && r.bosses > 0 ? h('b', { id: 'endBosses', text: ' ' + plural(Math.round(r.bosses), 'boss', 'bosses') + ' brought down.' }) : null;
   const head = h('div', { class: 'sc-end-head sc-' + out.kind },
     h('span', { class: 'sc-label', text: (MODES[r.mode] || MODES.ffa).name + ' · match over' }),
     E.title = h('h1', { id: 'endTitle', class: 'sc-end-title', text: out.title }),
-    h('p', { class: 'sc-end-why', text: reasonLine(r, mine, out) }));
+    h('p', { class: 'sc-end-why' }, reasonLine(r, mine, out), bosses));
   // the awards line: under the headline on a tall stage, under the cash on a phone held sideways (CSS order), so the cash shows without scrolling
   const awards = myAwards.length ? h('p', { class: 'sc-end-awards' }, h('span', { text: 'You earned' }), myAwards.map((a) => h('span', { class: 'sc-award', text: AWARDS[a][0] + ' · ' + AWARDS[a][1] }))) : null;
 
@@ -1051,10 +1169,15 @@ function buildEnd() {
   const leave = button(G.role === 'host' ? 'Close the lobby' : 'Leave', { id: 'btnLeave', snd: 'ui_back', on: () => Flow.leave() });
   S.end = E; S.parts = {}; S.sig = {};
   const cashBox = mine ? buildEndCash(E, r) : null;
+  E.pod = podium(r, mine);
   const el = h('section', { class: 'sc-screen sc-end', 'aria-label': 'Match results' },
-    h('div', { class: 'sc-end-body' }, h('div', { class: 'sc-end-sum' }, head, awards, xpBox, cashBox), h('div', { class: 'sc-plate sc-end-board' }, boardTable(r, mine))),
+    h('div', { class: 'sc-end-body' }, h('div', { class: 'sc-end-sum' }, head, awards, xpBox, cashBox), h('div', { class: 'sc-plate sc-end-board' }, E.pod, E.board = boardTable(r, mine, !!E.pod))),
     h('footer', { class: 'sc-lb-foot' }, leave, wait, E.again));
-  if (E.xp) { paintXp(E.xp.before, 0); if (G.test) { E.hold = 0; stepEnd(99); } }
+  if (E.xp) {
+    paintXp(E.xp.before);
+    if (stillNumbers()) stepEnd(99);
+    else if (E.cash && !adPaid.has(E.cash.pay)) E.cash.el.textContent = '+0';
+  }
   return el;
 }
 /** The cash the match paid (G.result.pay, from economy.applyMatch): where it came from, and the new balance.
@@ -1071,7 +1194,8 @@ function buildEndCash(E, r) {
   const gained = val(c.gained) || match + extra.reduce((s, p) => s + p.cash, 0), paid = adPaid.has(pay);
   const part = (p, cls) => h('span', { class: cls || (p.bonus ? 'sc-cash-bonus' : null) }, p.label + ' ', h('b', { class: 'sc-mono', text: '+' + num(p.cash) }));
   const gain = h('b', { class: 'sc-xp-gain sc-cash-gain' }), have = cashAmount(G.profile.cash || 0, { id: 'endCash' });
-  E.cash = { pay, match, gained, gain: counter(gain, G.test ? gained + (paid ? match : 0) : 0, (v) => '+' + num(v)), have: counter(have.querySelector('.sh-cash-n'), G.profile.cash || 0) };
+  // the gain counts up from zero with the XP (stepEnd); the counter takes over for what an ad adds later
+  E.cash = { pay, match, gained, el: gain, gain: counter(gain, gained + (paid ? match : 0), (v) => '+' + num(v)), have: counter(have.querySelector('.sh-cash-n'), G.profile.cash || 0) };
   E.cash.parts = h('p', { class: 'sc-xp-parts' }, lines.map((p) => part(p)));
   E.cash.extra = h('p', { class: 'sc-xp-parts sc-cash-extra', hidden: !extra.length }, extra.map((p) => part(p, 'sc-cash-bonus')));
   E.cash.ad = button('Watch an ad: double the match cash', { id: 'btnAdCash', cls: 'sc-ad', k: 'ad', snd: 'off', on: watchAd });
@@ -1081,7 +1205,6 @@ function buildEndCash(E, r) {
   const box = h('section', { class: 'sc-xp sc-cash', 'aria-label': 'Cash' },
     h('div', { class: 'sc-xp-top' }, h('span', { class: 'sc-label', text: 'Cash earned' }), gain), E.cash.parts, E.cash.extra,
     h('div', { class: 'sc-cash-have' }, h('span', { class: 'sc-label', text: 'You have' }), have), E.cash.ad, E.cash.note);
-  E.cash.gain.set(gained + (paid ? match : 0));
   paintAd();
   return box;
 }
@@ -1122,9 +1245,8 @@ async function doAgain() {
   try { await Flow.again(); } catch (e) { toast(errText(e, 'Could not start another match. Try again.'), 'warn'); }
   setTimeout(() => { if (b.isConnected) { b.disabled = false; setBusy(b, null); } }, 4000);
 }
-function paintXp(value, gained) {
+function paintXp(value) {
   const E = S.end, li = levelInfo(value);
-  E.gain.textContent = '+' + num(gained);
   E.fill.style.width = (li.frac * 100).toFixed(1) + '%';
   E.l0.textContent = 'LV ' + li.lvl; E.l1.textContent = 'LV ' + (li.lvl + 1);
   E.rank.textContent = li.rank; E.xpText.textContent = num(li.into) + ' / ' + num(li.span) + ' XP';
@@ -1136,24 +1258,33 @@ function levelUp(lvl, quiet) {
   E.up.hidden = false; E.fresh.hidden = false; E.up.classList.remove('sc-pop'); void E.up.offsetWidth; E.up.classList.add('sc-pop');
   if (!quiet) sfx('level_up');
 }
-/** XP count-up: eases from before to after, holds for a beat on every level it crosses. */
+const COUNT_S = 0.8;
+/** The numbers (XP and cash earned) count up from zero in COUNT_S seconds. The XP bar eases from before to after in
+ *  the same time and holds for a beat on every level it crosses. dt > 50 = show the final state at once. */
 function stepEnd(dt) {
   const E = S.end; if (!E || !E.xp || E.done) return;
-  const x = E.xp, instant = dt > 50;
+  const x = E.xp, c = E.cash, instant = dt > 50;
+  if (E.n < 1) {
+    if (!instant && E.n === 0 && E.hold > 0) { E.hold -= dt; if (E.hold > 0) { E.gain.textContent = '+0'; return; } E.hold = 0; }
+    E.n = instant ? 1 : Math.min(1, E.n + dt / COUNT_S);
+    const e = 1 - Math.pow(1 - E.n, 3);
+    E.gain.textContent = '+' + num(x.gain * e);
+    if (c && !instant && !c.busy && !adPaid.has(c.pay)) c.el.textContent = '+' + num(c.gained * e);
+  }
   if (E.hold > 0 && !instant) { E.hold -= dt; if (E.hold > 0) return; E.bar.classList.remove('sc-full'); }
-  E.t = instant ? 1 : Math.min(1, E.t + dt / 1.5);
-  const e = 1 - Math.pow(1 - E.t, 3), v = Math.round(x.before + (x.after - x.before) * e), lvl = levelForXp(v), gained = Math.round(x.gain * e);
+  E.t = instant ? 1 : Math.min(1, E.t + dt / COUNT_S);
+  const v = Math.round(x.before + (x.after - x.before) * (1 - Math.pow(1 - E.t, 3))), lvl = levelForXp(v);
   if (lvl > E.lvl) {
     const prev = E.lvl; E.lvl = lvl; levelUp(lvl, instant);
     if (!instant) {                                      // brim the bar of the level just finished and hold a beat
       const span = xpForLevel(prev + 1) - xpForLevel(prev);
-      E.gain.textContent = '+' + num(gained); E.fill.style.width = '100%'; E.bar.classList.add('sc-full');
+      E.fill.style.width = '100%'; E.bar.classList.add('sc-full');
       E.l0.textContent = 'LV ' + prev; E.l1.textContent = 'LV ' + (prev + 1); E.xpText.textContent = num(span) + ' / ' + num(span) + ' XP';
       E.hold = 0.7; return;
     }
   }
-  paintXp(v, gained);
-  if (E.t >= 1) { E.done = true; paintXp(x.after, x.gain); if (x.unlocks.length) { E.unlocks.hidden = false; E.fresh.hidden = false; } }
+  paintXp(v);
+  if (E.t >= 1 && E.n >= 1) { E.done = true; paintXp(x.after); if (x.unlocks.length) { E.unlocks.hidden = false; E.fresh.hidden = false; } }
 }
 
 // ---------------------------------------------------------------- pause
@@ -1163,13 +1294,17 @@ function buildPause() {
   const vol = slider({ id: 'pauseVol', label: 'Master volume', min: 0, max: 1, step: 0.05, fmt: pct, value: G.cfg.vol, oninput: (v) => setCfg(G, 'vol', v), onchange: () => sfx('ui_tap') });
   const resume = button('Resume', { id: 'btnResume', cls: 'sc-primary', tail: 'arrow', on: () => Flow.pause(false) });
   const settings = button('Settings', { id: 'btnPauseSettings', on: () => openSettings(settings) });
-  const leave = button('Leave match', { id: 'btnPauseLeave', cls: 'sc-danger', snd: 'ui_back' });
-  twoTap(leave, { idle: () => 'Leave match', armed: () => (G.role === 'host' ? 'Tap again: ends it for everyone' : 'Tap again to leave'), go: () => Flow.leave() });
+  // Whoever runs the match ends it properly: results and pay for everyone (SPEC 13.11). A guest just leaves.
+  const mine = () => (G.role === 'solo' || G.role === 'host') && G.phase === 'play';
+  const idle = () => (!mine() ? 'Leave match' : G.role === 'solo' ? 'End run' : 'End match');
+  const leave = button(idle(), { id: 'btnPauseLeave', cls: 'sc-danger', snd: 'ui_back' });
+  twoTap(leave, { idle, armed: () => (G.role === 'host' ? 'Tap again: ends it for everyone' : mine() ? 'Tap again: you keep your Cash' : 'Tap again to leave'),
+    go: () => (mine() ? Flow.endMatch() : Flow.leave()) });
   const el = h('div', { class: 'sc-pause', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'scPauseTitle' },
     h('div', { class: 'sc-plate sc-pause-box' },
       h('div', { class: 'sc-hazard', 'aria-hidden': 'true' }),
       h('h2', { id: 'scPauseTitle', class: 'sc-pause-title', text: online ? 'Menu' : 'Paused' }),
-      h('p', { class: 'sc-hint', text: online ? 'The match keeps running while this is open.' : 'The match is on hold.' }),
+      h('p', { class: 'sc-hint', text: online ? 'The match keeps running while this is open.' : mine() ? 'The match is on hold. End the run and you keep what you earned.' : 'The match is on hold.' }),
       resume, h('div', { class: 'sc-pause-quick' }, sens.el, vol.el), h('div', { class: 'sc-row' }, settings, leave)));
   return { el, resume, sync() { sens.set(G.cfg.sens); vol.set(G.cfg.vol); } };
 }
@@ -1191,7 +1326,7 @@ function showScreen(name, force) {
   if (!name) return;
   S.el = BUILD[name](); layerEl.append(S.el);
   if (name === 'home') afterHomeShown();
-  if (name === 'end') fitText(S.end.title, 18);
+  if (name === 'end') { fitText(S.end.title, 18); fitBoard(); }
   if (name === 'lobby') { changed('who', [G.role, G.meId]); syncLobby(); }
   placeToasts();
 }
@@ -1210,7 +1345,8 @@ function netToast() {
  *  where the sensors cannot work at all) a drag on the glass still aims, so nobody is left without an aim. */
 function syncAimAsk(now) {
   // 2.2 s: Flow asked the sensors when the match opened, and they get 1.5 s to send a first reading
-  let want = inMatch(G.phase) && !G.paused && G.world === 'sim' && !(G.pose && G.pose.ok) && !S.aimOff && now - S.matchAt > 2.2;
+  // not while I am down: there is nothing to aim, and the respawn / out card stands where the offer would
+  let want = inMatch(G.phase) && !G.paused && G.world === 'sim' && !(G.pose && G.pose.ok) && !S.aimOff && now - S.matchAt > 2.2 && !(G.self && G.self.alive === false);
   if (want) { S.supAt = -9; want = motionAimHere(); }                  // ask the sensors afresh: a device that turned out to have none is not offered this
   if (!want) { if (S.aimAsk && !S.aimAsk.hidden) S.aimAsk.hidden = true; return; }
   if (!S.aimAsk) {
@@ -1234,11 +1370,16 @@ async function askAim() {
   toast(why + ' Until then, drag on the screen to aim.', 'warn');
 }
 
+/** Seconds the results still have to wait: the win or lose moment plays over the live view first (Flow times it). */
+const endWait = () => (Flow && typeof Flow.endWait === 'function' ? Flow.endWait() : 0);
 function onPhase(e) {
-  const to = (e && e.to) || G.phase;
-  if (inMatch(to) && !inMatch(S.phase)) S.matchAt = S.clock;
+  const to = (e && e.to) || G.phase, was = S.phase;
+  if (inMatch(to) && !inMatch(was)) S.matchAt = S.clock;
   S.phase = to;
-  showScreen(to === 'home' || to === 'lobby' || to === 'end' ? to : null);
+  // A match that just ended: the results are opened by update(), never from here, and only while the phase is still
+  // 'end'. Leaving or a rematch during the wait drops the hold, so no results open later or cover the next match.
+  S.endHold = to === 'end' && inMatch(was);
+  showScreen(to === 'home' || to === 'lobby' || (to === 'end' && !S.endHold) ? to : null);
   netToast();
   syncPause();
 }
@@ -1265,7 +1406,7 @@ function onResize() {
 /** Text that is sized to its box: after a resize and again when the web fonts arrive. */
 function refit() {
   if (S.screen === 'home') paintTitle();
-  else if (S.screen === 'end' && S.end) fitText(S.end.title, 18);
+  else if (S.screen === 'end' && S.end) { fitText(S.end.title, 18); fitBoard(); }
   else if (S.screen === 'lobby' && S.parts && S.parts.link && !S.parts.link.hidden) fitText(S.parts.link, 10);
 }
 function onKey(e) {
@@ -1308,6 +1449,7 @@ export const Screens = {
     if (!root) return;
     S.clock = now;
     if (G.phase !== S.phase) onPhase({ to: G.phase });
+    else if (S.endHold && endWait() <= 0) { S.endHold = false; showScreen('end'); }
     if (!!S.pause !== (!!G.paused && inMatch(G.phase))) syncPause();
     if (S.screen === 'lobby') { if (Math.abs(now - S.lobbyAt) > 0.2) { S.lobbyAt = now; syncLobby(); } }
     else if (S.screen === 'end') { stepEnd(dt); if (Math.abs(now - S.dayAt) > 0.5) { S.dayAt = now; paintAd(); } }   // an ad can become ready a moment later

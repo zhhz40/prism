@@ -6,6 +6,8 @@
 //           stress stress2 deadwave icons          e.g.  --steps play+sa,team+lefty.small
 //           cash cashhead assist (the cash notes) · boost boost1 (boosts line at match start; --wait 1200) · mark2 mark3
 //           (ammo plate with an upgrade mark)       extra mod: pro (the pro control scheme)
+//           feel round: heal noheal · one oneteam outone outdock outjoin (one-life rounds) · boss bossaim pick perktake
+//           perks (Last Stand) · endwin endlose enddraw endteam endwave (the end moment) · stress3 stress4
 // By hand: open the page (?scene=team+lefty), drag to look, use the stick and the buttons; [ and ] change scene.
 // test/e2e/hud.cjs drives the same page through window.__demo.
 import { G, resetSelf, resetMatch, setPhase, isFoe, gunOf } from '../src/core/state.js';
@@ -103,9 +105,10 @@ function roster(mode, opts) {
   for (const p of G.players.values()) p.foe = isFoe(mine, p);
 }
 function base(mode, opts) {
+  const o = opts || {};
   state.tickers.length = 0;
-  G.world = 'sim'; G.role = 'solo'; G.paused = false;
-  G.set = { mode, mins: 5, world: 'sim', botCount: 7, botLevel: 2, hit: 'both' };
+  G.world = 'sim'; G.role = 'solo'; G.paused = false; G.noHeal = false; G.endAt = 0; G.result = null; state.jump = 0; state.ending = null;
+  G.set = { mode, mins: 5, world: 'sim', botCount: 7, botLevel: 2, hit: 'both', lives: o.lives ? 1 : 0 };
   G.cfg = { ...DEFAULT_CFG };
   Object.assign(G.input, { mx: 0, mz: 0, lookX: 0, lookY: 0, fire: false, ads: false, reload: false, swap: false, gadget: null, board: false, pause: false, touch: true, locked: false });
   G.pose = { ok: false, yaw: 0, pitch: 0, fix: null, acc: 999, heading: null, camera: false, seen: null, anchor: true, err: '' };
@@ -120,7 +123,7 @@ function base(mode, opts) {
   G.ents.drops = [{ id: 'd1', kind: 'energy', x: 8, z: -2, state: 'ground' }, { id: 'd2', kind: 'health', x: -12, z: -16, state: 'falling' }];
   G.players.get('p0').lastShot = G.now - 0.4; G.players.get('p2').lastShot = G.now - 1.2;
   if (mode === 'zone') { G.teamScore = { 1: 64, 2: 71 }; G.ents.zone = { x: 6, z: -8, r: C.MODES.zone.zoneR, owner: 2, cap: 1, prog: 0.55, contested: false }; }
-  if (mode === 'horde') { G.ents.wave = { n: 4, left: 9, next: 0 }; s.lives = 2; G.players.get('p0').lives = 1; }
+  if (mode === 'horde') { G.ents.wave = { n: 4, left: 9, next: 0, boss: null, perks: { medic: 0, overclock: 0, plating: 0, siphon: 0 }, pick: 0 }; s.lives = 2; G.players.get('p0').lives = 1; }
   if (mode === 'team' || mode === 'zone') s.target = null;
 }
 function phase(to) {
@@ -140,6 +143,33 @@ function tapOn(act) {
   b.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 91, pointerType: 'touch' }));
   window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 91, pointerType: 'touch' }));
   state.synthetic = false;
+}
+/** One-life rounds: these players are out (snap: alive false, lives 0). */
+function outNow(ids) { for (const id of ids) { const p = G.players.get(id); p.alive = false; p.lives = 0; p.hp = 0; } }
+function tagMeOut(by, src, head) {
+  const s = G.self; s.alive = false; s.hp = 0; s.lives = 0; s.respawnAt = 0; s.target = null; outNow(['me']);
+  if (by) { s.killedBy = G.players.get(by).name; kill(by, 'me', src, head); }
+}
+/** Last Stand: a boss wave with the boss as a wave drone record, the way the snap carries it (SPEC 13.3). */
+function bossWave(id, frac) {
+  const b = C.bossOf(id), hpMax = Math.round(b.hp * 1.35), p = player('b1', b.name.toUpperCase(), 0, 3, 0, 0, 0, 4, -12);
+  Object.assign(p, { boss: id, hpMax, hp: Math.round(hpMax * frac), wave: true, foe: true });
+  Object.assign(G.ents.wave, { n: 5, left: 4, boss: 'b1' });
+  return p;
+}
+/** The three upgrade targets after a boss: players of normal size with `perk`, standing in front of me. */
+function offer(ids, left) {
+  ids.forEach((id, i) => { const p = player('u' + i, C.PERKS[id].name.toUpperCase(), 0, 1, 0, 0, 0, 2 + (i - 1) * 2.4, 0); Object.assign(p, { perk: id, hp: 1, wave: true, foe: true }); });
+  Object.assign(G.ents.wave, { n: 5, left: 0, next: 0, boss: null, pick: left });
+  bus.emit('perk', { op: 'offer', ids: ids.map((x, i) => 'u' + i) });
+}
+/** The match is decided: the result arrives the way Client hands it over (G.result, G.endAt, phase end). step() calls
+ *  it once the scene is on screen, so the fight (and the layout the step asked for) was there until this frame. */
+function endWith(result) {
+  const board = []; for (const p of G.players.values()) if (!p.wave && !(G.set.mode === 'horde' && p.bot)) board.push({ id: p.id, name: p.name, team: p.team, bot: p.bot, k: p.k, d: p.d, a: p.a, score: p.score, out: !p.alive, w: p.w });
+  G.result = Object.assign({ mode: G.set.mode, reason: 'time', winner: { team: 0, id: null, draw: false }, teamScore: { ...G.teamScore }, waves: 0, bosses: 0, secs: 170, board }, result);
+  G.endAt = G.now; setPhase('end'); dom.stage.dataset.phase = 'end';
+  if (state.holdEnd !== false) every(1.0, () => { G.endAt = G.now; });      // held for a photograph; the e2e sets state.holdEnd = false and lets it run out
 }
 function feedSome() { kill('p0', 'p2', 'pulse'); kill('p3', 'p4', 'nade'); kill('me', 'p1', 'scatter', true); }
 function useGadget(id, mine) {
@@ -280,6 +310,69 @@ const SCENES = {
   /** Upgraded blasters: the ammo plate names the mark and shows the bigger magazine. */
   mark2() { base('ffa'); phase('play'); feedSome(); resetSelf(['pulse', 'scatter'], [2, 3]); G.self.energy = 6; G.self.ammo.pulse = 21; },
   mark3() { base('ffa'); phase('play'); feedSome(); resetSelf(['longshot', 'volt'], [3, 2]); G.self.energy = 6; },
+  // ---- feel round (SPEC 13.5)
+  /** Out of fire: the health plate breathes green while the number climbs. */
+  heal() {
+    base('ffa'); phase('play'); feedSome();
+    const s = G.self; s.hp = 46; s.healing = true; s.target = null;
+    every(0.1, () => { s.hp = s.hp >= 92 ? 46 : s.hp + 1.2; });
+  },
+  /** The final minute against people: no healing, and the clock says so. */
+  noheal() { base('ffa'); phase('play'); feedSome(); G.self.target = null; G.self.hp = 71; G.clock.left = 52; G.noHeal = true; every(1.8, () => say('final_min')); },
+  /** One-life rounds: who is still in, instead of the tag target. */
+  one() { base('ffa', { lives: 1 }); phase('play'); G.set.mins = 3; G.clock.left = 141; outNow(['p1', 'p4', 'p6']); kill('p0', 'p4', 'pulse'); kill('me', 'p1', 'scatter', true); G.self.target = { id: 'p2', dist: 9.4, zone: 'body' }; },
+  oneteam() { base('team', { lives: 1 }); phase('play'); G.set.mins = 3; G.clock.left = 96; outNow(['p1', 'p3', 'p4', 'p6']); kill('p5', 'p1', 'volt'); kill('me', 'p3', 'pulse'); },
+  /** Tagged out: the card of a one-life round, and (outdock) what is left of it a moment later. */
+  outone() { base('ffa', { lives: 1 }); phase('play'); G.clock.left = 118; outNow(['p1', 'p4', 'p6']); kill('p2', 'p4', 'pulse'); tagMeOut('p0', 'longshot', true); },
+  outdock() { SCENES.outone(); state.jump = 4; },
+  outteam() { base('team', { lives: 1 }); phase('play'); G.clock.left = 77; outNow(['p1', 'p4']); tagMeOut('p5', 'nade'); },
+  outjoin() { base('ffa', { lives: 1 }); phase('play'); G.clock.left = 64; outNow(['p1']); tagMeOut(null); },
+  /** Last Stand, wave 5: the boss bar under the score block, and the hint the first time. */
+  boss() {
+    base('horde'); phase('play'); kill('me', 'p4', 'pulse', true);
+    const b = bossWave('anvil', 0.64); G.self.target = { id: 'b1', dist: 14.2, zone: 'head' };
+    bus.emit('wave', { n: 5, count: 4, boss: 'b1' }); say('boss');
+    every(0.4, () => { b.hp = b.hp < b.hpMax * 0.25 ? b.hpMax * 0.64 : b.hp - 9; });
+  },
+  bossaim() { SCENES.boss(); const s = G.self; s.slots = ['longshot', 'volt']; s.weapon = 'longshot'; s.ammo = { longshot: 3, volt: 32 }; s.ads = 1; s.adsOn = true; s.spread = 0.03; G.input.ads = true; },
+  /** The boss is down: three upgrades stand in front of the squad. */
+  pick() {
+    base('horde'); phase('play'); kill('me', 'b1', 'pulse', true, { toName: 'ANVIL' }); G.ents.wave.perks.medic = 1;
+    offer(['overclock', 'plating', 'siphon'], 9.4); say('boss_down'); G.self.target = { id: 'u0', dist: 6, zone: 'body' };
+    every(0.2, () => { if (G.ents.wave.pick < 8.6) G.ents.wave.pick = 9.4; });
+  },
+  perktake() {
+    base('horde'); phase('play'); Object.assign(G.ents.wave, { n: 5, left: 0, next: 2.6 }); G.self.target = null;
+    Object.assign(G.ents.wave.perks, { medic: 1, overclock: 2 });
+    every(2.4, () => bus.emit('perk', { op: 'take', id: 'overclock', by: 'me', at: [2, 1.1, 0] }));
+  },
+  perks() { base('horde'); phase('play'); kill('me', 'p4', 'volt'); Object.assign(G.ents.wave, { n: 17, left: 11 }); Object.assign(G.ents.wave.perks, { medic: 4, overclock: 3, plating: 2, siphon: 3 }); G.self.target = null; },
+  /** The end moment: the result has arrived, the controls are gone, the word stands over the live view. */
+  endwin() { base('ffa', { lives: 1 }); phase('play'); feedSome(); outNow(['p0', 'p1', 'p2', 'p3', 'p4', 'p5', 'p6']); state.ending = { reason: 'last', winner: { team: 0, id: 'me', draw: false } }; },
+  endlose() { base('ffa'); phase('play'); feedSome(); state.ending = { reason: 'limit', winner: { team: 0, id: 'p0', draw: false } }; },
+  enddraw() { base('team'); phase('play'); G.teamScore = { 1: 23, 2: 23 }; state.ending = { winner: { team: 0, id: null, draw: true } }; },
+  endteam() { base('team', { lives: 1 }); phase('play'); for (const p of G.players.values()) p.bot = 0; outNow(['p3', 'p4', 'p5', 'p6']); state.ending = { reason: 'last', winner: { team: 1, id: null, draw: false } }; },
+  endwave() { base('horde'); phase('play'); kill('p5', 'me', 'pulse'); Object.assign(G.ents.wave.perks, { medic: 2, plating: 1 }); state.ending = { reason: 'dead', waves: 12, bosses: 2 }; },
+  /** Last Stand with everything at once: boss and hint, all four upgrades, three status chips, banner, line, toast, alert. */
+  stress3() {
+    base('horde', { longNames: true, myName: 'RileyTheRelentless' }); phase('play');
+    const s = G.self; s.hp = 31; s.overcharge = 9; s.guard = true; s.shield = 80; s.ammo.pulse = 3; s.healing = true; G.net.status = 'reconnecting';
+    Object.assign(G.ents.wave.perks, { medic: 12, overclock: 3, plating: 3, siphon: 3 });
+    bossWave('colossus', 0.4); s.target = { id: 'b1', dist: 104, zone: 'body' };
+    kill('me', 'p4', 'scatter', true); kill('p4', 'p0', 'strike'); kill('me', 'p4', 'turret', true); kill('b1', 'p1', 'pulse');
+    every(1.2, () => {
+      bus.emit('gadget', { by: 'p4', g: 'strike', from: null, to: [s.x + 3, 0, s.z - 3], dur: 3, mine: false });
+      bus.emit('wave', { n: 25, count: 9, boss: 'colossus' }); say('boss');
+      bus.emit('drop', { op: 'pick', id: 'd1', kind: 'health', x: 0, z: 0, eta: 0, by: 'me', me: true });
+    });
+  },
+  /** A one-life round in its final minute: the no-healing tab, the count of who is in, banner, line and cash note. */
+  stress4() {
+    base('ffa', { lives: 1, longNames: true, myName: 'RileyTheRelentless' }); phase('play'); outNow(['p1', 'p6']);
+    const s = G.self; s.hp = 44; s.overcharge = 9; s.guard = true; G.net.status = 'reconnecting'; G.noHeal = true; G.clock.left = 9;
+    s.target = { id: 'p4', dist: 104, zone: 'head' };
+    every(1.2, () => { bus.emit('streak', { n: 7, label: 'Unstoppable', line: 'unstoppable' }); say('final_min'); kill('me', 'p4', 'scatter', true); s.target = { id: 'p4', dist: 104, zone: 'head' }; });
+  },
 };
 
 // ---------------------------------------------------------------- modifiers, stepping
@@ -318,7 +411,7 @@ function step(spec) {
   safeAreas(mods.sa ? 'sa' : mods.cut ? 'cut' : '');
   SCENES[scene]();
   if (mods.lefty) G.cfg.lefty = true;
-  if (mods.pro) G.cfg.controls = 'pro';
+  if (mods.pro) { G.cfg.controls = 'pro'; G.cfg.radar = true; }      // the pro scheme the way its players keep it: radar on
   if (mods.desk) { G.input.locked = true; G.input.touch = false; }
   if (mods.touch) { G.input.locked = false; G.input.touch = true; }
   if (mods.ar) { G.world = 'ar'; G.pose = { ok: true, yaw: 24, pitch: 0, fix: { lat: 1, lon: 1, acc: 6, t: 0 }, acc: 6, heading: 24, camera: true, seen: null, anchor: false, err: '' }; }
@@ -328,6 +421,8 @@ function step(spec) {
   Hud.update(0, G.now);                              // the HUD knows the scene before the scene's events arrive
   for (const t of state.tickers) { t.at = G.now + t.sec; t.fn(); }
   Hud.update(0, G.now); Hud.update(0.016, G.now);
+  if (state.jump) { G.now += state.jump; Hud.update(0.016, G.now); Hud.update(0.016, G.now); }      // "a moment later"
+  if (state.ending) { endWith(state.ending); Hud.update(0.016, G.now); }
   return scene;
 }
 
@@ -404,6 +499,7 @@ function sim(dt) {
   const s = G.self, w = gunOf(s), now = G.now;
   if (G.phase === 'play' && !G.paused) G.clock.left = Math.max(0, G.clock.left - dt);
   if (G.phase === 'countdown') G.clock.countdown = Math.max(0, G.clock.countdown - dt);
+  const wave = G.ents.wave; if (wave && wave.pick > 0 && G.phase === 'play') wave.pick = Math.max(0, wave.pick - dt);
   for (const t of state.tickers) if (now >= t.at) { t.at = now + t.sec; t.fn(); }
   s.ads = U.clamp(s.ads + (s.adsOn ? 1 : -1) * dt * 7, 0, 1);
   const hip = s.adsOn ? w.spreadAds : w.spreadHip;
@@ -435,7 +531,7 @@ function shown(node) {
 }
 const r1 = (v) => Math.round(v * 10) / 10;
 function audit() {
-  const W = View.w, H = View.h, sa = state.sa, out = { w: W, h: H, rot: View.rot, cls: dom.hud.className, mode: dom.hud.dataset.mode, blocks: [], overlaps: [], small: [], unsafe: [], outside: [], board: null };
+  const W = View.w, H = View.h, sa = state.sa, out = { w: W, h: H, rot: View.rot, cls: dom.hud.className, mode: dom.hud.dataset.mode, blocks: [], overlaps: [], small: [], unsafe: [], outside: [], centre: [], board: null };
   const list = [];
   dom.hud.querySelectorAll('[data-block],[data-act],#stickZone').forEach((n) => {
     if (!shown(n)) return;
@@ -447,6 +543,9 @@ function audit() {
       if (r.x < sa.l - 0.5 || r.y < sa.t - 0.5 || r.x + r.w > W - sa.r + 0.5 || r.y + r.h > H - sa.b + 0.5) out.unsafe.push(name);
     }
     if (name !== 'stickZone' && (r.x < -0.5 || r.y < -0.5 || r.x + r.w > W + 0.5 || r.y + r.h > H + 0.5)) out.outside.push(name);
+    // the middle of the view (the dot and a thumb's width around it) belongs to the fight: only a card that stops play may sit there
+    const card = name === 'end' || name === 'board' || name === 'brief' || (name === 'respawn' && !n.classList.contains('is-dock'));
+    if (!card && name !== 'stickZone' && r.x < W / 2 + 22 && r.x + r.w > W / 2 - 22 && r.y < H / 2 + 22 && r.y + r.h > H / 2 - 22) out.centre.push(name);
   });
   for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
     const a = list[i], b = list[j];
@@ -477,7 +576,7 @@ function frame(t) {
 }
 window.__demo = { G, bus, Hud, View, C, ctx, state, step, audit, taps, rectOf, shown, tapOn, useGadget, kill, say, setPhase, useInput };
 window.__step = (name) => step(name);
-window.__info = () => { const a = audit(); return { size: a.w + 'x' + a.h, rot: a.rot, cls: a.cls, mode: a.mode, overlaps: a.overlaps, small: a.small, unsafe: a.unsafe, outside: a.outside, board: a.board, blocks: a.blocks.length }; };
+window.__info = () => { const a = audit(); return { size: a.w + 'x' + a.h, rot: a.rot, cls: a.cls, mode: a.mode, overlaps: a.overlaps, small: a.small, unsafe: a.unsafe, outside: a.outside, centre: a.centre, board: a.board, blocks: a.blocks.length }; };
 step(query.get('scene') || 'play');
 requestAnimationFrame(frame);
 const ready = () => { window.__ready = true; };

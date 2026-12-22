@@ -1,13 +1,17 @@
 // Real-world (camera) mode, tested without a phone: a fake phone feeds the page exact W3C orientation angles, a fake
 // GPS and Chromium's fake camera, and the test checks the whole chain — sensors -> aim -> 3D overlay -> hits.
-//   node tools/artest.cjs [pose] [solo] [duo] [vision] [--no-build] [--scene room|street|person|nobody]
+//   node tools/artest.cjs [pose] [solo] [duo] [onelife] [boss] [vision] [--no-build] [--scene room|street|person|nobody]
 // --scene puts a real photo in the fake camera, so the screenshots show how the game looks over a real place.
 // pose: holding angles become the right yaw / pitch / roll, and a point in the world lands on the right screen pixel.
 // solo: camera practice against drones — aim the phone at a drone, pull the trigger, the hit counts.
 // duo:  two phones 12 m apart in one match — the host aims at the friend and tags them; aiming away does not.
+// onelife: two phones and a drone in a one-life round — the friend is tagged out and watches a grey camera picture,
+//   the host tags the drone, the round ends ("last"): VICTORY and DEFEAT over the camera, then the results.
+// boss: a boss wave in a room (test hook) — the boss and later the three upgrades are drawn inside the camera view
+//   at room distances; one upgrade is taken by turning the phone to it and firing.
 // vision (needs the network; not in the default run): the real person detector on a fake camera picture. With a
 //   person in the sights the tag counts; with nobody in the picture (the friend is behind something real) it does not.
-const path = require('path'), fs = require('fs'), { execFileSync } = require('child_process');
+const path = require('path'), fs = require('fs'), { execFileSync } = require('child_process'), { pathToFileURL } = require('url');
 const { chromium } = require('playwright');
 const { ROOT } = require('../build.cjs');
 const { startServer } = require('./serve.cjs');
@@ -99,7 +103,7 @@ function helpers() {
     auto = setInterval(() => {
       if (G.phase !== 'play' || !G.self.alive) return;
       let best = null, bd = 1e9;
-      for (const q of G.players.values()) { if (q.isMe || !q.foe || !q.alive || q.guard) continue; const d = Math.hypot(q.rx - G.self.x, q.rz - G.self.z); if (d < bd) { bd = d; best = q; } }
+      for (const q of G.players.values()) { if (q.isMe || !q.foe || !q.alive || q.guard || q.perk) continue; const d = Math.hypot(q.rx - G.self.x, q.rz - G.self.z); if (d < bd) { bd = d; best = q; } }   // an upgrade is no drone
       if (!best) return;
       const dx = best.rx - G.self.x, dz = best.rz - G.self.z;
       const yaw = Math.atan2(dx, -dz) / DEG, pitch = Math.atan2(1.0 - C.EYE, Math.hypot(dx, dz)) / DEG;
@@ -118,7 +122,41 @@ function helpers() {
     cam: (() => { const v = document.getElementById('cam'); return v ? { w: v.videoWidth, h: v.videoHeight, paused: v.paused } : null; })(),
     bodyAr: document.body.classList.contains('ar'), fov: G.cfg.arFov,
   });
-  window.__a = { mine, foe, project, hunt, state, wrap };
+  // ---- the feel round (SPEC 13)
+  const says = [], perks = [], waves = [], kills = [];
+  bus.on('say', (p) => { says.push(p && p.line); });
+  bus.on('perk', (p) => { perks.push({ ...p, t: G.now }); });
+  bus.on('wave', (p) => { waves.push({ ...p, t: G.now }); });
+  bus.on('kill', (p) => { kills.push({ by: p.by, to: p.to, mine: !!p.mine, me: !!p.me, t: G.now }); });
+  const text = (sel) => { const e = document.querySelector(sel); return e ? e.textContent.replace(/\s+/g, ' ').trim() : null; };
+  const shown = (sel) => { const e = document.querySelector(sel); if (!e) return false; const r = e.getBoundingClientRect(), cs = getComputedStyle(e); return r.width > 1 && r.height > 1 && cs.visibility !== 'hidden' && cs.display !== 'none' && +cs.opacity > 0.05; };
+  /** Where a point of the world lands on the stage, and whether that is inside the picture. */
+  function at(x, y, z) {
+    const R = pt.ctx.R, out = { x: 0, y: 0, behind: false };
+    R.toScreen(x, y, z, out);
+    return { x: Math.round(out.x), y: Math.round(out.y), behind: !!out.behind, inside: !out.behind && out.x > 0 && out.x < pt.View.w && out.y > 0 && out.y < pt.View.h };
+  }
+  /** Hold the phone so the camera looks at a point of the world. */
+  function lookAt(x, y, z) {
+    const dx = x - G.self.x, dz = z - G.self.z, off = wrap(G.pose.yaw - window.__phone.yaw);
+    window.__phone.look(Math.atan2(dx, -dz) / DEG - off, Math.atan2(y - C.EYE, Math.hypot(dx, dz)) / DEG, 0);
+  }
+  /** From the moment the result arrives, frame by frame for 3.4 s: the win moment over the camera, and when the results open. */
+  function watchEnd() {
+    const w = { t0: -1, frames: [], drawn: 0 };
+    const draw = () => { w.drawn++; if (performance.now() - w.t0 < 3400) window.requestAnimationFrame(draw); };
+    const tick = () => {
+      const t = (performance.now() - w.t0) / 1000, hud = document.getElementById('hud'), title = document.getElementById('endTitle'), cam = document.getElementById('cam'), cs = getComputedStyle(cam);
+      w.frames.push({ t, drawn: w.drawn, ending: hud.classList.contains('ending'), hud: getComputedStyle(hud).display !== 'none', word: text('#hudEndT'), wordShown: shown('#hudEnd'),
+        controls: [...document.querySelectorAll('#hud [data-act], #stickZone')].filter((e) => { const r = e.getBoundingClientRect(), c = getComputedStyle(e); return r.width > 1 && c.visibility !== 'hidden' && c.display !== 'none' && +c.opacity > 0.05; }).length,
+        results: !!(title && title.getClientRects().length), ar: document.body.classList.contains('ar'), cam: cs.display !== 'none' && cs.visibility !== 'hidden' && +cs.opacity > 0.5 && cam.videoWidth > 0 && !cam.paused, grey: /grayscale/.test(cs.filter) });
+      if (t < 3.4) window.setTimeout(tick, 40);
+    };
+    bus.on('phase', (e) => { if (e && e.to === 'end' && w.t0 < 0) { w.t0 = performance.now(); window.setTimeout(tick, 40); window.requestAnimationFrame(draw); } });
+    window.__a.end = w;
+    return true;
+  }
+  window.__a = { mine, foe, project, hunt, state, wrap, says, perks, waves, kills, text, shown, at, lookAt, watchEnd };
   return true;
 }
 
@@ -338,7 +376,7 @@ async function visionDuel(s, base, clip, hit) {
   const browser = await chromium.launch(launch);
   try {
     const a = await phonePage(browser, base + '&local=1', { abs: true, gps: true, lat: LAT, lon: LON, acc: 4, vision: true });
-    await a.page.evaluate(() => { window.__pt.G.profile.name = 'ALPHA'; });
+    await a.page.evaluate(() => { window.__pt.G.profile.name = 'ALPHA'; window.__pt.mods.Sensors.vision.slowMs = 1e9; });      // no GPU here: never give up as "too slow"
     const code = await a.page.evaluate((h) => window.__pt.mods.Flow.host({ mode: 'ffa', world: 'ar', hit: h, mins: 3 }), hit);
     const page = await a.ctx.newPage(), berr = [];
     page.on('pageerror', (e) => berr.push(String(e.message || e)));
@@ -366,9 +404,30 @@ async function visionDuel(s, base, clip, hit) {
     const settled = await until(a.page, (w) => window.__pt.G.pose.seen === w, want, 20000);
     A = await st(a.page);
     s.check(tag + (want ? ': the camera sees a person in the sights' : ': the camera sees nobody in the sights'), settled, A.pose.seen);
+    if (want) {                                            // SPEC 13.10: the friend's plate hangs over the person in the picture
+      const held = await until(a.page, () => { const L = window.__pt.mods.Lock; return !!L.id && L.k > 0.9; }, null, 8000);
+      const lock = await a.page.evaluate(() => {
+        const pt = window.__pt, L = pt.mods.Lock, b = pt.G.pose.box, at = pt.ctx.R.toScreen(L.x, L.y, L.z, {}), f = [...pt.G.players.values()].find((q) => q.name === 'BRAVO');
+        return { id: L.id, friend: f && f.id, k: +L.k.toFixed(2), dist: +L.dist.toFixed(1), tgt: pt.G.self.target && pt.G.self.target.dist, pos: f && [f.x, f.z, f.rx, f.rz, f.acc], me: [pt.G.self.x, pt.G.self.z], box: b && { x: Math.round(b.x), y: Math.round(b.y), w: Math.round(b.w), h: Math.round(b.h), cut: b.cut }, at: { x: Math.round(at.x), y: Math.round(at.y), behind: at.behind }, h: pt.View.h };
+      });
+      s.check(tag + ': the lock is on the friend', held && lock.id === lock.friend, lock);
+      const top = lock.box ? Math.max(lock.h * 0.27, lock.box.y - lock.box.h * 0.05) : 0;
+      s.check(tag + ': their plate hangs over the person in the picture', !!lock.box && !lock.at.behind && lock.at.x > lock.box.x && lock.at.x < lock.box.x + lock.box.w && Math.abs(lock.at.y - top) < 16, [lock, top]);
+    }
     await s.shot(a.page, clip + '-' + hit);
-    for (let i = 0; i < 24 && (await st(page)).mine.deaths === 0; i++) { await a.page.evaluate(() => { const g = window.__pt.G.self; if (g.ammo[g.weapon] <= 0) window.__pt.mods.Client.reload(); else window.__pt.mods.Client.fire(); }); await sleep(170); }
-    await sleep(500);
+    const said = new Set();                                  // what the prompt line said while the trigger was pulled
+    for (let i = 0; i < 24 && (await st(page)).mine.deaths === 0; i++) {
+      const line = await a.page.evaluate(() => {
+        const g = window.__pt.G.self; if (g.ammo[g.weapon] <= 0) window.__pt.mods.Client.reload(); else window.__pt.mods.Client.fire();
+        const e = document.querySelector('#hud .h-prompt'); return e && e.classList.contains('is-on') ? e.textContent.trim() : '';
+      });
+      if (line) said.add(line);
+      await sleep(170);
+    }
+    const hint = [...said].some((t) => /no player in your sights/i.test(t));
+    if (!want && hit !== 'gps') s.check(tag + ': pulling at nobody says why nothing happens', hint, [...said]);
+    else s.check(tag + ': no "nobody in your sights" hint when the pulls count', !hint, [...said]);
+    await sleep(250); await s.shot(a.page, clip + '-' + hit + '-fired'); await sleep(250);
     A = await st(a.page); const B = await st(page);
     const counts = want || hit === 'gps';
     if (counts) s.check(tag + ': pulling the trigger on the friend tags them', B.mine.hurt > 0 && A.mine.hits > 0, [A.mine, B.mine]);
@@ -384,15 +443,204 @@ SC.vision = async (browser, base) => {
   return s;
 };
 
-// tools/show.cjs borrows the fake phone and the scene clips for its pictures.
-module.exports = { fakePhone, helpers, clipFile, ARGS };
+/** Two phones 12 m apart in one real-world lobby (fake GPS), both ready to start. Returns { a, page, code, berr }:
+ *  a = the host's { ctx, page, errors }, page = the friend's page (same context, so the local transport joins them). */
+async function duoLobby(browser, base, set, o = {}) {
+  const LAT = 24.86, LON = 67.01, north = 12 / 110540;
+  const a = await phonePage(browser, base + '&local=1' + (o.q || ''), { abs: true, gps: true, lat: LAT, lon: LON, acc: 4 });
+  await a.page.evaluate(() => { window.__pt.G.profile.name = 'ALPHA'; });
+  const code = await a.page.evaluate((st) => window.__pt.mods.Flow.host(st), set);
+  const page = await a.ctx.newPage(), berr = [];
+  page.on('pageerror', (e) => berr.push(String(e.message || e)));
+  await page.addInitScript(() => { try { window.localStorage.removeItem('prismtag2:profile'); } catch (e) { /* none */ } });
+  await page.addInitScript(fakePhone, { abs: true, gps: true, lat: LAT + north, lon: LON, acc: 4, hold: 90 });
+  const cdp = await a.ctx.newCDPSession(page);
+  await cdp.send('Emulation.setDeviceMetricsOverride', { width: 844, height: 390, deviceScaleFactor: SCALE, mobile: true, screenOrientation: { type: 'landscapePrimary', angle: 90 } });
+  await page.goto(base + '&local=1'); await page.waitForFunction(() => window.__pt && window.__pt.ready, null, { timeout: 25000 }); await page.evaluate(helpers);
+  await page.evaluate(() => { window.__pt.G.profile.name = 'BRAVO'; });
+  await page.evaluate((c) => window.__pt.mods.Flow.join(c), code);
+  await until(a.page, () => window.__pt.G.lobby.players.length === 2, null, 15000);
+  if (o.drone) await a.page.evaluate((lv) => window.__pt.mods.Flow.addBot(lv), o.drone);
+  await a.page.evaluate(() => window.__pt.mods.Flow.prepAR()); await page.evaluate(() => window.__pt.mods.Flow.prepAR());
+  await until(a.page, () => window.__pt.G.lobby.canStart === true, null, 15000);
+  return { a, page, code, berr };
+}
+/** What the 3D layer adds to the picture around some stage points: the share of pixels (0-1) in a square of half-size r
+ *  around each point that change when the 3D canvas is hidden. The fake camera shows a still photo, so nothing else moves. */
+async function drawnAt(page, boxes) {
+  const A = (await page.screenshot()).toString('base64');
+  await page.evaluate(() => { document.getElementById('gl').style.visibility = 'hidden'; }); await sleep(150);
+  const B = (await page.screenshot()).toString('base64');
+  await page.evaluate(() => { document.getElementById('gl').style.visibility = ''; });
+  return page.evaluate(async ([a, b, list]) => {
+    const load = async (src) => { const im = new Image(); im.src = 'data:image/png;base64,' + src; await im.decode(); const c = document.createElement('canvas'); c.width = im.width; c.height = im.height; const g = c.getContext('2d'); g.drawImage(im, 0, 0); return g; };
+    const p = await load(a), q = await load(b), k = p.canvas.width / window.innerWidth;
+    return list.map((bx) => {
+      const x0 = Math.max(0, Math.round((bx.x - bx.r) * k)), y0 = Math.max(0, Math.round((bx.y - bx.r) * k)), w = Math.min(p.canvas.width - x0, Math.round(2 * bx.r * k)), h = Math.min(p.canvas.height - y0, Math.round(2 * bx.r * k));
+      if (w <= 0 || h <= 0) return 0;
+      const d1 = p.getImageData(x0, y0, w, h).data, d2 = q.getImageData(x0, y0, w, h).data; let n = 0;
+      for (let i = 0; i < d1.length; i += 4) if (Math.abs(d1[i] - d2[i]) + Math.abs(d1[i + 1] - d2[i + 1]) + Math.abs(d1[i + 2] - d2[i + 2]) > 40) n++;
+      return +(n / (w * h)).toFixed(3);
+    });
+  }, [A, B, boxes]);
+}
+
+/** A one-life round in the real world (SPEC 13.2, 13.5): two phones and one drone, so the round goes on after the
+ *  friend is tagged out. */
+SC.onelife = async (browser, base) => {
+  const s = scenario('onelife'), K = await import(pathToFileURL(path.join(ROOT, 'src/core/const.js')).href), M = K.END_MOMENT;
+  let d = null;
+  try { d = await duoLobby(browser, base, { mode: 'ffa', world: 'ar', hit: 'gps' }, { drone: 1 }); } catch (e) { s.check('the lobby opens', false, String(e && e.message || e).split('\n')[0]); return s; }
+  const { a, page, berr } = d;
+  const set = await page.evaluate(() => ({ lives: window.__pt.G.set.lives, mins: window.__pt.G.set.mins, world: window.__pt.G.set.world, n: window.__pt.G.lobby.players.length, note: window.__a.text('#lbLivesNote') }));
+  s.check('a real-world lobby starts as a one-life round of 3 minutes', set.lives === 1 && set.mins === 3 && set.world === 'ar' && set.n === 3 && /one life/i.test(set.note || ''), set);
+  await a.page.evaluate(() => window.__pt.mods.Flow.start());
+  const pa = await until(a.page, () => window.__pt.G.phase === 'play', null, 20000), pb = await until(page, () => window.__pt.G.phase === 'play', null, 20000);
+  s.check('both phones reach play', pa && pb, [(await st(a.page)).phase, (await st(page)).phase]);
+  await a.page.evaluate(() => window.__a.watchEnd()); await page.evaluate(() => window.__a.watchEnd());
+  await sleep(1200);
+  await look(a.page, 0, 0); await look(page, 180, 0);
+  const hud = await a.page.evaluate(() => ({ one: document.getElementById('hud').classList.contains('one'), n: window.__a.text('#hudInN'), shown: window.__a.shown('#hudIn') }));
+  s.check('the HUD counts three still in', hud.one && hud.shown && hud.n === '3', hud);
+  await a.page.bringToFront(); await sleep(300); await s.shot(a.page, 'host-start');
+  for (let i = 0; i < 90 && (await st(page)).self.alive; i++) { await a.page.evaluate(() => { const g = window.__pt.G.self; if (g.ammo[g.weapon] <= 0) window.__pt.mods.Client.reload(); else window.__pt.mods.Client.fire(); }); await sleep(170); }
+  let A = await st(a.page), B = await st(page);
+  s.check('the host tags the friend out', !B.self.alive && B.mine.deaths === 1 && A.mine.kills === 1, [A.mine, B.mine]);
+  await page.bringToFront(); await sleep(900);
+  const card = await page.evaluate(() => { const c = document.getElementById('hudRespawn'), o = c.querySelector('.h-out'), cam = document.getElementById('cam'), g = window.__pt.G; return { card: window.__a.shown('#hudRespawn'), head: o.textContent.trim(), headShown: getComputedStyle(o).display !== 'none', by: window.__a.text('#hudRsBy'), n: window.__a.text('#hudRsN'), lab: window.__a.text('#hudRsInLab'), dead: document.getElementById('hud').classList.contains('dead'), camFilter: getComputedStyle(cam).filter, camLive: cam.videoWidth > 0 && !cam.paused && getComputedStyle(cam).display !== 'none', ar: document.body.classList.contains('ar'), phase: g.phase, respawnAt: g.self.respawnAt, lives: g.self.lives }; });
+  s.check('the friend gets OUT THIS ROUND, with who did it and how many are still in', card.card && card.headShown && /^out this round$/i.test(card.head) && card.by === 'ALPHA' && card.n === '2' && /^still in$/i.test(card.lab || ''), card);
+  s.check('over a grey camera picture', card.dead && card.ar && card.camLive && /grayscale\(1\)/.test(card.camFilter), [card.camFilter, card.camLive]);
+  await s.shot(page, 'friend-out');
+  await sleep((K.RULES.respawn + 1.2) * 1000);
+  B = await st(page); A = await st(a.page);
+  s.check('the friend stays out and the round goes on', !B.self.alive && B.phase === 'play' && A.phase === 'play' && B.mine.deaths === 1, [B.self, B.phase, A.phase]);
+  await s.shot(page, 'friend-watching');
+  await a.page.bringToFront();
+  await a.page.evaluate(() => window.__a.hunt(true));
+  const over = await until(a.page, () => window.__pt.G.phase === 'end', null, 150000);
+  await s.shot(a.page, 'host-victory');
+  await a.page.evaluate(() => window.__a.hunt(false));
+  const ra = await a.page.evaluate(() => { const r = window.__pt.G.result; return r ? { reason: r.reason, outcome: r.outcome, winner: r.winner, me: window.__pt.G.meId, board: r.board.map((q) => [q.name, q.out]) } : null; });
+  const rb = await page.evaluate(() => { const r = window.__pt.G.result; return r ? { reason: r.reason, outcome: r.outcome } : null; });
+  s.check('the round ends with reason "last" once the host has tagged the drone', over && !!ra && ra.reason === 'last' && ra.winner.id === ra.me && ra.outcome === 'win' && !!rb && rb.reason === 'last' && rb.outcome === 'lose', [ra, rb]);
+  const open = (pg) => until(pg, () => { const e = document.getElementById('endTitle'); return window.__pt.mods.Flow.endWait() === 0 && !!e && e.getClientRects().length > 0; }, null, 12000);
+  const oa = await open(a.page), ob = await open(page);
+  s.check('both reach the results', oa && ob, [oa, ob]);
+  const fa = await a.page.evaluate(() => window.__a.end.frames.slice()), fb = await page.evaluate(() => window.__a.end.frames.slice());
+  const mom = (f) => f.filter((q) => q.t > 0.1 && q.t < M - 0.25);
+  const ma = mom(fa), mb = mom(fb), ok = (q, word) => q.ar && q.cam && !q.results && (q.drawn < 1 || (q.ending && q.hud && (q.wordShown || q.drawn < 5) && new RegExp('^' + word + '$', 'i').test(q.word || '') && q.controls === 0));
+  s.check('the host sees VICTORY over the camera picture, controls hidden, before the results', ma.some((q) => q.drawn >= 1) && ma.every((q) => ok(q, 'victory') && !q.grey), { frames: ma.length, bad: ma.filter((q) => !ok(q, 'victory')).slice(0, 2) });
+  s.check('the friend sees DEFEAT over the camera picture', mb.some((q) => q.drawn >= 1) && mb.every((q) => ok(q, 'defeat')), { frames: mb.length, bad: mb.filter((q) => !ok(q, 'defeat')).slice(0, 2) });
+  const ta = fa.find((q) => q.results), tb = fb.find((q) => q.results);
+  s.check('the results open END_MOMENT s after the end, on both phones', !!ta && !!tb && ta.t > M - 0.15 && ta.t < M + 1 && tb.t > M - 0.15 && tb.t < M + 1, [ta && +ta.t.toFixed(2), tb && +tb.t.toFixed(2)]);
+  const titles = [await a.page.evaluate(() => window.__a.text('#endTitle')), await page.evaluate(() => window.__a.text('#endTitle'))];
+  s.check('the host reads LAST ONE STANDING and the friend TAGGED OUT', /^last one standing$/i.test(titles[0] || '') && /^tagged out$/i.test(titles[1] || ''), titles);
+  await sleep(300); await s.shot(a.page, 'host-results'); await page.bringToFront(); await sleep(300); await s.shot(page, 'friend-results');
+  A = await st(a.page); B = await st(page);
+  s.check('host has no errors', !A.errors.length && !a.errors.length, [A.errors, a.errors]);
+  s.check('friend has no errors', !B.errors.length && !berr.length, [B.errors, berr]);
+  await a.ctx.close(); return s;
+};
+
+/** A boss wave in a room (SPEC 13.3, 13.4, 13.7): Last Stand in the real world jumps to wave 5 (test hook). */
+SC.boss = async (browser, base) => {
+  const s = scenario('boss'), K = await import(pathToFileURL(path.join(ROOT, 'src/core/const.js')).href), SP = K.SPACES.room, BO = K.BOSSES[0];
+  const p = await phonePage(browser, base + '&seed=9', { abs: true, gps: false }), page = p.page;
+  // Pro controls: the gadgets are on the screen (the simple screen has none), and this fight is won with them.
+  await page.evaluate(() => { window.__pt.G.cfg.controls = 'pro'; return window.__pt.mods.Flow.practice({ mode: 'horde', world: 'ar', space: 'room', mins: 10 }); });
+  const skip = await page.evaluate(() => window.__pt.mods.Host.skipToWave(5));
+  const play = await until(page, () => window.__pt.G.phase === 'play', null, 25000);
+  let a = await st(page);
+  s.check('Last Stand starts in the real world, in a room', play && skip === true && a.world === 'ar' && await page.evaluate(() => window.__pt.G.set.space === 'room'), [a.phase, a.world, a.toasts]);
+  if (!play || a.world !== 'ar') { await p.ctx.close(); return s; }
+  const up = await until(page, () => { const w = window.__pt.G.ents.wave, v = w && w.boss != null ? window.__pt.G.players.get(w.boss) : null; return !!v && v.alive && !v.guard; }, null, 20000);
+  s.check('the boss arrives', up, await page.evaluate(() => window.__pt.G.ents.wave));
+  await sleep(2500);                                                 // it takes up its place
+  const sight = async () => {
+    await page.evaluate(() => { const G = window.__pt.G, v = G.players.get(G.ents.wave.boss), b = window.__pt.C.bossOf(v.boss); window.__a.lookAt(v.rx, 1.1 * (b ? b.size : 1), v.rz); });
+    await sleep(700);
+    return page.evaluate(() => { const G = window.__pt.G, v = G.players.get(G.ents.wave.boss), b = window.__pt.C.bossOf(v.boss), sz = b ? b.size : 1; return { d: +Math.hypot(v.rx - G.self.x, v.rz - G.self.z).toFixed(2), chest: window.__a.at(v.rx, 1.1 * sz, v.rz), head: window.__a.at(v.rx, window.__pt.C.HEAD_Y * sz, v.rz), hp: v.hp, hpMax: v.hpMax, name: v.name, bar: window.__a.shown('#hudBoss'), barName: window.__a.text('#hudBossName'), w: window.__pt.View.w, h: window.__pt.View.h }; });
+  };
+  const b0 = await sight();
+  s.check('the boss stands at a room distance', b0.d >= 2 && b0.d <= SP.radius + 0.5, b0.d);
+  s.check('turning the phone to it brings it into the camera view', b0.chest.inside && Math.abs(b0.chest.x - b0.w / 2) < 60 && Math.abs(b0.chest.y - b0.h / 2) < 60, b0.chest);
+  const drawn = await drawnAt(page, [{ x: b0.chest.x, y: b0.chest.y, r: 70 }]);
+  s.check('and it is drawn there, big: the 3D layer fills its place in the picture', drawn[0] > 0.3, drawn);
+  s.check('#hudBoss carries its name and health', b0.bar && b0.barName === BO.name.toUpperCase() && b0.hpMax === BO.hp, [b0.barName, b0.hp, b0.hpMax]);
+  await s.shot(page, 'boss');
+  await page.evaluate(() => {
+    const G = window.__pt.G, W = window.__a.trace = { rows: [], f: 0, t0: G.now };
+    const fr = () => { W.f++; window.requestAnimationFrame(fr); }; fr();
+    W.t = setInterval(() => { const w = G.ents.wave, b = w && w.boss != null ? G.players.get(w.boss) : null; W.rows.push([Math.round(G.now - W.t0), Math.round(G.self.hp), G.self.lives, b ? +(b.hp / b.hpMax).toFixed(2) : 0, [...G.players.values()].filter((v) => v.bot && v.alive && !v.boss && !v.perk).length, window.__a.mine.shots, window.__a.mine.hits, G.self.energy, W.f].join('/')); }, 4000);
+  });
+  // The hook skipped four waves, and with them the energy they pay (2 a wave): I hold what I would by now. A turret
+  // goes down in front of me, and a shield goes up whenever I am hurt.
+  await page.evaluate((max) => { const pt = window.__pt, h = pt.mods.Host.H.players.get(pt.G.meId); h.energy = Math.min(max, h.energy + 8); }, K.RULES.energyMax);
+  await until(page, (max) => window.__pt.G.self.energy >= max - 1, K.RULES.energyMax, 3000);
+  await page.evaluate(() => {
+    const pt = window.__pt, G = pt.G, g = pt.C.GADGETS;
+    window.__a.kit = setInterval(() => {
+      const s = G.self; if (G.phase !== 'play' || !s.alive) return;
+      if (s.hp < 85 && !(s.shield > 0) && s.energy >= g.shield.cost) pt.mods.Client.useGadget('shield');
+      else if (s.energy >= g.turret.cost + (s.hp < 85 ? g.shield.cost : 0) && !G.ents.turrets.some((u) => u.owner === G.meId)) pt.mods.Client.useGadget('turret');
+    }, 300);
+  });
+  await page.evaluate(() => window.__a.hunt(true));
+  let near = [], fell = false;
+  for (let t = 0; t < 600 && !fell; t++) {
+    const q = await page.evaluate(() => { const G = window.__pt.G, w = G.ents.wave, v = w && w.boss != null ? G.players.get(w.boss) : null; return { phase: G.phase, down: window.__a.kills.some((k) => k.mine) && !(v && v.alive) && window.__a.says.includes('boss_down'), d: v && v.alive ? Math.hypot(v.rx - G.self.x, v.rz - G.self.z) : -1, hp: v ? v.hp : 0, lives: G.self.lives }; });
+    if (q.phase !== 'play') break;
+    if (q.d > 0) near.push(q.d);
+    if (t === 16) await s.shot(page, 'fight');
+    fell = q.down; if (!fell) await sleep(500);
+  }
+  near = near.slice(4).sort((x, y) => x - y);
+  const med = near.length ? near[near.length >> 1] : -1;
+  s.check('the boss is brought down by aiming the phone and firing', fell, await page.evaluate(() => ({ phase: window.__pt.G.phase, lives: window.__pt.G.self.lives, wave: window.__pt.G.ents.wave, mine: window.__a.mine, trace: window.__a.trace.rows.join(' ') })));
+  s.check('it kept its distance for a room (about ' + (SP.fight * 1.3).toFixed(1) + ' m) and never left the room', near.length > 10 && Math.abs(med - SP.fight * 1.3) < 1.6 && near[near.length - 1] <= SP.radius + 1.5, { median: +med.toFixed(2), min: near.length ? +near[0].toFixed(2) : null, max: near.length ? +near[near.length - 1].toFixed(2) : null });
+  const offered = await until(page, () => window.__a.perks.some((q) => q.op === 'offer'), null, 150000);
+  await page.evaluate(() => { window.__a.hunt(false); clearInterval(window.__a.kit); clearInterval(window.__a.trace.t); });
+  s.check('with the wave cleared, three upgrades are offered', offered, await page.evaluate(() => window.__pt.G.ents.wave));
+  if (offered) {
+    await sleep(400);
+    await page.evaluate(() => { const G = window.__pt.G, o = window.__a.perks.find((q) => q.op === 'offer'), v = G.players.get(o.ids[1]) || G.players.get(o.ids[0]); if (v) window.__a.lookAt(v.rx, 1.1, v.rz); });
+    await sleep(900);
+    const tg = await page.evaluate(() => { const G = window.__pt.G, o = window.__a.perks.find((q) => q.op === 'offer'); return o.ids.map((id) => G.players.get(id)).filter(Boolean).map((v) => ({ id: v.id, perk: v.perk, d: +Math.hypot(v.rx - G.self.x, v.rz - G.self.z).toFixed(2), at: window.__a.at(v.rx, 1.1, v.rz), card: window.__a.at(v.rx, 1.62, v.rz) })); });
+    s.check('they hang at a room distance (near + 1 m)', tg.length === 3 && tg.every((q) => Math.abs(q.d - (SP.near + 1)) < 0.4), tg.map((q) => q.d));
+    s.check('all three are inside the camera view at once, cards included', tg.length === 3 && tg.every((q) => q.at.inside && q.card.inside && q.at.x > 40 && q.at.x < a.view.w - 40), tg.map((q) => [q.perk, q.at.x, q.at.y]));
+    const dr = await drawnAt(page, tg.map((q) => ({ x: q.at.x, y: q.at.y, r: 26 })));
+    s.check('and each one is drawn there', dr.length === 3 && dr.every((v) => v > 0.25), dr);
+    const ban = await page.evaluate(() => ({ shown: window.__a.shown('#hudPick'), head: window.__a.text('#hudPick b'), sub: window.__a.text('#hudPick .h-sub') }));
+    s.check('the banner says PICK AN UPGRADE', ban.shown && /^pick an upgrade$/i.test(ban.head || ''), ban);
+    await s.shot(page, 'upgrades');
+    // take the one on the right: turn the phone to it, then pull the trigger
+    const pick = tg[2] || tg[0], yaw0 = (await st(page)).self.yaw;
+    await page.evaluate((id) => { const v = window.__pt.G.players.get(id); window.__a.lookAt(v.rx, 1.1, v.rz); }, pick.id);
+    await sleep(800);
+    const aim = await page.evaluate((id) => { const G = window.__pt.G, v = G.players.get(id); return { yaw: G.self.yaw, at: v ? window.__a.at(v.rx, 1.1, v.rz) : null, target: G.self.target, w: window.__pt.View.w, h: window.__pt.View.h }; }, pick.id);
+    s.check('turning the phone to one puts it under the sights', aim.at && Math.abs(aim.at.x - aim.w / 2) < 14 && Math.abs(aim.at.y - aim.h / 2) < 14 && Math.abs(wrap(aim.yaw - yaw0)) > 15 && aim.target && aim.target.id === pick.id, aim);
+    await s.shot(page, 'upgrade-aimed');
+    const k0 = await page.evaluate(() => window.__a.kills.length);
+    for (let i = 0; i < 30 && !(await page.evaluate(() => window.__a.perks.some((q) => q.op === 'take'))); i++) { await page.evaluate(() => { const g = window.__pt.G.self; if (g.ammo[g.weapon] <= 0) window.__pt.mods.Client.reload(); else window.__pt.mods.Client.fire(); }); await sleep(200); }
+    await sleep(500);
+    const took = await page.evaluate((want) => { const G = window.__pt.G, t = window.__a.perks.find((q) => q.op === 'take'), chip = t ? document.querySelector('#hudPerks .h-perk[data-perk="' + t.id + '"]') : null; return { take: t || null, want, chip: !!chip && getComputedStyle(chip).display !== 'none' && chip.getBoundingClientRect().width > 10, perks: G.ents.wave.perks, left: [...G.players.values()].filter((v) => v.perk).length, kills: window.__a.kills.length }; }, pick.perk);
+    s.check('firing takes it: perk take, mine, the chip is on the HUD, the others are gone, and it is no tag', !!took.take && took.take.id === pick.perk && took.take.mine === true && took.chip && took.perks[pick.perk] === 1 && took.left === 0 && took.kills === k0, took);
+    await s.shot(page, 'taken');
+  }
+  a = await st(page);
+  s.check('no errors', !a.errors.length && !p.errors.length, [a.errors, p.errors]);
+  await p.ctx.close(); return s;
+};
+
+// tools/show.cjs borrows the fake phone, the two-phone lobby and the scene clips for its pictures.
+module.exports = { fakePhone, helpers, clipFile, duoLobby, ARGS };
 if (require.main === module) (async () => {
   if (!argv.includes('--no-build')) execFileSync('node', [path.join(ROOT, 'build.cjs')], { stdio: 'inherit' });
   fs.mkdirSync(SHOTS, { recursive: true });
   const srv = await startServer(0), base = srv.url + '/dist/index.html?test=1';
   const browser = await chromium.launch({ args: SCENE ? [...ARGS, '--use-file-for-fake-video-capture=' + clipFile(SCENE)] : ARGS });
   const out = [];
-  for (const name of (wanted.length ? wanted : ['pose', 'solo', 'duo'])) {
+  for (const name of (wanted.length ? wanted : ['pose', 'solo', 'duo', 'onelife', 'boss'])) {
     const t0 = Date.now(); let r;
     try { r = SC[name] ? await SC[name](browser, base) : { name, ok: false, checks: [{ what: 'known scenario', ok: false, got: name }], shots: [], notes: [] }; }
     catch (e) { r = { name, ok: false, checks: [{ what: 'scenario ran to the end', ok: false, got: String(e && e.message || e).split('\n')[0] }], shots: [], notes: [] }; }

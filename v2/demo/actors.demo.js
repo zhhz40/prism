@@ -1,5 +1,7 @@
 // Actors demo (SPEC 1.2): the real module on its own minimal engine, with fake G state and fake bus events.
 //   node tools/shot.cjs demo/actors.demo.js --steps lineup,lineup34,walk,death,crowd,ar --w 844 --h 390
+// Last Stand (SPEC 13.7): boss6, boss12, bosses, bosshurt, bossdown, perks, perks6, perks9, laststand and the same
+// with "ar" in front (arboss6, arperks, ...) over the fake camera picture; hover = the real world's drones up close.
 // Step names: see STEPS at the bottom. Prefix a step with q0_ / q1_ / q2_ to pin R.quality. A suffix after '@' is
 // ignored (keeps shots of several sizes apart). Time is simulated: every step replays its own little scene.
 import { Actors } from '../src/render/actors.js';
@@ -389,8 +391,91 @@ const STEPS = {
   },
   ar() { arScene(); sim(1.4); },
   arfar() { arScene(true); sim(1.4); },
+  // ---- Last Stand (SPEC 13.7); what the client will supply is faked here: boss, hpMax, hp, perk
+  boss6() { bossScene(false, 6, 'anvil'); sim(1.4); },
+  boss12() { bossScene(false, 12, 'colossus'); sim(1.4); },
+  bosses() { bossRow(false, 0); sim(1.4); },
+  bosses2() { bossRow(false, 3); sim(1.4); },
+  bosshurt() { const b = bossScene(false, 6, 'tempest', 0.36); sim(1.4, [{ t: 1.34, fn: () => hurt(b, { amt: 34, hp: b.hp }) }]); },
+  bossdown() { bossDown(false); },
+  perks() { perkScene(false, 3.5); sim(1.4); },
+  perks6() { perkScene(false, 6); sim(1.4); },
+  perks9() { perkScene(false, 9, ['overclock', 'siphon', 'medic']); sim(1.4); },
+  perkspawn() { perkScene(false, 3.5); sim(0.24); },
+  laststand() { lastStand(false); sim(1.4); },
+  arboss6() { bossScene(true, 6, 'mauler'); sim(1.4); },
+  arboss12() { bossScene(true, 12, 'lancer'); sim(1.4); },
+  arbosses() { bossRow(true, 0); sim(1.4); },
+  arbosses2() { bossRow(true, 3); sim(1.4); },
+  arbosshurt() { const b = bossScene(true, 6, 'anvil', 0.15); sim(1.4, [{ t: 1.34, fn: () => hurt(b, { amt: 34, hp: b.hp }) }]); },
+  arbossdown() { bossDown(true); },
+  arperks() { perkScene(true, 3.5); sim(1.4); },
+  arperks6() { perkScene(true, 6, ['plating', 'siphon', 'overclock']); sim(1.4); },
+  arperks9() { perkScene(true, 9, ['overclock', 'siphon', 'medic']); sim(1.4); },
+  arlaststand() { lastStand(true); sim(1.4); },
+  bossclose() { bossClose(false, 180 - 24); },
+  bossback() { bossClose(false, 30); },
+  arbossclose() { bossClose(true, 180 + 20); },
+  perkclose() { perkScene(false, 2.2, ['medic', 'siphon', 'overclock']); eye(0, 1.25, 0, 0, -3, 40); sim(1.4); },
+  hover() {
+    reset('team', 1); setWorld(true);
+    add({ name: 'Rook', bot: 1, team: 2, x: -1.5, z: -3.4, yaw: 180 - 30 });
+    add({ name: 'Kestrel', bot: 2, team: 2, x: -0.5, z: -3.4, yaw: 180 + 10, w: 'scatter', vx: 2.4 });
+    add({ name: 'Onyx', bot: 3, team: 2, x: 0.5, z: -3.4, yaw: 180 - 80, w: 'longshot' });
+    add({ name: 'Brick', bot: 2, team: 1, x: 1.5, z: -3.4, yaw: 150, vz: 2.2 });
+    eye(0, 1.3, 0, 0, -6, 44);
+    sim(1.4);
+    const P = [...G.players.values()].filter((p) => !p.isMe);
+    [P[1], P[3]].forEach((p) => { const dx = (p === P[1] ? -0.5 : 1.5) - p.x, dz = -3.4 - p.z; p.x += dx; p.z += dz; teleportKeep(p, dx, dz); });
+    sim(1 / 60);
+  },
   gait() { gaitTest(); },
 };
+const bossRec = (id, o) => { const b = C.bossOf(id); return add(Object.assign({ name: b.name.toUpperCase(), bot: 3, team: 2, wave: true, boss: id, hpMax: b.hp, hp: b.hp, w: 'pulse' }, o)); };
+const perkRec = (id, o) => add(Object.assign({ name: C.PERKS[id].name.toUpperCase(), bot: 1, team: 2, wave: true, perk: id, hp: 1, hpMax: C.RULES.hp, yaw: 0 }, o));
+function bossClose(ar, yaw) {
+  reset('horde', 0); setWorld(ar);
+  bossRec('lancer', { x: -1.0, z: -6.4, yaw, hp: 700 });
+  add({ name: 'Elite', bot: 3, team: 2, x: 1.9, z: -6.4, yaw });
+  eye(0, 1.9, 0, 0, 0, 36); sim(1.4);
+}
+/** A boss with its escorts dist metres ahead, seen from standing height. hpK = how much of its health is left. */
+function bossScene(ar, dist, id, hpK) {
+  reset('horde', 0); setWorld(ar);
+  const b = C.bossOf(id), boss = bossRec(id, { x: 0.3, z: -dist, yaw: 180 + 8, hp: Math.round(b.hp * (hpK === undefined ? 0.72 : hpK)) });
+  const k = ar ? 0.62 : 1;            // the camera's view is narrower than the range's
+  [[-4.3, 1.4, 1, 'pulse'], [-2.0, -1.5, 2, 'scatter'], [2.4, -1.2, 3, 'longshot'], [4.6, 1.6, 2, 'volt']].forEach(([dx, dz, bot, w], i) =>
+    add({ name: C.BOT_NAMES[i], bot, team: 2, wave: true, w, x: dx * k * (dist > 8 ? 1.5 : 1), z: -dist - dz, yaw: 180 + dx * 5 }));
+  const aim = Math.atan2((ar && dist < 8 ? 1.64 : 1.42) * b.size - C.EYE, dist) / DEG;      // as a player holds it: on the boss's chest (close up in the narrow camera view: its head)
+  eye(0, C.EYE, 0, 0, aim);
+  return boss;
+}
+function bossRow(ar, from) {
+  reset('horde', 0); setWorld(ar);
+  const list = C.BOSSES.slice(from, from + 3), gap = ar ? 5 : 7.4;
+  list.forEach((b, i) => bossRec(b.id, { x: row(list.length, gap, i), z: -11, yaw: 180 + (i - 1) * 14, hp: Math.round(b.hp * (1 - (from + i) * 0.2)) }));
+  add({ name: 'Elite', bot: 3, team: 2, x: row(list.length, gap, 0) + 2, z: -10.2, yaw: 180 });       // an ordinary drone for scale
+  eye(0, C.EYE, 0, 0, 7);
+}
+function bossDown(ar) {
+  reset('horde', 0); setWorld(ar);
+  const times = [0.15, 0.6, 1.15, 1.7];
+  const ps = times.map((t, i) => bossRec(['anvil', 'mauler', 'lancer', 'tempest'][i], { x: row(4, 3.6, i), z: -9, yaw: 180 - 40, hp: 40 }));
+  eye(0, C.EYE, 0, 0, 2);
+  sim(2.2, ps.map((p, i) => ({ t: 2.2 - times[i], fn: () => down(p, false) })));
+}
+/** Three upgrade targets 24 degrees apart on a circle around me (SPEC 13.4). */
+function perkScene(ar, radius, ids) {
+  reset('horde', 0); setWorld(ar);
+  (ids || ['medic', 'overclock', 'plating']).forEach((id, i) => { const a = (i - 1) * 24 * DEG; perkRec(id, { x: Math.sin(a) * radius, z: -Math.cos(a) * radius }); });
+  eye(0, C.EYE, 0, 0, radius < 5 ? -6 : -2);
+}
+/** The busiest Last Stand picture there is to pay for: a boss, four escorts and three upgrade targets on screen. */
+function lastStand(ar) {
+  bossScene(ar, 9, 'colossus');
+  ['siphon', 'overclock', 'plating'].forEach((id, i) => { const a = (i - 1) * 24 * DEG; perkRec(id, { x: Math.sin(a) * 4.5, z: -Math.cos(a) * 4.5 }); });
+  eye(0, C.EYE, 0, 0, 0);
+}
 function teleportKeep(p, dx, dz) {
   // move an actor without the module seeing a jump: shift its remembered position by the same amount
   const a = Actors.debug().byId.get(p.id);
@@ -489,7 +574,7 @@ window.__info = () => ({
   actorCalls: last.calls - (R.isAR ? 0 : base.calls), actorTris: last.tris - (R.isAR ? 0 : base.tris), stats: Actors.stats(), gait: gaitInfo, errors,
   programs: renderer.info.programs ? renderer.info.programs.length : 0,
 });
-window.__demo = { G, R, Actors, bus, sim, render, STEPS, add, reset, eye };
+window.__demo = { G, R, Actors, bus, sim, render, STEPS, add, reset, eye, setWorld, C };
 function loop() {
   window.requestAnimationFrame(loop);
   if (query.get('live')) { sim(1 / 60); }

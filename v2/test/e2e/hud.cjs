@@ -1,5 +1,7 @@
-// Prism Tag v2 — HUD e2e (SPEC 6.12): layout audit at every phone size, readouts that follow G, feedback that follows
-// the bus, lefty mirroring, the desktop variant, and the control contract with the real Input module.
+// Prism Tag v2 — HUD e2e (SPEC 6.12, 12.1, 13.5): layout audit at every phone size, readouts that follow G, feedback that
+// follows the bus, lefty mirroring, the desktop variant, and the control contract with the real Input module.
+// The simple screen (12.1) is the default and what every check looks at unless it switches cfg.controls to "pro"
+// (the "+pro" step modifier, or pro() below): the pro layout keeps its own checks.
 //   node test/e2e/hud.cjs [--sizes 844x390,640x360] [--only layout|behaviour|input] [--verbose]
 // Drives demo/hud.demo.js (the real Hud over fake match state) through window.__demo. Exit code 1 on any failure.
 const path = require('path');
@@ -11,13 +13,16 @@ const argv = process.argv.slice(2), opt = (k, d) => { const i = argv.indexOf('--
 const VERBOSE = argv.includes('--verbose'), ONLY = opt('only', '');
 // The five sizes of SPEC 6.12, the same stage rotated in a portrait viewport, and two notch / punch-hole phones.
 const SIZES = String(opt('sizes', '640x360,667x375,844x390,932x430,1280x720,390x844,740x360,812x375')).split(',').map((s) => s.split('x').map(Number));
-const REQUIRED_IDS = ['hudHp', 'hudAmmo', 'hudClock', 'hudEnergy', 'hudScore', 'hudFeed', 'hudBoard', 'stickZone'];
+const REQUIRED_IDS = ['hudHp', 'hudAmmo', 'hudClock', 'hudEnergy', 'hudScore', 'hudFeed', 'hudBoard', 'stickZone', 'hudNoHeal', 'hudIn', 'hudBoss', 'hudPick', 'hudPerks', 'hudEnd'];
 const ACTS = ['fire', 'ads', 'reload', 'swap', 'pause', 'board', 'g:shield', 'g:flash', 'g:nade', 'g:rocket', 'g:turret', 'g:strike'];
-const SCENES = ['play', 'team', 'zone', 'horde', 'lowhp', 'scope', 'blind', 'respawn', 'out', 'countdown', 'board', 'boardffa', 'ar', 'lefty', 'desk', 'alert', 'empty', 'reload', 'stress', 'stress2', 'deadwave'];
-const MODDED = ['play', 'team', 'zone', 'horde', 'stress', 'stress2', 'respawn', 'deadwave', 'board', 'alert', 'countdown', 'scope'];
+const SIMPLE_ACTS = ['fire', 'ads', 'reload', 'swap', 'pause'];     // 12.1: Scope, Fire, Reload, the ammo plate (swap) and pause
+const FEEL = ['heal', 'noheal', 'one', 'oneteam', 'outone', 'outdock', 'outteam', 'outjoin', 'boss', 'bossaim', 'pick', 'perktake', 'perks', 'stress3', 'stress4', 'endwin', 'endlose', 'enddraw', 'endteam', 'endwave'];   // 13.5
+const SCENES = ['play', 'team', 'zone', 'horde', 'lowhp', 'scope', 'blind', 'respawn', 'out', 'countdown', 'board', 'boardffa', 'ar', 'lefty', 'desk', 'alert', 'empty', 'reload', 'stress', 'stress2', 'deadwave'].concat(FEEL);
+const MODDED = ['play', 'team', 'zone', 'horde', 'stress', 'stress2', 'respawn', 'deadwave', 'board', 'alert', 'countdown', 'scope', 'noheal', 'one', 'oneteam', 'outone', 'outdock', 'boss', 'pick', 'perks', 'stress3', 'stress4', 'endwin', 'endwave'];
 const MODS = ['lefty', 'sa', 'lefty+sa', 'ar', 'ar+sa', 'ar+lefty+sa'];
-const DESK = ['team', 'horde', 'stress', 'stress2', 'deadwave', 'board', 'respawn', 'countdown'];
-const BUSY = /^(alert|stress|stress2|deadwave)(\+sa)?$/;       // queued toasts and banners: audited at three moments
+const PRO_MODS = ['pro', 'pro+lefty+sa', 'pro+ar+sa'];             // the pro layout: every modded scene again with cfg.controls "pro"
+const DESK = ['team', 'horde', 'stress', 'stress2', 'deadwave', 'board', 'respawn', 'countdown', 'outone', 'boss', 'pick', 'stress3', 'stress4', 'endwin'];
+const BUSY = /^(alert|stress|stress2|stress3|stress4|deadwave)(\+sa|\+pro)?$/;       // queued toasts and banners: audited at three moments
 
 const results = [];
 function check(group, name, ok, detail) {
@@ -25,10 +30,15 @@ function check(group, name, ok, detail) {
   if (!ok || VERBOSE) console.log((ok ? '  ok   ' : '  FAIL ') + group + ' · ' + name + (detail ? '  — ' + detail : ''));
 }
 const frames = (page, n = 2) => page.evaluate((k) => new Promise((res) => { let i = 0; const f = () => (++i >= k ? res() : requestAnimationFrame(f)); requestAnimationFrame(f); }), n);
-const step = async (page, s, ms = 120) => { await page.evaluate((x) => window.__step(x), s); await frames(page, 2); await sleep(ms); };
+// the last frame makes the page's animation clock current again: a busy machine must not leave a finished fade half-way
+const step = async (page, s, ms = 120) => { await page.evaluate((x) => window.__step(x), s); await frames(page, 2); await sleep(ms); await frames(page, 1); };
+const pro = async (page, on) => { await page.evaluate((v) => { window.__demo.G.cfg.controls = v ? 'pro' : 'simple'; window.__demo.G.cfg.radar = !!v; }, on); await frames(page, 3); };
+// how many shown, pressable elements each action has right now
+const controls = (page) => page.evaluate((list) => { const d = window.__demo, o = {}; for (const a of list) o[a] = Array.from(document.querySelectorAll('#hud [data-act="' + a + '"]')).filter((n) => d.shown(n) && getComputedStyle(n).pointerEvents !== 'none').length; return o; }, ACTS);
 const audit = (page) => page.evaluate(() => window.__demo.audit());
 const problems = (a) => [a.overlaps.length ? 'overlap ' + a.overlaps.join(' | ') : '', a.small.length ? 'small ' + a.small.join(' | ') : '', a.unsafe.length ? 'outside safe area ' + a.unsafe.join(',') : '',
-  a.outside.length ? 'outside stage ' + a.outside.join(',') : '', a.board && (a.board.covers.length || !a.board.inside) ? 'board ' + JSON.stringify(a.board) : ''].filter(Boolean).join(' ; ');
+  a.outside.length ? 'outside stage ' + a.outside.join(',') : '', a.centre.length ? 'covers the centre of the view ' + a.centre.join(',') : '',
+  a.board && (a.board.covers.length || !a.board.inside) ? 'board ' + JSON.stringify(a.board) : ''].filter(Boolean).join(' ; ');
 
 async function open(browser, url, w, h, touch = true) {
   const p = await newPage(browser, { w, h, touch });
@@ -46,71 +56,140 @@ async function layoutAt(browser, url, w, h) {
 
   const ids = await page.evaluate((list) => list.filter((id) => !document.querySelector('#hud #' + id)), REQUIRED_IDS);
   check(g, 'required ids exist', ids.length === 0, ids.join(','));
-  const acts = await page.evaluate((list) => list.filter((a) => document.querySelectorAll('#hud [data-act="' + a + '"]').length !== 1), ACTS);
-  check(g, 'one control per data-act', acts.length === 0, acts.join(','));
+  // swap has two bodies, one per layout: the ammo plate (simple) and the swap button (pro)
+  const acts = await page.evaluate((list) => list.filter((a) => document.querySelectorAll('#hud [data-act="' + a + '"]').length !== (a === 'swap' ? 2 : 1)), ACTS);
+  check(g, 'one control per data-act (swap: the ammo plate and the pro button)', acts.length === 0, acts.join(','));
 
   const steps = SCENES.slice();
   for (const s of MODDED) for (const m of MODS) steps.push(s + '+' + m);
+  for (const s of MODDED) for (const m of PRO_MODS) steps.push(s + '+' + m);
   for (const s of DESK) steps.push(s + '+desk');
-  if (stage.w >= 700) steps.push('play+cut', 'stress+cut', 'stress2+cut', 'stress+cut+lefty', 'ar+cut');
+  steps.push('stress+desk+pro', 'stress3+desk+pro', 'board+desk+pro');
+  if (stage.w >= 700) steps.push('play+cut', 'stress+cut', 'stress2+cut', 'stress+cut+lefty', 'ar+cut', 'stress3+cut', 'stress4+cut+lefty', 'stress+cut+pro', 'stress3+cut+pro');
   let audits = 0; const bad = [];
   for (const s of steps) {
     await step(page, s);
-    const waits = BUSY.test(s) ? [0, 450, 600] : [0];
+    const waits = BUSY.test(s) ? [0, 450, 600] : /^end/.test(s) ? [0, 450] : [0];      // the end word scales in: audited once it stands
     for (const ms of waits) {
       if (ms) await sleep(ms);
       const a = await audit(page), p = problems(a); audits++;
       if (p) { bad.push(s + (ms ? ' @+' + ms + 'ms' : '') + ' [' + a.cls + '] ' + p); break; }
     }
   }
-  check(g, steps.length + ' scenes: no overlap, targets >= 44 px, inside safe area (' + audits + ' audits)', bad.length === 0, bad.join('\n          '));
+  check(g, steps.length + ' scenes: no overlap, targets >= 44 px, inside safe area, centre of the view clear (' + audits + ' audits)', bad.length === 0, bad.join('\n          '));
 
-  // touch play: all twelve controls are really there (a hidden control would pass the audit silently)
-  await step(page, 'play');
-  let a = await audit(page);
   const seen = (au) => au.blocks.map((b) => b.split(' ')[0]);
-  let names = seen(a);
-  check(g, 'play: 12 touch controls + stick zone visible', ACTS.every((x) => names.includes('act:' + x)) && names.includes('stickZone'), names.filter((n) => /^act:|stickZone/.test(n)).join(' '));
-  for (const blk of ['score', 'compass', 'radar', 'chips', 'feed', 'vitals', 'ammo']) if (!names.includes(blk)) check(g, 'play: block ' + blk + ' visible', false, names.join(' '));
-  const fire = a.blocks.find((b) => b.startsWith('act:fire ')).split(' ')[1].split(',').map(Number);
-  const others = a.blocks.filter((b) => /^act:(ads|reload|swap|g:)/.test(b)).map((b) => b.split(' ')[1].split(',').map(Number));
-  check(g, 'fire is the largest control, bottom corner of the aim side', others.every((o) => o[2] < fire[2]) && fire[0] + fire[2] / 2 > a.w * 0.8 && fire[1] + fire[3] / 2 > a.h * 0.7, fire.join(','));
-
+  const rects = (au) => { const m = {}; for (const b of au.blocks) { const [n, r] = b.split(' '); if (!m[n]) m[n] = r.split(',').map(Number); } return m; };
+  const vis = (sel) => page.evaluate((s) => window.__demo.shown(document.querySelector(s)), sel);
   // lefty mirrors every side-anchored control and block; centred blocks stay put
-  const rects = (au) => { const m = {}; for (const b of au.blocks) { const [n, r] = b.split(' '); m[n] = r.split(',').map(Number); } return m; };
-  const right = rects(a);
-  await step(page, 'play+lefty');
-  const left = rects(await audit(page)), off = [];
-  for (const n of Object.keys(right)) {
-    const r = right[n], l = left[n];
-    if (!l) { off.push(n + ' missing'); continue; }
-    const mx = a.w - r[0] - r[2];
-    if (Math.abs(l[0] - mx) > 1 || Math.abs(l[1] - r[1]) > 1 || Math.abs(l[2] - r[2]) > 1 || Math.abs(l[3] - r[3]) > 1) off.push(n + ' ' + l.join(',') + ' expected x ' + mx.toFixed(1));
-  }
-  const moved = ['act:fire', 'act:g:shield', 'radar', 'feed', 'stickZone'].filter((n) => right[n] && left[n] && Math.abs(right[n][0] - left[n][0]) > a.w * 0.3);
+  const mirrored = (au, right, left) => {
+    const off = [];
+    for (const n of Object.keys(right)) {
+      const r = right[n], l = left[n];
+      if (!l) { off.push(n + ' missing'); continue; }
+      const mx = au.w - r[0] - r[2];
+      if (Math.abs(l[0] - mx) > 1 || Math.abs(l[1] - r[1]) > 1 || Math.abs(l[2] - r[2]) > 1 || Math.abs(l[3] - r[3]) > 1) off.push(n + ' ' + l.join(',') + ' expected x ' + mx.toFixed(1));
+    }
+    return off;
+  };
+  const sides = (au, right, left, list) => list.filter((n) => right[n] && left[n] && Math.abs(right[n][0] - left[n][0]) > au.w * 0.3);
+  const fireRules = (au) => {
+    const fire = au.blocks.find((b) => b.startsWith('act:fire ')).split(' ')[1].split(',').map(Number);
+    const others = au.blocks.filter((b) => /^act:(ads|reload|g:)/.test(b)).map((b) => b.split(' ')[1].split(',').map(Number));
+    return { ok: others.length >= 2 && others.every((o) => o[2] < fire[2]) && fire[0] + fire[2] / 2 > au.w * 0.8 && fire[1] + fire[3] / 2 > au.h * 0.7, fire };
+  };
+
+  // ---- the simple screen (the default): a hidden control would pass the audit silently, so count what can be pressed
+  await step(page, 'play', 340);                    // past the slide-in of the cash note: the mirror check below compares it too
+  let a = await audit(page), names = seen(a), c = await controls(page);
+  check(g, 'play: the simple screen is the default', /\bsimple\b/.test(a.cls), a.cls);
+  check(g, 'play: Scope, Fire, Reload, ammo plate, pause + stick zone can be pressed; no pro control shows', SIMPLE_ACTS.every((x) => c[x] === 1) && ACTS.every((x) => SIMPLE_ACTS.includes(x) || c[x] === 0)
+    && names.includes('stickZone') && await vis('#hudAmmo') && !(await vis('.h-btn[data-act="swap"]')), JSON.stringify(c));
+  for (const blk of ['score', 'feed', 'vitals']) if (!names.includes(blk)) check(g, 'play: block ' + blk + ' visible', false, names.join(' '));
+  const quiet = ['compass', 'radar'].filter((b) => names.includes(b)).concat((await vis('#hudEnergy')) ? ['energy'] : []);
+  check(g, 'play: no compass, radar or energy row on the simple screen', quiet.length === 0, quiet.join(','));
+  let fr = fireRules(a);
+  const R = rects(a), ads = R['act:ads'], rel = R['act:reload'], fire = R['act:fire'], plate = R['act:swap'];
+  check(g, 'fire is the largest control, bottom corner of the aim side', fr.ok, fr.fire.join(','));
+  check(g, 'Scope on the left, Reload beside Fire, ammo plate at the bottom centre', ads[0] + ads[2] / 2 < a.w * 0.25 && rel[0] + rel[2] < fire[0] + 2 && rel[0] > a.w * 0.6 && fire[0] - rel[0] - rel[2] < fire[2]
+    && Math.abs(plate[0] + plate[2] / 2 - a.w / 2) < a.w * 0.2 && plate[1] > a.h * 0.7, JSON.stringify({ ads, rel, fire, plate }));
+  await step(page, 'play+lefty', 340);
+  let left = rects(await audit(page)), off = mirrored(a, R, left), moved = sides(a, R, left, ['act:fire', 'act:ads', 'act:reload', 'feed', 'stickZone']);
   check(g, 'lefty mirrors the layout', off.length === 0 && moved.length === 5, off.join(' | ') + ' moved=' + moved.join(','));
 
-  // AR: no stick (you walk), the radar takes its place and is larger
+  // AR: no stick (you walk); the same five controls
   await step(page, 'ar');
-  a = await audit(page); names = seen(a);
-  const arR = rects(a).radar;
-  check(g, 'ar: stick zone hidden, radar larger and at the bottom', !names.includes('stickZone') && arR && right.radar && arR[2] > right.radar[2] * 1.25 && arR[1] > a.h * 0.4 && ACTS.every((x) => names.includes('act:' + x)), JSON.stringify(arR));
+  a = await audit(page); names = seen(a); c = await controls(page);
+  check(g, 'ar: stick zone hidden, the five controls stay', !names.includes('stickZone') && SIMPLE_ACTS.every((x) => c[x] === 1) && ACTS.every((x) => SIMPLE_ACTS.includes(x) || c[x] === 0), JSON.stringify(c));
 
   // desktop with pointer lock: touch-only controls go away, key hints come in, lefty is ignored
-  await step(page, 'desk+lefty');
-  const desk = await page.evaluate(() => {
+  const deskState = () => page.evaluate(() => {
     const h = document.getElementById('hud'), d = window.__demo, vis = (n) => d.shown(n);
     return {
       cls: h.className,
-      touchOnly: ['fire', 'ads', 'reload', 'swap', 'pause', 'board'].filter((x) => vis(h.querySelector('[data-act="' + x + '"]'))),
+      touchOnly: Array.from(h.querySelectorAll('.h-btn, .h-sys [data-act], #hudAmmo')).filter((n) => vis(n) && getComputedStyle(n).pointerEvents !== 'none' && !n.classList.contains('h-gad')).map((n) => n.dataset.act),
       stick: vis(h.querySelector('#stickZone')),
       keys: Array.from(h.querySelectorAll('.h-keys')).filter(vis).map((n) => n.textContent.replace(/\s+/g, ' ').trim()),
       gadKeys: Array.from(h.querySelectorAll('.h-gad')).map((b) => (vis(b) && vis(b.querySelector('.h-key')) ? b.querySelector('.h-key').textContent : '?') + getComputedStyle(b).pointerEvents[0]).join(''),
       required: ['hudHp', 'hudAmmo', 'hudClock', 'hudEnergy', 'hudScore', 'hudFeed'].filter((id) => !vis(h.querySelector('#' + id))),
     };
   });
+  await step(page, 'desk+lefty');
+  let desk = await deskState();
   check(g, 'pointer lock: touch controls hidden, key hints shown', /\blocked\b/.test(desk.cls) && !/\blefty\b/.test(desk.cls) && desk.touchOnly.length === 0 && !desk.stick
+    && desk.keys.length === 2 && /WASD/.test(desk.keys.join(' ')) && /LMB/.test(desk.keys.join(' ')) && desk.gadKeys === '?n?n?n?n?n?n' && desk.required.join() === 'hudEnergy', JSON.stringify(desk));
+
+  // ---- the pro layout (cfg.controls "pro"): all twelve controls, compass, radar, chips, the energy row
+  await step(page, 'play+pro', 340);
+  a = await audit(page); names = seen(a); c = await controls(page);
+  check(g, 'pro: 12 touch controls + stick zone visible', !/\bsimple\b/.test(a.cls) && ACTS.every((x) => c[x] === 1) && names.includes('stickZone') && await vis('.h-btn[data-act="swap"]'), JSON.stringify(c));
+  const gone = ['score', 'compass', 'radar', 'chips', 'feed', 'vitals'].filter((b) => !names.includes(b)).concat((await vis('#hudAmmo')) ? [] : ['ammo'], (await vis('#hudEnergy')) ? [] : ['energy']);
+  check(g, 'pro: score, compass, radar, chips, feed, vitals, ammo and energy visible', gone.length === 0, gone.join(','));
+  fr = fireRules(a);
+  const swapBtn = await page.evaluate(() => window.__demo.rectOf(document.querySelector('.h-btn[data-act="swap"]')));
+  check(g, 'pro: fire is the largest control, bottom corner of the aim side', fr.ok && swapBtn.w < fr.fire[2], fr.fire.join(',') + ' swap ' + swapBtn.w);
+  const right = rects(a);
+  await step(page, 'play+pro+lefty', 340);
+  left = rects(await audit(page)); off = mirrored(a, right, left); moved = sides(a, right, left, ['act:fire', 'act:g:shield', 'radar', 'feed', 'stickZone']);
+  check(g, 'pro: lefty mirrors the layout', off.length === 0 && moved.length === 5, off.join(' | ') + ' moved=' + moved.join(','));
+  // AR: no stick (you walk), the radar takes its place and is larger
+  await step(page, 'ar+pro');
+  a = await audit(page); names = seen(a); c = await controls(page);
+  const arR = rects(a).radar;
+  check(g, 'pro in ar: stick zone hidden, radar larger and at the bottom', !names.includes('stickZone') && arR && right.radar && arR[2] > right.radar[2] * 1.25 && arR[1] > a.h * 0.4 && ACTS.every((x) => c[x] === 1), JSON.stringify(arR));
+  await step(page, 'desk+pro+lefty');
+  desk = await deskState();
+  check(g, 'pro with pointer lock: touch controls hidden, key hints and gear keys shown', /\blocked\b/.test(desk.cls) && !/\blefty\b/.test(desk.cls) && desk.touchOnly.length === 0 && !desk.stick
     && desk.keys.length === 2 && /WASD/.test(desk.keys.join(' ')) && /LMB/.test(desk.keys.join(' ')) && desk.gadKeys === '1n2n3n4n5n6n' && desk.required.length === 0, JSON.stringify(desk));
+
+  // ---- feel round (13.5): where the new blocks sit
+  const box = (sel) => page.evaluate((s) => { const d = window.__demo, n = document.querySelector(s); return d.shown(n) ? d.rectOf(n) : null; }, sel);
+  const apart = (p, q) => !p || !q || p.x + p.w <= q.x + 0.6 || q.x + q.w <= p.x + 0.6 || p.y + p.h <= q.y + 0.6 || q.y + q.h <= p.y + 0.6;
+  await step(page, 'boss');
+  let b = await box('#hudBoss'), sc = await box('#hudScore');
+  check(g, 'boss bar: top centre, under the score block', b && sc && Math.abs(b.x + b.w / 2 - a.w / 2) < 2 && b.y >= sc.y + sc.h - 1 && b.y + b.h < a.h * 0.28, JSON.stringify({ b, sc }));
+  await step(page, 'boss+pro');
+  b = await box('#hudBoss'); sc = await box('#hudScore');
+  check(g, 'pro: boss bar under the score block, in the compass slot', b && sc && Math.abs(b.x + b.w / 2 - a.w / 2) < 2 && b.y >= sc.y + sc.h - 1 && b.y + b.h < a.h * 0.28 && !(await vis('.h-compass')), JSON.stringify({ b, sc }));
+  await step(page, 'pick');
+  b = await box('#hudPick');
+  check(g, 'pick banner: centred in the top third, clear of the crosshair', b && Math.abs(b.x + b.w / 2 - a.w / 2) < 2 && b.y + b.h < a.h / 2 - 30 && !(await vis('#hudBanner')), JSON.stringify(b));
+  await step(page, 'perks');
+  b = await box('#hudPerks'); const adsBox = await box('[data-act="ads"]'), pause = await box('[data-act="pause"]');
+  check(g, 'upgrade chips: four in the status corner, clear of the buttons', b && (await page.evaluate(() => document.querySelectorAll('#hudPerks .h-perk.is-on').length)) === 4 && b.x + b.w / 2 < a.w / 2 && b.y < a.h * 0.3 && apart(b, adsBox) && apart(b, pause) && apart(b, await box('#hudScore')), JSON.stringify({ b, adsBox }));
+  await step(page, 'noheal');
+  b = await box('#hudNoHeal'); const clock = await box('#hudClock');
+  check(g, 'no-healing tag hangs under the clock', b && clock && b.y >= clock.y + clock.h - 2 && Math.abs(b.x + b.w / 2 - (clock.x + clock.w / 2)) < 3 && b.y + b.h < a.h * 0.2, JSON.stringify({ b, clock }));
+  await step(page, 'outone');
+  b = await box('#hudRespawn');
+  const card = b;
+  await step(page, 'outdock');
+  b = await box('#hudRespawn');
+  check(g, 'out card: centred, then docks in the top third so the round can be watched', card && b && Math.abs(card.y + card.h / 2 - a.h / 2) < a.h * 0.12 && b.y + b.h < a.h / 2 - 30 && b.h < card.h * 0.6 && Math.abs(b.x + b.w / 2 - a.w / 2) < 2, JSON.stringify({ card, dock: b }));
+  await step(page, 'endwin+ar+lefty+sa', 500);
+  b = await box('#hudEnd'); c = await controls(page); a = await audit(page);
+  const pressable = ACTS.filter((x) => c[x] > 0).concat(seen(a).includes('stickZone') ? ['stickZone'] : []);
+  check(g, 'end moment: the word across the middle, every control gone', b && Math.abs(b.x + b.w / 2 - a.w / 2) < 2 && Math.abs(b.y + b.h / 2 - a.h / 2) < a.h * 0.12 && b.x >= 0 && b.x + b.w <= a.w && pressable.length === 0, JSON.stringify({ b, pressable }));
 
   check(g, 'no page errors', errors.length === 0 && logs.length === 0, errors.concat(logs).join(' | '));
   await ctx.close();
@@ -135,7 +214,8 @@ async function behaviour(browser, url, w, h) {
   check(g, 'vignette clears above 35 hp', (await q('#hudLow')).op === 0);
   await ev(() => { window.__demo.G.self.shield = 54; }); await frames(page);
   r = await q('#hudVitals'); check(g, 'shield segment over the hp bar', /is-sh/.test(r.cls) && (await q('#hudShieldN')).text === '+54', r.cls);
-  // energy + gadget affordability
+  // energy + gadget affordability: the pro layout's row and gear buttons
+  await pro(page, true);
   await ev(() => { const s = window.__demo.G.self; s.shield = 0; s.energy = 3; }); await sleep(520); await frames(page, 2);     // the scene's own shield has run out
   let en = await ev(() => ({ on: document.querySelectorAll('#hudEnergy i.is-on').length, cells: document.querySelectorAll('#hudEnergy i').length, n: document.querySelector('#hudEnergyN').textContent,
     gad: Array.from(document.querySelectorAll('.h-gad')).map((b) => b.dataset.act.slice(2) + ':' + b.dataset.s + ':' + b.querySelector('.h-cost').textContent).join(' ') }));
@@ -143,6 +223,8 @@ async function behaviour(browser, url, w, h) {
   await ev(() => { const d = window.__demo; d.G.self.energy = 8; d.useGadget('shield'); }); await frames(page, 3);
   en = await ev(() => ({ s: document.querySelector('[data-act="g:shield"]').dataset.s, strike: document.querySelector('[data-act="g:strike"]').dataset.s, on: document.querySelectorAll('#hudEnergy i.is-on').length }));
   check(g, 'gadget in use shows the active state', en.s === 'on' && en.strike === 'ok' && en.on === 8, JSON.stringify(en));
+  await pro(page, false);
+  check(g, 'back on the simple screen the energy row and the gear buttons are gone', await ev(() => { const d = window.__demo; return !d.shown(document.getElementById('hudEnergy')) && !Array.from(document.querySelectorAll('.h-gad')).some(d.shown); }));
   // ammo
   await ev(() => { window.__demo.G.self.ammo.pulse = 7; }); await frames(page);
   r = await q('#hudAmmo');
@@ -216,21 +298,28 @@ async function behaviour(browser, url, w, h) {
   // centre column
   await step(page, 'stress2');
   r = await q('#hudTarget'); check(g, 'target name, hp pip and distance under the crosshair', /is-on/.test(r.cls) && /RookTheUnbreakable/.test(r.text) && /128 m/.test(r.text), r.cls + ' ' + r.text);
-  r = await q('#hudPrompt'); check(g, 'pressing a gadget without energy explains itself', /is-on/.test(r.cls) && r.text === 'Need 7 energy', r.text);
+  await step(page, 'stress2+pro');
+  r = await q('#hudPrompt'); check(g, 'pro: pressing a gadget without energy explains itself', /is-on/.test(r.cls) && r.text === 'Need 7 energy', r.text);
   await step(page, 'alert', 250);
   r = await ev(() => ({ alert: document.getElementById('hudAlert').className, txt: document.querySelector('#hudAlert .h-t').textContent, m: document.querySelector('#hudAlert .h-m').textContent, arc: +document.getElementById('hudWarnArc').style.opacity,
     banner: document.querySelector('#hudBanner b').textContent + '/' + document.querySelector('#hudBanner i').textContent, bannerOn: document.getElementById('hudBanner').getAnimations().length,
     say: document.getElementById('hudSay').textContent, toast: document.getElementById('hudToast').textContent.trim(), toastOn: document.getElementById('hudToast').getAnimations().length }));
   check(g, 'grenade landing near me: alert with distance and direction', /is-on/.test(r.alert) && r.txt === 'Grenade' && r.m === '4 m' && r.arc > 0.9, JSON.stringify(r));
-  check(g, 'streak banner, announcer line, energy toast', r.banner === 'Triple Tag/3 in a row' && r.bannerOn === 1 && r.say === 'You have the lead' && /\+2\s*Energy · Tag/.test(r.toast) && r.toastOn === 1, JSON.stringify(r));
+  check(g, 'streak banner, announcer line, cash note', r.banner === 'Triple Tag/3 in a row' && r.bannerOn === 1 && r.say === 'You have the lead' && /\+15\s*Tag/.test(r.toast) && r.toastOn === 1, JSON.stringify(r));
+  await step(page, 'alert+pro', 250);
+  let seenToasts = '';
+  for (let i = 0; i < 16 && !/\+2\s*Energy · Tag/.test(seenToasts); i++) { seenToasts += ' | ' + await ev(() => (document.getElementById('hudToast').getAnimations().length ? document.getElementById('hudToast').textContent.trim() : '')); await sleep(250); }
+  check(g, 'pro: energy toast', /\+2\s*Energy · Tag/.test(seenToasts), seenToasts);
   // scope, respawn, countdown
   await step(page, 'scope');
   r = await ev(() => ({ cls: document.getElementById('hud').className, cross: document.getElementById('hudCross').className, op: +document.getElementById('hudScope').style.opacity, m: document.getElementById('hudScopeM').textContent, x: document.getElementById('hudScopeX').textContent }));
   check(g, 'scope overlay at full ADS, crosshair hidden, range readout', /scoped/.test(r.cls) && /is-off/.test(r.cross) && r.op === 1 && r.m === '46 m' && r.x === '3.4x', JSON.stringify(r));
   await step(page, 'respawn');
   r = await ev(() => ({ shown: window.__demo.shown(document.getElementById('hudRespawn')), by: document.getElementById('hudRsBy').textContent, how: document.getElementById('hudRsHow').textContent, n: +document.getElementById('hudRsN').textContent,
-    head: document.getElementById('hudRespawn').className, hp: document.getElementById('hudHp').textContent, cross: document.getElementById('hudCross').className }));
-  check(g, 'respawn panel: who, with what, countdown', r.shown && r.by === 'Kestrel' && r.how === 'Longshot' && r.n >= 1 && r.n <= 4 && /is-head/.test(r.head) && r.hp === '0' && /is-off/.test(r.cross), JSON.stringify(r));
+    head: document.getElementById('hudRespawn').className, hp: document.getElementById('hudHp').textContent, cross: document.getElementById('hudCross').className,
+    lab: document.getElementById('hudRsInLab').textContent, out: window.__demo.shown(document.querySelector('#hudRespawn .h-out')), bar: window.__demo.shown(document.querySelector('#hudRespawn .h-bar')) }));
+  check(g, 'respawn panel: who, with what, countdown', r.shown && r.by === 'Kestrel' && r.how === 'Longshot' && r.n >= 1 && r.n <= 4 && /is-head/.test(r.head) && r.hp === '0' && /is-off/.test(r.cross)
+    && r.lab === 'Back in' && !r.out && r.bar && !/is-one|is-dock/.test(r.head), JSON.stringify(r));
   await step(page, 'countdown');
   r = await ev(() => ({ n: document.querySelector('#hudCount b').textContent, brief: document.getElementById('hudBrief').textContent, cd: document.getElementById('hud').className }));
   check(g, 'countdown: 3-2-1 digit and the mode card', r.n === '3' && /Team battle/i.test(r.brief) && /You are Ember/.test(r.brief) && /\bcd\b/.test(r.cd), JSON.stringify(r));
@@ -250,12 +339,23 @@ async function behaviour(browser, url, w, h) {
   r = await ev(() => { const b = document.getElementById('hudBoard'); return { rows: Array.from(b.querySelectorAll('.h-bd-tab.is-on .h-bd-row.is-on')).map((n) => +n.querySelector('.h-sc').textContent), tabs: b.querySelectorAll('.h-bd-tab.is-on').length, foot: b.querySelector('.h-bd-foot').textContent }; });
   check(g, 'ffa scoreboard: 8 rows sorted by score, match code', r.tabs === 1 && r.rows.length === 8 && r.rows.every((v, i) => !i || v <= r.rows[i - 1]) && /KJTM/.test(r.foot), JSON.stringify(r));
   // chips
+  const chips = () => ev(() => Array.from(document.querySelectorAll('#hudChips .h-chip.is-on')).map((n) => n.textContent.trim()).join('|'));
   await step(page, 'play'); await sleep(280);
-  r = await ev(() => Array.from(document.querySelectorAll('#hudChips .h-chip.is-on')).map((n) => n.textContent.trim()).join('|'));
-  check(g, 'status chips: drones and aim assist', /Drones/.test(r) && /assist/i.test(r), r);
+  r = await chips();
+  check(g, 'status chips: the simple screen keeps quiet when all is well', r === '', r);
+  await ev(() => { window.__demo.G.net.status = 'reconnecting'; }); await sleep(320);
+  r = await chips(); check(g, 'status chips: a lost link still shows', /No link|Reconnecting/.test(r), r);
+  await step(page, 'play+pro'); await sleep(280);
+  r = await chips();
+  check(g, 'pro: status chips: drones and aim assist', /Drones/.test(r) && /assist/i.test(r), r);
   await step(page, 'ar'); await sleep(280);
-  r = await ev(() => Array.from(document.querySelectorAll('#hudChips .h-chip.is-on')).map((n) => n.textContent.trim()).join('|'));
-  check(g, 'status chips in AR: real world and GPS accuracy', /Real world/.test(r) && /GPS ±6 m/.test(r), r);
+  r = await chips();
+  check(g, 'status chips in AR: quiet while the fix is good', r === '', r);
+  await ev(() => { window.__demo.G.pose.acc = 20; }); await sleep(320);
+  r = await chips(); check(g, 'status chips in AR: a poor GPS fix shows', /GPS ±20 m/.test(r), r);
+  await step(page, 'ar+pro'); await sleep(280);
+  r = await chips();
+  check(g, 'pro: status chips in AR: real world and GPS accuracy', /Real world/.test(r) && /GPS ±6 m/.test(r), r);
   // sound, guards, pause, phases
   await step(page, 'play');
   r = await ev(() => { const D = window.__demo, n0 = D.taps.length; D.tapOn('reload'); const n1 = D.taps.length; D.tapOn('fire'); const n2 = D.taps.length; D.tapOn('pause'); const n3 = D.taps.length;
@@ -267,7 +367,8 @@ async function behaviour(browser, url, w, h) {
   await ev(() => { window.__demo.G.paused = true; }); await frames(page);
   let a = await audit(page); check(g, 'paused: the HUD steps aside', a.blocks.length === 0, a.blocks.join(' '));
   await ev(() => { window.__demo.G.paused = false; }); await frames(page);
-  // radar / compass: drawn, and at 30 Hz at most
+  // radar / compass (pro): drawn, and at 30 Hz at most
+  await step(page, 'play+pro');
   r = await ev(() => new Promise((res) => {
     const D = window.__demo, cv = document.querySelector('#hudRadar canvas'), tape = document.getElementById('hudTape'), gx = cv.getContext('2d'), tx = tape.getContext('2d');
     let radar = 0, comp = 0; const c0 = gx.clearRect.bind(gx), t0 = tx.clearRect.bind(tx);
@@ -280,9 +381,159 @@ async function behaviour(browser, url, w, h) {
     } };
     requestAnimationFrame(tick);
   }));
-  check(g, 'radar and compass redraw at 30 Hz at most', r.frames > 20 && r.radar >= 8 && r.radar <= 32 && r.comp <= 32 && r.comp >= 8, JSON.stringify(r));
-  check(g, 'radar is painted (disc, foes that fired show red)', r.lit > 0.6 && r.red > 4, JSON.stringify(r));
+  check(g, 'pro: radar and compass redraw at 30 Hz at most', r.frames > 20 && r.radar >= 8 && r.radar <= 32 && r.comp <= 32 && r.comp >= 8, JSON.stringify(r));
+  check(g, 'pro: radar is painted (disc, foes that fired show red)', r.lit > 0.6 && r.red > 4, JSON.stringify(r));
+  // ---------------- feel round (SPEC 13.5)
+  const D = (fn, arg) => ev(fn, arg), cls = () => ev(() => document.getElementById('hud').className);
+  const has = (c, name) => new RegExp('\\b' + name + '\\b').test(c);
+  // healing on the health plate
+  await step(page, 'play');
+  await D(() => { const s = window.__demo.G.self; s.hp = 60; s.healing = true; }); await frames(page, 2); await sleep(160); await frames(page);
+  r = await D(() => { const v = document.getElementById('hudVitals'), plus = v.querySelector('.h-heal'); return { cls: v.className, plus: +getComputedStyle(plus).opacity, plusW: plus.getBoundingClientRect().width, glow: getComputedStyle(v, '::after').animationName, fill: getComputedStyle(v.querySelector('.h-fill'), '::after').animationName }; });
+  check(g, 'healing: the health plate pulses green and shows a plus', /is-heal/.test(r.cls) && r.plus === 1 && r.plusW > 4 && r.glow === 'h-mend' && r.fill === 'h-mend', JSON.stringify(r));
+  await D(() => { window.__demo.G.self.healing = false; }); await frames(page, 2);
+  r = await D(() => { const v = document.getElementById('hudVitals'); return { cls: v.className, plus: +getComputedStyle(v.querySelector('.h-heal')).opacity, glow: getComputedStyle(v, '::after').content }; });
+  check(g, 'healing stops: plate is plain again', !/is-heal/.test(r.cls) && r.plus === 0 && r.glow === 'none', JSON.stringify(r));
+  await D(() => { const s = window.__demo.G.self; s.healing = true; s.alive = false; s.hp = 0; }); await frames(page, 2);
+  check(g, 'no healing mark while down', !/is-heal/.test((await q('#hudVitals')).cls));
+  // the final minute against people
+  await step(page, 'play');
+  await D(() => { window.__demo.G.noHeal = true; }); await frames(page, 2);
+  r = await D(() => { const n = document.getElementById('hudNoHeal'); return { cls: document.getElementById('hud').className, shown: window.__demo.shown(n), text: n.textContent }; });
+  check(g, 'G.noHeal: NO HEALING tag on the clock', has(r.cls, 'noheal') && r.shown && r.text === 'No healing', JSON.stringify(r));
+  await D(() => { window.__demo.G.noHeal = false; }); await frames(page, 2);
+  check(g, 'the tag goes when healing is back', !has(await cls(), 'noheal') && !(await D(() => window.__demo.shown(document.getElementById('hudNoHeal')))));
+
+  // one-life rounds: who is still in
+  const inState = () => D(() => { const d = window.__demo, id = (x) => document.getElementById(x); return { cls: id('hud').className, inShown: d.shown(id('hudIn')), lab: id('hudIn').querySelector('.h-lab').textContent, n: id('hudInN').textContent,
+    rival: d.shown(id('hudFfaRival')), cap: id('hudCap').textContent, alive: Array.from(d.G.players.values()).filter((p) => !p.wave && p.alive).length }; });
+  r = await inState();
+  check(g, 'respawn rounds: the tag target stays, no IN count', !has(r.cls, 'one') && !r.inShown && r.rival, JSON.stringify(r));
+  await step(page, 'one'); await sleep(300);
+  r = await inState();
+  check(g, 'one life: IN + how many are still in, instead of the tag target', has(r.cls, 'one') && r.inShown && r.lab === 'In' && r.n === '5' && r.alive === 5 && !r.rival && r.cap === 'One life', JSON.stringify(r));
+  await D(() => { const p = window.__demo.G.players.get('p2'); p.alive = false; p.lives = 0; }); await sleep(350); await frames(page);
+  r = await inState(); check(g, 'one life: the count drops when a player is tagged out', r.n === '4', JSON.stringify(r));
+  await step(page, 'oneteam'); await sleep(300);
+  r = await D(() => { const d = window.__demo, id = (x) => document.getElementById(x), o = { cls: id('hud').className, bars: d.shown(id('hudB1')) || d.shown(id('hudB2')), cap: id('hudCap').textContent };
+    for (const t of [1, 2]) { const all = Array.from(d.G.players.values()).filter((p) => !p.wave && p.team === t); o['t' + t] = { text: id('hudT' + t).textContent, pips: id('hudIn' + t).querySelectorAll('i.is-on').length, lit: id('hudIn' + t).querySelectorAll('i.is-on.is-in').length,
+      shown: d.shown(id('hudIn' + t)), size: all.length, alive: all.filter((p) => p.alive).length }; }
+    return o; });
+  const sideOk = (t) => t.shown && +t.text === t.alive && t.pips === t.size && t.lit === t.alive && t.size === 4;
+  check(g, 'one life, teams: each side shows its players still in (number and pips)', has(r.cls, 'one') && sideOk(r.t1) && sideOk(r.t2) && r.t1.alive !== r.t2.alive && !r.bars && r.cap === 'One life', JSON.stringify(r));
+  // tagged out in a one-life round
+  const card = () => D(() => { const d = window.__demo, id = (x) => document.getElementById(x), c = id('hudRespawn'); return { cls: id('hud').className, card: c.className, shown: d.shown(c), out: d.shown(c.querySelector('.h-out')) ? c.querySelector('.h-out').textContent : '',
+    who: d.shown(c.querySelector('.h-who')), lab: id('hudRsLab').textContent, by: id('hudRsBy').textContent, how: d.shown(id('hudRsHow')) ? id('hudRsHow').textContent : '', inLab: id('hudRsInLab').textContent, n: id('hudRsN').textContent,
+    bar: d.shown(c.querySelector('.h-bar')), text: c.textContent, dim: +getComputedStyle(document.querySelector('#hud .h-dim')).opacity }; });
+  await step(page, 'outone'); await sleep(450); await frames(page);
+  r = await card();
+  check(g, 'out card: OUT THIS ROUND, who tagged me and with what, n still in, no countdown', has(r.cls, 'dead') && !has(r.cls, 'watch') && r.shown && /is-one/.test(r.card) && r.out === 'Out this round' && r.who && r.lab === 'Tagged by' && r.by === 'Kestrel'
+    && r.how === 'Longshot' && /is-head/.test(r.card) && r.inLab === 'still in' && r.n === '4' && !r.bar && !/back in/i.test(r.text) && r.dim === 1, JSON.stringify(r));
+  await D(() => { const p = window.__demo.G.players.get('p3'); p.alive = false; p.lives = 0; }); await sleep(350); await frames(page);
+  r = await card(); check(g, 'out card: the count follows the round', r.n === '3', r.n);
+  await D(() => { window.__demo.G.now += 4; }); await frames(page, 3); await sleep(450); await frames(page);
+  r = await card();
+  check(g, 'out card docks after a moment: the round can be watched', has(r.cls, 'dead') && has(r.cls, 'watch') && /is-dock/.test(r.card) && r.shown && r.out === 'Out this round' && !r.who && r.how === '' && r.n === '3' && r.dim < 0.3, JSON.stringify(r));
+  await step(page, 'outjoin'); await sleep(200);
+  r = await card();
+  check(g, 'joined mid-round: the card says when I get in', r.shown && r.out === 'Out this round' && !r.who && r.how === 'You join the next round' && r.inLab === 'still in' && r.n === '6' && !has(r.cls, 'watch') && !/is-dock/.test(r.card), JSON.stringify(r));
+
+  // the boss
+  const boss = () => D(() => { const d = window.__demo, id = (x) => document.getElementById(x), b = id('hudBoss'), p = d.G.players.get('b1'), m = /scaleX\(([\d.]+)\)/.exec(id('hudBossFill').style.transform); return { cls: id('hud').className, shown: d.shown(b), name: id('hudBossName').textContent,
+    fill: m ? +m[1] : -1, want: p ? p.hp / p.hpMax : -1, tip: /is-tip/.test(b.className), hint: d.shown(b.querySelector('em')) ? b.querySelector('em').textContent : '', tint: b.style.getPropertyValue('--tint'), op: +getComputedStyle(b).opacity }; });
+  r = await boss(); check(g, 'no boss: no bar', !has(r.cls, 'boss') && !r.shown, JSON.stringify(r));
+  await step(page, 'boss'); await sleep(200);
+  r = await boss();
+  check(g, 'boss bar: name and hp / hpMax', has(r.cls, 'boss') && r.shown && /^anvil$/i.test(r.name) && Math.abs(r.fill - r.want) < 0.02 && r.fill > 0.2 && r.fill < 0.7 && /^#[0-9a-f]{6}$/.test(r.tint), JSON.stringify(r));
+  check(g, 'boss bar: first-time hint', r.tip && r.hint === 'Aim for the head', JSON.stringify(r));
+  r = await D(() => ({ b: document.querySelector('#hudBanner b').textContent, i: document.querySelector('#hudBanner i').textContent }));
+  check(g, 'boss wave banner names the boss', r.b === 'Anvil' && r.i === 'Boss wave 5', JSON.stringify(r));
+  await D(() => { const p = window.__demo.G.players.get('b1'); window.__demo.state.tickers.length = 0; p.hp = p.hpMax * 0.1; }); await frames(page, 3);
+  r = await boss(); check(g, 'boss bar follows the hits', Math.abs(r.fill - 0.1) < 0.011, JSON.stringify(r));
+  await D(() => { window.__demo.G.now += 7; }); await frames(page, 3);
+  r = await boss(); check(g, 'the hint leaves after a few seconds, the bar stays', r.shown && !r.tip && r.hint === '', JSON.stringify(r));
+  await D(() => { window.__demo.G.players.get('b1').alive = false; }); await frames(page, 3);
+  r = await boss(); check(g, 'boss down: the bar goes', !has(r.cls, 'boss') && !r.shown, JSON.stringify(r));
+  await D(() => { const d = window.__demo, p = d.G.players.get('b1'), b = d.C.bossOf('mauler'); Object.assign(p, { alive: true, boss: 'mauler', name: b.name.toUpperCase(), hp: p.hpMax }); }); await frames(page, 3);
+  r = await boss(); check(g, 'the next boss: bar without the hint', r.shown && /^mauler$/i.test(r.name) && !r.tip && r.fill === 1, JSON.stringify(r));
+  await step(page, 'bossaim'); await sleep(500); await frames(page);
+  r = await D(() => ({ cls: document.getElementById('hud').className, boss: +getComputedStyle(document.getElementById('hudBoss')).opacity, top: +getComputedStyle(document.querySelector('#hud .h-top')).opacity, vit: +getComputedStyle(document.getElementById('hudVitals')).opacity }));
+  check(g, 'scoped in: the boss bar stays, the rest steps back', has(r.cls, 'aiming') && r.boss === 1 && r.top < 0.5 && r.vit < 0.5, JSON.stringify(r));
+
+  // upgrades
+  const pick = () => D(() => { const d = window.__demo, id = (x) => document.getElementById(x), p = id('hudPick'), m = /scaleX\(([\d.]+)\)/.exec(id('hudPickBar').style.transform); return { cls: id('hud').className, shown: d.shown(p), text: p.textContent, n: id('hudPickN').textContent,
+    bar: m ? +m[1] : -1, left: d.G.ents.wave.pick, of: d.C.PICK_S, banner: d.shown(id('hudBanner')), op: +getComputedStyle(p).opacity }; });
+  await step(page, 'horde'); r = await pick();
+  check(g, 'no pick: no banner', !has(r.cls, 'picking') && !r.shown, JSON.stringify(r));
+  await step(page, 'pick'); await sleep(150);
+  await D(() => { window.__demo.state.tickers.length = 0; window.__demo.G.ents.wave.pick = 8.4; }); await frames(page, 2);
+  r = await pick();
+  check(g, 'pick banner: PICK AN UPGRADE, seconds left, how to take one', has(r.cls, 'picking') && r.shown && /^Pick an upgrade/.test(r.text) && /Tag one to take it/.test(r.text) && r.n === '9 s' && Math.abs(r.bar - r.left / r.of) < 0.02 && !r.banner, JSON.stringify(r));
+  const perkPlate = () => D(() => { const t = document.getElementById('hudTarget'), P = window.__demo.C.PERKS.overclock; return { cls: t.className, text: t.textContent, want: P.name + '|' + P.text }; });
+  for (let i = 0; i < 14; i++) { r = await perkPlate(); if (/is-on/.test(r.cls)) break; await sleep(250); }      // the tag line of the boss kill owns that slot first
+  check(g, 'aiming at an upgrade: its name and what it does', /is-on/.test(r.cls) && /is-perk/.test(r.cls) && r.text.toLowerCase().includes(r.want.split('|')[0].toLowerCase()) && r.text.includes(r.want.split('|')[1]), JSON.stringify(r));
+  await D(() => { window.__demo.G.ents.wave.pick = 2.2; }); await frames(page, 2);
+  r = await pick(); check(g, 'pick banner counts down', r.n === '3 s' && r.bar < 0.26 && r.bar > 0.1, JSON.stringify(r));
+  await D(() => { const s = window.__demo.G.self; s.ads = 1; s.adsOn = true; window.__demo.G.input.ads = true; }); await sleep(450); await frames(page);
+  r = await pick(); check(g, 'scoped in: the pick banner steps back like the rest', has(r.cls, 'aiming') && r.op < 0.5 && r.op > 0.2, JSON.stringify(r));
+  await D(() => { const d = window.__demo, s = d.G.self; s.ads = 0; s.adsOn = false; d.G.input.ads = false; d.G.ents.wave.pick = 0; d.G.ents.wave.perks.plating = 1; d.bus.emit('perk', { op: 'take', id: 'plating', by: 'me', at: [0, 1, 0] }); }); await frames(page, 3); await sleep(250); await frames(page);
+  r = await D(() => { const d = window.__demo, id = (x) => document.getElementById(x), P = d.C.PERKS.plating; return { cls: id('hud').className, pick: d.shown(id('hudPick')), banner: d.shown(id('hudBanner')), b: document.querySelector('#hudBanner b').textContent, i: document.querySelector('#hudBanner i').textContent,
+    on: id('hudBanner').getAnimations().length, want: P.name + '/' + P.text }; });
+  check(g, 'an upgrade is taken: the pick banner goes, its name and what it does are shown', !has(r.cls, 'picking') && !r.pick && r.banner && r.on === 1 && r.b + '/' + r.i === r.want, JSON.stringify(r));
+  await D(() => { window.__demo.bus.emit('perk', { op: 'take', id: '__proto__', by: 'me' }); window.__demo.bus.emit('perk', { op: 'take', id: 'nope', by: 'p0' }); }); await frames(page, 2);
+  r = await D(() => document.querySelector('#hudBanner b').textContent); check(g, 'an unknown upgrade id is ignored', r === 'Plating', r);
+  await D(() => { window.__demo.bus.emit('perk', { op: 'gone' }); }); await frames(page, 2);
+  r = await q('#hudSay'); check(g, 'nobody took one: the line says so', r.text === 'No upgrade taken', r.text);
+  const perks = () => D(() => { const d = window.__demo; return { shown: d.shown(document.getElementById('hudPerks')), on: Array.from(document.querySelectorAll('#hudPerks .h-perk.is-on')).map((n) => n.dataset.perk + ':' + n.querySelector('span').textContent + ':' + n.querySelector('b').textContent).join(' '),
+    vis: Array.from(document.querySelectorAll('#hudPerks .h-perk')).filter(d.shown).length }; });
+  await sleep(320); r = await perks();
+  check(g, 'upgrade chips: medic from before the boss, plating just taken', r.shown && r.on === 'medic:Medic:1 plating:Plating:1' && r.vis === 2, JSON.stringify(r));
+  await step(page, 'perks'); await sleep(320);
+  r = await perks(); check(g, 'upgrade chips: one per upgrade with its stack count', r.on === 'medic:Medic:4 overclock:Overclock:3 plating:Plating:2 siphon:Siphon:3' && r.vis === 4, JSON.stringify(r));
+  await D(() => { const k = window.__demo.G.ents.wave.perks; k.medic = 0; k.overclock = 5; }); await sleep(350);
+  r = await perks(); check(g, 'upgrade chips follow G.ents.wave.perks', r.on === 'overclock:Overclock:5 plating:Plating:2 siphon:Siphon:3' && r.vis === 3, JSON.stringify(r));
+  await step(page, 'team'); await sleep(320);
+  r = await perks(); check(g, 'no upgrades outside Last Stand: no chips', r.on === '' && r.vis === 0, JSON.stringify(r));
+
+  // the end moment
+  await D(() => { window.__demo.state.holdEnd = false; });
+  const end = () => D((acts) => { const d = window.__demo, id = (x) => document.getElementById(x), e = id('hudEnd'); return { cls: id('hud').className, hud: getComputedStyle(id('hud')).display, phase: d.G.phase, shown: d.shown(e), word: id('hudEndT').textContent, line: id('hudEndS').textContent, end: e.className,
+    controls: acts.filter((a) => Array.from(document.querySelectorAll('#hud [data-act="' + a + '"]')).some(d.shown)).concat(d.shown(id('stickZone')) ? ['stick'] : []), dash: d.shown(id('hudVitals')) || d.shown(id('hudAmmo')),
+    cross: d.shown(id('hudCross')), score: d.shown(id('hudScore')), moment: d.C.END_MOMENT }; }, ACTS);
+  await step(page, 'endwin', 450);
+  r = await end();
+  check(g, 'end moment: the HUD stays on screen in phase end, controls hidden', r.phase === 'end' && has(r.cls, 'ending') && r.hud === 'block' && r.shown && r.controls.length === 0 && !r.dash && !r.cross && r.score, JSON.stringify(r));
+  check(g, 'end moment: VICTORY and one line (mode and players)', r.word === 'Victory' && /is-win/.test(r.end) && /^free for all · 3 players · 5 drones$/i.test(r.line), JSON.stringify(r));
+  check(g, 'END_MOMENT is 1.6 s', r.moment === 1.6, String(r.moment));
+  await sleep(1500); await frames(page, 2);
+  r = await end();
+  check(g, 'after END_MOMENT the HUD hides as before', r.phase === 'end' && !has(r.cls, 'ending') && r.hud === 'none', JSON.stringify(r));
+  await step(page, 'endlose', 300); r = await end();
+  check(g, 'end moment: DEFEAT', has(r.cls, 'ending') && r.word === 'Defeat' && /is-lose/.test(r.end) && !/is-win/.test(r.end), JSON.stringify(r));
+  await step(page, 'enddraw', 300); r = await end();
+  check(g, 'end moment: DRAW', has(r.cls, 'ending') && r.word === 'Draw' && !/is-win|is-lose/.test(r.end) && /^team battle · /i.test(r.line), JSON.stringify(r));
+  await step(page, 'endteam', 300); r = await end();
+  check(g, 'end moment: my team wins a one-life round', has(r.cls, 'ending') && r.word === 'Victory' && /^team battle · 8 players$/i.test(r.line), JSON.stringify(r));
+  await step(page, 'endwave', 300); r = await end();
+  check(g, 'end moment: Last Stand shows WAVE n', has(r.cls, 'ending') && r.word === 'Wave 12' && !/is-win|is-lose/.test(r.end) && /^Last stand · \d+ players?( · \d+ drones?)? · 2 bosses down$/i.test(r.line), JSON.stringify(r));
+  await D(() => { window.__demo.setPhase('results'); document.getElementById('stage').dataset.phase = 'results'; }); await frames(page, 2);
+  r = await end(); check(g, 'leaving phase end ends the moment at once', !has(r.cls, 'ending') && r.hud === 'none', JSON.stringify(r));
+  // the result can arrive without G.endAt (an older host): the moment starts at the phase change; a hostile result does no harm
+  await step(page, 'respawn');
+  await D(() => { const d = window.__demo; d.G.result = { mode: '<img src=x onerror=alert(1)>', reason: 'time', winner: { team: 0, id: 'me', draw: false }, board: [{ id: 'me', name: '<b>x</b>', team: 0, bot: 0 }, null, { id: 'p0', team: 0, bot: 1 }], waves: 'x', bosses: {} };
+    d.G.endAt = 0; d.setPhase('end'); document.getElementById('stage').dataset.phase = 'end'; }); await frames(page, 3); await sleep(300);
+  r = await end();
+  check(g, 'end moment without G.endAt; the grey of being down is cleared', has(r.cls, 'ending') && !has(r.cls, 'dead') && r.word === 'Victory' && /^free for all · 1 player · 1 drone$/i.test(r.line) && (await D(() => document.querySelectorAll('#hudEnd img, #hudEnd b b').length)) === 0, JSON.stringify(r));
+  await step(page, 'play');
+  await D(() => { const d = window.__demo; d.G.result = { mode: 'ffa', outcome: 'lose', winner: { team: 0, id: 'me', draw: false }, board: [] }; d.G.endAt = d.G.now; d.setPhase('end'); document.getElementById('stage').dataset.phase = 'end'; }); await frames(page, 3);
+  r = await end(); check(g, "end moment: Client's outcome is the word shown", has(r.cls, 'ending') && r.word === 'Defeat' && /is-lose/.test(r.end), JSON.stringify(r));
+  await D(() => { const d = window.__demo; d.G.result = null; d.setPhase('home'); document.getElementById('stage').dataset.phase = 'home'; d.state.holdEnd = true; }); await frames(page, 2);
+
   // writes only what changed: a quiet second touches the DOM a handful of times (the clock), not every frame
+  await step(page, 'perks'); await sleep(2200);
+  r = await ev(() => new Promise((res) => { let n = 0, f = 0; const mo = new MutationObserver((list) => { n += list.length; }); mo.observe(document.getElementById('hud'), { subtree: true, childList: true, characterData: true, attributes: true });
+    const t = performance.now(); const tick = () => { f++; if (performance.now() - t < 1000) requestAnimationFrame(tick); else { mo.disconnect(); res({ mutations: n, frames: f }); } }; requestAnimationFrame(tick); }));
+  check(g, 'idle second in Last Stand with upgrades: DOM written only when a value changes', r.frames > 20 && r.mutations <= 6, JSON.stringify(r));
   await step(page, 'team'); await sleep(2200);
   r = await ev(() => new Promise((res) => { let n = 0, f = 0; const mo = new MutationObserver((list) => { n += list.length; }); mo.observe(document.getElementById('hud'), { subtree: true, childList: true, characterData: true, attributes: true });
     const t = performance.now(); const tick = () => { f++; if (performance.now() - t < 1000) requestAnimationFrame(tick); else { mo.disconnect(); res({ mutations: n, frames: f }); } }; requestAnimationFrame(tick); }));
@@ -341,10 +592,18 @@ async function withInput(browser, base) {
   check(g, 'fire: held while the thumb is down, dragging it aims', r.fire === true && r.held && r.core === 'rgb(255, 107, 26)' && yaw1 !== yaw0 && fireOff === false, JSON.stringify(r) + ' yaw ' + yaw0.toFixed(1) + ' -> ' + yaw1.toFixed(1));
 
   await sleep(1900);                               // the reload from the first check finishes
+  c = await centre('#hudAmmo'); const gun0 = await ev(() => window.__demo.G.self.weapon); n0 = await ev(() => window.__demo.taps.length);
+  await touch('touchStart', [c]); await touch('touchEnd', []); await frames(page, 4);
+  r = await ev(() => ({ gun: window.__demo.G.self.weapon, name: document.getElementById('hudAmmo').textContent, taps: window.__demo.taps.length }));
+  check(g, 'a tap on the ammo plate swaps the blaster (simple screen)', r.gun !== gun0 && r.taps === n0 + 1, gun0 + ' -> ' + JSON.stringify(r));
+  const noGear = await ev(() => !Array.from(document.querySelectorAll('.h-gad, .h-sys [data-act="board"]')).some(window.__demo.shown));
+  check(g, 'the simple screen has no gear or scores button to press', noGear);
+
+  await pro(page, true);                           // the pro layout: gear buttons and the scores button
   c = await centre('[data-act="g:shield"]');
   await touch('touchStart', [c]); await touch('touchEnd', []); await frames(page, 4);
   r = await ev(() => ({ s: document.querySelector('[data-act="g:shield"]').dataset.s, energy: Math.floor(window.__demo.G.self.energy), sh: document.getElementById('hudVitals').className }));
-  check(g, 'gadget tap reaches the match and the button shows it active', r.s === 'on' && r.energy === 4 && /is-sh/.test(r.sh), JSON.stringify(r));
+  check(g, 'pro: gadget tap reaches the match and the button shows it active', r.s === 'on' && r.energy === 4 && /is-sh/.test(r.sh), JSON.stringify(r));
 
   c = await centre('[data-act="ads"]');
   await touch('touchStart', [c]); await touch('touchEnd', []); await frames(page, 3);
@@ -358,7 +617,7 @@ async function withInput(browser, base) {
   const b1 = await ev(() => ({ on: document.getElementById('hud').classList.contains('boarding'), btn: document.querySelector('[data-act="board"]').classList.contains('is-held') }));
   await touch('touchEnd', []); await frames(page, 3);
   const b2 = await ev(() => document.getElementById('hud').classList.contains('boarding'));
-  check(g, 'scores button: board while held', b1.on && b1.btn && !b2, JSON.stringify(b1) + ' after: ' + b2);
+  check(g, 'pro: scores button: board while held', b1.on && b1.btn && !b2, JSON.stringify(b1) + ' after: ' + b2);
 
   c = await centre('[data-act="pause"]');
   await touch('touchStart', [c]); await touch('touchEnd', []); await frames(page, 3);

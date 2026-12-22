@@ -21,6 +21,7 @@ import { Fx } from './render/fx.js';
 import { Props } from './render/props.js';
 import { Hud } from './hud/hud.js';
 import { Pointers } from './hud/pointers.js';
+import { Lock } from './render/lock.js';
 import { Screens } from './ui/screens.js';
 import { Sound } from './audio/audio.js';
 import { Pay } from './client/pay.js';
@@ -39,7 +40,7 @@ function boot() {
   G.test = query.has('test');
   G.profile = loadProfile(); G.cfg = G.profile.cfg; resetSelf(G.profile.slots);
   const dom = { stage: $('stage'), gl: $('gl'), hud: $('hud'), screens: $('screens'), cam: $('cam'), toasts: $('toasts') };
-  const mods = { Net, Host, Bots, Client, Input, Sensors, Engine, Arena3D, Actors, Viewmodel, Fx, Props, Hud, Pointers, Screens, Sound, Flow, Pay, Ads };
+  const mods = { Net, Host, Bots, Client, Input, Sensors, Engine, Arena3D, Actors, Viewmodel, Fx, Props, Hud, Pointers, Lock, Screens, Sound, Flow, Pay, Ads };
   const ctx = { G, bus, View, Store, C, Arena, U, Flow, dom, mods, query, R: null };
   window.__pt = { G, bus, ctx, mods, C, Arena, View, errors, frames: 0 };
 
@@ -62,6 +63,7 @@ function boot() {
   safe('Ads.init', () => Ads.init(ctx));
   safe('Hud.init', () => Hud.init(ctx));
   safe('Pointers.init', () => Pointers.init(ctx));
+  safe('Lock.init', () => Lock.init(ctx));
   safe('Screens.init', () => Screens.init(ctx));
   safe('Input.init', () => Input.init(ctx));
 
@@ -104,6 +106,7 @@ function boot() {
     if (Host.active) step('Host.update', () => Host.update(now));
     if (ctx.R) {
       step('Arena3D.update', () => Arena3D.update(dt, now));
+      step('Lock.update', () => Lock.update(dt, now));
       step('Actors.update', () => Actors.update(dt, now));
       step('Viewmodel.update', () => Viewmodel.update(dt, now));
       step('Fx.update', () => Fx.update(dt, now));

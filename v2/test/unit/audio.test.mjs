@@ -23,6 +23,7 @@ const EVENTS = {
   blind: { id: 'me', dur: 2.8, me: true }, turret: { op: 'fire', id: 't1', to: [1, 1, 1], hit: null },
   drop: { op: 'land', id: 'd1', kind: 'energy', x: 3, z: 3, eta: 0, by: null, me: false }, zone: { op: 'cap', team: 1, x: 0, z: 0, mine: true },
   wave: { n: 2, count: 6 }, say: { line: 'first', text: 'First tag' }, energy: { amt: 1, why: 'time' },
+  perk: { op: 'take', id: 'medic', by: 'me', at: [2, 1.1, 3] },
   result: { result: { mode: 'ffa', reason: 'time', winner: { team: 0, id: 'me', draw: false } } },
 };
 

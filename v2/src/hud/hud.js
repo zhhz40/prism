@@ -1,18 +1,21 @@
 // Prism Tag v2 — in-match HUD and touch controls (SPEC 6.12).
 // The whole DOM is built once inside #hud; update() then writes only the values that changed.
 // Input reads the controls through [data-act] (fire | ads | reload | swap | pause | board | g:<gadget>) and #stickZone.
-import { WEAPONS, GADGETS, GADGET_IDS, MODES, RULES, TEAM, HOSTILE, FRIENDLY, DROPS, BOT_LEVELS, LINES, STREAKS, MARKS, BOOSTS } from '../core/const.js';
+import { WEAPONS, GADGETS, GADGET_IDS, MODES, MODE_IDS, RULES, TEAM, HOSTILE, FRIENDLY, DROPS, BOT_LEVELS, LINES, STREAKS, MARKS, BOOSTS,
+  END_MOMENT, oneLife, bossOf, PERKS, PERK_IDS, PICK_S } from '../core/const.js';
 import { G, isFoe, gunOf } from '../core/state.js';
 import { CASH } from '../core/economy.js';
 import { bus } from '../core/bus.js';
 import { View } from '../core/view.js';
 import { ARENA, canSee } from '../core/arena.js';
 import { DEG, clamp, angDiff, bearing, fmtClock } from '../core/util.js';
+import { Lock } from '../render/lock.js';
 
 const TAU = Math.PI * 2;
 const ARCS = 6, FEED = 4, ALERTS = 4, ROWS = 8, CHIPS = 6, QUEUE = 4;
 const SIM_RANGE = 34, AR_RANGE = 48;          // radar radius in metres
 const FEED_LIFE = 7, SEEN_RANGE = 30, SHOT_PING = 2;
+const PIPS = RULES.maxPlayers, OUT_CARD = 3.5, BOSS_TIP = 6;      // one-life pips a side; seconds the out card and the boss hint stay up
 const INK = '#e9eee4', HOT = '#ff6b1a', WARN = '#f2c200';
 const GAD_SIDE = { shield: 'm', flash: 'm', turret: 'm', nade: 'a', rocket: 'a', strike: 'a' };
 const SRC_NAME = { nade: 'Grenade', rocket: 'Rocket', turret: 'Turret', strike: 'Airstrike' };
@@ -23,6 +26,8 @@ const DROP_ICON = { energy: 'bolt', health: 'plus', overcharge: 'over' };
 const ORD = ['', '1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th', '9th', '10th', '11th', '12th'];
 const CARD = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
 const STREAK_LINES = {}; STREAKS.forEach((s) => { STREAK_LINES[s.line] = 1; });
+const own = (o, k) => (typeof k === 'string' && Object.prototype.hasOwnProperty.call(o, k) ? o[k] : null);
+const hex = (int) => '#' + ('00000' + (int >>> 0).toString(16)).slice(-6);
 
 // ---------------------------------------------------------------- icons (original stencil glyphs, one sprite)
 const SYM = {
@@ -84,11 +89,14 @@ function tplMid() {
     + '<div class="h-prompt" id="hudPrompt" data-block="prompt"><kbd></kbd><span></span></div>'
     + '<div class="h-say" id="hudSay" data-block="say"></div>'
     + '<div class="h-banner" id="hudBanner" data-block="banner"><b></b><i></i></div>'
+    + '<div class="h-pick" id="hudPick" data-block="pick"><b>Pick an upgrade</b><span class="h-sub">Tag one to take it<em id="hudPickN"></em></span><span class="h-bar"><i id="hudPickBar"></i></span></div>'
+    + `<div class="h-boss" id="hudBoss" data-block="boss"><span class="h-row"><b id="hudBossName"></b><em>${ic('head')}Aim for the head</em></span><span class="h-bar"><i id="hudBossFill"></i></span></div>`
     + `<div class="h-toast" id="hudToast" data-block="toast">${ic('bolt', 'h-gl')}<b></b><span></span><em></em></div>`;
 }
 function tplTop() {
   const col = (lab, val) => `<span class="h-col"><span class="h-lab">${lab}</span>${val}</span>`;
-  const team = (t) => `<span class="h-col"><span class="h-tn h-t${t}" id="hudT${t}Name">${TEAM[t].name}</span><span class="h-tbar h-t${t}"><i id="hudB${t}"></i></span></span>`;
+  const team = (t) => `<span class="h-col"><span class="h-tn h-t${t}" id="hudT${t}Name">${TEAM[t].name}</span><span class="h-tbar h-t${t}"><i id="hudB${t}"></i></span>`
+    + `<span class="h-ins h-t${t}" id="hudIn${t}">${'<i></i>'.repeat(PIPS)}</span></span>`;
   const lives = '<i></i>'.repeat(MODES.horde.lives);
   return '<div class="h-top"><div class="h-score" id="hudScore" data-block="score">'
     + `<div class="h-side h-sl h-m-ffa">${col('Rank', '<b class="h-val h-rank" id="hudFfaRank">1st</b>')}${col('<span class="h-you">You</span><span class="h-full">Tags</span>', '<b class="h-val" id="hudFfaTags">0</b>')}</div>`
@@ -97,22 +105,25 @@ function tplTop() {
     + '<div class="h-mid"><b class="h-clock" id="hudClock">0:00</b><span class="h-cap" id="hudCap"></span>'
     + '<span class="h-zone" id="hudZone"><i class="h-own"></i><i class="h-pip"></i><i class="h-pip"></i><i class="h-pip"></i><i class="h-pip"></i></span></div>'
     + `<div class="h-side h-sr h-m-ffa">${col('<span id="hudFfaLab">Leader</span>', '<span class="h-riv"><span id="hudFfaRival"></span><b class="h-val" id="hudFfaRivalTags"></b></span>')}</div>`
+    + `<div class="h-side h-sr h-m-one" id="hudIn">${col('In', '<b class="h-val" id="hudInN">0</b>')}</div>`
     + `<div class="h-side h-sr h-m-team"><b class="h-big" id="hudT2">0</b>${team(2)}</div>`
     + `<div class="h-side h-sr h-m-horde">${col('<span id="hudLeftLab">Drones</span>', '<b class="h-val" id="hudLeft">0</b>')}</div>`
-    + '</div><div class="h-compass" data-block="compass"><canvas id="hudTape"></canvas><i class="h-caret"></i></div></div>';
+    + '</div><span class="h-noheal" id="hudNoHeal" data-block="noheal">No healing</span>'
+    + '<div class="h-compass" data-block="compass"><canvas id="hudTape"></canvas><i class="h-caret"></i></div></div>';
 }
 function tplCorners() {
   const line = `<div class="h-kl"><span class="h-nm"></span>${ic('pulse', 'h-gl')}${ic('head', 'h-hd')}<span class="h-nm"></span></div>`;
   const sys = (act, label) => btn(act, 'h-sbtn', label, ic(act));
   return '<div class="h-radar h-sm" id="hudRadar" data-block="radar"><canvas></canvas></div>'
-    + `<div class="h-chips h-sm" id="hudChips" data-block="chips">${'<div class="h-chip"><i></i><span></span></div>'.repeat(CHIPS)}</div>`
+    + `<div class="h-chips h-sm" id="hudChips" data-block="chips">${'<div class="h-chip"><i></i><span></span></div>'.repeat(CHIPS)}<div class="h-perks" id="hudPerks">`
+    + PERK_IDS.map((id) => `<span class="h-perk" data-perk="${id}" style="--tint:${hex(PERKS[id].tint)}"><span>${PERKS[id].name}</span><b></b></span>`).join('') + '</div></div>'
     + `<div class="h-sys h-sa">${sys('board', 'Scores')}${sys('pause', 'Pause')}</div>`
     + `<div class="h-feed h-sa" id="hudFeed" data-block="feed">${line.repeat(FEED)}</div>`;
 }
 function tplDash() {
   return '<div class="h-dash" id="hudDash"><div class="h-vitals" id="hudVitals" data-block="vitals"><b id="hudHp">100</b>'
     + '<div class="h-hpw"><span class="h-shn" id="hudShieldN"></span><div class="h-shb"><i id="hudShield"></i></div>'
-    + '<div class="h-hpb"><i class="h-trail" id="hudHpTrail"></i><i class="h-fill" id="hudHpFill"></i><i class="h-flash" id="hudHpFlash"></i></div></div>'
+    + '<div class="h-hpb"><i class="h-trail" id="hudHpTrail"></i><i class="h-fill" id="hudHpFill"></i><i class="h-flash" id="hudHpFlash"></i>' + ic('plus', 'h-heal') + '</div></div>'
     + `<span class="h-en">${ic('bolt')}<span id="hudEnergyN">0</span></span><div class="h-cells" id="hudEnergy">${'<i></i>'.repeat(RULES.energyMax)}</div></div>`
     + `<div class="h-ammo" id="hudAmmo" data-block="ammo" data-act="swap" role="button" aria-label="Swap blaster">${ic('pulse', 'h-gun')}<div class="h-mag"><b id="hudMag">0</b><span id="hudMagMax">/0</span></div>`
     + `<i class="h-mkt" id="hudMarkTag"></i><span class="h-wn"><span id="hudWeapon"></span><i class="h-mk" id="hudMark"></i></span><span class="h-alt">${ic('swapar', 'h-sw')}${ic('scatter')}<span id="hudAltMag">0</span></span><i class="h-rbar" id="hudAmmoBar"></i></div></div>`;
@@ -138,11 +149,13 @@ function tplOverlays() {
   const th = '<div class="h-bd-th"><span class="h-tn"><span></span><b></b></span><em>Tags</em><em>Downs</em><em>Assists</em><em>Score</em></div>';
   const row = '<div class="h-bd-row"><i class="h-rk"></i><span class="h-nm"><span></span><em></em></span><b></b><b></b><b></b><b class="h-sc"></b></div>';
   const tab = `<div class="h-bd-tab">${th}${row.repeat(ROWS)}</div>`;
-  return '<div class="h-respawn" id="hudRespawn" data-block="respawn"><span class="h-lab" id="hudRsLab">Tagged by</span><b class="h-by" id="hudRsBy"></b>'
+  return '<div class="h-respawn" id="hudRespawn" data-block="respawn"><b class="h-out">Out this round</b>'
+    + '<span class="h-who"><span class="h-lab" id="hudRsLab">Tagged by</span><b class="h-by" id="hudRsBy"></b></span>'
     + `<span class="h-how">${ic('pulse', 'h-gl')}<span id="hudRsHow"></span><em>Headshot</em></span>`
-    + '<span class="h-in"><span>Back in</span><b id="hudRsN">0</b></span><span class="h-bar"><i id="hudRsBar"></i></span></div>'
+    + '<span class="h-in"><span id="hudRsInLab">Back in</span><b id="hudRsN">0</b></span><span class="h-bar"><i id="hudRsBar"></i></span></div>'
     + '<div class="h-count" id="hudCount"><b></b></div>'
     + '<div class="h-brief" id="hudBrief" data-block="brief"><b></b><span></span><em></em></div>'
+    + '<div class="h-end" id="hudEnd" data-block="end"><b id="hudEndT"></b><span id="hudEndS"></span></div>'
     + `<div class="h-board" id="hudBoard"><div class="h-bd-head"><b></b><span></span><i></i></div><div class="h-bd-tabs">${tab}${tab}</div><div class="h-bd-foot"></div></div>`;
 }
 
@@ -168,10 +181,12 @@ function freshState() {
     weapon: '', gun: null, boostAt: 0, alt: '', mag: -1, altMag: -1, reload: -2,
     blindFrom: 0, blindUntil: 0, blind: -1,
     tgtId: null, tgtHp: -1, tgtM: -1, confirmUntil: 0,
-    promptKind: '', needUntil: 0, needTxt: '',
+    promptKind: '', needUntil: 0, needTxt: '', sightN: 0, sightAt: -9, sightUntil: 0, sightQuiet: 0,
     alertIdx: -1, alertM: -1, alertTm: -1, alertRot: 999, warnRot: 999, warnOn: false,
     clock: -1, respawnN: -1, respawnBar: -1, cdN: -99, goUntil: 0, killer: null,
     b1: -1, b2: -1, boardOn: false, moveUntil: 0, qHead: 0, qLen: 0, toastUntil: 0, toastAt: 0,
+    one: false, inN: 0, in1: 0, in2: 0, sz1: 0, sz2: 0, downAt: 0, watch: false, endAt: 0,
+    bossId: null, bossHp: -1, bossSeen: false, tipUntil: 0, pickN: -1, pickBar: -1, perkN: 0, chipMax: CHIPS,
   });
 }
 
@@ -201,9 +216,10 @@ const KF = {
   gain: [{ transform: 'scale(1.7)', backgroundColor: '#fff' }, { transform: 'scale(1)', backgroundColor: HOT }],
   nudge: [{ transform: 'translateX(0)' }, { transform: 'translateX(-4px)' }, { transform: 'translateX(4px)' }, { transform: 'translateX(-2px)' }, { transform: 'translateX(0)' }],
   swap: [{ opacity: 0.2, transform: 'translateY(5px)' }, { opacity: 1, transform: 'translateY(0)' }],
-  banner: [{ opacity: 0, transform: 'scale(1.4)' }, { opacity: 1, transform: 'scale(1)', offset: 0.07 }, { opacity: 1, transform: 'scale(1)', offset: 0.86 }, { opacity: 0, transform: 'translateY(-6px)' }],
+  banner: [{ opacity: 0, transform: 'scale(1.16)' }, { opacity: 1, transform: 'scale(1)', offset: 0.07 }, { opacity: 1, transform: 'scale(1)', offset: 0.86 }, { opacity: 0, transform: 'translateY(4px)' }],
   line: [{ opacity: 0, transform: 'translateY(4px)' }, { opacity: 1, transform: 'translateY(0)', offset: 0.07 }, { opacity: 1, transform: 'translateY(0)', offset: 0.88 }, { opacity: 0, transform: 'translateY(0)' }],
   count: [{ opacity: 0, transform: 'translate(-50%,-50%) scale(1.7)' }, { opacity: 1, transform: 'translate(-50%,-50%) scale(1)' }],
+  end: [{ opacity: 0, transform: 'scale(1.5)' }, { opacity: 1, transform: 'scale(1)' }],
 };
 
 // ---------------------------------------------------------------- init
@@ -218,6 +234,9 @@ function collect() {
     alert: $('hudAlert'), alertUse: useOf(q('#hudAlert .h-gl')), alertTxt: q('#hudAlert .h-t'), alertM: q('#hudAlert .h-m'), alertDir: q('#hudAlert .h-dir'), alertTm: q('#hudAlert .h-tm'),
     prompt: $('hudPrompt'), promptKey: q('#hudPrompt kbd'), promptTxt: q('#hudPrompt span'),
     say: $('hudSay'), banner: $('hudBanner'), bannerB: q('#hudBanner b'), bannerI: q('#hudBanner i'),
+    pick: $('hudPick'), pickN: $('hudPickN'), pickBar: $('hudPickBar'), boss: $('hudBoss'), bossName: $('hudBossName'), bossFill: $('hudBossFill'),
+    inN: $('hudInN'), ins: [null, all('#hudIn1 i'), all('#hudIn2 i')], perks: all('.h-perk').map((node) => ({ node, n: node.querySelector('b') })),
+    rsInLab: $('hudRsInLab'), end: $('hudEnd'), endT: $('hudEndT'), endS: $('hudEndS'),
     toast: $('hudToast'), toastUse: useOf($('hudToast')), toastVal: q('#hudToast b'), toastTxt: q('#hudToast span'), toastMore: q('#hudToast em'),
     score: $('hudScore'), clock: $('hudClock'), cap: $('hudCap'), zone: $('hudZone'), zonePips: all('#hudZone .h-pip'),
     ffaRank: $('hudFfaRank'), ffaTags: $('hudFfaTags'), ffaLab: $('hudFfaLab'), ffaRival: $('hudFfaRival'), ffaRivalTags: $('hudFfaRivalTags'),
@@ -276,7 +295,8 @@ function bindBus() {
   bus.on('hitconfirm', onHit); bus.on('damage', onDamage); bus.on('kill', onKill);
   bus.on('streak', onStreak); bus.on('say', onSay); bus.on('wave', onWave);
   bus.on('gadget', onGadget); bus.on('boom', onBoom); bus.on('blind', onBlind);
-  bus.on('drop', onDrop); bus.on('energy', onEnergy); bus.on('dry', onDry); bus.on('spawn', onSpawn);
+  bus.on('drop', onDrop); bus.on('energy', onEnergy); bus.on('dry', onDry); bus.on('spawn', onSpawn); bus.on('perk', onPerk);
+  bus.on('shot', onShot);
 }
 
 // ---------------------------------------------------------------- bus events (feedback starts in the same frame)
@@ -285,20 +305,27 @@ const live = () => !!root && (G.phase === 'play' || G.phase === 'countdown');
 function onPhase(e) {
   if (!root || !e) return;
   if (e.to === 'countdown' || (e.to === 'play' && e.from !== 'countdown')) resetMatchView();
+  if (e.to !== 'countdown' && e.to !== 'play') leaveMatch(e);
   if (e.to === 'play') S.boostAt = G.now + 0.6;              // a moment after "Go": the match has set G.self.boosts by then
   if (e.to === 'play' && e.from === 'countdown') {
     S.goUntil = G.now + 0.9; flag(el.count, 'is-go', true); flag(el.count, 'is-wait', false);
     put(el.countN, 'Go'); play(el.countN, KF.count, 200);
   }
 }
+/** The match is over or left: nothing of the fight may stay on the picture (a grey view, the scope, a held scoreboard). */
+function leaveMatch(e) {
+  for (const name of ['dead', 'watch', 'aiming', 'scoped', 'boarding', 'reloading', 'paused', 'boss', 'picking', 'noheal']) flag(root, name, false);
+  S.aiming = false; S.scope = -1; S.reload = -2; S.bossId = null; S.pickN = -1; el.scope.style.opacity = 0;
+  S.endAt = e.to === 'end' ? G.now : 0;                       // for a client that does not stamp G.endAt
+}
 function resetMatchView() {
-  freshState();
+  freshState(); flag(root, 'ending', false); flag(root, 'watch', false); flag(el.respawn, 'is-dock', false);
   feed.length = 0; seenAt.clear();
   for (const a of arcs) { a.on = false; a.op = 0; a.node.style.opacity = 0; }
   for (const a of alerts) a.on = false;
   for (const g of gad) { g.until = 0; g.from = -9; }
   el.blind.style.opacity = 0; el.warnArc.style.opacity = 0;
-  for (const node of [el.say, el.banner, el.toast, el.confirm, el.hit, el.hitRing, el.hurt]) { const r = running.get(node); if (r) r.cancel(); }
+  for (const node of [el.say, el.banner, el.toast, el.confirm, el.hit, el.hitRing, el.hurt, el.end]) { const r = running.get(node); if (r) r.cancel(); }
   flag(el.count, 'is-go', false); flag(el.alert, 'is-on', false); flag(el.prompt, 'is-on', false); flag(el.target, 'is-on', false);
   renderFeed(G.now);
 }
@@ -350,12 +377,24 @@ function confirm(label, name) {
   S.confirmUntil = G.now + 1.5; play(el.confirm, KF.line, 1500, 'linear');
 }
 function onStreak(e) { if (live() && e) banner(e.label || 'Streak', e.n ? e.n + ' in a row' : ''); }
-function onWave(e) { if (live() && e) banner('Wave ' + (e.n | 0), e.count ? e.count + ' drones' : ''); }
+function onWave(e) {
+  if (!live() || !e) return;
+  if (!e.boss) { banner('Wave ' + (e.n | 0), e.count ? e.count + ' drones' : ''); return; }
+  const p = G.players.get(e.boss), b = bossOf(e.boss) || bossOf(p && p.boss);        // the boss's kind or its player id
+  banner(b ? b.name : 'Boss', 'Boss wave ' + (e.n | 0));
+}
+/** Upgrades (SPEC 13.4): the pick banner follows G.ents.wave.pick; here only the moment one is taken or the time runs out. */
+function onPerk(e) {
+  if (!live() || !e) return;
+  const p = e.op === 'take' ? own(PERKS, e.id) : null;
+  if (p) banner(p.name, p.text);
+  else if (e.op === 'gone') { put(el.say, 'No upgrade taken'); play(el.say, KF.line, 2400, 'linear'); }
+}
 function banner(text, sub) { put(el.bannerB, text); put(el.bannerI, sub); play(el.banner, KF.banner, 1900, 'linear'); }
 function onSay(e) {
   if (!live() || !e) return;
   const line = e.line;
-  if (line === 'three' || line === 'two' || line === 'one' || line === 'go' || STREAK_LINES[line]) return;
+  if (line === 'three' || line === 'two' || line === 'one' || line === 'go' || line === 'perk' || STREAK_LINES[line]) return;   // 'perk': the pick banner says it
   const text = e.text || LINES[line]; if (!text) return;
   put(el.say, text.replace(/[.!]+$/, '')); play(el.say, KF.line, 2400, 'linear');
 }
@@ -401,6 +440,29 @@ function toast(icon, val, text, more) {
   const t = queue[(S.qHead + S.qLen) % QUEUE]; t.icon = icon; t.val = val; t.text = text; t.more = more || ''; S.qLen++;
 }
 function onDry() { if (live()) play(el.ammo, KF.nudge, 200); }
+/** Real world, tags confirmed by the camera: three pulls in a row at nobody while there are people to tag, and the
+ *  prompt says why nothing happens (SPEC 13.10). Hitting a drone or a turret is not a miss. */
+function onShot(e) {
+  if (!e || !e.mine || e.pellet || !live() || G.world !== 'ar' || G.set.hit === 'gps') return;       // one count per pull
+  const now = G.now, struck = !!e.hit && (e.hit.kind === 'player' || e.hit.kind === 'turret');
+  if (struck || !G.pose || G.pose.seen !== false || !someoneToTag() || droneInView(G.self)) { S.sightN = 0; return; }
+  if (now - S.sightAt > SIGHT_GAP) S.sightN = 0;
+  S.sightAt = now;
+  if (++S.sightN >= SIGHT_PULLS && now >= S.sightQuiet) { S.sightUntil = now + SIGHT_SHOW; S.sightQuiet = now + SIGHT_QUIET; S.sightN = 0; }
+}
+const SIGHT_PULLS = 3, SIGHT_GAP = 3, SIGHT_SHOW = 2.4, SIGHT_QUIET = 8;      // pulls, seconds between them, seconds shown, seconds until it may show again
+function someoneToTag() {
+  for (const p of G.players.values()) if (!p.bot && !p.isMe && p.alive && !p.away && p.foe) return true;
+  return false;
+}
+/** A hostile drone in the picture: the pull was probably meant for it, not for a person. */
+function droneInView(s) {
+  for (const p of G.players.values()) {
+    if (!(p.bot > 0) || !p.alive || !p.foe) continue;
+    if (Math.abs(angDiff(bearing(s.x, s.z, p.x, p.z), s.yaw)) < (S.hfov || 30)) return true;
+  }
+  return false;
+}
 function onSpawn(e) { if (e && (e.me || e.id === G.meId)) { S.killer = null; S.blindUntil = 0; } }
 
 // ---------------------------------------------------------------- relations and colours
@@ -433,7 +495,7 @@ function fovV(w, ads) {
 // ---------------------------------------------------------------- frame update
 function update(dt, now) {
   if (!root) return;
-  if (!(G.phase === 'play' || G.phase === 'countdown')) return;
+  if (!(G.phase === 'play' || G.phase === 'countdown')) { tickEnd(now); return; }
   const s = G.self; if (!s) return;
   const w = WEAPONS[s.weapon] || WEAPONS.pulse, ads = clamp(s.ads || 0, 0, 1);
   syncFlags(s, now);
@@ -444,7 +506,7 @@ function update(dt, now) {
   tickVitals(s, dt, now); tickAmmo(s, w, now); tickGadgets(s, now);
   tickBlind(s, now); tickArcs(s, now);
   tickTarget(s, now); tickAlert(s, now); tickPrompt(s, now); tickToast(now);
-  tickRespawn(s, now); tickCountdown(now); tickClock();
+  tickRespawn(s, now); tickCountdown(now); tickClock(); tickBoss(now); tickPick();
   if (S.boostAt && now >= S.boostAt) { S.boostAt = 0; boostLine(s); }
   if (now >= S.slowAt) { S.slowAt = now + 0.25; tickSlow(s, now); }
   if (now >= S.sightAt) { S.sightAt = now + 0.1; tickSight(s, now); }
@@ -459,7 +521,8 @@ function syncFlags(s, now) {
   re = flag(root, 'simple', cfg.controls !== 'pro') || re;
   flag(root, 'noradar', !cfg.radar);
   if (re) S.layout = true;
-  flag(root, 'dead', !s.alive && playing); flag(root, 'cd', !playing); flag(root, 'paused', G.paused);
+  flag(root, 'dead', !s.alive && playing); flag(root, 'cd', !playing); flag(root, 'paused', G.paused); flag(root, 'ending', false);
+  S.one = oneLife(G.set); flag(root, 'one', S.one); flag(root, 'noheal', !!G.noHeal && playing);
   if (G.set.mode !== S.mode) { S.mode = G.set.mode; root.dataset.mode = S.mode; S.slowAt = 0; S.layout = true; }
   flag(el.fire, 'is-held', inp.fire && s.alive && playing);
   flag(el.ads, 'is-on', s.adsOn || inp.ads);
@@ -526,7 +589,7 @@ function tickScope(s, w, ads, now) {
     el.scope.style.opacity = q; el.scope.style.transform = 'scale(' + (1.16 - 0.16 * q).toFixed(3) + ')';
   }
   if (q <= 0) return;
-  const t = s.target, m = t ? Math.round(t.dist) : s.aim && s.aim.ok ? Math.round(s.aim.dist) : -1;
+  const t = s.target, m = t ? Math.round(Lock.on(t.id) ? Lock.dist : t.dist) : s.aim && s.aim.ok ? Math.round(s.aim.dist) : -1;
   if (m !== S.scopeM) { S.scopeM = m; el.scopeM.textContent = m < 0 ? '--- m' : m + ' m'; }
   if (w.id !== S.scopeX) { S.scopeX = w.id; el.scopeX.textContent = w.zoom.toFixed(1) + 'x'; }
 }
@@ -546,6 +609,7 @@ function tickVitals(s, dt, now) {
   if (S.trail > hp && now > S.trailHold) S.trail = Math.max(hp, S.trail - 75 * dt);
   const tq = Math.round(Math.min(RULES.hp, Math.max(S.trail, hp)) * 2);
   if (tq !== S.trailQ) { S.trailQ = tq; el.hpTrail.style.transform = 'scaleX(' + tq / (2 * RULES.hp) + ')'; }
+  flag(el.vitals, 'is-heal', !!s.healing && !!s.alive);
   const sh = Math.max(0, Math.round(s.shield || 0));
   if (sh !== S.shield) {
     S.shield = sh; flag(el.vitals, 'is-sh', sh > 0);
@@ -627,13 +691,17 @@ function tickTarget(s, now) {
   if (t) {
     const p = G.players.get(t.id);
     let hp = 0, name = 'Turret';
-    if (p) { hp = clamp((p.hp || 0) / RULES.hp, 0, 1); name = p.name; } else { const tu = findTurret(t.id); hp = tu ? clamp(tu.hp / GADGETS.turret.hp, 0, 1) : 1; }
-    if (t.id !== S.tgtId) { S.tgtId = t.id; put(el.tgtName, name); }
-    const hq = Math.round(hp * 40), m = Math.round(t.dist || 0);
+    if (p) { hp = clamp((p.hp || 0) / (p.hpMax || RULES.hp), 0, 1); name = p.name; } else { const tu = findTurret(t.id); hp = tu ? clamp(tu.hp / GADGETS.turret.hp, 0, 1) : 1; }
+    if (t.id !== S.tgtId) {
+      const perk = p ? own(PERKS, p.perk) : null;             // an upgrade target: its name and what it does, no health bar
+      S.tgtId = t.id; S.tgtM = -1; put(el.tgtName, perk ? perk.name : name); flag(el.target, 'is-perk', !!perk);
+      if (perk) { put(el.tgtM, perk.text); el.target.style.setProperty('--tint', hex(perk.tint)); S.tgtM = -2; }
+    }
+    const hq = Math.round(hp * 40), m = S.tgtM === -2 ? -2 : Math.round(t.dist || 0);
     if (hq !== S.tgtHp) { S.tgtHp = hq; el.tgtBar.style.transform = 'scaleX(' + hq / 40 + ')'; }
-    if (m !== S.tgtM) { S.tgtM = m; el.tgtM.textContent = m + ' m'; }
+    if (m !== S.tgtM) { S.tgtM = m; put(el.tgtM, m + ' m'); }
   }
-  flag(el.target, 'is-on', !!t);
+  flag(el.target, 'is-on', !!t && !Lock.on(t.id));          // a friend whose plate hangs over them in the picture needs no second label (SPEC 13.10)
 }
 function findTurret(id) { const list = (G.ents && G.ents.turrets) || []; for (let i = 0; i < list.length; i++) if (list[i].id === id) return list[i]; return null; }
 
@@ -663,15 +731,16 @@ function tickAlert(s, now) {
 }
 function tickPrompt(s, now) {
   let kind = '';
-  if (S.alertIdx < 0 && s.alive && G.phase === 'play') kind = now < S.needUntil ? 'energy' : S.mag === 0 && S.reload < 0 ? 'reload' : '';
+  if (S.alertIdx < 0 && s.alive && G.phase === 'play') kind = now < S.needUntil ? 'energy' : S.mag === 0 && S.reload < 0 ? 'reload' : now < S.sightUntil ? 'sight' : '';
   if (kind === S.promptKind) return;
   S.promptKind = kind; flag(el.prompt, 'is-on', !!kind);
   if (kind === 'reload') { put(el.promptKey, 'R'); put(el.promptTxt, 'Reload'); }
   if (kind === 'energy') { put(el.promptKey, ''); put(el.promptTxt, S.needTxt); }
+  if (kind === 'sight') { put(el.promptKey, ''); put(el.promptTxt, 'No player in your sights'); }
 }
 function tickToast(now) {
   if (!S.qLen || now < S.toastAt + 0.9) return;
-  if ((S.alertIdx >= 0 || S.promptKind) && root.classList.contains('tight')) return;      // short stage: the warning line owns that strip
+  if ((S.alertIdx >= 0 || S.promptKind || (S.downAt && !S.watch)) && root.classList.contains('tight')) return;      // short stage: the warning line or the card owns that strip
   const t = queue[S.qHead]; S.qHead = (S.qHead + 1) % QUEUE; S.qLen--;
   use(el.toastUse, t.icon); put(el.toastVal, t.val); put(el.toastTxt, t.text); put(el.toastMore, t.more); flag(el.toast, 'is-cash', t.icon === 'cash');
   S.toastAt = now; play(el.toast, KF.line, 2100, 'linear');
@@ -679,18 +748,69 @@ function tickToast(now) {
 
 // ---------------------------------------------------------------- respawn, countdown, clock
 function tickRespawn(s, now) {
-  if (s.alive || G.phase !== 'play') { S.respawnN = -1; return; }
-  const k = S.killer, out = G.set.mode === 'horde' && (s.lives | 0) <= 0;
-  flag(el.respawn, 'is-out', out);
+  if (s.alive || G.phase !== 'play') { S.respawnN = -1; S.downAt = 0; watching(false); return; }
+  if (!S.downAt) S.downAt = now;
+  const k = S.killer, one = S.one, out = G.set.mode === 'horde' && (s.lives | 0) <= 0;
+  flag(el.respawn, 'is-out', out); flag(el.respawn, 'is-one', one);
   if (out) { put(el.rsLab, 'Out of lives'); put(el.rsBy, 'Stand by'); put(el.rsHow, 'Your squad fights on'); flag(el.respawn, 'is-head', false); flag(el.respawn, 'is-plain', true); return; }
-  const src = k ? k.src : null, name = k ? k.name : s.killedBy;
-  put(el.rsLab, name ? 'Tagged by' : 'Down'); put(el.rsBy, name || (src ? 'Your own ' + srcName(src).toLowerCase() : 'Tagged'));
-  put(el.rsHow, src ? srcName(src) : 'Blaster'); use(el.rsUse, srcIcon(src)); flag(el.rsGl, 'is-sq', !!src && !WEAPONS[src]);
-  flag(el.respawn, 'is-head', !!(k && k.head)); flag(el.respawn, 'is-plain', false);
+  const src = k ? k.src : null, name = k ? k.name : s.killedBy, late = one && !name && !src;      // came in while the round was running
+  put(el.rsLab, late ? '' : name ? 'Tagged by' : 'Down'); put(el.rsBy, late ? '' : name || (src ? 'Your own ' + srcName(src).toLowerCase() : 'Tagged'));
+  put(el.rsHow, late ? 'You join the next round' : src ? srcName(src) : 'Blaster'); use(el.rsUse, srcIcon(src)); flag(el.rsGl, 'is-sq', !!src && !WEAPONS[src]);
+  flag(el.respawn, 'is-head', !!(k && k.head)); flag(el.respawn, 'is-plain', late);
+  put(el.rsInLab, one ? 'still in' : 'Back in');
+  if (one) {                                                 // out for the round: who is left, and after a moment the card makes room to watch
+    if (S.inN !== S.respawnN) { S.respawnN = S.inN; el.rsN.textContent = S.inN; }
+    watching(now - S.downAt > OUT_CARD); return;
+  }
   const left = Math.max(0, (s.respawnAt || 0) - now), n = Math.ceil(left);
   if (n !== S.respawnN) { S.respawnN = n; el.rsN.textContent = n; }
   const q = Math.round(clamp(1 - left / RULES.respawn, 0, 1) * 60);
   if (q !== S.respawnBar) { S.respawnBar = q; el.rsBar.style.transform = 'scaleX(' + q / 60 + ')'; }
+}
+function watching(on) { if (on !== S.watch) { S.watch = on; flag(root, 'watch', on); flag(el.respawn, 'is-dock', on); } }
+
+// ---------------------------------------------------------------- boss bar, upgrade pick, the end moment
+function tickBoss(now) {
+  const w = G.ents && G.ents.wave, p = w && w.boss != null ? G.players.get(w.boss) : null, on = !!p && !!p.alive && G.phase === 'play';
+  flag(root, 'boss', on);
+  if (!on) { S.bossId = null; return; }
+  if (p.id !== S.bossId) {
+    const b = bossOf(p.boss);
+    S.bossId = p.id; S.bossHp = -1; put(el.bossName, p.name || (b ? b.name : 'Boss'));
+    el.boss.style.setProperty('--tint', b ? hex(b.tint) : HOSTILE.hex);
+    if (!S.bossSeen) { S.bossSeen = true; S.tipUntil = now + BOSS_TIP; }
+  }
+  flag(el.boss, 'is-tip', now < S.tipUntil);
+  const q = Math.round(clamp((p.hp || 0) / (p.hpMax || RULES.hp), 0, 1) * 200);
+  if (q !== S.bossHp) { S.bossHp = q; el.bossFill.style.transform = 'scaleX(' + q / 200 + ')'; }
+}
+function tickPick() {
+  const w = G.ents && G.ents.wave, left = w && G.phase === 'play' ? +w.pick || 0 : 0, n = left > 0 ? Math.ceil(left) : 0;
+  if (n !== S.pickN) { S.pickN = n; flag(root, 'picking', n > 0); if (n > 0) put(el.pickN, n + ' s'); }
+  if (n <= 0) return;
+  const q = Math.round(clamp(left / PICK_S, 0, 1) * 60);
+  if (q !== S.pickBar) { S.pickBar = q; el.pickBar.style.transform = 'scaleX(' + q / 60 + ')'; }
+}
+/** The win / lose moment: for END_MOMENT s after the result the HUD stays over the live view, controls hidden (SPEC 13.5). */
+function tickEnd(now) {
+  const at = G.phase === 'end' && G.result ? G.endAt || S.endAt : 0, on = at > 0 && now - at < END_MOMENT;
+  if (flag(root, 'ending', on) && on) showEnd(G.result);
+}
+function showEnd(r) {
+  if (G.self) tickSlow(G.self, G.now);                       // the last score, as the result left it
+  const m = (MODE_IDS.indexOf(r.mode) >= 0 ? MODES[r.mode] : MODES[G.set.mode]) || MODES.ffa, w = r.winner || {}, board = Array.isArray(r.board) ? r.board : [];
+  const mine = G.players.get(G.meId);
+  let team = mine ? mine.team | 0 : 0, humans = 0, drones = 0;
+  for (let i = 0; i < board.length; i++) { const row = board[i]; if (!row) continue; if (row.bot) drones++; else humans++; if (row.id === G.meId) team = row.team | 0; }
+  const said = r.outcome === 'win' || r.outcome === 'lose' || r.outcome === 'draw' ? r.outcome : '';      // Client's verdict, the one the results show
+  const kind = m.coop ? 'wave' : said || (w.draw ? 'draw' : (m.teams ? !!w.team && w.team === team : w.id != null && w.id === G.meId) ? 'win' : 'lose');
+  put(el.endT, kind === 'wave' ? (r.waves > 0 ? 'Wave ' + (r.waves | 0) : 'Over') : kind === 'win' ? 'Victory' : kind === 'lose' ? 'Defeat' : r.reason === 'quit' ? 'Match ended' : 'Draw');
+  let line = m.name + ' · ' + humans + (humans === 1 ? ' player' : ' players');
+  if (drones) line += ' · ' + drones + (drones === 1 ? ' drone' : ' drones');
+  if (m.coop && r.bosses > 0) line += ' · ' + (r.bosses | 0) + (r.bosses === 1 ? ' boss down' : ' bosses down');
+  put(el.endS, line);
+  flag(el.end, 'is-win', kind === 'win'); flag(el.end, 'is-lose', kind === 'lose');
+  play(el.end, KF.end, 380);
 }
 function tickCountdown(now) {
   if (G.phase === 'countdown') {
@@ -713,7 +833,7 @@ function boostLine(s) {
 }
 function brief() {
   const m = MODES[G.set.mode] || MODES.ffa, p = G.players.get(G.meId), team = p && m.teams ? p.team | 0 : 0;
-  put(el.briefB, m.name); put(el.briefT, m.desc);
+  put(el.briefB, m.name); put(el.briefT, !oneLife(G.set) ? m.desc : m.teams ? 'One life each. Last team standing wins.' : 'One life each. Last one standing wins.');
   put(el.briefE, team ? 'You are ' + TEAM[team].name : '');
   flag(el.briefE, 'h-t1', team === 1); flag(el.briefE, 'h-t2', team === 2);
 }
@@ -731,7 +851,7 @@ function tickSlow(s, now) {
   S.drones = bots;
   const tur = (G.ents && G.ents.turrets) || []; S.myTurret = false;
   for (let i = 0; i < tur.length; i++) if (tur[i].owner === G.meId) S.myTurret = true;
-  sideColours(); tickScore(s); tickChips(s);
+  sideColours(); tickScore(s); tickPerks(); tickChips(s);
   if (feed.length && now - feed[0].t > FEED_LIFE) feed.shift();
   renderFeed(now);
   if (S.boardOn) fillBoard();
@@ -739,8 +859,21 @@ function tickSlow(s, now) {
 }
 function tickScore(s) {
   const mode = G.set.mode, m = MODES[mode] || MODES.ffa;
+  if (S.one) countIn();
   if (mode === 'horde') scoreHorde(s); else if (m.teams) scoreTeam(m, mode === 'zone'); else scoreFfa(m);
 }
+/** One-life rounds: who is still in, all together and a side. */
+function countIn() {
+  let n = 0, a = 0, b = 0, sa = 0, sb = 0;
+  for (let i = 0; i < plist.length; i++) {
+    const p = plist[i], t = p.team | 0;
+    if (t === 1) sa++; else if (t === 2) sb++;
+    if (!p.alive) continue;
+    n++; if (t === 1) a++; else if (t === 2) b++;
+  }
+  S.inN = n; S.in1 = a; S.in2 = b; S.sz1 = sa; S.sz2 = sb;
+}
+function inPips(list, size, n) { for (let i = 0; i < list.length; i++) { flag(list[i], 'is-on', i < size); flag(list[i], 'is-in', i < n); } }
 function scoreFfa(m) {
   const meP = G.players.get(G.meId), mine = meP ? meP.k | 0 : 0;
   let rank = 1, best = null;
@@ -753,15 +886,20 @@ function scoreFfa(m) {
   put(el.ffaTags, mine);
   put(el.ffaLab, rank === 1 ? 'Runner-up' : 'Leader');
   put(el.ffaRival, best ? best.name : 'No rivals'); put(el.ffaRivalTags, best ? best.k | 0 : '');
-  put(el.cap, 'First to ' + m.limit);
+  put(el.cap, S.one ? 'One life' : 'First to ' + m.limit);
+  if (S.one) put(el.inN, S.inN);
 }
 function scoreTeam(m, zone) {
   const a = G.teamScore[1] | 0, b = G.teamScore[2] | 0, lim = m.limit || 1, meP = G.players.get(G.meId), team = meP ? meP.team | 0 : 0;
+  flag(el.t1Name, 'is-me', team === 1); flag(el.t2Name, 'is-me', team === 2);
+  if (S.one) {                                               // the big numbers are the players still in, a pip for everyone on the side
+    put(el.t1, S.in1); put(el.t2, S.in2); inPips(el.ins[1], S.sz1, S.in1); inPips(el.ins[2], S.sz2, S.in2);
+    put(el.cap, 'One life'); return;
+  }
   put(el.t1, a); put(el.t2, b);
   const fa = Math.round(clamp(a / lim, 0, 1) * 100), fb = Math.round(clamp(b / lim, 0, 1) * 100);
   if (fa !== S.b1) { S.b1 = fa; el.b1.style.transform = 'scaleX(' + fa / 100 + ')'; }
   if (fb !== S.b2) { S.b2 = fb; el.b2.style.transform = 'scaleX(' + fb / 100 + ')'; }
-  flag(el.t1Name, 'is-me', team === 1); flag(el.t2Name, 'is-me', team === 2);
   put(el.cap, 'First to ' + lim);
   if (!zone) return;
   const z = G.ents && G.ents.zone, pips = z ? Math.round(clamp(z.prog || 0, 0, 1) * 4) : 0;
@@ -778,6 +916,7 @@ function scoreHorde(s) {
 }
 function tickChips(s) {
   const ar = G.world === 'ar', cfg = G.cfg || {}, inp = G.input || {}, pose = G.pose || {};
+  S.chipMax = !S.perkN ? CHIPS : cfg.controls === 'pro' ? 4 : ar ? CHIPS : S.perkN > 2 ? 1 : 2;      // upgrade chips share the column down to the Scope button: the least urgent notes make room
   const sh = S.short, level = G.role === 'solo' && G.set.mode !== 'horde' ? BOT_LEVELS[G.set.botLevel] : null;
   let n = 0;
   if (G.net && G.net.status === 'reconnecting') chip(n++, sh ? 'No link' : 'Reconnecting', 'warn');
@@ -794,10 +933,20 @@ function tickChips(s) {
   }
   if (pro && S.drones) chip(n++, level && !sh ? 'Drones · ' + level.name : 'Drones', '');
   if (pro && cfg.aimAssist && inp.touch && (!ar || S.drones)) chip(n++, sh ? 'Assist' : 'Aim assist', 'ok');
-  for (let i = n; i < CHIPS; i++) flag(el.chips[i].node, 'is-on', false);
+  for (let i = Math.min(n, S.chipMax); i < CHIPS; i++) flag(el.chips[i].node, 'is-on', false);
+}
+/** Upgrades the squad owns (Last Stand): a chip each, with how often it was taken. */
+function tickPerks() {
+  const w = G.ents && G.ents.wave, have = w && w.perks;
+  let kinds = 0;
+  for (let i = 0; i < PERK_IDS.length; i++) {
+    const c = el.perks[i], n = have ? have[PERK_IDS[i]] | 0 : 0;
+    flag(c.node, 'is-on', n > 0); if (n > 0) { put(c.n, n); kinds++; }
+  }
+  S.perkN = kinds;
 }
 function chip(i, text, tone) {
-  if (i >= CHIPS) return;
+  if (i >= S.chipMax) return;
   const c = el.chips[i]; put(c.txt, text);
   flag(c.node, 'is-on', true); flag(c.node, 'is-ok', tone === 'ok'); flag(c.node, 'is-warn', tone === 'warn'); flag(c.node, 'is-hot', tone === 'hot');
 }
@@ -813,14 +962,14 @@ function renderFeed(now) {
 }
 function relClass(node, r) { flag(node, 'is-me', r === 'me'); flag(node, 'is-fr', r === 'fr'); flag(node, 'is-fo', r === 'fo'); }
 
-const byScore = (a, b) => (b.score | 0) - (a.score | 0) || (b.k | 0) - (a.k | 0) || (a.d | 0) - (b.d | 0);
+const byScore = (a, b) => (S.one ? !!b.alive - !!a.alive : 0) || (b.score | 0) - (a.score | 0) || (b.k | 0) - (a.k | 0) || (a.d | 0) - (b.d | 0);
 function fillBoard() {
   const mode = G.set.mode, m = MODES[mode] || MODES.ffa, w = G.ents && G.ents.wave;
   bufA.length = 0; bufB.length = 0;
   for (let i = 0; i < plist.length; i++) { const p = plist[i]; if (mode === 'horde' && p.bot) continue; (m.teams && p.team === 2 ? bufB : bufA).push(p); }
   bufA.sort(byScore); bufB.sort(byScore);
   fillTab(el.tabs[0], bufA, m.teams ? 1 : 0, true); fillTab(el.tabs[1], bufB, m.teams ? 2 : 0, m.teams);
-  put(el.bdTitle, m.name); put(el.bdSub, mode === 'horde' ? 'Wave ' + (w ? w.n | 0 : 1) : 'First to ' + m.limit); put(el.bdClock, fmtClock(G.clock.left || 0));
+  put(el.bdTitle, m.name); put(el.bdSub, mode === 'horde' ? 'Wave ' + (w ? w.n | 0 : 1) : S.one ? 'One life' : 'First to ' + m.limit); put(el.bdClock, fmtClock(G.clock.left || 0));
   put(el.bdFoot, mode === 'horde' && w ? (w.left | 0) + ' drones left' : G.net && G.net.code && G.role !== 'solo' ? 'Match code ' + G.net.code : '');
 }
 function fillTab(tab, list, team, show) {
@@ -830,7 +979,7 @@ function fillTab(tab, list, team, show) {
   for (let i = 0; i < ROWS; i++) {
     const r = tab.rows[i], p = list[i];
     flag(r.node, 'is-on', !!p); if (!p) continue;
-    put(r.rk, i + 1); put(r.nm, p.name); put(r.tag, p.away ? 'Away' : p.bot ? 'Drone' : '');
+    put(r.rk, i + 1); put(r.nm, p.name); put(r.tag, p.away ? 'Away' : S.one && !p.alive ? 'Out' : p.bot ? 'Drone' : '');
     put(r.t, p.k | 0); put(r.d, p.d | 0); put(r.a, p.a | 0); put(r.sc, p.score | 0);
     flag(r.node, 'is-me', rel(p) === 'me'); flag(r.node, 'is-away', !!p.away); flag(r.node, 'is-down', !p.alive);
   }
@@ -840,7 +989,7 @@ function fillTab(tab, list, team, show) {
 function tickSight(s, now) {
   const sim = G.world === 'sim';
   for (let i = 0; i < plist.length; i++) {
-    const p = plist[i]; if (!p.alive || rel(p) !== 'fo') continue;
+    const p = plist[i]; if (!p.alive || p.perk || rel(p) !== 'fo') continue;
     const px = p.rx != null ? p.rx : p.x, pz = p.rz != null ? p.rz : p.z, dx = px - s.x, dz = pz - s.z;
     if (!(dx * dx + dz * dz <= SEEN_RANGE * SEEN_RANGE)) continue;
     if (Math.abs(angDiff(bearing(s.x, s.z, px, pz), s.yaw)) > S.hfov) continue;
@@ -922,7 +1071,7 @@ function radarEnts(s, now) {
 function radarPlayers(s, now, ar) {
   const g = rd.g, d = rd.d;
   for (let i = 0; i < plist.length; i++) {
-    const p = plist[i]; if (!p.alive) continue;
+    const p = plist[i]; if (!p.alive || p.perk) continue;
     const r = rel(p); if (r === 'me' || !r) continue;
     const px = p.rx != null ? p.rx : p.x, pz = p.rz != null ? p.rz : p.z; if (px == null || pz == null) continue;
     let ping = 0;

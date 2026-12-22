@@ -4,9 +4,12 @@
 // (ground: blob shadows + rings; overlay: glows, sparks, nameplates, markers; bubbles: shields).
 // Two detail levels per rig (chamfered / plain), picked by distance and R.quality; rigs are pooled; poses are
 // solved procedurally every frame (gait from distance travelled, two-bone IK for arms and legs).
+// Real world (SPEC 11.3): drones are hover rigs (the legs make way for a thruster). Last Stand (SPEC 13.7): a boss is
+// the drone rig at its size in its tint with a wide plate; an upgrade target is a pooled hex canister with a two-line plate.
 /* global THREE */
-import { TEAM, HOSTILE, FRIENDLY, WEAPONS, RULES, SKINS } from '../core/const.js';
-import { DEG, clamp, lerp, damp, angDiff } from '../core/util.js';
+import { TEAM, HOSTILE, FRIENDLY, WEAPONS, RULES, SKINS, PERKS, bossOf } from '../core/const.js';
+import { DEG, clamp, lerp, damp, angDiff, located } from '../core/util.js';
+import { Lock } from './lock.js';
 
 // ---------------------------------------------------------------------------------------------- skeleton
 // Bind pose in actor space: feet at y 0, facing -z, right hand side = +x. Limb bones run down -y.
@@ -24,7 +27,7 @@ const BIND = [
 ];
 const L_UARM = SH_Y - EL_Y, L_FARM = EL_Y - PALM_Y, L_THIGH = HIP_Y - KNEE_Y, L_SHIN = KNEE_Y - ANK_Y;
 const BALL_Z = 0.14;                          // ball of the foot ahead of the ankle
-const K_DRONE = 0, K_OP = 1, K_MARK = 2;
+const K_DRONE = 0, K_OP = 1, K_MARK = 2, K_PERK = 3;
 // Blasters share one grip; the bodies are stretched a little so they read at range.
 const GUN_W = 1.3, GUN_H = 1.15;
 // Per weapon: selector id in the shared gun geometry, support-hand point and muzzle (gun space, -z = forward).
@@ -195,18 +198,22 @@ function prism(B, mat, pts, depth, bevel, xf) {
   commit(B, mat, P, N, I, xf);
   g.dispose();
 }
-function finish(B) {
-  const g = new THREE.BufferGeometry(), n = B.count, si = new Uint16Array(n * 4), sw = new Float32Array(n * 4);
-  for (let i = 0; i < n; i++) { si[i * 4] = B.bones[i]; sw[i * 4] = 1; }
+/** rigid = a plain mesh without bones (the upgrade canister). */
+function finish(B, rigid) {
+  const g = new THREE.BufferGeometry(), n = B.count;
   g.setAttribute('position', new THREE.Float32BufferAttribute(B.pos, 3));
   g.setAttribute('normal', new THREE.Float32BufferAttribute(B.nor, 3));
   g.setAttribute('color', new THREE.Float32BufferAttribute(B.col, 3));
   g.setAttribute('aFx', new THREE.Float32BufferAttribute(B.fx, 4));
   g.setAttribute('aSel', new THREE.Float32BufferAttribute(B.sel, 1));
-  g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(si, 4));
-  g.setAttribute('skinWeight', new THREE.Float32BufferAttribute(sw, 4));
+  if (!rigid) {
+    const si = new Uint16Array(n * 4), sw = new Float32Array(n * 4);
+    for (let i = 0; i < n; i++) { si[i * 4] = B.bones[i]; sw[i * 4] = 1; }
+    g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(si, 4));
+    g.setAttribute('skinWeight', new THREE.Float32BufferAttribute(sw, 4));
+  }
   g.setIndex(n > 65535 ? new THREE.Uint32BufferAttribute(B.idx, 1) : new THREE.Uint16BufferAttribute(B.idx, 1));
-  g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.9, 0), 1.5);   // covers every pose, incl. the collapse
+  g.boundingSphere = rigid ? new THREE.Sphere(new THREE.Vector3(0, 0, 0), 0.6) : new THREE.Sphere(new THREE.Vector3(0, 0.9, 0), 1.5);   // covers every pose, incl. the collapse
   g.userData.tris = B.idx.length / 3;
   return g;
 }
@@ -411,7 +418,56 @@ function buildDrone(B) {
     slab(B, arm, 0.014, [HIP_X - 0.056, HIP_X + 0.056, -0.228, -0.125], 0.074, [HIP_X - 0.047, HIP_X + 0.047, -0.196, -0.125], 0.012);
     slab(B, rub, 0, [HIP_X - 0.055, HIP_X + 0.055, -0.222, 0.094], 0.016, [HIP_X - 0.055, HIP_X + 0.055, -0.222, 0.094], 0);
   });
+
+  // ----- boss only (trim level 4): a crown of two blades behind the shoulders, seen from the front, and a hex
+  // reactor on the sternum
+  B.bone = CHEST; B.pick = 14;
+  bothSides(B, () => {
+    const at = [0.13, 1.4, 0.19, 0.2, 0, 0];                                     // outline: x outwards, y up; leaning back
+    prism(B, arm2, [[0, 0], [0.11, -0.03], [0.45, 0.5], [0.43, 0.66], [0.3, 0.52], [0.05, 0.2]], 0.034, 0.006, at);
+    prism(B, acc, [[0.11, -0.03], [0.45, 0.5], [0.43, 0.66], [0.405, 0.5], [0.1, 0.02]], 0.044, 0, at);
+    prism(B, glow, [[0.05, 0.2], [0.3, 0.52], [0.43, 0.66], [0.3, 0.545], [0.04, 0.226]], 0.04, 0, at);
+    slab(B, arm, 1.47, [0.2, 0.31, -0.07, 0.12], 1.535, [0.215, 0.29, -0.05, 0.1], 0.012);
+  });
+  const core = [0, 1.345, -0.2, -Math.PI / 2, 0, 0];                             // lathe axis = straight ahead
+  lathe(B, frame, [[0.082, 0, 1], [0.082, 0.026, 1], [0.058, 0.036, 1]], { seg: 6, min: 6, flat: true }, core);
+  lathe(B, glow, [[0.058, 0.03, 1], [0, 0.03, 1]], { seg: 6, min: 6, flat: true }, core);
+
+  // ----- hover rig (real world): a thruster under the pelvis; the shader hides the legs (selector 21)
+  B.bone = HIPS; B.pick = 21;
+  const th = { seg: 12, sx: 1.06, sz: 0.92, n: 2.6 };
+  lathe(B, arm, [[0.14, 0.7, 1], [0.196, 0.72, 1], [0.2, 0.78, 1], [0.165, 0.86, 1], [0.12, 0.905, 1]], th);
+  lathe(B, acc, [[0.2005, 0.728, 1], [0.207, 0.734, 1], [0.207, 0.766, 1], [0.2005, 0.772, 1]], th);
+  lathe(B, frame, [[0.082, 0.59, 1], [0.082, 0.555, 1], [0.108, 0.555, 1], [0.152, 0.71, 1]], th);
+  lathe(B, glow, [[0, 0.588, 1], [0.082, 0.588, 1]], th);
+  lathe(B, glow, [[0.084, 0.553, 1], [0.106, 0.553, 1]], th);
+  bothSides(B, () => slab(B, arm2, 0.6, [0.15, 0.166, -0.05, 0.07], 0.74, [0.196, 0.212, -0.075, 0.1], 0.006));
+  B.pick = 0;
   buildGuns(B);
+}
+
+// ---------------------------------------------------------------------------------------------- upgrade canister
+/** Short hex capsule, centred on its own origin: dark shell, a glowing band behind six rails, light at both ends and
+ *  a thin hex ring around it (selector 1) that the shader turns the other way. Our own design (SPEC 13.7). */
+function buildCanister(B) {
+  const { arm, arm2, frame, steel, acc, glow } = DM, hex = { seg: 6, min: 6, flat: true };
+  lathe(B, arm2, [[0.215, -0.26, 1], [0.215, -0.085, 1]], hex);
+  lathe(B, arm2, [[0.215, 0.085, 1], [0.215, 0.26, 1]], hex);
+  lathe(B, arm, [[0, -0.37, 1], [0.12, -0.37, 1], [0.215, -0.26, 1]], hex);
+  lathe(B, arm, [[0.215, 0.26, 1], [0.12, 0.37, 1], [0, 0.37, 1]], hex);
+  lathe(B, glow, [[0.192, -0.085, 1], [0.192, 0.085, 1]], hex);
+  for (const s of [-1, 1]) {
+    lathe(B, acc, [[0.192, s * 0.085 - 0.014, 1], [0.228, s * 0.085 - 0.014, 1], [0.228, s * 0.085 + 0.014, 1], [0.192, s * 0.085 + 0.014, 1]], hex);
+    lathe(B, acc, [[0.215, s * 0.25 - 0.012, 1], [0.222, s * 0.25 - 0.012, 1], [0.222, s * 0.25 + 0.012, 1], [0.215, s * 0.25 + 0.012, 1]], hex);
+    lathe(B, glow, s < 0 ? [[0, -0.372, 1], [0.07, -0.372, 1]] : [[0.07, 0.372, 1], [0, 0.372, 1]], hex);
+  }
+  for (let k = 0; k < 6; k++) {
+    const a = k * Math.PI / 3, x = Math.cos(a) * 0.216, z = Math.sin(a) * 0.216;
+    tube(B, steel, 0.013, 0.013, [x, -0.25, z], [x, 0.25, z], 5);
+  }
+  B.pick = 1;
+  lathe(B, glow, [[0.31, -0.011, 1], [0.345, -0.011, 1], [0.345, 0.011, 1], [0.31, 0.011, 1], [0.31, -0.011, 1]], hex);
+  B.pick = 0;
 }
 
 // ---------------------------------------------------------------------------------------------- operator
@@ -520,7 +576,7 @@ function geometryFor(kind, hi) {
 const BODY_VERT_PARS = `
 attribute vec4 aFx;
 attribute float aSel;
-uniform vec2 uSel;
+uniform vec3 uSel;
 varying vec4 vFx;
 varying vec3 vBind;
 varying float vH;`;
@@ -537,6 +593,17 @@ uniform vec4 uFxB;
 varying vec4 vFx;
 varying vec3 vBind;
 varying float vH;`;
+// Selectors: 1-9 = one blaster (uSel.x), 11-19 = trim up to a level (uSel.y: drone skill 1-3, boss 4), 21 = hover parts
+// (uSel.z = 1), which also take the place of everything on the leg bones.
+const HIDE = `
+ float ptHide = step( 0.5, aSel ) * step( aSel, 9.5 ) * step( 0.5, abs( aSel - uSel.x ) )
+   + step( 10.5, aSel ) * step( aSel, 19.5 ) * step( uSel.y + 0.5, aSel - 10.0 )
+   + step( 20.5, aSel ) * ( 1.0 - uSel.z )
+ #ifdef USE_SKINNING
+   + step( 8.5, skinIndex.x ) * uSel.z
+ #endif
+   ;
+ if ( ptHide > 0.5 ) transformed = vec3( 0.0 );`;
 function bodyCompile(shader) {
   Object.assign(shader.uniforms, this.userData.u);
   shader.vertexShader = shader.vertexShader
@@ -544,10 +611,7 @@ function bodyCompile(shader) {
     .replace('#include <skinbase_vertex>', '#ifdef USE_SKINNING\n mat4 ptSkin = bindMatrixInverse * getBoneMatrix( skinIndex.x ) * bindMatrix;\n#endif')
     .replace('#include <skinnormal_vertex>', '#ifdef USE_SKINNING\n objectNormal = ( ptSkin * vec4( objectNormal, 0.0 ) ).xyz;\n#endif')
     .replace('#include <begin_vertex>', `#include <begin_vertex>
- vFx = aFx; vBind = position;
- float ptHide = step( 0.5, aSel ) * step( aSel, 9.5 ) * step( 0.5, abs( aSel - uSel.x ) )
-   + step( 10.5, aSel ) * step( aSel, 19.5 ) * step( uSel.y + 0.5, aSel - 10.0 );
- if ( ptHide > 0.5 ) transformed = vec3( 0.0 );`)
+ vFx = aFx; vBind = position;` + HIDE)
     .replace('#include <skinning_vertex>', '#ifdef USE_SKINNING\n transformed = ( ptSkin * vec4( transformed, 1.0 ) ).xyz;\n#endif\n vH = transformed.y;');
   shader.fragmentShader = shader.fragmentShader
     .replace('#include <common>', '#include <common>' + BODY_FRAG_PARS)
@@ -558,7 +622,7 @@ function bodyCompile(shader) {
  float ptEdge = smoothstep( uFxA.x - uFxA.z, uFxA.x, ptT ) * step( uFxA.x, 1.5 );`)
     .replace('#include <color_fragment>', `#include <color_fragment>
  float ptAcc = max( vFx.x, 0.0 );
- diffuseColor.rgb = mix( diffuseColor.rgb, uAccent, ptAcc );
+ diffuseColor.rgb = mix( diffuseColor.rgb * ( 1.0 - 0.5 * uFxA.w ), uAccent, ptAcc );
  if ( vFx.x < -0.5 ) diffuseColor.rgb *= vFx.x < -2.5 ? uGunC.rgb : ( vFx.x < -1.5 ? uGunB : uGunA );`)
     .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n roughnessFactor = vFx.z;')
     .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\n metalnessFactor = vFx.w;')
@@ -566,7 +630,7 @@ function bodyCompile(shader) {
  float ptF = pow( 1.0 - saturate( dot( normal, normalize( vViewPosition ) ) ), 3.0 );
  float ptBand = 0.5 + 0.5 * sin( vH * 34.0 - uFxB.z * 9.0 );
  totalEmissiveRadiance += uGlow * ( vFx.y * ( 1.0 + uFxB.w * ( 0.7 + 0.5 * sin( uFxB.z * 15.0 ) ) ) )
-   + uAccent * ( ptAcc * uFxB.w * ( 0.6 + 0.4 * sin( uFxB.z * 13.0 - vH * 11.0 ) ) )
+   + uAccent * ( ptAcc * ( uFxB.w * ( 0.6 + 0.4 * sin( uFxB.z * 13.0 - vH * 11.0 ) ) + uFxA.w * ( 0.7 + 0.25 * sin( uFxB.z * 2.6 - vH * 3.0 ) ) ) )
    + uGunC.rgb * ( step( vFx.x, -2.5 ) * uGunC.a )
    + uRim.rgb * ( ptF * uRim.a )
    + uEdge * ( ptEdge * 2.2 )
@@ -577,13 +641,10 @@ function bodyCompile(shader) {
 function depthCompile(shader) {
   Object.assign(shader.uniforms, this.userData.u);
   shader.vertexShader = shader.vertexShader
-    .replace('#include <common>', '#include <common>\nattribute float aSel;\nuniform vec2 uSel;\nvarying vec3 vBind;\nvarying float vH;')
+    .replace('#include <common>', '#include <common>\nattribute float aSel;\nuniform vec3 uSel;\nvarying vec3 vBind;\nvarying float vH;')
     .replace('#include <skinbase_vertex>', '#ifdef USE_SKINNING\n mat4 ptSkin = bindMatrixInverse * getBoneMatrix( skinIndex.x ) * bindMatrix;\n#endif')
     .replace('#include <begin_vertex>', `#include <begin_vertex>
- vBind = position;
- float ptHide = step( 0.5, aSel ) * step( aSel, 9.5 ) * step( 0.5, abs( aSel - uSel.x ) )
-   + step( 10.5, aSel ) * step( aSel, 19.5 ) * step( uSel.y + 0.5, aSel - 10.0 );
- if ( ptHide > 0.5 ) transformed = vec3( 0.0 );`)
+ vBind = position;` + HIDE)
     .replace('#include <skinning_vertex>', '#ifdef USE_SKINNING\n transformed = ( ptSkin * vec4( transformed, 1.0 ) ).xyz;\n#endif\n vH = transformed.y;');
   shader.fragmentShader = shader.fragmentShader
     .replace('#include <common>', '#include <common>\nuniform vec4 uFxA;\nvarying vec3 vBind;\nvarying float vH;')
@@ -604,16 +665,65 @@ function makeBodyMaterial() {
     uGunA: { value: new THREE.Color(GUN_PLAIN[0]).convertSRGBToLinear() }, uGunB: { value: new THREE.Color(GUN_PLAIN[1]).convertSRGBToLinear() },
     uGunC: { value: new THREE.Vector4(0.05, 0.06, 0.07, 0) },
     uEdge: { value: new THREE.Color() }, uFxA: { value: new THREE.Vector4(2, 0, 0.1, 0) }, uFxB: { value: new THREE.Vector4() },
-    uSel: { value: new THREE.Vector2(1, 1) },
+    uSel: { value: new THREE.Vector3(1, 1, 0) },
   };
   mat.onBeforeCompile = bodyCompile;
   if (S.env) mat.envMap = S.env;
   return mat;
 }
+// Canister: the same vertex data without bones. uCan = ring angle, materialise cut (0..1, 2 = whole), time, flash.
+function canCompile(shader) {
+  Object.assign(shader.uniforms, this.userData.u);
+  shader.vertexShader = shader.vertexShader
+    .replace('#include <common>', '#include <common>\nattribute vec4 aFx;\nattribute float aSel;\nuniform vec4 uCan;\nvarying vec4 vFx;\nvarying float vH;')
+    .replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>
+ float ptC = cos( uCan.x ), ptS = sin( uCan.x );
+ if ( aSel > 0.5 ) {
+  objectNormal.xz = vec2( objectNormal.x * ptC - objectNormal.z * ptS, objectNormal.x * ptS + objectNormal.z * ptC );
+  objectNormal.yz = vec2( objectNormal.y * 0.94 - objectNormal.z * 0.342, objectNormal.y * 0.342 + objectNormal.z * 0.94 );
+ }`)
+    .replace('#include <begin_vertex>', `#include <begin_vertex>
+ vFx = aFx;
+ if ( aSel > 0.5 ) {
+  transformed.xz = vec2( transformed.x * ptC - transformed.z * ptS, transformed.x * ptS + transformed.z * ptC );
+  transformed.yz = vec2( transformed.y * 0.94 - transformed.z * 0.342, transformed.y * 0.342 + transformed.z * 0.94 );
+ }
+ vH = transformed.y;`);
+  shader.fragmentShader = shader.fragmentShader
+    .replace('#include <common>', '#include <common>\nuniform vec3 uAccent;\nuniform vec3 uGlow;\nuniform vec4 uRim;\nuniform vec4 uCan;\nvarying vec4 vFx;\nvarying float vH;')
+    .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
+ float ptT = ( vH + 0.4 ) / 0.8;
+ if ( ptT > uCan.y ) discard;
+ float ptEdge = smoothstep( uCan.y - 0.14, uCan.y, ptT ) * step( uCan.y, 1.5 );`)
+    .replace('#include <color_fragment>', `#include <color_fragment>
+ float ptAcc = max( vFx.x, 0.0 );
+ diffuseColor.rgb = mix( diffuseColor.rgb, uAccent, ptAcc );`)
+    .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n roughnessFactor = vFx.z;')
+    .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\n metalnessFactor = vFx.w;')
+    .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+ float ptF = pow( 1.0 - saturate( dot( normal, normalize( vViewPosition ) ) ), 3.0 );
+ totalEmissiveRadiance += uGlow * ( vFx.y * ( 0.82 + 0.18 * sin( uCan.z * 3.1 + vH * 9.0 ) ) ) + uAccent * ( ptAcc * 0.5 )
+   + uRim.rgb * ( ptF * uRim.a ) + uGlow * ( ptEdge * 1.8 ) + vec3( uCan.w * ( 0.2 + 0.6 * ptF ) );`);
+}
+function makeCan() {
+  if (!S.canGeo) { const B = newBuild(true); buildCanister(B); S.canGeo = finish(B, true); }
+  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 1, envMapIntensity: 0.75 });
+  mat.userData.u = { uAccent: { value: new THREE.Color() }, uGlow: { value: new THREE.Color() }, uRim: { value: new THREE.Vector4() }, uCan: { value: new THREE.Vector4(0, 2, 0, 0) } };
+  mat.onBeforeCompile = canCompile;
+  if (S.env) mat.envMap = S.env;
+  const mesh = new THREE.Mesh(S.canGeo, mat);
+  mesh.visible = false;
+  S.R.world.add(mesh);
+  S.cans++;
+  return { mesh, mat, u: mat.userData.u };
+}
+const acquireCan = () => S.canPool.pop() || makeCan();
+function releaseCan(can) { can.mesh.visible = false; S.canPool.push(can); }
 
 // ---------------------------------------------------------------------------------------------- instanced batches
-// One quad shader, six kinds of instance: 0 ground blob shadow, 1 glow billboard (metres, additive), 2 plate
-// (pixels, atlas + procedural hp bar and distance), 3 ground ring, 4 plate drawn on top of everything, 5 chevron.
+// One quad shader, seven kinds of instance: 0 ground blob shadow, 1 glow billboard (metres, additive), 2 plate
+// (pixels, atlas + procedural hp bar and distance), 3 ground ring, 4 plate drawn on top of everything, 5 chevron,
+// 6 card on top of everything (atlas slot; a boss's wide health bar with marks at the thirds when iMisc.x >= 0).
 // Output is premultiplied, so shadows, additive glows and plates share one blend state and one draw call.
 const STRIDE = 20;
 const QUAD_VERT = `
@@ -635,6 +745,10 @@ void main() {
     gl_Position = projectionMatrix * mv;
   } else {
     vec4 cp = projectionMatrix * modelViewMatrix * vec4( iPos, 1.0 );
+    if ( mode > 5.5 ) {      // a card makes way for the HUD's top block (score, and the boss's bar under it: SPEC 13.5) instead of lying under it
+      float top = cp.y / cp.w + ( iSize.y + 2.0 * iExt.x ) / uRes.y, lim = mix( 0.66, 0.92, smoothstep( 0.45, 0.62, abs( cp.x / cp.w ) ) );
+      vCol.a *= 1.0 - smoothstep( 0.0, 0.07, top - lim );
+    }
     cp.xy += ( position.xy * iSize.xy + vec2( 0.0, iExt.x ) ) * 2.0 / uRes * cp.w;
     if ( mode > 3.5 ) cp.z = -cp.w * 0.998;
     gl_Position = cp;
@@ -658,6 +772,17 @@ void main() {
     float w = vMisc.x;
     float a = ( smoothstep( 1.0, 1.0 - w, d ) * smoothstep( 1.0 - 3.0 * w, 1.0 - 1.4 * w, d ) + vMisc.y * smoothstep( 1.0, 0.2, d ) ) * vCol.a;
     gl_FragColor = vec4( vCol.rgb * a, a * uSolid );
+  } else if ( mode > 5.5 ) {
+    vec3 m = texture2D( uAtlas, vRect.xy + vUv * vRect.zw ).rgb;
+    float bx = ( vUv.x - 0.5 ) / max( 0.001, vMisc.z ), t = ( bx + 1.0 ) * 0.5;
+    float inBar = step( 0.0, vMisc.x ) * step( abs( bx ), 1.0 ) * step( 0.1, vUv.y ) * step( vUv.y, 0.32 );
+    inBar *= step( 0.014, abs( fract( t * 3.0 + 0.5 ) - 0.5 ) );
+    float fill = inBar * step( t, vMisc.x ), rest = ( inBar - fill ) * 0.2;
+    vec3 col = mix( vec3( 0.035, 0.045, 0.04 ), vCol.rgb, max( m.g, max( fill, rest ) ) );
+    col = mix( col, vec3( 1.0 ), fill * vMisc.y );
+    col = mix( col, vec3( 0.93, 0.95, 0.91 ), m.r );
+    float a = max( max( m.b * 0.86, max( m.g, fill ) ), m.r ) * vCol.a;
+    gl_FragColor = vec4( col * a, a );
   } else if ( mode > 4.5 ) {
     vec2 p = ( vUv - 0.5 ) * vSize.xy;
     float sf = vMisc.y * 4.0;
@@ -780,11 +905,11 @@ function makeAtlas() {
   const tex = new THREE.CanvasTexture(cv);
   tex.minFilter = tex.magFilter = THREE.LinearFilter; tex.generateMipmaps = false;
   const A = { cv, c2: cv.getContext('2d'), tex, slots: [], map: new Map() };
-  for (let i = 0; i < 28; i++) A.slots.push({ key: null, used: -1, x: (i % 4) * SLOT_W, y: ((i / 4) | 0) * SLOT_H, hw: 0.2, dx: -1, name: '', bot: 0, ar: false });
+  for (let i = 0; i < 28; i++) A.slots.push({ key: null, used: -1, x: (i % 4) * SLOT_W, y: ((i / 4) | 0) * SLOT_H, hw: 0.2, dx: -1, name: '', bot: 0, ar: false, kind: 0, text: '', icon: '', bw: 0 });
   A.c2.fillStyle = '#000'; A.c2.fillRect(0, 0, AT_W, AT_H);
   drawDigits(A);
   if (document.fonts && document.fonts.load) {
-    const again = () => { drawDigits(A); for (const s of A.slots) if (s.key) drawPlate(A, s); A.tex.needsUpdate = true; };
+    const again = () => { drawDigits(A); S.perkBw = 0; S.perkNw = 0; for (const s of A.slots) if (s.key) drawPlate(A, s); A.tex.needsUpdate = true; };
     Promise.all([document.fonts.load(PLATE_FONT), document.fonts.load('700 40px "Chivo Mono"')]).then(again, () => {});
   }
   return A;
@@ -807,7 +932,9 @@ function drawPlate(A, s) {
   c.beginPath(); c.rect(x, y, SLOT_W, SLOT_H); c.clip();
   c.globalCompositeOperation = 'source-over'; c.fillStyle = '#000'; c.fillRect(x, y, SLOT_W, SLOT_H);
   c.globalCompositeOperation = 'lighter';
-  c.font = PLATE_FONT; c.textAlign = 'left'; c.textBaseline = 'middle';
+  c.textBaseline = 'middle';
+  if (s.kind) { if (s.kind === CARD_BOSS) drawBossCard(c, s, x, y); else drawPerkCard(c, s, x, y); c.restore(); return; }
+  c.font = PLATE_FONT; c.textAlign = 'left';
   const txt = s.name, tw = Math.min(c.measureText(txt).width, 150), pips = s.bot ? 6 + s.bot * 8 : 0, dig = s.ar ? 56 : 0;
   const bw = Math.max(78, Math.min(250, tw + 24 + pips + dig)), bx = x + (SLOT_W - bw) / 2;
   c.fillStyle = '#00f'; roundRect(c, bx, y + 3, bw, 33, 3); c.fill();
@@ -823,14 +950,56 @@ function drawPlate(A, s) {
   s.hw = (bw / 2 - 2.5) / SLOT_W;
   s.dx = s.ar ? (bx - x + bw - 7 - 46) / SLOT_W : -1;
 }
-function plateSlot(key, name, bot, ar) {
+/** Boss card: the name between two marks on a wide plate; the shader draws the health bar on the track underneath. */
+function drawBossCard(c, s, x, y) {
+  const bw = 246, bx = x + (SLOT_W - bw) / 2, mid = x + SLOT_W / 2;
+  c.font = BOSS_FONT; c.textAlign = 'center';
+  const tw = Math.min(c.measureText(s.name).width, 176);
+  c.fillStyle = '#00f'; roundRect(c, bx, y + 2, bw, 35, 3); c.fill();
+  roundRect(c, bx, y + 40, bw, 22, 3); c.fill();
+  c.fillStyle = '#0f0'; c.fillRect(bx, y + 2, 5, 35); c.fillRect(bx + bw - 5, y + 2, 5, 35);
+  for (const sgn of [-1, 1]) {
+    const px = mid + sgn * (tw / 2 + 17);
+    c.beginPath(); c.moveTo(px - 7, y + 19.5); c.lineTo(px, y + 12.5); c.lineTo(px + 7, y + 19.5); c.lineTo(px, y + 26.5); c.closePath(); c.fill();
+  }
+  c.fillStyle = '#f00'; c.fillText(s.name, mid, y + 20.5, 176);
+  s.hw = (bw / 2 - 4) / SLOT_W; s.dx = -1;
+}
+/** Small signs for the upgrades, drawn in a 24 px box at (ox, oy). Unknown ids get a diamond. */
+function drawPerkIcon(c, id, ox, oy) {
+  c.lineWidth = 3.4; c.lineJoin = 'round'; c.lineCap = 'round';
+  c.beginPath();
+  if (id === 'medic') { c.rect(ox + 8.5, oy + 2, 7, 20); c.rect(ox + 2, oy + 8.5, 20, 7); c.fill(); return; }
+  if (id === 'overclock') { for (const k of [3, 12]) { c.moveTo(ox + 3, oy + k + 8); c.lineTo(ox + 12, oy + k); c.lineTo(ox + 21, oy + k + 8); } c.stroke(); return; }
+  if (id === 'plating') { c.moveTo(ox + 12, oy + 2); c.lineTo(ox + 21, oy + 5.5); c.lineTo(ox + 21, oy + 12); c.quadraticCurveTo(ox + 20, oy + 19, ox + 12, oy + 22.5); c.quadraticCurveTo(ox + 4, oy + 19, ox + 3, oy + 12); c.lineTo(ox + 3, oy + 5.5); c.closePath(); c.stroke(); return; }
+  if (id === 'siphon') { c.moveTo(ox + 12, oy + 1.5); c.bezierCurveTo(ox + 12, oy + 7, ox + 20.5, oy + 11, ox + 20.5, oy + 15.5); c.arc(ox + 12, oy + 15, 8.5, 0.06, Math.PI - 0.06); c.bezierCurveTo(ox + 3.5, oy + 11, ox + 12, oy + 7, ox + 12, oy + 1.5); c.fill(); return; }
+  c.moveTo(ox + 12, oy + 2); c.lineTo(ox + 22, oy + 12); c.lineTo(ox + 12, oy + 22); c.lineTo(ox + 2, oy + 12); c.closePath(); c.fill();
+}
+/** Upgrade card: its sign and name in its colour, and what it does underneath. */
+function drawPerkCard(c, s, x, y) {
+  c.textAlign = 'left';
+  c.font = PERK_FONT; const nw = Math.min(c.measureText(s.name).width, 196);
+  c.font = PERK_TEXT_FONT; const tw = s.text ? Math.min(c.measureText(s.text).width, 232) : 0;
+  const bw = clamp(Math.max(nw + 34, tw) + 22, 96, 254), bx = x + (SLOT_W - bw) / 2;
+  c.fillStyle = '#00f'; roundRect(c, bx, y + 1, bw, s.text ? 62 : 34, 4); c.fill();
+  c.fillStyle = '#0f0'; c.strokeStyle = '#0f0'; c.fillRect(bx, y + 1, 4, s.text ? 62 : 34);
+  drawPerkIcon(c, s.icon, bx + 12, y + 6);
+  c.font = PERK_FONT; c.fillText(s.name, bx + 44, y + 19, 196);
+  c.fillStyle = '#f00'; c.font = PERK_TEXT_FONT; if (s.text) c.fillText(s.text, bx + 12, y + 47.5, 232);
+  s.bw = bw; s.hw = 0; s.dx = -1;
+  if (!s.text) { if (bw > S.perkNw) S.perkNw = bw; } else if (bw > S.perkBw) S.perkBw = bw;
+}
+const CARD_BOSS = 1, CARD_PERK = 2;
+const BOSS_FONT = '700 31px "Barlow Condensed", "Arial Narrow", Arial, sans-serif', PERK_FONT = '700 28px "Barlow Condensed", "Arial Narrow", Arial, sans-serif',
+  PERK_TEXT_FONT = '600 22px "Barlow Condensed", "Arial Narrow", Arial, sans-serif';
+function plateSlot(key, name, bot, ar, kind, text, icon) {
   const A = S.atlas;
   let s = A.map.get(key);
   if (!s) {
     for (let i = 0; i < A.slots.length; i++) { const c = A.slots[i]; if (c.used < S.tick - 1 && (!s || c.used < s.used)) s = c; }
     if (!s) return null;
     if (s.key) A.map.delete(s.key);
-    s.key = key; s.name = name; s.bot = bot; s.ar = ar;
+    s.key = key; s.name = name; s.bot = bot; s.ar = ar; s.kind = kind || 0; s.text = text || ''; s.icon = icon || '';
     A.map.set(key, s); drawPlate(A, s); A.tex.needsUpdate = true;
   }
   s.used = S.tick;
@@ -841,7 +1010,7 @@ const cleanName = (n) => String(n == null ? '' : n).replace(/[\u0000-\u001f]/g, 
 // ---------------------------------------------------------------------------------------------- state
 const S = {
   ok: false, ctx: null, G: null, R: null, View: null, time: 0, tick: 0, ar: false, quality: 2, env: null,
-  list: [], byId: new Map(), pools: [[], []], geo: [null, null, null, null], rigs: 0,
+  list: [], byId: new Map(), pools: [[], []], geo: [null, null, null, null], rigs: 0, canPool: [], canGeo: null, cans: 0, ui: 1, perkBw: 0, perkNw: 0, pxTan: 422,
   uTime: { value: 0 }, uSolid: { value: 0 }, uRes: null, ground: null, over: null, bub: null, atlas: null,
   sparks: [], camX: 0, camY: 1.6, camZ: 0, cols: new Map(), boneInv: null, late: null, buildMs: 0,
 };
@@ -866,7 +1035,8 @@ function colours(hex) {
   let c = S.cols.get(hex);
   if (!c) {
     const s = new THREE.Color(hex), l = s.clone().convertSRGBToLinear();
-    c = { s, l, pale: s.clone().lerp(new THREE.Color(0xffffff), 0.45), white: new THREE.Color(0xffffff) };
+    c = { s, l, pale: s.clone().lerp(new THREE.Color(0xffffff), 0.45), white: new THREE.Color(0xffffff), soft: null };
+    c.soft = { s, pale: s, white: c.pale };                  // sparks that keep the colour (upgrade canisters)
     S.cols.set(hex, c);
   }
   return c;
@@ -988,6 +1158,12 @@ function poseBase(a, now) {
   P.gunYaw = 0; P.gunPitch = a.pitch; P.gunRoll = -0.07;
   P.gunBack = 0; P.gunSide = 0.006 * mv * Math.sin(2 * Math.PI * a.phase); P.gunUp = breath * 0.5 + 0.012 * mv * Math.sin(4 * Math.PI * a.phase + 0.6);
   P.gunDrop = 0; P.limpL = 0; P.ready = a.ads;
+  if (a.hover) {                              // real world: nothing to walk on; the rig floats, bobs and banks into its travel
+    const bank = (0.09 + 0.04 * sp) * mv;
+    P.hipX = 0.012 * Math.sin(t * 0.83); P.hipZ = 0; P.hipY = PEL_Y + 0.035 * Math.sin(t * 1.9) + 0.012 * Math.sin(t * 3.3);
+    P.hipYaw = 0; P.hipPitch = mz * bank - 0.03; P.hipRoll = -mx * bank + 0.02 * Math.sin(t * 1.1);
+    P.gunSide = 0; P.gunUp = breath * 0.5;
+  }
 }
 function poseRecoilFlinch(a) {
   const k = a.kick, r = a.rec, amp = a.recAmp;
@@ -1031,8 +1207,8 @@ function poseOpDown(a, t) {
   P.gunDrop = k * 0.8; P.limpL = k;
 }
 
-function toArena(a, v, o, c, sn) { a.pt[o] = a.x + v.x * c + v.z * sn; a.pt[o + 1] = v.y; a.pt[o + 2] = a.z - v.x * sn + v.z * c; }
-/** Turn P into bone transforms; leaves visor / muzzle / chest points (arena space) on the actor. */
+function toArena(a, v, o, c, sn) { const k = a.size; a.pt[o] = a.x + (v.x * c + v.z * sn) * k; a.pt[o + 1] = v.y * k; a.pt[o + 2] = a.z + (v.z * c - v.x * sn) * k; }
+/** Turn P into bone transforms; leaves visor / muzzle / chest / thruster points (arena space) on the actor. */
 function solvePose(a, rig) {
   const b = rig.bones, g = GUNS[a.weapon] || GUNS.pulse;
   // hips
@@ -1089,6 +1265,7 @@ function solvePose(a, rig) {
   toArena(a, T.a.set(0, 0.145, -0.165).applyQuaternion(T.qHead).add(T.head), 0, c, sn);
   toArena(a, T.a.set(0, BORE_Y, -g.muzzle).applyQuaternion(T.qGun).add(T.gun), 3, c, sn);
   toArena(a, T.chest, 6, c, sn);
+  if (a.hover) toArena(a, T.a.set(0, -0.41, 0).applyQuaternion(T.qHips).add(T.b.set(P.hipX, P.hipY, P.hipZ)), 12, c, sn);
   // which way the visor looks (arena space), for the halo
   T.a.set(0, 0, -1).applyQuaternion(T.qHead);
   a.pt[9] = T.a.x * c + T.a.z * sn; a.pt[10] = T.a.y; a.pt[11] = -T.a.x * sn + T.a.z * c;
@@ -1130,7 +1307,8 @@ function makeActor(p) {
     flinch: 0, flinchK: 0, pushX: 0, pushZ: 1, hitHead: false, flash: 0, hurtByMe: -9,
     state: 0, downAt: -9, downHead: false, sparked: 0, spawnAt: -9, wasAlive: false,
     shield: 0, shieldHit: 0, shieldPop: 0, hadShield: false, guard: 0, over: 0, plate: 0, hp: 1,
-    reach: 0, legReach: 0, tint: -1, col: null, foe: true, dist: 10, pt: new Float32Array(12),
+    reach: 0, legReach: 0, tint: -1, col: null, foe: true, dist: 10, mx: 0, my: 2.15, mz: 0, pt: new Float32Array(15),
+    size: 1, hover: false, bossId: undefined, boss: null, perkId: undefined, perk: null, can: null, spin: 0,
     plateName: null, plateBot: -1, plateAr: false, plateText: '', plateKey: '',
   };
 }
@@ -1143,6 +1321,7 @@ function addActor(p) {
 function dropActor(i) {
   const a = S.list[i];
   if (a.rig) releaseRig(a.rig);
+  if (a.can) releaseCan(a.can);
   S.byId.delete(a.id); S.list.splice(i, 1);
 }
 function syncPlayer(p) {
@@ -1158,18 +1337,24 @@ function startSpawn(a, now) { a.state = ALIVE; a.spawnAt = now; a.fresh = true; 
 
 function stepActor(a, dt, now) {
   const p = a.p, G = S.G, px = num(p.rx, num(p.x, 0)), pz = num(p.rz, num(p.z, 0));
-  const kind = p.bot > 0 ? K_DRONE : S.ar ? K_MARK : K_OP;
+  if (p.boss !== a.bossId) { a.bossId = p.boss; a.boss = p.boss ? bossOf(p.boss) || BOSS_ANY : null; a.plateName = null; }
+  if (p.perk !== a.perkId) { a.perkId = p.perk; a.perk = p.perk ? (Object.prototype.hasOwnProperty.call(PERKS, p.perk) ? PERKS[p.perk] : PERK_ANY) : null; a.plateName = null; }
+  const kind = a.perk ? K_PERK : p.bot > 0 ? K_DRONE : S.ar ? K_MARK : K_OP;
   if (kind !== a.kind) {
     if (a.rig) { releaseRig(a.rig); a.rig = null; }
+    if (a.can) { releaseCan(a.can); a.can = null; }
     a.kind = kind; a.fresh = true;
-    if (kind !== K_MARK) a.rig = acquireRig(kind);
+    if (kind === K_PERK) a.can = acquireCan(); else if (kind !== K_MARK) a.rig = acquireRig(kind);
   }
+  const boss = kind === K_DRONE ? a.boss : null, sc = boss ? clamp(num(boss.size, 1.8), 1, 3) : 1, slow = boss ? 1.6 : 1;
+  a.size = sc; a.hover = kind === K_DRONE && S.ar;
   a.foe = isFoe(p);
-  const tint = tintOf(p, a.foe);
+  const tint = a.perk ? a.perk.tint : boss ? boss.tint : tintOf(p, a.foe);
   if (tint !== a.tint) { a.tint = tint; a.col = colours(tint); }
   const dxc = px - S.camX, dzc = pz - S.camZ;
   a.dist = Math.sqrt(dxc * dxc + dzc * dzc);
-  a.hp = damp(a.hp, clamp(num(p.hp, RULES.hp) / RULES.hp, 0, 1), 14, dt);
+  a.hp = damp(a.hp, clamp(num(p.hp, RULES.hp) / Math.max(1, num(p.hpMax, RULES.hp)), 0, 1), 14, dt);
+  if (kind === K_PERK) { stepPerk(a, p, px, pz, dt, now); return; }
 
   // life cycle (events drive it; the player view is the fallback)
   const alive = p.alive !== false;
@@ -1181,11 +1366,11 @@ function stepActor(a, dt, now) {
   }
   a.wasAlive = alive;
   if (alive && a.state === GONE) a.state = ALIVE;
-  if (a.state === DOWN && now - a.downAt > 1.3) a.state = GONE;
+  if (a.state === DOWN && now - a.downAt > 1.3 * slow) a.state = GONE;
 
-  // plates and markers (friends always; foes while targeted or freshly hurt by me)
+  // plates and markers (friends and bosses always; foes while targeted or freshly hurt by me)
   const tgt = G.self && G.self.target && G.self.target.id === p.id;
-  const showPlate = a.state === ALIVE && (!a.foe || tgt || now - Math.max(a.hurtByMe, 0) < 2 && a.hurtByMe > 0);
+  const showPlate = a.state === ALIVE && (!a.foe || tgt || !!boss || now - Math.max(a.hurtByMe, 0) < 2 && a.hurtByMe > 0);
   a.plate = damp(a.plate, showPlate ? 1 : 0, showPlate ? 16 : 7, dt);
 
   if (kind === K_MARK) { a.x = px; a.z = pz; a.fresh = false; drawMarker(a, p, now); return; }
@@ -1194,8 +1379,8 @@ function stepActor(a, dt, now) {
 
   // motion
   const yawT = num(p.ryaw, num(p.yaw, 0)), pitchT = clamp(num(p.rpitch, num(p.pitch, 0)), -80, 80) * DEG;
-  const sx = px - a.x, sz = pz - a.z, step = Math.hypot(sx, sz);
-  if (a.fresh || step > 3) {
+  const sx = (px - a.x) / sc, sz = (pz - a.z) / sc, step = Math.hypot(sx, sz);      // in the rig's own metres: a boss takes long strides
+  if (a.fresh || step * sc > 3) {
     a.vx = a.vz = a.spd = 0; a.bodyYaw = yawT; a.legYaw = yawT + 20; a.pitch = pitchT; a.moveW = 0; a.turn = 0; a.accLean = 0;
   } else if (a.state === ALIVE) {
     const k = 1 - Math.exp(-10 * dt), ovx = a.vx, ovz = a.vz;
@@ -1223,7 +1408,7 @@ function stepActor(a, dt, now) {
     }
   } else { a.spd = damp(a.spd, 0, 6, dt); a.moveW = damp(a.moveW, 0, 5, dt); }
   a.x = px; a.z = pz;
-  a.tw = clamp(angDiff(a.legYaw, a.bodyYaw), -85, 85) * DEG;
+  a.tw = a.hover ? 0 : clamp(angDiff(a.legYaw, a.bodyYaw), -85, 85) * DEG;
   if (a.state === ALIVE && WEAPONS[p.w]) a.weapon = p.w;
 
   // decays
@@ -1242,7 +1427,7 @@ function stepActor(a, dt, now) {
   // pose
   poseBase(a, now);
   poseRecoilFlinch(a);
-  const u = rig.u, td = now - a.downAt, ts = now - a.spawnAt, c = a.col;
+  const u = rig.u, td = (now - a.downAt) / slow, ts = now - a.spawnAt, c = a.col;      // a boss goes down slowly
   let cut = 2, mix = 0, edge = 0.1, vis = 1;
   if (a.state === DOWN) {
     if (kind === K_DRONE) { poseDroneDown(a, td); cut = 1.12 - 1.2 * ease((td - 0.62) / 0.62); mix = 0.82; edge = 0.12; vis = Math.max(0, 1 - td / 0.45) * (Math.sin(td * 70 + a.seed * 9) > -0.2 ? 1 : 0.15); downSparks(a, td); }
@@ -1252,47 +1437,59 @@ function stepActor(a, dt, now) {
 
   // rig
   mesh.visible = true;
-  mesh.position.set(a.x, 0, a.z); mesh.rotation.y = -a.bodyYaw * DEG;
-  const wantHi = S.quality > 0 && a.dist < (S.quality > 1 ? 9 : 6) + (rig.hi ? 2 : 0);
+  mesh.position.set(a.x, 0, a.z); mesh.rotation.y = -a.bodyYaw * DEG; mesh.scale.setScalar(sc);
+  const wantHi = S.quality > 0 && a.dist < ((S.quality > 1 ? 9 : 6) + (rig.hi ? 2 : 0)) * sc;
   if (wantHi !== rig.hi) { rig.hi = wantHi; mesh.geometry = geometryFor(kind, wantHi); }
   const casts = S.quality > 1 && a.state === ALIVE && a.dist < (mesh.castShadow ? 28 : 26);
   mesh.castShadow = casts;
-  const gl = (kind === K_DRONE ? 1.05 : 0.95) * vis * (1 + 2.6 * a.flare), dim = a.state === DOWN ? vis : 1;
+  const gl = (kind === K_DRONE ? 1.05 : 0.95) * (boss ? 1.35 : 1) * vis * (1 + 2.6 * a.flare), dim = a.state === DOWN ? vis : 1;
   u.uAccent.value.copy(c.l);
   u.uGlow.value.copy(c.l).multiplyScalar(gl);
   u.uRim.value.set(lerp(c.l.r, 1, 0.3), lerp(c.l.g, 1, 0.3), lerp(c.l.b, 1, 0.3), (0.24 + 1.5 * a.over + (ts < 0.6 ? 1.6 * (1 - ts / 0.6) : 0)) * dim);
   u.uEdge.value.copy(c.l).lerp(c.white, 0.12);
-  u.uFxA.value.set(cut, mix, edge, 0);
+  u.uFxA.value.set(cut, mix, edge, boss ? dim : 0);
   u.uFxB.value.set(a.flash, a.guard, S.uTime.value + a.seed * 10, a.over);
-  u.uSel.value.set((GUNS[a.weapon] || GUNS.pulse).sel, kind === K_DRONE ? clamp(p.bot | 0, 1, 3) : 0);
+  u.uSel.value.set((GUNS[a.weapon] || GUNS.pulse).sel, kind === K_DRONE ? (boss ? 4 : clamp(p.bot | 0, 1, 3)) : 0, a.hover ? 1 : 0);
   const skin = p.bot ? '' : p.skin || 'stock';                // people show the finish they wear; drones keep service grey
   if (skin !== rig.skin || (rig.fin && rig.fin.style === 'holo')) paintGun(rig, skin, now);
 
   // attachments
   const fade = a.state === DOWN ? clamp(1 - (td - 0.55) / 0.6, 0, 1) : ts < 0.4 ? ts / 0.4 : 1;
-  const hy = a.pt[7] - 0.2, spread = clamp((1.05 - hy) * 0.5, 0, 0.3);
-  const sk = S.ar ? 1.18 : 1;
+  const hy = a.pt[7] / sc - 0.2, spread = clamp((1.05 - hy) * 0.5, 0, 0.3);
+  const sk = (S.ar ? 1.18 : 1) * sc;
   shadow(a.pt[6], a.pt[8], (0.52 + spread) * sk, (0.4 + spread) * sk, -(a.bodyYaw * DEG + a.tw), (S.ar ? 0.66 : 0.5) * fade * (casts && !S.ar ? 0.5 : 1));
   // visor halo: fake bloom that also keeps the team colour readable at range; only from the front
   const vx = S.camX - a.pt[0], vy = S.camY - a.pt[1], vz = S.camZ - a.pt[2], vl = Math.sqrt(vx * vx + vy * vy + vz * vz) || 1;
   const facing = ease(((a.pt[9] * vx + a.pt[10] * vy + a.pt[11] * vz) / vl + 0.15) / 0.6) * vis;
   if (facing > 0.01) {
     const far = clamp((a.dist - 8) / 30, 0, 1);
-    glow(a.pt[0], a.pt[1], a.pt[2], 0.5 + 0.5 * a.flare, 0.26 + 0.3 * a.flare, c.s, facing * (0.3 + 0.25 * far + 0.9 * a.flare), 0, 5 + 5 * far, 0.22, 0.4);
+    glow(a.pt[0], a.pt[1], a.pt[2], (0.5 + 0.5 * a.flare) * sc, (0.26 + 0.3 * a.flare) * sc, c.s, facing * (0.3 + 0.25 * far + 0.9 * a.flare), 0, 5 + 5 * far, 0.22 * sc, 0.4);
   }
-  if (a.flare > 0.05) glow(a.pt[3], a.pt[4], a.pt[5], 0.34 * a.flare + 0.1, 0.34 * a.flare + 0.1, c.pale, a.flare * 0.9, 0.5, 3, 0.1, 0.5);
+  if (a.flare > 0.05) glow(a.pt[3], a.pt[4], a.pt[5], (0.34 * a.flare + 0.1) * sc, (0.34 * a.flare + 0.1) * sc, c.pale, a.flare * 0.9, 0.5, 3, 0.1, 0.5);
+  if (boss) {                                 // the boss stands in its own light: a slow ring on the ground and a glow behind it
+    const pu = 0.5 + 0.5 * Math.sin(now * 2.6 + a.seed * 9), wave = (now * 0.45 + a.seed) % 1;
+    ring(a.x, a.z, (0.95 + 0.05 * pu) * sc, c.s, (0.5 + 0.2 * pu) * fade, 0.1, 0.14);
+    ring(a.x, a.z, (0.95 + 1.1 * wave) * sc, c.s, 0.42 * (1 - wave) * fade, 0.05, 0);
+    glow(a.pt[6], a.pt[7], a.pt[8], 1.9 * sc, 2.5 * sc, c.s, (0.2 + 0.07 * pu) * fade * vis, 0, 0, -0.7 * sc, 0.3);
+  }
+  if (a.hover && fade > 0.02) {               // thruster wash
+    const fl = 0.75 + 0.25 * Math.sin(now * 31 + a.seed * 20), tx = a.pt[12], ty = a.pt[13], tz = a.pt[14];
+    glow(tx, ty - 0.1 * sc, tz, 0.5 * sc, 0.72 * sc, c.s, 0.5 * fl * fade * vis, 0.25, 0, 0, 0.35);
+    glow(tx, ty + 0.02 * sc, tz, 0.2 * sc, 0.16 * sc, c.pale, 0.85 * fl * fade * vis, 0.8, 3, 0.05, 0.5);
+    ring(a.pt[6], a.pt[8], (0.42 + 0.05 * fl) * sc, c.s, 0.28 * fl * fade, 0.5, 0.25);
+  }
   if (a.over > 0.02) {
     const pu = 0.75 + 0.25 * Math.sin(now * 13 + a.seed * 9);
-    glow(a.pt[6], a.pt[7] - 0.12, a.pt[8], 1.55, 2.25, c.s, 0.5 * a.over * pu, 0.5, 0, -0.4, 0.3);
-    ring(a.x, a.z, 0.7 + 0.08 * pu, c.s, 0.5 * a.over * pu, 0.3, 0.3);
+    glow(a.pt[6], a.pt[7] - 0.12 * sc, a.pt[8], 1.55 * sc, 2.25 * sc, c.s, 0.5 * a.over * pu, 0.5, 0, -0.4 * sc, 0.3);
+    ring(a.x, a.z, (0.7 + 0.08 * pu) * sc, c.s, 0.5 * a.over * pu, 0.3, 0.3);
     if (Math.random() < dt * 14 * a.over) spark(a.pt[3], a.pt[4], a.pt[5], (Math.random() - 0.5) * 1.4, Math.random() * 1.2, (Math.random() - 0.5) * 1.4, 0.3, 0.03, c, 3);
   }
   if (a.shield > 0.01 || a.shieldPop > 0.02) {
     const pop = a.shieldPop, grow = 0.72 + 0.28 * ease(a.shield) + (1 - a.shield) * pop * 0.5;
-    bubble(a.pt[6], lerp(0.98, a.pt[7] - 0.2, 0.5), a.pt[8], 0.84 * grow, 1.08 * grow, c.s, Math.max(a.shield, pop * 0.9) * (0.55 + 0.45 * Math.min(1, a.shieldHit + pop)), Math.min(1, a.shieldHit + pop), a.seed);
+    bubble(a.pt[6], lerp(0.98 * sc, a.pt[7] - 0.2 * sc, 0.5), a.pt[8], 0.84 * grow * sc, 1.08 * grow * sc, c.s, Math.max(a.shield, pop * 0.9) * (0.55 + 0.45 * Math.min(1, a.shieldHit + pop)), Math.min(1, a.shieldHit + pop), a.seed);
   }
-  if (a.guard > 0.02) ring(a.x, a.z, 0.62 + 0.05 * Math.sin(now * 5 + a.seed * 6), c.s, 0.55 * a.guard * fade, 0.16, 0.12);
-  if (a.plate > 0.02) { if (tgt) S.late = a; else drawPlateFor(a, p, a.pt[6], 2.0, a.pt[8], false); }
+  if (a.guard > 0.02) ring(a.x, a.z, (0.62 + 0.05 * Math.sin(now * 5 + a.seed * 6)) * sc, c.s, 0.55 * a.guard * fade, 0.16, 0.12);
+  if (a.plate > 0.02) { if (boss) drawBossPlate(a, p); else if (tgt) S.late = a; else drawPlateFor(a, p, a.pt[6], 2.0, a.pt[8], false); }
   a.fresh = false;
 }
 const DOWN_SPARKS = [0, 0.11, 0.27, 0.5];
@@ -1300,10 +1497,85 @@ function downSparks(a, td) {
   const at = DOWN_SPARKS, c = a.col;
   while (a.sparked < at.length && td >= at[a.sparked]) {
     const first = a.sparked === 0, head = a.downHead && first;
-    burst(a.pt[head ? 0 : 6], head ? a.pt[1] - 0.12 : a.pt[7] + 0.05 - a.sparked * 0.12, a.pt[head ? 2 : 8], first ? 9 : 5, first ? 3.6 : 2.4, c, head ? 3 : 1.2, 0.5);
+    const k = a.size, n = (first ? 9 : 5) * (a.boss ? 2 : 1);
+    burst(a.pt[head ? 0 : 6], head ? a.pt[1] - 0.12 * k : a.pt[7] + (0.05 - a.sparked * 0.12) * k, a.pt[head ? 2 : 8], n, (first ? 3.6 : 2.4) * Math.sqrt(k), c, head ? 3 : 1.2, 0.5);
     a.sparked++;
   }
-  if (td < 0.5 && Math.random() < 0.3) glow(a.pt[6], a.pt[7] + 0.1, a.pt[8], 0.5, 0.5, c.pale, 0.5 * Math.random(), 0.3, 4, 0.25, 0.5);
+  if (td < 0.5 && Math.random() < 0.3) glow(a.pt[6], a.pt[7] + 0.1, a.pt[8], 0.5 * a.size, 0.5 * a.size, c.pale, 0.5 * Math.random(), 0.3, 4, 0.25, 0.5);
+}
+const BOSS_ANY = { size: 1.8, tint: HOSTILE.int }, PERK_ANY = { id: '', name: '', text: '', tint: 0xe9eee4 };
+const PERK_Y = 1.1, PERK_GAP = Math.tan(24 * DEG);          // canister centre (m); upgrade targets stand 24 degrees apart (SPEC 13.4)
+/** Upgrade target (SPEC 13.4): a hex canister that turns and bobs, with its card above it. Never a drone, never a body. */
+function stepPerk(a, p, px, pz, dt, now) {
+  const can = a.can, mesh = can.mesh, u = can.u, c = a.col;
+  if (a.fresh) { a.spawnAt = now; a.spin = a.seed * 6; a.plate = 0; }
+  a.x = px; a.z = pz; a.fresh = false;
+  if (p.alive === false) { mesh.visible = false; a.state = GONE; return; }
+  a.state = ALIVE;
+  a.spin = (a.spin + dt * 0.8) % (Math.PI * 2);
+  const ts = now - a.spawnAt, grow = ease(ts / 0.45), pulse = 0.5 + 0.5 * Math.sin(now * 3.1 + a.seed * 6), y = PERK_Y + 0.05 * Math.sin(now * 1.7 + a.seed * 6);
+  mesh.visible = true; mesh.position.set(px, y, pz); mesh.rotation.y = a.spin;
+  u.uAccent.value.copy(c.l); u.uGlow.value.copy(c.l).multiplyScalar(1.5 + 0.5 * pulse);
+  u.uRim.value.set(lerp(c.l.r, 1, 0.3), lerp(c.l.g, 1, 0.3), lerp(c.l.b, 1, 0.3), 0.3 + (ts < 0.7 ? 1.5 * (1 - ts / 0.7) : 0));
+  u.uCan.value.set(-2 * a.spin, ts < 0.5 ? 1.1 * grow : 2, S.uTime.value + a.seed * 10, ts < 0.5 ? 0.5 * (1 - grow) : 0);
+  a.pt[6] = px; a.pt[7] = y; a.pt[8] = pz;
+  shadow(px, pz, 0.4, 0.4, 0, (S.ar ? 0.5 : 0.4) * grow);
+  ring(px, pz, 0.52 + 0.04 * pulse, c.s, (0.45 + 0.2 * pulse) * grow, 0.14, 0.1);
+  glow(px, y, pz, 1.2, 1.45, c.s, (0.24 + 0.1 * pulse) * grow, 0, 0, -0.35, 0.35);
+  glow(px, y, pz, 0.34, 0.34, c.pale, 0.55 * grow, 0.6, 6, 0.3, 0.4);            // still a dot of its colour far away
+  if (Math.random() < dt * 5) { const an = Math.random() * 6.283; spark(px + Math.cos(an) * 0.3, y - 0.35 + Math.random() * 0.5, pz + Math.sin(an) * 0.3, 0, 0.45, 0, 0.8, 0.024, c.soft, -0.4); }
+  a.plate = damp(a.plate, 1, 10, dt);
+  drawPerkPlate(a, p, px, pz);
+}
+/** The gap to the nearest other upgrade as the camera sees it (tangent of the angle): 24 degrees from where they were
+ *  offered, less for someone who has stepped back or to the side since. */
+function perkGap(a) {
+  const ax = a.x - S.camX, az = a.z - S.camZ, al = Math.sqrt(ax * ax + az * az) || 1;
+  let best = PERK_GAP;
+  for (let i = 0; i < S.list.length; i++) {
+    const b = S.list[i]; if (b === a || b.kind !== K_PERK || b.state !== ALIVE) continue;
+    const bx = b.x - S.camX, bz = b.z - S.camZ, bl = Math.sqrt(bx * bx + bz * bz) || 1;
+    const cos = (ax * bx + az * bz) / (al * bl), t = cos > 0.01 ? Math.sqrt(Math.max(0, 1 - cos * cos)) / cos : PERK_GAP;
+    if (t < best) best = t;
+  }
+  return best;
+}
+/** Name and what it does, never wider than the gap between two targets as I see them, nor than the room the outer
+ *  two have on the stage when I face the middle one. Where that leaves the sentence too small to read (someone who
+ *  has stepped well back from the fan) the card is the name alone, larger: what it does is on the plate under the
+ *  sights of whoever aims at it. */
+const PERK_BRIEF = 0.4;
+function drawPerkPlate(a, p, x, z) {
+  const def = a.perk;
+  if (a.plateName !== p.name) { a.plateName = p.name; a.plateText = def.name ? def.name.toUpperCase() : cleanName(p.name); a.plateKey = 'P|' + (def.id || a.plateText); }
+  const gap = S.pxTan * perkGap(a), room = Math.max(84, Math.min(gap * 0.95, S.uRes.value.x - 2 * gap - 10));
+  const brief = !!def.text && S.perkBw > 0 && room / Math.max(120, S.perkBw) < PERK_BRIEF;
+  const s = plateSlot(brief ? a.plateKey + '|n' : a.plateKey, a.plateText, 0, false, CARD_PERK, brief ? '' : def.text, def.id);
+  if (!s) return;
+  const sc = Math.min(clamp(1.3 - a.dist / 22, 0.8, 1.12) * S.ui, room / Math.max(120, brief ? S.perkNw : S.perkBw));
+  CARD[0] = PERK_Y + (brief ? 0.4 : 0.52); CARD[1] = sc; CARD[2] = -1; CARD[3] = 0;
+  putCard(a, s, x, z);
+}
+/** One card quad (mode 6) for actor a from atlas slot s. Height, scale, bar fill and flash come in CARD, not as
+ *  arguments: V8 boxes every float argument of a call it does not inline. */
+const CARD = new Float32Array(4);
+function putCard(a, s, x, z) {
+  const b = S.over, c = a.col.s;
+  if (b.n >= b.max) return;
+  const A = b.arr, o = b.n++ * STRIDE, h = SLOT_H * CARD[1];
+  A[o] = x; A[o + 1] = CARD[0]; A[o + 2] = z; A[o + 3] = SLOT_W * CARD[1]; A[o + 4] = h; A[o + 5] = 6;
+  A[o + 6] = c.r; A[o + 7] = c.g; A[o + 8] = c.b; A[o + 9] = a.plate;
+  A[o + 10] = s.x / AT_W; A[o + 11] = 1 - (s.y + SLOT_H) / AT_H; A[o + 12] = SLOT_W / AT_W; A[o + 13] = SLOT_H / AT_H;
+  A[o + 14] = CARD[2]; A[o + 15] = CARD[3]; A[o + 16] = s.hw; A[o + 17] = 0; A[o + 18] = h * 0.5 + 3; A[o + 19] = 0;
+}
+/** A boss's card: its name over a wide health bar (hp / hpMax), always shown, above the head. */
+function drawBossPlate(a, p) {
+  if (a.plateName !== p.name) { a.plateName = p.name; a.plateText = cleanName(p.name); a.plateKey = 'B|' + a.plateText; }
+  const s = plateSlot(a.plateKey, a.plateText, 0, false, CARD_BOSS, '', '');
+  if (!s) return;
+  const low = a.hp < 0.2 ? 0.2 + 0.2 * Math.sin(S.time * 10) : 0;
+  CARD[0] = a.size * 2.0; CARD[1] = clamp(1.16 - a.dist / 90, 0.84, 1.16) * S.ui * 0.86; CARD[2] = a.hp; CARD[3] = Math.max(a.flash * 0.7, low);
+  putCard(a, s, a.x, a.z);
 }
 /** Name, hp bar (and distance in AR) on a dark plate, with a chevron underneath. Sizes are stage pixels. */
 function drawPlateFor(a, p, x, y, z, ar) {
@@ -1315,30 +1587,39 @@ function drawPlateFor(a, p, x, y, z, ar) {
   if (!s) return;
   const G = S.G, me = G.self, gd = me ? Math.hypot(x - me.x, z - me.z) : a.dist, d = a.dist, c = a.col;
   const sc = ar ? 1.18 * (d < 5 ? Math.min(1.45, 5 / Math.max(1.5, d)) : d > 40 ? 40 / d : 1) : clamp(1.12 - d / 70, 0.66, 1.12) * (d < 4 ? Math.min(1.3, 4 / Math.max(2, d)) : 1);
-  const w = 138 * sc, h = 34.5 * sc, top = a.foe && !ar ? 2 : 4, al = a.plate * (ar ? clamp(1.15 - num(p.acc, 5) / 60, 0.55, 1) : 1);
-  const poor = ar ? clamp((num(p.acc, 6) - 6) / 24, 0, 1) : 0, wob = poor * (0.5 + 0.5 * Math.sin(S.time * 4 + a.seed * 6));
+  const lk = ar && Lock.on(p.id) ? Lock.k : 0;                 // the camera has them: the plate is sure of its place (SPEC 13.10)
+  const w = 138 * sc, h = 34.5 * sc, top = a.foe && !ar ? 2 : 4, al = a.plate * (ar ? lerp(clamp(1.15 - num(p.acc, 5) / 60, 0.55, 1), 1, lk) * (located(p) ? 1 : lk) : 1);
+  const poor = ar ? clamp((num(p.acc, 6) - 6) / 24, 0, 1) * (1 - lk) : 0, wob = poor * (0.5 + 0.5 * Math.sin(S.time * 4 + a.seed * 6));
   const cw = (ar ? 24 + 14 * poor + 8 * wob : 13) * sc + 8 * poor, chh = (ar ? 14 + 4 * poor : 8) * sc + 8 * poor, bob = ar ? Math.sin(S.time * 3.2 + a.seed * 6) * 2.5 * sc : 0;
   put(S.over, x, y, z, cw, chh, 5, c.s.r, c.s.g, c.s.b, al, 0, 0, 0, 0, (ar ? 2.3 : 1.5) * sc, poor, 0, 0, chh * 0.5 + 2 + bob);
   const low = a.hp < 0.3 ? 0.6 + 0.4 * Math.sin(S.time * 12) : 1;
   put(S.over, x, y, z, w, h, top, c.s.r * low, c.s.g * low, c.s.b * low, al, s.x / AT_W, 1 - (s.y + SLOT_H) / AT_H, SLOT_W / AT_W, SLOT_H / AT_H, a.hp, gd, s.hw, ar ? s.dx : -1, chh + 2 + bob + h * 0.5 - h * 0.2);
 }
-/** Real person in AR: no body, a floating marker at their GPS position, softer and wider when the fix is poor. */
+/** Real person in AR: no body, a floating marker at their GPS position, softer and wider when the fix is poor.
+ *  While the camera has them in my sights (SPEC 13.10) the plate hangs over the person in the picture instead, and the
+ *  GPS pad on the ground makes way. Someone without a GPS position is only drawn while the camera has them. */
 function drawMarker(a, p, now) {
   if (a.plate < 0.02 || p.alive === false) return;
+  const here = located(p), lk = Lock.anchor(p.id, a.x, 2.15, a.z, here, MK), gps = here ? 1 - lk : 0;
+  a.mx = MK[0]; a.my = MK[1]; a.mz = MK[2];
+  if (!here && lk < 0.02) return;
+  if (lk > 0) a.dist = here ? lerp(a.dist, Lock.dist, lk) : Lock.dist;
   const acc = clamp(num(p.acc, 6), 1, 60), poor = clamp((acc - 6) / 24, 0, 1), c = a.col, pulse = 0.5 + 0.5 * Math.sin(now * (2.2 + 2.5 * poor) + a.seed * 6);
   const al = a.plate * (1 - 0.35 * poor), tgt = S.G.self && S.G.self.target && S.G.self.target.id === p.id;
-  if (tgt) S.late = a; else drawPlateFor(a, p, a.x, 2.15, a.z, true);
-  // where they stand: a soft pad on the ground that swells and breathes when the fix is vague
-  const pad = (0.55 + 1.5 * poor) * (1 + 0.12 * pulse * poor);
-  ring(a.x, a.z, pad, c.s, al * (0.6 - 0.25 * poor), lerp(0.2, 0.5, poor), 0.16 + 0.12 * pulse * poor);
-  glow(a.x, 2.15, a.z, (0.7 + 1.5 * poor) * (1 + 0.2 * pulse * poor), 0.55 + 0.5 * poor, c.s, al * (0.2 + 0.16 * poor * pulse), 0, 30, 0, 0.5);
-  if (p.shield > 0) bubble(a.x, 1.0, a.z, 0.84, 1.08, c.s, 0.7 * a.plate, a.shieldHit, a.seed);
+  if (tgt) S.late = a; else drawPlateFor(a, p, a.mx, a.my, a.mz, true);
+  if (gps > 0.02) {                                         // where GPS says they stand: a soft pad that swells and breathes when the fix is vague
+    const pad = (0.55 + 1.5 * poor) * (1 + 0.12 * pulse * poor);
+    ring(a.x, a.z, pad, c.s, al * gps * (0.6 - 0.25 * poor), lerp(0.2, 0.5, poor), 0.16 + 0.12 * pulse * poor);
+    glow(a.x, 2.15, a.z, (0.7 + 1.5 * poor) * (1 + 0.2 * pulse * poor), 0.55 + 0.5 * poor, c.s, al * gps * (0.2 + 0.16 * poor * pulse), 0, 30, 0, 0.5);
+  }
+  if (p.shield > 0) bubble(a.mx, a.my - 1.15, a.mz, 0.84, 1.08, c.s, 0.7 * a.plate, a.shieldHit, a.seed);
 }
+const MK = [0, 0, 0];
 
 // ---------------------------------------------------------------------------------------------- events
 function onShot(e) {
   const a = e && S.byId.get(e.by);
-  if (!a) return;
+  if (!a || a.kind === K_PERK) return;
   if (S.time - a.shotAt < 0.02) return;   // one kick per trigger pull, however many pellets
   const w = WEAPONS[e.w];
   a.recAmp = w ? clamp(0.55 + w.kick[0] * 0.26, 0.6, 2) : 1;
@@ -1349,6 +1630,7 @@ function onDamage(e) {
   const a = e && S.byId.get(e.to);
   if (!a) return;
   if (e.mine) a.hurtByMe = S.time;
+  if (a.kind === K_PERK) return;
   if (a.kind === K_MARK) { if (e.absorbed > 0) a.shieldHit = 1; return; }
   const G = S.G, src = e.mine || e.by === G.meId ? G.self : G.players.get(e.by);
   let dx = 0, dz = 0;
@@ -1357,16 +1639,16 @@ function onDamage(e) {
   if (l > 0.05) { dx /= l; dz /= l; a.pushX = dx * cy + dz * sy; a.pushZ = -dx * sy + dz * cy; } else { a.pushX = 0; a.pushZ = 1; }
   const soaked = e.absorbed > 0 && !(e.amt > 0);
   if (e.absorbed > 0) a.shieldHit = 1;
-  const amp = clamp(num(e.amt, 12) / 34, 0.35, 1) * (soaked ? 0.25 : 1);
+  const amp = clamp(num(e.amt, 12) / 34, 0.35, 1) * (soaked ? 0.25 : 1) * (a.boss ? 0.4 : 1), k = a.size;      // a boss barely flinches
   a.flinch = Math.max(a.flinch, amp); a.flinchK = Math.max(a.flinchK, amp); a.hitHead = e.zone === 'head';
   if (!soaked) {
     a.flash = 1;
-    if (a.kind === K_DRONE && a.col) burst(a.x - dx * 0.25, a.hitHead ? 1.62 : 1.15 + Math.random() * 0.25, a.z - dz * 0.25, 3, 2.2, a.col, 0.8, 0.3);
+    if (a.kind === K_DRONE && a.col) burst(a.x - dx * 0.25 * k, (a.hitHead ? 1.62 : 1.15 + Math.random() * 0.25) * k, a.z - dz * 0.25 * k, 3, 2.2, a.col, 0.8, 0.3);
   }
 }
 function onKill(e) {
   const a = e && S.byId.get(e.to);
-  if (a && a.kind !== K_MARK) startDown(a, e.head, S.time);
+  if (a && a.rig) startDown(a, e.head, S.time);
 }
 function onSpawn(e) {
   const a = e && S.byId.get(e.id);
@@ -1410,6 +1692,8 @@ export const Actors = {
     S.uSolid.value = S.ar ? 0.5 : 0;
     S.quality = num(R.quality, 2);
     S.uRes.value.set(S.View ? S.View.w || 844 : 844, S.View ? S.View.h || 390 : 390);
+    S.ui = clamp(S.uRes.value.y / 390, 0.92, 1.35);                       // cards grow a little with the stage
+    S.pxTan = R.camera ? 0.5 * S.uRes.value.y * R.camera.projectionMatrix.elements[5] : 422;      // stage px per unit of view tangent
     if ((R.env || null) !== S.env) setEnv(R.env || null);
     if (R.camera) {
       R.world.worldToLocal(T.cam.setFromMatrixPosition(R.camera.matrixWorld));
@@ -1417,10 +1701,15 @@ export const Actors = {
     }
     S.ground.n = 0; S.over.n = 0; S.bub.n = 0;
     if (G.phase === 'countdown' || G.phase === 'play' || G.phase === 'end') G.players.forEach(syncPlayer);
-    for (let i = S.list.length - 1; i >= 0; i--) if (S.list[i].seen !== S.tick) dropActor(i);
+    for (let i = S.list.length - 1; i >= 0; i--) {
+      const a = S.list[i];
+      if (a.seen === S.tick) continue;
+      if (a.kind === K_PERK && a.state === ALIVE && a.col) burst(a.x, a.pt[7], a.z, 8, 1.8, a.col.soft, 0.5, 0.4);     // taken or timed out: it fizzles
+      dropActor(i);
+    }
     S.late = null;
     for (let i = 0; i < S.list.length; i++) stepActor(S.list[i], dt, now);
-    if (S.late) { const a = S.late, mk = a.kind === K_MARK; drawPlateFor(a, a.p, mk ? a.x : a.pt[6], mk ? 2.15 : 2.0, mk ? a.z : a.pt[8], mk); }
+    if (S.late) { const a = S.late, mk = a.kind === K_MARK; drawPlateFor(a, a.p, mk ? a.mx : a.pt[6], mk ? a.my : 2.0, mk ? a.mz : a.pt[8], mk); }
     stepSparks(dt);
     flushBatch(S.ground); flushBatch(S.over);
     const b = S.bub;
@@ -1439,7 +1728,7 @@ export const Actors = {
   debug() { return S; },
   /** Counters for tests and demos. */
   stats() {
-    return { actors: S.list.length, rigs: S.rigs, ground: S.ground ? S.ground.n : 0, overlay: S.over ? S.over.n : 0, bubbles: S.bub ? S.bub.n : 0,
+    return { actors: S.list.length, rigs: S.rigs, cans: S.cans, ground: S.ground ? S.ground.n : 0, overlay: S.over ? S.over.n : 0, bubbles: S.bub ? S.bub.n : 0,
       tris: S.geo.map((g) => (g ? g.userData.tris : 0)), buildMs: Math.round(S.buildMs), reach: S.list.reduce((m, a) => Math.max(m, a.reach), 0),
       legReach: S.list.reduce((m, a) => Math.max(m, a.legReach), 0) };
   },
@@ -1447,6 +1736,7 @@ export const Actors = {
 function setEnv(env) {
   S.env = env;
   const each = (rig) => { rig.mat.envMap = env; rig.mat.needsUpdate = true; };
-  for (const a of S.list) if (a.rig) each(a.rig);
+  for (const a of S.list) { if (a.rig) each(a.rig); if (a.can) each(a.can); }
   for (const pool of S.pools) pool.forEach(each);
+  S.canPool.forEach(each);
 }

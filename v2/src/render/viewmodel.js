@@ -3,7 +3,7 @@
 // baked into a few merged meshes per weapon. One patched MeshStandardMaterial reads roughness, metalness and the
 // skin masks per vertex, so a whole gun body is a single draw call and a finish change is two uniforms.
 // Gun space: metres, +x right, +y up, -z forward (muzzle), origin on the bore axis above the trigger.
-import { WEAPONS, WEAPON_IDS, SKINS, BEAMS, RULES, gunAt } from '../core/const.js';
+import { WEAPONS, WEAPON_IDS, SKINS, BEAMS, RULES, END_MOMENT, gunAt } from '../core/const.js';
 import { clamp, lerp, damp, DEG, angDiff, makeRng } from '../core/util.js';
 
 /* global THREE */
@@ -1394,7 +1394,8 @@ function warm() {
 // ---- per-frame steps
 function syncScene(dt) {
   const G = S.G, self = G.self, R = S.R;
-  if (!((G.phase === 'countdown' || G.phase === 'play') && self)) { S.root.visible = false; A.raise = 0; A.rl.on = false; A.swap.on = false; A.look = false; warm(); return false; }
+  const moment = G.phase === 'end' && G.endAt > 0 && G.now - G.endAt < END_MOMENT;   // the win moment: the blaster stays in hand over the live view
+  if (!((G.phase === 'countdown' || G.phase === 'play' || moment) && self)) { S.root.visible = false; A.raise = 0; A.rl.on = false; A.swap.on = false; A.look = false; warm(); return false; }
   const skin = (G.profile && G.profile.skin) || 'stock';
   if (skin !== S.mats.skin.id) applySkin(S.mats.skin, SKINS.find((k) => k.id === skin) || SKINS[0]);
   if (R.env !== S.env) { S.env = R.env; for (const k of ['pbr', 'hand', 'decal', 'glass']) { S.mats[k].envMap = S.env || null; S.mats[k].needsUpdate = true; } }

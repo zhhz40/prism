@@ -1,7 +1,9 @@
 // Plays the real page like a person would and reports what broke. Used after every integration step.
 //   node tools/playtest.cjs [scenario ...] [--no-build] [--secs 25] [--json out.json]
-// Scenarios (default: all but mpnet): boot, ffa, team, zone, horde, touch, desktop, end, sizes, mp, shop, mpnet
+// Scenarios (default: all but mpnet): boot, ffa, team, zone, horde, touch, aim, desktop, sizes, mp, end, shop, heal, onelife, boss, mpnet
 //   shop = the whole money loop on a fresh profile: daily reward, match pay, shop, upgrades, boosts, store, codes, fair play.
+//   heal, onelife, boss = the feel round (SPEC 13): health that grows back and the final minute; a one-life round won
+//   and lost with the win moment and the podium; a boss wave with its escorts and an upgrade taken by tagging it.
 // Each scenario returns { name, ok, checks: [{ what, ok, got }], shots: [...] }. Exit code 1 when any check fails.
 // Screenshots land in shots/pt-<scenario>-<label>.png — look at them with the Read tool.
 const path = require('path'), fs = require('fs'), os = require('os'), { execFileSync } = require('child_process'), { pathToFileURL } = require('url');
@@ -45,7 +47,7 @@ function installHelpers() {
   function visibleFoe() {
     let best = null, bd = 1e9;
     for (const p of foes()) {
-      if (p.guard) continue;
+      if (p.guard || p.perk) continue;                              // an upgrade target is no drone: the driver never takes one by itself
       const d = dist(p);
       if (d < bd && A.los(G.world, G.self.x, C.EYE, G.self.z, p.rx, 1.0, p.rz)) { best = p; bd = d; }
     }
@@ -54,6 +56,7 @@ function installHelpers() {
   function aimAt(x, y, z) {
     const dx = x - G.self.x, dy = y - C.EYE, dz = z - G.self.z, h = Math.hypot(dx, dz);
     G.self.yaw = ((Math.atan2(dx, -dz) / DEG) % 360 + 360) % 360; G.self.pitch = Math.atan2(dy, h) / DEG;
+    if (window.__phone && G.pose.ok) window.__phone.look(window.__phone.yaw, G.self.pitch, 0);   // the phone is the aim: its tilt is the view's tilt
   }
   let auto = null;
   /** Aim-bot driver: looks at the nearest visible foe and pulls the trigger. Movement comes from real key presses. */
@@ -69,6 +72,31 @@ function installHelpers() {
       M.Client.fire();
       if (o.gadgets && s.energy >= 3 && dist(t) > 7 && dist(t) < 22) M.Client.useGadget('nade');
     }, 60);
+  }
+  let duel = null;
+  /** A player who knows a boss wave (pro controls, so the gadgets are on the screen): a turret out in front, the
+   *  escorts first (nearest), then the boss's head, and a shield whenever hurt. The thumb on the stick (real touches,
+   *  from the test) keeps it moving. */
+  function fight(on) {
+    if (duel) { clearInterval(duel); duel = null; }
+    if (!on) return;
+    duel = setInterval(() => {
+      if (G.phase !== 'play' || !G.self.alive || G.paused) return;
+      const s = G.self; let t = null, bd = 1e9, boss = null;
+      for (const p of foes()) {
+        if (p.guard || p.perk || !A.los(G.world, s.x, C.EYE, s.z, p.rx, 1.0, p.rz)) continue;
+        if (p.boss) { boss = p; continue; }
+        const d = dist(p); if (d < bd) { bd = d; t = p; }
+      }
+      t = t || boss;
+      if (s.ammo[s.weapon] <= 0 && !(s.reloadUntil > G.now)) { M.Client.reload(); return; }
+      if (!t) { s.yaw = (s.yaw + 6) % 360; return; }
+      const big = t.boss ? (C.bossOf(t.boss) || { size: 1 }).size : 1;
+      aimAt(t.rx, (t.boss ? C.HEAD_Y : 1.0) * big, t.rz);
+      if (s.hp < 85 && !(s.shield > 0) && s.energy >= C.GADGETS.shield.cost) { M.Client.useGadget('shield'); return; }
+      if (s.energy >= C.GADGETS.turret.cost + (s.hp < 85 ? C.GADGETS.shield.cost : 0) && !G.ents.turrets.some((u) => u.owner === G.meId)) { M.Client.useGadget('turret'); return; }
+      M.Client.fire();
+    }, 50);
   }
   const rects = (sel) => [...document.querySelectorAll(sel)].map((el) => {
     const r = el.getBoundingClientRect(), cs = getComputedStyle(el);
@@ -109,12 +137,60 @@ function installHelpers() {
     }
     return null;
   }
-  window.__t = { ev, log, mine, foes, visibleFoe, aimAt, autoplay, touchLayout, centre, info, rects, openPair };
+  // ---- the feel round (SPEC 13): what was said, who came and went, and frame-by-frame recorders
+  const says = [], perks = [], waves = [], spawns = [], kills = [];
+  bus.on('say', (p) => { says.push({ line: p && p.line, at: G.now, left: G.clock.left }); });
+  bus.on('perk', (p) => { perks.push({ ...p, t: G.now, x: G.self.x, z: G.self.z }); });   // x, z: where I stood when it came
+  bus.on('wave', (p) => { waves.push({ ...p, t: G.now }); });
+  bus.on('spawn', (p) => { spawns.push({ id: p.id, me: !!p.me, t: G.now }); });
+  bus.on('kill', (p) => { kills.push({ by: p.by, to: p.to, mine: !!p.mine, me: !!p.me, t: G.now }); });
+  const shown = (sel) => { const r = rects(sel); return r.length > 0 && r[0].shown; };
+  const text = (sel) => { const e = document.querySelector(sel); return e ? e.textContent.replace(/\s+/g, ' ').trim() : null; };
+  /** Test-only: keep a drone standing at one spot (the host puts it back there again and again). null = let it go. */
+  let away = null;
+  function keepAt(id, x, z, yaw = 0) {
+    if (away) { clearInterval(away); away = null; }
+    if (id == null) return;
+    const go = () => M.Host._place(id, x, z, yaw);
+    go(); away = setInterval(go, 1200);
+  }
+  /** One sample a frame of anything, until stop(): rec.start('name', fn), rec.stop('name') -> the samples. */
+  const recs = {};
+  const rec = {
+    start(name, fn) { const r = recs[name] = { on: true, out: [] }; const tick = () => { if (!r.on) return; try { r.out.push(fn()); } catch (e) { r.out.push({ err: String(e) }); } window.requestAnimationFrame(tick); }; tick(); },
+    stop(name) { const r = recs[name]; if (!r) return []; r.on = false; return r.out; },
+    peek(name) { const r = recs[name]; return r ? r.out : []; },
+  };
+  /** My health as the host has it and as I see it, with the healing mark of the health plate. */
+  const healSample = () => {
+    const h = M.Host.H.players.get(G.meId), v = document.getElementById('hudVitals');
+    return { t: M.Host.H.now, hp: h ? h.hp : -1, hurtAt: h ? h.hurtAt : -1, self: G.self.hp, healing: G.self.healing, plate: !!v && v.classList.contains('is-heal'), noHeal: G.noHeal, alive: G.self.alive, left: G.clock.left };
+  };
+  /** From the moment the result arrives, every 40 ms for 3.4 s: the win moment on the HUD and when the results open.
+   *  drawn = frames the browser has drawn since the result (the word flies in over the first few). */
+  function watchEnd() {
+    const w = { t0: -1, frames: [], drawn: 0 };
+    const draw = () => { w.drawn++; if (performance.now() - w.t0 < 3400) window.requestAnimationFrame(draw); };
+    const tick = () => {
+      const t = (performance.now() - w.t0) / 1000, hud = document.getElementById('hud'), title = document.getElementById('endTitle'), cam = document.getElementById('cam');
+      w.frames.push({ t, drawn: w.drawn, ending: hud.classList.contains('ending'), hud: getComputedStyle(hud).display !== 'none', word: text('#hudEndT'), wordShown: shown('#hudEnd'), line: text('#hudEndS'),
+        controls: touchLayout().count, results: !!(title && title.getClientRects().length), moment: document.getElementById('stage').dataset.moment === 'end',
+        ar: document.body.classList.contains('ar'), cam: !!cam && getComputedStyle(cam).display !== 'none' && cam.videoWidth > 0 && !cam.paused, wait: M.Flow.endWait() });
+      if (t < 3.4) window.setTimeout(tick, 40);
+    };
+    bus.on('phase', (e) => { if (e && e.to === 'end' && w.t0 < 0) { w.t0 = performance.now(); window.setTimeout(tick, 40); window.requestAnimationFrame(draw); } });
+    window.__t.end = w;
+    return true;
+  }
+  window.__t = { ev, log, mine, foes, visibleFoe, aimAt, autoplay, fight, touchLayout, centre, info, rects, openPair, says, perks, waves, spawns, kills, shown, text, keepAt, rec, healSample, watchEnd, dist };
   return true;
 }
 
+/** o.phone: a phone whose motion sensors answer (the fake phone of tools/artest.cjs, no GPS), so the phone is the aim
+ *  on the range as on a real one and the play screen has no "Switch on motion aim" offer on it. */
 async function open(browser, url, o = {}) {
   const p = await newPage(browser, o);
+  if (o.phone) await p.ctx.addInitScript(fakePhone, { gps: false });
   await p.page.goto(url);
   await p.page.waitForFunction(() => window.__pt && window.__pt.ready, null, { timeout: 25000 });
   await p.page.evaluate(installHelpers);
@@ -123,6 +199,8 @@ async function open(browser, url, o = {}) {
 const info = (page) => page.evaluate(() => window.__t.info());
 const until = (page, fn, arg, ms = 15000) => page.waitForFunction(fn, arg, { timeout: ms }).then(() => true, () => false);
 // These scenarios play on the training range (the no-camera fallback); the real-world game is tested by tools/artest.cjs.
+/** The results screen is open: it waits END_MOMENT s after the end message while the win moment plays (SPEC 13.6). */
+const results = (page, ms = 12000) => until(page, () => { const e = document.getElementById('endTitle'); return window.__pt.G.phase === 'end' && window.__pt.mods.Flow.endWait() === 0 && !!e && e.getClientRects().length > 0; }, null, ms);
 const practice = async (page, set) => { await page.evaluate((s) => window.__pt.mods.Flow.practice({ world: 'sim', ...s }), set); return until(page, () => window.__pt.G.phase === 'play', null, 20000); };
 
 function scenario(name) {
@@ -155,6 +233,8 @@ const SC = {
         if (!b.length) return null; b[b.length - 1].click(); return b[b.length - 1].textContent.trim();
       });
       s.notes.push('practice setup start button: ' + clicked);
+      // a phone that plays in the real world for the first time is shown "Before you play" first (SPEC 13.12)
+      if (await until(p.page, () => !!document.querySelector('#btnSafetyOk'), null, 1200)) { await s.shot(p.page, 'before-you-play'); s.notes.push('the safety note came first'); await p.page.click('#btnSafetyOk'); }
       inMatch = await until(p.page, () => ['countdown', 'play'].includes(window.__pt.G.phase), null, 12000);
     }
     s.check('Practice button starts a match', inMatch, (await info(p.page)).phase);
@@ -443,7 +523,8 @@ const SC = {
     await p.page.evaluate(() => window.__t.autoplay(true, { spin: true }));
     const ended = await until(p.page, () => window.__pt.G.phase === 'end', null, 200000);
     s.check('match reaches the end screen', ended, (await info(p.page)).left);
-    await sleep(1500);
+    s.check('the results open after the win moment', await results(p.page), await p.page.evaluate(() => window.__pt.mods.Flow.endWait()));
+    await sleep(400);
     const i = await info(p.page);
     s.check('result is set', !!i.result && i.result.board > 0, i.result);
     s.check('end title exists', await p.page.evaluate(() => { const e = document.getElementById('endTitle'); return !!e && e.textContent.trim().length > 0; }), null);
@@ -581,7 +662,7 @@ const SC = {
     const openShop = async (tab) => { if (!(await has('#shopTabs'))) await tap('#btnShop'); if (tab) await tap('#shopTab-' + tab); };
     const closeShop = async () => { if (await has('#shopTabs')) await tap('.sc-m-shop .sc-x'); };
     const buyHere = async (id) => { const sel = '#shopItem-' + id.replace(/:/g, '-') + ' .sh-act'; return (await tap(sel)) && (await has('#shopBuy')) && (await tap('#shopBuy')); };
-    const endMatch = async (pg = page) => { await pg.evaluate(() => { const H = window.__pt.mods.Host.H; H.endsAt = H.now + 1.5; }); return until(pg, () => window.__pt.G.phase === 'end', null, 30000); };
+    const endMatch = async (pg = page) => { await pg.evaluate(() => { const H = window.__pt.mods.Host.H; H.endsAt = H.now + 1.5; }); return (await until(pg, () => window.__pt.G.phase === 'end', null, 30000)) && (await results(pg)); };
     const home = async () => { await page.evaluate(() => window.__pt.mods.Flow.leave()); await until(page, () => window.__pt.G.phase === 'home', null, 8000); await sleep(400); };
 
     // ---- 1. a new player: 300 cash, no store, the daily reward waits
@@ -609,11 +690,15 @@ const SC = {
     const ended = await endMatch();
     await page.evaluate(() => window.__t.autoplay(false)); await sleep(900);
     const pay = await page.evaluate(() => (window.__pt.G.result ? window.__pt.G.result.pay : null)), p2 = await prof();
-    s.check('the match ends with a pay record', ended && !!pay && pay.cash.gained >= econ.CASH.played && pay.xp.gained >= K.XP.played, pay);
+    // a round cut short pays its share for playing (SPEC 13.2): secs / FULL_SECS of the full amount
+    const share = econ.lengthMul(await page.evaluate(() => ({ secs: window.__pt.G.result ? window.__pt.G.result.secs : undefined })));
+    s.check('the match ends with a pay record: the share of the played pay its length earns', ended && !!pay && share > 0 && share < 1
+      && pay.cash.gained >= Math.round(econ.CASH.played * share) && pay.xp.gained >= Math.round(K.XP.played * share) && pay.cash.parts.some((x) => x.label === 'Match played' && x.cash === Math.round(econ.CASH.played * share)), { share, pay });
     if (pay) {
       const sum = pay.cash.parts.reduce((a, x) => a + x.cash, 0) + pay.levels.reduce((a, x) => a + x.cash, 0) + pay.tasks.reduce((a, x) => a + x.cash, 0) + pay.bonus;
       s.check('cash rose by exactly what the pay record says', p2.cash - p1.cash === pay.cash.gained && pay.cash.before === p1.cash && pay.cash.after === p2.cash && sum === pay.cash.gained, { before: p1.cash, after: p2.cash, pay: pay.cash, sum });
       s.check('XP rose by exactly what the pay record says', p2.xp - p1.xp === pay.xp.gained && pay.xp.after === p2.xp, { before: p1.xp, after: p2.xp, pay: pay.xp });
+      await until(page, () => !!document.querySelector('.sc-end .sc-cash'), null, 8000);          // the results come after the win moment
       const cashBox = await text('.sc-end .sc-cash'), gain = await text('.sc-end .sc-cash .sc-cash-gain');
       s.check('end screen shows the cash earned and the new balance', gain === '+' + fmt(pay.cash.gained) && (await text('#endCash')) === fmt(p2.cash), [gain, await text('#endCash')]);
       s.check('end screen lists where the cash came from', pay.cash.parts.every((x) => (cashBox || '').includes(x.label + ' +' + fmt(x.cash))) && pay.levels.every((l) => (cashBox || '').includes('Level ' + l.level + ' reward +' + fmt(l.cash))), cashBox);
@@ -804,7 +889,7 @@ const SC = {
     s.check('fair match: the armed Armor is neither applied nor used up', f1.boosts.length === 0 && f1.shield === 0 && f1.stock === armor0, f1);
     const dF = await duel();
     s.check('fair match: the upgraded Volt deals stock damage', dF.n >= 3 && dF.sh0 === 0 && /^(body,?)+$/.test(dF.zones) && near(dF.per, g1.dmg), dF);
-    s.check('the fair match ends for both', await endMatch() && await until(guest, () => window.__pt.G.phase === 'end', null, 15000), null);
+    s.check('the fair match ends for both', await endMatch() && await until(guest, () => window.__pt.G.phase === 'end', null, 15000) && await results(guest), null);
     await sleep(700);
     const gpay = await guest.evaluate(() => (window.__pt.G.result ? window.__pt.G.result.pay : null));
     s.check('a match with a friend pays the Friends bonus', !!gpay && gpay.cash.parts.some((x) => x.label === 'Friends bonus' && x.cash > 0) && (await prof(guest)).cash === 300 + gpay.cash.gained, gpay && gpay.cash);
@@ -831,13 +916,353 @@ const SC = {
     s.check('guest has no errors', !gerr.length && !(await info(guest)).errors.length, [gerr, (await info(guest)).errors]);
     await p.ctx.close(); return s;
   },
+
+  /** Healing (SPEC 13.1), on the range against one Rookie: its shots hurt me, out of fire for RULES.regenDelay my
+   *  health grows back at RULES.regenRate and the health plate shows it; in the final minute it no longer does. The
+   *  drone is stood in front of me to hurt me and at the far end of the range to leave me alone (test-only placing). */
+  async heal(browser, base) {
+    const s = scenario('heal'), p = await open(browser, base + '&seed=4', { w: 844, h: 390, touch: true, phone: true }), page = p.page;
+    const K = await import(pathToFileURL(path.join(ROOT, 'src/core/const.js')).href), R = K.RULES;
+    s.check('reaches play', await practice(page, { mode: 'ffa', lives: 0, botCount: 1, botLevel: 1, mins: 1.6 }), (await info(page)).phase);
+    const ME = { x: -29, z: -18 }, NEAR = { x: -23, z: -18 }, FAR = { x: 29, z: 18 };
+    const drone = await page.evaluate(() => { const d = [...window.__pt.G.players.values()].find((q) => q.bot); return d ? d.id : null; });
+    s.check('one Rookie drone is in the match', !!drone, drone);
+    await sleep(R.spawnGuard * 1000 + 300);
+    const hurtMe = async (below) => {
+      await page.evaluate(([me, near, id]) => { const pt = window.__pt; pt.mods.Host._place(pt.G.meId, me.x, me.z, 90); window.__t.keepAt(id, near.x, near.z, 270); }, [ME, NEAR, drone]);
+      const ok = await until(page, (b) => { const h = window.__pt.mods.Host.H.players.get(window.__pt.G.meId); return h.alive && h.hp <= b; }, below, 60000);
+      await page.evaluate(([far, id]) => window.__t.keepAt(id, far.x, far.z, 0), [FAR, drone]);
+      return ok;
+    };
+    await page.evaluate(() => window.__t.rec.start('heal', window.__t.healSample));
+    s.check('the drone hurts me', await hurtMe(60), (await info(page)).self.hp);
+    // ---- out of fire: nothing for regenDelay, then regenRate a second up to full
+    const healing = await until(page, () => window.__pt.G.self.healing && document.getElementById('hudVitals').classList.contains('is-heal'), null, 20000);
+    await sleep(400);
+    const plate = await page.evaluate(() => { const v = document.getElementById('hudVitals'), plus = v.querySelector('.h-heal'), cs = plus ? getComputedStyle(plus) : null; return { cls: v.classList.contains('is-heal'), plus: !!cs && cs.display !== 'none' && cs.visibility !== 'hidden' && +cs.opacity > 0.2, hud: +document.getElementById('hudHp').textContent, hp: window.__pt.G.self.hp }; });
+    await s.shot(page, 'healing');
+    s.check('the health plate shows the healing (pulse and plus)', healing && plate.cls && plate.plus, plate);
+    s.check('the number on the plate is my health', Math.abs(plate.hud - plate.hp) <= R.regenRate * 0.5 + 1, plate);   // drawn once a frame while it grows
+    const full = await until(page, () => window.__pt.mods.Host.H.players.get(window.__pt.G.meId).hp >= 100, null, 25000);
+    await sleep(2200);
+    const a = await page.evaluate(() => window.__t.rec.peek('heal').slice());
+    const h0 = Math.max(...a.map((q) => q.hurtAt)), after = a.filter((q) => q.t >= h0 && q.alive), low = after[0] ? after[0].hp : -1;
+    const quiet = after.filter((q) => q.t < h0 + R.regenDelay - 0.1), first = after.find((q) => q.hp > low + 1e-6);
+    s.check('health is back to full', full && low < 100, { low, last: after.length ? after[after.length - 1].hp : null });
+    s.check('nothing grows for RULES.regenDelay s after the last hit', quiet.length >= 8 && quiet.every((q) => Math.abs(q.hp - low) < 1e-6), { n: quiet.length, low, max: Math.max(...quiet.map((q) => q.hp)) });
+    s.check('it starts to grow RULES.regenDelay s after the last hit', !!first && first.t - h0 > R.regenDelay - 0.12 && first.t - h0 < R.regenDelay + 0.35, first ? +(first.t - h0).toFixed(2) : null);
+    const grow = after.filter((q) => q.t > h0 + R.regenDelay + 0.2 && q.hp < 99), g0 = grow[0], g1 = grow[grow.length - 1];
+    const rate = g0 && g1 && g1.t > g0.t ? (g1.hp - g0.hp) / (g1.t - g0.t) : 0;
+    s.check('it grows at about RULES.regenRate a second', grow.length >= 5 && g1.t - g0.t > 1.5 && Math.abs(rate - R.regenRate) < 1.2, { rate: +rate.toFixed(2), over: g0 && g1 ? +(g1.t - g0.t).toFixed(2) : 0 });
+    const flagged = grow.filter((q) => q.healing).length, plated = grow.filter((q) => q.plate).length, mine = grow.length ? grow[grow.length - 1].self - grow[0].self : 0;
+    s.check('G.self.healing and the plate are on all the way up', grow.length > 0 && flagged >= grow.length * 0.9 && plated >= grow.length * 0.85, { frames: grow.length, flagged, plated });
+    s.check('my own health follows the host', grow.length > 0 && Math.abs(mine - (g1.hp - g0.hp)) < 4, { mine, host: g0 && g1 ? +(g1.hp - g0.hp).toFixed(1) : null });
+    const done = after.filter((q) => q.hp >= 100), tail = done.filter((q) => q.t > done[0].t + 0.6);
+    s.check('full health: the healing mark goes off', tail.length >= 2 && tail.every((q) => !q.healing && !q.plate), { n: tail.length, on: tail.filter((q) => q.healing || q.plate).length });
+    // ---- the final minute
+    s.check('before the final minute nothing says "no healing"', await page.evaluate(() => !window.__pt.G.noHeal && !document.getElementById('hud').classList.contains('noheal') && !window.__t.shown('#hudNoHeal') && window.__pt.G.clock.left > 60), await page.evaluate(() => window.__pt.G.clock.left));
+    const last = await until(page, () => window.__pt.G.clock.left <= 59.5, null, 60000);
+    await sleep(300);
+    const fin = await page.evaluate(() => { const e = document.getElementById('hudNoHeal'), c = document.getElementById('hudClock').getBoundingClientRect(), r = e.getBoundingClientRect(); return { noHeal: window.__pt.G.noHeal, cls: document.getElementById('hud').classList.contains('noheal'), shown: window.__t.shown('#hudNoHeal'), text: e.textContent.trim(), upper: getComputedStyle(e).textTransform, under: Math.round(r.top - c.bottom), dx: Math.round((r.left + r.width / 2) - (c.left + c.width / 2)), h: Math.round(r.height), says: window.__t.says.map((q) => q.line) }; });
+    s.check('the final minute: G.noHeal is true', last && fin.noHeal === true, fin.noHeal);
+    s.check('the clock carries "NO HEALING"', fin.cls && fin.shown && /^no healing$/i.test(fin.text) && fin.upper === 'uppercase' && fin.under > -4 && fin.under < 14 && Math.abs(fin.dx) < 6, fin);
+    s.check('the announcer said final_min and not one_min', fin.says.includes('final_min') && !fin.says.includes('one_min'), fin.says);
+    await s.shot(page, 'final-minute');
+    await page.evaluate(() => { window.__t.rec.stop('heal'); window.__t.rec.start('late', window.__t.healSample); });
+    s.check('the drone hurts me again', await hurtMe(85), (await info(page)).self.hp);
+    await sleep((R.regenDelay + 3.5) * 1000);
+    const b = await page.evaluate(() => window.__t.rec.stop('late'));
+    const h1 = Math.max(...b.map((q) => q.hurtAt)), late = b.filter((q) => q.t >= h1 && q.alive), hpL = late.length ? late[0].hp : -1, span = late.length ? late[late.length - 1].t - h1 : 0;
+    s.check('in the final minute health no longer grows', span > R.regenDelay + 2 && hpL < 100 && late.every((q) => Math.abs(q.hp - hpL) < 1e-6 && q.self <= Math.ceil(hpL)), { hp: hpL, secs: +span.toFixed(1), max: Math.max(...late.map((q) => q.hp)) });
+    s.check('and nothing says it does', late.every((q) => !q.healing && !q.plate && q.noHeal), { healing: late.filter((q) => q.healing).length, plate: late.filter((q) => q.plate).length });
+    await s.shot(page, 'final-minute-hurt');
+    const i = await info(page);
+    s.check('still no one_min line', !(await page.evaluate(() => window.__t.says.map((q) => q.line))).includes('one_min'), null);
+    s.clean(p, i);
+    await p.ctx.close(); return s;
+  },
+
+  /** One-life rounds (SPEC 13.2, 13.5, 13.6). Run 1, alone against two Rookies: a tagged drone stays out, tagging
+   *  both ends the round ("last"), the HUD says VICTORY for END_MOMENT s over the live view and only then the results
+   *  open, with "Last one standing" and the podium. Run 2, two players and a drone (a round that goes on after a
+   *  tag-out needs someone else who is still in): the friend tags me out, I get "OUT THIS ROUND", stay out, and read
+   *  "Tagged out" when the round is over. */
+  async onelife(browser, base) {
+    const s = scenario('onelife');
+    const K = await import(pathToFileURL(path.join(ROOT, 'src/core/const.js')).href), E = await import(pathToFileURL(path.join(ROOT, 'src/core/economy.js')).href), R = K.RULES;
+    const p = await open(browser, base + '&seed=6', { w: 844, h: 390, touch: true, phone: true }), page = p.page;
+    s.check('reaches play', await practice(page, { mode: 'ffa', lives: 1, botCount: 2, botLevel: 1, mins: 3 }), (await info(page)).phase);
+    await page.evaluate(() => window.__t.watchEnd());
+    await sleep(700);
+    const hud0 = await page.evaluate(() => ({ lives: window.__pt.G.set.lives, one: document.getElementById('hud').classList.contains('one'), inShown: window.__t.shown('#hudIn'), n: window.__t.text('#hudInN'), lab: window.__t.text('#hudIn'), target: window.__t.shown('#hudFfaRival'), mine: window.__pt.G.self.lives }));
+    s.check('a one-life round: the score block shows who is still in', hud0.lives === 1 && hud0.one && hud0.inShown && hud0.n === '3' && /^in/i.test(hud0.lab) && !hud0.target, hud0);
+    await s.shot(page, 'hud');
+    await page.evaluate(() => window.__t.autoplay(true, { spin: true }));
+    const one = await until(page, () => window.__t.kills.some((k) => k.mine), null, 60000);
+    await page.evaluate(() => window.__t.autoplay(false));
+    const st = await page.evaluate(() => { const G = window.__pt.G, k = window.__t.kills.find((q) => q.mine), other = [...G.players.values()].find((q) => q.bot && q.id !== (k && k.to)); return { tagged: k ? k.to : null, other: other ? other.id : null, x: G.self.x, z: G.self.z }; });
+    s.check('I tag the first drone', one && !!st.tagged && !!st.other, st);
+    // the other drone is stood at the far end of the range while I wait to see that the first one stays out
+    await page.evaluate(([id, x, z]) => window.__t.keepAt(id, x, z, 0), [st.other, st.x > 0 ? -30 : 30, st.z > 0 ? -20 : 20]);
+    await sleep((R.respawn + 1.6) * 1000);
+    const gone = await page.evaluate((id) => { const pt = window.__pt, v = pt.G.players.get(id), h = pt.mods.Host.H.players.get(id), k = window.__t.kills.find((q) => q.to === id); return { view: v ? { alive: v.alive, lives: v.lives } : null, out: h && h.out, back: window.__t.spawns.filter((q) => q.id === id && q.t > k.t).length, inN: window.__t.text('#hudInN'), phase: pt.G.phase, waited: +(pt.G.now - k.t).toFixed(1) }; }, st.tagged);
+    s.check('a tagged drone does not come back', gone.view && gone.view.alive === false && gone.out === true && gone.back === 0 && gone.waited > R.respawn + 1 && gone.phase === 'play', gone);
+    s.check('the HUD counts two still in', gone.inN === '2', gone.inN);
+    await page.evaluate(([id]) => { const pt = window.__pt, g = pt.G.self, y = g.yaw * Math.PI / 180; window.__t.keepAt(null); pt.mods.Host._place(id, Math.max(-30, Math.min(30, g.x + Math.sin(y) * 8)), Math.max(-20, Math.min(20, g.z - Math.cos(y) * 8)), 0); window.__t.autoplay(true, { spin: true }); }, [st.other]);
+    const ended = await until(page, () => window.__pt.G.phase === 'end', null, 90000);
+    await s.shot(page, 'victory');
+    await page.evaluate(() => window.__t.autoplay(false));
+    const res = await page.evaluate(() => { const r = window.__pt.G.result; return r ? { reason: r.reason, winner: r.winner, outcome: r.outcome, secs: r.secs, me: window.__pt.G.meId, board: r.board.map((q) => ({ id: q.id, out: q.out, k: q.k, w: q.w })), cash: r.pay && r.pay.cash.parts, xp: r.pay && r.pay.xp.gained, row: r.board.find((q) => q.id === window.__pt.G.meId) } : null; });
+    s.check('tagging both drones ends the round with reason "last"', ended && !!res && res.reason === 'last' && res.winner.id === res.me && res.outcome === 'win', res && [res.reason, res.winner, res.outcome]);
+    s.check('the board: me still in, both drones out', !!res && res.board.length === 3 && res.board[0].id === res.me && !res.board[0].out && res.board[1].out && res.board[2].out, res && res.board);
+    if (res) {
+      const share = Math.min(1, res.secs / 90), played = res.cash.find((q) => q.label === 'Match played'), win = res.cash.find((q) => q.label === 'Win');
+      s.check('a short round pays its share for playing and winning', res.secs < 90 && played && played.cash === Math.round(E.CASH.played * share) && win && win.cash === Math.round(E.CASH.win * share) && res.xp === E.matchXp({ mode: 'ffa', secs: res.secs }, res.row, 'win'), { secs: res.secs, played, win, xp: res.xp });
+    }
+    s.check('the results open', await results(page), null);
+    await until(page, () => { const f = window.__t.end.frames; return f.length > 0 && f[f.length - 1].t >= 3.3; }, null, 8000);
+    const f = await page.evaluate(() => window.__t.end.frames.slice()), M = K.END_MOMENT;
+    const during = f.filter((q) => q.t > 0.05 && q.t < M - 0.2), open1 = f.find((q) => q.results), afterR = f.filter((q) => q.results);
+    // the HUD changes with the first frame drawn after the result, and the word flies in: it is there by the fifth
+    const says = (q, word) => q.drawn < 1 || (q.ending && q.hud && (q.wordShown || q.drawn < 5) && new RegExp('^' + word + '$', 'i').test(q.word || ''));
+    s.check('the HUD says VICTORY for the win moment', during.length >= 2 && during.some((q) => q.drawn >= 1) && during.every((q) => says(q, 'victory')), { frames: during.length, bad: during.filter((q) => !says(q, 'victory')).slice(0, 2) });
+    const lined = during.filter((q) => q.drawn >= 1);
+    s.check('with one line under it: the mode and who played', lined.length > 0 && lined.every((q) => /^Free For All · 1 player · 2 drones$/.test(q.line || '')), lined[0] && lined[0].line);
+    s.check('the controls are hidden during the moment', lined.length > 0 && lined.every((q) => q.controls === 0), lined.filter((q) => q.controls).slice(0, 2));
+    s.check('the results do not open earlier than END_MOMENT', !!open1 && open1.t > M - 0.1 && open1.t < M + 0.9 && during.every((q) => !q.results && q.moment), open1 && +open1.t.toFixed(2));
+    s.check('once the results are open the HUD is gone', afterR.length > 2 && afterR.slice(2).every((q) => !q.hud), afterR.slice(2).filter((q) => q.hud).length);
+    const end1 = await page.evaluate(() => {
+      const t = document.getElementById('endTitle'), pods = [...document.querySelectorAll('#scPodium .sc-pod')].map((e) => { const r = e.getBoundingClientRect(); return { place: e.dataset.place, me: e.classList.contains('sc-me'), who: (e.querySelector('.sc-pod-who') || {}).textContent, gun: (e.querySelector('.sc-pod-w') || {}).textContent, tags: (e.querySelector('.sc-pod-k') || {}).textContent, x: Math.round(r.left + r.width / 2), top: Math.round(r.top), h: Math.round(r.height), on: r.width > 20 && r.bottom <= window.innerHeight + 1 && r.top >= -1 }; });
+      return { title: t.textContent.trim(), upper: getComputedStyle(t).textTransform, why: window.__t.text('.sc-end-why'), pods, outMarks: document.querySelectorAll('.sc-end .sc-out, .sc-end [data-out="1"]').length };
+    });
+    s.check('the results say LAST ONE STANDING', /^last one standing$/i.test(end1.title) && end1.upper === 'uppercase', [end1.title, end1.upper, end1.why]);
+    const p1 = end1.pods.find((q) => q.place === '1'), p2 = end1.pods.find((q) => q.place === '2'), p3 = end1.pods.find((q) => q.place === '3');
+    s.check('the podium shows places 1 to 3, the winner tallest and in the middle', end1.pods.length === 3 && p1 && p2 && p3 && end1.pods.every((q) => q.on) && p1.me && p1.h > p2.h && p2.h >= p3.h && p1.x > Math.min(p2.x, p3.x) && p1.x < Math.max(p2.x, p3.x), end1.pods);
+    s.check('each podium block names the player, the blaster and the tags', end1.pods.every((q) => q.who && q.gun && /tag/.test(q.tags || '')) && p1 && /2 tags/.test(p1.tags), end1.pods.map((q) => [q.who, q.gun, q.tags]));
+    await s.shot(page, 'results');
+    s.clean(p, await info(page));
+    await p.ctx.close();
+
+    // ---- run 2: two players and a drone; the friend tags me out and the round goes on
+    const a = await open(browser, base + '&local=1&seed=6', { w: 844, h: 390, touch: true, phone: true });
+    await a.page.evaluate(() => { window.__pt.G.profile.name = 'ALPHA'; });
+    let code = null;
+    try { code = await a.page.evaluate(() => window.__pt.mods.Flow.host({ mode: 'ffa', world: 'sim', mins: 3, lives: 1 })); } catch (e) { s.notes.push('host: ' + e.message); }
+    s.check('the friend opens a one-life lobby', /^[A-Z]{4}$/.test(code || ''), code);
+    if (!code) { await a.ctx.close(); return s; }
+    const me = await a.ctx.newPage(), merr = [];
+    me.on('pageerror', (e) => merr.push(String(e.message || e)));
+    await me.addInitScript(() => { try { window.localStorage.removeItem('prismtag2:profile'); } catch (e) { /* none */ } });
+    await me.goto(base + '&local=1'); await me.waitForFunction(() => window.__pt && window.__pt.ready, null, { timeout: 25000 }); await me.evaluate(installHelpers);
+    await me.evaluate(() => { window.__pt.G.profile.name = 'BRAVO'; });
+    try { await me.evaluate((c) => window.__pt.mods.Flow.join(c), code); } catch (e) { s.notes.push('join: ' + e.message); }
+    s.check('I join', await until(a.page, () => window.__pt.G.lobby.players.length === 2, null, 30000) && await until(me, () => window.__pt.G.phase === 'lobby', null, 15000), null);
+    const droneId = await a.page.evaluate(() => window.__pt.mods.Flow.addBot(1) || window.__pt.mods.Host.H && [...window.__pt.mods.Host.H.players.values()].filter((q) => q.bot).map((q) => q.id)[0]);
+    await sleep(600);
+    const lobby = await me.evaluate(() => ({ lives: window.__pt.G.set.lives, note: window.__t.text('#lbLivesNote'), n: window.__pt.G.lobby.players.length }));
+    s.check('the lobby tells me it is a one-life round', lobby.lives === 1 && /one life/i.test(lobby.note || '') && lobby.n === 3, lobby);
+    await me.bringToFront(); await sleep(300); await s.shot(me, 'lobby-guest');
+    await a.page.evaluate(() => window.__pt.mods.Flow.start());
+    s.check('both reach play', await until(a.page, () => window.__pt.G.phase === 'play', null, 20000) && await until(me, () => window.__pt.G.phase === 'play', null, 20000), null);
+    await me.evaluate(() => window.__t.watchEnd()); await a.page.evaluate(() => window.__t.watchEnd());
+    const myId = await me.evaluate(() => window.__pt.G.meId);
+    const bot = await a.page.evaluate(() => { const d = [...window.__pt.mods.Host.H.players.values()].find((q) => q.bot); return d ? d.id : null; });
+    await a.page.evaluate((id) => window.__t.keepAt(id, 29, 18, 0), bot);
+    await a.page.evaluate((id) => { const H = window.__pt.mods.Host; H._place(id, -29, -18, 90); H._place(window.__pt.G.meId, -23, -18, 270); }, myId);
+    await until(me, () => Math.hypot(window.__pt.G.self.x + 29, window.__pt.G.self.z + 18) < 0.6, null, 15000);
+    await sleep(R.spawnGuard * 1000 + 600);
+    await a.page.bringToFront();
+    await a.page.evaluate((id) => { window.__t.duel = setInterval(() => { const pt = window.__pt, G = pt.G, v = G.players.get(id), g = G.self; if (G.phase !== 'play' || !v || !v.alive) return; window.__t.aimAt(v.rx, 1.0, v.rz); if (g.ammo[g.weapon] <= 0 && !(g.reloadUntil > G.now)) pt.mods.Client.reload(); else pt.mods.Client.fire(); }, 60); }, myId);
+    const out = await until(me, () => window.__pt.G.self.alive === false, null, 40000);
+    await a.page.evaluate(() => clearInterval(window.__t.duel));
+    s.check('the friend tags me out', out, (await info(me)).self);
+    await me.bringToFront(); await sleep(900);
+    const card = await me.evaluate(() => { const g = window.__pt.G, hud = document.getElementById('hud'), c = document.getElementById('hudRespawn'), o = c.querySelector('.h-out'); return { dead: hud.classList.contains('dead'), card: window.__t.shown('#hudRespawn'), head: o.textContent.trim(), headShown: getComputedStyle(o).display !== 'none', upper: getComputedStyle(o).textTransform, by: window.__t.text('#hudRsBy'), how: window.__t.text('#hudRsHow'), n: window.__t.text('#hudRsN'), lab: window.__t.text('#hudRsInLab'), inN: window.__t.text('#hudInN'), bar: getComputedStyle(c.querySelector('.h-bar')).display, respawnAt: g.self.respawnAt, lives: g.self.lives, grey: getComputedStyle(document.getElementById('gl')).filter }; });
+    s.check('the card says OUT THIS ROUND', card.card && card.headShown && /^out this round$/i.test(card.head) && card.upper === 'uppercase', card);
+    s.check('it keeps who tagged me and with what', card.by === 'ALPHA' && /pulse/i.test(card.how || ''), [card.by, card.how]);
+    s.check('it shows the number still in where the countdown was, and no "back in"', card.n === '2' && /^still in$/i.test(card.lab || '') && card.inN === '2' && card.bar === 'none', [card.n, card.lab, card.inN, card.bar]);
+    s.check('#hud has "dead" and the view is grey', card.dead && /grayscale/.test(card.grey), [card.dead, card.grey]);
+    await s.shot(me, 'out');
+    await sleep((R.respawn + 1.6) * 1000);
+    const still = await me.evaluate(() => { const g = window.__pt.G; return { alive: g.self.alive, respawnAt: g.self.respawnAt, lives: g.self.lives, spawns: window.__t.spawns.filter((q) => q.me && q.t > (window.__t.kills.find((k) => k.me) || { t: 0 }).t).length, phase: g.phase, docked: document.getElementById('hud').classList.contains('watch'), dead: document.getElementById('hud').classList.contains('dead'), n: window.__t.text('#hudRsN') }; });
+    s.check('no respawn happens and the round goes on', still.alive === false && still.respawnAt === 0 && still.lives === 0 && still.spawns === 0 && still.phase === 'play' && still.dead, still);
+    s.check('after a moment the card makes room to watch the round', still.docked && still.n === '2', still);
+    await s.shot(me, 'out-watching');
+    // the friend finishes the round against the drone
+    await a.page.bringToFront();
+    await a.page.evaluate((id) => { const pt = window.__pt, g = pt.G.self; window.__t.keepAt(null); pt.mods.Host._place(id, g.x + 8, g.z, 270); window.__t.autoplay(true, { spin: true }); }, bot);
+    const over = await until(me, () => window.__pt.G.phase === 'end', null, 90000);   // (no picture here: with two tabs drawing, a screenshot outlasts the 1.6 s moment; the frames below say what was on the screen)
+    await a.page.evaluate(() => window.__t.autoplay(false));
+    const r2 = await me.evaluate(() => { const r = window.__pt.G.result; return r ? { reason: r.reason, outcome: r.outcome, winner: r.winner, row: r.board.find((q) => q.id === window.__pt.G.meId) } : null; });
+    s.check('the round ends with reason "last" and I lost it', over && !!r2 && r2.reason === 'last' && r2.outcome === 'lose' && r2.row && r2.row.out === true, r2);
+    s.check('my results open', await results(me), null);
+    s.check('the friend\'s results open', await results(a.page), null);
+    const f2 = await me.evaluate(() => window.__t.end.frames.slice());
+    const mom = (fr) => fr.filter((q) => q.t > 0.05 && q.t < M - 0.2);
+    const mMe = mom(f2), mA = mom(await a.page.evaluate(() => window.__t.end.frames.slice()));
+    s.check('my HUD said DEFEAT for the moment, controls hidden, no results yet', mMe.some((q) => q.drawn >= 1) && mMe.every((q) => says(q, 'defeat') && (q.drawn < 1 || q.controls === 0) && !q.results), { frames: mMe.length, bad: mMe.filter((q) => !(says(q, 'defeat') && (q.drawn < 1 || q.controls === 0) && !q.results)).slice(0, 2) });
+    s.check('the friend\'s HUD said VICTORY', mA.some((q) => q.drawn >= 1) && mA.every((q) => says(q, 'victory') && !q.results), { frames: mA.length, bad: mA.filter((q) => !(says(q, 'victory') && !q.results)).slice(0, 2) });
+    const t2 = await me.evaluate(() => ({ title: window.__t.text('#endTitle'), why: window.__t.text('.sc-end-why'), pods: document.querySelectorAll('#scPodium .sc-pod').length })), tA = await a.page.evaluate(() => window.__t.text('#endTitle'));
+    s.check('my results say TAGGED OUT', /^tagged out$/i.test(t2.title || ''), t2);
+    s.check('the friend\'s results say LAST ONE STANDING', /^last one standing$/i.test(tA || ''), tA);
+    await sleep(300); await s.shot(me, 'results-out');
+    s.clean(a, await info(a.page));
+    s.check('I have no errors', !merr.length && !(await info(me)).errors.length, [merr, (await info(me)).errors]);
+    await a.ctx.close();
+    return s;
+  },
+
+  /** A boss wave (SPEC 13.3, 13.4) on the range: Last Stand jumps to wave 5 (test hook). The boss comes with its
+   *  escorts and calls more as its health drops; when the wave is cleared three upgrades are offered, one is taken by
+   *  tagging it, its effect is measured, the next wave follows 3 s later, and the result and the pay count the boss. */
+  async boss(browser, base) {
+    const s = scenario('boss'), p = await open(browser, base + '&seed=7', { w: 844, h: 390, touch: true, phone: true }), page = p.page;
+    const K = await import(pathToFileURL(path.join(ROOT, 'src/core/const.js')).href), E = await import(pathToFileURL(path.join(ROOT, 'src/core/economy.js')).href), B = K.BOSSES[0];
+    // Pro controls: the six gadgets are on the screen (the simple screen has none), and this fight is won with them.
+    await page.evaluate(() => { window.__pt.G.cfg.controls = 'pro'; window.__pt.mods.Flow.practice({ world: 'sim', mode: 'horde', mins: 10 }); });
+    const skip = await page.evaluate(() => window.__pt.mods.Host.skipToWave(5));
+    s.check('the test hook takes (?test=1)', skip === true, skip);
+    s.check('reaches play', await until(page, () => window.__pt.G.phase === 'play', null, 20000), (await info(page)).phase);
+    const up = await until(page, () => { const w = window.__pt.G.ents.wave, v = w && w.boss != null ? window.__pt.G.players.get(w.boss) : null; return !!v && v.alive; }, null, 15000);
+    // every 100 ms: the boss's health and every other wave drone seen so far, with the boss health it first showed at
+    await page.evaluate(() => {
+      const G = window.__pt.G, W = window.__t.bossWatch = { boss: G.ents.wave.boss, seen: {}, hp: [], bar: [], trace: [], n: 0, t0: G.now, f: 0 };
+      const fr = () => { W.f++; window.requestAnimationFrame(fr); }; fr();
+      W.t = setInterval(() => {
+        const b = G.players.get(W.boss), frac = b ? b.hp / b.hpMax : 0;
+        for (const v of G.players.values()) if (v.bot && !v.isMe && !v.boss && !v.perk && !(v.id in W.seen)) W.seen[v.id] = b && b.alive ? frac : -1;
+        if (++W.n % 20 === 0) W.trace.push([Math.round(G.now - W.t0), Math.round(G.self.hp), G.self.lives, +frac.toFixed(2), [...G.players.values()].filter((v) => v.bot && v.alive && !v.boss && !v.perk).length, window.__t.mine.shots, window.__t.mine.hits, Math.round(b ? Math.hypot(b.rx - G.self.x, b.rz - G.self.z) : -1), G.self.energy, W.f].join('/'));
+        if (b && b.alive) { const m = /scaleX\(([\d.]+)\)/.exec(document.getElementById('hudBossFill').style.transform || ''); W.bar.push([frac, m ? +m[1] : -1, document.getElementById('hud').classList.contains('boss')]); }
+      }, 100);
+    });
+    const w0 = await page.evaluate(() => { const G = window.__pt.G, v = G.players.get(G.ents.wave.boss); return { wave: window.__t.waves[0], says: window.__t.says.map((q) => q.line), boss: v ? { id: v.id, boss: v.boss, hp: v.hp, hpMax: v.hpMax, name: v.name, bot: v.bot } : null, ents: G.ents.wave }; });
+    s.check('wave 5 is a boss wave: the event names the boss and its escorts', up && w0.wave && w0.wave.n === 5 && w0.wave.boss === B.id && w0.wave.count === 1 + B.escorts, w0.wave);
+    s.check('the announcer says "boss", not "wave"', w0.says.includes('boss') && !w0.says.includes('wave'), w0.says);
+    s.check('the boss is in the snapshot with its health', !!w0.boss && w0.boss.boss === B.id && w0.boss.hpMax === B.hp && w0.boss.hp > B.hp * 0.9 && w0.boss.name === B.name.toUpperCase() && w0.ents.boss === w0.boss.id, w0.boss);
+    // The hook skipped four waves, and with them the energy they pay (2 a wave): I hold what I would by now, and
+    // raise a shield for the look at the boss.
+    await page.evaluate((max) => { const pt = window.__pt, h = pt.mods.Host.H.players.get(pt.G.meId); h.energy = Math.min(max, h.energy + 8); }, K.RULES.energyMax);
+    await until(page, (max) => window.__pt.G.self.energy >= max - 1, K.RULES.energyMax, 3000);
+    await page.evaluate(() => { const G = window.__pt.G, v = G.players.get(G.ents.wave.boss); window.__pt.mods.Client.useGadget('shield'); window.__t.aimAt(v.rx, 1.6, v.rz); });
+    await sleep(600);
+    const bar = await page.evaluate(() => { const G = window.__pt.G, v = G.players.get(G.ents.wave.boss), e = document.getElementById('hudBoss'), r = e.getBoundingClientRect(), sc = document.getElementById('hudScore').getBoundingClientRect(), m = /scaleX\(([\d.]+)\)/.exec(document.getElementById('hudBossFill').style.transform || ''); return { shown: window.__t.shown('#hudBoss'), cls: document.getElementById('hud').classList.contains('boss'), name: window.__t.text('#hudBossName'), fill: m ? +m[1] : -1, frac: v ? v.hp / v.hpMax : -1, tip: getComputedStyle(e.querySelector('em')).display !== 'none' && +getComputedStyle(e.querySelector('em')).opacity > 0.3, under: Math.round(r.top - sc.bottom), dx: Math.round((r.left + r.width / 2) - window.innerWidth / 2), w: Math.round(r.width) }; });
+    s.check('#hudBoss shows its name and a health bar under the score block', bar.shown && bar.cls && bar.name === B.name.toUpperCase() && Math.abs(bar.fill - bar.frac) < 0.03 && bar.under >= -2 && bar.under < 30 && Math.abs(bar.dx) < 8, bar);
+    s.check('the first boss of a match comes with the hint "Aim for the head"', bar.tip, bar.tip);
+    await s.shot(page, 'boss');
+    // A thumb on the stick, left and right in turn: a player who stands still in front of a boss does not last.
+    const cdp = await p.ctx.newCDPSession(page), stick = await page.evaluate(() => window.__t.centre('#stickZone'));
+    const touch = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map((q) => ({ x: Math.round(q.x), y: Math.round(q.y), id: 7 })) }).catch(() => {});
+    let thumb = true;
+    const strafe = (async () => { await touch('touchStart', [{ x: stick.x, y: stick.y }]); for (let k = 0; thumb; k++) { await touch('touchMove', [{ x: stick.x + (k % 2 ? 46 : -46), y: stick.y }]); await sleep(1100); } await touch('touchEnd', []); })();
+    await page.evaluate(() => window.__t.fight(true));
+    let shot2 = false;
+    const fell = await (async () => { for (let t = 0; t < 240; t++) { const q = await page.evaluate(() => { const W = window.__t.bossWatch, b = window.__pt.G.players.get(W.boss); return { down: window.__t.kills.some((k) => k.to === W.boss), frac: b ? b.hp / b.hpMax : 0, phase: window.__pt.G.phase }; }); if (q.down) return true; if (q.phase !== 'play') return false; if (!shot2 && q.frac < 0.6) { shot2 = true; await s.shot(page, 'boss-hurt'); } await sleep(500); } return false; })();
+    s.check('the boss is brought down', fell, await page.evaluate(() => ({ phase: window.__pt.G.phase, lives: window.__pt.G.self.lives, wave: window.__pt.G.ents.wave, trace: window.__t.bossWatch.trace.join(' ') })));
+    const offered = await until(page, () => window.__t.perks.some((q) => q.op === 'offer'), null, 90000);
+    thumb = false; await strafe;
+    await page.evaluate(() => { window.__t.fight(false); clearInterval(window.__t.bossWatch.t); });
+    const W = await page.evaluate(() => ({ seen: window.__t.bossWatch.seen, bar: window.__t.bossWatch.bar, kills: window.__t.kills.filter((k) => k.mine).length, says: window.__t.says.map((q) => q.line), bossKill: window.__t.kills.find((k) => k.to === window.__t.bossWatch.boss) }));
+    const fr = Object.values(W.seen), first = fr.filter((x) => x >= 2 / 3).length, mid = fr.filter((x) => x >= 0 && x < 2 / 3 && x >= 1 / 3).length, late = fr.filter((x) => x >= 0 && x < 1 / 3).length + fr.filter((x) => x < 0).length;
+    s.check('its escorts arrive with it', first === B.escorts, { first, all: fr.map((x) => +x.toFixed(2)) });
+    s.check('more arrive when its health passes 2/3, and again at 1/3', mid + late === 4 && mid >= 2 && fr.length === B.escorts + 4, { mid, late, all: fr.map((x) => +x.toFixed(2)) });
+    // the bar is drawn once a frame: it may show the health of up to half a second ago
+    const lag = (q, i) => W.bar.slice(Math.max(0, i - 5), i + 1).some((o) => Math.abs(o[0] - q[1]) < 0.04), off = W.bar.filter((q, i) => !(q[2] && lag(q, i)));
+    s.check('the bar follows its health all the way down', W.bar.length > 20 && !off.length && Math.min(...W.bar.map((q) => q[1])) < 0.2, { n: W.bar.length, off: off.slice(0, 3) });
+    s.check('bringing it down is my tag, and the announcer says "boss_down"', W.bossKill && W.bossKill.mine && W.says.includes('boss_down'), [W.bossKill, W.says.slice(-6)]);
+    if (!offered) { s.check('three upgrades are offered', false, await page.evaluate(() => ({ phase: window.__pt.G.phase, wave: window.__pt.G.ents.wave, lives: window.__pt.G.self.lives, result: window.__pt.G.result && window.__pt.G.result.reason, says: window.__t.says.map((q) => q.line).slice(-8) }))); await s.shot(page, 'no-offer'); s.clean(p, await info(page)); await p.ctx.close(); return s; }
+    // ---- three upgrades to pick from
+    await sleep(500);
+    const offer = await page.evaluate(() => {
+      const G = window.__pt.G, o = window.__t.perks.find((q) => q.op === 'offer'), list = (o.ids || []).map((id) => G.players.get(id)).filter(Boolean);
+      const mid = list[1] || list[0]; if (mid) window.__t.aimAt(mid.rx, 1.1, mid.rz);
+      return { ids: o.ids, targets: list.map((v) => ({ id: v.id, perk: v.perk, name: v.name, hp: v.hp, hpMax: v.hpMax, alive: v.alive, x: v.rx, z: v.rz, d: +Math.hypot(v.rx - o.x, v.rz - o.z).toFixed(2), b: +(Math.atan2(v.rx - o.x, -(v.rz - o.z)) * 180 / Math.PI).toFixed(1) })), wave: G.ents.wave, says: window.__t.says.map((q) => q.line), bossGone: !document.getElementById('hud').classList.contains('boss') };
+    });
+    await sleep(500);
+    const ban = await page.evaluate(() => ({ cls: document.getElementById('hud').classList.contains('picking'), shown: window.__t.shown('#hudPick'), head: window.__t.text('#hudPick b'), sub: window.__t.text('#hudPick .h-sub'), n: window.__t.text('#hudPickN'), pick: window.__pt.G.ents.wave.pick, centre: (() => { const r = document.getElementById('hudPick').getBoundingClientRect(); return r.top < window.innerHeight / 2 && r.bottom > window.innerHeight / 2 && r.left < window.innerWidth / 2 && r.right > window.innerWidth / 2; })() }));
+    const kinds = offer.targets.map((q) => q.perk), gaps = offer.targets.slice(1).map((q, i) => +((((q.b - offer.targets[i].b) % 360) + 540) % 360 - 180).toFixed(1));
+    s.check('the wave is cleared and three different upgrades are offered', offered && offer.ids.length === 3 && new Set(kinds).size === 3 && kinds.every((k) => K.PERK_IDS.includes(k)) && offer.targets.every((q) => q.alive && q.hpMax === 1 && q.name === K.PERKS[q.perk].name.toUpperCase()), offer.targets);
+    // a fan of 6 m with 24 degrees between neighbours: the chords say so wherever I have walked since
+    const chord = (i, j) => (offer.targets[i] && offer.targets[j] ? Math.hypot(offer.targets[i].x - offer.targets[j].x, offer.targets[i].z - offer.targets[j].z) : -1), c1 = 12 * Math.sin(12 * Math.PI / 180), c2 = 12 * Math.sin(24 * Math.PI / 180);
+    s.check('they stand in a fan of 6 m around me, 24 degrees apart', Math.abs(chord(0, 1) - c1) < 0.12 && Math.abs(chord(1, 2) - c1) < 0.12 && Math.abs(chord(0, 2) - c2) < 0.2 && offer.targets.every((q) => Math.abs(q.d - 6) < 1.5) && gaps.every((g) => Math.abs(Math.abs(g) - 24) < 8), { chords: [chord(0, 1), chord(1, 2), chord(0, 2)].map((v) => +v.toFixed(2)), want: [+c1.toFixed(2), +c2.toFixed(2)], d: offer.targets.map((q) => q.d), gaps });
+    s.check('the banner shows: PICK AN UPGRADE, the seconds left, "Tag one to take it"', ban.cls && ban.shown && /^pick an upgrade$/i.test(ban.head || '') && /^tag one to take it/i.test(ban.sub || '') && /^\d+ s$/.test(ban.n || '') && ban.pick > 0 && ban.pick <= K.PICK_S && !ban.centre, ban);
+    s.check('the announcer says "perk" and the boss bar is gone', offer.says.includes('perk') && offer.bossGone, offer.says.slice(-4));
+    await s.shot(page, 'upgrades');
+    const want = ['plating', 'overclock'].find((k) => kinds.includes(k)), tgt = offer.targets.find((q) => q.perk === want);
+    s.check('Plating or Overclock is on offer (three of four always hold one of them)', !!tgt, kinds);
+    const before = await page.evaluate(() => { const pt = window.__pt, h = pt.mods.Host.H.players.get(pt.G.meId); return { kills: window.__t.kills.length, hits: window.__t.mine.hits, k: h.k, score: h.score, energy: h.energy, shield: h.shield, armor: h.armor || 0, dmgEv: window.__t.ev.damage || 0 }; });
+    const took = tgt ? await page.evaluate(async (id) => {
+      const pt = window.__pt, G = pt.G;
+      for (let i = 0; i < 60 && !window.__t.perks.some((q) => q.op === 'take'); i++) {
+        const v = G.players.get(id); if (!v) break;
+        window.__t.aimAt(v.rx, 1.1, v.rz);
+        const g = G.self; if (g.ammo[g.weapon] <= 0 && !(g.reloadUntil > G.now)) pt.mods.Client.reload(); else if (!v.guard) pt.mods.Client.fire();
+        await new Promise((r) => setTimeout(r, 120));
+      }
+      return window.__t.perks.find((q) => q.op === 'take') || null;
+    }, tgt.id) : null;
+    s.check('a shot at one takes it (event perk take, mine)', !!took && took.id === want && took.mine === true && Array.isArray(took.at) && took.at.length === 3, took);
+    await sleep(600);
+    const aft = await page.evaluate(([want2, ids]) => { const pt = window.__pt, G = pt.G, h = pt.mods.Host.H.players.get(G.meId), chip = document.querySelector('#hudPerks .h-perk[data-perk="' + want2 + '"]'), cs = chip ? getComputedStyle(chip) : null, r = chip ? chip.getBoundingClientRect() : null; return { kills: window.__t.kills.length, k: h.k, score: h.score, energy: h.energy, left: ids.filter((id) => G.players.has(id)).length, perks: G.ents.wave.perks, pick: G.ents.wave.pick, picking: document.getElementById('hud').classList.contains('picking'), chip: !!cs && cs.display !== 'none' && r.width > 10, chipText: chip ? chip.textContent.trim() : null, others: [...document.querySelectorAll('#hudPerks .h-perk')].filter((e) => e.dataset.perk !== want2 && getComputedStyle(e).display !== 'none').length, banner: window.__t.text('#hudBanner'), bannerOn: +getComputedStyle(document.getElementById('hudBanner')).opacity > 0.3 }; }, [want, offer.ids]);
+    s.check('taking it is no tag: no kill, no score, no energy', aft.kills === before.kills && aft.k === before.k && aft.score === before.score && aft.energy === before.energy, [before, aft]);
+    s.check('all three targets leave and the pick is over', aft.left === 0 && aft.pick === 0 && !aft.picking, aft);
+    s.check('the HUD names what was taken and what it does', !!want && aft.bannerOn && (aft.banner || '').toLowerCase().includes(K.PERKS[want].name.toLowerCase()) && (aft.banner || '').includes(K.PERKS[want].text), aft.banner);
+    s.check('its chip appears in #hudPerks', !!want && aft.chip && (aft.chipText || '').toLowerCase().includes(K.PERKS[want].name.toLowerCase()) && aft.others === 0 && aft.perks[want] === 1, [aft.chipText, aft.perks, aft.others]);
+    await s.shot(page, 'taken');
+    const next = await until(page, () => window.__t.waves.some((q) => q.n === 6), null, 10000);
+    const gap = await page.evaluate(() => { const w = window.__t.waves.find((q) => q.n === 6), t = window.__t.perks.find((q) => q.op === 'take'); return w && t ? w.t - t.t : -1; });
+    s.check('the next wave starts about 3 s later', next && Math.abs(gap - 3) < 0.6, +gap.toFixed(2));
+    // ---- the effect is real
+    if (want === 'plating') {
+      await sleep(500);
+      const pl = await page.evaluate(() => { const pt = window.__pt, h = pt.mods.Host.H.players.get(pt.G.meId); return { armor: h.armor, hostShield: h.shield, shield: pt.G.self.shield, hud: window.__t.text('#hudShieldN') }; });
+      s.check('Plating is real: +30 armor as the next wave starts', before.shield === 0 && pl.armor === K.PERKS.plating.armor && pl.hostShield > 0 && pl.shield > 0, [before.shield, pl]);
+      s.notes.push('plating: ' + JSON.stringify(pl));
+    } else if (want === 'overclock') {
+      const oc = await page.evaluate(async () => {
+        const pt = window.__pt, G = pt.G, H = pt.mods.Host.H, per = [];
+        for (let i = 0; i < 80 && per.length < 4; i++) {
+          const v = window.__t.visibleFoe(); if (!v || window.__t.dist(v) > 28) { await new Promise((r) => setTimeout(r, 150)); continue; }
+          const rec = H.players.get(v.id), hp0 = rec.hp, sh0 = rec.shield, n0 = window.__t.mine.hits;
+          window.__t.aimAt(v.rx, 1.0, v.rz);
+          const g = G.self; if (g.ammo[g.weapon] <= 0 && !(g.reloadUntil > G.now)) { pt.mods.Client.reload(); await new Promise((r) => setTimeout(r, 1900)); continue; }
+          pt.mods.Client.fire(); await new Promise((r) => setTimeout(r, 260));
+          if (window.__t.mine.hits === n0 + 1 && rec.alive && sh0 === 0 && rec.shield === 0) per.push(+(hp0 - rec.hp).toFixed(3));
+        }
+        return { per, weapon: G.self.weapon };
+      });
+      const base1 = K.gunAt('pulse', 1).dmg, body = +(base1 * (1 + K.PERKS.overclock.dmg)).toFixed(3), head = +(body * K.WEAPONS.pulse.headMul).toFixed(3);
+      s.check('Overclock is real: my Pulse Rifle does +15% on drones', oc.weapon === 'pulse' && oc.per.length >= 3 && oc.per.every((d) => Math.abs(d - body) < 0.01 || Math.abs(d - head) < 0.01), { per: oc.per, body, head, stock: base1 });
+    }
+    // ---- the result and the pay count the boss
+    await page.evaluate(() => { const H = window.__pt.mods.Host.H; H.endsAt = H.now + 1.5; });
+    const ended = await until(page, () => window.__pt.G.phase === 'end', null, 30000);
+    await sleep(400);
+    const mo = await page.evaluate(() => ({ word: window.__t.text('#hudEndT'), line: window.__t.text('#hudEndS'), ending: document.getElementById('hud').classList.contains('ending') }));
+    await s.shot(page, 'moment');
+    const res = await page.evaluate(() => { const r = window.__pt.G.result; return r ? { reason: r.reason, bosses: r.bosses, waves: r.waves, outcome: r.outcome, secs: r.secs, mode: r.mode, row: r.board.find((q) => q.id === window.__pt.G.meId), cash: r.pay.cash, xp: r.pay.xp, levels: r.pay.levels, tasks: r.pay.tasks, bonus: r.pay.bonus } : null; });
+    s.check('the result has bosses = 1', ended && !!res && res.bosses === 1 && res.waves >= 5 && res.mode === 'horde', res && [res.reason, res.bosses, res.waves]);
+    s.check('the end moment says the wave and the boss', mo.ending && /^wave \d+$/i.test(mo.word || '') && /1 boss down/i.test(mo.line || ''), mo);
+    if (res) {
+      const part = res.cash.parts.find((q) => q.label === '1 boss'), sum = res.cash.parts.reduce((t, q) => t + q.cash, 0) + res.levels.reduce((t, q) => t + q.cash, 0) + res.tasks.reduce((t, q) => t + q.cash, 0) + res.bonus;
+      const r0 = { mode: 'horde', waves: res.waves, bosses: res.bosses, secs: res.secs }, xp = E.matchXp(r0, res.row, res.outcome), xp0 = E.matchXp({ ...r0, bosses: 0 }, res.row, res.outcome);
+      s.check('the economy pays CASH.boss for it', !!part && part.cash === E.CASH.boss && E.CASH.boss === 100 && sum === res.cash.gained && res.cash.after - res.cash.before === res.cash.gained, [part, sum, res.cash.gained]);
+      s.check('and XP.boss', res.xp.gained === xp && xp - xp0 === K.XP.boss && K.XP.boss === 150, [res.xp.gained, xp, xp0]);
+    }
+    s.check('the results open', await results(page), null);
+    await sleep(300);
+    const end = await page.evaluate(() => ({ title: window.__t.text('#endTitle'), bosses: window.__t.text('#endBosses'), xpParts: window.__t.text('.sc-end .sc-xp:not(.sc-cash) .sc-xp-parts'), cashParts: window.__t.text('.sc-end .sc-cash .sc-xp-parts') }));
+    s.check('the results add the boss brought down', /1 boss brought down/.test(end.bosses || '') && /1 boss \+150/.test(end.xpParts || '') && /1 boss \+100/.test(end.cashParts || ''), end);
+    await s.shot(page, 'results');
+    s.clean(p, await info(page));
+    await p.ctx.close(); return s;
+  },
 };
 
 (async () => {
   if (!flag('no-build')) execFileSync('node', [path.join(ROOT, 'build.cjs')], { stdio: 'inherit' });
   fs.mkdirSync(SHOTS, { recursive: true });
   const srv = await startServer(0), base = srv.url + '/dist/index.html?test=1';
-  const all = ['boot', 'ffa', 'team', 'zone', 'horde', 'touch', 'aim', 'desktop', 'sizes', 'mp', 'end', 'shop'];
+  const all = ['boot', 'ffa', 'team', 'zone', 'horde', 'touch', 'aim', 'desktop', 'sizes', 'mp', 'end', 'shop', 'heal', 'onelife', 'boss'];
   const list = wanted.length ? wanted : all;
   const needNet = list.includes('mpnet');
   const browser = await chromium.launch({ args: ARGS, proxy: needNet && process.env.HTTPS_PROXY ? { server: process.env.HTTPS_PROXY } : undefined });

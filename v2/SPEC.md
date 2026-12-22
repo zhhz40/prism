@@ -393,7 +393,7 @@ Host -> guests:
   `boom {kind, p, r}`, `blind {id, dur}`, `turret {op, id, to, hit}`, `drop {op, id, kind, x, z, eta, by}`,
   `zone {op, team, x, z}`, `wave {n, count}`, `say {line, to}` (`to`: null = all, a player id, or 't1'/'t2'),
   `energy {id, amt, why}`, `toast {text, to}`.
-- `{t:'end', n, result: {mode, reason: 'time'|'limit'|'wiped'|'left', winner: {team, id, draw}, teamScore, waves,
+- `{t:'end', n, result: {mode, reason: 'time'|'limit'|'wiped'|'left'|'last'|'quit', winner: {team, id, draw}, teamScore, waves,
   board: [{id, name, team, bot, k, d, a, score, heads, shots, hits, dmg, best (streak), awards: []}]}}`
   awards: `mvp, sharpshooter, headhunter, survivor, support` (humans and bots both eligible; at most one each).
   The client ignores an end whose `n` is not its current match and never pays the same match twice.
@@ -722,7 +722,8 @@ lines `final_min`, `boss`, `boss_down`, `perk`). Use them; do not re-derive them
   clock). At that moment the host says `final_min` INSTEAD of `one_min`. Last Stand keeps `one_min` and keeps healing.
 - Client: `G.self.healing` (bool) — true while my health has grown by healing within the last 0.4 s. A respawn or a
   med kit is not healing (a jump of more than 8 between two snaps is not healing). `G.noHeal` (bool) each frame from
-  `noHeal(G.set, G.left)` while playing.
+  `noHeal(G.set, G.clock.left)` while playing, else false. `G.endAt`: `G.now` at the moment the result arrived
+  (0 outside a finished match); the HUD's end moment and Flow's wait are timed from it.
 - Why it matters in the real world: step behind a real wall for five seconds and you are back in the fight.
 
 ### 13.2 One-life rounds (`set.lives`)
@@ -742,6 +743,10 @@ lines `final_min`, `boss`, `boss_down`, `perk`). Use them; do not re-derive them
   - A player who joins or rejoins a running one-life round is out until the next round (a returning player keeps the
     state their record had).
 - Result: `reason` may be `'last'`; board rows gain `out` (bool) and `w` (the blaster in hand at the end; all modes).
+  The result gains `secs` (whole seconds of play, 0 when it ended in the countdown).
+- Economy (short rounds must not be a cash farm): the `played` and `win` parts of cash and XP are multiplied by
+  `min(1, secs / 90)`; a result without `secs` counts as full length (old saves, old hosts). Tags, assists and the
+  other counts pay as before.
 - Flow (13.6): a hosted game starts as a one-life round of 3 minutes in the real world, and as respawn / 5 minutes on
   the training range. Solo practice keeps respawn unless the player picks one life.
 
@@ -847,3 +852,51 @@ lines `final_min`, `boss`, `boss_down`, `perk`). Use them; do not re-derive them
 - Tests: `test/unit/pointers.test.mjs`; `peek/ptr-check.cjs` style end-to-end (turning the way a pointer shows
   brings its drone into view).
 
+
+### 13.10 Lock-on (`src/render/lock.js`, `src/client/vision.js`) — orchestrator
+The person the camera sees in my sights is where my friend is: their plate, health bar, shield bubble and the hit
+numbers hang over the person in the picture, not over the spot their GPS reports.
+- `Lock.update(dt, now)` runs before `Actors.update`. The lock is live while: real world, phase `play`, I am in, my
+  target (`G.self.target`) is a real person who is in, and `G.pose.seen === true` with a `G.pose.box`. It outlives a
+  blink of the detector by 0.3 s, then lets go (eases out; in 18/s, out 7/s). A different person starts a new lock.
+- One sighting per detector pass (`pose.box` is a new object each pass): a point 5 % of the box height above the box,
+  in the middle of it, clamped to 27–80 % of the screen height and 10–90 % of its width, becomes a direction in the
+  world with the camera as it is in that frame; the distance comes from the height of the box (a 1.7 m person), kept
+  within the GPS distance ± both phones' error when there is a live fix. The anchor stays put in the world between
+  passes (it does not swim with the phone) and glides to a new sighting.
+- A box that lies on the edge of what the pass looked at is cut off (`box.cut`): the head or the middle of the person
+  is not where it says. The detector then looks at the whole height again; the lock ignores a cut-off box while it has
+  a sighting of the whole person no older than 1.5 s, and uses it when there is nothing better.
+- `Lock.anchor(id, x, y, z, known, out)` blends from the GPS spot to the lock by `Lock.k` (or jumps to the lock when
+  the GPS spot is unknown). Actors draw the plate and the bubble there and fade the ground ring and the glow out;
+  Fx anchors hit numbers there. A friend with no usable position gets a plate only while locked.
+- HUD: while the lock holds, the target tag under the crosshair is hidden (the plate says it) and the scope shows the
+  lock's distance. Three trigger pulls in a row, no more than 3 s apart, at nobody the camera sees (`pose.seen ===
+  false`, not hitting a drone or a turret, no hostile drone in the picture) while a real opponent is in the match:
+  the prompt line says "No player in your sights" for 2.4 s, at most once every 8 s. Never in GPS-only matches or
+  while the camera check is off.
+
+### 13.11 Ending early keeps what you earned (`Host.endNow`, `Flow.endMatch`) — orchestrator
+Leaving a run must never throw away what the player did in it.
+- The pause menu of whoever runs the match (solo, or the host online) says "End run" / "End match" instead of "Leave
+  match" while the match is in play. Two taps (the second within 3.2 s; solo: "Tap again: you keep your Cash", host:
+  "Tap again: ends it for everyone") call `Flow.endMatch()`: `Host.endNow()` ends the match with reason `'quit'`, the
+  pause lifts, and the usual end follows for everyone in it: end moment, results, pay.
+- A `'quit'` result has no winner (`winner.draw` outside Last Stand) and `matchOutcome` is `'draw'` in every mode: tags,
+  assists, headshots, waves and bosses are paid as always, "match played" by its length (13.2), and nobody gets the win
+  bonus or a win on their record. Results: "Match ended" (Last Stand: the wave headline) and a line that says it was
+  ended from the menu.
+- `Host.endNow()` only works in play and only once; in the countdown, in the lobby and for a guest the button is the
+  plain "Leave match" as before (a guest who leaves gives up the match).
+- Last Stand headline: "Wave N reached" from the first cleared wave on, "Run over" before that (never "Wave 0").
+
+### 13.12 Before you play (`safetyFirst` in `src/ui/screens.js`) — orchestrator
+- Once per phone (`cfg.arSafety`), before the camera is first asked for in the real world (the practice sheet's start
+  with a real place picked, and the lobby's "Enable camera and location" in a real-world match): a sheet "Before you
+  play" with three safety lines (look around, clear the floor, keep away from stairs, roads, water and roofs; stop
+  walking before looking at the screen; mind people who are not playing) and what the camera and the position are
+  used for: the camera picture stays on the phone and is never sent or saved; with friends, the position goes only to
+  the phones in the match, while it runs. "Got it" remembers it and carries straight on (the tap is the gesture the
+  permissions need). Closing the sheet any other way starts nothing.
+- This is true and must stay true: no camera frame leaves the page (the person detector runs in the page), and nothing
+  about a match is stored anywhere but the player's own profile on the phone.

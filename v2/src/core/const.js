@@ -104,7 +104,7 @@ export const BOT_NAMES = ['Viper', 'Mako', 'Onyx', 'Rook', 'Kestrel', 'Jinx', 'T
  *  more); size scales the drone rig and its hit volumes; escorts arrive with it. */
 export const BOSS_EVERY = 5;
 export const BOSSES = [
-  { id: 'bulwark',  name: 'Bulwark',  hp: 600,  size: 1.8, level: 3, escorts: 2, tint: 0xff4a3d },
+  { id: 'anvil',  name: 'Anvil',  hp: 600,  size: 1.8, level: 3, escorts: 2, tint: 0xff4a3d },
   { id: 'mauler',   name: 'Mauler',   hp: 850,  size: 1.8, level: 3, escorts: 2, tint: 0xff9a2e },
   { id: 'lancer',   name: 'Lancer',   hp: 1100, size: 1.9, level: 3, escorts: 3, tint: 0xc77dff },
   { id: 'tempest',  name: 'Tempest',  hp: 1400, size: 1.9, level: 3, escorts: 3, tint: 0x3cc8ff },

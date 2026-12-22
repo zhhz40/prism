@@ -563,7 +563,7 @@ export function createSensors(opts = {}) {
     publish(now, looking);
   }
 
-  return { init, support, prep, stop, update };
+  return { init, support, prep, stop, update, vision: Vision };      // vision: for tests and diagnostics (slowMs, state, why)
 }
 
 export const Sensors = createSensors();

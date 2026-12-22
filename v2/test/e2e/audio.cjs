@@ -78,7 +78,8 @@ const SHORT = ['shot_volt', 'dry', 'hit', 'turret_fire', 'beep', 'ui_tap', 'ui_b
 async function measure(rig) {
   group = 'measure';
   const rows = await rig.page.evaluate(() => window.__audioLab.measureAll()), m = Object.fromEntries(rows.map((r) => [r.id, r]));
-  check('all 36 ids of SPEC 6.14 are rendered', rows.length === 36, rows.length);
+  const ids = await rig.page.evaluate(() => Object.keys(window.__audio.Sound.lab.defs));
+  check('every sound id of SPEC 6.14 is rendered (40 or more since the feel round)', rows.length === ids.length && ids.length >= 40, [rows.length, ids.length]);
   console.log('\n' + pad('id', 15) + pad('design', 7) + pad('peak', 7) + pad('min', 7) + pad('max', 7) + pad('rms', 7) + pad('length', 7) + pad('audible', 8) + pad('centroid', 9) + pad('attack', 7) + pad('>300Hz', 7) + 'ch');
   for (const r of rows) {
     console.log(pad(r.id, 15) + pad(r.pk, 7) + pad(r.peakAvgDb, 7) + pad(r.peakMinDb, 7) + pad(r.peakMaxDb, 7) + pad(r.rmsDb, 7) + pad(r.dur.toFixed(2), 7) + pad(r.t40.toFixed(2), 8) + pad(r.centroid, 9) + pad(r.attack, 7) + pad(r.phoneDb, 7) + r.ch);
@@ -203,7 +204,7 @@ async function live(rig, offline) {
   await page.waitForFunction(() => window.__audio.Sound.lab.state().baked, null, { timeout: 30000 });
   const st = await rig.state(), peaks = await page.evaluate(() => window.__audioLab.bankPeaks()), defs = await page.evaluate(() => { const d = window.__audio.Sound.lab.defs, o = {}; for (const id of Object.keys(d)) o[id] = { pk: d[id].pk, vars: d[id].vars || 1, live: !!d[id].live, dur: d[id].dur }; return o; });
   const fixed = Object.keys(defs).filter((id) => !defs[id].live);
-  check('startup bake: all 34 fixed sounds are in the bank (reload and strike_siren stay live)', Object.keys(st.bank).length === 34 && fixed.every((id) => st.bank[id] && !st.bank[id].rec) && !st.bank.reload && !st.bank.strike_siren, Object.keys(st.bank).length);
+  check('startup bake: every fixed sound is in the bank (reload and strike_siren stay live)', Object.keys(st.bank).length === fixed.length && fixed.length >= 38 && fixed.every((id) => st.bank[id] && !st.bank[id].rec) && !st.bank.reload && !st.bank.strike_siren, Object.keys(st.bank).length);
   check('startup bake: variant counts', fixed.every((id) => st.bank[id].n === defs[id].vars) && st.bank.shot_volt.n === 4 && st.bank.step.n === 4, fixed.map((id) => st.bank[id].n).join(''));
   const off = fixed.filter((id) => peaks[id].some((p) => p < -18.5 || p > -0.5 || Math.abs(p - defs[id].pk) > 3));
   check('startup bake: every baked variant within 3 dB of its design peak', off.length === 0, off.map((id) => [id, defs[id].pk, peaks[id]]));
@@ -242,7 +243,9 @@ async function live(rig, offline) {
     }
     return null;
   });
-  check('the yard has a spot with a clear and a blocked direction at 10 m', !!spot, spot);
+  // The range has no cover of its own any more (real things are the cover): there is nothing to stand behind, and the
+  // occlusion checks below only run on an arena that has some.
+  check('the range is open: no spot has a blocked direction at 10 m', spot === null, spot);
   if (spot) {
     const face = (p) => page.evaluate(([s, q]) => { const G = window.__audio.G; G.world = 'sim'; G.self.x = s.x; G.self.z = s.z; G.self.yaw = q[2]; }, [spot, p]);
     await face(spot.open); const clear = await at('shield_break', { x: spot.open[0], z: spot.open[1] });

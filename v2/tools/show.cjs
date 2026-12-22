@@ -1,5 +1,7 @@
 // Phone pictures of the levels, cash and shop round, for a person to look at: 844x390 at device scale 2.
-//   node tools/show.cjs [--no-build] [--only home,shop,store,end,lobby,blaster,beam,real]
+//   node tools/show.cjs [--no-build] [--only home,shop,store,end,lobby,blaster,beam,real,feel]
+// feel = the one-life, healing, boss and win-moment round (SPEC 13): the healing plate, the one-life HUD, the out
+// card, a boss and the upgrades in a room, the victory moment over the room and the podium results.
 // Writes shots/show/*.png and prints the list. Every picture is the real built page; the profiles shown are made
 // with core/economy.js and put into the save before the page boots. The real-world picture uses the same fake phone
 // and room photo as `tools/artest.cjs --scene room`.
@@ -35,6 +37,13 @@ function driver() {
         s.yaw = ((Math.atan2(dx, -dz) / D) % 360 + 360) % 360; s.pitch = Math.atan2(1.0 - C.EYE, Math.hypot(dx, dz)) / D;
         pt.mods.Client.fire();
       }, 60);
+    },
+    /** For a photo of the win moment (END_MOMENT s long): from the result on it is held 0.7 s in, until release(). */
+    holdMoment() {
+      let held = false;
+      const keep = () => { if (!held) return; G.endAt = G.now - 0.7; window.requestAnimationFrame(keep); };
+      pt.bus.on('phase', (e) => { if (e && e.to === 'end' && !held && window.__show.holding !== false) { held = true; window.__show.holding = true; window.requestAnimationFrame(keep); } });
+      window.__show.release = () => { held = false; window.__show.holding = false; G.endAt = G.now - C.END_MOMENT; };
     },
     hold() { stop(); t = setInterval(() => { const s = G.self; if (G.phase === 'play' && s.alive) { if (s.ammo[s.weapon] <= 0 && !(s.reloadUntil > G.now)) pt.mods.Client.reload(); else pt.mods.Client.fire(); } }, 50); },
   };
@@ -84,6 +93,8 @@ function driver() {
   /** One group of pictures; a group that breaks is reported and the others still run. */
   const group = async (name, fn) => { if (!want(name)) return; try { await fn(); } catch (e) { errors.push(name + ': ' + String(e && e.message || e).split('\n')[0]); } };
   const until = (page, fn, arg, ms = 30000) => page.waitForFunction(fn, arg, { timeout: ms }).then(() => true, () => false);
+  /** The results screen is open (it waits END_MOMENT s while the win moment plays). */
+  const opened = (page) => until(page, () => { const e = document.getElementById('endTitle'); return window.__pt.G.phase === 'end' && window.__pt.mods.Flow.endWait() === 0 && !!e && e.getClientRects().length > 0; }, null, 15000);
   const moduleErrors = async (page, tag) => { for (const e of await page.evaluate(() => window.__pt.errors.slice())) errors.push(tag + ': ' + e); };
 
   const browser = await chromium.launch({ args: ARGS });
@@ -133,7 +144,7 @@ function driver() {
     await until(page, () => { const m = window.__pt.G.players.get(window.__pt.G.meId); return m && m.k >= 3; }, null, 60000);
     await page.evaluate(() => { window.__show.stop(); const Hh = window.__pt.mods.Host.H; Hh.endsAt = Hh.now + 1; });
     await until(page, () => window.__pt.G.phase === 'end');
-    await sleep(1500);
+    await opened(page); await sleep(900);                           // the results open once the win moment has played
     await snap(page, '12-end-rewards');
     const cut = await page.evaluate(() => { const c = document.querySelector('.sc-end .sc-cash-have'), bar = document.getElementById('btnAgain'); return c && bar ? Math.round(c.getBoundingClientRect().bottom - bar.getBoundingClientRect().top) : null; });
     if (cut == null || cut > 0) errors.push('end: the balance line is under the button bar (' + cut + ' px)');
@@ -236,6 +247,133 @@ function driver() {
       await snap(page, '19-real-world-cash-note');
     }
     await moduleErrors(page, 'real'); await p.ctx.close(); await b2.close();
+  });
+
+  // ---- one life, healing, bosses, upgrades, the win moment and the podium (SPEC 13)
+  await group('feel', async () => {
+    // the healing plate, on the training range (the drone is stood out of range; my health is set low for the photo)
+    {
+      const b1 = await chromium.launch({ args: ARGS });
+      const p = watch(await newPage(b1, { w: W, h: H, touch: true, scale: SCALE }), 'feel-heal'), page = p.page;
+      await page.addInitScript(fakePhone, { gps: false });          // the phone is the aim on the range too: no "switch on motion aim" offer in the photo
+      await boot(page, player({ arm: [] }));
+      await page.evaluate(() => window.__pt.mods.Flow.practice({ world: 'sim', mode: 'ffa', lives: 0, botCount: 1, botLevel: 1, mins: 3 }));
+      await until(page, () => window.__pt.G.phase === 'play');
+      await sleep(K.RULES.spawnGuard * 1000 + 400);
+      await page.evaluate((delay) => {
+        const pt = window.__pt, Hh = pt.mods.Host, me = Hh.H.players.get(pt.G.meId), d = [...Hh.H.players.values()].find((q) => q.bot);
+        Hh._place(pt.G.meId, -29, -18, 78); Hh._place(d.id, 29, 18, 0);
+        me.hp = 46; me.hurtAt = Hh.H.now - delay + 0.3;
+      }, K.RULES.regenDelay);
+      const on = await until(page, () => window.__pt.G.self.healing && document.getElementById('hudVitals').classList.contains('is-heal') && window.__pt.G.self.hp > 52, null, 15000);
+      if (!on) errors.push('feel: the health plate did not show healing');
+      await snap(page, '20-feel-healing-plate');
+      await moduleErrors(page, 'feel-heal'); await p.ctx.close(); await b1.close();
+    }
+    const b2 = await chromium.launch({ args: [...ARGS, '--use-file-for-fake-video-capture=' + clipFile('room')] });
+    /** A phone held in landscape whose sensors answer, in front of the room photo. */
+    const wear = async (ctx, page, o = {}) => {
+      await page.addInitScript(fakePhone, { abs: true, gps: !!o.gps, lat: o.lat, lon: o.lon, acc: 4, hold: 90 });
+      const cdp = await ctx.newCDPSession(page);
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceScaleFactor: SCALE, mobile: true, screenOrientation: { type: 'landscapePrimary', angle: 90 } });
+    };
+    const arPhone = async (tag, save, q, o) => { const p = watch(await newPage(b2, { w: W, h: H, touch: true, scale: SCALE }), tag); await wear(p.ctx, p.page, o); await boot(p.page, save, q); await p.page.evaluate(arHelpers); return p; };
+    const lookAt = (page, id, y) => page.evaluate(([i, h]) => { const v = window.__pt.G.players.get(i); if (v) window.__a.lookAt(v.rx, h, v.rz); }, [id, y]);
+
+    // a one-life round in a room against two Rookies: the HUD, the victory moment over the room, the podium
+    {
+      const p = await arPhone('feel-round', player({ skin: 'hazard', beam: 'violet', gun: 'pulse', arm: [] }), '&seed=9'), page = p.page;
+      await page.evaluate(() => { window.__show.holdMoment(); return window.__pt.mods.Flow.practice({ mode: 'ffa', world: 'ar', space: 'room', lives: 1, botCount: 2, botLevel: 1, mins: 3 }); });
+      const play = await until(page, () => window.__pt.G.phase === 'play' && window.__pt.G.world === 'ar');
+      if (!play) errors.push('feel: the one-life round did not start in the real world');
+      else {
+        await sleep(1500);
+        const first = await page.evaluate(() => { const d = [...window.__pt.G.players.values()].find((q) => q.bot && q.alive); return d ? d.id : null; });
+        await lookAt(page, first, 1.1); await sleep(900);
+        await snap(page, '21-feel-one-life-hud');
+        await page.evaluate(() => window.__a.hunt(true));
+        const over = await until(page, () => window.__pt.G.phase === 'end', null, 150000);
+        await page.evaluate(() => window.__a.hunt(false));
+        const res = over ? await page.evaluate(() => ({ reason: window.__pt.G.result.reason, outcome: window.__pt.G.result.outcome })) : null;
+        if (!res || res.reason !== 'last' || res.outcome !== 'win') errors.push('feel: the one-life round did not end in a win by "last" (' + JSON.stringify(res) + ')');
+        await sleep(900);                                              // the word has flown in; the moment is held for the photo
+        await snap(page, '25-feel-victory-moment-room');
+        await page.evaluate(() => window.__show.release());
+        if (!(await opened(page))) errors.push('feel: the results did not open after the moment');
+        await sleep(900);
+        await snap(page, '26-feel-podium-results');
+      }
+      await moduleErrors(page, 'feel-round'); await p.ctx.close();
+    }
+
+    // a boss in a room, then the three upgrades (the drones are left one hit from down so the photo does not wait for the fight)
+    {
+      const p = await arPhone('feel-boss', player({ skin: 'hazard', beam: 'violet', gun: 'pulse', arm: [] }), '&seed=9'), page = p.page;
+      await page.evaluate(() => window.__pt.mods.Flow.practice({ mode: 'horde', world: 'ar', space: 'room', mins: 10 }));
+      await page.evaluate(() => window.__pt.mods.Host.skipToWave(5));
+      const up = await until(page, () => { const G = window.__pt.G, w = G.phase === 'play' && G.ents.wave, v = w && w.boss != null ? G.players.get(w.boss) : null; return !!v && v.alive && !v.guard; }, null, 40000);
+      if (!up) errors.push('feel: no boss arrived');
+      else {
+        await sleep(2600);                                             // it takes up its place
+        // its escorts are stood to its left and right for the photo, so the boss is the one in front of the camera
+        const boss = await page.evaluate(() => {
+          const pt = window.__pt, G = pt.G, Hh = pt.mods.Host, b = Hh.H.players.get(G.ents.wave.boss), me = Hh.H.players.get(G.meId);
+          const to = Math.atan2(b.x - me.x, -(b.z - me.z)); let k = 0;
+          for (const q of Hh.H.players.values()) if (q.bot && q.alive && !q.boss) { const a = to + (k++ % 2 ? 1 : -1) * 0.6; Hh._place(q.id, me.x + Math.sin(a) * 4.4, me.z - Math.cos(a) * 4.4, 0); }
+          return b.id;
+        });
+        await sleep(450);
+        await lookAt(page, boss, 1.9); await sleep(900);
+        await snap(page, '23-feel-boss-room');
+        await page.evaluate(() => {
+          const Hh = window.__pt.mods.Host.H;
+          window.__show.weak = setInterval(() => { for (const q of Hh.players.values()) if (q.bot && q.alive && !q.perk && q.hp > 1) q.hp = 1; }, 100);
+          window.__a.hunt(true);
+        });
+        const offer = await until(page, () => window.__a.perks.some((q) => q.op === 'offer'), null, 90000);
+        await page.evaluate(() => { clearInterval(window.__show.weak); window.__a.hunt(false); });
+        if (!offer) errors.push('feel: no upgrades were offered');
+        else {
+          await sleep(500);
+          const mid = await page.evaluate(() => { const o = window.__a.perks.find((q) => q.op === 'offer'); return o.ids[1] || o.ids[0]; });
+          await lookAt(page, mid, 1.25); await sleep(1100);
+          await snap(page, '24-feel-upgrades-room');
+        }
+      }
+      await moduleErrors(page, 'feel-boss'); await p.ctx.close();
+    }
+
+    // two phones 12 m apart and a drone, one life each: the friend is tagged out and watches a grey camera picture
+    {
+      const LAT = 24.86, LON = 67.01, north = 12 / 110540;
+      const a = await arPhone('feel-host', player({ skin: 'hazard', beam: 'violet', gun: 'pulse', arm: [] }), '&local=1', { gps: true, lat: LAT, lon: LON });
+      const code = await a.page.evaluate(() => window.__pt.mods.Flow.host({ mode: 'ffa', world: 'ar', hit: 'gps' }));
+      const page = await a.ctx.newPage();
+      page.on('pageerror', (e) => errors.push('feel-friend: ' + String(e.message || e)));
+      await page.addInitScript(() => { try { window.localStorage.removeItem('prismtag2:profile'); } catch (e) { /* none */ } });
+      await wear(a.ctx, page, { gps: true, lat: LAT + north, lon: LON });
+      await page.goto(base + '&local=1'); await page.waitForFunction(() => window.__pt && window.__pt.ready, null, { timeout: 30000 }); await page.evaluate(arHelpers);
+      await page.evaluate((c) => { window.__pt.G.profile.name = 'BRAVO'; return window.__pt.mods.Flow.join(c); }, code);
+      await until(a.page, () => window.__pt.G.lobby.players.length === 2, null, 15000);
+      await a.page.evaluate(() => window.__pt.mods.Flow.addBot(1));
+      await a.page.evaluate(() => window.__pt.mods.Flow.prepAR()); await page.evaluate(() => window.__pt.mods.Flow.prepAR());
+      await until(a.page, () => window.__pt.G.lobby.canStart === true, null, 15000);
+      await a.page.evaluate(() => window.__pt.mods.Flow.start());
+      const play = (await until(a.page, () => window.__pt.G.phase === 'play', null, 25000)) && (await until(page, () => window.__pt.G.phase === 'play', null, 25000));
+      if (!play) errors.push('feel: the two phones did not reach play');
+      else {
+        await sleep(1200);
+        await a.page.evaluate(() => window.__phone.look(0, 0, 0)); await page.evaluate(() => window.__phone.look(180, 0, 0)); await sleep(900);
+        await a.page.evaluate(() => window.__show.hold());
+        const out = await until(page, () => window.__pt.G.self.alive === false, null, 60000);
+        await a.page.evaluate(() => window.__show.stop());
+        if (!out) errors.push('feel: the friend was not tagged out');
+        await page.bringToFront(); await sleep(1100);
+        await snap(page, '22-feel-out-card');
+      }
+      await moduleErrors(a.page, 'feel-host'); await moduleErrors(page, 'feel-friend'); await a.ctx.close();
+    }
+    await b2.close();
   });
 
   await srv.close();

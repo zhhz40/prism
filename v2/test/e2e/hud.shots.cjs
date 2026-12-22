@@ -8,10 +8,11 @@ const { startServer } = require('../../tools/serve.cjs');
 const { launch, newPage, sleep } = require('../../tools/browser.cjs');
 
 const ALL = 'play,team,zone,horde,lowhp,scope,blind,respawn,countdown,board,ar,lefty,desk';
+const FEEL = 'heal,noheal,one,oneteam,outone,outdock,outjoin,boss,bossaim,pick,perktake,perks,endwin,endlose,enddraw,endwave,stress3,stress4';   // --steps feel
 (async () => {
   const a = process.argv.slice(2), opt = (k, d) => { const i = a.indexOf('--' + k); return i >= 0 ? a[i + 1] : d; };
   const sizes = String(opt('sizes', '844x390')).split(',').map((s) => s.split('x').map(Number));
-  const steps = String(opt('steps', ALL)).split(',').filter(Boolean), scale = +opt('scale', 1), wait = +opt('wait', 450), tag = opt('tag', '');
+  const steps = String(opt('steps', ALL)).replace(/\bfeel\b/, FEEL).split(',').filter(Boolean), scale = +opt('scale', 1), wait = +opt('wait', 450), tag = opt('tag', '');
   const clip = opt('clip', '') ? String(opt('clip')).split(',').map(Number) : null;
   await buildPage('demo/hud.demo.js', path.join(ROOT, '.tmp', 'hud-shots.html'));
   fs.mkdirSync(path.join(ROOT, 'shots'), { recursive: true });
@@ -30,7 +31,7 @@ const ALL = 'play,team,zone,horde,lowhp,scope,blind,respawn,countdown,board,ar,l
       await page.screenshot(o);
       const info = await page.evaluate(() => window.__info());
       const flags = [info.overlaps.length ? 'OVERLAP ' + info.overlaps.join(' | ') : '', info.small.length ? 'SMALL ' + info.small.join(' | ') : '', info.unsafe.length ? 'UNSAFE ' + info.unsafe.join(',') : '',
-        info.outside.length ? 'OUTSIDE ' + info.outside.join(',') : '', info.board && (info.board.covers.length || !info.board.inside) ? 'BOARD ' + JSON.stringify(info.board) : ''].filter(Boolean);
+        info.outside.length ? 'OUTSIDE ' + info.outside.join(',') : '', info.centre.length ? 'CENTRE ' + info.centre.join(',') : '', info.board && (info.board.covers.length || !info.board.inside) ? 'BOARD ' + JSON.stringify(info.board) : ''].filter(Boolean);
       if (flags.length) bad++;
       console.log(`${w}x${h} ${s} [${info.cls}] ${flags.length ? flags.join(' ; ') : 'ok'} -> shots/${name}`);
     }

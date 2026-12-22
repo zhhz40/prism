@@ -1,7 +1,7 @@
 // E2E for src/ui/screens.js and src/ui/shop.js, driven through demo/shop.demo.js, which starts the bench in
 // demo/screens.demo.js (fake G, a Flow stub that records its calls, Sensors/Sound/Pay/Ads stubs) and adds the money
 // steps. Clicks and keys go through Playwright, so buttons have to be real and reachable.
-//   node test/e2e/screens.cjs [--only ids,practice,join,name,settings,shop,daily,lobby,end,pause,toasts,modals,layout,live]
+//   node test/e2e/screens.cjs [--only ids,practice,join,name,settings,shop,daily,lobby,flow,end,moment,podium,live,pause,toasts,modals,layout]
 const path = require('path');
 const qrcode = require('qrcode-generator');
 const { buildPage, ROOT } = require('../../build.cjs');
@@ -24,11 +24,11 @@ const SIZES = [
   { name: '360x640', w: 360, h: 640, touch: true },
 ];
 // every demo step that shows a different layout (toast steps run last: toasts linger for a few seconds)
-const LAYOUT_STEPS = ['home', 'home-invite', 'home-no3d', 'home-error', 'practice', 'practice-horde', 'practice-ar', 'practice-ar-2', 'settings', 'settings-2', 'howto', 'howto-2',
+const LAYOUT_STEPS = ['home', 'home-invite', 'home-no3d', 'home-error', 'practice', 'practice-ffa', 'practice-one', 'practice-one-2', 'practice-horde', 'practice-ar', 'practice-ar-2', 'settings', 'settings-2', 'howto', 'howto-2', 'howto-cover', 'howto-boss',
   'home-claimed', 'home-new', 'blasters', 'blasters-2', 'finishes', 'finishes-2', 'beams', 'boosts', 'cash', 'cash-claimed', 'cash-store', 'cash-store-2', 'locked', 'locked-cash',
   'confirm', 'bought', 'confirm-upgrade', 'slot', 'confirm-pack', 'end', 'end-ad', 'end-ad-done', 'end-levels', 'end-levels-2', 'end-2', 'end-nopay', 'end-watch', 'lobby-fair', 'lobby-fair-2', 'lobby-fair-guest',
-  'lobby-host', 'lobby-host-2', 'lobby-ffa', 'lobby-alone', 'lobby-guest', 'lobby-ar', 'lobby-ar-ask', 'lobby-ar-guest', 'lobby-ar-2', 'qr', 'copy-fallback',
-  'end-win', 'end-lose', 'end-horde', 'end-ffa', 'end-draw', 'end-guest', 'pause', 'pause-online', 'pause-settings', 'lobby-reconnect', 'toasts-lobby', 'toasts-play', 'toasts'];
+  'lobby-host', 'lobby-host-2', 'lobby-ffa', 'lobby-one', 'lobby-one-2', 'lobby-one-team', 'lobby-one-guest', 'lobby-one-guest-2', 'lobby-alone', 'lobby-guest', 'lobby-ar', 'lobby-ar-ask', 'lobby-ar-guest', 'lobby-ar-2', 'qr', 'copy-fallback',
+  'end-win', 'end-lose', 'end-horde', 'end-ffa', 'end-draw', 'end-guest', 'end-one', 'end-one-out', 'end-one-time', 'end-one-draw', 'end-one-team', 'end-one-team-lose', 'end-two', 'end-eight', 'end-eight-2', 'end-old', 'end-alone', 'pause', 'pause-online', 'pause-settings', 'lobby-reconnect', 'toasts-lobby', 'toasts-play', 'toasts'];
 
 async function open(browser, srv, o = {}) {
   const { page, errors, logs, ctx } = await newPage(browser, { w: o.w || 844, h: o.h || 390, touch: o.touch !== false });
@@ -91,6 +91,16 @@ async function practiceSuite(browser, srv) {
   await p.click('#btnPractice');
   check('Practice opens a dialog', (await t.shown('.sc-m-practice[role="dialog"]')) && (await t.text('#scModalTitle')) === 'Practice');
   check('four mode cards with their descriptions', (await t.count('.sc-m-practice .sc-cards .sc-seg-b')) === 4 && /Most tags wins/.test(await t.text('.sc-m-practice .sc-cards')));
+  const picked = () => t.ev(() => [...document.querySelectorAll('.sc-m-practice [aria-checked="true"]')].filter((b) => b.getClientRects().length).map((b) => b.dataset.v));
+  check('nothing saved: a new player starts on Last Stand', (await picked())[0] === 'horde' && /^Last Stand · Waves of drones · 5 min · /.test(await t.text('.sc-summary')), [await picked(), await t.text('.sc-summary')]);
+  check('its note says a boss comes every fifth wave and that tagging an upgrade takes it', (await t.shown('.sc-note')) && /Every fifth wave brings a boss/.test(await t.text('.sc-note')) && /tag an upgrade to take it/.test(await t.text('.sc-note')) && /3 lives/.test(await t.text('.sc-note')), await t.text('.sc-note'));
+  check('Last Stand has no Lives choice (it always has three)', (await t.count('#scLives')) === 1 && !(await t.shown('#scLives')));
+  await p.click('.sc-m-practice [data-v="ffa"]');
+  check('Free For All has a Lives choice, Respawn | One life, on Respawn', (await t.shown('#scLives')) && same(await t.ev(() => [...document.querySelectorAll('#scLives [data-v]')].map((b) => b.dataset.v + ':' + b.textContent.trim() + ':' + b.getAttribute('aria-checked'))), ['0:Respawn:true', '1:One life:false']) && /back after 4 seconds/.test(await t.text('.sc-m-practice')), await t.text('#scLives'));
+  await p.click('#scLives [data-v="1"]');
+  check('One life says what changes: out for the round, half damage, last one standing', /Tagged out means out for the round\. Shots do half damage\./.test(await t.text('.sc-m-practice')) && /Last one standing wins/.test(await t.text('.sc-pr-modeline')) && /^Free For All · One life · /.test(await t.text('.sc-summary')), await t.text('.sc-summary'));
+  await p.click('.sc-m-practice [data-v="zone"]');
+  check('Hold The Zone has no Lives choice and the summary drops it', !(await t.shown('#scLives')) && /^Hold The Zone · 3 Veteran drones/.test(await t.text('.sc-summary')), await t.text('.sc-summary'));
   check('"Where are you?" is asked when the phone has a camera and motion sensors: three real places and the range',
     (await t.shown('#scWorld')) && same(await t.ev(() => [...document.querySelectorAll('#scWorld [data-v]')].map((b) => b.dataset.v + ':' + b.textContent.trim())), ['room:Room', 'yard:Yard', 'field:Field', 'sim:Range']));
   await p.click('#scWorld [data-v="room"]');
@@ -98,24 +108,38 @@ async function practiceSuite(browser, srv) {
   await p.click('#scWorld [data-v="sim"]');
   check('the range is the training range', / · Training range$/.test(await t.text('.sc-summary')) && /Training range: a 3D range/.test(await t.text('.sc-m-practice')));
   await p.click('.sc-m-practice [data-v="horde"]');
-  check('Last Stand hides the drone count and skill and explains why', (await t.ev(() => [document.querySelector('#scDrones').closest('.sc-field').hidden, document.querySelector('#scSkill').closest('.sc-field').hidden])).every(Boolean) && /waves/.test(await t.text('.sc-note')));
+  check('Last Stand hides the drone count, the skill and the lives, and explains why', (await t.ev(() => ['#scDrones', '#scSkill', '#scLives'].map((q) => document.querySelector(q).closest('.sc-field').hidden))).every(Boolean) && /waves/.test(await t.text('.sc-note')));
   await p.click('.sc-m-practice [data-v="team"]');
   await p.click('#scDrones [data-v="5"]');
   await p.click('#scSkill [data-v="3"]');
   await p.click('#scMins [data-v="8"]');
   await p.click('#scWorld [data-v="yard"]');
-  check('the summary line follows the choices', (await t.text('.sc-summary')) === 'Team Battle · 5 Elite drones · 8 min · Real world, yard', await t.text('.sc-summary'));
+  check('the Lives choice is kept across modes; in Team Battle the last team wins', same(await t.ev(() => document.querySelector('#scLives [aria-checked="true"]').dataset.v), '1') && /Last team standing wins/.test(await t.text('.sc-pr-modeline')), await t.text('.sc-pr-modeline'));
+  check('the summary line follows the choices', (await t.text('.sc-summary')) === 'Team Battle · One life · 5 Elite drones · 8 min · Real world, yard', await t.text('.sc-summary'));
   await t.clearCalls();
   await p.click('#btnPracticeStart');
   await t.frames();
+  check('the first real-world start on a phone shows "Before you play" first, and starts nothing yet (SPEC 13.12)', (await t.shown('.sc-m-safety')) && (await t.calls()).length === 0
+    && /stairs, roads, water and roofs/.test(await t.text('.sc-m-safety')) && /stays on this phone/.test(await t.text('#scPrivacy')) && /never sent or saved/.test(await t.text('#scPrivacy')), await t.text('.sc-m-safety'));
+  await p.click('#btnSafetyOk');
+  await t.frames();
+  check('"Got it" is remembered on this phone', (await t.ev(() => window.__demo.G.cfg.arSafety)) === true);
   const calls = await t.calls();
   check('Start calls Flow.goFullscreen() then Flow.practice(opts)', calls.length === 2 && calls[0].name === 'goFullscreen' && calls[1].name === 'practice', calls);
-  check('Flow.practice gets the chosen options', calls[1] && same(calls[1].args[0], { mode: 'team', world: 'ar', botCount: 5, botLevel: 3, mins: 8, space: 'yard' }), calls[1]);
+  check('Flow.practice gets the chosen options, lives among them', calls[1] && same(calls[1].args[0], { mode: 'team', world: 'ar', botCount: 5, botLevel: 3, mins: 8, space: 'yard', lives: 1 }), calls[1]);
   check('countdown: the sheet and the home screen are gone', (await t.ev(() => window.__demo.G.phase)) === 'countdown' && (await t.count('.sc-layer > *, .sc-veil')) === 0);
   await t.ev(() => window.__demo.Flow.leave());
   await t.frames();
   await p.click('#btnPractice');
-  check('the last choices are remembered', same(await t.ev(() => [...document.querySelectorAll('.sc-m-practice [aria-checked="true"]')].map((b) => b.dataset.v)), ['team', 'yard', '5', '3', '8']));
+  check('the last choices are remembered, lives with them', same(await picked(), ['team', 'yard', '5', '3', '1', '8']), await picked());
+  await p.click('#scLives [data-v="0"]');
+  await t.clearCalls();
+  await p.click('#btnPracticeStart');
+  await t.frames();
+  check('Respawn is passed as lives 0', ((await t.calls('practice'))[0] || { args: [{}] }).args[0].lives === 0, await t.calls('practice'));
+  await t.ev(() => window.__demo.Flow.leave());
+  await t.frames();
+  await p.click('#btnPractice');
   await p.keyboard.press('Escape');
   await t.ev(() => { window.__demo.demo.sup.camera = false; });
   await sleep(2100);                                      // the support probe is cached for two seconds
@@ -172,6 +196,11 @@ async function joinSuite(browser, srv) {
   await p.click('#btnHost');
   await t.until(() => window.__demo.G.phase === 'lobby');
   check('Host match passes the remembered mode and length to Flow.host', same((await t.calls('host')).pop().args[0], { mode: 'zone', mins: 8 }), await t.calls('host'));
+  await t.ev(() => window.__demo.Flow.leave());
+  await t.ev(() => window.__demo.Store.set('hostSet', { mode: 'ffa', mins: 3, lives: 1 }));
+  await p.click('#btnHost');
+  await t.until(() => window.__demo.G.phase === 'lobby');
+  check('...and the remembered lives; a host who never picked any leaves them to Flow', same((await t.calls('host')).pop().args[0], { mode: 'ffa', mins: 3, lives: 1 }) && (await t.ev(() => document.querySelector('#lbLives [aria-checked="true"]').dataset.v)) === '1', await t.calls('host'));
   await t.done('join (host)');
 }
 
@@ -505,7 +534,34 @@ async function lobbySuite(browser, srv) {
   check('host controls call Flow.setOption', same((await t.calls('setOption')).slice(1).map((c) => c.args), [['mode', 'ffa'], ['mins', 8]]));
   check('free for all drops the team columns', (await t.count('.sc-tcol')) === 0 && (await t.count('.sc-plist > .sc-prow')) === 2);
   await sleep(800);
-  check('the host setup is remembered for next time', same(await t.ev(() => window.__demo.Store.get('hostSet', null)), { mode: 'ffa', mins: 8 }));
+  check('the host setup is remembered for next time: what the host picked, nothing else', same(await t.ev(() => window.__demo.Store.get('hostSet', null)), { mode: 'ffa', mins: 8 }));
+  // Lives (SPEC 13.6): Respawn | One life, for Free For All and Team Battle only
+  const lives = () => t.ev(() => { const el = document.querySelector('#lbLives'), f = el.closest('.sc-field'); return { shown: el.getClientRects().length > 0, opts: [...el.querySelectorAll('[data-v]')].map((b) => b.dataset.v + ':' + b.textContent.trim()), on: el.querySelector('[aria-checked="true"]').dataset.v, hint: f.querySelector('.sc-hint').textContent, mode: document.querySelector('#lbMode').closest('.sc-field').querySelector('.sc-hint').textContent }; });
+  check('the host has a Lives choice in Free For All: Respawn | One life, on Respawn', same({ ...(await lives()), mode: '' }, { shown: true, opts: ['0:Respawn', '1:One life'], on: '0', hint: 'Tagged players are back after 4 seconds.', mode: '' }) && /Most tags wins/.test((await lives()).mode), await lives());
+  await p.click('#lbLives [data-v="1"]');
+  await settle();
+  check('One life goes through Flow.setOption and says what changes', same((await t.calls('setOption')).pop().args, ['lives', 1]) && (await t.ev(() => window.__demo.G.set.lives)) === 1 && same({ ...(await lives()), opts: 0 }, { shown: true, opts: 0, on: '1', hint: 'Tagged out means out for the round. Shots do half damage.', mode: 'Everyone for themselves. Last one standing wins.' }), await lives());
+  await sleep(800);
+  check('the lives are remembered with the host setup', same(await t.ev(() => window.__demo.Store.get('hostSet', null)), { mode: 'ffa', mins: 8, lives: 1 }), await t.ev(() => window.__demo.Store.get('hostSet', null)));
+  await p.click('#lbMode [data-v="team"]');
+  await settle();
+  check('Team Battle keeps the choice: the last team wins', (await lives()).shown && (await lives()).on === '1' && /Last team standing wins/.test((await lives()).mode), await lives());
+  await p.click('#lbMode [data-v="zone"]');
+  await settle();
+  const zoneLives = (await lives()).shown;
+  await p.click('#lbMode [data-v="horde"]');
+  await settle();
+  check('Hold The Zone and Last Stand have no Lives choice', zoneLives === false && (await lives()).shown === false && /Three lives each/.test((await lives()).mode), [zoneLives, await lives()]);
+  await p.click('#lbMode [data-v="ffa"]');
+  await settle();
+  await t.ev(() => { window.__demo.demo.refuse = 'lives'; });
+  await p.click('#lbLives [data-v="0"]');
+  await sleep(1100); await t.frames();
+  check('a host that refuses the change (an older one) puts the choice back', (await t.ev(() => window.__demo.G.set.lives)) === 1 && (await lives()).on === '1', await lives());
+  await t.ev(() => { window.__demo.demo.refuse = ''; });
+  await p.click('#lbLives [data-v="0"]');
+  await settle();
+  check('back to Respawn', (await t.ev(() => window.__demo.G.set.lives)) === 0 && (await lives()).on === '0' && /Most tags wins/.test((await lives()).mode));
   await p.click('.sc-prow-x');
   await settle();
   check('a drone row has a remove button that calls Flow.removeBot', (await t.calls('removeBot')).length === 1 && (await t.count('.sc-prow')) === 1);
@@ -541,6 +597,10 @@ async function lobbySuite(browser, srv) {
   check('the tag check goes through Flow.setOption', same((await t.calls('setOption')).pop().args, ['hit', 'cam']));
   await t.ev(() => { window.__demo.demo.arResult = { camera: false, motion: true, gps: false, errors: ['Camera permission was denied. Allow it in the browser settings.'] }; });
   await p.click('#btnPrepAR');
+  if (await t.shown('.sc-m-safety')) {                     // a phone that has not seen it yet: the note comes before the permissions
+    check('in the lobby too, "Before you play" comes before the permissions (SPEC 13.12)', (await t.calls('prepAR')).filter((c) => !c.args[0]).length === 0 && /stays on this phone/.test(await t.text('#scPrivacy')));
+    await p.click('#btnSafetyOk');
+  }
   await t.until(() => /denied/.test(document.querySelector('.sc-ar-errs').textContent));
   check('the enable button calls Flow.prepAR and shows the errors it returns', (await t.calls('prepAR')).filter((c) => !c.args[0]).length === 1 && /Camera permission was denied/.test(await t.text('.sc-ar-errs')));
   await t.ev(() => { window.__demo.demo.arResult = null; });
@@ -586,6 +646,14 @@ async function lobbySuite(browser, srv) {
   await t.step('lobby-fair-guest');
   check('a guest sees that Fair play is on, in words, and cannot change it', /On/.test(await t.text('#lbFairNote')) && /Stock blasters, no boosts/.test(await t.text('#lbFairNote')) && (await t.count('#lbFair')) === 0, await t.text('#lbFairNote'));
   await t.step('lobby-guest');
+  check('a guest reads the lives as a row: Respawn, in words', (await t.count('#lbLives')) === 0 && /Respawn/.test(await t.text('#lbLivesNote')) && /back after 4 seconds/.test(await t.text('#lbLivesNote')), await t.text('#lbLivesNote'));
+  await t.step('lobby-one-guest');
+  check('the row is on screen once scrolled to', await t.ev(async () => { await window.__step('lobby-one-guest-2'); const r = document.querySelector('#lbLivesNote').getBoundingClientRect(), f = document.querySelector('.sc-lb-foot').getBoundingClientRect(); return r.height > 10 && r.top >= 0 && r.bottom <= f.top + 1; }));
+  check('...and One life, with what it means and how the round is won', (await t.count('#lbLives')) === 0 && /One life/.test(await t.text('#lbLivesNote')) && /out for the round/.test(await t.text('#lbLivesNote')) && /Last team standing wins/.test(await t.text('.sc-facts')) && /3 minutes/.test(await t.text('.sc-facts')), await t.text('.sc-facts'));
+  await t.ev(() => { const D = window.__demo; D.G.set = { ...D.G.set, mode: 'zone' }; D.relobby(); });
+  await sleep(320); await t.frames();
+  check('no lives row where the mode has no such choice', (await t.count('#lbLivesNote')) === 0 && /Hold The Zone/.test(await t.text('.sc-facts')));
+  await t.step('lobby-guest');
   check('a guest is told to wait for the host', /Waiting for the host/.test(await t.text('#startWhy')));
   await t.ev(() => window.__demo.bus.emit('net', { status: 'reconnecting' }));
   await t.frames();
@@ -606,6 +674,235 @@ async function lobbySuite(browser, srv) {
   check('a guest in a real-world match sees their own phone checks and the tag check in words', (await t.shown('.sc-lb-ar')) && /Tags confirmed by/.test(await t.text('.sc-facts')) && (await t.count('.sc-check.sc-warn')) === 1);
   check('players without a location fix are marked', /No location yet/.test(await t.text('.sc-prow.sc-nofix') || ''));
   await t.done('lobby (guest)');
+}
+
+// The real src/flow.js on recording stand-ins (window.__demo.RealFlow, .bench): what it hands to Host.open.
+async function flowSuite(browser, srv) {
+  group = 'flow';
+  const run = (t, m, arg, sup) => t.ev(async (o) => {
+    const D = window.__demo; D.goHome();
+    if (o.sup) D.demo.sup = { ...D.demo.sup, ...o.sup };
+    D.bench.length = 0;
+    const got = await D.RealFlow[o.m](o.arg);
+    const out = { got, role: D.G.role, open: (D.bench.filter((c) => c.name === 'Host.open').pop() || { args: [null] }).args[0], started: D.bench.some((c) => c.name === 'Host.start'), world: D.RealFlow.defaultWorld() };
+    D.demo.sup = { secure: true, camera: true, motion: true, gps: true };
+    D.goHome();
+    return out;
+  }, { m, arg, sup });
+  const pick = (o) => (o.open ? { world: o.open.world, lives: o.open.lives, mins: o.open.mins, mode: o.open.mode } : null);
+  const t = await open(browser, srv);                      // a phone with a camera and motion sensors: the real world
+  let o = await run(t, 'host', {});
+  check('a hosted game in the real world opens as a one-life round of 3 minutes', o.world === 'ar' && o.got === 'KRWT' && o.role === 'host' && same(pick(o), { world: 'ar', lives: 1, mins: 3, mode: 'team' }) && !o.started, o);
+  o = await run(t, 'host', { mode: 'ffa' });
+  check('...whatever mode the host played last', same(pick(o), { world: 'ar', lives: 1, mins: 3, mode: 'ffa' }), o);
+  o = await run(t, 'host', { mode: 'ffa', mins: 8, lives: 0 });
+  check('what the host chose last time goes on top', same(pick(o), { world: 'ar', lives: 0, mins: 8, mode: 'ffa' }), o);
+  o = await run(t, 'host', { world: 'sim' });
+  check('asked for the range on that phone: respawn, 5 minutes', same(pick(o), { world: 'sim', lives: 0, mins: 5, mode: 'team' }), o);
+  o = await run(t, 'host', {}, { camera: false });
+  check('no camera, so the range: respawn, 5 minutes', o.world === 'sim' && same(pick(o), { world: 'sim', lives: 0, mins: 5, mode: 'team' }), o);
+  o = await run(t, 'practice', { mode: 'ffa', world: 'sim', botCount: 4, botLevel: 1, mins: 3, lives: 1 });
+  check('Flow.practice passes lives on to the host and starts the match', o.role === 'solo' && o.started && o.open && o.open.lives === 1 && o.open.mode === 'ffa' && o.open.botCount === 4 && o.open.mins === 3, o);
+  o = await run(t, 'practice', { mode: 'team', world: 'sim' });
+  check('practice keeps respawn unless one life is picked', o.open && o.open.lives === 0 && o.open.mins === 5, o);
+  o = await run(t, 'practice', { mode: 'ffa', world: 'ar', lives: 1 });
+  check('...in the real world too', o.open && o.open.world === 'ar' && o.open.lives === 1, o);
+  const again = await t.ev(async () => { const D = window.__demo; D.goHome(); await D.RealFlow.practice({ mode: 'ffa', world: 'sim', lives: 1 }); D.bench.length = 0; await D.RealFlow.again(); const c = D.bench.filter((x) => x.name === 'Host.open').pop(); D.goHome(); return c ? c.args[0] : null; });
+  check('Play again after a one-life practice is one life again', !!again && again.lives === 1 && again.mode === 'ffa', again);
+  await t.step('lobby-host');
+  const ph1 = await t.ev(() => document.querySelector('#stage').dataset.phase);
+  await t.step('play');
+  check('the stage carries the phase', ph1 === 'lobby' && (await t.ev(() => document.querySelector('#stage').dataset.phase)) === 'play' && (await t.ev(() => window.__demo.RealFlow.endWait())) === 0);
+  await t.done('flow');
+
+  group = 'flow';
+  const d = await open(browser, srv, { w: 1280, h: 720, touch: false });   // a laptop: no phone to carry around
+  o = await run(d, 'host', {});
+  check('on a laptop a hosted game opens on the range: respawn, 5 minutes', o.world === 'sim' && same(pick(o), { world: 'sim', lives: 0, mins: 5, mode: 'team' }), o);
+  await d.done('flow (laptop)');
+}
+
+// The win or lose moment (SPEC 13.5, 13.6): the results open END_MOMENT s after the result arrived, never before,
+// and not at all for a match that was left or started again.
+async function momentSuite(browser, srv) {
+  group = 'moment';
+  const t = await open(browser, srv);
+  const M = await t.ev(() => window.__demo.C.END_MOMENT);
+  // start a match end and watch from outside when the results get into the page
+  const end = (kind, o) => t.ev(({ kind, o }) => {
+    const D = window.__demo;
+    if (window.__ob) window.__ob.disconnect();
+    D.goHome();
+    window.__m = { t0: 0, open: 0 };
+    window.__ob = new MutationObserver(() => { if (!window.__m.open && window.__m.t0 && document.querySelector('.sc-end')) window.__m.open = performance.now(); });
+    window.__ob.observe(document.querySelector('#screens'), { childList: true, subtree: true });
+    D.goEnd(kind, { ...o, moment: true });
+    window.__m.t0 = performance.now();
+  }, { kind, o: o || {} });
+  const look = () => t.ev(() => { const D = window.__demo, st = document.querySelector('#stage'); return { phase: D.G.phase, results: document.querySelectorAll('.sc-end').length, screens: document.querySelectorAll('#screens .sc-screen').length, moment: st.dataset.moment || '', wait: D.RealFlow.endWait(), took: window.__m.open ? (window.__m.open - window.__m.t0) / 1000 : 0 }; });
+  check('END_MOMENT is 1.6 seconds', M === 1.6, M);
+
+  await end('one-win');
+  let a = await look();
+  check('when the match ends nothing of the results shows: the live view is clear for the moment', a.phase === 'end' && a.results === 0 && a.screens === 0 && a.moment === 'end' && a.wait > M - 0.3 && a.wait <= M, a);
+  await t.ev(() => { const D = window.__demo; D.bus.emit('resize'); D.bus.emit('econ', { why: 'test', cash: D.G.profile.cash }); D.bus.emit('result', { result: D.G.result }); D.bus.emit('net', { status: 'open' }); D.bus.emit('lobby'); D.Screens.update(0.016, D.G.now); });
+  await sleep(900);
+  a = await look();
+  check('nothing opens them early: a resize, a payment, a lobby message, another frame', a.results === 0 && a.screens === 0 && a.moment === 'end' && a.wait > 0, a);
+  await t.until(() => !!document.querySelector('.sc-end'), null, 3000);
+  await t.frames(2);
+  a = await look();
+  check('the results open ' + M + ' s after the result arrived', a.results === 1 && a.took >= M - 0.1 && a.took < M + 0.6 && (await t.text('#endTitle')) === 'Last one standing', a);
+  check('...and the stage drops the mark', a.moment === '' && a.wait === 0 && a.phase === 'end', a);
+
+  await end('one-win');
+  await sleep(300);
+  await t.ev(() => window.__demo.Flow.leave());
+  a = await look();
+  const home1 = await t.shown('#btnPractice');
+  await sleep(M * 1000 + 500);
+  a = await look();
+  check('leaving during the wait goes home, and no results open later', home1 && a.phase === 'home' && a.results === 0 && a.took === 0 && a.moment === '' && (await t.shown('#btnPractice')), a);
+
+  await end('one-win');
+  await sleep(300);
+  await t.ev(() => window.__demo.Flow.again());             // a rematch (solo: Play again; a guest: the host started one)
+  await t.frames(2);
+  const b = await look();
+  await sleep(M * 1000 + 500);
+  a = await look();
+  check('a rematch during the wait is not covered by the results', b.phase === 'countdown' && b.moment === '' && b.wait === 0 && a.phase === 'countdown' && a.results === 0 && a.screens === 0 && a.took === 0, [b, a]);
+  await t.ev(() => { const D = window.__demo; D.setPhase('play'); window.__m.t0 = performance.now(); D.G.endAt = D.G.now; D.setPhase('end'); });
+  await t.until(() => window.__m.open > 0, null, 4000);
+  a = await look();
+  check('...and when that rematch ends, its results open after its own moment', a.results === 1 && a.took >= M - 0.1 && a.took < M + 0.6 && a.moment === '', a);
+
+  await end('win', { role: 'host' });
+  await sleep(300);
+  await t.ev(() => { const D = window.__demo; D.relobby(); D.setPhase('lobby'); });   // the host goes back to the lobby
+  await sleep(M * 1000 + 500);
+  a = await look();
+  check('back in the lobby during the wait: the lobby stays, no results over it', a.phase === 'lobby' && a.results === 0 && a.took === 0 && a.moment === '' && (await t.shown('#lobbyCode')), a);
+
+  const toastAt = () => t.ev(() => { const r = document.querySelector('.sc-toasts').getBoundingClientRect(); return [Math.round(r.left), Math.round(r.top), Math.round(r.width)]; });
+  await t.step('play');
+  await t.ev(() => window.__demo.Screens.toast('Mika left the match.'));
+  await t.frames(3);
+  const inPlay = await toastAt();
+  await end('one-win');
+  await t.ev(() => window.__demo.Screens.toast('Jonas left the match.'));
+  await t.frames(3);
+  const inMoment = await toastAt();
+  await t.until(() => !!document.querySelector('.sc-end'), null, 3000);
+  await t.frames(3);
+  check('a message during the moment sits where it sat in the match, clear of the headline; on the results it moves above the bar', same(inPlay, inMoment) && !same(inMoment, await toastAt()), [inPlay, inMoment, await toastAt()]);
+  await t.done('moment');
+
+  group = 'moment';
+  const u = await open(browser, srv);
+  const end2 = (kind, o) => u.ev(({ kind, o }) => {
+    const D = window.__demo;
+    if (window.__ob) window.__ob.disconnect();
+    D.goHome();
+    window.__m = { t0: 0, open: 0 };
+    window.__ob = new MutationObserver(() => { if (!window.__m.open && window.__m.t0 && document.querySelector('.sc-end')) window.__m.open = performance.now(); });
+    window.__ob.observe(document.querySelector('#screens'), { childList: true, subtree: true });
+    D.goEnd(kind, { ...o, moment: true });
+    window.__m.t0 = performance.now();
+  }, { kind, o: o || {} });
+  const took = async (ms) => { await u.until(() => window.__m.open > 0, null, ms); return u.ev(() => (window.__m.open ? (window.__m.open - window.__m.t0) / 1000 : 0)); };
+  await end2('lose', { role: 'guest', stamp: false });
+  let s = await took(4000);
+  check('a client that stamps no G.endAt: the wait runs from the phase change', s >= M - 0.1 && s < M + 0.6 && (await u.text('#endTitle')) === 'Defeat', s);
+  await end2('win', { role: 'guest', ago: 1 });
+  s = await took(3000);
+  check('the wait is timed from G.endAt: a result that arrived a second ago opens after the rest of the moment', s > 0.4 && s < 1.2 && (await u.text('#endTitle')) === 'Victory' && (await u.count('#btnAgain')) === 0, s);
+  await end2('horde', { role: 'host', ago: 30 });
+  s = await took(4000);
+  check('a stale G.endAt does not open the results at once', s >= M - 0.1 && s < M + 0.6 && (await u.text('#endTitle')) === 'Wave 7 reached', s);
+  await u.step('end-win');
+  check('a results page opened outside a match has no wait', (await u.count('.sc-end')) === 1 && (await u.ev(() => window.__demo.RealFlow.endWait())) === 0 && !(await u.ev(() => document.querySelector('#stage').dataset.moment)));
+  await u.done('moment (timing)');
+}
+
+// The podium (SPEC 13.6): Free For All with two or more players.
+async function podiumSuite(browser, srv) {
+  const pod = (t) => t.ev(() => {
+    const D = window.__demo, rect = (el) => { const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, top: r.top, bottom: r.bottom, left: r.left, right: r.right, h: r.height, w: r.width }; };
+    const el = document.querySelector('#scPodium'), plate = document.querySelector('.sc-end-board'), body = document.querySelector('.sc-end-body'), foot = document.querySelector('.sc-lb-foot'), stage = document.querySelector('#stage').getBoundingClientRect();
+    if (!el) return null;
+    const blocks = [...el.querySelectorAll('.sc-pod')].map((b) => ({ place: b.dataset.place, name: b.querySelector('.sc-pod-who').textContent, gun: !!b.querySelector('.sc-pod-gun svg.sc-gun'), gunShown: b.querySelector('.sc-pod-gun') ? b.querySelector('.sc-pod-gun').getBoundingClientRect().width : 0, w: (b.querySelector('.sc-pod-w') || {}).textContent || '', k: b.querySelector('.sc-pod-k').firstChild.textContent, me: b.classList.contains('sc-me'), you: !!b.querySelector('.sc-pod-k em'), n: b.querySelector('.sc-pod-n').textContent, r: rect(b) }));
+    const rows = [...document.querySelectorAll('.sc-board tbody tr')].map((tr) => ({ name: tr.querySelector('.sc-who b').textContent, shown: tr.getClientRects().length > 0, bottom: tr.getBoundingClientRect().bottom }));
+    const board = D.G.result.board, pr = plate.getBoundingClientRect(), br = body.getBoundingClientRect();
+    return { blocks, rows, swap: plate.classList.contains('sc-pod-swap'), want: board.slice(0, 3).map((b) => ({ name: b.name, w: (D.C.WEAPONS[b.w] || {}).name || '', k: b.k + (b.k === 1 ? ' tag' : ' tags') })),
+      plate: { top: pr.top, bottom: pr.bottom, left: pr.left, right: pr.right }, room: { top: br.top, bottom: Math.min(br.bottom, foot.getBoundingClientRect().top), w: stage.width, h: stage.height }, thead: document.querySelector('.sc-board thead').getClientRects().length > 0 };
+  });
+  /** Everything of the podium and the board is on screen: inside the plate, the plate inside the room above the action bar. */
+  const onScreen = (q) => q.plate.top >= q.room.top - 0.5 && q.plate.bottom <= q.room.bottom + 0.5 && q.plate.left >= -0.5 && q.plate.right <= q.room.w + 0.5
+    && q.blocks.every((b) => b.r.top >= q.plate.top - 0.5 && b.r.bottom <= q.plate.bottom + 0.5 && b.r.left >= q.plate.left - 0.5 && b.r.right <= q.plate.right + 0.5 && b.r.w > 60)
+    && q.rows.every((r) => !r.shown || r.bottom <= q.plate.bottom + 0.5);
+  const shape = (q) => { const by = {}; q.blocks.forEach((b) => { by[b.place] = b; }); return by; };
+
+  group = 'podium';
+  const t = await open(browser, srv);
+  await t.step('end-ffa');
+  let q = await pod(t), by = shape(q);
+  check('Free For All: a podium with places 1, 2, 3 from the board order', !!q && same(q.blocks.map((b) => b.place + ':' + b.n), ['1:1', '2:2', '3:3']) && same(q.blocks.map((b) => b.name), q.want.map((b) => b.name)) && same(q.want.map((b) => b.name), ['Viper', 'Nadia', 'Mako']), q && q.blocks.map((b) => b.name));
+  check('each block has the name, the blaster as an icon and by name, and the tags', q.blocks.every((b, i) => b.gun && b.gunShown > 20 && b.w === q.want[i].w && b.w.length > 3 && b.k === q.want[i].k) && q.blocks[0].k === '17 tags', q.blocks.map((b) => [b.w, b.k, b.gunShown]));
+  check('the winner is the tallest and stands in the middle', by[1].r.h > by[2].r.h + 6 && by[1].r.h > by[3].r.h + 6 && by[2].r.h >= by[3].r.h && by[2].r.x < by[1].r.x && by[1].r.x < by[3].r.x && Math.abs(by[1].r.bottom - by[2].r.bottom) < 1 && Math.abs(by[1].r.bottom - by[3].r.bottom) < 1, [by[1].r, by[2].r, by[3].r]);
+  check('my block is marked', same(q.blocks.map((b) => b.me + ':' + b.you), ['false:false', 'true:true', 'false:false']));
+  check('on a phone the podium stands above the whole board, all on screen', !q.swap && q.rows.length === 5 && q.rows.every((r) => r.shown) && onScreen(q) && q.thead, q);
+  await t.ev(() => { const D = window.__demo; D.G.result.board[0].name = '<img src=x onerror="window.__inj=1"><b id="inj">x</b>'; D.G.result.board[0].w = '<svg onload="window.__inj=1">'; D.G.result.board[1].w = 'constructor'; D.reEnd(); });
+  await t.frames();
+  q = await pod(t);
+  check('names go in as text, and a blaster the game does not know is left out', q.blocks[0].name.indexOf('<img') === 0 && (await t.count('#inj, #scPodium img')) === 0 && !(await t.ev(() => window.__inj)) && same(q.blocks.map((b) => b.gun), [false, false, true]) && q.blocks[1].w === '', q.blocks.map((b) => [b.name, b.gun, b.w]));
+  await t.step('end-two');
+  q = await pod(t); by = shape(q);
+  check('two players: two blocks, the winner taller and second place on its left', q.blocks.length === 2 && same(q.blocks.map((b) => b.place), ['1', '2']) && by[1].r.h > by[2].r.h + 6 && by[2].r.x < by[1].r.x && Math.abs(by[1].r.x - (q.plate.left + q.plate.right) / 2) < 2 && onScreen(q), q.blocks);
+  await t.step('end-one');
+  q = await pod(t);
+  check('a one-life round: the podium follows the board (still in first)', same(q.blocks.map((b) => b.name + ':' + b.k), ['Nadia:3 tags', 'Viper:2 tags', 'Mika:1 tag']) && q.blocks[0].me, q.blocks.map((b) => b.name + ':' + b.k));
+  await t.step('end-draw');
+  q = await pod(t);
+  check('a draw keeps the podium, in board order', q.blocks.length === 3 && same(q.blocks.map((b) => b.name), q.want.map((b) => b.name)), q.blocks.map((b) => b.name));
+  for (const step of ['end-win', 'end-lose', 'end-horde', 'end-alone', 'end-one-team', 'end-watch']) {
+    await t.step(step);
+    check(step + ': no podium (teams, Last Stand, or nobody to stand next to)', (await t.count('#scPodium, .sc-pod')) === 0 && (await t.count('.sc-board tbody tr:not(.sc-board-team)')) > 0);
+  }
+  await t.done('podium');
+
+  for (const o of [{ w: 640, h: 360 }, { w: 640, h: 360, noFonts: true }, { w: 667, h: 375 }, { w: 844, h: 390, noFonts: true }, { w: 932, h: 430, noFonts: true }, { w: 390, h: 844 }, { w: 1280, h: 720, touch: false }]) {
+    const label = o.w + 'x' + o.h + (o.noFonts ? ', no web fonts' : '');
+    group = 'podium ' + label;
+    const s = await open(browser, srv, o);
+    for (const step of ['end-ffa', 'end-one', 'end-one-out', 'end-two', 'end-eight', 'end-old']) {
+      await s.step(step);
+      await s.frames(3);
+      q = await pod(s); by = shape(q);
+      const hidden = q.rows.filter((r) => !r.shown).map((r) => r.name), top = q.want.map((b) => b.name), small = o.h <= 400;
+      check(`${step}: the podium is whole, the winner tallest and in the middle`, q.blocks.length === Math.min(3, q.rows.length) && by[1].r.h > by[2].r.h + 4 && by[2].r.x < by[1].r.x && (!by[3] || (by[1].r.x < by[3].r.x && by[1].r.h > by[3].r.h + 4)) && q.blocks.every((b) => b.r.h > 40), q.blocks.map((b) => b.r));
+      check(`${step}: it either stands above the whole board or takes the place of its top rows`, q.swap ? same(hidden, top) : hidden.length === 0, { swap: q.swap, hidden });
+      if (small && step !== 'end-eight') check(`${step}: nothing is pushed off screen`, onScreen(q) && (await s.ev(() => window.__audit())).length === 0, { plate: q.plate, room: q.room, swap: q.swap });
+      else check(`${step}: nothing spills out of its box`, (await s.ev(() => window.__audit())).length === 0 && q.blocks.every((b) => b.r.left >= q.plate.left - 0.5 && b.r.right <= q.plate.right + 0.5), await s.ev(() => window.__audit()));
+      if (step === 'end-eight' && small) check('eight players on a small phone: the podium and places 4 to 8 are all on screen', q.swap && onScreen(q) && q.rows.filter((r) => r.shown).length === 5, { swap: q.swap, plate: q.plate, room: q.room });
+    }
+    for (const step of ['end-win', 'end-one-team', 'end-horde']) {    // boards without a podium: the columns still fit their plate
+      await s.step(step);
+      await s.frames(3);
+      check(`${step}: the board fits its plate`, (await s.ev(() => window.__audit())).length === 0 && (await s.ev(() => { const b = document.querySelector('.sc-board'), p = b.parentNode; return b.getBoundingClientRect().right <= p.getBoundingClientRect().right + 0.5; })), await s.ev(() => window.__audit()));
+    }
+    if (o.w === 640) {
+      await s.step('end-ffa');
+      await s.page.setViewportSize({ width: 932, height: 430 });
+      await s.frames(6);
+      const big = await pod(s);
+      await s.page.setViewportSize({ width: 640, height: 360 });
+      await s.frames(6);
+      q = await pod(s);
+      check('turning to a bigger screen brings the top rows back, and back again', !big.swap && big.rows.every((r) => r.shown) && onScreen(q) && (q.swap ? q.rows.filter((r) => !r.shown).length === 3 : true), { big: big.swap, small: q.swap });
+    }
+    await s.done('podium ' + label, { logsOk: !!o.noFonts });
+  }
 }
 
 async function endSuite(browser, srv) {
@@ -635,6 +932,14 @@ async function endSuite(browser, srv) {
   check('no level-up when no level was crossed', !(await t.shown('.sc-levelup')) && (await t.text('.sc-xp-gain')) === '+1,043');
   await t.step('end-horde');
   check('horde headline is the wave reached', (await t.text('#endTitle')) === 'Wave 7 reached' && /74 drones tagged/.test(await t.text('.sc-end-why')));
+  check('Last Stand adds the bosses brought down, and their XP', (await t.text('#endBosses')) === ' 1 boss brought down.' && (await t.shown('#endBosses')) && /1 boss \+150/.test(await t.text('.sc-xp-parts')) && (await t.text('.sc-xp-gain')) === '+4,715' && (await t.ev(() => [...document.querySelectorAll('.sc-xp:not(.sc-cash) .sc-xp-parts b')].reduce((n, b) => n + Number(b.textContent.replace(/[^0-9]/g, '')), 0))) === 4715, [await t.text('.sc-end-why'), await t.text('.sc-xp-parts')]);
+  await t.ev(() => { const D = window.__demo; const r = D.G.result; D.G.result = { ...r, bosses: 3, xp: { ...r.xp, gained: r.xp.gained + 300, after: r.xp.after + 300 } }; D.reEnd(); });
+  await t.frames();
+  check('several bosses in the plural', (await t.text('#endBosses')) === ' 3 bosses brought down.' && /3 bosses \+450/.test(await t.text('.sc-xp-parts')), await t.text('.sc-end-why'));
+  await t.ev(() => window.__demo.goEnd('horde', { old: true }));
+  await t.frames();
+  check('no boss line when none fell (or the host sent none)', (await t.text('#endTitle')) === 'Wave 7 reached' && (await t.count('#endBosses')) === 0 && !/boss/i.test(await t.text('.sc-end-sum')), await t.text('.sc-end-why'));
+  await t.step('end-horde');
   check('the horde board lists the squad, not the drones', (await t.count('.sc-board tbody tr:not(.sc-board-team)')) === 3 && (await t.count('.sc-board tr.sc-drone')) === 0);
   check('several levels at once: the last one is announced with what opened in the shop', /Level 6/.test(await t.text('.sc-levelup')) && (await t.count('.sc-unlock')) === 2 && /New in the shop/.test(await t.text('.sc-unlocks')) && /Mk II upgrades/.test(await t.text('.sc-unlocks')) && /Longshot/.test(await t.text('.sc-unlocks')), await t.text('.sc-unlocks'));
   check('and a cash reward for each level crossed', (await t.ev(() => window.__demo.G.result.pay.levels.map((x) => x.level))).join() === '3,4,5,6' && (await t.ev(() => [3, 4, 5, 6].every((n) => document.querySelector('.sc-cash-extra').textContent.includes('Level ' + n + ' reward')))), await t.text('.sc-cash-extra'));
@@ -647,11 +952,49 @@ async function endSuite(browser, srv) {
   check('a guest has no Play again and is told to wait for the host', (await t.count('#btnAgain')) === 0 && /Waiting for the host/.test(await t.text('.sc-lb-foot .sc-why')));
   await t.step('end-nopay');
   check('a result without pay (an older host) still shows the board and the XP, with no cash block', (await t.text('#endTitle')) === 'Victory' && (await t.text('.sc-xp-gain')) === '+2,150' && (await t.count('.sc-cash')) === 0 && (await t.count('#btnAdCash')) === 0);
-  await t.ev(() => { const D = window.__demo; D.G.result = { ...D.G.result, pay: { xp: null } }; D.bus.emit('phase', { from: 'play', to: 'end' }); });
+  await t.ev(() => { const D = window.__demo; D.G.result = { ...D.G.result, pay: { xp: null } }; D.reEnd(); });
   await t.frames();
   check('a pay object without cash is ignored too', (await t.text('#endTitle')) === 'Victory' && (await t.count('.sc-cash')) === 0);
   await t.step('end-watch');
   check('someone who was not on the board gets no XP or cash block', (await t.count('.sc-xp')) === 0 && (await t.count('.sc-board tbody tr:not(.sc-board-team)')) === 8);
+
+  // one-life rounds (SPEC 13.2, 13.6): the headline says how the round went for me
+  const head = async () => [await t.text('#endTitle'), await t.text('.sc-end-why')];
+  const outs = () => t.ev(() => [...document.querySelectorAll('.sc-board tbody tr:not(.sc-board-team)')].map((tr) => tr.querySelector('.sc-who b').textContent + (tr.classList.contains('sc-out') ? ':out' : '') + (tr.querySelector('.sc-out-m') ? ':' + tr.querySelector('.sc-out-m').textContent : '')));
+  await t.step('end-one');
+  check('one life, the winner: LAST ONE STANDING', same(await head(), ['Last one standing', 'Everyone else is out.']) && (await t.ev(() => window.getComputedStyle(document.querySelector('#endTitle')).textTransform)) === 'uppercase' && (await t.count('.sc-end-head.sc-win')) === 1, await head());
+  check('the board marks who was out, in the order the host sent', same(await outs(), ['Nadia', 'Viper:out:Out', 'Mika:out:Out', 'Mako:out:Out', 'Onyx:out:Out']), await outs());
+  check('a short round pays part of "played" and "win" (84 of 90 seconds), and the breakdown adds up', /Match played \+93/.test(await t.text('.sc-xp-parts')) && /Win \+280/.test(await t.text('.sc-xp-parts')) && (await t.text('.sc-xp-gain')) === '+723' && (await t.ev(() => [...document.querySelectorAll('.sc-xp:not(.sc-cash) .sc-xp-parts b')].reduce((n, b) => n + Number(b.textContent.replace(/[^0-9]/g, '')), 0))) === 723, await t.text('.sc-xp-parts'));
+  for (const secs of [50, 1, 0, 89]) {                     // Client rounds "played" and "win" together: the lines must still add up
+    const want = await t.ev((n) => { const D = window.__demo, r = D.G.result, X = D.C.XP, gained = Math.round((X.played + X.win) * n / 90 + X.tag * 3 + X.head * 2); r.secs = n; r.xp = { gained, before: 2000, after: 2000 + gained }; D.reEnd(); return gained; }, secs);
+    const got = await t.ev(() => ({ gain: Number(document.querySelector('.sc-xp-gain').textContent.replace(/[^0-9]/g, '')), parts: [...document.querySelectorAll('.sc-xp:not(.sc-cash) .sc-xp-parts span')].map((x) => x.textContent), sum: [...document.querySelectorAll('.sc-xp:not(.sc-cash) .sc-xp-parts b')].reduce((n, b) => n + Number(b.textContent.replace(/[^0-9]/g, '')), 0) }));
+    check(`a round of ${secs} s: the XP lines add up to what Client paid, with no "Bonus" line`, got.gain === want && got.sum === want && got.parts.length >= 2 && !got.parts.some((x) => /Bonus|Match \+/.test(x)), { want, got });
+  }
+  await t.step('end-one-out');
+  check('one life, tagged out: TAGGED OUT, and why the round is over', same(await head(), ['Tagged out', 'Every player is out. Viper wins with 2 tags.']) && (await t.count('.sc-end-head.sc-lose')) === 1 && (await t.count('.sc-board tr.sc-me.sc-out')) === 1, await head());
+  await t.ev(() => { const D = window.__demo, r = D.G.result; r.board.forEach((b) => { b.out = b.id !== 'b1'; }); D.reEnd(); });
+  await t.frames();
+  check('...and the winner named when one is left', same(await head(), ['Tagged out', 'Viper is the last one standing.']), await head());
+  await t.step('end-one-time');
+  check('a one-life round that ran out of time says so and does not claim a last one standing', same(await head(), ['Victory', 'Time is up. You led the 3 still in with 3 tags.']) && same(await outs(), ['Nadia', 'Viper', 'Mika', 'Mako:out:Out', 'Onyx:out:Out']), await head());
+  await t.ev(() => { const D = window.__demo; D.G.result = { ...D.G.result, winner: { id: 'b1' } }; D.reEnd(); });
+  await t.frames();
+  check('...and nobody who is still in reads TAGGED OUT', same(await head(), ['Defeat', 'Time is up. Viper led the 3 still in with 2 tags.']), await head());
+  await t.step('end-one-draw');
+  check('one life, nobody left: DRAW', same(await head(), ['Draw', 'Nobody is left standing.']) && (await t.count('.sc-board tr.sc-out')) === 5, await head());
+  await t.step('end-one-team');
+  check('one life, teams: LAST TEAM STANDING', same(await head(), ['Last team standing', 'Ember tagged out all of Frost.']) && same(await outs(), ['Nadia', 'Mika:out:Out', 'Jonas:out:Out', 'Priya:out:Out']) && (await t.count('#scPodium')) === 0, await head());
+  await t.step('end-one-team-lose');
+  check('...and TAGGED OUT for the team that is out', same(await head(), ['Tagged out', 'Frost tagged out all of Ember.']) && (await t.text('.sc-board-team b')) === 'Ember', await head());
+  await t.step('end-ffa');
+  check('a respawn round keeps Victory / Defeat and marks nobody', (await t.text('#endTitle')) === 'Defeat' && (await t.count('.sc-out, .sc-out-m')) === 0);
+  await t.step('end-old');
+  check('a result from an older host (no blaster, no out, no seconds) still shows in full', (await t.text('#endTitle')) === 'Defeat' && (await t.text('.sc-xp-gain')) === '+1,500' && /Match played \+100/.test(await t.text('.sc-xp-parts')) && (await t.count('.sc-pod')) === 3 && (await t.count('.sc-pod-gun, .sc-pod-w')) === 0, await t.text('.sc-xp-parts'));
+
+  // the numbers: at once in test mode (the count-up itself is checked in the live suite)
+  await t.ev(() => { window.__first = null; new MutationObserver(() => { const g = document.querySelector('.sc-xp-gain:not(.sc-cash-gain)'), c = document.querySelector('.sc-cash-gain'); if (g && c && !window.__first) window.__first = [g.textContent, c.textContent]; }).observe(document.querySelector('#screens'), { subtree: true, childList: true }); });
+  await t.step('end-win');
+  check('with ?test=1 the XP and the cash stand at their final numbers from the first frame', same(await t.ev(() => window.__first), ['+2,150', '+' + (await t.ev(() => window.__demo.G.result.pay.cash.gained)).toLocaleString('en-US')]), await t.ev(() => window.__first));
 
   // the rewarded ad: once per match, only when one can play
   await t.step('end-ad');
@@ -694,12 +1037,13 @@ async function liveSuite(browser, srv) {
   await t.step('home');
   check('the entrance plays once per visit', (await t.count('.sc-home.sc-intro')) === 0);
   await t.ev(() => {                                       // watch the count-up from outside
-    window.__seen = { gains: [], full: false, stampWhileFull: false };
+    window.__seen = { gains: [], at: [], cash: [], full: false, stampWhileFull: false };
     new MutationObserver(() => {
       const g = document.querySelector('.sc-xp-gain'), bar = document.querySelector('.sc-xp-bar');
       if (!g || !bar) return;
-      const v = Number(g.textContent.replace(/[^0-9]/g, '')), list = window.__seen.gains;
-      if (list[list.length - 1] !== v) list.push(v);
+      const v = Number(g.textContent.replace(/[^0-9]/g, '')), list = window.__seen.gains, c = document.querySelector('.sc-cash-gain');
+      if (list[list.length - 1] !== v) { list.push(v); window.__seen.at.push(performance.now()); }
+      if (c) { const n = Number(c.textContent.replace(/[^0-9]/g, '')), cl = window.__seen.cash; if (cl[cl.length - 1] !== n) cl.push(n); }
       if (bar.classList.contains('sc-full')) { window.__seen.full = true; if (!document.querySelector('.sc-levelup').hidden && document.querySelector('.sc-xpbar i').style.width === '100%') window.__seen.stampWhileFull = true; }
     }).observe(document.querySelector('#screens'), { subtree: true, childList: true, characterData: true, attributes: true });
   });
@@ -708,13 +1052,25 @@ async function liveSuite(browser, srv) {
   await sleep(700);
   await t.frames();
   const seen = await t.ev(() => window.__seen);
-  check('the XP count-up starts from zero and climbs in many steps', seen.gains[0] === 0 && seen.gains.length > 20 && seen.gains.every((v, i) => i === 0 || v > seen.gains[i - 1]) && seen.gains[seen.gains.length - 1] === 2150, { n: seen.gains.length, head: seen.gains.slice(0, 4) });
+  check('the XP count-up starts from zero and climbs in many steps', seen.gains[0] === 0 && seen.gains.length > 10 && seen.gains.every((v, i) => i === 0 || v > seen.gains[i - 1]) && seen.gains[seen.gains.length - 1] === 2150, { n: seen.gains.length, head: seen.gains.slice(0, 4) });
+  const took = (seen.at[seen.at.length - 1] - seen.at[1]) / 1000, gained = await t.ev(() => window.__demo.G.result.pay.cash.gained);
+  check('...in about 0.8 seconds', took > 0.5 && took < 1.5, took);
+  check('the cash earned counts up from zero with it', seen.cash[0] === 0 && seen.cash.length > 10 && seen.cash.every((v, i) => i === 0 || v > seen.cash[i - 1]) && seen.cash[seen.cash.length - 1] === gained, { n: seen.cash.length, head: seen.cash.slice(0, 4), gained });
   check('crossing a level brims the bar and stamps the level', seen.full && seen.stampWhileFull && (await t.shown('.sc-levelup')) && (await t.count('.sc-xp-bar.sc-full')) === 0, { full: seen.full, stamp: seen.stampWhileFull });
   check('the count-up lands on the final numbers', (await t.text('.sc-xp-gain')) === '+2,150' && /871 \/ 1,529 XP/.test(await t.text('.sc-xp-line')));
   await t.until(() => document.querySelector('.sc-cash-gain').textContent === '+' + window.__demo.G.result.pay.cash.gained.toLocaleString('en-US'), null, 5000);
   check('the cash counts up to its final number too', (await t.text('.sc-cash-gain')) === '+' + (await t.ev(() => window.__demo.G.result.pay.cash.gained)).toLocaleString('en-US') && (await t.text('#endCash')) === (await t.ev(() => window.__demo.G.profile.cash)).toLocaleString('en-US'), await t.text('.sc-cash-gain'));
   check('level-up plays its sound once', (await t.ev(() => window.__demo.demo.sounds.filter((s) => s === 'level_up').length)) === 1);
   await t.done('live');
+
+  group = 'live';
+  const q = await open(browser, srv, { query: 'live=1' });   // someone who asked their phone for less motion
+  await q.page.emulateMedia({ reducedMotion: 'reduce' });
+  await q.ev(() => { window.__first = null; new MutationObserver(() => { const g = document.querySelector('.sc-xp-gain:not(.sc-cash-gain)'), c = document.querySelector('.sc-cash-gain'); if (g && c && !window.__first) window.__first = [g.textContent, c.textContent]; }).observe(document.querySelector('#screens'), { subtree: true, childList: true }); });
+  await q.step('end-win');
+  const cash = '+' + (await q.ev(() => window.__demo.G.result.pay.cash.gained)).toLocaleString('en-US');
+  check('with prefers-reduced-motion the numbers stand at once, the level with them', same(await q.ev(() => window.__first), ['+2,150', cash]) && (await q.shown('.sc-levelup')) && /871 \/ 1,529 XP/.test(await q.text('.sc-xp-line')) && (await q.count('.sc-xp-bar.sc-full')) === 0, await q.ev(() => window.__first));
+  await q.done('live (reduced motion)');
 }
 
 async function pauseSuite(browser, srv) {
@@ -737,8 +1093,9 @@ async function pauseSuite(browser, srv) {
   check('the settings sheet reflects the quick slider', (await p.inputValue('#cfg-sens')) === '0.95');
   await p.keyboard.press('Escape');
   check('Escape closes the sheet and keeps the match paused', !(await t.shown('.sc-m-settings')) && (await t.shown('.sc-pause')) && (await t.calls('pause')).length === 0);
+  check('solo: the button ends the run, and the overlay says the earnings are kept (SPEC 13.11)', (await t.text('#btnPauseLeave')) === 'End run' && /keep what you earned/.test(await t.text('.sc-pause .sc-hint')));
   await p.click('#btnPauseLeave');
-  check('Leave match needs a second tap', (await t.calls('leave')).length === 0 && /Tap again/.test(await t.text('#btnPauseLeave')));
+  check('End run needs a second tap', (await t.calls('endMatch')).length === 0 && (await t.calls('leave')).length === 0 && /Tap again: you keep your Cash/.test(await t.text('#btnPauseLeave')));
   await p.click('#btnResume');
   await t.frames();
   check('Resume calls Flow.pause(false) and removes the overlay', same((await t.calls('pause')).map((c) => c.args), [[false]]) && (await t.count('.sc-pause')) === 0);
@@ -746,12 +1103,22 @@ async function pauseSuite(browser, srv) {
   await t.frames();
   await p.click('#btnPauseLeave'); await p.click('#btnPauseLeave');
   await t.frames();
-  check('the second tap leaves the match', (await t.calls('leave')).length === 1 && (await t.ev(() => window.__demo.G.phase)) === 'home' && (await t.count('.sc-pause')) === 0);
+  check('the second tap ends the run through Flow.endMatch, not a plain leave', (await t.calls('endMatch')).length === 1 && (await t.calls('leave')).length === 0 && (await t.count('.sc-pause')) === 0);
+  await t.step('pause-host');
+  check('a host ends the match for everyone', (await t.text('#btnPauseLeave')) === 'End match');
+  await p.click('#btnPauseLeave');
+  check('and is told so before the second tap', /Tap again: ends it for everyone/.test(await t.text('#btnPauseLeave')));
   await t.step('pause-online');
   check('online the overlay says the match keeps running', (await t.text('#scPauseTitle')) === 'Menu' && /keeps running/.test(await t.text('.sc-pause .sc-hint')));
   await t.ev(() => { window.__demo.G.paused = false; });
   await t.frames(6);
   check('the overlay follows G.paused even without a pause event (Flow.reset)', (await t.count('.sc-pause')) === 0);
+  await t.step('pause-online');
+  await t.clearCalls();
+  check('a guest can only leave', (await t.text('#btnPauseLeave')) === 'Leave match');
+  await p.click('#btnPauseLeave'); await p.click('#btnPauseLeave');
+  await t.frames();
+  check('a guest\'s second tap leaves the match', (await t.calls('leave')).length === 1 && (await t.calls('endMatch')).length === 0 && (await t.ev(() => window.__demo.G.phase)) === 'home' && (await t.count('.sc-pause')) === 0);
   await t.done('pause');
 
   group = 'pause';
@@ -824,8 +1191,13 @@ async function modalSuite(browser, srv) {
   await p.click('#btnHowTo');
   const how = await t.text('.sc-m-howto');
   check('How to play covers touch, keys, the four modes, six gadgets with costs and real-world tips', /move it to aim/.test(how) && !/Drag anywhere|swipe/i.test(how) && /W A S D/.test(how) && /Scope/.test(how) && /Reload/.test(how) && /Cash and the shop/.test(how) && !/yard|Camera AR|loadout/i.test(how) && ['Free For All', 'Team Battle', 'Hold The Zone', 'Last Stand', 'Shield', 'Flash', 'Grenade', 'Rocket', 'Turret', 'Airstrike', 'traffic'].every((w) => how.includes(w)) && same(await t.ev(() => [...document.querySelectorAll('.sc-cost')].map((c) => c.textContent)), ['2', '3', '3', '4', '5', '7']));
+  const lines = await t.ev(() => { const out = {}; document.querySelectorAll('.sc-m-howto .sc-h').forEach((hd) => { out[hd.textContent] = hd.parentNode.textContent; }); return out; });
+  check('How to play: healing behind real cover', /Out of fire for 5 seconds, your health grows back/.test(lines['Real cover'] || '') && /behind a real wall/.test(lines['Real cover'] || '') && /final minute nobody heals/.test(lines['Real cover'] || ''), lines['Real cover']);
+  check('How to play: one-life rounds', /one life/.test(lines['One-life rounds'] || '') && /out until the round ends/.test(lines['One-life rounds'] || '') && /half damage/.test(lines['One-life rounds'] || '') && /last one standing wins/i.test(lines['One-life rounds'] || '') && /last team/.test(lines['One-life rounds'] || ''), lines['One-life rounds']);
+  check('How to play: bosses and the four upgrades, by name', /every fifth wave brings a boss/.test(lines['Bosses and upgrades'] || '') && /Tag one to take it/.test(lines['Bosses and upgrades'] || '') && (await t.ev(() => Object.values(window.__demo.C.PERKS).every((k) => document.querySelector('.sc-m-howto').textContent.includes(k.name) && document.querySelector('.sc-m-howto').textContent.includes(k.text)))) && Object.keys(lines).length >= 8, lines['Bosses and upgrades']);
   await p.keyboard.press('Escape');
   await p.click('#btnPractice');
+  await p.click('.sc-m-practice [data-v="ffa"]');
   await p.focus('#scMins [aria-checked="true"]');
   await p.keyboard.press('ArrowRight');
   check('segmented choices work with the arrow keys', (await t.ev(() => document.activeElement.dataset.v)) === '8' && / · 8 min/.test(await t.text('.sc-summary')));
@@ -880,7 +1252,7 @@ async function layoutSuite(browser, srv) {
   const t0 = Date.now();
   await buildPage('demo/shop.demo.js', path.join(ROOT, '.tmp', 'screens-e2e.html'));
   const srv = await startServer(0), browser = await launch();
-  const suites = { ids: idsSuite, practice: practiceSuite, join: joinSuite, name: nameSuite, settings: settingsSuite, shop: shopSuite, daily: dailySuite, lobby: lobbySuite, end: endSuite, live: liveSuite, pause: pauseSuite, toasts: toastSuite, modals: modalSuite, layout: layoutSuite };
+  const suites = { ids: idsSuite, practice: practiceSuite, join: joinSuite, name: nameSuite, settings: settingsSuite, shop: shopSuite, daily: dailySuite, lobby: lobbySuite, flow: flowSuite, end: endSuite, moment: momentSuite, podium: podiumSuite, live: liveSuite, pause: pauseSuite, toasts: toastSuite, modals: modalSuite, layout: layoutSuite };
   for (const name of Object.keys(suites)) {
     if (!want(name)) continue;
     try { await suites[name](browser, srv); } catch (err) { group = name; check('suite ran to the end', false, String(err && err.stack || err).split('\n').slice(0, 4).join(' | ')); }

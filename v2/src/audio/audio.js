@@ -752,7 +752,7 @@ const S = {
   pend: [],                                   // sounds waiting for their moment: {at, id, o}
   packAsked: false, packSeen: {}, decodeQ: [], decoding: false,
   trk: new Map(), turrets: new Map(),         // per-player stride / shield memory; last known turret positions
-  stride: 0, foot: 1, beatAt: 0, shield: 0, shieldHit: -9, hp: 100,
+  stride: 0, foot: 1, beatAt: 0, shield: 0, shieldHit: -9, hp: 100, healing: false,
   ring: null, ringUntil: 0, ringFor: 2.8,
   cdN: 0, endN: 0, leftMax: 0, verdict: '', verdictAt: 0,
   stats: { by: {}, rec: {}, vo: [] },
@@ -829,12 +829,20 @@ function bake(E) {
   } catch (e) { return; }                                // no offline rendering here: the live synth carries on
   render(off).then((big) => { for (const j of jobs) slice(E, big, j); E.baked = true; }, () => {});
 }
+/** A variant is one draw of the noise, and a draw can come out hot or thin. None plays further than this from the
+ *  design peak of its sound (dB): the ones inside it are left as they are. */
+const VAR_DB = 2.5;
 function slice(E, big, j) {
   const id = j.d.id, sr = big.sampleRate, have = E.bank[id];
   if (have && have[0].rec) return;                      // a recorded take already owns this id
   const n = Math.ceil(j.d.dur * sr), from = Math.round(j.at * sr), ch = j.d.st ? 2 : 1, buf = E.ac.createBuffer(ch, n, sr);
-  for (let c = 0; c < ch; c++) buf.getChannelData(c).set(big.getChannelData(c).subarray(from, from + n));
-  (have || (E.bank[id] = [])).push({ buf, gain: 1, head: 0, len: j.d.dur, rec: false });
+  let peak = 0;
+  for (let c = 0; c < ch; c++) {
+    const d = buf.getChannelData(c); d.set(big.getChannelData(c).subarray(from, from + n));
+    for (let i = 0; i < n; i++) { const a = d[i] < 0 ? -d[i] : d[i]; if (a > peak) peak = a; }
+  }
+  const off = peak > 1e-4 && Number.isFinite(j.d.pk) ? 20 * Math.log10(peak) - j.d.pk : 0;
+  (have || (E.bank[id] = [])).push({ buf, gain: Math.pow(10, (clamp(off, -VAR_DB, VAR_DB) - off) / 20), head: 0, len: j.d.dur, rec: false });
 }
 /** Ask for audio-pack.js (it may not exist) and take whatever window.PT_AUDIO holds. */
 function loadPack() {
@@ -1002,7 +1010,9 @@ const ON = {
   kill(e) {
     if (e.me) { S.ringUntil = 0; emit('hurt', { vol: 1.25, rate: 0.62, key: 'down' }); emit('shield_break', { vol: 0.7, rate: 0.7, key: 'down2' }); return; }
     if (e.mine) later(0.07, 'kill', NONE);
-    const p = G.players.get(e.to); if (p) emit('shield_break', { x: posX(p), z: posZ(p), vol: 0.5, rate: 1.25, prio: 1 });
+    const p = G.players.get(e.to);
+    if (p && p.boss) { emit('boom', { x: posX(p), z: posZ(p), vol: 1.15, rate: 0.72 }); later(0.35, 'level_up', { vol: 0.8, key: 'bossdown' }); return; }   // a boss goes down with a blast and a fanfare
+    if (p) emit('shield_break', { x: posX(p), z: posZ(p), vol: 0.5, rate: 1.25, prio: 1 });
   },
   streak(e) { later(0.22, 'kill', { rate: 1.12 + Math.min(e.n || 2, 10) * 0.04, key: 'streak' }); if (e.line) Sound.say(e.line); },
   spawn(e) { if (G.phase !== 'play') return; if (e.me) emit('respawn', NONE); else emit('respawn', { x: e.x, z: e.z, vol: 0.6, prio: 1 }); },
@@ -1041,7 +1051,18 @@ const ON = {
     else if (e.op === 'cap') emit(e.mine ? 'zone_cap' : 'zone_lost', NONE);
     else if (e.op === 'lost' && e.mine) emit('zone_lost', NONE);
   },
-  wave() { emit('go', { vol: 0.6, rate: 0.8, key: 'wave' }); },
+  /** A wave: one horn. A boss wave: two low ones. */
+  wave(e) {
+    if (e && e.boss) { emit('go', { vol: 0.9, rate: 0.5, key: 'boss' }); later(0.45, 'go', { vol: 0.9, rate: 0.42, key: 'boss2' }); }
+    else emit('go', { vol: 0.6, rate: 0.8, key: 'wave' });
+  },
+  /** Upgrades after a boss: a shimmer when they appear, a chime when one is taken, a soft step back when the time runs out. */
+  perk(e) {
+    const op = e && e.op;
+    if (op === 'offer') emit('shield_on', { vol: 0.7, rate: 1.35, key: 'perk' });
+    else if (op === 'take') { emit('ui_claim', { key: 'perk' }); later(0.14, 'pickup', { vol: 0.7, rate: 0.8, key: 'perk2' }); }
+    else if (op === 'gone') emit('ui_back', { vol: 0.8, key: 'perk' });
+  },
   say(e) {
     const line = e && e.line; if (!line) return;
     if (S.verdictAt && (line === 'win' || line === 'lose' || line === 'draw')) { S.verdict = line; S.verdictAt = S.now; S.vo.wait(S.now + STING); }
@@ -1075,7 +1096,7 @@ function footsteps(dt) {
   S.stride -= STRIDE; S.foot = -S.foot;
   emit('step', { vol: clamp(0.45 + 0.55 * v / RULES.walk, 0.45, 1.05), rate: 0.94 + S.rnd() * 0.12, pan: S.foot * 0.12 });
 }
-/** Heartbeat under 30 hp (faster and louder as it drops) and my shield giving out. */
+/** Heartbeat under 30 hp (faster and louder as it drops), my shield giving out, and health starting to grow back. */
 function vitals(now) {
   const s = G.self; if (!s) return;
   if (s.alive && s.hp > 0 && s.hp < HP_LOW) {
@@ -1084,7 +1105,9 @@ function vitals(now) {
   } else S.beatAt = 0;
   const sh = s.shield || 0, hit = now - S.shieldHit < 0.5;
   if (S.shield > 0 && sh <= 0 && s.alive) emit('shield_break', { vol: hit ? 1 : 0.45, rate: hit ? 1 : 0.8 });
-  S.shield = sh; S.hp = s.hp;
+  const healing = !!s.healing && !!s.alive;
+  if (healing && !S.healing) emit('shield_on', { vol: 0.3, rate: 1.7, key: 'heal' });   // health starts to grow back: a soft rising tone
+  S.shield = sh; S.hp = s.hp; S.healing = healing;
 }
 /** Other players: footsteps I can hear close by (drones always, people only in the yard) and their shields breaking. */
 function eachPlayer(p) {

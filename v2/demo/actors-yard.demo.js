@@ -1,5 +1,7 @@
 // Actors in the real yard (integration look check): the real Engine + Arena3D + Actors with fake players.
 //   node tools/shot.cjs demo/actors-yard.demo.js --steps yard,far,fight,ar,q0_yard,q1_yard --w 844 --h 390
+// Last Stand (SPEC 13.7): boss6, boss12, perks, laststand (a boss, four escorts and three upgrade targets: the budget
+// picture) and arboss6, arboss12, arperks, arlaststand in the real world.
 // Prefix q0_ / q1_ / q2_ pins the quality tier (default q2). __info() reports the whole frame and the yard alone.
 import * as C from '../src/core/const.js';
 import * as Arena from '../src/core/arena.js';
@@ -36,7 +38,7 @@ function add(o) {
   return p;
 }
 function begin(world, x, z, yaw, pitch) {
-  G.players.clear(); G.meId = 'me'; G.set.mode = 'team'; G.phase = 'play'; G.world = world;
+  G.players.clear(); G.meId = 'me'; G.set.mode = 'team'; G.phase = 'play'; G.world = world; me.team = 1;
   Engine.setWorld(world); document.body.classList.toggle('ar', world === 'ar');
   resetSelf(); Object.assign(G.self, { x, z, yaw, pitch: pitch || 0 }); G.self.target = null;
   me.x = me.rx = x; me.z = me.rz = z; G.players.set('me', me);
@@ -90,7 +92,33 @@ const emit = {
   hurt: (p, amt, zone) => { bus.emit('damage', { to: p.id, by: 'me', amt, src: 'pulse', zone: zone || 'body', hp: p.hp, absorbed: 0, me: false, mine: true, fromYaw: 0 }); bus.emit('hitconfirm', { to: p.id, zone: zone || 'body', dmg: amt, kill: false, head: zone === 'head' }); },
   down: (p, head) => { p.alive = false; p.hp = 0; p.diedAt = clock; bus.emit('kill', { by: 'me', to: p.id, src: 'pulse', head: !!head, streak: 1, assists: [], first: false, mine: true, me: false }); },
 };
+// ---- Last Stand: what the client will supply is faked here (boss, hpMax, hp, perk on the records)
+const at = (cx, cz, yaw, d, off) => { const a = (yaw + (off || 0)) * U.DEG; return { x: cx + Math.sin(a) * d, z: cz - Math.cos(a) * d }; };
+function bossWave(world, dist, id, hpK, pitch) {
+  const cx = world === 'ar' ? 0 : -29.5, cz = 0, yaw = 90, b = C.bossOf(id), k = world === 'ar' ? 0.6 : 1;
+  begin(world, cx, cz, yaw, pitch === undefined ? Math.atan2((world === 'ar' && dist < 8 ? 1.64 : 1.42) * b.size - C.EYE, dist) / U.DEG : pitch);
+  G.set.mode = 'horde'; me.team = 0;
+  const boss = add(Object.assign({ name: b.name.toUpperCase(), bot: 3, team: 2, wave: true, boss: id, hpMax: b.hp, hp: Math.round(b.hp * hpK), yaw: yaw + 180 + 8 }, at(cx, cz, yaw, dist, 1.5)));
+  [[-24, 1.5, 1, 'pulse'], [-13, -1.6, 2, 'scatter'], [14, -1.2, 3, 'longshot'], [25, 1.6, 2, 'volt']].forEach(([off, dd, bot, w], i) =>
+    add(Object.assign({ name: C.BOT_NAMES[i], bot, team: 2, wave: true, w, yaw: yaw + 180 + off * 0.6 }, at(cx, cz, yaw, dist + dd, off * k))));
+  return boss;
+}
+function upgrades(world, r, ids, keep) {
+  const cx = world === 'ar' ? 0 : -29.5, cz = 0, yaw = 90;
+  if (!keep) { begin(world, cx, cz, yaw, r < 5 ? -6 : -2); G.set.mode = 'horde'; me.team = 0; }
+  ids.forEach((id, i) => add(Object.assign({ name: C.PERKS[id].name.toUpperCase(), bot: 1, team: 2, wave: true, perk: id, hp: 1, yaw: 0 }, at(cx, cz, yaw, r, (i - 1) * 24))));
+}
 const STEPS = {
+  boss6() { bossWave('sim', 6, 'anvil', 0.72); run(1.0); },
+  boss12() { bossWave('sim', 12, 'colossus', 0.72); run(1.0); },
+  perks() { upgrades('sim', 3.5, ['medic', 'overclock', 'plating']); run(1.0); },
+  perks9() { upgrades('sim', 9, ['siphon', 'medic', 'overclock']); run(1.0); },
+  laststand() { bossWave('sim', 10, 'tempest', 0.5, 2); upgrades('sim', 4.5, ['siphon', 'overclock', 'plating'], true); run(1.0); },
+  arboss6() { bossWave('ar', 6, 'mauler', 0.72); run(1.0); },
+  arboss12() { bossWave('ar', 12, 'lancer', 0.4); run(1.0); },
+  arperks() { upgrades('ar', 3.5, ['medic', 'overclock', 'plating']); run(1.0); },
+  arperks9() { upgrades('ar', 9, ['siphon', 'medic', 'overclock']); run(1.0); },
+  arlaststand() { bossWave('ar', 10, 'colossus', 0.5, 4); upgrades('ar', 4.5, ['siphon', 'overclock', 'plating'], true); run(1.0); },
   yard() { begin('sim', -29.5, 0, 90, -2); const n = lane(-29.5, 0, 90); G.self.target = { id: n.id, dist: 5, zone: 'body' }; run(0.8); },
   centre() { begin('sim', -13.5, 0.8, 86, -3); lane(-13.5, 0.8, 86); run(0.8); },
   north() { begin('sim', -2.2, -17.1, 118, -4); lane(-2.2, -17.1, 118); run(0.8); },
