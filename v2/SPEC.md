@@ -408,6 +408,10 @@ Numbers on the wire: positions 2 decimals, angles 1 decimal.
   `ar` world: start needs a fresh GPS fix from every human (v1 `needFix`), except solo practice where a missing
   fix just pins the player at the origin. `canStart/why` explain what is missing. Origin = centroid of human fixes.
 - Countdown `RULES.countdown` s (players are placed on spawns in sim, cannot fire), then play for `set.mins`.
+  The countdown is seen and heard in full: alone, a countdown frame that stalled (the range being built and first drawn)
+  counts as a quarter second on the host, the most the page's own clocks step for one frame; with friends the host keeps
+  real time and every client's countdown follows real time too, so after a stalled frame the numbers skip ahead and GO
+  never cuts the last one short.
 - Fire: token bucket per player from the weapon `gap` (v1 `p.tok`). Validate each claimed hit: victim alive, a foe,
   not spawn-guarded, distance (from host positions) within weapon range x 1.15 (+ GPS accuracy in ar), claimed
   distance roughly consistent, line of sight in sim (`canSee`), at most `pellets` hits. Damage = `dmg` x falloff x

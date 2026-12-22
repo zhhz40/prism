@@ -481,6 +481,27 @@ test('practice skips the lobby; the countdown runs locally and is announced', ()
   host.snap([P('me')], { left: 170 }); step(1); near(G.clock.left, 169, 1e-6, 'the match clock runs between snapshots');
 });
 
+/** One frame that took `gap` seconds, stepped as main.js steps it: slices of 50 ms, a quarter second at most. */
+function stall(gap) {
+  T += gap; const real = Math.min(0.25, gap), n = Math.ceil(real / 0.05 - 1e-9), d = real / n;
+  for (let i = 1; i <= n; i++) { const at = T - real + d * i; G.now = at; G.dt = d; Client.update(d, at); }
+  G.now = T;
+}
+test('a stalled frame in the countdown: with friends my clock keeps real time, alone it waits for the page', () => {
+  for (const role of ['guest', 'host']) {
+    boot({ role }); host.welcome({ mode: 'ffa', mins: 3 }); host.phase('countdown', { countdown: 3 });
+    stall(0.9);                                              // the range is built and first drawn in one long frame
+    near(G.clock.countdown, 2.1, 1e-6, role + ': the host counted those 0.9 s, so do I');
+    assert.deepEqual(got('say').map((s) => s.line), ['three'], role + ': the number on show is called');
+    step(1.2); assert.deepEqual(got('say').map((s) => s.line), ['three', 'two', 'one'], role + ': and the rest follow on time');
+    near(G.clock.countdown, 0.9, 1e-6, role + ': GO is not early');
+  }
+  boot({ role: 'solo' }); host.welcome({ mode: 'ffa', mins: 3 }); host.phase('countdown', { countdown: 3 });
+  stall(0.9);
+  near(G.clock.countdown, 2.75, 1e-6, 'alone: a quarter second, as my own host counts it (Host.update)');
+  step(0.5); near(G.clock.countdown, 2.25, 1e-6, 'alone: frame time from there on');
+});
+
 test('a late joiner goes straight into the running match', () => {
   boot({ role: 'guest' });
   host.welcome({ mode: 'team' }, 'play');

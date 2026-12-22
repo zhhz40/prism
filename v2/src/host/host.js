@@ -9,6 +9,7 @@ import * as U from '../core/util.js';
 
 const STEP = 1 / TICK_HZ;
 const SLEEP_GAP = 3;                      // a longer gap between updates means this device slept: forgive it (v1)
+const STALL_GAP = 0.25;                   // alone, the most one countdown frame counts: what the page's own clocks count for it (main.js)
 const AWAY_AFTER = 15, DROP_AFTER = 75;   // seconds of silence before a guest is away / dropped (v1)
 const FIX_FRESH = 45;                     // a lobby fix this recent lets a real-world match start (v1 needFix)
 const FIX_LIVE = 12;                      // a fix this recent is trusted for range checks (v1 fresh)
@@ -1496,7 +1497,11 @@ export const Host = {
     const gap = lastWall === null ? 0 : now - lastWall;
     lastWall = now;
     if (ctx.G && ctx.G.paused && isSolo()) return;
-    if (gap > 0) acc += gap > SLEEP_GAP ? STEP : gap;
+    // Alone, the countdown waits for the page: a frame that stalled (the range being built and first drawn) counts
+    // as the quarter second the client's clock counts for it, so the 3-2-1 is seen and heard in full. With friends
+    // the countdown keeps real time, and every phone follows it (Client tickClock).
+    const most = H.phase === 'countdown' && isSolo() ? STALL_GAP : SLEEP_GAP;
+    if (gap > 0) acc += gap > SLEEP_GAP ? STEP : Math.min(gap, most);
     while (acc >= STEP - 1e-9) { acc -= STEP; step(); }
     if (botErr) { const err = botErr; botErr = null; throw err; }
   },

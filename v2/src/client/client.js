@@ -193,7 +193,7 @@ function resetGun() {
 function resetRound() {
   resetGun();
   Object.assign(L, {
-    placed: false, drift: 0, arLive: false, snapT: 0, sendAt: 0, counted: 0, gadgetAt: -9, energyHold: 0, noteAt: -9,
+    placed: false, drift: 0, arLive: false, snapT: 0, sendAt: 0, counted: 0, cdAt: null, gadgetAt: -9, energyHold: 0, noteAt: -9,
     victim: null, victimAt: -9, victimW: '', boomAt: -9, boomX: 0, boomZ: 0, confirmTo: null, confirmAt: -9, confirmKill: false,
     headshot: false, spoke: false, settled: false, matchN: null, healAt: -9,
   });
@@ -608,10 +608,14 @@ function shiftTimers(dt) {
   }
 }
 
-function tickClock(dt) {
+function tickClock(dt, now) {
   const c = G.clock;
   if (G.phase === 'play') { c.left = Math.max(0, c.left - dt); return; }
-  c.countdown = Math.max(0, c.countdown - dt);
+  // With friends the host counts down in real time and so does this clock: after a frame that stalled (main.js steps
+  // a quarter second of it at most) the numbers skip ahead, instead of GO cutting the last one short. Alone, the
+  // host waits for this page (Host.update), and frame time is the right measure.
+  const real = G.role !== 'solo' && L.cdAt !== null ? Math.max(dt, now - L.cdAt) : dt; L.cdAt = now;
+  c.countdown = Math.max(0, c.countdown - real);
   const n = Math.ceil(c.countdown);
   if (n >= 1 && n <= 3 && n !== L.counted) { L.counted = n; say(n === 3 ? 'three' : n === 2 ? 'two' : 'one'); }
 }
@@ -752,6 +756,7 @@ function onPhase(m) {
     beginMatch(m);
     L.counted = counted;
     G.clock.countdown = Number.isFinite(m.countdown) ? Math.max(0, m.countdown) : RULES.countdown;
+    L.cdAt = G.now;                                                // the host said so now: real time counts from here
     setPhase('countdown');
   } else if (m.phase === 'play') {
     const counted = G.phase === 'countdown';
@@ -1176,7 +1181,7 @@ export const Client = {
     if (live) {
       if (L.list.length !== G.players.size) relist();
       const held = G.paused && G.role === 'solo';                  // a paused practice match: the host stands still too
-      if (held) shiftTimers(dt); else tickClock(dt);
+      if (held) shiftTimers(dt); else tickClock(dt, now);
       if (G.paused) idle(); else simulate(dt, now);
       if (!held) for (let i = 0; i < L.list.length; i++) if (!L.list[i].isMe) interpolate(L.list[i], now - INTERP, dt);
       mirrorSelf();

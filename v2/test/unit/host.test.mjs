@@ -537,6 +537,22 @@ test('countdown lasts RULES.countdown seconds: nobody can fire, drones do not th
   assert.equal(T.last('snap').players.some((p) => p.guard), false);
 });
 
+test('alone, a stalled countdown frame is not caught up: the 3-2-1 waits for the page; with friends it keeps real time', () => {
+  const A = boot({ role: 'solo', set: { mode: 'ffa', mins: 3, botCount: 3, botLevel: 1 } });
+  assert.equal(Host.start(), true); assert.equal(H.phase, 'countdown');
+  A.tick(); const left = H.playAt - H.now;
+  A.clock += 0.9; Host.update(A.clock);                      // the range is built and first drawn: one long frame
+  assert.ok(near(left - (H.playAt - H.now), 0.25, STEP), 'a quarter second is counted, as the page counts it: ' + (left - (H.playAt - H.now)));
+  A.run(left - 0.25 - 4 * STEP); assert.equal(H.phase, 'countdown', 'the countdown still takes its three seconds of frames');
+  A.run(8 * STEP); assert.equal(H.phase, 'play');
+  const t0 = H.now; A.clock += 0.9; Host.update(A.clock);
+  assert.ok(near(H.now - t0, 0.9, STEP), 'in play a slow frame is caught up as before: ' + (H.now - t0));
+  const B = boot({ set: { mode: 'ffa', mins: 3 } }); Host.addBot(2);
+  assert.equal(Host.start(), true); B.tick(); const left2 = H.playAt - H.now;
+  B.clock += 0.9; Host.update(B.clock);
+  assert.ok(near(left2 - (H.playAt - H.now), 0.9, STEP), 'with friends the countdown keeps real time: ' + (left2 - (H.playAt - H.now)));
+});
+
 test('every tick sends exactly one snap; ev only when something happened; players carry the SPEC 4.2 fields', () => {
   const T = boot({ set: { mode: 'team', mins: 5 } });
   Host.addBot(2);

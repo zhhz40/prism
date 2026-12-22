@@ -4181,6 +4181,7 @@ a.sh-link svg { flex: none; }
   // src/host/host.js
   var STEP = 1 / TICK_HZ;
   var SLEEP_GAP2 = 3;
+  var STALL_GAP = 0.25;
   var AWAY_AFTER = 15;
   var DROP_AFTER = 75;
   var FIX_FRESH = 45;
@@ -6115,7 +6116,8 @@ a.sh-link svg { flex: none; }
       const gap = lastWall === null ? 0 : now - lastWall;
       lastWall = now;
       if (ctx.G && ctx.G.paused && isSolo()) return;
-      if (gap > 0) acc += gap > SLEEP_GAP2 ? STEP : gap;
+      const most = H.phase === "countdown" && isSolo() ? STALL_GAP : SLEEP_GAP2;
+      if (gap > 0) acc += gap > SLEEP_GAP2 ? STEP : Math.min(gap, most);
       while (acc >= STEP - 1e-9) {
         acc -= STEP;
         step();
@@ -7612,6 +7614,7 @@ a.sh-link svg { flex: none; }
       snapT: 0,
       sendAt: 0,
       counted: 0,
+      cdAt: null,
       gadgetAt: -9,
       energyHold: 0,
       noteAt: -9,
@@ -8189,13 +8192,15 @@ a.sh-link svg { flex: none; }
       for (let k = 0; k < b.length; k++) b[k].t += dt;
     }
   }
-  function tickClock2(dt) {
+  function tickClock2(dt, now) {
     const c = G.clock;
     if (G.phase === "play") {
       c.left = Math.max(0, c.left - dt);
       return;
     }
-    c.countdown = Math.max(0, c.countdown - dt);
+    const real = G.role !== "solo" && L.cdAt !== null ? Math.max(dt, now - L.cdAt) : dt;
+    L.cdAt = now;
+    c.countdown = Math.max(0, c.countdown - real);
     const n = Math.ceil(c.countdown);
     if (n >= 1 && n <= 3 && n !== L.counted) {
       L.counted = n;
@@ -8383,6 +8388,7 @@ a.sh-link svg { flex: none; }
       beginMatch(m);
       L.counted = counted;
       G.clock.countdown = Number.isFinite(m.countdown) ? Math.max(0, m.countdown) : RULES.countdown;
+      L.cdAt = G.now;
       setPhase("countdown");
     } else if (m.phase === "play") {
       const counted = G.phase === "countdown";
@@ -8943,7 +8949,7 @@ a.sh-link svg { flex: none; }
         if (L.list.length !== G.players.size) relist();
         const held2 = G.paused && G.role === "solo";
         if (held2) shiftTimers(dt);
-        else tickClock2(dt);
+        else tickClock2(dt, now);
         if (G.paused) idle();
         else simulate(dt, now);
         if (!held2) {
