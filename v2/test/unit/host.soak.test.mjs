@@ -7,7 +7,7 @@ import { Host } from '../../src/host/host.js';
 import { Bots } from '../../src/host/bots.js';
 import * as Arena from '../../src/core/arena.js';
 import * as U from '../../src/core/util.js';
-import { VERSION, TICK_HZ, RULES, WEAPONS, GADGETS, MODES } from '../../src/core/const.js';
+import { VERSION, TICK_HZ, RULES, WEAPONS, GADGETS, MODES, BOOSTS, BEAM_IDS, gunAt } from '../../src/core/const.js';
 
 const STEP = 1 / TICK_HZ;
 const H = Host.H;
@@ -16,7 +16,7 @@ const KINDS = ['shot', 'dmg', 'kill', 'spawn', 'reload', 'swap', 'gadget', 'boom
 const NUMS = ['x', 'z', 'yaw', 'pitch', 'hp', 'shield', 'energy', 'k', 'd', 'a', 'score', 'streak', 'lives'];
 const bump = (o, k, n = 1) => { o[k] = (o[k] || 0) + n; };
 
-/** A person played by a script: wanders the yard, shoots the nearest foe in sight, spends energy on every gadget. */
+/** A person played by a script: wanders the range, shoots the nearest foe in sight, spends energy on every gadget. */
 function person(id, rng, world, hitRate) {
   let goal = null, fireAt = 0;
   return () => {
@@ -48,13 +48,15 @@ function person(id, rng, world, hitRate) {
 }
 
 /** Play one whole match; every message is checked as it is sent. Returns the message stream and what happened. */
-function play({ mode, world = 'sim', seed = '1', mins = 1.5, bots = 5, level = 2, guests = 0, hitRate = 0.45, idle = false }) {
+/** kit: every person brings upgraded blasters (Mk III, Mk II) and hands in a receipt for Armor and Fast Hands at GO. fair: the host's fair-play switch. */
+function play({ mode, world = 'sim', seed = '1', mins = 1.5, bots = 5, level = 2, guests = 0, hitRate = 0.45, idle = false, kit = false, fair = false }) {
   if (Host.active) {                                             // a session left behind by a failed test: end it quietly
     Host.init({ G: { paused: false }, mods: { Net: { role: 'host', id: 'host', toAll() {}, to() {} }, Bots }, query: new URLSearchParams('') });
     Host.close();
   }
   const sent = [], solo = guests === 0, rng = U.makeRng(4711);
-  const book = { k: {}, d: {}, a: {}, shots: {}, pulls: {}, down: new Set(), kinds: {}, says: {}, gadgets: {}, clears: 0, ends: 0, ticks: 0, playTicks: 0, closing: false };
+  const book = { k: {}, d: {}, a: {}, shots: {}, pulls: {}, down: new Set(), kinds: {}, says: {}, gadgets: {}, clears: 0, ends: 0, ticks: 0, playTicks: 0, closing: false,
+    paid: false, fresh: new Set(), armored: 0, marks: new Set(), reloads: new Set() };
   const note = (to, m) => { check(m, to); sent.push({ to, m }); };
   const check = (m) => {
     assert.deepEqual(JSON.parse(JSON.stringify(m)), m, 'wire-clean ' + m.t);
@@ -65,8 +67,16 @@ function play({ mode, world = 'sim', seed = '1', mins = 1.5, bots = 5, level = 2
       assert.ok(q.hp >= 0 && q.hp <= RULES.hp && q.energy >= 0 && q.energy <= RULES.energyMax && q.shield >= 0, 'in range: ' + JSON.stringify(q));
       assert.equal(q.alive, q.hp > 0, 'alive means health');
       assert.equal(q.acc, world === 'sim' || q.bot ? 0 : null, 'only a real-world person has a GPS error, unknown here (no fix)');
-      if (world === 'sim') assert.ok(Math.abs(q.x) <= Arena.ARENA.w / 2 && Math.abs(q.z) <= Arena.ARENA.d / 2, q.id + ' is in the yard');
+      if (world === 'sim') assert.ok(Math.abs(q.x) <= Arena.ARENA.w / 2 && Math.abs(q.z) <= Arena.ARENA.d / 2, q.id + ' is on the range');
+      assert.ok([1, 2, 3].includes(q.mk) && BEAM_IDS.includes(q.beam), 'a mark and a beam: ' + JSON.stringify(q));
+      if (q.bot || fair || !kit) assert.equal(q.mk, 1, 'drones, fair matches and stock players are Mk I');
+      else book.marks.add(q.mk);
+      if (book.fresh.has(q.id)) {                                 // the snapshot after a respawn: still guarded, so nothing was shot away
+        assert.equal(q.shield, kit && !fair ? BOOSTS.armor.shield : 0, q.id + ' comes back with' + (kit && !fair ? '' : 'out') + ' Armor');
+        book.armored++;
+      }
     }
+    if (m.t === 'snap') book.fresh.clear();
     if (m.t === 'end') book.ends++;
     if (m.t !== 'ev') return;
     for (const e of m.e) {
@@ -84,19 +94,22 @@ function play({ mode, world = 'sim', seed = '1', mins = 1.5, bots = 5, level = 2
       if (e.k === 'spawn') {
         book.down.delete(e.id);
         if (world === 'sim') assert.equal(Arena.blocked('sim', e.x, e.z, 0.3), false, 'spawn in the open: ' + JSON.stringify(e));
+        if (book.paid && ids.includes(e.id)) book.fresh.add(e.id);
       }
+      if (e.k === 'reload') { assert.ok(e.dur > 0.5 && e.dur <= WEAPONS[e.w].reload + 1e-9, 'a reload never takes longer than stock: ' + JSON.stringify(e)); if (ids.includes(e.by)) book.reloads.add(e.w + ' ' + e.dur); }
       if (e.k === 'gadget') bump(book.gadgets, e.g);
       if (e.k === 'say') { bump(book.says, e.line); if (e.line === 'wave_clear') book.clears++; }
     }
   };
   const Net = { role: solo ? 'solo' : 'host', id: 'host', toAll: (m) => note(null, m), to: (id, m) => note(id, m) };
   Host.init({ G: { paused: false }, mods: { Net, Bots }, query: new URLSearchParams('seed=' + seed) });
-  Host.open({ mode, world, mins, botCount: bots, botLevel: level, hit: 'cam' });
-  let clock = 50;
-  Host.update(clock);
   const ids = ['host'];
   for (let i = 1; i <= guests; i++) ids.push('pguest' + i);
-  ids.forEach((id, i) => Host.onMessage(id, { t: 'hello', pid: 'pid-soak-' + i, name: 'Player ' + (i + 1), ver: VERSION, slots: i % 2 ? ['volt', 'longshot'] : ['pulse', 'scatter'], skin: 'stock', level: 2 }));
+  Host.open({ mode, world, mins, botCount: bots, botLevel: level, hit: 'cam', fair });
+  let clock = 50;
+  Host.update(clock);
+  ids.forEach((id, i) => Host.onMessage(id, { t: 'hello', pid: 'pid-soak-' + i, name: 'Player ' + (i + 1), ver: VERSION, slots: i % 2 ? ['volt', 'longshot'] : ['pulse', 'scatter'], skin: 'stock', level: 2,
+    ...(kit ? { mk: [3, 2], beam: 'ice', use: ['armor', 'hands'] } : {}) }));
   if (!solo && mode !== 'horde') for (let i = 0; i < bots; i++) Host.addBot(level);
   assert.equal(Host.start(), true, 'the match starts');
   const people = idle ? [] : ids.map((id) => person(id, rng, world, hitRate));
@@ -104,6 +117,8 @@ function play({ mode, world = 'sim', seed = '1', mins = 1.5, bots = 5, level = 2
   while (H.phase !== 'end') {
     assert.ok(++book.ticks < TICK_HZ * (mins * 60 + 30), 'the match ends on time');
     if (idle) quiet(); else for (const act of people) act();
+    if (kit && !book.paid && H.phase === 'play') { book.paid = true; for (const id of ids) Host.onMessage(id, { t: 'boost', use: ['armor', 'hands'] }); }
+    if (!idle && H.phase === 'play' && rng() < 0.02) for (const id of ids) { const p = H.players.get(id); if (p && p.alive) Host.onMessage(id, { t: 'reload', w: p.w }); }
     const before = sent.length, playing = H.phase === 'play';
     clock += STEP; Host.update(clock);
     if (playing) book.playTicks++;
@@ -196,6 +211,25 @@ test('hosted match: three people and four Elite drones in Team Tag', () => {
   assert.equal(r.board.filter((x) => !x.bot).length, 3);
   assert.ok(Math.abs(r.board.filter((x) => x.team === 1).length - r.board.filter((x) => x.team === 2).length) <= 1, 'teams are balanced');
   assert.ok(Object.keys(g.book.gadgets).length >= 4, 'gadgets of many kinds were used: ' + JSON.stringify(g.book.gadgets));
+});
+
+test('hosted match with upgraded blasters and boosts: the books still add up, Armor at every spawn, quicker reloads', () => {
+  const g = play({ mode: 'team', guests: 2, bots: 4, level: 3, kit: true }), r = audit(g, 'team');
+  assert.equal(r.board.filter((x) => !x.bot).length, 3);
+  assert.deepEqual([...g.book.marks].sort(), [2, 3], 'people were seen with both of their upgraded blasters');
+  assert.ok(g.book.armored >= 3, `people came back with Armor (${g.book.armored} respawns checked)`);
+  const quick = (id, mk) => id + ' ' + +(gunAt(id, mk).reload * BOOSTS.hands.reload).toFixed(2);
+  const legal = [quick('pulse', 3), quick('scatter', 2), quick('volt', 3), quick('longshot', 2)];
+  assert.ok(g.book.reloads.size >= 2 && [...g.book.reloads].every((x) => legal.includes(x)), 'every reload of a person is the upgraded one with Fast Hands: ' + [...g.book.reloads]);
+});
+
+test('the same hosted match with fair play: stock blasters, no Armor, stock reloads', () => {
+  const g = play({ mode: 'team', guests: 2, bots: 4, level: 3, kit: true, fair: true }), r = audit(g, 'team');
+  assert.equal(r.board.filter((x) => !x.bot).length, 3);
+  assert.ok(g.book.armored >= 3, `respawns were checked (${g.book.armored})`);
+  const stock = ['pulse', 'scatter', 'volt', 'longshot'].map((id) => id + ' ' + WEAPONS[id].reload);
+  assert.ok(g.book.reloads.size >= 2 && [...g.book.reloads].every((x) => stock.includes(x)), 'stock reloads: ' + [...g.book.reloads]);
+  assert.ok(g.sent.filter((x) => x.m.set).every((x) => x.m.set.fair === true), 'every settings message says fair');
 });
 
 test('a player who never touches the controls: Elite drones finish the match on their own', () => {

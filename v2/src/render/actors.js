@@ -5,7 +5,7 @@
 // Two detail levels per rig (chamfered / plain), picked by distance and R.quality; rigs are pooled; poses are
 // solved procedurally every frame (gait from distance travelled, two-bone IK for arms and legs).
 /* global THREE */
-import { TEAM, HOSTILE, FRIENDLY, WEAPONS, RULES } from '../core/const.js';
+import { TEAM, HOSTILE, FRIENDLY, WEAPONS, RULES, SKINS } from '../core/const.js';
 import { DEG, clamp, lerp, damp, angDiff } from '../core/util.js';
 
 // ---------------------------------------------------------------------------------------------- skeleton
@@ -230,11 +230,28 @@ const OM = {
 };
 
 // ---------------------------------------------------------------------------------------------- blasters
+// Blaster finish (SPEC 12): accent -1 / -2 / -3 marks the receiver, the handguard and the magazine, which the shader
+// paints with the carrier's finish colours (body, second tone, accent). Drones carry the plain service colours.
+const GM = { body: [0xffffff, -1, 0, 0.46, 0.5], second: [0xffffff, -2, 0, 0.5, 0.45], mag: [0xffffff, -3, 0, 0.5, 0.3] };
+const GUN_PLAIN = [0x23262b, 0x3d444d, 0x3d444d];
+const FINISH = new Map();
+/** Linear colours of a finish as [body, second tone, accent] plus its style; unknown ids give the stock finish. */
+function finishOf(id) {
+  let f = FINISH.get(id);
+  if (f) return f;
+  const s = SKINS.find((k) => k.id === id) || SKINS[0], lin = (h) => new THREE.Color(h).convertSRGBToLinear();
+  const body = lin(s.body), second = s.alt === undefined ? lin(s.body).multiplyScalar(1.7).lerp(lin(0x808890), 0.12) : lin(s.alt);
+  const lum = 0.2126 * body.r + 0.7152 * body.g + 0.0722 * body.b;
+  if (lum < 0.02) body.multiplyScalar(Math.min(2.2, 0.02 / Math.max(lum, 0.004)));     // the darkest bodies still read at dusk
+  f = { body, second, accent: lin(s.accent), style: s.style, lit: s.style === 'glow' ? 1.3 : s.style === 'flow' ? 0.8 : s.style === 'holo' ? 0.35 : 0 };
+  FINISH.set(id, f);
+  return f;
+}
 function buildGuns(B) {
   const at = [GUN_X, GUN_Y, GUN_Z, 0, 0, 0, GUN_W, GUN_H, 1];                    // slabs: x across, y up, z along
   const side = [GUN_X, GUN_Y, GUN_Z, 0, Math.PI / 2, 0, 1, GUN_H, GUN_W];        // outlines: x forward, y up
   const fwd = (y) => [GUN_X, GUN_Y + (y === undefined ? 0.03 : y) * GUN_H, GUN_Z, -Math.PI / 2, 0, 0, 1.2, 1, 1.2];   // lathe axis = barrel
-  const G = DM.gun, strip = (y0, y1, z0, z1, hw) => { slab(B, DM.glow, y0, [hw, hw + 0.003, z0, z1], y1, [hw, hw + 0.003, z0, z1], 0, at); slab(B, DM.glow, y0, [-hw - 0.003, -hw, z0, z1], y1, [-hw - 0.003, -hw, z0, z1], 0, at); };
+  const G = GM.body, H = GM.second, M = GM.mag, strip = (y0, y1, z0, z1, hw) => { slab(B, DM.glow, y0, [hw, hw + 0.003, z0, z1], y1, [hw, hw + 0.003, z0, z1], 0, at); slab(B, DM.glow, y0, [-hw - 0.003, -hw, z0, z1], y1, [-hw - 0.003, -hw, z0, z1], 0, at); };
   B.bone = GUN;
   B.pick = 0;   // shared core: receiver, grip, rail
   prism(B, G, [[-0.1, 0.07], [0.13, 0.07], [0.15, 0.055], [0.15, -0.015], [0.12, -0.035], [-0.03, -0.035], [-0.06, -0.02], [-0.1, -0.02]], 0.05, 0.008, side);
@@ -243,38 +260,38 @@ function buildGuns(B) {
 
   B.pick = 1;   // pulse rifle
   prism(B, G, [[-0.27, 0.06], [-0.1, 0.06], [-0.1, -0.02], [-0.14, -0.02], [-0.22, -0.055], [-0.27, -0.055]], 0.04, 0.007, side);
-  prism(B, DM.arm2, [[0.15, 0.06], [0.33, 0.06], [0.345, 0.045], [0.345, 0], [0.33, -0.018], [0.15, -0.018]], 0.046, 0.007, side);
+  prism(B, H, [[0.15, 0.06], [0.33, 0.06], [0.345, 0.045], [0.345, 0], [0.33, -0.018], [0.15, -0.018]], 0.046, 0.007, side);
   lathe(B, DM.steel, [[0, 0.3, 1], [0.012, 0.3, 1], [0.012, 0.42, 1], [0.02, 0.42, 1], [0.02, 0.465, 1], [0, 0.465, 1]], { seg: 8, min: 5 }, fwd());
-  slab(B, DM.arm2, -0.135, [-0.016, 0.016, -0.085, -0.03], -0.03, [-0.018, 0.018, -0.075, -0.015], 0.006, at);
+  slab(B, M, -0.135, [-0.016, 0.016, -0.085, -0.03], -0.03, [-0.018, 0.018, -0.075, -0.015], 0.006, at);
   strip(-0.115, -0.05, -0.072, -0.04, 0.0175);
   strip(0.012, 0.03, -0.31, -0.17, 0.0245);
   slab(B, DM.frame, 0.082, [-0.012, 0.012, -0.06, 0], 0.108, [-0.012, 0.012, -0.05, -0.005], 0.004, at);
 
   B.pick = 2;   // scatter
   prism(B, G, [[-0.2, 0.055], [-0.1, 0.06], [-0.1, -0.02], [-0.16, -0.045], [-0.2, -0.035]], 0.04, 0.007, side);
-  prism(B, DM.arm2, [[0.15, 0.072], [0.36, 0.072], [0.36, 0.002], [0.15, 0.002]], 0.06, 0.009, side);
+  prism(B, H, [[0.15, 0.072], [0.36, 0.072], [0.36, 0.002], [0.15, 0.002]], 0.06, 0.009, side);
   lathe(B, DM.steel, [[0, 0.34, 1], [0.025, 0.34, 1], [0.025, 0.405, 1], [0.017, 0.405, 1], [0.017, 0.38, 1], [0, 0.38, 1]], { seg: 8, min: 5 }, fwd(0.037));
   slab(B, DM.rub, -0.05, [-0.027, 0.027, -0.3, -0.18], 0.002, [-0.027, 0.027, -0.3, -0.18], 0.008, at);
   strip(0.022, 0.04, -0.33, -0.19, 0.03);
 
   B.pick = 3;   // longshot
   prism(B, G, [[-0.31, 0.065], [-0.1, 0.06], [-0.1, -0.02], [-0.16, -0.025], [-0.24, -0.07], [-0.31, -0.07]], 0.04, 0.007, side);
-  prism(B, DM.arm2, [[0.15, 0.055], [0.38, 0.05], [0.38, 0], [0.15, -0.015]], 0.042, 0.007, side);
+  prism(B, H, [[0.15, 0.055], [0.38, 0.05], [0.38, 0], [0.15, -0.015]], 0.042, 0.007, side);
   lathe(B, DM.steel, [[0, 0.36, 1], [0.011, 0.36, 1], [0.011, 0.64, 1], [0.019, 0.64, 1], [0.019, 0.69, 1], [0, 0.69, 1]], { seg: 8, min: 5 }, fwd());
   lathe(B, DM.frame, [[0, -0.09, 1], [0.026, -0.09, 1], [0.026, -0.05], [0.019, -0.03], [0.019, 0.08], [0.028, 0.11], [0.028, 0.15, 1], [0, 0.15, 1]], { seg: 8, min: 5 }, fwd(0.118));
   lathe(B, DM.glow, [[0, 0.151, 1], [0.022, 0.151, 1], [0, 0.153, 1]], { seg: 8, min: 5 }, fwd(0.118));
   slab(B, DM.frame, 0.08, [-0.008, 0.008, -0.1, -0.07], 0.1, [-0.008, 0.008, -0.1, -0.07], 0, at);
   slab(B, DM.frame, 0.08, [-0.008, 0.008, 0.02, 0.05], 0.1, [-0.008, 0.008, 0.02, 0.05], 0, at);
-  slab(B, DM.arm2, -0.1, [-0.015, 0.015, -0.075, -0.03], -0.03, [-0.016, 0.016, -0.07, -0.02], 0.006, at);
+  slab(B, M, -0.1, [-0.015, 0.015, -0.075, -0.03], -0.03, [-0.016, 0.016, -0.07, -0.02], 0.006, at);
   strip(-0.085, -0.045, -0.066, -0.04, 0.016);
 
   B.pick = 4;   // volt
   prism(B, G, [[-0.17, 0.06], [-0.1, 0.06], [-0.1, -0.02], [-0.17, -0.02]], 0.036, 0.007, side);
-  prism(B, DM.arm2, [[0.15, 0.066], [0.26, 0.066], [0.272, 0.05], [0.272, -0.02], [0.15, -0.026]], 0.052, 0.008, side);
+  prism(B, H, [[0.15, 0.066], [0.26, 0.066], [0.272, 0.05], [0.272, -0.02], [0.15, -0.026]], 0.052, 0.008, side);
   lathe(B, DM.steel, [[0, 0.26, 1], [0.013, 0.26, 1], [0.013, 0.345, 1], [0, 0.345, 1]], { seg: 8, min: 5 }, fwd());
   lathe(B, DM.glow, [[0.013, 0.282, 1], [0.025, 0.282, 1], [0.025, 0.294, 1], [0.013, 0.294, 1]], { seg: 8, min: 5 }, fwd());
   lathe(B, DM.glow, [[0.013, 0.312, 1], [0.025, 0.312, 1], [0.025, 0.324, 1], [0.013, 0.324, 1]], { seg: 8, min: 5 }, fwd());
-  slab(B, DM.arm2, -0.2, [-0.014, 0.014, -0.078, -0.036], -0.03, [-0.016, 0.016, -0.07, -0.02], 0.006, at);
+  slab(B, M, -0.2, [-0.014, 0.014, -0.078, -0.036], -0.03, [-0.016, 0.016, -0.07, -0.02], 0.006, at);
   strip(-0.17, -0.06, -0.066, -0.044, 0.0155);
   B.pick = 0;
 }
@@ -509,6 +526,9 @@ varying vec3 vBind;
 varying float vH;`;
 const BODY_FRAG_PARS = `
 uniform vec3 uAccent;
+uniform vec3 uGunA;
+uniform vec3 uGunB;
+uniform vec4 uGunC;
 uniform vec3 uGlow;
 uniform vec4 uRim;
 uniform vec3 uEdge;
@@ -536,14 +556,18 @@ function bodyCompile(shader) {
  float ptT = mix( clamp( vH / 1.9, 0.0, 1.0 ), ptN, uFxA.y );
  if ( ptT > uFxA.x ) discard;
  float ptEdge = smoothstep( uFxA.x - uFxA.z, uFxA.x, ptT ) * step( uFxA.x, 1.5 );`)
-    .replace('#include <color_fragment>', '#include <color_fragment>\n diffuseColor.rgb = mix( diffuseColor.rgb, uAccent, vFx.x );')
+    .replace('#include <color_fragment>', `#include <color_fragment>
+ float ptAcc = max( vFx.x, 0.0 );
+ diffuseColor.rgb = mix( diffuseColor.rgb, uAccent, ptAcc );
+ if ( vFx.x < -0.5 ) diffuseColor.rgb *= vFx.x < -2.5 ? uGunC.rgb : ( vFx.x < -1.5 ? uGunB : uGunA );`)
     .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n roughnessFactor = vFx.z;')
     .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\n metalnessFactor = vFx.w;')
     .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
  float ptF = pow( 1.0 - saturate( dot( normal, normalize( vViewPosition ) ) ), 3.0 );
  float ptBand = 0.5 + 0.5 * sin( vH * 34.0 - uFxB.z * 9.0 );
  totalEmissiveRadiance += uGlow * ( vFx.y * ( 1.0 + uFxB.w * ( 0.7 + 0.5 * sin( uFxB.z * 15.0 ) ) ) )
-   + uAccent * ( vFx.x * uFxB.w * ( 0.6 + 0.4 * sin( uFxB.z * 13.0 - vH * 11.0 ) ) )
+   + uAccent * ( ptAcc * uFxB.w * ( 0.6 + 0.4 * sin( uFxB.z * 13.0 - vH * 11.0 ) ) )
+   + uGunC.rgb * ( step( vFx.x, -2.5 ) * uGunC.a )
    + uRim.rgb * ( ptF * uRim.a )
    + uEdge * ( ptEdge * 2.2 )
    + vec3( uFxB.x * ( 0.13 + 0.6 * ptF ) )
@@ -577,6 +601,8 @@ function makeBodyMaterial() {
   const mat = new THREE.MeshStandardMaterial({ vertexColors: true, skinning: true, roughness: 1, metalness: 1, envMapIntensity: 0.75 });
   mat.userData.u = {
     uAccent: { value: new THREE.Color() }, uGlow: { value: new THREE.Color() }, uRim: { value: new THREE.Vector4() },
+    uGunA: { value: new THREE.Color(GUN_PLAIN[0]).convertSRGBToLinear() }, uGunB: { value: new THREE.Color(GUN_PLAIN[1]).convertSRGBToLinear() },
+    uGunC: { value: new THREE.Vector4(0.05, 0.06, 0.07, 0) },
     uEdge: { value: new THREE.Color() }, uFxA: { value: new THREE.Vector4(2, 0, 0.1, 0) }, uFxB: { value: new THREE.Vector4() },
     uSel: { value: new THREE.Vector2(1, 1) },
   };
@@ -878,6 +904,15 @@ function makeRig(kind) {
   S.R.world.add(mesh);
   S.rigs++;
   return { kind, mesh, bones, mat, u: mat.userData.u, hi: S.quality > 0 };
+}
+const PLAIN = { body: null, second: null, accent: null, style: 'plain', lit: 0 };
+/** Put a finish on the blaster of a rig ('' = the plain service colours). A holo finish keeps turning through the hues. */
+function paintGun(rig, skin, now) {
+  if (!PLAIN.body) { PLAIN.body = new THREE.Color(GUN_PLAIN[0]).convertSRGBToLinear(); PLAIN.second = new THREE.Color(GUN_PLAIN[1]).convertSRGBToLinear(); PLAIN.accent = new THREE.Color(GUN_PLAIN[2]).convertSRGBToLinear(); }
+  const f = skin ? finishOf(skin) : PLAIN, u = rig.u;
+  rig.skin = skin; rig.fin = f;
+  u.uGunA.value.copy(f.body); u.uGunB.value.copy(f.second); u.uGunC.value.set(f.accent.r, f.accent.g, f.accent.b, f.lit);
+  if (f.style === 'holo') { u.uGunB.value.setHSL((now * 0.22) % 1, 0.85, 0.55).convertSRGBToLinear(); u.uGunA.value.setHSL((now * 0.22 + 0.45) % 1, 0.7, 0.4).convertSRGBToLinear(); }
 }
 const acquireRig = (kind) => S.pools[kind].pop() || makeRig(kind);
 function releaseRig(rig) { rig.mesh.visible = false; S.pools[rig.kind].push(rig); }
@@ -1230,6 +1265,8 @@ function stepActor(a, dt, now) {
   u.uFxA.value.set(cut, mix, edge, 0);
   u.uFxB.value.set(a.flash, a.guard, S.uTime.value + a.seed * 10, a.over);
   u.uSel.value.set((GUNS[a.weapon] || GUNS.pulse).sel, kind === K_DRONE ? clamp(p.bot | 0, 1, 3) : 0);
+  const skin = p.bot ? '' : p.skin || 'stock';                // people show the finish they wear; drones keep service grey
+  if (skin !== rig.skin || (rig.fin && rig.fin.style === 'holo')) paintGun(rig, skin, now);
 
   // attachments
   const fade = a.state === DOWN ? clamp(1 - (td - 0.55) / 0.6, 0, 1) : ts < 0.4 ? ts / 0.4 : 1;

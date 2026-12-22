@@ -20,7 +20,6 @@ export const DEFAULT_CFG = {
   lefty: false,       // mirror the touch layout
   quality: 'auto',    // auto | low | high
   aimAssist: true,    // touch only
-  gyro: false,        // gyro aim in the sim arena when motion sensors exist
   arFov: 66,          // horizontal field of view of the phone camera, degrees (AR overlay calibration)
   arSpace: 'yard',    // last play space picked for the real world: room | yard | field
   arSafety: false,    // the one-time "look where you walk" note has been read

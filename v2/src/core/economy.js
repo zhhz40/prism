@@ -8,6 +8,9 @@ export const START_CASH = 300;
 export const CASH_CAP = 9999999;
 export const MAX_ARMED = 2;           // boosts that can ride into one match
 export const MAX_STOCK = 99;          // of one boost
+export const MAX_CODES = 5000;        // redeemed code serials a profile remembers (pay.js stops redeeming there: none is ever forgotten)
+export const XP_CAP = 1e9;            // far past the top level; keeps XP a number that survives a save
+export const MAX_COUNT = 9999;        // most tags, assists, headshots, waves or zone points one match is paid for (a board is only as honest as its host)
 
 /** Cash paid at the end of a match. friends = extra share when another person played; level rewards on top. */
 export const CASH = { played: 60, win: 100, tag: 15, assist: 8, head: 5, wave: 30, zone: 1, friends: 0.5, levelBase: 150, levelStep: 50, tasksBonus: 300 };
@@ -39,7 +42,7 @@ export const PRODUCTS = [
   { id: 'double',  name: 'Double Cash',  usd: 4.99,  once: true, give: {}, text: 'Twice the cash from every match, for good.' },
 ];
 const PRODUCT = {}; for (const pr of PRODUCTS) PRODUCT[pr.id] = pr;
-export const product = (id) => (Object.prototype.hasOwnProperty.call(PRODUCT, id) ? PRODUCT[id] : null);
+export const product = (id) => (typeof id === 'string' && Object.prototype.hasOwnProperty.call(PRODUCT, id) ? PRODUCT[id] : null);
 /** How much more cash per dollar a pack gives than the smallest one, in percent (0 for the smallest). */
 export function packBonus(pr) {
   const base = PRODUCTS[0], c = pr && pr.give && pr.give.cash;
@@ -60,12 +63,14 @@ function build() {
 }
 export const ITEMS = build();
 const BY_ID = {}; for (const it of ITEMS) BY_ID[it.id] = it;
-const has = (o, k) => !!o && Object.prototype.hasOwnProperty.call(o, k);
+const has = (o, k) => !!o && typeof k === 'string' && Object.prototype.hasOwnProperty.call(o, k);   // ids are strings: ['pulse'] is not 'pulse'
 export const item = (id) => (has(BY_ID, id) ? BY_ID[id] : null);
 export const itemsOf = (kind) => ITEMS.filter((it) => it.kind === kind);
 
 // ---------------------------------------------------------------- helpers
-const int = (v) => { const n = Math.floor(+v); return Number.isFinite(n) && n > 0 ? n : 0; };
+const int = (v) => { const n = typeof v === 'number' || typeof v === 'string' ? Math.floor(+v) : NaN; return Number.isFinite(n) && n > 0 ? n : 0; };
+const str = (v) => (typeof v === 'string' ? v : '');
+const count = (v) => Math.min(MAX_COUNT, int(v));
 const plural = (n, w) => n + ' ' + w + (n === 1 ? '' : 's');
 const pad = (n) => (n < 10 ? '0' : '') + n;
 /** The player's calendar day, as 'YYYY-MM-DD' in local time. */
@@ -73,7 +78,9 @@ export function dayKey(now) { const d = new Date(now); return d.getFullYear() + 
 function dayNumber(key) { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key || ''); return m ? Math.round(Date.UTC(+m[1], +m[2] - 1, +m[3]) / 864e5) : NaN; }
 function hash(str) { let h = 2166136261; for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
 function note(p, now, k, id, c) { if (!Array.isArray(p.log)) p.log = []; p.log.unshift({ t: Math.round(+now) || 0, k, id, c }); if (p.log.length > 40) p.log.length = 40; }
-function addCash(p, n) { const add = int(n); p.cash = Math.min(CASH_CAP, int(p.cash) + add); p.earned = int(p.earned) + add; return add; }
+/** Adds cash up to the cap and returns what really arrived. */
+function addCash(p, n) { const before = Math.min(CASH_CAP, int(p.cash)), add = Math.min(int(n), CASH_CAP - before); p.cash = before + add; p.earned = int(p.earned) + add; return add; }
+const isDay = (k) => typeof k === 'string' && Number.isFinite(dayNumber(k));
 
 /** The upgrade mark (1-3) of a blaster on this profile. */
 export function markOf(p, weaponId) { const m = p && p.marks && has(p.marks, weaponId) ? p.marks[weaponId] : 1; return m === 2 || m === 3 ? m : 1; }
@@ -97,14 +104,14 @@ export function equipped(p, id) {
 /** Bring any saved profile up to the current shape (new players, old saves, hand-edited junk). Idempotent. */
 export function upgradeProfile(p) {
   if (!p || typeof p !== 'object') return p;
-  const fresh = !(p.econ >= 1);
+  const fresh = !(int(p.econ) >= 1);
   p.cash = fresh ? START_CASH : Math.min(CASH_CAP, int(p.cash));
   p.earned = int(p.earned); p.spent = int(p.spent);
-  const own = {};
+  const own = {}, s = (Array.isArray(p.slots) ? p.slots : []).map(str);
   if (p.own && typeof p.own === 'object') for (const k of Object.keys(p.own)) { const it = item(k); if (it && !it.many && it.kind !== 'mark' && p.own[k] === true) own[k] = true; }
   for (const it of ITEMS) if (!it.many && it.kind !== 'mark' && it.price === 0) own[it.id] = true;
   if (fresh && typeof p.skin === 'string' && item('f:' + p.skin)) own['f:' + p.skin] = true;        // an old save keeps the finish it wore
-  if (fresh && Array.isArray(p.slots)) for (const w of p.slots) if (item('b:' + w)) own['b:' + w] = true;   // ...and the blasters it carried
+  if (fresh) for (const w of s) if (item('b:' + w)) own['b:' + w] = true;   // ...and the blasters it carried
   p.own = own;
   const marks = {};
   for (const id of WEAPON_IDS) { const m = p.marks && has(p.marks, id) ? p.marks[id] : 1; if ((m === 2 || m === 3) && own['b:' + id]) marks[id] = m; }
@@ -117,23 +124,23 @@ export function upgradeProfile(p) {
   p.use = use;
   if (!(typeof p.skin === 'string' && own['f:' + p.skin])) p.skin = SKINS[0].id;
   if (!(typeof p.beam === 'string' && own['t:' + p.beam])) p.beam = BEAMS[0].id;
-  const s = Array.isArray(p.slots) ? p.slots : [];
   if (!(s.length === 2 && s[0] !== s[1] && own['b:' + s[0]] && own['b:' + s[1]])) {
     const mine = WEAPON_IDS.filter((id) => own['b:' + id]), a = own['b:' + s[0]] ? s[0] : mine[0], b = own['b:' + s[1]] && s[1] !== a ? s[1] : mine.find((id) => id !== a);
     p.slots = a && b ? [a, b] : DEFAULT_SLOTS.slice();
-  }
+  } else p.slots = s;
   const perks = {};
   if (p.perks && typeof p.perks === 'object') for (const pr of PRODUCTS) if (pr.once && p.perks[pr.id] === true) perks[pr.id] = true;
   p.perks = perks;
   const d = p.daily && typeof p.daily === 'object' ? p.daily : {};
-  p.daily = { day: Number.isFinite(dayNumber(d.day)) ? d.day : '', streak: Math.min(int(d.streak), 9999) };
-  const t = p.tasks && typeof p.tasks === 'object' ? p.tasks : {};
-  p.tasks = { day: Number.isFinite(dayNumber(t.day)) ? t.day : '', bonus: t.bonus === true,
-    list: (Array.isArray(t.list) ? t.list : []).filter((x) => x && has(TASKS, x.id)).slice(0, TASKS_A_DAY).map((x) => ({ id: x.id, tier: Math.min(2, int(x.tier)), have: int(x.have), done: x.done === true })) };
-  const codes = {};
-  if (p.codes && typeof p.codes === 'object') for (const k of Object.keys(p.codes).slice(0, 500)) if (p.codes[k] === true) codes[k] = true;
+  p.daily = { day: isDay(d.day) ? d.day : '', streak: Math.min(int(d.streak), 9999) };
+  const t = p.tasks && typeof p.tasks === 'object' ? p.tasks : {}, seen = {};
+  p.tasks = { day: isDay(t.day) ? t.day : '', bonus: t.bonus === true,
+    list: (Array.isArray(t.list) ? t.list : []).filter((x) => x && has(TASKS, x.id) && !seen[x.id] && (seen[x.id] = true)).slice(0, TASKS_A_DAY)
+      .map((x) => ({ id: x.id, tier: Math.min(2, int(x.tier)), have: int(x.have), done: x.done === true })) };
+  const codes = {}; let kept = 0;
+  if (p.codes && typeof p.codes === 'object') for (const k of Object.keys(p.codes)) if (p.codes[k] === true && kept < MAX_CODES) { codes[k] = true; kept++; }
   p.codes = codes;
-  p.log = Array.isArray(p.log) ? p.log.slice(0, 40) : [];
+  p.log = Array.isArray(p.log) ? p.log.filter((e) => e && typeof e === 'object' && !Array.isArray(e)).slice(0, 40) : [];
   p.econ = ECON_V;
   return p;
 }
@@ -179,7 +186,7 @@ export function equip(p, id) {
 }
 /** Put an owned blaster in slot 0 or 1. Picking the blaster of the other slot swaps the two. */
 export function setSlot(p, i, weaponId) {
-  if (!p || (i !== 0 && i !== 1) || !item('b:' + weaponId)) return { ok: false, why: 'unknown' };
+  if (!p || (i !== 0 && i !== 1) || typeof weaponId !== 'string' || !item('b:' + weaponId)) return { ok: false, why: 'unknown' };
   if (!owns(p, 'b:' + weaponId)) return { ok: false, why: 'locked' };
   const s = Array.isArray(p.slots) && p.slots.length === 2 ? p.slots.slice() : DEFAULT_SLOTS.slice();
   if (s[i] === weaponId) return { ok: true, slots: s, same: true };
@@ -219,13 +226,15 @@ export const levelCash = (level) => CASH.levelBase + CASH.levelStep * int(level)
 export function matchCash(m, p) {
   const result = (m && m.result) || {}, row = m && m.row, parts = [];
   if (!row) return { total: 0, parts };
+  const k = count(row.k), a = count(row.a), heads = count(row.heads), waves = result.mode === 'horde' ? count(result.waves) : 0;
+  const zone = result.mode === 'zone' && row.team && result.teamScore ? count(result.teamScore[row.team]) : 0;
   parts.push({ label: 'Match played', cash: CASH.played });
   if (m.outcome === 'win') parts.push({ label: 'Win', cash: CASH.win });
-  if (int(row.k)) parts.push({ label: plural(int(row.k), 'tag'), cash: int(row.k) * CASH.tag });
-  if (int(row.a)) parts.push({ label: plural(int(row.a), 'assist'), cash: int(row.a) * CASH.assist });
-  if (int(row.heads)) parts.push({ label: plural(int(row.heads), 'headshot'), cash: int(row.heads) * CASH.head });
-  if (result.mode === 'horde' && int(result.waves)) parts.push({ label: plural(int(result.waves), 'wave'), cash: int(result.waves) * CASH.wave });
-  if (result.mode === 'zone' && row.team && result.teamScore && int(result.teamScore[row.team])) parts.push({ label: 'Zone points', cash: int(result.teamScore[row.team]) * CASH.zone });
+  if (k) parts.push({ label: plural(k, 'tag'), cash: k * CASH.tag });
+  if (a) parts.push({ label: plural(a, 'assist'), cash: a * CASH.assist });
+  if (heads) parts.push({ label: plural(heads, 'headshot'), cash: heads * CASH.head });
+  if (waves) parts.push({ label: plural(waves, 'wave'), cash: waves * CASH.wave });
+  if (zone) parts.push({ label: 'Zone points', cash: zone * CASH.zone });
   let total = parts.reduce((s, x) => s + x.cash, 0);
   if (int(m.humans) >= 2) { const b = Math.round(total * CASH.friends); parts.push({ label: 'Friends bonus', cash: b, bonus: true }); total += b; }
   if (p && p.perks && p.perks.double === true) { parts.push({ label: 'Double Cash', cash: total, bonus: true }); total *= 2; }
@@ -235,9 +244,10 @@ export function matchCash(m, p) {
 /** Today's tasks for this profile (rolls the list over on a new day). Each: { id, tier, need, have, cash, text, done }. */
 export function tasksFor(p, now) {
   const day = dayKey(now);
-  if (!p.tasks || p.tasks.day !== day || !Array.isArray(p.tasks.list) || !p.tasks.list.length) {
+  const back = !!p.tasks && isDay(p.tasks.day) && dayNumber(day) < dayNumber(p.tasks.day);   // a clock set back keeps the list it has: a day's tasks never pay twice
+  if (!p.tasks || (p.tasks.day !== day && !back) || !Array.isArray(p.tasks.list) || !p.tasks.list.length) {
     const pool = TASK_IDS.slice(), list = [];
-    let h = hash(day + '|' + (p.pid || ''));
+    let h = hash(day + '|' + str(p.pid));
     while (list.length < TASKS_A_DAY && pool.length) {
       const id = pool.splice(h % pool.length, 1)[0]; h = hash(id + h);
       list.push({ id, tier: h % 3, have: 0, done: false }); h = hash('t' + h);
@@ -251,7 +261,7 @@ export function tasksFor(p, now) {
 export function dailyState(p, now) {
   const today = dayKey(now), last = p && p.daily ? p.daily.day : '', streak = int(p && p.daily && p.daily.streak);
   const gap = last ? dayNumber(today) - dayNumber(last) : Infinity;
-  const ready = !(gap < 1);                                   // a clock set back (gap < 0) never pays again
+  const ready = Number.isFinite(dayNumber(today)) && !(gap < 1);   // a clock set back (gap < 0) never pays again; no real time, no pay
   const run = ready ? (gap === 1 ? streak : 0) + 1 : Math.max(1, streak);
   const index = (run - 1) % DAILY.length;
   return { ready, index, cash: DAILY[index], streak: ready ? run - 1 : streak };
@@ -272,7 +282,7 @@ export function claimDaily(p, now) {
 export function applyMatch(p, m) {
   const now = m.now, row = m.row, used = Array.isArray(m.used) ? m.used : [];
   let xpMul = 1; for (const id of used) if (has(BOOSTS, id) && BOOSTS[id].xp > 1) xpMul = Math.max(xpMul, BOOSTS[id].xp);
-  const xpBefore = int(p.xp), xpGain = row ? Math.round(int(m.xp) * xpMul) : 0, xpAfter = xpBefore + xpGain;
+  const xpBefore = Math.min(XP_CAP, int(p.xp)), xpGain = row ? Math.min(XP_CAP - xpBefore, Math.round(int(m.xp) * xpMul)) : 0, xpAfter = xpBefore + xpGain;
   const levelBefore = levelForXp(xpBefore), levelAfter = levelForXp(xpAfter);
   const cashBefore = int(p.cash), mc = matchCash(m, p), parts = mc.parts.slice(), levels = [], tasks = [];
   let bonus = 0;
@@ -319,6 +329,7 @@ export function deliver(p, productId, now, why) {
   if (!pr || !p) return { ok: false, why: 'unknown' };
   if (pr.once && p.perks && p.perks[pr.id] === true) return { ok: false, why: 'owned', product: pr };
   const got = grant(p, pr.give, now, why || 'store');
+  p.log[0].id = pr.id;                                         // the history says which product it was
   if (pr.once) { if (!p.perks || typeof p.perks !== 'object') p.perks = {}; p.perks[pr.id] = true; }
   return { ok: true, product: pr, got };
 }

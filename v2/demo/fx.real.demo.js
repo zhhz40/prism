@@ -2,6 +2,9 @@
 // G state and bus events on a manual clock. Shows the effects under the game's own lights, fog, tone mapping and
 // draw order, with bolts leaving the drawn muzzles, and reports the whole frame's draw calls and triangles.
 //   node tools/shot.cjs demo/fx.real.demo.js --steps fight,fight-late,tag,boom,boom-late,flash,turret,spawn,budget,ar-fight,ar-boom --query "q=2"
+// Beams (SPEC 12): `beams` = every beam at once, each from its own shooter (a tag on a drone, then a shot into the sky);
+// `my-<beam>[-<weapon>]` = my own shots in that beam. Prefix a step with `ar-` for the real world; there the backdrop is
+// a bright gradient, or any picture given at run time with --query "bg=<url>" (a camera photo, for example).
 import * as C from '../src/core/const.js';
 import * as Arena from '../src/core/arena.js';
 import * as U from '../src/core/util.js';
@@ -55,7 +58,9 @@ function stand(world, x, z, yaw, pitch, w) {
   bus.emit('phase', { from: 'play', to: 'countdown' });
   G.world = world; safe('Engine.setWorld', () => Engine.setWorld(world));
   document.body.classList.toggle('ar', world === 'ar');
-  if (world === 'ar') { document.body.style.background = 'linear-gradient(115deg,#e9e4d8 0%,#b9cbd8 42%,#93a37c 100%)'; dom.cam.style.background = 'transparent'; } else document.body.style.background = '';
+  const bg = query.get('bg');
+  if (world === 'ar') { document.body.style.background = bg ? 'url("' + encodeURI(bg) + '") center / cover no-repeat' : 'linear-gradient(115deg,#e9e4d8 0%,#b9cbd8 42%,#93a37c 100%)'; dom.cam.style.background = 'transparent'; } else document.body.style.background = '';
+  G.profile.beam = 'stock';
   resetSelf([w || 'pulse', w === 'scatter' ? 'pulse' : 'scatter']);
   Object.assign(G.self, { x, z, yaw, pitch: pitch || 0, energy: 6 });
   G.phase = 'play'; G.paused = false; G.set.mode = 'team';
@@ -197,15 +202,48 @@ function budget(world) {
   confirm(who[0].id, 11, false, false); confirm(who[1].id, 140, true, false);
   run(0.034);
 }
+/** Every beam at once. Eight shooters stand in an arc, each with its own beam and blaster finish. Each tags the drone
+ *  behind it (impact sparks), then fires into the sky (the long tracer), so flash, bolt and sparks are all on screen. */
+function beams(world) {
+  stand(world, -29.5, 0, 90, 4, 'pulse');
+  const guns = (query.get('guns') || 'pulse,pulse,pulse,pulse,pulse,pulse,pulse,pulse').split(','), skins = ['stock', 'frost', 'hazard', 'arctic', 'tiger', 'neon', 'gold', 'prism'];
+  const cast = C.BEAMS.map((b, i) => {
+    const off = (i - (C.BEAMS.length - 1) / 2) * (world === 'ar' ? 7.4 : 10.5), at = ahead(7.2, off), to = ahead(10.4, off + 4.6);
+    const p = actor({ x: at[0], z: at[1], team: i % 2 ? 1 : 2, bot: world === 'ar' ? 2 : 0, name: b.name, w: guns[i], beam: b.id, skin: skins[i], mk: 1 + (i % 3) });
+    const d = actor({ x: to[0], z: to[1], team: i % 2 ? 2 : 1, bot: 1 });
+    face(p, d.x, d.z); face(d, p.x, p.z);
+    return { p, d };
+  });
+  run(0.5);
+  for (const c of cast) fire(c.p.id, c.p.w, c.d.x, 1.2, c.d.z);
+  run(0.05);
+  for (const c of cast) { const a = ahead(8.6, U.angDiff(U.bearing(G.self.x, G.self.z, c.p.x, c.p.z), G.self.yaw) + 3); fire(c.p.id, c.p.w, a[0], 9, a[1]); }
+  run(+(query.get('t') || 0.016));
+}
+/** My own shots in one beam: a tag that is sparking and the next bolt on its way. */
+function mine(world, beam, w) {
+  const { foes } = cast(world);
+  w = C.WEAPONS[w] ? w : 'pulse';
+  resetSelf([w, w === 'scatter' ? 'pulse' : 'scatter']); Object.assign(G.self, { x: -29.5, z: 0, yaw: 90, pitch: -2, energy: 6 }); run(0.6);
+  G.profile.beam = beam || 'stock';
+  const shots = beam === 'prism' && C.WEAPONS[w].auto ? 4 : 2;
+  for (let i = 0; i < shots; i++) {
+    const h = fire('host', w, foes[0].x + (i - 1) * 0.12, 1.25, foes[0].z);
+    if (h.some((x) => x.kind === 'player')) confirm(foes[0].id, 11, false, false);
+    run(i < shots - 1 ? Math.max(0.05, C.WEAPONS[w].gap) : +(query.get('t') || 0.02));
+  }
+}
 const STEPS = {
+  beams,
   fight: (w) => fight(w, 0.034), 'fight-late': (w) => fight(w, 0.25), tag, boom: (w) => boom(w, 'nade', 0.15), 'boom-late': (w) => boom(w, 'nade', 0.7),
   rocket: (w) => boom(w, 'rocket', 0.15), flash: (w) => boom(w, 'flash', 0.1), turret, spawn, budget, plates,
 };
 const log = {};
 window.__step = (name) => {
-  const ar = name.startsWith('ar-'), key = ar ? name.slice(3) : name;
-  if (!STEPS[key]) throw new Error('unknown step ' + name);
-  STEPS[key](ar ? 'ar' : 'sim'); draw();
+  const ar = name.startsWith('ar-'), key = ar ? name.slice(3) : name, my = /^my-([a-z]+)(?:-([a-z]+))?$/.exec(key);
+  if (!STEPS[key] && !my) throw new Error('unknown step ' + name);
+  if (my) mine(ar ? 'ar' : 'sim', my[1], my[2]); else STEPS[key](ar ? 'ar' : 'sim');
+  draw();
   const all = Engine.stats(), fx = R.world.children.filter((o) => /^fx-/.test(o.name)), vis = fx.map((o) => o.visible);
   fx.forEach((o) => { o.visible = false; }); draw(); const rest = Engine.stats(); fx.forEach((o, i) => { o.visible = vis[i]; }); draw();
   log[name] = { frameCalls: all.calls, frameTris: all.triangles, fxCalls: all.calls - rest.calls, fxTris: all.triangles - rest.triangles, fx: Fx.stats(), quality: all.quality, pixelRatio: all.pixelRatio };
@@ -214,4 +252,5 @@ window.__info = () => ({ size: [View.w, View.h], errors, steps: log, muzzle: R &
 window.__demo = { G, bus, R, Fx, tick, run, draw, fire, confirm };
 bus.on('resize', () => draw());
 safe('first frame', () => { STEPS.fight('sim'); draw(); });
-window.__ready = true;
+if (query.get('bg')) { const im = new Image(); im.onload = im.onerror = () => { window.__ready = true; }; im.src = query.get('bg'); }   // have the backdrop decoded before the first picture
+else window.__ready = true;

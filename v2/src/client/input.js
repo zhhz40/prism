@@ -1,4 +1,6 @@
-// Player input (SPEC 6.5): touch, mouse, keyboard, gamepad and gyro -> G.input (SPEC 4.5).
+// Player input (SPEC 6.5): touch, mouse, keyboard, gamepad and the phone's own motion -> G.input (SPEC 4.5).
+// On a phone you aim by moving the phone, in both worlds. A drag on the glass aims only while the phone's motion is
+// not live (a viewer that blocks the sensors, a device without them), so the game is never left without an aim.
 // Event handlers only collect. update() publishes once per frame and then clears the one-frame buffers, so Client
 // sees every pulse and every look delta for exactly one frame. Positions and deltas go through View, so a stage
 // rotated by the landscape lock plays exactly like an upright one.
@@ -18,7 +20,8 @@ const WHEEL_GAP = 160;     // ms without wheel events that separates two swap ge
 const GHOST_MS = 800;      // mouse events this soon after a touch are the browser echoing the tap
 const LOCK_ECHO_MS = 400;  // an Escape keydown this soon after the lock dropped is the same key press
 const LOCK_TRIES = 3;      // refusals in a row, where the lock was never granted, before a match settles for hold-drag look
-const GYRO_JUMP = 30;      // degrees in one frame: the sensor re-centred, nobody turned
+const GYRO_JUMP = 30;      // degrees in one reading: the sensor re-centred, nobody turned...
+const GYRO_RATE = 1500;    // ...unless that much time went by: a person turns the phone at up to this many degrees a second
 const TICK_MS = 12;        // haptic tick under a touch button
 const PAD_RECENT_MS = 15000;
 const PAD = { deadMove: 0.16, deadLook: 0.12, curve: 1.8, yaw: 230, pitch: 150, pull: 0.35, ease: 0.2, start: 9, back: 8, lt: 6, rt: 7 };
@@ -52,7 +55,7 @@ const mouse = { fire: false, ads: false, drag: false, x: 0, y: 0 };
 const stick = { id: null, r: STICK_R, ox: 0, oy: 0, x: 0, y: 0, kx: 0, ky: 0, hx: 0, hy: 0, full: false, dirty: false, el: null, knob: null };
 const pend = { lookX: 0, lookY: 0, fire: false, reload: false, swap: false, pause: false, gadgets: [] };
 const pad = { off: false, live: false, seeded: false, scan: 0, index: -1, was: [], mx: 0, mz: 0, yaw: 0, pitch: 0, fire: false, ads: false, board: false };
-const gyro = { on: false, yaw: 0, pitch: 0 };
+const gyro = { on: false, yaw: 0, age: 0 };
 
 const live = () => mode === 'play' && !G.paused;
 const isEl = (t) => !!t && t.nodeType === 1;
@@ -89,6 +92,8 @@ function press(p, el) {
 
 // ---------- pointers (touch and pen) ----------
 const newPointer = (x, y, deg, finger) => ({ role: 'look', look: true, finger, el: null, x, y, sx: x, sy: y, deg });
+/** The phone itself aims while its motion is live; then a finger on the glass never does. */
+const motionAim = () => { const p = G && G.pose; return !!(p && p.ok); };
 function addLook(dx, dy, deg) { const d = View.delta(dx, dy); pend.lookX += d.x * deg; pend.lookY -= d.y * deg; }
 function recount() {
   held.fire = held.board = false;
@@ -119,7 +124,7 @@ function movePointer(p, cx, cy) {
   const dx = cx - p.x, dy = cy - p.y;
   p.x = cx; p.y = cy;
   if (p.role === 'stick') moveStick(cx, cy);
-  else if (p.look) addLook(dx, dy, p.deg);
+  else if (p.look) { if (!motionAim()) addLook(dx, dy, p.deg); }
   else if (p.role === 'ads' && Math.hypot(cx - p.sx, cy - p.sy) >= ADS_SLOP) p.look = true;   // a deliberate drag aims; a tap never nudges
 }
 function endPointer(id) {
@@ -408,7 +413,7 @@ function wireAlways() {
 // ---------- publish ----------
 function publish(dt) {
   const inp = G.input, cfg = G.cfg || NO_CFG, on = live();
-  let mx = 0, mz = 0, lookX = 0, lookY = 0;
+  let mx = 0, mz = 0, lookX = 0, lookY = 0, aimX = 0;
   if (on) {
     mx = stick.x + pad.mx + (key.KeyD || key.ArrowRight ? 1 : 0) - (key.KeyA || key.ArrowLeft ? 1 : 0);
     mz = stick.y + pad.mz + (key.KeyW || key.ArrowUp ? 1 : 0) - (key.KeyS || key.ArrowDown ? 1 : 0);
@@ -416,15 +421,24 @@ function publish(dt) {
     if (len > 1) { mx /= len; mz /= len; }
     const s = clamp(cfg.sens > 0 ? cfg.sens : 1, 0.05, 5);   // the Client scales what we publish for ADS, zoom and aim assist
     lookX = (pend.lookX + pad.yaw * dt) * s;
-    lookY = (pend.lookY + pad.pitch * dt) * s * (cfg.invertY ? -1 : 1);
-    const pose = G.pose;
-    if (cfg.gyro && pose && pose.ok && G.world === 'sim' && Number.isFinite(pose.yaw) && Number.isFinite(pose.pitch)) {
-      const dy = angDiff(pose.yaw, gyro.yaw), dp = pose.pitch - gyro.pitch;
-      if (gyro.on && Math.abs(dy) < GYRO_JUMP && Math.abs(dp) < GYRO_JUMP) { lookX += dy; lookY += dp; }   // the phone itself: 1:1, never inverted
-      gyro.on = true; gyro.yaw = pose.yaw; gyro.pitch = pose.pitch;
-    } else gyro.on = false;
-  } else gyro.on = false;
-  inp.mx = mx; inp.mz = mz; inp.lookX = lookX; inp.lookY = lookY;
+    lookY = (pend.lookY + pad.pitch * dt) * s * (cfg.invertY ? -1 : 1) || 0;      // || 0: never a negative zero
+    // The phone is the aim on the training range too: every degree it turns is a degree of view, never scaled.
+    // The range has no north, so the turn is published as a change (aimX); the tilt the Client reads from the pose
+    // itself, as it does for both angles in the real world.
+    // pose.turn is the phone's turn with no compass in it: the range needs no north, and the compass's slow corrections
+    // would otherwise creep into the view.
+    const pose = G.pose, at = pose && Number.isFinite(pose.turn) ? pose.turn : pose ? pose.yaw : NaN;
+    if (pose && pose.ok && G.world === 'sim' && Number.isFinite(at)) {
+      const dy = angDiff(at, gyro.yaw);
+      gyro.age += dt;
+      if (dy) {
+        if (gyro.on && Math.abs(dy) < Math.max(GYRO_JUMP, GYRO_RATE * gyro.age)) aimX = dy;
+        gyro.age = 0;
+      }
+      gyro.on = true; gyro.yaw = at;
+    } else { gyro.on = false; gyro.age = 0; }
+  } else { gyro.on = false; gyro.age = 0; }
+  inp.mx = mx; inp.mz = mz; inp.lookX = lookX; inp.lookY = lookY; inp.aimX = aimX;
   inp.fire = on && (held.fire || mouse.fire || key.Space || pad.fire || pend.fire);
   inp.ads = mode === 'play' && (adsToggle || mouse.ads || key.ShiftLeft || key.ShiftRight || pad.ads);
   inp.reload = on && pend.reload; inp.swap = on && pend.swap; inp.pause = pend.pause;

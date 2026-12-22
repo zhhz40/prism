@@ -140,16 +140,20 @@ stats {shots, hits, heads}`.
 4.5 `G.input` (written by Input once per frame): `mx` (strafe, right +), `mz` (forward +) in [-1,1]; `lookX, lookY`
 (degrees of yaw-right / pitch-up requested THIS frame, sensitivity and invert already applied); `fire` (held), `ads`
 (toggle state), one-frame pulses `reload, swap, pause`, `gadget` (id or null, one frame), `board` (held, scoreboard),
-`touch` (last input was touch), `locked` (pointer lock active).
+`touch` (last input was touch), `locked` (pointer lock active), `aimX` (degrees the PHONE ITSELF turned this frame
+on the training range: applied 1:1 by the Client, never scaled by a sensitivity, the scope or the aim assist).
 
-4.6 `G.pose` (written by Sensors): `ok, yaw, pitch, roll (degrees, camera pose), heading (raw compass or null),
+4.6 `G.pose` (written by Sensors): `ok, yaw, pitch, roll (degrees, camera pose), turn (the same yaw with no compass
+correction in it: arbitrary zero, never nudged; what the training range aims by), heading (raw compass or null),
 fix {lat, lon, acc, t}|null, acc, camera (stream live), seen (true/false = person in the sights, null = unknown),
 anchor (true = no usable GPS, player is pinned at the arena origin), err (readable)`.
 
 ## 5. Bus events
 Emitted by Client unless noted. `mine` = I did it, `me` = it happened to me. Positions are `[x, y, z]` arrays.
 - `phase {from, to}` (core) · `resize {w, h, rot}` (View) · `cfg {key, value}` (store) · `pause {on}` (Flow) ·
-  `net {status, detail}` (main) · `quality {level}` (Engine) · `toast {text, kind}` (anyone; Screens shows it)
+  `net {status, detail}` (main) · `quality {level}` (Engine) · `toast {text, kind}` (anyone; Screens shows it) ·
+  `econ {why, cash}` (store.js `commit`: cash, items or worn things changed) · `ads {ready}` (Ads: an offer came or went) ·
+  `result {result}` (Client: the match ended and was paid; `G.result` is set)
 - `shot {by, w, o, d, len, pellet, mine, hit: null | {kind: 'player'|'turret'|'world', id, zone, p, n}}` — one per
   tracer. For my own shots Client emits immediately from the local raycast; for others when the host event arrives.
 - `hitconfirm {to, zone, dmg, kill, head}` — my shot or gadget hurt someone (host-confirmed).
@@ -235,12 +239,21 @@ frame, then clears its private buffers), `setMode('menu'|'play')`, `rumble(ms)` 
 Touch: HUD elements carry `data-act` = `fire | ads | reload | swap | pause | board | g:<gadgetId>`; use event
 delegation on `#stage` (`closest('[data-act]')`). `fire` is held and its pointer also looks while dragging; `ads`
 toggles; the rest pulse. `#stickZone` (HUD element) is the move area: a floating stick appears where the thumb
-lands (draw `#stick` inside it; radius ~52 px, dead zone 0.12). Any other touch on the stage is look-drag
-(~0.20 deg/px x `cfg.sens`; multi-touch safe; pointer capture). Call `ctx.Flow.pause(!G.paused)` for pause.
+lands (draw `#stick` inside it; radius ~52 px, dead zone 0.12). Call `ctx.Flow.pause(!G.paused)` for pause.
+**On a phone you aim by moving the phone, in both worlds** (the owner's rule: no swipe-to-aim). In the real world
+the Client reads `G.pose` as the absolute direction. On the training range the phone's tilt is the view's tilt
+(`pose.pitch`, read by the Client) and its turn is published as `aimX` (the change of `pose.turn` since the last
+frame; a jump of 30+ degrees faster than a hand can turn is the sensor re-centring and is dropped). While
+`G.pose.ok` a finger on the glass never aims: not on the empty view, not sliding on Fire, not on Scope. Only while
+the phone's motion is NOT live (a viewer that forbids the sensors, a device without them, an iPhone that has not been
+asked yet) any other touch on the stage is look-drag (~0.20 deg/px x `cfg.sens`; multi-touch safe; pointer capture),
+so nobody is ever left without an aim. `Flow` switches the sensors on (`Sensors.prep({ motion: true })`) inside the
+tap that starts, creates or joins a game, and again when a match opens; an iPhone answers only inside a tap, so when a
+match opened without one the play screen shows one button, "Switch on motion aim" (`#btnAimAsk`). There is no gyro
+setting. Sensors that were allowed and stayed silent mean the device has none: `support().motion` turns false.
 Desktop: click the canvas -> pointer lock (try/catch; when refused fall back to hold-drag look), mouse look
 (~0.08 deg/px x sens), LMB fire, RMB hold ADS, WASD/arrows, R reload, Q or wheel swap, 1-6 gadgets, Tab board,
-Esc/P pause. Gamepad if present (sticks, RT fire, LT ADS, X reload, Y swap). Optional gyro aim in sim when
-`cfg.gyro && G.pose.ok`. In 'menu' mode Input must not swallow clicks, typing or scrolling.
+Esc/P pause. Gamepad if present (sticks, RT fire, LT ADS, X reload, Y swap). In 'menu' mode Input must not swallow clicks, typing or scrolling.
 
 ### 6.6 `Sensors` (src/client/sensors.js) — port of v1 `S`, `startCamera, startGps, startMotion, startVision`
 `init(ctx)`, `support()` -> `{secure, camera, motion, gps}`, `async prep({camera, motion, gps})` -> `{camera, motion,
@@ -347,27 +360,38 @@ ui_back, level_up, step, whiz, heartbeat, respawn, win, lose`, voice `vo_<line>`
 
 ## 7. Protocol (JSON objects with `t`)
 Guest/own client -> host:
-- `{t:'hello', pid, name, ver, slots, skin, level}` -> host answers `welcome` then `lobby` (or `phase`+`snap` when
-  rejoining a running match; restore the record by `pid` as v1).
+- `{t:'hello', pid, name, ver, slots, mk: [m0, m1], skin, beam, use: [boost ids], level}` -> host answers `welcome`
+  then `lobby` (or `phase`+`snap` when rejoining a running match; restore the record by `pid` as v1). The client sends
+  only what its profile owns. The host sanitises every field: unknown or repeated blasters fall back to the defaults,
+  marks outside 1-3 become 1, an unknown finish or beam becomes 'stock', `use` is cut to known boost ids, each once.
+  The loadout is taken in the lobby; mid-match a hello only refreshes `use`, and only while the host holds no receipt.
+- `{t:'boost', use: [boost ids]}` — the receipt for the boosts the client used up, sent when play begins (an empty
+  list too) and again on a repeated play message. The host takes one per player per match, only in countdown or
+  play, only ids armed in that player's hello, and only `fair` boosts when `set.fair`.
 - `{t:'in', x, z, yaw, pitch, w, ads, fix (bool), acc, seen}` — my pose. In AR `x,z` come from GPS via `G.origin`;
   before an origin exists (lobby) send `{t:'in', lat, lon, acc, fix}` instead.
 - `{t:'fire', w, yaw, pitch, hits: [{id, zone, dist} | {turret: id, dist}]}` — one trigger pull (all pellets).
 - `{t:'reload', w}` · `{t:'swap', w}` · `{t:'use', g, x, z, yaw, pitch}` · `{t:'team', team}` · `{t:'bye'}`
 Host -> guests:
 - `{t:'welcome', id, ver, set, phase}` · `{t:'kick', why}` · `{t:'hostbye'}`
-- `{t:'lobby', set, players: [{id, name, team, bot, host, fix, level, skin}], canStart, why}`
-- `{t:'phase', phase: 'countdown'|'play'|'lobby', set, countdown, origin}`
-- `{t:'snap', left, players: [4.2 fields without the derived ones], ents (4.4), score: {1, 2}}` every tick
+- `{t:'lobby', set, players: [{id, name, team, bot, host, fix, level, skin, beam, mk}], canStart, why}`; `set` also
+  carries `space` and `fair`.
+- `{t:'phase', phase: 'countdown'|'play'|'lobby', n, set, countdown, origin}` — `n` is the match number, counted up at
+  every start. Only the copy that answers a hello may also carry `boosts: [ids]`: the receipt the host already holds
+  for that player, so a reloaded page does not use its boosts up again.
+- `{t:'snap', left, players: [4.2 fields without the derived ones], ents (4.4), score: {1, 2}}` every tick. Players
+  carry `beam` and `mk` (the mark of the blaster in hand; 1 for drones and in fair matches).
 - `{t:'ev', e: [...]}` batched per tick, in order. Event kinds (`k`):
   `shot {by, w, o, d, len, n (pellets), hits: [{id | turret, zone, p}]}` (client ignores its own),
   `dmg {to, by, amt, src, zone, hp, absorbed}`, `kill {by, to, src, head, streak, assists, first}`,
-  `spawn {id, x, z, yaw}`, `reload {by, w}`, `swap {by, w}`, `gadget {by, g, from, to, dur, d, speed, maxT}`,
+  `spawn {id, x, z, yaw}`, `reload {by, w, dur}` (the real time: mark and Fast Hands included), `swap {by, w}`, `gadget {by, g, from, to, dur, d, speed, maxT}`,
   `boom {kind, p, r}`, `blind {id, dur}`, `turret {op, id, to, hit}`, `drop {op, id, kind, x, z, eta, by}`,
   `zone {op, team, x, z}`, `wave {n, count}`, `say {line, to}` (`to`: null = all, a player id, or 't1'/'t2'),
   `energy {id, amt, why}`, `toast {text, to}`.
-- `{t:'end', result: {mode, reason: 'time'|'limit'|'wiped'|'left', winner: {team, id, draw}, teamScore, waves,
+- `{t:'end', n, result: {mode, reason: 'time'|'limit'|'wiped'|'left', winner: {team, id, draw}, teamScore, waves,
   board: [{id, name, team, bot, k, d, a, score, heads, shots, hits, dmg, best (streak), awards: []}]}}`
   awards: `mvp, sharpshooter, headhunter, survivor, support` (humans and bots both eligible; at most one each).
+  The client ignores an end whose `n` is not its current match and never pays the same match twice.
 Numbers on the wire: positions 2 decimals, angles 1 decimal.
 
 ## 8. Rules (host)
@@ -612,20 +636,36 @@ and skins and other things like that which will make me money".
 ### 12.6 Real money (`src/client/pay.js`, settings in const.js `PAY`)
 - Products are `PRODUCTS` in economy.js (cash packs, a one-time starter pack, Double Cash). `Pay.buy(productId)`:
   provider `'links'` opens the product's hosted checkout page (`PAY.links[productId]`, any payment service) in a new
-  tab; the buyer then redeems the code they are sent. Provider `'test'` (only with `?pay=test`, for demos and tests)
-  delivers at once after the confirm sheet. Provider `'off'` (the shipped default until the owner connects a payment
+  tab; the buyer then redeems the code they are sent. Provider `'test'` (only when a test harness sets
+  `window.__ptPayTest = true` before the page boots; never by a URL parameter or a setting, which would hand out packs
+  for free) delivers at once after the confirm sheet. Provider `'off'` (the shipped default until the owner connects a payment
   account) hides the packs.
 - Redeem codes: a code is a signed message (ECDSA P-256, SHA-256) naming a product, checked offline against the public
   keys in `PAY.keys`; one use per profile (`profile.codes`). `tools/codes.cjs` makes key pairs and codes. A code can
-  also arrive as `?code=...` on the game link. The private key never enters the repository or the build.
+  also arrive as `?code=...` on the game link: `Pay.linkCode` holds it, the shop puts it in the code field, and it is
+  never redeemed without a tap. The private key never enters the repository or the build.
+- `Pay`: `provider, enabled, canRedeem, linkCode, help, ready` (a promise: keys loaded), `products()`, `buy(productId)`,
+  `check(code)` (what a code is, without using it), `redeem(code)`. Refusals are `{ ok: false, why, text }` with a ready
+  line in `text`; `why` is one of `off, bad, used, expired, owned, full, pending` (checkout opened; + `url`), `blocked`.
+- Licence keys from the shop itself (`src/client/licenses.js`, wired into `Pay.redeem`): with
+  `PAY.gumroad = { ourProductId: gumroadProductId }` a buyer pastes the licence key Gumroad e-mails them and the game
+  asks Gumroad's public verify call what it is for. `Pay.canKeys` / `Pay.canCodes` say which kinds this build takes;
+  `Pay.opened(productId)` remembers the checkout that was opened so its product is asked first. Gumroad counts the
+  uses, so one key pays out on one device only. A claim that was begun is noted on the device first (Store `claims`),
+  so a lost answer never costs a buyer their pack; an owned one-time pack leaves the key unused; guesses are slowed
+  down (8 tries per 5 minutes). More refusal reasons: `refunded, net, slow`. In links mode the shop's Checkout button
+  is a plain link (works in every viewer). (Checked live on 2026-12-22: the call answers pages on
+  other sites. Lemon Squeezy was dropped: it takes no new sellers and closes in March 2027.)
 - Honest limits, to be told to the owner: with no server, purchases live on the device and a determined cheater can
   edit their own save; one code can be redeemed once per device, not once in the world. Accounts and a small server
   fix both and are the next step once there is revenue.
 
 ### 12.7 Rewarded ads (`src/client/ads.js`, settings in const.js `ADS`)
 - `'off'` by default. `'gpt'`: a Google Publisher Tag rewarded slot for the ad unit in `ADS.unit`; the script is only
-  loaded when the provider is on. `'test'`: a 3-second stand-in for demos and tests. A reward is granted only on the
-  provider's "granted" signal.
+  loaded when the provider is on. `'test'`: a 3-second stand-in for demos and tests, switched on like the store sandbox
+  (`window.__ptAdsTest = true` before boot). A reward is granted only on the provider's "granted" signal. One ad is
+  fetched when a match starts and shown only when the player asks; `Ads.ready()`, `Ads.rewarded()` -> `{ ok }`, and the
+  bus event `ads {ready}` when an offer comes or goes.
 
 ### 12.8 Ownership for this round
 | Area | Files | Owner |

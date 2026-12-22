@@ -9,12 +9,13 @@ import * as U from '../../src/core/util.js';
 import { bus } from '../../src/core/bus.js';
 import { G, resetSelf, resetMatch, setPhase } from '../../src/core/state.js';
 import { DEFAULT_CFG, newProfile, Store } from '../../src/core/store.js';
+import * as Econ from '../../src/core/economy.js';
 import { createNet } from '../../src/net/net.js';
 import { Host } from '../../src/host/host.js';
 import { Bots } from '../../src/host/bots.js';
 import { Client, matchOutcome, matchXp } from '../../src/client/client.js';
 
-const { EYE, RULES, WEAPONS, GADGETS, XP, LINES, MODES } = C;
+const { EYE, RULES, WEAPONS, GADGETS, XP, LINES, MODES, BOOSTS, gunAt } = C;
 const near = (a, b, eps, msg = '') => assert.ok(Math.abs(a - b) <= eps, `${msg} expected ${b} +/- ${eps}, got ${a}`);
 
 // ------------------------------------------------------------------------------------------------ the rig
@@ -53,7 +54,7 @@ function frame(dt = 1 / 60) {
   Client.update(dt, T);
   if (Host.active) Host.update(T);
   Net.flush();
-  const inp = G.input; inp.lookX = 0; inp.lookY = 0; inp.reload = false; inp.swap = false; inp.gadget = null;
+  const inp = G.input; inp.lookX = 0; inp.lookY = 0; inp.aimX = 0; inp.reload = false; inp.swap = false; inp.gadget = null;
 }
 /** Run for a while; `each` runs before every frame and stops the run by returning false. */
 function run(sec, each = null) {
@@ -138,7 +139,7 @@ function inStep(where) {
   const s = G.self, r = rec(), v = G.players.get(G.meId);
   assert.ok(finite(s, ['x', 'z', 'yaw', 'pitch', 'vx', 'vz', 'speed', 'hp', 'shield', 'overcharge', 'spread', 'kickPitch', 'kickYaw', 'ads', 'energy', 'nextFire', 'reloadUntil', 'respawnAt']), where + ': G.self has a non-number');
   assert.ok(s.pitch >= -80 && s.pitch <= 80 && s.yaw >= 0 && s.yaw < 360, where + ': view angles in range');
-  for (const id of s.slots) assert.ok(s.ammo[id] >= 0 && s.ammo[id] <= WEAPONS[id].mag, where + ': ammo within the magazine');
+  for (const id of s.slots) assert.ok(s.ammo[id] >= 0 && s.ammo[id] <= gunAt(id, s.marks[id]).mag, where + ': ammo within the magazine');
   soon('alive', s.alive === r.alive, where + ': alive agrees with the host');
   soon('hp', s.hp === (r.alive ? Math.ceil(r.hp) : 0), where + `: hp agrees with the host (${s.hp} / ${r.hp})`);
   soon('lives', s.lives === r.lives, where + ': lives agree with the host');
@@ -159,7 +160,8 @@ test('practice: hello, welcome and straight into the countdown; the host follows
   assert.equal(G.players.size, 4); assert.equal(foes().length, 3, 'every drone is an opponent in free for all');
   assert.equal(G.world, 'sim'); assert.equal(G.clock.countdown, RULES.countdown); assert.equal(G.clock.left, 60);
   const hello = sent('hello')[0];
-  assert.deepEqual(Object.keys(hello), ['t', 'pid', 'name', 'ver', 'slots', 'skin', 'level']); assert.equal(rec().name, 'Ada'); assert.deepEqual(rec().slots, G.self.slots);
+  assert.deepEqual(Object.keys(hello), ['t', 'pid', 'name', 'ver', 'slots', 'mk', 'skin', 'beam', 'use', 'level']); assert.equal(rec().name, 'Ada'); assert.deepEqual(rec().slots, G.self.slots);
+  assert.deepEqual([rec().mk, rec().skin, rec().beam, rec().use], [[1, 1], 'stock', 'stock', []], 'a new player: the host has the stock loadout');
   const s = G.self, x0 = s.x, z0 = s.z;
   near(s.x, rec().x, 0.006); near(s.z, rec().z, 0.006); near(s.yaw, rec().yaw, 0.06, 'placed on the spawn the host chose');
   assert.equal(Arena.blocked('sim', s.x, s.z), false);
@@ -197,14 +199,21 @@ test('practice (free for all): a played match stays in step with the host and pa
   for (const e of got('say')) assert.equal(e.text, LINES[e.line]);
   // the pay-out
   const outcome = matchOutcome(r, G.meId, 0), gained = XP.played + (outcome === 'win' ? XP.win : 0) + XP.tag * row.k + XP.assist * row.a + XP.head * row.heads;
-  assert.equal(matchXp(r, row, outcome), gained); assert.deepEqual(r.xp, { gained, before: 0, after: gained, levelBefore: 1, levelAfter: C.levelForXp(gained), unlocked: C.SKINS.filter((k) => k.lvl > 1 && k.lvl <= C.levelForXp(gained)).map((k) => k.name) });
+  assert.equal(matchXp(r, row, outcome), gained); const level = C.levelForXp(gained), opens = [[2, 'Volt'], [3, 'Mk II upgrades'], [4, 'Longshot'], [8, 'Mk III upgrades']].filter((x) => x[0] <= level).map((x) => x[1]);
+  assert.deepEqual(r.xp, { gained, before: 0, after: gained, levelBefore: 1, levelAfter: level, unlocked: opens });
+  // cash: the match pay and a reward for every level gained, on the profile and saved
+  const pay = r.pay, cash = Econ.matchCash({ result: r, row, outcome, humans: 1 }, G.profile).total, rewards = pay.levels.reduce((sum, l) => sum + l.cash, 0);
+  assert.deepEqual(pay.levels.map((l) => l.level), Array.from({ length: level - 1 }, (_, i) => i + 2));
+  assert.ok(cash >= Econ.CASH.played && pay.cash.gained >= cash + rewards, 'the match cash and the level rewards (and any task finished) were paid');
+  assert.deepEqual([pay.cash.before, pay.cash.after, G.profile.cash, Store.get('profile').cash], [Econ.START_CASH, Econ.START_CASH + pay.cash.gained, pay.cash.after, pay.cash.after]);
+  assert.ok(!pay.cash.parts.some((x) => x.bonus), 'alone with drones: no friends bonus');
   assert.equal(G.profile.xp, gained); assert.equal(Store.get('profile').xp, gained, 'saved');
   assert.deepEqual({ matches: G.profile.stats.matches, tags: G.profile.stats.tags, downs: G.profile.stats.downs, shots: G.profile.stats.shots }, { matches: 1, tags: row.k, downs: row.d, shots: row.shots });
   assert.equal(got('result').length, 1); assert.equal(got('say').pop().line, outcome);
   // the host keeps in touch behind the results; nothing more happens and nothing is paid twice
   const ins = sent('in').length;
-  run(3); Client.onMessage({ t: 'end', result: JSON.parse(JSON.stringify(inbox.find((m) => m.t === 'end').result)) });
-  assert.equal(G.phase, 'end'); assert.equal(G.profile.xp, gained); assert.equal(got('result').length, 1);
+  run(3); Client.onMessage(JSON.parse(JSON.stringify(inbox.find((m) => m.t === 'end'))));
+  assert.equal(G.phase, 'end'); assert.equal(G.profile.xp, gained); assert.equal(G.profile.cash, pay.cash.after); assert.equal(got('result').length, 1);
   near(sent('in').length - ins, 6, 1, 'a 2 Hz heartbeat on the results screen');
 });
 
@@ -323,7 +332,106 @@ test('practice: every gadget is taken by the host, costs its energy and comes ba
 });
 
 // ------------------------------------------------------------------------------------------------ hosted lobby
-const GUEST_HELLO = { t: 'hello', pid: 'guestpid01', name: 'Grace', ver: C.VERSION, slots: ['longshot', 'volt'], skin: 'stock', level: 4 };
+// ------------------------------------------------------------------------------------------------ loadout, upgrades, boosts (SPEC 12.4)
+const KIT = { own: { 'b:pulse': true, 'b:scatter': true, 'f:stock': true, 'f:frost': true, 't:stock': true, 't:ice': true }, slots: ['pulse', 'scatter'], marks: { pulse: 3 }, skin: 'frost', beam: 'ice' };
+const stockOf = (id) => Econ.stock(G.profile, id);
+/** Stand a drone 8 m in front of me (both parked, the drone harmless) and hold the trigger on it for a moment. */
+function shootDrone(sec) {
+  const s = G.self, bot = [...Host.H.players.values()].find((p) => p.bot);
+  for (const p of Host.H.players.values()) if (p.bot) p.blindUntil = Host.H.now + 99;      // blinded drones do not shoot back
+  assert.equal(Host._place(G.meId, 0, 10, 0), true); assert.equal(Host._place(bot.id, 0, 2, 180), true);
+  run(0.3);
+  run(sec, () => { hands(); bot.x = 0; bot.z = 2; bot.guardUntil = 0; bot.shield = 0; bot.hp = 100; G.input.fire = turnTo(0, 2) < 1; });
+  hands();
+  return bot;
+}
+
+test('practice with upgrades and boosts: the host plays my loadout, boosts are used up once a match, a rematch uses them up again', async () => {
+  await practice({ mode: 'ffa', mins: 1, botCount: 2, botLevel: 1 }, { profile: { ...KIT, boosts: { armor: 2, hands: 1, xp2: 1 }, use: ['armor', 'hands'] } });
+  const mk3 = gunAt('pulse', 3), hello = sent('hello')[0];
+  assert.deepEqual([hello.slots, hello.mk, hello.skin, hello.beam, hello.use], [['pulse', 'scatter'], [3, 1], 'frost', 'ice', ['armor', 'hands']]);
+  assert.deepEqual([rec().mk, rec().skin, rec().beam, rec().use], [[3, 1], 'frost', 'ice', ['armor', 'hands']], 'the host took the loadout');
+  assert.deepEqual([G.self.marks, G.self.ammo, rec().ammo], [{ pulse: 3, scatter: 1 }, { pulse: mk3.mag, scatter: WEAPONS.scatter.mag }, { pulse: mk3.mag, scatter: WEAPONS.scatter.mag }]);
+  // the countdown costs nothing
+  run(RULES.countdown - 0.3);
+  assert.deepEqual([G.phase, stockOf('armor'), stockOf('hands'), sent('boost').length, rec().boosts, rec().shield], ['countdown', 2, 1, 0, [], 0]);
+  run(0.6);
+  assert.equal(G.phase, 'play');
+  assert.deepEqual([stockOf('armor'), stockOf('hands'), stockOf('xp2')], [1, 0, 1], 'GO: one of each armed boost is used up; Double XP was not armed');
+  assert.deepEqual([sent('boost'), G.self.boosts, rec().boosts, rec().paid], [[{ t: 'boost', use: ['armor', 'hands'] }], ['armor', 'hands'], ['armor', 'hands'], true], 'the host holds my receipt');
+  assert.deepEqual([rec().shield, G.self.shield, G.players.get(G.meId).shield], [BOOSTS.armor.shield, BOOSTS.armor.shield, BOOSTS.armor.shield], 'Armor: +30 shield from the first spawn on');
+  const me = G.players.get(G.meId);
+  assert.deepEqual([me.skin, me.beam, me.mk], ['frost', 'ice', 3], 'my view: finish, beam and the mark in hand');
+  for (const v of G.players.values()) if (v.bot) assert.deepEqual([v.skin, v.beam, v.mk], ['stock', 'stock', 1], 'drones are stock and Mk I');
+  // Mk III damage on a drone, to the point
+  const bot = shootDrone(1);
+  const hurt = got('damage').filter((d) => d.mine && d.to === bot.id && d.zone === 'body');
+  assert.ok(hurt.length >= 3 && hurt.every((d) => d.amt === Math.round(mk3.dmg)), `Mk III body hits at 8 m: ${Math.round(mk3.dmg)} each (${hurt.map((d) => d.amt)})`);
+  assert.ok(Math.round(mk3.dmg) > WEAPONS.pulse.dmg);
+  // Fast Hands on top of the Mk III reload, here and for everybody else
+  log.length = 0;
+  assert.equal(Client.reload(), true); run(0.2);
+  const dur = mk3.reload * BOOSTS.hands.reload;
+  near(got('reload')[0].dur, dur, 1e-9, 'my reload'); assert.equal(inbox.filter((m) => m.t === 'ev').flatMap((m) => m.e).filter((e) => e.k === 'reload' && e.by === G.meId).pop().dur, +dur.toFixed(2), 'what the host tells the others');
+  // tagged and back: Armor again
+  rec().guardUntil = 0; rec().shield = 0; rec().armor = 0; rec().hp = 1;
+  const b2 = [...Host.H.players.values()].find((p) => p.bot);
+  Host._place(b2.id, 0, 7, 0); b2.blindUntil = 0;
+  run(25, () => { hands(); if (!G.self.alive) return false; rec().hp = Math.min(rec().hp, 1); rec().shield = 0; rec().armor = 0; rec().guardUntil = 0; });
+  assert.deepEqual([G.phase, G.self.alive, rec().shield], ['play', false, 0], 'a drone tagged me');
+  run(RULES.respawn + 0.4);
+  assert.deepEqual([G.phase, G.self.alive, rec().shield, G.self.shield], ['play', true, BOOSTS.armor.shield, BOOSTS.armor.shield], 'at every spawn');
+  run(60, () => { hands(); return G.phase !== 'end'; });
+  assert.equal(G.phase, 'end'); assert.deepEqual(misshapen, []);
+  assert.deepEqual([G.result.pay.xp.boosted, stockOf('armor'), stockOf('hands'), stockOf('xp2')], [false, 1, 0, 1], 'the end of the match uses nothing more');
+  assert.deepEqual(G.profile.use, ['armor'], 'Fast Hands ran out and is no longer armed');
+  // again (practice goes straight to the next countdown): Armor is used up once more, Fast Hands is gone
+  Econ.arm(G.profile, 'xp2', true);
+  outbox.length = 0;
+  assert.equal(Host.rematch(), true); Net.flush();
+  assert.equal(G.phase, 'countdown'); assert.deepEqual([G.self.boosts, rec().boosts, rec().paid, stockOf('armor')], [[], [], false, 1]);
+  run(RULES.countdown + 0.3);
+  assert.deepEqual([G.phase, G.self.boosts, rec().boosts, stockOf('armor'), stockOf('xp2')], ['play', ['armor', 'xp2'], ['armor'], 0, 0],
+    'Double XP was armed after my hello: I used it up (it only counts on my side), and the host applies what it was told about');
+  assert.deepEqual([rec().shield, G.self.shield], [30, 30]);
+  log.length = 0; G.self.ammo.pulse = 3; Client.reload(); run(0.1);
+  near(got('reload')[0].dur, mk3.reload, 1e-9, 'no Fast Hands this time');
+  run(70, () => { hands(); return G.phase !== 'end'; });
+  assert.equal(G.phase, 'end'); assert.equal(G.result.pay.xp.boosted, true, 'and this match pays double XP');
+  assert.equal(G.result.xp.gained, 2 * matchXp(G.result, G.result.board.find((b) => b.id === G.meId), matchOutcome(G.result, G.meId, 0)));
+  // the third match runs without boosts
+  assert.equal(Host.rematch(), true); Net.flush(); run(RULES.countdown + 0.3);
+  assert.deepEqual([G.phase, G.self.boosts, rec().boosts, rec().paid, rec().shield, sent('boost').pop()], ['play', [], [], true, 0, { t: 'boost', use: [] }]);
+  assert.deepEqual(G.profile.boosts, {}); assert.deepEqual(left, []);
+});
+
+test('hosted match with fair play: the switch reaches every client, blasters are Mk I, fight boosts stay in the bag', async () => {
+  await hostLobby({ mode: 'team', mins: 1 }, { profile: { ...KIT, boosts: { armor: 1, xp2: 1 }, use: ['armor', 'xp2'] } });
+  Host.onMessage('g1', { t: 'hello', pid: 'guestpid02', name: 'Grace', ver: C.VERSION, slots: ['pulse', 'volt'], mk: [3, 2], skin: 'tiger', beam: 'gold', use: ['armor', 'hands'], level: 9 }); Net.flush();
+  assert.equal(G.set.fair, false);
+  assert.deepEqual(G.lobby.players.map((p) => [p.name, p.skin, p.beam, p.mk]), [['Ada', 'frost', 'ice', 3], ['Grace', 'tiger', 'gold', 3]], 'the lobby shows what everyone brings');
+  Host.onMessage('g1', { t: 'set', key: 'fair', value: true }); Net.flush();
+  assert.equal(G.set.fair, false, 'a guest cannot switch it');
+  assert.equal(Host.setOption('fair', true), true); Net.flush();
+  assert.equal(G.set.fair, true, 'the host can, and my client hears it with the lobby');
+  assert.deepEqual(G.lobby.players.map((p) => p.mk), [1, 1], 'the marks it levels show at once');
+  Host.start(); Net.flush();
+  const guestIn = () => Host.onMessage('g1', { t: 'in', x: rec('g1').x, z: rec('g1').z, yaw: 0, pitch: 0, w: 'pulse', ads: false, fix: true, acc: 0, seen: null });
+  run(RULES.countdown + 0.3, guestIn);
+  assert.equal(G.phase, 'play'); assert.equal(G.set.fair, true);
+  Host.onMessage('g1', { t: 'boost', use: ['armor', 'hands'] });
+  run(0.3, guestIn);
+  assert.deepEqual([G.self.marks, G.self.ammo.pulse, rec().ammo.pulse], [{ pulse: 1, scatter: 1 }, WEAPONS.pulse.mag, WEAPONS.pulse.mag], 'stock blasters on both sides of the wire');
+  assert.deepEqual([G.self.boosts, rec().boosts, rec('g1').boosts], [['xp2'], ['xp2'], []], 'only Double XP: it does not touch the fight');
+  assert.deepEqual([stockOf('armor'), stockOf('xp2'), G.profile.use], [1, 0, ['armor']], 'my Armor was not used up and stays armed');
+  assert.deepEqual([rec().shield, rec('g1').shield, G.self.shield], [0, 0, 0]);
+  assert.ok([...G.players.values()].every((v) => v.mk === 1), 'every view says Mk I');
+  assert.deepEqual([G.players.get('g1').skin, G.players.get('g1').beam], ['tiger', 'gold'], 'looks are still worn');
+  assert.equal(Host.setOption('fair', false), false, 'not during a match'); assert.equal(G.set.fair, true);
+  assert.deepEqual(left, []); assert.deepEqual(misshapen, []);
+});
+
+const GUEST_HELLO = { t: 'hello', pid: 'guestpid01', name: 'Grace', ver: C.VERSION, slots: ['longshot', 'volt'], mk: [1, 1], skin: 'stock', beam: 'stock', use: [], level: 4 };
 
 test('hosted match: lobby, teams, tagging a person, being tagged, results, rematch', async () => {
   const code = await hostLobby({ mode: 'team', mins: 1.2 });

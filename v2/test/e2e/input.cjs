@@ -57,7 +57,7 @@ async function openRig(browser, srv, { w, h, touch, query = '' }) {
   rig.play = async (on) => { await page.evaluate((v) => window.__demo.setPlay(v), on); await rig.sync(); };
   rig.reset = async () => {       // back to a clean play state between cases
     await rig.lift();
-    await page.evaluate(() => { const { G, mods } = window.__pt; window.__demo.setPlay(false); window.__demo.setPlay(true); Object.assign(G.cfg, { sens: 1, adsSens: 0.6, invertY: false, gyro: false, haptics: true }); G.self.ads = 0; G.self.adsOn = false; G.self.weapon = 'pulse'; G.role = null; G.world = 'sim'; window.__demo.pauseCalls.length = 0; return mods.Input.mode; });
+    await page.evaluate(() => { const { G, mods } = window.__pt; window.__demo.setPlay(false); window.__demo.setPlay(true); Object.assign(G.cfg, { sens: 1, adsSens: 0.6, invertY: false, haptics: true }); G.pose.ok = false; G.pose.turn = null; G.self.ads = 0; G.self.adsOn = false; G.self.weapon = 'pulse'; G.role = null; G.world = 'sim'; window.__demo.pauseCalls.length = 0; return mods.Input.mode; });
     await rig.sync(); await rig.tick(2);
   };
   rig.shot = (name) => page.screenshot({ path: path.join(ROOT, 'shots', name) });
@@ -108,9 +108,11 @@ async function touchSuite(r, label) {
   await r.up(1); s = await r.now();
   check('lifting the thumb stops', s.mx === 0 && s.mz === 0, s);
   check('stick hides again', await r.eval(() => !document.querySelector('#stick').classList.contains('on')));
-  await r.down(1, zone.x + 60, zone.y - 40); await r.move(1, zone.x + 60 + 40, zone.y - 40 - 40); s = await r.now();
+  // the zone's size depends on the layout: land well inside it, wherever it is
+  const [z1, z2] = await r.eval(() => { const b = document.getElementById('stickZone').getBoundingClientRect(), V = window.__pt.View; return [[0.6, 0.4], [0.3, 0.7]].map(([fx, fy]) => V.point(b.left + b.width * fx, b.top + b.height * fy)); });
+  await r.down(1, z1.x, z1.y); await r.move(1, z1.x + 40, z1.y - 40); s = await r.now();
   check('re-centres where the thumb lands next; diagonal is a unit vector', near(s.mx, Math.SQRT1_2, 1e-6) && near(s.mz, Math.SQRT1_2, 1e-6), s);
-  await r.down(2, zone.x - 60, zone.y + 30); await r.move(2, zone.x - 60 + 25, zone.y + 30); s = await r.now();
+  await r.down(2, z2.x, z2.y); await r.move(2, z2.x + 25, z2.y); s = await r.now();
   check('a second finger in the stick zone is a look finger, the stick is untouched', near(s.lookX, 25 * TOUCH_DEG, 1e-6) && near(s.mx, Math.SQRT1_2, 1e-6), s);
   await r.lift();
   const ring = () => r.eval(() => { const e = document.querySelector('#stick'), b = e.querySelector('.pt-ring').getBoundingClientRect(), k = e.querySelector('.pt-knob').getBoundingClientRect(); return { r: b.width / 2, x: b.left + b.width / 2, y: b.top + b.height / 2, kx: k.left + k.width / 2, ky: k.top + k.height / 2 }; });
@@ -402,8 +404,8 @@ async function touchSuite(r, label) {
   seen.push(...await r.tick(2));
   for (const act of ['reload', 'swap', 'g:rocket', 'ads', 'board']) { const p = await r.at(`[data-act="${act}"]`); await r.down(4, p.x, p.y); seen.push(await r.now()); await r.up(4); }
   await r.lift(); await r.tap(4, pz.x, pz.y); seen.push(...await r.tick(2)); await r.tap(4, pz.x, pz.y); seen.push(...await r.tick(2));
-  const FIELDS = { mx: 'number', mz: 'number', lookX: 'number', lookY: 'number', fire: 'boolean', ads: 'boolean', reload: 'boolean', swap: 'boolean', pause: 'boolean', board: 'boolean', touch: 'boolean', locked: 'boolean' };
-  check('G.input holds exactly the thirteen fields of SPEC 4.5', (await r.eval(() => Object.keys(window.__pt.G.input).sort().join())) === Object.keys(FIELDS).concat('gadget').sort().join());
+  const FIELDS = { mx: 'number', mz: 'number', lookX: 'number', lookY: 'number', aimX: 'number', fire: 'boolean', ads: 'boolean', reload: 'boolean', swap: 'boolean', pause: 'boolean', board: 'boolean', touch: 'boolean', locked: 'boolean' };
+  check('G.input holds exactly the fourteen fields of SPEC 4.5', (await r.eval(() => Object.keys(window.__pt.G.input).sort().join())) === Object.keys(FIELDS).concat('gadget').sort().join());
   check('every frame publishes strict types (numbers, booleans, gadget id or null)', seen.length === 11 && seen.every((x) => Object.keys(FIELDS).every((k) => typeof x[k] === FIELDS[k] && (FIELDS[k] !== 'number' || Number.isFinite(x[k]))) && (x.gadget === null || GADGETS.includes(x.gadget))), seen);
   check('mx / mz never leave [-1, 1]', seen.every((x) => Math.hypot(x.mx, x.mz) <= 1 + 1e-9));
   check('that sequence exercised every field', ['mx', 'mz', 'lookX', 'lookY', 'fire', 'ads', 'reload', 'swap', 'pause', 'board', 'gadget'].every((k) => seen.some((x) => x[k])), seen);
@@ -677,7 +679,7 @@ async function fallbackSuite(r) {
   check('the mouse events a browser echoes after a tap are ignored', s.fire === false && s.touch === true, s);
 }
 
-// ------------------------------------------------------------------------------------------------ gamepad, gyro, haptics
+// ------------------------------------------------------------------------------------------------ gamepad, motion aim, haptics
 async function deviceSuite(r) {
   const g = (name) => { group = `devices: ${name}`; };
   let s, f;
@@ -735,26 +737,46 @@ async function deviceSuite(r) {
   f = await r.tick(3);
   check('a blocked Gamepad API (permissions policy) is survived', f.every(quiet) && r.errors.length === 0, { f, errors: r.errors });
 
-  g('gyro');
+  g('motion aim');
   await r.reset();
-  await r.eval(() => { const { G } = window.__pt; G.cfg.gyro = true; G.pose.ok = true; G.pose.yaw = 359; G.pose.pitch = 2; });
+  await r.eval(() => { const { G } = window.__pt; G.pose.ok = true; G.pose.turn = null; G.pose.yaw = 359; G.pose.pitch = 2; });
   s = await r.now();
-  check('gyro: the first reading is a reference, not a turn', s.lookX === 0 && s.lookY === 0, s);
+  check('motion aim: the first reading is a reference, not a turn', s.aimX === 0 && s.lookX === 0 && s.lookY === 0, s);
   await r.eval(() => { window.__pt.G.pose.yaw = 2.5; window.__pt.G.pose.pitch = 0.5; }); s = await r.now();
-  check('gyro: turning the phone turns the view 1:1, across north', near(s.lookX, 3.5, 1e-9) && near(s.lookY, -1.5, 1e-9), s);
-  check('gyro: holding still adds nothing', quiet(await r.now()));
-  await r.eval(() => { window.__pt.G.cfg.invertY = true; window.__pt.G.cfg.sens = 2; window.__pt.G.pose.pitch = 1.5; window.__pt.G.pose.yaw = 3.5; }); s = await r.now();
-  check('gyro ignores invertY and touch sensitivity', near(s.lookY, 1, 1e-9) && near(s.lookX, 1, 1e-9), s);
+  check('motion aim: turning the phone turns the view 1:1, across north (the Client reads the tilt from the pose)', near(s.aimX, 3.5, 1e-9) && s.lookX === 0 && s.lookY === 0, s);
+  s = await r.now();
+  check('motion aim: holding still adds nothing', quiet(s) && s.aimX === 0, s);
+  await r.eval(() => { window.__pt.G.cfg.invertY = true; window.__pt.G.cfg.sens = 2; window.__pt.G.pose.yaw = 3.5; }); s = await r.now();
+  check('motion aim ignores invertY and the sensitivity', near(s.aimX, 1, 1e-9), s);
   await r.eval(() => { window.__pt.G.cfg.invertY = false; window.__pt.G.cfg.sens = 1; window.__pt.G.pose.yaw = 120; }); s = await r.now();
-  check('gyro: a sensor jump is not a turn', s.lookX === 0, s);
+  check('motion aim: a sensor jump is not a turn', s.aimX === 0, s);
   await r.eval(() => { window.__pt.G.pose.yaw = 124; }); s = await r.now();
-  check('gyro: and the turn after the jump counts again', near(s.lookX, 4, 1e-9), s);
-  await r.eval(() => { window.__pt.G.world = 'ar'; window.__pt.G.pose.yaw = 130; }); s = await r.now();
-  check('gyro aim is for the sim only (AR looks through the pose itself)', s.lookX === 0, s);
-  await r.eval(() => { window.__pt.G.world = 'sim'; window.__pt.G.cfg.gyro = false; window.__pt.G.pose.yaw = 140; }); await r.tick(1);
-  await r.eval(() => { window.__pt.G.pose.yaw = 150; }); s = await r.now();
-  check('cfg.gyro off: no gyro look', s.lookX === 0, s);
-  await r.eval(() => { window.__pt.G.pose.ok = false; });
+  check('motion aim: and the turn after the jump counts again', near(s.aimX, 4, 1e-9), s);
+  await r.eval(() => { window.__pt.G.pose.turn = 200; }); await r.tick(2);
+  await r.eval(() => { window.__pt.G.pose.yaw = 131; }); s = await r.now();
+  check('motion aim follows the compass-free turn: a north correction alone turns nothing', s.aimX === 0, s);
+  await r.eval(() => { window.__pt.G.pose.turn = 207; }); s = await r.now();
+  check('...and the phone turning does', near(s.aimX, 7, 1e-9), s);
+  await r.eval(() => { window.__pt.G.world = 'ar'; window.__pt.G.pose.turn = 230; }); s = await r.now();
+  check('in the real world the Client reads the pose itself: no aimX', s.aimX === 0, s);
+  await r.eval(() => { window.__pt.G.world = 'sim'; }); await r.tick(2);
+  // while the phone is the aim, a finger on the glass is not
+  const mid = await r.at('#stage');
+  await r.down(2, mid.x, mid.y - 60); await r.tick(1);
+  await r.move(2, mid.x + 80, mid.y - 20); s = await r.now();
+  check('while the phone aims, a drag on the view does not', s.lookX === 0 && s.lookY === 0, s);
+  await r.up(2); await r.tick(1);
+  const fireAt = await r.at('#hud [data-act="fire"]');
+  await r.down(3, fireAt.x, fireAt.y); await r.tick(1);
+  await r.move(3, fireAt.x - 40, fireAt.y - 15); s = await r.now();
+  check('...nor does the fire thumb (it still fires)', s.fire === true && s.lookX === 0 && s.lookY === 0, s);
+  await r.up(3); await r.tick(1);
+  await r.eval(() => { window.__pt.G.pose.ok = false; }); await r.tick(1);
+  await r.down(2, mid.x, mid.y - 60); await r.tick(1);
+  await r.move(2, mid.x + 50, mid.y - 60); s = await r.now();
+  check('the sensors go quiet: a drag aims again', near(s.lookX, 50 * TOUCH_DEG, 1e-6), s);
+  await r.up(2);
+  await r.eval(() => { window.__pt.G.pose.ok = false; window.__pt.G.pose.turn = null; });
 
   g('haptics');
   await r.reset();

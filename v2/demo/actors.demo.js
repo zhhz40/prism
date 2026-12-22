@@ -267,6 +267,12 @@ function lineup(turn, dist, gap, camY, pitch) {
   sim(1.2);
 }
 const row = (n, gap, i) => (i - (n - 1) / 2) * gap;
+function finishRow(skins, guns) {
+  reset('team', 1); setWorld(false);
+  skins.forEach((skin, i) => add({ name: (C.SKINS.find((k) => k.id === skin) || C.SKINS[0]).name, bot: 0, team: i % 2 ? 1 : 2, w: guns[i], skin, x: row(skins.length + 1, 1.0, i), z: -2.5, yaw: 180 - 64 }));
+  add({ name: 'Drone', bot: 2, team: 2, w: 'pulse', skin: 'gold', x: row(skins.length + 1, 1.0, skins.length), z: -2.5, yaw: 180 - 64 });
+  eye(0, 1.3, 1.9, 0, -2, 46); sim(1.2);
+}
 const STEPS = {
   empty() { reset('team', 1); setWorld(false); eye(0, 1.5, 0, 0, -4); sim(0.1); },
   lineup() { lineup(0, 7.2, 1.3, 1.2, -1.6); },
@@ -298,6 +304,9 @@ const STEPS = {
     ['pulse', 'scatter', 'longshot', 'volt'].forEach((w, i) => add({ name: w, bot: 2, team: 2, w, x: row(4, 1.05, i), z: -2.3, yaw: 180 - 62 }));
     eye(0, 1.3, 0, 0, -3); sim(1.2);
   },
+  /** Finishes on the blasters other people carry (SPEC 12): six players, six finishes; a drone keeps service grey. */
+  finishes() { finishRow(['stock', 'hazard', 'arctic', 'tiger', 'neon', 'gold'], ['pulse', 'pulse', 'longshot', 'scatter', 'volt', 'pulse']); },
+  finishes2() { finishRow(['range', 'frost', 'carbon', 'digital', 'magma', 'prism'], ['pulse', 'volt', 'pulse', 'longshot', 'pulse', 'scatter']); },
   // run at 4.4 m/s seen from the side, four phases of the cycle
   walk() { gaitShot(4.4, 90, 0, 0, 4.6); },
   walkslow() { gaitShot(2.2, 90, 0, 0, 4.6); },

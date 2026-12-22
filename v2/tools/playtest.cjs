@@ -1,13 +1,23 @@
 // Plays the real page like a person would and reports what broke. Used after every integration step.
 //   node tools/playtest.cjs [scenario ...] [--no-build] [--secs 25] [--json out.json]
-// Scenarios (default: all of the fast ones): boot, ffa, team, zone, horde, touch, desktop, end, sizes, mp, mpnet
+// Scenarios (default: all but mpnet): boot, ffa, team, zone, horde, touch, desktop, end, sizes, mp, shop, mpnet
+//   shop = the whole money loop on a fresh profile: daily reward, match pay, shop, upgrades, boosts, store, codes, fair play.
 // Each scenario returns { name, ok, checks: [{ what, ok, got }], shots: [...] }. Exit code 1 when any check fails.
 // Screenshots land in shots/pt-<scenario>-<label>.png — look at them with the Read tool.
-const path = require('path'), fs = require('fs'), { execFileSync } = require('child_process');
+const path = require('path'), fs = require('fs'), os = require('os'), { execFileSync } = require('child_process'), { pathToFileURL } = require('url');
 const { chromium } = require('playwright');
 const { ROOT } = require('../build.cjs');
 const { startServer } = require('./serve.cjs');
 const { newPage, sleep } = require('./browser.cjs');
+const { fakePhone } = require('./artest.cjs');
+/** One slow drag to the right on the empty middle of the stage. */
+async function drag2(p, page, dx) {
+  const cdp = await p.ctx.newCDPSession(page);
+  const t = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map((q, id) => ({ x: Math.round(q.x), y: Math.round(q.y), id })) });
+  await t('touchStart', [{ x: 400, y: 170 }]);
+  for (let k = 1; k <= 8; k++) { await t('touchMove', [{ x: 400 + dx * k / 8, y: 170 }]); await sleep(25); }
+  await t('touchEnd', []); await sleep(300);
+}
 
 const ARGS = ['--use-gl=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required'];
 const argv = process.argv.slice(2);
@@ -195,6 +205,102 @@ const SC = {
     await p.ctx.close(); return s;
   },
 
+  /** Phone: the phone itself is the aim, on the training range too. A drag on the glass does not aim while its motion
+   *  is live. An iPhone answers the motion question only inside a tap: the play screen offers that tap. */
+  async aim(browser, base) {
+    const s = scenario('aim');
+    const wrap = (d) => ((d % 360) + 540) % 360 - 180;
+    const openPhone = async (ios) => {
+      const p = await newPage(browser, { w: 844, h: 390, touch: true });
+      await p.ctx.addInitScript(fakePhone, { gps: false });
+      if (ios) await p.ctx.addInitScript(() => {
+        const quiet = () => { if (!window.__phone) return setTimeout(quiet, 2); window.__phone.on = false; }; quiet();
+        window.__asked = []; window.__tapAt = -1e9;
+        for (const n of ['pointerdown', 'touchstart', 'touchend', 'click']) window.addEventListener(n, (e) => { if (e.isTrusted) window.__tapAt = performance.now(); }, true);
+        const ask = () => {
+          const ok = performance.now() - window.__tapAt < 1000;           // a real finger, just now (a scripted call is not a tap)
+          window.__asked.push(ok);
+          if (!ok) return Promise.reject(new Error('NotAllowedError'));
+          window.__phone.on = true; return Promise.resolve('granted');
+        };
+        window.DeviceOrientationEvent.requestPermission = ask;
+        if (window.DeviceMotionEvent) window.DeviceMotionEvent.requestPermission = ask;
+      });
+      await p.page.goto(base + '&seed=5');
+      await p.page.waitForFunction(() => window.__pt && window.__pt.ready, null, { timeout: 25000 });
+      await p.page.evaluate(installHelpers);
+      return p;
+    };
+    const state = (page) => page.evaluate(() => { const G = window.__pt.G, b = document.getElementById('btnAimAsk'); return { yaw: G.self.yaw, pitch: G.self.pitch, kick: G.self.kickPitch, alive: G.self.alive, spawns: window.__t.ev.spawn || 0, ok: G.pose.ok, world: G.world, phase: G.phase, offer: !!(b && b.offsetParent !== null && !b.closest('[hidden]')), motion: window.__pt.mods.Sensors.support().motion }; });
+    const phone = (page, yaw, pitch) => page.evaluate(([y, t]) => window.__phone.look(y, t, 0), [yaw, pitch]);
+    /** Do something while the player is up, and report how the view changed. Drones can tag the player out in the
+     *  middle of it (the view then jumps to the new spawn): such a try does not count and is done again. */
+    const change = async (page, act, wait = 900) => {
+      for (let n = 0; n < 5; n++) {
+        for (let k = 0; k < 80 && !(await state(page)).alive; k++) await sleep(250);
+        await sleep(350);
+        const a = await state(page); await act(); await sleep(wait); const b = await state(page);
+        if (a.alive && b.alive && a.spawns === b.spawns) return { turn: wrap(b.yaw - a.yaw), pitch: b.pitch - b.kick, a, b };
+      }
+      return null;
+    };
+
+    // ---- a phone that needs no question (Android): the match opens and the phone is the aim
+    const p = await openPhone(false), page = p.page;
+    s.check('reaches play', await practice(page, { mode: 'ffa', botCount: 1, botLevel: 1, mins: 3 }), (await info(page)).phase);
+    s.check('the phone is the aim on the training range, without a tap', await until(page, () => window.__pt.G.pose.ok && window.__pt.G.world === 'sim', null, 6000), await state(page));
+    await phone(page, 0, 0); await sleep(900);
+    let c = await change(page, () => phone(page, 30, 0));
+    s.check('turning the phone 30° turns the view 30°', c && Math.abs(c.turn - 30) < 2, c && c.turn);
+    c = await change(page, () => phone(page, 30, 14));
+    s.check('tilting the phone up 14° tilts the view 14°, and turns nothing', c && Math.abs(c.pitch - 14) < 2 && Math.abs(c.turn) < 1.5, c && [c.pitch, c.turn]);
+    c = await change(page, () => phone(page, -25, -9));
+    s.check('and back the other way: 55° left, 9° down', c && Math.abs(c.turn + 55) < 2.5 && Math.abs(c.pitch + 9) < 2, c && [c.turn, c.pitch]);
+    const cdp = await p.ctx.newCDPSession(page);
+    const touch = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map((q, id) => ({ x: Math.round(q.x), y: Math.round(q.y), id })) });
+    const drag = async (x, y, dx, dy) => { await touch('touchStart', [{ x, y }]); for (let k = 1; k <= 8; k++) { await touch('touchMove', [{ x: x + dx * k / 8, y: y + dy * k / 8 }]); await sleep(25); } await touch('touchEnd', []); };
+    c = await change(page, () => drag(844 * 0.5, 390 * 0.45, 160, 60), 500);
+    s.check('a drag on the glass does not aim', c && Math.abs(c.turn) < 1 && Math.abs(c.pitch + 9) < 2, c && [c.turn, c.pitch]);
+    const fb = await page.evaluate(() => window.__t.centre('#hud [data-act="fire"]')), sb = await page.evaluate(() => window.__t.centre('#hud [data-act="ads"]'));
+    const shots0 = (await info(page)).mine.shots;
+    c = await change(page, () => drag(fb.x, fb.y, -90, -40), 500);
+    s.check('a thumb sliding on Fire fires and does not aim', c && Math.abs(c.turn) < 2.5 && (await info(page)).mine.shots > shots0, c && [c.turn, (await info(page)).mine.shots - shots0]);
+    await page.touchscreen.tap(sb.x, sb.y); await sleep(500);
+    c = await change(page, () => phone(page, -15, -9));
+    s.check('scoped in, the phone still turns the view one for one', c && Math.abs(c.turn - 10) < 2, c && c.turn);
+    await page.touchscreen.tap(sb.x, sb.y); await sleep(300);
+    s.check('no offer to switch motion on while it is on', !(await state(page)).offer);
+    const lay = await page.evaluate(() => window.__t.touchLayout());
+    s.check('touch layout has no overlaps / small targets', !lay.bad.length, lay.bad);
+    await s.shot(page, 'range');
+    s.clean(p, await info(page));
+    await p.ctx.close();
+
+    // ---- an iPhone whose match opens without a tap: one tap on the play screen switches the aim on
+    const q = await openPhone(true), qp = q.page;
+    s.check('iPhone: reaches play', await practice(qp, { mode: 'ffa', botCount: 1, botLevel: 1, mins: 3 }), (await info(qp)).phase);
+    s.check('iPhone: asked outside a tap, the sensors stay off and the play screen offers the tap', await until(qp, () => { const b = document.getElementById('btnAimAsk'); return !!(b && b.offsetParent !== null) && !window.__pt.G.pose.ok; }, null, 9000), await state(qp));
+    await phone(qp, 10, 0);
+    const y0 = (await state(qp)).yaw;
+    await drag2(q, qp, 160);
+    const y1 = (await state(qp)).yaw;
+    s.check('iPhone: until then a drag still aims (nobody is left without an aim)', Math.abs(wrap(y1 - y0)) > 4, wrap(y1 - y0));
+    await s.shot(qp, 'offer');
+    const lay2 = await qp.evaluate(() => { const el = document.getElementById('btnAimAsk'); if (!el) return { w: 0, h: 0, hit: ['no button'] }; const b = el.getBoundingClientRect(), hit = [...document.querySelectorAll('#hud [data-act]')].filter((e) => { const r = e.getBoundingClientRect(), cs = getComputedStyle(e); return r.width > 1 && cs.display !== 'none' && cs.visibility !== 'hidden' && +cs.opacity > 0.05 && !(r.right <= b.left || r.left >= b.right || r.bottom <= b.top || r.top >= b.bottom); }).map((e) => e.dataset.act); return { w: b.width, h: b.height, hit }; });
+    s.check('iPhone: the offer is a full-size button clear of the play controls', lay2.h >= 44 && lay2.w >= 120 && !lay2.hit.length, lay2);
+    const ab = await qp.evaluate(() => window.__t.centre('#btnAimAsk'));
+    if (ab) await qp.touchscreen.tap(ab.x, ab.y);
+    s.check('iPhone: one tap and the phone is the aim', await until(qp, () => window.__pt.G.pose.ok, null, 6000), await state(qp));
+    await sleep(600);
+    s.check('iPhone: the offer is gone', !(await state(qp)).offer);
+    s.check('iPhone: the question was asked inside the tap', (await qp.evaluate(() => window.__asked)).some(Boolean), await qp.evaluate(() => window.__asked));
+    c = await change(qp, () => phone(qp, 50, 6));
+    s.check('iPhone: turning the phone 40° turns the view 40°', c && Math.abs(c.turn - 40) < 2.5 && Math.abs(c.pitch - 6) < 2, c && [c.turn, c.pitch]);
+    s.clean(q, await info(qp));
+    await q.ctx.close();
+    return s;
+  },
+
   /** Phone: thumbs only. Fire button, stick, look-drag, ADS, reload, swap, gadget, pause, layout. */
   async touch(browser, base) {
     const s = scenario('touch'), p = await open(browser, base + '&seed=3', { w: 844, h: 390, touch: true });
@@ -215,6 +321,19 @@ const SC = {
     const cdp = await p.ctx.newCDPSession(p.page);
     const touch = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map((q, id) => ({ x: Math.round(q.x), y: Math.round(q.y), id: q.id == null ? id : q.id })) });
     const c = (sel) => p.page.evaluate((q) => window.__t.centre(q), sel);
+    // Drones can tag the standing player out in the middle of a check. A tap only counts while the player is up:
+    // wait for them to be back, tap, and tap again (twice at most) if they were tagged out before it could take effect.
+    const lives = () => p.page.evaluate(() => (window.__pt.G.self.alive ? 1 : 0) + 2 * (window.__t.ev.spawn || 0));
+    const tapUp = async (pt, wait, ok, before) => {
+      for (let n = 0; n < 3; n++) {
+        for (let k = 0; k < 60 && !((await lives()) & 1); k++) await sleep(250);
+        const l0 = await lives(), was = before ? await before() : null;
+        await p.page.touchscreen.tap(pt.x, pt.y); await sleep(wait);
+        if (await ok(was)) return true;
+        if ((await lives()) === l0) return false;
+      }
+      return false;
+    };
     // Stick: push up -> walk forward.
     const st = await c('#stickZone'), a0 = await info(p.page);
     if (st) {
@@ -260,18 +379,16 @@ const SC = {
     await s.shot(p.page, 'hud-pro');
     // ADS toggles.
     const ab = await c('#hud [data-act="ads"]');
-    await p.page.touchscreen.tap(ab.x, ab.y); await sleep(500);
-    s.check('ADS button aims', await p.page.evaluate(() => window.__pt.G.self.ads > 0.6), await p.page.evaluate(() => window.__pt.G.self.ads));
+    s.check('ADS button aims', await tapUp(ab, 500, () => p.page.evaluate(() => window.__pt.G.self.ads > 0.6)), await p.page.evaluate(() => window.__pt.G.self.ads));
     await s.shot(p.page, 'ads');
     await p.page.touchscreen.tap(ab.x, ab.y); await sleep(400);
     s.check('ADS button releases', await p.page.evaluate(() => window.__pt.G.self.ads < 0.4), await p.page.evaluate(() => window.__pt.G.self.ads));
     // Swap button + gear.
     const w1 = (await info(p.page)).self.weapon, sb2 = await c('#hud .h-swap');
-    await p.page.touchscreen.tap(sb2.x, sb2.y); await sleep(700);
-    s.check('Swap button swaps', (await info(p.page)).self.weapon !== w1, [(await info(p.page)).self.weapon, w1]);
+    const inHand = async () => (await info(p.page)).self.weapon;   // read again before every tap: a respawn puts the first blaster back in hand
+    s.check('Swap button swaps', await tapUp(sb2, 700, async (was) => (await inHand()) !== was, inHand), [await inHand(), w1]);
     const gb = await c('#hud [data-act="g:shield"]'), g0 = (await info(p.page)).ev.gadget || 0;
-    await p.page.touchscreen.tap(gb.x, gb.y); await sleep(500);
-    s.check('Shield button works', ((await info(p.page)).ev.gadget || 0) > g0, (await info(p.page)).self.energy);
+    s.check('Shield button works', await tapUp(gb, 500, async () => ((await info(p.page)).ev.gadget || 0) > g0), (await info(p.page)).self.energy);
     await s.shot(p.page, 'shield');
     // Scoreboard (held) and pause.
     const bb = await c('#hud [data-act="board"]');
@@ -302,8 +419,12 @@ const SC = {
     await sleep(2000);
     const w0 = (await info(p.page)).self.weapon; await p.page.keyboard.press('q'); await sleep(700);
     s.check('Q swaps', (await info(p.page)).self.weapon !== w0, (await info(p.page)).self.weapon);
+    // Gear belongs to the pro controls (SPEC 12.1): with the simple scheme the key does nothing, with pro it works.
     const g0 = (await info(p.page)).ev.gadget || 0; await p.page.keyboard.press('1'); await sleep(400);
-    s.check('1 uses the shield', ((await info(p.page)).ev.gadget || 0) > g0, (await info(p.page)).self.energy);
+    s.check('simple controls: the gear key does nothing', ((await info(p.page)).ev.gadget || 0) === g0, (await info(p.page)).ev.gadget);
+    await p.page.evaluate(() => { window.__pt.G.cfg.controls = 'pro'; }); await sleep(300);
+    await p.page.keyboard.press('1'); await sleep(400);
+    s.check('pro controls: 1 uses the shield', ((await info(p.page)).ev.gadget || 0) > g0, (await info(p.page)).self.energy);
     await p.page.keyboard.down('Tab'); await sleep(350); await s.shot(p.page, 'board'); await p.page.keyboard.up('Tab');
     await s.shot(p.page, 'play');
     await p.page.keyboard.press('p'); await sleep(400);
@@ -420,13 +541,303 @@ const SC = {
     s.check('guest has no module errors', !(await info(b.page)).errors.length && !b.errors.length, [(await info(b.page)).errors, b.errors]);
     await a.ctx.close(); if (b.ctx) await b.ctx.close(); return s;
   },
+  /** The whole money loop in the real page, on a fresh profile (SPEC 12): 300 cash to start, the daily reward, what a
+   *  match pays, the shop (finish, locked items, Volt, Mk II, boost), the sandbox store, a redeem code, fair play.
+   *  Cash and XP that the walk needs are put into the SAVE before the page boots, through core/economy.js. */
+  async shop(browser, base) {
+    const s = scenario('shop'), origin = new URL(base).origin, KEY = 'prismtag2:profile';
+    const load = (rel) => import(pathToFileURL(path.join(ROOT, rel)).href);
+    const econ = await load('src/core/economy.js'), K = await load('src/core/const.js');
+    const fmt = (n) => Math.round(n).toLocaleString('en-US');
+    const p = await newPage(browser, { w: 844, h: 390, touch: true }), page = p.page;
+    const boot = async (pg, q = '') => { await pg.goto(base + '&seed=5' + q); await pg.waitForFunction(() => window.__pt && window.__pt.ready, null, { timeout: 25000 }); await pg.evaluate(installHelpers); await sleep(500); };
+    const prof = (pg = page) => pg.evaluate(() => JSON.parse(JSON.stringify(window.__pt.G.profile)));
+    const text = (sel, pg = page) => pg.evaluate((q) => { const e = document.querySelector(q); return e ? e.textContent.replace(/\s+/g, ' ').trim() : null; }, sel);
+    const has = (sel, pg = page) => pg.evaluate((q) => { const e = document.querySelector(q); return !!e && !e.hidden && e.getClientRects().length > 0; }, sel);
+    /** A real tap: the control must be on screen and not covered. Returns false (and the checks that follow fail) when it is not. */
+    const tap = async (sel, pg = page) => { try { await pg.click(sel, { timeout: 6000 }); await sleep(300); return true; } catch (e) { s.notes.push('could not tap ' + sel + ': ' + String(e.message).split('\n')[0]); return false; } };
+    /** A finger on a control that says it is locked (aria-disabled, so page.click would wait for ever): scroll to it,
+     *  make sure nothing covers its middle, and touch it there. */
+    const poke = async (sel) => {
+      const at = await page.evaluate((q) => {
+        const e = document.querySelector(q); if (!e) return null;
+        e.scrollIntoView({ block: 'center', inline: 'center' });
+        const r = e.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2, top = document.elementFromPoint(x, y);
+        return { x, y, open: !!top && (top === e || e.contains(top)) };
+      }, sel);
+      if (!at || !at.open) { s.notes.push('could not touch ' + sel + ': ' + (at ? 'something covers it' : 'not there')); return false; }
+      await page.touchscreen.tap(at.x, at.y); await sleep(350);
+      return true;
+    };
+    const level = (q) => K.levelForXp(q.xp || 0);
+    /** Change the save with the game closed (another page of the same site), then boot the game on it. */
+    const editSave = async (fn, q) => {
+      await page.goto(origin + '/package.json');
+      const save = JSON.parse(await page.evaluate((k) => window.localStorage.getItem(k), KEY));
+      fn(save);
+      await page.evaluate(([k, v]) => window.localStorage.setItem(k, v), [KEY, JSON.stringify(save)]);
+      await boot(page, q);
+    };
+    const openShop = async (tab) => { if (!(await has('#shopTabs'))) await tap('#btnShop'); if (tab) await tap('#shopTab-' + tab); };
+    const closeShop = async () => { if (await has('#shopTabs')) await tap('.sc-m-shop .sc-x'); };
+    const buyHere = async (id) => { const sel = '#shopItem-' + id.replace(/:/g, '-') + ' .sh-act'; return (await tap(sel)) && (await has('#shopBuy')) && (await tap('#shopBuy')); };
+    const endMatch = async (pg = page) => { await pg.evaluate(() => { const H = window.__pt.mods.Host.H; H.endsAt = H.now + 1.5; }); return until(pg, () => window.__pt.G.phase === 'end', null, 30000); };
+    const home = async () => { await page.evaluate(() => window.__pt.mods.Flow.leave()); await until(page, () => window.__pt.G.phase === 'home', null, 8000); await sleep(400); };
+
+    // ---- 1. a new player: 300 cash, no store, the daily reward waits
+    await boot(page);
+    const p0 = await prof();
+    s.check('a new player starts with 300 cash', p0.cash === 300 && econ.START_CASH === 300, p0.cash);
+    s.check('home shows the wallet', (await text('#walletCash')) === '300', await text('#walletCash'));
+    s.check('no real-money store and no code field by default', await page.evaluate(() => { const P = window.__pt.mods.Pay; return !P.enabled && !P.canRedeem && P.products().length === 0; }), null);
+    s.check('the daily reward waits: card ready, dot on Shop', await page.evaluate(() => document.getElementById('dailyClaim').getAttribute('aria-disabled') === 'false' && !document.querySelector('#btnShop .sc-dot').hidden), await text('#dailyClaim'));
+    await s.shot(page, 'home');
+    await tap('#dailyClaim');
+    const p1 = await prof();
+    s.check('the daily reward pays day 1 once', p1.cash === 300 + econ.DAILY[0], p1.cash);
+    await page.click('#dailyClaim', { timeout: 3000, force: true }).catch(() => {}); await sleep(300);
+    const p1b = await prof();
+    s.check('a second tap pays nothing', p1b.cash === p1.cash && (await text('#walletCash')) === fmt(p1.cash), [p1b.cash, await text('#walletCash')]);
+    s.check('the card says it is claimed and the dot is gone', await page.evaluate(() => document.getElementById('dailyClaim').getAttribute('aria-disabled') === 'true' && document.querySelector('#btnShop .sc-dot').hidden) && /claimed/i.test(await text('#dailyClaim')), await text('#dailyClaim'));
+    await s.shot(page, 'home-claimed');
+
+    // ---- 2. a practice match pays cash and XP: exactly what G.result.pay says, and the end screen shows it
+    s.check('practice starts', await practice(page, { mode: 'ffa', botCount: 3, botLevel: 1, mins: 3 }), (await info(page)).phase);
+    s.check('a fresh player carries the two free blasters at Mk I', await page.evaluate(() => { const g = window.__pt.G.self; return g.slots.join() === 'pulse,scatter' && g.marks.pulse === 1 && g.ammo.pulse === window.__pt.C.gunAt('pulse', 1).mag; }), null);
+    await page.evaluate(() => window.__t.autoplay(true, { spin: true }));
+    await sleep(9000);
+    const ended = await endMatch();
+    await page.evaluate(() => window.__t.autoplay(false)); await sleep(900);
+    const pay = await page.evaluate(() => (window.__pt.G.result ? window.__pt.G.result.pay : null)), p2 = await prof();
+    s.check('the match ends with a pay record', ended && !!pay && pay.cash.gained >= econ.CASH.played && pay.xp.gained >= K.XP.played, pay);
+    if (pay) {
+      const sum = pay.cash.parts.reduce((a, x) => a + x.cash, 0) + pay.levels.reduce((a, x) => a + x.cash, 0) + pay.tasks.reduce((a, x) => a + x.cash, 0) + pay.bonus;
+      s.check('cash rose by exactly what the pay record says', p2.cash - p1.cash === pay.cash.gained && pay.cash.before === p1.cash && pay.cash.after === p2.cash && sum === pay.cash.gained, { before: p1.cash, after: p2.cash, pay: pay.cash, sum });
+      s.check('XP rose by exactly what the pay record says', p2.xp - p1.xp === pay.xp.gained && pay.xp.after === p2.xp, { before: p1.xp, after: p2.xp, pay: pay.xp });
+      const cashBox = await text('.sc-end .sc-cash'), gain = await text('.sc-end .sc-cash .sc-cash-gain');
+      s.check('end screen shows the cash earned and the new balance', gain === '+' + fmt(pay.cash.gained) && (await text('#endCash')) === fmt(p2.cash), [gain, await text('#endCash')]);
+      s.check('end screen lists where the cash came from', pay.cash.parts.every((x) => (cashBox || '').includes(x.label + ' +' + fmt(x.cash))) && pay.levels.every((l) => (cashBox || '').includes('Level ' + l.level + ' reward +' + fmt(l.cash))), cashBox);
+      s.check('end screen shows the XP earned', (await text('.sc-end .sc-xp:not(.sc-cash) .sc-xp-gain')) === '+' + fmt(pay.xp.gained), await text('.sc-end .sc-xp:not(.sc-cash) .sc-xp-gain'));
+      s.check('no ad offer while ads are off', !(await has('#btnAdCash')), null);
+    }
+    await s.shot(page, 'end');
+    await tap('#btnLeave');
+    s.check('Leave goes home', await until(page, () => window.__pt.G.phase === 'home', null, 8000), (await info(page)).phase);
+    await sleep(400);
+
+    // ---- 3. the shop opens from home; what cannot be bought says why
+    await tap('#btnShop');
+    const tabs = await page.evaluate(() => [...document.querySelectorAll('#shopTabs > *')].map((b) => b.getAttribute('data-v')));
+    s.check('the shop opens from the home screen with its five tabs', tabs.join() === 'blasters,finishes,beams,boosts,cash' && (await text('#shopCash')) === fmt(p2.cash), [tabs, await text('#shopCash')]);
+    await s.shot(page, 'shop-blasters');
+    s.check('test premise: the player is below level 4 after one short match', level(p2) < 4, level(p2));
+    const lockL = await text('#shopItem-b-longshot .sh-act');
+    await poke('#shopItem-b-longshot .sh-act');
+    const noteL = await text('.sh-note'), p3 = await prof();
+    s.check('a level-locked blaster says the level and cannot be bought', lockL === 'Level 4' && /opens at level 4/.test(noteL || '') && !(await has('#shopBuy')) && !p3.own['b:longshot'] && p3.cash === p2.cash, [lockL, noteL]);
+    await s.shot(page, 'shop-locked-level');
+    await tap('#shopTab-finishes');
+    const short = econ.item('f:prism').price - p2.cash, lockC = await text('#shopItem-f-prism .sh-act');
+    await poke('#shopItem-f-prism .sh-act');
+    const noteC = await text('.sh-note'), p3b = await prof();
+    s.check('an item that costs too much says how much is missing and cannot be bought', lockC === fmt(short) + ' more cash' && (noteC || '').includes(fmt(short) + ' more cash') && !(await has('#shopBuy')) && !p3b.own['f:prism'] && p3b.cash === p2.cash, [lockC, noteC]);
+    await s.shot(page, 'shop-locked-cash');
+
+    // ---- 4. cash and XP for the rest of the walk go into the save before boot (economy.grant; XP of level 3)
+    await editSave((q) => { econ.grant(q, { cash: 6000 }, Date.now(), 'test'); q.xp = Math.max(q.xp, K.xpForLevel(3)); });
+    const p4 = await prof();
+    s.check('the save survives a reload: cash, level 3, and the daily reward stays claimed', p4.cash === p2.cash + 6000 && level(p4) === 3 && await page.evaluate(() => document.getElementById('dailyClaim').getAttribute('aria-disabled') === 'true'), [p4.cash, level(p4)]);
+
+    // a finish: bought (asks once), then worn, and the hello carries it
+    await openShop('finishes');
+    await tap('#shopItem-f-frost .sh-act');
+    const ask = await text('#shopSheetTitle');
+    await s.shot(page, 'shop-confirm');
+    await tap('#shopBuy');
+    const p5 = await prof();
+    s.check('buying a finish asks once and charges its price', /^Buy the Frost finish for 800\?$/.test(ask || '') && p5.own['f:frost'] === true && p5.cash === p4.cash - 800 && p5.skin === 'stock' && (await text('#shopCash')) === fmt(p5.cash), [ask, p5.cash, p5.skin]);
+    await tap('#shopItem-f-frost .sh-act');
+    const p5b = await prof(), hello1 = await page.evaluate(() => window.__pt.mods.Client.hello());
+    s.check('the finish is worn and the next hello carries it', p5b.skin === 'frost' && hello1.skin === 'frost' && (await text('#shopItem-f-frost .sh-act')) === 'Equipped', [p5b.skin, hello1.skin]);
+    const helloBad = await page.evaluate(() => { const q = JSON.parse(JSON.stringify(window.__pt.G.profile)); return q.own['f:prism'] === true; });
+    s.check('the hello only names what the profile owns', !helloBad && hello1.slots.join() === 'pulse,scatter' && hello1.mk.join() === '1,1' && hello1.beam === 'stock', hello1);
+
+    // the Volt: level 2 and 1,200 cash; bought, put in slot 1, and the next match starts with it
+    await tap('#shopTab-blasters');
+    const boughtVolt = await buyHere('b:volt'), p6 = await prof();
+    s.check('at level 3 the Volt is bought for 1,200', boughtVolt && p6.own['b:volt'] === true && p6.cash === p5.cash - econ.item('b:volt').price, [boughtVolt, p6.cash]);
+    await tap('#shopItem-b-volt .sh-act');
+    await s.shot(page, 'shop-slot');
+    await tap('#shopSlot1');
+    const p6b = await prof();
+    s.check('the Volt goes into slot 1', p6b.slots.join() === 'volt,scatter', p6b.slots);
+    await closeShop();
+    s.check('practice starts with the Volt', await practice(page, { mode: 'ffa', botCount: 1, botLevel: 1, mins: 3 }), (await info(page)).phase);
+    await sleep(600);
+    const m1 = await page.evaluate(() => { const pt = window.__pt, g = pt.G.self, me = pt.G.players.get(pt.G.meId), h = pt.mods.Host.H.players.get(pt.G.meId); return { weapon: g.weapon, ammo: g.ammo.volt, mk: g.marks.volt, skin: me && me.skin, hostSkin: h && h.skin, hud: document.getElementById('hudWeapon').textContent, hudMag: document.getElementById('hudMagMax').textContent }; });
+    s.check('the match starts with the Volt in hand and its magazine from gunAt', m1.weapon === 'volt' && m1.ammo === K.gunAt('volt', 1).mag && m1.mk === 1 && /volt/i.test(m1.hud) && String(m1.hudMag).includes(String(K.gunAt('volt', 1).mag)), m1);
+    s.check('the host and my player view carry the finish', m1.skin === 'frost' && m1.hostSkin === 'frost', m1);
+    await home();
+
+    // Mk II: the card shows the new numbers
+    await openShop('blasters');
+    const stats = () => page.evaluate(() => [...document.querySelectorAll('#shopItem-b-volt .sc-bar-v')].map((e) => e.textContent.trim()));
+    const st1 = await stats(), name1 = await text('#shopItem-b-volt .sh-card-n');
+    await tap('#shopItem-m-volt-2 .sh-act');
+    const askUp = await text('#shopSheetTitle');
+    await tap('#shopBuy');
+    const p7 = await prof(), st2 = await stats(), name2 = await text('#shopItem-b-volt .sh-card-n'), g1 = K.gunAt('volt', 1), g2 = K.gunAt('volt', 2);
+    s.check('the Mk II upgrade is bought for 2,500', /^Upgrade to Volt Mk II for 2,500\?$/.test(askUp || '') && p7.marks.volt === 2 && p7.cash === p6.cash - K.MARKS[2].price, [askUp, p7.marks, p7.cash]);
+    s.check('the card shows the Mk II name and numbers', name1 === 'Volt Mk I' && name2 === 'Volt Mk II' && st1[2] === String(g1.mag) && st2[2] === String(g2.mag) && st1[3] === g1.reload + ' s' && st2[3] === g2.reload + ' s' && st1[0] !== st2[0] && g2.mag > g1.mag && g2.dmg > g1.dmg, [name1, st1, name2, st2]);
+    await s.shot(page, 'shop-upgraded');
+
+    // a boost: bought three times (asks only the first time), switched on, used up once per match that starts
+    await tap('#shopTab-boosts');
+    const b1 = await buyHere('x:armor');
+    await tap('#shopItem-x-armor .sh-act'); const askAgain = await has('#shopBuy');
+    await tap('#shopItem-x-armor .sh-act');
+    await tap('#shopUse-armor');
+    const p8 = await prof(), hello2 = await page.evaluate(() => window.__pt.mods.Client.hello());
+    s.check('three Armor boosts are bought and one is switched on', b1 && !askAgain && p8.boosts.armor === 3 && p8.use.join() === 'armor' && p8.cash === p7.cash - 3 * K.BOOSTS.armor.price && hello2.use.join() === 'armor' && hello2.mk.join() === '2,1', [p8.boosts, p8.use, p8.cash, hello2]);
+    await s.shot(page, 'shop-boosts');
+    await closeShop();
+    s.check('practice starts with the boost', await practice(page, { mode: 'ffa', botCount: 1, botLevel: 1, mins: 3 }), (await info(page)).phase);
+    const shielded = await until(page, () => window.__pt.G.self.shield === 30, null, 4000);
+    const m2 = await page.evaluate(() => { const pt = window.__pt, g = pt.G.self, h = pt.mods.Host.H.players.get(pt.G.meId); return { boosts: g.boosts.slice(), shield: g.shield, hostShield: h && h.shield, stock: pt.G.profile.boosts.armor, ammo: g.ammo.volt, mk: g.marks.volt, hudMark: document.getElementById('hudMark').textContent }; });
+    s.check('the armed boost is used up once when the match starts', m2.stock === 2 && m2.boosts.join() === 'armor', m2);
+    s.check('Armor is there: +30 shield at spawn', shielded && m2.hostShield === K.BOOSTS.armor.shield, m2);
+    s.check('the match starts with the Mk II magazine', m2.ammo === g2.mag && m2.mk === 2 && /II/.test(m2.hudMark || ''), m2);
+    await s.shot(page, 'play-boost');
+    await sleep(2500);
+    s.check('nothing more is used up while the match runs', (await prof()).boosts.armor === 2, (await prof()).boosts);
+    s.check('the boosted match ends', await endMatch(), (await info(page)).phase);
+    await sleep(600);
+    s.check('the boost is still used up only once at the end screen', (await prof()).boosts.armor === 2, (await prof()).boosts);
+    await tap('#btnAgain');
+    s.check('Play again starts the next match', await until(page, () => window.__pt.G.phase === 'play', null, 20000), (await info(page)).phase);
+    await sleep(500);
+    s.check('the next match uses up one more, not two', (await prof()).boosts.armor === 1 && await page.evaluate(() => window.__pt.G.self.boosts.join() === 'armor'), (await prof()).boosts);
+    await home();
+
+    // ---- 5. the sandbox store (window.__ptPayTest set before boot) sells a pack and the cash arrives
+    await page.addInitScript(() => { window.__ptPayTest = true; });
+    await boot(page);
+    const p9 = await prof();
+    await openShop('cash');
+    const packs = await page.evaluate(() => [...document.querySelectorAll('.sh-pack')].map((e) => e.id));
+    s.check('with the test flag the store lists its packs', await page.evaluate(() => window.__pt.mods.Pay.provider === 'test') && packs.length === econ.PRODUCTS.length, packs);
+    await s.shot(page, 'shop-cash-store');
+    await tap('#shopPack-cash1 .sh-act');
+    const askPack = await text('#shopSheetTitle');
+    await tap('#shopBuy'); await sleep(400);
+    const p10 = await prof();
+    s.check('the store sells a pack and the cash arrives', /^Buy Stack for \$0\.99\?$/.test(askPack || '') && p10.cash === p9.cash + econ.product('cash1').give.cash && (await text('#shopCash')) === fmt(p10.cash), [askPack, p9.cash, p10.cash, await text('.sh-note')]);
+
+    // ---- 6. a redeem code signed with a fresh key pair: once, and refused the second time
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pt-codes-'));
+    let code = null, pub = null;
+    try {
+      execFileSync('node', [path.join(ROOT, 'tools/codes.cjs'), 'keys', dir], { stdio: 'pipe' });
+      pub = JSON.parse(fs.readFileSync(path.join(dir, 'public.jwk'), 'utf8'));
+      code = (/^Code: (\S+)$/m.exec(execFileSync('node', [path.join(ROOT, 'tools/codes.cjs'), 'make', path.join(dir, 'private.jwk'), 'cash2', '1'], { encoding: 'utf8' })) || [])[1] || null;
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    s.check('tools/codes.cjs makes a key pair and a code', !!pub && !!code && code.startsWith('PT1.'), code ? code.slice(0, 12) + '…' : null);
+    // The owner pastes the public key into PAY.keys before a build; the test does the same on the running page.
+    await closeShop();
+    await page.evaluate(async (k) => { const pt = window.__pt; pt.C.PAY.keys = [k]; pt.mods.Pay.init(pt.ctx); await pt.mods.Pay.ready; }, pub);
+    await openShop('cash');
+    s.check('with a public key the code field shows', await has('#shopCode') && await has('#shopRedeem'), null);
+    const redeem = async () => { await page.fill('#shopCode', code || ''); await tap('#shopRedeem'); await sleep(500); return text('.sh-note'); };
+    const note1 = await redeem(), p11 = await prof();
+    s.check('the code redeems once', p11.cash === p10.cash + econ.product('cash2').give.cash && /Case: \+24,000 cash/.test(note1 || ''), [p10.cash, p11.cash, note1]);
+    const note2 = await redeem(), p12 = await prof();
+    s.check('the same code is refused the second time', p12.cash === p11.cash && /already used/.test(note2 || ''), [p12.cash, note2]);
+    await s.shot(page, 'shop-code-used');
+    await closeShop();
+
+    // ---- 7. two tabs: Fair play makes the Mk II Volt deal stock damage; without it the upgrade counts
+    await boot(page, '&local=1');
+    await page.evaluate(() => { window.__pt.G.profile.name = 'ALPHA'; });
+    let lobby = null;
+    try { lobby = await page.evaluate(() => window.__pt.mods.Flow.host({ mode: 'ffa', world: 'sim', mins: 3 })); } catch (e) { s.notes.push('host: ' + e.message); }
+    s.check('host opens a lobby', /^[A-Z]{4}$/.test(lobby || ''), lobby);
+    const guest = await p.ctx.newPage(), gerr = [];
+    guest.on('pageerror', (e) => gerr.push(String(e.message || e)));
+    await guest.addInitScript((k) => { try { window.localStorage.removeItem(k); } catch (e) { /* none */ } }, KEY);   // the guest is somebody else: a new profile
+    await boot(guest, '&local=1');
+    await guest.evaluate(() => { window.__pt.G.profile.name = 'BRAVO'; });
+    try { await guest.evaluate((c) => window.__pt.mods.Flow.join(c), lobby); } catch (e) { s.notes.push('join: ' + e.message); }
+    s.check('the guest joins', await until(page, () => window.__pt.G.lobby.players.length === 2, null, 30000) && await until(guest, () => window.__pt.G.phase === 'lobby' && window.__pt.G.lobby.players.length === 2, null, 15000), null);
+    await page.bringToFront(); await sleep(500);
+    const row = await guest.evaluate(() => { const r = window.__pt.G.lobby.players.find((q) => q.host); return r ? { skin: r.skin, mk: r.mk, level: r.level } : null; });
+    s.check('the guest sees the host’s finish, mark and level in the lobby', !!row && row.skin === 'frost' && row.mk === 2 && row.level === 3, row);
+    const gid = await guest.evaluate(() => window.__pt.G.meId), armor0 = (await prof()).boosts.armor;
+    /** One duel: both stand 6 m apart, the host fires a few Volt rounds at the guest's body. Returns the damage per hit the host really dealt. */
+    const duel = async () => {
+      const pair = await page.evaluate(() => window.__t.openPair(6));
+      await page.evaluate(([q, id]) => { const H = window.__pt.mods.Host; H._place(id, q.x, q.z, 180); H._place(window.__pt.G.meId, q.x2, q.z2, 0); }, [pair, gid]);
+      await until(guest, (q) => Math.hypot(window.__pt.G.self.x - q.x, window.__pt.G.self.z - q.z) < 0.6, pair, 15000);
+      await sleep(3200);                                            // spawn protection ends
+      return page.evaluate(async (id) => {
+        const pt = window.__pt, G = pt.G, rec = pt.mods.Host.H.players.get(id), hits = [], on = (e) => { if (e.mine && e.to === id) hits.push(e.zone); };
+        const hp0 = rec.hp, sh0 = rec.shield, off = pt.bus.on('damage', on);
+        for (let i = 0; i < 6 && rec.alive; i++) { const v = G.players.get(id); window.__t.aimAt(v.rx, 1.0, v.rz); pt.mods.Client.fire(); await new Promise((r) => setTimeout(r, 260)); }
+        await new Promise((r) => setTimeout(r, 500));
+        off();
+        return { n: hits.length, zones: hits.join(), hp0, sh0, hp: rec.hp, per: hits.length ? (hp0 - rec.hp) / hits.length : 0, weapon: G.self.weapon, alive: rec.alive };
+      }, gid);
+    };
+    const near = (a, b) => Math.abs(a - b) < 1e-6;
+
+    // Fair play on, through the host's switch
+    await tap('#lbFair');
+    const fairOn = await until(guest, () => window.__pt.G.set.fair === true, null, 8000);
+    s.check('the host switches Fair play on and the guest sees it', fairOn && await page.evaluate(() => document.getElementById('lbFair').getAttribute('aria-checked') === 'true') && /On/.test((await text('#lbFairNote', guest)) || ''), await text('#lbFairNote', guest));
+    await s.shot(page, 'lobby-fair-host');
+    await guest.bringToFront(); await sleep(300); await s.shot(guest, 'lobby-fair-guest'); await page.bringToFront();
+    await page.evaluate(() => window.__pt.mods.Flow.start());
+    s.check('both reach play (fair)', await until(page, () => window.__pt.G.phase === 'play', null, 20000) && await until(guest, () => window.__pt.G.phase === 'play', null, 20000), null);
+    await sleep(700);
+    const f1 = await page.evaluate(() => { const g = window.__pt.G.self; return { mk: g.marks.volt, ammo: g.ammo.volt, boosts: g.boosts.slice(), shield: g.shield, stock: window.__pt.G.profile.boosts.armor }; });
+    const seenF = await guest.evaluate(() => { const v = window.__pt.G.players.get('host'); return v ? { mk: v.mk, skin: v.skin, w: v.w } : null; });
+    s.check('fair match: the Volt is Mk I for its owner and for the guest', f1.mk === 1 && f1.ammo === g1.mag && !!seenF && seenF.mk === 1 && seenF.w === 'volt' && seenF.skin === 'frost', [f1, seenF]);
+    s.check('fair match: the armed Armor is neither applied nor used up', f1.boosts.length === 0 && f1.shield === 0 && f1.stock === armor0, f1);
+    const dF = await duel();
+    s.check('fair match: the upgraded Volt deals stock damage', dF.n >= 3 && dF.sh0 === 0 && /^(body,?)+$/.test(dF.zones) && near(dF.per, g1.dmg), dF);
+    s.check('the fair match ends for both', await endMatch() && await until(guest, () => window.__pt.G.phase === 'end', null, 15000), null);
+    await sleep(700);
+    const gpay = await guest.evaluate(() => (window.__pt.G.result ? window.__pt.G.result.pay : null));
+    s.check('a match with a friend pays the Friends bonus', !!gpay && gpay.cash.parts.some((x) => x.label === 'Friends bonus' && x.cash > 0) && (await prof(guest)).cash === 300 + gpay.cash.gained, gpay && gpay.cash);
+    await s.shot(guest, 'end-guest');
+
+    // Rematch without Fair play: now the upgrade and the boost count
+    await tap('#btnAgain');
+    s.check('Play again returns both to the lobby', await until(page, () => window.__pt.G.phase === 'lobby', null, 10000) && await until(guest, () => window.__pt.G.phase === 'lobby', null, 10000), null);
+    await sleep(600);
+    await tap('#lbFair');
+    s.check('Fair play goes off for both', await until(guest, () => window.__pt.G.set.fair === false, null, 8000) && /Off/.test((await text('#lbFairNote', guest)) || ''), await text('#lbFairNote', guest));
+    await page.evaluate(() => window.__pt.mods.Flow.start());
+    s.check('both reach play (upgrades on)', await until(page, () => window.__pt.G.phase === 'play', null, 20000) && await until(guest, () => window.__pt.G.phase === 'play', null, 20000), null);
+    await until(page, () => window.__pt.G.self.shield === 30, null, 4000);
+    const f2 = await page.evaluate(() => { const g = window.__pt.G.self; return { mk: g.marks.volt, ammo: g.ammo.volt, boosts: g.boosts.slice(), shield: g.shield, stock: window.__pt.G.profile.boosts.armor || 0 }; });
+    const seenU = await guest.evaluate(() => { const v = window.__pt.G.players.get('host'); return v ? { mk: v.mk, shield: v.shield } : null; });
+    s.check('upgrades on: the Volt is Mk II with its bigger magazine, for its owner and for the guest', f2.mk === 2 && f2.ammo === g2.mag && !!seenU && seenU.mk === 2, [f2, seenU]);
+    s.check('upgrades on: Armor is used up once and applied', f2.stock === armor0 - 1 && f2.boosts.join() === 'armor' && f2.shield === 30, f2);
+    const dU = await duel();
+    s.check('upgrades on: the Mk II Volt deals Mk II damage', dU.n >= 3 && dU.sh0 === 0 && /^(body,?)+$/.test(dU.zones) && near(dU.per, g2.dmg) && g2.dmg > g1.dmg, dU);
+    await s.shot(page, 'duel-host');
+
+    s.clean(p, await info(page));
+    s.check('guest has no errors', !gerr.length && !(await info(guest)).errors.length, [gerr, (await info(guest)).errors]);
+    await p.ctx.close(); return s;
+  },
 };
 
 (async () => {
   if (!flag('no-build')) execFileSync('node', [path.join(ROOT, 'build.cjs')], { stdio: 'inherit' });
   fs.mkdirSync(SHOTS, { recursive: true });
   const srv = await startServer(0), base = srv.url + '/dist/index.html?test=1';
-  const all = ['boot', 'ffa', 'team', 'zone', 'horde', 'touch', 'desktop', 'sizes', 'mp', 'end'];
+  const all = ['boot', 'ffa', 'team', 'zone', 'horde', 'touch', 'aim', 'desktop', 'sizes', 'mp', 'end', 'shop'];
   const list = wanted.length ? wanted : all;
   const needNet = list.includes('mpnet');
   const browser = await chromium.launch({ args: ARGS, proxy: needNet && process.env.HTTPS_PROXY ? { server: process.env.HTTPS_PROXY } : undefined });

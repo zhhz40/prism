@@ -74,6 +74,13 @@ function helpers() {
   bus.on('kill', (p) => { if (p && p.mine) mine.kills++; if (p && p.me) mine.deaths++; });
   bus.on('damage', (p) => { if (p && p.me) mine.hurt++; });
   const toasts = []; bus.on('toast', (p) => { toasts.push(p && p.text); });
+  const foe = { shots: 0, near: 0 };                                        // drone trigger pulls, and those aimed my way
+  bus.on('shot', (p) => {
+    if (!p || p.mine || !p.o || !p.d) return;
+    foe.shots++;
+    const ex = G.self.x - p.o[0], ez = G.self.z - p.o[2], along = ex * p.d[0] + ez * p.d[2];
+    if (along > 0 && Math.abs(ex * p.d[2] - ez * p.d[0]) < 2.5) foe.near++;  // the shot passes within 2.5 m of me
+  });
   const wrap = (d) => ((d % 360) + 540) % 360 - 180;
   /** Where a world point (bearing/pitch from my eye, metres away) lands on the stage, per the engine. */
   function project(bearing, pitch, dist) {
@@ -111,7 +118,7 @@ function helpers() {
     cam: (() => { const v = document.getElementById('cam'); return v ? { w: v.videoWidth, h: v.videoHeight, paused: v.paused } : null; })(),
     bodyAr: document.body.classList.contains('ar'), fov: G.cfg.arFov,
   });
-  window.__a = { mine, project, hunt, state, wrap };
+  window.__a = { mine, foe, project, hunt, state, wrap };
   return true;
 }
 
@@ -225,11 +232,17 @@ const SC = {
       a = await st(p.page);
       s.check('aiming the phone at a drone and firing hits it', hit, a.mine);
       s.check('a drone can be tagged', tag, a.mine);
-      const hurt = await until(p.page, () => window.__a.mine.hurt > 0, null, 30000);   // rookies need a moment to find their aim
+      // Rookies in the real world land about one shot in twenty, and a drone that keeps getting tagged starts over
+      // far away with an unsteady aim. So: they must be shooting my way while I fight, and once I stop shooting
+      // (all three alive, closing in, aim settling: about one hit every 6 s) I must get hurt. 60 s leaves no room
+      // for luck; the wait ends at the first hit.
+      const foe = await p.page.evaluate(() => ({ ...window.__a.foe }));
+      s.check('drones shoot at me while I fight', foe.near >= 5, foe);
+      await p.page.evaluate(() => window.__a.hunt(false));
+      const hurt = await until(p.page, () => window.__a.mine.hurt > 0, null, 60000);
       a = await st(p.page);
       s.check('drones fight back', hurt, a.mine.hurt);
       s.check('I stay at the anchor', Math.hypot(a.self.x, a.self.z) < 0.5, a.self);
-      await p.page.evaluate(() => window.__a.hunt(false));
       await s.shot(p.page, 'late');
     }
     s.check('no errors', !a.errors.length && !p.errors.length, [a.errors, p.errors]);
@@ -371,7 +384,9 @@ SC.vision = async (browser, base) => {
   return s;
 };
 
-(async () => {
+// tools/show.cjs borrows the fake phone and the scene clips for its pictures.
+module.exports = { fakePhone, helpers, clipFile, ARGS };
+if (require.main === module) (async () => {
   if (!argv.includes('--no-build')) execFileSync('node', [path.join(ROOT, 'build.cjs')], { stdio: 'inherit' });
   fs.mkdirSync(SHOTS, { recursive: true });
   const srv = await startServer(0), base = srv.url + '/dist/index.html?test=1';

@@ -1,8 +1,10 @@
 // Prism Tag v2 — authoritative match rules (SPEC 6.2, 7, 8). Pure logic: no DOM, no three.js, runs under node --test.
 // The host owns health, score, energy, gadgets, drops, objectives and the clock. Every client (the host's own one
 // included, through the Net loopback) sends poses and hit claims; what they see comes back as one snap + one ev a tick.
-import { VERSION, TICK_HZ, EYE, HEAD_Y, RULES, WEAPONS, DEFAULT_SLOTS, GADGETS, MODES, MODE_IDS, BOT_NAMES, STREAKS, DROPS, SKINS } from '../core/const.js';
-import * as Arena from '../core/arena.js';
+import { VERSION, TICK_HZ, EYE, HEAD_Y, RULES, WEAPONS, DEFAULT_SLOTS, GADGETS, MODES, MODE_IDS, BOT_NAMES, STREAKS, DROPS, SKINS, BEAM_IDS,
+  BOOSTS, SPACE_IDS, gunAt } from '../core/const.js';
+import { MAX_ARMED } from '../core/economy.js';
+import * as RealArena from '../core/arena.js';
 import * as U from '../core/util.js';
 
 const STEP = 1 / TICK_HZ;
@@ -23,10 +25,13 @@ const GADGET_GAP = 0.35, SWAP_S = 0.35, TELL_GAP = 0.25, MED_SHIELD_S = 20, CORP
 const CHEST_Y = 1.1, BLAST_Y = 0.5;
 const OVER_MUL = DROPS.overcharge.mul;
 const PTS = { tag: 100, assist: 50, zone: 10, wave: 100 };
-const SET_KEYS = ['mode', 'mins', 'world', 'botCount', 'botLevel', 'hit'];
+const SET_KEYS = ['mode', 'mins', 'world', 'botCount', 'botLevel', 'hit', 'space', 'fair'];
 
+/** The geometry in use: core/arena.js, or ctx.Arena when the caller hands one in (tests stand blockers on the open range). */
+let Arena = RealArena;
 let ctx = null, gen = U.makeRng(1), events = [], M = freshMatch();
 let lastWall = null, acc = 0, stepN = 0, lobbyAt = 0, botSeq = 0, turretSeq = 0, dropSeq = 0, botErr = null;
+let matchN = 0;                           // matches started in this session: phase and end messages carry it
 
 /** Host state. One object for the whole session (the drone AI keeps a live reference through api.H). */
 const H = {
@@ -43,7 +48,7 @@ const H = {
   playAt: 0, endsAt: 0, result: null,
 };
 
-function defaultSet() { return { mode: 'ffa', mins: 5, world: 'sim', botCount: 3, botLevel: 2, hit: 'both' }; }
+function defaultSet() { return { mode: 'ffa', mins: 5, world: 'sim', botCount: 3, botLevel: 2, hit: 'both', space: 'yard', fair: false }; }
 function freshMatch() {
   return { firstTag: false, leader: null, oneMin: false, tenSec: false, dropAt: 0, queue: [], spawnAt: 0, waves: 0, ending: null, leftAt: 0 };
 }
@@ -92,12 +97,42 @@ function matchFields() {
     energy: RULES.energyStart, energyT: 0, k: 0, d: 0, a: 0, score: 0, obj: 0, streak: 0, best: 0, lives: 0, out: false,
     heads: 0, shots: 0, hits: 0, dmg: 0, tok: {}, tokAt: {}, ammo: {}, reloadUntil: 0, reloadW: null,
     swapUntil: 0, gadgetAt: 0, toldAt: { reload: -9, swap: -9 }, hurtBy: new Map(), lastKiller: null, removeAt: 0, hold: null,
-    hist: [], ads: false, pitch: 0 };
+    hist: [], ads: false, pitch: 0, boosts: [], paid: false, armor: 0 };
 }
-function loadWeapons(p) { p.w = p.slots[0]; p.ammo = {}; for (const w of p.slots) p.ammo[w] = WEAPONS[w].mag; }
+// ---------- loadout: upgrades and boosts (SPEC 12.4) ----------
+/** The upgrade mark a player's blaster counts as right now: drones are always Mk I, and so is everyone in a fair match. */
+function markOf(p, w) {
+  const i = p.bot || H.set.fair ? -1 : p.slots.indexOf(w), m = i < 0 || !Array.isArray(p.mk) ? 1 : p.mk[i];
+  return m === 2 || m === 3 ? m : 1;
+}
+/** A player's blaster numbers (damage, magazine, reload), upgrades included. Never read WEAPONS[id] for a player. */
+const gun = (p, w) => gunAt(w, markOf(p, w));
+const has = (p, boost) => p.boosts.includes(boost);
+const reloadTime = (p, w) => gun(p, w).reload * (has(p, 'hands') ? BOOSTS.hands.reload : 1);
+/** A boost list from the wire: known ids, each once, at most MAX_ARMED. */
+function cleanBoosts(list) {
+  const out = [];
+  if (Array.isArray(list)) for (const id of list) if (own(BOOSTS, id) && !out.includes(id) && out.length < MAX_ARMED) out.push(id);
+  return out;
+}
+/** Armor boost: bonus shield on top of whatever else is up. It lasts until it is shot away (or the player goes down). */
+function addArmor(p) {
+  if (!has(p, 'armor') || !p.alive) return;
+  p.shield += BOOSTS.armor.shield - p.armor; p.armor = BOOSTS.armor.shield;
+}
+/** {t:'boost', use} — the client's receipt: these boosts were used up on its profile for the match that is running.
+ *  One receipt per player and match. Only what was armed in the hello counts, and in a fair match only boosts that do
+ *  not touch the fight. Nothing is ever applied without a receipt. */
+function onBoost(p, m) {
+  if (!inMatch() || p.paid) return;
+  p.paid = true;
+  p.boosts = cleanBoosts(m.use).filter((id) => p.use.includes(id) && (!H.set.fair || BOOSTS[id].fair === true));
+  addArmor(p);
+}
+function loadWeapons(p) { p.w = p.slots[0]; p.ammo = {}; for (const w of p.slots) p.ammo[w] = gun(p, w).mag; }
 function newPlayer(id, over) {
-  const p = { id, pid: null, name: 'Player', team: 0, bot: 0, host: false, level: 1, skin: 'stock', wave: false,
-    slots: DEFAULT_SLOTS.slice(), w: DEFAULT_SLOTS[0], x: 0, z: 0, yaw: 0, fix: null, fixAt: -99, acc: 99,
+  const p = { id, pid: null, name: 'Player', team: 0, bot: 0, host: false, level: 1, skin: 'stock', beam: 'stock', wave: false,
+    slots: DEFAULT_SLOTS.slice(), mk: [1, 1], use: [], w: DEFAULT_SLOTS[0], x: 0, z: 0, yaw: 0, fix: null, fixAt: -99, acc: 99,
     seen: H.now, away: false, posAt: H.now, ai: null, ...matchFields(), ...over };
   loadWeapons(p);
   return p;
@@ -114,10 +149,14 @@ function cleanName(raw, id) {
   for (let n = 2; n < 30; n++) { const s = base.slice(0, 12).trim() + ' ' + n; if (!taken(s)) return s; }
   return base;
 }
+/** The loadout a hello announces. Nobody can check what a player owns (there is no server), so this only makes it
+ *  safe: two different known blasters, marks 1-3, a known finish and beam, at most two different known boosts. */
 function profileOf(m) {
   const ok = Array.isArray(m.slots) && m.slots.length === 2 && m.slots.every((w) => own(WEAPONS, w)) && m.slots[0] !== m.slots[1];
-  return { slots: ok ? m.slots.slice() : DEFAULT_SLOTS.slice(), skin: SKINS.some((s) => s.id === m.skin) ? m.skin : 'stock',
-    level: U.clamp(Math.round(num(m.level, 1)), 1, 99) };
+  const mark = (v) => (v === 2 || v === 3 ? v : 1), mk = ok && Array.isArray(m.mk) ? m.mk : [];
+  return { slots: ok ? m.slots.slice() : DEFAULT_SLOTS.slice(), mk: [mark(mk[0]), mark(mk[1])],
+    skin: SKINS.some((s) => s.id === m.skin) ? m.skin : 'stock', beam: BEAM_IDS.includes(m.beam) ? m.beam : 'stock',
+    use: cleanBoosts(m.use), level: U.clamp(Math.round(num(m.level, 1)), 1, 99) };
 }
 const teamSize = (t, skip) => everyone().filter((p) => p !== skip && !p.wave && p.team === t).length;
 const smallerTeam = (skip) => (teamSize(1, skip) <= teamSize(2, skip) ? 1 : 2);
@@ -165,6 +204,8 @@ function applyOption(set, key, v) {
   else if (key === 'botCount') { const n = Number(v); if (!Number.isFinite(n)) return false; set.botCount = U.clamp(Math.round(n), 0, RULES.maxPlayers - 1); }
   else if (key === 'botLevel') { const n = Number(v); if (!Number.isFinite(n)) return false; set.botLevel = U.clamp(Math.round(n), 1, 3); }
   else if (key === 'hit') { if (!['both', 'cam', 'gps'].includes(v)) return false; set.hit = v; }
+  else if (key === 'space') { if (!SPACE_IDS.includes(v)) return false; set.space = v; }
+  else if (key === 'fair') { if (typeof v !== 'boolean') return false; set.fair = v; }
   else return false;
   return true;
 }
@@ -185,7 +226,7 @@ function gpsSlack(p, most) {
   return a === null ? most : Math.min(a, most);
 }
 function pubPlayer(p) {
-  return { id: p.id, name: p.name, team: p.team, bot: p.bot, skin: p.skin, w: p.w, x: r2(p.x), z: r2(p.z), yaw: r1(p.yaw), pitch: r1(p.pitch),
+  return { id: p.id, name: p.name, team: p.team, bot: p.bot, skin: p.skin, beam: p.beam, mk: markOf(p, p.w), w: p.w, x: r2(p.x), z: r2(p.z), yaw: r1(p.yaw), pitch: r1(p.pitch),
     ads: !!p.ads, hp: p.alive ? Math.ceil(p.hp) : 0, alive: p.alive, guard: p.alive && H.now < p.guardUntil, shield: Math.round(p.shield),
     over: H.now < p.overUntil, energy: p.energy, k: p.k, d: p.d, a: p.a, score: p.score, streak: p.streak, lives: p.lives, away: p.away, acc: pubAcc(p) };
 }
@@ -200,8 +241,14 @@ function pubEnts() {
 }
 const leftNow = () => (H.phase === 'play' ? Math.max(0, H.endsAt - H.now) : H.phase === 'countdown' ? H.set.mins * 60 : 0);
 const snapMsg = () => ({ t: 'snap', left: r1(leftNow()), players: everyone().map(pubPlayer), ents: pubEnts(), score: { 1: H.score[1], 2: H.score[2] } });
-const phaseMsg = () => ({ t: 'phase', phase: H.phase, set: { ...H.set }, countdown: H.phase === 'countdown' ? r1(Math.max(0, H.playAt - H.now)) : 0,
-  origin: H.origin ? { lat: H.origin.lat, lon: H.origin.lon } : null });
+/** to: the player this copy is for (a hello answer). Someone whose boost receipt the host already holds for this
+ *  match is told so (boosts), so that a page that was reloaded does not use its boosts up a second time. */
+function phaseMsg(to) {
+  const m = { t: 'phase', phase: H.phase, n: matchN, set: { ...H.set }, countdown: H.phase === 'countdown' ? r1(Math.max(0, H.playAt - H.now)) : 0,
+    origin: H.origin ? { lat: H.origin.lat, lon: H.origin.lon } : null };
+  if (to && to.paid && inMatch()) m.boosts = to.boosts.slice();
+  return m;
+}
 function sendTick() {
   net().toAll(snapMsg());
   if (events.length) { const e = events; events = []; net().toAll({ t: 'ev', e }); }
@@ -226,7 +273,8 @@ function startState() {
   }
   return { ok: true, why: '' };
 }
-const lobbyRow = (p) => ({ id: p.id, name: p.name, team: p.team, bot: p.bot, host: p.host, fix: freshFix(p), level: p.level, skin: p.skin });
+const lobbyRow = (p) => ({ id: p.id, name: p.name, team: p.team, bot: p.bot, host: p.host, fix: freshFix(p), level: p.level, skin: p.skin,
+  beam: p.beam, mk: markOf(p, p.w) });
 function lobbyMsg() {
   const st = startState();
   return { t: 'lobby', set: { ...H.set }, players: everyone().filter((p) => !p.wave).map(lobbyRow), canStart: st.ok, why: st.why };
@@ -269,11 +317,12 @@ function onHello(id, m) {
     p.team = mode().teams ? smallerTeam(p) : 0;
   }
   if (fresh || H.phase === 'lobby') { Object.assign(p, profileOf(m)); p.name = cleanName(m.name, id); loadWeapons(p); }
+  else if (!p.paid) p.use = cleanBoosts(m.use);          // back mid-match without a receipt: what is armed now is what may be used
   if (pid) H.byPid.set(pid, id);
   p.seen = H.now; p.away = false;
   if (inMatch() && (fresh || back)) enterRunning(p, fresh);
   net().to(id, { t: 'welcome', id, ver: VERSION, set: { ...H.set }, phase: H.phase });
-  if (inMatch()) { net().to(id, phaseMsg()); net().to(id, snapMsg()); }
+  if (inMatch()) { net().to(id, phaseMsg(p)); net().to(id, snapMsg()); }
   else if (H.phase === 'lobby') pushLobby();
   else helloAtEnd(id, back);
 }
@@ -283,7 +332,7 @@ function onHello(id, m) {
 function helloAtEnd(id, back) {
   const played = !!H.result && H.result.board.some((r) => r.id === id);
   if (back || !played) net().to(id, lobbyMsg());
-  if (played) net().to(id, { t: 'end', result: H.result });
+  if (played) net().to(id, { t: 'end', n: matchN, result: H.result });
 }
 /** Someone joins or returns while the match is running. */
 function enterRunning(p, fresh) {
@@ -384,7 +433,7 @@ function spawnPoint(p) {
   for (let n = 0; n < 6; n++) { s = Arena.pickSpawn(H.world, p.team, threats, H.rng, H.centre); if (!crowded(p, s)) break; }
   return s;
 }
-/** Where a wave drone walks in from: a yard edge far from the humans and, when possible, out of their sight. */
+/** Where a wave drone walks in from: an edge of the range far from the humans and, when possible, out of their sight. */
 function edgeSpawn(p) {
   if (H.world !== 'sim') return Arena.pickSpawn('ar', 0, [], H.rng, H.centre);
   const hs = humans().filter((h) => h.alive);
@@ -399,9 +448,10 @@ function edgeSpawn(p) {
   return { x: best.x, z: best.z, yaw: U.bearing(best.x, best.z, 0, 0) };
 }
 function respawn(p) {
-  p.alive = true; p.hp = RULES.hp; p.shield = 0; p.shieldUntil = 0; p.blindUntil = 0; p.reloadUntil = 0; p.hurtBy.clear();
+  p.alive = true; p.hp = RULES.hp; p.shield = 0; p.armor = 0; p.shieldUntil = 0; p.blindUntil = 0; p.reloadUntil = 0; p.hurtBy.clear();
+  addArmor(p);
   p.guardUntil = Math.max(H.now, H.playAt) + RULES.spawnGuard;
-  if (p.bot) for (const w of p.slots) p.ammo[w] = WEAPONS[w].mag;
+  if (p.bot) for (const w of p.slots) p.ammo[w] = gun(p, w).mag;
   if (H.world === 'sim' || p.bot) { const s = spawnPoint(p); place(p, s.x, s.z, s.yaw); }
   else place(p, p.x, p.z, p.yaw);          // real people come back where they stand
   if (p.lives === 1) say('last_life', p.id);
@@ -427,7 +477,7 @@ function placeAll() {
       const ok = H.origin && freshFix(p), at = ok ? U.toArena(p.fix.lat, p.fix.lon, H.origin) : { x: 0, z: 0 };
       if (ok) { p.fixAt = p.fix.at; p.acc = p.fix.acc; }
       place(p, at.x, at.z, p.yaw);
-    } else if (H.set.mode === 'horde') {    // back to back in the middle of the yard
+    } else if (H.set.mode === 'horde') {    // back to back in the middle of the range
       const a = (hs.indexOf(p) / hs.length) * Math.PI * 2, c = Arena.collide('sim', Math.sin(a) * 2.2, -Math.cos(a) * 2.2);
       place(p, c.x, c.z, U.bearing(0, 0, c.x, c.z));
     } else {
@@ -476,7 +526,7 @@ function startMatch() {
   clearMatch(); H.gone.clear();
   H.world = H.set.world;
   setOrigin();
-  H.phase = 'countdown'; H.playAt = H.now + RULES.countdown;
+  H.phase = 'countdown'; H.playAt = H.now + RULES.countdown; matchN++;
   for (const p of everyone()) { resetForMatch(p); p.guardUntil = H.playAt + RULES.spawnGuard; }
   placeAll();
   net().toAll(phaseMsg());
@@ -520,7 +570,7 @@ function finish() {
   H.result = buildResult(M.ending);
   M.ending = null; events = []; H.fx.length = 0;
   H.phase = 'end'; lobbyAt = H.now;
-  net().toAll({ t: 'end', result: H.result });
+  net().toAll({ t: 'end', n: matchN, result: H.result });
 }
 
 // ---------- results ----------
@@ -597,7 +647,7 @@ function announceTag(killer, v, first) {
 }
 function down(v, by, src, head) {
   const killer = by && by !== v ? by : null, assists = [];
-  v.alive = false; v.hp = 0; v.d++; v.streak = 0; v.shield = 0; v.shieldUntil = 0; v.overUntil = 0; v.blindUntil = 0; v.ads = false;
+  v.alive = false; v.hp = 0; v.d++; v.streak = 0; v.shield = 0; v.armor = 0; v.shieldUntil = 0; v.overUntil = 0; v.blindUntil = 0; v.ads = false;
   v.respawnAt = H.now + RULES.respawn;
   for (const [id, t] of v.hurtBy) {
     const q = H.players.get(id);
@@ -630,6 +680,7 @@ function damage(from, to, amt, src, zone) {
   const absorbed = Math.min(to.shield, amt), taken = Math.min(to.hp, amt - absorbed);
   to.shield -= absorbed; to.hp -= taken;
   if (to.shield < 0.5) { to.shield = 0; to.shieldUntil = 0; }
+  if (to.armor > to.shield) to.armor = to.shield;         // a timed shield on top of the armor is shot away first
   if (from !== to) { to.hurtBy.set(from.id, H.now); from.dmg += absorbed + taken; }
   const dead = to.hp < 0.01;
   emit('dmg', { to: to.id, by: from.id, amt: Math.max(1, Math.round(amt)), src, zone, hp: dead ? 0 : Math.ceil(to.hp), absorbed: Math.round(absorbed) });
@@ -687,7 +738,7 @@ function shotEvent(p, w, d, hits, stop) {
 /** One trigger pull from a client: every pellet's claim is checked, damage is summed per target. */
 function onFire(p, m) {
   if (H.phase !== 'play' || M.ending || !p.alive) return;
-  const w = own(WEAPONS, m.w) && p.slots.includes(m.w) ? WEAPONS[m.w] : null;
+  const w = own(WEAPONS, m.w) && p.slots.includes(m.w) ? gun(p, m.w) : null;
   if (!w || !takeToken(p, w)) return;
   p.w = w.id; p.guardUntil = 0; p.shots++;
   const yaw = U.wrap360(num(m.yaw, p.yaw)), pitch = U.clamp(num(m.pitch, p.pitch), -89, 89), over = H.now < p.overUntil ? OVER_MUL : 1;
@@ -714,7 +765,7 @@ function onFire(p, m) {
 function tell(p, k, w) {
   if (H.now - p.toldAt[k] < TELL_GAP) return;
   p.toldAt[k] = H.now;
-  emit(k, { by: p.id, w });
+  emit(k, k === 'reload' ? { by: p.id, w, dur: r2(reloadTime(p, w)) } : { by: p.id, w });
 }
 function onReload(p, m) { if (H.phase === 'play' && p.alive && p.slots.includes(m.w)) tell(p, 'reload', m.w); }
 function onSwap(p, m) { if (inMatch() && p.alive && p.slots.includes(m.w)) { p.w = m.w; tell(p, 'swap', m.w); } }
@@ -722,10 +773,10 @@ function onSwap(p, m) { if (inMatch() && p.alive && p.slots.includes(m.w)) { p.w
 // ---------- what the drone AI may do (SPEC 6.3) ----------
 function botReload(bot) {
   if (H.phase !== 'play' || !bot || !bot.alive || bot.reloadUntil) return false;
-  const w = WEAPONS[bot.w];
+  const w = gun(bot, bot.w), dur = reloadTime(bot, w.id);
   if (bot.ammo[w.id] >= w.mag) return false;
-  bot.reloadUntil = H.now + w.reload; bot.reloadW = w.id;
-  emit('reload', { by: bot.id, w: w.id });
+  bot.reloadUntil = H.now + dur; bot.reloadW = w.id;
+  emit('reload', { by: bot.id, w: w.id, dur: r2(dur) });
   return true;
 }
 function botSwap(bot, id) {
@@ -739,7 +790,7 @@ function botSwap(bot, id) {
 function botFire(bot, a) {
   if (H.phase !== 'play' || M.ending || !bot || !bot.alive || !a) return false;
   if (a.w !== bot.w && bot.slots.includes(a.w)) { botSwap(bot, a.w); return false; }
-  const w = WEAPONS[bot.w];
+  const w = gun(bot, bot.w);
   if (!due(bot.swapUntil) || bot.reloadUntil) return false;
   if (bot.ammo[w.id] <= 0) { botReload(bot); return false; }
   if (!takeToken(bot, w)) return false;
@@ -770,8 +821,8 @@ const api = {
 };
 
 // ---------- gadgets ----------
-/** A legal ground spot for a thrown or placed gadget: pulled inside the gadget's range, out of boxes and into the
- *  yard (sim) or inside the play radius around the centre (real world). */
+/** A legal ground spot for a thrown or placed gadget: pulled inside the gadget's range, clear of anything
+ *  solid and inside the fence (sim), or inside the play radius around the centre (real world). */
 function spotFor(p, g, x, z, r) {
   if (!Number.isFinite(x) || !Number.isFinite(z)) return null;
   let dx = x - p.x, dz = z - p.z;
@@ -792,7 +843,7 @@ function useGadget(p, m) {
   if (g.aim === 'spot' && !spot) return false;
   p.energy -= g.cost; p.gadgetAt = H.now + GADGET_GAP;
   if (g.id === 'shield') {
-    p.shield = g.absorb; p.shieldUntil = H.now + g.dur;
+    p.shield = g.absorb + p.armor; p.shieldUntil = H.now + g.dur;
     emit('gadget', { by: p.id, g: g.id, dur: g.dur });
     return true;
   }
@@ -836,7 +887,7 @@ function callStrike(p, g, spot) {
   }
   if (!ownIn) say('strike_out', p.id);
 }
-/** An explosion: foes take U.blastDmg, the owner half of it, friends nothing. Boxes give shelter in the yard. */
+/** An explosion: foes take U.blastDmg, the owner half of it, friends nothing. Solid things give shelter on the range. */
 function blast(owner, src, x, y, z, radius, dmg) {
   const by = Math.max(y, BLAST_Y), open = (tx, ty, tz) => H.world !== 'sim' || Arena.los('sim', x, by, z, tx, ty, tz);
   for (const q of everyone()) {
@@ -961,7 +1012,7 @@ function takeDrop(p, d) {
   if (d.kind === 'energy') gain(p, k.give, 'drop');
   else if (d.kind === 'health') {
     p.hp = Math.min(RULES.hp, p.hp + k.heal);
-    p.shield = Math.max(p.shield, k.shield); p.shieldUntil = Math.max(p.shieldUntil, H.now + MED_SHIELD_S);
+    p.shield = Math.max(p.shield, k.shield + p.armor); p.shieldUntil = Math.max(p.shieldUntil, H.now + MED_SHIELD_S);
   } else p.overUntil = H.now + k.dur;
   emit('drop', { op: 'pick', id: d.id, kind: d.kind, x: r2(d.x), z: r2(d.z), by: p.id });
 }
@@ -985,7 +1036,7 @@ function tickDrops() {
 }
 
 // ---------- Hold The Zone ----------
-/** Mark a zone. The first one is the middle of the yard (fair to both spawns); later ones are somewhere else. */
+/** Mark a zone. The first one is the middle of the range (fair to both spawns); later ones are somewhere else. */
 function newZone(prev) {
   let at = { x: 0, z: 0 };
   if (H.world !== 'sim') {
@@ -1088,12 +1139,12 @@ function tickPlayers() {
       if (p.out || !due(p.respawnAt)) continue;
       respawn(p);
     }
-    if (p.shield > 0 && due(p.shieldUntil)) { p.shield = 0; p.shieldUntil = 0; }
+    if (p.shield > p.armor && due(p.shieldUntil)) { p.shield = p.armor; p.shieldUntil = 0; }   // the timed part ends, armor stays
     if (!p.away && p.energy < RULES.energyMax) {
       p.energyT += STEP;
       if (p.energyT >= RULES.energyEvery - 1e-6) { p.energyT = 0; gain(p, 1, 'time'); }
     }
-    if (p.reloadUntil && due(p.reloadUntil)) { p.ammo[p.reloadW] = WEAPONS[p.reloadW].mag; p.reloadUntil = 0; }
+    if (p.reloadUntil && due(p.reloadUntil)) { p.ammo[p.reloadW] = gun(p, p.reloadW).mag; p.reloadUntil = 0; }
     p.hist.unshift({ x: p.x, z: p.z });
     if (p.hist.length > 8) p.hist.length = 8;
   }
@@ -1134,7 +1185,7 @@ function wipe() {
   H.players.clear(); H.gone.clear(); H.byPid.clear();
   clearMatch();
   H.phase = 'lobby'; H.origin = null; H.centre.x = 0; H.centre.z = 0;
-  botSeq = 0; turretSeq = 0; dropSeq = 0; lastWall = null; acc = 0; stepN = 0; H.now = 0; lobbyAt = 0;
+  botSeq = 0; turretSeq = 0; dropSeq = 0; matchN = 0; lastWall = null; acc = 0; stepN = 0; H.now = 0; lobbyAt = 0;
   botCall('reset');
 }
 
@@ -1143,6 +1194,7 @@ export const Host = {
   H,
   init(c) {
     ctx = c;
+    Arena = c.Arena || RealArena;
     ctx.mods.Bots.init(ctx, api);
   },
   /** Fresh lobby with these settings. */
@@ -1176,12 +1228,13 @@ export const Host = {
     else if (msg.t === 'reload') onReload(p, msg);
     else if (msg.t === 'swap') onSwap(p, msg);
     else if (msg.t === 'team') onTeam(p, msg);
+    else if (msg.t === 'boost') onBoost(p, msg);
     else if (msg.t === 'bye') dropPlayer(fromId);
   },
   onPeer(id, what) {
     if (this.active && what === 'close') dropPlayer(id);
   },
-  /** Host-only lobby settings: mode, mins, world, botCount, botLevel, hit. */
+  /** Host-only lobby settings: mode, mins, world, botCount, botLevel, hit, space, fair (stock blasters, no boosts). */
   setOption(key, value) {
     if (!this.active || H.phase !== 'lobby') return false;
     const before = H.set.mode;

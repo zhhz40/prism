@@ -1,13 +1,16 @@
 // Demo + test bench for src/ui/screens.js. Everything around Screens is faked here: G state, a Flow that records its
-// calls (window.__calls), Sensors/Sound stubs, and a painted dusk yard standing in for the 3D scene (no WebGL used).
+// calls (window.__calls), Sensors/Sound/Pay/Ads stubs, and a painted dusk range standing in for the 3D scene (no WebGL used).
 //   node tools/shot.cjs demo/screens.demo.js --steps home,practice,lobby-host,end-win --w 844 --h 390
 // Query flags: live=1 runs the real entrance / count-up animations (the harness opens pages with ?test=1, which skips them).
+// The shop and money steps live in demo/shop.demo.js, which starts this bench and adds to window.__demo.STEPS.
 import * as C from '../src/core/const.js';
 import * as Arena from '../src/core/arena.js';
 import * as U from '../src/core/util.js';
 import { bus } from '../src/core/bus.js';
 import { View } from '../src/core/view.js';
-import { Store, loadProfile, saveProfile } from '../src/core/store.js';
+import { Store, loadProfile, saveProfile, commit } from '../src/core/store.js';
+import * as Econ from '../src/core/economy.js';
+const { PRODUCTS, packBonus, deliver, grant, equip, setSlot, arm, claimDaily, applyMatch } = Econ;
 import { G, setPhase, resetSelf } from '../src/core/state.js';
 import { Screens } from '../src/ui/screens.js';
 
@@ -16,7 +19,7 @@ const query = new URLSearchParams(window.location.search);
 const dom = { stage: $('stage'), gl: $('gl'), hud: $('hud'), screens: $('screens'), cam: $('cam'), toasts: $('toasts') };
 const calls = [];
 const rec = (name, ...args) => { calls.push({ name, args: JSON.parse(JSON.stringify(args)) }); };
-const demo = { sup: { secure: true, camera: true, motion: true, gps: true }, arResult: null, joinFails: false, hostFails: false, sounds: [], scene: 'dusk' };
+const demo = { sup: { secure: true, camera: true, motion: true, gps: true }, arResult: null, aimResult: null, joinFails: false, hostFails: false, sounds: [], scene: 'dusk' };
 
 // ------------------------------------------------------------------ fake match flow
 const ME = 'me';
@@ -41,7 +44,7 @@ const Flow = {
   goFullscreen() { rec('goFullscreen'); },
   async practice(opts = {}) {
     rec('practice', opts);
-    G.role = 'solo'; G.meId = ME; G.set = { mode: 'ffa', mins: 5, world: 'sim', botCount: 3, botLevel: 2, hit: 'both', ...opts }; G.world = G.set.world;
+    G.role = 'solo'; G.meId = ME; G.set = { mode: 'ffa', mins: 5, world: 'sim', botCount: 3, botLevel: 2, hit: 'both', space: 'yard', fair: false, ...opts }; G.world = G.set.world;
     setPhase('countdown');
     return true;
   },
@@ -50,7 +53,7 @@ const Flow = {
     await new Promise((r) => setTimeout(r, 30));
     if (demo.hostFails) throw new Error('Could not reach the match service. Check your connection and try again.');
     G.role = 'host'; G.meId = ME; G.net.code = 'KRWT'; G.net.status = 'open';
-    G.set = { mode: 'team', mins: 5, world: 'sim', botCount: 0, botLevel: 2, hit: 'both', ...set }; G.world = G.set.world;
+    G.set = { mode: 'team', mins: 5, world: 'sim', botCount: 0, botLevel: 2, hit: 'both', space: 'yard', fair: false, ...set }; G.world = G.set.world;
     G.lobby = { players: [human(ME, G.profile.name, 1, C.levelForXp(G.profile.xp), { host: true })], canStart: false, why: '' };
     relobby(); setPhase('lobby');
     return 'KRWT';
@@ -60,13 +63,16 @@ const Flow = {
     await new Promise((r) => setTimeout(r, 30));
     if (demo.joinFails || code === 'NOPE') throw new Error('No match with the code ' + code + '. Check it with the host.');
     G.role = 'guest'; G.meId = ME; G.net.code = code; G.net.status = 'open';
-    G.set = { mode: 'team', mins: 8, world: 'sim', botCount: 0, botLevel: 2, hit: 'both' }; G.world = 'sim';
+    G.set = { mode: 'team', mins: 8, world: 'sim', botCount: 0, botLevel: 2, hit: 'both', space: 'yard', fair: false }; G.world = 'sim';
     G.lobby = { players: [human('h1', 'Mika', 1, 9, { host: true }), human(ME, G.profile.name, 2, C.levelForXp(G.profile.xp))], canStart: true, why: '' };
     setPhase('lobby'); bus.emit('net', { status: 'open' });
     return true;
   },
-  prepAR() {
-    rec('prepAR');
+  prepAR(opts) {
+    rec('prepAR', opts);
+    if (opts && opts.motion && !opts.camera) {                    // the training range on a phone: only the motion sensors are asked for
+      return new Promise((res) => setTimeout(() => { const r = demo.aimResult || { camera: false, motion: true, gps: false, errors: [] }; G.pose.ok = !!r.motion; res(r); }, 40));
+    }
     return new Promise((res) => setTimeout(() => {
       const r = demo.arResult || { camera: true, motion: true, gps: true, errors: [] };
       G.pose.camera = !!r.camera; G.pose.ok = !!r.motion;
@@ -107,10 +113,10 @@ function paintScene() {
   cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
   const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0);
   const day = demo.scene === 'day' || (G.world === 'ar' && G.phase !== 'home');
-  if (day) paintPark(g, w, h); else paintYard(g, w, h);
+  if (day) paintPark(g, w, h); else paintRange(g, w, h);
   if (G.phase === 'play' || G.phase === 'countdown') ghostHud(g, w, h);
 }
-function paintYard(g, w, h) {
+function paintRange(g, w, h) {
   const rnd = U.makeRng(77), hz = h * 0.56, u = Math.max(w, h * 1.6) / 100;
   let grad = g.createLinearGradient(0, 0, 0, hz);
   grad.addColorStop(0, '#0a0f1e'); grad.addColorStop(0.42, '#1a2140'); grad.addColorStop(0.74, '#5a3550'); grad.addColorStop(0.9, '#b8573a'); grad.addColorStop(1, '#f0a35c');
@@ -165,24 +171,6 @@ function paintYard(g, w, h) {
     g.fillStyle = streak; g.fillRect(mx - u * 0.5 * s, hz + u * 1.4, u * 1 * s, u * 20 * s);
   };
   mast(w * 0.47, hz - u * 19, 0.8); mast(w * 0.9, hz - u * 25, 1.1);
-  // containers and cover in the yard
-  const box = (bx, by, bw, bh, col, ribs) => {
-    g.fillStyle = col; g.fillRect(bx, by - bh, bw, bh);
-    g.fillStyle = 'rgba(0,0,0,.26)'; for (let i = 1; i < ribs; i++) g.fillRect(bx + (bw / ribs) * i, by - bh, Math.max(1, bw * 0.006), bh);
-    const sh = g.createLinearGradient(bx, 0, bx + bw, 0); sh.addColorStop(0, 'rgba(0,0,0,.5)'); sh.addColorStop(0.55, 'rgba(0,0,0,.12)'); sh.addColorStop(1, 'rgba(255,200,150,.1)');
-    g.fillStyle = sh; g.fillRect(bx, by - bh, bw, bh);
-    g.fillStyle = 'rgba(255,205,150,.3)'; g.fillRect(bx, by - bh, bw, Math.max(1, bh * 0.03));
-    const fl = g.createLinearGradient(0, by, 0, by + bh * 0.6); fl.addColorStop(0, 'rgba(0,0,0,.55)'); fl.addColorStop(1, 'rgba(0,0,0,0)'); g.fillStyle = fl; g.fillRect(bx - bw * 0.03, by, bw * 1.06, bh * 0.6);
-  };
-  box(w * 0.5, hz + u * 2.2, u * 13, u * 5.6, '#5a2d20', 11); box(w * 0.535, hz + u * 2.2 - u * 5.6, u * 10, u * 5, '#1e4447', 9);
-  box(w * 0.69, hz + u * 3.4, u * 16, u * 7.4, '#33403a', 12); box(w * 0.36, hz + u * 1.6, u * 7.5, u * 3.4, '#4b4a37', 7);
-  box(w * 0.86, hz + u * 6, u * 22, u * 10.5, '#6b3420', 14); box(w * 0.14, hz + u * 2.4, u * 10, u * 4.2, '#2b3440', 8);
-  // a hazard barrier and a floor marking up close
-  const bx = w * 0.56, by = hz + (h - hz) * 0.62, bw = u * 15, bh = u * 3.4;
-  g.save(); g.beginPath(); g.rect(bx, by - bh, bw, bh); g.clip(); g.fillStyle = '#17160e'; g.fillRect(bx, by - bh, bw, bh);
-  g.fillStyle = '#c9a200'; for (let i = -4; i < 16; i++) { g.beginPath(); g.moveTo(bx + i * u * 2.2, by); g.lineTo(bx + i * u * 2.2 + u * 1.1, by); g.lineTo(bx + i * u * 2.2 + u * 1.1 + bh, by - bh); g.lineTo(bx + i * u * 2.2 + bh, by - bh); g.fill(); }
-  g.fillStyle = 'rgba(0,0,0,.35)'; g.fillRect(bx, by - bh, bw, bh); g.restore();
-  g.fillStyle = 'rgba(0,0,0,.5)'; g.fillRect(bx - u, by, bw + u * 2, u * 0.8);
   // haze and a vignette
   grad = g.createLinearGradient(0, hz - u * 7, 0, hz + u * 7); grad.addColorStop(0, 'rgba(255,170,120,0)'); grad.addColorStop(0.5, 'rgba(255,170,120,.16)'); grad.addColorStop(1, 'rgba(255,170,120,0)');
   g.fillStyle = grad; g.fillRect(0, hz - u * 7, w, u * 14);
@@ -231,7 +219,7 @@ function results(kind) {
     return { mode: 'team', reason: 'limit', winner: { team: 1 }, teamScore: { 1: 40, 2: 33 }, waves: 0, board: byScore([
       row(ME, n, 1, 0, 14, 6, 5, 4, 212, 97, ['mvp']), row('h2', 'Mika', 1, 0, 11, 8, 7, 2, 240, 81, ['support']), row('b1', 'Viper', 1, 2, 9, 9, 3, 1, 260, 70), row('b2', 'Onyx', 1, 2, 6, 10, 4, 0, 198, 49),
       row('h3', 'Jonas', 2, 0, 12, 9, 2, 6, 131, 68, ['sharpshooter', 'headhunter']), row('h4', 'Priya', 2, 0, 9, 7, 6, 1, 222, 74, ['survivor']), row('b3', 'Mako', 2, 2, 7, 12, 3, 0, 250, 61), row('b4', 'Kestrel', 2, 2, 5, 12, 2, 1, 190, 44),
-    ]), xp: { gained: 2150, before: 4600, after: 6750, levelBefore: 6, levelAfter: 7, unlocked: ['Arctic'] } };
+    ]), xp: { gained: 2150, before: 4600, after: 6750, levelBefore: 6, levelAfter: 7, unlocked: [] } };
   }
   if (kind === 'lose') {
     return { mode: 'zone', reason: 'limit', winner: { team: 2 }, teamScore: { 1: 84, 2: 100 }, waves: 0, board: byScore([
@@ -243,7 +231,7 @@ function results(kind) {
     return { mode: 'horde', reason: 'wiped', winner: {}, teamScore: { 1: 0, 2: 0 }, waves: 7, board: byScore([
       row(ME, n, 0, 0, 31, 3, 6, 9, 420, 188, ['mvp', 'headhunter']), row('h2', 'Mika', 0, 0, 24, 3, 11, 3, 398, 151, ['support']), row('h3', 'Jonas', 0, 0, 19, 3, 5, 4, 260, 122, ['sharpshooter']),
       row('b1', 'Viper', 0, 1, 2, 14, 0, 0, 90, 14), row('b2', 'Mako', 0, 2, 3, 11, 0, 0, 80, 19),
-    ]), xp: { gained: 4565, before: 2300, after: 6865, levelBefore: 4, levelAfter: 7, unlocked: ['Hazard', 'Arctic'] } };
+    ]), xp: { gained: 4565, before: 900, after: 5465, levelBefore: 2, levelAfter: 6, unlocked: ['Mk II upgrades', 'Longshot'] } };
   }
   if (kind === 'draw') {
     return { mode: 'ffa', reason: 'time', winner: { draw: true }, teamScore: { 1: 0, 2: 0 }, waves: 0, board: byScore([
@@ -258,7 +246,7 @@ function results(kind) {
 function fullLobby(o = {}) {
   const lvl = C.levelForXp(G.profile.xp), ar = o.world === 'ar';
   G.role = o.guest ? 'guest' : 'host'; G.meId = ME; G.net.code = 'KRWT'; G.net.status = 'open';
-  G.set = { mode: o.mode || 'team', mins: 5, world: o.world || 'sim', botCount: 0, botLevel: 2, hit: 'both' }; G.world = G.set.world;
+  G.set = { mode: o.mode || 'team', mins: 5, world: o.world || 'sim', botCount: 0, botLevel: 2, hit: 'both', space: 'yard', fair: !!o.fair }; G.world = G.set.world;
   const mika = human('h2', 'Mika', 1, 9, { host: !!o.guest }), me = human(ME, G.profile.name, o.guest ? 2 : 1, lvl, { host: !o.guest });
   const list = ar
     ? [me, mika, human('h3', 'Jonas', 2, 4, { fix: false }), human('h4', 'Priya', 2, 12)]
@@ -281,10 +269,24 @@ function goHome(o = {}) {
   setPhase('home');
 }
 function goLobby(o) { goHome(); fullLobby(o); setPhase('lobby'); bus.emit('net', { status: 'open' }); }
-function goEnd(kind, role) {
+/** o: { role, pay: false = a result without pay (an older host), spectate: true = I am not on the board, used: [boost ids] }.
+ *  The cash is paid the way Client pays it: economy.applyMatch on the profile, then commit. */
+function goEnd(kind, o = {}) {
+  if (typeof o === 'string') o = { role: o };
   goHome();
-  G.role = role || (kind === 'ffa' || kind === 'draw' ? 'solo' : 'host'); G.meId = ME; G.result = results(kind); G.set = { ...G.set, mode: G.result.mode };
-  if (G.result.xp) { G.profile.xp = G.result.xp.after; }
+  const r = results(kind), solo = kind === 'ffa' || kind === 'draw' || kind === 'horde';
+  G.role = o.role || (solo ? 'solo' : 'host'); G.meId = o.spectate ? 'watcher' : ME; G.set = { ...G.set, mode: r.mode };
+  const row = r.board.find((b) => b.id === G.meId) || null;
+  if (r.xp) G.profile.xp = r.xp.before;
+  if (o.pay === false) { if (r.xp) G.profile.xp = r.xp.after; }
+  else {
+    const mode = C.MODES[r.mode], w = r.winner || {}, won = !!row && !w.draw && r.mode !== 'horde' && (mode.teams ? w.team === row.team : w.id === row.id);
+    const humans = r.board.filter((b) => !b.bot).length;
+    r.pay = row ? applyMatch(G.profile, { xp: r.xp ? r.xp.gained : 1500, result: r, row, outcome: won ? 'win' : w.draw ? 'draw' : 'lose', humans, used: o.used || [], now: Date.now() }) : null;
+    if (r.xp && r.pay) r.xp = { ...r.xp, gained: r.pay.xp.gained, after: r.pay.xp.after, levelAfter: r.pay.xp.levelAfter };
+    commit(G, 'match');
+  }
+  G.result = r;
   setPhase('countdown'); setPhase('play'); setPhase('end');
 }
 function goPlay(role) { goHome(); G.role = role || 'solo'; G.meId = ME; setPhase('countdown'); setPhase('play'); }
@@ -298,8 +300,6 @@ const STEPS = {
   'practice-horde': () => { goHome(); tap('#btnPractice'); tap('.sc-m-practice [data-v="horde"]'); },
   settings: () => { goHome(); tap('#btnSettings'); },
   'settings-2': () => { goHome(); tap('#btnSettings'); const b = document.querySelector('.sc-modal-body'); b.scrollTop = b.scrollHeight; },
-  loadout: () => { goHome(); tap('#btnLoadout'); },
-  'loadout-2': () => { goHome(); tap('#btnLoadout'); const b = document.querySelector('.sc-modal-body'); b.scrollTop = b.scrollHeight; },
   howto: () => { goHome(); tap('#btnHowTo'); },
   'howto-2': () => { goHome(); tap('#btnHowTo'); const b = document.querySelector('.sc-modal-body'); b.scrollTop = b.scrollHeight; },
   'lobby-host': () => goLobby({}),
@@ -320,13 +320,15 @@ const STEPS = {
   'end-ffa': () => goEnd('ffa'),
   'end-draw': () => goEnd('draw'),
   'end-guest': () => goEnd('win', 'guest'),
+  'end-nopay': () => goEnd('win', { pay: false }),
+  'end-watch': () => goEnd('win', { role: 'guest', spectate: true }),
   pause: () => { goPlay('solo'); Flow.pause(true); },
   'pause-online': () => { goPlay('guest'); Flow.pause(true); },
   'pause-settings': () => { goPlay('solo'); Flow.pause(true); tap('#btnPauseSettings'); },
   play: () => goPlay('solo'),
   toasts: () => { goHome(); Screens.toast('Link copied.', 'info'); Screens.toast('Jonas joined the match.', 'good'); Screens.toast('The host ended the match.', 'warn'); },
   'toasts-play': () => { goPlay('guest'); bus.emit('net', { status: 'reconnecting' }); bus.emit('toast', { text: 'Priya left the match.', kind: 'info' }); },
-  'toasts-lobby': () => { goLobby({}); Screens.toast('Jonas joined the match.', 'good'); Screens.toast('Camera or motion sensors are not available here. Starting in the training yard.', 'warn'); },
+  'toasts-lobby': () => { goLobby({}); Screens.toast('Jonas joined the match.', 'good'); Screens.toast('Camera or motion sensors are not available here. Starting on the training range.', 'warn'); },
 };
 
 // ------------------------------------------------------------------ layout audit (used by the e2e script)
@@ -358,14 +360,62 @@ function audit() {
 // ------------------------------------------------------------------ boot
 G.test = query.has('test') && !query.has('live');
 if (!query.has('keep')) { try { for (const k of Object.keys(window.localStorage)) if (k.indexOf('prismtag2:') === 0) window.localStorage.removeItem(k); } catch (e) { /* no storage */ } }
-G.profile = loadProfile();
-if (!query.has('keep')) { Object.assign(G.profile, { name: query.get('name') || 'Nadia', xp: 4600, skin: 'range', slots: ['pulse', 'longshot'] }); Object.assign(G.profile.stats, { matches: 38, wins: 21, tags: 412, downs: 301, assists: 96, heads: 88, bestStreak: 9, shots: 6120, hits: 2390, waves: 31 }); saveProfile(G.profile); }
-if (query.has('fresh')) { G.profile.name = ''; G.profile.xp = 0; }
+/** The bench player: level 6, some cash, a few things bought, a two-day reward streak (so day 3 is waiting) and one
+ *  match played today (so the tasks have moved). Everything goes through economy.js, the way the game changes a profile.
+ *  o: { fresh (a new player), claimed (today's reward is taken), xp, cash (extra) }. */
+function reseed(o = {}) {
+  const cfg = G.cfg, now = Date.now(), DAY = 864e5;
+  Store.set('profile', null);
+  const p = G.profile = loadProfile();
+  if (cfg) p.cfg = cfg;
+  G.cfg = p.cfg;
+  if (!o.fresh) {
+    Object.assign(p, { pid: 'bench-nadia', name: query.get('name') || 'Nadia', xp: o.xp == null ? 4600 : o.xp });
+    Object.assign(p.stats, { matches: 38, wins: 21, tags: 412, downs: 301, assists: 96, heads: 88, bestStreak: 9, shots: 6120, hits: 2390, waves: 31 });
+    grant(p, { cash: 700 + (o.cash || 0), items: ['b:longshot', 'm:pulse:2', 'f:frost', 't:ice'], boosts: { armor: 2 } }, now, 'demo');
+    equip(p, 'f:range'); setSlot(p, 1, 'longshot'); arm(p, 'armor', true);
+    claimDaily(p, now - 2 * DAY); claimDaily(p, now - DAY);
+    if (o.claimed) claimDaily(p, now);
+    applyMatch(p, { xp: 0, result: { mode: 'ffa' }, row: { k: 9, a: 3, heads: 2 }, outcome: 'win', humans: 2, used: [], now });
+  }
+  saveProfile(p);
+  bus.emit('econ', { why: 'demo', cash: p.cash });
+  return p;
+}
+if (query.has('keep')) G.profile = loadProfile(); else reseed({ fresh: query.has('fresh'), claimed: query.has('claimed') });
+if (query.has('fresh')) G.profile.name = '';
 G.cfg = G.profile.cfg; resetSelf(G.profile.slots);
+// Stand-ins for src/client/pay.js and ads.js (their contract: SPEC 12.6, 12.7). Off until a step or a test switches them on.
+const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+const DEMO_CODE = 'PRISM-DEMO-STACK';
+const Pay = {
+  provider: 'off', enabled: false, canRedeem: false,
+  products() { return PRODUCTS.map((pr) => ({ ...pr, price: '$' + pr.usd.toFixed(2), bonus: packBonus(pr), owned: !!(pr.once && G.profile.perks[pr.id]), url: '' })); },
+  async buy(id) {
+    rec('pay.buy', id); await wait(30);
+    if (demo.payWhy) return { ok: false, why: demo.payWhy };
+    const r = deliver(G.profile, id, Date.now(), 'store');
+    if (r.ok) commit(G, 'store');
+    return r;
+  },
+  async redeem(code) {
+    rec('pay.redeem', code); await wait(30);
+    if (code !== DEMO_CODE) return { ok: false, why: 'bad' };
+    if (G.profile.codes[code]) return { ok: false, why: 'used' };
+    const r = deliver(G.profile, 'cash1', Date.now(), 'code');
+    if (r.ok) { G.profile.codes[code] = true; commit(G, 'code'); }
+    return r;
+  },
+};
+const Ads = {
+  provider: 'off', on: false,
+  ready() { return this.on; },
+  async rewarded() { rec('ads.rewarded'); await wait(demo.adMs == null ? 60 : demo.adMs); return demo.adWhy ? { ok: false, why: demo.adWhy } : { ok: true }; },
+};
 const mods = {
   Sensors: { support: () => ({ ...demo.sup }) },
   Sound: { play: (id) => { demo.sounds.push(id); if (demo.sounds.length > 200) demo.sounds.shift(); } },
-  Flow,
+  Flow, Pay, Ads,
 };
 const ctx = { G, bus, View, Store, C, Arena, U, Flow, dom, mods, query, R: {} };
 mods.Screens = Screens;
@@ -384,7 +434,7 @@ function frame(t) {
 window.requestAnimationFrame(frame);
 
 window.__calls = calls;
-window.__demo = { G, bus, ctx, demo, Flow, Screens, View, Store, C, results, fullLobby, relobby, steps: Object.keys(STEPS) };
+window.__demo = { G, bus, ctx, demo, Flow, Screens, View, Store, C, results, fullLobby, relobby, STEPS, Pay, Ads, DEMO_CODE, Econ, reseed, goHome, goLobby, goEnd, tap, frames, get steps() { return Object.keys(STEPS); } };
 window.__audit = audit;
 window.__step = async (name) => {
   if (!STEPS[name]) throw new Error('demo: unknown step ' + name);

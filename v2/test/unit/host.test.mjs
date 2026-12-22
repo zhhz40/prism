@@ -3,28 +3,31 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { Host } from '../../src/host/host.js';
-import { VERSION, TICK_HZ, RULES, WEAPONS, GADGETS, MODES, DROPS, LINES, STREAKS, EYE, HEAD_Y } from '../../src/core/const.js';
+import { VERSION, TICK_HZ, RULES, WEAPONS, GADGETS, MODES, DROPS, LINES, STREAKS, EYE, HEAD_Y, MOVE_R, BOOSTS, MARKS, gunAt } from '../../src/core/const.js';
 import * as Arena from '../../src/core/arena.js';
 import * as U from '../../src/core/util.js';
 
 const STEP = 1 / TICK_HZ, H = Host.H;
 const near = (a, b, eps = 0.011) => Math.abs(a - b) <= eps;
-const SNAP_FIELDS = ['id', 'name', 'team', 'bot', 'skin', 'w', 'x', 'z', 'yaw', 'pitch', 'ads', 'hp', 'alive', 'guard', 'shield', 'over', 'energy',
+const SNAP_FIELDS = ['id', 'name', 'team', 'bot', 'skin', 'beam', 'mk', 'w', 'x', 'z', 'yaw', 'pitch', 'ads', 'hp', 'alive', 'guard', 'shield', 'over', 'energy',
   'k', 'd', 'a', 'score', 'streak', 'lives', 'away', 'acc'];
 
 // SPEC section 7, checked on every message the host sends in every test below.
 const MSG = { welcome: ['id', 'ver', 'set', 'phase'], kick: ['why'], hostbye: [], lobby: ['set', 'players', 'canStart', 'why'],
-  phase: ['phase', 'set', 'countdown', 'origin'], snap: ['left', 'players', 'ents', 'score'], ev: ['e'], end: ['result'] };
+  phase: ['phase', 'n', 'set', 'countdown', 'origin'], snap: ['left', 'players', 'ents', 'score'], ev: ['e'], end: ['n', 'result'] };
+/** Fields a message may carry on top: phase.boosts is only in the copy for a player whose boost receipt the host holds. */
+const MSG_MAY = { phase: ['boosts'] };
 const EV = {
   shot: { must: ['by', 'w', 'o', 'd', 'len', 'n', 'hits'] }, dmg: { must: ['to', 'by', 'amt', 'src', 'zone', 'hp', 'absorbed'] },
   kill: { must: ['by', 'to', 'src', 'head', 'streak', 'assists', 'first'] }, spawn: { must: ['id', 'x', 'z', 'yaw'] },
-  reload: { must: ['by', 'w'] }, swap: { must: ['by', 'w'] },
+  reload: { must: ['by', 'w', 'dur'] }, swap: { must: ['by', 'w'] },
   gadget: { must: ['by', 'g'], may: ['from', 'to', 'dur', 'd', 'speed', 'maxT', 'fuse', 'id'] },
   boom: { must: ['kind', 'p', 'r'] }, blind: { must: ['id', 'dur'] }, turret: { must: ['op', 'id'], may: ['to', 'hit'] },
   drop: { must: ['op', 'id', 'kind', 'x', 'z'], may: ['eta', 'by'] }, zone: { must: ['op', 'team', 'x', 'z'] },
   wave: { must: ['n', 'count'] }, say: { must: ['line', 'to'] }, energy: { must: ['id', 'amt', 'why'] }, toast: { must: ['text', 'to'] },
 };
-const SET_FIELDS = ['mode', 'mins', 'world', 'botCount', 'botLevel', 'hit'];
+const SET_FIELDS = ['mode', 'mins', 'world', 'botCount', 'botLevel', 'hit', 'space', 'fair'];
+const LOBBY_ROW = ['id', 'name', 'team', 'bot', 'host', 'fix', 'level', 'skin', 'beam', 'mk'];
 const seen = { msg: new Set(), ev: new Set(), line: new Set() };
 const dec = (v, n, what) => assert.ok(Number.isFinite(v) && Math.abs(v * 10 ** n - Math.round(v * 10 ** n)) < 1e-6, what + ' has at most ' + n + ' decimals: ' + v);
 const sameKeys = (o, keys, what) => assert.deepEqual(Object.keys(o).sort(), keys.slice().sort(), what);
@@ -35,12 +38,14 @@ function wire(m) {
   const copy = JSON.parse(JSON.stringify(m));
   assert.deepEqual(copy, m, 'message is wire-clean: ' + m.t);
   assert.ok(MSG[m.t], 'known message type: ' + m.t);
-  sameKeys(m, ['t', ...MSG[m.t]], m.t + ' fields');
+  sameKeys(Object.fromEntries(Object.entries(m).filter(([k]) => !(MSG_MAY[m.t] || []).includes(k))), ['t', ...MSG[m.t]], m.t + ' fields');
+  if (m.n !== undefined) assert.ok(Number.isInteger(m.n) && m.n >= 0, 'the match number is a whole number');
+  if (m.boosts !== undefined) assert.ok(Array.isArray(m.boosts) && m.boosts.length <= 2 && m.boosts.every((id) => typeof BOOSTS[id] === 'object'), 'boosts are known ids, two at most');
   seen.msg.add(m.t);
   if (m.set) sameKeys(m.set, SET_FIELDS, 'set fields');
   if (m.t === 'snap') {
     dec(m.left, 1, 'left');
-    for (const p of m.players) { sameKeys(p, SNAP_FIELDS, 'snapshot player fields'); dec(p.x, 2, 'x'); dec(p.z, 2, 'z'); dec(p.yaw, 1, 'yaw'); dec(p.pitch, 1, 'pitch'); assert.ok(Number.isInteger(p.hp) && p.hp >= 0 && Number.isInteger(p.shield) && Number.isInteger(p.energy), 'whole numbers in a snapshot');
+    for (const p of m.players) { sameKeys(p, SNAP_FIELDS, 'snapshot player fields'); assert.ok([1, 2, 3].includes(p.mk) && typeof p.beam === 'string', 'a mark and a beam'); dec(p.x, 2, 'x'); dec(p.z, 2, 'z'); dec(p.yaw, 1, 'yaw'); dec(p.pitch, 1, 'pitch'); assert.ok(Number.isInteger(p.hp) && p.hp >= 0 && Number.isInteger(p.shield) && Number.isInteger(p.energy), 'whole numbers in a snapshot');
       assert.ok(p.acc === null || (Number.isInteger(p.acc) && p.acc >= 0 && p.acc <= 150), 'acc is metres, or null for a position nobody knows: ' + p.acc); }
     sameKeys(m.ents, ['turrets', 'drops', 'zone', 'wave'], 'ents');
     for (const u of m.ents.turrets) sameKeys(u, ['id', 'owner', 'team', 'x', 'z', 'yaw', 'hp'], 'turret entity');
@@ -49,7 +54,7 @@ function wire(m) {
     if (m.ents.wave) sameKeys(m.ents.wave, ['n', 'left', 'next'], 'wave entity');
     sameKeys(m.score, ['1', '2'], 'score');
   }
-  if (m.t === 'lobby') for (const r of m.players) sameKeys(r, ['id', 'name', 'team', 'bot', 'host', 'fix', 'level', 'skin'], 'lobby row');
+  if (m.t === 'lobby') for (const r of m.players) sameKeys(r, LOBBY_ROW, 'lobby row');
   if (m.t === 'phase') assert.ok(['countdown', 'play', 'lobby'].includes(m.phase));
   if (m.t === 'ev') for (const e of m.e) {
     const def = EV[e.k];
@@ -60,6 +65,7 @@ function wire(m) {
     for (const k of keys) assert.ok(def.must.includes(k) || (def.may || []).includes(k), e.k + ' has no field ' + k);
     if (e.k === 'say') { assert.ok(typeof LINES[e.line] === 'string', 'announcer line exists: ' + e.line); seen.line.add(e.line); assert.ok(e.to === null || typeof e.to === 'string'); }
     if (e.k === 'shot') { vec(e.o, 'shot.o'); e.d.forEach((v) => dec(v, 4, 'shot.d')); dec(e.len, 2, 'len'); for (const h of e.hits) { vec(h.p, 'hit.p'); assert.ok((typeof h.id === 'string') !== (typeof h.turret === 'string')); } }
+    if (e.k === 'reload') { dec(e.dur, 2, 'reload.dur'); assert.ok(e.dur > 0); }
     if (e.k === 'spawn') { dec(e.x, 2, 'spawn.x'); dec(e.z, 2, 'spawn.z'); dec(e.yaw, 1, 'spawn.yaw'); }
     if (e.k === 'boom') { vec(e.p, 'boom.p'); assert.ok(['nade', 'rocket', 'strike', 'flash', 'turret'].includes(e.kind)); }
     if (e.k === 'gadget') for (const k of ['from', 'to']) if (e[k]) vec(e[k], 'gadget.' + k);
@@ -74,6 +80,64 @@ function wire(m) {
   }
   return copy;
 }
+/** Test-only blockers. The range is open for good (ARENA.boxes stays empty: real things are the cover), but the rules
+ *  still respect solid things, and the host takes its geometry from ctx.Arena. So a test can stand a wall on the range:
+ *  the real arena with these boxes {x, z (centre), w, d, h} added to rays, sight lines and collisions. */
+function walled(boxes) {
+  const slab = (b, ox, oy, oz, dx, dy, dz, max) => {
+    let t0 = 0, t1 = max, axis = -1, sign = 0;
+    const axes = [[ox, dx, b.x - b.w / 2, b.x + b.w / 2], [oy, dy, 0, b.h], [oz, dz, b.z - b.d / 2, b.z + b.d / 2]];
+    for (let i = 0; i < 3; i++) {
+      const [o, d, lo, hi] = axes[i];
+      if (Math.abs(d) < 1e-9) { if (o < lo || o > hi) return null; continue; }
+      let a = (lo - o) / d, c = (hi - o) / d, sg = -1;
+      if (a > c) { const q = a; a = c; c = q; sg = 1; }
+      if (a > t0) { t0 = a; axis = i; sign = sg; }
+      if (c < t1) t1 = c;
+      if (t0 > t1) return null;
+    }
+    return { t: t0, axis, sign };
+  };
+  const ray = (world, ox, oy, oz, dx, dy, dz, max = 200) => {
+    const out = Arena.ray(world, ox, oy, oz, dx, dy, dz, max);
+    if (world !== 'sim') return out;
+    for (const b of boxes) {
+      const h = slab(b, ox, oy, oz, dx, dy, dz, out.t);
+      if (!h || h.t >= out.t) continue;
+      out.t = h.t; out.kind = 'box'; out.box = b;
+      out.nx = h.axis === 0 ? h.sign : 0; out.ny = h.axis === 1 ? h.sign : h.axis === -1 ? 1 : 0; out.nz = h.axis === 2 ? h.sign : 0;
+    }
+    return out;
+  };
+  const los = (world, ax, ay, az, bx, by, bz) => {
+    const dx = bx - ax, dy = by - ay, dz = bz - az, len = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    return world !== 'sim' || len < 0.05 || ray(world, ax, ay, az, dx / len, dy / len, dz / len, len).kind !== 'box';
+  };
+  const canSee = (world, ax, az, bx, bz) => los(world, ax, EYE, az, bx, 1.1, bz) || los(world, ax, EYE, az, bx, EYE, bz);
+  const inside = (b, x, z, r) => { const cx = U.clamp(x, b.x - b.w / 2, b.x + b.w / 2), cz = U.clamp(z, b.z - b.d / 2, b.z + b.d / 2); return (x - cx) ** 2 + (z - cz) ** 2 < r * r; };
+  const blocked = (world, x, z, r = MOVE_R) => Arena.blocked(world, x, z, r) || (world === 'sim' && boxes.some((b) => inside(b, x, z, r)));
+  const collide = (world, x, z, r = MOVE_R) => {
+    if (world !== 'sim') return { x, z };
+    for (let it = 0; it < 3; it++) {
+      for (const b of boxes) {
+        if (!inside(b, x, z, r)) continue;
+        const hx = b.w / 2, hz = b.d / 2, cx = U.clamp(x, b.x - hx, b.x + hx), cz = U.clamp(z, b.z - hz, b.z + hz), d = Math.hypot(x - cx, z - cz);
+        if (d > 1e-6) { x += (x - cx) * (r - d) / d; z += (z - cz) * (r - d) / d; continue; }
+        if (hx - Math.abs(x - b.x) < hz - Math.abs(z - b.z)) x = b.x + (x >= b.x ? 1 : -1) * (hx + r); else z = b.z + (z >= b.z ? 1 : -1) * (hz + r);
+      }
+      const c = Arena.collide(world, x, z, r); x = c.x; z = c.z;
+    }
+    return { x, z };
+  };
+  return { ...Arena, ray, los, canSee, blocked, collide };
+}
+/** The wall the cover tests stand on the range: 12.2 m long, 2.5 m thick, 2.6 m high, its south face 3.95 m north of the middle. */
+const WALL = { x: 0, z: -5.2, w: 12.2, d: 2.5, h: 2.6 };
+const WALLED = walled([WALL]);
+let standing = null;                         // the arena handed to the next boot(): null = the open range
+/** A test that runs with the test wall standing. */
+const wallTest = (name, fn) => test(name, () => { standing = WALLED; try { fn(); } finally { standing = null; } });
+
 function boot({ role = 'host', set = {}, seed = '1', hello = 'Ann' } = {}) {
   if (Host.active) Host.close();             // the previous test's session ends on its own Net and Bots
   const sent = [];
@@ -82,6 +146,7 @@ function boot({ role = 'host', set = {}, seed = '1', hello = 'Ann' } = {}) {
     init(ctx, api) { this.ctx = ctx; this.api = api; }, create(p) { this.made.push(p.id); p.ai = { born: H.now }; },
     remove(p) { this.removed.push(p.id); }, tick(dt, now) { this.ticks.push([dt, now]); if (this.onTick) this.onTick(dt, now); }, reset() { this.resets++; } };
   const ctx = { G: { paused: false }, mods: { Net, Bots }, query: new URLSearchParams(seed === null ? '' : 'seed=' + seed) };
+  if (standing) ctx.Arena = standing;
   Host.init(ctx);
   Host.open(set);
   const T = { ctx, sent, bots: Bots, api: Bots.api, clock: 500, guests: [] };
@@ -131,13 +196,14 @@ test('hello is answered with welcome then lobby; the row carries the public prof
   const T = boot({ hello: null, set: { mode: 'ffa', mins: 5 } });
   assert.equal(Host.active, true);
   assert.equal(H.phase, 'lobby');
-  T.join('host', '  Ann\u0007   Lee  ', { skin: 'frost', level: 7, slots: ['longshot', 'volt'] });
+  T.join('host', '  Ann\u0007   Lee  ', { skin: 'frost', level: 7, slots: ['longshot', 'volt'], mk: [3, 2], beam: 'ice', use: ['armor'] });
   assert.deepEqual(T.sent.map((s) => s.to + ':' + s.m.t), ['host:welcome', '*:lobby']);
   const w = T.sent[0].m, l = T.sent[1].m;
-  assert.deepEqual(w, { t: 'welcome', id: 'host', ver: VERSION, set: { mode: 'ffa', mins: 5, world: 'sim', botCount: 0, botLevel: 2, hit: 'both' }, phase: 'lobby' });
-  assert.deepEqual(l.players, [{ id: 'host', name: 'Ann Lee', team: 0, bot: 0, host: true, fix: false, level: 7, skin: 'frost' }]);
+  assert.deepEqual(w, { t: 'welcome', id: 'host', ver: VERSION, set: { mode: 'ffa', mins: 5, world: 'sim', botCount: 0, botLevel: 2, hit: 'both', space: 'yard', fair: false }, phase: 'lobby' });
+  assert.deepEqual(l.players, [{ id: 'host', name: 'Ann Lee', team: 0, bot: 0, host: true, fix: false, level: 7, skin: 'frost', beam: 'ice', mk: 3 }]);
   assert.deepEqual(Object.keys(l).sort(), ['canStart', 'players', 'set', 't', 'why']);
   assert.deepEqual(T.p('host').slots, ['longshot', 'volt']);
+  assert.deepEqual([T.p('host').mk, T.p('host').beam, T.p('host').use], [[3, 2], 'ice', ['armor']], 'the loadout is kept on the record');
   assert.equal(T.p('host').w, 'longshot');
 });
 
@@ -207,12 +273,13 @@ test('team modes: joiners balance the teams, the team message picks or toggles, 
 test('setOption validates every key, rebroadcasts the lobby and only works in the lobby', () => {
   const T = boot({ set: { mode: 'ffa' } });
   T.clear();
-  const good = [['mode', 'zone'], ['mins', 8], ['world', 'ar'], ['botLevel', 3], ['hit', 'gps'], ['hit', 'cam']];
+  const good = [['mode', 'zone'], ['mins', 8], ['world', 'ar'], ['botLevel', 3], ['hit', 'gps'], ['hit', 'cam'], ['space', 'room'], ['fair', true]];
   for (const [k, v] of good) assert.equal(Host.setOption(k, v), true, k);
   assert.equal(T.msgs('lobby').length, good.length);
-  assert.deepEqual(T.last('lobby').set, { mode: 'zone', mins: 8, world: 'ar', botCount: 0, botLevel: 3, hit: 'cam' });
+  assert.deepEqual(T.last('lobby').set, { mode: 'zone', mins: 8, world: 'ar', botCount: 0, botLevel: 3, hit: 'cam', space: 'room', fair: true });
   assert.equal(H.world, 'ar', 'api.H.world follows the setting');
-  const bad = [['mode', 'ctf'], ['mins', 0], ['mins', 'soon'], ['world', 'moon'], ['botLevel', NaN], ['hit', 'psychic'], ['name', 'x'], ['__proto__', 1]];
+  const bad = [['mode', 'ctf'], ['mins', 0], ['mins', 'soon'], ['world', 'moon'], ['botLevel', NaN], ['hit', 'psychic'], ['name', 'x'], ['__proto__', 1],
+    ['space', 'moon'], ['space', 3], ['fair', 'yes'], ['fair', 1], ['fair', null]];
   for (const [k, v] of bad) assert.equal(Host.setOption(k, v), false, k + '=' + v);
   assert.equal(T.msgs('lobby').length, good.length, 'rejected options are not broadcast');
   assert.equal(Host.setOption('botLevel', 9), true);
@@ -350,7 +417,7 @@ test('practice, free for all: start() adds set.botCount hostile drones and goes 
   T.clear();
   assert.equal(Host.start(), true);
   assert.deepEqual(T.sent.map((s) => s.to + ':' + s.m.t), ['*:phase', '*:snap', '*:ev'], 'phase, then the players, then their spawns');
-  assert.deepEqual(T.sent[0].m, { t: 'phase', phase: 'countdown', set: { mode: 'ffa', mins: 3, world: 'sim', botCount: 3, botLevel: 1, hit: 'both' }, countdown: RULES.countdown, origin: null });
+  assert.deepEqual(T.sent[0].m, { t: 'phase', phase: 'countdown', n: 1, set: { mode: 'ffa', mins: 3, world: 'sim', botCount: 3, botLevel: 1, hit: 'both', space: 'yard', fair: false }, countdown: RULES.countdown, origin: null });
   const ps = [...H.players.values()];
   assert.deepEqual(ps.map((p) => [p.id, p.bot, p.team]), [['host', 0, 0], ['b1', 1, 0], ['b2', 1, 0], ['b3', 1, 0]]);
   assert.deepEqual(T.bots.made, ['b1', 'b2', 'b3']);
@@ -428,7 +495,7 @@ test('countdown lasts RULES.countdown seconds: nobody can fire, drones do not th
   assert.ok(near(T.last('snap').left, 180), 'the clock waits');
   T.tick();
   assert.equal(H.phase, 'play');
-  assert.deepEqual(T.last('phase'), { t: 'phase', phase: 'play', set: T.last('phase').set, countdown: 0, origin: null });
+  assert.deepEqual(T.last('phase'), { t: 'phase', phase: 'play', n: 1, set: T.last('phase').set, countdown: 0, origin: null });
   assert.equal(T.bots.ticks.length, 1, 'Bots.tick runs from the first play step');
   assert.ok(near(T.bots.ticks[0][0], STEP, 1e-9) && near(T.bots.ticks[0][1], H.now, 1e-9), 'tick(dt, now)');
   assert.equal(T.last('snap').players.every((p) => p.guard), true, 'spawn guard at the start');
@@ -458,7 +525,7 @@ test('every tick sends exactly one snap; ev only when something happened; player
   Host.onMessage('host', { t: 'swap', w: 'scatter' });
   Host.onMessage('host', { t: 'swap', w: 'longshot' });
   T.tick();
-  assert.deepEqual(T.msgs('ev'), [{ t: 'ev', e: [{ k: 'reload', by: 'host', w: 'pulse' }, { k: 'swap', by: 'host', w: 'scatter' }] }], 'one batch, in order');
+  assert.deepEqual(T.msgs('ev'), [{ t: 'ev', e: [{ k: 'reload', by: 'host', w: 'pulse', dur: WEAPONS.pulse.reload }, { k: 'swap', by: 'host', w: 'scatter' }] }], 'one batch, in order');
   assert.equal(T.last('snap').players.find((p) => p.id === 'host').w, 'scatter');
   assert.deepEqual(T.sent.map((x) => x.m.t), ['snap', 'ev'], 'the snapshot goes first so events find their players');
 });
@@ -552,7 +619,7 @@ test('rematch online: everyone returns to the lobby with clean scores, drones st
   assert.equal(Host.rematch(), true);
   assert.equal(H.phase, 'lobby');
   assert.deepEqual(T.sent.map((s) => s.m.t), ['phase', 'lobby']);
-  assert.deepEqual(T.sent[0].m, { t: 'phase', phase: 'lobby', set: T.sent[0].m.set, countdown: 0, origin: null });
+  assert.deepEqual(T.sent[0].m, { t: 'phase', phase: 'lobby', n: 1, set: T.sent[0].m.set, countdown: 0, origin: null });
   assert.deepEqual(T.last('lobby').players.map((r) => r.id), ['host', 'g1', 'b1']);
   assert.deepEqual([T.p('host').k, T.p('g1').d, T.p('host').score, H.result], [0, 0, 0, null]);
   assert.equal(Host.rematch(), false, 'already in the lobby');
@@ -626,7 +693,7 @@ function duel(set = {}) {
   return T;
 }
 
-test('a valid hit: shot and dmg events with the contract fields, health drops by the weapon damage', () => {
+wallTest('a valid hit: shot and dmg events with the contract fields, health drops by the weapon damage', () => {
   const T = duel();
   T.fire('host', 'g1');
   T.tick();
@@ -643,7 +710,7 @@ test('a valid hit: shot and dmg events with the contract fields, health drops by
   T.tick();
   const miss = T.ev('shot')[0];
   assert.deepEqual([miss.hits, miss.d], [[], [0, 0, -1]]);
-  assert.ok(near(miss.len, 3.95), 'stops at the container north of the middle: ' + miss.len);
+  assert.ok(near(miss.len, 3.95), 'stops at the test wall north of the middle: ' + miss.len);
   assert.deepEqual([T.p('host').shots, T.p('host').hits], [2, 1]);
 });
 
@@ -696,19 +763,19 @@ test('range: nothing beyond weapon range x 1.15, and the claimed distance has to
   assert.equal(T.ev('dmg').length, 1);
 });
 
-test('line of sight: boxes stop hits, but a victim who was visible a moment ago is still hit (lag)', () => {
+wallTest('line of sight: a wall stops hits, but a victim who was visible a moment ago is still hit (lag)', () => {
   const T = duel();
-  T.put('host', 0, 0); T.put('g1', 0, -12);                     // a container stands between them
+  T.put('host', 0, 0); T.put('g1', 0, -12);                     // the test wall stands between them
   assert.equal(T.api.canSee(T.p('host'), T.p('g1')), false);
   T.fire('host', 'g1');
   T.tick();
   assert.equal(T.ev('dmg').length, 0);
-  assert.ok(T.ev('shot')[0].len < 4, 'the tracer ends on the container');
-  // g1 steps from the open into cover; the shooter still sees the old position
+  assert.ok(T.ev('shot')[0].len < 4, 'the tracer ends on the wall');
+  // g1 steps from the open behind the wall; the shooter still sees the old position
   T.clear();
   T.put('g1', 8, -1);
   T.tick(3);
-  assert.equal(Arena.canSee('sim', 0, 0, 8, -1), true);
+  assert.equal(WALLED.canSee('sim', 0, 0, 8, -1), true);
   T.p('g1').x = 0; T.p('g1').z = -12;
   T.tick(2);
   T.fire('host', 'g1', { yaw: U.bearing(0, 0, 8, -1), dist: 8.06 });
@@ -717,8 +784,8 @@ test('line of sight: boxes stop hits, but a victim who was visible a moment ago 
   T.clear();
   T.put('g1', 8, -1);
   T.tick(3);
-  T.p('g1').x = 6.5; T.p('g1').z = -4.6;                        // ducked behind the container corner, 4 m away
-  assert.equal(Arena.canSee('sim', 0, 0, 6.5, -4.6), false);
+  T.p('g1').x = 6.5; T.p('g1').z = -4.6;                        // ducked behind the corner of the wall, 4 m away
+  assert.equal(WALLED.canSee('sim', 0, 0, 6.5, -4.6), false);
   T.tick(2);
   T.fire('host', 'g1', { yaw: U.bearing(0, 0, 8, -1), dist: 8.06 });
   T.tick();
@@ -727,7 +794,7 @@ test('line of sight: boxes stop hits, but a victim who was visible a moment ago 
   T.tick(8);
   T.fire('host', 'g1');
   T.tick();
-  assert.equal(T.ev('dmg').length, 0, 'half a second in cover: safe');
+  assert.equal(T.ev('dmg').length, 0, 'half a second behind the wall: safe');
 });
 
 test('foes only: no friendly fire, no self hits, nobody dead, away or unknown', () => {
@@ -1032,7 +1099,7 @@ test('respawn: a spawn away from the foes, a spawn event, fresh health and guard
   assert.ok(U.dist2(F.p('g1').x, F.p('g1').z, -29, -15) > 25, 'far from the tagger');
 });
 
-test('poses: in updates the record, sanitised — no walking through boxes, no teleporting, no garbage', () => {
+wallTest('poses: in updates the record, sanitised — no walking through boxes, no teleporting, no garbage', () => {
   const T = boot({ set: { mode: 'ffa', mins: 5 } });
   T.join('g1', 'Bo');
   T.begin();
@@ -1043,8 +1110,9 @@ test('poses: in updates the record, sanitised — no walking through boxes, no t
   assert.ok(near(g.yaw, 5.26, 1e-9));
   Host.onMessage('g1', { t: 'in', x: NaN, z: 5, yaw: 'north', pitch: null, w: 'longshot' });
   assert.deepEqual([g.x, g.z, g.w], [0.3, 0.1, 'scatter'], 'bad numbers and a weapon not carried are ignored');
-  Host.onMessage('g1', { t: 'in', x: 0, z: -5.2 });             // inside the container
-  assert.equal(Arena.blocked('sim', g.x, g.z, 0.37), false, 'pushed out of the box');
+  Host.onMessage('g1', { t: 'in', x: 0, z: -5.2 });             // inside the test wall
+  assert.equal(WALLED.blocked('sim', g.x, g.z, 0.37), false, 'pushed out of the wall');
+  assert.ok(Math.abs(g.z + 5.2) > 1.25 + 0.37, 'and standing beside it: ' + g.z);
   T.put('g1', 0, 0);
   T.tick();
   Host.onMessage('g1', { t: 'in', x: 25, z: 0 });
@@ -1128,10 +1196,10 @@ test('shield: 80 points for 6 seconds in front of health; raising it does not en
   assert.deepEqual([me.shield, mine().shield], [0, 0], 'it runs out by itself');
 });
 
-test('flash: arcs to the spot, pops after flight + fuse, blinds by line of sight — foes fully, friends and the thrower half', () => {
+wallTest('flash: arcs to the spot, pops after flight + fuse, blinds by line of sight — foes fully, friends and the thrower half', () => {
   const T = squad({ g1: 2, g2: 1, g3: 2, g4: 2, g5: 2 });
   T.put('host', -3, 0); T.put('g1', 3, 0); T.put('g2', -2, 2);
-  T.put('g3', 3, -6.9);                                         // 7.9 m away but behind the container
+  T.put('g3', 3, -6.9);                                         // 7.9 m away but behind the test wall
   T.put('g4', 4, 1).guardUntil = H.now + 30;                    // fresh from a respawn
   T.put('g5', 12, 1);                                           // 9 m: outside the radius
   use('host', 'flash', { x: 3, z: 1 });
@@ -1149,7 +1217,7 @@ test('flash: arcs to the spot, pops after flight + fuse, blinds by line of sight
   assert.equal(T.ev('dmg').length, 0, 'a flash does no damage');
 });
 
-test('grenade: damage falls off with distance, boxes give cover, friends are safe, the thrower takes half', () => {
+wallTest('grenade: damage falls off with distance, a wall gives shelter, friends are safe, the thrower takes half', () => {
   const T = squad({ g1: 2, g2: 1, g3: 2 });
   const me = T.put('host', -3, 0);
   T.put('g1', 3, 0); T.put('g2', 3.5, 1); T.put('g3', 3, 2.5);
@@ -1170,16 +1238,16 @@ test('grenade: damage falls off with distance, boxes give cover, friends are saf
   assert.ok(near(me.hp, 100 - U.blastDmg(6, 6.5, GADGETS.nade.dmg) * 0.5, 1e-9), 'own explosives: 50 %');
   assert.equal(T.p('g2').hp, 100, 'no friendly fire');
   assert.equal(me.dmg, 95 + U.blastDmg(2.5, 6.5, GADGETS.nade.dmg), 'damage dealt counts foes only');
-  // cover: the container stands between the blast and g3; g1 is in the open and goes down
+  // shelter: the test wall stands between the blast and g3; g1 is in the open and goes down
   T.put('g3', 3, -6.9);
   me.energy = 10; T.clear();
   use('host', 'nade', { x: 3, z: -3.3 });
   T.run(2);
   assert.deepEqual(T.ev('boom').map((e) => e.p), [[3, 0.5, -3.3]]);
-  assert.deepEqual(T.ev('dmg').map((e) => e.to), ['g1'], 'g3 is 3.6 m away behind steel, the thrower is out of reach');
+  assert.deepEqual(T.ev('dmg').map((e) => e.to), ['g1'], 'g3 is 3.6 m away behind the wall, the thrower is out of reach');
   assert.deepEqual(T.ev('kill'), [{ k: 'kill', by: 'host', to: 'g1', src: 'nade', head: false, streak: 1, assists: [], first: true }]);
   assert.ok(near(T.p('g3').hp, 31.923, 1e-3), 'untouched by the second one');
-  // a throw past the gadget range lands at the range; a spot inside a box is moved out of it
+  // a throw past the gadget range lands at the range; a spot outside the fence is moved inside it
   T.put('host', -29, 0); me.energy = 10; T.clear();
   use('host', 'nade', { x: 31, z: 0 });
   T.tick();
@@ -1210,7 +1278,7 @@ test('grenade: blowing yourself up is a down, not a tag; spawn guard shrugs expl
   assert.equal(T.says('first').length, 0, 'and the first tag is still to come');
 });
 
-test('rocket: flies along the aim, bursts beside the first foe it passes, or just short of the wall it hits', () => {
+wallTest('rocket: flies along the aim, bursts beside the first foe it passes, or just short of the wall it hits', () => {
   const T = duel();
   const me = T.p('host');
   me.energy = 10;
@@ -1224,7 +1292,7 @@ test('rocket: flies along the aim, bursts beside the first foe it passes, or jus
   assert.deepEqual(T.ev('dmg').map((e) => [e.to, e.by, e.amt, e.src, e.hp]), [['g1', 'host', 92, 'rocket', 8], ['b1', 'host', 62, 'rocket', 38]]);
   assert.ok(near(T.p('b1').hp, 100 - U.blastDmg(Math.hypot(1, 2.5), 4.5, GADGETS.rocket.dmg), 1e-9));
   assert.equal(me.hp, 100, '5 m behind it: outside the blast');
-  // into the container 3.95 m north of me; a drone hides right behind that container
+  // into the test wall 3.95 m north of me; a drone hides right behind it
   T.put('b1', -3, -6.9);
   T.run(0.4); T.clear();
   use('host', 'rocket', { yaw: 0, pitch: 0 });
@@ -1232,9 +1300,9 @@ test('rocket: flies along the aim, bursts beside the first foe it passes, or jus
   assert.equal(T.ev('gadget')[0].maxT, 0.13);
   assert.equal(T.ev('boom').length, 0);
   T.tick();
-  assert.deepEqual(T.ev('boom'), [{ k: 'boom', kind: 'rocket', p: [-3, 1.5, -3.7], r: 4.5 }], '25 cm short of the steel');
+  assert.deepEqual(T.ev('boom'), [{ k: 'boom', kind: 'rocket', p: [-3, 1.5, -3.7], r: 4.5 }], '25 cm short of the wall');
   assert.deepEqual(T.ev('dmg'), [{ k: 'dmg', to: 'host', by: 'host', amt: 22, src: 'rocket', zone: 'body', hp: 78, absorbed: 0 }], 'my own rocket: half');
-  assert.ok(near(T.p('b1').hp, 37.87, 0.01), 'the container sheltered the drone 3.2 m from the blast');
+  assert.ok(near(T.p('b1').hp, 37.87, 0.01), 'the wall sheltered the drone 3.2 m from the blast');
   // into the sky: it flies its 70 m and bursts harmlessly
   T.run(0.4); T.clear(); me.energy = 10;
   use('host', 'rocket', { yaw: 90, pitch: 80 });
@@ -1247,11 +1315,11 @@ test('rocket: flies along the aim, bursts beside the first foe it passes, or jus
   assert.equal(H.fx.length, 0, 'nothing left in flight');
 });
 
-test('turret: arms, locks on the nearest visible foe, fires three times a second, tags for its owner, expires', () => {
+wallTest('turret: arms, locks on the nearest visible foe, fires three times a second, tags for its owner, expires', () => {
   const T = duel();
   const me = T.p('host'), foe = T.p('g1'), tur = () => T.last('snap').ents.turrets;
   me.energy = 10;
-  T.put('b1', 3, -12);                                          // in reach, but the container hides it from the turret
+  T.put('b1', 3, -12);                                          // in reach, but the test wall hides it from the turret
   use('host', 'turret', { x: 0, z: 0 });
   T.tick();
   assert.deepEqual(T.ev('gadget'), [{ k: 'gadget', by: 'host', g: 'turret', to: [0, 0, 0], id: 't1' }]);
@@ -1289,7 +1357,7 @@ test('turret: arms, locks on the nearest visible foe, fires three times a second
   assert.deepEqual(tur(), []);
 });
 
-test('turret: foes shoot it down (its own side cannot), explosions break it, one per owner, it leaves with its owner', () => {
+wallTest('turret: foes shoot it down (its own side cannot), explosions break it, one per owner, it leaves with its owner', () => {
   const T = squad({ g1: 2, g2: 1, g3: 2 });
   const me = T.put('host', -3, 0, 90), owner = T.put('g1', 3, 0), tur = () => T.last('snap').ents.turrets;
   T.put('g2', -3, 2); T.put('g3', 3, 2);
@@ -1402,7 +1470,7 @@ function droneDuel() {
   return T;
 }
 
-test('drone API: api.H is the live host state; foes and canSee answer for records', () => {
+wallTest('drone API: api.H is the live host state; foes and canSee answer for records', () => {
   const T = droneDuel();
   const api = T.api, bot = T.p('b1'), me = T.p('host');
   assert.equal(api.H, Host.H);
@@ -1418,7 +1486,7 @@ test('drone API: api.H is the live host state; foes and canSee answer for record
   assert.deepEqual(api.foes(null), []);
   assert.equal(api.canSee(bot, me), true);
   T.put('host', 0, -12);
-  assert.equal(api.canSee(bot, me), false, 'the container is in the way');
+  assert.equal(api.canSee(bot, me), false, 'the test wall is in the way');
   assert.equal(api.canSee(bot, null), false);
   me.alive = false;
   assert.deepEqual(api.foes(bot), [], 'the downed are not targets');
@@ -1447,7 +1515,7 @@ test('drone API: fire keeps the weapon cadence and magazine; reload and swap tak
   T.clear();
   assert.equal(pull(), false, 'empty: the pull starts a reload instead');
   T.tick();
-  assert.deepEqual(T.ev('reload'), [{ k: 'reload', by: 'b1', w: 'pulse' }]);
+  assert.deepEqual(T.ev('reload'), [{ k: 'reload', by: 'b1', w: 'pulse', dur: WEAPONS.pulse.reload }]);
   assert.equal(api.reload(bot), false, 'already reloading');
   T.run(WEAPONS.pulse.reload - 0.2);
   assert.equal(pull(), false);
@@ -1490,7 +1558,7 @@ test('drone API: fire keeps the weapon cadence and magazine; reload and swap tak
   assert.equal(api.swap(bot, 'pulse'), false);
 });
 
-test('drone API: the host still checks every hit (foe, range, sight, guard) and gadgets cost drones energy too', () => {
+wallTest('drone API: the host still checks every hit (foe, range, sight, guard) and gadgets cost drones energy too', () => {
   const T = droneDuel();
   const api = T.api, bot = T.p('b1'), me = T.p('host'), mate = T.p('g1');
   const tryHit = (id, zone = 'body') => { bot.tok = {}; bot.tokAt = {}; T.clear(); const ok = api.fire(bot, { w: 'pulse', yaw: 250, pitch: 2, hit: id ? { id, zone } : null }); T.tick(); return ok; };
@@ -2265,7 +2333,7 @@ test('reload and swap are relayed to the others, at most four times a second eac
   Host.onMessage('g1', { t: 'reload', w: 'longshot' });          // not one of its blasters
   Host.onMessage('g1', { t: 'swap', w: 'volt' });
   T.tick();
-  assert.deepEqual([T.ev('reload'), T.ev('swap')], [[{ k: 'reload', by: 'g1', w: 'pulse' }], [{ k: 'swap', by: 'g1', w: 'scatter' }]]);
+  assert.deepEqual([T.ev('reload'), T.ev('swap')], [[{ k: 'reload', by: 'g1', w: 'pulse', dur: WEAPONS.pulse.reload }], [{ k: 'swap', by: 'g1', w: 'scatter' }]]);
   assert.equal(T.last('snap').players.find((p) => p.id === 'g1').w, 'pulse', 'the pose still says what it holds');
   T.run(1); T.clear();
   for (let i = 0; i < 30; i++) { Host.onMessage('g1', { t: 'swap', w: i % 2 ? 'pulse' : 'scatter' }); Host.onMessage('g1', { t: 'reload', w: 'pulse' }); T.tick(); }
@@ -2315,15 +2383,253 @@ test('a bug in the drone AI does not freeze the match: the tick completes, then 
   B.tick();
 });
 
+// =====================================================================================================================
+// Loadouts, upgrades, boosts and fair play (SPEC 12.4)
+// =====================================================================================================================
+test('hello: every loadout field is made safe, whatever a client sends', () => {
+  const T = boot();
+  const load = (id, extra) => { const p = T.join(id, id, extra); return [p.slots, p.mk, p.skin, p.beam, p.use]; };
+  const stock = [['pulse', 'scatter'], [1, 1], 'stock', 'stock', []];
+  assert.deepEqual(load('g1', {}), stock, 'an old client that sends no loadout plays stock');
+  assert.deepEqual(load('g1', { slots: ['volt', 'longshot'], mk: [2, 3], skin: 'neon', beam: 'prism', use: ['hands', 'xp2'] }),
+    [['volt', 'longshot'], [2, 3], 'neon', 'prism', ['hands', 'xp2']], 'a good loadout is taken as sent');
+  // marks: 1, 2 or 3 and nothing else
+  for (const mk of [[4, 0], ['3', '2'], [2.5, -1], [NaN, Infinity], [null, undefined], [[3], { mk: 3 }], 'x', 33, null, { 0: 3, 1: 3, length: 2 }, [true, true]]) {
+    assert.deepEqual(load('g1', { mk })[1], [1, 1], 'marks ' + JSON.stringify(mk));
+  }
+  assert.deepEqual(load('g1', { mk: [3] })[1], [3, 1], 'a missing mark is Mk I');
+  assert.deepEqual(load('g1', { mk: [2, 3, 3, 3] })[1], [2, 3], 'two marks, one per slot');
+  assert.deepEqual(load('g1', { slots: ['pulse', 'pulse'], mk: [3, 3] }).slice(0, 2), [['pulse', 'scatter'], [1, 1]], 'marks never outlive a refused pair of blasters');
+  for (const slots of [['pulse'], ['pulse', 'laser'], ['constructor', 'toString'], ['__proto__', 'pulse'], 'pulse,volt', null, [['pulse'], ['volt']], [1, 2]]) {
+    assert.deepEqual(load('g1', { slots, mk: [3, 3] }).slice(0, 2), [['pulse', 'scatter'], [1, 1]], 'slots ' + JSON.stringify(slots));
+  }
+  // finish and beam: known ids only
+  for (const bad of ['nope', '', 7, null, {}, ['ice'], '__proto__', 'constructor', 'toString', 'hasOwnProperty']) {
+    const got = load('g1', { skin: bad, beam: bad });
+    assert.deepEqual([got[2], got[3]], ['stock', 'stock'], 'finish and beam ' + JSON.stringify(bad));
+  }
+  // boosts: known ids, each once, two at most
+  assert.deepEqual(load('g1', { use: ['armor', 'hands', 'xp2'] })[4], ['armor', 'hands'], 'two at most');
+  assert.deepEqual(load('g1', { use: ['xp2', 'xp2', 'xp2', 'armor'] })[4], ['xp2', 'armor'], 'each once');
+  assert.deepEqual(load('g1', { use: [null, {}, ['armor'], 5, '__proto__', 'constructor', 'toString', 'shield', 'hands'] })[4], ['hands'], 'unknown ones are dropped');
+  for (const use of ['armor', 3, null, { 0: 'armor', length: 1 }, true]) assert.deepEqual(load('g1', { use })[4], [], 'use ' + JSON.stringify(use));
+  assert.deepEqual(load('g1', { use: Array.from({ length: 5000 }, () => 'armor') })[4], ['armor'], 'a huge list is still one boost');
+  // and the result is what everyone is shown
+  T.join('g1', 'Bo', { slots: ['longshot', 'pulse'], mk: [2, 3], beam: 'gold', skin: 'tiger' });
+  const row = T.last('lobby').players.find((r) => r.id === 'g1');
+  assert.deepEqual([row.skin, row.beam, row.mk], ['tiger', 'gold', 2], 'the lobby row shows the finish, the beam and the mark of the first blaster');
+  for (const m of T.sent) assert.deepEqual(JSON.parse(JSON.stringify(m.m)), m.m);
+});
+
+test('upgrades: a player\'s blaster numbers come from gunAt(weapon, mark); drones stay Mk I; views carry beam and mk', () => {
+  const T = boot({ set: { mode: 'team', mins: 5 } });
+  T.join('host', 'Ann', { mk: [3, 2], beam: 'ice' });
+  T.join('g1', 'Bo');
+  Host.addBot(2, 2);
+  T.begin();
+  T.put('host', -3, 0, 90); T.put('g1', 3, 0, 270); T.put('b1', 3, 2.5, 270);
+  const me = T.p('host'), bot = T.p('b1'), mk3 = gunAt('pulse', 3), view = (id) => T.last('snap').players.find((p) => p.id === id);
+  assert.ok(mk3.dmg > WEAPONS.pulse.dmg && mk3.mag > WEAPONS.pulse.mag && mk3.reload < WEAPONS.pulse.reload, 'Mk III is better on all three counts');
+  assert.deepEqual(me.ammo, { pulse: mk3.mag, scatter: gunAt('scatter', 2).mag }, 'magazines are the upgraded ones');
+  T.fire('host', 'g1');
+  T.tick();
+  assert.deepEqual(T.ev('dmg').map((e) => [e.amt, e.hp]), [[Math.round(mk3.dmg), Math.ceil(RULES.hp - mk3.dmg)]]);
+  assert.ok(near(T.p('g1').hp, RULES.hp - mk3.dmg, 1e-9), 'Mk III damage, to the decimal');
+  assert.deepEqual([view('host').mk, view('host').beam, view('g1').mk, view('g1').beam, view('b1').mk, view('b1').beam], [3, 'ice', 1, 'stock', 1, 'stock']);
+  T.clear();
+  Host.onMessage('host', { t: 'reload', w: 'pulse' });
+  T.tick();
+  assert.deepEqual(T.ev('reload'), [{ k: 'reload', by: 'host', w: 'pulse', dur: mk3.reload }], 'the others see the shorter reload');
+  Host.onMessage('host', { t: 'swap', w: 'scatter' });
+  T.tick();
+  assert.equal(view('host').mk, 2, 'mk is the mark of the blaster in hand');
+  // a headshot with the upgraded Scatter: every number is the Mk II one
+  T.clear(); T.p('g1').hp = 100;
+  T.fire('host', 'g1', { w: 'scatter', zone: 'head', n: 2 });
+  T.tick();
+  const mk2 = gunAt('scatter', 2), want = 2 * mk2.dmg * U.falloffMul(6, mk2.falloff, mk2.range) * mk2.headMul;
+  assert.ok(near(T.p('g1').hp, 100 - want, 1e-9), 'two Mk II pellets to the head');
+  // drones never get upgrades, whatever their record says
+  bot.mk = [3, 3]; bot.slots = ['pulse', 'scatter']; bot.w = 'pulse'; bot.ammo = { pulse: 99, scatter: 99 }; bot.tok = {}; bot.tokAt = {};
+  me.hp = 100; T.clear();
+  assert.equal(T.api.fire(bot, { w: 'pulse', yaw: 270, pitch: 0, hit: { id: 'host', zone: 'body' } }), true);
+  T.tick();
+  assert.ok(near(me.hp, 100 - WEAPONS.pulse.dmg * U.falloffMul(U.dist2(3, 2.5, -3, 0), WEAPONS.pulse.falloff, WEAPONS.pulse.range), 1e-9), 'stock damage');
+  assert.equal(view('b1').mk, 1);
+  bot.ammo.pulse = 0; T.clear();
+  T.api.fire(bot, { w: 'pulse', yaw: 270, pitch: 0, hit: null });
+  T.run(WEAPONS.pulse.reload + 0.1);
+  assert.deepEqual([T.ev('reload')[0].dur, bot.ammo.pulse], [WEAPONS.pulse.reload, WEAPONS.pulse.mag], 'a stock reload fills a stock magazine');
+});
+
+test('fair play: host only, lobby only, carried in every settings message; every blaster is Mk I', () => {
+  const T = boot({ set: { mode: 'team', mins: 5 } });
+  T.join('host', 'Ann', { mk: [3, 3], use: ['armor'] });
+  T.join('g1', 'Bo', { mk: [2, 2] });
+  assert.equal(H.set.fair, false, 'off unless the host asks for it');
+  assert.deepEqual(T.last('lobby').players.map((r) => r.mk), [3, 2]);
+  for (const m of [{ t: 'set', key: 'fair', value: true }, { t: 'option', fair: true }, { t: 'hello', pid: 'pid-g1-x', name: 'Bo', ver: VERSION, slots: ['pulse', 'scatter'], mk: [2, 2], set: { fair: true }, fair: true }]) Host.onMessage('g1', m);
+  assert.equal(H.set.fair, false, 'no message from a guest changes it');
+  T.clear();
+  assert.equal(Host.setOption('fair', true), true);
+  assert.deepEqual([T.last('lobby').set.fair, T.last('lobby').players.map((r) => r.mk)], [true, [1, 1]], 'everyone sees it, and the marks it levels');
+  T.join('g2', 'Cy', { mk: [3, 3] });
+  assert.equal(T.last('welcome', 'g2').set.fair, true, 'a late joiner is told');
+  T.begin();
+  assert.equal(Host.setOption('fair', false), false, 'not during a match');
+  T.put('host', -3, 0, 90); T.put('g1', 3, 0, 270);
+  assert.deepEqual(T.p('host').ammo, { pulse: WEAPONS.pulse.mag, scatter: WEAPONS.scatter.mag }, 'stock magazines');
+  T.fire('host', 'g1');
+  Host.onMessage('host', { t: 'reload', w: 'pulse' });
+  T.tick();
+  assert.equal(T.p('g1').hp, RULES.hp - WEAPONS.pulse.dmg, 'stock damage');
+  assert.equal(T.ev('reload')[0].dur, WEAPONS.pulse.reload, 'stock reload');
+  assert.ok(T.last('snap').players.every((p) => p.mk === 1), 'and every view says Mk I');
+  assert.deepEqual(T.p('host').mk, [3, 3], 'the record keeps what the player owns');
+  assert.equal(Host.rematch(), true);
+  assert.equal(T.last('phase').set.fair, true, 'the setting stays for the next match');
+  assert.equal(Host.setOption('fair', false), true, 'back in the lobby the host can switch it off');
+  assert.deepEqual(T.last('lobby').players.map((r) => r.mk), [3, 2, 3]);
+});
+
+test('boosts: nothing without a receipt, one receipt a match, only what was armed; armor at every spawn, fast hands on reloads', () => {
+  const T = boot({ set: { mode: 'team', mins: 5 } });
+  T.join('host', 'Ann', { use: ['armor', 'hands'] });
+  T.join('g1', 'Bo', { use: ['armor'] });
+  T.join('g2', 'Cy', { use: ['armor'] });
+  Host.onMessage('g2', { t: 'team', team: 2 });
+  const me = T.p('host'), g1 = T.p('g1'), g2 = T.p('g2'), view = (id) => T.last('snap').players.find((p) => p.id === id);
+  Host.onMessage('g1', { t: 'boost', use: ['armor'] });
+  assert.deepEqual([g1.boosts, g1.paid], [[], false], 'a receipt in the lobby is for no match: ignored');
+  T.begin();
+  T.put('host', -3, 0, 90); T.put('g1', 3, 0, 270); T.put('g2', 3, 8, 270);
+  T.tick();
+  assert.deepEqual([me.boosts, g1.boosts, me.shield, g1.shield], [[], [], 0, 0], 'armed is not used up: no receipt, no boost');
+  Host.onMessage('host', { t: 'reload', w: 'pulse' });
+  T.tick();
+  assert.equal(T.ev('reload')[0].dur, WEAPONS.pulse.reload);
+  // the receipts arrive
+  Host.onMessage('host', { t: 'boost', use: ['hands', 'armor'] });
+  Host.onMessage('g1', { t: 'boost', use: ['armor', 'hands', 'xp2'] });
+  assert.deepEqual([me.boosts, g1.boosts], [['hands', 'armor'], ['armor']], 'only what the hello armed');
+  T.tick();
+  assert.deepEqual([view('host').shield, view('g1').shield, view('g2').shield], [BOOSTS.armor.shield, BOOSTS.armor.shield, 0]);
+  Host.onMessage('g1', { t: 'boost', use: ['armor'] });
+  Host.onMessage('g1', { t: 'boost', use: [] });
+  assert.deepEqual([g1.boosts, g1.shield], [['armor'], 30], 'a second receipt changes nothing: no stacking, no taking back');
+  for (const use of ['armor', null, [{}], [['armor']], 7]) { Host.onMessage('g2', { t: 'boost', use }); assert.deepEqual([g2.boosts, g2.shield], [[], 0], 'receipt ' + JSON.stringify(use)); }
+  Host.onMessage('g2', { t: 'boost', use: ['armor'] });
+  assert.deepEqual([g2.boosts, g2.shield], [[], 0], 'and that was g2\'s one receipt for this match');
+  // fast hands: reloads are 20 % shorter, for the others' eyes and ears too
+  T.run(0.3); T.clear();
+  Host.onMessage('host', { t: 'reload', w: 'pulse' });
+  Host.onMessage('g1', { t: 'reload', w: 'pulse' });
+  T.tick();
+  assert.deepEqual(T.ev('reload').map((e) => [e.by, e.dur]), [['host', +(WEAPONS.pulse.reload * BOOSTS.hands.reload).toFixed(2)], ['g1', WEAPONS.pulse.reload]]);
+  // armor soaks first and is not timed
+  T.clear();
+  T.fire('host', 'g1');
+  T.tick();
+  assert.deepEqual(T.ev('dmg').map((e) => [e.amt, e.absorbed, e.hp]), [[11, 11, 100]]);
+  T.run(30);
+  assert.equal(g1.shield, 19, 'what is left stays until it is shot away');
+  // a shield gadget goes on top and leaves the armor behind when it runs out
+  T.clear();
+  Host.onMessage('g1', { t: 'use', g: 'shield' });
+  assert.equal(g1.shield, GADGETS.shield.absorb + 19);
+  T.fire('host', 'g1');
+  T.run(GADGETS.shield.dur + 0.2);
+  assert.equal(g1.shield, 19, 'the gadget took the shot and then ran out; the armor is untouched');
+  g1.shield = 0; g1.armor = 0;
+  // down and back up: armor again, for the player who used one
+  T.tag('host', 'g1');
+  T.tick();
+  assert.equal(g1.alive, false);
+  T.run(RULES.respawn + 0.2);
+  assert.deepEqual([g1.alive, g1.shield, view('g1').shield], [true, 30, 30], 'at every spawn');
+  T.put('g2', 3, 8); T.tag('host', 'g2');
+  T.run(RULES.respawn + 0.3);
+  assert.deepEqual([g2.alive, g2.shield], [true, 0], 'never for someone without a receipt');
+  // a rematch is a new match: everything starts from nothing again
+  assert.equal(Host.rematch(), true);
+  assert.deepEqual([me.boosts, me.paid, g1.boosts, g1.paid, g2.paid], [[], false, [], false, false]);
+  T.begin();
+  T.tick();
+  assert.deepEqual([me.shield, g1.shield], [0, 0], 'no receipt for the second match yet');
+  Host.onMessage('g1', { t: 'boost', use: [] });
+  Host.onMessage('host', { t: 'boost', use: ['armor'] });
+  T.tick();
+  assert.deepEqual([me.shield, g1.shield, me.boosts, g1.boosts], [30, 0, ['armor'], []], 'g1 ran out of stock, the host used one more');
+  Host.onMessage('b9', { t: 'boost', use: ['armor'] });
+  assert.equal(H.players.has('b9'), false, 'strangers are nobody');
+});
+
+test('boosts in a fair match: only those that do not touch the fight; drones never have any', () => {
+  const T = boot({ set: { mode: 'team', mins: 5, fair: true } });
+  T.join('host', 'Ann', { use: ['armor', 'xp2'] });
+  T.join('g1', 'Bo', { use: ['hands', 'armor'] });
+  Host.addBot(2, 2);
+  assert.equal(H.set.fair, true, 'open() takes the option');
+  T.begin();
+  Host.onMessage('host', { t: 'boost', use: ['armor', 'xp2'] });
+  Host.onMessage('g1', { t: 'boost', use: ['hands', 'armor'] });
+  Host.onMessage('b1', { t: 'boost', use: ['armor'] });
+  T.tick();
+  assert.deepEqual([T.p('host').boosts, T.p('g1').boosts, T.p('b1').boosts], [['xp2'], [], []]);
+  assert.ok(T.last('snap').players.every((p) => p.shield === 0), 'no armor for anyone');
+  Host.onMessage('g1', { t: 'reload', w: 'pulse' });
+  T.tick();
+  assert.equal(T.ev('reload').pop().dur, WEAPONS.pulse.reload, 'no fast hands');
+  T.p('b1').boosts = ['armor']; T.p('b1').use = ['armor'];
+  assert.equal(BOOSTS.xp2.fair, true);
+  assert.ok(!BOOSTS.armor.fair && !BOOSTS.hands.fair);
+});
+
+test('boosts and reconnects: the host tells a returning player what it already holds, so nothing is used up twice', () => {
+  const T = boot({ set: { mode: 'ffa', mins: 5 } });
+  T.join('g1', 'Bo', { use: ['armor', 'xp2'] });
+  T.join('g2', 'Cy', { use: ['armor'] });
+  T.begin();
+  assert.ok(T.sent.length === 0 && !('boosts' in phaseOf(T, 'g1', { pid: 'pid-g1-x', use: ['armor', 'xp2'] })), 'before a receipt the phase message carries no boosts: use yours up');
+  Host.onMessage('g1', { t: 'boost', use: ['armor', 'xp2'] });
+  T.tick();
+  // g1 reloads the page: a new connection, the same device
+  T.guests.splice(T.guests.indexOf('g1'), 1); T.run(2);                 // the old connection has gone quiet
+  const back = phaseOf(T, 'g1b', { pid: 'pid-g1-x', use: [] });
+  assert.deepEqual(back.boosts, ['armor', 'xp2'], 'the receipt the host holds comes back with the phase message');
+  assert.equal(T.p('g1b').shield, 30, 'and the record kept its armor');
+  Host.onMessage('g1b', { t: 'boost', use: ['armor'] });
+  assert.deepEqual(T.p('g1b').boosts, ['armor', 'xp2'], 'a second receipt after the reload changes nothing');
+  // g2 dropped before its receipt got through and comes back with something else armed
+  T.guests.splice(T.guests.indexOf('g2'), 1); T.run(2);
+  const late = phaseOf(T, 'g2b', { pid: 'pid-g2-x', use: ['hands'] });
+  assert.equal('boosts' in late, false, 'no receipt held: the player may still use boosts up for this match');
+  Host.onMessage('g2b', { t: 'boost', use: ['hands', 'armor'] });
+  assert.deepEqual(T.p('g2b').boosts, ['hands'], 'what is armed now is what counts');
+  // the broadcast copies never carry anybody's boosts
+  assert.ok(T.sent.filter((x) => x.to === '*' && x.m.t === 'phase').every((x) => !('boosts' in x.m)));
+  // match numbers: phase and end name the match, a rematch is the next one
+  assert.equal(late.n, 1);
+  T.p('g1b').k = MODES.ffa.limit - 1; T.put('g1b', -3, 0, 90); T.put('host', 3, 0); T.tag('g1b', 'host');
+  T.tick(2);
+  assert.equal(T.last('end').n, 1);
+  Host.rematch(); Host.start();
+  assert.deepEqual(T.msgs('phase').slice(-2).map((m) => [m.phase, m.n]), [['lobby', 1], ['countdown', 2]]);
+});
+/** A hello on a (new) connection during a match; returns the phase message the host answers with. */
+function phaseOf(T, id, extra) { T.clear(); T.join(id, id, extra); const m = T.last('phase', id); T.clear(); return m; }
+
 test('host.js is pure logic: it imports core only and touches no DOM, network, timers or console', () => {
   const src = readFileSync(new URL('../../src/host/host.js', import.meta.url), 'utf8');
-  assert.deepEqual([...src.matchAll(/^import .* from '([^']+)';$/gm)].map((m) => m[1]), ['../core/const.js', '../core/arena.js', '../core/util.js']);
-  assert.equal(src.split('import ').length - 1, 3, 'three imports, nothing else');
+  const imports = [...src.matchAll(/^import [^;]* from '([^']+)';$/gm)].map((m) => m[1]);
+  assert.deepEqual(imports, ['../core/const.js', '../core/economy.js', '../core/arena.js', '../core/util.js'], 'rules tables, the economy tables, geometry and helpers');
+  assert.equal(src.split(/^import /m).length - 1, imports.length, 'no other import');
   for (const word of ['window', 'document', 'navigator', 'localStorage', 'setTimeout', 'setInterval', 'requestAnimationFrame', 'fetch(', 'XMLHttpRequest',
     'WebSocket', 'performance', 'THREE', 'console.', 'alert(', 'TODO', 'FIXME', 'import(']) assert.equal(src.includes(word), false, 'no ' + word);
   assert.equal(src.split('Math.random').length - 1, 1, 'Math.random only seeds an unseeded session');
   assert.equal(src.split('Date.now').length - 1, 1);
-  assert.deepEqual(Object.keys(Host).sort(), ['H', 'active', 'addBot', 'close', 'init', 'onMessage', 'onPeer', 'open', 'rematch', 'removeBot', 'setOption', 'start', 'update']);
+  assert.deepEqual(Object.keys(Host).sort(), ['H', '_place', 'active', 'addBot', 'close', 'init', 'onMessage', 'onPeer', 'open', 'rematch', 'removeBot', 'setOption', 'start', 'update'],
+    'the SPEC 6.2 interface, plus _place: the hook the browser playtest uses to stand players where a scene needs them');
   for (const id of [...src.matchAll(/say\('([a-z_]+)'/g)].map((m) => m[1])) assert.ok(typeof LINES[id] === 'string', 'announcer line ' + id + ' exists in LINES');
 });
 

@@ -9,7 +9,7 @@ import { LINES, STREAKS } from '../../src/core/const.js';
 
 const lab = Sound.lab;
 const SPEC_IDS = ('shot_pulse shot_scatter shot_longshot shot_volt dry reload swap hit hit_head kill hurt shield_on shield_break throw flash boom '
-  + 'rocket turret_place turret_fire strike_siren strike_fall drop pickup zone_cap zone_lost beep go ui_tap ui_back level_up step whiz heartbeat '
+  + 'rocket turret_place turret_fire strike_siren strike_fall drop pickup zone_cap zone_lost beep go ui_tap ui_back ui_buy ui_cash ui_deny ui_claim level_up step whiz heartbeat '
   + 'respawn win lose').split(' ');
 const EVENTS = {
   phase: { from: 'countdown', to: 'play' }, cfg: { key: 'vol', value: 0.5 }, pause: { on: true },

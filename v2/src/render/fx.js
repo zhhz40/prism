@@ -2,7 +2,7 @@
 // Two instanced meshes draw everything: one premultiplied-alpha particle batch (a particle can go from additive fire
 // to occluding smoke inside a single draw call) and one batch of pixel-sized digits. One pooled PointLight.
 // Nothing allocates per frame: particles live in flat Float32Array pools and are written into one instance buffer.
-import { WEAPONS, TEAM, HOSTILE, FRIENDLY, EYE } from '../core/const.js';
+import { WEAPONS, TEAM, HOSTILE, FRIENDLY, EYE, BEAMS } from '../core/const.js';
 import { clamp, DEG, makeRng } from '../core/util.js';
 
 const TAU = Math.PI * 2;
@@ -32,6 +32,14 @@ const TRACER = {
 const TINT = { turret: [1, 0.86, 0.5] };
 const TURRET_GUN_Y = 0.95, TURRET_BOLT_SPEED = 170;      // where Props' turret bolt leaves and how fast it flies
 for (const id in WEAPONS) TINT[id] = rgb(WEAPONS[id].tint);
+// Beams (SPEC 12): the shot colour a player bought. 'stock' (no entry here) keeps each blaster's own tint; a fixed tint
+// replaces it; 'cycle' walks CYCLE one step per trigger pull. Everything is made once, so a shot allocates nothing.
+const BEAM_TINT = {}, CYCLE = [], cycleAt = new Map();
+for (const b of BEAMS) if (b.tint === 'cycle') BEAM_TINT[b.id] = CYCLE; else if (typeof b.tint === 'number') BEAM_TINT[b.id] = rgb(b.tint);
+for (let i = 0; i < 12; i++) {                               // twelve clear hues, all bright enough to read on a dark yard
+  const h = i / 12 * 6, f = (n) => { const k = (n + h) % 6; return 1 - 0.74 * Math.max(0, Math.min(k, 4 - k, 1)); };
+  CYCLE.push([f(5), f(3), f(1)]);
+}
 const WHITE = [1, 1, 1], HOT = [1, 0.93, 0.78], FIRE = [1, 0.72, 0.38], ICE = [0.82, 0.93, 1];
 const DROP_TINT = { energy: rgb(0x8fd2ff), health: rgb(0x6fe36b), overcharge: rgb(0xff9d2e) };   // as Props lights the crates
 const NUM_BODY = [0.95, 0.97, 0.93], NUM_HEAD = [1, 0.83, 0.16], NUM_KILL = [1, 0.27, 0.22];
@@ -589,7 +597,7 @@ function addTracer(look, c, sx, sy, sz, dx, dy, dz, len, mine) {
 }
 // Rows of a tracer are staged in LAY and written by one loop, so no float ever travels through a function call.
 // Per layer: from, to (metres along the bolt), width, sprite, tint gain, alpha, hot, min px, additive, flags.
-const LW = 10, LAY = new Float32Array(5 * LW), L_FLIP = 1, L_BILL = 2;   // L_BILL: a billboard at `to`, `width` across
+const LW = 10, LAY = new Float32Array(6 * LW), L_FLIP = 1, L_BILL = 2;   // L_BILL: a billboard at `to`, `width` across
 function flushLayers(t, out, n, end) {
   const L = LAY, c = t.c;
   for (let o = 0; o < end && n < INST_MAX; o += LW, n++) {
@@ -609,7 +617,10 @@ function writeBolt(t, out, n) {
   let o = 0;
   if (b - a > 0.02) {
     if (S.ar) {                                             // dark underlay: the bolt reads on a bright camera image
-      L[o] = a; L[o + 1] = b; L[o + 2] = t.halo * 1.25; L[o + 3] = SPR.trail; L[o + 4] = 0.12; L[o + 5] = 0.5; L[o + 6] = 0; L[o + 7] = 6; L[o + 8] = 0; L[o + 9] = 0; o += LW;
+      L[o] = a; L[o + 1] = b; L[o + 2] = t.halo * 1.25; L[o + 3] = SPR.trail; L[o + 4] = 0.1; L[o + 5] = 0.55; L[o + 6] = 0; L[o + 7] = 6; L[o + 8] = 0; L[o + 9] = 0; o += LW;
+      if (b - a2 > 0.02) {                                  // and a tight dark casing round the hot streak, for pale beams
+        L[o] = a2; L[o + 1] = b; L[o + 2] = t.core * 3.4; L[o + 3] = SPR.core; L[o + 4] = 0.05; L[o + 5] = 0.8; L[o + 6] = 0; L[o + 7] = 5.5 * t.k; L[o + 8] = 0; L[o + 9] = 0; o += LW;
+      }
     }
     L[o] = a; L[o + 1] = b; L[o + 2] = t.halo; L[o + 3] = SPR.trail; L[o + 4] = 1; L[o + 5] = 0.9 * t.k; L[o + 6] = 0; L[o + 7] = 4.5 * t.k; L[o + 8] = 1; L[o + 9] = 0; o += LW;
   }
@@ -627,7 +638,8 @@ function writeBeam(t, out, n) {
   if (b - a < 0.05) return n;
   let o = 0;
   if (S.ar) {
-    L[o] = a; L[o + 1] = b; L[o + 2] = t.halo * 0.8; L[o + 3] = SPR.line; L[o + 4] = 0.12; L[o + 5] = Math.pow(1 - k, 2) * 0.5; L[o + 6] = 0; L[o + 7] = 6; L[o + 8] = 0; L[o + 9] = 0; o += LW;
+    L[o] = a; L[o + 1] = b; L[o + 2] = t.halo * 0.8; L[o + 3] = SPR.line; L[o + 4] = 0.1; L[o + 5] = Math.pow(1 - k, 2) * 0.55; L[o + 6] = 0; L[o + 7] = 6; L[o + 8] = 0; L[o + 9] = 0; o += LW;
+    L[o] = a; L[o + 1] = b; L[o + 2] = t.core * 2.6; L[o + 3] = SPR.line; L[o + 4] = 0.05; L[o + 5] = Math.pow(1 - k, 2) * 0.8; L[o + 6] = 0; L[o + 7] = 5.5; L[o + 8] = 0; L[o + 9] = 0; o += LW;
   }
   L[o] = a; L[o + 1] = b; L[o + 2] = t.halo * (0.7 + 0.5 * k); L[o + 3] = SPR.line; L[o + 4] = 1; L[o + 5] = Math.pow(1 - k, 1.5) * 0.85; L[o + 6] = 0; L[o + 7] = 5; L[o + 8] = 1; L[o + 9] = 0; o += LW;
   L[o] = a; L[o + 1] = b; L[o + 2] = t.core * (1 - 0.65 * k); L[o + 3] = SPR.line; L[o + 4] = 1; L[o + 5] = Math.pow(1 - k, 2.4); L[o + 6] = 1.6; L[o + 7] = 2.2; L[o + 8] = 1; L[o + 9] = 0; o += LW;
@@ -711,6 +723,7 @@ function wallScorch(x, y, z, fb) {
 function impactWorld(x, y, z, nx, ny, nz, ix, iy, iz, c, k, delay) {
   const g = P.glow, d = g.d, ground = ny > 0.7;
   const px = x + nx * 0.04, py = y + ny * 0.04, pz = z + nz * 0.04, core = S.ar ? 1.25 : 1;
+  backing(px, py, pz, 0.75 * k, 0.2, delay);
   let o = emit(g, SPR.flare, RAMP.flash, px, py, pz, 0.085, 0.52 * k * core, 0.26 * k);
   tint(d, o, c, 1.15); d[o + ROT] = rng() * TAU; d[o + HOTK] = 1.4; d[o + AGE] = -delay;
   o = emit(g, SPR.glow, RAMP.cool, px, py, pz, 0.34, 0.5 * k * core, 0.2 * k);
@@ -736,8 +749,17 @@ function impactWorld(x, y, z, nx, ny, nz, ix, iy, iz, c, k, delay) {
 const lerp3 = (a, b, t) => a + (b - a) * t;
 const DUST = [0.5, 0.45, 0.39], WISP = [0.32, 0.31, 0.3];
 
+/** Real world: a soft dark patch behind a flash, so a pale beam still reads on a bright camera picture. */
+function backing(x, y, z, size, life, delay) {
+  if (!S.ar) return;
+  const s = P.smoke, o = emit(s, SPR.glow, RAMP.smoke, x, y, z, life, size * 0.75, size);
+  tint(s.d, o, SOOT); s.d[o + ALPHA] = 0.5; s.d[o + AGE] = -delay;
+}
+const SOOT = [0.02, 0.022, 0.03];
+
 function splashPlayer(x, y, z, ix, iy, iz, c, head, delay, k) {
   const g = P.glow, d = g.d, m = (head ? 1.4 : 1) * k * (S.ar ? 1.15 : 1);
+  backing(x, y, z, 1.25 * m, 0.24, delay);
   let o = emit(g, SPR.splash, RAMP.flash, x, y, z, head ? 0.2 : 0.15, 0.34 * m, 1.05 * m);
   tint(d, o, c, 1.2); d[o + ROT] = rng() * TAU; d[o + GROW] = 2.6; d[o + HOTK] = head ? 1.6 : 1.2; d[o + AGE] = -delay;
   o = emit(g, SPR.glow, RAMP.fade, x, y, z, 0.22, 0.85 * m, 0.5 * m);
@@ -753,6 +775,7 @@ function splashPlayer(x, y, z, ix, iy, iz, c, head, delay, k) {
 
 function metalSparks(x, y, z, ix, iy, iz, c, k, delay) {
   const g = P.glow, d = g.d;
+  backing(x, y, z, 0.8 * k, 0.2, delay);
   let o = emit(g, SPR.flare, RAMP.flash, x, y, z, 0.09, 0.7 * k, 0.3 * k);
   tint(d, o, c, 1.1); d[o + ROT] = rng() * TAU; d[o + HOTK] = 1.5; d[o + AGE] = -delay;
   o = emit(g, SPR.glow, RAMP.cool, x, y, z, 0.3, 0.5 * k, 0.2 * k); d[o + AGE] = -delay;
@@ -761,6 +784,7 @@ function metalSparks(x, y, z, ix, iy, iz, c, k, delay) {
 
 function muzzleFlash(x, y, z, dx, dy, dz, c, k) {
   const g = P.glow, d = g.d, f = S.ar ? 1.25 : 1;
+  backing(x + dx * 0.12, y + dy * 0.12, z + dz * 0.12, 0.8 * k, 0.12, 0);
   let o = emit(g, SPR.muzzle, RAMP.flash, x + dx * 0.08, y + dy * 0.08, z + dz * 0.08, 0.055, 0.52 * k * f, 0.3 * k);
   tint(d, o, c, 1.15); d[o + ROT] = rng() * TAU; d[o + HOTK] = 1.5;
   o = emit(g, SPR.cone, RAMP.flash, x + dx * 0.3 * k, y + dy * 0.3 * k, z + dz * 0.3 * k, 0.06, 0.26 * k * f, 0.2 * k);
@@ -1189,9 +1213,19 @@ function gunOf(e, out) {
   out[0] = bx + fx * 0.4 - fz * 0.13; out[1] = eye - 0.22 + e.d[1] * 0.4; out[2] = bz + fz * 0.4 + fx * 0.13;
 }
 
+/** The colour of this shot: the shooter's beam (mine from the profile, others from their player record). */
+function beamColor(e) {
+  const G = S.G, p = e.mine ? G.profile : G.players && G.players.get(e.by), t = p && p.beam ? BEAM_TINT[p.beam] : null;
+  if (!t) return TINT[e.w] || TINT.pulse;
+  if (t !== CYCLE) return t;
+  const who = e.mine ? 'me' : e.by;                         // 'me': the viewmodel walks the same hues for its muzzle flash
+  let i = cycleAt.get(who) | 0;
+  if (!e.pellet) { i = (i + 1) % CYCLE.length; cycleAt.set(who, i); }      // the pellets of one pull share its hue
+  return CYCLE[i];
+}
 function onShot(e) {
   if (!S.ready || !e || !vec3of(e.o, A) || !vec3of(e.d, D)) return;
-  const G = S.G, look = TRACER[e.w] || TRACER.pulse, c = TINT[e.w] || TINT.pulse;
+  const G = S.G, look = TRACER[e.w] || TRACER.pulse, c = beamColor(e);
   let hit = e.hit, len = +e.len || 0, kind = hit ? hit.kind : '', nx = 0, ny = 1, nz = 0;
   let ex = A[0] + D[0] * len, ey = A[1] + D[1] * len, ez = A[2] + D[2] * len;
   if (hit && vec3of(hit.p, B)) { ex = B[0]; ey = B[1]; ez = B[2]; }

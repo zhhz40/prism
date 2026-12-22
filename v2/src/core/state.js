@@ -19,14 +19,14 @@ export const G = {
   teamScore: { 1: 0, 2: 0 },
   lobby: { players: [], canStart: false, why: '' },
   result: null,
-  input: { mx: 0, mz: 0, lookX: 0, lookY: 0, fire: false, ads: false, reload: false, swap: false, gadget: null, board: false, pause: false, touch: false, locked: false },
+  input: { mx: 0, mz: 0, lookX: 0, lookY: 0, aimX: 0, fire: false, ads: false, reload: false, swap: false, gadget: null, board: false, pause: false, touch: false, locked: false },
   // The phone as a window (written by Sensors). yaw/pitch/roll: degrees, the pose of the camera picture ON SCREEN
   // (lag seconds old, so holograms stay glued to the video). heading: yaw when a compass vouches for it, else null.
   // camAspect: width / height of the camera picture as the player sees it. vision: 'off' | 'loading' | 'on' | 'failed'
   // (the person detector); seen: true/false = somebody / nobody in the sights, null = not known; box: that person
   // in stage px {x, y, w, h} or null. moving: the player is walking (true/false, null = not known).
   // anchor: true = no usable GPS, the player is pinned at the arena origin.
-  pose: { ok: false, yaw: 0, pitch: 0, roll: 0, fix: null, acc: 999, heading: null, camera: false, camAspect: 16 / 9, lag: 0,
+  pose: { ok: false, yaw: 0, pitch: 0, roll: 0, turn: null, fix: null, acc: 999, heading: null, camera: false, camAspect: 16 / 9, lag: 0,
     vision: 'off', seen: null, box: null, moving: null, anchor: true, err: '' },
   net: { code: '', status: 'idle', ping: 0 },
   origin: null,           // {lat, lon} of the arena origin in AR matches

@@ -79,7 +79,7 @@ const coneOf = (w, settle) => lerp(w.spreadHip, w.spreadAds, 0.3 + 0.7 * settle)
 /** Chance that one trigger pull connects: the level's hitBase at 10 m on a still target with a steady aim, less with
  *  distance, a wide weapon cone, an unsettled aim, a target moving across the sights (drift, m/s), the drone's own
  *  speed (own, m/s) and other drones already firing at the same target (crowd; in the real world a whole pack
- *  lands no more than one drone would). `ar` applies the real-world easing: a fraction of the yard's chance, and
+ *  lands no more than one drone would). `ar` applies the real-world easing: a fraction of the range's chance, and
  *  no better up close than at 10 m — a person on foot cannot dodge. */
 function hitChance(lvl, tr, w, d, drift, own, settle, crowd, ar) {
   if (d > w.range) return 0;
@@ -510,7 +510,7 @@ function coverStep(p, a, now) {
 /** Most drones play the objective; the rest roam and only come when the zone needs taking. */
 const holdsZone = (p, a, z) => a.seed < 0.7 || z.owner !== p.team;
 
-/** A place to stand inside the zone. In the yard better drones look for one the threat cannot see; in the real
+/** A place to stand inside the zone. On the range better drones look for one the threat cannot see; in the real
  *  world it is the place that leaves the people in or near the zone the most room. */
 function zonePoint(p, a, z) {
   const ar = !sim(), r = Math.max(0.5, (z.r || 5) - (ar ? 0.5 : 1.1)), m = a.target ? a.mem.get(a.target) : null;
@@ -617,7 +617,8 @@ function decideSim(p, a, foes, now) {
   if (holding) return zoneStep(p, a, z, now);
   const drop = wantedDrop(p, a);
   if (drop) return dropStep(p, a, drop, now);
-  if (mode === 'horde' && foes.length && (!f || a.flank)) return advanceStep(p, a, foes, now);
+  // a.flank === null: not decided yet. On open ground a drone sees its target from the start, so the choice cannot wait for a moment out of sight
+  if (mode === 'horde' && foes.length && (!f || a.flank !== 0)) return advanceStep(p, a, foes, now);
   if (f) return engageStep(p, a, f, now);
   if (a.target && a.mem.has(a.target)) return huntStep(p, a, a.mem.get(a.target), now);
   patrolStep(p, a, foes, now);

@@ -1,8 +1,9 @@
 // Prism Tag v2 — in-match HUD and touch controls (SPEC 6.12).
 // The whole DOM is built once inside #hud; update() then writes only the values that changed.
 // Input reads the controls through [data-act] (fire | ads | reload | swap | pause | board | g:<gadget>) and #stickZone.
-import { WEAPONS, GADGETS, GADGET_IDS, MODES, RULES, TEAM, HOSTILE, FRIENDLY, DROPS, BOT_LEVELS, LINES, STREAKS } from '../core/const.js';
-import { G, isFoe } from '../core/state.js';
+import { WEAPONS, GADGETS, GADGET_IDS, MODES, RULES, TEAM, HOSTILE, FRIENDLY, DROPS, BOT_LEVELS, LINES, STREAKS, MARKS, BOOSTS } from '../core/const.js';
+import { G, isFoe, gunOf } from '../core/state.js';
+import { CASH } from '../core/economy.js';
 import { bus } from '../core/bus.js';
 import { View } from '../core/view.js';
 import { ARENA, canSee } from '../core/arena.js';
@@ -37,6 +38,7 @@ const SYM = {
   swapar: ['0 0 24 24', '<path d="M3 8.5h15M14.2 4.6l4 3.9-4 3.9M21 15.5H6M9.8 11.6l-4 3.9 4 3.9" fill="none" stroke="currentColor" stroke-width="2"/>'],
   pause: ['0 0 24 24', '<path d="M6.5 4.5h4v15h-4zM13.5 4.5h4v15h-4z"/>'],
   board: ['0 0 24 24', '<path d="M3.5 12h5v8.5h-5zM9.5 4.5h5v16h-5zM15.5 14.5h5v6h-5z"/>'],
+  cash: ['0 0 24 24', '<path fill-rule="evenodd" d="M12 2.2a9.8 9.8 0 110 19.6 9.8 9.8 0 010-19.6zm0 2.6a7.2 7.2 0 100 14.4 7.2 7.2 0 000-14.4z"/><path d="M10.8 7.2h2.4v9.6h-2.4z"/>'],
   bolt: ['0 0 24 24', '<path d="M13.6 1.5 4.6 13.6h5.9L9 22.5l10.4-13h-6.3z"/>'],
   plus: ['0 0 24 24', '<path d="M9.5 3h5v6.5H21v5h-6.5V21h-5v-6.5H3v-5h6.5z"/>'],
   over: ['0 0 24 24', '<path d="M12 3l8 8h-5l-3-3-3 3H4zM12 12l8 8h-5l-3-3-3 3H4z"/>'],
@@ -113,7 +115,7 @@ function tplDash() {
     + '<div class="h-hpb"><i class="h-trail" id="hudHpTrail"></i><i class="h-fill" id="hudHpFill"></i><i class="h-flash" id="hudHpFlash"></i></div></div>'
     + `<span class="h-en">${ic('bolt')}<span id="hudEnergyN">0</span></span><div class="h-cells" id="hudEnergy">${'<i></i>'.repeat(RULES.energyMax)}</div></div>`
     + `<div class="h-ammo" id="hudAmmo" data-block="ammo" data-act="swap" role="button" aria-label="Swap blaster">${ic('pulse', 'h-gun')}<div class="h-mag"><b id="hudMag">0</b><span id="hudMagMax">/0</span></div>`
-    + `<span class="h-wn" id="hudWeapon"></span><span class="h-alt">${ic('swapar', 'h-sw')}${ic('scatter')}<span id="hudAltMag">0</span></span><i class="h-rbar" id="hudAmmoBar"></i></div></div>`;
+    + `<i class="h-mkt" id="hudMarkTag"></i><span class="h-wn"><span id="hudWeapon"></span><i class="h-mk" id="hudMark"></i></span><span class="h-alt">${ic('swapar', 'h-sw')}${ic('scatter')}<span id="hudAltMag">0</span></span><i class="h-rbar" id="hudAmmoBar"></i></div></div>`;
 }
 function tplControls() {
   let gadgets = '';
@@ -163,7 +165,7 @@ function freshState() {
     slowAt: 0, radarAt: 0, sightAt: 0, tapeYaw: 999,
     gap: -1, tk: -1, scope: -1, scopeM: -2, scopeX: '',
     hp: -1, trail: 0, trailQ: -1, trailHold: 0, shield: -1, energy: -1,
-    weapon: '', alt: '', mag: -1, altMag: -1, reload: -2,
+    weapon: '', gun: null, boostAt: 0, alt: '', mag: -1, altMag: -1, reload: -2,
     blindFrom: 0, blindUntil: 0, blind: -1,
     tgtId: null, tgtHp: -1, tgtM: -1, confirmUntil: 0,
     promptKind: '', needUntil: 0, needTxt: '',
@@ -228,7 +230,7 @@ function collect() {
     reloadArc: q('[data-act="reload"] .h-pg'), swapUse: useOf(q('[data-act="swap"] .h-gl')), stick: $('stickZone'),
     vitals: $('hudVitals'), hp: $('hudHp'), hpFill: $('hudHpFill'), hpTrail: $('hudHpTrail'), hpFlash: $('hudHpFlash'), shield: $('hudShield'), shieldN: $('hudShieldN'),
     energyN: $('hudEnergyN'), cells: all('#hudEnergy i'),
-    ammo: $('hudAmmo'), gunUse: useOf(q('#hudAmmo .h-gun')), mag: $('hudMag'), magMax: $('hudMagMax'), weapon: $('hudWeapon'), altUse: useOf(q('#hudAmmo .h-alt')), altMag: $('hudAltMag'), ammoBar: $('hudAmmoBar'),
+    ammo: $('hudAmmo'), gunUse: useOf(q('#hudAmmo .h-gun')), mag: $('hudMag'), magMax: $('hudMagMax'), weapon: $('hudWeapon'), mark: $('hudMark'), markTag: $('hudMarkTag'), altUse: useOf(q('#hudAmmo .h-alt')), altMag: $('hudAltMag'), ammoBar: $('hudAmmoBar'),
     respawn: $('hudRespawn'), rsLab: $('hudRsLab'), rsBy: $('hudRsBy'), rsHow: $('hudRsHow'), rsGl: q('#hudRespawn .h-gl'), rsUse: useOf(q('#hudRespawn .h-gl')), rsN: $('hudRsN'), rsBar: $('hudRsBar'),
     count: $('hudCount'), countN: q('#hudCount b'), briefB: q('#hudBrief b'), briefT: q('#hudBrief span'), briefE: q('#hudBrief em'),
     board: $('hudBoard'), bdTitle: q('.h-bd-head b'), bdSub: q('.h-bd-head span'), bdClock: q('.h-bd-head i'), bdFoot: q('.h-bd-foot'),
@@ -283,6 +285,7 @@ const live = () => !!root && (G.phase === 'play' || G.phase === 'countdown');
 function onPhase(e) {
   if (!root || !e) return;
   if (e.to === 'countdown' || (e.to === 'play' && e.from !== 'countdown')) resetMatchView();
+  if (e.to === 'play') S.boostAt = G.now + 0.6;              // a moment after "Go": the match has set G.self.boosts by then
   if (e.to === 'play' && e.from === 'countdown') {
     S.goUntil = G.now + 0.9; flag(el.count, 'is-go', true); flag(el.count, 'is-wait', false);
     put(el.countN, 'Go'); play(el.countN, KF.count, 200);
@@ -334,8 +337,13 @@ function onKill(e) {
   f.icon = srcIcon(e.src); f.sq = !WEAPONS[e.src]; f.head = !!e.head; f.mine = !!(e.mine || e.me); f.t = G.now;
   feed.push(f); renderFeed(G.now);
   if (e.me) S.killer = { name: self ? '' : f.by, src: e.src, head: !!e.head };
-  else if (e.mine) confirm('Tagged', f.to);
-  else if (e.assists && e.assists.indexOf && e.assists.indexOf(G.meId) >= 0) confirm('Assist', f.to);
+  else if (e.mine) { confirm('Tagged', f.to); if (!self) { cashNote(CASH.tag, 'Tag'); if (e.head) cashNote(CASH.head, 'Headshot'); } }
+  else if (e.assists && e.assists.indexOf && e.assists.indexOf(G.meId) >= 0) { confirm('Assist', f.to); cashNote(CASH.assist, 'Assist'); }
+}
+/** Simple screen: what the tag is worth in cash ("+15 Tag"), in the strip the energy note takes on the pro screen. */
+function cashNote(amt, label) {
+  if (!(amt > 0) || (G.cfg && G.cfg.controls === 'pro')) return;
+  toast('cash', '+' + amt, label, '');
 }
 function confirm(label, name) {
   put(el.confirmLab, label); put(el.confirmName, name);
@@ -435,6 +443,7 @@ function update(dt, now) {
   tickBlind(s, now); tickArcs(s, now);
   tickTarget(s, now); tickAlert(s, now); tickPrompt(s, now); tickToast(now);
   tickRespawn(s, now); tickCountdown(now); tickClock();
+  if (S.boostAt && now >= S.boostAt) { S.boostAt = 0; boostLine(s); }
   if (now >= S.slowAt) { S.slowAt = now + 0.25; tickSlow(s, now); }
   if (now >= S.sightAt) { S.sightAt = now + 0.1; tickSight(s, now); }
   if (now >= S.radarAt) { const cf = G.cfg || {}; S.radarAt = now + 1 / 30; if (cf.radar) drawRadar(s, now); if (cf.controls === 'pro') drawCompass(s); }
@@ -549,13 +558,19 @@ function tickVitals(s, dt, now) {
 function tickAmmo(s, w, now) {
   if (w.id !== S.weapon) {
     const first = !S.weapon; S.weapon = w.id; S.mag = -1;
-    use(el.gunUse, w.id); put(el.weapon, w.name); put(el.magMax, '/' + w.mag);
+    use(el.gunUse, w.id);
     if (!first) play(el.ammo, KF.swap, 200);
+  }
+  const gun = gunOf(s);                                   // the blaster in hand with its upgrade mark (shared, frozen)
+  if (gun !== S.gun) {
+    S.gun = gun; S.mag = -1;
+    const mk = gun.mk > 1 ? MARKS[gun.mk].name : '';     // "Pulse Rifle Mk II": a tag by the glyph, or after the name on the slim plate
+    put(el.weapon, w.name); put(el.mark, mk ? ' ' + mk : ''); put(el.markTag, mk); flag(el.ammo, 'is-mk', !!mk); put(el.magMax, '/' + gun.mag);
   }
   const mag = Math.max(0, (s.ammo && s.ammo[w.id]) | 0);
   if (mag !== S.mag) {
     S.mag = mag; el.mag.textContent = mag;
-    flag(el.ammo, 'is-low', mag > 0 && mag <= Math.ceil(w.mag * 0.25)); flag(el.ammo, 'is-empty', mag === 0);
+    flag(el.ammo, 'is-low', mag > 0 && mag <= Math.ceil(gun.mag * 0.25)); flag(el.ammo, 'is-empty', mag === 0);
   }
   const slots = s.slots || [], alt = slots[0] === w.id ? slots[1] : slots[0];
   if (alt !== S.alt) { S.alt = alt; S.altMag = -1; if (alt) { use(el.altUse, srcIcon(alt)); use(el.swapUse, srcIcon(alt)); } }
@@ -656,7 +671,7 @@ function tickToast(now) {
   if (!S.qLen || now < S.toastAt + 0.9) return;
   if ((S.alertIdx >= 0 || S.promptKind) && root.classList.contains('tight')) return;      // short stage: the warning line owns that strip
   const t = queue[S.qHead]; S.qHead = (S.qHead + 1) % QUEUE; S.qLen--;
-  use(el.toastUse, t.icon); put(el.toastVal, t.val); put(el.toastTxt, t.text); put(el.toastMore, t.more);
+  use(el.toastUse, t.icon); put(el.toastVal, t.val); put(el.toastTxt, t.text); put(el.toastMore, t.more); flag(el.toast, 'is-cash', t.icon === 'cash');
   S.toastAt = now; play(el.toast, KF.line, 2100, 'linear');
 }
 
@@ -685,6 +700,14 @@ function tickCountdown(now) {
     put(el.countN, wait ? 'Get ready' : n); play(el.countN, KF.count, 200);
     brief();
   } else if (S.goUntil && now > S.goUntil) { S.goUntil = 0; flag(el.count, 'is-go', false); }
+}
+/** One short line at match start that names the boosts in effect ("Boosts on: Armor + Double XP"), then it is gone. */
+function boostLine(s) {
+  const list = s.boosts; if (!list || !list.length) return;
+  let text = '', n = 0;
+  for (let i = 0; i < list.length; i++) { const b = BOOSTS[list[i]]; if (b) { text += (n ? ' + ' : '') + b.name; n++; } }
+  if (!n) return;
+  put(el.say, (n > 1 ? 'Boosts on: ' : 'Boost on: ') + text); play(el.say, KF.line, 3400, 'linear');
 }
 function brief() {
   const m = MODES[G.set.mode] || MODES.ffa, p = G.players.get(G.meId), team = p && m.teams ? p.team | 0 : 0;

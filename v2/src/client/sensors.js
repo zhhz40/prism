@@ -138,6 +138,7 @@ export function makeTrail(size = TRAIL) {
 const noMotion = () => ({
   on: false, live: false, err: '',
   yaw: 0, pitch: 0, roll: 0,                 // published: the pose of the camera picture on screen
+  turn: 0,                                   // published: the same yaw with no compass correction in it (arbitrary zero, never nudged)
   relYaw: 0, relAt: -9, rate: 0,             // latest yaw of the smooth stream (arbitrary zero) and how fast it turns (deg/s, signed)
   northYaw: 0, northAt: -9,                  // latest yaw of the compass-referenced stream
   northOnly: false,                          // this phone only sends compass-referenced angles: they drive the pose
@@ -173,7 +174,7 @@ function allowed(feature) {
 /** opts.now: clock in seconds (tests). The game uses the one instance exported below. */
 export function createSensors(opts = {}) {
   const clock = opts.now || nowS;
-  const S = { ctx: null, gen: 0, camera: false, motion: false, gps: false, vision: false };   // what prep() was asked for
+  const S = { ctx: null, gen: 0, camera: false, motion: false, gps: false, vision: false, mute: false };   // what prep() was asked for; mute: the sensors were allowed and stayed silent (there are none)
   const M = noMotion(), motionWait = [], trail = makeTrail(), T = { yaw: 0, pitch: 0, roll: 0 };
   const C = { video: null, stream: null, track: null, err: '', opening: null, openGen: -1, retryAt: 0, lag: LAG_GUESS, lagKnown: false, watch: 0 };
   const P = { watch: null, refused: false, track: null, fix: null, err: '', wait: [] };
@@ -223,14 +224,14 @@ export function createSensors(opts = {}) {
   function follow(pose, now) {
     trail.push(now, pose.yaw, pose.pitch, pose.roll);
     if (M.live) return;
-    M.live = true; M.err = ''; wake(motionWait);
+    M.live = true; M.err = ''; S.mute = false; wake(motionWait);
   }
   /** The compass still vouches for the heading (or the phone has not turned since it last did). */
   const northKnown = (now) => M.off != null && !(now - M.refAt > HEADING_AGE && Math.abs(angDiff(M.relYaw, M.refYaw)) > HEADING_TURN);
   /** The pose of the camera picture that will be on the glass with the frame being drawn now. */
   function stepPose(now) {
     if (!M.live || !trail.at(now + FRAME - (camLive() ? C.lag : 0), T)) return;
-    M.yaw = wrap360(T.yaw + (M.off || 0)); M.pitch = T.pitch; M.roll = angDiff(T.roll, 0);
+    M.yaw = wrap360(T.yaw + (M.off || 0)); M.pitch = T.pitch; M.roll = angDiff(T.roll, 0); M.turn = wrap360(T.yaw);
   }
   /** Is the player walking? Steps shake the phone at 1-3 m/s2; a phone held to aim stays far below. */
   function onShake(e) {
@@ -279,18 +280,11 @@ export function createSensors(opts = {}) {
     if (!M.live) await waitFor(motionWait, reply === 'granted' ? MOTION_WAIT : MOTION_DOUBT);
     if (M.live || gen !== S.gen) return;
     M.err = reply === 'granted' ? ERR.motionNone : ERR.motionDenied;
-    if (reply !== 'granted') unlistenMotion();                         // the next tap may ask again
+    if (reply === 'granted') S.mute = true;                            // allowed, and not one reading: this device has no motion sensors (a reading that still comes takes it back)
+    else unlistenMotion();                                             // the next tap may ask again
   }
-  /** Gyro aim on the training range (SPEC 6.5) reads G.pose as well, so that setting keeps the motion sensors on. */
-  const gyroAim = () => !!(S.ctx && S.ctx.G.cfg && S.ctx.G.cfg.gyro);
-  function wakeMotion() {
-    if (M.on || !(gyroAim() || S.motion) || !window.DeviceOrientationEvent) return;
-    Promise.resolve(askMotion()).then((reply) => { if (reply === 'granted' && (gyroAim() || S.motion)) listenMotion(); }, () => {});
-  }
-  function onCfg(e) {
-    if (!e || e.key !== 'gyro' || !hasWindow()) return;
-    if (e.value) wakeMotion(); else if (!S.motion) stopMotion();      // inside the tap on the setting: iOS asks right there
-  }
+  // The phone's motion is the aim in both worlds (SPEC 6.5): Flow asks for it with prep({ motion: true }) in the tap
+  // that starts a match, also on the training range, and stop() lets it go again.
 
   /* ---------- camera: the real world behind the game ---------- */
 
@@ -451,7 +445,7 @@ export function createSensors(opts = {}) {
   function publish(now, looking) {
     const p = S.ctx.G.pose, fix = P.fix && now - P.fix.t <= FIX_AGE ? P.fix : null, cam = camLive(), video = C.video;
     p.ok = M.live;
-    if (M.live) { p.yaw = M.yaw; p.pitch = M.pitch; }
+    if (M.live) { p.yaw = M.yaw; p.pitch = M.pitch; p.turn = M.turn; }
     p.roll = M.live ? M.roll : 0;
     p.heading = M.live && northKnown(now) ? M.yaw : null;
     p.moving = M.on && now - M.shakeAt < 1.5 ? M.moving : null;
@@ -474,11 +468,6 @@ export function createSensors(opts = {}) {
     S.ctx = ctx;
     if (!first || !hasWindow()) return;
     document.addEventListener('visibilitychange', onShow);
-    if (ctx.bus) ctx.bus.on('cfg', onCfg);
-    if (!gyroAim()) return;
-    const D = window.DeviceOrientationEvent;
-    if (D && typeof D.requestPermission === 'function') window.addEventListener('click', wakeMotion, { capture: true, once: true });   // iOS answers only inside a tap
-    else wakeMotion();
   }
 
   /** What this device and this page can do, before anything is asked. `embedded`: the page runs inside another
@@ -490,7 +479,7 @@ export function createSensors(opts = {}) {
     return {
       secure: window.isSecureContext === true,
       camera: !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia) && allowed('camera'),
-      motion: M.live || (!!window.DeviceOrientationEvent && touchDevice() && allowed('gyroscope') && allowed('accelerometer')),
+      motion: M.live || (!S.mute && !!window.DeviceOrientationEvent && touchDevice() && allowed('gyroscope') && allowed('accelerometer')),
       gps: !!navigator.geolocation && allowed('geolocation'),
       embedded,
     };
@@ -536,7 +525,7 @@ export function createSensors(opts = {}) {
     S.gen++; S.camera = S.motion = S.gps = S.vision = false;
     if (!S.ctx || !hasWindow()) return;
     Vision.stop(); dropCamera(); C.err = ''; stopGps();
-    if (!gyroAim()) stopMotion();
+    stopMotion();
     publish(clock(), false);
   }
 

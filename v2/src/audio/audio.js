@@ -375,6 +375,34 @@ def('ui_back', [-15, 0.364, 0.11, 0.03, 3, 3], { ui: 1 }, (k, t, o) => {
   tone(k, o, t, { f: 760, to: 430, glide: 0.05, d: 0.1, v: 0.5 });
   hiss(k, o, t, { f: 1800, d: 0.02, v: 0.12, a: 0.001 });
 });
+// Shop and wallet feedback, in the family of ui_tap: sines and triangles, soft attacks, nothing above a gentle level.
+// Bought: two warm notes going up a fifth with a light sparkle on the second.
+def('ui_buy', [-12, 0.487, 0.36, 0.08, 2, 3], { ui: 1 }, (k, t, o) => {
+  tone(k, o, t, { w: 'triangle', f: 784, d: 0.13, v: 0.45, a: 0.004 });
+  tone(k, o, t, { f: 1568, d: 0.09, v: 0.1, a: 0.004 });
+  tone(k, o, t + 0.075, { w: 'triangle', f: 1174.7, d: 0.28, v: 0.5, a: 0.004 });
+  tone(k, o, t + 0.075, { f: 2349.3, d: 0.2, v: 0.13, a: 0.004 });
+  hiss(k, o, t + 0.075, { ft: 'highpass', f: 6000, d: 0.03, v: 0.08, a: 0.002 });
+});
+// Cash counting up: one small round blip, made to be played many times in a row (pass rate to climb).
+def('ui_cash', [-17, 0.264, 0.07, 0.03, 3, 2], { ui: 1 }, (k, t, o) => {
+  tone(k, o, t, { f: 1320, to: 1760, glide: 0.018, d: 0.06, v: 0.5, a: 0.002 });
+  tone(k, o, t, { w: 'triangle', f: 2640, d: 0.03, v: 0.1, a: 0.002 });
+});
+// Cannot buy: two low, rounded knocks falling a little. Says "no" without a buzzer.
+def('ui_deny', [-14, 0.401, 0.24, 0.12, 2, 3], { ui: 1 }, (k, t, o) => {
+  tone(k, o, t, { f: 392, to: 330, glide: 0.05, d: 0.09, v: 0.5, a: 0.004 });
+  tone(k, o, t, { w: 'triangle', f: 784, to: 660, glide: 0.05, d: 0.06, v: 0.12, a: 0.004 });
+  tone(k, o, t + 0.11, { f: 330, to: 262, glide: 0.06, d: 0.12, v: 0.5, a: 0.004 });
+  tone(k, o, t + 0.11, { w: 'triangle', f: 660, to: 524, glide: 0.06, d: 0.08, v: 0.1, a: 0.004 });
+});
+// Daily reward: three notes up and a soft held chord with a little air on top.
+def('ui_claim', [-11, 0.513, 0.8, 0.3, 1, 3], { ui: 1 }, (k, t, o) => {
+  notes(k, o, t, [[659.3, 0, 0.16], [880, 0.08, 0.16], [1318.5, 0.16, 0.5]], { w: 'triangle', v: 0.4, a: 0.004 });
+  notes(k, o, t, [[1318.5, 0, 0.1], [1760, 0.08, 0.1], [2637, 0.16, 0.36]], { v: 0.1, a: 0.004 });
+  notes(k, o, t, [[880, 0.16, 0.6], [1108.7, 0.16, 0.6]], { v: 0.14, a: 0.02 });
+  hiss(k, o, t + 0.16, { ft: 'highpass', f: 6500, d: 0.25, v: 0.06, a: 0.02 });
+});
 def('level_up', [-8, 0.963, 1.25, 0.5, 1, 3], { ui: 1 }, (k, t, o) => {
   notes(k, o, t, [[523.3, 0, 0.22], [659.3, 0.075, 0.22], [784, 0.15, 0.22], [1046.5, 0.225, 0.22]], { w: 'triangle', v: 0.36 });
   notes(k, o, t, [[1046.5, 0, 0.14], [1318.5, 0.075, 0.14], [1568, 0.15, 0.14], [2093, 0.225, 0.14]], { v: 0.1 });

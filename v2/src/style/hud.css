@@ -133,6 +133,8 @@
 .h-toast span { min-width: 0; overflow: hidden; text-overflow: ellipsis; text-transform: uppercase; }
 .h-toast em { text-transform: uppercase; color: var(--dim); }
 .h-toast em:empty, #hud.slim .h-toast em { display: none; }
+.h-toast.is-cash .h-gl { color: #ffd24a; }
+.h-toast.is-cash b { color: #ffd24a; font-size: calc(13 * var(--f)); }
 #hud.tight .h-alert.is-on ~ .h-toast, #hud.tight .h-prompt.is-on ~ .h-toast { visibility: hidden; }
 
 /* ---------------- top centre: score block + compass ---------------- */
@@ -253,7 +255,18 @@
 .h-mag { grid-area: num; display: flex; align-items: baseline; justify-content: flex-end; }
 #hudMag { font: 700 calc(27 * var(--f)) / .78 var(--mono); letter-spacing: -.04em; }
 #hudMagMax { font: 500 calc(12 * var(--f)) / 1 var(--mono); color: var(--dim); margin-left: 1px; }
-.h-wn { grid-area: name; min-width: 0; overflow: hidden; text-overflow: ellipsis; font: 700 calc(11 * var(--f)) / 1 var(--ui); letter-spacing: .1em; text-transform: uppercase; white-space: nowrap; }
+.h-wn { grid-area: name; min-width: 0; display: flex; overflow: hidden; font: 700 calc(11 * var(--f)) / 1 var(--ui); letter-spacing: .1em; text-transform: uppercase; white-space: nowrap; }
+#hudWeapon { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* upgrade mark: a tag by the blaster glyph; on the slim plate (no glyph) it follows the name */
+.h-mkt { grid-area: gun; justify-self: start; align-self: center; margin-left: calc(51 * var(--f)); font: 700 calc(9.5 * var(--f)) / 1 var(--ui); letter-spacing: .08em; text-transform: uppercase; white-space: nowrap; color: var(--hot); }
+.h-mkt:empty { display: none; }
+#hud.simple .h-mkt, #hud:not(.slim) .h-ammo.is-mk .h-mkt { margin-left: calc(44.5 * var(--f)); font-size: calc(9 * var(--f)); }
+#hud:not(.simple):not(.slim) .h-ammo.is-mk .h-gun { width: calc(40 * var(--f)); height: calc(15 * var(--f)); }
+#hud:not(.simple):not(.slim) .h-ammo.is-mk #hudMag { font-size: calc(24 * var(--f)); }
+.h-mk { display: none; flex: none; margin-left: .4em; color: var(--hot); font-size: calc(9 * var(--f)); letter-spacing: .06em; }
+#hud.slim .h-mkt { display: none; }
+#hud.slim .h-mk { display: block; }
+#hud.slim .h-ammo.is-mk .h-wn { font-size: calc(9.5 * var(--f)); letter-spacing: .03em; align-items: baseline; }
 .h-alt { grid-area: alt; display: flex; align-items: center; gap: 4px; justify-content: flex-end; font: 500 calc(10.5 * var(--f)) / 1 var(--mono); color: var(--dim); }
 .h-alt .h-ic { width: calc(24 * var(--f)); height: calc(9 * var(--f)); }
 .h-rbar { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--hot); transform-origin: 0 50%; transform: scaleX(0); opacity: 0; }
@@ -273,12 +286,15 @@
 #hud.slim .h-gun { display: none; }
 #hud.slim .h-mag { justify-content: flex-start; align-self: center; }
 #hud.slim #hudMag { font-size: calc(22 * var(--f)); }
-#hud.slim .h-wn { text-align: right; font-size: calc(10.5 * var(--f)); }
+#hud.slim .h-wn { text-align: right; justify-content: flex-end; font-size: calc(10.5 * var(--f)); }
 
 /* ---------------- touch controls ---------------- */
 /* the movement area: everything left of the centre column, below the announcer band */
 #stickZone { left: 0; bottom: 0; width: calc(50% - max(var(--dash-w) / 2 + 8px, 112 * var(--f))); height: min(66%, calc(100% - var(--pt) - 150 * var(--f))); z-index: 4; pointer-events: auto; }
 #hud.lefty #stickZone { left: auto; right: 0; }
+/* pro screen: the move area ends where the gear arc starts (shield to its right, flash and turret above it) */
+#hud:not(.simple) #stickZone { width: min(calc(50% - max(var(--dash-w) / 2 + 8px, 112 * var(--f))), calc(var(--pl) + 186 * var(--u))); height: min(66%, calc(100% - var(--pt) - 150 * var(--f)), calc(var(--pb) + 146 * var(--u))); }
+#hud.lefty:not(.simple) #stickZone { width: min(calc(50% - max(var(--dash-w) / 2 + 8px, 112 * var(--f))), calc(var(--pr) + 186 * var(--u))); }
 #hud.ar #stickZone, #hud.locked #stickZone { display: none; }
 .h-hint { position: absolute; left: calc(var(--pl) + 116 * var(--u)); bottom: calc(var(--pb) + 96 * var(--u)); width: calc(104 * var(--u)); height: calc(104 * var(--u)); margin: 0 0 calc(-52 * var(--u)) calc(-52 * var(--u)); border-radius: 50%; box-shadow: inset 0 0 0 1.5px rgba(233, 238, 228, .3), 0 0 0 1px rgba(0, 0, 0, .28); background: rgba(9, 12, 10, .2); opacity: .9; transition: opacity .2s; pointer-events: none; }
 .h-hint::before { content: ''; position: absolute; left: 50%; top: 50%; width: 38%; height: 38%; margin: -19% 0 0 -19%; border-radius: 50%; background: rgba(233, 238, 228, .2); box-shadow: inset 0 0 0 1.5px rgba(233, 238, 228, .35); }
@@ -298,7 +314,7 @@
 .h-g-rocket { --x: 193.9; --y: 150.2; --d: 50; }
 .h-g-strike { --x: 139;   --y: 202.3; --d: 50; }
 .h-g-shield { --x: 211.4; --y: 85.4;  --d: 50; }
-.h-g-flash  { --x: 158.4; --y: 164;   --d: 50; }
+.h-g-flash  { --x: 163;   --y: 171;   --d: 50; }
 .h-g-turret { --x: 78;    --y: 214.2; --d: 50; }
 
 .h-fire .h-tr { stroke: rgba(233, 238, 228, .85); stroke-width: 1.5; }

@@ -1,14 +1,17 @@
 // Client lab: src/client/client.js in a real browser, playing practice matches against the real Host, Bots and Net
 // loopback on a fake clock, drawn from above. Everything on screen is read from G and from the bus events the Client
 // emits, so this is what the renderers, the HUD and the audio get to work with.
-//   node tools/shot.cjs demo/client.demo.js --steps countdown,fight,scatter,gadgets,end,ar
+//   node tools/shot.cjs demo/client.demo.js --steps countdown,fight,scatter,gadgets,end,again,ar
+// The lab player owns a Pulse Rifle Mk II and has Armor and Fast Hands armed (two Armor, one Fast Hands), so the
+// loadout, the boosts and the match pay of SPEC 12.4 are on screen too.
 // window.__step(name) plays up to a moment worth looking at; window.__info() reports counters and broken invariants.
 import * as C from '../src/core/const.js';
 import * as Arena from '../src/core/arena.js';
 import * as U from '../src/core/util.js';
 import { bus } from '../src/core/bus.js';
-import { G, resetSelf, resetMatch, setPhase } from '../src/core/state.js';
+import { G, resetSelf, resetMatch, setPhase, gunOf } from '../src/core/state.js';
 import { Store, newProfile, DEFAULT_CFG } from '../src/core/store.js';
+import { stock } from '../src/core/economy.js';
 import { createNet } from '../src/net/net.js';
 import { Host } from '../src/host/host.js';
 import { Bots } from '../src/host/bots.js';
@@ -72,7 +75,8 @@ function check() {
   for (const k of ['x', 'z', 'yaw', 'pitch', 'speed', 'hp', 'spread', 'kickPitch', 'kickYaw', 'ads', 'energy']) if (!Number.isFinite(s[k])) bad('G.self.' + k + ' is not a number');
   if (v && (v.rx !== s.x || v.rz !== s.z || v.ryaw !== s.yaw)) bad('my player view does not mirror G.self');
   for (const o of G.players.values()) if (![o.rx, o.rz, o.ryaw, o.rpitch, o.speed].every(Number.isFinite)) bad('view of ' + o.id + ' has a non-number');
-  if (G.world === 'sim' && s.alive && Arena.blocked('sim', s.x, s.z, C.MOVE_R - 0.02)) bad('I am standing inside a box');
+  if (G.world === 'sim' && s.alive && Arena.blocked('sim', s.x, s.z, C.MOVE_R - 0.02)) bad('I am standing in the fence');
+  if (s.slots.some((id) => s.ammo[id] > C.gunAt(id, s.marks[id]).mag)) bad('more rounds than the magazine holds');
 }
 function run(sec, each) { const n = Math.round(sec * 60); for (let i = 0; i < n; i++) { if (each && each() === false) return false; frame(); } return true; }
 const hands = () => { const inp = G.input; inp.mx = 0; inp.mz = 0; inp.fire = false; inp.ads = false; };
@@ -125,20 +129,15 @@ document.body.appendChild(cv);
 const g = cv.getContext('2d');
 let W = 0, H = 0, S = 1, OX = 0, OZ = 0;
 const px = (x) => OX + x * S, pz = (z) => OZ + z * S;
-const KIND = { container: '#39443a', tower: '#4a4336', wall: '#4b5148', crate: '#5a4a32', barrier: '#555b52', sandbag: '#5d5642', plywood: '#6a5a3c' };
 
 function text(str, x, y, color = INK, font = '500 11px ' + MONO, align = 'left') { g.font = font; g.fillStyle = color; g.textAlign = align; g.fillText(str, x, y); }
-function drawYard() {
+function drawRange() {
   const A = Arena.ARENA;
   g.fillStyle = BASE2; g.fillRect(px(A.minX), pz(A.minZ), A.w * S, A.d * S);
   g.strokeStyle = 'rgba(226,234,220,.05)'; g.lineWidth = 1; g.beginPath();
   for (let x = A.minX; x <= A.maxX; x += 4) { g.moveTo(px(x), pz(A.minZ)); g.lineTo(px(x), pz(A.maxZ)); }
   for (let z = A.minZ; z <= A.maxZ; z += 4) { g.moveTo(px(A.minX), pz(z)); g.lineTo(px(A.maxX), pz(z)); }
   g.stroke();
-  for (const b of A.boxes) {
-    g.fillStyle = KIND[b.kind] || '#555'; g.globalAlpha = b.h < EYE ? 0.55 : 1;                    // low cover is drawn lighter
-    g.fillRect(px(b.x - b.w / 2), pz(b.z - b.d / 2), b.w * S, b.d * S); g.globalAlpha = 1;
-  }
   g.strokeStyle = 'rgba(226,234,220,.45)'; g.lineWidth = 2; g.strokeRect(px(A.minX), pz(A.minZ), A.w * S, A.d * S);
 }
 function drawField() {
@@ -158,7 +157,7 @@ function drawEnts() {
   }
 }
 function drawAim() {
-  const s = G.self, w = WEAPONS[s.weapon];
+  const s = G.self, w = gunOf(s);
   if (!s.alive) return;
   const a0 = (s.yaw - 90 - s.spread) * U.DEG, a1 = (s.yaw - 90 + s.spread) * U.DEG;
   g.fillStyle = 'rgba(255,107,26,.16)'; g.beginPath(); g.moveTo(px(s.x), pz(s.z)); g.arc(px(s.x), pz(s.z), w.range * S, a0, a1); g.closePath(); g.fill();
@@ -205,14 +204,16 @@ function drawEffects() {
   g.globalAlpha = 1;
 }
 function drawPanel(x) {
-  const s = G.self, w = WEAPONS[s.weapon], r = G.result;
+  const s = G.self, w = gunOf(s), r = G.result, p = G.profile;
   let y = 30;
   const line = (label, value, color = INK) => { text(label, x, y, DIM, '600 11px ' + MONO); text(String(value), x + 86, y, color, '600 11px ' + MONO); y += 15; };
   text('CLIENT LAB', x, y, INK, '900 24px ' + DISPLAY); y += 20;
-  text((G.world === 'ar' ? 'REAL WORLD · ' : 'YARD · ') + G.set.mode.toUpperCase() + ' · ' + G.phase.toUpperCase(), x, y, HOT, '700 12px ' + UI); y += 18;
+  text((G.world === 'ar' ? 'REAL WORLD · ' : 'RANGE · ') + G.set.mode.toUpperCase() + ' · ' + G.phase.toUpperCase(), x, y, HOT, '700 12px ' + UI); y += 18;
   line('clock', G.phase === 'countdown' ? 'starts in ' + G.clock.countdown.toFixed(1) : U.fmtClock(G.clock.left));
   line('hp / shield', Math.round(s.hp) + ' / ' + Math.round(s.shield) + (s.alive ? (s.guard ? '  guarded' : '') : '  down, back in ' + Math.max(0, s.respawnAt - T).toFixed(1)), s.alive ? INK : HOSTILE);
-  line('weapon', w.name + '  ' + s.ammo[w.id] + '/' + w.mag + (s.reloadUntil ? '  reloading' : ''));
+  line('weapon', w.name + ' ' + C.MARKS[w.mk].name + '  ' + s.ammo[w.id] + '/' + w.mag + (s.reloadUntil ? '  reloading ' + s.reloadDur.toFixed(2) + ' s' : ''));
+  line('boosts', (s.boosts.map((id) => C.BOOSTS[id].name).join(' + ') || 'none') + '   left ' + C.BOOST_IDS.map((id) => stock(p, id)).join('/'), s.boosts.length ? OK : DIM);
+  line('cash', p.cash.toLocaleString('en-US') + (G.set.fair ? '   fair play' : ''));
   line('energy', '●'.repeat(Math.round(s.energy)) + '○'.repeat(Math.max(0, RULES.energyMax - Math.round(s.energy))), OK);
   line('sights', (s.ads * 100).toFixed(0) + '%   spread ' + s.spread.toFixed(2) + '°');
   line('kick', 'up ' + s.kickPitch.toFixed(2) + '°  side ' + s.kickYaw.toFixed(2) + '°');
@@ -225,6 +226,8 @@ function drawPanel(x) {
   if (r) {
     y = Math.max(y + 6, 300);
     text('RESULT  ' + r.reason + '   XP +' + r.xp.gained + '  (level ' + r.xp.levelBefore + ' → ' + r.xp.levelAfter + ')', x, y, HOT, '700 12px ' + MONO); y += 15;
+    if (r.pay) { text('CASH +' + r.pay.cash.gained + '  ' + r.pay.cash.parts.map((q) => q.label + ' ' + q.cash).join(', ').slice(0, 31), x, y, OK, '600 11px ' + MONO); y += 14; }
+    if (r.xp.unlocked.length) { text('NEW  ' + r.xp.unlocked.join(', ').slice(0, 40), x, y, INK, '600 11px ' + MONO); y += 14; }
     for (const b of r.board.slice(0, 4)) { text((b.name + '          ').slice(0, 9) + ' ' + b.k + ' tags  ' + b.d + ' downs  ' + b.score + (b.awards.length ? '  ' + b.awards.join(' ') : ''), x, y, b.id === G.meId ? INK : DIM, '600 11px ' + MONO); y += 14; }
   }
 }
@@ -235,7 +238,7 @@ function draw() {
   const mapW = W - 318, ar = G.world === 'ar';
   S = ar ? Math.min(mapW, H - 20) / (Arena.AR_RADIUS * 2 + 4) : Math.min((mapW - 20) / Arena.ARENA.w, (H - 20) / Arena.ARENA.d);
   OX = 10 + (mapW - 20) / 2; OZ = H / 2;
-  if (ar) drawField(); else drawYard();
+  if (ar) drawField(); else drawRange();
   drawEnts(); drawAim(); drawEffects(); drawPlayers(); drawPanel(mapW + 8);
 }
 
@@ -262,6 +265,8 @@ const STEPS = {
     run(GADGETS.nade.flight + GADGETS.nade.fuse + 0.12, autoplay);
   },
   async end() { if (G.phase !== 'play') await STEPS.fight(); run(200, () => { autoplay(); return G.phase !== 'end'; }); run(0.5); },
+  /** Play again: practice goes straight to the next countdown, and the armed boosts are used up once more. */
+  async again() { if (G.phase !== 'end') await STEPS.end(); Host.rematch(); Net.flush(); run(RULES.countdown + 1.5, autoplay); },
   async ar() {
     await practice({ mode: 'ffa', world: 'ar', botCount: 3, botLevel: 1, mins: 2 }, { ok: true, heading: 0, camera: true });
     run(RULES.countdown + 0.2);
@@ -280,12 +285,13 @@ const STEPS = {
 window.__step = async (name) => { if (STEPS[name]) await STEPS[name](); draw(); };
 window.__info = () => ({
   phase: G.phase, world: G.world, frames, simSeconds: +(T - 100).toFixed(1), players: G.players.size, counts, broken, errors, left,
-  self: { hp: G.self.hp, weapon: G.self.weapon, stats: G.self.stats }, xp: G.result ? G.result.xp : null,
-  stored: (Store.get('profile') || {}).xp, profileXp: G.profile.xp,
+  self: { hp: G.self.hp, shield: G.self.shield, weapon: G.self.weapon, marks: G.self.marks, boosts: G.self.boosts, stats: G.self.stats }, xp: G.result ? G.result.xp : null,
+  pay: G.result && G.result.pay ? { cash: G.result.pay.cash.gained, parts: G.result.pay.cash.parts.length, levels: G.result.pay.levels.length } : null,
+  stored: (Store.get('profile') || {}).xp, profileXp: G.profile.xp, cash: G.profile.cash, storedCash: (Store.get('profile') || {}).cash, boostsLeft: { ...G.profile.boosts },
 });
 
 (async () => {
-  G.profile = { ...newProfile(), name: 'Ada' }; G.cfg = { ...DEFAULT_CFG, aimAssist: false }; G.profile.cfg = G.cfg; resetSelf(G.profile.slots);
+  G.profile = { ...newProfile(), name: 'Ada', marks: { pulse: 2 }, boosts: { armor: 2, hands: 1 }, use: ['armor', 'hands'] }; G.cfg = { ...DEFAULT_CFG, aimAssist: false }; G.profile.cfg = G.cfg; resetSelf(G.profile.slots);
   if (document.fonts && document.fonts.ready) await document.fonts.ready;
   window.addEventListener('resize', draw);
   draw();

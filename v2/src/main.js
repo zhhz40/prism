@@ -82,12 +82,23 @@ function boot() {
   const step = (name, fn) => { try { fn(); } catch (err) { stepErr[name] = (stepErr[name] || 0) + 1; if (stepErr[name] <= 3) report(name, err); } };
   function frame(t) {
     window.requestAnimationFrame(frame);
-    const now = t / 1000, dt = Math.min(0.05, Math.max(0.001, (t - last) / 1000)); last = t;
-    G.now = now; G.dt = dt; window.__pt.frames++;
-    step('Input.update', () => Input.update(dt, now));
-    step('Sensors.update', () => Sensors.update(dt, now));
-    step('Net.update', () => Net.update(now));
-    step('Client.update', () => Client.update(dt, now));
+    const now = t / 1000, real = Math.min(0.25, Math.max(0.001, (t - last) / 1000)), dt = Math.min(0.05, real); last = t;
+    window.__pt.frames++;
+    // A slow device still plays in real time: the player and the match clock are stepped in equal slices of at most
+    // 50 ms until the frame time is covered (a stall of more than a quarter second is not caught up). At 20 frames
+    // a second and above this is one slice, exactly as before.
+    const slices = Math.ceil(real / 0.05 - 1e-9), d = real / slices;
+    for (let i = 1; i <= slices; i++) {
+      const at = now - real + d * i;
+      G.now = at; G.dt = d;
+      step('Input.update', () => Input.update(d, at));
+      if (i === 1) {
+        step('Sensors.update', () => Sensors.update(d, at));
+        step('Net.update', () => Net.update(at));
+      }
+      step('Client.update', () => Client.update(d, at));
+    }
+    G.now = now; G.dt = dt;
     if (Host.active) step('Host.update', () => Host.update(now));
     if (ctx.R) {
       step('Arena3D.update', () => Arena3D.update(dt, now));

@@ -3,7 +3,16 @@ import { G, setPhase, resetMatch, resetSelf } from './core/state.js';
 import { bus } from './core/bus.js';
 import { View } from './core/view.js';
 
-let M = null, dom = null, lastPractice = null, wake = null;
+let M = null, dom = null, lastPractice = null, wake = null, aimAsked = false;
+
+/** On a phone the phone itself is the aim, in both worlds: switch its motion sensors on. Asked once per session, from
+ *  the tap that starts or joins a game where there is one (an iPhone answers only inside a tap). Never waited for:
+ *  until the sensors answer, and where they never do, a drag on the glass aims. */
+function wantAim() {
+  if (aimAsked || (G.pose && G.pose.ok) || !Flow.motionAim()) return;
+  aimAsked = true;
+  M.Sensors.prep({ motion: true });
+}
 
 async function keepAwake(on) {
   try {
@@ -20,6 +29,9 @@ function onPhase({ to }) {
   M.Input.setMode(inMatch ? 'play' : 'menu');
   M.Engine.setWorld(to === 'home' ? 'sim' : G.world);
   keepAwake(to !== 'home');
+  // A match can open without a tap on this phone. Where the sensors need no question the phone becomes the aim right
+  // here; where they do (an iPhone that was not asked yet), the play screen offers one tap (Screens).
+  if (to === 'countdown' && G.world === 'sim') wantAim();
 }
 
 export const Flow = {
@@ -38,6 +50,16 @@ export const Flow = {
     } catch (e) { return 'sim'; }
   },
 
+  /** True on a phone or tablet whose motion sensors this page may read: there you aim by moving the phone, in both
+   *  worlds, and a drag on the glass does not aim. */
+  motionAim() {
+    try {
+      const s = M.Sensors.support();
+      const touch = (navigator.maxTouchPoints || 0) > 0 || !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+      return !!(s && s.secure && s.motion && touch);
+    } catch (e) { return false; }
+  },
+
   /** Solo match against drones. opts: {mode, world:'sim'|'ar', botCount, botLevel, mins}. Call from a click handler.
    *  No world given = defaultWorld(). When the camera or motion sensors are refused the match runs on the range. */
   async practice(opts = {}) {
@@ -49,7 +71,7 @@ export const Flow = {
         M.Screens.toast('No camera or motion sensors here, so this match runs on the training range. Open the game on your phone for the real thing.', 'warn');
         set.world = 'sim';
       }
-    }
+    } else wantAim();                                                  // the training range: the phone aims there too. Asked inside this tap.
     lastPractice = set;
     await M.Net.solo();
     G.role = 'solo';
@@ -64,6 +86,7 @@ export const Flow = {
   /** Open an online lobby as host. Resolves with the 4-letter code. Throws with a readable message on failure. */
   async host(set = {}) {
     this.reset();
+    wantAim();                                                         // inside the tap, whichever world the match will use
     const code = await M.Net.host();
     G.role = 'host'; G.net.code = code;
     M.Host.open({ mode: 'team', mins: 5, world: this.defaultWorld(), botCount: 0, botLevel: 2, hit: 'both', space: (G.cfg && G.cfg.arSpace) || 'yard', ...set });
@@ -75,13 +98,14 @@ export const Flow = {
   /** Join a lobby by code. Throws with a readable message on failure. */
   async join(code) {
     this.reset();
+    wantAim();
     await M.Net.join(String(code || '').toUpperCase());
     G.role = 'guest'; G.net.code = M.Net.code;
     return true;
   },
 
-  /** Ask for camera / motion / location for a real-world match. Call from a click handler. */
-  /** Ask for what a real-world match with friends needs: camera, motion, location and the person detector. */
+  /** Ask for what a real-world match with friends needs: camera, motion, location and the person detector.
+   *  Call from a click handler. On the training range only the motion sensors are wanted: prepAR({ motion: true }). */
   prepAR(opts = { camera: true, motion: true, gps: true, vision: true }) { return M.Sensors.prep(opts); },
 
   start() { if (M.Host.active) M.Host.start(); },
@@ -101,6 +125,7 @@ export const Flow = {
     try { M.Net.close(); } catch (e) { console.error(e); }
     resetMatch(); resetSelf(G.profile && G.profile.slots);
     G.role = null; G.meId = null; G.net.code = ''; G.net.status = 'idle'; G.paused = false; G.lobby = { players: [], canStart: false, why: '' };
+    aimAsked = false;
   },
   /** Leave to the home screen. reason (optional) is shown as a toast. */
   leave(reason) {

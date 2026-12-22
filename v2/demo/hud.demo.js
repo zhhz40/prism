@@ -1,12 +1,14 @@
 // HUD demo: the real Hud module over fake match state and fake bus events, on a CSS backdrop that stands in for the
 // 3D yard (mid grey, so contrast is judged honestly) or for a bright, busy camera image (AR).
 //   node tools/shot.cjs demo/hud.demo.js --steps play,team,zone,horde,lowhp,scope,blind,respawn,countdown,board,ar,lefty,desk
-// Step grammar: <scene>[+mod...][.label]   mods: lefty | ar | desk | sa (the safe areas a phone of this size has) | cut (one-sided punch-hole) | touch
+// Step grammar: <scene>[+mod...][.label]   mods: lefty | ar | desk | pro | sa (the safe areas a phone of this size has) | cut (one-sided punch-hole) | touch
 //   scenes: play team zone horde lowhp scope blind respawn out countdown board boardffa ar lefty desk alert empty reload
 //           stress stress2 deadwave icons          e.g.  --steps play+sa,team+lefty.small
+//           cash cashhead assist (the cash notes) · boost boost1 (boosts line at match start; --wait 1200) · mark2 mark3
+//           (ammo plate with an upgrade mark)       extra mod: pro (the pro control scheme)
 // By hand: open the page (?scene=team+lefty), drag to look, use the stick and the buttons; [ and ] change scene.
 // test/e2e/hud.cjs drives the same page through window.__demo.
-import { G, resetSelf, resetMatch, setPhase, isFoe } from '../src/core/state.js';
+import { G, resetSelf, resetMatch, setPhase, isFoe, gunOf } from '../src/core/state.js';
 import { bus } from '../src/core/bus.js';
 import { View } from '../src/core/view.js';
 import { Store, DEFAULT_CFG } from '../src/core/store.js';
@@ -268,6 +270,16 @@ const SCENES = {
     every(1.2, () => { bus.emit('wave', { n: 5, count: 14 }); say('wave'); bus.emit('energy', { amt: 2, why: 'wave' }); });
   },
   icons() { SCENES.play(); sheet(true); },
+  /** Money notes on the simple screen: what a tag, a headshot and an assist are worth. */
+  cash() { base('ffa'); phase('play'); feedSome(); G.self.target = null; every(2.6, () => kill('me', 'p2', 'pulse')); },
+  cashhead() { base('ffa'); phase('play'); G.self.target = null; kill('me', 'p2', 'pulse', true); },      // "+15 Tag", then "+5 Headshot" (photograph with --wait 1300)
+  assist() { base('team'); phase('play'); G.self.target = null; every(2.6, () => kill('p0', 'p4', 'volt', false, { assists: ['me'] })); },
+  /** Match start with two boosts (and with one): the line that names them shows 0.6 s after "Go" and leaves. */
+  boost() { base('ffa'); G.self.boosts = ['armor', 'xp2']; G.self.shield = 30; G.self.target = null; setPhase('home'); setPhase('countdown'); setPhase('play'); dom.stage.dataset.phase = 'play'; },
+  boost1() { base('team'); G.self.boosts = ['hands']; G.self.target = null; setPhase('home'); setPhase('countdown'); setPhase('play'); dom.stage.dataset.phase = 'play'; },
+  /** Upgraded blasters: the ammo plate names the mark and shows the bigger magazine. */
+  mark2() { base('ffa'); phase('play'); feedSome(); resetSelf(['pulse', 'scatter'], [2, 3]); G.self.energy = 6; G.self.ammo.pulse = 21; },
+  mark3() { base('ffa'); phase('play'); feedSome(); resetSelf(['longshot', 'volt'], [3, 2]); G.self.energy = 6; },
 };
 
 // ---------------------------------------------------------------- modifiers, stepping
@@ -306,6 +318,7 @@ function step(spec) {
   safeAreas(mods.sa ? 'sa' : mods.cut ? 'cut' : '');
   SCENES[scene]();
   if (mods.lefty) G.cfg.lefty = true;
+  if (mods.pro) G.cfg.controls = 'pro';
   if (mods.desk) { G.input.locked = true; G.input.touch = false; }
   if (mods.touch) { G.input.locked = false; G.input.touch = true; }
   if (mods.ar) { G.world = 'ar'; G.pose = { ok: true, yaw: 24, pitch: 0, fix: { lat: 1, lon: 1, acc: 6, t: 0 }, acc: 6, heading: 24, camera: true, seen: null, anchor: false, err: '' }; }
@@ -325,7 +338,7 @@ const stickEl = el('div'); stickEl.id = 'dmStick'; stickEl.appendChild(el('i'));
 const ptr = new Map();
 let stickId = null, sx = 0, sy = 0;
 function act(name, down) {
-  const s = G.self, w = C.WEAPONS[s.weapon];
+  const s = G.self, w = gunOf(s);
   if (name === 'fire') { G.input.fire = down; if (down && !s.ammo[s.weapon]) bus.emit('dry', {}); return; }
   if (name === 'board') { G.input.board = down; return; }
   if (!down) return;
@@ -388,7 +401,7 @@ function useInput(Input) {
 }
 
 function sim(dt) {
-  const s = G.self, w = C.WEAPONS[s.weapon], now = G.now;
+  const s = G.self, w = gunOf(s), now = G.now;
   if (G.phase === 'play' && !G.paused) G.clock.left = Math.max(0, G.clock.left - dt);
   if (G.phase === 'countdown') G.clock.countdown = Math.max(0, G.clock.countdown - dt);
   for (const t of state.tickers) if (now >= t.at) { t.at = now + t.sec; t.fn(); }
@@ -437,8 +450,6 @@ function audit() {
   });
   for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
     const a = list[i], b = list[j];
-    const zoneGadget = (a.name === 'stickZone' && b.act.slice(0, 2) === 'g:') || (b.name === 'stickZone' && a.act.slice(0, 2) === 'g:');
-    if (zoneGadget) continue;                       // by design: the move-side gadgets float over the stick zone
     const ox = Math.min(a.r.x + a.r.w, b.r.x + b.r.w) - Math.max(a.r.x, b.r.x), oy = Math.min(a.r.y + a.r.h, b.r.y + b.r.h) - Math.max(a.r.y, b.r.y);
     if (ox > 0.6 && oy > 0.6) out.overlaps.push(a.name + ' x ' + b.name + ' ' + r1(ox) + 'x' + r1(oy));
   }

@@ -2,7 +2,9 @@
 // the real module through G state and bus events with a manual clock, so every step is a repeatable still.
 //   node tools/shot.cjs demo/viewmodel.demo.js --steps hip-pulse,fire-pulse,ads-pulse,reload1-pulse --w 844 --h 390
 // Steps: <pose>-<weapon> with pose in hip|fire|ads|reload1|reload2|reload3|swap|walk|gadget|down|lefty|side|top|q|rear|front,
-// plus: skins-<weapon>, hand, info.
+// plus: skins-<weapon> (all twelve finishes), styles-<weapon> (one finish per style: plain, stripes, camo, weave, metal, glow,
+// flow, holo), marks-<weapon> (Mk I, II, III side by side), hand, info.
+// Any pose takes a finish, an upgrade mark and a beam: hip-pulse-neon-3-violet, fire-volt-stock-1-prism.
 import { Viewmodel } from '../src/render/viewmodel.js';
 import { G, resetSelf } from '../src/core/state.js';
 import { bus } from '../src/core/bus.js';
@@ -149,7 +151,7 @@ function run(seconds, each) {
 const dbg = () => Viewmodel._dbg;
 function reset(w, opts = {}) {
   const other = w === 'pulse' ? 'scatter' : 'pulse';
-  resetSelf([w, other]);
+  resetSelf([w, other], [LOOK.mk, 1]);
   Object.assign(G.self, { x: -22, z: 5, yaw: 78, pitch: -3 });
   G.phase = 'play'; G.cfg.lefty = !!opts.lefty; G.paused = false;
   inspect = null; tracerMesh.visible = false;
@@ -324,25 +326,33 @@ function soak(frames) {
   return res;
 }
 
+const LOOK = { mk: 1 };          // what the next pose wears: set from the step name
+const STYLES = ['stock', 'hazard', 'digital', 'carbon', 'gold', 'neon', 'magma', 'prism'];
 window.__step = (name) => {
-  const [pose, w] = name.split('-');
+  const [pose, w, skin, mk, beam] = name.split('-');
   if (pose === 'soak') { soakResult = soak(+(w || 6000)); POSES.hip('pulse'); draw(); return; }
-  if (pose === 'skins') { skins(w || 'pulse'); draw(); return; }
+  G.profile.skin = skin || query.get('skin') || 'stock'; G.profile.beam = beam || query.get('beam') || 'stock'; LOOK.mk = +mk || 1;
+  if (pose === 'skins') { skins(w || 'pulse', C.SKINS.map((k) => k.id), 3); draw(); return; }
+  if (pose === 'styles') { skins(w || 'pulse', STYLES, 3); draw(); return; }
+  if (pose === 'marks') { skins(w || 'pulse', [G.profile.skin, G.profile.skin, G.profile.skin], 3, [1, 2, 3], [0.62, -0.42, 0.05]); draw(); return; }
   (POSES[pose] || POSES.hip)(w || 'pulse');
   draw();
 };
-function skins(w) {
+/** A grid of copies of blaster `w`, one per finish id (and upgrade mark), seen from the left rear quarter. */
+function skins(w, ids, cols, mks, rot) {
   reset(w);
   dbg().pose = { p: [0, -9, 0], r: [0, 0, 0] };
-  run(0.1);
+  run(0.1); tick(1.7);                                       // let the moving finishes show a mid-cycle frame
   inspect = true;
-  const list = C.SKINS, span = Math.abs(dbg().info(w).muzzle[2]) + 0.3, k = Math.max(1, span / 0.66);
-  dbg().lineup(w, list.map((s) => s.id), (g, i) => {
-    const col = i % 4, row = Math.floor(i / 4);
-    g.position.set(((col - 1.5) * 0.66 + (row ? 0.33 : 0)) * k, (0.2 - row * 0.4) * (0.6 + 0.4 * k), 0); g.rotation.set(0.16, -1.2, 0.1);
-  });
-  inspectCam.fov = 30; inspectCam.updateProjectionMatrix();
-  inspectCam.position.set(0, 0.0, 2.45 * k); inspectCam.lookAt(0, 0.0, 0); inspectCam.updateMatrixWorld(true);
+  const rows = Math.ceil(ids.length / cols), mz = Math.abs(dbg().info(w).muzzle[2]), span = mz + 0.34, dx = span * (rot ? 0.62 : 0.96), r = rot || [0.2, -1.12, 0.1];
+  const dy = Math.min(0.3, Math.max(0.215, cols * dx / inspectCam.aspect / rows));
+  dbg().lineup(w, ids, (g, i) => {
+    const col = i % cols, row = Math.floor(i / cols), n = row === rows - 1 ? ids.length - row * cols : cols;      // a short last row is centred
+    g.position.set((col - (n - 1) / 2) * dx - (rot ? 0 : (mz - 0.3) * 0.42), ((rows - 1) / 2 - row) * dy + 0.025, 0); g.rotation.set(r[0], r[1], r[2]);
+  }, mks);
+  const fov = 30, needW = cols * dx + 0.04, needH = rows * dy + 0.02, tan = Math.tan(fov * DEG / 2);
+  inspectCam.fov = fov; inspectCam.updateProjectionMatrix();
+  inspectCam.position.set(0, 0, Math.max(needH / (2 * tan), needW / (2 * tan * inspectCam.aspect))); inspectCam.lookAt(0, 0, 0); inspectCam.updateMatrixWorld(true);
 }
 
 bus.on('resize', () => { resize(); draw(); });

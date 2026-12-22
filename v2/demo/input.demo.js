@@ -1,8 +1,9 @@
 // Input test rig: the real Input module driving a stand-in HUD (the data-act / #stickZone protocol of SPEC 6.5),
-// a stand-in Client (walks the yard with G.input and, like the real one, slows the look by cfg.adsSens / zoom while
+// a stand-in Client (walks the range with G.input and, like the real one, slows the look by cfg.adsSens / zoom while
 // aiming) and a stand-in menu + pause overlay (to prove menu mode lets go).
 // Play it on a phone or desktop, or drive it from test/e2e/input.cjs through window.__demo.
 //   ?mode=menu  start in the menu      ?lock=1  hold the landscape lock from the start (rotates in a portrait viewport)
+//   ?controls=simple  the default play scheme (SPEC 12.1): gear buttons, keys and pad buttons do nothing
 import { G, resetSelf } from '../src/core/state.js';
 import { bus } from '../src/core/bus.js';
 import { View } from '../src/core/view.js';
@@ -76,7 +77,8 @@ dom.screens.append(menu, pauseBox);
 const demo = { auto: true, client: true, frame: 0, log: [], pauseCalls: [], count: { shots: 0, reload: 0, swap: 0, gadgets: [], menuClicks: 0, clicks: 0 } };
 const Flow = { pause(on) { G.paused = !!on; demo.pauseCalls.push(G.paused); bus.emit('pause', { on: G.paused }); } };
 G.test = query.has('test');
-G.cfg = { ...DEFAULT_CFG }; G.profile = { cfg: G.cfg, slots: C.DEFAULT_SLOTS.slice() };
+// the rig has every control of the pro scheme (aim, swap, six gear buttons); ?controls=simple checks that gear stays off
+G.cfg = { ...DEFAULT_CFG, controls: query.get('controls') === 'simple' ? 'simple' : 'pro' }; G.profile = { cfg: G.cfg, slots: C.DEFAULT_SLOTS.slice() };
 resetSelf();
 { const at = Arena.ARENA.spawns[0][5]; G.self.x = at.x; G.self.z = at.z; G.self.yaw = at.yaw; }
 const ctx = { G, bus, View, Store, C, Arena, U, Flow, dom, mods: { Input, Flow }, query, R: null };
@@ -113,10 +115,10 @@ function client(dt, now) {
   if (inp.fire && now >= s.nextFire) { s.nextFire = now + C.WEAPONS[s.weapon].gap; s.lastShot = now; demo.count.shots++; }
 }
 
-// ---------- a plain 3D yard so look and move can be felt ----------
+// ---------- a plain open 3D range so look and move can be felt ----------
 const THREE = window.THREE;
 let R = null;
-function buildYard() {
+function buildRange() {
   const renderer = new THREE.WebGLRenderer({ canvas: dom.gl, antialias: true });
   renderer.outputEncoding = THREE.sRGBEncoding;
   const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(62, 2, 0.1, 200);
@@ -130,10 +132,11 @@ function buildYard() {
   const grid = new THREE.GridHelper(64, 32, 0x4a5560, 0x323a42);
   grid.position.y = 0.01;
   scene.add(ground, grid);
-  const tint = { container: 0x8a4b2a, crate: 0x6b5a3a, barrier: 0x8d8f8a, wall: 0x5b6068, sandbag: 0x7a6f52, tower: 0x47505a, plywood: 0x9a7a4a };
-  for (const b of Arena.ARENA.boxes) {
-    const m = new THREE.Mesh(new THREE.BoxGeometry(b.w, b.h, b.d), new THREE.MeshLambertMaterial({ color: tint[b.kind] }));
-    m.position.set(b.x, b.h / 2, b.z);
+  // nothing stands on the range (SPEC 11.1): thin posts along the fence line give the eye something to turn against
+  const A = Arena.ARENA, post = new THREE.CylinderGeometry(0.06, 0.06, 3, 6), paint = [0xff7a2e, 0x3cc8ff].map((color) => new THREE.MeshLambertMaterial({ color }));
+  for (let i = 0; i <= 8; i++) for (const z of [A.minZ, A.maxZ]) {
+    const m = new THREE.Mesh(post, paint[i % 2]);
+    m.position.set(A.minX + (A.w * i) / 8, 1.5, z);
     scene.add(m);
   }
   const size = () => { renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2)); renderer.setSize(View.w, View.h, false); camera.aspect = View.w / View.h; };
@@ -163,7 +166,7 @@ function paint(now) {
 }
 
 // ---------- frame loop + test hooks ----------
-const FIELDS = ['mx', 'mz', 'lookX', 'lookY', 'fire', 'ads', 'reload', 'swap', 'gadget', 'board', 'pause', 'touch', 'locked'];
+const FIELDS = ['mx', 'mz', 'lookX', 'lookY', 'aimX', 'fire', 'ads', 'reload', 'swap', 'gadget', 'board', 'pause', 'touch', 'locked'];
 function step(dt, now) {
   G.now = now; G.dt = dt;
   Input.update(dt, now);
@@ -214,7 +217,7 @@ window.__info = () => ({ input: { ...G.input }, mode: Input.mode, view: { w: Vie
 View.init(dom.stage);
 demo.gKeys = Object.keys(G).sort().join();   // tests: Input must not add to G
 Input.init(ctx);
-if (THREE) { try { R = buildYard(); } catch (err) { R = null; } }
+if (THREE) { try { R = buildRange(); } catch (err) { R = null; } }
 setPlay(query.get('mode') !== 'menu');
 window.requestAnimationFrame(frame);
 window.__ready = true;

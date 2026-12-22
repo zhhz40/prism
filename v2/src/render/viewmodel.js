@@ -3,7 +3,7 @@
 // baked into a few merged meshes per weapon. One patched MeshStandardMaterial reads roughness, metalness and the
 // skin masks per vertex, so a whole gun body is a single draw call and a finish change is two uniforms.
 // Gun space: metres, +x right, +y up, -z forward (muzzle), origin on the bore axis above the trigger.
-import { WEAPONS, WEAPON_IDS, SKINS, RULES } from '../core/const.js';
+import { WEAPONS, WEAPON_IDS, SKINS, BEAMS, RULES, gunAt } from '../core/const.js';
 import { clamp, lerp, damp, DEG, angDiff, makeRng } from '../core/util.js';
 
 /* global THREE */
@@ -455,30 +455,116 @@ function setGauge(t, lit, all) {
 }
 
 // ---------------------------------------------------------------- materials
+// Finish styles (SKINS[].style). The pattern is drawn by the shader on the body-masked surfaces, in gun space, so one
+// material serves every blaster and a finish change is a handful of uniforms.
+const STYLE = { plain: 0, stripes: 1, camo: 2, weave: 3, metal: 4, glow: 5, flow: 6, holo: 7 };
+const VM_TIME = { value: 0 };          // seconds, shared by every finish that moves
+const FINISH_PARS = `
+varying vec4 vSurf;
+varying vec3 vObj;
+varying vec3 vObjN;
+uniform vec3 uBody;
+uniform vec3 uAccent;
+uniform vec3 uAlt;
+uniform float uInk;
+uniform float uStyle;
+uniform float uTime;
+float vmHash( vec3 p ) { p = fract( p * 0.3183099 + vec3( 0.71, 0.113, 0.419 ) ); p *= 17.0; return fract( p.x * p.y * p.z * ( p.x + p.y + p.z ) ); }
+float vmNoise( vec3 x ) {
+  vec3 i = floor( x ), f = fract( x ); f = f * f * ( 3.0 - 2.0 * f );
+  return mix( mix( mix( vmHash( i ), vmHash( i + vec3( 1.0, 0.0, 0.0 ) ), f.x ), mix( vmHash( i + vec3( 0.0, 1.0, 0.0 ) ), vmHash( i + vec3( 1.0, 1.0, 0.0 ) ), f.x ), f.y ),
+    mix( mix( vmHash( i + vec3( 0.0, 0.0, 1.0 ) ), vmHash( i + vec3( 1.0, 0.0, 1.0 ) ), f.x ), mix( vmHash( i + vec3( 0.0, 1.0, 1.0 ) ), vmHash( i + vec3( 1.0, 1.0, 1.0 ) ), f.x ), f.y ), f.z );
+}`;
+const FINISH_MAIN = `
+{
+  float vmB = vSurf.z, vmA = vSurf.w;
+  vec3 vmBody = uBody, vmGlow = vec3( 0.0 );
+  float vmShade = dot( diffuseColor.rgb, vec3( 0.3333 ) );
+  if ( uStyle > 0.5 && vmB + vmA > 0.01 ) {
+    vec3 q = vObj, an = abs( vObjN );
+    vec2 uv = an.x > max( an.y, an.z ) ? vec2( q.z, q.y ) : ( an.y > an.z ? vec2( q.z, q.x ) : vec2( q.x, q.y ) );
+    vec3 vmV = normalize( vViewPosition );
+    float ndv = saturate( dot( normal, vmV ) );
+    if ( uStyle < 1.5 ) {                                    // stripes: diagonal bands of alt
+      float s = dot( q, vec3( 0.45, 1.0, 1.0 ) ) / 0.027, w = fwidth( s ) * 0.75;
+      vmBody = mix( uBody, uAlt, smoothstep( 0.25 - w, 0.25 + w, abs( fract( s ) - 0.5 ) ) );
+    } else if ( uStyle < 2.5 ) {                             // camo: square blocks in three tones
+      vec2 c = floor( uv / 0.0056 );
+      float n = vmNoise( vec3( c * 0.2, 1.7 ) ) * 0.62 + vmNoise( vec3( c * 0.57, 7.3 ) ) * 0.38;
+      float n2 = vmNoise( vec3( c * 0.31 + 31.7, 4.1 ) );
+      vmBody = n > 0.55 ? uAlt : ( n2 > 0.63 ? mix( uBody, uAccent, 0.42 ) : ( n < 0.4 ? uBody * 1.5 : uBody ) );
+    } else if ( uStyle < 3.5 ) {                             // weave: 2 x 2 carbon twill under a clear coat
+      vec2 c = uv / 0.0036, ci = floor( c ), cf = fract( c );
+      float over = step( 2.0, mod( ci.x + ci.y, 4.0 ) );
+      float tow = mix( sin( 3.14159 * cf.x ), sin( 3.14159 * cf.y ), over );
+      float sheen = mix( over, 1.0 - over, smoothstep( 0.35, 0.8, ndv ) );       // the two tow directions trade places as the view tilts
+      float keep = saturate( 1.8 - fwidth( c.x ) * 1.8 - fwidth( c.y ) * 1.8 );  // too small to draw: fade to the mean
+      vmBody = mix( uBody, uAlt, mix( 1.1, ( 0.2 + 2.5 * sheen ) * ( 0.35 + 0.65 * tow ), keep ) );
+      roughnessFactor = mix( roughnessFactor, 0.16 + 0.2 * sheen, vmB ); metalnessFactor = mix( metalnessFactor, 0.45, vmB );
+    } else if ( uStyle < 4.5 ) {                             // metal: polished, with a studio horizon in the reflection
+      vec3 r = reflect( -vmV, normal );
+      float sky = smoothstep( -0.2, 0.4, r.y );
+      vmBody = uBody * 2.6;
+      metalnessFactor = mix( metalnessFactor, 1.0, vmB ); roughnessFactor = mix( roughnessFactor, clamp( roughnessFactor * 0.3, 0.06, 1.0 ), vmB );
+      float band = smoothstep( 0.0, 0.12, r.y ) * ( 1.0 - smoothstep( 0.12, 0.5, r.y ) );        // the bright strip just above the horizon
+      vmGlow = vmBody * vmB * ( 0.13 + 0.38 * sky + 0.9 * band + 1.4 * pow( saturate( r.y ), 20.0 ) );
+    } else if ( uStyle < 5.5 ) {                             // glow: accent parts shine, thin traces run along the body
+      float pitch = 0.0125, row = floor( uv.y / pitch ), off = abs( fract( uv.y / pitch ) - 0.5 ) * pitch;
+      float lw = 0.0006 + fwidth( uv.y ) * 0.6;
+      float line = 1.0 - smoothstep( lw * 0.6, lw * 1.5, off );
+      float dash = step( 0.4, vmHash( vec3( row, floor( uv.x / 0.034 + row * 0.37 ), 3.0 ) ) );
+      float run = 0.5 + 0.5 * sin( uv.x * 42.0 + uTime * 2.6 + row * 1.7 );
+      float tr = line * dash * vmB;
+      vmBody = mix( uBody, uAccent * 0.4, tr );
+      vmGlow = uAccent * ( tr * ( 0.7 + 1.5 * run * run ) + vmA * ( 1.15 + 0.25 * sin( uTime * 2.0 ) ) );
+    } else if ( uStyle < 6.5 ) {                             // flow: veins of alt drift slowly along the body
+      vec3 p = q * vec3( 34.0, 44.0, 27.0 ) + vec3( 0.0, 0.0, uTime * 0.5 );
+      float n = vmNoise( p ) * 0.62 + vmNoise( p * 2.3 + 5.1 ) * 0.38;
+      float vein = 1.0 - smoothstep( 0.0, 0.09, abs( n - 0.5 ) ), heat = vein * vein;
+      vec3 lava = mix( uAccent, uAlt, heat );
+      vmBody = mix( uBody * ( 0.5 + 1.0 * n ), lava, heat * 0.8 );
+      vmGlow = lava * ( heat * vmB * ( 1.2 + 0.3 * sin( uTime * 1.3 + n * 9.0 ) ) );
+      roughnessFactor = mix( roughnessFactor, 0.78, vmB );
+    } else {                                                 // holo: the colour depends on the angle you look from
+      float hue = ndv * 1.2 + dot( q, vec3( 2.0, 5.5, 3.2 ) ) + vmNoise( q * 55.0 ) * 0.07;
+      vec3 rain = 0.5 + 0.5 * cos( 6.28318 * ( hue + vec3( 0.0, 0.33, 0.67 ) ) );
+      vmBody = mix( uBody, rain, 0.85 );
+      metalnessFactor = mix( metalnessFactor, 0.8, vmB ); roughnessFactor = mix( roughnessFactor, 0.2, vmB );
+      vmGlow = rain * ( vmB * ( 0.1 + 0.4 * pow( 1.0 - ndv, 2.0 ) ) );
+    }
+  }
+  diffuseColor.rgb *= mix( vec3( 1.0 ), vmBody, vmB ) * mix( vec3( 1.0 ), uAccent, vmA );
+  totalEmissiveRadiance += vmGlow * vmShade;
+}`;
 /** Standard material that takes roughness, metalness and the skin masks from the `surf` vertex attribute. */
 function pbrMaterial(skin, opts = {}, ink = false) {
   const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 1, envMapIntensity: 0.6, ...opts });
-  m.userData.uBody = skin.uBody; m.userData.uAccent = skin.uAccent; m.userData.uInk = skin.uInk;
-  m.customProgramCacheKey = () => (ink ? 'vm-ink' : 'vm');
+  m.userData.skin = skin;
+  m.extensions = { derivatives: true };                    // fwidth for the finish patterns (WebGL 1)
+  m.customProgramCacheKey = () => (ink ? 'vm2-ink' : 'vm2');
   m.onBeforeCompile = (sh) => {
-    sh.uniforms.uBody = m.userData.uBody; sh.uniforms.uAccent = m.userData.uAccent; sh.uniforms.uInk = m.userData.uInk;
-    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute vec4 surf;\nvarying vec4 vSurf;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvSurf = surf;');
-    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec4 vSurf;\nuniform vec3 uBody;\nuniform vec3 uAccent;\nuniform float uInk;')
-      .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb *= mix(vec3(1.0), uBody, vSurf.z) * mix(vec3(1.0), uAccent, vSurf.w);'
-        + (ink ? '\ndiffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.012), uInk * (1.0 - vSurf.w));' : ''))   // stencils turn dark on a pale finish
+    const u = m.userData.skin;
+    sh.uniforms.uBody = u.uBody; sh.uniforms.uAccent = u.uAccent; sh.uniforms.uAlt = u.uAlt; sh.uniforms.uInk = u.uInk; sh.uniforms.uStyle = u.uStyle; sh.uniforms.uTime = VM_TIME;
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute vec4 surf;\nvarying vec4 vSurf;\nvarying vec3 vObj;\nvarying vec3 vObjN;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvSurf = surf; vObj = position; vObjN = normal;');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>' + FINISH_PARS)
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = clamp(roughnessFactor * vSurf.x, 0.045, 1.0);')
       .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor *= vSurf.y;')
-      .replace('#include <normal_fragment_maps>', '#ifdef USE_BUMPMAP\nnormal = perturbNormalArb( -vViewPosition, normal, dHdxy_fwd() * ( 1.0 - 0.8 * vSurf.y ), faceDirection );\n#endif');
+      .replace('#include <normal_fragment_maps>', '#ifdef USE_BUMPMAP\nnormal = perturbNormalArb( -vViewPosition, normal, dHdxy_fwd() * ( 1.0 - 0.8 * vSurf.y ), faceDirection );\n#endif')
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>' + FINISH_MAIN
+        + (ink ? '\ndiffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.012), uInk * (1.0 - vSurf.w));' : ''));   // stencils turn dark on a pale finish
   };
   return m;
 }
 function skinUniforms(id) {
-  const s = SKINS.find((k) => k.id === id) || SKINS[0], u = { uBody: { value: new THREE.Color() }, uAccent: { value: new THREE.Color() }, uInk: { value: 0 }, id: null };
+  const s = SKINS.find((k) => k.id === id) || SKINS[0];
+  const u = { uBody: { value: new THREE.Color() }, uAccent: { value: new THREE.Color() }, uAlt: { value: new THREE.Color() }, uInk: { value: 0 }, uStyle: { value: 0 }, id: null };
   return applySkin(u, s);
 }
 function applySkin(u, s) {
   // Finishes are stored as sRGB swatches; lift the darkest bodies a little so the blaster still reads at dusk.
   u.uBody.value.setHex(s.body).convertSRGBToLinear(); u.uAccent.value.setHex(s.accent).convertSRGBToLinear();
+  u.uAlt.value.setHex(s.alt === undefined ? s.accent : s.alt).convertSRGBToLinear(); u.uStyle.value = STYLE[s.style] || 0;
   const b = u.uBody.value, lum = 0.2126 * b.r + 0.7152 * b.g + 0.0722 * b.b, k = lum < 0.035 ? 0.035 / Math.max(lum, 0.004) : 1;
   b.multiplyScalar(Math.min(k, 2.4)); u.uInk.value = lum > 0.3 ? 1 : 0; u.id = s.id;
   return u;
@@ -507,16 +593,37 @@ function materialSet(S, skinId, tintHex) {
     halo: additive(new THREE.MeshBasicMaterial({ map: S.tex.fx, transparent: true, depthWrite: false, toneMapped: false, side: THREE.DoubleSide })),
     flash: additive(new THREE.MeshBasicMaterial({ map: S.tex.fx, transparent: true, depthWrite: false, toneMapped: false, side: THREE.DoubleSide })),
     lamp: new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }),
+    pip: new THREE.MeshBasicMaterial({ color: new THREE.Color(1.4, 0.86, 0.2), toneMapped: false }),           // upgrade bars: lit amber
+    pipGlow: additive(new THREE.MeshBasicMaterial({ map: S.tex.fx, color: new THREE.Color(0.5, 0.3, 0.07), transparent: true, depthWrite: false, toneMapped: false, side: THREE.DoubleSide })),
   };
   if (tintHex !== undefined) setTint(set, tintHex);
   for (const k of FADE_MATS) { set[k].userData.base = set[k].opacity; set[k].userData.wasTransparent = set[k].transparent; }
   return set;
 }
-const FADE_MATS = ['pbr', 'hand', 'decal', 'glass', 'glow', 'heat', 'add', 'halo', 'lamp'];
+const FADE_MATS = ['pbr', 'hand', 'decal', 'glass', 'glow', 'heat', 'add', 'halo', 'lamp', 'pip', 'pipGlow'];
 function setTint(set, hex) {
   set.tint = new THREE.Color(hex).convertSRGBToLinear();
   set.add.color.copy(set.tint).lerp(WHITE, 0.25);
   set.flash.color.copy(set.tint).lerp(WHITE, 0.35);
+}
+// Beams (SPEC 12): the colour my shots leave in. Fx draws the tracer and the sparks; the flash at my own muzzle is
+// drawn here, so both walk the same twelve hues for the 'cycle' beam, one step per trigger pull.
+const BEAM = {}, HUES = [];
+function beamColours() {
+  for (const b of BEAMS) BEAM[b.id] = typeof b.tint === 'number' ? new THREE.Color(b.tint).convertSRGBToLinear() : b.tint === 'cycle' ? HUES : null;
+  for (let i = 0; i < 12; i++) {
+    const h = i / 12 * 6, f = (n) => { const k = (n + h) % 6; return 1 - 0.74 * Math.max(0, Math.min(k, 4 - k, 1)); };
+    HUES.push(new THREE.Color(f(5), f(3), f(1)).convertSRGBToLinear());
+  }
+}
+/** Colour of the flash and the muzzle light for the shown blaster: my beam, or the blaster's own tint for 'stock'. */
+function syncBeam() {
+  const id = (S.G.profile && S.G.profile.beam) || 'stock', b = BEAM[id] || null, w = S.cur ? S.cur.w : '';
+  const key = b === HUES ? A.hue : -1;
+  if (S.beam === id && S.beamW === w && S.beamHue === key) return;
+  S.beam = id; S.beamW = w; S.beamHue = key;
+  const c = b === HUES ? HUES[A.hue] : b || S.mats.tint;
+  S.mats.flash.color.copy(c).lerp(WHITE, 0.35); S.light.color.copy(c).lerp(WHITE, 0.3);
 }
 
 // ---------------------------------------------------------------- gloved hands
@@ -655,6 +762,24 @@ function buildHands(k, gripPose, holdPose) {
   buildHand(k, 'handLopen', 'open', true, false, HAND_POSE[holdPose || 'hold'].arm);
 }
 
+/** Upgrade tell (SPEC 12): a small dark plate behind the sight, tipped toward the eye, with one lit bar per mark
+ *  ("II", "III"). Two groups, 'mk2' and 'mk3'; the runtime shows the one that fits. Mk I has no plate. */
+function buildMarks(k, at) {
+  if (!at) return;
+  const pitch = 0.0058, bw = 0.0032, bh = 0.0092, ph = 0.0136, pt = 0.0026;
+  for (const n of [2, 3]) {
+    k.to('mk' + n);
+    k.push(at.p, at.r || [-38, 0, 0]);
+    const pw = n * pitch + 0.0052;
+    k.box(pw, ph, pt, 'black', { p: [0, ph / 2, 0], b: 0.0009 });
+    k.box(pw - 0.0022, ph - 0.0022, 0.0006, 'hole', { p: [0, ph / 2, pt / 2 + 0.0001], b: 0 });
+    for (let i = 0; i < n; i++) k.box(bw, bh, 0.0008, 'lit', { p: [(i - (n - 1) / 2) * pitch, ph / 2, pt / 2 + 0.0006], b: 0, bucket: 'pip' });
+    k.fx('halo', pw * 2.1, ph * 2.0, 'rear', { p: [0, ph / 2, pt / 2 + 0.0016], bucket: 'pipGlow' });
+    k.pop();
+  }
+  k.to('body');
+}
+
 function buildPulse(k) {
   // integrated shell: stock, receiver and shroud in one stepped silhouette
   k.to('body');
@@ -741,6 +866,7 @@ function buildPulse(k) {
   const stance = { p: [0.108, -0.066, -0.460], r: [-6, 10, -60] };
   return {
     muzzle: [0, 0, -0.352], sight: [0, 0.0711, 0.0022], relief: 0.16, gaugeCells: 12, vent: [0.03, 0.012, 0.06],
+    mark: { p: [0, 0.0322, 0.083] },
     hip: { p: [0.150, -0.105, -0.290], r: [4, 13, -12] },
     feel: { back: 0.014, rise: 1.9, roll: 1.1, yaw: 0.45, w: 30, z: 0.55, heat: 0.11 },
     bolt: { travel: 0.034, auto: 1 },
@@ -842,6 +968,7 @@ function buildScatter(k) {
   const stance = { p: [0.118, -0.085, -0.310], r: [3, 10, -62] };
   return {
     muzzle: [0, 0, -0.412], sight: [0, 0.0610, 0.070], relief: 0.15, gaugeCells: 6, vent: [0.03, 0.012, -0.04],
+    mark: { p: [0, 0.0476, 0.046], r: [-60, 0, 0] },
     hip: { p: [0.150, -0.116, -0.285], r: [3.5, 13, -12] },
     feel: { back: 0.050, rise: 7.0, roll: 2.4, yaw: 1.4, w: 16, z: 0.5, heat: 0.55, light: 3.6 },
     pump: { travel: 0.046 },
@@ -939,6 +1066,7 @@ function buildLongshot(k) {
   const stance = { p: [0.130, -0.125, -0.320], r: [2, 10, -60] };
   return {
     muzzle: [0, 0, -0.626], sight: [0, sy, 0.121], relief: 0.070, gaugeCells: 4, vent: [0.03, 0.016, 0.0],
+    mark: { p: [0, sy + 0.0148, 0.030] },
     hip: { p: [0.156, -0.138, -0.300], r: [1.5, 12, -11] },
     feel: { back: 0.055, rise: 5.5, roll: 1.4, yaw: 0.7, w: 13, z: 0.62, heat: 0.85, light: 3.2 },
     bolt: { travel: 0.050, auto: 2, delay: 0.34, rise: 0.11, slow: 0.20 },
@@ -1026,6 +1154,7 @@ function buildVolt(k) {
   const stance = { p: [0.130, -0.095, -0.310], r: [4, 14, -28] };
   return {
     muzzle: [0, 0, -0.260], sight: [0, 0.0450, 0.118], relief: 0.13, gaugeCells: 16, vent: [0.03, 0.006, 0.01],
+    mark: { p: [0, 0.0214, 0.090] },
     hip: { p: [0.140, -0.098, -0.305], r: [4, 13, -12] },
     feel: { back: 0.006, rise: 0.8, roll: 1.8, yaw: 0.8, w: 48, z: 0.4, heat: 0.085, light: 1.8 },
     bolt: { travel: 0.030, auto: 1 },
@@ -1055,7 +1184,7 @@ const spring = () => ({ x: 0, v: 0 });
 const A = {
   rng: null, look: false, yaw: 0, pitch: 0, swayX: 0, swayY: 0, bobT: 0, bobAmt: 0, strafe: 0, fwd: 0, ads: 0, adsRaw: 0,
   kz: spring(), kp: spring(), kr: spring(), ky: spring(), jx: spring(), jy: spring(), jr: spring(), kw: 28, kzeta: 0.55,
-  shotAt: -9, shotW: '', flash: 0, glare: 0, flashRoll: 0, flashAlt: false, flashSize: 1, heat: 0, boltT: 9, pumpAt: -1, pumpT: 9, pumpX: 0, boltX: 0, strip: 0,
+  shotAt: -9, shotW: '', hue: 0, flash: 0, glare: 0, flashRoll: 0, flashAlt: false, flashSize: 1, heat: 0, boltT: 9, pumpAt: -1, pumpT: 9, pumpX: 0, boltX: 0, strip: 0,
   raise: 0, swap: { on: false, t: 0, to: '' },
   rl: { on: false, w: '', dur: 1, t: 0, pt: 0, synced: false, w8: 0, g: null },
   gd: { on: false, t: 0, dur: 0.5, amp: 1 },
@@ -1074,7 +1203,9 @@ function kick(s, peak, w, z) { s.v += peak * w * (0.92 + 1.8 * z); }
 // ---- building and showing guns
 function buildWeapon(w) {
   const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
-  const k = new Kit(WEAPON_IDS.indexOf(w) * 101 + 7), def = (BUILDERS[w] || BUILDERS.pulse)(k), geo = k.finish();
+  const k = new Kit(WEAPON_IDS.indexOf(w) * 101 + 7), def = (BUILDERS[w] || BUILDERS.pulse)(k);
+  buildMarks(k, def.mark);
+  const geo = k.finish();
   if (geo.handL && geo.handLopen) {                         // the open hand is a morph target of the holding hand
     const g = geo.handL.pbr, o = geo.handLopen.pbr;
     g.morphAttributes.position = [o.attributes.position]; g.morphAttributes.normal = [o.attributes.normal];
@@ -1106,13 +1237,19 @@ function assemble(model, mats, glowMat, bare) {
   if (parts.handR) { parts.handR.position.copy(h.R.p); parts.handR.quaternion.copy(h.R.q); }
   if (parts.handL) { parts.handL.position.copy(h.hold.p); parts.handL.quaternion.copy(h.hold.q); }
   for (const f of ['flashA', 'flashB']) if (parts[f]) { parts[f].position.set(mz[0], mz[1], mz[2]); parts[f].visible = false; }
+  setMark(parts, 1);
   return { group, parts, meshes };
+}
+/** Show the upgrade plate of mark `mk` (1 = none). */
+function setMark(parts, mk) {
+  if (parts.mk2) parts.mk2.visible = mk === 2;
+  if (parts.mk3) parts.mk3.visible = mk === 3;
 }
 function ensureGun(w) {
   if (S.guns[w]) return S.guns[w];
   const model = buildWeapon(w), gauge = gaugeTexture(model.def.gaugeCells || 8);
   const glowMat = S.mats.glow.clone(); glowMat.map = gauge;
-  const gun = { w, model, def: model.def, gauge, glowMat, ...assemble(model, S.mats, glowMat) };
+  const gun = { w, model, def: model.def, gauge, glowMat, mk: 1, ...assemble(model, S.mats, glowMat) };
   gun.group.visible = false; S.rig.add(gun.group);
   gun.morph = gun.parts.handL ? gun.parts.handL.children[0] : null;
   S.guns[w] = gun;
@@ -1127,7 +1264,7 @@ function show(w) {
   const gun = S.cur = ensureGun(w), f = gun.def.feel, mz = gun.def.muzzle;
   gun.group.visible = true; setDecalSide(gun); S.fade = -1; setFade(1);
   setTint(S.mats, WEAPONS[w].tint);
-  S.light.color.copy(S.mats.tint).lerp(WHITE, 0.3); S.light.position.set(mz[0], mz[1] + 0.02, mz[2] - 0.05);
+  S.beam = null; syncBeam(); S.light.position.set(mz[0], mz[1] + 0.02, mz[2] - 0.05);
   A.kw = f.w; A.kzeta = f.z; A.handSet = false; A.heat = 0; A.flash = 0; A.pumpAt = -1; A.pumpT = 9; A.boltT = 9;
   return gun;
 }
@@ -1148,6 +1285,7 @@ function onShot(e) {
   if (e.w === A.shotW && now - A.shotAt < 0.03) return;      // pellets of one trigger pull share one kick
   A.shotAt = now; A.shotW = e.w;
   const gun = S.cur; if (!gun || gun.w !== e.w) return;
+  syncBeam();
   const f = gun.def.feel, a = 1 - 0.5 * A.ads, r = A.rng;
   kick(A.kz, f.back * a, f.w, f.z); kick(A.kp, f.rise * a, f.w, f.z);
   kick(A.kr, f.roll * a * (r() * 2 - 1), f.w * 1.2, f.z * 0.8); kick(A.ky, f.yaw * a * (r() * 2 - 1), f.w * 1.1, f.z);
@@ -1178,7 +1316,11 @@ function respawn() {
   for (const s of [A.kz, A.kp, A.kr, A.ky, A.jx, A.jy, A.jr]) { s.x = 0; s.v = 0; }
 }
 function listen(bus) {
-  bus.on('shot', (e) => { if (e && e.mine) onShot(e); });
+  bus.on('shot', (e) => {
+    if (!e || !e.mine) return;
+    if (!e.pellet && BEAM[S.G.profile && S.G.profile.beam] === HUES) A.hue = (A.hue + 1) % HUES.length;     // as Fx counts them
+    onShot(e);
+  });
   bus.on('reload', (e) => { if (e && e.mine) startReload(e); });
   bus.on('swap', (e) => { if (e && e.mine) startSwap(e.w); });
   bus.on('gadget', (e) => { if (e && e.mine) startGadget(e.g); });
@@ -1261,6 +1403,11 @@ function syncScene(dt) {
   if (S.queue.length && (S.frame++ & 7) === 0) { const w = S.queue.pop(); if (BUILDERS[w]) ensureGun(w); }       // warm the loadout during the countdown
 
   const sw = A.swap, want = BUILDERS[self.weapon] ? self.weapon : 'pulse';
+  if (S.cur) {
+    const mk = self.marks && self.marks[S.cur.w] > 1 ? self.marks[S.cur.w] : 1;
+    if (mk !== S.cur.mk) { S.cur.mk = mk; setMark(S.cur.parts, mk); }
+    syncBeam();
+  }
   if (sw.on) {
     if (sw.to !== want) sw.to = want;
     sw.t += dt;
@@ -1443,7 +1590,7 @@ function poseCell(gun, rlT) {
   } else { cell.position.set(0, 0, 0); cell.quaternion.set(0, 0, 0, 1); cell.visible = true; }
 }
 function drawGlow(gun, self, now, rlT) {
-  const W = WEAPONS[gun.w], cells = gun.gauge.userData.cells, ammo = self.ammo ? (self.ammo[gun.w] | 0) : 0, frac = clamp(ammo / W.mag, 0, 1), tint = S.mats.tint;
+  const W = gunAt(gun.w, gun.mk), cells = gun.gauge.userData.cells, ammo = self.ammo ? (self.ammo[gun.w] | 0) : 0, frac = clamp(ammo / W.mag, 0, 1), tint = S.mats.tint;
   let lit = Math.ceil(frac * cells - 1e-6), level = 0.5 + 0.5 * frac, lamp = 0.2 + 0.8 * frac;
   if (rlT >= 0) {
     lit = rlT < RL.seat ? 0 : Math.ceil(cells * smooth(seg(rlT, RL.seat, 0.96))); level = rlT < RL.seat ? 0.5 : 1; lamp = rlT < RL.back ? 0.06 : 1;
@@ -1499,17 +1646,17 @@ export const Viewmodel = {
       for (const n of Object.keys(g.model.geo)) for (const b of Object.keys(g.model.geo[n])) if (b !== 'decalM') parts[n] = (parts[n] || 0) + g.model.geo[n][b].attributes.position.count / 3;
       return { muzzle: g.def.muzzle, muzzleView: mv.toArray(), tris: g.model.tris, parts, buildMs: Math.round(g.model.ms), visible: !!(S.root && S.root.visible && g.group.visible) };
     },
-    lineup(w, skinIds, place) {
+    lineup(w, skinIds, place, mks) {
       if (S.lineup) S.root.remove(S.lineup);
       S.lineup = new THREE.Group(); S.root.add(S.lineup);
-      skinIds.forEach((id, i) => { const g = Viewmodel.preview(w, id); place(g, i); S.lineup.add(g); });
+      skinIds.forEach((id, i) => { const g = Viewmodel.preview(w, id, false, mks && mks[i]); place(g, i); S.lineup.add(g); });
     },
   },
 
   /** A static copy of blaster `w` in finish `skinId` (rest pose, own materials, no hands unless asked) for menus.
-   *  Returns a THREE.Group in gun space (metres, muzzle along -z, origin on the bore above the trigger) or null
+   *  mk (2 or 3) adds the upgrade plate of that mark. Returns a THREE.Group in gun space (metres, muzzle along -z, origin on the bore above the trigger) or null
    *  without WebGL. */
-  preview(w, skinId, withHands) {
+  preview(w, skinId, withHands, mk) {
     if (!S.ok || !BUILDERS[w]) return null;
     const model = ensureGun(w).model, key = w + '|' + (skinId || 'stock');
     let mats = S.previews[key];
@@ -1518,7 +1665,9 @@ export const Viewmodel = {
       const gt = gaugeTexture(model.def.gaugeCells || 8);
       setGauge(gt, 99); mats.glow.map = gt; mats.glow.color.copy(mats.tint); mats.halo.color.copy(mats.tint).multiplyScalar(0.3); mats.lamp.color.copy(mats.tint);
     }
-    return assemble(model, mats, mats.glow, !withHands).group;
+    const copy = assemble(model, mats, mats.glow, !withHands);
+    setMark(copy.parts, mk === 2 || mk === 3 ? mk : 1);
+    return copy.group;
   },
 
   init(ctx, R) {
@@ -1530,6 +1679,7 @@ export const Viewmodel = {
     _t.throw = { p: new THREE.Vector3(-0.115, -0.085, -0.43), q: handQuat([0.1, 0.35, -0.93], [-0.5, 0.8, 0.3]) };
     const caps = R.renderer.capabilities, aniso = Math.min(4, caps.getMaxAnisotropy ? caps.getMaxAnisotropy() : 1);
     S.tex = { grain: grainTexture(aniso), fx: fxTexture(), decal: decalTexture() };
+    beamColours();
     S.mats = materialSet(S, (S.G.profile && S.G.profile.skin) || 'stock');
     S.env = R.env;
     S.root = new THREE.Group(); S.root.name = 'vm-root'; S.root.visible = false;
@@ -1547,6 +1697,7 @@ export const Viewmodel = {
   update(dt, now) {
     if (!S.ok) return;
     dt = clamp(dt || 0.016, 0.001, 0.05);
+    VM_TIME.value = (now || 0) % 3600;
     if (S.lineup && !this._dbg.pose) { S.root.remove(S.lineup); S.lineup = null; }
     if (!S.lit) ensureLights();
     if (!syncScene(dt)) return;

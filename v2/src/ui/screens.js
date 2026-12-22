@@ -1,13 +1,16 @@
 // Prism Tag v2 — every screen that is not the in-match HUD: home, practice setup, lobby, end of match, settings,
-// loadout, how to play, pause and toasts. DOM lives in #screens (+ #toasts). Contract: SPEC.md 6.13.
+// how to play, pause and toasts. The shop (which is also the loadout) lives in shop.js and is opened from here.
+// DOM lives in #screens (+ #toasts). Contract: SPEC.md 6.13 and 12.5.
 // Only the screen that is showing is attached, so #btnLeave always means "the leave button you can see".
 import qrcode from 'qrcode-generator';
-import { DEFAULT_CFG, setCfg, saveProfile } from '../core/store.js';
+import { DEFAULT_CFG, setCfg, saveProfile, commit } from '../core/store.js';
 import { makeRng } from '../core/util.js';
 import {
-  VERSION, RULES, WEAPONS, WEAPON_IDS, DEFAULT_SLOTS, GADGETS, GADGET_IDS, MODES, MODE_IDS, MINUTES, BOT_LEVELS,
-  TEAM, SKINS, XP, xpForLevel, levelForXp, rankForLevel,
+  VERSION, RULES, GADGETS, GADGET_IDS, MODES, MODE_IDS, MINUTES, BOT_LEVELS, SPACES, SPACE_IDS,
+  TEAM, XP, xpForLevel, levelForXp, rankForLevel,
 } from '../core/const.js';
+import { ITEMS, grant } from '../core/economy.js';
+import { Shop, cashAmount, counter, dailyInfo, claimDailyNow } from './shop.js';
 
 let ctx = null, G = null, bus = null, View = null, Store = null, Flow = null;
 let root = null, layerEl = null, pauseHost = null, modalHost = null, toastBox = null;
@@ -16,8 +19,10 @@ const S = {
   phase: null, screen: null, el: null, parts: null, sig: {},
   modal: null, pause: null, net: 'idle', introDone: false,
   lobbyAt: 0, arAsked: false, arErrors: [], arBusy: false, botSkill: 2,
-  end: null, toasts: [], sticky: {}, clock: 0, sup: null, supAt: -9, busyToken: 0, xpShown: -1,
+  end: null, toasts: [], sticky: {}, clock: 0, sup: null, supAt: -9, busyToken: 0, xpShown: -1, dayShown: '', dayAt: 0,
+  matchAt: 0, aimAsk: null, aimBusy: false, aimOff: false,
 };
+const adPaid = new WeakSet();          // results whose "double the match cash" was already granted
 
 const INK = '#e9eee4';
 const NAME_MAX = 14;
@@ -74,6 +79,8 @@ function support() {
   S.sup = s || { secure: false, camera: false, motion: false, gps: false }; S.supAt = S.clock;
   return S.sup;
 }
+/** On this phone you aim by moving it (its motion sensors can be read here). */
+const motionAimHere = () => { const s = support(); return !!(s.secure && s.motion && ((navigator.maxTouchPoints || 0) > 0 || (G.input && G.input.touch))); };
 const num = (n) => Math.round(n || 0).toLocaleString('en-US');
 const plural = (n, one, many) => n + ' ' + (n === 1 ? one : (many || one + 's'));
 const errText = (e, fallback) => (e && typeof e.message === 'string' && e.message ? e.message : fallback);
@@ -251,7 +258,7 @@ function closeModal() {
 /** Tab stays inside the open sheet, or inside the pause box when that is on top. */
 function trapTab(e, box) {
   const a = document.activeElement;
-  const list = [...box.querySelectorAll('button, input')].filter((n) => !n.disabled && n.tabIndex >= 0 && n.getClientRects().length);
+  const list = [...box.querySelectorAll('button, input')].filter((n) => !n.disabled && n.tabIndex >= 0 && n.getClientRects().length && !n.closest('[inert]'));
   if (!list.length) return;
   const first = list[0], last = list[list.length - 1], outside = a === box || !box.contains(a);
   if (e.shiftKey && (a === first || outside)) { e.preventDefault(); last.focus(); }
@@ -263,7 +270,6 @@ const regMark = (pos) => svg('0 0 24 24', 'sc-reg sc-reg-' + pos, [['circle', { 
 
 function buildHome() {
   const invite = hashCode(), no3d = !ctx.R, intro = !S.introDone && !G.test;
-  const yard = (ctx.Arena && ctx.Arena.ARENA && ctx.Arena.ARENA.name) || 'Foundry Yard';
   const titleText = h('span', { class: 'sc-title-t', text: 'Prism Tag' });
   const titleCanvas = h('canvas', { class: 'sc-title-c', 'aria-hidden': 'true' });
   const title = h('h1', { class: 'sc-title' }, titleText, titleCanvas, h('i', { class: 'sc-mist', 'aria-hidden': 'true' }));
@@ -292,13 +298,21 @@ function buildHome() {
   });
   name.value = G.profile.name || '';
   const xpFill = h('i'), rank = h('b'), lvl = h('span', { class: 'sc-mono' }), xpText = h('span', { class: 'sc-mono' });
+  // the wallet sits beside the level; its width is fixed, so nothing moves when the cash changes
+  const cash = cashAmount(G.profile.cash || 0, { id: 'walletCash' }), wallet = counter(cash.querySelector('.sh-cash-n'), G.profile.cash || 0);
+  const daily = h('button', { type: 'button', id: 'dailyClaim', class: 'sc-daily', 'data-snd': 'off', 'data-k': 'daily' }, h('b'), h('small'), h('span', { class: 'sc-daily-c' }));
+  daily.addEventListener('click', () => { if (daily.getAttribute('aria-disabled') !== 'true') claimDailyNow(); });
   const side = h('aside', { class: 'sc-home-side sc-plate', 'aria-label': 'Your profile' },
     h('label', { class: 'sc-field' }, h('span', { class: 'sc-label', text: 'Call sign' }), name),
-    h('div', { class: 'sc-rank' }, rank, lvl), h('div', { class: 'sc-xpbar', 'aria-hidden': 'true' }, xpFill), h('div', { class: 'sc-xpline' }, xpText));
+    h('div', { class: 'sc-idrow' }, h('div', { class: 'sc-rank' }, rank, lvl), h('div', { class: 'sc-wallet' }, cash, h('span', { class: 'sc-label', 'aria-hidden': 'true', text: 'Cash' }))),
+    h('div', { class: 'sc-xpbar', 'aria-hidden': 'true' }, xpFill), h('div', { class: 'sc-xpline' }, xpText), daily);
 
   const nav = h('nav', { class: 'sc-home-nav', 'aria-label': 'More' });
   const navBtn = (label, id, open) => { const b = button(label, { id, on: () => open(b) }); return b; };
-  add(nav, [navBtn('Loadout', 'btnLoadout', openLoadout), navBtn('Settings', 'btnSettings', openSettings), navBtn('How to play', 'btnHowTo', openHowTo), h('span', { class: 'sc-version sc-mono', text: 'v' + VERSION })]);
+  const shopDot = h('i', { class: 'sc-dot', hidden: true }, h('span', { class: 'sc-sr', text: ' (daily reward waiting)' }));
+  const shop = navBtn('Shop', 'btnShop', (b) => Shop.open(null, b));
+  shop.classList.add('sc-nav-shop'); shop.append(shopDot);
+  add(nav, [shop, navBtn('Settings', 'btnSettings', openSettings), navBtn('How to play', 'btnHowTo', openHowTo), h('span', { class: 'sc-version sc-mono', text: 'v' + VERSION })]);
 
   const el = h('section', { class: 'sc-screen sc-home' + (invite ? ' sc-invited' : '') + (intro ? ' sc-intro' : ''), 'aria-label': 'Home' },
     h('div', { class: 'sc-scrim', 'aria-hidden': 'true' }), regMark('tl'), regMark('tr'), regMark('bl'), regMark('br'), head, side, actions, nav);
@@ -317,8 +331,8 @@ function buildHome() {
   name.addEventListener('keydown', (e) => { if (e.key === 'Enter') name.blur(); });
   if (no3d) for (const b of [practice, host, join, code]) { b.disabled = true; (b === code || b === join ? joinRow : b).hidden = true; }   // nothing here can work: the notice stands in
 
-  S.parts = { title, titleText, titleCanvas, practice, host, join, code, err, name, xpFill, rank, lvl, xpText };
-  paintProfile();
+  S.parts = { title, titleText, titleCanvas, practice, host, join, code, err, name, xpFill, rank, lvl, xpText, wallet, daily, shopDot };
+  paintProfile(); paintWallet(true);
   if (intro) setTimeout(() => { S.introDone = true; el.classList.remove('sc-intro'); }, 1900);
   S.introDone = S.introDone || !intro;
   return el;
@@ -338,6 +352,18 @@ function paintProfile() {
   p.rank.textContent = li.rank; p.lvl.textContent = 'Level ' + li.lvl;
   p.xpFill.style.width = (li.frac * 100).toFixed(1) + '%';
   p.xpText.textContent = num(li.into) + ' / ' + num(li.span) + ' XP';
+}
+/** Home: the cash, the daily reward card and the dot on Shop. The card keeps its place after the claim. */
+function paintWallet(instant) {
+  const p = S.parts; if (S.screen !== 'home' || !p || !p.wallet) return;
+  const d = dailyInfo(), b = p.daily;
+  p.wallet.set(G.profile.cash || 0, !!instant);
+  b.setAttribute('aria-disabled', d.ready ? 'false' : 'true');
+  b.children[0].textContent = d.ready ? 'Daily reward' : 'Reward claimed';
+  b.children[1].textContent = d.ready ? 'Day ' + (d.index + 1) + ' of 7' : 'Tomorrow: +' + num(d.next);
+  clear(b.children[2]); if (d.ready) b.children[2].append(cashAmount(d.cash, { plus: true }));
+  p.shopDot.hidden = !d.ready;
+  S.dayShown = new Date().toDateString();
 }
 function homeError(text) { const p = S.parts; if (S.screen === 'home' && p && p.err) p.err.textContent = text || ''; }
 function homeBusy(which) {
@@ -431,8 +457,11 @@ function openPractice(opener) {
   const int = (v, a, b, d) => (Number.isInteger(v) && v >= a && v <= b ? v : d);
   const st = {
     mode: MODE_IDS.includes(saved.mode) ? saved.mode : 'ffa', botCount: int(saved.botCount, 1, 7, 3), botLevel: int(saved.botLevel, 1, 3, 2),
-    mins: MINUTES.includes(saved.mins) ? saved.mins : 5, world: saved.world === 'ar' && canAR ? 'ar' : 'sim',
+    mins: MINUTES.includes(saved.mins) ? saved.mins : 5, world: 'sim',
   };
+  // the real world is the game: it is preselected wherever the phone can run it, until the player picks the range
+  const first = saved.world === 'ar' || saved.world === 'sim' ? saved.world : (typeof Flow.defaultWorld === 'function' ? Flow.defaultWorld() : 'sim');
+  if (first === 'ar' && canAR) st.world = 'ar';
   openModal('practice', 'Practice', (body, foot) => {
     const summary = h('p', { class: 'sc-summary' }), err = h('p', { class: 'sc-err', role: 'alert' });
     const dronesHint = hintEl(''), worldHint = hintEl(''), hordeNote = h('p', { class: 'sc-note' }), modeLine = h('p', { class: 'sc-hint sc-pr-modeline' });
@@ -445,7 +474,7 @@ function openPractice(opener) {
     const mins = seg({ label: 'Match length', k: 'mins', cls: 'sc-digits', id: 'scMins', value: st.mins, onpick: (v) => { st.mins = v; sync(); },
       options: MINUTES.map((n) => ({ v: n, label: n + ' min' })) });
     const world = canAR ? seg({ label: 'World', k: 'world', id: 'scWorld', value: st.world, onpick: (v) => { st.world = v; sync(); },
-      options: [{ v: 'sim', label: 'Training yard' }, { v: 'ar', label: 'Camera AR' }] }) : null;
+      options: [{ v: 'ar', label: 'Real world' }, { v: 'sim', label: 'Training range' }] }) : null;
     const dronesF = field('Drones', drones.el, dronesHint), skillF = field('Drone skill', skill.el);
     const start = button('Start practice', { id: 'btnPracticeStart', cls: 'sc-primary', tail: 'arrow', on: go });
     start.setAttribute('data-autofocus', '');
@@ -455,9 +484,10 @@ function openPractice(opener) {
       dronesF.hidden = horde; skillF.hidden = horde; hordeNote.hidden = !horde; modeLine.textContent = m.desc;
       hordeNote.textContent = 'Drones arrive in waves and get sharper each wave. You have ' + plural(m.lives || 3, 'life', 'lives') + '.';
       dronesHint.textContent = m.teams ? 'You play for Ember. Drones fill both teams.' : 'Every drone is against you.';
-      worldHint.textContent = st.world === 'ar' ? 'Drones appear in your camera view. Stand in an open space and turn to aim.' : 'A 3D yard you move through with a stick or keys.';
+      worldHint.textContent = st.world === 'ar' ? 'Drones appear in your camera view. Stand in an open space and turn to aim.'
+        : motionAimHere() ? 'An open 3D range. Move your phone to aim, walk with the stick.' : 'An open 3D range you move through with a stick or keys.';
       const who = horde ? 'Waves of drones' : plural(st.botCount, BOT_LEVELS[st.botLevel].name + ' drone');
-      summary.textContent = [m.name, who, st.mins + ' min', st.world === 'ar' ? 'Camera AR' : 'Training yard'].join(' · ');
+      summary.textContent = [m.name, who, st.mins + ' min', st.world === 'ar' ? 'Real world' : 'Training range'].join(' · ');
     }
     async function go() {
       const opts = { mode: st.mode, world: st.world, botCount: st.botCount, botLevel: st.botLevel, mins: st.mins };
@@ -480,11 +510,12 @@ function openPractice(opener) {
 const pct = (v) => Math.round(v * 100) + '%', mult = (v) => v.toFixed(2) + '×';
 const CFG_GROUPS = [
   { title: 'Controls', items: [
-    { k: 'sens', type: 'range', label: 'Look sensitivity', min: 0.3, max: 2.5, step: 0.05, fmt: mult },
+    { k: 'controls', type: 'seg', label: 'Controls', options: [{ v: 'simple', label: 'Simple' }, { v: 'pro', label: 'Pro' }], hint: 'Simple: Scope, Fire and Reload. Pro adds aim, swap and gear buttons.' },
+    { k: 'radar', type: 'toggle', label: 'Radar', hint: 'A small map of the players around you.' },
+    { k: 'sens', type: 'range', label: 'Look sensitivity', min: 0.3, max: 2.5, step: 0.05, fmt: mult, hint: 'Mouse and gamepad. On a phone you aim by moving the phone itself.' },
     { k: 'adsSens', type: 'range', label: 'Aiming sensitivity', min: 0.2, max: 1.2, step: 0.05, fmt: mult, hint: 'Used while you aim down sights.' },
     { k: 'invertY', type: 'toggle', label: 'Invert vertical look' },
     { k: 'aimAssist', type: 'toggle', label: 'Aim assist', hint: 'Touch only. Never used on real people.' },
-    { k: 'gyro', type: 'toggle', label: 'Gyro aim', hint: 'Tilt the phone to fine-tune your aim in the yard.' },
     { k: 'lefty', type: 'toggle', label: 'Left-handed layout', hint: 'Swaps the move stick and the fire button.' },
     { k: 'haptics', type: 'toggle', label: 'Vibration' },
   ] },
@@ -498,14 +529,16 @@ const CFG_GROUPS = [
     { k: 'quality', type: 'seg', label: 'Quality', options: [{ v: 'auto', label: 'Auto' }, { v: 'low', label: 'Low' }, { v: 'high', label: 'High' }], hint: 'Auto lowers detail when the frame rate drops.' },
   ] },
   { title: 'Real world', items: [
+    { k: 'arSpace', type: 'seg', label: 'Play space', options: SPACE_IDS.map((id) => ({ v: id, label: SPACES[id].name })), hint: 'How far away drones and zones appear. Room is a few steps, Field is a park.' },
     { k: 'arFov', type: 'range', label: 'Camera field of view', min: 45, max: 90, step: 1, fmt: (v) => Math.round(v) + '°', hint: 'If markers slide off real players as you turn, change this to match your phone camera.' },
   ] },
 ];
-/** Any setting added to DEFAULT_CFG later still gets a control. */
+const CFG_HIDDEN = new Set(['arSafety']);             // notes the game keeps for itself, not choices
+/** Any number or switch added to DEFAULT_CFG later still gets a control. */
 function cfgGroups() {
-  const known = new Set(), groups = CFG_GROUPS.map((g) => ({ title: g.title, items: g.items.filter((it) => it.k in DEFAULT_CFG) }));
+  const known = new Set(CFG_HIDDEN), groups = CFG_GROUPS.map((g) => ({ title: g.title, items: g.items.filter((it) => it.k in DEFAULT_CFG) }));
   for (const g of groups) for (const it of g.items) known.add(it.k);
-  const extra = Object.keys(DEFAULT_CFG).filter((k) => !known.has(k)).map((k) => (typeof DEFAULT_CFG[k] === 'boolean'
+  const extra = Object.keys(DEFAULT_CFG).filter((k) => !known.has(k) && /^(boolean|number)$/.test(typeof DEFAULT_CFG[k])).map((k) => (typeof DEFAULT_CFG[k] === 'boolean'
     ? { k, type: 'toggle', label: k } : { k, type: 'range', label: k, min: 0, max: Math.max(1, DEFAULT_CFG[k] * 2), step: 0.05, fmt: (v) => String(Math.round(v * 100) / 100) }));
   if (extra.length) groups.push({ title: 'More', items: extra });
   return groups;
@@ -536,123 +569,6 @@ function openSettings(opener) {
   }, opener);
 }
 
-// ---------------------------------------------------------------- loadout
-// Side-on stencil silhouettes, muzzle to the right, in a 124 x 42 box (even-odd fill, so inner shapes are cut-outs).
-// The last entry of each list is the glowing strip.
-const GUN_ART = {
-  pulse: ['M2 13L21 10.500h6v12h-6L8 28.500H2zM7 15.800l13-1.800v5.500L7 24.500z', 'M29 9h40l3 3v11.500H29z',
-    'M74 11.500h23l3 2.500v6.500l-26 1zM78 14.500h4v2.400h-4zM84.500 14.500h4v2.400h-4zM91 14.500h4v2.400h-4z', 'M101.500 14.600H114V18h-12.500z',
-    'M115.500 12.500h4l1.500 1.500v4.600l-1.500 1.500h-4z', 'M36.500 25H46l-3.500 12H34z', 'M51.500 25H63l-2.500 13.500h-8z', 'M31 5.500h7V8h-7zM40 7h26v1H40zM91 6.500h3.500v4H91z',
-    'M52 14h14v2.400H52z'],
-  scatter: ['M2 17l17-4h8v11.500h-7L7 32H2z', 'M29 11h28l2 2v11.500H29z', 'M61 9.500h52v5.700H61z', 'M114.500 8.200h5v8.300h-5z', 'M61 17h42v4.500H61z',
-    'M69 16.200h24v10.300H69zM72.500 18.600h2v5.600h-2zM77.500 18.600h2v5.600h-2zM82.500 18.600h2v5.600h-2zM87.500 18.600h2v5.600h-2z', 'M32 26h9.500l-4 11h-8z', 'M108.500 7h3v2.500h-3z',
-    'M34 14.500h16v2.400H34z'],
-  longshot: ['M2 13.500L19 11l8 1.500v9l-9 1-5 6.500H2zM7 16.500L17 15l-1 5-6 5H7z', 'M29 12h34l3 2.500V22H29z', 'M67.500 15H112v3H67.500z', 'M113.500 13h7v7h-7zM116 14.800h2v3.400h-2z',
-    'M29.500 2.600h6v7h-6zM36.500 3.800h23v4.800h-23zM60.500 2H69v8.400h-8.500zM45.500 1.200h5v2.600h-5zM40 8.600h3.500V12H40zM54 8.600h3.500V12H54z', 'M34.500 23.500H43l-3 11h-7.500z', 'M48 23.500h8.500v7H48z',
-    'M84 18.300h2.500l7 15.200H91zM84.500 18.300H82l-4 15.200h2.500z', 'M45 15.800h15v2.400H45z'],
-  volt: ['M9 12.500h23v3.300H13V27H9z', 'M33 9.800h38l3 2.700v11H33z', 'M75.500 12.300H97V21H75.500zM79 15.200h3v3h-3zM85 15.200h3v3h-3zM91 15.200h3v3h-3z', 'M98.500 14h6.500v5.300h-6.500z',
-    'M38.500 25h9L44 36.500h-8z', 'M54 25h9.500v15.500H54z', 'M79.500 22.300h6l-1 9.700h-5z', 'M40 5.300h5v3.200h-5zM64 6h4v2.500h-4z', 'M42 14h19v2.400H42z'],
-};
-function gunArt(id) {
-  const paths = GUN_ART[id] || GUN_ART.pulse, tint = '#' + ((WEAPONS[id] && WEAPONS[id].tint) || 0xffa040).toString(16).padStart(6, '0');
-  const art = svg('0 0 124 42', 'sc-gun', paths.map((d, i) => ['path', i === paths.length - 1 ? { d, fill: tint, class: 'sc-gun-glow' } : { d, 'fill-rule': 'evenodd' }]));
-  art.setAttribute('preserveAspectRatio', 'xMinYMid meet');
-  return art;
-}
-const GUN_MAX = WEAPON_IDS.reduce((m, id) => {
-  const w = WEAPONS[id];
-  return { dmg: Math.max(m.dmg, w.dmg * w.pellets), rate: Math.max(m.rate, 1 / w.gap), range: Math.max(m.range, w.range), mag: Math.max(m.mag, w.mag) };
-}, { dmg: 1, rate: 1, range: 1, mag: 1 });
-function gunStats(w) {
-  const curve = (v, max) => Math.max(0.06, Math.pow(v / max, 0.62));
-  return [
-    { k: 'Damage', v: curve(w.dmg * w.pellets, GUN_MAX.dmg), t: w.pellets > 1 ? w.dmg + ' × ' + w.pellets : String(w.dmg) },
-    { k: 'Rate', v: curve(1 / w.gap, GUN_MAX.rate), t: Math.round(60 / w.gap) + ' rpm' },
-    { k: 'Range', v: curve(w.range, GUN_MAX.range), t: w.range + ' m' },
-    { k: 'Magazine', v: curve(w.mag, GUN_MAX.mag), t: String(w.mag) },
-  ];
-}
-function gunTrait(w) {
-  if (w.scope) return 'Scoped ' + w.zoom + '×. One shot at a time.';
-  if (w.pellets > 1) return w.pellets + ' pellets a shot. Best up close.';
-  if (w.move > 1) return 'Full auto. Fastest on your feet.';
-  return 'Full auto. Steady at any range.';
-}
-function openLoadout(opener) {
-  openModal('loadout', 'Loadout', (body) => {
-    const prof = G.profile, lvl = levelForXp(prof.xp || 0);
-    let slots = Array.isArray(prof.slots) && prof.slots.length === 2 && prof.slots[0] !== prof.slots[1] && prof.slots.every((s) => WEAPONS[s]) ? prof.slots.slice() : DEFAULT_SLOTS.slice();
-    let active = 0;
-    const note = h('p', { class: 'sc-hint sc-lo-note', role: 'status' });
-    const slotBtns = [0, 1].map((i) => {
-      const b = h('button', { type: 'button', class: 'sc-slot', role: 'tab', id: 'scSlot' + (i + 1), 'data-k': 'slot' + i },
-        h('span', { class: 'sc-label', text: i ? 'Slot 2 · swap to' : 'Slot 1 · in hand' }), h('b'), h('small'));
-      b.addEventListener('click', () => { active = i; paint(); });
-      return b;
-    });
-    const cards = WEAPON_IDS.map((id) => {
-      const w = WEAPONS[id];
-      const b = h('button', { type: 'button', class: 'sc-gcard', id: 'scGun-' + id, 'data-k': 'gun-' + id },
-        h('span', { class: 'sc-gcard-top' }, h('span', { class: 'sc-label', text: w.cls }), h('em', { class: 'sc-gcard-slot sc-mono' })),
-        gunArt(id), h('b', { class: 'sc-gcard-name', text: w.name }),
-        h('span', { class: 'sc-bars' }, gunStats(w).map((s) => {
-          const fill = h('i'); fill.style.width = (s.v * 100).toFixed(0) + '%';
-          return h('span', { class: 'sc-bar' }, h('span', { class: 'sc-bar-k', text: s.k }), h('span', { class: 'sc-bar-t' }, fill), h('span', { class: 'sc-bar-v sc-mono', text: s.t }));
-        })),
-        h('small', { class: 'sc-gcard-trait', text: gunTrait(w) }));
-      b.addEventListener('click', () => choose(id));
-      return b;
-    });
-    function choose(id) {
-      const other = 1 - active;
-      if (slots[active] === id) { note.textContent = WEAPONS[id].name + ' is already in slot ' + (active + 1) + '.'; return; }
-      if (slots[other] === id) { slots = [slots[1], slots[0]]; note.textContent = 'Each slot needs a different blaster, so the two swapped places.'; }
-      else { slots[active] = id; note.textContent = WEAPONS[id].name + ' is now in slot ' + (active + 1) + '.'; }
-      prof.slots = slots.slice(); saveProfile(prof); paint();
-    }
-    const finishNote = h('p', { class: 'sc-hint', role: 'status' });
-    const swatches = SKINS.map((s) => {
-      const hex = (n) => '#' + n.toString(16).padStart(6, '0'), locked = s.lvl > lvl;
-      const chip = h('span', { class: 'sc-swatch', 'aria-hidden': 'true' }, h('i')); chip.style.background = hex(s.body); chip.firstChild.style.background = hex(s.accent);
-      const b = h('button', { type: 'button', class: 'sc-finish' + (locked ? ' sc-locked' : ''), id: 'scSkin-' + s.id, 'data-k': 'skin-' + s.id, 'aria-pressed': 'false' },
-        chip, h('b', { text: s.name }), h('small', { class: 'sc-mono' }, locked ? icon('lock') : null, locked ? 'Level ' + s.lvl : 'Unlocked'));
-      b.addEventListener('click', () => {
-        if (locked) { finishNote.textContent = s.name + ' unlocks at level ' + s.lvl + '. You are level ' + lvl + '.'; return; }
-        prof.skin = s.id; saveProfile(prof); finishNote.textContent = s.name + ' finish equipped.'; paint();
-      });
-      return b;
-    });
-    function paint() {
-      slotBtns.forEach((b, i) => {
-        b.setAttribute('aria-selected', i === active ? 'true' : 'false');
-        b.children[1].textContent = WEAPONS[slots[i]].name; b.children[2].textContent = WEAPONS[slots[i]].cls;
-      });
-      cards.forEach((b, i) => {
-        const at = slots.indexOf(WEAPON_IDS[i]);
-        b.classList.toggle('sc-on', at >= 0); b.classList.toggle('sc-on-active', at === active);
-        b.querySelector('.sc-gcard-slot').textContent = at >= 0 ? 'Slot ' + (at + 1) : '';
-        b.setAttribute('aria-pressed', at >= 0 ? 'true' : 'false');
-      });
-      const skin = SKINS.some((s) => s.id === prof.skin) ? prof.skin : 'stock';
-      swatches.forEach((b, i) => b.setAttribute('aria-pressed', SKINS[i].id === skin ? 'true' : 'false'));
-    }
-    add(body, [
-      h('section', { class: 'sc-lo-guns' },
-        h('div', { class: 'sc-slots', role: 'tablist', 'aria-label': 'Blaster slots' }, slotBtns),
-        h('p', { class: 'sc-hint', text: 'Pick a slot, then pick a blaster for it. Carry two different ones.' }),
-        h('div', { class: 'sc-gcards' }, cards), note),
-      h('section', { class: 'sc-lo-finish' }, h('h3', { class: 'sc-h', text: 'Finish' }), h('div', { class: 'sc-finishes' }, swatches), finishNote, recordLine(prof, lvl)),
-    ]);
-    paint();
-  }, opener);
-}
-function recordLine(prof, lvl) {
-  const st = prof.stats || {}, acc = st.shots ? Math.round(100 * st.hits / st.shots) + '%' : '–';
-  const cell = (k, v) => h('span', {}, h('b', { class: 'sc-mono', text: String(v) }), h('small', { text: k }));
-  return h('div', { class: 'sc-record', 'aria-label': 'Your record' }, cell('Level', lvl), cell('Matches', num(st.matches)), cell('Wins', num(st.wins)), cell('Tags', num(st.tags)),
-    cell('Best streak', num(st.bestStreak)), cell('Accuracy', acc));
-}
-
 // ---------------------------------------------------------------- how to play
 function gadgetLine(g) {
   switch (g.id) {
@@ -667,8 +583,8 @@ function gadgetLine(g) {
 }
 function controlsDiagram() {
   const z = (cls, label) => h('span', { class: 'sc-dz ' + cls }, h('b', { text: label }));
-  return h('div', { class: 'sc-diagram' + (G.cfg.lefty ? ' sc-lefty' : ''), role: 'img', 'aria-label': 'Phone held sideways. Move stick under one thumb, Fire under the other, drag anywhere else to look.' },
-    z('sc-dz-move', 'Move'), z('sc-dz-look', 'Drag to look'), z('sc-dz-fire', 'Fire'), z('sc-dz-aim', 'Aim'), z('sc-dz-reload', 'Reload'), z('sc-dz-swap', 'Swap'));
+  return h('div', { class: 'sc-diagram' + (G.cfg.lefty ? ' sc-lefty' : ''), role: 'img', 'aria-label': 'Phone held sideways. Move the phone to aim. Scope under the left thumb, Fire under the right thumb, Reload beside Fire.' },
+    z('sc-dz-move', 'Scope'), z('sc-dz-look', 'Move to aim'), z('sc-dz-fire', 'Fire'), z('sc-dz-reload', 'Reload'));
 }
 function openHowTo(opener) {
   openModal('howto', 'How to play', (body) => {
@@ -678,10 +594,16 @@ function openHowTo(opener) {
     add(body, [
       sec('The idea', h('p', { class: 'sc-p', text: 'Tag the other side before they tag you. A tag that takes someone to zero puts them down for ' + RULES.respawn + ' seconds. Tags and time alive earn energy, and energy buys gadgets.' })),
       sec('Touch controls', controlsDiagram(), bullets([
-        'Hold the phone sideways. One thumb moves, the other aims and fires.',
-        'Drag anywhere that is not a button to look around. Dragging from Fire keeps aiming while you shoot.',
-        'Aim tightens your shots and zooms in. Reload and Swap sit next to Fire.',
-        'Gadgets show their energy cost and light up when you can afford them.',
+        'Hold the phone sideways and move it to aim. The white dot is where your shot goes.',
+        'Left thumb scopes in, right thumb fires. Turn your whole body to look behind you.',
+        'Reload sits beside Fire. Tap the ammo count to swap blasters.',
+        'On the training range a move stick sits under Scope for walking.',
+        'Want more buttons? Settings, Controls, Pro adds aim, swap and gadgets.',
+      ])),
+      sec('Real cover', bullets([
+        'Real walls, cars and trees are your cover.',
+        'A tag on a person counts when your camera sees them in your sights.',
+        'Drones are holograms. Nothing real blocks them, so keep moving.',
       ])),
       sec('Keyboard and mouse', rows([
         ['Move', 'W A S D or the arrow keys'], ['Look', 'Mouse. Click the view to capture it.'], ['Fire', 'Left mouse button'], ['Aim', 'Hold the right mouse button'],
@@ -690,6 +612,11 @@ function openHowTo(opener) {
       sec('Modes', h('div', { class: 'sc-modes' }, MODE_IDS.map((id) => h('div', { class: 'sc-mode' }, h('b', { text: MODES[id].name }), h('em', { class: 'sc-mono', text: modeFacts(MODES[id]) }), h('span', { text: MODES[id].desc }))))),
       sec('Gadgets', h('p', { class: 'sc-hint', text: 'You start with ' + RULES.energyStart + ' energy and hold up to ' + RULES.energyMax + '. You gain 1 every ' + RULES.energyEvery + ' seconds alive, ' + RULES.energyPerTag + ' for a tag and ' + RULES.energyPerAssist + ' for an assist.' }),
         h('div', { class: 'sc-gadgets' }, GADGET_IDS.map((id) => h('div', { class: 'sc-gadget' }, h('em', { class: 'sc-cost sc-mono', 'aria-label': GADGETS[id].cost + ' energy', text: String(GADGETS[id].cost) }), h('b', { text: GADGETS[id].name }), h('span', { text: gadgetLine(GADGETS[id]) }))))),
+      sec('Cash and the shop', bullets([
+        'Every match pays cash. Wins, tags and playing with friends pay more.',
+        'Spend it in the Shop on blasters, upgrades, finishes, beams and boosts.',
+        'Come back every day for a free reward and three tasks.',
+      ])),
       sec('Playing in the real world', bullets([
         'Pick an open space such as a park or a field, well away from roads.',
         'Play in daylight. The camera and GPS both work best outdoors under open sky.',
@@ -708,9 +635,10 @@ const HITS = [
   { v: 'gps', label: 'Location', why: 'A tag counts when a player’s GPS position is in your sights. Use it when the camera struggles.' },
 ];
 const WORLD_WHY = {
-  sim: 'Everyone moves through the 3D yard with a stick or keys. Play from anywhere.',
+  sim: 'Everyone moves through the open 3D range with a stick or keys. Play from anywhere.',
   ar: 'Your phone camera is the view and you move on foot. Everyone needs to be in the same place, outdoors.',
 };
+const FAIR_WHY = ['Upgrades and boosts count.', 'Stock blasters, no boosts.'];
 const NET_TEXT = { connecting: 'Connecting…', open: 'Connected', reconnecting: 'Reconnecting…', lost: 'Connection lost', hostbye: 'Host left', closed: 'Offline', idle: '' };
 const isHost = () => G.role !== 'guest';
 
@@ -783,7 +711,7 @@ function buildHostSetup(P) {
   P.mode = seg({ label: 'Mode', k: 'lmode', id: 'lbMode', cls: 'sc-grid2', value: G.set.mode, onpick: set('mode'), options: MODE_IDS.map((id) => ({ v: id, label: MODES[id].name })) });
   P.modeHint = hintEl('');
   P.mins = seg({ label: 'Match length', k: 'lmins', id: 'lbMins', cls: 'sc-digits', value: G.set.mins, onpick: set('mins'), options: MINUTES.map((n) => ({ v: n, label: n + ' min' })) });
-  P.world = seg({ label: 'World', k: 'lworld', id: 'lbWorld', value: G.set.world, onpick: set('world'), options: [{ v: 'sim', label: 'Training yard' }, { v: 'ar', label: 'Real world' }] });
+  P.world = seg({ label: 'World', k: 'lworld', id: 'lbWorld', value: G.set.world, onpick: set('world'), options: [{ v: 'ar', label: 'Real world' }, { v: 'sim', label: 'Training range' }] });
   P.worldHint = hintEl('');
   P.hit = seg({ label: 'How a tag is confirmed', k: 'lhit', id: 'lbHit', cls: 'sc-rows', value: G.set.hit, onpick: set('hit'), options: HITS.map((x) => ({ v: x.v, label: x.label, sub: x.why })) });
   P.hitF = field('Tag check', P.hit.el);
@@ -791,7 +719,9 @@ function buildHostSetup(P) {
   P.addBot = button('Add drone', { id: 'btnAddBot', k: 'addbot', icon: 'plus', on: () => Flow.addBot(S.botSkill) });
   P.botHint = hintEl('');
   P.bots = h('div', { class: 'sc-lb-bots' }, h('div', { class: 'sc-botrow' }, P.skill.el, P.addBot), P.botHint);
-  add(P.setup, [field('Mode', P.mode.el, P.modeHint), field('Match length', P.mins.el), field('World', P.world.el, P.worldHint), P.hitF]);
+  P.fair = toggle({ id: 'lbFair', label: 'Fair play', hint: FAIR_WHY[1], value: !!G.set.fair, onchange: set('fair') });
+  P.fair.el.setAttribute('data-k', 'fair');
+  add(P.setup, [field('Mode', P.mode.el, P.modeHint), field('Match length', P.mins.el), field('World', P.world.el, P.worldHint), P.hitF, P.fair.el]);
 }
 
 function paintCode() {
@@ -843,15 +773,16 @@ function paintPlayers() {
 }
 function setupSummary() {
   const set = G.set, m = MODES[set.mode] || MODES.ffa, ar = set.world === 'ar', hit = HITS.find((x) => x.v === set.hit) || HITS[0];
-  const row = (k, v, why) => [h('dt', { text: k }), h('dd', {}, h('b', { text: v }), why ? h('small', { text: why }) : null)];
+  const row = (k, v, why, id) => [h('dt', { text: k }), h('dd', { id }, h('b', { text: v }), why ? h('small', { text: why }) : null)];
   return h('dl', { class: 'sc-facts' }, row('Mode', m.name, m.desc), row('Match length', set.mins + ' minutes'),
-    row('World', ar ? 'Real world' : 'Training yard', WORLD_WHY[ar ? 'ar' : 'sim']), ar ? row('Tags confirmed by', hit.label, hit.why) : null);
+    row('World', ar ? 'Real world' : 'Training range', WORLD_WHY[ar ? 'ar' : 'sim']), ar ? row('Tags confirmed by', hit.label, hit.why) : null,
+    row('Fair play', set.fair ? 'On' : 'Off', FAIR_WHY[set.fair ? 1 : 0], 'lbFairNote'));
 }
 function paintSetup() {
   const P = S.parts, set = G.set, m = MODES[set.mode] || MODES.ffa, ar = set.world === 'ar';
   if (!isHost()) { swapKids(P.setup, [setupSummary()]); return; }
   const sup = support(), canAR = !!(sup.secure && sup.camera && sup.motion && sup.gps), n = ((G.lobby && G.lobby.players) || []).length;
-  P.mode.set(set.mode); P.mins.set(set.mins); P.world.set(set.world); P.hit.set(set.hit); P.skill.set(S.botSkill);
+  P.mode.set(set.mode); P.mins.set(set.mins); P.world.set(set.world); P.hit.set(set.hit); P.skill.set(S.botSkill); P.fair.set(!!set.fair);
   P.modeHint.textContent = m.desc;
   P.world.off('ar', !canAR && !ar);
   P.worldHint.textContent = !canAR && !ar ? 'Real world needs a phone with a camera, motion sensors and GPS, opened over https.' : WORLD_WHY[ar ? 'ar' : 'sim'];
@@ -873,8 +804,18 @@ function arChecks() {
   return { rows: [['Camera', cam], ['Motion sensors', mot], ['Location', loc]], ready: cam[0] === 'ok' && mot[0] === 'ok' && (loc[0] === 'ok' || loc[0] === 'warn'), rough: loc[0] === 'warn', secure: !!sup.secure };
 }
 function paintAR() {
-  const P = S.parts, ar = G.set.world === 'ar';
-  P.ar.hidden = !ar; if (!ar) return;
+  const P = S.parts, ar = G.set.world === 'ar', aim = !ar && motionAimHere();
+  P.ar.hidden = !(ar || aim); if (P.ar.hidden) return;
+  const safety = P.ar.querySelector('.sc-safety'); if (safety) safety.hidden = aim;
+  setLabel(P.arBtn, aim ? 'Switch on motion aim' : 'Enable camera and location');
+  if (aim) {                                                           // the training range on a phone: only the motion sensors
+    const on = !!(G.pose && G.pose.ok);
+    swapKids(P.arList, [h('li', { class: 'sc-check sc-' + (on ? 'ok' : 'wait') }, h('i', { 'aria-hidden': 'true' }), h('b', { text: 'Motion sensors' }), h('span', { text: on ? 'On' : 'Off' }))]);
+    P.arBtn.hidden = on; P.arBtn.disabled = S.arBusy; setBusy(P.arBtn, S.arBusy ? 'Asking your phone…' : null);
+    const errs = on ? [] : S.arErrors.slice();
+    swapKids(P.arErr, errs.length ? errs.map((t) => h('p', { text: t })) : [h('p', { class: on ? 'sc-ready' : 'sc-hint', text: on ? 'You aim by moving your phone.' : 'You aim by moving your phone. Switch the sensors on before the match starts.' })]);
+    return;
+  }
   const c = arChecks();
   swapKids(P.arList, c.rows.map(([k, [state, text]]) => h('li', { class: 'sc-check sc-' + state }, h('i', { 'aria-hidden': 'true' }), h('b', { text: k }), h('span', { text }))));
   P.arBtn.hidden = c.ready; P.arBtn.disabled = S.arBusy; setBusy(P.arBtn, S.arBusy ? 'Asking your phone…' : null);
@@ -887,7 +828,7 @@ function paintAR() {
 async function prepAR() {
   S.arAsked = true; S.arBusy = true; S.arErrors = []; syncLobby();
   let res = null;
-  try { res = await Flow.prepAR(); } catch (e) { res = { errors: [errText(e, 'The camera and location could not be turned on. Check the permissions for this site and try again.')] }; }
+  try { res = await (G.set.world === 'ar' ? Flow.prepAR() : Flow.prepAR({ motion: true })); } catch (e) { res = { errors: [errText(e, 'The camera and location could not be turned on. Check the permissions for this site and try again.')] }; }
   S.arBusy = false; S.arErrors = Array.isArray(res && res.errors) ? res.errors.map(String) : [];
   if (S.screen === 'lobby') syncLobby();
 }
@@ -913,7 +854,7 @@ function syncLobby() {
   if (changed('code', G.net.code || '')) paintCode();
   if (changed('players', [list, set.mode, ar])) paintPlayers();
   if (changed('setup', [set, list.length, S.botSkill, support()])) paintSetup();
-  if (changed('ar', ar ? [p.camera, p.ok, p.fix ? Math.round(p.fix.acc != null ? p.fix.acc : p.acc) : null, p.err, S.arAsked, S.arBusy, S.arErrors, support()] : 0)) paintAR();
+  if (changed('ar', ar ? [p.camera, p.ok, p.fix ? Math.round(p.fix.acc != null ? p.fix.acc : p.acc) : null, p.err, S.arAsked, S.arBusy, S.arErrors, support()] : [motionAimHere(), p.ok, S.arBusy, S.arErrors])) paintAR();
   if (changed('foot', [L.canStart, L.why, list.length, S.net, fullscreenOn()])) paintFoot();
 }
 function showLink(url, note) {
@@ -967,7 +908,7 @@ function reasonLine(r, mine, out) {
   if (r.reason === 'left') return 'The other players left the match.';
   if (r.mode === 'horde') {
     const squad = board.filter((b) => !b.bot), tags = squad.reduce((s, b) => s + (b.k || 0), 0);
-    const how = r.reason === 'time' ? 'You held the yard to the final whistle. ' : squad.length > 1 ? 'The whole squad is down. ' : 'You are out of lives. ';
+    const how = r.reason === 'time' ? 'You held out to the final whistle. ' : squad.length > 1 ? 'The whole squad is down. ' : 'You are out of lives. ';
     return how + plural(tags, 'drone') + ' tagged.';
   }
   const unit = r.mode === 'zone' ? 'points' : 'tags';
@@ -995,7 +936,7 @@ function readXp(r, mine, out) {
     if (Array.isArray(list)) parts = list.map((it) => (Array.isArray(it) ? { label: String(it[0]), xp: +it[1] || 0 } : { label: String(it.label || it.name || it.why || it.k || 'Bonus'), xp: first(it.xp, it.amt, it.amount, it.v, it.value, it.gain) || 0 }));
     else if (list && typeof list === 'object') parts = Object.keys(list).map((k) => ({ label: k.charAt(0).toUpperCase() + k.slice(1), xp: +list[k] || 0 }));
     const ul = Array.isArray(raw.unlocks) ? raw.unlocks : raw.unlocked;
-    if (Array.isArray(ul)) unlocks = ul.map((u) => SKINS.find((s) => s.id === u || s.id === (u && u.id) || s.name === u)).filter(Boolean);
+    if (Array.isArray(ul) && ul.length) unlocks = ul.map((u) => (typeof u === 'string' ? u : u && typeof u.name === 'string' ? u.name : '')).filter(Boolean);
   }
   if (!parts.length && mine) parts = xpParts(r, mine, out);
   parts = parts.filter((p) => p.xp > 0);
@@ -1006,8 +947,17 @@ function readXp(r, mine, out) {
   if (after == null) after = before != null ? before + gain : Math.max(gain, (G.profile && G.profile.xp) || 0);
   if (before == null) before = Math.max(0, after - gain);
   const l0 = levelForXp(before), l1 = levelForXp(after);
-  if (!unlocks) unlocks = SKINS.filter((s) => s.lvl > l0 && s.lvl <= l1);
-  return { gain, before, after, parts, l0, l1, unlocks };
+  if (!unlocks) unlocks = ITEMS.filter((it) => it.lvl > l0 && it.lvl <= l1).map((it) => it.name);
+  return { gain, before, after, parts, l0, l1, unlocks: shortUnlocks(unlocks) };
+}
+/** "Pulse Rifle Mk II", "Scatter Mk II", ... become one line: "Mk II upgrades". At most four lines are shown. */
+function shortUnlocks(names) {
+  const out = [];
+  for (const n of names) {
+    const m = / (Mk [IV]+)$/.exec(n), label = m && names.filter((x) => x.endsWith(' ' + m[1])).length > 1 ? m[1] + ' upgrades' : n;
+    if (!out.includes(label)) out.push(label);
+  }
+  return out.slice(0, 4);
 }
 function xpParts(r, mine, out) {
   const parts = [{ label: 'Match played', xp: XP.played }];
@@ -1060,8 +1010,9 @@ function buildEnd() {
   const head = h('div', { class: 'sc-end-head sc-' + out.kind },
     h('span', { class: 'sc-label', text: (MODES[r.mode] || MODES.ffa).name + ' · match over' }),
     E.title = h('h1', { id: 'endTitle', class: 'sc-end-title', text: out.title }),
-    h('p', { class: 'sc-end-why', text: reasonLine(r, mine, out) }),
-    myAwards.length ? h('p', { class: 'sc-end-awards' }, h('span', { text: 'You earned' }), myAwards.map((a) => h('span', { class: 'sc-award', text: AWARDS[a][0] + ' · ' + AWARDS[a][1] }))) : null);
+    h('p', { class: 'sc-end-why', text: reasonLine(r, mine, out) }));
+  // the awards line: under the headline on a tall stage, under the cash on a phone held sideways (CSS order), so the cash shows without scrolling
+  const awards = myAwards.length ? h('p', { class: 'sc-end-awards' }, h('span', { text: 'You earned' }), myAwards.map((a) => h('span', { class: 'sc-award', text: AWARDS[a][0] + ' · ' + AWARDS[a][1] }))) : null;
 
   let xpBox = null;
   if (mine) {
@@ -1070,11 +1021,7 @@ function buildEnd() {
     E.gain = h('b', { class: 'sc-xp-gain', text: '+0' });
     E.fill = h('i'); E.l0 = h('span', { class: 'sc-mono' }); E.l1 = h('span', { class: 'sc-mono' }); E.xpText = h('span', { class: 'sc-mono' });
     E.rank = h('b'); E.up = h('div', { class: 'sc-levelup', role: 'status', hidden: true });
-    E.unlocks = h('div', { class: 'sc-unlocks', hidden: true }, x.unlocks.map((s) => {
-      const hex = (n) => '#' + n.toString(16).padStart(6, '0'), chip = h('span', { class: 'sc-swatch', 'aria-hidden': 'true' }, h('i'));
-      chip.style.background = hex(s.body); chip.firstChild.style.background = hex(s.accent);
-      return h('span', { class: 'sc-unlock' }, chip, h('span', {}, h('small', { text: 'New finish' }), h('b', { text: s.name })));
-    }));
+    E.unlocks = h('div', { class: 'sc-unlocks', hidden: true }, x.unlocks.map((name) => h('span', { class: 'sc-unlock' }, h('small', { text: 'New in the shop' }), h('b', { text: name }))));
     xpBox = h('section', { class: 'sc-xp', 'aria-label': 'Experience' },
       h('div', { class: 'sc-xp-top' }, h('span', { class: 'sc-label', text: 'XP earned' }), E.gain),
       h('p', { class: 'sc-xp-parts' }, x.parts.map((p) => h('span', {}, p.label + ' ', h('b', { class: 'sc-mono', text: '+' + num(p.xp) })))),
@@ -1086,11 +1033,70 @@ function buildEnd() {
   const wait = canAgain ? null : h('p', { class: 'sc-why', role: 'status', text: 'Waiting for the host to start the next match.' });
   const leave = button(G.role === 'host' ? 'Close the lobby' : 'Leave', { id: 'btnLeave', snd: 'ui_back', on: () => Flow.leave() });
   S.end = E; S.parts = {}; S.sig = {};
+  const cashBox = mine ? buildEndCash(E, r) : null;
   const el = h('section', { class: 'sc-screen sc-end', 'aria-label': 'Match results' },
-    h('div', { class: 'sc-end-body' }, h('div', { class: 'sc-end-sum' }, head, xpBox), h('div', { class: 'sc-plate sc-end-board' }, boardTable(r, mine))),
+    h('div', { class: 'sc-end-body' }, h('div', { class: 'sc-end-sum' }, head, awards, xpBox, cashBox), h('div', { class: 'sc-plate sc-end-board' }, boardTable(r, mine))),
     h('footer', { class: 'sc-lb-foot' }, leave, wait, E.again));
   if (E.xp) { paintXp(E.xp.before, 0); if (G.test) { E.hold = 0; stepEnd(99); } }
   return el;
+}
+/** The cash the match paid (G.result.pay, from economy.applyMatch): where it came from, and the new balance.
+ *  Nothing is shown when there is no pay (a spectator, or a client that sent none). */
+function buildEndCash(E, r) {
+  const pay = r.pay, c = pay && pay.cash;
+  if (!c || typeof c !== 'object') return null;
+  const val = (v) => (typeof v === 'number' && isFinite(v) && v > 0 ? Math.round(v) : 0);
+  const lines = (Array.isArray(c.parts) ? c.parts : []).filter((p) => p && val(p.cash)).map((p) => ({ label: String(p.label || 'Bonus'), cash: val(p.cash), bonus: !!p.bonus }));
+  const match = lines.reduce((s, p) => s + p.cash, 0), extra = [];
+  for (const l of Array.isArray(pay.levels) ? pay.levels : []) if (l && val(l.cash)) extra.push({ label: 'Level ' + l.level + ' reward', cash: val(l.cash) });
+  for (const t of Array.isArray(pay.tasks) ? pay.tasks : []) if (t && val(t.cash)) extra.push({ label: 'Task done: ' + String(t.text || 'Daily task'), cash: val(t.cash) });
+  if (val(pay.bonus)) extra.push({ label: 'All tasks done', cash: val(pay.bonus) });
+  const gained = val(c.gained) || match + extra.reduce((s, p) => s + p.cash, 0), paid = adPaid.has(pay);
+  const part = (p, cls) => h('span', { class: cls || (p.bonus ? 'sc-cash-bonus' : null) }, p.label + ' ', h('b', { class: 'sc-mono', text: '+' + num(p.cash) }));
+  const gain = h('b', { class: 'sc-xp-gain sc-cash-gain' }), have = cashAmount(G.profile.cash || 0, { id: 'endCash' });
+  E.cash = { pay, match, gained, gain: counter(gain, G.test ? gained + (paid ? match : 0) : 0, (v) => '+' + num(v)), have: counter(have.querySelector('.sh-cash-n'), G.profile.cash || 0) };
+  E.cash.parts = h('p', { class: 'sc-xp-parts' }, lines.map((p) => part(p)));
+  E.cash.extra = h('p', { class: 'sc-xp-parts sc-cash-extra', hidden: !extra.length }, extra.map((p) => part(p, 'sc-cash-bonus')));
+  E.cash.ad = button('Watch an ad: double the match cash', { id: 'btnAdCash', cls: 'sc-ad', k: 'ad', snd: 'off', on: watchAd });
+  E.cash.ad.append(cashAmount(match, { plus: true }));
+  E.cash.note = h('p', { class: 'sc-hint sc-cash-note', role: 'status' });
+  if (paid) E.cash.parts.append(part({ label: 'Ad bonus', cash: match }, 'sc-cash-bonus'));
+  const box = h('section', { class: 'sc-xp sc-cash', 'aria-label': 'Cash' },
+    h('div', { class: 'sc-xp-top' }, h('span', { class: 'sc-label', text: 'Cash earned' }), gain), E.cash.parts, E.cash.extra,
+    h('div', { class: 'sc-cash-have' }, h('span', { class: 'sc-label', text: 'You have' }), have), E.cash.ad, E.cash.note);
+  E.cash.gain.set(gained + (paid ? match : 0));
+  paintAd();
+  return box;
+}
+function adReady() { try { const a = ctx.mods && ctx.mods.Ads; return !!(a && typeof a.ready === 'function' && typeof a.rewarded === 'function' && a.ready()); } catch (e) { return false; } }
+/** One offer per match: shown while an ad can play, gone once the bonus is paid. */
+function paintAd() {
+  const c = S.end && S.end.cash; if (!c) return;
+  c.ad.hidden = !(c.match > 0 && !adPaid.has(c.pay) && (c.busy || adReady()));
+  c.ad.disabled = !!c.busy; setBusy(c.ad, c.busy ? 'Ad playing…' : null);
+}
+function paintEndCash() {
+  const c = S.screen === 'end' && S.end && S.end.cash; if (!c) return;
+  c.have.set(G.profile.cash || 0);
+}
+/** The reward is paid only when the ad module says it was earned, and only once for a match. */
+async function watchAd() {
+  const E = S.end, c = E && E.cash; if (!c || c.busy || adPaid.has(c.pay)) return;
+  sfx('ui_tap');
+  c.busy = true; c.note.textContent = ''; paintAd();
+  let res = null;
+  try { res = await ctx.mods.Ads.rewarded(); } catch (e) { res = null; }
+  c.busy = false;
+  if (res && res.ok && !adPaid.has(c.pay)) {
+    adPaid.add(c.pay);
+    grant(G.profile, { cash: c.match }, Date.now(), 'ad');
+    commit(G, 'ad');
+    sfx('ui_cash');
+    c.parts.append(h('span', { class: 'sc-cash-bonus' }, 'Ad bonus ', h('b', { class: 'sc-mono', text: '+' + num(c.match) })));
+    c.gain.set(c.gained + c.match);
+    c.note.textContent = 'Doubled. +' + num(c.match) + ' cash added.';
+  } else if (!(res && res.ok)) { sfx('ui_deny'); c.note.textContent = 'No reward this time. The ad did not finish.'; }
+  if (S.end === E) paintAd();
 }
 async function doAgain() {
   const b = S.end && S.end.again; if (!b) return;
@@ -1181,8 +1187,39 @@ function placeToasts() {
 function netToast() {
   sticky('net', S.net === 'reconnecting' && G.role === 'guest' && S.screen !== 'lobby' ? 'Reconnecting…' : null, 'warn');
 }
+// ---------------------------------------------------------------- motion aim: one tap on the play screen when the sensors are still off
+/** On a phone the phone itself is the aim. A match can open without a tap on this phone (a friend started it), and an
+ *  iPhone only answers the motion question inside a tap: so the play screen offers that tap. Until it is taken (or
+ *  where the sensors cannot work at all) a drag on the glass still aims, so nobody is left without an aim. */
+function syncAimAsk(now) {
+  // 2.2 s: Flow asked the sensors when the match opened, and they get 1.5 s to send a first reading
+  let want = inMatch(G.phase) && !G.paused && G.world === 'sim' && !(G.pose && G.pose.ok) && !S.aimOff && now - S.matchAt > 2.2;
+  if (want) { S.supAt = -9; want = motionAimHere(); }                  // ask the sensors afresh: a device that turned out to have none is not offered this
+  if (!want) { if (S.aimAsk && !S.aimAsk.hidden) S.aimAsk.hidden = true; return; }
+  if (!S.aimAsk) {
+    const b = button('Switch on motion aim', { id: 'btnAimAsk', cls: 'sc-primary', k: 'aimask', on: askAim });
+    S.aimAsk = h('div', { class: 'sc-aimask', hidden: true }, b, h('small', { text: 'Move your phone to aim.' }));
+    ctx.dom.toasts.append(S.aimAsk);
+  }
+  const b = S.aimAsk.firstChild;
+  b.disabled = S.aimBusy; setBusy(b, S.aimBusy ? 'Asking your phone…' : null);
+  S.aimAsk.hidden = false;
+}
+async function askAim() {
+  if (S.aimBusy) return;
+  S.aimBusy = true; sfx('ui_tap');
+  let res = null;
+  try { res = await Flow.prepAR({ motion: true }); } catch (e) { res = null; }   // called inside the tap: an iPhone asks right here
+  S.aimBusy = false;
+  if (res && res.motion) { toast('Motion aim is on. Move your phone to aim.', 'good'); return; }
+  S.aimOff = true;                                                     // asked and refused: do not nag for the rest of this visit
+  const why = res && Array.isArray(res.errors) && res.errors[0] ? String(res.errors[0]) : 'The motion sensors could not be switched on.';
+  toast(why + ' Until then, drag on the screen to aim.', 'warn');
+}
+
 function onPhase(e) {
   const to = (e && e.to) || G.phase;
+  if (inMatch(to) && !inMatch(S.phase)) S.matchAt = S.clock;
   S.phase = to;
   showScreen(to === 'home' || to === 'lobby' || to === 'end' ? to : null);
   netToast();
@@ -1199,6 +1236,8 @@ function onResize() {
   if (!root) return;
   root.classList.toggle('sc-stack', View.h > View.w || View.w < 560);
   root.classList.toggle('sc-low', View.h < 350);
+  root.classList.toggle('sc-short', View.h < 380 && View.w >= View.h);   // the home side has to give up its label to fit the reward card
+  root.classList.toggle('sc-squat', View.h < 480 && View.w >= View.h);   // any phone on its side: results keep the cash line above the fold
   root.classList.toggle('sc-wide', View.w >= 1000 && View.h >= 520);
   root.classList.toggle('sc-tight', View.w < 800);       // four blaster cards across get too narrow for label + bar + value on one line
   toastBox.classList.toggle('sc-stack', View.h > View.w || View.w < 560);
@@ -1215,7 +1254,7 @@ function refit() {
 function onKey(e) {
   if (e.key === 'Tab') { if (S.modal) trapTab(e, S.modal.box); else if (S.pause) trapTab(e, S.pause.el); return; }
   if (e.key !== 'Escape') return;
-  if (S.modal) { e.preventDefault(); e.stopImmediatePropagation(); sfx('ui_back'); closeModal(); return; }
+  if (S.modal) { e.preventDefault(); e.stopImmediatePropagation(); sfx('ui_back'); if (!(S.modal.esc && S.modal.esc())) closeModal(); return; }   // a small sheet inside closes first
   // Input owns the pause key. It ignores keys typed into form fields (our sliders), and a demo may run without it.
   const t = e.target, inField = !!t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName || '');
   if (S.pause && !e.repeat && (inField || !(ctx.mods && ctx.mods.Input))) { e.preventDefault(); Flow.pause(false); }
@@ -1226,6 +1265,7 @@ export const Screens = {
     if (root) return;
     ctx = c; G = c.G; bus = c.bus; View = c.View; Store = c.Store; Flow = c.Flow;
     ensureName();
+    Shop.init(c, { h, icon, button, seg, toggle, openModal, swapKids, sfx, num });
     S.net = (G.net && G.net.status) || 'idle';
     layerEl = h('div', { class: 'sc-layer' }); pauseHost = h('div', { class: 'sc-host' }); modalHost = h('div', { class: 'sc-host' });
     root = h('div', { class: 'sc-root' + (G.test ? ' sc-still' : '') }, layerEl, pauseHost, modalHost);
@@ -1239,8 +1279,11 @@ export const Screens = {
     bus.on('cfg', () => { lefty(); if (S.modal && S.modal.sync) S.modal.sync(); if (S.pause) S.pause.sync(); });
     lefty();
     bus.on('resize', onResize);
+    bus.on('econ', () => { paintWallet(); paintProfile(); paintEndCash(); });
+    bus.on('ads', () => paintAd());                                // an ad that finished loading after the end screen opened is offered too
     window.addEventListener('keydown', onKey, true);
-    root.addEventListener('click', (e) => { const b = e.target.closest && e.target.closest('button'); if (b && !b.disabled) sfx(b.dataset.snd || 'ui_tap'); }, true);
+    // data-snd="off": the button plays its own sound (bought, claimed, refused)
+    root.addEventListener('click', (e) => { const b = e.target.closest && e.target.closest('button'); if (b && !b.disabled && b.dataset.snd !== 'off') sfx(b.dataset.snd || 'ui_tap'); }, true);
     try { if (document.fonts) { document.fonts.ready.then(refit, refit); document.fonts.addEventListener('loadingdone', refit); } } catch (e) { /* no font events */ }
     onResize(); onPhase({ to: G.phase });
   },
@@ -1250,8 +1293,13 @@ export const Screens = {
     if (G.phase !== S.phase) onPhase({ to: G.phase });
     if (!!S.pause !== (!!G.paused && inMatch(G.phase))) syncPause();
     if (S.screen === 'lobby') { if (Math.abs(now - S.lobbyAt) > 0.2) { S.lobbyAt = now; syncLobby(); } }
-    else if (S.screen === 'end') stepEnd(dt);
-    else if (S.screen === 'home') { const xp = (G.profile && G.profile.xp) || 0; if (xp !== S.xpShown) { S.xpShown = xp; paintProfile(); } }
+    else if (S.screen === 'end') { stepEnd(dt); if (Math.abs(now - S.dayAt) > 0.5) { S.dayAt = now; paintAd(); } }   // an ad can become ready a moment later
+    else if (S.screen === 'home') {
+      const xp = (G.profile && G.profile.xp) || 0; if (xp !== S.xpShown) { S.xpShown = xp; paintProfile(); }
+      if (Math.abs(now - S.dayAt) > 5) { S.dayAt = now; if (new Date().toDateString() !== S.dayShown) paintWallet(); }   // midnight: the daily reward is back
+    }
+    Shop.update(dt, now);
+    syncAimAsk(now);
   },
   toast(text, kind) { toast(text, kind); },
 };

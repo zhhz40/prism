@@ -1,6 +1,7 @@
-// E2E for src/ui/screens.js, driven through demo/screens.demo.js (fake G, a Flow stub that records its calls,
-// Sensors/Sound stubs). Clicks and keys go through Playwright, so buttons have to be real and reachable.
-//   node test/e2e/screens.cjs [--only ids,practice,join,name,settings,loadout,lobby,end,pause,toasts,modals,layout,live]
+// E2E for src/ui/screens.js and src/ui/shop.js, driven through demo/shop.demo.js, which starts the bench in
+// demo/screens.demo.js (fake G, a Flow stub that records its calls, Sensors/Sound/Pay/Ads stubs) and adds the money
+// steps. Clicks and keys go through Playwright, so buttons have to be real and reachable.
+//   node test/e2e/screens.cjs [--only ids,practice,join,name,settings,shop,daily,lobby,end,pause,toasts,modals,layout,live]
 const path = require('path');
 const qrcode = require('qrcode-generator');
 const { buildPage, ROOT } = require('../../build.cjs');
@@ -23,7 +24,9 @@ const SIZES = [
   { name: '360x640', w: 360, h: 640, touch: true },
 ];
 // every demo step that shows a different layout (toast steps run last: toasts linger for a few seconds)
-const LAYOUT_STEPS = ['home', 'home-invite', 'home-no3d', 'home-error', 'practice', 'practice-horde', 'settings', 'settings-2', 'loadout', 'loadout-2', 'howto', 'howto-2',
+const LAYOUT_STEPS = ['home', 'home-invite', 'home-no3d', 'home-error', 'practice', 'practice-horde', 'settings', 'settings-2', 'howto', 'howto-2',
+  'home-claimed', 'home-new', 'blasters', 'blasters-2', 'finishes', 'finishes-2', 'beams', 'boosts', 'cash', 'cash-claimed', 'cash-store', 'cash-store-2', 'locked', 'locked-cash',
+  'confirm', 'bought', 'confirm-upgrade', 'slot', 'confirm-pack', 'end', 'end-ad', 'end-ad-done', 'end-levels', 'end-levels-2', 'end-2', 'end-nopay', 'end-watch', 'lobby-fair', 'lobby-fair-2', 'lobby-fair-guest',
   'lobby-host', 'lobby-host-2', 'lobby-ffa', 'lobby-alone', 'lobby-guest', 'lobby-ar', 'lobby-ar-ask', 'lobby-ar-guest', 'lobby-ar-2', 'qr', 'copy-fallback',
   'end-win', 'end-lose', 'end-horde', 'end-ffa', 'end-draw', 'end-guest', 'pause', 'pause-online', 'pause-settings', 'lobby-reconnect', 'toasts-lobby', 'toasts-play', 'toasts'];
 
@@ -64,8 +67,9 @@ async function idsSuite(browser, srv) {
   const tags = (ids) => t.ev((list) => list.map((id) => { const el = document.getElementById(id); return el ? el.tagName : null; }), ids);
   await t.step('home');
   check('home: #btnPractice #btnHost #btnJoin are buttons, #joinCode #nameInput are inputs', same(await tags(['btnPractice', 'btnHost', 'btnJoin', 'joinCode', 'nameInput']), ['BUTTON', 'BUTTON', 'BUTTON', 'INPUT', 'INPUT']));
-  check('home: title, one-line promise and version tag', (await t.text('.sc-title-t')) === 'Prism Tag' && /Laser tag/.test(await t.text('.sc-promise')) && /^v\d/.test(await t.text('.sc-version')));
+  check('home: title, one-line promise and version tag', (await t.text('.sc-title-t')) === 'Prism Tag' && /real world is the arena/.test(await t.text('.sc-promise')) && /^v\d/.test(await t.text('.sc-version')));
   check('home: profile chip shows rank, level and XP to the next level', (await t.text('.sc-rank b')) === 'Runner' && (await t.text('.sc-rank span')) === 'Level 6' && /128 \/ 1,407 XP/.test(await t.text('.sc-xpline')));
+  check('home: the wallet sits beside the level; Shop took the place of Loadout; the daily reward is a button on the page', same(await tags(['walletCash', 'btnShop', 'dailyClaim', 'btnSettings', 'btnHowTo', 'homeErr', 'btnLoadout']), ['SPAN', 'BUTTON', 'BUTTON', 'BUTTON', 'BUTTON', 'P', null]) && (await t.text('#walletCash')) === (await t.ev(() => window.__demo.G.profile.cash.toLocaleString('en-US'))) && !!(await t.ev(() => document.querySelector('.sc-idrow #walletCash') && document.querySelector('.sc-idrow .sc-rank'))), await tags(['walletCash', 'btnShop', 'dailyClaim', 'btnSettings', 'btnHowTo', 'homeErr', 'btnLoadout']));
   check('home: exactly one hazard rule and one primary action', (await t.count('.sc-home .sc-hazard')) === 1 && (await t.count('.sc-home .sc-primary')) === 1);
   await t.step('lobby-host');
   check('lobby: #btnStart #btnLeave are buttons and #lobbyCode exists', same(await tags(['btnStart', 'btnLeave', 'lobbyCode']), ['BUTTON', 'BUTTON', 'DIV']));
@@ -95,7 +99,7 @@ async function practiceSuite(browser, srv) {
   await p.click('#scSkill [data-v="3"]');
   await p.click('#scMins [data-v="8"]');
   await p.click('#scWorld [data-v="ar"]');
-  check('the summary line follows the choices', (await t.text('.sc-summary')) === 'Team Battle · 5 Elite drones · 8 min · Camera AR', await t.text('.sc-summary'));
+  check('the summary line follows the choices', (await t.text('.sc-summary')) === 'Team Battle · 5 Elite drones · 8 min · Real world', await t.text('.sc-summary'));
   await t.clearCalls();
   await p.click('#btnPracticeStart');
   await t.frames();
@@ -112,7 +116,7 @@ async function practiceSuite(browser, srv) {
   await sleep(2100);                                      // the support probe is cached for two seconds
   await t.frames();
   await p.click('#btnPractice');
-  check('no camera: the world toggle is not offered and practice falls back to the yard', !(await t.shown('#scWorld')) && / · Training yard$/.test(await t.text('.sc-summary')));
+  check('no camera: the world toggle is not offered and practice falls back to the training range', !(await t.shown('#scWorld')) && / · Training range$/.test(await t.text('.sc-summary')));
   await t.done('practice');
 }
 
@@ -204,7 +208,12 @@ async function settingsSuite(browser, srv) {
   await p.click('#btnSettings');
   check('Settings opens a dialog', await t.shown('.sc-m-settings[role="dialog"]'));
   const kinds = await t.ev(() => { const o = {}; for (const k of Object.keys(window.__demo.G.cfg)) { const el = document.getElementById('cfg-' + k); o[k] = !el ? null : el.type === 'range' ? 'range' : el.getAttribute('role'); } return o; });
-  check('every setting has the right kind of control', same(kinds, { sens: 'range', adsSens: 'range', invertY: 'switch', vol: 'range', sfx: 'range', voice: 'range', music: 'range', haptics: 'switch', lefty: 'switch', quality: 'radiogroup', aimAssist: 'switch', gyro: 'switch', arFov: 'range' }), kinds);
+  check('every setting has the right kind of control', same(kinds, { sens: 'range', adsSens: 'range', invertY: 'switch', vol: 'range', sfx: 'range', voice: 'range', music: 'range', haptics: 'switch', lefty: 'switch', quality: 'radiogroup', aimAssist: 'switch', arFov: 'range', arSpace: 'radiogroup', arSafety: null, controls: 'radiogroup', radar: 'switch' }), kinds);
+  check('controls is a Simple / Pro choice and radar a labelled switch, both under Controls; there is no "More" group', same(await t.ev(() => [...document.querySelectorAll('#cfg-controls .sc-seg-b')].map((b) => b.dataset.v + ':' + b.textContent.trim())), ['simple:Simple', 'pro:Pro']) && /^Radar/.test((await t.text('#cfg-radar')).trim()) && same(await t.ev(() => ['cfg-controls', 'cfg-radar'].map((id) => document.getElementById(id).closest('.sc-group').querySelector('h3').textContent)), ['Controls', 'Controls']) && same(await t.ev(() => [...document.querySelectorAll('.sc-m-settings .sc-group > h3')].map((n) => n.textContent)), ['Controls', 'Sound', 'Graphics', 'Real world']), await t.ev(() => [...document.querySelectorAll('.sc-m-settings .sc-group > h3')].map((n) => n.textContent)));
+  await p.click('#cfg-controls [data-v="pro"]');
+  await p.click('#cfg-radar');
+  check('both go through setCfg and are saved', (await t.ev(() => window.__demo.G.cfg.controls)) === 'pro' && (await t.ev(() => window.__demo.G.cfg.radar)) === true && ((await t.profile()) || { cfg: {} }).cfg.controls === 'pro' && ((await t.profile()) || { cfg: {} }).cfg.radar === true);
+  await t.ev(() => { window.__cfg.length = 0; });
   check('sliders show their value', same(await t.ev(() => ['sens', 'vol', 'arFov'].map((k) => document.getElementById('cfg-' + k).closest('.sc-slider').querySelector('output').textContent)), ['1.00×', '80%', '66°']));
   await p.click('#cfg-invertY');
   check('a toggle calls setCfg: G.cfg changes and a cfg event goes out', (await t.ev(() => window.__demo.G.cfg.invertY)) === true && same(await t.ev(() => window.__cfg), [{ key: 'invertY', value: true }]));
@@ -228,35 +237,222 @@ async function settingsSuite(browser, srv) {
   await t.done('settings');
 }
 
-async function loadoutSuite(browser, srv) {
-  group = 'loadout';
+async function shopSuite(browser, srv) {
+  group = 'shop';
   const t = await open(browser, srv);
   const p = t.page;
+  const prof = (fn) => t.ev(fn);
+  const cash = () => t.ev(() => window.__demo.G.profile.cash);
+  const owns = (id) => t.ev((x) => window.__demo.Econ.owns(window.__demo.G.profile, x), id);
+  const worn = (id) => t.ev((x) => window.__demo.Econ.equipped(window.__demo.G.profile, x), id);
   const slots = () => t.ev(() => window.__demo.G.profile.slots.slice());
-  await p.click('#btnLoadout');
-  check('Loadout opens with the saved blasters', same(await slots(), ['pulse', 'longshot']) && (await t.text('#scSlot1 b')) === 'Pulse Rifle' && (await t.text('#scSlot2 b')) === 'Longshot');
-  check('four blaster cards, each with class, four stat bars and a silhouette', (await t.count('.sc-gcard')) === 4 && (await t.count('.sc-gcard .sc-bar')) === 16 && (await t.count('.sc-gcard svg.sc-gun')) === 4 && /Shotgun/.test(await t.text('#scGun-scatter')));
-  check('stat bars come from WEAPONS', /70/.test(await t.text('#scGun-longshot .sc-bar:nth-child(1)')) && /750 rpm/.test(await t.text('#scGun-volt .sc-bar:nth-child(2)')) && /9 × 8/.test(await t.text('#scGun-scatter .sc-bar:nth-child(1)')));
-  await p.click('#scGun-longshot');                       // slot 1 is active; longshot sits in slot 2
-  check('picking the blaster from the other slot swaps the two, never duplicates', same(await slots(), ['longshot', 'pulse']), await slots());
-  check('the swap is explained', /different blaster/.test(await t.text('.sc-lo-note')));
-  await p.click('#scGun-longshot');
-  check('picking the blaster already in the slot changes nothing', same(await slots(), ['longshot', 'pulse']));
-  await p.click('#scGun-volt');
-  check('a free blaster goes into the active slot', same(await slots(), ['volt', 'pulse']));
-  await p.click('#scSlot2');
-  await p.click('#scGun-scatter');
-  check('slot 2 can be changed after selecting its tab', same(await slots(), ['volt', 'scatter']));
-  await p.click('#scGun-volt');
-  check('duplicates are impossible from slot 2 as well', same(await slots(), ['scatter', 'volt']));
-  check('the loadout is persisted', same(((await t.profile()) || {}).slots, ['scatter', 'volt']));
-  check('cards show which slot holds them', (await t.text('#scGun-scatter .sc-gcard-slot')) === 'Slot 1' && (await t.text('#scGun-volt .sc-gcard-slot')) === 'Slot 2' && (await t.text('#scGun-pulse .sc-gcard-slot')) === '');
-  check('seven finishes, locked ones say the level they need', (await t.count('.sc-finish')) === 7 && (await t.count('.sc-finish.sc-locked')) === 3 && /Level 12/.test(await t.text('#scSkin-gold')));
-  await p.click('#scSkin-gold');
-  check('a locked finish cannot be equipped and says why', (await t.ev(() => window.__demo.G.profile.skin)) === 'range' && /unlocks at level 12/.test(await t.text('.sc-lo-finish .sc-hint')));
-  await p.click('#scSkin-frost');
-  check('an unlocked finish is equipped and saved', (await t.ev(() => window.__demo.G.profile.skin)) === 'frost' && ((await t.profile()) || {}).skin === 'frost' && (await t.ev(() => document.querySelector('#scSkin-frost').getAttribute('aria-pressed'))) === 'true');
-  await t.done('loadout');
+  const note = () => t.text('.sh-note');
+  const sounds = () => t.ev(() => window.__demo.demo.sounds.slice());
+  const clearSounds = () => t.ev(() => { window.__demo.demo.sounds.length = 0; });
+  const act = (id) => '#shopItem-' + id.replace(/:/g, '-') + ' .sh-act';
+  await t.step('home');
+  await t.ev(() => { window.__econ = []; window.__demo.bus.on('econ', (e) => window.__econ.push(e.why)); });
+  const start = await cash();
+  await p.click('#btnShop');
+  check('Shop opens a dialog on the Blasters tab', (await t.shown('.sc-m-shop[role="dialog"]')) && (await t.ev(() => document.querySelector('#shopTab-blasters').getAttribute('aria-checked'))) === 'true');
+  check('five tabs with their ids: Blasters, Finishes, Beams, Boosts, Cash', same(await t.ev(() => ['blasters', 'finishes', 'beams', 'boosts', 'cash'].map((v) => { const el = document.getElementById('shopTab-' + v); return el ? el.tagName + ':' + el.textContent.replace(/\s*\(.*\)\s*$/, '').trim() : null; })), ['BUTTON:Blasters', 'BUTTON:Finishes', 'BUTTON:Beams', 'BUTTON:Boosts', 'BUTTON:Cash']));
+  check('the shop shows the same balance as the home screen', (await t.text('#shopCash')) === start.toLocaleString('en-US') && (await t.text('#walletCash')) === start.toLocaleString('en-US'));
+
+  // blasters: the old loadout
+  check('four blaster cards, each with four stat bars and a silhouette', (await t.count('.sh-gcard')) === 4 && (await t.count('.sh-gcard .sc-bar')) === 16 && (await t.count('.sh-gcard svg.sc-gun')) === 4 && /Shotgun/.test(await t.text('#shopItem-b-scatter')));
+  check('the mark is in the name', /Pulse Rifle\s*Mk II/.test(await t.text('#shopItem-b-pulse .sh-card-n')) && /Longshot\s*Mk I$/.test(await t.text('#shopItem-b-longshot .sh-card-n')), await t.text('#shopItem-b-pulse .sh-card-n'));
+  const bars = await t.ev(() => { const C = window.__demo.C, P = window.__demo.G.profile, E = window.__demo.Econ; const g = C.gunAt('pulse', E.markOf(P, 'pulse')); return { dmg: String(g.dmg), mag: String(g.mag) }; });
+  check('stat bars come from gunAt(id, mark)', Math.abs(Number(await t.text('#shopItem-b-pulse .sc-bar:nth-child(1) .sc-bar-v')) - Number(bars.dmg)) < 0.06 && Number(bars.dmg) > 11 && (await t.text('#shopItem-b-pulse .sc-bar:nth-child(3) .sc-bar-v')) === bars.mag && /^70$/.test(await t.text('#shopItem-b-longshot .sc-bar:nth-child(1) .sc-bar-v')) && /9 × 8/.test(await t.text('#shopItem-b-scatter .sc-bar:nth-child(1)')), bars);
+  check('cards say which slot holds them', /Slot 1/.test(await t.text('#shopItem-b-pulse .sh-slot')) && /Slot 2/.test(await t.text('#shopItem-b-longshot .sh-slot')) && (await t.count('#shopItem-b-scatter .sh-slot')) === 0);
+  check('the next upgrade shows its price and what it adds', /Mk III upgrade/i.test(await t.text('#shopItem-m-pulse-3')) && /9,000/.test(await t.text('#shopItem-m-pulse-3')) && /→/.test(await t.text('#shopItem-m-pulse-3 .sh-up-rows')) && /Mk II upgrade/i.test(await t.text('#shopItem-m-scatter-2')));
+  check('every card has exactly one button', await t.ev(() => [...document.querySelectorAll('.sc-m-shop .sh-gcard, .sc-m-shop .sh-up:not(.sh-up-max)')].every((c) => c.querySelectorAll('button').length === 1)));
+  check('locked items say exactly what is missing: a level, cash, or the blaster', (await t.text(act('m:pulse:3'))).trim() === 'Level 8' && (await t.text(act('m:scatter:2'))).trim() === (2500 - start).toLocaleString('en-US') + ' more cash' && (await t.text(act('m:volt:2'))).trim() === 'Buy the Volt first', [await t.text(act('m:pulse:3')), await t.text(act('m:scatter:2')), await t.text(act('m:volt:2'))]);
+  await clearSounds();
+  await p.click(act('m:pulse:3'), { force: true });           // locked buttons are aria-disabled, but a tap still answers
+  check('a locked item cannot be bought: no sheet, no charge, the reason in words and the deny sound', (await t.count('.sh-sheet')) === 0 && (await cash()) === start && /level 8/i.test(await note()) && (await sounds()).includes('ui_deny'), await note());
+  await p.click(act('m:volt:2'), { force: true });
+  check('an upgrade for a blaster you do not own says to buy the blaster first', /Volt/.test(await note()) && (await cash()) === start, await note());
+
+  // buying asks once
+  await p.click(act('b:volt'));
+  check('Buy asks once in a small sheet with the price', (await t.shown('.sh-sheet[role="alertdialog"]')) && (await t.text('#shopSheetTitle')) === 'Buy Volt for 1,200?' && (await t.shown('#shopBuy')) && (await cash()) === start, await t.text('#shopSheetTitle'));
+  check('the sheet says what will be left', new RegExp((start - 1200).toLocaleString('en-US')).test(await t.text('.sh-sheet')));
+  check('the confirm button has the focus and the shop behind is out of reach', (await t.ev(() => document.activeElement.id)) === 'shopBuy' && (await t.ev(() => document.querySelector('.sh-body').closest('[inert]') !== null || document.querySelector('.sh-body').hasAttribute('inert'))));
+  const inSheet = [];
+  for (let i = 0; i < 5; i++) { await p.keyboard.press(i === 3 ? 'Shift+Tab' : 'Tab'); inSheet.push(await t.ev(() => !!document.activeElement.closest('.sh-sheet'))); }
+  check('Tab stays inside the small sheet', inSheet.every(Boolean), inSheet);
+  await p.keyboard.press('Escape');
+  check('Escape closes the small sheet only: nothing is bought and the shop stays open', (await t.count('.sh-sheet')) === 0 && (await t.shown('.sc-m-shop')) && (await cash()) === start && !(await owns('b:volt')));
+  await p.click(act('b:volt'));
+  await p.click('#shopCancel');
+  check('Cancel does the same', (await t.count('.sh-sheet')) === 0 && (await cash()) === start && !(await owns('b:volt')));
+  await clearSounds();
+  await t.ev(() => { window.__econ.length = 0; });
+  await p.click(act('b:volt'));
+  await p.click('#shopBuy');
+  await t.frames();
+  check('confirming buys through economy.buy: the blaster is owned and the price is taken once', (await owns('b:volt')) && (await cash()) === start - 1200, await cash());
+  check('the new balance shows in the shop, in the message and on the home screen', (await t.text('#shopCash')) === (start - 1200).toLocaleString('en-US') && new RegExp('Volt is yours. ' + (start - 1200).toLocaleString('en-US') + ' cash left').test(await note()) && (await t.text('#walletCash')) === (start - 1200).toLocaleString('en-US'), [await t.text('#shopCash'), await note(), await t.text('#walletCash')]);
+  check('the purchase is committed (saved, econ event) and plays ui_buy', same(await t.ev(() => window.__econ), ['buy']) && ((await t.profile()) || {}).cash === start - 1200 && (await sounds()).includes('ui_buy'), await t.ev(() => window.__econ));
+  check('the upgrade that needed the blaster is now only short of cash', / more cash$/.test((await t.text(act('m:volt:2'))).trim()), await t.text(act('m:volt:2')));
+
+  // the two slots
+  await p.click(act('b:volt'));
+  check('an owned blaster asks which slot it goes in', (await t.shown('#shopSlot1')) && (await t.shown('#shopSlot2')) && /replaces Pulse Rifle/.test(await t.text('#shopSlot1')) && /replaces Longshot/.test(await t.text('#shopSlot2')));
+  await p.click('#shopSlot2');
+  check('picking a slot calls setSlot and saves', same(await slots(), ['pulse', 'volt']) && same(((await t.profile()) || {}).slots, ['pulse', 'volt']) && /Slot 2/.test(await t.text('#shopItem-b-volt .sh-slot')) && (await t.count('#shopItem-b-longshot .sh-slot')) === 0);
+  await p.click(act('b:pulse'));
+  check('a carried blaster swaps the two slots, never duplicates', same(await slots(), ['volt', 'pulse']), await slots());
+
+  // finishes
+  await p.click('#shopTab-finishes');
+  check('twelve finishes, each drawn on the blaster in hand with its style in a word', (await t.count('.sh-t-finishes .sh-tile, .sh-tiles .sh-tile')) === 12 && (await t.count('.sh-tile svg.sh-gunart')) === 12 && /Stripes/.test(await t.text('#shopItem-f-hazard')) && /Camo/.test(await t.text('#shopItem-f-digital')), await t.count('.sh-tile'));
+  check('the equipped finish says so and has no button to press', /Equipped/.test(await t.text('#shopItem-f-range')) && (await t.ev(() => document.querySelector('#shopItem-f-range .sh-act').classList.contains('sh-done'))));
+  await p.click(act('f:frost'));
+  check('an owned finish is equipped with one tap and saved', (await worn('f:frost')) && !(await worn('f:range')) && (await t.ev(() => { const a = JSON.parse(window.localStorage.getItem('prismtag2:profile')); return window.__demo.Econ.equipped(a, 'f:frost'); })) && /Frost finish equipped/.test(await note()), await note());
+  const before = await cash();
+  check('a finish that costs too much says how much is missing', (await t.text(act('f:gold'))).trim() === (await t.ev(() => { const E = window.__demo.Econ; return (E.item('f:gold').price - window.__demo.G.profile.cash).toLocaleString('en-US') + ' more cash'; })), await t.text(act('f:gold')));
+  await p.click(act('f:gold'), { force: true });
+  check('and cannot be bought', (await t.count('.sh-sheet')) === 0 && !(await owns('f:gold')) && (await cash()) === before && /more cash/.test(await note()));
+
+  // beams
+  await p.click('#shopTab-beams');
+  check('eight beams, each a glowing streak', (await t.count('.sh-tile')) === 8 && (await t.count('.sh-tile .sh-beam')) === 8 && (await t.count('.sh-beam-cycle')) === 1);
+  await p.click(act('t:ice'));
+  check('an owned beam is equipped with one tap', (await worn('t:ice')) && /Ice beam equipped/.test(await note()), await note());
+
+  // boosts
+  await p.click('#shopTab-boosts');
+  check('three boosts with what they do, the stock and an On/Off switch', (await t.count('.sh-boost')) === 3 && /You have 2/.test(await t.text('#shopItem-x-armor')) && /None yet/.test(await t.text('#shopItem-x-hands')) && (await t.ev(() => ['armor', 'hands', 'xp2'].map((k) => document.getElementById('shopUse-' + k).getAttribute('role') + ':' + document.getElementById('shopUse-' + k).getAttribute('aria-checked')).join(' '))) === 'switch:true switch:false switch:false');
+  await p.click('#shopUse-hands');
+  check('a boost you have none of cannot be switched on', (await t.ev(() => document.getElementById('shopUse-hands').getAttribute('aria-checked'))) === 'false' && !(await worn('x:hands')) && /Buy one first/.test(await note()), await note());
+  const c0 = await cash();
+  await p.click(act('x:hands'));
+  check('the first boost of a kind asks', (await t.text('#shopSheetTitle')) === 'Buy Fast Hands for 120?' && (await cash()) === c0, await t.text('#shopSheetTitle'));
+  await p.click('#shopBuy');
+  await t.frames();
+  check('then one is bought', (await cash()) === c0 - 120 && (await t.ev(() => window.__demo.Econ.stock(window.__demo.G.profile, 'hands'))) === 1 && /You have 1/.test(await t.text('#shopItem-x-hands')));
+  await p.click(act('x:hands'));
+  await t.frames();
+  check('after that every tap buys one more, with no question', (await t.count('.sh-sheet')) === 0 && (await cash()) === c0 - 240 && (await t.ev(() => window.__demo.Econ.stock(window.__demo.G.profile, 'hands'))) === 2 && /You have 2/.test(await t.text('#shopItem-x-hands')));
+  await p.click('#shopUse-hands');
+  check('the switch arms the boost for the next match', (await worn('x:hands')) && (await t.ev(() => document.getElementById('shopUse-hands').getAttribute('aria-checked'))) === 'true' && same(await t.ev(() => window.__demo.G.profile.use.slice().sort()), ['armor', 'hands']), await t.ev(() => window.__demo.G.profile.use));
+  await t.ev(() => { const D = window.__demo; D.Econ.grant(D.G.profile, { boosts: { xp2: 1 } }, Date.now(), 'test'); D.bus.emit('econ', { why: 'test', cash: D.G.profile.cash }); });
+  await t.frames();
+  check('the shop repaints on the econ event', /You have 1/.test(await t.text('#shopItem-x-xp2')));
+  await p.click('#shopUse-xp2');
+  check('no more than two boosts can be on, and the shop says so', !(await worn('x:xp2')) && (await t.ev(() => document.getElementById('shopUse-xp2').getAttribute('aria-checked'))) === 'false' && /Two boosts at most/.test(await note()), await note());
+  await p.click('#shopUse-armor');
+  await p.click('#shopUse-xp2');
+  check('switching one off makes room', same(await t.ev(() => window.__demo.G.profile.use.slice().sort()), ['hands', 'xp2']));
+
+  // cash: daily reward, tasks, and no store without a payment provider
+  await p.click('#shopTab-cash');
+  check('the Cash tab shows the seven-day ladder with today marked', (await t.count('.sh-day')) === 7 && (await t.count('.sh-day-done')) === 2 && /Day 3/.test(await t.text('.sh-day-now')) && /\+800/.test(await t.text('.sh-day:nth-child(7)')));
+  check('and today\'s three tasks with their progress', (await t.count('.sh-task')) === 3 && same(await t.ev(() => [...document.querySelectorAll('.sh-task')].map((n) => n.id)), await t.ev(() => window.__demo.Econ.tasksFor(window.__demo.G.profile, Date.now()).map((x) => 'shopTask-' + x.id))) && /\d+ \/ \d+/.test(await t.text('.sh-task-n')) && /Finish all three for \+300 more/.test(await t.text('.sh-earn')), await t.text('.sh-task-n'));
+  check('without a payment provider there are no packs and no code field', (await t.count('.sh-pack')) === 0 && (await t.count('#shopCode')) === 0 && (await t.count('#shopRedeem')) === 0);
+  const c1 = await cash();
+  await clearSounds();
+  await p.click('#shopDaily');
+  await t.frames();
+  check('Claim pays today\'s reward once through claimDaily', (await cash()) === c1 + 200 && (await t.text('#shopCash')) === (c1 + 200).toLocaleString('en-US') && (await sounds()).includes('ui_claim') && (await t.count('.sh-day-done')) === 3, await cash());
+  await p.click('#shopDaily', { force: true }).catch(() => {});
+  check('a second tap pays nothing', (await cash()) === c1 + 200);
+  await p.click('.sc-m-shop .sc-x');
+  check('back home the wallet shows the new balance, the reward card says claimed and the Shop dot is gone', (await t.text('#walletCash')) === (c1 + 200).toLocaleString('en-US') && /claimed/i.test(await t.text('#dailyClaim')) && (await t.ev(() => document.querySelector('#dailyClaim').getAttribute('aria-disabled'))) === 'true' && !(await t.shown('#btnShop .sc-dot')));
+  check('nothing in the shop is a "loadout" or a "yard"', !/loadout|yard|Camera AR/i.test(await t.ev(() => document.querySelector('#screens').textContent)));
+  await t.done('shop');
+
+  // real money: only when a provider is on (the demo's stand-in for src/client/pay.js)
+  group = 'shop';
+  const s = await open(browser, srv);
+  const sp = s.page;
+  await s.step('cash-store');
+  const scash = () => s.ev(() => window.__demo.G.profile.cash);
+  const names = await s.ev(() => window.__demo.Pay.products().map((x) => x.id));
+  check('with a provider the Cash tab lists every product from Pay.products()', same(await s.ev(() => [...document.querySelectorAll('.sh-pack')].map((n) => n.id)), names.map((x) => 'shopPack-' + x)) && names.length >= 4, names);
+  check('a pack shows its name, what you get, the price label and a bonus badge', /Case/.test(await s.text('#shopPack-cash2')) && /24,000 cash/.test(await s.text('#shopPack-cash2')) && (await s.text('#shopPack-cash2 .sh-act')).trim() === '$4.99' && /\+\d+% more/i.test(await s.text('#shopPack-cash2 .sh-slot')) && /Best value/i.test(await s.text('#shopPack-cash4')), await s.text('#shopPack-cash2'));
+  const m0 = await scash();
+  await sp.click('#shopPack-cash1 .sh-act');
+  check('a pack asks once and says it is real money', (await s.text('#shopSheetTitle')) === 'Buy Stack for $0.99?' && /real money/.test(await s.text('.sh-sheet')) && (await s.calls('pay.buy')).length === 0, await s.text('#shopSheetTitle'));
+  await sp.click('#shopBuy');
+  await s.until(() => /Stack/.test(document.querySelector('.sh-note').textContent));
+  check('confirming calls Pay.buy(id) once and the cash arrives', same((await s.calls('pay.buy')).map((c) => c.args), [['cash1']]) && (await scash()) === m0 + 4000 && (await s.text('#shopCash')) === (m0 + 4000).toLocaleString('en-US') && /\+4,000 cash/.test(await s.text('.sh-note')), [await s.calls('pay.buy'), await s.text('.sh-note')]);
+  await s.ev(() => { window.__demo.demo.payWhy = 'blocked'; });
+  await sp.click('#shopPack-cash2 .sh-act');
+  await sp.click('#shopBuy');
+  await s.until(() => !/Stack/.test(document.querySelector('.sh-note').textContent) && document.querySelector('.sh-note').textContent !== '');
+  check('a purchase that does not go through says why and pays nothing', (await scash()) === m0 + 4000 && (await s.text('.sh-note')).length > 10, await s.text('.sh-note'));
+  await s.ev(() => { window.__demo.demo.payWhy = ''; });
+  check('the code field is there when the provider can redeem', (await s.shown('#shopCode')) && (await s.shown('#shopRedeem')));
+  await sp.click('#shopRedeem');
+  check('an empty code is refused without calling Pay', (await s.calls('pay.redeem')).length === 0 && /Enter your code/.test(await s.text('.sh-note')), await s.text('.sh-note'));
+  await sp.fill('#shopCode', 'NOT-A-CODE');
+  await sp.click('#shopRedeem');
+  await s.until(() => /not valid/.test(document.querySelector('.sh-note').textContent));
+  check('a bad code says so', /not valid/.test(await s.text('.sh-note')) && (await scash()) === m0 + 4000, await s.text('.sh-note'));
+  await sp.fill('#shopCode', await s.ev(() => window.__demo.DEMO_CODE));
+  await sp.press('#shopCode', 'Enter');
+  await s.until((want) => window.__demo.G.profile.cash === want, m0 + 8000);
+  check('a good code goes through Pay.redeem(code) and pays', same((await s.calls('pay.redeem')).map((c) => c.args[0]), ['NOT-A-CODE', await s.ev(() => window.__demo.DEMO_CODE)]) && (await scash()) === m0 + 8000, [await s.calls('pay.redeem'), await scash()]);
+  await s.done('shop (store)');
+
+  // sounds must never throw, whatever the sound module knows
+  group = 'shop';
+  const q = await open(browser, srv);
+  await q.ev(() => { window.__demo.ctx.mods.Sound.play = (id) => { throw new Error('no such sound ' + id); }; });
+  await q.step('home');
+  await q.page.click('#dailyClaim');
+  await q.page.click('#btnShop');
+  await q.page.click('#shopItem-b-volt .sh-act');
+  await q.page.click('#shopBuy');
+  await q.page.click('#shopItem-m-pulse-3 .sh-act', { force: true });
+  check('a sound module that throws does not break claiming or buying', (await q.ev(() => window.__demo.Econ.owns(window.__demo.G.profile, 'b:volt'))) && /claimed/i.test(await q.text('#dailyClaim')));
+  await q.done('shop (sounds)');
+}
+
+async function dailySuite(browser, srv) {
+  group = 'daily';
+  const t = await open(browser, srv);
+  const p = t.page;
+  await t.step('home');
+  const c0 = await t.ev(() => window.__demo.G.profile.cash);
+  check('the daily reward waits on the home screen as a card, with a dot on Shop', (await t.shown('#dailyClaim')) && /Daily reward/i.test(await t.text('#dailyClaim')) && /\+200/.test(await t.text('#dailyClaim')) && /Day 3 of 7/.test(await t.text('#dailyClaim')) && (await t.shown('#btnShop .sc-dot')) && (await t.count('.sc-veil')) === 0, await t.text('#dailyClaim'));
+  const box0 = await t.ev(() => { const r = document.querySelector('#dailyClaim').getBoundingClientRect(), w = document.querySelector('#walletCash').getBoundingClientRect(), n = document.querySelector('.sc-home-nav').getBoundingClientRect(); return [r.left, r.top, r.width, r.height, w.right, n.top].map((v) => Math.round(v * 10) / 10); });
+  await t.ev(() => { window.__demo.demo.sounds.length = 0; window.__econ = []; window.__demo.bus.on('econ', (e) => window.__econ.push(e.why)); });
+  await p.click('#dailyClaim');
+  await t.frames();
+  check('one tap claims it: claimDaily pays, commit(G, "daily") saves', (await t.ev(() => window.__demo.G.profile.cash)) === c0 + 200 && same(await t.ev(() => window.__econ), ['daily']) && ((await t.profile()) || {}).cash === c0 + 200, await t.ev(() => window.__econ));
+  check('the wallet shows the new balance and no pop-up opened', (await t.text('#walletCash')) === (c0 + 200).toLocaleString('en-US') && (await t.count('.sc-veil, .sc-modal')) === 0);
+  check('it plays ui_claim then ui_cash', same(await t.ev(() => window.__demo.demo.sounds.filter((x) => x === 'ui_claim' || x === 'ui_cash')), ['ui_claim', 'ui_cash']), await t.ev(() => window.__demo.demo.sounds));
+  check('the card says what comes tomorrow and the dot is gone', /claimed/i.test(await t.text('#dailyClaim')) && /Tomorrow: \+250/.test(await t.text('#dailyClaim')) && !(await t.shown('#btnShop .sc-dot')), await t.text('#dailyClaim'));
+  const box1 = await t.ev(() => { const r = document.querySelector('#dailyClaim').getBoundingClientRect(), w = document.querySelector('#walletCash').getBoundingClientRect(), n = document.querySelector('.sc-home-nav').getBoundingClientRect(); return [r.left, r.top, r.width, r.height, w.right, n.top].map((v) => Math.round(v * 10) / 10); });
+  check('nothing on the home screen moves when the cash changes', same(box0, box1), [box0, box1]);
+  await p.click('#dailyClaim', { force: true });
+  await t.frames();
+  check('a second tap pays nothing', (await t.ev(() => window.__demo.G.profile.cash)) === c0 + 200 && same(await t.ev(() => window.__econ), ['daily']));
+  await p.focus('#nameInput');
+  const order = [];
+  for (let i = 0; i < 8; i++) { await p.keyboard.press('Tab'); order.push(await t.ev(() => document.activeElement.id)); }
+  check('the reward card and Shop are in the keyboard order', order.includes('dailyClaim') && order.includes('btnShop'), order);
+  await t.reload('keep=1');
+  check('after a reload the reward stays claimed', /claimed/i.test(await t.text('#dailyClaim')) && (await t.ev(() => window.__demo.G.profile.cash)) === c0 + 200);
+  await t.done('daily');
+
+  group = 'daily';
+  const l = await open(browser, srv, { query: 'live=1' });
+  await sleep(2300);
+  await l.ev(() => {
+    window.__seen = [];
+    new MutationObserver(() => { const el = document.querySelector('#walletCash'); if (!el) return; const v = Number(el.textContent.replace(/[^0-9]/g, '')); if (window.__seen[window.__seen.length - 1] !== v) window.__seen.push(v); })
+      .observe(document.querySelector('#screens'), { subtree: true, childList: true, characterData: true });
+  });
+  const w0 = await l.ev(() => window.__demo.G.profile.cash);
+  await l.page.click('#dailyClaim');
+  await l.until((want) => document.querySelector('#walletCash').textContent === want.toLocaleString('en-US'), w0 + 200, 4000);
+  const seen = await l.ev(() => window.__seen);
+  check('outside test mode the wallet counts up to the new balance', seen.length > 4 && seen.every((v, i) => i === 0 || v > seen[i - 1]) && seen[seen.length - 1] === w0 + 200, { n: seen.length, head: seen.slice(0, 3), last: seen[seen.length - 1] });
+  await l.done('daily (live)');
 }
 
 async function lobbySuite(browser, srv) {
@@ -308,7 +504,27 @@ async function lobbySuite(browser, srv) {
   await p.click('.sc-prow-x');
   await settle();
   check('a drone row has a remove button that calls Flow.removeBot', (await t.calls('removeBot')).length === 1 && (await t.count('.sc-prow')) === 1);
-  check('the tag check setting stays hidden in the training yard', !(await t.shown('#lbHit')) && !(await t.shown('.sc-lb-ar')));
+  check('the tag check setting stays hidden on the training range', !(await t.shown('#lbHit')));
+  // On a phone the phone itself is the aim, on the training range too: the lobby shows that one sensor and offers the tap for it.
+  const phoneBox = () => t.ev(() => { const s = document.querySelector('.sc-lb-ar'); return s.hidden ? null : { rows: [...s.querySelectorAll('.sc-check')].map((li) => li.querySelector('b').textContent + ':' + li.querySelector('span').textContent), btn: s.querySelector('#btnPrepAR').hidden ? null : s.querySelector('#btnPrepAR').textContent.trim(), safety: !s.querySelector('.sc-safety').hidden, note: s.querySelector('.sc-ar-errs').textContent.trim() }; });
+  check('training range on a phone: the lobby shows the motion sensor alone, with one button', same(await phoneBox(), { rows: ['Motion sensors:Off'], btn: 'Switch on motion aim', safety: false, note: 'You aim by moving your phone. Switch the sensors on before the match starts.' }), await phoneBox());
+  await t.ev(() => { window.__demo.aimResult = { camera: false, motion: false, gps: false, errors: ['Motion sensor access was refused. On iPhone: Settings > Safari > Motion & Orientation Access, then reload.'] }; });
+  await p.click('#btnPrepAR'); await settle(); await p.waitForTimeout(350);
+  check('...a refusal is said in words and the button stays', /refused/.test((await phoneBox()).note) && (await phoneBox()).btn === 'Switch on motion aim' && same((await t.calls('prepAR')).pop().args, [{ motion: true }]), [await phoneBox(), (await t.calls('prepAR')).pop()]);
+  await t.ev(() => { window.__demo.aimResult = null; });
+  await p.click('#btnPrepAR'); await settle(); await p.waitForTimeout(350);
+  check('...and once the sensors are on the button goes and the row is green', same(await phoneBox(), { rows: ['Motion sensors:On'], btn: null, safety: false, note: 'You aim by moving your phone.' }), await phoneBox());
+  await t.ev(() => { window.__demo.sup.motion = false; window.__demo.G.pose.ok = false; }); await p.waitForTimeout(2400); await settle();
+  check('a device without motion sensors is shown nothing about them on the training range', (await phoneBox()) === null, await phoneBox());
+  await t.ev(() => { window.__demo.sup.motion = true; }); await p.waitForTimeout(2400); await settle();
+
+  check('the host has a Fair play switch, off to start with', (await t.ev(() => { const el = document.querySelector('#lbFair'); return el.tagName + ' ' + el.getAttribute('role') + ' ' + el.getAttribute('aria-checked'); })) === 'BUTTON switch false' && /Fair play/.test(await t.text('#lbFair')));
+  await p.click('#lbFair');
+  await settle();
+  check('Fair play goes through Flow.setOption and the switch shows it', same((await t.calls('setOption')).pop().args, ['fair', true]) && (await t.ev(() => document.querySelector('#lbFair').getAttribute('aria-checked'))) === 'true' && (await t.ev(() => window.__demo.G.set.fair)) === true);
+  await p.click('#lbFair');
+  await settle();
+  check('and off again', same((await t.calls('setOption')).pop().args, ['fair', false]) && (await t.ev(() => document.querySelector('#lbFair').getAttribute('aria-checked'))) === 'false');
 
   await p.click('#lbWorld [data-v="ar"]');
   await settle();
@@ -321,7 +537,7 @@ async function lobbySuite(browser, srv) {
   await t.ev(() => { window.__demo.demo.arResult = { camera: false, motion: true, gps: false, errors: ['Camera permission was denied. Allow it in the browser settings.'] }; });
   await p.click('#btnPrepAR');
   await t.until(() => /denied/.test(document.querySelector('.sc-ar-errs').textContent));
-  check('the enable button calls Flow.prepAR and shows the errors it returns', (await t.calls('prepAR')).length === 1 && /Camera permission was denied/.test(await t.text('.sc-ar-errs')));
+  check('the enable button calls Flow.prepAR and shows the errors it returns', (await t.calls('prepAR')).filter((c) => !c.args[0]).length === 1 && /Camera permission was denied/.test(await t.text('.sc-ar-errs')));
   await t.ev(() => { window.__demo.demo.arResult = null; });
   await p.click('#btnPrepAR');
   await t.until(() => document.querySelectorAll('.sc-check.sc-ok').length === 3);
@@ -360,7 +576,11 @@ async function lobbySuite(browser, srv) {
   p = t.page;
   await t.step('lobby-guest');
   check('a guest has no Start button and no host controls', (await t.count('#btnStart, #lbMode, #btnAddBot, .sc-prow-x')) === 0);
-  check('a guest sees the settings read-only', /Team Battle/.test(await t.text('.sc-facts')) && /5 minutes/.test(await t.text('.sc-facts')) && /Training yard/.test(await t.text('.sc-facts')));
+  check('a guest sees the settings read-only', /Team Battle/.test(await t.text('.sc-facts')) && /5 minutes/.test(await t.text('.sc-facts')) && /Training range/.test(await t.text('.sc-facts')));
+  check('a guest sees that Fair play is off', /Fair play/.test(await t.text('.sc-facts')) && /Off/.test(await t.text('#lbFairNote')) && /Upgrades and boosts count/.test(await t.text('#lbFairNote')), await t.text('#lbFairNote'));
+  await t.step('lobby-fair-guest');
+  check('a guest sees that Fair play is on, in words, and cannot change it', /On/.test(await t.text('#lbFairNote')) && /Stock blasters, no boosts/.test(await t.text('#lbFairNote')) && (await t.count('#lbFair')) === 0, await t.text('#lbFairNote'));
+  await t.step('lobby-guest');
   check('a guest is told to wait for the host', /Waiting for the host/.test(await t.text('#startWhy')));
   await t.ev(() => window.__demo.bus.emit('net', { status: 'reconnecting' }));
   await t.frames();
@@ -392,8 +612,15 @@ async function endSuite(browser, srv) {
   check('the board lists every player in team sections, my team first', (await t.count('.sc-board tbody tr:not(.sc-board-team)')) === 8 && same(await t.ev(() => [...document.querySelectorAll('.sc-board-team b')].map((b) => b.textContent)), ['Ember', 'Frost']) && same(await t.ev(() => [...document.querySelectorAll('.sc-board-team span')].map((b) => b.textContent)), ['40', '33']));
   check('my row is highlighted with tags, downs, assists, headshots, accuracy', (await t.count('.sc-board tr.sc-me')) === 1 && same(await t.ev(() => [...document.querySelectorAll('.sc-board tr.sc-me td')].map((c) => c.textContent)), ['1', '14', '6', '5', '4', '46%', '1,750']));
   check('awards have human labels', same(await t.ev(() => [...document.querySelectorAll('.sc-board .sc-award')].map((a) => a.textContent)), ['MVP', 'Support', 'Sharpshooter', 'Headhunter', 'Survivor']) && /MVP · top score/.test(await t.text('.sc-end-awards')));
-  check('XP block: gain, where it came from, bar, level-up and the new finish', (await t.text('.sc-xp-gain')) === '+2,150' && /14 tags \+1,400/.test(await t.text('.sc-xp-parts')) && (await t.shown('.sc-levelup')) && /Level 7/.test(await t.text('.sc-levelup')) && /Arctic/.test(await t.text('.sc-unlocks')) && /871 \/ 1,529 XP/.test(await t.text('.sc-xp-line')));
-  check('the XP breakdown adds up to the gain', (await t.ev(() => [...document.querySelectorAll('.sc-xp-parts b')].reduce((s, b) => s + Number(b.textContent.replace(/[^0-9]/g, '')), 0))) === 2150);
+  check('XP block: gain, where it came from, bar and level-up', (await t.text('.sc-xp-gain')) === '+2,150' && /14 tags \+1,400/.test(await t.text('.sc-xp-parts')) && (await t.shown('.sc-levelup')) && /Level 7/.test(await t.text('.sc-levelup')) && /871 \/ 1,529 XP/.test(await t.text('.sc-xp-line')));
+  check('the XP breakdown adds up to the gain', (await t.ev(() => [...document.querySelectorAll('.sc-xp:not(.sc-cash) .sc-xp-parts b')].reduce((s, b) => s + Number(b.textContent.replace(/[^0-9]/g, '')), 0))) === 2150);
+  const pay = await t.ev(() => window.__demo.G.result.pay);
+  const sum = (sel) => t.ev((q) => [...document.querySelectorAll(q)].reduce((n, b) => n + Number(b.textContent.replace(/[^0-9]/g, '')), 0), sel);
+  check('cash earned comes after the XP block, with the gain from G.result.pay', (await t.ev(() => { const x = document.querySelector('.sc-xp:not(.sc-cash)'), c = document.querySelector('.sc-cash'); return !!x && !!c && !!(x.compareDocumentPosition(c) & 4); })) && pay.cash.gained > 0 && (await t.text('.sc-cash-gain')) === '+' + pay.cash.gained.toLocaleString('en-US'), [await t.text('.sc-cash-gain'), pay.cash]);
+  check('the cash breakdown lists every part of the match cash and adds up', (await t.count('.sc-cash .sc-xp-parts:not(.sc-cash-extra) span')) === pay.cash.parts.length && (await sum('.sc-cash .sc-xp-parts:not(.sc-cash-extra) b')) === pay.cash.parts.reduce((n, x) => n + x.cash, 0) && /Match played/.test(await t.text('.sc-cash .sc-xp-parts')), pay.cash.parts);
+  check('level rewards and finished tasks are listed, and everything adds up to the gain', pay.levels.length === 1 && /Level 7 reward \+500/.test(await t.text('.sc-cash-extra')) && pay.tasks.length > 0 && (await t.ev((list) => list.every((x) => document.querySelector('.sc-cash-extra').textContent.includes('Task done: ' + x.text)), pay.tasks)) && (await sum('.sc-cash .sc-xp-parts b')) === pay.cash.gained, [await t.text('.sc-cash-extra'), pay.levels, pay.tasks]);
+  check('the new balance is shown', (await t.text('#endCash')) === pay.cash.after.toLocaleString('en-US') && pay.cash.after === (await t.ev(() => window.__demo.G.profile.cash)) && /You have/.test(await t.text('.sc-cash-have')));
+  check('no ad is offered when no ad can play', !(await t.shown('#btnAdCash')));
   await t.clearCalls();
   await p.click('#btnAgain');
   await t.frames();
@@ -404,7 +631,8 @@ async function endSuite(browser, srv) {
   await t.step('end-horde');
   check('horde headline is the wave reached', (await t.text('#endTitle')) === 'Wave 7 reached' && /74 drones tagged/.test(await t.text('.sc-end-why')));
   check('the horde board lists the squad, not the drones', (await t.count('.sc-board tbody tr:not(.sc-board-team)')) === 3 && (await t.count('.sc-board tr.sc-drone')) === 0);
-  check('several levels at once: the last one is announced with every new finish', /Level 7/.test(await t.text('.sc-levelup')) && (await t.count('.sc-unlock')) === 2);
+  check('several levels at once: the last one is announced with what opened in the shop', /Level 6/.test(await t.text('.sc-levelup')) && (await t.count('.sc-unlock')) === 2 && /New in the shop/.test(await t.text('.sc-unlocks')) && /Mk II upgrades/.test(await t.text('.sc-unlocks')) && /Longshot/.test(await t.text('.sc-unlocks')), await t.text('.sc-unlocks'));
+  check('and a cash reward for each level crossed', (await t.ev(() => window.__demo.G.result.pay.levels.map((x) => x.level))).join() === '3,4,5,6' && (await t.ev(() => [3, 4, 5, 6].every((n) => document.querySelector('.sc-cash-extra').textContent.includes('Level ' + n + ' reward')))), await t.text('.sc-cash-extra'));
   await t.step('end-draw');
   check('draw headline', (await t.text('#endTitle')) === 'Draw' && /tied/.test(await t.text('.sc-end-why')));
   await t.step('end-ffa');
@@ -412,6 +640,37 @@ async function endSuite(browser, srv) {
   check('solo can play again', await t.shown('#btnAgain'));
   await t.step('end-guest');
   check('a guest has no Play again and is told to wait for the host', (await t.count('#btnAgain')) === 0 && /Waiting for the host/.test(await t.text('.sc-lb-foot .sc-why')));
+  await t.step('end-nopay');
+  check('a result without pay (an older host) still shows the board and the XP, with no cash block', (await t.text('#endTitle')) === 'Victory' && (await t.text('.sc-xp-gain')) === '+2,150' && (await t.count('.sc-cash')) === 0 && (await t.count('#btnAdCash')) === 0);
+  await t.ev(() => { const D = window.__demo; D.G.result = { ...D.G.result, pay: { xp: null } }; D.bus.emit('phase', { from: 'play', to: 'end' }); });
+  await t.frames();
+  check('a pay object without cash is ignored too', (await t.text('#endTitle')) === 'Victory' && (await t.count('.sc-cash')) === 0);
+  await t.step('end-watch');
+  check('someone who was not on the board gets no XP or cash block', (await t.count('.sc-xp')) === 0 && (await t.count('.sc-board tbody tr:not(.sc-board-team)')) === 8);
+
+  // the rewarded ad: once per match, only when one can play
+  await t.step('end-ad');
+  const pay2 = await t.ev(() => window.__demo.G.result.pay), match = pay2.cash.parts.reduce((n, x) => n + x.cash, 0);
+  check('when an ad is ready one button offers to double the match cash', (await t.shown('#btnAdCash')) && /Watch an ad: double the match cash/.test(await t.text('#btnAdCash')) && new RegExp('\\+' + match.toLocaleString('en-US')).test(await t.text('#btnAdCash')), await t.text('#btnAdCash'));
+  await t.clearCalls();
+  await t.ev(() => { window.__demo.demo.sounds.length = 0; window.__econ = []; window.__demo.bus.on('econ', (e) => window.__econ.push(e.why)); window.__demo.demo.adMs = 150; });
+  await p.click('#btnAdCash');
+  await p.click('#btnAdCash', { force: true, timeout: 500 }).catch(() => {});
+  await t.until(() => /Doubled/.test(document.querySelector('.sc-cash-note').textContent));
+  check('Ads.rewarded() is called once, then the match cash is granted once and committed', (await t.calls('ads.rewarded')).length === 1 && (await t.ev(() => window.__demo.G.profile.cash)) === pay2.cash.after + match && same(await t.ev(() => window.__econ), ['ad']) && ((await t.profile()) || {}).cash === pay2.cash.after + match, [await t.calls('ads.rewarded'), await t.ev(() => window.__econ)]);
+  check('the screen shows it: the gain, the balance, a line in the breakdown, and the offer is gone', (await t.text('.sc-cash-gain')) === '+' + (pay2.cash.gained + match).toLocaleString('en-US') && (await t.text('#endCash')) === (pay2.cash.after + match).toLocaleString('en-US') && /Ad bonus/.test(await t.text('.sc-cash .sc-xp-parts')) && !(await t.shown('#btnAdCash')) && (await t.ev(() => window.__demo.demo.sounds.includes('ui_cash'))), [await t.text('.sc-cash-gain'), await t.text('#endCash')]);
+  await t.ev(() => window.__demo.bus.emit('econ', { why: 'test', cash: window.__demo.G.profile.cash }));
+  await t.frames();
+  check('the offer does not come back for the same match', !(await t.shown('#btnAdCash')) && (await t.calls('ads.rewarded')).length === 1);
+  await t.step('end-ad');
+  const pay3 = await t.ev(() => window.__demo.G.result.pay);
+  await t.ev(() => { window.__demo.demo.adWhy = 'closed'; window.__demo.demo.adMs = 0; });
+  await p.click('#btnAdCash');
+  await t.until(() => /No reward/.test(document.querySelector('.sc-cash-note').textContent));
+  check('an ad that is closed early pays nothing and says so; the offer stays', (await t.ev(() => window.__demo.G.profile.cash)) === pay3.cash.after && /No reward this time/.test(await t.text('.sc-cash-note')) && (await t.shown('#btnAdCash')) && (await t.ev(() => window.__demo.demo.sounds.includes('ui_deny'))));
+  await t.ev(() => { window.__demo.demo.adWhy = ''; });
+
+  await t.step('end-guest');
   await t.clearCalls();
   await p.click('#btnLeave');
   await t.frames();
@@ -440,12 +699,15 @@ async function liveSuite(browser, srv) {
     }).observe(document.querySelector('#screens'), { subtree: true, childList: true, characterData: true, attributes: true });
   });
   await t.step('end-win');
-  await t.until(() => { const u = document.querySelector('.sc-unlocks'); return !!u && !u.hidden; }, null, 7000);   // the last thing the count-up does
+  await t.until(() => { const u = document.querySelector('.sc-levelup'), g = document.querySelector('.sc-xp-gain'), b = document.querySelector('.sc-xp-bar'); return !!u && !u.hidden && g.textContent === '+2,150' && !b.classList.contains('sc-full'); }, null, 7000);
+  await sleep(700);
   await t.frames();
   const seen = await t.ev(() => window.__seen);
   check('the XP count-up starts from zero and climbs in many steps', seen.gains[0] === 0 && seen.gains.length > 20 && seen.gains.every((v, i) => i === 0 || v > seen.gains[i - 1]) && seen.gains[seen.gains.length - 1] === 2150, { n: seen.gains.length, head: seen.gains.slice(0, 4) });
   check('crossing a level brims the bar and stamps the level', seen.full && seen.stampWhileFull && (await t.shown('.sc-levelup')) && (await t.count('.sc-xp-bar.sc-full')) === 0, { full: seen.full, stamp: seen.stampWhileFull });
-  check('the count-up lands on the final numbers and reveals the new finish', (await t.text('.sc-xp-gain')) === '+2,150' && /871 \/ 1,529 XP/.test(await t.text('.sc-xp-line')) && (await t.shown('.sc-unlock')));
+  check('the count-up lands on the final numbers', (await t.text('.sc-xp-gain')) === '+2,150' && /871 \/ 1,529 XP/.test(await t.text('.sc-xp-line')));
+  await t.until(() => document.querySelector('.sc-cash-gain').textContent === '+' + window.__demo.G.result.pay.cash.gained.toLocaleString('en-US'), null, 5000);
+  check('the cash counts up to its final number too', (await t.text('.sc-cash-gain')) === '+' + (await t.ev(() => window.__demo.G.result.pay.cash.gained)).toLocaleString('en-US') && (await t.text('#endCash')) === (await t.ev(() => window.__demo.G.profile.cash)).toLocaleString('en-US'), await t.text('.sc-cash-gain'));
   check('level-up plays its sound once', (await t.ev(() => window.__demo.demo.sounds.filter((s) => s === 'level_up').length)) === 1);
   await t.done('live');
 }
@@ -532,7 +794,7 @@ async function modalSuite(browser, srv) {
   group = 'modals';
   const t = await open(browser, srv, { w: 1280, h: 720, touch: false });
   const p = t.page;
-  for (const [id, cls] of [['btnPractice', 'practice'], ['btnSettings', 'settings'], ['btnLoadout', 'loadout'], ['btnHowTo', 'howto']]) {
+  for (const [id, cls] of [['btnPractice', 'practice'], ['btnSettings', 'settings'], ['btnShop', 'shop'], ['btnHowTo', 'howto']]) {
     await p.click('#' + id);
     const open1 = await t.shown('.sc-m-' + cls);
     await p.keyboard.press('Escape');
@@ -556,7 +818,7 @@ async function modalSuite(browser, srv) {
   await p.keyboard.press('Escape');
   await p.click('#btnHowTo');
   const how = await t.text('.sc-m-howto');
-  check('How to play covers touch, keys, the four modes, six gadgets with costs and real-world tips', /Drag anywhere/.test(how) && /W A S D/.test(how) && ['Free For All', 'Team Battle', 'Hold The Zone', 'Last Stand', 'Shield', 'Flash', 'Grenade', 'Rocket', 'Turret', 'Airstrike', 'traffic'].every((w) => how.includes(w)) && same(await t.ev(() => [...document.querySelectorAll('.sc-cost')].map((c) => c.textContent)), ['2', '3', '3', '4', '5', '7']));
+  check('How to play covers touch, keys, the four modes, six gadgets with costs and real-world tips', /move it to aim/.test(how) && !/Drag anywhere|swipe/i.test(how) && /W A S D/.test(how) && /Scope/.test(how) && /Reload/.test(how) && /Cash and the shop/.test(how) && !/yard|Camera AR|loadout/i.test(how) && ['Free For All', 'Team Battle', 'Hold The Zone', 'Last Stand', 'Shield', 'Flash', 'Grenade', 'Rocket', 'Turret', 'Airstrike', 'traffic'].every((w) => how.includes(w)) && same(await t.ev(() => [...document.querySelectorAll('.sc-cost')].map((c) => c.textContent)), ['2', '3', '3', '4', '5', '7']));
   await p.keyboard.press('Escape');
   await p.click('#btnPractice');
   await p.focus('#scMins [aria-checked="true"]');
@@ -611,9 +873,9 @@ async function layoutSuite(browser, srv) {
 
 (async () => {
   const t0 = Date.now();
-  await buildPage('demo/screens.demo.js', path.join(ROOT, '.tmp', 'screens-e2e.html'));
+  await buildPage('demo/shop.demo.js', path.join(ROOT, '.tmp', 'screens-e2e.html'));
   const srv = await startServer(0), browser = await launch();
-  const suites = { ids: idsSuite, practice: practiceSuite, join: joinSuite, name: nameSuite, settings: settingsSuite, loadout: loadoutSuite, lobby: lobbySuite, end: endSuite, live: liveSuite, pause: pauseSuite, toasts: toastSuite, modals: modalSuite, layout: layoutSuite };
+  const suites = { ids: idsSuite, practice: practiceSuite, join: joinSuite, name: nameSuite, settings: settingsSuite, shop: shopSuite, daily: dailySuite, lobby: lobbySuite, end: endSuite, live: liveSuite, pause: pauseSuite, toasts: toastSuite, modals: modalSuite, layout: layoutSuite };
   for (const name of Object.keys(suites)) {
     if (!want(name)) continue;
     try { await suites[name](browser, srv); } catch (err) { group = name; check('suite ran to the end', false, String(err && err.stack || err).split('\n').slice(0, 4).join(' | ')); }

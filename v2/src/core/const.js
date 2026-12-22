@@ -184,8 +184,10 @@ export const BOOSTS = {
 export const BOOST_IDS = ['armor', 'hands', 'xp2'];
 
 /** Real-money store (SPEC 12.6). provider: 'off' hides it · 'links' opens each product's checkout page (links: { product id: url })
- *  and the buyer redeems the code they are sent · 'test' is the sandbox for demos and tests (never shipped as the default).
- *  keys: public keys (JWK, ECDSA P-256) that redeem codes are checked against; none = no code field. */
-export const PAY = { provider: 'off', links: {}, keys: [], help: '' };
+ *  and the buyer comes back with a licence key or a code · 'test' is the sandbox for tests (never reachable in a shipped build).
+ *  gumroad: { product id: Gumroad product id } - the game asks Gumroad whether a pasted licence key is real and unused,
+ *  and Gumroad counts the use, so a key pays out once. keys: public keys (JWK, ECDSA P-256) that signed redeem codes
+ *  (gifts, promotions, other shops) are checked against. Neither = no code field. help: where a buyer can ask for help. */
+export const PAY = { provider: 'off', links: {}, gumroad: {}, keys: [], help: '' };
 /** Rewarded ads (SPEC 12.7). provider: 'off' | 'gpt' (Google Publisher Tag rewarded slot; unit = '/network/ad-unit') | 'test'. */
 export const ADS = { provider: 'off', unit: '' };
