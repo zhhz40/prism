@@ -970,3 +970,35 @@ A Last Stand run **played alone** (`isSolo()`) may be carried on **once**. Never
   work the card, no game key is taken; Esc and P still pause). HUD: `#hud.offer` hides the whole HUD,
   as `#hud.paused` does (the card has the screen to itself and no play control can take a press meant for it); coming
   back shows the banner "Second chance".
+
+### 13.17 Announcer moments (`src/client/client.js`, `src/audio/audio.js`, `src/hud/hud.js`, `src/ui/screens.js`) — orchestrator
+The host's lines (section 8) are joined by lines the **client says itself**, from what it already knows: nothing new
+goes over the wire, and a guest hears them as the host does. Each is a key of `LINES` and goes out as the bus event
+`say {line, text}` like any other; a line without a recorded take (6.14) is silent.
+- Grenades: `nade_out` / `flash_out` when the host confirms my own throw. `nade_near` when a grenade that is neither
+  mine nor a friend's will land within `GADGETS.nade.radius` of me while I stand: priority 3, dropped when 0.7 s late.
+- Flank: blaster damage (a `src` that is a weapon) on me while I stand, from more than `FLANK_VIEW` (50°) off my view:
+  `side_l` / `side_r`; from `FLANK_BACK` (120°) on: `behind`. Only from an attacker whose place is sure: anyone on the
+  range, in the real world only a drone (a friend's place there is a GPS guess). At most one call every `FLANK_GAP`
+  (8) s, and the same side not again within `FLANK_SAME` (20) s. Priority 2, dropped when 1 s late.
+- Health: hurt to below `LOW_HP` (30) and still standing: `low_hp` in rounds against people (cover heals there),
+  `low_hp_solo` in Last Stand and once healing is off (`G.noHeal`, the final minute). Once, until health was back at
+  `LOW_OK` (60) or a new life began.
+- One-life rounds (`oneLife(set)`), each once a round, read from who the roster says is still in, and only for a
+  player who was in from the start. `out`: I am out and the round goes on (teams: a mate and a foe are still in;
+  free-for-all: more than one other; and one of them is a person at their phone, as the host ends a round that only
+  drones are left in). `last_alive`: I am the last of my side and foes remain. `duel`: the other side
+  is down to its last one (it had more), or a free-for-all is down to two (it began with more). On a tag that leaves
+  the round open and is not mine: `mate_down` / `foe_down` (never where `last_alive` or `duel` is about to be said).
+  Won while still standing: `clutch` if I was the last of my side, else `flawless` if nothing ever hit me and I was
+  not alone in the round; said before the verdict (priority 3, the verdict follows).
+- Last Stand: the host's `boss` is said as `boss_<id>` when the `wave` event that named the boss came in the second
+  before it; the host's `wave_clear` is followed by `boss_next` when the wave after it is a boss wave
+  (`(n + 1) % BOSS_EVERY === 0`); `boss_half`, once for each boss, when a hit leaves it at half its health or less;
+  `perk_<id>` for the upgrade I take; `overcharge` when I pick one up.
+- Menus: `level_up` with the level-up sound on the results screen (`Sound.say`, no caption there).
+- Captions (`#hudSay`): what the screen already shows is only heard: the count, streak lines, `perk`, `nade_near`,
+  `nade_out`, `flash_out`, `out`, `behind`, `side_l`, `side_r`, `low_hp_solo`, `mate_down`, `foe_down`, `overcharge`,
+  `clutch`, `flawless`, every `boss_<id>` and `perk_<id>`. Every other line is written too.
+- No line sells or hurries a purchase: nothing is said on the second chance card, in the shop, or about missing cash.
+- `assets/audio-pack.js` carries one take for every key of `LINES`, and no take for a line the game cannot say.

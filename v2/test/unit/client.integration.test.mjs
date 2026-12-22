@@ -333,7 +333,7 @@ test('practice (last stand): the boss wave, a hit only a boss can take, and an u
     const safe = () => { rec().hp = RULES.hp; };
     run(20, () => { safe(); hands(); return !(G.ents.wave && G.ents.wave.boss); });
     // the wave, the announcer, the boss on the roster
-    assert.deepEqual(got('wave'), [{ n: C.BOSS_EVERY, count: def.escorts + 1, boss: def.id }]); assert.ok(got('say').some((e) => e.line === 'boss') && !got('say').some((e) => e.line === 'wave'));
+    assert.deepEqual(got('wave'), [{ n: C.BOSS_EVERY, count: def.escorts + 1, boss: def.id }]); assert.ok(got('say').some((e) => e.line === 'boss_' + def.id) && !got('say').some((e) => e.line === 'wave' || e.line === 'boss'), 'called by the name of the boss, with the real host');
     const b = G.players.get(G.ents.wave.boss);
     assert.ok(b, 'G.ents.wave.boss is a player I know'); assert.deepEqual([b.boss, b.hpMax, b.hp, b.name, b.bot, b.foe, b.perk], [def.id, def.hp, def.hp, def.name.toUpperCase(), def.level, true, null]);
     assert.deepEqual(G.ents.wave.perks, { medic: 0, overclock: 0, plating: 0, siphon: 0 }); assert.equal(G.ents.wave.pick, 0);

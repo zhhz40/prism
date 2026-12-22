@@ -708,9 +708,10 @@ function spatial(lx, lz, lyaw, sx, sz, ref, out) {
 
 // ---------- announcer queue (pure logic) ----------
 const VO_STALE = 2.5, VO_GAP = 0.12, VO_REPEAT = 1.5, VO_MAX = 6;
-const VO_PRIO = { win: 3, lose: 3, draw: 3, double: 2, triple: 2, rampage: 2, unstoppable: 2, legendary: 2, first: 2, three: 2, two: 2, one: 2, go: 2 };
-const VO_AGE = { three: 0.6, two: 0.6, one: 0.6, go: 0.8 };      // countdown lines are worthless late
-/** One voice at a time; streak, countdown and result lines jump the queue; lines that waited too long are dropped. */
+const VO_PRIO = { win: 3, lose: 3, draw: 3, nade_near: 3, clutch: 3, flawless: 3, behind: 2, side_l: 2, side_r: 2, double: 2, triple: 2, rampage: 2, unstoppable: 2, legendary: 2, first: 2, three: 2, two: 2, one: 2, go: 2 };
+// countdown lines, warnings and calls about this very moment are worthless late
+const VO_AGE = { three: 0.6, two: 0.6, one: 0.6, go: 0.8, nade_near: 0.7, behind: 1, side_l: 1, side_r: 1, nade_out: 1, flash_out: 1 };
+/** One voice at a time; streak, countdown, warning and result lines jump the queue; lines that waited too long are dropped. */
 function makeAnnouncer() {
   return {
     q: [], until: 0, lastLine: '', lastAt: -9,

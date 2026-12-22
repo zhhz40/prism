@@ -1807,7 +1807,36 @@ a.sh-link svg { flex: none; }
     turret_up: "Turret online.",
     wave: "Next wave incoming.",
     wave_clear: "Wave cleared.",
-    last_life: "Last life. Make it count."
+    last_life: "Last life. Make it count.",
+    // said by the client itself (SPEC 13.17)
+    nade_near: "Grenade! Move!",
+    nade_out: "Grenade out!",
+    flash_out: "Flash out!",
+    behind: "Behind you!",
+    side_l: "On your left!",
+    side_r: "On your right!",
+    low_hp: "Health low. Take cover.",
+    low_hp_solo: "Health low.",
+    out: "You're out.",
+    last_alive: "You're the last one left.",
+    duel: "One left. Finish it.",
+    mate_down: "Teammate down.",
+    foe_down: "Enemy down.",
+    clutch: "Clutch!",
+    flawless: "Flawless!",
+    level_up: "Level up!",
+    boss_anvil: "Anvil incoming.",
+    boss_mauler: "Mauler incoming.",
+    boss_lancer: "Lancer incoming.",
+    boss_tempest: "Tempest incoming.",
+    boss_colossus: "Colossus incoming.",
+    boss_half: "Boss at half health.",
+    boss_next: "Boss wave next.",
+    perk_medic: "Medic online.",
+    perk_overclock: "Overclock online.",
+    perk_plating: "Plating online.",
+    perk_siphon: "Siphon online.",
+    overcharge: "Overcharge!"
   };
   var DROPS = {
     energy: { id: "energy", name: "Energy Cell", give: 4 },
@@ -7469,6 +7498,12 @@ a.sh-link svg { flex: none; }
   var SRC_NAME = { nade: "grenade", rocket: "rocket", strike: "airstrike", turret: "turret" };
   var HEAL_SHOW = 0.4;
   var HEAL_JUMP = 8;
+  var LOW_HP = 30;
+  var LOW_OK = 60;
+  var FLANK_GAP = 8;
+  var FLANK_SAME = 20;
+  var FLANK_VIEW = 50;
+  var FLANK_BACK = 120;
   var CHEST = 1.1;
   var own2 = (table, key2) => typeof key2 === "string" && Object.prototype.hasOwnProperty.call(table, key2) ? table[key2] : void 0;
   var r12 = (v) => Math.round(v * 10) / 10;
@@ -7631,7 +7666,22 @@ a.sh-link svg { flex: none; }
       spoke: false,
       settled: false,
       matchN: null,
-      healAt: -9
+      healAt: -9,
+      rIn: false,
+      rMost: 0,
+      rMates: 0,
+      rFoes: 0,
+      rOut: false,
+      rLast: false,
+      rDuel: false,
+      rHurt: false,
+      lowSaid: false,
+      flankAt: -99,
+      flankLine: null,
+      waveN: 0,
+      bossKind: null,
+      bossAt: -9,
+      halfFor: null
     });
     L.list.length = 0;
   }
@@ -7726,6 +7776,7 @@ a.sh-link svg { flex: none; }
     s.killedBy = null;
     s.guard = true;
     s.blindUntil = 0;
+    L.lowSaid = false;
     for (const id of s.slots) s.ammo[id] = myGun(id).mag;
     s.reloadUntil = 0;
     s.reloadDur = 0;
@@ -8411,6 +8462,7 @@ a.sh-link svg { flex: none; }
       if (up > HEAL_JUMP) L.healAt = -9;
       else if (up > 0 && stood) L.healAt = now;
       s.hp = p.hp;
+      if (s.hp >= LOW_OK) L.lowSaid = false;
     }
     s.guard = !!p.guard && now - s.lastShot > 0.5;
     s.shield = num2(p.shield);
@@ -8441,7 +8493,10 @@ a.sh-link svg { flex: none; }
     L.snapT = L.snapT > 0 && Math.abs(now - due2) < 0.25 ? Math.min(now, due2 + (now - due2) * 0.1) : now;
     if (Number.isFinite(m.left)) G.clock.left = m.left;
     if (m.score && typeof m.score === "object") G.teamScore = { 1: num2(+m.score[1]), 2: num2(+m.score[2]) };
-    if (Array.isArray(m.players)) readRoster(m.players);
+    if (Array.isArray(m.players)) {
+      readRoster(m.players);
+      callRound();
+    }
     const e = m.ents;
     if (e && typeof e === "object") G.ents = { turrets: things(e.turrets), drops: things(e.drops), zone: hasSpot(e.zone) ? e.zone : null, wave: cleanWave(e.wave) };
   }
@@ -8458,6 +8513,72 @@ a.sh-link svg { flex: none; }
       pick: clamp2(num2(w.pick), 0, PICK_S),
       chance: clamp2(num2(w.chance), 0, CHANCE.hold)
     };
+  }
+  var IN = { all: 0, mates: 0, foes: 0, people: 0 };
+  function countIn() {
+    let all = 0, mates = 0, foes = 0, people = 0;
+    for (let i = 0; i < L.list.length; i++) {
+      const v = L.list[i];
+      if (!v.alive) continue;
+      all++;
+      if (!v.isMe) {
+        if (v.foe) foes++;
+        else mates++;
+        if (!v.bot && !v.away) people++;
+      }
+    }
+    IN.all = all;
+    IN.mates = mates;
+    IN.foes = foes;
+    IN.people = people;
+    return IN;
+  }
+  var teamRound = () => (MODES[G.set.mode] || MODES.ffa).teams;
+  function callRound() {
+    if (!oneLife(G.set)) return;
+    const { all, mates, foes, people } = countIn(), here = G.self.alive;
+    if (here) L.rIn = true;
+    if (all > L.rMost) L.rMost = all;
+    if (mates > L.rMates) L.rMates = mates;
+    if (foes > L.rFoes) L.rFoes = foes;
+    if (G.phase !== "play" || !L.rIn) return;
+    const teams = teamRound();
+    if (!here) {
+      if (!L.rOut) {
+        L.rOut = true;
+        if (people > 0 && (teams ? mates > 0 && foes > 0 : foes > 1)) say2("out");
+      }
+      return;
+    }
+    if (teams && !L.rLast && L.rMates > 0 && mates === 0 && foes > 0) {
+      L.rLast = true;
+      say2("last_alive");
+    } else if (!L.rDuel && (teams ? L.rFoes > 1 && foes === 1 : L.rMost > 2 && all === 2)) {
+      L.rDuel = true;
+      say2("duel");
+    }
+  }
+  function callOut(to, mine2) {
+    const { all, mates, foes } = countIn();
+    if (!to.foe) {
+      if (mates > 0 && foes > 0) say2("mate_down");
+    } else if (!mine2 && (teamRound() ? foes > 1 : all > 2)) say2("foe_down");
+  }
+  function callHurt(e, fromYaw, hp, now) {
+    if (hp < LOW_HP && !L.lowSaid) {
+      L.lowSaid = true;
+      say2(G.set.mode === "horde" || G.noHeal ? "low_hp_solo" : "low_hp");
+      return;
+    }
+    const by = e.by === G.meId ? null : G.players.get(e.by);
+    if (!by || !own2(WEAPONS, e.src) || G.world === "ar" && !by.bot || now - L.flankAt < FLANK_GAP) return;
+    const rel2 = angDiff(fromYaw, G.self.yaw), off = Math.abs(rel2);
+    if (off < FLANK_VIEW) return;
+    const line = off >= FLANK_BACK ? "behind" : rel2 > 0 ? "side_r" : "side_l";
+    if (line === L.flankLine && now - L.flankAt < FLANK_SAME) return;
+    L.flankAt = now;
+    L.flankLine = line;
+    say2(line);
   }
   function readRoster(players) {
     const mark = ++L.mark;
@@ -8612,8 +8733,15 @@ a.sh-link svg { flex: none; }
       s.lastDamageYaw = fromYaw;
       L.healAt = -9;
       rumble(amt >= 30 ? 90 : 45);
+      if (amt > 0 || absorbed > 0) L.rHurt = true;
     }
     bus.emit("damage", { to: e.to, by: e.by == null ? null : e.by, amt, src: e.src, zone, hp, absorbed, me: isMe, mine: mine2, fromYaw });
+    if (isMe) {
+      if (hp > 0) callHurt(e, fromYaw, hp, now);
+    } else if (v && v.boss && hp > 0 && hp <= v.hpMax / 2 && L.halfFor !== e.to) {
+      L.halfFor = e.to;
+      say2("boss_half");
+    }
     if (mine2 && !isMe) confirmHit(e.to, zone, Math.max(amt, absorbed), hp <= 0);
   }
   function onKill(e) {
@@ -8628,6 +8756,7 @@ a.sh-link svg { flex: none; }
     }
     if (isMe) die(now, mine2 ? "your own " + (what || "shot") : byName);
     bus.emit("kill", { by: e.by == null ? null : e.by, to: e.to, src: e.src, head, streak, assists: Array.isArray(e.assists) ? e.assists : [], first, mine: mine2, me: isMe, byName, toName });
+    if (!isMe && to && oneLife(G.set) && G.phase === "play" && L.rIn && G.self.alive) callOut(to, mine2);
     if (!mine2 || isMe) return;
     if (!(L.confirmTo === e.to && L.confirmKill && now - L.confirmAt < 0.3)) confirmHit(e.to, head ? "head" : "body", 0, true);
     const step2 = STREAKS.find((q) => q.n === streak);
@@ -8675,6 +8804,14 @@ a.sh-link svg { flex: none; }
     if (!own2(GADGETS, e.g)) return;
     const at = (a) => vec3(a) ? a : null, n = (v) => Number.isFinite(v) ? v : null;
     bus.emit("gadget", { by: e.by, g: e.g, from: at(e.from), to: at(e.to), dur: n(e.dur), d: at(e.d), speed: n(e.speed), maxT: n(e.maxT), mine: e.by === G.meId });
+    if (e.by === G.meId) {
+      if (e.g === "nade") say2("nade_out");
+      else if (e.g === "flash") say2("flash_out");
+      return;
+    }
+    if (e.g !== "nade" || !vec3(e.to) || G.phase !== "play" || !G.self.alive) return;
+    const by = G.players.get(e.by);
+    if (!(by && !by.foe) && dist2(G.self.x, G.self.z, e.to[0], e.to[2]) < GADGETS.nade.radius) say2("nade_near");
   }
   function onBoom(e) {
     if (!vec3(e.p)) return;
@@ -8695,7 +8832,10 @@ a.sh-link svg { flex: none; }
   }
   function onDrop(e) {
     const isMe = e.by != null && e.by === G.meId;
-    if (isMe && e.op === "pick" && e.kind === "overcharge") G.self.overcharge = DROPS.overcharge.dur;
+    if (isMe && e.op === "pick" && e.kind === "overcharge") {
+      G.self.overcharge = DROPS.overcharge.dur;
+      say2("overcharge");
+    }
     bus.emit("drop", { op: e.op, id: e.id, kind: e.kind, x: num2(e.x), z: num2(e.z), eta: num2(e.eta), by: e.by == null ? null : e.by, me: isMe });
   }
   function onZone(e) {
@@ -8704,7 +8844,10 @@ a.sh-link svg { flex: none; }
   }
   function onWave(e) {
     const boss = e.boss == null ? null : bossOf(e.boss);
-    bus.emit("wave", { n: num2(e.n), count: num2(e.count), boss: boss ? boss.id : null });
+    L.waveN = num2(e.n);
+    L.bossKind = boss ? boss.id : null;
+    L.bossAt = G.now;
+    bus.emit("wave", { n: L.waveN, count: num2(e.count), boss: L.bossKind });
   }
   function onPerk(e) {
     const out = { op: e.op, ids: [], id: null, by: null, at: null, mine: false };
@@ -8732,6 +8875,7 @@ a.sh-link svg { flex: none; }
       out.mine = out.by !== null && out.by === G.meId;
     } else if (e.op !== "gone") return;
     bus.emit("perk", out);
+    if (out.mine && out.id && own2(LINES, "perk_" + out.id)) say2("perk_" + out.id);
   }
   function onChance2(e) {
     if (G.role !== "solo") return;
@@ -8753,7 +8897,10 @@ a.sh-link svg { flex: none; }
   }
   var forMe = (to) => to == null || to === G.meId || to === "t" + myTeam();
   function onSay(e) {
-    if (forMe(e.to)) say2(e.line);
+    if (!forMe(e.to)) return;
+    const named = e.line === "boss" && L.bossKind && G.now - L.bossAt < 1 ? "boss_" + L.bossKind : null;
+    say2(named && own2(LINES, named) ? named : e.line);
+    if (e.line === "wave_clear" && L.waveN > 0 && (L.waveN + 1) % BOSS_EVERY === 0) say2("boss_next");
   }
   function onEnergy(e) {
     if (e.id === G.meId) bus.emit("energy", { amt: num2(e.amt), why: e.why });
@@ -8853,6 +9000,10 @@ a.sh-link svg { flex: none; }
     for (let i = 0; i < L.list.length; i++) L.list[i].speed = 0;
     setPhase("end");
     bus.emit("result", { result: G.result });
+    if (outcome2 === "win" && oneLife(G.set) && L.rIn && G.self.alive) {
+      if (L.rLast) say2("clutch");
+      else if (!L.rHurt && L.rMost > 1) say2("flawless");
+    }
     say2(outcome2);
   }
   var HANDLERS = Object.assign(/* @__PURE__ */ Object.create(null), { welcome: onWelcome, kick: onKick, lobby: onLobby, phase: onPhase2, snap: onSnap, ev: onEv, end: onEnd });
@@ -13774,7 +13925,7 @@ void main() { gl_FragColor = vec4(vCol * texture2D(tGlow, vUv).r, 1.0); }`;
   var FAR2 = 40;
   var GRACE = 0.3;
   var WHOLE = 1.5;
-  var IN = 18;
+  var IN2 = 18;
   var OUT = 7;
   var TURN = 16;
   function headPoint(box2, w, h3, out) {
@@ -13849,7 +14000,7 @@ void main() { gl_FragColor = vec4(vCol * texture2D(tGlow, vUv).r, 1.0); }`;
         S2.liveAt = now;
       }
       const hold = live4 || Lock.id !== null && now - S2.liveAt < GRACE;
-      Lock.k = S2.has && cam2 ? damp(Lock.k, hold ? 1 : 0, hold ? IN : OUT, dt) : 0;
+      Lock.k = S2.has && cam2 ? damp(Lock.k, hold ? 1 : 0, hold ? IN2 : OUT, dt) : 0;
       if (!hold && Lock.k < 0.02) {
         Lock.id = null;
         Lock.k = 0;
@@ -23250,6 +23401,35 @@ void main() {
   STREAKS.forEach((s) => {
     STREAK_LINES[s.line] = 1;
   });
+  var SPOKEN_ONLY = { ...STREAK_LINES };
+  [
+    "three",
+    "two",
+    "one",
+    "go",
+    "perk",
+    "nade_near",
+    "nade_out",
+    "flash_out",
+    "out",
+    "behind",
+    "side_l",
+    "side_r",
+    "low_hp_solo",
+    "mate_down",
+    "foe_down",
+    "overcharge",
+    "clutch",
+    "flawless"
+  ].forEach((l) => {
+    SPOKEN_ONLY[l] = 1;
+  });
+  BOSSES.forEach((b) => {
+    SPOKEN_ONLY["boss_" + b.id] = 1;
+  });
+  PERK_IDS.forEach((id) => {
+    SPOKEN_ONLY["perk_" + id] = 1;
+  });
   var own4 = (o, k) => typeof k === "string" && Object.prototype.hasOwnProperty.call(o, k) ? o[k] : null;
   var hex2 = (int2) => "#" + ("00000" + (int2 >>> 0).toString(16)).slice(-6);
   var SYM = {
@@ -23847,7 +24027,7 @@ void main() {
   function onSay2(e) {
     if (!live2() || !e) return;
     const line = e.line;
-    if (line === "three" || line === "two" || line === "one" || line === "go" || line === "perk" || STREAK_LINES[line]) return;
+    if (SPOKEN_ONLY[line]) return;
     const text = e.text || LINES[line];
     if (!text) return;
     put4(el.say, text.replace(/[.!]+$/, ""));
@@ -24642,12 +24822,12 @@ void main() {
   }
   function tickScore(s) {
     const mode3 = G.set.mode, m = MODES[mode3] || MODES.ffa;
-    if (S6.one) countIn();
+    if (S6.one) countIn2();
     if (mode3 === "horde") scoreHorde(s);
     else if (m.teams) scoreTeam(m, mode3 === "zone");
     else scoreFfa(m);
   }
-  function countIn() {
+  function countIn2() {
     let n = 0, a = 0, b = 0, sa = 0, sb = 0;
     for (let i = 0; i < plist.length; i++) {
       const p = plist[i], t = p.team | 0;
@@ -27717,6 +27897,13 @@ void main() {
     } catch (e) {
     }
   }
+  function voice(line) {
+    try {
+      const a = ctx6.mods && ctx6.mods.Sound;
+      if (a && typeof a.say === "function") a.say(line);
+    } catch (e) {
+    }
+  }
   function support() {
     if (S9.sup && S9.clock - S9.supAt < 2) return S9.sup;
     let s = null;
@@ -29483,7 +29670,10 @@ void main() {
     E.up.classList.remove("sc-pop");
     void E.up.offsetWidth;
     E.up.classList.add("sc-pop");
-    if (!quiet) sfx("level_up");
+    if (!quiet) {
+      sfx("level_up");
+      voice("level_up");
+    }
   }
   var COUNT_S = 0.8;
   var TICK_S = 0.075;
@@ -30816,8 +31006,8 @@ void main() {
   var VO_GAP = 0.12;
   var VO_REPEAT = 1.5;
   var VO_MAX = 6;
-  var VO_PRIO = { win: 3, lose: 3, draw: 3, double: 2, triple: 2, rampage: 2, unstoppable: 2, legendary: 2, first: 2, three: 2, two: 2, one: 2, go: 2 };
-  var VO_AGE = { three: 0.6, two: 0.6, one: 0.6, go: 0.8 };
+  var VO_PRIO = { win: 3, lose: 3, draw: 3, nade_near: 3, clutch: 3, flawless: 3, behind: 2, side_l: 2, side_r: 2, double: 2, triple: 2, rampage: 2, unstoppable: 2, legendary: 2, first: 2, three: 2, two: 2, one: 2, go: 2 };
+  var VO_AGE = { three: 0.6, two: 0.6, one: 0.6, go: 0.8, nade_near: 0.7, behind: 1, side_l: 1, side_r: 1, nade_out: 1, flash_out: 1 };
   function makeAnnouncer() {
     return {
       q: [],

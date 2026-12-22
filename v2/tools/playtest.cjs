@@ -1147,7 +1147,8 @@ const SC = {
     });
     const w0 = await page.evaluate(() => { const G = window.__pt.G, v = G.players.get(G.ents.wave.boss); return { wave: window.__t.waves[0], says: window.__t.says.map((q) => q.line), boss: v ? { id: v.id, boss: v.boss, hp: v.hp, hpMax: v.hpMax, name: v.name, bot: v.bot } : null, ents: G.ents.wave }; });
     s.check('wave 5 is a boss wave: the event names the boss and its escorts', up && w0.wave && w0.wave.n === 5 && w0.wave.boss === B.id && w0.wave.count === 1 + B.escorts, w0.wave);
-    s.check('the announcer says "boss", not "wave"', w0.says.includes('boss') && !w0.says.includes('wave'), w0.says);
+    // SPEC 13.17: the boss wave is called by the name of its boss, once, and not as an ordinary wave
+    s.check('the announcer calls the boss by its name, not "boss" or "wave"', w0.says.includes('boss_' + B.id) && !w0.says.includes('boss') && !w0.says.includes('wave'), w0.says);
     s.check('the boss is in the snapshot with its health', !!w0.boss && w0.boss.boss === B.id && w0.boss.hpMax === B.hp && w0.boss.hp > B.hp * 0.9 && w0.boss.name === B.name.toUpperCase() && w0.ents.boss === w0.boss.id, w0.boss);
     // The hook skipped four waves, and with them the energy they pay (2 a wave): I hold what I would by now, and
     // raise a shield for the look at the boss.
@@ -1199,7 +1200,7 @@ const SC = {
     await s.shot(page, 'upgrades');
     const want = ['plating', 'overclock'].find((k) => kinds.includes(k)), tgt = offer.targets.find((q) => q.perk === want);
     s.check('Plating or Overclock is on offer (three of four always hold one of them)', !!tgt, kinds);
-    const before = await page.evaluate(() => { const pt = window.__pt, h = pt.mods.Host.H.players.get(pt.G.meId); return { kills: window.__t.kills.length, hits: window.__t.mine.hits, k: h.k, score: h.score, energy: h.energy, shield: h.shield, armor: h.armor || 0, dmgEv: window.__t.ev.damage || 0 }; });
+    const before = await page.evaluate(() => { const pt = window.__pt, h = pt.mods.Host.H.players.get(pt.G.meId); return { kills: window.__t.kills.length, hits: window.__t.mine.hits, k: h.k, score: h.score, energy: h.energy, energyT: h.energyT, shield: h.shield, armor: h.armor || 0, dmgEv: window.__t.ev.damage || 0 }; });
     const took = tgt ? await page.evaluate(async (id) => {
       const pt = window.__pt, G = pt.G;
       for (let i = 0; i < 60 && !window.__t.perks.some((q) => q.op === 'take'); i++) {
@@ -1212,8 +1213,11 @@ const SC = {
     }, tgt.id) : null;
     s.check('a shot at one takes it (event perk take, mine)', !!took && took.id === want && took.mine === true && Array.isArray(took.at) && took.at.length === 3, took);
     await sleep(600);
-    const aft = await page.evaluate(([want2, ids]) => { const pt = window.__pt, G = pt.G, h = pt.mods.Host.H.players.get(G.meId), chip = document.querySelector('#hudPerks .h-perk[data-perk="' + want2 + '"]'), cs = chip ? getComputedStyle(chip) : null, r = chip ? chip.getBoundingClientRect() : null; return { kills: window.__t.kills.length, k: h.k, score: h.score, energy: h.energy, left: ids.filter((id) => G.players.has(id)).length, perks: G.ents.wave.perks, pick: G.ents.wave.pick, picking: document.getElementById('hud').classList.contains('picking'), chip: !!cs && cs.display !== 'none' && r.width > 10, chipText: chip ? chip.textContent.trim() : null, others: [...document.querySelectorAll('#hudPerks .h-perk')].filter((e) => e.dataset.perk !== want2 && getComputedStyle(e).display !== 'none').length, banner: window.__t.text('#hudBanner'), bannerOn: +getComputedStyle(document.getElementById('hudBanner')).opacity > 0.3 }; }, [want, offer.ids]);
-    s.check('taking it is no tag: no kill, no score, no energy', aft.kills === before.kills && aft.k === before.k && aft.score === before.score && aft.energy === before.energy, [before, aft]);
+    const aft = await page.evaluate(([want2, ids]) => { const pt = window.__pt, G = pt.G, h = pt.mods.Host.H.players.get(G.meId), chip = document.querySelector('#hudPerks .h-perk[data-perk="' + want2 + '"]'), cs = chip ? getComputedStyle(chip) : null, r = chip ? chip.getBoundingClientRect() : null; return { kills: window.__t.kills.length, k: h.k, score: h.score, energy: h.energy, energyT: h.energyT, left: ids.filter((id) => G.players.has(id)).length, perks: G.ents.wave.perks, pick: G.ents.wave.pick, picking: document.getElementById('hud').classList.contains('picking'), chip: !!cs && cs.display !== 'none' && r.width > 10, chipText: chip ? chip.textContent.trim() : null, others: [...document.querySelectorAll('#hudPerks .h-perk')].filter((e) => e.dataset.perk !== want2 && getComputedStyle(e).display !== 'none').length, banner: window.__t.text('#hudBanner'), bannerOn: +getComputedStyle(document.getElementById('hudBanner')).opacity > 0.3 }; }, [want, offer.ids]);
+    // Energy also comes with time (+1 every RULES.energyEvery s alive): the host's own timer says whether that fell in
+    // between (it starts again from 0 when it pays), so the count is exact whenever the take happens.
+    const ticked = aft.energyT < before.energyT ? 1 : 0;
+    s.check('taking it is no tag: no kill, no score, no energy for it', aft.kills === before.kills && aft.k === before.k && aft.score === before.score && aft.energy === before.energy + ticked, [before, aft, ticked]);
     s.check('all three targets leave and the pick is over', aft.left === 0 && aft.pick === 0 && !aft.picking, aft);
     s.check('the HUD names what was taken and what it does', !!want && aft.bannerOn && (aft.banner || '').toLowerCase().includes(K.PERKS[want].name.toLowerCase()) && (aft.banner || '').includes(K.PERKS[want].text), aft.banner);
     s.check('its chip appears in #hudPerks', !!want && aft.chip && (aft.chipText || '').toLowerCase().includes(K.PERKS[want].name.toLowerCase()) && aft.others === 0 && aft.perks[want] === 1, [aft.chipText, aft.perks, aft.others]);
@@ -1225,7 +1229,7 @@ const SC = {
     if (want === 'plating') {
       await sleep(500);
       const pl = await page.evaluate(() => { const pt = window.__pt, h = pt.mods.Host.H.players.get(pt.G.meId); return { armor: h.armor, hostShield: h.shield, shield: pt.G.self.shield, hud: window.__t.text('#hudShieldN') }; });
-      s.check('Plating is real: +30 armor as the next wave starts', before.shield === 0 && pl.armor === K.PERKS.plating.armor && pl.hostShield > 0 && pl.shield > 0, [before.shield, pl]);
+      s.check('Plating is real: +30 armor as the next wave starts', before.armor === 0 && pl.armor === K.PERKS.plating.armor && pl.hostShield >= pl.armor && pl.shield >= pl.armor, [before.armor, before.shield, pl]);
       s.notes.push('plating: ' + JSON.stringify(pl));
     } else if (want === 'overclock') {
       const oc = await page.evaluate(async () => {

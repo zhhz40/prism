@@ -496,6 +496,17 @@ async function behaviour(browser, url, w, h) {
   r = await D(() => document.querySelector('#hudBanner b').textContent); check(g, 'an unknown upgrade id is ignored', r === 'Plating', r);
   await D(() => { window.__demo.bus.emit('perk', { op: 'gone' }); }); await frames(page, 2);
   r = await q('#hudSay'); check(g, 'nobody took one: the line says so', r.text === 'No upgrade taken', r.text);
+  await D(() => { const d = window.__demo; for (const l of ['nade_near', 'out']) d.bus.emit('say', { line: l, text: d.C.LINES[l] }); }); await frames(page, 2);
+  r = await q('#hudSay'); check(g, 'a grenade warning and "out" are spoken only: the alert and the card already say them', r.text === 'No upgrade taken', r.text);
+  // SPEC 13.17: what the screen already shows (banner, arc, feed, button, bar) is not written out a second time
+  await D(() => { const d = window.__demo; for (const l of ['nade_out', 'flash_out', 'behind', 'side_l', 'side_r', 'low_hp_solo', 'mate_down', 'foe_down', 'overcharge', 'boss_anvil', 'boss_colossus', 'perk_medic', 'perk_siphon', 'clutch', 'flawless']) d.bus.emit('say', { line: l, text: d.C.LINES[l] }); }); await frames(page, 2);
+  r = await q('#hudSay'); check(g, 'calls the screen already shows are spoken only', r.text === 'No upgrade taken', r.text);
+  for (const [l, want] of [['low_hp', 'Health low. Take cover'], ['boss_half', 'Boss at half health'], ['boss_next', 'Boss wave next'], ['duel', 'One left. Finish it']]) {
+    await D((line) => { const d = window.__demo; d.bus.emit('say', { line, text: d.C.LINES[line] }); }, l); await frames(page, 2);
+    r = await q('#hudSay'); check(g, 'news the screen does not show is written too: ' + l, r.text === want, r.text);
+  }
+  await D(() => { const d = window.__demo; d.bus.emit('say', { line: 'last_alive', text: d.C.LINES.last_alive }); }); await frames(page, 2);
+  r = await q('#hudSay'); check(g, 'the last one of a side reads it as well as hears it', r.text === "You're the last one left", r.text);
   const perks = () => D(() => { const d = window.__demo; return { shown: d.shown(document.getElementById('hudPerks')), on: Array.from(document.querySelectorAll('#hudPerks .h-perk.is-on')).map((n) => n.dataset.perk + ':' + n.querySelector('span').textContent + ':' + n.querySelector('b').textContent).join(' '),
     vis: Array.from(document.querySelectorAll('#hudPerks .h-perk')).filter(d.shown).length }; });
   await sleep(320); r = await perks();

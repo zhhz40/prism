@@ -2,7 +2,7 @@
 // The whole DOM is built once inside #hud; update() then writes only the values that changed.
 // Input reads the controls through [data-act] (fire | ads | reload | swap | pause | board | g:<gadget>) and #stickZone.
 import { WEAPONS, GADGETS, GADGET_IDS, MODES, MODE_IDS, RULES, TEAM, HOSTILE, FRIENDLY, DROPS, BOT_LEVELS, LINES, STREAKS, MARKS, BOOSTS,
-  END_MOMENT, oneLife, bossOf, PERKS, PERK_IDS, PICK_S, SIMPLE_GADGET } from '../core/const.js';
+  END_MOMENT, oneLife, bossOf, BOSSES, PERKS, PERK_IDS, PICK_S, SIMPLE_GADGET } from '../core/const.js';
 import { G, isFoe, gunOf } from '../core/state.js';
 import { CASH } from '../core/economy.js';
 import { bus } from '../core/bus.js';
@@ -26,6 +26,13 @@ const DROP_ICON = { energy: 'bolt', health: 'plus', overcharge: 'over' };
 const ORD = ['', '1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th', '9th', '10th', '11th', '12th'];
 const CARD = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
 const STREAK_LINES = {}; STREAKS.forEach((s) => { STREAK_LINES[s.line] = 1; });
+// Announcer lines that are only heard (SPEC 13.17): the screen already shows them - the count, a banner (streak, boss,
+// upgrade, pick), the grenade alert, the hit arc, the feed, the "tagged by" card, the drop note, the health bar.
+const SPOKEN_ONLY = { ...STREAK_LINES };
+['three', 'two', 'one', 'go', 'perk', 'nade_near', 'nade_out', 'flash_out', 'out', 'behind', 'side_l', 'side_r', 'low_hp_solo', 'mate_down',
+  'foe_down', 'overcharge', 'clutch', 'flawless'].forEach((l) => { SPOKEN_ONLY[l] = 1; });
+BOSSES.forEach((b) => { SPOKEN_ONLY['boss_' + b.id] = 1; });
+PERK_IDS.forEach((id) => { SPOKEN_ONLY['perk_' + id] = 1; });
 const own = (o, k) => (typeof k === 'string' && Object.prototype.hasOwnProperty.call(o, k) ? o[k] : null);
 const hex = (int) => '#' + ('00000' + (int >>> 0).toString(16)).slice(-6);
 
@@ -399,7 +406,7 @@ function banner(text, sub) { put(el.bannerB, text); put(el.bannerI, sub); play(e
 function onSay(e) {
   if (!live() || !e) return;
   const line = e.line;
-  if (line === 'three' || line === 'two' || line === 'one' || line === 'go' || line === 'perk' || STREAK_LINES[line]) return;   // 'perk': the pick banner says it
+  if (SPOKEN_ONLY[line]) return;
   const text = e.text || LINES[line]; if (!text) return;
   put(el.say, text.replace(/[.!]+$/, '')); play(el.say, KF.line, 2400, 'linear');
 }

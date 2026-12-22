@@ -2,7 +2,7 @@
 // G state and bus events. No DOM and no three.js: this file runs in Node for tests. Contract: SPEC.md 6.4, 4, 5, 7.
 import {
   VERSION, TICK_HZ, EYE, BODY_R, BODY_H, HEAD_Y, HEAD_R, RULES, WEAPONS, DEFAULT_SLOTS, GADGETS, MODES, STREAKS, LINES,
-  DROPS, SKINS, BEAM_IDS, BOOSTS, MARKS, PERKS, PERK_IDS, PICK_S, CHANCE, END_MOMENT, SIMPLE_GADGET, gunAt, levelForXp, livesOf, noHeal, bossOf,
+  DROPS, SKINS, BEAM_IDS, BOOSTS, MARKS, PERKS, PERK_IDS, PICK_S, CHANCE, END_MOMENT, SIMPLE_GADGET, gunAt, levelForXp, livesOf, oneLife, noHeal, bossOf, BOSS_EVERY,
   spaceOf,
 } from '../core/const.js';
 import * as RealArena from '../core/arena.js';
@@ -39,6 +39,10 @@ const SNAP_FLAG = ['ads', 'alive', 'guard', 'over', 'away'];
 const SRC_NAME = { nade: 'grenade', rocket: 'rocket', strike: 'airstrike', turret: 'turret' };
 const HEAL_SHOW = 0.4;            // G.self.healing stays on this long after my health last grew (s)
 const HEAL_JUMP = 8;              // more health than this between two snapshots is a med kit or a respawn, not healing
+// the announcer's own calls (SPEC 13.17)
+const LOW_HP = 30, LOW_OK = 60;   // "health low" below the first, said again only after health was back at the second
+const FLANK_GAP = 8, FLANK_SAME = 20;                     // s between two calls, and before the same side is called again
+const FLANK_VIEW = 50, FLANK_BACK = 120;                  // degrees off my view: seen / to a side / behind
 const CHEST = 1.1;                // where a body is hit when nobody says where (m up)
 
 const own = (table, key) => (typeof key === 'string' && Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined);
@@ -196,6 +200,8 @@ function resetRound() {
     placed: false, drift: 0, arLive: false, snapT: 0, sendAt: 0, counted: 0, cdAt: null, gadgetAt: -9, energyHold: 0, noteAt: -9,
     victim: null, victimAt: -9, victimW: '', boomAt: -9, boomX: 0, boomZ: 0, confirmTo: null, confirmAt: -9, confirmKill: false,
     headshot: false, spoke: false, settled: false, matchN: null, healAt: -9,
+    rIn: false, rMost: 0, rMates: 0, rFoes: 0, rOut: false, rLast: false, rDuel: false, rHurt: false,
+    lowSaid: false, flankAt: -99, flankLine: null, waveN: 0, bossKind: null, bossAt: -9, halfFor: null,
   });
   L.list.length = 0;
 }
@@ -271,7 +277,7 @@ function place(x, z, yaw) {
 
 function revive() {
   const s = G.self;
-  s.alive = true; s.hp = RULES.hp; s.respawnAt = 0; s.killedBy = null; s.guard = true; s.blindUntil = 0;
+  s.alive = true; s.hp = RULES.hp; s.respawnAt = 0; s.killedBy = null; s.guard = true; s.blindUntil = 0; L.lowSaid = false;
   for (const id of s.slots) s.ammo[id] = myGun(id).mag;
   s.reloadUntil = 0; s.reloadDur = 0; s.nextFire = 0; s.ads = 0; s.adsOn = false; s.kickPitch = 0; s.kickYaw = 0;
   L.healAt = -9;
@@ -776,6 +782,7 @@ function syncSelf(p) {
     const up = p.hp - s.hp;                                        // healing comes in small steps; a jump is a med kit
     if (up > HEAL_JUMP) L.healAt = -9; else if (up > 0 && stood) L.healAt = now;
     s.hp = p.hp;
+    if (s.hp >= LOW_OK) L.lowSaid = false;
   }
   s.guard = !!p.guard && now - s.lastShot > 0.5;                   // my own shot ends the guard before the host says so
   s.shield = num(p.shield);
@@ -799,7 +806,7 @@ function onSnap(m) {
   L.snapT = L.snapT > 0 && Math.abs(now - due) < 0.25 ? Math.min(now, due + (now - due) * 0.1) : now;
   if (Number.isFinite(m.left)) G.clock.left = m.left;
   if (m.score && typeof m.score === 'object') G.teamScore = { 1: num(+m.score[1]), 2: num(+m.score[2]) };
-  if (Array.isArray(m.players)) readRoster(m.players);
+  if (Array.isArray(m.players)) { readRoster(m.players); callRound(); }
   const e = m.ents;                                                // after the roster: the wave names its boss by player id
   if (e && typeof e === 'object') G.ents = { turrets: things(e.turrets), drops: things(e.drops), zone: hasSpot(e.zone) ? e.zone : null, wave: cleanWave(e.wave) };
 }
@@ -813,6 +820,61 @@ function cleanWave(w) {
   return { n: Math.max(0, num(w.n)), left: Math.max(0, num(w.left)), next: Math.max(0, num(w.next)),
     boss: typeof w.boss === 'string' && G.players.has(w.boss) ? w.boss : null, perks, pick: clamp(num(w.pick), 0, PICK_S),
     chance: clamp(num(w.chance), 0, CHANCE.hold) };
+}
+
+const IN = { all: 0, mates: 0, foes: 0, people: 0 };
+/** Who is still in, by what the roster says: everyone, my side without me, the others; and how many of them other
+ *  than me are people at their phones (a round goes on only while one is: drones do not play on by themselves). */
+function countIn() {
+  let all = 0, mates = 0, foes = 0, people = 0;
+  for (let i = 0; i < L.list.length; i++) {
+    const v = L.list[i]; if (!v.alive) continue;
+    all++; if (!v.isMe) { if (v.foe) foes++; else mates++; if (!v.bot && !v.away) people++; }
+  }
+  IN.all = all; IN.mates = mates; IN.foes = foes; IN.people = people;
+  return IN;
+}
+const teamRound = () => (MODES[G.set.mode] || MODES.ffa).teams;
+/** One-life rounds, the moments worth a word (SPEC 13.17): each is said once a round, and only from what the host's
+ *  roster says of who is still in. "Out" is said when the round goes on without me; when it ends the verdict says it.
+ *  "One left" is the other side down to its last one, or a free-for-all down to two. */
+function callRound() {
+  if (!oneLife(G.set)) return;
+  const { all, mates, foes, people } = countIn(), here = G.self.alive;
+  if (here) L.rIn = true;                                          // in from the start of the round, not come in late
+  if (all > L.rMost) L.rMost = all;
+  if (mates > L.rMates) L.rMates = mates;
+  if (foes > L.rFoes) L.rFoes = foes;
+  if (G.phase !== 'play' || !L.rIn) return;
+  const teams = teamRound();
+  if (!here) {
+    if (!L.rOut) { L.rOut = true; if (people > 0 && (teams ? mates > 0 && foes > 0 : foes > 1)) say('out'); }
+    return;
+  }
+  if (teams && !L.rLast && L.rMates > 0 && mates === 0 && foes > 0) { L.rLast = true; say('last_alive'); }
+  else if (!L.rDuel && (teams ? L.rFoes > 1 && foes === 1 : L.rMost > 2 && all === 2)) { L.rDuel = true; say('duel'); }
+}
+/** One-life rounds: someone else went out and the round is still open (the last one of a side and "one left" have
+ *  their own lines, my own tag has the hit marker and the feed). */
+function callOut(to, mine) {
+  const { all, mates, foes } = countIn();
+  if (!to.foe) { if (mates > 0 && foes > 0) say('mate_down'); }
+  else if (!mine && (teamRound() ? foes > 1 : all > 2)) say('foe_down');
+}
+/** Hurt and still standing: "health low" once until I am well again; and where a shot came from when it came from
+ *  outside my view - only from someone whose place is sure (on the range anyone, in the real world a drone: a
+ *  friend's place there is a GPS guess), at most every FLANK_GAP seconds and the same side not twice in FLANK_SAME. */
+function callHurt(e, fromYaw, hp, now) {
+  // "take cover" only where cover heals: not in Last Stand, not in the final minute against people
+  if (hp < LOW_HP && !L.lowSaid) { L.lowSaid = true; say(G.set.mode === 'horde' || G.noHeal ? 'low_hp_solo' : 'low_hp'); return; }
+  const by = e.by === G.meId ? null : G.players.get(e.by);
+  if (!by || !own(WEAPONS, e.src) || (G.world === 'ar' && !by.bot) || now - L.flankAt < FLANK_GAP) return;
+  const rel = U.angDiff(fromYaw, G.self.yaw), off = Math.abs(rel);
+  if (off < FLANK_VIEW) return;
+  const line = off >= FLANK_BACK ? 'behind' : rel > 0 ? 'side_r' : 'side_l';
+  if (line === L.flankLine && now - L.flankAt < FLANK_SAME) return;       // told already: it is news once
+  L.flankAt = now; L.flankLine = line;
+  say(line);
 }
 
 function readRoster(players) {
@@ -927,8 +989,11 @@ function onDmg(e) {
   if (isMe) {
     s.hp = hp; s.shield = Math.max(0, s.shield - absorbed); s.lastDamageAt = now; s.lastDamageYaw = fromYaw; L.healAt = -9;
     rumble(amt >= 30 ? 90 : 45);
+    if (amt > 0 || absorbed > 0) L.rHurt = true;
   }
   bus.emit('damage', { to: e.to, by: e.by == null ? null : e.by, amt, src: e.src, zone, hp, absorbed, me: isMe, mine, fromYaw });
+  if (isMe) { if (hp > 0) callHurt(e, fromYaw, hp, now); }
+  else if (v && v.boss && hp > 0 && hp <= v.hpMax / 2 && L.halfFor !== e.to) { L.halfFor = e.to; say('boss_half'); }
   if (mine && !isMe) confirmHit(e.to, zone, Math.max(amt, absorbed), hp <= 0);
 }
 
@@ -940,6 +1005,7 @@ function onKill(e) {
   if (to) { to.alive = false; to.hp = 0; to.diedAt = now; }
   if (isMe) die(now, mine ? 'your own ' + (what || 'shot') : byName);
   bus.emit('kill', { by: e.by == null ? null : e.by, to: e.to, src: e.src, head, streak, assists: Array.isArray(e.assists) ? e.assists : [], first, mine, me: isMe, byName, toName });
+  if (!isMe && to && oneLife(G.set) && G.phase === 'play' && L.rIn && G.self.alive) callOut(to, mine);
   if (!mine || isMe) return;
   if (!(L.confirmTo === e.to && L.confirmKill && now - L.confirmAt < 0.3)) confirmHit(e.to, head ? 'head' : 'body', 0, true);
   const step = STREAKS.find((q) => q.n === streak);
@@ -974,6 +1040,12 @@ function onGadget(e) {
   if (!own(GADGETS, e.g)) return;
   const at = (a) => (vec3(a) ? a : null), n = (v) => (Number.isFinite(v) ? v : null);     // each gadget fills in its own fields
   bus.emit('gadget', { by: e.by, g: e.g, from: at(e.from), to: at(e.to), dur: n(e.dur), d: at(e.d), speed: n(e.speed), maxT: n(e.maxT), mine: e.by === G.meId });
+  // SPEC 13.17: my own grenade or flash is called as it leaves my hand; a grenade that is not mine or a friend's and
+  // will land on me is shouted (the HUD shows it too)
+  if (e.by === G.meId) { if (e.g === 'nade') say('nade_out'); else if (e.g === 'flash') say('flash_out'); return; }
+  if (e.g !== 'nade' || !vec3(e.to) || G.phase !== 'play' || !G.self.alive) return;
+  const by = G.players.get(e.by);
+  if (!(by && !by.foe) && U.dist2(G.self.x, G.self.z, e.to[0], e.to[2]) < GADGETS.nade.radius) say('nade_near');
 }
 function onBoom(e) {
   if (!vec3(e.p)) return;
@@ -992,14 +1064,18 @@ function onTurret(e) {
 }
 function onDrop(e) {
   const isMe = e.by != null && e.by === G.meId;
-  if (isMe && e.op === 'pick' && e.kind === 'overcharge') G.self.overcharge = DROPS.overcharge.dur;
+  if (isMe && e.op === 'pick' && e.kind === 'overcharge') { G.self.overcharge = DROPS.overcharge.dur; say('overcharge'); }
   bus.emit('drop', { op: e.op, id: e.id, kind: e.kind, x: num(e.x), z: num(e.z), eta: num(e.eta), by: e.by == null ? null : e.by, me: isMe });
 }
 function onZone(e) {
   const team = num(e.team);
   bus.emit('zone', { op: e.op, team, x: num(e.x), z: num(e.z), mine: team !== 0 && team === myTeam() });
 }
-function onWave(e) { const boss = e.boss == null ? null : bossOf(e.boss); bus.emit('wave', { n: num(e.n), count: num(e.count), boss: boss ? boss.id : null }); }
+function onWave(e) {
+  const boss = e.boss == null ? null : bossOf(e.boss);
+  L.waveN = num(e.n); L.bossKind = boss ? boss.id : null; L.bossAt = G.now;      // the announcer names the boss (onSay)
+  bus.emit('wave', { n: L.waveN, count: num(e.count), boss: L.bossKind });
+}
 /** Upgrades after a boss (SPEC 13.4), one shape for all three: ids = the targets on offer (player ids), id = the
  *  upgrade taken, by = who tagged it, at = where it hung (always a place), mine = I took it. */
 function onPerk(e) {
@@ -1016,6 +1092,7 @@ function onPerk(e) {
     out.id = e.id; out.by = typeof e.by === 'string' ? e.by : null; out.at = [x, y, z]; out.mine = out.by !== null && out.by === G.meId;
   } else if (e.op !== 'gone') return;
   bus.emit('perk', out);
+  if (out.mine && out.id && own(LINES, 'perk_' + out.id)) say('perk_' + out.id);      // the upgrade I took, by name (SPEC 13.17)
 }
 /** Second chance (SPEC 13.16), only in a run played alone. offer: G.chance holds it until the host takes the answer
  *  or lets it pass. take: the cash is charged here, when the host says the player is back, never before. */
@@ -1035,7 +1112,14 @@ function onChance(e) {
   bus.emit('chance', { op: e.op, how: e.op === 'take' ? c.how : null, paid });
 }
 const forMe = (to) => to == null || to === G.meId || to === 't' + myTeam();
-function onSay(e) { if (forMe(e.to)) say(e.line); }
+/** The host's lines. Two get more from what this client knows (SPEC 13.17): a boss wave is called by the name of its
+ *  boss when the wave news came with it, and a cleared wave before a boss wave says that a boss is next. */
+function onSay(e) {
+  if (!forMe(e.to)) return;
+  const named = e.line === 'boss' && L.bossKind && G.now - L.bossAt < 1 ? 'boss_' + L.bossKind : null;
+  say(named && own(LINES, named) ? named : e.line);
+  if (e.line === 'wave_clear' && L.waveN > 0 && (L.waveN + 1) % BOSS_EVERY === 0) say('boss_next');
+}
 function onEnergy(e) { if (e.id === G.meId) bus.emit('energy', { amt: num(e.amt), why: e.why }); }   // the count itself comes with the snapshot
 function onToast(e) { if (forMe(e.to) && typeof e.text === 'string') bus.emit('toast', { text: e.text, kind: 'info' }); }
 
@@ -1105,6 +1189,9 @@ function onEnd(m) {
   for (let i = 0; i < L.list.length; i++) L.list[i].speed = 0;
   setPhase('end');
   bus.emit('result', { result: G.result });
+  if (outcome === 'win' && oneLife(G.set) && L.rIn && G.self.alive) {      // a win worth a word of its own (SPEC 13.17)
+    if (L.rLast) say('clutch'); else if (!L.rHurt && L.rMost > 1) say('flawless');
+  }
   say(outcome);
 }
 

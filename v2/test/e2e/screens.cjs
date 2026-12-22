@@ -1064,6 +1064,7 @@ async function liveSuite(browser, srv) {
   await t.until(() => document.querySelector('.sc-cash-gain').textContent === '+' + window.__demo.G.result.pay.cash.gained.toLocaleString('en-US'), null, 5000);
   check('the cash counts up to its final number too', (await t.text('.sc-cash-gain')) === '+' + (await t.ev(() => window.__demo.G.result.pay.cash.gained)).toLocaleString('en-US') && (await t.text('#endCash')) === (await t.ev(() => window.__demo.G.profile.cash)).toLocaleString('en-US'), await t.text('.sc-cash-gain'));
   check('level-up plays its sound once', (await t.ev(() => window.__demo.demo.sounds.filter((s) => s === 'level_up').length)) === 1);
+  check('level-up is called by the announcer once', (await t.ev(() => (window.__demo.demo.said || []).filter((s) => s === 'level_up').length)) === 1, await t.ev(() => window.__demo.demo.said));
   // 13.15: the count ticks, its lines arrive one by one, the wallet climbs, a tap lands it
   const ticks = await t.ev(() => window.__demo.demo.sounds.filter((s) => s === 'ui_cash').length);
   check('the count ticks softly while it runs, and stops with it', ticks >= 4 && ticks <= 14, ticks);

@@ -155,6 +155,15 @@ export const LINES = {
   zone_ours: 'Zone secured.', zone_lost: 'Zone lost.', zone_move: 'New zone marked.',
   drop: 'Supply drop inbound.', strike_in: 'Airstrike inbound. Take cover!', strike_out: 'Airstrike on the way.',
   turret_up: 'Turret online.', wave: 'Next wave incoming.', wave_clear: 'Wave cleared.', last_life: 'Last life. Make it count.',
+  // said by the client itself (SPEC 13.17)
+  nade_near: 'Grenade! Move!', nade_out: 'Grenade out!', flash_out: 'Flash out!',
+  behind: 'Behind you!', side_l: 'On your left!', side_r: 'On your right!', low_hp: 'Health low. Take cover.', low_hp_solo: 'Health low.',
+  out: "You're out.", last_alive: "You're the last one left.", duel: 'One left. Finish it.', mate_down: 'Teammate down.', foe_down: 'Enemy down.',
+  clutch: 'Clutch!', flawless: 'Flawless!', level_up: 'Level up!',
+  boss_anvil: 'Anvil incoming.', boss_mauler: 'Mauler incoming.', boss_lancer: 'Lancer incoming.', boss_tempest: 'Tempest incoming.',
+  boss_colossus: 'Colossus incoming.', boss_half: 'Boss at half health.', boss_next: 'Boss wave next.',
+  perk_medic: 'Medic online.', perk_overclock: 'Overclock online.', perk_plating: 'Plating online.', perk_siphon: 'Siphon online.',
+  overcharge: 'Overcharge!',
 };
 
 export const DROPS = {

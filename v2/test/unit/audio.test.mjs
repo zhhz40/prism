@@ -134,6 +134,28 @@ test('announcer: result lines beat streak lines beat the rest; equal priority ke
   for (const s of STREAKS) assert.ok(LINES[s.line], 'streak line exists: ' + s.line);
 });
 
+test('announcer: a grenade warning is said before whatever else waits, and not at all once it is 0.7 s late', () => {
+  const a = lab.announcer();
+  assert.ok(a.push('wave', 0)); assert.ok(a.push('double', 0.01)); assert.ok(a.push('nade_near', 0.02));
+  assert.equal(a.next(0.05), 'nade_near');
+  const b = lab.announcer();
+  assert.ok(b.push('wave', 0)); assert.equal(b.next(0), 'wave'); b.hold(0, 1.2);          // a line is being spoken
+  assert.ok(b.push('nade_near', 0.3));
+  assert.equal(b.next(1.33), null, 'the blast has gone off: a warning now would be noise');
+  assert.ok(LINES.nade_near && LINES.out && LINES.last_alive && LINES.duel && LINES.level_up, 'the lines exist');
+});
+
+test('announcer: "clutch" comes before the verdict it belongs to; a flank call is dropped after a second', () => {
+  const a = lab.announcer();
+  assert.ok(a.push('clutch', 0)); assert.ok(a.push('win', 0.01));
+  assert.equal(a.next(0.05), 'clutch'); a.hold(0.05, 0.6); assert.equal(a.next(0.8), 'win');
+  const b = lab.announcer();
+  assert.ok(b.push('wave', 0)); assert.equal(b.next(0), 'wave'); b.hold(0, 1.5);
+  assert.ok(b.push('behind', 0.2)); assert.equal(b.next(1.63), null);
+  const c = lab.announcer();
+  assert.ok(c.push('flawless', 0)); assert.ok(c.push('win', 0.01)); assert.equal(c.next(0.05), 'flawless');
+});
+
 test('announcer: the same line twice within 1.5 s is said once; the queue is bounded and keeps the important lines', () => {
   const a = lab.announcer();
   assert.ok(a.push('double', 0)); assert.equal(a.push('double', 0.4), false); assert.equal(a.push('double', 1.4), false);

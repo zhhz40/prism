@@ -22,7 +22,7 @@ const query = new URLSearchParams(window.location.search);
 const dom = { stage: $('stage'), gl: $('gl'), hud: $('hud'), screens: $('screens'), cam: $('cam'), toasts: $('toasts') };
 const calls = [];
 const rec = (name, ...args) => { calls.push({ name, args: JSON.parse(JSON.stringify(args)) }); };
-const demo = { sup: { secure: true, camera: true, motion: true, gps: true }, arResult: null, aimResult: null, joinFails: false, hostFails: false, sounds: [], scene: 'dusk' };
+const demo = { sup: { secure: true, camera: true, motion: true, gps: true }, arResult: null, aimResult: null, joinFails: false, hostFails: false, sounds: [], said: [], scene: 'dusk' };
 
 // ------------------------------------------------------------------ fake match flow
 const ME = 'me';
@@ -506,7 +506,7 @@ const Ads = {
 };
 const mods = {
   Sensors: { support: () => ({ ...demo.sup }) },
-  Sound: { play: (id) => { demo.sounds.push(id); if (demo.sounds.length > 200) demo.sounds.shift(); } },
+  Sound: { play: (id) => { demo.sounds.push(id); if (demo.sounds.length > 200) demo.sounds.shift(); }, say: (line) => { demo.said.push(line); if (demo.said.length > 50) demo.said.shift(); } },
   Flow, Pay, Ads,
 };
 const ctx = { G, bus, View, Store, C, Arena, U, Flow, dom, mods, query, R: {} };

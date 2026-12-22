@@ -2116,7 +2116,7 @@ test('an upgrade target never looks like a tag: no feed line, no streak, no hit 
   assert.deepEqual(log, [], 'no damage number, no hit marker, no feed line, no streak, no headshot call');
   const v = G.players.get('u-medic'); assert.equal(v.alive, true); assert.equal(v.hp, 1); assert.equal(v.diedAt, -9);
   host.ev({ k: 'perk', op: 'take', id: 'medic', by: 'me', at: [-5, 1.1, 21.3] });
-  assert.deepEqual(log.map((e) => e.name), ['perk']);
+  assert.deepEqual(log.map((e) => e.name), ['perk', 'say']); assert.equal(got('say')[0].line, 'perk_medic', 'the announcer names what I took');
   assert.equal(G.players.has('u-medic'), true, 'it leaves when the host takes it off the roster'); assert.equal(s.hp, 40); assert.equal(s.lives, 2); assert.deepEqual(G.ents.wave, wave, 'and what it gives comes with the snapshot');
   host.snap([ME({ hp: 100, lives: 3 })], { ents: { ...NO_ENTS(), wave: { ...wave, perks: { ...wave.perks, medic: 1 }, pick: 0 } } }); step(1 / 60);
   assert.equal(G.players.has('u-medic'), false); assert.equal(s.hp, 100); assert.equal(s.lives, 3); assert.equal(G.ents.wave.perks.medic, 1); assert.equal(s.healing, false, 'the Medic is no slow healing');
@@ -2160,6 +2160,229 @@ test('matchXp: short rounds pay their share for playing and winning; each boss p
   assert.equal(matchXp({ mode: 'ffa', bosses: 4 }, row, 'lose'), 100 + rest, 'bosses only count in Last Stand');
   for (const bosses of [-2, 'x', NaN, null, undefined]) assert.equal(matchXp({ mode: 'horde', waves: 1, bosses }, row, 'lose'), 100 + rest + C.XP.wave, 'bosses ' + String(bosses));
   assert.equal(matchXp({ mode: 'horde', waves: 0, bosses: 1e12 }, row, 'lose'), 100 + rest + Econ.MAX_COUNT * C.XP.boss, 'capped like every other count');
+});
+
+// ---------------------------------------------------------------- the client's own announcer moments (SPEC 13.17)
+const says = () => got('say').map((e) => e.line);
+const OUT = { alive: false, hp: 0, lives: 0 };
+
+test("grenade warning: a foe's grenade about to land on me is called out; one that cannot hurt me is not", () => {
+  const R = GADGETS.nade.radius, nade = (by, x) => host.ev({ k: 'gadget', by, g: 'nade', from: [0, 1.4, 0], to: [x, 0, 21.3], dur: 0.8 });
+  play({ mode: 'team', team: 1, others: [P('a', { team: 2, x: -5, z: 21.3 }), P('f', { team: 1, x: -18, z: 21.3 })] });
+  nade('a', -20 + R - 0.5);
+  assert.deepEqual(says(), ['nade_near'], 'inside the blast');
+  log.length = 0; step(1.5);
+  nade('a', -20 + R + 0.5); assert.deepEqual(says(), [], 'it lands out of reach');
+  nade('f', -20); assert.deepEqual(says(), [], "a friend's cannot hurt me");
+  nade('me', -20); assert.deepEqual(says(), ['nade_out'], 'my own is thrown knowingly: no warning');
+  log.length = 0; step(1.5);
+  host.ev({ k: 'gadget', by: 'a', g: 'strike', to: [-20, 0, 21.3], dur: 1.2 }); assert.deepEqual(says(), [], 'the host calls an airstrike itself');
+  host.ev(TAGGED('a')); log.length = 0;
+  nade('a', -20); assert.deepEqual(says(), [], 'down already');
+});
+
+test('one-life rounds: "out" is said when the round goes on without me, not when my going out ends it', () => {
+  const ONE = { lives: 1, mins: 3 }, IN = { lives: 1 };
+  play({ mode: 'ffa', set: ONE, others: [P('a', IN), P('b', { ...IN, x: 5 })] });          // three in a free-for-all: two fight on
+  host.ev(TAGGED('a')); host.snap([ME(OUT), P('a', IN), P('b', { ...IN, x: 5 })]);
+  assert.deepEqual(says(), ['out']);
+  step(2); host.snap([ME(OUT), P('a', IN), P('b', { ...IN, x: 5 })]); assert.deepEqual(says(), ['out'], 'once a round');
+  play({ mode: 'ffa', set: ONE, others: [P('a', IN)] });                                   // a duel: the verdict says it
+  host.ev(TAGGED('a')); host.snap([ME(OUT), P('a', IN)]);
+  assert.deepEqual(says(), []);
+  play({ mode: 'team', team: 1, set: ONE, others: [P('f', { ...IN, team: 1 }), P('a', { ...IN, team: 2 })] });
+  host.snap([ME({ ...OUT, team: 1 }), P('f', { ...IN, team: 1 }), P('a', { ...IN, team: 2 })]);   // the snapshot alone is enough
+  assert.deepEqual(says(), ['out'], 'my side fights on');
+  // drones do not play on by themselves: with no other person still in, my going out ends the round
+  const BOT = { ...IN, bot: 2 };
+  play({ mode: 'ffa', set: ONE, others: [P('a', BOT), P('b', { ...BOT, x: 5 })] });
+  host.ev(TAGGED('a')); host.snap([ME(OUT), P('a', BOT), P('b', { ...BOT, x: 5 })]);
+  assert.deepEqual(says(), [], 'only drones left: the verdict says it');
+  play({ mode: 'ffa', set: ONE, others: [P('a', BOT), P('b', { ...BOT, x: 5 }), P('h', { ...IN, x: 8, away: true })] });
+  host.ev(TAGGED('a')); host.snap([ME(OUT), P('a', BOT), P('b', { ...BOT, x: 5 }), P('h', { ...IN, x: 8, away: true })]);
+  assert.deepEqual(says(), [], 'a person whose phone has gone quiet does not keep the round open either');
+  boot({ role: 'guest' }); host.welcome({ mode: 'ffa', lives: 1, mins: 3 }, 'play'); host.phase('play'); log.length = 0;
+  host.snap([P('me', OUT), P('a', IN), P('b', IN)]); step(1 / 60);
+  assert.deepEqual(says(), [], 'came in while the round was running: never in, so never out');
+  play({ mode: 'ffa', others: [P('a'), P('b', { x: 5 })] });                                // respawn rounds: back in a moment
+  host.ev(TAGGED('a')); host.snap([ME({ alive: false, hp: 0 }), P('a'), P('b', { x: 5 })]);
+  assert.deepEqual(says(), []);
+});
+
+test('one-life team rounds: the last one of a side still in is told so, once', () => {
+  const ONE = { lives: 1, mins: 3 };
+  const rows = (f = null, b = null) => [ME({ team: 1, lives: 1 }), P('f', { team: 1, lives: 1, ...f }), P('a', { team: 2, lives: 1 }), P('b', { team: 2, lives: 1, x: 5, ...b })];
+  play({ mode: 'team', team: 1, set: ONE, others: rows().slice(1) });
+  host.snap(rows()); assert.deepEqual(says(), []);
+  host.snap(rows(null, OUT));
+  assert.deepEqual(says(), ['duel'], 'their side is down to its last one');
+  log.length = 0; step(2);
+  host.snap(rows(OUT, OUT));
+  assert.deepEqual(says(), ['last_alive']);
+  step(2); host.snap(rows(OUT, OUT)); assert.deepEqual(says(), ['last_alive'], 'once a round');
+  play({ mode: 'team', team: 1, set: ONE, others: [P('a', { team: 2, lives: 1 }), P('b', { team: 2, lives: 1, x: 5 })] });
+  host.snap([ME({ team: 1, lives: 1 }), P('a', { team: 2, lives: 1 }), P('b', { team: 2, lives: 1, x: 5 })]);
+  assert.deepEqual(says(), [], 'alone on my side from the start: no news');
+  play({ mode: 'team', team: 1, others: rows().slice(1) });                                // respawn rounds: they are back in a moment
+  host.snap(rows({ alive: false, hp: 0 })); assert.deepEqual(says(), []);
+});
+
+test('one-life free-for-all: down to two with me still in, I hear that one is left - never in a round that began as a duel', () => {
+  const ONE = { lives: 1, mins: 3 }, IN = { lives: 1 };
+  play({ mode: 'ffa', set: ONE, others: [P('a', IN), P('b', { ...IN, x: 5 })] });
+  host.snap([ME(IN), P('a', IN), P('b', { ...IN, x: 5 })]); assert.deepEqual(says(), []);
+  host.snap([ME(IN), P('a', OUT), P('b', { ...IN, x: 5 })]); assert.deepEqual(says(), ['duel']);
+  step(2); host.snap([ME(IN), P('a', OUT), P('b', { ...IN, x: 5 })]); assert.deepEqual(says(), ['duel'], 'once a round');
+  play({ mode: 'ffa', set: ONE, others: [P('a', IN)] });
+  host.snap([ME(IN), P('a', IN)]); step(2); host.snap([ME(IN), P('a', IN)]);
+  assert.deepEqual(says(), []);
+  play({ mode: 'ffa', set: ONE, others: [P('a', IN), P('b', { ...IN, x: 5 })] });          // two left, and I am not one of them
+  host.snap([ME(OUT), P('a', IN), P('b', { ...IN, x: 5 })]);
+  assert.ok(!says().includes('duel'));
+});
+
+test('my own grenade and flash are called as they leave my hand', () => {
+  play({ mode: 'ffa', others: [P('a', { x: -5, z: 21.3 })] });
+  host.ev({ k: 'gadget', by: 'me', g: 'nade', from: [0, 1.4, 0], to: [-20, 0, 21.3], dur: 0.8 });
+  assert.deepEqual(says(), ['nade_out'], 'and never a warning about my own');
+  log.length = 0;
+  host.ev({ k: 'gadget', by: 'me', g: 'flash', from: [0, 1.4, 0], to: [-10, 0, 21.3], dur: 0.6 }, { k: 'gadget', by: 'me', g: 'rocket', from: [0, 1.4, 0], d: [1, 0, 0], speed: 30, maxT: 2.3 });
+  assert.deepEqual(says(), ['flash_out']);
+  log.length = 0;
+  host.ev({ k: 'gadget', by: 'a', g: 'flash', from: [0, 1.4, 0], to: [-20, 0, 21.3], dur: 0.6 });
+  assert.deepEqual(says(), [], "someone else's flash is theirs to call");
+});
+
+test('hit from outside my view by someone whose place is sure: the announcer says where from, at most every 8 s', () => {
+  const hit = (by, src = 'pulse') => host.ev({ k: 'dmg', to: 'me', by, amt: 5, src, zone: 'body', hp: 90, absorbed: 0 });
+  play({ mode: 'ffa', others: [P('e', { x: -5, z: 21.3 }), P('w', { x: -35, z: 21.3 }), P('s', { x: -20, z: 31.3 }), P('n', { x: -20, z: 11.3 })] });   // I look east
+  hit('e'); assert.deepEqual(says(), [], 'in front of me: I can see that');
+  hit('w'); assert.deepEqual(says(), ['behind']);
+  log.length = 0; step(3); hit('s'); assert.deepEqual(says(), [], 'not again so soon');
+  step(5.5); hit('s'); assert.deepEqual(says(), ['side_r'], 'looking east, south is on my right');
+  log.length = 0; step(8.5); hit('n'); assert.deepEqual(says(), ['side_l']);
+  log.length = 0; step(8.5); hit('w', 'nade'); hit('nobody'); assert.deepEqual(says(), [], 'a blast, or a shot from nobody I know, has no side');
+});
+
+test('a flank call does not nag: the same side is not called again within 20 s, another side is', () => {
+  const hit = (by) => host.ev({ k: 'dmg', to: 'me', by, amt: 2, src: 'pulse', zone: 'body', hp: 90, absorbed: 0 });
+  play({ mode: 'horde', others: [P('w', { bot: 2, x: -35, z: 21.3 }), P('s', { bot: 2, x: -20, z: 31.3 })] });      // I look east
+  hit('w'); assert.deepEqual(says(), ['behind']);
+  log.length = 0; step(8.5); hit('w'); step(8.5); hit('w');
+  assert.deepEqual(says(), [], 'still the one behind me: I was told');
+  hit('s'); assert.deepEqual(says(), ['side_r'], 'a new side is news');
+  log.length = 0; step(8.5); hit('w');
+  assert.deepEqual(says(), ['behind'], '25 s after the first call it is worth saying again');
+});
+
+test('real world: a drone shooting me from behind is called; a friend is not, their place is a GPS guess', () => {
+  playAR({ mode: 'ffa', others: [P('w', { x: 0, z: 12 }), DRONE({ x: 0, z: 12 })] });      // I look north, both stand south of me
+  host.ev({ k: 'dmg', to: 'me', by: 'w', amt: 5, src: 'pulse', zone: 'body', hp: 90, absorbed: 0 });
+  assert.deepEqual(says(), []);
+  host.ev({ k: 'dmg', to: 'me', by: 'd1', amt: 5, src: 'pulse', zone: 'body', hp: 85, absorbed: 0 });
+  assert.deepEqual(says(), ['behind']);
+});
+
+test('health low is said once until I am well again: with advice where cover heals, plainly in Last Stand', () => {
+  const hit = (hp, by = 'a') => host.ev({ k: 'dmg', to: 'me', by, amt: 10, src: 'pulse', zone: 'body', hp, absorbed: 0 });
+  play({ mode: 'ffa', others: [P('a', { x: -5, z: 21.3 })] });
+  hit(40); assert.deepEqual(says(), []);
+  hit(25); assert.deepEqual(says(), ['low_hp']);
+  log.length = 0; step(2); hit(12); assert.deepEqual(says(), [], 'once');
+  host.snap([ME({ hp: 80 }), P('a', { x: -5, z: 21.3 })]); step(2); hit(20);
+  assert.deepEqual(says(), ['low_hp'], 'healed and low again');
+  log.length = 0; step(2); hit(0); assert.deepEqual(says(), [], 'the hit that tags me needs no warning');
+  play({ mode: 'horde', others: [DRONE()] });
+  hit(20, 'd1'); assert.deepEqual(says(), ['low_hp_solo']);
+  play({ mode: 'ffa', others: [P('a', { x: -5, z: 21.3 })] });
+  G.noHeal = true;                                                  // the final minute: cover no longer heals
+  hit(20); assert.deepEqual(says(), ['low_hp_solo'], 'no advice that would not help');
+});
+
+test('a boss wave is called by the name of its boss; other waves keep their lines', () => {
+  play({ mode: 'horde' });
+  host.ev({ k: 'wave', n: 5, count: 3, boss: 'mauler' }, { k: 'say', line: 'boss' });
+  assert.deepEqual(says(), ['boss_mauler']);
+  log.length = 0; step(2);
+  host.ev({ k: 'wave', n: 6, count: 8 }, { k: 'say', line: 'wave' });
+  assert.deepEqual(says(), ['wave']);
+  log.length = 0; step(2);
+  host.ev({ k: 'wave', n: 10, count: 3, boss: 'godzilla' }, { k: 'say', line: 'boss' });
+  assert.deepEqual(says(), ['boss'], 'a boss this build does not know');
+  log.length = 0; step(2);
+  host.ev({ k: 'say', line: 'boss' });
+  assert.deepEqual(says(), ['boss'], 'no wave news with it');
+  for (const b of C.BOSSES) assert.ok(C.LINES['boss_' + b.id], 'a line for ' + b.id);
+});
+
+test('a cleared wave before a boss wave says that a boss is next', () => {
+  play({ mode: 'horde' });
+  host.ev({ k: 'wave', n: C.BOSS_EVERY - 1, count: 6 }); step(2); log.length = 0;
+  host.ev({ k: 'say', line: 'wave_clear' });
+  assert.deepEqual(says(), ['wave_clear', 'boss_next']);
+  host.ev({ k: 'wave', n: C.BOSS_EVERY, count: 3, boss: 'anvil' }); step(2); log.length = 0;
+  host.ev({ k: 'say', line: 'wave_clear' });
+  assert.deepEqual(says(), ['wave_clear'], 'after the boss an ordinary wave follows');
+});
+
+test('a boss at half health is called once; an ordinary drone never', () => {
+  play({ mode: 'horde', others: [P('b9', { bot: 2, boss: 'anvil', hp: 600, hpMax: 600, x: -5, z: 21.3 }), DRONE({ x: -8 })] });
+  const hit = (to, hp) => host.ev({ k: 'dmg', to, by: 'me', amt: 50, src: 'pulse', zone: 'body', hp, absorbed: 0 });
+  hit('b9', 310); hit('d1', 40); assert.deepEqual(says(), []);
+  hit('b9', 290); assert.deepEqual(says(), ['boss_half']);
+  log.length = 0; step(2); hit('b9', 100); hit('b9', 0); assert.deepEqual(says(), []);
+});
+
+test('the upgrade I take and the overcharge I pick up are named; those of a squad mate are not', () => {
+  play({ mode: 'horde', others: [UP('medic'), UP('siphon', { x: -4, z: 19 })] });
+  host.ev({ k: 'perk', op: 'take', id: 'siphon', by: 'me', at: [-4, 1.1, 19] });
+  assert.deepEqual(says(), ['perk_siphon']);
+  log.length = 0;
+  host.ev({ k: 'perk', op: 'take', id: 'plating', by: 'p2', at: [1, 1.1, 2] }, { k: 'drop', op: 'pick', id: 'd2', kind: 'overcharge', x: 0, z: -12, by: 'p2' });
+  assert.deepEqual(says(), []);
+  host.ev({ k: 'drop', op: 'pick', id: 'd1', kind: 'overcharge', x: 0, z: 12, by: 'me' }, { k: 'drop', op: 'pick', id: 'd3', kind: 'health', x: 0, z: 12, by: 'me' });
+  assert.deepEqual(says(), ['overcharge']);
+  for (const id of C.PERK_IDS) assert.ok(C.LINES['perk_' + id], 'a line for ' + id);
+});
+
+test('one-life rounds won: "clutch" for the last of a side, "flawless" for a win without a scratch', () => {
+  const ONE = { lives: 1, mins: 3 };
+  const WON = (team = 1) => ({ mode: 'team', reason: 'time', winner: { team, id: null, draw: false }, teamScore: { 1: 1, 2: 0 }, waves: 0, board: [] });
+  const rows = (f = null, a = null) => [ME({ team: 1, lives: 1 }), P('f', { team: 1, lives: 1, ...f }), P('a', { team: 2, lives: 1, x: -5, z: 21.3, ...a })];
+  play({ mode: 'team', team: 1, set: ONE, others: rows().slice(1) });
+  host.snap(rows(OUT)); log.length = 0;                             // I am the last one of my side...
+  host.snap(rows(OUT, OUT)); host.end(WON());                       // ...and I win it
+  assert.deepEqual(says(), ['clutch', 'win']);
+  play({ mode: 'team', team: 1, set: ONE, others: rows().slice(1) });
+  host.snap(rows(null, OUT)); host.end(WON());
+  assert.deepEqual(says(), ['flawless', 'win'], 'never hit');
+  play({ mode: 'team', team: 1, set: ONE, others: rows().slice(1) });
+  host.ev({ k: 'dmg', to: 'me', by: 'a', amt: 10, src: 'pulse', zone: 'body', hp: 90, absorbed: 0 }); log.length = 0;
+  host.snap(rows(null, OUT)); host.end(WON());
+  assert.deepEqual(says(), ['win'], 'hit once: a plain win');
+  play({ mode: 'team', team: 1, set: ONE, others: rows().slice(1) });
+  host.snap(rows(null, OUT)); host.end(WON(2));
+  assert.deepEqual(says(), ['lose']);
+  play({ mode: 'team', team: 1, others: rows().slice(1) });        // respawn rounds have neither
+  host.end(WON()); assert.deepEqual(says(), ['win']);
+});
+
+test('one-life rounds: a teammate or a foe going out is called while the round is still open', () => {
+  const ONE = { lives: 1, mins: 3 }, T1 = { team: 1, lives: 1 }, T2 = { team: 2, lives: 1, z: 21.3 };
+  const others = [P('f', T1), P('g', { ...T1, x: 3 }), P('a', { ...T2, x: -5 }), P('b', { ...T2, x: -6 }), P('c', { ...T2, x: -7 })];
+  play({ mode: 'team', team: 1, set: ONE, others });
+  host.ev(TAGGED('a', 'f')); assert.deepEqual(says(), ['mate_down']);
+  log.length = 0; step(2);
+  host.ev(TAGGED('g', 'a')); assert.deepEqual(says(), ['foe_down'], 'a mate tagged one of theirs');
+  log.length = 0; step(2);
+  host.ev(TAGGED('me', 'b')); assert.deepEqual(says(), [], 'my own tag: the hit marker and the feed say it');
+  host.ev(TAGGED('c', 'g')); assert.deepEqual(says(), [], 'my last mate: being the last one has its own line');
+  play({ mode: 'ffa', set: ONE, others: [P('a', { lives: 1 }), P('b', { lives: 1 }), P('c', { lives: 1 })] });
+  host.ev(TAGGED('a', 'b')); assert.deepEqual(says(), ['foe_down']);
+  log.length = 0; step(2);
+  host.ev(TAGGED('a', 'c')); assert.deepEqual(says(), [], 'two left: that has its own line');
+  play({ mode: 'team', team: 1, others });                         // respawn rounds: they are back in a moment
+  host.ev(TAGGED('a', 'f')); assert.deepEqual(says(), []);
 });
 
 // ---------------------------------------------------------------- second chance (SPEC 13.16)

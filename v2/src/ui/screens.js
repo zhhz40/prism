@@ -72,6 +72,8 @@ const icon = (name) => svg('0 0 24 24', 'sc-ic', [['path', { d: ICONS[name] }]])
 
 // ---------------------------------------------------------------- small helpers
 function sfx(id, o) { try { const a = ctx.mods && ctx.mods.Sound; if (a && typeof a.play === 'function') a.play(id, o); } catch (e) { /* sound is optional */ } }
+/** An announcer line of the menus' own (SPEC 13.17). */
+function voice(line) { try { const a = ctx.mods && ctx.mods.Sound; if (a && typeof a.say === 'function') a.say(line); } catch (e) { /* sound is optional */ } }
 function support() {
   if (S.sup && S.clock - S.supAt < 2) return S.sup;
   let s = null;
@@ -1274,7 +1276,7 @@ function levelUp(lvl, quiet) {
   clear(E.up).append(h('b', { text: 'Level up' }), h('span', { text: 'Level ' + lvl }));
   E.up.setAttribute('aria-label', 'Level up. You are now level ' + lvl + ', ' + rankForLevel(lvl) + '.');
   E.up.hidden = false; E.fresh.hidden = false; E.up.classList.remove('sc-pop'); void E.up.offsetWidth; E.up.classList.add('sc-pop');
-  if (!quiet) sfx('level_up');
+  if (!quiet) { sfx('level_up'); voice('level_up'); }
 }
 const COUNT_S = 0.8, TICK_S = 0.075;
 /** The numbers (XP and cash earned) count up from zero in COUNT_S seconds, with a soft tick that climbs as they run,
