@@ -2,14 +2,15 @@
 // G state and bus events. No DOM and no three.js: this file runs in Node for tests. Contract: SPEC.md 6.4, 4, 5, 7.
 import {
   VERSION, TICK_HZ, EYE, BODY_R, BODY_H, HEAD_Y, HEAD_R, RULES, WEAPONS, DEFAULT_SLOTS, GADGETS, MODES, STREAKS, LINES,
-  DROPS, SKINS, BEAM_IDS, BOOSTS, MARKS, PERKS, PERK_IDS, PICK_S, END_MOMENT, gunAt, levelForXp, livesOf, noHeal, bossOf,
+  DROPS, SKINS, BEAM_IDS, BOOSTS, MARKS, PERKS, PERK_IDS, PICK_S, CHANCE, END_MOMENT, SIMPLE_GADGET, gunAt, levelForXp, livesOf, noHeal, bossOf,
+  spaceOf,
 } from '../core/const.js';
 import * as RealArena from '../core/arena.js';
 import * as U from '../core/util.js';
 import { bus } from '../core/bus.js';
 import { G, resetSelf, resetMatch, isFoe, setPhase, gunOf } from '../core/state.js';
 import { commit, DEFAULT_CFG } from '../core/store.js';
-import { ITEMS, MAX_ARMED, MAX_COUNT, owns, markOf, stock, takeBoosts, applyMatch, matchXp as econXp } from '../core/economy.js';
+import { ITEMS, MAX_ARMED, MAX_COUNT, CHANCE_COST, owns, markOf, stock, takeBoosts, applyMatch, payChance, matchXp as econXp } from '../core/economy.js';
 
 const { DEG, clamp, lerp } = U;
 
@@ -805,7 +806,8 @@ function cleanWave(w) {
   const perks = {}, got = w.perks && typeof w.perks === 'object' ? w.perks : null;
   for (const id of PERK_IDS) perks[id] = got ? count(got[id], PERKS[id].max) : 0;
   return { n: Math.max(0, num(w.n)), left: Math.max(0, num(w.left)), next: Math.max(0, num(w.next)),
-    boss: typeof w.boss === 'string' && G.players.has(w.boss) ? w.boss : null, perks, pick: clamp(num(w.pick), 0, PICK_S) };
+    boss: typeof w.boss === 'string' && G.players.has(w.boss) ? w.boss : null, perks, pick: clamp(num(w.pick), 0, PICK_S),
+    chance: clamp(num(w.chance), 0, CHANCE.hold) };
 }
 
 function readRoster(players) {
@@ -1010,6 +1012,23 @@ function onPerk(e) {
   } else if (e.op !== 'gone') return;
   bus.emit('perk', out);
 }
+/** Second chance (SPEC 13.16), only in a run played alone. offer: G.chance holds it until the host takes the answer
+ *  or lets it pass. take: the cash is charged here, when the host says the player is back, never before. */
+function onChance(e) {
+  if (G.role !== 'solo') return;
+  if (e.op === 'offer') {
+    G.chance = { secs: clamp(num(e.secs) || CHANCE.secs, 1, CHANCE.hold), cost: CHANCE_COST, how: null, adUsed: false };
+    bus.emit('chance', { op: 'offer', secs: G.chance.secs, cost: CHANCE_COST });
+    return;
+  }
+  if (e.op !== 'take' && e.op !== 'gone') return;
+  const c = G.chance;
+  if (!c) return;
+  G.chance = null;
+  let paid = 0;
+  if (e.op === 'take' && c.how === 'cash' && G.profile && payChance(G.profile, wall()).ok) { paid = CHANCE_COST; commit(G, 'chance'); }
+  bus.emit('chance', { op: e.op, how: e.op === 'take' ? c.how : null, paid });
+}
 const forMe = (to) => to == null || to === G.meId || to === 't' + myTeam();
 function onSay(e) { if (forMe(e.to)) say(e.line); }
 function onEnergy(e) { if (e.id === G.meId) bus.emit('energy', { amt: num(e.amt), why: e.why }); }   // the count itself comes with the snapshot
@@ -1018,6 +1037,7 @@ function onToast(e) { if (forMe(e.to) && typeof e.text === 'string') bus.emit('t
 const EVENTS = Object.assign(Object.create(null), {
   shot: onShot, dmg: onDmg, kill: onKill, spawn: onSpawn, reload: onReload, swap: onSwap, gadget: onGadget, boom: onBoom,
   blind: onBlind, turret: onTurret, drop: onDrop, zone: onZone, wave: onWave, perk: onPerk, say: onSay, energy: onEnergy, toast: onToast,
+  chance: onChance,
 });
 
 function onEv(m) {
@@ -1104,8 +1124,11 @@ function report(now) {
 /** Where a spot gadget lands: the aim point, pulled in to the gadget's range and into the play area. */
 function gadgetSpot(g, s) {
   const a = s.aim, y = s.yaw * DEG;
-  let dx = Math.sin(y), dz = -Math.cos(y), far = g.id === 'turret' ? Math.min(g.range, 4) : g.range;   // nothing under the crosshair: straight ahead
-  if (a.ok && a.dist > 0.05) { dx = (a.x - s.x) / a.dist; dz = (a.z - s.z) / a.dist; far = Math.min(a.dist, g.range); }
+  // Real world: a phone held level looks at the horizon. A throw at nobody stays inside the play space (SPEC 13.14);
+  // a throw at someone in the sights goes all the way to them.
+  const reach = G.world === 'ar' && !s.target ? Math.min(g.range, spaceOf(G.set).far) : g.range;
+  let dx = Math.sin(y), dz = -Math.cos(y), far = g.id === 'turret' ? Math.min(g.range, 4) : reach;   // nothing under the crosshair: straight ahead
+  if (a.ok && a.dist > 0.05) { dx = (a.x - s.x) / a.dist; dz = (a.z - s.z) / a.dist; far = Math.min(a.dist, reach); }
   else if (a.ok) far = 0;
   let x = s.x + dx * far, z = s.z + dz * far;
   if (G.world === 'sim') { const c = Arena.collide('sim', x, z, g.id === 'turret' ? TURRET_CLEAR : AIM_CLEAR); x = c.x; z = c.z; }   // on the range, clear of the fence
@@ -1190,7 +1213,10 @@ export const Client = {
   useGadget(id) {
     const g = own(GADGETS, id), s = G.self, now = G.now;
     if (!g || !canAct() || now - L.gadgetAt < 0.4) return false;
-    if (s.energy < g.cost) { note(g.name + ' needs ' + g.cost + ' energy.'); return false; }
+    if (s.energy < g.cost) {                                            // the simple screen's grenade: the HUD says none is ready (SPEC 13.14)
+      if (g.id === SIMPLE_GADGET && !(G.cfg && G.cfg.controls === 'pro')) bus.emit('need', { g: g.id }); else note(g.name + ' needs ' + g.cost + ' energy.');
+      return false;
+    }
     const spot = g.aim === 'spot' ? gadgetSpot(g, s) : s;
     L.gadgetAt = now; L.energyHold = now + 0.5; s.energy -= g.cost;     // the host confirms; snapshots older than the spend are ignored
     send({ t: 'use', g: g.id, x: r2(spot.x), z: r2(spot.z), yaw: r1(s.yaw), pitch: r1(s.pitch) });
@@ -1201,5 +1227,38 @@ export const Client = {
     if (team !== 0 && team !== 1 && team !== 2) return false;
     send({ t: 'team', team });
     return true;
+  },
+
+  /** Answer the second chance on offer (SPEC 13.16). 'cash': carry on for CHANCE_COST, charged when the host takes it.
+   *  'ad': the offer waits while one rewarded ad plays; it is taken when the ad paid, and stands again when it did not.
+   *  'no': the run ends. False when nothing is on offer, an answer is on its way, or the answer cannot be given (not
+   *  enough cash, no ad to show, the ad was tried already). */
+  secondChance(how) {
+    const c = G.chance;
+    if (!c || c.how) return false;
+    if (how === 'cash') {
+      if (!G.profile || num(G.profile.cash) < c.cost) return false;
+      c.how = 'cash';
+      send({ t: 'chance', take: true });
+      return true;
+    }
+    if (how === 'ad') {
+      const ads = ctx && ctx.mods && ctx.mods.Ads;
+      if (c.adUsed || !ads || typeof ads.ready !== 'function' || !ads.ready()) return false;
+      c.how = 'ad'; c.adUsed = true;
+      send({ t: 'chance', hold: true });
+      bus.emit('chance', { op: 'ad', on: true, ok: false });
+      const done = (res) => {
+        if (G.chance !== c) return;                                 // the run ended while the ad played
+        const ok = !!(res && res.ok);
+        bus.emit('chance', { op: 'ad', on: false, ok });
+        if (ok) send({ t: 'chance', take: true });
+        else { c.how = null; send({ t: 'chance', hold: false }); }
+      };
+      Promise.resolve().then(() => ads.rewarded()).then(done, () => done(null));
+      return true;
+    }
+    if (how === 'no') { c.how = 'no'; send({ t: 'chance', take: false }); return true; }
+    return false;
   },
 };

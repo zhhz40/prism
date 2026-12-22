@@ -2,7 +2,7 @@
 // The host owns health, score, energy, gadgets, drops, objectives and the clock. Every client (the host's own one
 // included, through the Net loopback) sends poses and hit claims; what they see comes back as one snap + one ev a tick.
 import { VERSION, TICK_HZ, EYE, HEAD_Y, RULES, WEAPONS, DEFAULT_SLOTS, GADGETS, MODES, MODE_IDS, BOT_NAMES, STREAKS, DROPS, SKINS, BEAM_IDS,
-  BOOSTS, SPACE_IDS, gunAt, livesOf, oneLife, noHeal, spaceOf, BOSS_EVERY, BOSSES, bossOf, PERKS, PERK_IDS, PICK_S } from '../core/const.js';
+  BOOSTS, SPACE_IDS, gunAt, livesOf, oneLife, noHeal, spaceOf, BOSS_EVERY, BOSSES, bossOf, PERKS, PERK_IDS, PICK_S, CHANCE } from '../core/const.js';
 import { MAX_ARMED } from '../core/economy.js';
 import * as RealArena from '../core/arena.js';
 import * as U from '../core/util.js';
@@ -247,7 +247,7 @@ function pubEnts() {
     turrets: H.ents.turrets.map((u) => ({ id: u.id, owner: u.owner, team: u.team, x: r2(u.x), z: r2(u.z), yaw: r1(u.yaw), hp: Math.max(0, Math.ceil(u.hp)) })),
     drops: H.ents.drops.map((d) => ({ id: d.id, kind: d.kind, x: r2(d.x), z: r2(d.z), state: d.state })),
     zone: z ? { x: r2(z.x), z: r2(z.z), r: z.r, owner: z.owner, cap: z.cap, prog: r2(z.prog), contested: z.contested } : null,
-    wave: w ? { n: w.n, left: w.left, next: r1(w.next), boss: w.boss, perks: { ...w.perks }, pick: r1(w.pick) } : null,
+    wave: w ? { n: w.n, left: w.left, next: r1(w.next), boss: w.boss, perks: { ...w.perks }, pick: r1(w.pick), chance: r1(w.chance) } : null,
   };
 }
 const leftNow = () => (H.phase === 'play' ? Math.max(0, H.endsAt - H.now) : H.phase === 'countdown' ? H.set.mins * 60 : 0);
@@ -578,7 +578,7 @@ function beginPlay() {
   for (const p of everyone()) p.guardUntil = H.now + RULES.spawnGuard;
   if (H.world !== 'sim') placeDrones(true);
   if (H.set.mode === 'zone') newZone(null);
-  if (H.set.mode === 'horde') H.ents.wave = { n: 0, left: 0, next: FIRST_WAVE, boss: null, perks: Object.fromEntries(PERK_IDS.map((id) => [id, 0])), pick: 0 };
+  if (H.set.mode === 'horde') H.ents.wave = { n: 0, left: 0, next: FIRST_WAVE, boss: null, perks: Object.fromEntries(PERK_IDS.map((id) => [id, 0])), pick: 0, chance: 0, chanced: false, held: false };
   net().toAll(phaseMsg());
 }
 /** Back to the lobby with the same people (and lobby drones). */
@@ -982,7 +982,7 @@ function callStrike(p, g, spot) {
 function blast(owner, src, x, y, z, radius, dmg) {
   const by = Math.max(y, BLAST_Y), open = (tx, ty, tz) => H.world !== 'sim' || Arena.los('sim', x, by, z, tx, ty, tz);
   for (const q of everyone()) {
-    if (!q.alive || (q !== owner && !isFoe(owner, q))) continue;
+    if (!q.alive || (q === owner ? H.world === 'ar' : !isFoe(owner, q))) continue;    // real world: nobody can step back from their own blast (SPEC 13.14)
     const d = Math.hypot(q.x - x, q.z - z, by - U.clamp(by, 0.2, 1.5));
     if (d >= radius || !(open(q.x, CHEST_Y, q.z) || open(q.x, EYE, q.z))) continue;
     damage(owner, q, U.blastDmg(d, radius, dmg) * (q === owner ? SELF_BLAST : 1), src, 'body');
@@ -1271,9 +1271,40 @@ function takePerk(p, t) {
   emit('perk', { op: 'take', id: t.perk, by: p.id, at: P3(t.x, CHEST_Y, t.z) });
   endPick(w); w.next = PERK_NEXT;
 }
+// ---------- second chance (SPEC 13.16) ----------
+/** A run played alone, once: the last life is gone and the player may carry on. True while the offer stands: the
+ *  match clock, the wave and the upgrade pick wait for the answer. */
+function chanceStands(w) {
+  if (w.chance > 0) {
+    H.endsAt += STEP;
+    if ((w.chance -= STEP) > 1e-6) return true;
+    w.chance = 0; emit('chance', { op: 'gone' });
+    return false;
+  }
+  if (w.chanced || !isSolo()) return false;
+  w.chanced = true; w.chance = CHANCE.secs;
+  emit('chance', { op: 'offer', secs: CHANCE.secs });
+  return true;
+}
+/** The answer: take: true = back in with full health; hold: true = an ad is playing, wait for it (once); hold:
+ *  false = that ad did not pay, the offer stands for CHANCE.secs more; anything else ends the run. Counts only while
+ *  the offer stands, from the player it was made to. */
+function onChance(p, msg) {
+  const w = H.ents.wave;
+  if (H.phase !== 'play' || !w || !(w.chance > 0) || !p.out) return;
+  if (msg.hold === true) { if (!w.held) { w.held = true; w.chance = CHANCE.hold; } return; }
+  if (msg.hold === false) { if (w.held) w.chance = Math.min(w.chance, CHANCE.secs); return; }
+  w.chance = 0;
+  if (msg.take !== true) { emit('chance', { op: 'gone' }); endMatch('wiped'); return; }
+  p.out = false; p.lives = 1;
+  respawn(p);
+  p.guardUntil = H.now + CHANCE.guard;
+  emit('chance', { op: 'take' });
+  say('last_life', p.id);
+}
 function tickHorde() {
   const w = H.ents.wave, hs = humans().filter((h) => !h.away);
-  if (!hs.length || hs.every((h) => h.out)) { endMatch('wiped'); return; }
+  if (!hs.length || hs.every((h) => h.out)) { if (hs.length && chanceStands(w)) return; endMatch('wiped'); return; }
   if (w.pick > 0 && (w.pick = Math.max(0, w.pick - STEP)) < 1e-6) { endPick(w); emit('perk', { op: 'gone' }); }
   if (w.next > 0) {
     w.next = Math.max(0, w.next - STEP);
@@ -1388,6 +1419,7 @@ export const Host = {
     else if (msg.t === 'swap') onSwap(p, msg);
     else if (msg.t === 'team') onTeam(p, msg);
     else if (msg.t === 'boost') onBoost(p, msg);
+    else if (msg.t === 'chance') onChance(p, msg);
     else if (msg.t === 'bye') dropPlayer(fromId);
   },
   onPeer(id, what) {

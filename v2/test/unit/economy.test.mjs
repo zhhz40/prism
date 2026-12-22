@@ -354,6 +354,21 @@ test('buy: charges once, hands the item over, writes the log', () => {
   assertSound(E.upgradeProfile(clone(p)), 'after buying');
 });
 
+test('payChance: the second chance costs CHANCE_COST, is logged, and is refused without the cash (SPEC 13.16)', () => {
+  const p = fresh(); p.cash = E.CHANCE_COST + 20;
+  assert.ok(E.CHANCE_COST > 0 && E.CHANCE_COST <= E.START_CASH, 'a new player can afford one');
+  assert.deepEqual(E.payChance(p, 99.4), { ok: true, cash: 20 });
+  assert.deepEqual([p.cash, p.spent], [20, E.CHANCE_COST]);
+  assert.deepEqual(p.log[0], { t: 99, k: 'chance', id: '', c: -E.CHANCE_COST });
+  const before = clone(p);
+  assert.deepEqual(E.payChance(p, 100), { ok: false, why: 'cash', short: E.CHANCE_COST - 20 });
+  assert.deepEqual(p, before, 'a refused charge changes nothing');
+  assert.deepEqual(E.payChance(null, 1), { ok: false, why: 'unknown' });
+  const odd = fresh(); odd.cash = 'lots';
+  assert.equal(E.payChance(odd, 1).ok, false, 'cash that is not a number buys nothing');
+  assertSound(E.upgradeProfile(clone(p)), 'after a second chance');
+});
+
 test('buy: cash can never go below zero and every item can be bought exactly once', () => {
   const p = rich(); let spent = 0;
   for (const it of ITEMS.filter((x) => !x.many)) {

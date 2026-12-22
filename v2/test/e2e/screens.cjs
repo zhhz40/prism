@@ -242,7 +242,7 @@ async function settingsSuite(browser, srv) {
   await p.click('#btnSettings');
   check('Settings opens a dialog', await t.shown('.sc-m-settings[role="dialog"]'));
   const kinds = await t.ev(() => { const o = {}; for (const k of Object.keys(window.__demo.G.cfg)) { const el = document.getElementById('cfg-' + k); o[k] = !el ? null : el.type === 'range' ? 'range' : el.getAttribute('role'); } return o; });
-  check('every setting has the right kind of control', same(kinds, { sens: 'range', adsSens: 'range', invertY: 'switch', vol: 'range', sfx: 'range', voice: 'range', music: 'range', haptics: 'switch', flick: 'switch', lefty: 'switch', quality: 'radiogroup', aimAssist: 'switch', arFov: 'range', arSpace: 'radiogroup', arSafety: null, controls: 'radiogroup', radar: 'switch' }), kinds);
+  check('every setting has the right kind of control', same(kinds, { sens: 'range', adsSens: 'range', invertY: 'switch', vol: 'range', sfx: 'range', voice: 'range', music: 'range', haptics: 'switch', flick: 'switch', lefty: 'switch', quality: 'radiogroup', aimAssist: 'switch', arFov: 'range', arSpace: 'radiogroup', arSafety: null, controls: 'radiogroup', nade: 'switch', radar: 'switch' }), kinds);
   check('controls is a Simple / Pro choice and radar a labelled switch, both under Controls; there is no "More" group', same(await t.ev(() => [...document.querySelectorAll('#cfg-controls .sc-seg-b')].map((b) => b.dataset.v + ':' + b.textContent.trim())), ['simple:Simple', 'pro:Pro']) && /^Radar/.test((await t.text('#cfg-radar')).trim()) && same(await t.ev(() => ['cfg-controls', 'cfg-radar'].map((id) => document.getElementById(id).closest('.sc-group').querySelector('h3').textContent)), ['Controls', 'Controls']) && same(await t.ev(() => [...document.querySelectorAll('.sc-m-settings .sc-group > h3')].map((n) => n.textContent)), ['Controls', 'Sound', 'Graphics', 'Real world']), await t.ev(() => [...document.querySelectorAll('.sc-m-settings .sc-group > h3')].map((n) => n.textContent)));
   await p.click('#cfg-controls [data-v="pro"]');
   await p.click('#cfg-radar');
@@ -1037,13 +1037,16 @@ async function liveSuite(browser, srv) {
   await t.step('home');
   check('the entrance plays once per visit', (await t.count('.sc-home.sc-intro')) === 0);
   await t.ev(() => {                                       // watch the count-up from outside
-    window.__seen = { gains: [], at: [], cash: [], full: false, stampWhileFull: false };
+    window.__seen = { gains: [], at: [], cash: [], wallet: [], full: false, stampWhileFull: false };
+    window.__demo.demo.sounds.length = 0;
     new MutationObserver(() => {
       const g = document.querySelector('.sc-xp-gain'), bar = document.querySelector('.sc-xp-bar');
       if (!g || !bar) return;
       const v = Number(g.textContent.replace(/[^0-9]/g, '')), list = window.__seen.gains, c = document.querySelector('.sc-cash-gain');
       if (list[list.length - 1] !== v) { list.push(v); window.__seen.at.push(performance.now()); }
       if (c) { const n = Number(c.textContent.replace(/[^0-9]/g, '')), cl = window.__seen.cash; if (cl[cl.length - 1] !== n) cl.push(n); }
+      const w = document.querySelector('#endCash');
+      if (w) { const n = Number(w.textContent.replace(/[^0-9]/g, '')), wl = window.__seen.wallet; if (wl[wl.length - 1] !== n) wl.push(n); }
       if (bar.classList.contains('sc-full')) { window.__seen.full = true; if (!document.querySelector('.sc-levelup').hidden && document.querySelector('.sc-xpbar i').style.width === '100%') window.__seen.stampWhileFull = true; }
     }).observe(document.querySelector('#screens'), { subtree: true, childList: true, characterData: true, attributes: true });
   });
@@ -1061,6 +1064,28 @@ async function liveSuite(browser, srv) {
   await t.until(() => document.querySelector('.sc-cash-gain').textContent === '+' + window.__demo.G.result.pay.cash.gained.toLocaleString('en-US'), null, 5000);
   check('the cash counts up to its final number too', (await t.text('.sc-cash-gain')) === '+' + (await t.ev(() => window.__demo.G.result.pay.cash.gained)).toLocaleString('en-US') && (await t.text('#endCash')) === (await t.ev(() => window.__demo.G.profile.cash)).toLocaleString('en-US'), await t.text('.sc-cash-gain'));
   check('level-up plays its sound once', (await t.ev(() => window.__demo.demo.sounds.filter((s) => s === 'level_up').length)) === 1);
+  // 13.15: the count ticks, its lines arrive one by one, the wallet climbs, a tap lands it
+  const ticks = await t.ev(() => window.__demo.demo.sounds.filter((s) => s === 'ui_cash').length);
+  check('the count ticks softly while it runs, and stops with it', ticks >= 4 && ticks <= 14, ticks);
+  const wal = await t.ev(() => window.__seen.wallet), cashNow = await t.ev(() => window.__demo.G.profile.cash);
+  check('the wallet climbs from the balance before the match to the new one', wal.length > 5 && wal[0] === cashNow - gained && wal[wal.length - 1] === cashNow && wal.every((v, i) => i === 0 || v > wal[i - 1]), { n: wal.length, head: wal.slice(0, 3), last: wal[wal.length - 1], cashNow, gained });
+  check('the lines of the totals arrive one after another', await t.ev(() => {
+    const sp = [...document.querySelectorAll('.sc-end.sc-count .sc-cash .sc-xp-parts > span')], d = (n) => parseFloat(getComputedStyle(n).animationDelay);
+    return sp.length > 1 && sp.every((n) => getComputedStyle(n).animationName === 'sc-rise' && getComputedStyle(n).opacity === '1') && d(sp[1]) > d(sp[0]);
+  }));
+  await t.ev(() => window.__demo.Flow.leave());
+  await t.step('home');
+  await t.ev(() => { window.__demo.demo.sounds.length = 0; });
+  await t.step('end-win');
+  await t.until(() => { const g = document.querySelector('.sc-end .sc-xp-gain'); return !!g && g.textContent !== '+0'; }, null, 5000);
+  const readEnd = () => t.ev(() => ({ xp: document.querySelector('.sc-xp-gain:not(.sc-cash-gain)').textContent, cash: document.querySelector('.sc-cash-gain').textContent, have: document.querySelector('#endCash').textContent,
+    line: document.querySelector('.sc-xp-line').textContent, full: document.querySelector('.sc-xp-bar').classList.contains('sc-full'), ticks: window.__demo.demo.sounds.filter((x) => x === 'ui_cash').length, ups: window.__demo.demo.sounds.filter((x) => x === 'level_up').length }));
+  await t.ev(() => document.querySelector('.sc-end-sum').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })));
+  const tapped = await readEnd();
+  await sleep(1300);
+  await t.frames();
+  const later = await readEnd(), want = await t.ev(() => ({ cash: '+' + window.__demo.G.result.pay.cash.gained.toLocaleString('en-US'), have: window.__demo.G.profile.cash.toLocaleString('en-US') }));
+  check('a tap on the results lands every number at once, quietly', same(tapped, later) && tapped.cash === want.cash && tapped.have === want.have && tapped.xp !== '+0' && !tapped.full && tapped.ups === 0, { tapped, later, want });
   await t.done('live');
 
   group = 'live';
@@ -1069,6 +1094,8 @@ async function liveSuite(browser, srv) {
   await q.ev(() => { window.__first = null; new MutationObserver(() => { const g = document.querySelector('.sc-xp-gain:not(.sc-cash-gain)'), c = document.querySelector('.sc-cash-gain'); if (g && c && !window.__first) window.__first = [g.textContent, c.textContent]; }).observe(document.querySelector('#screens'), { subtree: true, childList: true }); });
   await q.step('end-win');
   const cash = '+' + (await q.ev(() => window.__demo.G.result.pay.cash.gained)).toLocaleString('en-US');
+  check('with prefers-reduced-motion nothing ticks, nothing slides and the wallet stands at its balance', await q.ev(() => !document.querySelector('.sc-end').classList.contains('sc-count') && window.__demo.demo.sounds.filter((x) => x === 'ui_cash').length === 0
+    && document.querySelector('#endCash').textContent === window.__demo.G.profile.cash.toLocaleString('en-US')));
   check('with prefers-reduced-motion the numbers stand at once, the level with them', same(await q.ev(() => window.__first), ['+2,150', cash]) && (await q.shown('.sc-levelup')) && /871 \/ 1,529 XP/.test(await q.text('.sc-xp-line')) && (await q.count('.sc-xp-bar.sc-full')) === 0, await q.ev(() => window.__first));
   await q.done('live (reduced motion)');
 }
@@ -1192,6 +1219,7 @@ async function modalSuite(browser, srv) {
   const how = await t.text('.sc-m-howto');
   check('How to play covers touch, keys, the four modes, six gadgets with costs and real-world tips', /move it to aim/.test(how) && !/Drag anywhere|swipe/i.test(how) && /W A S D/.test(how) && /Scope/.test(how) && /Reload/.test(how) && /Cash and the shop/.test(how) && !/yard|Camera AR|loadout/i.test(how) && ['Free For All', 'Team Battle', 'Hold The Zone', 'Last Stand', 'Shield', 'Flash', 'Grenade', 'Rocket', 'Turret', 'Airstrike', 'traffic'].every((w) => how.includes(w)) && same(await t.ev(() => [...document.querySelectorAll('.sc-cost')].map((c) => c.textContent)), ['2', '3', '3', '4', '5', '7']));
   const lines = await t.ev(() => { const out = {}; document.querySelectorAll('.sc-m-howto .sc-h').forEach((hd) => { out[hd.textContent] = hd.parentNode.textContent; }); return out; });
+  check('How to play: the grenade is on the simple screen, in the text and in the diagram', /The grenade above Reload lands where you aim/.test(how) && /Simple controls carry the grenade; Pro controls carry all six/.test(how) && (await t.ev(() => { const d = document.querySelector('.sc-m-howto .sc-dz-nade'), r = document.querySelector('.sc-m-howto .sc-dz-reload'); if (!d || !r) return false; const a = d.getBoundingClientRect(), b = r.getBoundingClientRect(), box = d.parentNode.getBoundingClientRect(); return a.bottom <= b.top && a.top >= box.top && Math.abs((a.left + a.right) - (b.left + b.right)) < 2; })), how.slice(0, 0));
   check('How to play: healing behind real cover', /Out of fire for 5 seconds, your health grows back/.test(lines['Real cover'] || '') && /behind a real wall/.test(lines['Real cover'] || '') && /final minute nobody heals/.test(lines['Real cover'] || ''), lines['Real cover']);
   check('How to play: one-life rounds', /one life/.test(lines['One-life rounds'] || '') && /out until the round ends/.test(lines['One-life rounds'] || '') && /half damage/.test(lines['One-life rounds'] || '') && /last one standing wins/i.test(lines['One-life rounds'] || '') && /last team/.test(lines['One-life rounds'] || ''), lines['One-life rounds']);
   check('How to play: bosses and the four upgrades, by name', /every fifth wave brings a boss/.test(lines['Bosses and upgrades'] || '') && /Tag one to take it/.test(lines['Bosses and upgrades'] || '') && (await t.ev(() => Object.values(window.__demo.C.PERKS).every((k) => document.querySelector('.sc-m-howto').textContent.includes(k.name) && document.querySelector('.sc-m-howto').textContent.includes(k.text)))) && Object.keys(lines).length >= 8, lines['Bosses and upgrades']);

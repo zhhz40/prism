@@ -59,6 +59,8 @@ export const GADGETS = {
   strike: { id: 'strike', name: 'Airstrike', cost: 7, aim: 'spot', range: 80, radius: 9,   dmg: [100, 30], warn: 3, blasts: 3, spreadT: 1.2 },
 };
 export const GADGET_IDS = ['shield', 'flash', 'nade', 'rocket', 'turret', 'strike'];
+/** The one piece of gear on the simple play screen (SPEC 13.14). */
+export const SIMPLE_GADGET = 'nade';
 
 export const MODES = {
   ffa:   { id: 'ffa',   name: 'Free For All',  teams: false, coop: false, limit: 20,  desc: 'Everyone for themselves. Most tags wins.' },
@@ -120,6 +122,9 @@ export const PERKS = {
 };
 export const PERK_IDS = ['medic', 'overclock', 'plating', 'siphon'];
 export const PICK_S = 12;             // seconds the squad has to tag an upgrade
+/** Second chance (SPEC 13.16): a Last Stand run played alone may be carried on once. secs = how long the offer stands,
+ *  guard = seconds of protection on coming back, hold = how long the host waits for an ad that is playing. */
+export const CHANCE = { secs: 8, guard: 3, hold: 240 };
 
 /** team 0 = no team (FFA / horde humans). In FFA every foe is drawn in HOSTILE. */
 export const TEAM = {
@@ -159,7 +164,7 @@ export const DROPS = {
 };
 
 export const XP = { played: 100, win: 300, tag: 100, assist: 50, head: 25, wave: 120, zone: 2, boss: 150 };
-export const RANKS = ['Recruit', 'Runner', 'Marksman', 'Vanguard', 'Specter', 'Warden', 'Apex'];
+export const RANKS = ['Recruit', 'Runner', 'Marksman', 'Vanguard', 'Specter', 'Paragon', 'Apex'];
 /** total xp needed to reach level n (n>=1). */
 export function xpForLevel(n) { return n <= 1 ? 0 : Math.round(400 * Math.pow(n - 1, 1.5)); }
 export function levelForXp(xp) { let n = 1; while (n < 99 && xp >= xpForLevel(n + 1)) n++; return n; }

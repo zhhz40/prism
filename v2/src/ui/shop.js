@@ -47,7 +47,7 @@ export function counter(el, value, fmt) {
   return {
     get value() { return c.to; },
     set(v, instant) {
-      if (v === c.to) return;
+      if (v === c.to && !(instant && c.t < 1)) return;      // the same value again does nothing, unless a running count is to land now
       c.from = c.shown; c.to = v; c.t = instant || !G || G.test ? 1 : 0;
       if (c.t >= 1) { c.shown = v; el.textContent = f(v); }
       S.counters.add(c);

@@ -163,6 +163,8 @@ Emitted by Client unless noted. `mine` = I did it, `me` = it happened to me. Pos
 - `kill {by, to, src, head, streak, assists, first, mine, me, byName, toName}`
 - `streak {n, label, line}` — my streak milestone (from `STREAKS`).
 - `spawn {id, x, z, yaw, me}` · `reload {by, w, dur, mine}` · `swap {by, w, mine}` · `dry {}` (I pulled the trigger, empty)
+- `need {g}` — simple controls only: I asked for the grenade and none is ready (13.14); the HUD answers on its prompt line.
+- `chance {op, ...}` — the second chance of a run played alone (13.16): offered, an ad started or ended, taken, gone.
 - `gadget {by, g, from, to, dur, d, speed, maxT, mine}` — shield: dur; flash/nade: arc from->to over dur (boom follows);
   turret: placed at to; strike: target to, dur = warning; rocket: from + unit dir `d`, speed, maxT.
 - `boom {kind: 'nade'|'rocket'|'strike'|'flash'|'turret', p, r}` · `blind {id, dur, me}`
@@ -594,10 +596,11 @@ fire button, and white dot with blackish shadow as crosshair", "add a system for
 and skins and other things like that which will make me money".
 
 ### 12.1 The simple play screen (done; keep it this way)
-- `cfg.controls` is `'simple'` by default: the play screen has three controls only: **Scope** (left thumb; in the
-  training range it sits above the move stick), **Fire** (right thumb), **Reload** (beside Fire). Tapping the ammo plate
-  swaps blasters. Pause is a small system icon. No gear buttons, radar, compass or status chips unless something needs
-  the player's attention. `'pro'` (a setting) brings aim/swap/gear buttons back.
+- `cfg.controls` is `'simple'` by default: the play screen has three controls: **Scope** (left thumb; in the
+  training range it sits above the move stick), **Fire** (right thumb), **Reload** (beside Fire), plus the small
+  **grenade** button of 13.14 above Reload (a setting hides it). Tapping the ammo plate swaps blasters. Pause is a
+  small system icon. No other gear buttons, radar, compass or status chips unless something needs the player's
+  attention. `'pro'` (a setting) brings swap and all the gear buttons back.
 - The crosshair is a white dot with a dark shadow. Nothing else is drawn at the centre (hit markers excepted).
 - In the real world the scope magnifies the camera picture and the 3D view together (`R.camZoom`).
 - Home: Create game · Join game · Solo practice. Every screen stays as short as that: one clear main action.
@@ -818,7 +821,9 @@ lines `final_min`, `boss`, `boss_down`, `perk`). Use them; do not re-derive them
   (`.sc-pod[data-place]`: name, the blaster's icon and name, tags), the winner's block the tallest and in the middle.
   It must fit 640x360 together with everything else; nothing may be pushed off screen.
 - The numbers on the results screen (cash, XP) count up from zero in about 0.8 s; at once with
-  `prefers-reduced-motion` or `?test=1`.
+  `prefers-reduced-motion` or `?test=1`. While they run (13.15): a soft tick (`ui_cash`) about every 75 ms that climbs
+  in pitch, the lines the totals are made of arrive one after another, and "You have" climbs from the balance before
+  the match to the new one. A tap anywhere on the results lands every number at once, without a sound.
 - How to play gains short lines on healing and real cover, one-life rounds, bosses and upgrades.
 
 ### 13.7 Render (`src/render/actors.js`, `src/render/fx.js`)
@@ -900,3 +905,64 @@ Leaving a run must never throw away what the player did in it.
   permissions need). Closing the sheet any other way starts nothing.
 - This is true and must stay true: no camera frame leaves the page (the person detector runs in the page), and nothing
   about a match is stored anywhere but the player's own profile on the phone.
+
+### 13.13 Low light (`src/client/vision.js`) — orchestrator
+- The person detector cannot see people in a dark room, and then every shot at a friend is refused as "nobody in the
+  sights". About once a second the detector's cut is copied down to 8 x 8 px and its mean brightness (0..255) read:
+  `Vision.luma`. `Vision.dark` (in the game state: `G.pose.dark`) turns true after two samples in a row under 38 and
+  false again with the first one over 52 (`darkStep`); it is false whenever the detector is not running.
+- While it is true, the hint of 13.10 reads "Too dark to see players" in place of "No player in your sights". Nothing
+  else changes: who is hit is decided as before. The brightness never leaves the phone.
+
+### 13.14 The grenade on the simple screen (`src/hud/hud.js`, `src/client/input.js`) — orchestrator
+- The simple play screen has one piece of gear: the grenade (`SIMPLE_GADGET`), a round button above Reload on the fire
+  side (mirrored for left-handed play), key `G` or `3`, right bumper on a pad. The setting "Grenade button" (`cfg.nade`,
+  on by default) hides it and switches the key off. Every other piece of gear stays with the pro controls.
+- It runs on the energy every player already has (`GADGETS.nade.cost`); the simple screen never says "energy". The
+  badge on the button is how many are ready: `floor(energy / cost)`, so one at the start of a match. With none ready
+  the button is grey, its ring fills as the next one comes (time alive, tags, assists), and a press shakes it and says
+  "No grenade ready yet" on the prompt line. The badge pops when one more is ready.
+- A tap throws it at the spot under the crosshair (pulled in to the grenade's range), exactly as the pro button does.
+  In the real world a phone held level looks at the horizon, so there a gadget thrown at nobody lands no farther
+  than the play space's far ring (`spaceOf(set).far`: Room 6 m, Yard 13 m, Field 24 m). With someone in the sights
+  it lands at their feet, up to the gadget's own range.
+- In the real world nobody can step back from their own blast, so there a blast never hurts the player who caused it
+  (grenade, rocket, airstrike), and their own grenade raises no "get clear" warning. On the training range a player's
+  own blast still does half damage to them.
+
+### 13.15 Rewards that count up (`src/ui/screens.js`) — orchestrator
+- Results outside `?test=1` and without `prefers-reduced-motion` carry the class `sc-count` on `.sc-end`: the parts of
+  "XP earned" and "Cash earned" (`.sc-xp-parts > span`, index in `--k`) rise in 80 ms apart; `stepEnd` plays `ui_cash`
+  with `{ rate: 0.85 .. 1.45, vol: 0.7 }` every `TICK_S` while the totals count; the wallet counter starts at
+  `cash - gained` (never below 0) and is set to the profile's cash when the count begins.
+- `skipEnd()` (a `pointerdown` anywhere on the results): final numbers, final bar, the level stamp without its
+  sound, the wallet at its balance. Buttons under the finger still do what they do.
+- Where numbers stand still (test mode, reduced motion) none of this runs: no class, no tick, final values from the
+  first frame.
+
+### 13.16 Second chance (`src/host/host.js`, `src/client/client.js`, `src/ui/screens.js`) — orchestrator
+A Last Stand run **played alone** (`isSolo()`) may be carried on **once**. Never with friends in the room.
+- Host: when every human is out and the run has not used its chance, the run does not end. `wave.chance` is set to
+  `CHANCE.secs` (8) and `chance {op: 'offer', secs}` goes out. While `wave.chance > 0` the match clock (`endsAt`), the
+  wave (spawns, clears) and the upgrade pick wait. The snap carries `wave.chance` (seconds left, one decimal).
+- The player answers with `{t: 'chance', ...}`: `take: true` → back in at once: `out` false, one life, full health,
+  `CHANCE.guard` (3) seconds of protection, `chance {op: 'take'}`, the host says `last_life`. `hold: true` (once) →
+  an ad is playing: the offer stands for up to `CHANCE.hold` (240) seconds. `hold: false` → that ad did not pay: the
+  offer stands for at most `CHANCE.secs` more. Anything else, or the seconds running out → `chance {op: 'gone'}` and
+  the run ends `wiped` in that tick, exactly as it did before. Answers count only while the offer stands.
+- Client (`G.role === 'solo'` only): `G.chance = {secs, cost, how, adUsed}` while the offer stands (cleared with the
+  phase). `Client.secondChance('cash' | 'ad' | 'no')`. Cash: `CHANCE_COST` (150, `core/economy.js`), checked before the
+  answer is sent and **charged only when the host's `take` arrives** (`payChance`, profile log `chance`, `commit`), so
+  an answer that came too late costs nothing. Ad: only when `Ads.ready()`; one per offer; its reward takes the chance
+  for free, no reward hands the offer back for cash. Bus: `chance {op: 'offer', secs, cost}`,
+  `chance {op: 'ad', on, ok}`, `chance {op: 'take', how, paid}`, `chance {op: 'gone', how: null, paid: 0}`.
+- Screens: the card `.sc-chance` ("Second chance", what it gives, the seconds left, "You have N", **Carry on · 150**,
+  **Watch an ad** only when one is ready, **End run**). Money rules that must stay true: the price is on the button;
+  nothing is ever spent without a press on that button; the card takes no press in its first `CHANCE_ARM` (0.6)
+  seconds and no button holds the focus when it opens, so a thumb on its way to Fire or a held key buys nothing; with
+  too little cash the button is off and the card says how much is missing — it never offers to sell cash. A pause
+  hides the card and (alone) stops the host, so the seconds wait too.
+- Input gives the cursor and the keyboard back while the card stands (as for the pause sheet: Tab, Space and Enter
+  work the card, no game key is taken; Esc and P still pause). HUD: `#hud.offer` hides the whole HUD,
+  as `#hud.paused` does (the card has the screen to itself and no play control can take a press meant for it); coming
+  back shows the banner "Second chance".

@@ -379,10 +379,11 @@ body.ar #cam { display: block; }
 .sc-dz-move { left: 6%; bottom: 16px; width: 58px; height: 58px; border: 2px solid var(--ink); border-radius: 50%; }
 .sc-dz-look { left: 30%; right: 42%; top: 14px; height: 40px; border: 1px dashed var(--dim); border-radius: 3px; color: var(--dim); }
 .sc-dz-fire { right: 6%; bottom: 16px; width: 62px; height: 62px; border-radius: 50%; background: var(--ink); color: var(--night); font-weight: 700; }
-.sc-dz-aim, .sc-dz-reload, .sc-dz-swap { width: 48px; height: 30px; border: 1px solid var(--ink); border-radius: 3px; font-size: 9.5px; letter-spacing: .04em; }
+.sc-dz-aim, .sc-dz-reload, .sc-dz-swap, .sc-dz-nade { width: 48px; height: 30px; border: 1px solid var(--ink); border-radius: 3px; font-size: 9.5px; letter-spacing: .04em; }
 .sc-dz-aim { right: calc(6% + 70px); bottom: 18px; }
 .sc-dz-reload { right: calc(6% + 64px); bottom: 58px; }
 .sc-dz-swap { right: calc(6% + 8px); bottom: 90px; }
+.sc-dz-nade { right: calc(6% + 64px); bottom: 94px; border-radius: 15px; font-size: 8.5px; }
 .sc-diagram.sc-lefty { transform: scaleX(-1); }
 .sc-diagram.sc-lefty .sc-dz b { transform: scaleX(-1); }
 
@@ -519,6 +520,9 @@ button.sc-prow:active { background: rgba(233, 238, 228, .2); }
 .sc-xp-gain { font: 900 42px/.9 var(--display); letter-spacing: .02em; }
 .sc-xp-parts { display: flex; flex-wrap: wrap; gap: 3px 14px; font-size: 14.5px; color: var(--dim); }
 .sc-xp-parts b { font-size: 12px; font-weight: 500; color: var(--ink); }
+/* while the numbers count up, the lines they are made of arrive one after another (not where motion is reduced) */
+.sc-count .sc-xp-parts > span { animation: sc-rise .26s cubic-bezier(.2, .7, .3, 1) both; animation-delay: calc(.2s + var(--k, 0) * .08s); }
+@media (prefers-reduced-motion: reduce) { .sc-count .sc-xp-parts > span { animation: none; } }
 .sc-xp-bar { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px; font-size: 11.5px; color: var(--dim); }
 .sc-xp-bar.sc-full .sc-xpbar i { background: #fff; box-shadow: 0 0 12px rgba(255, 255, 255, .7); animation: sc-pulse .35s ease-in-out 2; }
 .sc-xp-line { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 11.5px; color: var(--dim); }
@@ -650,6 +654,34 @@ button.sc-prow:active { background: rgba(233, 238, 228, .2); }
 .sc-stack .sc-end-body { grid-template-columns: minmax(0, 1fr); }
 .sc-stack .sc-end-title { font-size: clamp(56px, calc(var(--vw) * 20), 120px); }
 .sc-stack .sc-board th, .sc-stack .sc-board td { padding: 0 5px; }
+
+/* ---------------------------------------------------------------- second chance (SPEC 13.16) */
+.sc-chance {
+  position: absolute; inset: 0; z-index: 20; display: grid; place-items: center; pointer-events: auto; background: rgba(4, 6, 5, .5); animation: sc-fade .12s both;
+  padding: max(8px, var(--sa-t)) max(12px, var(--sa-r)) max(8px, var(--sa-b)) max(12px, var(--sa-l));
+}
+.sc-chance[hidden] { display: none; }
+.sc-chance-box { display: grid; gap: 8px; width: min(100%, 360px); max-height: 100%; overflow: hidden auto; padding: 0 16px 14px; background: var(--panel-solid); box-shadow: 0 18px 50px rgba(0, 0, 0, .55); outline: none; }
+.sc-chance-box > .sc-hazard { width: auto; margin: 0 -16px 2px; }
+.sc-chance-title { font: 900 38px/.9 var(--display); letter-spacing: .04em; text-transform: uppercase; }
+.sc-chance-bar { display: flex; align-items: center; gap: 10px; }
+.sc-chance-bar > span { flex: 1; height: 5px; background: rgba(255, 255, 255, .12); overflow: hidden; }
+.sc-chance-bar i { display: block; height: 100%; background: var(--warn); transform-origin: left; }
+.sc-chance-bar b { min-width: 2ch; text-align: right; font-size: 15px; color: var(--warn); }
+.sc-chance-have, .sc-chance-note { font: 500 14px/1.3 var(--ui); color: var(--dim); }
+.sc-chance-note:empty { display: none; }
+.sc-chance-box .sc-btn { min-height: 48px; }
+.sc-chance-box .sc-btn[hidden] { display: none; }
+.sc-chance-cost { margin-left: auto; }
+.sc-chance-cost .sh-coin { stroke: currentColor; }
+.compact .sc-chance-box { width: min(100%, 600px); grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); column-gap: 20px; align-items: start; padding-bottom: 12px; }
+.compact .sc-chance-box > .sc-hazard { grid-column: 1 / -1; }
+.compact .sc-chance-box > .sc-chance-title, .compact .sc-chance-box > .sc-hint, .compact .sc-chance-box > .sc-chance-bar, .compact .sc-chance-box > .sc-chance-have, .compact .sc-chance-box > .sc-chance-note { grid-column: 1; }
+.compact .sc-chance-box > .sc-btn { grid-column: 2; }
+.compact .sc-chance-box > #btnChanceCash { grid-row: 2; }
+.compact .sc-chance-box > #btnChanceAd { grid-row: 3; }
+.compact .sc-chance-box > #btnChanceNo { grid-row: 4; }
+.compact .sc-chance-title { font-size: 34px; }
 
 /* ---------------------------------------------------------------- pause */
 .sc-pause {
@@ -1147,7 +1179,7 @@ body:has(#hud.dead) #cam, body:has(#hud.dead) #gl { filter: grayscale(1) brightn
 #hud.simple .h-full { display: none; }
 #hud.noradar .h-radar { display: none; }
 #hud.noradar .h-chips, #hud.noradar.ar:not(.locked) .h-chips { --o: 0px; flex-flow: column; }
-#hud.simple .h-swap, #hud.simple .h-gad, #hud.simple .h-sys [data-act="board"], #hud.simple .h-compass,
+#hud.simple .h-swap, #hud.simple .h-gad:not(.h-g-nade), #hud.simple .h-sys [data-act="board"], #hud.simple .h-compass,
 #hud.simple .h-en, #hud.simple .h-cells, #hud.simple .h-cap, #hud.simple .h-k1 span:nth-child(2) { display: none; }
 #hud.simple.locked .h-k2 span:nth-child(2) { display: none; }
 
@@ -1199,6 +1231,14 @@ body:has(#hud.dead) #cam, body:has(#hud.dead) #gl { filter: grayscale(1) brightn
 #hud.simple .h-fire .h-core { box-shadow: inset 0 0 0 calc(4 * var(--u)) var(--hot); }
 #hud.simple .h-reload { background: radial-gradient(circle at 50% 30%, rgba(30, 36, 31, .74), rgba(7, 9, 8, .78) 72%); }
 #hud.simple .h-reload > .h-ic { width: 44%; height: 44%; }
+/* ... and the grenade above reload, with how many are ready (SPEC 13.14) */
+#hud.simple:not(.locked) .h-g-nade { --x: 152; --y: 130; --d: 56; background: radial-gradient(circle at 50% 30%, rgba(30, 36, 31, .74), rgba(7, 9, 8, .78) 72%); }
+#hud.simple .h-g-nade .h-cost { min-width: calc(18 * var(--f)); height: calc(18 * var(--f)); border-radius: 50%; font-size: calc(12 * var(--f)); }
+#hud.simple .h-g-nade[data-s="no"] .h-cost { color: var(--dim); box-shadow: inset 0 0 0 1px rgba(233, 238, 228, .3); }
+#hud.simple.locked .h-g-nade { --i: 0 !important; }
+#hud.simple.nonade .h-g-nade { display: none; }
+/* second chance (SPEC 13.16): the card of the menus is up and has the screen to itself, as the pause sheet does */
+#hud.offer > * { visibility: hidden; }
 #hud.simple .h-sbtn { background: rgba(9, 12, 10, .5); }
 #hud.simple .h-feed { top: calc(var(--pt) + 50px); }
 
@@ -1565,6 +1605,7 @@ a.sh-link svg { flex: none; }
     BOSS_EVERY: () => BOSS_EVERY,
     BOT_LEVELS: () => BOT_LEVELS,
     BOT_NAMES: () => BOT_NAMES,
+    CHANCE: () => CHANCE,
     DEFAULT_SLOTS: () => DEFAULT_SLOTS,
     DROPS: () => DROPS,
     END_MOMENT: () => END_MOMENT,
@@ -1589,6 +1630,7 @@ a.sh-link svg { flex: none; }
     PLAY_URL: () => PLAY_URL,
     RANKS: () => RANKS,
     RULES: () => RULES,
+    SIMPLE_GADGET: () => SIMPLE_GADGET,
     SKINS: () => SKINS,
     SPACES: () => SPACES,
     SPACE_IDS: () => SPACE_IDS,
@@ -1667,6 +1709,7 @@ a.sh-link svg { flex: none; }
     strike: { id: "strike", name: "Airstrike", cost: 7, aim: "spot", range: 80, radius: 9, dmg: [100, 30], warn: 3, blasts: 3, spreadT: 1.2 }
   };
   var GADGET_IDS = ["shield", "flash", "nade", "rocket", "turret", "strike"];
+  var SIMPLE_GADGET = "nade";
   var MODES = {
     ffa: { id: "ffa", name: "Free For All", teams: false, coop: false, limit: 20, desc: "Everyone for themselves. Most tags wins." },
     team: { id: "team", name: "Team Battle", teams: true, coop: false, limit: 40, desc: "Ember against Frost. Most team tags wins." },
@@ -1716,6 +1759,7 @@ a.sh-link svg { flex: none; }
   };
   var PERK_IDS = ["medic", "overclock", "plating", "siphon"];
   var PICK_S = 12;
+  var CHANCE = { secs: 8, guard: 3, hold: 240 };
   var TEAM = {
     0: { key: "solo", name: "Solo", hex: "#e9eee4", int: 15331044 },
     1: { key: "ember", name: "Ember", hex: "#ff7a2e", int: 16742958 },
@@ -1771,7 +1815,7 @@ a.sh-link svg { flex: none; }
     overcharge: { id: "overcharge", name: "Overcharge", mul: 1.6, dur: 12 }
   };
   var XP = { played: 100, win: 300, tag: 100, assist: 50, head: 25, wave: 120, zone: 2, boss: 150 };
-  var RANKS = ["Recruit", "Runner", "Marksman", "Vanguard", "Specter", "Warden", "Apex"];
+  var RANKS = ["Recruit", "Runner", "Marksman", "Vanguard", "Specter", "Paragon", "Apex"];
   function xpForLevel(n) {
     return n <= 1 ? 0 : Math.round(400 * Math.pow(n - 1, 1.5));
   }
@@ -2604,6 +2648,15 @@ a.sh-link svg { flex: none; }
     note(p, now, "buy", id, -it.price);
     return { ok: true, item: it, cash: p.cash };
   }
+  var CHANCE_COST = 150;
+  function payChance(p, now) {
+    if (!p) return { ok: false, why: "unknown" };
+    if (int(p.cash) < CHANCE_COST) return { ok: false, why: "cash", short: CHANCE_COST - int(p.cash) };
+    p.cash = int(p.cash) - CHANCE_COST;
+    p.spent = int(p.spent) + CHANCE_COST;
+    note(p, now, "chance", "", -CHANCE_COST);
+    return { ok: true, cash: p.cash };
+  }
   function equip(p, id) {
     const it = item(id);
     if (!it || !p) return { ok: false, why: "unknown" };
@@ -2851,7 +2904,9 @@ a.sh-link svg { flex: none; }
     arSafety: false,
     // the one-time "look where you walk" note has been read
     controls: "simple",
-    // simple = two buttons on the play screen (fire, reload) | pro = also aim, swap and gear buttons
+    // simple = scope, fire, reload and the grenade on the play screen | pro = also swap and all the gear buttons
+    nade: true,
+    // simple controls: show the grenade button (SPEC 13.14)
     radar: false
     // the small radar on the play screen
   };
@@ -2906,6 +2961,8 @@ a.sh-link svg { flex: none; }
     clock: { left: 0, countdown: 0 },
     noHeal: false,
     // the final minute of a match against people: health no longer grows back (SPEC 13.1)
+    chance: null,
+    // the second chance on offer to me: { secs, cost, how: null | 'cash' | 'ad' | 'no', adUsed } (SPEC 13.16)
     endAt: 0,
     // G.now when the result arrived; 0 outside a finished match
     players: /* @__PURE__ */ new Map(),
@@ -2922,7 +2979,8 @@ a.sh-link svg { flex: none; }
     // (lag seconds old, so holograms stay glued to the video). heading: yaw when a compass vouches for it, else null.
     // camAspect: width / height of the camera picture as the player sees it. vision: 'off' | 'loading' | 'on' | 'failed'
     // (the person detector); seen: true/false = somebody / nobody in the sights, null = not known; box: that person
-    // in stage px {x, y, w, h} or null. moving: the player is walking (true/false, null = not known).
+    // in stage px {x, y, w, h} or null; dark: the picture is too dark for the detector to see people (SPEC 13.13).
+    // moving: the player is walking (true/false, null = not known).
     // anchor: true = no usable GPS, the player is pinned at the arena origin.
     pose: {
       ok: false,
@@ -2939,6 +2997,7 @@ a.sh-link svg { flex: none; }
       vision: "off",
       seen: null,
       box: null,
+      dark: false,
       moving: null,
       anchor: true,
       err: ""
@@ -3015,6 +3074,7 @@ a.sh-link svg { flex: none; }
     G.paused = false;
     G.noHeal = false;
     G.endAt = 0;
+    G.chance = null;
   }
   var gunOf = (s) => gunAt(s && s.weapon, s && s.marks ? s.marks[s.weapon] : 1);
   function isFoe(a, b) {
@@ -3027,7 +3087,10 @@ a.sh-link svg { flex: none; }
     const from2 = G.phase;
     if (from2 === to) return;
     if (from2 === "end") G.endAt = 0;
-    if (to !== "play") G.noHeal = false;
+    if (to !== "play") {
+      G.noHeal = false;
+      G.chance = null;
+    }
     G.phase = to;
     bus.emit("phase", { from: from2, to });
   }
@@ -4524,7 +4587,7 @@ a.sh-link svg { flex: none; }
       turrets: H.ents.turrets.map((u) => ({ id: u.id, owner: u.owner, team: u.team, x: r2(u.x), z: r2(u.z), yaw: r1(u.yaw), hp: Math.max(0, Math.ceil(u.hp)) })),
       drops: H.ents.drops.map((d) => ({ id: d.id, kind: d.kind, x: r2(d.x), z: r2(d.z), state: d.state })),
       zone: z ? { x: r2(z.x), z: r2(z.z), r: z.r, owner: z.owner, cap: z.cap, prog: r2(z.prog), contested: z.contested } : null,
-      wave: w ? { n: w.n, left: w.left, next: r1(w.next), boss: w.boss, perks: { ...w.perks }, pick: r1(w.pick) } : null
+      wave: w ? { n: w.n, left: w.left, next: r1(w.next), boss: w.boss, perks: { ...w.perks }, pick: r1(w.pick), chance: r1(w.chance) } : null
     };
   }
   var leftNow = () => H.phase === "play" ? Math.max(0, H.endsAt - H.now) : H.phase === "countdown" ? H.set.mins * 60 : 0;
@@ -4946,7 +5009,7 @@ a.sh-link svg { flex: none; }
     for (const p of everyone()) p.guardUntil = H.now + RULES.spawnGuard;
     if (H.world !== "sim") placeDrones(true);
     if (H.set.mode === "zone") newZone(null);
-    if (H.set.mode === "horde") H.ents.wave = { n: 0, left: 0, next: FIRST_WAVE, boss: null, perks: Object.fromEntries(PERK_IDS.map((id) => [id, 0])), pick: 0 };
+    if (H.set.mode === "horde") H.ents.wave = { n: 0, left: 0, next: FIRST_WAVE, boss: null, perks: Object.fromEntries(PERK_IDS.map((id) => [id, 0])), pick: 0, chance: 0, chanced: false, held: false };
     net().toAll(phaseMsg());
   }
   function toLobby() {
@@ -5435,7 +5498,7 @@ a.sh-link svg { flex: none; }
   function blast(owner, src, x, y, z, radius, dmg) {
     const by = Math.max(y, BLAST_Y), open = (tx, ty, tz) => H.world !== "sim" || Arena.los("sim", x, by, z, tx, ty, tz);
     for (const q of everyone()) {
-      if (!q.alive || q !== owner && !isFoe2(owner, q)) continue;
+      if (!q.alive || (q === owner ? H.world === "ar" : !isFoe2(owner, q))) continue;
       const d = Math.hypot(q.x - x, q.z - z, by - clamp(by, 0.2, 1.5));
       if (d >= radius || !(open(q.x, CHEST_Y, q.z) || open(q.x, EYE, q.z))) continue;
       damage(owner, q, blastDmg(d, radius, dmg) * (q === owner ? SELF_BLAST : 1), src, "body");
@@ -5771,9 +5834,51 @@ a.sh-link svg { flex: none; }
     endPick(w);
     w.next = PERK_NEXT;
   }
+  function chanceStands(w) {
+    if (w.chance > 0) {
+      H.endsAt += STEP;
+      if ((w.chance -= STEP) > 1e-6) return true;
+      w.chance = 0;
+      emit("chance", { op: "gone" });
+      return false;
+    }
+    if (w.chanced || !isSolo()) return false;
+    w.chanced = true;
+    w.chance = CHANCE.secs;
+    emit("chance", { op: "offer", secs: CHANCE.secs });
+    return true;
+  }
+  function onChance(p, msg) {
+    const w = H.ents.wave;
+    if (H.phase !== "play" || !w || !(w.chance > 0) || !p.out) return;
+    if (msg.hold === true) {
+      if (!w.held) {
+        w.held = true;
+        w.chance = CHANCE.hold;
+      }
+      return;
+    }
+    if (msg.hold === false) {
+      if (w.held) w.chance = Math.min(w.chance, CHANCE.secs);
+      return;
+    }
+    w.chance = 0;
+    if (msg.take !== true) {
+      emit("chance", { op: "gone" });
+      endMatch("wiped");
+      return;
+    }
+    p.out = false;
+    p.lives = 1;
+    respawn(p);
+    p.guardUntil = H.now + CHANCE.guard;
+    emit("chance", { op: "take" });
+    say("last_life", p.id);
+  }
   function tickHorde() {
     const w = H.ents.wave, hs = humans().filter((h3) => !h3.away);
     if (!hs.length || hs.every((h3) => h3.out)) {
+      if (hs.length && chanceStands(w)) return;
       endMatch("wiped");
       return;
     }
@@ -5933,6 +6038,7 @@ a.sh-link svg { flex: none; }
       else if (msg.t === "swap") onSwap(p, msg);
       else if (msg.t === "team") onTeam(p, msg);
       else if (msg.t === "boost") onBoost(p, msg);
+      else if (msg.t === "chance") onChance(p, msg);
       else if (msg.t === "bye") dropPlayer(fromId);
     },
     onPeer(id, what) {
@@ -8343,7 +8449,8 @@ a.sh-link svg { flex: none; }
       next: Math.max(0, num2(w.next)),
       boss: typeof w.boss === "string" && G.players.has(w.boss) ? w.boss : null,
       perks,
-      pick: clamp2(num2(w.pick), 0, PICK_S)
+      pick: clamp2(num2(w.pick), 0, PICK_S),
+      chance: clamp2(num2(w.chance), 0, CHANCE.hold)
     };
   }
   function readRoster(players) {
@@ -8620,6 +8727,24 @@ a.sh-link svg { flex: none; }
     } else if (e.op !== "gone") return;
     bus.emit("perk", out);
   }
+  function onChance2(e) {
+    if (G.role !== "solo") return;
+    if (e.op === "offer") {
+      G.chance = { secs: clamp2(num2(e.secs) || CHANCE.secs, 1, CHANCE.hold), cost: CHANCE_COST, how: null, adUsed: false };
+      bus.emit("chance", { op: "offer", secs: G.chance.secs, cost: CHANCE_COST });
+      return;
+    }
+    if (e.op !== "take" && e.op !== "gone") return;
+    const c = G.chance;
+    if (!c) return;
+    G.chance = null;
+    let paid = 0;
+    if (e.op === "take" && c.how === "cash" && G.profile && payChance(G.profile, wall()).ok) {
+      paid = CHANCE_COST;
+      commit(G, "chance");
+    }
+    bus.emit("chance", { op: e.op, how: e.op === "take" ? c.how : null, paid });
+  }
   var forMe = (to) => to == null || to === G.meId || to === "t" + myTeam();
   function onSay(e) {
     if (forMe(e.to)) say2(e.line);
@@ -8647,7 +8772,8 @@ a.sh-link svg { flex: none; }
     perk: onPerk,
     say: onSay,
     energy: onEnergy,
-    toast: onToast
+    toast: onToast,
+    chance: onChance2
   });
   function onEv(m) {
     if (!Array.isArray(m.e)) return;
@@ -8748,11 +8874,12 @@ a.sh-link svg { flex: none; }
   }
   function gadgetSpot(g, s) {
     const a = s.aim, y = s.yaw * DEG2;
-    let dx = Math.sin(y), dz = -Math.cos(y), far = g.id === "turret" ? Math.min(g.range, 4) : g.range;
+    const reach = G.world === "ar" && !s.target ? Math.min(g.range, spaceOf(G.set).far) : g.range;
+    let dx = Math.sin(y), dz = -Math.cos(y), far = g.id === "turret" ? Math.min(g.range, 4) : reach;
     if (a.ok && a.dist > 0.05) {
       dx = (a.x - s.x) / a.dist;
       dz = (a.z - s.z) / a.dist;
-      far = Math.min(a.dist, g.range);
+      far = Math.min(a.dist, reach);
     } else if (a.ok) far = 0;
     let x = s.x + dx * far, z = s.z + dz * far;
     if (G.world === "sim") {
@@ -8862,7 +8989,8 @@ a.sh-link svg { flex: none; }
       const g = own2(GADGETS, id), s = G.self, now = G.now;
       if (!g || !canAct() || now - L.gadgetAt < 0.4) return false;
       if (s.energy < g.cost) {
-        note2(g.name + " needs " + g.cost + " energy.");
+        if (g.id === SIMPLE_GADGET && !(G.cfg && G.cfg.controls === "pro")) bus.emit("need", { g: g.id });
+        else note2(g.name + " needs " + g.cost + " energy.");
         return false;
       }
       const spot = g.aim === "spot" ? gadgetSpot(g, s) : s;
@@ -8876,6 +9004,46 @@ a.sh-link svg { flex: none; }
       if (team !== 0 && team !== 1 && team !== 2) return false;
       send({ t: "team", team });
       return true;
+    },
+    /** Answer the second chance on offer (SPEC 13.16). 'cash': carry on for CHANCE_COST, charged when the host takes it.
+     *  'ad': the offer waits while one rewarded ad plays; it is taken when the ad paid, and stands again when it did not.
+     *  'no': the run ends. False when nothing is on offer, an answer is on its way, or the answer cannot be given (not
+     *  enough cash, no ad to show, the ad was tried already). */
+    secondChance(how) {
+      const c = G.chance;
+      if (!c || c.how) return false;
+      if (how === "cash") {
+        if (!G.profile || num2(G.profile.cash) < c.cost) return false;
+        c.how = "cash";
+        send({ t: "chance", take: true });
+        return true;
+      }
+      if (how === "ad") {
+        const ads = ctx2 && ctx2.mods && ctx2.mods.Ads;
+        if (c.adUsed || !ads || typeof ads.ready !== "function" || !ads.ready()) return false;
+        c.how = "ad";
+        c.adUsed = true;
+        send({ t: "chance", hold: true });
+        bus.emit("chance", { op: "ad", on: true, ok: false });
+        const done = (res) => {
+          if (G.chance !== c) return;
+          const ok = !!(res && res.ok);
+          bus.emit("chance", { op: "ad", on: false, ok });
+          if (ok) send({ t: "chance", take: true });
+          else {
+            c.how = null;
+            send({ t: "chance", hold: false });
+          }
+        };
+        Promise.resolve().then(() => ads.rewarded()).then(done, () => done(null));
+        return true;
+      }
+      if (how === "no") {
+        c.how = "no";
+        send({ t: "chance", take: false });
+        return true;
+      }
+      return false;
     }
   };
 
@@ -8900,7 +9068,7 @@ a.sh-link svg { flex: none; }
   var PAD_RECENT_MS = 15e3;
   var PAD = { deadMove: 0.16, deadLook: 0.12, curve: 1.8, yaw: 230, pitch: 150, pull: 0.35, ease: 0.2, start: 9, back: 8, lt: 6, rt: 7 };
   var PAD_TAPS = { 2: "reload", 3: "swap", 4: "g:shield", 5: "g:nade", 12: "g:strike", 13: "g:turret", 14: "g:flash", 15: "g:rocket" };
-  var KEY_TAPS = { KeyR: "reload", KeyQ: "swap" };
+  var KEY_TAPS = { KeyR: "reload", KeyQ: "swap", KeyG: "g:" + SIMPLE_GADGET };
   GADGET_IDS.forEach((id, i) => {
     KEY_TAPS["Digit" + (i + 1)] = KEY_TAPS["Numpad" + (i + 1)] = "g:" + id;
   });
@@ -8957,10 +9125,14 @@ a.sh-link svg { flex: none; }
     const g = ctx3 && ctx3.G;
     return !!(g && g.cfg && g.cfg.controls === "pro");
   };
+  var simpleGear = (id) => {
+    const g = ctx3 && ctx3.G;
+    return id === SIMPLE_GADGET && !(g && g.cfg && g.cfg.nade === false);
+  };
   function tap(act3) {
     if (act3 === "reload") pend.reload = true;
     else if (act3 === "swap") pend.swap = true;
-    else if (act3.startsWith("g:") && proControls() && GADGETS[act3.slice(2)] && pend.gadgets.length < GADGET_IDS.length) pend.gadgets.push(act3.slice(2));
+    else if (act3.startsWith("g:") && (proControls() || simpleGear(act3.slice(2))) && GADGETS[act3.slice(2)] && pend.gadgets.length < GADGET_IDS.length) pend.gadgets.push(act3.slice(2));
   }
   function press(p, el2) {
     const act3 = el2.dataset.act;
@@ -9285,7 +9457,7 @@ a.sh-link svg { flex: none; }
       if (!e.repeat && (c !== "Escape" || performance.now() - lockDropAt > LOCK_ECHO_MS)) togglePause();
       return;
     }
-    if (G2.paused || combo) return;
+    if (G2.paused || G2.chance || combo) return;
     const act3 = KEY_TAPS[c];
     if (!act3 && !(c in key)) return;
     e.preventDefault();
@@ -9386,6 +9558,22 @@ a.sh-link svg { flex: none; }
     releaseHeld();
     if (on) return unlock();
     const again = relock && mode2 === "play" && !touch && navigator.userActivation && navigator.userActivation.isActive;
+    relock = false;
+    if (again) requestLock();
+  }
+  function onChance3(ev) {
+    const op = ev && ev.op;
+    if (op === "offer") {
+      if (locked) relock = true;
+      releaseHeld();
+      unlock();
+      return;
+    }
+    if (op !== "take") {
+      if (op === "gone") relock = false;
+      return;
+    }
+    const again = relock && live() && !touch && navigator.userActivation && navigator.userActivation.isActive;
     relock = false;
     if (again) requestLock();
   }
@@ -9506,7 +9694,15 @@ a.sh-link svg { flex: none; }
       dom2 = c.dom || {};
       if (typeof window === "undefined" || !dom2.stage) return;
       touch = !!(window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
-      unsub = [c.bus.on("pause", onPause), c.bus.on("spawn", onLife), c.bus.on("kill", onLife), c.bus.on("swap", onSwap3), c.bus.on("flick", onFlick), c.bus.on("resize", onResize)];
+      unsub = [
+        c.bus.on("pause", onPause),
+        c.bus.on("spawn", onLife),
+        c.bus.on("kill", onLife),
+        c.bus.on("swap", onSwap3),
+        c.bus.on("flick", onFlick),
+        c.bus.on("resize", onResize),
+        c.bus.on("chance", onChance3)
+      ];
       if (!wired) {
         wired = true;
         wireAlways();
@@ -9563,6 +9759,10 @@ a.sh-link svg { flex: none; }
   var SLOW_MS = 170;
   var SCORE = 0.32;
   var EDGE2 = 0.02;
+  var LUMA_GAP = 1;
+  var LUMA_N = 8;
+  var DARK = 38;
+  var LIGHT = 52;
   var load = (file) => import(LIB + "/" + file);
   var lib = null;
   var detector = null;
@@ -9579,12 +9779,36 @@ a.sh-link svg { flex: none; }
   var errors = 0;
   var lastScale = WIDE;
   var wideMissAt = -9;
+  var meter = null;
+  var meterCtx = null;
+  var lumaAt = -9;
   var costs = [];
+  var light = { dark: false, run: 0 };
+  function darkStep(st, luma) {
+    if (!(luma >= 0)) return st;
+    if (luma < DARK) {
+      if (++st.run >= 2) st.dark = true;
+    } else {
+      st.run = 0;
+      if (luma > LIGHT) st.dark = false;
+    }
+    return st;
+  }
+  function meanLuma(d) {
+    let sum = 0;
+    const n = d.length >> 2;
+    for (let i = 0; i < d.length; i += 4) sum += 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2];
+    return n ? sum / n : NaN;
+  }
   var V = {
     state: "off",
     why: "",
     seen: null,
     box: null,
+    dark: false,
+    // too dark to see people (SPEC 13.13)
+    luma: null,
+    // mean brightness of the last sampled cut, 0..255 (about once a second), or null
     ms: 0,
     // cost of the last pass, milliseconds
     passes: 0,
@@ -9617,6 +9841,7 @@ a.sh-link svg { flex: none; }
       video = null;
       V.seen = null;
       V.box = null;
+      unlit();
       if (V.state === "on") V.state = "off";
     },
     update(now, zoom) {
@@ -9660,6 +9885,10 @@ a.sh-link svg { flex: none; }
         fail("slow");
         return;
       }
+      if (now - lumaAt >= LUMA_GAP) {
+        lumaAt = now;
+        gauge();
+      }
       nextAt = now + Math.min(MAX_GAP, Math.max(MIN_GAP, V.ms / 1e3 / DUTY));
       if (found) {
         hitAt = now;
@@ -9681,6 +9910,7 @@ a.sh-link svg { flex: none; }
     V.why = why;
     V.seen = null;
     V.box = null;
+    unlit();
     return "failed";
   }
   function reset2() {
@@ -9696,6 +9926,30 @@ a.sh-link svg { flex: none; }
     V.seen = null;
     V.box = null;
     V.passes = 0;
+    unlit();
+  }
+  function unlit() {
+    lumaAt = -9;
+    light.dark = false;
+    light.run = 0;
+    V.dark = false;
+    V.luma = null;
+  }
+  function gauge() {
+    try {
+      if (!meter) {
+        meter = document.createElement("canvas");
+        meter.width = meter.height = LUMA_N;
+        meterCtx = meter.getContext("2d", { alpha: false, willReadFrequently: true });
+      }
+      meterCtx.drawImage(canvas, 0, 0, LUMA_N, LUMA_N);
+      const luma = meanLuma(meterCtx.getImageData(0, 0, LUMA_N, LUMA_N).data);
+      if (luma >= 0) {
+        V.luma = luma;
+        V.dark = darkStep(light, luma).dark;
+      }
+    } catch (e) {
+    }
   }
   function median(a) {
     const s = a.slice().sort((x, y) => x - y);
@@ -10391,6 +10645,7 @@ a.sh-link svg { flex: none; }
       p.vision = V.state;
       p.seen = seeing ? V.seen : null;
       p.box = seeing ? V.box : null;
+      p.dark = seeing && V.dark === true;
       p.err = trouble();
     }
     const touchDevice = () => navigator.maxTouchPoints > 0 || "ontouchstart" in window;
@@ -17560,10 +17815,10 @@ float vmNoise( vec3 x ) {
   }
   function ensureGun(w) {
     if (S4.guns[w]) return S4.guns[w];
-    const model = buildWeapon(w), gauge = gaugeTexture(model.def.gaugeCells || 8);
+    const model = buildWeapon(w), gauge2 = gaugeTexture(model.def.gaugeCells || 8);
     const glowMat = S4.mats.glow.clone();
-    glowMat.map = gauge;
-    const gun2 = { w, model, def: model.def, gauge, glowMat, mk: 1, ...assemble2(model, S4.mats, glowMat) };
+    glowMat.map = gauge2;
+    const gun2 = { w, model, def: model.def, gauge: gauge2, glowMat, mk: 1, ...assemble2(model, S4.mats, glowMat) };
     gun2.group.visible = false;
     S4.rig.add(gun2.group);
     gun2.morph = gun2.parts.handL ? gun2.parts.handL.children[0] : null;
@@ -23137,6 +23392,7 @@ void main() {
       cdN: -99,
       goUntil: 0,
       killer: null,
+      offer: false,
       b1: -1,
       b2: -1,
       boardOn: false,
@@ -23354,7 +23610,7 @@ void main() {
     el.tapeG = el.tapeCv.getContext("2d");
     all("#hudArcs .h-arc:not(.is-warn)").forEach((node) => arcs.push({ node, on: false, yaw: 0, t0: -9, dur: 1, k: 1, rot: 999, op: 0 }));
     GADGET_IDS.forEach((id) => {
-      const b = q(`[data-act="g:${id}"]`), rec = { id, cost: GADGETS[id].cost, btn: b, arc: b.querySelector(".h-pg"), state: "", prog: -1, from: -9, until: 0, total: 1 };
+      const b = q(`[data-act="g:${id}"]`), rec = { id, cost: GADGETS[id].cost, btn: b, arc: b.querySelector(".h-pg"), badge: b.querySelector(".h-cost"), state: "", prog: -1, from: -9, until: 0, total: 1, n: -1 };
       gad.push(rec);
       gadById[id] = rec;
     });
@@ -23392,9 +23648,12 @@ void main() {
   function pressGadget(rec) {
     if (!rec || rec.state !== "no" || !G.self || !G.self.alive || G.phase !== "play") return;
     play(rec.btn, KF.nudge, 220);
-    S6.needTxt = "Need " + rec.cost + " energy";
+    S6.needTxt = root2.classList.contains("simple") ? "No " + GADGETS[rec.id].name.toLowerCase() + " ready yet" : "Need " + rec.cost + " energy";
     S6.needUntil = G.now + 1.3;
     S6.promptKind = "";
+  }
+  function onNeed(e) {
+    if (live2() && e) pressGadget(gadById[e.g]);
   }
   function bindBus() {
     bus.on("phase", onPhase3);
@@ -23413,8 +23672,10 @@ void main() {
     bus.on("drop", onDrop4);
     bus.on("energy", onEnergy2);
     bus.on("dry", onDry);
+    bus.on("need", onNeed);
     bus.on("spawn", onSpawn4);
     bus.on("perk", onPerk3);
+    bus.on("chance", onChance4);
     bus.on("shot", onShot5);
   }
   var live2 = () => !!root2 && (G.phase === "play" || G.phase === "countdown");
@@ -23445,6 +23706,7 @@ void main() {
     freshState();
     flag(root2, "ending", false);
     flag(root2, "watch", false);
+    flag(root2, "offer", false);
     flag(el.respawn, "is-dock", false);
     feed.length = 0;
     seenAt.clear();
@@ -23568,6 +23830,9 @@ void main() {
       play(el.say, KF.line, 2400, "linear");
     }
   }
+  function onChance4(e) {
+    if (live2() && e && e.op === "take") banner("Second chance", "Full health. One life.");
+  }
   function banner(text, sub) {
     put4(el.bannerB, text);
     put4(el.bannerI, sub);
@@ -23594,7 +23859,7 @@ void main() {
       rec.total = dur;
     }
     if ((e.g === "nade" || e.g === "strike") && e.to) {
-      if (!e.mine && rel(G.players.get(e.by)) === "fr") return;
+      if (e.mine ? G.world === "ar" : rel(G.players.get(e.by)) === "fr") return;
       let a = alerts[0];
       for (const x of alerts) {
         if (!x.on) {
@@ -23781,6 +24046,7 @@ void main() {
     re = flag(root2, "locked", inp.locked) || re;
     re = flag(root2, "ar", G.world === "ar") || re;
     re = flag(root2, "simple", cfg.controls !== "pro") || re;
+    re = flag(root2, "nonade", cfg.nade === false) || re;
     flag(root2, "noradar", !cfg.radar);
     if (re) S6.layout = true;
     flag(root2, "dead", !s.alive && playing);
@@ -23823,7 +24089,9 @@ void main() {
       cb.style.maxWidth = Math.max(0, avail) + "px";
     }
     flag(root2, "tight", !locked2 && el.toast.offsetTop < el.alert.offsetTop + el.alert.offsetHeight + 2);
-    const room = locked2 ? 1e4 : (simple ? el.fire.offsetTop : gadById.strike.btn.offsetTop) - el.feedBox.offsetTop - 4;
+    const sg = gadById[SIMPLE_GADGET].btn, sk = sg.querySelector(".h-key");
+    put4(sk, simple ? "G" : String(GADGET_IDS.indexOf(SIMPLE_GADGET) + 1));
+    const room = locked2 ? 1e4 : (simple ? sg.offsetWidth ? Math.min(el.fire.offsetTop, sg.offsetTop) : el.fire.offsetTop : gadById.strike.btn.offsetTop) - el.feedBox.offsetTop - 4;
     S6.feedMax = clamp(Math.floor((room + 2) / (17 * f + 2)), 2, FEED);
     S6.slowAt = 0;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -23987,10 +24255,10 @@ void main() {
     flag(el.ammo, "is-oc", !!s.overcharge);
   }
   function tickGadgets(s, now) {
-    const ready2 = s.alive && G.phase === "play", en = S6.energy;
+    const ready2 = s.alive && G.phase === "play", en = S6.energy, simple = G.cfg && G.cfg.controls !== "pro";
     for (let i = 0; i < gad.length; i++) {
-      const g = gad[i];
-      let on = g.until > now;
+      const g = gad[i], count4 = simple && g.id === SIMPLE_GADGET;
+      let on = !count4 && g.until > now;
       if (on && g.id === "shield") on = s.shield > 0 || now - g.from < 0.4;
       if (on && g.id === "turret") on = S6.myTurret || now - g.from < 1.2;
       const state = on ? "on" : ready2 && en >= g.cost ? "ok" : "no";
@@ -24002,6 +24270,13 @@ void main() {
       if (prog !== g.prog) {
         g.prog = prog;
         g.arc.style.strokeDashoffset = 100 - prog;
+      }
+      const n = count4 ? Math.floor(Math.max(0, en) / g.cost) : -1;
+      if (n !== g.n) {
+        if (n > g.n && g.n >= 0 && ready2) play(g.badge, KF.gain, 420);
+        g.n = n;
+        g.badge.textContent = n < 0 ? g.cost : n;
+        g.btn.setAttribute("aria-label", n < 0 ? GADGETS[g.id].name + ", " + g.cost + " energy" : GADGETS[g.id].name + ", " + n + " ready");
       }
     }
   }
@@ -24150,7 +24425,7 @@ void main() {
     }
     if (kind === "sight") {
       put4(el.promptKey, "");
-      put4(el.promptTxt, "No player in your sights");
+      put4(el.promptTxt, G.pose && G.pose.dark ? "Too dark to see players" : "No player in your sights");
     }
   }
   function tickToast(now) {
@@ -24168,6 +24443,11 @@ void main() {
     play(el.toast, KF.line, 2100, "linear");
   }
   function tickRespawn(s, now) {
+    const offer = !!G.chance && G.phase === "play";
+    if (offer !== S6.offer) {
+      S6.offer = offer;
+      flag(root2, "offer", offer);
+    }
     if (s.alive || G.phase !== "play") {
       S6.respawnN = -1;
       S6.downAt = 0;
@@ -26639,7 +26919,7 @@ void main() {
         return c.to;
       },
       set(v, instant) {
-        if (v === c.to) return;
+        if (v === c.to && !(instant && c.t < 1)) return;
         c.from = c.shown;
         c.to = v;
         c.t = instant || !G4 || G4.test ? 1 : 0;
@@ -27335,6 +27615,7 @@ void main() {
     sig: {},
     modal: null,
     pause: null,
+    chance: null,
     net: "idle",
     introDone: false,
     lobbyAt: 0,
@@ -27423,10 +27704,10 @@ void main() {
     expand: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"
   };
   var icon = (name) => svg("0 0 24 24", "sc-ic", [["path", { d: ICONS[name] }]]);
-  function sfx(id) {
+  function sfx(id, o) {
     try {
       const a = ctx6.mods && ctx6.mods.Sound;
-      if (a && typeof a.play === "function") a.play(id);
+      if (a && typeof a.play === "function") a.play(id, o);
     } catch (e) {
     }
   }
@@ -28239,7 +28520,8 @@ void main() {
   var mult = (v) => v.toFixed(2) + "×";
   var CFG_GROUPS = [
     { title: "Controls", items: [
-      { k: "controls", type: "seg", label: "Controls", options: [{ v: "simple", label: "Simple" }, { v: "pro", label: "Pro" }], hint: "Simple: Scope, Fire and Reload. Pro adds aim, swap and gear buttons." },
+      { k: "controls", type: "seg", label: "Controls", options: [{ v: "simple", label: "Simple" }, { v: "pro", label: "Pro" }], hint: "Simple: Scope, Fire, Reload and a grenade. Pro adds swap and all the gear buttons." },
+      { k: "nade", type: "toggle", label: "Grenade button", hint: "Simple controls: a grenade above Reload, with how many are ready." },
       { k: "radar", type: "toggle", label: "Radar", hint: "A small map of the players around you." },
       { k: "sens", type: "range", label: "Look sensitivity", min: 0.3, max: 2.5, step: 0.05, fmt: mult, hint: "Mouse and gamepad. On a phone you aim by moving the phone itself." },
       { k: "adsSens", type: "range", label: "Aiming sensitivity", min: 0.2, max: 1.2, step: 0.05, fmt: mult, hint: "Used while you aim down sights." },
@@ -28328,13 +28610,15 @@ void main() {
   }
   function controlsDiagram() {
     const z = (cls, label3) => h2("span", { class: "sc-dz " + cls }, h2("b", { text: label3 }));
+    const nade = G5.cfg.nade !== false;
     return h2(
       "div",
-      { class: "sc-diagram" + (G5.cfg.lefty ? " sc-lefty" : ""), role: "img", "aria-label": "Phone held sideways. Move the phone to aim. Scope under the left thumb, Fire under the right thumb, Reload beside Fire." },
+      { class: "sc-diagram" + (G5.cfg.lefty ? " sc-lefty" : ""), role: "img", "aria-label": "Phone held sideways. Move the phone to aim. Scope under the left thumb, Fire under the right thumb, Reload beside Fire" + (nade ? ", the grenade above Reload." : ".") },
       z("sc-dz-move", "Scope"),
       z("sc-dz-look", "Move to aim"),
       z("sc-dz-fire", "Fire"),
-      z("sc-dz-reload", "Reload")
+      z("sc-dz-reload", "Reload"),
+      nade ? z("sc-dz-nade", "Grenade") : null
     );
   }
   function openHowTo(opener) {
@@ -28343,14 +28627,15 @@ void main() {
       const bullets = (list) => h2("ul", { class: "sc-list" }, list.map((t) => h2("li", { text: t })));
       const sec = (title, ...kids) => h2("section", { class: "sc-group" }, h2("h3", { class: "sc-h", text: title }), kids);
       add(body, [
-        sec("The idea", h2("p", { class: "sc-p", text: "Tag the other side before they tag you. A tag that takes someone to zero puts them down for " + RULES.respawn + " seconds. Tags and time alive earn energy, and energy buys gadgets." })),
+        sec("The idea", h2("p", { class: "sc-p", text: "Tag the other side before they tag you. A tag that takes someone to zero puts them down for " + RULES.respawn + " seconds. Tags and time alive earn you grenades." })),
         sec("Touch controls", controlsDiagram(), bullets([
           "Hold the phone sideways and move it to aim. The white dot is where your shot goes.",
           "Left thumb scopes in: hold it, or tap to keep the scope up. Right thumb fires.",
           "Snap the phone down to reload, or tap Reload beside Fire. Tap the ammo count to swap blasters.",
+          "The grenade above Reload lands where you aim. Its number is how many you have ready.",
           "Turn your whole body to look behind you. Arrows at the edges point to drones you cannot see.",
           "On the training range a move stick sits under Scope for walking.",
-          "Want more buttons? Settings, Controls, Pro adds aim, swap and gadgets."
+          "Want more buttons? Settings, Controls, Pro adds swap and five more gadgets, paid for with energy."
         ])),
         sec("Real cover", bullets([
           "Real walls, cars and trees are your cover.",
@@ -28366,7 +28651,8 @@ void main() {
         ])),
         sec("Bosses and upgrades", bullets([
           "In Last Stand every " + (NTH[BOSS_EVERY] || BOSS_EVERY + "th") + " wave brings a boss. Aim for the head.",
-          "Bring it down and three upgrades appear. Tag one to take it for the whole squad."
+          "Bring it down and three upgrades appear. Tag one to take it for the whole squad.",
+          "Playing alone and out of lives? Once a run you can carry on for " + num5(CHANCE_COST) + " cash."
         ]), rows(PERK_IDS.map((id) => [PERKS[id].name, PERKS[id].text]))),
         sec("Keyboard and mouse", rows([
           ["Move", "W A S D or the arrow keys"],
@@ -28375,14 +28661,15 @@ void main() {
           ["Aim", "Hold the right mouse button"],
           ["Reload", "R"],
           ["Swap blaster", "Q or the mouse wheel"],
-          ["Gadgets", "1 to 6"],
+          ["Grenade", "G"],
+          ["Gadgets (Pro controls)", "1 to 6"],
           ["Scoreboard", "Hold Tab"],
           ["Pause", "Esc or P"]
         ]), h2("p", { class: "sc-hint", text: "A gamepad works too: sticks to move and look, right trigger to fire, left trigger to aim." })),
         sec("Modes", h2("div", { class: "sc-modes" }, MODE_IDS.map((id) => h2("div", { class: "sc-mode" }, h2("b", { text: MODES[id].name }), h2("em", { class: "sc-mono", text: modeFacts(MODES[id]) }), h2("span", { text: MODES[id].desc }))))),
         sec(
           "Gadgets",
-          h2("p", { class: "sc-hint", text: "You start with " + RULES.energyStart + " energy and hold up to " + RULES.energyMax + ". You gain 1 every " + RULES.energyEvery + " seconds alive, " + RULES.energyPerTag + " for a tag and " + RULES.energyPerAssist + " for an assist." }),
+          h2("p", { class: "sc-hint", text: "Simple controls carry the grenade; Pro controls carry all six. Gadgets cost energy: you start with " + RULES.energyStart + " and hold up to " + RULES.energyMax + ". You gain 1 every " + RULES.energyEvery + " seconds alive, " + RULES.energyPerTag + " for a tag and " + RULES.energyPerAssist + " for an assist." }),
           h2("div", { class: "sc-gadgets" }, GADGET_IDS.map((id) => h2("div", { class: "sc-gadget" }, h2("em", { class: "sc-cost sc-mono", "aria-label": GADGETS[id].cost + " energy", text: String(GADGETS[id].cost) }), h2("b", { text: GADGETS[id].name }), h2("span", { text: gadgetLine(GADGETS[id]) }))))
         ),
         sec("Cash and the shop", bullets([
@@ -28998,7 +29285,7 @@ void main() {
   }
   function buildEnd() {
     const r = G5.result || { mode: G5.set.mode, reason: "time", winner: {}, board: [], teamScore: {}, waves: 0 };
-    const mine2 = (r.board || []).find((b) => b.id === G5.meId) || null, out = outcome(r, mine2), E = { r, out, xp: null, n: 0, t: 0, hold: 0.2, done: false, lvl: 0 };
+    const mine2 = (r.board || []).find((b) => b.id === G5.meId) || null, out = outcome(r, mine2), E = { r, out, xp: null, n: 0, t: 0, hold: 0.2, done: false, lvl: 0, tick: 0, still: stillNumbers() };
     const myAwards = mine2 ? (mine2.awards || []).filter((a) => AWARDS[a]) : [];
     const bosses = r.mode === "horde" && r.bosses > 0 ? h2("b", { id: "endBosses", text: " " + plural2(Math.round(r.bosses), "boss", "bosses") + " brought down." }) : null;
     const head = h2(
@@ -29026,7 +29313,7 @@ void main() {
         "section",
         { class: "sc-xp", "aria-label": "Experience" },
         h2("div", { class: "sc-xp-top" }, h2("span", { class: "sc-label", text: "XP earned" }), E.gain),
-        h2("p", { class: "sc-xp-parts" }, x.parts.map((p) => h2("span", {}, p.label + " ", h2("b", { class: "sc-mono", text: "+" + num5(p.xp) })))),
+        h2("p", { class: "sc-xp-parts" }, x.parts.map((p, i) => h2("span", { style: "--k:" + i }, p.label + " ", h2("b", { class: "sc-mono", text: "+" + num5(p.xp) })))),
         E.bar = h2("div", { class: "sc-xp-bar" }, E.l0, h2("div", { class: "sc-xpbar" }, E.fill), E.l1),
         h2("div", { class: "sc-xp-line" }, E.rank, E.xpText),
         E.fresh = h2("div", { class: "sc-xp-new", hidden: true }, E.up, E.unlocks)
@@ -29043,16 +29330,31 @@ void main() {
     E.pod = podium(r, mine2);
     const el2 = h2(
       "section",
-      { class: "sc-screen sc-end", "aria-label": "Match results" },
+      { class: "sc-screen sc-end" + (E.still ? "" : " sc-count"), "aria-label": "Match results" },
       h2("div", { class: "sc-end-body" }, h2("div", { class: "sc-end-sum" }, head, awards, xpBox, cashBox), h2("div", { class: "sc-plate sc-end-board" }, E.pod, E.board = boardTable(r, mine2, !!E.pod))),
       h2("footer", { class: "sc-lb-foot" }, leave, wait, E.again)
     );
     if (E.xp) {
       paintXp(E.xp.before);
-      if (stillNumbers()) stepEnd(99);
-      else if (E.cash && !adPaid.has(E.cash.pay)) E.cash.el.textContent = "+0";
+      if (E.still) stepEnd(99);
+      else {
+        if (E.cash && !adPaid.has(E.cash.pay)) E.cash.el.textContent = "+0";
+        el2.addEventListener("pointerdown", () => {
+          if (S9.end === E) skipEnd();
+        });
+      }
     }
     return el2;
+  }
+  function skipEnd() {
+    const E = S9.end;
+    if (!E || !E.xp || E.done) return;
+    stepEnd(99);
+    const c = E.cash;
+    if (c) {
+      if (!c.busy) c.el.textContent = "+" + num5(c.gain.value);
+      c.have.set(G5.profile.cash || 0, true);
+    }
   }
   function buildEndCash(E, r) {
     const pay = r.pay, c = pay && pay.cash;
@@ -29066,9 +29368,15 @@ void main() {
     const gained = val(c.gained) || match + extra.reduce((s, p) => s + p.cash, 0), paid = adPaid.has(pay);
     const part = (p, cls) => h2("span", { class: cls || (p.bonus ? "sc-cash-bonus" : null) }, p.label + " ", h2("b", { class: "sc-mono", text: "+" + num5(p.cash) }));
     const gain2 = h2("b", { class: "sc-xp-gain sc-cash-gain" }), have = cashAmount(G5.profile.cash || 0, { id: "endCash" });
-    E.cash = { pay, match, gained, el: gain2, gain: counter(gain2, gained + (paid ? match : 0), (v) => "+" + num5(v)), have: counter(have.querySelector(".sh-cash-n"), G5.profile.cash || 0) };
-    E.cash.parts = h2("p", { class: "sc-xp-parts" }, lines.map((p) => part(p)));
-    E.cash.extra = h2("p", { class: "sc-xp-parts sc-cash-extra", hidden: !extra.length }, extra.map((p) => part(p, "sc-cash-bonus")));
+    const now = G5.profile.cash || 0, was = E.still ? now : Math.max(0, now - gained - (paid ? match : 0));
+    E.cash = { pay, match, gained, el: gain2, gain: counter(gain2, gained + (paid ? match : 0), (v) => "+" + num5(v)), have: counter(have.querySelector(".sh-cash-n"), was) };
+    let k = 0;
+    const seq = (node) => {
+      node.style.setProperty("--k", String(k++));
+      return node;
+    };
+    E.cash.parts = h2("p", { class: "sc-xp-parts" }, lines.map((p) => seq(part(p))));
+    E.cash.extra = h2("p", { class: "sc-xp-parts sc-cash-extra", hidden: !extra.length }, extra.map((p) => seq(part(p, "sc-cash-bonus"))));
     E.cash.ad = button("Watch an ad: double the match cash", { id: "btnAdCash", cls: "sc-ad", k: "ad", snd: "off", on: watchAd });
     E.cash.ad.append(cashAmount(match, { plus: true }));
     E.cash.note = h2("p", { class: "sc-hint sc-cash-note", role: "status" });
@@ -29172,6 +29480,7 @@ void main() {
     if (!quiet) sfx("level_up");
   }
   var COUNT_S = 0.8;
+  var TICK_S = 0.075;
   function stepEnd(dt) {
     const E = S9.end;
     if (!E || !E.xp || E.done) return;
@@ -29185,10 +29494,15 @@ void main() {
         }
         E.hold = 0;
       }
+      if (!instant && E.n === 0 && c) c.have.set(G5.profile.cash || 0);
       E.n = instant ? 1 : Math.min(1, E.n + dt / COUNT_S);
       const e = 1 - Math.pow(1 - E.n, 3);
       E.gain.textContent = "+" + num5(x.gain * e);
       if (c && !instant && !c.busy && !adPaid.has(c.pay)) c.el.textContent = "+" + num5(c.gained * e);
+      if (!instant && x.gain + (c ? c.gained : 0) > 0 && (E.tick -= dt) <= 0) {
+        E.tick = TICK_S;
+        sfx("ui_cash", { rate: 0.85 + 0.6 * E.n, vol: 0.7 });
+      }
     }
     if (E.hold > 0 && !instant) {
       E.hold -= dt;
@@ -29271,6 +29585,113 @@ void main() {
     } catch (e) {
     }
   }
+  var CHANCE_ARM = 0.6;
+  function buildChance() {
+    const c = G5.chance, client = ctx6.mods.Client, ads = ctx6.mods.Ads;
+    const have = Math.max(0, Math.floor(G5.profile && G5.profile.cash || 0)), short = Math.max(0, c.cost - have);
+    const armed = () => S9.clock - born >= CHANCE_ARM && !busy2;
+    const born = S9.clock;
+    let busy2 = false;
+    const note4 = h2("p", { class: "sc-chance-note", role: "status" });
+    const say3 = (text) => {
+      note4.textContent = text;
+    };
+    const lock = (on) => {
+      busy2 = on;
+      pay.disabled = on || short > 0;
+      ad.disabled = on;
+      end.disabled = on;
+    };
+    const pay = button("Carry on", { id: "btnChanceCash", cls: "sc-primary", snd: "off", on: () => {
+      if (!armed()) return;
+      if (client.secondChance("cash")) {
+        sfx("ui_tap");
+        lock(true);
+      } else {
+        sfx("ui_deny");
+        say3("Not enough cash.");
+      }
+    } });
+    pay.append(cashAmount(c.cost, { cls: "sc-chance-cost" }));
+    const ad = button("Watch an ad", { id: "btnChanceAd", snd: "off", sub: "Free", on: () => {
+      if (!armed()) return;
+      if (client.secondChance("ad")) {
+        sfx("ui_tap");
+        lock(true);
+      } else {
+        sfx("ui_deny");
+        ad.hidden = true;
+        say3("No ad to show right now.");
+      }
+    } });
+    const end = button("End run", { id: "btnChanceNo", snd: "off", on: () => {
+      if (armed() && client.secondChance("no")) {
+        sfx("ui_back");
+        lock(true);
+      }
+    } });
+    ad.hidden = !(ads && typeof ads.ready === "function" && ads.ready());
+    const fill = h2("i"), secs = h2("b", { class: "sc-mono" });
+    const box2 = h2(
+      "div",
+      { class: "sc-plate sc-chance-box", tabindex: "-1" },
+      h2("div", { class: "sc-hazard", "aria-hidden": "true" }),
+      h2("h2", { id: "scChanceTitle", class: "sc-chance-title", text: "Second chance" }),
+      h2("p", { class: "sc-hint", text: "Back in with full health and one life. Once a run." }),
+      h2("div", { class: "sc-chance-bar", "aria-hidden": "true" }, h2("span", null, fill), secs),
+      h2("p", { class: "sc-chance-have" }, "You have ", cashAmount(have)),
+      pay,
+      ad,
+      end,
+      note4
+    );
+    const el2 = h2("div", { class: "sc-chance", role: "dialog", "aria-modal": "true", "aria-labelledby": "scChanceTitle" }, box2);
+    lock(false);
+    if (short > 0) say3("You need " + num5(short) + " more cash.");
+    let shown = -1;
+    return {
+      el: el2,
+      box: box2,
+      /** Once a frame: the bar and the number follow the host; nothing runs down while an ad plays or the game is paused. */
+      step() {
+        el2.hidden = !!G5.paused;
+        const w = G5.ents && G5.ents.wave, left = w ? +w.chance || 0 : 0, wait = !!(G5.chance && G5.chance.how === "ad");
+        const q = wait ? 60 : Math.round(Math.max(0, Math.min(1, left / c.secs)) * 60), n = wait ? "" : String(Math.ceil(Math.min(left, c.secs)));
+        if (q !== shown) {
+          shown = q;
+          fill.style.transform = "scaleX(" + q / 60 + ")";
+        }
+        if (secs.textContent !== n) secs.textContent = n;
+      },
+      /** The ad came back without its reward: the offer stands again, for cash only. */
+      adOver(ok) {
+        if (ok) return;
+        lock(false);
+        ad.hidden = true;
+        say3("No reward this time. The ad did not finish.");
+      }
+    };
+  }
+  function syncChance() {
+    const want2 = !!G5.chance && G5.phase === "play";
+    if (want2 === !!S9.chance) return;
+    if (!want2) {
+      S9.chance.el.remove();
+      S9.chance = null;
+      return;
+    }
+    S9.chance = buildChance();
+    pauseHost.prepend(S9.chance.el);
+    S9.chance.step();
+    try {
+      S9.chance.box.focus({ preventScroll: true });
+    } catch (e) {
+    }
+  }
+  function onChance5(e) {
+    syncChance();
+    if (S9.chance && e && e.op === "ad" && !e.on) S9.chance.adOver(!!e.ok);
+  }
   var BUILD = { home: buildHome, lobby: buildLobby, end: buildEnd };
   function showScreen(name, force) {
     if (name === S9.screen && !force) return;
@@ -29350,6 +29771,7 @@ void main() {
     showScreen(to === "home" || to === "lobby" || to === "end" && !S9.endHold ? to : null);
     netToast();
     syncPause();
+    syncChance();
   }
   function onNet(e) {
     const was = S9.net;
@@ -29385,6 +29807,7 @@ void main() {
     if (e.key === "Tab") {
       if (S9.modal) trapTab(e, S9.modal.box);
       else if (S9.pause) trapTab(e, S9.pause.el);
+      else if (S9.chance) trapTab(e, S9.chance.box);
       return;
     }
     if (e.key !== "Escape") return;
@@ -29422,6 +29845,7 @@ void main() {
       c.dom.toasts.append(toastBox);
       bus2.on("phase", onPhase4);
       bus2.on("pause", syncPause);
+      bus2.on("chance", onChance5);
       bus2.on("toast", (e) => {
         if (e) toast2(e.text, e.kind);
       });
@@ -29464,6 +29888,8 @@ void main() {
         showScreen("end");
       }
       if (!!S9.pause !== (!!G5.paused && inMatch3(G5.phase))) syncPause();
+      if (!!S9.chance !== (!!G5.chance && G5.phase === "play")) syncChance();
+      if (S9.chance) S9.chance.step();
       if (S9.screen === "lobby") {
         if (Math.abs(now - S9.lobbyAt) > 0.2) {
           S9.lobbyAt = now;
@@ -30969,6 +31395,17 @@ void main() {
         emit3("ui_claim", { key: "perk" });
         later(0.14, "pickup", { vol: 0.7, rate: 0.8, key: "perk2" });
       } else if (op === "gone") emit3("ui_back", { vol: 0.8, key: "perk" });
+    },
+    /** Second chance (SPEC 13.16): a held note when it is offered, the claim chime when it is taken; the world is
+     *  silent while an ad plays. */
+    chance(e) {
+      const op = e && e.op, E = S10.E;
+      if (op === "ad") {
+        if (E) E.mix.world.gain.setTargetAtTime(e.on ? 0 : 1, E.ac.currentTime, 0.03);
+        return;
+      }
+      if (op === "offer") emit3("shield_on", { vol: 0.8, rate: 0.7, key: "chance" });
+      else if (op === "take") emit3("ui_claim", { key: "chance" });
     },
     say(e) {
       const line = e && e.line;

@@ -310,10 +310,11 @@
 .sc-dz-move { left: 6%; bottom: 16px; width: 58px; height: 58px; border: 2px solid var(--ink); border-radius: 50%; }
 .sc-dz-look { left: 30%; right: 42%; top: 14px; height: 40px; border: 1px dashed var(--dim); border-radius: 3px; color: var(--dim); }
 .sc-dz-fire { right: 6%; bottom: 16px; width: 62px; height: 62px; border-radius: 50%; background: var(--ink); color: var(--night); font-weight: 700; }
-.sc-dz-aim, .sc-dz-reload, .sc-dz-swap { width: 48px; height: 30px; border: 1px solid var(--ink); border-radius: 3px; font-size: 9.5px; letter-spacing: .04em; }
+.sc-dz-aim, .sc-dz-reload, .sc-dz-swap, .sc-dz-nade { width: 48px; height: 30px; border: 1px solid var(--ink); border-radius: 3px; font-size: 9.5px; letter-spacing: .04em; }
 .sc-dz-aim { right: calc(6% + 70px); bottom: 18px; }
 .sc-dz-reload { right: calc(6% + 64px); bottom: 58px; }
 .sc-dz-swap { right: calc(6% + 8px); bottom: 90px; }
+.sc-dz-nade { right: calc(6% + 64px); bottom: 94px; border-radius: 15px; font-size: 8.5px; }
 .sc-diagram.sc-lefty { transform: scaleX(-1); }
 .sc-diagram.sc-lefty .sc-dz b { transform: scaleX(-1); }
 
@@ -450,6 +451,9 @@ button.sc-prow:active { background: rgba(233, 238, 228, .2); }
 .sc-xp-gain { font: 900 42px/.9 var(--display); letter-spacing: .02em; }
 .sc-xp-parts { display: flex; flex-wrap: wrap; gap: 3px 14px; font-size: 14.5px; color: var(--dim); }
 .sc-xp-parts b { font-size: 12px; font-weight: 500; color: var(--ink); }
+/* while the numbers count up, the lines they are made of arrive one after another (not where motion is reduced) */
+.sc-count .sc-xp-parts > span { animation: sc-rise .26s cubic-bezier(.2, .7, .3, 1) both; animation-delay: calc(.2s + var(--k, 0) * .08s); }
+@media (prefers-reduced-motion: reduce) { .sc-count .sc-xp-parts > span { animation: none; } }
 .sc-xp-bar { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px; font-size: 11.5px; color: var(--dim); }
 .sc-xp-bar.sc-full .sc-xpbar i { background: #fff; box-shadow: 0 0 12px rgba(255, 255, 255, .7); animation: sc-pulse .35s ease-in-out 2; }
 .sc-xp-line { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 11.5px; color: var(--dim); }
@@ -581,6 +585,34 @@ button.sc-prow:active { background: rgba(233, 238, 228, .2); }
 .sc-stack .sc-end-body { grid-template-columns: minmax(0, 1fr); }
 .sc-stack .sc-end-title { font-size: clamp(56px, calc(var(--vw) * 20), 120px); }
 .sc-stack .sc-board th, .sc-stack .sc-board td { padding: 0 5px; }
+
+/* ---------------------------------------------------------------- second chance (SPEC 13.16) */
+.sc-chance {
+  position: absolute; inset: 0; z-index: 20; display: grid; place-items: center; pointer-events: auto; background: rgba(4, 6, 5, .5); animation: sc-fade .12s both;
+  padding: max(8px, var(--sa-t)) max(12px, var(--sa-r)) max(8px, var(--sa-b)) max(12px, var(--sa-l));
+}
+.sc-chance[hidden] { display: none; }
+.sc-chance-box { display: grid; gap: 8px; width: min(100%, 360px); max-height: 100%; overflow: hidden auto; padding: 0 16px 14px; background: var(--panel-solid); box-shadow: 0 18px 50px rgba(0, 0, 0, .55); outline: none; }
+.sc-chance-box > .sc-hazard { width: auto; margin: 0 -16px 2px; }
+.sc-chance-title { font: 900 38px/.9 var(--display); letter-spacing: .04em; text-transform: uppercase; }
+.sc-chance-bar { display: flex; align-items: center; gap: 10px; }
+.sc-chance-bar > span { flex: 1; height: 5px; background: rgba(255, 255, 255, .12); overflow: hidden; }
+.sc-chance-bar i { display: block; height: 100%; background: var(--warn); transform-origin: left; }
+.sc-chance-bar b { min-width: 2ch; text-align: right; font-size: 15px; color: var(--warn); }
+.sc-chance-have, .sc-chance-note { font: 500 14px/1.3 var(--ui); color: var(--dim); }
+.sc-chance-note:empty { display: none; }
+.sc-chance-box .sc-btn { min-height: 48px; }
+.sc-chance-box .sc-btn[hidden] { display: none; }
+.sc-chance-cost { margin-left: auto; }
+.sc-chance-cost .sh-coin { stroke: currentColor; }
+.compact .sc-chance-box { width: min(100%, 600px); grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); column-gap: 20px; align-items: start; padding-bottom: 12px; }
+.compact .sc-chance-box > .sc-hazard { grid-column: 1 / -1; }
+.compact .sc-chance-box > .sc-chance-title, .compact .sc-chance-box > .sc-hint, .compact .sc-chance-box > .sc-chance-bar, .compact .sc-chance-box > .sc-chance-have, .compact .sc-chance-box > .sc-chance-note { grid-column: 1; }
+.compact .sc-chance-box > .sc-btn { grid-column: 2; }
+.compact .sc-chance-box > #btnChanceCash { grid-row: 2; }
+.compact .sc-chance-box > #btnChanceAd { grid-row: 3; }
+.compact .sc-chance-box > #btnChanceNo { grid-row: 4; }
+.compact .sc-chance-title { font-size: 34px; }
 
 /* ---------------------------------------------------------------- pause */
 .sc-pause {

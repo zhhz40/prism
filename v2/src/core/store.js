@@ -24,7 +24,8 @@ export const DEFAULT_CFG = {
   arFov: 66,          // horizontal field of view of the phone camera, degrees (AR overlay calibration)
   arSpace: 'room',    // play space a new real-world match starts with: room | yard | field (Settings; the lobby and practice can change it per match)
   arSafety: false,    // the one-time "look where you walk" note has been read
-  controls: 'simple', // simple = two buttons on the play screen (fire, reload) | pro = also aim, swap and gear buttons
+  controls: 'simple', // simple = scope, fire, reload and the grenade on the play screen | pro = also swap and all the gear buttons
+  nade: true,         // simple controls: show the grenade button (SPEC 13.14)
   radar: false,       // the small radar on the play screen
 };
 

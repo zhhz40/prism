@@ -15,6 +15,7 @@ export const G = {
   set: { mode: 'ffa', mins: 5, world: 'sim', botCount: 3, botLevel: 2, hit: 'both', space: 'yard', fair: false, lives: 0 },
   clock: { left: 0, countdown: 0 },
   noHeal: false,          // the final minute of a match against people: health no longer grows back (SPEC 13.1)
+  chance: null,           // the second chance on offer to me: { secs, cost, how: null | 'cash' | 'ad' | 'no', adUsed } (SPEC 13.16)
   endAt: 0,               // G.now when the result arrived; 0 outside a finished match
   players: new Map(),     // id -> player view (SPEC 4.2)
   self: null,             // local player sim (SPEC 4.3) — created by resetSelf()
@@ -27,10 +28,11 @@ export const G = {
   // (lag seconds old, so holograms stay glued to the video). heading: yaw when a compass vouches for it, else null.
   // camAspect: width / height of the camera picture as the player sees it. vision: 'off' | 'loading' | 'on' | 'failed'
   // (the person detector); seen: true/false = somebody / nobody in the sights, null = not known; box: that person
-  // in stage px {x, y, w, h} or null. moving: the player is walking (true/false, null = not known).
+  // in stage px {x, y, w, h} or null; dark: the picture is too dark for the detector to see people (SPEC 13.13).
+  // moving: the player is walking (true/false, null = not known).
   // anchor: true = no usable GPS, the player is pinned at the arena origin.
   pose: { ok: false, yaw: 0, pitch: 0, roll: 0, turn: null, fix: null, acc: 999, heading: null, camera: false, camAspect: 16 / 9, lag: 0,
-    vision: 'off', seen: null, box: null, moving: null, anchor: true, err: '' },
+    vision: 'off', seen: null, box: null, dark: false, moving: null, anchor: true, err: '' },
   net: { code: '', status: 'idle', ping: 0 },
   origin: null,           // {lat, lon} of the arena origin in AR matches
   cfg: null,              // settings (core/store DEFAULT_CFG)
@@ -63,7 +65,7 @@ export function resetSelf(slots, marks) {
 }
 export function resetMatch() {
   G.players.clear(); G.ents = { turrets: [], drops: [], zone: null, wave: null };
-  G.teamScore = { 1: 0, 2: 0 }; G.result = null; G.clock = { left: 0, countdown: 0 }; G.paused = false; G.noHeal = false; G.endAt = 0;
+  G.teamScore = { 1: 0, 2: 0 }; G.result = null; G.clock = { left: 0, countdown: 0 }; G.paused = false; G.noHeal = false; G.endAt = 0; G.chance = null;
 }
 export const me = () => G.players.get(G.meId) || null;
 /** The numbers of the blaster in hand of a self-shaped object (weapon + marks), upgrades included. */
@@ -80,6 +82,6 @@ export function setPhase(to) {
   const from = G.phase;
   if (from === to) return;
   if (from === 'end') G.endAt = 0;
-  if (to !== 'play') G.noHeal = false;
+  if (to !== 'play') { G.noHeal = false; G.chance = null; }
   G.phase = to; bus.emit('phase', { from, to });
 }

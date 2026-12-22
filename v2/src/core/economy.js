@@ -177,6 +177,16 @@ export function buy(p, id, now) {
   give(p, id, 1); note(p, now, 'buy', id, -it.price);
   return { ok: true, item: it, cash: p.cash };
 }
+/** Second chance (SPEC 13.16): carrying on a Last Stand run played alone costs this much cash, once a run. */
+export const CHANCE_COST = 150;
+/** Charge it. { ok, cash } or { ok: false, why: 'unknown' | 'cash', short }. */
+export function payChance(p, now) {
+  if (!p) return { ok: false, why: 'unknown' };
+  if (int(p.cash) < CHANCE_COST) return { ok: false, why: 'cash', short: CHANCE_COST - int(p.cash) };
+  p.cash = int(p.cash) - CHANCE_COST; p.spent = int(p.spent) + CHANCE_COST;
+  note(p, now, 'chance', '', -CHANCE_COST);
+  return { ok: true, cash: p.cash };
+}
 /** Wear a finish or a beam you own. Blasters go through setSlot, boosts through arm. */
 export function equip(p, id) {
   const it = item(id);

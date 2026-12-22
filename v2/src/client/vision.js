@@ -11,6 +11,7 @@
 //   Vision.box                 the person in the sights as {x, y, w, h, score, cut} in stage px, or null; a new object every
 //                              pass. cut: the top or a side of the box lies on the edge of what the pass looked at, so the
 //                              head or the middle of the person is not where the box says (SPEC 13.10)
+//   Vision.dark                true: the picture is too dark for a "nobody" to mean anything (SPEC 13.13)
 //
 // How it looks: only the middle of the picture matters, so each pass feeds the detector a square cut out around the
 // crosshair — the full height of the view, then a tight cut for people far away, then (when aiming down sights) a
@@ -32,16 +33,38 @@ const DUTY = 0.22;        // share of the main thread the detector may take
 const SLOW_MS = 170;      // a phone whose passes cost more than this cannot keep the game smooth: give up
 const SCORE = 0.32;
 const EDGE = 0.02;        // a box this close to the edge of the cut (share of its side) is cut off there
+const LUMA_GAP = 1;       // seconds between two looks at how bright the picture is
+const LUMA_N = 8;         // ... on a copy of the cut this many px a side
+const DARK = 38;          // mean brightness (0..255) under which the detector cannot be trusted
+const LIGHT = 52;         // ... and over which it can again
 
 /** The library is an ES module on a CDN; a computed specifier keeps the bundler from trying to inline it. */
 const load = (file) => import(LIB + '/' + file);
 
 let lib = null, detector = null, loading = null, canvas = null, ctx2d = null, video = null;
 let nextAt = 0, passAt = -9, turn = 0, cycle = 0, hitAt = -9, sinceHit = 0, errors = 0, lastScale = WIDE, wideMissAt = -9;
-const costs = [];
+let meter = null, meterCtx = null, lumaAt = -9;
+const costs = [], light = { dark: false, run: 0 };
+
+/** "Too dark" from one brightness sample to the next (st = { dark, run }): dark after two samples in a row under DARK,
+ *  light again with the first one over LIGHT. In between it stays what it was, so it does not flicker. */
+export function darkStep(st, luma) {
+  if (!(luma >= 0)) return st;                              // no sample: nothing learnt
+  if (luma < DARK) { if (++st.run >= 2) st.dark = true; }
+  else { st.run = 0; if (luma > LIGHT) st.dark = false; }
+  return st;
+}
+/** Mean brightness (0..255) of RGBA pixel data. */
+export function meanLuma(d) {
+  let sum = 0; const n = d.length >> 2;
+  for (let i = 0; i < d.length; i += 4) sum += 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2];
+  return n ? sum / n : NaN;
+}
 
 const V = {
   state: 'off', why: '', seen: null, box: null,
+  dark: false,        // too dark to see people (SPEC 13.13)
+  luma: null,         // mean brightness of the last sampled cut, 0..255 (about once a second), or null
   ms: 0,              // cost of the last pass, milliseconds
   passes: 0,          // passes run since start()
   delegate: '',       // 'GPU' | 'CPU'
@@ -59,7 +82,7 @@ const V = {
     const out = await loading; loading = null; return out;
   },
 
-  stop() { video = null; V.seen = null; V.box = null; if (V.state === 'on') V.state = 'off'; },
+  stop() { video = null; V.seen = null; V.box = null; unlit(); if (V.state === 'on') V.state = 'off'; },
 
   update(now, zoom) {
     if (V.force !== null) { V.seen = V.force; return; }
@@ -77,6 +100,7 @@ const V = {
     V.ms = performance.now() - t0; V.passes++; passAt = now;
     if (V.passes > 2) { costs.push(V.ms); if (costs.length > 9) costs.shift(); }      // the first passes compile shaders
     if (costs.length >= 6 && median(costs) > V.slowMs) { fail('slow'); return; }
+    if (now - lumaAt >= LUMA_GAP) { lumaAt = now; gauge(); }                          // not part of the pass's cost
     nextAt = now + Math.min(MAX_GAP, Math.max(MIN_GAP, (V.ms / 1000) / DUTY));
     if (found) {
       // Someone cut off by a tight cut is too big for it: the whole-height cut shows all of them, which is what a plate
@@ -89,8 +113,18 @@ const V = {
   },
 };
 
-function fail(why) { V.state = 'failed'; V.why = why; V.seen = null; V.box = null; return 'failed'; }
-function reset() { nextAt = 0; passAt = -9; turn = 0; cycle = 0; hitAt = -9; sinceHit = 0; errors = 0; wideMissAt = -9; costs.length = 0; V.seen = null; V.box = null; V.passes = 0; }
+function fail(why) { V.state = 'failed'; V.why = why; V.seen = null; V.box = null; unlit(); return 'failed'; }
+function reset() { nextAt = 0; passAt = -9; turn = 0; cycle = 0; hitAt = -9; sinceHit = 0; errors = 0; wideMissAt = -9; costs.length = 0; V.seen = null; V.box = null; V.passes = 0; unlit(); }
+function unlit() { lumaAt = -9; light.dark = false; light.run = 0; V.dark = false; V.luma = null; }
+/** How bright is the cut the detector has just looked at? A tiny copy of it is read back, about once a second. */
+function gauge() {
+  try {
+    if (!meter) { meter = document.createElement('canvas'); meter.width = meter.height = LUMA_N; meterCtx = meter.getContext('2d', { alpha: false, willReadFrequently: true }); }
+    meterCtx.drawImage(canvas, 0, 0, LUMA_N, LUMA_N);
+    const luma = meanLuma(meterCtx.getImageData(0, 0, LUMA_N, LUMA_N).data);
+    if (luma >= 0) { V.luma = luma; V.dark = darkStep(light, luma).dark; }
+  } catch (e) { /* a picture that cannot be read back: brightness stays unknown */ }
+}
 function median(a) { const s = a.slice().sort((x, y) => x - y); return s[s.length >> 1]; }
 
 /** The cuts to look at, as fractions of the visible (unzoomed) picture height. */

@@ -12,7 +12,7 @@ import { VERSION, TICK_HZ, RULES, WEAPONS, GADGETS, MODES, BOOSTS, BEAM_IDS, BOS
 const STEP = 1 / TICK_HZ;
 const H = Host.H;
 const TYPES = ['welcome', 'kick', 'hostbye', 'lobby', 'phase', 'snap', 'ev', 'end'];
-const KINDS = ['shot', 'dmg', 'kill', 'spawn', 'reload', 'swap', 'gadget', 'boom', 'blind', 'turret', 'drop', 'zone', 'wave', 'say', 'energy', 'toast', 'perk'];
+const KINDS = ['shot', 'dmg', 'kill', 'spawn', 'reload', 'swap', 'gadget', 'boom', 'blind', 'turret', 'drop', 'zone', 'wave', 'say', 'energy', 'toast', 'perk', 'chance'];
 const NUMS = ['x', 'z', 'yaw', 'pitch', 'hp', 'shield', 'energy', 'k', 'd', 'a', 'score', 'streak', 'lives'];
 const bump = (o, k, n = 1) => { o[k] = (o[k] || 0) + n; };
 

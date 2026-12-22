@@ -481,7 +481,7 @@ export function createSensors(opts = {}) {
       p.camAspect = S.ctx.View && S.ctx.View.rot ? 1 / r : r;          // as the player sees it on the stage
     }
     const seeing = cam && looking && (Vision.state === 'on' || Vision.force !== null);
-    p.vision = Vision.state; p.seen = seeing ? Vision.seen : null; p.box = seeing ? Vision.box : null;
+    p.vision = Vision.state; p.seen = seeing ? Vision.seen : null; p.box = seeing ? Vision.box : null; p.dark = seeing && Vision.dark === true;
     p.err = trouble();
   }
   const touchDevice = () => navigator.maxTouchPoints > 0 || 'ontouchstart' in window;   // desktops have the motion event, not the sensor

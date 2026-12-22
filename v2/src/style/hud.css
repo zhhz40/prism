@@ -451,7 +451,7 @@ body:has(#hud.dead) #cam, body:has(#hud.dead) #gl { filter: grayscale(1) brightn
 #hud.simple .h-full { display: none; }
 #hud.noradar .h-radar { display: none; }
 #hud.noradar .h-chips, #hud.noradar.ar:not(.locked) .h-chips { --o: 0px; flex-flow: column; }
-#hud.simple .h-swap, #hud.simple .h-gad, #hud.simple .h-sys [data-act="board"], #hud.simple .h-compass,
+#hud.simple .h-swap, #hud.simple .h-gad:not(.h-g-nade), #hud.simple .h-sys [data-act="board"], #hud.simple .h-compass,
 #hud.simple .h-en, #hud.simple .h-cells, #hud.simple .h-cap, #hud.simple .h-k1 span:nth-child(2) { display: none; }
 #hud.simple.locked .h-k2 span:nth-child(2) { display: none; }
 
@@ -503,6 +503,14 @@ body:has(#hud.dead) #cam, body:has(#hud.dead) #gl { filter: grayscale(1) brightn
 #hud.simple .h-fire .h-core { box-shadow: inset 0 0 0 calc(4 * var(--u)) var(--hot); }
 #hud.simple .h-reload { background: radial-gradient(circle at 50% 30%, rgba(30, 36, 31, .74), rgba(7, 9, 8, .78) 72%); }
 #hud.simple .h-reload > .h-ic { width: 44%; height: 44%; }
+/* ... and the grenade above reload, with how many are ready (SPEC 13.14) */
+#hud.simple:not(.locked) .h-g-nade { --x: 152; --y: 130; --d: 56; background: radial-gradient(circle at 50% 30%, rgba(30, 36, 31, .74), rgba(7, 9, 8, .78) 72%); }
+#hud.simple .h-g-nade .h-cost { min-width: calc(18 * var(--f)); height: calc(18 * var(--f)); border-radius: 50%; font-size: calc(12 * var(--f)); }
+#hud.simple .h-g-nade[data-s="no"] .h-cost { color: var(--dim); box-shadow: inset 0 0 0 1px rgba(233, 238, 228, .3); }
+#hud.simple.locked .h-g-nade { --i: 0 !important; }
+#hud.simple.nonade .h-g-nade { display: none; }
+/* second chance (SPEC 13.16): the card of the menus is up and has the screen to itself, as the pause sheet does */
+#hud.offer > * { visibility: hidden; }
 #hud.simple .h-sbtn { background: rgba(9, 12, 10, .5); }
 #hud.simple .h-feed { top: calc(var(--pt) + 50px); }
 

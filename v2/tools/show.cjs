@@ -72,7 +72,7 @@ function driver() {
     E.claimDaily(p, now - 2 * 864e5); E.claimDaily(p, now - 864e5);
     if (o.claimed) E.claimDaily(p, now);
     const tasks = E.tasksFor(p, now);
-    p.tasks.list[0].have = Math.max(1, tasks[0].need - 1); p.tasks.list[1].have = tasks[1].need; p.tasks.list[1].done = true;
+    p.tasks.list[0].have = Math.max(0, tasks[0].need - 1);   // (one short of done; a task that needs 1 is not begun, or a solo match would "finish" a friends task) p.tasks.list[1].have = tasks[1].need; p.tasks.list[1].done = true;
     return p;
   }
   const watch = (p, tag) => { p.page.on('pageerror', (e) => errors.push(tag + ': ' + String(e.message || e))); return p; };

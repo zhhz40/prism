@@ -15,7 +15,7 @@ const near = (a, b, eps = 1e-6, msg = '') => assert.ok(Math.abs(a - b) <= eps, `
 
 // ------------------------------------------------------------------------------------------------ harness
 const EVENT_NAMES = ['econ', 'phase', 'shot', 'hitconfirm', 'damage', 'kill', 'streak', 'spawn', 'reload', 'swap', 'dry', 'gadget', 'boom',
-  'blind', 'turret', 'drop', 'zone', 'wave', 'perk', 'say', 'energy', 'result', 'toast'];
+  'blind', 'turret', 'drop', 'zone', 'wave', 'perk', 'say', 'energy', 'result', 'toast', 'need', 'chance'];
 const log = [];
 for (const name of EVENT_NAMES) bus.on(name, (data) => log.push({ name, data }));
 const got = (name) => log.filter((e) => e.name === name).map((e) => e.data);
@@ -1099,6 +1099,15 @@ test('gadgets: energy, aim kind, range clamp, cooldown, optimistic energy', () =
   step(0.6); host.snap([P('me', { x: 0, z: 0, energy: 1 })]); host.snap([P('me', { x: 0, z: 0, energy: 2 })]); assert.equal(s.energy, 2, 'later the host is believed');
 });
 
+test('simple screen: a grenade asked for with none ready tells the HUD, with no note about energy (SPEC 13.14)', () => {
+  play({ x: 0, z: 0, yaw: 90, energy: 2 });
+  assert.equal(Client.useGadget('nade'), false);
+  assert.deepEqual(got('need'), [{ g: 'nade' }]); assert.equal(got('toast').length, 0); assert.equal(out('use').length, 0); assert.equal(G.self.energy, 2);
+  G.cfg.controls = 'pro'; step(1.5);
+  assert.equal(Client.useGadget('nade'), false);
+  assert.deepEqual(got('toast').map((t) => t.text), ['Grenade needs 3 energy.'], 'the pro screen talks about energy'); assert.equal(got('need').length, 1);
+});
+
 test('gadgets: spots follow the aim and stop at the gadget range', () => {
   play({ energy: 10 });
   const s = G.self;
@@ -1771,6 +1780,22 @@ test('AR: real opponents are claimed by compass + GPS, one per pull, zone body',
   assert.deepEqual(out('fire')[0].hits, [], 'no absolute compass: location cannot decide');
 });
 
+test('AR: a grenade thrown at nobody stays inside the play space; thrown at someone it goes to them (SPEC 13.14)', () => {
+  const spot = () => { const u = out('use').pop(); return [u.g, Math.round(Math.hypot(u.x, u.z) * 10) / 10]; };
+  for (const [space, far] of [['room', 6], ['yard', 13], ['field', 24]]) {
+    playAR({ energy: 10, set: { space } });                       // the phone held level: the crosshair is on the horizon
+    assert.equal(G.self.target, null);
+    assert.equal(Client.useGadget('nade'), true); assert.deepEqual(spot(), ['nade', far], space + ': a level phone throws to the far ring, not 26 m');
+  }
+  playAR({ energy: 10, set: { space: 'room' }, pose: { pitch: -28 } });     // looking down at the floor about 3 m ahead
+  assert.equal(Client.useGadget('nade'), true); const near3 = spot()[1];
+  assert.ok(Math.abs(near3 - EYE / Math.tan(28 * U.DEG)) < 0.25, 'the floor under the crosshair, when it is nearer than the ring: ' + near3);
+  playAR({ energy: 10, hit: 'gps', set: { space: 'room' }, others: [P('p2', { name: 'Bo', x: 0, z: -15, acc: 6 })] });
+  step(0.3); sent.length = 0;
+  assert.equal(G.self.target && G.self.target.id, 'p2');
+  assert.equal(Client.useGadget('nade'), true); assert.deepEqual(spot(), ['nade', 15], 'a friend in the sights 15 m away: at their feet, whatever the space');
+});
+
 test('AR: hit modes use the camera as v1 did', () => {
   const others = [P('p2', { x: 0, z: -15, acc: 6 }), P('p3', { x: 15, z: 0, acc: 6, hp: 30 })];
   const pull = (hit, pose) => { playAR({ hit, others, pose }); tap(); return out('fire')[0].hits.map((h) => h.id); };
@@ -1959,10 +1984,12 @@ test('G.ents.wave: boss, perks and pick are always there and always sane', () =>
   play({ mode: 'horde', others: [BOSS()] });
   const wave = (w, roster = [ME(), BOSS()]) => { host.snap(roster, { ents: { ...NO_ENTS(), wave: w } }); return G.ents.wave; };
   const NONE = { medic: 0, overclock: 0, plating: 0, siphon: 0 }, W = { n: 5, left: 3, next: 0 };
-  const full = { ...W, boss: 'boss', perks: { medic: 1, overclock: 2, plating: 0, siphon: 3 }, pick: 0 };
+  const full = { ...W, boss: 'boss', perks: { medic: 1, overclock: 2, plating: 0, siphon: 3 }, pick: 0, chance: 0 };
   assert.deepEqual(wave(full), full); assert.notEqual(G.ents.wave, full, 'my own copy');
-  assert.deepEqual(wave({ n: 2, left: 4, next: 6.5 }), { n: 2, left: 4, next: 6.5, boss: null, perks: NONE, pick: 0 }, 'a host that knows no bosses');
-  assert.deepEqual(wave({ ...W, boss: null, perks: NONE, pick: 11.4 }), { ...W, boss: null, perks: NONE, pick: 11.4 });
+  assert.deepEqual(wave({ n: 2, left: 4, next: 6.5 }), { n: 2, left: 4, next: 6.5, boss: null, perks: NONE, pick: 0, chance: 0 }, 'a host that knows no bosses, upgrades or second chances');
+  assert.deepEqual(wave({ ...W, boss: null, perks: NONE, pick: 11.4, chance: 7.3 }), { ...W, boss: null, perks: NONE, pick: 11.4, chance: 7.3 });
+  for (const junk of [-3, 'soon', NaN, Infinity, null, {}]) assert.equal(wave({ ...full, chance: junk }).chance, 0, 'chance ' + String(junk));
+  assert.equal(wave({ ...full, chance: 1e9 }).chance, C.CHANCE.hold, 'never longer than an ad may take');
   for (const junk of ['nobody', 7, {}, ['boss'], true, 'toString']) assert.equal(wave({ ...full, boss: junk }).boss, null, 'boss ' + String(junk));
   assert.equal(wave(full, [ME()]).boss, null, 'a boss that is not in the match');
   for (const junk of ['x', 7, null, [1, 2, 3, 4], true]) assert.deepEqual(wave({ ...full, perks: junk }).perks, NONE, 'perks ' + String(junk));
@@ -1970,7 +1997,7 @@ test('G.ents.wave: boss, perks and pick are always there and always sane', () =>
   assert.deepEqual(wave({ ...full, perks: { medic: 1e9, overclock: 50, plating: Infinity, siphon: 3 } }).perks, { medic: C.PERKS.medic.max, overclock: C.PERKS.overclock.max, plating: 0, siphon: 3 }, 'never more than an upgrade can be taken');
   for (const junk of [-3, 'soon', NaN, Infinity, null, {}]) assert.equal(wave({ ...full, pick: junk }).pick, 0, 'pick ' + String(junk));
   assert.equal(wave({ ...full, pick: 1e9 }).pick, C.PICK_S);
-  assert.deepEqual(wave({ n: 'x', left: null, next: -2, boss: 'boss' }), { n: 0, left: 0, next: 0, boss: 'boss', perks: NONE, pick: 0 });
+  assert.deepEqual(wave({ n: 'x', left: null, next: -2, boss: 'boss' }), { n: 0, left: 0, next: 0, boss: 'boss', perks: NONE, pick: 0, chance: 0 });
   for (const junk of [7, 'x', [], [W], true, null]) assert.equal(wave(junk), null, 'wave ' + JSON.stringify(junk));
 });
 
@@ -2055,7 +2082,7 @@ test('wave and perk events go on the bus checked: unknown ops, bosses and upgrad
 
 test('an upgrade target never looks like a tag: no feed line, no streak, no hit marker, nothing predicted', () => {
   play({ ...SNIPER, mode: 'horde', others: [UP('medic')] });
-  const s = G.self, wave = { n: 5, left: 0, next: 0, boss: null, perks: { medic: 0, overclock: 0, plating: 0, siphon: 0 }, pick: 9 };
+  const s = G.self, wave = { n: 5, left: 0, next: 0, boss: null, perks: { medic: 0, overclock: 0, plating: 0, siphon: 0 }, pick: 9, chance: 0 };
   host.snap([ME({ hp: 40, lives: 2 }), UP('medic')], { ents: { ...NO_ENTS(), wave } });
   scoped(); aimAt(-5, C.HEAD_Y, 21.3); step(1 / 60);
   assert.deepEqual([s.target.id, s.target.zone], ['u-medic', 'body'], 'it has no head to go for, wherever it is hit');
@@ -2112,4 +2139,107 @@ test('matchXp: short rounds pay their share for playing and winning; each boss p
   assert.equal(matchXp({ mode: 'ffa', bosses: 4 }, row, 'lose'), 100 + rest, 'bosses only count in Last Stand');
   for (const bosses of [-2, 'x', NaN, null, undefined]) assert.equal(matchXp({ mode: 'horde', waves: 1, bosses }, row, 'lose'), 100 + rest + C.XP.wave, 'bosses ' + String(bosses));
   assert.equal(matchXp({ mode: 'horde', waves: 0, bosses: 1e12 }, row, 'lose'), 100 + rest + Econ.MAX_COUNT * C.XP.boss, 'capped like every other count');
+});
+
+// ---------------------------------------------------------------- second chance (SPEC 13.16)
+/** A Last Stand run played alone, the last life just lost and the host's offer on the table. */
+function offered(o = {}) {
+  play({ mode: 'horde', role: 'solo', profile: { cash: o.cash === undefined ? 400 : o.cash }, ...o });
+  ctx.mods.Ads = o.ads || null;
+  host.ev({ k: 'kill', by: 'b1', to: 'me', src: 'pulse', head: false, streak: 1, assists: [], first: false });
+  log.length = 0; sent.length = 0;
+  host.ev({ k: 'chance', op: 'offer', secs: C.CHANCE.secs });
+  return G.chance;
+}
+const answers = () => sent.filter((m) => m.t === 'chance');
+
+test('second chance: the offer reaches the screens with its price; taken for cash it is charged when the host says so, not before', () => {
+  const c = offered();
+  assert.deepEqual(c, { secs: C.CHANCE.secs, cost: Econ.CHANCE_COST, how: null, adUsed: false });
+  assert.deepEqual(got('chance'), [{ op: 'offer', secs: C.CHANCE.secs, cost: Econ.CHANCE_COST }]);
+  assert.equal(Client.secondChance('cash'), true);
+  assert.deepEqual(answers(), [{ t: 'chance', take: true }]);
+  assert.equal(G.profile.cash, 400, 'nothing is charged while the answer is on its way');
+  assert.equal(Client.secondChance('cash'), false, 'one answer at a time'); assert.equal(Client.secondChance('no'), false);
+  assert.equal(answers().length, 1);
+  log.length = 0;
+  host.ev({ k: 'spawn', id: 'me', x: 1, z: 2, yaw: 0 }, { k: 'chance', op: 'take' });
+  assert.equal(G.profile.cash, 400 - Econ.CHANCE_COST); assert.equal(G.profile.spent, Econ.CHANCE_COST);
+  assert.deepEqual(G.profile.log[0], { t: G.profile.log[0].t, k: 'chance', id: '', c: -Econ.CHANCE_COST });
+  assert.deepEqual(got('chance'), [{ op: 'take', how: 'cash', paid: Econ.CHANCE_COST }]);
+  assert.deepEqual(got('econ').map((e) => e.why), ['chance'], 'the profile is saved and the wallet repaints');
+  assert.equal(G.chance, null);
+  host.ev({ k: 'chance', op: 'take' });                          // said twice: charged once
+  assert.equal(G.profile.cash, 400 - Econ.CHANCE_COST);
+});
+
+test('second chance: not enough cash cannot take it; turned down or timed out nothing is charged', () => {
+  offered({ cash: Econ.CHANCE_COST - 1 });
+  assert.equal(Client.secondChance('cash'), false); assert.deepEqual(answers(), []);
+  assert.equal(Client.secondChance('ad'), false, 'no ads module, no ad');
+  assert.equal(Client.secondChance('whatever'), false);
+  assert.equal(Client.secondChance('no'), true);
+  assert.deepEqual(answers(), [{ t: 'chance', take: false }]);
+  log.length = 0;
+  host.ev({ k: 'chance', op: 'gone' });
+  assert.deepEqual(got('chance'), [{ op: 'gone', how: null, paid: 0 }]); assert.equal(G.chance, null);
+  assert.equal(G.profile.cash, Econ.CHANCE_COST - 1);
+  offered({ cash: 1000 });
+  host.ev({ k: 'chance', op: 'gone' });                           // the time ran out
+  assert.equal(G.profile.cash, 1000); assert.equal(got('econ').length, 0);
+  assert.equal(Client.secondChance('cash'), false, 'nothing on offer any more');
+});
+
+test('second chance: an ad holds the offer; its reward takes it for free, no reward hands the offer back for cash only', async () => {
+  let ready = true, finish = null;
+  const ads = { ready: () => ready, rewarded: () => new Promise((res) => { finish = res; }) };
+  const c = offered({ ads, cash: 500 });
+  assert.equal(Client.secondChance('ad'), true);
+  assert.deepEqual(answers(), [{ t: 'chance', hold: true }]);
+  assert.deepEqual(got('chance').slice(1), [{ op: 'ad', on: true, ok: false }]);
+  assert.equal(Client.secondChance('cash'), false, 'not while the ad plays');
+  await Promise.resolve(); await Promise.resolve();
+  finish({ ok: true }); await new Promise((r) => setImmediate(r));
+  assert.deepEqual(answers(), [{ t: 'chance', hold: true }, { t: 'chance', take: true }]);
+  host.ev({ k: 'chance', op: 'take' });
+  assert.equal(G.profile.cash, 500, 'the ad paid for it');
+  assert.deepEqual(got('chance').slice(2), [{ op: 'ad', on: false, ok: true }, { op: 'take', how: 'ad', paid: 0 }]);
+  // closed early
+  const d = offered({ ads, cash: 500 });
+  assert.equal(Client.secondChance('ad'), true);
+  await Promise.resolve(); await Promise.resolve();
+  finish({ ok: false, why: 'closed' }); await new Promise((r) => setImmediate(r));
+  assert.deepEqual(answers(), [{ t: 'chance', hold: true }, { t: 'chance', hold: false }]);
+  assert.deepEqual([d.how, d.adUsed], [null, true]);
+  assert.equal(Client.secondChance('ad'), false, 'one ad per offer');
+  assert.equal(Client.secondChance('cash'), true, 'cash still works');
+  // no ad to show; an ad that throws; the run ending while the ad plays
+  ready = false; offered({ ads }); assert.equal(Client.secondChance('ad'), false); assert.deepEqual(answers(), []);
+  ready = true;
+  const e = offered({ ads: { ready: () => true, rewarded: () => { throw new Error('boom'); } } });
+  assert.equal(Client.secondChance('ad'), true);
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(answers(), [{ t: 'chance', hold: true }, { t: 'chance', hold: false }]); assert.equal(e.how, null);
+  offered({ ads });
+  assert.equal(Client.secondChance('ad'), true);
+  await Promise.resolve(); await Promise.resolve();
+  host.end({ mode: 'horde', reason: 'quit', winner: { team: 0, id: null, draw: false }, teamScore: { 1: 0, 2: 0 }, waves: 1, bosses: 0, board: [] });
+  assert.equal(G.chance, null, 'the offer ends with the match');
+  const n = sent.length;
+  finish({ ok: true }); await new Promise((r) => setImmediate(r));
+  assert.equal(sent.length, n, 'an ad that pays after the run is over takes nothing');
+  ctx.mods.Ads = null;
+});
+
+test('second chance: only a run played alone is offered one', () => {
+  play({ mode: 'horde', role: 'guest', profile: { cash: 900 } });
+  log.length = 0;
+  host.ev({ k: 'chance', op: 'offer', secs: 8 }, { k: 'chance', op: 'take' });
+  assert.equal(G.chance, null); assert.deepEqual(got('chance'), []); assert.equal(G.profile.cash, 900);
+  assert.equal(Client.secondChance('cash'), false);
+  play({ mode: 'horde', role: 'solo' });
+  host.ev({ k: 'chance', op: 'offer' }, { k: 'chance', op: 'what' });
+  assert.equal(G.chance.secs, C.CHANCE.secs, 'a host that does not say how long: the usual');
+  host.ev({ k: 'chance', op: 'offer', secs: 1e9 });
+  assert.equal(G.chance.secs, C.CHANCE.hold);
 });

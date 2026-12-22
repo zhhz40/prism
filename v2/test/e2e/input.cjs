@@ -428,6 +428,28 @@ const probeKeys = (r) => r.eval(() => {       // records what the page finally d
 });
 const probe = (r) => r.eval(() => new Promise((res) => setTimeout(() => { const p = window.__probe; res({ keys: p.keys.splice(0), menus: p.menus.splice(0), wheels: p.wheels.splice(0) }); }, 20)));
 
+// ------------------------------------------------------------------------------------------------ simple controls
+/** SPEC 13.14: on the simple screen the grenade is the one piece of gear; a setting switches it off. */
+async function simpleSuite(r) {
+  group = 'simple: gear';
+  const kb = r.page.keyboard;
+  await r.reset();
+  check('the rig runs the simple controls', await r.eval(() => window.__pt.G.cfg.controls) === 'simple');
+  const tapAct = async (act) => { const p = await r.at(`[data-act="${act}"]`); await r.down(1, p.x, p.y); const f = await r.tick(2); await r.up(1); return f.map((x) => x.gadget); };
+  let f = await tapAct('g:nade');
+  check('the grenade button throws, for exactly one frame', f[0] === 'nade' && f[1] === null, f);
+  for (const id of ['shield', 'flash', 'rocket', 'turret', 'strike']) { f = await tapAct('g:' + id); check(`${id} stays with the pro controls`, f[0] === null && f[1] === null, f); }
+  for (const code of ['KeyG', 'Digit3', 'Numpad3']) { await kb.press(code); f = (await r.tick(2)).map((x) => x.gadget); check(`${code} throws the grenade`, f[0] === 'nade' && f[1] === null, f); }
+  await kb.press('Digit1'); f = (await r.tick(2)).map((x) => x.gadget);
+  check('the other gear keys do nothing', f[0] === null, f);
+  await r.eval(() => { window.__pt.G.cfg.nade = false; });
+  f = await tapAct('g:nade'); await kb.press('KeyG'); const k = (await r.tick(2)).map((x) => x.gadget);
+  check('with the grenade switched off in settings, neither the button nor the key throws', f[0] === null && k[0] === null, [f, k]);
+  await r.eval(() => { window.__pt.G.cfg.nade = true; });
+  f = await tapAct('g:nade');
+  check('and switched back on it throws again', f[0] === 'nade', f);
+}
+
 async function desktopSuite(r) {
   const g = (name) => { group = `desktop: ${name}`; };
   const kb = r.page.keyboard, mouse = r.page.mouse;
@@ -826,6 +848,7 @@ async function deviceSuite(r) {
     check('portrait viewport + landscape lock: stage is rotated 90 degrees', r.rot === 90 && r.w === 844 && r.h === 390, { rot: r.rot, w: r.w, h: r.h });
     await touchSuite(r, 'rotated');
   });
+  await run('simple', { w: 844, h: 390, touch: true, query: 'controls=simple' }, simpleSuite);
   await run('desktop', { w: 1280, h: 720, touch: false }, desktopSuite);
   await run('fallback', { w: 1280, h: 720, touch: false }, fallbackSuite);
   await run('devices', { w: 844, h: 390, touch: true }, deviceSuite);

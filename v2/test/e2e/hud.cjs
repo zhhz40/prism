@@ -15,7 +15,7 @@ const VERBOSE = argv.includes('--verbose'), ONLY = opt('only', '');
 const SIZES = String(opt('sizes', '640x360,667x375,844x390,932x430,1280x720,390x844,740x360,812x375')).split(',').map((s) => s.split('x').map(Number));
 const REQUIRED_IDS = ['hudHp', 'hudAmmo', 'hudClock', 'hudEnergy', 'hudScore', 'hudFeed', 'hudBoard', 'stickZone', 'hudNoHeal', 'hudIn', 'hudBoss', 'hudPick', 'hudPerks', 'hudEnd'];
 const ACTS = ['fire', 'ads', 'reload', 'swap', 'pause', 'board', 'g:shield', 'g:flash', 'g:nade', 'g:rocket', 'g:turret', 'g:strike'];
-const SIMPLE_ACTS = ['fire', 'ads', 'reload', 'swap', 'pause'];     // 12.1: Scope, Fire, Reload, the ammo plate (swap) and pause
+const SIMPLE_ACTS = ['fire', 'ads', 'reload', 'swap', 'pause', 'g:nade'];     // 12.1 and 13.14: Scope, Fire, Reload, the ammo plate (swap), pause and the grenade
 const FEEL = ['heal', 'noheal', 'one', 'oneteam', 'outone', 'outdock', 'outteam', 'outjoin', 'boss', 'bossaim', 'pick', 'perktake', 'perks', 'stress3', 'stress4', 'endwin', 'endlose', 'enddraw', 'endteam', 'endwave'];   // 13.5
 const SCENES = ['play', 'team', 'zone', 'horde', 'lowhp', 'scope', 'blind', 'respawn', 'out', 'countdown', 'board', 'boardffa', 'ar', 'lefty', 'desk', 'alert', 'empty', 'reload', 'stress', 'stress2', 'deadwave'].concat(FEEL);
 const MODDED = ['play', 'team', 'zone', 'horde', 'stress', 'stress2', 'respawn', 'deadwave', 'board', 'alert', 'countdown', 'scope', 'noheal', 'one', 'oneteam', 'outone', 'outdock', 'boss', 'pick', 'perks', 'stress3', 'stress4', 'endwin', 'endwave'];
@@ -103,7 +103,7 @@ async function layoutAt(browser, url, w, h) {
   await step(page, 'play', 340);                    // past the slide-in of the cash note: the mirror check below compares it too
   let a = await audit(page), names = seen(a), c = await controls(page);
   check(g, 'play: the simple screen is the default', /\bsimple\b/.test(a.cls), a.cls);
-  check(g, 'play: Scope, Fire, Reload, ammo plate, pause + stick zone can be pressed; no pro control shows', SIMPLE_ACTS.every((x) => c[x] === 1) && ACTS.every((x) => SIMPLE_ACTS.includes(x) || c[x] === 0)
+  check(g, 'play: Scope, Fire, Reload, grenade, ammo plate, pause + stick zone can be pressed; no pro control shows', SIMPLE_ACTS.every((x) => c[x] === 1) && ACTS.every((x) => SIMPLE_ACTS.includes(x) || c[x] === 0)
     && names.includes('stickZone') && await vis('#hudAmmo') && !(await vis('.h-btn[data-act="swap"]')), JSON.stringify(c));
   for (const blk of ['score', 'feed', 'vitals']) if (!names.includes(blk)) check(g, 'play: block ' + blk + ' visible', false, names.join(' '));
   const quiet = ['compass', 'radar'].filter((b) => names.includes(b)).concat((await vis('#hudEnergy')) ? ['energy'] : []);
@@ -120,7 +120,7 @@ async function layoutAt(browser, url, w, h) {
   // AR: no stick (you walk); the same five controls
   await step(page, 'ar');
   a = await audit(page); names = seen(a); c = await controls(page);
-  check(g, 'ar: stick zone hidden, the five controls stay', !names.includes('stickZone') && SIMPLE_ACTS.every((x) => c[x] === 1) && ACTS.every((x) => SIMPLE_ACTS.includes(x) || c[x] === 0), JSON.stringify(c));
+  check(g, 'ar: stick zone hidden, the six controls stay', !names.includes('stickZone') && SIMPLE_ACTS.every((x) => c[x] === 1) && ACTS.every((x) => SIMPLE_ACTS.includes(x) || c[x] === 0), JSON.stringify(c));
 
   // desktop with pointer lock: touch-only controls go away, key hints come in, lefty is ignored
   const deskState = () => page.evaluate(() => {
@@ -136,8 +136,8 @@ async function layoutAt(browser, url, w, h) {
   });
   await step(page, 'desk+lefty');
   let desk = await deskState();
-  check(g, 'pointer lock: touch controls hidden, key hints shown', /\blocked\b/.test(desk.cls) && !/\blefty\b/.test(desk.cls) && desk.touchOnly.length === 0 && !desk.stick
-    && desk.keys.length === 2 && /WASD/.test(desk.keys.join(' ')) && /LMB/.test(desk.keys.join(' ')) && desk.gadKeys === '?n?n?n?n?n?n' && desk.required.join() === 'hudEnergy', JSON.stringify(desk));
+  check(g, 'pointer lock: touch controls hidden, key hints shown, the grenade with its key G', /\blocked\b/.test(desk.cls) && !/\blefty\b/.test(desk.cls) && desk.touchOnly.length === 0 && !desk.stick
+    && desk.keys.length === 2 && /WASD/.test(desk.keys.join(' ')) && /LMB/.test(desk.keys.join(' ')) && desk.gadKeys === '?n?nGn?n?n?n' && desk.required.join() === 'hudEnergy', JSON.stringify(desk));
 
   // ---- the pro layout (cfg.controls "pro"): all twelve controls, compass, radar, chips, the energy row
   await step(page, 'play+pro', 340);
@@ -224,7 +224,19 @@ async function behaviour(browser, url, w, h) {
   en = await ev(() => ({ s: document.querySelector('[data-act="g:shield"]').dataset.s, strike: document.querySelector('[data-act="g:strike"]').dataset.s, on: document.querySelectorAll('#hudEnergy i.is-on').length }));
   check(g, 'gadget in use shows the active state', en.s === 'on' && en.strike === 'ok' && en.on === 8, JSON.stringify(en));
   await pro(page, false);
-  check(g, 'back on the simple screen the energy row and the gear buttons are gone', await ev(() => { const d = window.__demo; return !d.shown(document.getElementById('hudEnergy')) && !Array.from(document.querySelectorAll('.h-gad')).some(d.shown); }));
+  check(g, 'back on the simple screen the energy row and the pro gear buttons are gone', await ev(() => { const d = window.__demo; return !d.shown(document.getElementById('hudEnergy')) && !Array.from(document.querySelectorAll('.h-gad:not(.h-g-nade)')).some(d.shown); }));
+  // 13.14: the grenade counts what is ready instead of showing a price
+  const nade = () => ev(() => { const b = document.querySelector('[data-act="g:nade"]'); return { shown: window.__demo.shown(b), n: b.querySelector('.h-cost').textContent, s: b.dataset.s, label: b.getAttribute('aria-label') }; });
+  await ev(() => { window.__demo.G.self.energy = 7; }); await frames(page);
+  let nd = await nade();
+  check(g, 'simple screen: the grenade button shows how many are ready (7 energy = 2)', nd.shown && nd.n === '2' && nd.s === 'ok' && /2 ready/.test(nd.label), JSON.stringify(nd));
+  await ev(() => { window.__demo.G.self.energy = 2; }); await frames(page);
+  nd = await nade();
+  check(g, 'with none ready it is grey and says 0', nd.shown && nd.n === '0' && nd.s === 'no' && /0 ready/.test(nd.label), JSON.stringify(nd));
+  await ev(() => { window.__demo.G.cfg.nade = false; }); await frames(page);
+  check(g, 'the setting hides it', (await nade()).shown === false);
+  await ev(() => { window.__demo.G.cfg.nade = true; window.__demo.G.self.energy = 8; }); await frames(page);
+  check(g, 'and brings it back', (await nade()).shown === true);
   // ammo
   await ev(() => { window.__demo.G.self.ammo.pulse = 7; }); await frames(page);
   r = await q('#hudAmmo');
@@ -596,8 +608,8 @@ async function withInput(browser, base) {
   await touch('touchStart', [c]); await touch('touchEnd', []); await frames(page, 4);
   r = await ev(() => ({ gun: window.__demo.G.self.weapon, name: document.getElementById('hudAmmo').textContent, taps: window.__demo.taps.length }));
   check(g, 'a tap on the ammo plate swaps the blaster (simple screen)', r.gun !== gun0 && r.taps === n0 + 1, gun0 + ' -> ' + JSON.stringify(r));
-  const noGear = await ev(() => !Array.from(document.querySelectorAll('.h-gad, .h-sys [data-act="board"]')).some(window.__demo.shown));
-  check(g, 'the simple screen has no gear or scores button to press', noGear);
+  const noGear = await ev(() => !Array.from(document.querySelectorAll('.h-gad:not(.h-g-nade), .h-sys [data-act="board"]')).some(window.__demo.shown));
+  check(g, 'the simple screen has no gear but the grenade, and no scores button to press', noGear);
 
   await pro(page, true);                           // the pro layout: gear buttons and the scores button
   c = await centre('[data-act="g:shield"]');

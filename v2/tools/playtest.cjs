@@ -169,14 +169,17 @@ function installHelpers() {
   /** From the moment the result arrives, every 40 ms for 3.4 s: the win moment on the HUD and when the results open.
    *  drawn = frames the browser has drawn since the result (the word flies in over the first few). */
   function watchEnd() {
-    const w = { t0: -1, frames: [], drawn: 0 };
-    const draw = () => { w.drawn++; if (performance.now() - w.t0 < 3400) window.requestAnimationFrame(draw); };
+    const w = { t0: -1, frames: [], drawn: 0, seen: -1, done: false };
+    const draw = () => { w.drawn++; if (!w.done) window.requestAnimationFrame(draw); };
     const tick = () => {
       const t = (performance.now() - w.t0) / 1000, hud = document.getElementById('hud'), title = document.getElementById('endTitle'), cam = document.getElementById('cam');
       w.frames.push({ t, drawn: w.drawn, ending: hud.classList.contains('ending'), hud: getComputedStyle(hud).display !== 'none', word: text('#hudEndT'), wordShown: shown('#hudEnd'), line: text('#hudEndS'),
         controls: touchLayout().count, results: !!(title && title.getClientRects().length), moment: document.getElementById('stage').dataset.moment === 'end',
         ar: document.body.classList.contains('ar'), cam: !!cam && getComputedStyle(cam).display !== 'none' && cam.videoWidth > 0 && !cam.paused, wait: M.Flow.endWait() });
-      if (t < 3.4) window.setTimeout(tick, 40);
+      // 3.4 s at least; where the machine stalls (a frame can take seconds while a screenshot is made on a busy one)
+      // until the results have been seen, 12 s at most: the game's clock is the frame's, so a stalled frame opens them late
+      if (w.seen < 0 && w.frames[w.frames.length - 1].results) w.seen = t;
+      if (t < 3.4 || (w.seen < 0 ? t < 12 : t < w.seen + 0.3)) window.setTimeout(tick, 40); else w.done = true;
     };
     bus.on('phase', (e) => { if (e && e.to === 'end' && w.t0 < 0) { w.t0 = performance.now(); window.setTimeout(tick, 40); window.requestAnimationFrame(draw); } });
     window.__t.end = w;
@@ -197,6 +200,9 @@ async function open(browser, url, o = {}) {
   return p;
 }
 const info = (page) => page.evaluate(() => window.__t.info());
+/** The results opened when the moment was over: within a second of it, or - where frames stall, and the game's clock
+ *  is the frame's - by the second frame drawn after it. f: the samples of watchEnd, open: the first with the results. */
+const onTime = (f, open, M) => { const last = f.filter((q) => q.t < M).pop(); return open.t < M + 0.9 || (!!last && open.drawn - last.drawn <= 2); };
 const until = (page, fn, arg, ms = 15000) => page.waitForFunction(fn, arg, { timeout: ms }).then(() => true, () => false);
 // These scenarios play on the training range (the no-camera fallback); the real-world game is tested by tools/artest.cjs.
 /** The results screen is open: it waits END_MOMENT s after the end message while the win moment plays (SPEC 13.6). */
@@ -265,6 +271,9 @@ const SC = {
       if (!mid && i.mine.hits > 0) { mid = i; await s.shot(p.page, 'fight'); }
     }
     await p.page.keyboard.up('w').catch(() => {});
+    // a player who runs and turns the whole time can come through 25 s untouched (drones lead a moving target badly):
+    // the fight goes on, standing, until one of them lands a shot
+    if (!(await info(p.page)).mine.hurt) await until(p.page, () => window.__t.info().mine.hurt > 0, null, 30000);
     const i = await info(p.page);
     await s.shot(p.page, 'late');
     s.check('I fired', i.mine.shots > 5, i.mine.shots);
@@ -394,9 +403,10 @@ const SC = {
     s.check('touch controls exist', wantActs.every((a) => acts.includes(a)), wantActs.filter((a) => !acts.includes(a)));
     const lay = await p.page.evaluate(() => window.__t.touchLayout());
     s.check('touch layout has no overlaps / small targets', !lay.bad.length, lay.bad);
-    // The default play screen is the simple one: scope, fire and reload (the ammo plate swaps, pause is a system control).
+    // The default play screen is the simple one: scope, fire, reload and the grenade of SPEC 13.14 (the ammo plate swaps,
+    // pause is a system control).
     const shown = lay.keys.filter((k) => k !== 'stickZone').sort();
-    s.check('simple play screen: scope, fire and reload only', shown.join() === ['ads', 'fire', 'pause', 'reload', 'swap'].join(), shown);
+    s.check('simple play screen: scope, fire, reload and the grenade only', shown.join() === ['ads', 'fire', 'g:nade', 'pause', 'reload', 'swap'].join(), shown);
     await s.shot(p.page, 'hud');
     const cdp = await p.ctx.newCDPSession(p.page);
     const touch = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map((q, id) => ({ x: Math.round(q.x), y: Math.round(q.y), id: q.id == null ? id : q.id })) });
@@ -409,7 +419,7 @@ const SC = {
         for (let k = 0; k < 60 && !((await lives()) & 1); k++) await sleep(250);
         const l0 = await lives(), was = before ? await before() : null;
         await p.page.touchscreen.tap(pt.x, pt.y); await sleep(wait);
-        if (await ok(was)) return true;
+        for (let k = 0; k < 10; k++) { if (await ok(was)) return true; await sleep(wait / 2); }   // the answer comes a frame or two later, however long a frame is on a busy machine
         if ((await lives()) === l0) return false;
       }
       return false;
@@ -1020,7 +1030,7 @@ const SC = {
       s.check('a short round pays its share for playing and winning', res.secs < 90 && played && played.cash === Math.round(E.CASH.played * share) && win && win.cash === Math.round(E.CASH.win * share) && res.xp === E.matchXp({ mode: 'ffa', secs: res.secs }, res.row, 'win'), { secs: res.secs, played, win, xp: res.xp });
     }
     s.check('the results open', await results(page), null);
-    await until(page, () => { const f = window.__t.end.frames; return f.length > 0 && f[f.length - 1].t >= 3.3; }, null, 8000);
+    await until(page, () => window.__t.end.done, null, 16000);
     const f = await page.evaluate(() => window.__t.end.frames.slice()), M = K.END_MOMENT;
     const during = f.filter((q) => q.t > 0.05 && q.t < M - 0.2), open1 = f.find((q) => q.results), afterR = f.filter((q) => q.results);
     // the HUD changes with the first frame drawn after the result, and the word flies in: it is there by the fifth
@@ -1029,7 +1039,7 @@ const SC = {
     const lined = during.filter((q) => q.drawn >= 1);
     s.check('with one line under it: the mode and who played', lined.length > 0 && lined.every((q) => /^Free For All · 1 player · 2 drones$/.test(q.line || '')), lined[0] && lined[0].line);
     s.check('the controls are hidden during the moment', lined.length > 0 && lined.every((q) => q.controls === 0), lined.filter((q) => q.controls).slice(0, 2));
-    s.check('the results do not open earlier than END_MOMENT', !!open1 && open1.t > M - 0.1 && open1.t < M + 0.9 && during.every((q) => !q.results && q.moment), open1 && +open1.t.toFixed(2));
+    s.check('the results do not open earlier than END_MOMENT', !!open1 && open1.t > M - 0.1 && onTime(f, open1, M) && during.every((q) => !q.results && q.moment), open1 && [+open1.t.toFixed(2), open1.drawn]);
     s.check('once the results are open the HUD is gone', afterR.length > 2 && afterR.slice(2).every((q) => !q.hud), afterR.slice(2).filter((q) => q.hud).length);
     const end1 = await page.evaluate(() => {
       const t = document.getElementById('endTitle'), pods = [...document.querySelectorAll('#scPodium .sc-pod')].map((e) => { const r = e.getBoundingClientRect(); return { place: e.dataset.place, me: e.classList.contains('sc-me'), who: (e.querySelector('.sc-pod-who') || {}).textContent, gun: (e.querySelector('.sc-pod-w') || {}).textContent, tags: (e.querySelector('.sc-pod-k') || {}).textContent, x: Math.round(r.left + r.width / 2), top: Math.round(r.top), h: Math.round(r.height), on: r.width > 20 && r.bottom <= window.innerHeight + 1 && r.top >= -1 }; });
@@ -1220,13 +1230,16 @@ const SC = {
     } else if (want === 'overclock') {
       const oc = await page.evaluate(async () => {
         const pt = window.__pt, G = pt.G, H = pt.mods.Host.H, per = [];
+        const turret = () => H.ents.turrets.some((t) => t.owner === G.meId);   // (a turret of mine would take health off them too)
         for (let i = 0; i < 80 && per.length < 4; i++) {
           const v = window.__t.visibleFoe(); if (!v || window.__t.dist(v) > 28) { await new Promise((r) => setTimeout(r, 150)); continue; }
-          const rec = H.players.get(v.id), hp0 = rec.hp, sh0 = rec.shield, n0 = window.__t.mine.hits;
+          const n0 = window.__t.mine.hits, was = [...H.players.values()].filter((q) => q.bot && q.alive && !q.perk).map((q) => [q, q.hp, q.shield]);
           window.__t.aimAt(v.rx, 1.0, v.rz);
           const g = G.self; if (g.ammo[g.weapon] <= 0 && !(g.reloadUntil > G.now)) { pt.mods.Client.reload(); await new Promise((r) => setTimeout(r, 1900)); continue; }
           pt.mods.Client.fire(); await new Promise((r) => setTimeout(r, 260));
-          if (window.__t.mine.hits === n0 + 1 && rec.alive && sh0 === 0 && rec.shield === 0) per.push(+(hp0 - rec.hp).toFixed(3));
+          // the drone my shot found is the one whose health fell: another can stand in the line to the one I aimed at
+          const hit = was.filter(([q, hp]) => q.hp < hp - 0.01);
+          if (window.__t.mine.hits === n0 + 1 && hit.length === 1 && hit[0][0].alive && hit[0][2] === 0 && hit[0][0].shield === 0 && !turret()) per.push(+(hit[0][1] - hit[0][0].hp).toFixed(3));
         }
         return { per, weapon: G.self.weapon };
       });

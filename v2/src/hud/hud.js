@@ -2,7 +2,7 @@
 // The whole DOM is built once inside #hud; update() then writes only the values that changed.
 // Input reads the controls through [data-act] (fire | ads | reload | swap | pause | board | g:<gadget>) and #stickZone.
 import { WEAPONS, GADGETS, GADGET_IDS, MODES, MODE_IDS, RULES, TEAM, HOSTILE, FRIENDLY, DROPS, BOT_LEVELS, LINES, STREAKS, MARKS, BOOSTS,
-  END_MOMENT, oneLife, bossOf, PERKS, PERK_IDS, PICK_S } from '../core/const.js';
+  END_MOMENT, oneLife, bossOf, PERKS, PERK_IDS, PICK_S, SIMPLE_GADGET } from '../core/const.js';
 import { G, isFoe, gunOf } from '../core/state.js';
 import { CASH } from '../core/economy.js';
 import { bus } from '../core/bus.js';
@@ -183,7 +183,7 @@ function freshState() {
     tgtId: null, tgtHp: -1, tgtM: -1, confirmUntil: 0,
     promptKind: '', needUntil: 0, needTxt: '', sightN: 0, sightAt: -9, sightUntil: 0, sightQuiet: 0,
     alertIdx: -1, alertM: -1, alertTm: -1, alertRot: 999, warnRot: 999, warnOn: false,
-    clock: -1, respawnN: -1, respawnBar: -1, cdN: -99, goUntil: 0, killer: null,
+    clock: -1, respawnN: -1, respawnBar: -1, cdN: -99, goUntil: 0, killer: null, offer: false,
     b1: -1, b2: -1, boardOn: false, moveUntil: 0, qHead: 0, qLen: 0, toastUntil: 0, toastAt: 0,
     one: false, inN: 0, in1: 0, in2: 0, sz1: 0, sz2: 0, downAt: 0, watch: false, endAt: 0,
     bossId: null, bossHp: -1, bossSeen: false, tipUntil: 0, pickN: -1, pickBar: -1, perkN: 0, chipMax: CHIPS,
@@ -261,7 +261,7 @@ function collect() {
   el.radarG = el.radarCv.getContext('2d'); el.tapeG = el.tapeCv.getContext('2d');
   all('#hudArcs .h-arc:not(.is-warn)').forEach((node) => arcs.push({ node, on: false, yaw: 0, t0: -9, dur: 1, k: 1, rot: 999, op: 0 }));
   GADGET_IDS.forEach((id) => {
-    const b = q(`[data-act="g:${id}"]`), rec = { id, cost: GADGETS[id].cost, btn: b, arc: b.querySelector('.h-pg'), state: '', prog: -1, from: -9, until: 0, total: 1 };
+    const b = q(`[data-act="g:${id}"]`), rec = { id, cost: GADGETS[id].cost, btn: b, arc: b.querySelector('.h-pg'), badge: b.querySelector('.h-cost'), state: '', prog: -1, from: -9, until: 0, total: 1, n: -1 };
     gad.push(rec); gadById[id] = rec;
   });
   for (let i = 0; i < ALERTS; i++) alerts.push({ on: false, g: 'nade', x: 0, z: 0, r: 1, total: 1, until: 0 });
@@ -287,15 +287,18 @@ function tapSound() {
 function pressGadget(rec) {
   if (!rec || rec.state !== 'no' || !G.self || !G.self.alive || G.phase !== 'play') return;
   play(rec.btn, KF.nudge, 220);
-  S.needTxt = 'Need ' + rec.cost + ' energy'; S.needUntil = G.now + 1.3; S.promptKind = '';
+  S.needTxt = root.classList.contains('simple') ? 'No ' + GADGETS[rec.id].name.toLowerCase() + ' ready yet' : 'Need ' + rec.cost + ' energy'; S.needUntil = G.now + 1.3; S.promptKind = '';
 }
+/** Simple screen: the grenade was asked for (button, key or pad) and none is ready (SPEC 13.14). */
+function onNeed(e) { if (live() && e) pressGadget(gadById[e.g]); }
 
 function bindBus() {
   bus.on('phase', onPhase); bus.on('resize', () => { S.layout = true; });
   bus.on('hitconfirm', onHit); bus.on('damage', onDamage); bus.on('kill', onKill);
   bus.on('streak', onStreak); bus.on('say', onSay); bus.on('wave', onWave);
   bus.on('gadget', onGadget); bus.on('boom', onBoom); bus.on('blind', onBlind);
-  bus.on('drop', onDrop); bus.on('energy', onEnergy); bus.on('dry', onDry); bus.on('spawn', onSpawn); bus.on('perk', onPerk);
+  bus.on('drop', onDrop); bus.on('energy', onEnergy); bus.on('dry', onDry); bus.on('need', onNeed); bus.on('spawn', onSpawn); bus.on('perk', onPerk);
+  bus.on('chance', onChance);
   bus.on('shot', onShot);
 }
 
@@ -319,7 +322,7 @@ function leaveMatch(e) {
   S.endAt = e.to === 'end' ? G.now : 0;                       // for a client that does not stamp G.endAt
 }
 function resetMatchView() {
-  freshState(); flag(root, 'ending', false); flag(root, 'watch', false); flag(el.respawn, 'is-dock', false);
+  freshState(); flag(root, 'ending', false); flag(root, 'watch', false); flag(root, 'offer', false); flag(el.respawn, 'is-dock', false);
   feed.length = 0; seenAt.clear();
   for (const a of arcs) { a.on = false; a.op = 0; a.node.style.opacity = 0; }
   for (const a of alerts) a.on = false;
@@ -390,6 +393,8 @@ function onPerk(e) {
   if (p) banner(p.name, p.text);
   else if (e.op === 'gone') { put(el.say, 'No upgrade taken'); play(el.say, KF.line, 2400, 'linear'); }
 }
+/** Second chance (SPEC 13.16): the card itself is a sheet of the menus; the HUD only greets the player back. */
+function onChance(e) { if (live() && e && e.op === 'take') banner('Second chance', 'Full health. One life.'); }
 function banner(text, sub) { put(el.bannerB, text); put(el.bannerI, sub); play(el.banner, KF.banner, 1900, 'linear'); }
 function onSay(e) {
   if (!live() || !e) return;
@@ -408,7 +413,7 @@ function onGadget(e) {
     rec.from = now; rec.until = now + dur; rec.total = dur;
   }
   if ((e.g === 'nade' || e.g === 'strike') && e.to) {
-    if (!e.mine && rel(G.players.get(e.by)) === 'fr') return;      // friendly explosives cannot hurt me
+    if (e.mine ? G.world === 'ar' : rel(G.players.get(e.by)) === 'fr') return;      // cannot hurt me: a friend's, or my own in the real world (SPEC 13.14)
     let a = alerts[0];
     for (const x of alerts) { if (!x.on) { a = x; break; } if (x.until < a.until) a = x; }
     a.on = true; a.g = e.g; a.x = e.to[0]; a.z = e.to[2]; a.r = g.radius;
@@ -519,6 +524,7 @@ function syncFlags(s, now) {
   re = flag(root, 'locked', inp.locked) || re;
   re = flag(root, 'ar', G.world === 'ar') || re;
   re = flag(root, 'simple', cfg.controls !== 'pro') || re;
+  re = flag(root, 'nonade', cfg.nade === false) || re;
   flag(root, 'noradar', !cfg.radar);
   if (re) S.layout = true;
   flag(root, 'dead', !s.alive && playing); flag(root, 'cd', !playing); flag(root, 'paused', G.paused); flag(root, 'ending', false);
@@ -549,7 +555,10 @@ function layout() {
   flag(root, 'short', S.short); flag(cb, 'is-off', avail < 56 * f);
   if (avail !== S.chipW) { S.chipW = avail; cb.style.maxWidth = Math.max(0, avail) + 'px'; }
   flag(root, 'tight', !locked && el.toast.offsetTop < el.alert.offsetTop + el.alert.offsetHeight + 2);
-  const room = locked ? 1e4 : (simple ? el.fire.offsetTop : gadById.strike.btn.offsetTop) - el.feedBox.offsetTop - 4;
+  const sg = gadById[SIMPLE_GADGET].btn, sk = sg.querySelector('.h-key');   // its key: G on the simple screen, its number among the pro gear
+  put(sk, simple ? 'G' : String(GADGET_IDS.indexOf(SIMPLE_GADGET) + 1));
+  // the feed ends above the highest button on its side
+  const room = locked ? 1e4 : (simple ? (sg.offsetWidth ? Math.min(el.fire.offsetTop, sg.offsetTop) : el.fire.offsetTop) : gadById.strike.btn.offsetTop) - el.feedBox.offsetTop - 4;
   S.feedMax = clamp(Math.floor((room + 2) / (17 * f + 2)), 2, FEED);
   S.slowAt = 0;
   const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -652,16 +661,22 @@ function tickAmmo(s, w, now) {
   flag(el.ammo, 'is-oc', !!s.overcharge);
 }
 function tickGadgets(s, now) {
-  const ready = s.alive && G.phase === 'play', en = S.energy;
+  const ready = s.alive && G.phase === 'play', en = S.energy, simple = G.cfg && G.cfg.controls !== 'pro';
   for (let i = 0; i < gad.length; i++) {
-    const g = gad[i];
-    let on = g.until > now;
+    const g = gad[i], count = simple && g.id === SIMPLE_GADGET;     // the simple screen counts grenades, it does not show energy
+    let on = !count && g.until > now;
     if (on && g.id === 'shield') on = s.shield > 0 || now - g.from < 0.4;
     if (on && g.id === 'turret') on = S.myTurret || now - g.from < 1.2;
     const state = on ? 'on' : ready && en >= g.cost ? 'ok' : 'no';
     if (state !== g.state) { g.state = state; g.btn.dataset.s = state; }
     const prog = on ? Math.round(100 * (g.until - now) / g.total) : state === 'no' ? Math.round(100 * Math.min(1, en / g.cost)) : 0;
     if (prog !== g.prog) { g.prog = prog; g.arc.style.strokeDashoffset = 100 - prog; }
+    const n = count ? Math.floor(Math.max(0, en) / g.cost) : -1;     // how many are ready (SPEC 13.14); -1 = show the price
+    if (n !== g.n) {
+      if (n > g.n && g.n >= 0 && ready) play(g.badge, KF.gain, 420);                  // one more is ready
+      g.n = n; g.badge.textContent = n < 0 ? g.cost : n;
+      g.btn.setAttribute('aria-label', n < 0 ? GADGETS[g.id].name + ', ' + g.cost + ' energy' : GADGETS[g.id].name + ', ' + n + ' ready');
+    }
   }
 }
 
@@ -736,7 +751,7 @@ function tickPrompt(s, now) {
   S.promptKind = kind; flag(el.prompt, 'is-on', !!kind);
   if (kind === 'reload') { put(el.promptKey, 'R'); put(el.promptTxt, 'Reload'); }
   if (kind === 'energy') { put(el.promptKey, ''); put(el.promptTxt, S.needTxt); }
-  if (kind === 'sight') { put(el.promptKey, ''); put(el.promptTxt, 'No player in your sights'); }
+  if (kind === 'sight') { put(el.promptKey, ''); put(el.promptTxt, G.pose && G.pose.dark ? 'Too dark to see players' : 'No player in your sights'); }
 }
 function tickToast(now) {
   if (!S.qLen || now < S.toastAt + 0.9) return;
@@ -748,6 +763,8 @@ function tickToast(now) {
 
 // ---------------------------------------------------------------- respawn, countdown, clock
 function tickRespawn(s, now) {
+  const offer = !!G.chance && G.phase === 'play';                 // the second chance card is up (SPEC 13.16): the HUD's own card makes room
+  if (offer !== S.offer) { S.offer = offer; flag(root, 'offer', offer); }
   if (s.alive || G.phase !== 'play') { S.respawnN = -1; S.downAt = 0; watching(false); return; }
   if (!S.downAt) S.downAt = now;
   const k = S.killer, one = S.one, out = G.set.mode === 'horde' && (s.lives | 0) <= 0;

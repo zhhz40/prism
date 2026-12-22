@@ -1063,6 +1063,14 @@ const ON = {
     else if (op === 'take') { emit('ui_claim', { key: 'perk' }); later(0.14, 'pickup', { vol: 0.7, rate: 0.8, key: 'perk2' }); }
     else if (op === 'gone') emit('ui_back', { vol: 0.8, key: 'perk' });
   },
+  /** Second chance (SPEC 13.16): a held note when it is offered, the claim chime when it is taken; the world is
+   *  silent while an ad plays. */
+  chance(e) {
+    const op = e && e.op, E = S.E;
+    if (op === 'ad') { if (E) E.mix.world.gain.setTargetAtTime(e.on ? 0 : 1, E.ac.currentTime, 0.03); return; }
+    if (op === 'offer') emit('shield_on', { vol: 0.8, rate: 0.7, key: 'chance' });
+    else if (op === 'take') emit('ui_claim', { key: 'chance' });
+  },
   say(e) {
     const line = e && e.line; if (!line) return;
     if (S.verdictAt && (line === 'win' || line === 'lose' || line === 'draw')) { S.verdict = line; S.verdictAt = S.now; S.vo.wait(S.now + STING); }

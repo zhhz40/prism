@@ -143,14 +143,17 @@ function helpers() {
   }
   /** From the moment the result arrives, frame by frame for 3.4 s: the win moment over the camera, and when the results open. */
   function watchEnd() {
-    const w = { t0: -1, frames: [], drawn: 0 };
-    const draw = () => { w.drawn++; if (performance.now() - w.t0 < 3400) window.requestAnimationFrame(draw); };
+    const w = { t0: -1, frames: [], drawn: 0, seen: -1, done: false };
+    const draw = () => { w.drawn++; if (!w.done) window.requestAnimationFrame(draw); };
     const tick = () => {
       const t = (performance.now() - w.t0) / 1000, hud = document.getElementById('hud'), title = document.getElementById('endTitle'), cam = document.getElementById('cam'), cs = getComputedStyle(cam);
       w.frames.push({ t, drawn: w.drawn, ending: hud.classList.contains('ending'), hud: getComputedStyle(hud).display !== 'none', word: text('#hudEndT'), wordShown: shown('#hudEnd'),
         controls: [...document.querySelectorAll('#hud [data-act], #stickZone')].filter((e) => { const r = e.getBoundingClientRect(), c = getComputedStyle(e); return r.width > 1 && c.visibility !== 'hidden' && c.display !== 'none' && +c.opacity > 0.05; }).length,
         results: !!(title && title.getClientRects().length), ar: document.body.classList.contains('ar'), cam: cs.display !== 'none' && cs.visibility !== 'hidden' && +cs.opacity > 0.5 && cam.videoWidth > 0 && !cam.paused, grey: /grayscale/.test(cs.filter) });
-      if (t < 3.4) window.setTimeout(tick, 40);
+      // 3.4 s at least; where the machine stalls (a frame can take seconds while a screenshot is made on a busy one)
+      // until the results have been seen, 12 s at most: the game's clock is the frame's, so a stalled frame opens them late
+      if (w.seen < 0 && w.frames[w.frames.length - 1].results) w.seen = t;
+      if (t < 3.4 || (w.seen < 0 ? t < 12 : t < w.seen + 0.3)) window.setTimeout(tick, 40); else w.done = true;
     };
     bus.on('phase', (e) => { if (e && e.to === 'end' && w.t0 < 0) { w.t0 = performance.now(); window.setTimeout(tick, 40); window.requestAnimationFrame(draw); } });
     window.__a.end = w;
@@ -354,15 +357,16 @@ const fit = (w, h) => `scale=${w}:${h}:force_original_aspect_ratio=increase,crop
 const CLIPS = {
   person: { url: 'https://storage.googleapis.com/mediapipe-assets/pose.jpg', vf: fit(640, 360), t: '2', r: '10' },
   nobody: { url: 'https://storage.googleapis.com/mediapipe-tasks/object_detector/cat_and_dog.jpg', vf: fit(640, 360), t: '2', r: '10' },
+  dark: { from: 'nobody', vf: fit(640, 360) + ',eq=contrast=0.12:brightness=-0.46', t: '2', r: '10' },      // a room with the lights off (SPEC 13.13)
   room: { url: 'https://commons.wikimedia.org/wiki/Special:FilePath/Living_room.jpg?width=1280', vf: fit(1280, 720), t: '1', r: '5' },
   street: { url: 'https://commons.wikimedia.org/wiki/Special:FilePath/Abbey_Road_Zebra_crossing_2004-01.jpg?width=1280', vf: fit(1280, 720), t: '1', r: '5' },
 };
 function clipFile(name) {
   if (!CLIPS[name]) throw new Error('unknown scene: ' + name + ' (have: ' + Object.keys(CLIPS).join(', ') + ')');
-  const dir = path.join(ROOT, '.tmp', 'clips'), jpg = path.join(dir, name + '.jpg'), y4m = path.join(dir, name + '.y4m'), c = CLIPS[name];
+  const dir = path.join(ROOT, '.tmp', 'clips'), c = CLIPS[name], src = c.from || name, jpg = path.join(dir, src + '.jpg'), y4m = path.join(dir, name + '.y4m');
   fs.mkdirSync(dir, { recursive: true });
   if (!fs.existsSync(y4m)) {
-    if (!fs.existsSync(jpg)) execFileSync('curl', ['-sSL', '--fail', '--max-time', '60', '-A', 'test-asset-fetch/1.0', '-o', jpg, c.url]);
+    if (!fs.existsSync(jpg)) execFileSync('curl', ['-sSL', '--fail', '--max-time', '60', '-A', 'test-asset-fetch/1.0', '-o', jpg, CLIPS[src].url]);
     execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-loop', '1', '-i', jpg, '-t', c.t, '-r', c.r, '-vf', c.vf, '-pix_fmt', 'yuv420p', y4m]);
   }
   return y4m;
@@ -415,6 +419,7 @@ async function visionDuel(s, base, clip, hit) {
       s.check(tag + ': their plate hangs over the person in the picture', !!lock.box && !lock.at.behind && lock.at.x > lock.box.x && lock.at.x < lock.box.x + lock.box.w && Math.abs(lock.at.y - top) < 16, [lock, top]);
     }
     await s.shot(a.page, clip + '-' + hit);
+    const lit = await a.page.evaluate(() => ({ dark: window.__pt.G.pose.dark, luma: Math.round(window.__pt.mods.Sensors.vision.luma) }));
     const said = new Set();                                  // what the prompt line said while the trigger was pulled
     for (let i = 0; i < 24 && (await st(page)).mine.deaths === 0; i++) {
       const line = await a.page.evaluate(() => {
@@ -424,9 +429,15 @@ async function visionDuel(s, base, clip, hit) {
       if (line) said.add(line);
       await sleep(170);
     }
-    const hint = [...said].some((t) => /no player in your sights/i.test(t));
-    if (!want && hit !== 'gps') s.check(tag + ': pulling at nobody says why nothing happens', hint, [...said]);
-    else s.check(tag + ': no "nobody in your sights" hint when the pulls count', !hint, [...said]);
+    const hint = [...said].some((t) => /no player in your sights/i.test(t)), dim = [...said].some((t) => /too dark to see players/i.test(t));
+    if (clip === 'dark') {                                  // SPEC 13.13: a dark room is named as the reason
+      s.check(tag + ': the phone knows the picture is too dark', lit.dark === true && lit.luma < 38, lit);
+      s.check(tag + ': pulling in the dark says it is too dark, not that nobody is there', dim && !hint, [...said]);
+    } else {
+      s.check(tag + ': a lit picture is not called dark', lit.dark === false && lit.luma > 52 && !dim, lit);
+      if (!want && hit !== 'gps') s.check(tag + ': pulling at nobody says why nothing happens', hint, [...said]);
+      else s.check(tag + ': no "nobody in your sights" hint when the pulls count', !hint, [...said]);
+    }
     await sleep(250); await s.shot(a.page, clip + '-' + hit + '-fired'); await sleep(250);
     A = await st(a.page); const B = await st(page);
     const counts = want || hit === 'gps';
@@ -437,7 +448,9 @@ async function visionDuel(s, base, clip, hit) {
 }
 SC.vision = async (browser, base) => {
   const s = scenario('vision');
-  for (const [clip, hit] of [['person', 'both'], ['nobody', 'both'], ['person', 'cam'], ['nobody', 'gps']]) {
+  const only = process.env.PT_VISION || '';                // e.g. PT_VISION=dark/both runs that one case
+  for (const [clip, hit] of [['person', 'both'], ['nobody', 'both'], ['person', 'cam'], ['nobody', 'gps'], ['dark', 'both']]) {
+    if (only && only !== clip + '/' + hit) continue;
     try { await visionDuel(s, base, clip, hit); } catch (e) { s.check(clip + '/' + hit + ': ran to the end', false, String(e && e.message || e).split('\n')[0]); }
   }
   return s;
@@ -526,13 +539,16 @@ SC.onelife = async (browser, base) => {
   const open = (pg) => until(pg, () => { const e = document.getElementById('endTitle'); return window.__pt.mods.Flow.endWait() === 0 && !!e && e.getClientRects().length > 0; }, null, 12000);
   const oa = await open(a.page), ob = await open(page);
   s.check('both reach the results', oa && ob, [oa, ob]);
+  await until(a.page, () => window.__a.end.done, null, 16000); await until(page, () => window.__a.end.done, null, 16000);
   const fa = await a.page.evaluate(() => window.__a.end.frames.slice()), fb = await page.evaluate(() => window.__a.end.frames.slice());
   const mom = (f) => f.filter((q) => q.t > 0.1 && q.t < M - 0.25);
   const ma = mom(fa), mb = mom(fb), ok = (q, word) => q.ar && q.cam && !q.results && (q.drawn < 1 || (q.ending && q.hud && (q.wordShown || q.drawn < 5) && new RegExp('^' + word + '$', 'i').test(q.word || '') && q.controls === 0));
   s.check('the host sees VICTORY over the camera picture, controls hidden, before the results', ma.some((q) => q.drawn >= 1) && ma.every((q) => ok(q, 'victory') && !q.grey), { frames: ma.length, bad: ma.filter((q) => !ok(q, 'victory')).slice(0, 2) });
   s.check('the friend sees DEFEAT over the camera picture', mb.some((q) => q.drawn >= 1) && mb.every((q) => ok(q, 'defeat')), { frames: mb.length, bad: mb.filter((q) => !ok(q, 'defeat')).slice(0, 2) });
   const ta = fa.find((q) => q.results), tb = fb.find((q) => q.results);
-  s.check('the results open END_MOMENT s after the end, on both phones', !!ta && !!tb && ta.t > M - 0.15 && ta.t < M + 1 && tb.t > M - 0.15 && tb.t < M + 1, [ta && +ta.t.toFixed(2), tb && +tb.t.toFixed(2)]);
+  // within a second of it, or - where frames stall, and the game's clock is the frame's - by the second frame drawn after it
+  const onTime = (f, open) => { const last = f.filter((q) => q.t < M).pop(); return open.t < M + 1 || (!!last && open.drawn - last.drawn <= 2); };
+  s.check('the results open END_MOMENT s after the end, on both phones', !!ta && !!tb && ta.t > M - 0.15 && onTime(fa, ta) && tb.t > M - 0.15 && onTime(fb, tb), [ta && +ta.t.toFixed(2), tb && +tb.t.toFixed(2)]);
   const titles = [await a.page.evaluate(() => window.__a.text('#endTitle')), await page.evaluate(() => window.__a.text('#endTitle'))];
   s.check('the host reads LAST ONE STANDING and the friend TAGGED OUT', /^last one standing$/i.test(titles[0] || '') && /^tagged out$/i.test(titles[1] || ''), titles);
   await sleep(300); await s.shot(a.page, 'host-results'); await page.bringToFront(); await sleep(300); await s.shot(page, 'friend-results');

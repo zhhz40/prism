@@ -4,7 +4,7 @@
 // Event handlers only collect. update() publishes once per frame and then clears the one-frame buffers, so Client
 // sees every pulse and every look delta for exactly one frame. Positions and deltas go through View, so a stage
 // rotated by the landscape lock plays exactly like an upright one.
-import { GADGETS, GADGET_IDS } from '../core/const.js';
+import { GADGETS, GADGET_IDS, SIMPLE_GADGET } from '../core/const.js';
 import { clamp, angDiff } from '../core/util.js';
 
 const TOUCH_DEG = 0.20;    // look-drag: degrees per stage px
@@ -28,7 +28,7 @@ const PAD_RECENT_MS = 15000;
 const PAD = { deadMove: 0.16, deadLook: 0.12, curve: 1.8, yaw: 230, pitch: 150, pull: 0.35, ease: 0.2, start: 9, back: 8, lt: 6, rt: 7 };
 /** Standard-mapping buttons: X reload, Y swap, bumpers and d-pad throw the six gadgets. */
 const PAD_TAPS = { 2: 'reload', 3: 'swap', 4: 'g:shield', 5: 'g:nade', 12: 'g:strike', 13: 'g:turret', 14: 'g:flash', 15: 'g:rocket' };
-const KEY_TAPS = { KeyR: 'reload', KeyQ: 'swap' };
+const KEY_TAPS = { KeyR: 'reload', KeyQ: 'swap', KeyG: 'g:' + SIMPLE_GADGET };
 GADGET_IDS.forEach((id, i) => { KEY_TAPS['Digit' + (i + 1)] = KEY_TAPS['Numpad' + (i + 1)] = 'g:' + id; });
 const MOUSE = 'mouse';     // the mouse's key in the pointer table while it presses a HUD control
 const NO_CFG = {};
@@ -72,13 +72,15 @@ function togglePause() {
   if (flow && flow.pause) flow.pause(!G.paused);
   pend.pause = true;
 }
-/** Gear (shield, grenade ...) belongs to the pro control scheme; the simple play screen has fire and reload only. */
+/** Gear (shield, rocket ...) belongs to the pro control scheme; the simple play screen has fire, reload and the
+ *  grenade (SPEC 13.14). */
 const proControls = () => { const g = ctx && ctx.G; return !!(g && g.cfg && g.cfg.controls === 'pro'); };
+const simpleGear = (id) => { const g = ctx && ctx.G; return id === SIMPLE_GADGET && !(g && g.cfg && g.cfg.nade === false); };
 /** One-shot actions: reload | swap | g:<gadgetId>. */
 function tap(act) {
   if (act === 'reload') pend.reload = true;
   else if (act === 'swap') pend.swap = true;
-  else if (act.startsWith('g:') && proControls() && GADGETS[act.slice(2)] && pend.gadgets.length < GADGET_IDS.length) pend.gadgets.push(act.slice(2));
+  else if (act.startsWith('g:') && (proControls() || simpleGear(act.slice(2))) && GADGETS[act.slice(2)] && pend.gadgets.length < GADGET_IDS.length) pend.gadgets.push(act.slice(2));
 }
 /** A pointer (finger, or the mouse on a HUD control) lands on a [data-act] element other than pause. */
 function press(p, el) {
@@ -308,7 +310,7 @@ function onKeyDown(e) {
     if (!e.repeat && (c !== 'Escape' || performance.now() - lockDropAt > LOCK_ECHO_MS)) togglePause();
     return;
   }
-  if (G.paused || combo) return;
+  if (G.paused || G.chance || combo) return;      // the pause sheet and the second-chance card (SPEC 13.16) own the keyboard
   const act = KEY_TAPS[c];
   if (!act && !(c in key)) return;
   e.preventDefault();
@@ -383,6 +385,16 @@ function onPause(ev) {
   const again = relock && mode === 'play' && !touch && navigator.userActivation && navigator.userActivation.isActive;
   relock = false;
   if (again) requestLock();                     // resumed by a click or a key: go straight back to mouse look
+}
+/** The second chance is a card with buttons (SPEC 13.16): it needs the cursor, like the pause sheet; mouse look
+ *  comes back with the click or the key that takes it. */
+function onChance(ev) {
+  const op = ev && ev.op;
+  if (op === 'offer') { if (locked) relock = true; releaseHeld(); unlock(); return; }
+  if (op !== 'take') { if (op === 'gone') relock = false; return; }
+  const again = relock && live() && !touch && navigator.userActivation && navigator.userActivation.isActive;
+  relock = false;
+  if (again) requestLock();
 }
 function onAway() {
   releaseHeld();
@@ -463,7 +475,8 @@ export const Input = {
     ctx = c; G = c.G; View = c.View; dom = c.dom || {};
     if (typeof window === 'undefined' || !dom.stage) return;
     touch = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
-    unsub = [c.bus.on('pause', onPause), c.bus.on('spawn', onLife), c.bus.on('kill', onLife), c.bus.on('swap', onSwap), c.bus.on('flick', onFlick), c.bus.on('resize', onResize)];
+    unsub = [c.bus.on('pause', onPause), c.bus.on('spawn', onLife), c.bus.on('kill', onLife), c.bus.on('swap', onSwap), c.bus.on('flick', onFlick), c.bus.on('resize', onResize),
+      c.bus.on('chance', onChance)];
     if (!wired) { wired = true; wireAlways(); }
   },
 

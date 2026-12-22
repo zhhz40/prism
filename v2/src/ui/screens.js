@@ -9,7 +9,7 @@ import {
   VERSION, RULES, WEAPONS, GADGETS, GADGET_IDS, MODES, MODE_IDS, MINUTES, BOT_LEVELS, SPACES, SPACE_IDS,
   TEAM, XP, BOSS_EVERY, PERKS, PERK_IDS, oneLife, xpForLevel, levelForXp, rankForLevel,
 } from '../core/const.js';
-import { ITEMS, grant, lengthMul } from '../core/economy.js';
+import { ITEMS, CHANCE_COST, grant, lengthMul } from '../core/economy.js';
 import { Shop, cashAmount, counter, dailyInfo, claimDailyNow, gunArt } from './shop.js';
 
 let ctx = null, G = null, bus = null, View = null, Store = null, Flow = null;
@@ -17,7 +17,7 @@ let root = null, layerEl = null, pauseHost = null, modalHost = null, toastBox = 
 
 const S = {
   phase: null, screen: null, el: null, parts: null, sig: {},
-  modal: null, pause: null, net: 'idle', introDone: false,
+  modal: null, pause: null, chance: null, net: 'idle', introDone: false,
   lobbyAt: 0, arAsked: false, arErrors: [], arBusy: false, botSkill: 2,
   end: null, toasts: [], sticky: {}, clock: 0, sup: null, supAt: -9, busyToken: 0, xpShown: -1, dayShown: '', dayAt: 0,
   matchAt: 0, aimAsk: null, aimBusy: false, aimOff: false, endHold: false,
@@ -71,7 +71,7 @@ const ICONS = {
 const icon = (name) => svg('0 0 24 24', 'sc-ic', [['path', { d: ICONS[name] }]]);
 
 // ---------------------------------------------------------------- small helpers
-function sfx(id) { try { const a = ctx.mods && ctx.mods.Sound; if (a && typeof a.play === 'function') a.play(id); } catch (e) { /* sound is optional */ } }
+function sfx(id, o) { try { const a = ctx.mods && ctx.mods.Sound; if (a && typeof a.play === 'function') a.play(id, o); } catch (e) { /* sound is optional */ } }
 function support() {
   if (S.sup && S.clock - S.supAt < 2) return S.sup;
   let s = null;
@@ -557,7 +557,8 @@ function openPractice(opener) {
 const pct = (v) => Math.round(v * 100) + '%', mult = (v) => v.toFixed(2) + '×';
 const CFG_GROUPS = [
   { title: 'Controls', items: [
-    { k: 'controls', type: 'seg', label: 'Controls', options: [{ v: 'simple', label: 'Simple' }, { v: 'pro', label: 'Pro' }], hint: 'Simple: Scope, Fire and Reload. Pro adds aim, swap and gear buttons.' },
+    { k: 'controls', type: 'seg', label: 'Controls', options: [{ v: 'simple', label: 'Simple' }, { v: 'pro', label: 'Pro' }], hint: 'Simple: Scope, Fire, Reload and a grenade. Pro adds swap and all the gear buttons.' },
+    { k: 'nade', type: 'toggle', label: 'Grenade button', hint: 'Simple controls: a grenade above Reload, with how many are ready.' },
     { k: 'radar', type: 'toggle', label: 'Radar', hint: 'A small map of the players around you.' },
     { k: 'sens', type: 'range', label: 'Look sensitivity', min: 0.3, max: 2.5, step: 0.05, fmt: mult, hint: 'Mouse and gamepad. On a phone you aim by moving the phone itself.' },
     { k: 'adsSens', type: 'range', label: 'Aiming sensitivity', min: 0.2, max: 1.2, step: 0.05, fmt: mult, hint: 'Used while you aim down sights.' },
@@ -631,8 +632,9 @@ function gadgetLine(g) {
 }
 function controlsDiagram() {
   const z = (cls, label) => h('span', { class: 'sc-dz ' + cls }, h('b', { text: label }));
-  return h('div', { class: 'sc-diagram' + (G.cfg.lefty ? ' sc-lefty' : ''), role: 'img', 'aria-label': 'Phone held sideways. Move the phone to aim. Scope under the left thumb, Fire under the right thumb, Reload beside Fire.' },
-    z('sc-dz-move', 'Scope'), z('sc-dz-look', 'Move to aim'), z('sc-dz-fire', 'Fire'), z('sc-dz-reload', 'Reload'));
+  const nade = G.cfg.nade !== false;
+  return h('div', { class: 'sc-diagram' + (G.cfg.lefty ? ' sc-lefty' : ''), role: 'img', 'aria-label': 'Phone held sideways. Move the phone to aim. Scope under the left thumb, Fire under the right thumb, Reload beside Fire' + (nade ? ', the grenade above Reload.' : '.') },
+    z('sc-dz-move', 'Scope'), z('sc-dz-look', 'Move to aim'), z('sc-dz-fire', 'Fire'), z('sc-dz-reload', 'Reload'), nade ? z('sc-dz-nade', 'Grenade') : null);
 }
 function openHowTo(opener) {
   openModal('howto', 'How to play', (body) => {
@@ -640,14 +642,15 @@ function openHowTo(opener) {
     const bullets = (list) => h('ul', { class: 'sc-list' }, list.map((t) => h('li', { text: t })));
     const sec = (title, ...kids) => h('section', { class: 'sc-group' }, h('h3', { class: 'sc-h', text: title }), kids);
     add(body, [
-      sec('The idea', h('p', { class: 'sc-p', text: 'Tag the other side before they tag you. A tag that takes someone to zero puts them down for ' + RULES.respawn + ' seconds. Tags and time alive earn energy, and energy buys gadgets.' })),
+      sec('The idea', h('p', { class: 'sc-p', text: 'Tag the other side before they tag you. A tag that takes someone to zero puts them down for ' + RULES.respawn + ' seconds. Tags and time alive earn you grenades.' })),
       sec('Touch controls', controlsDiagram(), bullets([
         'Hold the phone sideways and move it to aim. The white dot is where your shot goes.',
         'Left thumb scopes in: hold it, or tap to keep the scope up. Right thumb fires.',
         'Snap the phone down to reload, or tap Reload beside Fire. Tap the ammo count to swap blasters.',
+        'The grenade above Reload lands where you aim. Its number is how many you have ready.',
         'Turn your whole body to look behind you. Arrows at the edges point to drones you cannot see.',
         'On the training range a move stick sits under Scope for walking.',
-        'Want more buttons? Settings, Controls, Pro adds aim, swap and gadgets.',
+        'Want more buttons? Settings, Controls, Pro adds swap and five more gadgets, paid for with energy.',
       ])),
       sec('Real cover', bullets([
         'Real walls, cars and trees are your cover.',
@@ -664,13 +667,14 @@ function openHowTo(opener) {
       sec('Bosses and upgrades', bullets([
         'In Last Stand every ' + (NTH[BOSS_EVERY] || BOSS_EVERY + 'th') + ' wave brings a boss. Aim for the head.',
         'Bring it down and three upgrades appear. Tag one to take it for the whole squad.',
+        'Playing alone and out of lives? Once a run you can carry on for ' + num(CHANCE_COST) + ' cash.',
       ]), rows(PERK_IDS.map((id) => [PERKS[id].name, PERKS[id].text]))),
       sec('Keyboard and mouse', rows([
         ['Move', 'W A S D or the arrow keys'], ['Look', 'Mouse. Click the view to capture it.'], ['Fire', 'Left mouse button'], ['Aim', 'Hold the right mouse button'],
-        ['Reload', 'R'], ['Swap blaster', 'Q or the mouse wheel'], ['Gadgets', '1 to 6'], ['Scoreboard', 'Hold Tab'], ['Pause', 'Esc or P'],
+        ['Reload', 'R'], ['Swap blaster', 'Q or the mouse wheel'], ['Grenade', 'G'], ['Gadgets (Pro controls)', '1 to 6'], ['Scoreboard', 'Hold Tab'], ['Pause', 'Esc or P'],
       ]), h('p', { class: 'sc-hint', text: 'A gamepad works too: sticks to move and look, right trigger to fire, left trigger to aim.' })),
       sec('Modes', h('div', { class: 'sc-modes' }, MODE_IDS.map((id) => h('div', { class: 'sc-mode' }, h('b', { text: MODES[id].name }), h('em', { class: 'sc-mono', text: modeFacts(MODES[id]) }), h('span', { text: MODES[id].desc }))))),
-      sec('Gadgets', h('p', { class: 'sc-hint', text: 'You start with ' + RULES.energyStart + ' energy and hold up to ' + RULES.energyMax + '. You gain 1 every ' + RULES.energyEvery + ' seconds alive, ' + RULES.energyPerTag + ' for a tag and ' + RULES.energyPerAssist + ' for an assist.' }),
+      sec('Gadgets', h('p', { class: 'sc-hint', text: 'Simple controls carry the grenade; Pro controls carry all six. Gadgets cost energy: you start with ' + RULES.energyStart + ' and hold up to ' + RULES.energyMax + '. You gain 1 every ' + RULES.energyEvery + ' seconds alive, ' + RULES.energyPerTag + ' for a tag and ' + RULES.energyPerAssist + ' for an assist.' }),
         h('div', { class: 'sc-gadgets' }, GADGET_IDS.map((id) => h('div', { class: 'sc-gadget' }, h('em', { class: 'sc-cost sc-mono', 'aria-label': GADGETS[id].cost + ' energy', text: String(GADGETS[id].cost) }), h('b', { text: GADGETS[id].name }), h('span', { text: gadgetLine(GADGETS[id]) }))))),
       sec('Cash and the shop', bullets([
         'Every match pays cash. Wins, tags and playing with friends pay more.',
@@ -1139,7 +1143,7 @@ function boardTable(r, mine, pod) {
 }
 function buildEnd() {
   const r = G.result || { mode: G.set.mode, reason: 'time', winner: {}, board: [], teamScore: {}, waves: 0 };
-  const mine = (r.board || []).find((b) => b.id === G.meId) || null, out = outcome(r, mine), E = { r, out, xp: null, n: 0, t: 0, hold: 0.2, done: false, lvl: 0 };
+  const mine = (r.board || []).find((b) => b.id === G.meId) || null, out = outcome(r, mine), E = { r, out, xp: null, n: 0, t: 0, hold: 0.2, done: false, lvl: 0, tick: 0, still: stillNumbers() };
   const myAwards = mine ? (mine.awards || []).filter((a) => AWARDS[a]) : [];
   const bosses = r.mode === 'horde' && r.bosses > 0 ? h('b', { id: 'endBosses', text: ' ' + plural(Math.round(r.bosses), 'boss', 'bosses') + ' brought down.' }) : null;
   const head = h('div', { class: 'sc-end-head sc-' + out.kind },
@@ -1159,7 +1163,7 @@ function buildEnd() {
     E.unlocks = h('div', { class: 'sc-unlocks', hidden: true }, x.unlocks.map((name) => h('span', { class: 'sc-unlock' }, h('small', { text: 'New in the shop' }), h('b', { text: name }))));
     xpBox = h('section', { class: 'sc-xp', 'aria-label': 'Experience' },
       h('div', { class: 'sc-xp-top' }, h('span', { class: 'sc-label', text: 'XP earned' }), E.gain),
-      h('p', { class: 'sc-xp-parts' }, x.parts.map((p) => h('span', {}, p.label + ' ', h('b', { class: 'sc-mono', text: '+' + num(p.xp) })))),
+      h('p', { class: 'sc-xp-parts' }, x.parts.map((p, i) => h('span', { style: '--k:' + i }, p.label + ' ', h('b', { class: 'sc-mono', text: '+' + num(p.xp) })))),
       E.bar = h('div', { class: 'sc-xp-bar' }, E.l0, h('div', { class: 'sc-xpbar' }, E.fill), E.l1),
       h('div', { class: 'sc-xp-line' }, E.rank, E.xpText), E.fresh = h('div', { class: 'sc-xp-new', hidden: true }, E.up, E.unlocks));
   }
@@ -1170,15 +1174,25 @@ function buildEnd() {
   S.end = E; S.parts = {}; S.sig = {};
   const cashBox = mine ? buildEndCash(E, r) : null;
   E.pod = podium(r, mine);
-  const el = h('section', { class: 'sc-screen sc-end', 'aria-label': 'Match results' },
+  const el = h('section', { class: 'sc-screen sc-end' + (E.still ? '' : ' sc-count'), 'aria-label': 'Match results' },
     h('div', { class: 'sc-end-body' }, h('div', { class: 'sc-end-sum' }, head, awards, xpBox, cashBox), h('div', { class: 'sc-plate sc-end-board' }, E.pod, E.board = boardTable(r, mine, !!E.pod))),
     h('footer', { class: 'sc-lb-foot' }, leave, wait, E.again));
   if (E.xp) {
     paintXp(E.xp.before);
-    if (stillNumbers()) stepEnd(99);
-    else if (E.cash && !adPaid.has(E.cash.pay)) E.cash.el.textContent = '+0';
+    if (E.still) stepEnd(99);
+    else {
+      if (E.cash && !adPaid.has(E.cash.pay)) E.cash.el.textContent = '+0';
+      el.addEventListener('pointerdown', () => { if (S.end === E) skipEnd(); });      // a tap anywhere lands the numbers at once
+    }
   }
   return el;
+}
+/** The count-up is skipped: every number stands at its final value, quietly. */
+function skipEnd() {
+  const E = S.end; if (!E || !E.xp || E.done) return;
+  stepEnd(99);
+  const c = E.cash;
+  if (c) { if (!c.busy) c.el.textContent = '+' + num(c.gain.value); c.have.set(G.profile.cash || 0, true); }
 }
 /** The cash the match paid (G.result.pay, from economy.applyMatch): where it came from, and the new balance.
  *  Nothing is shown when there is no pay (a spectator, or a client that sent none). */
@@ -1195,9 +1209,13 @@ function buildEndCash(E, r) {
   const part = (p, cls) => h('span', { class: cls || (p.bonus ? 'sc-cash-bonus' : null) }, p.label + ' ', h('b', { class: 'sc-mono', text: '+' + num(p.cash) }));
   const gain = h('b', { class: 'sc-xp-gain sc-cash-gain' }), have = cashAmount(G.profile.cash || 0, { id: 'endCash' });
   // the gain counts up from zero with the XP (stepEnd); the counter takes over for what an ad adds later
-  E.cash = { pay, match, gained, el: gain, gain: counter(gain, gained + (paid ? match : 0), (v) => '+' + num(v)), have: counter(have.querySelector('.sh-cash-n'), G.profile.cash || 0) };
-  E.cash.parts = h('p', { class: 'sc-xp-parts' }, lines.map((p) => part(p)));
-  E.cash.extra = h('p', { class: 'sc-xp-parts sc-cash-extra', hidden: !extra.length }, extra.map((p) => part(p, 'sc-cash-bonus')));
+  // ... and the wallet climbs with it, from what was there before this match (at once where numbers stand still)
+  const now = G.profile.cash || 0, was = E.still ? now : Math.max(0, now - gained - (paid ? match : 0));
+  E.cash = { pay, match, gained, el: gain, gain: counter(gain, gained + (paid ? match : 0), (v) => '+' + num(v)), have: counter(have.querySelector('.sh-cash-n'), was) };
+  let k = 0;
+  const seq = (node) => { node.style.setProperty('--k', String(k++)); return node; };
+  E.cash.parts = h('p', { class: 'sc-xp-parts' }, lines.map((p) => seq(part(p))));
+  E.cash.extra = h('p', { class: 'sc-xp-parts sc-cash-extra', hidden: !extra.length }, extra.map((p) => seq(part(p, 'sc-cash-bonus'))));
   E.cash.ad = button('Watch an ad: double the match cash', { id: 'btnAdCash', cls: 'sc-ad', k: 'ad', snd: 'off', on: watchAd });
   E.cash.ad.append(cashAmount(match, { plus: true }));
   E.cash.note = h('p', { class: 'sc-hint sc-cash-note', role: 'status' });
@@ -1258,18 +1276,21 @@ function levelUp(lvl, quiet) {
   E.up.hidden = false; E.fresh.hidden = false; E.up.classList.remove('sc-pop'); void E.up.offsetWidth; E.up.classList.add('sc-pop');
   if (!quiet) sfx('level_up');
 }
-const COUNT_S = 0.8;
-/** The numbers (XP and cash earned) count up from zero in COUNT_S seconds. The XP bar eases from before to after in
- *  the same time and holds for a beat on every level it crosses. dt > 50 = show the final state at once. */
+const COUNT_S = 0.8, TICK_S = 0.075;
+/** The numbers (XP and cash earned) count up from zero in COUNT_S seconds, with a soft tick that climbs as they run,
+ *  and the wallet climbs to its new balance beside them. The XP bar eases from before to after in the same time and
+ *  holds for a beat on every level it crosses. dt > 50 = show the final state at once (and without a sound). */
 function stepEnd(dt) {
   const E = S.end; if (!E || !E.xp || E.done) return;
   const x = E.xp, c = E.cash, instant = dt > 50;
   if (E.n < 1) {
     if (!instant && E.n === 0 && E.hold > 0) { E.hold -= dt; if (E.hold > 0) { E.gain.textContent = '+0'; return; } E.hold = 0; }
+    if (!instant && E.n === 0 && c) c.have.set(G.profile.cash || 0);
     E.n = instant ? 1 : Math.min(1, E.n + dt / COUNT_S);
     const e = 1 - Math.pow(1 - E.n, 3);
     E.gain.textContent = '+' + num(x.gain * e);
     if (c && !instant && !c.busy && !adPaid.has(c.pay)) c.el.textContent = '+' + num(c.gained * e);
+    if (!instant && x.gain + (c ? c.gained : 0) > 0 && (E.tick -= dt) <= 0) { E.tick = TICK_S; sfx('ui_cash', { rate: 0.85 + 0.6 * E.n, vol: 0.7 }); }
   }
   if (E.hold > 0 && !instant) { E.hold -= dt; if (E.hold > 0) return; E.bar.classList.remove('sc-full'); }
   E.t = instant ? 1 : Math.min(1, E.t + dt / COUNT_S);
@@ -1314,6 +1335,67 @@ function syncPause() {
   if (!want) { if (S.modal) closeModal(); S.pause.el.remove(); S.pause = null; return; }
   S.pause = buildPause(); pauseHost.append(S.pause.el);
   try { S.pause.resume.focus({ preventScroll: true }); } catch (e) { /* not focusable */ }
+}
+
+// ---------------------------------------------------------------- second chance (SPEC 13.16)
+const CHANCE_ARM = 0.6;        // seconds before the card takes a press: a thumb still on its way to Fire buys nothing
+/** The card that stands while the host waits for the answer: carry on for cash, for an ad when one is ready, or end
+ *  the run. It follows G.chance; its bar follows the host's own seconds (G.ents.wave.chance). */
+function buildChance() {
+  const c = G.chance, client = ctx.mods.Client, ads = ctx.mods.Ads;
+  const have = Math.max(0, Math.floor((G.profile && G.profile.cash) || 0)), short = Math.max(0, c.cost - have);
+  const armed = () => S.clock - born >= CHANCE_ARM && !busy;
+  const born = S.clock;
+  let busy = false;
+  const note = h('p', { class: 'sc-chance-note', role: 'status' });
+  const say = (text) => { note.textContent = text; };
+  const lock = (on) => { busy = on; pay.disabled = on || short > 0; ad.disabled = on; end.disabled = on; };
+  const pay = button('Carry on', { id: 'btnChanceCash', cls: 'sc-primary', snd: 'off', on: () => {
+    if (!armed()) return;
+    if (client.secondChance('cash')) { sfx('ui_tap'); lock(true); } else { sfx('ui_deny'); say('Not enough cash.'); }
+  } });
+  pay.append(cashAmount(c.cost, { cls: 'sc-chance-cost' }));
+  const ad = button('Watch an ad', { id: 'btnChanceAd', snd: 'off', sub: 'Free', on: () => {
+    if (!armed()) return;
+    if (client.secondChance('ad')) { sfx('ui_tap'); lock(true); } else { sfx('ui_deny'); ad.hidden = true; say('No ad to show right now.'); }
+  } });
+  const end = button('End run', { id: 'btnChanceNo', snd: 'off', on: () => { if (armed() && client.secondChance('no')) { sfx('ui_back'); lock(true); } } });
+  ad.hidden = !(ads && typeof ads.ready === 'function' && ads.ready());
+  const fill = h('i'), secs = h('b', { class: 'sc-mono' });
+  const box = h('div', { class: 'sc-plate sc-chance-box', tabindex: '-1' },
+    h('div', { class: 'sc-hazard', 'aria-hidden': 'true' }),
+    h('h2', { id: 'scChanceTitle', class: 'sc-chance-title', text: 'Second chance' }),
+    h('p', { class: 'sc-hint', text: 'Back in with full health and one life. Once a run.' }),
+    h('div', { class: 'sc-chance-bar', 'aria-hidden': 'true' }, h('span', null, fill), secs),
+    h('p', { class: 'sc-chance-have' }, 'You have ', cashAmount(have)),
+    pay, ad, end, note);
+  const el = h('div', { class: 'sc-chance', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'scChanceTitle' }, box);
+  lock(false);
+  if (short > 0) say('You need ' + num(short) + ' more cash.');
+  let shown = -1;
+  return { el, box,
+    /** Once a frame: the bar and the number follow the host; nothing runs down while an ad plays or the game is paused. */
+    step() {
+      el.hidden = !!G.paused;
+      const w = G.ents && G.ents.wave, left = w ? +w.chance || 0 : 0, wait = !!(G.chance && G.chance.how === 'ad');
+      const q = wait ? 60 : Math.round(Math.max(0, Math.min(1, left / c.secs)) * 60), n = wait ? '' : String(Math.ceil(Math.min(left, c.secs)));
+      if (q !== shown) { shown = q; fill.style.transform = 'scaleX(' + q / 60 + ')'; }
+      if (secs.textContent !== n) secs.textContent = n;
+    },
+    /** The ad came back without its reward: the offer stands again, for cash only. */
+    adOver(ok) { if (ok) return; lock(false); ad.hidden = true; say('No reward this time. The ad did not finish.'); },
+  };
+}
+function syncChance() {
+  const want = !!G.chance && G.phase === 'play';
+  if (want === !!S.chance) return;
+  if (!want) { S.chance.el.remove(); S.chance = null; return; }
+  S.chance = buildChance(); pauseHost.prepend(S.chance.el); S.chance.step();
+  try { S.chance.box.focus({ preventScroll: true }); } catch (e) { /* not focusable */ }
+}
+function onChance(e) {
+  syncChance();
+  if (S.chance && e && e.op === 'ad' && !e.on) S.chance.adOver(!!e.ok);
 }
 
 // ---------------------------------------------------------------- routing
@@ -1381,7 +1463,7 @@ function onPhase(e) {
   S.endHold = to === 'end' && inMatch(was);
   showScreen(to === 'home' || to === 'lobby' || (to === 'end' && !S.endHold) ? to : null);
   netToast();
-  syncPause();
+  syncPause(); syncChance();
 }
 function onNet(e) {
   const was = S.net;
@@ -1410,7 +1492,7 @@ function refit() {
   else if (S.screen === 'lobby' && S.parts && S.parts.link && !S.parts.link.hidden) fitText(S.parts.link, 10);
 }
 function onKey(e) {
-  if (e.key === 'Tab') { if (S.modal) trapTab(e, S.modal.box); else if (S.pause) trapTab(e, S.pause.el); return; }
+  if (e.key === 'Tab') { if (S.modal) trapTab(e, S.modal.box); else if (S.pause) trapTab(e, S.pause.el); else if (S.chance) trapTab(e, S.chance.box); return; }
   if (e.key !== 'Escape') return;
   if (S.modal) { e.preventDefault(); e.stopImmediatePropagation(); sfx('ui_back'); if (!(S.modal.esc && S.modal.esc())) closeModal(); return; }   // a small sheet inside closes first
   // Input owns the pause key. It ignores keys typed into form fields (our sliders), and a demo may run without it.
@@ -1431,6 +1513,7 @@ export const Screens = {
     toastBox = h('div', { class: 'sc-toasts' + (G.test ? ' sc-still' : '') }); c.dom.toasts.append(toastBox);
     bus.on('phase', onPhase);
     bus.on('pause', syncPause);
+    bus.on('chance', onChance);
     bus.on('toast', (e) => { if (e) toast(e.text, e.kind); });
     bus.on('net', onNet);
     const lefty = () => toastBox.classList.toggle('sc-lefty', !!G.cfg.lefty);
@@ -1451,6 +1534,8 @@ export const Screens = {
     if (G.phase !== S.phase) onPhase({ to: G.phase });
     else if (S.endHold && endWait() <= 0) { S.endHold = false; showScreen('end'); }
     if (!!S.pause !== (!!G.paused && inMatch(G.phase))) syncPause();
+    if (!!S.chance !== (!!G.chance && G.phase === 'play')) syncChance();
+    if (S.chance) S.chance.step();
     if (S.screen === 'lobby') { if (Math.abs(now - S.lobbyAt) > 0.2) { S.lobbyAt = now; syncLobby(); } }
     else if (S.screen === 'end') { stepEnd(dt); if (Math.abs(now - S.dayAt) > 0.5) { S.dayAt = now; paintAd(); } }   // an ad can become ready a moment later
     else if (S.screen === 'home') {
