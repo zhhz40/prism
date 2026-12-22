@@ -2,7 +2,7 @@
 // The host owns health, score, energy, gadgets, drops, objectives and the clock. Every client (the host's own one
 // included, through the Net loopback) sends poses and hit claims; what they see comes back as one snap + one ev a tick.
 import { VERSION, TICK_HZ, EYE, HEAD_Y, RULES, WEAPONS, DEFAULT_SLOTS, GADGETS, MODES, MODE_IDS, BOT_NAMES, STREAKS, DROPS, SKINS, BEAM_IDS,
-  BOOSTS, SPACE_IDS, gunAt } from '../core/const.js';
+  BOOSTS, SPACE_IDS, gunAt, spaceOf } from '../core/const.js';
 import { MAX_ARMED } from '../core/economy.js';
 import * as RealArena from '../core/arena.js';
 import * as U from '../core/util.js';
@@ -428,14 +428,24 @@ function place(p, x, z, yaw) {
 }
 const crowded = (p, s) => everyone().some((q) => q !== p && q.alive && U.dist2(q.x, q.z, s.x, s.z) < 1.5);
 function spawnPoint(p) {
+  if (H.world !== 'sim') return arSpawn(p);
   const threats = foesOf(p);
   let s = null;
   for (let n = 0; n < 6; n++) { s = Arena.pickSpawn(H.world, p.team, threats, H.rng, H.centre); if (!crowded(p, s)) break; }
   return s;
 }
+/** The real world (drones only): a drone arrives just outside the distance it fights at - the play space decides how
+ *  far that is (SPEC 11.4) - around one of the people playing, mostly in the arc they face (Arena.arrival). */
+function arSpawn(p) {
+  const sp = spaceOf(H.set), hs = humans().filter((h) => !h.away && Number.isFinite(h.x) && Number.isFinite(h.z));
+  const up = hs.filter((h) => h.alive), pool = up.length ? up : hs, hub = pool.length ? pool[Math.floor(H.rng() * pool.length) % pool.length] : null;
+  let s = null;
+  for (let n = 0; n < 6; n++) { s = Arena.arrival(sp, hs, hub, H.centre, H.rng); if (!crowded(p, s)) break; }
+  return s;
+}
 /** Where a wave drone walks in from: an edge of the range far from the humans and, when possible, out of their sight. */
 function edgeSpawn(p) {
-  if (H.world !== 'sim') return Arena.pickSpawn('ar', 0, [], H.rng, H.centre);
+  if (H.world !== 'sim') return arSpawn(p);
   const hs = humans().filter((h) => h.alive);
   let best = EDGE[0], bs = -1;
   for (const s of EDGE) {
@@ -473,7 +483,7 @@ function placeAll() {
   const used = { 0: 0, 1: 0, 2: 0 }, hs = humans(), taken = [];
   for (const p of everyone()) {
     if (H.world !== 'sim') {
-      if (p.bot) { const s = Arena.pickSpawn('ar', p.team, [], H.rng, H.centre); place(p, s.x, s.z, s.yaw); continue; }
+      if (p.bot) continue;                 // drones are placed once the people are (arSpawn works around them)
       const ok = H.origin && freshFix(p), at = ok ? U.toArena(p.fix.lat, p.fix.lon, H.origin) : { x: 0, z: 0 };
       if (ok) { p.fixAt = p.fix.at; p.acc = p.fix.acc; }
       place(p, at.x, at.z, p.yaw);
@@ -487,6 +497,17 @@ function placeAll() {
       taken.push(s);
       place(p, c.x, c.z, s.yaw);
     }
+  }
+  if (H.world !== 'sim') placeDrones();
+}
+/** The real world: put every lobby drone on its arrival ring around the people. At "Go" the host knows which way each
+ *  phone points, so a drone that nobody is facing (`unseen`) is brought round to the front; the others stay put. */
+function placeDrones(unseen = false) {
+  const hs = humans().filter((h) => h.alive && !h.away && Number.isFinite(h.yaw));
+  for (const p of everyone()) {
+    if (!p.bot || p.wave) continue;
+    if (unseen && hs.some((h) => Math.abs(U.angDiff(U.bearing(h.x, h.z, p.x, p.z), h.yaw)) <= 80)) continue;
+    const s = arSpawn(p); place(p, s.x, s.z, s.yaw);
   }
 }
 
@@ -537,6 +558,7 @@ function beginPlay() {
   H.phase = 'play'; H.endsAt = H.now + H.set.mins * 60;
   M.dropAt = H.now + U.rand(H.rng, RULES.dropEvery[0], RULES.dropEvery[1]);
   for (const p of everyone()) p.guardUntil = H.now + RULES.spawnGuard;
+  if (H.world !== 'sim') placeDrones(true);
   if (H.set.mode === 'zone') newZone(null);
   if (H.set.mode === 'horde') H.ents.wave = { n: 0, left: 0, next: FIRST_WAVE };
   net().toAll(phaseMsg());
@@ -831,7 +853,7 @@ function spotFor(p, g, x, z, r) {
   x = p.x + dx; z = p.z + dz;
   if (H.world === 'sim') return Arena.collide('sim', x, z, r);
   const far = U.dist2(x, z, H.centre.x, H.centre.z);
-  if (far <= Arena.AR_RADIUS) return { x, z };
+  if (far <= Arena.AR_RADIUS) return { x, z };                             // a person may stand anywhere in the big circle, so a gadget may land there
   return { x: H.centre.x + ((x - H.centre.x) * Arena.AR_RADIUS) / far, z: H.centre.z + ((z - H.centre.z) * Arena.AR_RADIUS) / far };
 }
 /** {g, x, z, yaw, pitch} from a client or a drone. Returns true when the gadget was used (energy spent). */
@@ -1001,7 +1023,7 @@ function callDrop() {
   if (H.ents.drops.length >= DROP_MAX) return;
   const free = Arena.ARENA.drops.filter((s) => !H.ents.drops.some((d) => U.dist2(d.x, d.z, s.x, s.z) < 1));
   if (H.world === 'sim' && !free.length) return;
-  const at = H.world === 'sim' ? U.pick(H.rng, free) : Arena.randomOpen('ar', H.rng, H.centre, 14);
+  const at = H.world === 'sim' ? U.pick(H.rng, free) : Arena.randomOpen('ar', H.rng, H.centre, Math.min(14, spaceOf(H.set).radius * 0.7));
   const d = { id: 'd' + (++dropSeq), kind: U.pick(H.rng, Object.keys(DROPS)), x: at.x, z: at.z, state: 'falling', landAt: H.now + DROP_ETA, until: 0 };
   H.ents.drops.push(d);
   emit('drop', { op: 'call', id: d.id, kind: d.kind, x: r2(d.x), z: r2(d.z), eta: DROP_ETA });
@@ -1040,10 +1062,11 @@ function tickDrops() {
 function newZone(prev) {
   let at = { x: 0, z: 0 };
   if (H.world !== 'sim') {
-    at = Arena.randomOpen('ar', H.rng, H.centre, 12);
-    for (let n = 0; prev && n < 8 && U.dist2(at.x, at.z, prev.x, prev.z) < 8; n++) at = Arena.randomOpen('ar', H.rng, H.centre, 12);
+    const reach = Math.min(12, spaceOf(H.set).radius * 0.6), apart = reach * 0.66;      // a zone stays within reach of the space
+    at = Arena.randomOpen('ar', H.rng, H.centre, reach);
+    for (let n = 0; prev && n < 8 && U.dist2(at.x, at.z, prev.x, prev.z) < apart; n++) at = Arena.randomOpen('ar', H.rng, H.centre, reach);
   } else if (prev) at = U.pick(H.rng, Arena.ARENA.zones.filter((s) => U.dist2(s.x, s.z, prev.x, prev.z) > 1));
-  H.ents.zone = { x: at.x, z: at.z, r: MODES.zone.zoneR, owner: 0, cap: 0, prog: 0, contested: false, moveAt: H.now + MODES.zone.zoneMove, bank: 0 };
+  H.ents.zone = { x: at.x, z: at.z, r: H.world === 'sim' ? MODES.zone.zoneR : Math.min(MODES.zone.zoneR, r1(spaceOf(H.set).radius * 0.3)), owner: 0, cap: 0, prog: 0, contested: false, moveAt: H.now + MODES.zone.zoneMove, bank: 0 };
   emit('zone', { op: 'move', team: 0, x: r2(at.x), z: r2(at.z) });
   if (prev) say('zone_move');
 }

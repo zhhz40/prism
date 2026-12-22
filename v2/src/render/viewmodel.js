@@ -1481,13 +1481,18 @@ function stepGadget(dt) {
   return g.t;
 }
 
+/** The real world: drones a few steps away hang at about the height of the phone, right where a blaster held at the
+ *  hip would be. So over the camera picture the blaster is held lower and further out, and the middle of the picture
+ *  stays clear. Added to every blaster's hip position (metres in view space: right, up, forward). */
+const AR_HIP = [0.02, -0.035, 0], NO_HIP = [0, 0, 0];
 function poseRig(gun, self, now, gdT) {
   const d = gun.def, dbg = Viewmodel._dbg.pose;
   if (dbg) { S.rig.position.set(dbg.p[0], dbg.p[1], dbg.p[2]); S.rig.rotation.set(dbg.r[0] * DEG, dbg.r[1] * DEG, dbg.r[2] * DEG); A.ads = A.adsRaw = 0; return; }
   const hip = d.hip, rl = A.rl.w8, a = smooth(clamp(self.ads || 0, 0, 1)) * (1 - rl), calm = 1 - 0.86 * a, s = d.sight;
   A.ads = a; A.adsRaw = clamp(self.ads || 0, 0, 1) * (1 - rl);
   const cam = S.R.viewCam, edge = lerp(1, clamp((cam.aspect || 2.16) / 2.164, 0.72, 1.12), 0.6);
-  let px = lerp(hip.p[0] * edge, -s[0], a), py = lerp(hip.p[1], -s[1], a) - Math.sin(a * Math.PI) * 0.010, pz = lerp(hip.p[2], -d.relief - s[2], a);
+  const held = S.G && S.G.world === 'ar' ? AR_HIP : NO_HIP;     // over the camera picture the blaster sits lower (see AR_HIP)
+  let px = lerp((hip.p[0] + held[0]) * edge, -s[0], a), py = lerp(hip.p[1] + held[1], -s[1], a) - Math.sin(a * Math.PI) * 0.010, pz = lerp(hip.p[2] + held[2], -d.relief - s[2], a);
   let rx = hip.r[0] * (1 - a), ry = hip.r[1] * (1 - a), rz = hip.r[2] * (1 - a) - Math.sin(a * Math.PI) * 3.5;
   if (rl > 0.0005) {                                                    // reload stance: the cell is turned towards the support hand
     const q = d.reload.pose;
@@ -1639,6 +1644,7 @@ export const Viewmodel = {
   /** Test and demo hooks: a fixed rig pose, model facts, a row of finishes. Not used by the game. */
   _dbg: {
     pose: null,
+    arHip: AR_HIP,
     info(w) {
       const g = ensureGun(w), mv = new THREE.Vector3();
       if (S.cur) muzzleView(mv);

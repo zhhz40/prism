@@ -602,7 +602,7 @@ function openHowTo(opener) {
         'Hold the phone sideways and move it to aim. The white dot is where your shot goes.',
         'Left thumb scopes in: hold it, or tap to keep the scope up. Right thumb fires.',
         'Snap the phone down to reload, or tap Reload beside Fire. Tap the ammo count to swap blasters.',
-        'Turn your whole body to look behind you.',
+        'Turn your whole body to look behind you. Arrows at the edges point to drones you cannot see.',
         'On the training range a move stick sits under Scope for walking.',
         'Want more buttons? Settings, Controls, Pro adds aim, swap and gadgets.',
       ])),

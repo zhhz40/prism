@@ -530,6 +530,26 @@ and real walls, cars and trees are the cover. Everything virtual that looked lik
   when it matters: drones in the lobby, Hold The Zone or Last Stand, in the real world.
 - `Arena.pickSpawn('ar', team, foes, rng, centre, { near, far, facing, arc })`: most drones arrive in the arc the
   player is facing, never closer than `near`.
+- **The space is real, not a label** (`C.SPACES[id] = { near, far, radius, fight }`, metres):
+  | | near | far | radius | fight | what the player gets |
+  |---|---|---|---|---|---|
+  | room | 2.5 | 6 | 8 | 4 | drones 3-5 m away, inside the room |
+  | yard | 5 | 13 | 18 | 8 | drones 6-12 m away |
+  | field | 9 | 24 | 45 | 14 | drones 10-22 m away |
+  - **Arrival** (`Arena.arrival(sp, people, hub, centre, rng)`, used by the host for lobby drones, respawns and
+    waves): on the ring `far .. radius` around one living person, three in four inside the 200 degree arc that
+    person faces, never closer than `far` to anyone, inside the play circle. Lobby drones are placed after the
+    people, and again at "Go" (the host then knows which way each phone points).
+  - **Fighting** (`src/host/bots.js`): a drone keeps `near` clear of every person (personal room `min(3.5, 0.75 x
+    near)`), circles at a distance between `near` and `far` (its weapon's favourite band scaled by `far / 25`), makes
+    one pass in four at `near`, and never flies further than `far` to shoot. Wave drones press in to
+    `near .. fight`.
+  - **Pace**: drones fly at `2.2 m/s x level x clamp(fight / 12, 0.5, 1)`, so a close drone crosses the picture
+    about as fast as a far one and the same turn of the phone follows it.
+  - **Play circle**: `radius` around the play centre, pushed out to reach a person who has walked off, never past
+    `Arena.AR_RADIUS` (45 m). People may stand anywhere inside the big circle; only what the game places is held in.
+  - **Zones and supplies**: a zone appears within `0.6 x radius` of the centre (12 m at most) with radius
+    `min(zoneR, 0.3 x radius)`; supplies land within `0.7 x radius` (14 m at most).
 
 ### 11.5 Permissions (must work on a real iPhone and Android phone)
 - One tap on a real button starts everything. iOS only grants motion from inside the tap:
@@ -685,3 +705,145 @@ and skins and other things like that which will make me money".
 | Shop and screens | src/ui/shop.js, src/style/shop.css, src/ui/screens.js, src/style/screens.css, demo/shop.demo.js | shop agent |
 | Looks and feedback | src/render/viewmodel.js, src/render/fx.js, src/render/actors.js, src/hud/hud.js, src/style/hud.css, src/audio/audio.js + their tests/demos | looks agent |
 | Money | src/client/pay.js, src/client/ads.js, tools/codes.cjs, test/unit/pay.test.mjs, test/unit/economy.test.mjs | money agent |
+
+## 13. Feel round: healing, one-life rounds, boss waves, the win moment (owner direction) — overrides anything above that disagrees
+The owner wants the things that make real-world laser tag exciting: short tense rounds with friends, real cover that
+matters, drones that build up to a boss, a win that feels like a win. Own names, own rules, own look: never copy
+another game's names, characters, art or screens. The simple interface of section 12.1 stays as it is.
+All numbers and names live in `src/core/const.js` (already added: `RULES.regenDelay/regenRate/oneLifeDmg`,
+`END_MOMENT`, `livesOf`, `oneLife`, `noHeal`, `BOSS_EVERY`, `BOSSES`, `bossOf`, `PERKS`, `PERK_IDS`, `PICK_S`, and the
+lines `final_min`, `boss`, `boss_down`, `perk`). Use them; do not re-derive them.
+
+### 13.1 Healing (every mode)
+- Out of fire for `RULES.regenDelay` s, a living player's health grows back at `RULES.regenRate` per second up to
+  `RULES.hp`. Lobby drones heal like people. Wave drones (bosses, escorts, upgrade targets) never heal. Shields and
+  armor are not healed. "Out of fire" = since health or shield was last taken (`hurtAt`, set in `damage()`).
+- No healing in the final minute: `noHeal(set, left)` (ffa, team and zone, matches longer than 90 s, 60 s or less on the
+  clock). At that moment the host says `final_min` INSTEAD of `one_min`. Last Stand keeps `one_min` and keeps healing.
+- Client: `G.self.healing` (bool) — true while my health has grown by healing within the last 0.4 s. A respawn or a
+  med kit is not healing (a jump of more than 8 between two snaps is not healing). `G.noHeal` (bool) each frame from
+  `noHeal(G.set, G.left)` while playing.
+- Why it matters in the real world: step behind a real wall for five seconds and you are back in the fight.
+
+### 13.2 One-life rounds (`set.lives`)
+- `set.lives`: `0` = respawn (default) · `1` = one life each. Host option key `lives` (0 or 1, anything else refused);
+  `defaultSet()` has `lives: 0`. It only changes `ffa` and `team`; `zone` ignores it; Last Stand always uses
+  `MODES.horde.lives`. `livesOf(set)` and `oneLife(set)` are the only places that decide.
+- When `oneLife(set)`:
+  - Everyone (lobby drones too) starts the round with `lives: 1`. Tagged out = out for the round: `out = true`, no
+    respawn, `outAt = now`. In the snap an out player is `alive: false, lives: 0`.
+  - Every point of damage to a PLAYER is multiplied by `RULES.oneLifeDmg` (turrets are not affected), own explosives
+    included.
+  - The round ends with reason `'last'` in the tick in which at most one side is still in (ffa: one player; team: one
+    team), or no human who is present is still in.
+  - Winner, for `'last'` and for `'time'` alike: ffa — the only player still in; several still in: most tags, then most
+    health, else a draw. team — the team with more players still in, then more team tags, else a draw. Nobody in: draw.
+  - Board order: players still in first (tags, then health), then the others, the last one out first.
+  - A player who joins or rejoins a running one-life round is out until the next round (a returning player keeps the
+    state their record had).
+- Result: `reason` may be `'last'`; board rows gain `out` (bool) and `w` (the blaster in hand at the end; all modes).
+- Flow (13.6): a hosted game starts as a one-life round of 3 minutes in the real world, and as respawn / 5 minutes on
+  the training range. Solo practice keeps respawn unless the player picks one life.
+
+### 13.3 Boss waves (Last Stand)
+- Every `BOSS_EVERY`-th wave is a boss wave: `BOSSES[min(n / BOSS_EVERY - 1, last)]`; past the list the last boss
+  returns with +25% health for each further round. Its health is `hp x (1 + 0.35 x (humans - 1))`.
+- The boss wave is the boss plus `escorts + humans - 1` drones (Veteran or better). When the boss's health first drops
+  under 2/3 and under 1/3 it calls two more escorts.
+- The boss is a wave drone record (`wave: true`, `bot: 3`) with `boss: '<id>'`, `hpMax`, `hp = hpMax`, and the boss's
+  name in capitals as its `name`. Snap players gain `boss` (only on a boss) and `hpMax` (only when it is not
+  `RULES.hp`). The head is its weak point (the weapon's `headMul`, as for everyone).
+- `ents.wave` gains `boss` (player id of the living boss, or null), `perks` (`{ medic, overclock, plating, siphon }`
+  stack counts, always all four keys) and `pick` (seconds left to choose an upgrade, else 0).
+- Event `wave {n, count, boss}` carries the boss id on a boss wave. The host says `boss` instead of `wave` when a boss
+  wave starts and `boss_down` when the boss falls.
+- Result gains `bosses` (number brought down). Economy: `CASH.boss` 100 and `XP.boss` 150 each, capped like the
+  other counts.
+- Bots: a boss fights like an Elite drone that keeps `spaceOf(set).fight x 1.3` away (sim: 16 m), moves at 60% speed
+  and fires longer bursts (6-10 shots) with longer rests (0.8-1.4 s). No new weapons. Client ray tests and the HUD use
+  the boss's `size` for its body and head.
+- Test hook: `Host.skipToWave(n)` — only when `ctx.G.test` is set (`?test=1`), otherwise it does nothing: the next
+  wave that starts is wave `n` (so a test can reach a boss wave at once).
+
+### 13.4 Upgrades (Last Stand) — "tag one to take it"
+- When a boss wave has been cleared, the host offers three different upgrades from `PERK_IDS` (never one at its `max`;
+  seeded `H.rng`). Each is a target: a wave drone record without a mind — `wave: true`, `bot: 1`, `perk: '<id>'`,
+  `hp: 1`, `name` = the upgrade's name in capitals. Never created in Bots, never moves, never shoots, never counted as
+  a drone of the wave, immune to turrets, blasts and other drones.
+- Placement: on a circle around the first living human, radius `spaceOf(set).near + 1` in the real world and 6 m on the
+  range, 24 degrees apart, the middle one straight ahead of where that human looks.
+- The first living human whose shot hits one takes it, for the whole squad. It is no tag: no `kill` event, no `dmg`
+  event, no score, no streak, no cash. Events: `perk {op: 'offer', ids: [player ids]}`, `perk {op: 'take', id: '<perk
+  id>', by, at: [x, y, z]}`, `perk {op: 'gone'}` (time ran out). All three targets leave in the same tick. The host
+  says `perk` when they appear.
+- `ents.wave.pick` counts down from `PICK_S`; the next wave waits for it. Taken: the next wave starts 3 s later.
+- Effects, host only: `medic` — every human back to full health, +1 life (never above `MODES.horde.lives`), anyone out
+  comes back; `overclock` — humans' blaster damage on drones x (1 + 0.15 x stacks); `plating` — at the start of every
+  wave each human's armor is raised to at least 30 x stacks (the field boosts use); `siphon` — the human who tags a
+  drone gains 8 x stacks health (never above `RULES.hp`).
+- Snap players gain `perk` (only on upgrade targets). The client needs no new hit code for them: they are players of
+  normal size.
+
+### 13.5 HUD (`src/hud/hud.js`, `src/style/hud.css`)
+- Healing: the health plate shows it while `G.self.healing` (`.h-vitals.is-heal`: a soft green pulse and a small plus).
+  While `G.noHeal`: `#hud.noheal`, and the clock carries a small "NO HEALING" tag.
+- One-life rounds: the score block shows who is still in instead of the tag target — ffa `#hudIn` ("IN" + number of
+  players still in); team: each team's players still in. Tagged out: the card reads "OUT THIS ROUND", keeps who tagged
+  me and with what, and shows "n still in" where the countdown was. No "BACK IN".
+- Boss: `#hudBoss` at the top centre under the score block — the boss's name and a health bar (`hp / hpMax`) while
+  `G.ents.wave.boss` is alive; the first time in a match a hint "Aim for the head".
+- Upgrades: while `G.ents.wave.pick > 0` a banner "PICK AN UPGRADE" with the seconds left and "Tag one to take it".
+  When one is taken: a toast with its name and what it does. Owned upgrades sit as small chips `#hudPerks` (name and
+  stack count) for the rest of the run.
+- The end moment: when the result arrives (bus `end`) the HUD hides its controls and shows `#hudEnd` over the live view
+  for `END_MOMENT` s: "VICTORY" / "DEFEAT" / "DRAW", Last Stand "WAVE n", with one line under it (mode and players).
+- Bring `test/e2e/hud.cjs` up to date with the simple interface of 12.1 (it still expects the pro layout by default).
+
+### 13.6 Screens and Flow (`src/ui/screens.js`, `src/style/screens.css`, `src/flow.js`)
+- Lobby: the host has a "Lives" choice (`#lbLives`: Respawn | One life), shown for ffa and team only. Guests read it as a
+  summary row (`#lbLivesNote`). Practice: the same choice (`#scLives`), remembered with the other practice choices and
+  passed to `Flow.practice` as `lives`.
+- `Flow.create()` starts the lobby with `{ lives: 1, mins: 3 }` in the real world and `{ lives: 0, mins: 5 }` on the
+  range. `Flow.practice(opts)` passes `lives` on.
+- Practice starts a new player (nothing saved) on Last Stand. Its note says there is a boss every fifth wave and that
+  tagging an upgrade takes it.
+- Results open `END_MOMENT` s after the end message. Headlines for a one-life round: the winner "LAST ONE STANDING"
+  (team: "LAST TEAM STANDING"), everyone else "TAGGED OUT", or "DRAW". Last Stand adds the bosses brought down.
+- Podium `#scPodium` for ffa results with two or more players: places 1, 2, 3 from the board order as blocks
+  (`.sc-pod[data-place]`: name, the blaster's icon and name, tags), the winner's block the tallest and in the middle.
+  It must fit 640x360 together with everything else; nothing may be pushed off screen.
+- The numbers on the results screen (cash, XP) count up from zero in about 0.8 s; at once with
+  `prefers-reduced-motion` or `?test=1`.
+- How to play gains short lines on healing and real cover, one-life rounds, bosses and upgrades.
+
+### 13.7 Render (`src/render/actors.js`, `src/render/fx.js`)
+- A boss is the drone rig scaled by its `size`, in its `tint`, with a larger plate (name and a health bar from
+  `hp / hpMax`). An upgrade target is NOT a drone: a floating canister of our own design (a short hex capsule with a
+  glowing band in the upgrade's `tint`, slowly turning and bobbing, centre about 1.1 m up so the normal body hit volume
+  fits it) with a two-line plate: the name and what it does (`PERKS[id].text`).
+- Fx: a boss going down is a bigger burst than a drone; `perk take` is a ring burst in the upgrade's tint at `at`.
+  Fix `writeNumbers`: it allocates every frame (test/e2e/fx.e2e.cjs "Fx.update does not allocate").
+
+### 13.8 Ownership for this round
+| Agent | Files |
+|---|---|
+| rules | src/host/host.js, src/host/bots.js, src/core/economy.js, test/unit/host.test.mjs, test/unit/host.soak.test.mjs, test/unit/bots.test.mjs, test/unit/economy.test.mjs |
+| client | src/client/client.js, src/core/state.js, test/unit/client.test.mjs, test/unit/client.integration.test.mjs |
+| render | src/render/actors.js, src/render/fx.js, their demos and test/e2e/actors.e2e.cjs, test/e2e/fx.e2e.cjs, test/e2e/fx.eval.cjs |
+| hud | src/hud/hud.js, src/style/hud.css, demo/hud.demo.js, test/e2e/hud.cjs, test/e2e/hud.shots.cjs |
+| screens | src/ui/screens.js, src/style/screens.css, src/flow.js, demo/screens.demo.js, test/e2e/screens.cjs |
+| integrator (after the five) | tools/playtest.cjs, tools/artest.cjs, tools/show.cjs, and any file where two modules disagree |
+`src/core/const.js` and this file belong to the orchestrator: ask for changes in your report (`contractNotes`).
+
+### 13.9 Edge pointers (`src/hud/pointers.js`, `src/style/pointers.css`) — orchestrator
+- A drone the player cannot see is the commonest reason to feel lost in the real world. `#ptr` (a sibling before
+  `#hud`) shows up to three plates on the left edge and three on the right, one per hostile drone that is outside
+  the picture: one chevron for "turn a little", two for "behind you", the distance in metres (a boss or an upgrade
+  shows its name). Nearest first; colour = hostile red, or the boss / upgrade tint.
+- Shown only in play while the player is alive, not paused, not scoped in and the scoreboard is closed. Never over a
+  button, the feed, the chips or a plate. Refreshed 10 times a second; reduced motion stops the nudge.
+- `sideOf(x, behind, w, was)`: which edge. A drone straight behind keeps the side it had (no flicker); a drone
+  behind is mirrored by the projection, so its side is the opposite of where it lands.
+- Tests: `test/unit/pointers.test.mjs`; `peek/ptr-check.cjs` style end-to-end (turning the way a pointer shows
+  brings its drone into view).
+

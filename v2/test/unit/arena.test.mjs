@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ARENA, blocked, collide, ray, los, canSee, findPath, pickSpawn, randomOpen, findCover, clearWalk } from '../../src/core/arena.js';
+import { ARENA, AR_RADIUS, blocked, collide, ray, los, canSee, findPath, pickSpawn, randomOpen, findCover, clearWalk, arrival } from '../../src/core/arena.js';
+import { SPACES } from '../../src/core/const.js';
 import { makeRng, dirFrom, anglesFrom, bearing, angDiff } from '../../src/core/util.js';
 
 test('there is no virtual cover: the range is open and every spawn, zone and drop is free', () => {
@@ -65,3 +66,31 @@ test('spawns, no cover to find, angles', () => {
   const an = anglesFrom(...dirFrom(123, -17)); assert.ok(Math.abs(an.yaw - 123) < 1e-6 && Math.abs(an.pitch + 17) < 1e-6);
   assert.equal(Math.round(bearing(0, 0, 10, 0)), 90); assert.equal(Math.round(bearing(0, 0, 0, -10)), 0); assert.equal(angDiff(350, 10), -20);
 });
+
+test('real world: a drone arrives on the ring of the play space, mostly in front of the person, inside the play circle', () => {
+  const centre = { x: 3, z: -2 };
+  for (const id of ['room', 'yard', 'field']) {
+    const sp = SPACES[id], rng = makeRng(70 + id.length), me = { x: centre.x, z: centre.z, yaw: 135 }, friend = { x: centre.x + 2, z: centre.z + 1, yaw: 0 };
+    let front = 0;
+    for (let n = 0; n < 400; n++) {
+      const s = arrival(sp, [me, friend], me, centre, rng), d = Math.hypot(s.x - me.x, s.z - me.z);
+      assert.ok(d >= sp.far - 1e-6 && d <= Math.max(sp.far + 1, sp.radius) + 1e-6, `${id}: ${d.toFixed(2)} m from the person`);
+      assert.ok(Math.hypot(s.x - centre.x, s.z - centre.z) <= sp.radius + 1e-6, `${id}: inside the play circle`);
+      assert.ok(Math.hypot(s.x - friend.x, s.z - friend.z) >= sp.far - 2.3, `${id}: not next to the other person`);
+      assert.ok(Math.abs(angDiff(s.yaw, bearing(s.x, s.z, me.x, me.z))) < 0.01, `${id}: it looks at the person`);
+      if (Math.abs(angDiff(bearing(me.x, me.z, s.x, s.z), me.yaw)) <= 100) front++;
+    }
+    assert.ok(front / 400 > 0.7, `${id}: ${front} of 400 arrive in the arc the person faces`);
+  }
+  // nobody there yet (or nobody with a heading): any direction around the centre
+  const lone = arrival(SPACES.room, [], null, centre, makeRng(4)), dl = Math.hypot(lone.x - centre.x, lone.z - centre.z);
+  assert.ok(dl >= SPACES.room.far - 1e-6 && dl <= SPACES.room.radius);
+  // a person who walked to the rim of the big circle: the drone stays inside it and still keeps its distance
+  const rim = { x: centre.x + AR_RADIUS - 1, z: centre.z, yaw: 90 }, rng = makeRng(9);
+  for (let n = 0; n < 200; n++) {
+    const s = arrival(SPACES.field, [rim], rim, centre, rng);
+    assert.ok(Math.hypot(s.x - centre.x, s.z - centre.z) <= AR_RADIUS - 1 + 1e-6, 'never past the big circle');
+    assert.ok(Math.hypot(s.x - rim.x, s.z - rim.z) >= SPACES.field.near, 'and never on top of the person: ' + Math.hypot(s.x - rim.x, s.z - rim.z).toFixed(1));
+  }
+});
+

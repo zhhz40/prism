@@ -224,6 +224,25 @@ export function pickSpawn(world, team, foes, rng, centre = { x: 0, z: 0 }, ring 
   return { x: best.x, z: best.z, yaw: best.yaw };
 }
 
+/** The real world: where a drone arrives (SPEC 11.4). `sp` is the play space ({near, far, radius}). The spot lies on
+ *  the ring sp.far..sp.radius around `hub` (one of the people, or null for the centre), mostly in the arc the hub
+ *  faces (hub.yaw, degrees), never close to any of `people`, and inside the play circle: sp.radius around `centre`,
+ *  pushed out to reach a hub who has walked off, and never past AR_RADIUS. Returns {x, z, yaw} (yaw looks at the hub). */
+export function arrival(sp, people, hub, centre, rng) {
+  const at = hub || centre, off = Math.hypot(at.x - centre.x, at.z - centre.z), most = Math.max(1, Math.min(AR_RADIUS, sp.radius + off) - 1);
+  const ring = { near: sp.far, far: Math.max(sp.far + 1, sp.radius), facing: hub && Number.isFinite(hub.yaw) ? hub.yaw : undefined, arc: 200 };
+  let best = null, bs = -1;
+  for (let n = 0; n < 8; n++) {
+    const s = pickSpawn('ar', 0, people, rng, at, ring), out = Math.hypot(s.x - centre.x, s.z - centre.z);
+    if (out > most) { s.x = centre.x + (s.x - centre.x) * most / out; s.z = centre.z + (s.z - centre.z) * most / out; }
+    let gap = 1e9; for (const q of people || []) gap = Math.min(gap, Math.hypot(q.x - s.x, q.z - s.z));
+    if (gap > bs) { bs = gap; best = s; }
+    if (gap >= sp.far - 1e-6) break;                                    // pulling it back inside the circle left it too close: try again
+  }
+  best.yaw = ((Math.atan2(at.x - best.x, -(at.z - best.z)) / DEG) + 360) % 360;
+  return best;
+}
+
 /** A nearby standing point hidden from a threat at (tx,tz), or null. Sim only. */
 export function findCover(world, x, z, tx, tz, rng, radius = 9) {
   if (world !== 'sim') return null;

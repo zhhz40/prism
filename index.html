@@ -1164,6 +1164,33 @@ body:has(#hud.dead) #cam, body:has(#hud.dead) #gl { filter: grayscale(1) brightn
 .h-cross.is-head .h-dot, .h-cross.is-lock .h-dot { background: #fff; }
 #hud.scoped .h-cross .h-dot { opacity: 0; }
 
+/* ================= Prism Tag v2 — edge pointers (SPEC 13.9) =================
+   Where the drones are when they are outside the view: up to three a side, between the feed and the buttons.
+   One chevron = turn that way; two = it is behind you. Colour = what it is (drone red, a boss or an upgrade its own). */
+#ptr {
+  position: absolute; inset: 0; pointer-events: none; overflow: hidden; opacity: 0; transition: opacity .18s ease-out;
+  --f: clamp(1px, calc(var(--vh) * .2564), 1.22px);
+  font: 700 calc(13 * var(--f)) / 1 var(--ui); font-variant-numeric: tabular-nums; letter-spacing: .04em; color: #ff4a3d;
+}
+#ptr.on { opacity: 1; }
+.p-it {
+  position: absolute; display: flex; align-items: center; height: calc(24 * var(--f)); margin-top: calc(-12 * var(--f));
+  padding: 0 calc(7 * var(--f)) 0 calc(5 * var(--f)); background: rgba(9, 12, 10, .72); border-radius: calc(3 * var(--f));
+  box-shadow: inset 0 0 0 1px currentColor; opacity: 0; transition: opacity .16s ease-out;
+}
+.p-it.is-on { opacity: 1; }
+.p-it[data-side="l"] { left: max(8px, var(--sa-l)); }
+.p-it[data-side="r"] { right: max(8px, var(--sa-r)); flex-direction: row-reverse; padding: 0 calc(5 * var(--f)) 0 calc(7 * var(--f)); }
+.p-it b { font-weight: 700; color: #e9eee4; margin: 0 calc(4 * var(--f)); white-space: nowrap; }
+.p-ch { display: block; flex: none; width: calc(8 * var(--f)); height: calc(13 * var(--f)); fill: none; stroke: currentColor; stroke-width: 2.6; stroke-linecap: square; animation: p-nudge 1.1s ease-in-out infinite; }
+.p-it[data-side="r"] .p-ch { transform: scaleX(-1); animation-name: p-nudge-r; }
+.p-ch + .p-ch { display: none; margin-left: calc(-3 * var(--f)); }
+.p-it[data-side="r"] .p-ch + .p-ch { margin-left: 0; margin-right: calc(-3 * var(--f)); }
+.p-it.is-behind .p-ch + .p-ch { display: block; }
+@keyframes p-nudge { 0%, 100% { transform: translateX(0); } 50% { transform: translateX(calc(-2.5 * var(--f))); } }
+@keyframes p-nudge-r { 0%, 100% { transform: scaleX(-1) translateX(0); } 50% { transform: scaleX(-1) translateX(calc(-2.5 * var(--f))); } }
+@media (prefers-reduced-motion: reduce) { .p-ch { animation: none; } }
+
 /* owner: shop agent — the shop sheet and the cash parts other screens borrow (SPEC 12.5). Classes are prefixed sh-;
    the blaster drawing and its stat bars keep their sc- names. Same rules as screens.css: stage classes instead of
    media queries, signal orange for the one confirm button only. Cash is green wherever it shows. */
@@ -1382,10 +1409,13 @@ a.sh-link svg { flex: none; }
     BODY_R: () => BODY_R,
     BOOSTS: () => BOOSTS,
     BOOST_IDS: () => BOOST_IDS,
+    BOSSES: () => BOSSES,
+    BOSS_EVERY: () => BOSS_EVERY,
     BOT_LEVELS: () => BOT_LEVELS,
     BOT_NAMES: () => BOT_NAMES,
     DEFAULT_SLOTS: () => DEFAULT_SLOTS,
     DROPS: () => DROPS,
+    END_MOMENT: () => END_MOMENT,
     EYE: () => EYE,
     FRIENDLY: () => FRIENDLY,
     GADGETS: () => GADGETS,
@@ -1401,6 +1431,9 @@ a.sh-link svg { flex: none; }
     MOVE_R: () => MOVE_R,
     NET_PREFIX: () => NET_PREFIX,
     PAY: () => PAY,
+    PERKS: () => PERKS,
+    PERK_IDS: () => PERK_IDS,
+    PICK_S: () => PICK_S,
     PLAY_URL: () => PLAY_URL,
     RANKS: () => RANKS,
     RULES: () => RULES,
@@ -1414,8 +1447,12 @@ a.sh-link svg { flex: none; }
     WEAPONS: () => WEAPONS,
     WEAPON_IDS: () => WEAPON_IDS,
     XP: () => XP,
+    bossOf: () => bossOf,
     gunAt: () => gunAt,
     levelForXp: () => levelForXp,
+    livesOf: () => livesOf,
+    noHeal: () => noHeal,
+    oneLife: () => oneLife,
     rankForLevel: () => rankForLevel,
     spaceOf: () => spaceOf,
     xpForLevel: () => xpForLevel
@@ -1452,8 +1489,15 @@ a.sh-link svg { flex: none; }
     // seconds of 3-2-1 before play
     dropEvery: [40, 60],
     // supply drop interval range (s)
-    maxPlayers: 8
+    maxPlayers: 8,
+    regenDelay: 5,
+    // seconds out of fire before health starts to grow back (SPEC 13.1)
+    regenRate: 12,
+    // health per second while it does
+    oneLifeDmg: 0.5
+    // one-life rounds: all damage to players is halved, so everyone lasts twice as long (SPEC 13.2)
   };
+  var END_MOMENT = 1.6;
   var WEAPONS = {
     pulse: { id: "pulse", name: "Pulse Rifle", cls: "Rifle", auto: true, mag: 24, gap: 0.15, dmg: 11, pellets: 1, range: 48, falloff: [30, 0.7], reload: 1.7, spreadHip: 1.3, spreadAds: 0.25, bloom: 0.35, kick: [0.9, 0.35], zoom: 1.35, scope: false, move: 1, cone: 1, headMul: 1.6, tint: 16752704 },
     scatter: { id: "scatter", name: "Scatter", cls: "Shotgun", auto: false, mag: 6, gap: 0.85, dmg: 9, pellets: 8, range: 20, falloff: [8, 0.35], reload: 2.3, spreadHip: 4.2, spreadAds: 3.2, bloom: 0, kick: [4.5, 1.2], zoom: 1.15, scope: false, move: 0.97, cone: 1.5, headMul: 1.25, tint: 16742958 },
@@ -1478,6 +1522,14 @@ a.sh-link svg { flex: none; }
     horde: { id: "horde", name: "Last Stand", teams: false, coop: true, limit: 0, desc: "Team up against waves of drones. Three lives each.", lives: 3 }
   };
   var MODE_IDS = ["ffa", "team", "zone", "horde"];
+  function livesOf(set) {
+    const m = MODES[set && set.mode];
+    if (!m) return 0;
+    if (m.lives) return m.lives;
+    return (m.id === "ffa" || m.id === "team") && set.lives === 1 ? 1 : 0;
+  }
+  var oneLife = (set) => !!set && set.mode !== "horde" && livesOf(set) === 1;
+  var noHeal = (set, left) => !!set && set.mode !== "horde" && set.mins * 60 > 90 && left <= 60;
   var MINUTES = [3, 5, 8, 10];
   var SPACES = {
     room: { id: "room", name: "Room", hint: "Indoors, a few steps each way", near: 2.5, far: 6, radius: 8, fight: 4 },
@@ -1495,6 +1547,23 @@ a.sh-link svg { flex: none; }
     { id: 3, name: "Elite", react: 0.28, aimErr: 2, burst: [4, 8], rest: [0.25, 0.6], move: 1, gadgets: 0.8, hitBase: 0.52 }
   ];
   var BOT_NAMES = ["Viper", "Mako", "Onyx", "Rook", "Kestrel", "Jinx", "Talon", "Echo", "Brick", "Nova", "Sable", "Flint"];
+  var BOSS_EVERY = 5;
+  var BOSSES = [
+    { id: "bulwark", name: "Bulwark", hp: 600, size: 1.8, level: 3, escorts: 2, tint: 16730685 },
+    { id: "mauler", name: "Mauler", hp: 850, size: 1.8, level: 3, escorts: 2, tint: 16751150 },
+    { id: "lancer", name: "Lancer", hp: 1100, size: 1.9, level: 3, escorts: 3, tint: 13073919 },
+    { id: "tempest", name: "Tempest", hp: 1400, size: 1.9, level: 3, escorts: 3, tint: 3983615 },
+    { id: "colossus", name: "Colossus", hp: 1800, size: 2.2, level: 3, escorts: 4, tint: 16765514 }
+  ];
+  var bossOf = (id) => BOSSES.find((b) => b.id === id) || null;
+  var PERKS = {
+    medic: { id: "medic", name: "Medic", text: "Full health and a life back", max: 99, tint: 8119147 },
+    overclock: { id: "overclock", name: "Overclock", text: "+15% damage", max: 3, tint: 16739098, dmg: 0.15 },
+    plating: { id: "plating", name: "Plating", text: "+30 armor every wave", max: 3, tint: 3983615, armor: 30 },
+    siphon: { id: "siphon", name: "Siphon", text: "Each drone you tag heals 8", max: 3, tint: 13073919, heal: 8 }
+  };
+  var PERK_IDS = ["medic", "overclock", "plating", "siphon"];
+  var PICK_S = 12;
   var TEAM = {
     0: { key: "solo", name: "Solo", hex: "#e9eee4", int: 15331044 },
     1: { key: "ember", name: "Ember", hex: "#ff7a2e", int: 16742958 },
@@ -1526,6 +1595,10 @@ a.sh-link svg { flex: none; }
     lead_lost: "You lost the lead.",
     one_min: "One minute remaining.",
     ten_sec: "Ten seconds.",
+    final_min: "Final minute. No healing.",
+    boss: "Boss incoming.",
+    boss_down: "Boss down.",
+    perk: "Pick an upgrade.",
     win: "Victory!",
     lose: "Defeat.",
     draw: "Draw.",
@@ -1545,7 +1618,7 @@ a.sh-link svg { flex: none; }
     health: { id: "health", name: "Med Kit", heal: 100, shield: 40 },
     overcharge: { id: "overcharge", name: "Overcharge", mul: 1.6, dur: 12 }
   };
-  var XP = { played: 100, win: 300, tag: 100, assist: 50, head: 25, wave: 120, zone: 2 };
+  var XP = { played: 100, win: 300, tag: 100, assist: 50, head: 25, wave: 120, zone: 2, boss: 150 };
   var RANKS = ["Recruit", "Runner", "Marksman", "Vanguard", "Specter", "Warden", "Apex"];
   function xpForLevel(n) {
     return n <= 1 ? 0 : Math.round(400 * Math.pow(n - 1, 1.5));
@@ -1612,6 +1685,7 @@ a.sh-link svg { flex: none; }
   __export(arena_exports, {
     ARENA: () => ARENA,
     AR_RADIUS: () => AR_RADIUS,
+    arrival: () => arrival,
     blocked: () => blocked,
     canSee: () => canSee,
     clearWalk: () => clearWalk,
@@ -2044,6 +2118,27 @@ a.sh-link svg { flex: none; }
       }
     }
     return { x: best.x, z: best.z, yaw: best.yaw };
+  }
+  function arrival(sp, people, hub, centre, rng2) {
+    const at = hub || centre, off = Math.hypot(at.x - centre.x, at.z - centre.z), most = Math.max(1, Math.min(AR_RADIUS, sp.radius + off) - 1);
+    const ring3 = { near: sp.far, far: Math.max(sp.far + 1, sp.radius), facing: hub && Number.isFinite(hub.yaw) ? hub.yaw : void 0, arc: 200 };
+    let best = null, bs = -1;
+    for (let n = 0; n < 8; n++) {
+      const s = pickSpawn("ar", 0, people, rng2, at, ring3), out = Math.hypot(s.x - centre.x, s.z - centre.z);
+      if (out > most) {
+        s.x = centre.x + (s.x - centre.x) * most / out;
+        s.z = centre.z + (s.z - centre.z) * most / out;
+      }
+      let gap = 1e9;
+      for (const q of people || []) gap = Math.min(gap, Math.hypot(q.x - s.x, q.z - s.z));
+      if (gap > bs) {
+        bs = gap;
+        best = s;
+      }
+      if (gap >= sp.far - 1e-6) break;
+    }
+    best.yaw = (Math.atan2(at.x - best.x, -(at.z - best.z)) / DEG + 360) % 360;
+    return best;
   }
   function findCover(world, x, z, tx, tz, rng2, radius = 9) {
     if (world !== "sim") return null;
@@ -4418,6 +4513,7 @@ a.sh-link svg { flex: none; }
   }
   var crowded = (p, s) => everyone().some((q) => q !== p && q.alive && dist2(q.x, q.z, s.x, s.z) < 1.5);
   function spawnPoint(p) {
+    if (H.world !== "sim") return arSpawn(p);
     const threats = foesOf(p);
     let s = null;
     for (let n = 0; n < 6; n++) {
@@ -4426,8 +4522,18 @@ a.sh-link svg { flex: none; }
     }
     return s;
   }
+  function arSpawn(p) {
+    const sp = spaceOf(H.set), hs = humans().filter((h3) => !h3.away && Number.isFinite(h3.x) && Number.isFinite(h3.z));
+    const up = hs.filter((h3) => h3.alive), pool = up.length ? up : hs, hub = pool.length ? pool[Math.floor(H.rng() * pool.length) % pool.length] : null;
+    let s = null;
+    for (let n = 0; n < 6; n++) {
+      s = Arena.arrival(sp, hs, hub, H.centre, H.rng);
+      if (!crowded(p, s)) break;
+    }
+    return s;
+  }
   function edgeSpawn(p) {
-    if (H.world !== "sim") return Arena.pickSpawn("ar", 0, [], H.rng, H.centre);
+    if (H.world !== "sim") return arSpawn(p);
     const hs = humans().filter((h3) => h3.alive);
     let best = EDGE[0], bs = -1;
     for (const s of EDGE) {
@@ -4482,11 +4588,7 @@ a.sh-link svg { flex: none; }
     const used = { 0: 0, 1: 0, 2: 0 }, hs = humans(), taken2 = [];
     for (const p of everyone()) {
       if (H.world !== "sim") {
-        if (p.bot) {
-          const s = Arena.pickSpawn("ar", p.team, [], H.rng, H.centre);
-          place(p, s.x, s.z, s.yaw);
-          continue;
-        }
+        if (p.bot) continue;
         const ok = H.origin && freshFix(p), at = ok ? toArena(p.fix.lat, p.fix.lon, H.origin) : { x: 0, z: 0 };
         if (ok) {
           p.fixAt = p.fix.at;
@@ -4503,6 +4605,16 @@ a.sh-link svg { flex: none; }
         taken2.push(s);
         place(p, c.x, c.z, s.yaw);
       }
+    }
+    if (H.world !== "sim") placeDrones();
+  }
+  function placeDrones(unseen = false) {
+    const hs = humans().filter((h3) => h3.alive && !h3.away && Number.isFinite(h3.yaw));
+    for (const p of everyone()) {
+      if (!p.bot || p.wave) continue;
+      if (unseen && hs.some((h3) => Math.abs(angDiff(bearing(h3.x, h3.z, p.x, p.z), h3.yaw)) <= 80)) continue;
+      const s = arSpawn(p);
+      place(p, s.x, s.z, s.yaw);
     }
   }
   function fillSolo() {
@@ -4574,6 +4686,7 @@ a.sh-link svg { flex: none; }
     H.endsAt = H.now + H.set.mins * 60;
     M2.dropAt = H.now + rand(H.rng, RULES.dropEvery[0], RULES.dropEvery[1]);
     for (const p of everyone()) p.guardUntil = H.now + RULES.spawnGuard;
+    if (H.world !== "sim") placeDrones(true);
     if (H.set.mode === "zone") newZone(null);
     if (H.set.mode === "horde") H.ents.wave = { n: 0, left: 0, next: FIRST_WAVE };
     net().toAll(phaseMsg());
@@ -5135,7 +5248,7 @@ a.sh-link svg { flex: none; }
     if (H.ents.drops.length >= DROP_MAX) return;
     const free2 = Arena.ARENA.drops.filter((s) => !H.ents.drops.some((d2) => dist2(d2.x, d2.z, s.x, s.z) < 1));
     if (H.world === "sim" && !free2.length) return;
-    const at = H.world === "sim" ? pick(H.rng, free2) : Arena.randomOpen("ar", H.rng, H.centre, 14);
+    const at = H.world === "sim" ? pick(H.rng, free2) : Arena.randomOpen("ar", H.rng, H.centre, Math.min(14, spaceOf(H.set).radius * 0.7));
     const d = { id: "d" + ++dropSeq, kind: pick(H.rng, Object.keys(DROPS)), x: at.x, z: at.z, state: "falling", landAt: H.now + DROP_ETA, until: 0 };
     H.ents.drops.push(d);
     emit("drop", { op: "call", id: d.id, kind: d.kind, x: r2(d.x), z: r2(d.z), eta: DROP_ETA });
@@ -5182,10 +5295,11 @@ a.sh-link svg { flex: none; }
   function newZone(prev) {
     let at = { x: 0, z: 0 };
     if (H.world !== "sim") {
-      at = Arena.randomOpen("ar", H.rng, H.centre, 12);
-      for (let n = 0; prev && n < 8 && dist2(at.x, at.z, prev.x, prev.z) < 8; n++) at = Arena.randomOpen("ar", H.rng, H.centre, 12);
+      const reach = Math.min(12, spaceOf(H.set).radius * 0.6), apart = reach * 0.66;
+      at = Arena.randomOpen("ar", H.rng, H.centre, reach);
+      for (let n = 0; prev && n < 8 && dist2(at.x, at.z, prev.x, prev.z) < apart; n++) at = Arena.randomOpen("ar", H.rng, H.centre, reach);
     } else if (prev) at = pick(H.rng, Arena.ARENA.zones.filter((s) => dist2(s.x, s.z, prev.x, prev.z) > 1));
-    H.ents.zone = { x: at.x, z: at.z, r: MODES.zone.zoneR, owner: 0, cap: 0, prog: 0, contested: false, moveAt: H.now + MODES.zone.zoneMove, bank: 0 };
+    H.ents.zone = { x: at.x, z: at.z, r: H.world === "sim" ? MODES.zone.zoneR : Math.min(MODES.zone.zoneR, r1(spaceOf(H.set).radius * 0.3)), owner: 0, cap: 0, prog: 0, contested: false, moveAt: H.now + MODES.zone.zoneMove, bank: 0 };
     emit("zone", { op: "move", team: 0, x: r2(at.x), z: r2(at.z) });
     if (prev) say("zone_move");
   }
@@ -5514,8 +5628,7 @@ a.sh-link svg { flex: none; }
     { fov: 165, sight: 70, hear: 11, turn: 400, turnK: 13, settle: 0.42, memory: 9, lead: 0.8, track: 7, head: 0.12, cap: 0.82, strafe: 0.92, still: [0.15, 0.4], unsteady: 0.26, coverHp: 55, hold: [0.2, 0.9], hint: 0.75, repos: [4, 7] }
   ];
   var AR_SPEED = 2.2;
-  var AR_NEAR = 6;
-  var AR_FAR = 25;
+  var AR_BAND = 25;
   var AR_ROOM = 3.5;
   var AR_EASE = { react: 1.5, rest: 1.8, hit: 0.33, pellet: 0.5, flat: 10 };
   var CROWD = { sim: 0.4, ar: 1 };
@@ -5539,6 +5652,19 @@ a.sh-link svg { flex: none; }
   var ORIGIN = { x: 0, z: 0 };
   var api2 = null;
   var H2 = null;
+  var AR = SPACES.yard;
+  var arLim = SPACES.yard.radius;
+  var arPace = 1;
+  var arRoom = AR_ROOM;
+  function readSpace() {
+    AR = spaceOf(H2.set);
+    arPace = clamp(AR.fight / 12, 0.5, 1);
+    arRoom = Math.min(AR_ROOM, AR.near * 0.75);
+    const c = H2.centre || ORIGIN;
+    let out = 0;
+    for (const q of H2.players.values()) if (!q.bot && !q.away && finite(q)) out = Math.max(out, dist2(q.x, q.z, c.x, c.z));
+    arLim = Math.min(AR_RADIUS, AR.radius + out);
+  }
   var epoch = 1;
   var frame = 0;
   var searches = 0;
@@ -5563,7 +5689,7 @@ a.sh-link svg { flex: none; }
   var guarded = (q, now) => (q.guardUntil || 0) > now;
   var levelOf = (p) => clamp(Math.round(p.bot) || 1, 1, 3);
   var zoneNow = () => H2.set.mode === "zone" && H2.ents ? H2.ents.zone || null : null;
-  var run = (p, a) => (sim() ? RULES.walk * (WEAPONS[p.w] ? WEAPONS[p.w].move : 1) : AR_SPEED) * a.lvl.move;
+  var run = (p, a) => (sim() ? RULES.walk * (WEAPONS[p.w] ? WEAPONS[p.w].move : 1) : AR_SPEED * arPace) * a.lvl.move;
   var fight = (p, a) => run(p, a) * (sim() ? FIGHT_PACE : 0.55);
   var heading = (p, a) => a.speed > 0.5 ? wrap360(Math.atan2(a.vx, -a.vz) / DEG) : p.yaw;
   function bandOf(w) {
@@ -5901,10 +6027,10 @@ a.sh-link svg { flex: none; }
     a.target = id;
     a.visible = vis;
   }
-  var free = (x, z) => sim() ? !blocked("sim", x, z, 0.5) : dist2(x, z, (H2.centre || ORIGIN).x, (H2.centre || ORIGIN).z) < AR_RADIUS - 1;
+  var free = (x, z) => sim() ? !blocked("sim", x, z, 0.5) : dist2(x, z, (H2.centre || ORIGIN).x, (H2.centre || ORIGIN).z) < arLim - 1;
   function inPlay(x, z) {
     const A4 = ARENA, c = H2.centre || ORIGIN;
-    return sim() ? x > A4.minX + 0.6 && x < A4.maxX - 0.6 && z > A4.minZ + 0.6 && z < A4.maxZ - 0.6 : dist2(x, z, c.x, c.z) < AR_RADIUS - 0.5;
+    return sim() ? x > A4.minX + 0.6 && x < A4.maxX - 0.6 && z > A4.minZ + 0.6 && z < A4.maxZ - 0.6 : dist2(x, z, c.x, c.z) < arLim - 0.5;
   }
   function around(x, z, r0, r13) {
     for (let i = 0; i < 8; i++) {
@@ -5983,7 +6109,8 @@ a.sh-link svg { flex: none; }
       if (now - h3[i + 2] >= ROOT_T) q = i;
     }
     if (q < 0) return false;
-    for (i = (q + 3) % n; i !== a.ti; i = (i + 3) % n) if (dist2(h3[i], h3[i + 1], h3[q], h3[q + 1]) > ROOT_R) return false;
+    const still = sim() ? ROOT_R : ROOT_R * arPace;
+    for (i = (q + 3) % n; i !== a.ti; i = (i + 3) % n) if (dist2(h3[i], h3[i + 1], h3[q], h3[q + 1]) > still) return false;
     return true;
   }
   function breakAway(p, a, now) {
@@ -5993,17 +6120,17 @@ a.sh-link svg { flex: none; }
     a.inCover = false;
     a.standUntil = 0;
     for (let i = 0; i < 14; i++) {
-      const ang = rnd() * Math.PI * 2, r = rr(2, 6), x = p.x + Math.cos(ang) * r, z = p.z + Math.sin(ang) * r;
+      const ang = rnd() * Math.PI * 2, r = sim() ? rr(2, 6) : rr(Math.min(2, AR.near * 0.6), Math.min(6, AR.far * 0.6)), x = p.x + Math.cos(ang) * r, z = p.z + Math.sin(ang) * r;
       if (!free(x, z) || !clearWalk(H2.world, s.x, s.z, x, z)) continue;
       if (i < 8 && (hold && dist2(x, z, hold.x, hold.z) > (hold.r || 5) - 0.6 || f && !canSee(H2.world, x, z, f.x, f.z))) continue;
-      if (i < 12 && !sim() && personNear(x, z) < AR_ROOM + 1) continue;
+      if (i < 12 && !sim() && personNear(x, z) < arRoom + 1) continue;
       setGoal(a, x, z, "escape", now);
       a.path = [a.goal];
       a.wantPath = false;
       a.escapeUntil = now + 2.5;
       return;
     }
-    const g = randomOpen(H2.world, rnd, H2.centre || ORIGIN);
+    const g = randomOpen(H2.world, rnd, H2.centre || ORIGIN, sim() ? void 0 : Math.max(2, arLim - 1.5));
     setGoal(a, g.x, g.z, "escape", now);
     a.urgent = true;
     a.escapeUntil = now + 4;
@@ -6014,7 +6141,7 @@ a.sh-link svg { flex: none; }
       const person = ar && !q.bot && !q.away;
       if (q === p || !(q.alive || person) || !finite(q)) continue;
       let dx = p.x - q.x, dz = p.z - q.z;
-      const d2 = dx * dx + dz * dz, room = person ? AR_ROOM : ROOM;
+      const d2 = dx * dx + dz * dz, room = person ? arRoom : ROOM;
       if (d2 > room * room) continue;
       const d = Math.sqrt(d2), push = (room - d) / room * (person ? 5 : 2.2);
       if (d < 0.01) {
@@ -6052,7 +6179,7 @@ a.sh-link svg { flex: none; }
         z = p.z;
       }
     } else {
-      const c = H2.centre || ORIGIN, ox = x - c.x, oz = z - c.z, od = Math.hypot(ox, oz), lim = AR_RADIUS - 0.5;
+      const c = H2.centre || ORIGIN, ox = x - c.x, oz = z - c.z, od = Math.hypot(ox, oz), lim = arLim - 0.5;
       if (od > lim) {
         x = c.x + ox / od * lim;
         z = c.z + oz / od * lim;
@@ -6074,7 +6201,7 @@ a.sh-link svg { flex: none; }
       const f = foes[Math.floor(rnd() * foes.length) % foes.length];
       if (finite(f)) return around(f.x, f.z, 5, 13);
     }
-    return randomOpen(H2.world, rnd, H2.centre || ORIGIN);
+    return randomOpen(H2.world, rnd, H2.centre || ORIGIN, sim() ? void 0 : Math.max(2, arLim - 1.5));
   }
   function patrolStep(p, a, foes, now) {
     enter(a, "patrol");
@@ -6203,32 +6330,32 @@ a.sh-link svg { flex: none; }
   var holdsZone = (p, a, z) => a.seed < 0.7 || z.owner !== p.team;
   function zonePoint(p, a, z) {
     const ar = !sim(), r = Math.max(0.5, (z.r || 5) - (ar ? 0.5 : 1.1)), m = a.target ? a.mem.get(a.target) : null;
-    let pick2 = null, room = -1;
+    let pick3 = null, room = -1;
     for (let i = 0; i < 6; i++) {
       const ang = rnd() * Math.PI * 2, d = r * Math.sqrt(rnd()), x = z.x + Math.cos(ang) * d, zz = z.z + Math.sin(ang) * d;
       if (!free(x, zz) || dist2(x, zz, p.x, p.z) < 1.5) continue;
       if (ar) {
-        const clear2 = Math.min(personNear(x, zz), personNear((x + p.x) / 2, (zz + p.z) / 2), AR_NEAR);
+        const clear2 = Math.min(personNear(x, zz), personNear((x + p.x) / 2, (zz + p.z) / 2), AR.near);
         if (clear2 > room) {
           room = clear2;
-          pick2 = { x, z: zz };
+          pick3 = { x, z: zz };
         }
         continue;
       }
-      if (!pick2) pick2 = { x, z: zz };
+      if (!pick3) pick3 = { x, z: zz };
       if (!m || a.lvl.id < 2) break;
       if (!canSee(H2.world, x, zz, m.x, m.z)) {
-        pick2 = { x, z: zz };
+        pick3 = { x, z: zz };
         break;
       }
     }
-    return pick2 || collide(H2.world, z.x, z.z, 0.5);
+    return pick3 || collide(H2.world, z.x, z.z, 0.5);
   }
   function zoneStep(p, a, z, now) {
     enter(a, "objective");
     const r = z.r || 5, inside = dist2(p.x, p.z, z.x, z.z) < r - 0.4;
     const stale2 = a.goalKey !== "zone" || !a.goal || dist2(a.goal.x, a.goal.z, z.x, z.z) > r - 0.4;
-    const crowded2 = !sim() && !stale2 && now - a.goalAt > 0.8 && personNear(a.goal.x, a.goal.z) < AR_ROOM + 0.5;
+    const crowded2 = !sim() && !stale2 && now - a.goalAt > 0.8 && personNear(a.goal.x, a.goal.z) < arRoom + 0.5;
     if (stale2 || crowded2) {
       const g2 = zonePoint(p, a, z);
       setGoal(a, g2.x, g2.z, "zone", now);
@@ -6248,7 +6375,7 @@ a.sh-link svg { flex: none; }
     let best = null, least = 1e9;
     for (const d of H2.ents && H2.ents.drops || NONE) {
       const ground = d.state === "ground";
-      if (d.id === a.skipDrop || !ground && a.lvl.id < 2 || !sim() && personNear(d.x, d.z) < AR_ROOM + 1) continue;
+      if (d.id === a.skipDrop || !ground && a.lvl.id < 2 || !sim() && personNear(d.x, d.z) < arRoom + 1) continue;
       let reach = !ground ? 11 : d.kind === "health" && p.hp < 60 ? 34 : 18;
       if (a.visible) reach *= 0.45;
       const far = dist2(p.x, p.z, d.x, d.z);
@@ -6361,11 +6488,12 @@ a.sh-link svg { flex: none; }
     return best || f;
   }
   function arRange(a, idle2) {
-    if (idle2) return rr(10, 20);
-    if (H2.set.mode === "horde") return rr(AR_NEAR + 1, 12);
-    if (rnd() < 0.25) return rr(AR_NEAR + 1, AR_NEAR + 4);
-    const b = BANDS[a.fav], lo = clamp(b.lo, AR_NEAR + 2, 14);
-    return rr(lo, clamp(b.hi, lo + 3, AR_FAR - 5));
+    const near = AR.near + 0.5, span2 = AR.far - AR.near;
+    if (idle2) return rr(AR.fight, AR.far);
+    if (H2.set.mode === "horde") return rr(near, AR.fight + span2 * 0.15);
+    if (rnd() < 0.25) return rr(near, near + span2 * 0.2);
+    const b = BANDS[a.fav], k = AR.far / AR_BAND, lo = clamp(b.lo * k, near + span2 * 0.1, AR.fight);
+    return rr(lo, clamp(b.hi * k, lo + span2 * 0.2, AR.far - span2 * 0.1));
   }
   function orbitStep(p, a, foes, now) {
     enter(a, a.visible ? "engage" : "patrol");
@@ -6393,14 +6521,14 @@ a.sh-link svg { flex: none; }
     for (const q of H2.players.values()) {
       if (q.bot || q.away || !finite(q)) continue;
       const qd = dist2(p.x, p.z, q.x, q.z);
-      if (qd < AR_NEAR + 1 && qd > 0.01) {
-        const push = (AR_NEAR + 1 - qd) * 1.2;
+      if (qd < AR.near + 0.5 && qd > 0.01) {
+        const push = (AR.near + 0.5 - qd) * 1.2;
         vx += (p.x - q.x) / qd * push;
         vz += (p.z - q.z) / qd * push;
         pressed = true;
       }
     }
-    const ox = p.x - c.x, oz = p.z - c.z, od = Math.hypot(ox, oz), edge = AR_RADIUS - 4;
+    const ox = p.x - c.x, oz = p.z - c.z, od = Math.hypot(ox, oz), edge = arLim - Math.min(4, arLim * 0.12);
     if (od > edge) {
       const nx = ox / od, nz = oz / od, out = vx * nx + vz * nz;
       if (out > 0) {
@@ -6410,7 +6538,7 @@ a.sh-link svg { flex: none; }
       vx -= nx * (od - edge) / 4;
       vz -= nz * (od - edge) / 4;
     }
-    const n = Math.hypot(vx, vz) || 1, v = !pressed && a.visible && now - a.shotAt < 0.5 && d < AR_FAR - 2 ? fight(p, a) : run(p, a);
+    const n = Math.hypot(vx, vz) || 1, v = !pressed && a.visible && now - a.shotAt < 0.5 && d < AR.far ? fight(p, a) : run(p, a);
     want.vx = vx / n * v;
     want.vz = vz / n * v;
     a.lookYaw = bearing(p.x, p.z, hub.x, hub.z);
@@ -6776,6 +6904,7 @@ a.sh-link svg { flex: none; }
     frame++;
     searches = SEARCHES;
     tickLen = dt;
+    if (!sim()) readSpace();
     trackPlayers(dt, now);
     for (const p of H2.players.values()) if (p.bot) sense(p, now);
     for (const p of H2.players.values()) if (p.bot && p.ai) act(p, dt, now);
@@ -9371,14 +9500,14 @@ a.sh-link svg { flex: none; }
   }
   function createSensors(opts = {}) {
     const clock2 = opts.now || nowS;
-    const S10 = { ctx: null, gen: 0, camera: false, motion: false, gps: false, vision: false, mute: false };
+    const S11 = { ctx: null, gen: 0, camera: false, motion: false, gps: false, vision: false, mute: false };
     const M3 = noMotion(), motionWait = [], trail = makeTrail(), T5 = { yaw: 0, pitch: 0, roll: 0 };
     const C3 = { video: null, stream: null, track: null, err: "", opening: null, openGen: -1, retryAt: 0, lag: LAG_GUESS, lagKnown: false, watch: 0 };
     const P4 = { watch: null, refused: false, track: null, fix: null, err: "", wait: [] };
     const flick = makeFlick();
     function onOrient(e) {
       if (!Number.isFinite(e.alpha) || !Number.isFinite(e.beta) || !Number.isFinite(e.gamma)) return;
-      const now = clock2(), pose = cameraPose(e.alpha, e.beta, e.gamma, S10.ctx.View ? S10.ctx.View.screenAngle() : 0);
+      const now = clock2(), pose = cameraPose(e.alpha, e.beta, e.gamma, S11.ctx.View ? S11.ctx.View.screenAngle() : 0);
       const north = e.type === "deviceorientationabsolute" || e.absolute === true;
       if (!north) {
         fromStart(pose, e, now);
@@ -9429,11 +9558,11 @@ a.sh-link svg { flex: none; }
     }
     function follow3(pose, now) {
       trail.push(now, pose.yaw, pose.pitch, pose.roll);
-      if (flick.step(pose.pitch, now) && S10.ctx && S10.ctx.bus) S10.ctx.bus.emit("flick", {});
+      if (flick.step(pose.pitch, now) && S11.ctx && S11.ctx.bus) S11.ctx.bus.emit("flick", {});
       if (M3.live) return;
       M3.live = true;
       M3.err = "";
-      S10.mute = false;
+      S11.mute = false;
       wake2(motionWait);
     }
     const northKnown = (now) => M3.off != null && !(now - M3.refAt > HEADING_AGE && Math.abs(angDiff(M3.relYaw, M3.refYaw)) > HEADING_TURN);
@@ -9511,19 +9640,19 @@ a.sh-link svg { flex: none; }
         reply = await answer;
       } catch (e) {
       }
-      if (gen2 !== S10.gen) return;
+      if (gen2 !== S11.gen) return;
       listenMotion();
       if (!M3.live) await waitFor(motionWait, reply === "granted" ? MOTION_WAIT : MOTION_DOUBT);
-      if (M3.live || gen2 !== S10.gen) return;
+      if (M3.live || gen2 !== S11.gen) return;
       M3.err = reply === "granted" ? ERR.motionNone : ERR.motionDenied;
-      if (reply === "granted") S10.mute = true;
+      if (reply === "granted") S11.mute = true;
       else unlistenMotion();
     }
     const camLive = () => !!C3.track && C3.track.readyState === "live";
     function startCamera() {
       if (camLive()) return Promise.resolve();
-      if (!C3.opening || C3.openGen !== S10.gen) {
-        const gen2 = C3.openGen = S10.gen;
+      if (!C3.opening || C3.openGen !== S11.gen) {
+        const gen2 = C3.openGen = S11.gen;
         C3.opening = openCamera(gen2).then(() => {
           if (C3.openGen === gen2) C3.opening = null;
         });
@@ -9531,7 +9660,7 @@ a.sh-link svg { flex: none; }
       return C3.opening;
     }
     async function openCamera(gen2) {
-      const video2 = S10.ctx.dom && S10.ctx.dom.cam, media = navigator.mediaDevices;
+      const video2 = S11.ctx.dom && S11.ctx.dom.cam, media = navigator.mediaDevices;
       if (!allowed("camera")) {
         C3.err = ERR.viewer;
         return;
@@ -9542,13 +9671,13 @@ a.sh-link svg { flex: none; }
       }
       try {
         const stream = await rearCamera(media);
-        if (gen2 !== S10.gen) {
+        if (gen2 !== S11.gen) {
           release(stream);
           return;
         }
         attach(video2, stream);
       } catch (e) {
-        if (gen2 === S10.gen) C3.err = camError(e);
+        if (gen2 === S11.gen) C3.err = camError(e);
       }
     }
     async function rearCamera(media) {
@@ -9632,12 +9761,12 @@ a.sh-link svg { flex: none; }
       reviveCamera();
     }
     function reviveCamera() {
-      if (!S10.camera || camLive() || document.hidden || clock2() < C3.retryAt) return;
+      if (!S11.camera || camLive() || document.hidden || clock2() < C3.retryAt) return;
       C3.retryAt = clock2() + CAM_RETRY;
       startCamera();
     }
     function onShow() {
-      if (document.hidden || !S10.ctx) return;
+      if (document.hidden || !S11.ctx) return;
       if (!camLive()) reviveCamera();
       else if (C3.video && C3.video.paused) play2(C3.video);
     }
@@ -9715,22 +9844,22 @@ a.sh-link svg { flex: none; }
       if (P4.watch != null && !P4.fix && !P4.err) await waitFor(P4.wait, await locationGranted() ? GPS_SETTLE : GPS_WAIT);
     }
     function wantVision() {
-      const role = S10.ctx.G.role;
-      if (V.state === "off" && camLive() && (S10.vision || role === "host" || role === "guest")) V.start(C3.video);
+      const role = S11.ctx.G.role;
+      if (V.state === "off" && camLive() && (S11.vision || role === "host" || role === "guest")) V.start(C3.video);
     }
     function watching() {
-      const G6 = S10.ctx.G;
+      const G6 = S11.ctx.G;
       if (G6.phase !== "play" && G6.phase !== "countdown") return false;
       for (const q of G6.players.values()) if (q.foe && !q.bot && !q.isMe) return true;
       return false;
     }
     function trouble() {
-      if (S10.camera && !camLive() && C3.err) return C3.err;
-      if (S10.motion && !M3.live && M3.err) return M3.err;
-      return S10.gps ? P4.err : "";
+      if (S11.camera && !camLive() && C3.err) return C3.err;
+      if (S11.motion && !M3.live && M3.err) return M3.err;
+      return S11.gps ? P4.err : "";
     }
     function publish2(now, looking) {
-      const p = S10.ctx.G.pose, fix = P4.fix && now - P4.fix.t <= FIX_AGE ? P4.fix : null, cam2 = camLive(), video2 = C3.video;
+      const p = S11.ctx.G.pose, fix = P4.fix && now - P4.fix.t <= FIX_AGE ? P4.fix : null, cam2 = camLive(), video2 = C3.video;
       p.ok = M3.live;
       if (M3.live) {
         p.yaw = M3.yaw;
@@ -9747,7 +9876,7 @@ a.sh-link svg { flex: none; }
       p.lag = cam2 ? C3.lag : 0;
       if (cam2 && video2 && video2.videoWidth > 0 && video2.videoHeight > 0) {
         const r = video2.videoWidth / video2.videoHeight;
-        p.camAspect = S10.ctx.View && S10.ctx.View.rot ? 1 / r : r;
+        p.camAspect = S11.ctx.View && S11.ctx.View.rot ? 1 / r : r;
       }
       const seeing = cam2 && looking && (V.state === "on" || V.force !== null);
       p.vision = V.state;
@@ -9757,8 +9886,8 @@ a.sh-link svg { flex: none; }
     }
     const touchDevice = () => navigator.maxTouchPoints > 0 || "ontouchstart" in window;
     function init2(ctx7) {
-      const first = !S10.ctx;
-      S10.ctx = ctx7;
+      const first = !S11.ctx;
+      S11.ctx = ctx7;
       if (!first || !hasWindow()) return;
       document.addEventListener("visibilitychange", onShow);
     }
@@ -9773,28 +9902,28 @@ a.sh-link svg { flex: none; }
       return {
         secure: window.isSecureContext === true,
         camera: !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia) && allowed("camera"),
-        motion: M3.live || !S10.mute && !!window.DeviceOrientationEvent && touchDevice() && allowed("gyroscope") && allowed("accelerometer"),
+        motion: M3.live || !S11.mute && !!window.DeviceOrientationEvent && touchDevice() && allowed("gyroscope") && allowed("accelerometer"),
         gps: !!navigator.geolocation && allowed("geolocation"),
         embedded: embedded2
       };
     }
     async function prep(want2) {
       const ask = { camera: !!(want2 && want2.camera), motion: !!(want2 && want2.motion), gps: !!(want2 && want2.gps), vision: !!(want2 && want2.vision) };
-      if (!S10.ctx || !hasWindow()) return { camera: false, motion: false, gps: false, errors: [ERR.failed] };
+      if (!S11.ctx || !hasWindow()) return { camera: false, motion: false, gps: false, errors: [ERR.failed] };
       const answer = ask.motion ? askMotion() : "granted";
-      const gen2 = S10.gen;
-      S10.camera = S10.camera || ask.camera;
-      S10.motion = S10.motion || ask.motion;
-      S10.gps = S10.gps || ask.gps;
-      S10.vision = S10.vision || ask.vision;
+      const gen2 = S11.gen;
+      S11.camera = S11.camera || ask.camera;
+      S11.motion = S11.motion || ask.motion;
+      S11.gps = S11.gps || ask.gps;
+      S11.vision = S11.vision || ask.vision;
       try {
         if (window.isSecureContext !== true) refuseAll(ask);
         else {
           if (ask.motion) await startMotion(answer, gen2);
-          if (ask.camera && gen2 === S10.gen) await startCamera();
-          if (ask.gps && gen2 === S10.gen) await startGps();
-          if (gen2 === S10.gen && camLive() && V.state === "failed" && (S10.vision || S10.ctx.G.role === "host" || S10.ctx.G.role === "guest")) V.start(C3.video);
-          if (gen2 === S10.gen) wantVision();
+          if (ask.camera && gen2 === S11.gen) await startCamera();
+          if (ask.gps && gen2 === S11.gen) await startGps();
+          if (gen2 === S11.gen && camLive() && V.state === "failed" && (S11.vision || S11.ctx.G.role === "host" || S11.ctx.G.role === "guest")) V.start(C3.video);
+          if (gen2 === S11.gen) wantVision();
         }
       } catch (e) {
         return report3(ask, [ERR.failed]);
@@ -9819,9 +9948,9 @@ a.sh-link svg { flex: none; }
       return out;
     }
     function stop() {
-      S10.gen++;
-      S10.camera = S10.motion = S10.gps = S10.vision = false;
-      if (!S10.ctx || !hasWindow()) return;
+      S11.gen++;
+      S11.camera = S11.motion = S11.gps = S11.vision = false;
+      if (!S11.ctx || !hasWindow()) return;
       V.stop();
       dropCamera();
       C3.err = "";
@@ -9830,11 +9959,11 @@ a.sh-link svg { flex: none; }
       publish2(clock2(), false);
     }
     function update2(dt, now) {
-      if (!S10.ctx) return;
+      if (!S11.ctx) return;
       stepPose(now);
       wantVision();
       const looking = watching();
-      if (looking) V.update(clock2(), S10.ctx.R && S10.ctx.R.camZoom || 1);
+      if (looking) V.update(clock2(), S11.ctx.R && S11.ctx.R.camZoom || 1);
       publish2(now, looking);
     }
     return { init: init2, support: support2, prep, stop, update: update2 };
@@ -11771,8 +11900,8 @@ void main() {
   var rotUV = (r) => [r[0], r[1], r[0], r[3], r[2], r[3], r[2], r[1]];
   var CONT_ROWS = { 0: [0], 1: [1], 6: [2], 7: [3], 12: [3], 13: [0], 22: [1], 23: [0], 30: [2, 0], 31: [1, 3] };
   function buildContainer(b) {
-    const units = b.h > 3.2 ? Math.round(b.h / 2.6) : 1, uh = b.h / units, S10 = sides(b), lo = b.w >= b.d ? 0 : 1, m = B.cont;
-    const len = S10[lo].len, wid = S10[lo + 1].len, pw = 0.15, rb = 0.16, rt = 0.11, cd = 0.02, cdeep = 0.045, mirrored = b.id & 1;
+    const units = b.h > 3.2 ? Math.round(b.h / 2.6) : 1, uh = b.h / units, S11 = sides(b), lo = b.w >= b.d ? 0 : 1, m = B.cont;
+    const len = S11[lo].len, wid = S11[lo + 1].len, pw = 0.15, rb = 0.16, rt = 0.11, cd = 0.02, cdeep = 0.045, mirrored = b.id & 1;
     const rows = CONT_ROWS[b.id] || [(b.id >> 1) % 4];
     for (let k = 0; k < units; k++) {
       const y0 = k * uh, y1 = y0 + uh, row = rows[k % rows.length], Lv = LIVERY[row], [v0, v1] = contV(row);
@@ -11796,14 +11925,14 @@ void main() {
         corr(m, inset(F, cd), pw, L2 - pw, y0 + rb, y1 - rt, cdeep, uf, vf, WHITE);
       };
       for (const i of [lo, lo + 2]) {
-        const F = S10[i].F;
+        const F = S11[i].F;
         corrSide(F, len, (s) => 1 - (len - s) / 12.2);
         if (len < 7) for (const o of [-1.05, 1.05]) sticker(F, "dark", len / 2 + o - 0.18, len / 2 + o + 0.18, y0 + 0.03, y0 + 0.13, [1, 1, 1, 0.92]);
       }
       const doorI = (lo + (mirrored ? 3 : 1)) % 4, backI = (doorI + 2) % 4;
-      corrSide(S10[backI].F, wid, (s) => s / 12.2);
+      corrSide(S11[backI].F, wid, (s) => s / 12.2);
       {
-        const F = S10[doorI].F, dd = 0.055, mid = wid / 2, ya = y0 + rb, yb = y1 - rt, base = mul(hex(Lv.base), 1.7), lowc = mul(base, 0.7);
+        const F = S11[doorI].F, dd = 0.055, mid = wid / 2, ya = y0 + rb, yb = y1 - rt, base = mul(hex(Lv.base), 1.7), lowc = mul(base, 0.7);
         frame2(F, wid, (s) => s / 12.2, dd + 0.012);
         panel(m, F, mid - 0.012, mid + 0.012, ya, yb, dd + 0.012, [0.01, PLAIN_V[0], 0.012, PLAIN_V[1]], [0.05, 0.05, 0.05]);
         for (let leaf = 0; leaf < 2; leaf++) {
@@ -11940,10 +12069,10 @@ void main() {
   }
   var CRATE_TEXT = ["PT-2 CELLS", "VISOR SPARES", "TAG VESTS", "BEACON KIT", "DRONE PARTS", "RANGE STORES", "LENS KIT", "FIELD RADIO"];
   function buildCrate(b, rng2) {
-    const S10 = sides(b), h3 = b.h, bw = 0.085, ins = 0.022, m = B.wood, R0 = WOOD.boards, pu = (R0[2] - R0[0]) / 2.4, tone2 = 0.62 + rng2() * 0.2, col = [tone2, tone2 * 0.99, tone2 * 0.97];
+    const S11 = sides(b), h3 = b.h, bw = 0.085, ins = 0.022, m = B.wood, R0 = WOOD.boards, pu = (R0[2] - R0[0]) / 2.4, tone2 = 0.62 + rng2() * 0.2, col = [tone2, tone2 * 0.99, tone2 * 0.97];
     const dk = mul(col, 0.74), strip = () => WOOD.plank(Math.floor(rng2() * 6));
     const cut = (r, l) => [r[0], r[1], r[0] + (r[2] - r[0]) * Math.min(1, l / 2.4), r[3]];
-    S10.forEach(({ F, len }, i) => {
+    S11.forEach(({ F, len }, i) => {
       const uo2 = R0[0] + rng2() * Math.max(0, 2.4 - len) * pu, vo2 = R0[1] + rng2() * Math.max(0, 2.4 - h3) * pu, low = mul(col, 0.66);
       quad(m, F.pt(0, 0, ins), F.pt(len, 0, ins), F.pt(len, h3, ins), F.pt(0, h3, ins), [uo2, vo2, uo2 + len * pu, vo2 + h3 * pu], [low, low, col, col]);
       slab(m, F, 0, len, 0, bw, ins, cut(strip(), len), mul(dk, 0.8));
@@ -11978,11 +12107,11 @@ void main() {
     lid(b.x - bw / 2, z0 + bw, b.x + bw / 2, z1 - bw, 0);
   }
   function buildWall(b, rng2) {
-    const x0 = b.x - b.w / 2, x1 = b.x + b.w / 2, z0 = b.z - b.d / 2, z1 = b.z + b.d / 2, cap = 0.07, tall = b.h > 2, S10 = sides(b);
+    const x0 = b.x - b.w / 2, x1 = b.x + b.w / 2, z0 = b.z - b.d / 2, z1 = b.z + b.d / 2, cap = 0.07, tall = b.h > 2, S11 = sides(b);
     const tone2 = 0.92 + rng2() * 0.12, col = [tone2, tone2, tone2 * 0.98];
     box(B.cinder, x0, 0, z0, x1, b.h - cap, z1, col, { s: 3.2, skip: "Yy", grad: [0.6, 1] });
     box(B.conc, x0, b.h - cap, z0, x1, b.h, z1, mul(C.conc, 0.86), { s: 2.56, skip: "y" });
-    S10.forEach(({ F, len }, i) => {
+    S11.forEach(({ F, len }, i) => {
       if (len < 1) return;
       for (let k = 0; k < len * 0.9; k++) {
         const s = 0.2 + rng2() * (len - 0.5), w = 0.16 + rng2() * 0.2, l = Math.min(b.h - cap - 0.1, 0.5 + rng2() * 1.3);
@@ -11999,8 +12128,8 @@ void main() {
     });
   }
   function buildPlywood(b, rng2) {
-    const S10 = sides(b), lo = b.w >= b.d ? 0 : 1, len = S10[lo].len, thick = S10[lo + 1].len, h3 = b.h, m = B.wood, sheet2 = 0.02, mirrored = b.id & 1;
-    const front = S10[mirrored ? (lo + 0) % 4 : (lo + 2) % 4].F, back = S10[mirrored ? (lo + 2) % 4 : (lo + 0) % 4].F, n = Math.max(1, Math.round(len / 1.4)), sw = len / n;
+    const S11 = sides(b), lo = b.w >= b.d ? 0 : 1, len = S11[lo].len, thick = S11[lo + 1].len, h3 = b.h, m = B.wood, sheet2 = 0.02, mirrored = b.id & 1;
+    const front = S11[mirrored ? (lo + 0) % 4 : (lo + 2) % 4].F, back = S11[mirrored ? (lo + 2) % 4 : (lo + 0) % 4].F, n = Math.max(1, Math.round(len / 1.4)), sw = len / n;
     const tim = (i) => WOOD.plank(6 + i % 2), col = [0.9, 0.9, 0.9];
     for (let i = 0; i < n; i++) {
       const tone2 = 0.9 + rng2() * 0.14;
@@ -12032,12 +12161,12 @@ void main() {
     return c;
   }
   function buildTower(b) {
-    const S10 = sides(b), x0 = b.x - b.w / 2, x1 = b.x + b.w / 2, z0 = b.z - b.d / 2, z1 = b.z + b.d / 2, mirrored = b.id & 1;
+    const S11 = sides(b), x0 = b.x - b.w / 2, x1 = b.x + b.w / 2, z0 = b.z - b.d / 2, z1 = b.z + b.d / 2, mirrored = b.id & 1;
     const foot = 0.2, deckY = 3.4, deckT = 0.1, leg = 0.14, clad = 0.11, cabY = deckY + deckT, cabTop = b.h - 0.2, roofT = 0.12, oh = 0.4;
     const pm = B.paint, fc = C.frame, mt = (a, bb) => [a / 0.8, 0, bb / 0.8, 0.3];
     box(B.conc, x0, 0, z0, x1, foot, z1, mul(C.conc, 0.9), { s: 2.56, skip: "y", grad: [0.68, 1] });
     const girts = [foot, 1.26, 2.32, deckY - 0.1];
-    S10.forEach(({ F, len }, i) => {
+    S11.forEach(({ F, len }, i) => {
       for (const [sa, sb] of [[0, leg], [len - leg, len]]) panel(pm, F, sa, sb, foot, deckY, 0, mt(sa, sb), [mul(fc, 0.7), mul(fc, 0.7), fc, fc]);
       quad(pm, F.pt(leg, foot, 0), F.pt(leg, deckY, 0), F.pt(leg, deckY, clad), F.pt(leg, foot, clad), mt(0, 0.1), mul(fc, 0.6), F.pt(leg - 1, 1, 0.05));
       quad(pm, F.pt(len - leg, foot, 0), F.pt(len - leg, deckY, 0), F.pt(len - leg, deckY, clad), F.pt(len - leg, foot, clad), mt(0, 0.1), mul(fc, 0.6), F.pt(len - leg + 1, 1, 0.05));
@@ -12113,7 +12242,7 @@ void main() {
   }
   function buildGate(F, s0, s1, team) {
     const H3 = ARENA.wallH, gh = 3.3, dd = 0.07, tc = TEAMC[team], tl = hex(tc), grey = hex(9146259);
-    const paint = [tl[0] * 0.5 + grey[0] * 0.2, tl[1] * 0.5 + grey[1] * 0.2, tl[2] * 0.5 + grey[2] * 0.2], hi = mul(paint, 2.3), lo = mul(paint, 1.5);
+    const paint2 = [tl[0] * 0.5 + grey[0] * 0.2, tl[1] * 0.5 + grey[1] * 0.2, tl[2] * 0.5 + grey[2] * 0.2], hi = mul(paint2, 2.3), lo = mul(paint2, 1.5);
     panel(B.conc, F, s0, s1, gh, H3 - 0.1, 0, [s0 / 2.56, gh / 2.56, s1 / 2.56, H3 / 2.56], mul(C.conc, 0.8));
     reveal(B.conc, F, s0, s1, 0, gh, 0, dd + 0.03, [0, 0, 0.1, 0.1], mul(C.conc, 0.5));
     const G6 = inset(F, dd), fr = 0.14, mid = (s0 + s1) / 2, mt = [0, 0, 2, 0.3];
@@ -12347,8 +12476,8 @@ void main() {
     }
   }
   function plainContainer(x, y, z, alongX, row, tone2) {
-    const hw = alongX ? 6.1 : 1.25, hd = alongX ? 1.25 : 6.1, [v0, v1] = contV(row), c = [tone2, tone2, tone2], S10 = sides({ x, z, w: hw * 2, d: hd * 2 });
-    S10.forEach(({ F, len }) => {
+    const hw = alongX ? 6.1 : 1.25, hd = alongX ? 1.25 : 6.1, [v0, v1] = contV(row), c = [tone2, tone2, tone2], S11 = sides({ x, z, w: hw * 2, d: hd * 2 });
+    S11.forEach(({ F, len }) => {
       const u0 = len > 3 ? 0 : 0.02, u1 = len > 3 ? 1 : 0.2;
       quad(B.cont, F.pt(0, y, 0), F.pt(len, y, 0), F.pt(len, y + 2.6, 0), F.pt(0, y + 2.6, 0), [u0, v0, u1, v1], [mul(c, 0.7), mul(c, 0.7), c, c]);
     });
@@ -14973,13 +15102,13 @@ void main() {
     }
     return ORIENT[plane];
   }
-  function ringSoup(rings, S10, capA, capB) {
-    const R4 = rings.length, pt = new Float32Array(R4 * S10 * 3), tri2 = [];
+  function ringSoup(rings, S11, capA, capB) {
+    const R4 = rings.length, pt = new Float32Array(R4 * S11 * 3), tri2 = [];
     for (let i = 0; i < R4; i++) {
       const g = rings[i], e = 2 / (g.pw || 2);
-      for (let j = 0; j < S10; j++) {
-        const a = j / S10 * Math.PI * 2, cs = Math.cos(a), sn = Math.sin(a);
-        const fx = Math.sign(cs) * Math.pow(Math.abs(cs), e) * g.rx, fz = Math.sign(sn) * Math.pow(Math.abs(sn), e) * g.rz, o = (i * S10 + j) * 3;
+      for (let j = 0; j < S11; j++) {
+        const a = j / S11 * Math.PI * 2, cs = Math.cos(a), sn = Math.sin(a);
+        const fx = Math.sign(cs) * Math.pow(Math.abs(cs), e) * g.rx, fz = Math.sign(sn) * Math.pow(Math.abs(sn), e) * g.rz, o = (i * S11 + j) * 3;
         pt[o] = g.c.x + g.ex.x * fx + g.ez.x * fz;
         pt[o + 1] = g.c.y + g.ex.y * fx + g.ez.y * fz;
         pt[o + 2] = g.c.z + g.ex.z * fx + g.ez.z * fz;
@@ -14988,15 +15117,15 @@ void main() {
     const put5 = (a, b, c) => {
       for (const k of [a, b, c]) tri2.push(pt[k * 3], pt[k * 3 + 1], pt[k * 3 + 2]);
     };
-    for (let i = 0; i < R4 - 1; i++) for (let j = 0; j < S10; j++) {
-      const a = i * S10 + j, b = i * S10 + (j + 1) % S10, c = (i + 1) * S10 + (j + 1) % S10, d = (i + 1) * S10 + j;
+    for (let i = 0; i < R4 - 1; i++) for (let j = 0; j < S11; j++) {
+      const a = i * S11 + j, b = i * S11 + (j + 1) % S11, c = (i + 1) * S11 + (j + 1) % S11, d = (i + 1) * S11 + j;
       put5(a, c, b);
       put5(a, d, c);
     }
     const fan = (i, flip) => {
       const g = rings[i];
-      for (let j = 0; j < S10; j++) {
-        const a = i * S10 + (flip ? (j + 1) % S10 : j), b = i * S10 + (flip ? j : (j + 1) % S10);
+      for (let j = 0; j < S11; j++) {
+        const a = i * S11 + (flip ? (j + 1) % S11 : j), b = i * S11 + (flip ? j : (j + 1) % S11);
         tri2.push(g.c.x, g.c.y, g.c.z, pt[a * 3], pt[a * 3 + 1], pt[a * 3 + 2], pt[b * 3], pt[b * 3 + 1], pt[b * 3 + 2]);
       }
     };
@@ -15052,7 +15181,7 @@ void main() {
       return this;
     }
     bake(src, m, surf, o) {
-      const S10 = SURF[surf], nv = src.length / 3, e = m.elements;
+      const S11 = SURF[surf], nv = src.length / 3, e = m.elements;
       let pos = new Float32Array(src.length), wear2 = o.wear || null, uvIn = o.uv || null;
       for (let i = 0; i < src.length; i += 3) {
         const x = src[i], y = src[i + 1], z = src[i + 2];
@@ -15074,15 +15203,15 @@ void main() {
       const nrm = creaseNormals(pos, fn, Math.cos((o.crease === void 0 ? 55 : o.crease) * DEG), faceW);
       const uv = uvIn ? new Float32Array(uvIn) : boxUV(pos, fn);
       const col = new Float32Array(nv * 3), srf = new Float32Array(nv * 4);
-      const c = S10.lin || (S10.lin = linear(S10.c)), j = 1 + (this.rng() - 0.5) * (o.jitter === void 0 ? 0.1 : o.jitter);
-      const mb = S10.mask === 1 ? 1 : 0, ma = S10.mask === 2 ? 1 : 0;
+      const c = S11.lin || (S11.lin = linear(S11.c)), j = 1 + (this.rng() - 0.5) * (o.jitter === void 0 ? 0.1 : o.jitter);
+      const mb = S11.mask === 1 ? 1 : 0, ma = S11.mask === 2 ? 1 : 0;
       for (let v = 0; v < nv; v++) {
-        const w = wear2 ? wear2[v] * S10.wear : 0, lift = S10.mask ? 1 + w * 0.45 : 1;
-        col[v * 3] = lerp(c[0] * j * lift, 0.42, S10.mask ? 0 : w * 0.16);
-        col[v * 3 + 1] = lerp(c[1] * j * lift, 0.43, S10.mask ? 0 : w * 0.16);
-        col[v * 3 + 2] = lerp(c[2] * j * lift, 0.45, S10.mask ? 0 : w * 0.16);
-        srf[v * 4] = S10.r * (1 - w * 0.35);
-        srf[v * 4 + 1] = S10.m;
+        const w = wear2 ? wear2[v] * S11.wear : 0, lift = S11.mask ? 1 + w * 0.45 : 1;
+        col[v * 3] = lerp(c[0] * j * lift, 0.42, S11.mask ? 0 : w * 0.16);
+        col[v * 3 + 1] = lerp(c[1] * j * lift, 0.43, S11.mask ? 0 : w * 0.16);
+        col[v * 3 + 2] = lerp(c[2] * j * lift, 0.45, S11.mask ? 0 : w * 0.16);
+        srf[v * 4] = S11.r * (1 - w * 0.35);
+        srf[v * 4 + 1] = S11.m;
         srf[v * 4 + 2] = mb * (1 - w * 0.05);
         srf[v * 4 + 3] = ma;
       }
@@ -15654,25 +15783,25 @@ float vmNoise( vec3 x ) {
     m.blendDstAlpha = THREE.OneFactor;
     return m;
   }
-  function materialSet(S10, skinId, tintHex) {
-    const skin = skinUniforms(skinId), q = S10.R.quality;
+  function materialSet(S11, skinId, tintHex) {
+    const skin = skinUniforms(skinId), q = S11.R.quality;
     WHITE2 = WHITE2 || new THREE.Color(1, 1, 1);
-    const grain2 = { roughnessMap: S10.tex.grain, bumpMap: q > 0 ? S10.tex.grain : null, bumpScale: 6e-5, envMap: S10.R.env || null };
+    const grain2 = { roughnessMap: S11.tex.grain, bumpMap: q > 0 ? S11.tex.grain : null, bumpScale: 6e-5, envMap: S11.R.env || null };
     const set = {
       skin,
       pbr: pbrMaterial(skin, grain2),
       hand: pbrMaterial(skin, { ...grain2, bumpScale: 1e-4, morphTargets: true, morphNormals: true }),
-      decal: pbrMaterial(skin, { map: S10.tex.decal, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, envMap: S10.R.env || null, opacity: 0.86 }, true),
-      glass: new THREE.MeshStandardMaterial({ color: 859174, roughness: 0.03, metalness: 0.9, transparent: true, opacity: 0.3, depthWrite: false, envMap: S10.R.env || null, envMapIntensity: 2.2, side: THREE.DoubleSide }),
+      decal: pbrMaterial(skin, { map: S11.tex.decal, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, envMap: S11.R.env || null, opacity: 0.86 }, true),
+      glass: new THREE.MeshStandardMaterial({ color: 859174, roughness: 0.03, metalness: 0.9, transparent: true, opacity: 0.3, depthWrite: false, envMap: S11.R.env || null, envMapIntensity: 2.2, side: THREE.DoubleSide }),
       glow: new THREE.MeshBasicMaterial({ color: 16777215, toneMapped: false }),
       heat: additive(new THREE.MeshBasicMaterial({ color: 0, toneMapped: false, transparent: true, depthWrite: false })),
-      add: additive(new THREE.MeshBasicMaterial({ map: S10.tex.fx, transparent: true, depthWrite: false, toneMapped: false, side: THREE.DoubleSide })),
-      halo: additive(new THREE.MeshBasicMaterial({ map: S10.tex.fx, transparent: true, depthWrite: false, toneMapped: false, side: THREE.DoubleSide })),
-      flash: additive(new THREE.MeshBasicMaterial({ map: S10.tex.fx, transparent: true, depthWrite: false, toneMapped: false, side: THREE.DoubleSide })),
+      add: additive(new THREE.MeshBasicMaterial({ map: S11.tex.fx, transparent: true, depthWrite: false, toneMapped: false, side: THREE.DoubleSide })),
+      halo: additive(new THREE.MeshBasicMaterial({ map: S11.tex.fx, transparent: true, depthWrite: false, toneMapped: false, side: THREE.DoubleSide })),
+      flash: additive(new THREE.MeshBasicMaterial({ map: S11.tex.fx, transparent: true, depthWrite: false, toneMapped: false, side: THREE.DoubleSide })),
       lamp: new THREE.MeshBasicMaterial({ color: 16777215, toneMapped: false }),
       pip: new THREE.MeshBasicMaterial({ color: new THREE.Color(1.4, 0.86, 0.2), toneMapped: false }),
       // upgrade bars: lit amber
-      pipGlow: additive(new THREE.MeshBasicMaterial({ map: S10.tex.fx, color: new THREE.Color(0.5, 0.3, 0.07), transparent: true, depthWrite: false, toneMapped: false, side: THREE.DoubleSide }))
+      pipGlow: additive(new THREE.MeshBasicMaterial({ map: S11.tex.fx, color: new THREE.Color(0.5, 0.3, 0.07), transparent: true, depthWrite: false, toneMapped: false, side: THREE.DoubleSide }))
     };
     if (tintHex !== void 0) setTint(set, tintHex);
     for (const k of FADE_MATS) {
@@ -16770,6 +16899,8 @@ float vmNoise( vec3 x ) {
     }
     return g.t;
   }
+  var AR_HIP = [0.02, -0.035, 0];
+  var NO_HIP = [0, 0, 0];
   function poseRig(gun2, self, now, gdT) {
     const d = gun2.def, dbg = Viewmodel._dbg.pose;
     if (dbg) {
@@ -16782,7 +16913,8 @@ float vmNoise( vec3 x ) {
     A2.ads = a;
     A2.adsRaw = clamp(self.ads || 0, 0, 1) * (1 - rl);
     const cam2 = S3.R.viewCam, edge = lerp(1, clamp((cam2.aspect || 2.16) / 2.164, 0.72, 1.12), 0.6);
-    let px2 = lerp(hip.p[0] * edge, -s[0], a), py = lerp(hip.p[1], -s[1], a) - Math.sin(a * Math.PI) * 0.01, pz = lerp(hip.p[2], -d.relief - s[2], a);
+    const held2 = S3.G && S3.G.world === "ar" ? AR_HIP : NO_HIP;
+    let px2 = lerp((hip.p[0] + held2[0]) * edge, -s[0], a), py = lerp(hip.p[1] + held2[1], -s[1], a) - Math.sin(a * Math.PI) * 0.01, pz = lerp(hip.p[2] + held2[2], -d.relief - s[2], a);
     let rx = hip.r[0] * (1 - a), ry = hip.r[1] * (1 - a), rz = hip.r[2] * (1 - a) - Math.sin(a * Math.PI) * 3.5;
     if (rl > 5e-4) {
       const q = d.reload.pose;
@@ -17012,6 +17144,7 @@ float vmNoise( vec3 x ) {
     /** Test and demo hooks: a fixed rig pose, model facts, a row of finishes. Not used by the game. */
     _dbg: {
       pose: null,
+      arHip: AR_HIP,
       info(w) {
         const g = ensureGun(w), mv = new THREE.Vector3();
         if (S3.cur) muzzleView(mv);
@@ -19457,28 +19590,28 @@ void main() {
     return c;
   }
   function paintSolidAtlas() {
-    const S10 = 256, ca = mkCanvas(S10 * 4, S10 * 2), cr = mkCanvas(S10 * 4, S10 * 2), A4 = ca.getContext("2d"), M3 = cr.getContext("2d");
+    const S11 = 256, ca = mkCanvas(S11 * 4, S11 * 2), cr = mkCanvas(S11 * 4, S11 * 2), A4 = ca.getContext("2d"), M3 = cr.getContext("2d");
     const rng2 = makeRng(4242), rn = (a, b) => a + (b - a) * rng2();
     const rm = (wear2, rough, metal) => "rgb(" + Math.round(wear2 * 255) + "," + Math.round(rough * 255) + "," + Math.round(metal * 255) + ")";
     const cell = (i, albedo, rough, metal, fn) => {
       for (const c of [A4, M3]) {
         c.save();
         c.beginPath();
-        c.rect(i % 4 * S10, (i >> 2) * S10, S10, S10);
+        c.rect(i % 4 * S11, (i >> 2) * S11, S11, S11);
         c.clip();
-        c.translate(i % 4 * S10, (i >> 2) * S10);
+        c.translate(i % 4 * S11, (i >> 2) * S11);
       }
       A4.fillStyle = albedo;
-      A4.fillRect(0, 0, S10, S10);
+      A4.fillRect(0, 0, S11, S11);
       M3.fillStyle = rm(0, rough, metal);
-      M3.fillRect(0, 0, S10, S10);
+      M3.fillRect(0, 0, S11, S11);
       fn();
       A4.restore();
       M3.restore();
     };
     const blotch2 = (n, amt) => {
       for (let i = 0; i < n; i++) {
-        const x = rn(0, S10), y = rn(0, S10), r = rn(12, 52), v = rng2() < 0.5 ? 0 : 255, g = A4.createRadialGradient(x, y, 0, x, y, r);
+        const x = rn(0, S11), y = rn(0, S11), r = rn(12, 52), v = rng2() < 0.5 ? 0 : 255, g = A4.createRadialGradient(x, y, 0, x, y, r);
         g.addColorStop(0, "rgba(" + v + "," + v + "," + v + "," + amt + ")");
         g.addColorStop(1, "rgba(" + v + "," + v + "," + v + ",0)");
         A4.fillStyle = g;
@@ -19488,12 +19621,12 @@ void main() {
     const grain2 = (n, amt) => {
       for (let i = 0; i < n; i++) {
         A4.fillStyle = "rgba(" + (rng2() < 0.5 ? "0,0,0," : "255,255,255,") + amt + ")";
-        A4.fillRect(rn(0, S10), rn(0, S10), rn(1, 2.5), rn(1, 2.5));
+        A4.fillRect(rn(0, S11), rn(0, S11), rn(1, 2.5), rn(1, 2.5));
       }
     };
     const scratches = (n, wear2, rough, metal) => {
       for (let i = 0; i < n; i++) {
-        const x = rn(0, S10), y = rn(0, S10), a = rn(-0.5, 0.5) + (rng2() < 0.3 ? 1.4 : 0), l = rn(14, 90);
+        const x = rn(0, S11), y = rn(0, S11), a = rn(-0.5, 0.5) + (rng2() < 0.3 ? 1.4 : 0), l = rn(14, 90);
         for (const c of [A4, M3]) {
           c.beginPath();
           c.moveTo(x, y);
@@ -19509,13 +19642,13 @@ void main() {
     const edgeWear = (n, depth) => {
       M3.strokeStyle = rm(0.55, 0.42, 0.7);
       M3.lineWidth = 3;
-      M3.strokeRect(1, 1, S10 - 2, S10 - 2);
+      M3.strokeRect(1, 1, S11 - 2, S11 - 2);
       A4.strokeStyle = "rgba(255,255,255,0.3)";
       A4.lineWidth = 3;
-      A4.strokeRect(1, 1, S10 - 2, S10 - 2);
+      A4.strokeRect(1, 1, S11 - 2, S11 - 2);
       for (let i = 0; i < n; i++) {
-        const t = rn(0, S10), d = rng2() * rng2() * depth, side = Math.floor(rng2() * 4), w = rn(2, 9), h3 = rn(1.5, 5);
-        const x = side === 0 ? t : side === 1 ? t : side === 2 ? d : S10 - d - h3, y = side === 0 ? d : side === 1 ? S10 - d - h3 : t;
+        const t = rn(0, S11), d = rng2() * rng2() * depth, side = Math.floor(rng2() * 4), w = rn(2, 9), h3 = rn(1.5, 5);
+        const x = side === 0 ? t : side === 1 ? t : side === 2 ? d : S11 - d - h3, y = side === 0 ? d : side === 1 ? S11 - d - h3 : t;
         M3.fillStyle = rm(1, 0.4, 0.92);
         M3.fillRect(x, y, side < 2 ? w : h3, side < 2 ? h3 : w);
       }
@@ -19524,17 +19657,17 @@ void main() {
       for (let i = 0; i < n; i++) {
         M3.fillStyle = rm(1, 0.4, 0.92);
         M3.beginPath();
-        M3.ellipse(rn(0, S10), rn(0, S10), rn(1.5, 5), rn(1, 3), rn(0, 3), 0, TAU2);
+        M3.ellipse(rn(0, S11), rn(0, S11), rn(1.5, 5), rn(1, 3), rn(0, 3), 0, TAU2);
         M3.fill();
       }
     };
     const brushed = (n, lo, hi, metal) => {
       for (let i = 0; i < n; i++) {
-        const y = rn(0, S10), v = rng2() < 0.5 ? 0 : 255;
+        const y = rn(0, S11), v = rng2() < 0.5 ? 0 : 255;
         A4.fillStyle = "rgba(" + v + "," + v + "," + v + "," + rn(0.03, 0.1) + ")";
-        A4.fillRect(0, y, S10, rn(0.6, 2));
+        A4.fillRect(0, y, S11, rn(0.6, 2));
         M3.fillStyle = "rgba(0," + Math.round(rn(lo, hi) * 255) + "," + Math.round(metal * 255) + ",0.35)";
-        M3.fillRect(0, y, S10, rn(0.6, 2));
+        M3.fillRect(0, y, S11, rn(0.6, 2));
       }
     };
     cell(0, "#e9e9e4", 0.56, 0.1, () => {
@@ -19544,14 +19677,14 @@ void main() {
       chips(16);
       edgeWear(240, 16);
       A4.fillStyle = "rgba(40,34,26,0.14)";
-      A4.fillRect(0, S10 * 0.82, S10, S10 * 0.18);
+      A4.fillRect(0, S11 * 0.82, S11, S11 * 0.18);
     });
     cell(1, "#b4b7bd", 0.46, 0.6, () => {
       blotch2(18, 0.08);
       brushed(150, 0.34, 0.58, 0.6);
       A4.strokeStyle = "rgba(255,255,255,0.35)";
       A4.lineWidth = 3;
-      A4.strokeRect(1, 1, S10 - 2, S10 - 2);
+      A4.strokeRect(1, 1, S11 - 2, S11 - 2);
     });
     cell(2, "#d2d2d0", 0.86, 0, () => {
       grain2(1600, 0.07);
@@ -19561,26 +19694,26 @@ void main() {
       blotch2(24, 0.06);
       A4.strokeStyle = "rgba(60,60,50,0.13)";
       A4.lineWidth = 1;
-      for (let k = 0; k <= S10; k += 8) {
+      for (let k = 0; k <= S11; k += 8) {
         A4.beginPath();
         A4.moveTo(k + 0.5, 0);
-        A4.lineTo(k + 0.5, S10);
+        A4.lineTo(k + 0.5, S11);
         A4.moveTo(0, k + 0.5);
-        A4.lineTo(S10, k + 0.5);
+        A4.lineTo(S11, k + 0.5);
         A4.stroke();
       }
       A4.strokeStyle = "rgba(40,40,34,0.22)";
       A4.lineWidth = 4;
-      A4.strokeRect(2, 2, S10 - 4, S10 - 4);
+      A4.strokeRect(2, 2, S11 - 4, S11 - 4);
     });
     cell(4, "#f2c200", 0.6, 0.1, () => {
       A4.fillStyle = "#191917";
-      for (let k = -S10; k < S10 * 2; k += 64) {
+      for (let k = -S11; k < S11 * 2; k += 64) {
         A4.beginPath();
-        A4.moveTo(k, S10);
-        A4.lineTo(k + 32, S10);
-        A4.lineTo(k + 32 + S10, 0);
-        A4.lineTo(k + S10, 0);
+        A4.moveTo(k, S11);
+        A4.lineTo(k + 32, S11);
+        A4.lineTo(k + 32 + S11, 0);
+        A4.lineTo(k + S11, 0);
         A4.closePath();
         A4.fill();
       }
@@ -19594,15 +19727,15 @@ void main() {
       A4.fillStyle = "#e3e6da";
       A4.strokeStyle = "#e3e6da";
       A4.lineWidth = 6;
-      A4.strokeRect(22, 34, S10 - 44, S10 - 68);
+      A4.strokeRect(22, 34, S11 - 44, S11 - 68);
       A4.font = '900 74px "Arial Narrow", "Helvetica Neue", Arial, sans-serif';
       A4.textAlign = "center";
       A4.textBaseline = "middle";
-      A4.fillText("PT·04", S10 / 2, S10 / 2 - 22);
+      A4.fillText("PT·04", S11 / 2, S11 / 2 - 22);
       A4.font = '700 30px "Arial Narrow", "Helvetica Neue", Arial, sans-serif';
-      A4.fillText("RANGE SUPPLY", S10 / 2, S10 / 2 + 38);
+      A4.fillText("RANGE SUPPLY", S11 / 2, S11 / 2 + 38);
       A4.fillStyle = "#69735c";
-      for (let x = 40; x < S10 - 30; x += 23) A4.fillRect(x, 60, 3, 150);
+      for (let x = 40; x < S11 - 30; x += 23) A4.fillRect(x, 60, 3, 150);
       A4.fillStyle = "#e3e6da";
       A4.beginPath();
       A4.moveTo(46, 196);
@@ -19610,15 +19743,15 @@ void main() {
       A4.lineTo(70, 196);
       A4.fill();
       A4.beginPath();
-      A4.moveTo(S10 - 46, 196);
-      A4.lineTo(S10 - 58, 176);
-      A4.lineTo(S10 - 70, 196);
+      A4.moveTo(S11 - 46, 196);
+      A4.lineTo(S11 - 58, 176);
+      A4.lineTo(S11 - 70, 196);
       A4.fill();
       scratches(18, 0.9, 0.4, 0.6);
       edgeWear(200, 14);
     });
     cell(6, "#0d1114", 0.18, 0, () => {
-      for (let y = 8; y < S10; y += 16) for (let x = 8 + (y >> 4 & 1) * 8; x < S10; x += 16) {
+      for (let y = 8; y < S11; y += 16) for (let x = 8 + (y >> 4 & 1) * 8; x < S11; x += 16) {
         const g = A4.createRadialGradient(x, y, 0, x, y, 7.5);
         g.addColorStop(0, "rgba(255,255,255,1)");
         g.addColorStop(0.5, "rgba(255,255,255,0.55)");
@@ -19634,12 +19767,12 @@ void main() {
     return { map: ca, rm: cr };
   }
   function paintSpriteAtlas() {
-    const S10 = 256, c = mkCanvas(S10 * 4, S10 * 2), x = c.getContext("2d"), rng2 = makeRng(99), H3 = S10 / 2;
+    const S11 = 256, c = mkCanvas(S11 * 4, S11 * 2), x = c.getContext("2d"), rng2 = makeRng(99), H3 = S11 / 2;
     const cell = (i, fn) => {
       x.save();
-      x.translate(i % 4 * S10, (i >> 2) * S10);
+      x.translate(i % 4 * S11, (i >> 2) * S11);
       x.beginPath();
-      x.rect(0, 0, S10, S10);
+      x.rect(0, 0, S11, S11);
       x.clip();
       fn();
       x.restore();
@@ -19678,10 +19811,10 @@ void main() {
       }
     });
     cell(CELL2.beam, () => {
-      const g = x.createLinearGradient(0, 0, S10, 0);
+      const g = x.createLinearGradient(0, 0, S11, 0);
       for (const s of [[0.02, 0], [0.18, 0.05], [0.32, 0.22], [0.42, 0.7], [0.47, 0.96], [0.5, 1], [0.53, 0.96], [0.58, 0.7], [0.68, 0.22], [0.82, 0.05], [0.98, 0]]) g.addColorStop(s[0], "rgba(255,255,255," + s[1] + ")");
       x.fillStyle = g;
-      x.fillRect(0, 0, S10, S10);
+      x.fillRect(0, 0, S11, S11);
     });
     const badge = (glyph) => () => {
       x.beginPath();
@@ -19816,7 +19949,7 @@ void main() {
     };
   }
   function bevelBox(w, h3, d, b) {
-    const hx = w / 2, hy = h3 / 2, hz = d / 2, pos = [], S10 = [-1, 1];
+    const hx = w / 2, hy = h3 / 2, hz = d / 2, pos = [], S11 = [-1, 1];
     const V2 = (f, sx, sy, sz) => f === 0 ? [sx * hx, sy * (hy - b), sz * (hz - b)] : f === 1 ? [sx * (hx - b), sy * hy, sz * (hz - b)] : [sx * (hx - b), sy * (hy - b), sz * hz];
     const tri2 = (a, c, e) => {
       const ux = c[0] - a[0], uy = c[1] - a[1], uz = c[2] - a[2], vx = e[0] - a[0], vy = e[1] - a[1], vz = e[2] - a[2];
@@ -19828,15 +19961,15 @@ void main() {
       tri2(a, c, e);
       tri2(a, e, f);
     };
-    for (const s of S10) {
+    for (const s of S11) {
       quad2(V2(0, s, -1, -1), V2(0, s, 1, -1), V2(0, s, 1, 1), V2(0, s, -1, 1));
       quad2(V2(1, -1, s, -1), V2(1, 1, s, -1), V2(1, 1, s, 1), V2(1, -1, s, 1));
       quad2(V2(2, -1, -1, s), V2(2, 1, -1, s), V2(2, 1, 1, s), V2(2, -1, 1, s));
-      for (const t of S10) {
+      for (const t of S11) {
         quad2(V2(0, s, t, -1), V2(0, s, t, 1), V2(1, s, t, 1), V2(1, s, t, -1));
         quad2(V2(0, s, -1, t), V2(0, s, 1, t), V2(2, s, 1, t), V2(2, s, -1, t));
         quad2(V2(1, -1, s, t), V2(1, 1, s, t), V2(2, 1, s, t), V2(2, -1, s, t));
-        for (const u of S10) tri2(V2(0, s, t, u), V2(1, s, t, u), V2(2, s, t, u));
+        for (const u of S11) tri2(V2(0, s, t, u), V2(1, s, t, u), V2(2, s, t, u));
       }
     }
     const g = new THREE.BufferGeometry();
@@ -23111,7 +23244,146 @@ void main() {
     update
   };
 
-  // node_modules/qrcode-generator/dist/qrcode.mjs
+  // src/hud/pointers.js
+  var SIDE = 3;
+  var SLOTS = [38, 49, 60];
+  var EVERY = 0.1;
+  var EDGE2 = 0.04;
+  var KEEP = 0.07;
+  var AIM_Y = 1.2;
+  function sideOf(x, behind, w, was) {
+    if (!behind) return x < w * EDGE2 ? -1 : x > w * (1 - EDGE2) ? 1 : 0;
+    const off = x - w / 2;
+    if (was && Math.abs(off) < w * KEEP) return was;
+    return off < 0 ? 1 : -1;
+  }
+  function pick2(list, w, was, out) {
+    const L2 = out[0], R4 = out[1];
+    L2.length = 0;
+    R4.length = 0;
+    list.sort(byDist);
+    for (let i = 0; i < list.length; i++) {
+      const it = list[i], side = sideOf(it.x, it.behind, w, was ? was.get(it.id) : 0);
+      it.side = side;
+      if (side < 0) {
+        if (L2.length < SIDE) L2.push(it);
+      } else if (side > 0) {
+        if (R4.length < SIDE) R4.push(it);
+      }
+    }
+    return out;
+  }
+  var byDist = (a, b) => a.d - b.d;
+  var CHEV = '<svg class="p-ch" viewBox="0 0 10 16" aria-hidden="true"><path d="M8 1.5 2 8l6 6.5"/></svg>';
+  var S6 = { ctx: null, root: null, items: [[], []], show: false, at: -1, pool: [], n: 0, was: /* @__PURE__ */ new Map(), picked: [[], []], T: { x: 0, y: 0, behind: false } };
+  function build2() {
+    const hud = document.getElementById("hud");
+    if (!hud || !hud.parentNode) return null;
+    const root4 = document.createElement("div");
+    root4.id = "ptr";
+    root4.setAttribute("aria-hidden", "true");
+    for (let side = 0; side < 2; side++) for (let i = 0; i < SIDE; i++) {
+      const el2 = document.createElement("div");
+      el2.className = "p-it";
+      el2.dataset.side = side ? "r" : "l";
+      el2.style.top = SLOTS[i] + "%";
+      el2.innerHTML = CHEV + CHEV + "<b></b>";
+      root4.appendChild(el2);
+      S6.items[side].push({ el: el2, txt: el2.lastChild, on: false, behind: false, label: "", tint: "" });
+    }
+    hud.parentNode.insertBefore(root4, hud);
+    return root4;
+  }
+  function labelOf(v, d) {
+    if (v.boss) {
+      const b = bossOf(v.boss);
+      return (b ? b.name : "Boss").toUpperCase();
+    }
+    if (v.perk && PERKS[v.perk]) return PERKS[v.perk].name.toUpperCase();
+    return Math.max(1, Math.round(d)) + " m";
+  }
+  function tintOf2(v) {
+    const t = v.boss ? bossOf(v.boss) : v.perk ? PERKS[v.perk] : null;
+    return t ? "#" + ("00000" + (t.tint >>> 0).toString(16)).slice(-6) : HOSTILE.hex;
+  }
+  function paint(slot, it) {
+    if (!it) {
+      if (slot.on) {
+        slot.on = false;
+        slot.el.classList.remove("is-on");
+      }
+      return;
+    }
+    const label3 = labelOf(it.v, it.d), tint2 = tintOf2(it.v);
+    if (label3 !== slot.label) {
+      slot.label = label3;
+      slot.txt.textContent = label3;
+    }
+    if (tint2 !== slot.tint) {
+      slot.tint = tint2;
+      slot.el.style.color = tint2;
+    }
+    if (it.behind !== slot.behind) {
+      slot.behind = it.behind;
+      slot.el.classList.toggle("is-behind", it.behind);
+    }
+    if (!slot.on) {
+      slot.on = true;
+      slot.el.classList.add("is-on");
+    }
+  }
+  function refresh() {
+    const R4 = S6.ctx && S6.ctx.R, s = G.self;
+    if (!R4 || !R4.toScreen) return;
+    let n = 0;
+    for (const v of G.players.values()) {
+      if (v.isMe || !v.alive || !v.bot || !v.foe || v.away) continue;
+      const x = v.rx != null ? v.rx : v.x, z = v.rz != null ? v.rz : v.z;
+      if (!Number.isFinite(x) || !Number.isFinite(z)) continue;
+      R4.toScreen(x, AIM_Y, z, S6.T);
+      const it = S6.pool[n] || (S6.pool[n] = { id: "", x: 0, behind: false, d: 0, side: 0, v: null });
+      it.id = v.id;
+      it.x = S6.T.x;
+      it.behind = !!S6.T.behind;
+      it.d = Math.hypot(x - s.x, z - s.z);
+      it.v = v;
+      n++;
+    }
+    const list = S6.pool.slice(0, n);
+    pick2(list, View.w, S6.was, S6.picked);
+    S6.was.clear();
+    for (let i = 0; i < n; i++) if (list[i].side) S6.was.set(list[i].id, list[i].side);
+    for (let side = 0; side < 2; side++) for (let i = 0; i < SIDE; i++) paint(S6.items[side][i], S6.picked[side][i]);
+    S6.n = S6.picked[0].length + S6.picked[1].length;
+  }
+  var Pointers = {
+    init(ctx7) {
+      S6.ctx = ctx7;
+      if (!S6.root) S6.root = build2();
+    },
+    /** Every frame; the sorting itself runs at 10 Hz. Shown in live play only: not tagged out, paused, on the board or scoped in. */
+    update(dt, now) {
+      const root4 = S6.root;
+      if (!root4) return;
+      const s = G.self, inp = G.input;
+      const show3 = G.phase === "play" && !!s && !!s.alive && !G.paused && !(inp && inp.board) && !(s.ads > 0.5);
+      if (show3 !== S6.show) {
+        S6.show = show3;
+        root4.classList.toggle("on", show3);
+        if (!show3) S6.at = -1;
+      }
+      if (!show3 || S6.at >= 0 && now - S6.at < EVERY && now >= S6.at) return;
+      S6.at = now;
+      refresh();
+    },
+    /** For tests: how many pointers are lit, and what each side shows. */
+    state() {
+      const side = (k) => S6.items[k].filter((q) => q.on).map((q) => ({ label: q.label, behind: q.behind, tint: q.tint }));
+      return { show: S6.show, n: S6.n, left: side(0), right: side(1) };
+    }
+  };
+
+  // ../pt2/node_modules/qrcode-generator/dist/qrcode.mjs
   var qrcode = function(typeNumber, errorCorrectionLevel) {
     const PAD0 = 236;
     const PAD1 = 17;
@@ -24749,7 +25021,7 @@ void main() {
   var ctx5 = null;
   var G4 = null;
   var K = null;
-  var S6 = { tab: "blasters", m: null, body: null, note: null, noteT: 0, sheet: null, tabs: null, wallet: null, dot: null, counters: /* @__PURE__ */ new Set(), asked: {}, econ: 0, busy: false, uid: 0, code: "" };
+  var S7 = { tab: "blasters", m: null, body: null, note: null, noteT: 0, sheet: null, tabs: null, wallet: null, dot: null, counters: /* @__PURE__ */ new Set(), asked: {}, econ: 0, busy: false, uid: 0, code: "" };
   var TABS = [["blasters", "Blasters"], ["finishes", "Finishes"], ["beams", "Beams"], ["boosts", "Boosts"], ["cash", "Cash"]];
   var NS = "http://www.w3.org/2000/svg";
   var hex2 = (n) => "#" + (n >>> 0 & 16777215).toString(16).padStart(6, "0");
@@ -24779,7 +25051,7 @@ void main() {
   function counter(el2, value, fmt) {
     const f = fmt || num4, c = { el: el2, shown: value, from: value, to: value, t: 1, f };
     el2.textContent = f(value);
-    S6.counters.add(c);
+    S7.counters.add(c);
     return {
       get value() {
         return c.to;
@@ -24793,14 +25065,14 @@ void main() {
           c.shown = v;
           el2.textContent = f(v);
         }
-        S6.counters.add(c);
+        S7.counters.add(c);
       }
     };
   }
   function stepCounters(dt) {
-    for (const c of S6.counters) {
+    for (const c of S7.counters) {
       if (c.t >= 1) {
-        if (!c.el.isConnected) S6.counters.delete(c);
+        if (!c.el.isConnected) S7.counters.delete(c);
         continue;
       }
       c.t = Math.min(1, c.t + dt / 0.7);
@@ -24902,7 +25174,7 @@ void main() {
   }
   function gunArt(id, skinId, cls) {
     const paths = GUN_ART[id] || GUN_ART.pulse, w = WEAPONS[id] || WEAPONS.pulse, s = skinId ? SKINS.find((x) => x.id === skinId) || null : null;
-    const pid = "shf" + ++S6.uid, def2 = s ? finishPaint(s, pid) : null;
+    const pid = "shf" + ++S7.uid, def2 = s ? finishPaint(s, pid) : null;
     const art = sv("svg", { viewBox: "0 0 124 42", class: "sc-gun" + (s ? " sh-painted sh-st-" + s.style : "") + (cls ? " " + cls : ""), "aria-hidden": "true", focusable: "false", preserveAspectRatio: cls ? "xMidYMid meet" : "xMinYMid meet" });
     if (def2) art.append(sv("defs", {}, [def2]));
     const fill = s ? def2 ? "url(#" + pid + ")" : hex2(s.body) : null, strip = s ? hex2(s.accent) : hex2(w.tint), glow2 = !!s && s.style === "glow";
@@ -24972,13 +25244,13 @@ void main() {
     return "That is not for sale.";
   }
   function note3(text, kind) {
-    const n = S6.note;
+    const n = S7.note;
     if (!n) return;
     n.textContent = text || "";
     n.className = "sh-note sh-note-" + (kind || "info") + (text ? " sh-on" : "");
-    clearTimeout(S6.noteT);
-    if (text) S6.noteT = setTimeout(() => {
-      if (S6.note === n) n.classList.remove("sh-on");
+    clearTimeout(S7.noteT);
+    if (text) S7.noteT = setTimeout(() => {
+      if (S7.note === n) n.classList.remove("sh-on");
     }, 4200);
   }
   function deny(btn2, text) {
@@ -24991,22 +25263,22 @@ void main() {
     }
   }
   function closeSheet() {
-    const s = S6.sheet;
+    const s = S7.sheet;
     if (!s) return false;
-    S6.sheet = null;
+    S7.sheet = null;
     s.veil.remove();
     for (const n of s.frozen) n.removeAttribute("inert");
-    const back = s.key && S6.body ? [...S6.body.querySelectorAll("[data-k]")].find((n) => n.getAttribute("data-k") === s.key) : null;
+    const back = s.key && S7.body ? [...S7.body.querySelectorAll("[data-k]")].find((n) => n.getAttribute("data-k") === s.key) : null;
     try {
-      (back || S6.m && S6.m.box).focus({ preventScroll: true });
+      (back || S7.m && S7.m.box).focus({ preventScroll: true });
     } catch (e) {
     }
     return true;
   }
   function sheet(o) {
     closeSheet();
-    if (!S6.m) return;
-    const box2 = S6.m.box, title = h("h3", { id: "shopSheetTitle", text: o.title });
+    if (!S7.m) return;
+    const box2 = S7.m.box, title = h("h3", { id: "shopSheetTitle", text: o.title });
     const cancel = K.button("Cancel", { id: "shopCancel", snd: "ui_back", on: () => closeSheet() });
     const picks = (o.choices || []).map((c) => {
       const b = K.button(c.label, { id: c.id, cls: "sc-big sh-pick", sub: c.sub, snd: "off", on: c.on });
@@ -25033,7 +25305,7 @@ void main() {
     const frozen = [...box2.children];
     for (const n of frozen) n.setAttribute("inert", "");
     box2.append(veil);
-    S6.sheet = { veil, frozen, key: o.opener && o.opener.getAttribute ? o.opener.getAttribute("data-k") : null };
+    S7.sheet = { veil, frozen, key: o.opener && o.opener.getAttribute ? o.opener.getAttribute("data-k") : null };
     try {
       panel2.querySelector("[data-autofocus]").focus({ preventScroll: true });
     } catch (e) {
@@ -25045,7 +25317,7 @@ void main() {
       deny(btn2, lockWhy(r, it));
       return;
     }
-    if (it.kind === "boost") S6.asked[it.id] = true;
+    if (it.kind === "boost") S7.asked[it.id] = true;
     K.sfx("ui_buy");
     commit(G4, "buy");
     const got = it.kind === "mark" ? gunName(it.ref, it.mk) + " is ready." : it.kind === "boost" ? it.name + " bought. You have " + stock(prof(), it.ref) + "." : it.name + " is yours.";
@@ -25057,7 +25329,7 @@ void main() {
       deny(btn2, lockWhy(c, it));
       return;
     }
-    if (it.kind === "boost" && S6.asked[it.id]) {
+    if (it.kind === "boost" && S7.asked[it.id]) {
       doBuy(it, btn2);
       return;
     }
@@ -25250,19 +25522,19 @@ void main() {
     full: "You already hold as many as you can. Use some first."
   };
   async function payCall(kind, fn) {
-    if (S6.busy) return;
-    S6.busy = true;
-    const seen = S6.econ;
+    if (S7.busy) return;
+    S7.busy = true;
+    const seen = S7.econ;
     let r = null;
     try {
       r = await fn();
     } catch (e) {
       r = { ok: false, why: "error" };
     }
-    S6.busy = false;
+    S7.busy = false;
     if (r && r.ok) {
-      if (S6.econ === seen) commit(G4, "store");
-      if (kind === "code") S6.code = "";
+      if (S7.econ === seen) commit(G4, "store");
+      if (kind === "code") S7.code = "";
       K.sfx("ui_cash");
       const pr = r.product || {}, got = r.got || {};
       note3((pr.name ? pr.name + ": " : "") + (got.cash ? "+" + num4(got.cash) + " cash. " : "") + "You have " + num4(prof().cash) + ".", "good");
@@ -25272,7 +25544,7 @@ void main() {
       else if (soft) note3(PAY_WHY[why], "info");
       else deny(null, r && typeof r.text === "string" && r.text || PAY_WHY[why] || (kind === "code" ? "That code did not work. Check it and try again." : "That did not go through. Try again."));
     }
-    if (S6.m) paintTab();
+    if (S7.m) paintTab();
   }
   function askPack(pr, btn2) {
     const Pay2 = mod("Pay");
@@ -25362,9 +25634,9 @@ void main() {
       ));
     }
     if (Pay2 && Pay2.canRedeem) {
-      if (!S6.code && typeof Pay2.linkCode === "string") S6.code = Pay2.linkCode;
+      if (!S7.code && typeof Pay2.linkCode === "string") S7.code = Pay2.linkCode;
       const input = h("input", { id: "shopCode", class: "sc-in sh-code", type: "text", autocomplete: "off", autocapitalize: "off", autocorrect: "off", spellcheck: "false", enterkeyhint: "go", placeholder: Pay2.canKeys ? Pay2.canCodes ? "Your key or code" : "Your licence key" : "Your code", "aria-label": Pay2.canKeys ? "Licence key or code" : "Redeem code", "data-k": "code" });
-      input.value = S6.code;
+      input.value = S7.code;
       const go = () => {
         const code = input.value.trim();
         if (!code) {
@@ -25376,7 +25648,7 @@ void main() {
         payCall("code", () => Pay2.redeem(code));
       };
       input.addEventListener("input", () => {
-        S6.code = input.value;
+        S7.code = input.value;
       });
       input.addEventListener("keydown", (e) => {
         if (e.key === "Enter") {
@@ -25391,15 +25663,15 @@ void main() {
   }
   var TAB = { blasters: tabBlasters, finishes: tabFinishes, beams: tabBeams, boosts: tabBoosts, cash: tabCash };
   function paintTab() {
-    if (!S6.m || !S6.body) return;
-    S6.body.className = "sc-modal-body sh-body sh-t-" + S6.tab;
-    K.swapKids(S6.body, TAB[S6.tab]());
-    if (S6.dot) S6.dot.hidden = !dailyInfo().ready;
-    if (S6.wallet) S6.wallet.set(prof().cash || 0);
+    if (!S7.m || !S7.body) return;
+    S7.body.className = "sc-modal-body sh-body sh-t-" + S7.tab;
+    K.swapKids(S7.body, TAB[S7.tab]());
+    if (S7.dot) S7.dot.hidden = !dailyInfo().ready;
+    if (S7.wallet) S7.wallet.set(prof().cash || 0);
   }
   function onEcon2() {
-    S6.econ++;
-    if (S6.m) paintTab();
+    S7.econ++;
+    if (S7.m) paintTab();
   }
   var Shop = {
     /** kit = the DOM helpers of screens.js: { h, icon, button, seg, toggle, openModal, swapKids, sfx, num }. */
@@ -25413,45 +25685,45 @@ void main() {
     /** Open the shop on a tab: 'blasters' | 'finishes' | 'beams' | 'boosts' | 'cash' (left out = the last one shown). */
     open(tab, opener) {
       if (!K || !G4 || !G4.profile) return null;
-      if (Object.prototype.hasOwnProperty.call(TAB, tab)) S6.tab = tab;
+      if (Object.prototype.hasOwnProperty.call(TAB, tab)) S7.tab = tab;
       return K.openModal("shop", "Shop", (body, foot, m) => {
-        S6.m = m;
-        S6.body = body;
-        S6.sheet = null;
+        S7.m = m;
+        S7.body = body;
+        S7.sheet = null;
         const head = m.box.querySelector(".sc-modal-head"), x = head.lastChild;
-        S6.tabs = K.seg({
+        S7.tabs = K.seg({
           label: "Shop sections",
           k: "shoptab",
           id: "shopTabs",
           cls: "sh-tabs",
-          value: S6.tab,
+          value: S7.tab,
           options: TABS.map(([v, text]) => ({ v, label: text })),
           onpick: (v) => {
-            S6.tab = v;
+            S7.tab = v;
             body.scrollTop = 0;
             note3("");
             paintTab();
           }
         });
-        for (const b of S6.tabs.el.children) b.id = "shopTab-" + b.getAttribute("data-v");
-        S6.dot = h("i", { class: "sc-dot", hidden: true }, h("span", { class: "sh-sr", text: " (daily reward waiting)" }));
-        S6.tabs.el.lastChild.append(S6.dot);
+        for (const b of S7.tabs.el.children) b.id = "shopTab-" + b.getAttribute("data-v");
+        S7.dot = h("i", { class: "sc-dot", hidden: true }, h("span", { class: "sh-sr", text: " (daily reward waiting)" }));
+        S7.tabs.el.lastChild.append(S7.dot);
         const cash = cashAmount(prof().cash || 0, { cls: "sh-wallet", id: "shopCash" });
-        S6.wallet = counter(cash.querySelector(".sh-cash-n"), prof().cash || 0);
-        head.insertBefore(S6.tabs.el, x);
+        S7.wallet = counter(cash.querySelector(".sh-cash-n"), prof().cash || 0);
+        head.insertBefore(S7.tabs.el, x);
         head.insertBefore(cash, x);
-        S6.note = h("p", { class: "sh-note", role: "status" });
-        m.box.append(S6.note);
+        S7.note = h("p", { class: "sh-note", role: "status" });
+        m.box.append(S7.note);
         m.esc = () => closeSheet();
         m.onclose = () => {
-          clearTimeout(S6.noteT);
-          S6.m = null;
-          S6.body = null;
-          S6.note = null;
-          S6.sheet = null;
-          S6.tabs = null;
-          S6.wallet = null;
-          S6.dot = null;
+          clearTimeout(S7.noteT);
+          S7.m = null;
+          S7.body = null;
+          S7.note = null;
+          S7.sheet = null;
+          S7.tabs = null;
+          S7.wallet = null;
+          S7.dot = null;
         };
         paintTab();
       }, opener);
@@ -25473,7 +25745,7 @@ void main() {
   var pauseHost = null;
   var modalHost = null;
   var toastBox = null;
-  var S7 = {
+  var S8 = {
     phase: null,
     screen: null,
     el: null,
@@ -25576,16 +25848,16 @@ void main() {
     }
   }
   function support() {
-    if (S7.sup && S7.clock - S7.supAt < 2) return S7.sup;
+    if (S8.sup && S8.clock - S8.supAt < 2) return S8.sup;
     let s = null;
     try {
       s = ctx6.mods && ctx6.mods.Sensors && ctx6.mods.Sensors.support();
     } catch (e) {
       s = null;
     }
-    S7.sup = s || { secure: false, camera: false, motion: false, gps: false };
-    S7.supAt = S7.clock;
-    return S7.sup;
+    S8.sup = s || { secure: false, camera: false, motion: false, gps: false };
+    S8.supAt = S8.clock;
+    return S8.sup;
   }
   var motionAimHere = () => {
     const s = support();
@@ -25600,8 +25872,8 @@ void main() {
   var hasTeams = (mode3) => !!(MODES[mode3] && MODES[mode3].teams);
   function changed(key2, value) {
     const s = typeof value === "string" ? value : JSON.stringify(value);
-    if (S7.sig[key2] === s) return false;
-    S7.sig[key2] = s;
+    if (S8.sig[key2] === s) return false;
+    S8.sig[key2] = s;
     return true;
   }
   function levelInfo(xp) {
@@ -25681,18 +25953,18 @@ void main() {
         op.tag ? h2("em", { text: op.tag }) : null,
         op.sub ? h2("small", { text: op.sub }) : null
       );
-      b.addEventListener("click", () => pick2(op.v));
+      b.addEventListener("click", () => pick3(op.v));
       return b;
     });
-    const paint = () => btns.forEach((b, i) => {
+    const paint2 = () => btns.forEach((b, i) => {
       const on = o.options[i].v === cur;
       b.setAttribute("aria-checked", on ? "true" : "false");
       b.tabIndex = on || cur == null && i === 0 ? 0 : -1;
     });
-    function pick2(v) {
+    function pick3(v) {
       if (v === cur) return;
       cur = v;
-      paint();
+      paint2();
       if (o.onpick) o.onpick(v);
     }
     el2.addEventListener("keydown", (e) => {
@@ -25704,18 +25976,18 @@ void main() {
         i = (i + d + btns.length) % btns.length;
         if (!btns[i].disabled) break;
       }
-      pick2(o.options[i].v);
+      pick3(o.options[i].v);
       btns[i].focus();
     });
     add(el2, btns);
-    paint();
+    paint2();
     return {
       el: el2,
       get: () => cur,
       set(v) {
         if (v !== cur) {
           cur = v;
-          paint();
+          paint2();
         }
       },
       off(v, on) {
@@ -25733,22 +26005,22 @@ void main() {
     input.step = o.step;
     input.value = o.value;
     const out = h2("output", { class: "sc-range-v" });
-    const paint = () => {
+    const paint2 = () => {
       const v = +input.value;
       out.textContent = o.fmt(v);
       input.style.setProperty("--p", ((v - o.min) / (o.max - o.min) * 100).toFixed(1) + "%");
     };
     input.addEventListener("input", () => {
-      paint();
+      paint2();
       o.oninput(+input.value);
     });
     if (o.onchange) input.addEventListener("change", () => o.onchange(+input.value));
-    paint();
+    paint2();
     const el2 = h2("label", { class: "sc-slider" }, h2("span", { class: "sc-slider-t" }, h2("b", { text: o.label }), out), input, o.hint ? h2("small", { class: "sc-hint", text: o.hint }) : null);
     return { el: el2, set(v) {
       if (+input.value !== v) {
         input.value = v;
-        paint();
+        paint2();
       }
     } };
   }
@@ -25761,17 +26033,17 @@ void main() {
       state,
       h2("span", { class: "sc-switch", "aria-hidden": "true" }, h2("i"))
     );
-    const paint = (on) => {
+    const paint2 = (on) => {
       b.setAttribute("aria-checked", on ? "true" : "false");
       state.textContent = on ? "On" : "Off";
     };
     b.addEventListener("click", () => {
       const on = b.getAttribute("aria-checked") !== "true";
-      paint(on);
+      paint2(on);
       o.onchange(on);
     });
-    paint(!!o.value);
-    return { el: b, set: (v) => paint(!!v) };
+    paint2(!!o.value);
+    return { el: b, set: (v) => paint2(!!v) };
   }
   function twoTap(b, o) {
     let timer = 0;
@@ -25795,9 +26067,9 @@ void main() {
   }
   var TOAST_MS = { info: 3600, good: 3600, warn: 5600 };
   function dropToast(t, now) {
-    const i = S7.toasts.indexOf(t);
+    const i = S8.toasts.indexOf(t);
     if (i < 0) return;
-    S7.toasts.splice(i, 1);
+    S8.toasts.splice(i, 1);
     clearTimeout(t.timer);
     if (now || G5.test) {
       t.el.remove();
@@ -25809,14 +26081,14 @@ void main() {
   function toast2(text, kind, stickyKey) {
     if (!toastBox || text == null || text === "") return null;
     const k = kind === "warn" || kind === "good" ? kind : "info", msg = String(text);
-    let t = stickyKey ? null : S7.toasts.find((x) => x.msg === msg && !x.sticky);
+    let t = stickyKey ? null : S8.toasts.find((x) => x.msg === msg && !x.sticky);
     if (!t) {
       const el2 = h2("div", { class: "sc-toast sc-toast-" + k, role: k === "warn" ? "alert" : "status" }, h2("i", { "aria-hidden": "true" }), h2("span", { text: msg }));
       t = { el: el2, msg, timer: 0, sticky: stickyKey || null };
-      S7.toasts.push(t);
+      S8.toasts.push(t);
       toastBox.append(el2);
-      while (S7.toasts.length > 3) {
-        const old = S7.toasts.find((x) => !x.sticky && x !== t) || S7.toasts[0];
+      while (S8.toasts.length > 3) {
+        const old = S8.toasts.find((x) => !x.sticky && x !== t) || S8.toasts[0];
         dropToast(old, true);
       }
     }
@@ -25825,14 +26097,14 @@ void main() {
     return t;
   }
   function sticky(key2, text, kind) {
-    const old = S7.sticky[key2];
+    const old = S8.sticky[key2];
     if (old && (!text || old.msg !== text)) {
       dropToast(old, true);
-      S7.sticky[key2] = null;
+      S8.sticky[key2] = null;
     }
-    if (text && !S7.sticky[key2]) S7.sticky[key2] = toast2(text, kind, key2);
+    if (text && !S8.sticky[key2]) S8.sticky[key2] = toast2(text, kind, key2);
   }
-  function openModal(name, title, build2, opener) {
+  function openModal(name, title, build3, opener) {
     closeModal();
     const body = h2("div", { class: "sc-modal-body" }), foot = h2("div", { class: "sc-modal-foot" });
     const x = button("Close", { cls: "sc-x", icon: "close", snd: "ui_back", on: () => closeModal() });
@@ -25851,8 +26123,8 @@ void main() {
       }
     });
     const m = { name, veil, box: box2, opener: opener || document.activeElement, onclose: null, sync: null };
-    S7.modal = m;
-    build2(body, foot, m);
+    S8.modal = m;
+    build3(body, foot, m);
     if (!foot.firstChild) foot.remove();
     modalHost.append(veil);
     try {
@@ -25862,9 +26134,9 @@ void main() {
     return m;
   }
   function closeModal() {
-    const m = S7.modal;
+    const m = S8.modal;
     if (!m) return false;
-    S7.modal = null;
+    S8.modal = null;
     if (m.onclose) m.onclose();
     m.veil.remove();
     if (m.opener && m.opener.isConnected) {
@@ -25890,7 +26162,7 @@ void main() {
   }
   var regMark = (pos) => svg("0 0 24 24", "sc-reg sc-reg-" + pos, [["circle", { cx: 12, cy: 12, r: 5 }], ["path", { d: "M12 1v22M1 12h22" }]]);
   function buildHome() {
-    const invite = hashCode(), no3d = !ctx6.R, intro = !S7.introDone && !G5.test;
+    const invite = hashCode(), no3d = !ctx6.R, intro = !S8.introDone && !G5.test;
     const titleText = h2("span", { class: "sc-title-t", text: "Prism Tag" });
     const titleCanvas = h2("canvas", { class: "sc-title-c", "aria-hidden": "true" });
     const title = h2("h1", { class: "sc-title" }, titleText, titleCanvas, h2("i", { class: "sc-mist", "aria-hidden": "true" }));
@@ -26013,21 +26285,21 @@ void main() {
       b.disabled = true;
       (b === code || b === join ? joinRow : b).hidden = true;
     }
-    S7.parts = { title, titleText, titleCanvas, practice, host, join, code, err, name, xpFill, rank, lvl, xpText, wallet, daily, shopDot };
+    S8.parts = { title, titleText, titleCanvas, practice, host, join, code, err, name, xpFill, rank, lvl, xpText, wallet, daily, shopDot };
     paintProfile();
     paintWallet(true);
     if (intro) setTimeout(() => {
-      S7.introDone = true;
+      S8.introDone = true;
       el2.classList.remove("sc-intro");
     }, 1900);
-    S7.introDone = S7.introDone || !intro;
+    S8.introDone = S8.introDone || !intro;
     return el2;
   }
   function afterHomeShown() {
     paintTitle();
-    if (hashCode() && S7.parts.join && !S7.parts.join.disabled) {
+    if (hashCode() && S8.parts.join && !S8.parts.join.disabled) {
       try {
-        S7.parts.join.focus({ preventScroll: true });
+        S8.parts.join.focus({ preventScroll: true });
       } catch (e) {
       }
     }
@@ -26039,8 +26311,8 @@ void main() {
     saveProfile(G5.profile);
   }
   function paintProfile() {
-    const p = S7.parts;
-    if (S7.screen !== "home" || !p || !p.rank) return;
+    const p = S8.parts;
+    if (S8.screen !== "home" || !p || !p.rank) return;
     const xp = G5.profile.xp || 0, li = levelInfo(xp);
     p.rank.textContent = li.rank;
     p.lvl.textContent = "Level " + li.lvl;
@@ -26048,8 +26320,8 @@ void main() {
     p.xpText.textContent = num5(li.into) + " / " + num5(li.span) + " XP";
   }
   function paintWallet(instant) {
-    const p = S7.parts;
-    if (S7.screen !== "home" || !p || !p.wallet) return;
+    const p = S8.parts;
+    if (S8.screen !== "home" || !p || !p.wallet) return;
     const d = dailyInfo(), b = p.daily;
     p.wallet.set(G5.profile.cash || 0, !!instant);
     b.setAttribute("aria-disabled", d.ready ? "false" : "true");
@@ -26058,16 +26330,16 @@ void main() {
     clear(b.children[2]);
     if (d.ready) b.children[2].append(cashAmount(d.cash, { plus: true }));
     p.shopDot.hidden = !d.ready;
-    S7.dayShown = (/* @__PURE__ */ new Date()).toDateString();
+    S8.dayShown = (/* @__PURE__ */ new Date()).toDateString();
   }
   function homeError(text) {
-    const p = S7.parts;
-    if (S7.screen === "home" && p && p.err) p.err.textContent = text || "";
+    const p = S8.parts;
+    if (S8.screen === "home" && p && p.err) p.err.textContent = text || "";
   }
   function homeBusy(which) {
-    const p = S7.parts;
-    S7.busyToken++;
-    if (S7.screen !== "home" || !p) return;
+    const p = S8.parts;
+    S8.busyToken++;
+    if (S8.screen !== "home" || !p) return;
     const lock = !!which || !ctx6.R;
     for (const b of [p.practice, p.host, p.join]) {
       b.disabled = lock;
@@ -26092,7 +26364,7 @@ void main() {
     releaseLater();
   }
   async function doJoin() {
-    const p = S7.parts, code = cleanCode2(p.code.value);
+    const p = S8.parts, code = cleanCode2(p.code.value);
     if (code.length !== 4) {
       homeError("Enter the 4-letter code from the host.");
       p.code.focus();
@@ -26105,7 +26377,7 @@ void main() {
     } catch (e) {
       homeBusy(null);
       homeError(errText(e, "Could not join. Check the code and try again."));
-      if (S7.screen === "home") {
+      if (S8.screen === "home") {
         p.code.focus();
         p.code.select();
       }
@@ -26114,14 +26386,14 @@ void main() {
     releaseLater();
   }
   function releaseLater() {
-    const token = S7.busyToken;
+    const token = S8.busyToken;
     setTimeout(() => {
-      if (S7.busyToken === token) homeBusy(null);
+      if (S8.busyToken === token) homeBusy(null);
     }, 6e3);
   }
   function paintTitle() {
-    const p = S7.parts;
-    if (S7.screen !== "home" || !p || !p.titleCanvas) return;
+    const p = S8.parts;
+    if (S8.screen !== "home" || !p || !p.titleCanvas) return;
     const span2 = p.titleText, cv = p.titleCanvas;
     p.title.style.fontSize = "";
     const room = p.title.parentNode.clientWidth;
@@ -26131,7 +26403,7 @@ void main() {
     const g = cv.getContext && cv.getContext("2d");
     if (!g) return;
     const cs = window.getComputedStyle(span2), fs = parseFloat(cs.fontSize) || 64, dpr = Math.min(3, window.devicePixelRatio || 1);
-    const bleed = Math.ceil(fs * 0.3), edge = S7.el ? S7.el.getBoundingClientRect().right - span2.getBoundingClientRect().right : bleed;
+    const bleed = Math.ceil(fs * 0.3), edge = S8.el ? S8.el.getBoundingClientRect().right - span2.getBoundingClientRect().right : bleed;
     const W = w + bleed + Math.max(6, Math.min(bleed, Math.floor(edge))), H3 = ht + bleed * 2, text = span2.textContent.toUpperCase();
     const font = cs.fontStyle + " " + cs.fontWeight + " " + fs + "px " + cs.fontFamily;
     const layer = () => {
@@ -26443,7 +26715,7 @@ void main() {
           "Hold the phone sideways and move it to aim. The white dot is where your shot goes.",
           "Left thumb scopes in: hold it, or tap to keep the scope up. Right thumb fires.",
           "Snap the phone down to reload, or tap Reload beside Fire. Tap the ammo count to swap blasters.",
-          "Turn your whole body to look behind you.",
+          "Turn your whole body to look behind you. Arrows at the edges point to drones you cannot see.",
           "On the training range a move stick sits under Scope for walking.",
           "Want more buttons? Settings, Controls, Pro adds aim, swap and gadgets."
         ])),
@@ -26552,7 +26824,7 @@ void main() {
       host ? null : h2("span", { class: "sc-hint", text: "The host chooses" })
     ), P4.setup);
     if (host) {
-      if (BOT_LEVELS[G5.set.botLevel]) S7.botSkill = G5.set.botLevel;
+      if (BOT_LEVELS[G5.set.botLevel]) S8.botSkill = G5.set.botLevel;
       buildHostSetup(P4);
     }
     const playersBox = h2("section", { class: "sc-plate sc-lb-players", "aria-label": "Players" }, h2("div", { class: "sc-lb-head" }, h2("h2", { class: "sc-h", text: "Players" }), P4.count), P4.list, host ? P4.bots : null);
@@ -26583,11 +26855,11 @@ void main() {
     } }) : null;
     P4.full = !host && fullscreenCan() ? button("Full screen", { id: "btnFull", k: "full", icon: "expand", on: goFull }) : null;
     const foot = h2("footer", { class: "sc-lb-foot" }, P4.leave, P4.why, P4.full, P4.start);
-    S7.parts = P4;
-    S7.sig = {};
-    S7.arErrors = [];
-    S7.arAsked = false;
-    S7.arBusy = false;
+    S8.parts = P4;
+    S8.sig = {};
+    S8.arErrors = [];
+    S8.arAsked = false;
+    S8.arBusy = false;
     return h2(
       "section",
       { class: "sc-screen sc-lobby" + (host ? " sc-as-host" : " sc-as-guest"), "aria-label": "Lobby" },
@@ -26610,7 +26882,7 @@ void main() {
       Flow2.setOption(key2, v);
       setTimeout(() => {
         if (key2 === "mode" || key2 === "mins") rememberHostSet();
-        S7.sig.setup = null;
+        S8.sig.setup = null;
       }, 700);
     };
     P4.mode = seg2({ label: "Mode", k: "lmode", id: "lbMode", cls: "sc-grid2", value: G5.set.mode, onpick: set("mode"), options: MODE_IDS.map((id) => ({ v: id, label: MODES[id].name })) });
@@ -26620,11 +26892,11 @@ void main() {
     P4.worldHint = hintEl("");
     P4.hit = seg2({ label: "How a tag is confirmed", k: "lhit", id: "lbHit", cls: "sc-rows", value: G5.set.hit, onpick: set("hit"), options: HITS.map((x) => ({ v: x.v, label: x.label, sub: x.why })) });
     P4.hitF = field("Tag check", P4.hit.el);
-    P4.skill = seg2({ label: "Drone skill", k: "lskill", id: "lbSkill", value: S7.botSkill, onpick: (v) => {
-      S7.botSkill = v;
+    P4.skill = seg2({ label: "Drone skill", k: "lskill", id: "lbSkill", value: S8.botSkill, onpick: (v) => {
+      S8.botSkill = v;
       Flow2.setOption("botLevel", v);
     }, options: [1, 2, 3].map((n) => ({ v: n, label: BOT_LEVELS[n].name })) });
-    P4.addBot = button("Add drone", { id: "btnAddBot", k: "addbot", icon: "plus", on: () => Flow2.addBot(S7.botSkill) });
+    P4.addBot = button("Add drone", { id: "btnAddBot", k: "addbot", icon: "plus", on: () => Flow2.addBot(S8.botSkill) });
     P4.botHint = hintEl("");
     P4.bots = h2("div", { class: "sc-lb-bots" }, h2("div", { class: "sc-botrow" }, P4.skill.el, P4.addBot), P4.botHint);
     P4.fair = toggle({ id: "lbFair", label: "Fair play", hint: FAIR_WHY[1], value: !!G5.set.fair, onchange: set("fair") });
@@ -26635,7 +26907,7 @@ void main() {
     add(P4.setup, [field("Mode", P4.mode.el, P4.modeHint), field("Match length", P4.mins.el), field("World", P4.world.el, P4.worldHint), P4.spaceF, P4.hitF, P4.fair.el]);
   }
   function paintCode() {
-    const P4 = S7.parts, code = G5.net.code || "";
+    const P4 = S8.parts, code = G5.net.code || "";
     P4.code.textContent = code || "····";
     P4.code.setAttribute("aria-label", code ? "Match code " + code.split("").join(" ") : "Match code");
     const ok = !!code && drawQr(P4.qrCanvas, inviteUrl(), View4.h < 400 ? 104 : 132);
@@ -26672,7 +26944,7 @@ void main() {
     return row;
   }
   function paintPlayers() {
-    const P4 = S7.parts, list = G5.lobby && G5.lobby.players || [], teams = hasTeams(G5.set.mode);
+    const P4 = S8.parts, list = G5.lobby && G5.lobby.players || [], teams = hasTeams(G5.set.mode);
     const o = { teams, ar: G5.set.world === "ar", host: isHost() };
     P4.count.textContent = list.length + " / " + RULES.maxPlayers;
     P4.list.className = "sc-plist" + (teams ? " sc-teams" : "");
@@ -26712,7 +26984,7 @@ void main() {
     );
   }
   function paintSetup() {
-    const P4 = S7.parts, set = G5.set, m = MODES[set.mode] || MODES.ffa, ar = set.world === "ar";
+    const P4 = S8.parts, set = G5.set, m = MODES[set.mode] || MODES.ffa, ar = set.world === "ar";
     if (!isHost()) {
       swapKids(P4.setup, [setupSummary()]);
       return;
@@ -26722,7 +26994,7 @@ void main() {
     P4.mins.set(set.mins);
     P4.world.set(set.world);
     P4.hit.set(set.hit);
-    P4.skill.set(S7.botSkill);
+    P4.skill.set(S8.botSkill);
     P4.fair.set(!!set.fair);
     P4.modeHint.textContent = m.desc;
     P4.world.off("ar", !canAR && !ar);
@@ -26746,12 +27018,12 @@ void main() {
     let loc = none;
     if (sup.gps) {
       const a = p.fix ? Math.round(p.fix.acc != null ? p.fix.acc : p.acc) : null;
-      loc = a == null ? ["wait", S7.arAsked ? "Looking for satellites…" : "Off"] : a <= 20 ? ["ok", "Good to " + a + " m"] : ["warn", "Only good to " + a + " m. Move into the open."];
+      loc = a == null ? ["wait", S8.arAsked ? "Looking for satellites…" : "Off"] : a <= 20 ? ["ok", "Good to " + a + " m"] : ["warn", "Only good to " + a + " m. Move into the open."];
     }
     return { rows: [["Camera", cam2], ["Motion sensors", mot], ["Location", loc]], ready: cam2[0] === "ok" && mot[0] === "ok" && (loc[0] === "ok" || loc[0] === "warn"), rough: loc[0] === "warn", secure: !!sup.secure };
   }
   function paintAR() {
-    const P4 = S7.parts, ar = G5.set.world === "ar", aim3 = !ar && motionAimHere();
+    const P4 = S8.parts, ar = G5.set.world === "ar", aim3 = !ar && motionAimHere();
     P4.ar.hidden = !(ar || aim3);
     if (P4.ar.hidden) return;
     const safety = P4.ar.querySelector(".sc-safety");
@@ -26761,18 +27033,18 @@ void main() {
       const on = !!(G5.pose && G5.pose.ok);
       swapKids(P4.arList, [h2("li", { class: "sc-check sc-" + (on ? "ok" : "wait") }, h2("i", { "aria-hidden": "true" }), h2("b", { text: "Motion sensors" }), h2("span", { text: on ? "On" : "Off" }))]);
       P4.arBtn.hidden = on;
-      P4.arBtn.disabled = S7.arBusy;
-      setBusy(P4.arBtn, S7.arBusy ? "Asking your phone…" : null);
-      const errs2 = on ? [] : S7.arErrors.slice();
+      P4.arBtn.disabled = S8.arBusy;
+      setBusy(P4.arBtn, S8.arBusy ? "Asking your phone…" : null);
+      const errs2 = on ? [] : S8.arErrors.slice();
       swapKids(P4.arErr, errs2.length ? errs2.map((t) => h2("p", { text: t })) : [h2("p", { class: on ? "sc-ready" : "sc-hint", text: on ? "You aim by moving your phone." : "You aim by moving your phone. Switch the sensors on before the match starts." })]);
       return;
     }
     const c = arChecks();
     swapKids(P4.arList, c.rows.map(([k, [state, text]]) => h2("li", { class: "sc-check sc-" + state }, h2("i", { "aria-hidden": "true" }), h2("b", { text: k }), h2("span", { text }))));
     P4.arBtn.hidden = c.ready;
-    P4.arBtn.disabled = S7.arBusy;
-    setBusy(P4.arBtn, S7.arBusy ? "Asking your phone…" : null);
-    const errs = S7.arErrors.slice();
+    P4.arBtn.disabled = S8.arBusy;
+    setBusy(P4.arBtn, S8.arBusy ? "Asking your phone…" : null);
+    const errs = S8.arErrors.slice();
     if (!c.secure) errs.unshift("Open the game over https so the camera and location can work.");
     const pe = G5.pose && G5.pose.err;
     if (pe && !errs.includes(pe)) errs.push(pe);
@@ -26780,9 +27052,9 @@ void main() {
     swapKids(P4.arErr, c.ready && !errs.length ? [fine] : errs.map((t) => h2("p", { text: t })));
   }
   async function prepAR() {
-    S7.arAsked = true;
-    S7.arBusy = true;
-    S7.arErrors = [];
+    S8.arAsked = true;
+    S8.arBusy = true;
+    S8.arErrors = [];
     syncLobby();
     let res = null;
     try {
@@ -26790,27 +27062,27 @@ void main() {
     } catch (e) {
       res = { errors: [errText(e, "The camera and location could not be turned on. Check the permissions for this site and try again.")] };
     }
-    S7.arBusy = false;
-    S7.arErrors = Array.isArray(res && res.errors) ? res.errors.map(String) : [];
-    if (S7.screen === "lobby") syncLobby();
+    S8.arBusy = false;
+    S8.arErrors = Array.isArray(res && res.errors) ? res.errors.map(String) : [];
+    if (S8.screen === "lobby") syncLobby();
   }
   function paintFoot() {
-    const P4 = S7.parts, L2 = G5.lobby || {}, n = (L2.players || []).length;
+    const P4 = S8.parts, L2 = G5.lobby || {}, n = (L2.players || []).length;
     if (P4.start) {
       P4.start.disabled = !L2.canStart;
       P4.why.textContent = L2.canStart ? plural2(n, "player") + " ready. Start when everyone is in." : L2.why || "Waiting for players…";
       P4.why.classList.toggle("sc-blocked", !L2.canStart);
     } else {
-      P4.why.textContent = S7.net === "reconnecting" ? "Reconnecting to the host…" : "Waiting for the host to start the match.";
+      P4.why.textContent = S8.net === "reconnecting" ? "Reconnecting to the host…" : "Waiting for the host to start the match.";
       P4.why.classList.toggle("sc-blocked", false);
     }
     if (P4.full) P4.full.hidden = fullscreenOn();
-    const role = isHost() ? "Lobby open" : NET_TEXT[S7.net] || "Connected";
-    P4.net.textContent = S7.net === "reconnecting" || S7.net === "connecting" ? NET_TEXT[S7.net] : role;
-    P4.net.className = "sc-net" + (S7.net === "reconnecting" || S7.net === "connecting" ? " sc-warn" : "");
+    const role = isHost() ? "Lobby open" : NET_TEXT[S8.net] || "Connected";
+    P4.net.textContent = S8.net === "reconnecting" || S8.net === "connecting" ? NET_TEXT[S8.net] : role;
+    P4.net.className = "sc-net" + (S8.net === "reconnecting" || S8.net === "connecting" ? " sc-warn" : "");
   }
   function syncLobby() {
-    if (S7.screen !== "lobby" || !S7.parts) return;
+    if (S8.screen !== "lobby" || !S8.parts) return;
     const set = G5.set, L2 = G5.lobby || {}, list = L2.players || [], ar = set.world === "ar", p = G5.pose || {};
     if (changed("who", [G5.role, G5.meId])) {
       showScreen("lobby", true);
@@ -26818,13 +27090,13 @@ void main() {
     }
     if (changed("code", G5.net.code || "")) paintCode();
     if (changed("players", [list, set.mode, ar])) paintPlayers();
-    if (changed("setup", [set, list.length, list.filter((q) => q.bot).length, S7.botSkill, support()])) paintSetup();
-    if (changed("ar", ar ? [p.camera, p.ok, p.fix ? Math.round(p.fix.acc != null ? p.fix.acc : p.acc) : null, p.err, S7.arAsked, S7.arBusy, S7.arErrors, support()] : [motionAimHere(), p.ok, S7.arBusy, S7.arErrors])) paintAR();
-    if (changed("foot", [L2.canStart, L2.why, list.length, S7.net, fullscreenOn()])) paintFoot();
+    if (changed("setup", [set, list.length, list.filter((q) => q.bot).length, S8.botSkill, support()])) paintSetup();
+    if (changed("ar", ar ? [p.camera, p.ok, p.fix ? Math.round(p.fix.acc != null ? p.fix.acc : p.acc) : null, p.err, S8.arAsked, S8.arBusy, S8.arErrors, support()] : [motionAimHere(), p.ok, S8.arBusy, S8.arErrors])) paintAR();
+    if (changed("foot", [L2.canStart, L2.why, list.length, S8.net, fullscreenOn()])) paintFoot();
   }
   function showLink(url, note4) {
-    const P4 = S7.parts;
-    if (S7.screen !== "lobby" || !P4) return;
+    const P4 = S8.parts;
+    if (S8.screen !== "lobby" || !P4) return;
     P4.link.hidden = false;
     P4.link.value = url;
     P4.linkNote.textContent = note4;
@@ -26837,7 +27109,7 @@ void main() {
     }
   }
   async function copyLink() {
-    const url = inviteUrl(), P4 = S7.parts;
+    const url = inviteUrl(), P4 = S8.parts;
     let ok = false;
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -26847,7 +27119,7 @@ void main() {
     } catch (e) {
       ok = false;
     }
-    if (S7.parts !== P4) return;
+    if (S8.parts !== P4) return;
     if (!ok) {
       showLink(url, "Copying is blocked here. The link is selected: copy it and send it to your friends.");
       return;
@@ -27059,9 +27331,9 @@ void main() {
     E.again = canAgain ? button("Play again", { id: "btnAgain", cls: "sc-primary", tail: "arrow", on: doAgain }) : null;
     const wait = canAgain ? null : h2("p", { class: "sc-why", role: "status", text: "Waiting for the host to start the next match." });
     const leave = button(G5.role === "host" ? "Close the lobby" : "Leave", { id: "btnLeave", snd: "ui_back", on: () => Flow2.leave() });
-    S7.end = E;
-    S7.parts = {};
-    S7.sig = {};
+    S8.end = E;
+    S8.parts = {};
+    S8.sig = {};
     const cashBox = mine2 ? buildEndCash(E, r) : null;
     const el2 = h2(
       "section",
@@ -27120,19 +27392,19 @@ void main() {
     }
   }
   function paintAd() {
-    const c = S7.end && S7.end.cash;
+    const c = S8.end && S8.end.cash;
     if (!c) return;
     c.ad.hidden = !(c.match > 0 && !adPaid.has(c.pay) && (c.busy || adReady()));
     c.ad.disabled = !!c.busy;
     setBusy(c.ad, c.busy ? "Ad playing…" : null);
   }
   function paintEndCash() {
-    const c = S7.screen === "end" && S7.end && S7.end.cash;
+    const c = S8.screen === "end" && S8.end && S8.end.cash;
     if (!c) return;
     c.have.set(G5.profile.cash || 0);
   }
   async function watchAd() {
-    const E = S7.end, c = E && E.cash;
+    const E = S8.end, c = E && E.cash;
     if (!c || c.busy || adPaid.has(c.pay)) return;
     sfx("ui_tap");
     c.busy = true;
@@ -27157,10 +27429,10 @@ void main() {
       sfx("ui_deny");
       c.note.textContent = "No reward this time. The ad did not finish.";
     }
-    if (S7.end === E) paintAd();
+    if (S8.end === E) paintAd();
   }
   async function doAgain() {
-    const b = S7.end && S7.end.again;
+    const b = S8.end && S8.end.again;
     if (!b) return;
     goFull();
     b.disabled = true;
@@ -27178,7 +27450,7 @@ void main() {
     }, 4e3);
   }
   function paintXp(value, gained) {
-    const E = S7.end, li = levelInfo(value);
+    const E = S8.end, li = levelInfo(value);
     E.gain.textContent = "+" + num5(gained);
     E.fill.style.width = (li.frac * 100).toFixed(1) + "%";
     E.l0.textContent = "LV " + li.lvl;
@@ -27187,7 +27459,7 @@ void main() {
     E.xpText.textContent = num5(li.into) + " / " + num5(li.span) + " XP";
   }
   function levelUp(lvl, quiet) {
-    const E = S7.end;
+    const E = S8.end;
     clear(E.up).append(h2("b", { text: "Level up" }), h2("span", { text: "Level " + lvl }));
     E.up.setAttribute("aria-label", "Level up. You are now level " + lvl + ", " + rankForLevel(lvl) + ".");
     E.up.hidden = false;
@@ -27198,7 +27470,7 @@ void main() {
     if (!quiet) sfx("level_up");
   }
   function stepEnd(dt) {
-    const E = S7.end;
+    const E = S8.end;
     if (!E || !E.xp || E.done) return;
     const x = E.xp, instant = dt > 50;
     if (E.hold > 0 && !instant) {
@@ -27263,35 +27535,35 @@ void main() {
   }
   function syncPause() {
     const want2 = !!G5.paused && inMatch3(G5.phase);
-    if (want2 === !!S7.pause) return;
+    if (want2 === !!S8.pause) return;
     if (!want2) {
-      if (S7.modal) closeModal();
-      S7.pause.el.remove();
-      S7.pause = null;
+      if (S8.modal) closeModal();
+      S8.pause.el.remove();
+      S8.pause = null;
       return;
     }
-    S7.pause = buildPause();
-    pauseHost.append(S7.pause.el);
+    S8.pause = buildPause();
+    pauseHost.append(S8.pause.el);
     try {
-      S7.pause.resume.focus({ preventScroll: true });
+      S8.pause.resume.focus({ preventScroll: true });
     } catch (e) {
     }
   }
   var BUILD = { home: buildHome, lobby: buildLobby, end: buildEnd };
   function showScreen(name, force) {
-    if (name === S7.screen && !force) return;
-    if (S7.modal) closeModal();
-    if (S7.el) S7.el.remove();
-    S7.screen = name;
-    S7.el = null;
-    S7.parts = null;
-    S7.end = null;
-    S7.sig = {};
+    if (name === S8.screen && !force) return;
+    if (S8.modal) closeModal();
+    if (S8.el) S8.el.remove();
+    S8.screen = name;
+    S8.el = null;
+    S8.parts = null;
+    S8.end = null;
+    S8.sig = {};
     if (!name) return;
-    S7.el = BUILD[name]();
-    layerEl.append(S7.el);
+    S8.el = BUILD[name]();
+    layerEl.append(S8.el);
     if (name === "home") afterHomeShown();
-    if (name === "end") fitText(S7.end.title, 18);
+    if (name === "end") fitText(S8.end.title, 18);
     if (name === "lobby") {
       changed("who", [G5.role, G5.meId]);
       syncLobby();
@@ -27299,35 +27571,35 @@ void main() {
     placeToasts();
   }
   function placeToasts() {
-    const foot = S7.el && S7.el.querySelector(".sc-lb-foot");
+    const foot = S8.el && S8.el.querySelector(".sc-lb-foot");
     toastBox.style.setProperty("--foot", (foot ? foot.offsetHeight : 0) + "px");
   }
   function netToast() {
-    sticky("net", S7.net === "reconnecting" && G5.role === "guest" && S7.screen !== "lobby" ? "Reconnecting…" : null, "warn");
+    sticky("net", S8.net === "reconnecting" && G5.role === "guest" && S8.screen !== "lobby" ? "Reconnecting…" : null, "warn");
   }
   function syncAimAsk(now) {
-    let want2 = inMatch3(G5.phase) && !G5.paused && G5.world === "sim" && !(G5.pose && G5.pose.ok) && !S7.aimOff && now - S7.matchAt > 2.2;
+    let want2 = inMatch3(G5.phase) && !G5.paused && G5.world === "sim" && !(G5.pose && G5.pose.ok) && !S8.aimOff && now - S8.matchAt > 2.2;
     if (want2) {
-      S7.supAt = -9;
+      S8.supAt = -9;
       want2 = motionAimHere();
     }
     if (!want2) {
-      if (S7.aimAsk && !S7.aimAsk.hidden) S7.aimAsk.hidden = true;
+      if (S8.aimAsk && !S8.aimAsk.hidden) S8.aimAsk.hidden = true;
       return;
     }
-    if (!S7.aimAsk) {
+    if (!S8.aimAsk) {
       const b2 = button("Switch on motion aim", { id: "btnAimAsk", cls: "sc-primary", k: "aimask", on: askAim });
-      S7.aimAsk = h2("div", { class: "sc-aimask", hidden: true }, b2, h2("small", { text: "Move your phone to aim." }));
-      ctx6.dom.toasts.append(S7.aimAsk);
+      S8.aimAsk = h2("div", { class: "sc-aimask", hidden: true }, b2, h2("small", { text: "Move your phone to aim." }));
+      ctx6.dom.toasts.append(S8.aimAsk);
     }
-    const b = S7.aimAsk.firstChild;
-    b.disabled = S7.aimBusy;
-    setBusy(b, S7.aimBusy ? "Asking your phone…" : null);
-    S7.aimAsk.hidden = false;
+    const b = S8.aimAsk.firstChild;
+    b.disabled = S8.aimBusy;
+    setBusy(b, S8.aimBusy ? "Asking your phone…" : null);
+    S8.aimAsk.hidden = false;
   }
   async function askAim() {
-    if (S7.aimBusy) return;
-    S7.aimBusy = true;
+    if (S8.aimBusy) return;
+    S8.aimBusy = true;
     sfx("ui_tap");
     let res = null;
     try {
@@ -27335,29 +27607,29 @@ void main() {
     } catch (e) {
       res = null;
     }
-    S7.aimBusy = false;
+    S8.aimBusy = false;
     if (res && res.motion) {
       toast2("Motion aim is on. Move your phone to aim.", "good");
       return;
     }
-    S7.aimOff = true;
+    S8.aimOff = true;
     const why = res && Array.isArray(res.errors) && res.errors[0] ? String(res.errors[0]) : "The motion sensors could not be switched on.";
     toast2(why + " Until then, drag on the screen to aim.", "warn");
   }
   function onPhase4(e) {
     const to = e && e.to || G5.phase;
-    if (inMatch3(to) && !inMatch3(S7.phase)) S7.matchAt = S7.clock;
-    S7.phase = to;
+    if (inMatch3(to) && !inMatch3(S8.phase)) S8.matchAt = S8.clock;
+    S8.phase = to;
     showScreen(to === "home" || to === "lobby" || to === "end" ? to : null);
     netToast();
     syncPause();
   }
   function onNet(e) {
-    const was = S7.net;
-    S7.net = e && e.status || "idle";
-    if (was === "reconnecting" && S7.net === "open" && G5.role === "guest") toast2("Back online.", "good");
+    const was = S8.net;
+    S8.net = e && e.status || "idle";
+    if (was === "reconnecting" && S8.net === "open" && G5.role === "guest") toast2("Back online.", "good");
     netToast();
-    if (S7.screen === "lobby") syncLobby();
+    if (S8.screen === "lobby") syncLobby();
   }
   function onResize2() {
     if (!root3) return;
@@ -27370,32 +27642,32 @@ void main() {
     toastBox.classList.toggle("sc-stack", View4.h > View4.w || View4.w < 560);
     placeToasts();
     refit();
-    if (S7.screen === "lobby") {
-      S7.sig.code = null;
+    if (S8.screen === "lobby") {
+      S8.sig.code = null;
       syncLobby();
     }
   }
   function refit() {
-    if (S7.screen === "home") paintTitle();
-    else if (S7.screen === "end" && S7.end) fitText(S7.end.title, 18);
-    else if (S7.screen === "lobby" && S7.parts && S7.parts.link && !S7.parts.link.hidden) fitText(S7.parts.link, 10);
+    if (S8.screen === "home") paintTitle();
+    else if (S8.screen === "end" && S8.end) fitText(S8.end.title, 18);
+    else if (S8.screen === "lobby" && S8.parts && S8.parts.link && !S8.parts.link.hidden) fitText(S8.parts.link, 10);
   }
   function onKey(e) {
     if (e.key === "Tab") {
-      if (S7.modal) trapTab(e, S7.modal.box);
-      else if (S7.pause) trapTab(e, S7.pause.el);
+      if (S8.modal) trapTab(e, S8.modal.box);
+      else if (S8.pause) trapTab(e, S8.pause.el);
       return;
     }
     if (e.key !== "Escape") return;
-    if (S7.modal) {
+    if (S8.modal) {
       e.preventDefault();
       e.stopImmediatePropagation();
       sfx("ui_back");
-      if (!(S7.modal.esc && S7.modal.esc())) closeModal();
+      if (!(S8.modal.esc && S8.modal.esc())) closeModal();
       return;
     }
     const t = e.target, inField = !!t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName || "");
-    if (S7.pause && !e.repeat && (inField || !(ctx6.mods && ctx6.mods.Input))) {
+    if (S8.pause && !e.repeat && (inField || !(ctx6.mods && ctx6.mods.Input))) {
       e.preventDefault();
       Flow2.pause(false);
     }
@@ -27411,7 +27683,7 @@ void main() {
       Flow2 = c.Flow;
       ensureName();
       Shop.init(c, { h: h2, icon, button, seg: seg2, toggle, openModal, swapKids, sfx, num: num5 });
-      S7.net = G5.net && G5.net.status || "idle";
+      S8.net = G5.net && G5.net.status || "idle";
       layerEl = h2("div", { class: "sc-layer" });
       pauseHost = h2("div", { class: "sc-host" });
       modalHost = h2("div", { class: "sc-host" });
@@ -27428,8 +27700,8 @@ void main() {
       const lefty = () => toastBox.classList.toggle("sc-lefty", !!G5.cfg.lefty);
       bus2.on("cfg", () => {
         lefty();
-        if (S7.modal && S7.modal.sync) S7.modal.sync();
-        if (S7.pause) S7.pause.sync();
+        if (S8.modal && S8.modal.sync) S8.modal.sync();
+        if (S8.pause) S8.pause.sync();
       });
       lefty();
       bus2.on("resize", onResize2);
@@ -27456,29 +27728,29 @@ void main() {
     },
     update(dt, now) {
       if (!root3) return;
-      S7.clock = now;
-      if (G5.phase !== S7.phase) onPhase4({ to: G5.phase });
-      if (!!S7.pause !== (!!G5.paused && inMatch3(G5.phase))) syncPause();
-      if (S7.screen === "lobby") {
-        if (Math.abs(now - S7.lobbyAt) > 0.2) {
-          S7.lobbyAt = now;
+      S8.clock = now;
+      if (G5.phase !== S8.phase) onPhase4({ to: G5.phase });
+      if (!!S8.pause !== (!!G5.paused && inMatch3(G5.phase))) syncPause();
+      if (S8.screen === "lobby") {
+        if (Math.abs(now - S8.lobbyAt) > 0.2) {
+          S8.lobbyAt = now;
           syncLobby();
         }
-      } else if (S7.screen === "end") {
+      } else if (S8.screen === "end") {
         stepEnd(dt);
-        if (Math.abs(now - S7.dayAt) > 0.5) {
-          S7.dayAt = now;
+        if (Math.abs(now - S8.dayAt) > 0.5) {
+          S8.dayAt = now;
           paintAd();
         }
-      } else if (S7.screen === "home") {
+      } else if (S8.screen === "home") {
         const xp = G5.profile && G5.profile.xp || 0;
-        if (xp !== S7.xpShown) {
-          S7.xpShown = xp;
+        if (xp !== S8.xpShown) {
+          S8.xpShown = xp;
           paintProfile();
         }
-        if (Math.abs(now - S7.dayAt) > 5) {
-          S7.dayAt = now;
-          if ((/* @__PURE__ */ new Date()).toDateString() !== S7.dayShown) paintWallet();
+        if (Math.abs(now - S8.dayAt) > 5) {
+          S8.dayAt = now;
+          if ((/* @__PURE__ */ new Date()).toDateString() !== S8.dayShown) paintWallet();
         }
       }
       Shop.update(dt, now);
@@ -27679,8 +27951,8 @@ void main() {
     for (const n of list) tone(k, out, t + n[1], { ...s, f: n[0], d: n[2] });
   }
   var DEFS = {};
-  function def(id, m, flags, build2) {
-    DEFS[id] = { id, pk: m[0], g: m[1], dur: m[2], cool: m[3], poly: m[4], prio: m[5], wet: 0.06, ...flags, build: build2 };
+  function def(id, m, flags, build3) {
+    DEFS[id] = { id, pk: m[0], g: m[1], dur: m[2], cool: m[3], poly: m[4], prio: m[5], wet: 0.06, ...flags, build: build3 };
   }
   def("shot_pulse", [-5, 0.605, 0.42, 0.06, 3, 3], { wet: 0.1, vars: 3 }, (k, t, o) => {
     const d = drive(k, o, 0.5);
@@ -28429,7 +28701,7 @@ void main() {
       }
     };
   }
-  var S8 = {
+  var S9 = {
     E: null,
     dead: false,
     tries: 0,
@@ -28480,7 +28752,7 @@ void main() {
     return CFG;
   }
   function applyCfg() {
-    const E = S8.E;
+    const E = S9.E;
     if (!E) return;
     const c = cfgNow(), m = E.mix, t = E.ac.currentTime;
     m.master.gain.setTargetAtTime(vol2(c.vol), t, 0.03);
@@ -28489,18 +28761,18 @@ void main() {
     m.music.gain.setTargetAtTime(vol2(c.music), t, 0.03);
   }
   function live3() {
-    const E = S8.E;
-    if (!E || S8.hidden) return null;
+    const E = S9.E;
+    if (!E || S9.hidden) return null;
     if (E.ac.state === "running") {
-      S8.early = 0;
+      S9.early = 0;
       return E;
     }
-    return ms() - S8.wokeAt < 500 && S8.early < EARLY_MAX ? E : null;
+    return ms() - S9.wokeAt < 500 && S9.early < EARLY_MAX ? E : null;
   }
   function wake3() {
-    const ac = S8.E && S8.E.ac;
-    if (!ac || S8.hidden || ac.state === "running" || ac.state === "closed") return;
-    S8.wokeAt = ms();
+    const ac = S9.E && S9.E.ac;
+    if (!ac || S9.hidden || ac.state === "running" || ac.state === "closed") return;
+    S9.wokeAt = ms();
     try {
       const p = ac.resume();
       if (p && p.catch) p.catch(() => {
@@ -28511,7 +28783,7 @@ void main() {
   function boot2() {
     const AC = ctor();
     let ac = null;
-    S8.triedAt = ms();
+    S9.triedAt = ms();
     try {
       if (navigator.audioSession) navigator.audioSession.type = "playback";
     } catch (e) {
@@ -28526,12 +28798,12 @@ void main() {
       }
     }
     try {
-      if (ac) S8.E = makeEngine(ac, cfgNow());
+      if (ac) S9.E = makeEngine(ac, cfgNow());
     } catch (e) {
-      S8.E = null;
+      S9.E = null;
     }
-    if (!S8.E) {
-      if (++S8.tries >= BOOT_TRIES) S8.dead = true;
+    if (!S9.E) {
+      if (++S9.tries >= BOOT_TRIES) S9.dead = true;
       if (ac) {
         try {
           ac.close();
@@ -28540,24 +28812,24 @@ void main() {
       }
       return;
     }
-    S8.wokeAt = ms();
+    S9.wokeAt = ms();
     loadPack();
     setTimeout(() => {
       try {
-        reverbOn(S8.E);
+        reverbOn(S9.E);
       } catch (e) {
       }
     }, 120);
-    setTimeout(() => bake(S8.E), 400);
+    setTimeout(() => bake(S9.E), 400);
   }
   function onVisibility() {
-    S8.hidden = document.hidden;
-    S8.vo.clear();
-    S8.pend.length = 0;
-    const ac = S8.E && S8.E.ac;
+    S9.hidden = document.hidden;
+    S9.vo.clear();
+    S9.pend.length = 0;
+    const ac = S9.E && S9.E.ac;
     if (!ac || ac.state === "closed") return;
     try {
-      const p = S8.hidden ? ac.suspend() : ac.resume();
+      const p = S9.hidden ? ac.suspend() : ac.resume();
       if (p && p.catch) p.catch(() => {
       });
     } catch (e) {
@@ -28613,8 +28885,8 @@ void main() {
     (have || (E.bank[id] = [])).push({ buf, gain: 1, head: 0, len: j.d.dur, rec: false });
   }
   function loadPack() {
-    if (S8.packAsked || typeof document === "undefined") return;
-    S8.packAsked = true;
+    if (S9.packAsked || typeof document === "undefined") return;
+    S9.packAsked = true;
     ingest();
     try {
       const s = document.createElement("script");
@@ -28629,26 +28901,26 @@ void main() {
   }
   function ingest() {
     const pack = typeof window !== "undefined" ? window.PT_AUDIO : null;
-    if (!S8.E || !pack || typeof pack !== "object") return;
+    if (!S9.E || !pack || typeof pack !== "object") return;
     for (const id of Object.keys(pack)) {
-      if (!S8.packSeen[id] && typeof pack[id] === "string") {
-        S8.packSeen[id] = true;
-        S8.decodeQ.push(id);
+      if (!S9.packSeen[id] && typeof pack[id] === "string") {
+        S9.packSeen[id] = true;
+        S9.decodeQ.push(id);
       }
     }
-    S8.decodeQ.sort((a, b) => (a.startsWith("mus_") ? 1 : 0) - (b.startsWith("mus_") ? 1 : 0));
+    S9.decodeQ.sort((a, b) => (a.startsWith("mus_") ? 1 : 0) - (b.startsWith("mus_") ? 1 : 0));
     decodeNext();
   }
   function decodeNext() {
-    const E = S8.E;
-    if (S8.decoding || !S8.decodeQ.length) return;
-    const id = S8.decodeQ.shift();
+    const E = S9.E;
+    if (S9.decoding || !S9.decodeQ.length) return;
+    const id = S9.decodeQ.shift();
     let settled = false;
-    S8.decoding = true;
+    S9.decoding = true;
     const done = (buf) => {
       if (settled) return;
       settled = true;
-      S8.decoding = false;
+      S9.decoding = false;
       if (buf) addTake(E, id, buf);
       decodeNext();
     };
@@ -28682,7 +28954,7 @@ void main() {
     const head = loop ? 0 : Math.max(0, first / sr - 5e-3), len = loop ? n / sr : Math.min(n / sr, lastI / sr + 0.03) - head;
     const want2 = def2 ? Math.pow(10, def2.pk / 20) / peak : (loop ? MUSIC_RMS : VOICE_RMS) / rms;
     E.bank[id] = [{ buf, gain: clamp(Math.min(want2, 0.9 / peak), 0.1, 6), head, len, rec: true }];
-    if (id === "mus_" + S8.musicOn) S8.musicOn = null;
+    if (id === "mus_" + S9.musicOn) S9.musicOn = null;
   }
   function count2(table, id) {
     table[id] = (table[id] || 0) + 1;
@@ -28708,24 +28980,24 @@ void main() {
       }
     }
     if (!startVoice(E, id, o, sp, E.ac.currentTime + 2e-3)) return false;
-    if (E.ac.state !== "running") S8.early++;
-    count2(S8.stats.by, id);
-    if (E.bank[id] && E.bank[id][0].rec) count2(S8.stats.rec, id);
+    if (E.ac.state !== "running") S9.early++;
+    count2(S9.stats.by, id);
+    if (E.bank[id] && E.bank[id][0].rec) count2(S9.stats.rec, id);
     return true;
   }
   function later(delay, id, o) {
-    if (live3()) S8.pend.push({ at: S8.now + delay, id, o });
+    if (live3()) S9.pend.push({ at: S9.now + delay, id, o });
   }
   function firePending(now) {
-    for (let i = S8.pend.length - 1; i >= 0; i--) {
-      const p = S8.pend[i];
+    for (let i = S9.pend.length - 1; i >= 0; i--) {
+      const p = S9.pend[i];
       if (now < p.at) continue;
-      S8.pend.splice(i, 1);
+      S9.pend.splice(i, 1);
       if (now - p.at < 0.5) emit3(p.id, p.o, true);
     }
   }
   function announce(E, now) {
-    const line = S8.vo.next(now);
+    const line = S9.vo.next(now);
     if (!line) return;
     const take = E.bank["vo_" + line];
     if (!take || cfgNow().voice <= 0) return;
@@ -28734,24 +29006,24 @@ void main() {
     chain(n, gainNode(E.ac, e.gain), E.mix.voice);
     n.start(at, e.head, e.len);
     duck(E, 0.4, e.len + 0.25, at);
-    S8.vo.hold(now, e.len);
-    S8.stats.vo.push(line);
-    if (S8.stats.vo.length > 32) S8.stats.vo.shift();
+    S9.vo.hold(now, e.len);
+    S9.stats.vo.push(line);
+    if (S9.stats.vo.length > 32) S9.stats.vo.shift();
   }
   function resetMatch2() {
-    S8.trk.clear();
-    S8.turrets.clear();
-    S8.pend.length = 0;
-    S8.vo.clear();
-    S8.stride = 0;
-    S8.beatAt = 0;
-    S8.shield = 0;
-    S8.ringUntil = 0;
-    S8.cdN = 0;
-    S8.endN = 0;
-    S8.leftMax = 0;
-    S8.verdictAt = 0;
-    if (S8.E) S8.E.last.clear();
+    S9.trk.clear();
+    S9.turrets.clear();
+    S9.pend.length = 0;
+    S9.vo.clear();
+    S9.stride = 0;
+    S9.beatAt = 0;
+    S9.shield = 0;
+    S9.ringUntil = 0;
+    S9.cdN = 0;
+    S9.endN = 0;
+    S9.leftMax = 0;
+    S9.verdictAt = 0;
+    if (S9.E) S9.E.last.clear();
   }
   var posX = (p) => p.rx != null ? p.rx : p.x;
   var posZ = (p) => p.rz != null ? p.rz : p.z;
@@ -28777,7 +29049,7 @@ void main() {
     const along = (s.x - o[0]) * d[0] + (EYE - o[1]) * d[1] + (s.z - o[2]) * d[2];
     if (along < 3 || along > (e.len || 0) - 0.2) return;
     const cx = o[0] + d[0] * along, cy = o[1] + d[1] * along, cz = o[2] + d[2] * along, miss = Math.hypot(cx - s.x, cy - EYE, cz - s.z);
-    if (miss < WHIZ_R) emit3("whiz", { x: cx, z: cz, vol: 1.15 - 0.5 * miss / WHIZ_R, rate: 0.9 + S8.rnd() * 0.25 });
+    if (miss < WHIZ_R) emit3("whiz", { x: cx, z: cz, vol: 1.15 - 0.5 * miss / WHIZ_R, rate: 0.9 + S9.rnd() * 0.25 });
   }
   function strike(e) {
     const to = e.to;
@@ -28789,7 +29061,7 @@ void main() {
   function findTurret3(id) {
     const list = G.ents.turrets || [];
     for (let i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
-    return S8.turrets.get(id) || null;
+    return S9.turrets.get(id) || null;
   }
   function verdict(r) {
     const w = r && r.winner, me = G.players.get(G.meId);
@@ -28799,47 +29071,47 @@ void main() {
     return w.id === G.meId ? "win" : "lose";
   }
   function stinger() {
-    S8.verdictAt = 0;
+    S9.verdictAt = 0;
     emit3("go", { vol: 0.7, rate: 0.75, key: "horn" });
-    if (S8.verdict !== "draw") later(STING, S8.verdict, NONE2);
+    if (S9.verdict !== "draw") later(STING, S9.verdict, NONE2);
   }
   var BOOMS = { nade: [1, 1], rocket: [0.95, 1.12], strike: [1.15, 0.86], turret: [0.6, 1.5] };
   var ON = {
     phase({ from: from2, to }) {
       if (to === "countdown") {
         resetMatch2();
-        S8.musicWant = "none";
+        S9.musicWant = "none";
         return;
       }
       if (to === "play") {
-        S8.musicWant = "match";
+        S9.musicWant = "match";
         if (from2 === "countdown") {
           emit3("go", NONE2);
           Sound.say("go");
         }
         return;
       }
-      S8.musicWant = "menu";
+      S9.musicWant = "menu";
       if (to === "end") return;
-      S8.pend.length = 0;
-      if (S8.E) hush(S8.E, S8.E.ac.currentTime);
+      S9.pend.length = 0;
+      if (S9.E) hush(S9.E, S9.E.ac.currentTime);
     },
     cfg() {
       applyCfg();
     },
     pause({ on }) {
-      const E = S8.E;
+      const E = S9.E;
       if (E) E.mix.world.gain.setTargetAtTime(on && G.role === "solo" ? 0 : 1, E.ac.currentTime, 0.03);
     },
     shot(e) {
       const id = "shot_" + e.w, w = WEAPONS[e.w];
       if (!w) return;
       if (!e.mine) {
-        if (e.o) emit3(id, { x: e.o[0], z: e.o[2], rate: 0.95 + S8.rnd() * 0.1, key: id + e.by, grp: id + "@", prio: 2 });
+        if (e.o) emit3(id, { x: e.o[0], z: e.o[2], rate: 0.95 + S9.rnd() * 0.1, key: id + e.by, grp: id + "@", prio: 2 });
         whiz(e);
         return;
       }
-      if (!emit3(id, { rate: 0.97 + S8.rnd() * 0.06 })) return;
+      if (!emit3(id, { rate: 0.97 + S9.rnd() * 0.06 })) return;
       const left = G.self && G.self.ammo ? G.self.ammo[e.w] : null;
       if (left != null && left <= Math.max(1, w.mag * 0.2)) emit3("dry", { vol: 0.5, rate: 1.25, key: "low" });
       if (e.hit && e.hit.kind === "turret") emit3("hit", { vol: 0.7, rate: 0.7 });
@@ -28851,9 +29123,9 @@ void main() {
     },
     damage(e) {
       if (!e.me) return;
-      const s = G.self, soft = e.absorbed > 0 && (e.hp != null ? e.hp >= S8.hp : !(e.amt > 0));
-      if (e.absorbed > 0) S8.shieldHit = S8.now;
-      if (e.hp != null) S8.hp = e.hp;
+      const s = G.self, soft = e.absorbed > 0 && (e.hp != null ? e.hp >= S9.hp : !(e.amt > 0));
+      if (e.absorbed > 0) S9.shieldHit = S9.now;
+      if (e.hp != null) S9.hp = e.hp;
       emit3("hurt", {
         vol: soft ? 0.5 : clamp(0.65 + (e.amt || 0) / 80, 0.65, 1.2),
         rate: soft ? 1.7 : 1,
@@ -28862,7 +29134,7 @@ void main() {
     },
     kill(e) {
       if (e.me) {
-        S8.ringUntil = 0;
+        S9.ringUntil = 0;
         emit3("hurt", { vol: 1.25, rate: 0.62, key: "down" });
         emit3("shield_break", { vol: 0.7, rate: 0.7, key: "down2" });
         return;
@@ -28910,14 +29182,14 @@ void main() {
     },
     blind(e) {
       if (e.me) {
-        S8.ringFor = e.dur || GADGETS.flash.blind;
-        S8.ringUntil = S8.now + S8.ringFor;
+        S9.ringFor = e.dur || GADGETS.flash.blind;
+        S9.ringUntil = S9.now + S9.ringFor;
       }
     },
     turret(e) {
       const t = findTurret3(e.id);
       if (!t) return;
-      if (e.op === "fire") emit3("turret_fire", { x: t.x, z: t.z, rate: 0.96 + S8.rnd() * 0.08, key: "tf" + e.id });
+      if (e.op === "fire") emit3("turret_fire", { x: t.x, z: t.z, rate: 0.96 + S9.rnd() * 0.08, key: "tf" + e.id });
       else emit3("shield_break", { x: t.x, z: t.z, vol: e.op === "die" ? 0.8 : 0.4, rate: e.op === "die" ? 0.9 : 0.7 });
     },
     drop(e) {
@@ -28939,10 +29211,10 @@ void main() {
     say(e) {
       const line = e && e.line;
       if (!line) return;
-      if (S8.verdictAt && (line === "win" || line === "lose" || line === "draw")) {
-        S8.verdict = line;
-        S8.verdictAt = S8.now;
-        S8.vo.wait(S8.now + STING);
+      if (S9.verdictAt && (line === "win" || line === "lose" || line === "draw")) {
+        S9.verdict = line;
+        S9.verdictAt = S9.now;
+        S9.vo.wait(S9.now + STING);
       }
       Sound.say(line);
     },
@@ -28950,15 +29222,15 @@ void main() {
       emit3("pickup", { vol: 0.28, rate: 1.5, key: "energy" });
     },
     result(e) {
-      S8.verdict = verdict(e && e.result || G.result);
-      S8.verdictAt = S8.now + 0.3;
+      S9.verdict = verdict(e && e.result || G.result);
+      S9.verdictAt = S9.now + 0.3;
     }
   };
   function clocks() {
     if (G.phase === "countdown") {
       const n = Math.ceil(G.clock.countdown);
-      if (n !== S8.cdN) {
-        S8.cdN = n;
+      if (n !== S9.cdN) {
+        S9.cdN = n;
         if (n >= 1 && n <= 3) {
           emit3("beep", NONE2);
           Sound.say(n === 3 ? "three" : n === 2 ? "two" : "one");
@@ -28966,12 +29238,12 @@ void main() {
       }
     } else if (G.phase === "play") {
       const left = G.clock.left, n = Math.ceil(left);
-      if (left > S8.leftMax) S8.leftMax = left;
-      if (n === S8.endN) return;
-      S8.endN = n;
-      if (n >= 1 && n <= 5 && S8.leftMax > 10) emit3("beep", { vol: 0.5, rate: 0.75, key: "tick" });
-      else if (n === 60 && S8.leftMax > 90) chirp(1.26, 1 / RISE);
-      else if (n === 10 && S8.leftMax > 20) chirp(1.5, 1 / RISE);
+      if (left > S9.leftMax) S9.leftMax = left;
+      if (n === S9.endN) return;
+      S9.endN = n;
+      if (n >= 1 && n <= 5 && S9.leftMax > 10) emit3("beep", { vol: 0.5, rate: 0.75, key: "tick" });
+      else if (n === 60 && S9.leftMax > 90) chirp(1.26, 1 / RISE);
+      else if (n === 10 && S9.leftMax > 20) chirp(1.5, 1 / RISE);
     }
   }
   function footsteps(dt) {
@@ -28979,71 +29251,71 @@ void main() {
     if (!s || !s.alive || G.world !== "sim") return;
     const v = s.speed || 0;
     if (v < 0.7) {
-      S8.stride = Math.min(S8.stride, STRIDE3 * 0.6);
+      S9.stride = Math.min(S9.stride, STRIDE3 * 0.6);
       return;
     }
-    S8.stride += v * dt;
-    if (S8.stride < STRIDE3) return;
-    S8.stride -= STRIDE3;
-    S8.foot = -S8.foot;
-    emit3("step", { vol: clamp(0.45 + 0.55 * v / RULES.walk, 0.45, 1.05), rate: 0.94 + S8.rnd() * 0.12, pan: S8.foot * 0.12 });
+    S9.stride += v * dt;
+    if (S9.stride < STRIDE3) return;
+    S9.stride -= STRIDE3;
+    S9.foot = -S9.foot;
+    emit3("step", { vol: clamp(0.45 + 0.55 * v / RULES.walk, 0.45, 1.05), rate: 0.94 + S9.rnd() * 0.12, pan: S9.foot * 0.12 });
   }
   function vitals(now) {
     const s = G.self;
     if (!s) return;
     if (s.alive && s.hp > 0 && s.hp < HP_LOW) {
       const x = s.hp / HP_LOW;
-      if (now >= S8.beatAt) {
+      if (now >= S9.beatAt) {
         emit3("heartbeat", { vol: lerp(1, 0.55, x) });
-        S8.beatAt = now + lerp(0.6, 0.95, x);
+        S9.beatAt = now + lerp(0.6, 0.95, x);
       }
-    } else S8.beatAt = 0;
-    const sh = s.shield || 0, hit = now - S8.shieldHit < 0.5;
-    if (S8.shield > 0 && sh <= 0 && s.alive) emit3("shield_break", { vol: hit ? 1 : 0.45, rate: hit ? 1 : 0.8 });
-    S8.shield = sh;
-    S8.hp = s.hp;
+    } else S9.beatAt = 0;
+    const sh = s.shield || 0, hit = now - S9.shieldHit < 0.5;
+    if (S9.shield > 0 && sh <= 0 && s.alive) emit3("shield_break", { vol: hit ? 1 : 0.45, rate: hit ? 1 : 0.8 });
+    S9.shield = sh;
+    S9.hp = s.hp;
   }
   function eachPlayer(p) {
     if (p.isMe || p.id === G.meId) return;
-    let t = S8.trk.get(p.id);
+    let t = S9.trk.get(p.id);
     if (!t) {
       t = { acc: 0, shield: 0 };
-      S8.trk.set(p.id, t);
+      S9.trk.set(p.id, t);
     }
     const sh = p.shield || 0, x = posX(p), z = posZ(p), s = G.self;
     if (t.shield > 0 && sh <= 0 && p.alive) emit3("shield_break", { x, z, vol: 0.6, prio: 1 });
     t.shield = sh;
     if (!p.alive || !(p.speed > 1.2) || G.world !== "sim" && !p.bot) return;
-    t.acc += p.speed * S8.dt;
+    t.acc += p.speed * S9.dt;
     if (t.acc < STRIDE3) return;
     t.acc = 0;
-    if (s && dist2(s.x, s.z, x, z) < STEP_HEAR) emit3("step", { x, z, vol: 1.5, rate: 0.9 + S8.rnd() * 0.16, key: "step" + p.id });
+    if (s && dist2(s.x, s.z, x, z) < STEP_HEAR) emit3("step", { x, z, vol: 1.5, rate: 0.9 + S9.rnd() * 0.16, key: "step" + p.id });
   }
   function rememberTurrets() {
     const list = G.ents.turrets || [];
     for (let i = 0; i < list.length; i++) {
       const t = list[i];
-      let c = S8.turrets.get(t.id);
+      let c = S9.turrets.get(t.id);
       if (!c) {
         c = { x: 0, z: 0 };
-        S8.turrets.set(t.id, c);
+        S9.turrets.set(t.id, c);
       }
       c.x = t.x;
       c.z = t.z;
     }
   }
   function ringing(E, now) {
-    const s = G.self, until = Math.max(S8.ringUntil, s && s.blindUntil || 0), left = G.phase === "play" && s && s.alive ? until - now : 0;
+    const s = G.self, until = Math.max(S9.ringUntil, s && s.blindUntil || 0), left = G.phase === "play" && s && s.alive ? until - now : 0;
     const t = E.ac.currentTime, m = E.mix;
     if (left <= 0) {
-      if (!S8.ring) return;
-      S8.ring.gain.setTargetAtTime(0, t, 0.05);
-      for (const o of S8.ring.osc) o.stop(t + 0.4);
+      if (!S9.ring) return;
+      S9.ring.gain.setTargetAtTime(0, t, 0.05);
+      for (const o of S9.ring.osc) o.stop(t + 0.4);
       m.muffle.frequency.setTargetAtTime(m.open, t, 0.15);
-      S8.ring = null;
+      S9.ring = null;
       return;
     }
-    if (!S8.ring) {
+    if (!S9.ring) {
       const g = gainNode(E.ac, 0), osc = [3620, 3624].map((f) => {
         const o = E.ac.createOscillator();
         o.frequency.value = f;
@@ -29052,10 +29324,10 @@ void main() {
         return o;
       });
       g.connect(m.clean);
-      S8.ring = { gain: g.gain, osc };
+      S9.ring = { gain: g.gain, osc };
     }
-    const x = clamp(left / Math.max(0.5, S8.ringFor), 0, 1);
-    S8.ring.gain.setTargetAtTime(RING * Math.min(1, left / 0.9), t, 0.06);
+    const x = clamp(left / Math.max(0.5, S9.ringFor), 0, 1);
+    S9.ring.gain.setTargetAtTime(RING * Math.min(1, left / 0.9), t, 0.06);
     m.muffle.frequency.setTargetAtTime(650 * Math.pow(m.open / 650, 1 - x), t, 0.08);
   }
   function renderDef(id, opts, seed2, sampleRate) {
@@ -29086,7 +29358,7 @@ void main() {
     return render(off);
   }
   function labState() {
-    const E = S8.E, bank = {};
+    const E = S9.E, bank = {};
     let voices = 0;
     if (E) {
       for (const id of Object.keys(E.bank)) bank[id] = { n: E.bank[id].length, rec: E.bank[id][0].rec, len: E.bank[id][0].len, gain: E.bank[id][0].gain };
@@ -29098,57 +29370,57 @@ void main() {
     return {
       unlocked: !!E,
       state: E ? E.ac.state : "none",
-      hidden: S8.hidden,
+      hidden: S9.hidden,
       baked: !!(E && E.baked),
       bank,
       voices,
       started: E ? E.started : 0,
       stolen: E ? E.stolen : 0,
       dropped: E ? E.dropped : 0,
-      decoding: S8.decoding || S8.decodeQ.length > 0,
+      decoding: S9.decoding || S9.decodeQ.length > 0,
       music: E && E.track ? { name: E.track.name, rec: E.track.rec, step: E.track.step } : null,
-      musicWant: S8.musicWant,
-      queue: S8.vo.q.map((e) => e.line),
-      pending: S8.pend.length,
-      ring: !!S8.ring,
-      stats: S8.stats
+      musicWant: S9.musicWant,
+      queue: S9.vo.q.map((e) => e.line),
+      pending: S9.pend.length,
+      ring: !!S9.ring,
+      stats: S9.stats
     };
   }
   var Sound = {
     /** Subscribe to the bus. Audio itself starts in unlock(), which main.js calls from the first user gestures. */
     init() {
-      if (S8.inited) return;
-      S8.inited = true;
+      if (S9.inited) return;
+      S9.inited = true;
       for (const name of Object.keys(ON)) bus.on(name, ON[name]);
-      S8.musicWant = G.phase === "play" ? "match" : G.phase === "countdown" ? "none" : "menu";
+      S9.musicWant = G.phase === "play" ? "match" : G.phase === "countdown" ? "none" : "menu";
       if (typeof window === "undefined" || typeof document === "undefined") return;
       for (const type of ["pointerup", "touchend", "click"]) window.addEventListener(type, Sound.unlock, { passive: true, capture: true });
       document.addEventListener("visibilitychange", onVisibility);
     },
     /** Create or resume the audio context. Must run inside a user gesture; safe to call on every one. */
     unlock() {
-      if (S8.dead || !ctor()) return;
-      if (!S8.E) {
-        if (ms() - S8.triedAt < BOOT_GAP) return;
+      if (S9.dead || !ctor()) return;
+      if (!S9.E) {
+        if (ms() - S9.triedAt < BOOT_GAP) return;
         boot2();
       }
       wake3();
     },
     update(dt, now) {
-      S8.now = now;
-      S8.dt = dt;
+      S9.now = now;
+      S9.dt = dt;
       const E = live3();
       if (!E) return;
       const t = E.ac.currentTime;
-      if (S8.musicOn !== S8.musicWant) {
-        S8.musicOn = S8.musicWant;
-        setMusic(E, S8.musicWant, t + 0.02);
+      if (S9.musicOn !== S9.musicWant) {
+        S9.musicOn = S9.musicWant;
+        setMusic(E, S9.musicWant, t + 0.02);
       }
       tickMusic(E, t + LOOKAHEAD, t);
       firePending(now);
       announce(E, now);
       clocks();
-      if (S8.verdictAt && now >= S8.verdictAt) stinger();
+      if (S9.verdictAt && now >= S9.verdictAt) stinger();
       if (G.phase === "play" && !(G.paused && G.role === "solo")) {
         footsteps(dt);
         vitals(now);
@@ -29165,13 +29437,13 @@ void main() {
     say(line) {
       const E = live3();
       if (!E || !LINES[line] || !E.bank["vo_" + line]) return;
-      S8.vo.push(line, S8.now);
+      S9.vo.push(line, S9.now);
     },
     /** 'menu' | 'match' | 'none'. Cross-fades; a recorded mus_<name> take replaces the generated bed. */
     music(name) {
-      S8.musicWant = MUSIC[name] ? name : "none";
+      S9.musicWant = MUSIC[name] ? name : "none";
     },
-    lab: { ids: SFX_IDS, defs: DEFS, music: MUSIC, ceiling: CLIP_TOP, render: renderDef, mix: renderMix, spatial, announcer: makeAnnouncer, state: labState, engine: () => S8.E }
+    lab: { ids: SFX_IDS, defs: DEFS, music: MUSIC, ceiling: CLIP_TOP, render: renderDef, mix: renderMix, spatial, announcer: makeAnnouncer, state: labState, engine: () => S9.E }
   };
 
   // src/client/licenses.js
@@ -29574,8 +29846,8 @@ void main() {
   }
   var embedded = (P4) => {
     try {
-      const S10 = P4.ctx.mods.Sensors;
-      return !!(S10 && S10.support && S10.support().embedded);
+      const S11 = P4.ctx.mods.Sensors;
+      return !!(S11 && S11.support && S11.support().embedded);
     } catch (e) {
       return false;
     }
@@ -29661,7 +29933,7 @@ void main() {
   var AD_TIMES = { load: 2e4, ask: 8e3, show: 24e4, retry: 6e4, keep: 30 * 6e4, test: 3e3 };
   var UNIT_RE = /^\/[0-9]+(,[0-9]+)?\/[^\s]+$/;
   var no2 = (why) => ({ ok: false, why });
-  var S9 = {
+  var S10 = {
     env: null,
     state: "off",
     unit: "",
@@ -29689,91 +29961,91 @@ void main() {
     };
   }
   var stopTimer = (name) => {
-    if (S9[name] != null) {
-      S9.env.clearTimeout(S9[name]);
-      S9[name] = null;
+    if (S10[name] != null) {
+      S10.env.clearTimeout(S10[name]);
+      S10[name] = null;
     }
   };
   function setState(to) {
     const before = Ads.ready();
-    S9.state = to;
+    S10.state = to;
     Ads.state = to;
     const after = Ads.ready(), bus3 = Ads.ctx && Ads.ctx.bus;
     if (before !== after && bus3 && typeof bus3.emit === "function") bus3.emit("ads", { ready: after });
   }
   function loadGpt() {
-    const { win: win2, doc } = S9.env;
+    const { win: win2, doc } = S10.env;
     if (!win2 || !doc || typeof doc.createElement !== "function") return false;
     const tag = win2.googletag = win2.googletag || {};
     tag.cmd = tag.cmd || [];
-    S9.tag = tag;
+    S10.tag = tag;
     try {
       const el2 = doc.createElement("script");
       el2.async = true;
       el2.src = GPT_URL;
       el2.onerror = () => {
-        S9.tag = null;
+        S10.tag = null;
         drop();
         setState("off");
       };
       (doc.head || doc.body || doc.documentElement).appendChild(el2);
     } catch (e) {
-      S9.tag = null;
+      S10.tag = null;
       return false;
     }
     tag.cmd.push(wire3);
     return true;
   }
   function wire3() {
-    const tag = S9.tag;
-    if (S9.wired || !tag) return;
+    const tag = S10.tag;
+    if (S10.wired || !tag) return;
     try {
       const pub = tag.pubads();
       pub.addEventListener("rewardedSlotReady", (ev) => {
         if (mine(ev)) onReady(ev);
       });
       pub.addEventListener("rewardedSlotGranted", (ev) => {
-        if (mine(ev) && S9.state === "showing") S9.granted = true;
+        if (mine(ev) && S10.state === "showing") S10.granted = true;
       });
       pub.addEventListener("rewardedSlotClosed", (ev) => {
         if (mine(ev)) onClosed();
       });
       pub.addEventListener("slotRenderEnded", (ev) => {
-        if (mine(ev) && ev.isEmpty && S9.state === "loading") noAd();
+        if (mine(ev) && ev.isEmpty && S10.state === "loading") noAd();
       });
       tag.enableServices();
-      S9.wired = true;
+      S10.wired = true;
     } catch (e) {
-      S9.tag = null;
+      S10.tag = null;
       setState("off");
     }
   }
-  var mine = (ev) => !!ev && !!S9.slot && ev.slot === S9.slot;
+  var mine = (ev) => !!ev && !!S10.slot && ev.slot === S10.slot;
   function drop() {
     stopTimer("loadTimer");
     stopTimer("showTimer");
-    const slot = S9.slot;
-    S9.slot = null;
-    S9.event = null;
-    if (slot && S9.tag) {
+    const slot = S10.slot;
+    S10.slot = null;
+    S10.event = null;
+    if (slot && S10.tag) {
       try {
-        S9.tag.destroySlots([slot]);
+        S10.tag.destroySlots([slot]);
       } catch (e) {
       }
     }
   }
   function noAd() {
     drop();
-    S9.retryAt = S9.env.now() + AD_TIMES.retry;
+    S10.retryAt = S10.env.now() + AD_TIMES.retry;
     setState("idle");
-    for (const w of S9.waiters.splice(0)) w(false);
+    for (const w of S10.waiters.splice(0)) w(false);
   }
   function request() {
-    if (S9.state !== "idle" || !S9.wired || S9.env.now() < S9.retryAt) return false;
-    const tag = S9.tag;
+    if (S10.state !== "idle" || !S10.wired || S10.env.now() < S10.retryAt) return false;
+    const tag = S10.tag;
     let slot = null;
     try {
-      slot = tag.defineOutOfPageSlot(S9.unit, tag.enums.OutOfPageFormat.REWARDED);
+      slot = tag.defineOutOfPageSlot(S10.unit, tag.enums.OutOfPageFormat.REWARDED);
     } catch (e) {
       slot = null;
     }
@@ -29781,11 +30053,11 @@ void main() {
       noAd();
       return false;
     }
-    S9.slot = slot;
+    S10.slot = slot;
     setState("loading");
-    S9.loadTimer = S9.env.setTimeout(() => {
-      S9.loadTimer = null;
-      if (S9.state === "loading") noAd();
+    S10.loadTimer = S10.env.setTimeout(() => {
+      S10.loadTimer = null;
+      if (S10.state === "loading") noAd();
     }, AD_TIMES.load);
     try {
       slot.addService(tag.pubads());
@@ -29797,22 +30069,22 @@ void main() {
     return true;
   }
   function onReady(ev) {
-    if (S9.state !== "loading") return;
+    if (S10.state !== "loading") return;
     stopTimer("loadTimer");
-    S9.event = ev;
-    S9.readyAt = S9.env.now();
+    S10.event = ev;
+    S10.readyAt = S10.env.now();
     setState("ready");
-    for (const w of S9.waiters.splice(0)) w(true);
+    for (const w of S10.waiters.splice(0)) w(true);
   }
   function show2() {
-    const ev = S9.event;
-    S9.event = null;
-    S9.granted = false;
+    const ev = S10.event;
+    S10.event = null;
+    S10.granted = false;
     setState("showing");
     return new Promise((resolve) => {
-      S9.done = resolve;
-      S9.showTimer = S9.env.setTimeout(() => {
-        S9.showTimer = null;
+      S10.done = resolve;
+      S10.showTimer = S10.env.setTimeout(() => {
+        S10.showTimer = null;
         onClosed();
       }, AD_TIMES.show);
       try {
@@ -29823,47 +30095,47 @@ void main() {
     });
   }
   function onClosed() {
-    if (S9.state !== "showing") {
-      if (S9.state === "ready" || S9.state === "loading") noAd();
+    if (S10.state !== "showing") {
+      if (S10.state === "ready" || S10.state === "loading") noAd();
       return;
     }
-    const granted = S9.granted, done = S9.done;
-    S9.done = null;
-    S9.granted = false;
+    const granted = S10.granted, done = S10.done;
+    S10.done = null;
+    S10.granted = false;
     drop();
     setState("idle");
     if (done) done(granted ? { ok: true } : no2("closed"));
   }
-  var stale = () => S9.state === "ready" && S9.env.now() - S9.readyAt > AD_TIMES.keep;
+  var stale = () => S10.state === "ready" && S10.env.now() - S10.readyAt > AD_TIMES.keep;
   async function gptRewarded() {
-    if (S9.state === "showing" || S9.waiters.length) return no2("busy");
+    if (S10.state === "showing" || S10.waiters.length) return no2("busy");
     if (stale()) {
       noAd();
-      S9.retryAt = 0;
+      S10.retryAt = 0;
     }
-    if (S9.state === "idle") request();
-    if (S9.state === "loading") {
+    if (S10.state === "idle") request();
+    if (S10.state === "loading") {
       const got = await new Promise((resolve) => {
-        const t = S9.env.setTimeout(() => {
-          const i = S9.waiters.indexOf(w);
-          if (i >= 0) S9.waiters.splice(i, 1);
+        const t = S10.env.setTimeout(() => {
+          const i = S10.waiters.indexOf(w);
+          if (i >= 0) S10.waiters.splice(i, 1);
           resolve(false);
         }, AD_TIMES.ask);
         const w = (ok) => {
-          S9.env.clearTimeout(t);
+          S10.env.clearTimeout(t);
           resolve(ok);
         };
-        S9.waiters.push(w);
+        S10.waiters.push(w);
       });
       if (!got) return no2("none");
     }
-    if (S9.state !== "ready" || !S9.event) return no2("none");
+    if (S10.state !== "ready" || !S10.event) return no2("none");
     return show2();
   }
   function testRewarded() {
-    if (S9.state === "showing") return Promise.resolve(no2("busy"));
+    if (S10.state === "showing") return Promise.resolve(no2("busy"));
     setState("showing");
-    const { doc } = S9.env;
+    const { doc } = S10.env;
     let el2 = null;
     try {
       if (doc && doc.body && typeof doc.createElement === "function") {
@@ -29878,8 +30150,8 @@ void main() {
       el2 = null;
     }
     return new Promise((resolve) => {
-      S9.showTimer = S9.env.setTimeout(() => {
-        S9.showTimer = null;
+      S10.showTimer = S10.env.setTimeout(() => {
+        S10.showTimer = null;
         try {
           if (el2 && el2.parentNode) el2.parentNode.removeChild(el2);
         } catch (e) {
@@ -29896,17 +30168,17 @@ void main() {
     // 'off' | 'idle' | 'loading' | 'ready' | 'showing' (for debugging and tests)
     /** env is for tests only: { win, doc, now, setTimeout, clearTimeout }. */
     init(ctx7, env2) {
-      if (S9.offPhase) {
-        S9.offPhase();
-        S9.offPhase = null;
+      if (S10.offPhase) {
+        S10.offPhase();
+        S10.offPhase = null;
       }
-      if (S9.env) {
+      if (S10.env) {
         stopTimer("loadTimer");
         stopTimer("showTimer");
       }
-      Object.assign(S9, { env: env2 || realEnv(), state: "off", unit: "", tag: null, wired: false, slot: null, event: null, granted: false, readyAt: 0, retryAt: 0, done: null, waiters: [] });
+      Object.assign(S10, { env: env2 || realEnv(), state: "off", unit: "", tag: null, wired: false, slot: null, event: null, granted: false, readyAt: 0, retryAt: 0, done: null, waiters: [] });
       this.ctx = ctx7 || null;
-      const w = S9.env.win, unit2 = typeof ADS.unit === "string" ? ADS.unit.trim() : "";
+      const w = S10.env.win, unit2 = typeof ADS.unit === "string" ? ADS.unit.trim() : "";
       this.provider = w && w.__ptAdsTest === true ? "test" : ADS.provider === "gpt" && UNIT_RE.test(unit2) ? "gpt" : "off";
       this.state = "off";
       if (this.provider === "test") {
@@ -29914,14 +30186,14 @@ void main() {
         return;
       }
       if (this.provider !== "gpt") return;
-      S9.unit = unit2;
+      S10.unit = unit2;
       if (!loadGpt()) {
         this.provider = "off";
         return;
       }
-      S9.state = this.state = "idle";
+      S10.state = this.state = "idle";
       const bus3 = ctx7 && ctx7.bus;
-      if (bus3 && typeof bus3.on === "function") S9.offPhase = bus3.on("phase", (e) => {
+      if (bus3 && typeof bus3.on === "function") S10.offPhase = bus3.on("phase", (e) => {
         if (e && (e.to === "countdown" || e.to === "play" || e.to === "end")) Ads.preload();
       });
     },
@@ -29930,14 +30202,14 @@ void main() {
       if (this.provider !== "gpt") return false;
       if (stale()) {
         noAd();
-        S9.retryAt = 0;
+        S10.retryAt = 0;
       }
       return request();
     },
     /** Can a rewarded ad be offered right now? */
     ready() {
-      if (this.provider === "test") return S9.state === "idle";
-      if (this.provider === "gpt") return S9.state === "ready" && !stale();
+      if (this.provider === "test") return S10.state === "idle";
+      if (this.provider === "gpt") return S10.state === "ready" && !stale();
       return false;
     },
     /** Show one rewarded ad. Resolves { ok: true } only when the reward was earned, else { ok: false, why }.
@@ -29971,7 +30243,7 @@ void main() {
     G.cfg = G.profile.cfg;
     resetSelf(G.profile.slots);
     const dom3 = { stage: $("stage"), gl: $("gl"), hud: $("hud"), screens: $("screens"), cam: $("cam"), toasts: $("toasts") };
-    const mods = { Net, Host, Bots, Client, Input, Sensors, Engine, Arena3D, Actors, Viewmodel, Fx, Props, Hud, Screens, Sound, Flow, Pay, Ads };
+    const mods = { Net, Host, Bots, Client, Input, Sensors, Engine, Arena3D, Actors, Viewmodel, Fx, Props, Hud, Pointers, Screens, Sound, Flow, Pay, Ads };
     const ctx7 = { G, bus, View, Store, C: const_exports, Arena: arena_exports, U: util_exports, Flow, dom: dom3, mods, query, R: null };
     window.__pt = { G, bus, ctx: ctx7, mods, C: const_exports, Arena: arena_exports, View, errors: errors2, frames: 0 };
     View.init(dom3.stage);
@@ -29992,6 +30264,7 @@ void main() {
     safe("Pay.init", () => Pay.init(ctx7));
     safe("Ads.init", () => Ads.init(ctx7));
     safe("Hud.init", () => Hud.init(ctx7));
+    safe("Pointers.init", () => Pointers.init(ctx7));
     safe("Screens.init", () => Screens.init(ctx7));
     safe("Input.init", () => Input.init(ctx7));
     Net.onHost = (id, msg) => safe("Host.onMessage", () => Host.onMessage(id, msg));
@@ -30046,6 +30319,7 @@ void main() {
         step2("Engine.render", () => Engine.render(dt, now));
       }
       step2("Hud.update", () => Hud.update(dt, now));
+      step2("Pointers.update", () => Pointers.update(dt, now));
       step2("Screens.update", () => Screens.update(dt, now));
       step2("Sound.update", () => Sound.update(dt, now));
     }

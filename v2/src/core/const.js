@@ -29,7 +29,12 @@ export const RULES = {
   countdown: 4,          // seconds of 3-2-1 before play
   dropEvery: [40, 60],   // supply drop interval range (s)
   maxPlayers: 8,
+  regenDelay: 5,         // seconds out of fire before health starts to grow back (SPEC 13.1)
+  regenRate: 12,         // health per second while it does
+  oneLifeDmg: 0.5,       // one-life rounds: all damage to players is halved, so everyone lasts twice as long (SPEC 13.2)
 };
+/** Seconds the win / lose moment stays over the live view before the results open (SPEC 13.5). */
+export const END_MOMENT = 1.6;
 
 /** Weapons. spread/kick in degrees, range in metres, gap/reload in seconds.
  *  falloff: [startDist, minMul] — damage scales linearly from 1 at startDist to minMul at range.
@@ -62,6 +67,17 @@ export const MODES = {
   horde: { id: 'horde', name: 'Last Stand',    teams: false, coop: true,  limit: 0,   desc: 'Team up against waves of drones. Three lives each.', lives: 3 },
 };
 export const MODE_IDS = ['ffa', 'team', 'zone', 'horde'];
+/** Lives each player has under these match settings: 0 = respawn for ever (SPEC 13.2). Never work it out elsewhere. */
+export function livesOf(set) {
+  const m = MODES[set && set.mode];
+  if (!m) return 0;
+  if (m.lives) return m.lives;
+  return (m.id === 'ffa' || m.id === 'team') && set.lives === 1 ? 1 : 0;
+}
+/** A one-life round: tagged out means out until the round ends, and the last side standing wins. */
+export const oneLife = (set) => !!set && set.mode !== 'horde' && livesOf(set) === 1;
+/** Health stops growing back in the final minute of a match against people (`left` = seconds on the clock). */
+export const noHeal = (set, left) => !!set && set.mode !== 'horde' && set.mins * 60 > 90 && left <= 60;
 export const MINUTES = [3, 5, 8, 10];
 
 /** Real-world play space (set.space): how far from the players drones, zones and supply pods are placed.
@@ -83,6 +99,27 @@ export const BOT_LEVELS = [null,
   { id: 3, name: 'Elite',   react: 0.28, aimErr: 2.0, burst: [4, 8], rest: [0.25, 0.6], move: 1.0,  gadgets: 0.8,  hitBase: 0.52 },
 ];
 export const BOT_NAMES = ['Viper', 'Mako', 'Onyx', 'Rook', 'Kestrel', 'Jinx', 'Talon', 'Echo', 'Brick', 'Nova', 'Sable', 'Flint'];
+
+/** Last Stand bosses (SPEC 13.3): every BOSS_EVERY-th wave brings the next one. hp is for one human (+35% for each
+ *  more); size scales the drone rig and its hit volumes; escorts arrive with it. */
+export const BOSS_EVERY = 5;
+export const BOSSES = [
+  { id: 'bulwark',  name: 'Bulwark',  hp: 600,  size: 1.8, level: 3, escorts: 2, tint: 0xff4a3d },
+  { id: 'mauler',   name: 'Mauler',   hp: 850,  size: 1.8, level: 3, escorts: 2, tint: 0xff9a2e },
+  { id: 'lancer',   name: 'Lancer',   hp: 1100, size: 1.9, level: 3, escorts: 3, tint: 0xc77dff },
+  { id: 'tempest',  name: 'Tempest',  hp: 1400, size: 1.9, level: 3, escorts: 3, tint: 0x3cc8ff },
+  { id: 'colossus', name: 'Colossus', hp: 1800, size: 2.2, level: 3, escorts: 4, tint: 0xffd24a },
+];
+export const bossOf = (id) => BOSSES.find((b) => b.id === id) || null;
+/** Upgrades the squad picks after a boss (SPEC 13.4): "tag one to take it". max = how often it can be taken. */
+export const PERKS = {
+  medic:     { id: 'medic',     name: 'Medic',     text: 'Full health and a life back', max: 99, tint: 0x7be36b },
+  overclock: { id: 'overclock', name: 'Overclock', text: '+15% damage',                 max: 3,  tint: 0xff6b1a, dmg: 0.15 },
+  plating:   { id: 'plating',   name: 'Plating',   text: '+30 armor every wave',        max: 3,  tint: 0x3cc8ff, armor: 30 },
+  siphon:    { id: 'siphon',    name: 'Siphon',    text: 'Each drone you tag heals 8',  max: 3,  tint: 0xc77dff, heal: 8 },
+};
+export const PERK_IDS = ['medic', 'overclock', 'plating', 'siphon'];
+export const PICK_S = 12;             // seconds the squad has to tag an upgrade
 
 /** team 0 = no team (FFA / horde humans). In FFA every foe is drawn in HOSTILE. */
 export const TEAM = {
@@ -107,7 +144,8 @@ export const LINES = {
   first: 'First tag!', double: 'Double tag!', triple: 'Triple tag!', rampage: 'Rampage!',
   unstoppable: 'Unstoppable!', legendary: 'Legendary!', headshot: 'Headshot!', payback: 'Payback!',
   lead_taken: 'You have the lead.', lead_lost: 'You lost the lead.',
-  one_min: 'One minute remaining.', ten_sec: 'Ten seconds.',
+  one_min: 'One minute remaining.', ten_sec: 'Ten seconds.', final_min: 'Final minute. No healing.',
+  boss: 'Boss incoming.', boss_down: 'Boss down.', perk: 'Pick an upgrade.',
   win: 'Victory!', lose: 'Defeat.', draw: 'Draw.',
   zone_ours: 'Zone secured.', zone_lost: 'Zone lost.', zone_move: 'New zone marked.',
   drop: 'Supply drop inbound.', strike_in: 'Airstrike inbound. Take cover!', strike_out: 'Airstrike on the way.',
@@ -120,7 +158,7 @@ export const DROPS = {
   overcharge: { id: 'overcharge', name: 'Overcharge',  mul: 1.6, dur: 12 },
 };
 
-export const XP = { played: 100, win: 300, tag: 100, assist: 50, head: 25, wave: 120, zone: 2 };
+export const XP = { played: 100, win: 300, tag: 100, assist: 50, head: 25, wave: 120, zone: 2, boss: 150 };
 export const RANKS = ['Recruit', 'Runner', 'Marksman', 'Vanguard', 'Specter', 'Warden', 'Apex'];
 /** total xp needed to reach level n (n>=1). */
 export function xpForLevel(n) { return n <= 1 ? 0 : Math.round(400 * Math.pow(n - 1, 1.5)); }

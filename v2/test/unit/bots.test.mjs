@@ -5,7 +5,7 @@ import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import * as Arena from '../../src/core/arena.js';
 import * as U from '../../src/core/util.js';
-import { BOT_LEVELS, WEAPONS, GADGETS, RULES, DROPS, TICK_HZ, EYE, BODY_R, BODY_H, HEAD_Y, HEAD_R, MOVE_R, DEFAULT_SLOTS, VERSION } from '../../src/core/const.js';
+import { BOT_LEVELS, WEAPONS, GADGETS, RULES, DROPS, TICK_HZ, EYE, BODY_R, BODY_H, HEAD_Y, HEAD_R, MOVE_R, DEFAULT_SLOTS, VERSION, SPACES } from '../../src/core/const.js';
 import { Bots } from '../../src/host/bots.js';
 
 // =====================================================================================================================
@@ -36,17 +36,23 @@ function rayZone(sx, sz, yaw, pitch, vx, vz) {
  *  pellets: 'host' (the real host's pellet count) or 'one' (a stingy host: one pellet per hit) · capture: the zone
  *  changes hands · watch: run the per-tick observers (off for the speed measurement). */
 function makeWorld(opts = {}) {
-  const { seed = 1, mode = 'ffa', world = 'sim', centre = { x: 0, z: 0 }, tellHurtBy = false, pellets = 'host', capture = true, watch = true } = opts;
+  const { seed = 1, mode = 'ffa', world = 'sim', centre = { x: 0, z: 0 }, space = 'field', tellHurtBy = false, pellets = 'host', capture = true, watch = true } = opts;
   const rng = U.makeRng(seed);
-  const H = { players: new Map(), set: { mode, mins: 5, world, botCount: 0, botLevel: 2, hit: 'both' }, world, phase: 'play', now: 0, centre,
+  const H = { players: new Map(), set: { mode, mins: 5, world, botCount: 0, botLevel: 2, hit: 'both', space }, world, phase: 'play', now: 0, centre,
     ents: { turrets: [], drops: [], zone: null, wave: null }, rng };
   const log = { shots: [], uses: [], reloads: [], swaps: [], kills: [], blasts: [], faults: [], stuck: [], taken: [], refused: {}, botTicks: 0, blockedTicks: 0,
     outside: 0, nan: 0, deadActs: 0 };
   const perf = { ms: 0, ticks: 0, worst: 0 };
   const fx = [], hooks = [], trail = new Map(), sight = new Map();
   let serial = 0, stepN = 0;
+  const still = world === 'sim' ? 0.5 : 0.5 * U.clamp(SPACES[space].fight / 12, 0.5, 1);   // stuck: under this many metres in 3 s (drones fly slower in a small space)
 
   const isFoe = (a, b) => a !== b && (mode === 'horde' ? !!a.bot !== !!b.bot : a.team && b.team ? a.team !== b.team : true);
+  /** Where the host sets a drone down in the real world: on the space's arrival ring around a person (SPEC 11.4). */
+  const arrive = (team) => {
+    const hs = [...H.players.values()].filter((q) => !q.bot && !q.away), hub = hs.length ? hs[Math.floor(rng() * hs.length) % hs.length] : null;
+    return Arena.arrival(SPACES[space], hs, hub, centre, rng);
+  };
   const foesOf = (p) => [...H.players.values()].filter((q) => q.alive && !q.away && isFoe(p, q));
   const sees = (a, b) => Arena.canSee(world, a.x, a.z, b.x, b.z);
   const due = (t) => H.now >= t - 1e-6;
@@ -55,7 +61,7 @@ function makeWorld(opts = {}) {
 
   function add(o) {
     const slots = (o.slots || DEFAULT_SLOTS).slice(), team = o.team || 0;
-    const at = o.x === undefined ? Arena.pickSpawn(world, team, foesOf({ team, bot: o.bot || 0 }), rng, centre) : o;
+    const at = o.x !== undefined ? o : world !== 'sim' && o.bot ? arrive(team) : Arena.pickSpawn(world, team, foesOf({ team, bot: o.bot || 0 }), rng, centre);
     const p = { id: o.id, name: o.name || o.id, team, bot: o.bot || 0, wave: !!o.wave, w: slots[0], slots, x: at.x, z: at.z, yaw: at.yaw || 0, pitch: 0, ads: false,
       hp: RULES.hp, alive: true, guardUntil: o.guard ? H.now + o.guard : 0, shield: 0, shieldUntil: 0, energy: o.energy === undefined ? RULES.energyStart : o.energy,
       energyT: 0, k: 0, d: 0, away: false, blindUntil: 0, respawnAt: 0, removeAt: 0, tok: {}, tokAt: {}, ammo: {}, reloadUntil: 0, reloadW: null, swapUntil: 0,
@@ -88,7 +94,7 @@ function makeWorld(opts = {}) {
     p.alive = true; p.hp = RULES.hp; p.shield = 0; p.shieldUntil = 0; p.blindUntil = 0; p.reloadUntil = 0; p.respawnAt = 0;
     p.guardUntil = H.now + RULES.spawnGuard;
     if (p.bot) for (const id of p.slots) p.ammo[id] = WEAPONS[id].mag;
-    if (world === 'sim' || p.bot) { const s = Arena.pickSpawn(world, p.team, foesOf(p), rng, centre); p.x = s.x; p.z = s.z; p.yaw = s.yaw; p.pitch = 0; }
+    if (world === 'sim' || p.bot) { const s = world === 'sim' ? Arena.pickSpawn(world, p.team, foesOf(p), rng, centre) : arrive(p.team); p.x = s.x; p.z = s.z; p.yaw = s.yaw; p.pitch = 0; }
   }
 
   /** An explosion: foes take U.blastDmg, the owner half of it, friends nothing; boxes give shelter in the yard. */
@@ -341,7 +347,7 @@ function makeWorld(opts = {}) {
       if (tr.length > span) tr.splice(0, 2);
       let reach = 0;                                                      // the furthest it got from where it was 3 s ago
       for (let i = 2; i < span; i += 2) reach = Math.max(reach, Math.hypot(tr[i] - tr[0], tr[i + 1] - tr[1]));
-      if (reach < 0.5) { log.stuck.push({ t: +now.toFixed(2), id: b.id, state: b.ai && b.ai.state, x: +b.x.toFixed(2), z: +b.z.toFixed(2), reach: +reach.toFixed(2) }); tr.length = 0; }
+      if (reach < still) { log.stuck.push({ t: +now.toFixed(2), id: b.id, state: b.ai && b.ai.state, x: +b.x.toFixed(2), z: +b.z.toFixed(2), reach: +reach.toFixed(2) }); tr.length = 0; }
     }
   }
 
@@ -386,7 +392,7 @@ function makeWorld(opts = {}) {
   }
 
   Bots.init({}, api);
-  return { H, api, log, perf, fx, add, remove, hurt, blast, step, run, on: (fn) => hooks.push(fn), walker, drop, isFoe, foesOf, sees, rng };
+  return { H, api, log, perf, fx, add, remove, hurt, blast, step, run, on: (fn) => hooks.push(fn), walker, drop, isFoe, foesOf, sees, rng, arrive };
 }
 
 /** The numbers of a finished run. */
@@ -431,7 +437,7 @@ function spawnWave(w, n, count, level, slots) {
   const made = [];
   for (let i = 0; i < count; i++) {
     const s = EDGE[Math.floor(w.rng() * EDGE.length)];
-    const at = w.H.world === 'sim' ? Arena.collide('sim', s.x + (w.rng() - 0.5) * 3, s.z + (w.rng() - 0.5) * 3, 0.5) : Arena.pickSpawn('ar', 0, [], w.rng, w.H.centre);
+    const at = w.H.world === 'sim' ? Arena.collide('sim', s.x + (w.rng() - 0.5) * 3, s.z + (w.rng() - 0.5) * 3, 0.5) : w.arrive(0);
     w.waveSeq = (w.waveSeq || 0) + 1;
     made.push(w.add({ id: 'b' + w.waveSeq, bot: level, wave: true, guard: 1, x: at.x, z: at.z, yaw: U.bearing(at.x, at.z, 0, 0), slots: slots || botSlots(level, w.rng) }));
   }
@@ -487,8 +493,9 @@ function duel({ level, dist, seconds, seed, slots = ['pulse'], pellets = 'host',
 }
 
 /** The real world: no walls, people strolling, drones circling. Returns the world and what the drones did in it. */
-function arPlay({ level, bots = 4, seed, seconds = 240, mode = 'ffa', stroll = true, centre = { x: 0, z: 0 }, at = centre, dps = 10 }) {
-  const w = makeWorld({ seed, mode, world: 'ar', centre });
+/** A real-world match around one person. `space` is the play space (SPEC 11.4): the drones' distances and pace follow it. */
+function arPlay({ level, bots = 4, seed, seconds = 240, mode = 'ffa', stroll = true, centre = { x: 0, z: 0 }, at = centre, dps = 10, space = 'field' }) {
+  const w = makeWorld({ seed, mode, world: 'ar', centre, space }), sp = SPACES[space];
   const human = w.add({ id: 'host', x: at.x, z: at.z, team: mode === 'ffa' ? 0 : 1 });
   if (stroll) human.script = w.walker({ dps, speed: 1.2 });
   if (mode === 'horde') spawnWave(w, 4, bots, level);
@@ -504,14 +511,14 @@ function arPlay({ level, bots = 4, seed, seconds = 240, mode = 'ffa', stroll = t
       last.set(b.id, { x: b.x, z: b.z });
       m.out = Math.max(m.out, Math.hypot(b.x - w.H.centre.x, b.z - w.H.centre.z));
       if (age > 6) m.close = Math.min(m.close, d);
-      if (age > 16 && human.alive) { m.ringN++; if (d >= 5.5 && d <= 25.5) m.ring++; }
+      if (age > 16 && human.alive) { m.ringN++; if (d >= sp.near - 0.5 && d <= sp.far + 0.5) m.ring++; }
       const dir = b.ai.orbit.dir;
       if (sense.has(b.id) && sense.get(b.id) !== dir) m.flips++;
       sense.set(b.id, dir);
     }
   });
   w.run(seconds);
-  return { w, human, top: m.top, mean: m.sum / m.n, slow: m.slow / m.n, ring: m.ring / Math.max(1, m.ringN), close: m.close, out: m.out, flips: m.flips / bots / (seconds / 60), intake: human.taken / seconds };
+  return { w, human, sp, pace: U.clamp(sp.fight / 12, 0.5, 1), top: m.top, mean: m.sum / m.n, slow: m.slow / m.n, ring: m.ring / Math.max(1, m.ringN), close: m.close, out: m.out, flips: m.flips / bots / (seconds / 60), intake: human.taken / seconds };
 }
 
 const soak = memo(() => {
@@ -781,7 +788,7 @@ test('flashed drones lose their target, reel about without firing, and need a ne
 // The real world
 // =====================================================================================================================
 
-test('real world: drones circle the people at 6-25 m, always on the move, slower than in the yard, inside AR_RADIUS', () => {
+test('real world, a field: drones circle the people between near and far, always on the move, slower than on the range, inside the play circle', () => {
   const intake = [];
   for (const level of LEVELS) {
     const r = arPlay({ level, bots: 4, seed: 40 + level, seconds: 240 }), s = summary(r.w), cap = 2.2 * BOT_LEVELS[level].move, tag = NAME[level];
@@ -789,17 +796,41 @@ test('real world: drones circle the people at 6-25 m, always on the move, slower
     assert.ok(r.out <= Arena.AR_RADIUS, `${tag} strays ${r.out.toFixed(1)} m from the centre`);
     assert.ok(r.top <= cap + 1e-6 && r.top >= cap * 0.97, `${tag} tops out at ${r.top.toFixed(2)} m/s (limit ${cap.toFixed(2)})`);
     assert.ok(r.mean >= cap * 0.7 && r.slow < 0.02, `${tag} keeps moving: ${r.mean.toFixed(2)} m/s on average, under 0.3 m/s for ${(r.slow * 100).toFixed(1)}% of the time`);
-    assert.ok(r.ring >= 0.85, `${tag} is at 6-25 m from the person for ${(r.ring * 100).toFixed(0)}% of the time`);
-    assert.ok(r.close >= 4.5, `${tag} comes as close as ${r.close.toFixed(1)} m`);
+    assert.ok(r.ring >= 0.85, `${tag} is at ${r.sp.near}-${r.sp.far} m from the person for ${(r.ring * 100).toFixed(0)}% of the time`);
+    assert.ok(r.close >= r.sp.near - 1.5, `${tag} comes as close as ${r.close.toFixed(1)} m`);
     assert.ok(r.flips >= 4, `${tag} changes direction ${r.flips.toFixed(1)} times a minute`);
     assert.ok(s.shots > 300 && s.hits > 10, `${tag} engages: ${s.shots} shots, ${s.hits} hits`);
     assert.ok(r.w.log.uses.every((u) => u.ok && u.g === 'shield'), tag + ' uses nothing but its shield out here');
     intake.push(r.intake);
     row('real world', `${tag} x4, 240 s: top / mean speed (limit ${cap.toFixed(2)} m/s) / share of time under 0.3 m/s`, `${r.top.toFixed(2)} / ${r.mean.toFixed(2)} m/s / ${(r.slow * 100).toFixed(2)}%`);
-    row('real world', `${tag}: time at 6-25 m from the person / closest approach / furthest from the centre (limit ${Arena.AR_RADIUS} m) / ticks outside`, `${(r.ring * 100).toFixed(1)}% / ${r.close.toFixed(1)} m / ${r.out.toFixed(1)} m / ${s.outside}`);
+    row('real world', `${tag}: time between near and far from the person / closest approach / furthest from the centre (limit ${Arena.AR_RADIUS} m) / ticks outside`, `${(r.ring * 100).toFixed(1)}% / ${r.close.toFixed(1)} m / ${r.out.toFixed(1)} m / ${s.outside}`);
     row('real world', `${tag}: direction changes per drone-minute / shots / hit rate / damage to the person per second`, `${r.flips.toFixed(1)} / ${s.shots} / ${s.rate.toFixed(3)} / ${r.intake.toFixed(2)}`);
   }
   assert.ok(intake[0] < intake[1] && intake[1] < intake[2] && intake[2] < 4.5, 'harder levels hurt more and none is a firing squad: ' + intake.map((v) => v.toFixed(2)));
+});
+
+test('real world: the play space decides how close the drones come, how fast they fly and how far they roam (SPEC 11.4)', () => {
+  const seen = {};
+  for (const space of ['room', 'yard', 'field']) for (const mode of ['ffa', 'horde']) {
+    const r = arPlay({ level: 2, bots: mode === 'horde' ? 5 : 3, seed: 61 + space.length + mode.length, seconds: 180, stroll: false, mode, space, dps: mode === 'horde' ? 0 : 10 });
+    const s = summary(r.w), sp = r.sp, cap = 2.2 * BOT_LEVELS[2].move * r.pace, tag = space + ' / ' + mode;
+    assert.deepEqual([s.outside, s.nan, s.faults, s.refused, r.w.log.stuck], [0, 0, 0, 0, []], tag + ' ' + JSON.stringify(s));
+    assert.ok(r.out <= sp.radius + 1e-6, `${tag}: a drone strays ${r.out.toFixed(1)} m from a person standing at the centre (radius ${sp.radius})`);
+    assert.ok(r.top <= cap + 1e-6, `${tag}: tops out at ${r.top.toFixed(2)} m/s (limit ${cap.toFixed(2)})`);
+    assert.ok(r.ring >= 0.85, `${tag}: at ${sp.near}-${sp.far} m for ${(r.ring * 100).toFixed(0)}% of the time`);
+    assert.ok(r.close >= sp.near - 0.75, `${tag}: comes as close as ${r.close.toFixed(1)} m (never inside ${sp.near} m by more than a step)`);
+    assert.ok(s.shots > 60, `${tag}: ${s.shots} shots`);
+    seen[tag] = r;
+    row('real world', `${tag}: time between near (${sp.near}) and far (${sp.far}) / closest / furthest out (radius ${sp.radius}) / top speed (limit ${cap.toFixed(2)})`, `${(r.ring * 100).toFixed(1)}% / ${r.close.toFixed(1)} m / ${r.out.toFixed(1)} m / ${r.top.toFixed(2)} m/s`);
+  }
+  const mid = (tag) => { const r = seen[tag]; let sum = 0, n = 0; for (const b of r.w.H.players.values()) if (b.bot && b.alive) { sum += far(b, r.human); n++; } return sum / Math.max(1, n); };
+  assert.ok(seen['room / ffa'].close < seen['yard / ffa'].close && seen['yard / ffa'].close < seen['field / ffa'].close, 'a room brings them closer than a yard, a yard closer than a field');
+  assert.ok(seen['room / ffa'].out < seen['yard / ffa'].out && seen['yard / ffa'].out < seen['field / ffa'].out, 'and they roam less far');
+  assert.ok(seen['room / ffa'].top < seen['field / ffa'].top, 'close drones fly slower: the same turn of the phone follows them');
+  assert.ok(mid('room / ffa') <= SPACES.room.far + 0.5, 'in a room the drones end up within ' + SPACES.room.far + ' m');
+  // the play circle reaches out to a person who has walked off: a yard 30 m from the centre still has drones around it
+  const off = arPlay({ level: 2, bots: 3, seed: 67, seconds: 120, stroll: false, at: { x: 30, z: 0 }, space: 'yard' });
+  assert.ok(off.ring >= 0.8 && off.out <= 30 + SPACES.yard.radius + 1e-6, `a person 30 m out in a yard: drones at ${SPACES.yard.near}-${SPACES.yard.far} m for ${(off.ring * 100).toFixed(0)}% of the time, ${off.out.toFixed(1)} m from the centre at most`);
 });
 
 test('real world: a person at the rim, a centre far from the origin, a wave in Last Stand: the play circle always holds', () => {
@@ -810,8 +841,8 @@ test('real world: a person at the rim, a centre far from the origin, a wave in L
     const s = summary(r.w), cap = 2.2 * BOT_LEVELS[level].move;
     assert.deepEqual([s.outside, s.nan, s.faults, s.refused, r.w.log.stuck], [0, 0, 0, 0, []], what + ' ' + JSON.stringify(s));
     assert.ok(r.out <= Arena.AR_RADIUS && r.top <= cap + 1e-6 && r.mean >= cap * 0.6 && r.slow < 0.03, `${what}: ${r.out.toFixed(1)} m out, ${r.top.toFixed(2)} m/s at most, ${r.mean.toFixed(2)} m/s on average`);
-    assert.ok(s.shots > 150 && r.close >= 4.5 && r.ring >= 0.8, `${what}: ${s.shots} shots, closest ${r.close.toFixed(1)} m, ${(r.ring * 100).toFixed(0)}% of the time at 6-25 m`);
-    row('real world', `${what}: furthest from the centre / time at 6-25 m / closest / mean speed / stuck`, `${r.out.toFixed(1)} m / ${(r.ring * 100).toFixed(1)}% / ${r.close.toFixed(1)} m / ${r.mean.toFixed(2)} m/s / 0`);
+    assert.ok(s.shots > 150 && r.close >= r.sp.near - 1.5 && r.ring >= 0.8, `${what}: ${s.shots} shots, closest ${r.close.toFixed(1)} m, ${(r.ring * 100).toFixed(0)}% of the time at ${r.sp.near}-${r.sp.far} m`);
+    row('real world', `${what}: furthest from the centre / time between near and far / closest / mean speed / stuck`, `${r.out.toFixed(1)} m / ${(r.ring * 100).toFixed(1)}% / ${r.close.toFixed(1)} m / ${r.mean.toFixed(2)} m/s / 0`);
   }
 });
 
@@ -867,17 +898,18 @@ test('zone control in the real world: the zone is taken and held while the peopl
     w.H.ents.zone = z;
     const human = w.add({ id: 'host', team: 1, x: -10, z: 8, immortal: true });
     const squad = [1, 2, 3].map((i) => w.add({ id: 'b' + i, bot: level, team: 2 }));
-    const m = { first: -1, taken: -1, held: 0, ticks: 0, close: 99 }, walk = Math.min(...squad.map((b) => far(b, z)));
+    const m = { first: -1, taken: -1, held: 0, ticks: 0, close: 99, posted: false }, walk = Math.min(...squad.map((b) => far(b, z)));
     w.on((now) => {
       const inside = squad.filter((b) => far(b, z) <= z.r).length;
       if (inside && m.first < 0) m.first = now;
       if (z.owner === 2 && m.taken < 0) m.taken = now;
-      if (m.taken >= 0) { m.ticks++; if (inside) m.held++; }
+      if (!m.posted && z.owner === 2 && squad.some((b) => b.ai.seed < 0.7 && far(b, z) <= z.r)) m.posted = true;   // a drone whose job is the zone has arrived (one passing through may take it first)
+      if (m.posted) { m.ticks++; if (inside) m.held++; }
       for (const b of squad) if (now > 6) m.close = Math.min(m.close, far(b, human));
     });
     w.run(90);
     assert.ok(m.first > 0 && m.first < walk / (2.2 * BOT_LEVELS[level].move) * 1.5 + 4, `${NAME[level]}: inside after ${m.first.toFixed(1)} s for ${walk.toFixed(0)} m`);
-    assert.ok(m.taken > 0 && m.held / m.ticks > 0.95, `${NAME[level]}: taken after ${m.taken.toFixed(1)} s, held ${(m.held / m.ticks * 100).toFixed(1)}%`);
+    assert.ok(m.taken > 0 && m.ticks > 30 * TICK_HZ && m.held / m.ticks > 0.95, `${NAME[level]}: taken after ${m.taken.toFixed(1)} s, occupied ${(m.held / m.ticks * 100).toFixed(1)}% of ${(m.ticks / TICK_HZ).toFixed(0)} s once a drone was posted to it`);
     assert.ok(m.close > 3, `${NAME[level]}: nobody is walked through on the way (${m.close.toFixed(1)} m)`);
     row('zone', `${NAME[level]} x3, real world (${walk.toFixed(0)} m away): first drone inside / captured / occupied afterwards / closest to the person`,
       `${m.first.toFixed(1)} s / ${m.taken.toFixed(1)} s / ${(m.held / m.ticks * 100).toFixed(1)}% / ${m.close.toFixed(1)} m`);

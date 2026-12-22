@@ -2036,8 +2036,8 @@ test('real world: origin at the centroid of the fixes, people placed from GPS, d
   assert.deepEqual([H.world, H.origin, H.centre], ['ar', { lat: 52.52009, lon: 13.405 }, { x: 0, z: 0 }]);
   const [a, b, c] = T.ev('spawn');
   assert.deepEqual([a, b], [{ k: 'spawn', id: 'host', x: 0, z: 9.95, yaw: 0 }, { k: 'spawn', id: 'g1', x: 0, z: -9.95, yaw: 0 }], 'north is -z');
-  const ring = Math.hypot(c.x, c.z);
-  assert.ok(c.id === 'b1' && ring >= 16 && ring <= 26, 'the drone starts ' + ring.toFixed(1) + ' m out');
+  const gaps = [Math.hypot(c.x - a.x, c.z - a.z), Math.hypot(c.x - b.x, c.z - b.z)], ring = Math.min(...gaps);
+  assert.ok(c.id === 'b1' && ring >= 3 && gaps.some((g) => g >= 13 - 1e-6 && g <= 18 + 1e-6), 'the drone starts on the yard ring (13-18 m) around one of the two: ' + gaps.map((g) => g.toFixed(1)));
   assert.deepEqual(T.last('snap').players.map((p) => p.acc), [6, 9, 0], 'GPS accuracy is published for people');
   const me = T.p('host'), bo = T.p('g1'), bot = T.p('b1');
   assert.equal(T.api.canSee(bot, me), true, 'no boxes out here');
@@ -2081,12 +2081,52 @@ test('real world: origin at the centroid of the fixes, people placed from GPS, d
   T.run(RULES.respawn + 0.1);
   const back = T.ev('spawn');
   assert.deepEqual(back[0], { k: 'spawn', id: 'g1', x: 6, z: -14, yaw: 181.3 });
-  assert.ok(back[1].id === 'b1' && Math.hypot(back[1].x, back[1].z) >= 16 && Math.hypot(back[1].x, back[1].z) <= 26);
+  const from = [me, bo].map((q) => Math.hypot(back[1].x - q.x, back[1].z - q.z));
+  assert.ok(back[1].id === 'b1' && Math.min(...from) >= 3 && from.some((g) => g >= 13 - 1e-6 && g <= 18 + 1e-6), 'the drone comes back on the yard ring around one of them: ' + from.map((g) => g.toFixed(1)));
   // gadget spots stay inside the play radius around the centre
   live('host', 0, 40); me.energy = 10; T.clear();
   use('host', 'nade', { x: 0, z: 90 });
   T.tick();
   assert.deepEqual(T.ev('gadget')[0].to, [0, 0, Arena.AR_RADIUS]);
+});
+
+test('real world: the play space decides where drones arrive, and at "Go" the ones nobody faces come round to the front (SPEC 11.4)', () => {
+  const RING = { room: [6, 8], yard: [13, 18], field: [24, 45] };
+  for (const space of ['room', 'yard', 'field']) {
+    const T = boot({ role: 'solo', set: { mode: 'ffa', world: 'ar', botCount: 3, botLevel: 1, mins: 5, space } }), [lo, hi] = RING[space];
+    T.clear();
+    assert.equal(Host.start(), true);
+    const first = T.ev('spawn').filter((e) => e.id !== 'host');
+    assert.equal(first.length, 3);
+    for (const e of first) assert.ok(Math.hypot(e.x, e.z) >= lo - 0.01 && Math.hypot(e.x, e.z) <= hi + 0.01, `${space}: a drone starts ${Math.hypot(e.x, e.z).toFixed(1)} m away (ring ${lo}-${hi})`);
+    // the player turns to face south-east during the countdown
+    const me = T.p('host'); me.yaw = 135;
+    const off = (b) => Math.abs(U.angDiff(U.bearing(me.x, me.z, b.x, b.z), 135));
+    const before = new Map([...H.players.values()].filter((p) => p.bot).map((b) => [b.id, { x: b.x, z: b.z, behind: off(b) > 80 }]));
+    T.clear();
+    T.run(RULES.countdown + 0.1);
+    assert.equal(H.phase, 'play');
+    const moved = new Set(T.ev('spawn').map((e) => e.id));
+    let front = 0;
+    for (const b of H.players.values()) {
+      if (!b.bot) continue;
+      const was = before.get(b.id), d = Math.hypot(b.x - me.x, b.z - me.z);
+      assert.equal(moved.has(b.id), was.behind, `${space}: ${b.id} ${was.behind ? 'was out of view and is set down again' : 'was in view and stays where it was'}`);
+      if (!was.behind) assert.deepEqual([b.x, b.z], [was.x, was.z]);
+      assert.ok(d >= lo - 0.01 && d <= hi + 0.01, `${space}: still on the ring (${d.toFixed(1)} m)`);
+      if (off(b) <= 100) front++;
+    }
+    assert.ok(front >= 2, `${space}: ${front} of 3 drones are in front of the player at "Go"`);
+    // a drone that is tagged out comes back on the same ring
+    const bot = [...H.players.values()].find((p) => p.bot);
+    for (const p of H.players.values()) p.guardUntil = 0;
+    bot.hp = 1; T.put(bot.id, 0, -lo); me.yaw = 0; me.tok = {}; me.tokAt = {}; T.clear();
+    T.fire('host', bot.id); T.tick();
+    assert.equal(bot.alive, false);
+    T.clear(); T.run(RULES.respawn + 0.2);
+    const back = T.ev('spawn').find((e) => e.id === bot.id), gap = Math.hypot(back.x - me.x, back.z - me.z);
+    assert.ok(gap >= lo - 0.01 && gap <= hi + 0.01, `${space}: it comes back ${gap.toFixed(1)} m away`);
+  }
 });
 
 test('real world practice needs no GPS: the player is pinned at the origin, the zone and the drops come to them', () => {
@@ -2097,11 +2137,11 @@ test('real world practice needs no GPS: the player is pinned at the origin, the 
   assert.equal(T.msgs('phase')[0].origin, null);
   const spawns = T.ev('spawn');
   assert.deepEqual(spawns[0], { k: 'spawn', id: 'host', x: 0, z: 0, yaw: 0 });
-  assert.ok(spawns.slice(1).every((e) => Math.hypot(e.x, e.z) >= 16 && Math.hypot(e.x, e.z) <= 26));
+  assert.ok(spawns.slice(1).every((e) => Math.hypot(e.x, e.z) >= 13 - 1e-6 && Math.hypot(e.x, e.z) <= 18 + 1e-6), 'the default space is the yard: drones arrive 13-18 m out');
   assert.deepEqual(T.last('snap').players.map((p) => p.acc), [null, 0, 0, 0], 'acc null tells the clients there is no position');
   T.run(RULES.countdown + 0.1);
   const z = T.ev('zone')[0];
-  assert.ok(z.op === 'move' && Math.hypot(z.x, z.z) <= 12, 'the zone is marked within 12 m of the centre');
+  assert.ok(z.op === 'move' && Math.hypot(z.x, z.z) <= 18 * 0.6 + 1e-6, 'the zone is marked within reach of the yard (' + Math.hypot(z.x, z.z).toFixed(1) + ' m)');
   for (const p of H.players.values()) p.guardUntil = 0;
   const me = T.p('host');
   T.put('b1', 0, -60); T.clear();

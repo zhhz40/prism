@@ -1,7 +1,7 @@
 // Drone AI (host side). Pure logic: no DOM, no network — runs in Node. Contract: SPEC.md 6.3.
 // A drone sees through api.canSee, remembers what it saw for a few seconds, and acts only by writing its own
 // p.x / p.z / p.yaw / p.pitch (sim positions always through Arena.collide) and by calling the host api.
-import { BOT_LEVELS, WEAPONS, GADGETS, RULES, TICK_HZ, EYE, BODY_R, HEAD_Y, HEAD_R, MOVE_R } from '../core/const.js';
+import { BOT_LEVELS, WEAPONS, GADGETS, RULES, TICK_HZ, EYE, BODY_R, HEAD_Y, HEAD_R, MOVE_R, SPACES, spaceOf } from '../core/const.js';
 import * as Arena from '../core/arena.js';
 import { clamp, lerp, damp, wrap360, angDiff, bearing, dist2, falloffMul, makeRng, DEG } from '../core/util.js';
 
@@ -18,9 +18,9 @@ const TRAITS = [null,
   { fov: 165, sight: 70, hear: 11, turn: 400, turnK: 13, settle: 0.42, memory: 9, lead: 0.8, track: 7, head: 0.12, cap: 0.82, strafe: 0.92, still: [0.15, 0.4], unsteady: 0.26, coverHp: 55, hold: [0.2, 0.9], hint: 0.75, repos: [4, 7] },
 ];
 
-const AR_SPEED = 2.2;            // m/s for an Elite drone in the real world (x level move): easy to follow with a phone
-const AR_NEAR = 6, AR_FAR = 25;  // drones work around real players inside this ring
-const AR_ROOM = 3.5;             // nobody wants a drone standing on them: the least room a real person is given
+const AR_SPEED = 2.2;            // m/s for an Elite drone in a field (x level move x the space's pace): easy to follow with a phone
+const AR_BAND = 25;              // metres: the ring the weapon bands were tuned for; a smaller space scales them down
+const AR_ROOM = 3.5;             // nobody wants a drone standing on them: the most room a real person is given (less in a small space)
 const AR_EASE = { react: 1.5, rest: 1.8, hit: 0.33, pellet: 0.5, flat: 10 };   // people out there have no cover and aim with their arms
 const CROWD = { sim: 0.4, ar: 1 };                     // how much each other drone on the same target spoils a shot
 const FIGHT_PACE = 0.72;         // share of running speed kept while trading shots
@@ -38,6 +38,16 @@ const SWAP_TIME = 0.45;
 const NONE = [], ORIGIN = { x: 0, z: 0 };
 
 let api = null, H = null;
+/** The real world is as big as the players said (set.space, SPEC 11.4): drones keep AR.near clear of a person, work
+ *  out to AR.far and stay inside arLim of the play centre - the space's radius, pushed out to reach a person who has
+ *  walked off. They fly slower where they are close, so the same turn of the phone follows them. Set every tick. */
+let AR = SPACES.yard, arLim = SPACES.yard.radius, arPace = 1, arRoom = AR_ROOM;
+function readSpace() {
+  AR = spaceOf(H.set); arPace = clamp(AR.fight / 12, 0.5, 1); arRoom = Math.min(AR_ROOM, AR.near * 0.75);
+  const c = H.centre || ORIGIN; let out = 0;
+  for (const q of H.players.values()) if (!q.bot && !q.away && finite(q)) out = Math.max(out, dist2(q.x, q.z, c.x, c.z));
+  arLim = Math.min(Arena.AR_RADIUS, AR.radius + out);
+}
 let epoch = 1;                   // bumped by reset(): every drone rebuilds its mind
 let frame = 0, searches = 0, tickLen = 1 / TICK_HZ;
 let spare = makeRng(0x51ed);     // only used when the host state carries no rng
@@ -59,7 +69,7 @@ const vitality = (q) => (q.hp || 0) + (q.shield || 0);
 const guarded = (q, now) => (q.guardUntil || 0) > now;
 const levelOf = (p) => clamp(Math.round(p.bot) || 1, 1, 3);
 const zoneNow = () => (H.set.mode === 'zone' && H.ents ? H.ents.zone || null : null);
-const run = (p, a) => (sim() ? RULES.walk * (WEAPONS[p.w] ? WEAPONS[p.w].move : 1) : AR_SPEED) * a.lvl.move;
+const run = (p, a) => (sim() ? RULES.walk * (WEAPONS[p.w] ? WEAPONS[p.w].move : 1) : AR_SPEED * arPace) * a.lvl.move;
 const fight = (p, a) => run(p, a) * (sim() ? FIGHT_PACE : 0.55);
 const heading = (p, a) => (a.speed > 0.5 ? wrap360(Math.atan2(a.vx, -a.vz) / DEG) : p.yaw);
 
@@ -265,10 +275,10 @@ function choose(p, a, now) {
 
 // ---------- getting around ----------
 
-const free = (x, z) => (sim() ? !Arena.blocked('sim', x, z, 0.5) : dist2(x, z, (H.centre || ORIGIN).x, (H.centre || ORIGIN).z) < Arena.AR_RADIUS - 1);
+const free = (x, z) => (sim() ? !Arena.blocked('sim', x, z, 0.5) : dist2(x, z, (H.centre || ORIGIN).x, (H.centre || ORIGIN).z) < arLim - 1);
 function inPlay(x, z) {
   const A = Arena.ARENA, c = H.centre || ORIGIN;
-  return sim() ? x > A.minX + 0.6 && x < A.maxX - 0.6 && z > A.minZ + 0.6 && z < A.maxZ - 0.6 : dist2(x, z, c.x, c.z) < Arena.AR_RADIUS - 0.5;
+  return sim() ? x > A.minX + 0.6 && x < A.maxX - 0.6 && z > A.minZ + 0.6 && z < A.maxZ - 0.6 : dist2(x, z, c.x, c.z) < arLim - 0.5;
 }
 
 /** A free standing point between r0 and r1 metres from (x,z). */
@@ -330,7 +340,8 @@ function rooted(a, x, z, now) {
   h[i] = x; h[i + 1] = z; h[i + 2] = now; a.ti = (i + 3) % n;
   for (let k = 1; k < TRAIL && q < 0; k++) { i = (i + n - 3) % n; if (now - h[i + 2] >= ROOT_T) q = i; }
   if (q < 0) return false;
-  for (i = (q + 3) % n; i !== a.ti; i = (i + 3) % n) if (dist2(h[i], h[i + 1], h[q], h[q + 1]) > ROOT_R) return false;
+  const still = sim() ? ROOT_R : ROOT_R * arPace;                        // a drone flying at half pace covers half the ground
+  for (i = (q + 3) % n; i !== a.ti; i = (i + 3) % n) if (dist2(h[i], h[i + 1], h[q], h[q + 1]) > still) return false;
   return true;
 }
 
@@ -342,14 +353,14 @@ function breakAway(p, a, now) {
   enter(a, 'escape');
   a.inCover = false; a.standUntil = 0;
   for (let i = 0; i < 14; i++) {
-    const ang = rnd() * Math.PI * 2, r = rr(2, 6), x = p.x + Math.cos(ang) * r, z = p.z + Math.sin(ang) * r;
+    const ang = rnd() * Math.PI * 2, r = sim() ? rr(2, 6) : rr(Math.min(2, AR.near * 0.6), Math.min(6, AR.far * 0.6)), x = p.x + Math.cos(ang) * r, z = p.z + Math.sin(ang) * r;
     if (!free(x, z) || !Arena.clearWalk(H.world, s.x, s.z, x, z)) continue;
     if (i < 8 && ((hold && dist2(x, z, hold.x, hold.z) > (hold.r || 5) - 0.6) || (f && !Arena.canSee(H.world, x, z, f.x, f.z)))) continue;
-    if (i < 12 && !sim() && personNear(x, z) < AR_ROOM + 1) continue;
+    if (i < 12 && !sim() && personNear(x, z) < arRoom + 1) continue;
     setGoal(a, x, z, 'escape', now); a.path = [a.goal]; a.wantPath = false; a.escapeUntil = now + 2.5;
     return;
   }
-  const g = Arena.randomOpen(H.world, rnd, H.centre || ORIGIN);
+  const g = Arena.randomOpen(H.world, rnd, H.centre || ORIGIN, sim() ? undefined : Math.max(2, arLim - 1.5));
   setGoal(a, g.x, g.z, 'escape', now); a.urgent = true; a.escapeUntil = now + 4;
 }
 
@@ -360,7 +371,7 @@ function makeRoom(p, a) {
     const person = ar && !q.bot && !q.away;
     if (q === p || !(q.alive || person) || !finite(q)) continue;
     let dx = p.x - q.x, dz = p.z - q.z;
-    const d2 = dx * dx + dz * dz, room = person ? AR_ROOM : ROOM;
+    const d2 = dx * dx + dz * dz, room = person ? arRoom : ROOM;
     if (d2 > room * room) continue;
     const d = Math.sqrt(d2), push = (room - d) / room * (person ? 5 : 2.2);
     if (d < 0.01) { dx = Math.sin(a.seed * 6.283); dz = Math.cos(a.seed * 6.283); } else { dx /= d; dz /= d; }
@@ -381,7 +392,7 @@ function move(p, a, dt, now) {
     const c = Arena.collide('sim', x, z); x = c.x; z = c.z;
     if (Arena.blocked('sim', x, z, MOVE_R - 0.01)) { x = p.x; z = p.z; }
   } else {
-    const c = H.centre || ORIGIN, ox = x - c.x, oz = z - c.z, od = Math.hypot(ox, oz), lim = Arena.AR_RADIUS - 0.5;
+    const c = H.centre || ORIGIN, ox = x - c.x, oz = z - c.z, od = Math.hypot(ox, oz), lim = arLim - 0.5;
     if (od > lim) { x = c.x + ox / od * lim; z = c.z + oz / od * lim; }
   }
   const went = Math.hypot(x - p.x, z - p.z), meant = Math.min(asked, top) * dt;
@@ -400,7 +411,7 @@ function patrolPoint(a, foes) {
     const f = foes[Math.floor(rnd() * foes.length) % foes.length];
     if (finite(f)) return around(f.x, f.z, 5, 13);
   }
-  return Arena.randomOpen(H.world, rnd, H.centre || ORIGIN);
+  return Arena.randomOpen(H.world, rnd, H.centre || ORIGIN, sim() ? undefined : Math.max(2, arLim - 1.5));
 }
 
 function patrolStep(p, a, foes, now) {
@@ -519,7 +530,7 @@ function zonePoint(p, a, z) {
     const ang = rnd() * Math.PI * 2, d = r * Math.sqrt(rnd()), x = z.x + Math.cos(ang) * d, zz = z.z + Math.sin(ang) * d;
     if (!free(x, zz) || dist2(x, zz, p.x, p.z) < 1.5) continue;
     if (ar) {                                                            // room at the spot and on the way to it
-      const clear = Math.min(personNear(x, zz), personNear((x + p.x) / 2, (zz + p.z) / 2), AR_NEAR);
+      const clear = Math.min(personNear(x, zz), personNear((x + p.x) / 2, (zz + p.z) / 2), AR.near);
       if (clear > room) { room = clear; pick = { x, z: zz }; }
       continue;
     }
@@ -536,7 +547,7 @@ function zoneStep(p, a, z, now) {
   const r = z.r || 5, inside = dist2(p.x, p.z, z.x, z.z) < r - 0.4;
   const stale = a.goalKey !== 'zone' || !a.goal || dist2(a.goal.x, a.goal.z, z.x, z.z) > r - 0.4;
   // the real world: somebody walked up to the spot it stands on or is heading for
-  const crowded = !sim() && !stale && now - a.goalAt > 0.8 && personNear(a.goal.x, a.goal.z) < AR_ROOM + 0.5;
+  const crowded = !sim() && !stale && now - a.goalAt > 0.8 && personNear(a.goal.x, a.goal.z) < arRoom + 0.5;
   if (stale || crowded) { const g = zonePoint(p, a, z); setGoal(a, g.x, g.z, 'zone', now); a.standUntil = 0; }
   a.lookYaw = inside ? bearing(z.x, z.z, p.x, p.z) + 50 * Math.sin(now * 0.9 + a.seed * 40) : heading(p, a);
   a.lookPitch = 0;
@@ -554,7 +565,7 @@ function wantedDrop(p, a) {
   let best = null, least = 1e9;
   for (const d of (H.ents && H.ents.drops) || NONE) {
     const ground = d.state === 'ground';
-    if (d.id === a.skipDrop || (!ground && a.lvl.id < 2) || (!sim() && personNear(d.x, d.z) < AR_ROOM + 1)) continue;   // theirs
+    if (d.id === a.skipDrop || (!ground && a.lvl.id < 2) || (!sim() && personNear(d.x, d.z) < arRoom + 1)) continue;   // theirs
     let reach = !ground ? 11 : d.kind === 'health' && p.hp < 60 ? 34 : 18;
     if (a.visible) reach *= 0.45;                                        // busy fighting: only one right next to me
     const far = dist2(p.x, p.z, d.x, d.z);
@@ -635,11 +646,12 @@ function arHub(p, foes, f) {
 }
 
 function arRange(a, idle) {
-  if (idle) return rr(10, 20);
-  if (H.set.mode === 'horde') return rr(AR_NEAR + 1, 12);
-  if (rnd() < 0.25) return rr(AR_NEAR + 1, AR_NEAR + 4);                 // a pass close by
-  const b = BANDS[a.fav], lo = clamp(b.lo, AR_NEAR + 2, 14);
-  return rr(lo, clamp(b.hi, lo + 3, AR_FAR - 5));
+  const near = AR.near + 0.5, span = AR.far - AR.near;
+  if (idle) return rr(AR.fight, AR.far);
+  if (H.set.mode === 'horde') return rr(near, AR.fight + span * 0.15);
+  if (rnd() < 0.25) return rr(near, near + span * 0.2);                  // a pass close by
+  const b = BANDS[a.fav], k = AR.far / AR_BAND, lo = clamp(b.lo * k, near + span * 0.1, AR.fight);
+  return rr(lo, clamp(b.hi * k, lo + span * 0.2, AR.far - span * 0.1));
 }
 
 /** Circle the hub at a radius that changes every few seconds, reversing now and then; never leave the play circle. */
@@ -656,16 +668,16 @@ function orbitStep(p, a, foes, now) {
   for (const q of H.players.values()) {                                  // never crowd a real person, tagged out or not
     if (q.bot || q.away || !finite(q)) continue;
     const qd = dist2(p.x, p.z, q.x, q.z);
-    if (qd < AR_NEAR + 1 && qd > 0.01) { const push = (AR_NEAR + 1 - qd) * 1.2; vx += (p.x - q.x) / qd * push; vz += (p.z - q.z) / qd * push; pressed = true; }
+    if (qd < AR.near + 0.5 && qd > 0.01) { const push = (AR.near + 0.5 - qd) * 1.2; vx += (p.x - q.x) / qd * push; vz += (p.z - q.z) / qd * push; pressed = true; }
   }
-  const ox = p.x - c.x, oz = p.z - c.z, od = Math.hypot(ox, oz), edge = Arena.AR_RADIUS - 4;
+  const ox = p.x - c.x, oz = p.z - c.z, od = Math.hypot(ox, oz), edge = arLim - Math.min(4, arLim * 0.12);
   if (od > edge) {                                                       // near the rim: slide along it and drift back in
     const nx = ox / od, nz = oz / od, out = vx * nx + vz * nz;
     if (out > 0) { vx -= nx * out; vz -= nz * out; }
     vx -= nx * (od - edge) / 4; vz -= nz * (od - edge) / 4;
   }
   // it slows down to shoot, but not with somebody walking up to it
-  const n = Math.hypot(vx, vz) || 1, v = !pressed && a.visible && now - a.shotAt < 0.5 && d < AR_FAR - 2 ? fight(p, a) : run(p, a);
+  const n = Math.hypot(vx, vz) || 1, v = !pressed && a.visible && now - a.shotAt < 0.5 && d < AR.far ? fight(p, a) : run(p, a);
   want.vx = vx / n * v; want.vz = vz / n * v;
   a.lookYaw = bearing(p.x, p.z, hub.x, hub.z); a.lookPitch = 0;
 }
@@ -1022,6 +1034,7 @@ function tick(dt, now) {
   if (!H || !H.players || !H.set || (H.phase && H.phase !== 'play')) return;
   if (!(dt > 0)) dt = 1 / TICK_HZ;
   frame++; searches = SEARCHES; tickLen = dt;
+  if (!sim()) readSpace();
   trackPlayers(dt, now);
   for (const p of H.players.values()) if (p.bot) sense(p, now);
   for (const p of H.players.values()) if (p.bot && p.ai) act(p, dt, now);
