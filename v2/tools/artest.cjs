@@ -17,7 +17,8 @@ const ARGS = ['--use-gl=swiftshader', '--enable-unsafe-swiftshader', '--ignore-g
 const argv = process.argv.slice(2);
 const flag = (n) => { const i = argv.indexOf(n); return i >= 0 ? argv[i + 1] : null; };
 const SCENE = flag('--scene');
-const wanted = argv.filter((a, i) => !a.startsWith('--') && argv[i - 1] !== '--scene');
+const SCALE = Number(flag('--scale')) || 1;   // 2 for screenshots a person will look at
+const wanted = argv.filter((a, i) => !a.startsWith('--') && argv[i - 1] !== '--scene' && argv[i - 1] !== '--scale');
 const SHOTS = path.join(ROOT, 'shots');
 
 /** Runs in the page before the game boots. window.__phone.look(yaw, pitch, roll) = "hold the phone so the camera
@@ -115,11 +116,11 @@ function helpers() {
 }
 
 async function phonePage(browser, url, o = {}) {
-  const p = await newPage(browser, { w: o.w || 844, h: o.h || 390, touch: true, vision: !!o.vision });
+  const p = await newPage(browser, { w: o.w || 844, h: o.h || 390, touch: true, vision: !!o.vision, scale: SCALE });
   await p.page.addInitScript(fakePhone, { abs: o.abs, gps: o.gps, lat: o.lat, lon: o.lon, acc: o.acc, hold: 90 });
   if ((o.w || 844) > (o.h || 390)) {   // a phone in landscape reports screen angle 90
     const cdp = await p.ctx.newCDPSession(p.page);
-    await cdp.send('Emulation.setDeviceMetricsOverride', { width: o.w || 844, height: o.h || 390, deviceScaleFactor: 1, mobile: true, screenOrientation: { type: 'landscapePrimary', angle: 90 } });
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: o.w || 844, height: o.h || 390, deviceScaleFactor: SCALE, mobile: true, screenOrientation: { type: 'landscapePrimary', angle: 90 } });
   }
   await p.page.goto(url);
   await p.page.waitForFunction(() => window.__pt && window.__pt.ready, null, { timeout: 25000 });
@@ -209,11 +210,24 @@ const SC = {
       await p.page.evaluate(() => window.__a.hunt(true));
       const hit = await until(p.page, () => window.__a.mine.hits > 0, null, 40000);
       await s.shot(p.page, 'fight');
+      // The scope button sits under the left thumb and zooms the camera picture and the 3D view together.
+      const ab = await p.page.evaluate(() => { const r = document.querySelector('#hud [data-act="ads"]').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, left: r.left + r.width / 2 < innerWidth / 2, shown: r.width > 40 }; });
+      const fb = await p.page.evaluate(() => { const f = document.querySelector('#hud [data-act="fire"]').getBoundingClientRect(), r = document.querySelector('#hud [data-act="reload"]').getBoundingClientRect(); return { fire: f.left + f.width / 2 > innerWidth / 2, reload: r.left + r.width / 2 > innerWidth / 2 && r.right <= f.left + 4 }; });
+      s.check('scope on the left, fire on the right, reload beside fire', ab.shown && ab.left && fb.fire && fb.reload, [ab, fb]);
+      await p.page.touchscreen.tap(ab.x, ab.y); await sleep(900);
+      const zin = await p.page.evaluate(() => ({ zoom: window.__pt.ctx.R.camZoom, css: document.getElementById('cam').style.transform, ads: window.__pt.G.self.ads }));
+      s.check('the scope zooms the camera', zin.zoom > 1.05 && /scale/.test(zin.css) && zin.ads > 0.6, zin);
+      await s.shot(p.page, 'scoped');
+      await p.page.touchscreen.tap(ab.x, ab.y); await sleep(700);
+      const zout = await p.page.evaluate(() => ({ zoom: window.__pt.ctx.R.camZoom, css: document.getElementById('cam').style.transform }));
+      s.check('releasing the scope restores the camera', zout.zoom === 1 && !zout.css, zout);
       const tag = await until(p.page, () => window.__a.mine.kills > 0, null, 60000);
       a = await st(p.page);
       s.check('aiming the phone at a drone and firing hits it', hit, a.mine);
       s.check('a drone can be tagged', tag, a.mine);
-      s.check('drones fight back', a.mine.hurt > 0, a.mine.hurt);
+      const hurt = await until(p.page, () => window.__a.mine.hurt > 0, null, 30000);   // rookies need a moment to find their aim
+      a = await st(p.page);
+      s.check('drones fight back', hurt, a.mine.hurt);
       s.check('I stay at the anchor', Math.hypot(a.self.x, a.self.z) < 0.5, a.self);
       await p.page.evaluate(() => window.__a.hunt(false));
       await s.shot(p.page, 'late');
@@ -235,7 +249,7 @@ const SC = {
     await page.addInitScript(() => { try { window.localStorage.removeItem('prismtag2:profile'); } catch (e) { /* none */ } });
     await page.addInitScript(fakePhone, { abs: true, gps: true, lat: LAT + north, lon: LON, acc: 4, hold: 90 });
     const cdp = await a.ctx.newCDPSession(page);
-    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 844, height: 390, deviceScaleFactor: 1, mobile: true, screenOrientation: { type: 'landscapePrimary', angle: 90 } });
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 844, height: 390, deviceScaleFactor: SCALE, mobile: true, screenOrientation: { type: 'landscapePrimary', angle: 90 } });
     await page.goto(base + '&local=1'); await page.waitForFunction(() => window.__pt && window.__pt.ready, null, { timeout: 25000 }); await page.evaluate(helpers);
     await page.evaluate(() => { window.__pt.G.profile.name = 'BRAVO'; });
     let jerr = null; try { await page.evaluate((c) => window.__pt.mods.Flow.join(c), code); } catch (e) { jerr = e.message; }
@@ -318,7 +332,7 @@ async function visionDuel(s, base, clip, hit) {
     await page.addInitScript(() => { try { window.localStorage.removeItem('prismtag2:profile'); } catch (e) { /* none */ } });
     await page.addInitScript(fakePhone, { abs: true, gps: true, lat: LAT + north, lon: LON, acc: 4, hold: 90 });
     const cdp = await a.ctx.newCDPSession(page);
-    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 844, height: 390, deviceScaleFactor: 1, mobile: true, screenOrientation: { type: 'landscapePrimary', angle: 90 } });
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 844, height: 390, deviceScaleFactor: SCALE, mobile: true, screenOrientation: { type: 'landscapePrimary', angle: 90 } });
     await page.goto(base + '&local=1'); await page.waitForFunction(() => window.__pt && window.__pt.ready, null, { timeout: 25000 }); await page.evaluate(helpers);
     await page.evaluate(() => { window.__pt.G.profile.name = 'BRAVO'; });
     await page.evaluate((c) => window.__pt.mods.Flow.join(c), code);

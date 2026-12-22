@@ -323,9 +323,21 @@ function poseMatch(s, dt, now) {
 function poseAR(s) {
   const G = S.ctx.G, cam = R.camera, pose = G.pose || {};
   const hfov = clamp((G.cfg && G.cfg.arFov) || 66, 30, 120);
+  const wpn = s ? WEAPONS[s.weapon] || WEAPONS.pulse : null, inMatch = G.phase === 'countdown' || G.phase === 'play';
+  const zoom = wpn && inMatch && s.alive !== false ? lerp(1, wpn.zoom, clamp(s.ads || 0, 0, 1)) : 1;
   cam.position.set(s ? s.x : 0, EYE, s ? s.z : 0);
   cam.rotation.set((s ? s.pitch : 0) * DEG, -(s ? s.yaw : 0) * DEG, -(pose.roll || 0) * DEG, 'YXZ');
-  setFov(vfovFor(hfov, cam.aspect));
+  setFov(2 * Math.atan(Math.tan(vfovFor(hfov, cam.aspect) * DEG / 2) / zoom) / DEG);
+  setCamZoom(zoom);
+}
+/** The scope in the real world: the camera picture is magnified about its centre by the same factor as the 3D view,
+ *  so everything virtual stays glued to what the camera shows. R.camZoom tells the other modules (person detector). */
+function setCamZoom(zoom) {
+  const z = zoom > 1.001 ? zoom : 1;
+  if (Math.abs(z - R.camZoom) < 0.0005) return;
+  R.camZoom = z;
+  const video = S.ctx.dom && S.ctx.dom.cam;
+  if (video) video.style.transform = z > 1 ? 'scale(' + z.toFixed(4) + ')' : '';
 }
 function applyShake(dt, now) {
   if (S.trauma <= 0) return;
@@ -422,6 +434,7 @@ export const Engine = {
     S.viewPool = new T.DirectionalLight(0xffa860, 0); S.viewPool.position.set(0.25, 2, -0.5); viewScene.add(S.viewPool);
 
     R = this.R = {
+      camZoom: 1,                                                       // real world: how far the scope magnifies the camera picture
       THREE: T, renderer, scene, camera, world, viewScene, viewCam, quality: 1, isAR: false, env: null,
       shake(amount) { S.trauma = Math.min(1, S.trauma + Math.max(0, +amount || 0)); },
       toScreen(x, y, z, out) {
@@ -461,6 +474,7 @@ export const Engine = {
     S.world = world === 'ar' ? 'ar' : 'sim';
     if (!R) return;
     R.isAR = S.world === 'ar';
+    if (!R.isAR) setCamZoom(1);
     S.sky.visible = !R.isAR; S.stars.visible = !R.isAR;
     S.fog.density = R.isAR ? 0 : FOG_DENSITY;                          // density 0 instead of removing fog: no shader rebuild
     R.renderer.setClearColor(SKY.fog, R.isAR ? 0 : 1);

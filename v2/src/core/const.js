@@ -127,13 +127,65 @@ export function xpForLevel(n) { return n <= 1 ? 0 : Math.round(400 * Math.pow(n 
 export function levelForXp(xp) { let n = 1; while (n < 99 && xp >= xpForLevel(n + 1)) n++; return n; }
 export function rankForLevel(n) { return RANKS[Math.min(RANKS.length - 1, Math.floor((n - 1) / 3))]; }
 
-/** Blaster finishes, unlocked by level. body/accent are 0xRRGGBB. */
+/** Blaster finishes, bought in the shop (price in cash; 0 = free). body/accent/alt are 0xRRGGBB.
+ *  style: plain | stripes (diagonal bands of alt) | camo (blocks of alt) | weave (fine carbon weave) | metal (polished) |
+ *  glow (accent lines light up) | flow (alt drifts along the body) | holo (colour shifts with the view). lvl is kept at 1. */
 export const SKINS = [
-  { id: 'stock',  name: 'Stock',   lvl: 1,  body: 0x2a2e29, accent: 0xff6b1a },
-  { id: 'range',  name: 'Range',   lvl: 2,  body: 0x4a5240, accent: 0xe8d9a0 },
-  { id: 'frost',  name: 'Frost',   lvl: 3,  body: 0x23323c, accent: 0x3cc8ff },
-  { id: 'hazard', name: 'Hazard',  lvl: 5,  body: 0x1c1c1a, accent: 0xf2c200 },
-  { id: 'arctic', name: 'Arctic',  lvl: 7,  body: 0xd9ddd6, accent: 0xff3b4e },
-  { id: 'carbon', name: 'Carbon',  lvl: 9,  body: 0x111312, accent: 0x7be36b },
-  { id: 'gold',   name: 'Gilded',  lvl: 12, body: 0x8a6a1e, accent: 0xfff1b8 },
+  { id: 'stock',   name: 'Stock',   lvl: 1, price: 0,     style: 'plain',   body: 0x2a2e29, accent: 0xff6b1a },
+  { id: 'range',   name: 'Range',   lvl: 1, price: 0,     style: 'plain',   body: 0x4a5240, accent: 0xe8d9a0 },
+  { id: 'frost',   name: 'Frost',   lvl: 1, price: 800,   style: 'plain',   body: 0x23323c, accent: 0x3cc8ff },
+  { id: 'hazard',  name: 'Hazard',  lvl: 1, price: 1500,  style: 'stripes', body: 0x1c1c1a, accent: 0xf2c200, alt: 0xf2c200 },
+  { id: 'arctic',  name: 'Arctic',  lvl: 1, price: 2500,  style: 'plain',   body: 0xd9ddd6, accent: 0xff3b4e },
+  { id: 'carbon',  name: 'Carbon',  lvl: 1, price: 4000,  style: 'weave',   body: 0x111312, accent: 0x7be36b, alt: 0x2a2f2c },
+  { id: 'digital', name: 'Digital', lvl: 1, price: 6000,  style: 'camo',    body: 0x3b4636, accent: 0xd6e08f, alt: 0x1f2a1c },
+  { id: 'tiger',   name: 'Tiger',   lvl: 1, price: 6000,  style: 'stripes', body: 0xd9822b, accent: 0xfff1b8, alt: 0x1a1208 },
+  { id: 'neon',    name: 'Neon',    lvl: 1, price: 9000,  style: 'glow',    body: 0x0d0f14, accent: 0x39ff88 },
+  { id: 'gold',    name: 'Gilded',  lvl: 1, price: 12000, style: 'metal',   body: 0x8a6a1e, accent: 0xfff1b8 },
+  { id: 'magma',   name: 'Magma',   lvl: 1, price: 20000, style: 'flow',    body: 0x1a0d08, accent: 0xff5a1a, alt: 0xffc23a },
+  { id: 'prism',   name: 'Prism',   lvl: 1, price: 25000, style: 'holo',    body: 0x1b1e2b, accent: 0xffffff },
 ];
+
+/** Beam colours (tracers, muzzle flash, impact sparks of your shots). tint null = each blaster's own colour;
+ *  'cycle' = the hue moves on with every shot. */
+export const BEAMS = [
+  { id: 'stock',  name: 'Standard', price: 0,     tint: null },
+  { id: 'ice',    name: 'Ice',      price: 1000,  tint: 0x7df9ff },
+  { id: 'lime',   name: 'Lime',     price: 1000,  tint: 0x9dff5a },
+  { id: 'violet', name: 'Violet',   price: 1500,  tint: 0xc77dff },
+  { id: 'rose',   name: 'Rose',     price: 1500,  tint: 0xff5fa2 },
+  { id: 'gold',   name: 'Gold',     price: 3000,  tint: 0xffd24a },
+  { id: 'white',  name: 'Whiteout', price: 3000,  tint: 0xf4f7ff },
+  { id: 'prism',  name: 'Prism',    price: 15000, tint: 'cycle' },
+];
+export const BEAM_IDS = BEAMS.map((b) => b.id);
+
+/** Blaster upgrades. Each mark multiplies the stock numbers: damage, magazine (rounded), reload time. */
+export const MARKS = [null,
+  { mk: 1, name: 'Mk I',   price: 0,    lvl: 1, dmg: 1,    mag: 1,   reload: 1 },
+  { mk: 2, name: 'Mk II',  price: 2500, lvl: 3, dmg: 1.05, mag: 1.1, reload: 0.93 },
+  { mk: 3, name: 'Mk III', price: 9000, lvl: 8, dmg: 1.1,  mag: 1.2, reload: 0.86 },
+];
+const GUNS = {};
+/** A blaster's numbers at an upgrade mark (1-3): the WEAPONS[id] shape plus mk. Shared, frozen objects: never change them.
+ *  Unknown ids give the Pulse Rifle, unknown marks give Mk I. Use this wherever a PLAYER's blaster is meant. */
+export function gunAt(id, mk) {
+  const w = Object.prototype.hasOwnProperty.call(WEAPONS, id) ? WEAPONS[id] : WEAPONS.pulse, m = mk === 2 || mk === 3 ? mk : 1, key = w.id + m;
+  if (!GUNS[key]) { const M = MARKS[m]; GUNS[key] = Object.freeze({ ...w, mk: m, dmg: +(w.dmg * M.dmg).toFixed(2), mag: Math.round(w.mag * M.mag), reload: +(w.reload * M.reload).toFixed(2) }); }
+  return GUNS[key];
+}
+
+/** Boosts: used up one per match while armed. shield = bonus shield at every spawn, reload = reload time multiplier,
+ *  xp = XP multiplier. fair = still works when the host switches upgrades and boosts off (it does not touch the fight). */
+export const BOOSTS = {
+  armor: { id: 'armor', name: 'Armor',      price: 150, text: 'Start every life with +30 shield.', shield: 30 },
+  hands: { id: 'hands', name: 'Fast Hands', price: 120, text: 'Reload 20% faster.',                reload: 0.8 },
+  xp2:   { id: 'xp2',   name: 'Double XP',  price: 200, text: 'Twice the XP from the match.',      xp: 2, fair: true },
+};
+export const BOOST_IDS = ['armor', 'hands', 'xp2'];
+
+/** Real-money store (SPEC 12.6). provider: 'off' hides it · 'links' opens each product's checkout page (links: { product id: url })
+ *  and the buyer redeems the code they are sent · 'test' is the sandbox for demos and tests (never shipped as the default).
+ *  keys: public keys (JWK, ECDSA P-256) that redeem codes are checked against; none = no code field. */
+export const PAY = { provider: 'off', links: {}, keys: [], help: '' };
+/** Rewarded ads (SPEC 12.7). provider: 'off' | 'gpt' (Google Publisher Tag rewarded slot; unit = '/network/ad-unit') | 'test'. */
+export const ADS = { provider: 'off', unit: '' };

@@ -1,6 +1,7 @@
 // The single client-side state object. Client writes players/self/ents/clock; Input writes input; Sensors writes pose.
 // Renderers, HUD and audio only READ it (and listen to bus events). See SPEC.md section 4 for every field.
-import { RULES, DEFAULT_SLOTS, WEAPONS } from './const.js';
+import { RULES, DEFAULT_SLOTS, WEAPONS, gunAt } from './const.js';
+import { markOf } from './economy.js';
 import { bus } from './bus.js';
 
 export const G = {
@@ -10,7 +11,7 @@ export const G = {
   meId: null,
   now: 0,                 // seconds, performance clock at frame start
   dt: 0,
-  set: { mode: 'ffa', mins: 5, world: 'sim', botCount: 3, botLevel: 2, hit: 'both', space: 'yard' },   // space: room | yard | field (real world)
+  set: { mode: 'ffa', mins: 5, world: 'sim', botCount: 3, botLevel: 2, hit: 'both', space: 'yard', fair: false },   // space: room | yard | field (real world); fair: stock blasters, no boosts
   clock: { left: 0, countdown: 0 },
   players: new Map(),     // id -> player view (SPEC 4.2)
   self: null,             // local player sim (SPEC 4.3) — created by resetSelf()
@@ -35,12 +36,17 @@ export const G = {
   test: false,            // true when the page was opened with ?test=1
 };
 
-export function resetSelf(slots) {
+/** slots: the two blasters. marks: their upgrade marks [slot 1, slot 2] (left out = what the profile owns; [1, 1] in a fair match). */
+export function resetSelf(slots, marks) {
   const s = (slots && slots.length === 2 ? slots : DEFAULT_SLOTS).slice();
+  const mk = (i) => { const m = Array.isArray(marks) ? marks[i] : markOf(G.profile, s[i]); return m === 2 || m === 3 ? m : 1; };
+  const m0 = mk(0), m1 = mk(1);
   G.self = {
     x: 0, z: 0, yaw: 0, pitch: 0, vx: 0, vz: 0, speed: 0,
     hp: RULES.hp, alive: true, respawnAt: 0, guard: false, shield: 0, overcharge: 0,
-    slots: s, weapon: s[0], ammo: { [s[0]]: WEAPONS[s[0]].mag, [s[1]]: WEAPONS[s[1]].mag },
+    slots: s, weapon: s[0], ammo: { [s[0]]: gunAt(s[0], m0).mag, [s[1]]: gunAt(s[1], m1).mag },
+    marks: { [s[0]]: m0, [s[1]]: m1 },         // upgrade mark (1-3) of each carried blaster: use gunOf(G.self) for its numbers
+    boosts: [],                                 // boost ids in effect this match (SPEC 12.4)
     reloadUntil: 0, reloadDur: 0, nextFire: 0, lastShot: -9,
     ads: 0, adsOn: false, spread: WEAPONS[s[0]].spreadHip, kickPitch: 0, kickYaw: 0,
     energy: RULES.energyStart, blindUntil: 0,
@@ -56,6 +62,8 @@ export function resetMatch() {
   G.teamScore = { 1: 0, 2: 0 }; G.result = null; G.clock = { left: 0, countdown: 0 }; G.paused = false;
 }
 export const me = () => G.players.get(G.meId) || null;
+/** The numbers of the blaster in hand of a self-shaped object (weapon + marks), upgrades included. */
+export const gunOf = (s) => gunAt(s && s.weapon, s && s.marks ? s.marks[s.weapon] : 1);
 /** Are two player views on opposite sides? (FFA: everyone else; horde: humans vs bots.) */
 export function isFoe(a, b) {
   if (!a || !b || a.id === b.id) return false;

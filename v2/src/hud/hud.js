@@ -89,7 +89,7 @@ function tplTop() {
   const team = (t) => `<span class="h-col"><span class="h-tn h-t${t}" id="hudT${t}Name">${TEAM[t].name}</span><span class="h-tbar h-t${t}"><i id="hudB${t}"></i></span></span>`;
   const lives = '<i></i>'.repeat(MODES.horde.lives);
   return '<div class="h-top"><div class="h-score" id="hudScore" data-block="score">'
-    + `<div class="h-side h-sl h-m-ffa">${col('Rank', '<b class="h-val h-rank" id="hudFfaRank">1st</b>')}${col('Tags', '<b class="h-val" id="hudFfaTags">0</b>')}</div>`
+    + `<div class="h-side h-sl h-m-ffa">${col('Rank', '<b class="h-val h-rank" id="hudFfaRank">1st</b>')}${col('<span class="h-you">You</span><span class="h-full">Tags</span>', '<b class="h-val" id="hudFfaTags">0</b>')}</div>`
     + `<div class="h-side h-sl h-m-team">${team(1)}<b class="h-big" id="hudT1">0</b></div>`
     + `<div class="h-side h-sl h-m-horde">${col('Lives', `<span class="h-lives" id="hudLives">${lives}</span>`)}${col('Wave', '<b class="h-val" id="hudWave">1</b>')}</div>`
     + '<div class="h-mid"><b class="h-clock" id="hudClock">0:00</b><span class="h-cap" id="hudCap"></span>'
@@ -112,8 +112,8 @@ function tplDash() {
     + '<div class="h-hpw"><span class="h-shn" id="hudShieldN"></span><div class="h-shb"><i id="hudShield"></i></div>'
     + '<div class="h-hpb"><i class="h-trail" id="hudHpTrail"></i><i class="h-fill" id="hudHpFill"></i><i class="h-flash" id="hudHpFlash"></i></div></div>'
     + `<span class="h-en">${ic('bolt')}<span id="hudEnergyN">0</span></span><div class="h-cells" id="hudEnergy">${'<i></i>'.repeat(RULES.energyMax)}</div></div>`
-    + `<div class="h-ammo" id="hudAmmo" data-block="ammo">${ic('pulse', 'h-gun')}<div class="h-mag"><b id="hudMag">0</b><span id="hudMagMax">/0</span></div>`
-    + `<span class="h-wn" id="hudWeapon"></span><span class="h-alt">${ic('scatter')}<span id="hudAltMag">0</span></span><i class="h-rbar" id="hudAmmoBar"></i></div></div>`;
+    + `<div class="h-ammo" id="hudAmmo" data-block="ammo" data-act="swap" role="button" aria-label="Swap blaster">${ic('pulse', 'h-gun')}<div class="h-mag"><b id="hudMag">0</b><span id="hudMagMax">/0</span></div>`
+    + `<span class="h-wn" id="hudWeapon"></span><span class="h-alt">${ic('swapar', 'h-sw')}${ic('scatter')}<span id="hudAltMag">0</span></span><i class="h-rbar" id="hudAmmoBar"></i></div></div>`;
 }
 function tplControls() {
   let gadgets = '';
@@ -125,7 +125,7 @@ function tplControls() {
   const key = (k, t) => `<span><kbd>${k}</kbd>${t}</span>`;
   return '<div id="stickZone"><i class="h-hint"></i></div>'
     + btn('fire', 'h-btn h-fire h-sa', 'Fire', `${ring(24.1)}<i class="h-core"></i>${ic('fire')}`)
-    + btn('ads', 'h-btn h-ads h-sa', 'Aim', ring(23.9) + ic('ads'))
+    + btn('ads', 'h-btn h-ads h-sa', 'Scope', ring(23.9) + ic('ads'))
     + btn('reload', 'h-btn h-reload h-sa', 'Reload', ring(23.9) + ic('reload'))
     + btn('swap', 'h-btn h-swap h-sa', 'Swap blaster', ring(23.9) + ic('swapar', 'h-ar') + ic('scatter', 'h-gl'))
     + gadgets
@@ -224,7 +224,7 @@ function collect() {
     tapeCv: $('hudTape'), radarCv: q('#hudRadar canvas'), chipsBox: $('hudChips'), feedBox: $('hudFeed'),
     chips: all('.h-chip').map((node) => ({ node, txt: node.querySelector('span') })),
     feed: all('.h-kl').map((node) => { const nm = node.querySelectorAll('.h-nm'), gl = node.querySelector('.h-gl'); return { node, a: nm[0], v: nm[1], gl, use: useOf(gl) }; }),
-    boardBtn: q('[data-act="board"]'), fire: q('[data-act="fire"]'), ads: q('[data-act="ads"]'), reloadBtn: q('[data-act="reload"]'),
+    boardBtn: q('.h-sys [data-act="board"]'), fire: q('[data-act="fire"]'), ads: q('[data-act="ads"]'), reloadBtn: q('[data-act="reload"]'),
     reloadArc: q('[data-act="reload"] .h-pg'), swapUse: useOf(q('[data-act="swap"] .h-gl')), stick: $('stickZone'),
     vitals: $('hudVitals'), hp: $('hudHp'), hpFill: $('hudHpFill'), hpTrail: $('hudHpTrail'), hpFlash: $('hudHpFlash'), shield: $('hudShield'), shieldN: $('hudShieldN'),
     energyN: $('hudEnergyN'), cells: all('#hudEnergy i'),
@@ -385,7 +385,7 @@ function onDrop(e) {
   toast(DROP_ICON[e.kind] || 'bolt', '', note ? note[0] : (DROPS[e.kind] && DROPS[e.kind].name) || 'Supply', note ? note[1] : '');
 }
 function onEnergy(e) {
-  if (!live() || !e || !(e.amt > 0) || QUIET_ENERGY[e.why] || (e.amt < 2 && !WHY[e.why])) return;
+  if (!live() || !e || !(e.amt > 0) || QUIET_ENERGY[e.why] || (e.amt < 2 && !WHY[e.why]) || (G.cfg && G.cfg.controls !== 'pro')) return;   // energy is a pro-controls thing
   toast('bolt', '+' + e.amt, WHY[e.why] ? 'Energy · ' + WHY[e.why] : 'Energy', '');
 }
 function toast(icon, val, text, more) {
@@ -418,7 +418,7 @@ function turretIsFoe(t) {
   return !(m && m.team && t.team === m.team);
 }
 function fovV(w, ads) {
-  if (G.world === 'ar') return 2 * Math.atan(Math.tan(((G.cfg && G.cfg.arFov) || 66) * DEG / 2) * View.h / Math.max(1, View.w)) / DEG;
+  if (G.world === 'ar') return 2 * Math.atan(Math.tan(((G.cfg && G.cfg.arFov) || 66) * DEG / 2) * View.h / Math.max(1, View.w) / (1 + (w.zoom - 1) * ads)) / DEG;
   return 62 / (1 + (w.zoom - 1) * ads);
 }
 
@@ -437,7 +437,7 @@ function update(dt, now) {
   tickRespawn(s, now); tickCountdown(now); tickClock();
   if (now >= S.slowAt) { S.slowAt = now + 0.25; tickSlow(s, now); }
   if (now >= S.sightAt) { S.sightAt = now + 0.1; tickSight(s, now); }
-  if (now >= S.radarAt) { S.radarAt = now + 1 / 30; drawRadar(s, now); drawCompass(s); }
+  if (now >= S.radarAt) { const cf = G.cfg || {}; S.radarAt = now + 1 / 30; if (cf.radar) drawRadar(s, now); if (cf.controls === 'pro') drawCompass(s); }
 }
 
 function syncFlags(s, now) {
@@ -445,6 +445,8 @@ function syncFlags(s, now) {
   let re = flag(root, 'lefty', cfg.lefty && !inp.locked);
   re = flag(root, 'locked', inp.locked) || re;
   re = flag(root, 'ar', G.world === 'ar') || re;
+  re = flag(root, 'simple', cfg.controls !== 'pro') || re;
+  flag(root, 'noradar', !cfg.radar);
   if (re) S.layout = true;
   flag(root, 'dead', !s.alive && playing); flag(root, 'cd', !playing); flag(root, 'paused', G.paused);
   if (G.set.mode !== S.mode) { S.mode = G.set.mode; root.dataset.mode = S.mode; S.slowAt = 0; S.layout = true; }
@@ -462,8 +464,10 @@ function layout() {
   if (!root.offsetWidth) return;                 // not displayed yet: measure on a later frame
   S.layout = false;
   const f = clamp(View.h * 0.002564, 1, 1.22), W = View.w, locked = root.classList.contains('locked');
-  const a = gadById.nade.btn, m = gadById.shield.btn;
-  const channel = Math.max(a.offsetLeft, m.offsetLeft) - Math.min(a.offsetLeft + a.offsetWidth, m.offsetLeft + m.offsetWidth);
+  const a = gadById.nade.btn, m = gadById.shield.btn, simple = root.classList.contains('simple'), rb = el.reloadBtn;
+  // free channel in the middle: between the two gear clusters, or (simple screen) what the reload button leaves, mirrored
+  const channel = simple ? W - 2 * (Math.min(rb.offsetLeft, W - rb.offsetLeft - rb.offsetWidth) + rb.offsetWidth)
+    : Math.max(a.offsetLeft, m.offsetLeft) - Math.min(a.offsetLeft + a.offsetWidth, m.offsetLeft + m.offsetWidth);
   flag(root, 'slim', !locked && channel < 302 * f + 20);
   const cb = el.chipsBox, side = root.classList.contains('lefty') ? W - cb.offsetLeft - cb.offsetWidth : cb.offsetLeft;
   const avail = Math.floor((W - el.score.offsetWidth) / 2 - side - 6);      // chips end where the score plate starts
@@ -471,7 +475,7 @@ function layout() {
   flag(root, 'short', S.short); flag(cb, 'is-off', avail < 56 * f);
   if (avail !== S.chipW) { S.chipW = avail; cb.style.maxWidth = Math.max(0, avail) + 'px'; }
   flag(root, 'tight', !locked && el.toast.offsetTop < el.alert.offsetTop + el.alert.offsetHeight + 2);
-  const room = locked ? 1e4 : gadById.strike.btn.offsetTop - el.feedBox.offsetTop - 4;
+  const room = locked ? 1e4 : (simple ? el.fire.offsetTop : gadById.strike.btn.offsetTop) - el.feedBox.offsetTop - 4;
   S.feedMax = clamp(Math.floor((room + 2) / (17 * f + 2)), 2, FEED);
   S.slowAt = 0;
   const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -754,12 +758,17 @@ function tickChips(s) {
   if (G.net && G.net.status === 'reconnecting') chip(n++, sh ? 'No link' : 'Reconnecting', 'warn');
   if (s.overcharge > 0 && s.alive) chip(n++, sh ? 'Charged' : 'Overcharge ' + Math.ceil(s.overcharge) + ' s', 'hot');
   if (s.guard && s.alive) chip(n++, sh ? 'Guard' : 'Spawn guard', 'ok');
+  const pro = cfg.controls === 'pro', people = G.role !== 'solo';
   if (ar) {
-    chip(n++, 'Real world', '');
-    if (pose.anchor || !pose.fix) chip(n++, 'No GPS · pinned', 'warn'); else chip(n++, 'GPS ±' + Math.round(pose.acc || 0) + ' m', pose.acc <= 12 ? 'ok' : 'warn');
+    if (pro) chip(n++, 'Real world', '');
+    if (pose.camera === false) chip(n++, sh ? 'No camera' : 'Camera is off', 'warn');
+    if (people && pose.vision === 'failed') chip(n++, sh ? 'No check' : 'Camera check off', 'warn');
+    if (people && (pose.anchor || !pose.fix)) chip(n++, sh ? 'No GPS' : 'Waiting for GPS', 'warn');
+    else if (people && pose.acc > 12) chip(n++, 'GPS ±' + Math.round(pose.acc || 0) + ' m', 'warn');
+    else if (pro && people) chip(n++, 'GPS ±' + Math.round(pose.acc || 0) + ' m', 'ok');
   }
-  if (S.drones) chip(n++, level && !sh ? 'Drones · ' + level.name : 'Drones', '');
-  if (cfg.aimAssist && inp.touch && (!ar || S.drones)) chip(n++, sh ? 'Assist' : 'Aim assist', 'ok');
+  if (pro && S.drones) chip(n++, level && !sh ? 'Drones · ' + level.name : 'Drones', '');
+  if (pro && cfg.aimAssist && inp.touch && (!ar || S.drones)) chip(n++, sh ? 'Assist' : 'Aim assist', 'ok');
   for (let i = n; i < CHIPS; i++) flag(el.chips[i].node, 'is-on', false);
 }
 function chip(i, text, tone) {

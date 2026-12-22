@@ -268,23 +268,23 @@ function buildHome() {
   const titleCanvas = h('canvas', { class: 'sc-title-c', 'aria-hidden': 'true' });
   const title = h('h1', { class: 'sc-title' }, titleText, titleCanvas, h('i', { class: 'sc-mist', 'aria-hidden': 'true' }));
   const head = h('div', { class: 'sc-home-head' },
-    h('div', { class: 'sc-kicker' }, h('span', { text: yard }), h('span', { text: 'Night range' })),
+    h('div', { class: 'sc-kicker' }, h('span', { text: 'Real-world laser tag' })),
     title, h('div', { class: 'sc-hazard', 'aria-hidden': 'true' }),
-    h('p', { class: 'sc-promise', text: 'Laser tag on your phone. Train against drones, then take the match outside.' }));
+    h('p', { class: 'sc-promise', text: 'Your phone is the blaster. The real world is the arena.' }));
 
-  const practice = button('Practice', { id: 'btnPractice', cls: 'sc-big' + (invite ? '' : ' sc-primary'), sub: 'Solo against drones', tail: 'arrow', on: () => openPractice(practice) });
-  const host = button('Host match', { id: 'btnHost', cls: 'sc-big', sub: 'Friends join with a code', on: doHost });
+  const practice = button('Solo practice', { id: 'btnPractice', cls: 'sc-big', sub: 'Against drones', on: () => openPractice(practice) });
+  const host = button('Create game', { id: 'btnHost', cls: 'sc-big' + (invite ? '' : ' sc-primary'), sub: 'Friends join with a code', tail: 'arrow', on: doHost });
   const code = h('input', {
     id: 'joinCode', class: 'sc-in sc-code-in', type: 'text', maxlength: '4', inputmode: 'text', autocomplete: 'off', autocapitalize: 'characters',
     autocorrect: 'off', spellcheck: 'false', enterkeyhint: 'go', placeholder: 'CODE', 'aria-label': 'Match code, 4 letters',
   });
-  const join = button('Join', { id: 'btnJoin', cls: invite ? 'sc-primary' : '', on: doJoin });
+  const join = button('Join game', { id: 'btnJoin', cls: invite ? 'sc-primary' : '', on: doJoin });
   const err = h('p', { class: 'sc-err', id: 'homeErr', role: 'alert' }), joinRow = h('div', { class: 'sc-join' }, code, join);
   const actions = h('div', { class: 'sc-actions' },
     no3d ? h('div', { class: 'sc-notice', role: 'alert' }, h('b', { text: 'This device cannot draw 3D graphics.' }),
       h('span', { text: 'Prism Tag needs WebGL. Try another browser, or turn on hardware acceleration in your browser settings.' })) : null,
     invite ? h('p', { class: 'sc-invite', text: 'You have an invite. Join match ' + invite + '.' }) : null,
-    practice, host, joinRow, err);
+    host, joinRow, practice, err);
 
   const name = h('input', {
     id: 'nameInput', class: 'sc-in', type: 'text', maxlength: String(NAME_MAX), autocomplete: 'off', autocapitalize: 'words', autocorrect: 'off',

@@ -2,6 +2,7 @@
 import { DEFAULT_SLOTS, levelForXp } from './const.js';
 import { bus } from './bus.js';
 import { uid } from './util.js';
+import { upgradeProfile } from './economy.js';
 
 const KEY = 'prismtag2';
 const mem = {};
@@ -23,23 +24,28 @@ export const DEFAULT_CFG = {
   arFov: 66,          // horizontal field of view of the phone camera, degrees (AR overlay calibration)
   arSpace: 'yard',    // last play space picked for the real world: room | yard | field
   arSafety: false,    // the one-time "look where you walk" note has been read
+  controls: 'simple', // simple = two buttons on the play screen (fire, reload) | pro = also aim, swap and gear buttons
+  radar: false,       // the small radar on the play screen
 };
 
-export function newProfile() {
-  return { pid: uid(10), name: '', xp: 0, skin: 'stock', slots: DEFAULT_SLOTS.slice(), cfg: { ...DEFAULT_CFG },
-    stats: { matches: 0, wins: 0, tags: 0, downs: 0, assists: 0, heads: 0, bestStreak: 0, shots: 0, hits: 0, waves: 0 } };
-}
+const bareProfile = () => ({ pid: uid(10), name: '', xp: 0, skin: 'stock', slots: DEFAULT_SLOTS.slice(), cfg: { ...DEFAULT_CFG },
+  stats: { matches: 0, wins: 0, tags: 0, downs: 0, assists: 0, heads: 0, bestStreak: 0, shots: 0, hits: 0, waves: 0 } });
+/** A new player: the bare profile plus the economy fields (cash, owned items, daily reward, tasks: SPEC 12.2). */
+export function newProfile() { return upgradeProfile(bareProfile()); }
 export function loadProfile() {
-  const p = newProfile(), saved = Store.get('profile', null);
-  if (saved && typeof saved === 'object') {
+  const p = bareProfile(), saved = Store.get('profile', null);
+  if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
     Object.assign(p, saved);
     p.cfg = { ...DEFAULT_CFG, ...(saved.cfg || {}) };
-    p.stats = { ...newProfile().stats, ...(saved.stats || {}) };
+    p.stats = { ...bareProfile().stats, ...(saved.stats || {}) };
+    if (typeof p.pid !== 'string' || !p.pid) p.pid = uid(10);
     if (!Array.isArray(p.slots) || p.slots.length !== 2) p.slots = DEFAULT_SLOTS.slice();
   }
-  return p;
+  return upgradeProfile(p);
 }
 export function saveProfile(p) { Store.set('profile', p); }
+/** After any change to cash, items or what is worn: save and tell everyone ('econ' event: { why, cash }). */
+export function commit(G, why) { saveProfile(G.profile); bus.emit('econ', { why: why || '', cash: (G.profile && G.profile.cash) || 0 }); }
 /** Change one setting, persist, and tell everyone ('cfg' event: {key, value}). */
 export function setCfg(G, key, value) { G.cfg[key] = value; G.profile.cfg = G.cfg; saveProfile(G.profile); bus.emit('cfg', { key, value }); }
 export const profileLevel = (p) => levelForXp(p.xp || 0);

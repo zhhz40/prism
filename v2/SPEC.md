@@ -532,3 +532,106 @@ and real walls, cars and trees are the cover. Everything virtual that looked lik
 - HUD: no move stick in the real world; camera-check chip (`pose.vision`) in matches with people; markers for real
   people; edge arrows for threats outside the picture; a lock cue on the crosshair when the camera sees a person in
   the sights and the game knows who it is (name + metres) — "this trigger pull will count".
+
+## 12. Simple interface, levels, cash and the shop (owner direction) — overrides anything above it
+
+The owner's words: "Keep the interface similar and simple", "Left for scope and right for fire and a reload aside the
+fire button, and white dot with blackish shadow as crosshair", "add a system for levels and cash to buy better weapons
+and skins and other things like that which will make me money".
+
+### 12.1 The simple play screen (done; keep it this way)
+- `cfg.controls` is `'simple'` by default: the play screen has three controls only: **Scope** (left thumb; in the
+  training range it sits above the move stick), **Fire** (right thumb), **Reload** (beside Fire). Tapping the ammo plate
+  swaps blasters. Pause is a small system icon. No gear buttons, radar, compass or status chips unless something needs
+  the player's attention. `'pro'` (a setting) brings aim/swap/gear buttons back.
+- The crosshair is a white dot with a dark shadow. Nothing else is drawn at the centre (hit markers excepted).
+- In the real world the scope magnifies the camera picture and the 3D view together (`R.camZoom`).
+- Home: Create game · Join game · Solo practice. Every screen stays as short as that: one clear main action.
+
+### 12.2 Economy: the single source of truth is `src/core/economy.js` (read it first; it is short)
+- One currency: **Cash** (earned by playing, or bought). Levels come from XP as before (`levelForXp`).
+- Profile fields (always present after `loadProfile()`; never write them by hand, use the functions):
+  `cash`, `own {itemId: true}`, `marks {weaponId: 2|3}`, `boosts {boostId: count}`, `use [boostId]` (armed, max 2),
+  `skin` (finish id), `beam` (beam id), `slots`, `perks {productId: true}`, `daily {day, streak}`, `tasks {day, list, bonus}`,
+  `codes`, `log`, `earned`, `spent`.
+- Item ids: `b:<weapon>` blaster · `m:<weapon>:<2|3>` upgrade mark · `f:<skin>` finish · `t:<beam>` beam · `x:<boost>` boost.
+  Tables: `ITEMS`, `item(id)`, `itemsOf(kind)`; looks live in const.js (`SKINS`, `BEAMS`, `MARKS`, `BOOSTS`, `gunAt(id, mk)`).
+- Functions: `owns, equipped, markOf, stock, canBuy, buy, equip, setSlot, arm, takeBoosts, matchCash, levelCash, tasksFor,
+  dailyState, claimDaily, applyMatch, grant, deliver, product, packBonus, PRODUCTS, CASH, DAILY`.
+- After ANY change to the profile's cash/items/worn things call `commit(G, why)` from core/store.js: it saves and
+  emits the bus event `econ { why, cash }`. UI that shows cash or items repaints on `econ`.
+- Fairness rule (owner policy): everything that changes a fight (blasters, marks, boosts) can be earned by playing.
+  No random paid rewards (no loot boxes). Prices and what you get are always shown before a purchase.
+
+### 12.3 What is sold for cash
+- Blasters: Pulse Rifle and Scatter are free; Volt (level 2) and Longshot (level 4) are bought.
+- Upgrades: every blaster has Mk II (level 3) and Mk III (level 8): more damage, a bigger magazine, a faster reload
+  (`MARKS`, `gunAt`). A blaster shows its mark wherever its name is shown ("Pulse Rifle Mk II").
+- Finishes (blaster skins, `SKINS`, with a `style`), beams (shot colour, `BEAMS`), boosts (`BOOSTS`, used up one per
+  match while armed, at most two different ones).
+- Earning: `matchCash` (played, win, tags, assists, headshots, waves, zone points; +50% "Friends bonus" when another
+  person was in the match; x2 with the Double Cash product), level rewards (`levelCash`), the daily reward ladder
+  (`DAILY`, 7-day streak) and three daily tasks (`tasksFor`) with a bonus for finishing all three.
+
+### 12.4 Match rules (host, client)
+- A PLAYER's blaster numbers always come from `gunAt(weaponId, mark)` (damage, magazine, reload), never `WEAPONS[id]`
+  directly. Drones use Mk I. `G.self.marks` holds the marks of the two carried blasters; `gunOf(G.self)` is the blaster
+  in hand; `resetSelf(slots, marks)`.
+- hello carries the loadout: `slots`, `mk: [m0, m1]` (marks of the two slots), `skin`, `beam`, `use` (armed boosts).
+  The host cannot check ownership (there is no server), so it only sanitises: marks are 1-3, ids are known, at most
+  two different boosts. A client only sends what its own profile `owns` (so a normal player cannot wear what they
+  did not buy).
+- Match option `set.fair` (lobby, host only, default false; "Fair play: stock blasters, no boosts"): every blaster is
+  Mk I and boosts that touch the fight are neither applied nor used up (`BOOSTS[id].fair` ones still are).
+- Boosts: used up exactly once per match that really starts (`takeBoosts`), never for a match that did not start, and
+  the host never applies a boost the client did not use up. `armor`: +30 shield at every spawn. `hands`: reload time
+  x0.8. `xp2`: the client doubles the XP in `applyMatch`. `G.self.boosts` lists what is in effect.
+- Player views (`G.players` records, SPEC 4.2) gain: `beam` (beam id, default 'stock') and `mk` (mark of the blaster
+  in hand, default 1) next to the existing `skin`. The rest of the game reads looks from there (and from
+  `G.profile` / `G.self` for the local player).
+- End of a match: the client calls `applyMatch(profile, { xp: matchXp(...), result, row, outcome, humans, used, now })`,
+  then `commit(G, 'match')`. `G.result.xp` keeps its shape `{ gained, before, after, levelBefore, levelAfter, unlocked }`
+  (`unlocked` = names of shop items the new level opens) and `G.result.pay` is the value `applyMatch` returned.
+  A repeated or replayed end message never pays twice. Spectators (no board row) earn nothing.
+
+### 12.5 Shop and money screens (`src/ui/shop.js` + `src/style/shop.css`, opened from the home screen)
+- Home shows the wallet (cash) beside the level, and one **Shop** button that replaces "Loadout" (a dot on it when the
+  daily reward is waiting). The daily reward is claimed with one tap (a small card on the home screen or first thing in
+  the shop), never a blocking pop-up.
+- Shop tabs: **Blasters** (buy, upgrade, and choose the two slots: this is the old loadout) · **Finishes** · **Beams** ·
+  **Boosts** · **Cash** (today's tasks and daily reward; the real-money packs when `Pay.enabled`; the code field when
+  `Pay.canRedeem`). One card per item: what it is, price or "Owned"/"Equipped", one button (Buy / Equip / Upgrade).
+  A locked item says exactly what is missing ("Level 4", "240 more cash"). Buying asks once ("Buy Volt for 1,200?").
+- End screen: after the XP bar, a cash line with the same breakdown style (`G.result.pay.cash.parts`), level rewards,
+  finished tasks and the new balance. If `Ads.ready()`, one button "Watch an ad: double the match cash" (`Ads.rewarded()`
+  then `grant` the same amount once).
+- Lobby: the host sees the "Fair play" switch; everyone sees whether it is on. Players' levels stay visible.
+- Everything fits phone landscape from 640x360 up, with tap targets of at least 44 px, readable over the 3D backdrop,
+  keyboard/gamepad reachable like the other screens, and no layout shift when cash changes.
+
+### 12.6 Real money (`src/client/pay.js`, settings in const.js `PAY`)
+- Products are `PRODUCTS` in economy.js (cash packs, a one-time starter pack, Double Cash). `Pay.buy(productId)`:
+  provider `'links'` opens the product's hosted checkout page (`PAY.links[productId]`, any payment service) in a new
+  tab; the buyer then redeems the code they are sent. Provider `'test'` (only with `?pay=test`, for demos and tests)
+  delivers at once after the confirm sheet. Provider `'off'` (the shipped default until the owner connects a payment
+  account) hides the packs.
+- Redeem codes: a code is a signed message (ECDSA P-256, SHA-256) naming a product, checked offline against the public
+  keys in `PAY.keys`; one use per profile (`profile.codes`). `tools/codes.cjs` makes key pairs and codes. A code can
+  also arrive as `?code=...` on the game link. The private key never enters the repository or the build.
+- Honest limits, to be told to the owner: with no server, purchases live on the device and a determined cheater can
+  edit their own save; one code can be redeemed once per device, not once in the world. Accounts and a small server
+  fix both and are the next step once there is revenue.
+
+### 12.7 Rewarded ads (`src/client/ads.js`, settings in const.js `ADS`)
+- `'off'` by default. `'gpt'`: a Google Publisher Tag rewarded slot for the ad unit in `ADS.unit`; the script is only
+  loaded when the provider is on. `'test'`: a 3-second stand-in for demos and tests. A reward is granted only on the
+  provider's "granted" signal.
+
+### 12.8 Ownership for this round
+| Area | Files | Owner |
+|---|---|---|
+| Core (economy.js, const.js, store.js, state.js, flow.js, main.js, index.html, build.cjs, engine.js, SPEC.md) | orchestrator | ask in your report |
+| Rules | src/host/host.js, src/host/bots.js, src/client/client.js, src/client/input.js, src/net/net.js + their unit tests | rules agent |
+| Shop and screens | src/ui/shop.js, src/style/shop.css, src/ui/screens.js, src/style/screens.css, demo/shop.demo.js | shop agent |
+| Looks and feedback | src/render/viewmodel.js, src/render/fx.js, src/render/actors.js, src/hud/hud.js, src/style/hud.css, src/audio/audio.js + their tests/demos | looks agent |
+| Money | src/client/pay.js, src/client/ads.js, tools/codes.cjs, test/unit/pay.test.mjs, test/unit/economy.test.mjs | money agent |

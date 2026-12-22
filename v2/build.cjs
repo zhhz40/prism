@@ -2,7 +2,7 @@
 // require('./build.cjs').buildPage(entry, outFile) is also used by tools/shot.cjs for module demos.
 const esbuild = require('esbuild'), fs = require('fs'), path = require('path');
 const ROOT = __dirname;
-const CSS = ['base.css', 'screens.css', 'hud.css'];
+const CSS = ['base.css', 'screens.css', 'hud.css', 'shop.css'].filter((f) => fs.existsSync(path.join(ROOT, 'src/style', f)));
 
 async function buildPage(entry, outFile) {
   const res = await esbuild.build({

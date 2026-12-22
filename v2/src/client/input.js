@@ -68,11 +68,13 @@ function togglePause() {
   if (flow && flow.pause) flow.pause(!G.paused);
   pend.pause = true;
 }
+/** Gear (shield, grenade ...) belongs to the pro control scheme; the simple play screen has fire and reload only. */
+const proControls = () => { const g = ctx && ctx.G; return !!(g && g.cfg && g.cfg.controls === 'pro'); };
 /** One-shot actions: reload | swap | g:<gadgetId>. */
 function tap(act) {
   if (act === 'reload') pend.reload = true;
   else if (act === 'swap') pend.swap = true;
-  else if (act.startsWith('g:') && GADGETS[act.slice(2)] && pend.gadgets.length < GADGET_IDS.length) pend.gadgets.push(act.slice(2));
+  else if (act.startsWith('g:') && proControls() && GADGETS[act.slice(2)] && pend.gadgets.length < GADGET_IDS.length) pend.gadgets.push(act.slice(2));
 }
 /** A pointer (finger, or the mouse on a HUD control) lands on a [data-act] element other than pause. */
 function press(p, el) {

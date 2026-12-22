@@ -22,6 +22,8 @@ import { Props } from './render/props.js';
 import { Hud } from './hud/hud.js';
 import { Screens } from './ui/screens.js';
 import { Sound } from './audio/audio.js';
+import { Pay } from './client/pay.js';
+import { Ads } from './client/ads.js';
 
 const errors = [];
 function report(where, err) {
@@ -36,7 +38,7 @@ function boot() {
   G.test = query.has('test');
   G.profile = loadProfile(); G.cfg = G.profile.cfg; resetSelf(G.profile.slots);
   const dom = { stage: $('stage'), gl: $('gl'), hud: $('hud'), screens: $('screens'), cam: $('cam'), toasts: $('toasts') };
-  const mods = { Net, Host, Bots, Client, Input, Sensors, Engine, Arena3D, Actors, Viewmodel, Fx, Props, Hud, Screens, Sound, Flow };
+  const mods = { Net, Host, Bots, Client, Input, Sensors, Engine, Arena3D, Actors, Viewmodel, Fx, Props, Hud, Screens, Sound, Flow, Pay, Ads };
   const ctx = { G, bus, View, Store, C, Arena, U, Flow, dom, mods, query, R: null };
   window.__pt = { G, bus, ctx, mods, C, Arena, View, errors, frames: 0 };
 
@@ -55,6 +57,8 @@ function boot() {
   safe('Net.init', () => Net.init(ctx));
   safe('Host.init', () => Host.init(ctx));
   safe('Client.init', () => Client.init(ctx));
+  safe('Pay.init', () => Pay.init(ctx));
+  safe('Ads.init', () => Ads.init(ctx));
   safe('Hud.init', () => Hud.init(ctx));
   safe('Screens.init', () => Screens.init(ctx));
   safe('Input.init', () => Input.init(ctx));

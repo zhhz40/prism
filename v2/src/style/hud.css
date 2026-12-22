@@ -419,3 +419,73 @@
 .h-bd-foot:empty { display: none; }
 
 #hud.paused > * { visibility: hidden; }
+
+/* ================= simple play screen (cfg.controls 'simple', the default) =================
+   Two buttons: fire and reload. No aim / swap / gear buttons, no radar, compass or status chips unless something
+   needs the player's attention. Tapping the ammo plate swaps blasters; the scores are on the pause sheet. */
+.h-you { display: none; }
+#hud.simple .h-you { display: inline; }
+#hud.simple .h-full { display: none; }
+#hud.noradar .h-radar { display: none; }
+#hud.noradar .h-chips, #hud.noradar.ar:not(.locked) .h-chips { --o: 0px; flex-flow: column; }
+#hud.simple .h-swap, #hud.simple .h-gad, #hud.simple .h-sys [data-act="board"], #hud.simple .h-compass,
+#hud.simple .h-en, #hud.simple .h-cells, #hud.simple .h-cap, #hud.simple .h-k1 span:nth-child(2) { display: none; }
+#hud.simple.locked .h-k2 span:nth-child(2) { display: none; }
+
+/* score bar: YOU 3 | 2:57 | RIVAL 5 */
+#hud.simple .h-score { width: auto; min-width: calc(210 * var(--f)); height: calc(30 * var(--f)); }
+#hud.simple .h-mid { min-width: calc(64 * var(--f)); }
+#hud.simple .h-clock { font-size: calc(18 * var(--f)); }
+#hud.simple .h-m-ffa.h-sl .h-col:first-child, #hud.simple .h-m-ffa.h-sr .h-lab { display: none; }
+#hud.simple .h-m-ffa .h-col { flex-direction: row; align-items: baseline; gap: calc(7 * var(--f)); }
+#hud.simple .h-m-ffa .h-lab { font-size: calc(11 * var(--f)); color: var(--ink); opacity: .78; }
+#hud.simple .h-val { font-size: calc(18 * var(--f)); }
+#hud.simple .h-riv > span { font-size: calc(13 * var(--f)); max-width: calc(74 * var(--f)); }
+#hud.simple .h-big { font-size: calc(20 * var(--f)); }
+#hud.simple .h-say { top: calc(var(--pt) + 38 * var(--f)); }
+#hud.simple .h-banner { top: calc(var(--pt) + 64 * var(--f)); }
+#hud.simple .h-brief { top: calc(var(--pt) + 36 * var(--f)); }
+
+/* health: one number, one bar */
+#hud.simple { --dash-w: calc(292 * var(--f)); --dash-h: 44px; }
+#hud.simple.slim { --dash-w: calc(150 * var(--f)); --dash-h: calc(32 * var(--f) + 46px); }
+#hud.simple .h-vitals { width: calc(150 * var(--f)); height: 44px; grid-template-rows: 1fr; padding: 0 calc(10 * var(--f)) 0 calc(9 * var(--f)); }
+#hud.simple .h-hpw { align-self: center; }
+#hud.simple .h-hpb { height: calc(12 * var(--f)); border-radius: 1px; }
+#hud.simple .h-fill { background: #8fe07a; }
+#hud.simple .h-vitals.is-low .h-fill { background: var(--bad); }
+#hud.simple .h-shb { top: calc(-6 * var(--f)); }
+/* ammo: the plate is the swap control */
+#hud.simple .h-ammo { width: calc(136 * var(--f)); height: 44px; min-height: 44px; padding: calc(5 * var(--f)) calc(9 * var(--f)) calc(6 * var(--f)); row-gap: calc(3 * var(--f)); pointer-events: auto; cursor: pointer; -webkit-tap-highlight-color: transparent; touch-action: none; }
+#hud.simple .h-ammo.is-dn, #hud.simple .h-ammo[data-held] { background: rgba(48, 22, 6, .88); }
+#hud.simple .h-gun { width: calc(40 * var(--f)); height: calc(15 * var(--f)); }
+#hud.simple #hudMag { font-size: calc(24 * var(--f)); }
+#hud.simple .h-wn { font-size: calc(9.5 * var(--f)); color: var(--dim); }
+.h-alt .h-sw { display: none; width: calc(9 * var(--f)); height: calc(9 * var(--f)); color: var(--hot); }
+#hud.simple .h-alt .h-sw { display: block; }
+#hud.simple.slim .h-vitals { width: auto; height: calc(32 * var(--f)); }
+#hud.simple.slim .h-ammo { width: auto; height: 44px; }
+#hud.simple.slim .h-hpb { height: calc(9 * var(--f)); }
+#hud.simple.locked .h-ammo { pointer-events: none; }
+
+/* the three controls: scope under the left thumb, fire under the right one, reload beside fire */
+#hud.simple .h-fire   { --x: 66;  --y: 68; --d: 100; }
+#hud.simple .h-reload { --x: 176; --y: 50; --d: 66; }
+#hud.simple .h-ads    { --x: 46; --y: 252; --d: 60; right: auto; left: calc(var(--pl) + var(--o, 0px)); }   /* training range: above the move stick */
+#hud.simple.lefty .h-ads { left: auto; right: calc(var(--pr) + var(--o, 0px)); }
+#hud.simple.ar .h-ads { --x: 62; --y: 64; --d: 88; }                    /* real world: no stick, so the scope sits under the left thumb */
+#hud.simple #stickZone { height: min(66%, calc(100% - var(--pt) - 150 * var(--f)), calc(var(--pb) + 214 * var(--u))); }
+#hud.simple .h-ads { background: radial-gradient(circle at 50% 30%, rgba(30, 36, 31, .74), rgba(7, 9, 8, .78) 72%); }
+#hud.simple .h-ads > .h-ic { width: 44%; height: 44%; }
+#hud.simple .h-fire .h-core { box-shadow: inset 0 0 0 calc(4 * var(--u)) var(--hot); }
+#hud.simple .h-reload { background: radial-gradient(circle at 50% 30%, rgba(30, 36, 31, .74), rgba(7, 9, 8, .78) 72%); }
+#hud.simple .h-reload > .h-ic { width: 44%; height: 44%; }
+#hud.simple .h-sbtn { background: rgba(9, 12, 10, .5); }
+#hud.simple .h-feed { top: calc(var(--pt) + 50px); }
+
+/* ================= crosshair: a white dot with a dark shadow =================
+   No ticks and no spread ring; the name plate over a target shows what the dot is on. */
+.h-cross .h-tk, .h-cross .h-pl, .h-cross.is-pel .h-pl { display: none; }
+.h-cross .h-dot { left: -3.5px; top: -3.5px; width: 7px; height: 7px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 1.5px rgba(0, 0, 0, .5), 0 0 8px 3px rgba(0, 0, 0, .55); }
+.h-cross.is-head .h-dot, .h-cross.is-lock .h-dot { background: #fff; }
+#hud.scoped .h-cross .h-dot { opacity: 0; }

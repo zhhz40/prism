@@ -208,6 +208,9 @@ const SC = {
     s.check('touch controls exist', wantActs.every((a) => acts.includes(a)), wantActs.filter((a) => !acts.includes(a)));
     const lay = await p.page.evaluate(() => window.__t.touchLayout());
     s.check('touch layout has no overlaps / small targets', !lay.bad.length, lay.bad);
+    // The default play screen is the simple one: scope, fire and reload (the ammo plate swaps, pause is a system control).
+    const shown = lay.keys.filter((k) => k !== 'stickZone').sort();
+    s.check('simple play screen: scope, fire and reload only', shown.join() === ['ads', 'fire', 'pause', 'reload', 'swap'].join(), shown);
     await s.shot(p.page, 'hud');
     const cdp = await p.ctx.newCDPSession(p.page);
     const touch = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map((q, id) => ({ x: Math.round(q.x), y: Math.round(q.y), id: q.id == null ? id : q.id })) });
@@ -242,6 +245,19 @@ const SC = {
     const f1 = await info(p.page);
     s.check('holding Fire shoots', f1.mine.shots - f0.mine.shots >= 3, f1.mine.shots - f0.mine.shots);
     await s.shot(p.page, 'fired');
+    // Reload, and the ammo plate swaps blasters.
+    const rb = await c('#hud [data-act="reload"]'); await p.page.touchscreen.tap(rb.x, rb.y); await sleep(200);
+    s.check('Reload button reloads', await p.page.evaluate(() => window.__pt.G.self.reloadUntil > window.__pt.G.now || (window.__t.ev.reload || 0) > 0), (await info(p.page)).ev.reload);
+    await sleep(2000);
+    const w0 = (await info(p.page)).self.weapon, sb = await c('#hudAmmo');
+    await p.page.touchscreen.tap(sb.x, sb.y); await sleep(700);
+    s.check('tapping the ammo plate swaps blasters', (await info(p.page)).self.weapon !== w0, [(await info(p.page)).self.weapon, w0]);
+    await s.shot(p.page, 'swapped');
+    // Pro controls (a setting): aim, swap and gear buttons come back.
+    await p.page.evaluate(() => { window.__pt.G.cfg.controls = 'pro'; }); await sleep(500);
+    const layPro = await p.page.evaluate(() => window.__t.touchLayout());
+    s.check('pro layout has no overlaps / small targets', !layPro.bad.length, layPro.bad);
+    await s.shot(p.page, 'hud-pro');
     // ADS toggles.
     const ab = await c('#hud [data-act="ads"]');
     await p.page.touchscreen.tap(ab.x, ab.y); await sleep(500);
@@ -249,14 +265,10 @@ const SC = {
     await s.shot(p.page, 'ads');
     await p.page.touchscreen.tap(ab.x, ab.y); await sleep(400);
     s.check('ADS button releases', await p.page.evaluate(() => window.__pt.G.self.ads < 0.4), await p.page.evaluate(() => window.__pt.G.self.ads));
-    // Reload + swap + gadget.
-    const rb = await c('#hud [data-act="reload"]'); await p.page.touchscreen.tap(rb.x, rb.y); await sleep(200);
-    s.check('Reload button reloads', await p.page.evaluate(() => window.__pt.G.self.reloadUntil > window.__pt.G.now || (window.__t.ev.reload || 0) > 0), (await info(p.page)).ev.reload);
-    await sleep(2000);
-    const w0 = (await info(p.page)).self.weapon, sb = await c('#hud [data-act="swap"]');
-    await p.page.touchscreen.tap(sb.x, sb.y); await sleep(700);
-    s.check('Swap button swaps', (await info(p.page)).self.weapon !== w0, [(await info(p.page)).self.weapon, w0]);
-    await s.shot(p.page, 'swapped');
+    // Swap button + gear.
+    const w1 = (await info(p.page)).self.weapon, sb2 = await c('#hud .h-swap');
+    await p.page.touchscreen.tap(sb2.x, sb2.y); await sleep(700);
+    s.check('Swap button swaps', (await info(p.page)).self.weapon !== w1, [(await info(p.page)).self.weapon, w1]);
     const gb = await c('#hud [data-act="g:shield"]'), g0 = (await info(p.page)).ev.gadget || 0;
     await p.page.touchscreen.tap(gb.x, gb.y); await sleep(500);
     s.check('Shield button works', ((await info(p.page)).ev.gadget || 0) > g0, (await info(p.page)).self.energy);
@@ -336,7 +348,7 @@ const SC = {
       await sleep(700); await s.shot(p.page, 'home-' + tag);
       s.check('play at ' + tag, await practice(p.page, { mode: 'team', botCount: 5, botLevel: 2, mins: 3 }), (await info(p.page)).phase);
       await sleep(1500);
-      if (w < 1000) { const lay = await p.page.evaluate(() => window.__t.touchLayout()); s.check('layout ok at ' + tag, !lay.bad.length && lay.count >= 12, lay.bad.length ? lay.bad : lay.count); }
+      if (w < 1000) { const lay = await p.page.evaluate(() => window.__t.touchLayout()); s.check('layout ok at ' + tag, !lay.bad.length && lay.count >= 5, lay.bad.length ? lay.bad : lay.count); }
       if (h > w) s.check('portrait is rotated to landscape', await p.page.evaluate(() => window.__pt.View.rot === 90 && window.__pt.View.w > window.__pt.View.h), await p.page.evaluate(() => [window.__pt.View.rot, window.__pt.View.w, window.__pt.View.h]));
       await s.shot(p.page, 'play-' + tag);
       s.clean(p, await info(p.page));
