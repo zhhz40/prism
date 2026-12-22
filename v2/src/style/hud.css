@@ -353,6 +353,9 @@
 
 #hud.dead .h-btn, #hud.cd .h-btn, #hud.boarding .h-btn, #hud.boarding .h-dash { opacity: .32; }
 #hud.dead .h-confirm, #hud.dead .h-target, #hud.dead .h-prompt, #hud.dead .h-alert, #hud.dead .h-hit, #hud.dead .h-banner { visibility: hidden; }
+/* tagged out: the world loses its colour until you are back in (the camera picture and the drawn scene alike) */
+#cam, #gl { transition: filter .3s ease-out; }
+body:has(#hud.dead) #cam, body:has(#hud.dead) #gl { filter: grayscale(1) brightness(.7) contrast(1.06); }
 
 /* ---------------- desktop with pointer lock: keys instead of touch controls ---------------- */
 .h-keys { display: none; z-index: 3; right: var(--pr); align-items: center; gap: calc(12 * var(--f)); height: calc(22 * var(--f)); padding: 0 calc(8 * var(--f)); background: var(--plate-lo); border-radius: 2px; font: 600 calc(11.5 * var(--f)) / 1 var(--ui); letter-spacing: .1em; text-transform: uppercase; color: var(--dim); white-space: nowrap; }

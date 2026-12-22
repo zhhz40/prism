@@ -21,7 +21,7 @@ export const DEFAULT_CFG = {
   quality: 'auto',    // auto | low | high
   aimAssist: true,    // touch only
   arFov: 66,          // horizontal field of view of the phone camera, degrees (AR overlay calibration)
-  arSpace: 'yard',    // last play space picked for the real world: room | yard | field
+  arSpace: 'room',    // play space a new real-world match starts with: room | yard | field (Settings; the lobby and practice can change it per match)
   arSafety: false,    // the one-time "look where you walk" note has been read
   controls: 'simple', // simple = two buttons on the play screen (fire, reload) | pro = also aim, swap and gear buttons
   radar: false,       // the small radar on the play screen

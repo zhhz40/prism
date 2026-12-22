@@ -515,9 +515,14 @@ and real walls, cars and trees are the cover. Everything virtual that looked lik
   open ground: scenery stands outside the fence and never reads as something to hide behind. Drones walk there.
 
 ### 11.4 Play space
-- `set.space` = 'room' | 'yard' | 'field' (`C.SPACES`, `C.spaceOf(set)`; default `cfg.arSpace`, 'yard'). It sets how
-  far away drones spawn and roam, where zones and supply pods appear, and the distance drones like to fight at.
-  The host validates it like the other settings; it only matters in the real world.
+- `set.space` = 'room' | 'yard' | 'field' (`C.SPACES`, `C.spaceOf(set)`). It sets how far away drones spawn and
+  roam, where zones and supply pods appear, and the distance drones like to fight at. The host validates it like
+  the other settings; it only matters in the real world.
+- **Room is where a new player starts**: drones a few steps away fill the picture ("drones in your room"), and
+  nobody has to walk. Solo practice asks "Where are you?" (`#scSpace`, shown for the real world, remembered with the
+  other practice choices, 'room' the first time). A hosted match starts with `cfg.arSpace` (Settings, default
+  'room'); the host's lobby shows the choice (`#lbSpace`) and the guests' summary names it (`#lbSpaceNote`) only
+  when it matters: drones in the lobby, Hold The Zone or Last Stand, in the real world.
 - `Arena.pickSpawn('ar', team, foes, rng, centre, { near, far, facing, arc })`: most drones arrive in the arc the
   player is facing, never closer than `near`.
 

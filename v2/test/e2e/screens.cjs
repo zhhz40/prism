@@ -24,7 +24,7 @@ const SIZES = [
   { name: '360x640', w: 360, h: 640, touch: true },
 ];
 // every demo step that shows a different layout (toast steps run last: toasts linger for a few seconds)
-const LAYOUT_STEPS = ['home', 'home-invite', 'home-no3d', 'home-error', 'practice', 'practice-horde', 'settings', 'settings-2', 'howto', 'howto-2',
+const LAYOUT_STEPS = ['home', 'home-invite', 'home-no3d', 'home-error', 'practice', 'practice-horde', 'practice-ar', 'practice-ar-2', 'settings', 'settings-2', 'howto', 'howto-2',
   'home-claimed', 'home-new', 'blasters', 'blasters-2', 'finishes', 'finishes-2', 'beams', 'boosts', 'cash', 'cash-claimed', 'cash-store', 'cash-store-2', 'locked', 'locked-cash',
   'confirm', 'bought', 'confirm-upgrade', 'slot', 'confirm-pack', 'end', 'end-ad', 'end-ad-done', 'end-levels', 'end-levels-2', 'end-2', 'end-nopay', 'end-watch', 'lobby-fair', 'lobby-fair-2', 'lobby-fair-guest',
   'lobby-host', 'lobby-host-2', 'lobby-ffa', 'lobby-alone', 'lobby-guest', 'lobby-ar', 'lobby-ar-ask', 'lobby-ar-guest', 'lobby-ar-2', 'qr', 'copy-fallback',
@@ -91,32 +91,37 @@ async function practiceSuite(browser, srv) {
   await p.click('#btnPractice');
   check('Practice opens a dialog', (await t.shown('.sc-m-practice[role="dialog"]')) && (await t.text('#scModalTitle')) === 'Practice');
   check('four mode cards with their descriptions', (await t.count('.sc-m-practice .sc-cards .sc-seg-b')) === 4 && /Most tags wins/.test(await t.text('.sc-m-practice .sc-cards')));
-  check('world toggle is offered when the phone has a camera and motion sensors', await t.shown('#scWorld'));
+  check('"Where are you?" is asked when the phone has a camera and motion sensors: three real places and the range',
+    (await t.shown('#scWorld')) && same(await t.ev(() => [...document.querySelectorAll('#scWorld [data-v]')].map((b) => b.dataset.v + ':' + b.textContent.trim())), ['room:Room', 'yard:Yard', 'field:Field', 'sim:Range']));
+  await p.click('#scWorld [data-v="room"]');
+  check('a real place is the real world: the hint says how close the drones come', /Drones fly into your camera view, as close as 2\.5 m/.test(await t.text('.sc-m-practice')) && / · Real world, room$/.test(await t.text('.sc-summary')), await t.text('.sc-summary'));
+  await p.click('#scWorld [data-v="sim"]');
+  check('the range is the training range', / · Training range$/.test(await t.text('.sc-summary')) && /Training range: a 3D range/.test(await t.text('.sc-m-practice')));
   await p.click('.sc-m-practice [data-v="horde"]');
   check('Last Stand hides the drone count and skill and explains why', (await t.ev(() => [document.querySelector('#scDrones').closest('.sc-field').hidden, document.querySelector('#scSkill').closest('.sc-field').hidden])).every(Boolean) && /waves/.test(await t.text('.sc-note')));
   await p.click('.sc-m-practice [data-v="team"]');
   await p.click('#scDrones [data-v="5"]');
   await p.click('#scSkill [data-v="3"]');
   await p.click('#scMins [data-v="8"]');
-  await p.click('#scWorld [data-v="ar"]');
-  check('the summary line follows the choices', (await t.text('.sc-summary')) === 'Team Battle · 5 Elite drones · 8 min · Real world', await t.text('.sc-summary'));
+  await p.click('#scWorld [data-v="yard"]');
+  check('the summary line follows the choices', (await t.text('.sc-summary')) === 'Team Battle · 5 Elite drones · 8 min · Real world, yard', await t.text('.sc-summary'));
   await t.clearCalls();
   await p.click('#btnPracticeStart');
   await t.frames();
   const calls = await t.calls();
   check('Start calls Flow.goFullscreen() then Flow.practice(opts)', calls.length === 2 && calls[0].name === 'goFullscreen' && calls[1].name === 'practice', calls);
-  check('Flow.practice gets the chosen options', calls[1] && same(calls[1].args[0], { mode: 'team', world: 'ar', botCount: 5, botLevel: 3, mins: 8 }), calls[1]);
+  check('Flow.practice gets the chosen options', calls[1] && same(calls[1].args[0], { mode: 'team', world: 'ar', botCount: 5, botLevel: 3, mins: 8, space: 'yard' }), calls[1]);
   check('countdown: the sheet and the home screen are gone', (await t.ev(() => window.__demo.G.phase)) === 'countdown' && (await t.count('.sc-layer > *, .sc-veil')) === 0);
   await t.ev(() => window.__demo.Flow.leave());
   await t.frames();
   await p.click('#btnPractice');
-  check('the last choices are remembered', same(await t.ev(() => [...document.querySelectorAll('.sc-m-practice [aria-checked="true"]')].map((b) => b.dataset.v)), ['team', 'ar', '5', '3', '8']));
+  check('the last choices are remembered', same(await t.ev(() => [...document.querySelectorAll('.sc-m-practice [aria-checked="true"]')].map((b) => b.dataset.v)), ['team', 'yard', '5', '3', '8']));
   await p.keyboard.press('Escape');
   await t.ev(() => { window.__demo.demo.sup.camera = false; });
   await sleep(2100);                                      // the support probe is cached for two seconds
   await t.frames();
   await p.click('#btnPractice');
-  check('no camera: the world toggle is not offered and practice falls back to the training range', !(await t.shown('#scWorld')) && / · Training range$/.test(await t.text('.sc-summary')));
+  check('no camera: the question is not asked and practice falls back to the training range', !(await t.shown('#scWorld')) && / · Training range$/.test(await t.text('.sc-summary')));
   await t.done('practice');
 }
 
@@ -508,15 +513,15 @@ async function lobbySuite(browser, srv) {
   // On a phone the phone itself is the aim, on the training range too: the lobby shows that one sensor and offers the tap for it.
   const phoneBox = () => t.ev(() => { const s = document.querySelector('.sc-lb-ar'); return s.hidden ? null : { rows: [...s.querySelectorAll('.sc-check')].map((li) => li.querySelector('b').textContent + ':' + li.querySelector('span').textContent), btn: s.querySelector('#btnPrepAR').hidden ? null : s.querySelector('#btnPrepAR').textContent.trim(), safety: !s.querySelector('.sc-safety').hidden, note: s.querySelector('.sc-ar-errs').textContent.trim() }; });
   check('training range on a phone: the lobby shows the motion sensor alone, with one button', same(await phoneBox(), { rows: ['Motion sensors:Off'], btn: 'Switch on motion aim', safety: false, note: 'You aim by moving your phone. Switch the sensors on before the match starts.' }), await phoneBox());
-  await t.ev(() => { window.__demo.aimResult = { camera: false, motion: false, gps: false, errors: ['Motion sensor access was refused. On iPhone: Settings > Safari > Motion & Orientation Access, then reload.'] }; });
+  await t.ev(() => { window.__demo.demo.aimResult = { camera: false, motion: false, gps: false, errors: ['Motion sensor access was refused. On iPhone: Settings > Safari > Motion & Orientation Access, then reload.'] }; });
   await p.click('#btnPrepAR'); await settle(); await p.waitForTimeout(350);
   check('...a refusal is said in words and the button stays', /refused/.test((await phoneBox()).note) && (await phoneBox()).btn === 'Switch on motion aim' && same((await t.calls('prepAR')).pop().args, [{ motion: true }]), [await phoneBox(), (await t.calls('prepAR')).pop()]);
-  await t.ev(() => { window.__demo.aimResult = null; });
+  await t.ev(() => { window.__demo.demo.aimResult = null; });
   await p.click('#btnPrepAR'); await settle(); await p.waitForTimeout(350);
   check('...and once the sensors are on the button goes and the row is green', same(await phoneBox(), { rows: ['Motion sensors:On'], btn: null, safety: false, note: 'You aim by moving your phone.' }), await phoneBox());
-  await t.ev(() => { window.__demo.sup.motion = false; window.__demo.G.pose.ok = false; }); await p.waitForTimeout(2400); await settle();
+  await t.ev(() => { window.__demo.demo.sup.motion = false; window.__demo.G.pose.ok = false; }); await p.waitForTimeout(2400); await settle();
   check('a device without motion sensors is shown nothing about them on the training range', (await phoneBox()) === null, await phoneBox());
-  await t.ev(() => { window.__demo.sup.motion = true; }); await p.waitForTimeout(2400); await settle();
+  await t.ev(() => { window.__demo.demo.sup.motion = true; }); await p.waitForTimeout(2400); await settle();
 
   check('the host has a Fair play switch, off to start with', (await t.ev(() => { const el = document.querySelector('#lbFair'); return el.tagName + ' ' + el.getAttribute('role') + ' ' + el.getAttribute('aria-checked'); })) === 'BUTTON switch false' && /Fair play/.test(await t.text('#lbFair')));
   await p.click('#lbFair');

@@ -63,7 +63,7 @@ export const Flow = {
   /** Solo match against drones. opts: {mode, world:'sim'|'ar', botCount, botLevel, mins}. Call from a click handler.
    *  No world given = defaultWorld(). When the camera or motion sensors are refused the match runs on the range. */
   async practice(opts = {}) {
-    const set = { mode: 'ffa', mins: 5, world: this.defaultWorld(), botCount: 3, botLevel: 2, hit: 'both', space: (G.cfg && G.cfg.arSpace) || 'yard', ...opts };
+    const set = { mode: 'ffa', mins: 5, world: this.defaultWorld(), botCount: 3, botLevel: 2, hit: 'both', space: (G.cfg && G.cfg.arSpace) || 'room', ...opts };
     this.reset();
     if (set.world === 'ar') {
       const s = await M.Sensors.prep({ camera: true, motion: true, gps: false });
@@ -89,7 +89,7 @@ export const Flow = {
     wantAim();                                                         // inside the tap, whichever world the match will use
     const code = await M.Net.host();
     G.role = 'host'; G.net.code = code;
-    M.Host.open({ mode: 'team', mins: 5, world: this.defaultWorld(), botCount: 0, botLevel: 2, hit: 'both', space: (G.cfg && G.cfg.arSpace) || 'yard', ...set });
+    M.Host.open({ mode: 'team', mins: 5, world: this.defaultWorld(), botCount: 0, botLevel: 2, hit: 'both', space: (G.cfg && G.cfg.arSpace) || 'room', ...set });
     M.Net.send(M.Client.hello());
     M.Net.flush();
     return code;

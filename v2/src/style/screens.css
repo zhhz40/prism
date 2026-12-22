@@ -512,7 +512,7 @@ button.sc-prow:active { background: rgba(233, 238, 228, .2); }
 /* a phone on its side: the cash line has to show above the fold, so the awards go under it and the title gives a little */
 .sc-squat .sc-end-awards { order: 9; margin-top: 0; }
 .sc-squat .sc-xp .sc-xp-line { display: none; }
-.sc-squat .sc-end-title { font-size: clamp(42px, calc(var(--vh) * 12.5), 60px); }
+.sc-squat .sc-end-title { font-size: clamp(42px, calc(var(--vh) * 12.5), 60px); max-width: 100%; min-width: 0; }   /* capped to its column, so a long headline is fitted (fitText) instead of running under the board */
 /* ...and on a level-up match (one more row in each plate) the balance still has to fit: the plates tighten */
 .sc-squat .sc-end-sum { gap: 8px; padding-top: 0; }
 .sc-squat .sc-xp { padding: 7px 10px 8px; gap: 5px; }
@@ -528,7 +528,12 @@ button.sc-prow:active { background: rgba(233, 238, 228, .2); }
 /* a level-up takes the place of the "XP earned" label instead of a row of its own */
 .sc-squat .sc-xp:has(> .sc-xp-new:not([hidden])) > .sc-xp-top { grid-row: 1; grid-column: 1; }
 .sc-squat .sc-xp:has(> .sc-xp-new:not([hidden])) > .sc-xp-top .sc-label { visibility: hidden; }
-.sc-squat .sc-xp:has(> .sc-xp-new:not([hidden])) > .sc-xp-new { grid-row: 1; grid-column: 1; justify-self: start; align-self: center; max-width: calc(100% - 132px); }
+/* ...the level chip alone: what is new in the shop gets a row of its own under the bar, where its chips sit side by side */
+.sc-squat .sc-xp:has(> .sc-xp-new:not([hidden])) > .sc-xp-new { display: contents; }
+.sc-squat .sc-xp:has(> .sc-xp-new:not([hidden])) .sc-levelup { grid-row: 1; grid-column: 1; justify-self: start; align-self: center; max-width: calc(100% - 132px); flex-wrap: wrap; gap: 1px 8px; }
+.sc-squat .sc-xp:has(> .sc-xp-new:not([hidden])) .sc-unlocks { grid-column: 1; min-width: 0; }
+.sc-squat .sc-unlock { padding: 4px 9px; gap: 2px; }
+.sc-squat .sc-unlock b { font-size: 15px; }
 .compact .sc-levelup b { font-size: 19px; }
 .sc-stack .sc-end-body { grid-template-columns: minmax(0, 1fr); }
 .sc-stack .sc-end-title { font-size: clamp(56px, calc(var(--vw) * 20), 120px); }

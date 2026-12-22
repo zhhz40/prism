@@ -581,7 +581,7 @@ button.sc-prow:active { background: rgba(233, 238, 228, .2); }
 /* a phone on its side: the cash line has to show above the fold, so the awards go under it and the title gives a little */
 .sc-squat .sc-end-awards { order: 9; margin-top: 0; }
 .sc-squat .sc-xp .sc-xp-line { display: none; }
-.sc-squat .sc-end-title { font-size: clamp(42px, calc(var(--vh) * 12.5), 60px); }
+.sc-squat .sc-end-title { font-size: clamp(42px, calc(var(--vh) * 12.5), 60px); max-width: 100%; min-width: 0; }   /* capped to its column, so a long headline is fitted (fitText) instead of running under the board */
 /* ...and on a level-up match (one more row in each plate) the balance still has to fit: the plates tighten */
 .sc-squat .sc-end-sum { gap: 8px; padding-top: 0; }
 .sc-squat .sc-xp { padding: 7px 10px 8px; gap: 5px; }
@@ -597,7 +597,12 @@ button.sc-prow:active { background: rgba(233, 238, 228, .2); }
 /* a level-up takes the place of the "XP earned" label instead of a row of its own */
 .sc-squat .sc-xp:has(> .sc-xp-new:not([hidden])) > .sc-xp-top { grid-row: 1; grid-column: 1; }
 .sc-squat .sc-xp:has(> .sc-xp-new:not([hidden])) > .sc-xp-top .sc-label { visibility: hidden; }
-.sc-squat .sc-xp:has(> .sc-xp-new:not([hidden])) > .sc-xp-new { grid-row: 1; grid-column: 1; justify-self: start; align-self: center; max-width: calc(100% - 132px); }
+/* ...the level chip alone: what is new in the shop gets a row of its own under the bar, where its chips sit side by side */
+.sc-squat .sc-xp:has(> .sc-xp-new:not([hidden])) > .sc-xp-new { display: contents; }
+.sc-squat .sc-xp:has(> .sc-xp-new:not([hidden])) .sc-levelup { grid-row: 1; grid-column: 1; justify-self: start; align-self: center; max-width: calc(100% - 132px); flex-wrap: wrap; gap: 1px 8px; }
+.sc-squat .sc-xp:has(> .sc-xp-new:not([hidden])) .sc-unlocks { grid-column: 1; min-width: 0; }
+.sc-squat .sc-unlock { padding: 4px 9px; gap: 2px; }
+.sc-squat .sc-unlock b { font-size: 15px; }
 .compact .sc-levelup b { font-size: 19px; }
 .sc-stack .sc-end-body { grid-template-columns: minmax(0, 1fr); }
 .sc-stack .sc-end-title { font-size: clamp(56px, calc(var(--vw) * 20), 120px); }
@@ -1000,6 +1005,9 @@ button.sc-prow:active { background: rgba(233, 238, 228, .2); }
 
 #hud.dead .h-btn, #hud.cd .h-btn, #hud.boarding .h-btn, #hud.boarding .h-dash { opacity: .32; }
 #hud.dead .h-confirm, #hud.dead .h-target, #hud.dead .h-prompt, #hud.dead .h-alert, #hud.dead .h-hit, #hud.dead .h-banner { visibility: hidden; }
+/* tagged out: the world loses its colour until you are back in (the camera picture and the drawn scene alike) */
+#cam, #gl { transition: filter .3s ease-out; }
+body:has(#hud.dead) #cam, body:has(#hud.dead) #gl { filter: grayscale(1) brightness(.7) contrast(1.06); }
 
 /* ---------------- desktop with pointer lock: keys instead of touch controls ---------------- */
 .h-keys { display: none; z-index: 3; right: var(--pr); align-items: center; gap: calc(12 * var(--f)); height: calc(22 * var(--f)); padding: 0 calc(8 * var(--f)); background: var(--plate-lo); border-radius: 2px; font: 600 calc(11.5 * var(--f)) / 1 var(--ui); letter-spacing: .1em; text-transform: uppercase; color: var(--dim); white-space: nowrap; }
@@ -2563,8 +2571,8 @@ a.sh-link svg { flex: none; }
     // touch only
     arFov: 66,
     // horizontal field of view of the phone camera, degrees (AR overlay calibration)
-    arSpace: "yard",
-    // last play space picked for the real world: room | yard | field
+    arSpace: "room",
+    // play space a new real-world match starts with: room | yard | field (Settings; the lobby and practice can change it per match)
     arSafety: false,
     // the one-time "look where you walk" note has been read
     controls: "simple",
@@ -2808,7 +2816,7 @@ a.sh-link svg { flex: none; }
     /** Solo match against drones. opts: {mode, world:'sim'|'ar', botCount, botLevel, mins}. Call from a click handler.
      *  No world given = defaultWorld(). When the camera or motion sensors are refused the match runs on the range. */
     async practice(opts = {}) {
-      const set = { mode: "ffa", mins: 5, world: this.defaultWorld(), botCount: 3, botLevel: 2, hit: "both", space: G.cfg && G.cfg.arSpace || "yard", ...opts };
+      const set = { mode: "ffa", mins: 5, world: this.defaultWorld(), botCount: 3, botLevel: 2, hit: "both", space: G.cfg && G.cfg.arSpace || "room", ...opts };
       this.reset();
       if (set.world === "ar") {
         const s = await M.Sensors.prep({ camera: true, motion: true, gps: false });
@@ -2834,7 +2842,7 @@ a.sh-link svg { flex: none; }
       const code = await M.Net.host();
       G.role = "host";
       G.net.code = code;
-      M.Host.open({ mode: "team", mins: 5, world: this.defaultWorld(), botCount: 0, botLevel: 2, hit: "both", space: G.cfg && G.cfg.arSpace || "yard", ...set });
+      M.Host.open({ mode: "team", mins: 5, world: this.defaultWorld(), botCount: 0, botLevel: 2, hit: "both", space: G.cfg && G.cfg.arSpace || "room", ...set });
       M.Net.send(M.Client.hello());
       M.Net.flush();
       return code;
@@ -26161,7 +26169,8 @@ void main() {
       botCount: int2(saved.botCount, 1, 7, 3),
       botLevel: int2(saved.botLevel, 1, 3, 2),
       mins: MINUTES.includes(saved.mins) ? saved.mins : 5,
-      world: "sim"
+      world: "sim",
+      space: SPACE_IDS.includes(saved.space) ? saved.space : "room"
     };
     const first = saved.world === "ar" || saved.world === "sim" ? saved.world : typeof Flow2.defaultWorld === "function" ? Flow2.defaultWorld() : "sim";
     if (first === "ar" && canAR) st.world = "ar";
@@ -26215,15 +26224,19 @@ void main() {
         options: MINUTES.map((n) => ({ v: n, label: n + " min" }))
       });
       const world = canAR ? seg2({
-        label: "World",
+        label: "Where are you?",
         k: "world",
         id: "scWorld",
-        value: st.world,
+        value: st.world === "ar" ? st.space : "sim",
         onpick: (v) => {
-          st.world = v;
+          if (v === "sim") st.world = "sim";
+          else {
+            st.world = "ar";
+            st.space = v;
+          }
           sync();
         },
-        options: [{ v: "ar", label: "Real world" }, { v: "sim", label: "Training range" }]
+        options: SPACE_IDS.map((id) => ({ v: id, label: SPACES[id].name })).concat([{ v: "sim", label: "Range" }])
       }) : null;
       const dronesF = field("Drones", drones.el, dronesHint), skillF = field("Drone skill", skill.el);
       const start = button("Start practice", { id: "btnPracticeStart", cls: "sc-primary", tail: "arrow", on: go });
@@ -26236,12 +26249,13 @@ void main() {
         modeLine.textContent = m.desc;
         hordeNote.textContent = "Drones arrive in waves and get sharper each wave. You have " + plural2(m.lives || 3, "life", "lives") + ".";
         dronesHint.textContent = m.teams ? "You play for Ember. Drones fill both teams." : "Every drone is against you.";
-        worldHint.textContent = st.world === "ar" ? "Drones appear in your camera view. Stand in an open space and turn to aim." : motionAimHere() ? "An open 3D range. Move your phone to aim, walk with the stick." : "An open 3D range you move through with a stick or keys.";
+        const sp = SPACES[st.space];
+        worldHint.textContent = st.world === "ar" ? sp.hint + ". Drones fly into your camera view, as close as " + sp.near + " m. Turn to aim." : motionAimHere() ? "Training range: a 3D range on your screen. Move your phone to aim, walk with the stick." : "Training range: a 3D range you move through with a stick or keys.";
         const who = horde ? "Waves of drones" : plural2(st.botCount, BOT_LEVELS[st.botLevel].name + " drone");
-        summary.textContent = [m.name, who, st.mins + " min", st.world === "ar" ? "Real world" : "Training range"].join(" · ");
+        summary.textContent = [m.name, who, st.mins + " min", st.world === "ar" ? "Real world, " + sp.name.toLowerCase() : "Training range"].join(" · ");
       }
       async function go() {
-        const opts = { mode: st.mode, world: st.world, botCount: st.botCount, botLevel: st.botLevel, mins: st.mins };
+        const opts = { mode: st.mode, world: st.world, botCount: st.botCount, botLevel: st.botLevel, mins: st.mins, space: st.space };
         Store2.set("practice", opts);
         goFull();
         err.textContent = "";
@@ -26256,7 +26270,7 @@ void main() {
         setBusy(start, null);
       }
       add(body, [
-        h2("div", { class: "sc-pr-modes" }, field("Mode", modes.el, modeLine), world ? field("World", world.el, worldHint) : null),
+        h2("div", { class: "sc-pr-modes" }, field("Mode", modes.el, modeLine), world ? field("Where are you?", world.el, worldHint) : null),
         h2("div", { class: "sc-pr-opts" }, dronesF, skillF, hordeNote, field("Match length", mins.el))
       ]);
       add(foot, [h2("div", { class: "sc-foot-text" }, summary, err), start]);
@@ -26560,7 +26574,10 @@ void main() {
     P4.bots = h2("div", { class: "sc-lb-bots" }, h2("div", { class: "sc-botrow" }, P4.skill.el, P4.addBot), P4.botHint);
     P4.fair = toggle({ id: "lbFair", label: "Fair play", hint: FAIR_WHY[1], value: !!G5.set.fair, onchange: set("fair") });
     P4.fair.el.setAttribute("data-k", "fair");
-    add(P4.setup, [field("Mode", P4.mode.el, P4.modeHint), field("Match length", P4.mins.el), field("World", P4.world.el, P4.worldHint), P4.hitF, P4.fair.el]);
+    P4.space = seg2({ label: "Play space", k: "lspace", id: "lbSpace", value: G5.set.space, onpick: set("space"), options: SPACE_IDS.map((id) => ({ v: id, label: SPACES[id].name })) });
+    P4.spaceHint = hintEl("");
+    P4.spaceF = field("Play space", P4.space.el, P4.spaceHint);
+    add(P4.setup, [field("Mode", P4.mode.el, P4.modeHint), field("Match length", P4.mins.el), field("World", P4.world.el, P4.worldHint), P4.spaceF, P4.hitF, P4.fair.el]);
   }
   function paintCode() {
     const P4 = S7.parts, code = G5.net.code || "";
@@ -26621,8 +26638,12 @@ void main() {
     const loose = list.filter((p) => p.team !== 1 && p.team !== 2);
     swapKids(P4.list, [col(1), col(2), loose.length ? h2("div", { class: "sc-tcol sc-t0" }, h2("div", { class: "sc-tcol-h" }, h2("b", { text: "No team yet" })), loose.map((p) => playerRow(p, o))) : null]);
   }
+  function spaceMatters() {
+    const set = G5.set;
+    return set.world === "ar" && (set.mode === "zone" || set.mode === "horde" || (G5.lobby && G5.lobby.players || []).some((p) => p.bot));
+  }
   function setupSummary() {
-    const set = G5.set, m = MODES[set.mode] || MODES.ffa, ar = set.world === "ar", hit = HITS.find((x) => x.v === set.hit) || HITS[0];
+    const set = G5.set, m = MODES[set.mode] || MODES.ffa, ar = set.world === "ar", hit = HITS.find((x) => x.v === set.hit) || HITS[0], sp = SPACES[set.space] || SPACES.yard;
     const row = (k, v, why, id) => [h2("dt", { text: k }), h2("dd", { id }, h2("b", { text: v }), why ? h2("small", { text: why }) : null)];
     return h2(
       "dl",
@@ -26630,6 +26651,7 @@ void main() {
       row("Mode", m.name, m.desc),
       row("Match length", set.mins + " minutes"),
       row("World", ar ? "Real world" : "Training range", WORLD_WHY[ar ? "ar" : "sim"]),
+      spaceMatters() ? row("Play space", sp.name, sp.hint, "lbSpaceNote") : null,
       ar ? row("Tags confirmed by", hit.label, hit.why) : null,
       row("Fair play", set.fair ? "On" : "Off", FAIR_WHY[set.fair ? 1 : 0], "lbFairNote")
     );
@@ -26651,6 +26673,10 @@ void main() {
     P4.world.off("ar", !canAR && !ar);
     P4.worldHint.textContent = !canAR && !ar ? "Real world needs a phone with a camera, motion sensors and GPS, opened over https." : WORLD_WHY[ar ? "ar" : "sim"];
     P4.hitF.hidden = !ar;
+    const sp = SPACES[set.space] || SPACES.yard;
+    P4.space.set(sp.id);
+    P4.spaceF.hidden = !spaceMatters();
+    P4.spaceHint.textContent = sp.hint + ". Drones come as close as " + sp.near + " m.";
     const horde = set.mode === "horde", full = n >= RULES.maxPlayers;
     P4.skill.el.hidden = horde;
     P4.addBot.hidden = horde;
@@ -26737,7 +26763,7 @@ void main() {
     }
     if (changed("code", G5.net.code || "")) paintCode();
     if (changed("players", [list, set.mode, ar])) paintPlayers();
-    if (changed("setup", [set, list.length, S7.botSkill, support()])) paintSetup();
+    if (changed("setup", [set, list.length, list.filter((q) => q.bot).length, S7.botSkill, support()])) paintSetup();
     if (changed("ar", ar ? [p.camera, p.ok, p.fix ? Math.round(p.fix.acc != null ? p.fix.acc : p.acc) : null, p.err, S7.arAsked, S7.arBusy, S7.arErrors, support()] : [motionAimHere(), p.ok, S7.arBusy, S7.arErrors])) paintAR();
     if (changed("foot", [L2.canStart, L2.why, list.length, S7.net, fullscreenOn()])) paintFoot();
   }

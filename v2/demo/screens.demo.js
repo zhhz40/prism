@@ -298,6 +298,8 @@ const STEPS = {
   'home-error': async () => { goHome(); demo.joinFails = true; document.querySelector('#joinCode').value = 'QQQQ'; tap('#btnJoin'); await new Promise((r) => setTimeout(r, 80)); demo.joinFails = false; },
   practice: () => { goHome(); tap('#btnPractice'); },
   'practice-horde': () => { goHome(); tap('#btnPractice'); tap('.sc-m-practice [data-v="horde"]'); },
+  'practice-ar': () => { goHome(); tap('#btnPractice'); tap('#scWorld [data-v="room"]'); },
+  'practice-ar-2': () => { goHome(); tap('#btnPractice'); tap('#scWorld [data-v="field"]'); const b = document.querySelector('.sc-modal-body'); b.scrollTop = b.scrollHeight; },
   settings: () => { goHome(); tap('#btnSettings'); },
   'settings-2': () => { goHome(); tap('#btnSettings'); const b = document.querySelector('.sc-modal-body'); b.scrollTop = b.scrollHeight; },
   howto: () => { goHome(); tap('#btnHowTo'); },

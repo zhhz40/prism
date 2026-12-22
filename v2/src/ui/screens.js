@@ -457,9 +457,10 @@ function openPractice(opener) {
   const int = (v, a, b, d) => (Number.isInteger(v) && v >= a && v <= b ? v : d);
   const st = {
     mode: MODE_IDS.includes(saved.mode) ? saved.mode : 'ffa', botCount: int(saved.botCount, 1, 7, 3), botLevel: int(saved.botLevel, 1, 3, 2),
-    mins: MINUTES.includes(saved.mins) ? saved.mins : 5, world: 'sim',
+    mins: MINUTES.includes(saved.mins) ? saved.mins : 5, world: 'sim', space: SPACE_IDS.includes(saved.space) ? saved.space : 'room',
   };
-  // the real world is the game: it is preselected wherever the phone can run it, until the player picks the range
+  // the real world is the game: it is preselected wherever the phone can run it, until the player picks the range.
+  // A new player starts in a room: drones a few steps away fill the picture and nobody has to walk.
   const first = saved.world === 'ar' || saved.world === 'sim' ? saved.world : (typeof Flow.defaultWorld === 'function' ? Flow.defaultWorld() : 'sim');
   if (first === 'ar' && canAR) st.world = 'ar';
   openModal('practice', 'Practice', (body, foot) => {
@@ -473,8 +474,10 @@ function openPractice(opener) {
       options: [1, 2, 3].map((n) => ({ v: n, label: BOT_LEVELS[n].name })) });
     const mins = seg({ label: 'Match length', k: 'mins', cls: 'sc-digits', id: 'scMins', value: st.mins, onpick: (v) => { st.mins = v; sync(); },
       options: MINUTES.map((n) => ({ v: n, label: n + ' min' })) });
-    const world = canAR ? seg({ label: 'World', k: 'world', id: 'scWorld', value: st.world, onpick: (v) => { st.world = v; sync(); },
-      options: [{ v: 'ar', label: 'Real world' }, { v: 'sim', label: 'Training range' }] }) : null;
+    // one question, "Where are you?": a real place (the camera is the view; the place sets how close the drones come) or the training range
+    const world = canAR ? seg({ label: 'Where are you?', k: 'world', id: 'scWorld', value: st.world === 'ar' ? st.space : 'sim',
+      onpick: (v) => { if (v === 'sim') st.world = 'sim'; else { st.world = 'ar'; st.space = v; } sync(); },
+      options: SPACE_IDS.map((id) => ({ v: id, label: SPACES[id].name })).concat([{ v: 'sim', label: 'Range' }]) }) : null;
     const dronesF = field('Drones', drones.el, dronesHint), skillF = field('Drone skill', skill.el);
     const start = button('Start practice', { id: 'btnPracticeStart', cls: 'sc-primary', tail: 'arrow', on: go });
     start.setAttribute('data-autofocus', '');
@@ -484,13 +487,14 @@ function openPractice(opener) {
       dronesF.hidden = horde; skillF.hidden = horde; hordeNote.hidden = !horde; modeLine.textContent = m.desc;
       hordeNote.textContent = 'Drones arrive in waves and get sharper each wave. You have ' + plural(m.lives || 3, 'life', 'lives') + '.';
       dronesHint.textContent = m.teams ? 'You play for Ember. Drones fill both teams.' : 'Every drone is against you.';
-      worldHint.textContent = st.world === 'ar' ? 'Drones appear in your camera view. Stand in an open space and turn to aim.'
-        : motionAimHere() ? 'An open 3D range. Move your phone to aim, walk with the stick.' : 'An open 3D range you move through with a stick or keys.';
+      const sp = SPACES[st.space];
+      worldHint.textContent = st.world === 'ar' ? sp.hint + '. Drones fly into your camera view, as close as ' + sp.near + ' m. Turn to aim.'
+        : motionAimHere() ? 'Training range: a 3D range on your screen. Move your phone to aim, walk with the stick.' : 'Training range: a 3D range you move through with a stick or keys.';
       const who = horde ? 'Waves of drones' : plural(st.botCount, BOT_LEVELS[st.botLevel].name + ' drone');
-      summary.textContent = [m.name, who, st.mins + ' min', st.world === 'ar' ? 'Real world' : 'Training range'].join(' · ');
+      summary.textContent = [m.name, who, st.mins + ' min', st.world === 'ar' ? 'Real world, ' + sp.name.toLowerCase() : 'Training range'].join(' · ');
     }
     async function go() {
-      const opts = { mode: st.mode, world: st.world, botCount: st.botCount, botLevel: st.botLevel, mins: st.mins };
+      const opts = { mode: st.mode, world: st.world, botCount: st.botCount, botLevel: st.botLevel, mins: st.mins, space: st.space };
       Store.set('practice', opts);
       goFull();
       err.textContent = ''; start.disabled = true; setBusy(start, 'Starting…');
@@ -498,7 +502,7 @@ function openPractice(opener) {
       start.disabled = false; setBusy(start, null);
     }
     add(body, [
-      h('div', { class: 'sc-pr-modes' }, field('Mode', modes.el, modeLine), world ? field('World', world.el, worldHint) : null),
+      h('div', { class: 'sc-pr-modes' }, field('Mode', modes.el, modeLine), world ? field('Where are you?', world.el, worldHint) : null),
       h('div', { class: 'sc-pr-opts' }, dronesF, skillF, hordeNote, field('Match length', mins.el)),
     ]);
     add(foot, [h('div', { class: 'sc-foot-text' }, summary, err), start]);
@@ -721,7 +725,10 @@ function buildHostSetup(P) {
   P.bots = h('div', { class: 'sc-lb-bots' }, h('div', { class: 'sc-botrow' }, P.skill.el, P.addBot), P.botHint);
   P.fair = toggle({ id: 'lbFair', label: 'Fair play', hint: FAIR_WHY[1], value: !!G.set.fair, onchange: set('fair') });
   P.fair.el.setAttribute('data-k', 'fair');
-  add(P.setup, [field('Mode', P.mode.el, P.modeHint), field('Match length', P.mins.el), field('World', P.world.el, P.worldHint), P.hitF, P.fair.el]);
+  P.space = seg({ label: 'Play space', k: 'lspace', id: 'lbSpace', value: G.set.space, onpick: set('space'), options: SPACE_IDS.map((id) => ({ v: id, label: SPACES[id].name })) });
+  P.spaceHint = hintEl('');
+  P.spaceF = field('Play space', P.space.el, P.spaceHint);
+  add(P.setup, [field('Mode', P.mode.el, P.modeHint), field('Match length', P.mins.el), field('World', P.world.el, P.worldHint), P.spaceF, P.hitF, P.fair.el]);
 }
 
 function paintCode() {
@@ -771,11 +778,17 @@ function paintPlayers() {
   const loose = list.filter((p) => p.team !== 1 && p.team !== 2);
   swapKids(P.list, [col(1), col(2), loose.length ? h('div', { class: 'sc-tcol sc-t0' }, h('div', { class: 'sc-tcol-h' }, h('b', { text: 'No team yet' })), loose.map((p) => playerRow(p, o))) : null]);
 }
+/** The play space only matters where the game places things itself: drones, zones and waves in the real world. */
+function spaceMatters() {
+  const set = G.set;
+  return set.world === 'ar' && (set.mode === 'zone' || set.mode === 'horde' || ((G.lobby && G.lobby.players) || []).some((p) => p.bot));
+}
 function setupSummary() {
-  const set = G.set, m = MODES[set.mode] || MODES.ffa, ar = set.world === 'ar', hit = HITS.find((x) => x.v === set.hit) || HITS[0];
+  const set = G.set, m = MODES[set.mode] || MODES.ffa, ar = set.world === 'ar', hit = HITS.find((x) => x.v === set.hit) || HITS[0], sp = SPACES[set.space] || SPACES.yard;
   const row = (k, v, why, id) => [h('dt', { text: k }), h('dd', { id }, h('b', { text: v }), why ? h('small', { text: why }) : null)];
   return h('dl', { class: 'sc-facts' }, row('Mode', m.name, m.desc), row('Match length', set.mins + ' minutes'),
-    row('World', ar ? 'Real world' : 'Training range', WORLD_WHY[ar ? 'ar' : 'sim']), ar ? row('Tags confirmed by', hit.label, hit.why) : null,
+    row('World', ar ? 'Real world' : 'Training range', WORLD_WHY[ar ? 'ar' : 'sim']), spaceMatters() ? row('Play space', sp.name, sp.hint, 'lbSpaceNote') : null,
+    ar ? row('Tags confirmed by', hit.label, hit.why) : null,
     row('Fair play', set.fair ? 'On' : 'Off', FAIR_WHY[set.fair ? 1 : 0], 'lbFairNote'));
 }
 function paintSetup() {
@@ -787,6 +800,8 @@ function paintSetup() {
   P.world.off('ar', !canAR && !ar);
   P.worldHint.textContent = !canAR && !ar ? 'Real world needs a phone with a camera, motion sensors and GPS, opened over https.' : WORLD_WHY[ar ? 'ar' : 'sim'];
   P.hitF.hidden = !ar;
+  const sp = SPACES[set.space] || SPACES.yard;
+  P.space.set(sp.id); P.spaceF.hidden = !spaceMatters(); P.spaceHint.textContent = sp.hint + '. Drones come as close as ' + sp.near + ' m.';
   const horde = set.mode === 'horde', full = n >= RULES.maxPlayers;
   P.skill.el.hidden = horde; P.addBot.hidden = horde; P.addBot.disabled = full;
   P.botHint.textContent = horde ? 'Drones arrive in waves in this mode.' : full ? 'The lobby is full.' : m.teams ? 'A new drone joins the smaller team.' : 'Drones fill empty places. They play against everyone.';
@@ -853,7 +868,7 @@ function syncLobby() {
   if (changed('who', [G.role, G.meId])) { showScreen('lobby', true); return; }
   if (changed('code', G.net.code || '')) paintCode();
   if (changed('players', [list, set.mode, ar])) paintPlayers();
-  if (changed('setup', [set, list.length, S.botSkill, support()])) paintSetup();
+  if (changed('setup', [set, list.length, list.filter((q) => q.bot).length, S.botSkill, support()])) paintSetup();
   if (changed('ar', ar ? [p.camera, p.ok, p.fix ? Math.round(p.fix.acc != null ? p.fix.acc : p.acc) : null, p.err, S.arAsked, S.arBusy, S.arErrors, support()] : [motionAimHere(), p.ok, S.arBusy, S.arErrors])) paintAR();
   if (changed('foot', [L.canStart, L.why, list.length, S.net, fullscreenOn()])) paintFoot();
 }
