@@ -264,6 +264,12 @@ async function touchSuite(r, label) {
   check('tap toggles ads on, and it stays', f.every((x) => x.ads === true), f.map((x) => x.ads));
   await r.tap(4, ads.x, ads.y); s = await r.now();
   check('tap again toggles it off', s.ads === false, s);
+  await r.down(4, ads.x, ads.y); f = await r.tick(20);
+  check('holding Scope keeps the scope up for as long as the thumb is down', f.every((x) => x.ads === true), f.map((x) => x.ads));
+  await r.up(4); s = await r.now();
+  check('...and lifting the thumb after a hold lets it down', s.ads === false, s);
+  await r.tap(4, ads.x, ads.y); await r.down(4, ads.x, ads.y); f = await r.tick(20); await r.up(4); s = await r.now();
+  check('a hold on a scope that a tap put up ends it too', f.every((x) => x.ads === true) && s.ads === false, s);
   await r.down(4, ads.x, ads.y); await r.move(4, ads.x + 3, ads.y); await r.move(4, ads.x + 6, ads.y - 3); await r.move(4, ads.x + 8, ads.y + 2); s = await r.now();
   check('a thumb rolling on the ADS button does not nudge the aim', s.ads === true && s.lookX === 0 && s.lookY === 0, s);
   await r.move(4, ads.x + 30, ads.y); await r.tick(1); await r.move(4, ads.x + 50, ads.y); s = await r.now();
@@ -771,7 +777,16 @@ async function deviceSuite(r) {
   await r.move(3, fireAt.x - 40, fireAt.y - 15); s = await r.now();
   check('...nor does the fire thumb (it still fires)', s.fire === true && s.lookX === 0 && s.lookY === 0, s);
   await r.up(3); await r.tick(1);
-  await r.eval(() => { window.__pt.G.pose.ok = false; }); await r.tick(1);
+  // the reload gesture (Sensors says `flick` when the phone is snapped towards the ground)
+  await r.eval(() => window.__pt.bus.emit('flick', {})); f = await r.tick(2);
+  check('snapping the phone down asks for a reload, for one frame', f[0].reload === true && f[1].reload === false, f.map((x) => x.reload));
+  await r.eval(() => { window.__pt.G.cfg.flick = false; window.__pt.bus.emit('flick', {}); }); s = await r.now();
+  check('...not with "Flick to reload" switched off', s.reload === false, s);
+  await r.eval(() => { window.__pt.G.cfg.flick = true; window.__pt.G.paused = true; window.__pt.bus.emit('flick', {}); window.__pt.G.paused = false; }); s = await r.now();
+  check('...and not while the match is paused', s.reload === false, s);
+  await r.eval(() => { window.__pt.G.pose.ok = false; window.__pt.bus.emit('flick', {}); }); s = await r.now();
+  check('...nor where the phone is not the aim', s.reload === false, s);
+  await r.tick(1);
   await r.down(2, mid.x, mid.y - 60); await r.tick(1);
   await r.move(2, mid.x + 50, mid.y - 60); s = await r.now();
   check('the sensors go quiet: a drag aims again', near(s.lookX, 50 * TOUCH_DEG, 1e-6), s);

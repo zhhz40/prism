@@ -100,9 +100,10 @@ async function sampleAllocations(page, run) {
       fresh(); dmg('a', 11); hit('a', 11, false, false); tick(0.05); out.dedupeRev = Fx.stats().digits;
       fresh(); dmg('a', 11, false); tick(0.05); out.notMine = Fx.stats().digits;
       fresh(); hit('a', 60, false, false); tick(0.05); hit('a', 60, false, false); tick(0.05); out.merge = Fx.stats().digits;   // "120"
-      fresh(); hit('a', 11, false, false); tick(0.3); hit('a', 11, false, false); tick(0.05); out.stack = Fx.stats().digits;    // "11" + "11"
+      fresh(); hit('a', 11, false, false); tick(0.3); hit('a', 11, false, false); tick(0.05); out.burst = Fx.stats().digits;    // "22"
+      fresh(); hit('a', 11, false, false); tick(0.6); hit('a', 11, false, false); tick(0.05); out.stack = Fx.stats().digits;    // "11" + "11"
       fresh(); hit('a', 11, false, false); hit('b', 140, true, false); tick(0.05); out.two = Fx.stats().digits;                 // "11" + "140"
-      fresh(); for (let i = 0; i < 8; i++) { hit('a', 11, false, false); tick(0.2); } out.cap = Fx.stats().digits;              // at most 3-4 lines
+      fresh(); for (let i = 0; i < 8; i++) { hit('a', 11, false, false); tick(0.6); } out.cap = Fx.stats().digits;              // at most 3-4 lines
       fresh(); hit('a', 140, true, true); bus.emit('kill', { by: 'host', to: 'a', mine: true, me: false, head: true }); tick(0.05); out.kill = Fx.stats().digits;
       fresh(); hit('ghost', 50, false, false); tick(0.05); out.unknown = Fx.stats().digits;
       fresh(); hit('a', 11, false, false); tick(3); out.gone = Fx.stats().digits;
@@ -110,8 +111,9 @@ async function sampleAllocations(page, run) {
     });
     check('hitconfirm + damage{mine} for one hit show one number', nums.dedupe === 2 && nums.dedupeRev === 2, JSON.stringify([nums.dedupe, nums.dedupeRev]));
     check('damage by others shows no number', nums.notMine === 0);
-    check('hits within 120 ms merge into one running total', nums.merge === 3, `${nums.merge} digits`);
-    check('slower hits stack as separate numbers', nums.stack === 4, `${nums.stack} digits`);
+    check('rapid hits merge into one running total', nums.merge === 3, `${nums.merge} digits`);
+    check('a burst keeps one number counting up (hits up to 0.45 s apart)', nums.burst === 2, `${nums.burst} digits`);
+    check('hits further apart stack as separate numbers', nums.stack === 4, `${nums.stack} digits`);
     check('numbers on two targets are independent', nums.two === 5, `${nums.two} digits`);
     check('a stack never grows past four lines', nums.cap <= 8, `${nums.cap} digits`);
     check('a tag keeps one number', nums.kill === 3, `${nums.kill} digits`);

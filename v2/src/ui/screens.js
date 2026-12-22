@@ -521,6 +521,7 @@ const CFG_GROUPS = [
     { k: 'invertY', type: 'toggle', label: 'Invert vertical look' },
     { k: 'aimAssist', type: 'toggle', label: 'Aim assist', hint: 'Touch only. Never used on real people.' },
     { k: 'lefty', type: 'toggle', label: 'Left-handed layout', hint: 'Swaps the move stick and the fire button.' },
+    { k: 'flick', type: 'toggle', label: 'Flick to reload', hint: 'Snap the phone down to reload. Works where you aim by moving the phone.' },
     { k: 'haptics', type: 'toggle', label: 'Vibration' },
   ] },
   { title: 'Sound', items: [
@@ -599,8 +600,9 @@ function openHowTo(opener) {
       sec('The idea', h('p', { class: 'sc-p', text: 'Tag the other side before they tag you. A tag that takes someone to zero puts them down for ' + RULES.respawn + ' seconds. Tags and time alive earn energy, and energy buys gadgets.' })),
       sec('Touch controls', controlsDiagram(), bullets([
         'Hold the phone sideways and move it to aim. The white dot is where your shot goes.',
-        'Left thumb scopes in, right thumb fires. Turn your whole body to look behind you.',
-        'Reload sits beside Fire. Tap the ammo count to swap blasters.',
+        'Left thumb scopes in: hold it, or tap to keep the scope up. Right thumb fires.',
+        'Snap the phone down to reload, or tap Reload beside Fire. Tap the ammo count to swap blasters.',
+        'Turn your whole body to look behind you.',
         'On the training range a move stick sits under Scope for walking.',
         'Want more buttons? Settings, Controls, Pro adds aim, swap and gadgets.',
       ])),

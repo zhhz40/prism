@@ -157,6 +157,7 @@ Emitted by Client unless noted. `mine` = I did it, `me` = it happened to me. Pos
 - `shot {by, w, o, d, len, pellet, mine, hit: null | {kind: 'player'|'turret'|'world', id, zone, p, n}}` — one per
   tracer. For my own shots Client emits immediately from the local raycast; for others when the host event arrives.
 - `hitconfirm {to, zone, dmg, kill, head}` — my shot or gadget hurt someone (host-confirmed).
+- `flick {}` — the phone was snapped towards the ground (Sensors); Input reloads on it.
 - `damage {to, by, amt, src, zone, hp, absorbed, me, mine, fromYaw}` — anyone hurt. `src` = weapon id or
   `nade|rocket|turret|strike`.
 - `kill {by, to, src, head, streak, assists, first, mine, me, byName, toName}`
@@ -238,7 +239,8 @@ ray-tested: port v1 `resolveVictim` (compass cone + GPS distance + camera `G.pos
 frame, then clears its private buffers), `setMode('menu'|'play')`, `rumble(ms)` (vibrate when `cfg.haptics`).
 Touch: HUD elements carry `data-act` = `fire | ads | reload | swap | pause | board | g:<gadgetId>`; use event
 delegation on `#stage` (`closest('[data-act]')`). `fire` is held and its pointer also looks while dragging; `ads`
-toggles; the rest pulse. `#stickZone` (HUD element) is the move area: a floating stick appears where the thumb
+is hold-or-tap (the scope is up while the thumb is down; lifting within `ADS_TAP` 0.22 s was a tap and switches it,
+lifting later ends it); the rest pulse. `#stickZone` (HUD element) is the move area: a floating stick appears where the thumb
 lands (draw `#stick` inside it; radius ~52 px, dead zone 0.12). Call `ctx.Flow.pause(!G.paused)` for pause.
 **On a phone you aim by moving the phone, in both worlds** (the owner's rule: no swipe-to-aim). In the real world
 the Client reads `G.pose` as the absolute direction. On the training range the phone's tilt is the view's tilt
@@ -251,6 +253,9 @@ so nobody is ever left without an aim. `Flow` switches the sensors on (`Sensors.
 tap that starts, creates or joins a game, and again when a match opens; an iPhone answers only inside a tap, so when a
 match opened without one the play screen shows one button, "Switch on motion aim" (`#btnAimAsk`). There is no gyro
 setting. Sensors that were allowed and stayed silent mean the device has none: `support().motion` turns false.
+**Flick to reload** (`cfg.flick`, on by default; Settings, Controls): Sensors emits the bus event `flick {}` when the
+phone is snapped towards the ground (`makeFlick`: the tilt dips 26 degrees within 0.14 s, at most once in 0.9 s; far
+sharper than aiming). Input turns it into one `reload` pulse, only in live play and only while `G.pose.ok`.
 Desktop: click the canvas -> pointer lock (try/catch; when refused fall back to hold-drag look), mouse look
 (~0.08 deg/px x sens), LMB fire, RMB hold ADS, WASD/arrows, R reload, Q or wheel swap, 1-6 gadgets, Tab board,
 Esc/P pause. Gamepad if present (sticks, RT fire, LT ADS, X reload, Y swap). In 'menu' mode Input must not swallow clicks, typing or scrolling.

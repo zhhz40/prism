@@ -1026,6 +1026,7 @@ function shake(amount, x, y, z, r) {
 // Damage numbers
 // ---------------------------------------------------------------------------------------------------------------
 const NUMS = [];
+const NUM_STACK = 0.45;                                     // s: hits on one target this close together keep one number counting up
 const lastHit = new Map();                                  // target id -> [x, y, z, time] of my latest shot on it
 const seenH = new Map(), seenD = new Map();                 // per-frame event counters per target (dedupe)
 // Numbers never cover what I am aiming at. Actors shows a nameplate with an hp bar on whoever I hurt (SPEC 6.8), in
@@ -1064,7 +1065,7 @@ function addNumber(id, amount, head, kill) {
   amount = Math.round(amount);
   if (!(amount > 0) && !kill) return;
   let m = null;
-  for (let i = 0; i < NUM_MAX && !m; i++) { const q = NUMS[i]; if (q.on && q.id === id && S.time - q.t0 < 0.12) m = q; }
+  for (let i = 0; i < NUM_MAX && !m; i++) { const q = NUMS[i]; if (q.on && q.id === id && S.time - q.t0 < NUM_STACK) m = q; }
   if (m) {                                                  // rapid hits on one target keep ticking up one number
     m.val = Math.min(9999, m.val + Math.max(0, amount)); m.head = m.head || head; m.kill = m.kill || kill;
     if (kill) m.follow = false;

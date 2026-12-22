@@ -653,7 +653,7 @@ button.sc-prow:active { background: rgba(233, 238, 228, .2); }
 /* ================= Prism Tag v2 — in-match HUD and touch controls (owner: hud agent) =================
    Geometry scales with --u (1px on a 390px-tall stage); type and plates with --f (never below the phone design).
    Side-anchored blocks carry .h-sm (move-thumb side, left) or .h-sa (aim-thumb side, right) plus an offset --o;
-   #hud.lefty swaps the two sides. State on #hud: lefty locked ar slim short tight dead cd paused scoped reloading
+   #hud.lefty swaps the two sides. State on #hud: lefty locked ar slim short tight dead cd paused scoped aiming reloading
    boarding + data-mode. Element state: .is-*. Everything that animates moves by transform / opacity only. */
 #hud {
   --u: clamp(.9px, calc(var(--vh) * .2564), 1.3px);
@@ -686,6 +686,9 @@ button.sc-prow:active { background: rgba(233, 238, 228, .2); }
 .h-fx > * { position: absolute; inset: 0; }
 .h-dim { background: rgba(5, 7, 6, .5); opacity: 0; transition: opacity .35s; }
 #hud.dead .h-dim, #hud.boarding .h-dim { opacity: 1; }
+/* scoped in: everything that is not the sights, the ammo count or a button steps back */
+.h-top, .h-vitals, .h-feed, .h-chips, .h-radar { transition: opacity .16s ease-out; }
+#hud.aiming .h-top, #hud.aiming .h-vitals, #hud.aiming .h-feed, #hud.aiming .h-chips, #hud.aiming .h-radar { opacity: .38; }
 
 .h-scope {
   opacity: 0; visibility: hidden; transform-origin: 50% 50%;
@@ -2563,6 +2566,8 @@ a.sh-link svg { flex: none; }
     music: 0.5,
     // 0..1
     haptics: true,
+    flick: true,
+    // snap the phone down to reload (only where the phone itself aims)
     lefty: false,
     // mirror the touch layout
     quality: "auto",
@@ -8253,6 +8258,7 @@ a.sh-link svg { flex: none; }
   var STICK_DEAD = 0.12;
   var STICK_CURVE = 1.4;
   var ADS_SLOP = 10;
+  var ADS_TAP = 0.22;
   var WHEEL_GAP = 160;
   var GHOST_MS = 800;
   var LOCK_ECHO_MS = 400;
@@ -8281,6 +8287,7 @@ a.sh-link svg { flex: none; }
   var touch = false;
   var locked = false;
   var adsToggle = false;
+  var clock = 0;
   var rawLook = true;
   var lockAsync = false;
   var lockProven = false;
@@ -8294,7 +8301,7 @@ a.sh-link svg { flex: none; }
   var padAt = -1e9;
   var lockMisses = 0;
   var pointers = /* @__PURE__ */ new Map();
-  var held = { fire: false, board: false };
+  var held = { fire: false, board: false, ads: false };
   var key = { KeyW: false, KeyA: false, KeyS: false, KeyD: false, ArrowUp: false, ArrowLeft: false, ArrowDown: false, ArrowRight: false, Tab: false, Space: false, ShiftLeft: false, ShiftRight: false };
   var mouse = { fire: false, ads: false, drag: false, x: 0, y: 0 };
   var stick = { id: null, r: STICK_R, ox: 0, oy: 0, x: 0, y: 0, kx: 0, ky: 0, hx: 0, hy: 0, full: false, dirty: false, el: null, knob: null };
@@ -8330,8 +8337,10 @@ a.sh-link svg { flex: none; }
     p.look = act3 === "fire";
     p.role = act3 === "fire" || act3 === "ads" || act3 === "board" ? act3 : "tap";
     if (act3 === "fire") pend.fire = true;
-    else if (act3 === "ads") adsToggle = !adsToggle;
-    else if (act3 !== "board") tap(act3);
+    else if (act3 === "ads") {
+      p.t0 = clock;
+      p.was = adsToggle;
+    } else if (act3 !== "board") tap(act3);
     el2.setAttribute("data-held", "");
   }
   var newPointer = (x, y, deg, finger) => ({ role: "look", look: true, finger, el: null, x, y, sx: x, sy: y, deg });
@@ -8345,10 +8354,11 @@ a.sh-link svg { flex: none; }
     pend.lookY -= d.y * deg;
   }
   function recount() {
-    held.fire = held.board = false;
+    held.fire = held.board = held.ads = false;
     for (const p of pointers.values()) {
       if (p.role === "fire") held.fire = true;
       else if (p.role === "board") held.board = true;
+      else if (p.role === "ads") held.ads = true;
     }
   }
   function holding(el2) {
@@ -8398,6 +8408,7 @@ a.sh-link svg { flex: none; }
     if (!p) return;
     pointers.delete(id);
     if (p.role === "stick") endStick();
+    else if (p.role === "ads") adsToggle = clock - p.t0 < ADS_TAP ? !p.was : false;
     recount();
     if (p.el && !holding(p.el)) p.el.removeAttribute("data-held");
     if (id !== MOUSE) {
@@ -8757,6 +8768,9 @@ a.sh-link svg { flex: none; }
   function onLife(ev) {
     if (ev && ev.me) adsToggle = false;
   }
+  function onFlick() {
+    if (live() && motionAim() && (G2.cfg || NO_CFG).flick !== false) pend.reload = true;
+  }
   function onSwap3(ev) {
     if (ev && ev.mine) adsToggle = false;
   }
@@ -8799,6 +8813,7 @@ a.sh-link svg { flex: none; }
   }
   function publish(dt) {
     const inp = G2.input, cfg = G2.cfg || NO_CFG, on = live();
+    clock += dt > 0 ? dt : 0;
     let mx = 0, mz = 0, lookX = 0, lookY = 0, aimX = 0;
     if (on) {
       mx = stick.x + pad2.mx + (key.KeyD || key.ArrowRight ? 1 : 0) - (key.KeyA || key.ArrowLeft ? 1 : 0);
@@ -8835,7 +8850,7 @@ a.sh-link svg { flex: none; }
     inp.lookY = lookY;
     inp.aimX = aimX;
     inp.fire = on && (held.fire || mouse.fire || key.Space || pad2.fire || pend.fire);
-    inp.ads = mode2 === "play" && (adsToggle || mouse.ads || key.ShiftLeft || key.ShiftRight || pad2.ads);
+    inp.ads = mode2 === "play" && (adsToggle || held.ads || mouse.ads || key.ShiftLeft || key.ShiftRight || pad2.ads);
     inp.reload = on && pend.reload;
     inp.swap = on && pend.swap;
     inp.pause = pend.pause;
@@ -8860,7 +8875,7 @@ a.sh-link svg { flex: none; }
       dom2 = c.dom || {};
       if (typeof window === "undefined" || !dom2.stage) return;
       touch = !!(window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
-      unsub = [c.bus.on("pause", onPause), c.bus.on("spawn", onLife), c.bus.on("kill", onLife), c.bus.on("swap", onSwap3), c.bus.on("resize", onResize)];
+      unsub = [c.bus.on("pause", onPause), c.bus.on("spawn", onLife), c.bus.on("kill", onLife), c.bus.on("swap", onSwap3), c.bus.on("flick", onFlick), c.bus.on("resize", onResize)];
       if (!wired) {
         wired = true;
         wireAlways();
@@ -9167,6 +9182,10 @@ a.sh-link svg { flex: none; }
   var GPS_WAIT = 6e3;
   var GPS_SETTLE = 600;
   var CAM_RETRY = 3;
+  var FLICK_DROP = 26;
+  var FLICK_S = 0.14;
+  var FLICK_REST = 0.9;
+  var FLICK_N = 24;
   var ERR = {
     insecure: "This page is not on https, so the phone will not share its camera, motion sensors or location.",
     camDenied: "Camera access was refused. Allow the camera for this site, then try again.",
@@ -9262,6 +9281,31 @@ a.sh-link svg { flex: none; }
       }
     };
   }
+  function makeFlick(drop2 = FLICK_DROP, within = FLICK_S, rest = FLICK_REST) {
+    const t = new Float64Array(FLICK_N), p = new Float64Array(FLICK_N);
+    let n = 0, i = 0, at = -Infinity;
+    return {
+      clear() {
+        n = 0;
+        at = -Infinity;
+      },
+      step(pitch, now) {
+        let top = pitch;
+        for (let k = 1; k <= n; k++) {
+          const j = (i - k + FLICK_N) % FLICK_N;
+          if (now - t[j] > within) break;
+          if (p[j] > top) top = p[j];
+        }
+        t[i] = now;
+        p[i] = pitch;
+        i = (i + 1) % FLICK_N;
+        if (n < FLICK_N) n++;
+        if (top - pitch < drop2 || now - at < rest) return false;
+        at = now;
+        return true;
+      }
+    };
+  }
   var noMotion = () => ({
     on: false,
     live: false,
@@ -9326,14 +9370,15 @@ a.sh-link svg { flex: none; }
     }
   }
   function createSensors(opts = {}) {
-    const clock = opts.now || nowS;
+    const clock2 = opts.now || nowS;
     const S10 = { ctx: null, gen: 0, camera: false, motion: false, gps: false, vision: false, mute: false };
     const M3 = noMotion(), motionWait = [], trail = makeTrail(), T5 = { yaw: 0, pitch: 0, roll: 0 };
     const C3 = { video: null, stream: null, track: null, err: "", opening: null, openGen: -1, retryAt: 0, lag: LAG_GUESS, lagKnown: false, watch: 0 };
     const P4 = { watch: null, refused: false, track: null, fix: null, err: "", wait: [] };
+    const flick = makeFlick();
     function onOrient(e) {
       if (!Number.isFinite(e.alpha) || !Number.isFinite(e.beta) || !Number.isFinite(e.gamma)) return;
-      const now = clock(), pose = cameraPose(e.alpha, e.beta, e.gamma, S10.ctx.View ? S10.ctx.View.screenAngle() : 0);
+      const now = clock2(), pose = cameraPose(e.alpha, e.beta, e.gamma, S10.ctx.View ? S10.ctx.View.screenAngle() : 0);
       const north = e.type === "deviceorientationabsolute" || e.absolute === true;
       if (!north) {
         fromStart(pose, e, now);
@@ -9384,6 +9429,7 @@ a.sh-link svg { flex: none; }
     }
     function follow3(pose, now) {
       trail.push(now, pose.yaw, pose.pitch, pose.roll);
+      if (flick.step(pose.pitch, now) && S10.ctx && S10.ctx.bus) S10.ctx.bus.emit("flick", {});
       if (M3.live) return;
       M3.live = true;
       M3.err = "";
@@ -9399,7 +9445,7 @@ a.sh-link svg { flex: none; }
       M3.turn = wrap360(T5.yaw);
     }
     function onShake(e) {
-      const now = clock(), a = e.acceleration;
+      const now = clock2(), a = e.acceleration;
       let m = 0;
       if (a && Number.isFinite(a.x) && Number.isFinite(a.y) && Number.isFinite(a.z)) m = Math.hypot(a.x, a.y, a.z);
       else {
@@ -9452,6 +9498,7 @@ a.sh-link svg { flex: none; }
       unlistenMotion();
       Object.assign(M3, noMotion());
       trail.clear();
+      flick.clear();
       wake2(motionWait);
     }
     async function startMotion(answer, gen2) {
@@ -9585,8 +9632,8 @@ a.sh-link svg { flex: none; }
       reviveCamera();
     }
     function reviveCamera() {
-      if (!S10.camera || camLive() || document.hidden || clock() < C3.retryAt) return;
-      C3.retryAt = clock() + CAM_RETRY;
+      if (!S10.camera || camLive() || document.hidden || clock2() < C3.retryAt) return;
+      C3.retryAt = clock2() + CAM_RETRY;
       startCamera();
     }
     function onShow() {
@@ -9597,7 +9644,7 @@ a.sh-link svg { flex: none; }
     function onFix(p) {
       const c = p && p.coords;
       if (!c || !Number.isFinite(c.latitude) || !Number.isFinite(c.longitude)) return;
-      const a = c.accuracy > 0 ? c.accuracy : ACC_GUESS, t = clock(), acc2 = Math.max(ACC_MIN, a);
+      const a = c.accuracy > 0 ? c.accuracy : ACC_GUESS, t = clock2(), acc2 = Math.max(ACC_MIN, a);
       if (a > COARSE) P4.err = ERR.gpsCoarse(Math.round(a));
       else {
         P4.track = trackFix(P4.track, c.latitude, c.longitude, acc2, t);
@@ -9608,7 +9655,7 @@ a.sh-link svg { flex: none; }
     }
     function onFixError(e) {
       if (e && e.code === 1) refuseGps();
-      else if (!P4.fix || clock() - P4.fix.t > FIX_AGE) P4.err = ERR.gpsQuiet;
+      else if (!P4.fix || clock2() - P4.fix.t > FIX_AGE) P4.err = ERR.gpsQuiet;
       wake2(P4.wait);
     }
     function refuseGps() {
@@ -9767,8 +9814,8 @@ a.sh-link svg { flex: none; }
       if (ask.camera && !out.camera) add2(C3.err || ERR.camBusy);
       if (ask.motion && !out.motion) add2(M3.err || ERR.motionNone);
       if (ask.gps && !out.gps) add2(P4.err || ERR.gpsNone);
-      stepPose(clock());
-      publish2(clock(), false);
+      stepPose(clock2());
+      publish2(clock2(), false);
       return out;
     }
     function stop() {
@@ -9780,14 +9827,14 @@ a.sh-link svg { flex: none; }
       C3.err = "";
       stopGps();
       stopMotion();
-      publish2(clock(), false);
+      publish2(clock2(), false);
     }
     function update2(dt, now) {
       if (!S10.ctx) return;
       stepPose(now);
       wantVision();
       const looking = watching();
-      if (looking) V.update(clock(), S10.ctx.R && S10.ctx.R.camZoom || 1);
+      if (looking) V.update(clock2(), S10.ctx.R && S10.ctx.R.camZoom || 1);
       publish2(now, looking);
     }
     return { init: init2, support: support2, prep, stop, update: update2 };
@@ -18656,6 +18703,7 @@ void main() {
     }
   }
   var NUMS = [];
+  var NUM_STACK = 0.45;
   var lastHit = /* @__PURE__ */ new Map();
   var seenH = /* @__PURE__ */ new Map();
   var seenD = /* @__PURE__ */ new Map();
@@ -18717,7 +18765,7 @@ void main() {
     let m = null;
     for (let i = 0; i < NUM_MAX && !m; i++) {
       const q = NUMS[i];
-      if (q.on && q.id === id && S4.time - q.t0 < 0.12) m = q;
+      if (q.on && q.id === id && S4.time - q.t0 < NUM_STACK) m = q;
     }
     if (m) {
       m.val = Math.min(9999, m.val + Math.max(0, amount));
@@ -22127,6 +22175,11 @@ void main() {
     if (S5.layout) layout();
     tickCross(s, w, ads);
     tickScope(s, w, ads, now);
+    const aiming = !!s.alive && ads > 0.5;
+    if (aiming !== S5.aiming) {
+      S5.aiming = aiming;
+      flag(root2, "aiming", aiming);
+    }
     tickVitals(s, dt, now);
     tickAmmo(s, w, now);
     tickGadgets(s, now);
@@ -26288,6 +26341,7 @@ void main() {
       { k: "invertY", type: "toggle", label: "Invert vertical look" },
       { k: "aimAssist", type: "toggle", label: "Aim assist", hint: "Touch only. Never used on real people." },
       { k: "lefty", type: "toggle", label: "Left-handed layout", hint: "Swaps the move stick and the fire button." },
+      { k: "flick", type: "toggle", label: "Flick to reload", hint: "Snap the phone down to reload. Works where you aim by moving the phone." },
       { k: "haptics", type: "toggle", label: "Vibration" }
     ] },
     { title: "Sound", items: [
@@ -26387,8 +26441,9 @@ void main() {
         sec("The idea", h2("p", { class: "sc-p", text: "Tag the other side before they tag you. A tag that takes someone to zero puts them down for " + RULES.respawn + " seconds. Tags and time alive earn energy, and energy buys gadgets." })),
         sec("Touch controls", controlsDiagram(), bullets([
           "Hold the phone sideways and move it to aim. The white dot is where your shot goes.",
-          "Left thumb scopes in, right thumb fires. Turn your whole body to look behind you.",
-          "Reload sits beside Fire. Tap the ammo count to swap blasters.",
+          "Left thumb scopes in: hold it, or tap to keep the scope up. Right thumb fires.",
+          "Snap the phone down to reload, or tap Reload beside Fire. Tap the ammo count to swap blasters.",
+          "Turn your whole body to look behind you.",
           "On the training range a move stick sits under Scope for walking.",
           "Want more buttons? Settings, Controls, Pro adds aim, swap and gadgets."
         ])),

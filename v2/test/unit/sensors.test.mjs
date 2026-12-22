@@ -3,7 +3,7 @@
 //   node --test test/unit/sensors.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { deviceMatrix, cameraPose, topEdgeHeading, ease, trackFix } from '../../src/client/sensors.js';
+import { deviceMatrix, cameraPose, topEdgeHeading, ease, trackFix, makeFlick } from '../../src/client/sensors.js';
 
 const D = Math.PI / 180;
 const wrap = (d) => ((d % 360) + 540) % 360 - 180;
@@ -225,3 +225,23 @@ test('trackFix: accuracy-weighted position, glitches left out', () => {
   for (let i = 1; i <= 5; i++) { s = trackFix(s, LAT + i * 7 * m2lat, LON, 4, i); assert.equal(s.odd, 0, 'sprint step ' + i); }
 });
 
+
+test('makeFlick: a snap of the phone towards the ground is the reload gesture; aiming never is', () => {
+  /** Feed a tilt curve sampled at `hz` and count the snaps heard. */
+  const run = (f, curve, secs, hz = 60, t0 = 0) => { let n = 0; for (let i = 0; i <= secs * hz; i++) { const t = i / hz; if (f.step(curve(t), t0 + t)) n++; } return n; };
+  const snap = (t) => (t < 0.5 ? 5 : t < 0.6 ? 5 - 45 * (t - 0.5) / 0.1 : t < 0.75 ? -40 + 45 * (t - 0.6) / 0.15 : 5);      // 45 degrees down in 0.1 s, then back up
+  assert.equal(run(makeFlick(), snap, 1.2), 1, 'one snap, heard once (not again on the way back up)');
+  assert.equal(run(makeFlick(), snap, 1.2, 20), 1, 'a phone that reports only 20 times a second hears it too');
+  assert.equal(run(makeFlick(), snap, 1.2, 120), 1, 'and one that reports 120 times a second');
+  assert.equal(run(makeFlick(), (t) => 20 - 60 * Math.min(1, t / 0.6), 1.2), 0, 'aiming from the ceiling to the floor in 0.6 s (100 degrees a second) is aiming');
+  assert.equal(run(makeFlick(), (t) => 10 - 24 * Math.min(1, t / 0.2), 1.2), 0, 'a quick 24 degree dip to a low target is aiming');
+  assert.equal(run(makeFlick(), (t) => (t < 0.5 ? -30 : t < 0.6 ? -30 + 50 * (t - 0.5) / 0.1 : 20), 1.2), 0, 'snapping UP is not the gesture');
+  assert.equal(run(makeFlick(), (t) => 5 + 3 * Math.sin(t * 40), 2), 0, 'a shaky hand is not the gesture');
+  const two = makeFlick();
+  assert.equal(run(two, (t) => snap(t % 0.5 + 0.45), 1.0), 1, 'two snaps half a second apart: the second is the same reload');
+  const again = makeFlick();
+  assert.equal(run(again, snap, 1.2) + run(again, snap, 1.2, 60, 1.2), 2, 'a second later the next snap counts');
+  const cleared = makeFlick();
+  cleared.step(30, 0); cleared.clear();
+  assert.equal(cleared.step(0, 0.05), false, 'after clear() the samples from before are forgotten');
+});

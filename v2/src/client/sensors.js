@@ -33,6 +33,8 @@ const GPS_WAIT = 6000;                    // ms prep() waits for the answer to t
 const GPS_SETTLE = 600;                   // ... and for an early refusal when the browser says it will not ask
 const CALM = 14, EAGER = 9;               // ease(): 1/s for a value at rest, plus 1/s per unit it is behind
 const CAM_RETRY = 3;                      // s between attempts to get a lost camera back
+const FLICK_DROP = 26, FLICK_S = 0.14;    // the reload gesture: the view dips this many degrees within this long (far sharper than aiming) ...
+const FLICK_REST = 0.9, FLICK_N = 24;     // ... at most once in this many seconds; samples kept to look back over
 
 const ERR = {
   insecure: 'This page is not on https, so the phone will not share its camera, motion sensors or location.',
@@ -133,6 +135,27 @@ export function makeTrail(size = TRAIL) {
   };
 }
 
+/** The reload gesture: the phone is snapped towards the ground (and comes back by itself). Aiming never dips this
+ *  sharply, so the dip alone tells the two apart. step(pitch in degrees, now in seconds) is true once per snap. */
+export function makeFlick(drop = FLICK_DROP, within = FLICK_S, rest = FLICK_REST) {
+  const t = new Float64Array(FLICK_N), p = new Float64Array(FLICK_N);
+  let n = 0, i = 0, at = -Infinity;
+  return {
+    clear() { n = 0; at = -Infinity; },
+    step(pitch, now) {
+      let top = pitch;
+      for (let k = 1; k <= n; k++) {
+        const j = (i - k + FLICK_N) % FLICK_N;
+        if (now - t[j] > within) break;
+        if (p[j] > top) top = p[j];
+      }
+      t[i] = now; p[i] = pitch; i = (i + 1) % FLICK_N; if (n < FLICK_N) n++;
+      if (top - pitch < drop || now - at < rest) return false;
+      at = now; return true;
+    },
+  };
+}
+
 /* ---------------------------------------------------------------- the module ---------------------------------- */
 
 const noMotion = () => ({
@@ -178,6 +201,7 @@ export function createSensors(opts = {}) {
   const M = noMotion(), motionWait = [], trail = makeTrail(), T = { yaw: 0, pitch: 0, roll: 0 };
   const C = { video: null, stream: null, track: null, err: '', opening: null, openGen: -1, retryAt: 0, lag: LAG_GUESS, lagKnown: false, watch: 0 };
   const P = { watch: null, refused: false, track: null, fix: null, err: '', wait: [] };
+  const flick = makeFlick();
 
   /* ---------- motion: where the camera looks ---------- */
 
@@ -223,6 +247,7 @@ export function createSensors(opts = {}) {
   }
   function follow(pose, now) {
     trail.push(now, pose.yaw, pose.pitch, pose.roll);
+    if (flick.step(pose.pitch, now) && S.ctx && S.ctx.bus) S.ctx.bus.emit('flick', {});
     if (M.live) return;
     M.live = true; M.err = ''; S.mute = false; wake(motionWait);
   }
@@ -270,7 +295,7 @@ export function createSensors(opts = {}) {
     window.removeEventListener('devicemotion', onShake);
     M.on = false;
   }
-  function stopMotion() { unlistenMotion(); Object.assign(M, noMotion()); trail.clear(); wake(motionWait); }
+  function stopMotion() { unlistenMotion(); Object.assign(M, noMotion()); trail.clear(); flick.clear(); wake(motionWait); }
   async function startMotion(answer, gen) {
     if (!window.DeviceOrientationEvent) { M.err = ERR.motionNone; return; }
     let reply = 'denied';

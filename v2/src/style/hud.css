@@ -1,7 +1,7 @@
 /* ================= Prism Tag v2 — in-match HUD and touch controls (owner: hud agent) =================
    Geometry scales with --u (1px on a 390px-tall stage); type and plates with --f (never below the phone design).
    Side-anchored blocks carry .h-sm (move-thumb side, left) or .h-sa (aim-thumb side, right) plus an offset --o;
-   #hud.lefty swaps the two sides. State on #hud: lefty locked ar slim short tight dead cd paused scoped reloading
+   #hud.lefty swaps the two sides. State on #hud: lefty locked ar slim short tight dead cd paused scoped aiming reloading
    boarding + data-mode. Element state: .is-*. Everything that animates moves by transform / opacity only. */
 #hud {
   --u: clamp(.9px, calc(var(--vh) * .2564), 1.3px);
@@ -34,6 +34,9 @@
 .h-fx > * { position: absolute; inset: 0; }
 .h-dim { background: rgba(5, 7, 6, .5); opacity: 0; transition: opacity .35s; }
 #hud.dead .h-dim, #hud.boarding .h-dim { opacity: 1; }
+/* scoped in: everything that is not the sights, the ammo count or a button steps back */
+.h-top, .h-vitals, .h-feed, .h-chips, .h-radar { transition: opacity .16s ease-out; }
+#hud.aiming .h-top, #hud.aiming .h-vitals, #hud.aiming .h-feed, #hud.aiming .h-chips, #hud.aiming .h-radar { opacity: .38; }
 
 .h-scope {
   opacity: 0; visibility: hidden; transform-origin: 50% 50%;

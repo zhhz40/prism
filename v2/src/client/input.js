@@ -16,6 +16,7 @@ const STICK_EDGE = 6;      // px along a screen edge that the pad of a thumb can
 const STICK_DEAD = 0.12;
 const STICK_CURVE = 1.4;   // above 1: finer control around the centre
 const ADS_SLOP = 10;       // px a thumb may roll on the ADS button before it starts to aim
+const ADS_TAP = 0.22;      // s: a shorter press on Scope is a tap (it switches the scope); a longer one holds it up until the thumb lifts
 const WHEEL_GAP = 160;     // ms without wheel events that separates two swap gestures
 const GHOST_MS = 800;      // mouse events this soon after a touch are the browser echoing the tap
 const LOCK_ECHO_MS = 400;  // an Escape keydown this soon after the lock dropped is the same key press
@@ -45,11 +46,11 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 
 let ctx = null, G = null, View = null, dom = null;
 let mode = 'menu', wired = false, unsub = [];
-let touch = false, locked = false, adsToggle = false;
+let touch = false, locked = false, adsToggle = false, clock = 0;   // clock: seconds of published frames (times a press on Scope)
 let rawLook = true, lockAsync = false, lockProven = false, expectUnlock = false, relock = false, skipMove = false, pauseTap = false;
 let touchAt = -1e9, wheelAt = -1e9, lockDropAt = -1e9, padAt = -1e9, lockMisses = 0;
 const pointers = new Map();   // pointerId -> { role, look, finger, el, x, y, sx, sy, deg } in client px
-const held = { fire: false, board: false };
+const held = { fire: false, board: false, ads: false };
 const key = { KeyW: false, KeyA: false, KeyS: false, KeyD: false, ArrowUp: false, ArrowLeft: false, ArrowDown: false, ArrowRight: false, Tab: false, Space: false, ShiftLeft: false, ShiftRight: false };
 const mouse = { fire: false, ads: false, drag: false, x: 0, y: 0 };
 const stick = { id: null, r: STICK_R, ox: 0, oy: 0, x: 0, y: 0, kx: 0, ky: 0, hx: 0, hy: 0, full: false, dirty: false, el: null, knob: null };
@@ -85,7 +86,7 @@ function press(p, el) {
   p.el = el; p.look = act === 'fire';
   p.role = act === 'fire' || act === 'ads' || act === 'board' ? act : 'tap';
   if (act === 'fire') pend.fire = true;         // latched for one frame, so a tap shorter than a frame still fires
-  else if (act === 'ads') adsToggle = !adsToggle;
+  else if (act === 'ads') { p.t0 = clock; p.was = adsToggle; }   // the scope is up while the thumb is down; lifting it decides what stays (endPointer)
   else if (act !== 'board') tap(act);
   el.setAttribute('data-held', '');
 }
@@ -96,8 +97,8 @@ const newPointer = (x, y, deg, finger) => ({ role: 'look', look: true, finger, e
 const motionAim = () => { const p = G && G.pose; return !!(p && p.ok); };
 function addLook(dx, dy, deg) { const d = View.delta(dx, dy); pend.lookX += d.x * deg; pend.lookY -= d.y * deg; }
 function recount() {
-  held.fire = held.board = false;
-  for (const p of pointers.values()) { if (p.role === 'fire') held.fire = true; else if (p.role === 'board') held.board = true; }
+  held.fire = held.board = held.ads = false;
+  for (const p of pointers.values()) { if (p.role === 'fire') held.fire = true; else if (p.role === 'board') held.board = true; else if (p.role === 'ads') held.ads = true; }
 }
 function holding(el) {
   for (const p of pointers.values()) { if (p.el === el) return true; }
@@ -132,6 +133,8 @@ function endPointer(id) {
   if (!p) return;
   pointers.delete(id);
   if (p.role === 'stick') endStick();
+  // Scope: a quick tap switches it (on stays on), a hold was the scope itself and ends with the thumb.
+  else if (p.role === 'ads') adsToggle = clock - p.t0 < ADS_TAP ? !p.was : false;
   recount();
   if (p.el && !holding(p.el)) p.el.removeAttribute('data-held');
   if (id !== MOUSE) { try { dom.stage.releasePointerCapture(id); } catch (err) { /* already released */ } }
@@ -387,6 +390,8 @@ function onAway() {
 }
 function onHide() { if (document.hidden) onAway(); }
 function onLife(ev) { if (ev && ev.me) adsToggle = false; }
+/** The reload gesture (Sensors): the phone snapped towards the ground. Only where the phone itself is the aim. */
+function onFlick() { if (live() && motionAim() && (G.cfg || NO_CFG).flick !== false) pend.reload = true; }
 function onSwap(ev) { if (ev && ev.mine) adsToggle = false; }
 function wire(on) {
   const s = dom.stage, hard = { passive: false };
@@ -413,6 +418,7 @@ function wireAlways() {
 // ---------- publish ----------
 function publish(dt) {
   const inp = G.input, cfg = G.cfg || NO_CFG, on = live();
+  clock += dt > 0 ? dt : 0;
   let mx = 0, mz = 0, lookX = 0, lookY = 0, aimX = 0;
   if (on) {
     mx = stick.x + pad.mx + (key.KeyD || key.ArrowRight ? 1 : 0) - (key.KeyA || key.ArrowLeft ? 1 : 0);
@@ -440,7 +446,7 @@ function publish(dt) {
   } else { gyro.on = false; gyro.age = 0; }
   inp.mx = mx; inp.mz = mz; inp.lookX = lookX; inp.lookY = lookY; inp.aimX = aimX;
   inp.fire = on && (held.fire || mouse.fire || key.Space || pad.fire || pend.fire);
-  inp.ads = mode === 'play' && (adsToggle || mouse.ads || key.ShiftLeft || key.ShiftRight || pad.ads);
+  inp.ads = mode === 'play' && (adsToggle || held.ads || mouse.ads || key.ShiftLeft || key.ShiftRight || pad.ads);
   inp.reload = on && pend.reload; inp.swap = on && pend.swap; inp.pause = pend.pause;
   inp.gadget = on && pend.gadgets.length ? pend.gadgets.shift() : null;
   inp.board = on && (held.board || key.Tab || pad.board);
@@ -457,7 +463,7 @@ export const Input = {
     ctx = c; G = c.G; View = c.View; dom = c.dom || {};
     if (typeof window === 'undefined' || !dom.stage) return;
     touch = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
-    unsub = [c.bus.on('pause', onPause), c.bus.on('spawn', onLife), c.bus.on('kill', onLife), c.bus.on('swap', onSwap), c.bus.on('resize', onResize)];
+    unsub = [c.bus.on('pause', onPause), c.bus.on('spawn', onLife), c.bus.on('kill', onLife), c.bus.on('swap', onSwap), c.bus.on('flick', onFlick), c.bus.on('resize', onResize)];
     if (!wired) { wired = true; wireAlways(); }
   },
 

@@ -17,6 +17,7 @@ export const DEFAULT_CFG = {
   invertY: false,
   vol: 0.8, sfx: 1, voice: 1, music: 0.5,   // 0..1
   haptics: true,
+  flick: true,        // snap the phone down to reload (only where the phone itself aims)
   lefty: false,       // mirror the touch layout
   quality: 'auto',    // auto | low | high
   aimAssist: true,    // touch only

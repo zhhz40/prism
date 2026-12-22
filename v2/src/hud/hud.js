@@ -439,6 +439,8 @@ function update(dt, now) {
   syncFlags(s, now);
   if (S.layout) layout();
   tickCross(s, w, ads); tickScope(s, w, ads, now);
+  const aiming = !!s.alive && ads > 0.5;                    // scoped in: the frame steps back, the sights and the ammo count stay
+  if (aiming !== S.aiming) { S.aiming = aiming; flag(root, 'aiming', aiming); }
   tickVitals(s, dt, now); tickAmmo(s, w, now); tickGadgets(s, now);
   tickBlind(s, now); tickArcs(s, now);
   tickTarget(s, now); tickAlert(s, now); tickPrompt(s, now); tickToast(now);
