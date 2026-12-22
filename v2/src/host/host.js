@@ -1219,6 +1219,13 @@ export const Host = {
   start() {
     return this.active && H.phase === 'lobby' ? startMatch() : false;
   },
+  /** Tests only: put a living player somewhere, the way a respawn does (their client follows the spawn event). */
+  _place(id, x, z, yaw) {
+    const p = H.players.get(id);
+    if (!this.active || !p || !p.alive || !Number.isFinite(x) || !Number.isFinite(z)) return false;
+    place(p, x, z, Number.isFinite(yaw) ? yaw : p.yaw);
+    return true;
+  },
   /** After a match: everyone back to the lobby with the same settings. Solo practice starts again straight away. */
   rematch() {
     if (!this.active || H.phase === 'lobby') return false;

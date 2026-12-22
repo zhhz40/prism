@@ -1,15 +1,19 @@
 // E2E and measurement for src/audio/audio.js, against demo/audio.demo.js (the sound lab), in headless Chromium.
-//   node test/e2e/audio.cjs [--only measure,mix,music,live,events,pack]
+//   node test/e2e/audio.cjs [--only measure,mix,music,live,events,pack,platform,gesture]
 // measure  every synthesized id rendered through its builder on an OfflineAudioContext; numbers asserted, table printed
 // mix      overlapping shots and a firefight through the whole mixer and limiter, offline
 // music    the two generated beds, offline
 // live     the real engine: unlock on a click, live synth, startup bake, pan / distance / occlusion, sliders, music
 // events   bus events and game state -> sounds, with the game clock driven by the test
-// pack     recorded takes through window.PT_AUDIO (base64 WAV, no mp3 needed) and the announcer queue
+// pack     recorded takes through window.PT_AUDIO (base64 WAV made here, two real MP3s) and the announcer queue
+// platform browsers without WebAudio, with a broken one, and with the old prefixed, callback-only, panner-less one
+// gesture  the phone unlock flow in a browser that enforces the autoplay policy (the others run with it switched off)
 const path = require('path');
+const { chromium } = require('playwright');
 const { buildPage, ROOT } = require('../../build.cjs');
 const { startServer } = require('../../tools/serve.cjs');
 const { launch, newPage, sleep } = require('../../tools/browser.cjs');
+const MP3 = require('./audio.fixtures.cjs');
 
 const args = process.argv.slice(2);
 const only = args.includes('--only') ? args[args.indexOf('--only') + 1].split(',') : null;
@@ -39,10 +43,13 @@ const PACK = {
   vo_first: wav(400, 0.3, 0.9, 0.05), vo_double: wav(500, 0.4, 0.3), vo_win: wav(600, 0.4, 0.3), vo_zone_ours: wav(450, 0.4, 0.3),
   vo_drop: wav(550, 0.4, 0.3), vo_wave_clear: wav(350, 3.2, 0.3), vo_go: 'data:audio/wav;base64,' + wav(800, 0.25, 0.3),
   silent: wav(440, 0.2, 0), broken: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAA', not_a_string: 42,
+  vo_triple: MP3.tone, mus_match: MP3.noise,
 };
 
-async function open(browser, srv, pack) {
+/** A sound lab page. pack: what audio-pack.js serves (null: 404). init: runs in the page before any of its scripts. */
+async function open(browser, srv, pack, init) {
   const { page, errors, logs } = await newPage(browser, { w: 1280, h: 800, touch: false });
+  if (init) await page.addInitScript(init);
   await page.route('**/audio-pack.js', (r) => (pack ? r.fulfill({ contentType: 'application/javascript', body: 'window.PT_AUDIO = Object.assign(window.PT_AUDIO || {}, ' + JSON.stringify(pack) + ');' }) : r.fulfill({ status: 404, body: 'not found' })));
   await page.goto(`${srv.url}/.tmp/audio.html`);
   await page.waitForFunction(() => window.__ready === true, null, { timeout: 60000 });
@@ -412,6 +419,13 @@ async function events(rig) {
   await page.evaluate(() => window.__audio.Sound.music('none'));
   await rig.run(0.1, { left: 12 });
   await is('last five seconds of a timed match tick', (async () => { const a = await rig.by(); await rig.run(5.6, { left: 5.5 }); const b = await rig.by(); return { beep: (b.beep || 0) - (a.beep || 0) }; })(), { beep: 5 });
+  const beeps = async (seconds, left) => { const a = await rig.by(); await rig.run(seconds, { left }); const b = await rig.by(); return (b.beep || 0) - (a.beep || 0); };
+  await page.evaluate(() => { window.__audio.G.phase = 'lobby'; window.__audio.setPhase('countdown'); window.__audio.G.phase = 'play'; });     // a new match: 3 minutes
+  const warn = [await beeps(0.3, 180), await beeps(0.9, 60.5), await beeps(0.6, 30.4), await beeps(0.9, 10.5)];
+  check('a 3 minute match: a two-note warning at one minute and at ten seconds, nothing in between', same(warn, [0, 2, 0, 2]), warn);
+  await page.evaluate(() => { window.__audio.G.phase = 'lobby'; window.__audio.setPhase('countdown'); window.__audio.G.phase = 'play'; });     // a 1 minute match
+  const short = [await beeps(0.3, 60.2), await beeps(0.6, 59.8), await beeps(0.9, 10.5)];
+  check('a 1 minute match: no one-minute warning, the ten-second one stays', same(short, [0, 0, 2]), short);
 
   const count = async (id, seconds, setup) => { const a = await rig.by(); await page.evaluate(setup); await rig.run(seconds); const b = await rig.by(); return (b[id] || 0) - (a[id] || 0); };
   const steps = await count('step', 2.05, () => { const G = window.__audio.G; G.world = 'sim'; G.self.speed = 4.4; });
@@ -465,7 +479,7 @@ async function pack(browser, srv) {
   await page.waitForFunction(() => { const s = window.__audio.Sound.lab.state(); return s.baked && !s.decoding && s.bank.mus_menu; }, null, { timeout: 30000 });
   await sleep(300);
   const st = await rig.state(), peaks = await page.evaluate(() => window.__audioLab.bankPeaks());
-  const takes = ['hit', 'custom_ding', 'mus_menu', 'vo_first', 'vo_double', 'vo_win', 'vo_zone_ours', 'vo_drop', 'vo_wave_clear', 'vo_go'];
+  const takes = ['hit', 'custom_ding', 'mus_menu', 'vo_first', 'vo_double', 'vo_win', 'vo_zone_ours', 'vo_drop', 'vo_wave_clear', 'vo_go', 'vo_triple', 'mus_match'];
   check('every valid take is decoded from base64 (atob + decodeAudioData) into the bank', takes.every((id) => st.bank[id] && st.bank[id].rec), takes.filter((id) => !st.bank[id] || !st.bank[id].rec));
   check('a take already in window.PT_AUDIO before the unlock is used as well', st.bank.early_take && st.bank.early_take.rec, st.bank.early_take);
   check('a silent take, undecodable bytes and a non-string are skipped without an error', !st.bank.silent && !st.bank.broken && !st.bank.not_a_string && rig.errors.length === 0, rig.errors);
@@ -473,6 +487,7 @@ async function pack(browser, srv) {
   check('an sfx take is levelled to the design peak of the sound it replaces (-9 dBFS)', Math.abs(peaks.hit[0] + 9) < 0.3, peaks.hit);
   check('a voice take is trimmed of silence and levelled (0.3 s of speech in a 0.4 s file)', st.bank.vo_first.len > 0.29 && st.bank.vo_first.len < 0.35 && st.bank.vo_first.gain < 0.35, st.bank.vo_first);
   check('a music loop keeps its full length', Math.abs(st.bank.mus_menu.len - 2) < 0.01, st.bank.mus_menu);
+  check('a real MP3 voice take decodes; its encoder delay and padding are trimmed (0.3 s of tone)', st.bank.vo_triple && st.bank.vo_triple.len > 0.27 && st.bank.vo_triple.len < 0.4, st.bank.vo_triple);
   check('the recorded loop replaced the generated menu bed', st.music && st.music.name === 'menu' && st.music.rec, st.music);
   const loop = await rig.rec(4500);
   check('recorded music loops without a gap (220 Hz take, 4.5 s across two loop points)', loop.centroid > 180 && loop.centroid < 280 && loop.rmsL > -45 && loop.quietestDb > -40, loop);
@@ -486,11 +501,26 @@ async function pack(browser, srv) {
   const duckAfter = (await rig.gains()).duck;
   check('the music comes back after the line', duckAfter > 0.9, duckAfter);
   check('an immediate repeat, a line without a take and an unknown line say nothing', same(await spoken(), ['first']) && (await rig.state()).queue.length === 0, await spoken());
-  console.log('\nrecorded takes (base64 WAV through window.PT_AUDIO):');
+  console.log('\nrecorded takes (base64 WAV and MP3 through window.PT_AUDIO):');
   note('bank', Object.keys(st.bank).filter((id) => st.bank[id].rec).map((id) => `${id} ${st.bank[id].len.toFixed(2)} s x${Math.round(st.bank[id].gain * 100) / 100}`).join(', '));
   note('music loop (220 Hz take) over 4.5 s', `centroid ${loop.centroid} Hz, rms ${loop.rmsL} dBFS, quietest 100 ms ${loop.quietestDb} dBFS`);
   note('say("first")', `output peak ${line.peak}, centroid ${line.centroid} Hz; music duck gain ${duck} during the line, ${duckAfter} 1.2 s after`);
+  await page.evaluate(() => window.__audio.Sound.music('match'));
+  await page.waitForFunction(() => { const m = window.__audio.Sound.lab.state().music; return m && m.name === 'match' && m.rec && m.step >= 2; }, null, { timeout: 15000 });
+  await sleep(2600);                                    // the menu loop has faded out
+  await page.evaluate(() => window.__audioLab.recStart()); await sleep(3000);
+  const mp3Loop = await page.evaluate(() => window.__audioLab.recStop(20)), mp3Len = st.bank.mus_match.len;
+  check('a real MP3 loop (0.6 s of noise plus the padding MP3 adds) repeats without a hole: quietest 20 ms within 4 dB of the average over 3 s',
+    mp3Len > 0.6 && mp3Len < 0.75 && mp3Loop.rmsL > -40 && mp3Loop.quietestDb > mp3Loop.rmsL - 4, [mp3Len, mp3Loop]);
+  note('MP3 music loop', `decoded length ${mp3Len.toFixed(3)} s (0.6 s encoded); over 3 s: rms ${mp3Loop.rmsL} dBFS, quietest 20 ms ${mp3Loop.quietestDb} dBFS`);
   await page.evaluate(() => window.__audio.Sound.music('none')); await sleep(3400);
+
+  await rig.run(0.3);
+  await page.evaluate(() => { window.__audio.Sound.say('triple'); window.__audioLab.recStart(); }); await rig.run(0.6);
+  const mp3Line = await page.evaluate(() => window.__audioLab.recStop());
+  check('say("triple") speaks the MP3 take (600 Hz)', same((await spoken()).slice(-1), ['triple']) && mp3Line.centroid > 560 && mp3Line.centroid < 640 && mp3Line.peak > 0.15, mp3Line);
+  note('MP3 voice take', `trimmed to ${st.bank.vo_triple.len.toFixed(3)} s; say("triple") peaks at ${mp3Line.peak}, centroid ${mp3Line.centroid} Hz`);
+  await rig.run(1.2);
 
   const hit = await rig.rec(400, () => window.__audio.Sound.play('hit'));
   const used = (await rig.state()).stats;
@@ -537,6 +567,120 @@ async function pack(browser, srv) {
   await page.close();
 }
 
+// ---------- platform ----------
+/** Fresh pages with parts of WebAudio taken away or broken before any game code runs. */
+async function platform(browser, srv) {
+  group = 'platform';
+  const poke = () => {
+    const { Sound: S, bus } = window.__audio;
+    S.unlock(); S.play('hit'); S.play('boom', { x: 3, z: 1 }); S.say('first'); S.music('match');
+    bus.emit('shot', { by: 'me', w: 'pulse', mine: true, o: [0, 1.5, 0], d: [0, 0, -1], len: 30, hit: null }); bus.emit('phase', { from: 'home', to: 'play' });
+    bus.emit('cfg', { key: 'vol', value: 0.5 }); bus.emit('blind', { id: 'me', dur: 2, me: true }); bus.emit('result', { result: null });
+    S.update(0.016, 5); S.update(0.016, 5.5);
+    return { st: S.lab.state(), made: window.__made };
+  };
+  let rig = await open(browser, srv, null, () => { delete window.AudioContext; delete window.webkitAudioContext; });
+  await rig.tapTitle();
+  const none = await rig.page.evaluate(poke);
+  check('no AudioContext in the browser: every call and bus event is a quiet no-op', !none.st.unlocked && none.st.state === 'none' && none.st.started === 0 && rig.errors.length === 0 && rig.logs.length === 0, [none.st.state, rig.errors, rig.logs]);
+  await rig.page.close();
+
+  // A device that cannot give a context (each attempt constructs twice: with and without options). `__ok` = it recovers.
+  const broken = () => { const AC = window.AudioContext; window.__made = 0; window.AudioContext = function (o) { if (++window.__made > (window.__ok || 1e9)) return new AC(o); throw new Error('no audio device'); }; delete window.webkitAudioContext; };
+  const made = async (r, waitMs) => { await sleep(waitMs); await r.tapTitle(); return r.page.evaluate(() => window.__made); };
+  rig = await open(browser, srv, null, broken);
+  await rig.tapTitle(); await rig.tapTitle();
+  const dead = await rig.page.evaluate(poke), tries = [dead.made, await made(rig, 3100), await made(rig, 3100), await made(rig, 3100)];
+  check('an AudioContext that cannot be created: silence without errors', !dead.st.unlocked && dead.st.started === 0 && rig.errors.length === 0 && rig.logs.length === 0, [rig.errors, rig.logs]);
+  check('it is tried again on gestures 3 s apart, three times in all, then left alone', same(tries, [2, 4, 6, 6]) && !(await rig.state()).unlocked, tries);
+  await rig.page.close();
+  rig = await open(browser, srv, null, broken);
+  await rig.page.evaluate(() => { window.__ok = 2; window.__audio.Sound.music('none'); });
+  await rig.tapTitle();
+  const lost = await rig.state(), back = [await made(rig, 3100), (await rig.state()).unlocked];
+  await sleep(400);
+  const heard = await rig.rec(400, () => window.__audio.Sound.play('beep'));
+  check('a device that comes back is picked up by the next try', !lost.unlocked && same(back, [3, true]) && (await rig.state()).state === 'running' && heard.peak > 0.2 && rig.errors.length === 0, [lost.unlocked, back, heard.peak, rig.errors]);
+  await rig.page.close();
+
+  rig = await open(browser, srv, PACK, () => {                // an old WebKit: prefixed names, callback-only decoding, no panner; plus the iOS audio session
+    const decode = BaseAudioContext.prototype.decodeAudioData;
+    BaseAudioContext.prototype.decodeAudioData = function (data, ok, fail) { decode.call(this, data, ok, fail).catch(() => {}); };
+    delete BaseAudioContext.prototype.createStereoPanner;
+    window.webkitAudioContext = window.AudioContext; delete window.AudioContext;
+    window.webkitOfflineAudioContext = window.OfflineAudioContext; delete window.OfflineAudioContext;
+    Object.defineProperty(navigator, 'audioSession', { value: { type: 'auto' }, configurable: true });
+  });
+  await rig.page.evaluate(() => { window.__audio.G.world = 'ar'; window.__audio.Sound.music('none'); });
+  await rig.tapTitle();
+  await rig.page.waitForFunction(() => { const s = window.__audio.Sound.lab.state(); return s.baked && !s.decoding; }, null, { timeout: 30000 });
+  const old = await rig.state(), session = await rig.page.evaluate(() => navigator.audioSession.type);
+  const mid = await rig.rec(500, () => window.__audio.Sound.play('beep')), side = await rig.rec(500, () => window.__audio.Sound.play('beep', { x: 8, z: 0, key: 'side' }));
+  check('prefixed webkitAudioContext / webkitOfflineAudioContext: unlocked, running, bank baked', old.unlocked && old.state === 'running' && old.baked && Object.keys(old.bank).length >= 34, [old.state, old.baked]);
+  check('callback-only decodeAudioData: the takes are decoded (WAV and MP3)', old.bank.hit && old.bank.hit.rec && old.bank.vo_triple && old.bank.vo_triple.rec && old.bank.mus_match && old.bank.mus_match.rec && !old.bank.broken, Object.keys(old.bank).filter((id) => old.bank[id].rec));
+  check('navigator.audioSession is switched to "playback" (iOS: sound with the silent switch on)', session === 'playback', session);
+  check('no StereoPanner: sounds play centred at their normal level, distance still applies', Math.abs(rel(mid.peak, 0.297)) < 0.6 && Math.abs(mid.peakL - mid.peakR) < 0.1 && Math.abs(side.peakL - side.peakR) < 0.1 && mid.peakL - side.peakL > 3, [mid.peak, mid.peakL, mid.peakR, side.peakL, side.peakR]);
+  check('no page errors on the old-WebKit page', rig.errors.length === 0 && rig.logs.filter((l) => !/decod|EncodingError/i.test(l)).length === 0, [rig.errors, rig.logs]);
+  await rig.page.close();
+
+  rig = await open(browser, srv, null);
+  await rig.page.evaluate(() => {
+    delete window.OfflineAudioContext; delete window.webkitOfflineAudioContext; window.__audio.G.world = 'ar'; window.__audio.Sound.music('none');
+    Object.defineProperty(navigator, 'audioSession', { value: Object.defineProperty({}, 'type', { set() { throw new Error('denied'); } }), configurable: true });
+  });
+  await rig.tapTitle(); await sleep(1500);
+  const raw = await rig.rec(600, () => window.__audio.Sound.play('shot_pulse')), rawSt = await rig.state();
+  check('no OfflineAudioContext and a refused audio session: no bake, the live synth plays at the designed level', rawSt.unlocked && !rawSt.baked && Object.keys(rawSt.bank).length === 0 && Math.abs(rel(raw.peak, 0.4614)) < 1.5 && rig.errors.length === 0, [rawSt.baked, raw.peak, rig.errors]);
+  console.log('\ndegraded platforms:');
+  note('old WebKit page (prefixed, callback decode, no panner)', `beep centred ${mid.peak} (L|R ${mid.peakL}|${mid.peakR} dBFS), 8 m east ${side.peakL}|${side.peakR} dBFS; recorded takes ${Object.keys(old.bank).filter((id) => old.bank[id].rec).length}`);
+  note('no OfflineAudioContext', `baked ${rawSt.baked}, shot_pulse from the live synth peaks at ${raw.peak}`);
+  await rig.page.close();
+}
+
+// ---------- gesture ----------
+/** Runs in the page before anything else. No page.evaluate may happen before the tap: an evaluate counts as a gesture. */
+function armGesture() {
+  const wait = setInterval(() => {
+    if (!window.__ready || !window.__audio) return;
+    clearInterval(wait);
+    const S = window.__audio.Sound, ev = window.__ev = [], veil = document.createElement('div');
+    const snap = (name) => { const st = S.lab.state(), E = S.lab.engine(); ev.push({ name, state: st.state, started: st.started, t: E ? E.ac.currentTime : -1, active: navigator.userActivation.isActive }); };
+    veil.style.cssText = 'position:fixed;inset:0;z-index:99999'; document.body.appendChild(veil);        // the tap must not reach a tile
+    S.play('beep'); S.update(0.016, 1); snap('load');
+    window.addEventListener('pointerdown', () => { S.unlock(); S.play('ui_tap'); }, { passive: true });   // what main.js does, and a HUD button
+    for (const n of ['pointerdown', 'pointerup', 'click']) window.addEventListener(n, () => snap(n), { passive: true });
+    document.addEventListener('click', () => { window.__audioLab.recStart(); S.play('beep', { key: 'tap' }); setTimeout(() => snap('later'), 500); }, { once: true });
+    console.info('audio-gesture-armed');
+  }, 50);
+}
+async function gesture(srv) {
+  group = 'gesture';
+  const browser = await chromium.launch({ args: ['--autoplay-policy=document-user-activation-required'] });
+  try {
+    const { page, errors } = await newPage(browser, { w: 844, h: 390, touch: true });
+    await page.route('**/audio-pack.js', (r) => r.fulfill({ status: 404, body: 'not found' }));
+    const armed = new Promise((ok, fail) => { page.on('console', (m) => { if (m.text() === 'audio-gesture-armed') ok(); }); setTimeout(() => fail(new Error('the sound lab did not load')), 60000); });
+    await page.addInitScript(armGesture);
+    await page.goto(`${srv.url}/.tmp/audio.html`);
+    await armed;
+    await page.touchscreen.tap(422, 195);
+    await sleep(1000);
+    const ev = await page.evaluate(() => window.__ev), out = await page.evaluate(() => window.__audioLab.recStop());
+    const at = (name) => ev.find((e) => e.name === name) || {};
+    const load = at('load'), down = at('pointerdown'), up = at('pointerup'), click = at('click'), later = at('later');
+    console.log('\nphone unlock under the enforced autoplay policy (touch emulation, 844 x 390):');
+    for (const e of ev) note(pad(e.name, 12), `gesture ${pad(e.active, 6)} context ${pad(e.state, 10)} sounds scheduled ${e.started}  context time ${e.t < 0 ? '-' : e.t.toFixed(3) + ' s'}`);
+    note('output after the tap', `peak ${out.peak}, first sound ${out.onsetMs} ms into the recording`);
+    check('before any gesture nothing is created and play() is a no-op', load.state === 'none' && load.started === 0 && load.active === false, load);
+    check('finger down is not a gesture yet: the context from that unlock() waits, the tap sound is scheduled on it', down.active === false && down.state === 'suspended' && down.started === 1 && down.t === 0, down);
+    check('finger up is the gesture: Sound resumes the context from its own listener', up.active === true && up.started === 1, up);
+    check('the click handler can play at once', click.started === 2, click);
+    check('the context started with that tap and kept running (0.5 s later its clock reads about 0.5 s)', later.state === 'running' && later.t > 0.35 && later.t < 0.62, later);
+    check('both sounds of the first tap are heard', out.peak > 0.15 && out.onsetMs >= 0 && out.onsetMs < 200 && out.nan === 0, out);
+    check('no page errors', errors.length === 0, errors);
+  } finally { await browser.close(); }
+}
+
 (async () => {
   await buildPage('demo/audio.demo.js', path.join(ROOT, '.tmp', 'audio.html'));
   const srv = await startServer(0), browser = await launch();
@@ -554,6 +698,8 @@ async function pack(browser, srv) {
     else check('no console errors', rig.logs.length === 0, rig.logs);
     check('no page errors', rig.errors.length === 0, rig.errors);
     if (wanted('pack')) await pack(browser, srv);
+    if (wanted('platform')) await platform(browser, srv);
+    if (wanted('gesture')) await gesture(srv);
   } catch (e) { group = 'run'; check('test run completed', false, String(e && e.stack || e)); }
   await browser.close(); await srv.close();
   const failed = results.filter((r) => !r.ok), groups = [...new Set(results.map((r) => r.group))];

@@ -29,15 +29,28 @@ export const Flow = {
     document.addEventListener('visibilitychange', () => { if (!document.hidden && G.phase !== 'home') keepAwake(true); });
   },
 
-  /** Solo match against bots. opts: {mode, world:'sim'|'ar', botCount, botLevel, mins}. Call from a click handler. */
+  /** The world a new match starts in: the real world (camera) on a phone that can run it, else the training range. */
+  defaultWorld() {
+    try {
+      const s = M.Sensors.support();
+      const touch = (navigator.maxTouchPoints || 0) > 0 || !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+      return s && s.secure && s.camera && s.motion && touch ? 'ar' : 'sim';
+    } catch (e) { return 'sim'; }
+  },
+
+  /** Solo match against drones. opts: {mode, world:'sim'|'ar', botCount, botLevel, mins}. Call from a click handler.
+   *  No world given = defaultWorld(). When the camera or motion sensors are refused the match runs on the range. */
   async practice(opts = {}) {
-    const set = { mode: 'ffa', mins: 5, world: 'sim', botCount: 3, botLevel: 2, hit: 'both', ...opts };
-    lastPractice = set;
+    const set = { mode: 'ffa', mins: 5, world: this.defaultWorld(), botCount: 3, botLevel: 2, hit: 'both', space: (G.cfg && G.cfg.arSpace) || 'yard', ...opts };
     this.reset();
     if (set.world === 'ar') {
       const s = await M.Sensors.prep({ camera: true, motion: true, gps: false });
-      if (!s.camera || !s.motion) { M.Screens.toast('Camera or motion sensors are not available here. Starting in the training yard.', 'warn'); set.world = 'sim'; }
+      if (!s.camera || !s.motion) {
+        M.Screens.toast('No camera or motion sensors here, so this match runs on the training range. Open the game on your phone for the real thing.', 'warn');
+        set.world = 'sim';
+      }
     }
+    lastPractice = set;
     await M.Net.solo();
     G.role = 'solo';
     M.Host.open(set);
@@ -53,7 +66,7 @@ export const Flow = {
     this.reset();
     const code = await M.Net.host();
     G.role = 'host'; G.net.code = code;
-    M.Host.open({ mode: 'team', mins: 5, world: 'sim', botCount: 0, botLevel: 2, hit: 'both', ...set });
+    M.Host.open({ mode: 'team', mins: 5, world: this.defaultWorld(), botCount: 0, botLevel: 2, hit: 'both', space: (G.cfg && G.cfg.arSpace) || 'yard', ...set });
     M.Net.send(M.Client.hello());
     M.Net.flush();
     return code;
@@ -68,7 +81,8 @@ export const Flow = {
   },
 
   /** Ask for camera / motion / location for a real-world match. Call from a click handler. */
-  prepAR(opts = { camera: true, motion: true, gps: true }) { return M.Sensors.prep(opts); },
+  /** Ask for what a real-world match with friends needs: camera, motion, location and the person detector. */
+  prepAR(opts = { camera: true, motion: true, gps: true, vision: true }) { return M.Sensors.prep(opts); },
 
   start() { if (M.Host.active) M.Host.start(); },
   again() {

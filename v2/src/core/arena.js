@@ -1,38 +1,22 @@
 // Arena geometry shared by host, bots, client and renderer. READ-ONLY for module authors.
-// Frame: x east, y up, z south (north = -z), metres. World 'sim' = the Foundry Yard below. World 'ar' = open ground, no boxes.
+// Frame: x east, y up, z south (north = -z), metres. World 'ar' = the real world (open ground, the camera shows it).
+// World 'sim' = the Training Range: an open, flat, fenced range for devices without a camera. Neither has cover objects.
 import { EYE, MOVE_R } from './const.js';
 import { clamp, DEG } from './util.js';
 
-const half = [
-  // x, z, w (x size), d (z size), h, kind
-  [0, -5.2, 12.2, 2.5, 2.6, 'container'],
-  [-4.6, 0, 0.6, 3.2, 1.1, 'barrier'],
-  [-14, -6, 0.4, 8, 3.0, 'wall'],
-  [-16.5, 8.5, 2.5, 12.2, 2.6, 'container'],
-  [-9.5, 2.2, 3.2, 0.9, 1.0, 'sandbag'],
-  [-21, -3, 0.9, 3.2, 1.0, 'sandbag'],
-  [-25, -11, 6.1, 2.5, 2.6, 'container'],
-  [-24, 9.5, 2, 2, 1.4, 'crate'],
-  [-22.2, 10.6, 1.4, 1.4, 2.2, 'crate'],
-  [-23, -18, 2.4, 2.4, 5.5, 'tower'],
-  [0, -15.5, 8, 0.6, 1.0, 'barrier'],
-  [10, -19.2, 12.2, 2.5, 2.6, 'container'],
-  [-5, -10.5, 0.3, 4.2, 2.2, 'plywood'],
-  [-9, -13.5, 2.2, 2.2, 1.3, 'crate'],
-  [-7, -15.3, 1.5, 1.5, 1.6, 'crate'],
-  [19, -15, 2.5, 6.1, 5.2, 'container'],
-  [8.5, -10, 5, 0.4, 1.2, 'wall'],
-  [-8.5, -3.4, 1.2, 1.2, 1.2, 'crate'],
-];
+// The owner's rule: real things are the cover. There is NO virtual cover anywhere — no containers, crates, barriers,
+// walls, sandbags or towers. The list stays (and the maths below still handles boxes) only so the geometry code is
+// one tested path; it must remain empty.
+const half = [];
 const mk = (a, i) => ({ id: i, x: a[0], z: a[1], w: a[2], d: a[3], h: a[4], kind: a[5] });
 const boxes = [];
 half.forEach((a) => { boxes.push(mk(a, boxes.length)); boxes.push(mk([-a[0], -a[1], a[2], a[3], a[4], a[5]], boxes.length)); });
 
 export const ARENA = {
-  name: 'Foundry Yard',
+  name: 'Training Range',
   w: 64, d: 44, wallH: 4,
   minX: -32, maxX: 32, minZ: -22, maxZ: 22,
-  /** Solid boxes: {id, x, z (centre), w, d, h, kind}. kind: container|crate|barrier|wall|sandbag|tower|plywood */
+  /** Solid boxes: {id, x, z (centre), w, d, h, kind}. Always empty (no virtual cover); only the perimeter fence is solid. */
   boxes,
   /** Spawn points per team; team 0 = free-for-all ring. yaw faces into the yard. */
   spawns: {
@@ -211,12 +195,25 @@ export function randomOpen(world, rng, centre = { x: 0, z: 0 }, radius = AR_RADI
 }
 
 /** Pick a spawn. foes = [{x,z}] positions to stay away from. Returns {x, z, yaw}.
- *  'sim': best of the team's spawn list. 'ar': a ring point 16-26 m from centre (used for bots; real people spawn where they stand). */
-export function pickSpawn(world, team, foes, rng, centre = { x: 0, z: 0 }) {
+ *  'sim': best of the team's spawn list.
+ *  'ar' (drones only; real people spawn where they stand): a point on a ring around `centre`.
+ *    ring = { near, far (metres, default 16-26), facing (compass degrees the player looks, optional), arc (degrees,
+ *    default 200) }. With `facing`, 3 of 4 spawns land inside the arc in front of the player so a drone is rarely
+ *    behind someone who has to turn their whole body; without it the whole circle is used. Keeps 3 m from `foes`. */
+export function pickSpawn(world, team, foes, rng, centre = { x: 0, z: 0 }, ring = null) {
   if (world !== 'sim') {
-    const a = rng() * Math.PI * 2, r = 16 + rng() * 10;
-    const x = centre.x + Math.cos(a) * r, z = centre.z + Math.sin(a) * r;
-    return { x, z, yaw: ((Math.atan2(centre.x - x, -(centre.z - z)) / DEG) + 360) % 360 };
+    const near = ring && ring.near > 0 ? ring.near : 16, far = ring && ring.far > near ? ring.far : near + 10;
+    const facing = ring && Number.isFinite(ring.facing) ? ring.facing : null, arc = ring && ring.arc > 0 ? ring.arc : 200;
+    let best = null, bs = -1;
+    for (let n = 0; n < 6; n++) {
+      const front = facing !== null && rng() < 0.75;
+      const deg = front ? facing + (rng() - 0.5) * arc : rng() * 360, r = near + rng() * (far - near);
+      const x = centre.x + Math.sin(deg * DEG) * r, z = centre.z - Math.cos(deg * DEG) * r;
+      let gap = 1e9; for (const f of foes || []) gap = Math.min(gap, Math.hypot(f.x - x, f.z - z));
+      if (gap > bs) { bs = gap; best = { x, z }; }
+      if (gap >= 3) break;
+    }
+    return { x: best.x, z: best.z, yaw: ((Math.atan2(centre.x - best.x, -(centre.z - best.z)) / DEG) + 360) % 360 };
   }
   const list = ARENA.spawns[team] || ARENA.spawns[0];
   let best = list[0], bs = -1;

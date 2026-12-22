@@ -1,6 +1,8 @@
 // Prism Tag v2 — shared rules tables. READ-ONLY for module authors (ask for changes in your report).
 export const VERSION = '2.0';
 export const NET_PREFIX = 'prismtag-v2-';
+/** The public home of the game. Shown (with a QR code) wherever the camera or online play cannot work. */
+export const PLAY_URL = 'https://zhhz40.github.io/prism/';
 export const TICK_HZ = 15;            // host simulation + snapshot rate
 
 // Body metrics (metres). A standing player is a cylinder (feet at y=0) plus a head sphere.
@@ -61,6 +63,17 @@ export const MODES = {
 };
 export const MODE_IDS = ['ffa', 'team', 'zone', 'horde'];
 export const MINUTES = [3, 5, 8, 10];
+
+/** Real-world play space (set.space): how far from the players drones, zones and supply pods are placed.
+ *  near/far = spawn ring (m), radius = roaming limit around the centre (m), fight = the distance drones like to fight at. */
+export const SPACES = {
+  room:  { id: 'room',  name: 'Room',  hint: 'Indoors, a few steps each way',   near: 2.5, far: 6,  radius: 8,  fight: 4 },
+  yard:  { id: 'yard',  name: 'Yard',  hint: 'A garden, driveway or courtyard', near: 5,   far: 13, radius: 18, fight: 8 },
+  field: { id: 'field', name: 'Field', hint: 'A park or pitch with room to run', near: 9,  far: 24, radius: 45, fight: 14 },
+};
+export const SPACE_IDS = ['room', 'yard', 'field'];
+/** The space of a match settings object (unknown or missing -> yard). */
+export function spaceOf(set) { return SPACES[set && set.space] || SPACES.yard; }
 
 /** Bot skill. react (s) before first shot, aimErr (deg), burst/rest ranges, move speed multiplier,
  *  gadgets = chance weight to use gadgets, hitBase = per-shot hit chance at 10 m on a still target. */

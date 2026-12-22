@@ -16,7 +16,7 @@ const { launch, newPage, sleep } = require('./browser.cjs');
     fs.mkdirSync(path.join(ROOT, 'shots'), { recursive: true });
     await page.screenshot({ path: path.join(ROOT, 'shots/smoke-home.png') });
     if (a.includes('--play')) {
-      await page.evaluate(() => window.__pt.mods.Flow.practice({ mode: 'ffa', botCount: 3, botLevel: 2, mins: 3 }));
+      await page.evaluate(() => window.__pt.mods.Flow.practice({ mode: 'ffa', world: 'sim', botCount: 3, botLevel: 2, mins: 3 }));
       await page.waitForFunction(() => window.__pt.G.phase === 'play', null, { timeout: 15000 });
       await sleep(2500);
       await page.screenshot({ path: path.join(ROOT, 'shots/smoke-play.png') });

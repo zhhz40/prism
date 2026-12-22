@@ -21,16 +21,19 @@ const CLIP_KNEE = 0.7, CLIP_TOP = (1 + CLIP_KNEE) / 2;   // soft clipper after t
 const VOICE_RMS = 0.14, MUSIC_RMS = 0.16;    // loudness targets for recorded voice and music takes (music then meets its slider)
 const HP_LOW = 30, STRIDE = 1.5, STEP_HEAR = 16, WHIZ_R = 1.8, RING = 0.05;
 const STING = 0.45;                          // the verdict fanfare and its announcer line follow the end horn by this
+const RISE = 1.26;                           // pitch step of a two-note chirp (a major third)
 const EARLY_MAX = 3;                         // sounds that may be scheduled while a woken context is not running yet
+const BOOT_TRIES = 3, BOOT_GAP = 3000;       // a context that cannot be created is tried again on later gestures (ms apart)
 const NONE = Object.freeze({});
 const NOTE = (midi) => 440 * Math.pow(2, (midi - 69) / 12);
 
 // ---------- shared material (context independent) ----------
 const sharedBySr = new Map();
-/** Noise beds, the yard impulse response and shaper curves: built once per sample rate, usable in any context. */
+/** Noise beds and shaper curves (and the yard impulse response, once a reverb asks for it): built once per sample
+ *  rate, usable in any context. */
 function shared(ac) {
   const sr = ac.sampleRate; let s = sharedBySr.get(sr);
-  if (!s) { s = { noise: whiteNoise(ac), crackle: crackleNoise(ac), ir: yardIR(ac), sat: satCurve(), clip: clipCurve() }; sharedBySr.set(sr, s); }
+  if (!s) { s = { noise: whiteNoise(ac), crackle: crackleNoise(ac), ir: null, sat: satCurve(), clip: clipCurve() }; sharedBySr.set(sr, s); }
   return s;
 }
 function whiteNoise(ac) {
@@ -482,8 +485,9 @@ function kick(k, o, t) {
   tone(k, o, t, { w: 'triangle', f: 190, to: 80, glide: 0.06, d: 0.14, v: 0.2 });
   hiss(k, o, t, { ft: 'lowpass', f: 900, d: 0.04, v: 0.15, a: 0.001 });
 }
-/** Match: sparse kicks and a syncopated bass (D D F Eb, doubled by a muted pluck two octaves up) over the drone, in four 4-bar phrases: bare, with ticks, with a
- *  distant clang, then down to drone and one kick. A riser leads into every phrase; the last 30 s add a nervous tick. */
+/** Match: sparse kicks and a syncopated bass (D D F Eb, doubled by a muted pluck two octaves up) over the drone, in
+ *  four 4-bar phrases: bare, with ticks, with a distant clang, then down to drone and one kick. A riser leads into
+ *  every phrase; the last 30 s add a nervous tick. */
 function matchStep(E, tr, i, t) {
   const k = E.k, s = i % 16, bar = Math.floor(i / 16), b = bar % 4, phrase = Math.floor(bar / 4) % 4, o = tr.bus, half = tr.dt * 8;
   const full = phrase !== 3, urgent = G.phase === 'play' && G.clock.left > 0 && G.clock.left < 30;
@@ -511,7 +515,7 @@ function makeMix(ac, cfg) {
     limited: gainNode(ac, 0), clip: ac.createWaveShaper(), master: gainNode(ac, vol2(cfg.vol)), open: ac.sampleRate / 2,
   };
   m.muffle.type = 'lowpass'; m.muffle.Q.value = 0; m.muffle.frequency.value = m.open;
-  m.verb.buffer = sh.ir; m.clip.curve = sh.clip;
+  m.clip.curve = sh.clip;
   const c = m.comp; c.threshold.value = -10; c.knee.value = 6; c.ratio.value = 12; c.attack.value = 0.003; c.release.value = 0.15;
   chain(m.world, m.muffle, m.sfx, m.pre, m.comp, m.limited, m.clip, m.master, ac.destination);
   chain(m.clean, m.sfx); chain(m.verb, m.verbOut, m.muffle); chain(m.voice, m.pre); chain(m.musicIn, m.duck, m.music, m.pre);
@@ -526,6 +530,12 @@ function warmStart(ac, m) {
   lead.delayTime.value = Math.floor(COMP_LAG * sr) / sr; chain(m.pre, lead, early, m.clip);
   early.gain.setValueAtTime(COMP_GAIN, t); early.gain.linearRampToValueAtTime(0, t + 0.04);
   m.limited.gain.setValueAtTime(0, t); m.limited.gain.linearRampToValueAtTime(1, t + 0.04);
+}
+/** Switch the yard reverb on. Its impulse response is the slowest part of starting up, so the live engine does this a
+ *  moment after the gesture that unlocked it and not inside it (until then world sounds are dry). */
+function reverbOn(E) {
+  const sh = shared(E.ac); if (!sh.ir) sh.ir = yardIR(E.ac);
+  E.mix.verb.buffer = sh.ir;
 }
 /** A channel strip: level -> distance low-pass -> pan -> world or clean bus, plus a reverb send. Reused by every voice. */
 function makeStrip(ac, m) {
@@ -708,7 +718,7 @@ function makeAnnouncer() {
 
 // ---------- runtime state ----------
 const S = {
-  E: null, dead: false, hidden: false, wokeAt: -1e9, early: 0, inited: false,
+  E: null, dead: false, tries: 0, triedAt: -1e9, hidden: false, wokeAt: -1e9, early: 0, inited: false,
   now: 0, dt: 0, rnd: makeRng(90210), vo: makeAnnouncer(),
   musicWant: 'none', musicOn: null,
   pend: [],                                   // sounds waiting for their moment: {at, id, o}
@@ -750,12 +760,18 @@ function wake() {
 }
 function boot() {
   const AC = ctor(); let ac = null;
+  S.triedAt = ms();
   try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) { /* iOS only: play with the silent switch on */ }
   try { ac = new AC({ latencyHint: 'interactive' }); } catch (e) { try { ac = new AC(); } catch (e2) { ac = null; } }
   try { if (ac) S.E = makeEngine(ac, cfgNow()); } catch (e) { S.E = null; }
-  if (!S.E) { S.dead = true; if (ac) { try { ac.close(); } catch (e) { /* nothing to close */ } } return; }
+  if (!S.E) {                                 // no audio device right now (a call, another app): the game goes on silent
+    if (++S.tries >= BOOT_TRIES) S.dead = true;
+    if (ac) { try { ac.close(); } catch (e) { /* nothing to close */ } }
+    return;
+  }
   S.wokeAt = ms(); loadPack();
-  setTimeout(() => bake(S.E), 250);
+  setTimeout(() => { try { reverbOn(S.E); } catch (e) { /* the mix stays dry */ } }, 120);
+  setTimeout(() => bake(S.E), 400);
 }
 function onVisibility() {
   S.hidden = document.hidden; S.vo.clear(); S.pend.length = 0;
@@ -887,8 +903,9 @@ function atPlayer(id, sound, o) {
 function actor(e, sound, pos, o) {
   if (e.mine) emit(sound, o); else if (pos) emit(sound, { ...o, x: pos[0], z: pos[2] }); else atPlayer(e.by, sound, o);
 }
-function chirp(rate) {
-  emit('beep', { vol: 0.45, rate, key: 'chirp' }); later(0.11, 'beep', { vol: 0.45, rate: rate * 1.26, key: 'chirp2' });
+/** Two quick notes, like a radio call sign: rising for news (a drop, the zone moving), falling for a time warning. */
+function chirp(rate, step) {
+  emit('beep', { vol: 0.45, rate, key: 'chirp' }); later(0.11, 'beep', { vol: 0.45, rate: rate * step, key: 'chirp2' });
 }
 /** A shot that passes close to my head without hitting me. */
 function whiz(e) {
@@ -987,12 +1004,12 @@ const ON = {
     else emit('shield_break', { x: t.x, z: t.z, vol: e.op === 'die' ? 0.8 : 0.4, rate: e.op === 'die' ? 0.9 : 0.7 });
   },
   drop(e) {
-    if (e.op === 'call') chirp(1.5);
+    if (e.op === 'call') chirp(1.5, RISE);
     else if (e.op === 'land') emit('drop', { x: e.x, z: e.z, vol: 1.1 });
     else if (e.op === 'pick') { if (e.me) emit('pickup', NONE); else emit('pickup', { x: e.x, z: e.z, vol: 0.6, prio: 1 }); }
   },
   zone(e) {
-    if (e.op === 'move') chirp(1.2);
+    if (e.op === 'move') chirp(1.2, RISE);
     else if (e.op === 'cap') emit(e.mine ? 'zone_cap' : 'zone_lost', NONE);
     else if (e.op === 'lost' && e.mine) emit('zone_lost', NONE);
   },
@@ -1006,7 +1023,8 @@ const ON = {
   result(e) { S.verdict = verdict((e && e.result) || G.result); S.verdictAt = S.now + 0.3; },
 };
 
-/** 3-2-1 beeps from the countdown clock, and a quiet tick on each of the last five seconds of a timed match. */
+/** 3-2-1 beeps from the countdown clock; in a timed match a falling chirp at one minute and at ten seconds (the
+ *  moments the host announces, heard even without recorded voice) and a quiet tick on each of the last five seconds. */
 function clocks() {
   if (G.phase === 'countdown') {
     const n = Math.ceil(G.clock.countdown);
@@ -1014,7 +1032,11 @@ function clocks() {
   } else if (G.phase === 'play') {
     const left = G.clock.left, n = Math.ceil(left);
     if (left > S.leftMax) S.leftMax = left;
-    if (n !== S.endN) { S.endN = n; if (n >= 1 && n <= 5 && S.leftMax > 10) emit('beep', { vol: 0.5, rate: 0.75, key: 'tick' }); }
+    if (n === S.endN) return;
+    S.endN = n;
+    if (n >= 1 && n <= 5 && S.leftMax > 10) emit('beep', { vol: 0.5, rate: 0.75, key: 'tick' });
+    else if (n === 60 && S.leftMax > 90) chirp(1.26, 1 / RISE);
+    else if (n === 10 && S.leftMax > 20) chirp(1.5, 1 / RISE);
   }
 }
 /** My footsteps follow the distance I cover; slower while aiming. Only in the yard: in AR my real feet do it. */
@@ -1089,6 +1111,7 @@ function renderMix(seconds, fn, cfg, sampleRate, tap) {
   const OAC = offlineCtor(), sr = sampleRate || 48000;
   if (!OAC) return Promise.reject(new Error('no OfflineAudioContext'));
   const off = new OAC(2, Math.ceil(seconds * sr), sr), E = makeEngine(off, { ...DEFAULT_CFG, ...cfg });
+  reverbOn(E);
   if (tap) { E.mix.master.disconnect(); E.mix[tap].connect(off.destination); }
   fn({ E, play: (id, at, o, sp) => startVoice(E, id, o || NONE, sp || null, at), music: (name, at) => setMusic(E, name, at || 0),
     tick: (until) => tickMusic(E, until, 0) });
@@ -1117,7 +1140,7 @@ export const Sound = {
   /** Create or resume the audio context. Must run inside a user gesture; safe to call on every one. */
   unlock() {
     if (S.dead || !ctor()) return;
-    if (!S.E) boot();
+    if (!S.E) { if (ms() - S.triedAt < BOOT_GAP) return; boot(); }
     wake();
   },
   update(dt, now) {

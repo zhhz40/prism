@@ -384,9 +384,11 @@ const SC = {
     // Put them face to face (test-only teleport of both local players), then the host tags the guest.
     const pair = await a.page.evaluate(() => window.__t.openPair(6));
     s.check('found an open lane for the duel', !!pair, pair);
-    await b.page.evaluate((q2) => { const g = window.__pt.G.self; g.x = q2.x; g.z = q2.z; g.yaw = 180; g.vx = g.vz = 0; }, pair);
-    await a.page.evaluate((q2) => { const g = window.__pt.G.self; g.x = q2.x2; g.z = q2.z2; g.yaw = 0; g.vx = g.vz = 0; }, pair);
-    await sleep(1500);
+    // The host refuses teleports (a record only moves at walking speed), so it places both players itself.
+    const placed = await a.page.evaluate(([q2, id]) => { const H = window.__pt.mods.Host; return [H._place(id, q2.x, q2.z, 180), H._place(window.__pt.G.meId, q2.x2, q2.z2, 0)]; }, [pair, gid]);
+    s.check('host places both players for the duel', placed[0] && placed[1], placed);
+    await until(b.page, (q2) => Math.hypot(window.__pt.G.self.x - q2.x, window.__pt.G.self.z - q2.z) < 0.6, pair, 15000);
+    await sleep(1200);
     const where = await a.page.evaluate((id) => { const q2 = window.__pt.G.players.get(id); return q2 ? [+q2.rx.toFixed(1), +q2.rz.toFixed(1)] : null; }, gid);
     s.check('host sees the guest at the duel spot', where && Math.hypot(where[0] - pair.x, where[1] - pair.z) < 1.5, [where, pair]);
     await a.page.bringToFront();

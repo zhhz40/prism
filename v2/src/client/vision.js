@@ -49,6 +49,7 @@ const V = {
   async start(el) {
     video = el || video;
     if (V.state === 'on') return 'on';
+    if (V.state === 'failed' && V.why === 'slow') return 'failed';   // this phone cannot afford it: do not try again
     if (loading) return loading;
     V.state = 'loading'; V.why = '';
     loading = boot().then(() => { V.state = 'on'; reset(); return 'on'; }, () => fail('load'));

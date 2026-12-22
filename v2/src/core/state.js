@@ -10,7 +10,7 @@ export const G = {
   meId: null,
   now: 0,                 // seconds, performance clock at frame start
   dt: 0,
-  set: { mode: 'ffa', mins: 5, world: 'sim', botCount: 3, botLevel: 2, hit: 'both' },
+  set: { mode: 'ffa', mins: 5, world: 'sim', botCount: 3, botLevel: 2, hit: 'both', space: 'yard' },   // space: room | yard | field (real world)
   clock: { left: 0, countdown: 0 },
   players: new Map(),     // id -> player view (SPEC 4.2)
   self: null,             // local player sim (SPEC 4.3) — created by resetSelf()
@@ -19,7 +19,14 @@ export const G = {
   lobby: { players: [], canStart: false, why: '' },
   result: null,
   input: { mx: 0, mz: 0, lookX: 0, lookY: 0, fire: false, ads: false, reload: false, swap: false, gadget: null, board: false, pause: false, touch: false, locked: false },
-  pose: { ok: false, yaw: 0, pitch: 0, fix: null, acc: 999, heading: null, camera: false, seen: null, anchor: true, err: '' },
+  // The phone as a window (written by Sensors). yaw/pitch/roll: degrees, the pose of the camera picture ON SCREEN
+  // (lag seconds old, so holograms stay glued to the video). heading: yaw when a compass vouches for it, else null.
+  // camAspect: width / height of the camera picture as the player sees it. vision: 'off' | 'loading' | 'on' | 'failed'
+  // (the person detector); seen: true/false = somebody / nobody in the sights, null = not known; box: that person
+  // in stage px {x, y, w, h} or null. moving: the player is walking (true/false, null = not known).
+  // anchor: true = no usable GPS, the player is pinned at the arena origin.
+  pose: { ok: false, yaw: 0, pitch: 0, roll: 0, fix: null, acc: 999, heading: null, camera: false, camAspect: 16 / 9, lag: 0,
+    vision: 'off', seen: null, box: null, moving: null, anchor: true, err: '' },
   net: { code: '', status: 'idle', ping: 0 },
   origin: null,           // {lat, lon} of the arena origin in AR matches
   cfg: null,              // settings (core/store DEFAULT_CFG)

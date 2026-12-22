@@ -1,6 +1,6 @@
 // Sound lab: every synthesized id rendered offline and drawn as a spectrogram with its measured numbers, plus a board
 // to audition the live engine (tiles play, sliders are the cfg mixer, "Firefight" feeds fake bus events).
-//   node tools/shot.cjs demo/audio.demo.js --w 1600 --h 1000 --steps all,weapons,blasts,music,mix
+//   node tools/shot.cjs demo/audio.demo.js --w 1600 --h 1100 --steps all,weapons,blasts,music,mix --touch 0
 // test/e2e/audio.cjs drives window.__audioLab (measurements) and window.__audio (the live module) from this page.
 import { Sound } from '../src/audio/audio.js';
 import { bus } from '../src/core/bus.js';
@@ -58,7 +58,7 @@ function above(x, sr, hz) {
   return { peak, rms: Math.sqrt(sum / Math.max(1, x.length)) };
 }
 const dB = (v) => (v > 1e-9 ? 20 * Math.log10(v) : -180);
-const r1 = (v) => Math.round(v * 10) / 10;
+const r1 = (v) => Math.round(v * 10) / 10, r2 = (v) => Math.round(v * 100) / 100;
 /** Numbers for one rendered buffer. `dur` = designed length: anything after it must be silence. */
 function analyze(buf, dur) {
   const sr = buf.sampleRate, n = buf.length, ch = buf.numberOfChannels, mono = new Float32Array(n);
@@ -131,7 +131,7 @@ const LOUD = { vol: 1, sfx: 1, voice: 1, music: 1 };
 async function warmup(hz, sr) {
   const buf = await lab.mix(1.2, (rig) => {
     const ac = rig.E.ac, o = ac.createOscillator(), g = ac.createGain(); o.frequency.value = hz; g.gain.value = 0.05; o.connect(g); g.connect(rig.E.mix.sfx); o.start(0);
-  }, LOUD, sr), d = buf.getChannelData(0), win = Math.round(sr * 0.005), r2 = (v) => Math.round(v * 100) / 100;
+  }, LOUD, sr), d = buf.getChannelData(0), win = Math.round(sr * 0.005);
   const level = (from) => { let p = 0; for (let i = from; i < from + win; i++) p = Math.max(p, Math.abs(d[i])); return p; }, ref = level(sr);
   const out = { hz, sr, settledDb: r2(dB(ref / 0.05)), lowDb: 0, highDb: -200, at: {} };
   for (let p = Math.round(sr * 0.01); p + win < sr; p += win) { const v = r2(dB(level(p) / ref)); out.lowDb = Math.min(out.lowDb, v); out.highDb = Math.max(out.highDb, v); }
@@ -197,9 +197,9 @@ function tap() {
 }
 function join(parts) { const out = new Float32Array(parts.reduce((n, p) => n + p.length, 0)); let o = 0; for (const p of parts) { out.set(p, o); o += p.length; } return out; }
 function recStart() { if (!tap()) return false; cap.rec = { l: [], r: [] }; return true; }
-/** Stop recording and describe what came out of the speakers: per-channel peak and RMS (dBFS), the quietest 100 ms
- *  (a gap shows up there), onset, centroid, NaN count. */
-function recStop() {
+/** Stop recording and describe what came out of the speakers: per-channel peak and RMS (dBFS), the quietest window of
+ *  `winMs` (a gap shows up there), onset, centroid, NaN count. */
+function recStop(winMs = 100) {
   const rec = cap.rec; cap.rec = null; if (!rec) return null;
   const L = join(rec.l), R = join(rec.r), sr = lab.engine().ac.sampleRate, mono = new Float32Array(L.length);
   let pl = 0, pr = 0, sl = 0, sr2 = 0, nan = 0, first = -1;
@@ -207,7 +207,7 @@ function recStop() {
     const a = Math.abs(L[i]), b = Math.abs(R[i]); if (!Number.isFinite(L[i]) || !Number.isFinite(R[i])) nan++;
     if (a > pl) pl = a; if (b > pr) pr = b; sl += a * a; sr2 += b * b; mono[i] = (L[i] + R[i]) / 2; if (first < 0 && (a > 0.003 || b > 0.003)) first = i;
   }
-  const n = Math.max(1, L.length), tailFrom = Math.max(0, L.length - Math.round(sr * 0.25)), win = Math.round(sr * 0.1); let tail = 0, quiet = Infinity;
+  const n = Math.max(1, L.length), tailFrom = Math.max(0, L.length - Math.round(sr * 0.25)), win = Math.round(sr * winMs / 1000); let tail = 0, quiet = Infinity;
   for (let i = tailFrom; i < L.length; i++) tail = Math.max(tail, Math.abs(L[i]), Math.abs(R[i]));
   for (let p = 0; p + win <= L.length; p += win) { let e = 0; for (let i = p; i < p + win; i++) e += mono[i] * mono[i]; quiet = Math.min(quiet, Math.sqrt(e / win)); }
   return { quietestDb: r1(dB(quiet === Infinity ? 0 : quiet)), seconds: Math.round(n / sr * 100) / 100, peak: Math.round(Math.max(pl, pr) * 1e4) / 1e4, peakL: r1(dB(pl)), peakR: r1(dB(pr)), rmsL: r1(dB(Math.sqrt(sl / n))), rmsR: r1(dB(Math.sqrt(sr2 / n))),
@@ -254,7 +254,7 @@ function heat(v) {
   const a = HEAT[i - 1], b = HEAT[i], t = Math.min(1, Math.max(0, (v - a[0]) / (b[0] - a[0])));
   return [a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, a[3] + (b[3] - a[3]) * t];
 }
-/** Spectrogram (log frequency 40 Hz - 20 kHz, 70 dB range) with the waveform along the bottom. */
+/** Spectrogram (log frequency 40 Hz - 20 kHz, 70 dB range) with the waveform and a time scale along the bottom. */
 function drawSound(cv, x, sr, seconds) {
   const g = cv.getContext('2d'), W = cv.width, H = cv.height, wave = Math.round(H * 0.24), sh = H - wave, img = g.createImageData(W, sh), mag = new Float32Array(N / 2);
   const n = Math.round(seconds * sr), lo = Math.log(40), hi = Math.log(20000);
@@ -274,6 +274,10 @@ function drawSound(cv, x, sr, seconds) {
   }
   g.fillStyle = 'rgba(233,238,228,.55)'; g.font = '10px monospace';
   for (const f of [100, 1000, 10000]) { const y = (hi - Math.log(f)) / (hi - lo) * sh; g.fillRect(0, y, 5, 1); g.fillText(f >= 1000 ? f / 1000 + 'k' : f, 7, y + 3); }
+  if (H < 200) return;                      // the small overview tiles have no room for a time scale
+  const tick = seconds <= 0.6 ? 0.05 : seconds <= 6 ? 0.5 : 5;
+  for (let t = tick; t < seconds - 1e-6; t += tick) g.fillRect(Math.round(t / seconds * W), H - 4, 1, 4);
+  g.textAlign = 'right'; g.fillText(`${r2(seconds)} s · tick ${tick} s`, W - 4, H - 7); g.textAlign = 'left';
 }
 const el = (tag, css, text) => { const e = document.createElement(tag); if (css) e.style.cssText = css; if (text != null) e.textContent = text; return e; };
 const root = el('div', 'position:fixed;inset:0;z-index:100;overflow:auto;background:var(--base);color:var(--ink);font:500 15px var(--ui);padding:14px 18px;-webkit-user-select:none;user-select:none');
@@ -287,34 +291,42 @@ function button(label, fn) {
   const b = el('button', 'font:700 15px var(--ui);letter-spacing:.06em;text-transform:uppercase;padding:9px 14px;min-height:44px;border:1px solid var(--line);border-radius:var(--r);background:var(--panel-solid);color:var(--ink)', label);
   b.addEventListener('click', () => { Sound.unlock(); fn(); }); head.appendChild(b); return b;
 }
+const sliders = el('div', 'display:flex;gap:14px;align-items:center;min-height:44px');    // one group: wraps as a whole
 function slider(key) {
   const wrap = el('label', 'display:flex;align-items:center;gap:6px;font:600 13px var(--mono);color:var(--dim)', key), s = el('input', 'width:90px');
   s.type = 'range'; s.min = 0; s.max = 1; s.step = 0.05; s.value = G.cfg[key];
   s.addEventListener('input', () => { G.cfg[key] = +s.value; bus.emit('cfg', { key, value: +s.value }); });
-  wrap.appendChild(s); head.appendChild(wrap);
+  wrap.appendChild(s); sliders.appendChild(wrap);
 }
+/** Empty the board and lay it out for tiles with w-pixel pictures: as many columns as fit, one narrow column on a phone. */
+function board(w) { body.textContent = ''; body.style.cssText = `display:grid;grid-template-columns:repeat(auto-fill,min(100%,${w + 14}px));gap:8px`; }
 function tile(m, w, h, onPlay) {
-  const t = el('button', 'display:block;text-align:left;padding:6px;border:1px solid var(--line);border-radius:var(--r);background:var(--panel-solid);color:var(--ink)');
-  const cv = el('canvas', 'display:block;width:' + w + 'px;height:' + h + 'px'); cv.width = w; cv.height = h;
-  t.append(el('div', 'font:700 14px var(--mono);margin-bottom:4px', m.label || m.id), cv, el('div', `font:500 11px var(--mono);color:var(--dim);margin-top:4px;max-width:${w}px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis`, m.note));
+  const t = el('button', 'display:block;box-sizing:border-box;width:100%;text-align:left;padding:6px;border:1px solid var(--line);border-radius:var(--r);background:var(--panel-solid);color:var(--ink)');
+  const cv = el('canvas', 'display:block;width:100%;height:auto'); cv.width = w; cv.height = h;
+  t.append(el('div', 'font:700 14px var(--mono);margin-bottom:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis', m.label || m.id), cv,
+    el('div', 'font:500 11px var(--mono);color:var(--dim);margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis', m.note));
   drawSound(cv, m.mono, m.sr || SR, m.span);
   if (onPlay) t.addEventListener('click', () => { Sound.unlock(); onPlay(); });
   return t;
 }
-const note = (m, short) => (short ? `${m.peakDb} dB · ${m.t40.toFixed(2)} s · ${m.centroid} Hz` : `${m.peakDb} dB peak · audible ${m.t40.toFixed(2)} s · energy centroid ${m.centroid} Hz · first 30 ms ${m.attack} Hz`);
-async function grid(ids, w, h, cols) {
-  body.textContent = ''; body.style.cssText = `display:grid;grid-template-columns:repeat(${cols},max-content);gap:8px`;
-  for (const id of ids) { const m = await measure(id); body.appendChild(tile({ ...m, note: note(m, w < 300), span: m.dur }, w, h, () => Sound.play(id))); }
+/** Tile caption. Both centroids are energy-weighted: of the whole sound, and of its first 30 ms (the attack). */
+const note = (m, short) => (short ? `${m.peakDb} dB · ${m.t40.toFixed(2)} s · ${m.centroid} Hz` : `${m.peakDb} dB peak · audible ${m.t40.toFixed(2)} s · centroid ${m.centroid} Hz · first 30 ms ${m.attack} Hz`);
+/** One tile per id. `shared`: all tiles get the time axis of the longest sound, so their lengths can be compared. */
+async function grid(ids, w, h, shared) {
+  const all = []; for (const id of ids) all.push(await measure(id));
+  board(w);
+  const longest = Math.max(...all.map((m) => m.dur));
+  for (const m of all) body.appendChild(tile({ ...m, note: note(m, w < 300), span: shared ? longest : m.dur }, w, h, () => Sound.play(m.id)));
 }
 async function showMusic() {
-  body.textContent = ''; body.style.cssText = 'display:grid;gap:10px';
+  board(1500);
   for (const name of ['menu', 'match']) {
     const m = await musicTest(name, 34);
     body.appendChild(tile({ ...m, label: 'mus_' + name + ' (generated bed, 34 s)', span: 34, note: `at the music bus: ${m.peakDb} dB peak · ${m.rmsDb} dB rms · centroid ${m.centroid} Hz · above 300 Hz ${m.phoneRmsDb} dB rms · half-second level ${m.softestHalfSecondDb} to ${m.loudestHalfSecondDb} dB` }, 1500, 300, () => Sound.music(name)));
   }
 }
 async function showMix() {
-  body.textContent = ''; body.style.cssText = 'display:grid;gap:10px';
+  board(1500);
   const add = async (label, seconds, fn, cfg) => {
     const c = { ...DEFAULT_CFG, ...cfg }, buf = await lab.mix(seconds, fn, c, SR), s = mixStats(buf, c.vol * c.vol), mono = new Float32Array(buf.length), L = buf.getChannelData(0), R = buf.getChannelData(1);
     for (let i = 0; i < mono.length; i++) mono[i] = (L[i] + R[i]) / 2;
@@ -351,6 +363,7 @@ const fight = button('Firefight', () => { sim.on = !sim.on; fight.style.borderCo
 button('Flash me', () => { fakePlayers(); bus.emit('boom', { kind: 'flash', p: [2, 0, -3], r: 8 }); bus.emit('blind', { id: 'me', dur: 2.8, me: true }); });
 button('Low health', () => { fakePlayers(); G.self.hp = G.self.hp < 30 ? 100 : 18; });
 for (const key of ['vol', 'sfx', 'voice', 'music']) slider(key);
+head.appendChild(sliders);
 
 let prev = performance.now();
 function frame(t) {
@@ -367,11 +380,11 @@ window.requestAnimationFrame(frame);
 const WEAPONS4 = ['shot_pulse', 'shot_scatter', 'shot_longshot', 'shot_volt'];
 const BLASTS = ['boom', 'flash', 'rocket', 'strike_siren', 'strike_fall', 'shield_on', 'shield_break', 'drop', 'respawn'];
 window.__step = async (name) => {
-  if (name === 'weapons') await grid(WEAPONS4, 760, 330, 2);
-  else if (name === 'blasts') await grid(BLASTS, 500, 230, 3);
+  if (name === 'weapons') await grid(WEAPONS4, 760, 330, true);
+  else if (name === 'blasts') await grid(BLASTS, 500, 230);
   else if (name === 'music') await showMusic();
   else if (name === 'mix') await showMix();
-  else await grid(lab.ids, 236, 84, 6);
+  else await grid(lab.ids, 236, 84);
 };
 window.__info = () => lab.state();
 window.__step('all').then(() => { window.__ready = true; });

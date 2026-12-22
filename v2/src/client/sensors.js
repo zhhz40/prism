@@ -1,31 +1,37 @@
-// Phone sensors for real-world play (SPEC 6.6) — port of v1 S, startCamera, startGps, startMotion, startVision.
-// Motion sensors -> where the back camera looks (yaw / pitch / roll), rear camera -> #cam, GPS -> where I stand,
-// person detector -> "somebody is in my sights". The result is published once a frame in G.pose (SPEC 4.6);
-// nothing else in G is written. The detector (MediaPipe) is the only thing fetched, lazily, from v1's addresses.
+// Phone sensors for real-world play (SPEC 6.6 + section 11). Motion sensors -> where the back camera looks
+// (yaw / pitch / roll), rear camera -> #cam, GPS -> where I stand, person detector -> "somebody is in my sights".
+// The result is published once a frame in G.pose (SPEC 4.6); nothing else in G is written.
+//
+// What keeps holograms glued to the camera picture:
+//  - the smooth sensor (gyro + accelerometer) drives the pose; the compass only corrects its heading, gently,
+//    so a nervous magnetometer never shakes the picture;
+//  - the camera picture on screen is a few frames old, so the pose that is published is the one the phone had when
+//    that picture was taken (pose.lag seconds ago). Without this, everything virtual swims ahead of the video
+//    whenever the phone turns.
 import { DEG, clamp, wrap360, angDiff, nowS } from '../core/util.js';
-
-const VISION_LIB = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
-const VISION_MODEL = 'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite';
+import { Vision } from './vision.js';
 
 const STEEP_FROM = Math.cos(70 * DEG);    // camera this close to straight up/down: its compass direction fades out ...
 const STEEP_TO = Math.cos(80 * DEG);      // ... and from here on the top of the screen gives the direction
-const CALM = 14, EAGER = 9;               // pose smoothing: 1/s for a still phone, plus 1/s per degree it is behind
-const TOP_EDGE_MIN = 0.3;                 // v1: the top edge needs this much horizontal reach to have a heading
-const NORTH_TAU = 0.25, NORTH_TURN = 30;  // iOS compass correction: seconds when steady, stretched while turning (deg/s)
-const ABS_HOLD = 1;                       // s without a north-referenced event before the other stream takes over
-const HEADING_AGE = 4, HEADING_TURN = 2;  // v1 myHeading: a heading without its compass for 4 s is gone (once the phone turned 2 deg)
-const MOTION_WAIT = 1500;                 // ms prep() gives the motion sensors to send their first reading
-const PAUSE = 0.25;                       // s without frames: the page slept, do not glide from the old pose
-const COARSE = 100;                       // v1: a fix worse than this many metres is not a position
-const FIX_AGE = 12;                       // v1 myFix: s a fix stays "where I am"
-const ACC_MIN = 3, ACC_GUESS = 30;        // v1: metres
+const TOP_EDGE_MIN = 0.3;                 // the top edge needs this much horizontal reach to have a heading
+const NORTH_RATE = 0.8, NORTH_EAGER = 0.15;   // compass correction: 1/s when close, plus 1/s per degree it is off
+const NORTH_TURN = 30;                    // deg/s: a turning phone outruns its compass, so the correction waits
+const NORTH_DEAD = 1;                     // degrees the compass may wander without moving the picture
+const NORTH_SURE = 0.3;                   // s an error has to last before it is believed to be big
+const HEADING_AGE = 4, HEADING_TURN = 2;  // a heading without its compass for 4 s is gone (once the phone turned 2 deg)
+const MOTION_WAIT = 1500, MOTION_DOUBT = 700;   // ms prep() gives the sensors to send a first reading (allowed / refused)
+const TRAIL = 64;                         // pose samples kept: a good second at 60 Hz
+const LAG_GUESS = 0.08, LAG_MIN = 0.03, LAG_MAX = 0.2;   // s between a camera frame being taken and shown
+const FRAME = 1 / 60;                     // s until the frame being drawn now is on the glass
+const WALK_ON = 0.7, WALK_OFF = 0.4;      // m/s2 of shake: walking is well above, a held phone well below
+const COARSE = 100;                       // a fix worse than this many metres is not a position
+const FIX_AGE = 12;                       // s a fix stays "where I am"
+const ACC_MIN = 3, ACC_GUESS = 30;        // metres
 const WALK = 4;                           // m/s a player may be moving: how fast an old position loses its weight
 const ODD_SIGMA = 3, ODD_MAX = 2;         // a fix this far out is a glitch, unless the next ones agree with it
-const GPS_WAIT = 6000;                    // ms prep() waits for the answer to the location question
-const VISION_EVERY = 130;                 // v1: ms between two looks at the camera
-const VISION_STALE = 1.5;                 // v1: s after which the last look says nothing
-const VISION_FAILS = 15;                  // v1: looks that may throw in a row before the detector is given up
-const TURNED_MAX = 512;                   // px, long side of the turned camera frame handed to the detector
+const GPS_WAIT = 6000;                    // ms prep() waits for the answer to the location question ...
+const GPS_SETTLE = 600;                   // ... and for an early refusal when the browser says it will not ask
+const CALM = 14, EAGER = 9;               // ease(): 1/s for a value at rest, plus 1/s per unit it is behind
 const CAM_RETRY = 3;                      // s between attempts to get a lost camera back
 
 const ERR = {
@@ -34,13 +40,14 @@ const ERR = {
   camNone: 'No camera was found on this device.',
   camBusy: 'The camera could not be started. Close other apps that use it, then try again.',
   camLost: 'The camera stopped. Close other apps that use it.',
-  motionDenied: 'Motion sensor access was refused. Try again, or quit the browser and reopen the link.',
+  motionDenied: 'Motion sensor access was refused. On iPhone: Settings > Safari > Motion & Orientation Access, then reload.',
   motionNone: 'No motion sensors were found on this device.',
   gpsDenied: 'Location access was refused. Allow location for this site, then try again.',
   gpsNone: 'This browser cannot share its location.',
   gpsQuiet: 'No location signal yet. Move into the open.',
   gpsCoarse: (m) => 'Location is too coarse (±' + m + ' m). Turn on Precise Location.',
   failed: 'The phone sensors could not be started.',
+  viewer: 'This viewer does not share the camera, motion sensors or location. Open the game in a browser.',
 };
 
 /* ---------------------------------------------------------------- maths (test/unit/sensors.test.mjs) ---------- */
@@ -63,7 +70,7 @@ export function deviceMatrix(alpha, beta, gamma) {
  *       roll: how far the phone is turned clockwise about that line of sight, as the player sees it }.
  *  These are the angles the renderer composes (yaw, then pitch, then roll), right in any holding angle.
  *  A camera pointing almost straight up or down has no compass direction: there the yaw glides over to where the
- *  top of the screen points (v1: "phone lying flat: fall back to its top edge"). */
+ *  top of the screen points. */
 export function cameraPose(alpha, beta, gamma, screenAngle) {
   const m = deviceMatrix(alpha, beta, gamma), t = (screenAngle || 0) * DEG, s = Math.sin(t), c = Math.cos(t);
   const lE = -m[2], lN = -m[5], lU = clamp(-m[8], -1, 1);                               // the back camera looks along the phone's -z
@@ -79,17 +86,10 @@ export function cameraPose(alpha, beta, gamma, screenAngle) {
 }
 
 /** Compass direction (degrees, in the frame of alpha) of the phone's top edge; null when that edge points too close
- *  to straight up or down to have one. iOS reports its compass for this edge (v1 onOri). */
+ *  to straight up or down to have one. iOS reports its compass for this edge. */
 export function topEdgeHeading(alpha, beta) {
   const cB = Math.cos(beta * DEG), a = alpha * DEG;
   return Math.abs(cB) > TOP_EDGE_MIN ? wrap360(Math.atan2(-cB * Math.sin(a), cB * Math.cos(a)) / DEG) : null;
-}
-
-/** Low-pass that keeps a still phone steady and a turning phone immediate: the further the value is behind the
- *  sensor, the faster it follows. turn = true for angles that wrap (degrees). */
-export function ease(from, to, dt, turn) {
-  const d = turn ? angDiff(to, from) : to - from;
-  return from + d * (1 - Math.exp(-dt * (CALM + Math.abs(d) * EAGER)));
 }
 
 /** GPS smoothing: one accuracy-weighted estimate of where the player stands (a Kalman filter with a walking
@@ -106,106 +106,182 @@ export function trackFix(track, lat, lon, acc, t) {
   return { lat: track.lat + k * (lat - track.lat), lon: track.lon + k * (lon - track.lon), var: (1 - k) * spread, at: t, odd: 0 };
 }
 
+/** The last second of camera poses, so the pose of any recent moment can be read back.
+ *  push(t, yaw, pitch, roll) takes angles in degrees (yaw and roll may wrap); at(t, out) writes the pose at time t
+ *  into out {yaw, pitch, roll} — between two samples it is blended, before the first / after the last it holds —
+ *  and returns false while the trail is empty. The yaw it gives is continuous (not wrapped): wrap it yourself. */
+export function makeTrail(size = TRAIL) {
+  const T = new Float64Array(size), Y = new Float64Array(size), P = new Float64Array(size), R = new Float64Array(size);
+  let head = 0, count = 0;
+  return {
+    get count() { return count; },
+    clear() { head = 0; count = 0; },
+    push(t, yaw, pitch, roll) {
+      const last = (head + size - 1) % size;
+      if (count) { yaw = Y[last] + angDiff(yaw, Y[last]); roll = R[last] + angDiff(roll, R[last]); if (t < T[last]) t = T[last]; }
+      T[head] = t; Y[head] = yaw; P[head] = pitch; R[head] = roll;
+      head = (head + 1) % size; if (count < size) count++;
+    },
+    at(t, out) {
+      if (!count) return false;
+      let b = (head + size - 1) % size, a = b;
+      for (let n = 1; n < count && T[a] > t; n++) { b = a; a = (a + size - 1) % size; }
+      const span = T[b] - T[a], k = T[a] >= t ? 0 : span > 1e-6 ? clamp((t - T[a]) / span, 0, 1) : 1;
+      out.yaw = Y[a] + (Y[b] - Y[a]) * k; out.pitch = P[a] + (P[b] - P[a]) * k; out.roll = R[a] + (R[b] - R[a]) * k;
+      return true;
+    },
+  };
+}
+
 /* ---------------------------------------------------------------- the module ---------------------------------- */
 
 const noMotion = () => ({
   on: false, live: false, err: '',
-  yaw: 0, pitch: 0, roll: 0,                 // published (smoothed)
-  toYaw: 0, toPitch: 0, toRoll: 0,           // latest from the sensor
-  north: false,                              // toYaw is a compass direction
-  relYaw: 0, relAt: -9,                      // latest yaw of the stream with an arbitrary zero
-  off: null,                                 // compass yaw minus that relative yaw (v1 S.off), null = not known
-  absAt: -9,                                 // last north-referenced event
-  refAt: -9, refYaw: 0,                      // last time a compass vouched for `off`, and the relative yaw then
+  yaw: 0, pitch: 0, roll: 0,                 // published: the pose of the camera picture on screen
+  relYaw: 0, relAt: -9, rate: 0,             // latest yaw of the smooth stream (arbitrary zero) and how fast it turns (deg/s, signed)
+  northYaw: 0, northAt: -9,                  // latest yaw of the compass-referenced stream
+  northOnly: false,                          // this phone only sends compass-referenced angles: they drive the pose
+  off: null, miss: 0,                        // compass yaw minus smooth yaw (null = not known), and how wrong it has looked lately
+  learnAt: -9,                               // last correction of `off`
+  refAt: -9, refYaw: 0,                      // last time a compass vouched for `off`, and the smooth yaw then
+  turn: 0,                                   // deg/s the phone is turning (smoothed)
+  shake: 0, shakeAt: -9, gravity: 0,         // devicemotion: how hard the phone is being shaken (m/s2)
+  stillAt: -9, walkAt: -9, moving: null,     // ... and what that says about the player's feet
 });
 const wake = (list) => { for (const done of list.splice(0)) done(); };
-const waitFor = (list, ms) => new Promise((done) => { list.push(done); setTimeout(done, ms); });
+/** Resolves when wake(list) is called or after ms, whichever comes first. */
+const waitFor = (list, ms) => new Promise((done) => {
+  const end = () => { clearTimeout(timer); done(); };
+  const timer = setTimeout(() => { const i = list.indexOf(end); if (i >= 0) list.splice(i, 1); done(); }, ms);
+  list.push(end);
+});
+/** Follow a value: the further behind, the faster (rate CALM + EAGER * |error|). The exact solution over dt, so the
+ *  result does not depend on the frame rate. turn = true for angles that wrap (degrees). */
+export function ease(from, to, dt, turn) {
+  const d = turn ? angDiff(to, from) : to - from, q = Math.exp(-CALM * dt);
+  if (!(Math.abs(d) > 0)) return to;
+  return from + d - d * CALM * q / (CALM + EAGER * Math.abs(d) * (1 - q));
+}
 /** iOS only: compass degrees of the top edge, or null when this event has no (calibrated) compass. */
 const iosCompass = (e) => (Number.isFinite(e.webkitCompassHeading) && !(e.webkitCompassAccuracy < 0) ? e.webkitCompassHeading : null);
 const hasWindow = () => typeof window !== 'undefined' && typeof navigator !== 'undefined' && typeof document !== 'undefined';
+/** False when this page is embedded somewhere that forbids the feature (an app's built-in viewer, for one). */
+function allowed(feature) {
+  try { const fp = document.featurePolicy || document.permissionsPolicy; return fp && typeof fp.allowsFeature === 'function' ? !!fp.allowsFeature(feature) : true; } catch (e) { return true; }
+}
 
 /** opts.now: clock in seconds (tests). The game uses the one instance exported below. */
 export function createSensors(opts = {}) {
   const clock = opts.now || nowS;
-  const S = { ctx: null, gen: 0, camera: false, motion: false, gps: false, frameAt: -9 };   // camera/motion/gps: prep() asked for it
-  const M = noMotion(), motionWait = [];
-  const C = { video: null, stream: null, track: null, err: '', opening: null, openGen: -1, retryAt: 0 };
+  const S = { ctx: null, gen: 0, camera: false, motion: false, gps: false, vision: false };   // what prep() was asked for
+  const M = noMotion(), motionWait = [], trail = makeTrail(), T = { yaw: 0, pitch: 0, roll: 0 };
+  const C = { video: null, stream: null, track: null, err: '', opening: null, openGen: -1, retryAt: 0, lag: LAG_GUESS, lagKnown: false, watch: 0 };
   const P = { watch: null, refused: false, track: null, fix: null, err: '', wait: [] };
-  const V = { state: 'off', det: null, timer: 0, run: 0, hit: false, at: -9, fails: 0, canvas: null, pen: null };
 
   /* ---------- motion: where the camera looks ---------- */
 
   function onOrient(e) {
     if (!Number.isFinite(e.alpha) || !Number.isFinite(e.beta) || !Number.isFinite(e.gamma)) return;   // no sensor: one empty event
     const now = clock(), pose = cameraPose(e.alpha, e.beta, e.gamma, S.ctx.View ? S.ctx.View.screenAngle() : 0);
-    if (e.type === 'deviceorientationabsolute' || e.absolute === true) fromNorth(pose, now);
-    else fromStart(pose, e, now);
+    const north = e.type === 'deviceorientationabsolute' || e.absolute === true;
+    if (!north) { fromStart(pose, e, now); return; }
+    const swing = M.northAt >= 0 ? Math.abs(angDiff(pose.yaw, M.northYaw)) / Math.max(0.004, now - M.northAt) : 0;
+    M.northYaw = pose.yaw; M.northAt = now;
+    if (M.relAt < 0) { M.northOnly = true; M.off = 0; M.refAt = now; M.refYaw = pose.yaw; follow(pose, now); return; }
+    // The smooth stream leads and the compass only corrects it. The two are sampled at different moments: carry the
+    // smooth yaw forward to now, and trust the comparison less the faster either of them is turning.
+    const smooth = M.relYaw + clamp(M.rate, -720, 720) * Math.min(0.05, now - M.relAt);
+    learnNorth(angDiff(pose.yaw, smooth), now, Math.max(M.turn, swing));
   }
-  /** Android: angles measured from north. They drive the pose; the relative stream is only kept in step with them. */
-  function fromNorth(pose, now) {
-    if (M.relAt >= 0) M.off = wrap360(pose.yaw - M.relYaw);            // a still phone sends nothing: its last reading is still true
-    M.absAt = M.refAt = now; M.refYaw = M.relYaw;
-    aimAt(pose.yaw, pose, true);
-  }
-  /** Angles measured from wherever the phone pointed when its sensor woke up (iOS always; Android next to the
-   *  north-referenced events). With a compass correction they are a true heading as well. */
+  /** Angles measured from wherever the phone pointed when its sensor woke up: smooth, no compass in them.
+   *  (iOS always; Android next to the north-referenced events.) They drive the pose. */
   function fromStart(pose, e, now) {
-    const turn = Math.abs(angDiff(pose.yaw, M.relYaw)) / Math.max(0.004, now - M.relAt), compass = iosCompass(e);
-    M.relYaw = pose.yaw; M.relAt = now;
-    if (compass != null) learnNorth(compass, e, turn, now);
-    if (now - M.absAt < ABS_HOLD) return;
-    const lost = now - M.refAt > HEADING_AGE && Math.abs(angDiff(pose.yaw, M.refYaw)) > HEADING_TURN;
-    aimAt(M.off == null ? pose.yaw : pose.yaw + M.off, pose, M.off != null && !lost);
-  }
-  /** iOS: the compass tells where the phone's TOP EDGE points, and alpha has an arbitrary zero. The difference of the
-   *  two for that edge turns every relative direction into a compass one (v1 S.off). A turning phone outruns its
-   *  compass, so the correction is taken mostly while the phone is steady. */
-  function learnNorth(compass, e, turn, now) {
-    const top = topEdgeHeading(e.alpha, e.beta);
-    if (top != null) {
-      const off = wrap360(compass - top), dt = clamp(now - M.refAt, 0, 0.2);
-      M.off = M.off == null ? off : wrap360(M.off + angDiff(off, M.off) * (1 - Math.exp(-dt / (NORTH_TAU * (1 + turn / NORTH_TURN)))));
+    if (M.northOnly) {                                                       // the smooth stream showed up late: carry on from the same heading
+      trail.at(now, T); M.off = wrap360(T.yaw - pose.yaw); M.northOnly = false; trail.clear();
+    } else if (M.relAt >= 0) {
+      M.rate = angDiff(pose.yaw, M.relYaw) / Math.max(0.004, now - M.relAt);
+      M.turn += (Math.min(Math.abs(M.rate), 720) - M.turn) * 0.3;
     }
-    if (M.off != null) { M.refAt = now; M.refYaw = M.relYaw; }
+    M.relYaw = pose.yaw; M.relAt = now;
+    const compass = iosCompass(e), top = compass == null ? null : topEdgeHeading(e.alpha, e.beta);
+    if (top != null) learnNorth(angDiff(compass, top), now, Math.max(M.turn, Math.abs(M.rate)));   // iOS: the compass tells where the TOP EDGE points
+    follow(pose, now);
   }
-  function aimAt(yaw, pose, north) {
-    M.toYaw = wrap360(yaw); M.toPitch = pose.pitch; M.toRoll = pose.roll; M.north = north;
+  /** `target` = what a compass says `off` should be right now. Errors that last close fast, small ones gently, a
+   *  single odd reading hardly counts, and a turning phone (which outruns its compass) barely at all. Within the
+   *  dead zone the picture is left alone. */
+  function learnNorth(target, now, turn) {
+    if (M.off == null) { M.off = wrap360(target); M.miss = 0; }
+    else {
+      const err = angDiff(target, M.off), dt = clamp(now - M.learnAt, 0, 0.2);
+      M.miss += (err - M.miss) * (1 - Math.exp(-dt / NORTH_SURE));       // how far off it has been for a while
+      const far = Math.min(Math.abs(err), Math.abs(M.miss));
+      if (Math.abs(err) > NORTH_DEAD) M.off = wrap360(M.off + err * (1 - Math.exp(-dt * (NORTH_RATE + far * NORTH_EAGER) / (1 + turn / NORTH_TURN))));
+    }
+    M.learnAt = M.refAt = now; M.refYaw = M.relYaw;
+  }
+  function follow(pose, now) {
+    trail.push(now, pose.yaw, pose.pitch, pose.roll);
     if (M.live) return;
-    M.live = true; M.err = ''; snap(); wake(motionWait);
+    M.live = true; M.err = ''; wake(motionWait);
   }
-  function snap() { M.yaw = M.toYaw; M.pitch = M.toPitch; M.roll = M.toRoll; }
-  function stepPose(dt, now) {
-    if (!M.live) return;
-    if (now - S.frameAt > PAUSE) { snap(); return; }
-    M.yaw = wrap360(ease(M.yaw, M.toYaw, dt, true)); M.pitch = ease(M.pitch, M.toPitch, dt, false); M.roll = angDiff(ease(M.roll, M.toRoll, dt, true), 0);
+  /** The compass still vouches for the heading (or the phone has not turned since it last did). */
+  const northKnown = (now) => M.off != null && !(now - M.refAt > HEADING_AGE && Math.abs(angDiff(M.relYaw, M.refYaw)) > HEADING_TURN);
+  /** The pose of the camera picture that will be on the glass with the frame being drawn now. */
+  function stepPose(now) {
+    if (!M.live || !trail.at(now + FRAME - (camLive() ? C.lag : 0), T)) return;
+    M.yaw = wrap360(T.yaw + (M.off || 0)); M.pitch = T.pitch; M.roll = angDiff(T.roll, 0);
+  }
+  /** Is the player walking? Steps shake the phone at 1-3 m/s2; a phone held to aim stays far below. */
+  function onShake(e) {
+    const now = clock(), a = e.acceleration;
+    let m = 0;
+    if (a && Number.isFinite(a.x) && Number.isFinite(a.y) && Number.isFinite(a.z)) m = Math.hypot(a.x, a.y, a.z);   // gravity already taken out
+    else {
+      const g = e.accelerationIncludingGravity;
+      if (!g || !Number.isFinite(g.x) || !Number.isFinite(g.y) || !Number.isFinite(g.z)) return;
+      const all = Math.hypot(g.x, g.y, g.z);
+      M.gravity = M.gravity ? M.gravity + (all - M.gravity) * 0.02 : all; m = Math.abs(all - M.gravity);
+    }
+    if (M.shakeAt < 0) { M.stillAt = M.walkAt = now; }
+    M.shake += (Math.min(m, 20) - M.shake) * 0.08; M.shakeAt = now;
+    if (M.shake > WALK_ON) { M.stillAt = now; if (now - M.walkAt > 0.35) M.moving = true; }
+    else if (M.shake < WALK_OFF) { M.walkAt = now; if (now - M.stillAt > 1.1) M.moving = false; }
   }
   /** Called synchronously inside the tap: iOS only shows its question there. Android and desktop never ask. */
   function askMotion() {
-    const D = window.DeviceOrientationEvent;
-    if (M.on || !D || typeof D.requestPermission !== 'function') return 'granted';
-    try { return D.requestPermission(); } catch (e) { return 'denied'; }
+    if (M.on) return 'granted';
+    const ask = (E) => { try { return E && typeof E.requestPermission === 'function' ? E.requestPermission() : 'granted'; } catch (e) { return 'denied'; } };
+    const turn = ask(window.DeviceOrientationEvent), shake = ask(window.DeviceMotionEvent);   // both inside the tap: one question on the phone
+    return Promise.all([turn, shake].map((p) => Promise.resolve(p).catch(() => 'denied'))).then((r) => r[0]);
   }
   function listenMotion() {
     if (M.on) return;
     M.on = true;
     window.addEventListener('deviceorientationabsolute', onOrient);
     window.addEventListener('deviceorientation', onOrient);
+    window.addEventListener('devicemotion', onShake);
   }
-  function stopMotion() {
-    if (M.on) { window.removeEventListener('deviceorientationabsolute', onOrient); window.removeEventListener('deviceorientation', onOrient); }
-    Object.assign(M, noMotion()); wake(motionWait);
+  function unlistenMotion() {
+    if (!M.on) return;
+    window.removeEventListener('deviceorientationabsolute', onOrient);
+    window.removeEventListener('deviceorientation', onOrient);
+    window.removeEventListener('devicemotion', onShake);
+    M.on = false;
   }
+  function stopMotion() { unlistenMotion(); Object.assign(M, noMotion()); trail.clear(); wake(motionWait); }
   async function startMotion(answer, gen) {
     if (!window.DeviceOrientationEvent) { M.err = ERR.motionNone; return; }
     let reply = 'denied';
     try { reply = await answer; } catch (e) { /* asked outside a tap, or refused */ }
     if (gen !== S.gen) return;
-    if (reply !== 'granted') { M.err = ERR.motionDenied; return; }
-    listenMotion();
-    if (!M.live) await waitFor(motionWait, MOTION_WAIT);
-    if (!M.live && gen === S.gen) M.err = ERR.motionNone;
+    listenMotion();                                                    // the readings themselves are the proof, whatever the answer was
+    if (!M.live) await waitFor(motionWait, reply === 'granted' ? MOTION_WAIT : MOTION_DOUBT);
+    if (M.live || gen !== S.gen) return;
+    M.err = reply === 'granted' ? ERR.motionNone : ERR.motionDenied;
+    if (reply !== 'granted') unlistenMotion();                         // the next tap may ask again
   }
-  /** Gyro aim in the training yard (SPEC 6.5) reads G.pose as well, so that setting keeps the motion sensors on. */
+  /** Gyro aim on the training range (SPEC 6.5) reads G.pose as well, so that setting keeps the motion sensors on. */
   const gyroAim = () => !!(S.ctx && S.ctx.G.cfg && S.ctx.G.cfg.gyro);
   function wakeMotion() {
     if (M.on || !(gyroAim() || S.motion) || !window.DeviceOrientationEvent) return;
@@ -229,6 +305,7 @@ export function createSensors(opts = {}) {
   }
   async function openCamera(gen) {
     const video = S.ctx.dom && S.ctx.dom.cam, media = navigator.mediaDevices;
+    if (!allowed('camera')) { C.err = ERR.viewer; return; }
     if (!video || !media || !media.getUserMedia) { C.err = ERR.camNone; return; }
     try {
       const stream = await rearCamera(media);
@@ -237,15 +314,17 @@ export function createSensors(opts = {}) {
     } catch (e) { if (gen === S.gen) C.err = camError(e); }
   }
   async function rearCamera(media) {
-    try { return await media.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false }); }
+    try { return await media.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } }, audio: false }); }
     catch (e) {
-      if (e && (e.name === 'OverconstrainedError' || e.name === 'NotFoundError')) return media.getUserMedia({ video: true, audio: false });   // v1: any camera beats none
+      if (e && (e.name === 'OverconstrainedError' || e.name === 'NotFoundError')) return media.getUserMedia({ video: true, audio: false });   // any camera beats none
       throw e;
     }
   }
   const camError = (e) => {
     const name = e && e.name;
-    return name === 'NotAllowedError' || name === 'SecurityError' ? ERR.camDenied : name === 'NotFoundError' || name === 'OverconstrainedError' ? ERR.camNone : ERR.camBusy;
+    if (name === 'NotAllowedError' || name === 'SecurityError') return ERR.camDenied;
+    if (name === 'NotFoundError' || name === 'OverconstrainedError') return ERR.camNone;
+    return name === 'NotSupportedError' ? ERR.viewer : ERR.camBusy;     // not supported: an embedded browser that cannot even ask
   };
   function attach(video, stream) {
     dropCamera();
@@ -254,15 +333,29 @@ export function createSensors(opts = {}) {
     video.muted = true; video.playsInline = true; video.setAttribute('muted', ''); video.setAttribute('playsinline', '');   // iOS: or it opens full screen
     video.srcObject = stream;
     play(video);
-    try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) { /* iPhone only (v1): keep the game's sound loud while the camera runs */ }
+    watchLag(video);
+    try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) { /* iPhone only: keep the game's sound loud while the camera runs */ }
   }
   function play(video) {
     try { const p = video.play(); if (p && p.catch) p.catch(() => {}); } catch (e) { /* it starts with the first frame anyway */ }
+  }
+  /** Where the browser tells when each camera frame was taken, measure how old the picture on screen is. */
+  function watchLag(video) {
+    const id = ++C.watch;
+    if (typeof video.requestVideoFrameCallback !== 'function') return;
+    const tick = (at, meta) => {
+      if (id !== C.watch || C.video !== video) return;
+      const age = meta && meta.captureTime > 0 && meta.expectedDisplayTime > 0 ? (meta.expectedDisplayTime - meta.captureTime) / 1000 : 0;
+      if (age > 0.01 && age < 0.5) { const to = clamp(age, LAG_MIN, LAG_MAX); C.lag = C.lagKnown ? C.lag + (to - C.lag) * 0.08 : to; C.lagKnown = true; }
+      try { video.requestVideoFrameCallback(tick); } catch (e) { /* the element is gone */ }
+    };
+    try { video.requestVideoFrameCallback(tick); } catch (e) { /* not for this source */ }
   }
   function release(stream) {
     for (const t of stream.getTracks()) { t.removeEventListener('ended', onTrackEnd); t.stop(); }
   }
   function dropCamera() {
+    C.watch++;
     if (C.stream) release(C.stream);
     if (C.video && C.video.srcObject === C.stream) C.video.srcObject = null;
     C.stream = C.track = null;
@@ -281,7 +374,7 @@ export function createSensors(opts = {}) {
   function onShow() {
     if (document.hidden || !S.ctx) return;
     if (!camLive()) reviveCamera();
-    else if (C.video && C.video.paused) play(C.video);                 // v1: the picture stays frozen after a visit to another app
+    else if (C.video && C.video.paused) play(C.video);                 // the picture stays frozen after a visit to another app
   }
 
   /* ---------- location: where I stand ---------- */
@@ -290,7 +383,7 @@ export function createSensors(opts = {}) {
     const c = p && p.coords;
     if (!c || !Number.isFinite(c.latitude) || !Number.isFinite(c.longitude)) return;
     const a = c.accuracy > 0 ? c.accuracy : ACC_GUESS, t = clock(), acc = Math.max(ACC_MIN, a);
-    if (a > COARSE) P.err = ERR.gpsCoarse(Math.round(a));              // v1: a neighbourhood is not a position
+    if (a > COARSE) P.err = ERR.gpsCoarse(Math.round(a));              // a neighbourhood is not a position
     else {
       P.track = trackFix(P.track, c.latitude, c.longitude, acc, t); P.err = '';
       if (P.track.at === t) P.fix = { lat: P.track.lat, lon: P.track.lon, acc, t };
@@ -298,10 +391,12 @@ export function createSensors(opts = {}) {
     wake(P.wait);
   }
   function onFixError(e) {
-    if (e && e.code === 1) { P.refused = true; P.err = ERR.gpsDenied; unwatch(); }   // a refused watch never answers again: the next prep() asks afresh
+    if (e && e.code === 1) refuseGps();
     else if (!P.fix || clock() - P.fix.t > FIX_AGE) P.err = ERR.gpsQuiet;
     wake(P.wait);
   }
+  /** A refused watch never answers again: it is dropped, and the next prep() asks afresh. */
+  function refuseGps() { P.refused = true; P.err = ERR.gpsDenied; unwatch(); }
   function unwatch() {
     if (P.watch != null) { try { navigator.geolocation.clearWatch(P.watch); } catch (e) { /* already gone */ } }
     P.watch = null;
@@ -312,53 +407,31 @@ export function createSensors(opts = {}) {
     try {
       const status = await navigator.permissions.query({ name: 'geolocation' });
       if (status.state === 'granted') return true;
-      status.addEventListener('change', () => wake(P.wait), { once: true });
+      status.addEventListener('change', () => { if (status.state === 'denied') refuseGps(); wake(P.wait); }, { once: true });
     } catch (e) { /* no Permissions API: the first fix or the refusal ends the wait */ }
     return false;
   }
   async function startGps() {
     const geo = navigator.geolocation;
     if (!geo) { P.err = ERR.gpsNone; return; }
+    if (!allowed('geolocation')) { P.err = ERR.viewer; return; }
     if (P.watch == null) {
       P.refused = false; P.err = '';
       try {
-        const id = geo.watchPosition(onFix, onFixError, { enableHighAccuracy: true, maximumAge: 1000, timeout: 15000 });   // v1's settings
+        const id = geo.watchPosition(onFix, onFixError, { enableHighAccuracy: true, maximumAge: 1000, timeout: 15000 });
         if (P.refused) geo.clearWatch(id); else P.watch = id;
       } catch (e) { P.err = ERR.gpsNone; }
     }
-    if (P.watch != null && !P.fix && !P.err && !(await locationGranted())) await waitFor(P.wait, GPS_WAIT);
+    if (P.watch != null && !P.fix && !P.err) await waitFor(P.wait, (await locationGranted()) ? GPS_SETTLE : GPS_WAIT);
   }
 
-  /* ---------- person detector: is somebody in my sights? (v1 V, startVision, visionTick, personInSights) ---------- */
+  /* ---------- person detector: is somebody in my sights? (./vision.js) ---------- */
 
-  /** Tags by camera only exist between people: practice against drones never fetches the detector. */
+  /** Tags by camera only exist between people: practice against drones never fetches the detector.
+   *  It is fetched as soon as a lobby has the camera on, so it is ready when the match starts. */
   function wantVision() {
     const role = S.ctx.G.role;
-    if (V.state === 'off' && camLive() && (role === 'host' || role === 'guest')) startVision();
-  }
-  async function startVision() {
-    const run = ++V.run; V.state = 'loading';
-    try {
-      const lib = await import(VISION_LIB + '/vision_bundle.mjs');
-      const files = await lib.FilesetResolver.forVisionTasks(VISION_LIB + '/wasm');
-      const det = await makeDetector(lib, files);
-      if (run !== V.run) { shut(det); return; }                        // stop() came while the model was loading
-      V.det = det; V.state = 'ready'; V.fails = 0; V.at = -9;
-      V.timer = setInterval(visionTick, VISION_EVERY);
-    } catch (e) { if (run === V.run) V.state = 'failed'; }             // no detector: location decides the tags
-  }
-  async function makeDetector(lib, files) {
-    const make = (delegate) => lib.ObjectDetector.createFromOptions(files, {
-      baseOptions: { modelAssetPath: VISION_MODEL, delegate }, runningMode: 'VIDEO', scoreThreshold: 0.35, categoryAllowlist: ['person'], maxResults: 6,
-    });
-    try { return await make('GPU'); } catch (e) { return make('CPU'); }
-  }
-  const shut = (det) => { try { if (det && det.close) det.close(); } catch (e) { /* already closed */ } };
-  function stopVision() {
-    V.run++;
-    if (V.timer) clearInterval(V.timer);
-    shut(V.det);
-    V.det = null; V.timer = 0; V.state = 'off'; V.hit = false; V.at = -9; V.fails = 0;
+    if (Vision.state === 'off' && camLive() && (S.vision || role === 'host' || role === 'guest')) Vision.start(C.video);
   }
   /** Somebody I could tag is out there and a match is on. */
   function watching() {
@@ -366,37 +439,6 @@ export function createSensors(opts = {}) {
     if (G.phase !== 'play' && G.phase !== 'countdown') return false;
     for (const q of G.players.values()) if (q.foe && !q.bot && !q.isMe) return true;
     return false;
-  }
-  function visionTick() {
-    const video = C.video;
-    if (V.state !== 'ready' || !camLive() || !video || video.readyState < 2 || !video.videoWidth || document.hidden || !watching()) return;
-    try {
-      const frame = S.ctx.View && S.ctx.View.rot ? upright(video) : video;
-      const found = V.det.detectForVideo(frame, performance.now()).detections || [];
-      V.hit = inSights(found, frame === video ? video.videoWidth : frame.width, frame === video ? video.videoHeight : frame.height);
-      V.at = clock(); V.fails = 0;
-    } catch (e) {
-      if (++V.fails > VISION_FAILS) { stopVision(); V.state = 'failed'; }   // v1: a detector that keeps throwing hands over to location-only tags
-    }
-  }
-  /** A portrait page with the stage turned on its side (View.rot): the camera frame arrives lying down, and the
-   *  detector only knows people who stand. Turn the frame the way the player sees it. */
-  function upright(video) {
-    const k = Math.min(1, TURNED_MAX / Math.max(video.videoWidth, video.videoHeight));
-    const w = Math.round(video.videoHeight * k), h = Math.round(video.videoWidth * k);
-    if (!V.canvas) { V.canvas = document.createElement('canvas'); V.pen = V.canvas.getContext('2d', { alpha: false }); }
-    if (V.canvas.width !== w || V.canvas.height !== h) { V.canvas.width = w; V.canvas.height = h; }
-    V.pen.setTransform(0, -k, k, 0, 0, h);                             // the frame's right edge becomes the top
-    V.pen.drawImage(video, 0, 0);
-    return V.canvas;
-  }
-  /** v1 personInSights: is the middle of the picture (the crosshair) on a person? Boxes get a little slack. */
-  function inSights(found, w, h) {
-    const cx = w / 2, cy = h / 2;
-    return found.some((d) => {
-      const b = d.boundingBox;
-      return !!b && cx > b.originX - b.width * 0.12 && cx < b.originX + b.width * 1.12 && cy > b.originY - b.height * 0.06 && cy < b.originY + b.height * 1.06;
-    });
   }
 
   /* ---------- G.pose ---------- */
@@ -406,15 +448,21 @@ export function createSensors(opts = {}) {
     if (S.motion && !M.live && M.err) return M.err;
     return S.gps ? P.err : '';
   }
-  function publish(now) {
-    const p = S.ctx.G.pose, fix = P.fix && now - P.fix.t <= FIX_AGE ? P.fix : null;
+  function publish(now, looking) {
+    const p = S.ctx.G.pose, fix = P.fix && now - P.fix.t <= FIX_AGE ? P.fix : null, cam = camLive(), video = C.video;
     p.ok = M.live;
     if (M.live) { p.yaw = M.yaw; p.pitch = M.pitch; }
     p.roll = M.live ? M.roll : 0;
-    p.heading = M.live && M.north ? M.toYaw : null;
+    p.heading = M.live && northKnown(now) ? M.yaw : null;
+    p.moving = M.on && now - M.shakeAt < 1.5 ? M.moving : null;
     p.fix = fix; p.acc = fix ? fix.acc : 999; p.anchor = !fix;
-    p.camera = camLive();
-    p.seen = V.state === 'ready' && now - V.at <= VISION_STALE ? V.hit : null;
+    p.camera = cam; p.lag = cam ? C.lag : 0;
+    if (cam && video && video.videoWidth > 0 && video.videoHeight > 0) {
+      const r = video.videoWidth / video.videoHeight;
+      p.camAspect = S.ctx.View && S.ctx.View.rot ? 1 / r : r;          // as the player sees it on the stage
+    }
+    const seeing = cam && looking && (Vision.state === 'on' || Vision.force !== null);
+    p.vision = Vision.state; p.seen = seeing ? Vision.seen : null; p.box = seeing ? Vision.box : null;
     p.err = trouble();
   }
   const touchDevice = () => navigator.maxTouchPoints > 0 || 'ontouchstart' in window;   // desktops have the motion event, not the sensor
@@ -433,30 +481,36 @@ export function createSensors(opts = {}) {
     else wakeMotion();
   }
 
+  /** What this device and this page can do, before anything is asked. `embedded`: the page runs inside another
+   *  page (an app's viewer); there the camera is usually forbidden and the player is sent to the real link. */
   function support() {
-    if (!hasWindow()) return { secure: false, camera: false, motion: false, gps: false };
+    if (!hasWindow()) return { secure: false, camera: false, motion: false, gps: false, embedded: false };
+    let embedded = false;
+    try { embedded = window.self !== window.top; } catch (e) { embedded = true; }
     return {
       secure: window.isSecureContext === true,
-      camera: !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia),
-      motion: M.live || (!!window.DeviceOrientationEvent && touchDevice()),
-      gps: !!navigator.geolocation,
+      camera: !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia) && allowed('camera'),
+      motion: M.live || (!!window.DeviceOrientationEvent && touchDevice() && allowed('gyroscope') && allowed('accelerometer')),
+      gps: !!navigator.geolocation && allowed('geolocation'),
+      embedded,
     };
   }
 
-  /** Switch on what is asked for. Call it from a tap. Never throws: what failed is told in `errors`. */
+  /** Switch on what is asked for: {camera, motion, gps, vision}. Call it from a tap. Never throws: what failed is
+   *  told in `errors`. Asking again keeps what is already on. */
   async function prep(want) {
-    const ask = { camera: !!(want && want.camera), motion: !!(want && want.motion), gps: !!(want && want.gps) };
+    const ask = { camera: !!(want && want.camera), motion: !!(want && want.motion), gps: !!(want && want.gps), vision: !!(want && want.vision) };
     if (!S.ctx || !hasWindow()) return { camera: false, motion: false, gps: false, errors: [ERR.failed] };
     const answer = ask.motion ? askMotion() : 'granted';               // FIRST and synchronously: iOS asks only inside the tap itself
     const gen = S.gen;
-    S.camera = S.camera || ask.camera; S.motion = S.motion || ask.motion; S.gps = S.gps || ask.gps;
+    S.camera = S.camera || ask.camera; S.motion = S.motion || ask.motion; S.gps = S.gps || ask.gps; S.vision = S.vision || ask.vision;
     try {
       if (window.isSecureContext !== true) refuseAll(ask);
       else {
         if (ask.motion) await startMotion(answer, gen);
         if (ask.camera && gen === S.gen) await startCamera();
         if (ask.gps && gen === S.gen) await startGps();
-        if (V.state === 'failed') V.state = 'off';                     // a detector that could not be fetched gets another chance
+        if (gen === S.gen && camLive() && Vision.state === 'failed' && (S.vision || S.ctx.G.role === 'host' || S.ctx.G.role === 'guest')) Vision.start(C.video);   // another chance
         if (gen === S.gen) wantVision();
       }
     } catch (e) { return report(ask, [ERR.failed]); }
@@ -473,24 +527,26 @@ export function createSensors(opts = {}) {
     if (ask.camera && !out.camera) add(C.err || ERR.camBusy);
     if (ask.motion && !out.motion) add(M.err || ERR.motionNone);
     if (ask.gps && !out.gps) add(P.err || ERR.gpsNone);
-    publish(clock());
+    stepPose(clock()); publish(clock(), false);
     return out;
   }
 
   /** Leave the real world: camera, location and the detector are released. */
   function stop() {
-    S.gen++; S.camera = S.motion = S.gps = false;
+    S.gen++; S.camera = S.motion = S.gps = S.vision = false;
     if (!S.ctx || !hasWindow()) return;
-    stopVision(); dropCamera(); C.err = ''; stopGps();
+    Vision.stop(); dropCamera(); C.err = ''; stopGps();
     if (!gyroAim()) stopMotion();
-    publish(clock());
+    publish(clock(), false);
   }
 
   function update(dt, now) {
     if (!S.ctx) return;
-    stepPose(dt, now); S.frameAt = now;
+    stepPose(now);
     wantVision();
-    publish(now);
+    const looking = watching();
+    if (looking) Vision.update(clock(), (S.ctx.R && S.ctx.R.camZoom) || 1);
+    publish(now, looking);
   }
 
   return { init, support, prep, stop, update };

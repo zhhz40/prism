@@ -424,3 +424,111 @@ Numbers on the wire: positions 2 decimals, angles 1 decimal.
 hostTick, pub, hostDrop, needFix, fresh, okPos` host rules · `resolveVictim, tryFire, useItem, reload` client ·
 `S, startCamera, startGps, onOri, startMotion, myFix, myHeading` sensors · `V, startVision, visionTick,
 personInSights` person detector (MediaPipe ObjectDetector, lazy import) · `sfx, tone, noise` synth ideas.
+
+## 11. Direction change from the owner (after the first build) — this section overrides anything above it
+
+> "We don't need the box and containers for cover as the real life things will be the cover."
+
+Prism Tag is **real-world laser tag**. The camera is the view, the phone is the blaster, friends join with a code,
+and real walls, cars and trees are the cover. Everything virtual that looked like cover is gone.
+
+### 11.1 Worlds
+- `ar` is the game. The UI calls it **Real world**. It is the default wherever a phone has a camera and motion
+  sensors: `Flow.defaultWorld()`; `Flow.practice()` and `Flow.host()` use it when no world is given.
+- `sim` is only the **Training range**: an open, flat, fenced 64 x 44 m range for devices without a camera or motion
+  sensors (desktop, in-app previews) and for friends who are not in the same place. It is never the default on a
+  phone that can run the camera and nothing in the UI presents it as the main way to play.
+- `ARENA.boxes` is empty and stays empty: no containers, crates, barriers, walls, sandbags, towers, plywood — and
+  no scenery that looks like any of them, in either world. The perimeter fence is the only solid on the range, so
+  `Arena.los/canSee` are true everywhere on it and `findCover` returns null. Tests that relied on the old layout are
+  rewritten for the open range.
+- The words "Foundry Yard", "yard" (as the arena), "container" and virtual "cover" leave the UI and the comments.
+
+### 11.2 Real cover
+- People: the default hit mode `both` = compass + GPS choose which player, and the camera must see a person in the
+  sights (`G.pose.seen === true`). `seen === false` = no tag: that is how a real wall protects you. The person
+  detector starts automatically (in the lobby, so it is ready at "Go") for every real-world match with more than one
+  human. Its state is `G.pose.vision`: 'off' | 'loading' | 'on' | 'failed'. When it cannot run, the lobby and the HUD
+  say plainly that tags fall back to compass + GPS and real cover will not block.
+- The detector looks where the player aims: it checks the middle of the picture at two scales (whole frame, and a
+  centre crop for people far away), a few times a second, with a short hold so `seen` does not flicker.
+- Drones are holograms. A camera overlay has no depth, so real things cannot block them. How to play says so in
+  one line. You beat drones by moving, shielding and out-shooting them, not by hiding.
+
+### 11.3 The real-world view is the main view — quality bar
+- Registration: drones, markers, tracers and effects stay glued to the world while the phone pans, tilts and rolls.
+  The camera picture is late (roughly 50-120 ms), sensors are not: `Sensors` keeps a short pose history and publishes
+  the pose **the displayed video frame was captured with** (`requestVideoFrameCallback` capture time where the
+  browser gives it, else 70 ms; `G.pose.lag` seconds). Aim and overlay both use that pose.
+- The virtual camera IS the phone camera. In the real world nothing moves the 3D camera except the phone: no
+  recoil on yaw/pitch (`kickYaw/kickPitch` stay 0 — the aim is exactly the middle of the picture; recoil shows in
+  the blaster model, the spread and the crosshair), no explosion shake on the world camera (flash, HUD jolt and
+  haptics instead), no pull-back when downed (a HUD treatment instead).
+- Aiming down sights in the real world is a digital zoom of both layers: `#cam` is scaled about its centre by the
+  weapon zoom (eased with `G.self.ads`) and the 3D field of view narrows by the same factor, so overlays stay glued.
+- Smooth and true: orientation = the smooth relative sensor (gyro + accelerometer) with its yaw slowly corrected
+  toward the absolute compass (Android `deviceorientationabsolute`, iOS `webkitCompassHeading`) — never the raw
+  magnetometer heading frame by frame. `G.pose.heading` is null when no absolute source exists.
+- Standing still is still: GPS noise must not make the world swim. `G.pose.moving` (accelerometer step energy:
+  true | false | null) tells `Client` to hold position while standing and follow the GPS smoothly while walking.
+  In anchor mode (no GPS, e.g. solo practice) the player is pinned at the origin.
+- Field of view: the 3D camera's horizontal fov is `cfg.arFov` corrected for how `#cam` is cropped to the screen
+  (`object-fit: cover`; `G.pose.camAspect` = picture width / height as held in landscape).
+- Virtual things sit in the picture: scene light follows the camera image (brightness and tint sampled a few times
+  a second from a tiny canvas — never read pixels every frame), a soft shadow under each hovering thing on the
+  assumed ground (`EYE` below the phone), a little grain over both layers. No sky, no ground, no fog.
+- **Nothing virtual pretends to stand on the real floor.** The floor height is a guess, so in the real world:
+  drones are *hover rigs* (the drone's torso and head on a thruster instead of legs, floating and bobbing — the same
+  hit volumes as on the range), turrets hover, supply drops are glowing pods that hang at chest height, the zone is
+  a tall light column with a soft ring. Real people are never drawn as bodies: a friend or foe who is a real person
+  is one HUD marker (name, team colour, health, metres) at their GPS position, drawn by `Hud`.
+- Readable over anything: the camera may show a white wall in sunlight or a dark room. HUD text sits on dark plates
+  or carries an outline, the crosshair has a dark edge, additive glows get a dark core or outline so tracers and
+  hit sparks survive a bright background.
+- Turning is the game: threats outside the picture get edge arrows (and their sound is placed in stereo), because
+  the player has to turn their body to face them.
+- The training range keeps the dusk look (sky, wet asphalt, painted lanes, floodlights, fence, far skyline) but is
+  open ground: scenery stands outside the fence and never reads as something to hide behind. Drones walk there.
+
+### 11.4 Play space
+- `set.space` = 'room' | 'yard' | 'field' (`C.SPACES`, `C.spaceOf(set)`; default `cfg.arSpace`, 'yard'). It sets how
+  far away drones spawn and roam, where zones and supply pods appear, and the distance drones like to fight at.
+  The host validates it like the other settings; it only matters in the real world.
+- `Arena.pickSpawn('ar', team, foes, rng, centre, { near, far, facing, arc })`: most drones arrive in the arc the
+  player is facing, never closer than `near`.
+
+### 11.5 Permissions (must work on a real iPhone and Android phone)
+- One tap on a real button starts everything. iOS only grants motion from inside the tap:
+  `DeviceOrientationEvent.requestPermission()` (and `DeviceMotionEvent.requestPermission()`) are called **first and
+  synchronously in `Sensors.prep()`**, before any `await`; then the camera; then location (friends only).
+- Camera: rear camera, 16:9, `playsinline muted autoplay`. Every refusal has a human explanation and a retry, and
+  "Play on the training range" is always offered as the way on.
+- `Sensors.support()` reports `camera: false` when the page is not allowed to use it (insecure origin, or an
+  embedded viewer whose permissions policy blocks it), so the UI can show the phone link `C.PLAY_URL` + a QR code
+  instead of a button that cannot work.
+- First real-world start shows a short safety note once (`cfg.arSafety`): look up, mind roads, stairs and people.
+
+### 11.6 Module deltas
+- core (done by the orchestrator): `ARENA.boxes = []`, `ARENA.name = 'Training Range'`, `Flow.defaultWorld()`,
+  `C.PLAY_URL`, `C.SPACES/spaceOf`, `set.space`, `cfg.arSpace`, `cfg.arSafety`, new `G.pose` fields (`roll, lag,
+  moving, vision, camAspect`), `Arena.pickSpawn` ring.
+- Engine/Arena3D: delete every cover prop and its textures; open range (11.3); real-world compositing: fov crop
+  correction, ADS zoom of `#cam`, light from the camera image (`R.light = {lum, r, g, b}` for other modules), shadow
+  catcher, grain; no camera shake/kick/pull-back in the real world.
+- Sensors: video-latency pose, compass-corrected relative orientation, `pose.moving`, detector (11.2) + `vision`,
+  permission order (11.5), `support()`, `camAspect`.
+- Bots: the real world is their main stage — spawn through the ring (11.4), strafe and advance in readable arcs,
+  keep the space's fight distance, never stack, never sit inside a human, announce flankers; fair for someone who
+  turns their whole body to aim. On the range: open-ground tactics, nothing depends on cover.
+- Host/Client: `set.space`; no aim kick in the real world; hold position while standing; tests move to the open
+  range. Real-world matches default to `both`.
+- Actors: hover rig for drones in the real world, no bodies for real people, readable over any background.
+- Props/Fx: hovering turret, glowing supply pod, zone light column; effects readable on bright backgrounds;
+  nothing leaves decals on boxes that no longer exist; no world-camera shake in the real world.
+- Viewmodel: lit by `R.light` in the real world so the blaster belongs in the picture.
+- Screens: Real world first — home copy, practice setup and lobby preselect it; play-space choice; one tap asks
+  for camera + motion (+ location with friends); the safety note; where the camera cannot work, the phone link
+  with a QR code; How to play explains real cover in three short lines.
+- HUD: no move stick in the real world; camera-check chip (`pose.vision`) in matches with people; markers for real
+  people; edge arrows for threats outside the picture; a lock cue on the crosshair when the camera sees a person in
+  the sights and the game knows who it is (name + metres) — "this trigger pull will count".
