@@ -1,0 +1,54 @@
+/* Prism Tag v2 — tokens and page frame. READ-ONLY for module authors (hud.css / screens.css are yours).
+   Inside #stage: never use vw/vh/env() or orientation media queries. Use var(--vw) / var(--vh) (1% of the stage),
+   var(--sa-t|r|b|l) for safe areas, and the stage classes .portrait .compact .narrow .rot90 plus [data-phase]. */
+:root {
+  color-scheme: dark;
+  --base: #0b0e0c;            /* night asphalt */
+  --base-2: #131813;
+  --panel: rgba(12, 16, 13, .86);
+  --panel-solid: #121712;
+  --line: rgba(226, 234, 220, .18);
+  --ink: #e9eee4;             /* stencil paint white */
+  --dim: #9aa695;
+  --hot: #ff6b1a;             /* signal orange: the one loud colour */
+  --ember: #ff7a2e;
+  --frost: #3cc8ff;
+  --hostile: #ff4a3d;
+  --ok: #7be36b;
+  --bad: #ff3b4e;
+  --warn: #f2c200;            /* hazard yellow, used for stripes and warnings only */
+  --display: "Big Shoulders Stencil Display", "Saira Stencil One", "Arial Narrow", Impact, sans-serif;
+  --ui: "Barlow Condensed", "Arial Narrow", "Helvetica Neue", Arial, sans-serif;
+  --mono: "Chivo Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --r: 3px;                   /* corners stay tight: stamped metal, not bubbles */
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body {
+  height: 100%; background: var(--base); color: var(--ink); font-family: var(--ui); font-size: 17px; line-height: 1.25;
+  overflow: hidden; overscroll-behavior: none; -webkit-user-select: none; user-select: none;
+  -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; -webkit-text-size-adjust: 100%;
+}
+button, input, select { font: inherit; color: inherit; }
+button { background: none; border: 0; cursor: pointer; touch-action: manipulation; }
+button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--hot); outline-offset: 2px; }
+input { -webkit-user-select: text; user-select: text; }
+
+#cam { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: cover; display: none; background: #000; }
+body.ar #cam { display: block; }
+#stage {
+  position: fixed; left: 0; top: 0; width: 100%; height: 100%; transform-origin: 0 0; overflow: hidden;
+  --vw: 1vw; --vh: 1vh;
+  --sa-t: env(safe-area-inset-top, 0px); --sa-r: env(safe-area-inset-right, 0px);
+  --sa-b: env(safe-area-inset-bottom, 0px); --sa-l: env(safe-area-inset-left, 0px);
+}
+#stage.rot90 {
+  --sa-l: env(safe-area-inset-top, 0px); --sa-t: env(safe-area-inset-right, 0px);
+  --sa-r: env(safe-area-inset-bottom, 0px); --sa-b: env(safe-area-inset-left, 0px);
+}
+#gl { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; outline: none; }
+#hud, #screens, #toasts { position: absolute; inset: 0; }
+#hud { display: none; pointer-events: none; touch-action: none; }
+#stage[data-phase="countdown"] #hud, #stage[data-phase="play"] #hud { display: block; }
+#screens { pointer-events: none; }
+#toasts { pointer-events: none; z-index: 60; }
+@media (prefers-reduced-motion: reduce) { * { animation-duration: .01ms !important; transition-duration: .01ms !important; } }

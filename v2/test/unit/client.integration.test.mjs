@@ -1,0 +1,553 @@
+// Client against the real Net loopback, Host and Bots, wired the way main.js and Flow wire them (no DOM, fake clock).
+// node --test test/unit/client.integration.test.mjs
+// The drones play for real, so the assertions are invariants of the protocol and of G, not exact scores.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as C from '../../src/core/const.js';
+import * as Arena from '../../src/core/arena.js';
+import * as U from '../../src/core/util.js';
+import { bus } from '../../src/core/bus.js';
+import { G, resetSelf, resetMatch, setPhase } from '../../src/core/state.js';
+import { DEFAULT_CFG, newProfile, Store } from '../../src/core/store.js';
+import { createNet } from '../../src/net/net.js';
+import { Host } from '../../src/host/host.js';
+import { Bots } from '../../src/host/bots.js';
+import { Client, matchOutcome, matchXp } from '../../src/client/client.js';
+
+const { EYE, RULES, WEAPONS, GADGETS, XP, LINES, MODES } = C;
+const near = (a, b, eps, msg = '') => assert.ok(Math.abs(a - b) <= eps, `${msg} expected ${b} +/- ${eps}, got ${a}`);
+
+// ------------------------------------------------------------------------------------------------ the rig
+const Net = createNet();
+const left = [], inbox = [], outbox = [], log = [];
+const Flow = { leave: (why) => left.push(why) };
+const ctx = { G, bus, C, Arena, U, Flow, mods: { Net, Host, Bots, Client, Flow, Input: { rumble() {} } }, query: new URLSearchParams('local=1&seed=' + (process.env.PT_SEED || 11)) };
+Net.init(ctx); Host.init(ctx);
+Net.onHost = (id, msg) => { if (id === Net.id) outbox.push(msg); Host.onMessage(id, msg); };
+Net.onClient = (msg) => { inbox.push(msg); Client.onMessage(msg); };
+Net.onPeer = (id, what) => Host.onPeer(id, what);
+Net.hello = () => Client.hello();
+Net.onStatus = (status) => { G.net.status = status; };
+
+/** Every Client bus event with the exact field list of SPEC section 5. */
+const SHAPES = {
+  shot: 'by,w,o,d,len,pellet,mine,hit', hitconfirm: 'to,zone,dmg,kill,head', damage: 'to,by,amt,src,zone,hp,absorbed,me,mine,fromYaw',
+  kill: 'by,to,src,head,streak,assists,first,mine,me,byName,toName', streak: 'n,label,line', spawn: 'id,x,z,yaw,me',
+  reload: 'by,w,dur,mine', swap: 'by,w,mine', dry: '', gadget: 'by,g,from,to,dur,d,speed,maxT,mine', boom: 'kind,p,r', blind: 'id,dur,me',
+  turret: 'op,id,to,hit', drop: 'op,id,kind,x,z,eta,by,me', zone: 'op,team,x,z,mine', wave: 'n,count', say: 'line,text', energy: 'amt,why',
+  result: 'result', toast: 'text,kind', phase: 'from,to',
+};
+const misshapen = [];
+for (const name of Object.keys(SHAPES)) bus.on(name, (e) => {
+  log.push({ name, t: G.now, e });
+  if (Object.keys(e).join(',') !== SHAPES[name] && misshapen.length < 5) misshapen.push(name + ' {' + Object.keys(e).join(',') + '}');
+});
+const got = (name) => log.filter((x) => x.name === name).map((x) => x.e);
+const sent = (t) => outbox.filter((m) => m.t === t);
+
+let T = 100;
+/** One frame in main.js order; the flush stands in for the microtask that delivers loopback messages after it. */
+function frame(dt = 1 / 60) {
+  T += dt; G.now = T; G.dt = dt;
+  Net.update(T);
+  Client.update(dt, T);
+  if (Host.active) Host.update(T);
+  Net.flush();
+  const inp = G.input; inp.lookX = 0; inp.lookY = 0; inp.reload = false; inp.swap = false; inp.gadget = null;
+}
+/** Run for a while; `each` runs before every frame and stops the run by returning false. */
+function run(sec, each = null) {
+  const n = Math.round(sec * 60);
+  for (let i = 0; i < n; i++) { if (each && each() === false) return false; frame(); }
+  return true;
+}
+const hands = () => { const inp = G.input; inp.mx = 0; inp.mz = 0; inp.fire = false; inp.ads = false; };
+
+function resetSession(o = {}) {
+  if (Host.active) Host.close();
+  Net.close();
+  if (G.phase !== 'home') setPhase('home');
+  resetMatch();
+  G.cfg = { ...DEFAULT_CFG, aimAssist: false, ...o.cfg };
+  G.profile = { ...newProfile(), name: 'Ada', ...o.profile }; G.profile.cfg = G.cfg;
+  resetSelf(G.profile.slots);
+  G.role = null; G.meId = null; G.world = 'sim'; G.origin = null; G.paused = false; G.lobby = { players: [], canStart: false, why: '' };
+  G.input = { mx: 0, mz: 0, lookX: 0, lookY: 0, fire: false, ads: false, reload: false, swap: false, gadget: null, board: false, pause: false, touch: false, locked: false };
+  G.pose = { ok: false, yaw: 0, pitch: 0, roll: 0, heading: null, fix: null, acc: 999, camera: false, seen: null, anchor: true, err: '', ...o.pose };
+  Store.set('profile', null);
+  Client.init(ctx);
+  log.length = 0; inbox.length = 0; outbox.length = 0; left.length = 0; misshapen.length = 0; behind.clear();
+}
+/** Flow.practice */
+async function practice(set, o) {
+  resetSession(o);
+  await Net.solo(); G.role = 'solo';
+  Host.open({ mode: 'ffa', mins: 5, world: 'sim', botCount: 3, botLevel: 2, hit: 'both', ...set });
+  Net.send(Client.hello()); Net.flush();
+  Host.start(); Net.flush();
+}
+/** Flow.host */
+async function hostLobby(set, o) {
+  resetSession(o);
+  const code = await Net.host();
+  G.role = 'host'; G.net.code = code;
+  Host.open({ mode: 'team', mins: 5, world: 'sim', botCount: 0, botLevel: 2, hit: 'both', ...set });
+  Net.send(Client.hello()); Net.flush();
+  return code;
+}
+test.after(() => { if (Host.active) Host.close(); Net.close(); });
+
+const rec = (id = G.meId) => Host.H.players.get(id);
+const foes = () => [...G.players.values()].filter((v) => v.foe && v.alive && !v.isMe);
+/** Turn towards a point at a human rate; returns the aim error left (degrees). */
+function turnTo(x, z, y = 1.1, rate = 420) {
+  const s = G.self, d = U.dist2(s.x, s.z, x, z), dt = 1 / 60;
+  const dy = U.angDiff(U.bearing(s.x, s.z, x, z), s.yaw), dp = Math.atan2(y - EYE, Math.max(0.5, d)) / U.DEG - s.pitch;
+  G.input.lookX = U.clamp(dy, -rate * dt, rate * dt); G.input.lookY = U.clamp(dp, -rate * dt, rate * dt);
+  return Math.abs(dy) + Math.abs(dp);
+}
+/** Push the stick along the walkable route to a point. */
+function walkTo(x, z) {
+  const s = G.self, p = Arena.findPath(G.world, s.x, s.z, x, z)[0] || { x, z }, rel = U.angDiff(U.bearing(s.x, s.z, p.x, p.z), s.yaw) * U.DEG;
+  G.input.mz = Math.cos(rel); G.input.mx = Math.sin(rel);
+}
+/** A plain player: go to the nearest opponent, face them, hold the trigger while on target, strafe a little. */
+function autoplay() {
+  const s = G.self;
+  hands();
+  if (!s.alive || G.phase !== 'play') return;
+  let best = null, bd = Infinity;
+  for (const v of foes()) { const d = U.dist2(s.x, s.z, v.rx, v.rz); if (d < bd) { bd = d; best = v; } }
+  if (!best) return;
+  if (!Arena.canSee('sim', s.x, s.z, best.rx, best.rz) || bd > WEAPONS[s.weapon].range * 0.8) { walkTo(best.rx, best.rz); turnTo(best.rx, best.rz, 1.1, 240); return; }
+  const off = turnTo(best.rx, best.rz);
+  G.input.mx = Math.sin(T * 1.3) > 0 ? 0.6 : -0.6;
+  G.input.fire = off < 2.5;
+}
+const finite = (o, keys) => keys.every((k) => Number.isFinite(o[k]));
+
+/** The host acts on a message when it arrives but tells everyone at its next tick: allow that long to catch up. */
+const behind = new Map();
+function soon(key, ok, what) {
+  if (ok) { behind.delete(key); return; }
+  if (!behind.has(key)) behind.set(key, T);
+  assert.ok(T - behind.get(key) < 0.25, what);
+}
+/** What must hold after every frame of a sim match: my state is the host's state, and nothing is NaN. */
+function inStep(where) {
+  const s = G.self, r = rec(), v = G.players.get(G.meId);
+  assert.ok(finite(s, ['x', 'z', 'yaw', 'pitch', 'vx', 'vz', 'speed', 'hp', 'shield', 'overcharge', 'spread', 'kickPitch', 'kickYaw', 'ads', 'energy', 'nextFire', 'reloadUntil', 'respawnAt']), where + ': G.self has a non-number');
+  assert.ok(s.pitch >= -80 && s.pitch <= 80 && s.yaw >= 0 && s.yaw < 360, where + ': view angles in range');
+  for (const id of s.slots) assert.ok(s.ammo[id] >= 0 && s.ammo[id] <= WEAPONS[id].mag, where + ': ammo within the magazine');
+  soon('alive', s.alive === r.alive, where + ': alive agrees with the host');
+  soon('hp', s.hp === (r.alive ? Math.ceil(r.hp) : 0), where + `: hp agrees with the host (${s.hp} / ${r.hp})`);
+  soon('lives', s.lives === r.lives, where + ': lives agree with the host');
+  if (s.alive && T - v.spawnedAt > 0.5) assert.ok(U.dist2(s.x, s.z, r.x, r.z) < 2, where + ': the host has me where I am');
+  assert.ok(v && v.isMe && v.rx === s.x && v.rz === s.z && v.ryaw === s.yaw && v.hp === s.hp && v.alive === s.alive, where + ': my player view mirrors G.self');
+  for (const o of G.players.values()) {
+    assert.ok(finite(o, ['x', 'z', 'rx', 'rz', 'ryaw', 'rpitch', 'speed', 'hp']), where + ': view of ' + o.id + ' has a non-number');
+    const h = rec(o.id);
+    if (h && !o.isMe) soon(o.id, o.alive === h.alive && o.hp === (h.alive ? Math.ceil(h.hp) : 0), where + ': ' + o.id + ' alive and hp agree with the host');
+    if (h && !o.isMe && o.alive && T - o.spawnedAt > 0.5) assert.ok(U.dist2(o.rx, o.rz, h.x, h.z) < 2.5, where + ': ' + o.id + ' is drawn near where the host has them');
+  }
+}
+
+// ------------------------------------------------------------------------------------------------ practice
+test('practice: hello, welcome and straight into the countdown; the host follows my pose', async () => {
+  await practice({ mode: 'ffa', mins: 1, botCount: 3 });
+  assert.equal(G.meId, Net.id); assert.equal(G.phase, 'countdown'); assert.deepEqual(got('phase'), [{ from: 'home', to: 'countdown' }], 'practice never shows a lobby');
+  assert.equal(G.players.size, 4); assert.equal(foes().length, 3, 'every drone is an opponent in free for all');
+  assert.equal(G.world, 'sim'); assert.equal(G.clock.countdown, RULES.countdown); assert.equal(G.clock.left, 60);
+  const hello = sent('hello')[0];
+  assert.deepEqual(Object.keys(hello), ['t', 'pid', 'name', 'ver', 'slots', 'skin', 'level']); assert.equal(rec().name, 'Ada'); assert.deepEqual(rec().slots, G.self.slots);
+  const s = G.self, x0 = s.x, z0 = s.z;
+  near(s.x, rec().x, 0.006); near(s.z, rec().z, 0.006); near(s.yaw, rec().yaw, 0.06, 'placed on the spawn the host chose');
+  assert.equal(Arena.blocked('sim', s.x, s.z), false);
+  // the countdown: frozen feet, free look, the numbers called once each, GO on the dot
+  G.input.mz = 1; G.input.fire = true; G.input.lookX = 0.5;
+  run(RULES.countdown - 0.1, () => { G.input.lookX = 0.5; });
+  assert.equal(G.phase, 'countdown'); assert.equal(s.x, x0); assert.equal(s.z, z0); assert.equal(sent('fire').length, 0); assert.ok(Math.abs(U.angDiff(s.yaw, rec().yaw)) < 2, 'the host sees me look around');
+  run(0.3); hands();
+  assert.equal(G.phase, 'play'); assert.deepEqual(got('say').map((e) => e.line), ['three', 'two', 'one', 'go']);
+  near(got('say').pop() && log.find((x) => x.name === 'say' && x.e.line === 'go').t - 100, RULES.countdown, 0.1, 'GO');
+  near(G.clock.left, 60, 0.3);
+  // walking: the host record keeps up, tick by tick
+  const before = sent('in').length;
+  run(2, () => { const f = foes()[0]; walkTo(f.rx, f.rz); inStep('walking'); });
+  hands();
+  assert.ok(U.dist2(s.x, s.z, x0, z0) > 4, 'I moved'); near(sent('in').length - before, 2 * C.TICK_HZ, 2, 'pose reports at the tick rate');
+  assert.deepEqual(Object.keys(sent('in').pop()), ['t', 'x', 'z', 'yaw', 'pitch', 'w', 'ads', 'fix', 'acc', 'seen']);
+  assert.deepEqual(misshapen, []); assert.deepEqual(left, []);
+});
+
+test('practice (free for all): a played match stays in step with the host and pays XP exactly once', async () => {
+  await practice({ mode: 'ffa', mins: 0.75, botCount: 3, botLevel: 1 });
+  let frames = 0;
+  const done = !run(60, () => { autoplay(); if (G.phase === 'end') return false; if (frames++ % 3 === 0 && G.phase === 'play') inStep('t+' + (T - 100).toFixed(2)); });
+  assert.ok(done, 'the match ended on the clock'); assert.equal(G.phase, 'end'); assert.deepEqual(misshapen, [], 'every bus event has exactly the SPEC fields');
+  const r = G.result, row = r.board.find((b) => b.id === G.meId), kills = got('kill'), mine = kills.filter((k) => k.mine && !k.me);
+  assert.equal(r.mode, 'ffa'); assert.equal(r.reason, 'time'); assert.ok(row, 'I am on the board');
+  assert.ok(G.self.stats.shots > 20 && got('shot').filter((e) => e.mine).length === G.self.stats.shots, 'one local tracer per pulse shot');
+  assert.ok(row.shots <= G.self.stats.shots && row.shots >= G.self.stats.shots - 3, `the host took my trigger pulls (${row.shots} of ${G.self.stats.shots})`);
+  assert.ok(row.hits > 0 && row.hits <= G.self.stats.hits, `and confirmed hits (${row.hits} of ${G.self.stats.hits} claimed)`);
+  assert.equal(row.k, mine.length, 'my tags on the board are the kill events I was credited with'); assert.equal(row.d, kills.filter((k) => k.me).length);
+  const dealt = got('damage').filter((d) => d.mine && !d.me);
+  assert.ok(dealt.length >= row.hits && got('hitconfirm').length >= dealt.length, 'every hit the host confirmed lit a hit marker');
+  assert.ok(got('shot').some((e) => !e.mine && e.hit === null) && got('shot').some((e) => !e.mine), 'the drones shoot too');
+  for (const e of got('say')) assert.equal(e.text, LINES[e.line]);
+  // the pay-out
+  const outcome = matchOutcome(r, G.meId, 0), gained = XP.played + (outcome === 'win' ? XP.win : 0) + XP.tag * row.k + XP.assist * row.a + XP.head * row.heads;
+  assert.equal(matchXp(r, row, outcome), gained); assert.deepEqual(r.xp, { gained, before: 0, after: gained, levelBefore: 1, levelAfter: C.levelForXp(gained), unlocked: C.SKINS.filter((k) => k.lvl > 1 && k.lvl <= C.levelForXp(gained)).map((k) => k.name) });
+  assert.equal(G.profile.xp, gained); assert.equal(Store.get('profile').xp, gained, 'saved');
+  assert.deepEqual({ matches: G.profile.stats.matches, tags: G.profile.stats.tags, downs: G.profile.stats.downs, shots: G.profile.stats.shots }, { matches: 1, tags: row.k, downs: row.d, shots: row.shots });
+  assert.equal(got('result').length, 1); assert.equal(got('say').pop().line, outcome);
+  // the host keeps in touch behind the results; nothing more happens and nothing is paid twice
+  const ins = sent('in').length;
+  run(3); Client.onMessage({ t: 'end', result: JSON.parse(JSON.stringify(inbox.find((m) => m.t === 'end').result)) });
+  assert.equal(G.phase, 'end'); assert.equal(G.profile.xp, gained); assert.equal(got('result').length, 1);
+  near(sent('in').length - ins, 6, 1, 'a 2 Hz heartbeat on the results screen');
+});
+
+test('practice (hold the zone): my team, the zone and its lines', async () => {
+  await practice({ mode: 'zone', mins: 0.75, botCount: 3, botLevel: 1 });
+  const zoneAt = () => (G.ents.zone ? G.ents.zone : { x: 0, z: 0 });
+  run(60, () => {
+    hands();
+    if (G.phase === 'end') return false;
+    if (G.phase !== 'play' || !G.self.alive) return;
+    const z = zoneAt(), s = G.self, f = foes().find((v) => Arena.canSee('sim', s.x, s.z, v.rx, v.rz));
+    if (U.dist2(s.x, s.z, z.x, z.z) > 1.5) walkTo(z.x, z.z);
+    if (f) G.input.fire = turnTo(f.rx, f.rz) < 2.5; else turnTo(z.x, z.z, 1.1, 240);
+    inStep('zone');
+  });
+  assert.equal(G.phase, 'end'); assert.deepEqual(misshapen, []);
+  const me = G.result.board.find((b) => b.id === G.meId), team = me.team;
+  assert.equal(team, 1, 'practice puts the human on Ember');
+  const zones = got('zone');
+  assert.ok(zones.length >= 1 && zones[0].op === 'move' && zones[0].mine === false, 'the zone was marked');
+  for (const e of zones) assert.equal(e.mine, e.team === team, 'zone news is flagged for my team only');
+  assert.ok(zones.some((e) => e.op === 'cap' && e.mine) && got('say').some((e) => e.line === 'zone_ours'), 'standing in it took the zone, and the announcer said so');
+  assert.ok(!got('say').some((e) => e.line === 'zone_ours') || G.result.teamScore[team] > 0);
+  assert.deepEqual(G.teamScore, { 1: G.result.teamScore[1], 2: G.result.teamScore[2] });
+  const outcome = matchOutcome(G.result, G.meId, team);
+  assert.equal(outcome, G.result.winner.draw ? 'draw' : G.result.winner.team === team ? 'win' : 'lose');
+  assert.equal(G.result.xp.gained, XP.played + (outcome === 'win' ? XP.win : 0) + XP.tag * me.k + XP.assist * me.a + XP.head * me.heads + XP.zone * G.result.teamScore[team]);
+});
+
+test('practice (last stand): lives run down with the host, the last one is called, and out means out', async () => {
+  await practice({ mode: 'horde', mins: 5 });
+  assert.equal(G.players.size, 1, 'no drones before the first wave'); assert.equal(G.self.lives, MODES.horde.lives);
+  const seen = [];
+  let was = true;
+  run(280, () => {
+    hands();
+    const s = G.self;
+    if (s.alive !== was) { was = s.alive; seen.push({ alive: s.alive, lives: s.lives, wait: s.respawnAt ? s.respawnAt - T : 0, by: s.killedBy }); }
+    if (G.phase === 'end') return false;
+    if (G.phase === 'play') inStep('last stand');
+  });
+  assert.equal(G.phase, 'end', 'standing still in front of the waves ends it'); assert.deepEqual(misshapen, []);
+  assert.deepEqual(seen.map((x) => [x.alive, x.lives]), [[false, 2], [true, 2], [false, 1], [true, 1], [false, 0]]);
+  near(seen[0].wait, RULES.respawn, 0.1); near(seen[2].wait, RULES.respawn, 0.1); assert.equal(seen[4].wait, 0, 'no respawn countdown once I am out');
+  for (const i of [0, 2, 4]) assert.ok(typeof seen[i].by === 'string' && seen[i].by.length > 0, 'the drone that got me is named');
+  const lines = got('say').map((e) => e.line);
+  assert.ok(lines.includes('wave') && lines.includes('last_life')); assert.equal(lines.pop(), 'lose');
+  assert.ok(got('wave').length >= 1 && got('wave')[0].n === 1 && got('wave')[0].count === 4);
+  assert.equal(G.result.reason, 'wiped'); assert.equal(G.result.xp.gained, XP.played + XP.wave * G.result.waves + XP.tag * 0);
+  assert.equal(G.profile.stats.wins, 0); assert.equal(G.profile.stats.downs, 3); assert.equal(G.profile.stats.waves, G.result.waves);
+});
+
+test('practice: a pause stops the whole match, and it carries on seamlessly', async () => {
+  await practice({ mode: 'ffa', mins: 2, botCount: 3 });
+  run(7, autoplay); hands();
+  G.self.ammo.pulse = Math.min(G.self.ammo.pulse, 5); Client.reload();
+  const others = () => [...G.players.values()].filter((v) => !v.isMe).map((v) => [v.rx, v.rz, v.ryaw]);
+  const snaps = () => inbox.filter((m) => m.t === 'snap').length;
+  const at = { left: G.clock.left, snaps: snaps(), others: others(), reload: G.self.reloadUntil - T, x: G.self.x };
+  assert.ok(at.reload > 0, 'a reload is running');
+  G.paused = true; G.input.fire = true; G.input.mz = 1; run(5);
+  assert.equal(G.clock.left, at.left, 'the clock waits'); assert.equal(snaps(), at.snaps, 'the host stands still'); assert.deepEqual(others(), at.others, 'nobody moves, not even by a frame of interpolation');
+  near(G.self.reloadUntil - T, at.reload, 1e-9, 'my reload waits'); assert.equal(G.self.x, at.x); assert.equal(sent('fire').filter((m) => m).length, sent('fire').length);
+  const fired = sent('fire').length;
+  G.paused = false; run(0.05);
+  assert.equal(sent('fire').length, fired, 'the trigger held through the menu does not fire');
+  let jump = 0; others().forEach((p, i) => { jump = Math.max(jump, U.dist2(p[0], p[1], at.others[i][0], at.others[i][1])); });
+  assert.ok(jump < 0.4, `the others carry on from where they stood (moved ${jump.toFixed(2)} m in three frames)`);
+  hands(); run(2); near(G.clock.left, at.left - 2.05, 0.15); near(G.clock.left, Host.H.endsAt - Host.H.now, 0.15, 'and my clock is the host clock');
+});
+
+test('practice: every gadget is taken by the host, costs its energy and comes back as events', async () => {
+  await practice({ mode: 'ffa', mins: 3, botCount: 0 });
+  run(RULES.countdown + 0.5);
+  const s = G.self, fill = () => { rec().energy = RULES.energyMax; run(0.6); assert.equal(s.energy, RULES.energyMax); };
+  const use = (id) => { fill(); log.length = 0; outbox.length = 0; assert.equal(Client.useGadget(id), true, id); assert.equal(s.energy, RULES.energyMax - GADGETS[id].cost, id + ' is paid for at once'); run(0.2); return got('gadget')[0]; };
+  // walk to the open lane along the south wall and look down it at the ground 18 m away, so every spot is on clear ground
+  run(20, () => { if (U.dist2(s.x, s.z, 0, 21) < 0.4) return false; walkTo(0, 21); turnTo(-18, 21, 0, 300); });
+  hands(); run(1.5, () => { turnTo(-18, 21, 0, 300); });
+  near(s.aim.dist, 18, 0.5, 'looking down the lane at the ground'); assert.equal(s.aim.ok, true);
+
+  let g = use('shield');
+  assert.deepEqual([g.by, g.g, g.mine, g.dur, g.from, g.to], [G.meId, 'shield', true, GADGETS.shield.dur, null, null]); assert.equal(s.shield, GADGETS.shield.absorb, 'the shield shows on me');
+  assert.equal(rec().energy, s.energy, 'the host agrees on the energy');
+
+  for (const id of ['flash', 'nade']) {
+    g = use(id);
+    const u = sent('use')[0], far = Math.min(s.aim.dist, GADGETS[id].range);
+    assert.deepEqual(Object.keys(u), ['t', 'g', 'x', 'z', 'yaw', 'pitch']); near(U.dist2(s.x, s.z, u.x, u.z), far, 0.05, id + ' goes to the aim point, within its range');
+    assert.ok(g && g.mine && g.g === id && g.dur === GADGETS[id].flight); near(g.to[0], u.x, 0.011); near(g.to[2], u.z, 0.011); near(g.from[0], s.x, 0.3);
+    run(GADGETS[id].flight + GADGETS[id].fuse + 0.2);
+    const boom = got('boom').find((b) => b.kind === id);
+    assert.ok(boom, id + ' went off'); near(boom.p[0], u.x, 0.011); assert.equal(boom.r, GADGETS[id].radius);
+  }
+
+  g = use('rocket');
+  assert.ok(g.mine && g.g === 'rocket' && g.speed === GADGETS.rocket.speed && g.maxT > 0 && g.to === null);
+  const aim = U.dirFrom(s.yaw, s.pitch); near(g.d[0], aim[0], 0.02); near(g.d[1], aim[1], 0.02); near(g.d[2], aim[2], 0.02);
+  run(g.maxT + 0.3); assert.ok(got('boom').some((b) => b.kind === 'rocket'), 'the rocket went off where it was aimed');
+
+  g = use('turret');
+  assert.ok(g.mine && g.g === 'turret'); assert.equal(G.ents.turrets.length, 1); assert.equal(G.ents.turrets[0].owner, G.meId);
+  near(U.dist2(s.x, s.z, G.ents.turrets[0].x, G.ents.turrets[0].z), GADGETS.turret.range, 0.3, 'the turret stands at the edge of its range, towards the aim');
+  assert.ok(got('say').some((e) => e.line === 'turret_up'));
+
+  g = use('strike');
+  assert.ok(g.mine && g.g === 'strike' && g.dur === GADGETS.strike.warn); near(U.dist2(s.x, s.z, g.to[0], g.to[2]), s.aim.dist, 0.05);
+  assert.ok(got('say').some((e) => e.line === 'strike_out'), 'I am clear of my own strike');
+  run(GADGETS.strike.warn + GADGETS.strike.spreadT + 0.3);
+  assert.equal(got('boom').filter((b) => b.kind === 'strike').length, GADGETS.strike.blasts);
+
+  // not enough energy: refused here, with a hint, and nothing is sent
+  rec().energy = 1; run(0.6); outbox.length = 0; log.length = 0;
+  assert.equal(Client.useGadget('strike'), false); assert.equal(sent('use').length, 0); assert.deepEqual(got('toast'), [{ text: 'Airstrike needs 7 energy.', kind: 'warn' }]);
+  assert.deepEqual(misshapen, []);
+});
+
+// ------------------------------------------------------------------------------------------------ hosted lobby
+const GUEST_HELLO = { t: 'hello', pid: 'guestpid01', name: 'Grace', ver: C.VERSION, slots: ['longshot', 'volt'], skin: 'stock', level: 4 };
+
+test('hosted match: lobby, teams, tagging a person, being tagged, results, rematch', async () => {
+  const code = await hostLobby({ mode: 'team', mins: 1.2 });
+  assert.equal(G.phase, 'lobby'); assert.equal(G.meId, 'host'); assert.match(code, /^[A-Z]{4}$/);
+  assert.deepEqual(G.lobby.players.map((p) => [p.name, p.host, p.bot]), [['Ada', true, 0]]); assert.equal(G.lobby.canStart, false); assert.ok(G.lobby.why.length > 5, 'the lobby says what is missing');
+  // a second player joins (their side of the wire is played by this test)
+  Host.onMessage('g1', GUEST_HELLO); Net.flush();
+  assert.deepEqual(G.lobby.players.map((p) => p.name), ['Ada', 'Grace']); assert.equal(G.lobby.canStart, true);
+  const mine = () => G.lobby.players.find((p) => p.id === G.meId).team, theirs = () => G.lobby.players.find((p) => p.id === 'g1').team;
+  assert.notEqual(mine(), theirs());
+  // switching sides goes through the host
+  const t0 = mine();
+  assert.equal(Client.setTeam(t0 === 1 ? 2 : 1), true); Net.flush(); assert.equal(mine(), t0 === 1 ? 2 : 1);
+  assert.equal(Client.setTeam(7), false); Client.setTeam(t0); Net.flush(); assert.equal(mine(), t0);
+  run(1.2); near(sent('in').length, 2.5, 1.5, 'a 2 Hz heartbeat in the lobby');
+  Host.start(); Net.flush();
+  assert.equal(G.phase, 'countdown'); assert.equal(G.players.size, 2); assert.equal(G.players.get('g1').foe, true); assert.equal(G.players.get('g1').bot, 0);
+
+  // the guest stands on their spawn; I walk over and tag them with the pulse
+  const guest = { x: rec('g1').x, z: rec('g1').z };
+  const guestIn = () => Host.onMessage('g1', { t: 'in', x: guest.x, z: guest.z, yaw: 0, pitch: 0, w: 'longshot', ads: false, fix: true, acc: 0, seen: null });
+  run(RULES.countdown + 0.2, guestIn); assert.equal(G.phase, 'play');
+  const tagged = !run(45, () => {
+    guestIn(); hands();
+    const v = G.players.get('g1'), s = G.self;
+    if (!v.alive) return false;
+    if (Arena.canSee('sim', s.x, s.z, v.rx, v.rz) && U.dist2(s.x, s.z, v.rx, v.rz) < 25) G.input.fire = turnTo(v.rx, v.rz) < 1.5; else { walkTo(v.rx, v.rz); turnTo(v.rx, v.rz, 1.1, 240); }
+    inStep('hunting');
+  });
+  hands();
+  assert.ok(tagged, 'I found and tagged the other player');
+  const kill = got('kill')[0], hurt = got('damage').filter((d) => d.to === 'g1');
+  assert.deepEqual({ by: kill.by, to: kill.to, src: kill.src, mine: kill.mine, me: kill.me, first: kill.first, byName: kill.byName, toName: kill.toName }, { by: 'host', to: 'g1', src: 'pulse', mine: true, me: false, first: true, byName: 'Ada', toName: 'Grace' });
+  assert.ok(hurt.length >= 5 && hurt.every((d) => d.mine && !d.me && d.src === 'pulse' && d.amt >= 7), `pulse hits, each confirmed by the host (${hurt.length})`);
+  assert.equal(hurt.reduce((sum, d) => sum + (d.zone === 'head' ? 1 : 0), 0), got('hitconfirm').filter((h) => h.head).length, 'head hits are marked as such');
+  assert.equal(got('hitconfirm').length, hurt.length); assert.equal(got('hitconfirm').pop().kill, true);
+  assert.ok(got('say').some((e) => e.line === 'first')); assert.equal(G.teamScore[t0], 1, 'a team tag is a team point');
+  frame(); assert.equal(G.players.get('g1').alive, false); assert.equal(G.self.target, null, 'nobody under the crosshair any more');
+
+  // they come back and shoot me twice with the longshot
+  run(RULES.respawn + 0.5, guestIn); assert.equal(G.players.get('g1').alive, true);
+  guest.x = rec('g1').x; guest.z = rec('g1').z;
+  let shots = 0, lastAt = 0;
+  const down = !run(60, () => {
+    guestIn(); hands();
+    const s = G.self;
+    if (!s.alive) return false;
+    if (!Arena.canSee('sim', guest.x, guest.z, rec().x, rec().z)) { walkTo(guest.x, guest.z); turnTo(guest.x, guest.z, 1.1, 240); return; }
+    if (T - lastAt < WEAPONS.longshot.gap + 0.1 || T - G.players.get('g1').spawnedAt < RULES.spawnGuard + 0.2) return;
+    lastAt = T; shots++;
+    Host.onMessage('g1', { t: 'fire', w: 'longshot', yaw: U.bearing(guest.x, guest.z, rec().x, rec().z), pitch: 0, hits: [{ id: 'host', zone: 'body', dist: U.dist2(guest.x, guest.z, rec().x, rec().z) }] });
+  });
+  assert.ok(down && shots === 2, `two longshot hits put me down (${shots})`);
+  const s = G.self, took = got('damage').filter((d) => d.me);
+  assert.deepEqual(took.map((d) => [d.by, d.amt, d.src, d.hp, d.mine]), [['g1', 70, 'longshot', 30, false], ['g1', 70, 'longshot', 0, false]]);
+  near(took[1].fromYaw, U.bearing(s.x, s.z, guest.x, guest.z), 3, 'the hit came from where they stand'); near(s.lastDamageYaw, took[1].fromYaw, 1e-9);
+  assert.equal(s.alive, false); assert.equal(s.hp, 0); assert.equal(s.killedBy, 'Grace'); near(s.respawnAt - T, RULES.respawn, 0.1);
+  assert.equal(got('shot').filter((e) => e.by === 'g1').length, 2, 'their tracers are drawn from the host event'); assert.equal(got('shot').filter((e) => e.by === 'g1')[0].hit.id, 'host');
+  run(RULES.respawn + 0.3, guestIn);
+  assert.equal(s.alive, true); assert.equal(s.hp, RULES.hp); assert.equal(s.guard, true); assert.equal(s.x, rec().x); assert.equal(s.z, rec().z, 'respawned where the host put me');
+  assert.equal(s.ammo.pulse, WEAPONS.pulse.mag, 'with full magazines');
+
+  // to the whistle: one tag each is a draw
+  run(80, () => { guestIn(); hands(); return G.phase !== 'end'; });
+  assert.equal(G.phase, 'end'); assert.equal(G.result.winner.draw, true); assert.equal(got('say').pop().line, 'draw');
+  const head = kill.head ? XP.head : 0;
+  assert.equal(G.result.xp.gained, XP.played + XP.tag + head); assert.deepEqual(misshapen, []);
+  // results stay up while the host keeps in touch; rematch reopens the lobby; the next match starts clean
+  run(4, guestIn); assert.equal(G.phase, 'end');
+  assert.equal(Host.rematch(), true); Net.flush();
+  assert.equal(G.phase, 'lobby'); assert.deepEqual(G.lobby.players.map((p) => p.name), ['Ada', 'Grace']);
+  Host.start(); Net.flush();
+  assert.equal(G.phase, 'countdown'); assert.equal(G.result, null); assert.equal(s === G.self, false, 'a fresh local player'); assert.equal(G.self.hp, RULES.hp); assert.deepEqual(G.teamScore, { 1: 0, 2: 0 });
+  assert.equal(G.profile.xp, XP.played + XP.tag + head, 'paid once'); assert.deepEqual(left, []);
+});
+
+test('hosted match: an enemy turret hurts me from where it stands, takes my shots and is destroyed', async () => {
+  await hostLobby({ mode: 'ffa', mins: 4 });
+  Host.onMessage('g1', GUEST_HELLO); Net.flush();
+  Host.start(); Net.flush();
+  const guest = { x: rec('g1').x, z: rec('g1').z }, s0 = G.self;
+  const guestIn = () => Host.onMessage('g1', { t: 'in', x: guest.x, z: guest.z, yaw: 0, pitch: 0, w: 'longshot', ads: false, fix: true, acc: 0, seen: null });
+  run(RULES.countdown + 0.2, guestIn);
+  // I walk up to Grace; she sets a turret down beside her, in my view and within its reach of me
+  run(60, () => { guestIn(); hands(); const s = G.self; if (Arena.canSee('sim', s.x, s.z, guest.x, guest.z) && U.dist2(s.x, s.z, guest.x, guest.z) < 11) return false; walkTo(guest.x, guest.z); turnTo(guest.x, guest.z, 1.1, 240); });
+  hands(); run(0.5, guestIn);
+  const s = G.self; let spot = null;
+  assert.equal(s, s0, 'still the same life'); assert.ok(U.dist2(s.x, s.z, guest.x, guest.z) < 12, 'I reached the other player');
+  for (let r = 3; r <= 6 && !spot; r++) for (let a = 0; a < 360 && !spot; a += 20) {
+    const x = guest.x + Math.sin(a * U.DEG) * r, z = guest.z - Math.cos(a * U.DEG) * r, d = U.dist2(s.x, s.z, x, z);
+    const aside = Math.abs(U.angDiff(U.bearing(s.x, s.z, x, z), U.bearing(s.x, s.z, guest.x, guest.z)));
+    if (d > 5 && d < 15 && aside > 12 && !Arena.blocked('sim', x, z, 0.8) && Arena.los('sim', s.x, EYE, s.z, x, 0.7, z) && Arena.los('sim', x, 0.9, z, s.x, 1.1, s.z)) spot = { x, z };
+  }
+  assert.ok(spot, 'there is room for a turret beside her');
+  rec('g1').energy = RULES.energyMax; log.length = 0; outbox.length = 0;
+  Host.onMessage('g1', { t: 'use', g: 'turret', x: spot.x, z: spot.z, yaw: 0, pitch: 0 }); run(0.2, guestIn);
+  const u0 = G.ents.turrets[0];
+  assert.ok(u0 && u0.owner === 'g1' && u0.hp === GADGETS.turret.hp, 'her turret is in my world'); near(u0.x, spot.x, 0.02); near(u0.z, spot.z, 0.02);
+  assert.deepEqual(got('gadget'), [{ by: 'g1', g: 'turret', from: null, to: [u0.x, 0, u0.z], dur: null, d: null, speed: null, maxT: null, mine: false }]);
+  assert.equal(got('say').some((e) => e.line === 'turret_up'), false, 'the turret line is for its owner');
+  // it arms, locks on and opens fire: the damage comes from the turret, not from its owner 5 m away
+  let seen = 0, stung = 0;
+  run(10, () => {
+    guestIn();
+    const hurt = got('damage').filter((d) => d.me);
+    for (; seen < hurt.length; seen++) {
+      const d = hurt[seen];
+      assert.deepEqual({ by: d.by, src: d.src, amt: d.amt, zone: d.zone, mine: d.mine }, { by: 'g1', src: 'turret', amt: GADGETS.turret.dmg, zone: 'body', mine: false });
+      near(d.fromYaw, U.bearing(s.x, s.z, u0.x, u0.z), 0.5, 'the hit is shown coming from the turret'); near(s.lastDamageYaw, d.fromYaw, 1e-9); stung++;
+    }
+    return stung < 2;
+  });
+  assert.ok(stung >= 2, 'the turret hit me'); assert.ok(s.hp <= RULES.hp - 2 * GADGETS.turret.dmg && s.hp === Math.ceil(rec().hp));
+  const shots = got('turret').filter((e) => e.op === 'fire');
+  assert.ok(shots.length >= 2 && shots.every((e) => e.id === u0.id && Array.isArray(e.to) && typeof e.hit === 'boolean'));
+  // shoot it down
+  const hps = [u0.hp];
+  const gone = !run(60, () => {
+    guestIn(); hands();
+    const me = G.self, u = G.ents.turrets.find((q) => q.id === u0.id);
+    if (!u) return false;
+    if (u.hp !== hps[hps.length - 1]) hps.push(u.hp);
+    if (!me.alive) return;
+    if (Arena.los('sim', me.x, EYE, me.z, u.x, 0.7, u.z) && U.dist2(me.x, me.z, u.x, u.z) < 30) G.input.fire = turnTo(u.x, u.z, 0.7) < 1;
+    else { walkTo(u.x, u.z); turnTo(u.x, u.z, 0.7, 240); }
+  });
+  hands(); run(0.3, guestIn);
+  assert.ok(gone, 'the turret is gone'); assert.deepEqual(got('turret').filter((e) => e.op !== 'fire'), [{ op: 'die', id: u0.id, to: null, hit: null }]);
+  assert.ok(hps.length >= 4 && hps.every((hp, i) => i === 0 || hp < hps[i - 1]), `the host took my hits one after the other (${hps.join(' ')})`);
+  const mine = got('shot').filter((e) => e.mine && e.hit && e.hit.kind === 'turret'), marks = got('hitconfirm').filter((h) => h.to === u0.id);
+  assert.ok(mine.length >= 5 && mine.every((e) => e.hit.id === u0.id && e.hit.zone === null), 'my tracers end on the turret');
+  assert.ok(marks.length >= 5 && marks.length <= mine.length, `every hit the host accepted lit a hit marker (${marks.length} of ${mine.length})`);
+  assert.ok(marks.every((h) => h.zone === 'body' && !h.head && h.dmg === WEAPONS.pulse.dmg)); assert.deepEqual(marks.map((h) => h.kill), marks.map((h, i) => i === marks.length - 1), 'the last one says it is destroyed');
+  assert.ok(marks.reduce((sum, h) => sum + h.dmg, 0) >= GADGETS.turret.hp, 'the markers add up to the turret');
+  near(got('boom').find((b) => b.kind === 'turret').p[0], u0.x, 0.02); assert.ok(got('energy').some((e) => e.amt === 1 && e.why === 'turret'), 'and it paid a point of energy');
+  assert.equal(got('hitconfirm').filter((h) => h.to === 'g1').length, got('damage').filter((d) => d.to === 'g1').length, 'people are still confirmed by their own damage');
+  assert.deepEqual(misshapen, []);
+});
+
+// ------------------------------------------------------------------------------------------------ real world
+const POSE = { ok: true, yaw: 0, pitch: 0, roll: 0, heading: 0, camera: true, seen: null };
+const PLACE = { lat: 52.52, lon: 13.405 };
+const gps = (x, z, acc = 5) => { const p = U.fromArena(x, z, PLACE); return { lat: p.lat, lon: p.lon, acc, t: 0 }; };
+const point = (yaw, pitch = 0) => { G.pose.yaw = yaw; G.pose.heading = yaw; G.pose.pitch = pitch; };
+
+test('real-world practice without GPS: pinned at the origin, the phone aims, drones are ray-tested', async () => {
+  await practice({ mode: 'ffa', mins: 1, world: 'ar', botCount: 2, botLevel: 1 }, { pose: { ...POSE, fix: null, anchor: true } });
+  assert.equal(G.world, 'ar'); assert.equal(G.origin, null); assert.equal(G.players.size, 3);
+  run(RULES.countdown + 0.2);
+  const s = G.self, m = sent('in').pop();
+  assert.equal(s.x, 0); assert.equal(s.z, 0); assert.deepEqual({ x: m.x, z: m.z, fix: m.fix, acc: m.acc }, { x: 0, z: 0, fix: false, acc: null });
+  G.input.mz = 1; G.input.lookX = 3; run(0.5); assert.equal(s.x, 0, 'the stick does nothing out here'); hands();
+  const tagged = !run(50, () => {
+    G.input.fire = false;
+    if (got('kill').some((k) => k.mine)) return false;
+    let best = null, bd = Infinity;
+    for (const v of foes()) { const d = U.dist2(0, 0, v.rx, v.rz); if (d < bd) { bd = d; best = v; } }
+    if (!best || !s.alive) return;
+    const want = U.bearing(0, 0, best.rx, best.rz), err = U.angDiff(want, G.pose.yaw);
+    point(U.wrap360(G.pose.yaw + U.clamp(err, -4, 4)), Math.atan2(1.1 - EYE, bd) / U.DEG);       // sweep the phone round to the drone
+    G.input.fire = Math.abs(err) < 1 && bd < WEAPONS.pulse.range;
+  });
+  assert.ok(tagged, 'a drone was tagged by pointing the phone at it');
+  assert.ok(got('hitconfirm').length >= 5); assert.ok(Math.abs(U.angDiff(s.yaw, G.pose.yaw)) < 2.5, 'my view is the phone pose (plus a little kick)');
+  assert.ok(sent('fire').every((f) => f.hits.every((h) => typeof h.id === 'string' && rec(h.id).bot > 0 && h.dist > 0)), 'claims name drones with ray distances');
+  run(70, () => { G.input.fire = false; return G.phase !== 'end'; });
+  assert.equal(G.phase, 'end'); assert.deepEqual(misshapen, []);
+});
+
+test('real-world match with GPS: fixes in the lobby, the origin, compass tags on people, the camera veto', async () => {
+  await hostLobby({ mode: 'ffa', mins: 1, world: 'ar', hit: 'both' }, { pose: { ...POSE, anchor: false, fix: gps(0, -10), acc: 5 } });
+  assert.equal(G.world, 'ar'); assert.equal(G.phase, 'lobby');
+  const people = { g1: { name: 'Grace', x: 0, z: 10 }, g2: { name: 'Hedy', x: 14, z: -10 } };
+  for (const id in people) Host.onMessage(id, { ...GUEST_HELLO, pid: 'pid-' + id + '-0001', name: people[id].name, slots: ['pulse', 'scatter'] });
+  run(0.2);
+  assert.equal(G.lobby.canStart, false); assert.match(G.lobby.why, /location fix/);
+  const m = sent('in').pop();
+  assert.deepEqual(Object.keys(m), ['t', 'lat', 'lon', 'acc', 'fix'], 'no arena frame yet: raw GPS'); near(m.lat, gps(0, -10).lat, 1e-9); assert.equal(m.fix, true); assert.equal(m.acc, 5);
+  run(2, () => { for (const id in people) { const p = gps(people[id].x, people[id].z, 6); Host.onMessage(id, { t: 'in', lat: p.lat, lon: p.lon, acc: 6, fix: true }); } });
+  assert.deepEqual(G.lobby.players.map((p) => p.fix), [true, true, true]); assert.equal(G.lobby.canStart, true);
+  Host.start(); Net.flush();
+  assert.equal(G.phase, 'countdown'); assert.ok(G.origin && Number.isFinite(G.origin.lat), 'the host named the arena origin');
+  const arena = (x, z) => { const p = gps(x, z); return U.toArena(p.lat, p.lon, G.origin); };
+  const peopleIn = () => { for (const id in people) { const a = arena(people[id].x, people[id].z); Host.onMessage(id, { t: 'in', x: a.x, z: a.z, yaw: 0, pitch: 0, w: 'pulse', ads: false, fix: true, acc: 6, seen: null }); } };
+  run(RULES.countdown + RULES.spawnGuard + 0.3, peopleIn);
+  const s = G.self, here = arena(0, -10);
+  assert.equal(G.phase, 'play'); near(s.x, here.x, 0.01, 'I stand where my GPS says'); near(s.z, here.z, 0.01); near(rec().x, here.x, 0.02, 'and so does my record on the host');
+  near(U.dist2(s.x, s.z, G.players.get('g1').rx, G.players.get('g1').rz), 20, 0.1); assert.equal(G.players.get('g1').acc, 6);
+  assert.deepEqual(Object.keys(sent('in').pop()), ['t', 'x', 'z', 'yaw', 'pitch', 'w', 'ads', 'fix', 'acc', 'seen']);
+
+  // Grace is 20 m south: point the phone there and the pulse tags her; Hedy (14 m east) is left alone
+  const face = (id) => point(U.bearing(s.x, s.z, G.players.get(id).rx, G.players.get(id).rz));
+  G.pose.seen = true; face('g1'); run(0.2, peopleIn);
+  assert.deepEqual({ id: s.target.id, zone: s.target.zone }, { id: 'g1', zone: 'body' }); near(s.target.dist, 20, 0.1);
+  outbox.length = 0; log.length = 0; G.input.fire = true; run(0.5, peopleIn); G.input.fire = false; run(0.2, peopleIn);
+  const fires = sent('fire');
+  assert.ok(fires.length >= 3 && fires.every((f) => f.hits.length === 1 && f.hits[0].id === 'g1' && f.hits[0].zone === 'body'), 'one body claim on Grace per trigger pull');
+  assert.equal(got('hitconfirm').length, fires.length, 'the host confirmed each'); assert.equal(G.players.get('g1').hp, RULES.hp - fires.length * WEAPONS.pulse.dmg); assert.equal(G.players.get('g2').hp, RULES.hp);
+  // the phone tilted at the ground still tags: out here only compass, GPS and the camera decide
+  point(G.pose.yaw, -25); log.length = 0; G.input.fire = true; run(0.2, peopleIn); G.input.fire = false; run(0.2, peopleIn);
+  assert.ok(got('hitconfirm').length >= 1 && got('hitconfirm').every((h) => h.to === 'g1'));
+  // east: Hedy
+  point(0, 0); face('g2'); run(0.2, peopleIn); assert.equal(s.target.id, 'g2');
+  // the camera works and shows nobody: no claim, whatever the compass says
+  G.pose.seen = false; run(0.2, peopleIn); assert.equal(s.target, null);
+  outbox.length = 0; G.input.fire = true; run(0.3, peopleIn); G.input.fire = false;
+  assert.ok(sent('fire').length >= 2 && sent('fire').every((f) => f.hits.length === 0), 'shots without a claim');
+  // the scatter gun reaches a person with fewer pellets the further away they are
+  G.pose.seen = true; G.input.swap = true; run(0.5, peopleIn);
+  outbox.length = 0; G.input.fire = true; run(0.05, peopleIn); G.input.fire = false; run(0.3, peopleIn);
+  const blast = sent('fire')[0];
+  assert.equal(blast.w, 'scatter'); assert.ok(blast.hits.length >= 1 && blast.hits.length < WEAPONS.scatter.pellets && blast.hits.every((h) => h.id === 'g2'), `some of the pellets at 14 m (${blast.hits.length})`);
+
+  // I walk 6 m east: I glide there and the host follows; then the fix drops and I stay put
+  G.pose.fix = gps(6, -10); run(2.5, peopleIn);
+  const there = arena(6, -10);
+  near(s.x, there.x, 0.05); near(rec().x, there.x, 0.1);
+  G.pose.fix = null; G.pose.anchor = true; run(1, peopleIn);
+  near(s.x, there.x, 0.05, 'no jump to the origin when the fix drops'); assert.equal(sent('in').pop().fix, false);
+  assert.ok(rec().acc >= 5, 'the host knows how good my last fix was');
+  // back to raw GPS once the match is over, for the next origin
+  run(70, () => { peopleIn(); return G.phase !== 'end'; });
+  assert.equal(G.phase, 'end'); outbox.length = 0; G.pose.fix = gps(1, 1); G.pose.anchor = false; run(1.1);
+  assert.ok(sent('in').length >= 2 && sent('in').every((q) => Object.keys(q).join() === 't,lat,lon,acc,fix' && q.fix === true));
+  Host.rematch(); Net.flush(); assert.equal(G.phase, 'lobby'); assert.equal(G.origin, null);
+  assert.deepEqual(misshapen, []); assert.deepEqual(left, []);
+});

@@ -1,0 +1,564 @@
+// E2E and measurement for src/audio/audio.js, against demo/audio.demo.js (the sound lab), in headless Chromium.
+//   node test/e2e/audio.cjs [--only measure,mix,music,live,events,pack]
+// measure  every synthesized id rendered through its builder on an OfflineAudioContext; numbers asserted, table printed
+// mix      overlapping shots and a firefight through the whole mixer and limiter, offline
+// music    the two generated beds, offline
+// live     the real engine: unlock on a click, live synth, startup bake, pan / distance / occlusion, sliders, music
+// events   bus events and game state -> sounds, with the game clock driven by the test
+// pack     recorded takes through window.PT_AUDIO (base64 WAV, no mp3 needed) and the announcer queue
+const path = require('path');
+const { buildPage, ROOT } = require('../../build.cjs');
+const { startServer } = require('../../tools/serve.cjs');
+const { launch, newPage, sleep } = require('../../tools/browser.cjs');
+
+const args = process.argv.slice(2);
+const only = args.includes('--only') ? args[args.indexOf('--only') + 1].split(',') : null;
+const wanted = (g) => !only || only.includes(g);
+const results = [];
+let group = '';
+function check(name, cond, detail) {
+  results.push({ group, name, ok: !!cond });
+  if (!cond) console.log(`  FAIL [${group}] ${name}${detail !== undefined ? '  -> ' + JSON.stringify(detail) : ''}`);
+}
+const pad = (s, n) => String(s).padEnd(n);
+const note = (label, value) => console.log(`  ${label}: ${typeof value === 'string' ? value : JSON.stringify(value)}`);
+const rel = (a, b) => Math.round(200 * Math.log10(a / b)) / 10;
+const same = (a, b) => JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
+const NOT_FOUND = /Failed to load resource.*404/;
+
+/** A base64 WAV (16-bit mono): `lead` s of silence, a sine, `lead` s of silence. */
+function wav(freq, seconds, amp, lead = 0, sr = 22050) {
+  const n = Math.round((seconds + 2 * lead) * sr), buf = Buffer.alloc(44 + n * 2), a = Math.round(lead * sr), b = n - a;
+  buf.write('RIFF', 0); buf.writeUInt32LE(36 + n * 2, 4); buf.write('WAVEfmt ', 8); buf.writeUInt32LE(16, 16); buf.writeUInt16LE(1, 20); buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(sr, 24); buf.writeUInt32LE(sr * 2, 28); buf.writeUInt16LE(2, 32); buf.writeUInt16LE(16, 34); buf.write('data', 36); buf.writeUInt32LE(n * 2, 40);
+  for (let i = a; i < b; i++) buf.writeInt16LE(Math.round(Math.sin((i - a) / sr * 2 * Math.PI * freq) * amp * 32767 * Math.min(1, (i - a) / 120, (b - i) / 120)), 44 + i * 2);
+  return buf.toString('base64');
+}
+const PACK = {
+  hit: wav(1000, 0.15, 0.5), custom_ding: wav(700, 0.2, 0.2), mus_menu: wav(220, 2.0, 0.3),
+  vo_first: wav(400, 0.3, 0.9, 0.05), vo_double: wav(500, 0.4, 0.3), vo_win: wav(600, 0.4, 0.3), vo_zone_ours: wav(450, 0.4, 0.3),
+  vo_drop: wav(550, 0.4, 0.3), vo_wave_clear: wav(350, 3.2, 0.3), vo_go: 'data:audio/wav;base64,' + wav(800, 0.25, 0.3),
+  silent: wav(440, 0.2, 0), broken: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAA', not_a_string: 42,
+};
+
+async function open(browser, srv, pack) {
+  const { page, errors, logs } = await newPage(browser, { w: 1280, h: 800, touch: false });
+  await page.route('**/audio-pack.js', (r) => (pack ? r.fulfill({ contentType: 'application/javascript', body: 'window.PT_AUDIO = Object.assign(window.PT_AUDIO || {}, ' + JSON.stringify(pack) + ');' }) : r.fulfill({ status: 404, body: 'not found' })));
+  await page.goto(`${srv.url}/.tmp/audio.html`);
+  await page.waitForFunction(() => window.__ready === true, null, { timeout: 60000 });
+  const rig = { page, errors, logs };
+  /** A real click on the page title: nothing listens there except Sound's own unlock listeners. */
+  rig.tapTitle = () => page.getByText('PRISM TAG · SOUND LAB').click();
+  rig.state = () => page.evaluate(() => window.__audio.Sound.lab.state());
+  rig.by = async () => (await rig.state()).stats.by;
+  rig.run = (seconds, drive) => page.evaluate(([s, d]) => window.__audioLab.run(s, d), [seconds, drive || null]);
+  rig.gains = () => page.evaluate(() => window.__audioLab.mixGains());
+  /** Record the master output while `fn(arg)` runs in the page and for `ms` after it. */
+  rig.rec = async (ms, fn, arg) => { await page.evaluate(() => window.__audioLab.recStart()); if (fn) await page.evaluate(fn, arg); await sleep(ms); return page.evaluate(() => window.__audioLab.recStop()); };
+  /** What started playing because of `fn(arg)`: { id: count }. The game clock runs `seconds` afterwards. */
+  rig.delta = async (fn, arg, seconds = 0.3) => {
+    const a = await rig.by(); await page.evaluate(fn, arg); await rig.run(seconds); const b = await rig.by(), d = {};
+    for (const k of Object.keys(b)) if (b[k] !== (a[k] || 0)) d[k] = b[k] - (a[k] || 0);
+    return d;
+  };
+  rig.emit = (name, data, seconds) => rig.delta(([n, d]) => window.__audio.bus.emit(n, d), [name, data], seconds);
+  rig.quiet = () => page.waitForFunction(() => window.__audio.Sound.lab.state().voices === 0, null, { timeout: 8000 });
+  return rig;
+}
+
+// ---------- measure ----------
+const SHORT = ['shot_volt', 'dry', 'hit', 'turret_fire', 'beep', 'ui_tap', 'ui_back', 'step'];
+async function measure(rig) {
+  group = 'measure';
+  const rows = await rig.page.evaluate(() => window.__audioLab.measureAll()), m = Object.fromEntries(rows.map((r) => [r.id, r]));
+  check('all 36 ids of SPEC 6.14 are rendered', rows.length === 36, rows.length);
+  console.log('\n' + pad('id', 15) + pad('design', 7) + pad('peak', 7) + pad('min', 7) + pad('max', 7) + pad('rms', 7) + pad('length', 7) + pad('audible', 8) + pad('centroid', 9) + pad('attack', 7) + pad('>300Hz', 7) + 'ch');
+  for (const r of rows) {
+    console.log(pad(r.id, 15) + pad(r.pk, 7) + pad(r.peakAvgDb, 7) + pad(r.peakMinDb, 7) + pad(r.peakMaxDb, 7) + pad(r.rmsDb, 7) + pad(r.dur.toFixed(2), 7) + pad(r.t40.toFixed(2), 8) + pad(r.centroid, 9) + pad(r.attack, 7) + pad(r.phoneDb, 7) + r.ch);
+    check(`${r.id}: no NaN`, r.nan === 0, r.nan);
+    check(`${r.id}: not silent`, r.rmsDb > -45 && r.peakDb > -20, [r.rmsDb, r.peakDb]);
+    check(`${r.id}: peak between -18 and -0.5 dBFS on all five seeds`, r.peakMinDb >= -18 && r.peakMaxDb <= -0.5, [r.peakMinDb, r.peakMaxDb]);
+    check(`${r.id}: average peak within 0.5 dB of its design level`, Math.abs(r.peakAvgDb - r.pk) <= 0.5, [r.peakAvgDb, r.pk]);
+    check(`${r.id}: seeds within 3 dB of each other`, r.peakMaxDb - r.peakMinDb <= 3, [r.peakMinDb, r.peakMaxDb]);
+    check(`${r.id}: silent after its designed length`, r.tailDb <= -90, r.tailDb);
+    check(`${r.id}: audible part fits the designed length`, r.t40 >= 0.02 && r.t40 <= r.dur, [r.t40, r.dur]);
+    check(`${r.id}: carries above 300 Hz (phone speaker)`, r.phoneDb >= r.peakDb - 10 && r.phoneDb >= -24, [r.peakDb, r.phoneDb]);
+  }
+  for (const id of SHORT) check(`${id}: a short sound (<= 0.2 s)`, m[id].dur <= 0.2, m[id].dur);
+  const P = m.shot_pulse, S = m.shot_scatter, L = m.shot_longshot, V = m.shot_volt;
+  check('guns: longshot has a brighter attack than scatter (energy centroid, first 30 ms)', L.attack > S.attack * 1.3, [L.attack, S.attack]);
+  check('guns: the same holds for the magnitude-weighted centroid', L.magAttack > S.magAttack * 1.3, [L.magAttack, S.magAttack]);
+  check('guns: volt is the thinnest (highest centroid by far)', V.centroid > 2.5 * Math.max(P.centroid, S.centroid, L.centroid), [V.centroid, P.centroid, S.centroid, L.centroid]);
+  check('guns: scatter is the heaviest (lowest centroid)', S.centroid < Math.min(P.centroid, L.centroid, V.centroid), [S.centroid, P.centroid, L.centroid]);
+  check('guns: pulse sits in the mids between scatter and volt', P.centroid > S.centroid * 1.5 && P.centroid < V.centroid / 2, [S.centroid, P.centroid, V.centroid]);
+  check('guns: longshot rings longest, then scatter, pulse, volt', L.t40 > S.t40 && S.t40 > P.t40 * 2 && P.t40 > V.t40 * 1.5, [L.t40, S.t40, P.t40, V.t40]);
+  check('guns: scatter and longshot are stereo, pulse and volt mono', S.ch === 2 && L.ch === 2 && P.ch === 1 && V.ch === 1);
+  check('boom is much lower than hit', m.boom.centroid * 4 < m.hit.centroid, [m.boom.centroid, m.hit.centroid]);
+  check('boom is the loudest effect and rumbles for more than a second', rows.every((r) => r.id === 'boom' || r.pk < m.boom.pk) && m.boom.t40 > 1, [m.boom.pk, m.boom.t40]);
+  check('hit_head is brighter than hit', m.hit_head.centroid > m.hit.centroid * 1.3, [m.hit_head.centroid, m.hit.centroid]);
+  check('kill starts low and resolves upward (two notes)', m.kill.attack < m.kill.centroid, [m.kill.attack, m.kill.centroid]);
+  check('hurt is a dull thud', m.hurt.centroid < 250 && m.hurt.centroid * 8 < m.hit.centroid, [m.hurt.centroid, m.hit.centroid]);
+  check('flash is far brighter than boom', m.flash.centroid > m.boom.centroid * 4, [m.flash.centroid, m.boom.centroid]);
+  check('ui_back is lower than ui_tap', m.ui_back.centroid < m.ui_tap.centroid * 0.7, [m.ui_back.centroid, m.ui_tap.centroid]);
+  check('zone_lost is darker than zone_cap', m.zone_lost.centroid < m.zone_cap.centroid * 0.7, [m.zone_lost.centroid, m.zone_cap.centroid]);
+  check('lose is darker than win', m.lose.centroid < m.win.centroid * 0.6, [m.lose.centroid, m.win.centroid]);
+  check('heartbeat and drop are the lowest sounds', Math.max(m.heartbeat.centroid, m.drop.centroid) < 150, [m.heartbeat.centroid, m.drop.centroid]);
+  check('whiz is airy', m.whiz.centroid > 2000, m.whiz.centroid);
+  const fit = await rig.page.evaluate(async () => [await window.__audioLab.measure('reload', { dur: 2.6 }), await window.__audioLab.measure('strike_siren', { dur: 1.5 })]);
+  check('reload fits the weapon reload time (Longshot 2.6 s)', Math.abs(fit[0].dur - 2.74) < 1e-6 && fit[0].t40 > 2.3 && fit[0].t40 <= 2.74 && fit[0].tailDb <= -90, fit[0]);
+  check('strike_siren fits the warning time', Math.abs(fit[1].dur - 1.56) < 1e-6 && fit[1].t40 > 1.2 && fit[1].tailDb <= -90, fit[1]);
+  return rows;
+}
+
+// ---------- mix ----------
+async function mix(rig) {
+  group = 'mix';
+  const m = await rig.page.evaluate(() => window.__audioLab.mixTests());
+  console.log('');
+  for (const k of Object.keys(m)) {
+    const r = m[k];
+    console.log(pad(k, 24) + `peak ${pad(r.peakDb + ' dBFS', 11)} (${pad(r.peak, 6)} of at most ${pad(r.ceiling, 6)})  rms ${pad(r.rmsDb, 6)} in clipper bend ${pad(r.hotPct + '%', 6)} started ${r.started} stolen ${r.stolen} rate-limited ${r.dropped}`);
+    check(`${k}: no NaN`, r.nan === 0);
+    check(`${k}: stays below 0 dBFS (and under the mixer's ceiling for that volume)`, r.peak < 0.9 && r.peak <= r.ceiling + 0.002, [r.peak, r.ceiling]);
+    if (!k.startsWith('first_')) check(`${k}: the soft clipper is touched by under 1% of the samples`, r.hotPct < 1, r.hotPct);
+  }
+  for (const w of ['pulse', 'scatter', 'longshot', 'volt']) {
+    check(`20 overlapping ${w} shots really overlap (voice manager bypassed)`, m['raw_' + w].started === 20 && m['raw_' + w + '_max'].started === 20);
+    check(`20 overlapping ${w} shots are louder than one but limited`, m['raw_' + w].peak > m['single_' + w].peak && m['raw_' + w].peak <= m['raw_' + w].ceiling);
+  }
+  check('rate limit: 20 pulse requests in 100 ms start 2', m.managed_pulse.started === 2 && m.managed_pulse.dropped === 18, m.managed_pulse);
+  check('rate limit: a burst of scatter pellets is one blast', m.managed_scatter.started === 1 && m.managed_scatter.dropped === 19, m.managed_scatter);
+  check('rate limit: 20 volt requests in 100 ms start 3', m.managed_volt.started === 3, m.managed_volt);
+  check('one pulse shot leaves the master around -7 dBFS at default volume', m.single_pulse.peakDb > -8.5 && m.single_pulse.peakDb < -5.5, m.single_pulse.peakDb);
+  check('21 voices at once: the 21st steals', m.raw_all4_plus_boom_max.stolen === 1, m.raw_all4_plus_boom_max);
+  check('firefight: nearly a hundred sounds, none stolen at this density', m.firefight.started > 90 && m.firefight.stolen === 0, m.firefight);
+  // A new DynamicsCompressor starts 12 dB down for its first 150 ms; the mixer runs around it until it has settled.
+  for (const id of ['ui_tap', 'beep']) check(`the very first sound of a new mixer is as loud as later ones (${id})`, Math.abs(m['first_' + id].peakDb - m['later_' + id].peakDb) <= 0.3, [m['first_' + id].peakDb, m['later_' + id].peakDb]);
+  check('a loud first sound is at most 2 dB hotter than later (soft clip only until the limiter takes over)', m.first_boom.peakDb - m.later_boom.peakDb > -0.5 && m.first_boom.peakDb - m.later_boom.peakDb < 2, [m.first_boom.peakDb, m.later_boom.peakDb]);
+  check('20 overlapping shots as the very first sound (limiter still settling) are held by the soft clipper at its ceiling', Math.abs(m.first_20_scatter_max.peak - 0.85) < 0.002 && m.first_20_scatter_max.nan === 0, m.first_20_scatter_max.peak);
+  for (const [hz, sr] of [[200, 48000], [1000, 48000], [6000, 48000], [1000, 44100], [6000, 44100]]) {
+    const w = await rig.page.evaluate(([f, r]) => window.__audioLab.warmup(f, r), [hz, sr]);
+    console.log(`warm-up, steady ${hz} Hz tone from the first sample at ${sr} Hz: settled gain ${w.settledDb} dB, first second within ${w.lowDb} .. ${w.highDb} dB of it`);
+    check(`limiter warm-up is hidden: a steady ${hz} Hz tone at ${sr} Hz holds its level from 10 ms on`, w.lowDb > -0.3 && w.highDb < 0.3 && Math.abs(w.settledDb - 4.33) < 0.1, w);
+  }
+  return m;
+}
+
+// ---------- music ----------
+async function music(rig) {
+  group = 'music';
+  const out = {};
+  for (const name of ['menu', 'match']) {
+    const r = out[name] = await rig.page.evaluate((n) => window.__audioLab.musicTest(n, 44), name);
+    console.log(`\n${pad('mus_' + name, 10)} at the music bus: peak ${r.peakDb} dBFS, rms ${r.rmsDb}, half-second levels ${r.softestHalfSecondDb} .. ${r.loudestHalfSecondDb}, centroid ${r.centroid} Hz, above 300 Hz rms ${r.phoneRmsDb}`);
+    check(`${name}: no NaN`, r.nan === 0);
+    check(`${name}: never drops out (every half second after the fade-in is audible)`, r.quietHalfSeconds === 0, r.quietHalfSeconds);
+    check(`${name}: sits at the bed level (-16.5 .. -13 dBFS rms)`, r.rmsDb >= -16.5 && r.rmsDb <= -13, r.rmsDb);
+    check(`${name}: no peak above 0.5 dBFS at the bus`, r.peakDb <= 0.5, r.peakDb);
+    check(`${name}: even level (half seconds within 7 dB of each other)`, r.loudestHalfSecondDb - r.softestHalfSecondDb <= 7, [r.softestHalfSecondDb, r.loudestHalfSecondDb]);
+    check(`${name}: dark`, r.centroid < 400, r.centroid);
+    check(`${name}: still there above 300 Hz`, r.phoneRmsDb >= r.rmsDb - 11, [r.rmsDb, r.phoneRmsDb]);
+  }
+  const urgent = await rig.page.evaluate(async () => {
+    const G = window.__audio.G, keep = [G.phase, G.clock.left]; G.phase = 'play'; G.clock.left = 20;
+    const r = await window.__audioLab.musicTest('match', 24); G.phase = keep[0]; G.clock.left = keep[1]; return r;
+  });
+  const calm = await rig.page.evaluate(() => window.__audioLab.musicTest('match', 24));
+  check('match: the last 30 seconds add ticks (more energy above 5 kHz)', urgent.airRmsDb > calm.airRmsDb + 2, [calm.airRmsDb, urgent.airRmsDb]);
+  return out;
+}
+
+// ---------- live ----------
+async function live(rig, offline) {
+  group = 'live';
+  const { page } = rig;
+  const before = await page.evaluate(() => { const S = window.__audio.Sound; S.play('hit'); S.play('boom', { x: 2, z: 2 }); S.say('first'); S.music('menu'); S.update(0.016, 1); return { st: S.lab.state(), engine: S.lab.engine() === null }; });
+  check('before the first gesture nothing is created and calls are no-ops', before.engine && !before.st.unlocked && before.st.started === 0 && before.st.state === 'none', before.st);
+  await page.evaluate(() => {
+    window.__audio.G.world = 'ar'; window.__audio.G.phase = 'home'; window.__audio.Sound.music('none');
+    document.addEventListener('click', () => {
+      const lab = window.__audio.Sound.lab;
+      window.__first = { baked: lab.state().baked, at: lab.engine().ac.currentTime, rec: window.__audioLab.recStart() }; window.__audio.Sound.play('beep');
+    }, { once: true });
+  });
+  await rig.tapTitle();
+  await sleep(600);
+  const first = await page.evaluate(() => ({ ...window.__first, out: window.__audioLab.recStop(), st: window.__audio.Sound.lab.state() }));
+  check('a click unlocks the engine (own listeners) and the context runs', first.st.unlocked && first.st.state === 'running', first.st.state);
+  check('the sound asked for inside that gesture is heard at once, from the live synth', first.rec && !first.baked && first.at < 0.1 && first.out.peak > 0.1 && first.out.onsetMs >= 0 && first.out.onsetMs < 250 && first.out.nan === 0, first);
+  const early = await rig.rec(600, () => { window.__early = window.__audio.Sound.lab.state().baked; window.__audio.Sound.play('shot_pulse'); });
+  const single = offline ? offline.single_pulse.peak : 0.46, wasLive = !(await page.evaluate(() => window.__early));
+  console.log('\nlive engine (output captured at the master, default sliders):');
+  note('first sound (beep inside the unlocking click)', `scheduled at context time ${first.at.toFixed(3)} s, heard after ${first.out.onsetMs} ms, peak ${first.out.peak}`);
+  note(`shot_pulse 0.6 s later (${wasLive ? 'live synth' : 'bank'})`, `peak ${early.peak} vs offline ${single} (${rel(early.peak, single)} dB)`);
+  check(`${wasLive ? 'live synth' : 'bank'} level equals the offline render of the same mix (+-1.5 dB)`, Math.abs(20 * Math.log10(early.peak / single)) < 1.5, [early.peak, single]);
+
+  await page.waitForFunction(() => window.__audio.Sound.lab.state().baked, null, { timeout: 30000 });
+  const st = await rig.state(), peaks = await page.evaluate(() => window.__audioLab.bankPeaks()), defs = await page.evaluate(() => { const d = window.__audio.Sound.lab.defs, o = {}; for (const id of Object.keys(d)) o[id] = { pk: d[id].pk, vars: d[id].vars || 1, live: !!d[id].live, dur: d[id].dur }; return o; });
+  const fixed = Object.keys(defs).filter((id) => !defs[id].live);
+  check('startup bake: all 34 fixed sounds are in the bank (reload and strike_siren stay live)', Object.keys(st.bank).length === 34 && fixed.every((id) => st.bank[id] && !st.bank[id].rec) && !st.bank.reload && !st.bank.strike_siren, Object.keys(st.bank).length);
+  check('startup bake: variant counts', fixed.every((id) => st.bank[id].n === defs[id].vars) && st.bank.shot_volt.n === 4 && st.bank.step.n === 4, fixed.map((id) => st.bank[id].n).join(''));
+  const off = fixed.filter((id) => peaks[id].some((p) => p < -18.5 || p > -0.5 || Math.abs(p - defs[id].pk) > 3));
+  check('startup bake: every baked variant within 3 dB of its design peak', off.length === 0, off.map((id) => [id, defs[id].pk, peaks[id]]));
+  await rig.quiet();
+  const baked = await rig.rec(600, () => window.__audio.Sound.play('shot_pulse'));
+  check('baked playback level equals the offline render too (+-1.5 dB), centred', Math.abs(20 * Math.log10(baked.peak / single)) < 1.5 && Math.abs(baked.peakL - baked.peakR) < 0.2, [baked.peak, single]);
+  note('startup bake', `${Object.keys(st.bank).length} ids in the bank; shot_pulse from the bank peaks at ${baked.peak} (${rel(baked.peak, single)} dB vs offline)`);
+
+  // world position
+  const at = async (id, o, ms = 700) => { await rig.quiet(); return rig.rec(ms, ([i, p]) => window.__audio.Sound.play(i, p), [id, o]); };
+  await page.evaluate(() => { const G = window.__audio.G; G.self.x = 0; G.self.z = 0; G.self.yaw = 0; });
+  const right = await at('beep', { x: 8, z: 0 }), left = await at('beep', { x: -8, z: 0 }), front = await at('beep', { x: 0, z: -8 }), centre = await at('beep', {});
+  check('pan: a sound to the east of a north-facing player is in the right speaker', right.peakR - right.peakL > 10, right);
+  check('pan: to the west it is in the left speaker', left.peakL - left.peakR > 10, left);
+  check('pan: straight ahead it is centred', Math.abs(front.peakL - front.peakR) < 0.5, front);
+  check('distance: 8 m away is 4 to 8 dB below a centred sound', centre.peakL - front.peakL > 4 && centre.peakL - front.peakL < 8, [centre.peakL, front.peakL]);
+  check('the first sound after unlock was as loud as the same sound later (the limiter warm-up is hidden)', Math.abs(20 * Math.log10(first.out.peak / centre.peak)) < 1, [first.out.peak, centre.peak]);
+  note('beep centred / 8 m east / 8 m west / 8 m ahead, peak dBFS L|R', `${centre.peakL}|${centre.peakR}  ${right.peakL}|${right.peakR}  ${left.peakL}|${left.peakR}  ${front.peakL}|${front.peakR}; first-ever beep ${rel(first.out.peak, centre.peak)} dB vs later`);
+  await page.evaluate(() => { window.__audio.G.self.yaw = 90; });
+  const turned = await at('beep', { x: 0, z: -8 });
+  check('pan follows my yaw: facing east, a sound to the north is on the left', turned.peakL - turned.peakR > 10, turned);
+  await page.evaluate(() => { window.__audio.G.self.yaw = 0; });
+  const near = await at('shield_break', { x: 0, z: -4 }), far = await at('shield_break', { x: 0, z: -45 }, 900);
+  check('distance: 45 m is much quieter and darker than 4 m', near.peakL - far.peakL > 12 && far.centroid < near.centroid * 0.75, [near.peakL, far.peakL, near.centroid, far.centroid]);
+  check('distance: the far sound arrives late (speed of sound, capped)', far.onsetMs > near.onsetMs + 60, [near.onsetMs, far.onsetMs]);
+  note('shield_break at 4 m / 45 m', `peak ${near.peakL} / ${far.peakL} dBFS, centroid ${near.centroid} / ${far.centroid} Hz, onset ${near.onsetMs} / ${far.onsetMs} ms`);
+  const gone = await rig.delta(() => window.__audio.Sound.play('boom', { x: 0, z: -120 }));
+  check('distance: beyond earshot nothing plays', same(gone, {}), gone);
+  const spot = await page.evaluate(() => {
+    const A = window.__audio.Arena, eye = 1.62;
+    for (let x = -30; x <= 30; x += 1.5) for (let z = -30; z <= 30; z += 1.5) {
+      if (A.blocked('sim', x, z)) continue;
+      let open = null, shut = null;
+      for (let a = 0; a < 360; a += 15) { const sx = x + 10 * Math.sin(a * Math.PI / 180), sz = z - 10 * Math.cos(a * Math.PI / 180); if (A.blocked('sim', sx, sz)) continue; if (A.los('sim', x, eye, z, sx, 1.3, sz)) open = open || [sx, sz, a]; else shut = shut || [sx, sz, a]; }
+      if (open && shut) return { x, z, open, shut };
+    }
+    return null;
+  });
+  check('the yard has a spot with a clear and a blocked direction at 10 m', !!spot, spot);
+  if (spot) {
+    const face = (p) => page.evaluate(([s, q]) => { const G = window.__audio.G; G.world = 'sim'; G.self.x = s.x; G.self.z = s.z; G.self.yaw = q[2]; }, [spot, p]);
+    await face(spot.open); const clear = await at('shield_break', { x: spot.open[0], z: spot.open[1] });
+    await face(spot.shut); const blocked = await at('shield_break', { x: spot.shut[0], z: spot.shut[1] });
+    check('occlusion: behind a container the same sound is quieter and duller', clear.peakL - blocked.peakL > 3 && blocked.centroid < clear.centroid * 0.8, [clear.peakL, blocked.peakL, clear.centroid, blocked.centroid]);
+    note('shield_break 10 m ahead, clear / behind a container', `peak ${clear.peakL} / ${blocked.peakL} dBFS, centroid ${clear.centroid} / ${blocked.centroid} Hz (listener at ${spot.x}, ${spot.z})`);
+    await page.evaluate(() => { const G = window.__audio.G; G.world = 'ar'; G.self.x = 0; G.self.z = 0; G.self.yaw = 0; });
+  }
+
+  // sliders
+  const setCfg = (key, value) => page.evaluate(([k, v]) => { window.__audio.G.cfg[k] = v; window.__audio.bus.emit('cfg', { key: k, value: v }); }, [key, value]);
+  const g0 = await rig.gains();
+  check('mixer starts from cfg (vol 0.8, sfx 1, voice 1, music 0.5; squared law)', Math.abs(g0.master - 0.64) < 0.01 && g0.sfx === 1 && g0.voice === 1 && Math.abs(g0.music - 0.25) < 0.005, g0);
+  for (const [key, node] of [['vol', 'master'], ['sfx', 'sfx'], ['voice', 'voice'], ['music', 'music']]) {
+    await setCfg(key, 0.5); await sleep(250); const g = await rig.gains();
+    check(`cfg ${key} = 0.5 moves the ${node} gain to 0.25 live`, Math.abs(g[node] - 0.25) < 0.01, g[node]);
+  }
+  await setCfg('vol', 0); await sleep(250);
+  const mute = await at('shot_pulse', {});
+  check('vol 0 is silence', mute.peak < 0.0005, mute.peak);
+  await setCfg('vol', 1); await setCfg('sfx', 0); await sleep(250);
+  const noSfx = await at('shot_pulse', {});
+  check('sfx 0 silences effects', noSfx.peak < 0.0005, noSfx.peak);
+  for (const [k, v] of [['vol', 0.8], ['sfx', 1], ['voice', 1], ['music', 0.5]]) await setCfg(k, v);
+  await sleep(250);
+
+  // voices
+  await rig.quiet();
+  const s0 = await rig.state();
+  await page.evaluate(() => window.__audioLab.recStart());
+  const during = await page.evaluate(() => { for (let i = 0; i < 30; i++) window.__audio.Sound.play('kill', { key: 'k' + i, grp: 'g' + i, vol: 0.5 }); return window.__audio.Sound.lab.state(); });
+  await sleep(500);
+  const flood = await page.evaluate(() => window.__audioLab.recStop()), took = [during.started - s0.started, during.stolen - s0.stolen, during.dropped - s0.dropped, during.voices];
+  check('30 sounds in one frame: 20 voices sound, 4 spare strips let new ones steal, the rest are refused', same(took, [24, 4, 6, 20]), took);
+  check('30 sounds in one frame stay below 0 dBFS', flood.peak > 0.2 && flood.peak <= 0.546 && flood.nan === 0, flood.peak);
+  note('30 x kill in one frame', `started / stolen / refused / sounding ${took.join(' / ')}, output peak ${flood.peak}`);
+  await rig.quiet();
+  const pellets = await rig.delta(() => { for (let i = 0; i < 8; i++) window.__audio.Sound.play('shot_scatter'); });
+  check('8 scatter pellets in one frame are one blast', same(pellets, { shot_scatter: 1 }), pellets);
+  const unknown = await rig.delta(() => { window.__audio.Sound.play('no_such_sound'); window.__audio.Sound.play('vo_first'); });
+  check('unknown ids are ignored', same(unknown, {}), unknown);
+  const loud = await at('beep', { vol: 1.5 }, 400), soft = await at('beep', { vol: 0.5 }, 400), high = await at('beep', { rate: 2 }, 400), low = await at('beep', { rate: 1 }, 400);
+  const softDb = 20 * Math.log10(soft.peak / low.peak), loudDb = 20 * Math.log10(loud.peak / low.peak);
+  check('opts.vol scales the level (0.5 is -6 dB; 1.5 is up to +3.5 dB, less what the limiter takes)', Math.abs(softDb + 6) < 0.7 && loudDb > 1.5 && loudDb < 3.7, [softDb, loudDb]);
+  check('opts.rate changes the pitch', high.centroid > low.centroid * 1.7 && high.centroid < low.centroid * 2.3, [low.centroid, high.centroid]);
+  note('beep with vol 0.5 / 1.5, rate 2', `${Math.round(softDb * 10) / 10} dB / +${Math.round(loudDb * 10) / 10} dB, centroid ${low.centroid} -> ${high.centroid} Hz`);
+
+  // music
+  await rig.quiet(); await sleep(1500);                 // let the yard reverb ring out
+  const silence = await rig.rec(400);
+  check('no music and no voices: digital silence', silence.peak < 0.0002, silence.peak);
+  await page.evaluate(() => window.__audio.Sound.music('menu')); await sleep(2600);
+  const menu = await rig.rec(1500), stMenu = await rig.state();
+  check('music("menu") starts the generated bed, well under the effects', stMenu.music && stMenu.music.name === 'menu' && !stMenu.music.rec && menu.rmsL > -40 && menu.rmsL < -18 && menu.quietestDb > -50, [stMenu.music, menu.rmsL, menu.quietestDb]);
+  await page.evaluate(() => window.__audioLab.recStart()); await page.evaluate(() => window.__audio.Sound.music('match')); await sleep(3000);
+  const cross = await page.evaluate(() => window.__audioLab.recStop()), stMatch = await rig.state();
+  check('music("match") cross-fades without a gap or a jump', stMatch.music.name === 'match' && cross.quietestDb > -50 && cross.peak < 0.4, [stMatch.music, cross.quietestDb, cross.peak]);
+  note('music at the output', `menu bed ${menu.rmsL} dBFS rms (quietest 100 ms ${menu.quietestDb}); 3 s across the cross-fade to match: rms ${cross.rmsL}, quietest 100 ms ${cross.quietestDb}, peak ${cross.peak}`);
+  const duck0 = await rig.gains();
+  await page.evaluate(() => window.__audio.Sound.play('boom')); await sleep(250);
+  const duck1 = await rig.gains(); await sleep(3500); const duck2 = await rig.gains();
+  check('an explosion ducks the music and lets it back', duck0.duck > 0.95 && duck1.duck < 0.65 && duck2.duck > 0.93, [duck0.duck, duck1.duck, duck2.duck]);
+  note('music duck gain before / 0.25 s into / 3.75 s after a boom', `${duck0.duck} / ${duck1.duck} / ${duck2.duck}`);
+  await page.evaluate(() => window.__audio.Sound.music('none')); await sleep(3600);
+  const after = await rig.rec(400), stNone = await rig.state();
+  check('music("none") fades to silence', stNone.music === null && after.peak < 0.001, [stNone.music, after.peak]);
+
+  // a context that is slow (or refuses) to resume: the gesture's own sound is scheduled, a pile-up is not
+  await rig.quiet();
+  const stuck = await page.evaluate(async () => {
+    const S = window.__audio.Sound, ac = S.lab.engine().ac, resume = ac.resume, wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    await ac.suspend(); ac.resume = () => new Promise(() => {});
+    const s0 = S.lab.state().started; for (let i = 0; i < 10; i++) S.play('ui_tap', { key: 'a' + i });
+    const asleep = S.lab.state().started - s0;
+    S.unlock(); for (let i = 0; i < 10; i++) S.play('ui_tap', { key: 'b' + i });
+    const woken = S.lab.state().started - s0;
+    await wait(650); S.play('ui_tap', { key: 'late' });
+    const stale = S.lab.state().started - s0;
+    ac.resume = resume; S.unlock(); await wait(300); S.play('ui_tap', { key: 'ok' });
+    return { asleep, woken, stale, after: S.lab.state().started - s0, state: ac.state };
+  });
+  check('suspended context: nothing is scheduled; after a gesture at most 3 sounds wait for it; none once the wake-up went stale', same(stuck, { asleep: 0, woken: 3, stale: 3, after: 4, state: 'running' }), stuck);
+
+  // tab hidden
+  await page.evaluate(() => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => true }); document.dispatchEvent(new Event('visibilitychange')); });
+  await sleep(300);
+  const hid = await rig.state(), hidPlay = await rig.delta(() => window.__audio.Sound.play('hit'), null, 0.1);
+  check('hidden tab: the context is suspended and nothing is scheduled', hid.state === 'suspended' && hid.hidden && same(hidPlay, {}), [hid.state, hidPlay]);
+  await page.evaluate(() => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => false }); document.dispatchEvent(new Event('visibilitychange')); });
+  await sleep(300);
+  const back = await rig.state(), backPlay = await rig.delta(() => window.__audio.Sound.play('hit'), null, 0.1);
+  check('visible again: running and playing', back.state === 'running' && same(backPlay, { hit: 1 }), [back.state, backPlay]);
+}
+
+// ---------- events ----------
+async function events(rig) {
+  group = 'events';
+  const { page, emit } = rig;
+  if (!(await rig.state()).unlocked) { await rig.tapTitle(); await page.waitForFunction(() => window.__audio.Sound.lab.state().baked, null, { timeout: 30000 }); }
+  await page.evaluate(() => {
+    const { G, Sound } = window.__audio; Sound.music('none');
+    G.meId = 'me'; G.world = 'ar'; G.phase = 'play'; G.role = 'host'; G.paused = false; G.clock.left = 0; G.clock.countdown = 0;
+    Object.assign(G.self, { x: 0, z: 0, yaw: 0, speed: 0, hp: 100, alive: true, shield: 0, blindUntil: 0 }); G.self.ammo = { pulse: 24, scatter: 6, longshot: 4, volt: 32 };
+    G.players.clear();
+    G.players.set('me', { id: 'me', isMe: true, team: 1, bot: 0, alive: true, x: 0, z: 0, rx: 0, rz: 0, speed: 0, shield: 0 });
+    G.players.set('b1', { id: 'b1', isMe: false, team: 2, bot: 2, alive: true, x: 6, z: 0, rx: 6, rz: 0, speed: 0, shield: 0 });
+    G.ents.turrets = [{ id: 't1', owner: 'b1', team: 2, x: 5, z: -3, yaw: 0, hp: 50 }];
+  });
+  await rig.run(0.3); await rig.quiet();
+  const is = async (name, got, want) => check(name, same(await got, want), await got);
+  const mine = (w, extra) => ({ by: 'me', w, o: [0, 1.5, 0], d: [0, 0, -1], len: 40, pellet: 0, mine: true, hit: null, ...extra });
+  const theirs = (extra) => ({ by: 'b1', w: 'pulse', o: [6, 1.5, 0], d: [1, 0, 0], len: 30, pellet: 0, mine: false, hit: null, ...extra });
+
+  await is('shot (mine, pulse)', emit('shot', mine('pulse')), { shot_pulse: 1 });
+  await is('shot (mine, longshot)', emit('shot', mine('longshot')), { shot_longshot: 1 });
+  await is('shot (mine, scatter: 8 tracers, one blast)', rig.delta((e) => { for (let i = 0; i < 8; i++) window.__audio.bus.emit('shot', { ...e, pellet: i }); }, mine('scatter')), { shot_scatter: 1 });
+  await is('shot (mine, volt burst of 6 at 80 ms)', rig.delta(async (e) => { for (let i = 0; i < 6; i++) { window.__audio.bus.emit('shot', e); await new Promise((r) => setTimeout(r, 80)); } }, mine('volt')), { shot_volt: 6 });
+  await is('shot (mine) with the magazine nearly empty adds the low-ammo click', rig.delta((e) => { window.__audio.G.self.ammo.pulse = 3; window.__audio.bus.emit('shot', e); window.__audio.G.self.ammo.pulse = 24; }, mine('pulse')), { shot_pulse: 1, dry: 1 });
+  await is('shot (mine) that hits a turret ticks', emit('shot', mine('pulse', { hit: { kind: 'turret', id: 't1', p: [5, 1, -3] } })), { shot_pulse: 1, hit: 1 });
+  await is('shot (another player, aimed away): their gun, at their position', emit('shot', theirs()), { shot_pulse: 1 });
+  await is('shot (another player) passing my head: gun and whiz', emit('shot', theirs({ o: [10, 1.6, -0.5], d: [-1, 0, 0] })), { shot_pulse: 1, whiz: 1 });
+  await is('shot (another player) that hits me: no whiz', emit('shot', theirs({ o: [10, 1.6, 0], d: [-1, 0, 0], len: 10, hit: { kind: 'player', id: 'me', zone: 'body' } })), { shot_pulse: 1 });
+  await is('shot (another player) passing 5 m away: no whiz', emit('shot', theirs({ o: [10, 1.6, -5], d: [-1, 0, 0] })), { shot_pulse: 1 });
+  await is('shot with an unknown weapon is ignored', emit('shot', mine('banana')), {});
+
+  await is('hitconfirm body', emit('hitconfirm', { to: 'b1', zone: 'body', dmg: 12, kill: false, head: false }), { hit: 1 });
+  await is('hitconfirm head', emit('hitconfirm', { to: 'b1', zone: 'head', dmg: 30, kill: false, head: true }), { hit_head: 1 });
+  await is('hitconfirm with a kill adds the two-note confirm', emit('hitconfirm', { to: 'b1', zone: 'body', dmg: 12, kill: true, head: false }), { hit: 1, kill: 1 });
+  await is('hitconfirm on a turret does not tick twice', emit('hitconfirm', { to: 't1', zone: 'body', dmg: 12, kill: false, head: false }), {});
+  await is('damage to me', emit('damage', { to: 'me', by: 'b1', amt: 14, src: 'pulse', hp: 86, absorbed: 0, me: true, fromYaw: 90 }), { hurt: 1 });
+  await is('damage to someone else is silent', emit('damage', { to: 'b1', by: 'me', amt: 14, src: 'pulse', hp: 86, absorbed: 0, me: false, mine: true }), {});
+  await is('kill (mine): confirm plus the victim going down over there', emit('kill', { by: 'me', to: 'b1', src: 'pulse', mine: true, me: false }), { kill: 1, shield_break: 1 });
+  await is('kill (me)', emit('kill', { by: 'b1', to: 'me', src: 'pulse', mine: false, me: true }), { hurt: 1, shield_break: 1 });
+  await is('streak', emit('streak', { n: 3, label: 'Triple Tag', line: 'triple' }, 0.5), { kill: 1 });
+  await is('spawn (me)', emit('spawn', { id: 'me', x: 0, z: 0, yaw: 0, me: true }), { respawn: 1 });
+  await is('spawn (other)', emit('spawn', { id: 'b1', x: 5, z: 5, yaw: 0, me: false }), { respawn: 1 });
+  await is('reload (mine)', emit('reload', { by: 'me', w: 'pulse', dur: 1.7, mine: true }), { reload: 1 });
+  await is('reload (other)', emit('reload', { by: 'b1', w: 'volt', dur: 1.4, mine: false }), { reload: 1 });
+  await is('swap (mine)', emit('swap', { by: 'me', w: 'volt', mine: true }), { swap: 1 });
+  await is('swap (other) is silent', emit('swap', { by: 'b1', w: 'volt', mine: false }), {});
+  await is('dry', emit('dry', {}), { dry: 1 });
+  await is('gadget shield', emit('gadget', { by: 'me', g: 'shield', dur: 6, mine: true }), { shield_on: 1 });
+  await is('gadget flash', emit('gadget', { by: 'me', g: 'flash', from: [0, 1.5, 0], to: [0, 0, -9], dur: 0.9, mine: true }), { throw: 1 });
+  await is('gadget nade (other)', emit('gadget', { by: 'b1', g: 'nade', from: [6, 1.5, 0], to: [0, 0, -9], dur: 0.9, mine: false }), { throw: 1 });
+  await is('gadget rocket', emit('gadget', { by: 'me', g: 'rocket', from: [0, 1.5, 0], d: [0, 0, -1], speed: 30, maxT: 3, mine: true }), { rocket: 1 });
+  await is('gadget turret', emit('gadget', { by: 'me', g: 'turret', to: [2, 0, -2], mine: true }), { turret_place: 1 });
+  await is('gadget strike: siren for the warning, then a falling whistle before each of the 3 blasts', emit('gadget', { by: 'me', g: 'strike', to: [5, 0, -5], dur: 0.7, mine: true }, 1.6), { strike_siren: 1, strike_fall: 3 });
+  for (const kind of ['nade', 'rocket', 'strike', 'turret']) await is(`boom ${kind}`, emit('boom', { kind, p: [4, 0, -4], r: 5 }), { boom: 1 });
+  await is('boom flash', emit('boom', { kind: 'flash', p: [4, 0, -4], r: 8 }), { flash: 1 });
+  const open = (await rig.gains()).muffle;
+  await page.evaluate(() => window.__audio.bus.emit('blind', { id: 'me', dur: 1.0, me: true })); await rig.run(0.4);
+  const blindSt = await rig.state(), blindG = await rig.gains();
+  await rig.run(1.2); const clearSt = await rig.state(), clearG = await rig.gains();
+  check('blind (me): the ring is held and the world muffled, then both clear', blindSt.ring && blindG.muffle < open * 0.3 && !clearSt.ring && clearG.muffle > open * 0.95, [blindSt.ring, blindG.muffle, clearSt.ring, clearG.muffle, open]);
+  const other = await rig.delta(() => window.__audio.bus.emit('blind', { id: 'b1', dur: 1, me: false }));
+  check('blind (other) does nothing', same(other, {}) && !(await rig.state()).ring);
+  await is('turret fire', emit('turret', { op: 'fire', id: 't1', to: [0, 1, 0], hit: null }), { turret_fire: 1 });
+  await is('turret die', emit('turret', { op: 'die', id: 't1' }), { shield_break: 1 });
+  await is('turret event for an unknown turret is ignored', emit('turret', { op: 'fire', id: 'nope' }), {});
+  await is('drop call: comm chirp', emit('drop', { op: 'call', id: 'd1', kind: 'energy', x: 3, z: 3, eta: 4 }), { beep: 2 });
+  await is('drop land', emit('drop', { op: 'land', id: 'd1', kind: 'energy', x: 3, z: 3 }), { drop: 1 });
+  await is('drop pick (me)', emit('drop', { op: 'pick', id: 'd1', kind: 'energy', x: 3, z: 3, by: 'me', me: true }), { pickup: 1 });
+  await is('zone cap (mine)', emit('zone', { op: 'cap', team: 1, x: 0, z: 0, mine: true }), { zone_cap: 1 });
+  await is('zone cap (theirs)', emit('zone', { op: 'cap', team: 2, x: 0, z: 0, mine: false }), { zone_lost: 1 });
+  await is('zone move: comm chirp', emit('zone', { op: 'move', x: 9, z: 9 }), { beep: 2 });
+  await is('energy', emit('energy', { amt: 1, why: 'time' }), { pickup: 1 });
+  await is('wave', emit('wave', { n: 2, count: 6 }), { go: 1 });
+
+  await rig.run(0.5);
+  await is('countdown: a beep on 3, 2 and 1', rig.delta(() => window.__audio.setPhase('countdown'), null, 0).then(async (d) => { const a = await rig.by(); await rig.run(4.15, { countdown: 3.99 }); const b = await rig.by(); return { ...d, beep: (b.beep || 0) - (a.beep || 0) }; }), { beep: 3 });
+  check('countdown: the music stops', (await rig.state()).musicWant === 'none');
+  await is('phase play after the countdown: the horn', rig.delta(() => window.__audio.setPhase('play')), { go: 1 });
+  check('phase play: match music is wanted', (await rig.state()).musicWant === 'match');
+  await page.evaluate(() => window.__audio.Sound.music('none'));
+  await rig.run(0.1, { left: 12 });
+  await is('last five seconds of a timed match tick', (async () => { const a = await rig.by(); await rig.run(5.6, { left: 5.5 }); const b = await rig.by(); return { beep: (b.beep || 0) - (a.beep || 0) }; })(), { beep: 5 });
+
+  const count = async (id, seconds, setup) => { const a = await rig.by(); await page.evaluate(setup); await rig.run(seconds); const b = await rig.by(); return (b[id] || 0) - (a[id] || 0); };
+  const steps = await count('step', 2.05, () => { const G = window.__audio.G; G.world = 'sim'; G.self.speed = 4.4; });
+  check('my footsteps follow my speed: 4.4 m/s for 2 s is 5 to 7 steps', steps >= 5 && steps <= 7, steps);
+  const slow = await count('step', 2.05, () => { window.__audio.G.self.speed = 2.2; });
+  check('half the speed, half the steps', slow >= 2 && slow <= 4, slow);
+  const still = await count('step', 1, () => { window.__audio.G.self.speed = 0; });
+  check('standing still: no steps', still === 0, still);
+  const ar = await count('step', 1.5, () => { const G = window.__audio.G; G.world = 'ar'; G.self.speed = 4.4; });
+  check('in AR my real feet make the steps', ar === 0, ar);
+  const theirSteps = await count('step', 2.05, () => { const G = window.__audio.G; G.self.speed = 0; G.players.get('b1').speed = 4; });
+  check('a drone running 6 m away is heard stepping', theirSteps >= 4 && theirSteps <= 6, theirSteps);
+  await page.evaluate(() => { window.__audio.G.players.get('b1').speed = 0; });
+  const beats = await count('heartbeat', 2.7, () => { window.__audio.G.self.hp = 20; });
+  check('under 30 hp the heart beats (3 to 4 in 2.7 s at 20 hp)', beats >= 3 && beats <= 4, beats);
+  const calm = await count('heartbeat', 1.2, () => { window.__audio.G.self.hp = 80; });
+  check('back above 30 hp it stops', calm === 0, calm);
+  await page.evaluate(() => { window.__audio.G.self.shield = 40; }); await rig.run(0.15);
+  await is('my shield running out', rig.delta(() => { window.__audio.G.self.shield = 0; }), { shield_break: 1 });
+
+  await rig.run(0.4);
+  await is('result (I win): end horn, then the win stinger', emit('result', { result: { mode: 'ffa', reason: 'limit', winner: { team: 0, id: 'me', draw: false } } }, 1.2), { go: 1, win: 1 });
+  await is('result (team loses)', emit('result', { result: { mode: 'team', reason: 'time', winner: { team: 2, id: null, draw: false } } }, 1.2), { go: 1, lose: 1 });
+  await is('result (draw): horn only', emit('result', { result: { mode: 'team', reason: 'time', winner: { team: 0, id: null, draw: true } } }, 1.2), { go: 1 });
+  await rig.run(1.2);
+  await is('the tag that ends the match still gets its confirm, then horn and fanfare', rig.delta(() => {
+    const { bus, setPhase } = window.__audio, result = { mode: 'ffa', reason: 'limit', winner: { team: 0, id: 'me', draw: false } };
+    bus.emit('hitconfirm', { to: 'b1', zone: 'body', dmg: 12, kill: true, head: false }); bus.emit('kill', { by: 'me', to: 'b1', src: 'pulse', mine: true, me: false });
+    setPhase('end'); bus.emit('result', { result }); bus.emit('say', { line: 'win', text: 'Victory!' });
+  }, null, 1.2), { hit: 1, kill: 1, shield_break: 1, go: 1, win: 1 });
+  check('phase end brings the menu music back', (await rig.state()).musicWant === 'menu');
+  await page.evaluate(() => { window.__audio.Sound.music('none'); window.__audio.G.role = 'solo'; window.__audio.G.paused = true; window.__audio.bus.emit('pause', { on: true }); }); await rig.run(0.3);
+  const paused = (await rig.gains()).world;
+  await page.evaluate(() => { window.__audio.G.paused = false; window.__audio.bus.emit('pause', { on: false }); }); await rig.run(0.3);
+  check('solo pause mutes the world, resume brings it back', paused < 0.01 && (await rig.gains()).world > 0.99, paused);
+  await rig.quiet();
+  await page.evaluate(() => { const S = window.__audio.Sound; for (let i = 0; i < 4; i++) S.play('boom', { x: 3 + i, z: 0, key: 'b' + i, grp: 'g' + i }); S.play('level_up'); }); await rig.run(0.1);
+  const ringing = (await rig.state()).voices;
+  await page.evaluate(() => window.__audio.setPhase('home')); await rig.run(0.2);
+  const left = (await rig.state()).voices;
+  check('leaving to the home screen hushes the world but not interface sounds', ringing === 5 && left === 1, [ringing, left]);
+  await page.evaluate(() => window.__audio.Sound.music('none'));
+}
+
+// ---------- pack ----------
+async function pack(browser, srv) {
+  group = 'pack';
+  const rig = await open(browser, srv, PACK), { page } = rig;
+  await page.evaluate(() => { window.__audio.G.world = 'ar'; window.__audio.Sound.music('menu'); window.PT_AUDIO = { early_take: window.__audioLab.wav(660, 0.2, 0.4) }; });
+  await rig.tapTitle();
+  await page.waitForFunction(() => { const s = window.__audio.Sound.lab.state(); return s.baked && !s.decoding && s.bank.mus_menu; }, null, { timeout: 30000 });
+  await sleep(300);
+  const st = await rig.state(), peaks = await page.evaluate(() => window.__audioLab.bankPeaks());
+  const takes = ['hit', 'custom_ding', 'mus_menu', 'vo_first', 'vo_double', 'vo_win', 'vo_zone_ours', 'vo_drop', 'vo_wave_clear', 'vo_go'];
+  check('every valid take is decoded from base64 (atob + decodeAudioData) into the bank', takes.every((id) => st.bank[id] && st.bank[id].rec), takes.filter((id) => !st.bank[id] || !st.bank[id].rec));
+  check('a take already in window.PT_AUDIO before the unlock is used as well', st.bank.early_take && st.bank.early_take.rec, st.bank.early_take);
+  check('a silent take, undecodable bytes and a non-string are skipped without an error', !st.bank.silent && !st.bank.broken && !st.bank.not_a_string && rig.errors.length === 0, rig.errors);
+  check('the take replaces the synth for its id and survives the startup bake', st.baked && st.bank.hit.rec && st.bank.hit.n === 1 && !st.bank.hurt.rec);
+  check('an sfx take is levelled to the design peak of the sound it replaces (-9 dBFS)', Math.abs(peaks.hit[0] + 9) < 0.3, peaks.hit);
+  check('a voice take is trimmed of silence and levelled (0.3 s of speech in a 0.4 s file)', st.bank.vo_first.len > 0.29 && st.bank.vo_first.len < 0.35 && st.bank.vo_first.gain < 0.35, st.bank.vo_first);
+  check('a music loop keeps its full length', Math.abs(st.bank.mus_menu.len - 2) < 0.01, st.bank.mus_menu);
+  check('the recorded loop replaced the generated menu bed', st.music && st.music.name === 'menu' && st.music.rec, st.music);
+  const loop = await rig.rec(4500);
+  check('recorded music loops without a gap (220 Hz take, 4.5 s across two loop points)', loop.centroid > 180 && loop.centroid < 280 && loop.rmsL > -45 && loop.quietestDb > -40, loop);
+
+  const spoken = async () => (await rig.state()).stats.vo;
+  await rig.run(0.2);                                   // the announcer, over the music loop
+  await page.evaluate(() => { const S = window.__audio.Sound; S.say('first'); S.say('first'); S.say('headshot'); S.say('not_a_line'); window.__audioLab.recStart(); }); await rig.run(0.15);
+  const duck = (await rig.gains()).duck; await rig.run(0.6); const line = await page.evaluate(() => window.__audioLab.recStop());
+  check('say("first") speaks the take (400 Hz) over the music and ducks it', line.centroid > 350 && line.centroid < 450 && line.peak > 0.15 && duck < 0.6, [line, duck]);
+  await rig.run(1.2);
+  const duckAfter = (await rig.gains()).duck;
+  check('the music comes back after the line', duckAfter > 0.9, duckAfter);
+  check('an immediate repeat, a line without a take and an unknown line say nothing', same(await spoken(), ['first']) && (await rig.state()).queue.length === 0, await spoken());
+  console.log('\nrecorded takes (base64 WAV through window.PT_AUDIO):');
+  note('bank', Object.keys(st.bank).filter((id) => st.bank[id].rec).map((id) => `${id} ${st.bank[id].len.toFixed(2)} s x${Math.round(st.bank[id].gain * 100) / 100}`).join(', '));
+  note('music loop (220 Hz take) over 4.5 s', `centroid ${loop.centroid} Hz, rms ${loop.rmsL} dBFS, quietest 100 ms ${loop.quietestDb} dBFS`);
+  note('say("first")', `output peak ${line.peak}, centroid ${line.centroid} Hz; music duck gain ${duck} during the line, ${duckAfter} 1.2 s after`);
+  await page.evaluate(() => window.__audio.Sound.music('none')); await sleep(3400);
+
+  const hit = await rig.rec(400, () => window.__audio.Sound.play('hit'));
+  const used = (await rig.state()).stats;
+  check('play("hit") plays the take, not the synth (1 kHz tone instead of the 1.9 kHz tick)', used.rec.hit === 1 && hit.centroid > 900 && hit.centroid < 1100 && hit.peak > 0.1, hit);
+  const extra = await rig.delta(() => window.__audio.Sound.play('custom_ding'));
+  check('a take with an id outside the table can be played too', same(extra, { custom_ding: 1 }), extra);
+
+  await rig.run(1.2);
+  const t0 = Date.now(), seen = []; let n = (await spoken()).length;
+  await page.evaluate(() => { const S = window.__audio.Sound; S.say('zone_ours'); S.say('drop'); S.say('double'); S.say('win'); });
+  const watch = page.evaluate(() => window.__audioLab.run(2.6));
+  while (Date.now() - t0 < 2700) { const v = await spoken(); while (v.length > n) seen.push([v[n++], Date.now() - t0]); await sleep(15); }
+  await watch;
+  check('four lines at once: result first, then the streak, then the rest in order', same(seen.map((s) => s[0]), ['win', 'double', 'zone_ours', 'drop']), seen);
+  const gaps = seen.slice(1).map((s, i) => s[1] - seen[i][1]);
+  check('lines never overlap (each waits for the 0.4 s take before it plus a gap)', gaps.length === 3 && gaps.every((g) => g >= 470), gaps);
+  note('four lines queued together', seen.map((e) => `${e[0]} @${e[1]} ms`).join(', '));
+
+  await rig.run(1.6);
+  await page.evaluate(() => window.__audio.Sound.say('wave_clear')); await rig.run(0.2);
+  await page.evaluate(() => window.__audio.Sound.say('drop')); await rig.run(1.2);
+  await page.evaluate(() => window.__audio.Sound.say('zone_ours')); await rig.run(2.6);
+  const tail = (await spoken()).slice(-2);
+  check('a line that waited more than 2.5 s behind a long one is dropped, a fresher one is said', same(tail, ['wave_clear', 'zone_ours']), await spoken());
+
+  await rig.run(1.0);
+  const endAt = Date.now(); let heard = -1;
+  await page.evaluate(() => { const { bus } = window.__audio; bus.emit('result', { result: { mode: 'ffa', reason: 'limit', winner: { team: 0, id: 'me', draw: false } } }); bus.emit('say', { line: 'win', text: 'Victory!' }); });
+  const ending = page.evaluate(() => window.__audioLab.run(1.4)), was = (await spoken()).length;
+  while (Date.now() - endAt < 1400) { if (heard < 0 && (await spoken()).length > was) heard = Date.now() - endAt; await sleep(15); }
+  await ending;
+  check('match end: the horn leads, the verdict line lands with the fanfare 0.45 s later', same((await spoken()).slice(-1), ['win']) && heard >= 400 && heard < 800 && (await rig.by()).win === 1, [heard, await spoken()]);
+  note('match end', `"win" line started ${heard} ms after the result`);
+  await rig.run(1.0);
+  await page.evaluate(() => { const { G, bus } = window.__audio; G.cfg.voice = 0; bus.emit('cfg', { key: 'voice', value: 0 }); window.__audio.Sound.say('double'); }); await rig.run(0.4);
+  await page.evaluate(() => { const { G, bus } = window.__audio; G.cfg.voice = 1; bus.emit('cfg', { key: 'voice', value: 1 }); });
+  check('voice volume 0: the announcer stays silent', same((await spoken()).slice(-1), ['win']) && (await rig.state()).queue.length === 0, await spoken());
+  await rig.run(1.6);
+  await page.evaluate(() => { const { G, setPhase } = window.__audio; G.phase = 'lobby'; G.clock.countdown = 3.99; setPhase('countdown'); }); await rig.run(4.1, { countdown: 3.99 });
+  await page.evaluate(() => window.__audio.setPhase('play')); await rig.run(0.4);
+  check('phase play after the countdown says "go" (data: URL take)', same((await spoken()).slice(-1), ['go']), await spoken());
+  const bad = rig.logs.filter((l) => !/decod|EncodingError/i.test(l));
+  check('no page errors and no failed bus handler on the pack page', rig.errors.length === 0 && bad.length === 0, [rig.errors, bad]);
+  await page.close();
+}
+
+(async () => {
+  await buildPage('demo/audio.demo.js', path.join(ROOT, '.tmp', 'audio.html'));
+  const srv = await startServer(0), browser = await launch();
+  let rig = null, mixOut = null;
+  try {
+    rig = await open(browser, srv, null);
+    if (wanted('measure')) await measure(rig);
+    if (wanted('mix')) mixOut = await mix(rig);
+    if (wanted('music')) await music(rig);
+    if (wanted('live')) await live(rig, mixOut);
+    if (wanted('events')) await events(rig);
+    group = 'page';
+    const st = await rig.state();
+    if (st.unlocked) check('missing audio-pack.js: one 404 in the console, nothing else', rig.logs.length === 1 && NOT_FOUND.test(rig.logs[0]), rig.logs);
+    else check('no console errors', rig.logs.length === 0, rig.logs);
+    check('no page errors', rig.errors.length === 0, rig.errors);
+    if (wanted('pack')) await pack(browser, srv);
+  } catch (e) { group = 'run'; check('test run completed', false, String(e && e.stack || e)); }
+  await browser.close(); await srv.close();
+  const failed = results.filter((r) => !r.ok), groups = [...new Set(results.map((r) => r.group))];
+  console.log('');
+  for (const g of groups) { const rs = results.filter((r) => r.group === g); console.log(`${pad(g, 8)} ${rs.filter((r) => r.ok).length}/${rs.length}`); }
+  console.log(`\n${results.length - failed.length}/${results.length} checks passed`);
+  process.exit(failed.length ? 1 : 0);
+})();

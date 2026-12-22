@@ -1,0 +1,1006 @@
+// Drone AI (host side). Pure logic: no DOM, no network — runs in Node. Contract: SPEC.md 6.3.
+// A drone sees through api.canSee, remembers what it saw for a few seconds, and acts only by writing its own
+// p.x / p.z / p.yaw / p.pitch (sim positions always through Arena.collide) and by calling the host api.
+import { BOT_LEVELS, WEAPONS, GADGETS, RULES, TICK_HZ, EYE, BODY_R, HEAD_Y, HEAD_R, MOVE_R } from '../core/const.js';
+import * as Arena from '../core/arena.js';
+import { clamp, lerp, damp, wrap360, angDiff, bearing, dist2, falloffMul, makeRng, DEG } from '../core/util.js';
+
+/** What BOT_LEVELS leaves open about a skill level (index = level id). Degrees, metres, seconds.
+ *  fov/sight/hear: what it notices · turn/turnK: how fast the muzzle swings · settle: time for the aim to steady ·
+ *  memory: how long a lost foe is hunted · lead: how far ahead of a vanished foe it cuts · track: target speed that
+ *  halves its accuracy · head: share of hits that are head hits · cap: best possible hit chance · strafe: how often
+ *  it keeps moving in a fight · still: how long it plants its feet · unsteady: accuracy lost at full own speed ·
+ *  coverHp: health below which it breaks for cover (0 = never) · hold: pause on the angle where a foe vanished ·
+ *  hint: how often a patrol heads towards the action · repos: seconds between changes of firing position. */
+const TRAITS = [null,
+  { fov: 100, sight: 38, hear: 5, turn: 190, turnK: 6, settle: 0.95, memory: 3.5, lead: 0, track: 3.2, head: 0.03, cap: 0.56, strafe: 0.35, still: [0.8, 1.4], unsteady: 0.5, coverHp: 0, hold: [0.5, 1.0], hint: 0.45, repos: [9, 14] },
+  { fov: 135, sight: 52, hear: 8, turn: 290, turnK: 9, settle: 0.65, memory: 6, lead: 0.4, track: 5, head: 0.07, cap: 0.70, strafe: 0.72, still: [0.3, 0.7], unsteady: 0.38, coverHp: 42, hold: [0.4, 1.1], hint: 0.6, repos: [6, 10] },
+  { fov: 165, sight: 70, hear: 11, turn: 400, turnK: 13, settle: 0.42, memory: 9, lead: 0.8, track: 7, head: 0.12, cap: 0.82, strafe: 0.92, still: [0.15, 0.4], unsteady: 0.26, coverHp: 55, hold: [0.2, 0.9], hint: 0.75, repos: [4, 7] },
+];
+
+const AR_SPEED = 2.2;            // m/s for an Elite drone in the real world (x level move): easy to follow with a phone
+const AR_NEAR = 6, AR_FAR = 25;  // drones work around real players inside this ring
+const AR_EASE = { react: 1.5, rest: 1.8, hit: 0.33, pellet: 0.5 };   // people out there have no cover and aim with their arms
+const CROWD = { sim: 0.4, ar: 1 };                     // how much each other drone on the same target spoils a shot
+const FIGHT_PACE = 0.72;         // share of running speed kept while trading shots
+const LOOKS = 2;                 // foes checked for line of sight per tick, besides the current target
+const SEARCHES = 2;              // A* route searches allowed per tick over all drones
+const STAND = 1.4;               // longest a drone stands still on purpose
+const ROOT_T = 2, ROOT_R = 0.6;  // still within ROOT_R of where it was ROOT_T seconds ago: it has taken root
+const TRAIL = 34;                // positions kept for that check (one per tick; covers ROOT_T at 15 Hz and faster)
+const TELEPORT = 4;              // a jump this long between ticks means the host moved the drone
+const REACH = 0.55, ARRIVE = 0.45;
+const ROOM = 1.3;                // personal space kept from other players
+const CAMP_R = 2.5, CAMP_T = 3.5; // a player who stays inside CAMP_R for CAMP_T seconds is camping
+const BOOM_GAP = 10, ZONE_GAP = 25; // seconds before another explosive is sent at the same player / at the zone
+const SWAP_TIME = 0.45;
+const NONE = [], ORIGIN = { x: 0, z: 0 };
+
+let api = null, H = null;
+let epoch = 1;                   // bumped by reset(): every drone rebuilds its mind
+let frame = 0, searches = 0, tickLen = 1 / TICK_HZ;
+let spare = makeRng(0x51ed);     // only used when the host state carries no rng
+const tracks = new Map();        // player id -> motion track shared by every drone
+const booms = new Map();         // player id (or 'zone') -> no more explosives there before this time
+const trust = {};                // pellet weapons: what a hit really costs the victim, relative to pelletsAt()
+const forgetTrust = () => { for (const id of Object.keys(WEAPONS)) if (WEAPONS[id].pellets > 1) trust[id] = 1; };
+forgetTrust();
+const want = { vx: 0, vz: 0 };   // velocity asked for by the drone being stepped
+const shot = { yaw: 0, pitch: 0 };
+
+const rnd = () => (H && H.rng ? H.rng() : spare());
+const rr = (a, b) => a + (b - a) * rnd();
+const span = (r) => rr(r[0], r[1]);
+const gauss = () => (rnd() + rnd() + rnd() - 1.5) * 2;
+const sim = () => H.world === 'sim';
+const finite = (q) => Number.isFinite(q.x) && Number.isFinite(q.z);
+const vitality = (q) => (q.hp || 0) + (q.shield || 0);
+const guarded = (q, now) => (q.guardUntil || 0) > now;
+const levelOf = (p) => clamp(Math.round(p.bot) || 1, 1, 3);
+const zoneNow = () => (H.set.mode === 'zone' && H.ents ? H.ents.zone || null : null);
+const run = (p, a) => (sim() ? RULES.walk * (WEAPONS[p.w] ? WEAPONS[p.w].move : 1) : AR_SPEED) * a.lvl.move;
+const fight = (p, a) => run(p, a) * (sim() ? FIGHT_PACE : 0.55);
+const heading = (p, a) => (a.speed > 0.5 ? wrap360(Math.atan2(a.vx, -a.vz) / DEG) : p.yaw);
+
+// ---------- the hit model ----------
+
+/** Comfortable fighting distances for a weapon, read off the rules table. */
+function bandOf(w) {
+  const hi = Math.min(w.range * 0.9, w.falloff[0] * 1.1 + 2), lo = w.scope ? 16 : w.pellets > 1 ? 3 : hi * 0.3;
+  return { lo, hi, best: lo + (hi - lo) * 0.35 };
+}
+const BANDS = {};
+for (const id of Object.keys(WEAPONS)) BANDS[id] = bandOf(WEAPONS[id]);
+
+/** How tightly a weapon groups (degrees) for an aim that is `settle` (0..1) of the way to steady. */
+const coneOf = (w, settle) => lerp(w.spreadHip, w.spreadAds, 0.3 + 0.7 * settle);
+
+/** Chance that one trigger pull connects: the level's hitBase at 10 m on a still target with a steady aim, less with
+ *  distance, a wide weapon cone, an unsettled aim, a target moving across the sights (drift, m/s), the drone's own
+ *  speed (own, m/s) and other drones already firing at the same target (crowd; in the real world a whole pack
+ *  lands no more than one drone would). `ar` applies the real-world easing. */
+function hitChance(lvl, tr, w, d, drift, own, settle, crowd, ar) {
+  if (d > w.range) return 0;
+  const m = Math.max(d, 2.5);
+  let c = 1 - Math.pow(1 - lvl.hitBase, 10 / m);
+  c *= clamp(Math.atan2(BODY_R, m) / DEG / coneOf(w, settle), 0.15, 1);
+  c *= 0.45 + 0.55 * settle;
+  c /= 1 + drift / tr.track;
+  c *= 1 - tr.unsteady * clamp(own / RULES.walk, 0, 1);
+  c /= 1 + (ar ? CROWD.ar : CROWD.sim) * crowd;
+  if (ar) c *= AR_EASE.hit * (w.pellets > 1 ? AR_EASE.pellet : 1);         // a full pattern is a third of a person's health
+  return Math.min(c, tr.cap);
+}
+
+/** Pellets of a connecting multi-pellet shot expected on a body at distance d (the host decides how many count). */
+const pelletsAt = (w, d) => Math.max(1, w.pellets * 0.75 * clamp(Math.atan2(BODY_R, Math.max(d, 0.5)) / DEG / w.spreadAds, 0, 1) ** 2);
+
+/** Damage per second a weapon is worth at distance d (drives weapon choice; a drone leans to its favourite). */
+function weaponScore(a, id, d) {
+  const w = WEAPONS[id], b = BANDS[id];
+  if (d > w.range) return 0;
+  const fit = d < b.lo ? 0.5 + 0.5 * d / b.lo : d > b.hi ? (b.hi / d) ** 2 : 1;
+  const perPull = w.dmg * (w.pellets > 1 ? pelletsAt(w, d) * trust[id] : 1);
+  return perPull * falloffMul(d, w.falloff, w.range) / w.gap * fit * (id === a.fav ? 1.3 : 1);
+}
+
+// ---------- mind ----------
+
+function makeAi(p) {
+  const id = levelOf(p);
+  return {
+    epoch, lvl: BOT_LEVELS[id], tr: TRAITS[id], seed: rnd(), saver: rnd() < 0.5, fav: 'pulse',
+    live: false, bornAt: 0, foes: NONE, blind: false,
+    state: 'patrol', stateAt: 0, px: 0, pz: 0, vx: 0, vz: 0, speed: 0, bump: 0,
+    mem: new Map(), scan: 0, target: null, visible: false, pickedAt: 0, readyAt: 0, settle: 0, lostAt: -99,
+    hp: 0, hurtAt: -99, hurtBy: null, hurtSum: 0, threatAt: -99, threatX: 0, threatZ: 0, dodge: false,
+    ammo: {}, reload: null, reloadAt: 0, swapAt: 0, armAt: 0, nextShot: 0, burst: 0, restUntil: 0, shotAt: -99, duds: 0,
+    errY: 0, errP: 0, wobY: 0, wobP: 0, wobAt: 0, lookYaw: 0, lookPitch: 0,
+    goal: null, goalKey: null, goalAt: 0, path: NONE, pi: 0, wantPath: false, urgent: false,
+    standUntil: 0, trail: new Float64Array(TRAIL * 3), ti: 0, trailAt: 0, strafe: 0, strafeUntil: 0, repos: false, reposAt: 0, reposEnd: 0, closing: false,
+    coverAt: 0, coverEnd: 0, inCover: false, escapeUntil: 0, reel: 0,
+    gadgetAt: 0, shieldAt: 0, fearUntil: 0, fearX: 0, fearZ: 0, fearR: 0, skipDrop: null, flank: null, orbit: { dir: 1, r: 14, swingAt: 0, rangeAt: 0 },
+  };
+}
+
+/** The blaster a drone builds its fights around — the first one it carries: it closes to that weapon's range and
+ *  draws the other when the distance or an empty magazine asks for it. */
+const favourite = (p) => (Array.isArray(p.slots) && WEAPONS[p.slots[0]] ? p.slots[0] : WEAPONS[p.w] ? p.w : 'pulse');
+
+/** Fresh start after a respawn or when the host moved the drone. */
+function spawn(p, a, now) {
+  if (!finite(p)) { const c = H.centre || ORIGIN; p.x = c.x; p.z = c.z; }
+  if (!Number.isFinite(p.yaw)) p.yaw = 0;
+  if (!Number.isFinite(p.pitch)) p.pitch = 0;
+  a.live = true; a.bornAt = now; a.px = p.x; a.pz = p.z; a.vx = 0; a.vz = 0; a.speed = 0; a.bump = 0;
+  a.mem.clear(); a.target = null; a.visible = false; a.settle = 0; a.lostAt = -99;
+  a.hp = vitality(p); a.hurtAt = -99; a.hurtBy = null; a.hurtSum = 0; a.threatAt = -99;
+  a.fav = favourite(p); a.ammo = {}; a.reload = null; a.armAt = 0; a.swapAt = now; a.nextShot = 0; a.burst = 0; a.restUntil = 0; a.duds = 0;
+  a.errY = 0; a.errP = 0; a.wobAt = 0; a.lookYaw = p.yaw; a.lookPitch = 0;
+  dropGoal(a); a.state = 'patrol'; a.stateAt = now; a.standUntil = 0; a.trail.fill(Infinity); a.ti = 0; a.trailAt = -9;
+  a.strafe = 0; a.strafeUntil = 0; a.repos = false; a.reposAt = now + span(a.tr.repos); a.closing = false;
+  a.coverAt = now + 2; a.inCover = false; a.gadgetAt = now + rr(2, 5); a.skipDrop = null; a.flank = null;
+  a.orbit.dir = rnd() < 0.5 ? 1 : -1; a.orbit.swingAt = now + rr(3, 8); a.orbit.rangeAt = 0;
+}
+
+function enter(a, state, now) {
+  if (a.state === state) return;
+  a.state = state; a.stateAt = now; a.repos = false; a.closing = false;
+}
+
+// ---------- senses ----------
+
+/** Smoothed velocity of every player and how long each has stayed in one spot. */
+function trackPlayers(dt, now) {
+  const k = 1 - Math.exp(-dt / (sim() ? 0.22 : 0.7)), top = sim() ? 7 : 3;
+  for (const q of H.players.values()) {
+    if (!finite(q)) continue;
+    let t = tracks.get(q.id);
+    if (!t) { t = { x: q.x, z: q.z, vx: 0, vz: 0, speed: 0, ax: q.x, az: q.z, since: now, frame: 0 }; tracks.set(q.id, t); }
+    const dx = q.x - t.x, dz = q.z - t.z;
+    if (!q.alive || Math.hypot(dx, dz) > TELEPORT) { t.vx = 0; t.vz = 0; }
+    else { t.vx += (dx / dt - t.vx) * k; t.vz += (dz / dt - t.vz) * k; }
+    t.speed = Math.min(Math.hypot(t.vx, t.vz), top);
+    t.x = q.x; t.z = q.z; t.frame = frame;
+    if (Math.hypot(q.x - t.ax, q.z - t.az) > CAMP_R) { t.ax = q.x; t.az = q.z; t.since = now; }
+  }
+  if (frame % 90 === 0) for (const [id, t] of tracks) if (t.frame !== frame) tracks.delete(id);
+}
+
+function recall(a, f) {
+  let m = a.mem.get(f.id);
+  if (!m) { m = { id: f.id, vis: false, seenAt: -99, x: f.x, z: f.z, vx: 0, vz: 0, alert: -99, searched: false }; a.mem.set(f.id, m); }
+  return m;
+}
+
+/** A new sighting needs attention: in front of the drone, close by, or the one that just shot it. */
+function notices(p, a, f, m, d, now) {
+  if (!sim() || d < a.tr.hear || (m && now - m.alert < 3)) return true;
+  return Math.abs(angDiff(bearing(p.x, p.z, f.x, f.z), p.yaw)) <= a.tr.fov / 2;
+}
+
+function see(p, a, f, now) {
+  if (!finite(f)) return;
+  let m = a.mem.get(f.id);
+  const d = dist2(p.x, p.z, f.x, f.z), known = !!m && m.vis;
+  if (!(d <= a.tr.sight && (known || notices(p, a, f, m, d, now)) && api.canSee(p, f))) { if (known) m.vis = false; return; }
+  if (!m) m = recall(a, f);
+  const t = tracks.get(f.id);
+  m.vis = true; m.x = f.x; m.z = f.z; m.vx = t ? t.vx : 0; m.vz = t ? t.vz : 0; m.seenAt = now; m.searched = false;
+}
+
+/** Who is hurting me? The host may say (p.lastHurtBy); otherwise the foe that can see me and points at me best. */
+function attacker(p, foes) {
+  if (p.lastHurtBy !== undefined) { for (const f of foes) if (f.id === p.lastHurtBy) return f; return null; }
+  let best = null, least = 50;
+  for (const f of foes) {
+    if (!finite(f) || !api.canSee(f, p)) continue;
+    const off = Math.abs(angDiff(bearing(f.x, f.z, p.x, p.z), f.yaw || 0)) + dist2(f.x, f.z, p.x, p.z) * 0.25;
+    if (off < least) { least = off; best = f; }
+  }
+  return best;
+}
+
+/** A hostile turret that has the drone in its sights (drones cannot shoot turrets, only get out of their view). */
+function turretOnMe(p, foes) {
+  for (const t of (H.ents && H.ents.turrets) || NONE) {
+    const owner = H.players.get(t.owner), hostile = owner ? foes.includes(owner) : !!t.team && t.team !== p.team;
+    if (hostile && dist2(p.x, p.z, t.x, t.z) < GADGETS.turret.reach + 2 && Arena.canSee(H.world, t.x, t.z, p.x, p.z)) return t;
+  }
+  return null;
+}
+
+/** Notice damage: flinch, and work out where it comes from. */
+function feel(p, a, foes, now) {
+  const v = vitality(p);
+  if (v < a.hp - 0.5) {
+    a.hurtSum = (now - a.hurtAt < 2 ? a.hurtSum : 0) + a.hp - v;
+    a.hurtAt = now; a.settle *= 0.6;
+    const by = attacker(p, foes), turret = by && api.canSee(by, p) ? null : turretOnMe(p, foes), src = turret || by;
+    a.hurtBy = by ? by.id : null; a.dodge = !!turret;
+    if (src) { a.threatAt = now; a.threatX = src.x; a.threatZ = src.z; }
+    if (by && !turret) { const m = recall(a, by); m.alert = now; if (!m.vis) { m.x = by.x; m.z = by.z; m.seenAt = now; } see(p, a, by, now); }
+  }
+  a.hp = v;
+}
+
+function perceive(p, a, foes, now) {
+  for (const m of a.mem.values()) {
+    const f = H.players.get(m.id);
+    if (!f || !f.alive || f.away || now - m.seenAt > a.tr.memory || !foes.includes(f)) a.mem.delete(m.id);
+  }
+  const n = foes.length;
+  for (let i = 0, left = LOOKS; i < n && left > 0; i++) {
+    const f = foes[(a.scan + i) % n];
+    if (f.id !== a.target) { see(p, a, f, now); left--; }
+  }
+  a.scan = n ? (a.scan + LOOKS) % n : 0;
+  const cur = a.target && a.mem.has(a.target) ? H.players.get(a.target) : null;
+  if (cur) see(p, a, cur, now);
+}
+
+/** Pick the foe to deal with: anything in view beats a memory; near, weak and "the one hitting me" score higher. */
+function choose(p, a, now) {
+  let best = null, top = -1e9;
+  const committed = a.visible && now - a.pickedAt < 1.2;        // no dithering between two targets
+  for (const m of a.mem.values()) {
+    const f = H.players.get(m.id), d = dist2(p.x, p.z, m.x, m.z);
+    let s = m.vis ? 100 - d - vitality(f) * 0.08 - (guarded(f, now) ? 40 : 0) : -4 * (now - m.seenAt) - 0.3 * d;
+    if (m.id === a.target) s += committed && m.vis ? 1000 : 6;
+    if (m.id === a.hurtBy && now - a.hurtAt < 4) s += 10;
+    if (s > top) { top = s; best = m; }
+  }
+  if (best && best.vis && best.seenAt !== now) see(p, a, H.players.get(best.id), now);   // a glimpse from an earlier tick: look again
+  const id = best ? best.id : null, vis = !!best && best.vis;
+  if (vis && (id !== a.target || !a.visible)) {                 // a new sighting: react first, then let the aim settle
+    a.readyAt = now + a.lvl.react * rr(1, 1.35) * (sim() ? 1 : AR_EASE.react);
+    a.settle = 0; a.burst = 0; a.pickedAt = now;
+  }
+  if (a.visible && !vis) { a.lostAt = now; a.standUntil = a.closing ? 0 : now + span(a.tr.hold); }
+  a.target = id; a.visible = vis;
+}
+
+// ---------- getting around ----------
+
+const free = (x, z) => (sim() ? !Arena.blocked('sim', x, z, 0.5) : dist2(x, z, (H.centre || ORIGIN).x, (H.centre || ORIGIN).z) < Arena.AR_RADIUS - 1);
+function inPlay(x, z) {
+  const A = Arena.ARENA, c = H.centre || ORIGIN;
+  return sim() ? x > A.minX + 0.6 && x < A.maxX - 0.6 && z > A.minZ + 0.6 && z < A.maxZ - 0.6 : dist2(x, z, c.x, c.z) < Arena.AR_RADIUS - 0.5;
+}
+
+/** A free standing point between r0 and r1 metres from (x,z). */
+function around(x, z, r0, r1) {
+  for (let i = 0; i < 8; i++) {
+    const ang = rnd() * Math.PI * 2, r = rr(r0, r1), px = x + Math.cos(ang) * r, pz = z + Math.sin(ang) * r;
+    if (free(px, pz)) return { x: px, z: pz };
+  }
+  return Arena.collide(H.world, x, z, 0.5);
+}
+
+function dropGoal(a) { a.goal = null; a.goalKey = null; a.path = NONE; a.pi = 0; a.wantPath = false; a.urgent = false; }
+function setGoal(a, x, z, key, now) { a.goal = { x, z }; a.goalKey = key; a.goalAt = now; a.path = NONE; a.pi = 0; a.wantPath = true; }
+/** Head for a moving destination without planning a new route every tick. */
+function chase(a, x, z, key, now) {
+  if (a.goal && a.goalKey === key && (dist2(a.goal.x, a.goal.z, x, z) < 3 || now - a.goalAt < 0.9)) return;
+  setGoal(a, x, z, key, now);
+}
+
+/** Route to the goal: a straight walk when it is clear, otherwise A* (a few searches per tick over all drones). */
+function plan(p, a) {
+  const g = a.goal, s = Arena.collide(H.world, p.x, p.z, 0.43);     // a start that does not scrape the wall it stands at
+  if (Arena.clearWalk(H.world, s.x, s.z, g.x, g.z)) a.path = [g];
+  else if (a.urgent || searches > 0) { searches--; a.path = Arena.findPath(H.world, s.x, s.z, g.x, g.z); }
+  else return false;
+  a.pi = 0; a.wantPath = false; a.urgent = false;
+  return true;
+}
+
+/** Steer along the route at `speed`. Returns 0 while on the way, 1 once there, 2 when there is no way. */
+function follow(p, a, speed) {
+  if (!a.goal) return 2;
+  if (a.wantPath && !plan(p, a)) return 0;
+  const path = a.path;
+  if (!path.length) return 2;
+  let wp = path[a.pi];
+  while (a.pi < path.length - 1 && dist2(p.x, p.z, wp.x, wp.z) < REACH) wp = path[++a.pi];
+  const dx = wp.x - p.x, dz = wp.z - p.z, d = Math.hypot(dx, dz), last = a.pi === path.length - 1;
+  if (last && d < ARRIVE) return 1;
+  if (a.bump >= 4) { a.bump = 0; a.wantPath = true; a.urgent = true; }     // pushed off the route: plan again from here
+  const v = last ? Math.min(speed, 1.2 + d * 3) : speed;
+  want.vx = dx / d * v; want.vz = dz / d * v;
+  return 0;
+}
+
+/** Note where the drone is. True when it never got further than ROOT_R from where it was ROOT_T seconds ago. */
+function rooted(a, x, z, now) {
+  const h = a.trail, n = h.length;
+  if (now - a.trailAt < 0.06) return false;
+  a.trailAt = now;
+  let i = a.ti, q = -1;
+  h[i] = x; h[i + 1] = z; h[i + 2] = now; a.ti = (i + 3) % n;
+  for (let k = 1; k < TRAIL && q < 0; k++) { i = (i + n - 3) % n; if (now - h[i + 2] >= ROOT_T) q = i; }
+  if (q < 0) return false;
+  for (i = (q + 3) % n; i !== a.ti; i = (i + 3) % n) if (dist2(h[i], h[i + 1], h[q], h[q + 1]) > ROOT_R) return false;
+  return true;
+}
+
+/** It has hung about one spot for too long: shift to a place a few steps away that is certainly reachable — inside
+ *  the zone for a drone holding it, in view of the foe it is fighting when there is such a place. */
+function breakAway(p, a, now) {
+  const s = Arena.collide(H.world, p.x, p.z, 0.43), zone = zoneNow(), f = a.visible ? H.players.get(a.target) : null;
+  const hold = zone && holdsZone(p, a, zone) && dist2(p.x, p.z, zone.x, zone.z) < (zone.r || 5) ? zone : null;
+  enter(a, 'escape', now);
+  a.inCover = false; a.standUntil = 0;
+  for (let i = 0; i < 14; i++) {
+    const ang = rnd() * Math.PI * 2, r = rr(2, 6), x = p.x + Math.cos(ang) * r, z = p.z + Math.sin(ang) * r;
+    if (!free(x, z) || !Arena.clearWalk(H.world, s.x, s.z, x, z)) continue;
+    if (i < 8 && ((hold && dist2(x, z, hold.x, hold.z) > (hold.r || 5) - 0.6) || (f && !Arena.canSee(H.world, x, z, f.x, f.z)))) continue;
+    setGoal(a, x, z, 'escape', now); a.path = [a.goal]; a.wantPath = false; a.escapeUntil = now + 2.5;
+    return;
+  }
+  const g = Arena.randomOpen(H.world, rnd, H.centre || ORIGIN);
+  setGoal(a, g.x, g.z, 'escape', now); a.urgent = true; a.escapeUntil = now + 4;
+}
+
+/** Keep a little room from everyone else so drones never stack up. */
+function makeRoom(p, a) {
+  for (const q of H.players.values()) {
+    if (q === p || !q.alive || !finite(q)) continue;
+    let dx = p.x - q.x, dz = p.z - q.z;
+    const d2 = dx * dx + dz * dz;
+    if (d2 > ROOM * ROOM) continue;
+    const d = Math.sqrt(d2), push = (ROOM - d) / ROOM * 2.2;
+    if (d < 0.01) { dx = Math.sin(a.seed * 6.283); dz = Math.cos(a.seed * 6.283); } else { dx /= d; dz /= d; }
+    want.vx += dx * push; want.vz += dz * push;
+  }
+}
+
+/** Apply the wanted velocity (smoothed), keep the drone out of boxes and inside the play area, never let it root. */
+function move(p, a, dt, now) {
+  if (a.state !== 'escape') makeRoom(p, a);
+  const top = run(p, a), asked = Math.hypot(want.vx, want.vz);
+  if (asked > top) { want.vx *= top / asked; want.vz *= top / asked; }    // being pushed never makes it faster than it can run
+  const k = 1 - Math.exp(-dt * 9);
+  a.vx += (want.vx - a.vx) * k; a.vz += (want.vz - a.vz) * k;
+  if (!Number.isFinite(a.vx) || !Number.isFinite(a.vz)) { a.vx = 0; a.vz = 0; }
+  let x = p.x + a.vx * dt, z = p.z + a.vz * dt;
+  if (sim()) {
+    const c = Arena.collide('sim', x, z); x = c.x; z = c.z;
+    if (Arena.blocked('sim', x, z, MOVE_R - 0.01)) { x = p.x; z = p.z; }
+  } else {
+    const c = H.centre || ORIGIN, ox = x - c.x, oz = z - c.z, od = Math.hypot(ox, oz), lim = Arena.AR_RADIUS - 0.5;
+    if (od > lim) { x = c.x + ox / od * lim; z = c.z + oz / od * lim; }
+  }
+  const went = Math.hypot(x - p.x, z - p.z), meant = Math.min(asked, top) * dt;
+  a.speed = went / dt;
+  a.bump = meant > 0.04 && went < meant * 0.3 ? a.bump + 1 : 0;
+  p.x = x; p.z = z; a.px = x; a.pz = z;
+  if (rooted(a, x, z, now) && a.state !== 'escape') breakAway(p, a, now);
+}
+
+// ---------- behaviours: each one sets the wanted velocity and where to look when no foe is in view ----------
+
+function patrolPoint(p, a, foes) {
+  const z = zoneNow();
+  if (z) return around(z.x, z.z, 6, 16);                                  // roamers screen the zone
+  if (foes.length && rnd() < a.tr.hint) {
+    const f = foes[Math.floor(rnd() * foes.length) % foes.length];
+    if (finite(f)) return around(f.x, f.z, 5, 13);
+  }
+  return Arena.randomOpen(H.world, rnd, H.centre || ORIGIN);
+}
+
+function patrolStep(p, a, foes, now) {
+  enter(a, 'patrol', now);
+  if (a.goalKey !== 'patrol' || now - a.goalAt > 25) { const g = patrolPoint(p, a, foes); setGoal(a, g.x, g.z, 'patrol', now); }
+  if (follow(p, a, run(p, a) * 0.85)) dropGoal(a);
+  a.lookYaw = heading(p, a) + 30 * Math.sin(now * 1.1 + a.seed * 40);    // sweep the muzzle while walking
+  a.lookPitch = 0;
+}
+
+/** Go to where the foe was last seen (cutting ahead of it), look around once, then give up. */
+function huntStep(p, a, m, now) {
+  enter(a, 'hunt', now);
+  a.lookYaw = bearing(p.x, p.z, m.x, m.z); a.lookPitch = 0;
+  if (now < a.standUntil) return;                                         // holding the angle where it vanished
+  if (a.goalKey !== m.id) {
+    const c = Arena.collide(H.world, m.x + m.vx * a.tr.lead, m.z + m.vz * a.tr.lead, 0.5);
+    setGoal(a, c.x, c.z, m.id, now);
+  }
+  if (!follow(p, a, run(p, a))) { if (a.speed > 0.5 && a.pi < a.path.length - 1) a.lookYaw = heading(p, a); return; }
+  if (m.searched) { a.mem.delete(m.id); a.target = null; dropGoal(a); return; }
+  m.searched = true;
+  const sp = Math.hypot(m.vx, m.vz), g = sp > 0.5 ? Arena.collide(H.world, m.x + m.vx / sp * 7, m.z + m.vz / sp * 7, 0.5) : around(m.x, m.z, 4, 8);
+  setGoal(a, g.x, g.z, m.id, now);
+}
+
+function wantRange(p, a, f, band) {
+  if (H.set.mode === 'horde') return band.lo + 2;                         // a wave keeps coming
+  if (a.lvl.id > 1 && vitality(f) < 40) return Math.max(band.lo + 1, band.best * 0.6);   // finish a weak target
+  return band.best;
+}
+
+/** Choose the next strafe: a side that is free (and keeps the target in view), or plant the feet for a moment. */
+function pickStrafe(p, a, f, ux, uz, now) {
+  if (a.strafe !== 0 && rnd() > a.tr.strafe) {
+    a.strafe = 0; a.strafeUntil = now + span(a.tr.still); a.standUntil = a.strafeUntil;
+    return;
+  }
+  let dir = rnd() < 0.5 ? 1 : -1;
+  for (let k = 0; k < 2; k++, dir = -dir) {
+    const x = p.x - uz * dir * 1.4, z = p.z + ux * dir * 1.4;
+    if (Arena.blocked(H.world, x, z, MOVE_R) || (a.lvl.id > 1 && !Arena.canSee(H.world, x, z, f.x, f.z))) continue;
+    a.strafe = dir; a.strafeUntil = now + rr(0.6, 1.5);
+    return;
+  }
+  a.strafe = 0; a.strafeUntil = now + 0.3; a.reposAt = now;              // boxed in: find another firing position
+}
+
+/** Move to a new firing position that still sees the target. */
+function relocate(p, a, f, band, now) {
+  a.reposAt = now + span(a.tr.repos);
+  for (let i = 0; i < 6; i++) {
+    const ang = rnd() * Math.PI * 2, r = rr(4, 9), x = p.x + Math.cos(ang) * r, z = p.z + Math.sin(ang) * r;
+    const d = dist2(x, z, f.x, f.z);
+    if (d < band.lo || d > band.hi || !free(x, z) || !Arena.canSee(H.world, x, z, f.x, f.z)) continue;
+    setGoal(a, x, z, 'repos', now); a.repos = true; a.reposEnd = now + 3.5;
+    return true;
+  }
+  return false;
+}
+
+/** Fight a foe in view: close to the weapon's range, strafe, give ground when crowded, change position now and then. */
+function engageStep(p, a, f, now) {
+  enter(a, 'engage', now);
+  const band = BANDS[a.fav], dx = f.x - p.x, dz = f.z - p.z, d = Math.hypot(dx, dz) || 0.01;
+  const far = wantRange(p, a, f, band) + 3;
+  a.closing = d > far;
+  if (a.closing) {                                                       // too far: walk a route towards it
+    a.repos = false; chase(a, f.x, f.z, f.id, now);
+    if (follow(p, a, d > band.hi ? run(p, a) : fight(p, a))) dropGoal(a);
+    return;
+  }
+  if (a.repos) { if (follow(p, a, fight(p, a)) || now > a.reposEnd) { a.repos = false; dropGoal(a); } return; }
+  if (now >= a.reposAt && relocate(p, a, f, band, now)) return;
+  const ux = dx / d, uz = dz / d;
+  if (now >= a.strafeUntil || a.bump >= 2) pickStrafe(p, a, f, ux, uz, now);
+  const back = d < Math.max(band.lo, Math.min(far - 8, band.lo * 1.4)) ? -0.8 : 0;   // crowded: give ground
+  const vx = ux * back - uz * a.strafe, vz = uz * back + ux * a.strafe, n = Math.hypot(vx, vz), v = fight(p, a);
+  if (n > 0.01) { want.vx = vx / n * v; want.vz = vz / n * v; }
+}
+
+const wantsCover = (p, a, now) => a.tr.coverHp > 0 && H.set.mode !== 'horde' && now >= a.coverAt && now - a.threatAt < 1.2
+  && !(p.shield > 0) && (a.dodge || p.hp <= a.tr.coverHp);
+
+function takeCover(p, a, now) {
+  a.coverAt = now + rr(9, 14);                                           // not again for a while, found or not
+  const c = Arena.findCover(H.world, p.x, p.z, a.threatX, a.threatZ, rnd, 9);
+  if (!c) return false;
+  setGoal(a, c.x, c.z, 'cover', now); a.urgent = true;
+  a.state = 'cover'; a.stateAt = now; a.repos = false; a.inCover = false; a.coverEnd = now + 5;
+  return true;
+}
+
+/** Run to the cover spot, catch a breath there (reloading), then go back to work. False once it is over. */
+function coverStep(p, a, now) {
+  a.lookYaw = bearing(p.x, p.z, a.threatX, a.threatZ); a.lookPitch = 0;
+  if (a.inCover) return now < a.standUntil;
+  if (now > a.coverEnd || a.goalKey !== 'cover') return false;
+  const got = follow(p, a, run(p, a));
+  if (got !== 1) return got === 0;
+  a.inCover = true; a.standUntil = now + rr(1, STAND); dropGoal(a);
+  const w = WEAPONS[p.w];
+  if (w && !a.reload && a.ammo[p.w] < w.mag) beginReload(p, a, w, now);
+  return true;
+}
+
+/** Most drones play the objective; the rest roam and only come when the zone needs taking. */
+const holdsZone = (p, a, z) => a.seed < 0.7 || z.owner !== p.team;
+
+function zonePoint(p, a, z) {
+  const r = Math.max(0.5, (z.r || 5) - 1.1), m = a.target ? a.mem.get(a.target) : null;
+  let pick = null;
+  for (let i = 0; i < 6; i++) {
+    const ang = rnd() * Math.PI * 2, d = r * Math.sqrt(rnd()), x = z.x + Math.cos(ang) * d, zz = z.z + Math.sin(ang) * d;
+    if (!free(x, zz) || dist2(x, zz, p.x, p.z) < 1.5) continue;
+    if (!pick) pick = { x, z: zz };
+    if (!m || a.lvl.id < 2) break;
+    if (!Arena.canSee(H.world, x, zz, m.x, m.z)) { pick = { x, z: zz }; break; }   // a spot the threat cannot see
+  }
+  return pick || Arena.collide(H.world, z.x, z.z, 0.5);
+}
+
+/** Get into the zone and stay there: shift between spots inside the ring, fighting from wherever it stands. */
+function zoneStep(p, a, z, now) {
+  enter(a, 'objective', now);
+  const r = z.r || 5, inside = dist2(p.x, p.z, z.x, z.z) < r - 0.4;
+  if (a.goalKey !== 'zone' || !a.goal || dist2(a.goal.x, a.goal.z, z.x, z.z) > r - 0.5) { const g = zonePoint(p, a, z); setGoal(a, g.x, g.z, 'zone', now); }
+  a.lookYaw = inside ? bearing(z.x, z.z, p.x, p.z) + 50 * Math.sin(now * 0.9 + a.seed * 40) : heading(p, a);
+  a.lookPitch = 0;
+  if (inside && now < a.standUntil) return;
+  const got = follow(p, a, inside && sim() ? fight(p, a) : run(p, a));
+  if (!got) return;
+  if (got === 1) a.standUntil = now + (a.visible ? rr(0.15, 0.6) : rr(0.5, 1.4));
+  const g = zonePoint(p, a, z); setGoal(a, g.x, g.z, 'zone', now);
+}
+
+/** A supply drop worth walking to: landed ones nearby (a med kit from further away when hurt); better drones also
+ *  wait under one that is still falling. In Last Stand the supplies are for the people holding out. */
+function wantedDrop(p, a) {
+  if (H.set.mode === 'horde') return null;
+  let best = null, least = 1e9;
+  for (const d of (H.ents && H.ents.drops) || NONE) {
+    const ground = d.state === 'ground';
+    if (d.id === a.skipDrop || (!ground && a.lvl.id < 2)) continue;
+    let reach = !ground ? 11 : d.kind === 'health' && p.hp < 60 ? 34 : 18;
+    if (a.visible) reach *= 0.45;                                        // busy fighting: only one right next to me
+    const far = dist2(p.x, p.z, d.x, d.z);
+    if (far < reach && far < least) { least = far; best = d; }
+  }
+  return best;
+}
+
+function dropStep(p, a, d, now) {
+  enter(a, 'objective', now);
+  a.lookYaw = heading(p, a) + 40 * Math.sin(now * 1.3 + a.seed * 40); a.lookPitch = 0;
+  const ground = d.state === 'ground';
+  if (now < a.standUntil && !ground) return;
+  if (a.goalKey !== d.id || (ground && (a.goal.x !== d.x || a.goal.z !== d.z))) setGoal(a, d.x, d.z, d.id, now);
+  const got = follow(p, a, run(p, a));
+  if (!got) return;
+  if (ground || got === 2) { a.skipDrop = d.id; dropGoal(a); return; }    // standing on it and it is still there: not mine
+  a.standUntil = now + rr(0.5, 1.2);                                     // waiting for it: pace around the spot
+  const g = around(d.x, d.z, 1.5, 3); setGoal(a, g.x, g.z, d.id, now);
+}
+
+/** Last Stand: walk straight at the nearest human; from wave 3 on some drones swing round to a flank first. */
+function advanceStep(p, a, foes, now) {
+  enter(a, 'hunt', now);
+  let f = null, least = 1e9;
+  for (const q of foes) { if (!finite(q)) continue; const d = dist2(p.x, p.z, q.x, q.z); if (d < least) { least = d; f = q; } }
+  if (!f) return patrolStep(p, a, foes, now);
+  if (a.flank === null) {
+    const n = H.ents && H.ents.wave ? H.ents.wave.n || 1 : 1;
+    a.flank = n >= 3 && rnd() < Math.min(0.66, (n - 2) * 0.22) ? (rnd() < 0.5 ? 1 : -1) : 0;
+  }
+  let gx = f.x, gz = f.z;
+  if (a.flank && (least < 11 || now - a.bornAt > 16)) a.flank = 0;
+  if (a.flank) {
+    const b = (bearing(f.x, f.z, p.x, p.z) + a.flank * 80) * DEG, r = clamp(least * 0.7, 9, 16);
+    const c = Arena.collide(H.world, f.x + Math.sin(b) * r, f.z - Math.cos(b) * r, 0.5);
+    gx = c.x; gz = c.z;
+  }
+  chase(a, gx, gz, 'advance', now);
+  if (follow(p, a, run(p, a))) { a.flank = 0; dropGoal(a); }
+  a.lookYaw = heading(p, a); a.lookPitch = 0;
+}
+
+/** Blinded: no idea where anyone is. Reel about until it wears off. */
+function stagger(p, a, now) {
+  if (a.state !== 'blind') { a.reel = rnd() * 360; a.strafeUntil = now + rr(0.5, 1); }
+  enter(a, 'blind', now);
+  if (a.bump >= 2) { a.reel += rr(90, 270); a.strafeUntil = now + rr(0.5, 1); a.bump = 0; }       // walked into something
+  else if (now >= a.strafeUntil) { a.reel += (rnd() < 0.5 ? 1 : -1) * rr(20, 55); a.strafeUntil = now + rr(0.5, 1); }
+  const v = run(p, a) * 0.4;
+  want.vx = Math.sin(a.reel * DEG) * v; want.vz = -Math.cos(a.reel * DEG) * v;
+  a.lookYaw = p.yaw + 70 * Math.sin(now * 5 + a.seed * 9); a.lookPitch = -8;
+}
+
+function decideSim(p, a, foes, now) {
+  const mode = H.set.mode, f = a.visible ? H.players.get(a.target) : null, z = zoneNow();
+  const holding = !!z && holdsZone(p, a, z);
+  if (a.state === 'cover') { if (coverStep(p, a, now)) return; dropGoal(a); }
+  else if (wantsCover(p, a, now) && !(holding && dist2(p.x, p.z, z.x, z.z) < (z.r || 5)) && takeCover(p, a, now)) { coverStep(p, a, now); return; }
+  if (holding) return zoneStep(p, a, z, now);
+  const drop = wantedDrop(p, a);
+  if (drop) return dropStep(p, a, drop, now);
+  if (mode === 'horde' && foes.length && (!f || a.flank)) return advanceStep(p, a, foes, now);
+  if (f) return engageStep(p, a, f, now);
+  if (a.target && a.mem.has(a.target)) return huntStep(p, a, a.mem.get(a.target), now);
+  patrolStep(p, a, foes, now);
+}
+
+// ---------- the real world: open ground, drones circle the players ----------
+
+/** The real player this drone works around: its target when that is a person, else the nearest person. */
+function arHub(p, foes, f) {
+  if (f && !f.bot) return f;
+  let best = null, least = 1e9;
+  for (const q of foes) { if (q.bot || !finite(q)) continue; const d = dist2(p.x, p.z, q.x, q.z); if (d < least) { least = d; best = q; } }
+  return best || f;
+}
+
+function arRange(a, idle) {
+  if (idle) return rr(10, 20);
+  if (H.set.mode === 'horde') return rr(AR_NEAR + 1, 12);
+  if (rnd() < 0.25) return rr(AR_NEAR + 1, AR_NEAR + 4);                 // a pass close by
+  const b = BANDS[a.fav], lo = clamp(b.lo, AR_NEAR + 2, 14);
+  return rr(lo, clamp(b.hi, lo + 3, AR_FAR - 5));
+}
+
+/** Circle the hub at a radius that changes every few seconds, reversing now and then; never leave the play circle. */
+function orbitStep(p, a, foes, now) {
+  enter(a, a.visible ? 'engage' : 'patrol', now);
+  const c = H.centre || ORIGIN, o = a.orbit, f = a.target ? H.players.get(a.target) : null, hub = arHub(p, foes, f) || c;
+  if (now >= o.swingAt || a.bump >= 3) { o.dir = -o.dir; o.swingAt = now + rr(3, 8); a.bump = 0; }
+  if (now >= o.rangeAt) { o.r = arRange(a, hub === c); o.rangeAt = now + rr(4, 9); }
+  let rx = p.x - hub.x, rz = p.z - hub.z;
+  const d = Math.hypot(rx, rz);
+  if (d < 0.01) { rx = Math.sin(a.seed * 6.283); rz = Math.cos(a.seed * 6.283); } else { rx /= d; rz /= d; }
+  const radial = clamp((o.r - d) * 0.45, -1, 1), tang = Math.sqrt(1 - 0.75 * radial * radial) * o.dir;
+  let vx = rx * radial - rz * tang, vz = rz * radial + rx * tang;
+  for (const q of H.players.values()) {                                  // never crowd a real person, tagged out or not
+    if (q.bot || q.away || !finite(q)) continue;
+    const qd = dist2(p.x, p.z, q.x, q.z);
+    if (qd < AR_NEAR + 1 && qd > 0.01) { const push = (AR_NEAR + 1 - qd) * 1.2; vx += (p.x - q.x) / qd * push; vz += (p.z - q.z) / qd * push; }
+  }
+  const ox = p.x - c.x, oz = p.z - c.z, od = Math.hypot(ox, oz), edge = Arena.AR_RADIUS - 4;
+  if (od > edge) {                                                       // near the rim: slide along it and drift back in
+    const nx = ox / od, nz = oz / od, out = vx * nx + vz * nz;
+    if (out > 0) { vx -= nx * out; vz -= nz * out; }
+    vx -= nx * (od - edge) / 4; vz -= nz * (od - edge) / 4;
+  }
+  const n = Math.hypot(vx, vz) || 1, v = a.visible && now - a.shotAt < 0.5 && d < AR_FAR - 2 ? fight(p, a) : run(p, a);
+  want.vx = vx / n * v; want.vz = vz / n * v;
+  a.lookYaw = bearing(p.x, p.z, hub.x, hub.z); a.lookPitch = 0;
+}
+
+function decideAr(p, a, foes, now) {
+  const z = zoneNow();
+  if (z && holdsZone(p, a, z)) return zoneStep(p, a, z, now);
+  const drop = wantedDrop(p, a);
+  if (drop) return dropStep(p, a, drop, now);
+  orbitStep(p, a, foes, now);
+}
+
+/** Is the drone at, or on its way into, the spot where its own grenade, flash or strike is about to go off? */
+function nearBlast(p, a) {
+  return dist2(p.x, p.z, a.fearX, a.fearZ) < a.fearR + 2 || (!!a.goal && dist2(a.goal.x, a.goal.z, a.fearX, a.fearZ) < a.fearR);
+}
+
+/** Stay out of that circle until it has gone off, pacing along its edge; whatever it was doing goes on afterwards. */
+function waitOut(p, a, now) {
+  enter(a, 'clear', now);
+  if (a.goalKey !== 'clear') {
+    const back = Math.atan2(p.z - a.fearZ, p.x - a.fearX);
+    let g = null;
+    for (let i = 0; i < 6 && !g; i++) {
+      const ang = back + rr(-0.7, 0.7), r = a.fearR + rr(1, 4.5), x = a.fearX + Math.cos(ang) * r, z = a.fearZ + Math.sin(ang) * r;
+      if (free(x, z) && dist2(x, z, p.x, p.z) > 1.5) g = { x, z };
+    }
+    if (!g) g = Arena.collide(H.world, p.x + Math.cos(back) * 4, p.z + Math.sin(back) * 4, 0.5);
+    setGoal(a, g.x, g.z, 'clear', now);
+  }
+  if (follow(p, a, run(p, a))) dropGoal(a);
+  a.lookYaw = bearing(p.x, p.z, a.fearX, a.fearZ); a.lookPitch = 0;
+}
+
+function decide(p, a, foes, blind, now) {
+  if (a.state === 'escape') {
+    if (now < a.escapeUntil && !follow(p, a, run(p, a))) { a.lookYaw = heading(p, a); a.lookPitch = 0; return; }
+    dropGoal(a); enter(a, 'patrol', now);
+  }
+  if (blind) stagger(p, a, now);
+  else if (now < a.fearUntil && (a.state === 'clear' || nearBlast(p, a))) waitOut(p, a, now);
+  else if (sim()) decideSim(p, a, foes, now);
+  else decideAr(p, a, foes, now);
+}
+
+// ---------- aiming and shooting ----------
+
+/** Swing the muzzle towards the foe in view (with an error that shrinks as the aim settles) or the look direction. */
+function aim(p, a, dt, now) {
+  let yaw = a.lookYaw, pitch = a.lookPitch;
+  const f = a.visible ? H.players.get(a.target) : null;
+  if (f) {
+    if (now >= a.readyAt) a.settle = Math.min(1, a.settle + dt / a.tr.settle);
+    if (now >= a.wobAt) {
+      const amp = a.lvl.aimErr * (0.3 + 1.1 * (1 - a.settle));
+      a.wobY = gauss() * amp; a.wobP = gauss() * amp * 0.4; a.wobAt = now + rr(0.2, 0.45);
+    }
+    a.errY = damp(a.errY, a.wobY, 6, dt); a.errP = damp(a.errP, a.wobP, 6, dt);
+    yaw = bearing(p.x, p.z, f.x, f.z) + a.errY;
+    pitch = Math.atan2(1.15 - EYE, Math.max(0.5, dist2(p.x, p.z, f.x, f.z))) / DEG + a.errP;
+  }
+  const step = a.tr.turn * dt, s = 1 - Math.exp(-dt * a.tr.turnK);
+  p.yaw = wrap360(p.yaw + clamp(angDiff(yaw, p.yaw) * s, -step, step));
+  p.pitch = clamp(p.pitch + clamp((pitch - p.pitch) * s, -step, step), -80, 80);
+}
+
+function aimAtPoint(p, x, y, z) {
+  const dx = x - p.x, dz = z - p.z;
+  shot.yaw = wrap360(Math.atan2(dx, -dz) / DEG); shot.pitch = clamp(Math.atan2(y - EYE, Math.hypot(dx, dz)) / DEG, -80, 80);
+}
+/** A shot that connects passes through the claimed hit volume. */
+function onTarget(p, f, zone, ux, uz) {
+  const head = zone === 'head', side = (rnd() * 2 - 1) * (head ? HEAD_R * 0.5 : BODY_R * 0.6);
+  aimAtPoint(p, f.x - uz * side, head ? HEAD_Y + (rnd() - 0.5) * HEAD_R : rr(0.5, 1.3), f.z + ux * side);
+}
+/** A miss goes visibly wide — past the side the muzzle is drifting to, or over the head — never through the body. */
+function offTarget(a, d, to) {
+  const wide = a.lvl.aimErr * (0.6 + 0.8 * (1 - a.settle));
+  if (d > 1.5 && rnd() < 0.2) {
+    shot.yaw = wrap360(to + gauss() * Math.min(wide, Math.atan2(0.3, d) / DEG));
+    shot.pitch = Math.min(80, Math.atan2(HEAD_Y + HEAD_R + 0.15 - EYE, d) / DEG + Math.abs(gauss()) * wide * 0.5);
+    return;
+  }
+  const clear = Math.asin(Math.min(1, (BODY_R + 0.12) / d)) / DEG;        // half the angle the body fills, and a bit
+  shot.yaw = wrap360(to + (a.errY >= 0 ? 1 : -1) * (clear + Math.abs(gauss()) * wide));
+  shot.pitch = d < 0.6 ? 0 : Math.atan2(rr(0.4, 1.8) - EYE, d) / DEG;
+}
+
+/** Other drones firing at the same target right now. */
+function crowd(p, f, now) {
+  let n = 0;
+  for (const q of H.players.values()) if (q !== p && q.bot && q.ai && q.ai.target === f.id && now - q.ai.shotAt < 0.7) n++;
+  return n;
+}
+
+/** Compare what a pellet hit really cost the victim with what the pattern promised. */
+function learn(w, f, before, d, zone) {
+  const lost = before - vitality(f);
+  if (!f.alive || lost <= 0) return;
+  const one = w.dmg * falloffMul(d, w.falloff, w.range) * (zone === 'head' ? w.headMul : 1);
+  trust[w.id] = clamp(lerp(trust[w.id], lost / (one * pelletsAt(w, d)), 0.25), 0.1, 1.5);
+}
+
+/** The host turned a trigger pull down (it owns cadence and ammunition): try again next tick, and when it keeps
+ *  saying no its magazine must be empty — reload along with it. */
+function turnedDown(a, w) {
+  a.nextShot = 0;
+  if (++a.duds < 3) return;
+  a.duds = 0; a.ammo[w.id] = 0; a.burst = 0;
+}
+
+function burstSize(a, w) {
+  const n = a.lvl.burst[0] + Math.floor(rnd() * (a.lvl.burst[1] - a.lvl.burst[0] + 1));
+  return Math.max(1, Math.round(n * Math.min(2.2, 0.15 / w.gap)));        // same burst duration whatever the fire rate
+}
+
+/** One trigger pull: decide hit or miss, tell the host, keep the books. */
+function pull(p, a, f, w, d, to, now) {
+  const t = tracks.get(f.id), ux = (f.x - p.x) / d, uz = (f.z - p.z) / d;
+  const drift = t ? Math.min(Math.abs(t.vz * ux - t.vx * uz) + 0.25 * Math.abs(t.vx * ux + t.vz * uz), t.speed) : 0;
+  const hit = rnd() < hitChance(a.lvl, a.tr, w, d, drift, a.speed, a.settle, crowd(p, f, now), !sim());
+  let claim = null;
+  if (hit) {
+    claim = { id: f.id, zone: rnd() < a.tr.head * (w.pellets > 1 ? 0.5 : 1) ? 'head' : 'body' };
+    onTarget(p, f, claim.zone, ux, uz);
+  } else offTarget(a, d, to);
+  const before = vitality(f);
+  if (api.fire(p, { w: w.id, yaw: shot.yaw, pitch: shot.pitch, hit: claim }) === false) { turnedDown(a, w); return; }
+  if (claim && w.pellets > 1) learn(w, f, before, d, claim.zone);
+  a.ammo[w.id]--; a.burst--; a.shotAt = now; a.duds = 0;
+  // sustained automatic fire keeps to a grid of w.gap, so the average cadence is exact however the ticks fall
+  a.nextShot = w.auto ? (now - a.nextShot < tickLen ? a.nextShot : now) + w.gap : now + w.gap * rr(1.05, 1.3);
+  if (a.burst <= 0) a.restUntil = now + span(a.lvl.rest) * (sim() ? 1 : AR_EASE.rest);
+  if (hit) a.wobY *= 0.4;                                                // the muzzle follows the shot
+  else { a.wobY = clamp(angDiff(shot.yaw, to), -a.lvl.aimErr * 2, a.lvl.aimErr * 2); a.wobAt = now + 0.25; }
+}
+
+function shoot(p, a, now) {
+  const w = WEAPONS[p.w];
+  if (!w || !a.visible || a.reload || now < a.readyAt || now < a.armAt || now < a.nextShot) return;
+  const f = H.players.get(a.target);
+  if (!f || !f.alive) return;
+  if (guarded(f, now)) { a.readyAt = Math.max(a.readyAt, now + a.lvl.react * 0.5); return; }   // fresh spawn: wait it out
+  if (a.burst <= 0) { if (now < a.restUntil) return; a.burst = burstSize(a, w); }
+  const d = Math.max(0.05, dist2(p.x, p.z, f.x, f.z)), to = bearing(p.x, p.z, f.x, f.z);
+  if (d > w.range * 0.97 || Math.abs(angDiff(to, p.yaw)) > 4 + a.lvl.aimErr * 1.6) return;       // out of reach or still swinging on
+  if (!api.canSee(p, f)) return;                                         // one of us stepped out of sight this tick
+  pull(p, a, f, w, d, to, now);
+}
+
+// ---------- weapon upkeep ----------
+
+/** The magazine is full one tick after the reload time: hosts refill after the drones have had their turn. */
+function beginReload(p, a, w, now) { a.reload = w.id; a.reloadAt = now + w.reload + tickLen - 1e-6; a.burst = 0; api.reload(p); }
+
+function swapTo(p, a, id, now) {
+  a.swapAt = now;
+  api.swap(p, id);
+  if (p.w !== id) return;                                                // the host said no
+  a.armAt = now + SWAP_TIME; a.reload = null; a.burst = 0; a.nextShot = 0; a.settle *= 0.5;
+}
+
+function otherSlot(p) {
+  for (const id of Array.isArray(p.slots) ? p.slots : NONE) if (id !== p.w && WEAPONS[id]) return id;
+  return null;
+}
+
+/** Track the magazines, reload when empty (or top up in a quiet moment — the holstered blaster too) and carry the
+ *  weapon that suits the range. */
+function arm(p, a, now) {
+  const id = p.w, w = WEAPONS[id];
+  if (!w) return;
+  if (a.ammo[id] === undefined) a.ammo[id] = w.mag;
+  if (a.reload && a.reload !== id) a.reload = null;
+  if (a.reload) { if (now >= a.reloadAt) { a.ammo[id] = w.mag; a.reload = null; } return; }
+  const other = otherSlot(p), m = a.target ? a.mem.get(a.target) : null, d = m ? dist2(p.x, p.z, m.x, m.z) : 18;
+  if (other && a.ammo[other] === undefined) a.ammo[other] = WEAPONS[other].mag;
+  const hands = other && now >= a.armAt && now - a.swapAt > 1;            // free to change blasters
+  if (a.ammo[id] <= 0) {
+    const rel = hands ? weaponScore(a, other, d) / (weaponScore(a, id, d) || 1e-6) : 0;
+    // drawing a loaded blaster beats reloading under fire; with both empty, reload the one that suits the range
+    if (a.ammo[other] > 0 ? a.visible && a.lvl.id > 1 && rel > 0.5 : rel > 1.25) swapTo(p, a, other, now);
+    else beginReload(p, a, w, now);
+    return;
+  }
+  if (a.burst > 0) return;
+  const quiet = !a.visible && now - a.shotAt > 1.5;
+  if (quiet && a.ammo[id] < w.mag * 0.45) { beginReload(p, a, w, now); return; }
+  if (!hands) return;
+  if (quiet && a.ammo[other] < WEAPONS[other].mag * 0.45) { swapTo(p, a, other, now); return; }
+  if (now - a.swapAt > 3 && a.ammo[other] > 0 && weaponScore(a, other, d) > weaponScore(a, id, d) * 1.25) swapTo(p, a, other, now);
+}
+
+// ---------- gadgets ----------
+
+const busy = (key, now) => now < (booms.get(key) || 0);
+
+/** Ask the host for a gadget; the next one comes sooner the keener the level. Explosives note who they were sent
+ *  at, so no player is carpeted by a whole team, and the drone remembers where its own one lands (see waitOut). */
+function spend(p, a, g, x, z, yaw, pitch, now, key) {
+  const G = GADGETS[g], ok = !!api.use(p, g, { x, z, yaw, pitch });
+  a.gadgetAt = now + (ok ? rr(5, 9) / a.lvl.gadgets : 2);
+  if (!ok || !G.radius) return ok;
+  if (key) booms.set(key, now + (key === 'zone' ? ZONE_GAP : BOOM_GAP));
+  for (const m of a.mem.values()) if (dist2(m.x, m.z, x, z) < G.radius) booms.set(m.id, now + BOOM_GAP);
+  if (G.aim !== 'spot') return true;
+  a.fearX = x; a.fearZ = z; a.fearR = G.radius * (G.blasts ? 1.1 : 1) + 1.5;                        // a strike scatters its blasts
+  a.fearUntil = now + (G.warn ? G.warn + G.spreadT : G.flight + G.fuse) + 0.2;
+  return true;
+}
+
+/** Remembered foes seen in the last few seconds within r of a point. */
+function knownNear(a, x, z, r, now) {
+  let n = 0;
+  for (const m of a.mem.values()) if (now - m.seenAt < 4 && dist2(m.x, m.z, x, z) < r) n++;
+  return n;
+}
+/** A recently seen foe with company: at least `need` foes within r of it. */
+function knot(a, r, now, need) {
+  for (const m of a.mem.values()) if (now - m.seenAt < 2.5 && knownNear(a, m.x, m.z, r, now) >= need) return m;
+  return null;
+}
+/** A recently seen foe that has not left its spot for `secs`. */
+function camper(a, now, secs) {
+  for (const m of a.mem.values()) { const t = tracks.get(m.id); if (t && now - m.seenAt < 2.5 && now - t.since > secs) return m; }
+  return null;
+}
+/** The foe that just ducked out of sight. */
+function hidden(a, now) {
+  const m = a.target && !a.visible ? a.mem.get(a.target) : null;
+  return m && now - m.seenAt > 0.4 && now - m.seenAt < 2.5 ? m : null;
+}
+/** In reach, in the play area, clear of me and of my friends. */
+function safeSpot(p, foes, x, z, range, clear) {
+  const d = dist2(p.x, p.z, x, z);
+  if (d > range - 0.5 || d < clear || !inPlay(x, z)) return false;
+  for (const q of H.players.values()) if (q !== p && q.alive && finite(q) && !foes.includes(q) && dist2(q.x, q.z, x, z) < clear) return false;
+  return true;
+}
+
+/** A bubble when it is being focused (a lot of damage in a moment, or hit while already low): one roll per fight. */
+function tryShield(p, a, keen, now) {
+  if (now < a.shieldAt || p.shield > 0 || now - a.hurtAt > 0.7 || (a.hurtSum < 22 && p.hp > 55)) return false;
+  const ok = rnd() < keen * 0.5 && spend(p, a, 'shield', p.x, p.z, p.yaw, p.pitch, now);
+  a.shieldAt = now + (ok ? rr(30, 45) : 8);
+  return ok;
+}
+
+/** An airstrike on a zone held by foes, on a knot of three, or on someone dug in for a long time. */
+function tryStrike(p, a, foes, keen, now) {
+  const g = GADGETS.strike, z = zoneNow();
+  const held = z && z.owner && z.owner !== p.team && knownNear(a, z.x, z.z, (z.r || 5) + 1.5, now) > 0;
+  const spot = held ? z : knot(a, g.radius * 0.6, now, 3) || camper(a, now, 6), key = held ? 'zone' : spot && spot.id;
+  if (!spot || busy(key, now) || !safeSpot(p, foes, spot.x, spot.z, g.range, g.radius + 3)) return false;
+  return rnd() < keen * 0.6 && spend(p, a, 'strike', spot.x, spot.z, bearing(p.x, p.z, spot.x, spot.z), 0, now, key);
+}
+
+/** A turret to guard the zone its team holds, or a supply drop it is waiting for. */
+function tryTurret(p, a, keen, now) {
+  const g = GADGETS.turret, z = zoneNow();
+  let post = z && (z.owner === p.team || z.cap === p.team) && dist2(p.x, p.z, z.x, z.z) < (z.r || 5) + 2 ? z : null;
+  if (!post && a.state === 'objective') for (const d of (H.ents && H.ents.drops) || NONE) if (d.id === a.goalKey && d.state !== 'ground') post = d;
+  if (!post) return false;
+  for (const t of (H.ents && H.ents.turrets) || NONE) if ((t.owner === p.id || (t.team && t.team === p.team)) && dist2(t.x, t.z, post.x, post.z) < 12) return false;
+  const s = around(p.x, p.z, 2, 5), far = dist2(p.x, p.z, s.x, s.z);
+  if (far < 1.5 || far > g.range - 0.5 || Arena.blocked(H.world, s.x, s.z, 0.7) || !inPlay(s.x, s.z)) return false;
+  return rnd() < keen * 0.5 && spend(p, a, 'turret', s.x, s.z, bearing(p.x, p.z, s.x, s.z), 0, now);
+}
+
+/** A rocket at a foe that holds still: at its feet (led a little), or at its chest over low cover. */
+function tryRocket(p, a, foes, keen, now) {
+  const g = GADGETS.rocket, f = a.visible && now >= a.readyAt ? H.players.get(a.target) : null, t = f ? tracks.get(f.id) : null;
+  if (!f || !t || t.speed > 1.5 || guarded(f, now) || busy(f.id, now)) return false;
+  const lead = dist2(p.x, p.z, f.x, f.z) / g.speed, x = f.x + t.vx * lead, z = f.z + t.vz * lead, d = dist2(p.x, p.z, x, z);
+  if (d < 12 || d > 45 || !safeSpot(p, foes, x, z, g.range, g.radius + 3) || rnd() >= keen * 0.25) return false;
+  const y = Arena.los(H.world, p.x, EYE, p.z, x, 0.3, z) ? 0.3 : 1.1;
+  const yaw = wrap360(bearing(p.x, p.z, x, z) + gauss() * a.lvl.aimErr * 0.3);
+  return spend(p, a, 'rocket', x, z, yaw, Math.atan2(y - EYE, d) / DEG, now, f.id);
+}
+
+/** A grenade on foes bunched together or on a camper; now and then after the one that just ducked out of sight. */
+function tryNade(p, a, foes, keen, now) {
+  const g = GADGETS.nade, sure = knot(a, g.radius * 0.7, now, 2) || camper(a, now, CAMP_T), m = sure || hidden(a, now);
+  if (!m || busy(m.id, now) || !safeSpot(p, foes, m.x, m.z, g.range, g.radius + 2)) return false;
+  return rnd() < keen * (sure ? 0.5 : 0.15) && spend(p, a, 'nade', m.x, m.z, bearing(p.x, p.z, m.x, m.z), 20, now, m.id);
+}
+
+/** A flash round the corner a foe just vanished behind, then push in. */
+function tryFlash(p, a, foes, keen, now) {
+  const g = GADGETS.flash, m = hidden(a, now);
+  if (!m || busy(m.id, now) || !safeSpot(p, foes, m.x, m.z, g.range, g.radius + 1.5)) return false;
+  if (!(rnd() < keen * 0.4 && spend(p, a, 'flash', m.x, m.z, bearing(p.x, p.z, m.x, m.z), 15, now, m.id))) return false;
+  a.standUntil = now + 0.9;
+  return true;
+}
+
+/** Twice a second, look for an opening for a gadget the drone can afford. Rookies (weight 0) never use any; half
+ *  the others are savers, who always keep enough energy back for an airstrike. In the real world drones only ever
+ *  shield themselves: nobody on foot can get out of a blast, or out of a turret's sight, the way a thumbstick can. */
+function gadgets(p, a, foes, now) {
+  if (now < a.gadgetAt) return;
+  a.gadgetAt = now + 0.5;
+  const e = p.energy || 0, loose = a.saver ? e - GADGETS.strike.cost : e, keen = a.lvl.gadgets;
+  if (loose >= GADGETS.shield.cost && tryShield(p, a, keen, now)) return;
+  if (!sim()) return;
+  if (e >= GADGETS.turret.cost && tryTurret(p, a, keen, now)) return;
+  if (e >= GADGETS.strike.cost && tryStrike(p, a, foes, keen, now)) return;
+  if (loose >= GADGETS.rocket.cost && tryRocket(p, a, foes, keen, now)) return;
+  if (loose >= GADGETS.nade.cost && tryNade(p, a, foes, keen, now)) return;
+  if (loose >= GADGETS.flash.cost) tryFlash(p, a, foes, keen, now);
+}
+
+// ---------- one tick: every drone looks at the same world first, then they all act ----------
+
+function sense(p, now) {
+  let a = p.ai;
+  if (!a || a.epoch !== epoch || a.lvl.id !== levelOf(p)) a = p.ai = makeAi(p);
+  if (!p.alive) { a.live = false; return; }
+  if (!a.live || !finite(p) || dist2(p.x, p.z, a.px, a.pz) > TELEPORT) spawn(p, a, now);
+  a.foes = api.foes(p) || NONE;
+  a.blind = (p.blindUntil || 0) > now;
+  feel(p, a, a.foes, now);
+  if (a.blind) { a.mem.clear(); a.target = null; a.visible = false; a.burst = 0; }
+  else { perceive(p, a, a.foes, now); choose(p, a, now); }
+}
+
+function act(p, dt, now) {
+  const a = p.ai;
+  if (!a.live || !p.alive) return;                                       // down, or tagged earlier in this very tick
+  want.vx = 0; want.vz = 0;
+  decide(p, a, a.foes, a.blind, now);
+  move(p, a, dt, now);
+  aim(p, a, dt, now);
+  if (a.blind) return;
+  arm(p, a, now);
+  shoot(p, a, now);
+  if (a.lvl.gadgets > 0) gadgets(p, a, a.foes, now);
+}
+
+export const Bots = {
+  init(ctx, hostApi) { api = hostApi; this.reset(); },
+  /** Attach AI state to a bot player record (tick() also adopts any bot record it meets without one). */
+  create(p) { H = api ? api.H : null; p.ai = makeAi(p); },
+  remove(p) { if (!p) return; p.ai = null; tracks.delete(p.id); booms.delete(p.id); },
+  tick(dt, now) {
+    H = api ? api.H : null;
+    if (!H || !H.players || (H.phase && H.phase !== 'play')) return;
+    if (!(dt > 0)) dt = 1 / TICK_HZ;
+    frame++; searches = SEARCHES; tickLen = dt;
+    trackPlayers(dt, now);
+    for (const p of H.players.values()) if (p.bot) sense(p, now);
+    for (const p of H.players.values()) if (p.bot && p.ai) act(p, dt, now);
+  },
+  /** Forget everything (new match): every drone starts with a fresh mind on its next tick. */
+  reset() {
+    epoch++; frame = 0; tracks.clear(); booms.clear(); forgetTrust();
+  },
+  /** Hit chance of one trigger pull (the same function the drones use). opts: {drift, own, settle, crowd, ar}. */
+  _odds(level, weaponId, d, opts = {}) {
+    const { drift = 0, own = 0, settle = 1, crowd: others = 0, ar = false } = opts;
+    return hitChance(BOT_LEVELS[level], TRAITS[level], WEAPONS[weaponId], d, drift, own, settle, others, ar);
+  },
+};

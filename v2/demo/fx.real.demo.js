@@ -1,0 +1,217 @@
+// Fx integration check: the real Engine, Arena3D, Actors, Viewmodel and Props with the real Fx on top, driven by fake
+// G state and bus events on a manual clock. Shows the effects under the game's own lights, fog, tone mapping and
+// draw order, with bolts leaving the drawn muzzles, and reports the whole frame's draw calls and triangles.
+//   node tools/shot.cjs demo/fx.real.demo.js --steps fight,fight-late,tag,boom,boom-late,flash,turret,spawn,budget,ar-fight,ar-boom --query "q=2"
+import * as C from '../src/core/const.js';
+import * as Arena from '../src/core/arena.js';
+import * as U from '../src/core/util.js';
+import { bus } from '../src/core/bus.js';
+import { View } from '../src/core/view.js';
+import { Store, DEFAULT_CFG } from '../src/core/store.js';
+import { G, resetSelf } from '../src/core/state.js';
+import { Engine } from '../src/render/engine.js';
+import { Arena3D } from '../src/render/arena3d.js';
+import { Actors } from '../src/render/actors.js';
+import { Viewmodel } from '../src/render/viewmodel.js';
+import { Fx } from '../src/render/fx.js';
+import { Props } from '../src/render/props.js';
+
+const $ = (id) => document.getElementById(id);
+const query = new URLSearchParams(window.location.search);
+const dom = { stage: $('stage'), gl: $('gl'), hud: $('hud'), screens: $('screens'), cam: $('cam'), toasts: $('toasts') };
+Math.random = U.makeRng(977);
+const rng = U.makeRng(31337);
+G.test = true; G.cfg = { ...DEFAULT_CFG }; G.profile = { cfg: G.cfg, slots: C.DEFAULT_SLOTS.slice(), skin: 'stock' };
+resetSelf(); G.meId = 'host'; G.phase = 'play'; G.world = 'sim'; G.role = 'solo';
+const LAYERS = [['Arena3D', Arena3D], ['Actors', Actors], ['Viewmodel', Viewmodel], ['Fx', Fx], ['Props', Props]];
+const mods = { Engine, Arena3D, Actors, Viewmodel, Fx, Props };
+const ctx = { G, bus, View, Store, C, Arena, U, Flow: null, dom, mods, query, R: null };
+View.init(dom.stage);
+const errors = [];
+const safe = (name, fn) => { try { return fn(); } catch (err) { if (errors.length < 12) errors.push(name + ': ' + String(err && err.message || err)); return null; } };
+const R = ctx.R = safe('Engine.init', () => Engine.init(ctx));
+if (R) for (const [name, mod] of LAYERS) safe(name + '.init', () => mod.init(ctx, R));
+
+let clock = 20;
+function tick(dt) {
+  clock += dt; G.now = clock; G.dt = dt;
+  if (!R) return;
+  for (const [name, mod] of LAYERS) safe(name + '.update', () => mod.update(dt, clock));
+}
+const draw = () => { if (R) safe('Engine.render', () => Engine.render(1 / 60, clock)); };
+const run = (seconds) => { for (let i = 0, n = Math.max(1, Math.round(seconds * 60)); i < n; i++) tick(1 / 60); };
+
+let serial = 0;
+function actor(o) {
+  const id = o.id || 'p' + (++serial);
+  const p = Object.assign({ id, name: C.BOT_NAMES[serial % C.BOT_NAMES.length], team: 2, bot: 2, skin: 'stock', w: 'pulse', x: 0, z: 0, yaw: 270, pitch: 0, ads: false,
+    hp: 100, alive: true, guard: false, shield: 0, over: false, acc: 5, speed: 0, isMe: false, lastShot: -9, lastHurt: -9, diedAt: -9, spawnedAt: -9, vx: 0, vz: 0 }, o);
+  p.rx = p.x; p.rz = p.z; p.ryaw = p.yaw; p.rpitch = p.pitch; p.foe = p.team !== 1;
+  G.players.set(id, p);
+  return p;
+}
+/** Me at (x, z) looking along yaw / pitch with weapon w; the match starts clean. */
+function stand(world, x, z, yaw, pitch, w) {
+  bus.emit('phase', { from: 'play', to: 'countdown' });
+  G.world = world; safe('Engine.setWorld', () => Engine.setWorld(world));
+  document.body.classList.toggle('ar', world === 'ar');
+  if (world === 'ar') { document.body.style.background = 'linear-gradient(115deg,#e9e4d8 0%,#b9cbd8 42%,#93a37c 100%)'; dom.cam.style.background = 'transparent'; } else document.body.style.background = '';
+  resetSelf([w || 'pulse', w === 'scatter' ? 'pulse' : 'scatter']);
+  Object.assign(G.self, { x, z, yaw, pitch: pitch || 0, energy: 6 });
+  G.phase = 'play'; G.paused = false; G.set.mode = 'team';
+  G.players.clear(); serial = 0;
+  actor({ id: 'host', name: 'You', team: 1, bot: 0, isMe: true, x, z, yaw });
+  G.ents = { turrets: [], drops: [], zone: null, wave: null };
+  run(1.2);
+}
+/** A point d metres ahead of me, `off` degrees to the side. */
+function ahead(d, off) { const a = (G.self.yaw + off) * U.DEG; return [G.self.x + Math.sin(a) * d, G.self.z - Math.cos(a) * d]; }
+/** Standing room near ahead(d, off) that I can see (sim: clear of boxes, in line of sight). */
+function open(d, off) {
+  for (let k = 0; k < 40; k++) {
+    const p = ahead(d, off + (k % 2 ? 1 : -1) * Math.ceil(k / 2) * 2);
+    if (G.world !== 'sim' || (!Arena.blocked('sim', p[0], p[1], 0.6) && Arena.canSee('sim', G.self.x, G.self.z, p[0], p[1]))) return p;
+  }
+  return ahead(d, off);
+}
+function face(p, tx, tz) { p.yaw = p.ryaw = U.bearing(p.x, p.z, tx, tz); }
+
+function raySphere(o, d, cx, cy, cz, r) {
+  const mx = o[0] - cx, my = o[1] - cy, mz = o[2] - cz, b = mx * d[0] + my * d[1] + mz * d[2], c = mx * mx + my * my + mz * mz - r * r, disc = b * b - c;
+  if (disc < 0) return Infinity; const t = -b - Math.sqrt(disc); return t > 0 ? t : Infinity;
+}
+function rayBody(o, d, cx, cz) {
+  const mx = o[0] - cx, mz = o[2] - cz, a = d[0] * d[0] + d[2] * d[2]; if (a < 1e-9) return Infinity;
+  const b = mx * d[0] + mz * d[2], c = mx * mx + mz * mz - C.BODY_R * C.BODY_R, disc = b * b - a * c; if (disc < 0) return Infinity;
+  const t = (-b - Math.sqrt(disc)) / a, y = o[1] + d[1] * t; return t > 0 && y >= 0 && y <= C.BODY_H ? t : Infinity;
+}
+/** One trigger pull towards (tx, ty, tz): emits the 'shot' events a Client would. Returns the hits. */
+function fire(by, w, tx, ty, tz) {
+  const mine = by === G.meId, p = mine ? G.self : G.players.get(by), wd = C.WEAPONS[w], hits = [], o = [p.x, C.EYE, p.z];
+  const an = U.anglesFrom(tx - o[0], ty - o[1], tz - o[2]);
+  if (!mine) { p.yaw = p.ryaw = an.yaw; p.pitch = p.rpitch = an.pitch; p.w = w; p.lastShot = clock; }
+  for (let i = 0; i < wd.pellets; i++) {
+    const sp = wd.pellets > 1 ? wd.spreadHip : 0, d = U.dirFrom(an.yaw + (rng() * 2 - 1) * sp, an.pitch + (rng() * 2 - 1) * sp * 0.7);
+    let len = wd.range, hit = null;
+    const h = G.world === 'sim' ? Arena.ray('sim', o[0], o[1], o[2], d[0], d[1], d[2], wd.range) : { kind: 'none' };
+    if (h.kind !== 'none') { len = h.t; hit = { kind: 'world', id: null, zone: null, p: [o[0] + d[0] * h.t, o[1] + d[1] * h.t, o[2] + d[2] * h.t], n: [h.nx, h.ny, h.nz] }; }
+    for (const q of G.players.values()) {
+      if (q.id === by || !q.alive) continue;
+      const th = raySphere(o, d, q.rx, C.HEAD_Y, q.rz, C.HEAD_R), tb = rayBody(o, d, q.rx, q.rz), t = Math.min(th, tb);
+      if (t < len) { len = t; hit = { kind: 'player', id: q.id, zone: th <= tb ? 'head' : 'body', p: [o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t], n: [-d[0], -d[1], -d[2]] }; }
+    }
+    for (const t of G.ents.turrets) {
+      const tt = raySphere(o, d, t.x, 0.7, t.z, 0.5);
+      if (tt < len) { len = tt; hit = { kind: 'turret', id: t.id, zone: 'body', p: [o[0] + d[0] * tt, o[1] + d[1] * tt, o[2] + d[2] * tt], n: [-d[0], -d[1], -d[2]] }; }
+    }
+    bus.emit('shot', { by, w, o, d, len, pellet: i, mine, hit });
+    if (hit) hits.push(hit);
+  }
+  return hits;
+}
+function confirm(to, dmg, head, kill, src) {
+  bus.emit('hitconfirm', { to, zone: head ? 'head' : 'body', dmg, kill, head });
+  bus.emit('damage', { to, by: G.meId, amt: dmg, src: src || 'pulse', zone: head ? 'head' : 'body', hp: 50, absorbed: 0, me: false, mine: true, fromYaw: 0 });
+  if (kill) {
+    const p = G.players.get(to); if (p) { p.alive = false; p.hp = 0; p.diedAt = clock; }
+    bus.emit('kill', { by: G.meId, to, src: src || 'pulse', head, streak: 1, assists: [], first: false, mine: true, me: false, byName: 'You', toName: to });
+  }
+}
+
+/** The fight every scene starts from: three foes ahead of me, one team mate beside me. */
+function cast(world) {
+  stand(world, -29.5, 0, 90, -2, 'pulse');
+  const a = open(8, -9), b = open(13, 7), c = open(21, -2), d = open(4.2, 30);
+  const foes = [actor({ x: a[0], z: a[1], team: 2, bot: 2, w: 'volt' }), actor({ x: b[0], z: b[1], team: 2, bot: 3, w: 'scatter' }), actor({ x: c[0], z: c[1], team: 2, bot: 0, w: 'longshot', name: 'Jonas' })];
+  const mate = actor({ x: d[0], z: d[1], team: 1, bot: 0, w: 'pulse', name: 'Mara' });
+  for (const f of foes) face(f, G.self.x, G.self.z);
+  face(mate, foes[1].x, foes[1].z);
+  run(0.4);
+  return { foes, mate };
+}
+function fight(world, t) {
+  const { foes, mate } = cast(world);
+  const my = fire('host', 'pulse', foes[0].x, 1.25, foes[0].z);
+  if (my.some((h) => h.kind === 'player')) confirm(foes[0].id, 11, false, false);
+  fire(foes[0].id, 'volt', G.self.x + 0.7, 1.3, G.self.z + 0.5);
+  fire(foes[1].id, 'scatter', mate.x, 1.2, mate.z);
+  fire(foes[2].id, 'longshot', mate.x - 0.4, 1.5, mate.z);
+  fire(mate.id, 'pulse', foes[1].x, 1.3, foes[1].z);
+  run(t);
+}
+function tag(world) {
+  const { foes } = cast(world);
+  fire('host', 'pulse', foes[0].x, C.HEAD_Y, foes[0].z); run(0.05);
+  confirm(foes[0].id, 18, true, true);
+  run(0.12);
+}
+function boom(world, kind, t) {
+  const { foes } = cast(world);
+  const p = open(10.5, 1);
+  bus.emit('boom', { kind, p: [p[0], 0.15, p[1]], r: C.GADGETS[kind].radius });
+  confirm(foes[1].id, 64, false, false, kind);
+  run(t);
+}
+function turret(world) {
+  const { foes } = cast(world);
+  const tp = open(9, 14), t = { id: 't1', owner: 'host', team: 1, x: tp[0], z: tp[1], yaw: U.bearing(tp[0], tp[1], foes[2].x, foes[2].z), hp: 250 };
+  const et = open(11, -20), e = { id: 't2', owner: foes[0].id, team: 2, x: et[0], z: et[1], yaw: U.bearing(et[0], et[1], G.self.x, G.self.z), hp: 60 };
+  G.ents.turrets = [t, e]; run(1.2);
+  fire('host', 'pulse', e.x, 0.75, e.z); run(0.03); bus.emit('hitconfirm', { to: 't2', zone: 'body', dmg: 11, kill: false, head: false });
+  bus.emit('turret', { op: 'fire', id: 't1', to: foes[2].id, hit: true });
+  run(+(query.get('t') || 0.1));
+}
+function spawn(world) {
+  const { foes, mate } = cast(world);
+  bus.emit('spawn', { id: foes[0].id, x: foes[0].x, z: foes[0].z, yaw: foes[0].yaw, me: false }); foes[0].spawnedAt = clock;
+  bus.emit('spawn', { id: mate.id, x: mate.x, z: mate.z, yaw: mate.yaw, me: false }); mate.spawnedAt = clock;
+  const d = open(6.5, 16);
+  bus.emit('drop', { op: 'pick', id: 'd1', kind: 'health', x: d[0], z: d[1], by: mate.id, me: false });
+  run(0.22);
+}
+/** Numbers over the nameplates: a drone at 6 m, a real person (AR: a marker) at 11 m, a far one at 26 m. */
+function plates(world) {
+  stand(world, -29.5, 0, 90, -2, 'pulse');
+  const a = open(6, -14), b = open(11, 2), c = open(26, 20);
+  const near = actor({ x: a[0], z: a[1], team: 2, bot: 2 }), person = actor({ x: b[0], z: b[1], team: 2, bot: 0, name: 'Jonas', acc: 6 }), far = actor({ x: c[0], z: c[1], team: 2, bot: 0, name: 'Priya', acc: 6 });
+  for (const f of [near, person, far]) face(f, G.self.x, G.self.z);
+  run(0.4);
+  confirm(near.id, 11, false, false); confirm(person.id, 18, true, false); confirm(far.id, 70, false, false);
+  run(0.2); confirm(person.id, 11, false, false);
+  run(+(query.get('t') || 0.25));
+}
+/** SPEC budget case in the real yard: 30 tracers and 3 explosions with eight actors in view. */
+function budget(world) {
+  stand(world, -29.5, 0, 90, -2, 'pulse');
+  const who = [];
+  for (let i = 0; i < 7; i++) { const s = open(7 + i * 2.6, (i % 2 ? 1 : -1) * (6 + i * 1.5)); who.push(actor({ x: s[0], z: s[1], team: i % 2 ? 1 : 2, bot: i % 3, w: ['pulse', 'volt', 'pulse', 'longshot'][i % 4] })); }
+  for (const p of who) face(p, G.self.x, G.self.z);
+  run(0.5);
+  [['nade', 10, -4, 6.5], ['rocket', 15, 9, 4.5], ['strike', 22, 1, 9]].forEach(([kind, d, off, r]) => { const p = open(d, off); bus.emit('boom', { kind, p: [p[0], 0.2, p[1]], r }); });
+  run(0.1);
+  let n = 0;
+  for (let k = 0; n < 30; k++) {
+    const p = who[k % who.length], q = who[(k * 3 + 1) % who.length];
+    if (k % 4 === 0) { fire('host', 'pulse', p.x, 1.2, p.z); n++; } else { fire(p.id, p.w, q.id === p.id ? G.self.x : q.x, 1.3, q.id === p.id ? G.self.z : q.z); n++; }
+  }
+  confirm(who[0].id, 11, false, false); confirm(who[1].id, 140, true, false);
+  run(0.034);
+}
+const STEPS = {
+  fight: (w) => fight(w, 0.034), 'fight-late': (w) => fight(w, 0.25), tag, boom: (w) => boom(w, 'nade', 0.15), 'boom-late': (w) => boom(w, 'nade', 0.7),
+  rocket: (w) => boom(w, 'rocket', 0.15), flash: (w) => boom(w, 'flash', 0.1), turret, spawn, budget, plates,
+};
+const log = {};
+window.__step = (name) => {
+  const ar = name.startsWith('ar-'), key = ar ? name.slice(3) : name;
+  if (!STEPS[key]) throw new Error('unknown step ' + name);
+  STEPS[key](ar ? 'ar' : 'sim'); draw();
+  const all = Engine.stats(), fx = R.world.children.filter((o) => /^fx-/.test(o.name)), vis = fx.map((o) => o.visible);
+  fx.forEach((o) => { o.visible = false; }); draw(); const rest = Engine.stats(); fx.forEach((o, i) => { o.visible = vis[i]; }); draw();
+  log[name] = { frameCalls: all.calls, frameTris: all.triangles, fxCalls: all.calls - rest.calls, fxTris: all.triangles - rest.triangles, fx: Fx.stats(), quality: all.quality, pixelRatio: all.pixelRatio };
+};
+window.__info = () => ({ size: [View.w, View.h], errors, steps: log, muzzle: R && typeof R.muzzle, order: R ? R.world.children.map((o) => [o.name, o.renderOrder]) : null });
+window.__demo = { G, bus, R, Fx, tick, run, draw, fire, confirm };
+bus.on('resize', () => draw());
+safe('first frame', () => { STEPS.fight('sim'); draw(); });
+window.__ready = true;

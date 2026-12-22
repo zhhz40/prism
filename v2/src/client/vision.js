@@ -1,0 +1,135 @@
+// Person detector for real-world tags: "is somebody in my sights right now?". This is what makes a real wall work as
+// cover — if the camera cannot see a person where the phone points, the trigger does nothing.
+// Runs on the phone (MediaPipe object detector, ~7 MB, fetched on first use). No picture ever leaves the device.
+//
+//   Vision.start(video)        begin looking at the camera <video>; resolves to the state ('on' | 'failed')
+//   Vision.update(now, zoom)   call every frame (now = seconds, zoom = how much the camera picture is magnified, >= 1)
+//   Vision.stop()              stop looking (the loaded model is kept for the next match)
+//   Vision.state               'off' | 'loading' | 'on' | 'failed'
+//   Vision.why                 '' or why it failed: 'load' (could not fetch or start) | 'slow' (phone too slow) | 'error'
+//   Vision.seen                true: a person is in the sights | false: nobody is | null: not known (yet)
+//   Vision.box                 the person in the sights as {x, y, w, h, score} in stage px (for a lock cue), or null
+//
+// How it looks: only the middle of the picture matters, so each pass feeds the detector a square cut out around the
+// crosshair — the full height of the view, then a tight cut for people far away, then (when aiming down sights) a
+// tighter one still. Squares keep people in proportion, which the detector needs. When the page is locked to
+// portrait and the stage is turned (View.rot), the cut is turned back so people are upright for the detector.
+import { View } from '../core/view.js';
+
+const VER = '0.10.14';
+const LIB = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@' + VER;
+const MODEL = 'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite';
+const N = 320;            // detector input, px (square)
+const WIDE = 1;           // cut side as a fraction of the visible height: the whole height
+const TIGHT = 0.45;       // ... and a tight cut for distant people
+const HOLD = 0.5;         // a sighting stays valid at least this long (seconds): no flicker between passes
+const STALE = 2.5;        // no pass for this long = unknown (page hidden, camera stalled)
+const MIN_GAP = 0.085;    // never look more often than this (seconds)
+const MAX_GAP = 1.0;      // ... and never less often than this
+const DUTY = 0.22;        // share of the main thread the detector may take
+const SLOW_MS = 170;      // a phone whose passes cost more than this cannot keep the game smooth: give up
+const SCORE = 0.32;
+
+/** The library is an ES module on a CDN; a computed specifier keeps the bundler from trying to inline it. */
+const load = (file) => import(LIB + '/' + file);
+
+let lib = null, detector = null, loading = null, canvas = null, ctx2d = null, video = null;
+let nextAt = 0, passAt = -9, turn = 0, cycle = 0, hitAt = -9, sinceHit = 0, errors = 0, lastScale = WIDE;
+const costs = [];
+
+const V = {
+  state: 'off', why: '', seen: null, box: null,
+  ms: 0,              // cost of the last pass, milliseconds
+  passes: 0,          // passes run since start()
+  delegate: '',       // 'GPU' | 'CPU'
+  slowMs: SLOW_MS,    // tests may raise this on a machine without a real GPU
+  force: null,        // tests: true / false overrides `seen`
+  last: [],           // tests: detections of the last pass, cut-relative 0..1 {x, y, w, h, score}
+
+  async start(el) {
+    video = el || video;
+    if (V.state === 'on') return 'on';
+    if (loading) return loading;
+    V.state = 'loading'; V.why = '';
+    loading = boot().then(() => { V.state = 'on'; reset(); return 'on'; }, () => fail('load'));
+    const out = await loading; loading = null; return out;
+  },
+
+  stop() { video = null; V.seen = null; V.box = null; if (V.state === 'on') V.state = 'off'; },
+
+  update(now, zoom) {
+    if (V.force !== null) { V.seen = V.force; return; }
+    if (V.state !== 'on' || !detector || !video) { if (V.seen !== null) { V.seen = null; V.box = null; } return; }
+    if (V.seen !== null && now - passAt > STALE) { V.seen = null; V.box = null; sinceHit = 0; }   // no fresh look: unknown
+    if (now < nextAt || document.hidden || video.readyState < 2 || !video.videoWidth) return;
+    const list = scales(zoom), z = zoom > 1 ? zoom : 1;
+    // After a sighting keep looking at the scale that found it (quick confirmation), glancing at the others every third
+    // pass. After a miss take the scales in turn, so `false` always means every scale has had its look.
+    const sticky = V.seen === true && sinceHit === 0 && list.includes(lastScale) && turn++ % 3 !== 2;
+    const scale = sticky ? lastScale : list[cycle++ % list.length];
+    const t0 = performance.now();
+    let found = null;
+    try { found = look(scale, z); errors = 0; } catch (e) { if (++errors > 12) fail('error'); return; }
+    V.ms = performance.now() - t0; V.passes++; passAt = now;
+    if (V.passes > 2) { costs.push(V.ms); if (costs.length > 9) costs.shift(); }      // the first passes compile shaders
+    if (costs.length >= 6 && median(costs) > V.slowMs) { fail('slow'); return; }
+    nextAt = now + Math.min(MAX_GAP, Math.max(MIN_GAP, (V.ms / 1000) / DUTY));
+    if (found) { hitAt = now; sinceHit = 0; lastScale = scale; V.seen = true; V.box = found; }
+    else if (++sinceHit >= list.length && now - hitAt >= HOLD) { V.seen = false; V.box = null; }
+  },
+};
+
+function fail(why) { V.state = 'failed'; V.why = why; V.seen = null; V.box = null; return 'failed'; }
+function reset() { nextAt = 0; passAt = -9; turn = 0; cycle = 0; hitAt = -9; sinceHit = 0; errors = 0; costs.length = 0; V.seen = null; V.box = null; V.passes = 0; }
+function median(a) { const s = a.slice().sort((x, y) => x - y); return s[s.length >> 1]; }
+
+/** The cuts to look at, as fractions of the visible (unzoomed) picture height. */
+function scales(zoom) { return zoom >= 1.4 ? [WIDE, TIGHT, Math.max(0.12, TIGHT / zoom)] : [WIDE, TIGHT]; }
+
+async function boot() {
+  if (detector) return;
+  if (!lib) lib = await load('vision_bundle.mjs');
+  const files = await lib.FilesetResolver.forVisionTasks(LIB + '/wasm');
+  const make = (delegate) => lib.ObjectDetector.createFromOptions(files, {
+    baseOptions: { modelAssetPath: MODEL, delegate }, runningMode: 'IMAGE', scoreThreshold: SCORE, categoryAllowlist: ['person'], maxResults: 4,
+  });
+  canvas = document.createElement('canvas'); canvas.width = canvas.height = N;
+  ctx2d = canvas.getContext('2d', { alpha: false });
+  /** Warm a detector up and time one pass (ms). Throws when it cannot run at all. */
+  const trial = (d) => { d.detect(canvas); d.detect(canvas); const t = performance.now(); d.detect(canvas); return performance.now() - t; };
+  let gpu = null, gpuMs = Infinity;
+  try { gpu = await make('GPU'); gpuMs = trial(gpu); } catch (e) { try { if (gpu) gpu.close(); } catch (x) { /* gone */ } gpu = null; }
+  if (gpu && gpuMs <= 70) { detector = gpu; V.delegate = 'GPU'; return; }
+  // No GPU path, or a slow one (some phones emulate it): try the processor path and keep whichever is quicker.
+  let cpu = null, cpuMs = Infinity;
+  try { cpu = await make('CPU'); cpuMs = trial(cpu); } catch (e) { try { if (cpu) cpu.close(); } catch (x) { /* gone */ } cpu = null; }
+  if (!gpu && !cpu) throw new Error('no detector');
+  const useGpu = gpu && gpuMs <= cpuMs;
+  detector = useGpu ? gpu : cpu; V.delegate = useGpu ? 'GPU' : 'CPU';
+  try { const other = useGpu ? cpu : gpu; if (other) other.close(); } catch (e) { /* gone */ }
+}
+
+/** One pass: cut a square around the crosshair, find people in it, return the one in the sights (stage px) or null. */
+function look(scale, zoom) {
+  const vw = video.videoWidth, vh = video.videoHeight, W = window.innerWidth || 1, H = window.innerHeight || 1;
+  const cover = Math.max(W / vw, H / vh);                              // #cam fills the viewport (object-fit: cover)
+  const side = Math.min(vw, vh, (scale * View.h) / cover);             // the cut, in camera pixels (before any zoom)
+  const sx = (vw - side) / 2, sy = (vh - side) / 2;
+  if (View.rot) ctx2d.setTransform(0, -1, 1, 0, 0, N); else ctx2d.setTransform(1, 0, 0, 1, 0, 0);
+  ctx2d.drawImage(video, sx, sy, side, side, 0, 0, N, N);
+  const res = detector.detect(canvas), list = (res && res.detections) || [];
+  let best = null, bestScore = 0; V.last.length = 0;
+  for (let i = 0; i < list.length; i++) {
+    const b = list[i].boundingBox, c = list[i].categories && list[i].categories[0];
+    if (!b) continue;
+    const x = b.originX / N, y = b.originY / N, w = b.width / N, h = b.height / N, score = c ? c.score : 0;
+    V.last.push({ x, y, w, h, score });
+    const mx = 0.12 * w + 0.03, my = 0.06 * h + 0.03;                  // a little slack for a shaky hand
+    if (0.5 > x - mx && 0.5 < x + w + mx && 0.5 > y - my && 0.5 < y + h + my && score > bestScore) { bestScore = score; best = { x, y, w, h }; }
+  }
+  if (!best) return null;
+  const px = (side * cover) * zoom;                                    // the cut as it appears on the stage, px
+  return { x: View.w / 2 + (best.x - 0.5) * px, y: View.h / 2 + (best.y - 0.5) * px, w: best.w * px, h: best.h * px, score: bestScore };
+}
+
+export { V as Vision };

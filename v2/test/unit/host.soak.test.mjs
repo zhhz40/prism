@@ -1,0 +1,214 @@
+// Prism Tag v2 — the host together with the real drone AI (src/host/bots.js): whole matches in every mode and both
+// worlds with scripted people, checked against the books. Scenario tests with a scripted AI are in host.test.mjs.
+// Run: node --test test/unit/host.soak.test.mjs
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { Host } from '../../src/host/host.js';
+import { Bots } from '../../src/host/bots.js';
+import * as Arena from '../../src/core/arena.js';
+import * as U from '../../src/core/util.js';
+import { VERSION, TICK_HZ, RULES, WEAPONS, GADGETS, MODES } from '../../src/core/const.js';
+
+const STEP = 1 / TICK_HZ;
+const H = Host.H;
+const TYPES = ['welcome', 'kick', 'hostbye', 'lobby', 'phase', 'snap', 'ev', 'end'];
+const KINDS = ['shot', 'dmg', 'kill', 'spawn', 'reload', 'swap', 'gadget', 'boom', 'blind', 'turret', 'drop', 'zone', 'wave', 'say', 'energy', 'toast'];
+const NUMS = ['x', 'z', 'yaw', 'pitch', 'hp', 'shield', 'energy', 'k', 'd', 'a', 'score', 'streak', 'lives'];
+const bump = (o, k, n = 1) => { o[k] = (o[k] || 0) + n; };
+
+/** A person played by a script: wanders the yard, shoots the nearest foe in sight, spends energy on every gadget. */
+function person(id, rng, world, hitRate) {
+  let goal = null, fireAt = 0;
+  return () => {
+    const p = H.players.get(id);
+    if (!p) return;
+    if (H.phase !== 'play' || !p.alive) { Host.onMessage(id, { t: 'in', x: p.x, z: p.z, yaw: p.yaw, pitch: 0, w: p.w, ads: false, fix: world === 'sim', acc: 0, seen: null }); return; }
+    let x = p.x, z = p.z;
+    if (world === 'sim') {
+      if (!goal || U.dist2(x, z, goal.x, goal.z) < 1.5 || rng() < 0.01) goal = Arena.randomOpen('sim', rng);
+      const b = U.bearing(x, z, goal.x, goal.z) * U.DEG, c = Arena.collide('sim', x + Math.sin(b) * RULES.walk * STEP, z - Math.cos(b) * RULES.walk * STEP);
+      x = c.x; z = c.z;
+    }
+    let foe = null, near = 45;
+    for (const q of H.players.values()) {
+      const hostile = H.set.mode === 'horde' ? !!q.bot : !p.team || q.team !== p.team;
+      const d = U.dist2(x, z, q.x, q.z);
+      if (q !== p && q.alive && hostile && d < near && Arena.canSee(world, x, z, q.x, q.z)) { near = d; foe = q; }
+    }
+    const yaw = foe ? U.bearing(x, z, foe.x, foe.z) : p.yaw;
+    Host.onMessage(id, { t: 'in', x, z, yaw, pitch: 0, w: p.w, ads: false, fix: world === 'sim', acc: 0, seen: null });
+    if (!foe || H.now < fireAt) return;
+    const w = WEAPONS[p.w], n = rng() < hitRate ? Math.ceil(w.pellets * (0.4 + 0.6 * rng())) : 0, hits = [];
+    for (let i = 0; i < n; i++) hits.push({ id: foe.id, zone: rng() < 0.15 ? 'head' : 'body', dist: near });
+    Host.onMessage(id, { t: 'fire', w: w.id, yaw, pitch: 0, hits });
+    fireAt = H.now + w.gap;
+    if (rng() < 0.03) Host.onMessage(id, { t: 'swap', w: p.slots[p.w === p.slots[0] ? 1 : 0] });
+    if (rng() < 0.05) Host.onMessage(id, { t: 'use', g: U.pick(rng, Object.keys(GADGETS)), x: foe.x, z: foe.z, yaw, pitch: 2 });
+  };
+}
+
+/** Play one whole match; every message is checked as it is sent. Returns the message stream and what happened. */
+function play({ mode, world = 'sim', seed = '1', mins = 1.5, bots = 5, level = 2, guests = 0, hitRate = 0.45, idle = false }) {
+  if (Host.active) {                                             // a session left behind by a failed test: end it quietly
+    Host.init({ G: { paused: false }, mods: { Net: { role: 'host', id: 'host', toAll() {}, to() {} }, Bots }, query: new URLSearchParams('') });
+    Host.close();
+  }
+  const sent = [], solo = guests === 0, rng = U.makeRng(4711);
+  const book = { k: {}, d: {}, a: {}, shots: {}, pulls: {}, down: new Set(), kinds: {}, says: {}, gadgets: {}, clears: 0, ends: 0, ticks: 0, playTicks: 0, closing: false };
+  const note = (to, m) => { check(m, to); sent.push({ to, m }); };
+  const check = (m) => {
+    assert.deepEqual(JSON.parse(JSON.stringify(m)), m, 'wire-clean ' + m.t);
+    assert.ok(TYPES.includes(m.t), 'message type ' + m.t);
+    assert.equal(book.ends && m.t !== 'ev' && !book.closing ? m.t : null, null, 'nothing but keepalives after the result');
+    if (m.t === 'snap') for (const q of m.players) {
+      for (const k of NUMS) assert.ok(Number.isFinite(q[k]), 'snap ' + k + ' of ' + q.id + ' is ' + q[k]);
+      assert.ok(q.hp >= 0 && q.hp <= RULES.hp && q.energy >= 0 && q.energy <= RULES.energyMax && q.shield >= 0, 'in range: ' + JSON.stringify(q));
+      assert.equal(q.alive, q.hp > 0, 'alive means health');
+      assert.equal(q.acc, world === 'sim' || q.bot ? 0 : null, 'only a real-world person has a GPS error, unknown here (no fix)');
+      if (world === 'sim') assert.ok(Math.abs(q.x) <= Arena.ARENA.w / 2 && Math.abs(q.z) <= Arena.ARENA.d / 2, q.id + ' is in the yard');
+    }
+    if (m.t === 'end') book.ends++;
+    if (m.t !== 'ev') return;
+    for (const e of m.e) {
+      assert.ok(KINDS.includes(e.k), 'event kind ' + e.k);
+      bump(book.kinds, e.k);
+      const actor = e.k === 'shot' || e.k === 'gadget' || e.k === 'reload' || e.k === 'swap' ? e.by : null;
+      if (actor) assert.equal(book.down.has(actor), false, actor + ' is down and cannot ' + e.k);
+      if (e.k === 'shot') { bump(book.shots, e.by); bump(book.pulls, e.by + ' ' + e.w); assert.ok(e.hits.length <= WEAPONS[e.w].pellets && e.n === WEAPONS[e.w].pellets); }
+      if (e.k === 'dmg') assert.ok(e.amt >= 1 && e.hp >= 0 && e.hp <= RULES.hp && e.absorbed >= 0 && e.absorbed <= e.amt, 'dmg ' + JSON.stringify(e));
+      if (e.k === 'kill') {
+        bump(book.d, e.to); book.down.add(e.to);
+        if (e.by !== e.to) bump(book.k, e.by);
+        for (const id of e.assists) { bump(book.a, id); assert.ok(id !== e.by && id !== e.to); }
+      }
+      if (e.k === 'spawn') {
+        book.down.delete(e.id);
+        if (world === 'sim') assert.equal(Arena.blocked('sim', e.x, e.z, 0.3), false, 'spawn in the open: ' + JSON.stringify(e));
+      }
+      if (e.k === 'gadget') bump(book.gadgets, e.g);
+      if (e.k === 'say') { bump(book.says, e.line); if (e.line === 'wave_clear') book.clears++; }
+    }
+  };
+  const Net = { role: solo ? 'solo' : 'host', id: 'host', toAll: (m) => note(null, m), to: (id, m) => note(id, m) };
+  Host.init({ G: { paused: false }, mods: { Net, Bots }, query: new URLSearchParams('seed=' + seed) });
+  Host.open({ mode, world, mins, botCount: bots, botLevel: level, hit: 'cam' });
+  let clock = 50;
+  Host.update(clock);
+  const ids = ['host'];
+  for (let i = 1; i <= guests; i++) ids.push('pguest' + i);
+  ids.forEach((id, i) => Host.onMessage(id, { t: 'hello', pid: 'pid-soak-' + i, name: 'Player ' + (i + 1), ver: VERSION, slots: i % 2 ? ['volt', 'longshot'] : ['pulse', 'scatter'], skin: 'stock', level: 2 }));
+  if (!solo && mode !== 'horde') for (let i = 0; i < bots; i++) Host.addBot(level);
+  assert.equal(Host.start(), true, 'the match starts');
+  const people = idle ? [] : ids.map((id) => person(id, rng, world, hitRate));
+  const quiet = () => { for (const id of ids) Host.onMessage(id, { t: 'in', x: 0, z: 0, yaw: 0, pitch: 0, w: 'pulse', ads: false, fix: false, acc: null, seen: null }); };
+  while (H.phase !== 'end') {
+    assert.ok(++book.ticks < TICK_HZ * (mins * 60 + 30), 'the match ends on time');
+    if (idle) quiet(); else for (const act of people) act();
+    const before = sent.length, playing = H.phase === 'play';
+    clock += STEP; Host.update(clock);
+    if (playing) book.playTicks++;
+    const out = sent.slice(before).filter((s) => s.to === null).map((s) => s.m.t).join(' ');
+    assert.match(out, /^(phase )?snap( ev)?( end)?$/, 'one snapshot and at most one event batch a tick');
+  }
+  for (let i = 0; i < TICK_HZ * 3; i++) { clock += STEP; Host.update(clock); }
+  const result = sent.filter((s) => s.m.t === 'end')[0].m.result;
+  book.closing = true;
+  Host.close();
+  assert.deepEqual(sent.filter((s) => s.m.t === 'hostbye').map((s) => s.to), ids.slice(1), 'closing tells every guest');
+  return { sent, result, book, secs: book.playTicks * STEP };
+}
+
+/** The result must agree with the event stream every client saw. */
+function audit(g, mode) {
+  const { result, book, secs } = g;
+  assert.equal(book.ends, 1, 'exactly one result');
+  assert.equal(result.mode, mode);
+  for (const r of result.board) {
+    assert.deepEqual([r.k, r.d, r.a, r.shots], [book.k[r.id] || 0, book.d[r.id] || 0, book.a[r.id] || 0, book.shots[r.id] || 0], 'the board row of ' + r.name + ' matches the events');
+    assert.ok(r.hits <= r.shots && r.heads <= r.k && r.best <= r.k && r.dmg >= 0 && r.awards.length <= 1, 'row makes sense: ' + JSON.stringify(r));
+    if (mode === 'ffa') assert.equal(r.score, 100 * r.k, 'free for all is scored by tags');
+  }
+  const scores = result.board.map((r) => r.score);
+  assert.deepEqual(scores, scores.slice().sort((a, b) => b - a), 'sorted by score');
+  const awards = result.board.flatMap((r) => r.awards);
+  assert.equal(new Set(awards).size, awards.length, 'no award twice');
+  for (const key in book.pulls) {                                // nobody fires faster than their blaster
+    const w = WEAPONS[key.split(' ')[1]];
+    assert.ok(book.pulls[key] <= (secs / w.gap) * 1.03 + 5, key + ': ' + book.pulls[key] + ' shots in ' + secs.toFixed(0) + ' s');
+  }
+  if (mode === 'team') {
+    const tags = { 1: 0, 2: 0 };
+    for (const r of result.board) tags[r.team] += r.k;
+    assert.deepEqual(result.teamScore, tags, 'team score is team tags');
+  }
+  if (mode === 'horde') assert.equal(result.waves, book.clears, 'waves cleared');
+  if (result.reason === 'limit') {
+    const lim = MODES[mode].limit;
+    assert.ok(MODES[mode].teams ? Math.max(result.teamScore[1], result.teamScore[2]) >= lim : result.board[0].k >= lim, 'the limit was reached');
+  }
+  return result;
+}
+
+test('practice, Free For All: a whole match with five drones adds up', () => {
+  const g = play({ mode: 'ffa' }), r = audit(g, 'ffa');
+  assert.ok(['time', 'limit'].includes(r.reason));
+  assert.equal(r.board.length, 6);
+  assert.ok(g.book.kinds.kill > 5 && g.book.kinds.shot > 300, 'drones and the player fought: ' + JSON.stringify(g.book.kinds));
+  assert.ok(r.board.filter((x) => x.bot).some((x) => x.k > 0) && r.board.filter((x) => x.bot).every((x) => x.shots > 0), 'every drone fired, some scored');
+  assert.equal(r.winner.draw ? null : r.winner.id, r.winner.draw ? null : r.board[0].id, 'the winner tops the board');
+});
+
+test('practice, Team Tag: seven drones, four a side', () => {
+  const g = play({ mode: 'team', bots: 7 }), r = audit(g, 'team');
+  assert.deepEqual([r.board.filter((x) => x.team === 1).length, r.board.filter((x) => x.team === 2).length], [4, 4]);
+  assert.equal(r.board.find((x) => x.id === 'host').team, 1, 'the player is on Ember');
+  assert.ok(r.teamScore[1] + r.teamScore[2] > 5);
+  assert.equal(r.winner.team, r.teamScore[1] === r.teamScore[2] ? 0 : r.teamScore[1] > r.teamScore[2] ? 1 : 2);
+});
+
+test('practice, Hold The Zone: drones take and hold the zone, the score follows', () => {
+  const g = play({ mode: 'zone', mins: 2.5 }), r = audit(g, 'zone');
+  assert.ok(g.book.says.zone_ours >= 1 && g.book.says.zone_move >= 1, 'captures and a move: ' + JSON.stringify(g.book.says));
+  assert.ok(r.teamScore[1] + r.teamScore[2] >= 10 && Math.max(r.teamScore[1], r.teamScore[2]) <= MODES.zone.limit, JSON.stringify(r.teamScore));
+  assert.equal(r.board.reduce((s, x) => s + x.obj, 0) > 0, true, 'time in the zone is on the board');
+});
+
+test('practice, Last Stand: waves come until the player is out', () => {
+  const g = play({ mode: 'horde', mins: 4, hitRate: 0.3 }), r = audit(g, 'horde');
+  assert.ok(['wiped', 'time'].includes(r.reason));
+  assert.deepEqual([r.board.length, r.board[0].id, r.winner], [1, 'host', { team: 0, id: null, draw: false }]);
+  assert.ok(g.book.says.wave >= 1 && g.book.kinds.wave === g.book.says.wave);
+  if (r.reason === 'wiped') assert.deepEqual([r.board[0].d, g.book.says.last_life], [MODES.horde.lives, 1], 'three lives, the last one called');
+});
+
+test('real-world practice without GPS: all four modes play to the end around a pinned player', () => {
+  for (const mode of ['ffa', 'team', 'zone', 'horde']) {
+    const g = play({ mode, world: 'ar', bots: 3, mins: 1 }), r = audit(g, mode);
+    assert.equal(g.sent.find((s) => s.m.t === 'phase').m.origin, null);
+    assert.ok(g.book.kinds.shot > 50, mode + ': shots were fired');
+    assert.ok(r.board.length >= 1);
+  }
+});
+
+test('hosted match: three people and four Elite drones in Team Tag', () => {
+  const g = play({ mode: 'team', guests: 2, bots: 4, level: 3 }), r = audit(g, 'team');
+  assert.equal(r.board.length, 7);
+  assert.equal(r.board.filter((x) => !x.bot).length, 3);
+  assert.ok(Math.abs(r.board.filter((x) => x.team === 1).length - r.board.filter((x) => x.team === 2).length) <= 1, 'teams are balanced');
+  assert.ok(Object.keys(g.book.gadgets).length >= 4, 'gadgets of many kinds were used: ' + JSON.stringify(g.book.gadgets));
+});
+
+test('a player who never touches the controls: Elite drones finish the match on their own', () => {
+  const g = play({ mode: 'ffa', bots: 7, level: 3, idle: true, mins: 2 }), r = audit(g, 'ffa');
+  const me = r.board.find((x) => x.id === 'host');
+  assert.deepEqual([me.k, me.shots, me.score], [0, 0, 0]);
+  assert.ok(me.d > 0 && r.board[0].bot === 3 && r.board[0].k > 3, 'the drones did the tagging');
+});
+
+test('the same seed replays the same match with the real drone AI, message for message', () => {
+  const a = JSON.stringify(play({ mode: 'zone', seed: '31', mins: 1 }).sent);
+  const b = JSON.stringify(play({ mode: 'zone', seed: '31', mins: 1 }).sent);
+  const c = JSON.stringify(play({ mode: 'zone', seed: '32', mins: 1 }).sent);
+  assert.equal(a === b, true, 'seed 31 twice');
+  assert.equal(a === c, false, 'seed 32 differs');
+});

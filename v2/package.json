@@ -1,0 +1,15 @@
+{
+  "name": "prism-tag",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.cjs",
+    "unit": "node --test test/unit/*.test.mjs",
+    "smoke": "node tools/smoke.cjs"
+  },
+  "dependencies": {
+    "esbuild": "^0.28.2",
+    "qrcode-generator": "^2.0.4"
+  }
+}

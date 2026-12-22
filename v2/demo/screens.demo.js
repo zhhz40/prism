@@ -1,0 +1,398 @@
+// Demo + test bench for src/ui/screens.js. Everything around Screens is faked here: G state, a Flow that records its
+// calls (window.__calls), Sensors/Sound stubs, and a painted dusk yard standing in for the 3D scene (no WebGL used).
+//   node tools/shot.cjs demo/screens.demo.js --steps home,practice,lobby-host,end-win --w 844 --h 390
+// Query flags: live=1 runs the real entrance / count-up animations (the harness opens pages with ?test=1, which skips them).
+import * as C from '../src/core/const.js';
+import * as Arena from '../src/core/arena.js';
+import * as U from '../src/core/util.js';
+import { bus } from '../src/core/bus.js';
+import { View } from '../src/core/view.js';
+import { Store, loadProfile, saveProfile } from '../src/core/store.js';
+import { G, setPhase, resetSelf } from '../src/core/state.js';
+import { Screens } from '../src/ui/screens.js';
+
+const $ = (id) => document.getElementById(id);
+const query = new URLSearchParams(window.location.search);
+const dom = { stage: $('stage'), gl: $('gl'), hud: $('hud'), screens: $('screens'), cam: $('cam'), toasts: $('toasts') };
+const calls = [];
+const rec = (name, ...args) => { calls.push({ name, args: JSON.parse(JSON.stringify(args)) }); };
+const demo = { sup: { secure: true, camera: true, motion: true, gps: true }, arResult: null, joinFails: false, hostFails: false, sounds: [], scene: 'dusk' };
+
+// ------------------------------------------------------------------ fake match flow
+const ME = 'me';
+const human = (id, name, team, level, extra) => ({ id, name, team, bot: 0, host: false, fix: true, level, skin: 'stock', ...extra });
+const drone = (id, name, team, skill) => ({ id, name, team, bot: skill, host: false, fix: true, level: 0, skin: 'stock' });
+const count = (t) => G.lobby.players.filter((p) => p.team === t).length;
+let botSeq = 0;
+
+function relobby() {
+  const L = G.lobby, set = G.set, teams = C.MODES[set.mode].teams;
+  for (const p of L.players) {
+    if (!teams) p.team = 0;
+    else if (p.team !== 1 && p.team !== 2) p.team = count(1) <= count(2) ? 1 : 2;
+  }
+  let why = '';
+  if (set.mode !== 'horde' && L.players.length < 2) why = 'Add a drone or wait for a friend to join.';
+  else if (teams && (!count(1) || !count(2))) why = 'Both teams need at least one player.';
+  else if (set.world === 'ar') { const p = L.players.find((q) => !q.bot && !q.fix); if (p) why = 'Waiting for ' + p.name + ' to get a location fix.'; }
+  L.canStart = !why; L.why = why;
+}
+const Flow = {
+  goFullscreen() { rec('goFullscreen'); },
+  async practice(opts = {}) {
+    rec('practice', opts);
+    G.role = 'solo'; G.meId = ME; G.set = { mode: 'ffa', mins: 5, world: 'sim', botCount: 3, botLevel: 2, hit: 'both', ...opts }; G.world = G.set.world;
+    setPhase('countdown');
+    return true;
+  },
+  async host(set = {}) {
+    rec('host', set);
+    await new Promise((r) => setTimeout(r, 30));
+    if (demo.hostFails) throw new Error('Could not reach the match service. Check your connection and try again.');
+    G.role = 'host'; G.meId = ME; G.net.code = 'KRWT'; G.net.status = 'open';
+    G.set = { mode: 'team', mins: 5, world: 'sim', botCount: 0, botLevel: 2, hit: 'both', ...set }; G.world = G.set.world;
+    G.lobby = { players: [human(ME, G.profile.name, 1, C.levelForXp(G.profile.xp), { host: true })], canStart: false, why: '' };
+    relobby(); setPhase('lobby');
+    return 'KRWT';
+  },
+  async join(code) {
+    rec('join', code);
+    await new Promise((r) => setTimeout(r, 30));
+    if (demo.joinFails || code === 'NOPE') throw new Error('No match with the code ' + code + '. Check it with the host.');
+    G.role = 'guest'; G.meId = ME; G.net.code = code; G.net.status = 'open';
+    G.set = { mode: 'team', mins: 8, world: 'sim', botCount: 0, botLevel: 2, hit: 'both' }; G.world = 'sim';
+    G.lobby = { players: [human('h1', 'Mika', 1, 9, { host: true }), human(ME, G.profile.name, 2, C.levelForXp(G.profile.xp))], canStart: true, why: '' };
+    setPhase('lobby'); bus.emit('net', { status: 'open' });
+    return true;
+  },
+  prepAR() {
+    rec('prepAR');
+    return new Promise((res) => setTimeout(() => {
+      const r = demo.arResult || { camera: true, motion: true, gps: true, errors: [] };
+      G.pose.camera = !!r.camera; G.pose.ok = !!r.motion;
+      if (r.gps) { G.pose.fix = { lat: 52.52, lon: 13.405, acc: 6, t: Date.now() }; G.pose.acc = 6; const me = G.lobby.players.find((p) => p.id === ME); if (me) me.fix = true; relobby(); }
+      res(r);
+    }, 40));
+  },
+  start() { rec('start'); if (G.lobby.canStart) setPhase('countdown'); },
+  again() { rec('again'); setPhase('countdown'); },
+  setOption(key, value) { rec('setOption', key, value); G.set = { ...G.set, [key]: value }; if (key === 'world') G.world = value; relobby(); },
+  addBot(level) {
+    rec('addBot', level);
+    if (G.lobby.players.length >= C.RULES.maxPlayers) return;
+    const used = new Set(G.lobby.players.map((p) => p.name)), name = C.BOT_NAMES.find((n) => !used.has(n)) || 'Drone';
+    G.lobby.players.push(drone('b' + (++botSeq), name, 0, level || 2)); relobby();
+  },
+  removeBot(id) { rec('removeBot', id); G.lobby.players = G.lobby.players.filter((p) => p.id !== id); relobby(); },
+  setTeam(team) { rec('setTeam', team); const me = G.lobby.players.find((p) => p.id === ME); if (me) me.team = team; relobby(); },
+  pause(on) { rec('pause', !!on); G.paused = !!on; bus.emit('pause', { on: !!on }); },
+  reset() { G.paused = false; },
+  leave(reason) {
+    rec('leave', reason || null);
+    G.role = null; G.paused = false; G.net.code = ''; G.net.status = 'idle'; G.result = null; G.world = 'sim';
+    setPhase('home');
+    if (reason) Screens.toast(reason, 'warn');
+  },
+};
+bus.on('phase', ({ to }) => {
+  const inMatch = to === 'countdown' || to === 'play';
+  dom.stage.dataset.phase = to;
+  View.setLock(inMatch);
+  paintScene();
+});
+
+// ------------------------------------------------------------------ the stand-in scene (2D canvas, not the game renderer)
+function paintScene() {
+  const cv = dom.gl, w = Math.max(1, View.w), h = Math.max(1, View.h), dpr = Math.min(2, window.devicePixelRatio || 1);
+  cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+  const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const day = demo.scene === 'day' || (G.world === 'ar' && G.phase !== 'home');
+  if (day) paintPark(g, w, h); else paintYard(g, w, h);
+  if (G.phase === 'play' || G.phase === 'countdown') ghostHud(g, w, h);
+}
+function paintYard(g, w, h) {
+  const rnd = U.makeRng(77), hz = h * 0.56, u = Math.max(w, h * 1.6) / 100;
+  let grad = g.createLinearGradient(0, 0, 0, hz);
+  grad.addColorStop(0, '#0a0f1e'); grad.addColorStop(0.42, '#1a2140'); grad.addColorStop(0.74, '#5a3550'); grad.addColorStop(0.9, '#b8573a'); grad.addColorStop(1, '#f0a35c');
+  g.fillStyle = grad; g.fillRect(0, 0, w, hz + 1);
+  for (let i = 0; i < 70; i++) { g.fillStyle = 'rgba(230,236,255,' + (0.15 + rnd() * 0.5).toFixed(2) + ')'; const s = 0.6 + rnd() * 1.1; g.fillRect(rnd() * w, rnd() * hz * 0.6, s, s); }
+  // cloud bands lit from below
+  for (let i = 0; i < 9; i++) {
+    const y = hz * (0.42 + rnd() * 0.44), x = rnd() * w, len = u * (14 + rnd() * 30), th = u * (0.5 + rnd() * 1.1);
+    const c = g.createLinearGradient(0, y - th, 0, y + th); c.addColorStop(0, 'rgba(60,40,70,0)'); c.addColorStop(0.55, 'rgba(240,140,90,' + (0.1 + rnd() * 0.16).toFixed(2) + ')'); c.addColorStop(1, 'rgba(60,40,70,0)');
+    g.fillStyle = c; g.beginPath(); g.ellipse(x, y, len, th, 0, 0, 6.3); g.fill();
+  }
+  // far skyline: sheds, stacks, a gantry crane
+  g.fillStyle = '#161624';
+  let x = -u * 2;
+  while (x < w + u * 4) {
+    const bw = u * (3 + rnd() * 7), bh = u * (1.4 + rnd() * 4.2), kind = rnd();
+    g.fillRect(x, hz - bh, bw, bh + 2);
+    if (kind < 0.3) { g.beginPath(); for (let k = 0; k < 3; k++) { const sx = x + (bw / 3) * k; g.moveTo(sx, hz - bh); g.lineTo(sx + bw / 3, hz - bh - u * 0.9); g.lineTo(sx + bw / 3, hz - bh); } g.fill(); }
+    else if (kind < 0.48) { g.fillRect(x + bw * 0.3, hz - bh - u * (3 + rnd() * 4), u * 0.55, u * 8); }
+    else if (kind < 0.6) { g.fillRect(x + bw * 0.5, hz - bh - u * 5, u * 0.3, u * 5); g.fillRect(x + bw * 0.5 - u * 2.4, hz - bh - u * 5, u * 6, u * 0.3); g.fillRect(x + bw * 0.5 + u * 3.2, hz - bh - u * 5, u * 0.12, u * 2.6); }
+    x += bw + u * (0.2 + rnd() * 1.6);
+  }
+  for (let i = 0; i < 26; i++) { g.fillStyle = rnd() < 0.7 ? 'rgba(255,196,120,.75)' : 'rgba(140,220,255,.7)'; g.fillRect(rnd() * w, hz - u * (0.4 + rnd() * 3.2), u * 0.14, u * 0.14); }
+  // ground: wet asphalt running to the horizon
+  grad = g.createLinearGradient(0, hz, 0, h);
+  grad.addColorStop(0, '#4a2f2a'); grad.addColorStop(0.07, '#2a2424'); grad.addColorStop(0.4, '#171a1a'); grad.addColorStop(1, '#0a0d0c');
+  g.fillStyle = grad; g.fillRect(0, hz, w, h - hz);
+  const vx = w * 0.58;
+  g.save(); g.beginPath(); g.rect(0, hz, w, h - hz); g.clip();
+  // reflected sky glow on the wet ground
+  grad = g.createRadialGradient(vx, hz, 0, vx, hz, u * 46); grad.addColorStop(0, 'rgba(255,160,90,.34)'); grad.addColorStop(0.5, 'rgba(210,100,70,.1)'); grad.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = grad; g.fillRect(0, hz, w, h - hz);
+  // painted lane lines converging on the vanishing point
+  for (const k of [-2.6, -1.15, 0.2, 1.5, 3.1]) {
+    const bx = vx + k * u * 30;
+    g.strokeStyle = 'rgba(226,232,218,.2)'; g.lineWidth = 1;
+    for (let s = 0; s < 9; s++) {
+      const t0 = Math.pow(s / 9, 2.2), t1 = Math.pow((s + 0.55) / 9, 2.2);
+      const y0 = hz + (h - hz) * t0, y1 = hz + (h - hz) * t1;
+      g.lineWidth = 0.6 + t1 * u * 0.5; g.beginPath(); g.moveTo(vx + (bx - vx) * t0, y0); g.lineTo(vx + (bx - vx) * t1, y1); g.stroke();
+    }
+  }
+  g.restore();
+  // floodlight masts
+  const mast = (mx, top, s) => {
+    g.strokeStyle = '#0d0f14'; g.lineWidth = Math.max(1.2, u * 0.26 * s); g.beginPath(); g.moveTo(mx, hz + u * 1.5); g.lineTo(mx, top); g.stroke();
+    g.fillStyle = '#0d0f14'; g.fillRect(mx - u * 1.5 * s, top - u * 0.5 * s, u * 3 * s, u * 0.8 * s);
+    const glow = g.createRadialGradient(mx, top, 0, mx, top, u * 15 * s); glow.addColorStop(0, 'rgba(255,238,205,.95)'); glow.addColorStop(0.06, 'rgba(255,220,170,.5)'); glow.addColorStop(0.3, 'rgba(255,190,130,.12)'); glow.addColorStop(1, 'rgba(255,190,130,0)');
+    g.fillStyle = glow; g.fillRect(mx - u * 16 * s, top - u * 16 * s, u * 32 * s, u * 32 * s);
+    g.fillStyle = 'rgba(255,214,160,.055)'; g.beginPath(); g.moveTo(mx - u * 1.2 * s, top); g.lineTo(mx + u * 1.2 * s, top); g.lineTo(mx + u * 16 * s, h); g.lineTo(mx - u * 16 * s, h); g.fill();
+    const streak = g.createLinearGradient(0, hz, 0, hz + u * 20 * s); streak.addColorStop(0, 'rgba(255,214,160,.3)'); streak.addColorStop(1, 'rgba(255,214,160,0)');
+    g.fillStyle = streak; g.fillRect(mx - u * 0.5 * s, hz + u * 1.4, u * 1 * s, u * 20 * s);
+  };
+  mast(w * 0.47, hz - u * 19, 0.8); mast(w * 0.9, hz - u * 25, 1.1);
+  // containers and cover in the yard
+  const box = (bx, by, bw, bh, col, ribs) => {
+    g.fillStyle = col; g.fillRect(bx, by - bh, bw, bh);
+    g.fillStyle = 'rgba(0,0,0,.26)'; for (let i = 1; i < ribs; i++) g.fillRect(bx + (bw / ribs) * i, by - bh, Math.max(1, bw * 0.006), bh);
+    const sh = g.createLinearGradient(bx, 0, bx + bw, 0); sh.addColorStop(0, 'rgba(0,0,0,.5)'); sh.addColorStop(0.55, 'rgba(0,0,0,.12)'); sh.addColorStop(1, 'rgba(255,200,150,.1)');
+    g.fillStyle = sh; g.fillRect(bx, by - bh, bw, bh);
+    g.fillStyle = 'rgba(255,205,150,.3)'; g.fillRect(bx, by - bh, bw, Math.max(1, bh * 0.03));
+    const fl = g.createLinearGradient(0, by, 0, by + bh * 0.6); fl.addColorStop(0, 'rgba(0,0,0,.55)'); fl.addColorStop(1, 'rgba(0,0,0,0)'); g.fillStyle = fl; g.fillRect(bx - bw * 0.03, by, bw * 1.06, bh * 0.6);
+  };
+  box(w * 0.5, hz + u * 2.2, u * 13, u * 5.6, '#5a2d20', 11); box(w * 0.535, hz + u * 2.2 - u * 5.6, u * 10, u * 5, '#1e4447', 9);
+  box(w * 0.69, hz + u * 3.4, u * 16, u * 7.4, '#33403a', 12); box(w * 0.36, hz + u * 1.6, u * 7.5, u * 3.4, '#4b4a37', 7);
+  box(w * 0.86, hz + u * 6, u * 22, u * 10.5, '#6b3420', 14); box(w * 0.14, hz + u * 2.4, u * 10, u * 4.2, '#2b3440', 8);
+  // a hazard barrier and a floor marking up close
+  const bx = w * 0.56, by = hz + (h - hz) * 0.62, bw = u * 15, bh = u * 3.4;
+  g.save(); g.beginPath(); g.rect(bx, by - bh, bw, bh); g.clip(); g.fillStyle = '#17160e'; g.fillRect(bx, by - bh, bw, bh);
+  g.fillStyle = '#c9a200'; for (let i = -4; i < 16; i++) { g.beginPath(); g.moveTo(bx + i * u * 2.2, by); g.lineTo(bx + i * u * 2.2 + u * 1.1, by); g.lineTo(bx + i * u * 2.2 + u * 1.1 + bh, by - bh); g.lineTo(bx + i * u * 2.2 + bh, by - bh); g.fill(); }
+  g.fillStyle = 'rgba(0,0,0,.35)'; g.fillRect(bx, by - bh, bw, bh); g.restore();
+  g.fillStyle = 'rgba(0,0,0,.5)'; g.fillRect(bx - u, by, bw + u * 2, u * 0.8);
+  // haze and a vignette
+  grad = g.createLinearGradient(0, hz - u * 7, 0, hz + u * 7); grad.addColorStop(0, 'rgba(255,170,120,0)'); grad.addColorStop(0.5, 'rgba(255,170,120,.16)'); grad.addColorStop(1, 'rgba(255,170,120,0)');
+  g.fillStyle = grad; g.fillRect(0, hz - u * 7, w, u * 14);
+  grad = g.createRadialGradient(w * 0.6, h * 0.5, Math.min(w, h) * 0.3, w * 0.6, h * 0.5, Math.max(w, h) * 0.8); grad.addColorStop(0, 'rgba(0,0,0,0)'); grad.addColorStop(1, 'rgba(0,0,0,.5)');
+  g.fillStyle = grad; g.fillRect(0, 0, w, h);
+}
+function paintPark(g, w, h) {
+  const rnd = U.makeRng(31), hz = h * 0.52, u = Math.max(w, h * 1.6) / 100;
+  let grad = g.createLinearGradient(0, 0, 0, hz); grad.addColorStop(0, '#6fa7dc'); grad.addColorStop(0.7, '#b9d6ee'); grad.addColorStop(1, '#e6eef0');
+  g.fillStyle = grad; g.fillRect(0, 0, w, hz + 1);
+  for (let i = 0; i < 7; i++) { g.fillStyle = 'rgba(255,255,255,' + (0.35 + rnd() * 0.4).toFixed(2) + ')'; g.beginPath(); g.ellipse(rnd() * w, hz * (0.15 + rnd() * 0.5), u * (6 + rnd() * 10), u * (1 + rnd() * 1.6), 0, 0, 6.3); g.fill(); }
+  g.fillStyle = '#3f6a3c';
+  for (let x = -u * 3; x < w + u * 3; x += u * (2.4 + rnd() * 2.4)) { g.beginPath(); g.ellipse(x, hz - u * (1 + rnd() * 1.4), u * (2.6 + rnd() * 2.6), u * (2.4 + rnd() * 3), 0, 0, 6.3); g.fill(); }
+  g.fillStyle = '#2f5530'; g.fillRect(0, hz - u * 1.2, w, u * 1.6);
+  grad = g.createLinearGradient(0, hz, 0, h); grad.addColorStop(0, '#7fae5a'); grad.addColorStop(0.5, '#6a9a48'); grad.addColorStop(1, '#4f7d36');
+  g.fillStyle = grad; g.fillRect(0, hz, w, h - hz);
+  g.fillStyle = '#d8cfae'; g.beginPath(); g.moveTo(w * 0.46, hz); g.lineTo(w * 0.5, hz); g.lineTo(w * 0.82, h); g.lineTo(w * 0.3, h); g.fill();
+  for (let i = 0; i < 900; i++) { g.fillStyle = rnd() < 0.5 ? 'rgba(255,255,220,.12)' : 'rgba(20,60,20,.14)'; const y = hz + rnd() * (h - hz); g.fillRect(rnd() * w, y, 1 + (y - hz) / (h - hz) * 2, 1); }
+  for (const [px, s] of [[0.62, 1], [0.7, 0.8], [0.24, 0.6]]) {      // people in the distance
+    const x = w * px, y = hz + u * 3.4 * s, ph = u * 5 * s;
+    g.fillStyle = '#22303c'; g.fillRect(x - ph * 0.13, y - ph, ph * 0.26, ph * 0.62); g.fillRect(x - ph * 0.12, y - ph * 0.4, ph * 0.1, ph * 0.4); g.fillRect(x + ph * 0.02, y - ph * 0.4, ph * 0.1, ph * 0.4);
+    g.beginPath(); g.arc(x, y - ph * 1.1, ph * 0.11, 0, 6.3); g.fill();
+  }
+}
+/** Outlines where the real HUD puts its blocks, so pause and toast shots can be judged in context. */
+function ghostHud(g, w, h) {
+  const u = Math.min(1.3, Math.max(0.9, h * 0.002564)), pad = 10, plate = 'rgba(9,12,10,.72)', edge = 'rgba(233,238,228,.3)';
+  const rr = (x, y, bw, bh) => { g.fillStyle = plate; g.fillRect(x, y, bw, bh); g.strokeStyle = edge; g.lineWidth = 1; g.strokeRect(x + 0.5, y + 0.5, bw - 1, bh - 1); };
+  const r = Math.max(82, 92 * u); g.fillStyle = plate; g.beginPath(); g.arc(pad + r / 2, 8 + r / 2, r / 2, 0, 6.3); g.fill(); g.strokeStyle = edge; g.stroke();
+  rr(w / 2 - 110 * u, 8, 220 * u, 38 * u); rr(w / 2 - 107 * u, 8 + 42 * u, 214 * u, 17 * u);
+  rr(w - pad - 44, 8, 44, 44); rr(w - pad - 92, 8, 44, 44);
+  for (let i = 0; i < 3; i++) rr(w - pad - 150 + i * 14, 58 + i * 19, 150 - i * 14, 17);
+  rr(w / 2 - 170 * u, h - 8 - 50 * u, 166 * u, 50 * u); rr(w / 2 + 4 * u, h - 8 - 50 * u, 166 * u, 50 * u);
+  g.strokeStyle = 'rgba(233,238,228,.4)'; g.lineWidth = 2;
+  g.beginPath(); g.arc(pad + 116 * u, h - 8 - 96 * u, 52 * u, 0, 6.3); g.stroke();
+  g.fillStyle = 'rgba(233,238,228,.2)'; g.beginPath(); g.arc(w - pad - 70 * u, h - 8 - 76 * u, 44 * u, 0, 6.3); g.fill(); g.stroke();
+  g.fillStyle = '#fff'; g.fillRect(w / 2 - 1, h / 2 - 14, 2, 9); g.fillRect(w / 2 - 1, h / 2 + 5, 2, 9); g.fillRect(w / 2 - 14, h / 2 - 1, 9, 2); g.fillRect(w / 2 + 5, h / 2 - 1, 9, 2);
+}
+
+// ------------------------------------------------------------------ fake data
+const row = (id, name, team, bot, k, d, a, heads, shots, hits, awards) => ({ id, name, team, bot, k, d, a, heads, shots, hits, score: k * 100 + a * 50 + heads * 25, dmg: hits * 11, best: Math.max(1, Math.round(k / 3)), awards: awards || [] });
+const byScore = (list) => list.sort((p, q) => q.score - p.score);
+function results(kind) {
+  const n = G.profile.name;
+  if (kind === 'win') {
+    return { mode: 'team', reason: 'limit', winner: { team: 1 }, teamScore: { 1: 40, 2: 33 }, waves: 0, board: byScore([
+      row(ME, n, 1, 0, 14, 6, 5, 4, 212, 97, ['mvp']), row('h2', 'Mika', 1, 0, 11, 8, 7, 2, 240, 81, ['support']), row('b1', 'Viper', 1, 2, 9, 9, 3, 1, 260, 70), row('b2', 'Onyx', 1, 2, 6, 10, 4, 0, 198, 49),
+      row('h3', 'Jonas', 2, 0, 12, 9, 2, 6, 131, 68, ['sharpshooter', 'headhunter']), row('h4', 'Priya', 2, 0, 9, 7, 6, 1, 222, 74, ['survivor']), row('b3', 'Mako', 2, 2, 7, 12, 3, 0, 250, 61), row('b4', 'Kestrel', 2, 2, 5, 12, 2, 1, 190, 44),
+    ]), xp: { gained: 2150, before: 4600, after: 6750, levelBefore: 6, levelAfter: 7, unlocked: ['Arctic'] } };
+  }
+  if (kind === 'lose') {
+    return { mode: 'zone', reason: 'limit', winner: { team: 2 }, teamScore: { 1: 84, 2: 100 }, waves: 0, board: byScore([
+      row(ME, n, 1, 0, 6, 9, 3, 1, 188, 52), row('h2', 'Mika', 1, 0, 8, 7, 4, 2, 170, 66, ['sharpshooter']), row('b1', 'Viper', 1, 3, 7, 8, 2, 0, 210, 58),
+      row('h3', 'Jonas', 2, 0, 11, 6, 3, 5, 150, 61, ['mvp', 'headhunter']), row('h4', 'Priya', 2, 0, 7, 6, 8, 0, 205, 63, ['support', 'survivor']), row('b3', 'Mako', 2, 3, 6, 9, 2, 1, 232, 60),
+    ]), xp: { gained: 1043, before: 4600, after: 5643, levelBefore: 6, levelAfter: 6, unlocked: [] } };
+  }
+  if (kind === 'horde') {
+    return { mode: 'horde', reason: 'wiped', winner: {}, teamScore: { 1: 0, 2: 0 }, waves: 7, board: byScore([
+      row(ME, n, 0, 0, 31, 3, 6, 9, 420, 188, ['mvp', 'headhunter']), row('h2', 'Mika', 0, 0, 24, 3, 11, 3, 398, 151, ['support']), row('h3', 'Jonas', 0, 0, 19, 3, 5, 4, 260, 122, ['sharpshooter']),
+      row('b1', 'Viper', 0, 1, 2, 14, 0, 0, 90, 14), row('b2', 'Mako', 0, 2, 3, 11, 0, 0, 80, 19),
+    ]), xp: { gained: 4565, before: 2300, after: 6865, levelBefore: 4, levelAfter: 7, unlocked: ['Hazard', 'Arctic'] } };
+  }
+  if (kind === 'draw') {
+    return { mode: 'ffa', reason: 'time', winner: { draw: true }, teamScore: { 1: 0, 2: 0 }, waves: 0, board: byScore([
+      row(ME, n, 0, 0, 12, 8, 0, 3, 160, 71, ['sharpshooter']), row('b1', 'Viper', 0, 2, 12, 9, 0, 3, 240, 80, ['mvp']), row('b2', 'Mako', 0, 2, 9, 11, 0, 0, 230, 60), row('b3', 'Onyx', 0, 2, 7, 12, 0, 1, 210, 52, ['headhunter']),
+    ]) };
+  }
+  return { mode: 'ffa', reason: 'time', winner: { id: 'b1' }, teamScore: { 1: 0, 2: 0 }, waves: 0, board: byScore([     // 'ffa': a loss on time, no xp object from Client
+    row(ME, n, 0, 0, 13, 9, 0, 4, 201, 88, ['sharpshooter']), row('b1', 'Viper', 0, 3, 17, 8, 0, 5, 260, 101, ['mvp', 'headhunter']), row('b2', 'Mako', 0, 3, 11, 12, 0, 1, 255, 77),
+    row('b3', 'Onyx', 0, 3, 9, 13, 0, 2, 240, 66), row('h2', 'Mika', 0, 0, 8, 7, 0, 0, 120, 41, ['survivor']),
+  ]) };
+}
+function fullLobby(o = {}) {
+  const lvl = C.levelForXp(G.profile.xp), ar = o.world === 'ar';
+  G.role = o.guest ? 'guest' : 'host'; G.meId = ME; G.net.code = 'KRWT'; G.net.status = 'open';
+  G.set = { mode: o.mode || 'team', mins: 5, world: o.world || 'sim', botCount: 0, botLevel: 2, hit: 'both' }; G.world = G.set.world;
+  const mika = human('h2', 'Mika', 1, 9, { host: !!o.guest }), me = human(ME, G.profile.name, o.guest ? 2 : 1, lvl, { host: !o.guest });
+  const list = ar
+    ? [me, mika, human('h3', 'Jonas', 2, 4, { fix: false }), human('h4', 'Priya', 2, 12)]
+    : [me, mika, drone('b1', 'Viper', 1, 2), human('h3', 'Jonas', 2, 4), human('h4', 'Priya', 2, 12), drone('b2', 'Mako', 2, 3)];
+  G.lobby = { players: o.alone ? [me] : list, canStart: false, why: '' };
+  G.pose.camera = !!o.ready; G.pose.ok = !!o.ready; G.pose.fix = o.ready ? { lat: 52.52, lon: 13.405, acc: o.acc || 6, t: Date.now() } : null; G.pose.acc = o.ready ? (o.acc || 6) : 999; G.pose.err = '';
+  me.fix = !ar || !!o.ready;
+  relobby();
+}
+
+// ------------------------------------------------------------------ scenarios
+const frames = (n = 2) => new Promise((res) => { const go = () => (n-- > 0 ? window.requestAnimationFrame(go) : res()); go(); });
+const tap = (sel) => { const el = document.querySelector(sel); if (!el) throw new Error('demo: nothing matches ' + sel); el.click(); return el; };
+function goHome(o = {}) {
+  window.history.replaceState(null, '', window.location.pathname + window.location.search + (o.hash ? '#' + o.hash : ''));
+  ctx.R = o.no3d ? null : {};
+  G.role = null; G.paused = false; G.result = null; G.world = 'sim'; G.net.code = ''; G.net.status = 'idle'; demo.scene = 'dusk';
+  bus.emit('net', { status: 'idle' });
+  if (G.phase === 'home') setPhase('countdown');      // leave and come back so the home screen is rebuilt
+  setPhase('home');
+}
+function goLobby(o) { goHome(); fullLobby(o); setPhase('lobby'); bus.emit('net', { status: 'open' }); }
+function goEnd(kind, role) {
+  goHome();
+  G.role = role || (kind === 'ffa' || kind === 'draw' ? 'solo' : 'host'); G.meId = ME; G.result = results(kind); G.set = { ...G.set, mode: G.result.mode };
+  if (G.result.xp) { G.profile.xp = G.result.xp.after; }
+  setPhase('countdown'); setPhase('play'); setPhase('end');
+}
+function goPlay(role) { goHome(); G.role = role || 'solo'; G.meId = ME; setPhase('countdown'); setPhase('play'); }
+
+const STEPS = {
+  home: () => goHome(),
+  'home-invite': () => goHome({ hash: 'KRWT' }),
+  'home-no3d': () => goHome({ no3d: true }),
+  'home-error': async () => { goHome(); demo.joinFails = true; document.querySelector('#joinCode').value = 'QQQQ'; tap('#btnJoin'); await new Promise((r) => setTimeout(r, 80)); demo.joinFails = false; },
+  practice: () => { goHome(); tap('#btnPractice'); },
+  'practice-horde': () => { goHome(); tap('#btnPractice'); tap('.sc-m-practice [data-v="horde"]'); },
+  settings: () => { goHome(); tap('#btnSettings'); },
+  'settings-2': () => { goHome(); tap('#btnSettings'); const b = document.querySelector('.sc-modal-body'); b.scrollTop = b.scrollHeight; },
+  loadout: () => { goHome(); tap('#btnLoadout'); },
+  'loadout-2': () => { goHome(); tap('#btnLoadout'); const b = document.querySelector('.sc-modal-body'); b.scrollTop = b.scrollHeight; },
+  howto: () => { goHome(); tap('#btnHowTo'); },
+  'howto-2': () => { goHome(); tap('#btnHowTo'); const b = document.querySelector('.sc-modal-body'); b.scrollTop = b.scrollHeight; },
+  'lobby-host': () => goLobby({}),
+  'lobby-host-2': async () => { goLobby({}); await frames(3); const b = document.querySelector('.sc-lb-body'); b.scrollTop = b.scrollHeight; },
+  'lobby-ffa': () => goLobby({ mode: 'ffa' }),
+  'lobby-alone': () => goLobby({ alone: true }),
+  'lobby-guest': () => goLobby({ guest: true }),
+  'lobby-ar': () => goLobby({ world: 'ar', ready: true }),
+  'lobby-ar-ask': () => goLobby({ world: 'ar' }),
+  'lobby-ar-guest': () => goLobby({ world: 'ar', guest: true, ready: true, acc: 34 }),
+  'lobby-ar-2': async () => { goLobby({ world: 'ar', ready: true }); await frames(3); const b = document.querySelector('.sc-lb-body'); b.scrollTop = b.scrollHeight; },
+  'lobby-reconnect': () => { goLobby({ guest: true }); bus.emit('net', { status: 'reconnecting' }); },
+  qr: async () => { goLobby({}); await frames(3); tap('.sc-qr'); },
+  'copy-fallback': async () => { goLobby({}); await frames(3); try { Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true }); } catch (e) { /* keep */ } tap('#btnCopy'); },
+  'end-win': () => goEnd('win'),
+  'end-lose': () => goEnd('lose'),
+  'end-horde': () => goEnd('horde', 'solo'),
+  'end-ffa': () => goEnd('ffa'),
+  'end-draw': () => goEnd('draw'),
+  'end-guest': () => goEnd('win', 'guest'),
+  pause: () => { goPlay('solo'); Flow.pause(true); },
+  'pause-online': () => { goPlay('guest'); Flow.pause(true); },
+  'pause-settings': () => { goPlay('solo'); Flow.pause(true); tap('#btnPauseSettings'); },
+  play: () => goPlay('solo'),
+  toasts: () => { goHome(); Screens.toast('Link copied.', 'info'); Screens.toast('Jonas joined the match.', 'good'); Screens.toast('The host ended the match.', 'warn'); },
+  'toasts-play': () => { goPlay('guest'); bus.emit('net', { status: 'reconnecting' }); bus.emit('toast', { text: 'Priya left the match.', kind: 'info' }); },
+  'toasts-lobby': () => { goLobby({}); Screens.toast('Jonas joined the match.', 'good'); Screens.toast('Camera or motion sensors are not available here. Starting in the training yard.', 'warn'); },
+};
+
+// ------------------------------------------------------------------ layout audit (used by the e2e script)
+function audit() {
+  // rects are compared in stage space, so the turned stage (a match held upright) is checked the same way
+  const turned = View.rot === 90, W = window.innerWidth, issues = [], seen = new Set();
+  const box = (q) => (turned ? { left: q.top, right: q.bottom, top: W - q.right, bottom: W - q.left, width: q.height, height: q.width } : q);
+  const st = box(dom.stage.getBoundingClientRect());
+  const name = (el) => (el.id ? '#' + el.id : el.tagName.toLowerCase() + (el.className && typeof el.className === 'string' ? '.' + el.className.trim().split(/\s+/).join('.') : ''));
+  const note = (kind, el, extra) => { const key = kind + ' ' + name(el); if (seen.has(key)) return; seen.add(key); issues.push(key + (extra ? ' ' + extra : '')); };
+  for (const el of document.querySelectorAll('#screens *, #toasts *')) {
+    if (!el.getClientRects().length || el.closest('.sc-title, svg, .sc-range') || el.classList.contains('sc-home-head')) continue;   // the title paint bleeds past its box on purpose
+    const cs = window.getComputedStyle(el); if (cs.visibility === 'hidden' || cs.display === 'inline') continue;
+    const r = box(el.getBoundingClientRect()); if (r.width <= 2 || r.height <= 2) continue;      // nothing to see, or a label for screen readers
+    let scrollY = false;
+    for (let p = el.parentElement; p && p !== dom.stage; p = p.parentElement) { const o = window.getComputedStyle(p).overflowY; if (o === 'auto' || o === 'scroll') { scrollY = true; break; } }
+    if (r.left < st.left - 0.6 || r.right > st.right + 0.6) note('off-stage-x', el, Math.round(r.left) + '..' + Math.round(r.right));
+    if (!scrollY && (r.top < st.top - 0.6 || r.bottom > st.bottom + 0.6)) note('off-stage-y', el, Math.round(r.top) + '..' + Math.round(r.bottom));
+    const scroller = cs.overflowY === 'auto' || cs.overflowY === 'scroll';
+    if (el.scrollWidth > el.clientWidth + 1 && cs.textOverflow !== 'ellipsis' && el.clientWidth > 0 && (el.tagName !== 'INPUT' || el.readOnly)) note(scroller ? 'scrolls-x' : 'spills-x', el, el.scrollWidth + '>' + el.clientWidth);
+    if (!scroller && el.scrollHeight > el.clientHeight + 2 && el.clientHeight > 0 && cs.overflowY !== 'visible') note('clips-y', el, el.scrollHeight + '>' + el.clientHeight);
+  }
+  const title = document.querySelector('.sc-title-t');
+  if (title && title.offsetWidth > title.closest('.sc-home-head').clientWidth + 1) issues.push('title wider than its column');
+  if (document.documentElement.scrollWidth > window.innerWidth + 1 || document.documentElement.scrollHeight > window.innerHeight + 1) issues.push('page scrolls');
+  return issues;
+}
+
+// ------------------------------------------------------------------ boot
+G.test = query.has('test') && !query.has('live');
+if (!query.has('keep')) { try { for (const k of Object.keys(window.localStorage)) if (k.indexOf('prismtag2:') === 0) window.localStorage.removeItem(k); } catch (e) { /* no storage */ } }
+G.profile = loadProfile();
+if (!query.has('keep')) { Object.assign(G.profile, { name: query.get('name') || 'Nadia', xp: 4600, skin: 'range', slots: ['pulse', 'longshot'] }); Object.assign(G.profile.stats, { matches: 38, wins: 21, tags: 412, downs: 301, assists: 96, heads: 88, bestStreak: 9, shots: 6120, hits: 2390, waves: 31 }); saveProfile(G.profile); }
+if (query.has('fresh')) { G.profile.name = ''; G.profile.xp = 0; }
+G.cfg = G.profile.cfg; resetSelf(G.profile.slots);
+const mods = {
+  Sensors: { support: () => ({ ...demo.sup }) },
+  Sound: { play: (id) => { demo.sounds.push(id); if (demo.sounds.length > 200) demo.sounds.shift(); } },
+  Flow,
+};
+const ctx = { G, bus, View, Store, C, Arena, U, Flow, dom, mods, query, R: {} };
+mods.Screens = Screens;
+View.init(dom.stage);
+bus.on('resize', paintScene);
+paintScene();
+Screens.init(ctx);
+
+let last = performance.now();
+function frame(t) {
+  window.requestAnimationFrame(frame);
+  const now = t / 1000, dt = Math.min(0.05, Math.max(0.001, (t - last) / 1000)); last = t;
+  G.now = now; G.dt = dt;
+  Screens.update(dt, now);
+}
+window.requestAnimationFrame(frame);
+
+window.__calls = calls;
+window.__demo = { G, bus, ctx, demo, Flow, Screens, View, Store, C, results, fullLobby, relobby, steps: Object.keys(STEPS) };
+window.__audit = audit;
+window.__step = async (name) => {
+  if (!STEPS[name]) throw new Error('demo: unknown step ' + name);
+  await STEPS[name]();
+  await frames(3);
+  if (document.fonts && document.fonts.ready) await document.fonts.ready;
+  await frames(2);
+};
+window.__info = () => ({ w: View.w, h: View.h, stage: dom.stage.className, phase: G.phase, issues: audit(), calls: calls.length });
+const ready = () => { window.__ready = true; };
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => frames(2)).then(ready, ready); else ready();

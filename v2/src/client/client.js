@@ -1,0 +1,1061 @@
+// Prism Tag v2 — the local player (movement, look, gunplay, hit claims) and the translation of host messages into
+// G state and bus events. No DOM and no three.js: this file runs in Node for tests. Contract: SPEC.md 6.4, 4, 5, 7.
+import {
+  VERSION, TICK_HZ, EYE, BODY_R, BODY_H, HEAD_Y, HEAD_R, RULES, WEAPONS, DEFAULT_SLOTS, GADGETS, MODES, STREAKS, LINES,
+  DROPS, XP, SKINS, levelForXp,
+} from '../core/const.js';
+import * as Arena from '../core/arena.js';
+import * as U from '../core/util.js';
+import { bus } from '../core/bus.js';
+import { G, resetSelf, resetMatch, isFoe, setPhase } from '../core/state.js';
+import { saveProfile, DEFAULT_CFG } from '../core/store.js';
+
+const { DEG, clamp, lerp } = U;
+
+const TICK = 1 / TICK_HZ;
+const INTERP = 0.12;              // remote players are drawn this far in the past (s)
+const SAMPLES = 6;                // snapshots kept per remote player
+const FIRE_BUFFER = 0.12;         // a trigger press this early still fires the moment the weapon is ready
+const SWAP_TIME = 0.35;
+const ADS_TIME = 0.16;
+const AIM_MAX = 90;               // the gadget aim point counts up to this distance (m)
+const AIM_CLEAR = 0.35;           // ... and keeps this far from walls and crates, so nothing lands inside one
+const TURRET_CLEAR = 0.6;         // room a turret needs around its spot
+const ACCEL = 34, FRICTION = 26;  // m/s^2
+const TURRET_Y = 0.7, TURRET_R = 0.5;
+const KICK_KEEP = { auto: 0.3, semi: 0.18 };   // share of every kick that stays in the view; the rest recovers by itself
+const KICK_RISE = 42;             // 1/s: how fast a kick travels into the view
+const AR_KICK = 0.4;              // view kick scale when the phone itself is the aim (all of it recovers)
+const BLOOM_SHOTS = 5;            // bloom saturates after this many shots
+const MOVING = 2.2;               // m/s that counts as fully "on the move" for accuracy
+/** Touch aim assist: look slow-down on target, the cone it fades over (deg), how close counts as "on target" for
+ *  the HUD (deg), and how far a near miss is bent into the body (metres: base + per metre of range, capped). */
+const ASSIST = { slow: 0.6, cone: 2.6, lock: 0.8, grow: 0.05, growPerM: 0.009, growMax: 0.22 };
+/** Snapshot fields copied onto a player view. Anything that is not of its kind is ignored: the view stays usable. */
+const SNAP_NUM = ['team', 'bot', 'x', 'z', 'yaw', 'pitch', 'hp', 'shield', 'energy', 'k', 'd', 'a', 'score', 'streak', 'lives'];
+const SNAP_FLAG = ['ads', 'alive', 'guard', 'over', 'away'];
+const SRC_NAME = { nade: 'grenade', rocket: 'rocket', strike: 'airstrike', turret: 'turret' };
+
+const own = (table, key) => (typeof key === 'string' && Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined);
+const r1 = (v) => Math.round(v * 10) / 10;
+const r2 = (v) => Math.round(v * 100) / 100;
+const num = (v) => (Number.isFinite(v) ? v : 0);
+const vec3 = (a) => Array.isArray(a) && Number.isFinite(a[0]) && Number.isFinite(a[1]) && Number.isFinite(a[2]);
+const hasSpot = (q) => !!q && typeof q === 'object' && Number.isFinite(q.x) && Number.isFinite(q.z);
+const things = (list) => (Array.isArray(list) ? list.filter((q) => hasSpot(q) && typeof q.id === 'string') : []);
+
+// ---------------------------------------------------------------------------------------------------------------
+// Pure maths (exported for tests). Rays have unit directions; distances are along the ray.
+// ---------------------------------------------------------------------------------------------------------------
+
+/** Distance to a sphere: 0 when the origin is inside, Infinity when the ray misses or points away. */
+export function raySphere(ox, oy, oz, dx, dy, dz, cx, cy, cz, r) {
+  const lx = ox - cx, ly = oy - cy, lz = oz - cz;
+  const c = lx * lx + ly * ly + lz * lz - r * r;
+  if (c <= 0) return 0;
+  const b = lx * dx + ly * dy + lz * dz;
+  if (b >= 0) return Infinity;
+  const disc = b * b - c;
+  return disc < 0 ? Infinity : -b - Math.sqrt(disc);
+}
+
+/** Distance to an upright capped cylinder (axis at cx,cz from y = 0 to y = h): 0 inside, Infinity on a miss. */
+export function rayCylinder(ox, oy, oz, dx, dy, dz, cx, cz, r, h) {
+  const lx = ox - cx, lz = oz - cz, c = lx * lx + lz * lz - r * r;
+  if (c <= 0 && oy >= 0 && oy <= h) return 0;
+  let best = Infinity;
+  const a = dx * dx + dz * dz, b = lx * dx + lz * dz;
+  if (c > 0 && b < 0 && a > 1e-12) {                     // the wall, entered from outside
+    const disc = b * b - a * c;
+    if (disc >= 0) {
+      const t = (-b - Math.sqrt(disc)) / a, y = oy + dy * t;
+      if (y >= 0 && y <= h) best = t;
+    }
+  }
+  const cap = oy > h && dy < 0 ? h : oy < 0 && dy > 0 ? 0 : null;   // the lid facing the origin, if any
+  if (cap !== null) {
+    const t = (cap - oy) / dy, px = lx + dx * t, pz = lz + dz * t;
+    if (px * px + pz * pz <= r * r && t < best) best = t;
+  }
+  return best;
+}
+
+let zoneOut = 'body';
+/** A standing player's hit volumes (body cylinder + head sphere), optionally grown. Sets zoneOut. */
+function bodyT(ox, oy, oz, dx, dy, dz, px, pz, grow) {
+  const body = rayCylinder(ox, oy, oz, dx, dy, dz, px, pz, BODY_R + grow, BODY_H);
+  const head = raySphere(ox, oy, oz, dx, dy, dz, px, HEAD_Y, pz, HEAD_R + grow * 0.5);
+  zoneOut = head <= body ? 'head' : 'body';
+  return head <= body ? head : body;
+}
+/** Ray against a player standing at (px,pz): {t, zone: 'head'|'body'} for the nearer volume, or null. */
+export function rayBody(ox, oy, oz, dx, dy, dz, px, pz, grow = 0) {
+  const t = bodyT(ox, oy, oz, dx, dy, dz, px, pz, grow);
+  return t === Infinity ? null : { t, zone: zoneOut };
+}
+
+/** Unit vector offDeg away from the aim (yaw, pitch), leaning towards roll radians (0 = right, pi/2 = up). */
+export function spreadDir(yaw, pitch, offDeg, roll, out = [0, 0, 0]) {
+  const y = yaw * DEG, p = pitch * DEG, sy = Math.sin(y), cy = Math.cos(y), sp = Math.sin(p), cp = Math.cos(p);
+  const k = Math.tan(offDeg * DEG), a = Math.cos(roll) * k, b = Math.sin(roll) * k;
+  // forward (sy cp, sp, -cy cp) + a * right (cy, 0, sy) + b * up (-sy sp, cp, cy sp)
+  const x = sy * cp + a * cy - b * sy * sp, h = sp + b * cp, z = -cy * cp + a * sy + b * cy * sp;
+  const n = 1 / Math.sqrt(x * x + h * h + z * z);
+  out[0] = x * n; out[1] = h * n; out[2] = z * n;
+  return out;
+}
+
+/** Direction of pellet i of n inside a cone of half-angle deg. A single pellet is uniform over the disc; a blast
+ *  puts one pellet near the centre and the rest in an even ring, so it always covers its cone. */
+export function pelletDir(yaw, pitch, deg, i, n, rng, out = [0, 0, 0]) {
+  let r, roll;
+  if (n <= 1) { r = Math.sqrt(rng()); roll = rng() * 2 * Math.PI; }
+  else if (i === 0) { r = 0.3 * Math.sqrt(rng()); roll = rng() * 2 * Math.PI; }
+  else { r = Math.sqrt(0.2 + 0.8 * rng()); roll = ((i - 1 + rng()) / (n - 1)) * 2 * Math.PI; }
+  return spreadDir(yaw, pitch, deg * r, roll, out);
+}
+
+const located = (o) => Number.isFinite(o.x) && Number.isFinite(o.z) && o.acc !== null && !(o.acc >= 500);
+
+/** Real-world victim: which opponent is the phone pointing at? Port of v1 resolveVictim to arena metres.
+ *  q = { me: {x, z, acc} | null (no GPS fix), heading: compass degrees | null, foes: [{id, x, z, acc, hp}],
+ *        range (m), cone (weapon multiplier), mode: 'both'|'cam'|'gps', seen: true|false|null (camera) }.
+ *  Returns one of q.foes or null. A foe with acc null (or >= 500) has no known position. */
+export function resolveVictim(q) {
+  const foes = q.foes;
+  if (!foes.length) return null;
+  const seen = q.mode === 'gps' ? null : q.seen;
+  if (q.mode !== 'gps' && seen === false) return null;           // the camera works and nobody is in the sights
+  const me = q.me;
+  if (q.mode !== 'cam' && me && q.heading != null) {
+    let best = null, low = Infinity;
+    for (const o of foes) {
+      if (!located(o)) continue;
+      const d = U.dist2(me.x, me.z, o.x, o.z), slack = (me.acc || 20) + (o.acc || 20);
+      if (d > q.range + slack) continue;
+      const tol = clamp(clamp(Math.atan2(slack * 0.6 + 2, Math.max(1, d)) / DEG, 20, 55) * q.cone, 10, 70);
+      const off = Math.abs(U.angDiff(U.bearing(me.x, me.z, o.x, o.z), q.heading));
+      const score = off / tol + d / (q.range * 2);                // prefer the nearer of two players on one line
+      if (off < tol && score < low) { low = score; best = o; }
+    }
+    if (!best && seen === true) {                                 // point blank: bearings are noise, the camera decides
+      const near = foes.filter((o) => located(o) && U.dist2(me.x, me.z, o.x, o.z) < Math.min((me.acc || 20) + (o.acc || 20), 12));
+      if (near.length === 1) best = near[0];
+    }
+    if (best) return best;
+  }
+  if (seen === true && foes.length === 1) return foes[0];         // duel: the person in the sights can only be one player
+  if (q.mode === 'cam' && seen === true) return foes.reduce((a, b) => (b.hp < a.hp ? b : a));
+  return null;
+}
+
+/** 'win' | 'lose' | 'draw' for the player with this id and team. */
+export function matchOutcome(result, meId, team) {
+  const w = result.winner || {}, mode = own(MODES, result.mode) || MODES.ffa;
+  if (mode.coop) return result.reason === 'time' ? 'win' : 'lose';   // Last Stand: holding out to the whistle is the win
+  if (w.draw) return 'draw';
+  return (mode.teams ? !!w.team && w.team === team : w.id != null && w.id === meId) ? 'win' : 'lose';
+}
+
+/** XP earned by one board row (0 without a row: spectators earn nothing). */
+export function matchXp(result, row, outcome) {
+  if (!row) return 0;
+  let xp = XP.played + (outcome === 'win' ? XP.win : 0) + XP.tag * num(row.k) + XP.assist * num(row.a) + XP.head * num(row.heads);
+  if (result.mode === 'horde') xp += XP.wave * num(result.waves);
+  if (result.mode === 'zone' && row.team && result.teamScore) xp += XP.zone * num(result.teamScore[row.team]);
+  return Math.round(xp);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Session state private to this module
+// ---------------------------------------------------------------------------------------------------------------
+
+let ctx = null;
+const L = { rng: Math.random, list: [], said: {}, slots: null, sendAt: 0, mark: 0, snapT: 0 };
+const D = [0, 0, -1];                                   // scratch ray direction
+const TARGET = { id: null, dist: 0, zone: 'body' };     // reused for G.self.target
+const STRUCK = new Map();                               // turret id -> {dmg, kill}: my hits in the host batch being read
+const anonPid = 'anon' + U.uid(8);
+let missT = 0, bentT = 0;
+
+function resetGun() {
+  Object.assign(L, {
+    held: false, pressAt: -9, steady: false, cold: false, swapUntil: 0, bloom: 0, spray: 0, sprayPhase: 0,
+    pendUp: 0, pendSide: 0, keepUp: 0, keepSide: 0, turnUp: 0, turnSide: 0, slow: 1,
+  });
+}
+function resetRound() {
+  resetGun();
+  Object.assign(L, {
+    placed: false, drift: 0, arLive: false, snapT: 0, sendAt: 0, counted: 0, gadgetAt: -9, energyHold: 0, noteAt: -9,
+    victim: null, victimAt: -9, victimW: '', boomAt: -9, boomX: 0, boomZ: 0, confirmTo: null, confirmAt: -9, confirmKill: false,
+    headshot: false, spoke: false,
+  });
+  L.list.length = 0;
+}
+
+const send = (msg) => { const net = ctx && ctx.mods && ctx.mods.Net; if (net && typeof net.send === 'function') net.send(msg); };
+const rumble = (ms) => { const inp = ctx && ctx.mods && ctx.mods.Input; if (inp && typeof inp.rumble === 'function') inp.rumble(ms); };
+const inMatch = () => G.phase === 'countdown' || G.phase === 'play';
+const canAct = () => G.phase === 'play' && !G.paused && !!G.self && G.self.alive;
+const assistOn = () => !!((G.cfg || DEFAULT_CFG).aimAssist && G.input.touch);
+const myTeam = () => { const v = G.players.get(G.meId); if (v) return v.team; const p = G.lobby.players.find((q) => q && q.id === G.meId); return p ? p.team : 0; };
+
+function cleanSlots(slots) {
+  const a = Array.isArray(slots) ? slots : [];
+  const first = own(WEAPONS, a[0]) ? a[0] : DEFAULT_SLOTS[0];
+  const second = own(WEAPONS, a[1]) && a[1] !== first ? a[1] : DEFAULT_SLOTS.find((id) => id !== first);
+  return [first, second];
+}
+function cleanName(p) {
+  const name = String(p.name || '').replace(/\s+/g, ' ').trim().slice(0, 14);
+  if (name) return name;
+  let h = 0; for (const ch of String(p.pid || anonPid)) h = (h * 31 + ch.charCodeAt(0)) % 90;
+  return 'Player' + (10 + h);
+}
+function say(line) {
+  const text = own(LINES, line);
+  if (!text || G.now - (L.said[line] || -9) < 1) return;          // the host and this client may both call a line
+  L.said[line] = G.now; L.spoke = true;
+  bus.emit('say', { line, text });
+}
+function note(text) {
+  if (G.now - L.noteAt < 1.2) return;
+  L.noteAt = G.now;
+  bus.emit('toast', { text, kind: 'warn' });
+}
+function relist() { L.list.length = 0; for (const v of G.players.values()) L.list.push(v); }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Local player: look, movement, weapon handling
+// ---------------------------------------------------------------------------------------------------------------
+
+function setDir(yaw, pitch) {
+  const y = yaw * DEG, p = pitch * DEG, c = Math.cos(p);
+  D[0] = Math.sin(y) * c; D[1] = Math.sin(p); D[2] = -Math.cos(y) * c;
+}
+
+function place(x, z, yaw) {
+  if (!Number.isFinite(x) || !Number.isFinite(z)) return;
+  const s = G.self, c = Arena.collide(G.world, x, z);
+  s.x = c.x; s.z = c.z; s.vx = 0; s.vz = 0; s.speed = 0;
+  if (Number.isFinite(yaw)) { s.yaw = U.wrap360(yaw); s.pitch = 0; }
+}
+
+function revive() {
+  const s = G.self;
+  s.alive = true; s.hp = RULES.hp; s.respawnAt = 0; s.killedBy = null; s.guard = true; s.blindUntil = 0;
+  for (const id of s.slots) s.ammo[id] = WEAPONS[id].mag;
+  s.reloadUntil = 0; s.reloadDur = 0; s.nextFire = 0; s.ads = 0; s.adsOn = false; s.kickPitch = 0; s.kickYaw = 0;
+  resetGun();
+}
+
+function die(now, byName) {
+  const s = G.self;
+  if (!s.alive) { if (byName) s.killedBy = byName; return; }      // the snapshot got here first: only add the name
+  const mode = own(MODES, G.set.mode);
+  s.alive = false; s.hp = 0; s.shield = 0; s.overcharge = 0; s.killedBy = byName;
+  s.reloadUntil = 0; s.adsOn = false; s.vx = 0; s.vz = 0; s.speed = 0; s.target = null;
+  if (mode && mode.lives) { s.lives = Math.max(0, s.lives - 1); s.respawnAt = s.lives > 0 ? now + RULES.respawn : 0; }
+  else s.respawnAt = now + RULES.respawn;
+  L.pressAt = -9;
+  rumble(220);
+}
+
+/** Feed the kick into the view over a few frames, then let the recoverable part settle back. */
+function recoil(dt, now, s, w) {
+  const rise = 1 - Math.exp(-dt * KICK_RISE);
+  let up = L.pendUp * rise, side = L.pendSide * rise;
+  L.pendUp -= up; L.pendSide -= side; s.kickPitch += up; s.kickYaw += side;
+  const keepUp = L.keepUp * rise, keepSide = L.keepSide * rise;
+  L.keepUp -= keepUp; L.keepSide -= keepSide; up += keepUp; side += keepSide;
+  if (now - s.lastShot > (w.auto ? 0.04 : 0.1)) {                  // a beat at the top of the kick, then it settles
+    const settle = 1 - Math.exp(-dt * clamp(6 / Math.sqrt(w.kick[0]), 3.5, 9));
+    const backUp = Math.abs(s.kickPitch) < 0.01 ? s.kickPitch : s.kickPitch * settle;
+    const backSide = Math.abs(s.kickYaw) < 0.01 ? s.kickYaw : s.kickYaw * settle;
+    s.kickPitch -= backUp; s.kickYaw -= backSide; up -= backUp; side -= backSide;
+  }
+  L.turnUp = up; L.turnSide = side;
+}
+
+function kick(s, w) {
+  const steady = lerp(1, 0.72, s.ads);
+  const climb = lerp(1, 0.45, Math.min(1, L.spray / 10));                // long sprays level off
+  const up = w.kick[0] * steady * climb * (0.9 + 0.2 * L.rng());
+  const side = w.kick[1] * steady * (0.55 * Math.sin(L.spray * 1.25 + L.sprayPhase) + 0.45 * (L.rng() * 2 - 1));
+  if (G.world === 'ar' && G.pose.ok) { L.pendUp += up * AR_KICK; L.pendSide += side * AR_KICK; return; }
+  const keep = w.auto ? KICK_KEEP.auto : KICK_KEEP.semi;
+  L.pendUp += up * (1 - keep); L.keepUp += up * keep;
+  L.pendSide += side * (1 - keep); L.keepSide += side * keep;
+}
+
+function look(s, w, inp) {
+  const pose = G.pose;
+  if (G.world === 'ar' && pose.ok) {                               // the phone is the blaster
+    s.yaw = U.wrap360(num(pose.yaw) + s.kickYaw); s.pitch = clamp(num(pose.pitch) + s.kickPitch, -80, 80);
+    return;
+  }
+  const scale = lerp(1, ((G.cfg || DEFAULT_CFG).adsSens || 1) / w.zoom, s.ads) * L.slow;
+  const turn = num(inp.lookX) * scale, tilt = num(inp.lookY) * scale;
+  // steering against the kick uses it up, so the view does not dip below the target when the kick settles
+  if (tilt * s.kickPitch < 0) s.kickPitch -= Math.sign(s.kickPitch) * Math.min(Math.abs(s.kickPitch), Math.abs(tilt));
+  if (turn * s.kickYaw < 0) s.kickYaw -= Math.sign(s.kickYaw) * Math.min(Math.abs(s.kickYaw), Math.abs(turn));
+  s.yaw = U.wrap360(s.yaw + turn + L.turnSide); s.pitch = clamp(s.pitch + tilt + L.turnUp, -80, 80);
+}
+
+function moveYard(dt, s, w, inp, free) {
+  let mx = free ? clamp(num(inp.mx), -1, 1) : 0, mz = free ? clamp(num(inp.mz), -1, 1) : 0;
+  const push = Math.hypot(mx, mz);
+  if (push > 1) { mx /= push; mz /= push; }
+  const top = lerp(RULES.walk, RULES.adsWalk, s.ads) * w.move, y = s.yaw * DEG, sin = Math.sin(y), cos = Math.cos(y);
+  let ax = (cos * mx + sin * mz) * top - s.vx, az = (sin * mx - cos * mz) * top - s.vz;   // forward (sin,-cos), right (cos,sin)
+  const need = Math.hypot(ax, az), most = (push > 0.01 ? ACCEL : FRICTION) * dt;
+  if (need > most) { ax *= most / need; az *= most / need; }
+  s.vx += ax; s.vz += az;
+  const want = Math.hypot(s.vx, s.vz), far = want * dt;
+  if (far < 1e-6) { s.vx = 0; s.vz = 0; s.speed = 0; return; }
+  const steps = Math.ceil(far / 0.2);
+  let x = s.x, z = s.z;
+  for (let i = 0; i < steps; i++) { const c = Arena.collide(G.world, x + s.vx * dt / steps, z + s.vz * dt / steps); x = c.x; z = c.z; }
+  // keep only the motion the yard allowed: slide along walls, stop dead against them
+  const gx = (x - s.x) / dt, gz = (z - s.z) / dt, got = Math.hypot(gx, gz), k = got > want ? want / got : 1;
+  s.vx = gx * k; s.vz = gz * k; s.x = x; s.z = z; s.speed = Math.hypot(s.vx, s.vz);
+}
+
+/** Real world: I am where the GPS says. Without a usable fix I stay where I was last known to be, which is the
+ *  arena origin until the first fix of the match (a jump to the origin mid-match would hand out the zone there). */
+function moveReal(dt, s) {
+  const pose = G.pose, px = s.x, pz = s.z, fixed = !pose.anchor && !!pose.fix && !!G.origin;
+  if (!fixed) { s.vx = 0; s.vz = 0; }
+  else {
+    const a = U.toArena(pose.fix.lat, pose.fix.lon, G.origin), tx = num(a.x), tz = num(a.z);
+    if (!L.arLive || U.dist2(px, pz, tx, tz) > 30) { s.x = tx; s.z = tz; s.vx = 0; s.vz = 0; }   // first fix or a jump: be there
+    else {
+      s.x = U.damp(px, tx, 3, dt); s.z = U.damp(pz, tz, 3, dt);    // GPS arrives once a second: glide between fixes
+      s.vx = U.damp(s.vx, (s.x - px) / dt, 4, dt); s.vz = U.damp(s.vz, (s.z - pz) / dt, 4, dt);
+    }
+  }
+  L.arLive = fixed;
+  s.speed = Math.min(3.5, Math.hypot(s.vx, s.vz));
+}
+
+function setSpread(s, w) {
+  const moving = Math.min(1, s.speed / MOVING);
+  s.spread = lerp(w.spreadHip, w.spreadAds, s.ads) * (1 + 0.6 * moving) + 0.25 * moving * s.ads + L.bloom * lerp(1, 0.4, s.ads);
+}
+
+function startReload(now) {
+  const s = G.self, w = WEAPONS[s.weapon];
+  if (!s.alive || s.reloadUntil || now < L.swapUntil || s.ammo[w.id] >= w.mag) return false;
+  s.reloadUntil = now + w.reload; s.reloadDur = w.reload;
+  bus.emit('reload', { by: G.meId, w: w.id, dur: w.reload, mine: true });
+  send({ t: 'reload', w: w.id });
+  return true;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Aiming: what is under the crosshair, hit detection, aim assist
+// ---------------------------------------------------------------------------------------------------------------
+
+/** Players my rays can hit: living foes where I see them. Real people in AR are located by GPS, never ray-tested. */
+const rayTarget = (v, ar) => v.foe && v.alive && !v.isMe && (!ar || v.bot > 0);
+
+function foeTurret(t) {
+  if (!t || t.owner === G.meId) return false;
+  const owner = G.players.get(t.owner);
+  if (owner) return owner.foe;
+  const mine = G.players.get(G.meId);
+  return !(t.team && mine && mine.team === t.team);
+}
+
+/** Angle (deg) by which the ray D from my eye passes a body standing at (px,pz); 0 when it goes through. Sets missT. */
+function missAngle(ox, oz, px, pz) {
+  const a = D[0] * D[0] + D[2] * D[2];
+  if (a < 1e-6) return 180;
+  const t = ((px - ox) * D[0] + (pz - oz) * D[2]) / a;
+  if (t < 0.3) return 180;
+  const hx = ox + D[0] * t - px, hz = oz + D[2] * t - pz, y = EYE + D[1] * t, top = HEAD_Y + HEAD_R;
+  const side = Math.max(0, Math.sqrt(hx * hx + hz * hz) - BODY_R), over = y > top ? y - top : y < 0 ? -y : 0;
+  missT = t;
+  return Math.atan2(Math.sqrt(side * side + over * over), t) / DEG;
+}
+
+/** The real opponent the phone points at (AR), cached briefly for the HUD; `fresh` forces a new look. */
+function realVictim(now, fresh) {
+  const s = G.self, w = WEAPONS[s.weapon];
+  if (!fresh && now - L.victimAt < 0.12 && L.victimW === w.id) return L.victim && L.victim.alive && G.players.has(L.victim.id) ? L.victim : null;
+  const pose = G.pose, foes = [];
+  for (let i = 0; i < L.list.length; i++) {
+    const v = L.list[i];
+    if (v.foe && v.alive && !v.bot && !v.away && !v.isMe) foes.push({ id: v.id, x: v.rx, z: v.rz, acc: v.acc, hp: v.hp, view: v });
+  }
+  const fix = !pose.anchor && pose.fix ? pose.fix : null;
+  const hit = resolveVictim({
+    me: fix ? { x: s.x, z: s.z, acc: num(fix.acc) || num(pose.acc) || 20 } : null,
+    heading: pose.heading != null && pose.ok ? num(pose.yaw) : null,
+    foes, range: w.range, cone: w.cone, mode: G.set.hit, seen: pose.seen === undefined ? null : pose.seen,
+  });
+  L.victim = hit ? hit.view : null; L.victimAt = now; L.victimW = w.id;
+  return L.victim;
+}
+
+/** Every frame: the foe under the crosshair (G.self.target), the gadget aim point (G.self.aim), look slow-down. */
+function probe(now) {
+  const s = G.self, ar = G.world === 'ar', ox = s.x, oz = s.z, sighted = s.alive && now >= s.blindUntil;
+  setDir(s.yaw, s.pitch);
+  const wall = Arena.ray(G.world, ox, EYE, oz, D[0], D[1], D[2], 200);
+  let on = null, onT = wall.t, onZone = 'body', near = null, nearAng = ASSIST.cone, nearT = 0;
+  if (sighted) for (let i = 0; i < L.list.length; i++) {
+    const v = L.list[i];
+    if (!rayTarget(v, ar)) continue;
+    const t = bodyT(ox, EYE, oz, D[0], D[1], D[2], v.rx, v.rz, 0);
+    if (t < onT) { on = v; onT = t; onZone = zoneOut; continue; }
+    const ang = missAngle(ox, oz, v.rx, v.rz);
+    if (ang < nearAng) { near = v; nearAng = ang; nearT = missT; }
+  }
+  if (on || (near && !Arena.canSee(G.world, ox, oz, near.rx, near.rz))) near = null;
+  let target = on, dist = onT, zone = onZone;
+  if (near && nearAng <= ASSIST.lock) { target = near; dist = nearT; zone = 'body'; }
+  const close = on ? onT : near ? nearT : Infinity;
+  L.slow = close <= WEAPONS[s.weapon].range * 1.2 && assistOn() ? (on ? ASSIST.slow : lerp(ASSIST.slow, 1, nearAng / ASSIST.cone)) : 1;
+  if (ar && sighted) {
+    const person = realVictim(now, false), far = person ? U.dist2(ox, oz, person.rx, person.rz) : 0;
+    if (person && (!target || far < dist)) { target = person; dist = far; zone = 'body'; }
+  }
+  if (target) { TARGET.id = target.id; TARGET.dist = dist; TARGET.zone = zone; s.target = TARGET; } else s.target = null;
+
+  const aim = s.aim;
+  let ok = true;
+  if (target) { aim.x = target.rx; aim.z = target.rz; }            // a gadget thrown at a foe lands at their feet
+  else if (wall.kind !== 'none') {
+    aim.x = ox + D[0] * wall.t; aim.z = oz + D[2] * wall.t;
+    if (wall.kind === 'box') { const c = Arena.collide(G.world, aim.x, aim.z, AIM_CLEAR); aim.x = c.x; aim.z = c.z; }   // in front of walls, beside crates
+  } else { ok = false; aim.x = ox + Math.sin(s.yaw * DEG) * AIM_MAX; aim.z = oz - Math.cos(s.yaw * DEG) * AIM_MAX; }
+  aim.dist = U.dist2(ox, oz, aim.x, aim.z);
+  aim.ok = ok && s.alive && aim.dist <= AIM_MAX;
+}
+
+/** Touch aim assist: a pellet that just misses a foe bends into the body. Rewrites D and bentT; returns the view. */
+function magnetise(ox, oz, limit, ar) {
+  let best = null, bestT = limit;
+  for (let i = 0; i < L.list.length; i++) {
+    const v = L.list[i];
+    if (!rayTarget(v, ar)) continue;
+    const grow = Math.min(ASSIST.growMax, ASSIST.grow + U.dist2(ox, oz, v.rx, v.rz) * ASSIST.growPerM);
+    const t = bodyT(ox, EYE, oz, D[0], D[1], D[2], v.rx, v.rz, grow);
+    if (t < bestT) { best = v; bestT = t; }
+  }
+  if (!best) return null;
+  const bx = best.rx - ox, by = clamp(EYE + D[1] * bestT, 0.3, BODY_H - 0.1) - EYE, bz = best.rz - oz, len = Math.sqrt(bx * bx + by * by + bz * bz);
+  if (len < 0.3) return null;
+  const t = bodyT(ox, EYE, oz, bx / len, by / len, bz / len, best.rx, best.rz, 0);
+  if (t === Infinity || Arena.ray(G.world, ox, EYE, oz, bx / len, by / len, bz / len, t).kind !== 'none') return null;   // behind cover
+  D[0] = bx / len; D[1] = by / len; D[2] = bz / len; bentT = t;
+  return best;
+}
+
+/** How many pellets of a blast reach a real person at this GPS distance (they are claimed, not ray-tested). */
+const realPellets = (w, dist) => (w.pellets === 1 ? 1 : Math.max(1, Math.round(w.pellets * clamp(1.15 - dist / (w.range * 0.75), 0.15, 1))));
+
+/** One trigger pull: a local shot event per pellet right now, and one fire claim for the host. */
+function shoot(now, s, w) {
+  const ar = G.world === 'ar', ox = s.x, oz = s.z, yaw = s.yaw, pitch = s.pitch, me = G.meId, assist = assistOn();
+  const turrets = G.ents.turrets, hits = [];
+  if (now - s.lastShot > Math.max(0.3, w.gap * 2.5)) { L.spray = 0; L.sprayPhase = L.rng() * 2 * Math.PI; }
+  const person = ar ? realVictim(now, true) : null, personT = person ? Math.max(0.5, U.dist2(ox, oz, person.rx, person.rz)) : Infinity;
+  let personLeft = person ? realPellets(w, personT) : 0, head = false;
+  s.ammo[w.id]--; s.lastShot = now; s.guard = false;
+  s.nextFire = (L.steady && now - s.nextFire <= 0.05 ? s.nextFire : now) + w.gap;       // held triggers keep exact cadence
+  const mine = G.players.get(me);
+  if (mine) mine.lastShot = now;
+  for (let i = 0; i < w.pellets; i++) {
+    pelletDir(yaw, pitch, s.spread, i, w.pellets, L.rng, D);
+    const wall = Arena.ray(G.world, ox, EYE, oz, D[0], D[1], D[2], w.range);
+    let t = wall.t, kind = wall.kind === 'none' ? null : 'world', id = null, zone = null;
+    for (let j = 0; j < L.list.length; j++) {
+      const v = L.list[j];
+      if (!rayTarget(v, ar)) continue;
+      const tb = bodyT(ox, EYE, oz, D[0], D[1], D[2], v.rx, v.rz, 0);
+      if (tb < t) { t = tb; kind = 'player'; id = v.id; zone = zoneOut; }
+    }
+    for (let j = 0; j < turrets.length; j++) {
+      const u = turrets[j];
+      if (!foeTurret(u)) continue;
+      const tt = raySphere(ox, EYE, oz, D[0], D[1], D[2], u.x, TURRET_Y, u.z, TURRET_R);
+      if (tt < t) { t = tt; kind = 'turret'; id = u.id; zone = null; }
+    }
+    if (assist && kind !== 'player' && kind !== 'turret') {
+      const v = magnetise(ox, oz, t, ar);
+      if (v) { t = bentT; kind = 'player'; id = v.id; zone = 'body'; }
+    }
+    // a real person is found by compass and GPS: only a drone or a turret in front of them takes the pellet instead
+    if (personLeft > 0 && (personT < t || (kind !== 'player' && kind !== 'turret'))) { personLeft--; t = personT; kind = 'player'; id = person.id; zone = 'body'; }
+    let hit = null;
+    if (kind) {
+      hit = { kind, id, zone, p: [ox + D[0] * t, EYE + D[1] * t, oz + D[2] * t], n: kind === 'world' ? [wall.nx, wall.ny, wall.nz] : [-D[0], -D[1], -D[2]] };
+      if (kind === 'player') { hits.push({ id, zone, dist: r2(t) }); if (zone === 'head') head = true; }
+      else if (kind === 'turret') hits.push({ turret: id, dist: r2(t) });
+    }
+    bus.emit('shot', { by: me, w: w.id, o: [ox, EYE, oz], d: [D[0], D[1], D[2]], len: t, pellet: i, mine: true, hit });
+  }
+  s.stats.shots++;
+  if (hits.length) s.stats.hits++;
+  if (head) s.stats.heads++;
+  send({ t: 'fire', w: w.id, yaw: r1(yaw), pitch: r1(pitch), hits });
+  kick(s, w);
+  L.bloom = Math.min(w.bloom * BLOOM_SHOTS, L.bloom + w.bloom);
+  L.spray++;
+  setSpread(s, w);
+  rumble(Math.round(8 + w.kick[0] * 6));
+}
+
+/** Trigger logic for this instant. Autos fire while held; every weapon honours a press made slightly early. */
+function pullTrigger(now, held) {
+  const s = G.self;
+  if (L.cold) { if (held) return false; L.cold = false; }          // after a pause the trigger has to be let go first
+  if (held && !L.held) L.pressAt = now;
+  if (!held) L.steady = false;
+  L.held = held;
+  if (!canAct()) { L.pressAt = -9; return false; }
+  const w = WEAPONS[s.weapon], pressed = now - L.pressAt <= FIRE_BUFFER;
+  if (!pressed && !(w.auto && held)) return false;
+  if (now < s.nextFire || now < L.swapUntil || s.reloadUntil) return false;
+  if (s.ammo[w.id] <= 0) {
+    if (pressed) { L.pressAt = -9; s.nextFire = now + 0.3; bus.emit('dry', {}); }
+    startReload(now);
+    return false;
+  }
+  shoot(now, s, w);
+  L.pressAt = -9; L.steady = held && w.auto;
+  return true;
+}
+
+function simulate(dt, now) {
+  const s = G.self, inp = G.input, play = G.phase === 'play';
+  let w = WEAPONS[s.weapon];
+  if (s.reloadUntil && now >= s.reloadUntil) { s.ammo[w.id] = w.mag; s.reloadUntil = 0; }
+  s.adsOn = !!inp.ads && s.alive && !s.reloadUntil && now >= L.swapUntil;
+  s.ads = clamp(s.ads + (s.adsOn ? dt : -dt) / (w.scope ? ADS_TIME * 1.25 : ADS_TIME), 0, 1);
+  recoil(dt, now, s, w);
+  look(s, w, inp);
+  if (G.world === 'ar') moveReal(dt, s); else moveYard(dt, s, w, inp, play && s.alive);
+  if (s.overcharge > 0) s.overcharge = Math.max(0.1, s.overcharge - dt);    // the host says when it really ends
+  if (L.bloom > 0 && now - s.lastShot > w.gap * 1.5 + 0.04) { L.bloom *= Math.exp(-dt * 7); if (L.bloom < 0.005) L.bloom = 0; }
+  setSpread(s, w);
+  probe(now);
+  if (inp.swap) Client.swap();
+  if (inp.reload) Client.reload();
+  if (inp.gadget) Client.useGadget(inp.gadget);
+  pullTrigger(now, !!inp.fire);
+  w = WEAPONS[s.weapon];
+  if (canAct() && s.ammo[w.id] <= 0 && now - s.lastShot > 0.25) startReload(now);
+}
+
+/** Paused: hands off. Nothing moves, and a trigger held through the menu does not fire the moment play resumes. */
+function idle() {
+  const s = G.self;
+  s.vx = 0; s.vz = 0; s.speed = 0; s.adsOn = false;
+  L.held = false; L.steady = false; L.pressAt = -9; L.cold = true;
+}
+
+/** A paused practice match stands still: push every running timer along so nothing expires meanwhile. */
+function shiftTimers(dt) {
+  const s = G.self;
+  if (s.reloadUntil) s.reloadUntil += dt;
+  if (s.respawnAt) s.respawnAt += dt;
+  if (s.blindUntil) s.blindUntil += dt;
+  s.nextFire += dt; s.lastShot += dt; s.lastDamageAt += dt; L.swapUntil += dt; L.gadgetAt += dt; L.snapT += dt;
+  for (let i = 0; i < L.list.length; i++) {
+    const v = L.list[i], b = v._buf;
+    v.lastShot += dt; v.lastHurt += dt; v.diedAt += dt; v.spawnedAt += dt;
+    for (let k = 0; k < b.length; k++) b[k].t += dt;
+  }
+}
+
+function tickClock(dt) {
+  const c = G.clock;
+  if (G.phase === 'play') { c.left = Math.max(0, c.left - dt); return; }
+  c.countdown = Math.max(0, c.countdown - dt);
+  const n = Math.ceil(c.countdown);
+  if (n >= 1 && n <= 3 && n !== L.counted) { L.counted = n; say(n === 3 ? 'three' : n === 2 ? 'two' : 'one'); }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Remote players: snapshot buffer and interpolation
+// ---------------------------------------------------------------------------------------------------------------
+
+function makeView(id) {
+  return {
+    id, name: '', team: 0, bot: 0, skin: 'stock', w: DEFAULT_SLOTS[0], x: 0, z: 0, yaw: 0, pitch: 0, ads: false,
+    hp: RULES.hp, alive: true, guard: false, shield: 0, over: false, energy: 0, k: 0, d: 0, a: 0, score: 0, streak: 0,
+    lives: 0, away: false, acc: 0,
+    rx: 0, rz: 0, ryaw: 0, rpitch: 0, speed: 0, isMe: false, foe: false, lastShot: -9, lastHurt: -9, diedAt: -9, spawnedAt: -9,
+    _buf: [], _mark: 0,
+  };
+}
+
+function snapTo(v, x, z, yaw, pitch) {
+  v._buf.length = 0; v.rx = x; v.rz = z; v.ryaw = yaw; v.rpitch = pitch; v.speed = 0;
+}
+
+function pushSample(v, t, x, z, yaw, pitch) {
+  const b = v._buf, last = b[b.length - 1];
+  if (last && t <= last.t) t = last.t + 1e-3;
+  const q = b.length >= SAMPLES ? b.shift() : { t: 0, x: 0, z: 0, yaw: 0, pitch: 0 };
+  q.t = t; q.x = x; q.z = z; q.yaw = yaw; q.pitch = pitch;
+  b.push(q);
+}
+
+function interpolate(v, at, dt) {
+  const b = v._buf, n = b.length;
+  if (!n) return;
+  let i = n - 1;
+  while (i > 0 && b[i].t > at) i--;
+  const a = b[i];
+  let pace = 0;
+  if (i < n - 1 && a.t <= at) {
+    const c = b[i + 1], span = c.t - a.t, f = (at - a.t) / span;
+    v.rx = lerp(a.x, c.x, f); v.rz = lerp(a.z, c.z, f); v.ryaw = U.lerpAngle(a.yaw, c.yaw, f); v.rpitch = lerp(a.pitch, c.pitch, f);
+    pace = U.dist2(a.x, a.z, c.x, c.z) / span;
+  } else {
+    v.rx = a.x; v.rz = a.z; v.ryaw = a.yaw; v.rpitch = a.pitch;
+    const lead = at - a.t;
+    if (n > 1 && lead > 0 && lead < 0.1 && v.alive) {              // a late snapshot: carry on briefly, then hold
+      const p = b[n - 2], span = a.t - p.t;
+      v.rx += (a.x - p.x) / span * lead; v.rz += (a.z - p.z) / span * lead;
+      pace = U.dist2(p.x, p.z, a.x, a.z) / span;
+    }
+  }
+  v.speed = U.damp(v.speed, v.alive ? Math.min(pace, 9) : 0, 10, dt);
+}
+
+function mirrorSelf() {
+  const v = G.players.get(G.meId), s = G.self;
+  if (!v) return;
+  v.x = v.rx = s.x; v.z = v.rz = s.z; v.yaw = v.ryaw = s.yaw; v.pitch = v.rpitch = s.pitch;
+  v.speed = s.speed; v.w = s.weapon; v.ads = s.ads > 0.5; v.hp = s.hp; v.alive = s.alive; v.guard = s.guard; v.shield = s.shield; v.energy = s.energy;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Host messages
+// ---------------------------------------------------------------------------------------------------------------
+
+function applySet(set) {
+  if (!set || typeof set !== 'object') return;
+  G.set = { ...G.set, ...set };
+  G.world = G.set.world === 'ar' ? 'ar' : 'sim';
+}
+
+function beginMatch(m) {
+  resetMatch();
+  resetSelf(L.slots || cleanSlots(G.profile && G.profile.slots));
+  resetRound();
+  const o = m.origin, mode = own(MODES, G.set.mode);
+  G.origin = o && Number.isFinite(o.lat) && Number.isFinite(o.lon) ? { lat: o.lat, lon: o.lon } : null;
+  G.clock.left = num(G.set.mins) * 60;
+  G.self.lives = mode && mode.lives ? mode.lives : 0;
+}
+
+function onWelcome(m) {
+  G.meId = m.id;
+  applySet(m.set);
+  if (m.ver && m.ver !== VERSION) bus.emit('toast', { text: 'The host runs game version ' + String(m.ver).slice(0, 8) + '. Reload the page if the match misbehaves.', kind: 'warn' });
+}
+
+function onKick(m) {
+  const why = typeof m.why === 'string' ? m.why.trim().slice(0, 200) : '';
+  if (ctx && ctx.Flow) ctx.Flow.leave(why || 'You were removed from the match.');
+}
+
+/** Show the lobby. Practice has none: there the next countdown follows at once. */
+function toLobby() {
+  if (G.role === 'solo') return;
+  L.sendAt = 0;                                                    // the host hears from me (and my GPS fix) right away
+  setPhase('lobby');
+}
+
+function onLobby(m) {
+  applySet(m.set);
+  const players = Array.isArray(m.players) ? m.players.filter((q) => q && typeof q === 'object') : [];
+  G.lobby = { players, canStart: !!m.canStart, why: typeof m.why === 'string' ? m.why : '' };
+  if (!inMatch()) toLobby();                                       // roster news never pulls anyone out of a running match
+}
+
+function onPhase(m) {
+  applySet(m.set);
+  if (m.phase === 'lobby') {
+    G.origin = null;                                               // the next match gets its own arena frame
+    toLobby();
+  } else if (m.phase === 'countdown') {
+    const counted = G.phase === 'countdown' ? L.counted : 0;      // a repeated message (reconnect) does not count again
+    beginMatch(m);
+    L.counted = counted;
+    G.clock.countdown = Number.isFinite(m.countdown) ? Math.max(0, m.countdown) : RULES.countdown;
+    setPhase('countdown');
+  } else if (m.phase === 'play') {
+    const counted = G.phase === 'countdown';
+    if (!inMatch()) beginMatch(m);                                 // joining a match that is already running
+    G.clock.countdown = 0;
+    setPhase('play');
+    if (counted) say('go');
+  }
+}
+
+function syncSelf(p) {
+  const s = G.self, now = G.now, sim = G.world === 'sim', mode = own(MODES, G.set.mode);
+  if (p.alive && !s.alive) { revive(); if (sim) place(p.x, p.z, p.yaw); L.placed = true; }      // the spawn event adds the fanfare
+  else if (!p.alive && s.alive) die(now, null);
+  if (Number.isFinite(p.hp)) s.hp = p.hp;
+  s.guard = !!p.guard && now - s.lastShot > 0.5;                   // my own shot ends the guard before the host says so
+  s.shield = num(p.shield);
+  if (Number.isFinite(p.energy) && !(now < L.energyHold && p.energy > s.energy)) s.energy = p.energy;
+  if (Number.isFinite(p.lives)) s.lives = p.lives;
+  if (!p.over) s.overcharge = 0; else if (!(s.overcharge > 0)) s.overcharge = DROPS.overcharge.dur;
+  if (!p.alive && mode && mode.lives && Number.isFinite(p.lives)) {    // the host counts the lives: out means no countdown
+    if (p.lives <= 0) s.respawnAt = 0; else if (!s.respawnAt) s.respawnAt = now + RULES.respawn;
+  }
+  if (!sim) return;
+  if (!L.placed) { place(p.x, p.z, p.yaw); L.placed = true; L.drift = 0; return; }
+  // The host owns positions: if it keeps me somewhere else (a missed respawn, a rejected move), go there.
+  L.drift = s.alive && U.dist2(s.x, s.z, num(p.x), num(p.z)) > 5 ? L.drift + 1 : 0;
+  if (L.drift >= 8) { place(p.x, p.z); L.drift = 0; }
+}
+
+function onSnap(m) {
+  if (!inMatch()) return;
+  const now = G.now, due = L.snapT + TICK;
+  // arrival times jitter; a slowly corrected tick clock keeps the samples evenly spaced
+  L.snapT = L.snapT > 0 && Math.abs(now - due) < 0.25 ? Math.min(now, due + (now - due) * 0.1) : now;
+  if (Number.isFinite(m.left)) G.clock.left = m.left;
+  if (m.score && typeof m.score === 'object') G.teamScore = { 1: num(+m.score[1]), 2: num(+m.score[2]) };
+  const e = m.ents;
+  if (e && typeof e === 'object') G.ents = { turrets: things(e.turrets), drops: things(e.drops), zone: hasSpot(e.zone) ? e.zone : null, wave: e.wave && typeof e.wave === 'object' ? e.wave : null };
+  if (!Array.isArray(m.players)) return;
+  const mark = ++L.mark;
+  let mine = null;
+  for (const p of m.players) {
+    if (!p || typeof p.id !== 'string') continue;
+    let v = G.players.get(p.id);
+    const fresh = !v, wasAlive = !fresh && v.alive, px = fresh ? 0 : v.x, pz = fresh ? 0 : v.z;
+    if (fresh) { v = makeView(p.id); G.players.set(p.id, v); }
+    for (const k of SNAP_NUM) if (Number.isFinite(p[k])) v[k] = p[k];
+    for (const k of SNAP_FLAG) if (p[k] !== undefined) v[k] = !!p[k];
+    if (typeof p.name === 'string') v.name = p.name;
+    if (typeof p.skin === 'string') v.skin = p.skin;
+    if (own(WEAPONS, p.w)) v.w = p.w;
+    if (p.acc !== undefined) v.acc = Number.isFinite(p.acc) ? p.acc : null;       // null: nobody knows where they are
+    v._mark = mark; v.isMe = p.id === G.meId;
+    if (v.isMe) { mine = p; continue; }
+    if (fresh || (v.alive && !wasAlive) || U.dist2(px, pz, v.x, v.z) > 8) snapTo(v, v.x, v.z, v.yaw, v.pitch);
+    pushSample(v, L.snapT, v.x, v.z, v.yaw, v.pitch);
+  }
+  for (const [id, v] of G.players) if (v._mark !== mark) G.players.delete(id);      // they left the match
+  relist();
+  const me = G.players.get(G.meId) || null;
+  for (let i = 0; i < L.list.length; i++) L.list[i].foe = isFoe(me, L.list[i]);
+  if (mine) { syncSelf(mine); mirrorSelf(); }
+}
+
+function confirmHit(to, zone, dmg, kill) {
+  L.confirmTo = to; L.confirmAt = G.now; L.confirmKill = kill;
+  bus.emit('hitconfirm', { to, zone, dmg, kill, head: zone === 'head' });
+}
+
+/** Compass bearing from the victim to whatever hurt them (the blast or the turret rather than its owner). */
+function hurtBearing(e, victim) {
+  const s = G.self, isMe = e.to === G.meId, vx = isMe ? s.x : victim ? victim.rx : 0, vz = isMe ? s.z : victim ? victim.rz : 0;
+  let ax = null, az = null;
+  if (e.src !== 'turret' && own(SRC_NAME, e.src) && G.now - L.boomAt < 0.4) { ax = L.boomX; az = L.boomZ; }
+  else if (e.src === 'turret') {
+    let low = Infinity;
+    for (const u of G.ents.turrets) { const d = u.owner === e.by ? U.dist2(vx, vz, u.x, u.z) : Infinity; if (d < low) { low = d; ax = u.x; az = u.z; } }
+  }
+  if (ax === null) {
+    const by = e.by === G.meId ? null : G.players.get(e.by);
+    if (e.by === G.meId) { ax = s.x; az = s.z; } else if (by) { ax = by.rx; az = by.rz; }
+  }
+  if (ax === null || U.dist2(vx, vz, ax, az) < 0.05) return isMe ? s.lastDamageYaw : 0;
+  return U.bearing(vx, vz, ax, az);
+}
+
+/** The host's echo of my own shot lists the hits it accepted. A person answers with a dmg event; a turret does not,
+ *  so its hit marker is collected here and shown once the batch has said whether the turret survived. */
+function struckTurrets(w, hits) {
+  const s = G.self, boost = s.overcharge > 0 ? DROPS.overcharge.mul : 1;
+  for (const h of hits) {
+    if (!h || h.turret == null) continue;
+    const u = G.ents.turrets.find((q) => q.id === h.turret), q = STRUCK.get(h.turret) || { dmg: 0, kill: false };
+    const dist = vec3(h.p) ? U.dist2(s.x, s.z, h.p[0], h.p[2]) : u ? U.dist2(s.x, s.z, u.x, u.z) : 0;
+    q.dmg += w.dmg * U.falloffMul(dist, w.falloff, w.range) * boost;
+    STRUCK.set(h.turret, q);
+  }
+}
+
+function onShot(e) {
+  const by = G.players.get(e.by), w = own(WEAPONS, e.w), hits = Array.isArray(e.hits) ? e.hits : [];
+  if (by) by.lastShot = G.now;
+  if (!w) return;
+  if (e.by === G.meId) { struckTurrets(w, hits); return; }         // the shot itself was drawn when I fired
+  if (!vec3(e.o) || !vec3(e.d)) return;
+  const o = e.o, n = clamp(Math.round(num(e.n)) || 1, 1, 12);
+  const aim = U.anglesFrom(e.d[0], e.d[1], e.d[2]);
+  for (let i = 0; i < n; i++) {
+    const h = hits[i], d = [0, 0, 0];
+    let len, hit = null, p = null;
+    if (h && h.turret != null) { const u = G.ents.turrets.find((q) => q.id === h.turret); p = vec3(h.p) ? h.p : u ? [u.x, TURRET_Y, u.z] : null; }
+    else if (h && h.id != null) { const v = G.players.get(h.id); p = vec3(h.p) ? h.p : v ? [v.rx, h.zone === 'head' ? HEAD_Y : 1.1, v.rz] : null; }
+    if (p) {
+      d[0] = p[0] - o[0]; d[1] = p[1] - o[1]; d[2] = p[2] - o[2];
+      len = Math.max(1e-3, Math.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]));
+      d[0] /= len; d[1] /= len; d[2] /= len;
+      const turret = h.turret != null;
+      hit = { kind: turret ? 'turret' : 'player', id: turret ? h.turret : h.id, zone: turret ? null : h.zone === 'head' ? 'head' : 'body', p: [p[0], p[1], p[2]], n: [-d[0], -d[1], -d[2]] };
+    } else {
+      if (n > 1) pelletDir(aim.yaw, aim.pitch, w.spreadHip, i, n, L.rng, d); else spreadDir(aim.yaw, aim.pitch, 0, 0, d);
+      const reach = n === 1 && Number.isFinite(e.len) ? e.len : w.range;
+      const wall = Arena.ray(G.world, o[0], o[1], o[2], d[0], d[1], d[2], reach + 0.5);
+      len = Math.min(wall.t, reach);
+      if (wall.kind !== 'none') hit = { kind: 'world', id: null, zone: null, p: [o[0] + d[0] * wall.t, o[1] + d[1] * wall.t, o[2] + d[2] * wall.t], n: [wall.nx, wall.ny, wall.nz] };
+    }
+    bus.emit('shot', { by: e.by, w: w.id, o: [o[0], o[1], o[2]], d, len, pellet: i, mine: false, hit });
+  }
+}
+
+function onDmg(e) {
+  const now = G.now, s = G.self, v = G.players.get(e.to), isMe = e.to === G.meId, mine = e.by === G.meId;
+  const amt = num(+e.amt), absorbed = num(+e.absorbed), zone = e.zone === 'head' ? 'head' : 'body';
+  const hp = Number.isFinite(e.hp) ? e.hp : Math.max(0, (isMe ? s.hp : v ? v.hp : 0) - amt);
+  const fromYaw = hurtBearing(e, v);
+  if (v) { v.hp = hp; v.lastHurt = now; v.shield = Math.max(0, v.shield - absorbed); }
+  if (isMe) {
+    s.hp = hp; s.shield = Math.max(0, s.shield - absorbed); s.lastDamageAt = now; s.lastDamageYaw = fromYaw;
+    rumble(amt >= 30 ? 90 : 45);
+  }
+  bus.emit('damage', { to: e.to, by: e.by == null ? null : e.by, amt, src: e.src, zone, hp, absorbed, me: isMe, mine, fromYaw });
+  if (mine && !isMe) confirmHit(e.to, zone, Math.max(amt, absorbed), hp <= 0);
+}
+
+function onKill(e) {
+  const now = G.now, to = G.players.get(e.to), by = G.players.get(e.by), isMe = e.to === G.meId, mine = e.by === G.meId;
+  const what = own(SRC_NAME, e.src), head = !!e.head, streak = num(e.streak), first = !!e.first;
+  const byName = by ? by.name : what ? what[0].toUpperCase() + what.slice(1) : 'Someone', toName = to ? to.name : 'Someone';
+  if (to) { to.alive = false; to.hp = 0; to.diedAt = now; }
+  if (isMe) die(now, mine ? 'your own ' + (what || 'shot') : byName);
+  bus.emit('kill', { by: e.by == null ? null : e.by, to: e.to, src: e.src, head, streak, assists: Array.isArray(e.assists) ? e.assists : [], first, mine, me: isMe, byName, toName });
+  if (!mine || isMe) return;
+  if (!(L.confirmTo === e.to && L.confirmKill && now - L.confirmAt < 0.3)) confirmHit(e.to, head ? 'head' : 'body', 0, true);
+  const step = STREAKS.find((q) => q.n === streak);
+  if (step) bus.emit('streak', { n: step.n, label: step.label, line: step.line });
+  else if (head && !first) L.headshot = true;                      // said after the batch, unless the host has a line of its own
+  rumble(30);
+}
+
+function onSpawn(e) {
+  const v = G.players.get(e.id), isMe = e.id === G.meId, x = num(+e.x), z = num(+e.z), yaw = num(+e.yaw);
+  if (v) {
+    v.alive = true; v.hp = RULES.hp; v.spawnedAt = G.now; v.x = x; v.z = z; v.yaw = yaw; v.pitch = 0;
+    if (!isMe) { snapTo(v, x, z, yaw, 0); pushSample(v, Math.min(G.now, L.snapT || G.now), x, z, yaw, 0); }
+  }
+  if (isMe) { revive(); if (G.world === 'sim') place(x, z, yaw); L.placed = true; L.drift = 0; mirrorSelf(); }
+  bus.emit('spawn', { id: e.id, x, z, yaw, me: isMe });
+}
+
+function onReload(e) {
+  const w = own(WEAPONS, e.w);
+  if (w && e.by !== G.meId) bus.emit('reload', { by: e.by, w: w.id, dur: w.reload, mine: false });
+}
+function onSwap(e) {
+  const w = own(WEAPONS, e.w), v = G.players.get(e.by);
+  if (!w || e.by === G.meId) return;
+  if (v) v.w = w.id;
+  bus.emit('swap', { by: e.by, w: w.id, mine: false });
+}
+function onGadget(e) {
+  if (!own(GADGETS, e.g)) return;
+  const at = (a) => (vec3(a) ? a : null), n = (v) => (Number.isFinite(v) ? v : null);     // each gadget fills in its own fields
+  bus.emit('gadget', { by: e.by, g: e.g, from: at(e.from), to: at(e.to), dur: n(e.dur), d: at(e.d), speed: n(e.speed), maxT: n(e.maxT), mine: e.by === G.meId });
+}
+function onBoom(e) {
+  if (!vec3(e.p)) return;
+  L.boomAt = G.now; L.boomX = e.p[0]; L.boomZ = e.p[2];
+  bus.emit('boom', { kind: e.kind, p: e.p, r: num(e.r) });
+}
+function onBlind(e) {
+  const isMe = e.id === G.meId, dur = num(e.dur);
+  if (isMe) G.self.blindUntil = Math.max(G.self.blindUntil, G.now + dur);
+  bus.emit('blind', { id: e.id, dur, me: isMe });
+}
+function onTurret(e) {
+  const struck = e.op === 'die' ? STRUCK.get(e.id) : null;
+  if (struck) struck.kill = true;
+  bus.emit('turret', { op: e.op, id: e.id, to: vec3(e.to) || typeof e.to === 'string' ? e.to : null, hit: e.hit === undefined ? null : e.hit });
+}
+function onDrop(e) {
+  const isMe = e.by != null && e.by === G.meId;
+  if (isMe && e.op === 'pick' && e.kind === 'overcharge') G.self.overcharge = DROPS.overcharge.dur;
+  bus.emit('drop', { op: e.op, id: e.id, kind: e.kind, x: num(e.x), z: num(e.z), eta: num(e.eta), by: e.by == null ? null : e.by, me: isMe });
+}
+function onZone(e) {
+  const team = num(e.team);
+  bus.emit('zone', { op: e.op, team, x: num(e.x), z: num(e.z), mine: team !== 0 && team === myTeam() });
+}
+function onWave(e) { bus.emit('wave', { n: num(e.n), count: num(e.count) }); }
+const forMe = (to) => to == null || to === G.meId || to === 't' + myTeam();
+function onSay(e) { if (forMe(e.to)) say(e.line); }
+function onEnergy(e) { if (e.id === G.meId) bus.emit('energy', { amt: num(e.amt), why: e.why }); }   // the count itself comes with the snapshot
+function onToast(e) { if (forMe(e.to) && typeof e.text === 'string') bus.emit('toast', { text: e.text, kind: 'info' }); }
+
+const EVENTS = Object.assign(Object.create(null), {
+  shot: onShot, dmg: onDmg, kill: onKill, spawn: onSpawn, reload: onReload, swap: onSwap, gadget: onGadget, boom: onBoom,
+  blind: onBlind, turret: onTurret, drop: onDrop, zone: onZone, wave: onWave, say: onSay, energy: onEnergy, toast: onToast,
+});
+
+function onEv(m) {
+  if (!Array.isArray(m.e)) return;
+  const live = inMatch();
+  L.headshot = false; L.spoke = false;
+  for (const e of m.e) {
+    const fn = e && EVENTS[e.k];
+    if (fn && (live || fn === onSay || fn === onToast)) fn(e);     // match events mean nothing once the match is over
+  }
+  if (L.headshot && !L.spoke) say('headshot');
+  for (const [id, q] of STRUCK) confirmHit(id, 'body', Math.max(1, Math.round(q.dmg)), q.kill);
+  STRUCK.clear();
+}
+
+function onEnd(m) {
+  const result = m.result;
+  if (!result || typeof result !== 'object' || !inMatch()) return;     // a repeated end must not pay out twice
+  const board = Array.isArray(result.board) ? result.board : [], row = board.find((r) => r && r.id === G.meId) || null;
+  const outcome = matchOutcome(result, G.meId, row ? row.team : myTeam()), prof = G.profile;
+  const before = prof ? num(prof.xp) : 0, gained = matchXp(result, row, outcome), after = before + gained;
+  const levelBefore = levelForXp(before), levelAfter = levelForXp(after);
+  const unlocked = SKINS.filter((k) => k.lvl > levelBefore && k.lvl <= levelAfter).map((k) => k.name);
+  if (prof && row) {
+    const st = prof.stats || (prof.stats = {});
+    const add = (key, n) => { st[key] = num(st[key]) + num(n); };
+    add('matches', 1); add('wins', outcome === 'win' ? 1 : 0); add('tags', row.k); add('downs', row.d); add('assists', row.a);
+    add('heads', row.heads); add('shots', row.shots); add('hits', row.hits); add('waves', result.mode === 'horde' ? result.waves : 0);
+    st.bestStreak = Math.max(num(st.bestStreak), num(row.best));
+    prof.xp = after;
+    saveProfile(prof);
+  }
+  G.result = { ...result, xp: { gained, before, after, levelBefore, levelAfter, unlocked } };
+  if (result.teamScore) G.teamScore = { 1: num(+result.teamScore[1]), 2: num(+result.teamScore[2]) };
+  L.sendAt = 0;
+  idle();
+  for (let i = 0; i < L.list.length; i++) L.list[i].speed = 0;
+  setPhase('end');
+  bus.emit('result', { result: G.result });
+  say(outcome);
+}
+
+const HANDLERS = Object.assign(Object.create(null), { welcome: onWelcome, kick: onKick, lobby: onLobby, phase: onPhase, snap: onSnap, ev: onEv, end: onEnd });
+
+/** My pose for the host: TICK_HZ in a match, a 2 Hz heartbeat in the lobby and on the results screen. */
+function report(now) {
+  if (!G.meId || G.phase === 'home' || now < L.sendAt) return;
+  const every = inMatch() ? TICK : 0.5, s = G.self, ar = G.world === 'ar', pose = G.pose;
+  L.sendAt = L.sendAt + every < now ? now + every : L.sendAt + every;
+  const fix = ar && !pose.anchor && pose.fix ? pose.fix : null;
+  if (ar && !inMatch()) {                                          // between matches there is no arena frame: raw GPS for the next origin
+    send({ t: 'in', lat: fix ? fix.lat : null, lon: fix ? fix.lon : null, acc: fix ? r1(num(fix.acc)) : null, fix: !!fix });
+    return;
+  }
+  send({
+    t: 'in', x: r2(s.x), z: r2(s.z), yaw: r1(s.yaw), pitch: r1(s.pitch), w: s.weapon, ads: s.ads > 0.5,
+    fix: ar ? !!fix : true, acc: ar ? (fix ? r1(num(fix.acc)) : null) : 0, seen: ar && pose.seen !== undefined ? pose.seen : null,
+  });
+}
+
+/** Where a spot gadget lands: the aim point, pulled in to the gadget's range and into the play area. */
+function gadgetSpot(g, s) {
+  const a = s.aim, y = s.yaw * DEG;
+  let dx = Math.sin(y), dz = -Math.cos(y), far = g.id === 'turret' ? Math.min(g.range, 4) : g.range;   // nothing under the crosshair: straight ahead
+  if (a.ok && a.dist > 0.05) { dx = (a.x - s.x) / a.dist; dz = (a.z - s.z) / a.dist; far = Math.min(a.dist, g.range); }
+  else if (a.ok) far = 0;
+  let x = s.x + dx * far, z = s.z + dz * far;
+  if (G.world === 'sim') { const c = Arena.collide('sim', x, z, g.id === 'turret' ? TURRET_CLEAR : AIM_CLEAR); x = c.x; z = c.z; }   // in the yard, out of the boxes
+  else {
+    const out = Math.hypot(x, z), most = Arena.AR_RADIUS - 1;
+    if (out > most) { x *= most / out; z *= most / out; }
+  }
+  return { x, z };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Module interface
+// ---------------------------------------------------------------------------------------------------------------
+
+export const Client = {
+  init(c) {
+    ctx = c;
+    const seed = c && c.query && c.query.get('seed');
+    L.rng = U.makeRng(seed != null && seed !== '' ? Number(seed) || 1 : G.test ? 20260 : (Date.now() ^ (Math.random() * 0x7fffffff)) >>> 0);
+    L.said = {}; L.slots = null; L.mark = 0;
+    resetRound();
+  },
+
+  /** The hello for (re)connects. The loadout announced here is the one I play the next match with. */
+  hello() {
+    const p = G.profile || {}, level = levelForXp(num(p.xp)), skin = SKINS.find((k) => k.id === p.skin && k.lvl <= level);
+    L.slots = cleanSlots(p.slots);
+    return { t: 'hello', pid: String(p.pid || anonPid), name: cleanName(p), ver: VERSION, slots: L.slots.slice(), skin: skin ? skin.id : SKINS[0].id, level };
+  },
+
+  onMessage(msg) {
+    const fn = msg && typeof msg === 'object' ? HANDLERS[msg.t] : null;
+    if (fn) fn(msg);
+  },
+
+  update(dt, now) {
+    if (!G.self) return;
+    if (inMatch()) {
+      if (L.list.length !== G.players.size) relist();
+      const held = G.paused && G.role === 'solo';                  // a paused practice match: the host stands still too
+      if (held) shiftTimers(dt); else tickClock(dt);
+      if (G.paused) idle(); else simulate(dt, now);
+      if (!held) for (let i = 0; i < L.list.length; i++) if (!L.list[i].isMe) interpolate(L.list[i], now - INTERP, dt);
+      mirrorSelf();
+    }
+    report(now);
+  },
+
+  /** Pull the trigger now (one press). True when a shot left the barrel. */
+  fire() {
+    if (!G.self) return false;
+    L.pressAt = G.now;
+    return pullTrigger(G.now, L.held);
+  },
+
+  reload() { return canAct() && startReload(G.now); },
+
+  swap() {
+    const s = G.self, now = G.now;
+    if (!s || !s.alive || G.paused || !inMatch() || now < L.swapUntil - 0.15) return false;      // also ignores wheel flutter
+    const next = s.slots[s.slots[0] === s.weapon ? 1 : 0];
+    if (!own(WEAPONS, next) || next === s.weapon) return false;
+    s.weapon = next; s.reloadUntil = 0; s.reloadDur = 0; s.nextFire = now + SWAP_TIME; L.swapUntil = now + SWAP_TIME;
+    L.bloom = 0; L.spray = 0; L.steady = false;
+    setSpread(s, WEAPONS[next]);
+    bus.emit('swap', { by: G.meId, w: next, mine: true });
+    send({ t: 'swap', w: next });
+    return true;
+  },
+
+  useGadget(id) {
+    const g = own(GADGETS, id), s = G.self, now = G.now;
+    if (!g || !canAct() || now - L.gadgetAt < 0.4) return false;
+    if (s.energy < g.cost) { note(g.name + ' needs ' + g.cost + ' energy.'); return false; }
+    const spot = g.aim === 'spot' ? gadgetSpot(g, s) : s;
+    L.gadgetAt = now; L.energyHold = now + 0.5; s.energy -= g.cost;     // the host confirms; snapshots older than the spend are ignored
+    send({ t: 'use', g: g.id, x: r2(spot.x), z: r2(spot.z), yaw: r1(s.yaw), pitch: r1(s.pitch) });
+    return true;
+  },
+
+  setTeam(team) {
+    if (team !== 0 && team !== 1 && team !== 2) return false;
+    send({ t: 'team', team });
+    return true;
+  },
+};

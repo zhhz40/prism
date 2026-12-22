@@ -1,0 +1,60 @@
+// The single client-side state object. Client writes players/self/ents/clock; Input writes input; Sensors writes pose.
+// Renderers, HUD and audio only READ it (and listen to bus events). See SPEC.md section 4 for every field.
+import { RULES, DEFAULT_SLOTS, WEAPONS } from './const.js';
+import { bus } from './bus.js';
+
+export const G = {
+  phase: 'home',          // home | lobby | countdown | play | end
+  world: 'sim',           // sim | ar
+  role: null,             // null | 'solo' | 'host' | 'guest'
+  meId: null,
+  now: 0,                 // seconds, performance clock at frame start
+  dt: 0,
+  set: { mode: 'ffa', mins: 5, world: 'sim', botCount: 3, botLevel: 2, hit: 'both' },
+  clock: { left: 0, countdown: 0 },
+  players: new Map(),     // id -> player view (SPEC 4.2)
+  self: null,             // local player sim (SPEC 4.3) — created by resetSelf()
+  ents: { turrets: [], drops: [], zone: null, wave: null },
+  teamScore: { 1: 0, 2: 0 },
+  lobby: { players: [], canStart: false, why: '' },
+  result: null,
+  input: { mx: 0, mz: 0, lookX: 0, lookY: 0, fire: false, ads: false, reload: false, swap: false, gadget: null, board: false, pause: false, touch: false, locked: false },
+  pose: { ok: false, yaw: 0, pitch: 0, fix: null, acc: 999, heading: null, camera: false, seen: null, anchor: true, err: '' },
+  net: { code: '', status: 'idle', ping: 0 },
+  origin: null,           // {lat, lon} of the arena origin in AR matches
+  cfg: null,              // settings (core/store DEFAULT_CFG)
+  profile: null,
+  paused: false,
+  test: false,            // true when the page was opened with ?test=1
+};
+
+export function resetSelf(slots) {
+  const s = (slots && slots.length === 2 ? slots : DEFAULT_SLOTS).slice();
+  G.self = {
+    x: 0, z: 0, yaw: 0, pitch: 0, vx: 0, vz: 0, speed: 0,
+    hp: RULES.hp, alive: true, respawnAt: 0, guard: false, shield: 0, overcharge: 0,
+    slots: s, weapon: s[0], ammo: { [s[0]]: WEAPONS[s[0]].mag, [s[1]]: WEAPONS[s[1]].mag },
+    reloadUntil: 0, reloadDur: 0, nextFire: 0, lastShot: -9,
+    ads: 0, adsOn: false, spread: WEAPONS[s[0]].spreadHip, kickPitch: 0, kickYaw: 0,
+    energy: RULES.energyStart, blindUntil: 0,
+    lastDamageAt: -9, lastDamageYaw: 0, killedBy: null, lives: 0,
+    aim: { ok: false, x: 0, z: 0, dist: 0 },   // ground point under the crosshair (for gadgets)
+    target: null,                               // {id, dist, zone} foe under the crosshair, or null
+    stats: { shots: 0, hits: 0, heads: 0 },
+  };
+  return G.self;
+}
+export function resetMatch() {
+  G.players.clear(); G.ents = { turrets: [], drops: [], zone: null, wave: null };
+  G.teamScore = { 1: 0, 2: 0 }; G.result = null; G.clock = { left: 0, countdown: 0 }; G.paused = false;
+}
+export const me = () => G.players.get(G.meId) || null;
+/** Are two player views on opposite sides? (FFA: everyone else; horde: humans vs bots.) */
+export function isFoe(a, b) {
+  if (!a || !b || a.id === b.id) return false;
+  if (G.set.mode === 'horde') return !!a.bot !== !!b.bot;
+  if (a.team && b.team) return a.team !== b.team;
+  return true;
+}
+/** The only way to change G.phase. Emits 'phase' {from, to}. */
+export function setPhase(to) { const from = G.phase; if (from === to) return; G.phase = to; bus.emit('phase', { from, to }); }

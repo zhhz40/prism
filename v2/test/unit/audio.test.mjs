@@ -1,0 +1,165 @@
+// Sound engine logic that needs no AudioContext: import safety, the id table, world positioning and the announcer
+// queue. Everything that makes a noise is measured in a browser by test/e2e/audio.cjs.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { Sound } from '../../src/audio/audio.js';
+import { bus } from '../../src/core/bus.js';
+import { G, resetSelf } from '../../src/core/state.js';
+import { LINES, STREAKS } from '../../src/core/const.js';
+
+const lab = Sound.lab;
+const SPEC_IDS = ('shot_pulse shot_scatter shot_longshot shot_volt dry reload swap hit hit_head kill hurt shield_on shield_break throw flash boom '
+  + 'rocket turret_place turret_fire strike_siren strike_fall drop pickup zone_cap zone_lost beep go ui_tap ui_back level_up step whiz heartbeat '
+  + 'respawn win lose').split(' ');
+const EVENTS = {
+  phase: { from: 'countdown', to: 'play' }, cfg: { key: 'vol', value: 0.5 }, pause: { on: true },
+  shot: { by: 'b1', w: 'pulse', o: [3, 1.5, 0], d: [-1, 0, 0], len: 30, pellet: 0, mine: false, hit: null },
+  hitconfirm: { to: 'b1', zone: 'head', dmg: 30, kill: true, head: true },
+  damage: { to: 'me', by: 'b1', amt: 12, src: 'pulse', zone: 'body', hp: 70, absorbed: 0, me: true, mine: false, fromYaw: 90 },
+  kill: { by: 'me', to: 'b1', src: 'pulse', head: false, streak: 2, assists: [], first: true, mine: true, me: false },
+  streak: { n: 2, label: 'Double', line: 'double' }, spawn: { id: 'me', x: 0, z: 0, yaw: 0, me: true },
+  reload: { by: 'me', w: 'pulse', dur: 1.7, mine: true }, swap: { by: 'me', w: 'volt', mine: true }, dry: {},
+  gadget: { by: 'me', g: 'strike', from: [0, 1, 0], to: [5, 0, 5], dur: 3, mine: true }, boom: { kind: 'nade', p: [4, 0, 4], r: 5 },
+  blind: { id: 'me', dur: 2.8, me: true }, turret: { op: 'fire', id: 't1', to: [1, 1, 1], hit: null },
+  drop: { op: 'land', id: 'd1', kind: 'energy', x: 3, z: 3, eta: 0, by: null, me: false }, zone: { op: 'cap', team: 1, x: 0, z: 0, mine: true },
+  wave: { n: 2, count: 6 }, say: { line: 'first', text: 'First tag' }, energy: { amt: 1, why: 'time' },
+  result: { result: { mode: 'ffa', reason: 'time', winner: { team: 0, id: 'me', draw: false } } },
+};
+
+test('exports the 6.14 contract and survives every call without WebAudio', () => {
+  for (const m of ['init', 'unlock', 'update', 'play', 'say', 'music']) assert.equal(typeof Sound[m], 'function', m);
+  resetSelf(); G.meId = 'me';
+  Sound.init({}); Sound.init({});
+  Sound.unlock(); Sound.update(0.016, 1); Sound.play('hit'); Sound.play('boom', { x: 3, z: 4, vol: 0.5, rate: 1.2 });
+  Sound.play('no_such_id'); Sound.say('first'); Sound.say('nope'); Sound.music('menu'); Sound.update(0.016, 1.016);
+  const s = lab.state();
+  assert.equal(s.unlocked, false); assert.equal(s.state, 'none'); assert.equal(s.started, 0); assert.deepEqual(s.queue, []);
+});
+
+test('bus events are handled without an audio context, complete or empty', () => {
+  const seen = []; const orig = console.error; console.error = (...a) => seen.push(a.map(String).join(' '));
+  try {
+    for (const [name, data] of Object.entries(EVENTS)) { bus.emit(name, data); bus.emit(name, {}); }
+    for (const to of ['home', 'lobby', 'countdown', 'play', 'end']) bus.emit('phase', { from: 'home', to });
+    for (let i = 0; i < 30; i++) Sound.update(0.05, 2 + i * 0.05);
+  } finally { console.error = orig; }
+  assert.deepEqual(seen, []);
+});
+
+test('music() keeps the three names of the contract and treats anything else as none', () => {
+  Sound.music('match'); assert.equal(lab.state().musicWant, 'match');
+  Sound.music('menu'); assert.equal(lab.state().musicWant, 'menu');
+  Sound.music('disco'); assert.equal(lab.state().musicWant, 'none');
+  Sound.music('none'); assert.equal(lab.state().musicWant, 'none');
+});
+
+test('every id of SPEC 6.14 has a synthesized definition with sane voice settings', () => {
+  assert.deepEqual(lab.ids, SPEC_IDS);
+  for (const id of SPEC_IDS) {
+    const d = lab.defs[id];
+    assert.equal(typeof d.build, 'function', id);
+    assert.ok(d.pk <= -0.5 && d.pk >= -18, `${id} design peak ${d.pk}`);
+    assert.ok(d.g > 0.05 && d.g < 4, `${id} gain ${d.g}`);
+    assert.ok(d.dur >= 0.05 && d.dur <= 3.1, `${id} dur ${d.dur}`);
+    assert.ok(d.cool >= 0.03 && d.poly >= 1 && d.poly <= 4 && d.prio >= 0 && d.prio <= 3, `${id} voice settings`);
+  }
+  assert.equal(lab.defs.reload.len({ dur: 2.6 }), 2.74);
+  assert.deepEqual(Object.keys(lab.music), ['menu', 'match']);
+});
+
+test('spatial: pan follows the bearing relative to my yaw', () => {
+  const sp = (lyaw, sx, sz) => lab.spatial(0, 0, lyaw, sx, sz, 9, {});
+  assert.ok(sp(0, 8, 0).pan > 0.85, 'east of a north-facing listener is right');
+  assert.ok(sp(0, -8, 0).pan < -0.85, 'west is left');
+  assert.ok(Math.abs(sp(0, 0, -8).pan) < 1e-9, 'north is centre');
+  assert.ok(Math.abs(sp(0, 0, 8).pan) < 1e-9, 'directly behind is centre');
+  assert.ok(sp(90, 0, -8).pan < -0.85, 'north of an east-facing listener is left');
+  assert.ok(sp(180, 8, 0).pan < -0.85, 'east of a south-facing listener is left');
+  assert.equal(sp(0, 0, 0).pan, 0);
+  assert.ok(Math.abs(sp(0, 0.3, 0).pan) < 0.2, 'a source on top of me is not thrown to one side');
+  for (let a = 0; a < 360; a += 15) { const p = sp(a, 20, -7).pan; assert.ok(p >= -0.92 && p <= 0.92, `pan range at yaw ${a}`); }
+});
+
+test('spatial: distance attenuates, darkens and adds reverb; behind is duller than in front', () => {
+  let prev = lab.spatial(0, 0, 0, 0, -0.5, 9, {});
+  assert.ok(prev.gain > 0.97);
+  for (const d of [2, 5, 9, 15, 25, 40, 60, 80]) {
+    const s = lab.spatial(0, 0, 0, 0, -d, 9, {});
+    assert.ok(s.gain < prev.gain && s.lp <= prev.lp && s.wet >= prev.wet, `monotonic at ${d} m`);
+    assert.equal(Math.round(s.dist * 1000), d * 1000);
+    prev = s;
+  }
+  assert.ok(Math.abs(lab.spatial(0, 0, 0, 0, -9, 9, {}).gain - 0.5) < 1e-9, 'half level at the reference distance');
+  assert.ok(lab.spatial(0, 0, 0, 0, -16, 16, {}).gain > lab.spatial(0, 0, 0, 0, -16, 9, {}).gain, 'a larger reference carries further');
+  const front = lab.spatial(0, 0, 0, 0, -10, 9, {}), back = lab.spatial(0, 0, 0, 0, 10, 9, {});
+  assert.ok(Math.abs(back.gain / front.gain - 0.8) < 1e-9 && Math.abs(back.lp / front.lp - 0.6) < 1e-9);
+  const far = lab.spatial(0, 0, 0, 0, 200, 9, {});
+  assert.ok(far.lp === 900 && far.wet === 0.55 && far.gain > 0 && far.gain < 0.02);
+});
+
+test('announcer: one line at a time, in order, with a gap', () => {
+  const a = lab.announcer();
+  assert.equal(a.next(0), null);
+  assert.ok(a.push('zone_ours', 10)); assert.ok(a.push('drop', 10.1));
+  assert.equal(a.next(10.1), 'zone_ours'); a.hold(10.1, 0.8);
+  assert.equal(a.next(10.5), null, 'still speaking');
+  assert.equal(a.next(10.9), null, 'still speaking (0.8 s line)');
+  assert.equal(a.next(11.01), null, 'inside the 0.12 s gap');
+  assert.equal(a.next(11.03), 'drop');
+  assert.equal(a.next(11.03), null);
+});
+
+test('announcer: lines that waited more than 2.5 s are dropped, countdown lines much sooner', () => {
+  const a = lab.announcer();
+  a.push('wave_clear', 0); assert.equal(a.next(0), 'wave_clear'); a.hold(0, 3.2);
+  a.push('drop', 0.1); a.push('zone_move', 1.5);
+  assert.equal(a.next(2.0), null);
+  assert.equal(a.next(3.4), 'zone_move', 'drop waited 3.3 s and is gone, zone_move waited 1.9 s');
+  assert.equal(a.q.length, 0);
+  const b = lab.announcer();
+  b.push('zone_ours', 0); assert.equal(b.next(0), 'zone_ours'); b.hold(0, 0.9);
+  b.push('three', 0.1); b.push('turret_up', 0.2);
+  assert.equal(b.next(1.05), 'turret_up', 'a countdown number is worthless 0.95 s late');
+  const c = lab.announcer();
+  c.push('first', 0); assert.equal(c.next(2.4), 'first'); c.push('payback', 3); assert.equal(c.next(5.6), null);
+});
+
+test('announcer: result lines beat streak lines beat the rest; equal priority keeps arrival order', () => {
+  const a = lab.announcer();
+  for (const [line, t] of [['zone_ours', 0], ['drop', 0.01], ['double', 0.02], ['win', 0.03], ['triple', 0.04]]) assert.ok(a.push(line, t));
+  const order = []; let now = 0.05;
+  for (let i = 0; i < 5; i++) { order.push(a.next(now)); a.hold(now, 0.3); now += 0.43; }
+  assert.deepEqual(order, ['win', 'double', 'triple', 'zone_ours', 'drop']);
+  for (const s of STREAKS) assert.ok(LINES[s.line], 'streak line exists: ' + s.line);
+});
+
+test('announcer: the same line twice within 1.5 s is said once; the queue is bounded and keeps the important lines', () => {
+  const a = lab.announcer();
+  assert.ok(a.push('double', 0)); assert.equal(a.push('double', 0.4), false); assert.equal(a.push('double', 1.4), false);
+  assert.ok(a.push('double', 3.1), 'later it may be said again');
+  const b = lab.announcer(), plain = ['zone_ours', 'zone_lost', 'zone_move', 'drop', 'strike_in', 'turret_up'];
+  for (const line of plain) assert.ok(b.push(line, 0));
+  assert.equal(b.q.length, 6);
+  assert.ok(b.push('wave', 0.1), 'a newer plain line replaces an older one');
+  assert.equal(b.q.length, 6);
+  assert.ok(b.push('rampage', 0.1)); assert.ok(b.push('win', 0.1));
+  assert.equal(b.q.length, 6);
+  assert.equal(b.next(0.2), 'win'); b.hold(0.2, 0.1); assert.equal(b.next(0.5), 'rampage');
+  const c = lab.announcer();
+  for (const line of ['win', 'lose', 'draw', 'double', 'triple', 'rampage']) c.push(line, 0);
+  assert.equal(c.push('drop', 0.1), false, 'a plain line cannot push out priority lines');
+  c.clear(); assert.equal(c.q.length, 0); assert.equal(c.next(1), null);
+});
+
+test('announcer: wait() keeps the voice back without cutting into a line being spoken', () => {
+  const a = lab.announcer();
+  a.wait(10.45); a.push('win', 10);
+  assert.equal(a.next(10.2), null); assert.equal(a.next(10.44), null); assert.equal(a.next(10.46), 'win');
+  a.hold(10.46, 2); a.wait(11); a.push('drop', 11.5);
+  assert.equal(a.next(12.5), null, 'the 2 s line still holds the voice'); assert.equal(a.next(12.6), 'drop');
+});
+
+test('announcer accepts every LINES key', () => {
+  const a = lab.announcer(); let now = 0;
+  for (const line of Object.keys(LINES)) { assert.ok(a.push(line, now), line); assert.equal(a.next(now), line); a.hold(now, 0.2); now += 0.5; }
+});
