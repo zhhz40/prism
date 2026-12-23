@@ -2,6 +2,9 @@
 // Two instanced meshes draw everything: one premultiplied-alpha particle batch (a particle can go from additive fire
 // to occluding smoke inside a single draw call) and one batch of pixel-sized digits. One pooled PointLight.
 // Nothing allocates per frame: particles live in flat Float32Array pools and are written into one instance buffer.
+// SPEC 13.20: a shot leaves a line from the muzzle to where it lands, a rig that is hit gets a ring, a shot that lands
+// on nothing ends in a puff, a rig going down throws debris and smoke; smoke, dust and debris take the room's light
+// (R.camLight). On a real person in the real world nothing is drawn where the shot lands.
 import { WEAPONS, TEAM, HOSTILE, FRIENDLY, EYE, BEAMS, BOSSES, PERKS } from '../core/const.js';
 import { clamp, DEG, makeRng, located } from '../core/util.js';
 import { Lock } from './lock.js';
@@ -23,12 +26,13 @@ const SOFT = {                   // soft limits per quality level (0 low, 1 mid,
 const TRACER_MAX = 72, NUM_MAX = 20, DIGITS_MAX = NUM_MAX * 4;
 const BOLT = 0, BEAM = 1, ZAP = 2;
 /** Per weapon tracer look. speed m/s, bolt = hot streak length m, trail = seconds the coloured wake stays behind
- *  the head, core/halo widths m, glow = head sprite size m, linger = beam fade time s, hit = impact scale. */
+ *  the head, core/halo widths m, glow = head sprite size m, linger = beam fade time s, hit = impact scale,
+ *  after = seconds the line between the muzzle and the bolt stays, line = its width m (SPEC 13.20). */
 const TRACER = {
-  pulse:    { style: BOLT, speed: 220, bolt: 3.0, trail: 0.05,  core: 0.055, halo: 0.34, glow: 0.62, linger: 0, hit: 1 },
-  scatter:  { style: BOLT, speed: 200, bolt: 1.1, trail: 0.03,  core: 0.03,  halo: 0.17, glow: 0.3,  linger: 0, hit: 0.62 },
-  longshot: { style: BEAM, speed: 900, bolt: 0,   trail: 0,     core: 0.09,  halo: 0.5,  glow: 0.9,  linger: 0.55, hit: 1.45 },
-  volt:     { style: ZAP,  speed: 240, bolt: 1.9, trail: 0.036, core: 0.045, halo: 0.22, glow: 0.4,  linger: 0, hit: 0.8 },
+  pulse:    { style: BOLT, speed: 220, bolt: 3.0, trail: 0.05,  core: 0.055, halo: 0.34, glow: 0.62, linger: 0, hit: 1,    after: 0.15, line: 0.15 },
+  scatter:  { style: BOLT, speed: 200, bolt: 1.1, trail: 0.03,  core: 0.03,  halo: 0.17, glow: 0.3,  linger: 0, hit: 0.62, after: 0.12, line: 0.085 },
+  longshot: { style: BEAM, speed: 900, bolt: 0,   trail: 0,     core: 0.09,  halo: 0.5,  glow: 0.9,  linger: 0.6, hit: 1.45, after: 0, line: 0 },
+  volt:     { style: ZAP,  speed: 240, bolt: 1.9, trail: 0.036, core: 0.045, halo: 0.22, glow: 0.4,  linger: 0, hit: 0.8,  after: 0.13, line: 0.12 },
 };
 const TINT = { turret: [1, 0.86, 0.5] };
 const TURRET_GUN_Y = 0.95, TURRET_BOLT_SPEED = 170;      // where Props' turret bolt leaves and how fast it flies
@@ -213,6 +217,14 @@ function buildAtlas(THREE) {
     const along = Math.pow(1 - v, 1.25) * smooth(0, 0.04, v);
     glowish(across(x, 0.55) * along * st, across(x, 0.16) * along);
   });
+  const CHIP = [0.25, 0.8, 1.5, 0.52, 2.65, 0.86, 3.9, 0.58, 5.15, 0.74];   // a chip of casing: five straight edges (angle, reach)
+  add('shard', 64, 64, (x, y) => {                   // flat facets with one lit, the rim glows while it is hot
+    let inside = 9;
+    for (let k = 0; k < CHIP.length; k += 2) inside = Math.min(inside, (CHIP[k + 1] - x * Math.cos(CHIP[k]) - y * Math.sin(CHIP[k])) / 0.1);
+    if (inside <= 0) return;
+    const cov = sat(inside), facet = x * 0.55 - y * 0.8 > 0.08 ? 0.5 : 0.92;
+    o[0] = facet * (0.82 + 0.18 * noise(x * 6 + 3, y * 6 + 8)) * cov; o[1] = Math.pow(sat(1 - inside * 0.22), 2) * cov; o[3] = cov;
+  });
 
   RECT = new Float32Array(rects);
   const tex = new THREE.DataTexture(data, AW, AH, THREE.RGBAFormat, THREE.UnsignedByteType);
@@ -277,6 +289,9 @@ const RAMP_KEYS = {
            [0.7, 0.085, 0.078, 0.072, 0.45, 0, 0], [1, 0.07, 0.066, 0.06, 0, 0, 0]],
   smoke:  [[0,   1, 1, 1,          0,   0,   0], [0.14, 1, 1, 1, 1, 0, 0], [0.55, 1, 1, 1, 0.62, 0, 0], [1, 1, 1, 1, 0, 0, 0]],
   decal:  [[0,   1, 1, 1,          1,   0,   0], [0.82, 1, 1, 1, 1, 0, 0], [1, 1, 1, 1, 0, 0, 0]],
+  // debris: leaves glowing hot, cools to dull casing that takes the room's light, gone at the end
+  chip:   [[0,   1, 0.82, 0.52,    1,   0.6, 1.3], [0.06, 1, 0.56, 0.24, 1, 0.4, 0.9], [0.16, 0.42, 0.33, 0.28, 1, 0, 0.35],
+           [0.4, 0.27, 0.26, 0.26, 1, 0, 0.05], [0.8, 0.24, 0.24, 0.24, 1, 0, 0], [1, 0.22, 0.22, 0.22, 0, 0, 0]],
 };
 function bakeRamps() {
   const names = Object.keys(RAMP_KEYS);
@@ -348,6 +363,7 @@ void main() {
 const FRAG = `
 uniform sampler2D uMap;
 uniform vec2 uOcc;     // x: how much additive sprites also cover what is behind them (AR, bright camera image); y: core tint
+uniform vec3 uLit;     // the room's light on what is not light itself: smoke, dust, debris, scorch (SPEC 13.20)
 #ifdef USE_FOG
 uniform vec3 fogColor;
 #ifdef FOG_EXP2
@@ -366,7 +382,7 @@ void main() {
   float op = vColor.a * vFx.z;
   if (vGround.y > 0.0) op *= clamp(vGround.x / vGround.y, 0.0, 1.0);
   vec3 hot = mix(vec3(1.0), vColor.rgb, uOcc.y);
-  vec3 col = (vColor.rgb * t.r + hot * (t.g * vFx.y)) * op;
+  vec3 col = (vColor.rgb * mix(uLit, vec3(1.0), vFx.x) * t.r + hot * (t.g * vFx.y)) * op;
   float cov = t.a * op;                                   // additive light never hides more than it adds
   float a = cov * (1.0 - vFx.x) + min(cov, max(col.r, max(col.g, col.b))) * uOcc.x * vFx.x;
   #ifdef USE_FOG
@@ -482,7 +498,7 @@ function stepPool(pool) {
     const bounce = d[o + BOUNCE];
     if (bounce > 0 && d[o + PY] < 0.03 && d[o + VY] < 0) {
       d[o + PY] = 0.03; d[o + VY] *= -bounce; d[o + VX] *= 0.62; d[o + VZ] *= 0.62;
-      if (d[o + VY] < 0.5) { d[o + BOUNCE] = 0; d[o + VY] = 0; d[o + GRAV] = 0; d[o + DRAG] = 6; }
+      if (d[o + VY] < 0.5) { d[o + BOUNCE] = 0; d[o + VY] = 0; d[o + GRAV] = 0; d[o + DRAG] = 6; d[o + SPIN] = 0; }
     }
   }
 }
@@ -595,6 +611,8 @@ function addTracer(look, c, sx, sy, sz, dx, dy, dz, len, mine) {
   t.x = sx; t.y = sy; t.z = sz; t.dx = dx; t.dy = dy; t.dz = dz; t.len = len; t.head = 0; t.age = 0;
   t.style = look.style; t.speed = look.speed; t.bolt = look.bolt; t.trail = look.trail; t.linger = look.linger;
   t.core = look.core * ar; t.halo = look.halo * (S.ar ? 1.12 : 1); t.glow = look.glow * ar; t.c = c;
+  // the line a bolt leaves: mine at every quality, other shooters' only above the lowest
+  t.after = mine || S.q > 0 ? look.after : 0; t.line = look.line * (S.ar ? 1.3 : 1);
 }
 // Rows of a tracer are staged in LAY and written by one loop, so no float ever travels through a function call.
 // Per layer: from, to (metres along the bolt), width, sprite, tint gain, alpha, hot, min px, additive, flags.
@@ -612,10 +630,31 @@ function flushLayers(t, out, n, end) {
   }
   return n;
 }
+/** The line a bolt leaves between the muzzle and where it has got to (SPEC 13.20): a thin glowing thread, white-hot in
+ *  the middle, that fades in t.after seconds - what makes a shot across a room visible at all, the bolt itself being
+ *  there for one frame. Volt's is overlaid with jagged arcs that jump every frame. */
+function writeAfter(t, out, n) {
+  const f = 1 - t.age / t.after, b = Math.min(t.head, t.len), a = Math.min(b * 0.1, 0.05);
+  if (f <= 0 || b - a < 0.05) return n;
+  const L = LAY, fade = Math.pow(f, 1.2), k = t.k > 1 ? 1 : 0.8, px = 2.6 * t.k;
+  let o = 0;
+  if (S.ar && S.q > 0) {                                    // a dark casing: the thread reads on a bright camera picture
+    L[o] = a; L[o + 1] = b; L[o + 2] = t.line * 1.5; L[o + 3] = SPR.line; L[o + 4] = 0.05; L[o + 5] = 0.6 * f; L[o + 6] = 0; L[o + 7] = px * 1.7; L[o + 8] = 0; L[o + 9] = 0; o += LW;
+  }
+  L[o] = a; L[o + 1] = b; L[o + 2] = t.line; L[o + 3] = SPR.line; L[o + 4] = 1; L[o + 5] = 0.95 * fade * k; L[o + 6] = 1.8; L[o + 7] = px; L[o + 8] = 1; L[o + 9] = 0; o += LW;
+  if (t.style === ZAP && S.q > 0) {
+    const segs = clamp(Math.ceil((b - a) / 1.3), 1, 4), step = (b - a) / segs, fl = fade * (0.6 + 0.4 * rng());
+    for (let i = 0; i < segs; i++) {
+      L[o] = a + step * i; L[o + 1] = a + step * (i + 1); L[o + 2] = t.core * 3.4; L[o + 3] = SPR.zap; L[o + 4] = 1; L[o + 5] = fl; L[o + 6] = 1.5; L[o + 7] = 4.5 * t.k; L[o + 8] = 1; L[o + 9] = rng() < 0.5 ? L_FLIP : 0; o += LW;
+    }
+  }
+  return flushLayers(t, out, n, o);
+}
 function writeBolt(t, out, n) {
   const L = LAY, b = Math.min(t.head, t.len), zap = t.style === ZAP, flick = zap ? 0.75 + 0.5 * rng() : 1;
   const a = Math.min(b, Math.max(0, t.head - t.trail * t.speed)), a2 = Math.max(0, t.head - t.bolt);
   let o = 0;
+  if (t.after > 0) n = writeAfter(t, out, n);
   if (b - a > 0.02) {
     if (S.ar) {                                             // dark underlay: the bolt reads on a bright camera image
       L[o] = a; L[o + 1] = b; L[o + 2] = t.halo * 1.25; L[o + 3] = SPR.trail; L[o + 4] = 0.1; L[o + 5] = 0.55; L[o + 6] = 0; L[o + 7] = 6; L[o + 8] = 0; L[o + 9] = 0; o += LW;
@@ -635,15 +674,15 @@ function writeBolt(t, out, n) {
   return flushLayers(t, out, n, o);
 }
 function writeBeam(t, out, n) {
-  const L = LAY, b = Math.min(t.head, t.len), k = sat(t.age / t.linger), a = Math.min(b * 0.5, 0.6);
+  const L = LAY, b = Math.min(t.head, t.len), k = sat(t.age / t.linger), a = Math.min(b * 0.1, 0.12);
   if (b - a < 0.05) return n;
   let o = 0;
   if (S.ar) {
     L[o] = a; L[o + 1] = b; L[o + 2] = t.halo * 0.8; L[o + 3] = SPR.line; L[o + 4] = 0.1; L[o + 5] = Math.pow(1 - k, 2) * 0.55; L[o + 6] = 0; L[o + 7] = 6; L[o + 8] = 0; L[o + 9] = 0; o += LW;
     L[o] = a; L[o + 1] = b; L[o + 2] = t.core * 2.6; L[o + 3] = SPR.line; L[o + 4] = 0.05; L[o + 5] = Math.pow(1 - k, 2) * 0.8; L[o + 6] = 0; L[o + 7] = 5.5; L[o + 8] = 0; L[o + 9] = 0; o += LW;
   }
-  L[o] = a; L[o + 1] = b; L[o + 2] = t.halo * (0.7 + 0.5 * k); L[o + 3] = SPR.line; L[o + 4] = 1; L[o + 5] = Math.pow(1 - k, 1.5) * 0.85; L[o + 6] = 0; L[o + 7] = 5; L[o + 8] = 1; L[o + 9] = 0; o += LW;
-  L[o] = a; L[o + 1] = b; L[o + 2] = t.core * (1 - 0.65 * k); L[o + 3] = SPR.line; L[o + 4] = 1; L[o + 5] = Math.pow(1 - k, 2.4); L[o + 6] = 1.6; L[o + 7] = 2.2; L[o + 8] = 1; L[o + 9] = 0; o += LW;
+  L[o] = a; L[o + 1] = b; L[o + 2] = t.halo * (0.7 + 0.5 * k); L[o + 3] = SPR.line; L[o + 4] = 1; L[o + 5] = Math.pow(1 - k, 1.2) * 0.9; L[o + 6] = 0; L[o + 7] = 6 * t.k; L[o + 8] = 1; L[o + 9] = 0; o += LW;
+  L[o] = a; L[o + 1] = b; L[o + 2] = t.core * (1 - 0.65 * k); L[o + 3] = SPR.line; L[o + 4] = 1; L[o + 5] = Math.pow(1 - k, 1.8); L[o + 6] = 1.6; L[o + 7] = 2.8 * t.k; L[o + 8] = 1; L[o + 9] = 0; o += LW;
   if (t.head < t.len) {
     L[o] = b; L[o + 1] = b; L[o + 2] = t.glow; L[o + 3] = SPR.glow; L[o + 4] = 1; L[o + 5] = 1; L[o + 6] = 1.2; L[o + 7] = 0; L[o + 8] = 1; L[o + 9] = L_BILL; o += LW;
   }
@@ -655,7 +694,7 @@ function stepTracers(out, n) {
   while (i < trN) {
     const t = TRC[i];
     t.age += dt; t.head += t.speed * dt;
-    const done = t.style === BEAM ? t.age >= t.linger : t.head - t.trail * t.speed >= t.len;
+    const done = t.style === BEAM ? t.age >= t.linger : t.head - t.trail * t.speed >= t.len && t.age >= t.after;
     if (done) { trN--; TRC[i] = TRC[trN]; TRC[trN] = t; continue; }
     n = t.style === BEAM ? writeBeam(t, out, n) : writeBolt(t, out, n);
     i++;
@@ -763,8 +802,11 @@ function splashPlayer(x, y, z, ix, iy, iz, c, head, delay, k) {
   backing(x, y, z, 1.25 * m, 0.24, delay);
   let o = emit(g, SPR.splash, RAMP.flash, x, y, z, head ? 0.2 : 0.15, 0.34 * m, 1.05 * m);
   tint(d, o, c, 1.2); d[o + ROT] = rng() * TAU; d[o + GROW] = 2.6; d[o + HOTK] = head ? 1.6 : 1.2; d[o + AGE] = -delay;
-  o = emit(g, SPR.glow, RAMP.fade, x, y, z, 0.22, 0.85 * m, 0.5 * m);
-  tint(d, o, c); d[o + ALPHA] = 0.8; d[o + AGE] = -delay;
+  if (S.q > 0) {
+    o = emit(g, SPR.glow, RAMP.fade, x, y, z, 0.22, 0.85 * m, 0.5 * m);
+    tint(d, o, c); d[o + ALPHA] = 0.8; d[o + AGE] = -delay;
+  }
+  hitRing(x, y, z, c, m, delay);
   sparks(g, many((head ? 12 : 7) * k), RAMP.tspark, x, y, z, -ix, -iy, -iz, 1.25, 2, 7.5 * Math.sqrt(m), 0.16, 0.38, 0.032, c, 1.1, delay, 3, 0);
   if (!head) return;
   o = emit(g, SPR.ring, RAMP.ring, x, y, z, 0.24, 0.2 * m, 0.8 * m);
@@ -773,6 +815,52 @@ function splashPlayer(x, y, z, ix, iy, iz, c, head, delay, k) {
   o = emit(g, SPR.flare, RAMP.flash, x, y, z, 0.13, 1.15 * m, 0.55 * m);
   tint(d, o, A, 1.2); d[o + ROT] = rng() * TAU; d[o + HOTK] = 1.6; d[o + AGE] = -delay;
 }
+
+/** A hit on a rig or a drawn body "pops": a ring opens where the shot lands (SPEC 13.20). At the lowest quality it takes
+ *  the place of the splash's soft glow, so a hit costs what it did. */
+function hitRing(x, y, z, c, k, delay) {
+  const dx = x - RING[1], dy = y - RING[2], dz = z - RING[3];
+  if (S.time - RING[0] < 0.04 && dx * dx + dy * dy + dz * dz < 1) return;     // the pellets of one blast share a ring
+  RING[0] = S.time; RING[1] = x; RING[2] = y; RING[3] = z;
+  const g = P.glow, d = g.d, o = emit(g, SPR.ring, RAMP.ring, x, y, z, 0.22, 0.14 * k, (S.ar ? 1.15 : 1) * Math.max(k, 0.8));
+  A[0] = lerp3(1, c[0], 0.6); A[1] = lerp3(1, c[1], 0.6); A[2] = lerp3(1, c[2], 0.6);
+  tint(d, o, A, 1.25); d[o + GROW] = 2.2; d[o + HOTK] = 1.3; d[o + AGE] = -delay;
+}
+/** A shot that lands on nothing: a small puff where it runs out, bigger the further away, so it can be seen at all. */
+function fizzle(x, y, z, dist, c, k, delay) {
+  const g = P.glow, d = g.d, m = k * clamp(dist * 0.05, 0.45, 2.2);
+  let o = emit(g, SPR.glow, RAMP.fade, x, y, z, 0.24, 0.62 * m, 0.25 * m);
+  tint(d, o, c); d[o + ALPHA] = 0.85; d[o + HOTK] = 0.9; d[o + AGE] = -delay;
+  if (S.q === 0) return;
+  const s = P.smoke, sd = s.d;
+  o = emit(s, rng() < 0.5 ? SPR.smokeA : SPR.smokeB, RAMP.smoke, x, y, z, rnd(0.5, 0.8), 0.22 * m, rnd(0.7, 0.95) * m);
+  vel(sd, o, rnd(-0.2, 0.2) * m, rnd(0.15, 0.5) * m, rnd(-0.2, 0.2) * m);
+  sd[o + DRAG] = 2; sd[o + GROW] = 2; sd[o + ROT] = rng() * TAU; sd[o + SPIN] = rnd(-1, 1); sd[o + ALPHA] = 0.26; sd[o + AGE] = -delay; tint(sd, o, WISP);
+}
+/** Debris: n chips of casing thrown out from (x, y0..y1, z), tumbling, bouncing, cooling (ramp 'chip'). */
+function debris(n, x, y0, y1, z, c, size, speed, delay) {
+  const g = P.glow, d = g.d;
+  A[0] = lerp3(1, c[0], 0.3); A[1] = lerp3(1, c[1], 0.3); A[2] = lerp3(1, c[2], 0.3);
+  for (let i = 0; i < n; i++) {
+    randSphere(D);
+    const sz = size * rnd(0.6, 1.25), o = emit(g, SPR.shard, RAMP.chip, x + D[0] * 0.2, rnd(y0, y1), z + D[2] * 0.2, rnd(0.9, 1.5), sz, sz * 0.85);
+    vel(d, o, D[0] * rnd(0.45, 1) * speed, Math.abs(D[1]) * speed * 0.8 + 2, D[2] * rnd(0.45, 1) * speed);
+    d[o + GRAV] = 11; d[o + BOUNCE] = 0.42; d[o + DRAG] = 0.3; d[o + ROT] = rng() * TAU; d[o + SPIN] = rnd(-16, 16); d[o + ASPECT] = rnd(0.4, 1);
+    d[o + AGE] = -delay; tint(d, o, A);
+  }
+}
+/** Smoke that hangs for a moment where a rig came apart: n puffs between y0 and y1, rising slowly. */
+function wreckSmoke(n, x, y0, y1, z, size) {
+  const s = P.smoke, sd = s.d;
+  for (let i = 0; i < n; i++) {
+    const a = rng() * TAU, r = rnd(0, 0.3) * size;
+    const o = emit(s, i & 1 ? SPR.smokeA : SPR.smokeB, RAMP.smoke, x + Math.cos(a) * r, rnd(y0, y1), z + Math.sin(a) * r, rnd(1.1, 1.8), 0.5 * size, rnd(1.3, 1.8) * size);
+    vel(sd, o, Math.cos(a) * 0.5, rnd(0.5, 1.3), Math.sin(a) * 0.5);
+    sd[o + DRAG] = 1.4; sd[o + GRAV] = -0.5; sd[o + GROW] = 1.8; sd[o + ROT] = rng() * TAU; sd[o + SPIN] = rnd(-0.6, 0.6);
+    sd[o + AGE] = -rnd(0.04, 0.2); sd[o + ALPHA] = 0.5; sd[o + SOFTG] = 0.3 * size; tint(sd, o, WRECK);
+  }
+}
+const WRECK = [0.2, 0.19, 0.19], RING = new Float64Array([-9, 0, 0, 0]);       // RING: when and where the last hit ring opened
 
 function metalSparks(x, y, z, ix, iy, iz, c, k, delay) {
   const g = P.glow, d = g.d;
@@ -802,17 +890,26 @@ function killBurst(x, z, c, me) {
   if (me) { burstAway(x, z, c); return; }
   sparks(g, many(30), RAMP.tspark, x, y, z, 0, 1, 0, 1.7, 3, 11, 0.35, 0.95, 0.05, c, 1.15, 0, 9, 0.35);
   A[0] = lerp3(1, c[0], 0.4); A[1] = lerp3(1, c[1], 0.4); A[2] = lerp3(1, c[2], 0.4);
-  o = emit(g, SPR.glow, RAMP.flash, x, y, z, 0.18, 3.0, 1.7); tint(d, o, c, 1.15); d[o + HOTK] = 1.4;
-  o = emit(g, SPR.ring, RAMP.ring, x, y, z, 0.24, 0.5, 2.7); d[o + GROW] = 2.6; tint(d, o, A, 1.1);
-  o = emit(g, SPR.flare, RAMP.flash, x, y, z, 0.14, 3.4, 1.4); tint(d, o, A, 1.2); d[o + ROT] = rng() * TAU; d[o + HOTK] = 1.5;
-  let n = S.q > 0 ? 5 : 2;
+  backing(x, y, z, 3.2, 0.5, 0);
+  o = emit(g, SPR.glow, RAMP.flash, x, y, z, 0.24, 3.2, 1.7); tint(d, o, c, 1.15); d[o + HOTK] = 1.4;
+  o = emit(g, SPR.ring, RAMP.ring, x, y, z, 0.32, 0.5, 3.5); d[o + GROW] = 2.6; tint(d, o, A, 1.15); d[o + HOTK] = 1.2;
+  o = emit(g, SPR.flare, RAMP.flash, x, y, z, 0.16, 3.6, 1.5); tint(d, o, A, 1.2); d[o + ROT] = rng() * TAU; d[o + HOTK] = 1.5;
+  if (S.q > 0) {                                             // the white-hot heart of it: what reads from across a yard
+    o = emit(g, SPR.glow, RAMP.flash, x, y, z, 0.12, 1.3, 2.3); tint(d, o, HOT, 1.2); d[o + HOTK] = 2.4;
+  }
+  // debris and a moment of smoke (SPEC 13.20); at the lowest quality they take the place of the glowing dots and of
+  // one puff of the cloud, so a rig going down costs no more than it did
+  debris(S.q > 0 ? many(10) : 3, x, 0.7, 1.4, z, c, 0.13, 6, 0);
+  wreckSmoke(S.q > 0 ? 4 : 1, x, 0.7, 1.4, z, 1);
+  let n = S.q > 0 ? 5 : 1;
   for (let i = 0; i < n; i++) {                              // the body's charge lets go: a cloud of light that thins out
     randSphere(D);
     o = emit(g, i & 1 ? SPR.smokeA : SPR.smokeB, RAMP.fade, x + D[0] * 0.25, rnd(0.6, 1.5), z + D[2] * 0.25, rnd(0.4, 0.62), 0.7, rnd(1.5, 2.1));
     vel(d, o, D[0] * 1.6, rnd(0.4, 1.6), D[2] * 1.6); d[o + DRAG] = 2.2; d[o + GROW] = 2.2; d[o + ROT] = rng() * TAU; d[o + SPIN] = rnd(-1.2, 1.2);
     tint(d, o, c, 0.6); d[o + HOTK] = 0.35; d[o + ALPHA] = 0.85;
   }
-  n = many(8);
+  A[0] = lerp3(1, c[0], 0.4); A[1] = lerp3(1, c[1], 0.4); A[2] = lerp3(1, c[2], 0.4);
+  n = S.q > 0 ? many(6) : 0;
   for (let i = 0; i < n; i++) {                              // glowing fragments that arc out and bounce
     randSphere(D);
     o = emit(g, SPR.dot, RAMP.mote, x, rnd(0.7, 1.4), z, rnd(0.6, 1.1), rnd(0.1, 0.16), 0.05);
@@ -874,6 +971,9 @@ function bossBurst(x, z, c, k) {
     vel(d, o, Math.cos(a) * 0.5, rnd(2, 5), Math.sin(a) * 0.5); axis(d, o, M_AXIS, 0, 1, 0);
     d[o + STRETCH] = rnd(0.4, 0.8); d[o + DRAG] = 1.1; d[o + FLICK] = 0.3; d[o + MINPX] = 1.6; d[o + AGE] = -(end + rnd(0, 0.2)); tint(d, o, c, 1.1);
   }
+  debris(many(12), x, 0.7 * k, 1.5 * k, z, c, 0.2, 8, 0);
+  debris(many(12), x, 0.5 * k, 1.5 * k, z, c, 0.22, 9, end);
+  wreckSmoke(S.q > 0 ? 7 : 3, x, 0.6 * k, 1.6 * k, z, 1.6);
   if (!S.ar) dustRing(x, z, S.q > 0 ? 10 : 6, 4.2, 0.9 * k, 0.4);
   pulseLight(x, y, z, c, 4.2, 16, 0.55);
   shake(0.55, x, y, z, 6);
@@ -957,6 +1057,43 @@ function spawnBeam(x, z, c, me) {
   axis(d, o, M_PLANE, 0, 1, 0); tint(d, o, c); d[o + ALPHA] = 0.8;
   o = emit(g, SPR.glow, RAMP.flash, x, 1.1, z, 0.3, 2.0, 1.2); tint(d, o, c); d[o + ALPHA] = 0.6; d[o + SOFTG] = 0.3;
   pulseLight(x, 1.4, z, c, 2, 8, 0.5);
+}
+
+/** A boss arrives (SPEC 13.20): a ring closes in on the spot, a column of light a boss wide comes down, and where it
+ *  lands rings run out over the ground with a flash and sparks. k = the boss's size. */
+function bossArrive(x, z, c, k) {
+  const g = P.glow, d = g.d, land = 0.32, y = 1.1 * k;
+  let o;
+  A[0] = lerp3(1, c[0], 0.45); A[1] = lerp3(1, c[1], 0.45); A[2] = lerp3(1, c[2], 0.45);
+  backing(x, y, z, 4.5 * k, 1.1, 0);
+  o = emit(g, SPR.ring, RAMP.ring, x, 0.05, z, land + 0.1, 7 * k, 1.2 * k); axis(d, o, M_PLANE, 0, 1, 0); tint(d, o, c, 1.1);            // closing in
+  for (let i = 0; i < 2; i++) {                              // running out from where it lands
+    o = emit(g, SPR.ring, RAMP.ring, x, 0.05, z, 0.75 + 0.15 * i, 0.8 * k, (4.5 + 3 * i) * k);
+    axis(d, o, M_PLANE, 0, 1, 0); d[o + GROW] = 2.3; d[o + AGE] = -(land + 0.12 * i); tint(d, o, i ? A : c, 1.15);
+  }
+  o = emit(g, SPR.beam, RAMP.beam, x, 3.4 * k, z, 1.1, 1.7 * k, 0.5 * k); axis(d, o, M_AXIS, 0, 1, 0); d[o + STRETCH] = 6.8 * k; d[o + MINPX] = 3; tint(d, o, c, 1.1); d[o + HOTK] = 0.3;
+  o = emit(g, SPR.beam, RAMP.beam, x, 3.4 * k, z, 0.8, 0.4 * k, 0.06); axis(d, o, M_AXIS, 0, 1, 0); d[o + STRETCH] = 6.8 * k; d[o + MINPX] = 1.8; tint(d, o, A); d[o + HOTK] = 1.6;
+  o = emit(g, SPR.glow, RAMP.fade, x, 0.06, z, 1.1, 2.6 * k, 1.6 * k); axis(d, o, M_PLANE, 0, 1, 0); tint(d, o, c); d[o + ALPHA] = 0.85;
+  o = emit(g, SPR.glow, RAMP.flash, x, y, z, 0.3, 3.4 * k, 1.8 * k); tint(d, o, c, 1.2); d[o + HOTK] = 1.5; d[o + AGE] = -land;
+  o = emit(g, SPR.flare, RAMP.flash, x, y, z, 0.22, 4 * k, 1.6 * k); tint(d, o, A, 1.25); d[o + ROT] = rng() * TAU; d[o + HOTK] = 1.6; d[o + AGE] = -land;
+  o = emit(g, SPR.ring, RAMP.ring, x, y, z, 0.36, 0.6 * k, 3.2 * k); d[o + GROW] = 2.6; tint(d, o, A, 1.15); d[o + AGE] = -land;       // and one facing me
+  let n = many(34);
+  for (let i = 0; i < n; i++) {                              // light streaming down the column
+    const a = rng() * TAU, r = rnd(0.15, 0.6) * k;
+    o = emit(g, SPR.streak, RAMP.mote, x + Math.cos(a) * r, rnd(1.5, 4.2) * k, z + Math.sin(a) * r, rnd(0.4, 0.9), rnd(0.04, 0.07), 0.02);
+    vel(d, o, 0, -rnd(2.5, 6), 0); axis(d, o, M_AXIS, 0, 1, 0);
+    d[o + STRETCH] = rnd(0.3, 0.7); d[o + DRAG] = 0.6; d[o + FLICK] = 0.35; d[o + AGE] = -rng() * 0.3; d[o + MINPX] = 1.6; tint(d, o, c, 1.1);
+  }
+  n = many(26);
+  for (let i = 0; i < n; i++) {                              // sparks skating out over the ground where it lands
+    const a = (i + rng()) / n * TAU, ca = Math.cos(a), sa = Math.sin(a), sp = rnd(4, 9);
+    o = emit(g, SPR.streak, RAMP.tspark, x + ca * 0.4 * k, rnd(0.08, 0.5), z + sa * 0.4 * k, rnd(0.35, 0.8), rnd(0.045, 0.07), 0.02);
+    vel(d, o, ca * sp, rnd(0.2, 2.4), sa * sp); axis(d, o, M_VEL, ca, 0, sa);
+    d[o + ASPECT] = 2.2; d[o + STRETCH] = 0.04; d[o + GRAV] = 9; d[o + DRAG] = 1.6; d[o + BOUNCE] = 0.35; d[o + FLICK] = 0.25; d[o + AGE] = -land; tint(d, o, c, 1.15);
+  }
+  if (!S.ar) dustRing(x, z, S.q > 0 ? 9 : 5, 3.6, 0.8 * k, 0.36);
+  pulseLight(x, y, z, c, 3.2, 14, 0.7);
+  shake(0.3, x, y, z, 6);
 }
 
 function pickupSparkle(x, z, c) {
@@ -1353,12 +1490,31 @@ function onShot(e) {
   if (look.style === BEAM && L > 4 && S.q > 0) beamIons(sx, sy, sz, dx, dy, dz, L, c);
   const delay = L > 1.2 ? Math.min(L / look.speed, 0.45) : 0, k = look.hit;
   if (kind === 'player') {
-    splashPlayer(ex, ey, ez, dx, dy, dz, c, hit.zone === 'head', delay, k);
+    if (drawnBody(hit.id)) splashPlayer(ex, ey, ez, dx, dy, dz, c, hit.zone === 'head', delay, k);
     if (e.mine && hit.id != null) rememberHit(hit.id, ex, ey, ez);
   } else if (kind === 'turret') {
     metalSparks(ex, ey, ez, dx, dy, dz, c, k, delay);
     if (e.mine && hit.id != null) rememberHit(hit.id, ex, ey, ez);
   } else if (kind === 'world') impactWorld(ex, ey, ez, nx, ny, nz, dx, dy, dz, c, k, delay);
+  else if (L > 1.2 && (e.mine || S.q > 0)) fizzle(ex, ey, ez, L, c, k, delay);
+}
+/** Is whoever was hit something this game draws (a rig, a body on the range)? In the real world a real person is the
+ *  person in the camera picture: nothing is ever drawn on them where a shot lands or when they are tagged out - the
+ *  Hud's X and the number are all there is (SPEC 13.20). */
+function drawnBody(id) {
+  if (!S.ar) return true;
+  const p = id == null ? undefined : S.G.players.get(id);
+  return !!p && p.bot > 0;
+}
+/** Real world: does a real person other than me stand within 1.5 m of this spot? (A turret's event names a place, not a player.) */
+function personAt(x, z) {
+  if (!S.ar) return false;
+  for (const p of S.G.players.values()) {
+    if (p.bot > 0 || p.isMe || p.alive === false) continue;
+    const dx = (p.rx !== undefined ? p.rx : p.x) - x, dz = (p.rz !== undefined ? p.rz : p.z) - z;
+    if (dx * dx + dz * dz < 2.25) return true;
+  }
+  return false;
 }
 function rememberHit(id, x, y, z) {
   let h = lastHit.get(id);
@@ -1397,6 +1553,7 @@ function onKill(e) {
   if (e.mine) upgradeNumber(e.to, !!e.head, true);
   if (!p) { if (e.me && me) killBurst(me.x, me.z, FRIEND_C, true); return; }
   if (p.perk) return;                                       // an upgrade target is taken, not tagged out (SPEC 13.4)
+  if (!e.me && !drawnBody(e.to)) return;                    // a real person in the camera picture: no burst on them
   const x = p.rx !== undefined ? p.rx : p.x, z = p.rz !== undefined ? p.rz : p.z, boss = !e.me && own(BOSS_C, p.boss);
   if (boss) bossBurst(x, z, BOSS_C[p.boss], BOSS_K[p.boss]); else killBurst(x, z, colourOf(p), !!e.me);
 }
@@ -1426,6 +1583,7 @@ function onSpawn(e) {
   if (!S.ready || !e || typeof e.x !== 'number') return;
   const p = S.G.players.get(e.id);
   if (p && p.perk) return;                                  // an upgrade target shimmers in (see onPerk)
+  if (!e.me && p && own(BOSS_C, p.boss)) { bossArrive(e.x, e.z, BOSS_C[p.boss], BOSS_K[p.boss]); return; }
   spawnBeam(e.x, e.z, e.me ? (p && p.team ? TEAM_C[p.team] : ICE) : colourOf(p), !!e.me);
 }
 function onDrop(e) {
@@ -1447,7 +1605,7 @@ function onTurret(e) {
   if (e.op === 'fire' && e.hit) {
     let ok = vec3of(typeof e.to === 'string' ? null : e.to, B);
     if (!ok) { const p = G.players.get(e.to); if (p) { B[0] = p.rx !== undefined ? p.rx : p.x; B[1] = 1.1; B[2] = p.rz !== undefined ? p.rz : p.z; ok = true; } }
-    if (!ok) return;
+    if (!ok || (typeof e.to === 'string' ? !drawnBody(e.to) : personAt(B[0], B[2]))) return;
     let dx = B[0] - t.x, dy = B[1] - TURRET_GUN_Y, dz = B[2] - t.z;
     const L = Math.hypot(dx, dy, dz); if (L < 0.5) return;
     dx /= L; dy /= L; dz /= L;
@@ -1459,7 +1617,7 @@ function onTurret(e) {
 function clearAll() {
   P.decal.n = P.smoke.n = P.glow.n = 0; trN = 0;
   for (let i = 0; i < NUM_MAX; i++) NUMS[i].on = false;
-  lastHit.clear(); seenH.clear(); seenD.clear();
+  lastHit.clear(); seenH.clear(); seenD.clear(); RING[0] = -9;
   PEND.fill(null); PD[0] = 0;
   S.lightPeak = 0; S.light.intensity = 0;
   S.count = S.digits = 0; S.inst.instanceCount = 0; S.numInst.instanceCount = 0; S.mesh.visible = S.numMesh.visible = false;
@@ -1484,7 +1642,7 @@ function buildMeshes(THREE, R) {
   S.buf.setUsage(THREE.DynamicDrawUsage);
   S.inst = quadGeometry(THREE, S.buf, ['iPos', 'iAxis', 'iSize', 'iUv', 'iColor']);
   S.mat = new THREE.ShaderMaterial({ ...blend, vertexShader: VERT, fragmentShader: FRAG, fog: true, depthTest: true,
-    uniforms: { uMap: { value: ATLAS.tex }, uView: { value: new THREE.Vector2(844, 390) }, uOcc: { value: new THREE.Vector2(0, 0.3) },
+    uniforms: { uMap: { value: ATLAS.tex }, uView: { value: new THREE.Vector2(844, 390) }, uOcc: { value: new THREE.Vector2(0, 0.3) }, uLit: { value: new THREE.Vector3(1, 1, 1) },
       fogColor: { value: new THREE.Color(0) }, fogNear: { value: 1 }, fogFar: { value: 1000 }, fogDensity: { value: 0.0001 } } });
   S.mesh = new THREE.Mesh(S.inst, S.mat);
   S.numBuf = new THREE.InstancedInterleavedBuffer(new Float32Array(DIGITS_MAX * 16), 16, 1);
@@ -1514,7 +1672,11 @@ function syncEnv() {
     S.cam[0] = V1.x; S.cam[1] = V1.y; S.cam[2] = V1.z;
   } else if (G.self) { S.cam[0] = G.self.x; S.cam[1] = EYE; S.cam[2] = G.self.z; }
   S.mat.uniforms.uView.value.set(Math.max(1, View.w), Math.max(1, View.h));
-  S.mat.uniforms.uOcc.value.set(S.ar ? 0.75 : 0, S.ar ? 0.5 : 0.3);
+  // The room's light (Engine.camLight, real world only): what is not light itself takes its tint and the root of its
+  // level (smoke in a dark room is dim, not black); light covers more of a bright picture and less of a dark one.
+  const cl = S.ar ? R.camLight : null, lv = cl && cl.level > 0 ? +cl.level : 1, lk = Math.sqrt(lv);
+  S.mat.uniforms.uLit.value.set(lk * (cl && cl.r > 0 ? +cl.r : 1), lk * (cl && cl.g > 0 ? +cl.g : 1), lk * (cl && cl.b > 0 ? +cl.b : 1));
+  S.mat.uniforms.uOcc.value.set(S.ar ? clamp(0.45 + 0.3 * lv, 0.5, 0.95) : 0, S.ar ? 0.5 : 0.3);
   S.numMat.uniforms.uStyle.value.set(S.ar ? 1 : 0.9, S.ar ? 0.85 : 0.5, S.ar ? 0.03 : 0.1);
 }
 
@@ -1527,7 +1689,7 @@ export const Fx = {
     bakeRamps();
     ATLAS = buildAtlas(THREE);
     P.decal = makePool(CAP.decal, false); P.smoke = makePool(CAP.smoke, true); P.glow = makePool(CAP.glow, false);
-    for (let i = 0; i < TRACER_MAX; i++) TRC.push({ x: 0, y: 0, z: 0, dx: 0, dy: 0, dz: 1, len: 0, head: 0, age: 0, style: 0, speed: 0, bolt: 0, trail: 0, linger: 0, core: 0, halo: 0, glow: 0, k: 1, c: WHITE });
+    for (let i = 0; i < TRACER_MAX; i++) TRC.push({ x: 0, y: 0, z: 0, dx: 0, dy: 0, dz: 1, len: 0, head: 0, age: 0, style: 0, speed: 0, bolt: 0, trail: 0, linger: 0, core: 0, halo: 0, glow: 0, k: 1, after: 0, line: 0, c: WHITE });
     for (let i = 0; i < NUM_MAX; i++) NUMS.push({ on: false, id: null, val: 0, head: false, kill: false, t0: 0, age: 0, pop: 0, life: 1, lift: 0, shown: 0, x: 0, y: 0, z: 0, jx: 0, kind: 0, k: 1, follow: false, h: 0, h0: 0, rise: 0, top: 0, side: -1 });
     const mr = makeRng(0x0d057);
     for (let i = 0; i < MOTE.length; i++) MOTE[i] = mr();
@@ -1570,5 +1732,5 @@ export const Fx = {
     return S.ready ? { instances: S.count, digits: S.digits, decals: P.decal.n, smoke: P.smoke.n, glow: P.glow.n, tracers: trN,
       drawCalls: (S.mesh.visible ? 1 : 0) + (S.numMesh.visible ? 1 : 0), triangles: (S.count + S.digits) * 2, quality: S.q, ar: S.ar } : null;
   },
-  _debug: { S, P, SPR, atlas: () => ATLAS, AW, AH, F: { PX, PY, PZ, AGE, S1, TR, TG, TBL, SPRITE, STRIDE } },
+  _debug: { S, P, SPR, atlas: () => ATLAS, rect: () => RECT, AW, AH, F: { PX, PY, PZ, AGE, S0, S1, TR, TG, TBL, SPRITE, STRIDE } },
 };

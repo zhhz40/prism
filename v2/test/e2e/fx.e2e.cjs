@@ -271,6 +271,103 @@ async function sampleAllocations(page, run) {
     for (const n of ['boss_down', 'boss_down_end', 'boss_down_q0', 'boss_numbers', 'perk_take', 'perk_offer', 'ar_boss_down', 'ar_perk_take', 'ar_perk_offer']) { const i = await step(n); lsSteps.push(`${n} ${i.fxCalls}/${i.fxTriangles}`); if (i.fxCalls > 2) lsSteps.push('TOO MANY'); }
     check('Last Stand steps render within 2 draw calls', !lsSteps.includes('TOO MANY'), lsSteps.join(', '));
 
+    // --- shots, hits and tags, as they have to read at room distances (SPEC 13.20) ---------------------------------------
+    const sh = await ev(() => {
+      const { Fx, G, bus, tick, reset, place, addPlayer, addBoss, fire, confirm, R, C } = window.__fx, out = {}, { S, P, SPR, F } = Fx._debug, RECT = Fx._debug.rect();
+      const isSprite = (a, o, name) => { const r = SPR[name] * 4; return Math.abs(Math.abs(a[o + 14]) - RECT[r + 2]) < 1e-6 && Math.abs(a[o + 13] - RECT[r + 1]) < 1e-6 && (Math.abs(a[o + 12] - RECT[r]) < 1e-6 || Math.abs(a[o + 12] - RECT[r] - RECT[r + 2]) < 1e-6); };
+      /** The longest glowing ribbon of an even-bodied beam sprite drawn this frame: [length in m, alpha]. */
+      const line = () => {
+        const a = S.buf.array; let len = 0, alpha = 0;
+        for (let i = 0; i < S.count; i++) { const o = i * 20; if (a[o + 7] === 1 && a[o + 10] > 0.5 && (isSprite(a, o, 'line') || isSprite(a, o, 'zap')) && a[o + 9] > len) { len = a[o + 9]; alpha = a[o + 19]; } }
+        return [len, alpha];
+      };
+      /** Live particles of a pool: all, or one sprite, or those within r of a point. */
+      const live = (pool, sprite, at, r) => {
+        const d = pool.d; let n = 0;
+        for (let i = 0; i < pool.n; i++) { const o = i * F.STRIDE; if (d[o + F.AGE] < 0 || (sprite != null && d[o + F.SPRITE] !== sprite)) continue; if (at && Math.hypot(d[o + F.PX] - at[0], d[o + F.PY] - at[1], d[o + F.PZ] - at[2]) > r) continue; n++; }
+        return n;
+      };
+      const widest = (sprite) => { const d = P.glow.d; let w = 0; for (let i = 0; i < P.glow.n; i++) { const o = i * F.STRIDE; if (d[o + F.SPRITE] === sprite) w = Math.max(w, d[o + F.S0], d[o + F.S1]); } return w; };
+      const kill = (to) => bus.emit('kill', { by: 'host', to, src: 'pulse', head: false, streak: 1, assists: [], first: false, mine: false, me: false });
+      const spawn = (p) => bus.emit('spawn', { id: p.id, x: p.x, z: p.z, yaw: p.yaw, me: false });
+      // 1. my shot at a drone 4 m away leaves a line from the muzzle to the drone, for every blaster
+      out.lines = {};
+      for (const w of ['pulse', 'scatter', 'volt', 'longshot']) {
+        reset(); place(-28, -6, 90, 0); addPlayer('d', -24, -6, 270, 0, 2);
+        const h = fire('host', w, 90, -5.7, { spread: 0 })[0], reach = h ? Math.hypot(h.p[0] + 28, h.p[2] + 6) - 0.6 : 0;      // from the muzzle, 0.6 m ahead of me
+        let shown = 0, last = -1;
+        for (let f = 0; f < 48; f++) { tick(1 / 60); const l = line(); if (l[0] >= reach * 0.7 && l[1] >= 0.2) { shown++; last = f; } }
+        out.lines[w] = { hit: h && h.kind, reach: +reach.toFixed(2), frames: shown, lastFrame: last };
+      }
+      // 2. a drone that is hit: a ring and sparks where the shot lands
+      reset(); place(-28, -6, 90, 0); addPlayer('d', -24, -6, 270, 0, 2);
+      let h = fire('host', 'pulse', 90, -5.7, { spread: 0 })[0]; tick(0.05);
+      out.droneHit = { zone: h.zone, rings: live(P.glow, SPR.ring, h.p, 0.3), sparks: live(P.glow, SPR.streak) };
+      // 3. the real world: on a real person nothing is drawn where the shot lands; the number still counts up
+      reset({ ar: true }); place(0, 0, 0, 0); addPlayer('friend', 0, -6, 180, 0, 0);
+      h = fire('host', 'pulse', 0, -3.8, { spread: 0 })[0]; tick(1 / 60);
+      out.person = { hit: h && h.kind, line: line()[0] > 0, tracers: Fx.stats().tracers, particles: Fx.stats().glow + Fx.stats().smoke + Fx.stats().decals };
+      confirm('friend', 11, false, false); tick(0.1); out.person.digits = Fx.stats().digits; out.person.after = Fx.stats().glow + Fx.stats().smoke + Fx.stats().decals;
+      tick(1.5); kill('friend'); tick(1 / 60); out.person.tagged = Fx.stats().glow + Fx.stats().smoke;       // tagged out: still nothing on them
+      G.ents.turrets = [{ id: 't1', owner: 'host', team: 0, x: 3, z: -3, yaw: 0, hp: 60 }];
+      bus.emit('turret', { op: 'fire', id: 't1', to: [0, 1.15, -6], hit: true }); bus.emit('turret', { op: 'fire', id: 't1', to: 'friend', hit: true }); tick(0.1);
+      out.person.turret = Fx.stats().glow + Fx.stats().smoke;
+      addPlayer('rig2', 6, -6, 180, 0, 2); bus.emit('turret', { op: 'fire', id: 't1', to: [6, 1.15, -6], hit: true }); tick(0.1); out.person.turretOnRig = Fx.stats().glow;
+      reset({ ar: true }); place(0, 0, 0, 0); addPlayer('rig', 0, -6, 180, 0, 2);
+      h = fire('host', 'pulse', 0, -3.8, { spread: 0 })[0]; tick(0.05);
+      out.arDrone = { rings: live(P.glow, SPR.ring, h.p, 0.3), particles: Fx.stats().glow };
+      // 4. a shot that lands on nothing ends in a puff where it runs out
+      out.miss = {};
+      for (const ar of [false, true]) {
+        reset({ ar }); place(-28, -6, 90, 25);
+        fire('host', 'pulse', 90, 25, { spread: 0 }); const d = C.WEAPONS.pulse.range, dir = [Math.cos(25 * Math.PI / 180), Math.sin(25 * Math.PI / 180)];
+        const end = [-28 + dir[0] * d, C.EYE + dir[1] * d, -6];
+        tick(0.1); const early = live(P.glow, null, end, 1.5) + live(P.smoke, null, end, 1.5);
+        tick(0.2); out.miss[ar ? 'ar' : 'range'] = { early, puff: live(P.glow, null, end, 1.5) + live(P.smoke, null, end, 1.5) };
+        tick(2); out.miss[ar ? 'ar' : 'range'].left = Fx.stats().glow + Fx.stats().smoke;
+      }
+      // 5. a drone going down: a flash, sparks, debris that bounces, smoke that hangs for a moment
+      out.down = {};
+      for (const q of [2, 0]) {
+        reset({ q }); place(-28, -6, 90, 0); addPlayer('d', -21, -6, 270, 0, 2); kill('d'); tick(1 / 60);
+        const r = { flash: +Math.max(widest(SPR.glow), widest(SPR.flare)).toFixed(2), sparks: live(P.glow, SPR.streak), debris: live(P.glow, SPR.shard), total: Fx.stats().glow + Fx.stats().smoke };
+        tick(0.4); r.smoke = Fx.stats().smoke; tick(0.5); r.smokeLate = Fx.stats().smoke; tick(3.5); r.left = Fx.stats().glow + Fx.stats().smoke;
+        out.down['q' + q] = r;
+      }
+      // 6. a boss arrives with more than a drone does
+      reset(); place(-28, -6, 90, 0); let p = addPlayer('d', -21, -6, 270, 0, 2); spawn(p); tick(1 / 60);
+      out.droneIn = { glow: Fx.stats().glow, ring: +widest(SPR.ring).toFixed(2), column: +widest(SPR.beam).toFixed(2) };
+      reset(); place(-28, -6, 90, 0); p = addBoss('mauler', -21, -6, 270); spawn(p); tick(1 / 60);
+      out.bossIn = { glow: Fx.stats().glow, ring: +widest(SPR.ring).toFixed(2), column: +widest(SPR.beam).toFixed(2), size: C.bossOf('mauler').size };
+      tick(4); out.bossIn.left = Fx.stats().glow + Fx.stats().smoke;
+      // 7. a grenade: the smoke hangs, then it is gone
+      reset({ ar: true }); place(0, 0, 0, 0); bus.emit('boom', { kind: 'nade', p: [0, 0.15, -5], r: 6.5 }); tick(0.1);
+      out.nade = { smoke: Fx.stats().smoke }; tick(1.9); out.nade.hang = Fx.stats().smoke; tick(3.5); out.nade.left = Fx.stats().smoke + Fx.stats().glow;
+      // 8. what is not light takes the room's light (smoke, dust, debris); glow does not
+      const lit = () => { tick(1 / 60); const u = S.mat.uniforms.uLit.value; return [u.x, u.y, u.z].map((v) => +v.toFixed(3)); };
+      reset({ ar: true }); R.camLight = { level: 0.35, r: 1, g: 1, b: 1 }; out.litDark = lit();
+      R.camLight = { level: 1.6, r: 1.1, g: 1, b: 0.9 }; out.litSun = lit();
+      reset(); out.litRange = lit();                                  // the range has its own light
+      delete R.camLight; reset({ ar: true }); out.litNone = lit();     // an Engine without the value: as before
+      return out;
+    });
+    for (const w of ['pulse', 'scatter', 'volt']) check(`my ${w} shot at a drone 4 m away: a line from the muzzle to the drone for 4 to 14 frames`, sh.lines[w].hit === 'player' && sh.lines[w].frames >= 4 && sh.lines[w].lastFrame <= 14, JSON.stringify(sh.lines[w]));
+    check('my longshot at a drone 4 m away: the beam hangs for a third of a second or more, and is gone within 0.8 s', sh.lines.longshot.frames >= 20 && sh.lines.longshot.lastFrame < 47, JSON.stringify(sh.lines.longshot));
+    check('a drone that is hit: a ring and sparks where the shot lands (a body shot too)', sh.droneHit.zone === 'body' && sh.droneHit.rings >= 1 && sh.droneHit.sparks >= 5, JSON.stringify(sh.droneHit));
+    check('real world, a real person: the beam is drawn, nothing where it lands; the number still shows', sh.person.hit === 'player' && sh.person.line && sh.person.particles === 0 && sh.person.after === 0 && sh.person.digits === 2, JSON.stringify(sh.person));
+    check('real world, a real person: no burst when they are tagged out, no splash from a turret (a rig beside them still gets one)', sh.person.tagged === 0 && sh.person.turret === 0 && sh.person.turretOnRig > 0, JSON.stringify(sh.person));
+    check('real world, a drone: ring and sparks as on the range', sh.arDrone.rings >= 1 && sh.arDrone.particles >= 6, JSON.stringify(sh.arDrone));
+    check('a shot that lands on nothing: a puff where it runs out, when the bolt gets there, then gone', sh.miss.range.early === 0 && sh.miss.range.puff >= 1 && sh.miss.range.left === 0 && sh.miss.ar.early === 0 && sh.miss.ar.puff >= 1 && sh.miss.ar.left === 0, JSON.stringify(sh.miss));
+    check('a drone going down: a flash 2 m wide or more, sparks, debris and smoke that hangs for a moment, then nothing', sh.down.q2.flash >= 2 && sh.down.q2.sparks >= 20 && sh.down.q2.debris >= 6 && sh.down.q2.smoke >= 3 && sh.down.q2.smokeLate >= 1 && sh.down.q2.left === 0, JSON.stringify(sh.down.q2));
+    check('...at quality 0 it is no bigger than it was (30 particles), and still has debris', sh.down.q0.total <= 30 && sh.down.q0.debris >= 3 && sh.down.q0.left === 0, JSON.stringify(sh.down.q0));
+    check('a boss arrives with more than a drone: more light, wider rings, a taller column, then nothing', sh.bossIn.glow > sh.droneIn.glow * 1.8 && sh.bossIn.ring > sh.droneIn.ring * 1.5 && sh.bossIn.column > sh.droneIn.column * 1.3 && sh.bossIn.left === 0, JSON.stringify([sh.droneIn, sh.bossIn]));
+    check('a grenade: smoke at once, still hanging two seconds on, gone after five and a half', sh.nade.smoke >= 6 && sh.nade.hang >= 3 && sh.nade.left === 0, JSON.stringify(sh.nade));
+    check('smoke and dust take the room\'s light in the real world (dimmer in a dark room, brighter and tinted in sunlight), never on the range',
+      sh.litDark[0] < 0.7 && sh.litDark[0] > 0.5 && sh.litSun[0] > 1.15 && sh.litSun[0] > sh.litSun[2] && sh.litRange.join() === '1,1,1' && sh.litNone.join() === '1,1,1', JSON.stringify([sh.litDark, sh.litSun, sh.litRange, sh.litNone]));
+    const shSteps = [];
+    for (const n of ['shots_room', 'shots_room_q0', 'ar_shots_room', 'drone_down', 'drone_down_q0', 'ar_drone_down', 'boss_in', 'ar_boss_in']) { const i = await step(n); shSteps.push(`${n} ${i.fxCalls}/${i.fxTriangles}`); if (i.fxCalls > 2) shSteps.push('TOO MANY'); }
+    check('room-distance steps render within 2 draw calls', !shSteps.includes('TOO MANY'), shSteps.join(', '));
+
     // --- other viewports ---------------------------------------------------------------------------------------------------
     for (const [w, h] of [[667, 375], [1280, 720]]) {
       await page.setViewportSize({ width: w, height: h });

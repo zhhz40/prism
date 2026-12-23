@@ -1,7 +1,7 @@
 // E2E for src/ui/screens.js and src/ui/shop.js, driven through demo/shop.demo.js, which starts the bench in
 // demo/screens.demo.js (fake G, a Flow stub that records its calls, Sensors/Sound/Pay/Ads stubs) and adds the money
 // steps. Clicks and keys go through Playwright, so buttons have to be real and reachable.
-//   node test/e2e/screens.cjs [--only ids,practice,join,name,settings,shop,daily,lobby,flow,end,moment,podium,live,pause,chance,review,toasts,modals,layout]
+//   node test/e2e/screens.cjs [--only ids,practice,join,name,settings,shop,daily,lobby,flow,end,moment,podium,live,pause,noaim,chance,review,toasts,modals,layout]
 const path = require('path');
 const qrcode = require('qrcode-generator');
 const { buildPage, ROOT } = require('../../build.cjs');
@@ -248,8 +248,15 @@ async function settingsSuite(browser, srv) {
   await p.click('#btnSettings');
   check('Settings opens a dialog', await t.shown('.sc-m-settings[role="dialog"]'));
   const kinds = await t.ev(() => { const o = {}; for (const k of Object.keys(window.__demo.G.cfg)) { const el = document.getElementById('cfg-' + k); o[k] = !el ? null : el.type === 'range' ? 'range' : el.getAttribute('role'); } return o; });
-  check('every setting has the right kind of control', same(kinds, { sens: 'range', adsSens: 'range', invertY: 'switch', vol: 'range', sfx: 'range', voice: 'range', music: 'range', haptics: 'switch', flick: 'switch', lefty: 'switch', quality: 'radiogroup', aimAssist: 'switch', arFov: 'range', arSpace: 'radiogroup', arSafety: null, controls: 'radiogroup', nade: 'switch', radar: 'switch' }), kinds);
+  check('every setting has the right kind of control', same(kinds, { sens: 'range', adsSens: 'range', invertY: 'switch', vol: 'range', sfx: 'range', voice: 'range', music: 'range', haptics: 'switch', flick: 'switch', lefty: 'switch', quality: 'radiogroup', aimAssist: 'switch', arFov: 'range', arSpace: 'radiogroup', arSafety: null, controls: 'radiogroup', nade: 'switch', scopeTap: 'switch', radar: 'switch' }), kinds);
   check('controls is a Simple / Pro choice and radar a labelled switch, both under Controls; there is no "More" group', same(await t.ev(() => [...document.querySelectorAll('#cfg-controls .sc-seg-b')].map((b) => b.dataset.v + ':' + b.textContent.trim())), ['simple:Simple', 'pro:Pro']) && /^Radar/.test((await t.text('#cfg-radar')).trim()) && same(await t.ev(() => ['cfg-controls', 'cfg-radar'].map((id) => document.getElementById(id).closest('.sc-group').querySelector('h3').textContent)), ['Controls', 'Controls']) && same(await t.ev(() => [...document.querySelectorAll('.sc-m-settings .sc-group > h3')].map((n) => n.textContent)), ['Controls', 'Sound', 'Graphics', 'Real world']), await t.ev(() => [...document.querySelectorAll('.sc-m-settings .sc-group > h3')].map((n) => n.textContent)));
+  // 13.18: the scope is held; "Tap to scope" is the setting for people who would rather switch it
+  const tap0 = await t.ev(() => { const el = document.getElementById('cfg-scopeTap'); return el ? { on: el.getAttribute('aria-checked'), text: el.textContent.replace(/\s+/g, ' ').trim(), group: el.closest('.sc-group').querySelector('h3').textContent, cfg: window.__demo.G.cfg.scopeTap } : null; });
+  check('"Tap to scope" is a labelled switch under Controls, off for a new player', tap0 && tap0.on === 'false' && tap0.cfg === false && tap0.group === 'Controls' && /^Tap to scope/.test(tap0.text) && /hold/i.test(tap0.text), tap0);
+  if (tap0) await p.click('#cfg-scopeTap');
+  check('...switching it on goes through setCfg and is saved', (await t.ev(() => window.__demo.G.cfg.scopeTap)) === true && ((await t.profile()) || { cfg: {} }).cfg.scopeTap === true && (await t.ev(() => window.__cfg.some((e) => e && e.key === 'scopeTap' || e && e.k === 'scopeTap' || e && e.scopeTap === true))), await t.ev(() => window.__cfg));
+  check('the grenade setting says where the ring is now: above Scope', /above Scope/.test(await t.text('#cfg-nade')) && !/above Reload/.test(await t.text('.sc-m-settings')));
+  if (tap0) await p.click('#cfg-scopeTap');
   await p.click('#cfg-controls [data-v="pro"]');
   await p.click('#cfg-radar');
   check('both go through setCfg and are saved', (await t.ev(() => window.__demo.G.cfg.controls)) === 'pro' && (await t.ev(() => window.__demo.G.cfg.radar)) === true && ((await t.profile()) || { cfg: {} }).cfg.controls === 'pro' && ((await t.profile()) || { cfg: {} }).cfg.radar === true);
@@ -1323,6 +1330,44 @@ async function chanceSuite(browser, srv) {
   }
 }
 
+/** SPEC 13.18: a phone that cannot sense its own motion has no aim. One standing line says so on the play screen, to
+ *  touch players only; the "Switch on motion aim" plate is for phones whose sensors can still be switched on. */
+async function noaimSuite(browser, srv) {
+  group = 'noaim';
+  const LINE = 'This device cannot sense its own motion, so it cannot aim. Prism Tag is aimed by moving the phone.';
+  const t = await open(browser, srv);
+  await t.step('play');
+  const line = () => t.ev(() => { const n = document.querySelector('.sc-noaim'); return n && !n.hidden && n.offsetParent !== null ? n.textContent : null; });
+  const plate = () => t.ev(() => { const a = document.querySelector('.sc-aimask'); return !!a && !a.hidden; });
+  const shows = (ms = 4500) => t.until(() => { const n = document.querySelector('.sc-noaim'); return !!n && !n.hidden && n.offsetParent !== null; }, null, ms);
+  const goes = (ms = 2500) => t.until(() => { const n = document.querySelector('.sc-noaim'); return !n || n.hidden; }, null, ms);
+  await t.ev(() => { const d = window.__demo; d.G.pose.ok = false; d.G.input.touch = true; d.G.input.locked = false; });
+  check('sensors that can still be switched on: the tap is offered, the line is not shown', (await t.until(() => { const a = document.querySelector('.sc-aimask'); return !!a && !a.hidden; }, null, 5000)) && (await line()) === null, await line());
+  await t.ev(() => { window.__demo.demo.sup.motion = false; });
+  check('a phone that cannot sense motion at all: one standing line says that it cannot aim', (await shows()) && (await line()) === LINE, await line());
+  check('...and the tap for motion aim is not offered for sensors that are not there', !(await plate()));
+  const said = await t.ev(() => { const n = document.querySelector('.sc-noaim'); return n ? { role: n.getAttribute('role'), pe: getComputedStyle(n).pointerEvents, n: document.querySelectorAll('.sc-noaim').length } : null; });
+  check('the line is a status for assistive technology, takes no touch, and there is one of it', said && said.role === 'status' && said.pe === 'none' && said.n === 1, said);
+  await sleep(1200);
+  check('it stands: still there a moment later', (await line()) === LINE);
+  await t.ev(() => { window.__demo.G.input.touch = false; });
+  check('never for a mouse or gamepad player (the device in use is not touch)', await goes(), await line());
+  await t.ev(() => { window.__demo.G.input.touch = true; });
+  check('back on touch it stands again', await shows(2500));
+  await t.ev(() => { window.__demo.G.input.locked = true; });
+  check('not with the pointer locked either', await goes(), await line());
+  await t.ev(() => { window.__demo.G.input.locked = false; window.__demo.G.self.alive = false; });
+  check('not while I am down (the card stands there)', await goes(), await line());
+  await t.ev(() => { window.__demo.G.self.alive = true; });
+  check('...and again when I am back', await shows(2500));
+  await t.ev(() => { window.__demo.G.pose.ok = true; });
+  check('motion that does arrive after all takes the line away', await goes(), await line());
+  await t.ev(() => { window.__demo.G.pose.ok = false; });
+  await shows(2500);
+  await t.step('home'); await t.frames(3);
+  check('it belongs to the play screen: gone on the home screen', (await line()) === null, await line());
+  await t.done('noaim');
+}
 async function pauseSuite(browser, srv) {
   group = 'pause';
   const t = await open(browser, srv);
@@ -1442,7 +1487,7 @@ async function modalSuite(browser, srv) {
   const how = await t.text('.sc-m-howto');
   check('How to play covers touch, keys, the four modes, six gadgets with costs and real-world tips', /move it to aim/.test(how) && !/Drag anywhere|swipe/i.test(how) && /W A S D/.test(how) && /Scope/.test(how) && /Reload/.test(how) && /Cash and the shop/.test(how) && !/yard|Camera AR|loadout/i.test(how) && ['Free For All', 'Team Battle', 'Hold The Zone', 'Last Stand', 'Shield', 'Flash', 'Grenade', 'Rocket', 'Turret', 'Airstrike', 'traffic'].every((w) => how.includes(w)) && same(await t.ev(() => [...document.querySelectorAll('.sc-cost')].map((c) => c.textContent)), ['2', '3', '3', '4', '5', '7']));
   const lines = await t.ev(() => { const out = {}; document.querySelectorAll('.sc-m-howto .sc-h').forEach((hd) => { out[hd.textContent] = hd.parentNode.textContent; }); return out; });
-  check('How to play: the grenade is on the simple screen, in the text and in the diagram', /The grenade above Reload lands where you aim/.test(how) && /Simple controls carry the grenade; Pro controls carry all six/.test(how) && (await t.ev(() => { const d = document.querySelector('.sc-m-howto .sc-dz-nade'), r = document.querySelector('.sc-m-howto .sc-dz-reload'); if (!d || !r) return false; const a = d.getBoundingClientRect(), b = r.getBoundingClientRect(), box = d.parentNode.getBoundingClientRect(); return a.bottom <= b.top && a.top >= box.top && Math.abs((a.left + a.right) - (b.left + b.right)) < 2; })), how.slice(0, 0));
+  check('How to play: the grenade is on the simple screen, in the text and in the diagram', /The grenade above Scope lands where you aim/.test(how) && !/above Reload/.test(how) && /scopes in for as long as you hold it/.test(how) && !/tap to keep the scope up/.test(how) && /Simple controls carry the grenade; Pro controls carry all six/.test(how) && (await t.ev(() => { const d = document.querySelector('.sc-m-howto .sc-dz-nade'), r = document.querySelector('.sc-m-howto .sc-dz-move'); if (!d || !r) return false; const a = d.getBoundingClientRect(), b = r.getBoundingClientRect(), box = d.parentNode.getBoundingClientRect(); return a.bottom <= b.top && a.top >= box.top && Math.abs((a.left + a.right) - (b.left + b.right)) < 2; })), how.slice(0, 0));
   check('How to play: healing behind real cover', /Out of fire for 5 seconds, your health grows back/.test(lines['Real cover'] || '') && /behind a real wall/.test(lines['Real cover'] || '') && /final minute nobody heals/.test(lines['Real cover'] || ''), lines['Real cover']);
   check('How to play: one-life rounds', /one life/.test(lines['One-life rounds'] || '') && /out until the round ends/.test(lines['One-life rounds'] || '') && /half damage/.test(lines['One-life rounds'] || '') && /last one standing wins/i.test(lines['One-life rounds'] || '') && /last team/.test(lines['One-life rounds'] || ''), lines['One-life rounds']);
   check('How to play: bosses and the four upgrades, by name', /every fifth wave brings a boss/.test(lines['Bosses and upgrades'] || '') && /Tag one to take it/.test(lines['Bosses and upgrades'] || '') && (await t.ev(() => Object.values(window.__demo.C.PERKS).every((k) => document.querySelector('.sc-m-howto').textContent.includes(k.name) && document.querySelector('.sc-m-howto').textContent.includes(k.text)))) && Object.keys(lines).length >= 8, lines['Bosses and upgrades']);
@@ -1609,7 +1654,7 @@ async function layoutSuite(browser, srv) {
   const t0 = Date.now();
   await buildPage('demo/shop.demo.js', path.join(ROOT, '.tmp', 'screens-e2e.html'));
   const srv = await startServer(0), browser = await launch();
-  const suites = { ids: idsSuite, practice: practiceSuite, join: joinSuite, name: nameSuite, settings: settingsSuite, shop: shopSuite, daily: dailySuite, lobby: lobbySuite, flow: flowSuite, end: endSuite, moment: momentSuite, podium: podiumSuite, live: liveSuite, pause: pauseSuite, chance: chanceSuite, review: reviewSuite, toasts: toastSuite, modals: modalSuite, layout: layoutSuite };
+  const suites = { ids: idsSuite, practice: practiceSuite, join: joinSuite, name: nameSuite, settings: settingsSuite, shop: shopSuite, daily: dailySuite, lobby: lobbySuite, flow: flowSuite, end: endSuite, moment: momentSuite, podium: podiumSuite, live: liveSuite, pause: pauseSuite, noaim: noaimSuite, chance: chanceSuite, review: reviewSuite, toasts: toastSuite, modals: modalSuite, layout: layoutSuite };
   for (const name of Object.keys(suites)) {
     if (!want(name)) continue;
     try { await suites[name](browser, srv); } catch (err) { group = name; check('suite ran to the end', false, String(err && err.stack || err).split('\n').slice(0, 4).join(' | ')); }

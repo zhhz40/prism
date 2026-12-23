@@ -139,7 +139,7 @@ stats {shots, hits, heads}`.
 
 4.5 `G.input` (written by Input once per frame): `mx` (strafe, right +), `mz` (forward +) in [-1,1]; `lookX, lookY`
 (degrees of yaw-right / pitch-up requested THIS frame, sensitivity and invert already applied); `fire` (held), `ads`
-(toggle state), one-frame pulses `reload, swap, pause`, `gadget` (id or null, one frame), `board` (held, scoreboard),
+(the scope is up: held, see 13.18), one-frame pulses `reload, swap, pause`, `gadget` (id or null, one frame), `board` (held, scoreboard),
 `touch` (last input was touch), `locked` (pointer lock active), `aimX` (degrees the PHONE ITSELF turned this frame
 on the training range: applied 1:1 by the Client, never scaled by a sensitivity, the scope or the aim assist).
 
@@ -241,8 +241,8 @@ ray-tested: port v1 `resolveVictim` (compass cone + GPS distance + camera `G.pos
 frame, then clears its private buffers), `setMode('menu'|'play')`, `rumble(ms)` (vibrate when `cfg.haptics`).
 Touch: HUD elements carry `data-act` = `fire | ads | reload | swap | pause | board | g:<gadgetId>`; use event
 delegation on `#stage` (`closest('[data-act]')`). `fire` is held and its pointer also looks while dragging; `ads`
-is hold-or-tap (the scope is up while the thumb is down; lifting within `ADS_TAP` 0.22 s was a tap and switches it,
-lifting later ends it); the rest pulse. `#stickZone` (HUD element) is the move area: a floating stick appears where the thumb
+is held (the scope is up while the thumb is down and comes down when it lifts; only with `cfg.scopeTap`, "Tap to
+scope", does lifting within `ADS_TAP` 0.22 s count as a tap that switches it, see 13.18); the rest pulse. `#stickZone` (HUD element) is the move area: a floating stick appears where the thumb
 lands (draw `#stick` inside it; radius ~52 px, dead zone 0.12). Call `ctx.Flow.pause(!G.paused)` for pause.
 **On a phone you aim by moving the phone, in both worlds** (the owner's rule: no swipe-to-aim). In the real world
 the Client reads `G.pose` as the absolute direction. On the training range the phone's tilt is the view's tilt
@@ -298,10 +298,12 @@ visuals match collision exactly; decoration must not look like cover. Adaptive q
 ratio and `R.quality` down (emit `quality`), honour `cfg.quality`.
 
 ### 6.8 `Actors` (src/render/actors.js) — `init(ctx, R)`, `update(dt, now)`
-Draw every `G.players` entry except me. Drones (bot > 0): articulated combat androids (head with glowing visor,
-torso, arms holding a blaster, legs) with a procedural walk cycle driven by `speed`, torso/arms following `rpitch`,
-recoil on their `shot`, flinch on `damage`, collapse + sparks on `kill`, materialise on `spawn`, skill shown by
-subtle trim (1-3 chevrons). Remote humans in `sim`: an operator figure of the same proportions in team colours.
+Draw every `G.players` entry except me. Drones (bot > 0): hovering combat machines of our own design (13.21: sensor
+head with one glowing visor, armoured hull, an emitter on a gimbal, two lift pods, a thruster column) that bob and
+bank into their travel, head and emitter following `ryaw` / `rpitch` ahead of the hull, recoil on their `shot`,
+flinch on `damage`, lights out, tumble and sparks on `kill`, arrive from above on `spawn`, skill shown by subtle trim
+(1-3 chevrons). Remote humans in `sim`: an operator figure in team colours who walks (procedural gait from `speed`,
+torso and arms following `rpitch`).
 Real humans in `ar`: NO body (the camera shows them) — only a floating marker at their GPS position: name, hp bar,
 distance, team colour, softened by `acc`. Actor attachments: shield bubble (`shield > 0`), spawn-guard shimmer,
 overcharge glow, blob shadow. Nameplates as sprites: friends always; foes only while they are my `self.target` or
@@ -309,15 +311,16 @@ were hurt by me in the last 2 s. Share geometries/materials; <= 14 meshes per ac
 
 ### 6.9 `Viewmodel` (src/render/viewmodel.js) — `init(ctx, R)`, `update(dt, now)`; sets `R.muzzle`
 Four distinct, believable blasters in `R.viewScene` (receiver, barrel, handguard, stock, grip, energy cell, sights or
-scope, glowing strip in the weapon `tint`, finish from `SKINS[G.profile.skin]`), with gloved hands. Animation: idle
-breathing, look sway, walk bob, per-weapon recoil, muzzle flash, reload sequence fitted to `reloadDur`, swap
-lower/raise, ADS travel to the sight line (scope weapons hide the model near full ADS — the HUD draws the scope),
-gadget throw flick. Hidden outside countdown/play and when downed.
+scope, glowing strip in the weapon `tint`, finish from `SKINS[G.profile.skin]`), held in two gloved hands. Animation:
+idle breathing, a short lag behind quick turns, walk bob, per-weapon recoil, muzzle flash that lights the blaster and
+gloves, reload sequence fitted to `reloadDur`, swap lower/raise, ADS travel to the sight line (scope weapons hide the
+model near full ADS — the HUD draws the scope), gadget throw flick. Hidden outside countdown/play and when downed.
+Staging, feel, light and cost are set out in 13.19, which overrides this paragraph where they differ.
 
 ### 6.10 `Fx` (src/render/fx.js) — `init(ctx, R)`, `update(dt, now)`; listens to bus events
 Tracers (from `R.muzzle` for my shots, from the shooter's gun otherwise), muzzle flashes of other actors, impact
 sparks + small decals on boxes/ground (use hit normal `n`), energy bursts on player hits (bigger for head), kill
-bursts, explosions (flash, shockwave ring, sparks, smoke, scorch, `R.shake` by distance), flash burst, floating
+bursts (neither on a real person in the real world: 13.20), explosions (flash, shockwave ring, sparks, smoke, scorch, `R.shake` by distance), flash burst, floating
 damage numbers for my hits (white body, yellow head, red kill), respawn beam, pickup sparkle, ambient dust.
 All pooled, scaled by `R.quality`, additive glow done with sprites (no post-processing).
 
@@ -339,8 +342,8 @@ radar (friends, foes only when they fired recently or are in view, turrets, drop
 mode score (FFA rank and leader; team bars; zone owner/progress; wave + lives), kill feed, streak banner, announcer
 line, danger alerts (grenade/strike near me with metres), target name, respawn panel (who tagged me, countdown),
 3-2-1-GO, scoreboard overlay, small "aim assist/real world" status chips, pickup toasts. Layout for thumbs in
-landscape: move stick area bottom-left (sim only), Fire bottom-right with ADS/Reload/Swap around it, six gadgets
-reachable without stretching; mirror when `cfg.lefty`. No overlaps at 640x360, 667x375, 844x390, 932x430, 1280x720.
+landscape (the pro screen; the simple screen's places are in 13.18): move stick area bottom-left (sim only), Fire
+bottom-right with ADS/Reload/Swap around it, six gadgets reachable without stretching; mirror when `cfg.lefty`. No overlaps at 640x360, 667x375, 844x390, 932x430, 1280x720.
 Touch targets >= 44 px. Hide touch-only controls when `G.input.locked`. Update DOM only when values change.
 
 ### 6.13 `Screens` (src/ui/screens.js + src/style/screens.css) — `init(ctx)`, `update(dt, now)`, `toast(text, kind)`
@@ -512,12 +515,12 @@ and real walls, cars and trees are the cover. Everything virtual that looked lik
   In anchor mode (no GPS, e.g. solo practice) the player is pinned at the origin.
 - Field of view: the 3D camera's horizontal fov is `cfg.arFov` corrected for how `#cam` is cropped to the screen
   (`object-fit: cover`; `G.pose.camAspect` = picture width / height as held in landscape).
-- Virtual things sit in the picture: scene light follows the camera image (brightness and tint sampled a few times
-  a second from a tiny canvas — never read pixels every frame), a soft shadow under each hovering thing on the
+- Virtual things sit in the picture: scene light follows the camera image (brightness and tint sampled about once
+  a second from an 8 x 8 px canvas, 13.20 — never read pixels every frame), a soft shadow under each hovering thing on the
   assumed ground (`EYE` below the phone), a little grain over both layers. No sky, no ground, no fog.
 - **Nothing virtual pretends to stand on the real floor.** The floor height is a guess, so in the real world:
-  drones are *hover rigs* (the drone's torso and head on a thruster instead of legs, floating and bobbing — the same
-  hit volumes as on the range), turrets hover, supply drops are glowing pods that hang at chest height, the zone is
+  drones are hovering machines (13.21: head, hull and lift pods over a thruster column, floating and bobbing — the
+  same hit volumes as on the range), turrets hover, supply drops are glowing pods that hang at chest height, the zone is
   a tall light column with a soft ring. Real people are never drawn as bodies: a friend or foe who is a real person
   is one HUD marker (name, team colour, health, metres) at their GPS position, drawn by `Hud`.
 - Readable over anything: the camera may show a white wall in sunlight or a dark room. HUD text sits on dark plates
@@ -526,7 +529,8 @@ and real walls, cars and trees are the cover. Everything virtual that looked lik
 - Turning is the game: threats outside the picture get edge arrows (and their sound is placed in stereo), because
   the player has to turn their body to face them.
 - The training range keeps the dusk look (sky, wet asphalt, painted lanes, floodlights, fence, far skyline) but is
-  open ground: scenery stands outside the fence and never reads as something to hide behind. Drones walk there.
+  open ground: scenery stands outside the fence and never reads as something to hide behind. Drones hover there exactly as they do in the real world (13.21); the
+  people on it (operators) walk.
 
 ### 11.4 Play space
 - `set.space` = 'room' | 'yard' | 'field' (`C.SPACES`, `C.spaceOf(set)`). It sets how far away drones spawn and
@@ -576,7 +580,7 @@ and real walls, cars and trees are the cover. Everything virtual that looked lik
   `C.PLAY_URL`, `C.SPACES/spaceOf`, `set.space`, `cfg.arSpace`, `cfg.arSafety`, new `G.pose` fields (`roll, lag,
   moving, vision, camAspect`), `Arena.pickSpawn` ring.
 - Engine/Arena3D: delete every cover prop and its textures; open range (11.3); real-world compositing: fov crop
-  correction, ADS zoom of `#cam`, light from the camera image (`R.light = {lum, r, g, b}` for other modules), shadow
+  correction, ADS zoom of `#cam`, light from the camera image (`Engine.camLight = {level, r, g, b}`, also `R.camLight`, for other modules: 13.20), shadow
   catcher, grain; no camera shake/kick/pull-back in the real world.
 - Sensors: video-latency pose, compass-corrected relative orientation, `pose.moving`, detector (11.2) + `vision`,
   permission order (11.5), `support()`, `camAspect`.
@@ -585,10 +589,12 @@ and real walls, cars and trees are the cover. Everything virtual that looked lik
   turns their whole body to aim. On the range: open-ground tactics, nothing depends on cover.
 - Host/Client: `set.space`; no aim kick in the real world; hold position while standing; tests move to the open
   range. Real-world matches default to `both`.
-- Actors: hover rig for drones in the real world, no bodies for real people, readable over any background.
+- Actors: drones hover (in both worlds since 13.21), no bodies for real people, readable over any background.
 - Props/Fx: hovering turret, glowing supply pod, zone light column; effects readable on bright backgrounds;
   nothing leaves decals on boxes that no longer exist; no world-camera shake in the real world.
-- Viewmodel: lit by `R.light` in the real world so the blaster belongs in the picture.
+- Viewmodel: lit by the Engine's weapon-layer lamps, which follow `Engine.camLight` in the real world (13.20; there is
+  no `R.light` in the engine), and what the blaster mirrors takes the same light (13.19), so the blaster belongs in
+  the picture. Held exactly as on the range: no real-world hip offset.
 - Screens: Real world first — home copy, practice setup and lobby preselect it; play-space choice; one tap asks
   for camera + motion (+ location with friends); the safety note; where the camera cannot work, the phone link
   with a QR code; How to play explains real cover in three short lines.
@@ -605,9 +611,10 @@ and skins and other things like that which will make me money".
 ### 12.1 The simple play screen (done; keep it this way)
 - `cfg.controls` is `'simple'` by default: the play screen has three controls: **Scope** (left thumb; in the
   training range it sits above the move stick), **Fire** (right thumb), **Reload** (beside Fire), plus the small
-  **grenade** button of 13.14 above Reload (a setting hides it). Tapping the ammo plate swaps blasters. Pause is a
-  small system icon. No other gear buttons, radar, compass or status chips unless something needs the player's
-  attention. `'pro'` (a setting) brings swap and all the gear buttons back.
+  **grenade** ring of 13.14 above Scope (a setting hides it). Tapping the ammo read-out swaps blasters. Pause is a
+  small ring in the top corner. No other gear buttons, radar, compass or status chips unless something needs the
+  player's attention. `'pro'` (a setting) brings swap and all the gear buttons back. Where everything stands and how
+  it looks: 13.18.
 - The crosshair is a white dot with a dark shadow. Nothing else is drawn at the centre (hit markers excepted).
 - In the real world the scope magnifies the camera picture and the 3D view together (`R.camZoom`).
 - Home: Create game · Join game · Solo practice. Every screen stays as short as that: one clear main action.
@@ -815,12 +822,13 @@ lines `final_min`, `boss`, `boss_down`, `perk`). Use them; do not re-derive them
   normal size.
 
 ### 13.5 HUD (`src/hud/hud.js`, `src/style/hud.css`)
-- Healing: the health plate shows it while `G.self.healing` (`.h-vitals.is-heal`: a soft green pulse and a small plus).
-  While `G.noHeal`: `#hud.noheal`, and the clock carries a small "NO HEALING" tag.
+- Healing: the health bar shows it while `G.self.healing` (`.h-vitals.is-heal`: a soft green pulse and a small plus).
+  While `G.noHeal`: `#hud.noheal`, and a small "NO HEALING" tag hangs under the clock (pro) or stands as a line under
+  the clock and the score (simple, 13.18).
 - One-life rounds: the score block shows who is still in instead of the tag target — ffa `#hudIn` ("IN" + number of
   players still in); team: each team's players still in. Tagged out: the card reads "OUT THIS ROUND", keeps who tagged
   me and with what, and shows "n still in" where the countdown was. No "BACK IN".
-- Boss: `#hudBoss` at the top centre under the score block — the boss's name and a health bar (`hp / hpMax`) while
+- Boss: `#hudBoss` at the top centre (pro: under the score block; simple: at the very top, 13.18) — the boss's name and a health bar (`hp / hpMax`) while
   `G.ents.wave.boss` is alive; the first time in a match a hint "Aim for the head".
 - Upgrades: while `G.ents.wave.pick > 0` a banner "PICK AN UPGRADE" with the seconds left and "Tag one to take it".
   When one is taken: a toast with its name and what it does. Owned upgrades sit as small chips `#hudPerks` (name and
@@ -878,7 +886,7 @@ lines `final_min`, `boss`, `boss_down`, `perk`). Use them; do not re-derive them
 
 ### 13.7 Render (`src/render/actors.js`, `src/render/fx.js`)
 - A boss is the drone rig scaled by its `size`, in its `tint`, with a larger plate (name and a health bar from
-  `hp / hpMax`). An upgrade target is NOT a drone: a floating canister of our own design (a short hex capsule with a
+  `hp / hpMax`); since 13.21 each boss also wears its own accent. An upgrade target is NOT a drone: a floating canister of our own design (a short hex capsule with a
   glowing band in the upgrade's `tint`, slowly turning and bobbing, centre about 1.1 m up so the normal body hit volume
   fits it) with a two-line plate: the name and what it does (`PERKS[id].text`).
 - Fx: a boss going down is a bigger burst than a drone; `perk take` is a ring burst in the upgrade's tint at `at`.
@@ -897,8 +905,9 @@ lines `final_min`, `boss`, `boss_down`, `perk`). Use them; do not re-derive them
 
 ### 13.9 Edge pointers (`src/hud/pointers.js`, `src/style/pointers.css`) — orchestrator
 - A drone the player cannot see is the commonest reason to feel lost in the real world. `#ptr` (a sibling before
-  `#hud`) shows up to three plates on the left edge and three on the right, one per hostile drone that is outside
-  the picture: one chevron for "turn a little", two for "behind you", the distance in metres (a boss or an upgrade
+  `#hud`) shows up to three pointers on the left edge and three on the right (thin chevrons and type, no plate; on the
+  simple screen between the health / ammo read-out and the Scope / Fire ring, the third under the ring, 13.18), one
+  per hostile drone that is outside the picture: one chevron for "turn a little", two for "behind you", the distance in metres (a boss or an upgrade
   shows its name). Nearest first; colour = hostile red, or the boss / upgrade tint.
 - Shown only in play while the player is alive, not paused, not scoped in and the scoreboard is closed. Never over a
   button, the feed, the chips or a plate. Refreshed 10 times a second; reduced motion stops the nudge.
@@ -982,8 +991,8 @@ Leaving a run must never throw away what the player did in it.
   else changes: who is hit is decided as before. The brightness never leaves the phone.
 
 ### 13.14 The grenade on the simple screen (`src/hud/hud.js`, `src/client/input.js`) — orchestrator
-- The simple play screen has one piece of gear: the grenade (`SIMPLE_GADGET`), a round button above Reload on the fire
-  side (mirrored for left-handed play), key `G` or `3`, right bumper on a pad. The setting "Grenade button" (`cfg.nade`,
+- The simple play screen has one piece of gear: the grenade (`SIMPLE_GADGET`), a small ring directly above Scope
+  (13.18; mirrored for left-handed play), key `G` or `3`, right bumper on a pad. The setting "Grenade button" (`cfg.nade`,
   on by default) hides it and switches the key off. Every other piece of gear stays with the pro controls.
 - It runs on the energy every player already has (`GADGETS.nade.cost`); the simple screen never says "energy". The
   badge on the button is how many are ready: `floor(energy / cost)`, so one at the start of a match. With none ready
@@ -1064,9 +1073,9 @@ A Last Stand run **played alone** (`isSolo()`) may be carried on **once**. Never
   - The dialog is described (`aria-describedby`) by its hint and that note; for screen readers the hint ends with the
     limit in words, "8 seconds to decide." (the offer's seconds, `CHANCE.secs`): the seconds bar itself is a picture.
   - On a phone on its side (`.compact`) the card comes up where the thumbs were a moment ago. There it is one narrow
-    column in the middle of the screen, above the strip of the ammo plate, the seconds beside the title: no card
+    column in the middle of the screen, between the rings of the two thumbs, the seconds beside the title: no card
     button lies under the middle of a play control of the simple screen (Fire, Reload, the grenade, Scope, the ammo
-    plate, the stick zone), for either hand, on the range and in the real world. Every button is 44 px high or more
+    read-out, the stick zone), for either hand, on the range and in the real world. Every button is 44 px high or more
     and the tallest card (three buttons and the note) fits without scrolling, inside the safe area.
 - Input gives the cursor and the keyboard back while the card stands (as for the pause sheet: Tab, Space and Enter
   work the card, no game key is taken; Esc and P still pause). While it stands the mouse is never captured, also not
@@ -1119,3 +1128,343 @@ goes over the wire, and a guest hears them as the host does. Each is a key of `L
   so the offer does not lie on what is written.
 - No line sells or hurries a purchase: nothing is said on the second chance card, in the shop, or about missing cash.
 - `assets/audio-pack.js` carries one take for every key of `LINES`, and no take for a line the game cannot say.
+
+### 13.18 The play screen and the thumb controls: the camera picture is the game (owner direction) — builder A
+The owner's goal for this round: graphics and controls in the spirit of the phone AR tag games he plays. On the play
+screen that means: nothing opaque on the picture and no panels; thin white strokes and small type with a soft dark
+shadow; meters at the screen edges; the centre clear; the bottom centre free for the blaster and the hands. We keep our
+own names, icons, wording and art. This section overrides 6.12 and 12.1 where they differ; it is about the simple
+screen (`cfg.controls: 'simple'`, the default) unless it says "pro".
+- **The look** (`src/style/hud.css`): tokens on `#hud` — `--ln` the thin white stroke, `--pill` the see-through shade
+  of a short capsule ("pill"), `--sh` the shadow under all type, `--bsh` the soft dark edge of a thin bar. A control is
+  an outlined ring (`box-shadow` with `--ln`, no filled disc): transparent at rest, a soft fill (white at about a
+  quarter) while pressed. No read-out and no control has a background of its own.
+- **Places** (shares of the stage, so the rotated stage and every size agree; `--vw` / `--vh`):
+  - **Scope** lower left, **Fire** lower right: rings of `--rd = max(56px, 17% of the height)` with the word inside
+    (`.h-wd`). Centres `max(15% of the width, safe area + 46f + rd/2)` in from their side edge (`--cl`, `--cr`) and 72%
+    of the height down (`--cy`).
+  - **Reload**: a ring of `--dr = max(44px, 70% of rd)` with the reload glyph, beside Fire on its inner side, same
+    height. **Grenade** (`cfg.nade`): a ring of `--dr` directly above Scope, with the count badge; grey at 0.
+  - **Pause**: a 44 px ring in the top corner on the scope side; the match clock (m:ss, thin) right beside it and the
+    mode's score under the clock as plain thin text (you and the runner-up; team names over thin bars; zone owner and
+    pips beside the clock; Last Stand lives, wave and drones; one-life rounds who is still in). "NO HEALING" is a line
+    under that.
+  - **Health**: `#hudHp` above a slim standing bar on the scope-side edge, from under the pause corner to just above
+    the middle of the height. `data-lv` on `#hudVitals` colours number and bar by the share of full health: white from
+    60%, amber from 35%, orange from 18%, red under it. Armor is a thinner second bar beside it with "+n". The bars
+    are driven by `--k` (0..1): `scaleY` on the simple screen, `scaleX` on pro. Healing: the bar breathes green and a
+    small plus stands at its foot.
+  - **Ammo**: `#hudAmmo` on the fire-side edge, same band as health: "current/magazine" above `#hudTicks`, a slim
+    gauge of ticks (one per round up to 30; a bigger magazine shares the 30, the last round still shows one), the
+    other slot small beneath. Ticks turn amber when low (a quarter of the magazine or less), the number red at 0. The
+    whole read-out is the swap control (`data-act="swap"`). There is no reserve in the rules, so none is shown.
+  - **Notes** (far top corner on the fire side): status notes (lost link, camera off, no GPS ...), owned upgrades and
+    the newest tags, three lines in all (`NOTE_ROWS`), as plain text. With the radar switched on (`cfg.radar`) it sits
+    small in that corner and the notes and the ammo read-out make room.
+  - **Top centre**, one under the other: a boss's bar (name over a thin bar), the announcer's line (a pill), then a
+    banner (streak, wave, boss wave, upgrade pick, "out this round" dock) as a short pill. `--drop` moves the lower
+    ones down while a boss's bar is up.
+  - **Under the centre dot**: the lock plate / tag line, then one word — RELOAD in red (empty magazine, no reload
+    running; the Reload ring turns red too), else why a pull did nothing, else LOW AMMO in white — or the amber
+    grenade / airstrike warning; under that the pill for what was picked up or earned. The blaster's name is not on
+    screen all the time: it shows as such a pill when the blaster in hand changes. The lock plate (name, thin health
+    line, distance) is the one block here that is not centred: it hangs from the dot towards the scope side and ends
+    22 px past the dot's centre line, because the blaster's muzzle points at the dot from the fire side (13.19);
+    left-handed mirrors it. On both layouts. It is no wider than 112 f + 18 px (a long name is cut short), so it stays
+    out of the walking stick's area. An upgrade's plate (its name and what it does, no health line) stays centred.
+  - **Edge pointers** (13.9): thin chevrons and type at the two edges at 53% and 59% of the height, the third at 86%.
+  - **The training range**: the walking stick appears under the scope-side thumb, so the grenade and Scope stand
+    above its area, under the pause corner (grenade, then Scope), and `#stickZone` starts below them and below the
+    health bar. Fire and Reload stay where they are in a room.
+  - **Left-handed** (`cfg.lefty`) mirrors all of it. Safe-area insets move the rings and the edge read-outs inwards.
+  - The centre dot is unchanged: white, with a blackish shadow.
+- **Scope is held**: a thumb on Scope raises it, lifting the thumb lowers it. `cfg.scopeTap` ("Tap to scope", Settings,
+  Controls, off by default) brings the switch back: a quick tap (under `ADS_TAP`) puts it up or takes it down; a hold
+  still ends with the thumb. Switching the setting off lowers a scope a tap had left up. Mouse (right button), keys
+  and gamepad are unchanged. While the scope is held the ring takes the accent colour and its word hides; while it is
+  up (`#hud.aiming`) the rest of the screen fades to 30% — except the ammo read-out, the sights, a boss's bar and the
+  Scope ring itself.
+- **Fire**: held, an automatic blaster keeps firing at its own rate (Pulse 0.15 s, Volt 0.08 s between shots); a tap is
+  one shot. The semi-automatic ones (Scatter, Longshot) fire once per press by rule (8). Under the thumb a small disc
+  (`.h-tp`) follows the touch inside the ring: one `transform` write when the thumb moves a pixel, nothing per frame.
+- **Auto reload** was already a rule of the client (`src/client/client.js`, tested in `test/unit/client.test.mjs`):
+  an empty magazine reloads by itself a quarter of a second after the last shot. Unchanged; the host stays the judge.
+- **A phone that cannot sense its own motion** (`Sensors.support().motion` is false after the sensors were asked and
+  stayed silent) has no aim. The play screen says so in one standing line (`.sc-noaim`, `role="status"`, where the
+  offer of 13.6 would stand): "This device cannot sense its own motion, so it cannot aim. Prism Tag is aimed by moving
+  the phone." Only while the device in use is touch (`G.input.touch`, no pointer lock): never for a mouse or a
+  gamepad. Not while down, paused or behind a sheet. The "Switch on motion aim" plate stays for phones whose sensors
+  can still be switched on.
+- **Notices of the menus during a match** (`#toasts .sc-toasts`, simple screen): thin pills beside the health bar,
+  under the pause corner; on the range right of the grenade and Scope rings. These rules, `.sc-noaim` and the controls
+  picture of "How to play" are styled in `hud.css` (it loads after `screens.css`).
+- **Pro** (`cfg.controls: 'pro'`) keeps its places (score block and compass top centre, radar and chips, the dash at
+  the bottom centre, the gear arcs, 6.12) in the same thin look: no plates, rings for buttons.
+- **Reduced motion**: what pulses to be noticed (the red Reload ring, the healing glow, the warning, the last seconds
+  of the clock, a contested zone) stands still; nothing it says goes missing.
+- **Holds at** 640x360, 667x375, 844x390, 932x430 (and 1280x720), on the stage rotated by the landscape lock, with
+  safe-area insets, left-handed, with the radar on, in a room and on the range: every touch target 44 px or more, no
+  two blocks overlap, nothing cut, the middle of the view clear (`test/e2e/hud.cjs`, layout group).
+- Tests: `test/unit/input.test.mjs` (the default), `test/e2e/input.cjs` (hold, "Tap to scope", mouse),
+  `test/e2e/hud.cjs` (places, colours, the gauge, the fade, the disc, reduced motion), `test/e2e/screens.cjs` (the
+  setting, the standing line, "How to play"), `tools/playtest.cjs` `touch` `aim` `sizes` `heal` `boss`,
+  `tools/artest.cjs` `solo`.
+
+### 13.19 The blaster in two gloved hands (`src/render/viewmodel.js`) — builder B
+
+Overrides 6.9 and the viewmodel lines of 11 where they differ. Rules decided by the host (damage, health, ammo,
+reload and fire times, scoring) are untouched: everything here is how the blaster is drawn.
+
+**Staging at the hip.** One pose per blaster, the same on the range and in the real world (there is no real-world
+offset any more; `Viewmodel._dbg.arHip` stays `[0, 0, 0]` and exists only for tools). `HIP[w] = { p, r }` is the rig's
+place in metres and its pitch, yaw, roll in degrees for a 844x390 picture; narrower pictures pull it in (`edgeFor`).
+
+| blaster | p | r |
+|---|---|---|
+| pulse | 0.150, -0.125, -0.460 | 7, 11, -4 |
+| scatter | 0.150, -0.135, -0.490 | 7, 9, -6 |
+| longshot | 0.180, -0.122, -0.520 | 2.5, 6, -4 |
+| volt | 0.150, -0.115, -0.500 | 7, 10, -8 |
+
+- The blaster alone spans 0.27 to 0.42 of the picture's width at 844x390 (up to 0.47 at 640x360), from just right of
+  the bottom-centre towards the right edge; with hands and forearm nothing reaches left of 0.34 of the width.
+- Both gloves, the support wrist and a length of forearm are in the picture; the support forearm rises from the
+  bottom edge under the hand (`HAND_POSE.hold.arm`), and no arm ends in mid-air.
+- The muzzle is below and right of the centre dot and points towards it. Nothing is drawn over the centre dot, and
+  nothing in the upper half of the picture.
+- `stagePoint(pose, pt, aspect, out)` gives where a point of the blaster lands in the picture (unit tests use it).
+
+**Held feel.** `HELD = { gain: 0.011, maxYaw: 3.2, maxPitch: 2.4, w: 13, calm: 0.3 }`.
+- The blaster trails a quick turn by `gain` degrees per degree-a-second of turn, capped at `maxYaw` / `maxPitch`,
+  and settles through a critically damped follower (`critStep`, exact for any frame time): no overshoot, at rest
+  within half a second.
+- A slow breath (about 4 s) moves it by a millimetre or two. Reduced motion (the system setting) cuts the lag to
+  `calm` of itself, and the breath and the walk bob to 0.4 of themselves.
+- Identical in both worlds. It never moves the aim: shots go to the centre dot, and every one of these motions is
+  multiplied by `1 - ads`, so at full aim the sight does not move at all.
+
+**Scope.** Raising takes the blaster's aim time (`ADS_TIME`, 1.25 times for scoped blasters; the host's `self.ads`
+drives it) and puts the sight on the exact centre of the screen (within half a pixel on the first frame at full aim,
+within a pixel while turning or walking). Through and over the sight the target stays visible: the glass is nearly
+clear (opacity 0.16), at most about a fifth of the centre zone is covered, and no hand is over it. The longshot fades
+out for the HUD's scope as before.
+
+**Firing.** `FEEL[w] = { back, rise, climb, roll, yaw, w, z, heat, light }`:
+
+| blaster | back m | rise deg | climb deg | roll | yaw | spring w, z | light |
+|---|---|---|---|---|---|---|---|
+| pulse | 0.018 | 2.3 | 0.5 | 1.1 | 0.45 | 23, 0.7 | 2.6 |
+| scatter | 0.058 | 8.5 | - | 2.4 | 1.4 | 15, 0.62 | 3.8 |
+| longshot | 0.062 | 6.5 | - | 1.4 | 0.7 | 12, 0.7 | 3.4 |
+| volt | 0.011 | 1.35 | 0.22 | 1.8 | 0.8 | 30, 0.62 | 2.0 |
+
+- The kick is an exact underdamped spring step (the same at 20 and 240 frames a second). `climb` is what each shot
+  of held fire leaves behind; it eases off at 5 a second. `recoilTrace(w, shots, dt)` replays it for tests.
+- The flash is a point light just behind and left of the muzzle (reach 2 m): it lights the blaster and both gloves
+  on the frame of the shot and for two to seven frames after. Its strength is `glare^2 * light`.
+- Something cycles on every shot: a bolt or pump travels at least 8 mm and returns to rest, the emissive strip
+  pulses, and heat builds on the barrel.
+
+**Reload.** One timeline for every blaster, in fractions of that blaster's reload time (`reloadDur`, so Mk 3 and
+perks shorten it): `RL = { reach: 0.11, pull: 0.20, away: 0.33, back: 0.46, ready: 0.58, seat: 0.66,
+toCharge: 0.76, charge: 0.88 }`. The support hand reaches the cell, pulls it, drops it out of the picture, brings a
+fresh one back, seats it, then works the charge (bolt, pump or slap). `reloadCell(t)` names the state. The blaster
+tips into a reload stance near the hip (roll -58 pulse, -22 scatter, -26 longshot, -14 volt) so the cell and the
+hand are in the picture and the centre dot stays clear. It plays the same however the reload began (button, flick,
+empty magazine): it follows the bus event `reload` and `self.reloadUntil / reloadDur`. Swapping blasters ends it.
+
+**Detail.** In the existing meshes, no new draw calls: knuckle and finger guards, a seam and tab in the finish's
+accent colour on the back of each glove, a hard shell with an accent band on each forearm. Shop finishes colour
+them through the same masks as the blaster.
+
+**Light.** Each frame in the real world the viewmodel reads `ctx.mods.Engine.camLight = { level, r, g, b }`
+(`stepRoom`, the only place). `roomLight(cam)` turns it into one multiplier per channel: `level` clamped to
+0.3..1.7, each tint to 0.8..1.2, and neutral `[1, 1, 1]` when the value is missing, not an object or not a number.
+On the range it is always neutral. The value is eased at 4 a second. The engine lights the weapon layer with the
+room's light itself (its two lamps there and the exposure, 13.20), so the blaster and the gloves come out at the
+room's level without the viewmodel doing anything, and `ROOM_ALL = false` is the shipped setting: the shader's own
+multiplier (`uRoom`) stays at 1 and the room counts once. What is the viewmodel's own follows the room here: what the
+blaster, the gloves and the scope glass mirror (`envMapIntensity`) and the stand-in lamps it adds when an engine has
+none take the lamps' share, `Engine.lampShare(level)`, so that with the exposure they come out at the level too (an
+engine without `lampShare` leaves them the whole level). The muzzle light is divided by the exposure's share,
+`level / lampShare(level)`, so a flash is as strong in a dark room as in sunlight. `ROOM_ALL = true` (the shader
+multiplies all light the blaster reflects by the room's light) is only right over an engine that leaves the weapon
+layer's lights and the exposure alone; with this engine it would count the room twice (a dark room at 0.12 instead of
+0.35), which `test/e2e/light.cjs` and the `light` part of `test/e2e/viewmodel.cjs` watch for.
+
+**Cost.** The weapon layer alone, any quality tier (the tiers do not change it): pulse 12 draw calls / 11,308
+triangles, scatter 10 / 11,934, longshot 11 / 11,418, volt 10 / 9,682 (before: 12 / 10,756, 10 / 11,382, 11 / 10,866,
+10 / 9,130); one or two more calls on the frame of a shot. The update takes about 0.02 ms and allocates nothing per frame.
+
+**Checks.** `test/unit/viewmodel.test.mjs` (staging, lag, recoil, reload order, room light) and
+`test/e2e/viewmodel.cjs` (`--only stage,held,scope,fire,reload,light,cost,game`): the first seven parts measure the
+weapon layer on its demo page at 844x390 and 640x360, the last plays the built game and reloads by button, flick
+and empty magazine. `Viewmodel._dbg.probe()` returns the measured state both use.
+
+### 13.20 Effects and light that belong in the room (`src/render/fx.js`, `src/render/engine.js`, `src/client/vision.js`)
+What a shot, a hit and a rig going down look like at room distances (3 to 10 m), and the light everything is drawn in.
+The art, colours and names are ours; nothing here is taken from another game.
+
+**The room's light: `Engine.camLight = { level, r, g, b }`** (the same object is `R.camLight`; read it, never replace it)
+- `level`: 1 = neutral (a picture that averages mid-grey), 0.35 in a dark room, 1.6 in sunlight. `r, g, b`: a gentle tint
+  around 1 (each within 0.8..1.2, together of unit brightness). On the range it is always `{1, 1, 1, 1}`.
+- Where it comes from: the 8 x 8 px sample of 13.13, which now also gives the picture's mean colour. `Vision.tone(video)`
+  returns `{ luma, r, g, b, n }` (means 0..255, `n` counts samples) or null. While the person detector is looking, its own
+  once-a-second sample is the answer; when it is not (practice against drones never loads it) the camera picture itself
+  is drawn into the same 8 x 8 px canvas, at most once a second. Four numbers are kept; the 64 pixels are overwritten by
+  the next sample. Nothing is stored and nothing leaves the phone. `Vision.luma` and `Vision.dark` are unchanged.
+- Mapping (`Engine.lightFor(luma, r, g, b, out)`, pure): `level = clamp(cbrt((luma / 255)^2.2 / 0.18), 0.35, 1.6)`; the
+  tint takes half of the picture's colour cast, clamped, renormalised to unit brightness, and fades out below a mean
+  brightness of 45 (a black picture has only colour noise). A sample that is not a number is neutral light.
+- Smoothing (`Engine.lightStep(cur, target, dt)`, pure): exponential with a time constant of 0.6 s of real time, so a new
+  sample is four fifths reached after one second and never overshot. The first sample after entering the real world,
+  and the return to the range, are not faded.
+- What the Engine applies, every frame, in the real world: with `e = level^0.4`, the exposure is `1.05 * e` and the
+  four lamps it owns (hemisphere and key lamp of the world, hemisphere and key lamp of the weapon layer) are
+  `base * level / e`, their colours multiplied by the tint. So everything lit by those lamps (rigs, bosses, upgrade
+  canisters, turrets, pods, the blaster and the hand) comes out at `level`, with no change to any material. What a lit
+  material adds by itself, its emissive colour and its environment-map reflection, and unlit tone-mapped materials
+  follow the exposure share `e` only (0.66 in a dark room, 1.21 in sunlight): visors, light strips and plates stay
+  readable in the dark.
+- `Engine.lampShare(level)` (pure) is the lamps' share, `level / e = level^0.6` (1 for anything that is not a level).
+  A module that lights something by itself and wants it at the room's level multiplies it by this, never by `level`
+  (the exposure already carries the rest). Actors (what the drones mirror, 13.21) and the Viewmodel (what the blaster
+  and its glass mirror, 13.19) do; so reflections come out at `level` as well, and nothing is lit by the room twice.
+- What a module has to do itself: nothing, if it draws with lit or basic three.js materials. A material with
+  `toneMapped: false` or a `ShaderMaterial` of its own is not touched by any of it and has to read `R.camLight`. Fx
+  does: what is not light itself (smoke, dust, debris, scorch) is multiplied by `sqrt(level) * tint`, and additive
+  light covers `clamp(0.45 + 0.3 * level, 0.5, 0.95)` of what is behind it (more over a bright picture). The muzzle
+  light of the weapon layer (`viewPool`) and Fx's point light are flashes and keep their strength.
+- `Engine.pinCamLight(luma, r, g, b)` lights the real world as that picture would (demos and suites without a camera);
+  no arguments: follow the camera again.
+
+**Shots**
+- Every bolt (Pulse, Scatter, Volt) leaves a line from the muzzle to where it has got to: a thin thread in the shot's
+  colour, white-hot in the middle, that fades in 0.15 / 0.12 / 0.13 s (`TRACER[w].after`); Volt's is overlaid with jagged
+  arcs that jump every frame. At a few metres the bolt itself is on screen for one frame; the line is what is seen.
+  Longshot's beam was already a line; it starts at the muzzle now and hangs 0.6 s.
+- A hit on a rig, a boss, or a body drawn on the range: the energy splash as before, plus one ring that opens where
+  the shot lands (the pellets of one blast share a ring).
+- **A real person in the real world: nothing is drawn where the shot lands, and nothing when they are tagged out.** The
+  line from the muzzle is drawn; the Hud's X and the number that counts up (13.10) are the only marks on a person. This
+  holds for my shots, other players' shots and turrets (a turret's event names a place: a real person within 1.5 m
+  of it counts). My own tag, seen from inside, is unchanged.
+- A shot that lands on nothing ends in a small puff where it runs out (a glow and a wisp), when the bolt gets there;
+  it is larger the further away it is, so it can be seen.
+- A rig going down: the rings and sparks as before with a white-hot heart, 10 chips of casing that leave glowing, tumble,
+  bounce and cool to dull metal (sprite `shard`, ramp `chip`), and 4 puffs of grey smoke that hang for a second or two.
+  No camera shake for a rig. A boss going down has the same, more of it. A boss arriving (`spawn` of a player with
+  `boss`): a ring closes in on the spot, a column of light a boss wide, and where it lands rings over the ground, a
+  flash, sparks and a short shake.
+- Grenade: unchanged in shape (fireball, ring, sparks, smoke that hangs 2 to 4 s); its smoke takes the room's light.
+
+**Cost** (pooled as before: two draw calls, no allocation per frame)
+- Lowest quality (`R.quality` 0) costs what it did: only my own shots leave a line and a puff; the ring of a hit takes
+  the place of the splash's soft glow; a rig going down has 3 chips and 1 puff of smoke in place of its glowing dots
+  and one puff of its cloud (29 particles, 30 before). Quality 1 and 2 add the rest.
+- Measured in the busy picture (six rigs at 3 to 10 m all firing, my shots, a rig going down, a grenade every 1.5 s;
+  `tools/fxbench.cjs`): draw calls unchanged at every tier (2 for Fx); Fx instances at quality 0, mean over the run:
+  122 -> 117 in the real world, 113 -> 113 on the range; at quality 2: 194 -> 207 and 241 -> 259 (+7 %, +26 and +40
+  triangles of some 86 000 to 101 000 in the frame).
+
+**Tests**: `test/unit/engine.test.mjs` (mapping, tint, smoothing, the lamps' share), `test/unit/vision.test.mjs` (`meanColor`,
+`Vision.tone`), `test/e2e/light.cjs` (lamps, exposure and Fx follow; the blaster, the gloves, what they mirror and what
+a drone mirrors come out at the room's level once, the shot flash keeps its strength; 8 x 8 px once a second and
+nothing else; a room going dark), `test/e2e/fx.e2e.cjs` (the line, the ring, no mark on a real person, the puff, debris and smoke, boss
+arrival, budgets). Pictures: `tools/fxlook.cjs` writes `shots/look/<label>-<scene>-<step>.png`.
+
+### 13.21 The drones: hovering machines of our own design (`src/render/actors.js`)
+The drone is redrawn and re-animated. The host's rules and hit volumes do not change; only what the player sees does.
+- **The machine.** A purpose-built hovering sentinel, ours, not a copy of any other game's craft and not a multi-rotor:
+  from the top a faceted **sensor head** (a brow that juts over one wide emissive visor slit, a jaw guard, ear sensors,
+  a crest), an **armoured hull** (a split glacis with the lit prism core low on the centreline, flank plates, a yoke,
+  waist guards), the **emitter** on a ball gimbal between the glacis plates, two **lift pods** (ducted nacelles on
+  shoulder pylons, an intake on top and a lit nozzle underneath), a **power pack** with heat fins, two exhausts and a
+  status light on the back (so front and back differ at a glance), a gimballed **thruster column** (a bell with a lit
+  throat and rim and four stabilisers) and an **antenna**. Dark metal and composite (`XM`) that take the scene's light;
+  the tint is on the visor, the core, the nozzles and a few thin bands only. Fine detail (bolts, seams, vents, cable
+  runs, stators) is built into the chamfered model only.
+- **It fills the host's hit volumes** (`src/core/const.js`, unchanged): the head (0.35 x 0.31 x 0.34 m, centre 1.645)
+  sits inside the head sphere (`HEAD_Y` 1.64, `HEAD_R` 0.23); hull, pods and column lie inside the body cylinder
+  (`BODY_R` 0.42) from 0.40 m to 1.50 m, reaching 0.41 m from the axis at the pods and 0.32 m at the stabilisers. The
+  machine floats about half a metre up, so the lowest part of the cylinder is air. Only the emitter (up to 0.67 m
+  ahead of the axis) and the antenna (to 1.92 m) leave the volumes. A boss is the same model at its `size`, like its
+  volumes; its accent is ornament and may stand outside them.
+- **One rig, its own skeleton.** Drones use `DRONE_BIND` (hull, head, emitter, two pods, column, antenna; the spare
+  bones keep the bone count, so drones and operators still share one shader program). Operators (people on the
+  range) keep the walking skeleton and are untouched. Drones hover in **both** worlds: nothing walks any more.
+- **Emitters.** One front end per blaster (selectors 1-4 on the emitter bone): pulse a rail in a square shroud, scatter
+  a wide block with three bores, longshot a long lance with a lens, volt two prongs around a coil. `Actors.muzzle`
+  returns the tip of the emitter (`EMIT[w].muzzle` ahead of the gimbal), which follows the aim in yaw and pitch.
+- **Motion.** Hover with a slow two-tone bob; bank into travel and into acceleration, roll into a turn; the head and
+  the emitter hold the aim at once while the hull follows a beat behind (rate 5.5 /s, a boss 3.4 /s, never more than
+  75 degrees off); at rest the head looks about in steps; the pods vector their thrust into the travel and against
+  each other in a turn; the column stays under the machine while the hull leans; the antenna trails every move. A
+  shot slides the emitter back on its mount and lights it. **Hit**: a body hit shoves the hull away from the shooter
+  and dips it; a head hit throws the head back and barely moves the hull. **Badly hurt** (under half health, a boss
+  under 30 %): it lists to one side, sags, one pod stutters, and it drops sparks and trails dark smoke. **Arriving**:
+  it comes down about 0.6 m onto its height while it materialises, thrust and floor ring surging, then settles.
+  **Tagged**: the lights die within 0.4 s, the joints judder once, the head and the emitter hang loose, it tips over
+  (nose first after a body hit, over backwards after a head hit), drops to the floor in about 0.45 s, bounces once and
+  lies there smoking while it dissolves. The timings of the life cycle (down 1.3 s, a boss 1.6 times as long; the
+  materialise sweep) are unchanged.
+- **Sparks and smoke are the module's own** (pooled; the effects module is not called): sparks as before; smoke is a
+  pool of 40 dark puffs drawn through the glow batch (`iMisc.y` above 1.5 = a solid puff, so it also shows on the
+  range). The overlay batch holds 288 quads.
+- **Levels and bosses.** Skill still shows as 1-3 white chevrons (now on the right glacis plate; selectors 11-13 add
+  up), level 2 adds tint bands on the flanks, level 3 a dorsal blade and a second antenna. A boss wears the boss model
+  (the drone with the boss parts, built when the first boss appears; an ordinary drone never carries them): a heavier
+  mantle and a reactor ring for every boss (selector 14) and one accent each (selectors 31-35 in `BOSSES` order, chosen
+  by `uSel.z`; an unknown boss id gets the trim without an accent): **Anvil** a broad flat yoke with a horn, **Mauler**
+  two claws reaching forward and down, **Lancer** a tall spire and a spear, **Tempest** a ring with four prongs behind
+  the head, **Colossus** tower shoulders and a tabard. The boss's name card and health bar are unchanged.
+- **Plates.** A drone's plate is thin and light: the name in lighter letters with one fine chevron per level, a fine
+  health line under it, a finer marker chevron, and nothing behind them but a soft shade that is never a solid panel
+  (`drawThinPlate`; `iExt.y` = 1 tells the shader). When a foe's plate shows is unchanged (aimed at, or hurt by me in
+  the last 2 s). People's plates, the AR markers, the boss card and the upgrade card are unchanged.
+- **Light.** Once a frame, over the camera only, the module reads `ctx.mods.Engine.camLight = { level, r, g, b }`
+  (level 1 neutral, about 0.35 a dark room, about 1.6 sunlight; r, g, b a gentle tint around 1), clamps it (level
+  0.25-2, tint 0.6-1.4) and eases it (5 /s). What the module lights itself follows it: reflections one for one
+  (`envMapIntensity` = 0.75 x `Engine.lampShare(level)`, which with the engine's exposure comes out at the level,
+  13.20; 0.75 x level over an engine that has no `lampShare`), the rim light most of the way and in the tint
+  (x (1 + 0.7 (level - 1)), colour x r, g, b), the machine's own glow and its halos a little (x (1 + 0.25 (level - 1)): a visor must stay readable in the
+  dark and in the sun), the blob shadow part of the way (x (1 + 0.6 (level - 1)), 0.5-1.3). Plates and cards do not
+  follow it. Absent, malformed or on the range, everything is neutral (exactly the values before this section).
+- **Cost.** One draw call per drone as before. The drone model is 2 073 triangles plain and about 4 600 chamfered (it
+  was 3 523 / 7 122); the boss model about 3 000 / 6 000. Detail levels as before: the lowest tier always draws the
+  plain model, the others switch by distance (6 m, 9 m on the top tier, times the boss's size). The lowest tier skips
+  the two pod lights and halves the smoke. Nothing is allocated per frame.
+- Checks: `test/e2e/actors.e2e.cjs` (fit of both models to the hit volumes, hover in both worlds, emitter and head lead
+  the hull, bank, hit, badly hurt, tagged, arrival, one accent per boss, thin plate, light); look checks with
+  `tools/droneshots.cjs` over `demo/actors-room.demo.js` (screenshots in `shots/look/`, `zones` shows the volumes).
+
+### 13.22 The four parts together (13.18 to 13.21 in one picture)
+What had to be settled where the play screen, the blaster, the light and the drones meet:
+- **One light, counted once.** The Engine owns the room's light (13.20): its lamps on both layers take
+  `Engine.lampShare(level)` and the exposure the rest. The blaster and gloves are lit by those lamps and add nothing
+  in their own shader (`ROOM_ALL = false`, 13.19); what the blaster, its scope glass and the drones mirror takes
+  `lampShare(level)` as well (13.19, 13.21), so lit sides and reflections both come out at the room's level: 0.35 of
+  neutral in a dark room, 1.6 in sunlight. The shot flash on the blaster is divided by the exposure's share and keeps
+  its strength. What glows by itself (visor, core, strips, nozzles) keeps the exposure share and the little the
+  drones add (13.21), so it stays readable in the dark.
+- **The lock plate and the muzzle.** The plate under the centre dot hangs to the scope side (13.18), clear of the
+  muzzle at every size, right- and left-handed.
+- **The bottom of the screen.** On the simple screen the middle of the bottom edge is empty and the blaster and both
+  gloves stand there; its right end passes under the Reload and Fire rings, which are outlines and stay readable on
+  it. On the pro screen the dash (ammo, blaster name, health, energy) keeps its place at the bottom centre and stands
+  over the support glove and the handguard; its type and bars stay readable there.
+- **Effects on the drones.** Shots land where the host's hit volumes are, which the new model fills (13.21), so the
+  ring and sparks of a hit sit on the hull or the head. A drone going down keeps both parts: the burst, chips and
+  smoke of 13.20 at hull height where it was tagged, and the machine itself tipping over, dropping and dissolving
+  (13.21). A badly hurt drone trails its own dark smoke and sparks (13.21). The line of a drone's shot starts at
+  `Actors.muzzle`, the emitter's tip.
+- **Checks.** `test/e2e/light.cjs` (the blaster and gloves, what they mirror, the shot flash and what a drone mirrors,
+  in a dark room and in sunlight, each at the room's level once), the `light` part of `test/e2e/viewmodel.cjs` (the
+  same through the pinned camera light), its `game` part (the lock plate clear of the muzzle at 844x390 and 640x360,
+  both hands), `test/unit/engine.test.mjs` (`lampShare`). Pictures of the whole screen: `tools/looks.cjs` plays the
+  built game on the fake phone at 640x360, 667x375, 844x390 and 932x430, over the room and on the range, and writes
+  `shots/look/merge-<world>-<WxH>-<moment>.png` (near, far, three, scope, fire, reload, hit, boss, pro, lefty).
+  `tools/checks/nade-check.cjs` is the grenade walk-through of 13.14 with its left-handed check measured against
+  where the button stands since 13.18 (above Scope, on the scope side). The `boss` run of `tools/playtest.cjs` counts
+  an escort first seen at exactly two thirds (one third) of the boss's health as called at that mark: the host calls
+  under the mark and tells health rounded up.

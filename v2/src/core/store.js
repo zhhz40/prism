@@ -26,6 +26,7 @@ export const DEFAULT_CFG = {
   arSafety: false,    // the one-time "look where you walk" note has been read
   controls: 'simple', // simple = scope, fire, reload and the grenade on the play screen | pro = also swap and all the gear buttons
   nade: true,         // simple controls: show the grenade button (SPEC 13.14)
+  scopeTap: false,    // false = hold Scope to raise it, lift the thumb to lower it | true = a quick tap switches it (SPEC 13.18)
   radar: false,       // the small radar on the play screen
 };
 

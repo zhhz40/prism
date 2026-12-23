@@ -1,7 +1,7 @@
 // Low light (SPEC 13.13): when is the camera picture too dark for the person detector?
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { darkStep, meanLuma, Vision } from '../../src/client/vision.js';
+import { darkStep, meanLuma, meanColor, Vision } from '../../src/client/vision.js';
 
 const run = (samples, st = { dark: false, run: 0 }) => samples.map((l) => darkStep(st, l).dark);
 
@@ -39,4 +39,73 @@ test('a detector that is not running never says "dark"', () => {
   assert.equal(Vision.dark, false); assert.equal(Vision.luma, null);
   Vision.stop();
   assert.equal(Vision.dark, false); assert.equal(Vision.luma, null);
+});
+
+// ---- the room's light (SPEC 13.20): the same 8 x 8 sample, with its mean colour ----
+const px = (r, g, b, n = 64) => { const d = new Uint8ClampedArray(n * 4); for (let i = 0; i < n; i++) d.set([r, g, b, 255], i * 4); return d; };
+
+test('meanColor: the mean of each channel, and the same brightness as meanLuma', () => {
+  const out = { luma: 0, r: 0, g: 0, b: 0 };
+  assert.equal(meanColor(px(200, 100, 50), out), out);
+  assert.deepEqual([out.r, out.g, out.b], [200, 100, 50]);
+  assert.ok(Math.abs(out.luma - meanLuma(px(200, 100, 50))) < 1e-9);
+  const half = new Uint8ClampedArray(8); half.set([255, 255, 255, 255, 0, 0, 0, 255]);
+  meanColor(half, out);
+  assert.deepEqual([out.r, out.g, out.b].map(Math.round), [128, 128, 128]);
+  meanColor(new Uint8ClampedArray(0), out);
+  assert.ok(Number.isNaN(out.luma), 'no pixels: no answer');
+});
+
+/** A stand-in for the page: one canvas (the module makes it once and keeps it) whose read-back is `page.data()`. */
+const page = { data: () => px(0, 0, 0), draws: [], reads: [], canvases: 0 };
+function fakePage(data) {
+  const ctx2d = { drawImage(...a) { page.draws.push(a); }, getImageData(...a) { page.reads.push(a); return { data: page.data() }; } };
+  page.data = data; page.draws.length = 0; page.reads.length = 0;
+  globalThis.document = { hidden: false, createElement() { page.canvases++; return { width: 0, height: 0, getContext: () => ctx2d }; } };
+  return page;
+}
+const video = { readyState: 4, videoWidth: 1280, videoHeight: 720 };
+
+test('Vision.tone: with no detector running, the picture itself is sampled, 8 x 8, about once a second', () => {
+  let rgb = [40, 30, 20];
+  const log = fakePage(() => px(...rgb));
+  try {
+    Vision.stop();
+    assert.equal(Vision.tone(null, 100), null, 'no camera picture: no light');
+    assert.equal(Vision.tone({ readyState: 0, videoWidth: 0 }, 100), null, 'a camera that has no frame yet: no light');
+    const a = Vision.tone(video, 100);
+    assert.deepEqual([a.r, a.g, a.b, a.n], [40, 30, 20, 1]);
+    assert.ok(Math.abs(a.luma - meanLuma(px(40, 30, 20))) < 1e-9);
+    assert.deepEqual(log.reads[0], [0, 0, 8, 8], 'the read-back is 8 x 8 px');
+    assert.deepEqual(log.draws[0].slice(1), [0, 0, 8, 8], 'the whole picture is drawn into those 8 x 8 px');
+    rgb = [200, 200, 200];
+    assert.equal(Vision.tone(video, 100.5).n, 1, 'half a second later: the same sample');
+    assert.equal(log.reads.length, 1);
+    const b = Vision.tone(video, 101.05);
+    assert.deepEqual([b.r, b.n], [200, 2], 'a second later: a new one');
+    assert.equal(log.reads.length, 2);
+    assert.equal(log.canvases, 1, 'one small canvas, made once');
+    assert.deepEqual(Object.keys(b).sort(), ['b', 'g', 'luma', 'n', 'r'], 'four means and a counter are all that is kept');
+    assert.equal(b, a, 'the same object every time: nothing is allocated per sample');
+    assert.equal(Vision.luma, null, 'the too-dark check stays the detector\'s own (SPEC 13.13)');
+    assert.equal(Vision.dark, false);
+    Vision.stop();
+    assert.equal(Vision.tone(null, 102), null, 'stopping forgets the light');
+  } finally { delete globalThis.document; }
+});
+
+test('Vision.tone: a hidden page and a picture that cannot be read back teach nothing', () => {
+  const log = fakePage(() => { throw new Error('tainted'); });
+  try {
+    Vision.stop();
+    globalThis.document.hidden = true;
+    assert.equal(Vision.tone(video, 200), null);
+    assert.equal(log.reads.length, 0, 'hidden: not even tried');
+    globalThis.document.hidden = false;
+    assert.equal(Vision.tone(video, 201), null, 'unreadable: no light, no error');
+    assert.equal(Vision.tone(video, 201.2), null);
+    assert.equal(log.reads.length, 1, 'and it is not tried again before the next second');
+    log.data = () => px(90, 90, 90);
+    assert.equal(Vision.tone(video, 202.1).r, 90, 'readable again: light again');
+  } finally { Vision.stop(); delete globalThis.document; }
 });

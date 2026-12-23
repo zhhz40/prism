@@ -57,7 +57,7 @@ async function openRig(browser, srv, { w, h, touch, query = '' }) {
   rig.play = async (on) => { await page.evaluate((v) => window.__demo.setPlay(v), on); await rig.sync(); };
   rig.reset = async () => {       // back to a clean play state between cases
     await rig.lift();
-    await page.evaluate(() => { const { G, mods } = window.__pt; window.__demo.setPlay(false); window.__demo.setPlay(true); Object.assign(G.cfg, { sens: 1, adsSens: 0.6, invertY: false, haptics: true }); G.pose.ok = false; G.pose.turn = null; G.self.ads = 0; G.self.adsOn = false; G.self.weapon = 'pulse'; G.role = null; G.world = 'sim'; window.__demo.pauseCalls.length = 0; return mods.Input.mode; });
+    await page.evaluate(() => { const { G, mods } = window.__pt; window.__demo.setPlay(false); window.__demo.setPlay(true); Object.assign(G.cfg, { sens: 1, adsSens: 0.6, invertY: false, haptics: true, scopeTap: false }); G.pose.ok = false; G.pose.turn = null; G.self.ads = 0; G.self.adsOn = false; G.self.weapon = 'pulse'; G.role = null; G.world = 'sim'; window.__demo.pauseCalls.length = 0; return mods.Input.mode; });
     await rig.sync(); await rig.tick(2);
   };
   rig.shot = (name) => page.screenshot({ path: path.join(ROOT, 'shots', name) });
@@ -237,21 +237,34 @@ async function touchSuite(r, label) {
   g('ads');
   await r.reset();
   const ads = await r.at('[data-act="ads"]');
-  await r.tap(4, ads.x, ads.y); f = await r.tick(3);
-  check('tap toggles ads on, and it stays', f.every((x) => x.ads === true), f.map((x) => x.ads));
-  await r.tap(4, ads.x, ads.y); s = await r.now();
-  check('tap again toggles it off', s.ads === false, s);
+  // The scope rule (SPEC 13.18): HOLD raises it, lifting the thumb lowers it. A quick tap leaves nothing behind.
+  check('Tap to scope is off by default', await r.eval(() => window.__pt.G.cfg.scopeTap === false));
+  await r.down(4, ads.x, ads.y); f = await r.tick(2);
+  check('a thumb on Scope raises it at once', f.every((x) => x.ads === true), f.map((x) => x.ads));
+  await r.up(4); f = await r.tick(3);
+  check('a quick tap does not leave the scope up', f.every((x) => x.ads === false), f.map((x) => x.ads));
   await r.down(4, ads.x, ads.y); f = await r.tick(20);
   check('holding Scope keeps the scope up for as long as the thumb is down', f.every((x) => x.ads === true), f.map((x) => x.ads));
   await r.up(4); s = await r.now();
   check('...and lifting the thumb after a hold lets it down', s.ads === false, s);
+  // "Tap to scope" (cfg.scopeTap, for people who cannot hold): a quick tap switches it, a hold still ends with the thumb
+  await r.eval(() => { window.__pt.G.cfg.scopeTap = true; });
+  await r.tap(4, ads.x, ads.y); f = await r.tick(3);
+  check('Tap to scope: a tap puts the scope up, and it stays', f.every((x) => x.ads === true), f.map((x) => x.ads));
+  await r.tap(4, ads.x, ads.y); s = await r.now();
+  check('Tap to scope: a tap again takes it down', s.ads === false, s);
+  await r.down(4, ads.x, ads.y); f = await r.tick(20); await r.up(4); s = await r.now();
+  check('Tap to scope: a hold is still the scope itself and ends with the thumb', f.every((x) => x.ads === true) && s.ads === false, s);
   await r.tap(4, ads.x, ads.y); await r.down(4, ads.x, ads.y); f = await r.tick(20); await r.up(4); s = await r.now();
-  check('a hold on a scope that a tap put up ends it too', f.every((x) => x.ads === true) && s.ads === false, s);
+  check('Tap to scope: a hold on a scope that a tap put up ends it too', f.every((x) => x.ads === true) && s.ads === false, s);
+  await r.tap(4, ads.x, ads.y); await r.eval(() => { window.__pt.G.cfg.scopeTap = false; }); s = await r.now();
+  check('switching Tap to scope off lowers a scope a tap had left up', s.ads === false, s);
   await r.down(4, ads.x, ads.y); await r.move(4, ads.x + 3, ads.y); await r.move(4, ads.x + 6, ads.y - 3); await r.move(4, ads.x + 8, ads.y + 2); s = await r.now();
   check('a thumb rolling on the ADS button does not nudge the aim', s.ads === true && s.lookX === 0 && s.lookY === 0, s);
   await r.move(4, ads.x + 30, ads.y); await r.tick(1); await r.move(4, ads.x + 50, ads.y); s = await r.now();
   check('a long drag from the Scope button does not aim either, and the scope stays up', s.lookX === 0 && s.lookY === 0 && s.ads === true, s);
   await r.up(4);
+  await r.eval(() => { window.__pt.G.cfg.scopeTap = true; });
   for (const [ev, data] of [['spawn', { me: true }], ['kill', { me: true }], ['swap', { mine: true }]]) {
     await r.eval(() => { window.__pt.G.self.ads = 0; });
     if (!(await r.now()).ads) await r.tap(4, ads.x, ads.y);
@@ -263,6 +276,7 @@ async function touchSuite(r, label) {
   await r.eval(() => window.__pt.bus.emit('kill', { me: false, mine: true }));
   check('someone else going down does not', (await r.now()).ads === true);
   await r.tap(4, ads.x, ads.y);
+  await r.eval(() => { window.__pt.G.cfg.scopeTap = false; });
   await r.down(2, sky.x, sky.y);
   await r.eval(() => { window.__pt.G.self.weapon = 'longshot'; window.__pt.G.self.ads = 1; window.__pt.G.self.adsOn = true; });
   await r.move(2, sky.x + 50, sky.y); s = await r.now();
@@ -667,9 +681,16 @@ async function fallbackSuite(r) {
   check('...and the button does not take the keyboard focus', await r.eval(() => document.activeElement === document.body));
   await r.page.click('[data-act="g:turret"]');
   check('gadget control by mouse', (await r.now()).gadget === 'turret');
+  const ab = await r.eval(() => { const b = document.querySelector('[data-act="ads"]').getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; });
+  await mouse.move(ab.x, ab.y); await mouse.down(); s = await r.now();
+  await mouse.up();
+  check('Scope control by mouse: up while the button is held, down when it is let go', s.ads === true && (await r.now()).ads === false, s);
+  await r.eval(() => { window.__pt.G.cfg.scopeTap = true; });
   await r.page.click('[data-act="ads"]');
-  check('ADS control by mouse toggles', (await r.now()).ads === true);
+  check('Tap to scope: the Scope control toggles by mouse too', (await r.now()).ads === true);
   await r.page.click('[data-act="ads"]');
+  check('...and off again', (await r.now()).ads === false);
+  await r.eval(() => { window.__pt.G.cfg.scopeTap = false; });
   const fb = await r.eval(() => { const b = document.getElementById('dmFire').getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; });
   await mouse.move(fb.x, fb.y); await mouse.down(); s = await r.now();
   check('fire control by mouse holds fire', s.fire === true && s.ads === false, s);

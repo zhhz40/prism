@@ -15,7 +15,7 @@ const STICK_EDGE = 6;      // px along a screen edge that the pad of a thumb can
 const STICK_DEAD = 0.12;
 const STICK_CURVE = 1.4;   // above 1: finer control around the centre
 const ADS_SLOP = 10;       // px the mouse may move on the ADS button before it starts to drag the view
-const ADS_TAP = 0.22;      // s: a shorter press on Scope is a tap (it switches the scope); a longer one holds it up until the thumb lifts
+const ADS_TAP = 0.22;      // s: with "Tap to scope" (cfg.scopeTap) a shorter press on Scope is a tap and switches the scope; a longer one is a hold
 const WHEEL_GAP = 160;     // ms without wheel events that separates two swap gestures
 const GHOST_MS = 800;      // mouse events this soon after a touch are the browser echoing the tap
 const LOCK_ECHO_MS = 400;  // an Escape keydown this soon after the lock dropped is the same key press
@@ -32,14 +32,15 @@ GADGET_IDS.forEach((id, i) => { KEY_TAPS['Digit' + (i + 1)] = KEY_TAPS['Numpad' 
 const MOUSE = 'mouse';     // the mouse's key in the pointer table while it presses a HUD control
 const NO_CFG = {};
 
+// the floating stick in the thin look of the play screen (SPEC 13.18): white strokes with a soft dark edge, no filled plate
 const STICK_CSS = '#stick{position:absolute;left:0;top:0;width:0;height:0;pointer-events:none;opacity:0;transition:opacity .2s linear;z-index:1}'
   + '#stick.on{opacity:1;transition-duration:.05s}'
   + '#stick .pt-dial{position:absolute;left:-58px;top:-58px;width:116px;height:116px;overflow:visible}'
-  + '#stick .pt-shade{fill:rgba(11,14,12,.2);stroke:rgba(11,14,12,.5);stroke-width:4.5}'
-  + '#stick .pt-ring{fill:none;stroke:rgba(233,238,228,.6);stroke-width:1.5;stroke-dasharray:71.68 10;stroke-dashoffset:35.84}'
-  + '#stick .pt-ticks{fill:none;stroke:rgba(233,238,228,.6);stroke-width:1.5}'
+  + '#stick .pt-shade{fill:none;stroke:rgba(0,0,0,.22);stroke-width:3.5}'
+  + '#stick .pt-ring{fill:none;stroke:rgba(255,255,255,.85);stroke-width:1.5;stroke-dasharray:71.68 10;stroke-dashoffset:35.84}'
+  + '#stick .pt-ticks{fill:none;stroke:rgba(255,255,255,.85);stroke-width:1.5}'
   + '#stick .pt-knob{position:absolute;left:-23px;top:-23px;width:46px;height:46px;box-sizing:border-box;border-radius:50%;'
-  + 'background:rgba(233,238,228,.18);border:2px solid rgba(233,238,228,.9);box-shadow:0 0 0 1.5px rgba(11,14,12,.55),0 2px 8px rgba(0,0,0,.45)}'
+  + 'background:rgba(255,255,255,.2);border:1.5px solid rgba(255,255,255,.9);box-shadow:0 0 0 1px rgba(0,0,0,.2),0 1px 7px rgba(0,0,0,.35)}'
   + '#stick.full .pt-knob{border-color:var(--hot,#ff6b1a);background:rgba(255,107,26,.2)}';
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -75,6 +76,8 @@ function togglePause() {
  *  grenade (SPEC 13.14). */
 const proControls = () => { const g = ctx && ctx.G; return !!(g && g.cfg && g.cfg.controls === 'pro'); };
 const simpleGear = (id) => { const g = ctx && ctx.G; return id === SIMPLE_GADGET && !(g && g.cfg && g.cfg.nade === false); };
+/** "Tap to scope" (Settings, Controls; off by default): for players who cannot hold a thumb down. */
+const tapScope = () => { const g = ctx && ctx.G; return !!(g && g.cfg && g.cfg.scopeTap); };
 /** One-shot actions: reload | swap | g:<gadgetId>. */
 function tap(act) {
   if (act === 'reload') pend.reload = true;
@@ -136,8 +139,9 @@ function endPointer(id) {
   if (!p) return;
   pointers.delete(id);
   if (p.role === 'stick') endStick();
-  // Scope: a quick tap switches it (on stays on), a hold was the scope itself and ends with the thumb.
-  else if (p.role === 'ads') adsToggle = clock - p.t0 < ADS_TAP ? !p.was : false;
+  // Scope: it is up while the thumb is down and comes down with it (SPEC 13.18). Only with "Tap to scope" does a quick
+  // tap switch it (on stays on); a hold was the scope itself there too and ends with the thumb.
+  else if (p.role === 'ads') adsToggle = tapScope() && clock - p.t0 < ADS_TAP ? !p.was : false;
   recount();
   if (p.el && !holding(p.el)) p.el.removeAttribute('data-held');
   if (id !== MOUSE) { try { dom.stage.releasePointerCapture(id); } catch (err) { /* already released */ } }
@@ -461,6 +465,7 @@ function publish(dt) {
   } else { gyro.on = false; gyro.age = 0; }
   inp.mx = mx; inp.mz = mz; inp.lookX = lookX; inp.lookY = lookY; inp.aimX = aimX;
   inp.fire = on && (held.fire || mouse.fire || key.Space || pad.fire || pend.fire);
+  if (adsToggle && !cfg.scopeTap) adsToggle = false;      // the setting was switched off while a tap held the scope up
   inp.ads = mode === 'play' && (adsToggle || held.ads || mouse.ads || key.ShiftLeft || key.ShiftRight || pad.ads);
   inp.reload = on && pend.reload; inp.swap = on && pend.swap; inp.pause = pend.pause;
   inp.gadget = on && pend.gadgets.length ? pend.gadgets.shift() : null;

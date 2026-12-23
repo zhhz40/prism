@@ -354,10 +354,15 @@ const SC = {
     const shots0 = (await info(page)).mine.shots;
     c = await change(page, () => drag(fb.x, fb.y, -90, -40), 500);
     s.check('a thumb sliding on Fire fires and does not aim', c && Math.abs(c.turn) < 2.5 && (await info(page)).mine.shots > shots0, c && [c.turn, (await info(page)).mine.shots - shots0]);
-    await page.touchscreen.tap(sb.x, sb.y); await sleep(500);
-    c = await change(page, () => phone(page, -15, -9));
+    // the scope is held (SPEC 13.18): a thumb on Scope raises it, lifting the thumb lowers it; a quick tap leaves nothing up
+    await page.touchscreen.tap(sb.x, sb.y); await sleep(400);
+    s.check('a quick tap on Scope does not leave the scope up', await page.evaluate(() => !window.__pt.G.input.ads && !window.__pt.G.self.adsOn), await page.evaluate(() => [window.__pt.G.input.ads, window.__pt.G.self.adsOn]));
+    let scoped = null;
+    c = await change(page, async () => { await touch('touchStart', [sb]); await sleep(350); scoped = await page.evaluate(() => ({ ads: window.__pt.G.input.ads, on: document.querySelector('#hud [data-act="ads"]').classList.contains('is-on') })); await phone(page, -15, -9); });
+    s.check('a thumb held on Scope raises it', scoped && scoped.ads === true && scoped.on, scoped);
     s.check('scoped in, the phone still turns the view one for one', c && Math.abs(c.turn - 10) < 2, c && c.turn);
-    await page.touchscreen.tap(sb.x, sb.y); await sleep(300);
+    await touch('touchEnd', []); await sleep(300);
+    s.check('lifting the thumb lowers the scope', await page.evaluate(() => !window.__pt.G.input.ads && !document.querySelector('#hud [data-act="ads"]').classList.contains('is-on')));
     s.check('no offer to switch motion on while it is on', !(await state(page)).offer);
     const lay = await page.evaluate(() => window.__t.touchLayout());
     s.check('touch layout has no overlaps / small targets', !lay.bad.length, lay.bad);
@@ -387,6 +392,39 @@ const SC = {
     s.check('iPhone: turning the phone 40° turns the view 40°', c && Math.abs(c.turn - 40) < 2.5 && Math.abs(c.pitch - 6) < 2, c && [c.turn, c.pitch]);
     s.clean(q, await info(qp));
     await q.ctx.close();
+
+    // ---- a phone that cannot sense its own motion at all (the sensors are allowed and stay silent): it has no aim, and
+    // the play screen says so in one standing line. Never to somebody who plays with a mouse (SPEC 13.18).
+    {
+      const n = await newPage(browser, { w: 844, h: 390, touch: true }), np = n.page;
+      await n.ctx.addInitScript(fakePhone, { gps: false });
+      await n.ctx.addInitScript(() => {
+        const quiet = () => { if (!window.__phone) return setTimeout(quiet, 2); window.__phone.on = false; }; quiet();
+        const yes = () => Promise.resolve('granted');                      // the browser allows the sensors; there are none to read
+        window.DeviceOrientationEvent.requestPermission = yes;
+        if (window.DeviceMotionEvent) window.DeviceMotionEvent.requestPermission = yes;
+      });
+      await np.goto(base + '&seed=5');
+      await np.waitForFunction(() => window.__pt && window.__pt.ready, null, { timeout: 25000 });
+      await np.evaluate(installHelpers);
+      const LINE = 'This device cannot sense its own motion, so it cannot aim. Prism Tag is aimed by moving the phone.';
+      const note = () => np.evaluate(() => { const e = document.querySelector('.sc-noaim'); return e && !e.hidden && e.offsetParent !== null ? e.textContent : null; });
+      s.check('no motion sensors: reaches play', await practice(np, { mode: 'ffa', botCount: 1, botLevel: 1, mins: 3 }), (await info(np)).phase);
+      s.check('no motion sensors: asked, they stay silent, and the play screen says in one line that this device cannot aim', await until(np, () => { const e = document.querySelector('.sc-noaim'); return !!e && !e.hidden && e.offsetParent !== null; }, null, 12000) && (await note()) === LINE, [await note(), await state(np)]);
+      const st = await state(np);
+      s.check('no motion sensors: no offer to switch on what is not there', st.motion === false && st.ok === false && !st.offer, st);
+      const box = await np.evaluate(() => { const e = document.querySelector('.sc-noaim'); if (!e) return null; const b = e.getBoundingClientRect(), cs = getComputedStyle(e);
+        const hit = [...document.querySelectorAll('#hud [data-act], #hudVitals, #hudScore, #hudSay, #hudBanner')].filter((x) => { const r = x.getBoundingClientRect(), c2 = getComputedStyle(x); return r.width > 1 && c2.display !== 'none' && c2.visibility !== 'hidden' && +c2.opacity > 0.05 && r.left < b.right && b.left < r.right && r.top < b.bottom && b.top < r.bottom; }).map((x) => x.id || x.dataset.act);
+        return { x: b.left, y: b.top, w: b.width, h: b.height, hit, pe: cs.pointerEvents, W: innerWidth, H: innerHeight }; });
+      s.check('no motion sensors: the line is whole, centred above the crosshair, clear of the controls, and takes no touch', box && box.x >= 8 && box.x + box.w <= box.W - 8 && Math.abs(box.x + box.w / 2 - box.W / 2) < 2 && box.y + box.h < box.H / 2 - 22 && !box.hit.length && box.pe === 'none', box);
+      const layN = await np.evaluate(() => window.__t.touchLayout());
+      s.check('no motion sensors: touch layout has no overlaps / small targets', !layN.bad.length, layN.bad);
+      await s.shot(np, 'noaim');
+      await np.mouse.move(400, 130); await np.mouse.down(); await np.mouse.up(); await sleep(600);      // a mouse button: from now on the device in use is a mouse
+      s.check('...and never to a mouse player: the line goes as soon as a mouse is the device in use', await np.evaluate(() => window.__pt.G.input.touch === false) && (await note()) === null, [await np.evaluate(() => window.__pt.G.input.touch), await note()]);
+      s.clean(n, await info(np));
+      await n.ctx.close();
+    }
 
     // ---- the same offer in a boss wave of Last Stand: the simple screen drops its announcer line under the boss bar,
     // and the plate must not lie on that line (SPEC 13.17: these lines are written, not only heard)
@@ -485,25 +523,35 @@ const SC = {
     const f1 = await info(p.page);
     s.check('holding Fire shoots', f1.mine.shots - f0.mine.shots >= 3, f1.mine.shots - f0.mine.shots);
     await s.shot(p.page, 'fired');
-    // Reload, and the ammo plate swaps blasters.
+    // Reload, and the ammo read-out swaps blasters.
     const rb = await c('#hud [data-act="reload"]'); await p.page.touchscreen.tap(rb.x, rb.y); await sleep(200);
     s.check('Reload button reloads', await p.page.evaluate(() => window.__pt.G.self.reloadUntil > window.__pt.G.now || (window.__t.ev.reload || 0) > 0), (await info(p.page)).ev.reload);
     await sleep(2000);
     const w0 = (await info(p.page)).self.weapon, sb = await c('#hudAmmo');
     await p.page.touchscreen.tap(sb.x, sb.y); await sleep(700);
-    s.check('tapping the ammo plate swaps blasters', (await info(p.page)).self.weapon !== w0, [(await info(p.page)).self.weapon, w0]);
+    s.check('tapping the ammo read-out swaps blasters', (await info(p.page)).self.weapon !== w0, [(await info(p.page)).self.weapon, w0]);
     await s.shot(p.page, 'swapped');
     // Pro controls (a setting): aim, swap and gear buttons come back.
     await p.page.evaluate(() => { window.__pt.G.cfg.controls = 'pro'; }); await sleep(500);
     const layPro = await p.page.evaluate(() => window.__t.touchLayout());
     s.check('pro layout has no overlaps / small targets', !layPro.bad.length, layPro.bad);
     await s.shot(p.page, 'hud-pro');
-    // ADS toggles.
+    // The scope is held (SPEC 13.18): up while the thumb is on the button, down when it lifts.
     const ab = await c('#hud [data-act="ads"]');
-    s.check('ADS button aims', await tapUp(ab, 500, () => p.page.evaluate(() => window.__pt.G.self.ads > 0.6)), await p.page.evaluate(() => window.__pt.G.self.ads));
+    let aimed = false;
+    for (let n = 0; n < 3 && !aimed; n++) {
+      for (let k = 0; k < 60 && !((await lives()) & 1); k++) await sleep(250);
+      const l0 = await lives();
+      await touch('touchStart', [ab]);
+      for (let k = 0; k < 12 && !aimed; k++) { await sleep(250); aimed = await p.page.evaluate(() => window.__pt.G.self.ads > 0.6); }
+      if (aimed) break;
+      await touch('touchEnd', []);
+      if ((await lives()) === l0) break;
+    }
+    s.check('ADS button aims while it is held', aimed, await p.page.evaluate(() => window.__pt.G.self.ads));
     await s.shot(p.page, 'ads');
-    await p.page.touchscreen.tap(ab.x, ab.y); await sleep(400);
-    s.check('ADS button releases', await p.page.evaluate(() => window.__pt.G.self.ads < 0.4), await p.page.evaluate(() => window.__pt.G.self.ads));
+    await touch('touchEnd', []); await sleep(400);
+    s.check('ADS button releases when the thumb lifts', await p.page.evaluate(() => window.__pt.G.self.ads < 0.4 && !window.__pt.G.input.ads), await p.page.evaluate(() => window.__pt.G.self.ads));
     // Swap button + gear.
     const w1 = (await info(p.page)).self.weapon, sb2 = await c('#hud .h-swap');
     const inHand = async () => (await info(p.page)).self.weapon;   // read again before every tap: a respawn puts the first blaster back in hand
@@ -1055,9 +1103,9 @@ const SC = {
     s.check('before the final minute nothing says "no healing"', await page.evaluate(() => !window.__pt.G.noHeal && !document.getElementById('hud').classList.contains('noheal') && !window.__t.shown('#hudNoHeal') && window.__pt.G.clock.left > 60), await page.evaluate(() => window.__pt.G.clock.left));
     const last = await until(page, () => window.__pt.G.clock.left <= 59.5, null, 60000);
     await sleep(300);
-    const fin = await page.evaluate(() => { const e = document.getElementById('hudNoHeal'), c = document.getElementById('hudClock').getBoundingClientRect(), r = e.getBoundingClientRect(); return { noHeal: window.__pt.G.noHeal, cls: document.getElementById('hud').classList.contains('noheal'), shown: window.__t.shown('#hudNoHeal'), text: e.textContent.trim(), upper: getComputedStyle(e).textTransform, under: Math.round(r.top - c.bottom), dx: Math.round((r.left + r.width / 2) - (c.left + c.width / 2)), h: Math.round(r.height), says: window.__t.says.map((q) => q.line) }; });
+    const fin = await page.evaluate(() => { const e = document.getElementById('hudNoHeal'), c = document.getElementById('hudClock').getBoundingClientRect(), r = e.getBoundingClientRect(); return { noHeal: window.__pt.G.noHeal, cls: document.getElementById('hud').classList.contains('noheal'), shown: window.__t.shown('#hudNoHeal'), text: e.textContent.trim(), upper: getComputedStyle(e).textTransform, under: Math.round(r.top - c.bottom), dx: Math.round(r.left - c.left), h: Math.round(r.height), says: window.__t.says.map((q) => q.line) }; });
     s.check('the final minute: G.noHeal is true', last && fin.noHeal === true, fin.noHeal);
-    s.check('the clock carries "NO HEALING"', fin.cls && fin.shown && /^no healing$/i.test(fin.text) && fin.upper === 'uppercase' && fin.under > -4 && fin.under < 14 && Math.abs(fin.dx) < 6, fin);
+    s.check('"NO HEALING" stands under the clock and the score, in line with the clock', fin.cls && fin.shown && /^no healing$/i.test(fin.text) && fin.upper === 'uppercase' && fin.under > 4 && fin.under < 34 && Math.abs(fin.dx) < 4, fin);
     s.check('the announcer said final_min and not one_min', fin.says.includes('final_min') && !fin.says.includes('one_min'), fin.says);
     await s.shot(page, 'final-minute');
     await page.evaluate(() => { window.__t.rec.stop('heal'); window.__t.rec.start('late', window.__t.healSample); });
@@ -1238,8 +1286,9 @@ const SC = {
     await until(page, (max) => window.__pt.G.self.energy >= max - 1, K.RULES.energyMax, 3000);
     await page.evaluate(() => { const G = window.__pt.G, v = G.players.get(G.ents.wave.boss); window.__pt.mods.Client.useGadget('shield'); window.__t.aimAt(v.rx, 1.6, v.rz); });
     await sleep(600);
-    const bar = await page.evaluate(() => { const G = window.__pt.G, v = G.players.get(G.ents.wave.boss), e = document.getElementById('hudBoss'), r = e.getBoundingClientRect(), sc = document.getElementById('hudScore').getBoundingClientRect(), m = /scaleX\(([\d.]+)\)/.exec(document.getElementById('hudBossFill').style.transform || ''); return { shown: window.__t.shown('#hudBoss'), cls: document.getElementById('hud').classList.contains('boss'), name: window.__t.text('#hudBossName'), fill: m ? +m[1] : -1, frac: v ? v.hp / v.hpMax : -1, tip: getComputedStyle(e.querySelector('em')).display !== 'none' && +getComputedStyle(e.querySelector('em')).opacity > 0.3, under: Math.round(r.top - sc.bottom), dx: Math.round((r.left + r.width / 2) - window.innerWidth / 2), w: Math.round(r.width) }; });
-    s.check('#hudBoss shows its name and a health bar under the score block', bar.shown && bar.cls && bar.name === B.name.toUpperCase() && Math.abs(bar.fill - bar.frac) < 0.03 && bar.under >= -2 && bar.under < 30 && Math.abs(bar.dx) < 8, bar);
+    const bar = await page.evaluate(() => { const G = window.__pt.G, v = G.players.get(G.ents.wave.boss), e = document.getElementById('hudBoss'), r = e.getBoundingClientRect(), sc = document.getElementById('hudScore').getBoundingClientRect(), m = /scaleX\(([\d.]+)\)/.exec(document.getElementById('hudBossFill').style.transform || ''); return { shown: window.__t.shown('#hudBoss'), cls: document.getElementById('hud').classList.contains('boss'), name: window.__t.text('#hudBossName'), fill: m ? +m[1] : -1, frac: v ? v.hp / v.hpMax : -1, tip: getComputedStyle(e.querySelector('em')).display !== 'none' && +getComputedStyle(e.querySelector('em')).opacity > 0.3, top: Math.round(r.top), cx: Math.round((r.left + r.width / 2) - window.innerWidth / 2), w: Math.round(r.width), scBottom: Math.round(sc.bottom), onScore: r.left < sc.right && sc.left < r.right && r.top < sc.bottom && sc.top < r.bottom }; });
+    // this fight runs on the pro screen: the bar hangs right under the score block (on the simple screen it is the very top line: test/e2e/hud.cjs)
+    s.check('#hudBoss shows its name and a health bar at the top centre, right under the score block', bar.shown && bar.cls && bar.name === B.name.toUpperCase() && Math.abs(bar.fill - bar.frac) < 0.03 && bar.top >= bar.scBottom - 1 && bar.top <= bar.scBottom + 16 && Math.abs(bar.cx) < 3 && !bar.onScore, bar);
     s.check('the first boss of a match comes with the hint "Aim for the head"', bar.tip, bar.tip);
     await s.shot(page, 'boss');
     // A thumb on the stick, left and right in turn: a player who stands still in front of a boss does not last.
@@ -1255,9 +1304,14 @@ const SC = {
     thumb = false; await strafe;
     await page.evaluate(() => { window.__t.fight(false); clearInterval(window.__t.bossWatch.t); });
     const W = await page.evaluate(() => ({ seen: window.__t.bossWatch.seen, bar: window.__t.bossWatch.bar, kills: window.__t.kills.filter((k) => k.mine).length, says: window.__t.says.map((q) => q.line), bossKill: window.__t.kills.find((k) => k.to === window.__t.bossWatch.boss) }));
-    const fr = Object.values(W.seen), first = fr.filter((x) => x >= 2 / 3).length, mid = fr.filter((x) => x >= 0 && x < 2 / 3 && x >= 1 / 3).length, late = fr.filter((x) => x >= 0 && x < 1 / 3).length + fr.filter((x) => x < 0).length;
-    s.check('its escorts arrive with it', first === B.escorts, { first, all: fr.map((x) => +x.toFixed(2)) });
-    s.check('more arrive when its health passes 2/3, and again at 1/3', mid + late === 4 && mid >= 2 && fr.length === B.escorts + 4, { mid, late, all: fr.map((x) => +x.toFixed(2)) });
+    // The host calls at "under two thirds" (under one third) of its own health and tells every phone that health rounded
+    // up (host.js damage: Math.ceil). A boss the host has at 399.4 of 600 reads 400 of 600 here, exactly two thirds: an
+    // escort first seen at exactly a threshold came from the call, not with the boss. So the threshold itself is "passed".
+    const T2 = 2 / 3 + 1e-9, T1 = 1 / 3 + 1e-9;
+    const fr = Object.values(W.seen), first = fr.filter((x) => x > T2).length, mid = fr.filter((x) => x >= 0 && x <= T2 && x > T1).length, late = fr.filter((x) => x >= 0 && x <= T1).length + fr.filter((x) => x < 0).length;
+    s.check('its escorts arrive with it', first === B.escorts, { first, all: fr.map((x) => +x.toFixed(4)) });
+    s.check('more arrive when its health passes 2/3, and again at 1/3', mid + late === 4 && mid >= 2 && fr.length === B.escorts + 4, { mid, late, all: fr.map((x) => +x.toFixed(4)) });
+    console.log('      boss health when each escort was first seen: ' + fr.map((x) => +x.toFixed(4)).join(' '));
     // the bar is drawn once a frame: it may show the health of up to half a second ago
     const lag = (q, i) => W.bar.slice(Math.max(0, i - 5), i + 1).some((o) => Math.abs(o[0] - q[1]) < 0.04), off = W.bar.filter((q, i) => !(q[2] && lag(q, i)));
     s.check('the bar follows its health all the way down', W.bar.length > 20 && !off.length && Math.min(...W.bar.map((q) => q[1])) < 0.2, { n: W.bar.length, off: off.slice(0, 3) });

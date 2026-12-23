@@ -46,7 +46,17 @@ function tick(dt) {
 const draw = () => { if (R) safe('Engine.render', () => Engine.render(1 / 60, clock)); };
 const run = (seconds) => { for (let i = 0, n = Math.max(1, Math.round(seconds * 60)); i < n; i++) tick(1 / 60); };
 
-let serial = 0;
+let serial = 0, camLive = false;
+/** ?cam=1: the page's camera (in the browser suites a clip) is the real-world backdrop, as in the game, and the Engine
+ *  reads the room's light from it (SPEC 13.20). The stream stays in the page: it is only shown. */
+async function startCam() {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+    dom.cam.srcObject = stream; dom.cam.muted = true; dom.cam.playsInline = true; await dom.cam.play();
+    for (let i = 0; i < 100 && !(dom.cam.readyState >= 2 && dom.cam.videoWidth); i++) await new Promise((r) => setTimeout(r, 50));
+    camLive = dom.cam.readyState >= 2;
+  } catch (err) { errors.push('camera: ' + String(err && err.message || err)); }
+}
 function actor(o) {
   const id = o.id || 'p' + (++serial);
   const p = Object.assign({ id, name: C.BOT_NAMES[serial % C.BOT_NAMES.length], team: 2, bot: 2, skin: 'stock', w: 'pulse', x: 0, z: 0, yaw: 270, pitch: 0, ads: false,
@@ -61,7 +71,8 @@ function stand(world, x, z, yaw, pitch, w) {
   G.world = world; safe('Engine.setWorld', () => Engine.setWorld(world));
   document.body.classList.toggle('ar', world === 'ar');
   const bg = query.get('bg');
-  if (world === 'ar') { document.body.style.background = bg ? 'url("' + encodeURI(bg) + '") center / cover no-repeat' : 'linear-gradient(115deg,#e9e4d8 0%,#b9cbd8 42%,#93a37c 100%)'; dom.cam.style.background = 'transparent'; } else document.body.style.background = '';
+  if (world === 'ar' && camLive) { document.body.style.background = '#000'; dom.cam.style.background = ''; }
+  else if (world === 'ar') { document.body.style.background = bg ? 'url("' + encodeURI(bg) + '") center / cover no-repeat' : 'linear-gradient(115deg,#e9e4d8 0%,#b9cbd8 42%,#93a37c 100%)'; dom.cam.style.background = 'transparent'; } else document.body.style.background = '';
   G.profile.beam = 'stock';
   resetSelf([w || 'pulse', w === 'scatter' ? 'pulse' : 'scatter']);
   Object.assign(G.self, { x, z, yaw, pitch: pitch || 0, energy: 6 });
@@ -100,7 +111,7 @@ function fire(by, w, tx, ty, tz) {
   for (let i = 0; i < wd.pellets; i++) {
     const sp = wd.pellets > 1 ? wd.spreadHip : 0, d = U.dirFrom(an.yaw + (rng() * 2 - 1) * sp, an.pitch + (rng() * 2 - 1) * sp * 0.7);
     let len = wd.range, hit = null;
-    const h = G.world === 'sim' ? Arena.ray('sim', o[0], o[1], o[2], d[0], d[1], d[2], wd.range) : { kind: 'none' };
+    const h = Arena.ray(G.world, o[0], o[1], o[2], d[0], d[1], d[2], wd.range);      // real world: only the assumed ground, as in the Client
     if (h.kind !== 'none') { len = h.t; hit = { kind: 'world', id: null, zone: null, p: [o[0] + d[0] * h.t, o[1] + d[1] * h.t, o[2] + d[2] * h.t], n: [h.nx, h.ny, h.nz] }; }
     for (const q of G.players.values()) {
       if (q.id === by || !q.alive) continue;
@@ -283,7 +294,67 @@ function lastStandBudget(world) {
   bus.emit('perk', { op: 'take', ids: [], id: 'siphon', by: 'host', at: [ps[0].x, 1.1, ps[0].z], mine: true });
   run(0.06);
 }
+/** Room scale (SPEC 11.4: a few steps each way). Me with blaster w, a drone 3.4 m ahead a little to the left, one at 5.6 m to the right. */
+function room(world, w) {
+  stand(world, 0, 0, 90, -3, w || 'pulse');
+  G.set.mode = 'ffa';
+  const a = ahead(3.4, -7), b = ahead(5.6, 15);
+  const foes = [actor({ x: a[0], z: a[1], team: 0, bot: 2, w: 'pulse' }), actor({ x: b[0], z: b[1], team: 0, bot: 1, w: 'volt' })];
+  for (const f of foes) face(f, G.self.x, G.self.z);
+  run(0.5);
+  return foes;
+}
+/** One trigger pull at the near drone (`at` = 'hit'), past it into the open ('miss') or into the floor in front of it ('floor'), seen t seconds later. */
+function roomShot(world, w, at, t) {
+  const foes = room(world, w), f = foes[0];
+  const to = at === 'miss' ? ahead(30, 6) : at === 'floor' ? ahead(6.5, 4) : [f.x, f.z];
+  const hits = fire('host', w, to[0], at === 'miss' ? 2.4 : at === 'floor' ? 0 : 1.25, to[1]);
+  const n = hits.filter((h) => h.kind === 'player').length;
+  if (n) confirm(f.id, C.WEAPONS[w].dmg * n, false, false, w);
+  run(t);
+}
+function roomTag(world, t) {
+  const foes = room(world, 'pulse'), f = foes[0];
+  fire('host', 'pulse', f.x, 1.25, f.z); run(0.03);
+  confirm(f.id, 11, false, true);
+  run(t);
+}
+function roomBoom(world, t) {
+  const foes = room(world, 'pulse'), p = ahead(4.4, 3);
+  bus.emit('boom', { kind: 'nade', p: [p[0], 0.15, p[1]], r: C.GADGETS.nade.radius });
+  confirm(foes[0].id, 40, false, false, 'nade');
+  run(t);
+}
+/** A boss arrives 5 m away (the host's spawn event, as for any drone). */
+function bossIn(world, t) {
+  stand(world, 0, 0, 90, 4, 'pulse');
+  G.set.mode = 'horde';
+  const b = C.bossOf('mauler'), at = ahead(5.2, 0);
+  const boss = actor({ id: 'boss', name: b.name.toUpperCase(), bot: 3, team: 0, wave: true, boss: 'mauler', hpMax: b.hp, hp: b.hp, x: at[0], z: at[1] });
+  face(boss, G.self.x, G.self.z); boss.spawnedAt = clock;
+  bus.emit('spawn', { id: boss.id, x: boss.x, z: boss.z, yaw: boss.yaw, me: false });
+  run(t);
+}
+/** The busy picture of SPEC 13.20: six drones at 3 to 10 m, all firing, my own shots, a grenade. */
+function busy(world) {
+  stand(world, 0, 0, 90, -2, 'pulse');
+  G.set.mode = 'horde';
+  const who = [[3.2, -16], [4.6, 9], [6, -3], [7.5, 21], [8.6, -24], [10, 4]].map(([d, off], i) => { const q = ahead(d, off); return actor({ x: q[0], z: q[1], team: 0, bot: 1 + (i % 3), wave: true, w: ['pulse', 'volt', 'scatter', 'pulse', 'longshot', 'volt'][i] }); });
+  for (const p of who) face(p, G.self.x, G.self.z);
+  run(0.5);
+  const p = ahead(5.2, 4);
+  bus.emit('boom', { kind: 'nade', p: [p[0], 0.15, p[1]], r: C.GADGETS.nade.radius });
+  run(0.12);
+  for (const f of who) fire(f.id, f.w, G.self.x + 0.5, 1.3, G.self.z + 0.4);
+  const h = fire('host', 'pulse', who[0].x, 1.25, who[0].z); if (h.length) confirm(who[0].id, 11, false, false);
+  run(0.05);
+  fire('host', 'pulse', who[2].x, 1.25, who[2].z); confirm(who[2].id, 11, false, true);
+  run(0.05);
+}
 const STEPS = {
+  busy, bossin: (w) => bossIn(w, 0.12), 'bossin-land': (w) => bossIn(w, 0.38), 'bossin-late': (w) => bossIn(w, 0.6),
+  'room-tag': (w) => roomTag(w, 0.07), 'room-tag-mid': (w) => roomTag(w, 0.22), 'room-tag-late': (w) => roomTag(w, 0.6),
+  'room-boom': (w) => roomBoom(w, 0.1), 'room-boom-mid': (w) => roomBoom(w, 0.7), 'room-boom-late': (w) => roomBoom(w, 1.8),
   bossdown: (w) => bossDown(w, 0.1), 'bossdown-mid': (w) => bossDown(w, 0.5), 'bossdown-end': (w) => bossDown(w, 1.08), 'bossdown-late': (w) => bossDown(w, 1.5), bosshit: bossHit,
   perkoffer: (w) => perks(w, 'offer', 0.2), 'perkoffer-late': (w) => perks(w, 'offer', 0.5), perktake: (w) => perks(w, 'take', 0.1), 'perktake-late': (w) => perks(w, 'take', 0.3), perktake9: (w) => perks(w, 'take', 0.12, 9),
   laststand: lastStandBudget,
@@ -295,16 +366,19 @@ const log = {};
 window.__step = (raw) => {
   const name = String(raw).split('@')[0];                    // a suffix after '@' keeps shots of several sizes apart
   const ar = name.startsWith('ar-'), key = ar ? name.slice(3) : name, my = /^my-([a-z]+)(?:-([a-z]+))?$/.exec(key);
-  if (!STEPS[key] && !my) throw new Error('unknown step ' + name);
-  if (my) mine(ar ? 'ar' : 'sim', my[1], my[2]); else STEPS[key](ar ? 'ar' : 'sim');
+  const rs = /^shot-([a-z]+)-(hit|miss|floor)(?:-(\d+))?$/.exec(key);      // shot-<blaster>-<hit|miss|floor>[-<ms after the pull>]
+  if (!STEPS[key] && !my && !rs) throw new Error('unknown step ' + name);
+  if (rs) roomShot(ar ? 'ar' : 'sim', C.WEAPONS[rs[1]] ? rs[1] : 'pulse', rs[2], rs[3] ? +rs[3] / 1000 : 0.034);
+  else if (my) mine(ar ? 'ar' : 'sim', my[1], my[2]); else STEPS[key](ar ? 'ar' : 'sim');
   draw();
   const all = Engine.stats(), fx = R.world.children.filter((o) => /^fx-/.test(o.name)), vis = fx.map((o) => o.visible);
   fx.forEach((o) => { o.visible = false; }); draw(); const rest = Engine.stats(); fx.forEach((o, i) => { o.visible = vis[i]; }); draw();
   log[raw] = { frameCalls: all.calls, frameTris: all.triangles, fxCalls: all.calls - rest.calls, fxTris: all.triangles - rest.triangles, fx: Fx.stats(), quality: all.quality, pixelRatio: all.pixelRatio };
 };
 window.__info = () => ({ size: [View.w, View.h], errors, steps: log, muzzle: R && typeof R.muzzle, order: R ? R.world.children.map((o) => [o.name, o.renderOrder]) : null });
-window.__demo = { G, bus, R, Fx, tick, run, draw, fire, confirm };
+window.__demo = { G, bus, R, Fx, Engine, Actors, Viewmodel, C, tick, run, draw, fire, confirm };
 bus.on('resize', () => draw());
 safe('first frame', () => { STEPS.fight('sim'); draw(); });
-if (query.get('bg')) { const im = new Image(); im.onload = im.onerror = () => { window.__ready = true; }; im.src = query.get('bg'); }   // have the backdrop decoded before the first picture
+if (query.get('cam')) startCam().then(() => { window.__ready = true; });
+else if (query.get('bg')) { const im = new Image(); im.onload = im.onerror = () => { window.__ready = true; }; im.src = query.get('bg'); }   // have the backdrop decoded before the first picture
 else window.__ready = true;

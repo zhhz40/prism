@@ -577,13 +577,14 @@ const pct = (v) => Math.round(v * 100) + '%', mult = (v) => v.toFixed(2) + '×';
 const CFG_GROUPS = [
   { title: 'Controls', items: [
     { k: 'controls', type: 'seg', label: 'Controls', options: [{ v: 'simple', label: 'Simple' }, { v: 'pro', label: 'Pro' }], hint: 'Simple: Scope, Fire, Reload and a grenade. Pro adds swap and all the gear buttons.' },
-    { k: 'nade', type: 'toggle', label: 'Grenade button', hint: 'Simple controls: a grenade above Reload, with how many are ready.' },
+    { k: 'scopeTap', type: 'toggle', label: 'Tap to scope', hint: 'Off: hold Scope to scope in, lift your thumb to drop it. On: a tap switches it.' },
+    { k: 'nade', type: 'toggle', label: 'Grenade button', hint: 'Simple controls: a grenade ring above Scope, with how many are ready.' },
     { k: 'radar', type: 'toggle', label: 'Radar', hint: 'A small map of the players around you.' },
     { k: 'sens', type: 'range', label: 'Look sensitivity', min: 0.3, max: 2.5, step: 0.05, fmt: mult, hint: 'Mouse and gamepad. On a phone you aim by moving the phone itself.' },
     { k: 'adsSens', type: 'range', label: 'Aiming sensitivity', min: 0.2, max: 1.2, step: 0.05, fmt: mult, hint: 'Used while you aim down sights.' },
     { k: 'invertY', type: 'toggle', label: 'Invert vertical look' },
     { k: 'aimAssist', type: 'toggle', label: 'Aim assist', hint: 'Touch only. Never used on real people.' },
-    { k: 'lefty', type: 'toggle', label: 'Left-handed layout', hint: 'Swaps the move stick and the fire button.' },
+    { k: 'lefty', type: 'toggle', label: 'Left-handed layout', hint: 'Mirrors the play screen: Fire under the left thumb, Scope under the right.' },
     { k: 'flick', type: 'toggle', label: 'Flick to reload', hint: 'Snap the phone down to reload. Works where you aim by moving the phone.' },
     { k: 'haptics', type: 'toggle', label: 'Vibration' },
   ] },
@@ -652,7 +653,7 @@ function gadgetLine(g) {
 function controlsDiagram() {
   const z = (cls, label) => h('span', { class: 'sc-dz ' + cls }, h('b', { text: label }));
   const nade = G.cfg.nade !== false;
-  return h('div', { class: 'sc-diagram' + (G.cfg.lefty ? ' sc-lefty' : ''), role: 'img', 'aria-label': 'Phone held sideways. Move the phone to aim. Scope under the left thumb, Fire under the right thumb, Reload beside Fire' + (nade ? ', the grenade above Reload.' : '.') },
+  return h('div', { class: 'sc-diagram' + (G.cfg.lefty ? ' sc-lefty' : ''), role: 'img', 'aria-label': 'Phone held sideways. Move the phone to aim. Scope under the left thumb, Fire under the right thumb, Reload beside Fire' + (nade ? ', the grenade above Scope.' : '.') },
     z('sc-dz-move', 'Scope'), z('sc-dz-look', 'Move to aim'), z('sc-dz-fire', 'Fire'), z('sc-dz-reload', 'Reload'), nade ? z('sc-dz-nade', 'Grenade') : null);
 }
 function openHowTo(opener) {
@@ -664,9 +665,9 @@ function openHowTo(opener) {
       sec('The idea', h('p', { class: 'sc-p', text: 'Tag the other side before they tag you. A tag that takes someone to zero puts them down for ' + RULES.respawn + ' seconds. Tags and time alive earn you grenades.' })),
       sec('Touch controls', controlsDiagram(), bullets([
         'Hold the phone sideways and move it to aim. The white dot is where your shot goes.',
-        'Left thumb scopes in: hold it, or tap to keep the scope up. Right thumb fires.',
+        'Left thumb scopes in for as long as you hold it. Right thumb fires: hold it to keep firing.',
         'Snap the phone down to reload, or tap Reload beside Fire. Tap the ammo count to swap blasters.',
-        'The grenade above Reload lands where you aim. Its number is how many you have ready.',
+        'The grenade above Scope lands where you aim. Its number is how many you have ready.',
         'Turn your whole body to look behind you. Arrows at the edges point to drones you cannot see.',
         'On the training range a move stick sits under Scope for walking.',
         'Want more buttons? Settings, Controls, Pro adds swap and five more gadgets, paid for with energy.',
@@ -1488,19 +1489,28 @@ function netToast() {
 /** On a phone the phone itself is the aim, and the only one: a finger on the glass never aims (SPEC 6.5). A match can
  *  open without a tap on this phone (a friend started it), and an iPhone only answers the motion question inside a
  *  tap: so the play screen offers that tap, in both worlds, and keeps offering it until the phone's motion is live. */
+const NO_AIM = 'This device cannot sense its own motion, so it cannot aim. Prism Tag is aimed by moving the phone.';
 function syncAimAsk(now) {
   // 2.2 s: Flow asked the sensors when the match opened, and they get 1.5 s to send a first reading
   // not while I am down: there is nothing to aim, and the respawn / out card stands where the offer would
   const base = inMatch(G.phase) && !G.paused && !S.modal && now - S.matchAt > 2.2 && now > S.aimHold && !(G.self && G.self.alive === false), p = G.pose || {};
-  let want = false, ar = false;
+  let want = false, ar = false, none = false;
   if (base) {
     S.supAt = -9;                                                      // ask the sensors afresh: a device that turned out to have none is not offered this
     const sup = support(), aim = !p.ok && motionAimHere();             // no motion, no aim: this offer is never withdrawn
+    // Asked, and this device cannot sense its own motion at all: it has no aim. Say so to whoever plays by touch
+    // (a mouse or a gamepad aims without it), in one standing line where the offer would stand (SPEC 13.18).
+    none = !p.ok && sup.motion === false && !!G.input && G.input.touch === true && !G.input.locked;
     // A real-world match with friends that this phone entered without its lobby (joined by code while it ran, came
     // back after a reload or a lost connection): the camera and the position were never asked for. One tap asks
     // for everything; refused once, that question is not put again (S.aimOff).
     ar = G.world === 'ar' && G.role !== 'solo' && !S.aimOff && !!sup.secure && ((sup.camera && !p.camera) || (sup.motion && !p.ok));
     want = ar || aim;
+  }
+  if (none !== S.noAimOn) {
+    S.noAimOn = none;
+    if (none && !S.noAim) { S.noAim = h('div', { class: 'sc-noaim', role: 'status', hidden: true, text: NO_AIM }); ctx.dom.toasts.append(S.noAim); }
+    if (S.noAim) S.noAim.hidden = !none;
   }
   if (!want) { if (S.aimAsk && !S.aimAsk.hidden) S.aimAsk.hidden = true; return; }
   if (!S.aimAsk) {

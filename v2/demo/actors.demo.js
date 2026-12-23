@@ -534,7 +534,7 @@ function gaitTest() {
   // [label, speed, heading (deg), facing (deg)]
   for (const [label, speed, heading, facing] of [['walk2.6', 2.6, 90, 90], ['run4.4', 4.4, 90, 90], ['strafe3.2', 3.2, 90, 180], ['back3.0', 3.0, 0, 180], ['diag3.4', 3.4, 135, 180]]) {
     G.players.forEach((p, id) => { if (!p.isMe) G.players.delete(id); });
-    const h = heading * DEG, p = add({ name: 'Runner', bot: 2, x: -8, z: -6, yaw: facing, vx: Math.sin(h) * speed, vz: -Math.cos(h) * speed });
+    const h = heading * DEG, p = add({ name: 'Runner', bot: 0, team: 2, x: -8, z: -6, yaw: facing, vx: Math.sin(h) * speed, vz: -Math.cos(h) * speed });
     eye(0, 1.3, 0, 0, -4); sim(1.0);
     const S = Actors.debug(), a = S.byId.get(p.id), v = new THREE.Vector3(), prev = [null, null];
     let slide = 0, planted = 0, maxStep = 0, reach = 0, arm = 0;
@@ -574,7 +574,7 @@ window.__info = () => ({
   actorCalls: last.calls - (R.isAR ? 0 : base.calls), actorTris: last.tris - (R.isAR ? 0 : base.tris), stats: Actors.stats(), gait: gaitInfo, errors,
   programs: renderer.info.programs ? renderer.info.programs.length : 0,
 });
-window.__demo = { G, R, Actors, bus, sim, render, STEPS, add, reset, eye, setWorld, C };
+window.__demo = { G, R, Actors, bus, sim, render, STEPS, add, reset, eye, setWorld, C, mods, ctx, pose: () => scene.updateMatrixWorld() };
 function loop() {
   window.requestAnimationFrame(loop);
   if (query.get('live')) { sim(1 / 60); }

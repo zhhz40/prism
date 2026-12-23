@@ -16,6 +16,56 @@ const easeOut = (t) => { t = sat(t); return 1 - (1 - t) * (1 - t) * (1 - t); };
 const easeIn = (t) => { t = sat(t); return t * t * t; };
 const pulse01 = (t, a, b, c, d) => smooth(seg(t, a, b)) * (1 - smooth(seg(t, c, d)));
 
+// ---------------------------------------------------------------- staging and feel (plain numbers, tested in Node)
+/** Where each blaster is held at the hip, in view space (metres right, up, forward; degrees pitch, yaw, roll).
+ *  The same in both worlds. */
+export const HIP = {
+  pulse:    { p: [0.150, -0.125, -0.460], r: [7, 11, -4] },
+  scatter:  { p: [0.150, -0.135, -0.490], r: [7, 9, -6] },
+  longshot: { p: [0.180, -0.122, -0.520], r: [2.5, 6, -4] },
+  volt:     { p: [0.150, -0.115, -0.500], r: [7, 10, -8] },
+};
+/** Recoil per blaster: back (m) and rise, roll, yaw (degrees) of one shot, climb (degrees each shot of held fire
+ *  leaves behind for a moment), spring frequency w (rad/s) and damping z, heat per shot, light thrown by the flash. */
+const CLIMB_FALL = 5;                            // per second: how fast the climb of held fire eases off
+export const FEEL = {
+  pulse:    { back: 0.018, rise: 2.3, climb: 0.5, roll: 1.1, yaw: 0.45, w: 23, z: 0.7, heat: 0.11, light: 2.6 },
+  scatter:  { back: 0.058, rise: 8.5, roll: 2.4, yaw: 1.4, w: 15, z: 0.62, heat: 0.55, light: 3.8 },
+  longshot: { back: 0.062, rise: 6.5, roll: 1.4, yaw: 0.7, w: 12, z: 0.7, heat: 0.85, light: 3.4 },
+  volt:     { back: 0.011, rise: 1.35, climb: 0.22, roll: 1.8, yaw: 0.8, w: 30, z: 0.62, heat: 0.14, light: 2.0 },
+};
+const VIEW_TAN = Math.tan(25 * DEG);            // the weapon camera: 50 degrees top to bottom (SPEC 6.7)
+/** Narrow screens pull the blaster in a little, wide ones let it out. */
+const edgeFor = (aspect) => lerp(1, clamp((aspect || 2.16) / 2.164, 0.72, 1.12), 0.6);
+/** Where a point of a blaster held in `pose` lands on screen: [x, y, depth], x and y from -1 to 1 (y up). */
+export function stagePoint(pose, pt, aspect, out = [0, 0, 0]) {
+  const cx = Math.cos(pose.r[0] * DEG), sx = Math.sin(pose.r[0] * DEG), cy = Math.cos(pose.r[1] * DEG), sy = Math.sin(pose.r[1] * DEG), cz = Math.cos(pose.r[2] * DEG), sz = Math.sin(pose.r[2] * DEG);
+  const x1 = pt[0] * cz - pt[1] * sz, y1 = pt[0] * sz + pt[1] * cz, z1 = pt[2];               // roll
+  const y2 = y1 * cx - z1 * sx, z2 = y1 * sx + z1 * cx;                                        // pitch
+  const x3 = x1 * cy + z2 * sy, z3 = -x1 * sy + z2 * cy;                                       // yaw
+  const x = pose.p[0] * edgeFor(aspect) + x3, y = pose.p[1] + y2, z = pose.p[2] + z3;
+  out[0] = x / (-z * VIEW_TAN * aspect); out[1] = y / (-z * VIEW_TAN); out[2] = -z;
+  return out;
+}
+/** Held feel: how the blaster trails the view. gain: seconds of trail; max: degrees; w: spring frequency (rad/s). */
+export const HELD = { gain: 0.011, maxYaw: 3.2, maxPitch: 2.4, w: 13, calm: 0.3 };
+/** Critically damped follower, stepped exactly for any dt: x chases `target` and never swings past a steady one. */
+export function critStep(s, target, w, dt) {
+  const e = Math.exp(-w * dt), d = s.x - target, c = s.v + w * d;
+  s.x = target + (d + c * dt) * e; s.v = (s.v - c * w * dt) * e;
+  return s;
+}
+/** Degrees the blaster trails behind a turn of `speed` degrees a second. */
+export function lagTarget(speed, max, calm) { return clamp(speed * HELD.gain, -max, max) * (calm ? HELD.calm : 1); }
+/** The room's light as the engine reads it from the camera picture (level about 0.35 in a dark room to 1.6 in
+ *  sunlight, r g b a gentle tint around 1) as one multiplier per channel. Neutral when there is none. */
+export function roomLight(cam, out = [1, 1, 1]) {
+  const ok = cam && typeof cam === 'object' && typeof cam.level === 'number' && cam.level === cam.level;
+  const lv = ok ? clamp(cam.level, 0.3, 1.7) : 1, ch = (v) => (ok && typeof v === 'number' && v === v ? clamp(v, 0.8, 1.2) : 1);
+  out[0] = lv * ch(cam && cam.r); out[1] = lv * ch(cam && cam.g); out[2] = lv * ch(cam && cam.b);
+  return out;
+}
+
 // ---------------------------------------------------------------- surfaces
 // c: sRGB albedo (a shade multiplier when mask is set), r: roughness, m: metalness,
 // mask: 1 = skin body colour, 2 = skin accent colour, wear: how much chamfers burnish.
@@ -32,6 +82,7 @@ const SURF = {
   lens:   { c: 0x0b2030, r: 0.06, m: 0.7, wear: 0 },
   glove:  { c: 0x3a3d40, r: 0.82, m: 0.0, wear: 0 },
   pad:    { c: 0x141516, r: 0.40, m: 0.0, wear: 0.3 },
+  shell:  { c: 0x30343a, r: 0.48, m: 0.1, wear: 0.4 },
   palm:   { c: 0x55574f, r: 0.74, m: 0.0, wear: 0 },
   sleeve: { c: 0x2c3033, r: 0.92, m: 0.0, wear: 0 },
   strap:  { c: 0xffffff, r: 0.70, m: 0.0, mask: 2, wear: 0 },
@@ -469,6 +520,7 @@ uniform vec3 uAlt;
 uniform float uInk;
 uniform float uStyle;
 uniform float uTime;
+uniform vec3 uRoom;
 float vmHash( vec3 p ) { p = fract( p * 0.3183099 + vec3( 0.71, 0.113, 0.419 ) ); p *= 17.0; return fract( p.x * p.y * p.z * ( p.x + p.y + p.z ) ); }
 float vmNoise( vec3 x ) {
   vec3 i = floor( x ), f = fract( x ); f = f * f * ( 3.0 - 2.0 * f );
@@ -537,14 +589,20 @@ const FINISH_MAIN = `
   totalEmissiveRadiance += vmGlow * vmShade;
 }`;
 /** Standard material that takes roughness, metalness and the skin masks from the `surf` vertex attribute. */
-function pbrMaterial(skin, opts = {}, ink = false) {
-  const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 1, envMapIntensity: 0.6, ...opts });
+const ROOM = { value: null }, ROOM_ONE = { value: null };      // light of the real room on the blaster in hand; menus use the neutral one
+/** false, because the engine lights the weapon layer with the room's light itself (its lamps and the exposure, SPEC
+ *  13.20): only what is the viewmodel's own follows the room here (what the blaster and the glass mirror, stand-in
+ *  lights). true would have the blaster's shader take the room's light on all the light it reflects, and is only
+ *  right over an engine that leaves the weapon layer's lights alone: with this engine the room would count twice. */
+const ROOM_ALL = false;
+function pbrMaterial(skin, opts = {}, ink = false, room = ROOM_ONE) {
+  const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 1, envMapIntensity: PBR_ENV, ...opts });
   m.userData.skin = skin;
   m.extensions = { derivatives: true };                    // fwidth for the finish patterns (WebGL 1)
-  m.customProgramCacheKey = () => (ink ? 'vm2-ink' : 'vm2');
+  m.customProgramCacheKey = () => (ink ? 'vm3-ink' : 'vm3');
   m.onBeforeCompile = (sh) => {
     const u = m.userData.skin;
-    sh.uniforms.uBody = u.uBody; sh.uniforms.uAccent = u.uAccent; sh.uniforms.uAlt = u.uAlt; sh.uniforms.uInk = u.uInk; sh.uniforms.uStyle = u.uStyle; sh.uniforms.uTime = VM_TIME;
+    sh.uniforms.uBody = u.uBody; sh.uniforms.uAccent = u.uAccent; sh.uniforms.uAlt = u.uAlt; sh.uniforms.uInk = u.uInk; sh.uniforms.uStyle = u.uStyle; sh.uniforms.uTime = VM_TIME; sh.uniforms.uRoom = room;
     sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute vec4 surf;\nvarying vec4 vSurf;\nvarying vec3 vObj;\nvarying vec3 vObjN;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvSurf = surf; vObj = position; vObjN = normal;');
     sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>' + FINISH_PARS)
@@ -552,7 +610,8 @@ function pbrMaterial(skin, opts = {}, ink = false) {
       .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor *= vSurf.y;')
       .replace('#include <normal_fragment_maps>', '#ifdef USE_BUMPMAP\nnormal = perturbNormalArb( -vViewPosition, normal, dHdxy_fwd() * ( 1.0 - 0.8 * vSurf.y ), faceDirection );\n#endif')
       .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>' + FINISH_MAIN
-        + (ink ? '\ndiffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.012), uInk * (1.0 - vSurf.w));' : ''));   // stencils turn dark on a pale finish
+        + (ink ? '\ndiffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.012), uInk * (1.0 - vSurf.w));' : ''))   // stencils turn dark on a pale finish
+      .replace('#include <aomap_fragment>', '#include <aomap_fragment>\nreflectedLight.directDiffuse *= uRoom; reflectedLight.indirectDiffuse *= uRoom; reflectedLight.directSpecular *= uRoom; reflectedLight.indirectSpecular *= uRoom;');   // its own glow is not the room's
   };
   return m;
 }
@@ -577,16 +636,16 @@ function additive(m) {
   return m;
 }
 /** The material set for one skin. Shared by all four blasters of that skin. */
-function materialSet(S, skinId, tintHex) {
+function materialSet(S, skinId, tintHex, room) {
   const skin = skinUniforms(skinId), q = S.R.quality;
   WHITE = WHITE || new THREE.Color(1, 1, 1);
   const grain = { roughnessMap: S.tex.grain, bumpMap: q > 0 ? S.tex.grain : null, bumpScale: 0.00006, envMap: S.R.env || null };
   const set = {
     skin,
-    pbr: pbrMaterial(skin, grain),
-    hand: pbrMaterial(skin, { ...grain, bumpScale: 0.0001, morphTargets: true, morphNormals: true }),
-    decal: pbrMaterial(skin, { map: S.tex.decal, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, envMap: S.R.env || null, opacity: 0.86 }, true),
-    glass: new THREE.MeshStandardMaterial({ color: 0x0d1c26, roughness: 0.03, metalness: 0.9, transparent: true, opacity: 0.3, depthWrite: false, envMap: S.R.env || null, envMapIntensity: 2.2, side: THREE.DoubleSide }),
+    pbr: pbrMaterial(skin, grain, false, room),
+    hand: pbrMaterial(skin, { ...grain, bumpScale: 0.0001, morphTargets: true, morphNormals: true }, false, room),
+    decal: pbrMaterial(skin, { map: S.tex.decal, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, envMap: S.R.env || null, opacity: 0.86 }, true, room),
+    glass: new THREE.MeshStandardMaterial({ color: 0x0d1c26, roughness: 0.03, metalness: 0.9, transparent: true, opacity: 0.16, depthWrite: false, envMap: S.R.env || null, envMapIntensity: GLASS_ENV, side: THREE.DoubleSide }),
     glow: new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }),
     heat: additive(new THREE.MeshBasicMaterial({ color: 0x000000, toneMapped: false, transparent: true, depthWrite: false })),
     add: additive(new THREE.MeshBasicMaterial({ map: S.tex.fx, transparent: true, depthWrite: false, toneMapped: false, side: THREE.DoubleSide })),
@@ -600,6 +659,7 @@ function materialSet(S, skinId, tintHex) {
   for (const k of FADE_MATS) { set[k].userData.base = set[k].opacity; set[k].userData.wasTransparent = set[k].transparent; }
   return set;
 }
+const GLASS_ENV = 1.6, PBR_ENV = 0.6;
 const FADE_MATS = ['pbr', 'hand', 'decal', 'glass', 'glow', 'heat', 'add', 'halo', 'lamp', 'pip', 'pipGlow'];
 function setTint(set, hex) {
   set.tint = new THREE.Color(hex).convertSRGBToLinear();
@@ -637,7 +697,7 @@ const FINGERS = [
 const HAND_POSE = {
   // curl: per finger [knuckle, middle, tip] degrees; spread: per finger sideways; thumb: base rotation + three bends
   grip: { curl: [[38, 62, 30], [74, 92, 46], [78, 96, 48], [80, 98, 50]], spread: [-3, 0, 3, 7], thumb: { rot: [-30, -62, 52], bend: [[0, 0, 0], [-22, 0, 8], [-30, 0, 0]] }, arm: [4, 0, 34] },
-  hold: { curl: [[58, 66, 34], [62, 70, 36], [64, 72, 38], [66, 74, 40]], spread: [-5, -1, 3, 8], thumb: { rot: [-18, -50, 44], bend: [[0, 0, 0], [-14, 0, 6], [-22, 0, 0]] }, arm: [-8, 0, 6] },
+  hold: { curl: [[58, 66, 34], [62, 70, 36], [64, 72, 38], [66, 74, 40]], spread: [-5, -1, 3, 8], thumb: { rot: [-18, -50, 44], bend: [[0, 0, 0], [-14, 0, 6], [-22, 0, 0]] }, arm: [-6, 0, 30] },
   open: { curl: [[12, 18, 10], [14, 20, 10], [16, 22, 12], [20, 24, 12]], spread: [-9, -2, 5, 13], thumb: { rot: [-8, -30, 62], bend: [[0, 0, 0], [-6, 0, 0], [-10, 0, 0]] }, arm: [-8, 0, 6] },
   wrap: { curl: [[70, 88, 44], [74, 92, 46], [78, 96, 48], [80, 98, 50]], spread: [-3, 0, 3, 6], thumb: { rot: [-30, -62, 52], bend: [[0, 0, 0], [-26, 0, 8], [-34, 0, 0]] }, arm: [4, 0, 40] },
   fist: { curl: [[82, 98, 60], [84, 100, 62], [86, 102, 62], [88, 102, 64]], spread: [-2, 0, 2, 5], thumb: { rot: [-36, -70, 46], bend: [[0, 0, 0], [-34, 0, 10], [-40, 0, 0]] }, arm: [-8, 0, 6] },
@@ -669,6 +729,18 @@ function domeTip(rings, r) {          // round the end of a finger
     rings.push({ c, ex: last.ex, ez: last.ez, rx: last.rx * k, rz: last.rz * k, pw: 2 });
   }
 }
+/** A chamfered plate lying on a limb between two of its rings `a` and `b`: `lift` from the centre line along the
+ *  ring's back (ez), `wide` across, `along` of the gap long, `thick` (its sign says which side it sits on).
+ *  `band` adds a thin stripe of that surface across its far end. */
+function plate(k, a, b, lift, wide, along, thick, surf, band) {
+  const y = new THREE.Vector3().subVectors(b.c, a.c), len = y.length(); y.normalize();
+  const x = a.ex.clone(), z = new THREE.Vector3().crossVectors(x, y).normalize(); x.crossVectors(y, z).normalize();
+  const at = a.c.clone().lerp(b.c, 0.5).addScaledVector(z, lift + thick * 0.3), t = Math.abs(thick);
+  k.pushM(new THREE.Matrix4().makeBasis(x, y, z).setPosition(at));
+  k.box(wide, len * along, t, surf, { b: band ? Math.min(0.0014, t * 0.4) : 0 });      // only the forearm shells are big enough for a chamfer to show
+  if (band) k.box(wide * 0.86, 0.0045, t * 0.5, band, { p: [0, len * along * 0.32, Math.sign(thick) * t * 0.5], b: 0 });
+  k.pop();
+}
 /** Build one gloved hand with forearm into kit group `group` (right hand; `left` mirrors it). */
 function buildHand(k, group, poseName, left, lod, armBend) {
   const P = HAND_POSE[poseName], I = new THREE.Quaternion(), e = new THREE.Euler(), FS = lod ? 6 : 8, FK = 3, AS = lod ? 12 : 14;
@@ -694,6 +766,9 @@ function buildHand(k, group, poseName, left, lod, armBend) {
     ], FK);
     domeTip(rings, f.r * 0.86);
     k.soup(ringSoup(rings, FS, false, true), 'glove', { crease: 80 });
+    // moulded guards on the backs of the first two finger bones (they follow the curl)
+    plate(k, rings[4], rings[5], f.r * 0.93, f.r * 1.5, 0.62, 0.0036, 'pad');
+    plate(k, rings[8], rings[9], f.r * 0.86, f.r * 1.32, 0.58, 0.0030, 'pad');
   });
   // thumb: thick base (thenar), two phalanges
   const t = P.thumb, tq = new THREE.Quaternion().setFromEuler(e.set(t.rot[0] * DEG, t.rot[1] * DEG, t.rot[2] * DEG, 'ZYX'));
@@ -707,6 +782,10 @@ function buildHand(k, group, poseName, left, lod, armBend) {
   const back = new THREE.Quaternion().setFromEuler(e.set(0, 0, Math.PI, 'XYZ'));
   k.soup(ringSoup(tubeRings([0, 0.010, 0.0005], back, [{ start: 1, rx: 0.0318, rz: 0.0222, pw: 2.6 }, { len: 0.004, rx: 0.0330, rz: 0.0232, pw: 2.6 }, { len: 0.016, rx: 0.0325, rz: 0.0236, pw: 2.5 }, { len: 0.004, rx: 0.031, rz: 0.0225, pw: 2.5 }]), 14, false, false), 'pad', { crease: 40 });
   k.box(0.016, 0.014, 0.004, 'strap', { p: [0.004, 0.0, 0.0235], b: 0.001 });
+  // seams and trim in the finish's accent colour: across the back plate, and a tab on the inside of the wrist
+  k.box(0.036, 0.0030, 0.0018, 'strap', { p: [0.002, 0.0405, 0.0186], b: 0 });
+  k.box(0.0026, 0.024, 0.0016, 'pad', { p: [0.002, 0.056, 0.0192], b: 0 });
+  k.box(0.026, 0.0050, 0.0030, 'strap', { p: [-0.003, 0.0, -0.0232], b: 0 });
   const fold = (len, rx, rz, d) => [{ len: len - 0.015, rx, rz, pw: 2.1 }, { len: 0.007, rx: rx + d, rz: rz + d, pw: 2.1 }, { len: 0.008, rx: rx - d * 0.6, rz: rz - d * 0.6, pw: 2.1 }];
   const arm = tubeRings([0, 0.004, 0], back, [
     { start: 1, rx: 0.0285, rz: 0.0200, pw: 2.5 }, { bend: armBend || P.arm, len: 0.024, rx: 0.0292, rz: 0.0218, pw: 2.4 },
@@ -715,7 +794,14 @@ function buildHand(k, group, poseName, left, lod, armBend) {
     { len: 0.190, rx: 0.0462, rz: 0.0420, pw: 2 },
   ], 3);
   k.soup(ringSoup(arm, AS, false, true), 'sleeve', { crease: 60 });
+  // forearm guard: a hard shell on the outside of the sleeve and a slimmer one inside, each with an accent band
+  for (const side of [1, -1]) {
+    const a = arm[arm.length - 8], b = arm[arm.length - 5], w = side > 0 ? 0.036 : 0.026;
+    plate(k, a, b, a.rz * side + 0.0010 * side, w, 0.78, 0.0036 * side, 'shell', 'strap');
+  }
   if (left) k.pop();
+  const m = left ? -1 : 1, fore = arm[arm.length - 8].c, end = arm[arm.length - 1].c;
+  return { fore: [m * fore.x, fore.y, fore.z], end: [m * end.x, end.y, end.z] };  // a hand's length up the forearm, and its far end
 }
 
 // ---------------------------------------------------------------- blasters
@@ -738,7 +824,7 @@ function reloadHands(pose, cellAt, chargeAt, rackAt, grab) {
   const dir = (v) => new THREE.Vector3(v[0], v[1], v[2]).applyQuaternion(inv).toArray();
   const pos = (v) => new THREE.Vector3(v[0] - pose.p[0], v[1] - pose.p[1], v[2] - pose.p[2]).applyQuaternion(inv).toArray();
   const gy = dir(grab ? grab[0] : [0.2, 0.6, -0.75]), gz = dir(grab ? grab[1] : [-0.85, -0.3, 0.3]);
-  const out = { cell: anchor(cellAt, PALM, gy, gz), away: anchor(pos([-0.10, -0.40, -0.24]), PALM, gy, gz) };
+  const out = { cellAt, cell: anchor(cellAt, PALM, gy, gz), away: anchor(pos([-0.10, -0.40, -0.24]), PALM, gy, gz) };
   if (chargeAt) out.charge = anchor(chargeAt, [-0.004, 0.098, -0.026], dir([0.55, 0.62, -0.56]), dir([-0.62, 0.70, 0.35]));
   if (rackAt) out.rack = anchor(rackAt, PALM, dir([0.45, 0.55, -0.70]), dir([-0.70, -0.55, 0.45]));
   return out;
@@ -757,9 +843,11 @@ function buildFlash(k, f) {
   }
 }
 function buildHands(k, gripPose, holdPose) {
-  buildHand(k, 'handR', gripPose || 'grip', false, true);           // the trigger hand sits behind the blaster: fewer sides
-  buildHand(k, 'handL', holdPose || 'hold', true);
-  buildHand(k, 'handLopen', 'open', true, false, HAND_POSE[holdPose || 'hold'].arm);
+  const R = buildHand(k, 'handR', gripPose || 'grip', false, true);           // the trigger hand sits behind the blaster: fewer sides
+  const bend = Viewmodel._dbg.holdArm || HAND_POSE[holdPose || 'hold'].arm;
+  const L = buildHand(k, 'handL', holdPose || 'hold', true, false, bend);
+  buildHand(k, 'handLopen', 'open', true, false, bend);
+  return { R, L };
 }
 
 /** Upgrade tell (SPEC 12): a small dark plate behind the sight, tipped toward the eye, with one lit bar per mark
@@ -862,20 +950,20 @@ function buildPulse(k) {
   k.gauge(new THREE.BoxGeometry(0.0342, 0.016, 0.052), 0, 1, 2, { p: [0, -0.0885, 0.125], r: [-5, 0, 0] });
 
   buildFlash(k, { burst: 0.20, len: 0.20, wid: 0.08 });
-  buildHands(k);
-  const stance = { p: [0.108, -0.066, -0.460], r: [-6, 10, -60] };
+  const arms = buildHands(k);
+  const stance = { p: [0.200, -0.040, -0.620], r: [10, 12, -58] };
   return {
-    muzzle: [0, 0, -0.352], sight: [0, 0.0711, 0.0022], relief: 0.16, gaugeCells: 12, vent: [0.03, 0.012, 0.06],
+    arms,
+    muzzle: [0, 0, -0.352], sight: [0, 0.0711, 0.0022], relief: 0.19, gaugeCells: 12, vent: [0.03, 0.012, 0.06],
     mark: { p: [0, 0.0322, 0.083] },
-    hip: { p: [0.150, -0.105, -0.290], r: [4, 13, -12] },
-    feel: { back: 0.014, rise: 1.9, roll: 1.1, yaw: 0.45, w: 30, z: 0.55, heat: 0.11 },
+    hip: HIP.pulse, feel: FEEL.pulse,
     bolt: { travel: 0.034, auto: 1 },
     hands: {
       R: anchor([0.0165, -0.078, 0.046], [0.002, 0.052, -0.016], [-0.34, -0.20, -0.92], [0.92, -0.05, -0.36]),
       hold: anchor([0.004, -0.0495, -0.118], PALM, [0.80, 0.30, -0.52], [0.10, -0.95, -0.30]),
       ...reloadHands(stance, [0, -0.128, 0.126], [-0.0345, 0.010, -0.090]),
     },
-    reload: { pose: stance, out: [0, -0.985, 0.17], pull: 0.105, charge: 'bolt', grab: 0.25 },
+    reload: { pose: stance, out: [0, -0.985, 0.17], pull: 0.085, charge: 'bolt', grab: 0.25 },
   };
 }
 
@@ -925,7 +1013,7 @@ function buildScatter(k) {
   k.box(0.018, 0.0075, 0.016, 'gun', { p: [0, 0.0500, 0.070], b: 0.0015 });
   k.torus(0.0078, 0.0021, 'gun', { p: [0, 0.0610, 0.070], seg: 14, rs: 6 });
   k.ex([[0.346, 0.0290], [0.378, 0.0290], [0.376, 0.0585, 0.002], [0.366, 0.0585, 0.002]], 0.0042, 'gun', { b: 0.0008 });
-  k.ball(0.0030, 'paint', { p: [0, 0.0606, -0.3705], ws: 8, hs: 6 });
+  k.ball(0.0030, 'paint', { p: [0, 0.0566, -0.3705], ws: 8, hs: 6 });
   // charge lamps along both shoulders
   for (let i = 0; i < 6; i++) for (const s of [-1, 1]) {
     k.cyl('y', 0.0056, 0.0012, 'black', { p: [s * 0.0212, 0.0342, -(-0.050 + i * 0.027)], r: [0, 0, -s * 45], seg: 6 });
@@ -964,13 +1052,13 @@ function buildScatter(k) {
   k.gauge(new THREE.CylinderGeometry(0.0274, 0.0274, 0.006, 16, 1, true), 0, 1, 1, { p: [0, -0.066, -0.096], r: [0, 0, 90] });
 
   buildFlash(k, { burst: 0.30, len: 0.18, wid: 0.18, ring: 0.16 });
-  buildHands(k);
-  const stance = { p: [0.118, -0.085, -0.310], r: [3, 10, -62] };
+  const arms = buildHands(k);
+  const stance = { p: [0.170, -0.090, -0.500], r: [8, 6, -22] };
   return {
+    arms,
     muzzle: [0, 0, -0.412], sight: [0, 0.0610, 0.070], relief: 0.15, gaugeCells: 6, vent: [0.03, 0.012, -0.04],
     mark: { p: [0, 0.0476, 0.046], r: [-60, 0, 0] },
-    hip: { p: [0.150, -0.116, -0.285], r: [3.5, 13, -12] },
-    feel: { back: 0.050, rise: 7.0, roll: 2.4, yaw: 1.4, w: 16, z: 0.5, heat: 0.55, light: 3.6 },
+    hip: HIP.scatter, feel: FEEL.scatter,
     pump: { travel: 0.046 },
     hands: {
       R,
@@ -1062,13 +1150,13 @@ function buildLongshot(k) {
   for (let i = 0; i < 2; i++) k.box(0.0312, 0.0014, 0.046, 'hole', { p: [0, -0.046 - i * 0.040, -0.108], r: [5, 0, 0], b: 0 });
 
   buildFlash(k, { burst: 0.24, len: 0.36, wid: 0.11, side: 0.20 });
-  buildHands(k);
-  const stance = { p: [0.130, -0.125, -0.320], r: [2, 10, -60] };
+  const arms = buildHands(k);
+  const stance = { p: [0.185, -0.100, -0.540], r: [5, 6, -26] };
   return {
+    arms,
     muzzle: [0, 0, -0.626], sight: [0, sy, 0.121], relief: 0.070, gaugeCells: 4, vent: [0.03, 0.016, 0.0],
     mark: { p: [0, sy + 0.0148, 0.030] },
-    hip: { p: [0.156, -0.138, -0.300], r: [1.5, 12, -11] },
-    feel: { back: 0.055, rise: 5.5, roll: 1.4, yaw: 0.7, w: 13, z: 0.62, heat: 0.85, light: 3.2 },
+    hip: HIP.longshot, feel: FEEL.longshot,
     bolt: { travel: 0.050, auto: 2, delay: 0.34, rise: 0.11, slow: 0.20 },
     hands: {
       R,
@@ -1150,13 +1238,13 @@ function buildVolt(k) {
   for (const x of [-0.046, -0.098]) k.box(0.0014, 0.0284, 0.0444, 'hole', { p: [x, 0, -0.036], b: 0 });
 
   buildFlash(k, { burst: 0.13, len: 0.16, wid: 0.07, cellA: 'arc', cellB: 'burstB' });
-  buildHands(k, 'grip', 'wrap');
-  const stance = { p: [0.130, -0.095, -0.310], r: [4, 14, -28] };
+  const arms = buildHands(k, 'grip', 'wrap');
+  const stance = { p: [0.170, -0.115, -0.500], r: [6, 11, -14] };
   return {
-    muzzle: [0, 0, -0.260], sight: [0, 0.0450, 0.118], relief: 0.13, gaugeCells: 16, vent: [0.03, 0.006, 0.01],
+    arms,
+    muzzle: [0, 0, -0.260], sight: [0, 0.0450, 0.118], relief: 0.18, gaugeCells: 16, vent: [0.03, 0.006, 0.01],
     mark: { p: [0, 0.0214, 0.090] },
-    hip: { p: [0.140, -0.098, -0.305], r: [4, 13, -12] },
-    feel: { back: 0.006, rise: 0.8, roll: 1.8, yaw: 0.8, w: 48, z: 0.4, heat: 0.085, light: 1.8 },
+    hip: HIP.volt, feel: FEEL.volt,
     bolt: { travel: 0.030, auto: 1 },
     hands: {
       R,
@@ -1172,18 +1260,26 @@ const BUILDERS = { pulse: buildPulse, scatter: buildScatter, longshot: buildLong
 // ---------------------------------------------------------------- runtime
 // Reload timeline (fractions of the real reload time): reach the cell, pull it, let it drop, fetch a fresh one,
 // bring it up, seat it, move to the charging control, work it, return to the handguard.
-const RL = { reach: 0.11, pull: 0.20, away: 0.33, back: 0.46, ready: 0.58, seat: 0.66, toCharge: 0.76, charge: 0.88 };
+export const RL = { reach: 0.11, pull: 0.20, away: 0.33, back: 0.46, ready: 0.58, seat: 0.66, toCharge: 0.76, charge: 0.88 };
+/** Where the energy cell is at reload progress t (0..1). */
+export function reloadCell(t) {
+  if (!(t >= RL.reach) || t >= RL.seat) return 'seated';
+  if (t <= RL.pull) return 'old in hand';
+  if (t < RL.away) return 'falling';
+  if (t < RL.back) return 'fetching';
+  return 'new in hand';
+}
 const RL_KEYS = [[0, 'hold'], [RL.reach, 'cell'], [RL.pull, 'cellOut'], [RL.away, 'away'], [RL.back, 'away'], [RL.ready, 'cellOut'], [RL.seat, 'cell'], [RL.toCharge, 'pre'], [RL.charge, 'post'], [1, 'hold']];
 const RL_OPEN = [0.7, 0, 0.4, 0, 0, 0, 0.6, 0, 0.6];       // how far the hand opens while travelling each leg
 const RL_ARC = [0.030, 0, 0, 0, 0, 0, 0.032, 0, 0.028];    // how far it swings clear of the gun on each leg
 const GD_KEYS = [[0, 'hold'], [0.24, 'wind'], [0.50, 'throw'], [0.66, 'throw'], [1, 'hold']];
 const SWAP_T = 0.35, SWAP_DOWN = 0.15, FLASH_T = 0.045, PUFFS = 10;
 
-const S = { ctx: null, R: null, G: null, ok: false, tex: {}, mats: null, root: null, rig: null, light: null, puff: null, guns: {}, cur: null, lineup: null, env: undefined, fade: 1, lefty: false, lit: false, warm: false, queue: [], frame: 0, previews: {} };
+const S = { ctx: null, R: null, G: null, ok: false, tex: {}, mats: null, root: null, rig: null, light: null, puff: null, guns: {}, cur: null, lineup: null, env: undefined, fade: 1, lefty: false, lit: false, warm: false, queue: [], frame: 0, previews: {}, room: [1, 1, 1], roomSet: false, flashDiv: 1, rm: null, fill: null };
 const spring = () => ({ x: 0, v: 0 });
 const A = {
-  rng: null, look: false, yaw: 0, pitch: 0, swayX: 0, swayY: 0, bobT: 0, bobAmt: 0, strafe: 0, fwd: 0, ads: 0, adsRaw: 0,
-  kz: spring(), kp: spring(), kr: spring(), ky: spring(), jx: spring(), jy: spring(), jr: spring(), kw: 28, kzeta: 0.55,
+  rng: null, look: false, calm: false, yaw: 0, pitch: 0, lagX: spring(), lagY: spring(), bobT: 0, bobAmt: 0, strafe: 0, fwd: 0, ads: 0, adsRaw: 0,
+  climb: 0, kz: spring(), kp: spring(), kr: spring(), ky: spring(), jx: spring(), jy: spring(), jr: spring(), kw: 28, kzeta: 0.55,
   shotAt: -9, shotW: '', hue: 0, flash: 0, glare: 0, flashRoll: 0, flashAlt: false, flashSize: 1, heat: 0, boltT: 9, pumpAt: -1, pumpT: 9, pumpX: 0, boltX: 0, strip: 0,
   raise: 0, swap: { on: false, t: 0, to: '' },
   rl: { on: false, w: '', dur: 1, t: 0, pt: 0, synced: false, w8: 0, g: null },
@@ -1193,12 +1289,32 @@ const A = {
 const _t = {};          // scratch objects (made in init so nothing is allocated per frame)
 
 const cross = (x, a, b) => a < x && b >= x;       // did a timeline pass x between two frames?
+/** A damped spring (z < 1) stepped exactly, so a kick looks the same at 20 frames a second as at 120. */
 function stepSpring(s, dt, w, z) {
-  const n = Math.max(1, Math.ceil(dt * w / 0.5)), h = dt / n;
-  for (let i = 0; i < n; i++) { s.v += (-w * w * s.x - 2 * z * w * s.v) * h; s.x += s.v * h; }
+  const wd = w * Math.sqrt(1 - z * z), e = Math.exp(-z * w * dt), c = Math.cos(wd * dt), sn = Math.sin(wd * dt), k = (s.v + z * w * s.x) / wd;
+  const x = e * (s.x * c + k * sn); s.v = e * (s.v * c - (s.x * wd + z * w * k) * sn); s.x = x;
 }
 /** Impulse sized so the spring peaks near `peak`. */
 function kick(s, peak, w, z) { s.v += peak * w * (0.92 + 1.8 * z); }
+
+/** One trigger pull (or `shots` of them at the blaster's own pace) through the recoil springs: how far it climbs
+ *  (degrees) and pushes back (metres), when, how far it dips under the aim coming back, and when it is at rest. */
+export function recoilTrace(w, shots = 1, dt = 1 / 240) {
+  const f = FEEL[w], gap = WEAPONS[w].gap, kz = spring(), kp = spring(), T = (shots - 1) * gap + 1.5;
+  const out = { peakRise: 0, peakBack: 0, peakAt: 0, dip: 0, settleAt: 0 };
+  let n = 0, climb = 0;
+  for (let t = 0; t < T; t += dt) {
+    if (n < shots && t >= n * gap - 1e-9) { kickRecoil(kz, kp, f, 1); climb += f.climb || 0; n++; }
+    stepSpring(kz, dt, f.w, f.z); stepSpring(kp, dt, f.w, f.z); climb *= Math.exp(-CLIMB_FALL * dt);
+    const rise = kp.x + climb;
+    if (rise > out.peakRise) { out.peakRise = rise; out.peakAt = t + dt - (n - 1) * gap; }
+    out.peakBack = Math.max(out.peakBack, kz.x); out.dip = Math.min(out.dip, rise);
+    if (n === shots && (Math.abs(rise) > 0.1 * out.peakRise || Math.abs(kz.x) > 0.1 * out.peakBack)) out.settleAt = t + dt - (shots - 1) * gap;
+  }
+  return out;
+}
+/** The straight-back and climb part of one shot (a: how much of it is left when scoped). */
+function kickRecoil(kz, kp, f, a) { kick(kz, f.back * a, f.w, f.z); kick(kp, f.rise * a, f.w, f.z); }
 
 // ---- building and showing guns
 function buildWeapon(w) {
@@ -1264,7 +1380,7 @@ function show(w) {
   const gun = S.cur = ensureGun(w), f = gun.def.feel, mz = gun.def.muzzle;
   gun.group.visible = true; setDecalSide(gun); S.fade = -1; setFade(1);
   setTint(S.mats, WEAPONS[w].tint);
-  S.beam = null; syncBeam(); S.light.position.set(mz[0], mz[1] + 0.02, mz[2] - 0.05);
+  S.beam = null; syncBeam(); S.light.position.set(mz[0] - 0.16, mz[1] + 0.05, mz[2] * 0.6);
   A.kw = f.w; A.kzeta = f.z; A.handSet = false; A.heat = 0; A.flash = 0; A.pumpAt = -1; A.pumpT = 9; A.boltT = 9;
   return gun;
 }
@@ -1287,7 +1403,7 @@ function onShot(e) {
   const gun = S.cur; if (!gun || gun.w !== e.w) return;
   syncBeam();
   const f = gun.def.feel, a = 1 - 0.5 * A.ads, r = A.rng;
-  kick(A.kz, f.back * a, f.w, f.z); kick(A.kp, f.rise * a, f.w, f.z);
+  kickRecoil(A.kz, A.kp, f, a); A.climb += (f.climb || 0) * a;
   kick(A.kr, f.roll * a * (r() * 2 - 1), f.w * 1.2, f.z * 0.8); kick(A.ky, f.yaw * a * (r() * 2 - 1), f.w * 1.1, f.z);
   A.flash = FLASH_T; A.glare = 1; A.flashRoll = r() * Math.PI * 2; A.flashAlt = r() < 0.5; A.flashSize = 0.85 + r() * 0.35;
   A.heat = Math.min(1, A.heat + f.heat); A.boltT = 0; A.strip = 1;
@@ -1312,8 +1428,8 @@ function startGadget(g) {
   A.gd.on = true; A.gd.t = 0; A.gd.dur = thrown ? 0.55 : 0.42; A.gd.amp = thrown ? 1 : 0.55;
 }
 function respawn() {
-  A.raise = 0; A.look = false; A.swap.on = false; A.rl.on = false; A.gd.on = false; A.heat = 0; A.flash = 0; A.handSet = false;
-  for (const s of [A.kz, A.kp, A.kr, A.ky, A.jx, A.jy, A.jr]) { s.x = 0; s.v = 0; }
+  A.raise = 0; A.look = false; A.swap.on = false; A.rl.on = false; A.gd.on = false; A.heat = 0; A.flash = 0; A.glare = 0; A.climb = 0; A.handSet = false;
+  for (const s of [A.kz, A.kp, A.kr, A.ky, A.jx, A.jy, A.jr, A.lagX, A.lagY]) { s.x = 0; s.v = 0; }
 }
 function listen(bus) {
   bus.on('shot', (e) => {
@@ -1375,8 +1491,27 @@ function ensureLights() {
   let has = false;
   S.R.viewScene.traverse((o) => { if (o.isLight && o !== S.light) has = true; });
   if (has) return;
-  const key = new THREE.DirectionalLight(0xffd9a8, 1.15); key.position.set(-0.55, 1, 0.5);
-  S.root.add(new THREE.HemisphereLight(0x6f7fa8, 0x3a2f28, 0.8)); S.root.add(key);
+  const key = new THREE.DirectionalLight(0xffd9a8, 1.15), sky = new THREE.HemisphereLight(0x6f7fa8, 0x3a2f28, 0.8); key.position.set(-0.55, 1, 0.5);
+  S.root.add(sky); S.root.add(key); S.fill = [sky, 0.8, key, 1.15];
+}
+/** Reduced motion: the system setting, unless a test pins it. */
+function quiet() { const o = Viewmodel._dbg.calm; return o === true || o === false ? o : !!(S.rm && S.rm.matches); }
+/** The room's light (SPEC 13.19): read from the engine's camera light each frame in the real world, eased so a
+ *  passing shadow does not make the blaster flicker; the training range keeps its own light. Returns what the shot
+ *  flash is divided by, so that it is as strong in a dark room as in sunlight. */
+function stepRoom(dt) {
+  const E = S.ctx.mods && S.ctx.mods.Engine, r = S.room, t = roomLight(S.G.world === 'ar' && E ? E.camLight : null, _t.room);
+  const k = S.roomSet ? 1 - Math.exp(-4 * dt) : 1; S.roomSet = true;
+  for (let i = 0; i < 3; i++) { r[i] += (t[i] - r[i]) * k; if (Math.abs(t[i] - r[i]) < 0.002) r[i] = t[i]; }
+  const lum = 0.3 * r[0] + 0.6 * r[1] + 0.1 * r[2], m = S.mats;
+  if (ROOM_ALL) { m.glass.envMapIntensity = GLASS_ENV * lum; ROOM.value.set(r[0], r[1], r[2]); return lum; }
+  // the engine's exposure already carries part of the room's level: what is lit here takes the lamps' share, so that
+  // reflections and stand-in lights come out at the level the engine's lamps give the rest of the blaster
+  const own = E && typeof E.lampShare === 'function' ? E.lampShare(lum) : lum;
+  m.glass.envMapIntensity = GLASS_ENV * own;
+  m.pbr.envMapIntensity = m.hand.envMapIntensity = m.decal.envMapIntensity = PBR_ENV * own;
+  if (S.fill) { S.fill[0].intensity = S.fill[1] * own; S.fill[2].intensity = S.fill[3] * own; }
+  return lum / own;
 }
 
 /** Between matches: build the loadout a piece at a time, then compile its shaders, so a match never opens with a hitch. */
@@ -1395,7 +1530,7 @@ function warm() {
 function syncScene(dt) {
   const G = S.G, self = G.self, R = S.R;
   const moment = G.phase === 'end' && G.endAt > 0 && G.now - G.endAt < END_MOMENT;   // the win moment: the blaster stays in hand over the live view
-  if (!((G.phase === 'countdown' || G.phase === 'play' || moment) && self)) { S.root.visible = false; A.raise = 0; A.rl.on = false; A.swap.on = false; A.look = false; warm(); return false; }
+  if (!((G.phase === 'countdown' || G.phase === 'play' || moment) && self)) { S.root.visible = false; A.raise = 0; A.rl.on = false; A.swap.on = false; A.look = false; S.roomSet = false; warm(); return false; }
   const skin = (G.profile && G.profile.skin) || 'stock';
   if (skin !== S.mats.skin.id) applySkin(S.mats.skin, SKINS.find((k) => k.id === skin) || SKINS[0]);
   if (R.env !== S.env) { S.env = R.env; for (const k of ['pbr', 'hand', 'decal', 'glass']) { S.mats[k].envMap = S.env || null; S.mats[k].needsUpdate = true; } }
@@ -1424,14 +1559,14 @@ function syncScene(dt) {
 function stepLook(dt, self) {
   const yaw = self.yaw - (self.kickYaw || 0), pitch = self.pitch - (self.kickPitch || 0);
   if (!A.look) { A.yaw = yaw; A.pitch = pitch; A.look = true; }
-  const m = S.lefty ? -1 : 1, k = S.G.world === 'ar' ? 0.4 : 1;
-  const vy = clamp(angDiff(yaw, A.yaw) / dt, -360, 360), vp = clamp((pitch - A.pitch) / dt, -360, 360);
+  // held feel: the blaster trails the view's turning speed by a few degrees and settles without swinging past
+  const m = S.lefty ? -1 : 1, vy = angDiff(yaw, A.yaw) / dt, vp = (pitch - A.pitch) / dt;
   A.yaw = yaw; A.pitch = pitch;
-  A.swayX = damp(A.swayX, clamp(vy * 0.017, -5.5, 5.5) * m * k, 9, dt);
-  A.swayY = damp(A.swayY, clamp(vp * 0.015, -4.5, 4.5) * k, 9, dt);
+  critStep(A.lagX, lagTarget(vy, HELD.maxYaw, A.calm) * m, HELD.w, dt);
+  critStep(A.lagY, lagTarget(vp, HELD.maxPitch, A.calm), HELD.w, dt);
 }
 function stepMove(dt, self) {
-  const m = S.lefty ? -1 : 1, k = S.G.world === 'ar' ? 0.5 : 1, sp = clamp((self.speed || 0) / RULES.walk, 0, 1.3) * k, yr = self.yaw * DEG;
+  const m = S.lefty ? -1 : 1, k = A.calm ? 0.3 : 0.75, sp = clamp((self.speed || 0) / RULES.walk, 0, 1.3) * k, yr = self.yaw * DEG;
   A.bobAmt = damp(A.bobAmt, sp, 7, dt);
   if (A.bobAmt > 0.03) A.bobT += dt * (2.4 + 7.4 * Math.min(1, sp));
   const right = ((self.vx || 0) * Math.cos(yr) + (self.vz || 0) * Math.sin(yr)) / RULES.walk, fwd = ((self.vx || 0) * Math.sin(yr) - (self.vz || 0) * Math.cos(yr)) / RULES.walk;
@@ -1441,7 +1576,7 @@ function stepRecoil(dt, now, gun, self) {
   stepSpring(A.kz, dt, A.kw, A.kzeta); stepSpring(A.kp, dt, A.kw, A.kzeta);
   stepSpring(A.kr, dt, A.kw * 1.2, A.kzeta * 0.8); stepSpring(A.ky, dt, A.kw * 1.1, A.kzeta);
   stepSpring(A.jx, dt, 24, 0.5); stepSpring(A.jy, dt, 24, 0.5); stepSpring(A.jr, dt, 22, 0.45);
-  A.heat *= Math.exp(-1.1 * dt); A.strip = damp(A.strip, 0, 10, dt); A.glare = Math.max(0, A.glare - dt / 0.075);
+  A.heat *= Math.exp(-1.1 * dt); A.strip = damp(A.strip, 0, 10, dt); A.climb *= Math.exp(-CLIMB_FALL * dt);
   const bo = gun.def.bolt, b0 = A.boltT; A.boltT += dt;
   if (bo && bo.auto === 2 && b0 < bo.delay && A.boltT >= bo.delay) { kick(A.jr, -0.8, 22, 0.5); if (S.R.quality > 0) puff(gun, gun.def.vent, 3, 1.8, -0.5, 0.5); }
   if (A.pumpAt >= 0 && now >= A.pumpAt) { A.pumpAt = -1; if (self.ammo && (self.ammo[gun.w] | 0) > 0 && !A.rl.on) A.pumpT = 0; }
@@ -1482,35 +1617,36 @@ function stepGadget(dt) {
   return g.t;
 }
 
-/** The real world: drones a few steps away hang at about the height of the phone, right where a blaster held at the
- *  hip would be. So over the camera picture the blaster is held lower and further out, and the middle of the picture
- *  stays clear. Added to every blaster's hip position (metres in view space: right, up, forward). */
-const AR_HIP = [0.02, -0.035, 0], NO_HIP = [0, 0, 0];
+/** Nothing is added to the hip pose over the camera picture any more: the blaster is held the same in both worlds
+ *  (SPEC 13.19). Kept for tools that read it. */
+const AR_HIP = [0, 0, 0];
 function poseRig(gun, self, now, gdT) {
   const d = gun.def, dbg = Viewmodel._dbg.pose;
   if (dbg) { S.rig.position.set(dbg.p[0], dbg.p[1], dbg.p[2]); S.rig.rotation.set(dbg.r[0] * DEG, dbg.r[1] * DEG, dbg.r[2] * DEG); A.ads = A.adsRaw = 0; return; }
-  const hip = d.hip, rl = A.rl.w8, a = smooth(clamp(self.ads || 0, 0, 1)) * (1 - rl), calm = 1 - 0.86 * a, s = d.sight;
+  // a: how far the sight is raised (the client's own aim time, eased). free: how loosely the blaster is held; at full
+  // aim it is 0, so the sight sits on the exact centre of the screen and nothing the hands do moves it.
+  const hip = d.hip, rl = A.rl.w8, a = smooth(clamp(self.ads || 0, 0, 1)) * (1 - rl), free = 1 - a, s = d.sight, soft = A.calm ? 0.4 : 1;
   A.ads = a; A.adsRaw = clamp(self.ads || 0, 0, 1) * (1 - rl);
-  const cam = S.R.viewCam, edge = lerp(1, clamp((cam.aspect || 2.16) / 2.164, 0.72, 1.12), 0.6);
-  const held = S.G && S.G.world === 'ar' ? AR_HIP : NO_HIP;     // over the camera picture the blaster sits lower (see AR_HIP)
-  let px = lerp((hip.p[0] + held[0]) * edge, -s[0], a), py = lerp(hip.p[1] + held[1], -s[1], a) - Math.sin(a * Math.PI) * 0.010, pz = lerp(hip.p[2] + held[2], -d.relief - s[2], a);
-  let rx = hip.r[0] * (1 - a), ry = hip.r[1] * (1 - a), rz = hip.r[2] * (1 - a) - Math.sin(a * Math.PI) * 3.5;
+  const edge = edgeFor(S.R.viewCam.aspect);
+  let px = lerp(hip.p[0] * edge, -s[0], a), py = lerp(hip.p[1], -s[1], a) - Math.sin(a * Math.PI) * 0.010, pz = lerp(hip.p[2], -d.relief - s[2], a);
+  let rx = hip.r[0] * free, ry = hip.r[1] * free, rz = hip.r[2] * free - Math.sin(a * Math.PI) * 3.5;
   if (rl > 0.0005) {                                                    // reload stance: the cell is turned towards the support hand
     const q = d.reload.pose;
     px = lerp(px, q.p[0] * edge, rl); py = lerp(py, q.p[1], rl); pz = lerp(pz, q.p[2], rl);
     rx = lerp(rx, q.r[0], rl); ry = lerp(ry, q.r[1], rl); rz = lerp(rz, q.r[2], rl);
   }
-  // breathing
-  const br = 1 - 0.75 * a;
+  // a slow idle breath
+  const br = free * soft;
   py += (Math.sin(now * 1.7) * 0.0016 + Math.sin(now * 0.93 + 1.3) * 0.0009) * br; rx += Math.sin(now * 1.31 + 0.5) * 0.28 * br; ry += Math.sin(now * 0.83) * 0.22 * br;
-  // look sway: the muzzle trails the turn, then settles
-  ry += A.swayX * calm; rx -= A.swayY * calm; rz += A.swayX * 0.6 * calm; px -= A.swayX * 0.0011 * calm; py -= A.swayY * 0.0009 * calm;
+  // held feel: the muzzle trails a turn, then settles (stepLook)
+  const lx = A.lagX.x * free, ly = A.lagY.x * free;
+  ry += lx; rx -= ly; rz += lx * 0.5; px -= lx * 0.0012; py -= ly * 0.0010;
   // walk bob and strafe lean
-  const b = A.bobAmt * calm, sb = Math.sin(A.bobT), cb = Math.cos(A.bobT * 2);
+  const b = A.bobAmt * free, sb = Math.sin(A.bobT), cb = Math.cos(A.bobT * 2);
   px += sb * 0.0065 * b; py += (cb * 0.0042 - 0.004) * b; rz += sb * 1.1 * b; rx += cb * 0.5 * b; ry += sb * 0.45 * b;
-  rz -= A.strafe * 2.4 * calm; px -= A.strafe * 0.005 * calm; pz += A.fwd * 0.006 * calm; py -= Math.abs(A.fwd) * 0.002 * calm;
-  // recoil and handling jolts
-  pz += A.kz.x; py += A.kz.x * 0.12 + A.jy.x; px += A.jx.x; rx += A.kp.x; rz += A.kr.x + A.jr.x; ry += A.ky.x;
+  rz -= A.strafe * 2.4 * free; px -= A.strafe * 0.005 * free; pz += A.fwd * 0.006 * free; py -= Math.abs(A.fwd) * 0.002 * free;
+  // recoil (back, climb, a twist) and handling jolts
+  pz += A.kz.x; py += A.kz.x * 0.12 + A.kp.x * 0.0006 + A.jy.x; px += A.jx.x; rx += A.kp.x + A.climb; rz += A.kr.x + A.jr.x; ry += A.ky.x;
   // the gun sags while the support hand is away throwing
   if (gdT >= 0) { const k = pulse01(gdT, 0, 0.25, 0.6, 1) * A.gd.amp; py -= 0.010 * k; rx -= 2.2 * k; rz -= 3 * k; px += 0.006 * k; }
   // lowered for a swap or when down
@@ -1573,6 +1709,7 @@ function poseParts(gun, self, now, rlT) {
     if (c >= 0 && d.reload.charge === 'pump') pump = c < 0.5 ? smooth(seg(c, 0.08, 0.45)) : 1 - smooth(seg(c, 0.55, 0.92));
     A.pumpX = pump * d.pump.travel; if (P.pump) P.pump.position.z = A.pumpX;
   } else A.pumpX = 0;
+  if (!d.bolt) A.boltX = 0;
   // charging handle: snaps back and forth on every shot, and is hauled back by hand after a reload
   if (d.bolt && P.bolt) {
     const bo = d.bolt, bt = A.boltT - (bo.delay || 0), up = bo.rise || 0.025;
@@ -1584,12 +1721,12 @@ function poseParts(gun, self, now, rlT) {
 /** Energy cell: seated, in the hand, or falling away. Runs after the hand is posed so it never trails it. */
 function poseCell(gun, rlT) {
   const d = gun.def, cell = gun.parts.cell; if (!cell) return;
-  const held = rlT >= 0 && ((rlT >= RL.reach && rlT <= RL.pull) || (rlT >= RL.back && rlT < RL.seat));
-  if (held) {
+  const st = rlT >= 0 ? reloadCell(rlT) : 'seated';
+  if (st === 'old in hand' || st === 'new in hand') {
     cell.quaternion.copy(A.hq).multiply(_t.q2.copy(d.hands.cell.q).invert());
     cell.position.copy(d.hands.cell.p).applyQuaternion(cell.quaternion).negate().add(A.hp);
     cell.visible = true;
-  } else if (rlT > RL.pull && rlT < RL.back) {
+  } else if (st === 'falling' || st === 'fetching') {
     const tau = (rlT - RL.pull) * A.rl.dur, out = d.out;
     cell.position.copy(out).multiplyScalar(d.reload.pull + 0.7 * tau).addScaledVector(A.rl.g, 4.9 * tau * tau);
     cell.rotation.set(tau * 5.5, 0, tau * 2.2); cell.visible = tau < 0.5;
@@ -1605,14 +1742,14 @@ function drawGlow(gun, self, now, rlT) {
     const on = Math.sin(now * 15) > 0; setGauge(gun.gauge, 0, on ? 0.7 : 0.04); level = 1; lamp = on ? 0.5 : 0.04;
   } else setGauge(gun.gauge, lit);
   const low = frac <= 0.25 && rlT < 0 ? 0.72 + 0.28 * Math.sin(now * 9) : 0.92 + 0.08 * Math.sin(now * 2.6);
-  const k = level * low + A.strip * 0.45;
+  const k = level * low + A.strip * 0.6;
   gun.glowMat.color.copy(tint).multiplyScalar(k);
   S.mats.halo.color.copy(tint).multiplyScalar(0.34 * k * (lit > 0 || ammo <= 0 ? 0.35 + 0.65 * lit / cells : 0.1));
   S.mats.lamp.color.copy(tint).multiplyScalar(lamp * (0.9 + 0.1 * Math.sin(now * 2.6)));
   const h = Math.pow(A.heat, 1.5);
   S.mats.heat.color.setRGB(1.7 * h, 0.42 * h * (0.5 + 0.5 * A.heat), 0.06 * h);
 }
-function drawFlash(gun, dt) {
+function drawFlash(gun, dt, room) {
   const on = A.flash > 0 && S.fade > 0.5, k = sat(A.flash / FLASH_T), P = gun.parts;
   if (P.flashA) P.flashA.visible = on && !A.flashAlt;
   if (P.flashB) P.flashB.visible = on && A.flashAlt;
@@ -1621,8 +1758,10 @@ function drawFlash(gun, dt) {
     if (node) { node.rotation.z = A.flashRoll; node.scale.setScalar(A.flashSize * (1.3 - 0.5 * k)); }
     S.mats.flash.opacity = Math.pow(k, 0.7);
   }
-  S.light.intensity = A.glare * A.glare * (gun.def.feel.light || 2.4) * S.fade;
-  A.flash -= dt;
+  // the flash lights the blaster and the gloves: full on the frame of the shot whatever the frame rate, gone in a few
+  S.flashDiv = Math.max(0.3, room);
+  S.light.intensity = A.glare * A.glare * (gun.def.feel.light || 2.4) * S.fade / S.flashDiv;
+  A.flash -= dt; A.glare = Math.max(0, A.glare - dt / 0.07);
 }
 
 function muzzleView(out) {            // muzzle of the shown blaster in viewCam space
@@ -1646,12 +1785,40 @@ export const Viewmodel = {
   _dbg: {
     pose: null,
     arHip: AR_HIP,
+    holdArm: null,                                // staging trials: another bend for the support arm
+    calm: null,                                   // true or false overrides the system's reduced-motion setting
+    feel: (w) => FEEL[w],
+    room: () => S.room.slice(),
+    /** What the viewmodel itself does with the room's light, each as a multiple of neutral: its shader's multiplier
+     *  per channel, the strength of what the blaster and the scope glass mirror, and the strength of the shot flash. */
+    lit: () => (S.mats && ROOM.value ? { shader: ROOM.value.toArray(), env: S.mats.pbr.envMapIntensity / PBR_ENV, glass: S.mats.glass.envMapIntensity / GLASS_ENV, flash: 1 / S.flashDiv } : null),
     info(w) {
       const g = ensureGun(w), mv = new THREE.Vector3();
       if (S.cur) muzzleView(mv);
       const parts = {};
       for (const n of Object.keys(g.model.geo)) for (const b of Object.keys(g.model.geo[n])) if (b !== 'decalM') parts[n] = (parts[n] || 0) + g.model.geo[n][b].attributes.position.count / 3;
       return { muzzle: g.def.muzzle, muzzleView: mv.toArray(), tris: g.model.tris, parts, buildMs: Math.round(g.model.ms), visible: !!(S.root && S.root.visible && g.group.visible) };
+    },
+    /** Where the shown blaster and both hands are on screen, and what the animation is doing: for tests and tools.
+     *  Points are [x, y, depth]: x and y in screen units (-1..1, y up), depth in metres in front of the eye. */
+    probe() {
+      const g = S.cur; if (!S.ok || !g) return null;
+      S.root.updateMatrixWorld(true);
+      const cam = S.R.viewCam, v = new THREE.Vector3(), d = g.def, P = g.parts, r3 = (n) => Math.round(n * 1000) / 1000;
+      const at = (node, pt) => { v.set(pt[0], pt[1], pt[2]).applyMatrix4(node.matrixWorld).applyMatrix4(cam.matrixWorldInverse); const z = -v.z; v.applyMatrix4(cam.projectionMatrix); return [r3(v.x), r3(v.y), r3(z)]; };
+      const hand = (node, arm) => (node ? { palm: at(node, PALM), back: at(node, [0, 0.05, 0.016]), wrist: at(node, [0, 0, 0]), arm: at(node, arm.fore), end: at(node, arm.end) } : null);
+      const rot = S.rig.rotation, c = g.glowMat.color, mats = S.mats;
+      return {
+        w: g.w, visible: !!(S.root.visible && g.group.visible), fade: S.fade,
+        rig: { p: S.rig.position.toArray().map(r3), r: [rot.x / DEG, rot.y / DEG, rot.z / DEG].map(r3) },
+        muzzle: at(g.group, d.muzzle), sight: at(g.group, d.sight), grip: at(g.group, [0, -0.07, 0.03]),
+        handL: hand(P.handL, d.arms.L), handR: hand(P.handR, d.arms.R),
+        cell: P.cell ? { p: P.cell.position.toArray().map(r3), seated: P.cell.position.lengthSq() < 1e-10 && P.cell.visible, visible: P.cell.visible, at: at(P.cell, d.hands.cellAt || [0, 0, 0]) } : null,
+        bolt: r3(A.boltX), pump: r3(A.pumpX), reload: { on: A.rl.on, t: r3(A.rl.t), dur: A.rl.dur },
+        flash: !!((P.flashA && P.flashA.visible) || (P.flashB && P.flashB.visible)), light: r3(S.light.intensity), lightAt: at(S.rig, S.light.position.toArray()),
+        glow: r3(c.r + c.g + c.b), heat: r3(mats.heat.color.r), ads: r3(A.ads), morph: r3(A.hm),
+        kick: { rise: r3(A.kp.x + A.climb), back: Math.round(A.kz.x * 1e5) / 1e5 }, lag: { yaw: r3(A.lagX.x), pitch: r3(A.lagY.x) }, calm: A.calm,
+      };
     },
     lineup(w, skinIds, place, mks) {
       if (S.lineup) S.root.remove(S.lineup);
@@ -1687,11 +1854,13 @@ export const Viewmodel = {
     const caps = R.renderer.capabilities, aniso = Math.min(4, caps.getMaxAnisotropy ? caps.getMaxAnisotropy() : 1);
     S.tex = { grain: grainTexture(aniso), fx: fxTexture(), decal: decalTexture() };
     beamColours();
-    S.mats = materialSet(S, (S.G.profile && S.G.profile.skin) || 'stock');
+    ROOM.value = new THREE.Vector3(1, 1, 1); ROOM_ONE.value = new THREE.Vector3(1, 1, 1); _t.room = [1, 1, 1];
+    S.rm = typeof window !== 'undefined' && window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+    S.mats = materialSet(S, (S.G.profile && S.G.profile.skin) || 'stock', undefined, ROOM);
     S.env = R.env;
     S.root = new THREE.Group(); S.root.name = 'vm-root'; S.root.visible = false;
     S.rig = new THREE.Group(); S.rig.name = 'vm-rig'; S.rig.rotation.order = 'YXZ';
-    S.light = new THREE.PointLight(0xffffff, 0, 1.4, 2);
+    S.light = new THREE.PointLight(0xffffff, 0, 2.0, 2);
     S.puff = makePuffs();
     S.rig.add(S.light); S.root.add(S.rig); S.root.add(S.puff); R.viewScene.add(S.root);
     listen(ctx.bus);
@@ -1708,7 +1877,8 @@ export const Viewmodel = {
     if (S.lineup && !this._dbg.pose) { S.root.remove(S.lineup); S.lineup = null; }
     if (!S.lit) ensureLights();
     if (!syncScene(dt)) return;
-    const gun = S.cur, self = S.G.self;
+    const gun = S.cur, self = S.G.self, room = stepRoom(dt);
+    A.calm = quiet();
     stepLook(dt, self); stepMove(dt, self); stepRecoil(dt, now, gun, self);
     const rlT = stepReload(dt, now, gun, self), gdT = stepGadget(dt);
     poseRig(gun, self, now, gdT);
@@ -1716,7 +1886,7 @@ export const Viewmodel = {
     poseParts(gun, self, now, rlT); poseHand(gun, dt, rlT, gdT); poseCell(gun, rlT);
     const scoped = WEAPONS[gun.w].scope ? 1 - smooth(seg(A.adsRaw, 0.85, 0.97)) : 1;
     setFade(scoped); gun.group.visible = scoped > 0.02;
-    drawGlow(gun, self, now, rlT); drawFlash(gun, dt); stepPuffs(dt);
+    drawGlow(gun, self, now, rlT); drawFlash(gun, dt, room); stepPuffs(dt);
     S.root.updateMatrixWorld(true);
   },
 };

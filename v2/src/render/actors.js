@@ -1,13 +1,15 @@
-// Prism Tag v2 — actors: combat drones, remote operators, AR markers, nameplates. Contract: SPEC.md 6.8
+// Prism Tag v2 — actors: combat drones, remote operators, AR markers, nameplates. Contract: SPEC.md 6.8, 13.21
 // One skinned mesh per body (rigid single-bone skinning, 1 draw call), per-actor colour through a small material
 // instance that shares one program, and three instanced batches for every attachment of every actor
 // (ground: blob shadows + rings; overlay: glows, sparks, nameplates, markers; bubbles: shields).
 // Two detail levels per rig (chamfered / plain), picked by distance and R.quality; rigs are pooled; poses are
-// solved procedurally every frame (gait from distance travelled, two-bone IK for arms and legs).
-// Real world (SPEC 11.3): drones are hover rigs (the legs make way for a thruster). Last Stand (SPEC 13.7): a boss is
-// the drone rig at its size in its tint with a wide plate; an upgrade target is a pooled hex canister with a two-line plate.
+// solved procedurally every frame. Operators (people on the range) walk: gait from distance travelled, two-bone IK
+// for arms and legs. Drones (SPEC 13.21) are hovering machines in both worlds: an armoured hull on a gimballed thruster
+// column, two lift pods, a sensor head with one visor and an emitter on a gimbal that leads the hull onto the aim.
+// Last Stand (SPEC 13.7): a boss is the drone at its size in its tint with its own accent and a wide plate; an upgrade
+// target is a pooled hex canister with a two-line plate.
 /* global THREE */
-import { TEAM, HOSTILE, FRIENDLY, WEAPONS, RULES, SKINS, PERKS, bossOf } from '../core/const.js';
+import { TEAM, HOSTILE, FRIENDLY, WEAPONS, RULES, SKINS, PERKS, BOSSES, bossOf } from '../core/const.js';
 import { DEG, clamp, lerp, damp, angDiff, located } from '../core/util.js';
 import { Lock } from './lock.js';
 
@@ -28,6 +30,18 @@ const BIND = [
 const L_UARM = SH_Y - EL_Y, L_FARM = EL_Y - PALM_Y, L_THIGH = HIP_Y - KNEE_Y, L_SHIN = KNEE_Y - ANK_Y;
 const BALL_Z = 0.14;                          // ball of the foot ahead of the ankle
 const K_DRONE = 0, K_OP = 1, K_MARK = 2, K_PERK = 3;
+// Drone skeleton (SPEC 13.21), bind pose in actor space, facing -z: the hull carries everything; the sensor head, the
+// emitter, the two lift pods, the thruster column and the antenna each turn about their own joint. The spare bones keep
+// the bone count (and so the shader program) the same as the operator's.
+const D_HULL = 0, D_HEAD = 1, D_GUN = 2, D_PODL = 3, D_PODR = 4, D_COL = 5, D_ANT = 6;
+const HULL_Y = 1.1, DNECK_Y = 1.5, EMIT_Y = 1.18, EMIT_Z = -0.2, POD_X = 0.31, POD_Y = 1.27, POD_Z = 0.03, COL_Y = 0.86, NOZ_Y = 0.47, ANT_X = -0.1, ANT_Y = 1.4, ANT_Z = 0.25;
+const DRONE_BIND = [
+  [-1, 0, HULL_Y, 0], [D_HULL, 0, DNECK_Y, 0], [D_HULL, 0, EMIT_Y, EMIT_Z], [D_HULL, -POD_X, POD_Y, POD_Z], [D_HULL, POD_X, POD_Y, POD_Z],
+  [D_HULL, 0, COL_Y, 0], [D_HULL, ANT_X, ANT_Y, ANT_Z],
+];
+while (DRONE_BIND.length < BIND.length) DRONE_BIND.push([D_HULL, 0, HULL_Y, 0]);
+// The emitter a drone carries for each blaster: selector id in the drone geometry and how far ahead of its gimbal the bolt leaves.
+const EMIT = { pulse: { sel: 1, muzzle: 0.47 }, scatter: { sel: 2, muzzle: 0.375 }, longshot: { sel: 3, muzzle: 0.68 }, volt: { sel: 4, muzzle: 0.39 } };
 // Blasters share one grip; the bodies are stretched a little so they read at range.
 const GUN_W = 1.3, GUN_H = 1.15;
 // Per weapon: selector id in the shared gun geometry, support-hand point and muzzle (gun space, -z = forward).
@@ -230,6 +244,11 @@ const DM = {
   rub: [0x0c0d0e, 0, 0, 0.92, 0], steel: [0xb4bcc5, 0, 0, 0.28, 0.9], acc: [0x77818e, 1, 0, 0.5, 0.2],
   glow: [0x040506, 0, 1, 0.16, 0], white: [0xe2e6dc, 0, 0, 0.62, 0], gun: [0x23262b, 0, 0, 0.46, 0.5],
 };
+// drone finishes (SPEC 13.21): dark metal and composite that take the room's light; the tint only on thin bands
+const XM = {
+  plate: [0x76808b, 0, 0, 0.4, 0.34], plate2: [0x4a525b, 0, 0, 0.46, 0.34], comp: [0x25282d, 0, 0, 0.74, 0.12], dark: [0x131518, 0, 0, 0.62, 0.3],
+  steel: [0xb1b9c2, 0, 0, 0.26, 0.9], band: [0x76808b, 0.92, 0, 0.5, 0.2], glow: [0x040506, 0, 1, 0.16, 0], mark: [0xdfe3da, 0, 0, 0.6, 0],
+};
 const OM = {
   cloth: [0x444a50, 0.07, 0, 0.92, 0], cloth2: [0x363b40, 0.05, 0, 0.94, 0], vest: [0x202326, 0, 0, 0.84, 0.04],
   pouch: [0x2d3134, 0, 0, 0.9, 0], helm: [0x4a5259, 0.05, 0, 0.5, 0.1], mask: [0x17191c, 0, 0, 0.85, 0],
@@ -304,146 +323,234 @@ function buildGuns(B) {
 }
 
 // ---------------------------------------------------------------------------------------------- combat drone
-function buildDrone(B) {
-  const { arm, arm2, frame, rub, steel, acc, glow, white } = DM;
-  const FRONT = -Math.PI / 2;
+/** Our own machine (SPEC 13.21): a hovering sentinel that fills the host's hit volumes (const.js: the body cylinder up
+ *  to BODY_H at BODY_R, the head sphere at HEAD_Y). From the top: sensor head with one wide visor under a brow, an
+ *  armoured hull with a split glacis and the prism core, the emitter on its gimbal between the plates, two lift pods on
+ *  shoulder pylons, a power pack with heat fins on the back, and a gimballed thruster column with four stabilisers.
+ *  It faces -z. boss = the heavier trim (selector 14) and the five accents (selectors 31-35) are built as well. */
+function buildDrone(B, boss) {
+  const { plate, plate2, comp, dark, steel, band, glow, mark } = XM;
+  const hi = B.hi;
+  const fwd = (x, y, z) => [x, y, z, -Math.PI / 2, 0, 0];                     // lathe axis = straight ahead
+  const sideXf = (x) => [x, 0, 0, 0, Math.PI / 2, 0];                            // outline: x forward, y up; thickness across
 
-  // ----- pelvis: armoured block, belt ring, hip joints and side plates
-  B.bone = HIPS;
-  slab(B, arm, 0.885, [-0.075, 0.075, -0.09, 0.085], 1.035, [-0.145, 0.145, -0.108, 0.103], 0.02);
-  lathe(B, acc, [[0.136, 1.012, 1], [0.143, 1.018, 1], [0.143, 1.044, 1], [0.136, 1.05, 1]], { seg: 14, sx: 1.12, sz: 0.84, n: 3.2 });
-  slab(B, arm2, 0.82, [-0.036, 0.036, -0.105, -0.055], 0.955, [-0.062, 0.062, -0.132, -0.072], 0.012);
-  slab(B, arm2, 0.83, [-0.052, 0.052, 0.062, 0.102], 0.96, [-0.078, 0.078, 0.078, 0.118], 0.012);
+  // ----- hull: frame, split glacis, flanks, yoke, pylons, socket for the thruster column
+  B.bone = D_HULL; B.pick = 0;
+  slab(B, comp, 0.93, [-0.095, 0.095, -0.1, 0.12], 1.41, [-0.185, 0.185, -0.125, 0.14], 0.02);
+  const glacis = [0, 1.2, -0.146, 0.1, 0, 0];                                   // outline: x across, y up; leaning back
   bothSides(B, () => {
-    ball(B, frame, 0.08, HIP_X, HIP_Y, 0);
-    slab(B, arm, 0.795, [0.172, 0.196, -0.058, 0.064], 0.992, [0.154, 0.182, -0.074, 0.08], 0.012);
-    slab(B, acc, 0.825, [0.19, 0.201, -0.022, 0.032], 0.955, [0.18, 0.189, -0.032, 0.042], 0);
-  });
-
-  // ----- waist: rubber bellows, abdominal plate, pistons
-  B.bone = SPINE;
-  lathe(B, rub, [[0.106, 1.01], [0.116, 1.04, 1], [0.1, 1.068, 1], [0.116, 1.096, 1], [0.1, 1.124, 1], [0.116, 1.152, 1], [0.102, 1.18, 1], [0.114, 1.215]], { seg: 12, sx: 1.12, sz: 0.82, n: 2.4 });
-  slab(B, arm, 1.05, [-0.052, 0.052, -0.122, -0.082], 1.175, [-0.078, 0.078, -0.134, -0.088], 0.012);
-  if (B.hi) bothSides(B, () => tube(B, steel, 0.011, 0.011, [0.12, 1.02, 0.02], [0.13, 1.21, 0.03], 6));
-
-  // ----- chest: dark core, split pectoral plates, sternum light, collar, power pack, antenna
-  B.bone = CHEST;
-  lathe(B, arm2, [[0, 1.165, 1], [0.1, 1.165, 1], [0.15, 1.245], [0.178, 1.35], [0.182, 1.44], [0.155, 1.495, 1], [0.07, 1.52, 1], [0, 1.52, 1]], { seg: 14, sx: 1.16, sz: 0.84, n: 2.8 });
-  bothSides(B, () => {
-    slab(B, arm, 1.225, [0.016, 0.108, -0.19, -0.1], 1.47, [0.016, 0.186, -0.208, -0.1], 0.018);
-    slab(B, acc, 1.408, [0.062, 0.17, -0.2125, -0.2], 1.44, [0.062, 0.176, -0.2145, -0.2], 0);
-    ball(B, frame, 0.072, SH_X, SH_Y, 0);
-    if (B.hi) lathe(B, frame, [[0, 0, 1], [0.023, 0, 1], [0.023, 0.07, 1], [0.014, 0.07, 1], [0.014, 0.045, 1], [0, 0.045, 1]], { seg: 8 }, [0.078, 1.462, 0.195]);
-  });
-  slab(B, glow, 1.275, [-0.011, 0.011, -0.176, -0.15], 1.42, [-0.011, 0.011, -0.182, -0.15], 0);
-  lathe(B, arm, [[0.072, 1.5, 1], [0.116, 1.496, 1], [0.11, 1.548, 1], [0.072, 1.554, 1]], { seg: 12, sx: 1.1 });
-  lathe(B, frame, [[0.05, 1.49], [0.05, 1.61]], { seg: 8 });
-  slab(B, arm2, 1.2, [-0.1, 0.1, 0.105, 0.24], 1.48, [-0.132, 0.132, 0.105, 0.25], 0.025);
-  slab(B, glow, 1.395, [-0.05, 0.05, 0.24, 0.254], 1.423, [-0.05, 0.05, 0.24, 0.255], 0);
-  slab(B, acc, 1.265, [-0.108, 0.108, 0.235, 0.247], 1.305, [-0.112, 0.112, 0.235, 0.2485], 0);
-  tube(B, frame, 0.007, 0.004, [-0.108, 1.45, 0.205], [-0.108, 1.83, 0.205], 5);
-  ball(B, glow, 0.014, -0.108, 1.84, 0.205, { seg: 6 });
-  B.pick = 13;   // elite: second antenna
-  tube(B, frame, 0.007, 0.004, [0.108, 1.45, 0.205], [0.108, 1.74, 0.205], 5);
-  ball(B, glow, 0.012, 0.108, 1.75, 0.205, { seg: 6 });
-  B.pick = 0;
-
-  // ----- head: armoured shell, visor band between brow and jaw guard, chin block, ear caps, crest
-  B.bone = HEAD;
-  const hx = [0, 1.694, 0.008], hs = { seg: 14, sx: 0.98, sz: 1.16, n: 2.5 };
-  lathe(B, arm, [[0, -0.156, 1], [0.062, -0.156, 1], [0.1, -0.112], [0.1264, -0.04], [0.1296, 0.032], [0.1184, 0.096], [0.084, 0.144], [0.04, 0.1624], [0, 0.1656]], hs, hx);
-  const arc = (w, seg) => ({ seg: seg || 12, sx: 0.98, sz: 1.16, n: 2.5, a0: FRONT - w, a1: FRONT + w });
-  lathe(B, frame, [[0.126, -0.04, 1], [0.1335, -0.036, 1], [0.1345, 0.036, 1], [0.127, 0.04, 1]], arc(1.2), hx);
-  lathe(B, glow, [[0.132, -0.024, 1], [0.1385, -0.02, 1], [0.1392, 0.018, 1], [0.132, 0.022, 1]], arc(1.02), hx);
-  lathe(B, arm2, [[0.132, 0.034, 1], [0.15, 0.042, 1], [0.146, 0.08, 1], [0.12, 0.094, 1]], arc(1.36), hx);
-  lathe(B, arm2, [[0.09, -0.14, 1], [0.126, -0.122, 1], [0.146, -0.05, 1], [0.133, -0.036, 1]], arc(1.36), hx);
-  slab(B, frame, 1.535, [-0.034, 0.034, -0.172, -0.125], 1.6, [-0.044, 0.044, -0.184, -0.135], 0.01);
-  B.pick = 13;
-  lathe(B, acc, [[0.149, 0.05, 1], [0.153, 0.054, 1], [0.151, 0.068, 1], [0.147, 0.072, 1]], arc(0.5, 6), hx);
-  B.pick = 0;
-  bothSides(B, () => {
-    slab(B, arm2, 1.648, [0.118, 0.146, -0.012, 0.088], 1.742, [0.114, 0.14, -0.002, 0.098], 0.01);
-    slab(B, acc, 1.662, [0.1455, 0.15, 0.058, 0.072], 1.728, [0.1395, 0.144, 0.066, 0.08], 0);
-  });
-  const crest = (s, lift, inner) => {
-    const top = [[0.1264, 0.05], [0.1184, 0.096], [0.084, 0.144], [0.04, 0.1624], [0, 0.1656]], pts = [];
-    for (let i = 0; i < top.length; i++) pts.push([top[i][0] * 1.16 * s, top[i][1] * s + lift]);
-    for (let i = top.length - 2; i >= 0; i--) pts.push([-top[i][0] * 1.16 * s, top[i][1] * s + lift]);
-    for (let i = 0; i < top.length; i++) pts.push([-top[i][0] * 1.16 * inner, top[i][1] * inner]);
-    for (let i = top.length - 2; i >= 0; i--) pts.push([top[i][0] * 1.16 * inner, top[i][1] * inner]);
-    return pts;
-  };
-  prism(B, acc, crest(1.05, 0, 0.96), 0.03, 0.005, [hx[0], hx[1], hx[2], 0, Math.PI / 2, 0]);
-  B.pick = 13;   // elite: taller fin
-  prism(B, arm, crest(1.15, 0.004, 0.99), 0.012, 0.003, [hx[0], hx[1], hx[2], 0, Math.PI / 2, 0]);
-  B.pick = 0;
-
-  // ----- arms: pauldron, rank plate with chevrons, gauntlet, fist
-  bothSides(B, (s) => {
-    B.bone = s > 0 ? UARM_R : UARM_L;
-    lathe(B, arm2, [[0, 1.19, 1], [0.044, 1.19, 1], [0.05, 1.26], [0.057, 1.41], [0.05, 1.475, 1], [0, 1.475, 1]], { seg: 10, n: 2.8 }, [SH_X, 0, 0]);
-    const pd = [SH_X + 0.024, SH_Y + 0.014, 0, 0, 0, -0.32];
-    lathe(B, arm, [[0, -0.046, 1], [0.112, -0.046, 1], [0.124, -0.008, 1], [0.112, 0.056, 1], [0.066, 0.096, 1], [0, 0.104, 1]], { seg: 8, min: 6, sx: 0.94, sz: 1.14, n: 3.2, flat: true }, pd);
-    lathe(B, acc, [[0.115, -0.04, 1], [0.1275, -0.008, 1], [0.1155, 0.056, 1], [0.108, 0.064, 1]], { seg: 2, min: 2, sx: 0.94, sz: 1.14, n: 3.2, a0: -Math.PI / 8, a1: Math.PI / 8, flat: true }, pd);
-    slab(B, arm, 1.24, [0.277, 0.292, -0.048, 0.048], 1.39, [0.277, 0.292, -0.048, 0.048], 0.008);
-    for (let k = 0; k < 3; k++) {
-      B.pick = 11 + k;
-      prism(B, white, [[-0.032, 0], [0, 0.02], [0.032, 0], [0.032, -0.013], [0, 0.007], [-0.032, -0.013]], 0.006, 0, [0.294, 1.277 + k * 0.036, 0, 0, Math.PI / 2, 0]);
+    prism(B, plate, [[0.028, 0.215], [0.195, 0.215], [0.238, 0.14], [0.165, -0.085], [0.075, -0.215], [0.028, -0.18], [0.028, -0.105], [0.092, -0.075], [0.092, 0.04], [0.028, 0.075]], 0.032, 0.007, glacis);
+    slab(B, plate2, 0.99, [0.105, 0.14, -0.085, 0.1], 1.37, [0.2, 0.238, -0.105, 0.13], 0.012);
+    slab(B, plate2, 1.235, [0.2, 0.262, -0.035, 0.095], 1.335, [0.2, 0.262, -0.02, 0.08], 0.01);
+    prism(B, band, [[0.105, 0.2], [0.185, 0.2], [0.214, 0.15], [0.2, 0.15], [0.178, 0.186], [0.105, 0.186]], 0.036, 0, glacis);
+    if (hi) {
+      prism(B, dark, [[0.105, -0.04], [0.2, 0.06], [0.2, 0.072], [0.105, -0.028]], 0.035, 0, glacis);
+      slab(B, dark, 1.06, [0.139, 0.151, -0.05, 0.07], 1.085, [0.146, 0.158, -0.05, 0.07], 0);
+      slab(B, dark, 1.12, [0.156, 0.168, -0.055, 0.075], 1.145, [0.163, 0.175, -0.055, 0.075], 0);
+      slab(B, dark, 1.18, [0.173, 0.185, -0.06, 0.08], 1.205, [0.18, 0.192, -0.06, 0.08], 0);
     }
-    B.pick = 0;
-    B.bone = s > 0 ? FARM_R : FARM_L;
-    ball(B, frame, 0.052, SH_X, EL_Y, 0);
-    lathe(B, arm, [[0, 0.955, 1], [0.042, 0.955, 1], [0.048, 0.985], [0.066, 1.1], [0.062, 1.155, 1], [0.042, 1.172, 1], [0, 1.172, 1]], { seg: 10, n: 3 }, [SH_X, 0, 0]);
-    lathe(B, acc, [[0.048, 0.987, 1], [0.0525, 0.993, 1], [0.0585, 1.031, 1], [0.054, 1.037, 1]], { seg: 10, n: 3 }, [SH_X, 0, 0]);
-    slab(B, frame, 0.82, [SH_X - 0.034, SH_X + 0.034, -0.042, 0.048], 0.943, [SH_X - 0.036, SH_X + 0.036, -0.044, 0.048], 0.016);
   });
+  slab(B, plate, 1.375, [-0.238, 0.238, -0.118, 0.155], 1.455, [-0.19, 0.19, -0.085, 0.125], 0.018);
+  lathe(B, dark, [[0.105, 1.44, 1], [0.105, 1.475, 1], [0.082, 1.5, 1], [0, 1.5, 1]], { seg: 10, min: 6 });
+  lathe(B, dark, [[0.062, 0.865, 1], [0.108, 0.885, 1], [0.118, 0.945, 1]], { seg: 10, min: 6 });
+  lathe(B, band, [[0.1085, 0.887, 1], [0.1225, 0.9, 1], [0.1245, 0.925, 1], [0.1195, 0.946, 1]], { seg: 10, min: 6 });
+  // the prism core: a lit triangle low on the centreline, behind a dark bezel
+  prism(B, dark, [[-0.062, 0.05], [0.062, 0.05], [0, -0.066]], 0.02, 0.004, [0, 1.035, -0.112, 0.16, 0, 0]);
+  prism(B, glow, [[-0.04, 0.036], [0.04, 0.036], [0, -0.04]], 0.026, 0, [0, 1.035, -0.112, 0.16, 0, 0]);
+  // emitter mount: a collar between the glacis plates
+  lathe(B, dark, [[0.088, 0, 1], [0.088, 0.05, 1], [0.07, 0.066, 1]], { seg: 10, min: 6 }, fwd(0, EMIT_Y, EMIT_Z + 0.075));
 
-  // ----- legs: thigh plate, knee cap, greave, armoured boot
-  bothSides(B, (s) => {
-    B.bone = s > 0 ? THIGH_R : THIGH_L;
-    lathe(B, arm2, [[0, 0.53, 1], [0.06, 0.53, 1], [0.066, 0.61], [0.084, 0.82], [0.086, 0.9], [0.072, 0.955, 1], [0, 0.955, 1]], { seg: 12, n: 2.8, sz: 1.08 }, [HIP_X, 0, 0]);
-    slab(B, arm, 0.575, [HIP_X - 0.052, HIP_X + 0.052, -0.106, -0.064], 0.865, [HIP_X - 0.068, HIP_X + 0.068, -0.12, -0.074], 0.014);
-    slab(B, acc, 0.645, [HIP_X + 0.066, HIP_X + 0.0735, -0.022, 0.028], 0.82, [HIP_X + 0.081, HIP_X + 0.0885, -0.026, 0.032], 0);
-    B.bone = s > 0 ? SHIN_R : SHIN_L;
-    ball(B, frame, 0.064, HIP_X, KNEE_Y, 0);
-    slab(B, arm, 0.46, [HIP_X - 0.046, HIP_X + 0.046, -0.112, -0.06], 0.575, [HIP_X - 0.052, HIP_X + 0.052, -0.104, -0.052], 0.016);
-    B.pick = 12;
-    slab(B, acc, 0.5, [HIP_X - 0.03, HIP_X + 0.03, -0.1155, -0.1], 0.53, [HIP_X - 0.032, HIP_X + 0.032, -0.1135, -0.1], 0);
-    B.pick = 0;
-    lathe(B, arm, [[0, 0.115, 1], [0.046, 0.115, 1], [0.052, 0.16], [0.075, 0.34], [0.078, 0.41], [0.062, 0.48, 1], [0, 0.48, 1]], { seg: 12, n: 3, sz: 1.12 }, [HIP_X, 0, 0]);
-    lathe(B, acc, [[0.0765, 0.346, 1], [0.081, 0.352, 1], [0.0835, 0.398, 1], [0.0785, 0.404, 1]], { seg: 12, n: 3, sz: 1.12 }, [HIP_X, 0, 0]);
-    B.bone = s > 0 ? FOOT_R : FOOT_L;
-    ball(B, frame, 0.05, HIP_X, ANK_Y, 0);
-    slab(B, arm2, 0.012, [HIP_X - 0.052, HIP_X + 0.052, -0.2, 0.09], 0.09, [HIP_X - 0.045, HIP_X + 0.045, -0.13, 0.078], 0.016);
-    slab(B, arm, 0.014, [HIP_X - 0.056, HIP_X + 0.056, -0.228, -0.125], 0.074, [HIP_X - 0.047, HIP_X + 0.047, -0.196, -0.125], 0.012);
-    slab(B, rub, 0, [HIP_X - 0.055, HIP_X + 0.055, -0.222, 0.094], 0.016, [HIP_X - 0.055, HIP_X + 0.055, -0.222, 0.094], 0);
-  });
-
-  // ----- boss only (trim level 4): a crown of two blades behind the shoulders, seen from the front, and a hex
-  // reactor on the sternum
-  B.bone = CHEST; B.pick = 14;
+  // fine detail: waist guards front and back, bolts and a seam on each plate, cable runs to the pods, small white marks
+  slab(B, plate, 0.925, [-0.07, 0.07, -0.125, -0.1], 1.0, [-0.1, 0.1, -0.142, -0.11], 0.008);
+  slab(B, plate2, 0.925, [-0.08, 0.08, 0.105, 0.13], 1.01, [-0.11, 0.11, 0.115, 0.145], 0.008);
   bothSides(B, () => {
-    const at = [0.13, 1.4, 0.19, 0.2, 0, 0];                                     // outline: x outwards, y up; leaning back
-    prism(B, arm2, [[0, 0], [0.11, -0.03], [0.45, 0.5], [0.43, 0.66], [0.3, 0.52], [0.05, 0.2]], 0.034, 0.006, at);
-    prism(B, acc, [[0.11, -0.03], [0.45, 0.5], [0.43, 0.66], [0.405, 0.5], [0.1, 0.02]], 0.044, 0, at);
-    prism(B, glow, [[0.05, 0.2], [0.3, 0.52], [0.43, 0.66], [0.3, 0.545], [0.04, 0.226]], 0.04, 0, at);
-    slab(B, arm, 1.47, [0.2, 0.31, -0.07, 0.12], 1.535, [0.215, 0.29, -0.05, 0.1], 0.012);
+    slab(B, mark, 1.385, [0.196, 0.226, -0.1215, -0.1195], 1.395, [0.192, 0.222, -0.1175, -0.1155], 0);
+    if (hi) {
+      for (const [bx, by] of [[0.06, 0.185], [0.2, 0.125], [0.148, -0.06], [0.07, -0.165]]) lathe(B, steel, [[0.009, 0, 1], [0.009, 0.004, 1], [0, 0.004, 1]], { seg: 6, min: 6, flat: true }, [bx, 1.2 + by * 0.995, -0.1635 + by * 0.1, -Math.PI / 2 + 0.1, 0, 0]);
+      prism(B, dark, [[0.105, 0.08], [0.21, 0.118], [0.212, 0.108], [0.105, 0.07]], 0.035, 0, glacis);
+      tube(B, dark, 0.013, 0.013, [0.13, 1.33, 0.2], [0.262, 1.3, 0.09], 5);
+      slab(B, dark, 1.4, [0.1, 0.18, -0.02, 0.06], 1.4605, [0.1, 0.18, -0.02, 0.06], 0);
+    }
   });
-  const core = [0, 1.345, -0.2, -Math.PI / 2, 0, 0];                             // lathe axis = straight ahead
-  lathe(B, frame, [[0.082, 0, 1], [0.082, 0.026, 1], [0.058, 0.036, 1]], { seg: 6, min: 6, flat: true }, core);
-  lathe(B, glow, [[0.058, 0.03, 1], [0, 0.03, 1]], { seg: 6, min: 6, flat: true }, core);
 
-  // ----- hover rig (real world): a thruster under the pelvis; the shader hides the legs (selector 21)
-  B.bone = HIPS; B.pick = 21;
-  const th = { seg: 12, sx: 1.06, sz: 0.92, n: 2.6 };
-  lathe(B, arm, [[0.14, 0.7, 1], [0.196, 0.72, 1], [0.2, 0.78, 1], [0.165, 0.86, 1], [0.12, 0.905, 1]], th);
-  lathe(B, acc, [[0.2005, 0.728, 1], [0.207, 0.734, 1], [0.207, 0.766, 1], [0.2005, 0.772, 1]], th);
-  lathe(B, frame, [[0.082, 0.59, 1], [0.082, 0.555, 1], [0.108, 0.555, 1], [0.152, 0.71, 1]], th);
-  lathe(B, glow, [[0, 0.588, 1], [0.082, 0.588, 1]], th);
-  lathe(B, glow, [[0.084, 0.553, 1], [0.106, 0.553, 1]], th);
-  bothSides(B, () => slab(B, arm2, 0.6, [0.15, 0.166, -0.05, 0.07], 0.74, [0.196, 0.212, -0.075, 0.1], 0.006));
+  // ----- power pack on the back: heat fins, two exhausts, one status light (this is how the back differs from the front)
+  slab(B, plate2, 1.0, [-0.125, 0.125, 0.12, 0.245], 1.4, [-0.15, 0.15, 0.13, 0.268], 0.02);
+  bothSides(B, () => {
+    lathe(B, dark, [[0.034, 0, 1], [0.04, 0.03, 1], [0.03, 0.03, 1], [0.022, 0.006, 1]], { seg: 8, min: 5 }, [0.072, 1.075, 0.25, Math.PI / 2, 0, 0]);
+    if (hi) slab(B, steel, 1.02, [0.128, 0.137, 0.15, 0.235], 1.36, [0.152, 0.161, 0.158, 0.255], 0);
+  });
+  for (let i = 0; i < (hi ? 4 : 2); i++) { const y = 1.15 + i * (hi ? 0.052 : 0.1); slab(B, dark, y, [-0.1, 0.1, 0.25, 0.283], y + 0.022, [-0.102, 0.102, 0.252, 0.285], 0); }
+  slab(B, glow, 1.352, [-0.03, 0.03, 0.262, 0.274], 1.372, [-0.03, 0.03, 0.264, 0.276], 0);
+
+  // ----- level marks: one white chevron on the right glacis plate per level (selectors 11-13 add up)
+  const chev = (cy) => [[0.1, cy + 0.014], [0.14, cy - 0.006], [0.18, cy + 0.014], [0.18, cy + 0.002], [0.14, cy - 0.018], [0.1, cy + 0.002]];
+  B.mirror = true;                                                              // its right, the left of whoever faces it
+  for (let i = 0; i < 3; i++) { B.pick = 11 + i; prism(B, mark, chev(0.118 - i * 0.03), 0.037, 0, glacis); }
+  B.mirror = false;
+  B.pick = 12;                                                                  // level 2 up: tint bands on the flanks
+  bothSides(B, () => slab(B, band, 1.0, [0.141, 0.149, -0.03, 0.05], 1.1, [0.166, 0.174, -0.035, 0.055], 0));
+  B.pick = 13;                                                                  // level 3: a dorsal blade on the power pack
+  prism(B, plate, [[-0.13, 1.4], [-0.27, 1.4], [-0.295, 1.5], [-0.25, 1.585], [-0.2, 1.46]], 0.022, 0.005, sideXf(0));
+  prism(B, band, [[-0.262, 1.44], [-0.288, 1.5], [-0.255, 1.565], [-0.24, 1.5]], 0.026, 0, sideXf(0));
   B.pick = 0;
-  buildGuns(B);
+
+  // ----- sensor head: a faceted cowl; the brow juts over one wide visor slit, a jaw guard under it, ear sensors, a crest
+  B.bone = D_HEAD;
+  slab(B, comp, 1.5, [-0.1, 0.1, -0.12, 0.125], 1.78, [-0.09, 0.09, -0.09, 0.115], 0.012);
+  slab(B, plate, 1.672, [-0.15, 0.15, -0.18, 0.145], 1.792, [-0.098, 0.098, -0.07, 0.125], 0.02);
+  slab(B, plate, 1.49, [-0.092, 0.092, -0.1, 0.108], 1.603, [-0.145, 0.145, -0.168, 0.14], 0.016);
+  slab(B, glow, 1.6, [-0.134, 0.134, -0.157, -0.05], 1.675, [-0.134, 0.134, -0.157, -0.05], 0);
+  slab(B, plate2, 1.598, [-0.141, 0.141, -0.052, 0.14], 1.677, [-0.141, 0.141, -0.052, 0.14], 0.008);
+  slab(B, dark, 1.6, [-0.012, 0.012, -0.164, -0.15], 1.675, [-0.012, 0.012, -0.164, -0.15], 0);      // the post that splits the slit
+  bothSides(B, () => {
+    lathe(B, dark, [[0, 0, 1], [0.046, 0, 1], [0.04, 0.034, 1], [0, 0.034, 1]], { seg: 8, min: 5 }, [0.139, 1.638, 0.045, 0, 0, -Math.PI / 2]);
+    slab(B, mark, 1.742, [0.068, 0.084, -0.137, -0.131], 1.752, [0.066, 0.082, -0.128, -0.122], 0);
+    if (hi) {
+      lathe(B, glow, [[0.02, 0.0345, 1], [0, 0.0345, 1]], { seg: 6, min: 5 }, [0.139, 1.638, 0.045, 0, 0, -Math.PI / 2]);
+      slab(B, dark, 1.69, [0.147, 0.152, -0.03, 0.1], 1.7, [0.139, 0.144, -0.03, 0.1], 0);
+      slab(B, dark, 1.53, [0.11, 0.116, -0.06, 0.09], 1.54, [0.115, 0.121, -0.06, 0.09], 0);
+    }
+  });
+  prism(B, plate2, [[0.05, 1.782], [-0.1, 1.8], [-0.17, 1.735], [-0.176, 1.61], [-0.138, 1.565], [-0.132, 1.7], [-0.07, 1.77]], 0.03, 0.006, sideXf(0));
+  if (hi) {
+    lathe(B, steel, [[0.024, 0, 1], [0.024, 0.016, 1], [0.016, 0.016, 1]], { seg: 8 }, fwd(-0.092, 1.546, -0.136));
+    lathe(B, glow, [[0.016, 0.013, 1], [0, 0.013, 1]], { seg: 8 }, fwd(-0.092, 1.546, -0.136));
+    slab(B, dark, 1.72, [-0.05, 0.05, -0.136, -0.13], 1.728, [-0.048, 0.048, -0.128, -0.122], 0);
+  }
+
+  // ----- emitter on its gimbal; one front end per blaster (selectors 1-4)
+  B.bone = D_GUN;
+  const em = fwd(0, EMIT_Y, EMIT_Z), box = (sx) => ({ seg: 8, min: 4, n: 5, sx: sx || 1 });
+  ball(B, steel, 0.064, 0, EMIT_Y, EMIT_Z);
+  B.pick = 1;   // pulse: one rail in a square shroud
+  lathe(B, plate2, [[0, 0.035, 1], [0.05, 0.035, 1], [0.052, 0.19, 1], [0.036, 0.235, 1], [0, 0.235, 1]], box(), em);
+  lathe(B, steel, [[0.017, 0.235, 1], [0.017, 0.41, 1], [0.026, 0.41, 1], [0.026, 0.47, 1], [0.012, 0.47, 1]], { seg: 8, min: 5 }, em);
+  lathe(B, glow, [[0.012, 0.468, 1], [0, 0.468, 1]], { seg: 8, min: 5 }, em);
+  bothSides(B, () => slab(B, glow, EMIT_Y - 0.008, [0.052, 0.0545, EMIT_Z - 0.17, EMIT_Z - 0.07], EMIT_Y + 0.008, [0.052, 0.0545, EMIT_Z - 0.17, EMIT_Z - 0.07], 0));
+  slab(B, dark, EMIT_Y + 0.05, [-0.02, 0.02, EMIT_Z - 0.2, EMIT_Z - 0.06], EMIT_Y + 0.064, [-0.014, 0.014, EMIT_Z - 0.19, EMIT_Z - 0.07], 0.004);
+  B.pick = 2;   // scatter: a wide block with three bores
+  lathe(B, plate2, [[0, 0.035, 1], [0.05, 0.035, 1], [0.056, 0.3, 1], [0, 0.3, 1]], box(1.55), em);
+  for (const x of [-0.052, 0, 0.052]) {
+    lathe(B, steel, [[0.02, 0.3, 1], [0.02, 0.375, 1], [0.012, 0.375, 1]], { seg: 6, min: 5 }, fwd(x, EMIT_Y, EMIT_Z));
+    lathe(B, glow, [[0.012, 0.372, 1], [0, 0.372, 1]], { seg: 6, min: 5 }, fwd(x, EMIT_Y, EMIT_Z));
+  }
+  slab(B, glow, EMIT_Y + 0.055, [-0.05, 0.05, EMIT_Z - 0.26, EMIT_Z - 0.24], EMIT_Y + 0.0585, [-0.05, 0.05, EMIT_Z - 0.26, EMIT_Z - 0.24], 0);
+  B.pick = 3;   // longshot: a long lance with a lens on top
+  lathe(B, plate2, [[0, 0.035, 1], [0.044, 0.035, 1], [0.044, 0.2, 1], [0.03, 0.26, 1], [0, 0.26, 1]], box(), em);
+  lathe(B, steel, [[0.013, 0.26, 1], [0.013, 0.63, 1], [0.021, 0.63, 1], [0.021, 0.68, 1], [0.009, 0.68, 1]], { seg: 8, min: 5 }, em);
+  lathe(B, glow, [[0.009, 0.678, 1], [0, 0.678, 1]], { seg: 6, min: 5 }, em);
+  lathe(B, glow, [[0.0135, 0.36, 1], [0.022, 0.365, 1], [0.022, 0.385, 1], [0.0135, 0.39, 1]], { seg: 8, min: 5 }, em);
+  lathe(B, glow, [[0.0135, 0.48, 1], [0.022, 0.485, 1], [0.022, 0.505, 1], [0.0135, 0.51, 1]], { seg: 8, min: 5 }, em);
+  lathe(B, dark, [[0, 0.06, 1], [0.024, 0.06, 1], [0.024, 0.17, 1], [0.019, 0.17, 1]], { seg: 8, min: 5 }, fwd(0, EMIT_Y + 0.066, EMIT_Z));
+  lathe(B, glow, [[0.019, 0.168, 1], [0, 0.168, 1]], { seg: 8, min: 5 }, fwd(0, EMIT_Y + 0.066, EMIT_Z));
+  B.pick = 4;   // volt: two prongs with a coil between them
+  lathe(B, plate2, [[0, 0.035, 1], [0.05, 0.035, 1], [0.05, 0.2, 1], [0, 0.2, 1]], box(1.2), em);
+  bothSides(B, () => slab(B, steel, EMIT_Y - 0.014, [0.036, 0.056, EMIT_Z - 0.39, EMIT_Z - 0.2], EMIT_Y + 0.014, [0.036, 0.056, EMIT_Z - 0.37, EMIT_Z - 0.2], 0.004));
+  lathe(B, glow, [[0, 0.2, 1], [0.022, 0.2, 1], [0.022, 0.23, 1], [0.03, 0.245, 1], [0.03, 0.275, 1], [0.014, 0.3, 1], [0, 0.3, 1]], { seg: 8, min: 5 }, em);
+  B.pick = 0;
+
+  // ----- lift pods: ducted nacelles on the pylons, an intake on top and a lit nozzle underneath
+  bothSides(B, (s) => {
+    B.bone = s > 0 ? D_PODR : D_PODL;
+    const at = [POD_X, 0, POD_Z], o = { seg: 12, min: 7 };
+    lathe(B, plate, [[0.048, 1.118, 1], [0.064, 1.13, 1], [0.088, 1.16], [0.096, 1.23, 1], [0.096, 1.335, 1], [0.08, 1.388, 1], [0.066, 1.378, 1], [0.062, 1.33, 1], [0, 1.33, 1]], o, at);
+    lathe(B, band, [[0.0965, 1.262, 1], [0.1, 1.266, 1], [0.1, 1.286, 1], [0.0965, 1.29, 1]], o, at);
+    lathe(B, glow, [[0.03, 1.088, 1], [0.05, 1.122, 1]], { seg: 10, min: 6 }, at);
+    lathe(B, glow, [[0, 1.089, 1], [0.03, 1.089, 1]], { seg: 10, min: 6 }, at);
+    if (hi) {
+      lathe(B, dark, [[0.024, 1.332, 1], [0.024, 1.372, 1], [0, 1.38, 1]], { seg: 8 }, at);
+      for (let i = 0; i < 3; i++) slab(B, dark, 1.34, [0.02, 0.066, -0.005, 0.005], 1.362, [0.02, 0.066, -0.005, 0.005], 0, [POD_X, 0, POD_Z, 0, i * 2.094 + 0.5, 0]);
+      for (let i = 0; i < 3; i++) slab(B, dark, 1.168 + i * 0.026, [0.09, 0.0985, -0.034, 0.034], 1.18 + i * 0.026, [0.092, 0.0985, -0.034, 0.034], 0, [POD_X, 0, POD_Z, 0, -0.5, 0]);
+      slab(B, mark, 1.31, [0.094, 0.098, -0.012, 0.012], 1.325, [0.094, 0.098, -0.012, 0.012], 0, [POD_X, 0, POD_Z, 0, 1.15, 0]);
+    }
+  });
+
+  // ----- thruster column: a ball joint under the hull, a bell with a lit throat and rim, four stabilisers
+  B.bone = D_COL;
+  ball(B, steel, 0.072, 0, COL_Y, 0);
+  lathe(B, plate2, [[0.058, 0.845, 1], [0.1, 0.805, 1], [0.127, 0.72, 1], [0.127, 0.68, 1], [0.108, 0.6, 1], [0.15, 0.525, 1], [0.192, 0.475, 1], [0.172, 0.475, 1], [0.1, 0.56, 1]], { seg: 14, min: 8 });
+  lathe(B, glow, [[0, 0.558, 1], [0.1, 0.558, 1]], { seg: 12, min: 8 });
+  lathe(B, glow, [[0.193, 0.478, 1], [0.198, 0.483, 1], [0.198, 0.5, 1], [0.193, 0.506, 1]], { seg: 14, min: 8 });
+  lathe(B, glow, [[0.045, 0.405, 1], [0.105, 0.474, 1]], { seg: 10, min: 6 });
+  lathe(B, band, [[0.1275, 0.682, 1], [0.132, 0.687, 1], [0.132, 0.713, 1], [0.1275, 0.718, 1]], { seg: 14, min: 8 });
+  for (let i = 0; i < 4; i++) {
+    const xf = [0, 0, 0, 0, Math.PI / 4 + i * Math.PI / 2, 0];
+    prism(B, plate, [[0.1, 0.8], [0.215, 0.75], [0.305, 0.6], [0.318, 0.5], [0.27, 0.465], [0.215, 0.53], [0.135, 0.62], [0.11, 0.7]], 0.024, 0.005, xf);
+    prism(B, mark, [[0.262, 0.6], [0.3, 0.548], [0.294, 0.53], [0.254, 0.585]], 0.027, 0, xf);
+    if (hi) {
+      slab(B, dark, 0.615, [0.1, 0.112, -0.022, 0.022], 0.665, [0.107, 0.119, -0.022, 0.022], 0, [0, 0, 0, 0, i * Math.PI / 2, 0]);
+      prism(B, dark, [[0.15, 0.7], [0.2, 0.655], [0.19, 0.645], [0.14, 0.69]], 0.026, 0, xf);
+    }
+  }
+
+  // ----- antenna on the power pack (a second one from level 3)
+  B.bone = D_ANT;
+  tube(B, dark, 0.012, 0.01, [ANT_X, ANT_Y, ANT_Z], [ANT_X, ANT_Y + 0.05, ANT_Z], 5);
+  tube(B, steel, 0.0045, 0.003, [ANT_X, ANT_Y + 0.05, ANT_Z], [ANT_X, 1.9, ANT_Z + 0.05], 4);
+  tube(B, glow, 0.008, 0.008, [ANT_X, 1.9, ANT_Z + 0.05], [ANT_X, 1.918, ANT_Z + 0.051], 4);
+  B.pick = 13;
+  tube(B, steel, 0.0045, 0.003, [-ANT_X, ANT_Y, ANT_Z], [-ANT_X, 1.76, ANT_Z + 0.04], 4);
+  B.pick = 0;
+  B.bone = D_HULL;
+  if (boss) buildBossParts(B);
+  B.pick = 0;
+}
+/** What only a boss wears (SPEC 13.7, 13.21): a heavier mantle and a reactor ring for all of them (selector 14), and
+ *  one accent each (selectors 31-35 in BOSSES order) that changes the outline: Anvil a broad flat yoke with a horn,
+ *  Mauler two claws reaching forward and down, Lancer a tall spire and a spear, Tempest a ring with prongs behind the
+ *  head, Colossus tower shoulders and a tabard. */
+function buildBossParts(B) {
+  const { plate, plate2, dark, steel, band, glow } = XM;
+  const sideXf = (x) => [x, 0, 0, 0, Math.PI / 2, 0];
+  B.bone = D_HULL; B.pick = 14;
+  bothSides(B, () => {
+    slab(B, plate, 1.4, [0.13, 0.27, -0.13, 0.17], 1.5, [0.15, 0.25, -0.09, 0.13], 0.016);
+    slab(B, band, 1.425, [0.18, 0.262, -0.136, -0.128], 1.452, [0.19, 0.256, -0.124, -0.116], 0);
+    slab(B, plate2, 0.93, [0.08, 0.13, -0.135, -0.09], 1.02, [0.1, 0.165, -0.15, -0.1], 0.01);
+  });
+  const core = [0, 1.035, -0.128, -Math.PI / 2 + 0.16, 0, 0];
+  lathe(B, steel, [[0.074, 0, 1], [0.094, 0, 1], [0.094, 0.022, 1], [0.074, 0.022, 1]], { seg: 6, min: 6, flat: true }, core);
+  lathe(B, glow, [[0.095, 0.004, 1], [0.1, 0.008, 1], [0.1, 0.016, 1], [0.095, 0.02, 1]], { seg: 6, min: 6, flat: true }, core);
+
+  B.pick = 31;   // Anvil: a broad flat yoke across the back of the shoulders, a horn on one end and a square heel on the other
+  slab(B, plate, 1.44, [-0.4, 0.34, 0.03, 0.2], 1.57, [-0.46, 0.4, 0.01, 0.22], 0.02);
+  slab(B, plate2, 1.33, [-0.2, 0.2, 0.06, 0.18], 1.44, [-0.3, 0.3, 0.04, 0.2], 0.014);
+  prism(B, plate, [[0.38, 1.47], [0.62, 1.545], [0.4, 1.57]], 0.12, 0.012, [0, 0, 0.115, 0, 0, 0]);
+  slab(B, band, 1.575, [-0.44, 0.38, 0.03, 0.045], 1.583, [-0.44, 0.38, 0.185, 0.2], 0);
+  slab(B, glow, 1.485, [-0.3, 0.3, 0.004, 0.012], 1.51, [-0.3, 0.3, 0.004, 0.012], 0);
+
+  B.pick = 32;   // Mauler: two claws from the shoulders, forward and down
+  bothSides(B, () => {
+    prism(B, plate, [[-0.02, 1.47], [0.2, 1.5], [0.4, 1.36], [0.47, 1.1], [0.4, 0.86], [0.37, 1.08], [0.3, 1.26], [0.14, 1.36], [-0.02, 1.36]], 0.05, 0.01, sideXf(0.33));
+    prism(B, band, [[0.2, 1.5], [0.4, 1.36], [0.47, 1.1], [0.4, 0.86], [0.44, 1.1], [0.385, 1.335], [0.2, 1.47]], 0.058, 0, sideXf(0.33));
+    prism(B, glow, [[0.14, 1.36], [0.3, 1.26], [0.37, 1.08], [0.345, 1.08], [0.285, 1.235], [0.14, 1.33]], 0.054, 0, sideXf(0.33));
+  });
+
+  B.pick = 33;   // Lancer: a tall spire on the back and a spear under the hull, far ahead
+  prism(B, plate, [[-0.12, 1.4], [-0.25, 1.4], [-0.235, 1.75], [-0.2, 2.18], [-0.165, 1.75]], 0.04, 0.008, sideXf(0));
+  prism(B, glow, [[-0.2, 1.62], [-0.213, 1.76], [-0.2, 2.06], [-0.187, 1.76]], 0.048, 0, sideXf(0));
+  prism(B, steel, [[0.1, 0.97], [0.82, 0.935], [0.1, 0.9]], 0.03, 0.006, sideXf(0));
+  prism(B, band, [[0.1, 0.945], [0.6, 0.938], [0.1, 0.925]], 0.036, 0, sideXf(0));
+  bothSides(B, () => prism(B, plate2, [[-0.13, 1.4], [-0.24, 1.4], [-0.215, 1.72], [-0.19, 1.5]], 0.026, 0.005, sideXf(0.12)));
+
+  B.pick = 34;   // Tempest: a ring behind the head with four prongs
+  const halo = [0, 1.66, 0.2, -Math.PI / 2, 0, 0];
+  lathe(B, plate, [[0.33, -0.02, 1], [0.385, -0.02, 1], [0.385, 0.02, 1], [0.33, 0.02, 1], [0.33, -0.02, 1]], { seg: 20, min: 12 }, halo);
+  lathe(B, glow, [[0.329, -0.012, 1], [0.329, 0.012, 1]].reverse(), { seg: 20, min: 12 }, halo);
+  lathe(B, glow, [[0.345, -0.0215, 1], [0.37, -0.0215, 1]].reverse(), { seg: 20, min: 12 }, halo);
+  for (let i = 0; i < 4; i++) prism(B, band, [[-0.03, 0.375], [0.03, 0.375], [0, 0.5]], 0.03, 0.005, [0, 1.66, 0.2, 0, 0, Math.PI / 4 + i * Math.PI / 2]);
+  slab(B, plate2, 1.36, [-0.05, 0.05, 0.16, 0.24], 1.6, [-0.03, 0.03, 0.18, 0.22], 0.008);
+
+  B.pick = 35;   // Colossus: tower shoulders and a tabard
+  bothSides(B, () => {
+    slab(B, plate, 1.28, [0.25, 0.44, -0.13, 0.16], 1.86, [0.29, 0.42, -0.09, 0.12], 0.024);
+    slab(B, band, 1.72, [0.262, 0.428, -0.128, -0.118], 1.76, [0.27, 0.424, -0.119, -0.109], 0);
+    slab(B, glow, 1.4, [0.33, 0.37, -0.137, -0.125], 1.66, [0.34, 0.36, -0.115, -0.103], 0);
+    slab(B, dark, 1.86, [0.31, 0.4, -0.06, 0.09], 1.9, [0.32, 0.39, -0.05, 0.08], 0.006);
+  });
+  prism(B, plate2, [[-0.12, 1.0], [0.12, 1.0], [0.085, 0.74], [0, 0.66], [-0.085, 0.74]], 0.024, 0.006, [0, 0, -0.165, -0.06, 0, 0]);
+  prism(B, band, [[-0.05, 0.93], [0.05, 0.93], [0, 0.8]], 0.03, 0, [0, 0, -0.165, -0.06, 0, 0]);
+  B.pick = 0;
 }
 
 // ---------------------------------------------------------------------------------------------- upgrade canister
@@ -548,7 +655,8 @@ function buildOperator(B) {
   buildGuns(B);
 }
 
-/** Build the rig geometries one per idle slice, so neither boot nor the first countdown stalls on them. */
+/** Build the rig geometries one per idle slice, so neither boot nor the first countdown stalls on them.
+ *  Slots: 0/1 drone (plain / chamfered), 2/3 operator, 4/5 boss (the drone with the boss parts; built when one appears). */
 function warmGeometry() {
   const later = (fn) => { if (typeof requestIdleCallback === 'function') requestIdleCallback(fn, { timeout: 1500 }); else setTimeout(fn, 150); };
   const next = () => {
@@ -561,11 +669,11 @@ function warmGeometry() {
   };
   later(next);
 }
-function geometryFor(kind, hi) {
-  const k = kind * 2 + (hi ? 1 : 0);
+function geometryFor(kind, hi, boss) {
+  const k = (boss ? 4 : kind * 2) + (hi ? 1 : 0);
   if (!S.geo[k]) {
     const t0 = typeof performance !== 'undefined' ? performance.now() : 0, B = newBuild(hi);
-    if (kind === K_DRONE) buildDrone(B); else buildOperator(B);
+    if (kind === K_DRONE) buildDrone(B, boss); else buildOperator(B);
     S.geo[k] = finish(B);
     S.buildMs += (typeof performance !== 'undefined' ? performance.now() : 0) - t0;
   }
@@ -593,16 +701,12 @@ uniform vec4 uFxB;
 varying vec4 vFx;
 varying vec3 vBind;
 varying float vH;`;
-// Selectors: 1-9 = one blaster (uSel.x), 11-19 = trim up to a level (uSel.y: drone skill 1-3, boss 4), 21 = hover parts
-// (uSel.z = 1), which also take the place of everything on the leg bones.
+// Selectors: 1-9 = one blaster or emitter (uSel.x), 11-19 = trim up to a level (uSel.y: drone skill 1-3, boss 4),
+// 31-39 = one boss's accent (uSel.z: 1-5 in BOSSES order, 0 = none).
 const HIDE = `
  float ptHide = step( 0.5, aSel ) * step( aSel, 9.5 ) * step( 0.5, abs( aSel - uSel.x ) )
    + step( 10.5, aSel ) * step( aSel, 19.5 ) * step( uSel.y + 0.5, aSel - 10.0 )
-   + step( 20.5, aSel ) * ( 1.0 - uSel.z )
- #ifdef USE_SKINNING
-   + step( 8.5, skinIndex.x ) * uSel.z
- #endif
-   ;
+   + step( 30.5, aSel ) * step( 0.5, abs( aSel - 30.0 - uSel.z ) );
  if ( ptHide > 0.5 ) transformed = vec3( 0.0 );`;
 function bodyCompile(shader) {
   Object.assign(shader.uniforms, this.userData.u);
@@ -721,17 +825,18 @@ const acquireCan = () => S.canPool.pop() || makeCan();
 function releaseCan(can) { can.mesh.visible = false; S.canPool.push(can); }
 
 // ---------------------------------------------------------------------------------------------- instanced batches
-// One quad shader, seven kinds of instance: 0 ground blob shadow, 1 glow billboard (metres, additive), 2 plate
-// (pixels, atlas + procedural hp bar and distance), 3 ground ring, 4 plate drawn on top of everything, 5 chevron,
-// 6 card on top of everything (atlas slot; a boss's wide health bar with marks at the thirds when iMisc.x >= 0).
+// One quad shader, seven kinds of instance: 0 ground blob shadow, 1 glow billboard (metres, additive; iMisc.y above
+// 1.5 makes it a solid puff of that opacity minus 2: smoke), 2 plate (pixels, atlas + procedural hp bar and distance),
+// 3 ground ring, 4 plate drawn on top of everything, 5 chevron, 6 card on top of everything (atlas slot; a boss's
+// wide health bar with marks at the thirds when iMisc.x >= 0). iExt.y = 1 draws a plate or chevron thin (drones).
 // Output is premultiplied, so shadows, additive glows and plates share one blend state and one draw call.
 const STRIDE = 20;
 const QUAD_VERT = `
 attribute vec3 iPos; attribute vec3 iSize; attribute vec4 iCol; attribute vec4 iUv; attribute vec4 iMisc; attribute vec2 iExt;
 uniform vec2 uRes;
-varying vec2 vUv; varying vec4 vCol; varying vec4 vRect; varying vec4 vMisc; varying vec3 vSize;
+varying vec2 vUv; varying vec4 vCol; varying vec4 vRect; varying vec4 vMisc; varying vec3 vSize; varying float vThin;
 void main() {
-  vUv = uv; vCol = iCol; vRect = iUv; vMisc = iMisc; vSize = iSize;
+  vUv = uv; vCol = iCol; vRect = iUv; vMisc = iMisc; vSize = iSize; vThin = iExt.y;
   float mode = iSize.z;
   if ( mode < 0.5 || ( mode > 2.5 && mode < 3.5 ) ) {
     float c = cos( iMisc.w ), s = sin( iMisc.w );
@@ -756,7 +861,7 @@ void main() {
 }`;
 const QUAD_FRAG = `
 uniform sampler2D uAtlas; uniform float uSolid; uniform vec2 uAtlasPx;
-varying vec2 vUv; varying vec4 vCol; varying vec4 vRect; varying vec4 vMisc; varying vec3 vSize;
+varying vec2 vUv; varying vec4 vCol; varying vec4 vRect; varying vec4 vMisc; varying vec3 vSize; varying float vThin;
 float seg( vec2 p, vec2 a, vec2 b ) { vec2 pa = p - a, ba = b - a; return length( pa - ba * clamp( dot( pa, ba ) / dot( ba, ba ), 0.0, 1.0 ) ); }
 void main() {
   float mode = vSize.z;
@@ -767,7 +872,7 @@ void main() {
   } else if ( mode < 1.5 ) {
     float t = max( 0.0, 1.0 - d );
     float a = mix( t * t * ( 0.25 + 0.75 * t ), smoothstep( 0.0, 0.55, t ), vMisc.x ) * vCol.a;
-    gl_FragColor = vec4( vCol.rgb * a, a * uSolid * vMisc.y );
+    gl_FragColor = vec4( vCol.rgb * a, a * ( vMisc.y > 1.5 ? vMisc.y - 2.0 : uSolid * vMisc.y ) );
   } else if ( mode > 2.5 && mode < 3.5 ) {
     float w = vMisc.x;
     float a = ( smoothstep( 1.0, 1.0 - w, d ) * smoothstep( 1.0 - 3.0 * w, 1.0 - 1.4 * w, d ) + vMisc.y * smoothstep( 1.0, 0.2, d ) ) * vCol.a;
@@ -789,13 +894,13 @@ void main() {
     float hw = vSize.x * 0.5 - vMisc.x - 1.5 - sf, hh = vSize.y * 0.5 - vMisc.x - 1.5 - sf;
     float ds = min( seg( p, vec2( -hw, hh ), vec2( 0.0, -hh ) ), seg( p, vec2( hw, hh ), vec2( 0.0, -hh ) ) );
     float ink = smoothstep( vMisc.x + 0.6 + sf, vMisc.x - 0.6, ds ), rim = smoothstep( vMisc.x + 2.2 + sf, vMisc.x + 0.8, ds ) * ( 1.0 - vMisc.y );
-    float a = max( ink, rim * 0.8 ) * vCol.a;
+    float a = max( ink, rim * mix( 0.8, 0.34, vThin ) ) * vCol.a;
     gl_FragColor = vec4( vCol.rgb * ink * vCol.a, a );
   } else {
     vec3 m = texture2D( uAtlas, vRect.xy + vUv * vRect.zw ).rgb;
     float bx = ( vUv.x - 0.5 ) / max( 0.001, vMisc.z );
-    float inBar = step( abs( bx ), 1.0 ) * step( 0.281, vUv.y ) * step( vUv.y, 0.36 );
-    float fill = inBar * step( ( bx + 1.0 ) * 0.5, vMisc.x );
+    float inBar = step( abs( bx ), 1.0 ) * step( mix( 0.281, 0.3, vThin ), vUv.y ) * step( vUv.y, mix( 0.36, 0.348, vThin ) );
+    float fill = inBar * step( ( bx + 1.0 ) * 0.5, vMisc.x ), rest = ( inBar - fill ) * 0.32 * vThin;
     float fx = ( vUv.x - vMisc.w ) / ( 46.0 / 256.0 ), fy = ( vUv.y - 0.5 ) / 0.4;
     float ink = m.r;
     if ( vMisc.w >= 0.0 && fx > 0.0 && fx < 1.0 && fy > 0.0 && fy < 1.0 ) {
@@ -805,9 +910,9 @@ void main() {
       vec2 guv = vec2( ( gl + lx ) * 32.0, 452.0 + ( 1.0 - fy ) * 48.0 ) / uAtlasPx;
       ink = max( ink, texture2D( uAtlas, vec2( guv.x, 1.0 - guv.y ) ).r * show * 0.86 );
     }
-    vec3 col = mix( vec3( 0.035, 0.045, 0.04 ), vCol.rgb, max( m.g, fill ) );
+    vec3 col = mix( vec3( 0.035, 0.045, 0.04 ), mix( vCol.rgb, vec3( 0.95, 0.96, 0.93 ), 0.45 * vThin ), max( m.g, max( fill, rest ) ) );
     col = mix( col, vec3( 0.93, 0.95, 0.91 ), ink );
-    float a = max( max( m.b * 0.8, max( m.g, fill ) ), ink ) * vCol.a;
+    float a = max( max( m.b * 0.8, max( m.g, max( fill, rest ) ) ), ink ) * vCol.a;
     gl_FragColor = vec4( col * a, a );
   }
 }`;
@@ -826,13 +931,13 @@ function makeBatch(max, order, uniforms) {
   mesh.frustumCulled = false; mesh.renderOrder = order; mesh.visible = false;
   return { arr, geo, buf, mesh, n: 0, max };
 }
-function put(b, x, y, z, w, h, mode, r, g, bl, al, u0, v0, uw, vh, m0, m1, m2, m3, e0) {
+function put(b, x, y, z, w, h, mode, r, g, bl, al, u0, v0, uw, vh, m0, m1, m2, m3, e0, e1) {
   if (b.n >= b.max) return;
   const A = b.arr, o = b.n++ * STRIDE;
   A[o] = x; A[o + 1] = y; A[o + 2] = z; A[o + 3] = w; A[o + 4] = h; A[o + 5] = mode;
   A[o + 6] = r; A[o + 7] = g; A[o + 8] = bl; A[o + 9] = al;
   A[o + 10] = u0; A[o + 11] = v0; A[o + 12] = uw; A[o + 13] = vh;
-  A[o + 14] = m0; A[o + 15] = m1; A[o + 16] = m2; A[o + 17] = m3; A[o + 18] = e0; A[o + 19] = 0;
+  A[o + 14] = m0; A[o + 15] = m1; A[o + 16] = m2; A[o + 17] = m3; A[o + 18] = e0; A[o + 19] = e1 || 0;
 }
 function flushBatch(b) {
   b.mesh.visible = b.n > 0;
@@ -899,6 +1004,7 @@ function bubble(x, y, z, rx, ry, c, alpha, hit, seed) {
 // ---------------------------------------------------------------------------------------------- nameplate atlas
 // 1024 x 512 canvas: 28 plate slots of 256 x 64 (R = ink, G = team tint, B = dark backing) and one row of digits.
 const AT_W = 1024, AT_H = 512, SLOT_W = 256, SLOT_H = 64, PLATE_FONT = '600 27px "Barlow Condensed", "Arial Narrow", Arial, sans-serif';
+const THIN_FONT = '500 26px "Barlow Condensed", "Arial Narrow", Arial, sans-serif';       // a drone's plate: lighter letters, no panel (SPEC 13.21)
 function makeAtlas() {
   const cv = document.createElement('canvas');
   cv.width = AT_W; cv.height = AT_H;
@@ -910,7 +1016,7 @@ function makeAtlas() {
   drawDigits(A);
   if (document.fonts && document.fonts.load) {
     const again = () => { drawDigits(A); S.perkBw = 0; S.perkNw = 0; for (const s of A.slots) if (s.key) drawPlate(A, s); A.tex.needsUpdate = true; };
-    Promise.all([document.fonts.load(PLATE_FONT), document.fonts.load('700 40px "Chivo Mono"')]).then(again, () => {});
+    Promise.all([document.fonts.load(PLATE_FONT), document.fonts.load(THIN_FONT), document.fonts.load('700 40px "Chivo Mono"')]).then(again, () => {});
   }
   return A;
 }
@@ -934,6 +1040,7 @@ function drawPlate(A, s) {
   c.globalCompositeOperation = 'lighter';
   c.textBaseline = 'middle';
   if (s.kind) { if (s.kind === CARD_BOSS) drawBossCard(c, s, x, y); else drawPerkCard(c, s, x, y); c.restore(); return; }
+  if (s.bot > 0 && !s.ar) { drawThinPlate(c, s, x, y); c.restore(); return; }
   c.font = PLATE_FONT; c.textAlign = 'left';
   const txt = s.name, tw = Math.min(c.measureText(txt).width, 150), pips = s.bot ? 6 + s.bot * 8 : 0, dig = s.ar ? 56 : 0;
   const bw = Math.max(78, Math.min(250, tw + 24 + pips + dig)), bx = x + (SLOT_W - bw) / 2;
@@ -949,6 +1056,27 @@ function drawPlate(A, s) {
   c.restore();
   s.hw = (bw / 2 - 2.5) / SLOT_W;
   s.dx = s.ar ? (bx - x + bw - 7 - 46) / SLOT_W : -1;
+}
+/** A drone's plate (SPEC 13.21): thin and light. The name in lighter letters with one fine chevron per level after it,
+ *  nothing behind it but a soft shade (blue channel, never solid) that keeps it readable over a bright room; the shader
+ *  draws the health as a fine line on the track underneath. */
+function drawThinPlate(c, s, x, y) {
+  c.font = THIN_FONT; c.textAlign = 'left';
+  const txt = s.name, tw = Math.min(c.measureText(txt).width, 150), pips = s.bot * 7 + 5, bw = Math.max(64, Math.min(236, tw + pips)), bx = x + (SLOT_W - bw) / 2;
+  const tx = bx + (bw - tw - pips) / 2, marks = () => {
+    c.beginPath();
+    for (let i = 0; i < s.bot; i++) { const px = tx + tw + 9 + i * 7; c.moveTo(px - 2.5, y + 14.5); c.lineTo(px + 2, y + 20.5); c.lineTo(px - 2.5, y + 26.5); }
+    c.stroke();
+  };
+  c.lineWidth = 1.5; c.lineJoin = 'miter';
+  // the shade alone: the letters are drawn off the slot (the clip drops them) and only their blurred shadow lands on it
+  c.fillStyle = c.strokeStyle = c.shadowColor = '#00f'; c.shadowBlur = 5; c.shadowOffsetX = 600; c.globalAlpha = 0.74;
+  c.translate(-600, 0);
+  c.fillText(txt, tx, y + 20.5, 150); marks(); c.fillRect(bx, y + 41.5, bw, 3);
+  c.translate(600, 0);
+  c.shadowBlur = 0; c.shadowOffsetX = 0; c.shadowColor = 'transparent'; c.globalAlpha = 1;
+  c.fillStyle = c.strokeStyle = '#f00'; c.fillText(txt, tx, y + 20.5, 150); marks();
+  s.hw = (bw / 2) / SLOT_W; s.dx = -1;
 }
 /** Boss card: the name between two marks on a wide plate; the shader draws the health bar on the track underneath. */
 function drawBossCard(c, s, x, y) {
@@ -1010,9 +1138,18 @@ const cleanName = (n) => String(n == null ? '' : n).replace(/[\u0000-\u001f]/g, 
 // ---------------------------------------------------------------------------------------------- state
 const S = {
   ok: false, ctx: null, G: null, R: null, View: null, time: 0, tick: 0, ar: false, quality: 2, env: null,
-  list: [], byId: new Map(), pools: [[], []], geo: [null, null, null, null], rigs: 0, canPool: [], canGeo: null, cans: 0, ui: 1, perkBw: 0, perkNw: 0, pxTan: 422,
+  list: [], byId: new Map(), pools: [[], []], geo: [null, null, null, null, null, null], rigs: 0, canPool: [], canGeo: null, cans: 0, ui: 1, perkBw: 0, perkNw: 0, pxTan: 422,
   uTime: { value: 0 }, uSolid: { value: 0 }, uRes: null, ground: null, over: null, bub: null, atlas: null,
-  sparks: [], camX: 0, camY: 1.6, camZ: 0, cols: new Map(), boneInv: null, late: null, buildMs: 0,
+  sparks: [], smoke: [], smokeAt: 0, camX: 0, camY: 1.6, camZ: 0, cols: new Map(), boneInv: [null, null], late: null, buildMs: 0,
+  // the camera's light as the engine reports it (Engine.camLight), eased; neutral on the range and when it is not there
+  lit: { level: 1, r: 1, g: 1, b: 1, env: 1, glow: 1, rim: 1, shade: 1 },
+  droneBones: { hull: D_HULL, head: D_HEAD, gun: D_GUN, podL: D_PODL, podR: D_PODR, col: D_COL, ant: D_ANT },
+};
+// drone pose scratch (actor space: -z is the aim): hull offset and turn, lean axis, head and emitter in actor space,
+// pods, column and antenna in hull space
+const Q = {
+  x: 0, y: 0, z: 0, pitch: 0, yaw: 0, roll: 0, leanX: 0, leanZ: 0, headYaw: 0, headPitch: 0, headRoll: 0,
+  gunYaw: 0, gunPitch: 0, gunBack: 0, podLp: 0, podLr: 0, podRp: 0, podRr: 0, colP: 0, colR: 0, antP: 0, antR: 0, limp: 0, lollP: 0, lollR: 0,
 };
 // pose scratch (poses are solved one actor at a time)
 const P = {
@@ -1026,7 +1163,7 @@ let T = null;   // three.js temporaries, created in init
 function makeTemps() {
   const q = () => new THREE.Quaternion(), v = () => new THREE.Vector3();
   T = { qLegs: q(), qHips: q(), qHipsInv: q(), qSpine: q(), qChest: q(), qChestInv: q(), qHead: q(), qGun: q(), qGunL: q(), qFoot: q(), qA: q(), qB: q(),
-    e: new THREE.Euler(), m: new THREE.Matrix4(), vx: v(), vy: v(), vz: v(), a: v(), b: v(), c: v(), chest: v(), gun: v(), gunL: v(), head: v(),
+    e: new THREE.Euler(), m: new THREE.Matrix4(), vx: v(), vy: v(), vz: v(), a: v(), b: v(), c: v(), chest: v(), gun: v(), gunL: v(), head: v(), hull: v(), black: new THREE.Color(0x0b0c0d),
     X: new THREE.Vector3(1, 0, 0), Y: new THREE.Vector3(0, 1, 0), ident: new THREE.Matrix4(), cam: v() };
 }
 const ease = (x) => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x));
@@ -1058,22 +1195,22 @@ function tintOf(p, foe) {
 
 // ---------------------------------------------------------------------------------------------- rigs
 function makeRig(kind) {
-  const bones = BIND.map(() => new THREE.Bone());
-  BIND.forEach((b, i) => {
-    const par = b[0] < 0 ? null : BIND[b[0]];
+  const bind = kind === K_DRONE ? DRONE_BIND : BIND, bones = bind.map(() => new THREE.Bone());
+  bind.forEach((b, i) => {
+    const par = b[0] < 0 ? null : bind[b[0]];
     bones[i].position.set(b[1] - (par ? par[1] : 0), b[2] - (par ? par[2] : 0), b[3] - (par ? par[3] : 0));
     if (par) bones[b[0]].add(bones[i]);
   });
-  if (!S.boneInv) S.boneInv = BIND.map((b) => new THREE.Matrix4().makeTranslation(-b[1], -b[2], -b[3]));
+  if (!S.boneInv[kind]) S.boneInv[kind] = bind.map((b) => new THREE.Matrix4().makeTranslation(-b[1], -b[2], -b[3]));
   if (S.quality > 0) geometryFor(kind, false);
   const mat = makeBodyMaterial(), mesh = new THREE.SkinnedMesh(geometryFor(kind, S.quality > 0), mat);
   mesh.add(bones[0]);
-  mesh.bind(new THREE.Skeleton(bones, S.boneInv), T.ident);
+  mesh.bind(new THREE.Skeleton(bones, S.boneInv[kind]), T.ident);
   mesh.customDepthMaterial = makeDepthMaterial(mat.userData.u);
   mesh.rotation.order = 'YXZ'; mesh.visible = false; mesh.receiveShadow = true;
   S.R.world.add(mesh);
   S.rigs++;
-  return { kind, mesh, bones, mat, u: mat.userData.u, hi: S.quality > 0 };
+  return { kind, mesh, bones, mat, u: mat.userData.u, hi: S.quality > 0, boss: false };
 }
 const PLAIN = { body: null, second: null, accent: null, style: 'plain', lit: 0 };
 /** Put a finish on the blaster of a rig ('' = the plain service colours). A holo finish keeps turning through the hues. */
@@ -1126,7 +1263,7 @@ const stride = (sp) => Math.max(0.4, sp / (0.6 + 0.87 * (1 - Math.exp(-sp / 1.7)
 
 /** Standing / moving / aiming pose into P. */
 function poseBase(a, now) {
-  const drone = a.kind === K_DRONE, t = now + a.seed * 40, mv = a.moveW, sp = a.spd, tw = a.tw;
+  const t = now + a.seed * 40, mv = a.moveW, sp = a.spd, tw = a.tw;
   const ct = Math.cos(tw), st = Math.sin(tw), mx = a.dirX, mz = a.dirZ;
   const lx = mx * ct + mz * st, lz = -mx * st + mz * ct, fwd = -lz;
   const lam = stride(sp), duty = clamp(0.62 - 0.075 * sp, 0.3, 0.62), run = clamp((sp - 1.2) / 2.6, 0, 1);
@@ -1140,7 +1277,7 @@ function poseBase(a, now) {
   bx = w + lx * FB.u * mv; bz = lerp(-0.02, z0, mv) + lz * FB.u * mv;
   P.fRx = bx * ct - bz * st; P.fRz = bx * st + bz * ct; P.fRy = FB.h * mv + tr * 0.05 * (1 - mv); P.fRp = FB.fp * mv;
 
-  const idle = 1 - mv, sway = Math.sin(t * 0.55) * idle * (drone ? 0.5 : 1), breath = Math.sin(t * (drone ? 1.3 : 1.9)) * (drone ? 0.003 : 0.011) * (1 - mv * 0.6);
+  const idle = 1 - mv, sway = Math.sin(t * 0.55) * idle, breath = Math.sin(t * 1.9) * 0.011 * (1 - mv * 0.6);
   const lean = (0.045 + 0.035 * sp) * mv * (fwd < 0 ? 0.45 : 1) + a.accLean;
   P.tw = tw;
   P.hipX = 0.014 * sway - mx * lean * 0.22 + 0.012 * mv * Math.sin(2 * Math.PI * a.phase) * ct;
@@ -1149,21 +1286,15 @@ function poseBase(a, now) {
   P.hipYaw = -0.11 * mv * Math.cos(2 * Math.PI * a.phase) * fwd;
   P.hipPitch = -0.05 * mv * Math.max(0, fwd) - 0.04 * idle;
   P.hipRoll = 0.022 * sway + 0.045 * mv * Math.sin(2 * Math.PI * a.phase);
-  P.leanX = mz * lean - (drone ? 0.075 : 0.1) * idle; P.leanZ = -mx * lean;
+  P.leanX = mz * lean - 0.1 * idle; P.leanZ = -mx * lean;
   P.chestYaw = -0.33 - P.hipYaw * 0.5 + 0.02 * Math.sin(t * 0.4) * idle;
   P.chestPitch = a.pitch * 0.45 + breath;
   P.chestRoll = 0;
-  const scan = drone ? 0.2 * (ease(0.5 + Math.sin(t * 0.7) * 1.6) * 2 - 1) * idle * (1 - a.alert) : 0.1 * Math.sin(t * 0.33) * idle * (1 - a.alert);
+  const scan = 0.1 * Math.sin(t * 0.33) * idle * (1 - a.alert);
   P.headYaw = scan; P.headPitch = a.pitch * 0.92; P.headRoll = -0.06;
   P.gunYaw = 0; P.gunPitch = a.pitch; P.gunRoll = -0.07;
   P.gunBack = 0; P.gunSide = 0.006 * mv * Math.sin(2 * Math.PI * a.phase); P.gunUp = breath * 0.5 + 0.012 * mv * Math.sin(4 * Math.PI * a.phase + 0.6);
   P.gunDrop = 0; P.limpL = 0; P.ready = a.ads;
-  if (a.hover) {                              // real world: nothing to walk on; the rig floats, bobs and banks into its travel
-    const bank = (0.09 + 0.04 * sp) * mv;
-    P.hipX = 0.012 * Math.sin(t * 0.83); P.hipZ = 0; P.hipY = PEL_Y + 0.035 * Math.sin(t * 1.9) + 0.012 * Math.sin(t * 3.3);
-    P.hipYaw = 0; P.hipPitch = mz * bank - 0.03; P.hipRoll = -mx * bank + 0.02 * Math.sin(t * 1.1);
-    P.gunSide = 0; P.gunUp = breath * 0.5;
-  }
 }
 function poseRecoilFlinch(a) {
   const k = a.kick, r = a.rec, amp = a.recAmp;
@@ -1177,22 +1308,124 @@ function poseRecoilFlinch(a) {
     P.gunYaw += -a.pushX * fk * 0.16; P.gunPitch += 0.1 * fk; P.chestYaw += -a.pushX * f * 0.18;
   }
 }
-/** Drone tagged: joints lock and judder, then it folds (forward on a body hit, backwards on a head hit). */
+/** Drone (SPEC 13.21): it hovers with a slow bob, banks into its travel and into a turn, the hull follows the aim a
+ *  beat behind the head and the emitter, the pods vector their thrust, the column stays under it, the antenna whips.
+ *  A hit shoves the hull (body) or throws the head (head); badly hurt it lists and sags; new, it comes down into place. */
+function poseDrone(a, now, ts) {
+  const t = now + a.seed * 40, mv = a.moveW, sp = a.spd, mx = a.dirX, mz = a.dirZ, heavy = a.boss ? 1 : 0, idle = 1 - mv;
+  const lag = clamp(angDiff(a.hullYaw, a.bodyYaw), -75, 75) * DEG, bob = heavy ? 0.6 : 1, w = heavy ? 0.7 : 1;
+  const bank = ((0.1 + 0.035 * sp) * mv + a.accLean * 1.4) * (heavy ? 0.6 : 1), turn = clamp(a.yawRate * 0.0016, -0.15, 0.15);
+  Q.x = 0.012 * Math.sin(t * 0.83 * w); Q.z = 0;
+  Q.y = bob * (0.035 * Math.sin(t * 1.9 * w) + 0.012 * Math.sin(t * 3.3 * w));
+  Q.yaw = -lag; Q.pitch = -0.025 * idle; Q.roll = 0.018 * Math.sin(t * 1.1 * w) * idle - turn;
+  Q.leanX = mz * bank; Q.leanZ = -mx * bank;
+  // head and emitter hold the aim; at rest the head looks about in steps
+  const scan = 0.2 * (ease(0.5 + Math.sin(t * 0.7) * 1.6) * 2 - 1) * idle * (1 - a.alert);
+  Q.headYaw = scan; Q.headPitch = a.pitch * 0.9; Q.headRoll = 0;
+  Q.gunYaw = clamp(lag, -1.05, 1.05) - lag; Q.gunPitch = clamp(a.pitch, -1.15, 1.15); Q.gunBack = 0;
+  // pods: thrust vectored into the travel, against each other in a turn, small trims at rest
+  const vec = 0.32 * mv, trim = 0.03 * idle;
+  Q.podLp = mz * vec + turn * 1.6 + trim * Math.sin(t * 2.3); Q.podRp = mz * vec - turn * 1.6 + trim * Math.sin(t * 2.3 + 2.1);
+  Q.podLr = -mx * vec * 0.5 + trim * Math.sin(t * 1.7 + 1); Q.podRr = -mx * vec * 0.5 - trim * Math.sin(t * 1.7 + 4);
+  Q.limp = 0; Q.lollP = 0; Q.lollR = 0;
+  // recoil: the emitter slides back on its mount and the hull takes the rest
+  const k = a.kick, r = a.rec, amp = a.recAmp;
+  Q.gunBack = 0.045 * k * amp + 0.014 * r; Q.gunPitch += 0.06 * k * amp + 0.015 * r; Q.gunYaw += 0.014 * k * a.kickSide;
+  Q.z += 0.012 * r; Q.pitch += 0.016 * k * amp + 0.01 * r; Q.headPitch += 0.01 * k * amp;
+  // hit: the body takes a shove, the head a snap
+  const f = a.flinch, fk = a.flinchK;
+  if (f > 0.002) {
+    const body = a.hitHead ? 0.35 : 1;
+    Q.x += a.pushX * fk * 0.11 * body; Q.z += a.pushZ * fk * 0.11 * body; Q.y -= 0.05 * fk * body;
+    Q.leanX += a.pushZ * f * 0.2 * body; Q.leanZ += -a.pushX * f * 0.2 * body;
+    Q.headPitch += (a.hitHead ? 0.62 : 0.12) * f * (a.pushZ >= 0 ? 1 : -0.6); Q.headRoll += -a.pushX * fk * (a.hitHead ? 0.34 : 0.1); Q.headYaw += -a.pushX * fk * (a.hitHead ? 0.3 : 0.08);
+    Q.gunYaw += -a.pushX * fk * 0.14; Q.gunPitch += 0.1 * fk;
+    Q.podLp += 0.22 * fk * body; Q.podRp -= 0.22 * fk * body;
+  }
+  // badly hurt: it lists to one side, sags and one pod stutters
+  const hurt = a.hurt;
+  if (hurt > 0.01) {
+    const side = a.seed > 0.5 ? 1 : -1;
+    Q.roll += side * hurt * (0.135 + 0.035 * Math.sin(t * 2.3)); Q.pitch += hurt * (0.05 + 0.02 * Math.sin(t * 1.4 + 1));
+    Q.y -= hurt * (0.045 + 0.03 * Math.max(0, Math.sin(t * 5.1) * Math.sin(t * 1.7)));
+    const st = hurt * 0.2 * (Math.sin(t * 23) > 0.3 ? 1 : 0.2) * Math.sin(t * 9.1);
+    if (side > 0) Q.podRp += st; else Q.podLp += st;
+    Q.headRoll += side * hurt * 0.05;
+  }
+  // arriving: down from above onto its height, thrust first, then it settles
+  if (ts < 1) {
+    const d = 1 - ease(ts / 0.62), s2 = Math.sin(Math.PI * clamp((ts - 0.56) / 0.4, 0, 1));
+    Q.y += 0.4 * d * d + 0.2 * d - 0.03 * s2; Q.pitch -= 0.1 * d; Q.podLp -= 0.25 * d; Q.podRp -= 0.25 * d;
+  }
+  // the column stays under the machine while the hull leans over it; the antenna trails every move
+  const lx = Q.leanX + Q.pitch, lz = Q.leanZ + Q.roll;
+  Q.colP = -0.62 * lx - mz * 0.05 * mv; Q.colR = -0.62 * lz + mx * 0.05 * mv;
+  Q.antP = a.antP; Q.antR = a.antR;
+}
+/** Drone tagged: power goes, the joints judder once, it tips over and drops (nose first after a body hit, over
+ *  backwards after a head hit), hits the ground and lies there while it dissolves. */
 function poseDroneDown(a, t) {
-  const fall = ease((t - 0.14) / 0.56), g = fall * fall, j = (1 - fall) * Math.min(1, t / 0.05), s = a.seed * 50;
-  P.chestYaw += j * 0.08 * Math.sin(t * 97 + s); P.headRoll += j * 0.13 * Math.sin(t * 131 + s); P.gunYaw += j * 0.09 * Math.sin(t * 113 + s);
-  P.headYaw += j * 0.1 * Math.sin(t * 149 + s); P.hipX += j * 0.006 * Math.sin(t * 171 + s);
-  const side = a.seed > 0.5 ? 1 : -1, tip = ease((t - 0.5) / 0.5);
+  const s = a.seed * 50, side = a.seed > 0.5 ? 1 : -1, j = Math.max(0, 1 - t / 0.16) * Math.min(1, t / 0.04);
+  const tf = Math.max(0, t - 0.07), floor = 0.68, raw = 4.6 * tf * tf, land = Math.sqrt(floor / 4.6), on = tf > land;
+  const drop = on ? floor - 0.05 * Math.max(0, Math.sin(Math.PI * clamp((tf - land) / 0.24, 0, 1))) : raw;
+  const tip = ease(tf / (land + 0.06)), limp = ease(t / 0.22);
+  Q.headYaw += j * 0.12 * Math.sin(t * 149 + s); Q.headRoll += j * 0.14 * Math.sin(t * 131 + s); Q.gunYaw += j * 0.1 * Math.sin(t * 113 + s); Q.x += j * 0.008 * Math.sin(t * 171 + s);
+  Q.y = Q.y * (1 - limp) - drop;
   if (!a.downHead) {
-    P.hipY = lerp(P.hipY, 0.39, g); P.hipZ -= 0.11 * fall; P.hipPitch -= 0.45 * fall; P.hipRoll += side * 0.35 * tip;
-    P.chestPitch -= 0.95 * fall; P.headPitch -= 0.75 * fall; P.headRoll += side * 0.35 * fall; P.leanZ += side * 0.3 * tip;
+    Q.pitch -= 1.22 * tip; Q.roll += side * 0.5 * tip; Q.yaw += side * 0.5 * tip; Q.z -= 0.16 * tip;
+    Q.lollP = -0.5; Q.lollR = side * 0.3;
   } else {
     const snap = ease(t / 0.09);
-    P.headPitch += 1.05 * snap - 0.2 * fall; P.gunPitch += 0.75 * snap * (1 - fall);
-    P.chestPitch += 0.22 * snap + 0.6 * fall; P.hipY = lerp(P.hipY, 0.36, g); P.hipZ += 0.24 * fall; P.hipPitch += 0.4 * fall;
-    P.hipRoll += side * 0.25 * tip; P.leanX += 0.25 * tip;
+    Q.pitch += 0.24 * snap + 1.02 * tip; Q.roll += side * 0.42 * tip; Q.yaw -= side * 0.8 * tip; Q.z += 0.2 * tip;
+    Q.lollP = 0.75; Q.lollR = -side * 0.25;
   }
-  P.gunDrop = fall; P.limpL = fall;
+  Q.leanX *= 1 - limp; Q.leanZ *= 1 - limp;
+  Q.limp = limp;
+  Q.podLp = lerp(Q.podLp, 0.5 + 0.3 * Math.sin(s), limp); Q.podRp = lerp(Q.podRp, -0.42 + 0.3 * Math.cos(s), limp);
+  Q.podLr = lerp(Q.podLr, 0.3, limp); Q.podRr = lerp(Q.podRr, -0.3, limp);
+  Q.colP = lerp(Q.colP, 0.3 * side, limp); Q.colR = lerp(Q.colR, -0.36 * side, limp);
+  Q.antP += 0.5 * tip; Q.antR += side * 0.3 * tip;
+}
+/** Drone: turn Q into bone transforms; leaves visor / muzzle / hull / thruster / pod points (arena space) on the actor. */
+function solveDrone(a, rig) {
+  const b = rig.bones, g = EMIT[a.weapon] || EMIT.pulse;
+  T.qHips.setFromEuler(T.e.set(Q.pitch, Q.yaw, Q.roll, 'YXZ'));
+  const lean = Math.hypot(Q.leanX, Q.leanZ);
+  if (lean > 1e-4) { T.qA.setFromAxisAngle(T.a.set(Q.leanX / lean, 0, Q.leanZ / lean), lean); T.qHips.premultiply(T.qA); }
+  T.qHipsInv.copy(T.qHips).conjugate();
+  T.hull.set(Q.x, HULL_Y + Q.y, Q.z);
+  b[D_HULL].position.copy(T.hull); b[D_HULL].quaternion.copy(T.qHips);
+  // head and emitter: set in actor space so they hold the aim whatever the hull does; they hang loose when the power goes
+  T.qHead.setFromEuler(T.e.set(Q.headPitch, Q.headYaw, Q.headRoll, 'YXZ'));
+  T.qGun.setFromEuler(T.e.set(Q.gunPitch, Q.gunYaw, 0, 'YXZ'));
+  if (Q.limp > 0) {
+    T.qA.setFromEuler(T.e.set(Q.lollP, 0, Q.lollR, 'YXZ')).premultiply(T.qHips); T.qHead.slerp(T.qA, Q.limp);
+    T.qA.setFromEuler(T.e.set(-1.05, 0.2, 0, 'YXZ')).premultiply(T.qHips); T.qGun.slerp(T.qA, Q.limp);
+  }
+  b[D_HEAD].quaternion.copy(T.qHipsInv).multiply(T.qHead);
+  T.qGunL.copy(T.qHipsInv).multiply(T.qGun);
+  b[D_GUN].quaternion.copy(T.qGunL);
+  T.gunL.set(0, 0, Q.gunBack).applyQuaternion(T.qGunL); T.gunL.y += EMIT_Y - HULL_Y; T.gunL.z += EMIT_Z;
+  b[D_GUN].position.copy(T.gunL);
+  b[D_PODL].quaternion.setFromEuler(T.e.set(Q.podLp, 0, Q.podLr, 'YXZ'));
+  b[D_PODR].quaternion.setFromEuler(T.e.set(Q.podRp, 0, Q.podRr, 'YXZ'));
+  b[D_COL].quaternion.setFromEuler(T.e.set(Q.colP, 0, Q.colR, 'YXZ'));
+  b[D_ANT].quaternion.setFromEuler(T.e.set(Q.antP, 0, Q.antR, 'YXZ'));
+  // attachment points in arena space
+  const yaw = -a.bodyYaw * DEG, c = Math.cos(yaw), sn = Math.sin(yaw);
+  T.head.set(0, DNECK_Y - HULL_Y, 0).applyQuaternion(T.qHips).add(T.hull);
+  T.gun.copy(T.gunL).applyQuaternion(T.qHips).add(T.hull);
+  toArena(a, T.a.set(0, 0.14, -0.19).applyQuaternion(T.qHead).add(T.head), 0, c, sn);
+  toArena(a, T.a.set(0, 0, -g.muzzle).applyQuaternion(T.qGun).add(T.gun), 3, c, sn);
+  toArena(a, T.a.set(0, 0.14, 0).applyQuaternion(T.qHips).add(T.hull), 6, c, sn);
+  T.qA.copy(T.qHips).multiply(b[D_COL].quaternion);
+  toArena(a, T.a.set(0, NOZ_Y - COL_Y, 0).applyQuaternion(T.qA).add(T.b.set(0, COL_Y - HULL_Y, 0).applyQuaternion(T.qHips)).add(T.hull), 12, c, sn);
+  T.qA.copy(T.qHips).multiply(b[D_PODL].quaternion);
+  toArena(a, T.a.set(0, 1.1 - POD_Y, 0).applyQuaternion(T.qA).add(T.b.set(-POD_X, POD_Y - HULL_Y, POD_Z).applyQuaternion(T.qHips)).add(T.hull), 15, c, sn);
+  T.qA.copy(T.qHips).multiply(b[D_PODR].quaternion);
+  toArena(a, T.a.set(0, 1.1 - POD_Y, 0).applyQuaternion(T.qA).add(T.b.set(POD_X, POD_Y - HULL_Y, POD_Z).applyQuaternion(T.qHips)).add(T.hull), 18, c, sn);
+  T.a.set(0, 0, -1).applyQuaternion(T.qHead);
+  a.pt[9] = T.a.x * c + T.a.z * sn; a.pt[10] = T.a.y; a.pt[11] = -T.a.x * sn + T.a.z * c;
 }
 /** Operator tagged: staggers, drops to a knee, head bowed, blaster lowered. */
 function poseOpDown(a, t) {
@@ -1208,7 +1441,7 @@ function poseOpDown(a, t) {
 }
 
 function toArena(a, v, o, c, sn) { const k = a.size; a.pt[o] = a.x + (v.x * c + v.z * sn) * k; a.pt[o + 1] = v.y * k; a.pt[o + 2] = a.z + (v.z * c - v.x * sn) * k; }
-/** Turn P into bone transforms; leaves visor / muzzle / chest / thruster points (arena space) on the actor. */
+/** Operator: turn P into bone transforms; leaves visor / muzzle / chest points (arena space) on the actor. */
 function solvePose(a, rig) {
   const b = rig.bones, g = GUNS[a.weapon] || GUNS.pulse;
   // hips
@@ -1265,7 +1498,6 @@ function solvePose(a, rig) {
   toArena(a, T.a.set(0, 0.145, -0.165).applyQuaternion(T.qHead).add(T.head), 0, c, sn);
   toArena(a, T.a.set(0, BORE_Y, -g.muzzle).applyQuaternion(T.qGun).add(T.gun), 3, c, sn);
   toArena(a, T.chest, 6, c, sn);
-  if (a.hover) toArena(a, T.a.set(0, -0.41, 0).applyQuaternion(T.qHips).add(T.b.set(P.hipX, P.hipY, P.hipZ)), 12, c, sn);
   // which way the visor looks (arena space), for the halo
   T.a.set(0, 0, -1).applyQuaternion(T.qHead);
   a.pt[9] = T.a.x * c + T.a.z * sn; a.pt[10] = T.a.y; a.pt[11] = -T.a.x * sn + T.a.z * c;
@@ -1298,6 +1530,24 @@ function stepSparks(dt) {
   }
 }
 
+/** A dark puff that rises and thins: what a badly hurt or falling drone trails (pooled, the oldest makes way). */
+function puff(x, y, z, k) {
+  const s = S.smoke[S.smokeAt]; S.smokeAt = (S.smokeAt + 1) % S.smoke.length;
+  s.x = x + (Math.random() - 0.5) * 0.06 * k; s.y = y; s.z = z + (Math.random() - 0.5) * 0.06 * k;
+  s.vx = (Math.random() - 0.5) * 0.25; s.vy = 0.55 + Math.random() * 0.35; s.vz = (Math.random() - 0.5) * 0.25; s.life = s.max = 0.75 + Math.random() * 0.4; s.size = (0.1 + Math.random() * 0.05) * k;
+}
+function stepSmoke(dt) {
+  for (let i = 0; i < S.smoke.length; i++) {
+    const s = S.smoke[i];
+    if (s.life <= 0) continue;
+    s.life -= dt;
+    if (s.life <= 0) continue;
+    s.x += s.vx * dt; s.y += s.vy * dt; s.z += s.vz * dt; s.vy *= 1 - 0.6 * dt;
+    const k = s.life / s.max, size = s.size * (1 + 1.9 * (1 - k));
+    glow(s.x, s.y, s.z, size, size, T.black, Math.min(1, k * 1.6) * Math.min(1, (1 - k) * 6), 0.35, 0, 0, 2.5);
+  }
+}
+
 // ---------------------------------------------------------------------------------------------- actors
 function makeActor(p) {
   return {
@@ -1307,7 +1557,8 @@ function makeActor(p) {
     flinch: 0, flinchK: 0, pushX: 0, pushZ: 1, hitHead: false, flash: 0, hurtByMe: -9,
     state: 0, downAt: -9, downHead: false, sparked: 0, spawnAt: -9, wasAlive: false,
     shield: 0, shieldHit: 0, shieldPop: 0, hadShield: false, guard: 0, over: 0, plate: 0, hp: 1,
-    reach: 0, legReach: 0, tint: -1, col: null, foe: true, dist: 10, mx: 0, my: 2.15, mz: 0, pt: new Float32Array(15),
+    reach: 0, legReach: 0, tint: -1, col: null, foe: true, dist: 10, mx: 0, my: 2.15, mz: 0, pt: new Float32Array(21),
+    hullYaw: 0, yawRate: 0, antP: 0, antR: 0, hurt: 0, sput: 0, smokeT: 0, accent: 0,
     size: 1, hover: false, bossId: undefined, boss: null, perkId: undefined, perk: null, can: null, spin: 0,
     plateName: null, plateBot: -1, plateAr: false, plateText: '', plateKey: '',
   };
@@ -1337,7 +1588,7 @@ function startSpawn(a, now) { a.state = ALIVE; a.spawnAt = now; a.fresh = true; 
 
 function stepActor(a, dt, now) {
   const p = a.p, G = S.G, px = num(p.rx, num(p.x, 0)), pz = num(p.rz, num(p.z, 0));
-  if (p.boss !== a.bossId) { a.bossId = p.boss; a.boss = p.boss ? bossOf(p.boss) || BOSS_ANY : null; a.plateName = null; }
+  if (p.boss !== a.bossId) { a.bossId = p.boss; a.boss = p.boss ? bossOf(p.boss) || BOSS_ANY : null; a.accent = p.boss ? BOSSES.findIndex((b) => b.id === p.boss) + 1 : 0; a.plateName = null; }
   if (p.perk !== a.perkId) { a.perkId = p.perk; a.perk = p.perk ? (Object.prototype.hasOwnProperty.call(PERKS, p.perk) ? PERKS[p.perk] : PERK_ANY) : null; a.plateName = null; }
   const kind = a.perk ? K_PERK : p.bot > 0 ? K_DRONE : S.ar ? K_MARK : K_OP;
   if (kind !== a.kind) {
@@ -1347,7 +1598,8 @@ function stepActor(a, dt, now) {
     if (kind === K_PERK) a.can = acquireCan(); else if (kind !== K_MARK) a.rig = acquireRig(kind);
   }
   const boss = kind === K_DRONE ? a.boss : null, sc = boss ? clamp(num(boss.size, 1.8), 1, 3) : 1, slow = boss ? 1.6 : 1;
-  a.size = sc; a.hover = kind === K_DRONE && S.ar;
+  const drone = kind === K_DRONE;
+  a.size = sc; a.hover = drone;                // drones hover in both worlds (SPEC 13.21)
   a.foe = isFoe(p);
   const tint = a.perk ? a.perk.tint : boss ? boss.tint : tintOf(p, a.foe);
   if (tint !== a.tint) { a.tint = tint; a.col = colours(tint); }
@@ -1381,7 +1633,7 @@ function stepActor(a, dt, now) {
   const yawT = num(p.ryaw, num(p.yaw, 0)), pitchT = clamp(num(p.rpitch, num(p.pitch, 0)), -80, 80) * DEG;
   const sx = (px - a.x) / sc, sz = (pz - a.z) / sc, step = Math.hypot(sx, sz);      // in the rig's own metres: a boss takes long strides
   if (a.fresh || step * sc > 3) {
-    a.vx = a.vz = a.spd = 0; a.bodyYaw = yawT; a.legYaw = yawT + 20; a.pitch = pitchT; a.moveW = 0; a.turn = 0; a.accLean = 0;
+    a.vx = a.vz = a.spd = 0; a.bodyYaw = a.hullYaw = yawT; a.legYaw = yawT + 20; a.pitch = pitchT; a.moveW = 0; a.turn = 0; a.accLean = 0; a.yawRate = 0;
   } else if (a.state === ALIVE) {
     const k = 1 - Math.exp(-10 * dt), ovx = a.vx, ovz = a.vz;
     a.vx += (sx / dt - a.vx) * k; a.vz += (sz / dt - a.vz) * k;
@@ -1389,6 +1641,11 @@ function stepActor(a, dt, now) {
     a.phase = (a.phase + step / stride(a.spd)) % 1;
     a.bodyYaw += angDiff(yawT, a.bodyYaw) * (1 - Math.exp(-16 * dt));
     a.pitch = damp(a.pitch, pitchT, 14, dt);
+    if (drone) {                                // the hull follows the aim a beat behind the head and the emitter
+      const hd = angDiff(a.bodyYaw, a.hullYaw), turned = hd * (1 - Math.exp(-(boss ? 3.4 : 5.5) * dt));
+      a.hullYaw += Math.abs(hd - turned) > 75 ? hd - Math.sign(hd) * 75 : turned;
+      a.yawRate = damp(a.yawRate, turned / dt, 8, dt);
+    }
     const yr = a.bodyYaw * DEG, cy = Math.cos(yr), sy = Math.sin(yr);
     const vf = a.vx * sy - a.vz * cy, vr = a.vx * cy + a.vz * sy;
     if (a.spd > 0.25) { a.dirX = vr / a.spd; a.dirZ = -vf / a.spd; }
@@ -1406,7 +1663,7 @@ function stepActor(a, dt, now) {
       if (a.turn <= 0 && Math.abs(d) > 38) a.turn = 1e-3;
       if (a.turn > 0) { a.legYaw += d * (1 - Math.exp(-11 * dt)); a.turn += dt / 0.34; if (a.turn >= 1) a.turn = 0; }
     }
-  } else { a.spd = damp(a.spd, 0, 6, dt); a.moveW = damp(a.moveW, 0, 5, dt); }
+  } else { a.spd = damp(a.spd, 0, 6, dt); a.moveW = damp(a.moveW, 0, 5, dt); a.yawRate = damp(a.yawRate, 0, 6, dt); }
   a.x = px; a.z = pz;
   a.tw = a.hover ? 0 : clamp(angDiff(a.legYaw, a.bodyYaw), -85, 85) * DEG;
   if (a.state === ALIVE && WEAPONS[p.w]) a.weapon = p.w;
@@ -1414,6 +1671,7 @@ function stepActor(a, dt, now) {
   // decays
   a.kick = damp(a.kick, 0, 30, dt); a.rec = damp(a.rec, 0, 9, dt); a.flare = damp(a.flare, 0, 13, dt);
   a.flinch = damp(a.flinch, 0, 6.5, dt); a.flinchK = damp(a.flinchK, 0, 15, dt); a.flash = damp(a.flash, 0, 13, dt);
+  a.hurt = damp(a.hurt, a.state === ALIVE ? (boss ? clamp((0.3 - a.hp) / 0.2, 0, 1) : clamp((0.5 - a.hp) / 0.3, 0, 1)) : 0, 4, dt);
   const firing = now - a.shotAt < 1.6 || now - num(p.lastShot, -9) < 1.6;
   a.ads = damp(a.ads, p.ads || firing ? 1 : 0, 9, dt);
   a.alert = damp(a.alert, firing || a.flinch > 0.05 ? 1 : 0, 5, dt);
@@ -1425,31 +1683,37 @@ function stepActor(a, dt, now) {
   a.shield = damp(a.shield, sh ? 1 : 0, sh ? 14 : 20, dt); a.shieldHit = damp(a.shieldHit, 0, 7, dt); a.shieldPop = damp(a.shieldPop, 0, 9, dt);
 
   // pose
-  poseBase(a, now);
-  poseRecoilFlinch(a);
-  const u = rig.u, td = (now - a.downAt) / slow, ts = now - a.spawnAt, c = a.col;      // a boss goes down slowly
+  const u = rig.u, td = (now - a.downAt) / slow, ts = now - a.spawnAt, c = a.col, L = S.lit;      // a boss goes down slowly
+  if (drone) {
+    poseDrone(a, now, a.state === ALIVE ? ts : 9);
+    a.antP = damp(a.antP, clamp(-1.5 * (Q.leanX + Q.pitch) + 0.6 * a.flinchK * a.pushZ, -0.7, 0.7), 5, dt);
+    a.antR = damp(a.antR, clamp(-1.5 * (Q.leanZ + Q.roll) - 0.6 * a.flinchK * a.pushX, -0.7, 0.7), 5, dt);
+  } else { poseBase(a, now); poseRecoilFlinch(a); }
   let cut = 2, mix = 0, edge = 0.1, vis = 1;
   if (a.state === DOWN) {
-    if (kind === K_DRONE) { poseDroneDown(a, td); cut = 1.12 - 1.2 * ease((td - 0.62) / 0.62); mix = 0.82; edge = 0.12; vis = Math.max(0, 1 - td / 0.45) * (Math.sin(td * 70 + a.seed * 9) > -0.2 ? 1 : 0.15); downSparks(a, td); }
+    if (drone) { poseDroneDown(a, td); cut = 1.12 - 1.2 * ease((td - 0.62) / 0.62); mix = 0.82; edge = 0.12; vis = Math.max(0, 1 - td / 0.4) * (Math.sin(td * 70 + a.seed * 9) > -0.2 ? 1 : 0.15); downSparks(a, td); }
     else { poseOpDown(a, td); cut = 1.08 - 1.16 * ease((td - 0.5) / 0.72); mix = 0.1; edge = 0.07; vis = Math.max(0, 1 - td / 0.7); if (td > 0.5 && Math.random() < dt * 26) spark(a.x + (Math.random() - 0.5) * 0.5, 0.2 + Math.random() * 1.2, a.z + (Math.random() - 0.5) * 0.5, 0, 0.9, 0, 0.6, 0.03, c, -0.6); }
   } else if (ts < 0.5) { cut = -0.05 + 1.2 * ease(ts / 0.42); mix = 0.06; edge = 0.07; vis = clamp((cut * 1.9 - 1.62) / 0.16, 0, 1); }
-  solvePose(a, rig);
+  if (drone) solveDrone(a, rig); else solvePose(a, rig);
 
   // rig
   mesh.visible = true;
   mesh.position.set(a.x, 0, a.z); mesh.rotation.y = -a.bodyYaw * DEG; mesh.scale.setScalar(sc);
   const wantHi = S.quality > 0 && a.dist < ((S.quality > 1 ? 9 : 6) + (rig.hi ? 2 : 0)) * sc;
-  if (wantHi !== rig.hi) { rig.hi = wantHi; mesh.geometry = geometryFor(kind, wantHi); }
+  const wantBoss = drone && !!boss;             // a boss wears the model with the boss parts; its rig gives it back afterwards
+  if (wantHi !== rig.hi || wantBoss !== rig.boss) { rig.hi = wantHi; rig.boss = wantBoss; mesh.geometry = geometryFor(kind, wantHi, wantBoss); }
   const casts = S.quality > 1 && a.state === ALIVE && a.dist < (mesh.castShadow ? 28 : 26);
   mesh.castShadow = casts;
-  const gl = (kind === K_DRONE ? 1.05 : 0.95) * (boss ? 1.35 : 1) * vis * (1 + 2.6 * a.flare), dim = a.state === DOWN ? vis : 1;
+  // what this module lights itself follows the camera's light (S.lit; neutral on the range): reflections, own glow, rim
+  rig.mat.envMapIntensity = 0.75 * L.env;
+  const gl = (drone ? 1.05 : 0.95) * (boss ? 1.35 : 1) * vis * (1 + 2.6 * a.flare) * L.glow, dim = a.state === DOWN ? vis : 1;
   u.uAccent.value.copy(c.l);
   u.uGlow.value.copy(c.l).multiplyScalar(gl);
-  u.uRim.value.set(lerp(c.l.r, 1, 0.3), lerp(c.l.g, 1, 0.3), lerp(c.l.b, 1, 0.3), (0.24 + 1.5 * a.over + (ts < 0.6 ? 1.6 * (1 - ts / 0.6) : 0)) * dim);
+  u.uRim.value.set(lerp(c.l.r, 1, 0.3) * L.r, lerp(c.l.g, 1, 0.3) * L.g, lerp(c.l.b, 1, 0.3) * L.b, (0.24 + 1.5 * a.over + (ts < 0.6 ? 1.6 * (1 - ts / 0.6) : 0)) * dim * L.rim);
   u.uEdge.value.copy(c.l).lerp(c.white, 0.12);
   u.uFxA.value.set(cut, mix, edge, boss ? dim : 0);
   u.uFxB.value.set(a.flash, a.guard, S.uTime.value + a.seed * 10, a.over);
-  u.uSel.value.set((GUNS[a.weapon] || GUNS.pulse).sel, kind === K_DRONE ? (boss ? 4 : clamp(p.bot | 0, 1, 3)) : 0, a.hover ? 1 : 0);
+  u.uSel.value.set(drone ? (EMIT[a.weapon] || EMIT.pulse).sel : (GUNS[a.weapon] || GUNS.pulse).sel, drone ? (boss ? 4 : clamp(p.bot | 0, 1, 3)) : 0, wantBoss ? a.accent : 0);
   const skin = p.bot ? '' : p.skin || 'stock';                // people show the finish they wear; drones keep service grey
   if (skin !== rig.skin || (rig.fin && rig.fin.style === 'holo')) paintGun(rig, skin, now);
 
@@ -1457,13 +1721,13 @@ function stepActor(a, dt, now) {
   const fade = a.state === DOWN ? clamp(1 - (td - 0.55) / 0.6, 0, 1) : ts < 0.4 ? ts / 0.4 : 1;
   const hy = a.pt[7] / sc - 0.2, spread = clamp((1.05 - hy) * 0.5, 0, 0.3);
   const sk = (S.ar ? 1.18 : 1) * sc;
-  shadow(a.pt[6], a.pt[8], (0.52 + spread) * sk, (0.4 + spread) * sk, -(a.bodyYaw * DEG + a.tw), (S.ar ? 0.66 : 0.5) * fade * (casts && !S.ar ? 0.5 : 1));
+  shadow(a.pt[6], a.pt[8], (0.52 + spread) * sk, (0.4 + spread) * sk, -(a.bodyYaw * DEG + a.tw), (S.ar ? 0.66 : 0.5) * fade * (casts && !S.ar ? 0.5 : 1) * L.shade);
   // visor halo: fake bloom that also keeps the team colour readable at range; only from the front
   const vx = S.camX - a.pt[0], vy = S.camY - a.pt[1], vz = S.camZ - a.pt[2], vl = Math.sqrt(vx * vx + vy * vy + vz * vz) || 1;
   const facing = ease(((a.pt[9] * vx + a.pt[10] * vy + a.pt[11] * vz) / vl + 0.15) / 0.6) * vis;
   if (facing > 0.01) {
     const far = clamp((a.dist - 8) / 30, 0, 1);
-    glow(a.pt[0], a.pt[1], a.pt[2], (0.5 + 0.5 * a.flare) * sc, (0.26 + 0.3 * a.flare) * sc, c.s, facing * (0.3 + 0.25 * far + 0.9 * a.flare), 0, 5 + 5 * far, 0.22 * sc, 0.4);
+    glow(a.pt[0], a.pt[1], a.pt[2], (0.5 + 0.5 * a.flare) * sc, (0.26 + 0.3 * a.flare) * sc, c.s, facing * (0.3 + 0.25 * far + 0.9 * a.flare) * L.glow, 0, 5 + 5 * far, 0.22 * sc, 0.4);
   }
   if (a.flare > 0.05) glow(a.pt[3], a.pt[4], a.pt[5], (0.34 * a.flare + 0.1) * sc, (0.34 * a.flare + 0.1) * sc, c.pale, a.flare * 0.9, 0.5, 3, 0.1, 0.5);
   if (boss) {                                 // the boss stands in its own light: a slow ring on the ground and a glow behind it
@@ -1472,11 +1736,23 @@ function stepActor(a, dt, now) {
     ring(a.x, a.z, (0.95 + 1.1 * wave) * sc, c.s, 0.42 * (1 - wave) * fade, 0.05, 0);
     glow(a.pt[6], a.pt[7], a.pt[8], 1.9 * sc, 2.5 * sc, c.s, (0.2 + 0.07 * pu) * fade * vis, 0, 0, -0.7 * sc, 0.3);
   }
-  if (a.hover && fade > 0.02) {               // thruster wash
+  if (drone && fade > 0.02) {                 // thruster wash under the column, a light under each pod, a ring on the floor
     const fl = 0.75 + 0.25 * Math.sin(now * 31 + a.seed * 20), tx = a.pt[12], ty = a.pt[13], tz = a.pt[14];
-    glow(tx, ty - 0.1 * sc, tz, 0.5 * sc, 0.72 * sc, c.s, 0.5 * fl * fade * vis, 0.25, 0, 0, 0.35);
-    glow(tx, ty + 0.02 * sc, tz, 0.2 * sc, 0.16 * sc, c.pale, 0.85 * fl * fade * vis, 0.8, 3, 0.05, 0.5);
-    ring(a.pt[6], a.pt[8], (0.42 + 0.05 * fl) * sc, c.s, 0.28 * fl * fade, 0.5, 0.25);
+    const surge = a.state === ALIVE && ts < 0.7 ? 1 - ts / 0.7 : 0, on = fl * fade * vis * L.glow * (1 - 0.35 * a.hurt * (Math.sin(now * 23 + a.seed * 5) > 0.2 ? 1 : 0));
+    glow(tx, ty - 0.1 * sc, tz, (0.46 + 0.3 * surge) * sc, (0.66 + 0.5 * surge) * sc, c.s, (0.42 + 0.5 * surge) * on, 0.25, 0, 0, 0.35);
+    glow(tx, ty + 0.02 * sc, tz, 0.2 * sc, 0.16 * sc, c.pale, 0.8 * on, 0.8, 3, 0.05, 0.5);
+    if (S.quality > 0) {
+      glow(a.pt[15], a.pt[16] - 0.04 * sc, a.pt[17], 0.17 * sc, 0.24 * sc, c.s, 0.5 * on, 0.4, 0, 0.05, 0.4);
+      glow(a.pt[18], a.pt[19] - 0.04 * sc, a.pt[20], 0.17 * sc, 0.24 * sc, c.s, 0.5 * on, 0.4, 0, 0.05, 0.4);
+    }
+    ring(a.pt[12], a.pt[14], (0.36 + 0.05 * fl + 0.5 * surge) * sc, c.s, (0.24 + 0.4 * surge) * on, 0.5, 0.25);
+    const smoking = a.state === ALIVE ? a.hurt > 0.3 : td < 0.85;
+    if (smoking) {                            // badly hurt it drops sparks and trails dark smoke; so does one that is going down
+      const o = a.seed > 0.5 ? 18 : 15, live = a.state === ALIVE;
+      a.sput += dt * (live ? a.hurt * 2.4 : 0); a.smokeT += dt;
+      if (a.sput >= 1) { a.sput -= 1; burst(a.pt[o], a.pt[o + 1] + 0.14 * sc, a.pt[o + 2], 2, 1.5, c, 0.4, 0.35); }
+      if (a.smokeT > (S.quality > 0 ? 0.08 : 0.16)) { a.smokeT = 0; puff(a.pt[live ? o : 6], a.pt[(live ? o : 6) + 1] + 0.2 * sc, a.pt[(live ? o : 6) + 2], sc); }
+    }
   }
   if (a.over > 0.02) {
     const pu = 0.75 + 0.25 * Math.sin(now * 13 + a.seed * 9);
@@ -1577,7 +1853,8 @@ function drawBossPlate(a, p) {
   CARD[0] = a.size * 2.0; CARD[1] = clamp(1.16 - a.dist / 90, 0.84, 1.16) * S.ui * 0.86; CARD[2] = a.hp; CARD[3] = Math.max(a.flash * 0.7, low);
   putCard(a, s, a.x, a.z);
 }
-/** Name, hp bar (and distance in AR) on a dark plate, with a chevron underneath. Sizes are stage pixels. */
+/** Name, hp bar (and distance in AR) on a dark plate, with a chevron underneath; a drone's is thin and has no plate
+ *  behind it (drawThinPlate). Sizes are stage pixels. */
 function drawPlateFor(a, p, x, y, z, ar) {
   const bot = p.bot | 0;
   if (a.plateName !== p.name || a.plateBot !== bot || a.plateAr !== ar) {    // strings are built only when the label changes
@@ -1591,9 +1868,10 @@ function drawPlateFor(a, p, x, y, z, ar) {
   const w = 138 * sc, h = 34.5 * sc, top = a.foe && !ar ? 2 : 4, al = a.plate * (ar ? lerp(clamp(1.15 - num(p.acc, 5) / 60, 0.55, 1), 1, lk) * (located(p) ? 1 : lk) : 1);
   const poor = ar ? clamp((num(p.acc, 6) - 6) / 24, 0, 1) * (1 - lk) : 0, wob = poor * (0.5 + 0.5 * Math.sin(S.time * 4 + a.seed * 6));
   const cw = (ar ? 24 + 14 * poor + 8 * wob : 13) * sc + 8 * poor, chh = (ar ? 14 + 4 * poor : 8) * sc + 8 * poor, bob = ar ? Math.sin(S.time * 3.2 + a.seed * 6) * 2.5 * sc : 0;
-  put(S.over, x, y, z, cw, chh, 5, c.s.r, c.s.g, c.s.b, al, 0, 0, 0, 0, (ar ? 2.3 : 1.5) * sc, poor, 0, 0, chh * 0.5 + 2 + bob);
+  const thin = bot > 0 && !ar ? 1 : 0;            // a drone's plate is thin and light (SPEC 13.21)
+  put(S.over, x, y, z, cw, chh, 5, c.s.r, c.s.g, c.s.b, al, 0, 0, 0, 0, (ar ? 2.3 : thin ? 1.0 : 1.5) * sc, poor, 0, 0, chh * 0.5 + 2 + bob, thin);
   const low = a.hp < 0.3 ? 0.6 + 0.4 * Math.sin(S.time * 12) : 1;
-  put(S.over, x, y, z, w, h, top, c.s.r * low, c.s.g * low, c.s.b * low, al, s.x / AT_W, 1 - (s.y + SLOT_H) / AT_H, SLOT_W / AT_W, SLOT_H / AT_H, a.hp, gd, s.hw, ar ? s.dx : -1, chh + 2 + bob + h * 0.5 - h * 0.2);
+  put(S.over, x, y, z, w, h, top, c.s.r * low, c.s.g * low, c.s.b * low, al, s.x / AT_W, 1 - (s.y + SLOT_H) / AT_H, SLOT_W / AT_W, SLOT_H / AT_H, a.hp, gd, s.hw, ar ? s.dx : -1, chh + 2 + bob + h * 0.5 - h * 0.2, thin);
 }
 /** Real person in AR: no body, a floating marker at their GPS position, softer and wider when the fix is poor.
  *  While the camera has them in my sights (SPEC 13.10) the plate hangs over the person in the picture instead, and the
@@ -1671,10 +1949,11 @@ export const Actors = {
     S.uRes = { value: new THREE.Vector2(844, 390) };
     S.atlas = makeAtlas();
     const uni = { uRes: S.uRes, uAtlas: { value: S.atlas.tex }, uSolid: S.uSolid, uAtlasPx: { value: new THREE.Vector2(AT_W, AT_H) } };
-    S.ground = makeBatch(48, -6, uni); S.over = makeBatch(224, 30, uni);
+    S.ground = makeBatch(48, -6, uni); S.over = makeBatch(288, 30, uni);
     S.bub = makeBubbles(16, { uTime: S.uTime, uSolid: S.uSolid });
     R.world.add(S.ground.mesh, S.over.mesh, S.bub.mesh);
     for (let i = 0; i < 96; i++) S.sparks.push({ x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, life: 0, max: 1, size: 0.04, c: null, grav: 9.8 });
+    for (let i = 0; i < 40; i++) S.smoke.push({ x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, life: 0, max: 1, size: 0.1 });
     const bus = ctx.bus;
     bus.on('shot', onShot); bus.on('damage', onDamage); bus.on('kill', onKill); bus.on('spawn', onSpawn); bus.on('hitconfirm', onHitConfirm);
     bus.on('phase', (e) => { if (e && (e.to === 'home' || e.to === 'lobby')) clearAll(); });
@@ -1699,6 +1978,7 @@ export const Actors = {
       R.world.worldToLocal(T.cam.setFromMatrixPosition(R.camera.matrixWorld));
       S.camX = T.cam.x; S.camY = T.cam.y; S.camZ = T.cam.z;
     }
+    readLight(dt);
     S.ground.n = 0; S.over.n = 0; S.bub.n = 0;
     if (G.phase === 'countdown' || G.phase === 'play' || G.phase === 'end') G.players.forEach(syncPlayer);
     for (let i = S.list.length - 1; i >= 0; i--) {
@@ -1710,6 +1990,7 @@ export const Actors = {
     S.late = null;
     for (let i = 0; i < S.list.length; i++) stepActor(S.list[i], dt, now);
     if (S.late) { const a = S.late, mk = a.kind === K_MARK; drawPlateFor(a, a.p, mk ? a.mx : a.pt[6], mk ? a.my : 2.0, mk ? a.mz : a.pt[8], mk); }
+    stepSmoke(dt);
     stepSparks(dt);
     flushBatch(S.ground); flushBatch(S.over);
     const b = S.bub;
@@ -1733,6 +2014,24 @@ export const Actors = {
       legReach: S.list.reduce((m, a) => Math.max(m, a.legReach), 0) };
   },
 };
+/** The light the camera sees, as the engine reports it: ctx.mods.Engine.camLight = { level, r, g, b } (level 1 is
+ *  neutral, about 0.35 a dark room, about 1.6 sunlight; r, g, b a gentle tint around 1). Read once a frame, over the
+ *  camera only, eased so nothing pops; absent, malformed or on the range it is neutral. What follows it (SPEC 13.21):
+ *  reflections one for one, the rim light most of the way and in its tint, the machine's own glow a little, the blob
+ *  shadow on the floor part of the way. Plates and cards do not: they are read, not lit. */
+function readLight(dt) {
+  const L = S.lit, E = S.ar && S.ctx.mods ? S.ctx.mods.Engine : null, cl = E ? E.camLight : null;
+  let tl = 1, tr = 1, tg = 1, tb = 1;
+  if (cl && typeof cl === 'object' && num(cl.level, 0) > 0 && cl.level < 100) {
+    tl = clamp(cl.level, 0.25, 2); tr = clamp(num(cl.r, 1), 0.6, 1.4); tg = clamp(num(cl.g, 1), 0.6, 1.4); tb = clamp(num(cl.b, 1), 0.6, 1.4);
+  }
+  const k = 1 - Math.exp(-5 * dt);
+  L.level += (tl - L.level) * k; L.r += (tr - L.r) * k; L.g += (tg - L.g) * k; L.b += (tb - L.b) * k;
+  // an engine that lights with the room itself (SPEC 13.20) carries part of the level in its exposure: what the
+  // machines mirror takes the lamps' share then, and comes out at the room's level like their lit sides
+  L.env = E && typeof E.lampShare === 'function' ? E.lampShare(L.level) : L.level;
+  L.glow = lerp(1, L.level, 0.25); L.rim = lerp(1, L.level, 0.7); L.shade = clamp(lerp(1, L.level, 0.6), 0.5, 1.3);
+}
 function setEnv(env) {
   S.env = env;
   const each = (rig) => { rig.mat.envMap = env; rig.mat.needsUpdate = true; };

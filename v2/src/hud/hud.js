@@ -1,4 +1,4 @@
-// Prism Tag v2 — in-match HUD and touch controls (SPEC 6.12).
+// Prism Tag v2 — in-match HUD and touch controls (SPEC 6.12, the thin look and its places: SPEC 13.18).
 // The whole DOM is built once inside #hud; update() then writes only the values that changed.
 // Input reads the controls through [data-act] (fire | ads | reload | swap | pause | board | g:<gadget>) and #stickZone.
 import { WEAPONS, GADGETS, GADGET_IDS, MODES, MODE_IDS, RULES, TEAM, HOSTILE, FRIENDLY, DROPS, BOT_LEVELS, LINES, STREAKS, MARKS, BOOSTS,
@@ -16,6 +16,8 @@ const ARCS = 6, FEED = 4, ALERTS = 4, ROWS = 8, CHIPS = 6, QUEUE = 4;
 const SIM_RANGE = 34, AR_RANGE = 48;          // radar radius in metres
 const FEED_LIFE = 7, SEEN_RANGE = 30, SHOT_PING = 2;
 const PIPS = RULES.maxPlayers, OUT_CARD = 3.5, BOSS_TIP = 6;      // one-life pips a side; seconds the out card and the boss hint stay up
+const TICKS = 30, NOTE_ROWS = 3;              // ammo gauge: a tick a round up to here, bigger magazines share them; lines the simple screen's notes corner holds
+const HP_STEPS = [0.6, 0.35, 0.18];           // share of full health under which the read-out turns amber, orange, red
 const INK = '#e9eee4', HOT = '#ff6b1a', WARN = '#f2c200';
 const GAD_SIDE = { shield: 'm', flash: 'm', turret: 'm', nade: 'a', rocket: 'a', strike: 'a' };
 const SRC_NAME = { nade: 'Grenade', rocket: 'Rocket', turret: 'Turret', strike: 'Airstrike' };
@@ -44,9 +46,7 @@ const SYM = {
   rocket: ['0 0 24 24', '<g transform="rotate(-45 12 12)"><path d="M5.6 9.8h4v4.4h-4zM10.8 9.8h5v4.4h-5zM17 9.4l5.6 2.6-5.6 2.6zM5.6 8.8 2.4 5.4v3.2l1.9 1.2zM5.6 15.2l-3.2 3.4v-3.2l1.9-1.2zM1 11.1h3.4v1.8H1z"/></g>'],
   turret: ['0 0 24 24', '<path d="M5.4 5h8.3l2 2v3.8H5.4zM16.9 6.8h5.5v2.3h-5.5zM9.6 11.9h3v2.1h-3z"/><path d="M11.1 14.6 5.2 21.2M11.1 15v6.6M11.1 14.6l5.9 6.6" fill="none" stroke="currentColor" stroke-width="1.9"/>'],
   strike: ['0 0 24 24', '<path d="M5.4 2.2h2.2v5.9l1.7-.1-2.8 4.3-2.8-4.3 1.7.1zM10.9 4.4h2.2v7.1l1.7-.1-2.8 4.4-2.8-4.4 1.7.1zM16.4 2.2h2.2v5.9l1.7-.1-2.8 4.3-2.8-4.3 1.7.1z"/><ellipse cx="12" cy="19.4" rx="8.8" ry="2.6" fill="none" stroke="currentColor" stroke-width="1.6"/>'],
-  fire: ['0 0 24 24', '<g transform="rotate(-45 12 12)"><path d="M5 10.2h16.6l-2.2 3.6H2.8zM11 4.9h9.4l-1.4 2.4H9.6zM4.9 16.7h9.4l-1.4 2.4H3.5z"/></g>'],
-  ads: ['0 0 24 24', '<circle cx="12" cy="12" r="7" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 1.5v6M12 16.5v6M1.5 12h6M16.5 12h6" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="12" r="1.5"/>'],
-  reload: ['0 0 24 24', '<path d="M19.4 12a7.4 7.4 0 11-2.9-5.9" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M20.1 8.9 18.2 3 14 8.5z"/>'],
+  reload: ['0 0 24 24', '<path d="M19.4 12a7.4 7.4 0 11-2.9-5.9" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M20.1 8.9 18.2 3 14 8.5z"/>'],
   swapar: ['0 0 24 24', '<path d="M3 8.5h15M14.2 4.6l4 3.9-4 3.9M21 15.5H6M9.8 11.6l-4 3.9 4 3.9" fill="none" stroke="currentColor" stroke-width="2"/>'],
   pause: ['0 0 24 24', '<path d="M6.5 4.5h4v15h-4zM13.5 4.5h4v15h-4z"/>'],
   board: ['0 0 24 24', '<path d="M3.5 12h5v8.5h-5zM9.5 4.5h5v16h-5zM15.5 14.5h5v6h-5z"/>'],
@@ -76,7 +76,9 @@ const PEL = 'M48.4 7.67A49 49 0 0 1 7.67 48.4M-7.67 48.4A49 49 0 0 1-48.4 7.67M-
 
 // ---------------------------------------------------------------- template (built once)
 const btn = (act, cls, label, inner) => `<button type="button" tabindex="-1" class="${cls}" data-act="${act}" aria-label="${label}">${inner}</button>`;
-const ring = (r) => `<svg class="h-rg" viewBox="0 0 50 50" aria-hidden="true"><circle class="h-tr" cx="25" cy="25" r="${r}" pathLength="100" stroke-dasharray="47.4 2.6" stroke-dashoffset="-1.3"/><circle class="h-pg" cx="25" cy="25" r="${r}" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/></svg>`;
+// The ring of a button is a thin stroke the CSS draws; this arc only shows progress on it (a reload, a gadget's charge).
+const ring = (r) => `<svg class="h-rg" viewBox="0 0 50 50" aria-hidden="true"><circle class="h-pg" cx="25" cy="25" r="${r}" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/></svg>`;
+const word = (t) => `<span class="h-wd">${t}</span>`;
 
 function tplFx() {
   const arc = '<svg viewBox="0 0 120 34" aria-hidden="true"><path d="M2 32Q60-12 118 32Q60 10 2 32z"/><path class="h-core" d="M30 15.5Q60 3 90 15.5Q60 8 30 15.5z"/></svg>';
@@ -133,6 +135,7 @@ function tplDash() {
     + '<div class="h-hpb"><i class="h-trail" id="hudHpTrail"></i><i class="h-fill" id="hudHpFill"></i><i class="h-flash" id="hudHpFlash"></i>' + ic('plus', 'h-heal') + '</div></div>'
     + `<span class="h-en">${ic('bolt')}<span id="hudEnergyN">0</span></span><div class="h-cells" id="hudEnergy">${'<i></i>'.repeat(RULES.energyMax)}</div></div>`
     + `<div class="h-ammo" id="hudAmmo" data-block="ammo" data-act="swap" role="button" aria-label="Swap blaster">${ic('pulse', 'h-gun')}<div class="h-mag"><b id="hudMag">0</b><span id="hudMagMax">/0</span></div>`
+    + `<div class="h-tks" id="hudTicks">${'<i></i>'.repeat(TICKS)}</div>`
     + `<i class="h-mkt" id="hudMarkTag"></i><span class="h-wn"><span id="hudWeapon"></span><i class="h-mk" id="hudMark"></i></span><span class="h-alt">${ic('swapar', 'h-sw')}${ic('scatter')}<span id="hudAltMag">0</span></span><i class="h-rbar" id="hudAmmoBar"></i></div></div>`;
 }
 function tplControls() {
@@ -140,14 +143,14 @@ function tplControls() {
   GADGET_IDS.forEach((id, i) => {
     const g = GADGETS[id];
     gadgets += btn('g:' + id, `h-btn h-gad h-g-${id} h-s${GAD_SIDE[id]}`, `${g.name}, ${g.cost} energy`,
-      `${ring(23.9)}${ic(id)}<span class="h-cost">${g.cost}</span><kbd class="h-key">${i + 1}</kbd>`).replace('<button ', `<button style="--i:${GADGET_IDS.length - 1 - i}" `);
+      `${ring(24.2)}${ic(id)}<span class="h-cost">${g.cost}</span><kbd class="h-key">${i + 1}</kbd>`).replace('<button ', `<button style="--i:${GADGET_IDS.length - 1 - i}" `);
   });
   const key = (k, t) => `<span><kbd>${k}</kbd>${t}</span>`;
   return '<div id="stickZone"><i class="h-hint"></i></div>'
-    + btn('fire', 'h-btn h-fire h-sa', 'Fire', `${ring(24.1)}<i class="h-core"></i>${ic('fire')}`)
-    + btn('ads', 'h-btn h-ads h-sa', 'Scope', ring(23.9) + ic('ads'))
-    + btn('reload', 'h-btn h-reload h-sa', 'Reload', ring(23.9) + ic('reload'))
-    + btn('swap', 'h-btn h-swap h-sa', 'Swap blaster', ring(23.9) + ic('swapar', 'h-ar') + ic('scatter', 'h-gl'))
+    + btn('fire', 'h-btn h-fire h-sa', 'Fire', `<i class="h-tp"></i>${word('Fire')}`)       // .h-tp: the small disc under the thumb
+    + btn('ads', 'h-btn h-ads h-sa', 'Scope', word('Scope'))
+    + btn('reload', 'h-btn h-reload h-sa', 'Reload', ring(24.2) + ic('reload'))
+    + btn('swap', 'h-btn h-swap h-sa', 'Swap blaster', ic('swapar', 'h-ar') + ic('scatter', 'h-gl'))
     + gadgets
     + `<div class="h-keys h-k1" data-block="keys">${key('WASD', 'Move')}${key('Tab', 'Scores')}${key('Esc', 'Pause')}</div>`
     + `<div class="h-keys h-k2" data-block="keys2">${key('LMB', 'Fire')}${key('RMB', 'Aim')}${key('R', 'Reload')}${key('Q', 'Swap')}</div>`;
@@ -185,7 +188,7 @@ function freshState() {
     slowAt: 0, radarAt: 0, sightAt: 0, tapeYaw: 999,
     gap: -1, tk: -1, scope: -1, scopeM: -2, scopeX: '',
     hp: -1, trail: 0, trailQ: -1, trailHold: 0, shield: -1, energy: -1,
-    weapon: '', gun: null, boostAt: 0, alt: '', mag: -1, altMag: -1, reload: -2,
+    weapon: '', gun: null, boostAt: 0, alt: '', mag: -1, altMag: -1, reload: -2, low: false, tkN: 0, hpLv: -1, rows: -1, feedCap: FEED,
     blindFrom: 0, blindUntil: 0, blind: -1,
     tgtId: null, tgtHp: -1, tgtM: -1, confirmUntil: 0,
     promptKind: '', needUntil: 0, needTxt: '', sightN: 0, sightAt: -9, sightUntil: 0, sightQuiet: 0,
@@ -253,10 +256,10 @@ function collect() {
     chips: all('.h-chip').map((node) => ({ node, txt: node.querySelector('span') })),
     feed: all('.h-kl').map((node) => { const nm = node.querySelectorAll('.h-nm'), gl = node.querySelector('.h-gl'); return { node, a: nm[0], v: nm[1], gl, use: useOf(gl) }; }),
     boardBtn: q('.h-sys [data-act="board"]'), fire: q('[data-act="fire"]'), ads: q('[data-act="ads"]'), reloadBtn: q('[data-act="reload"]'),
-    reloadArc: q('[data-act="reload"] .h-pg'), swapUse: useOf(q('[data-act="swap"] .h-gl')), stick: $('stickZone'),
+    reloadArc: q('[data-act="reload"] .h-pg'), swapUse: useOf(q('[data-act="swap"] .h-gl')), stick: $('stickZone'), thumb: q('.h-fire .h-tp'),
     vitals: $('hudVitals'), hp: $('hudHp'), hpFill: $('hudHpFill'), hpTrail: $('hudHpTrail'), hpFlash: $('hudHpFlash'), shield: $('hudShield'), shieldN: $('hudShieldN'),
     energyN: $('hudEnergyN'), cells: all('#hudEnergy i'),
-    ammo: $('hudAmmo'), gunUse: useOf(q('#hudAmmo .h-gun')), mag: $('hudMag'), magMax: $('hudMagMax'), weapon: $('hudWeapon'), mark: $('hudMark'), markTag: $('hudMarkTag'), altUse: useOf(q('#hudAmmo .h-alt')), altMag: $('hudAltMag'), ammoBar: $('hudAmmoBar'),
+    ammo: $('hudAmmo'), gunUse: useOf(q('#hudAmmo .h-gun')), mag: $('hudMag'), magMax: $('hudMagMax'), weapon: $('hudWeapon'), mark: $('hudMark'), markTag: $('hudMarkTag'), altUse: useOf(q('#hudAmmo .h-alt .h-ic:not(.h-sw)')), altMag: $('hudAltMag'), ammoBar: $('hudAmmoBar'), ticks: all('#hudTicks i'),
     respawn: $('hudRespawn'), rsLab: $('hudRsLab'), rsBy: $('hudRsBy'), rsHow: $('hudRsHow'), rsGl: q('#hudRespawn .h-gl'), rsUse: useOf(q('#hudRespawn .h-gl')), rsN: $('hudRsN'), rsBar: $('hudRsBar'),
     count: $('hudCount'), countN: q('#hudCount b'), briefB: q('#hudBrief b'), briefT: q('#hudBrief span'), briefE: q('#hudBrief em'),
     board: $('hudBoard'), bdTitle: q('.h-bd-head b'), bdSub: q('.h-bd-head span'), bdClock: q('.h-bd-head i'), bdFoot: q('.h-bd-foot'),
@@ -277,14 +280,25 @@ function collect() {
 
 function bindPress() {
   const held = new Map();
+  const th = { id: -1, cx: 0, cy: 0, r: 0, x: 0, y: 0 };       // the thumb on Fire: a small disc follows it inside the ring
+  const follow = (e) => {
+    const sx = View.rot ? e.clientY : e.clientX, sy = View.rot ? (window.innerWidth || 1) - e.clientX : e.clientY;      // stage px (View.point, without its object)
+    let dx = sx - th.cx, dy = sy - th.cy;
+    const d = Math.sqrt(dx * dx + dy * dy);
+    if (d > th.r) { dx *= th.r / d; dy *= th.r / d; }
+    dx = Math.round(dx); dy = Math.round(dy);
+    if (dx !== th.x || dy !== th.y) { th.x = dx; th.y = dy; el.thumb.style.transform = 'translate(' + dx + 'px,' + dy + 'px)'; }
+  };
   root.addEventListener('pointerdown', (e) => {
     const b = e.target && e.target.closest ? e.target.closest('[data-act]') : null; if (!b) return;
     held.set(e.pointerId, b); b.classList.add('is-dn');
     const act = b.dataset.act;
     if (act !== 'fire') tapSound();
+    else if (th.id < 0) { th.id = e.pointerId; th.cx = b.offsetLeft + b.offsetWidth / 2; th.cy = b.offsetTop + b.offsetHeight / 2; th.r = b.offsetWidth * 0.33; th.x = th.y = 1e4; follow(e); }
     if (act.charCodeAt(1) === 58) pressGadget(gadById[act.slice(2)]);
   }, { passive: true });
-  const up = (e) => { const b = held.get(e.pointerId); if (b) { b.classList.remove('is-dn'); held.delete(e.pointerId); } };
+  const up = (e) => { const b = held.get(e.pointerId); if (b) { b.classList.remove('is-dn'); held.delete(e.pointerId); } if (e.pointerId === th.id) th.id = -1; };
+  window.addEventListener('pointermove', (e) => { if (e.pointerId === th.id) follow(e); }, { passive: true });
   window.addEventListener('pointerup', up, { passive: true });
   window.addEventListener('pointercancel', up, { passive: true });
 }
@@ -555,22 +569,22 @@ function layout() {
   if (!root.offsetWidth) return;                 // not displayed yet: measure on a later frame
   S.layout = false;
   const f = clamp(View.h * 0.002564, 1, 1.22), W = View.w, locked = root.classList.contains('locked');
-  const a = gadById.nade.btn, m = gadById.shield.btn, simple = root.classList.contains('simple'), rb = el.reloadBtn;
-  // free channel in the middle: between the two gear clusters, or (simple screen) what the reload button leaves, mirrored
-  const channel = simple ? W - 2 * (Math.min(rb.offsetLeft, W - rb.offsetLeft - rb.offsetWidth) + rb.offsetWidth)
-    : Math.max(a.offsetLeft, m.offsetLeft) - Math.min(a.offsetLeft + a.offsetWidth, m.offsetLeft + m.offsetWidth);
-  flag(root, 'slim', !locked && channel < 302 * f + 20);
-  const cb = el.chipsBox, side = root.classList.contains('lefty') ? W - cb.offsetLeft - cb.offsetWidth : cb.offsetLeft;
-  const avail = Math.floor((W - el.score.offsetWidth) / 2 - side - 6);      // chips end where the score plate starts
+  const a = gadById.nade.btn, m = gadById.shield.btn, simple = root.classList.contains('simple');
+  // pro screen: the free channel in the middle, between the two gear clusters, decides which dashboard fits
+  const channel = Math.max(a.offsetLeft, m.offsetLeft) - Math.min(a.offsetLeft + a.offsetWidth, m.offsetLeft + m.offsetWidth);
+  flag(root, 'slim', !simple && !locked && channel < 302 * f + 20);
+  const cb = el.chipsBox, side = simple !== root.classList.contains('lefty') ? W - cb.offsetLeft - cb.offsetWidth : cb.offsetLeft;      // its distance from its own edge
+  // chips end where the score block starts; on the simple screen they stand in the far top corner and end at the pills of the top centre
+  const avail = Math.floor(simple ? W / 2 - 112 * f - side : (W - el.score.offsetWidth) / 2 - side - 6);
   S.short = avail < 122 * f;
   flag(root, 'short', S.short); flag(cb, 'is-off', avail < 56 * f);
   if (avail !== S.chipW) { S.chipW = avail; cb.style.maxWidth = Math.max(0, avail) + 'px'; }
   flag(root, 'tight', !locked && el.toast.offsetTop < el.alert.offsetTop + el.alert.offsetHeight + 2);
   const sg = gadById[SIMPLE_GADGET].btn, sk = sg.querySelector('.h-key');   // its key: G on the simple screen, its number among the pro gear
   put(sk, simple ? 'G' : String(GADGET_IDS.indexOf(SIMPLE_GADGET) + 1));
-  // the feed ends above the highest button on its side
-  const room = locked ? 1e4 : (simple ? (sg.offsetWidth ? Math.min(el.fire.offsetTop, sg.offsetTop) : el.fire.offsetTop) : gadById.strike.btn.offsetTop) - el.feedBox.offsetTop - 4;
-  S.feedMax = clamp(Math.floor((room + 2) / (17 * f + 2)), 2, FEED);
+  // the feed ends above the highest button on its side; on the simple screen it shares the notes corner with the chips (tickChips)
+  const room = locked ? 1e4 : gadById.strike.btn.offsetTop - el.feedBox.offsetTop - 4;
+  S.feedCap = simple ? NOTE_ROWS : clamp(Math.floor((room + 2) / (17 * f + 2)), 2, FEED); S.feedMax = S.feedCap; S.rows = -1;
   S.slowAt = 0;
   const dpr = Math.min(2, window.devicePixelRatio || 1);
   fit(el.radarCv, dpr); fit(el.tapeCv, dpr);
@@ -620,7 +634,9 @@ function tickVitals(s, dt, now) {
   if (hp !== S.hp) {
     if (S.hp >= 0 && hp < S.hp) { S.trailHold = now + 0.45; play(el.hpFlash, KF.flash, 260); } else S.trail = hp;
     S.hp = hp; el.hp.textContent = hp;
-    el.hpFill.style.transform = 'scaleX(' + Math.min(1, hp / RULES.hp) + ')';
+    const share = Math.min(1, hp / RULES.hp), lv = share >= HP_STEPS[0] ? 0 : share >= HP_STEPS[1] ? 1 : share >= HP_STEPS[2] ? 2 : 3;
+    el.hpFill.style.setProperty('--k', share);              // the bar lies (pro) or stands (simple): the CSS picks the axis
+    if (lv !== S.hpLv) { S.hpLv = lv; attr(el.vitals, 'data-lv', lv + ''); }       // white, amber, orange, red
     const low = hp > 0 && hp < 35;
     flag(el.vitals, 'is-low', low);
     el.low.style.opacity = low ? (0.5 + 0.5 * (35 - hp) / 35).toFixed(2) : 0;
@@ -628,12 +644,12 @@ function tickVitals(s, dt, now) {
   }
   if (S.trail > hp && now > S.trailHold) S.trail = Math.max(hp, S.trail - 75 * dt);
   const tq = Math.round(Math.min(RULES.hp, Math.max(S.trail, hp)) * 2);
-  if (tq !== S.trailQ) { S.trailQ = tq; el.hpTrail.style.transform = 'scaleX(' + tq / (2 * RULES.hp) + ')'; }
+  if (tq !== S.trailQ) { S.trailQ = tq; el.hpTrail.style.setProperty('--k', tq / (2 * RULES.hp)); }
   flag(el.vitals, 'is-heal', !!s.healing && !!s.alive);
   const sh = Math.max(0, Math.round(s.shield || 0));
   if (sh !== S.shield) {
     S.shield = sh; flag(el.vitals, 'is-sh', sh > 0);
-    if (sh > 0) { el.shieldN.textContent = '+' + sh; el.shield.style.transform = 'scaleX(' + Math.min(1, sh / RULES.hp) + ')'; }
+    if (sh > 0) { el.shieldN.textContent = '+' + sh; el.shield.style.setProperty('--k', Math.min(1, sh / RULES.hp)); }
   }
   const en = clamp(Math.floor(s.energy || 0), 0, RULES.energyMax);
   if (en !== S.energy) {
@@ -646,17 +662,24 @@ function tickAmmo(s, w, now) {
     const first = !S.weapon; S.weapon = w.id; S.mag = -1;
     use(el.gunUse, w.id);
     if (!first) play(el.ammo, KF.swap, 200);
+    // the simple screen does not carry the blaster's name: a short pill says it when the blaster in hand changes
+    if (!first && !(G.cfg && G.cfg.controls === 'pro')) { const g = gunOf(s); toast(w.id, '', g.mk > 1 ? w.name + ' ' + MARKS[g.mk].name : w.name, ''); }
   }
   const gun = gunOf(s);                                   // the blaster in hand with its upgrade mark (shared, frozen)
   if (gun !== S.gun) {
     S.gun = gun; S.mag = -1;
     const mk = gun.mk > 1 ? MARKS[gun.mk].name : '';     // "Pulse Rifle Mk II": a tag by the glyph, or after the name on the slim plate
     put(el.weapon, w.name); put(el.mark, mk ? ' ' + mk : ''); put(el.markTag, mk); flag(el.ammo, 'is-mk', !!mk); put(el.magMax, '/' + gun.mag);
+    S.tkN = Math.min(TICKS, gun.mag);                     // the gauge: a tick a round, a bigger magazine shares the thirty
+    for (let i = 0; i < TICKS; i++) flag(el.ticks[i], 'is-off', i >= S.tkN);
   }
   const mag = Math.max(0, (s.ammo && s.ammo[w.id]) | 0);
   if (mag !== S.mag) {
     S.mag = mag; el.mag.textContent = mag;
-    flag(el.ammo, 'is-low', mag > 0 && mag <= Math.ceil(gun.mag * 0.25)); flag(el.ammo, 'is-empty', mag === 0);
+    S.low = mag > 0 && mag <= Math.ceil(gun.mag * 0.25);
+    flag(el.ammo, 'is-low', S.low); flag(el.ammo, 'is-empty', mag === 0);
+    const lit = Math.min(S.tkN, Math.ceil(mag * S.tkN / Math.max(1, gun.mag)));
+    for (let i = 0; i < S.tkN; i++) flag(el.ticks[i], 'is-on', i < lit);      // a shot: one class changes, the rest are compares
   }
   const slots = s.slots || [], alt = slots[0] === w.id ? slots[1] : slots[0];
   if (alt !== S.alt) { S.alt = alt; S.altMag = -1; if (alt) { use(el.altUse, srcIcon(alt)); use(el.swapUse, srcIcon(alt)); } }
@@ -757,10 +780,12 @@ function tickAlert(s, now) {
 }
 function tickPrompt(s, now) {
   let kind = '';
-  if (S.alertIdx < 0 && s.alive && G.phase === 'play') kind = now < S.needUntil ? 'energy' : S.mag === 0 && S.reload < 0 ? 'reload' : now < S.sightUntil ? 'sight' : '';
+  // under the centre dot, one word at a time: the empty magazine in red, then why a pull did nothing, then the low magazine in white
+  if (S.alertIdx < 0 && s.alive && G.phase === 'play') kind = now < S.needUntil ? 'energy' : S.mag === 0 && S.reload < 0 ? 'reload' : now < S.sightUntil ? 'sight' : S.low && S.reload < 0 ? 'low' : '';
   if (kind === S.promptKind) return;
-  S.promptKind = kind; flag(el.prompt, 'is-on', !!kind);
+  S.promptKind = kind; flag(el.prompt, 'is-on', !!kind); attr(el.prompt, 'data-k', kind);
   if (kind === 'reload') { put(el.promptKey, 'R'); put(el.promptTxt, 'Reload'); }
+  if (kind === 'low') { put(el.promptKey, ''); put(el.promptTxt, 'Low ammo'); }
   if (kind === 'energy') { put(el.promptKey, ''); put(el.promptTxt, S.needTxt); }
   if (kind === 'sight') { put(el.promptKey, ''); put(el.promptTxt, G.pose && G.pose.dark ? 'Too dark to see players' : 'No player in your sights'); }
 }
@@ -768,7 +793,7 @@ function tickToast(now) {
   if (!S.qLen || now < S.toastAt + 0.9) return;
   if ((S.alertIdx >= 0 || S.promptKind || (S.downAt && !S.watch)) && root.classList.contains('tight')) return;      // short stage: the warning line or the card owns that strip
   const t = queue[S.qHead]; S.qHead = (S.qHead + 1) % QUEUE; S.qLen--;
-  use(el.toastUse, t.icon); put(el.toastVal, t.val); put(el.toastTxt, t.text); put(el.toastMore, t.more); flag(el.toast, 'is-cash', t.icon === 'cash');
+  use(el.toastUse, t.icon); put(el.toastVal, t.val); put(el.toastTxt, t.text); put(el.toastMore, t.more); flag(el.toast, 'is-cash', t.icon === 'cash'); flag(el.toast, 'is-gun', !!WEAPONS[t.icon]);
   S.toastAt = now; play(el.toast, KF.line, 2100, 'linear');
 }
 
@@ -938,13 +963,16 @@ function scoreTeam(m, zone) {
 function scoreHorde(s) {
   const w = G.ents && G.ents.wave, rest = !!w && w.next > 0, lives = s.lives | 0;
   put(el.wave, w ? w.n | 0 : 1);
-  put(el.leftLab, rest ? 'Next wave' : 'Drones'); put(el.left, w ? (rest ? Math.ceil(w.next) + ' s' : w.left | 0) : 0);
+  put(el.leftLab, rest ? (G.cfg && G.cfg.controls === 'pro' ? 'Next wave' : 'Next') : 'Drones'); put(el.left, w ? (rest ? Math.ceil(w.next) + ' s' : w.left | 0) : 0);
   for (let i = 0; i < el.lives.length; i++) flag(el.lives[i], 'is-on', i < lives);
   put(el.cap, 'Last stand');
 }
 function tickChips(s) {
   const ar = G.world === 'ar', cfg = G.cfg || {}, inp = G.input || {}, pose = G.pose || {};
-  S.chipMax = !S.perkN ? CHIPS : cfg.controls === 'pro' ? 4 : ar ? CHIPS : S.perkN > 2 ? 1 : 2;      // upgrade chips share the column down to the Scope button: the least urgent notes make room
+  const simple = cfg.controls !== 'pro', perkRows = !S.perkN ? 0 : S.perkN > 2 ? 2 : 1;
+  // pro: upgrade chips share the column with the notes. Simple: the notes corner holds NOTE_ROWS lines in all - upgrades, then
+  // what needs attention, then the newest tags - so that it ends above the ammo read-out.
+  S.chipMax = simple ? NOTE_ROWS - perkRows : !S.perkN ? CHIPS : 4;
   const sh = S.short, level = G.role === 'solo' && G.set.mode !== 'horde' ? BOT_LEVELS[G.set.botLevel] : null;
   let n = 0;
   if (G.net && G.net.status === 'reconnecting') chip(n++, sh ? 'No link' : 'Reconnecting', 'warn');
@@ -962,6 +990,9 @@ function tickChips(s) {
   if (pro && S.drones) chip(n++, level && !sh ? 'Drones · ' + level.name : 'Drones', '');
   if (pro && cfg.aimAssist && inp.touch && (!ar || S.drones)) chip(n++, sh ? 'Assist' : 'Aim assist', 'ok');
   for (let i = Math.min(n, S.chipMax); i < CHIPS; i++) flag(el.chips[i].node, 'is-on', false);
+  if (!simple) { S.feedMax = S.feedCap; return; }
+  const rows = Math.min(n, S.chipMax) + perkRows;
+  if (rows !== S.rows) { S.rows = rows; root.style.setProperty('--rows', rows); S.feedMax = Math.max(0, NOTE_ROWS - rows); }
 }
 /** Upgrades the squad owns (Last Stand): a chip each, with how often it was taken. */
 function tickPerks() {
@@ -1048,7 +1079,7 @@ function drawRadar(s, now) {
   rd.g = g; rd.c = c; rd.R = R; rd.d = d; rd.k = (R - 4 * d) / (ar ? AR_RANGE : SIM_RANGE); rd.sn = Math.sin(yaw); rd.cs = Math.cos(yaw);
   g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, W, W);
   g.save(); g.beginPath(); g.arc(c, c, R, 0, TAU); g.clip();
-  g.fillStyle = 'rgba(9,12,10,.8)'; g.fillRect(0, 0, W, W);
+  g.fillStyle = 'rgba(6,8,7,.3)'; g.fillRect(0, 0, W, W);
   g.translate(c, c); g.rotate(-yaw); g.scale(rd.k, rd.k); g.translate(-s.x, -s.z);
   if (!ar) g.drawImage(yardMap(), ARENA.minX - 1, ARENA.minZ - 1, ARENA.w + 2, ARENA.d + 2);
   const z = G.ents && G.ents.zone, zc = z ? (z.contested ? WARN : z.owner && TEAM[z.owner] ? TEAM[z.owner].hex : INK) : INK;
@@ -1065,8 +1096,8 @@ function drawRadar(s, now) {
   if (z) { place(z.x - s.x, z.z - s.z); if (rd.out) { g.fillStyle = zc; diamond(g, rd.bx, rd.by, 4 * d); g.fill(); } }
   radarEnts(s, now); radarPlayers(s, now, ar);
   g.restore();
-  g.lineWidth = 3.5 * d; g.strokeStyle = 'rgba(0,0,0,.45)'; g.beginPath(); g.arc(c, c, R, 0, TAU); g.stroke();
-  g.lineWidth = 1.5 * d; g.strokeStyle = 'rgba(233,238,228,.5)'; g.beginPath(); g.arc(c, c, R, 0, TAU); g.stroke();
+  g.lineWidth = 3 * d; g.strokeStyle = 'rgba(0,0,0,.25)'; g.beginPath(); g.arc(c, c, R, 0, TAU); g.stroke();
+  g.lineWidth = 1.5 * d; g.strokeStyle = 'rgba(255,255,255,.85)'; g.beginPath(); g.arc(c, c, R, 0, TAU); g.stroke();
   radarRose(ar);
   g.fillStyle = INK; g.strokeStyle = 'rgba(0,0,0,.75)'; g.lineWidth = d;
   g.beginPath(); g.moveTo(c, c - 6 * d); g.lineTo(c + 4.4 * d, c + 4.6 * d); g.lineTo(c, c + 2.2 * d); g.lineTo(c - 4.4 * d, c + 4.6 * d); g.closePath(); g.fill(); g.stroke();
@@ -1078,7 +1109,7 @@ function radarRose(ar) {
     if (i && !ar) break;
     const sn = i === 0 ? rd.sn : i === 1 ? -rd.cs : i === 2 ? -rd.sn : rd.cs, cs = i === 0 ? rd.cs : i === 1 ? rd.sn : i === 2 ? -rd.cs : -rd.sn;
     const x = c - sn * r, y = c - cs * r;
-    g.fillStyle = 'rgba(9,12,10,.85)'; g.beginPath(); g.arc(x, y, 6 * d, 0, TAU); g.fill();
+    g.fillStyle = 'rgba(6,8,7,.55)'; g.beginPath(); g.arc(x, y, 6 * d, 0, TAU); g.fill();
     g.fillStyle = i ? 'rgba(233,238,228,.75)' : HOT; g.fillText(i === 0 ? 'N' : i === 1 ? 'E' : i === 2 ? 'S' : 'W', x, y + 0.5 * d);
   }
 }
@@ -1121,7 +1152,7 @@ function drawCompass(s) {
   S.tapeYaw = yq;
   const cv = el.tapeCv, g = el.tapeG, W = cv.width, H = cv.height; if (!g || W < 16) return;
   const d = cv._dpr || 1, ppd = W / 116, mid = W / 2, yaw = s.yaw;
-  g.clearRect(0, 0, W, H); g.fillStyle = 'rgba(9,12,10,.6)'; g.fillRect(0, 0, W, H);
+  g.clearRect(0, 0, W, H); g.fillStyle = 'rgba(6,8,7,.22)'; g.fillRect(0, 0, W, H);
   g.font = S.tapeFont; g.textAlign = 'center'; g.textBaseline = 'middle';
   for (let a = Math.ceil((yaw - 60) / 15) * 15; a <= yaw + 60; a += 15) {
     const x = Math.round(mid + (a - yaw) * ppd), m = ((a % 360) + 360) % 360;

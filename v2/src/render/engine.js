@@ -3,6 +3,7 @@
 import { EYE, WEAPONS, END_MOMENT } from '../core/const.js';
 import { clamp, lerp, damp, DEG } from '../core/util.js';
 import { ray as castRay } from '../core/arena.js';
+import { Vision } from '../client/vision.js';
 
 const FOV_HIP = 62, FOV_VIEW = 50, FOV_MENU = 46, NEAR = 0.12, FAR = 1500;
 const FOG_DENSITY = 0.0105;
@@ -52,6 +53,46 @@ function makeGovernor(lo, hi, start, frozen, maxFails = 3) {
       this.tier++; this.settle(now, 1.5); return true;
     },
   };
+}
+
+// ---------------------------------------------------------------- light from the camera picture (SPEC 13.20) ----
+// What is drawn over the camera picture is lit like the room the picture shows. About once a second Vision.tone() gives
+// the mean brightness and colour of the picture (8 x 8 px, four numbers); lightFor() turns them into a light and
+// lightStep() moves the light there over about a second, so nothing flickers. On the range the light is neutral.
+const CAM_MIN = 0.35, CAM_MAX = 1.6;   // a dark room .. sunlight; 1 = neutral (a picture that averages mid-grey)
+const CAM_TAU = 0.6;                   // seconds: about four fifths of the way to a new sample after one second
+const CAM_TINT = 0.5;                  // how much of the picture's colour cast the light takes on
+const CAM_EXPO = 0.4;                  // share of `level` (as an exponent) applied as exposure; the rest goes to the lamps
+const BASE = { exposure: 1.05, hemi: 0.8, key: 1.15, vHemi: 0.85, vKey: 1.1 };
+/** The light everything over the camera picture is lit with. One object for good: read it, never replace it.
+ *  level: 1 neutral, CAM_MIN in a dark room .. CAM_MAX in sunlight; r, g, b: a gentle tint around 1. */
+const CAM = { level: 1, r: 1, g: 1, b: 1 }, CAM_TO = { level: 1, r: 1, g: 1, b: 1 };
+/** Camera sample -> light. luma, r, g, b = means of the picture (0..255, as displayed). Pure; writes and returns out. */
+function lightFor(luma, r, g, b, out) {
+  out.level = 1; out.r = 1; out.g = 1; out.b = 1;
+  if (!(luma >= 0) || !(luma <= 255)) return out;
+  const lin = Math.pow(luma / 255, 2.2);                              // about linear light; 0.18 is a mid-grey picture
+  out.level = clamp(Math.round(Math.cbrt(lin / 0.18) * 1000) / 1000, CAM_MIN, CAM_MAX);
+  const u = clamp((luma - 10) / 35, 0, 1), k = CAM_TINT * u * u * (3 - 2 * u);   // a black picture has only colour noise
+  if (!(k > 0) || !(r >= 0 && g >= 0 && b >= 0)) return out;
+  let tr = clamp(1 + k * (r / luma - 1), 0.8, 1.2), tg = clamp(1 + k * (g / luma - 1), 0.8, 1.2), tb = clamp(1 + k * (b / luma - 1), 0.8, 1.2);
+  for (let i = 0; i < 3; i++) {                                       // a tint changes the colour, not how bright things are
+    const y = 0.2126 * tr + 0.7152 * tg + 0.0722 * tb;
+    tr = clamp(tr / y, 0.8, 1.2); tg = clamp(tg / y, 0.8, 1.2); tb = clamp(tb / y, 0.8, 1.2);
+  }
+  out.r = tr; out.g = tg; out.b = tb;
+  return out;
+}
+/** The lamps' share of a light level; the exposure carries the rest, so lamps x exposure = level. Whatever a module
+ *  lights by itself over the camera picture (what its materials mirror, lamps of its own) takes this share and then
+ *  comes out at the room's level like everything the Engine's lamps light. 1 for anything that is not a level. Pure. */
+function lampShare(level) { return typeof level === 'number' && level > 0 && level < Infinity ? Math.pow(level, 1 - CAM_EXPO) : 1; }
+/** One frame of smoothing (dt seconds): cur moves towards target, frame rate independent, never past it. Pure. */
+function lightStep(cur, target, dt) {
+  if (!(dt > 0)) return cur;
+  const k = 1 - Math.exp(-dt / CAM_TAU);
+  cur.level += (target.level - cur.level) * k; cur.r += (target.r - cur.r) * k; cur.g += (target.g - cur.g) * k; cur.b += (target.b - cur.b) * k;
+  return cur;
 }
 
 // ---------------------------------------------------------------- menu flight ----
@@ -141,6 +182,7 @@ const S = {            // private engine state
   flightT: 0, flightFixed: false, trauma: 0, wasAlive: true, downAt: 0, downYaw: 0, downMax: 2.8,
   matchAt: -9, wasMatch: false, fog: null, sky: null, stars: null, hemi: null, key: null,
   viewPool: null, pool: [0, 0, 0], shadowMode: '', mobile: false, pose: [0, 0, 0, 0, 0, 0],
+  vHemi: null, vKey: null, tints: null, camHave: false, camN: -1, camPin: false, lit: [0, 0, 0, 0],
 };
 let R = null, T = null, V3 = null;
 
@@ -370,6 +412,33 @@ function updateViewLight(dt) {
   S.viewPool.intensity = damp(S.viewPool.intensity, clamp(lum * 0.55, 0, 1.25), 6, dt);
 }
 
+/** Follow the camera picture (real world) or go back to neutral (range). dt = real seconds since the last frame. */
+function updateCamLight(dt) {
+  if (!R.isAR) {
+    if (S.camHave || CAM.level !== 1) { S.camHave = false; S.camN = -1; lightFor(NaN, 0, 0, 0, CAM_TO); lightFor(NaN, 0, 0, 0, CAM); }
+  } else {
+    const t = S.camPin ? null : Vision.tone(S.ctx.dom && S.ctx.dom.cam);
+    if (t && t.n !== S.camN) { S.camN = t.n; lightFor(t.luma, t.r, t.g, t.b, CAM_TO); }
+    if (t || S.camPin) {
+      if (S.camHave) lightStep(CAM, CAM_TO, dt);
+      else { S.camHave = true; CAM.level = CAM_TO.level; CAM.r = CAM_TO.r; CAM.g = CAM_TO.g; CAM.b = CAM_TO.b; }   // the first look at a room is not faded in
+    }
+  }
+  applyCamLight();
+}
+/** Put CAM on the lamps of both layers and on the exposure. Lit colour = lamps x exposure = level; whatever glows by
+ *  itself or mirrors the environment map only sees the exposure share, so visors and strips stay readable in the dark. */
+function applyCamLight() {
+  const l = S.lit;
+  if (l[0] === CAM.level && l[1] === CAM.r && l[2] === CAM.g && l[3] === CAM.b) return;
+  l[0] = CAM.level; l[1] = CAM.r; l[2] = CAM.g; l[3] = CAM.b;
+  const lamps = lampShare(CAM.level), expo = CAM.level / lamps;
+  R.renderer.toneMappingExposure = BASE.exposure * expo;
+  S.hemi.intensity = BASE.hemi * lamps; S.key.intensity = BASE.key * lamps;
+  S.vHemi.intensity = BASE.vHemi * lamps; S.vKey.intensity = BASE.vKey * lamps;
+  for (let i = 0; i < S.tints.length; i += 2) { const c = S.tints[i], b = S.tints[i + 1]; c.setRGB(b.r * CAM.r, b.g * CAM.g, b.b * CAM.b); }
+}
+
 function onLost(e) { e.preventDefault(); S.lost = true; }
 /** three.js rebuilds its GL state on restore (new shadow map, info and background objects), so every renderer
  *  setting that lives on those objects is applied again, and the environment map is rendered afresh. */
@@ -379,6 +448,7 @@ function onRestored() {
     const r = R.renderer;
     r.shadowMap.enabled = true; r.shadowMap.type = T.PCFSoftShadowMap; r.info.autoReset = false;
     r.setClearColor(SKY.fog, R.isAR ? 0 : 1);
+    S.lit[0] = -1; applyCamLight();                                   // the exposure lives on the renderer
     if (S.key.shadow.map) { S.key.shadow.map.dispose(); S.key.shadow.map = null; }
     const old = R.env, rt = buildEnv();
     if (old) {                                                        // keep R.env's identity: other modules hold it
@@ -420,8 +490,8 @@ export const Engine = {
     S.fog = new T.FogExp2(SKY.fog, FOG_DENSITY); scene.fog = S.fog;
 
     // Standard lighting (SPEC 6.7): cool hemisphere fill + one warm key from high north-west.
-    S.hemi = new T.HemisphereLight(0x6f7fa8, 0x3a2f28, 0.8); scene.add(S.hemi);
-    S.key = new T.DirectionalLight(0xffd9a8, 1.15);
+    S.hemi = new T.HemisphereLight(0x6f7fa8, 0x3a2f28, BASE.hemi); scene.add(S.hemi);
+    S.key = new T.DirectionalLight(0xffd9a8, BASE.key);
     S.key.position.set(KEY_DIR[0] * 100, KEY_DIR[1] * 100, KEY_DIR[2] * 100);
     S.key.shadow.mapSize.set(S.mobile ? 1536 : 2048, S.mobile ? 1536 : 2048);
     S.key.shadow.bias = -0.0004; S.key.shadow.normalBias = 0.035;
@@ -431,12 +501,16 @@ export const Engine = {
     LU[0] = KEY_DIR[1] * LR[2]; LU[1] = KEY_DIR[2] * LR[0] - KEY_DIR[0] * LR[2]; LU[2] = -KEY_DIR[1] * LR[0];
 
     // Weapon layer: its own fill + key from the upper left, plus a warm top light driven by the yard's lamp pools.
-    viewScene.add(new T.HemisphereLight(0x8c9bc4, 0x40342c, 0.85));
-    const vKey = new T.DirectionalLight(0xffdcb0, 1.1); vKey.position.set(-1.3, 1.7, 0.9); viewScene.add(vKey);
+    S.vHemi = new T.HemisphereLight(0x8c9bc4, 0x40342c, BASE.vHemi); viewScene.add(S.vHemi);
+    const vKey = S.vKey = new T.DirectionalLight(0xffdcb0, BASE.vKey); vKey.position.set(-1.3, 1.7, 0.9); viewScene.add(vKey);
     S.viewPool = new T.DirectionalLight(0xffa860, 0); S.viewPool.position.set(0.25, 2, -0.5); viewScene.add(S.viewPool);
+    // the lamp colours the camera picture tints (SPEC 13.20), each with its own untinted colour
+    S.tints = [S.hemi.color, S.hemi.groundColor, S.key.color, S.vHemi.color, S.vHemi.groundColor, vKey.color].reduce((a, c) => { a.push(c, c.clone()); return a; }, []);
+    S.lit[0] = 1; S.lit[1] = 1; S.lit[2] = 1; S.lit[3] = 1;
 
     R = this.R = {
       camZoom: 1,                                                       // real world: how far the scope magnifies the camera picture
+      camLight: CAM,                                                    // the room's light, as Engine.camLight (SPEC 13.20)
       THREE: T, renderer, scene, camera, world, viewScene, viewCam, quality: 1, isAR: false, env: null,
       shake(amount) { S.trauma = Math.min(1, S.trauma + Math.max(0, +amount || 0)); },
       toScreen(x, y, z, out) {
@@ -491,6 +565,7 @@ export const Engine = {
     const t = performance.now(), ms = t - S.last; S.last = t;
     if (S.gov.sample(ms, t / 1000)) applyTier(true);
     if (S.camStamp !== now) updateCamera(dt, now);
+    updateCamLight(ms > 0 ? Math.min(ms, 250) / 1000 : 0);
     updateViewLight(dt);
     aimShadow();
     const r = R.renderer;
@@ -505,6 +580,14 @@ export const Engine = {
   /** Pin the menu flight to time t (seconds); pass null to let it run again. */
   flightAt(t) { S.flightFixed = t !== null && t !== undefined; if (S.flightFixed) S.flightT = +t || 0; },
   flightPose, FLIGHT_SECONDS, makeGovernor, KEY_DIR, GLOW_DIR, SKY, TIERS,
+  /** The room's light (SPEC 13.20): { level, r, g, b }, smoothed, neutral on the range. Also R.camLight. Read only. */
+  camLight: CAM, lightFor, lightStep, lampShare,
+  /** Demos and tests without a camera: light the real world as a picture of this mean brightness and colour (0..255)
+   *  would; pass nothing to follow the camera again. Takes effect with the next frame, at once. */
+  pinCamLight(luma, r, g, b) {
+    S.camPin = luma !== undefined && luma !== null; S.camHave = false; S.camN = -1;
+    if (S.camPin) lightFor(+luma, r === undefined ? +luma : +r, g === undefined ? +luma : +g, b === undefined ? +luma : +b, CAM_TO);
+  },
   /** Sky colour (display space, 0..1) for a unit direction — same maths as the shader, without clouds. */
   skyAt(dx, dy, dz, out) {
     const c = (h, i) => ((h >> (16 - 8 * i)) & 255) / 255, mix = (a, b, t) => a + (b - a) * t;

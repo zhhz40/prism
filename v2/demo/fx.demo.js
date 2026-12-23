@@ -602,7 +602,47 @@ function bossNumbers() {
   stepNote = 'numbers on a boss hang beside its shoulder, clear of its head and its card';
 }
 
+/** Room distances (SPEC 13.20): two rigs 3.6 m and 6 m ahead; one shot of every blaster on the near one, a Pulse miss past them. */
+function shotsRoom(t, opts = {}) {
+  reset(opts);
+  const me = opts.ar ? [0, 0] : [FP.x, FP.z], face = opts.ar ? 0 : 90, at = (d, off) => { const a = (face + off) * DEG; return [me[0] + Math.sin(a) * d, me[1] - Math.cos(a) * d]; };
+  place(me[0], me[1], face, -2);
+  fpGun = true; R.muzzle = viewmodelMuzzle;
+  const n = at(3.6, -8), f = at(6, 13), a = addPlayer('b1', n[0], n[1], face + 180, 0), b = addPlayer('b2', f[0], f[1], face + 180, 0);
+  const w = opts.w || 'pulse';
+  let [yaw, pitch] = aim(me[0], me[1], a.x, 1.2, a.z); if (fire('host', w, yaw, pitch, { spread: w === 'scatter' ? 2.2 : 0 }).length) confirm('b1', C.WEAPONS[w].dmg, false, false);
+  [yaw, pitch] = aim(me[0], me[1], b.x, C.HEAD_Y, b.z); if (w === 'pulse') fire('host', 'volt', yaw, pitch, { spread: 0 });
+  fire('b2', 'pulse', U.bearing(b.x, b.z, me[0] + 0.8, me[1]), -4, { spread: 0, noHit: true });
+  tick(t);
+  stepNote = `room distances: ${C.WEAPONS[w].name} on the near rig, the far one fires back  t=${Math.round(t * 1000)} ms`;
+}
+/** A rig going down 7 m away, as it has to read across a yard. */
+function droneDown(t, opts = {}) {
+  reset(opts);
+  const me = opts.ar ? [0, 0] : [FP.x, FP.z], face = opts.ar ? 0 : 90, a = (face + 4) * DEG, d = opts.d || 7;
+  place(me[0], me[1], face, -1);
+  const p = addPlayer('b1', me[0] + Math.sin(a) * d, me[1] - Math.cos(a) * d, face + 180, 0);
+  confirm(p.id, 22, false, true); p.alive = false; dummies.get('b1').visible = false;
+  tick(t);
+  stepNote = `a rig goes down ${d} m away  t=${Math.round(t * 1000)} ms`;
+}
+/** A boss arrives 7 m away, an ordinary rig beside it for scale. */
+function bossIn(t, opts = {}) {
+  reset(opts);
+  const me = opts.ar ? [0, 0] : [FP.x, FP.z], face = opts.ar ? 0 : 90, at = (d, off) => { const a = (face + off) * DEG; return [me[0] + Math.sin(a) * d, me[1] - Math.cos(a) * d]; };
+  place(me[0], me[1], face, 3);
+  const bp = at(7, -6), dp = at(7, 22), boss = addBoss(opts.id || 'mauler', bp[0], bp[1], face + 180), drone = addPlayer('b2', dp[0], dp[1], face + 180, 0);
+  for (const p of [boss, drone]) bus.emit('spawn', { id: p.id, x: p.x, z: p.z, yaw: p.yaw, me: false });
+  tick(t);
+  stepNote = `a boss arrives (left), a rig beside it (right)  t=${Math.round(t * 1000)} ms`;
+}
+
 const STEPS = {
+  shots_room: () => shotsRoom(0.034), shots_room_late: () => shotsRoom(0.1), shots_room_q0: () => shotsRoom(0.034, { q: 0 }), ar_shots_room: () => shotsRoom(0.034, { ar: true }),
+  shots_room_scatter: () => shotsRoom(0.034, { w: 'scatter' }), shots_room_longshot: () => shotsRoom(0.05, { w: 'longshot' }), shots_room_volt: () => shotsRoom(0.034, { w: 'volt' }),
+  drone_down: () => droneDown(0.07), drone_down_mid: () => droneDown(0.25), drone_down_late: () => droneDown(0.7), drone_down_q0: () => droneDown(0.07, { q: 0 }),
+  ar_drone_down: () => droneDown(0.07, { ar: true }), ar_drone_down_mid: () => droneDown(0.25, { ar: true }), ar_drone_down_late: () => droneDown(0.7, { ar: true }),
+  boss_in: () => bossIn(0.4), boss_in_early: () => bossIn(0.15), ar_boss_in: () => bossIn(0.4, { ar: true }),
   atlas,
   boss_down: () => bossDown(0.08), boss_down_mid: () => bossDown(0.5), boss_down_end: () => bossDown(1.05), boss_down_late: () => bossDown(1.4),
   boss_down_q0: () => bossDown(0.08, { q: 0 }), boss_numbers: bossNumbers,

@@ -154,3 +154,9 @@ test('while the second-chance card stands the mouse is never captured; taking it
     Input.setMode('menu');
   } finally { G.chance = null; G.cfg = null; G.paused = false; G.role = null; Input.init(ctx); b.restore(); }
 });
+
+test('the scope is held, not switched: "Tap to scope" is a setting and it is off for a new player (SPEC 13.18)', () => {
+  assert.equal(DEFAULT_CFG.scopeTap, false);
+  assert.equal(DEFAULT_CFG.controls, 'simple');
+  assert.equal(DEFAULT_CFG.nade, true);
+});

@@ -12,6 +12,9 @@
 //                              pass. cut: the top or a side of the box lies on the edge of what the pass looked at, so the
 //                              head or the middle of the person is not where the box says (SPEC 13.10)
 //   Vision.dark                true: the picture is too dark for a "nobody" to mean anything (SPEC 13.13)
+//   Vision.tone(video)         the room's light for the renderer (SPEC 13.20): {luma, r, g, b} means of the picture, 0..255,
+//                              and n, a count of samples; or null. The same 8 x 8 px sample as the too-dark check, about
+//                              once a second; works without the detector. Four numbers are kept, no picture.
 //
 // How it looks: only the middle of the picture matters, so each pass feeds the detector a square cut out around the
 // crosshair — the full height of the view, then a tight cut for people far away, then (when aiming down sights) a
@@ -37,14 +40,17 @@ const LUMA_GAP = 1;       // seconds between two looks at how bright the picture
 const LUMA_N = 8;         // ... on a copy of the cut this many px a side
 const DARK = 38;          // mean brightness (0..255) under which the detector cannot be trusted
 const LIGHT = 52;         // ... and over which it can again
+const TONE_WAIT = 1.5;    // the renderer's light waits this much longer for the detector's own sample before taking one
 
 /** The library is an ES module on a CDN; a computed specifier keeps the bundler from trying to inline it. */
 const load = (file) => import(LIB + '/' + file);
 
 let lib = null, detector = null, loading = null, canvas = null, ctx2d = null, video = null;
 let nextAt = 0, passAt = -9, turn = 0, cycle = 0, hitAt = -9, sinceHit = 0, errors = 0, lastScale = WIDE, wideMissAt = -9;
-let meter = null, meterCtx = null, lumaAt = -9;
+let meter = null, meterCtx = null, lumaAt = -9, toneAt = -9;
 const costs = [], light = { dark: false, run: 0 };
+const tone = { luma: NaN, r: 0, g: 0, b: 0, n: 0 };       // the last sample; n = 0: none yet
+const clockS = () => performance.now() / 1000;
 
 /** "Too dark" from one brightness sample to the next (st = { dark, run }): dark after two samples in a row under DARK,
  *  light again with the first one over LIGHT. In between it stays what it was, so it does not flicker. */
@@ -59,6 +65,15 @@ export function meanLuma(d) {
   let sum = 0; const n = d.length >> 2;
   for (let i = 0; i < d.length; i += 4) sum += 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2];
   return n ? sum / n : NaN;
+}
+
+/** Mean colour and brightness (0..255) of RGBA pixel data -> out {luma, r, g, b}; luma is NaN when there are no pixels. */
+export function meanColor(d, out) {
+  let r = 0, g = 0, b = 0; const n = d.length >> 2;
+  for (let i = 0; i < d.length; i += 4) { r += d[i]; g += d[i + 1]; b += d[i + 2]; }
+  out.r = n ? r / n : 0; out.g = n ? g / n : 0; out.b = n ? b / n : 0;
+  out.luma = n ? 0.2126 * out.r + 0.7152 * out.g + 0.0722 * out.b : NaN;
+  return out;
 }
 
 const V = {
@@ -84,6 +99,15 @@ const V = {
 
   stop() { video = null; V.seen = null; V.box = null; unlit(); if (V.state === 'on') V.state = 'off'; },
 
+  /** The room's light (SPEC 13.20). While the detector is looking, its own once-a-second sample is the answer; when it
+   *  is not (practice against drones never loads it), the picture itself is drawn into the same 8 x 8 px, as rarely.
+   *  `now` (seconds) is for tests. Returns the one `tone` object, or null while there is no sample. */
+  tone(el, now) {
+    const t = now === undefined ? clockS() : now, looking = V.state === 'on' && t - passAt < 2;
+    if (t - toneAt >= LUMA_GAP + (looking ? TONE_WAIT : 0) && el && el.readyState >= 2 && el.videoWidth && !(typeof document !== 'undefined' && document.hidden)) { toneAt = t; gauge(el, false); }
+    return tone.n > 0 ? tone : null;
+  },
+
   update(now, zoom) {
     if (V.force !== null) { V.seen = V.force; return; }
     if (V.state !== 'on' || !detector || !video) { if (V.seen !== null) { V.seen = null; V.box = null; } return; }
@@ -100,7 +124,7 @@ const V = {
     V.ms = performance.now() - t0; V.passes++; passAt = now;
     if (V.passes > 2) { costs.push(V.ms); if (costs.length > 9) costs.shift(); }      // the first passes compile shaders
     if (costs.length >= 6 && median(costs) > V.slowMs) { fail('slow'); return; }
-    if (now - lumaAt >= LUMA_GAP) { lumaAt = now; gauge(); }                          // not part of the pass's cost
+    if (now - lumaAt >= LUMA_GAP) { lumaAt = now; toneAt = now; gauge(canvas, true); }   // not part of the pass's cost
     nextAt = now + Math.min(MAX_GAP, Math.max(MIN_GAP, (V.ms / 1000) / DUTY));
     if (found) {
       // Someone cut off by a tight cut is too big for it: the whole-height cut shows all of them, which is what a plate
@@ -115,15 +139,18 @@ const V = {
 
 function fail(why) { V.state = 'failed'; V.why = why; V.seen = null; V.box = null; unlit(); return 'failed'; }
 function reset() { nextAt = 0; passAt = -9; turn = 0; cycle = 0; hitAt = -9; sinceHit = 0; errors = 0; wideMissAt = -9; costs.length = 0; V.seen = null; V.box = null; V.passes = 0; unlit(); }
-function unlit() { lumaAt = -9; light.dark = false; light.run = 0; V.dark = false; V.luma = null; }
-/** How bright is the cut the detector has just looked at? A tiny copy of it is read back, about once a second. */
-function gauge() {
+function unlit() { lumaAt = -9; toneAt = -9; light.dark = false; light.run = 0; V.dark = false; V.luma = null; tone.n = 0; tone.luma = NaN; }
+/** How bright, and what colour, is the picture? A tiny copy is read back, about once a second: of the cut the detector
+ *  has just looked at (`cut`: that is also the too-dark check), or of the camera picture when no detector is looking.
+ *  Only the four means are kept; the 64 pixels are overwritten by the next sample and never leave this function. */
+function gauge(src, cut) {
   try {
     if (!meter) { meter = document.createElement('canvas'); meter.width = meter.height = LUMA_N; meterCtx = meter.getContext('2d', { alpha: false, willReadFrequently: true }); }
-    meterCtx.drawImage(canvas, 0, 0, LUMA_N, LUMA_N);
-    const luma = meanLuma(meterCtx.getImageData(0, 0, LUMA_N, LUMA_N).data);
-    if (luma >= 0) { V.luma = luma; V.dark = darkStep(light, luma).dark; }
-  } catch (e) { /* a picture that cannot be read back: brightness stays unknown */ }
+    meterCtx.drawImage(src, 0, 0, LUMA_N, LUMA_N);
+    const n = tone.n, luma = meanColor(meterCtx.getImageData(0, 0, LUMA_N, LUMA_N).data, tone).luma;
+    if (luma >= 0) { tone.n = n + 1; if (cut) { V.luma = luma; V.dark = darkStep(light, luma).dark; } }
+    else tone.n = 0;
+  } catch (e) { tone.n = 0; tone.luma = NaN; /* a picture that cannot be read back: brightness stays unknown */ }
 }
 function median(a) { const s = a.slice().sort((x, y) => x - y); return s[s.length >> 1]; }
 

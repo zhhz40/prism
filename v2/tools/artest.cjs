@@ -262,13 +262,16 @@ const SC = {
       const ab = await p.page.evaluate(() => { const r = document.querySelector('#hud [data-act="ads"]').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, left: r.left + r.width / 2 < innerWidth / 2, shown: r.width > 40 }; });
       const fb = await p.page.evaluate(() => { const f = document.querySelector('#hud [data-act="fire"]').getBoundingClientRect(), r = document.querySelector('#hud [data-act="reload"]').getBoundingClientRect(); return { fire: f.left + f.width / 2 > innerWidth / 2, reload: r.left + r.width / 2 > innerWidth / 2 && r.right <= f.left + 4 }; });
       s.check('scope on the left, fire on the right, reload beside fire', ab.shown && ab.left && fb.fire && fb.reload, [ab, fb]);
-      await p.page.touchscreen.tap(ab.x, ab.y); await sleep(900);
+      // the scope is held (SPEC 13.18): up while the thumb is on it, down when the thumb lifts
+      const thumbs = await p.ctx.newCDPSession(p.page);
+      const thumb = (type) => thumbs.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x: Math.round(ab.x), y: Math.round(ab.y), id: 7 }] });
+      await thumb('touchStart'); await sleep(900);
       const zin = await p.page.evaluate(() => ({ zoom: window.__pt.ctx.R.camZoom, css: document.getElementById('cam').style.transform, ads: window.__pt.G.self.ads }));
-      s.check('the scope zooms the camera', zin.zoom > 1.05 && /scale/.test(zin.css) && zin.ads > 0.6, zin);
+      s.check('holding the scope zooms the camera', zin.zoom > 1.05 && /scale/.test(zin.css) && zin.ads > 0.6, zin);
       await s.shot(p.page, 'scoped');
-      await p.page.touchscreen.tap(ab.x, ab.y); await sleep(700);
+      await thumb('touchEnd'); await sleep(700);
       const zout = await p.page.evaluate(() => ({ zoom: window.__pt.ctx.R.camZoom, css: document.getElementById('cam').style.transform }));
-      s.check('releasing the scope restores the camera', zout.zoom === 1 && !zout.css, zout);
+      s.check('lifting the thumb lowers the scope and restores the camera', zout.zoom === 1 && !zout.css, zout);
       const tag = await until(p.page, () => window.__a.mine.kills > 0, null, 60000);
       a = await st(p.page);
       s.check('aiming the phone at a drone and firing hits it', hit, a.mine);

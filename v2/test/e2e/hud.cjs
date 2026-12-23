@@ -19,7 +19,7 @@ const SIMPLE_ACTS = ['fire', 'ads', 'reload', 'swap', 'pause', 'g:nade'];     //
 const FEEL = ['heal', 'noheal', 'one', 'oneteam', 'outone', 'outdock', 'outteam', 'outjoin', 'boss', 'bossaim', 'pick', 'perktake', 'perks', 'stress3', 'stress4', 'endwin', 'endlose', 'enddraw', 'endteam', 'endwave'];   // 13.5
 const SCENES = ['play', 'team', 'zone', 'horde', 'lowhp', 'scope', 'blind', 'respawn', 'out', 'countdown', 'board', 'boardffa', 'ar', 'lefty', 'desk', 'alert', 'empty', 'reload', 'stress', 'stress2', 'deadwave'].concat(FEEL);
 const MODDED = ['play', 'team', 'zone', 'horde', 'stress', 'stress2', 'respawn', 'deadwave', 'board', 'alert', 'countdown', 'scope', 'noheal', 'one', 'oneteam', 'outone', 'outdock', 'boss', 'pick', 'perks', 'stress3', 'stress4', 'endwin', 'endwave'];
-const MODS = ['lefty', 'sa', 'lefty+sa', 'ar', 'ar+sa', 'ar+lefty+sa'];
+const MODS = ['lefty', 'sa', 'lefty+sa', 'ar', 'ar+sa', 'ar+lefty+sa', 'radar+sa', 'ar+radar+lefty'];      // radar: the simple screen with cfg.radar on (13.18)
 const PRO_MODS = ['pro', 'pro+lefty+sa', 'pro+ar+sa'];             // the pro layout: every modded scene again with cfg.controls "pro"
 const DESK = ['team', 'horde', 'stress', 'stress2', 'deadwave', 'board', 'respawn', 'countdown', 'outone', 'boss', 'pick', 'stress3', 'stress4', 'endwin'];
 const BUSY = /^(alert|stress|stress2|stress3|stress4|deadwave)(\+sa|\+pro)?$/;       // queued toasts and banners: audited at three moments
@@ -108,19 +108,57 @@ async function layoutAt(browser, url, w, h) {
   for (const blk of ['score', 'feed', 'vitals']) if (!names.includes(blk)) check(g, 'play: block ' + blk + ' visible', false, names.join(' '));
   const quiet = ['compass', 'radar'].filter((b) => names.includes(b)).concat((await vis('#hudEnergy')) ? ['energy'] : []);
   check(g, 'play: no compass, radar or energy row on the simple screen', quiet.length === 0, quiet.join(','));
-  let fr = fireRules(a);
-  const R = rects(a), ads = R['act:ads'], rel = R['act:reload'], fire = R['act:fire'], plate = R['act:swap'];
-  check(g, 'fire is the largest control, bottom corner of the aim side', fr.ok, fr.fire.join(','));
-  check(g, 'Scope on the left, Reload beside Fire, ammo plate at the bottom centre', ads[0] + ads[2] / 2 < a.w * 0.25 && rel[0] + rel[2] < fire[0] + 2 && rel[0] > a.w * 0.6 && fire[0] - rel[0] - rel[2] < fire[2]
-    && Math.abs(plate[0] + plate[2] / 2 - a.w / 2) < a.w * 0.2 && plate[1] > a.h * 0.7, JSON.stringify({ ads, rel, fire, plate }));
+  let fr;
+  // the range: the walking stick appears under the scope-side thumb, so the grenade and Scope stand above its area (13.18)
+  const R = rects(a), cx = (r) => r[0] + r[2] / 2, cy = (r) => r[1] + r[3] / 2, D = Math.max(56, a.h * 0.17), DR = Math.max(44, D * 0.7);
+  {
+    const ads = R['act:ads'], nade = R['act:g:nade'], zone = R.stickZone, fire = R['act:fire'], rel = R['act:reload'];
+    check(g, 'range: grenade above Scope above the stick area, all under the scope-side thumb; Fire and Reload where they are in a room',
+      nade[1] + nade[3] <= ads[1] + 0.6 && ads[1] + ads[3] <= zone[1] + 0.6 && Math.abs(cx(nade) - cx(ads)) < 1.5 && cx(ads) < a.w * 0.25 && zone[0] < 1 && zone[1] + zone[3] > a.h - 1
+      && zone[3] >= 120 && zone[2] >= 150 && Math.abs(ads[2] - D) < 1 && Math.abs(cy(fire) - a.h * 0.72) < a.h * 0.015 && rel[0] + rel[2] <= fire[0], JSON.stringify({ nade, ads, zone, fire, rel }));
+  }
   await step(page, 'play+lefty', 340);
-  let left = rects(await audit(page)), off = mirrored(a, R, left), moved = sides(a, R, left, ['act:fire', 'act:ads', 'act:reload', 'feed', 'stickZone']);
-  check(g, 'lefty mirrors the layout', off.length === 0 && moved.length === 5, off.join(' | ') + ' moved=' + moved.join(','));
+  let left = rects(await audit(page)), off = mirrored(a, R, left), moved = sides(a, R, left, ['act:fire', 'act:ads', 'act:reload', 'act:g:nade', 'act:pause', 'act:swap', 'vitals', 'feed', 'stickZone']);
+  check(g, 'left-handed mirrors the whole screen', off.length === 0 && moved.length === 9, off.join(' | ') + ' moved=' + moved.join(','));
 
-  // AR: no stick (you walk); the same five controls
-  await step(page, 'ar');
+  // AR (the camera is the view, no stick: you walk): the places of SPEC 13.18
+  await step(page, 'ar', 340);
   a = await audit(page); names = seen(a); c = await controls(page);
   check(g, 'ar: stick zone hidden, the six controls stay', !names.includes('stickZone') && SIMPLE_ACTS.every((x) => c[x] === 1) && ACTS.every((x) => SIMPLE_ACTS.includes(x) || c[x] === 0), JSON.stringify(c));
+  {
+    const A = rects(a), ads = A['act:ads'], fire = A['act:fire'], rel = A['act:reload'], nade = A['act:g:nade'], pause = A['act:pause'], ammo = A['act:swap'], vit = A.vitals;
+    const clock = await page.evaluate(() => { const r = window.__demo.rectOf(document.querySelector('#hudClock')); return [r.x, r.y, r.w, r.h]; });
+    const nearX = (v, t) => Math.abs(v - t) < a.w * 0.015, nearY = (v, t) => Math.abs(v - t) < a.h * 0.015;
+    check(g, 'Scope and Fire: rings of about 17% of the stage height (never under 56 px)', Math.abs(ads[2] - D) < 1 && Math.abs(ads[3] - D) < 1 && Math.abs(fire[2] - D) < 1 && Math.abs(fire[3] - D) < 1, JSON.stringify({ ads, fire, D }));
+    check(g, 'Scope lower left, Fire lower right: centres about 15% of the width in from their side and 72% of the height down',
+      nearX(cx(ads), a.w * 0.15) && nearX(cx(fire), a.w * 0.85) && nearY(cy(ads), a.h * 0.72) && nearY(cy(fire), a.h * 0.72), JSON.stringify({ ads: [cx(ads) / a.w, cy(ads) / a.h], fire: [cx(fire) / a.w, cy(fire) / a.h] }));
+    check(g, 'Reload: a smaller ring (about 70% of Fire, never under 44 px) beside Fire on its inner side, at the same height',
+      Math.abs(rel[2] - DR) < 1 && Math.abs(rel[3] - DR) < 1 && rel[2] >= 43.95 && rel[0] + rel[2] <= fire[0] && fire[0] - rel[0] - rel[2] < fire[2] / 2 && Math.abs(cy(rel) - cy(fire)) < 2, JSON.stringify({ rel, fire, DR }));
+    check(g, 'grenade: a smaller ring directly above Scope',
+      Math.abs(nade[2] - DR) < 1 && nade[2] >= 43.95 && Math.abs(cx(nade) - cx(ads)) < 1.5 && nade[1] + nade[3] <= ads[1] && ads[1] - nade[1] - nade[3] < 20, JSON.stringify({ nade, ads }));
+    check(g, 'pause: a small ring in the top left corner, the clock right beside it',
+      pause[0] < a.w * 0.06 && pause[1] < a.h * 0.06 && pause[2] >= 43.95 && pause[2] < D && clock[0] >= pause[0] + pause[2] && clock[0] - pause[0] - pause[2] < 16 && clock[1] >= pause[1] && clock[1] + clock[3] <= pause[1] + pause[3], JSON.stringify({ pause, clock }));
+    check(g, 'health: on the left edge, in the upper half, under pause and above the grenade ring',
+      vit[0] < a.w * 0.05 && vit[1] >= pause[1] + pause[3] && vit[1] + vit[3] <= a.h * 0.5 && vit[3] > a.h * 0.2 && vit[3] > vit[2] * 2 && (vit[0] + vit[2] <= nade[0] || vit[1] + vit[3] <= nade[1]), JSON.stringify({ vit, pause, nade }));
+    check(g, 'ammo: on the right edge, in the upper half',
+      ammo[0] + ammo[2] > a.w * 0.95 && ammo[0] > a.w * 0.8 && ammo[1] < a.h * 0.3 && ammo[1] + ammo[3] <= a.h * 0.5 && ammo[3] > a.h * 0.2, JSON.stringify({ ammo }));
+    const low = a.blocks.filter((b) => { const r = b.split(' ')[1].split(',').map(Number); return r[0] < a.w * 0.68 && r[0] + r[2] > a.w * 0.32 && r[1] + r[3] > a.h * 0.78; });
+    check(g, 'the bottom centre (the lowest fifth and more, between the thumbs) is free for the blaster and the hands', low.length === 0, low.join(' | '));
+    const plates = await page.evaluate(() => Array.from(document.querySelectorAll('#hud .h-btn, #hud .h-sbtn, #hudVitals, #hudAmmo, #hudScore, #hudFeed, #hudChips')).filter((n) => window.__demo.shown(n))
+      .filter((n) => { const m = /rgba?\(([^)]+)\)/.exec(getComputedStyle(n).backgroundColor), v = m ? m[1].split(',').map(Number) : [0, 0, 0, 0]; return (v.length < 4 ? 1 : v[3]) > 0.05; }).map((n) => n.id || n.dataset.act || n.className));
+    check(g, 'nothing opaque on the picture: no control or read-out has a filled plate', plates.length === 0, plates.join(','));
+  }
+  await step(page, 'ar+sa', 340);
+  {
+    const s2 = await audit(page), A = rects(s2), ads = A['act:ads'], fire = A['act:fire'], sa = await page.evaluate(() => window.__demo.state.sa);
+    check(g, 'with safe-area insets the rings stay inside them, at the same height', s2.unsafe.length === 0 && Math.abs(cy(ads) - s2.h * 0.72) < s2.h * 0.015 && Math.abs(cy(fire) - s2.h * 0.72) < s2.h * 0.015
+      && cx(ads) >= s2.w * 0.15 - 1 && cx(fire) <= s2.w * 0.85 + 1 && cx(ads) < s2.w * 0.24 && cx(fire) > s2.w * 0.76, JSON.stringify({ ads, fire, unsafe: s2.unsafe, sa }));
+  }
+  await step(page, 'ar+radar', 340);
+  {
+    const s3 = await audit(page), A = rects(s3), rd = A.radar, ammo = A['act:swap'];
+    check(g, 'radar on the simple screen (a setting): small, in the top corner on the fire side, the ammo read-out under it', !!rd && rd[0] + rd[2] > s3.w * 0.95 && rd[1] < s3.h * 0.06 && rd[2] <= Math.max(61, s3.h * 0.175) && ammo[1] >= rd[1] + rd[3] && ammo[1] + ammo[3] <= s3.h * 0.5, JSON.stringify({ rd, ammo }));
+  }
 
   // desktop with pointer lock: touch-only controls go away, key hints come in, lefty is ignored
   const deskState = () => page.evaluate(() => {
@@ -163,11 +201,12 @@ async function layoutAt(browser, url, w, h) {
     && desk.keys.length === 2 && /WASD/.test(desk.keys.join(' ')) && /LMB/.test(desk.keys.join(' ')) && desk.gadKeys === '1n2n3n4n5n6n' && desk.required.length === 0, JSON.stringify(desk));
 
   // ---- feel round (13.5): where the new blocks sit
-  const box = (sel) => page.evaluate((s) => { const d = window.__demo, n = document.querySelector(s); return d.shown(n) ? d.rectOf(n) : null; }, sel);
+  const box = (sel) => page.evaluate((s) => { const d = window.__demo, n = document.querySelector(s); return n && d.shown(n) ? d.rectOf(n) : null; }, sel);
   const apart = (p, q) => !p || !q || p.x + p.w <= q.x + 0.6 || q.x + q.w <= p.x + 0.6 || p.y + p.h <= q.y + 0.6 || q.y + q.h <= p.y + 0.6;
   await step(page, 'boss');
   let b = await box('#hudBoss'), sc = await box('#hudScore');
-  check(g, 'boss bar: top centre, under the score block', b && sc && Math.abs(b.x + b.w / 2 - a.w / 2) < 2 && b.y >= sc.y + sc.h - 1 && b.y + b.h < a.h * 0.28, JSON.stringify({ b, sc }));
+  const say = await box('#hudSay');
+  check(g, 'boss bar: at the very top centre, clear of the score block, the announcer\'s line under it', b && sc && Math.abs(b.x + b.w / 2 - a.w / 2) < 2 && b.y < a.h * 0.06 && b.y + b.h < a.h * 0.2 && apart(b, sc) && (!say || say.y >= b.y + b.h - 0.6), JSON.stringify({ b, sc, say }));
   await step(page, 'boss+pro');
   b = await box('#hudBoss'); sc = await box('#hudScore');
   check(g, 'pro: boss bar under the score block, in the compass slot', b && sc && Math.abs(b.x + b.w / 2 - a.w / 2) < 2 && b.y >= sc.y + sc.h - 1 && b.y + b.h < a.h * 0.28 && !(await vis('.h-compass')), JSON.stringify({ b, sc }));
@@ -176,10 +215,20 @@ async function layoutAt(browser, url, w, h) {
   check(g, 'pick banner: centred in the top third, clear of the crosshair', b && Math.abs(b.x + b.w / 2 - a.w / 2) < 2 && b.y + b.h < a.h / 2 - 30 && !(await vis('#hudBanner')), JSON.stringify(b));
   await step(page, 'perks');
   b = await box('#hudPerks'); const adsBox = await box('[data-act="ads"]'), pause = await box('[data-act="pause"]');
-  check(g, 'upgrade chips: four in the status corner, clear of the buttons', b && (await page.evaluate(() => document.querySelectorAll('#hudPerks .h-perk.is-on').length)) === 4 && b.x + b.w / 2 < a.w / 2 && b.y < a.h * 0.3 && apart(b, adsBox) && apart(b, pause) && apart(b, await box('#hudScore')), JSON.stringify({ b, adsBox }));
+  const ammoBox = await box('#hudAmmo'), chipsBox = await box('#hudChips');
+  check(g, 'upgrade notes: four in the notes corner (top right), clear of the controls and of the ammo read-out', b && (await page.evaluate(() => document.querySelectorAll('#hudPerks .h-perk.is-on').length)) === 4 && b.x > a.w / 2 && b.x + b.w > a.w * 0.9 && b.y + b.h < a.h * 0.2
+    && chipsBox && chipsBox.x + chipsBox.w > a.w * 0.9 && chipsBox.y < a.h * 0.06 && apart(b, adsBox) && apart(b, pause) && apart(b, ammoBox) && apart(b, await box('#hudScore')), JSON.stringify({ b, chipsBox, ammoBox }));
+  await step(page, 'ar');
+  await page.evaluate(() => { window.__demo.G.pose.camera = false; }); await sleep(450); await frames(page, 2);
+  const chip = await box('#hudChips .h-chip.is-on');
+  check(g, 'status notes (camera check off, too dark) stand in the top right corner', chip && chip.x + chip.w > a.w * 0.9 && chip.x > a.w / 2 && chip.y < a.h * 0.12, JSON.stringify(chip));
   await step(page, 'noheal');
   b = await box('#hudNoHeal'); const clock = await box('#hudClock');
-  check(g, 'no-healing tag hangs under the clock', b && clock && b.y >= clock.y + clock.h - 2 && Math.abs(b.x + b.w / 2 - (clock.x + clock.w / 2)) < 3 && b.y + b.h < a.h * 0.2, JSON.stringify({ b, clock }));
+  const scoreBox = await box('#hudScore');
+  check(g, 'no healing: a line under the clock and the score, in the pause corner', b && clock && scoreBox && b.y >= scoreBox.y + scoreBox.h - 2 && b.y >= clock.y + clock.h && Math.abs(b.x - clock.x) < 3 && b.y + b.h < a.h * 0.2, JSON.stringify({ b, clock, scoreBox }));
+  await step(page, 'noheal+pro');
+  b = await box('#hudNoHeal'); const clockPro = await box('#hudClock');
+  check(g, 'pro: no-healing tag hangs under the clock', b && clockPro && b.y >= clockPro.y + clockPro.h - 2 && Math.abs(b.x + b.w / 2 - (clockPro.x + clockPro.w / 2)) < 3 && b.y + b.h < a.h * 0.2, JSON.stringify({ b, clockPro }));
   await step(page, 'outone');
   b = await box('#hudRespawn');
   const card = b;
@@ -206,17 +255,34 @@ async function behaviour(browser, url, w, h) {
   // vitals
   await ev(() => { window.__demo.G.self.hp = 37; }); await frames(page);
   let r = await q('#hudHp'), fill = await q('#hudHpFill');
-  check(g, 'hp number and bar follow G.self.hp', r.text === '37' && /^matrix\(0\.37,/.test(fill.tf), r.text + ' ' + fill.tf);
+  check(g, 'health: the number and the standing bar follow G.self.hp', r.text === '37' && /^matrix\(1, 0, 0, 0\.37,/.test(fill.tf), r.text + ' ' + fill.tf);
+  {
+    // 13.18: the number above a slim standing bar; white while healthy, then amber, orange, red by the share of full health
+    const look = async (hp) => { await ev((v) => { window.__demo.G.self.hp = v; }, hp); await frames(page); return ev(() => { const d = window.__demo, v = document.getElementById('hudVitals'), n = d.rectOf(document.getElementById('hudHp')), b = d.rectOf(document.querySelector('#hudVitals .h-hpb'));
+      return { lv: v.dataset.lv, num: getComputedStyle(document.getElementById('hudHp')).color, bar: getComputedStyle(document.getElementById('hudHpFill')).backgroundColor, n, b }; }); };
+    const steps = []; for (const hp of [100, 60, 59, 35, 34, 18, 17, 1]) steps.push(await look(hp));
+    const lv = steps.map((x) => x.lv).join(''), cols = [steps[0], steps[2], steps[4], steps[6]].map((x) => x.num);
+    check(g, 'health colour by share of full health: white from 60%, amber from 35%, orange from 18%, red under it; number and bar agree', lv === '00112233' && cols[0] === 'rgb(255, 255, 255)' && cols[1] === 'rgb(255, 200, 60)' && cols[2] === 'rgb(255, 139, 43)'
+      && new Set(cols).size === 4 && steps.every((x) => x.num === x.bar), lv + ' ' + cols.join(' | '));
+    const x0 = steps[0];
+    check(g, 'health: the number stands above a slim standing bar', x0.b.y >= x0.n.y + x0.n.h - 1 && x0.b.h > x0.b.w * 8 && x0.b.w <= 8 && x0.b.w >= 4, JSON.stringify({ n: x0.n, b: x0.b }));
+    await ev(() => { window.__demo.G.self.hp = 37; }); await frames(page);
+  }
   await ev(() => { window.__demo.G.self.hp = 20; }); await frames(page);
   r = await q('#hudVitals'); const low = await q('#hudLow');
   check(g, 'under 35 hp: red numerals and pulsing vignette', /is-low/.test(r.cls) && low.op > 0.5, r.cls + ' vignette ' + low.op);
   await ev(() => { window.__demo.G.self.hp = 90; }); await frames(page);
   check(g, 'vignette clears above 35 hp', (await q('#hudLow')).op === 0);
   await ev(() => { window.__demo.G.self.shield = 54; }); await frames(page);
-  r = await q('#hudVitals'); check(g, 'shield segment over the hp bar', /is-sh/.test(r.cls) && (await q('#hudShieldN')).text === '+54', r.cls);
+  r = await q('#hudVitals');
+  const arm = await ev(() => { const d = window.__demo; return { a: d.rectOf(document.querySelector('#hudVitals .h-shb')), b: d.rectOf(document.querySelector('#hudVitals .h-hpb')), shown: d.shown(document.querySelector('#hudVitals .h-shb')), tf: getComputedStyle(document.getElementById('hudShield')).transform }; });
+  check(g, 'armor: a thinner second bar beside the health bar, with its amount', /is-sh/.test(r.cls) && (await q('#hudShieldN')).text === '+54' && arm.shown && arm.a.w < arm.b.w && Math.abs(arm.a.h - arm.b.h) < 1 && arm.a.x >= arm.b.x + arm.b.w && arm.a.x - arm.b.x - arm.b.w < 8
+    && /^matrix\(1, 0, 0, 0\.[0-9]+,/.test(arm.tf), r.cls + ' ' + JSON.stringify(arm));
   // energy + gadget affordability: the pro layout's row and gear buttons
   await pro(page, true);
   await ev(() => { const s = window.__demo.G.self; s.shield = 0; s.energy = 3; }); await sleep(520); await frames(page, 2);     // the scene's own shield has run out
+  fill = await q('#hudHpFill');
+  check(g, 'pro: the health bar lies and follows G.self.hp', /^matrix\(0\.9, 0, 0, 1,/.test(fill.tf), fill.tf);
   let en = await ev(() => ({ on: document.querySelectorAll('#hudEnergy i.is-on').length, cells: document.querySelectorAll('#hudEnergy i').length, n: document.querySelector('#hudEnergyN').textContent,
     gad: Array.from(document.querySelectorAll('.h-gad')).map((b) => b.dataset.act.slice(2) + ':' + b.dataset.s + ':' + b.querySelector('.h-cost').textContent).join(' ') }));
   check(g, 'energy: 10 cells, 3 lit; gadgets show cost and affordable / not enough', en.cells === 10 && en.on === 3 && en.n === '3' && en.gad === 'shield:ok:2 flash:ok:3 nade:ok:3 rocket:no:4 turret:no:5 strike:no:7', JSON.stringify(en));
@@ -240,14 +306,39 @@ async function behaviour(browser, url, w, h) {
   // ammo
   await ev(() => { window.__demo.G.self.ammo.pulse = 7; }); await frames(page);
   r = await q('#hudAmmo');
-  check(g, 'ammo: magazine / size, weapon name, other slot', (await q('#hudMag')).text === '7' && (await q('#hudMagMax')).text === '/24' && /Pulse/i.test(r.text) && (await q('#hudAltMag')).text === '6', r.text);
-  await ev(() => { window.__demo.G.self.ammo.pulse = 5; }); await frames(page);
-  check(g, 'low ammo state', /is-low/.test((await q('#hudAmmo')).cls));
+  check(g, 'ammo: current / magazine, the other slot small beneath', (await q('#hudMag')).text === '7' && (await q('#hudMagMax')).text === '/24' && (await q('#hudAltMag')).text === '6', r.text);
+  // 13.18: a slim gauge of ticks under the number, one tick per round up to 30; the blaster's name is not on screen all the time
+  const gauge = () => ev(() => { const d = window.__demo, t = Array.from(document.querySelectorAll('#hudTicks i')), on = t.filter((n) => n.classList.contains('is-on'));
+    return { n: t.filter((n) => !n.classList.contains('is-off')).length, lit: on.length, col: on.length ? getComputedStyle(on[0]).backgroundColor : '', g: d.rectOf(document.getElementById('hudTicks')), m: d.rectOf(document.querySelector('#hudAmmo .h-mag')),
+      alt: d.rectOf(document.querySelector('#hudAmmo .h-alt')), name: d.shown(document.getElementById('hudWeapon')) || d.shown(document.querySelector('#hudAmmo .h-gun')), low: document.getElementById('hudAmmo').classList.contains('is-low') }; });
+  let tk = await gauge();
+  check(g, 'ammo gauge: one tick per round (24), 7 lit in white, standing under the number; no blaster name on screen', tk.n === 24 && tk.lit === 7 && tk.col === 'rgb(255, 255, 255)' && tk.g.y >= tk.m.y + tk.m.h - 1 && tk.g.h > tk.g.w * 4 && tk.alt.y >= tk.g.y + tk.g.h - 1 && !tk.name && !tk.low, JSON.stringify(tk));
+  await ev(() => { const s = window.__demo.G.self; s.slots = ['volt', 'scatter']; s.weapon = 'volt'; s.ammo.volt = 32; }); await frames(page);
+  const big = [await gauge()];
+  for (const n of [16, 17, 1]) { await ev((v) => { window.__demo.G.self.ammo.volt = v; }, n); await frames(page); big.push(await gauge()); }
+  check(g, 'ammo gauge: a magazine of 32 shares 30 ticks (32 = all lit, 16 = half, 17 = 16 ticks, the last round still shows one)', big.map((x) => x.n + ':' + x.lit).join(' ') === '30:30 30:15 30:16 30:1', big.map((x) => x.n + ':' + x.lit).join(' '));
+  await ev(() => { const s = window.__demo.G.self; s.slots = ['pulse', 'scatter']; s.weapon = 'pulse'; s.ammo.pulse = 5; s.target = null; }); await frames(page, 3); await sleep(1700); await frames(page);
+  tk = await gauge(); let pr = await ev(() => { const n = document.getElementById('hudPrompt'), d = window.__demo, r = d.rectOf(n); return { on: n.classList.contains('is-on'), k: n.dataset.k, text: n.textContent.trim(), col: getComputedStyle(n).color, r, w: d.View.w, h: d.View.h, bg: getComputedStyle(n).backgroundColor }; });
+  check(g, 'low ammo: the ticks turn amber and LOW AMMO stands in white under the centre dot', tk.low && tk.lit === 5 && tk.col === 'rgb(255, 200, 60)' && pr.on && pr.k === 'low' && /^low ammo$/i.test(pr.text) && pr.col === 'rgb(255, 255, 255)'
+    && Math.abs(pr.r.x + pr.r.w / 2 - pr.w / 2) < 2 && pr.r.y > pr.h / 2 + 22 && pr.r.y < pr.h * 0.72, JSON.stringify({ tk: [tk.low, tk.lit, tk.col], pr }));
   await ev(() => { const s = window.__demo.G.self; s.ammo.pulse = 0; s.target = null; }); await frames(page); await sleep(1700); await frames(page);
   r = await q('#hudAmmo'); const need = await q('[data-act="reload"]'), prompt = await q('#hudPrompt');
   check(g, 'empty magazine: red numerals, reload button asks, prompt', /is-empty/.test(r.cls) && /is-need/.test(need.cls) && /is-on/.test(prompt.cls) && /Reload/.test(prompt.text), r.cls + ' | ' + need.cls + ' | ' + prompt.text);
+  pr = await ev(() => { const n = document.getElementById('hudPrompt'), b = document.querySelector('[data-act="reload"]'), d = window.__demo, rr = d.rectOf(n);
+    return { k: n.dataset.k, col: getComputedStyle(n).color, num: getComputedStyle(document.getElementById('hudMag')).color, ring: getComputedStyle(b).boxShadow, glyph: getComputedStyle(b).color, y: rr.y, cx: rr.x + rr.w / 2, w: d.View.w, h: d.View.h }; });
+  check(g, 'empty magazine, no reload running: the Reload ring turns red, the number is red and RELOAD stands in red under the centre dot', pr.k === 'reload' && pr.col === pr.num && pr.col === pr.glyph && /^rgb\(2\d\d, \d\d, \d\d\)$/.test(pr.col) && pr.ring.indexOf(pr.col) === 0
+    && Math.abs(pr.cx - pr.w / 2) < 2 && pr.y > pr.h / 2 + 22 && pr.y < pr.h * 0.72, JSON.stringify(pr));
   await ev(() => { const s = window.__demo.G.self; s.ammo.pulse = 9; s.weapon = 'scatter'; }); await frames(page);
-  r = await q('#hudAmmo'); check(g, 'weapon swap updates name and count', /Scatter/i.test(r.text) && (await q('#hudMag')).text === '6' && (await q('#hudAltMag')).text === '9', r.text);
+  r = await q('#hudAmmo'); check(g, 'weapon swap updates the count and the other slot', (await q('#hudMag')).text === '6' && (await q('#hudAltMag')).text === '9', r.text);
+  {
+    // 13.18: the blaster's name is a short pill when it changes, not a standing label
+    let pill = null;
+    for (let i = 0; i < 16 && !pill; i++) { const t = await ev(() => { const n = document.getElementById('hudToast'), d = window.__demo; return n.getAnimations().length ? { text: n.textContent.trim(), gun: n.classList.contains('is-gun'), href: n.querySelector('use').getAttribute('href'), r: d.rectOf(n), h: d.View.h, f: parseFloat(getComputedStyle(n).fontSize) } : null; }); if (t && /scatter/i.test(t.text)) pill = t; else await sleep(120); }
+    check(g, 'the blaster changes: its name shows as a short pill with its glyph', pill && pill.gun && pill.href === '#hi-scatter' && pill.r.h < 26 && pill.r.w < 240, JSON.stringify(pill));
+    await sleep(2400); await frames(page);
+    const gone = await ev(() => ({ anim: document.getElementById('hudToast').getAnimations().length, op: +getComputedStyle(document.getElementById('hudToast')).opacity, name: window.__demo.shown(document.getElementById('hudWeapon')) }));
+    check(g, '...and leaves again: the name is not on screen all the time', gone.op < 0.05 && !gone.name, JSON.stringify(gone));
+  }
   check(g, 'pellet weapon: ring crosshair', /is-pel/.test((await q('#hudCross')).cls));
   await ev(() => { window.__demo.G.self.weapon = 'pulse'; }); await frames(page);
   // clock
@@ -291,7 +382,11 @@ async function behaviour(browser, url, w, h) {
   await step(page, 'play');
   await ev(() => { window.__demo.kill('p3', 'me', 'longshot', true); }); await frames(page);
   r = await ev(() => Array.from(document.querySelectorAll('#hudFeed .h-kl.is-on')).map((n) => n.textContent.replace(/\s+/g, ' ').trim() + '|' + n.className.replace('h-kl is-on', '').trim() + '|' + n.querySelector('use').getAttribute('href')));
-  check(g, 'tag feed: 4 lines, mine highlighted, headshot mark, weapon glyph', r.length === 4 && /Onyx.*Riley\|.*is-head.*\|#hi-longshot/.test(r[3]) && /is-mine/.test(r[3]) && /is-mine/.test(r[2]) && !/is-mine/.test(r[0]) && /#hi-nade/.test(r[1]), JSON.stringify(r));
+  check(g, 'tag feed: the newest 3 lines, mine highlighted, headshot mark, weapon glyph', r.length === 3 && /Onyx.*Riley\|.*is-head.*\|#hi-longshot/.test(r[2]) && /is-mine/.test(r[2]) && /is-mine/.test(r[1]) && !/is-mine/.test(r[0]) && /#hi-nade/.test(r[0]), JSON.stringify(r));
+  await pro(page, true);
+  r = await ev(() => Array.from(document.querySelectorAll('#hudFeed .h-kl.is-on')).length);
+  check(g, 'pro: the tag feed keeps 4 lines', r === 4, String(r));
+  await pro(page, false);
   // a default call sign is 11 characters ("Player 4821"): the feed shows it whole, on my own tags and on others'
   await ev(() => { const D = window.__demo; D.G.players.get('me').name = 'Player 4821'; D.G.players.get('p3').name = 'Player 0000'; D.kill('me', 'p3', 'pulse', false); }); await frames(page);
   r = await ev(() => { const n = Array.from(document.querySelectorAll('#hudFeed .h-kl.is-on')).pop(); return Array.from(n.querySelectorAll('.h-nm')).map((x) => x.textContent + ':' + (x.scrollWidth > x.clientWidth + 1 ? 'cut' : 'whole')); });
@@ -350,6 +445,10 @@ async function behaviour(browser, url, w, h) {
   await step(page, 'scope');
   r = await ev(() => ({ cls: document.getElementById('hud').className, cross: document.getElementById('hudCross').className, op: +document.getElementById('hudScope').style.opacity, m: document.getElementById('hudScopeM').textContent, x: document.getElementById('hudScopeX').textContent }));
   check(g, 'scope overlay at full ADS, crosshair hidden, range readout', /scoped/.test(r.cls) && /is-off/.test(r.cross) && r.op === 1 && r.m === '46 m' && r.x === '3.4x', JSON.stringify(r));
+  await sleep(400); await frames(page);
+  r = await ev(() => { const o = (s) => +(+getComputedStyle(document.querySelector(s)).opacity).toFixed(2); return { aiming: document.getElementById('hud').classList.contains('aiming'), top: o('#hud .h-top'), sys: o('#hud .h-sys'), vit: o('#hudVitals'), feed: o('#hudFeed'), chips: o('#hudChips'),
+    fire: o('[data-act="fire"]'), reload: o('[data-act="reload"]'), nade: o('[data-act="g:nade"]'), ammo: o('#hudAmmo'), scope: o('[data-act="ads"]'), dash: o('#hudDash') }; });
+  check(g, 'scope up: the rest of the screen fades to about 30%, the ammo read-out and the Scope ring stay', r.aiming && ['top', 'sys', 'vit', 'feed', 'chips', 'fire', 'reload', 'nade'].every((k) => Math.abs(r[k] - 0.3) <= 0.05) && r.ammo === 1 && r.dash === 1 && r.scope === 1, JSON.stringify(r));
   await step(page, 'respawn');
   r = await ev(() => ({ shown: window.__demo.shown(document.getElementById('hudRespawn')), by: document.getElementById('hudRsBy').textContent, how: document.getElementById('hudRsHow').textContent, n: +document.getElementById('hudRsN').textContent,
     head: document.getElementById('hudRespawn').className, hp: document.getElementById('hudHp').textContent, cross: document.getElementById('hudCross').className,
@@ -426,10 +525,10 @@ async function behaviour(browser, url, w, h) {
   await step(page, 'play');
   await D(() => { const s = window.__demo.G.self; s.hp = 60; s.healing = true; }); await frames(page, 2); await sleep(160); await frames(page);
   r = await D(() => { const v = document.getElementById('hudVitals'), plus = v.querySelector('.h-heal'); return { cls: v.className, plus: +getComputedStyle(plus).opacity, plusW: plus.getBoundingClientRect().width, glow: getComputedStyle(v, '::after').animationName, fill: getComputedStyle(v.querySelector('.h-fill'), '::after').animationName }; });
-  check(g, 'healing: the health plate pulses green and shows a plus', /is-heal/.test(r.cls) && r.plus === 1 && r.plusW > 4 && r.glow === 'h-mend' && r.fill === 'h-mend', JSON.stringify(r));
+  check(g, 'healing: the health bar breathes green and shows a plus', /is-heal/.test(r.cls) && r.plus === 1 && r.plusW > 4 && r.glow === 'h-mend' && r.fill === 'h-mend', JSON.stringify(r));
   await D(() => { window.__demo.G.self.healing = false; }); await frames(page, 2);
   r = await D(() => { const v = document.getElementById('hudVitals'); return { cls: v.className, plus: +getComputedStyle(v.querySelector('.h-heal')).opacity, glow: getComputedStyle(v, '::after').content }; });
-  check(g, 'healing stops: plate is plain again', !/is-heal/.test(r.cls) && r.plus === 0 && r.glow === 'none', JSON.stringify(r));
+  check(g, 'healing stops: the bar is plain again', !/is-heal/.test(r.cls) && r.plus === 0 && r.glow === 'none', JSON.stringify(r));
   await D(() => { const s = window.__demo.G.self; s.healing = true; s.alive = false; s.hp = 0; }); await frames(page, 2);
   check(g, 'no healing mark while down', !/is-heal/.test((await q('#hudVitals')).cls));
   // the final minute against people
@@ -494,7 +593,7 @@ async function behaviour(browser, url, w, h) {
   r = await boss(); check(g, 'the next boss: bar without the hint', r.shown && /^mauler$/i.test(r.name) && !r.tip && r.fill === 1, JSON.stringify(r));
   await step(page, 'bossaim'); await sleep(500); await frames(page);
   r = await D(() => ({ cls: document.getElementById('hud').className, boss: +getComputedStyle(document.getElementById('hudBoss')).opacity, top: +getComputedStyle(document.querySelector('#hud .h-top')).opacity, vit: +getComputedStyle(document.getElementById('hudVitals')).opacity }));
-  check(g, 'scoped in: the boss bar stays, the rest steps back', has(r.cls, 'aiming') && r.boss === 1 && r.top < 0.5 && r.vit < 0.5, JSON.stringify(r));
+  check(g, 'scoped in: the boss bar stays, the rest steps back', has(r.cls, 'aiming') && r.boss === 1 && Math.abs(r.top - 0.3) <= 0.05 && Math.abs(r.vit - 0.3) <= 0.05, JSON.stringify(r));
 
   // upgrades
   const pick = () => D(() => { const d = window.__demo, id = (x) => document.getElementById(x), p = id('hudPick'), m = /scaleX\(([\d.]+)\)/.exec(id('hudPickBar').style.transform); return { cls: id('hud').className, shown: d.shown(p), text: p.textContent, n: id('hudPickN').textContent,
@@ -596,6 +695,21 @@ async function behaviour(browser, url, w, h) {
   r = await ev(() => new Promise((res) => { let n = 0, f = 0; const mo = new MutationObserver((list) => { n += list.length; }); mo.observe(document.getElementById('hud'), { subtree: true, childList: true, characterData: true, attributes: true });
     const t = performance.now(); const tick = () => { f++; if (performance.now() - t < 1000) requestAnimationFrame(tick); else { mo.disconnect(); res({ mutations: n, frames: f }); } }; requestAnimationFrame(tick); }));
   check(g, 'idle second: DOM written only when a value changes', r.frames > 20 && r.mutations <= 6, JSON.stringify(r));
+  // reduced motion (SPEC 13.18): nothing that says something goes missing, nothing keeps pulsing, the places hold
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await step(page, 'heal'); await sleep(300); await frames(page);
+  r = await ev(() => { const v = document.getElementById('hudVitals'), a = getComputedStyle(v, '::after'), f = getComputedStyle(document.getElementById('hudHpFill'), '::after');
+    return { heal: v.classList.contains('is-heal'), an: a.animationName, op: +a.opacity, fan: f.animationName, fop: +f.opacity, plus: window.__demo.shown(v.querySelector('.h-heal')) }; });
+  check(g, 'reduced motion: healing still shows (the green glow and the plus stand), without the pulse', r.heal && r.an === 'none' && r.op >= 0.5 && r.fan === 'none' && r.fop >= 0.5 && r.plus, JSON.stringify(r));
+  await step(page, 'empty'); await sleep(1700); await frames(page);
+  r = await ev(() => { const b = document.querySelector('[data-act="reload"]'), cs = getComputedStyle(b); return { need: b.classList.contains('is-need'), an: cs.animationName, ring: cs.boxShadow.slice(0, 18), prompt: document.getElementById('hudPrompt').dataset.k }; });
+  check(g, 'reduced motion: the empty magazine still turns the Reload ring red and says RELOAD, without the pulse', r.need && r.an === 'none' && r.ring.indexOf('rgb(255, 59, 78)') === 0 && r.prompt === 'reload', JSON.stringify(r));
+  await step(page, 'scope'); await sleep(300); await frames(page);
+  r = await ev(() => ({ vit: +(+getComputedStyle(document.getElementById('hudVitals')).opacity).toFixed(2), ammo: +getComputedStyle(document.getElementById('hudAmmo')).opacity }));
+  check(g, 'reduced motion: the scope still fades the rest to about 30% and keeps the ammo read-out', Math.abs(r.vit - 0.3) <= 0.05 && r.ammo === 1, JSON.stringify(r));
+  { const bad = []; for (const sc of ['stress+ar', 'stress3', 'stress4+lefty+sa']) { await step(page, sc); await sleep(450); const p2 = problems(await audit(page)); if (p2) bad.push(sc + ' ' + p2); }
+    check(g, 'reduced motion: the busiest scenes keep their places (no overlap, nothing cut)', bad.length === 0, bad.join(' | ')); }
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
   // outside a match nothing reacts
   r = await ev(() => { const D = window.__demo; D.setPhase('home'); const n0 = document.querySelectorAll('#hudFeed .h-kl.is-on').length; D.kill('p0', 'p1', 'pulse'); D.bus.emit('hitconfirm', { to: 'p1', kill: true }); D.Hud.update(0.016, D.G.now);
     return { n0, n1: document.querySelectorAll('#hudFeed .h-kl.is-on').length, hit: document.querySelector('#hudHit').getAnimations().length }; });
@@ -642,18 +756,48 @@ async function withInput(browser, base) {
 
   c = await centre('[data-act="fire"]'); const yaw0 = await ev(() => window.__demo.G.self.yaw);
   await touch('touchStart', [c]); await frames(page, 2); await sleep(140);
-  r = await ev(() => ({ fire: window.__demo.G.input.fire, held: document.querySelector('[data-act="fire"]').hasAttribute('data-held'), core: getComputedStyle(document.querySelector('.h-fire .h-core')).backgroundColor }));
-  await touch('touchMove', [[c[0] - 40, c[1] - 10]]); await frames(page, 3);
-  const yaw1 = await ev(() => window.__demo.G.self.yaw);
-  await touch('touchEnd', []); await frames(page, 2);
-  const fireOff = await ev(() => window.__demo.G.input.fire);
-  check(g, 'fire: held while the thumb is down; a thumb sliding on it never aims', r.fire === true && r.held && r.core === 'rgb(255, 107, 26)' && yaw1 === yaw0 && fireOff === false, JSON.stringify(r) + ' yaw ' + yaw0.toFixed(1) + ' -> ' + yaw1.toFixed(1));
+  const disc = () => ev(() => { const b = document.querySelector('[data-act="fire"]'), t = b.querySelector('.h-tp'), br = b.getBoundingClientRect(), tr = t.getBoundingClientRect(), bg = /rgba?\(([^)]+)\)/.exec(getComputedStyle(b).backgroundColor)[1].split(',').map(Number);
+    return { op: +getComputedStyle(t).opacity, dx: Math.round(tr.left + tr.width / 2 - br.left - br.width / 2), dy: Math.round(tr.top + tr.height / 2 - br.top - br.height / 2), w: tr.width, ring: br.width, fill: bg.length < 4 ? 1 : bg[3] }; });
+  const d0 = await disc();
+  r = await ev(() => ({ fire: window.__demo.G.input.fire, held: document.querySelector('[data-act="fire"]').hasAttribute('data-held') }));
+  await touch('touchMove', [[c[0] - 12, c[1] + 9]]); await frames(page, 3); await sleep(120);
+  const d1 = await disc();
+  await touch('touchMove', [[c[0] - 40, c[1] - 10]]); await frames(page, 3); await sleep(120);
+  const d2 = await disc(), yaw1 = await ev(() => window.__demo.G.self.yaw);
+  await touch('touchEnd', []); await frames(page, 2); await sleep(160);
+  const fireOff = await ev(() => window.__demo.G.input.fire), d3 = await disc();
+  check(g, 'fire: held while the thumb is down; a thumb sliding on it never aims', r.fire === true && r.held && yaw1 === yaw0 && fireOff === false, JSON.stringify(r) + ' yaw ' + yaw0.toFixed(1) + ' -> ' + yaw1.toFixed(1));
+  check(g, 'Fire under a thumb: a soft fill, and a small disc that follows the touch and stays inside the ring', d0.op === 1 && d0.fill > 0.1 && d0.fill < 0.4 && Math.abs(d0.dx) <= 1 && Math.abs(d0.dy) <= 1 && d1.dx === -12 && d1.dy === 9
+    && d2.dx < -15 && d2.dx > -40 && Math.hypot(d2.dx, d2.dy) + d2.w / 2 <= d2.ring / 2 + 1 && d2.w < d2.ring * 0.4 && d3.op === 0 && d3.fill === 0, JSON.stringify({ d0, d1, d2, d3 }));
 
   await sleep(1900);                               // the reload from the first check finishes
   c = await centre('#hudAmmo'); const gun0 = await ev(() => window.__demo.G.self.weapon); n0 = await ev(() => window.__demo.taps.length);
   await touch('touchStart', [c]); await touch('touchEnd', []); await frames(page, 4);
   r = await ev(() => ({ gun: window.__demo.G.self.weapon, name: document.getElementById('hudAmmo').textContent, taps: window.__demo.taps.length }));
-  check(g, 'a tap on the ammo plate swaps the blaster (simple screen)', r.gun !== gun0 && r.taps === n0 + 1, gun0 + ' -> ' + JSON.stringify(r));
+  check(g, 'a tap on the ammo read-out swaps the blaster (simple screen)', r.gun !== gun0 && r.taps === n0 + 1, gun0 + ' -> ' + JSON.stringify(r));
+  {
+    // 13.18: the scope is held. A thumb on Scope raises it, lifting the thumb lowers it; "Tap to scope" brings the switch back.
+    const sc = () => ev(() => { const b = document.querySelector('[data-act="ads"]'), w = b.querySelector('.h-wd'); return { on: b.classList.contains('is-on'), inp: window.__demo.G.input.ads, word: +getComputedStyle(w).opacity, ring: getComputedStyle(b).boxShadow, text: w.textContent }; });
+    const pc = await centre('[data-act="ads"]'), s0 = await sc();
+    await touch('touchStart', [pc]); await frames(page, 3); await sleep(160);
+    const s1 = await sc();
+    await sleep(350);
+    const s2 = await sc();
+    await touch('touchEnd', []); await frames(page, 3); await sleep(160);
+    const s3 = await sc();
+    check(g, 'Scope: up while the thumb holds it (word hidden, ring in the accent colour), down when the thumb lifts', !s0.on && s0.word === 1 && /^scope$/i.test(s0.text) && s0.ring.indexOf('rgba(255, 255, 255') === 0 && s1.on && s1.inp === true && s1.word === 0
+      && s1.ring.indexOf('rgb(255, 107, 26)') === 0 && s2.on && !s3.on && s3.inp === false && s3.word === 1, JSON.stringify({ s0, s1, s2, s3 }));
+    await touch('touchStart', [pc]); await touch('touchEnd', []); await frames(page, 3);
+    const s4 = await sc();
+    check(g, 'Scope: a quick tap does not leave it up', !s4.on && s4.inp === false, JSON.stringify(s4));
+    await ev(() => { window.__demo.G.cfg.scopeTap = true; });
+    await touch('touchStart', [pc]); await touch('touchEnd', []); await frames(page, 3);
+    const s5 = await sc();
+    await touch('touchStart', [pc]); await touch('touchEnd', []); await frames(page, 3);
+    const s6 = await sc();
+    await ev(() => { window.__demo.G.cfg.scopeTap = false; });
+    check(g, 'Tap to scope (a setting, off by default): a tap puts it up and it stays, a tap again takes it down', s5.on && s5.inp === true && !s6.on && s6.inp === false, JSON.stringify({ s5, s6 }));
+  }
   const noGear = await ev(() => !Array.from(document.querySelectorAll('.h-gad:not(.h-g-nade), .h-sys [data-act="board"]')).some(window.__demo.shown));
   check(g, 'the simple screen has no gear but the grenade, and no scores button to press', noGear);
 
@@ -664,11 +808,11 @@ async function withInput(browser, base) {
   check(g, 'pro: gadget tap reaches the match and the button shows it active', r.s === 'on' && r.energy === 4 && /is-sh/.test(r.sh), JSON.stringify(r));
 
   c = await centre('[data-act="ads"]');
-  await touch('touchStart', [c]); await touch('touchEnd', []); await frames(page, 3);
+  await touch('touchStart', [c]); await frames(page, 3); await sleep(120);
   const ads1 = await ev(() => document.querySelector('[data-act="ads"]').classList.contains('is-on'));
-  await touch('touchStart', [c]); await touch('touchEnd', []); await frames(page, 3);
+  await touch('touchEnd', []); await frames(page, 3);
   const ads2 = await ev(() => document.querySelector('[data-act="ads"]').classList.contains('is-on'));
-  check(g, 'aim button toggles and lights up', ads1 && !ads2, ads1 + ' ' + ads2);
+  check(g, 'pro: the Scope button is held too: lit while the thumb is on it', ads1 && !ads2, ads1 + ' ' + ads2);
 
   c = await centre('[data-act="board"]');
   await touch('touchStart', [c]); await frames(page, 3);

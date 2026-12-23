@@ -1,0 +1,367 @@
+// E2E for src/render/viewmodel.js (SPEC 13.19): the blaster held in two gloved hands.
+//   node test/e2e/viewmodel.cjs [--only stage,held,scope,fire,reload,light,cost,game]
+// Part one drives demo/viewmodel-engine.demo.js (the real Engine and Viewmodel on a manual clock, fake G state and bus
+// events) and measures what is drawn: where the blaster and both hands sit, how it trails a turn, where the sight
+// lands, what a shot and a reload do, how it takes the room's light, and what it costs.
+// Part two plays the built game (dist/index.html, run `node build.cjs` first) and starts a reload the three ways a
+// player can: the button, a flick of the phone, and an empty magazine. Exit code 1 when a check fails.
+const path = require('path'), fs = require('fs');
+const { chromium } = require('playwright');
+const { buildPage, ROOT } = require('../../build.cjs');
+const { startServer } = require('../../tools/serve.cjs');
+const { newPage, sleep } = require('../../tools/browser.cjs');
+const { fakePhone } = require('../../tools/artest.cjs');
+
+const argv = process.argv.slice(2), only = argv.includes('--only') ? argv[argv.indexOf('--only') + 1].split(',') : null;
+const want = (part) => !only || only.includes(part);
+const results = [];
+function check(name, cond, detail) {
+  results.push({ name, ok: !!cond });
+  console.log(`${cond ? '  ok  ' : '  FAIL'} ${name}${detail !== undefined ? '  ' + JSON.stringify(detail) : ''}`);
+}
+const GUNS = ['pulse', 'scatter', 'longshot', 'volt'], SIZES = [[844, 390], [640, 360]];
+const GL = ['--use-gl=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--js-flags=--expose-gc', '--enable-precise-memory-info', '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required'];
+
+async function demoPart(browser, srv) {
+  await buildPage('demo/viewmodel-engine.demo.js', path.join(ROOT, '.tmp', 'viewmodel-e2e.html'));
+  const { page, errors } = await newPage(browser, { w: 844, h: 390 });
+  const run = (fn, arg) => page.evaluate(fn, arg);
+  await page.goto(`${srv.url}/.tmp/viewmodel-e2e.html?test=1&q=2`);
+  await page.waitForFunction(() => window.__ready === true, null, { timeout: 30000 });
+
+  // ---- 1. staging at the hip
+  if (want('stage')) for (const [W, H] of SIZES) {
+    await page.setViewportSize({ width: W, height: H }); await sleep(250);
+    for (const w of GUNS) {
+      const r = await run((w) => {
+        const d = window.__demo, out = {};
+        for (const world of ['sim', 'ar']) { d.reset(w, 'open', world); d.clock = 100; d.run(0.5); d.draw(); out[world] = { st: d.stage(), pr: d.probe() }; }
+        return out;
+      }, w);
+      const tag = `stage ${w} ${W}x${H}: `, { st, pr } = r.ar, inPic = (p, m = 1) => Math.abs(p[0]) < m && Math.abs(p[1]) < m && p[2] > 0.05, off = (p) => Math.abs(p[0]) > 1 || p[1] < -1 || p[2] < 0.05;
+      check(tag + 'the blaster takes about a third of the width, from the bottom-centre to the right', st.gun[1] - st.gun[0] >= 0.27 && st.gun[1] - st.gun[0] <= (W / H > 2 ? 0.42 : 0.47) && st.gun[0] >= 0.5 && st.gun[0] <= 0.62 && st.gun[1] >= 0.78, { blaster: st.gun });
+      check(tag + 'with its hands and forearms it stays in the lower right: nothing left of the bottom-centre', st.x0 >= 0.34 && st.x1 - st.x0 <= 0.62, { x0: st.x0, x1: st.x1 });
+      check(tag + 'nothing over the centre dot, nothing in the upper half', st.clear >= 0.10 && st.top >= 0.52 && st.centre === 0, { clear: st.clear, top: st.top, centre: st.centre });
+      check(tag + 'the support hand is clearly in the picture, with its wrist and forearm', st.handL >= 0.012 && inPic(pr.handL.back) && inPic(pr.handL.wrist) && inPic(pr.handL.arm), { px: st.handL, back: pr.handL.back, wrist: pr.handL.wrist, arm: pr.handL.arm });
+      check(tag + 'the trigger hand is in the picture', st.handR >= 0.005 && inPic(pr.handR.back, 1.02), { px: st.handR, back: pr.handR.back });
+      check(tag + 'no arm ends in mid-air: both forearms leave by the edge of the picture', off(pr.handL.end) && off(pr.handR.end), { L: pr.handL.end, R: pr.handR.end });
+      check(tag + 'the muzzle is below and right of the centre dot', pr.muzzle[0] > 0.02 && pr.muzzle[0] < 0.36 && pr.muzzle[1] < -0.14 && pr.muzzle[1] > -0.6, pr.muzzle);
+      const same = ['p', 'r'].every((k) => r.sim.pr.rig[k].every((v, i) => Math.abs(v - r.ar.pr.rig[k][i]) < 1e-6));
+      check(tag + 'held the same on the range and in the real world', same && Math.abs(r.sim.st.area - r.ar.st.area) < 0.004, { sim: r.sim.pr.rig, ar: r.ar.pr.rig });
+    }
+  }
+  await page.setViewportSize({ width: 844, height: 390 }); await sleep(250);
+
+  // ---- 2. held feel
+  if (want('held')) {
+    const held = await run(() => {
+      const d = window.__demo, G = d.G, out = {};
+      const turn = (world, calm, rate, pitchRate) => {
+        d.Viewmodel._dbg.calm = calm; d.reset('pulse', 'open', world); d.clock = 100; d.run(0.5);
+        const rest = d.probe(), o = { lag: 0, lagPitch: 0, during: [], after: [], over: 0 };
+        for (let i = 0; i < 36; i++) { G.self.yaw = (G.self.yaw + rate / 60 + 360) % 360; G.self.pitch += (pitchRate || 0) / 60; d.tick(1 / 60); o.during.push(d.probe().lag.yaw); }
+        const top = d.probe();
+        o.lag = top.lag.yaw; o.lagPitch = top.lag.pitch; o.rigYaw = +(top.rig.r[1] - rest.rig.r[1]).toFixed(2); o.rigPitch = +(top.rig.r[0] - rest.rig.r[0]).toFixed(2); o.muzzle = +((top.muzzle[0] - rest.muzzle[0]) * 422).toFixed(1);
+        let at = -1;
+        for (let i = 0; i < 60; i++) { d.tick(1 / 60); const dy = d.probe().lag.yaw; if (Math.sign(dy) === -Math.sign(o.lag) && Math.abs(dy) > o.over) o.over = Math.abs(dy); if (at < 0 && Math.abs(dy) < 0.3) at = i / 60; }
+        o.settle = at; d.Viewmodel._dbg.calm = null;
+        return o;
+      };
+      out.sim = turn('sim', false, 180); out.ar = turn('ar', false, 180); out.left = turn('ar', false, -180); out.up = turn('ar', false, 0, 150);
+      out.whip = turn('ar', false, 900); out.calm = turn('ar', true, 180);
+      // idle breath: slow and small; the aim is never touched
+      const breath = (calm) => {
+        d.Viewmodel._dbg.calm = calm; d.reset('pulse', 'open', 'ar'); d.clock = 100; d.run(0.5);
+        let x0 = 9, x1 = -9, y0 = 9, y1 = -9, flips = 0, last = 0, prev = null;
+        for (let i = 0; i < 480; i++) { d.tick(1 / 60); const m = d.probe().muzzle; x0 = Math.min(x0, m[0]); x1 = Math.max(x1, m[0]); y0 = Math.min(y0, m[1]); y1 = Math.max(y1, m[1]); if (prev !== null) { const s = Math.sign(m[1] - prev); if (s && s !== last) { if (last) flips++; last = s; } } prev = m[1]; }
+        d.Viewmodel._dbg.calm = null;
+        return { px: +(Math.hypot((x1 - x0) * 422, (y1 - y0) * 195)).toFixed(2), flips };
+      };
+      out.breath = breath(false); out.breathCalm = breath(true);
+      d.reset('volt', 'open', 'ar'); d.run(0.3);
+      const before = JSON.stringify(G.self), pose = JSON.stringify(G.pose || null);
+      for (let i = 0; i < 90; i++) { if (i % 6 === 0) d.bus.emit('shot', { by: 'host', w: 'volt', o: [0, 1.6, 0], d: [0, 0, -1], len: 30, pellet: 0, mine: true, hit: null }); d.Viewmodel.update(1 / 60, d.clock + i / 60); }
+      out.aimUntouched = before === JSON.stringify(G.self) && pose === JSON.stringify(G.pose || null);
+      return out;
+    });
+    check('held: a quick turn makes the blaster trail by a degree or more, a few at most', Math.abs(held.ar.lag) >= 1 && Math.abs(held.ar.lag) <= 3.6, held.ar.lag);
+    check('held: it trails: turning right leaves the muzzle behind on the left, and the same the other way and up and down', held.ar.lag > 0 && held.ar.muzzle < -3 && held.left.lag < 0 && held.left.muzzle > 3 && Math.abs(held.ar.lag + held.left.lag) < 0.05 && held.up.lagPitch >= 0.8 && held.up.lagPitch <= 3 && held.up.rigPitch < -0.4,
+      { right: held.ar.lag, rightPx: held.ar.muzzle, left: held.left.lag, leftPx: held.left.muzzle, up: held.up.lagPitch, upRig: held.up.rigPitch });
+    check('held: the drawn blaster turns by that lag', Math.abs(held.ar.rigYaw - held.ar.lag) < 0.5, { rig: held.ar.rigYaw, lag: held.ar.lag });
+    check('held: the lag builds smoothly (no jump on the first frame)', Math.abs(held.ar.during[0]) < 0.35 * Math.abs(held.ar.lag) && held.ar.during.every((v, i, a) => i === 0 || Math.abs(v) >= Math.abs(a[i - 1]) - 0.02), held.ar.during.slice(0, 6));
+    check('held: it settles in well under a second and does not swing past', held.ar.settle >= 0 && held.ar.settle <= 0.5 && held.ar.over < 0.12, { settle: held.ar.settle, over: held.ar.over });
+    check('held: a whip of the phone is capped at a few degrees', Math.abs(held.whip.lag) <= 3.6 && Math.abs(held.whip.lag) >= Math.abs(held.ar.lag), held.whip.lag);
+    check('held: identical on the range and in the real world', Math.abs(held.sim.lag - held.ar.lag) < 0.01 && Math.abs(held.sim.settle - held.ar.settle) < 0.02, { sim: held.sim.lag, ar: held.ar.lag });
+    check('held: calmer with reduced motion', Math.abs(held.calm.lag) <= 0.4 * Math.abs(held.ar.lag) && held.breathCalm.px <= 0.6 * held.breath.px, { lag: held.calm.lag, breath: held.breathCalm.px });
+    check('held: a slow idle breath (it moves, a few pixels, a few turns in 8 s)', held.breath.px >= 0.8 && held.breath.px <= 9 && held.breath.flips >= 2 && held.breath.flips <= 14, held.breath);
+    check('held: the viewmodel never touches the aim (G.self and G.pose unchanged by its update)', held.aimUntouched);
+  }
+
+  // ---- 3. scope
+  if (want('scope')) for (const w of GUNS) {
+    const r = await run((w) => {
+      const d = window.__demo, G = d.G, out = {};
+      d.reset(w, 'open', 'ar'); d.clock = 100; d.run(0.4);
+      out.hip = d.probe().sight;
+      G.self.adsOn = true; G.self.ads = 0.5; d.tick(1 / 60); out.half = d.probe().sight;
+      G.self.ads = 1; d.tick(1 / 60); out.first = d.probe(); d.draw();
+      d.run(0.4); d.draw(); out.up = d.probe(); out.st = d.stage();
+      let worst = 0;                                              // still on the dot while the phone turns and the player walks
+      for (let i = 0; i < 40; i++) { G.self.yaw = (G.self.yaw + 2) % 360; G.self.pitch += 0.5; G.self.speed = 3; G.self.vx = 3; d.tick(1 / 60); const s = d.probe().sight; worst = Math.max(worst, Math.hypot(s[0] * 422, s[1] * 195)); }
+      out.worst = +worst.toFixed(2); G.self.speed = 0; G.self.vx = 0;
+      return out;
+    }, w);
+    const px = (s) => +Math.hypot(s[0] * 422, s[1] * 195).toFixed(2), tag = `scope ${w}: `;
+    if (r.up.visible) {
+      check(tag + 'the sight is on the centre of the screen (within half a pixel)', px(r.up.sight) <= 0.5, { px: px(r.up.sight), sight: r.up.sight });
+      check(tag + 'it gets there with the blaster\'s own aim time: no extra delay of its own', px(r.first.sight) <= 0.5 && px(r.half) < px(r.hip) && px(r.half) > 2, { first: px(r.first.sight), half: px(r.half), hip: px(r.hip) });
+      check(tag + 'it stays on the dot while turning and walking', r.worst <= 1, r.worst);
+      check(tag + 'the target stays visible: see-through at the dot, little of the blaster and no hand over it', r.st.centre < 110 && r.st.zone <= 0.22 && r.up.handL.back[1] < -0.3, { centre: r.st.centre, zone: r.st.zone, hand: r.up.handL.back });
+    } else {
+      check(tag + 'a scoped blaster gives the picture to the scope', r.up.fade < 0.05 && r.st.area === 0, { fade: r.up.fade, area: r.st.area });
+      check(tag + 'its sight line runs to the centre on the way up', px(r.half) < px(r.hip), { half: px(r.half), hip: px(r.hip) });
+    }
+  }
+
+  // ---- 4. firing
+  if (want('fire')) for (const w of GUNS) {
+    const r = await run((w) => {
+      const d = window.__demo, out = { rise: [], back: [] };
+      d.reset(w, 'open', 'ar'); d.clock = 100; d.run(0.6); d.draw();
+      const body = d.owned('body'), L = d.owned('handL'), Rh = d.owned('handR'), rest = d.probe();
+      out.b0 = [d.brightness(body), d.brightness(L), d.brightness(Rh)];
+      d.shoot(w); d.tick(1 / 60); d.draw();
+      const p1 = d.probe(); out.flash = p1.flash; out.light1 = p1.light; out.glow1 = p1.glow; out.heat1 = p1.heat; out.up = 0;
+      out.b1 = [d.brightness(body), d.brightness(L), d.brightness(Rh)];
+      let moved = 0, lit = 1, glowMax = p1.glow;
+      for (let i = 1; i < 90; i++) {
+        d.tick(1 / 60); const p = d.probe();
+        out.rise.push(p.kick.rise); out.back.push(p.kick.back); out.up = Math.max(out.up, (p.muzzle[1] - rest.muzzle[1]) * 195);
+        moved = Math.max(moved, Math.abs(p.bolt), Math.abs(p.pump)); if (p.light > 0.02) lit = i + 1; glowMax = Math.max(glowMax, p.glow);
+      }
+      out.moved = moved; out.litFrames = lit; out.glow0 = rest.glow; out.end = d.probe();
+      out.restBolt = Math.abs(out.end.bolt) + Math.abs(out.end.pump);
+      // a slow phone (20 frames a second): the flash still shows and still lights the blaster on its one frame
+      d.reset(w, 'open', 'ar'); d.run(0.6); d.shoot(w); d.tick(0.05); d.draw(); const slow = d.probe(); out.slow = { flash: slow.flash, light: slow.light };
+      out.feel = { ...d.Viewmodel._dbg.feel(w) };
+      return out;
+    }, w);
+    const tag = `fire ${w}: `, peak = Math.max(...r.rise), peakAt = r.rise.indexOf(peak) / 60, back = Math.max(...r.back), last = r.rise.slice(-6).map(Math.abs);
+    check(tag + 'the flash shows and throws light on the first frame', r.flash && r.light1 >= 0.8 * r.feel.light, { flash: r.flash, light: r.light1 });
+    check(tag + 'it lights the blaster and both gloves', r.b1[0] > r.b0[0] * 1.12 && r.b1[1] > r.b0[1] * 1.08 && r.b1[2] > r.b0[2] * 1.05, { before: r.b0.map(Math.round), shot: r.b1.map(Math.round) });
+    check(tag + 'for a frame or two, then it is gone', r.litFrames >= 2 && r.litFrames <= 7, r.litFrames);
+    check(tag + 'at 20 frames a second the flash still shows and lights', r.slow.flash && r.slow.light >= 0.8 * r.feel.light, r.slow);
+    check(tag + 'a kick: it climbs and is pushed back at once, and you can see it', peak >= 0.7 * r.feel.rise && peak >= 1 && peakAt <= 0.13 && back >= 0.6 * r.feel.back && r.up >= 3, { peak, peakAt, back, muzzleUpPx: +r.up.toFixed(1) });
+    check(tag + 'and recovers onto the aim', Math.max(...last) < 0.12 && Math.abs(r.back[r.back.length - 1]) < 0.0015, { last: last[5], back: r.back[r.back.length - 1] });
+    check(tag + 'something on the blaster cycles (a moving part) and pulses (its lights)', r.moved >= 0.008 && r.restBolt < 0.001 && r.glow1 >= 1.2 * r.glow0 && r.heat1 > 0.02, { moved: r.moved, rest: r.restBolt, glow: [r.glow0, r.glow1], heat: r.heat1 });
+  }
+
+  // ---- 5. reload
+  if (want('reload')) for (const w of GUNS) for (const mk of [1, 3]) {
+    const r = await run(([w, mk]) => {
+      const d = window.__demo, G = d.G, dur = d.C.gunAt(w, mk).reload, out = { dur, t: [] };
+      d.reset(w, 'open', 'ar'); d.clock = 100; d.run(0.5);
+      const rest = d.probe(); G.self.ammo[w] = 0;
+      d.startReload(w, dur);
+      const n = Math.round(dur * 120), inPic = (p) => Math.abs(p[0]) < 0.98 && Math.abs(p[1]) < 0.98 && p[2] > 0.05;
+      let outAt = -1, inAt = -1, handAway = 0, seenOld = 0, seenNew = 0, handSeen = 0, cellMax = 0, nearCentre = 9;
+      for (let i = 1; i <= n + 12; i++) {
+        d.tick(1 / 120); const p = d.probe(), f = i / n;
+        if (outAt < 0 && !p.cell.seated) outAt = f;
+        if (outAt >= 0 && inAt < 0 && p.cell.seated) inAt = f;
+        const away = Math.hypot(p.handL.palm[0] - rest.handL.palm[0], p.handL.palm[1] - rest.handL.palm[1]); handAway = Math.max(handAway, away);
+        if (f > 0.11 && f < 0.2 && p.cell.visible && inPic(p.cell.at) && inPic(p.handL.palm)) seenOld++;
+        if (f > 0.57 && f < 0.66 && p.cell.visible && inPic(p.cell.at) && inPic(p.handL.palm)) seenNew++;
+        if (f > 0.11 && f < 0.21 && inPic(p.handL.back)) handSeen++;
+        if (!p.cell.seated && p.cell.visible) cellMax = Math.max(cellMax, Math.hypot(p.cell.p[0], p.cell.p[1], p.cell.p[2]));
+        if (f < 1) nearCentre = Math.min(nearCentre, Math.hypot(p.muzzle[0] * 2.16, p.muzzle[1]));
+        if (i === n) out.atEnd = { on: p.reload.on, seated: p.cell.seated };
+      }
+      const end = d.probe();
+      out.outAt = +outAt.toFixed(3); out.inAt = +inAt.toFixed(3); out.handAway = +handAway.toFixed(3); out.seenOld = seenOld / (0.09 * n); out.seenNew = seenNew / (0.09 * n); out.handSeen = handSeen / (0.10 * n);
+      out.cellMax = +cellMax.toFixed(3); out.nearCentre = +nearCentre.toFixed(3);
+      out.back = +Math.hypot(end.handL.palm[0] - rest.handL.palm[0], end.handL.palm[1] - rest.handL.palm[1]).toFixed(4); out.done = !end.reload.on && end.cell.seated;
+      out.rigBack = Math.hypot(...end.rig.p.map((v, i) => v - rest.rig.p[i]));
+      return out;
+    }, [w, mk]);
+    const tag = `reload ${w} Mk ${mk} (${r.dur.toFixed(2)} s): `;
+    check(tag + 'the cell comes out and a fresh one is seated, in step with the reload time', r.outAt > 0.1 && r.outAt < 0.14 && r.inAt > 0.64 && r.inAt < 0.68, { out: r.outAt, in: r.inAt });
+    check(tag + 'the support hand does it in the picture: seen taking the old cell and bringing the new one', r.handAway > 0.12 && r.handSeen > 0.9 && r.seenOld > 0.9 && r.seenNew > 0.9 && r.cellMax > 0.05, { hand: r.handAway, handSeen: r.handSeen, old: r.seenOld, fresh: r.seenNew, travel: r.cellMax });
+    check(tag + 'it ends with the reload: hand back on the blaster, blaster back at the hip', r.done && r.back < 0.02 && r.rigBack < 0.004, { done: r.done, hand: r.back, rig: r.rigBack });
+    check(tag + 'the blaster stays clear of the centre dot while it is worked', r.nearCentre > 0.12, r.nearCentre);
+  }
+  if (want('reload')) {
+    const odd = await run(() => {
+      const d = window.__demo, G = d.G, out = {};
+      d.reset('pulse', 'open', 'ar'); d.run(0.4); G.self.ammo.pulse = 0; d.startReload('pulse'); d.run(0.5); out.mid = d.probe().cell.seated;
+      G.self.weapon = 'scatter'; G.self.reloadUntil = 0; G.self.reloadDur = 0; d.bus.emit('swap', { by: 'host', w: 'scatter', mine: true }); d.run(0.6);
+      const p = d.probe(); out.swapped = p.w === 'scatter' && p.cell.seated && !p.reload.on;
+      G.self.weapon = 'pulse'; d.bus.emit('swap', { by: 'host', w: 'pulse', mine: true }); d.run(0.6); out.backSeated = d.probe().cell.seated;
+      return out;
+    });
+    check('reload: swapping away in the middle puts everything back in place', !odd.mid && odd.swapped && odd.backSeated, odd);
+  }
+
+  // ---- 6. the room's light: the engine lights the blaster with it (lamps and exposure, SPEC 13.20); the viewmodel
+  //         adds only its own share (what the blaster mirrors), so the room counts once
+  if (want('light')) {
+    const r = await run(() => {
+      const d = window.__demo, E = d.Engine, real = E.camLight, out = {};
+      // pin: the mean brightness (and colour) of a camera picture, given to the engine; cam: a value put in the engine's place
+      const lit = (world, pin, cam) => {
+        E.camLight = real; E.pinCamLight(...(pin || []));
+        if (cam === null) delete E.camLight; else if (cam !== undefined) E.camLight = cam;
+        d.reset('pulse', 'open', world); d.draw(); d.run(1.2); d.draw();
+        const b = d.brightness(d.owned('body')), h = d.brightness(d.owned('handL')), v = d.Viewmodel._dbg.lit();
+        return { body: +b.toFixed(1), hand: +h.toFixed(1), room: d.Viewmodel._dbg.room(), shader: v.shader, env: +v.env.toFixed(3), expo: +(d.R.renderer.toneMappingExposure / 1.05).toFixed(3) };
+      };
+      out.none = lit('ar'); out.neutral = lit('ar', null, { level: 1, r: 1, g: 1, b: 1 });
+      out.dark = lit('ar', [13]); out.sun = lit('ar', [240]);
+      out.warm = lit('ar', [0.2126 * 200 + 0.7152 * 150 + 0.0722 * 90, 200, 150, 90]);
+      out.range = lit('sim', [13]); out.rangeNone = lit('sim');
+      out.junk = lit('ar', null, { level: NaN }); out.gone = lit('ar', null, null);
+      E.camLight = real; E.pinCamLight();
+      return out;
+    });
+    check('light: with no camera light the blaster is lit as before (neutral)', r.none.room.every((v) => v === 1) && Math.abs(r.neutral.body - r.none.body) < 1.5 && Math.abs(r.gone.body - r.none.body) < 1.5, { none: r.none, neutral: r.neutral.body, gone: r.gone.body });
+    check('light: a dark room dims the blaster and the gloves, sunlight lifts them', r.dark.body < 0.8 * r.none.body && r.dark.hand < 0.9 * r.none.hand && r.sun.body > 1.1 * r.none.body && r.dark.body > 0.25 * r.none.body, { dark: r.dark, none: r.none, sun: r.sun });
+    check('light: the room counts once: the shader adds nothing to the engine\'s lamps, and what the blaster mirrors times the exposure is the room\'s level', r.dark.shader.every((v) => v === 1) && r.sun.shader.every((v) => v === 1) && Math.abs(r.dark.env * r.dark.expo - 0.35) < 0.02 && Math.abs(r.sun.env * r.sun.expo - 1.6) < 0.04, { dark: [r.dark.shader, r.dark.env, r.dark.expo], sun: [r.sun.shader, r.sun.env, r.sun.expo] });
+    check('light: the value is read from ctx.mods.Engine.camLight and eased, with its tint', Math.abs(r.dark.room[1] - 0.35) < 0.03 && Math.abs(r.sun.room[1] - 1.6) < 0.05 && r.warm.room[0] > r.warm.room[1] && r.warm.room[1] > r.warm.room[2], { dark: r.dark.room, sun: r.sun.room, warm: r.warm.room });
+    check('light: the training range keeps its own light, and a broken value is ignored', r.range.room.every((v) => v === 1) && Math.abs(r.range.body - r.rangeNone.body) < 1.5 && r.junk.room.every((v) => v === 1), { range: r.range, junk: r.junk.room });
+  }
+
+  // ---- 7. cost, quality tiers, skins, a long soak
+  if (want('cost')) {
+    const r = await run(() => {
+      const d = window.__demo, G = d.G, R = d.R, out = { guns: {}, skins: {} };
+      const view = () => { const i = R.renderer.info; i.reset(); R.renderer.clearDepth(); R.renderer.render(R.viewScene, R.viewCam); return { calls: i.render.calls, tris: i.render.triangles }; };
+      for (const w of d.C.WEAPON_IDS) {
+        const o = out.guns[w] = {};
+        for (const q of [2, 1, 0]) { R.quality = q; d.bus.emit('quality', { level: q }); d.reset(w, 'open', 'ar'); d.run(0.3); d.draw(); o['q' + q] = view(); }
+        R.quality = 2; d.bus.emit('quality', { level: 2 });
+        d.reset(w, 'open', 'ar'); d.run(0.3); d.shoot(w); d.tick(1 / 60); d.draw(); o.fire = view();
+        o.build = d.Viewmodel._dbg.info(w).buildMs;
+      }
+      for (const id of ['stock', 'arctic', 'carbon', 'gold', 'neon', 'prism']) { G.profile.skin = id; d.reset('pulse', 'open', 'ar'); d.run(0.4); d.draw(); out.skins[id] = +d.brightness(d.owned('body')).toFixed(1); }
+      G.profile.skin = 'stock';
+      // soak: a long match of turns, shots, reloads and swaps; time per update and what it leaves behind
+      d.reset('pulse', 'open', 'ar'); d.run(0.5);
+      if (window.gc) window.gc();
+      const heap0 = performance.memory ? performance.memory.usedJSHeapSize : 0, t0 = performance.now(), ids = d.C.WEAPON_IDS;
+      let bad = 0, seed = 7; const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+      const rig = R.viewScene.getObjectByName('vm-rig');
+      for (let f = 0; f < 6000; f++) {
+        const s = G.self, w = s.weapon, k = rnd();
+        s.yaw = (s.yaw + Math.sin(f * 0.02) * 3 + 360) % 360; s.pitch = Math.sin(f * 0.011) * 20; s.ads = Math.max(0, Math.min(1, s.ads + (Math.sin(f * 0.005) > 0.4 ? 0.1 : -0.1)));
+        if (s.reloadUntil && d.clock >= s.reloadUntil) { s.reloadUntil = 0; s.ammo[w] = d.C.WEAPONS[w].mag; }
+        if (k < 0.08 && !s.reloadUntil) d.shoot(w);
+        if (k > 0.99 && !s.reloadUntil) d.startReload(w);
+        if (k > 0.5 && k < 0.503) { const to = ids[(rnd() * 4) | 0]; if (to !== w) { s.weapon = to; s.reloadUntil = 0; s.ammo[to] = d.C.WEAPONS[to].mag; d.bus.emit('swap', { by: 'host', w: to, mine: true }); } }
+        d.tick(1 / 60);
+        const e = rig.matrix.elements; for (let i = 0; i < 16; i++) if (!(e[i] === e[i]) || Math.abs(e[i]) > 50) { bad++; break; }
+      }
+      out.msPerUpdate = +((performance.now() - t0) / 6000).toFixed(4);
+      if (window.gc) window.gc();
+      out.heapMB = performance.memory ? +((performance.memory.usedJSHeapSize - heap0) / 1048576).toFixed(2) : null; out.bad = bad; out.errors = d.errors.slice();
+      return out;
+    });
+    for (const w of GUNS) {
+      const g = r.guns[w];
+      check(`cost ${w}: the whole first-person layer is at most 18 draw calls and 32k triangles, firing included`, g.q2.calls <= 18 && g.fire.calls <= 20 && g.q2.tris <= 32000, g);
+      const was = { pulse: [12, 10756], scatter: [10, 11382], longshot: [11, 10866], volt: [10, 9130] }[w];
+      check(`cost ${w}: the low quality tier stays as cheap as it was (draw calls no more, triangles within a tenth)`, g.q0.calls <= was[0] && g.q0.tris <= was[1] * 1.1 && g.q0.tris <= g.q2.tris, { was, q0: g.q0, q2: g.q2 });
+    }
+    check('cost: shop finishes still change the blaster', r.skins.arctic > 1.6 * r.skins.stock && new Set(Object.values(r.skins)).size >= 5, r.skins);
+    check('cost: a 6000-frame match leaves no broken pose and no errors', r.bad === 0 && r.errors.length === 0, { bad: r.bad, errors: r.errors });
+    check('cost: the update is cheap and does not pile up memory', r.msPerUpdate < 1.5 && (r.heapMB === null || r.heapMB < 3), { ms: r.msPerUpdate, heapMB: r.heapMB });
+  }
+  check('demo: no page errors', errors.length === 0, errors);
+  await page.context().close();
+}
+
+/** The built game: a reload started by the button, by a flick of the phone, and by an empty magazine. */
+async function gamePart(browser, srv) {
+  if (!fs.existsSync(path.join(ROOT, 'dist', 'index.html'))) { check('game: dist/index.html is built', false); return; }
+  const p = await newPage(browser, { w: 844, h: 390, touch: true }), page = p.page;
+  await page.addInitScript(fakePhone, { abs: true, gps: false, hold: 90 });
+  await page.goto(srv.url + '/dist/index.html?test=1&seed=16');
+  await page.waitForFunction(() => window.__pt && window.__pt.ready, null, { timeout: 30000 });
+  await page.evaluate(() => window.__pt.mods.Flow.practice({ mode: 'ffa', world: 'sim', botCount: 1, botLevel: 1, mins: 5 }));
+  await page.waitForFunction(() => window.__pt.G.phase === 'play', null, { timeout: 40000 });
+  await sleep(1200);
+  const watch = (how) => page.evaluate((how) => new Promise((resolve) => {
+    const pt = window.__pt, G = pt.G, s = G.self, V = pt.mods.Viewmodel, out = { how, started: false, dur: 0, worst: 0, outAt: -1, inAt: -1, hand: 0 };
+    const mag = pt.C.gunAt(s.weapon, 1).mag;
+    s.hp = 100;
+    const pr0 = V._dbg.probe(); let rest = pr0 ? pr0.handL.palm : null;
+    if (how === 'button') { s.ammo[s.weapon] = mag - 3; out.started = pt.mods.Client.reload(); }
+    else if (how === 'flick') { s.ammo[s.weapon] = mag - 3; pt.bus.emit('flick', {}); }
+    else { s.ammo[s.weapon] = 1; pt.mods.Client.fire(); }
+    const t0 = performance.now();
+    const tick = () => {
+      const pr = V._dbg.probe(), now = G.now;
+      if (pr && s.reloadUntil > now && s.reloadDur > 0) {
+        out.started = true; out.dur = s.reloadDur;
+        const f = 1 - (s.reloadUntil - now) / s.reloadDur;
+        if (pr.reload.on) out.worst = Math.max(out.worst, Math.abs(pr.reload.t - f));
+        if (out.outAt < 0 && !pr.cell.seated) out.outAt = f;
+        if (out.outAt >= 0 && out.inAt < 0 && pr.cell.seated) out.inAt = f;
+        if (rest) out.hand = Math.max(out.hand, Math.hypot(pr.handL.palm[0] - rest[0], pr.handL.palm[1] - rest[1]));
+      }
+      const over = out.started && !(s.reloadUntil > now);
+      if (over || performance.now() - t0 > 9000) { out.ammo = s.ammo[s.weapon]; out.mag = mag; out.seated = pr && pr.cell.seated; out.on = pr && pr.reload.on; resolve(out); } else window.requestAnimationFrame(tick);
+    };
+    window.requestAnimationFrame(tick);
+  }), how);
+  for (const how of ['button', 'flick', 'empty']) {
+    const r = await watch(how);
+    await sleep(500);
+    const end = await page.evaluate(() => { const pr = window.__pt.mods.Viewmodel._dbg.probe(); return pr ? { seated: pr.cell.seated, on: pr.reload.on } : null; });
+    check(`game: a reload started by ${how === 'empty' ? 'an empty magazine' : how === 'flick' ? 'a flick of the phone' : 'the button'} plays the swap in step with it`,
+      r.started && r.dur > 0.5 && r.worst < 0.08 && r.outAt >= 0 && r.outAt < 0.3 && r.inAt > 0.55 && r.inAt < 0.8 && r.hand > 0.1 && end && end.seated && !end.on, { ...r, end });
+  }
+  // the play screen and the blaster together (SPEC 13.18 with 13.19): the lock plate under the centre dot must not lie
+  // on the blaster's muzzle, which points at the dot from the firing hand's side
+  const plate = (lefty) => page.evaluate(async (lefty) => {
+    const pt = window.__pt, G = pt.G, s = G.self, H = pt.mods.Host.H, wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    G.cfg.lefty = lefty; pt.mods.Bots.tick = () => {};
+    const me = [...H.players.values()].find((q) => !q.bot), bot = [...H.players.values()].find((q) => q.bot);
+    me.hp = 100; bot.hp = bot.hpMax || 100;
+    const wrap = (d) => ((d % 360) + 540) % 360 - 180, el = document.getElementById('hudTarget');
+    for (let i = 0; i < 40 && !(el.classList.contains('is-on') && i > 6); i++) {
+      const b = s.yaw * Math.PI / 180; bot.x = me.x + Math.sin(b) * 8; bot.z = me.z - Math.cos(b) * 8; bot.hist.length = 0; bot.posAt = H.now;
+      window.__phone.look(window.__phone.yaw, -1.5, 0);
+      await wait(150);
+    }
+    const pr = pt.mods.Viewmodel._dbg.probe(), r = el.getBoundingClientRect(), W = window.innerWidth, Ht = window.innerHeight;
+    const ink = [...el.children].map((c) => c.getBoundingClientRect()).filter((c) => c.width > 0);
+    return { on: el.classList.contains('is-on'), lefty: document.getElementById('hud').classList.contains('lefty'), w: W, h: Ht, text: el.textContent,
+      plate: [Math.min(...ink.map((c) => c.left)), r.top, Math.max(...ink.map((c) => c.right)), r.bottom].map(Math.round),
+      muzzle: pr ? [Math.round((pr.muzzle[0] + 1) / 2 * W), Math.round((1 - pr.muzzle[1]) / 2 * Ht)] : null, ads: s.ads };
+  }, lefty);
+  for (const [W, H] of [[844, 390], [640, 360]]) {
+    await page.setViewportSize({ width: W, height: H }); await sleep(900);
+    for (const lefty of [false, true]) {
+      const r = await plate(lefty);
+      // clear: the plate's lettering ends before the muzzle on the blaster's side (8 px of air), or stands wholly above it
+      const clear = r.muzzle && (r.plate[3] <= r.muzzle[1] - 14 || (lefty ? r.plate[0] >= r.muzzle[0] + 8 : r.plate[2] <= r.muzzle[0] - 8));
+      const near = r.muzzle && r.plate[1] >= r.h / 2 + 10 && r.plate[1] <= r.h / 2 + 40 && (lefty ? r.plate[0] <= r.w / 2 + 2 : r.plate[2] >= r.w / 2 - 2);
+      check(`game ${W}x${H}${lefty ? ' left-handed' : ''}: the lock plate hangs under the centre dot, clear of the blaster's muzzle`, r.on && r.lefty === lefty && r.ads === 0 && clear && near, r);
+    }
+  }
+  check('game: no page errors', p.errors.length === 0, p.errors);
+  await p.ctx.close();
+}
+
+(async () => {
+  const srv = await startServer(0);
+  const browser = await chromium.launch({ args: GL });
+  try {
+    if (!only || only.some((x) => x !== 'game')) await demoPart(browser, srv);
+    if (want('game')) await gamePart(browser, srv);
+  } catch (err) { check('suite ran to the end', false, String(err && err.stack || err).slice(0, 600)); }
+  await browser.close(); await srv.close();
+  const bad = results.filter((r) => !r.ok);
+  console.log(`\n${results.length - bad.length}/${results.length} checks passed`);
+  if (bad.length) { console.log('FAILED:\n' + bad.map((b) => '  - ' + b.name).join('\n')); process.exit(1); }
+})();

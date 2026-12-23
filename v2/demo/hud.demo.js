@@ -1,7 +1,7 @@
 // HUD demo: the real Hud module over fake match state and fake bus events, on a CSS backdrop that stands in for the
 // 3D yard (mid grey, so contrast is judged honestly) or for a bright, busy camera image (AR).
 //   node tools/shot.cjs demo/hud.demo.js --steps play,team,zone,horde,lowhp,scope,blind,respawn,countdown,board,ar,lefty,desk
-// Step grammar: <scene>[+mod...][.label]   mods: lefty | ar | desk | pro | sa (the safe areas a phone of this size has) | cut (one-sided punch-hole) | touch
+// Step grammar: <scene>[+mod...][.label]   mods: lefty | ar | desk | pro | radar | sa (the safe areas a phone of this size has) | cut (one-sided punch-hole) | touch
 //   scenes: play team zone horde lowhp scope blind respawn out countdown board boardffa ar lefty desk alert empty reload
 //           stress stress2 deadwave icons          e.g.  --steps play+sa,team+lefty.small
 //           cash cashhead assist (the cash notes) · boost boost1 (boosts line at match start; --wait 1200) · mark2 mark3
@@ -412,6 +412,7 @@ function step(spec) {
   SCENES[scene]();
   if (mods.lefty) G.cfg.lefty = true;
   if (mods.pro) { G.cfg.controls = 'pro'; G.cfg.radar = true; }      // the pro scheme the way its players keep it: radar on
+  if (mods.radar) G.cfg.radar = true;                                 // the simple screen with the radar switched on in Settings
   if (mods.desk) { G.input.locked = true; G.input.touch = false; }
   if (mods.touch) { G.input.locked = false; G.input.touch = true; }
   if (mods.ar) { G.world = 'ar'; G.pose = { ok: true, yaw: 24, pitch: 0, fix: { lat: 1, lon: 1, acc: 6, t: 0 }, acc: 6, heading: 24, camera: true, seen: null, anchor: false, err: '' }; }
