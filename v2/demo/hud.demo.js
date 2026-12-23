@@ -7,6 +7,8 @@
 //           cash cashhead assist (the cash notes) · boost boost1 (boosts line at match start; --wait 1200) · mark2 mark3
 //           (ammo plate with an upgrade mark)       extra mod: pro (the pro control scheme)
 //           feel round: heal noheal · one oneteam outone outdock outjoin (one-life rounds) · boss bossaim pick perktake
+//           armoury round: longshot longshot2 skylark skylark2 cadence cadence2 meridian (scopes, 2 = second step) sight blade
+//           places auto100 burst · hitbody hithead hitkill · cross-<style> cross-black cross-open
 //           perks (Last Stand) · endwin endlose enddraw endteam endwave (the end moment) · stress3 stress4
 // By hand: open the page (?scene=team+lefty), drag to look, use the stick and the buttons; [ and ] change scene.
 // test/e2e/hud.cjs drives the same page through window.__demo.
@@ -15,6 +17,7 @@ import { bus } from '../src/core/bus.js';
 import { View } from '../src/core/view.js';
 import { Store, DEFAULT_CFG } from '../src/core/store.js';
 import * as C from '../src/core/const.js';
+import { CROSS_DEFAULT } from '../src/core/crosshair.js';
 import * as U from '../src/core/util.js';
 import * as Arena from '../src/core/arena.js';
 import { Hud } from '../src/hud/hud.js';
@@ -110,7 +113,7 @@ function base(mode, opts) {
   G.world = 'sim'; G.role = 'solo'; G.paused = false; G.noHeal = false; G.endAt = 0; G.result = null; state.jump = 0; state.ending = null;
   G.set = { mode, mins: 5, world: 'sim', botCount: 7, botLevel: 2, hit: 'both', lives: o.lives ? 1 : 0 };
   G.cfg = { ...DEFAULT_CFG };
-  Object.assign(G.input, { mx: 0, mz: 0, lookX: 0, lookY: 0, fire: false, ads: false, reload: false, swap: false, gadget: null, board: false, pause: false, touch: true, locked: false });
+  Object.assign(G.input, { mx: 0, mz: 0, lookX: 0, lookY: 0, fire: false, ads: false, reload: false, swap: false, slot: null, zoom: false, inspect: false, gadget: null, board: false, pause: false, touch: true, locked: false });
   G.pose = { ok: false, yaw: 0, pitch: 0, fix: null, acc: 999, heading: null, camera: false, seen: null, anchor: true, err: '' };
   G.net = { code: 'SOLO', status: 'open', ping: 0 };
   resetMatch(); resetSelf(['pulse', 'scatter']);
@@ -181,6 +184,32 @@ function useGadget(id, mine) {
   bus.emit('gadget', e);
 }
 
+/** Scoped in with blaster `id` at step lv. */
+function aimWith(id, lv) {
+  base('ffa'); phase('play'); feedSome();
+  resetSelf([id, 'spark']); const m = G.self;
+  m.energy = 6; m.ads = 1; m.adsOn = true; m.zoomLv = lv; m.zoom = C.zoomAt(C.WEAPONS[id], lv); m.spread = 0.03; m.target = { id: 'p4', dist: 46.2, zone: 'head' }; G.input.ads = true;
+}
+/** Takes place n in hand, the way Client does it. */
+function take(n) {
+  const s = G.self, id = n > 1 ? s.blade || 'edge' : s.slots[n]; if (!id || id === s.weapon) return;
+  const from = s.weapon; if (!C.WEAPONS[from].melee) s.lastGun = from;
+  s.weapon = id; s.reloadUntil = 0; s.zoomLv = 0; s.adsOn = false; G.input.ads = false; s.spread = C.WEAPONS[id].spreadHip || 0;
+  bus.emit('swap', { by: 'me', w: id, from, draw: 0.5, mine: true });
+}
+function marksOf(kind) {
+  base('ffa'); phase('play'); G.self.target = null;
+  every(0.12, () => bus.emit('hitconfirm', { to: 'p0', zone: kind === 'head' ? 'head' : 'body', dmg: 18, kill: kind === 'kill', head: kind === 'head' }));
+}
+/** One scene for each kind of crosshair, "cross-<style>". */
+function crossScenes() {
+  const out = {}, own = { cross: { color: 1 }, crossdot: { color: 2, gap: 5 }, tee: { color: 3, size: 7 }, circle: { color: 4, size: 8, gap: 0 }, circledot: { color: 0, size: 9, gap: 0, alpha: 7 }, chevron: { color: 5, size: 7 }, dot: {} };
+  for (const k in own) out['cross-' + k] = () => { base('ffa'); phase('play'); G.self.target = null; G.cfg.cross = { ...CROSS_DEFAULT, style: k, ...own[k] }; };
+  out['cross-black'] = () => { base('ffa'); phase('play'); G.self.target = null; G.cfg.cross = { ...CROSS_DEFAULT, style: 'crossdot', color: 7 }; };
+  out['cross-open'] = () => { base('ffa'); phase('play'); G.self.target = null; G.cfg.cross = { ...CROSS_DEFAULT, style: 'cross', move: true }; every(0.05, () => { G.self.spread = 4; }); };
+  return out;
+}
+
 const SCENES = {
   play() {
     base('ffa'); phase('play'); feedSome();
@@ -246,6 +275,18 @@ const SCENES = {
     phase('play'); kill('p4', 'p0', 'pulse'); kill('me', 'p3', 'pulse', true);
     G.self.energy = 5; G.self.target = { id: 'p4', dist: 12.6, zone: 'body' };
   },
+  // ---- armoury round (SPEC 14)
+  longshot() { aimWith('longshot', 1); }, longshot2() { aimWith('longshot', 2); }, skylark() { aimWith('skylark', 1); }, skylark2() { aimWith('skylark', 2); },
+  cadence() { aimWith('cadence', 1); }, cadence2() { aimWith('cadence', 2); }, meridian() { aimWith('meridian', 1); },
+  /** Aiming over the blaster's own lit sight: the HUD's dot makes room. */
+  sight() { aimWith('wasp', 1); },
+  blade() { base('ffa'); phase('play'); feedSome(); take(2); G.self.target = null; },
+  /** Every 2.4 s the next place is taken: the name line, the bright icon, the count of the other one. */
+  places() { base('ffa'); phase('play'); feedSome(); resetSelf(['forge', 'hush']); G.self.energy = 6; G.self.target = null; let n = 0; every(2.4, () => take(++n % 3)); },
+  auto100() { base('ffa'); phase('play'); resetSelf(['monsoon', 'trident']); G.self.energy = 6; G.self.target = null; },
+  burst() { base('ffa'); phase('play'); resetSelf(['trident', 'brute']); G.self.ammo.trident = 6; G.self.ammo.brute = 0; G.self.energy = 6; G.self.target = null; },
+  hitbody() { marksOf('body'); }, hithead() { marksOf('head'); }, hitkill() { marksOf('kill'); },
+  ...crossScenes(),
   lefty() { SCENES.play(); G.cfg.lefty = true; },
   desk() { SCENES.play(); G.input.locked = true; G.input.touch = false; },
   alert() {
@@ -435,13 +476,14 @@ const ptr = new Map();
 let stickId = null, sx = 0, sy = 0;
 function act(name, down) {
   const s = G.self, w = gunOf(s);
-  if (name === 'fire') { G.input.fire = down; if (down && !s.ammo[s.weapon]) bus.emit('dry', {}); return; }
+  if (name === 'fire') { G.input.fire = down; if (down && !w.melee && !s.ammo[s.weapon]) bus.emit('dry', {}); return; }
   if (name === 'board') { G.input.board = down; return; }
   if (!down) return;
   if (name === 'pause') { ctx.Flow.pause(!G.paused); pauseBox.hidden = !G.paused; return; }
-  if (name === 'ads') { s.adsOn = !s.adsOn; G.input.ads = s.adsOn; return; }
-  if (name === 'reload') { if (s.alive && s.ammo[s.weapon] < w.mag && s.reloadUntil < G.now) { s.reloadDur = w.reload; s.reloadUntil = G.now + w.reload; } return; }
-  if (name === 'swap') { s.weapon = s.slots[0] === s.weapon ? s.slots[1] : s.slots[0]; s.reloadUntil = 0; s.spread = C.WEAPONS[s.weapon].spreadHip; return; }
+  if (name === 'ads') { if (w.melee) return; s.adsOn = !s.adsOn; G.input.ads = s.adsOn; return; }
+  if (name === 'reload') { if (s.alive && !w.melee && s.ammo[s.weapon] < w.mag && s.reloadUntil < G.now) { s.reloadDur = w.reload; s.reloadUntil = G.now + w.reload; } return; }
+  if (name === 'swap') { take(s.slots[0] === s.weapon ? 1 : 0); return; }
+  if (name.slice(0, 5) === 'slot:') { take(+name[5]); return; }
   if (name.slice(0, 2) === 'g:') { const g = C.GADGETS[name.slice(2)]; if (g && s.alive && s.energy >= g.cost) { s.energy -= g.cost; useGadget(g.id); } }
 }
 dom.stage.addEventListener('pointerdown', (e) => {
@@ -489,8 +531,11 @@ function useInput(Input) {
     const inp = G.input, s = G.self;
     if (inp.reload) act('reload', true);
     if (inp.swap) act('swap', true);
+    if (inp.slot !== null) take(inp.slot);
+    if (inp.zoom && s.adsOn && C.WEAPONS[s.weapon].zooms) s.zoomLv = s.zoomLv === 2 ? 1 : 2;
+    if (inp.inspect) state.inspects = (state.inspects || 0) + 1;
     if (inp.gadget) act('g:' + inp.gadget, true);
-    if (inp.ads !== s.adsOn) s.adsOn = inp.ads;
+    const aim = inp.ads && !C.WEAPONS[s.weapon].melee; if (aim !== s.adsOn) s.adsOn = aim;
     if (inp.lookX || inp.lookY) { s.yaw = U.wrap360(s.yaw + inp.lookX); s.pitch = U.clamp(s.pitch + inp.lookY, -60, 60); }
     $('dmPause').hidden = !G.paused;
   };
@@ -503,10 +548,12 @@ function sim(dt) {
   const wave = G.ents.wave; if (wave && wave.pick > 0 && G.phase === 'play') wave.pick = Math.max(0, wave.pick - dt);
   for (const t of state.tickers) if (now >= t.at) { t.at = now + t.sec; t.fn(); }
   s.ads = U.clamp(s.ads + (s.adsOn ? 1 : -1) * dt * 7, 0, 1);
+  if (s.adsOn && !s.zoomLv) s.zoomLv = 1; if (!s.adsOn && s.ads < 0.1) s.zoomLv = 0;
+  s.zoom = 1 + ((s.zoomLv ? C.zoomAt(w, s.zoomLv) || 1 : 1) - 1) * s.ads;
   const hip = s.adsOn ? w.spreadAds : w.spreadHip;
   s.spread = Math.max(hip, s.spread - dt * 6);
   if (s.reloadUntil && now >= s.reloadUntil && s.reloadDur) { s.ammo[s.weapon] = w.mag; s.reloadUntil = 0; s.reloadDur = 0; }
-  if (G.input.fire && s.alive && s.ammo[s.weapon] > 0 && now >= s.nextFire && !(s.reloadUntil > now)) {
+  if (G.input.fire && s.alive && !w.melee && s.ammo[s.weapon] > 0 && now >= s.nextFire && !(s.reloadUntil > now)) {
     s.ammo[s.weapon]--; s.nextFire = now + w.gap; s.lastShot = now; s.spread = Math.min(hip + 2.4, s.spread + w.bloom + 0.3);
     if (Math.random() < 0.4) { const head = Math.random() < 0.25; bus.emit('hitconfirm', { to: 'p2', zone: head ? 'head' : 'body', dmg: w.dmg, kill: false, head }); }
   }
@@ -534,19 +581,19 @@ const r1 = (v) => Math.round(v * 10) / 10;
 function audit() {
   const W = View.w, H = View.h, sa = state.sa, out = { w: W, h: H, rot: View.rot, cls: dom.hud.className, mode: dom.hud.dataset.mode, blocks: [], overlaps: [], small: [], unsafe: [], outside: [], centre: [], board: null };
   const list = [];
-  dom.hud.querySelectorAll('[data-block],[data-act],#stickZone').forEach((n) => {
+  dom.hud.querySelectorAll('[data-block],[data-act]').forEach((n) => {
     if (!shown(n)) return;
-    const name = n.id === 'stickZone' ? 'stickZone' : n.dataset.act ? 'act:' + n.dataset.act : n.dataset.block, r = rectOf(n);
+    const name = n.dataset.act ? 'act:' + n.dataset.act : n.dataset.block, r = rectOf(n);
     list.push({ name, r, act: n.dataset.act || '' });
     out.blocks.push(name + ' ' + [r1(r.x), r1(r.y), r1(r.w), r1(r.h)].join(','));
     if (n.dataset.act && n.dataset.act !== '' && getComputedStyle(n).pointerEvents !== 'none') {
       if (r.w < 43.95 || r.h < 43.95) out.small.push(name + ' ' + r1(r.w) + 'x' + r1(r.h));
       if (r.x < sa.l - 0.5 || r.y < sa.t - 0.5 || r.x + r.w > W - sa.r + 0.5 || r.y + r.h > H - sa.b + 0.5) out.unsafe.push(name);
     }
-    if (name !== 'stickZone' && (r.x < -0.5 || r.y < -0.5 || r.x + r.w > W + 0.5 || r.y + r.h > H + 0.5)) out.outside.push(name);
+    if ((r.x < -0.5 || r.y < -0.5 || r.x + r.w > W + 0.5 || r.y + r.h > H + 0.5)) out.outside.push(name);
     // the middle of the view (the dot and a thumb's width around it) belongs to the fight: only a card that stops play may sit there
     const card = name === 'end' || name === 'board' || name === 'brief' || (name === 'respawn' && !n.classList.contains('is-dock'));
-    if (!card && name !== 'stickZone' && r.x < W / 2 + 22 && r.x + r.w > W / 2 - 22 && r.y < H / 2 + 22 && r.y + r.h > H / 2 - 22) out.centre.push(name);
+    if (!card && r.x < W / 2 + 22 && r.x + r.w > W / 2 - 22 && r.y < H / 2 + 22 && r.y + r.h > H / 2 - 22) out.centre.push(name);
   });
   for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
     const a = list[i], b = list[j];

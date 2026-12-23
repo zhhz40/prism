@@ -30,7 +30,7 @@ function frame() {
   const b = Vision.box;
   box.style.display = b ? 'block' : 'none';
   if (b) { box.style.left = b.x + 'px'; box.style.top = b.y + 'px'; box.style.width = b.w + 'px'; box.style.height = b.h + 'px'; }
-  label.textContent = 'vision ' + Vision.state + ' · seen ' + Vision.seen + ' · ' + Vision.delegate + ' ' + Vision.ms.toFixed(0) + ' ms · passes ' + Vision.passes + ' · zoom ' + zoom;
+  label.textContent = 'vision ' + Vision.state + ' · seen ' + Vision.seen + ' · ' + Vision.where + ' ' + Vision.delegate + ' ' + Vision.ms.toFixed(0) + ' ms · passes ' + Vision.passes + ' · zoom ' + zoom;
   requestAnimationFrame(frame);
 }
 const settle = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -41,5 +41,5 @@ window.__step = async (name) => {
   else if (name === 'zoom1') { zoom = 1; await settle(3000); }
   else await settle(2500);
 };
-window.__info = () => ({ state: Vision.state, seen: Vision.seen, box: Vision.box && { x: Math.round(Vision.box.x), y: Math.round(Vision.box.y), w: Math.round(Vision.box.w), h: Math.round(Vision.box.h), score: +Vision.box.score.toFixed(2) }, last: Vision.last.map((d) => ({ x: +d.x.toFixed(2), y: +d.y.toFixed(2), w: +d.w.toFixed(2), h: +d.h.toFixed(2), s: +d.score.toFixed(2) })), why: Vision.why, ms: Math.round(Vision.ms), passes: Vision.passes, delegate: Vision.delegate, view: { w: View.w, h: View.h, rot: View.rot }, video: { w: cam.videoWidth, h: cam.videoHeight }, zoom, err: P.err, bootMs: Math.round(performance.now() - started) });
+window.__info = () => ({ state: Vision.state, seen: Vision.seen, box: Vision.box && { x: Math.round(Vision.box.x), y: Math.round(Vision.box.y), w: Math.round(Vision.box.w), h: Math.round(Vision.box.h), score: +Vision.box.score.toFixed(2) }, last: Vision.last.map((d) => ({ x: +d.x.toFixed(2), y: +d.y.toFixed(2), w: +d.w.toFixed(2), h: +d.h.toFixed(2), s: +d.score.toFixed(2) })), why: Vision.why, ms: Math.round(Vision.ms), passes: Vision.passes, delegate: Vision.delegate, where: Vision.where, view: { w: View.w, h: View.h, rot: View.rot }, video: { w: cam.videoWidth, h: cam.videoHeight }, zoom, err: P.err, bootMs: Math.round(performance.now() - started) });
 boot(); requestAnimationFrame(frame);

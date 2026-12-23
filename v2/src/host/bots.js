@@ -1,7 +1,7 @@
 // Drone AI (host side). Pure logic: no DOM, no network — runs in Node. Contract: SPEC.md 6.3.
 // A drone sees through api.canSee, remembers what it saw for a few seconds, and acts only by writing its own
 // p.x / p.z / p.yaw / p.pitch (sim positions always through Arena.collide) and by calling the host api.
-import { BOT_LEVELS, WEAPONS, GADGETS, RULES, TICK_HZ, EYE, BODY_R, HEAD_Y, HEAD_R, MOVE_R, SPACES, spaceOf } from '../core/const.js';
+import { BOT_LEVELS, botHead, botDmg, WEAPONS, GADGETS, RULES, TICK_HZ, EYE, BODY_R, HEAD_Y, HEAD_R, MOVE_R, SPACES, spaceOf } from '../core/const.js';
 import * as Arena from '../core/arena.js';
 import { clamp, lerp, damp, wrap360, angDiff, bearing, dist2, falloffMul, makeRng, DEG } from '../core/util.js';
 
@@ -34,7 +34,10 @@ const REACH = 0.55, ARRIVE = 0.45;
 const ROOM = 1.3;                // personal space kept from other players
 const CAMP_R = 2.5, CAMP_T = 3.5; // a player who stays inside CAMP_R for CAMP_T seconds is camping
 const BOOM_GAP = 10, ZONE_GAP = 25; // seconds before another explosive is sent at the same player / at the zone
-const SWAP_TIME = 0.45;
+/** How a drone works the trigger, by family: rounds in a burst and seconds of rest, against the level's own. Heavies
+ *  lean on it and then let it cool; sidearms and shotguns answer quickly; a sniper's pause is its own bolt. */
+const STYLE = { rifle: [1, 1], smg: [1.15, 0.9], heavy: [1.8, 1.7], sidearm: [0.8, 0.75], shotgun: [1, 0.8], sniper: [1, 0.6] };
+const styleOf = (w) => STYLE[w.fam] || STYLE.rifle;
 /** A boss (SPEC 13.3) is an Elite that walks at 60% speed, fires longer bursts with longer rests, and keeps its
  *  distance: 16 m on the range, 1.3 x the play space's fight distance in the real world (within BOSS_BAND metres). */
 const BOSS_LVL = { ...BOT_LEVELS[3], move: BOT_LEVELS[3].move * 0.6, burst: [6, 10], rest: [0.8, 1.4] };
@@ -85,7 +88,7 @@ const keepOf = (a) => (a.boss ? (sim() ? BOSS_SIM : spaceOf(H.set).fight * BOSS_
 
 /** Comfortable fighting distances for a weapon, read off the rules table. */
 function bandOf(w) {
-  const hi = Math.min(w.range * 0.9, w.falloff[0] * 1.1 + 2), lo = w.scope ? 16 : w.pellets > 1 ? 3 : hi * 0.3;
+  const hi = Math.min(w.range * 0.9, w.falloff[0] * 1.1 + 2), lo = w.fam === 'sniper' ? 16 : w.pellets > 1 ? 3 : hi * 0.3;
   return { lo, hi, best: lo + (hi - lo) * 0.35 };
 }
 const BANDS = {};
@@ -120,7 +123,7 @@ function weaponScore(a, id, d) {
   const w = WEAPONS[id], b = BANDS[id];
   if (d > w.range) return 0;
   const fit = d < b.lo ? 0.5 + 0.5 * d / b.lo : d > b.hi ? (b.hi / d) ** 2 : 1;
-  const perPull = w.dmg * (w.pellets > 1 ? pelletsAt(w, d) * trust[id] : 1);
+  const perPull = botDmg(w) * (w.burst || 1) * (w.pellets > 1 ? pelletsAt(w, d) * trust[id] : 1);
   return perPull * falloffMul(d, w.falloff, w.range) / w.gap * fit * (id === a.fav ? 1.3 : 1);
 }
 
@@ -789,7 +792,7 @@ function crowd(p, f, now) {
 function learn(w, f, before, d, zone) {
   const lost = before - vitality(f);
   if (!f.alive || lost <= 0) return;
-  const one = w.dmg * falloffMul(d, w.falloff, w.range) * (zone === 'head' ? w.headMul : 1);
+  const one = botDmg(w) * falloffMul(d, w.falloff, w.range) * (zone === 'head' ? botHead(w) : 1);
   trust[w.id] = clamp(lerp(trust[w.id], lost / (one * pelletsAt(w, d)), 0.25), 0.1, 1.5);
 }
 
@@ -803,7 +806,8 @@ function turnedDown(a, w) {
 
 function burstSize(a, w) {
   const n = a.lvl.burst[0] + Math.floor(rnd() * (a.lvl.burst[1] - a.lvl.burst[0] + 1));
-  return Math.max(1, Math.round(n * Math.min(2.2, 0.15 / w.gap)));        // same burst duration whatever the fire rate
+  const shots = Math.max(1, Math.round(n * Math.min(2.2, 0.15 / w.gap) * styleOf(w)[0]));        // same burst duration whatever the fire rate
+  return w.burst ? Math.max(1, Math.round(n * 0.15 / w.gap)) * w.burst : shots;                  // a burst blaster only fires whole ones
 }
 
 /** One trigger pull: decide hit or miss, tell the host, keep the books. */
@@ -821,8 +825,9 @@ function pull(p, a, f, w, d, to, now) {
   if (claim && w.pellets > 1) learn(w, f, before, d, claim.zone);
   a.ammo[w.id]--; a.burst--; a.shotAt = now; a.duds = 0;
   // sustained automatic fire keeps to a grid of w.gap, so the average cadence is exact however the ticks fall
-  a.nextShot = w.auto ? (now - a.nextShot < tickLen ? a.nextShot : now) + w.gap : now + w.gap * rr(1.05, 1.3);
-  if (a.burst <= 0) a.restUntil = now + span(a.lvl.rest) * (sim() ? 1 : AR_EASE.rest);
+  if (w.burst) a.nextShot = a.burst % w.burst ? now + w.burstGap : now + (w.gap - (w.burst - 1) * w.burstGap) * rr(1.05, 1.3);
+  else a.nextShot = w.auto ? (now - a.nextShot < tickLen ? a.nextShot : now) + w.gap : now + w.gap * rr(1.05, 1.3);
+  if (a.burst <= 0) a.restUntil = now + span(a.lvl.rest) * (a.boss ? 1 : styleOf(w)[1]) * (sim() ? 1 : AR_EASE.rest);
   if (hit) a.wobY *= 0.4;                                                // the muzzle follows the shot
   else { a.wobY = clamp(angDiff(shot.yaw, to), -a.lvl.aimErr * 2, a.lvl.aimErr * 2); a.wobAt = now + 0.25; }
 }
@@ -850,11 +855,11 @@ function swapTo(p, a, id, now) {
   a.swapAt = now;
   api.swap(p, id);
   if (p.w !== id) return;                                                // the host said no
-  a.armAt = now + SWAP_TIME; a.reload = null; a.burst = 0; a.nextShot = 0; a.settle *= 0.5;
+  a.armAt = now + WEAPONS[id].draw + 0.1; a.reload = null; a.burst = 0; a.nextShot = 0; a.settle *= 0.5;
 }
 
 function otherSlot(p) {
-  for (const id of Array.isArray(p.slots) ? p.slots : NONE) if (id !== p.w && WEAPONS[id]) return id;
+  for (const id of Array.isArray(p.slots) ? p.slots : NONE) if (id !== p.w && WEAPONS[id] && !WEAPONS[id].melee) return id;
   return null;
 }
 
@@ -933,7 +938,8 @@ function safeSpot(p, foes, x, z, range, clear) {
 
 /** A bubble when it is being focused (a lot of damage in a moment, or hit while already low): one roll per fight. */
 function tryShield(p, a, keen, now) {
-  if (now < a.shieldAt || p.shield > 0 || now - a.hurtAt > 0.7 || (a.hurtSum < 22 && p.hp > 55)) return false;
+  const k = (p.hpMax || RULES.hp) / RULES.hp;                            // a Last Stand drone has more to lose
+  if (now < a.shieldAt || p.shield > 0 || now - a.hurtAt > 0.7 || (a.hurtSum < 22 * k && p.hp > 55 * k)) return false;
   const ok = rnd() < keen * 0.5 && spend(p, a, 'shield', p.x, p.z, p.yaw, p.pitch, now);
   a.shieldAt = now + (ok ? rr(30, 45) : 8);
   return ok;

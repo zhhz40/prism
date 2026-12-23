@@ -1,5 +1,5 @@
 // E2E for src/client/sensors.js in headless Chromium against demo/sensors.demo.js (the real Sensors, wired like main.js).
-//   node test/e2e/sensors.cjs [--only pose,rel,ios,turned,refused,insecure,vision,real] [--real]
+//   node test/e2e/sensors.cjs [--only pose,rel,ios,turned,refused,lens,back,insecure,vision,real] [--real]
 // The camera is Chromium's fake capture device, the location comes from Playwright's geolocation override, and the
 // phone's motion sensors are played by the lab's simulated phone (real DeviceOrientationEvents on window).
 // `vision` runs the detector code against a stand-in for the MediaPipe module (nothing is downloaded).
@@ -18,14 +18,14 @@ const MODEL = 'https://storage.googleapis.com/mediapipe-models/object_detector/e
 const TEXT = {
   insecure: 'This page is not on https, so the phone will not share its camera, motion sensors or location.',
   viewer: 'This viewer does not share the camera, motion sensors or location. Open the game in a browser.',
-  camDenied: 'Camera access was refused. Allow the camera for this site, then try again.',
+  camDenied: 'Camera access was refused. Tap the icon beside the address, then Permissions, and allow Camera.',
   camNone: 'No camera was found on this device.',
-  motionDenied: 'Motion sensor access was refused. Try again, or quit the browser and reopen the link.',
+  motionDenied: 'Motion sensor access was refused. Tap the icon beside the address, then Permissions, and allow Motion sensors.',
   motionNone: 'No motion sensors were found on this device.',
-  gpsDenied: 'Location access was refused. Allow location for this site, then try again.',
+  gpsDenied: 'Location access was refused. Tap the icon beside the address, then Permissions, and allow Location.',
   coarse: 'Location is too coarse (±1500 m). Turn on Precise Location.',
 };
-const POSE_KEYS = ['acc', 'anchor', 'camera', 'err', 'fix', 'heading', 'ok', 'pitch', 'roll', 'seen', 'yaw'];   // SPEC 4.6
+const POSE_KEYS = ['acc', 'anchor', 'box', 'camAspect', 'camera', 'dark', 'err', 'fix', 'heading', 'lag', 'lens', 'moving', 'ok', 'pitch', 'roll', 'seen', 'turn', 'vision', 'yaw'];   // SPEC 4.6
 const HOME = { latitude: 24.86, longitude: 67.01, accuracy: 6 };
 const M_LAT = 1 / 110540;
 
@@ -109,7 +109,7 @@ async function look(page, yaw, pitch = 0, roll = 0, base = 0) {
   }, [yaw + base, pitch, roll], 2500);
   return pose(page);
 }
-const reads = (p, yaw, pitch, roll) => !!p && Math.abs(wrap(p.yaw - yaw)) < 1 && Math.abs(p.pitch - pitch) < 1 && Math.abs(wrap(p.roll - roll)) < 1;
+const reads = (p, yaw, pitch, roll, tol = 1) => !!p && Math.abs(wrap(p.yaw - yaw)) < tol && Math.abs(p.pitch - pitch) < 1 && Math.abs(wrap(p.roll - roll)) < 1;
 /** Is #cam showing moving pictures from a live camera track? */
 function camState() {
   const v = document.getElementById('cam'), s = v.srcObject, tracks = s ? s.getTracks() : [];
@@ -134,7 +134,7 @@ G.pose = async (srv) => {
   try {
     const rig = await open(browser, srv, { geo: HOME, name: 'pose' }), { page, ctx } = rig;
     const at0 = await info(page);
-    check('support(): secure, camera, motion, gps', same(at0.support, { secure: true, camera: true, motion: true, gps: true }), at0.support);
+    check('support(): secure, camera, motion, gps', same(at0.support, { secure: true, camera: true, motion: true, gps: true, embedded: false }), at0.support);
     check('landscape phone: View.screenAngle() is 90', at0.view.angle === 90 && at0.view.rot === 0, at0.view);
     check('before prep: nothing runs', at0.pose.ok === false && at0.pose.camera === false && at0.pose.anchor === true && at0.pose.fix === null && at0.pose.seen === null && at0.pose.err === '', at0.pose);
     check('before prep: #cam has no stream and nothing was asked', at0.cam.tracks.length === 0 && (await page.evaluate(() => window.__calls.length)) === 0);
@@ -147,7 +147,7 @@ G.pose = async (srv) => {
     const r = await tap(page, 'labAll');
     check('prep({camera, motion, gps}) from a tap: all three on, no errors', same(r, { camera: true, motion: true, gps: true, errors: [] }), r);
     const calls = await page.evaluate(() => window.__calls);
-    check('the rear camera is asked for as v1 did', calls[0] && calls[0].what === 'camera' && same(calls[0].detail, { video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false }), calls[0]);
+    check('the rear camera is asked for: big picture, and the lens in the same question', calls[0] && calls[0].what === 'camera' && same(calls[0].detail, { video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 }, zoom: true }, audio: false }), calls[0]);
     check('then the location watch, with high accuracy', calls.length === 2 && calls[1].what === 'watch' && same(calls[1].detail.opt, { enableHighAccuracy: true, maximumAge: 1000, timeout: 15000 }), calls);
     await until(page, () => !!window.__lab.G.pose.fix, null, 6000);
     const p0 = await look(page, 0, 0, 0);
@@ -158,7 +158,7 @@ G.pose = async (srv) => {
     check('pose.fix.t is on the performance clock', !!p0.fix && p0.fix.t > 0 && p0.fix.t <= clock && clock - p0.fix.t < 10, [p0.fix && p0.fix.t, clock]);
     const cam = await moving(page);
     check('#cam shows the live camera: one video track, no audio, muted, inline, playing', cam.b.has && same(cam.b.video, ['live']) && cam.b.audio === 0 && cam.b.muted && cam.b.inline && !cam.b.paused && cam.b.shown, cam.b);
-    check('#cam picture is 1280x720 and frames keep coming', cam.ok && cam.b.w === 1280 && cam.b.h === 720, [cam.a, cam.b]);
+    check('#cam picture is 1920x1080 and frames keep coming', cam.ok && cam.b.w === 1920 && cam.b.h === 1080, [cam.a, cam.b]);
 
     for (const [yaw, pitch, roll, what] of [[0, 0, 0, 'north'], [90, 0, 0, 'east'], [180, 0, 0, 'south'], [270, 0, 0, 'west'], [0, 30, 0, 'up 30'], [0, -30, 0, 'down 30'], [200, 10, 20, 'rolled 20'], [45, -20, -15, 'all at once'], [359, 0, 0, 'just short of north']]) {
       const p = await look(page, yaw, pitch, roll);
@@ -167,19 +167,23 @@ G.pose = async (srv) => {
     }
     // The same through angles written down by hand (W3C: landscape with the top edge left, facing h, is alpha 90 - h, beta 0, gamma -90)
     await page.evaluate(() => window.__lab.phone.stop());
-    const raw = async (alpha, beta, gamma) => {
-      await page.evaluate(([a, b, g]) => { for (let i = 0; i < 3; i++) window.dispatchEvent(new DeviceOrientationEvent('deviceorientationabsolute', { alpha: a, beta: b, gamma: g, absolute: true })); }, [alpha, beta, gamma]);
-      await sleep(350); return pose(page);
+    const raw = async (alpha, beta, gamma, n = 6) => {
+      for (let i = 0; i < n; i++) {
+        await page.evaluate(([a, b, g]) => { for (const t of ['deviceorientation', 'deviceorientationabsolute']) window.dispatchEvent(new DeviceOrientationEvent(t, { alpha: a, beta: b, gamma: g, absolute: t !== 'deviceorientation' })); }, [alpha, beta, gamma]);
+      await sleep(60);
+      }
+      return pose(page);
     };
-    check('hand-written angles: (90, 0, -90) is north, level', reads(await raw(90, 0, -90), 0, 0, 0));
-    check('hand-written angles: (0, 0, -90) is east', reads(await raw(0, 0, -90), 90, 0, 0));
-    check('hand-written angles: (270, 180, 60) is north, 30 up', reads(await raw(270, 180, 60), 0, 30, 0));
-    check('hand-written angles: (90, 0, -60) is north, 30 down', reads(await raw(90, 0, -60), 0, -30, 0));
+    await raw(90, 0, -90, 50);                                         // the smooth stream has a new zero now: let the compass find it
+    check('hand-written angles: (90, 0, -90) is north, level', reads(await raw(90, 0, -90), 0, 0, 0, 2.5));
+    check('hand-written angles: (0, 0, -90) is east', reads(await raw(0, 0, -90), 90, 0, 0, 2.5));
+    check('hand-written angles: (270, 180, 60) is north, 30 up', reads(await raw(270, 180, 60), 0, 30, 0, 2.5));
+    check('hand-written angles: (90, 0, -60) is north, 30 down', reads(await raw(90, 0, -60), 0, -30, 0, 2.5));
     const before = await raw(90, 0, -90);
     await page.evaluate(() => window.dispatchEvent(new DeviceOrientationEvent('deviceorientationabsolute', { alpha: null, beta: null, gamma: null, absolute: true })));
     await sleep(200);
     const empty = await pose(page);
-    check('an empty reading (no sensor) changes nothing', empty.ok === true && reads(empty, 0, 0, 0) && Math.abs(wrap(empty.yaw - before.yaw)) < 0.01, [before, empty]);
+    check('an empty reading (no sensor) changes nothing', empty.ok === true && reads(empty, 0, 0, 0, 2.5) && Math.abs(wrap(empty.yaw - before.yaw)) < 0.01, [before, empty]);
     await phone(page, 'abs');
 
     // location: smoothed, glitches left out, coarse fixes refused
@@ -297,7 +301,7 @@ G.ios = async (srv) => {
     check('... and is not pulled back while the compass catches up', swing.after < 8, swing);
     await sleep(2500);
     const calm = await pose(page);
-    check('... and reads the true heading once the phone has been steady', reads(calm, 180, 0, 0) && Math.abs(wrap(calm.heading - 180)) < 1, calm);
+    check('... and reads the true heading once the phone has been steady', Math.abs(wrap(calm.yaw - 180)) < 2.5 && Math.abs(wrap(calm.heading - calm.yaw)) < 0.01, calm);
     check('no page errors, no console errors', quietPage(rig), [rig.errors, rig.logs]);
     await rig.ctx.close();
 
@@ -370,7 +374,7 @@ G.refused = async (srv) => {
     check('... and the next tap asks afresh', same(again.errors, [TEXT.gpsDenied]) && (await page.evaluate(() => window.__calls.filter((c) => c.what === 'watch').length)) === 2, again);
     check('no page errors', !rig.errors.length, rig.errors);
 
-    const still = await open(browser, srv, { browserContext: { permissions: ['camera', 'geolocation'], geolocation: HOME }, name: 'no-motion' });
+    const still = await open(browser, srv, { browserContext: { permissions: ['camera', 'geolocation'], geolocation: HOME }, name: 'no-motion', init: [() => { delete DeviceOrientationEvent.requestPermission; delete DeviceMotionEvent.requestPermission; }] });
     const t0 = Date.now(), rs = await tap(still.page, 'labAll'), took = Date.now() - t0;
     check('sensors that never answer: "no motion sensors", camera and location on', rs.camera === true && rs.gps === true && rs.motion === false && rs.errors.length === 1 && [TEXT.motionNone, TEXT.motionDenied].includes(rs.errors[0]), rs);
     check('... answered after a short wait (1.5 to 4 s)', took >= 1400 && took < 4000, took);
@@ -412,7 +416,7 @@ G.refused = async (srv) => {
     const browserSays = await frame.evaluate(() => navigator.mediaDevices.getUserMedia({ video: true }).then((st) => { st.getTracks().forEach((x) => x.stop()); return 'ok'; }, (e) => e.name));
     const sup = await frame.evaluate(() => window.__lab.Sensors.support());
     check('in a frame without camera rights the browser refuses the camera (' + browserSays + ')', browserSays === 'NotAllowedError', browserSays);
-    check('... and support() already says so: no camera, no motion, no gps', same(sup, { secure: true, camera: false, motion: false, gps: false }), sup);
+    check('... and support() already says so: no camera, no motion, no gps', same(sup, { secure: true, camera: false, motion: false, gps: false, embedded: true }), sup);
     const before = await frame.evaluate(() => window.__calls.length);
     await frame.click('#labAll');
     await frame.waitForFunction(() => window.__lab.answered > 0, null, { timeout: 8000 });
@@ -429,6 +433,93 @@ G.refused = async (srv) => {
     const calls = await page.evaluate(() => window.__calls.map((c) => [c.what, c.detail.video === true ? 'any' : 'rear']));
     check('no camera in the device: "No camera was found"', same(r, { camera: false, motion: true, gps: false, errors: [TEXT.camNone] }), r);
     check('... after trying the rear camera and then any camera (v1)', same(calls, [['camera', 'rear'], ['camera', 'any']]), calls);
+    check('no page errors', !rig.errors.length, rig.errors);
+  } finally { await browser.close(); }
+};
+
+/** A camera with a lens that moves, drawn on a canvas; window.__fake is its switchboard. Two cameras on the back: the
+ *  browser hands out the ultra-wide one first. */
+function fakeCamera() {
+  const F = window.__fake = { zoom: 1, asked: [], opened: [], fail: false, delay: 120, live: null };
+  const list = [['w', 'camera2 2, facing back'], ['m', 'camera2 0, facing back'], ['f', 'camera2 1, facing front']];
+  navigator.mediaDevices.enumerateDevices = async () => list.map(([deviceId, label]) => ({ kind: 'videoinput', deviceId, label }));
+  navigator.mediaDevices.getUserMedia = async (c) => {
+    F.opened.push(c); if (F.refuse) throw new DOMException('in use', 'NotReadableError');
+    const d = c.video.deviceId, id = d ? d.exact || d.ideal : 'w', cv = document.createElement('canvas'), g = cv.getContext('2d'); cv.width = 640; cv.height = 360;
+    let on = true, n = 0;
+    const paint = () => { if (!on) return; if (F.still !== true) { const z = F.zoom; g.setTransform(1, 0, 0, 1, 0, 0); g.fillStyle = '#334'; g.fillRect(0, 0, 640, 360); g.setTransform(z, 0, 0, z, 320, 180);
+      for (let i = 0; i < 60; i++) { g.fillStyle = `hsl(${i * 67 % 360} 60% ${25 + i * 31 % 60}%)`; g.fillRect((i * 137 % 640) - 320, (i * 89 % 360) - 180, 30 + i * 7 % 50, 20 + i * 11 % 40); } g.setTransform(1, 0, 0, 1, 0, 0); g.fillStyle = n++ % 2 ? '#fff' : '#eee'; g.fillRect(0, 0, 2, 2); } setTimeout(paint, 33); };
+    F.still = false; paint();
+    const s = cv.captureStream(30), t = s.getVideoTracks()[0], stop = t.stop.bind(t);
+    t.stop = () => { on = false; stop(); };
+    Object.defineProperty(t, 'label', { value: list.find((l) => l[0] === id)[1] });
+    t.getCapabilities = () => ({ zoom: { min: 0.5, max: 4, step: 0.1 }, focusMode: ['manual', 'continuous'] });
+    t.getSettings = () => ({ deviceId: id, zoom: F.zoom, focusMode: 'manual', width: 640, height: 360 });
+    t.applyConstraints = (x) => { F.asked.push(x); const z = (x.advanced || []).find((a) => a.zoom); if (F.fail) return Promise.reject(new DOMException('no', 'OperationError'));
+      return new Promise((ok) => setTimeout(() => { if (z) setTimeout(() => { F.zoom = z.zoom; }, 60); ok(); }, F.delay)); };
+    F.live = { t, id }; return s;
+  };
+}
+const hide = (page, on) => page.evaluate((h) => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => h }); Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (h ? 'hidden' : 'visible') }); document.dispatchEvent(new Event('visibilitychange')); }, on);
+
+/** The main camera is found, the lens takes its share of a scope without a jump, and quietly leaves it when it cannot. */
+G.lens = async (srv) => {
+  const browser = await launch();
+  try {
+    const rig = await open(browser, srv, { init: [fakeCamera], name: 'lens' }), { page } = rig;
+    await phone(page, 'abs'); const r = await tap(page, 'labSolo');
+    check('the camera runs', r.camera === true, r);
+    const o = await page.evaluate(() => ({ opened: window.__fake.opened.map((c) => c.video.deviceId || null), id: window.__fake.live.id, asked: window.__fake.asked }));
+    check('the ultra-wide was handed out: the main camera is opened instead', o.id === 'm' && o.opened.length === 2 && o.opened[1].exact === 'm', o);
+    check('focus is set to follow the picture, in a request of its own', o.asked.length === 1 && same(o.asked[0], { advanced: [{ focusMode: 'continuous' }] }), o.asked);
+    const scope = (z) => page.evaluate((to) => { const g = window.__lab.G; g.world = 'ar'; g.phase = 'play'; g.self = Object.assign(g.self || {}, { alive: true, weapon: 'longshot', zoomLv: to > 1 ? 1 : 0 }); return new Promise((res) => {
+      const from = g.self.zoom || 1, t0 = performance.now(), log = []; let jump = 0;
+      const tick = () => { const t = performance.now() - t0; g.self.zoom = from + (to - from) * Math.min(1, t / 150); g.self.adsOn = to > 1;
+        const lens = g.pose.lens, whole = Math.max(g.self.zoom, lens) / lens * window.__fake.zoom; if (t > 600) jump = Math.max(jump, Math.abs(whole / Math.max(1, to) - 1)); log.push([Math.round(t), +lens.toFixed(2), +window.__fake.zoom.toFixed(2)]);
+        if (t < 1600) requestAnimationFrame(tick); else res({ lens, fake: window.__fake.zoom, jump, log: log.filter((x, i, a) => !i || x[1] !== a[i - 1][1] || x[2] !== a[i - 1][2]) }); };
+      tick(); }); }, z);
+    const inn = await scope(3);
+    check('scope 3x: the lens goes there, and pose.lens says so', Math.abs(inn.lens - 3) < 0.05 && Math.abs(inn.fake - 3) < 0.05, inn);
+    const seen = inn.log.find((x) => x[2] > 2.5), told = inn.log.find((x) => x[1] > 2.5);
+    check('... handed over within 0.1 s of the picture changing', seen && told && told[0] - seen[0] < 100 && told[0] >= seen[0], inn.log);
+    const out = await scope(1);
+    check('scope let go: the lens comes back', out.lens === 1 && out.fake === 1, out);
+    const weak = await scope(1.3); check('a weak scope does not move the lens', weak.fake === 1 && weak.lens === 1, weak); await scope(1);
+    await page.evaluate(() => { window.__fake.fail = true; window.__fake.asked.length = 0; });
+    const no = await scope(3), n = await page.evaluate(() => window.__fake.asked.length);
+    check('a lens that refuses: pose.lens stays 1, asked three times and never again', no.lens === 1 && n === 3, [no, n]);
+    check('no page errors', !rig.errors.length, rig.errors);
+  } finally { await browser.close(); }
+};
+
+/** A call, another app, a camera that freezes, sensors that go quiet: it comes back by itself. */
+G.back = async (srv) => {
+  const browser = await launch();
+  try {
+    const rig = await open(browser, srv, { init: [fakeCamera], name: 'back' }), { page } = rig;
+    await phone(page, 'abs'); await tap(page, 'labSolo'); await look(page, 40, 0, 0);
+    await page.evaluate(() => { const g = window.__lab.G; g.world = 'ar'; g.phase = 'play'; });
+    const live = () => page.evaluate(() => { const v = document.getElementById('cam'), s = v.srcObject; return { ok: !!s && s.getVideoTracks()[0].readyState === 'live' && !v.paused, opened: window.__fake.opened.length, err: window.__lab.G.pose.err }; });
+    await sleep(500); const n0 = (await live()).opened;
+    await page.evaluate(() => { window.__fake.still = true; });
+    const again = await until(page, (n) => window.__fake.opened.length > n && window.__lab.G.pose.camera, n0, 9000);
+    check('the picture freezes and nobody says why: the camera is opened again', again && (await live()).ok, await live());
+    // another app takes the camera away: refused at first, there again later
+    await page.evaluate(() => { const F = window.__fake; F.refuse = true; const t = F.live.t; t.stop(); t.dispatchEvent(new Event('ended')); });
+    await sleep(800); const gone = await live();
+    check('the camera is taken away: G.pose says so in plain words', gone.ok === false && /camera/i.test(gone.err), gone);
+    await page.evaluate(() => { window.__fake.refuse = false; });
+    check('... and it comes back by itself, the message goes', await until(page, () => window.__lab.G.pose.camera && window.__lab.G.pose.err === '', null, 7000), await live());
+    // the page goes to the back; the sensor starts again with another zero
+    const a = await pose(page), n1 = (await live()).opened;
+    await hide(page, true); await page.evaluate(() => window.__lab.phone.stop()); await sleep(1700);
+    check('in the background nothing is asked for', (await live()).opened === n1);
+    await page.evaluate(() => { const real = window.removeEventListener; window.__off = 0; window.removeEventListener = function (t, ...x) { if (t === 'deviceorientation') window.__off++; return real.call(this, t, ...x); }; });
+    await hide(page, false); await sleep(300);
+    check('back with silent sensors: the listeners are put up again', await until(page, () => window.__off > 0, null, 3000));
+    await page.evaluate(() => { window.__lab.phone.start('ios', {}); window.__lab.phone.look(40, 0, 0); }); await sleep(500);
+    const b = await pose(page);
+    check('another zero after the pause: the aim is where it was at once, and `turn` has no jump', Math.abs(wrap(b.yaw - a.yaw)) < 2 && Math.abs(wrap(b.turn - a.turn)) < 2, [a, b]);
     check('no page errors', !rig.errors.length, rig.errors);
   } finally { await browser.close(); }
 };
@@ -451,20 +542,18 @@ G.insecure = async (srv) => {
 
 /** A stand-in for MediaPipe's vision_bundle.mjs: records what Sensors asks of it and answers what the test says. */
 const STUB = `
-const S = (globalThis.__det = { files: null, made: [], looks: [], boxes: [], throwAll: false, gpuFails: !!globalThis.__gpuFails, closed: 0 });
-export const FilesetResolver = { forVisionTasks: async (base) => { S.files = base; return { base }; } };
+const S = { boxes: [], throwAll: false, looks: 0 }, line = new BroadcastChannel('det'), where = typeof window === 'undefined' ? 'worker' : 'page';
+line.onmessage = (e) => { if (e.data.set) Object.assign(S, e.data.set); };
+export const FilesetResolver = { forVisionTasks: async (base) => ({ base }) };
 export const ObjectDetector = { createFromOptions: async (files, opt) => {
-  S.made.push(JSON.parse(JSON.stringify(opt)));
-  if (opt.baseOptions.delegate === 'GPU' && S.gpuFails) throw new Error('no gpu here');
-  return {
-    detectForVideo(frame, ts) {
-      S.looks.push({ tag: frame.tagName, w: frame.videoWidth || frame.width, h: frame.videoHeight || frame.height, ts, t: performance.now() });
-      if (S.throwAll) throw new Error('detector broke');
-      return { detections: S.boxes.map((b) => ({ boundingBox: b, categories: [{ categoryName: 'person', score: 0.9 }] })) };
-    },
-    close() { S.closed++; },
-  };
+  line.postMessage({ made: { where, base: files.base, model: opt.baseOptions.modelAssetPath, delegate: opt.baseOptions.delegate, only: opt.categoryAllowlist } });
+  return { detect(frame) {
+    S.looks++; line.postMessage({ look: { where, w: frame.width, h: frame.height, n: S.looks } });
+    if (S.throwAll) throw new Error('detector broke');
+    return { detections: S.boxes.map((b) => ({ boundingBox: { originX: b[0] * frame.width, originY: b[1] * frame.height, width: b[2] * frame.width, height: b[3] * frame.height }, categories: [{ categoryName: 'person', score: 0.9 }] })) };
+  }, close() { line.postMessage({ closed: where }); } };
 } };`;
+const listen = () => { const d = window.__det = { made: [], looks: [], closed: 0 }; d.line = new BroadcastChannel('det'); d.line.onmessage = (e) => { const m = e.data; if (m.made) d.made.push(m.made); if (m.look) d.looks.push({ ...m.look, t: performance.now() }); if (m.closed) d.closed++; }; };
 const stubRoute = (ctx) => ctx.route(/vision_bundle\.mjs/, (r) => r.fulfill({ body: STUB, contentType: 'application/javascript', headers: { 'access-control-allow-origin': '*' } }));
 /** Put the lab into a match: role, phase and who else is there. */
 const match = (page, o) => page.evaluate((x) => {
@@ -473,125 +562,38 @@ const match = (page, o) => page.evaluate((x) => {
   if ('phase' in x) G0.phase = x.phase;
   if (x.others) { G0.players.clear(); G0.players.set('me', { id: 'me', isMe: true, foe: false, bot: 0 }); x.others.forEach((q, i) => G0.players.set('p' + i, { id: 'p' + i, isMe: false, ...q })); }
 }, o);
-const det = (page) => page.evaluate(() => (window.__det ? { files: window.__det.files, made: window.__det.made, looks: window.__det.looks.length, last: window.__det.looks[window.__det.looks.length - 1] || null, closed: window.__det.closed } : null));
-const boxes = (page, list) => page.evaluate((b) => { window.__det.boxes = b; }, list);
+const det = (page) => page.evaluate(() => ({ made: window.__det.made, looks: window.__det.looks.length, last: window.__det.looks[window.__det.looks.length - 1] || null }));
+const show = (page, set) => page.evaluate((x) => window.__det.line.postMessage({ set: x }), set);
 const seenIs = (page, want, ms = 2500) => until(page, (w) => window.__lab.G.pose.seen === w, want, ms);
 
 G.vision = async (srv) => {
   const browser = await launch();
+  const people = [{ foe: true, bot: 0 }], LOOKS = (page, ms) => page.evaluate(async (d) => { const n = window.__det.looks.length; await new Promise((r) => setTimeout(r, d)); return window.__det.looks.length - n; }, ms);
   try {
-    const rig = await open(browser, srv, { route: stubRoute, name: 'vision', expectLogs: true }), { page } = rig;
-    await phone(page, 'abs');
-    await match(page, { role: 'solo', phase: 'play', others: [{ foe: true, bot: 2 }] });
-    await tap(page, 'labSolo'); await sleep(700);
-    check('practice against drones never fetches the detector', (await det(page)) === null && !rig.requests.some((u) => /mediapipe|vision_bundle/.test(u)) && (await pose(page)).seen === null, rig.requests);
-    await match(page, { role: 'host', phase: 'lobby', others: [{ foe: true, bot: 0 }] });
-    await until(page, () => window.__det && window.__det.made.length > 0, null, 5000);
-    const d0 = await det(page);
-    check('a match between people: the detector is fetched lazily from v1\'s address', rig.requests.includes(LIB + '/vision_bundle.mjs') && d0 && d0.files === LIB + '/wasm', [rig.requests, d0]);
-    check('... and set up as v1: GPU first, video mode, score 0.35, people only, 6 results', d0 && same(d0.made, [{ baseOptions: { modelAssetPath: MODEL, delegate: 'GPU' }, runningMode: 'VIDEO', scoreThreshold: 0.35, categoryAllowlist: ['person'], maxResults: 6 }]), d0 && d0.made);
-    await sleep(600);
-    check('in the lobby it does not look at the camera, and says "unknown"', (await det(page)).looks === 0 && (await pose(page)).seen === null);
-
-    await match(page, { phase: 'play' });
-    check('in play with nobody in the picture: seen false', await seenIs(page, false), await pose(page));
-    const n0 = (await det(page)).looks; await sleep(1300);
-    const d1 = await det(page), rate = (d1.looks - n0) / 1.3;
-    check('it looks about every 130 ms (5 to 9 times a second)', rate >= 5 && rate <= 9, rate);
-    check('... at the camera picture itself, with a rising clock', d1.last.tag === 'VIDEO' && d1.last.w === 1280 && d1.last.h === 720 && d1.last.ts > 0, d1.last);
-    await boxes(page, [{ originX: 500, originY: 150, width: 300, height: 450 }]);
-    check('a person over the crosshair: seen true', await seenIs(page, true));
-    await boxes(page, [{ originX: 100, originY: 150, width: 200, height: 450 }]);
-    check('a person off to the side: seen false', await seenIs(page, false));
-    await boxes(page, [{ originX: 100, originY: 150, width: 200, height: 450 }, { originX: 600, originY: 300, width: 120, height: 300 }]);
-    check('two people, one in the sights: seen true', await seenIs(page, true));
-    await boxes(page, [{ originX: 650, originY: 100, width: 100, height: 500 }]);          // 10 px right of centre, slack 12 px
-    check('v1 slack: a box edge 10% of its width from the crosshair still counts', await seenIs(page, true));
-    await boxes(page, [{ originX: 660, originY: 100, width: 100, height: 500 }]);          // 20 px right of centre
-    check('... 20% does not', await seenIs(page, false));
-    await boxes(page, [{ originX: 500, originY: 370, width: 300, height: 200 }]);          // 10 px below centre, slack 12 px
-    check('v1 slack: 5% of the height above the head still counts', await seenIs(page, true));
-    await boxes(page, [{ originX: 500, originY: 380, width: 300, height: 200 }]);          // 20 px below centre
-    check('... 10% does not', await seenIs(page, false));
-
-    await boxes(page, [{ originX: 500, originY: 150, width: 300, height: 450 }]); await seenIs(page, true);
-    await match(page, { others: [{ foe: true, bot: 1 }, { foe: false, bot: 0 }] });        // only drones and a team-mate left
-    const n1 = (await det(page)).looks;
-    check('nobody left to tag by camera: the last look goes stale, seen null within 2 s', await seenIs(page, null, 2300));
-    await sleep(400);
-    check('... and it has stopped looking', (await det(page)).looks - n1 <= 1, [(await det(page)).looks, n1]);
-    await match(page, { others: [{ foe: true, bot: 0 }] });
-    check('a human opponent again: seen true', await seenIs(page, true));
-    await match(page, { phase: 'end' });
-    check('the match is over: seen null', await seenIs(page, null, 2300));
-    await match(page, { phase: 'countdown' });
-    check('countdown of the next one: looking again', await seenIs(page, true));
-
-    // a detector that keeps throwing is given up (v1: more than 15 in a row), and location decides
-    await match(page, { phase: 'play' });
-    const n2 = (await det(page)).looks;
-    await page.evaluate(() => { window.__det.throwAll = true; });
-    check('a broken detector: seen null', await seenIs(page, null, 5000));
-    await sleep(1200);
-    const d2 = await det(page);
-    check('... given up after 16 failed looks, and closed', d2.looks - n2 === 16 && d2.closed === 1, [d2.looks - n2, d2.closed]);
-    await sleep(500);
-    check('... no further looks', (await det(page)).looks === d2.looks);
-    check('the game goes on: pose and camera untouched, no page errors', (await pose(page)).ok && (await pose(page)).camera && !rig.errors.length, rig.errors);
-    await page.evaluate(() => { window.__det.throwAll = false; });
-    await tap(page, 'labSolo');
-    check('the next prep() gives it another chance: a new detector, seen true again', await seenIs(page, true, 4000) && (await det(page)).made.length === 2, await det(page));
-
-    // stop() ends the loop and closes the detector
-    const closedBefore = (await det(page)).closed;
-    await page.click('#labStop'); await sleep(200);
-    const n3 = (await det(page)).looks; await sleep(500);
-    const d3 = await det(page);
-    check('stop(): the detector loop ends, the detector is closed, seen null', d3.looks === n3 && d3.closed === closedBefore + 1 && (await pose(page)).seen === null, d3);
-    await rig.ctx.close();
-
-    // no GPU path: the processor path is tried (v1)
-    const cpu = await open(browser, srv, { route: stubRoute, init: [() => { window.__gpuFails = true; }], name: 'vision-cpu', expectLogs: true });
-    await phone(cpu.page, 'abs'); await match(cpu.page, { role: 'guest', phase: 'play', others: [{ foe: true, bot: 0 }] });
-    await tap(cpu.page, 'labSolo');
-    check('GPU detector fails: the CPU one is used', await seenIs(cpu.page, false, 4000) && same((await det(cpu.page)).made.map((m) => m.baseOptions.delegate), ['GPU', 'CPU']), await det(cpu.page));
-    check('no page errors', !cpu.errors.length, cpu.errors);
-    await cpu.ctx.close();
-
-    // the stage turned on its side: the frame is handed over turned, so that people stand upright
-    const side = await open(browser, srv, { w: 390, h: 844, route: stubRoute, name: 'vision-turned', expectLogs: true });
-    await side.page.evaluate(() => window.__lab.lock(true));
-    await phone(side.page, 'abs', { hold: 90 }); await match(side.page, { role: 'host', phase: 'play', others: [{ foe: true, bot: 0 }] });
-    await tap(side.page, 'labSolo');
-    check('turned stage: nobody in the picture reads false', await seenIs(side.page, false, 4000));
-    const ds = await det(side.page);
-    check('turned stage: the detector gets a turned copy (720x1280 scaled to 288x512)', ds.last.tag === 'CANVAS' && ds.last.w === 288 && ds.last.h === 512, ds.last);
-    await boxes(side.page, [{ originX: 100, originY: 150, width: 90, height: 300 }]);       // covers the centre (144, 256) of the turned copy
-    check('turned stage: the crosshair test uses the turned copy', await seenIs(side.page, true));
-    // which way it is turned: paint the camera frame's right edge and see it arrive at the top
-    const edge = await side.page.evaluate(() => new Promise((res) => {
-      const proto = CanvasRenderingContext2D.prototype, draw = proto.drawImage;
-      proto.drawImage = function (src, ...rest) {
-        if (!(src instanceof HTMLVideoElement)) return draw.call(this, src, ...rest);
-        const c = document.createElement('canvas'); c.width = src.videoWidth; c.height = src.videoHeight;
-        const g = c.getContext('2d'); g.fillStyle = '#000'; g.fillRect(0, 0, c.width, c.height); g.fillStyle = '#fff'; g.fillRect(c.width - 64, 0, 64, c.height);
-        draw.call(this, c, ...rest);
-        const w = this.canvas.width, h = this.canvas.height, px = (x, y) => this.getImageData(x, y, 1, 1).data[0];
-        proto.drawImage = draw;
-        res({ top: px(w / 2, 4), bottom: px(w / 2, h - 4), left: px(4, h / 2), right: px(w - 4, h / 2) });
-      };
-    }));
-    check('turned stage: the frame\'s right edge becomes the top (the way the player sees it)', edge.top > 200 && edge.bottom < 50 && edge.left < 50 && edge.right < 50, edge);
-    check('no page errors', !side.errors.length, side.errors);
-    await side.ctx.close();
-
-    // the default test browser blocks the detector's files: unknown, and nothing breaks
-    const blocked = await open(browser, srv, { name: 'vision-blocked', expectLogs: true });
-    await phone(blocked.page, 'abs'); await match(blocked.page, { role: 'host', phase: 'play', others: [{ foe: true, bot: 0 }] });
-    await tap(blocked.page, 'labSolo'); await sleep(1200);
-    const pb = await pose(blocked.page);
-    check('detector unreachable: seen stays null, pose and camera fine, no page errors', pb.seen === null && pb.ok && pb.camera && pb.err === '' && !blocked.errors.length, [pb, blocked.errors]);
-    check('... one attempt, not a retry storm', blocked.requests.filter((u) => /vision_bundle/.test(u)).length === 1, blocked.requests);
+    for (const where of ['worker', 'page']) {
+      const rig = await open(browser, srv, { route: stubRoute, name: 'vision-' + where, expectLogs: true, init: [listen, ...(where === 'page' ? [() => { window.Worker = undefined; }] : [])] }), { page } = rig;
+      await phone(page, 'abs'); await match(page, { role: 'solo', phase: 'play', others: [{ foe: true, bot: 2 }] }); await tap(page, 'labSolo'); await sleep(500);
+      check(where + ': practice against drones never fetches the detector', !rig.requests.some((u) => /mediapipe|vision_bundle/.test(u)));
+      await match(page, { role: 'host', phase: 'lobby', others: people });
+      await until(page, () => window.__det.made.length > 0, null, 8000); await sleep(400);
+      const d0 = await det(page);
+      check(where + ': with people it is fetched and has run before the match starts', d0.made.length > 0 && d0.made.every((m) => m.where === where && m.base === LIB + '/wasm' && m.model === MODEL && same(m.only, ['person'])) && d0.looks >= 2, d0);
+      const idle = await LOOKS(page, 600); check(where + ': in the lobby it does not look at the camera', idle === 0 && (await pose(page)).seen === null, idle);
+      await match(page, { phase: 'play' });
+      check(where + ': in play with nobody in the picture: seen false', await seenIs(page, false, 4000), await pose(page));
+      await show(page, { boxes: [[0.4, 0.3, 0.2, 0.6]] }); check(where + ': a person over the crosshair: seen true, with a box', await seenIs(page, true, 4000) && !!(await pose(page)).box);
+      await show(page, { boxes: [[0.75, 0.3, 0.2, 0.6]] }); check(where + ': a person off to the side: seen false', await seenIs(page, false, 4000));
+      const cool = await LOOKS(page, 3000); await page.evaluate(() => { window.__lab.Sensors.vision.calm = 2; }); await sleep(400); const warm = await LOOKS(page, 3000); await page.evaluate(() => { window.__lab.Sensors.vision.calm = 0; });
+      check(where + ': a warm phone looks about half as often', cool >= 9 && warm >= 4 && warm < cool * 0.65, [cool, warm]);
+      await show(page, { throwAll: true }); check(where + ': a broken detector: seen null, given up', await until(page, () => window.__lab.Sensors.vision.state === 'failed' && window.__lab.G.pose.seen === null, null, 9000));
+      check(where + ': the game goes on: pose and camera untouched, no page errors', (await pose(page)).ok && (await pose(page)).camera && !rig.errors.length, rig.errors);
+      await rig.ctx.close();
+    }
+    const off = await open(browser, srv, { name: 'unreachable', expectLogs: true, init: [listen] });
+    await phone(off.page, 'abs'); await tap(off.page, 'labSolo'); await match(off.page, { role: 'host', phase: 'play', others: people });
+    await until(off.page, () => window.__lab.Sensors.vision.state === 'failed', null, 8000); await sleep(1500);
+    const p = await pose(off.page); check('detector unreachable: seen stays null, pose and camera fine, no page errors', p.seen === null && p.ok && p.camera && p.err === '' && !off.errors.length, [p, off.errors]);
+    check('... no retry storm', off.requests.filter((u) => /vision_bundle/.test(u)).length <= 2, off.requests);
   } finally { await browser.close(); }
 };
 

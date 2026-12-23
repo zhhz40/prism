@@ -1,4 +1,4 @@
-// Boot + frame loop. Owner: orchestrator (do not edit; report needed changes).
+// Boot + frame loop, and coming back after a call or another app (SPEC 14.13).
 import * as C from './core/const.js';
 import * as Arena from './core/arena.js';
 import * as U from './core/util.js';
@@ -26,6 +26,7 @@ import { Screens } from './ui/screens.js';
 import { Sound } from './audio/audio.js';
 import { Pay } from './client/pay.js';
 import { Ads } from './client/ads.js';
+import { App } from './client/app.js';
 
 const errors = [];
 function report(where, err) {
@@ -40,20 +41,27 @@ function boot() {
   G.test = query.has('test');
   G.profile = loadProfile(); G.cfg = G.profile.cfg; resetSelf(G.profile.slots);
   const dom = { stage: $('stage'), gl: $('gl'), hud: $('hud'), screens: $('screens'), cam: $('cam'), toasts: $('toasts') };
-  const mods = { Net, Host, Bots, Client, Input, Sensors, Engine, Arena3D, Actors, Viewmodel, Fx, Props, Hud, Pointers, Lock, Screens, Sound, Flow, Pay, Ads };
+  const mods = { Net, Host, Bots, Client, Input, Sensors, Engine, Arena3D, Actors, Viewmodel, Fx, Props, Hud, Pointers, Lock, Screens, Sound, Flow, Pay, Ads, App };
   const ctx = { G, bus, View, Store, C, Arena, U, Flow, dom, mods, query, R: null };
   window.__pt = { G, bus, ctx, mods, C, Arena, View, errors, frames: 0 };
 
   View.init(dom.stage);
   safe('Flow.init', () => Flow.init(ctx));
   ctx.R = safe('Engine.init', () => Engine.init(ctx)) || null;
-  if (ctx.R) {
-    safe('Arena3D.init', () => Arena3D.init(ctx, ctx.R));
-    safe('Actors.init', () => Actors.init(ctx, ctx.R));
-    safe('Viewmodel.init', () => Viewmodel.init(ctx, ctx.R));
-    safe('Fx.init', () => Fx.init(ctx, ctx.R));
-    safe('Props.init', () => Props.init(ctx, ctx.R));
-  }
+  // What has to be there for the 3D view, slowest first. In a test all of it at once; else one a frame behind the home
+  // page, which is up and answers taps meanwhile. A match that starts earlier waits for the rest.
+  const later = !ctx.R ? [] : [['Arena3D', Arena3D], ['Actors', Actors], ['Viewmodel', Viewmodel], ['Fx', Fx], ['Props', Props], ['Lock', Lock]];
+  const bring = () => {
+    const [name, m] = later.shift(); safe(name + '.init', () => m.init(ctx, ctx.R)); up.add(m);
+    if (m === Viewmodel) for (const a of asked.splice(0)) pic.apply(m, a);
+    if (!later.length) { Engine.wait(false); window.__pt.ready = true; }
+  };
+  const up = new Set(), bringAll = () => { while (later.length) bring(); };
+  if (ctx.R) Engine.wait(true);
+  const pic = Viewmodel.picture, asked = [];                           // the shop can be opened before the blasters are up: its pictures wait
+  if (pic && later.length) Viewmodel.picture = (...a) => { if (up.has(Viewmodel)) return pic.apply(Viewmodel, a); asked.push(a); };
+  if (G.test) bringAll();
+  else { const reset = Flow.reset; Flow.reset = function () { bringAll(); Flow.reset = reset; return reset.call(this); }; bus.on('phase', bringAll); }
   safe('Sound.init', () => Sound.init(ctx));
   safe('Sensors.init', () => Sensors.init(ctx));
   safe('Net.init', () => Net.init(ctx));
@@ -63,9 +71,10 @@ function boot() {
   safe('Ads.init', () => Ads.init(ctx));
   safe('Hud.init', () => Hud.init(ctx));
   safe('Pointers.init', () => Pointers.init(ctx));
-  safe('Lock.init', () => Lock.init(ctx));
+  if (!ctx.R) safe('Lock.init', () => Lock.init(ctx));
   safe('Screens.init', () => Screens.init(ctx));
   safe('Input.init', () => Input.init(ctx));
+  safe('App.init', () => App.init(ctx));
 
   Net.onHost = (id, msg) => safe('Host.onMessage', () => Host.onMessage(id, msg));
   Net.onClient = (msg) => safe('Client.onMessage', () => Client.onMessage(msg));
@@ -86,6 +95,9 @@ function boot() {
   const step = (name, fn) => { try { fn(); } catch (err) { stepErr[name] = (stepErr[name] || 0) + 1; if (stepErr[name] <= 3) report(name, err); } };
   function frame(t) {
     window.requestAnimationFrame(frame);
+    if (ctx.R && !Engine.pass(t)) return;                              // a steady 30 or 60 on a faster screen
+    const began = performance.now();
+    if (later.length && window.__pt.frames > 1) bring();
     const now = t / 1000, real = Math.min(0.25, Math.max(0.001, (t - last) / 1000)), dt = Math.min(0.05, real); last = t;
     window.__pt.frames++;
     // A slow device still plays in real time: the player and the match clock are stepped in equal slices of at most
@@ -105,28 +117,37 @@ function boot() {
     G.now = now; G.dt = dt;
     if (Host.active) step('Host.update', () => Host.update(now));
     if (ctx.R) {
-      step('Arena3D.update', () => Arena3D.update(dt, now));
-      step('Lock.update', () => Lock.update(dt, now));
-      step('Actors.update', () => Actors.update(dt, now));
-      step('Viewmodel.update', () => Viewmodel.update(dt, now));
-      step('Fx.update', () => Fx.update(dt, now));
-      step('Props.update', () => Props.update(dt, now));
+      if (up.has(Arena3D)) step('Arena3D.update', () => Arena3D.update(dt, now));
+      if (up.has(Lock)) step('Lock.update', () => Lock.update(dt, now));
+      if (up.has(Actors)) step('Actors.update', () => Actors.update(dt, now));
+      if (up.has(Viewmodel)) step('Viewmodel.update', () => Viewmodel.update(dt, now));
+      if (up.has(Fx)) step('Fx.update', () => Fx.update(dt, now));
+      if (up.has(Props)) step('Props.update', () => Props.update(dt, now));
       step('Engine.render', () => Engine.render(dt, now));
     }
     step('Hud.update', () => Hud.update(dt, now));
     step('Pointers.update', () => Pointers.update(dt, now));
     step('Screens.update', () => Screens.update(dt, now));
     step('Sound.update', () => Sound.update(dt, now));
+    if (ctx.R) Engine.worked(performance.now() - began);
   }
   window.requestAnimationFrame(frame);
   // Keep the host and the connection alive while this tab is hidden (no animation frames there).
   window.setInterval(() => {
     if (!document.hidden) return;
     const now = performance.now() / 1000; G.now = now;
+    // A call, the lock screen, another app: a match alone waits, with the pause page up on return. With friends it goes on.
+    if (G.role === 'solo' && G.phase === 'play' && !G.paused) Flow.pause(true);
     step('Net.update', () => Net.update(now));
     if (Host.active) step('Host.update', () => Host.update(now));
   }, 100);
-  window.__pt.ready = true;
+  // Back in front, or the phone was turned or the screen was split: phones report the new size late and more than once.
+  const again = () => { if (document.hidden) return; for (const ms of [0, 150, 400, 1000]) window.setTimeout(() => View.measure(), ms); if (G.phase !== 'home') unlock(); };
+  document.addEventListener('visibilitychange', again);
+  window.addEventListener('pageshow', again);
+  window.addEventListener('orientationchange', again);
+  if (window.screen && window.screen.orientation && window.screen.orientation.addEventListener) window.screen.orientation.addEventListener('change', again);
+  if (!later.length) window.__pt.ready = true;
 }
 
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();

@@ -1,0 +1,65 @@
+/* Prism Tag — the look in one place (SPEC 15). Every other style sheet and the canvases in src/ take their colours, type,
+   lines and motion from here; nothing else defines a colour that is used twice.
+   What it stands for: a modern tactical shooter's finish, in our own drawing. Dark neutral glass over a real place, hairlines,
+   one calm accent, crisp type. No glow, no colour gradients, no stripes, no stencil. */
+/*__FONTS__*/
+:root {
+  color-scheme: dark;
+
+  /* ground: neutral graphite, a breath cooler than grey */
+  --base: #0b0d0f;                          /* page */
+  --base-2: #14171a;
+  --night: #0c0e10;                         /* dark ink on light parts */
+  --panel: rgba(15, 18, 21, .74);           /* glass over the still picture (the picture is already soft: no backdrop blur to pay for) */
+  --panel-solid: #121518;                    /* a sheet */
+  --well: rgba(255, 255, 255, .045);        /* a field, a card, a track lies one step up */
+  --well-2: rgba(255, 255, 255, .1);        /* pressed, chosen */
+  --veil: rgba(6, 8, 10, .62);
+  --studio: linear-gradient(180deg, #5a6167, #42484d);   /* the wall behind a small picture of a blaster: light enough for a dark one */
+  /* lines */
+  --line: rgba(222, 230, 236, .13);         /* hairline */
+  --line-2: rgba(222, 230, 236, .34);       /* a line that has to be found: focus of a group, edge of a control */
+  /* ink */
+  --ink: #eef1f3;
+  --dim: #a7b1b8;                           /* 7.6:1 on a sheet */
+  --soft: rgba(222, 230, 236, .15);         /* the empty part of a bar */
+  /* the one accent: sand. Primary action, the place chosen, what is mine */
+  --accent: #e9d5a4;
+  --accent-lo: #d6c08a;
+  --hot: var(--accent);                     /* older name, used all over the HUD */
+  /* teams: only ever for teams. foes and friends in the feed and over heads */
+  --ember: #ff7a2e;
+  --frost: #3cc8ff;
+  --hostile: #ff5a4c;
+  /* states */
+  --ok: #86cf8a;
+  --bad: #ff4d55;
+  --warn: #f3c33c;
+  /* quality by price band: one line under an item. The step is told twice, by colour and by length (see .q-line) */
+  --q1: #98a2a9;                            /* field: free or carried from the start */
+  --q2: #83b283;                            /* moss: to 1,500 */
+  --q3: #55adb6;                            /* tide: to 4,000 */
+  --q4: #9b93dc;                            /* heather: to 9,000 */
+  --q5: #cf86a8;                            /* clover: above */
+
+  /* type: one family (Archivo, OFL) in two widths, inside the page. --ui for everything read, --title for the name of the game and the
+     word at the end of a match. Numbers are tabular everywhere. */
+  --ui: "Prism UI", "Arial Narrow", "Helvetica Neue", Arial, sans-serif;
+  --display: var(--ui);                     /* headings and names: the same letters, heavier */
+  --title: "Prism Title", "Helvetica Neue", Arial, sans-serif;
+  --mono: var(--ui);                        /* older name for numbers */
+  --t1: 11.5px; --t2: 13px; --t3: 14.5px; --t4: 16px; --t5: 19px; --t6: 24px; --t7: 34px;
+
+  /* form */
+  --r: 2px;                                 /* cut, not rounded */
+  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px;
+  --tap: 44px;
+
+  /* motion: under 400 ms, transform and opacity only */
+  --m1: 90ms; --m2: 180ms; --m3: 320ms;
+  --ease: cubic-bezier(.2, .75, .2, 1);
+}
+.q-1 { --q: var(--q1); --ql: .2; } .q-2 { --q: var(--q2); --ql: .4; } .q-3 { --q: var(--q3); --ql: .6; } .q-4 { --q: var(--q4); --ql: .8; } .q-5 { --q: var(--q5); --ql: 1; }
+.q-line { display: block; height: 2px; background: var(--soft); }
+.q-line::before { content: ""; display: block; height: 100%; background: var(--q); transform-origin: 0 50%; transform: scaleX(var(--ql)); }
+@keyframes q-draw { from { transform: scaleX(0); } }

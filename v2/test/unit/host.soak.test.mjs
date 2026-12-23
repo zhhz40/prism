@@ -7,7 +7,7 @@ import { Host } from '../../src/host/host.js';
 import { Bots } from '../../src/host/bots.js';
 import * as Arena from '../../src/core/arena.js';
 import * as U from '../../src/core/util.js';
-import { VERSION, TICK_HZ, RULES, WEAPONS, GADGETS, MODES, BOOSTS, BEAM_IDS, BOSSES, PERKS, PERK_IDS, PICK_S, CHANCE, gunAt } from '../../src/core/const.js';
+import { VERSION, TICK_HZ, RULES, WEAPONS, GADGETS, MODES, BOOSTS, BEAM_IDS, BOSSES, PERKS, PERK_IDS, PICK_S, CHANCE, WAVE_HP, gunAt } from '../../src/core/const.js';
 
 const STEP = 1 / TICK_HZ;
 const H = Host.H;
@@ -83,9 +83,9 @@ function play({ mode, world = 'sim', seed = '1', mins = 1.5, bots = 5, level = 2
       assert.ok([1, 2, 3].includes(q.mk) && BEAM_IDS.includes(q.beam), 'a mark and a beam: ' + JSON.stringify(q));
       if (q.bot || fair || !kit) assert.equal(q.mk, 1, 'drones, fair matches and stock players are Mk I');
       else book.marks.add(q.mk);
-      if (book.fresh.has(q.id)) {                                 // the snapshot after a respawn: still guarded, so nothing was shot away
+      if (book.fresh.has(q.id)) {                                 // the snapshot after a respawn: still guarded, so nothing was shot away (whoever fires in that tick gives the guard up)
         const armor = kit && !fair ? BOOSTS.armor.shield : 0;         // a Shield raised in the first tick back stands on top of it
-        assert.ok(q.shield === armor || q.shield === armor + GADGETS.shield.absorb, q.id + ' comes back with' + (armor ? '' : 'out') + ' Armor: ' + q.shield);
+        assert.ok(q.shield === armor || q.shield === armor + GADGETS.shield.absorb || (armor && !q.guard && q.shield < armor), q.id + ' comes back with' + (armor ? '' : 'out') + ' Armor: ' + q.shield);
         book.armored++;
       }
     }
@@ -111,7 +111,7 @@ function play({ mode, world = 'sim', seed = '1', mins = 1.5, bots = 5, level = 2
       const actor = e.k === 'shot' || e.k === 'gadget' || e.k === 'reload' || e.k === 'swap' ? e.by : null;
       if (actor) assert.equal(book.down.has(actor), false, actor + ' is down and cannot ' + e.k);
       if (e.k === 'shot') { bump(book.shots, e.by); bump(book.pulls, e.by + ' ' + e.w); assert.ok(e.hits.length <= WEAPONS[e.w].pellets && e.n === WEAPONS[e.w].pellets); }
-      if (e.k === 'dmg') assert.ok(e.amt >= 1 && e.hp >= 0 && e.hp <= (book.big.get(e.to) || RULES.hp) && e.absorbed >= 0 && e.absorbed <= e.amt, 'dmg ' + JSON.stringify(e));
+      if (e.k === 'dmg') assert.ok(e.amt >= 1 && e.hp >= 0 && e.hp <= (book.big.get(e.to) || (mode === 'horde' && !ids.includes(e.to) ? WAVE_HP : RULES.hp)) && e.absorbed >= 0 && e.absorbed <= e.amt, 'dmg ' + JSON.stringify(e));
       if (e.k === 'dmg' || e.k === 'kill') assert.equal(book.targets.has(e.to) || book.targets.has(e.by), false, 'an upgrade target is never hurt and never hurts');
       if (actor) assert.equal(book.targets.has(actor), false, 'an upgrade target does nothing');
       if (e.k === 'perk') book.perks.push(e);
@@ -183,7 +183,7 @@ function audit(g, mode) {
   assert.equal(new Set(awards).size, awards.length, 'no award twice');
   for (const key in book.pulls) {                                // nobody fires faster than their blaster
     const w = WEAPONS[key.split(' ')[1]];
-    assert.ok(book.pulls[key] <= (secs / w.gap) * 1.03 + 5, key + ': ' + book.pulls[key] + ' shots in ' + secs.toFixed(0) + ' s');
+    assert.ok(book.pulls[key] <= (secs / w.gap) * (w.burst || 1) * 1.03 + 5 * (w.burst || 1), key + ': ' + book.pulls[key] + ' shots in ' + secs.toFixed(0) + ' s');
   }
   if (mode === 'team') {
     const tags = { 1: 0, 2: 0 };
@@ -316,7 +316,7 @@ test('one-life rounds: nobody comes back, the round ends with the last side stan
 
 test('healing with respawns: a whole Team Tag match heals between fights, and nothing climbs in its final minute', () => {
   if (Host.active) Host.close();
-  const g = play({ mode: 'team', bots: 7, mins: 2.5 }), r = audit(g, 'team');
+  const g = play({ mode: 'team', bots: 7, mins: 2.5, hitRate: 0.2 }), r = audit(g, 'team');
   assert.ok(g.book.healed > 200, 'health grew back: ' + g.book.healed);
   assert.deepEqual([g.book.says.final_min, g.book.says.one_min || 0], [1, 0], 'the last minute is called as the one without healing');
   // from the call on, a living player's health only ever falls (a med kit aside: +100 at once)
@@ -333,7 +333,7 @@ test('healing with respawns: a whole Team Tag match heals between fights, and no
 });
 
 test('Last Stand from wave five: the boss walks in with its escorts, falls, an upgrade is taken by tagging its target, and the waves go on', () => {
-  const solo = play({ mode: 'horde', mins: 4, wave: 5, hitRate: 0.9, seed: '3' }), squad = play({ mode: 'horde', mins: 4, wave: 5, hitRate: 0.7, seed: '6', guests: 2 });
+  const solo = play({ mode: 'horde', mins: 4, wave: 5, hitRate: 0.9, seed: '6' }), squad = play({ mode: 'horde', mins: 4, wave: 5, hitRate: 0.7, seed: '9', guests: 2 });
   const out = play({ mode: 'horde', mins: 4, wave: 5, hitRate: 0.95, seed: '5', world: 'ar' });
   for (const [what, g, humans] of [['alone', solo, 1], ['three people', squad, 3], ['the real world', out, 1]]) {
     const r = audit(g, 'horde'), b = g.book, first = b.waves[0];

@@ -2,13 +2,14 @@
 // (other modules' unit tests and tools load it this way). Touch, mouse, keys, pad and motion aim: test/e2e/input.cjs.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { G } from '../../src/core/state.js';
+import { G, resetSelf } from '../../src/core/state.js';
 import { bus } from '../../src/core/bus.js';
 import { View } from '../../src/core/view.js';
+import { GADGET_IDS } from '../../src/core/const.js';
 import { DEFAULT_CFG } from '../../src/core/store.js';
 import { Input } from '../../src/client/input.js';
 
-const NEUTRAL = { mx: 0, mz: 0, lookX: 0, lookY: 0, aimX: 0, fire: false, ads: false, reload: false, swap: false, pause: false, gadget: null, board: false, touch: false, locked: false };
+const NEUTRAL = { mx: 0, mz: 0, lookX: 0, lookY: 0, aimX: 0, fire: false, ads: false, reload: false, swap: false, slot: null, zoom: false, inspect: false, pause: false, gadget: null, board: false, touch: false, locked: false };
 const ctx = { G, bus, View, Flow: { pause(on) { G.paused = !!on; bus.emit('pause', { on: G.paused }); } }, dom: {}, mods: {} };
 
 test('before init every method is a safe no-op', () => {
@@ -22,7 +23,7 @@ test('before init every method is a safe no-op', () => {
 test('without a DOM, update publishes the exact neutral G.input of SPEC 4.5', () => {
   const fields = Object.keys(G.input).sort();
   Input.init(ctx);
-  Object.assign(G.input, { mx: 0.5, mz: -1, lookX: 3, lookY: -2, fire: true, ads: true, reload: true, swap: true, pause: true, gadget: 'nade', board: true });
+  Object.assign(G.input, { mx: 0.5, mz: -1, lookX: 3, lookY: -2, fire: true, ads: true, reload: true, swap: true, slot: 1, zoom: true, inspect: true, pause: true, gadget: 'nade', board: true });
   Input.update(1 / 60, 0);
   assert.deepEqual({ ...G.input }, NEUTRAL);
   assert.deepEqual(Object.keys(G.input).sort(), fields);
@@ -53,6 +54,17 @@ test('the phone itself is the aim on the training range: its turn is published 1
   Input.update(1 / 60, 0);
   assert.deepEqual({ ...G.input }, NEUTRAL);
   G.cfg = null; G.pose.ok = false;
+});
+
+test('on the training range your own steps walk you forward; there is no joystick (the owner’s rule: two main buttons)', () => {
+  G.cfg = { ...DEFAULT_CFG }; G.world = 'sim'; G.pose.ok = true; G.pose.yaw = 0; G.pose.pitch = 0; G.pose.turn = null; G.pose.steps = true;
+  Input.setMode('play');
+  Input.update(1 / 60, 0); assert.deepEqual([G.input.mx, G.input.mz], [0, 1], 'stepping: forward at a full walk');
+  G.pose.steps = false; Input.update(1 / 60, 0); assert.deepEqual([G.input.mx, G.input.mz], [0, 0], 'standing still');
+  G.pose.steps = true; G.world = 'ar'; Input.update(1 / 60, 0); assert.equal(G.input.mz, 0, 'in the real world your place is your place');
+  G.world = 'sim'; ctx.Flow.pause(true); Input.update(1 / 60, 0); assert.equal(G.input.mz, 0, 'paused'); ctx.Flow.pause(false);
+  G.pose.ok = false; Input.update(1 / 60, 0); assert.equal(G.input.mz, 0, 'no motion aim: not a phone in the hand');
+  Input.setMode('menu'); Input.update(1 / 60, 0); G.pose.steps = false; G.cfg = null; G.world = 'sim';
 });
 
 test('motion aim keeps up on a slow device, and a re-centred sensor is not a turn', () => {
@@ -113,7 +125,8 @@ function fakeBrowser() {
   const old = { window: globalThis.window, document: globalThis.document, navigator: Object.getOwnPropertyDescriptor(globalThis, 'navigator') };
   globalThis.window = hear(); globalThis.document = doc;
   Object.defineProperty(globalThis, 'navigator', { value: { userActivation: { isActive: true } }, configurable: true, writable: true });
-  return { asked, gl, stage: Object.assign(hear(), { contains: () => false }),
+  const stage = Object.assign(hear(), { contains: () => false });
+  return { asked, gl, stage, send: (type, ev) => fire(globalThis.window, type, ev), wheel: (ev) => fire(stage, 'wheel', ev),
     /** The browser grants (or takes away) the capture. */
     capture(on) { doc.pointerLockElement = on ? gl : null; fire(doc, 'pointerlockchange'); },
     restore() { globalThis.window = old.window; globalThis.document = old.document; if (old.navigator) Object.defineProperty(globalThis, 'navigator', old.navigator); else delete globalThis.navigator; } };
@@ -153,6 +166,36 @@ test('while the second-chance card stands the mouse is never captured; taking it
     assert.deepEqual(b.asked, ['free', 'free', 'lock', 'free'], 'a run that ended at the card never captures the mouse again');
     Input.setMode('menu');
   } finally { G.chance = null; G.cfg = null; G.paused = false; G.role = null; Input.init(ctx); b.restore(); }
+});
+
+test('keys and the wheel pick places, the last blaster, the scope step and a look at the blaster (SPEC 14.4)', () => {
+  const b = fakeBrowser(), was = G.self;
+  const next = () => { Input.update(1 / 60, 0); const i = G.input; return { slot: i.slot, swap: i.swap, zoom: i.zoom, inspect: i.inspect, gadget: i.gadget }; };
+  const key = (code, extra) => { b.send('keydown', { code, preventDefault() {}, ...extra }); return next(); };
+  const none = { slot: null, swap: false, zoom: false, inspect: false, gadget: null };
+  try {
+    G.cfg = { ...DEFAULT_CFG, controls: 'pro' }; G.paused = false; resetSelf(); G.self.slots = ['longshot', 'pulse']; G.self.weapon = 'longshot';
+    Input.init({ ...ctx, dom: { stage: b.stage, gl: b.gl } });
+    Input.setMode('play');
+    for (let i = 0; i < 3; i++) for (const k of ['Digit', 'Numpad']) { assert.deepEqual(key(k + (i + 1)), { ...none, slot: i }); assert.deepEqual(next(), none, 'one frame'); }
+    assert.deepEqual(key('Digit2', { repeat: true }), none);
+    assert.deepEqual(key('KeyQ'), { ...none, swap: true });
+    assert.deepEqual(key('KeyF'), { ...none, inspect: true });
+    GADGET_IDS.forEach((id, i) => assert.deepEqual(key('Digit' + (i + 4)), { ...none, gadget: id }));
+    G.cfg.controls = 'simple';
+    assert.equal(key('Digit4').gadget, null, 'gear other than the grenade stays with the pro controls');
+    b.stage.contains = () => true;
+    let at = 1000;
+    const real = performance.now, turn = (deltaY) => { at += 400; performance.now = () => at; b.wheel({ deltaY, target: { nodeType: 1 }, preventDefault() {} }); return next(); };
+    try {
+      assert.equal(turn(1).slot, 1, 'the wheel goes on to the next place'); assert.equal(turn(-1).slot, 2, 'and back round to the blade');
+      G.self.weapon = G.self.blade; assert.equal(turn(1).slot, 0);
+      G.self.weapon = 'longshot'; b.send('keydown', { code: 'ShiftLeft', preventDefault() {} }); next();
+      assert.deepEqual(turn(1), { ...none, zoom: true }, 'while aiming it is the next scope step');
+      G.self.weapon = 'pulse'; assert.deepEqual(turn(1), none, 'a blaster with one step has none');
+    } finally { performance.now = real; }
+    Input.setMode('menu');
+  } finally { G.cfg = null; G.self = was; Input.init(ctx); b.restore(); }
 });
 
 test('the scope is held, not switched: "Tap to scope" is a setting and it is off for a new player (SPEC 13.18)', () => {

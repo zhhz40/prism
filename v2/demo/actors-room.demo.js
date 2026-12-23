@@ -14,6 +14,7 @@ import { G, resetSelf, isFoe } from '../src/core/state.js';
 import { Engine } from '../src/render/engine.js';
 import { Arena3D } from '../src/render/arena3d.js';
 import { Actors } from '../src/render/actors.js';
+import { Trooper } from '../src/render/trooper.js';
 
 const $ = (id) => document.getElementById(id);
 const query = new URLSearchParams(window.location.search);
@@ -116,6 +117,25 @@ const STEPS = {
   d3() { one(3); run(1.4); },
   d6() { one(6); run(1.4); },
   d12() { one(12); run(1.4); },
+  // the androids' own steps: the same man at three distances, the walk cycle, the ways of going down, clothes, tiers
+  a2() { one(2.5, { yaw: face(-20), foe: true }); run(1.4); },
+  a5() { one(5, { yaw: face(-24) }); run(1.4); },
+  a5l() { one(5, { yaw: face(28) }); run(1.4); },
+  a5b() { one(4, { yaw: face(150) }); run(1.4); },
+  a12() { one(12, { yaw: face(-20) }); run(1.4); },
+  a25() { one(25, { yaw: face(-20) }); run(1.4); },
+  walk() { const s = Math.sin(yaw0 * U.DEG), c = Math.cos(yaw0 * U.DEG); begin('ffa', look(4.5)); [[-90, 1.6], [180, 1.6], [90, 3], [0, 4.6]].forEach(([dir, sp], i) => { const d = (yaw0 + dir) * U.DEG, vx = Math.sin(d) * sp, vz = -Math.cos(d) * sp, g = at(4.6, (i - 1.5) * 15); add({ name: 'W' + i, bot: 2, yaw: dir === 180 || dir === 0 ? face(-12) : face(dir > 0 ? -80 : 15), vx, vz, x: g.x - vx * 1.5, z: g.z - vz * 1.5 }); }); run(1.5); },
+  cycle() { begin('ffa', look(4.6)); for (let i = 0; i < 5; i++) { const g = at(4.8, (i - 2) * 13), d = (yaw0 + 90) * U.DEG, sp = 1.7, vx = Math.sin(d) * sp, vz = -Math.cos(d) * sp; add({ name: 'C' + i, bot: 2, yaw: yaw0 + 90, vx, vz, x: g.x - vx * 1.5, z: g.z - vz * 1.5 }); } run(0.2); Actors.debug().list.forEach((a, i) => { a.phase = i / 5; }); run(1.3); },
+  fire() { const p = one(4, { yaw: face(-12) }); run(1.5, [{ t: 0.8, fn: () => emit.shot(p) }, { t: 1.35, fn: () => emit.shot(p) }, { t: 1.465, fn: () => emit.shot(p) }]); },
+  downs(way) { begin('ffa', look(5, 0.8)); const T0 = [0.18, 0.4, 0.65, 0.95, 1.5]; const ps = T0.map((t, i) => add(Object.assign({ name: 'T' + t, bot: 2, yaw: face(-30) }, at(5, (i - 2) * 14)))); run(2.6, ps.map((p, i) => ({ t: 2.6 - T0[i], fn: () => { emit.down(p, way === 2); const a = Actors.debug().byId.get(p.id); if (way < 2) a.downWay = way; } }))); },
+  down0() { STEPS.downs(0); }, down1() { STEPS.downs(1); }, down2() { STEPS.downs(2); },
+  lie(yaw) { begin('ffa', look(3.2, 0.3)); const ps = [0, 1, 2].map((w) => add(Object.assign({ name: 'way' + w, bot: 2, yaw: face(yaw === undefined ? 90 : yaw) }, at(3.4, (w - 1) * 28)))); run(2.6, ps.map((p, i) => ({ t: 1, fn: () => { emit.down(p, i === 2); Actors.debug().byId.get(p.id).downWay = i; } }))); },
+  near(way, yaw, d) { begin('ffa', look(d || 2, 0.2)); const p = add(Object.assign({ name: 'n', bot: 2, yaw: face(yaw) }, at(d || 2, 0))); run(2.6, [{ t: 1, fn: () => { emit.down(p, false); const a = Actors.debug().byId.get(p.id); a.downWay = way; a.seed = 0.7; } }]); },
+  n0() { STEPS.near(0, 90); }, n0b() { STEPS.near(0, -90); }, n2() { STEPS.near(2, 90, 2.4); }, n1() { STEPS.near(1, 0, 2.4); },
+  lie2() { STEPS.lie(-90); }, lie3() { STEPS.lie(0); },
+  looks() { begin('ffa', look(4.2)); [0, 1, 2, 3].forEach((i) => add(Object.assign({ name: 'L' + i, bot: 2, yaw: face(-20 + i * 10) }, at(4.2, (i - 1.5) * 13)))); frame(false); Actors.debug().list.forEach((a, i) => { a.look = null; a.seed = (i + 0.5) / 977; }); run(1.3); },
+  flinch() { begin('ffa', look(4.4)); ['head', 'body', 'belly', 'legs'].forEach((z, i) => add(Object.assign({ name: z, bot: 2, zz: z, yaw: face(-20) }, at(4.4, (i - 1.5) * 13)))); const ps = [...G.players.values()].filter((p) => p.zz); run(1.5, ps.map((p) => ({ t: 1.42, fn: () => emit.hurt(p, 34, p.zz) }))); },
+  zones1() { begin('ffa', look(3.4)); add(Object.assign({ name: 'Front', bot: 2, yaw: face(0) }, at(3.4, -14))); add(Object.assign({ name: 'Side', bot: 3, yaw: face(-90) }, at(3.4, 0))); add(Object.assign({ name: 'Hurt', bot: 3, hp: 12, yaw: face(-20) }, at(3.4, 14))); run(1.4); zones(true); frame(); },
   side() { one(3.2, { yaw: face(-90) }); run(1.4); },
   back() { one(3.2, { yaw: face(155) }); run(1.4); },
   move() { const p = one(5, { vx: world === 'ar' ? 2.6 : 0, vz: world === 'ar' ? 0 : 2.6 }); const s = at(5, -14); p.x = s.x; p.z = s.z; run(1.5); },
@@ -210,5 +230,13 @@ window.__info = () => {
     stats: Actors.stats(),
   };
 };
-window.__demo = { G, R, Engine, Arena3D, Actors, ctx, frame, run, add, begin, at, face, emit, C };
-window.__ready = true;
+window.__demo = { G, R, Engine, Arena3D, Actors, Trooper, ctx, frame, run, add, begin, at, face, emit, C };
+// the androids: wait for their pack so every step shows them (?robots=1 keeps the stand-in)
+(async () => {
+  if (!query.get('robots')) {
+    Trooper.want();
+    for (let i = 0; i < 400 && Trooper.info().state === 'loading'; i++) await new Promise((r) => setTimeout(r, 50));
+    if (!Trooper.ready()) errors.push('androids: ' + Trooper.info().err);
+  }
+  window.__ready = true;
+})();

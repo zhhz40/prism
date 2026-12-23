@@ -12,6 +12,7 @@
 import { TEAM, HOSTILE, FRIENDLY, WEAPONS, RULES, SKINS, PERKS, BOSSES, bossOf } from '../core/const.js';
 import { DEG, clamp, lerp, damp, angDiff, located } from '../core/util.js';
 import { Lock } from './lock.js';
+import { Trooper, LOOKS } from './trooper.js';
 
 // ---------------------------------------------------------------------------------------------- skeleton
 // Bind pose in actor space: feet at y 0, facing -z, right hand side = +x. Limb bones run down -y.
@@ -29,7 +30,7 @@ const BIND = [
 ];
 const L_UARM = SH_Y - EL_Y, L_FARM = EL_Y - PALM_Y, L_THIGH = HIP_Y - KNEE_Y, L_SHIN = KNEE_Y - ANK_Y;
 const BALL_Z = 0.14;                          // ball of the foot ahead of the ankle
-const K_DRONE = 0, K_OP = 1, K_MARK = 2, K_PERK = 3;
+const K_DRONE = 0, K_OP = 1, K_MARK = 2, K_PERK = 3, K_TROOP = 4;
 // Drone skeleton (SPEC 13.21), bind pose in actor space, facing -z: the hull carries everything; the sensor head, the
 // emitter, the two lift pods, the thruster column and the antenna each turn about their own joint. The spare bones keep
 // the bone count (and so the shader program) the same as the operator's.
@@ -1003,8 +1004,8 @@ function bubble(x, y, z, rx, ry, c, alpha, hit, seed) {
 
 // ---------------------------------------------------------------------------------------------- nameplate atlas
 // 1024 x 512 canvas: 28 plate slots of 256 x 64 (R = ink, G = team tint, B = dark backing) and one row of digits.
-const AT_W = 1024, AT_H = 512, SLOT_W = 256, SLOT_H = 64, PLATE_FONT = '600 27px "Barlow Condensed", "Arial Narrow", Arial, sans-serif';
-const THIN_FONT = '500 26px "Barlow Condensed", "Arial Narrow", Arial, sans-serif';       // a drone's plate: lighter letters, no panel (SPEC 13.21)
+const AT_W = 1024, AT_H = 512, SLOT_W = 256, SLOT_H = 64, PLATE_FONT = '600 27px "Prism UI", "Arial Narrow", Arial, sans-serif';
+const THIN_FONT = '500 26px "Prism UI", "Arial Narrow", Arial, sans-serif';       // a drone's plate: lighter letters, no panel (SPEC 13.21)
 function makeAtlas() {
   const cv = document.createElement('canvas');
   cv.width = AT_W; cv.height = AT_H;
@@ -1016,14 +1017,14 @@ function makeAtlas() {
   drawDigits(A);
   if (document.fonts && document.fonts.load) {
     const again = () => { drawDigits(A); S.perkBw = 0; S.perkNw = 0; for (const s of A.slots) if (s.key) drawPlate(A, s); A.tex.needsUpdate = true; };
-    Promise.all([document.fonts.load(PLATE_FONT), document.fonts.load(THIN_FONT), document.fonts.load('700 40px "Chivo Mono"')]).then(again, () => {});
+    Promise.all([document.fonts.load(PLATE_FONT), document.fonts.load(THIN_FONT), document.fonts.load('700 40px "Prism UI"')]).then(again, () => {});
   }
   return A;
 }
 function drawDigits(A) {
   const c = A.c2;
   c.globalCompositeOperation = 'source-over'; c.fillStyle = '#000'; c.fillRect(0, 448, AT_W, 64);
-  c.fillStyle = '#f00'; c.font = '700 40px "Chivo Mono", ui-monospace, Menlo, Consolas, monospace'; c.textAlign = 'center'; c.textBaseline = 'middle';
+  c.fillStyle = '#f00'; c.font = '700 40px "Prism UI", ui-monospace, Menlo, Consolas, monospace'; c.textAlign = 'center'; c.textBaseline = 'middle';
   for (let i = 0; i < 11; i++) c.fillText(i < 10 ? String(i) : 'm', i * 32 + 16, 452 + 25);
   A.tex.needsUpdate = true;
 }
@@ -1118,8 +1119,8 @@ function drawPerkCard(c, s, x, y) {
   if (!s.text) { if (bw > S.perkNw) S.perkNw = bw; } else if (bw > S.perkBw) S.perkBw = bw;
 }
 const CARD_BOSS = 1, CARD_PERK = 2;
-const BOSS_FONT = '700 31px "Barlow Condensed", "Arial Narrow", Arial, sans-serif', PERK_FONT = '700 28px "Barlow Condensed", "Arial Narrow", Arial, sans-serif',
-  PERK_TEXT_FONT = '600 22px "Barlow Condensed", "Arial Narrow", Arial, sans-serif';
+const BOSS_FONT = '700 31px "Prism UI", "Arial Narrow", Arial, sans-serif', PERK_FONT = '700 28px "Prism UI", "Arial Narrow", Arial, sans-serif',
+  PERK_TEXT_FONT = '600 22px "Prism UI", "Arial Narrow", Arial, sans-serif';
 function plateSlot(key, name, bot, ar, kind, text, icon) {
   const A = S.atlas;
   let s = A.map.get(key);
@@ -1138,7 +1139,7 @@ const cleanName = (n) => String(n == null ? '' : n).replace(/[\u0000-\u001f]/g, 
 // ---------------------------------------------------------------------------------------------- state
 const S = {
   ok: false, ctx: null, G: null, R: null, View: null, time: 0, tick: 0, ar: false, quality: 2, env: null,
-  list: [], byId: new Map(), pools: [[], []], geo: [null, null, null, null, null, null], rigs: 0, canPool: [], canGeo: null, cans: 0, ui: 1, perkBw: 0, perkNw: 0, pxTan: 422,
+  list: [], byId: new Map(), pools: [[], [], null, null, []], geo: [null, null, null, null, null, null], rigs: 0, canPool: [], canGeo: null, cans: 0, ui: 1, perkBw: 0, perkNw: 0, pxTan: 422,
   uTime: { value: 0 }, uSolid: { value: 0 }, uRes: null, ground: null, over: null, bub: null, atlas: null,
   sparks: [], smoke: [], smokeAt: 0, camX: 0, camY: 1.6, camZ: 0, cols: new Map(), boneInv: [null, null], late: null, buildMs: 0,
   // the camera's light as the engine reports it (Engine.camLight), eased; neutral on the range and when it is not there
@@ -1163,7 +1164,7 @@ let T = null;   // three.js temporaries, created in init
 function makeTemps() {
   const q = () => new THREE.Quaternion(), v = () => new THREE.Vector3();
   T = { qLegs: q(), qHips: q(), qHipsInv: q(), qSpine: q(), qChest: q(), qChestInv: q(), qHead: q(), qGun: q(), qGunL: q(), qFoot: q(), qA: q(), qB: q(),
-    e: new THREE.Euler(), m: new THREE.Matrix4(), vx: v(), vy: v(), vz: v(), a: v(), b: v(), c: v(), chest: v(), gun: v(), gunL: v(), head: v(), hull: v(), black: new THREE.Color(0x0b0c0d),
+    e: new THREE.Euler(), m: new THREE.Matrix4(), vx: v(), vy: v(), vz: v(), a: v(), b: v(), c: v(), chest: v(), gun: v(), gunL: v(), head: v(), hull: v(), black: new THREE.Color(0x0b0c0d), amber: new THREE.Color(0xffb866),
     X: new THREE.Vector3(1, 0, 0), Y: new THREE.Vector3(0, 1, 0), ident: new THREE.Matrix4(), cam: v() };
 }
 const ease = (x) => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x));
@@ -1195,6 +1196,12 @@ function tintOf(p, foe) {
 
 // ---------------------------------------------------------------------------------------------- rigs
 function makeRig(kind) {
+  if (kind === K_TROOP) {
+    const rig = Trooper.make(S.env, S.quality > 0);
+    rig.mesh.rotation.order = 'YXZ'; rig.mesh.visible = false; rig.kind = kind; rig.lod = -1; rig.look = null; rig.tint = -1;
+    S.R.world.add(rig.mesh); S.rigs++;
+    return rig;
+  }
   const bind = kind === K_DRONE ? DRONE_BIND : BIND, bones = bind.map(() => new THREE.Bone());
   bind.forEach((b, i) => {
     const par = b[0] < 0 ? null : bind[b[0]];
@@ -1514,7 +1521,7 @@ function burst(x, y, z, n, speed, c, up, life) {
   if (S.quality === 0) n = Math.ceil(n / 2);
   for (let i = 0; i < n; i++) {
     const a = Math.random() * Math.PI * 2, e = Math.random() * 1.2 - 0.2, v = speed * (0.4 + Math.random() * 0.8), ce = Math.cos(e);
-    spark(x, y, z, Math.cos(a) * ce * v, Math.sin(e) * v + up, Math.sin(a) * ce * v, (life || 0.45) * (0.6 + Math.random() * 0.7), 0.035 + Math.random() * 0.03, c, 9.8);
+    spark(x, y, z, Math.cos(a) * ce * v, Math.sin(e) * v + up, Math.sin(a) * ce * v, (life || 0.45) * (0.6 + Math.random() * 0.7), 0.012 + Math.random() * 0.01, c, 9.8);
   }
 }
 function stepSparks(dt) {
@@ -1554,7 +1561,7 @@ function makeActor(p) {
     id: p.id, p, kind: -1, rig: null, seen: 0, seed: Math.random(), fresh: true,
     x: 0, z: 0, vx: 0, vz: 0, spd: 0, dirX: 0, dirZ: -1, accLean: 0, moveW: 0, phase: Math.random(), bodyYaw: 0, legYaw: 0, tw: 0, turn: 0, back: false, pitch: 0,
     ads: 0, alert: 0, weapon: 'pulse', kick: 0, kickSide: 1, rec: 0, recAmp: 1, flare: 0, shotAt: -9,
-    flinch: 0, flinchK: 0, pushX: 0, pushZ: 1, hitHead: false, flash: 0, hurtByMe: -9,
+    flinch: 0, flinchK: 0, pushX: 0, pushZ: 1, hitHead: false, hitZone: 'body', downWay: 0, look: null, gunX: 0, gunY: 1.4, gunZ: 0, gunQ: null, handP: null, handQ: null, flash: 0, hurtByMe: -9,
     state: 0, downAt: -9, downHead: false, sparked: 0, spawnAt: -9, wasAlive: false,
     shield: 0, shieldHit: 0, shieldPop: 0, hadShield: false, guard: 0, over: 0, plate: 0, hp: 1,
     reach: 0, legReach: 0, tint: -1, col: null, foe: true, dist: 10, mx: 0, my: 2.15, mz: 0, pt: new Float32Array(21),
@@ -1582,7 +1589,7 @@ function syncPlayer(p) {
 }
 function startDown(a, head, now) {
   if (a.state === DOWN) return;
-  a.state = DOWN; a.downAt = now; a.downHead = !!head; a.sparked = 0; a.flash = 1; a.shield = 0; a.guard = 0;
+  a.state = DOWN; a.downAt = now; a.downHead = !!head; a.downWay = head ? 2 : a.seed * 7 % 1 > 0.45 ? 0 : 1; a.sparked = 0; a.flash = 1; a.shield = 0; a.guard = 0;
 }
 function startSpawn(a, now) { a.state = ALIVE; a.spawnAt = now; a.fresh = true; a.flinch = a.flinchK = a.kick = a.rec = a.flash = 0; }
 
@@ -1590,14 +1597,14 @@ function stepActor(a, dt, now) {
   const p = a.p, G = S.G, px = num(p.rx, num(p.x, 0)), pz = num(p.rz, num(p.z, 0));
   if (p.boss !== a.bossId) { a.bossId = p.boss; a.boss = p.boss ? bossOf(p.boss) || BOSS_ANY : null; a.accent = p.boss ? BOSSES.findIndex((b) => b.id === p.boss) + 1 : 0; a.plateName = null; }
   if (p.perk !== a.perkId) { a.perkId = p.perk; a.perk = p.perk ? (Object.prototype.hasOwnProperty.call(PERKS, p.perk) ? PERKS[p.perk] : PERK_ANY) : null; a.plateName = null; }
-  const kind = a.perk ? K_PERK : p.bot > 0 ? K_DRONE : S.ar ? K_MARK : K_OP;
+  const kind = a.perk ? K_PERK : p.bot > 0 ? (Trooper.ready() ? K_TROOP : K_DRONE) : S.ar ? K_MARK : K_OP;
   if (kind !== a.kind) {
     if (a.rig) { releaseRig(a.rig); a.rig = null; }
     if (a.can) { releaseCan(a.can); a.can = null; }
     a.kind = kind; a.fresh = true;
     if (kind === K_PERK) a.can = acquireCan(); else if (kind !== K_MARK) a.rig = acquireRig(kind);
   }
-  const boss = kind === K_DRONE ? a.boss : null, sc = boss ? clamp(num(boss.size, 1.8), 1, 3) : 1, slow = boss ? 1.6 : 1;
+  const boss = kind === K_DRONE || kind === K_TROOP ? a.boss : null, sc = boss ? clamp(num(boss.size, 1.8), 1, 3) : 1, slow = boss ? 1.6 : 1;
   const drone = kind === K_DRONE;
   a.size = sc; a.hover = drone;                // drones hover in both worlds (SPEC 13.21)
   a.foe = isFoe(p);
@@ -1618,7 +1625,7 @@ function stepActor(a, dt, now) {
   }
   a.wasAlive = alive;
   if (alive && a.state === GONE) a.state = ALIVE;
-  if (a.state === DOWN && now - a.downAt > 1.3 * slow) a.state = GONE;
+  if (a.state === DOWN && now - a.downAt > (kind === K_TROOP ? TROOP_LIE : 1.3) * slow) a.state = GONE;
 
   // plates and markers (friends and bosses always; foes while targeted or freshly hurt by me)
   const tgt = G.self && G.self.target && G.self.target.id === p.id;
@@ -1638,7 +1645,7 @@ function stepActor(a, dt, now) {
     const k = 1 - Math.exp(-10 * dt), ovx = a.vx, ovz = a.vz;
     a.vx += (sx / dt - a.vx) * k; a.vz += (sz / dt - a.vz) * k;
     a.spd = Math.min(8, Math.hypot(a.vx, a.vz));
-    a.phase = (a.phase + step / stride(a.spd)) % 1;
+    a.phase = (a.phase + step / (kind === K_TROOP ? Trooper.stride(a.spd) : stride(a.spd))) % 1;
     a.bodyYaw += angDiff(yawT, a.bodyYaw) * (1 - Math.exp(-16 * dt));
     a.pitch = damp(a.pitch, pitchT, 14, dt);
     if (drone) {                                // the hull follows the aim a beat behind the head and the emitter
@@ -1682,6 +1689,8 @@ function stepActor(a, dt, now) {
   a.hadShield = sh;
   a.shield = damp(a.shield, sh ? 1 : 0, sh ? 14 : 20, dt); a.shieldHit = damp(a.shieldHit, 0, 7, dt); a.shieldPop = damp(a.shieldPop, 0, 9, dt);
 
+  if (kind === K_TROOP) { drawTrooper(a, p, rig, boss, slow, now, dt, tgt); a.fresh = false; return; }
+
   // pose
   const u = rig.u, td = (now - a.downAt) / slow, ts = now - a.spawnAt, c = a.col, L = S.lit;      // a boss goes down slowly
   if (drone) {
@@ -1721,7 +1730,7 @@ function stepActor(a, dt, now) {
   const fade = a.state === DOWN ? clamp(1 - (td - 0.55) / 0.6, 0, 1) : ts < 0.4 ? ts / 0.4 : 1;
   const hy = a.pt[7] / sc - 0.2, spread = clamp((1.05 - hy) * 0.5, 0, 0.3);
   const sk = (S.ar ? 1.18 : 1) * sc;
-  shadow(a.pt[6], a.pt[8], (0.52 + spread) * sk, (0.4 + spread) * sk, -(a.bodyYaw * DEG + a.tw), (S.ar ? 0.66 : 0.5) * fade * (casts && !S.ar ? 0.5 : 1) * L.shade);
+  shadow(a.pt[6], a.pt[8], (0.52 + spread) * sk, (0.4 + spread) * sk, -(a.bodyYaw * DEG + a.tw), (S.ar ? 0.66 : 0.5) * fade * (casts ? 0.5 : 1) * L.shade);
   // visor halo: fake bloom that also keeps the team colour readable at range; only from the front
   const vx = S.camX - a.pt[0], vy = S.camY - a.pt[1], vz = S.camZ - a.pt[2], vl = Math.sqrt(vx * vx + vy * vy + vz * vz) || 1;
   const facing = ease(((a.pt[9] * vx + a.pt[10] * vy + a.pt[11] * vz) / vl + 0.15) / 0.6) * vis;
@@ -1767,6 +1776,47 @@ function stepActor(a, dt, now) {
   if (a.guard > 0.02) ring(a.x, a.z, (0.62 + 0.05 * Math.sin(now * 5 + a.seed * 6)) * sc, c.s, 0.55 * a.guard * fade, 0.16, 0.12);
   if (a.plate > 0.02) { if (boss) drawBossPlate(a, p); else if (tgt) S.late = a; else drawPlateFor(a, p, a.pt[6], 2.0, a.pt[8], false); }
   a.fresh = false;
+}
+const TROOP_LIE = 2.7;                        // seconds from the tag until an android is gone: down in one, still, then it fades
+/** A training android (render/trooper.js): pose, material values, contact shadows, what it carries over its head. */
+function drawTrooper(a, p, rig, boss, slow, now, dt, tgt) {
+  const R_ = S.R.renderer, u = rig.u, mesh = rig.mesh, sc = a.size, c = a.col, L = S.lit, td = (now - a.downAt) / slow, ts = now - a.spawnAt, down = a.state === DOWN;
+  Trooper.poseStand(a, now, down ? 9 : ts);
+  if (down) Trooper.poseDown(a, td);
+  Trooper.solve(a, u);
+  mesh.visible = true; mesh.position.set(a.x, 0, a.z); mesh.rotation.y = -a.bodyYaw * DEG; mesh.scale.setScalar(sc);
+  const d = a.dist / sc / [0.45, 0.7, 1][S.quality], k = rig.lod < 0 ? 0 : 0.8, lod = d > 14 + (rig.lod === 2 ? -k : k) ? 2 : d > 5.5 + (rig.lod >= 1 ? -k : k) ? 1 : 0;
+  if (lod !== rig.lod || rig.boss !== !!boss) { rig.lod = lod; rig.boss = !!boss; mesh.geometry = Trooper.geometry(lod, rig.boss); }
+  if (!a.look || a.bossLook !== a.bossId) { a.bossLook = a.bossId; a.look = LOOKS[(boss ? a.accent + 2 : Math.floor(a.seed * 977)) % LOOKS.length]; }
+  if (rig.look !== a.look || rig.tint !== a.tint) { rig.look = a.look; rig.tint = a.tint; Trooper.dress(u, a.look, c.l); }
+  const casts = S.quality > 1 && a.dist < (mesh.castShadow ? 28 : 26);
+  mesh.castShadow = casts;
+  rig.mat.envMapIntensity = 1.25 * L.env;
+  const fade = down ? 1 - ease((td - (TROOP_LIE - 0.75)) / 0.7) : ease(ts / 0.35), live = down ? Math.max(0, 1 - td / 0.35) * (Math.sin(td * 70 + a.seed * 9) > -0.2 ? 1 : 0.1) : 1;
+  u.uFade.value = fade; rig.soft.envMapIntensity = rig.mat.envMapIntensity; mesh.material = fade < 0.999 ? rig.soft : rig.mat;
+  // a thin edge in the team colour: enough to say "part of the game", never a glow
+  u.uRim.value.set(lerp(c.l.r, 1, 0.12) * L.r, lerp(c.l.g, 1, 0.12) * L.g, lerp(c.l.b, 1, 0.12) * L.b, (0.42 * (0.35 + 0.65 * live) + 1.5 * a.over + (ts < 0.7 ? 1.4 * (1 - ts / 0.7) : 0)) * L.rim);
+  u.uFx.value.set(a.flash * 0.7, a.guard + 0.5 * a.shieldHit, live * (0.9 + 2.5 * a.flare) * L.glow, 1.2 + 0.7 * (R_.getPixelRatio ? R_.getPixelRatio() : 1));
+  // contact shadows: one under each foot, a wide soft one under the body; lying down only the wide one
+  const lying = down ? ease((td - 0.4) / 0.5) : 0, al = (S.ar ? 0.8 : 0.65) * fade * (casts && !S.ar ? 0.7 : 1) * L.shade, legs = -(a.bodyYaw * DEG + a.tw);
+  const hx = (a.pt[6] + a.pt[18]) / 2, hz = (a.pt[8] + a.pt[20]) / 2;
+  shadow(lerp(a.pt[18], hx, lying), lerp(a.pt[20], hz, lying), lerp(0.40, 0.42, lying) * sc, lerp(0.36, 0.95, lying) * sc, lying > 0.5 ? Math.atan2(a.pt[6] - a.pt[18], a.pt[8] - a.pt[20]) : legs, al * lerp(0.62, 0.95, lying));
+  for (let i = 12; i < 18; i += 3) {
+    const up = clamp(a.pt[i + 1] / (0.22 * sc), 0, 1); if (up < 1) shadow(a.pt[i], a.pt[i + 2], (0.115 + 0.06 * up) * sc, (0.20 + 0.05 * up) * sc, legs, al * 1.25 * (1 - up) * (1 - lying));
+  }
+  if (a.flare > 0.05) {                       // powder light: warm white core, amber around it (the shot's colour is the tracer's job)
+    glow(a.pt[3], a.pt[4], a.pt[5], (0.5 * a.flare + 0.1) * sc, (0.42 * a.flare + 0.1) * sc, T.amber, a.flare * 0.75, 0.3, 3, 0.12, 0.5);
+    glow(a.pt[3], a.pt[4], a.pt[5], (0.2 * a.flare + 0.05) * sc, (0.2 * a.flare + 0.05) * sc, c.white, a.flare, 0.8, 2, 0.14, 0.7);
+  }
+  if (boss && !down) ring(a.x, a.z, 0.95 * sc, c.s, 0.34 * fade, 0.05, 0.04);
+  if (down && a.sparked === 0) { a.sparked = 1; const h = a.downHead ? 0 : 6; burst(a.pt[h], a.pt[h + 1], a.pt[h + 2], 5, 1.8, c, 0.8, 0.3); }
+  if (a.over > 0.02) ring(a.x, a.z, 0.7 * sc, c.s, 0.5 * a.over, 0.2, 0.2);
+  if (a.shield > 0.01 || a.shieldPop > 0.02) {
+    const pop = a.shieldPop, grow = 0.72 + 0.28 * ease(a.shield) + (1 - a.shield) * pop * 0.5;
+    bubble(a.pt[6], 0.98 * sc, a.pt[8], 0.84 * grow * sc, 1.08 * grow * sc, c.s, Math.max(a.shield, pop * 0.9) * (0.55 + 0.45 * Math.min(1, a.shieldHit + pop)), Math.min(1, a.shieldHit + pop), a.seed);
+  }
+  if (a.guard > 0.02) ring(a.x, a.z, 0.62 * sc, c.s, 0.55 * a.guard * fade, 0.16, 0.12);
+  if (a.plate > 0.02) { if (boss) drawBossPlate(a, p); else if (tgt) S.late = a; else drawPlateFor(a, p, a.pt[6], 2.0, a.pt[8], false); }
 }
 const DOWN_SPARKS = [0, 0.11, 0.27, 0.5];
 function downSparks(a, td) {
@@ -1918,7 +1968,7 @@ function onDamage(e) {
   const soaked = e.absorbed > 0 && !(e.amt > 0);
   if (e.absorbed > 0) a.shieldHit = 1;
   const amp = clamp(num(e.amt, 12) / 34, 0.35, 1) * (soaked ? 0.25 : 1) * (a.boss ? 0.4 : 1), k = a.size;      // a boss barely flinches
-  a.flinch = Math.max(a.flinch, amp); a.flinchK = Math.max(a.flinchK, amp); a.hitHead = e.zone === 'head';
+  a.flinch = Math.max(a.flinch, amp); a.flinchK = Math.max(a.flinchK, amp); a.hitHead = e.zone === 'head'; a.hitZone = e.zone || 'body';
   if (!soaked) {
     a.flash = 1;
     if (a.kind === K_DRONE && a.col) burst(a.x - dx * 0.25 * k, (a.hitHead ? 1.62 : 1.15 + Math.random() * 0.25) * k, a.z - dz * 0.25 * k, 3, 2.2, a.col, 0.8, 0.3);
@@ -1959,11 +2009,20 @@ export const Actors = {
     bus.on('phase', (e) => { if (e && (e.to === 'home' || e.to === 'lobby')) clearAll(); });
     S.ok = true;
     warmGeometry();
+    Trooper.onReady(() => {                   // build a few figures and their program before the first one is seen
+      if (S.pools[K_TROOP].length) return;
+      const n = [], r = R.renderer, hold = (v) => n.forEach((g) => { g.mesh.visible = v; });
+      for (let i = 0; i < 3; i++) { const g = makeRig(K_TROOP); g.mesh.geometry = Trooper.geometry(i, true); if (i === 1) g.mesh.material = g.soft; n.push(g); }
+      hold(true);
+      try { if (r && r.compile && R.scene && R.camera) r.compile(R.scene, R.camera); } catch (err) { /* it compiles on first use */ }
+      hold(false); S.pools[K_TROOP].push(...n);
+    });
   },
 
   update(dt, now) {
     if (!S.ok) return;
     const G = S.G, R = S.R;
+    if (G.phase && G.phase !== 'home') Trooper.want();                    // the androids' pack: asked for with the first match
     dt = clamp(num(dt, 0.016), 1e-4, 0.1);
     S.time = now; S.tick++;
     S.uTime.value = now % 600;
@@ -2009,7 +2068,7 @@ export const Actors = {
   debug() { return S; },
   /** Counters for tests and demos. */
   stats() {
-    return { actors: S.list.length, rigs: S.rigs, cans: S.cans, ground: S.ground ? S.ground.n : 0, overlay: S.over ? S.over.n : 0, bubbles: S.bub ? S.bub.n : 0,
+    return { trooper: Trooper.info(),  actors: S.list.length, rigs: S.rigs, cans: S.cans, ground: S.ground ? S.ground.n : 0, overlay: S.over ? S.over.n : 0, bubbles: S.bub ? S.bub.n : 0,
       tris: S.geo.map((g) => (g ? g.userData.tris : 0)), buildMs: Math.round(S.buildMs), reach: S.list.reduce((m, a) => Math.max(m, a.reach), 0),
       legReach: S.list.reduce((m, a) => Math.max(m, a.legReach), 0) };
   },
@@ -2034,8 +2093,8 @@ function readLight(dt) {
 }
 function setEnv(env) {
   S.env = env;
-  const each = (rig) => { rig.mat.envMap = env; rig.mat.needsUpdate = true; };
+  const each = (rig) => { rig.mat.envMap = env; rig.mat.needsUpdate = true; if (rig.soft) { rig.soft.envMap = env; rig.soft.needsUpdate = true; } };
   for (const a of S.list) { if (a.rig) each(a.rig); if (a.can) each(a.can); }
-  for (const pool of S.pools) pool.forEach(each);
+  for (const pool of S.pools) if (pool) pool.forEach(each);
   S.canPool.forEach(each);
 }

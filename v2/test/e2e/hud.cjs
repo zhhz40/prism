@@ -13,12 +13,13 @@ const argv = process.argv.slice(2), opt = (k, d) => { const i = argv.indexOf('--
 const VERBOSE = argv.includes('--verbose'), ONLY = opt('only', '');
 // The five sizes of SPEC 6.12, the same stage rotated in a portrait viewport, and two notch / punch-hole phones.
 const SIZES = String(opt('sizes', '640x360,667x375,844x390,932x430,1280x720,390x844,740x360,812x375')).split(',').map((s) => s.split('x').map(Number));
-const REQUIRED_IDS = ['hudHp', 'hudAmmo', 'hudClock', 'hudEnergy', 'hudScore', 'hudFeed', 'hudBoard', 'stickZone', 'hudNoHeal', 'hudIn', 'hudBoss', 'hudPick', 'hudPerks', 'hudEnd'];
-const ACTS = ['fire', 'ads', 'reload', 'swap', 'pause', 'board', 'g:shield', 'g:flash', 'g:nade', 'g:rocket', 'g:turret', 'g:strike'];
-const SIMPLE_ACTS = ['fire', 'ads', 'reload', 'swap', 'pause', 'g:nade'];     // 12.1 and 13.14: Scope, Fire, Reload, the ammo plate (swap), pause and the grenade
+const REQUIRED_IDS = ['hudHp', 'hudAmmo', 'hudClock', 'hudEnergy', 'hudScore', 'hudFeed', 'hudBoard', 'hudNoHeal', 'hudIn', 'hudBoss', 'hudPick', 'hudPerks', 'hudEnd'];
+const ACTS = ['fire', 'ads', 'reload', 'slot:0', 'slot:1', 'slot:2', 'pause', 'board', 'g:shield', 'g:flash', 'g:nade', 'g:rocket', 'g:turret', 'g:strike'];
+const SIMPLE_ACTS = ['fire', 'ads', 'reload', 'slot:0', 'slot:1', 'slot:2', 'pause', 'g:nade'];     // Scope, Fire, Reload, the three places (14.4), pause and the grenade
+const ARMS = ['longshot', 'skylark', 'skylark2', 'cadence', 'cadence2', 'sight', 'auto100', 'burst', 'cross-open', 'hitkill'];      // armoury round (SPEC 14)
 const FEEL = ['heal', 'noheal', 'one', 'oneteam', 'outone', 'outdock', 'outteam', 'outjoin', 'boss', 'bossaim', 'pick', 'perktake', 'perks', 'stress3', 'stress4', 'endwin', 'endlose', 'enddraw', 'endteam', 'endwave'];   // 13.5
-const SCENES = ['play', 'team', 'zone', 'horde', 'lowhp', 'scope', 'blind', 'respawn', 'out', 'countdown', 'board', 'boardffa', 'ar', 'lefty', 'desk', 'alert', 'empty', 'reload', 'stress', 'stress2', 'deadwave'].concat(FEEL);
-const MODDED = ['play', 'team', 'zone', 'horde', 'stress', 'stress2', 'respawn', 'deadwave', 'board', 'alert', 'countdown', 'scope', 'noheal', 'one', 'oneteam', 'outone', 'outdock', 'boss', 'pick', 'perks', 'stress3', 'stress4', 'endwin', 'endwave'];
+const SCENES = ['play', 'team', 'zone', 'horde', 'lowhp', 'scope', 'blind', 'respawn', 'out', 'countdown', 'board', 'boardffa', 'ar', 'lefty', 'desk', 'alert', 'empty', 'reload', 'stress', 'stress2', 'deadwave'].concat(FEEL, ARMS);
+const MODDED = ['play', 'team', 'zone', 'horde', 'stress', 'stress2', 'respawn', 'deadwave', 'board', 'alert', 'countdown', 'scope', 'noheal', 'one', 'oneteam', 'outone', 'outdock', 'boss', 'pick', 'perks', 'stress3', 'stress4', 'endwin', 'endwave', 'places', 'blade', 'longshot2', 'meridian'];
 const MODS = ['lefty', 'sa', 'lefty+sa', 'ar', 'ar+sa', 'ar+lefty+sa', 'radar+sa', 'ar+radar+lefty'];      // radar: the simple screen with cfg.radar on (13.18)
 const PRO_MODS = ['pro', 'pro+lefty+sa', 'pro+ar+sa'];             // the pro layout: every modded scene again with cfg.controls "pro"
 const DESK = ['team', 'horde', 'stress', 'stress2', 'deadwave', 'board', 'respawn', 'countdown', 'outone', 'boss', 'pick', 'stress3', 'stress4', 'endwin'];
@@ -56,9 +57,8 @@ async function layoutAt(browser, url, w, h) {
 
   const ids = await page.evaluate((list) => list.filter((id) => !document.querySelector('#hud #' + id)), REQUIRED_IDS);
   check(g, 'required ids exist', ids.length === 0, ids.join(','));
-  // swap has two bodies, one per layout: the ammo plate (simple) and the swap button (pro)
-  const acts = await page.evaluate((list) => list.filter((a) => document.querySelectorAll('#hud [data-act="' + a + '"]').length !== (a === 'swap' ? 2 : 1)), ACTS);
-  check(g, 'one control per data-act (swap: the ammo plate and the pro button)', acts.length === 0, acts.join(','));
+  const acts = await page.evaluate((list) => list.filter((a) => document.querySelectorAll('#hud [data-act="' + a + '"]').length !== 1), ACTS);
+  check(g, 'one control per data-act', acts.length === 0, acts.join(','));
 
   const steps = SCENES.slice();
   for (const s of MODDED) for (const m of MODS) steps.push(s + '+' + m);
@@ -103,30 +103,25 @@ async function layoutAt(browser, url, w, h) {
   await step(page, 'play', 340);                    // past the slide-in of the cash note: the mirror check below compares it too
   let a = await audit(page), names = seen(a), c = await controls(page);
   check(g, 'play: the simple screen is the default', /\bsimple\b/.test(a.cls), a.cls);
-  check(g, 'play: Scope, Fire, Reload, grenade, ammo plate, pause + stick zone can be pressed; no pro control shows', SIMPLE_ACTS.every((x) => c[x] === 1) && ACTS.every((x) => SIMPLE_ACTS.includes(x) || c[x] === 0)
-    && names.includes('stickZone') && await vis('#hudAmmo') && !(await vis('.h-btn[data-act="swap"]')), JSON.stringify(c));
+  check(g, 'play: Scope, Fire, Reload, grenade, the three places, pause can be pressed; no pro control shows', SIMPLE_ACTS.every((x) => c[x] === 1) && ACTS.every((x) => SIMPLE_ACTS.includes(x) || c[x] === 0)
+    && await vis('#hudAmmo'), JSON.stringify(c));
   for (const blk of ['score', 'feed', 'vitals']) if (!names.includes(blk)) check(g, 'play: block ' + blk + ' visible', false, names.join(' '));
   const quiet = ['compass', 'radar'].filter((b) => names.includes(b)).concat((await vis('#hudEnergy')) ? ['energy'] : []);
   check(g, 'play: no compass, radar or energy row on the simple screen', quiet.length === 0, quiet.join(','));
   let fr;
-  // the range: the walking stick appears under the scope-side thumb, so the grenade and Scope stand above its area (13.18)
+  // the range has the very screen of the real world: the same rings in the same places, and no joystick
   const R = rects(a), cx = (r) => r[0] + r[2] / 2, cy = (r) => r[1] + r[3] / 2, D = Math.max(56, a.h * 0.17), DR = Math.max(44, D * 0.7);
-  {
-    const ads = R['act:ads'], nade = R['act:g:nade'], zone = R.stickZone, fire = R['act:fire'], rel = R['act:reload'];
-    check(g, 'range: grenade above Scope above the stick area, all under the scope-side thumb; Fire and Reload where they are in a room',
-      nade[1] + nade[3] <= ads[1] + 0.6 && ads[1] + ads[3] <= zone[1] + 0.6 && Math.abs(cx(nade) - cx(ads)) < 1.5 && cx(ads) < a.w * 0.25 && zone[0] < 1 && zone[1] + zone[3] > a.h - 1
-      && zone[3] >= 120 && zone[2] >= 150 && Math.abs(ads[2] - D) < 1 && Math.abs(cy(fire) - a.h * 0.72) < a.h * 0.015 && rel[0] + rel[2] <= fire[0], JSON.stringify({ nade, ads, zone, fire, rel }));
-  }
+  check(g, 'range: no joystick', await page.evaluate(() => !document.querySelector('#stickZone, #stick')));
   await step(page, 'play+lefty', 340);
-  let left = rects(await audit(page)), off = mirrored(a, R, left), moved = sides(a, R, left, ['act:fire', 'act:ads', 'act:reload', 'act:g:nade', 'act:pause', 'act:swap', 'vitals', 'feed', 'stickZone']);
+  let left = rects(await audit(page)), off = mirrored(a, R, left), moved = sides(a, R, left, ['act:fire', 'act:ads', 'act:reload', 'act:g:nade', 'act:pause', 'ammo', 'act:slot:2', 'vitals', 'feed']);
   check(g, 'left-handed mirrors the whole screen', off.length === 0 && moved.length === 9, off.join(' | ') + ' moved=' + moved.join(','));
 
   // AR (the camera is the view, no stick: you walk): the places of SPEC 13.18
   await step(page, 'ar', 340);
   a = await audit(page); names = seen(a); c = await controls(page);
-  check(g, 'ar: stick zone hidden, the six controls stay', !names.includes('stickZone') && SIMPLE_ACTS.every((x) => c[x] === 1) && ACTS.every((x) => SIMPLE_ACTS.includes(x) || c[x] === 0), JSON.stringify(c));
+  check(g, 'ar: the controls stay', SIMPLE_ACTS.every((x) => c[x] === 1) && ACTS.every((x) => SIMPLE_ACTS.includes(x) || c[x] === 0), JSON.stringify(c));
   {
-    const A = rects(a), ads = A['act:ads'], fire = A['act:fire'], rel = A['act:reload'], nade = A['act:g:nade'], pause = A['act:pause'], ammo = A['act:swap'], vit = A.vitals;
+    const A = rects(a), ads = A['act:ads'], fire = A['act:fire'], rel = A['act:reload'], nade = A['act:g:nade'], pause = A['act:pause'], ammo = A.ammo, vit = A.vitals;
     const clock = await page.evaluate(() => { const r = window.__demo.rectOf(document.querySelector('#hudClock')); return [r.x, r.y, r.w, r.h]; });
     const nearX = (v, t) => Math.abs(v - t) < a.w * 0.015, nearY = (v, t) => Math.abs(v - t) < a.h * 0.015;
     check(g, 'Scope and Fire: rings of about 17% of the stage height (never under 56 px)', Math.abs(ads[2] - D) < 1 && Math.abs(ads[3] - D) < 1 && Math.abs(fire[2] - D) < 1 && Math.abs(fire[3] - D) < 1, JSON.stringify({ ads, fire, D }));
@@ -142,6 +137,9 @@ async function layoutAt(browser, url, w, h) {
       vit[0] < a.w * 0.05 && vit[1] >= pause[1] + pause[3] && vit[1] + vit[3] <= a.h * 0.5 && vit[3] > a.h * 0.2 && vit[3] > vit[2] * 2 && (vit[0] + vit[2] <= nade[0] || vit[1] + vit[3] <= nade[1]), JSON.stringify({ vit, pause, nade }));
     check(g, 'ammo: on the right edge, in the upper half',
       ammo[0] + ammo[2] > a.w * 0.95 && ammo[0] > a.w * 0.8 && ammo[1] < a.h * 0.3 && ammo[1] + ammo[3] <= a.h * 0.5 && ammo[3] > a.h * 0.2, JSON.stringify({ ammo }));
+    const pl = [0, 1, 2].map((i) => A['act:slot:' + i]);
+    check(g, 'the three places: a row right under the ammo read-out, over Fire and Reload, off the strip where the phone\'s own swipes start',
+      pl.every((r, i) => r && r[2] >= 43.95 && r[3] >= 43.95 && r[1] >= ammo[1] + ammo[3] && r[1] - ammo[1] - ammo[3] < Math.max(24, a.h * 0.09) && r[1] + r[3] <= Math.min(fire[1], rel[1]) + 0.6 && r[0] + r[2] <= a.w - 23.9 && r[0] > a.w * 0.6 && (!i || r[0] >= pl[i - 1][0] + pl[i - 1][2] - 0.6)), JSON.stringify({ pl, ammo, fire, rel }));
     const low = a.blocks.filter((b) => { const r = b.split(' ')[1].split(',').map(Number); return r[0] < a.w * 0.68 && r[0] + r[2] > a.w * 0.32 && r[1] + r[3] > a.h * 0.78; });
     check(g, 'the bottom centre (the lowest fifth and more, between the thumbs) is free for the blaster and the hands', low.length === 0, low.join(' | '));
     const plates = await page.evaluate(() => Array.from(document.querySelectorAll('#hud .h-btn, #hud .h-sbtn, #hudVitals, #hudAmmo, #hudScore, #hudFeed, #hudChips')).filter((n) => window.__demo.shown(n))
@@ -156,7 +154,7 @@ async function layoutAt(browser, url, w, h) {
   }
   await step(page, 'ar+radar', 340);
   {
-    const s3 = await audit(page), A = rects(s3), rd = A.radar, ammo = A['act:swap'];
+    const s3 = await audit(page), A = rects(s3), rd = A.radar, ammo = A.ammo;
     check(g, 'radar on the simple screen (a setting): small, in the top corner on the fire side, the ammo read-out under it', !!rd && rd[0] + rd[2] > s3.w * 0.95 && rd[1] < s3.h * 0.06 && rd[2] <= Math.max(61, s3.h * 0.175) && ammo[1] >= rd[1] + rd[3] && ammo[1] + ammo[3] <= s3.h * 0.5, JSON.stringify({ rd, ammo }));
   }
 
@@ -166,7 +164,6 @@ async function layoutAt(browser, url, w, h) {
     return {
       cls: h.className,
       touchOnly: Array.from(h.querySelectorAll('.h-btn, .h-sys [data-act], #hudAmmo')).filter((n) => vis(n) && getComputedStyle(n).pointerEvents !== 'none' && !n.classList.contains('h-gad')).map((n) => n.dataset.act),
-      stick: vis(h.querySelector('#stickZone')),
       keys: Array.from(h.querySelectorAll('.h-keys')).filter(vis).map((n) => n.textContent.replace(/\s+/g, ' ').trim()),
       gadKeys: Array.from(h.querySelectorAll('.h-gad')).map((b) => (vis(b) && vis(b.querySelector('.h-key')) ? b.querySelector('.h-key').textContent : '?') + getComputedStyle(b).pointerEvents[0]).join(''),
       required: ['hudHp', 'hudAmmo', 'hudClock', 'hudEnergy', 'hudScore', 'hudFeed'].filter((id) => !vis(h.querySelector('#' + id))),
@@ -174,31 +171,30 @@ async function layoutAt(browser, url, w, h) {
   });
   await step(page, 'desk+lefty');
   let desk = await deskState();
-  check(g, 'pointer lock: touch controls hidden, key hints shown, the grenade with its key G', /\blocked\b/.test(desk.cls) && !/\blefty\b/.test(desk.cls) && desk.touchOnly.length === 0 && !desk.stick
+  check(g, 'pointer lock: touch controls hidden, key hints shown, the grenade with its key G', /\blocked\b/.test(desk.cls) && !/\blefty\b/.test(desk.cls) && desk.touchOnly.length === 0
     && desk.keys.length === 2 && /WASD/.test(desk.keys.join(' ')) && /LMB/.test(desk.keys.join(' ')) && desk.gadKeys === '?n?nGn?n?n?n' && desk.required.join() === 'hudEnergy', JSON.stringify(desk));
 
   // ---- the pro layout (cfg.controls "pro"): all twelve controls, compass, radar, chips, the energy row
   await step(page, 'play+pro', 340);
   a = await audit(page); names = seen(a); c = await controls(page);
-  check(g, 'pro: 12 touch controls + stick zone visible', !/\bsimple\b/.test(a.cls) && ACTS.every((x) => c[x] === 1) && names.includes('stickZone') && await vis('.h-btn[data-act="swap"]'), JSON.stringify(c));
+  check(g, 'pro: every touch control visible', !/\bsimple\b/.test(a.cls) && ACTS.every((x) => c[x] === 1), JSON.stringify(c));
   const gone = ['score', 'compass', 'radar', 'chips', 'feed', 'vitals'].filter((b) => !names.includes(b)).concat((await vis('#hudAmmo')) ? [] : ['ammo'], (await vis('#hudEnergy')) ? [] : ['energy']);
   check(g, 'pro: score, compass, radar, chips, feed, vitals, ammo and energy visible', gone.length === 0, gone.join(','));
   fr = fireRules(a);
-  const swapBtn = await page.evaluate(() => window.__demo.rectOf(document.querySelector('.h-btn[data-act="swap"]')));
-  check(g, 'pro: fire is the largest control, bottom corner of the aim side', fr.ok && swapBtn.w < fr.fire[2], fr.fire.join(',') + ' swap ' + swapBtn.w);
+  check(g, 'pro: fire is the largest control, bottom corner of the aim side', fr.ok, fr.fire.join(','));
   const right = rects(a);
   await step(page, 'play+pro+lefty', 340);
-  left = rects(await audit(page)); off = mirrored(a, right, left); moved = sides(a, right, left, ['act:fire', 'act:g:shield', 'radar', 'feed', 'stickZone']);
+  left = rects(await audit(page)); off = mirrored(a, right, left); moved = sides(a, right, left, ['act:fire', 'act:g:shield', 'radar', 'feed']);
   check(g, 'pro: lefty mirrors the layout', off.length === 0 && moved.length === 5, off.join(' | ') + ' moved=' + moved.join(','));
   // AR: no stick (you walk), the radar takes its place and is larger
   await step(page, 'ar+pro');
   a = await audit(page); names = seen(a); c = await controls(page);
   const arR = rects(a).radar;
-  check(g, 'pro in ar: stick zone hidden, radar larger and at the bottom', !names.includes('stickZone') && arR && right.radar && arR[2] > right.radar[2] * 1.25 && arR[1] > a.h * 0.4 && ACTS.every((x) => c[x] === 1), JSON.stringify(arR));
+  check(g, 'pro in ar: radar larger and at the bottom', arR && right.radar && arR[2] > right.radar[2] * 1.25 && arR[1] > a.h * 0.4 && ACTS.every((x) => c[x] === 1), JSON.stringify(arR));
   await step(page, 'desk+pro+lefty');
   desk = await deskState();
-  check(g, 'pro with pointer lock: touch controls hidden, key hints and gear keys shown', /\blocked\b/.test(desk.cls) && !/\blefty\b/.test(desk.cls) && desk.touchOnly.length === 0 && !desk.stick
-    && desk.keys.length === 2 && /WASD/.test(desk.keys.join(' ')) && /LMB/.test(desk.keys.join(' ')) && desk.gadKeys === '1n2n3n4n5n6n' && desk.required.length === 0, JSON.stringify(desk));
+  check(g, 'pro with pointer lock: touch controls hidden, key hints and gear keys shown', /\blocked\b/.test(desk.cls) && !/\blefty\b/.test(desk.cls) && desk.touchOnly.length === 0
+    && desk.keys.length === 2 && /WASD/.test(desk.keys.join(' ')) && /LMB/.test(desk.keys.join(' ')) && desk.gadKeys === '4n5n6n7n8n9n' && desk.required.length === 0, JSON.stringify(desk));
 
   // ---- feel round (13.5): where the new blocks sit
   const box = (sel) => page.evaluate((s) => { const d = window.__demo, n = document.querySelector(s); return n && d.shown(n) ? d.rectOf(n) : null; }, sel);
@@ -237,7 +233,7 @@ async function layoutAt(browser, url, w, h) {
   check(g, 'out card: centred, then docks in the top third so the round can be watched', card && b && Math.abs(card.y + card.h / 2 - a.h / 2) < a.h * 0.12 && b.y + b.h < a.h / 2 - 30 && b.h < card.h * 0.6 && Math.abs(b.x + b.w / 2 - a.w / 2) < 2, JSON.stringify({ card, dock: b }));
   await step(page, 'endwin+ar+lefty+sa', 500);
   b = await box('#hudEnd'); c = await controls(page); a = await audit(page);
-  const pressable = ACTS.filter((x) => c[x] > 0).concat(seen(a).includes('stickZone') ? ['stickZone'] : []);
+  const pressable = ACTS.filter((x) => c[x] > 0);
   check(g, 'end moment: the word across the middle, every control gone', b && Math.abs(b.x + b.w / 2 - a.w / 2) < 2 && Math.abs(b.y + b.h / 2 - a.h / 2) < a.h * 0.12 && b.x >= 0 && b.x + b.w <= a.w && pressable.length === 0, JSON.stringify({ b, pressable }));
 
   check(g, 'no page errors', errors.length === 0 && logs.length === 0, errors.concat(logs).join(' | '));
@@ -303,16 +299,17 @@ async function behaviour(browser, url, w, h) {
   check(g, 'the setting hides it', (await nade()).shown === false);
   await ev(() => { window.__demo.G.cfg.nade = true; window.__demo.G.self.energy = 8; }); await frames(page);
   check(g, 'and brings it back', (await nade()).shown === true);
-  // ammo
-  await ev(() => { window.__demo.G.self.ammo.pulse = 7; }); await frames(page);
+  // ammo; the switcher as "picture:in hand:number"
+  const places = () => ev(() => Array.from(document.querySelectorAll('#hudSlots .h-slot')).filter((n) => window.__demo.shown(n)).map((n) => n.querySelector('use').getAttribute('href').replace('#hi-', '') + ':' + (n.classList.contains('is-in') ? 'in' : '') + ':' + n.querySelector('span').textContent));
+  await ev(() => { window.__demo.G.self.ammo.pulse = 12; }); await frames(page);
   r = await q('#hudAmmo');
-  check(g, 'ammo: current / magazine, the other slot small beneath', (await q('#hudMag')).text === '7' && (await q('#hudMagMax')).text === '/24' && (await q('#hudAltMag')).text === '6', r.text);
+  check(g, 'ammo: current / magazine, the shots of the other blaster small by its picture', (await q('#hudMag')).text === '12' && (await q('#hudMagMax')).text === '/30' && (await places()).join() === 'pulse:in:,scatter::6,edge::', r.text + ' ' + (await places()).join());
   // 13.18: a slim gauge of ticks under the number, one tick per round up to 30; the blaster's name is not on screen all the time
   const gauge = () => ev(() => { const d = window.__demo, t = Array.from(document.querySelectorAll('#hudTicks i')), on = t.filter((n) => n.classList.contains('is-on'));
     return { n: t.filter((n) => !n.classList.contains('is-off')).length, lit: on.length, col: on.length ? getComputedStyle(on[0]).backgroundColor : '', g: d.rectOf(document.getElementById('hudTicks')), m: d.rectOf(document.querySelector('#hudAmmo .h-mag')),
-      alt: d.rectOf(document.querySelector('#hudAmmo .h-alt')), name: d.shown(document.getElementById('hudWeapon')) || d.shown(document.querySelector('#hudAmmo .h-gun')), low: document.getElementById('hudAmmo').classList.contains('is-low') }; });
+      slots: d.rectOf(document.getElementById('hudSlots')), big: parseFloat(getComputedStyle(document.getElementById('hudMag')).fontSize) / parseFloat(getComputedStyle(document.getElementById('hudMagMax')).fontSize), name: d.shown(document.getElementById('hudWeapon')) || d.shown(document.querySelector('#hudAmmo .h-gun')), low: document.getElementById('hudAmmo').classList.contains('is-low') }; });
   let tk = await gauge();
-  check(g, 'ammo gauge: one tick per round (24), 7 lit in white, standing under the number; no blaster name on screen', tk.n === 24 && tk.lit === 7 && tk.col === 'rgb(255, 255, 255)' && tk.g.y >= tk.m.y + tk.m.h - 1 && tk.g.h > tk.g.w * 4 && tk.alt.y >= tk.g.y + tk.g.h - 1 && !tk.name && !tk.low, JSON.stringify(tk));
+  check(g, 'ammo gauge: one tick per round (30), 12 lit in white, standing under the number, which is the big one; no blaster name on screen', tk.n === 30 && tk.big > 1.8 && tk.lit === 12 && tk.col === 'rgb(255, 255, 255)' && tk.g.y >= tk.m.y + tk.m.h - 1 && tk.g.h > tk.g.w * 4 && tk.slots.y >= tk.g.y + tk.g.h - 1 && !tk.name && !tk.low, JSON.stringify(tk));
   await ev(() => { const s = window.__demo.G.self; s.slots = ['volt', 'scatter']; s.weapon = 'volt'; s.ammo.volt = 32; }); await frames(page);
   const big = [await gauge()];
   for (const n of [16, 17, 1]) { await ev((v) => { window.__demo.G.self.ammo.volt = v; }, n); await frames(page); big.push(await gauge()); }
@@ -329,17 +326,16 @@ async function behaviour(browser, url, w, h) {
   check(g, 'empty magazine, no reload running: the Reload ring turns red, the number is red and RELOAD stands in red under the centre dot', pr.k === 'reload' && pr.col === pr.num && pr.col === pr.glyph && /^rgb\(2\d\d, \d\d, \d\d\)$/.test(pr.col) && pr.ring.indexOf(pr.col) === 0
     && Math.abs(pr.cx - pr.w / 2) < 2 && pr.y > pr.h / 2 + 22 && pr.y < pr.h * 0.72, JSON.stringify(pr));
   await ev(() => { const s = window.__demo.G.self; s.ammo.pulse = 9; s.weapon = 'scatter'; }); await frames(page);
-  r = await q('#hudAmmo'); check(g, 'weapon swap updates the count and the other slot', (await q('#hudMag')).text === '6' && (await q('#hudAltMag')).text === '9', r.text);
+  r = await q('#hudAmmo'); check(g, 'weapon swap updates the count and the places', (await q('#hudMag')).text === '6' && (await places()).join() === 'pulse::9,scatter:in:,edge::', r.text + ' ' + (await places()).join());
   {
-    // 13.18: the blaster's name is a short pill when it changes, not a standing label
-    let pill = null;
-    for (let i = 0; i < 16 && !pill; i++) { const t = await ev(() => { const n = document.getElementById('hudToast'), d = window.__demo; return n.getAnimations().length ? { text: n.textContent.trim(), gun: n.classList.contains('is-gun'), href: n.querySelector('use').getAttribute('href'), r: d.rectOf(n), h: d.View.h, f: parseFloat(getComputedStyle(n).fontSize) } : null; }); if (t && /scatter/i.test(t.text)) pill = t; else await sleep(120); }
-    check(g, 'the blaster changes: its name shows as a short pill with its glyph', pill && pill.gun && pill.href === '#hi-scatter' && pill.r.h < 26 && pill.r.w < 240, JSON.stringify(pill));
-    await sleep(2400); await frames(page);
-    const gone = await ev(() => ({ anim: document.getElementById('hudToast').getAnimations().length, op: +getComputedStyle(document.getElementById('hudToast')).opacity, name: window.__demo.shown(document.getElementById('hudWeapon')) }));
-    check(g, '...and leaves again: the name is not on screen all the time', gone.op < 0.05 && !gone.name, JSON.stringify(gone));
+    // 14.4: name and family stand by the switcher for about a second when the blaster in hand changes, not all the time
+    const name = () => ev(() => { const n = document.getElementById('hudName'), d = window.__demo, a = n.getAnimations()[0]; return { b: n.querySelector('b').textContent, f: n.querySelector('span').textContent, ms: a ? a.effect.getTiming().duration : 0, r: d.rectOf(n), w: d.View.w, h: d.View.h, op: +getComputedStyle(n).opacity, plate: d.shown(document.getElementById('hudWeapon')) }; });
+    const nm = await name();
+    check(g, 'the blaster changes: its name and family show by the switcher for about a second', nm.b === 'Scatter' && nm.f === 'Shotgun' && nm.ms >= 900 && nm.ms <= 1400 && nm.r.x > nm.w * 0.6 && nm.r.y + nm.r.h <= nm.h * 0.56, JSON.stringify(nm));
+    await sleep(1400); await frames(page);
+    const gone = await name();
+    check(g, '...and leaves again: the name is not on screen all the time', gone.op < 0.05 && !gone.plate, JSON.stringify(gone));
   }
-  check(g, 'pellet weapon: ring crosshair', /is-pel/.test((await q('#hudCross')).cls));
   await ev(() => { window.__demo.G.self.weapon = 'pulse'; }); await frames(page);
   // clock
   await ev(() => { window.__demo.G.clock.left = 25.9; }); await frames(page);
@@ -347,17 +343,33 @@ async function behaviour(browser, url, w, h) {
   check(g, 'clock follows G.clock.left and turns hot under 30 s', r.text === want && /is-hot/.test(r.cls), r.text + ' ' + r.cls);
   await ev(() => { window.__demo.G.clock.left = 200; }); await frames(page);
   check(g, 'clock is calm again', !/is-hot/.test((await q('#hudClock')).cls));
-  // crosshair gap = spread through the field of view
-  const gap = async (deg) => ev((d) => new Promise((res) => {
-    const D = window.__demo; D.G.self.adsOn = false; D.G.self.ads = 0; D.G.self.spread = d;
-    requestAnimationFrame(() => requestAnimationFrame(() => res({ px: parseFloat(document.querySelector('#hudCross').style.getPropertyValue('--gap')), spread: D.G.self.spread, h: D.View.h })));
-  }), deg);
-  const g1 = await gap(1.4), g2 = await gap(4.4), expect = (o) => o.h * 0.5 * Math.tan(o.spread * Math.PI / 180) / Math.tan(31 * Math.PI / 180);
-  check(g, 'crosshair gap = spread degrees mapped through the fov', Math.abs(g1.px - expect(g1)) < 1.2 && Math.abs(g2.px - expect(g2)) < 1.2 && g2.px > g1.px * 2, `${g1.px}px @${g1.spread.toFixed(2)} (want ${expect(g1).toFixed(1)}), ${g2.px}px @${g2.spread.toFixed(2)} (want ${expect(g2).toFixed(1)})`);
+  // crosshair (14.7): drawn on a canvas on the exact middle; the default is the white dot with a dark edge and a soft shadow
+  const cross = () => ev(() => {
+    const cv = document.getElementById('hudMarks'), d = window.__demo, r = d.rectOf(cv), px = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data, at = (x, y) => Array.from(px.slice((y * cv.width + x) * 4, (y * cv.width + x) * 4 + 4));
+    let x0 = 1e9, x1 = -1, y0 = 1e9, y1 = -1; for (let y = 0; y < cv.height; y++) for (let x = 0; x < cv.width; x++) { const p = at(x, y); if (p[3] > 200 && p[0] + p[1] + p[2] > 380) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); } }
+    const m = cv.width >> 1; return { dx: r.x + r.w / 2 - d.View.w / 2, dy: r.y + r.h / 2 - d.View.h / 2, w: x1 - x0 + 1, h: y1 - y0 + 1, sym: x0 === cv.width - 1 - x1 && y0 === cv.height - 1 - y1, mid: at(m, m), edge: at(m, Math.max(0, y0 - 1)), far: at(m, Math.max(0, y0 - 5)), whole: r.w === cv.width, vis: getComputedStyle(cv).visibility, op: +getComputedStyle(cv).opacity, cls: document.getElementById('hudCross').className, stage: d.View.h };
+  });
+  const setCross = async (c) => { await ev((v) => { const D = window.__demo; D.G.cfg.cross = v; D.bus.emit('cfg', { key: 'cross', value: v }); }, c); await frames(page); };
+  await ev(() => { const s = window.__demo.G.self; s.adsOn = false; s.ads = 0; s.target = null; }); await frames(page);
+  let cr = await cross();
+  check(g, 'crosshair: the white dot of 7 px (at 390 px height) with its dark edge and shadow, exactly in the middle', Math.abs(cr.dx) < 0.01 && Math.abs(cr.dy) < 0.01 && cr.sym && Math.abs(cr.w - 7 * Math.max(0.92, cr.stage / 390)) <= 1.2 && cr.w === cr.h && cr.mid.join() === '255,255,255,255'
+    && cr.edge[0] < 90 && cr.edge[3] > 100 && cr.far[3] > 20 && cr.far[3] < cr.edge[3] && cr.op === 1, JSON.stringify(cr));
+  const D0 = { style: 'cross', color: 1, size: 6, gap: 4, thick: 2, outline: true, alpha: 7, move: false };
+  await setCross(D0); cr = await cross();
+  const calm = cr.w;
+  check(g, 'crosshair: the player\'s own style, colour and strength are drawn at once', cr.sym && calm > 14 && calm < 26 && cr.mid[3] < 200 && cr.op === 0.7 && Math.abs(cr.dx) < 0.01, JSON.stringify(cr));
+  const wide = async (deg) => { await ev((d) => { window.__demo.G.self.spread = d; }, deg); await frames(page); return cross(); };
+  cr = await wide(4); const still = cr.w;
+  await setCross({ ...D0, move: true }); const c1 = await wide(2.2), c2 = await wide(4);
+  check(g, 'crosshair: opens with the spread only when the player wants it to, and stays in the middle', still === calm && c2.w > c1.w && c1.w >= calm && c2.sym && Math.abs(c2.dy) < 0.01, [calm, still, c1.w, c2.w].join());
+  await setCross(undefined);
   await ev(() => { window.__demo.G.self.adsOn = true; }); await sleep(450); await frames(page);
-  r = await ev(() => ({ tk: document.querySelector('#hudCross').style.getPropertyValue('--tk'), dot: +getComputedStyle(document.querySelector('#hudCross .h-dot')).opacity, off: document.querySelector('#hudCross').className }));
-  check(g, 'full ADS without a scope: ticks fade, dot stays', +r.tk === 0 && r.dot === 1 && !/is-off/.test(r.off), JSON.stringify(r));
-  await ev(() => { window.__demo.G.self.adsOn = false; });
+  cr = await cross();
+  check(g, 'aiming over a lit sight: the blaster\'s own mark stands there, the crosshair makes room', /is-bare/.test(cr.cls) && cr.vis === 'hidden' && !/is-off/.test(cr.cls), JSON.stringify([cr.cls, cr.vis]));
+  await ev(() => { window.__demo.G.self.weapon = 'forge'; }); await frames(page); await sleep(150);
+  cr = await cross();
+  check(g, 'aiming over iron sights: the crosshair stays', cr.vis === 'visible' && !/is-off|is-bare/.test(cr.cls), JSON.stringify([cr.cls, cr.vis]));
+  await ev(() => { const s = window.__demo.G.self; s.weapon = 'pulse'; s.adsOn = false; }); await sleep(300); await frames(page);
   // hit marker: same frame as the event
   const hit = (e) => ev((evt) => { const D = window.__demo, n = document.querySelector('#hudHit'); D.bus.emit('hitconfirm', evt); return { anims: n.getAnimations().length, op: +getComputedStyle(n).opacity, cls: n.className, ring: document.querySelector('#hudHit b').getAnimations().length, c: getComputedStyle(n).getPropertyValue('--c').trim() }; }, e);
   const h1 = await hit({ to: 'p2', zone: 'body', dmg: 10, kill: false, head: false });
@@ -385,7 +397,7 @@ async function behaviour(browser, url, w, h) {
   check(g, 'tag feed: the newest 3 lines, mine highlighted, headshot mark, weapon glyph', r.length === 3 && /Onyx.*Riley\|.*is-head.*\|#hi-longshot/.test(r[2]) && /is-mine/.test(r[2]) && /is-mine/.test(r[1]) && !/is-mine/.test(r[0]) && /#hi-nade/.test(r[0]), JSON.stringify(r));
   await pro(page, true);
   r = await ev(() => Array.from(document.querySelectorAll('#hudFeed .h-kl.is-on')).length);
-  check(g, 'pro: the tag feed keeps 4 lines', r === 4, String(r));
+  check(g, 'pro: the tag feed keeps 4 lines (3 on the lowest stage, where the places stand under it)', r === (h >= 380 ? 4 : 3), String(r));
   await pro(page, false);
   // a default call sign is 11 characters ("Player 4821"): the feed shows it whole, on my own tags and on others'
   await ev(() => { const D = window.__demo; D.G.players.get('me').name = 'Player 4821'; D.G.players.get('p3').name = 'Player 0000'; D.kill('me', 'p3', 'pulse', false); }); await frames(page);
@@ -444,7 +456,35 @@ async function behaviour(browser, url, w, h) {
   // scope, respawn, countdown
   await step(page, 'scope');
   r = await ev(() => ({ cls: document.getElementById('hud').className, cross: document.getElementById('hudCross').className, op: +document.getElementById('hudScope').style.opacity, m: document.getElementById('hudScopeM').textContent, x: document.getElementById('hudScopeX').textContent }));
-  check(g, 'scope overlay at full ADS, crosshair hidden, range readout', /scoped/.test(r.cls) && /is-off/.test(r.cross) && r.op === 1 && r.m === '46 m' && r.x === '3.4x', JSON.stringify(r));
+  check(g, 'scope overlay at full ADS, crosshair hidden, range readout', /scoped/.test(r.cls) && /is-off/.test(r.cross) && r.op === 1 && r.m === '46 m' && r.x === '3.2x', JSON.stringify(r));
+  {
+    // 14.6: a picture of its own for each scope, drawn once and then only moved; the second step; the bolt drops it
+    const look = () => ev(() => { const h = document.getElementById('hud'), d = window.__demo, L = document.getElementById('hudLines'), T = document.getElementById('hudTube'), sum = (cv) => { const p = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data; let a = 0; for (let i = 3; i < p.length; i += 4) if (p[i]) a = (a * 31 + p[i] + p[i - 1] * 3 + i) % 1000003; return a; };
+      const r = d.rectOf(L), st = document.querySelector('.h-steps'), mid = T.getContext('2d').getImageData(T.width >> 1, T.height >> 1, 1, 1).data, edge = T.getContext('2d').getImageData(2, 2, 1, 1).data;
+      return { on: h.classList.contains('scoped'), sum: sum(L), x: document.getElementById('hudScopeX').textContent, steps: d.shown(st), two: st.classList.contains('is-2'), dx: r.x + r.w / 2 - d.View.w / 2, dy: r.y + r.h / 2 - d.View.h / 2, glass: r.h / d.View.h, clear: mid[3], dark: edge[3], tube: T.style.transform }; });
+    const got = {};
+    for (const sc of ['longshot', 'longshot2', 'skylark', 'cadence', 'cadence2', 'meridian']) { await step(page, sc); got[sc] = await look(); }
+    const L = Object.values(got);
+    check(g, 'scopes: four pictures of their own, clear in the middle, dark around, on the exact middle', new Set([got.longshot.sum, got.skylark.sum, got.cadence.sum, got.meridian.sum]).size === 4 && L.every((o) => o.on && Math.abs(o.dx) < 0.01 && Math.abs(o.dy) < 0.01 && o.clear === 0 && o.dark === 255 && o.glass > 0.8 && o.glass < 1), JSON.stringify(got));
+    check(g, 'scopes: the magnification comes from the picture now, two dots tell the step where there are two', got.longshot.x === '3.2x' && got.longshot2.x === '7.0x' && got.cadence2.x === '6.0x' && got.meridian.x === '2.4x' && !got.longshot.two && got.longshot2.two && got.longshot.steps && !got.meridian.steps, JSON.stringify(L.map((o) => [o.x, o.steps, o.two])));
+    await step(page, 'longshot');
+    const sway = await ev(() => new Promise((res) => { const D = window.__demo, T = document.getElementById('hudTube'), get = T.getContext.bind(T); let draws = 0, i = 0, far = 0; T.getContext = (...a) => { draws++; return get(...a); };
+      const f = () => { D.G.self.yaw = (D.G.self.yaw + 0.8) % 360; const m = /translate\((-?\d+)px/.exec(T.style.transform); if (m) far = Math.max(far, Math.abs(+m[1])); if (++i < 25) requestAnimationFrame(f); else { delete T.getContext; res({ draws, far, lines: document.getElementById('hudLines').style.transform, h: D.View.h }); } }; f(); }));
+    await sleep(900); const rest = await ev(() => document.getElementById('hudTube').style.transform);
+    check(g, 'scopes: the tube trails a turning hand a little and settles; the lines never move and nothing is drawn again', sway.draws === 0 && sway.far >= 2 && sway.far <= sway.h * 0.03 && sway.lines === '' && rest === 'translate(0px, 0px)', JSON.stringify(sway) + ' ' + rest);
+    await ev(() => { const s = window.__demo.G.self; s.adsOn = false; }); await sleep(350); await frames(page);
+    check(g, 'scopes: lowered (or dropped for the bolt) the crosshair is back', !(await look()).on && !/is-off/.test((await q('#hudCross')).cls));
+    // the blade (14.4): the rings say what they do, nothing to count or to reload
+    await step(page, 'blade'); await sleep(200);
+    const bl = await ev(() => { const o = (s) => +getComputedStyle(document.querySelector(s)).opacity, v = (s) => getComputedStyle(document.querySelector(s)).visibility; return { fire: document.querySelector('.h-fire .h-wd').textContent, ads: document.querySelector('.h-ads .h-wd').textContent, reload: o('.h-reload'), mag: v('.h-mag'), ticks: v('.h-tks'), prompt: document.getElementById('hudPrompt').classList.contains('is-on'), need: document.querySelector('.h-reload').classList.contains('is-need'), in: document.querySelector('[data-act="slot:2"]').classList.contains('is-in') }; });
+    check(g, 'blade in hand: Fire says Swing, Scope says Heavy, no ammo number, Reload steps back, no "Reload" prompt', bl.fire === 'Swing' && bl.ads === 'Heavy' && bl.reload < 0.4 && bl.mag === 'hidden' && bl.ticks === 'hidden' && !bl.prompt && !bl.need && bl.in, JSON.stringify(bl));
+    const mode = async (sc) => { await step(page, sc); return ev(() => { const m = document.querySelector('#hudAmmo .h-md'); return window.__demo.shown(m) ? m.querySelector('use').getAttribute('href') : ''; }); };
+    const md = [await mode('auto100'), await mode('burst'), await mode('longshot')];
+    check(g, 'a tiny mark says automatic or burst', md.join() === '#hi-auto,#hi-burst,', md.join());
+    await step(page, 'burst');
+    check(g, 'low at a quarter of the magazine; an empty other blaster shows a red 0', /is-low/.test((await q('#hudAmmo')).cls) && await ev(() => { const n = document.querySelector('[data-act="slot:1"]'); return n.classList.contains('is-dry') && n.querySelector('span').textContent === '0'; }));
+    await step(page, 'scope');
+  }
   await sleep(400); await frames(page);
   r = await ev(() => { const o = (s) => +(+getComputedStyle(document.querySelector(s)).opacity).toFixed(2); return { aiming: document.getElementById('hud').classList.contains('aiming'), top: o('#hud .h-top'), sys: o('#hud .h-sys'), vit: o('#hudVitals'), feed: o('#hudFeed'), chips: o('#hudChips'),
     fire: o('[data-act="fire"]'), reload: o('[data-act="reload"]'), nade: o('[data-act="g:nade"]'), ammo: o('#hudAmmo'), scope: o('[data-act="ads"]'), dash: o('#hudDash') }; });
@@ -494,7 +534,7 @@ async function behaviour(browser, url, w, h) {
   // sound, guards, pause, phases
   await step(page, 'play');
   r = await ev(() => { const D = window.__demo, n0 = D.taps.length; D.tapOn('reload'); const n1 = D.taps.length; D.tapOn('fire'); const n2 = D.taps.length; D.tapOn('pause'); const n3 = D.taps.length;
-    const keep = D.ctx.mods.Sound; let threw = ''; D.ctx.mods.Sound = undefined; try { D.tapOn('swap'); } catch (e) { threw = String(e); } D.ctx.mods.Sound = { play() { throw new Error('boom'); } }; try { D.tapOn('swap'); } catch (e) { threw += String(e); } D.ctx.mods.Sound = keep;
+    const keep = D.ctx.mods.Sound; let threw = ''; D.ctx.mods.Sound = undefined; try { D.tapOn('slot:1'); } catch (e) { threw = String(e); } D.ctx.mods.Sound = { play() { throw new Error('boom'); } }; try { D.tapOn('slot:1'); } catch (e) { threw += String(e); } D.ctx.mods.Sound = keep;
     return { ids: D.taps.slice(n0).join(','), reload: n1 - n0, fire: n2 - n1, pause: n3 - n2, threw }; });
   check(g, "buttons play 'ui_tap' through ctx.mods.Sound (guarded); fire stays silent", r.reload === 1 && r.fire === 0 && r.pause === 1 && r.ids === 'ui_tap,ui_tap' && r.threw === '', JSON.stringify(r));
   r = await ev(() => { const b = document.querySelector('[data-act="reload"]'); b.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 55, pointerType: 'touch' })); const dn = b.classList.contains('is-dn'); window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 55 })); return { dn, up: !b.classList.contains('is-dn') }; });
@@ -644,7 +684,7 @@ async function behaviour(browser, url, w, h) {
   // the end moment
   await D(() => { window.__demo.state.holdEnd = false; });
   const end = () => D((acts) => { const d = window.__demo, id = (x) => document.getElementById(x), e = id('hudEnd'); return { cls: id('hud').className, hud: getComputedStyle(id('hud')).display, phase: d.G.phase, shown: d.shown(e), word: id('hudEndT').textContent, line: id('hudEndS').textContent, end: e.className,
-    controls: acts.filter((a) => Array.from(document.querySelectorAll('#hud [data-act="' + a + '"]')).some(d.shown)).concat(d.shown(id('stickZone')) ? ['stick'] : []), dash: d.shown(id('hudVitals')) || d.shown(id('hudAmmo')),
+    controls: acts.filter((a) => Array.from(document.querySelectorAll('#hud [data-act="' + a + '"]')).some(d.shown)), dash: d.shown(id('hudVitals')) || d.shown(id('hudAmmo')),
     cross: d.shown(id('hudCross')), score: d.shown(id('hudScore')), moment: d.C.END_MOMENT }; }, ACTS);
   await step(page, 'endwin', 450);
   r = await end();
@@ -703,7 +743,7 @@ async function behaviour(browser, url, w, h) {
   check(g, 'reduced motion: healing still shows (the green glow and the plus stand), without the pulse', r.heal && r.an === 'none' && r.op >= 0.5 && r.fan === 'none' && r.fop >= 0.5 && r.plus, JSON.stringify(r));
   await step(page, 'empty'); await sleep(1700); await frames(page);
   r = await ev(() => { const b = document.querySelector('[data-act="reload"]'), cs = getComputedStyle(b); return { need: b.classList.contains('is-need'), an: cs.animationName, ring: cs.boxShadow.slice(0, 18), prompt: document.getElementById('hudPrompt').dataset.k }; });
-  check(g, 'reduced motion: the empty magazine still turns the Reload ring red and says RELOAD, without the pulse', r.need && r.an === 'none' && r.ring.indexOf('rgb(255, 59, 78)') === 0 && r.prompt === 'reload', JSON.stringify(r));
+  check(g, 'reduced motion: the empty magazine still turns the Reload ring red and says RELOAD, without the pulse', r.need && r.an === 'none' && r.ring.indexOf('rgb(255, 77, 85)') === 0 && r.prompt === 'reload', JSON.stringify(r));
   await step(page, 'scope'); await sleep(300); await frames(page);
   r = await ev(() => ({ vit: +(+getComputedStyle(document.getElementById('hudVitals')).opacity).toFixed(2), ammo: +getComputedStyle(document.getElementById('hudAmmo')).opacity }));
   check(g, 'reduced motion: the scope still fades the rest to about 30% and keeps the ammo read-out', Math.abs(r.vit - 0.3) <= 0.05 && r.ammo === 1, JSON.stringify(r));
@@ -746,14 +786,6 @@ async function withInput(browser, base) {
   const rel = await ev(() => document.querySelector('[data-act="reload"]').hasAttribute('data-held'));
   check(g, 'a thumb on reload: Input holds it, the match reloads, ui_tap plays once', r.held && r.reloading && r.taps === n0 + 1 && !rel, JSON.stringify(r) + ' held after release: ' + rel);
 
-  c = await centre('#stickZone .h-hint');
-  await touch('touchStart', [c]); await frames(page, 2);
-  await touch('touchMove', [[c[0] + 44, c[1] - 6]]); await frames(page, 3); await sleep(260);
-  r = await ev(() => { const z = document.getElementById('stickZone'), s = z.querySelector('#stick'); return { stick: !!s && s.classList.contains('on'), mx: window.__demo.G.input.mx, hint: +getComputedStyle(z.querySelector('.h-hint')).opacity, busy: z.classList.contains('is-busy') }; });
-  await touch('touchEnd', []); await frames(page, 3);
-  const after = await ev(() => ({ mx: window.__demo.G.input.mx, on: !!document.querySelector('#stickZone #stick.on') }));
-  check(g, 'a thumb in #stickZone: Input floats its stick there, the idle hint steps aside', r.stick && r.mx > 0.5 && r.hint === 0 && r.busy && after.mx === 0 && !after.on, JSON.stringify(r) + ' ' + JSON.stringify(after));
-
   c = await centre('[data-act="fire"]'); const yaw0 = await ev(() => window.__demo.G.self.yaw);
   await touch('touchStart', [c]); await frames(page, 2); await sleep(140);
   const disc = () => ev(() => { const b = document.querySelector('[data-act="fire"]'), t = b.querySelector('.h-tp'), br = b.getBoundingClientRect(), tr = t.getBoundingClientRect(), bg = /rgba?\(([^)]+)\)/.exec(getComputedStyle(b).backgroundColor)[1].split(',').map(Number);
@@ -771,10 +803,15 @@ async function withInput(browser, base) {
     && d2.dx < -15 && d2.dx > -40 && Math.hypot(d2.dx, d2.dy) + d2.w / 2 <= d2.ring / 2 + 1 && d2.w < d2.ring * 0.4 && d3.op === 0 && d3.fill === 0, JSON.stringify({ d0, d1, d2, d3 }));
 
   await sleep(1900);                               // the reload from the first check finishes
-  c = await centre('#hudAmmo'); const gun0 = await ev(() => window.__demo.G.self.weapon); n0 = await ev(() => window.__demo.taps.length);
+  c = await centre('[data-act="slot:1"]'); const gun0 = await ev(() => window.__demo.G.self.weapon); n0 = await ev(() => window.__demo.taps.length);
   await touch('touchStart', [c]); await touch('touchEnd', []); await frames(page, 4);
   r = await ev(() => ({ gun: window.__demo.G.self.weapon, name: document.getElementById('hudAmmo').textContent, taps: window.__demo.taps.length }));
-  check(g, 'a tap on the ammo read-out swaps the blaster (simple screen)', r.gun !== gun0 && r.taps === n0 + 1, gun0 + ' -> ' + JSON.stringify(r));
+  check(g, 'a tap on another place takes it in hand', r.gun !== gun0 && r.gun === 'scatter' && r.taps === n0 + 1, gun0 + ' -> ' + JSON.stringify(r));
+  await touch('touchStart', [c]); await sleep(620); await frames(page, 3);
+  const insp = await ev(() => ({ n: window.__demo.state.inspects || 0, gun: window.__demo.G.self.weapon }));
+  await touch('touchEnd', []); await frames(page, 2);
+  check(g, 'holding the one in hand shows it off once and switches nothing', insp.n === 1 && insp.gun === 'scatter', JSON.stringify(insp));
+  c = await centre('[data-act="slot:0"]'); await touch('touchStart', [c]); await touch('touchEnd', []); await frames(page, 4);
   {
     // 13.18: the scope is held. A thumb on Scope raises it, lifting the thumb lowers it; "Tap to scope" brings the switch back.
     const sc = () => ev(() => { const b = document.querySelector('[data-act="ads"]'), w = b.querySelector('.h-wd'); return { on: b.classList.contains('is-on'), inp: window.__demo.G.input.ads, word: +getComputedStyle(w).opacity, ring: getComputedStyle(b).boxShadow, text: w.textContent }; });
@@ -786,7 +823,7 @@ async function withInput(browser, base) {
     await touch('touchEnd', []); await frames(page, 3); await sleep(160);
     const s3 = await sc();
     check(g, 'Scope: up while the thumb holds it (word hidden, ring in the accent colour), down when the thumb lifts', !s0.on && s0.word === 1 && /^scope$/i.test(s0.text) && s0.ring.indexOf('rgba(255, 255, 255') === 0 && s1.on && s1.inp === true && s1.word === 0
-      && s1.ring.indexOf('rgb(255, 107, 26)') === 0 && s2.on && !s3.on && s3.inp === false && s3.word === 1, JSON.stringify({ s0, s1, s2, s3 }));
+      && s1.ring.indexOf('rgb(233, 213, 164)') === 0 && s2.on && !s3.on && s3.inp === false && s3.word === 1, JSON.stringify({ s0, s1, s2, s3 }));
     await touch('touchStart', [pc]); await touch('touchEnd', []); await frames(page, 3);
     const s4 = await sc();
     check(g, 'Scope: a quick tap does not leave it up', !s4.on && s4.inp === false, JSON.stringify(s4));

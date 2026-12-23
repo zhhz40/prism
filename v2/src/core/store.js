@@ -1,4 +1,5 @@
 // Safe persistence (localStorage may be missing or throw) + player profile and settings. READ-ONLY for module authors.
+import { CROSS_DEFAULT } from './crosshair.js';
 import { DEFAULT_SLOTS, levelForXp } from './const.js';
 import { bus } from './bus.js';
 import { uid } from './util.js';
@@ -28,6 +29,7 @@ export const DEFAULT_CFG = {
   nade: true,         // simple controls: show the grenade button (SPEC 13.14)
   scopeTap: false,    // false = hold Scope to raise it, lift the thumb to lower it | true = a quick tap switches it (SPEC 13.18)
   radar: false,       // the small radar on the play screen
+  cross: { ...CROSS_DEFAULT },   // the crosshair (core/crosshair.js, SPEC 14.7)
 };
 
 const bareProfile = () => ({ pid: uid(10), name: '', xp: 0, skin: 'stock', slots: DEFAULT_SLOTS.slice(), cfg: { ...DEFAULT_CFG },

@@ -4,13 +4,14 @@
 // Only the screen that is showing is attached, so #btnLeave always means "the leave button you can see".
 import qrcode from 'qrcode-generator';
 import { DEFAULT_CFG, setCfg, saveProfile, commit } from '../core/store.js';
-import { makeRng } from '../core/util.js';
 import {
   VERSION, RULES, WEAPONS, GADGETS, GADGET_IDS, MODES, MODE_IDS, MINUTES, BOT_LEVELS, SPACES, SPACE_IDS,
   TEAM, XP, BOSS_EVERY, PERKS, PERK_IDS, oneLife, xpForLevel, levelForXp, rankForLevel,
 } from '../core/const.js';
-import { ITEMS, CHANCE_COST, grant, lengthMul, tally } from '../core/economy.js';
+import { ITEMS, bandOf, CHANCE_COST, grant, lengthMul, tally } from '../core/economy.js';
 import { Shop, cashAmount, counter, dailyInfo, claimDailyNow, gunArt } from './shop.js';
+import { openCross, putCross } from './cross.js';
+import { makeStage } from './stage.js';
 
 let ctx = null, G = null, bus = null, View = null, Store = null, Flow = null;
 let root = null, layerEl = null, pauseHost = null, modalHost = null, toastBox = null;
@@ -20,11 +21,10 @@ const S = {
   modal: null, pause: null, chance: null, net: 'idle', introDone: false,
   lobbyAt: 0, arAsked: false, arErrors: [], arBusy: false, botSkill: 2,
   end: null, toasts: [], sticky: {}, clock: 0, sup: null, supAt: -9, busyToken: 0, xpShown: -1, dayShown: '', dayAt: 0,
-  matchAt: 0, aimAsk: null, aimBusy: false, aimOff: false, aimHold: 0, endHold: false,
+  matchAt: 0, tried: '', aimAsk: null, aimBusy: false, aimOff: false, aimHold: 0, endHold: false,
 };
 const adPaid = new WeakSet();          // results whose "double the match cash" was already granted
 
-const INK = '#e9eee4';
 const NAME_MAX = 14;
 
 // ---------------------------------------------------------------- DOM kit
@@ -66,7 +66,7 @@ function svg(viewBox, cls, shapes) {
 const ICONS = {
   arrow: 'M4 12h14M12 6l6 6-6 6', close: 'M6 6l12 12M18 6L6 18', check: 'M5 12.5l4.5 4.5L19 7.5', plus: 'M12 5v14M5 12h14',
   swap: 'M7 8h12l-3-3M17 16H5l3 3', lock: 'M8 11V8a4 4 0 0 1 8 0v3M6 11h12v9H6z', copy: 'M9 9h10v11H9zM5 15V4h10',
-  share: 'M12 15V4M8 8l4-4 4 4M6 12v8h12v-8', expand: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5',
+  back: 'M20 12H6M12 6l-6 6 6 6', share: 'M12 15V4M8 8l4-4 4 4M6 12v8h12v-8', expand: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5',
 };
 const icon = (name) => svg('0 0 24 24', 'sc-ic', [['path', { d: ICONS[name] }]]);
 
@@ -312,16 +312,12 @@ function trapTab(e, box) {
 }
 
 // ---------------------------------------------------------------- home
-const regMark = (pos) => svg('0 0 24 24', 'sc-reg sc-reg-' + pos, [['circle', { cx: 12, cy: 12, r: 5 }], ['path', { d: 'M12 1v22M1 12h22' }]]);
-
 function buildHome() {
   const invite = hashCode(), no3d = !ctx.R, intro = !S.introDone && !G.test;
-  const titleText = h('span', { class: 'sc-title-t', text: 'Prism Tag' });
-  const titleCanvas = h('canvas', { class: 'sc-title-c', 'aria-hidden': 'true' });
-  const title = h('h1', { class: 'sc-title' }, titleText, titleCanvas, h('i', { class: 'sc-mist', 'aria-hidden': 'true' }));
+  const title = h('h1', { class: 'sc-title' }, h('span', { class: 'sc-title-t', text: 'Prism Tag' }));
+  const stage = makeStage({ h, G, vm: () => (ctx.mods && ctx.mods.Viewmodel) || null, line: (id) => 'q-' + bandOf('b:' + id) });
   const head = h('div', { class: 'sc-home-head' },
-    h('div', { class: 'sc-kicker' }, h('span', { text: 'Real-world laser tag' })),
-    title, h('div', { class: 'sc-hazard', 'aria-hidden': 'true' }),
+    h('div', { class: 'sc-kicker' }, h('span', { text: 'Real-world laser tag' })), title,
     h('p', { class: 'sc-promise', text: 'Your phone is the blaster. The real world is the arena.' }));
 
   const practice = button('Solo practice', { id: 'btnPractice', cls: 'sc-big', sub: 'Against drones', on: () => openPractice(practice) });
@@ -348,10 +344,10 @@ function buildHome() {
   const cash = cashAmount(G.profile.cash || 0, { id: 'walletCash' }), wallet = counter(cash.querySelector('.sh-cash-n'), G.profile.cash || 0);
   const daily = h('button', { type: 'button', id: 'dailyClaim', class: 'sc-daily', 'data-snd': 'off', 'data-k': 'daily' }, h('b'), h('small'), h('span', { class: 'sc-daily-c' }));
   daily.addEventListener('click', () => { if (daily.getAttribute('aria-disabled') !== 'true') claimDailyNow(); });
-  const side = h('aside', { class: 'sc-home-side sc-plate', 'aria-label': 'Your profile' },
+  const side = h('aside', { class: 'sc-home-side', 'aria-label': 'Your profile' },
     h('label', { class: 'sc-field' }, h('span', { class: 'sc-label', text: 'Call sign' }), name),
-    h('div', { class: 'sc-idrow' }, h('div', { class: 'sc-rank' }, rank, lvl), h('div', { class: 'sc-wallet' }, cash, h('span', { class: 'sc-label', 'aria-hidden': 'true', text: 'Cash' }))),
-    h('div', { class: 'sc-xpbar', 'aria-hidden': 'true' }, xpFill), h('div', { class: 'sc-xpline' }, xpText), daily);
+    h('div', { class: 'sc-lv' }, h('div', { class: 'sc-rank' }, rank, lvl), h('div', { class: 'sc-xpbar', 'aria-hidden': 'true' }, xpFill), h('div', { class: 'sc-xpline' }, xpText)),
+    h('div', { class: 'sc-wallet' }, cash), daily);
 
   const nav = h('nav', { class: 'sc-home-nav', 'aria-label': 'More' });
   const navBtn = (label, id, open) => { const b = button(label, { id, on: () => open(b) }); return b; };
@@ -361,7 +357,7 @@ function buildHome() {
   add(nav, [shop, navBtn('Settings', 'btnSettings', openSettings), navBtn('How to play', 'btnHowTo', openHowTo), h('span', { class: 'sc-version sc-mono', text: 'v' + VERSION })]);
 
   const el = h('section', { class: 'sc-screen sc-home' + (invite ? ' sc-invited' : '') + (intro ? ' sc-intro' : ''), 'aria-label': 'Home' },
-    h('div', { class: 'sc-scrim', 'aria-hidden': 'true' }), regMark('tl'), regMark('tr'), regMark('bl'), regMark('br'), head, side, actions, nav);
+    stage.el, head, side, actions, nav);
 
   code.value = invite;
   code.addEventListener('input', (e) => {
@@ -377,14 +373,14 @@ function buildHome() {
   name.addEventListener('keydown', (e) => { if (e.key === 'Enter') name.blur(); });
   if (no3d) for (const b of [practice, host, join, code]) { b.disabled = true; (b === code || b === join ? joinRow : b).hidden = true; }   // nothing here can work: the notice stands in
 
-  S.parts = { title, titleText, titleCanvas, practice, host, join, code, err, name, xpFill, rank, lvl, xpText, wallet, daily, shopDot };
+  S.parts = { stage, practice, host, join, code, err, name, xpFill, rank, lvl, xpText, wallet, daily, shopDot };
   paintProfile(); paintWallet(true);
-  if (intro) setTimeout(() => { S.introDone = true; el.classList.remove('sc-intro'); }, 1900);
+  if (intro) setTimeout(() => { S.introDone = true; el.classList.remove('sc-intro'); }, 700);
   S.introDone = S.introDone || !intro;
   return el;
 }
 function afterHomeShown() {
-  paintTitle();
+  S.parts.stage.paint();
   if (hashCode() && S.parts.join && !S.parts.join.disabled) { try { S.parts.join.focus({ preventScroll: true }); } catch (e) { /* not focusable */ } }
 }
 function saveName(raw) {
@@ -443,59 +439,6 @@ async function doJoin() {
 /** The lobby normally replaces the home screen within a moment. If it never comes, give the buttons back. */
 function releaseLater() { const token = S.busyToken; setTimeout(() => { if (S.busyToken === token) homeBusy(null); }, 6000); }
 
-/** The title is sprayed through a stencil: paint with pores, a soft overspray mist and speckle. Falls back to live text. */
-function paintTitle() {
-  const p = S.parts; if (S.screen !== 'home' || !p || !p.titleCanvas) return;
-  const span = p.titleText, cv = p.titleCanvas;
-  p.title.style.fontSize = '';
-  const room = p.title.parentNode.clientWidth;
-  if (room > 0 && span.offsetWidth > room) p.title.style.fontSize = Math.floor(parseFloat(window.getComputedStyle(p.title).fontSize) * room / span.offsetWidth) + 'px';
-  const w = span.offsetWidth, ht = span.offsetHeight;
-  if (!w || !ht) return;
-  const g = cv.getContext && cv.getContext('2d'); if (!g) return;
-  const cs = window.getComputedStyle(span), fs = parseFloat(cs.fontSize) || 64, dpr = Math.min(3, window.devicePixelRatio || 1);
-  const bleed = Math.ceil(fs * 0.3), edge = S.el ? S.el.getBoundingClientRect().right - span.getBoundingClientRect().right : bleed;
-  const W = w + bleed + Math.max(6, Math.min(bleed, Math.floor(edge))), H = ht + bleed * 2, text = span.textContent.toUpperCase();   // never wider than the screen
-  const font = cs.fontStyle + ' ' + cs.fontWeight + ' ' + fs + 'px ' + cs.fontFamily;
-  const layer = () => { const c = document.createElement('canvas'); c.width = Math.round(W * dpr); c.height = Math.round(H * dpr); const q = c.getContext('2d'); q.setTransform(dpr, 0, 0, dpr, 0, 0); return [c, q]; };
-  cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
-  cv.style.width = W + 'px'; cv.style.height = H + 'px'; cv.style.left = -bleed + 'px'; cv.style.top = -bleed + 'px';
-  g.font = font;
-  const m = g.measureText(text), asc = m.fontBoundingBoxAscent || fs * 0.8, desc = m.fontBoundingBoxDescent || fs * 0.2;
-  const base = bleed + (ht - (asc + desc)) / 2 + asc, sx = w / Math.max(1, m.width);
-  const draw = (q, color, dx) => { q.save(); q.font = font; q.textBaseline = 'alphabetic'; q.fillStyle = color; q.translate(bleed + (dx || 0), base); q.scale(sx, 1); q.fillText(text, 0, 0); q.restore(); };
-  const rnd = makeRng(4821);
-
-  const [cPaint, gPaint] = layer();                      // the paint itself, thinner in patches, with pores
-  draw(gPaint, INK);
-  gPaint.globalCompositeOperation = 'destination-out';
-  for (let i = 0; i < 30; i++) {
-    const x = rnd() * W, y = rnd() * H, r = fs * (0.1 + rnd() * 0.24), grad = gPaint.createRadialGradient(x, y, 0, x, y, r);
-    grad.addColorStop(0, 'rgba(0,0,0,' + (0.1 + rnd() * 0.16).toFixed(3) + ')'); grad.addColorStop(1, 'rgba(0,0,0,0)');
-    gPaint.fillStyle = grad; gPaint.fillRect(x - r, y - r, r * 2, r * 2);
-  }
-  const dot = (q, x, y, r) => { q.beginPath(); q.arc(x, y, r, 0, 6.2832); q.fill(); };
-  for (let i = Math.round(W * H * 0.04); i > 0; i--) {
-    gPaint.fillStyle = 'rgba(0,0,0,' + (0.2 + rnd() * 0.5).toFixed(3) + ')';
-    dot(gPaint, rnd() * W, rnd() * H, 0.3 + rnd() * 0.55);
-  }
-  const OFF = W + 60, [cMist, gMist] = layer();           // blurred copy only (the glyphs are drawn off-canvas)
-  gMist.shadowColor = INK; gMist.shadowBlur = fs * 0.085 * dpr; gMist.shadowOffsetX = OFF * dpr;
-  draw(gMist, '#000', -OFF);
-  const [cDots, gDots] = layer();                         // overspray speckle, kept only close to the glyphs
-  gDots.fillStyle = INK;
-  for (let i = Math.round(W * H * 0.06); i > 0; i--) { gDots.globalAlpha = 0.3 + rnd() * 0.7; dot(gDots, rnd() * W, rnd() * H, 0.3 + rnd() * 0.6); }
-  gDots.globalAlpha = 1; gDots.globalCompositeOperation = 'destination-in'; gDots.setTransform(1, 0, 0, 1, 0, 0); gDots.drawImage(cMist, 0, 0);
-
-  g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
-  g.save(); g.shadowColor = 'rgba(0,0,0,.62)'; g.shadowBlur = fs * 0.22 * dpr; g.shadowOffsetY = fs * 0.035 * dpr; draw(g, 'rgba(5,7,6,.6)'); g.restore();
-  g.setTransform(1, 0, 0, 1, 0, 0);
-  g.globalAlpha = 0.2; g.drawImage(cMist, 0, 0);
-  g.globalAlpha = 0.9; g.drawImage(cDots, 0, 0);
-  g.globalAlpha = 1; g.drawImage(cPaint, 0, 0);
-  p.title.classList.add('sc-painted');
-}
-
 // ---------------------------------------------------------------- practice setup
 const modeFacts = (m) => (m.coop ? 'Co-op · ' + plural(m.lives || 3, 'life', 'lives') : (m.teams ? 'Teams' : 'Solo') + ' · first to ' + m.limit);
 
@@ -541,7 +484,7 @@ function openPractice(opener) {
       dronesHint.textContent = m.teams ? 'You play for Ember. Drones fill both teams.' : 'Every drone is against you.';
       const sp = SPACES[st.space];
       worldHint.textContent = st.world === 'ar' ? sp.hint + '. Drones fly into your camera view, as close as ' + sp.near + ' m. Turn to aim.'
-        : motionAimHere() ? 'Training range: a 3D range on your screen. Move your phone to aim, walk with the stick.' : 'Training range: a 3D range you move through with a stick or keys.';
+        : motionAimHere() ? 'Training range: a 3D range on your screen. Move your phone to aim, step on the spot to walk.' : 'Training range: a 3D range you move through with the keys.';
       const who = horde ? 'Waves of drones' : plural(st.botCount, BOT_LEVELS[st.botLevel].name + ' drone');
       summary.textContent = [m.name, oneLife(st) ? 'One life' : null, who, st.mins + ' min', st.world === 'ar' ? 'Real world, ' + sp.name.toLowerCase() : 'Training range'].filter(Boolean).join(' · ');
     }
@@ -575,18 +518,23 @@ function openPractice(opener) {
 // ---------------------------------------------------------------- settings
 const pct = (v) => Math.round(v * 100) + '%', mult = (v) => v.toFixed(2) + '×';
 const CFG_GROUPS = [
-  { title: 'Controls', items: [
-    { k: 'controls', type: 'seg', label: 'Controls', options: [{ v: 'simple', label: 'Simple' }, { v: 'pro', label: 'Pro' }], hint: 'Simple: Scope, Fire, Reload and a grenade. Pro adds swap and all the gear buttons.' },
-    { k: 'scopeTap', type: 'toggle', label: 'Tap to scope', hint: 'Off: hold Scope to scope in, lift your thumb to drop it. On: a tap switches it.' },
+  { title: 'Aiming', items: [
+    { k: 'cross', type: 'cross', label: 'Crosshair', hint: 'Style, colour and size. Swap codes with friends.' },
+    { k: 'scopeTap', type: 'toggle', label: 'Tap to scope', hint: 'Off: hold Scope and lift your thumb to lower it. On: tap to scope in, tap again for the second step of a sniper scope, tap once more to lower it.' },
+    { k: 'flick', type: 'toggle', label: 'Flick to reload', hint: 'Snap the phone down to reload. Works where you aim by moving the phone.' },
+    { k: 'aimAssist', type: 'toggle', label: 'Aim assist', hint: 'Touch only. Never used on real people.' },
+  ] },
+  { title: 'Controls', note: 'Switch: tap a blaster icon under the ammo count. Inspect: hold the one in your hand.', items: [
+    { k: 'controls', type: 'seg', label: 'Controls', options: [{ v: 'simple', label: 'Simple' }, { v: 'pro', label: 'Pro' }], hint: 'Simple: Scope, Fire, Reload and a grenade. Pro adds all the gear buttons.' },
     { k: 'nade', type: 'toggle', label: 'Grenade button', hint: 'Simple controls: a grenade ring above Scope, with how many are ready.' },
     { k: 'radar', type: 'toggle', label: 'Radar', hint: 'A small map of the players around you.' },
-    { k: 'sens', type: 'range', label: 'Look sensitivity', min: 0.3, max: 2.5, step: 0.05, fmt: mult, hint: 'Mouse and gamepad. On a phone you aim by moving the phone itself.' },
-    { k: 'adsSens', type: 'range', label: 'Aiming sensitivity', min: 0.2, max: 1.2, step: 0.05, fmt: mult, hint: 'Used while you aim down sights.' },
-    { k: 'invertY', type: 'toggle', label: 'Invert vertical look' },
-    { k: 'aimAssist', type: 'toggle', label: 'Aim assist', hint: 'Touch only. Never used on real people.' },
     { k: 'lefty', type: 'toggle', label: 'Left-handed layout', hint: 'Mirrors the play screen: Fire under the left thumb, Scope under the right.' },
-    { k: 'flick', type: 'toggle', label: 'Flick to reload', hint: 'Snap the phone down to reload. Works where you aim by moving the phone.' },
     { k: 'haptics', type: 'toggle', label: 'Vibration' },
+  ] },
+  { title: 'Mouse and gamepad', items: [
+    { k: 'sens', type: 'range', label: 'Look sensitivity', min: 0.3, max: 2.5, step: 0.05, fmt: mult, hint: 'On a phone you aim by moving the phone itself.' },
+    { k: 'adsSens', type: 'range', label: 'Scope sensitivity', min: 0.2, max: 1.2, step: 0.05, fmt: mult, hint: 'While you scope, on top of slowing down with the zoom.' },
+    { k: 'invertY', type: 'toggle', label: 'Invert vertical look' },
   ] },
   { title: 'Sound', items: [
     { k: 'vol', type: 'range', label: 'Master volume', min: 0, max: 1, step: 0.05, fmt: pct },
@@ -605,7 +553,7 @@ const CFG_GROUPS = [
 const CFG_HIDDEN = new Set(['arSafety']);             // notes the game keeps for itself, not choices
 /** Any number or switch added to DEFAULT_CFG later still gets a control. */
 function cfgGroups() {
-  const known = new Set(CFG_HIDDEN), groups = CFG_GROUPS.map((g) => ({ title: g.title, items: g.items.filter((it) => it.k in DEFAULT_CFG) }));
+  const known = new Set(CFG_HIDDEN), groups = CFG_GROUPS.map((g) => ({ title: g.title, note: g.note, items: g.items.filter((it) => it.k in DEFAULT_CFG) }));
   for (const g of groups) for (const it of g.items) known.add(it.k);
   const extra = Object.keys(DEFAULT_CFG).filter((k) => !known.has(k) && /^(boolean|number)$/.test(typeof DEFAULT_CFG[k])).map((k) => (typeof DEFAULT_CFG[k] === 'boolean'
     ? { k, type: 'toggle', label: k } : { k, type: 'range', label: k, min: 0, max: Math.max(1, DEFAULT_CFG[k] * 2), step: 0.05, fmt: (v) => String(Math.round(v * 100) / 100) }));
@@ -614,6 +562,13 @@ function cfgGroups() {
 }
 function cfgControl(it) {
   const apply = (v) => setCfg(G, it.k, v), v = G.cfg[it.k];
+  if (it.type === 'cross') {
+    const pic = h('canvas', { class: 'cr-mini', 'aria-hidden': 'true' }), d = Math.min(2, window.devicePixelRatio || 1); pic.width = 72 * d; pic.height = 44 * d;
+    const el = h('button', { type: 'button', class: 'sc-toggle cr-open', id: 'btnCross' }, h('span', { class: 'sc-toggle-t' }, h('b', { text: it.label }), h('small', { text: it.hint })), pic, icon('arrow'));
+    const set = (c) => { const g = pic.getContext('2d'); g.clearRect(0, 0, pic.width, pic.height); putCross(g, c, pic.width / 2, pic.height / 2, d, 0); };
+    el.addEventListener('click', () => crossPage(true)); set(v);
+    return { k: it.k, el, set };
+  }
   if (it.type === 'toggle') { const c = toggle({ label: it.label, hint: it.hint, value: v, id: 'cfg-' + it.k, onchange: apply }); return { k: it.k, el: c.el, set: c.set }; }
   if (it.type === 'seg') {
     const c = seg({ label: it.label, k: 'cfg-' + it.k, id: 'cfg-' + it.k, options: it.options, value: v, onpick: apply });
@@ -622,18 +577,25 @@ function cfgControl(it) {
   const c = slider({ ...it, id: 'cfg-' + it.k, value: typeof v === 'number' ? v : DEFAULT_CFG[it.k], oninput: apply, onchange: /^(vol|sfx)$/.test(it.k) ? () => sfx('ui_tap') : null });
   return { k: it.k, el: c.el, set: c.set };
 }
+const copyOf = (v) => (v && typeof v === 'object' ? { ...v } : v);
+/** The crosshair page (cross.js). It lies in place of Settings; Back opens Settings again. */
+function crossPage(fromSettings) {
+  const opener = S.modal && S.modal.opener;
+  openCross({ h, button, seg, slider, toggle, openModal, sfx }, { get: () => G.cfg.cross, set: (c) => setCfg(G, 'cross', c), scale: () => Math.max(0.6, View.h / 390), still: stillNumbers(),
+    back: fromSettings ? () => { openSettings(opener); const b = document.getElementById('btnCross'); if (b) b.focus({ preventScroll: true }); } : null, opener });
+}
 function openSettings(opener) {
   openModal('settings', 'Settings', (body, foot, m) => {
     const controls = [];
     for (const g of cfgGroups()) {
-      const box = h('section', { class: 'sc-group' }, h('h3', { class: 'sc-h', text: g.title }));
+      const box = h('section', { class: 'sc-group' }, h('h3', { class: 'sc-h', text: g.title }), g.note ? hintEl(g.note) : null);
       for (const it of g.items) { const c = cfgControl(it); controls.push(c); box.append(c.el); }
       body.append(box);
     }
     m.sync = () => { for (const c of controls) c.set(G.cfg[c.k]); };
     add(foot, [
       h('p', { class: 'sc-foot-text sc-hint', text: 'Changes apply straight away and are saved on this device.' }),
-      button('Reset to defaults', { id: 'btnCfgReset', on: () => { for (const k in DEFAULT_CFG) if (G.cfg[k] !== DEFAULT_CFG[k]) setCfg(G, k, DEFAULT_CFG[k]); m.sync(); } }),
+      button('Reset to defaults', { id: 'btnCfgReset', on: () => { for (const k in DEFAULT_CFG) if (JSON.stringify(G.cfg[k]) !== JSON.stringify(DEFAULT_CFG[k])) setCfg(G, k, copyOf(DEFAULT_CFG[k])); m.sync(); } }),
     ]);
   }, opener);
 }
@@ -664,13 +626,16 @@ function openHowTo(opener) {
     add(body, [
       sec('The idea', h('p', { class: 'sc-p', text: 'Tag the other side before they tag you. A tag that takes someone to zero puts them down for ' + RULES.respawn + ' seconds. Tags and time alive earn you grenades.' })),
       sec('Touch controls', controlsDiagram(), bullets([
-        'Hold the phone sideways and move it to aim. The white dot is where your shot goes.',
+        'Hold the phone sideways and move it to aim. The crosshair is where your shot goes. Change it in Settings.',
         'Left thumb scopes in for as long as you hold it. Right thumb fires: hold it to keep firing.',
-        'Snap the phone down to reload, or tap Reload beside Fire. Tap the ammo count to swap blasters.',
+        'Snap the phone down to reload, or tap Reload beside Fire.',
+        'Tap a blaster icon under the ammo count to switch. Hold the one in your hand to look it over.',
+        'Sniper scopes have two steps: slide your thumb up on Scope for the second one.',
+        'Your blade is always in the third place. Fire swings fast, Scope swings hard. In the real world it only hits drones.',
         'The grenade above Scope lands where you aim. Its number is how many you have ready.',
         'Turn your whole body to look behind you. Arrows at the edges point to drones you cannot see.',
-        'On the training range a move stick sits under Scope for walking.',
-        'Want more buttons? Settings, Controls, Pro adds swap and five more gadgets, paid for with energy.',
+        'On the training range, step on the spot to walk the way you look. There is no joystick.',
+        'Want more buttons? Settings, Controls, Pro adds five more gadgets, paid for with energy.',
       ])),
       sec('Real cover', bullets([
         'Real walls, cars and trees are your cover.',
@@ -691,14 +656,14 @@ function openHowTo(opener) {
       ]), rows(PERK_IDS.map((id) => [PERKS[id].name, PERKS[id].text]))),
       sec('Keyboard and mouse', rows([
         ['Move', 'W A S D or the arrow keys'], ['Look', 'Mouse. Click the view to capture it.'], ['Fire', 'Left mouse button'], ['Aim', 'Hold the right mouse button'],
-        ['Reload', 'R'], ['Swap blaster', 'Q or the mouse wheel'], ['Grenade', 'G'], ['Gadgets (Pro controls)', '1 to 6'], ['Scoreboard', 'Hold Tab'], ['Pause', 'Esc or P'],
-      ]), h('p', { class: 'sc-hint', text: 'A gamepad works too: sticks to move and look, right trigger to fire, left trigger to aim.' })),
+        ['Scope steps', 'Mouse wheel while you aim'], ['Reload', 'R'], ['Blaster 1, 2, blade', '1, 2, 3'], ['Last one used', 'Q'], ['Next one', 'Mouse wheel'], ['Inspect', 'F'], ['Grenade', 'G'], ['Gadgets (Pro controls)', '4 to 9'], ['Scoreboard', 'Hold Tab'], ['Pause', 'Esc or P'],
+      ]), h('p', { class: 'sc-hint', text: 'A gamepad works too: sticks to move and look, right trigger to fire, left trigger to aim, Y to switch.' })),
       sec('Modes', h('div', { class: 'sc-modes' }, MODE_IDS.map((id) => h('div', { class: 'sc-mode' }, h('b', { text: MODES[id].name }), h('em', { class: 'sc-mono', text: modeFacts(MODES[id]) }), h('span', { text: MODES[id].desc }))))),
       sec('Gadgets', h('p', { class: 'sc-hint', text: 'Simple controls carry the grenade; Pro controls carry all six. Gadgets cost energy: you start with ' + RULES.energyStart + ' and hold up to ' + RULES.energyMax + '. You gain 1 every ' + RULES.energyEvery + ' seconds alive, ' + RULES.energyPerTag + ' for a tag and ' + RULES.energyPerAssist + ' for an assist.' }),
         h('div', { class: 'sc-gadgets' }, GADGET_IDS.map((id) => h('div', { class: 'sc-gadget' }, h('em', { class: 'sc-cost sc-mono', 'aria-label': GADGETS[id].cost + ' energy', text: String(GADGETS[id].cost) }), h('b', { text: GADGETS[id].name }), h('span', { text: gadgetLine(GADGETS[id]) }))))),
       sec('Cash and the shop', bullets([
         'Every match pays cash. Wins, tags and playing with friends pay more.',
-        'Spend it in the Shop on blasters, upgrades, finishes, beams and boosts.',
+        'Spend it in the Shop on blasters, upgrades, finishes, beams and boosts. Try any blaster on the range before you buy it.',
         'Come back every day for a free reward and three tasks.',
       ])),
       sec('Playing in the real world', bullets([
@@ -719,7 +684,7 @@ const HITS = [
   { v: 'gps', label: 'Location', why: 'A tag counts when a player’s GPS position is in your sights. Use it when the camera struggles.' },
 ];
 const WORLD_WHY = {
-  sim: 'Everyone moves through the open 3D range with a stick or keys. Play from anywhere.',
+  sim: 'Everyone moves through the open 3D range: step on the spot to walk, or use the keys on a computer. Play from anywhere.',
   ar: 'Your phone camera is the view and you move on foot. Everyone needs to be in the same place, outdoors.',
 };
 const FAIR_WHY = ['Upgrades and boosts count.', 'Stock blasters, no boosts.'];
@@ -1216,12 +1181,13 @@ function buildEnd() {
   E.again = canAgain ? button('Play again', { id: 'btnAgain', cls: 'sc-primary', tail: 'arrow', on: doAgain }) : null;
   const wait = canAgain ? null : h('p', { class: 'sc-why', role: 'status', text: r.reason === 'lost' ? 'The host is gone. Leave to start or join another match.' : 'Waiting for the host to start the next match.' });
   const leave = button(G.role === 'host' ? 'Close the lobby' : 'Leave', { id: 'btnLeave', snd: 'ui_back', on: () => Flow.leave() });
+  const shop = button('Shop', { id: 'btnEndShop', on: () => Shop.open(null, shop) });      // what is bought here counts in the rematch
   S.end = E; S.parts = {}; S.sig = {};
   const cashBox = mine ? buildEndCash(E, r) : null;
   E.pod = podium(r, mine);
   const el = h('section', { class: 'sc-screen sc-end' + (E.still ? '' : ' sc-count'), 'aria-label': 'Match results' },
     h('div', { class: 'sc-end-body' }, h('div', { class: 'sc-end-sum' }, head, awards, xpBox, cashBox), h('div', { class: 'sc-plate sc-end-board' }, E.pod, E.board = boardTable(r, mine, !!E.pod))),
-    h('footer', { class: 'sc-lb-foot' }, leave, wait, E.again));
+    h('footer', { class: 'sc-lb-foot' }, leave, shop, wait, E.again));
   if (E.xp) {
     paintXp(E.xp.before);
     if (E.still) stepEnd(99);
@@ -1373,16 +1339,17 @@ function buildPause() {
   const resume = button('Resume', { id: 'btnResume', cls: 'sc-primary', tail: 'arrow', on: () => Flow.pause(false) });
   const settings = button('Settings', { id: 'btnPauseSettings', on: () => openSettings(settings) });
   // Whoever runs the match ends it properly: results and pay for everyone (SPEC 13.11). A guest just leaves.
-  const mine = () => (G.role === 'solo' || G.role === 'host') && G.phase === 'play';
-  const idle = () => (!mine() ? 'Leave match' : G.role === 'solo' ? 'End run' : 'End match');
+  const tryOut = !!G.tryOut, mine = () => !tryOut && (G.role === 'solo' || G.role === 'host') && G.phase === 'play';
+  const idle = () => (tryOut ? 'Back to the shop' : !mine() ? 'Leave match' : G.role === 'solo' ? 'End run' : 'End match');
   const leave = button(idle(), { id: 'btnPauseLeave', cls: 'sc-danger', snd: 'ui_back' });
-  twoTap(leave, { idle, armed: () => (G.role === 'host' ? 'Tap again: ends it for everyone' : mine() ? 'Tap again: you keep your Cash' : 'Tap again to leave'),
+  if (tryOut) leave.addEventListener('click', () => Flow.leave());      // nothing is lost here: one tap
+  else twoTap(leave, { idle, armed: () => (G.role === 'host' ? 'Tap again: ends it for everyone' : mine() ? 'Tap again: you keep your Cash' : 'Tap again to leave'),
     go: () => (mine() ? Flow.endMatch() : Flow.leave()) });
   const el = h('div', { class: 'sc-pause', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'scPauseTitle' },
     h('div', { class: 'sc-plate sc-pause-box' },
       h('div', { class: 'sc-hazard', 'aria-hidden': 'true' }),
       h('h2', { id: 'scPauseTitle', class: 'sc-pause-title', text: online ? 'Menu' : 'Paused' }),
-      h('p', { class: 'sc-hint', text: online ? 'The match keeps running while this is open.' : mine() ? 'The match is on hold. End the run and you keep what you earned.' : 'The match is on hold.' }),
+      h('p', { class: 'sc-hint', text: online ? 'The match keeps running while this is open.' : tryOut ? 'You are trying out the ' + ((WEAPONS[G.tryOut] || {}).name || 'blaster') + '. Nothing here is counted.' : mine() ? 'The match is on hold. End the run and you keep what you earned.' : 'The match is on hold.' }),
       resume, h('div', { class: 'sc-pause-quick' }, sens.el, vol.el), h('div', { class: 'sc-row' }, settings, leave)));
   return { el, resume, sync() { sens.set(G.cfg.sens); vol.set(G.cfg.vol); } };
 }
@@ -1467,6 +1434,7 @@ const BUILD = { home: buildHome, lobby: buildLobby, end: buildEnd };
 function showScreen(name, force) {
   if (name === S.screen && !force) return;
   if (S.modal) closeModal();
+  if (S.screen === 'home' && S.parts && S.parts.stage) S.parts.stage.drop();
   if (S.el) S.el.remove();
   S.screen = name; S.el = null; S.parts = null; S.end = null; S.sig = {};
   if (!name) return;
@@ -1552,12 +1520,14 @@ function onPhase(e) {
   const to = (e && e.to) || G.phase, was = S.phase;
   if (inMatch(to) && !inMatch(was)) S.matchAt = S.clock;
   S.phase = to;
+  if (inMatch(to)) S.tried = G.tryOut || (inMatch(was) ? S.tried : '');
   // A match that just ended: the results are opened by update(), never from here, and only while the phase is still
   // 'end'. Leaving or a rematch during the wait drops the hold, so no results open later or cover the next match.
   S.endHold = to === 'end' && inMatch(was);
   showScreen(to === 'home' || to === 'lobby' || (to === 'end' && !S.endHold) ? to : null);
   netToast();
   syncPause(); syncChance();
+  if (to === 'home' && S.tried) { const gun = S.tried; S.tried = ''; Shop.open('blasters', document.getElementById('btnShop'), gun); }      // tried a blaster out: back to its page (SPEC 14.9)
 }
 function onNet(e) {
   const was = S.net;
@@ -1577,12 +1547,12 @@ function onResize() {
   toastBox.classList.toggle('sc-stack', View.h > View.w || View.w < 560);
   placeToasts();
   refit();
+  if (S.modal && S.modal.resize) S.modal.resize();
   if (S.screen === 'lobby') { S.sig.code = null; syncLobby(); }
 }
 /** Text that is sized to its box: after a resize and again when the web fonts arrive. */
 function refit() {
-  if (S.screen === 'home') paintTitle();
-  else if (S.screen === 'end' && S.end) { fitText(S.end.title, 18); fitBoard(); }
+  if (S.screen === 'end' && S.end) { fitText(S.end.title, 18); fitBoard(); }
   else if (S.screen === 'lobby' && S.parts && S.parts.link && !S.parts.link.hidden) fitText(S.parts.link, 10);
 }
 function onKey(e) {
@@ -1599,7 +1569,7 @@ export const Screens = {
     if (root) return;
     ctx = c; G = c.G; bus = c.bus; View = c.View; Store = c.Store; Flow = c.Flow;
     ensureName();
-    Shop.init(c, { h, icon, button, seg, toggle, openModal, swapKids, sfx, num });
+    Shop.init(c, { h, icon, button, seg, toggle, openModal, swapKids, sfx, num, goFull });
     S.net = (G.net && G.net.status) || 'idle';
     layerEl = h('div', { class: 'sc-layer' }); pauseHost = h('div', { class: 'sc-host' }); modalHost = h('div', { class: 'sc-host' });
     root = h('div', { class: 'sc-root' + (G.test ? ' sc-still' : '') }, layerEl, pauseHost, modalHost);
@@ -1614,7 +1584,7 @@ export const Screens = {
     bus.on('cfg', () => { lefty(); if (S.modal && S.modal.sync) S.modal.sync(); if (S.pause) S.pause.sync(); });
     lefty();
     bus.on('resize', onResize);
-    bus.on('econ', () => { paintWallet(); paintProfile(); paintEndCash(); });
+    bus.on('econ', () => { if (S.screen === 'home') S.parts.stage.paint(); paintWallet(); paintProfile(); paintEndCash(); });
     bus.on('ads', () => paintAd());                                // an ad that finished loading after the end screen opened is offered too
     window.addEventListener('keydown', onKey, true);
     // data-snd="off": the button plays its own sound (bought, claimed, refused)
@@ -1626,7 +1596,7 @@ export const Screens = {
     if (!root) return;
     S.clock = now;
     if (G.phase !== S.phase) onPhase({ to: G.phase });
-    else if (S.endHold && endWait() <= 0) { S.endHold = false; showScreen('end'); }
+    else if (S.endHold && endWait() <= 0) { S.endHold = false; if (S.tried) Flow.leave(); else showScreen('end'); }
     if (!!S.pause !== (!!G.paused && inMatch(G.phase))) syncPause();
     if (!!S.chance !== (!!G.chance && G.phase === 'play')) syncChance();
     if (S.chance) S.chance.step();

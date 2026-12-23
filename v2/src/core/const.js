@@ -1,5 +1,5 @@
 // Prism Tag v2 — shared rules tables. READ-ONLY for module authors (ask for changes in your report).
-export const VERSION = '2.0';
+export const VERSION = '2.1';           // two pages of different versions never meet in one match: the host turns the other one away
 export const NET_PREFIX = 'prismtag-v2-';
 /** The public home of the game. Shown (with a QR code) wherever the camera or online play cannot work. */
 export const PLAY_URL = 'https://zhhz40.github.io/prism/';
@@ -36,16 +36,58 @@ export const RULES = {
 /** Seconds the win / lose moment stays over the live view before the results open (SPEC 13.5). */
 export const END_MOMENT = 1.6;
 
-/** Weapons. spread/kick in degrees, range in metres, gap/reload in seconds.
- *  falloff: [startDist, minMul] — damage scales linearly from 1 at startDist to minMul at range.
- *  cone: multiplier on the AR aim-cone tolerance (real people, GPS + compass). */
+/** Hit zones (SPEC 14.2): what one hit counts for, by where it lands. The head multiplier is each blaster's own headMul.
+ *  Heights are for a life-size figure (a boss scales them): under LEGS_Y = legs, under BELLY_Y = belly, above = body. */
+export const ZONES = { body: 1, belly: 1.25, legs: 0.75 };
+export const LEGS_Y = 0.62;
+export const BELLY_Y = 0.98;
+/** Shields still do most of the work: at best this share of a hit gets past one (times the blaster's pen). */
+export const SHIELD_PEN = 0.45;
+/** Zone of a hit on the body cylinder at height y (metres above the floor; k = size of the figure). */
+export const zoneAt = (y, k = 1) => (y < LEGS_Y * k ? 'legs' : y < BELLY_Y * k ? 'belly' : 'body');
+/** What a hit in `zone` multiplies the blaster's damage by. Unknown zones count as the body. */
+export const zoneMul = (w, zone) => (zone === 'head' ? w.headMul : Object.prototype.hasOwnProperty.call(ZONES, zone) ? ZONES[zone] : 1);
+
+/** Weapons (SPEC 14.1). spread/kick in degrees, range in metres, times in seconds.
+ *  fam: rifle | smg | sidearm | sniper | shotgun | heavy | blade. code: the stencil on its side.
+ *  dmg: one hit on the body with no shield. pen: how well it goes through a shield (0..1): the share of a hit that
+ *  reaches health past a raised shield is pen x SHIELD_PEN, the rest wears the shield down.
+ *  gap: between shots (for a burst: between bursts, counted from its first shot). burst: shots per pull, burstGap apart.
+ *  falloff: [startDist, minMul] - damage scales linearly from 1 at startDist to minMul at range.
+ *  draw: from the press on a slot until it can fire. spray: how the shots walk while the trigger is held (client.js).
+ *  zoom: how far Scope magnifies; zooms: two steps of a sniper scope (zoom = the first). scope: true = a full scope picture
+ *  replaces the blaster; sight: what is looked through ('iron' | 'dot' | 'ring' | 'scope'). quiet: no loud report, no visible beam.
+ *  stand: what a hit counts for against Last Stand drones, which have more health than a player (left out = 1): blasters that
+ *  hit hard and seldom would otherwise be no use there.
+ *  melee: a blade - no magazine, dmg/gap are the quick swing, heavy the slow one. cone: multiplier on the AR aim cone (people). */
 export const WEAPONS = {
-  pulse:    { id: 'pulse',    name: 'Pulse Rifle', cls: 'Rifle',    auto: true,  mag: 24, gap: 0.15, dmg: 11, pellets: 1, range: 48, falloff: [30, 0.7],  reload: 1.7, spreadHip: 1.3, spreadAds: 0.25, bloom: 0.35, kick: [0.9, 0.35], zoom: 1.35, scope: false, move: 1.0,  cone: 1.0,  headMul: 1.6, tint: 0xffa040 },
-  scatter:  { id: 'scatter',  name: 'Scatter',     cls: 'Shotgun',  auto: false, mag: 6,  gap: 0.85, dmg: 9,  pellets: 8, range: 20, falloff: [8, 0.35],  reload: 2.3, spreadHip: 4.2, spreadAds: 3.2,  bloom: 0,    kick: [4.5, 1.2],  zoom: 1.15, scope: false, move: 0.97, cone: 1.5,  headMul: 1.25, tint: 0xff7a2e },
-  longshot: { id: 'longshot', name: 'Longshot',    cls: 'Marksman', auto: false, mag: 4,  gap: 1.2,  dmg: 70, pellets: 1, range: 95, falloff: [95, 1],    reload: 2.6, spreadHip: 3.5, spreadAds: 0.03, bloom: 0,    kick: [5.5, 0.8],  zoom: 3.4,  scope: true,  move: 0.9,  cone: 0.6,  headMul: 2.0, tint: 0x9fe8ff },
-  volt:     { id: 'volt',     name: 'Volt',        cls: 'SMG',      auto: true,  mag: 32, gap: 0.08, dmg: 7,  pellets: 1, range: 28, falloff: [14, 0.55], reload: 1.4, spreadHip: 1.9, spreadAds: 0.9,  bloom: 0.22, kick: [0.55, 0.45], zoom: 1.2,  scope: false, move: 1.08, cone: 1.15, headMul: 1.5, tint: 0x7df9ff },
+  pulse:    { id: 'pulse',    name: 'Pulse Rifle', cls: 'Rifle',     fam: 'rifle',   code: 'PR-30',  auto: true,  mag: 30,  gap: 0.095, dmg: 22,  pen: 0.70, pellets: 1, range: 90,  falloff: [28, 0.75], reload: 2.0, draw: 0.60, spreadHip: 1.3, spreadAds: 0.22, bloom: 0.30, kick: [0.9, 0.35],  spray: { up: 1.0, side: 0.7, turn: 9 },  zoom: 1.35, sight: 'dot',   scope: false, move: 1.0,  cone: 1.0,  headMul: 4.0, tint: 0xffa040 },
+  scatter:  { id: 'scatter',  name: 'Scatter',     cls: 'Shotgun',   fam: 'shotgun', code: 'SC-06',  auto: false, mag: 6,   gap: 0.85,  dmg: 15,  pen: 0.50, pellets: 8, range: 24,  falloff: [7, 0.25],  reload: 2.4, draw: 0.65, spreadHip: 4.2, spreadAds: 3.2,  bloom: 0,    kick: [4.5, 1.2],   spray: null,                             zoom: 1.15, sight: 'iron',  scope: false, move: 0.97, cone: 1.5,  headMul: 1.5, stand: 1.4, tint: 0xff7a2e },
+  longshot: { id: 'longshot', name: 'Longshot',    cls: 'Sniper',    fam: 'sniper',  code: 'LS-05',  auto: false, mag: 5,   gap: 1.35,  dmg: 110, pen: 0.97, pellets: 1, range: 160, falloff: [160, 1],   reload: 2.9, draw: 1.00, spreadHip: 4.0, spreadAds: 0.03, bloom: 0,    kick: [5.5, 0.8],   spray: null,                             zoom: 3.2, zooms: [3.2, 7], sight: 'scope', scope: true, move: 0.85, cone: 0.6, headMul: 2.0, stand: 2.2, tint: 0x9fe8ff },
+  volt:     { id: 'volt',     name: 'Volt',        cls: 'SMG',       fam: 'smg',     code: 'VT-32',  auto: true,  mag: 32,  gap: 0.062,  dmg: 17,  pen: 0.55, pellets: 1, range: 45,  falloff: [10, 0.5],  reload: 1.6, draw: 0.50, spreadHip: 1.9, spreadAds: 0.9,  bloom: 0.22, kick: [0.55, 0.45], spray: { up: 0.9, side: 1.1, turn: 6 },  zoom: 1.2,  sight: 'dot',   scope: false, move: 1.08, cone: 1.15, headMul: 3.5, tint: 0x7df9ff },
+  forge:    { id: 'forge',    name: 'Forge',       cls: 'Rifle',     fam: 'rifle',   code: 'FG-30',  auto: true,  mag: 30,  gap: 0.12, dmg: 27,  pen: 0.78, pellets: 1, range: 95,  falloff: [30, 0.7], reload: 2.3, draw: 0.70, spreadHip: 1.6, spreadAds: 0.24, bloom: 0.42, kick: [1.35, 0.5],  spray: { up: 1.35, side: 1.0, turn: 8 }, zoom: 1.3,  sight: 'iron',  scope: false, move: 0.96, cone: 1.0,  headMul: 4.0, tint: 0xff5a36 },
+  trident:  { id: 'trident',  name: 'Trident',     cls: 'Rifle',     fam: 'rifle',   code: 'TR-27',  auto: false, burst: 3, burstGap: 0.065, mag: 27, gap: 0.42, dmg: 25, pen: 0.70, pellets: 1, range: 90, falloff: [28, 0.75], reload: 2.2, draw: 0.60, spreadHip: 1.4, spreadAds: 0.2, bloom: 0.25, kick: [0.8, 0.3], spray: { up: 0.9, side: 0.4, turn: 5 }, zoom: 1.4, sight: 'ring', scope: false, move: 0.99, cone: 1.0, headMul: 4.0, tint: 0xb8ff5c },
+  meridian: { id: 'meridian', name: 'Meridian',    cls: 'Rifle',     fam: 'rifle',   code: 'MD-30',  auto: true,  mag: 30,  gap: 0.10,  dmg: 24,  pen: 0.90, pellets: 1, range: 110, falloff: [40, 0.9],  reload: 2.6, draw: 0.75, spreadHip: 1.7, spreadAds: 0.12, bloom: 0.30, kick: [0.95, 0.4],  spray: { up: 1.0, side: 0.6, turn: 10 }, zoom: 2.4,  sight: 'scope', scope: true,  move: 0.94, cone: 0.9,  headMul: 4.0, tint: 0x6fa8ff },
+  wasp:     { id: 'wasp',     name: 'Wasp',        cls: 'SMG',       fam: 'smg',     code: 'WS-30',  auto: true,  mag: 30,  gap: 0.085,  dmg: 20,  pen: 0.62, pellets: 1, range: 50,  falloff: [15, 0.6],  reload: 1.9, draw: 0.55, spreadHip: 1.5, spreadAds: 0.5,  bloom: 0.16, kick: [0.42, 0.28], spray: { up: 0.6, side: 0.5, turn: 8 },  zoom: 1.25, sight: 'ring',  scope: false, quiet: true, move: 1.05, cone: 1.1, headMul: 3.5, tint: 0xffe45c },
+  cyclone:  { id: 'cyclone',  name: 'Cyclone',     cls: 'SMG',       fam: 'smg',     code: 'CY-50',  auto: true,  mag: 50,  gap: 0.072,  dmg: 17,  pen: 0.68, pellets: 1, range: 48,  falloff: [14, 0.55],  reload: 2.7, draw: 0.60, spreadHip: 1.9, spreadAds: 0.85, bloom: 0.15, kick: [0.48, 0.4],  spray: { up: 0.7, side: 0.9, turn: 12 }, zoom: 1.25, sight: 'dot',   scope: false, move: 1.02, cone: 1.15, headMul: 3.5, tint: 0x5cffc8 },
+  spark:    { id: 'spark',    name: 'Spark',       cls: 'Sidearm',   fam: 'sidearm', code: 'SP-18',  auto: false, mag: 18,  gap: 0.15,  dmg: 17,  pen: 0.47, pellets: 1, range: 40,  falloff: [12, 0.55], reload: 1.7, draw: 0.38, spreadHip: 1.1, spreadAds: 0.35, bloom: 0.35, kick: [0.9, 0.3],   spray: null,                             zoom: 1.2,  sight: 'iron',  scope: false, move: 1.1,  cone: 1.1,  headMul: 4.0, stand: 1.7, tint: 0xffb347 },
+  hush:     { id: 'hush',     name: 'Hush',        cls: 'Sidearm',   fam: 'sidearm', code: 'HS-12',  auto: false, mag: 12,  gap: 0.17,  dmg: 22,  pen: 0.50, pellets: 1, range: 48,  falloff: [16, 0.65], reload: 1.8, draw: 0.42, spreadHip: 0.9, spreadAds: 0.22, bloom: 0.40, kick: [0.8, 0.25],  spray: null,                             zoom: 1.25, sight: 'iron',  scope: false, quiet: true, move: 1.08, cone: 1.05, headMul: 4.0, stand: 1.7, tint: 0x9db4ff },
+  buzz:     { id: 'buzz',     name: 'Buzz',        cls: 'Sidearm',   fam: 'sidearm', code: 'BZ-20',  auto: true,  mag: 20,  gap: 0.095, dmg: 17,  pen: 0.60, pellets: 1, range: 32,  falloff: [8, 0.45],  reload: 1.9, draw: 0.40, spreadHip: 2.1, spreadAds: 1.1,  bloom: 0.30, kick: [0.95, 0.7],  spray: { up: 1.2, side: 1.3, turn: 5 },  zoom: 1.15, sight: 'iron',  scope: false, move: 1.08, cone: 1.2,  headMul: 3.5, stand: 1.3, tint: 0xff6fd8 },
+  brute:    { id: 'brute',    name: 'Brute',       cls: 'Sidearm',   fam: 'sidearm', code: 'BR-07',  auto: false, mag: 7,   gap: 0.27,  dmg: 42,  pen: 0.93, pellets: 1, range: 60,  falloff: [20, 0.75], reload: 2.1, draw: 0.55, spreadHip: 1.6, spreadAds: 0.25, bloom: 1.10, kick: [3.4, 0.9],   spray: null,                             zoom: 1.3,  sight: 'iron',  scope: false, move: 1.02, cone: 1.0,  headMul: 3.5, stand: 1.6, tint: 0xffcf6b },
+  skylark:  { id: 'skylark',  name: 'Skylark',     cls: 'Sniper',    fam: 'sniper',  code: 'SK-10',  auto: false, mag: 10,  gap: 1.05,  dmg: 80,  pen: 0.85, pellets: 1, range: 150, falloff: [120, 0.95], reload: 2.5, draw: 0.80, spreadHip: 2.6, spreadAds: 0.04, bloom: 0,   kick: [3.6, 0.6],   spray: null,                             zoom: 3.0, zooms: [3, 6], sight: 'scope', scope: true, move: 1.03, cone: 0.7, headMul: 2.5, stand: 1.9, tint: 0xa8f0d0 },
+  cadence:  { id: 'cadence',  name: 'Cadence',     cls: 'Sniper',    fam: 'sniper',  code: 'CD-20',  auto: false, mag: 20,  gap: 0.36,  dmg: 58,  pen: 0.82, pellets: 1, range: 150, falloff: [120, 0.95], reload: 3.1, draw: 0.95, spreadHip: 3.4, spreadAds: 0.08, bloom: 0.5, kick: [2.0, 0.6],   spray: null,                             zoom: 3.0, zooms: [3, 6], sight: 'scope', scope: true, move: 0.86, cone: 0.7, headMul: 2.5, tint: 0xd9b3ff },
+  torrent:  { id: 'torrent',  name: 'Torrent',     cls: 'Shotgun',   fam: 'shotgun', code: 'TT-07',  auto: false, mag: 7,   gap: 0.45,  dmg: 17,  pen: 0.60, pellets: 6, range: 20,  falloff: [5, 0.25],  reload: 2.8, draw: 0.75, spreadHip: 5.0, spreadAds: 4.2,  bloom: 0.4,  kick: [3.0, 1.0],   spray: null,                             zoom: 1.15, sight: 'ring',  scope: false, move: 0.93, cone: 1.45, headMul: 1.5, stand: 1.2, tint: 0xff9a5c },
+  monsoon:  { id: 'monsoon',  name: 'Monsoon',     cls: 'Heavy',     fam: 'heavy',   code: 'MN-100', auto: true,  mag: 100, gap: 0.092,  dmg: 21,  pen: 0.75, pellets: 1, range: 90,  falloff: [26, 0.75], reload: 4.6, draw: 1.10, spreadHip: 3.8, spreadAds: 1.2,  bloom: -0.09, kick: [0.8, 0.6],  spray: { up: 0.7, side: 1.2, turn: 14 }, zoom: 1.25, sight: 'dot',   scope: false, move: 0.75, cone: 1.1,  headMul: 3.0, tint: 0xff4d5e },
+  edge:     { id: 'edge',     name: 'Edge',        cls: 'Blade',     fam: 'blade',   code: 'ED-1',   auto: false, melee: true, mag: 0, gap: 0.45, dmg: 40, pen: 0.85, pellets: 1, range: 2.4, falloff: [2.4, 1], reload: 0, draw: 0.30, spreadHip: 0, spreadAds: 0, bloom: 0, kick: [0.6, 0.4], spray: null, heavy: { dmg: 85, gap: 1.0, wind: 0.22 }, zoom: 1, sight: 'iron', scope: false, move: 1.12, cone: 2.0, headMul: 1.0, stand: 2, tint: 0x7be36b },
 };
-export const WEAPON_IDS = ['pulse', 'scatter', 'longshot', 'volt'];
+export const WEAPON_IDS = ['pulse', 'scatter', 'longshot', 'volt', 'forge', 'trident', 'meridian', 'wasp', 'cyclone', 'spark', 'hush', 'buzz', 'brute', 'skylark', 'cadence', 'torrent', 'monsoon', 'edge'];
+/** Everything with a magazine: what a loadout slot can hold. The blade is always carried as well, in the third place. */
+export const GUN_IDS = WEAPON_IDS.filter((id) => !WEAPONS[id].melee);
+export const BLADE = 'edge';
+/** Families in the order the shop shows them. */
+export const FAMS = [['rifle', 'Rifles'], ['smg', 'SMGs'], ['sidearm', 'Sidearms'], ['sniper', 'Snipers'], ['shotgun', 'Shotguns'], ['heavy', 'Heavy'], ['blade', 'Blade']];
+/** Magnification of blaster `w` at scope step lv (1 or 2). */
+export const zoomAt = (w, lv) => (w.zooms ? w.zooms[lv === 2 ? 1 : 0] : w.zoom);
 export const DEFAULT_SLOTS = ['pulse', 'scatter'];
 
 /** Gadgets cost energy. aim: 'self' | 'spot' (ground point you aim at) | 'dir' (fired along your aim).
@@ -100,17 +142,26 @@ export const BOT_LEVELS = [null,
   { id: 2, name: 'Veteran', react: 0.5,  aimErr: 3.6, burst: [3, 6], rest: [0.4, 0.9],  move: 0.85, gadgets: 0.35, hitBase: 0.40 },
   { id: 3, name: 'Elite',   react: 0.28, aimErr: 2.0, burst: [4, 8], rest: [0.25, 0.6], move: 1.0,  gadgets: 0.8,  hitBase: 0.52 },
 ];
+/** What a blaster is worth in a drone's hands: points a second on a standing body, by family, whatever the table says it
+ *  does in a person's. So a drone's blaster gives it a rhythm and a reach, and how long a person lasts in a fight stays put. */
+export const BOT_DMG = { rifle: 73, smg: 80, sidearm: 62, sniper: 70, shotgun: 85, heavy: 95 };
+/** ... and what a head hit counts for there, not the blaster's own headMul: no full pattern to the head downs a healthy person. */
+export const botHead = (w) => (w.pellets > 1 ? 1.25 : 1.6);
+/** One hit (one pellet) of blaster `w` fired by a drone. */
+export const botDmg = (w) => (BOT_DMG[w.fam] || BOT_DMG.rifle) * w.gap / (w.pellets * (w.burst || 1));
+/** Health of an ordinary Last Stand drone. More than a player's, so a wave still lasts with blasters that down a player in five hits. */
+export const WAVE_HP = 330;
 export const BOT_NAMES = ['Viper', 'Mako', 'Onyx', 'Rook', 'Kestrel', 'Jinx', 'Talon', 'Echo', 'Brick', 'Nova', 'Sable', 'Flint'];
 
 /** Last Stand bosses (SPEC 13.3): every BOSS_EVERY-th wave brings the next one. hp is for one human (+35% for each
  *  more); size scales the drone rig and its hit volumes; escorts arrive with it. */
 export const BOSS_EVERY = 5;
 export const BOSSES = [
-  { id: 'anvil',  name: 'Anvil',  hp: 600,  size: 1.8, level: 3, escorts: 2, tint: 0xff4a3d },
-  { id: 'mauler',   name: 'Mauler',   hp: 850,  size: 1.8, level: 3, escorts: 2, tint: 0xff9a2e },
-  { id: 'lancer',   name: 'Lancer',   hp: 1100, size: 1.9, level: 3, escorts: 3, tint: 0xc77dff },
-  { id: 'tempest',  name: 'Tempest',  hp: 1400, size: 1.9, level: 3, escorts: 3, tint: 0x3cc8ff },
-  { id: 'colossus', name: 'Colossus', hp: 1800, size: 2.2, level: 3, escorts: 4, tint: 0xffd24a },
+  { id: 'anvil',  name: 'Anvil',  hp: 1500,  size: 1.8, level: 3, escorts: 2, tint: 0xff4a3d },
+  { id: 'mauler',   name: 'Mauler',   hp: 2100,  size: 1.8, level: 3, escorts: 2, tint: 0xff9a2e },
+  { id: 'lancer',   name: 'Lancer',   hp: 2750, size: 1.9, level: 3, escorts: 3, tint: 0xc77dff },
+  { id: 'tempest',  name: 'Tempest',  hp: 3500, size: 1.9, level: 3, escorts: 3, tint: 0x3cc8ff },
+  { id: 'colossus', name: 'Colossus', hp: 4500, size: 2.2, level: 3, escorts: 4, tint: 0xffd24a },
 ];
 export const bossOf = (id) => BOSSES.find((b) => b.id === id) || null;
 /** Upgrades the squad picks after a boss (SPEC 13.4): "tag one to take it". max = how often it can be taken. */
@@ -184,7 +235,9 @@ export function rankForLevel(n) { return RANKS[Math.min(RANKS.length - 1, Math.f
 
 /** Blaster finishes, bought in the shop (price in cash; 0 = free). body/accent/alt are 0xRRGGBB.
  *  style: plain | stripes (diagonal bands of alt) | camo (blocks of alt) | weave (fine carbon weave) | metal (polished) |
- *  glow (accent lines light up) | flow (alt drifts along the body) | holo (colour shifts with the view). lvl is kept at 1. */
+ *  glow (accent lines light up) | flow (alt drifts along the body) | holo (colour shifts with the view) | fade (body runs
+ *  into alt along the barrel) | patina (heat-tempered steel bands) | contour (map lines of alt) | circuit (alt traces, lit
+ *  accent nodes) | marble (alt veins). lvl is kept at 1. */
 export const SKINS = [
   { id: 'stock',   name: 'Stock',   lvl: 1, price: 0,     style: 'plain',   body: 0x2a2e29, accent: 0xff6b1a },
   { id: 'range',   name: 'Range',   lvl: 1, price: 0,     style: 'plain',   body: 0x4a5240, accent: 0xe8d9a0 },
@@ -196,6 +249,11 @@ export const SKINS = [
   { id: 'tiger',   name: 'Tiger',   lvl: 1, price: 6000,  style: 'stripes', body: 0xd9822b, accent: 0xfff1b8, alt: 0x1a1208 },
   { id: 'neon',    name: 'Neon',    lvl: 1, price: 9000,  style: 'glow',    body: 0x0d0f14, accent: 0x39ff88 },
   { id: 'gold',    name: 'Gilded',  lvl: 1, price: 12000, style: 'metal',   body: 0x8a6a1e, accent: 0xfff1b8 },
+  { id: 'dusk',    name: 'Dusk',    lvl: 1, price: 7500,  style: 'fade',    body: 0xff6a3d, accent: 0xffe0b0, alt: 0x4a2a8c },
+  { id: 'temper',  name: 'Temper',  lvl: 1, price: 8000,  style: 'patina',  body: 0x3a4a78, accent: 0xffc46b, alt: 0xb0682c },
+  { id: 'contour', name: 'Contour', lvl: 1, price: 8500,  style: 'contour', body: 0x20302e, accent: 0x8fe0c0, alt: 0x5fa890 },
+  { id: 'circuit', name: 'Circuit', lvl: 1, price: 14000, style: 'circuit', body: 0x0c1814, accent: 0x5cffb0, alt: 0x2f8f63 },
+  { id: 'marble',  name: 'Marble',  lvl: 1, price: 16000, style: 'marble',  body: 0xe6e2da, accent: 0xc8a24a, alt: 0x3a3632 },
   { id: 'magma',   name: 'Magma',   lvl: 1, price: 20000, style: 'flow',    body: 0x1a0d08, accent: 0xff5a1a, alt: 0xffc23a },
   { id: 'prism',   name: 'Prism',   lvl: 1, price: 25000, style: 'holo',    body: 0x1b1e2b, accent: 0xffffff },
 ];

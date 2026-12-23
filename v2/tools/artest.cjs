@@ -148,7 +148,7 @@ function helpers() {
     const tick = () => {
       const t = (performance.now() - w.t0) / 1000, hud = document.getElementById('hud'), title = document.getElementById('endTitle'), cam = document.getElementById('cam'), cs = getComputedStyle(cam);
       w.frames.push({ t, drawn: w.drawn, ending: hud.classList.contains('ending'), hud: getComputedStyle(hud).display !== 'none', word: text('#hudEndT'), wordShown: shown('#hudEnd'),
-        controls: [...document.querySelectorAll('#hud [data-act], #stickZone')].filter((e) => { const r = e.getBoundingClientRect(), c = getComputedStyle(e); return r.width > 1 && c.visibility !== 'hidden' && c.display !== 'none' && +c.opacity > 0.05; }).length,
+        controls: [...document.querySelectorAll('#hud [data-act]')].filter((e) => { const r = e.getBoundingClientRect(), c = getComputedStyle(e); return r.width > 1 && c.visibility !== 'hidden' && c.display !== 'none' && +c.opacity > 0.05; }).length,
         results: !!(title && title.getClientRects().length), ar: document.body.classList.contains('ar'), cam: cs.display !== 'none' && cs.visibility !== 'hidden' && +cs.opacity > 0.5 && cam.videoWidth > 0 && !cam.paused, grey: /grayscale/.test(cs.filter) });
       // 3.4 s at least; where the machine stalls (a frame can take seconds while a screenshot is made on a busy one)
       // until the results have been seen, 12 s at most: the game's clock is the frame's, so a stalled frame opens them late
@@ -300,7 +300,7 @@ const SC = {
     await sleep(300);
     const no = await d.page.evaluate(() => ({ phase: window.__pt.G.phase, world: window.__pt.G.world, toasts: [...document.querySelectorAll('#toasts .sc-toast')].map((t) => t.textContent) }));
     s.check('camera refused: the match starts on the training range', ['countdown', 'play'].includes(no.phase) && no.world === 'sim', no);
-    s.check('...and the toast says the camera was refused and how to allow it, not "open the game on your phone"', no.toasts.some((t) => /Camera access was refused\. Allow the camera for this site/.test(t) && /training range/.test(t)) && !no.toasts.some((t) => /on your phone/.test(t)), no.toasts);
+    s.check('...and the toast says the camera was refused and how to allow it, not "open the game on your phone"', no.toasts.some((t) => /Camera access was refused\. Tap .* and allow Camera/.test(t) && /training range/.test(t)) && !no.toasts.some((t) => /on your phone/.test(t)), no.toasts);
     await s.shot(d.page, 'camera-refused');
     await d.ctx.close(); return s;
   },
@@ -628,7 +628,9 @@ SC.boss = async (browser, base) => {
   const s = scenario('boss'), K = await import(pathToFileURL(path.join(ROOT, 'src/core/const.js')).href), SP = K.SPACES.room, BO = K.BOSSES[0];
   const p = await phonePage(browser, base + '&seed=9', { abs: true, gps: false }), page = p.page;
   // Pro controls: the gadgets are on the screen (the simple screen has none), and this fight is won with them.
-  await page.evaluate(() => { window.__pt.G.cfg.controls = 'pro'; return window.__pt.mods.Flow.practice({ mode: 'horde', world: 'ar', space: 'room', mins: 10 }); });
+  // This machine draws a few frames a second, and an automatic can fire once a frame at most: the fight is fought with a
+  // Brute (few, hard shots), so that it is as long here as on a phone.
+  await page.evaluate(() => { const G = window.__pt.G; G.cfg.controls = 'pro'; G.profile.own = { ...G.profile.own, 'b:brute': true }; G.profile.slots = ['pulse', 'brute']; return window.__pt.mods.Flow.practice({ mode: 'horde', world: 'ar', space: 'room', mins: 10 }); });
   const skip = await page.evaluate(() => window.__pt.mods.Host.skipToWave(5));
   const play = await until(page, () => window.__pt.G.phase === 'play', null, 25000);
   let a = await st(page);
@@ -666,7 +668,7 @@ SC.boss = async (browser, base) => {
       else if (s.energy >= g.turret.cost + (s.hp < 85 ? g.shield.cost : 0) && !G.ents.turrets.some((u) => u.owner === G.meId)) pt.mods.Client.useGadget('turret');
     }, 300);
   });
-  await page.evaluate(() => window.__a.hunt(true));
+  await page.evaluate(() => { window.__pt.mods.Client.swap(1); window.__a.hunt(true); });
   let near = [], fell = false;
   for (let t = 0; t < 600 && !fell; t++) {
     const q = await page.evaluate(() => { const G = window.__pt.G, w = G.ents.wave, v = w && w.boss != null ? G.players.get(w.boss) : null; return { phase: G.phase, down: window.__a.kills.some((k) => k.mine) && !(v && v.alive) && window.__a.says.includes('boss_down'), d: v && v.alive ? Math.hypot(v.rx - G.self.x, v.rz - G.self.z) : -1, hp: v ? v.hp : 0, lives: G.self.lives }; });

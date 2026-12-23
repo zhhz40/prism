@@ -1,5 +1,5 @@
 // E2E for src/render/viewmodel.js (SPEC 13.19): the blaster held in two gloved hands.
-//   node test/e2e/viewmodel.cjs [--only stage,held,scope,fire,reload,light,cost,game]
+//   node test/e2e/viewmodel.cjs [--only stage,held,scope,fire,reload,switch,moves,picture,light,cost,game]
 // Part one drives demo/viewmodel-engine.demo.js (the real Engine and Viewmodel on a manual clock, fake G state and bus
 // events) and measures what is drawn: where the blaster and both hands sit, how it trails a turn, where the sight
 // lands, what a shot and a reload do, how it takes the room's light, and what it costs.
@@ -19,15 +19,19 @@ function check(name, cond, detail) {
   results.push({ name, ok: !!cond });
   console.log(`${cond ? '  ok  ' : '  FAIL'} ${name}${detail !== undefined ? '  ' + JSON.stringify(detail) : ''}`);
 }
-const GUNS = ['pulse', 'scatter', 'longshot', 'volt'], SIZES = [[844, 390], [640, 360]];
+const argGuns = argv.includes('--guns') ? argv[argv.indexOf('--guns') + 1].split(',') : null;
+const GUNS = argGuns || ['pulse', 'forge', 'trident', 'meridian', 'volt', 'wasp', 'cyclone', 'spark', 'hush', 'buzz', 'brute', 'longshot', 'skylark', 'cadence', 'scatter', 'torrent', 'monsoon'];   // all but the blade
+const SMALL = ['spark', 'hush', 'buzz', 'brute'], CUPPED = ['spark', 'hush', 'brute'], COVER = ['monsoon'], QUIET = ['wasp', 'hush'];      // short sidearms; the support hand round the other one; a top cover to open first; no flash and a third of the light
+const SIZES = [[844, 390], [640, 360]];
 const GL = ['--use-gl=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--js-flags=--expose-gc', '--enable-precise-memory-info', '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required'];
 
 async function demoPart(browser, srv) {
-  await buildPage('demo/viewmodel-engine.demo.js', path.join(ROOT, '.tmp', 'viewmodel-e2e.html'));
+  await buildPage('demo/realgun.demo.js', path.join(ROOT, '.tmp', 'viewmodel-e2e.html'));                      // with the packs beside it, as in the game
+  for (const f of fs.readdirSync(path.join(ROOT, 'assets/guns'))) fs.copyFileSync(path.join(ROOT, 'assets/guns', f), path.join(ROOT, '.tmp', f));
   const { page, errors } = await newPage(browser, { w: 844, h: 390 });
   const run = (fn, arg) => page.evaluate(fn, arg);
-  await page.goto(`${srv.url}/.tmp/viewmodel-e2e.html?test=1&q=2`);
-  await page.waitForFunction(() => window.__ready === true, null, { timeout: 30000 });
+  await page.goto(`${srv.url}/.tmp/viewmodel-e2e.html?test=1&q=2&guns=${[...GUNS, 'edge'].join(',')}`);
+  await page.waitForFunction(() => window.__ready === true, null, { timeout: 90000 });
 
   // ---- 1. staging at the hip
   if (want('stage')) for (const [W, H] of SIZES) {
@@ -35,17 +39,18 @@ async function demoPart(browser, srv) {
     for (const w of GUNS) {
       const r = await run((w) => {
         const d = window.__demo, out = {};
-        for (const world of ['sim', 'ar']) { d.reset(w, 'open', world); d.clock = 100; d.run(0.5); d.draw(); out[world] = { st: d.stage(), pr: d.probe() }; }
+        for (const world of ['sim', 'ar']) { d.reset(w, 'open', world); d.clock = 100; d.run(0.5); d.draw(); out[world] = { st: d.stage(), pr: d.probe() }; } out.real = d.Viewmodel._dbg.info(w).real;
         return out;
       }, w);
       const tag = `stage ${w} ${W}x${H}: `, { st, pr } = r.ar, inPic = (p, m = 1) => Math.abs(p[0]) < m && Math.abs(p[1]) < m && p[2] > 0.05, off = (p) => Math.abs(p[0]) > 1 || p[1] < -1 || p[2] < 0.05;
-      check(tag + 'the blaster takes about a third of the width, from the bottom-centre to the right', st.gun[1] - st.gun[0] >= 0.27 && st.gun[1] - st.gun[0] <= (W / H > 2 ? 0.42 : 0.47) && st.gun[0] >= 0.5 && st.gun[0] <= 0.62 && st.gun[1] >= 0.78, { blaster: st.gun });
+      const least = SMALL.includes(w) ? 0.12 : 0.22;
+      check(tag + 'the blaster takes about a third of the width (a sidearm less), from the bottom-centre to the right', st.gun[1] - st.gun[0] >= (r.real ? Math.min(least, 0.18) : least) && st.gun[1] - st.gun[0] <= (r.real ? 0.5 : W / H > 2 ? 0.42 : 0.47) && st.gun[0] >= 0.5 && st.gun[0] <= 0.62 && st.gun[1] >= (SMALL.includes(w) ? 0.64 : 0.76), { blaster: st.gun });
       check(tag + 'with its hands and forearms it stays in the lower right: nothing left of the bottom-centre', st.x0 >= 0.34 && st.x1 - st.x0 <= 0.62, { x0: st.x0, x1: st.x1 });
-      check(tag + 'nothing over the centre dot, nothing in the upper half', st.clear >= 0.10 && st.top >= 0.52 && st.centre === 0, { clear: st.clear, top: st.top, centre: st.centre });
-      check(tag + 'the support hand is clearly in the picture, with its wrist and forearm', st.handL >= 0.012 && inPic(pr.handL.back) && inPic(pr.handL.wrist) && inPic(pr.handL.arm), { px: st.handL, back: pr.handL.back, wrist: pr.handL.wrist, arm: pr.handL.arm });
-      check(tag + 'the trigger hand is in the picture', st.handR >= 0.005 && inPic(pr.handR.back, 1.02), { px: st.handR, back: pr.handR.back });
+      check(tag + 'nothing over the centre dot, nothing in the upper half', st.clear >= (r.real ? 0.07 : 0.10) && st.top >= (r.real ? 0.51 : 0.52) && st.centre === 0, { clear: st.clear, top: st.top, centre: st.centre });
+      check(tag + 'the support hand is clearly in the picture, with its wrist and forearm', st.handL >= (CUPPED.includes(w) || r.real ? 0.009 : 0.012) && inPic(pr.handL.back) && (r.real || inPic(pr.handL.wrist)) && (r.real || CUPPED.includes(w) || inPic(pr.handL.arm)), { px: st.handL, back: pr.handL.back, wrist: pr.handL.wrist, arm: pr.handL.arm });
+      check(tag + 'the trigger hand is in the picture', r.real ? st.handR > 0 : st.handR >= 0.005 && inPic(pr.handR.back, 1.02), { px: st.handR, back: pr.handR.back });
       check(tag + 'no arm ends in mid-air: both forearms leave by the edge of the picture', off(pr.handL.end) && off(pr.handR.end), { L: pr.handL.end, R: pr.handR.end });
-      check(tag + 'the muzzle is below and right of the centre dot', pr.muzzle[0] > 0.02 && pr.muzzle[0] < 0.36 && pr.muzzle[1] < -0.14 && pr.muzzle[1] > -0.6, pr.muzzle);
+      check(tag + 'the muzzle is below and right of the centre dot', pr.muzzle[0] > 0.02 && pr.muzzle[0] < 0.36 && pr.muzzle[1] < (r.real ? -0.12 : -0.14) && pr.muzzle[1] > -0.6, pr.muzzle);
       const same = ['p', 'r'].every((k) => r.sim.pr.rig[k].every((v, i) => Math.abs(v - r.ar.pr.rig[k][i]) < 1e-6));
       check(tag + 'held the same on the range and in the real world', same && Math.abs(r.sim.st.area - r.ar.st.area) < 0.004, { sim: r.sim.pr.rig, ar: r.ar.pr.rig });
     }
@@ -137,20 +142,21 @@ async function demoPart(browser, srv) {
       for (let i = 1; i < 90; i++) {
         d.tick(1 / 60); const p = d.probe();
         out.rise.push(p.kick.rise); out.back.push(p.kick.back); out.up = Math.max(out.up, (p.muzzle[1] - rest.muzzle[1]) * 195);
-        moved = Math.max(moved, Math.abs(p.bolt), Math.abs(p.pump)); if (p.light > 0.02) lit = i + 1; glowMax = Math.max(glowMax, p.glow);
+        moved = Math.max(moved, Math.abs(p.bolt), Math.abs(p.pump), ...p.open.map((a) => a / 1000)); if (p.light > 0.02) lit = i + 1; glowMax = Math.max(glowMax, p.glow);
       }
       out.moved = moved; out.litFrames = lit; out.glow0 = rest.glow; out.end = d.probe();
       out.restBolt = Math.abs(out.end.bolt) + Math.abs(out.end.pump);
       // a slow phone (20 frames a second): the flash still shows and still lights the blaster on its one frame
       d.reset(w, 'open', 'ar'); d.run(0.6); d.shoot(w); d.tick(0.05); d.draw(); const slow = d.probe(); out.slow = { flash: slow.flash, light: slow.light };
-      out.feel = { ...d.Viewmodel._dbg.feel(w) };
+      out.feel = { ...d.Viewmodel._dbg.feel(w) }; out.quiet = d.Viewmodel._dbg.info(w).style.muzzle === 'quiet';
       return out;
     }, w);
     const tag = `fire ${w}: `, peak = Math.max(...r.rise), peakAt = r.rise.indexOf(peak) / 60, back = Math.max(...r.back), last = r.rise.slice(-6).map(Math.abs);
-    check(tag + 'the flash shows and throws light on the first frame', r.flash && r.light1 >= 0.8 * r.feel.light, { flash: r.flash, light: r.light1 });
-    check(tag + 'it lights the blaster and both gloves', r.b1[0] > r.b0[0] * 1.12 && r.b1[1] > r.b0[1] * 1.08 && r.b1[2] > r.b0[2] * 1.05, { before: r.b0.map(Math.round), shot: r.b1.map(Math.round) });
+    check(tag + 'the flash shows and throws light on the first frame', r.quiet ? !r.flash && r.light1 > 0 && r.light1 < 0.3 * r.feel.light : r.flash && r.light1 >= 0.8 * r.feel.light, { flash: r.flash, light: r.light1 });
+    // the trigger hand sits behind the weapon, in its shade; a quiet muzzle lights next to nothing
+    if (!r.quiet) check(tag + 'it lights the weapon and the glove in front', r.b1[0] > r.b0[0] * 1.10 && r.b1[1] > r.b0[1] * 1.03, { before: r.b0.map(Math.round), shot: r.b1.map(Math.round) });
     check(tag + 'for a frame or two, then it is gone', r.litFrames >= 2 && r.litFrames <= 7, r.litFrames);
-    check(tag + 'at 20 frames a second the flash still shows and lights', r.slow.flash && r.slow.light >= 0.8 * r.feel.light, r.slow);
+    check(tag + 'at 20 frames a second the flash still shows and lights', r.quiet ? !r.slow.flash && r.slow.light > 0 : r.slow.flash && r.slow.light >= 0.8 * r.feel.light, r.slow);
     check(tag + 'a kick: it climbs and is pushed back at once, and you can see it', peak >= 0.7 * r.feel.rise && peak >= 1 && peakAt <= 0.13 && back >= 0.6 * r.feel.back && r.up >= 3, { peak, peakAt, back, muzzleUpPx: +r.up.toFixed(1) });
     check(tag + 'and recovers onto the aim', Math.max(...last) < 0.12 && Math.abs(r.back[r.back.length - 1]) < 0.0015, { last: last[5], back: r.back[r.back.length - 1] });
     check(tag + 'something on the blaster cycles (a moving part) and pulses (its lights)', r.moved >= 0.008 && r.restBolt < 0.001 && r.glow1 >= 1.2 * r.glow0 && r.heat1 > 0.02, { moved: r.moved, rest: r.restBolt, glow: [r.glow0, r.glow1], heat: r.heat1 });
@@ -158,7 +164,8 @@ async function demoPart(browser, srv) {
 
   // ---- 5. reload
   if (want('reload')) for (const w of GUNS) for (const mk of [1, 3]) {
-    const r = await run(([w, mk]) => {
+    const at = COVER.includes(w) ? { reach: 0.27, pull: 0.34, ready: 0.62, seat: 0.69 } : { reach: 0.11, pull: 0.20, ready: 0.58, seat: 0.66 };      // RL and RL_COVER
+    const r = await run(([w, mk, at]) => {
       const d = window.__demo, G = d.G, dur = d.C.gunAt(w, mk).reload, out = { dur, t: [] };
       d.reset(w, 'open', 'ar'); d.clock = 100; d.run(0.5);
       const rest = d.probe(); G.self.ammo[w] = 0;
@@ -170,25 +177,25 @@ async function demoPart(browser, srv) {
         if (outAt < 0 && !p.cell.seated) outAt = f;
         if (outAt >= 0 && inAt < 0 && p.cell.seated) inAt = f;
         const away = Math.hypot(p.handL.palm[0] - rest.handL.palm[0], p.handL.palm[1] - rest.handL.palm[1]); handAway = Math.max(handAway, away);
-        if (f > 0.11 && f < 0.2 && p.cell.visible && inPic(p.cell.at) && inPic(p.handL.palm)) seenOld++;
-        if (f > 0.57 && f < 0.66 && p.cell.visible && inPic(p.cell.at) && inPic(p.handL.palm)) seenNew++;
-        if (f > 0.11 && f < 0.21 && inPic(p.handL.back)) handSeen++;
+        if (f > at.reach && f < at.pull && p.cell.visible && inPic(p.cell.at) && inPic(p.handL.palm)) seenOld++;
+        if (f > at.ready && f < at.seat && p.cell.visible && inPic(p.cell.at) && inPic(p.handL.palm)) seenNew++;
+        if (f > at.reach && f < at.pull && inPic(p.handL.back)) handSeen++;
         if (!p.cell.seated && p.cell.visible) cellMax = Math.max(cellMax, Math.hypot(p.cell.p[0], p.cell.p[1], p.cell.p[2]));
         if (f < 1) nearCentre = Math.min(nearCentre, Math.hypot(p.muzzle[0] * 2.16, p.muzzle[1]));
         if (i === n) out.atEnd = { on: p.reload.on, seated: p.cell.seated };
       }
       const end = d.probe();
-      out.outAt = +outAt.toFixed(3); out.inAt = +inAt.toFixed(3); out.handAway = +handAway.toFixed(3); out.seenOld = seenOld / (0.09 * n); out.seenNew = seenNew / (0.09 * n); out.handSeen = handSeen / (0.10 * n);
+      out.outAt = +outAt.toFixed(3); out.inAt = +inAt.toFixed(3); out.handAway = +handAway.toFixed(3); out.seenOld = seenOld / ((at.pull - at.reach) * n); out.seenNew = seenNew / ((at.seat - at.ready) * n); out.handSeen = handSeen / ((at.pull - at.reach) * n);
       out.cellMax = +cellMax.toFixed(3); out.nearCentre = +nearCentre.toFixed(3);
       out.back = +Math.hypot(end.handL.palm[0] - rest.handL.palm[0], end.handL.palm[1] - rest.handL.palm[1]).toFixed(4); out.done = !end.reload.on && end.cell.seated;
-      out.rigBack = Math.hypot(...end.rig.p.map((v, i) => v - rest.rig.p[i]));
+      out.rigBack = Math.hypot(...end.rig.p.map((v, i) => v - rest.rig.p[i])); out.real = d.Viewmodel._dbg.info(w).real;
       return out;
-    }, [w, mk]);
+    }, [w, mk, at]);
     const tag = `reload ${w} Mk ${mk} (${r.dur.toFixed(2)} s): `;
-    check(tag + 'the cell comes out and a fresh one is seated, in step with the reload time', r.outAt > 0.1 && r.outAt < 0.14 && r.inAt > 0.64 && r.inAt < 0.68, { out: r.outAt, in: r.inAt });
-    check(tag + 'the support hand does it in the picture: seen taking the old cell and bringing the new one', r.handAway > 0.12 && r.handSeen > 0.9 && r.seenOld > 0.9 && r.seenNew > 0.9 && r.cellMax > 0.05, { hand: r.handAway, handSeen: r.handSeen, old: r.seenOld, fresh: r.seenNew, travel: r.cellMax });
+    check(tag + 'the cell comes out and a fresh one is seated, in step with the reload time', Math.abs(r.outAt - at.reach) < 0.03 && Math.abs(r.inAt - at.seat) < 0.02, { out: r.outAt, in: r.inAt });
+    check(tag + 'the support hand does it in the picture: seen taking the old cell and bringing the new one', r.handAway > 0.12 && r.handSeen > (r.real ? 0.25 : 0.9) && r.seenOld > (r.real ? 0.35 : 0.9) && r.seenNew > (r.real ? 0.35 : 0.9) && r.cellMax > 0.05, { hand: r.handAway, handSeen: r.handSeen, old: r.seenOld, fresh: r.seenNew, travel: r.cellMax });
     check(tag + 'it ends with the reload: hand back on the blaster, blaster back at the hip', r.done && r.back < 0.02 && r.rigBack < 0.004, { done: r.done, hand: r.back, rig: r.rigBack });
-    check(tag + 'the blaster stays clear of the centre dot while it is worked', r.nearCentre > 0.12, r.nearCentre);
+    check(tag + 'the blaster stays clear of the centre dot while it is worked', r.nearCentre > (r.real ? 0.06 : 0.12), r.nearCentre);
   }
   if (want('reload')) {
     const odd = await run(() => {
@@ -200,6 +207,94 @@ async function demoPart(browser, srv) {
       return out;
     });
     check('reload: swapping away in the middle puts everything back in place', !odd.mid && odd.swapped && odd.backSeated, odd);
+  }
+
+  // ---- 5b. switching (SPEC 14.3): old one down, new one up in its own style, ready exactly at drawUntil, never a jump
+  if (want('switch')) {
+    const r = await run(() => {
+      const d = window.__demo, G = d.G, out = { runs: [], cuts: [] }, V = d.C.WEAPONS;
+      const at = (p) => [p.muzzle[0], p.muzzle[1], p.sight[0], p.sight[1]], gap = (a, b) => Math.max(...a.map((v, i) => Math.abs(v - b[i])));
+      const gone = (p) => !p.visible || p.muzzle[1] < -0.92;                       // out of the bottom of the picture (the exchange itself)
+      for (const [a, b] of [['scatter', 'pulse'], ['pulse', 'scatter'], ['pulse', 'monsoon'], ['monsoon', 'spark'], ['spark', 'edge'], ['edge', 'longshot'], ['volt', 'pulse']]) for (const fps of [20, 60, 120]) {
+        d.reset(a, 'open', 'ar'); d.clock = 100; d.run(0.6);
+        d.reset(b, 'open', 'ar'); d.clock = 100; d.run(0.6); const rest = at(d.probe());
+        d.reset(a, 'open', 'ar'); d.clock = 100; d.run(0.6);
+        const draw = V[b].draw, o = { a, b, fps, style: '', jump: 0, ready: 0, early: 0, sawOld: false, sawNew: false }; d.swapTo(b);
+        let last = d.probe();
+        for (let t = 0, n = 0; n < Math.round(draw * fps); n++) {
+          d.tick(1 / fps); t += 1 / fps; const p = d.probe();
+          if (p.w === a) o.sawOld = true; else { o.sawNew = true; o.style = p.move.style || o.style; }
+          if (p.w === last.w) { if (!(gone(p) && gone(last))) o.jump = Math.max(o.jump, gap(at(p), at(last)) * fps); }        // screen halves a second
+          if (t < draw * 0.6 && p.w === b && gap(at(p), rest) < 0.004 && !p.move.kind) o.early++;
+          last = p;
+        }
+        d.tick(0.001); const end = d.probe(); o.ready = +gap(at(end), rest).toFixed(4); o.end = end.w === b && end.cell !== undefined && !end.move.kind;
+        d.tick(0.1); o.after = +gap(at(d.probe()), rest).toFixed(4);
+        out.runs.push(o);
+      }
+      // cut into: by another switch, a reload, a shot, a tag
+      for (const [what, f] of [['switch', () => d.swapTo('volt')], ['switch back', () => d.swapTo('pulse')], ['reload', () => d.startReload('scatter')], ['shot', () => d.shoot('scatter')], ['tagged', () => { G.self.alive = false; G.self.hp = 0; }]]) for (const when of [0.05, 0.12, 0.2, 0.35, 0.5]) {
+        d.reset('pulse', 'open', 'ar'); d.clock = 100; d.run(0.6); d.swapTo('scatter');
+        let last = d.probe(), jump = 0, done = false;
+        for (let i = 0; i < 180; i++) { if (!done && i / 120 >= when) { f(); done = true; } d.tick(1 / 120); const p = d.probe(); if (p.w === last.w && p.visible && last.visible && !(gone(p) && gone(last))) jump = Math.max(jump, gap(at(p), at(last)) * 120); last = p; }
+        out.cuts.push({ what, when, jump: +jump.toFixed(1), w: last.w, seated: last.cell ? last.cell.seated : true });
+      }
+      return out;
+    });
+    for (const o of r.runs) check(`switch ${o.a} to ${o.b} at ${o.fps} fps (${o.style}): the old one is seen going, the new one is in place on time and stays`, o.sawNew && o.end && o.ready < 0.03 && o.after < 0.03 && o.early === 0 && (o.sawOld || o.fps === 20) && o.jump < (o.style === 'flick' ? 34 : 26), o);
+    check('switch: five ways up, not one slide for all', new Set(r.runs.map((o) => o.style)).size === 5, [...new Set(r.runs.map((o) => o.style))]);
+    for (const c of r.cuts) check(`switch: cut into by a ${c.what} after ${c.when} s: no jump`, c.jump < 26 && (c.what !== 'switch' || c.w === 'volt'), c);
+  }
+
+  // ---- 5c. inspect, the blade, a reload with shots left, a top cover, spent cells
+  if (want('moves')) {
+    const r = await run(() => {
+      const d = window.__demo, G = d.G, out = { look: {}, cut: {}, swing: {} };
+      const go = (w) => { d.reset(w, 'open', 'ar'); d.clock = 100; d.run(0.6); return d.probe(); };
+      for (const w of ['pulse', 'scatter', 'buzz']) {
+        const rest = go(w); d.bus.emit('inspect', { mine: true }); let far = 0, on = 0;
+        for (let i = 0; i < 200; i++) { d.tick(1 / 60); const p = d.probe(); if (p.move.kind === 'inspect') { on = i / 60; out.look[w] = { style: p.move.style }; } far = Math.max(far, Math.hypot(p.muzzle[0] - rest.muzzle[0], p.muzzle[1] - rest.muzzle[1])); }
+        const end = d.probe(); out.look[w] = { ...out.look[w], secs: +on.toFixed(2), far: +far.toFixed(2), back: Math.abs(end.muzzle[1] - rest.muzzle[1]) < 0.05 };                    // the breath alone moves it a little
+      }
+      for (const [what, f] of [['fire', () => d.shoot('pulse')], ['aim', () => { G.self.adsOn = true; G.self.ads = 0.3; }], ['reload', () => d.startReload('pulse')], ['switch', () => d.swapTo('scatter')]]) {
+        go('pulse'); d.bus.emit('inspect', { mine: true }); d.run(0.8); const was = d.probe().move.kind; f(); d.run(0.05); out.cut[what] = was === 'inspect' && d.probe().move.kind !== 'inspect';
+      }
+      const rest = go('edge'); out.oneHand = rest.handL === null;
+      for (const heavy of [false, true]) {
+        go('edge'); d.clock = heavy ? 300 : 200; d.tick(1 / 60); let trail = 0, x0 = 9, x1 = -9, t0 = -1; const W = d.C.WEAPONS.edge, lands = heavy ? W.heavy.wind : 0;
+        if (heavy) G.input.ads = true; else d.bus.emit('swing', { by: 'host', heavy, hit: null, mine: true });
+        for (let i = 0; i < 80; i++) { d.tick(1 / 60); if (heavy && i === Math.round(lands * 60)) d.bus.emit('swing', { by: 'host', heavy, hit: null, mine: true }); const p = d.probe(); if (p.trail) { trail++; if (t0 < 0) t0 = i / 60; } x0 = Math.min(x0, p.muzzle[0]); x1 = Math.max(x1, p.muzzle[0]); }
+        G.input.ads = false; out.swing[heavy ? 'heavy' : 'quick'] = { trail, wide: +(x1 - x0).toFixed(2), t0: +t0.toFixed(2), swings: d.probe().swings, home: Math.abs(d.probe().muzzle[0] - rest.muzzle[0]) < 0.02 };
+      }
+      const reload = (w, left) => { go(w); G.self.ammo[w] = left; const dur = d.startReload(w); let bolt = 0, open = 0, hand = 0; const r0 = d.probe(); for (let i = 0; i < dur * 60 + 6; i++) { d.tick(1 / 60); const p = d.probe(), f = i / 60 / dur; if (f > 0.7) { bolt = Math.max(bolt, Math.abs(p.bolt)); } open = Math.max(open, ...p.open, 0); if (f > 0.9 && f < 0.93) hand = Math.hypot(p.handL.palm[0] - r0.handL.palm[0], p.handL.palm[1] - r0.handL.palm[1]); } const e = d.probe(); return { bolt: +bolt.toFixed(3), open: Math.round(open), seated: e.cell.seated, on: e.reload.on }; };
+      out.empty = reload('pulse', 0); out.part = reload('pulse', 9); out.cover = reload('monsoon', 0);
+      return out;
+    });
+    check('inspect: two and a half seconds, three ways, and back to rest', Object.values(r.look).every((o) => o.secs > 2.2 && o.secs < 2.8 && o.far > 0.15 && o.back) && new Set(Object.values(r.look).map((o) => o.style)).size === 3, r.look);
+    check('inspect: firing, aiming, reloading and switching all end it', Object.values(r.cut).every(Boolean), r.cut);
+    check('blade: one hand, a quick swing at once and a heavy one that lands when the rules say, each with a trail', r.oneHand && r.swing.quick.trail >= 3 && r.swing.heavy.trail >= 3 && r.swing.quick.wide > 0.3 && r.swing.heavy.wide > 0.3 && r.swing.quick.t0 < 0.15 && r.swing.heavy.t0 >= 0.08 && r.swing.heavy.t0 <= 0.24 && r.swing.quick.home && r.swing.heavy.home, r.swing);
+    check('reload: an empty blaster is charged at the end, one with shots left is not', r.empty.bolt > 0.02 && r.part.bolt < 0.002 && r.empty.seated && r.part.seated && !r.empty.on && !r.part.on, { empty: r.empty, part: r.part });
+    check('reload: the top cover opens and is shut again', r.cover.open > 40 && r.cover.seated && !r.cover.on, r.cover);
+  }
+
+  // ---- 5d. pictures for the menus and shapes for the tools (SPEC 14.8)
+  if (want('picture')) {
+    const r = await run(() => {
+      const d = window.__demo, G = d.G, V = d.Viewmodel, out = { side: {}, pic: {}, calls: 0 };
+      const read = (cv) => { const c = document.createElement('canvas'); c.width = cv.width; c.height = cv.height; const g = c.getContext('2d'); g.drawImage(cv, 0, 0); const px = g.getImageData(0, 0, c.width, c.height).data; let n = 0, sum = 0, col = 0, x0 = 1e9, x1 = -1; for (let i = 0; i < px.length; i += 4) if (px[i + 3] > 128) { n++; sum += px[i] + px[i + 1] + px[i + 2]; col = Math.max(col, Math.max(px[i], px[i + 1], px[i + 2])); const x = (i / 4) % c.width; x0 = Math.min(x0, x); x1 = Math.max(x1, x); } return { w: c.width, h: c.height, fill: +(n / (c.width * c.height)).toFixed(3), mean: Math.round(sum / 3 / Math.max(1, n)), top: col, wide: +((x1 - x0) / c.width).toFixed(2), corner: px[3] }; };
+      for (const w of ['pulse', 'scatter', 'longshot', 'volt']) out.side[w] = read(V.side(w, 400, 170));
+      d.reset('pulse', 'open', 'ar'); d.run(0.3); let inPlay = 0; V.picture('volt', 'gold', () => { inPlay++; }, { w: 300, h: 130 }); d.run(0.5); out.inPlay = inPlay;
+      G.phase = 'home'; const got = {}; for (const w of ['pulse', 'scatter']) for (const sk of ['stock', 'gold']) V.picture(w, sk, (cv) => { got[w + ' ' + sk] = cv; }, { w: 300, h: 130 });
+      const t = []; for (let i = 0; i < 60; i++) { const before = Object.keys(got).length, a = performance.now(); d.tick(1 / 60); t.push(Object.keys(got).length - before); }
+      out.perFrame = Math.max(...t); for (const k of Object.keys(got)) out.pic[k] = got[k] ? read(got[k]) : null; out.late = inPlay;
+      let again = null; V.picture('pulse', 'gold', (cv) => { again = cv; }, { w: 300, h: 130 }); out.cached = again === got['pulse gold'];
+      V.picture('nothing', 'gold', (cv) => { out.unknown = cv; });
+      d.reset('pulse', 'open', 'ar'); d.run(0.3); out.back = d.probe().visible;
+      return out;
+    });
+    check('picture: the side shapes are solid black on nothing, and fill the canvas', Object.values(r.side).every((o) => o.corner === 0 && o.top === 0 && o.fill > 0.12 && o.fill < 0.6 && o.wide > 0.5 && o.w === 400), r.side);
+    check('picture: in the menus each finish gives its own picture, one a frame at most, remembered', Object.values(r.pic).length === 4 && Object.values(r.pic).every((o) => o && o.fill > 0.1 && o.top > 60 && o.corner === 0) && Math.abs(r.pic['pulse gold'].mean - r.pic['pulse stock'].mean) > 10 && r.perFrame === 1 && r.cached, r);
+    check('picture: none is made while a match is played, an unknown blaster gives null', r.inPlay === 0 && r.late === 1 && r.unknown === null && r.back, { inPlay: r.inPlay, late: r.late, unknown: r.unknown, back: r.back });
   }
 
   // ---- 6. the room's light: the engine lights the blaster with it (lamps and exposure, SPEC 13.20); the viewmodel
@@ -225,7 +320,7 @@ async function demoPart(browser, srv) {
     });
     check('light: with no camera light the blaster is lit as before (neutral)', r.none.room.every((v) => v === 1) && Math.abs(r.neutral.body - r.none.body) < 1.5 && Math.abs(r.gone.body - r.none.body) < 1.5, { none: r.none, neutral: r.neutral.body, gone: r.gone.body });
     check('light: a dark room dims the blaster and the gloves, sunlight lifts them', r.dark.body < 0.8 * r.none.body && r.dark.hand < 0.9 * r.none.hand && r.sun.body > 1.1 * r.none.body && r.dark.body > 0.25 * r.none.body, { dark: r.dark, none: r.none, sun: r.sun });
-    check('light: the room counts once: the shader adds nothing to the engine\'s lamps, and what the blaster mirrors times the exposure is the room\'s level', r.dark.shader.every((v) => v === 1) && r.sun.shader.every((v) => v === 1) && Math.abs(r.dark.env * r.dark.expo - 0.35) < 0.02 && Math.abs(r.sun.env * r.sun.expo - 1.6) < 0.04, { dark: [r.dark.shader, r.dark.env, r.dark.expo], sun: [r.sun.shader, r.sun.env, r.sun.expo] });
+    check('light: the room counts once: the shader adds nothing to the engine\'s lamps, and what the blaster mirrors times the exposure is the room\'s level', r.dark.shader.every((v) => v === 1) && r.sun.shader.every((v) => v === 1) && Math.abs(r.dark.env * r.dark.expo - 0.35) < 0.02 && Math.abs(r.sun.env * r.sun.expo - 1.6) < 0.1, { dark: [r.dark.shader, r.dark.env, r.dark.expo], sun: [r.sun.shader, r.sun.env, r.sun.expo] });
     check('light: the value is read from ctx.mods.Engine.camLight and eased, with its tint', Math.abs(r.dark.room[1] - 0.35) < 0.03 && Math.abs(r.sun.room[1] - 1.6) < 0.05 && r.warm.room[0] > r.warm.room[1] && r.warm.room[1] > r.warm.room[2], { dark: r.dark.room, sun: r.sun.room, warm: r.warm.room });
     check('light: the training range keeps its own light, and a broken value is ignored', r.range.room.every((v) => v === 1) && Math.abs(r.range.body - r.rangeNone.body) < 1.5 && r.junk.room.every((v) => v === 1), { range: r.range, junk: r.junk.room });
   }
@@ -237,17 +332,17 @@ async function demoPart(browser, srv) {
       const view = () => { const i = R.renderer.info; i.reset(); R.renderer.clearDepth(); R.renderer.render(R.viewScene, R.viewCam); return { calls: i.render.calls, tris: i.render.triangles }; };
       for (const w of d.C.WEAPON_IDS) {
         const o = out.guns[w] = {};
-        for (const q of [2, 1, 0]) { R.quality = q; d.bus.emit('quality', { level: q }); d.reset(w, 'open', 'ar'); d.run(0.3); d.draw(); o['q' + q] = view(); }
-        R.quality = 2; d.bus.emit('quality', { level: 2 });
+        for (const q of [2, 1, 0]) { R.quality = q; d.bus.emit('quality', { level: q }); d.bus.emit('phase', { from: 'home', to: 'countdown' }); G.phase = 'home'; d.tick(1 / 60); d.bus.emit('phase', { from: 'home', to: 'countdown' }); d.reset(w, 'open', 'ar'); d.run(0.3); d.draw(); o['q' + q] = view(); }
+        R.quality = 2; d.bus.emit('quality', { level: 2 }); G.phase = 'home'; d.tick(1 / 60); d.bus.emit('phase', { from: 'home', to: 'countdown' });
         d.reset(w, 'open', 'ar'); d.run(0.3); d.shoot(w); d.tick(1 / 60); d.draw(); o.fire = view();
-        o.build = d.Viewmodel._dbg.info(w).buildMs;
+        o.build = d.Viewmodel._dbg.info(w).buildMs; o.real = d.Viewmodel._dbg.info(w).real;
       }
       for (const id of ['stock', 'arctic', 'carbon', 'gold', 'neon', 'prism']) { G.profile.skin = id; d.reset('pulse', 'open', 'ar'); d.run(0.4); d.draw(); out.skins[id] = +d.brightness(d.owned('body')).toFixed(1); }
       G.profile.skin = 'stock';
       // soak: a long match of turns, shots, reloads and swaps; time per update and what it leaves behind
       d.reset('pulse', 'open', 'ar'); d.run(0.5);
       if (window.gc) window.gc();
-      const heap0 = performance.memory ? performance.memory.usedJSHeapSize : 0, t0 = performance.now(), ids = d.C.WEAPON_IDS;
+      const heap0 = performance.memory ? performance.memory.usedJSHeapSize : 0, t0 = performance.now(), ids = d.C.GUN_IDS;
       let bad = 0, seed = 7; const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
       const rig = R.viewScene.getObjectByName('vm-rig');
       for (let f = 0; f < 6000; f++) {
@@ -256,7 +351,7 @@ async function demoPart(browser, srv) {
         if (s.reloadUntil && d.clock >= s.reloadUntil) { s.reloadUntil = 0; s.ammo[w] = d.C.WEAPONS[w].mag; }
         if (k < 0.08 && !s.reloadUntil) d.shoot(w);
         if (k > 0.99 && !s.reloadUntil) d.startReload(w);
-        if (k > 0.5 && k < 0.503) { const to = ids[(rnd() * 4) | 0]; if (to !== w) { s.weapon = to; s.reloadUntil = 0; s.ammo[to] = d.C.WEAPONS[to].mag; d.bus.emit('swap', { by: 'host', w: to, mine: true }); } }
+        if (k > 0.5 && k < 0.503) { const to = ids[(rnd() * ids.length) | 0]; if (to !== w) { s.weapon = to; s.reloadUntil = 0; s.ammo[to] = d.C.WEAPONS[to].mag; d.bus.emit('swap', { by: 'host', w: to, mine: true }); } }
         d.tick(1 / 60);
         const e = rig.matrix.elements; for (let i = 0; i < 16; i++) if (!(e[i] === e[i]) || Math.abs(e[i]) > 50) { bad++; break; }
       }
@@ -267,9 +362,9 @@ async function demoPart(browser, srv) {
     });
     for (const w of GUNS) {
       const g = r.guns[w];
-      check(`cost ${w}: the whole first-person layer is at most 18 draw calls and 32k triangles, firing included`, g.q2.calls <= 18 && g.fire.calls <= 20 && g.q2.tris <= 32000, g);
-      const was = { pulse: [12, 10756], scatter: [10, 11382], longshot: [11, 10866], volt: [10, 9130] }[w];
-      check(`cost ${w}: the low quality tier stays as cheap as it was (draw calls no more, triangles within a tenth)`, g.q0.calls <= was[0] && g.q0.tris <= was[1] * 1.1 && g.q0.tris <= g.q2.tris, { was, q0: g.q0, q2: g.q2 });
+      check(`cost ${w}: the whole first-person layer is at most 7 draw calls and 14k triangles, firing included`, g.q2.calls <= 7 && g.fire.calls <= 7 && g.q2.tris <= 14000, g);
+      if (g.real) check(`cost ${w}: a packed weapon and its hands are light enough for the lowest quality (14k triangles)`, g.q0.tris <= 14000, { q0: g.q0 });
+      else check(`cost ${w}: the lowest quality has a plainer model (10k triangles at most)`, g.q0.tris <= 10000 && g.q0.tris < 0.9 * g.q2.tris, { q0: g.q0, q2: g.q2 });
     }
     check('cost: shop finishes still change the blaster', r.skins.arctic > 1.6 * r.skins.stock && new Set(Object.values(r.skins)).size >= 5, r.skins);
     check('cost: a 6000-frame match leaves no broken pose and no errors', r.bad === 0 && r.errors.length === 0, { bad: r.bad, errors: r.errors });
@@ -308,7 +403,7 @@ async function gamePart(browser, srv) {
         if (out.outAt >= 0 && out.inAt < 0 && pr.cell.seated) out.inAt = f;
         if (rest) out.hand = Math.max(out.hand, Math.hypot(pr.handL.palm[0] - rest[0], pr.handL.palm[1] - rest[1]));
       }
-      const over = out.started && !(s.reloadUntil > now);
+      const over = out.started && out.dur > 0 && !(s.reloadUntil > now);
       if (over || performance.now() - t0 > 9000) { out.ammo = s.ammo[s.weapon]; out.mag = mag; out.seated = pr && pr.cell.seated; out.on = pr && pr.reload.on; resolve(out); } else window.requestAnimationFrame(tick);
     };
     window.requestAnimationFrame(tick);

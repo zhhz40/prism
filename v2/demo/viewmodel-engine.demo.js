@@ -17,7 +17,7 @@ import { Viewmodel } from '../src/render/viewmodel.js';
 const $ = (id) => document.getElementById(id);
 const query = new URLSearchParams(window.location.search);
 const dom = { stage: $('stage'), gl: $('gl'), hud: $('hud'), screens: $('screens'), cam: $('cam'), toasts: $('toasts') };
-G.test = true; G.cfg = { ...DEFAULT_CFG }; G.profile = { cfg: G.cfg, slots: C.DEFAULT_SLOTS.slice(), skin: query.get('skin') || 'stock' };
+G.test = true; G.cfg = { ...DEFAULT_CFG, ...(query.get('lefty') ? { lefty: true } : {}) }; G.profile = { cfg: G.cfg, slots: C.DEFAULT_SLOTS.slice(), skin: query.get('skin') || 'stock' };
 resetSelf(); G.meId = 'host'; G.phase = 'play'; G.world = 'sim';
 if (query.get('arm')) Viewmodel._dbg.holdArm = query.get('arm').split('_').map(Number);
 const mods = { Engine, Arena3D, Fx, Viewmodel };
@@ -55,7 +55,7 @@ function reset(w, spot, world) {
     document.body.style.background = query.get('bg') === 'room' ? '#000 url(/.tmp/clips/room.jpg) center / cover no-repeat' : 'linear-gradient(115deg,#d9d2c4 0%,#9fb6c8 45%,#7c8f6a 100%)';
     dom.cam.style.background = 'transparent';
   }
-  resetSelf([w, other]);
+  resetSelf([w, other]); G.self.weapon = w; G.input.ads = false;
   Object.assign(G.self, { x: p[0], z: p[1], yaw: p[2], pitch: p[3] });
   G.phase = 'play'; G.paused = false;
   bus.emit('spawn', { id: 'host', x: G.self.x, z: G.self.z, yaw: G.self.yaw, me: true });
@@ -67,12 +67,25 @@ function shoot(w) {
   s.ammo[w] = Math.max(0, s.ammo[w] - 1);
   for (let i = 0; i < n; i++) bus.emit('shot', { by: 'host', w, o, d, len, pellet: i, mine: true, hit: null });
 }
+/** A switch as the client makes it (SPEC 14.3). */
+function swapTo(to) {
+  const s = G.self, from = s.weapon, draw = C.WEAPONS[to].draw;
+  s.lastGun = from; s.weapon = to; s.drawDur = draw; s.drawUntil = clock + draw; s.reloadUntil = 0; s.reloadDur = 0; if (!(to in s.ammo)) s.ammo[to] = C.WEAPONS[to].mag;
+  bus.emit('swap', { by: 'host', w: to, from, draw, mine: true });
+}
 /** ?pose=px,py,pz,rx,ry,rz pins the rig (staging trials). */
 function tryPose() {
   Viewmodel._dbg.pose = null;
   if (!query.has('pose')) return;
   const a = query.get('pose').split(',').map(Number);
   Viewmodel._dbg.pose = { p: a.slice(0, 3), r: a.slice(3, 6) }; run(0.05);
+}
+function sheet(list, back) {
+  let box = $('sheet'); if (!box) { box = document.body.appendChild(document.createElement('div')); box.id = 'sheet'; }
+  box.style.cssText = 'position:fixed;inset:0;z-index:99;display:flex;flex-wrap:wrap;background:' + (back || '#1b2126');
+  box.textContent = ''; G.phase = 'home';
+  for (const make of list) make((cv) => { if (!cv) return; const c = document.createElement('canvas'); c.width = cv.width; c.height = cv.height; c.getContext('2d').drawImage(cv, 0, 0); c.style.margin = '4px'; box.appendChild(c); });
+  run(1.5);
 }
 const POSES = {
   hip(w) { reset(w, query.get('spot'), query.get('world')); tryPose(); },
@@ -97,6 +110,38 @@ const POSES = {
   shot(w) { reset(w, query.get('spot') || 'open', query.get('world')); shoot(w); tick(1 / 60); },
   /** The top of the kick. */
   kick(w) { reset(w, query.get('spot') || 'open', query.get('world')); shoot(w); for (let i = 0; i < 4; i++) tick(1 / 60); },
+  /** The first shot of a burst is long gone; f: how far the spent cell is through its 1.2 s. */
+  spent(w, f) { reset(w, query.get('spot') || 'open', query.get('world')); shoot(w); run(1.2 * +(f || 0.1)); },
+  /** A switch from one blaster to another, `f` of the way through (film strips: tools/vm-try.cjs --film). */
+  switch(from, to, f) { reset(from, query.get('spot'), query.get('world')); swapTo(to); run(C.WEAPONS[to].draw * +(f || 0.5)); },
+  inspect(w, f) { reset(w, query.get('spot'), query.get('world')); bus.emit('inspect', { mine: true }); run(2.5 * +(f || 0.4)); },
+  /** The blade: swing-quick-f, swing-back-f (the one right after it) or swing-heavy-f, f seconds after the press in tenths of the whole. */
+  swing(kind, f) {
+    reset('edge', query.get('spot'), query.get('world')); const heavy = kind === 'heavy', W = C.WEAPONS.edge, T = heavy ? 0.8 : 0.42, at = T * +(f || 0.3); let hit = false;
+    if (heavy) G.input.ads = true; else bus.emit('swing', { by: 'host', heavy, hit: null, mine: true });
+    if (kind === 'back') { run(W.gap); bus.emit('swing', { by: 'host', heavy, hit: null, mine: true }); }
+    run(at, (t) => { if (heavy && !hit && t >= W.heavy.wind) { hit = true; bus.emit('swing', { by: 'host', heavy, hit: null, mine: true }); } }); G.input.ads = false;
+  },
+  /** A reload with shots left. */
+  topup(w, f) { reset(w, query.get('spot'), query.get('world')); G.self.ammo[w] = 3; startReload(w); run(C.WEAPONS[w].reload * +(f || 0.5)); },
+  /** Blaster `w` in finish `id`, looked at from its side. */
+  skin(id, w, f) { G.profile.skin = id; reset(w || 'pulse', query.get('spot'), query.get('world')); if (f) { bus.emit('inspect', { mine: true }); run(2.5 * +f); } },
+  /** The menu pictures of a few blasters (SPEC 14.8) on a dark plate. side-...: the shapes tools trace. */
+  pics(ids, skin) { sheet(ids.split('_').map((id) => (cb) => Viewmodel.picture(id, skin, cb, { w: 400, h: 170 }))); },
+  side(ids) { sheet(ids.split('_').map((id) => (cb) => cb(Viewmodel.side(id, 400, 170))), '#cfd6da'); },
+  /** Time of a whole frame with the coded and the packed model, drawn to the end (software here: compare, do not quote). */
+  cost(w) {
+    const gl = R.renderer.getContext(), px = new Uint8Array(4), out = {};
+    for (const round of [0, 1]) for (const built of [true, false, 'none']) {
+      Viewmodel._dbg.built = built === true; reset(w, query.get('spot'), query.get('world')); R.viewScene && (R.viewScene.visible = built !== 'none'); for (let i = 0; i < 3; i++) draw();
+      const t = []; for (let i = 0; i < 9; i++) { const a = performance.now(); draw(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); t.push(performance.now() - a); }
+      out[built + '' + round] = [+t.sort((a, b) => a - b)[4].toFixed(1), R.renderer.info.render.calls, R.renderer.info.render.triangles];
+    }
+    Viewmodel._dbg.built = false; if (R.viewScene) R.viewScene.visible = true; warm.cost = out;
+  },
+  mark(n, w) { reset(w || 'pulse', query.get('spot'), query.get('world')); G.self.marks = { [w || 'pulse']: +n }; run(0.2); },          // the upgrade plates
+  /** A grenade close by: the view shakes, the weapon with it. */
+  shake(w, f) { reset(w, query.get('spot'), query.get('world')); if (R && R.shake) R.shake(0.8); run(+(f || 0.08)); },
   ar(w) { reset(w, 'open', 'ar'); },
   arfire(w) { reset(w, 'open', 'ar'); shoot(w); tick(1 / 60); tick(1 / 60); },
 };
@@ -107,9 +152,9 @@ window.__step = (name) => {
     const a = nums.split('_').map(Number); Viewmodel._dbg.pose = { p: a.slice(0, 3), r: a.slice(3, 6) }; run(0.05); draw();
     return;
   }
-  Viewmodel._dbg.pose = null;
-  const [pose, w, x] = name.split('-');
-  (POSES[pose] || POSES.hip)(w || 'pulse', x);
+  Viewmodel._dbg.pose = null; if ($('sheet')) $('sheet').remove();
+  const [pose, w, x, y] = name.split('-');
+  (POSES[pose] || POSES.hip)(w || 'pulse', x, y);
   draw();
 };
 window.__info = () => {
@@ -141,7 +186,7 @@ function grab(hide) {
   for (const node of off) node.visible = true;
   return { w, h, px: buf.slice() };
 }
-const FLASH = ['flashA', 'flashB'];
+const FLASH = ['flash', 'aim'];
 /** How the blaster sits in the picture: fractions of the picture's width and height, measured on what is drawn. */
 function stage() {
   const all = grab(FLASH), { w, h } = all, a = all.px, noL = grab(['handL', ...FLASH]).px, noR = grab(['handR', ...FLASH]).px, bare = grab(['handL', 'handR', ...FLASH]).px;
@@ -179,7 +224,7 @@ function startReload(w, dur) {
   return dur;
 }
 window.__demo = {
-  G, bus, C, U, View, R, Engine, Viewmodel, tick, run, draw, reset, shoot, startReload, stage, owned, brightness, grab,
+  G, bus, C, U, View, R, Engine, Viewmodel, tick, run, draw, reset, shoot, startReload, swapTo, stage, owned, brightness, grab,
   probe: () => Viewmodel._dbg.probe(), get clock() { return clock; }, set clock(v) { clock = v; }, errors,
 };
 bus.on('resize', () => draw());

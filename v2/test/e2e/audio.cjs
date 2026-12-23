@@ -101,6 +101,19 @@ async function measure(rig) {
   check('guns: pulse sits in the mids between scatter and volt', P.centroid > S.centroid * 1.5 && P.centroid < V.centroid / 2, [S.centroid, P.centroid, V.centroid]);
   check('guns: longshot rings longest, then scatter, pulse, volt', L.t40 > S.t40 && S.t40 > P.t40 * 2 && P.t40 > V.t40 * 1.5, [L.t40, S.t40, P.t40, V.t40]);
   check('guns: scatter and longshot are stereo, pulse and volt mono', S.ch === 2 && L.ch === 2 && P.ch === 1 && V.ch === 1);
+  const apart = await rig.page.evaluate(() => window.__audioLab.apart());
+  console.log('\nreports nearest to each other (RMS difference of level-free fingerprints above 300 Hz): ' + apart.slice(0, 6).map((p) => `${p[0]}-${p[1]} ${p[2]} dB`).join(', '));
+  check('all 17 blasters can be told apart on a phone speaker (every pair 3.8 dB or more)', apart.length === 136 && apart.every((p) => p[2] >= 3.8), apart.slice(0, 4));
+  const guns = [...new Set(apart.flatMap((p) => p.slice(0, 2)))], loud = guns.filter((g) => g !== 'wasp' && g !== 'hush');
+  for (const g of guns) check(`${g}: a sharp start (loudest within the first 40 ms) and a tail that ends`, m['shot_' + g].top <= 0.04 && m['shot_' + g].t40 < 0.9, [m['shot_' + g].top, m['shot_' + g].t40]);
+  check('the quiet ones are softer than every other report and have no crack', ['wasp', 'hush'].every((q) => loud.every((g) => m['shot_' + q].peakAvgDb <= m['shot_' + g].peakAvgDb - 2.8) && m['shot_' + q].attack < 700), ['wasp', 'hush'].map((q) => m['shot_' + q].attack));
+  check('the blade: a hit has weight, a miss is only air', m.blade_hit.centroid * 3 < m.blade_miss.centroid && m.blade_hit.pk > m.blade_miss.pk + 6, [m.blade_hit.centroid, m.blade_miss.centroid]);
+  check('draws: a sidearm is the lightest, the heavy one the deepest and loudest', m.draw_side.centroid > 3 * m.draw_shotgun.centroid && m.draw_heavy.centroid < Math.min(m.draw_shotgun.centroid, m.draw_sniper.centroid, m.swap.centroid) && m.draw_heavy.pk > m.draw_shotgun.pk, ['draw_side', 'swap', 'draw_sniper', 'draw_shotgun', 'draw_heavy'].map((id) => m[id].centroid));
+  check('hit, head, shield and break are four different sounds', m.hit_head.centroid > m.hit.centroid * 1.3 && m.hit_shield.centroid < m.hit.centroid * 0.8 && m.hit_break.t40 > 2 * m.hit_shield.t40, [m.hit.centroid, m.hit_head.centroid, m.hit_shield.centroid, m.hit_break.t40]);
+  for (const kind of ['cell', 'slide', 'pump', 'lid']) {
+    const x = await rig.page.evaluate((k) => window.__audioLab.measure('reload', { dur: k === 'lid' ? 4.6 : 2.4, kind: k }), kind), D = kind === 'lid' ? 4.6 : 2.4;
+    check(`reload (${kind}): lasts as long as the action, no louder than designed`, x.t40 > D * 0.85 && x.t40 <= x.dur && x.tailDb <= -90 && x.peakMaxDb < -7, [x.t40, x.dur, x.peakMaxDb]);
+  }
   check('boom is much lower than hit', m.boom.centroid * 4 < m.hit.centroid, [m.boom.centroid, m.hit.centroid]);
   check('boom is the loudest effect and rumbles for more than a second', rows.every((r) => r.id === 'boom' || r.pk < m.boom.pk) && m.boom.t40 > 1, [m.boom.pk, m.boom.t40]);
   check('hit_head is brighter than hit', m.hit_head.centroid > m.hit.centroid * 1.3, [m.hit_head.centroid, m.hit.centroid]);
@@ -140,6 +153,7 @@ async function mix(rig) {
   check('one pulse shot leaves the master around -7 dBFS at default volume', m.single_pulse.peakDb > -8.5 && m.single_pulse.peakDb < -5.5, m.single_pulse.peakDb);
   check('21 voices at once: the 21st steals', m.raw_all4_plus_boom_max.stolen === 1, m.raw_all4_plus_boom_max);
   check('firefight: nearly a hundred sounds, none stolen at this density', m.firefight.started > 90 && m.firefight.stolen === 0, m.firefight);
+  for (const k of Object.keys(m).filter((n) => n.startsWith('six_'))) check(`${k}: six blasters firing for 4 s never sound more than 20 voices`, m[k].most <= 20 && m[k].most >= (k.includes('same') ? 6 : 8) && m[k].started > 60, m[k]);
   // A new DynamicsCompressor starts 12 dB down for its first 150 ms; the mixer runs around it until it has settled.
   for (const id of ['ui_tap', 'beep']) check(`the very first sound of a new mixer is as loud as later ones (${id})`, Math.abs(m['first_' + id].peakDb - m['later_' + id].peakDb) <= 0.3, [m['first_' + id].peakDb, m['later_' + id].peakDb]);
   check('a loud first sound is at most 2 dB hotter than later (soft clip only until the limiter takes over)', m.first_boom.peakDb - m.later_boom.peakDb > -0.5 && m.first_boom.peakDb - m.later_boom.peakDb < 2, [m.first_boom.peakDb, m.later_boom.peakDb]);
@@ -360,7 +374,10 @@ async function events(rig) {
   const theirs = (extra) => ({ by: 'b1', w: 'pulse', o: [6, 1.5, 0], d: [1, 0, 0], len: 30, pellet: 0, mine: false, hit: null, ...extra });
 
   await is('shot (mine, pulse)', emit('shot', mine('pulse')), { shot_pulse: 1 });
-  await is('shot (mine, longshot)', emit('shot', mine('longshot')), { shot_longshot: 1 });
+  await is('shot (mine, longshot)', emit('shot', mine('longshot'), 0.6), { shot_longshot: 1, bolt: 1 });
+  await is('shot (mine, skylark): the bolt a little sooner', emit('shot', mine('skylark'), 0.4), { shot_skylark: 1, bolt: 1 });
+  await is('a swap takes the hands off the bolt', rig.delta((e) => { window.__audio.bus.emit('shot', e); window.__audio.bus.emit('swap', { by: 'me', w: 'spark', draw: 0.38, mine: true }); }, mine('longshot'), 0.6), { shot_longshot: 1, draw_side: 1 });
+  for (const w of ['forge', 'trident', 'meridian', 'wasp', 'cyclone', 'spark', 'hush', 'buzz', 'brute', 'cadence', 'torrent', 'monsoon']) await is(`shot (${w})`, emit('shot', mine(w), 0.05), { ['shot_' + w]: 1 });
   await is('shot (mine, scatter: 8 tracers, one blast)', rig.delta((e) => { for (let i = 0; i < 8; i++) window.__audio.bus.emit('shot', { ...e, pellet: i }); }, mine('scatter')), { shot_scatter: 1 });
   await is('shot (mine, volt burst of 6 at 80 ms)', rig.delta(async (e) => { for (let i = 0; i < 6; i++) { window.__audio.bus.emit('shot', e); await new Promise((r) => setTimeout(r, 80)); } }, mine('volt')), { shot_volt: 6 });
   await is('shot (mine) with the magazine nearly empty adds the low-ammo click', rig.delta((e) => { window.__audio.G.self.ammo.pulse = 3; window.__audio.bus.emit('shot', e); window.__audio.G.self.ammo.pulse = 24; }, mine('pulse')), { shot_pulse: 1, dry: 1 });
@@ -374,6 +391,12 @@ async function events(rig) {
   await is('hitconfirm body', emit('hitconfirm', { to: 'b1', zone: 'body', dmg: 12, kill: false, head: false }), { hit: 1 });
   await is('hitconfirm head', emit('hitconfirm', { to: 'b1', zone: 'head', dmg: 30, kill: false, head: true }), { hit_head: 1 });
   await is('hitconfirm with a kill adds the two-note confirm', emit('hitconfirm', { to: 'b1', zone: 'body', dmg: 12, kill: true, head: false }), { hit: 1, kill: 1 });
+  const soaked = (left) => rig.delta((shield) => {
+    const { G, bus } = window.__audio; G.players.get('b1').shield = shield;
+    bus.emit('damage', { to: 'b1', by: 'me', amt: 5, src: 'pulse', hp: 90, absorbed: 9, me: false, mine: true }); bus.emit('hitconfirm', { to: 'b1', zone: 'body', dmg: 9, kill: false, head: false });
+  }, left);
+  await is('hitconfirm on a shield that holds', soaked(20), { hit_shield: 1 });
+  await is('hitconfirm that breaks the shield: said once', soaked(0), { hit: 1, hit_break: 1 });
   await is('hitconfirm on a turret does not tick twice', emit('hitconfirm', { to: 't1', zone: 'body', dmg: 12, kill: false, head: false }), {});
   await is('damage to me', emit('damage', { to: 'me', by: 'b1', amt: 14, src: 'pulse', hp: 86, absorbed: 0, me: true, fromYaw: 90 }), { hurt: 1 });
   await is('damage to someone else is silent', emit('damage', { to: 'b1', by: 'me', amt: 14, src: 'pulse', hp: 86, absorbed: 0, me: false, mine: true }), {});
@@ -385,6 +408,25 @@ async function events(rig) {
   await is('reload (mine)', emit('reload', { by: 'me', w: 'pulse', dur: 1.7, mine: true }), { reload: 1 });
   await is('reload (other)', emit('reload', { by: 'b1', w: 'volt', dur: 1.4, mine: false }), { reload: 1 });
   await is('swap (mine)', emit('swap', { by: 'me', w: 'volt', mine: true }), { swap: 1 });
+  for (const [w, id] of [['volt', 'swap'], ['brute', 'draw_side'], ['skylark', 'draw_sniper'], ['torrent', 'draw_shotgun'], ['monsoon', 'draw_heavy'], ['edge', 'draw_blade']]) await is(`swap to ${w}`, emit('swap', { by: 'me', w, from: 'pulse', draw: 0.4, mine: true }), { [id]: 1 });
+  await is('a draw cut short by the next one: only one of them is left sounding', rig.delta(async () => {
+    const { bus, Sound } = window.__audio, on = () => Sound.lab.engine().strips.filter((q) => q.t1 > Sound.lab.engine().ac.currentTime && !q.fading && q.grp === 'hands').length;
+    bus.emit('swap', { by: 'me', w: 'monsoon', mine: true }); await new Promise((ok) => setTimeout(ok, 80)); bus.emit('swap', { by: 'me', w: 'pulse', mine: true }); window.__on = on();
+  }), { draw_heavy: 1, swap: 1 });
+  check('hands: one voice', await page.evaluate(() => window.__on) === 1, await page.evaluate(() => window.__on));
+  const swing = (extra) => ({ by: 'me', heavy: false, hit: null, wind: 0, mine: true, ...extra }), cut = { kind: 'player', id: 'b1', zone: 'body', p: [1, 1, 0] };
+  await is('blade: quick, missed', emit('swing', swing()), { blade_quick: 1, blade_miss: 1 });
+  await is('blade: quick, landed', emit('swing', swing({ hit: cut })), { blade_quick: 1, blade_hit: 1 });
+  await is('blade: heavy, landing after the wind-up', rig.delta((e) => { window.__audio.bus.emit('swing', e); }, swing({ heavy: true, wind: 0.22, hit: cut }), 0.15), { blade_heavy: 1 });
+  await is('blade: ... now', rig.delta(() => {}, null, 0.3), { blade_hit: 1 });
+  await is('blade of another player', emit('swing', { by: 'b1', heavy: true, hit: { ...cut, id: 'me' }, wind: 0, mine: false }), { blade_quick: 1, blade_hit: 1 });
+  const scope = (w, lv, secs) => rig.delta(([id, l]) => { Object.assign(window.__audio.G.self, { weapon: id, zoomLv: l }); }, [w, lv], secs || 0.12);
+  await scope('longshot', 0);
+  await is('scope up', scope('longshot', 1), { scope_in: 1 }); await is('second step', scope('longshot', 2), { scope_step: 1 }); await is('back to the first', scope('longshot', 1), { scope_step: 1 });
+  await is('scope down', scope('longshot', 0), { scope_out: 1 }); await scope('pulse', 0); await is('a dot sight has no glass to hear', scope('pulse', 1), {}); await scope('pulse', 0);
+  await is('inspect (held down for some frames): once', rig.delta(async () => { window.__audio.G.input.inspect = true; await window.__audioLab.run(0.1); window.__audio.G.input.inspect = false; }), { inspect: 1 });
+  await is('a shot ends looking it over', rig.delta((e) => { const { bus, Sound } = window.__audio; bus.emit('shot', e); window.__on = Sound.lab.engine().strips.filter((q) => q.grp === 'hands' && !q.fading && q.t1 > Sound.lab.engine().ac.currentTime).length; }, mine('pulse')), { shot_pulse: 1 });
+  check('and it is silent at once', await page.evaluate(() => window.__on) === 0);
   await is('swap (other) is silent', emit('swap', { by: 'b1', w: 'volt', mine: false }), {});
   await is('dry', emit('dry', {}), { dry: 1 });
   await is('gadget shield', emit('gadget', { by: 'me', g: 'shield', dur: 6, mine: true }), { shield_on: 1 });
@@ -604,6 +646,34 @@ async function platform(browser, srv) {
   await sleep(400);
   const heard = await rig.rec(400, () => window.__audio.Sound.play('beep'));
   check('a device that comes back is picked up by the next try', !lost.unlocked && same(back, [3, true]) && (await rig.state()).state === 'running' && heard.peak > 0.2 && rig.errors.length === 0, [lost.unlocked, back, heard.peak, rig.errors]);
+  await rig.page.close();
+
+  // A phone call: the context stops without the page being hidden. `__held`: resume() is refused as long as the call lasts.
+  rig = await open(browser, srv, null, () => {
+    const real = AudioContext.prototype.resume; window.__resumes = 0;
+    AudioContext.prototype.resume = function () { window.__resumes++; return window.__held || this.__lost ? Promise.reject(new DOMException('interrupted', 'InvalidStateError')) : real.call(this); };
+    Object.defineProperty(navigator, 'audioSession', { value: { type: 'auto', addEventListener() {} }, configurable: true });
+  });
+  await rig.page.evaluate(() => { window.__audio.G.world = 'ar'; window.__audio.Sound.music('none'); });
+  await rig.tapTitle(); await rig.page.waitForFunction(() => window.__audio.Sound.lab.state().baked, null, { timeout: 30000 });
+  await rig.run(0.2);
+  await rig.page.evaluate(async () => { window.__held = true; navigator.audioSession.type = 'auto'; window.__resumes = 0; await window.__audio.Sound.lab.engine().ac.suspend(); });
+  await rig.run(2.5);
+  const call = await rig.state(), asked = await rig.page.evaluate(() => window.__resumes);
+  await rig.page.evaluate(() => { window.__held = false; }); await rig.run(1.3);
+  const over = await rig.state(), type = await rig.page.evaluate(() => navigator.audioSession.type), again = await rig.rec(400, () => window.__audio.Sound.play('beep'));
+  check('a call stops the sound: it is asked for again about once a second, not every frame', call.state === 'suspended' && asked >= 2 && asked <= 4, [call.state, asked]);
+  check('the call ends: sound is back without a tap, still in the "playback" session', over.state === 'running' && over.rebuilt === 0 && again.peak > 0.2 && type === 'playback', [over.state, again.peak, type]);
+  await rig.page.evaluate(async () => { const ac = window.__audio.Sound.lab.engine().ac; ac.__lost = true; await ac.suspend(); });
+  await rig.run(1.4); const steps = [];
+  for (let i = 0; i < 4; i++) { await rig.tapTitle(); await rig.run(0.5); const q = await rig.state(); steps.push([q.rebuilt, q.state]); }
+  await sleep(400);
+  const fresh = await rig.state(), sound = await rig.rec(500, () => window.__audio.Sound.play('shot_monsoon'));
+  check('a context that never comes back is replaced on the third tap, with the whole bank at once', same(steps.map((q) => q[0]), [0, 0, 1, 1]) && fresh.state === 'running' && fresh.baked && Object.keys(fresh.bank).length > 50 && sound.peak > 0.2, [steps, fresh.baked, Object.keys(fresh.bank).length, sound.peak]);
+  await rig.page.evaluate(() => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => false }); window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })); }); await sleep(200);
+  const away = await rig.state(); await rig.page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))); await sleep(300);
+  check('kept in the back-forward cache: silent while away, running on return', away.hidden && away.state === 'suspended' && (await rig.state()).state === 'running', [away.hidden, away.state]);
+  check('no page errors around the interruptions', rig.errors.length === 0 && rig.logs.filter((l) => !NOT_FOUND.test(l)).length === 0, [rig.errors, rig.logs]);
   await rig.page.close();
 
   rig = await open(browser, srv, PACK, () => {                // an old WebKit: prefixed names, callback-only decoding, no panner; plus the iOS audio session

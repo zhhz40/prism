@@ -1,10 +1,10 @@
 /* ================= Prism Tag v2 — in-match HUD and touch controls (owner: hud agent) =================
    The camera picture is the game (SPEC 13.18): nothing opaque lies on it and there are no panels. Thin white strokes,
-   small type with a soft dark shadow, meters at the screen edges, the centre clear, the bottom centre free for the
-   blaster and the hands. A "pill" is a short capsule of thin type on a see-through shade.
+   small type with a tight dark edge, meters at the screen edges, the centre clear, the bottom centre free for the
+   blaster and the hands. A line of news lies on a flat strip of dark glass, cut square, without a frame. No glow.
    Geometry scales with --u (1px on a 390px-tall stage); type with --f (never below the phone design).
    Side-anchored blocks carry .h-sm (move-thumb side, left) or .h-sa (aim-thumb side, right) plus an offset --o;
-   #hud.lefty swaps the two sides. State on #hud: lefty locked ar slim short tight dead cd paused scoped aiming reloading
+   #hud.lefty swaps the two sides. State on #hud: blade lefty locked ar slim short tight dead cd paused scoped aiming reloading
    boarding simple noradar nonade one noheal boss picking watch ending offer + data-mode. Element state: .is-*.
    Everything that animates moves by transform / opacity only. */
 #hud {
@@ -12,13 +12,13 @@
   --f: clamp(1px, calc(var(--vh) * .2564), 1.22px);
   --pl: max(10px, var(--sa-l)); --pr: max(10px, var(--sa-r));
   --pt: max(8px, var(--sa-t)); --pb: max(8px, var(--sa-b));
-  --plate: rgba(6, 8, 7, .4); --plate-lo: rgba(6, 8, 7, .3); --edge: rgba(255, 255, 255, .3);
-  --ln: rgba(255, 255, 255, .9);                  /* the thin white stroke */
-  --pill: rgba(0, 0, 0, .3); --pill-ln: inset 0 0 0 1px rgba(255, 255, 255, .36);
+  --plate: rgba(10, 12, 14, .62); --plate-lo: rgba(8, 10, 12, .3); --edge: rgba(255, 255, 255, .3);
+  --ln: rgba(255, 255, 255, .92);                 /* the hairline of a ring */
+  --pill: rgba(10, 12, 14, .52); --pill-ln: none; --cut: 2px;
   --amber: #ffc83c; --orange: #ff8b2b;
-  --friend: #7be36b; --foe: #ff4a3d;
-  --sh: 0 1px 1px rgba(0, 0, 0, .85), 0 0 3px rgba(0, 0, 0, .7), 0 0 9px rgba(0, 0, 0, .4);      /* what keeps thin white type readable on a bright room */
-  --bsh: 0 0 0 1px rgba(0, 0, 0, .3), 0 1px 4px rgba(0, 0, 0, .35);      /* the soft dark edge of a thin bar */
+  --friend: var(--ok); --foe: var(--hostile);
+  --sh: 0 0 1px #000, 0 1px 2px rgba(0, 0, 0, .8), 0 0 4px rgba(0, 0, 0, .6);      /* what keeps thin white type readable on a bright room */
+  --bsh: 0 0 0 1px rgba(0, 0, 0, .34);      /* the soft dark edge of a thin bar */
   --dash-w: calc(302 * var(--f)); --dash-h: calc(50 * var(--f));
   color: #fff; font: 600 calc(13 * var(--f)) / 1 var(--ui); overflow: hidden; text-shadow: var(--sh);
   -webkit-font-smoothing: antialiased; font-variant-numeric: tabular-nums;
@@ -40,53 +40,46 @@
 /* ---------------- full-screen feedback ---------------- */
 .h-fx { inset: 0; z-index: 1; overflow: hidden; }
 .h-fx > * { position: absolute; inset: 0; }
-.h-dim { background: rgba(5, 7, 6, .42); opacity: 0; transition: opacity .35s; }
+.h-dim { background: rgba(7, 9, 11, .42); opacity: 0; transition: opacity .35s; }
 #hud.dead .h-dim, #hud.boarding .h-dim { opacity: 1; }
 /* the scope is up: the rest of the screen steps back to about a third; the sights, the ammo read-out, the Scope ring and a boss's bar stay */
 .h-top, .h-vitals, .h-feed, .h-chips, .h-radar, .h-pick, .h-sys { transition: opacity .16s ease-out; }
 #hud.aiming .h-top, #hud.aiming .h-vitals, #hud.aiming .h-feed, #hud.aiming .h-chips, #hud.aiming .h-radar, #hud.aiming .h-pick, #hud.aiming .h-sys,
-#hud.aiming .h-btn:not(.h-ads) { opacity: .3; }
+#hud.aiming .h-btn:not(.h-ads), #hud.aiming .h-slots { opacity: .3; }
 
-.h-scope {
-  opacity: 0; visibility: hidden; transform-origin: 50% 50%;
-  background: radial-gradient(circle calc(var(--vh) * 47) at 50% 50%, rgba(0, 0, 0, 0) 0, rgba(0, 0, 0, 0) 70%, rgba(0, 0, 0, .28) 90%, rgba(0, 0, 0, .9) 98.4%, #030403 100%);
-}
+/* the scope: two canvases (src/hud/scopes.js) in a dark frame; its read-outs stand inside the glass, up and right of the middle, where no ring of a tablet reaches */
+.h-scope { opacity: 0; visibility: hidden; transform-origin: 50% 50%; --r: calc(var(--vh) * 46); }
 #hud.scoped .h-scope { visibility: visible; }
-.h-ret { position: absolute; left: 50%; top: 50%; width: calc(var(--vh) * 94); height: calc(var(--vh) * 94); margin: calc(var(--vh) * -47) 0 0 calc(var(--vh) * -47); }
-.h-scope-rd { position: absolute; left: calc(50% + var(--vh) * 7); top: calc(50% - var(--vh) * 13); display: flex; flex-direction: column; gap: 3px; }
-.h-scope-rd b { font: 500 calc(13 * var(--f)) / 1 var(--mono); }
-.h-scope-rd i { font: 500 calc(10 * var(--f)) / 1 var(--mono); color: var(--dim); }
+.h-frame { position: absolute; inset: 0; border: 0 solid #050706; }
+.h-glass { position: absolute; left: 50%; top: 50%; width: 0; height: 0; }
+.h-glass canvas, .h-cross canvas { position: absolute; display: block; }
+#hudTube { will-change: transform; }
+.h-scope-rd { position: absolute; left: calc(50% + var(--r) * .42); top: calc(50% - var(--r) * .54); display: grid; grid-template-columns: auto auto; justify-content: start; align-items: center; gap: calc(4 * var(--f)) calc(6 * var(--f)); font: 620 calc(10.5 * var(--f)) / 1 var(--ui); }
+.h-scope-rd b { font: 620 calc(14 * var(--f)) / 1 var(--ui); min-width: 4ch; }
+#hudScopeM { grid-column: 1 / 3; opacity: .86; }
+/* what stands under the dot goes into the lower corner of the glass away from the read-outs, so nothing lies on the lines */
+#hud.simple.scoped .h-confirm, #hud.simple.scoped .h-target, #hud.simple.scoped .h-prompt, #hud.simple.scoped .h-toast { left: auto; right: calc(50% + 12px); margin: 0; }
+#hud.simple.scoped .h-confirm { letter-spacing: .035em; gap: calc(4 * var(--f)); }
+.h-steps { display: none; gap: calc(4 * var(--f)); }
+.h-steps.is-on { display: flex; }
+.h-steps i { width: calc(5 * var(--f)); height: calc(5 * var(--f)); border-radius: 50%; background: rgba(255, 255, 255, .34); box-shadow: 0 0 0 1px rgba(0, 0, 0, .55); }
+.h-steps:not(.is-2) i:first-child, .h-steps.is-2 i:last-child { background: #fff; }
 
-.h-low { opacity: 0; background: radial-gradient(ellipse 72% 78% at 50% 50%, rgba(255, 30, 50, 0) 52%, rgba(214, 16, 40, .34) 82%, rgba(160, 6, 24, .7) 100%); }
+.h-low { opacity: 0; background: radial-gradient(ellipse 74% 82% at 50% 50%, rgba(120, 8, 20, 0) 62%, rgba(132, 10, 24, .3) 86%, rgba(92, 4, 14, .66) 100%); }
 .h-low::after { content: ''; position: absolute; inset: 0; background: inherit; animation: h-pulse var(--beat, 1s) ease-in-out infinite; }
 @keyframes h-pulse { 0%, 100% { opacity: 0; } 42% { opacity: 1; } }
-.h-hurt { opacity: 0; box-shadow: inset 0 0 calc(var(--vh) * 16) calc(var(--vh) * 3) rgba(255, 40, 60, .85); }
+.h-hurt { opacity: 0; background: radial-gradient(ellipse 78% 86% at 50% 50%, rgba(190, 20, 34, 0) 58%, rgba(190, 20, 34, .5) 100%); }
 .h-blind { opacity: 0; background: #f6f8f1; }
 
 .h-arc { position: absolute; left: 50%; top: 50%; width: 0; height: 0; opacity: 0; }
-.h-arc svg { position: absolute; left: calc(var(--u) * -66); top: calc(var(--vh) * -29 - var(--u) * 14); width: calc(var(--u) * 132); height: calc(var(--u) * 28); fill: var(--bad); opacity: .9; filter: drop-shadow(0 0 2px rgba(0, 0, 0, .5)); }
+.h-arc svg { position: absolute; left: calc(var(--u) * -66); top: calc(var(--vh) * -29 - var(--u) * 14); width: calc(var(--u) * 132); height: calc(var(--u) * 28); fill: var(--bad); stroke: rgba(0, 0, 0, .45); stroke-width: .8; }
 .h-arc.is-warn svg { fill: var(--warn); }
-.h-arc .h-core { fill: #fff; opacity: .6; }
 
 /* ---------------- crosshair, hit marker, reload ring ---------------- */
-.h-cross { left: 50%; top: 50%; width: 0; height: 0; z-index: 2; --gap: 8px; --gs: .16; --tk: 1; --c: #fff; transition: opacity .1s; }
+.h-cross { left: 50%; top: 50%; width: 0; height: 0; z-index: 2; transition: opacity .1s; }
 .h-cross.is-off { opacity: 0; }
-.h-cross.is-lock { --c: var(--foe); }
-.h-cross.is-oc { --c: var(--hot); }
-.h-tk { position: absolute; left: 0; top: 0; background: var(--c); box-shadow: 0 0 0 1px rgba(0, 0, 0, .6); opacity: var(--tk); }
-.h-tk.h-t, .h-tk.h-b { width: 2px; height: 9px; margin-left: -1px; }
-.h-tk.h-l, .h-tk.h-r { width: 9px; height: 2px; margin-top: -1px; }
-.h-tk.h-t { transform: translateY(calc(-9px - var(--gap))); }
-.h-tk.h-b { transform: translateY(var(--gap)); }
-.h-tk.h-l { transform: translateX(calc(-9px - var(--gap))); }
-.h-tk.h-r { transform: translateX(var(--gap)); }
-.h-dot { position: absolute; left: -1.5px; top: -1.5px; width: 3px; height: 3px; background: var(--c); box-shadow: 0 0 0 1px rgba(0, 0, 0, .6); }
-.h-cross.is-head .h-dot { background: var(--warn); }
-.h-pl { position: absolute; left: -50px; top: -50px; width: 100px; height: 100px; transform: scale(var(--gs)); display: none; opacity: var(--tk); }
-.h-pl path { fill: none; stroke: var(--c); stroke-width: 2px; vector-effect: non-scaling-stroke; }
-.h-pl .h-ol { stroke: rgba(0, 0, 0, .6); stroke-width: 4px; }
-.h-cross.is-pel .h-pl { display: block; }
-.h-cross.is-pel .h-tk { display: none; }
+.h-cross canvas { transition: visibility .1s; }
+.h-cross.is-bare canvas { visibility: hidden; }
 .h-cross.is-seen::after { content: ''; position: absolute; left: -17px; top: -17px; width: 34px; height: 34px; border: 2px solid var(--hot); border-left-color: transparent; border-right-color: transparent; border-radius: 3px; }
 .h-rl { position: absolute; left: -30px; top: -30px; width: 60px; height: 60px; transform: rotate(-90deg); opacity: 0; transition: opacity .12s; }
 #hud.reloading .h-rl { opacity: 1; }
@@ -94,22 +87,24 @@
 .h-rl .h-rl-bg { stroke: rgba(0, 0, 0, .3); stroke-width: 3.5px; }
 .h-rl .h-rl-fg { stroke: #fff; }
 
-.h-hit { left: 50%; top: 50%; width: 0; height: 0; z-index: 2; opacity: 0; --c: #fff; }
-.h-hit i { position: absolute; left: -1px; top: -19px; width: 2px; height: 11px; background: var(--c); box-shadow: 0 0 0 1px rgba(0, 0, 0, .45), 0 0 4px rgba(0, 0, 0, .5); transform-origin: 1px 19px; }
+/* hit marks: four short ticks. Body white; head amber, longer and with a bar across each end; knock-out red, heavy, with a ring */
+.h-hit { left: 50%; top: 50%; width: 0; height: 0; z-index: 2; opacity: 0; --c: #fff; --l: 7px; --t: 1.5px; --a: 7px; }
+.h-hit i { position: absolute; left: calc(var(--t) / -2); top: calc((var(--a) + var(--l)) * -1); width: var(--t); height: var(--l); background: var(--c); box-shadow: 0 0 0 .75px rgba(0, 0, 0, .55); transform-origin: calc(var(--t) / 2) calc(var(--a) + var(--l)); }
 .h-hit i:nth-child(1) { transform: rotate(45deg); }
 .h-hit i:nth-child(2) { transform: rotate(135deg); }
 .h-hit i:nth-child(3) { transform: rotate(225deg); }
 .h-hit i:nth-child(4) { transform: rotate(315deg); }
-.h-hit.is-head { --c: var(--warn); }
-.h-hit.is-kill { --c: var(--bad); }
-.h-hit b { position: absolute; left: -17px; top: -17px; width: 34px; height: 34px; border: 1.5px solid var(--bad); border-radius: 50%; opacity: 0; }
+.h-hit.is-head { --c: var(--warn); --l: 9px; }
+.h-hit.is-head i::after { content: ''; position: absolute; left: -2px; right: -2px; top: 0; height: 2px; background: var(--c); }
+.h-hit.is-kill { --c: var(--bad); --l: 10px; --t: 2px; --a: 7px; }
+.h-hit b { position: absolute; left: -17px; top: -17px; width: 34px; height: 34px; border: 1px solid var(--bad); border-radius: 50%; opacity: 0; }
 
 /* ---------------- centre column: under the dot the lock plate, the tag line, the warning, one word; at the top the pills ---------------- */
 .h-target, .h-confirm, .h-alert, .h-prompt, .h-say, .h-banner, .h-toast { z-index: 2; white-space: nowrap; }
-.h-target { top: calc(50% + 28px); height: calc(20 * var(--f)); display: flex; align-items: center; gap: calc(6 * var(--f)); padding: 0 calc(7 * var(--f)); font: 600 calc(13 * var(--f)) / 1 var(--ui); letter-spacing: .08em; color: var(--foe); opacity: 0; transition: opacity .1s; }
+.h-target { top: calc(50% + 28px); height: calc(20 * var(--f)); display: flex; align-items: center; gap: calc(6 * var(--f)); padding: 0 calc(7 * var(--f)); font: 600 calc(13 * var(--f)) / 1 var(--ui); letter-spacing: .035em; color: var(--foe); opacity: 0; transition: opacity .1s; }
 .h-target.is-on { opacity: 1; }
 /* the plate hangs from the dot on the side away from the blaster: its muzzle points at the dot from the firing hand's side (SPEC 13.19).
-   It ends before the walking stick's area, so a long name is cut short; an upgrade's plate (longer, rare) stays centred. */
+   It ends before the thumb's side, so a long name is cut short; an upgrade's plate (longer, rare) stays centred. */
 .h-target { left: auto; right: calc(50% - 22px); margin-left: 0; margin-right: 0; max-width: calc(112 * var(--f) + 18px); }
 #hud.lefty .h-target { right: auto; left: calc(50% - 22px); }
 .h-target .h-nm { flex: 0 1 auto; min-width: 0; }
@@ -118,45 +113,44 @@
 .h-target .h-nm { max-width: 11ch; overflow: hidden; text-overflow: ellipsis; text-transform: uppercase; }
 .h-target .h-bar { width: calc(40 * var(--f)); height: 3px; background: rgba(255, 255, 255, .3); box-shadow: var(--bsh); }
 .h-target .h-bar i { display: block; height: 100%; background: var(--foe); transform-origin: 0 50%; }
-.h-target .h-m { font: 500 calc(11 * var(--f)) / 1 var(--mono); color: #fff; }
-.h-confirm { top: calc(50% + 28px); height: calc(20 * var(--f)); display: flex; align-items: center; gap: calc(6 * var(--f)); padding: 0 calc(8 * var(--f)); font: 600 calc(13 * var(--f)) / 1 var(--ui); letter-spacing: .14em; text-transform: uppercase; opacity: 0; }
+.h-target .h-m { font: 620 calc(11 * var(--f)) / 1 var(--ui); color: #fff; }
+.h-confirm { top: calc(50% + 28px); height: calc(20 * var(--f)); display: flex; align-items: center; gap: calc(6 * var(--f)); padding: 0 calc(8 * var(--f)); font: 600 calc(13 * var(--f)) / 1 var(--ui); letter-spacing: .05em; text-transform: uppercase; opacity: 0; }
 .h-confirm b { color: var(--hot); font-weight: 700; max-width: 12ch; overflow: hidden; text-overflow: ellipsis; }
 
-.h-alert { top: calc(50% + 32px + 20 * var(--f)); height: calc(22 * var(--f)); display: flex; align-items: center; gap: calc(6 * var(--f)); padding: 0 calc(10 * var(--f)); background: var(--pill); border-radius: 99px; box-shadow: inset 0 0 0 1px var(--amber); overflow: hidden; color: var(--amber); font: 600 calc(13 * var(--f)) / 1 var(--ui); letter-spacing: .12em; text-transform: uppercase; opacity: 0; }
+.h-alert { top: calc(50% + 32px + 20 * var(--f)); height: calc(22 * var(--f)); display: flex; align-items: center; gap: calc(6 * var(--f)); padding: 0 calc(10 * var(--f)); background: var(--pill); border-radius: var(--cut); box-shadow: none; overflow: hidden; color: var(--amber); font: 600 calc(13 * var(--f)) / 1 var(--ui); letter-spacing: .05em; text-transform: uppercase; opacity: 0; }
 .h-alert.is-on { opacity: 1; transition: opacity .12s; }      /* in with a fade, out at once: the prompt shares this line */
 .h-alert .h-stripe { display: none; }
 .h-alert .h-gl { width: calc(14 * var(--f)); height: calc(14 * var(--f)); }
-.h-alert .h-m { font: 500 calc(13 * var(--f)) / 1 var(--mono); letter-spacing: 0; color: #fff; min-width: 4.2ch; text-align: right; }
+.h-alert .h-m { font: 620 calc(13 * var(--f)) / 1 var(--ui); letter-spacing: 0; color: #fff; min-width: 4.2ch; text-align: right; }
 .h-alert .h-dir { width: calc(13 * var(--f)); height: calc(13 * var(--f)); color: #fff; }
 .h-alert .h-tm { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--amber); transform-origin: 0 50%; }
 .h-alert.is-in { animation: h-blink .32s steps(2, jump-none) infinite; }
 @keyframes h-blink { 0% { background-color: rgba(0, 0, 0, .3); } 100% { background-color: rgba(128, 96, 0, .62); } }
 
 /* one word under the dot: RELOAD in red when the magazine is empty, LOW AMMO in white, why a pull did nothing */
-.h-prompt { top: calc(50% + 32px + 20 * var(--f)); height: calc(22 * var(--f)); display: flex; align-items: center; gap: calc(6 * var(--f)); padding: 0 calc(9 * var(--f)); font: 600 calc(13 * var(--f)) / 1 var(--ui); letter-spacing: .2em; text-transform: uppercase; color: #fff; opacity: 0; }
+.h-prompt { top: calc(50% + 32px + 20 * var(--f)); height: calc(22 * var(--f)); display: flex; align-items: center; gap: calc(6 * var(--f)); padding: 0 calc(9 * var(--f)); font: 600 calc(13 * var(--f)) / 1 var(--ui); letter-spacing: .05em; text-transform: uppercase; color: #fff; opacity: 0; }
 .h-prompt.is-on { opacity: 1; transition: opacity .12s; }
 .h-prompt[data-k="reload"] { color: var(--bad); font-weight: 700; }
 .h-prompt[data-k="energy"] { color: var(--hot); }
-.h-prompt kbd, .h-keys kbd, .h-key { font: 500 calc(10 * var(--f)) / 1 var(--mono); letter-spacing: 0; color: #fff; padding: calc(3 * var(--f)) calc(5 * var(--f)); border-radius: 3px; background: rgba(0, 0, 0, .25); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .5); }
+.h-prompt kbd, .h-keys kbd, .h-key { font: 620 calc(10 * var(--f)) / 1 var(--ui); letter-spacing: 0; color: #fff; padding: calc(3 * var(--f)) calc(5 * var(--f)); border-radius: 3px; background: rgba(0, 0, 0, .25); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .5); }
 .h-prompt kbd { display: none; }
 #hud.locked .h-prompt kbd:not(:empty) { display: block; }
 
-.h-say { top: calc(var(--pt) + 72 * var(--f) + var(--drop, 0px)); max-width: calc(224 * var(--f)); height: calc(20 * var(--f)); padding: 0 calc(12 * var(--f)); background: var(--pill); border-radius: 99px; box-shadow: var(--pill-ln); font: 600 calc(12 * var(--f)) / calc(20 * var(--f)) var(--ui); letter-spacing: .1em; text-transform: uppercase; overflow: hidden; text-overflow: ellipsis; opacity: 0; }
-.h-banner { top: calc(var(--pt) + 97 * var(--f) + var(--drop, 0px)); transform-origin: 50% 0; text-align: center; opacity: 0; padding: calc(6 * var(--f)) calc(18 * var(--f)) calc(6 * var(--f)); background: var(--pill); border-radius: calc(17 * var(--f)); box-shadow: var(--pill-ln); }
-.h-banner b { display: block; font: 700 calc(16 * var(--f)) / 1 var(--ui); letter-spacing: .18em; text-indent: .18em; text-transform: uppercase; }
-.h-banner i { display: block; margin-top: calc(4 * var(--f)); font: 600 calc(10 * var(--f)) / 1 var(--ui); letter-spacing: .2em; text-indent: .2em; text-transform: uppercase; color: var(--hot); }
+.h-say { top: calc(var(--pt) + 72 * var(--f) + var(--drop, 0px)); max-width: calc(224 * var(--f)); height: calc(20 * var(--f)); padding: 0 calc(12 * var(--f)); background: var(--pill); border-radius: var(--cut); box-shadow: var(--pill-ln); font: 600 calc(12 * var(--f)) / calc(20 * var(--f)) var(--ui); letter-spacing: .035em; text-transform: uppercase; overflow: hidden; text-overflow: ellipsis; opacity: 0; }
+.h-banner { top: calc(var(--pt) + 97 * var(--f) + var(--drop, 0px)); transform-origin: 50% 0; text-align: center; opacity: 0; padding: calc(6 * var(--f)) calc(18 * var(--f)) calc(6 * var(--f)); background: var(--pill); border-radius: var(--cut); box-shadow: var(--pill-ln); }
+.h-banner b { display: block; font: 700 calc(16 * var(--f)) / 1 var(--ui); letter-spacing: .05em; text-transform: uppercase; }
+.h-banner i { display: block; margin-top: calc(4 * var(--f)); font: 600 calc(10 * var(--f)) / 1 var(--ui); letter-spacing: .05em; text-transform: uppercase; color: var(--hot); }
 .h-banner i:empty { display: none; }
 
-.h-toast { bottom: calc(var(--pb) + var(--dash-h) + 4px); max-width: var(--dash-w); height: calc(18 * var(--f)); display: flex; align-items: center; gap: calc(6 * var(--f)); padding: 0 calc(10 * var(--f)) 0 calc(8 * var(--f)); background: var(--pill); border-radius: 99px; box-shadow: var(--pill-ln); font: 600 calc(12 * var(--f)) / 1 var(--ui); letter-spacing: .08em; opacity: 0; }
+.h-toast { bottom: calc(var(--pb) + var(--dash-h) + 4px); max-width: var(--dash-w); height: calc(18 * var(--f)); display: flex; align-items: center; gap: calc(6 * var(--f)); padding: 0 calc(10 * var(--f)) 0 calc(8 * var(--f)); background: var(--pill); border-radius: var(--cut); box-shadow: var(--pill-ln); font: 600 calc(12 * var(--f)) / 1 var(--ui); letter-spacing: .035em; opacity: 0; }
 .h-toast .h-gl { width: calc(11 * var(--f)); height: calc(11 * var(--f)); color: var(--hot); }
-.h-toast.is-gun .h-gl { width: calc(29 * var(--f)); color: #fff; }
 .h-toast b { font: 700 calc(12 * var(--f)) / 1 var(--mono); color: var(--hot); }
 .h-toast b:empty { display: none; }
 .h-toast span { min-width: 0; overflow: hidden; text-overflow: ellipsis; text-transform: uppercase; }
 .h-toast em { text-transform: uppercase; color: rgba(255, 255, 255, .7); }
 .h-toast em:empty, #hud.slim .h-toast em { display: none; }
-.h-toast.is-cash .h-gl { color: #ffd24a; }
-.h-toast.is-cash b { color: #ffd24a; font-size: calc(13 * var(--f)); }
+.h-toast.is-cash .h-gl { color: var(--ok); }
+.h-toast.is-cash b { color: var(--ok); font-size: calc(13 * var(--f)); }
 #hud.tight .h-alert.is-on ~ .h-toast, #hud.tight .h-prompt.is-on ~ .h-toast, #hud.tight.dead:not(.watch) .h-toast { visibility: hidden; }
 
 /* ---------------- the score block and the compass (pro: top centre; simple: beside the pause ring, see below) ---------------- */
@@ -166,26 +160,26 @@
 .h-sl { justify-content: flex-end; }
 #hud[data-mode="ffa"] .h-m-ffa, #hud[data-mode="team"] .h-m-team, #hud[data-mode="zone"] .h-m-team, #hud[data-mode="horde"] .h-m-horde { display: flex; }
 .h-mid { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: calc(3 * var(--f)); min-width: calc(78 * var(--f)); padding: 0 calc(8 * var(--f)); box-shadow: inset 1px 0 0 var(--edge), inset -1px 0 0 var(--edge); }
-.h-clock { font: 500 calc(19 * var(--f)) / .9 var(--mono); letter-spacing: -.02em; }
+.h-clock { font: 620 calc(19 * var(--f)) / .9 var(--ui); letter-spacing: -.01em; }
 .h-clock.is-hot { color: var(--hot); }
 .h-clock.is-last { animation: h-tick 1s steps(1) infinite; }
 @keyframes h-tick { 0% { opacity: 1; } 50% { opacity: .55; } }
-.h-cap, .h-lab { font: 600 calc(9.5 * var(--f)) / 1 var(--ui); letter-spacing: .14em; text-transform: uppercase; color: rgba(255, 255, 255, .86); white-space: nowrap; }
+.h-cap, .h-lab { font: 600 calc(9.5 * var(--f)) / 1 var(--ui); letter-spacing: .05em; text-transform: uppercase; color: rgba(255, 255, 255, .86); white-space: nowrap; }
 .h-col { display: flex; flex-direction: column; gap: calc(5 * var(--f)); min-width: 0; }
-.h-val { font: 500 calc(16 * var(--f)) / .82 var(--mono); letter-spacing: -.02em; }
-.h-rank { font: 700 calc(17 * var(--f)) / .78 var(--ui); letter-spacing: .06em; }
+.h-val { font: 620 calc(16 * var(--f)) / .82 var(--ui); letter-spacing: -.01em; }
+.h-rank { font: 700 calc(17 * var(--f)) / .78 var(--ui); letter-spacing: .035em; }
 .h-rank.is-top { color: var(--hot); }
 .h-riv { display: flex; align-items: baseline; gap: calc(6 * var(--f)); min-width: 0; }
-.h-riv > span { font: 600 calc(15 * var(--f)) / .88 var(--ui); letter-spacing: .04em; text-transform: uppercase; color: var(--foe); max-width: calc(66 * var(--f)); overflow: hidden; text-overflow: ellipsis; }
+.h-riv > span { font: 600 calc(15 * var(--f)) / .88 var(--ui); letter-spacing: .01em; text-transform: uppercase; color: var(--foe); max-width: calc(66 * var(--f)); overflow: hidden; text-overflow: ellipsis; }
 /* team battle / hold the zone */
-.h-tn { font: 600 calc(11 * var(--f)) / 1 var(--ui); letter-spacing: .14em; text-transform: uppercase; }
+.h-tn { font: 600 calc(11 * var(--f)) / 1 var(--ui); letter-spacing: .05em; text-transform: uppercase; }
 .h-tn.is-me::after { content: ''; display: inline-block; width: 5px; height: 5px; margin-left: 5px; background: currentColor; vertical-align: 1px; transform: rotate(45deg); }
 .h-tbar { width: calc(58 * var(--f)); height: 3px; background: rgba(255, 255, 255, .28); box-shadow: var(--bsh); overflow: hidden; }
 .h-tbar i { display: block; height: 100%; transform-origin: 0 50%; transform: scaleX(0); transition: transform .25s; }
 .h-sr .h-tbar i { transform-origin: 100% 50%; }
 .h-t1 { color: var(--ember); } .h-t2 { color: var(--frost); }
 .h-tbar.h-t1 i { background: var(--ember); } .h-tbar.h-t2 i { background: var(--frost); }
-.h-big { font: 500 calc(22 * var(--f)) / .8 var(--mono); letter-spacing: -.03em; min-width: 2ch; text-align: center; }
+.h-big { font: 620 calc(22 * var(--f)) / .8 var(--ui); letter-spacing: -.01em; min-width: 2ch; text-align: center; }
 .h-m-team.h-sl .h-col { align-items: flex-end; }
 .h-zone { display: none; align-items: center; gap: 3px; height: calc(9.5 * var(--f)); }
 #hud[data-mode="zone"] .h-zone { display: flex; }
@@ -213,8 +207,8 @@
 #hud.ar:not(.locked):not(.simple) .h-chips { --o: 0px; flex-flow: row wrap; column-gap: calc(9 * var(--f)); }
 #hud.lefty .h-chips { align-items: flex-end; }
 #hud.lefty.ar:not(.locked):not(.simple) .h-chips { align-items: flex-start; justify-content: flex-end; }
-.h-chip { display: none; max-width: 100%; height: calc(15 * var(--f)); align-items: center; gap: 5px; font: 600 calc(10.5 * var(--f)) / 1 var(--ui); letter-spacing: .12em; text-transform: uppercase; white-space: nowrap; }
-#hud.short .h-chip { letter-spacing: .05em; gap: 4px; }
+.h-chip { display: none; max-width: 100%; height: calc(15 * var(--f)); align-items: center; gap: 5px; font: 600 calc(10.5 * var(--f)) / 1 var(--ui); letter-spacing: .05em; text-transform: uppercase; white-space: nowrap; }
+#hud.short .h-chip { letter-spacing: .01em; gap: 4px; }
 .h-chip.is-on { display: flex; }
 .h-chip span { overflow: hidden; text-overflow: ellipsis; }
 .h-chip i { width: 5px; height: 5px; border-radius: 50%; background: rgba(255, 255, 255, .7); box-shadow: var(--bsh); flex: none; }
@@ -226,16 +220,16 @@
 
 .h-sys { top: var(--pt); z-index: 5; display: flex; gap: 6px; }
 #hud.lefty .h-sys { flex-direction: row-reverse; }
-.h-sbtn { width: 44px; height: 44px; display: grid; place-items: center; pointer-events: auto; border-radius: 50%; background: rgba(255, 255, 255, 0); box-shadow: inset 0 0 0 1.5px var(--ln), 0 0 0 1px rgba(0, 0, 0, .2), 0 1px 6px rgba(0, 0, 0, .35); color: #fff; transition: background-color .08s; }
+.h-sbtn { width: 44px; height: 44px; display: grid; place-items: center; pointer-events: auto; border-radius: 50%; background: rgba(255, 255, 255, 0); box-shadow: inset 0 0 0 1.25px var(--ln), inset 0 0 0 2.25px rgba(0, 0, 0, .3), 0 0 0 1px rgba(0, 0, 0, .42); color: #fff; transition: background-color var(--m1); }
 .h-sbtn .h-ic { width: 15px; height: 15px; filter: drop-shadow(0 0 2px rgba(0, 0, 0, .6)); }
 .h-sbtn.is-dn, .h-sbtn[data-held] { background: rgba(255, 255, 255, .26); }
-.h-sbtn.is-held { background: rgba(255, 107, 26, .5); --ln: var(--hot); }
+.h-sbtn.is-held { background: rgba(233, 213, 164, .3); --ln: var(--hot); }
 
-.h-feed { top: calc(var(--pt) + 50px); z-index: 3; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+.h-feed { top: calc(var(--pt) + 50px); z-index: 3; display: flex; flex-direction: column; align-items: flex-end; gap: 1.5px; }
 #hud.lefty .h-feed { align-items: flex-start; }
 #hud.locked .h-feed { top: var(--pt); }
 #hud.locked.short .h-feed { top: calc(var(--pt) + 50px); }
-.h-kl { display: none; max-width: 100%; height: calc(15 * var(--f)); align-items: center; gap: calc(5 * var(--f)); font: 500 calc(12 * var(--f)) / 1 var(--ui); letter-spacing: .04em; white-space: nowrap; }
+.h-kl { display: none; max-width: 100%; height: calc(17 * var(--f)); padding: 0 calc(6 * var(--f)); background: rgba(10, 12, 14, .42); border-radius: var(--cut); align-items: center; gap: calc(6 * var(--f)); font: 600 calc(12 * var(--f)) / 1 var(--ui); letter-spacing: .01em; white-space: nowrap; }
 .h-kl.is-on { display: flex; }
 .h-kl.is-old { opacity: .6; }
 .h-kl .h-nm { max-width: 11ch; min-width: 0; overflow: hidden; text-overflow: ellipsis; }   /* a default call sign ("Player 4821", 11 characters) is read whole */
@@ -244,12 +238,13 @@
 #hud.slim .h-kl .h-gl:not(.is-sq) { width: calc(24 * var(--f)); }
 .h-kl .h-nm:empty { display: none; }
 .h-kl .is-fr { color: var(--friend); } .h-kl .is-fo { color: var(--foe); } .h-kl .is-me { color: #fff; font-weight: 700; }
-.h-kl .h-gl { flex: none; width: calc(27 * var(--f)); height: calc(10 * var(--f)); opacity: .92; filter: drop-shadow(0 0 2px rgba(0, 0, 0, .6)); }
+.h-kl .h-gl { flex: none; width: calc(30 * var(--f)); height: calc(11.2 * var(--f)); }
 .h-kl .h-gl.is-sq { width: calc(12 * var(--f)); height: calc(12 * var(--f)); }
 .h-kl .h-hd { display: none; flex: none; width: calc(11 * var(--f)); height: calc(11 * var(--f)); color: var(--amber); }
 .h-kl.is-head .h-hd { display: block; }
-.h-kl.is-mine::after { content: ''; flex: none; width: 2px; align-self: stretch; margin: calc(2 * var(--f)) 0; background: var(--hot); }
-#hud.lefty .h-kl.is-mine::after { order: -1; }
+.h-kl.is-mine { background: rgba(10, 12, 14, .68); }
+.h-kl.is-mine::after { content: ''; flex: none; width: 2px; align-self: stretch; margin: 0 calc(-6 * var(--f)) 0 0; background: var(--hot); }
+#hud.lefty .h-kl.is-mine::after { order: -1; margin: 0 0 0 calc(-6 * var(--f)); }
 
 /* ---------------- vitals + ammo (pro: side by side at the bottom centre; simple: at the two screen edges, see below) ---------------- */
 .h-dash { bottom: var(--pb); z-index: 3; display: flex; align-items: flex-end; gap: calc(6 * var(--f)); }
@@ -257,7 +252,7 @@
 /* health: white while healthy, then amber, orange, red by its share of full health (data-lv 0..3) */
 .h-vitals { --hc: #fff; position: relative; width: calc(156 * var(--f)); height: calc(50 * var(--f)); padding: calc(8 * var(--f)) calc(9 * var(--f)) calc(7 * var(--f)) calc(8 * var(--f)); display: grid; grid-template-columns: auto 1fr; grid-template-rows: 1fr auto; column-gap: calc(8 * var(--f)); row-gap: calc(5 * var(--f)); align-items: center; }
 .h-vitals[data-lv="1"] { --hc: var(--amber); } .h-vitals[data-lv="2"] { --hc: var(--orange); } .h-vitals[data-lv="3"] { --hc: var(--bad); }
-#hudHp { font: 500 calc(22 * var(--f)) / .8 var(--mono); letter-spacing: -.03em; min-width: 2.9ch; text-align: right; color: var(--hc); }
+#hudHp { font: 620 calc(22 * var(--f)) / .8 var(--ui); letter-spacing: -.01em; min-width: 2.9ch; text-align: right; color: var(--hc); }
 .h-hpw { position: relative; align-self: end; }
 .h-hpb { position: relative; height: calc(6 * var(--f)); background: rgba(255, 255, 255, .26); box-shadow: var(--bsh); overflow: hidden; }
 .h-hpb i { position: absolute; inset: 0; transform-origin: 0 50%; transform: scaleX(var(--k, 1)); }
@@ -269,9 +264,9 @@
 .h-shb { position: absolute; left: 0; right: 0; top: calc(-5 * var(--f)); height: 2px; box-shadow: var(--bsh); overflow: hidden; opacity: 0; transition: opacity .15s; }
 .h-shb i { display: block; width: 100%; height: 100%; transform-origin: 0 50%; transform: scaleX(var(--k, 0)); background: var(--frost); }
 .h-vitals.is-sh .h-shb { opacity: 1; }
-.h-shn { position: absolute; right: 0; top: calc(-16 * var(--f)); font: 500 calc(10 * var(--f)) / 1 var(--mono); color: var(--frost); opacity: 0; }
+.h-shn { position: absolute; right: 0; top: calc(-16 * var(--f)); font: 620 calc(10 * var(--f)) / 1 var(--ui); color: var(--frost); opacity: 0; }
 .h-vitals.is-sh .h-shn { opacity: 1; }
-.h-en { display: flex; align-items: center; justify-content: flex-end; gap: 2px; font: 500 calc(11 * var(--f)) / 1 var(--mono); color: var(--hot); }
+.h-en { display: flex; align-items: center; justify-content: flex-end; gap: 2px; font: 620 calc(11 * var(--f)) / 1 var(--ui); color: var(--hot); }
 .h-en .h-ic { width: calc(9 * var(--f)); height: calc(10 * var(--f)); }
 .h-cells { display: grid; grid-template-columns: repeat(10, 1fr); gap: 2px; height: calc(4 * var(--f)); }
 .h-cells i { background: rgba(255, 255, 255, .26); box-shadow: var(--bsh); }
@@ -279,25 +274,27 @@
 
 .h-ammo { position: relative; width: calc(140 * var(--f)); height: calc(50 * var(--f)); padding: calc(6 * var(--f)) calc(9 * var(--f)) calc(8 * var(--f)); overflow: hidden; display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: 'gun num' 'name alt'; align-items: end; row-gap: calc(5 * var(--f)); column-gap: calc(6 * var(--f)); }
 .h-gun { grid-area: gun; align-self: center; width: calc(46 * var(--f)); height: calc(17.25 * var(--f)); opacity: .95; filter: drop-shadow(0 0 2px rgba(0, 0, 0, .6)); }
-.h-mag { grid-area: num; display: flex; align-items: baseline; justify-content: flex-end; }
-#hudMag { font: 500 calc(27 * var(--f)) / .78 var(--mono); letter-spacing: -.04em; }
-#hudMagMax { font: 500 calc(12 * var(--f)) / 1 var(--mono); color: rgba(255, 255, 255, .86); margin-left: 1px; }
+.h-mag { grid-area: num; display: flex; align-items: flex-end; justify-content: flex-end; }
+#hudMag { font: 620 calc(27 * var(--f)) / .78 var(--ui); letter-spacing: -.01em; }
+#hudMagMax { font: 620 calc(11 * var(--f)) / 1 var(--ui); color: rgba(255, 255, 255, .86); }
+.h-mm { display: flex; flex-direction: column; justify-content: flex-end; gap: calc(3 * var(--f)); margin-left: calc(3 * var(--f)); }
+.h-md { display: none; width: calc(12 * var(--f)); height: calc(6 * var(--f)); opacity: .86; }       /* how it fires: three bars = a burst, bars that run on = automatic, none = one a pull */
+.h-md.is-on { display: block; }
 .h-tks { display: none; }                                   /* the tick gauge belongs to the simple screen */
-.h-wn { grid-area: name; min-width: 0; display: flex; overflow: hidden; font: 600 calc(11 * var(--f)) / 1 var(--ui); letter-spacing: .1em; text-transform: uppercase; white-space: nowrap; }
+.h-wn { grid-area: name; min-width: 0; display: flex; overflow: hidden; font: 600 calc(11 * var(--f)) / 1 var(--ui); letter-spacing: .035em; text-transform: uppercase; white-space: nowrap; }
 #hudWeapon { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* upgrade mark: a tag by the blaster glyph; on the slim read-out (no glyph) it follows the name */
-.h-mkt { grid-area: gun; justify-self: start; align-self: center; margin-left: calc(51 * var(--f)); font: 700 calc(9.5 * var(--f)) / 1 var(--ui); letter-spacing: .08em; text-transform: uppercase; white-space: nowrap; color: var(--hot); }
+.h-mkt { grid-area: gun; justify-self: start; align-self: center; margin-left: calc(51 * var(--f)); font: 700 calc(9.5 * var(--f)) / 1 var(--ui); letter-spacing: .035em; text-transform: uppercase; white-space: nowrap; color: var(--hot); }
 .h-mkt:empty { display: none; }
 #hud:not(.slim) .h-ammo.is-mk .h-mkt { margin-left: calc(44.5 * var(--f)); font-size: calc(9 * var(--f)); }
 #hud:not(.slim) .h-ammo.is-mk .h-gun { width: calc(40 * var(--f)); height: calc(15 * var(--f)); }
 #hud:not(.slim) .h-ammo.is-mk #hudMag { font-size: calc(24 * var(--f)); }
-.h-mk { display: none; flex: none; margin-left: .4em; color: var(--hot); font-size: calc(9 * var(--f)); letter-spacing: .06em; }
+.h-mk { display: none; flex: none; margin-left: .4em; color: var(--hot); font-size: calc(9 * var(--f)); letter-spacing: .035em; }
 #hud.slim .h-mkt { display: none; }
 #hud.slim .h-mk { display: block; }
-#hud.slim .h-ammo.is-mk .h-wn { font-size: calc(9.5 * var(--f)); letter-spacing: .03em; align-items: baseline; }
-.h-alt { grid-area: alt; display: flex; align-items: center; gap: 4px; justify-content: flex-end; font: 500 calc(10.5 * var(--f)) / 1 var(--mono); color: rgba(255, 255, 255, .72); }
+#hud.slim .h-ammo.is-mk .h-wn { font-size: calc(9.5 * var(--f)); letter-spacing: .01em; align-items: baseline; }
+.h-alt { grid-area: alt; display: flex; align-items: center; gap: 4px; justify-content: flex-end; font: 620 calc(10.5 * var(--f)) / 1 var(--ui); color: rgba(255, 255, 255, .72); }
 .h-alt .h-ic { width: calc(24 * var(--f)); height: calc(9 * var(--f)); filter: drop-shadow(0 0 2px rgba(0, 0, 0, .6)); }
-.h-alt .h-sw { display: none; width: calc(9 * var(--f)); height: calc(9 * var(--f)); color: #fff; }
 .h-rbar { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: #fff; transform-origin: 0 50%; transform: scaleX(0); opacity: 0; }
 #hud.reloading .h-rbar { opacity: 1; }
 #hud.reloading #hudMag { opacity: .45; }
@@ -317,28 +314,17 @@
 
 /* ---------------- touch controls ---------------- */
 /* the movement area: everything left of the centre column, below the announcer band */
-#stickZone { left: 0; bottom: 0; width: calc(50% - max(var(--dash-w) / 2 + 8px, 112 * var(--f))); height: min(66%, calc(100% - var(--pt) - 150 * var(--f))); z-index: 4; pointer-events: auto; }
-#hud.lefty #stickZone { left: auto; right: 0; }
 /* pro screen: the move area ends where the gear arc starts (shield to its right, flash and turret above it) */
-#hud:not(.simple) #stickZone { width: min(calc(50% - max(var(--dash-w) / 2 + 8px, 112 * var(--f))), calc(var(--pl) + 186 * var(--u))); height: min(66%, calc(100% - var(--pt) - 150 * var(--f)), calc(var(--pb) + 146 * var(--u))); }
-#hud.lefty:not(.simple) #stickZone { width: min(calc(50% - max(var(--dash-w) / 2 + 8px, 112 * var(--f))), calc(var(--pr) + 186 * var(--u))); }
-#hud.ar #stickZone, #hud.locked #stickZone { display: none; }
-.h-hint { position: absolute; left: calc(var(--pl) + 116 * var(--u)); bottom: calc(var(--pb) + 96 * var(--u)); width: calc(104 * var(--u)); height: calc(104 * var(--u)); margin: 0 0 calc(-52 * var(--u)) calc(-52 * var(--u)); border-radius: 50%; box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, .5), 0 0 0 1px rgba(0, 0, 0, .16), 0 1px 6px rgba(0, 0, 0, .25); opacity: .9; transition: opacity .2s; pointer-events: none; }
-.h-hint::before { content: ''; position: absolute; left: 50%; top: 50%; width: 38%; height: 38%; margin: -19% 0 0 -19%; border-radius: 50%; box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, .6); }
-#hud.lefty .h-hint { left: auto; right: calc(var(--pr) + 116 * var(--u)); margin: 0 calc(-52 * var(--u)) calc(-52 * var(--u)) 0; }
-#stickZone.is-busy .h-hint { opacity: 0; }
-#stickZone:has(#stick.on) .h-hint { opacity: 0; }
 
 /* a control is a thin outlined ring with its word or glyph inside: no filled disc. Pressed, it takes a soft fill. */
-.h-btn { z-index: 5; --o: calc((var(--x) - var(--d) / 2) * var(--u)); bottom: calc(var(--pb) + (var(--y) - var(--d) / 2) * var(--u)); width: calc(var(--d) * var(--u)); height: calc(var(--d) * var(--u)); min-width: 44px; min-height: 44px; display: grid; grid-template: 100% / 100%; place-items: center; pointer-events: auto; border-radius: 50%; background: rgba(255, 255, 255, 0); color: #fff; box-shadow: inset 0 0 0 1.5px var(--ln), 0 0 0 1px rgba(0, 0, 0, .2), 0 1px 7px rgba(0, 0, 0, .35); transition: transform .06s, opacity .16s ease-out, background-color .08s; }
+.h-btn { z-index: 5; --o: calc((var(--x) - var(--d) / 2) * var(--u)); bottom: calc(var(--pb) + (var(--y) - var(--d) / 2) * var(--u)); width: calc(var(--d) * var(--u)); height: calc(var(--d) * var(--u)); min-width: 44px; min-height: 44px; display: grid; grid-template: 100% / 100%; place-items: center; pointer-events: auto; border-radius: 50%; background: rgba(255, 255, 255, 0); color: #fff; box-shadow: inset 0 0 0 1.25px var(--ln), inset 0 0 0 2.25px rgba(0, 0, 0, .3), 0 0 0 1px rgba(0, 0, 0, .42); transition: transform var(--m1), opacity .16s ease-out, background-color var(--m1); }
 .h-btn > * { grid-area: 1 / 1; }
-.h-btn.is-dn, .h-btn[data-held] { transform: scale(.96); background: rgba(255, 255, 255, .24); }
+.h-btn.is-dn, .h-btn[data-held] { transform: scale(.96); background: rgba(255, 255, 255, .2); }
 .h-btn > .h-ic { width: 42%; height: 42%; filter: drop-shadow(0 0 2px rgba(0, 0, 0, .6)); }
-.h-wd { font: 600 calc(13 * var(--f)) / 1 var(--ui); letter-spacing: .16em; text-indent: .16em; text-transform: uppercase; pointer-events: none; transition: opacity .08s; }
+.h-wd { font: 600 calc(13 * var(--f)) / 1 var(--ui); letter-spacing: .05em; text-transform: uppercase; pointer-events: none; transition: opacity .08s; }
 .h-fire   { --x: 58;    --y: 62;    --d: 84; }
 .h-reload { --x: 153.8; --y: 55.3;  --d: 50; }
 .h-ads    { --x: 130;   --y: 128.7; --d: 58; }
-.h-swap   { --x: 54.6;  --y: 157.9; --d: 50; }
 .h-g-nade   { --x: 219.1; --y: 78.9;  --d: 50; }
 .h-g-rocket { --x: 193.9; --y: 150.2; --d: 50; }
 .h-g-strike { --x: 139;   --y: 202.3; --d: 50; }
@@ -354,7 +340,7 @@
 /* Scope: while it is held its word hides and the ring takes the accent colour */
 .h-ads.is-on { --ln: var(--hot); }
 .h-ads.is-on .h-wd { opacity: 0; }
-.h-ads .h-wd { font-size: calc(12 * var(--f)); letter-spacing: .12em; text-indent: .12em; }
+.h-ads .h-wd { font-size: calc(12 * var(--f)); letter-spacing: .05em; }
 .h-rg { width: 100%; height: 100%; transform: rotate(-90deg); pointer-events: none; }
 .h-rg circle { fill: none; stroke-width: 2.2; }
 .h-rg .h-pg { stroke: var(--hot); opacity: 0; }
@@ -365,74 +351,92 @@
 /* the magazine is empty and no reload is running: the ring turns red (and RELOAD stands under the dot) */
 .h-reload.is-need { --ln: var(--bad); color: var(--bad); animation: h-need .7s ease-in-out infinite; }
 @keyframes h-need { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.07); } }
-.h-swap > .h-gl { width: 62%; height: 23.25%; margin-top: 14%; }
-.h-swap > .h-ar { width: 28%; height: 28%; margin-bottom: 34%; opacity: .8; }
+
+/* the switcher: three small flat pictures without boxes, the one in hand bright. Pro: a column over Fire; simple: a row (below) */
+#hud button { touch-action: none; }
+.h-slots { z-index: 5; bottom: calc(var(--pb) + 104 * var(--u) + 2px); display: flex; flex-direction: column; transition: opacity .16s ease-out; }
+.h-slot { position: relative; width: 48px; height: 44px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: calc(4 * var(--f)); pointer-events: auto; color: #fff; }
+.h-slot > .h-ic { width: calc(38 * var(--f)); height: calc(15.2 * var(--f)); opacity: .62; filter: drop-shadow(0 0 1px rgba(0, 0, 0, .9)) drop-shadow(0 1px 1px rgba(0, 0, 0, .5)); transition: opacity .12s, transform .12s; }
+.h-slot > span { height: calc(9 * var(--f)); font: 620 calc(10.5 * var(--f)) / .9 var(--ui); opacity: .92; }
+.h-slot.is-in > .h-ic { opacity: 1; transform: translateY(calc(2 * var(--f))) scale(1.06); }
+.h-slot.is-in > span { width: calc(20 * var(--f)); height: 1.5px; margin: calc(3.5 * var(--f)) 0; background: var(--accent); box-shadow: var(--bsh); opacity: .9; }
+.h-slot.is-dry > span { color: var(--bad); opacity: 1; }
+.h-slot.is-dn > .h-ic, .h-slot[data-held] > .h-ic { opacity: 1; transform: scale(.94); }
+.h-slot.is-none { display: none; }
+.h-slot .h-key { position: absolute; left: 50%; top: calc(-10 * var(--f)); margin: 0; transform: translateX(-50%); }
+.h-name { display: none; z-index: 3; opacity: 0; white-space: nowrap; }
+/* blade in hand: no shots, nothing to reload */
+#hud.blade .h-reload { opacity: .28; }
+#hud.blade .h-mag, #hud.blade .h-tks, #hud.blade .h-rbar { visibility: hidden; }
+#hud.blade .h-fire .h-wd { font-size: calc(12 * var(--f)); letter-spacing: .035em; }
+#hud.blade .h-ads .h-wd { font-size: calc(11 * var(--f)); letter-spacing: .035em; }
 
 .h-gad > .h-ic { width: 46%; height: 46%; transition: opacity .15s; }
-.h-cost { place-self: end; margin: 0 -2px -2px 0; min-width: calc(17 * var(--f)); height: calc(17 * var(--f)); padding: 0 3px; display: grid; place-items: center; border-radius: 99px; font: 700 calc(11 * var(--f)) / 1 var(--mono); background: #fff; color: #0b0e0c; text-shadow: none; box-shadow: 0 0 0 1px rgba(0, 0, 0, .25), 0 1px 4px rgba(0, 0, 0, .35); }
+.h-cost { place-self: end; margin: 0 -2px -2px 0; min-width: calc(16 * var(--f)); height: calc(16 * var(--f)); padding: 0 3px; display: grid; place-items: center; border-radius: var(--cut); font: 700 calc(11 * var(--f)) / 1 var(--mono); background: #fff; color: #0c0e10; text-shadow: none; box-shadow: 0 0 0 1px rgba(0, 0, 0, .25); }
 .h-key { display: none; place-self: start; margin: -3px 0 0 -3px; }
 .h-gad[data-s="no"] { --ln: rgba(255, 255, 255, .32); color: rgba(255, 255, 255, .5); }      /* none ready: greyed */
 .h-gad[data-s="no"] .h-pg { opacity: 1; stroke: rgba(255, 255, 255, .78); stroke-width: 1.6; }
 .h-gad[data-s="no"] .h-cost { background: rgba(0, 0, 0, .4); color: rgba(255, 255, 255, .72); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .45); }
-.h-gad[data-s="on"] { --ln: rgba(255, 107, 26, .4); color: var(--hot); }
+.h-gad[data-s="on"] { --ln: rgba(233, 213, 164, .4); color: var(--hot); }
 .h-gad[data-s="on"] .h-pg { opacity: 1; stroke-width: 3; }
 .h-gad[data-s="on"] .h-cost { visibility: hidden; }
 
-#hud.dead .h-btn, #hud.cd .h-btn, #hud.boarding .h-btn, #hud.boarding .h-dash { opacity: .32; }
+#hud.dead .h-btn, #hud.cd .h-btn, #hud.boarding .h-btn, #hud.dead .h-slots, #hud.cd .h-slots, #hud.boarding .h-slots, #hud.boarding .h-dash { opacity: .32; }
 #hud.dead .h-confirm, #hud.dead .h-target, #hud.dead .h-prompt, #hud.dead .h-alert, #hud.dead .h-hit, #hud.dead .h-banner { visibility: hidden; }
 /* tagged out: the world loses its colour until you are back in (the camera picture and the drawn scene alike) */
 #cam, #gl { transition: filter .3s ease-out; }
 body:has(#hud.dead) #cam, body:has(#hud.dead) #gl { filter: grayscale(1) brightness(.7) contrast(1.06); }
 
 /* ---------------- desktop with pointer lock: keys instead of touch controls ---------------- */
-.h-keys { display: none; z-index: 3; right: var(--pr); align-items: center; gap: calc(12 * var(--f)); height: calc(22 * var(--f)); font: 500 calc(11.5 * var(--f)) / 1 var(--ui); letter-spacing: .1em; text-transform: uppercase; color: rgba(255, 255, 255, .8); white-space: nowrap; }
+.h-keys { display: none; z-index: 3; right: var(--pr); align-items: center; gap: calc(12 * var(--f)); height: calc(22 * var(--f)); font: 500 calc(11.5 * var(--f)) / 1 var(--ui); letter-spacing: .035em; text-transform: uppercase; color: rgba(255, 255, 255, .8); white-space: nowrap; }
 .h-keys span { display: flex; align-items: center; gap: calc(5 * var(--f)); }
 .h-k2 { bottom: calc(var(--pb) + 54 * var(--u)); }
 .h-k1 { bottom: calc(var(--pb) + 54 * var(--u) + 25 * var(--f)); }
 #hud.locked .h-keys { display: flex; }
-#hud.locked .h-fire, #hud.locked .h-ads, #hud.locked .h-reload, #hud.locked .h-swap, #hud.locked .h-sys { display: none; }
+#hud.locked .h-fire, #hud.locked .h-ads, #hud.locked .h-reload, #hud.locked:not(.simple) .h-slots, #hud.locked .h-sys { display: none; }
+#hud.locked .h-slot { pointer-events: none; }
 #hud.locked .h-gad { --d: 46; --x: calc(23 + var(--i) * 54); --y: 23; left: auto; right: calc(var(--pr) + var(--o)); pointer-events: none; }
 #hud.locked .h-key { display: block; }
 #hud.locked:not(.simple) .h-dash, #hud.locked:not(.simple) .h-toast { left: var(--pl); right: auto; margin-left: 0; margin-right: 0; }
 
 /* ---------------- respawn, countdown, scoreboard ---------------- */
-.h-respawn { top: calc(50% - 46 * var(--f)); z-index: 6; width: calc(214 * var(--f)); display: none; flex-direction: column; align-items: center; gap: calc(5 * var(--f)); padding: calc(10 * var(--f)) calc(12 * var(--f)) calc(11 * var(--f)); background: var(--plate); border-radius: calc(12 * var(--f)); box-shadow: inset 0 0 0 1px rgba(255, 74, 61, .7); text-align: center; overflow: hidden; }
+.h-respawn { top: calc(50% - 46 * var(--f)); z-index: 6; width: calc(214 * var(--f)); display: none; flex-direction: column; align-items: center; gap: calc(5 * var(--f)); padding: calc(10 * var(--f)) calc(12 * var(--f)) calc(11 * var(--f)); background: var(--plate); border-radius: var(--cut); box-shadow: inset 0 2px 0 var(--foe); text-align: center; overflow: hidden; }
 #hud.dead .h-respawn { display: flex; }
-.h-respawn .h-lab { letter-spacing: .2em; }
-.h-by { font: 700 calc(22 * var(--f)) / 1 var(--ui); letter-spacing: .04em; text-transform: uppercase; color: var(--foe); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.h-how { display: flex; align-items: center; gap: calc(6 * var(--f)); font: 600 calc(12 * var(--f)) / 1 var(--ui); letter-spacing: .08em; text-transform: uppercase; color: rgba(255, 255, 255, .78); white-space: nowrap; }
+.h-respawn .h-lab { letter-spacing: .05em; }
+.h-by { font: 700 calc(22 * var(--f)) / 1 var(--ui); letter-spacing: .01em; text-transform: uppercase; color: var(--foe); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.h-how { display: flex; align-items: center; gap: calc(6 * var(--f)); font: 600 calc(12 * var(--f)) / 1 var(--ui); letter-spacing: .035em; text-transform: uppercase; color: rgba(255, 255, 255, .78); white-space: nowrap; }
 .h-how .h-gl { width: calc(30 * var(--f)); height: calc(11.25 * var(--f)); color: #fff; }
 .h-how .h-gl.is-sq { width: calc(13 * var(--f)); height: calc(13 * var(--f)); }
 .h-how em { color: var(--warn); display: none; }
 .h-respawn.is-head .h-how em { display: inline; }
 .h-respawn.is-plain .h-how .h-gl { display: none; }
-.h-in { display: flex; align-items: baseline; gap: calc(6 * var(--f)); margin-top: calc(2 * var(--f)); font: 700 calc(11 * var(--f)) / 1 var(--ui); letter-spacing: .16em; text-transform: uppercase; }
-.h-in b { font: 500 calc(20 * var(--f)) / .8 var(--mono); min-width: 1.2ch; }
+.h-in { display: flex; align-items: baseline; gap: calc(6 * var(--f)); margin-top: calc(2 * var(--f)); font: 700 calc(11 * var(--f)) / 1 var(--ui); letter-spacing: .05em; text-transform: uppercase; }
+.h-in b { font: 620 calc(20 * var(--f)) / .8 var(--ui); min-width: 1.2ch; }
 .h-respawn .h-bar { align-self: stretch; height: 2px; background: rgba(255, 255, 255, .26); }
 .h-respawn .h-bar i { display: block; height: 100%; background: #fff; transform-origin: 0 50%; }
-.h-respawn.is-out { box-shadow: inset 0 0 0 1px rgba(255, 200, 60, .75); }
+.h-respawn.is-out { box-shadow: inset 0 2px 0 var(--amber); }
 .h-respawn.is-out .h-by { color: #fff; }
 .h-respawn.is-out .h-in, .h-respawn.is-out .h-bar { display: none; }
 
 .h-count { left: 50%; top: 50%; z-index: 6; width: 0; height: 0; display: none; }
 #hud.cd .h-count, .h-count.is-go { display: block; }
-.h-count b { position: absolute; left: 0; top: calc(8 * var(--u)); transform: translate(-50%, -50%); font: 500 calc(120 * var(--u)) / 1 var(--ui); letter-spacing: .02em; text-shadow: 0 2px 2px rgba(0, 0, 0, .5), 0 0 calc(30 * var(--u)) rgba(0, 0, 0, .55); white-space: nowrap; }
+.h-count b { position: absolute; left: 0; top: calc(8 * var(--u)); transform: translate(-50%, -50%); font: 720 calc(96 * var(--u)) / 1 var(--title); letter-spacing: .01em; text-shadow: 0 1px 2px rgba(0, 0, 0, .6), 0 0 calc(12 * var(--u)) rgba(0, 0, 0, .35); white-space: nowrap; }
 .h-count.is-go b { color: var(--hot); }
-.h-count.is-wait b { font-size: calc(34 * var(--u)); letter-spacing: .2em; text-transform: uppercase; }
-.h-brief { top: calc(var(--pt) + 43 * var(--f)); z-index: 6; display: none; flex-direction: column; align-items: center; gap: calc(5 * var(--f)); max-width: calc(250 * var(--f)); padding: calc(8 * var(--f)) calc(16 * var(--f)) calc(9 * var(--f)); background: var(--pill); border-radius: calc(14 * var(--f)); text-align: center; box-shadow: var(--pill-ln); }
+.h-count.is-wait b { font: 680 calc(30 * var(--u)) / 1 var(--ui); letter-spacing: 0; }
+.h-brief { top: calc(var(--pt) + 43 * var(--f)); z-index: 6; display: none; flex-direction: column; align-items: center; gap: calc(5 * var(--f)); max-width: calc(250 * var(--f)); padding: calc(8 * var(--f)) calc(16 * var(--f)) calc(9 * var(--f)); background: var(--pill); border-radius: var(--cut); text-align: center; box-shadow: var(--pill-ln); }
 #hud.cd .h-brief { display: flex; }
-.h-brief b { font: 700 calc(16 * var(--f)) / 1 var(--ui); letter-spacing: .18em; text-indent: .18em; text-transform: uppercase; white-space: nowrap; }
+.h-brief b { font: 700 calc(16 * var(--f)) / 1 var(--ui); letter-spacing: .05em; text-transform: uppercase; white-space: nowrap; }
 .h-brief span { font: 500 calc(12.5 * var(--f)) / 1.2 var(--ui); color: #fff; opacity: .9; }
-.h-brief em { font: 700 calc(10.5 * var(--f)) / 1 var(--ui); letter-spacing: .14em; text-transform: uppercase; }
+.h-brief em { font: 700 calc(10.5 * var(--f)) / 1 var(--ui); letter-spacing: .05em; text-transform: uppercase; }
 .h-brief em:empty { display: none; }
 #hud.cd .h-compass { visibility: hidden; }
 
-.h-board { top: var(--pt); z-index: 8; width: min(calc(600 * var(--f)), calc(100% - 2 * (max(var(--pl), var(--pr)) + 104px))); display: none; flex-direction: column; gap: calc(6 * var(--f)); padding: calc(9 * var(--f)) calc(10 * var(--f)) calc(10 * var(--f)); background: rgba(6, 8, 7, .72); border-radius: calc(12 * var(--f)); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .3); text-shadow: none; }
+.h-board { top: var(--pt); z-index: 8; width: min(calc(600 * var(--f)), calc(100% - 2 * (max(var(--pl), var(--pr)) + 104px))); display: none; flex-direction: column; gap: calc(6 * var(--f)); padding: calc(9 * var(--f)) calc(10 * var(--f)) calc(10 * var(--f)); background: rgba(12, 14, 17, .86); border-radius: var(--cut); box-shadow: inset 0 0 0 1px var(--line); text-shadow: none; }
 #hud.boarding .h-board { display: flex; }
 #hud.boarding .h-top, #hud.boarding .h-cross, #hud.boarding .h-hit, #hud.boarding .h-target, #hud.boarding .h-say, #hud.boarding .h-banner, #hud.boarding .h-alert, #hud.boarding .h-prompt, #hud.boarding .h-toast, #hud.boarding .h-confirm, #hud.boarding .h-respawn, #hud.boarding .h-chips, #hud.boarding .h-feed, #hud.boarding .h-keys, #hud.boarding .h-count, #hud.boarding .h-brief { visibility: hidden; }
 .h-bd-head { display: flex; align-items: baseline; gap: calc(10 * var(--f)); }
-.h-bd-head b { font: 700 calc(17 * var(--f)) / .9 var(--ui); letter-spacing: .16em; text-transform: uppercase; }
-.h-bd-head span { font: 600 calc(11 * var(--f)) / 1 var(--ui); letter-spacing: .12em; text-transform: uppercase; color: var(--dim); }
+.h-bd-head b { font: 700 calc(17 * var(--f)) / .9 var(--ui); letter-spacing: .05em; text-transform: uppercase; }
+.h-bd-head span { font: 600 calc(11 * var(--f)) / 1 var(--ui); letter-spacing: .05em; text-transform: uppercase; color: var(--dim); }
 .h-bd-head i { margin-left: auto; font: 700 calc(15 * var(--f)) / .9 var(--mono); }
 .h-bd-tabs { display: grid; grid-template-columns: 1fr; gap: calc(6 * var(--f)) calc(12 * var(--f)); }
 #hud[data-mode="team"] .h-bd-tabs, #hud[data-mode="zone"] .h-bd-tabs { grid-template-columns: 1fr 1fr; }
@@ -440,28 +444,28 @@ body:has(#hud.dead) #cam, body:has(#hud.dead) #gl { filter: grayscale(1) brightn
 .h-bd-tab { display: none; flex-direction: column; min-width: 0; }
 .h-bd-tab.is-on { display: flex; }
 .h-bd-row, .h-bd-th { display: grid; grid-template-columns: calc(16 * var(--f)) minmax(0, 1fr) calc(32 * var(--f)) calc(40 * var(--f)) calc(46 * var(--f)) calc(42 * var(--f)); align-items: center; height: calc(19 * var(--f)); padding: 0 calc(6 * var(--f)) 0 calc(4 * var(--f)); }
-.h-bd-th { height: calc(18 * var(--f)); font: 700 calc(9.5 * var(--f)) / 1 var(--ui); letter-spacing: .12em; text-transform: uppercase; color: var(--dim); box-shadow: inset 0 -1px 0 var(--edge); }
+.h-bd-th { height: calc(18 * var(--f)); font: 700 calc(9.5 * var(--f)) / 1 var(--ui); letter-spacing: .05em; text-transform: uppercase; color: var(--dim); box-shadow: inset 0 -1px 0 var(--edge); }
 .h-bd-th .h-tn { grid-column: 1 / 3; font-size: calc(11.5 * var(--f)); color: var(--ink); display: flex; align-items: baseline; gap: calc(7 * var(--f)); }
 .h-bd-th .h-tn b { font: 700 calc(13 * var(--f)) / 1 var(--mono); letter-spacing: 0; }
 .h-bd-th em, .h-bd-row b { text-align: right; }
 .h-bd-row { display: none; font: 600 calc(13 * var(--f)) / 1 var(--ui); }
 .h-bd-row.is-on { display: grid; }
-.h-bd-row:nth-child(odd) { background: rgba(233, 238, 228, .045); }
-.h-rk { font: 500 calc(10 * var(--f)) / 1 var(--mono); color: var(--dim); }
+.h-bd-row:nth-child(odd) { background: rgba(222, 230, 236, .045); }
+.h-rk { font: 620 calc(10 * var(--f)) / 1 var(--ui); color: var(--dim); }
 .h-bd-row .h-nm { display: flex; align-items: center; gap: calc(6 * var(--f)); min-width: 0; }
-.h-bd-row .h-nm span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; letter-spacing: .03em; }
-.h-bd-row .h-nm em { flex: none; font: 700 calc(8.5 * var(--f)) / 1 var(--ui); letter-spacing: .12em; text-transform: uppercase; color: var(--dim); padding: 2px 4px; box-shadow: inset 0 0 0 1px var(--edge); border-radius: 2px; }
+.h-bd-row .h-nm span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; letter-spacing: .01em; }
+.h-bd-row .h-nm em { flex: none; font: 700 calc(8.5 * var(--f)) / 1 var(--ui); letter-spacing: .05em; text-transform: uppercase; color: var(--dim); padding: 2px 4px; box-shadow: inset 0 0 0 1px var(--edge); border-radius: 2px; }
 .h-bd-row .h-nm em:empty { display: none; }
 .h-bd-row.is-away .h-nm em { color: var(--warn); box-shadow: inset 0 0 0 1px rgba(242, 194, 0, .4); }
 .h-bd-row.is-away .h-nm span { opacity: .6; }
-.h-bd-row b { font: 500 calc(12 * var(--f)) / 1 var(--mono); }
+.h-bd-row b { font: 620 calc(12 * var(--f)) / 1 var(--ui); }
 .h-bd-row b.h-sc { font-weight: 700; }
 .h-bd-row.is-me { background: rgba(255, 255, 255, .16); box-shadow: inset 2px 0 0 var(--hot); }
 .h-bd-row.is-me .h-nm span { font-weight: 700; }
 .h-bd-row.is-down { color: var(--dim); }
-.h-bd-row.is-down .h-nm span { text-decoration: line-through; text-decoration-color: rgba(154, 166, 149, .6); }
+.h-bd-row.is-down .h-nm span { text-decoration: line-through; text-decoration-color: rgba(167, 177, 184, .6); }
 .h-bd-tab.is-t1 .h-tn, .h-bd-tab.is-t1 .h-nm { color: var(--ember); } .h-bd-tab.is-t2 .h-tn, .h-bd-tab.is-t2 .h-nm { color: var(--frost); }
-.h-bd-foot { font: 600 calc(10.5 * var(--f)) / 1 var(--ui); letter-spacing: .12em; text-transform: uppercase; color: var(--dim); }
+.h-bd-foot { font: 600 calc(10.5 * var(--f)) / 1 var(--ui); letter-spacing: .05em; text-transform: uppercase; color: var(--dim); }
 .h-bd-foot:empty { display: none; }
 
 #hud.paused > * { visibility: hidden; }
@@ -470,7 +474,7 @@ body:has(#hud.dead) #cam, body:has(#hud.dead) #gl { filter: grayscale(1) brightn
 /* ================= simple play screen (cfg.controls 'simple', the default; SPEC 13.18) =================
    SCOPE under the left thumb and FIRE under the right one, RELOAD beside FIRE, the grenade above SCOPE. Pause and the
    clock in the top corner on the scope side, notes in the other top corner, health on the scope-side edge and the ammo
-   read-out on the fire-side edge, both in the upper half. Tapping the ammo read-out swaps blasters.
+   read-out on the fire-side edge, both in the upper half. Under it the three places to switch between.
    --rd: ring of SCOPE and FIRE; --dr: the smaller rings; --cl / --cr: a ring's centre from its own side edge; --cy: its centre from the top. */
 #hud.simple {
   --rd: max(56px, calc(17 * var(--vh))); --dr: max(44px, calc(var(--rd) * .7)); --cy: calc(72 * var(--vh));
@@ -484,9 +488,9 @@ body:has(#hud.dead) #cam, body:has(#hud.dead) #gl { filter: grayscale(1) brightn
 #hud.simple .h-full { display: none; }
 #hud.noradar .h-radar { display: none; }
 #hud.noradar:not(.simple) .h-chips, #hud.noradar.ar:not(.locked):not(.simple) .h-chips { --o: 0px; flex-flow: column; }
-#hud.simple .h-swap, #hud.simple .h-gad:not(.h-g-nade), #hud.simple .h-sys [data-act="board"], #hud.simple .h-compass,
+#hud.simple .h-gad:not(.h-g-nade), #hud.simple .h-sys [data-act="board"], #hud.simple .h-compass,
 #hud.simple .h-en, #hud.simple .h-cells, #hud.simple .h-cap, #hud.simple .h-k1 span:nth-child(2),
-#hud.simple .h-gun, #hud.simple .h-wn, #hud.simple .h-mkt, #hud.simple .h-rbar { display: none; }
+#hud.simple .h-gun, #hud.simple .h-wn, #hud.simple .h-mkt, #hud.simple .h-rbar, #hud.simple .h-alt { display: none; }
 #hud.simple.locked .h-k2 span:nth-child(2) { display: none; }
 
 /* pause: a small ring in the top corner; the clock right beside it, the score as plain thin text under the clock */
@@ -499,17 +503,17 @@ body:has(#hud.dead) #cam, body:has(#hud.dead) #gl { filter: grayscale(1) brightn
 #hud.simple.lefty .h-score { justify-content: flex-end; }
 #hud.simple .h-mid { order: -1; flex: 0 0 100%; flex-direction: row; justify-content: flex-start; align-items: center; gap: calc(8 * var(--f)); min-width: 0; padding: 0; box-shadow: none; }
 #hud.simple.lefty .h-mid { justify-content: flex-end; }
-#hud.simple .h-clock { font: 500 calc(17 * var(--f)) / .9 var(--mono); }
+#hud.simple .h-clock { font: 680 calc(21 * var(--f)) / .8 var(--ui); }
 #hud.simple .h-side { gap: calc(5 * var(--f)); padding: 0; }
 #hud.simple .h-sr::before { content: ''; flex: none; width: 3px; height: 3px; border-radius: 50%; background: rgba(255, 255, 255, .7); align-self: center; }
 #hud.simple .h-m-ffa.h-sl .h-col:first-child, #hud.simple .h-m-ffa.h-sr .h-lab { display: none; }
 #hud.simple .h-m-ffa .h-col, #hud.simple .h-m-horde .h-col, #hud.simple .h-m-one .h-col { flex-direction: row; align-items: baseline; gap: calc(5 * var(--f)); }
 #hud.simple .h-lab { font-size: calc(10.5 * var(--f)); color: rgba(255, 255, 255, .88); }
-#hud.simple .h-val, #hud.simple .h-big { font: 500 calc(13 * var(--f)) / .9 var(--mono); min-width: 0; }
+#hud.simple .h-val, #hud.simple .h-big { font: 680 calc(14 * var(--f)) / .85 var(--ui); min-width: 0; }
 #hud.simple .h-riv { gap: calc(5 * var(--f)); }
-#hud.simple .h-riv > span { font: 600 calc(11 * var(--f)) / 1 var(--ui); letter-spacing: .08em; max-width: 9ch; }
+#hud.simple .h-riv > span { font: 600 calc(11 * var(--f)) / 1 var(--ui); letter-spacing: .035em; max-width: 9ch; }
 #hud.simple .h-m-team .h-col { gap: calc(3 * var(--f)); }
-#hud.simple .h-tn { font-size: calc(10.5 * var(--f)); letter-spacing: .1em; }
+#hud.simple .h-tn { font-size: calc(10.5 * var(--f)); letter-spacing: .035em; }
 #hud.simple .h-tbar { width: 100%; height: 2px; }
 #hud.simple .h-lives { height: calc(10 * var(--f)); gap: 2px; align-self: center; }
 #hud.simple .h-lives i { width: calc(7 * var(--f)); height: calc(9 * var(--f)); }
@@ -526,35 +530,38 @@ body:has(#hud.dead) #cam, body:has(#hud.dead) #gl { filter: grayscale(1) brightn
 #hud.simple .h-dash { inset: 0; width: auto; margin: 0; display: block; pointer-events: none; }
 #hud.simple .h-vitals { position: absolute; left: var(--pl); top: var(--edge-top); bottom: 51%; width: auto; height: auto; min-width: calc(30 * var(--f)); padding: 0; display: flex; flex-direction: column; align-items: flex-start; gap: calc(6 * var(--f)); }
 #hud.simple.lefty .h-vitals { left: auto; right: var(--pr); align-items: flex-end; }
-#hud.simple #hudHp { font: 500 calc(16 * var(--f)) / .8 var(--mono); min-width: 0; text-align: left; }
+#hud.simple #hudHp { font: 680 calc(20 * var(--f)) / .74 var(--ui); min-width: 0; text-align: left; }
 #hud.simple .h-hpw { flex: 1 1 0; min-height: 0; align-self: auto; display: flex; gap: calc(3 * var(--f)); margin-left: 1px; }
 #hud.simple.lefty .h-hpw { flex-direction: row-reverse; margin: 0 1px 0 0; }
-#hud.simple .h-hpb { width: calc(5 * var(--f)); height: 100%; border-radius: 99px; overflow: visible; }
-#hud.simple .h-hpb i { border-radius: 99px; transform-origin: 50% 100%; transform: scaleY(var(--k, 1)); }
+#hud.simple .h-hpb { width: calc(4 * var(--f)); height: 100%; overflow: visible; }
+#hud.simple .h-hpb i { transform-origin: 50% 100%; transform: scaleY(var(--k, 1)); }
 #hud.simple .h-hpb .h-flash { transform: none; }
-#hud.simple .h-shb { position: static; order: 1; width: calc(2.5 * var(--f)); height: 100%; border-radius: 99px; }
-#hud.simple .h-shb i { border-radius: 99px; transform-origin: 50% 100%; transform: scaleY(var(--k, 0)); }
+#hud.simple .h-shb { position: static; order: 1; width: 2px; height: 100%; }
+#hud.simple .h-shb i { transform-origin: 50% 100%; transform: scaleY(var(--k, 0)); }
 #hud.simple .h-shn { right: auto; left: calc(13 * var(--f)); top: 0; font-size: calc(10 * var(--f)); }
 #hud.simple.lefty .h-shn { left: auto; right: calc(13 * var(--f)); }
 
-/* ammo: "current/magazine" above a slim gauge of ticks on the fire-side edge; the other blaster small beneath.
-   The whole read-out is the swap control. */
-#hud.simple .h-ammo { position: absolute; right: var(--pr); top: max(var(--edge-top), calc(var(--pt) + var(--rdr))); bottom: 51%; width: auto; height: auto; min-width: 44px; min-height: 44px; padding: 0; overflow: visible; display: flex; flex-direction: column; align-items: flex-end; gap: calc(5 * var(--f)); pointer-events: auto; cursor: pointer; -webkit-tap-highlight-color: transparent; touch-action: none; }
+/* ammo: the shots left big, the magazine small beside them, above a slim gauge of ticks on the fire-side edge; the switcher
+   right under it as a row, clear of the rings and of the strip along the screen's edge where the phone's own swipes start */
+#hud.simple { --sl: calc(var(--cy) - var(--rd) / 2 - 48px); }
+#hud.simple .h-slots { right: max(var(--pr), 24px); top: var(--sl); bottom: auto; flex-direction: row; }
+#hud.simple.lefty .h-slots { right: auto; left: max(var(--pl), 24px); flex-direction: row-reverse; }
+#hud.simple .h-slot { width: 46px; }
+#hud.simple .h-name { right: calc(var(--pr) + 46px); bottom: calc(100% - var(--sl) + 4 * var(--f)); display: flex; flex-direction: column; align-items: flex-end; gap: calc(4 * var(--f)); }
+#hud.simple.lefty .h-name { right: auto; left: calc(var(--pl) + 46px); align-items: flex-start; }
+.h-name b { font: 700 calc(15 * var(--f)) / 1 var(--ui); letter-spacing: .035em; }
+.h-name span { font: 500 calc(11 * var(--f)) / 1 var(--ui); letter-spacing: .035em; opacity: .88; }
+#hud.simple .h-ammo { position: absolute; right: var(--pr); top: max(var(--edge-top), calc(var(--pt) + var(--rdr))); bottom: max(51%, calc(100% - var(--sl) + 4 * var(--f))); width: 44px; height: auto; padding: 0; overflow: visible; display: flex; flex-direction: column; align-items: flex-end; gap: calc(6 * var(--f)); }
 #hud.simple.lefty .h-ammo { right: auto; left: var(--pl); align-items: flex-start; }
-#hud.simple.locked .h-ammo { pointer-events: none; }
-#hud.simple .h-ammo.is-dn, #hud.simple .h-ammo[data-held] { opacity: .6; }
 #hud.simple .h-mag { align-self: auto; }
-#hud.simple #hudMag { font: 500 calc(16 * var(--f)) / .8 var(--mono); letter-spacing: -.02em; }
-#hud.simple #hudMagMax { font: 500 calc(12 * var(--f)) / .8 var(--mono); color: rgba(255, 255, 255, .88); }
-#hud.simple .h-tks { flex: 1 1 0; min-height: 0; width: calc(13 * var(--f)); display: flex; flex-direction: column-reverse; justify-content: flex-end; gap: 1px; }
-.h-tks i { flex: 1 1 0; max-height: calc(6 * var(--f)); background: rgba(255, 255, 255, .26); box-shadow: 0 0 0 .5px rgba(0, 0, 0, .3), 0 0 3px rgba(0, 0, 0, .3); }
+#hud.simple #hudMag { font: 680 calc(30 * var(--f)) / .74 var(--ui); letter-spacing: -.01em; }
+#hud.simple #hudMagMax { font: 560 calc(12 * var(--f)) / .8 var(--ui); }
+#hud.simple .h-tks { flex: 1 1 0; min-height: 0; width: calc(9 * var(--f)); display: flex; flex-direction: column-reverse; justify-content: flex-end; gap: 1.5px; }
+.h-tks i { flex: 1 1 0; max-height: calc(6 * var(--f)); background: rgba(255, 255, 255, .26); box-shadow: 0 0 0 .5px rgba(0, 0, 0, .34); }
 .h-tks i.is-on { background: #fff; }
 .h-tks i.is-off { display: none; }
 .h-ammo.is-low .h-tks i.is-on { background: var(--amber); }          /* low: the ticks turn amber (and LOW AMMO stands under the dot) */
 #hud.reloading .h-tks { opacity: .45; }
-#hud.simple .h-alt { font-size: calc(10 * var(--f)); gap: 3px; }
-#hud.simple .h-alt .h-ic { width: calc(21 * var(--f)); height: calc(8 * var(--f)); }
-#hud.simple .h-alt .h-sw { display: block; width: calc(8 * var(--f)); height: calc(8 * var(--f)); opacity: .8; }
 
 /* notes (what needs attention, upgrades, the newest tags): the far top corner, NOTE_ROWS lines in all (hud.js) */
 #hud.simple .h-radar { top: var(--pt); bottom: auto; left: auto; right: var(--pr); width: calc(var(--rdr) - 8px); height: calc(var(--rdr) - 8px); min-width: 0; min-height: 0; }
@@ -581,20 +588,8 @@ body:has(#hud.dead) #cam, body:has(#hud.dead) #gl { filter: grayscale(1) brightn
 #hud.simple .h-g-nade .h-cost { min-width: calc(17 * var(--f)); height: calc(17 * var(--f)); font-size: calc(11.5 * var(--f)); }
 #hud.simple.locked .h-g-nade { --i: 0 !important; }
 #hud.simple.nonade .h-g-nade { display: none; }
-/* the training range: the walking stick appears under the scope-side thumb, so the grenade and SCOPE stand above its
-   area, under the pause ring, and the area starts below them */
-#hud.simple:not(.ar):not(.locked) .h-g-nade { top: calc(var(--pt) + 56 * var(--f)); }
-#hud.simple:not(.ar):not(.locked) .h-ads { top: calc(var(--pt) + 56 * var(--f) + var(--dr) + 8 * var(--f)); }
-#hud.simple #stickZone { top: max(calc(var(--pt) + 64 * var(--f) + var(--dr) + var(--rd) + 8px), calc(49% + 4px)); bottom: 0; height: auto; width: calc(50% - 112 * var(--f)); }
 /* second chance (SPEC 13.16): the card of the menus is up and has the screen to itself, as the pause sheet does */
 #hud.offer > * { visibility: hidden; }
-
-/* ================= crosshair: a white dot with a dark shadow =================
-   No ticks and no spread ring; the name plate over a target shows what the dot is on. */
-.h-cross .h-tk, .h-cross .h-pl, .h-cross.is-pel .h-pl { display: none; }
-.h-cross .h-dot { left: -3.5px; top: -3.5px; width: 7px; height: 7px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 1.5px rgba(0, 0, 0, .5), 0 0 8px 3px rgba(0, 0, 0, .55); }
-.h-cross.is-head .h-dot, .h-cross.is-lock .h-dot { background: #fff; }
-#hud.scoped .h-cross .h-dot { opacity: 0; }
 
 /* ================= feel round (SPEC 13.5): healing, one-life rounds, the boss, upgrades, the end moment =================
    What stands at the top centre above the announcer's line (the no-healing tab of the pro score block, a boss's bar)
@@ -605,17 +600,17 @@ body:has(#hud.dead) #cam, body:has(#hud.dead) #gl { filter: grayscale(1) brightn
 /* healing: the bar breathes green and carries a small plus */
 .h-heal { position: absolute; right: 2px; top: -30%; width: auto; height: 160%; aspect-ratio: 1; color: var(--ok); opacity: 0; filter: drop-shadow(0 0 1px rgba(0, 0, 0, .9)); }
 .h-vitals.is-heal .h-heal { opacity: 1; }
-.h-vitals.is-heal .h-fill::after { content: ''; position: absolute; inset: 0; border-radius: inherit; background: linear-gradient(90deg, rgba(123, 227, 107, .25), #7be36b); animation: h-mend 1s ease-in-out infinite; }
-.h-vitals.is-heal::after { content: ''; position: absolute; left: calc(8 * var(--f)); right: calc(9 * var(--f)); bottom: calc(5 * var(--f)); height: calc(10 * var(--f)); border-radius: 99px; pointer-events: none; box-shadow: 0 0 calc(9 * var(--f)) rgba(123, 227, 107, .6); animation: h-mend 1s ease-in-out infinite; }
+.h-vitals.is-heal .h-fill::after { content: ''; position: absolute; inset: 0; border-radius: inherit; background: linear-gradient(90deg, rgba(134, 207, 138, .25), var(--ok)); animation: h-mend 1s ease-in-out infinite; }
+.h-vitals.is-heal::after { content: ''; position: absolute; left: calc(8 * var(--f)); right: calc(9 * var(--f)); bottom: calc(5 * var(--f)); height: calc(10 * var(--f)); border-radius: 1px; pointer-events: none; box-shadow: 0 0 0 1px rgba(134, 207, 138, .6); animation: h-mend 1s ease-in-out infinite; }
 #hud.simple .h-heal { right: auto; left: calc(13 * var(--f)); top: auto; bottom: 0; width: calc(11 * var(--f)); height: calc(11 * var(--f)); }
 #hud.simple.lefty .h-heal { left: auto; right: calc(13 * var(--f)); }
-#hud.simple .h-vitals.is-heal .h-fill::after { background: linear-gradient(0deg, rgba(123, 227, 107, .25), #7be36b); }
+#hud.simple .h-vitals.is-heal .h-fill::after { background: linear-gradient(0deg, rgba(134, 207, 138, .25), var(--ok)); }
 #hud.simple .h-vitals.is-heal::after { left: calc(-2 * var(--f)); right: auto; top: calc(19 * var(--f)); bottom: 0; width: calc(10 * var(--f)); height: auto; }
 #hud.simple.lefty .h-vitals.is-heal::after { left: auto; right: calc(-2 * var(--f)); }
 @keyframes h-mend { 0%, 100% { opacity: .2; } 50% { opacity: 1; } }
 
 /* final minute: NO HEALING under the clock (pro) or under the score line (simple), in amber */
-.h-noheal { display: none; margin-top: calc(-2 * var(--f)); height: calc(11 * var(--f)); align-items: center; font: 700 calc(9.5 * var(--f)) / 1 var(--ui); letter-spacing: .16em; text-transform: uppercase; color: var(--amber); white-space: nowrap; }
+.h-noheal { display: none; margin-top: calc(-2 * var(--f)); height: calc(11 * var(--f)); align-items: center; font: 700 calc(9.5 * var(--f)) / 1 var(--ui); letter-spacing: .05em; text-transform: uppercase; color: var(--amber); white-space: nowrap; }
 #hud.simple .h-noheal { margin-top: 0; height: calc(10 * var(--f)); }
 #hud.noheal .h-noheal { display: flex; }
 
@@ -635,16 +630,16 @@ body:has(#hud.dead) #cam, body:has(#hud.dead) #gl { filter: grayscale(1) brightn
 #hud.slim:not(.simple) .h-respawn:not(.is-dock) { width: calc(190 * var(--f)); }      /* pro on a narrow stage: the card stays between the gear columns */
 #hud.slim:not(.simple) .h-out { font-size: calc(19 * var(--f)); }
 /* tagged out in a one-life round: the card names the round, then makes room to watch the rest of it */
-.h-out { display: none; font: 700 calc(20 * var(--f)) / 1 var(--ui); letter-spacing: .12em; text-transform: uppercase; white-space: nowrap; }
+.h-out { display: none; font: 700 calc(20 * var(--f)) / 1 var(--ui); letter-spacing: .05em; text-transform: uppercase; white-space: nowrap; }
 .h-who { align-self: stretch; display: flex; flex-direction: column; align-items: center; gap: calc(5 * var(--f)); min-width: 0; }
 .h-who:has(.h-by:empty) { display: none; }
-.h-respawn.is-one { top: calc(50% - 50 * var(--f)); box-shadow: inset 0 0 0 1px rgba(255, 200, 60, .75); }
+.h-respawn.is-one { top: calc(50% - 50 * var(--f)); box-shadow: inset 0 2px 0 var(--amber); }
 .h-respawn.is-one .h-out { display: block; }
 .h-respawn.is-one .h-who { flex-direction: row; justify-content: center; align-items: baseline; gap: calc(7 * var(--f)); }
 .h-respawn.is-one .h-by { font-size: calc(17 * var(--f)); max-width: none; min-width: 0; }
 .h-respawn.is-one .h-in b { order: -1; }
 .h-respawn.is-one .h-bar { display: none; }
-.h-respawn.is-dock { top: calc(var(--pt) + 97 * var(--f) + var(--drop, 0px)); width: max-content; flex-direction: row; align-items: baseline; gap: calc(10 * var(--f)); padding: calc(6 * var(--f)) calc(14 * var(--f)); border-radius: 99px; background: var(--pill); }
+.h-respawn.is-dock { top: calc(var(--pt) + 97 * var(--f) + var(--drop, 0px)); width: max-content; flex-direction: row; align-items: baseline; gap: calc(10 * var(--f)); padding: calc(6 * var(--f)) calc(14 * var(--f)); border-radius: var(--cut); background: var(--pill); }
 #hud.simple .h-respawn.is-dock { top: calc(var(--pt) + 54 * var(--f) + var(--drop, 0px)); }
 .h-respawn.is-dock .h-who, .h-respawn.is-dock .h-how { display: none; }
 .h-respawn.is-dock .h-out { font-size: calc(14 * var(--f)); }
@@ -658,48 +653,48 @@ body:has(#hud.dead) #cam, body:has(#hud.dead) #gl { filter: grayscale(1) brightn
 #hud.simple .h-boss { top: var(--pt); }
 #hud.boss:not(.simple) .h-compass { visibility: hidden; }
 .h-boss .h-row { display: flex; align-items: center; justify-content: space-between; gap: calc(8 * var(--f)); height: calc(10 * var(--f)); white-space: nowrap; }
-.h-boss b { min-width: 0; overflow: hidden; text-overflow: ellipsis; font: 700 calc(12 * var(--f)) / 1 var(--ui); letter-spacing: .2em; text-transform: uppercase; color: var(--tint); }
-.h-boss em { display: none; flex: none; align-items: center; gap: calc(4 * var(--f)); font: 600 calc(10 * var(--f)) / 1 var(--ui); letter-spacing: .12em; text-transform: uppercase; color: var(--amber); }
+.h-boss b { min-width: 0; overflow: hidden; text-overflow: ellipsis; font: 700 calc(12 * var(--f)) / 1 var(--ui); letter-spacing: .05em; text-transform: uppercase; color: var(--tint); }
+.h-boss em { display: none; flex: none; align-items: center; gap: calc(4 * var(--f)); font: 600 calc(10 * var(--f)) / 1 var(--ui); letter-spacing: .05em; text-transform: uppercase; color: var(--amber); }
 .h-boss.is-tip em { display: flex; }
 .h-boss em .h-ic { width: calc(9 * var(--f)); height: calc(9 * var(--f)); }
 .h-boss .h-bar { height: calc(4 * var(--f)); border-radius: 99px; background: rgba(255, 255, 255, .26); box-shadow: var(--bsh); overflow: hidden; }
 .h-boss .h-bar i { display: block; height: 100%; background: var(--tint); transform-origin: 0 50%; transition: transform .14s linear; }
 
 /* upgrades: the pick banner takes the banner's place; owned upgrades are notes after the status notes */
-.h-pick { top: calc(var(--pt) + 97 * var(--f) + var(--drop, 0px)); z-index: 2; display: none; flex-direction: column; align-items: center; gap: calc(4 * var(--f)); padding: calc(7 * var(--f)) calc(18 * var(--f)) 0; background: var(--pill); border-radius: calc(14 * var(--f)); box-shadow: var(--pill-ln); overflow: hidden; white-space: nowrap; text-align: center; }
+.h-pick { top: calc(var(--pt) + 97 * var(--f) + var(--drop, 0px)); z-index: 2; display: none; flex-direction: column; align-items: center; gap: calc(4 * var(--f)); padding: calc(7 * var(--f)) calc(18 * var(--f)) 0; background: var(--pill); border-radius: var(--cut); box-shadow: var(--pill-ln); overflow: hidden; white-space: nowrap; text-align: center; }
 #hud.simple .h-pick { top: calc(var(--pt) + 54 * var(--f) + var(--drop, 0px)); }
 #hud.picking .h-pick { display: flex; }
 #hud.picking .h-banner, #hud.dead .h-pick { visibility: hidden; }
 #hud.picking .h-feed { visibility: hidden; }     /* the wave is over: old news would only lie over an upgrade's card */
-.h-pick b { font: 700 calc(16 * var(--f)) / 1 var(--ui); letter-spacing: .18em; text-indent: .18em; text-transform: uppercase; }
-.h-pick .h-sub { display: flex; align-items: baseline; gap: calc(8 * var(--f)); font: 500 calc(12 * var(--f)) / 1 var(--ui); letter-spacing: .1em; text-transform: uppercase; opacity: .92; }
-.h-pick em { min-width: 3.4ch; text-align: right; font: 500 calc(13 * var(--f)) / 1 var(--mono); letter-spacing: 0; text-transform: none; color: var(--hot); }
+.h-pick b { font: 700 calc(16 * var(--f)) / 1 var(--ui); letter-spacing: .05em; text-transform: uppercase; }
+.h-pick .h-sub { display: flex; align-items: baseline; gap: calc(8 * var(--f)); font: 500 calc(12 * var(--f)) / 1 var(--ui); letter-spacing: .035em; text-transform: uppercase; opacity: .92; }
+.h-pick em { min-width: 3.4ch; text-align: right; font: 620 calc(13 * var(--f)) / 1 var(--ui); letter-spacing: 0; text-transform: none; color: var(--hot); }
 .h-pick .h-bar { align-self: stretch; height: 2px; margin: calc(3 * var(--f)) calc(-18 * var(--f)) 0; background: rgba(255, 255, 255, .22); }
 .h-pick .h-bar i { display: block; height: 100%; background: var(--hot); transform-origin: 0 50%; }
 .h-target.is-perk { color: var(--tint); }
 .h-target.is-perk .h-bar { display: none; }
 .h-target.is-perk .h-nm { max-width: none; }
-.h-target.is-perk .h-m { font: 500 calc(12 * var(--f)) / 1 var(--ui); letter-spacing: .04em; }
+.h-target.is-perk .h-m { font: 500 calc(12 * var(--f)) / 1 var(--ui); letter-spacing: .01em; }
 .h-perks { display: flex; flex-wrap: wrap; gap: calc(2 * var(--f)) calc(8 * var(--f)); max-width: 100%; }
 #hud.lefty:not(.simple) .h-perks { justify-content: flex-end; }
-.h-perk { display: none; max-width: 100%; height: calc(15 * var(--f)); align-items: center; gap: calc(4 * var(--f)); font: 600 calc(10.5 * var(--f)) / 1 var(--ui); letter-spacing: .08em; text-transform: uppercase; white-space: nowrap; }
+.h-perk { display: none; max-width: 100%; height: calc(15 * var(--f)); align-items: center; gap: calc(4 * var(--f)); font: 600 calc(10.5 * var(--f)) / 1 var(--ui); letter-spacing: .035em; text-transform: uppercase; white-space: nowrap; }
 .h-perk.is-on { display: flex; }
 .h-perk span { min-width: 0; overflow: hidden; text-overflow: ellipsis; order: 2; }
-.h-perk b { flex: none; min-width: calc(13 * var(--f)); height: calc(13 * var(--f)); padding: 0 calc(2 * var(--f)); display: grid; place-items: center; border-radius: 99px; background: var(--tint); color: #0b0e0c; text-shadow: none; font: 700 calc(10.5 * var(--f)) / 1 var(--mono); letter-spacing: 0; }
+.h-perk b { flex: none; min-width: calc(13 * var(--f)); height: calc(13 * var(--f)); padding: 0 calc(2 * var(--f)); display: grid; place-items: center; border-radius: 99px; background: var(--tint); color: #0c0e10; text-shadow: none; font: 700 calc(10.5 * var(--f)) / 1 var(--mono); letter-spacing: 0; }
 #hud.short:not(.simple) .h-perk span, #hud.slim:not(.simple) .h-perk span { display: none; }      /* pro on a small stage: the gear column needs the room, the counts stay */
 
 /* the end moment: the fight is over, the controls are gone, the word stands over the live view */
 #stage[data-phase="end"] #hud.ending { display: block; }
-#hud.ending .h-btn, #hud.ending .h-sys, #hud.ending #stickZone, #hud.ending .h-keys, #hud.ending .h-dash, #hud.ending .h-cross, #hud.ending .h-hit, #hud.ending .h-target,
+#hud.ending .h-btn, #hud.ending .h-slots, #hud.ending .h-name, #hud.ending .h-sys, #hud.ending .h-keys, #hud.ending .h-dash, #hud.ending .h-cross, #hud.ending .h-hit, #hud.ending .h-target,
 #hud.ending .h-confirm, #hud.ending .h-alert, #hud.ending .h-prompt, #hud.ending .h-toast, #hud.ending .h-say, #hud.ending .h-banner, #hud.ending .h-pick, #hud.ending .h-boss,
 #hud.ending .h-respawn, #hud.ending .h-count, #hud.ending .h-brief, #hud.ending .h-board, #hud.ending .h-fx, #hud.ending .h-radar, #hud.ending .h-noheal, #hud.ending .h-compass { display: none; }
 .h-end { top: calc(50% - 56 * var(--u)); z-index: 7; display: none; flex-direction: column; align-items: center; gap: calc(12 * var(--u)); text-align: center; white-space: nowrap; }
 #hud.ending .h-end { display: flex; }
-.h-end::before { content: ''; position: absolute; inset: calc(-14 * var(--u)) calc(-64 * var(--u)) calc(-14 * var(--u)); z-index: -1; background: linear-gradient(90deg, rgba(0, 0, 0, 0), rgba(0, 0, 0, .34) 22%, rgba(0, 0, 0, .34) 78%, rgba(0, 0, 0, 0)); }
-.h-end b { font: 600 calc(70 * var(--u)) / .9 var(--ui); letter-spacing: .14em; text-indent: .14em; text-transform: uppercase; text-shadow: 0 2px 2px rgba(0, 0, 0, .5), 0 0 calc(24 * var(--u)) rgba(0, 0, 0, .5); }
-.h-end span { font: 600 calc(12 * var(--f)) / 1 var(--ui); letter-spacing: .2em; text-transform: uppercase; }
+.h-end::before { content: ''; position: absolute; inset: calc(-14 * var(--u)) calc(-100 * var(--vw)) calc(-14 * var(--u)); z-index: -1; background: rgba(10, 12, 14, .52); }
+.h-end b { font: 720 calc(62 * var(--u)) / .95 var(--title); letter-spacing: -.01em; text-transform: uppercase; text-shadow: 0 1px 2px rgba(0, 0, 0, .55); }
+.h-end span { font: 600 calc(12 * var(--f)) / 1 var(--ui); letter-spacing: .05em; text-transform: uppercase; }
 .h-end.is-win b { color: var(--hot); }
-.h-end.is-lose b { color: #d9ddd5; }
+.h-end.is-lose b { color: #c3ccd2; }
 
 /* ================= notices of the menus on the play screen (simple; SPEC 13.18) =================
    A toast of the menus during a match stands beside the health bar, under the pause corner, as a thin pill; on the
@@ -710,8 +705,6 @@ body:has(#hud.dead) #cam, body:has(#hud.dead) #gl { filter: grayscale(1) brightn
   top: calc(max(8px, var(--sa-t)) + 60 * var(--f)); gap: 4px; width: min(44%, 300px); padding: 0 0 0 calc(max(10px, var(--sa-l)) + 44 * var(--f));
 }
 #stage[data-phase="countdown"] #hud.simple ~ #toasts .sc-toasts.sc-lefty, #stage[data-phase="play"] #hud.simple ~ #toasts .sc-toasts.sc-lefty, #stage[data-moment="end"] #hud.simple ~ #toasts .sc-toasts.sc-lefty { padding: 0 calc(max(10px, var(--sa-r)) + 44 * var(--f)) 0 0; }
-#stage:is([data-phase="countdown"], [data-phase="play"], [data-moment="end"]) #hud.simple:not(.ar):not(.locked) ~ #toasts .sc-toasts { padding-left: calc(max(15 * var(--vw), max(10px, var(--sa-l)) + 46 * var(--f) + var(--rd) / 2) + var(--rd) / 2 + 10px); }
-#stage:is([data-phase="countdown"], [data-phase="play"], [data-moment="end"]) #hud.simple:not(.ar):not(.locked) ~ #toasts .sc-toasts.sc-lefty { padding-left: 0; padding-right: calc(max(15 * var(--vw), max(10px, var(--sa-r)) + 46 * var(--f) + var(--rd) / 2) + var(--rd) / 2 + 10px); }
 #stage[data-phase="countdown"] #hud.simple ~ #toasts .sc-toast, #stage[data-phase="play"] #hud.simple ~ #toasts .sc-toast, #stage[data-moment="end"] #hud.simple ~ #toasts .sc-toast {
   min-height: 22px; padding: 4px 12px 4px 8px; gap: 7px; font: 600 13px / 1.15 var(--ui); color: #fff; text-shadow: 0 1px 1px rgba(0, 0, 0, .8), 0 0 4px rgba(0, 0, 0, .6);
   background: rgba(0, 0, 0, .32); border: 0; border-radius: 12px; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .36);

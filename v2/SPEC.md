@@ -8,7 +8,7 @@ feel of a polished mobile shooter, not a tech demo. It is an ORIGINAL game: do n
 characters, art, UI layout, sounds or maps.
 
 Two worlds, one engine:
-- `sim` — the Foundry Yard, a virtual 64 x 44 m training yard at dusk. Move with a stick / WASD. Works everywhere
+- `sim` — the Foundry Yard, a virtual 64 x 44 m training yard at dusk. Step on the spot to walk (phone) / WASD. Works everywhere
   (also inside sandboxed webviews with no camera/GPS). Solo practice and online matches with friends anywhere.
 - `ar` — the real world. The phone camera is the view, the phone is the blaster, you move with your legs. Real
   players are located by GPS + compass (as v1); drones and all effects are drawn in 3D over the camera.
@@ -242,8 +242,9 @@ frame, then clears its private buffers), `setMode('menu'|'play')`, `rumble(ms)` 
 Touch: HUD elements carry `data-act` = `fire | ads | reload | swap | pause | board | g:<gadgetId>`; use event
 delegation on `#stage` (`closest('[data-act]')`). `fire` is held and its pointer also looks while dragging; `ads`
 is held (the scope is up while the thumb is down and comes down when it lifts; only with `cfg.scopeTap`, "Tap to
-scope", does lifting within `ADS_TAP` 0.22 s count as a tap that switches it, see 13.18); the rest pulse. `#stickZone` (HUD element) is the move area: a floating stick appears where the thumb
-lands (draw `#stick` inside it; radius ~52 px, dead zone 0.12). Call `ctx.Flow.pause(!G.paused)` for pause.
+scope", does lifting within `ADS_TAP` 0.22 s count as a tap that switches it, see 13.18); the rest pulse. There is no joystick on
+the glass (the owner's rule: two main buttons). On the range the player's own steps walk them forward at full speed, the
+way the phone looks: `G.pose.steps` (Sensors `makeSteps`: three real steps in a steady beat, on the spot is enough). Call `ctx.Flow.pause(!G.paused)` for pause.
 **On a phone you aim by moving the phone, in both worlds** (the owner's rule: no swipe-to-aim). In the real world
 the Client reads `G.pose` as the absolute direction. On the training range the phone's tilt is the view's tilt
 (`pose.pitch`, read by the Client) and its turn is published as `aimX` (the change of `pose.turn` since the last
@@ -334,7 +335,7 @@ spot gadget is affordable (subtle).
 
 ### 6.12 `Hud` (src/hud/hud.js + src/style/hud.css) — `init(ctx)`, `update(dt, now)`
 DOM inside `#hud`. Required ids: `#hudHp`, `#hudAmmo`, `#hudClock`, `#hudEnergy`, `#hudScore`, `#hudFeed`,
-`#hudBoard`, `#stickZone`; controls with `data-act` (6.5) — `fire`, `ads`, `reload`, `swap`, `pause`, `board`, and one
+`#hudBoard`; controls with `data-act` (6.5) — `fire`, `ads`, `reload`, `swap`, `pause`, `board`, and one
 `g:<id>` per gadget showing its cost and whether it is affordable. Shows: crosshair that opens with `self.spread`,
 hit marker (kill and head variants), damage direction arcs, low-health vignette, blind white-out, scope overlay
 (scope weapon at full ADS), reload ring, vitals (hp, shield, energy cells), ammo + weapon name + the other slot,
@@ -342,7 +343,7 @@ radar (friends, foes only when they fired recently or are in view, turrets, drop
 mode score (FFA rank and leader; team bars; zone owner/progress; wave + lives), kill feed, streak banner, announcer
 line, danger alerts (grenade/strike near me with metres), target name, respawn panel (who tagged me, countdown),
 3-2-1-GO, scoreboard overlay, small "aim assist/real world" status chips, pickup toasts. Layout for thumbs in
-landscape (the pro screen; the simple screen's places are in 13.18): move stick area bottom-left (sim only), Fire
+landscape (the pro screen; the simple screen's places are in 13.18): Fire
 bottom-right with ADS/Reload/Swap around it, six gadgets reachable without stretching; mirror when `cfg.lefty`. No overlaps at 640x360, 667x375, 844x390, 932x430, 1280x720.
 Touch targets >= 44 px. Hide touch-only controls when `G.input.locked`. Update DOM only when values change.
 
@@ -366,7 +367,7 @@ unlock; ignore failure); when present they replace the synth for that id. Ids: `
 shot_longshot, shot_volt, dry, reload, swap, hit, hit_head, kill, hurt, shield_on, shield_break, throw, flash, boom,
 rocket, turret_place, turret_fire, strike_siren, strike_fall, drop, pickup, zone_cap, zone_lost, beep, go, ui_tap,
 ui_back, level_up, step, whiz, heartbeat, respawn, win, lose`, voice `vo_<line>` for each `LINES` key, music
-`mus_menu, mus_match`. Mixer: master/sfx/voice/music from `cfg`, limiter, distance + pan for world sounds relative to
+`mus_menu, mus_match`; the armoury's own ids are in 14.11. Mixer: master/sfx/voice/music from `cfg`, limiter, distance + pan for world sounds relative to
 `G.self`, music ducks under the announcer. Subscribes to bus events itself; `opts = {x, z, vol, rate}`.
 
 ## 7. Protocol (JSON objects with `t`)
@@ -598,7 +599,7 @@ and real walls, cars and trees are the cover. Everything virtual that looked lik
 - Screens: Real world first — home copy, practice setup and lobby preselect it; play-space choice; one tap asks
   for camera + motion (+ location with friends); the safety note; where the camera cannot work, the phone link
   with a QR code; How to play explains real cover in three short lines.
-- HUD: no move stick in the real world; camera-check chip (`pose.vision`) in matches with people; markers for real
+- HUD: camera-check chip (`pose.vision`) in matches with people; markers for real
   people; edge arrows for threats outside the picture; a lock cue on the crosshair when the camera sees a person in
   the sights and the game knows who it is (name + metres) — "this trigger pull will count".
 
@@ -609,9 +610,9 @@ fire button, and white dot with blackish shadow as crosshair", "add a system for
 and skins and other things like that which will make me money".
 
 ### 12.1 The simple play screen (done; keep it this way)
-- `cfg.controls` is `'simple'` by default: the play screen has three controls: **Scope** (left thumb; in the
-  training range it sits above the move stick), **Fire** (right thumb), **Reload** (beside Fire), plus the small
-  **grenade** ring of 13.14 above Scope (a setting hides it). Tapping the ammo read-out swaps blasters. Pause is a
+- `cfg.controls` is `'simple'` by default: the play screen has three controls: **Scope** (left thumb),
+  **Fire** (right thumb), **Reload** (beside Fire), plus the small
+  **grenade** ring of 13.14 above Scope (a setting hides it). The places under the ammo read-out switch blasters (14.4). Pause is a
   small ring in the top corner. No other gear buttons, radar, compass or status chips unless something needs the
   player's attention. `'pro'` (a setting) brings swap and all the gear buttons back. Where everything stands and how
   it looks: 13.18.
@@ -1075,7 +1076,7 @@ A Last Stand run **played alone** (`isSolo()`) may be carried on **once**. Never
   - On a phone on its side (`.compact`) the card comes up where the thumbs were a moment ago. There it is one narrow
     column in the middle of the screen, between the rings of the two thumbs, the seconds beside the title: no card
     button lies under the middle of a play control of the simple screen (Fire, Reload, the grenade, Scope, the ammo
-    read-out, the stick zone), for either hand, on the range and in the real world. Every button is 44 px high or more
+    read-out, for either hand, on the range and in the real world. Every button is 44 px high or more
     and the tallest card (three buttons and the note) fits without scrolling, inside the safe area.
 - Input gives the cursor and the keyboard back while the card stands (as for the pause sheet: Tab, Space and Enter
   work the card, no game key is taken; Esc and P still pause). While it stands the mouse is never captured, also not
@@ -1157,7 +1158,7 @@ screen (`cfg.controls: 'simple'`, the default) unless it says "pro".
   - **Ammo**: `#hudAmmo` on the fire-side edge, same band as health: "current/magazine" above `#hudTicks`, a slim
     gauge of ticks (one per round up to 30; a bigger magazine shares the 30, the last round still shows one), the
     other slot small beneath. Ticks turn amber when low (a quarter of the magazine or less), the number red at 0. The
-    whole read-out is the swap control (`data-act="swap"`). There is no reserve in the rules, so none is shown.
+    whole read-out was the swap control; since chapter 14 the places under it are (14.4). There is no reserve in the rules, so none is shown.
   - **Notes** (far top corner on the fire side): status notes (lost link, camera off, no GPS ...), owned upgrades and
     the newest tags, three lines in all (`NOTE_ROWS`), as plain text. With the radar switched on (`cfg.radar`) it sits
     small in that corner and the notes and the ammo read-out make room.
@@ -1171,11 +1172,9 @@ screen (`cfg.controls: 'simple'`, the default) unless it says "pro".
     line, distance) is the one block here that is not centred: it hangs from the dot towards the scope side and ends
     22 px past the dot's centre line, because the blaster's muzzle points at the dot from the fire side (13.19);
     left-handed mirrors it. On both layouts. It is no wider than 112 f + 18 px (a long name is cut short), so it stays
-    out of the walking stick's area. An upgrade's plate (its name and what it does, no health line) stays centred.
+    out of the thumb's side. An upgrade's plate (its name and what it does, no health line) stays centred.
   - **Edge pointers** (13.9): thin chevrons and type at the two edges at 53% and 59% of the height, the third at 86%.
-  - **The training range**: the walking stick appears under the scope-side thumb, so the grenade and Scope stand
-    above its area, under the pause corner (grenade, then Scope), and `#stickZone` starts below them and below the
-    health bar. Fire and Reload stay where they are in a room.
+  - **The training range** has the very same screen as the real world: no joystick, the same rings in the same places.
   - **Left-handed** (`cfg.lefty`) mirrors all of it. Safe-area insets move the rings and the edge read-outs inwards.
   - The centre dot is unchanged: white, with a blackish shadow.
 - **Scope is held**: a thumb on Scope raises it, lifting the thumb lowers it. `cfg.scopeTap` ("Tap to scope", Settings,
@@ -1468,3 +1467,203 @@ What had to be settled where the play screen, the blaster, the light and the dro
   where the button stands since 13.18 (above Scope, on the scope side). The `boss` run of `tools/playtest.cjs` counts
   an escort first seen at exactly two thirds (one third) of the boss's health as called at that mark: the host calls
   under the mark and tells health rounded up.
+
+## 14. The armoury and the phones (owner direction) — overrides anything above that disagrees
+The owner asked for "all CS2 type weapons and the switch animations and the crosshairs and weapons and their damages and
+scopes" and "optimize for Android and iOS to get the best possible experience". We take the roles, the structure of the
+rules and the quality level. Names, shapes, finishes, icons, pictures and sounds are our own: never a real or CS2 gun's
+name or silhouette, never a CS2 skin, map or icon. `test/unit/names.test.mjs` guards the names.
+
+### 14.1 The table
+`WEAPONS` in `core/const.js` is the only place with numbers (every field is explained above it). 17 blasters and the
+blade: rifles Pulse Rifle, Forge, Trident (3-round burst), Meridian (scoped); SMGs Volt, Wasp (quiet), Cyclone; sidearms
+Spark, Hush (quiet), Buzz, Brute; snipers Longshot, Skylark, Cadence; shotguns Scatter, Torrent; heavy Monsoon; blade
+Edge. `GUN_IDS` is what a slot can hold. A profile keeps two free slots; the blade is always carried in the third
+place. New players own Pulse Rifle, Scatter, Spark and Edge. Everything else is bought with cash earned by playing.
+
+### 14.2 Damage
+- Zones by height (`zoneAt`), multipliers by `zoneMul(w, zone)`: head = the blaster's `headMul`, belly 1.25, legs 0.75.
+  A claim says 'head' | 'body' | 'belly' | 'legs'; the host accepts only these (anything else = body). A real person hit
+  through the camera counts as 'body'.
+- A raised shield lets `pen x SHIELD_PEN` of a hit through to health; the rest wears the shield down, and what the
+  shield cannot take any more goes to health too.
+- Drones: what a drone's shot does to a person is scaled (`BOT_DMG`, by the rules builder) so a person standing in a fight
+  goes down as fast as before this section (+-15 %). Health of wave drones and bosses is scaled so a wave with the starter
+  blasters lasts as long as before (+-15 %). In matches against drones with 100 health a drone falls faster than before.
+- Trident: one pull = `burst` shots `burstGap` apart, each its own `fire` message; letting go does not stop a burst.
+  The host's cadence bucket allows exactly that.
+- Spray: while the trigger is held the shots walk a repeatable path (`spray`: up = how much climbs, side = how far it
+  swings, turn = shots per swing), the same every time, so it can be learned. It is recoil the view shows, not hidden
+  spread. `bloom` below zero (Monsoon) = steadier the longer it fires.
+- As built. `sprayAt(w, n)` (client.js) is the whole path. On the range the view climbs along it; where the phone is the
+  aim nothing pushes the view (nor the dot), and only the later shots of a held trigger land a fifth of it off the dot
+  (`G.self.sprayX / sprayY`, degrees). A pause starts it again, and the first shot is always on the dot.
+- Drones are priced by the second, not by the shot: `BOT_DMG[family]` is what one who hits all the time does in a second,
+  `botDmg(w)` its share per pellet, `botHead(w)` a head hit. Blasters come from the whole table by skill and distance (`ARMS`).
+- Last Stand drones have `WAVE_HP` health (snapshots carry `hpMax`), bosses their own `hp` in `BOSSES`. `stand` in a
+  `WEAPONS` row = what a hit of that blaster counts for against them, so slow ones are of use there too. Blasts and turrets
+  are scaled by `tough(v)` in the host.
+- `tools/balance.cjs` prints every blaster's times to down and what changed against the round before (a few seconds;
+  `--only table|down|wave|arms`). Run it after touching a number; it exits 1 when something leaves the 15 %.
+- `VERSION` 2.1: a page from before this section is told to reload, it cannot join.
+
+### 14.3 Drawing and switching
+`G.self.weapon` is a slot's blaster or `G.self.blade`. A switch: cancels a reload, drops the scope, sets
+`drawDur = WEAPONS[w].draw`, `drawUntil = now + drawDur`; no shot before that. `Client.swap(to?)`: no argument = the last
+one used (`lastGun`); 0 | 1 | 2 = that place (2 = blade). Returns false when nothing changes. Bus event
+`swap { by, w, from, draw, mine }`; message `{ t: 'swap', w }` (w may be 'edge'). Drones keep their two blasters.
+As built: every blaster keeps the gap since its own last shot across a switch; a plain switch within 0.2 s of another is
+ignored (a wheel fluttering), one that names a place is not. Coming back (also with a second chance) fills both magazines
+and keeps what was in hand. No blaster can go into a slot twice and the blade never goes into one.
+
+### 14.4 Input (`G.input`, one frame each unless said otherwise)
+`slot: 0 | 1 | 2 | null`, `swap` (last used), `zoom` (next scope step), `inspect`, `ads` (held), `fire` (held).
+Phone: the slot icons under the ammo read-out are tapped to switch; holding the one in hand for 0.45 s inspects it. The
+two main buttons stay Scope (left) and Fire (right) with Reload beside Fire; nothing else big is added. Hold to scope as
+before; while holding Scope with a blaster that has `zooms`, sliding the thumb up past 28 px picks step 2 and back down
+step 1. With "Tap to scope": tap = step 1, tap = step 2 (only with `zooms`), tap = off. Desktop: 1 2 3 = places, Q = last
+used, wheel = next place at the hip and next scope step while aiming, F = inspect, the gear is on 4 to 9. Pad: Y = swap.
+With the blade in hand Fire = quick swing and Scope = heavy swing (there is no aiming).
+Controls are `[data-act="slot:0|1|2"]` on both layouts (the old `swap` control is gone from the HUD; Q, the wheel and the pad
+still give `swap`). Pad on the simple controls: d-pad up, right, down = the places, left = inspect, right stick press = `zoom`.
+The trigger reads false for one frame between two taps that fall into the same frame gap, so no tap is lost; a palm (a
+contact over 110 px, or a second one over 60 px) is not a thumb. Scope with the blade is one frame of `ads` a press.
+The switcher sits right under the ammo read-out, at least 24 px in from the side edge; the pro layout has it as a column over
+Fire. The name and family of the blaster taken in hand show beside it for about a second. The ammo read-out: shots big,
+magazine small, amber from a quarter down, three bars = burst, bars that run on = automatic.
+
+### 14.5 The blade
+`{ t: 'swing', heavy, hits: [{ id, zone, dist }] }` with at most one hit. Quick: `dmg`, `gap`. Heavy: `heavy.dmg`,
+`heavy.gap`, lands `heavy.wind` s after the press. From behind (the swing's direction within 70 degrees of the way the target
+faces) twice the damage. The host checks reach (`range` x 1.15), cadence, foe and sight. Safety: in the real world the
+blade hits drones only, never a person; people must not be given a reason to run at each other. Bus event
+`swing { by, heavy, hit: null | { kind, id, zone, p }, mine }`.
+As built: the event is sent when the arm starts to move, with `wind` = seconds until it lands (0 for a quick one and for
+everybody else's); who is hit is looked up again as it lands. The message says `yaw` too, and is sent as it lands. Reach
+is to the body's surface. A switch or going down stops a heavy swing. The blade does not hurt turrets.
+
+### 14.6 Scopes
+`G.self.zoom` is the magnification of the picture now (1 at the hip, eased); `zoomLv` 0 | 1 | 2; `zoomAt(w, lv)` the
+number of a step. The Engine, Sensors, HUD and Client read `G.self.zoom`, never `WEAPONS[].zoom`. `scope: true` blasters
+show a full scope picture of our own drawing instead of the blaster; Longshot and Skylark (bolt action) drop the
+picture for the time the bolt takes after a shot and raise it again if Scope is still held. The others are aimed over
+or through their own sight on the model: 'iron' | 'dot' | 'ring'.
+As built: `boltAction(w)` (client.js) says which drop it; the step (1 or 2) is kept while the bolt is worked and forgotten
+when Scope is let go. A switch puts `ads`, `zoom` and `zoomLv` back at once.
+`src/hud/scopes.js` holds the pictures: Longshot a fine cross with marks, Skylark a thin ring and dot, Cadence heavy posts,
+Meridian a lit chevron over a ladder. Lines and tube are two canvases drawn when the blaster is taken in hand and when the
+stage changes; later only the tube moves (a transform, at most 5 % of the glass). Two dots by the magnification tell the step.
+
+### 14.7 Crosshair
+`core/crosshair.js` (pure): `CROSS_DEFAULT` is the owner's white dot with a blackish shadow and stays the default.
+`cfg.cross` holds the player's own; `marks(cross, open)` says what to draw; `crossCode` / `crossFrom` make and read the
+share code. HUD draws it, Settings edits it with a live preview over a bright and a dark picture. All free. Scope hides it.
+`src/hud/cross.js` draws it on whole device pixels on the exact middle, again only when it changes or opens. A scope hides it,
+and so does aiming over a 'dot' or 'ring' sight (the lit mark on the model stands there); over iron sights it stays. Hit
+marks: body white, head amber with a bar across each tick, knock-out red and heavier with a ring.
+
+### 14.8 Pictures of the blasters
+`Viewmodel.picture(id, skinId, cb, { w, h, mk })` calls back with a canvas of the real 3D model side-on (transparent
+background, cached, one model built per few frames, never while a match is being played) or null without 3D.
+`src/hud/gunicons.js`: `GUN_ICON[id] = { d, w, h }` flat side silhouettes for small places, traced from the models by
+`tools/gunicons.cjs` (run it again when a model changes).
+`Viewmodel.side(id, w, h)` is what such tools read: the shape side-on, muzzle to the left, black on a clear canvas, at once.
+Pictures are made only while no match is played; a request made during one waits for the menus.
+The HUD builds one symbol a picture (`#hi-<id>`) for the read-out, the switcher and the feed.
+
+### 14.9 Try it
+`Client.tryOut(id)` starts the training range alone with three Rookie drones that come back, with that blaster (Mk I) and
+the blade, owned or not: no XP, cash, tasks or statistics. Leaving returns to the shop. `G.tryOut` is the id meanwhile.
+As built: it is `Flow.practice` with the set key `free` (no tag limit; only `Host.open` takes it), the second slot is Spark
+(Pulse Rifle when Spark is tried). Resolves true once the range is open. Bus `tryout { id, on }`: on when it starts, off
+when it is over; by then `G.tryOut` is null. Leave with `Flow.leave()`.
+
+### 14.10 Models and motion
+`render/guns/*.js` hold the models (contract in `guns/index.js`), `render/gunkit.js` the kit, `render/viewmodel.js` moves
+them. Optional parts of a definition: `hands.hold: null` (no support hand: the blade), `moving: [{ group, at, axis, open,
+when }]` a hinged or turning part (kit group `group`, pivot `at`, `axis` unit vector, `open` degrees, `when`: 'reload' |
+'draw' | 'fire' | 'spin'), `drawStyle: 'lift' | 'rack' | 'snap' | 'flick' | 'heave'`, `inspectStyle: 'roll' | 'tilt' | 'spin'`,
+`muzzleStyle: 'open' | 'quiet' | 'wide' | 'long'`. A switch is: old one down (0.15 s, or less when `draw` is short), new one
+drawn in its own style, ready exactly at `drawUntil`. Budget: at most 9 000 triangles a blaster with hands on the lowest
+tier's plain model, at most 7 draw calls in hand, under 60 ms to build on this machine.
+
+`render/gunmotion.js` holds the moves as plain numbers (tested in Node): offsets from rest in seven channels, five draw
+styles (snap, lift, rack, heave, flick), three inspects, the swings. A move cut short hands its place and speed to the
+next one and dies out, so nothing jumps. `render/gunskin.js` holds the finishes, the light cards and the textures.
+A blaster is at most four meshes (solid, markings, glass, light); `kit.fuse()` writes the number of its kit group on each
+vertex and the shader moves it with that group's row of the `part` uniform, filled from the group nodes before the solid
+mesh is drawn. The support hand opens by a second position on its vertices. On the lowest quality `new Kit(seed, true)`
+leaves out small chamfers and uses fewer sides; a change of quality is taken up at the next countdown. Models are built
+for the loadout one at a time in the menus and the countdown (`warm`: geometry, shaders and textures are drawn once into an
+8 x 8 target) and freed when no longer carried.
+Reloads: `RL`, or `RL_COVER` with a top cover; the control is worked only when the blaster was empty, in the same time.
+`Fx.casing(x, y, z, vx, vy, vz, tint)` throws a spent cell (quality 1 and up), `Fx.wisp(x, y, z, k)` a thread of vapour
+(quality 2). `TRACER` in fx.js has a beam for every blaster; the quiet ones have no line, no flash and a third of the light.
+To see a move: `node tools/vm-try.cjs <name> --film 8 switch-pulse-scatter inspect-pulse swing-heavy reload-pulse` writes
+eight frames of each side by side to shots/look/.
+
+Sidearms (`guns/sidearms.js`). Each gun has the body, one moving part, the cell and two hands.
+The support hand cups the trigger hand (`CUP_HAND`); Buzz holds its fore-grip. Spark,
+Hush and Buzz use `charge: 'bolt'`, Brute `'slap'` and a `moving` group `ratchet` that turns one seventh a shot. A gun held
+high in the reload needs its own charging hand (`workHand`), or the end of the forearm shows. The blade has `hands.hold:
+null`, `charge: null`, no `cell` and no `glow` bucket (its magazine is 0), so its light does not follow ammo. `def.swing`
+gives its own quick, back and heavy strokes in the form of `SWING` in gunmotion.js.
+
+Rifles and SMGs (`guns/autos.js`, 8 100 to 8 900 triangles each with both hands and both upgrade plates): each has one shape of its own to be
+known by in a small icon: Forge the slotted shroud and the spring behind the receiver, Trident three barrels and three
+rails, Meridian the hooded scope and the quarter-disc cell, Wasp the banded baffle and the stock folded on its left,
+Cyclone the wound drum on top. Shared pieces there: `hilt` (grip and guard, same hold as the kit's `gripSet`),
+`codePlate` (the code stays readable on every finish because its face takes the finish), `hoop`, `rail`, `studs`.
+`moving` in use: Forge `door` (left flank, opens on 'reload' over the lit chamber), Cyclone `fan` (blades in the muzzle
+ring, 'spin' = turns while it fires). The light of the lit parts is the magazine: strips and slots empty with it.
+
+Monsoon's cover is the group `cover` in `moving` (turned about `axis` by the right-hand rule, so `open: -64` lifts it).
+
+### 14.11 Sound of the armoury
+All synthesised in `audio/audio.js`. One report per blaster, `shot_<id>`; Wasp and Hush are soft and carry half as far. Around
+them: `blade_quick | blade_heavy | blade_hit | blade_miss`, `bolt`, `scope_in | scope_step | scope_out`, `inspect`,
+`hit_shield` (it held), `hit_break` (I broke it), and a draw per family (`HANDS`): `swap` (rifles, SMGs), `draw_side`,
+`draw_sniper`, `draw_shotgun`, `draw_heavy`, `draw_blade`. `reload` and the draws are built to the length of the action
+(`dur`), with their clicks at the moments of `RL` and `RL_COVER` (viewmodel.js) and `DRAW` (gunmotion.js): change those and change them here.
+Driven by `shot {w}`, `swap {w, draw}`, `swing {heavy, hit, wind}` (mine is told at the press, the hit is heard `wind` later),
+`reload {w, dur}`, `damage {mine, absorbed}` followed by `hitconfirm`, `G.self.zoomLv`, and `G.input.inspect` or a bus event
+`inspect`. My hands have one voice: a swap, a reload or a shot silences what they were doing.
+Loudness: at most 20 voices; the more is sounding, the lower the next sound of the world comes in. The tail follows
+`set.space` (room, yard, field). A new sound is calibrated so that its peak meets its design level (the lab's `suggest`).
+Phones: `navigator.audioSession.type = 'playback'` (the ringer switch); a context stopped by a call is resumed once a second
+and on the page's return; if it stays stuck, the third tap builds a new one and keeps the rendered sounds.
+
+### 14.12 The shop and Settings
+Armoury (`ui/shop.js`): the loadout on top (`#shopLo1..3`), a bar of kinds (`FAMS`, `#shopFams`), at most four cards. A card
+is one button and opens the blaster's page; with a place waiting (`#shopLo1` or `2` tapped) an owned card goes there instead.
+`Shop.open(tab, opener, gun)` opens the page of `gun`. "Try it" shows only on `home`;
+back on `home` after a try-out screens.js opens that page again. The numbers come from `ui/gunfacts.js` (pure: `facts`,
+`compare`, `downsTable`, `traits`), never from text. The note goes to the top when it would lie on the control just used.
+A boost bought with none in stock is switched on at once, and the results have a Shop button (`#btnEndShop`): so one bought
+between two matches counts in the rematch. One switched off while in stock stays off.
+Pictures (`ui/gunpic.js`): a place asks `Viewmodel.picture` only when it is on screen, at the size it is shown (at most
+2 px a point), 40 are kept while the shop is open, all are freed when it closes (with `Viewmodel.dropPictures()`). A null picture leaves the flat drawing: `GUN_ICON`.
+Crosshair page (`ui/cross.js`, `#btnCross` in Settings): the preview and the play screen are painted by the same
+`paintCross` (hud/cross.js), at `View.h / 390`. `PRESETS` (the default first), `readCode(text)` finds a code inside a message.
+`cfg.cross` is an object: always set a new one, never change the one in use.
+
+### 14.13 The phone: start-up, frame rate, camera, interruptions, home screen
+**Start-up.** The first page is up before the 3D is: `main.js` starts Arena3D, Actors, Viewmodel, Fx, Props and Lock one a
+frame behind it (all at once under `?test=1`, or as soon as a match starts). `render/warm.js` then hands every material to the
+driver a few at a time and draws each thing once into one pixel, about 6 ms a frame: a module only has to put its meshes in
+`R.scene` or `R.viewScene` (hidden is fine) before the match to be made ready. A new material, a changed `needsUpdate` or a
+lamp more or less in the scene during play is a shader built in the middle of a fight.
+**Frame rate.** `render/governor.js` (pure): the screen's own rate, else 60, else a steady 30; sharpness goes first, then
+effects; quick down, slow up, and a step that failed is not tried again for a while. Frame work that creeps up over a minute is
+heat: `Engine.stats().heat` 1 or 2 also slows the detector (`Vision.calm`) and the camera. `?q=high|mid|low` pins it.
+**Camera.** `client/camera.js` (pure): the main lens on the back, 1920x1080 or 1280x720, 60 pictures a second only on a strong, cool
+phone in good light. `client/zoom.js`: from 1.5x the lens itself does as much of `G.self.zoom` as it can. `G.pose.lens` is what it has
+done in the picture on the glass; `R.camZoom` stays the whole zoom, `#cam` is scaled by `camZoom / lens` and the 3D view by
+`camZoom`, so drones stay glued. The stream is not reopened for a scope (that shows a black picture).
+**Detector.** In a worker, made from text in the page; the picture stays on the phone. On the page where that is impossible.
+**Coming back.** Camera ended, frozen or muted: opened again. Sensors silent: listened to again; `pose.turn` goes on without a
+jump. A match alone pauses while the page is hidden. 3D context lost: everything is made ready again.
+**Home screen.** `build.cjs` writes `manifest.webmanifest`, the icons (`app/icons.cjs`) and `sw.js` (`app/sw.js`) next to
+`index.html`; all of `dist/` is uploaded together. The worker asks the network first and falls back to its copy after 3 s;
+it is off with `?test`, in a frame and on `file://`. `client/app.js` shows its one hint once, on the first page after a match.
+**Measuring.** `node tools/phones.cjs [--dir tree] [--only 4x|6x]`.

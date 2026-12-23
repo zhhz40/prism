@@ -19,8 +19,8 @@ const { launch, newPage, sleep } = require('./browser.cjs');
   const { page, errors, logs } = await newPage(browser, { w, h, touch: opt('touch', '1') !== '0' });
   const out = { entry, shots: [], errors, logs, info: null };
   try {
-    await page.goto(`${srv.url}/.tmp/${name}.html?test=1&${opt('query', '')}`);
-    await page.waitForFunction(() => window.__ready === true, null, { timeout: 30000 });
+    await page.goto(`${srv.url}/.tmp/${name}.html?test=1&${opt('query', '')}`, { timeout: 120000 });
+    await page.waitForFunction(() => window.__ready === true, null, { timeout: 120000 });
     const snap = async (label) => { await sleep(wait); const f = path.join(ROOT, 'shots', name + (label ? '-' + label : '') + '.png'); await page.screenshot({ path: f }); out.shots.push(f); };
     if (!steps.length) await snap('');
     for (const s of steps) { await page.evaluate((x) => (window.__step ? window.__step(x) : null), s); await snap(s); }

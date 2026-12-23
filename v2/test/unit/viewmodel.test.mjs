@@ -2,19 +2,34 @@
 // the reload timeline and how it takes the room's light.   node --test test/unit/viewmodel.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Viewmodel, HIP, HELD, FEEL, RL, critStep, lagTarget, recoilTrace, stagePoint, roomLight, reloadCell } from '../../src/render/viewmodel.js';
-import { WEAPONS, WEAPON_IDS } from '../../src/core/const.js';
+import fs from 'node:fs';
+import vm from 'node:vm';
+import { Viewmodel, HIP, HELD, FEEL, RL, RL_COVER, reloadTrack, drawTrack, stylesOf, critStep, lagTarget, recoilTrace, stagePoint, roomLight, reloadCell } from '../../src/render/viewmodel.js';
+import { WEAPONS } from '../../src/core/const.js';
+import { BUILDERS } from '../../src/render/guns/index.js';
+import { Kit, flashCards, buildMarks, MAX_PARTS } from '../../src/render/gunkit.js';
+import { DRAW } from '../../src/render/gunmotion.js';
+import { AUTOS } from '../../src/render/guns/autos.js';
+import { SIDEARMS, SWING } from '../../src/render/guns/sidearms.js';
+
+vm.runInThisContext(fs.readFileSync(new URL('../../vendor/three.min.js', import.meta.url), 'utf8'));   // the global THREE of the page
+const IDS = Object.keys(BUILDERS), GUNS = IDS.filter((w) => !WEAPONS[w].melee);                          // every blaster there is a model for
+const build = (w, lite) => { const k = new Kit(1, lite), def = BUILDERS[w](k); buildMarks(k, def.mark); flashCards(k, stylesOf(WEAPONS[w], def).muzzle); return { k, def, model: k.fuse(def.hands.hold ? null : ['handL', 'handLopen']) }; };
 
 const ASPECTS = [844 / 390, 640 / 360, 932 / 430, 667 / 375];
-const MUZZLE = { pulse: [0, 0, -0.352], scatter: [0, 0, -0.412], longshot: [0, 0, -0.626], volt: [0, 0, -0.260] };
+const MUZZLE = Object.fromEntries(GUNS.map((w) => [w, build(w).def.muzzle]));
 
 test('staging: every blaster has a hip pose, and it is the same one in both worlds', () => {
-  for (const w of WEAPON_IDS) { assert.ok(HIP[w] && HIP[w].p.length === 3 && HIP[w].r.length === 3, w); }
+  for (const w of IDS) { assert.ok(HIP[w] && HIP[w].p.length === 3 && HIP[w].r.length === 3, w); }
   assert.deepEqual(Array.from(Viewmodel._dbg.arHip), [0, 0, 0], 'no extra offset over the camera picture');
 });
 
+test('the heavies are there: Skylark, Cadence, Torrent, Monsoon', () => {
+  for (const w of ['skylark', 'cadence', 'torrent', 'monsoon']) { assert.equal(typeof BUILDERS[w], 'function', w); assert.ok(HIP[w] && FEEL[w], w); }
+});
+
 test('staging: the grip sits bottom-centre to right, the muzzle below and right of the centre dot, pointing at it', () => {
-  for (const w of WEAPON_IDS) for (const asp of ASPECTS) {
+  for (const w of GUNS) for (const asp of ASPECTS) {
     const g = stagePoint(HIP[w], [0, 0, 0], asp), m = stagePoint(HIP[w], MUZZLE[w], asp), tag = `${w} @${asp.toFixed(2)}`;
     assert.ok(g[0] > 0.15 && g[0] < 0.62, `${tag}: grip between the centre and the right thumb (x ${g[0].toFixed(2)})`);
     assert.ok(g[1] < -0.35 && g[1] > -0.95, `${tag}: grip in the lower part of the picture (y ${g[1].toFixed(2)})`);
@@ -27,6 +42,20 @@ test('staging: the grip sits bottom-centre to right, the muzzle below and right 
     assert.ok(off < 0.16, `${tag}: barrel points at the centre dot (misses by ${off.toFixed(3)} of the height)`);
     assert.ok(Math.hypot(bx, by) > 0.10, `${tag}: muzzle keeps clear of the centre dot`);
   }
+});
+
+test('sidearms: all five have a model, a pose and a kick, and the blade moves by its keys', () => {
+  for (const w of ['spark', 'hush', 'buzz', 'brute', 'edge']) assert.ok(typeof SIDEARMS[w].build === 'function' && SIDEARMS[w].hip && SIDEARMS[w].feel, w);
+  const peak = (w) => recoilTrace(w).peakRise;
+  assert.ok(peak('brute') > 3 * peak('spark') && peak('spark') > peak('hush'), 'the Brute throws the hand up, the Hush barely');
+  const rest = (k) => k.slice(1).every((v) => v === 0);
+  for (const [name, limit] of [['quick', WEAPONS.edge.gap], ['back', WEAPONS.edge.gap], ['heavy', WEAPONS.edge.heavy.gap]]) {
+    const keys = SWING[name].rows;
+    assert.ok(keys[0][0] === 0 && rest(keys[0]) && rest(keys[keys.length - 1]), `${name}: from rest to rest`);
+    assert.ok(keys.every((k, i) => !i || k[0] > keys[i - 1][0]) && keys[keys.length - 1][0] <= limit, `${name}: in order, over before the next one can start`);
+  }
+  assert.equal(SWING.heavy.at, WEAPONS.edge.heavy.wind, 'the heavy swing is drawn landing when it lands');
+  for (const h of ['quick', 'back', 'heavy']) assert.ok(SWING[h].rows.some((k) => k[0] === SWING[h].at), `${h}: a key at the moment of contact`);
 });
 
 test('held feel: the blaster trails a turn by a few degrees at most and settles without overshoot', () => {
@@ -59,7 +88,7 @@ test('held feel: a whip of the phone is capped, and reduced motion calms it', ()
 
 test('firing: each blaster climbs, comes back, and kicks as hard as it should', () => {
   const one = {};
-  for (const w of WEAPON_IDS) {
+  for (const w of GUNS) {
     const r = one[w] = recoilTrace(w), W = WEAPONS[w];
     assert.ok(r.peakRise >= 1, `${w}: a climb you can see (${r.peakRise.toFixed(2)} deg)`);
     assert.ok(r.peakBack >= 0.008, `${w}: a push back you can see (${(r.peakBack * 1000).toFixed(1)} mm)`);
@@ -74,7 +103,7 @@ test('firing: each blaster climbs, comes back, and kicks as hard as it should', 
   }
   assert.ok(one.scatter.peakRise > 2 * one.pulse.peakRise && one.longshot.peakRise > 2 * one.pulse.peakRise, 'the heavy blasters kick hardest');
   assert.ok(one.pulse.peakRise > one.volt.peakRise, 'the Volt is the lightest');
-  for (const w of WEAPON_IDS) assert.ok(FEEL[w].light >= 1.5, `${w}: the flash throws light`);
+  for (const w of GUNS) assert.ok(FEEL[w].light >= 1.5, `${w}: the flash throws light`);
 });
 
 test('reload: one timeline for every blaster: old cell out, dropped, a fresh one fetched and seated, then the hand comes back', () => {
@@ -99,4 +128,51 @@ test('light: follows the camera light when the engine has one, neutral when it h
   assert.ok(warm[0] > warm[1] && warm[1] > warm[2], 'the tint carries over');
   assert.ok(roomLight({ level: 1, r: 9, g: 1, b: 0 }, [0, 0, 0]).every((v) => v >= 0.7 && v <= 1.3), 'a tint stays gentle');
   assert.equal(roomLight({ level: 1.2 }, out), out, 'writes into the array it is given');
+});
+
+test('reload: with shots left the control is not worked, and a cover is opened first and shut after', () => {
+  const keys = (rows) => rows.map((r) => r[1]), rising = (rows) => rows.every((r, i) => !i || r[0] >= rows[i - 1][0]);
+  const full = reloadTrack(RL, 'bolt'), part = reloadTrack(RL, null), lid = reloadTrack(RL_COVER, 'bolt');
+  for (const rows of [full, part, lid]) { assert.ok(rising(rows)); assert.equal(rows[0][1], 'hold'); assert.deepEqual([rows[rows.length - 1][0], rows[rows.length - 1][1]], [1, 'hold']); }
+  assert.ok(keys(full).includes('pre') && keys(full).includes('post') && !keys(part).includes('pre'));
+  assert.deepEqual(full.filter((r) => r[1] === 'cell').map((r) => r[0]), part.filter((r) => r[1] === 'cell').map((r) => r[0]), 'the cell goes in at the same moment');
+  assert.ok(keys(lid).indexOf('lid') < keys(lid).indexOf('cell') && keys(lid).lastIndexOf('lid') > keys(lid).lastIndexOf('cell'));
+  assert.equal(reloadCell(0.3, RL_COVER), 'old in hand');
+});
+
+test('draw: the support hand works the control in the very stretch in which that control moves', () => {
+  for (const style of ['lift', 'heave']) {
+    const rows = drawTrack(style, 'bolt', true), act = DRAW[style].act, at = (k) => rows.find((r) => r[1] === k)[0];
+    assert.ok(Math.abs(at('pre') - act[0]) < 1e-9 && Math.abs(at('post') - act[1]) < 1e-9, style);
+  }
+  assert.ok(drawTrack('lift', null, true).some((r) => r[1] === 'cell'), 'nothing to pull: a tap on the cell');
+  assert.equal(drawTrack('flick', null, false), null, 'one hand for the blade');
+});
+
+test('styles: what the model says, or what suits its family', () => {
+  assert.equal(stylesOf(WEAPONS.pulse).draw, 'lift'); assert.equal(stylesOf(WEAPONS.scatter).draw, 'rack'); assert.equal(stylesOf(WEAPONS.spark).draw, 'snap');
+  assert.equal(stylesOf(WEAPONS.monsoon).draw, 'heave'); assert.equal(stylesOf(WEAPONS.edge).draw, 'flick');
+  assert.equal(stylesOf(WEAPONS.hush).muzzle, 'quiet'); assert.equal(stylesOf(WEAPONS.pulse, { drawStyle: 'nonsense', muzzleStyle: 'wide', inspectStyle: 'spin' }).draw, 'lift');
+});
+
+test('models: every blaster fuses into at most four meshes, within budget, with the parts the runtime moves', () => {
+  for (const w of IDS) {
+    const { def, model } = build(w), plain = build(w, true).model, P = model.names, tag = w + ': ';
+    const calls = Object.keys(model.geo).filter((n) => n !== 'decalM').length;
+    assert.ok(calls <= 4, tag + calls + ' draw calls'); assert.ok(P.length <= MAX_PARTS, tag + 'at most ' + MAX_PARTS + ' moving groups');
+    assert.ok(model.tris <= 14000 && plain.tris <= 10000 && plain.tris < model.tris, `${tag}${model.tris} triangles, ${plain.tris} plain`);
+    if (def.bolt) assert.ok(P.includes('bolt'), tag + 'bolt'); if (def.pump) assert.ok(P.includes('pump'), tag + 'pump');
+    if (def.reload && !WEAPONS[w].melee) assert.ok(P.includes('cell'), tag + 'cell');
+    for (const m of def.moving || []) assert.ok(P.includes(m.group), tag + m.group);
+    if (def.hands.hold) assert.ok(P.includes('handL')); else assert.ok(!P.includes('handL'), tag + 'no second hand');
+    for (const g of Object.keys(model.geo)) for (const v of model.geo[g].attributes.position.array) if (!(Math.abs(v) < 2)) assert.fail(`${tag}a broken vertex in ${g}`);
+  }
+});
+
+test('submachine blasters and rifles: each has its own model, hold and kick', () => {
+  for (const w of Object.keys(AUTOS)) assert.ok(typeof AUTOS[w].build === 'function' && HIP[w] === AUTOS[w].hip && FEEL[w] === AUTOS[w].feel, w);
+  assert.deepEqual(Object.keys(AUTOS).sort(), ['cyclone', 'forge', 'meridian', 'trident', 'wasp']);
+  const rise = (w) => recoilTrace(w).peakRise;
+  assert.ok(rise('forge') > 1.2 * rise('pulse') && rise('pulse') > rise('meridian') && rise('meridian') > rise('trident'), 'the Forge kicks hardest of the rifles');
+  assert.ok(rise('wasp') < rise('cyclone') && rise('cyclone') < rise('volt') && FEEL.wasp.light < FEEL.cyclone.light, 'the quiet Wasp is the softest');
 });

@@ -1,59 +1,27 @@
-// Prism Tag v2 — renderer, cameras, lights, dusk sky, fog, environment map, adaptive quality and the camera rig.
-// Contract: SPEC.md 6.7. The Foundry Yard itself is built in arena3d.js.
-import { EYE, WEAPONS, END_MOMENT } from '../core/const.js';
+// Prism Tag v2 — renderer, cameras, lights, reflections, the film (tone curve and grade), adaptive quality, the camera rig.
+// Contract: SPEC.md 6.7. The training range itself, with its sky, is drawn by arena3d.js.
+import { EYE, END_MOMENT } from '../core/const.js';
 import { clamp, lerp, damp, DEG } from '../core/util.js';
 import { ray as castRay } from '../core/arena.js';
 import { Vision } from '../client/vision.js';
+import { selfZoom } from '../client/zoom.js';
+import { makeGovernor, ladderFor, gpuClass, LADDER } from './governor.js';
+import { makeWarmer } from './warm.js';
+import { ROOM_ENV } from './roomenv.js';
+import { makeFloor } from './floor.js';
+import { makeFinish } from './finish.js';
+import { FILM } from './film.js';
 
 const FOV_HIP = 62, FOV_VIEW = 50, FOV_MENU = 46, NEAR = 0.12, FAR = 1500;
-const FOG_DENSITY = 0.0105;
-/** Dusk palette (display-space hex). The sky meets the fog colour exactly at the horizon, all the way round. */
-const SKY = {
-  fog: 0x4a4159, bandW: 0xf48a48, bandE: 0x86627f, lowW: 0xb2506f, lowE: 0x3f3a6c,
-  midW: 0x45306e, midE: 0x232a5d, zen: 0x0a0f2c, glow: 0xffb468, cloudW: 0xffa06c, cloudE: 0x24233f,
-};
+const SKY_CLEAR = 0x9fb3c6;                    // behind the range until its sky is there
 const unit = (v) => { const l = Math.hypot(v[0], v[1], v[2]); return [v[0] / l, v[1] / l, v[2] / l]; };
-const GLOW_DIR = unit([-0.9, 0.02, -0.43]);   // afterglow sits west-north-west, behind the Ember side
-const KEY_DIR = unit([-0.5, 0.8, -0.36]);     // direction towards the key light: high north-west
+/** Directions towards the key light: a high window in the real world, the afternoon sun on the range (as it was baked). */
+const KEYS = { ar: unit([-0.42, 0.86, -0.3]), sim: unit([-0.42, 0.743, 0.52]) };
+const KEY_DIR = KEYS.ar;
 
-/** Quality ladder, best first: [pixel ratio cap, R.quality]. */
-const TIERS = [[2, 2], [1.5, 2], [1.5, 1], [1, 1], [1, 0], [0.75, 0]];
-
-/** Frame-time governor. Pure logic (unit-tested): feed it real frame times, it moves `tier` with hysteresis.
- *  lo/hi = best/worst tier allowed, maxFails = failed step-ups tolerated before a tier is given up for good. */
-function makeGovernor(lo, hi, start, frozen, maxFails = 3) {
-  return {
-    tier: clamp(start, lo, hi), lo, hi, frozen: !!frozen, maxFails,
-    ema: 16.7, slow: 0, fast: 0, hold: 0, lastUp: -99, ceil: lo, ceilUntil: 0, fails: 0, same: 0, emaAtDrop: 0, capped: false,
-    settle(now, secs) { this.hold = Math.max(this.hold, now + secs); this.slow = 0; this.fast = 0; },
-    /** ms = time since the previous frame, now in seconds. Returns true when `tier` changed. */
-    sample(ms, now) {
-      if (this.frozen || !(ms > 0) || ms > 250) return false;      // long gaps are tab switches, not load
-      this.ema += (ms - this.ema) * 0.1;
-      if (now < this.hold) return false;
-      const dt = ms / 1000, slowAt = this.capped ? 46 : 24, fastAt = this.capped ? 35.5 : 17.8;
-      this.slow = this.ema > slowAt ? this.slow + dt : Math.max(0, this.slow - dt * 2);
-      this.fast = this.ema < fastAt ? this.fast + dt : 0;
-      if (this.slow > 1.5 && this.tier < this.hi) return this.drop(now);
-      const mayClimb = this.tier - 1 >= this.ceil || now >= this.ceilUntil;
-      if (this.fast > 6 && this.tier > this.lo && mayClimb) { this.tier--; this.lastUp = now; this.settle(now, 1.5); return true; }
-      return false;
-    },
-    drop(now) {
-      // A browser that caps frames at 30 Hz never gets faster: notice that and stop sacrificing quality.
-      const flat = Math.abs(this.ema - this.emaAtDrop) < 1.6 && this.ema > 30 && this.ema < 37;
-      this.same = flat ? this.same + 1 : 0; this.emaAtDrop = this.ema;
-      if (this.same >= 2 && !this.capped) {
-        this.capped = true; this.tier = Math.max(this.lo, this.tier - 2); this.settle(now, 2); return true;
-      }
-      if (now - this.lastUp < 10) {                                  // the last step up did not hold: back off
-        this.fails++; this.ceil = this.tier + 1; this.lastUp = -99;
-        this.ceilUntil = this.fails >= this.maxFails ? Infinity : now + 30 * Math.pow(2, this.fails);
-      }
-      this.tier++; this.settle(now, 1.5); return true;
-    },
-  };
-}
+const GONE_MS = 6000;                     // the phone took the 3D view away and has not given it back for so long: say so
+const WARM_MS = 6, WARM_GO = 8;        // ms a frame for getting things onto the graphics chip: in the menus, and in the 3-2-1
+const FIRST_MAX = 5;                   // s the first picture may wait for its shaders (the menu's own page is up meanwhile)
 
 // ---------------------------------------------------------------- light from the camera picture (SPEC 13.20) ----
 // What is drawn over the camera picture is lit like the room the picture shows. About once a second Vision.tone() gives
@@ -63,7 +31,11 @@ const CAM_MIN = 0.35, CAM_MAX = 1.6;   // a dark room .. sunlight; 1 = neutral (
 const CAM_TAU = 0.6;                   // seconds: about four fifths of the way to a new sample after one second
 const CAM_TINT = 0.5;                  // how much of the picture's colour cast the light takes on
 const CAM_EXPO = 0.4;                  // share of `level` (as an exponent) applied as exposure; the rest goes to the lamps
-const BASE = { exposure: 1.05, hemi: 0.8, key: 1.15, vHemi: 0.85, vKey: 1.1 };
+const BASES = {
+  ar: { exposure: 1, hemi: 0.42, key: 1.25, vHemi: 0.38, vKey: 1.35, env: 0.5, sky: 0xe6ebf2, ground: 0x6b6258, lamp: 0xfff1de },
+  sim: { exposure: 1, hemi: 0.34, key: 1.86, vHemi: 0.34, vKey: 1.86, env: 1, sky: 0xb9cdf0, ground: 0x8a7455, lamp: 0xffeccf },
+};
+let BASE = BASES.ar;
 /** The light everything over the camera picture is lit with. One object for good: read it, never replace it.
  *  level: 1 neutral, CAM_MIN in a dark room .. CAM_MAX in sunlight; r, g, b: a gentle tint around 1. */
 const CAM = { level: 1, r: 1, g: 1, b: 1 }, CAM_TO = { level: 1, r: 1, g: 1, b: 1 };
@@ -97,30 +69,20 @@ function lightStep(cur, target, dt) {
 
 // ---------------------------------------------------------------- menu flight ----
 // Closed loop of [camera x, y, z, look x, y, z]. One key every FLIGHT_STEP seconds (uniform Catmull-Rom, so key
-// spacing is pacing). Low passes along the lanes, a rise past each watchtower, a high establishing arc.
-const FLIGHT_STEP = 5.4;
+// spacing is pacing): a slow walk round the yard at about eye height, the sunlit side first.
+const FLIGHT_STEP = 7;
 const FLIGHT = [
-  [-27.5, 1.45, 1.4, -10, 1.5, 0.2],
-  [-18.5, 1.3, 1.0, -2, 1.5, -0.2],
-  [-9.6, 1.75, 0.3, 8, 1.6, 0.6],
-  [-1.5, 2.3, 0.2, 14, 2.4, 3.5],
-  [7.5, 3.3, 1.6, 21, 4.6, 12.5],
-  [14.6, 5.2, 8.8, 23, 5.8, 18],
-  [18.3, 7.4, 13.8, 21, 4.2, 19.5],
-  [19.6, 9.6, 19.4, 8, 3, 9],
-  [24.5, 11.8, 16.5, -2, 0.5, 1],
-  [28, 11.5, 6.5, -6, 0, -4],
-  [26.5, 9.2, -4.5, -2, 0.5, -10],
-  [21.5, 6.4, -9.8, 0, 1.2, -12.8],
-  [13, 3.3, -12.4, -6, 1.4, -13.4],
-  [4.8, 1.65, -13.4, -12, 2.2, -14.5],
-  [-3.6, 1.7, -13.7, -19, 4, -16.5],
-  [-11.5, 3.2, -13.2, -23, 5.6, -18],
-  [-17.6, 6.1, -13.6, -23.4, 4.4, -18.6],
-  [-22.6, 9.3, -11.2, -12, 2, -6],
-  [-27.5, 9.6, -4.5, -4, 0.5, 2],
-  [-29, 6.2, 2.2, -8, 1, 3],
-  [-29.6, 3, 3.6, -12, 1.4, 2],
+  [-14, 1.75, 6, 6, 2.6, -14],
+  [-6, 1.7, 1, 14, 2.4, -14],
+  [4, 1.8, -2.5, 24, 2.6, -20],
+  [13, 2.1, -6, 30, 2.4, -19],
+  [20, 2.6, -8, 32, 3.0, 2],
+  [23.5, 3.0, -2, 26, 3.4, 14],
+  [22, 3.2, 7, 6, 3.6, 16],
+  [14, 3.0, 12, -8, 3.2, 0],
+  [3, 2.6, 13, -18, 3.4, -10],
+  [-9, 2.2, 13, -27, 4.2, -14],
+  [-17, 1.9, 11, -14, 3.0, -20],
 ];
 function spline(a, b, c, d, t) {
   const t2 = t * t, t3 = t2 * t;
@@ -135,142 +97,50 @@ function flightPose(t, out) {
 }
 const FLIGHT_SECONDS = FLIGHT.length * FLIGHT_STEP;
 
-// ---------------------------------------------------------------- sky ----
-const SKY_VS = `
-varying vec3 vDir;
-void main() {
-  vDir = position;
-  vec4 p = viewMatrix * vec4(position, 0.0);
-  gl_Position = projectionMatrix * vec4(p.xyz, 1.0);
-  gl_Position.z = gl_Position.w;
-}`;
-const SKY_FS = `
-uniform vec3 uFog, uBandW, uBandE, uLowW, uLowE, uMidW, uMidE, uZen, uGlow, uCloudW, uCloudE, uGlowDir;
-uniform sampler2D tCloud;
-varying vec3 vDir;
-void main() {
-  vec3 d = normalize(vDir);
-  float h = d.y;
-  float w = 0.5 + 0.5 * dot(normalize(d.xz + vec2(1e-5)), normalize(uGlowDir.xz));
-  w = w * w * (3.0 - 2.0 * w);
-  vec3 col = uFog;
-  col = mix(col, mix(uBandE, uBandW, w), smoothstep(0.0, 0.06, h));
-  col = mix(col, mix(uLowE, uLowW, w), smoothstep(0.035, 0.19, h));
-  col = mix(col, mix(uMidE, uMidW, w), smoothstep(0.13, 0.43, h));
-  col = mix(col, uZen, smoothstep(0.34, 0.93, h));
-  float g = max(dot(d, uGlowDir), 0.0);
-  col += uGlow * (pow(g, 9.0) * 0.30 + pow(g, 70.0) * 0.42) * (1.0 - smoothstep(0.0, 0.34, h));
-  if (h > 0.012 && h < 0.52) {
-    // a flat deck of streaky cloud, in perspective: bands run across the afterglow and bunch up towards the horizon
-    vec2 cp = d.xz / (h + 0.13);
-    vec2 ax = normalize(uGlowDir.xz);
-    vec2 cuv = vec2(cp.x * ax.y - cp.y * ax.x, dot(cp, ax));
-    float c = texture2D(tCloud, cuv * vec2(0.021, 0.083)).r;
-    c *= 0.5 + 1.1 * texture2D(tCloud, cuv * vec2(0.0063, 0.019) + 0.37).r;
-    c *= smoothstep(0.012, 0.06, h) * (1.0 - smoothstep(0.2, 0.52, h));
-    vec3 lit = mix(uCloudE, uCloudW, pow(w, 1.4) * (1.0 - 1.7 * h));
-    col = mix(col, lit, clamp(c, 0.0, 1.0) * 0.86);
-  }
-  col = mix(col, uFog, 1.0 - smoothstep(-0.05, 0.0, h));
-  float n = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
-  col += (n - 0.5) * (1.6 / 255.0);
-  gl_FragColor = linearToOutputTexel(sRGBToLinear(vec4(max(col, 0.0), 1.0)));
-}`;
-
 const S = {            // private engine state
   ctx: null, lost: false, world: 'sim', gov: null, last: 0, camStamp: -1,
   flightT: 0, flightFixed: false, trauma: 0, wasAlive: true, downAt: 0, downYaw: 0, downMax: 2.8,
-  matchAt: -9, wasMatch: false, fog: null, sky: null, stars: null, hemi: null, key: null,
-  viewPool: null, pool: [0, 0, 0], shadowMode: '', mobile: false, pose: [0, 0, 0, 0, 0, 0],
-  vHemi: null, vKey: null, tints: null, camHave: false, camN: -1, camPin: false, lit: [0, 0, 0, 0],
+  matchAt: -9, wasMatch: false, hemi: null, key: null, envRoom: null, envSim: null, roomPic: null, range: null, floor: null, finish: null,
+  viewSun: 1, shadowMode: '', shadowOff: false, hurry: false, restTo: 0, mobile: false, cls: 'high', ladder: null, warm: null, first: 0, wait: false, scanAt: 0, lostAt: 0, pose: [0, 0, 0, 0, 0, 0],
+  vHemi: null, vKey: null, tints: null, camHave: false, camN: -1, camPin: false, lit: [0, 0, 0, 0], pageZoom: 1,
 };
 let R = null, T = null, V3 = null;
 
-function hexUniform(h) { return { value: new T.Color(h) }; }
-
-function cloudTexture() {
-  const n = 256, c = document.createElement('canvas'); c.width = n; c.height = n;
-  const g = c.getContext('2d'); g.fillStyle = '#000'; g.fillRect(0, 0, n, n);
-  let seed = 9173; const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
-  g.globalCompositeOperation = 'lighter';
-  for (let i = 0; i < 150; i++) {                                       // long soft streaks, wrapped so the tile repeats
-    const x = rnd() * n, y = rnd() * n, len = 26 + rnd() * 90, th = 2.2 + rnd() * 7, a = 0.1 + rnd() * 0.3;
-    for (const ox of [-n, 0, n]) for (const oy of [-n, 0, n]) {
-      if (x + ox + len < 0 || x + ox - len > n || y + oy + th < 0 || y + oy - th > n) continue;
-      g.save(); g.translate(x + ox, y + oy); g.scale(len, th);
-      const gr = g.createRadialGradient(0, 0, 0, 0, 0, 1);
-      gr.addColorStop(0, 'rgba(255,255,255,' + a + ')'); gr.addColorStop(0.5, 'rgba(255,255,255,' + a * 0.5 + ')'); gr.addColorStop(1, 'rgba(255,255,255,0)');
-      g.fillStyle = gr; g.beginPath(); g.arc(0, 0, 1, 0, Math.PI * 2); g.fill(); g.restore();
-    }
-  }
-  const t = new T.CanvasTexture(c);
-  t.wrapS = T.RepeatWrapping; t.wrapT = T.RepeatWrapping; t.anisotropy = Math.min(4, R.renderer.capabilities.getMaxAnisotropy());
-  return t;
-}
-
-function buildSky() {
-  const uniforms = {
-    uFog: hexUniform(SKY.fog), uBandW: hexUniform(SKY.bandW), uBandE: hexUniform(SKY.bandE), uLowW: hexUniform(SKY.lowW),
-    uLowE: hexUniform(SKY.lowE), uMidW: hexUniform(SKY.midW), uMidE: hexUniform(SKY.midE), uZen: hexUniform(SKY.zen),
-    uGlow: hexUniform(SKY.glow), uCloudW: hexUniform(SKY.cloudW), uCloudE: hexUniform(SKY.cloudE),
-    uGlowDir: { value: new T.Vector3(GLOW_DIR[0], GLOW_DIR[1], GLOW_DIR[2]) }, tCloud: { value: cloudTexture() },
-  };
-  S.skyGeo = new T.SphereGeometry(10, 40, 20);
-  S.skyMat = new T.ShaderMaterial({ uniforms, vertexShader: SKY_VS, fragmentShader: SKY_FS, side: T.BackSide, depthWrite: false, fog: false });
-  const sky = new T.Mesh(S.skyGeo, S.skyMat);
-  sky.frustumCulled = false; sky.renderOrder = 1000; sky.matrixAutoUpdate = false;   // drawn after the opaque yard: only visible sky is shaded
-  return sky;
-}
-
-function buildStars() {
-  const n = 190, pos = new Float32Array(n * 3), col = new Float32Array(n * 3);
-  let seed = 4421; const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
-  for (let i = 0; i < n; i++) {
-    const y = 0.2 + 0.8 * rnd(), a = rnd() * Math.PI * 2, r = Math.sqrt(1 - y * y);
-    const x = Math.cos(a) * r, z = Math.sin(a) * r;
-    pos[i * 3] = x * 900; pos[i * 3 + 1] = y * 900; pos[i * 3 + 2] = z * 900;
-    // early stars: few, faint towards the afterglow and the horizon
-    const west = 0.5 + 0.5 * (x * GLOW_DIR[0] + z * GLOW_DIR[2]) / Math.max(0.2, r);
-    const b = Math.pow(rnd(), 2.4) * (0.25 + 0.75 * clamp((y - 0.2) / 0.5, 0, 1)) * (1 - 0.75 * west * (1 - y));
-    const warm = rnd();
-    col[i * 3] = b * (0.8 + 0.2 * warm); col[i * 3 + 1] = b * 0.86; col[i * 3 + 2] = b * (1 - 0.25 * warm);
-  }
-  const geo = new T.BufferGeometry();
-  geo.setAttribute('position', new T.BufferAttribute(pos, 3)); geo.setAttribute('color', new T.BufferAttribute(col, 3));
-  const mat = new T.PointsMaterial({ size: 1.7, sizeAttenuation: false, vertexColors: true, transparent: true, blending: T.AdditiveBlending, depthWrite: false, fog: false });
-  const pts = new T.Points(geo, mat); pts.frustumCulled = false; pts.renderOrder = -900;
-  return pts;
-}
-
-/** Environment map: the dusk sky plus sodium emitters where the floodlights hang, so metal picks up warm glints. */
-function buildEnv() {
-  const es = new T.Scene(), tmp = [];
-  const sky = new T.Mesh(S.skyGeo, S.skyMat); sky.frustumCulled = false; es.add(sky);
-  const disc = (r, color, x, y, z, flat) => {
-    const geo = new T.CircleGeometry(r, 20), mat = new T.MeshBasicMaterial({ color, side: T.DoubleSide, fog: false });
-    const m = new T.Mesh(geo, mat); m.position.set(x, y, z);
-    if (flat) m.rotation.x = -Math.PI / 2; else m.lookAt(0, 0, 0);
-    es.add(m); tmp.push(geo, mat);
-  };
-  disc(70, new T.Color(0.034, 0.03, 0.033), 0, -1.6, 0, true);                       // wet asphalt below
-  for (const [x, z] of [[-9, -7], [10, 6], [2, 11], [-4, -13]]) disc(4.2, new T.Color(0.42, 0.24, 0.085), x, -1.55, z, true);   // lit pools bounce warm
-  disc(4.4, new T.Color(2.6, 2.0, 1.35), KEY_DIR[0] * 20, KEY_DIR[1] * 20, KEY_DIR[2] * 20);   // the big floodlight bank
-  for (const [az, el] of [[18, 17], [72, 13], [128, 20], [196, 15], [251, 22], [318, 14]]) {
-    const a = az * DEG, e = el * DEG, c = Math.cos(e);
-    disc(1.15, new T.Color(9.5, 4.9, 1.6), Math.sin(a) * c * 20, Math.sin(e) * 20, -Math.cos(a) * c * 20);
-  }
-  const pm = new T.PMREMGenerator(R.renderer), auto = R.renderer.autoClear;
-  R.renderer.autoClear = true;
-  const rt = pm.fromScene(es, 0.03, 0.1, 100);
-  R.renderer.autoClear = auto; pm.dispose();
-  for (const o of tmp) o.dispose();
+// ---------------------------------------------------------------- reflections ----
+const ENV_VS = 'varying vec3 vDir; void main() { vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }';
+const ENV_FS = `uniform sampler2D tEnv; uniform float uK; varying vec3 vDir;
+void main() { vec3 d = normalize(vDir); vec3 v = texture2D(tEnv, vec2(atan(d.z, d.x) * 0.15915494 + 0.5, asin(clamp(d.y, -1.0, 1.0)) * 0.31830989 + 0.5)).rgb; v *= v; gl_FragColor = vec4(uK * v / max(1.0 - v, 0.03), 1.0);
+#include <encodings_fragment>
+}`;
+/** A scene all round -> the filtered reflection map three.js materials read. */
+function filterEnv(scene) {
+  const pm = new T.PMREMGenerator(R.renderer), auto = R.renderer.autoClear, tm = R.renderer.toneMapping;
+  R.renderer.autoClear = true; R.renderer.toneMapping = T.NoToneMapping;
+  const rt = pm.fromScene(scene, 0.012, 0.1, 100);
+  R.renderer.autoClear = auto; R.renderer.toneMapping = tm; pm.dispose();
   return rt;
+}
+/** The room: a small photograph of a lit room (roomenv.js). Until it is decoded a plain bright ceiling and dark floor. */
+function buildRoomEnv() {
+  const tex = new T.Texture(S.roomPic || undefined); tex.minFilter = T.LinearFilter; tex.generateMipmaps = false; tex.wrapS = T.RepeatWrapping;
+  if (S.roomPic) tex.needsUpdate = true;
+  const es = new T.Scene(), g = new T.SphereGeometry(10, 32, 16);
+  const m = S.roomPic ? new T.ShaderMaterial({ uniforms: { tEnv: { value: tex }, uK: { value: BASES.ar.env } }, vertexShader: ENV_VS, fragmentShader: ENV_FS, side: T.BackSide, depthWrite: false })
+    : new T.MeshBasicMaterial({ color: 0x8c8a86, side: T.BackSide });
+  es.add(new T.Mesh(g, m));
+  const rt = filterEnv(es); g.dispose(); m.dispose(); tex.dispose();
+  return rt;
+}
+/** Which reflections are on: the room's over the camera picture, the sunny yard's on the range. */
+function useEnv() {
+  const e = (!R.isAR && S.envSim) || S.envRoom; if (!e || R.env === e.texture) return;
+  R.env = e.texture; R.scene.environment = R.env; R.viewScene.environment = R.env;
 }
 
 // ---------------------------------------------------------------- quality ----
 function pixelRatio() {
-  const View = S.ctx.View, cap = TIERS[S.gov.tier][0];
-  let pr = Math.min(window.devicePixelRatio || 1, cap);
+  const View = S.ctx.View;
+  let pr = S.ladder[S.gov.tier][0] * (1 - 0.1 * S.gov.heat);
   const px = View.w * View.h * pr * pr, max = 3.4e6;                 // never shade more than ~3.4 MP
   if (px > max) pr *= Math.sqrt(max / px);
   return Math.max(0.5, pr);
@@ -283,23 +153,44 @@ function resize() {
   R.viewCam.updateProjectionMatrix();
   S.fovNow = -1;
 }
+const playing = () => { const p = S.ctx.G.phase; return p === 'countdown' || p === 'play' || p === 'end'; };
+/** Shadows on or off. Turning the lamp's shadow off changes every shader in the scene (a long stall), so in a match the
+ *  shadow map is only emptied and left alone; the shaders change when nobody is playing. */
+function setShadows() {
+  const want = R.quality >= 2, r = R.renderer;
+  if (!playing() || want) S.key.castShadow = want;
+  const off = S.key.castShadow && !want;
+  if (off && !S.shadowOff && S.key.shadow.map) {
+    const was = r.getRenderTarget(); r.setRenderTarget(S.key.shadow.map); r.setClearColor(0xffffff, 1); r.clear(); r.setRenderTarget(was);
+    r.setClearColor(SKY_CLEAR, R.isAR ? 0 : 1);
+  }
+  S.shadowOff = off; r.shadowMap.autoUpdate = !off;
+}
 function applyTier(announce) {
-  const q = TIERS[S.gov.tier][1], changed = q !== R.quality;
+  const q = S.ladder[S.gov.tier][1], changed = q !== R.quality;
   R.quality = q;
-  S.key.castShadow = q >= 2;
+  setShadows();
   resize();
+  Vision.calm = S.gov.heat;
   if (changed && announce) S.ctx.bus.emit('quality', { level: q });
 }
+function chipName(gl) {
+  try { const x = gl.getExtension('WEBGL_debug_renderer_info'); return String((x && gl.getParameter(x.UNMASKED_RENDERER_WEBGL)) || gl.getParameter(gl.RENDERER) || ''); } catch (e) { return ''; }
+}
 function setupGovernor(now) {
-  const { G, query } = S.ctx, mode = (G.cfg && G.cfg.quality) || 'auto';
-  const cores = navigator.hardwareConcurrency || 4, mem = navigator.deviceMemory || 4;
-  let lo = 0, hi = TIERS.length - 1, start = S.mobile ? (cores <= 4 || mem <= 2 ? 3 : 2) : 0, frozen = !!G.test;
-  if (mode === 'low') { lo = 4; start = 4; }
-  if (mode === 'high') { hi = 0; start = 0; frozen = true; }
+  const { G, query } = S.ctx, dpr = window.devicePixelRatio || 1, mode = (G.cfg && G.cfg.quality) || 'auto';
   const forced = query && query.get ? query.get('q') : null;           // ?q=0|1|2 pins the level (demos, tests)
-  if (forced !== null && forced !== '' && !isNaN(+forced)) { start = [4, 3, 0][clamp(+forced | 0, 0, 2)]; lo = 0; hi = 5; frozen = true; }
-  S.gov = makeGovernor(lo, hi, start, frozen, S.mobile ? 1 : 3);        // phones get one try at each better tier
+  const pin = forced !== null && forced !== '' && !isNaN(+forced);
+  S.ladder = pin ? [[Math.min(dpr, [1, 1, 2][clamp(+forced | 0, 0, 2)]), clamp(+forced | 0, 0, 2)]] : ladderFor(dpr, S.cls, mode);
+  // A phone that is not fast starts without shadows and earns them in the menus; there the change costs nothing.
+  const start = pin || mode !== 'auto' ? 0 : !S.mobile || S.cls === 'high' ? 0 : S.cls === 'mid' ? 3 : 4;
+  S.gov = makeGovernor({ qualities: S.ladder.map((l) => l[1]), start, frozen: !!G.test || pin || mode === 'high', tries: S.mobile ? 1 : 2 });
   S.gov.settle(now, 3);
+}
+/** In a match the effects may be taken away but not added: new effects mean new shaders. */
+function holdEffects(on) {
+  const q = S.ladder[S.gov.tier][1];
+  S.gov.lo = on ? S.ladder.findIndex((l) => l[1] === q) : 0;
 }
 
 // ---------------------------------------------------------------- shadows ----
@@ -309,19 +200,24 @@ function setShadowBox(ext) {
   cam.updateProjectionMatrix();
 }
 const LR = [0, 0, 0], LU = [0, 0, 0];
+/** Unit vectors spanning the light's view plane (they snap the shadow box to whole texels). */
+function lightAxes(k) {
+  const lx = k[2], lz = -k[0], ll = Math.hypot(lx, lz); LR[0] = lx / ll; LR[1] = 0; LR[2] = lz / ll;
+  LU[0] = k[1] * LR[2]; LU[1] = k[2] * LR[0] - k[0] * LR[2]; LU[2] = -k[1] * LR[0];
+}
 function aimShadow() {
-  if (!S.key.castShadow) return;
-  const mode = R.isAR ? 'ar' : 'sim';
-  if (mode !== S.shadowMode) { S.shadowMode = mode; setShadowBox(mode === 'ar' ? 15 : 41); }
+  if (!S.key.castShadow || S.shadowOff) return;
+  const mode = R.isAR ? 'ar' : 'sim', KD = KEYS[mode], ext = R.isAR ? 13 : 21;
+  if (mode !== S.shadowMode) { S.shadowMode = mode; setShadowBox(ext); lightAxes(KD); }
   let cx = 0, cz = 0;
-  if (R.isAR) {                                                       // open ground: keep a tight box under the player
-    const ext = 15, texel = (2 * ext) / S.key.shadow.mapSize.x, p = R.camera.position;
-    const a = Math.round((p.x * LR[0] + p.z * LR[2]) / texel) * texel, b = Math.round((p.x * LU[0] + p.z * LU[2]) / texel) * texel;
+  {                                                                   // the fixed things have their shadows baked: a tight box round the player is enough
+    const texel = (2 * ext) / S.key.shadow.mapSize.x, p = R.camera.position, fw = R.camera.matrixWorld.elements, hl = Math.hypot(fw[8], fw[10]) || 1, px = p.x - fw[8] / hl * ext * 0.62, pz = p.z - fw[10] / hl * ext * 0.62;
+    const a = Math.round((px * LR[0] + pz * LR[2]) / texel) * texel, b = Math.round((px * LU[0] + pz * LU[2]) / texel) * texel;
     const det = LR[0] * LU[2] - LR[2] * LU[0];
     cx = (a * LU[2] - b * LR[2]) / det; cz = (b * LR[0] - a * LU[0]) / det;
   }
   S.key.target.position.set(cx, 0, cz); S.key.target.updateMatrixWorld();
-  S.key.position.set(cx + KEY_DIR[0] * 100, KEY_DIR[1] * 100, cz + KEY_DIR[2] * 100);
+  S.key.position.set(cx + KD[0] * 100, KD[1] * 100, cz + KD[2] * 100);
 }
 
 // ---------------------------------------------------------------- camera rig ----
@@ -340,7 +236,7 @@ function poseFlight(dt) {
   setFov(cam.aspect >= 1.25 ? FOV_MENU : clamp(vfovFor(56, cam.aspect), FOV_MENU, 98));
 }
 function poseMatch(s, dt, now) {
-  const G = S.ctx.G, cam = R.camera, wpn = WEAPONS[s.weapon] || WEAPONS.pulse;
+  const G = S.ctx.G, cam = R.camera;
   const down = (G.phase === 'play' || G.phase === 'end') && s.alive === false;   // tagged out stays the view while the end moment plays
   if (down && S.wasAlive) {
     S.downAt = now; S.downYaw = s.yaw;
@@ -357,7 +253,7 @@ function poseMatch(s, dt, now) {
   } else {
     cam.position.set(s.x, EYE, s.z);
     cam.rotation.set(s.pitch * DEG, -s.yaw * DEG, 0, 'YXZ');
-    fov /= lerp(1, wpn.zoom, clamp(s.ads || 0, 0, 1));
+    fov /= selfZoom(s);
     if (!G.test) fov += 9 * Math.pow(clamp(1 - (now - S.matchAt) / 0.55, 0, 1), 2);   // settle in when the match view opens
   }
   setFov(fov);
@@ -365,21 +261,25 @@ function poseMatch(s, dt, now) {
 function poseAR(s) {
   const G = S.ctx.G, cam = R.camera, pose = G.pose || {};
   const hfov = clamp((G.cfg && G.cfg.arFov) || 66, 30, 120);
-  const wpn = s ? WEAPONS[s.weapon] || WEAPONS.pulse : null, inMatch = G.phase === 'countdown' || G.phase === 'play';
-  const zoom = wpn && inMatch && s.alive !== false ? lerp(1, wpn.zoom, clamp(s.ads || 0, 0, 1)) : 1;
+  const inMatch = G.phase === 'countdown' || G.phase === 'play', lens = pose.camera && pose.lens > 1 ? pose.lens : 1;
+  // The lens cannot follow a thumb: while it still magnifies more than is asked for, the view waits for it, so what is
+  // drawn stays glued to the picture (SPEC 14.13).
+  const zoom = Math.max(lens, s && inMatch && s.alive !== false ? selfZoom(s) : 1);
   cam.position.set(s ? s.x : 0, EYE, s ? s.z : 0);
   cam.rotation.set((s ? s.pitch : 0) * DEG, -(s ? s.yaw : 0) * DEG, -(pose.roll || 0) * DEG, 'YXZ');
   setFov(2 * Math.atan(Math.tan(vfovFor(hfov, cam.aspect) * DEG / 2) / zoom) / DEG);
-  setCamZoom(zoom);
+  setCamZoom(zoom, lens);
 }
 /** The scope in the real world: the camera picture is magnified about its centre by the same factor as the 3D view,
- *  so everything virtual stays glued to what the camera shows. R.camZoom tells the other modules (person detector). */
-function setCamZoom(zoom) {
-  const z = zoom > 1.001 ? zoom : 1;
-  if (Math.abs(z - R.camZoom) < 0.0005) return;
+ *  so everything virtual stays glued to what the camera shows. The lens does `lens` of it (Sensors, where the phone can),
+ *  the page the rest. R.camZoom = the whole magnification. */
+function setCamZoom(zoom, lens = 1) {
+  const z = zoom > 1.001 ? zoom : 1, page = z / lens > 1.001 ? z / lens : 1;
   R.camZoom = z;
+  if (Math.abs(page - S.pageZoom) < 0.0005) return;
+  S.pageZoom = page;
   const video = S.ctx.dom && S.ctx.dom.cam;
-  if (video) video.style.transform = z > 1 ? 'scale(' + z.toFixed(4) + ')' : '';
+  if (video) video.style.transform = page > 1 ? 'scale(' + page.toFixed(4) + ')' : '';
 }
 function applyShake(dt, now) {
   if (S.trauma <= 0) return;
@@ -401,15 +301,20 @@ function updateCamera(dt, now) {
   if (inMatch || R.isAR) applyShake(dt, now); else S.trauma = 0;
   cam.updateMatrixWorld();
   cam.matrixWorldInverse.copy(cam.matrixWorld).invert();
-  if (S.stars) S.stars.position.copy(cam.position);
   S.camStamp = now;
 }
-/** Warm the weapon layer when the player stands in a sodium pool (Arena3D bakes the lamp light). */
+/** The blaster in hand stands in the same sun and shade as the player: on the range the key of the weapon layer follows
+ *  the light baked into the yard, and comes from where the sun is seen from the eye. */
 function updateViewLight(dt) {
-  const A = S.ctx.mods && S.ctx.mods.Arena3D, cam = R.camera;
-  let lum = 0;
-  if (!R.isAR && A && A.lightAt) { A.lightAt(cam.position.x, cam.position.z, S.pool); lum = S.pool[0] * 0.5 + S.pool[1] * 0.4 + S.pool[2] * 0.1; }
-  S.viewPool.intensity = damp(S.viewPool.intensity, clamp(lum * 0.55, 0, 1.25), 6, dt);
+  const A = S.ctx.mods && S.ctx.mods.Arena3D, cam = R.camera, ar = R.isAR;
+  const sun = !ar && A && A.sunAt ? A.sunAt(cam.position.x, cam.position.z, 1.45) : 1;
+  S.viewSun = damp(S.viewSun, sun, 7, dt);
+  const lamps = lampShare(CAM.level);
+  S.vKey.intensity = BASE.vKey * lamps * (ar ? 1 : 0.06 + 0.94 * S.viewSun);
+  const k = KEYS[ar ? 'ar' : 'sim'];
+  V3.set(k[0], k[1], k[2]).transformDirection(cam.matrixWorldInverse);
+  if (ar) V3.set(V3.x * 0.45 - 0.42, Math.max(0.45, V3.y), V3.z * 0.45 + 0.35);          // indoors light comes from all over: keep it above and a little to the left
+  S.vKey.position.copy(V3).multiplyScalar(3);
 }
 
 /** Follow the camera picture (real world) or go back to neutral (range). dt = real seconds since the last frame. */
@@ -435,11 +340,11 @@ function applyCamLight() {
   const lamps = lampShare(CAM.level), expo = CAM.level / lamps;
   R.renderer.toneMappingExposure = BASE.exposure * expo;
   S.hemi.intensity = BASE.hemi * lamps; S.key.intensity = BASE.key * lamps;
-  S.vHemi.intensity = BASE.vHemi * lamps; S.vKey.intensity = BASE.vKey * lamps;
+  S.vHemi.intensity = BASE.vHemi * lamps;
   for (let i = 0; i < S.tints.length; i += 2) { const c = S.tints[i], b = S.tints[i + 1]; c.setRGB(b.r * CAM.r, b.g * CAM.g, b.b * CAM.b); }
 }
 
-function onLost(e) { e.preventDefault(); S.lost = true; }
+function onLost(e) { e.preventDefault(); S.lost = true; S.lostAt = performance.now(); }
 /** three.js rebuilds its GL state on restore (new shadow map, info and background objects), so every renderer
  *  setting that lives on those objects is applied again, and the environment map is rendered afresh. */
 function onRestored() {
@@ -447,18 +352,40 @@ function onRestored() {
   try {
     const r = R.renderer;
     r.shadowMap.enabled = true; r.shadowMap.type = T.PCFSoftShadowMap; r.info.autoReset = false;
-    r.setClearColor(SKY.fog, R.isAR ? 0 : 1);
+    r.setClearColor(SKY_CLEAR, R.isAR ? 0 : 1);
     S.lit[0] = -1; applyCamLight();                                   // the exposure lives on the renderer
     if (S.key.shadow.map) { S.key.shadow.map.dispose(); S.key.shadow.map = null; }
-    const old = R.env, rt = buildEnv();
-    if (old) {                                                        // keep R.env's identity: other modules hold it
-      const props = r.properties, src = props.get(rt.texture), dst = props.get(old);
-      dst.__webglTexture = src.__webglTexture; dst.__webglInit = true;
-    } else { R.env = rt.texture; R.scene.environment = R.env; R.viewScene.environment = R.env; }
+    S.envRoom = buildRoomEnv(); if (S.range) S.envSim = filterEnv(S.range.env);
+    R.env = null; useEnv(); if (S.finish) S.finish.reset();
+    S.warm.reset(); S.scanAt = 0; S.shadowOff = false; setShadows();
     resize();
-    S.gov.settle(performance.now() / 1000, 3);
+    S.gov.settle(performance.now() / 1000, 3); S.last = performance.now();
     S.ctx.bus.emit('quality', { level: R.quality });                  // lets other modules refresh anything GPU-side
   } catch (err) { console.error('[Engine] restore', err); }
+}
+
+/** Once a frame before it is cleared: put what is new onto the graphics chip, a slice at a time. False: the very first
+ *  picture is not ready to be drawn yet. In a test everything is done at once. */
+function warmUp(t) {
+  const { G } = S.ctx, p = G.phase, W = S.warm;
+  if (p === 'play' || p === 'end') return true;
+  if (S.wait) { R.renderer.clear(true, true, false); return false; }  // main.js is still bringing the modules up
+  if (!S.first) { S.first = t; W.scan(R.scene, R.camera, true); }
+  if (S.first > 0) {                                                  // first what is on show, before anything is drawn
+    if (G.test) { while (W.left && performance.now() - t < 20000) W.step(1000); } else W.step(WARM_MS);
+    if (W.left && t - S.first < FIRST_MAX * 1000) { R.renderer.clear(true, true, false); return false; }
+    S.first = -1; S.scanAt = t + 500; S.gov.settle(t / 1000, 2);
+    return true;
+  }
+  if (t >= S.scanAt && !W.left) { S.scanAt = t + (p === 'countdown' ? 300 : 1500); W.scan(R.viewScene, R.viewCam); W.scan(R.scene, R.camera, false, R.world, p === 'countdown'); }
+  if (p === 'countdown' && !S.hurry) W.hurry();
+  S.hurry = p === 'countdown';
+  const eyes = S.ctx.mods && S.ctx.mods.Sensors;
+  if (W.left && t >= S.restTo && !(eyes && eyes.opening)) {                                      // one step can take far longer than asked for (a slow driver): rest as long, so taps and the camera get their turn
+    W.step(S.hurry ? WARM_GO : WARM_MS);
+    const took = performance.now() - t; S.restTo = took > 24 ? t + took * (S.hurry ? 1.5 : 2.5) : 0;
+  }
+  return true;
 }
 
 export const Engine = {
@@ -471,44 +398,43 @@ export const Engine = {
     if (!canvas) throw new Error('The game canvas is missing.');
     S.ctx = ctx; V3 = new T.Vector3();
     S.mobile = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches) || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+    T.ShaderChunk.tonemapping_pars_fragment = T.ShaderChunk.tonemapping_pars_fragment.replace('vec3 CustomToneMapping( vec3 color ) { return color; }', FILM);
     let renderer = null;
     try {
       renderer = new T.WebGLRenderer({ canvas, alpha: true, antialias: !(G.cfg && G.cfg.quality === 'low'), powerPreference: 'high-performance', stencil: false });
     } catch (err) { renderer = null; }
     if (!renderer || !renderer.getContext()) throw new Error('WebGL is not available on this device, so the 3D view cannot start.');
     renderer.outputEncoding = T.sRGBEncoding;
-    renderer.toneMapping = T.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.05;
+    renderer.toneMapping = T.CustomToneMapping; renderer.toneMappingExposure = 1;
     renderer.autoClear = false; renderer.info.autoReset = false;
     renderer.shadowMap.enabled = true; renderer.shadowMap.type = T.PCFSoftShadowMap;
-    renderer.setClearColor(SKY.fog, 1);
+    renderer.setClearColor(SKY_CLEAR, 1);
+    renderer.debug.checkShaderErrors = !!G.test;                       // asking after each shader makes the page wait for it
+    S.cls = S.mobile ? gpuClass(chipName(renderer.getContext()), navigator.hardwareConcurrency || 4, navigator.deviceMemory || 4) : 'high';
+    S.warm = makeWarmer(T, renderer);
 
     const scene = new T.Scene(), world = new T.Group(), viewScene = new T.Scene();
     world.name = 'world'; scene.add(world);
     const camera = new T.PerspectiveCamera(FOV_HIP, 2, NEAR, FAR); camera.rotation.order = 'YXZ';
     const viewCam = new T.PerspectiveCamera(FOV_VIEW, 2, 0.01, 10);
     scene.add(camera); viewScene.add(viewCam);
-    S.fog = new T.FogExp2(SKY.fog, FOG_DENSITY); scene.fog = S.fog;
-
-    // Standard lighting (SPEC 6.7): cool hemisphere fill + one warm key from high north-west.
-    S.hemi = new T.HemisphereLight(0x6f7fa8, 0x3a2f28, BASE.hemi); scene.add(S.hemi);
-    S.key = new T.DirectionalLight(0xffd9a8, BASE.key);
+    // Standard lighting (SPEC 6.7): the light all round comes mostly from the reflection map; a soft fill and one key.
+    S.hemi = new T.HemisphereLight(0xffffff, 0xffffff, BASE.hemi); scene.add(S.hemi);
+    S.key = new T.DirectionalLight(0xffffff, BASE.key);
     S.key.position.set(KEY_DIR[0] * 100, KEY_DIR[1] * 100, KEY_DIR[2] * 100);
-    S.key.shadow.mapSize.set(S.mobile ? 1536 : 2048, S.mobile ? 1536 : 2048);
+    { const n = !S.mobile ? 2048 : S.cls === 'low' ? 1024 : 1536; S.key.shadow.mapSize.set(n, n); }
     S.key.shadow.bias = -0.0004; S.key.shadow.normalBias = 0.035;
     scene.add(S.key); scene.add(S.key.target);
-    // unit vectors spanning the light's view plane (used to snap the AR shadow box to whole texels)
-    const lx = KEY_DIR[2], lz = -KEY_DIR[0], ll = Math.hypot(lx, lz); LR[0] = lx / ll; LR[1] = 0; LR[2] = lz / ll;
-    LU[0] = KEY_DIR[1] * LR[2]; LU[1] = KEY_DIR[2] * LR[0] - KEY_DIR[0] * LR[2]; LU[2] = -KEY_DIR[1] * LR[0];
 
-    // Weapon layer: its own fill + key from the upper left, plus a warm top light driven by the yard's lamp pools.
-    S.vHemi = new T.HemisphereLight(0x8c9bc4, 0x40342c, BASE.vHemi); viewScene.add(S.vHemi);
-    const vKey = S.vKey = new T.DirectionalLight(0xffdcb0, BASE.vKey); vKey.position.set(-1.3, 1.7, 0.9); viewScene.add(vKey);
-    S.viewPool = new T.DirectionalLight(0xffa860, 0); S.viewPool.position.set(0.25, 2, -0.5); viewScene.add(S.viewPool);
+    // Weapon layer: its own fill and key; the key follows the sun or the room (updateViewLight).
+    S.vHemi = new T.HemisphereLight(0xffffff, 0xffffff, BASE.vHemi); viewScene.add(S.vHemi);
+    S.vKey = new T.DirectionalLight(0xffffff, BASE.vKey); viewScene.add(S.vKey);
     // the lamp colours the camera picture tints (SPEC 13.20), each with its own untinted colour
-    S.tints = [S.hemi.color, S.hemi.groundColor, S.key.color, S.vHemi.color, S.vHemi.groundColor, vKey.color].reduce((a, c) => { a.push(c, c.clone()); return a; }, []);
-    S.lit[0] = 1; S.lit[1] = 1; S.lit[2] = 1; S.lit[3] = 1;
+    S.tints = [S.hemi.color, S.hemi.groundColor, S.key.color, S.vHemi.color, S.vHemi.groundColor, S.vKey.color].reduce((a, c) => { a.push(c, c.clone()); return a; }, []);
+    S.lit[0] = -1;
 
     R = this.R = {
+      chip: S.cls,                                                      // 'high' | 'mid' | 'low': what this phone's graphics can carry
       camZoom: 1,                                                       // real world: how far the scope magnifies the camera picture
       camLight: CAM,                                                    // the room's light, as Engine.camLight (SPEC 13.20)
       THREE: T, renderer, scene, camera, world, viewScene, viewCam, quality: 1, isAR: false, env: null,
@@ -524,22 +450,27 @@ export const Engine = {
       muzzle: null,
     };
 
-    S.sky = buildSky(); scene.add(S.sky);
-    S.stars = buildStars(); scene.add(S.stars);
-    try { R.env = buildEnv().texture; } catch (err) { console.error('[Engine] environment map', err); R.env = null; }
-    scene.environment = R.env; viewScene.environment = R.env;
+    try { S.envRoom = buildRoomEnv(); } catch (err) { console.error('[Engine] reflections', err); S.envRoom = null; }
+    useEnv();
+    { const im = new Image(); im.onload = () => { S.roomPic = im; try { S.envRoom = buildRoomEnv(); useEnv(); } catch (err) { console.error('[Engine] reflections', err); } }; im.src = ROOM_ENV; }
+    S.floor = makeFloor(T, renderer); scene.add(S.floor.mesh);
+    S.finish = makeFinish(T, renderer, S.mobile);
 
     S.last = performance.now();
     setupGovernor(S.last / 1000);
     applyTier(false);
-    S.flightT = 41;                                                    // open on the high establishing arc
+    S.flightT = 0;
     S.world = 'sim'; this.setWorld('sim');
 
     bus.on('resize', () => { if (R) { resize(); S.gov.settle(performance.now() / 1000, 1.5); } });
-    bus.on('phase', () => { if (S.gov) S.gov.settle(performance.now() / 1000, 2); });
+    bus.on('phase', (e) => {
+      if (!S.gov) return;
+      S.gov.settle(performance.now() / 1000, 2); S.scanAt = 0;
+      const on = e && e.to !== 'home' && e.to !== 'lobby'; holdEffects(on); if (!on) setShadows();
+    });
     bus.on('cfg', (e) => {
       if (!e || e.key !== 'quality') return;
-      setupGovernor(performance.now() / 1000); applyTier(true);
+      setupGovernor(performance.now() / 1000); holdEffects(playing()); applyTier(true);
     });
     canvas.addEventListener('webglcontextlost', onLost, false);
     canvas.addEventListener('webglcontextrestored', onRestored, false);
@@ -551,19 +482,35 @@ export const Engine = {
     if (!R) return;
     R.isAR = S.world === 'ar';
     if (!R.isAR) setCamZoom(1);
-    S.sky.visible = !R.isAR; S.stars.visible = !R.isAR;
-    S.fog.density = R.isAR ? 0 : FOG_DENSITY;                          // density 0 instead of removing fog: no shader rebuild
-    R.renderer.setClearColor(SKY.fog, R.isAR ? 0 : 1);
+    BASE = BASES[S.world]; S.shadowMode = ''; useEnv();
+    const t = S.tints, sky = [BASE.sky, BASE.ground, BASE.lamp];
+    for (let i = 0; i < 6; i++) t[i * 2 + 1].setHex(sky[i % 3]).convertSRGBToLinear();
+    S.lit[0] = -1; applyCamLight();
+    R.renderer.setClearColor(SKY_CLEAR, R.isAR ? 0 : 1);
     S.fovNow = -1;
   },
+
+  /** Arena3D hands over the range's sky (a scene all round) for the reflections there, once its pack is in. */
+  setRange(o) { S.range = o; try { S.envSim = filterEnv(o.env); } catch (err) { console.error('[Engine] reflections', err); } if (R) useEnv(); },
 
   /** Arena3D calls this first in the frame so every later module sees this frame's camera; render() covers the rest. */
   updateCamera(dt, now) { if (R && !S.lost) updateCamera(dt, now); },
 
+  /** Nothing is drawn while on is true (main.js: the modules are coming up one by one behind the home page). */
+  wait(on) { S.wait = !!on; },
+  /** Every animation frame first (t = its time stamp, ms): false = leave this one out, so a phone that cannot hold its
+   *  screen's rate draws every second or fourth one evenly instead of whichever it manages. */
+  pass(t) { return !S.gov || S.lost || S.gov.pass(t); },
+  /** Tells how long the script worked on the frame just made (ms): what the governor sees heat and a slow phone by. */
+  worked(ms) { S.work = ms; },
+
   render(dt, now) {
+    if (R && S.lost && S.lostAt && !document.hidden && performance.now() - S.lostAt > GONE_MS) { S.lostAt = 0; S.ctx.bus.emit('toast', { text: 'The 3D picture stopped. Reload the page.', kind: 'warn' }); }
     if (!R || S.lost) return;
     const t = performance.now(), ms = t - S.last; S.last = t;
-    if (S.gov.sample(ms, t / 1000)) applyTier(true);
+    if (S.gov.sample(ms, t / 1000, S.work)) applyTier(true);
+    if (!warmUp(t)) return;
+    if (S.ctx.G.still) { R.renderer.info.reset(); return; }             // a menu that covers the whole screen (ui/stage.js): nothing to draw, the phone stays cool
     if (S.camStamp !== now) updateCamera(dt, now);
     updateCamLight(ms > 0 ? Math.min(ms, 250) / 1000 : 0);
     updateViewLight(dt);
@@ -571,15 +518,17 @@ export const Engine = {
     const r = R.renderer;
     r.info.reset();
     r.clear(true, true, false);
+    S.floor.update(R, S.key, CAM.level);
     r.render(R.scene, R.camera);
     r.clearDepth();
     r.render(R.viewScene, R.viewCam);
+    S.finish.draw(R, now);
   },
 
   // ---- helpers for the yard, demos and tests (not part of the SPEC contract) ----
   /** Pin the menu flight to time t (seconds); pass null to let it run again. */
   flightAt(t) { S.flightFixed = t !== null && t !== undefined; if (S.flightFixed) S.flightT = +t || 0; },
-  flightPose, FLIGHT_SECONDS, makeGovernor, KEY_DIR, GLOW_DIR, SKY, TIERS,
+  flightPose, FLIGHT_SECONDS, makeGovernor, KEY_DIR, KEYS, LADDER,
   /** The room's light (SPEC 13.20): { level, r, g, b }, smoothed, neutral on the range. Also R.camLight. Read only. */
   camLight: CAM, lightFor, lightStep, lampShare,
   /** Demos and tests without a camera: light the real world as a picture of this mean brightness and colour (0..255)
@@ -588,28 +537,9 @@ export const Engine = {
     S.camPin = luma !== undefined && luma !== null; S.camHave = false; S.camN = -1;
     if (S.camPin) lightFor(+luma, r === undefined ? +luma : +r, g === undefined ? +luma : +g, b === undefined ? +luma : +b, CAM_TO);
   },
-  /** Sky colour (display space, 0..1) for a unit direction — same maths as the shader, without clouds. */
-  skyAt(dx, dy, dz, out) {
-    const c = (h, i) => ((h >> (16 - 8 * i)) & 255) / 255, mix = (a, b, t) => a + (b - a) * t;
-    const ss = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
-    const hl = Math.hypot(dx, dz) || 1, gl = Math.hypot(GLOW_DIR[0], GLOW_DIR[2]);
-    let w = 0.5 + 0.5 * ((dx * GLOW_DIR[0] + dz * GLOW_DIR[2]) / (hl * gl)); w = w * w * (3 - 2 * w);
-    const g = Math.max(0, dx * GLOW_DIR[0] + dy * GLOW_DIR[1] + dz * GLOW_DIR[2]);
-    const glow = (Math.pow(g, 9) * 0.3 + Math.pow(g, 70) * 0.42) * (1 - ss(0, 0.34, dy));
-    for (let i = 0; i < 3; i++) {
-      let v = c(SKY.fog, i);
-      v = mix(v, mix(c(SKY.bandE, i), c(SKY.bandW, i), w), ss(0, 0.06, dy));
-      v = mix(v, mix(c(SKY.lowE, i), c(SKY.lowW, i), w), ss(0.035, 0.19, dy));
-      v = mix(v, mix(c(SKY.midE, i), c(SKY.midW, i), w), ss(0.13, 0.43, dy));
-      v = mix(v, c(SKY.zen, i), ss(0.34, 0.93, dy));
-      v += c(SKY.glow, i) * glow;
-      out[i] = mix(v, c(SKY.fog, i), 1 - ss(-0.05, 0, dy));
-    }
-    return out;
-  },
   stats() {
     if (!R) return null;
     const i = R.renderer.info;
-    return { calls: i.render.calls, triangles: i.render.triangles, lines: i.render.lines, points: i.render.points, quality: R.quality, tier: S.gov.tier, pixelRatio: +R.renderer.getPixelRatio().toFixed(2), textures: i.memory.textures, geometries: i.memory.geometries, programs: i.programs ? i.programs.length : 0 };
+    return { calls: i.render.calls, triangles: i.render.triangles, lines: i.render.lines, points: i.render.points, quality: R.quality, tier: S.gov.tier, rate: S.gov.rate, hz: S.gov.hz, heat: S.gov.heat, chip: S.cls, warming: S.warm.left, pixelRatio: +R.renderer.getPixelRatio().toFixed(2), textures: i.memory.textures, geometries: i.memory.geometries, programs: i.programs ? i.programs.length : 0 };
   },
 };

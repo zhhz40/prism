@@ -19,7 +19,7 @@ const look = (page) => page.evaluate(() => {
     if (round(ea) && round(ec)) { const ra = (a.r - a.l) / 2, rc = (c.r - c.l) / 2; return Math.hypot((a.l + a.r) / 2 - (c.l + c.r) / 2, (a.t + a.b) / 2 - (c.t + c.b) / 2) >= ra + rc + 2; }
     return a.r <= c.l || c.r <= a.l || a.b <= c.t || c.b <= a.t;
   };
-  if (n) for (const e of document.querySelectorAll('#hud [data-act], #hud [data-block], #ptr .p-it, #stickZone')) {
+  if (n) for (const e of document.querySelectorAll('#hud [data-act], #hud [data-block], #ptr .p-it')) {
     if (e === b || e.contains(b) || !shown(e)) continue;
     const r = R(e); if (!apart(n, b, r, e)) hit.push((e.dataset.act || e.dataset.block || e.id || e.className) + ' ' + JSON.stringify(r));
   }

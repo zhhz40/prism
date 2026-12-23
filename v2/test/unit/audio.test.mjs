@@ -5,10 +5,13 @@ import assert from 'node:assert/strict';
 import { Sound } from '../../src/audio/audio.js';
 import { bus } from '../../src/core/bus.js';
 import { G, resetSelf } from '../../src/core/state.js';
-import { LINES, STREAKS } from '../../src/core/const.js';
+import { LINES, STREAKS, WEAPONS, WEAPON_IDS } from '../../src/core/const.js';
 
 const lab = Sound.lab;
-const SPEC_IDS = ('shot_pulse shot_scatter shot_longshot shot_volt dry reload swap hit hit_head kill hurt shield_on shield_break throw flash boom '
+const GUN_IDS = WEAPON_IDS.filter((id) => !WEAPONS[id].melee);
+const SPEC_IDS = ('shot_pulse shot_scatter shot_longshot shot_volt shot_forge shot_trident shot_meridian shot_wasp shot_cyclone shot_spark shot_hush shot_buzz '
+  + 'shot_brute shot_skylark shot_cadence shot_torrent shot_monsoon blade_quick blade_heavy blade_hit blade_miss dry reload bolt swap draw_side draw_sniper '
+  + 'draw_shotgun draw_heavy draw_blade scope_in scope_step scope_out inspect hit hit_head hit_shield hit_break kill hurt shield_on shield_break throw flash boom '
   + 'rocket turret_place turret_fire strike_siren strike_fall drop pickup zone_cap zone_lost beep go ui_tap ui_back ui_buy ui_cash ui_deny ui_claim level_up step whiz heartbeat '
   + 'respawn win lose').split(' ');
 const EVENTS = {
@@ -18,7 +21,8 @@ const EVENTS = {
   damage: { to: 'me', by: 'b1', amt: 12, src: 'pulse', zone: 'body', hp: 70, absorbed: 0, me: true, mine: false, fromYaw: 90 },
   kill: { by: 'me', to: 'b1', src: 'pulse', head: false, streak: 2, assists: [], first: true, mine: true, me: false },
   streak: { n: 2, label: 'Double', line: 'double' }, spawn: { id: 'me', x: 0, z: 0, yaw: 0, me: true },
-  reload: { by: 'me', w: 'pulse', dur: 1.7, mine: true }, swap: { by: 'me', w: 'volt', mine: true }, dry: {},
+  reload: { by: 'me', w: 'pulse', dur: 1.7, mine: true }, swap: { by: 'me', w: 'volt', from: 'pulse', draw: 0.5, mine: true }, dry: {},
+  swing: { by: 'me', heavy: true, hit: { kind: 'player', id: 'b1', zone: 'body', p: [0, 1, -2] }, wind: 0.22, mine: true }, inspect: { by: 'me', w: 'pulse', mine: true },
   gadget: { by: 'me', g: 'strike', from: [0, 1, 0], to: [5, 0, 5], dur: 3, mine: true }, boom: { kind: 'nade', p: [4, 0, 4], r: 5 },
   blind: { id: 'me', dur: 2.8, me: true }, turret: { op: 'fire', id: 't1', to: [1, 1, 1], hit: null },
   drop: { op: 'land', id: 'd1', kind: 'energy', x: 3, z: 3, eta: 0, by: null, me: false }, zone: { op: 'cap', team: 1, x: 0, z: 0, mine: true },
@@ -66,6 +70,42 @@ test('every id of SPEC 6.14 has a synthesized definition with sane voice setting
   }
   assert.equal(lab.defs.reload.len({ dur: 2.6 }), 2.74);
   assert.deepEqual(Object.keys(lab.music), ['menu', 'match']);
+});
+
+test('every blaster has its own report; quiet ones are softer and do not carry', () => {
+  for (const id of GUN_IDS) {
+    const d = lab.defs['shot_' + id], w = WEAPONS[id];
+    assert.ok(d, 'report of ' + id);
+    assert.ok(d.cool < Math.min(w.gap, w.burstGap || 9) * 0.86, `${id}: a shot is never swallowed by its own rate limit`);
+    assert.ok(d.vars >= 2 || w.gap > 0.5, `${id}: more than one take, so a burst does not sound like a machine`);
+  }
+  for (const id of GUN_IDS.filter((g) => WEAPONS[g].quiet)) {
+    const d = lab.defs['shot_' + id];
+    for (const other of GUN_IDS.filter((g) => !WEAPONS[g].quiet)) {
+      const o = lab.defs['shot_' + other];
+      assert.ok(d.pk < o.pk && d.ref < (o.ref || lab.ref) * 0.6, `${id} is softer and shorter-ranged than ${other}`);
+    }
+  }
+  assert.equal(new Set(GUN_IDS.map((id) => lab.defs['shot_' + id].build)).size, GUN_IDS.length);
+});
+
+test('what the hands do has a sound for every family, as long as the action itself', () => {
+  for (const id of WEAPON_IDS) {
+    const w = WEAPONS[id], draw = lab.defs[lab.hands[w.fam].draw];
+    assert.ok(draw && draw.live, id + ' is drawn with a sound');
+    const len = draw.len({ dur: w.draw });
+    assert.ok(len >= w.draw && len <= w.draw + 0.6, `${id}: ${len} s for a draw of ${w.draw} s`);
+    if (!w.melee) assert.ok(typeof lab.hands[w.fam].load === 'string', id + ' has reload steps');
+  }
+  assert.notEqual(lab.hands.sidearm.draw, lab.hands.shotgun.draw); assert.notEqual(lab.hands.heavy.draw, lab.hands.sniper.draw);
+  assert.ok(lab.defs.scope_step.pk < lab.defs.scope_in.pk, 'the second scope step is a softer click');
+});
+
+test('far shots are duller and quieter, and the place decides how long the tail is', () => {
+  const near = lab.spatial(0, 0, 0, 0, -5, 9, {}), far = lab.spatial(0, 0, 0, 0, -50, 9, {});
+  assert.ok(far.gain < near.gain * 0.2 && far.lp < near.lp * 0.3 && far.wet > near.wet * 2);
+  assert.ok(lab.tail('room') < lab.tail('yard') && lab.tail('yard') < lab.tail('field'));
+  assert.equal(lab.tail('nowhere'), lab.tail('yard'));
 });
 
 test('spatial: pan follows the bearing relative to my yaw', () => {

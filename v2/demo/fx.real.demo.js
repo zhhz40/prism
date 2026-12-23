@@ -305,6 +305,13 @@ function room(world, w) {
   return foes;
 }
 /** One trigger pull at the near drone (`at` = 'hit'), past it into the open ('miss') or into the floor in front of it ('floor'), seen t seconds later. */
+/** A photographed room with its floor in the picture (--query "bg=.tmp/roomfloor.jpg"): shadows on it, marks, smoke. */
+function floorRoom(world, what, t) {
+  stand(world, 0, 0, 90, -20, 'pulse'); G.set.mode = 'ffa';
+  const a = ahead(2.5, -6), f = actor({ x: a[0], z: a[1], team: 0, bot: 2, w: 'pulse' }); face(f, G.self.x, G.self.z); run(0.5);
+  if (what === 'shots') { for (const [d, s] of [[2.75, -21], [3.0, -27], [2.55, -15], [2.5, -28]]) { const p = ahead(d, s); fire('host', 'pulse', p[0], 0, p[1]); run(0.1); } run(t); }
+  if (what === 'boom') { const p = ahead(2.9, 14); bus.emit('boom', { kind: 'nade', p: [p[0], 0.1, p[1]], r: C.GADGETS.nade.radius }); run(t); }
+}
 function roomShot(world, w, at, t) {
   const foes = room(world, w), f = foes[0];
   const to = at === 'miss' ? ahead(30, 6) : at === 'floor' ? ahead(6.5, 4) : [f.x, f.z];
@@ -354,6 +361,7 @@ function busy(world) {
 const STEPS = {
   busy, bossin: (w) => bossIn(w, 0.12), 'bossin-land': (w) => bossIn(w, 0.38), 'bossin-late': (w) => bossIn(w, 0.6),
   'room-tag': (w) => roomTag(w, 0.07), 'room-tag-mid': (w) => roomTag(w, 0.22), 'room-tag-late': (w) => roomTag(w, 0.6),
+  'floor-still': (w) => floorRoom(w, '', 0), 'floor-shots': (w) => floorRoom(w, 'shots', 0.12), 'floor-after': (w) => floorRoom(w, 'shots', 1.5), 'floor-boom': (w) => floorRoom(w, 'boom', 0.12), 'floor-smoke': (w) => floorRoom(w, 'boom', 0.9),
   'room-boom': (w) => roomBoom(w, 0.1), 'room-boom-mid': (w) => roomBoom(w, 0.7), 'room-boom-late': (w) => roomBoom(w, 1.8),
   bossdown: (w) => bossDown(w, 0.1), 'bossdown-mid': (w) => bossDown(w, 0.5), 'bossdown-end': (w) => bossDown(w, 1.08), 'bossdown-late': (w) => bossDown(w, 1.5), bosshit: bossHit,
   perkoffer: (w) => perks(w, 'offer', 0.2), 'perkoffer-late': (w) => perks(w, 'offer', 0.5), perktake: (w) => perks(w, 'take', 0.1), 'perktake-late': (w) => perks(w, 'take', 0.3), perktake9: (w) => perks(w, 'take', 0.12, 9),

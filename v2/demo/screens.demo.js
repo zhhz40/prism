@@ -10,7 +10,7 @@ import * as Arena from '../src/core/arena.js';
 import * as U from '../src/core/util.js';
 import { bus } from '../src/core/bus.js';
 import { View } from '../src/core/view.js';
-import { Store, loadProfile, saveProfile, commit } from '../src/core/store.js';
+import { Store, loadProfile, saveProfile, commit, setCfg, DEFAULT_CFG } from '../src/core/store.js';
 import * as Econ from '../src/core/economy.js';
 const { PRODUCTS, packBonus, deliver, grant, equip, setSlot, arm, claimDaily, applyMatch } = Econ;
 import { G, setPhase, resetSelf } from '../src/core/state.js';
@@ -433,7 +433,7 @@ function audit() {
   const name = (el) => (el.id ? '#' + el.id : el.tagName.toLowerCase() + (el.className && typeof el.className === 'string' ? '.' + el.className.trim().split(/\s+/).join('.') : ''));
   const note = (kind, el, extra) => { const key = kind + ' ' + name(el); if (seen.has(key)) return; seen.add(key); issues.push(key + (extra ? ' ' + extra : '')); };
   for (const el of document.querySelectorAll('#screens *, #toasts *')) {
-    if (!el.getClientRects().length || el.closest('.sc-title, svg, .sc-range') || el.classList.contains('sc-home-head')) continue;   // the title paint bleeds past its box on purpose
+    if (!el.getClientRects().length || el.closest('.sc-title, svg, .sc-range, .st-box') || el.classList.contains('st-stage') || el.classList.contains('sc-home-head')) continue;   // the still of the stage covers more than the screen on purpose
     const cs = window.getComputedStyle(el); if (cs.visibility === 'hidden' || cs.display === 'inline') continue;
     const r = box(el.getBoundingClientRect()); if (r.width <= 2 || r.height <= 2) continue;      // nothing to see, or a label for screen readers
     let scrollY = false;
@@ -527,7 +527,7 @@ function frame(t) {
 window.requestAnimationFrame(frame);
 
 window.__calls = calls;
-window.__demo = { RealFlow, bench, setPhase, reEnd, G, bus, ctx, demo, Flow, Screens, View, Store, C, results, fullLobby, relobby, STEPS, Pay, Ads, DEMO_CODE, Econ, reseed, goHome, goLobby, goEnd, tap, frames, get steps() { return Object.keys(STEPS); } };
+window.__demo = { rec, setCfg, DEFAULT_CFG, RealFlow, bench, setPhase, reEnd, G, bus, ctx, demo, Flow, Screens, View, Store, C, results, fullLobby, relobby, STEPS, Pay, Ads, DEMO_CODE, Econ, reseed, goHome, goLobby, goEnd, tap, frames, get steps() { return Object.keys(STEPS); } };
 window.__audit = audit;
 window.__step = async (name) => {
   if (!STEPS[name]) throw new Error('demo: unknown step ' + name);

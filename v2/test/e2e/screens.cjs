@@ -1,7 +1,7 @@
 // E2E for src/ui/screens.js and src/ui/shop.js, driven through demo/shop.demo.js, which starts the bench in
 // demo/screens.demo.js (fake G, a Flow stub that records its calls, Sensors/Sound/Pay/Ads stubs) and adds the money
 // steps. Clicks and keys go through Playwright, so buttons have to be real and reachable.
-//   node test/e2e/screens.cjs [--only ids,practice,join,name,settings,shop,daily,lobby,flow,end,moment,podium,live,pause,noaim,chance,review,toasts,modals,layout]
+//   node test/e2e/screens.cjs [--only ids,practice,join,name,settings,cross,shop,daily,lobby,flow,end,moment,podium,live,pause,noaim,chance,review,toasts,modals,layout]
 const path = require('path');
 const qrcode = require('qrcode-generator');
 const { buildPage, ROOT } = require('../../build.cjs');
@@ -10,6 +10,7 @@ const { launch, newPage, sleep } = require('../../tools/browser.cjs');
 
 const args = process.argv.slice(2);
 const only = args.includes('--only') ? args[args.indexOf('--only') + 1].split(',') : null;
+const some = args.includes('--steps') ? args[args.indexOf('--steps') + 1].split(',') : null;      // of the layout suite: these steps only
 const results = [];
 let group = '';
 function check(name, cond, detail) {
@@ -26,7 +27,7 @@ const SIZES = [
 // every demo step that shows a different layout (toast steps run last: toasts linger for a few seconds)
 const LAYOUT_STEPS = ['home', 'home-invite', 'home-no3d', 'home-error', 'practice', 'practice-ffa', 'practice-one', 'practice-one-2', 'practice-horde', 'practice-ar', 'practice-ar-2', 'settings', 'settings-2', 'howto', 'howto-2', 'howto-cover', 'howto-boss',
   'home-claimed', 'home-new', 'blasters', 'blasters-2', 'finishes', 'finishes-2', 'beams', 'boosts', 'cash', 'cash-claimed', 'cash-store', 'cash-store-2', 'locked', 'locked-cash',
-  'confirm', 'bought', 'confirm-upgrade', 'slot', 'confirm-pack', 'end', 'end-ad', 'end-ad-done', 'end-levels', 'end-levels-2', 'end-2', 'end-nopay', 'end-watch', 'lobby-fair', 'lobby-fair-2', 'lobby-fair-guest',
+  'confirm', 'bought', 'confirm-upgrade', 'slot', 'fam-sniper', 'fam-blade', 'pick-slot', 'gun', 'gun-buy', 'gun-locked', 'gun-equip', 'gun-blade', 'end-shop', 'pause-try', 'cross', 'cross-2', 'cross-bad', 'confirm-pack', 'end', 'end-ad', 'end-ad-done', 'end-levels', 'end-levels-2', 'end-2', 'end-nopay', 'end-watch', 'lobby-fair', 'lobby-fair-2', 'lobby-fair-guest',
   'lobby-host', 'lobby-host-2', 'lobby-ffa', 'lobby-one', 'lobby-one-2', 'lobby-one-team', 'lobby-one-guest', 'lobby-one-guest-2', 'lobby-alone', 'lobby-guest', 'lobby-ar', 'lobby-ar-ask', 'lobby-ar-guest', 'lobby-ar-2', 'qr', 'copy-fallback',
   'end-win', 'end-lose', 'end-horde', 'end-ffa', 'end-draw', 'end-guest', 'end-one', 'end-one-out', 'end-one-time', 'end-one-draw', 'end-one-team', 'end-one-team-lose', 'end-two', 'end-eight', 'end-eight-2', 'end-old', 'end-alone', 'pause', 'pause-online', 'pause-settings', 'lobby-reconnect', 'toasts-lobby', 'toasts-play', 'toasts'];
 
@@ -69,8 +70,8 @@ async function idsSuite(browser, srv) {
   check('home: #btnPractice #btnHost #btnJoin are buttons, #joinCode #nameInput are inputs', same(await tags(['btnPractice', 'btnHost', 'btnJoin', 'joinCode', 'nameInput']), ['BUTTON', 'BUTTON', 'BUTTON', 'INPUT', 'INPUT']));
   check('home: title, one-line promise and version tag', (await t.text('.sc-title-t')) === 'Prism Tag' && /real world is the arena/.test(await t.text('.sc-promise')) && /^v\d/.test(await t.text('.sc-version')));
   check('home: profile chip shows rank, level and XP to the next level', (await t.text('.sc-rank b')) === 'Runner' && (await t.text('.sc-rank span')) === 'Level 6' && /128 \/ 1,407 XP/.test(await t.text('.sc-xpline')));
-  check('home: the wallet sits beside the level; Shop took the place of Loadout; the daily reward is a button on the page', same(await tags(['walletCash', 'btnShop', 'dailyClaim', 'btnSettings', 'btnHowTo', 'homeErr', 'btnLoadout']), ['SPAN', 'BUTTON', 'BUTTON', 'BUTTON', 'BUTTON', 'P', null]) && (await t.text('#walletCash')) === (await t.ev(() => window.__demo.G.profile.cash.toLocaleString('en-US'))) && !!(await t.ev(() => document.querySelector('.sc-idrow #walletCash') && document.querySelector('.sc-idrow .sc-rank'))), await tags(['walletCash', 'btnShop', 'dailyClaim', 'btnSettings', 'btnHowTo', 'homeErr', 'btnLoadout']));
-  check('home: exactly one hazard rule and one primary action', (await t.count('.sc-home .sc-hazard')) === 1 && (await t.count('.sc-home .sc-primary')) === 1);
+  check('home: the wallet sits beside the level; Shop took the place of Loadout; the daily reward is a button on the page', same(await tags(['walletCash', 'btnShop', 'dailyClaim', 'btnSettings', 'btnHowTo', 'homeErr', 'btnLoadout']), ['SPAN', 'BUTTON', 'BUTTON', 'BUTTON', 'BUTTON', 'P', null]) && (await t.text('#walletCash')) === (await t.ev(() => window.__demo.G.profile.cash.toLocaleString('en-US'))) && !!(await t.ev(() => document.querySelector('.sc-home-side #walletCash') && document.querySelector('.sc-home-side .sc-rank'))), await tags(['walletCash', 'btnShop', 'dailyClaim', 'btnSettings', 'btnHowTo', 'homeErr', 'btnLoadout']));
+  check('home: no warning stripe and one primary action', (await t.count('.sc-home .sc-hazard')) === 0 && (await t.count('.sc-home .sc-primary')) === 1);
   await t.step('lobby-host');
   check('lobby: #btnStart #btnLeave are buttons and #lobbyCode exists', same(await tags(['btnStart', 'btnLeave', 'lobbyCode']), ['BUTTON', 'BUTTON', 'DIV']));
   await t.step('end-win');
@@ -248,15 +249,16 @@ async function settingsSuite(browser, srv) {
   await p.click('#btnSettings');
   check('Settings opens a dialog', await t.shown('.sc-m-settings[role="dialog"]'));
   const kinds = await t.ev(() => { const o = {}; for (const k of Object.keys(window.__demo.G.cfg)) { const el = document.getElementById('cfg-' + k); o[k] = !el ? null : el.type === 'range' ? 'range' : el.getAttribute('role'); } return o; });
-  check('every setting has the right kind of control', same(kinds, { sens: 'range', adsSens: 'range', invertY: 'switch', vol: 'range', sfx: 'range', voice: 'range', music: 'range', haptics: 'switch', flick: 'switch', lefty: 'switch', quality: 'radiogroup', aimAssist: 'switch', arFov: 'range', arSpace: 'radiogroup', arSafety: null, controls: 'radiogroup', nade: 'switch', scopeTap: 'switch', radar: 'switch' }), kinds);
-  check('controls is a Simple / Pro choice and radar a labelled switch, both under Controls; there is no "More" group', same(await t.ev(() => [...document.querySelectorAll('#cfg-controls .sc-seg-b')].map((b) => b.dataset.v + ':' + b.textContent.trim())), ['simple:Simple', 'pro:Pro']) && /^Radar/.test((await t.text('#cfg-radar')).trim()) && same(await t.ev(() => ['cfg-controls', 'cfg-radar'].map((id) => document.getElementById(id).closest('.sc-group').querySelector('h3').textContent)), ['Controls', 'Controls']) && same(await t.ev(() => [...document.querySelectorAll('.sc-m-settings .sc-group > h3')].map((n) => n.textContent)), ['Controls', 'Sound', 'Graphics', 'Real world']), await t.ev(() => [...document.querySelectorAll('.sc-m-settings .sc-group > h3')].map((n) => n.textContent)));
+  check('every setting has the right kind of control', same(kinds, { sens: 'range', adsSens: 'range', invertY: 'switch', vol: 'range', sfx: 'range', voice: 'range', music: 'range', haptics: 'switch', flick: 'switch', lefty: 'switch', quality: 'radiogroup', aimAssist: 'switch', arFov: 'range', arSpace: 'radiogroup', arSafety: null, controls: 'radiogroup', nade: 'switch', scopeTap: 'switch', radar: 'switch', cross: null }), kinds);
+  check('controls is a Simple / Pro choice and radar a labelled switch, both under Controls; there is no "More" group', same(await t.ev(() => [...document.querySelectorAll('#cfg-controls .sc-seg-b')].map((b) => b.dataset.v + ':' + b.textContent.trim())), ['simple:Simple', 'pro:Pro']) && /^Radar/.test((await t.text('#cfg-radar')).trim()) && same(await t.ev(() => ['cfg-controls', 'cfg-radar'].map((id) => document.getElementById(id).closest('.sc-group').querySelector('h3').textContent)), ['Controls', 'Controls']) && same(await t.ev(() => [...document.querySelectorAll('.sc-m-settings .sc-group > h3')].map((n) => n.textContent)), ['Aiming', 'Controls', 'Mouse and gamepad', 'Sound', 'Graphics', 'Real world']), await t.ev(() => [...document.querySelectorAll('.sc-m-settings .sc-group > h3')].map((n) => n.textContent)));
   // 13.18: the scope is held; "Tap to scope" is the setting for people who would rather switch it
   const tap0 = await t.ev(() => { const el = document.getElementById('cfg-scopeTap'); return el ? { on: el.getAttribute('aria-checked'), text: el.textContent.replace(/\s+/g, ' ').trim(), group: el.closest('.sc-group').querySelector('h3').textContent, cfg: window.__demo.G.cfg.scopeTap } : null; });
-  check('"Tap to scope" is a labelled switch under Controls, off for a new player', tap0 && tap0.on === 'false' && tap0.cfg === false && tap0.group === 'Controls' && /^Tap to scope/.test(tap0.text) && /hold/i.test(tap0.text), tap0);
+  check('"Tap to scope" is a labelled switch under Aiming, off for a new player, and explains its two steps', tap0 && tap0.on === 'false' && tap0.cfg === false && tap0.group === 'Aiming' && /^Tap to scope/.test(tap0.text) && /hold/i.test(tap0.text) && /tap again for the second step/.test(tap0.text), tap0);
   if (tap0) await p.click('#cfg-scopeTap');
   check('...switching it on goes through setCfg and is saved', (await t.ev(() => window.__demo.G.cfg.scopeTap)) === true && ((await t.profile()) || { cfg: {} }).cfg.scopeTap === true && (await t.ev(() => window.__cfg.some((e) => e && e.key === 'scopeTap' || e && e.k === 'scopeTap' || e && e.scopeTap === true))), await t.ev(() => window.__cfg));
   check('the grenade setting says where the ring is now: above Scope', /above Scope/.test(await t.text('#cfg-nade')) && !/above Reload/.test(await t.text('.sc-m-settings')));
   if (tap0) await p.click('#cfg-scopeTap');
+  check('the scope has its own sensitivity, and Settings says how to switch and inspect', /Scope sensitivity/.test(await t.ev(() => document.getElementById('cfg-adsSens').closest('.sc-slider').textContent)) && /tap a blaster icon under the ammo count/.test(await t.text('.sc-m-settings')) && /Inspect: hold the one in your hand/.test(await t.text('.sc-m-settings')));
   await p.click('#cfg-controls [data-v="pro"]');
   await p.click('#cfg-radar');
   check('both go through setCfg and are saved', (await t.ev(() => window.__demo.G.cfg.controls)) === 'pro' && (await t.ev(() => window.__demo.G.cfg.radar)) === true && ((await t.profile()) || { cfg: {} }).cfg.controls === 'pro' && ((await t.profile()) || { cfg: {} }).cfg.radar === true);
@@ -281,7 +283,55 @@ async function settingsSuite(browser, srv) {
   check('settings survive a reload', same(await t.ev(() => { const c = window.__demo.G.cfg; return [c.invertY, c.quality, c.vol, Math.round(c.sens * 100)]; }), [true, 'high', 0, 110]) && (await t.page.inputValue('#cfg-vol')) === '0');
   await t.page.click('#btnCfgReset');
   check('Reset to defaults restores every setting and its control', same(await t.ev(() => { const c = window.__demo.G.cfg; return [c.invertY, c.quality, c.vol, c.sens, c.arFov]; }), [false, 'auto', 0.8, 1, 66]) && (await t.page.inputValue('#cfg-vol')) === '0.8' && (await t.ev(() => document.querySelector('#cfg-invertY').getAttribute('aria-checked'))) === 'false');
+  await t.ev(() => { const D = window.__demo; D.setCfg(D.G, 'cross', { ...D.G.cfg.cross, style: 'cross', size: 9 }); });
+  await t.page.click('#btnCfgReset');
+  check('...the crosshair too, without sharing the default with the player', same(await t.ev(() => { const D = window.__demo; return [D.G.cfg.cross.style, D.G.cfg.cross.size, D.G.cfg.cross !== D.DEFAULT_CFG.cross]; }), ['dot', 5, true]), await t.ev(() => window.__demo.G.cfg.cross));
   await t.done('settings');
+}
+
+// the crosshair page (SPEC 14.7, 14.12)
+async function crossSuite(browser, srv) {
+  group = 'cross';
+  const t = await open(browser, srv, { w: 640, h: 360 }), p = t.page;
+  const cross = () => t.ev(() => window.__demo.G.cfg.cross), say = () => t.text('#crSay'), code = () => p.inputValue('#crCode');
+  const lit = () => t.ev(() => { const c = document.getElementById('crView'), g = c.getContext('2d'), out = []; for (const x of [0.25, 0.75]) { const d = g.getImageData(Math.round(c.width * x) - 16, Math.round(c.height * 0.52) - 16, 32, 32).data; let h = 0; for (let i = 0; i < d.length; i++) h = (h * 31 + d[i]) | 0; out.push(h); } return out; });
+  await p.click('#btnSettings'); await p.click('#btnCross'); await t.frames();
+  check('Settings opens the crosshair page: a dialog with a preview, seven styles, eight colours and six ready-made ones', (await t.shown('.sc-m-cross[role="dialog"]')) && (await t.shown('#crView')) && (await t.count('#crStyle .sc-seg-b')) === 7 && (await t.count('#crColor .sc-seg-b')) === 8 && (await t.count('.cr-preset')) === 6);
+  const fit = await t.ev(() => { const r = (q) => { const b = document.querySelector(q).getBoundingClientRect(); return [b.left, b.top, b.right, b.bottom]; }; const parts = document.getElementById('crParts'); parts.scrollTop = 9999; const v = r('#crView'); return { v, code: r('#crCode'), w: innerWidth, h: innerHeight, side: parts.scrollWidth - parts.clientWidth }; });
+  check('at 640x360 the preview and the code stay in sight while the parts scroll', fit.v[1] > 0 && fit.v[3] - fit.v[1] > 120 && fit.code[3] <= fit.h && fit.side <= 0, fit);
+  const a = await lit();
+  check('the default is pressed first and has only a size', (await t.ev(() => document.getElementById('crPreset0').getAttribute('aria-pressed'))) === 'true' && !(await t.shown('#cr-gap')) && !(await t.shown('#cr-thick')) && !(await t.shown('#cr-move')) && (await t.shown('#cr-size')));
+  await p.click('#crStyle [data-v="crossdot"]'); await t.frames();
+  const b = await lit();
+  check('a style changes the preview over both scenes and is saved at once', a[0] !== b[0] && a[1] !== b[1] && (await cross()).style === 'crossdot' && ((await t.profile()) || { cfg: {} }).cfg.cross.style === 'crossdot' && (await t.shown('#cr-gap')) && (await t.shown('#cr-move')), [a, b]);
+  await p.click('#crColor [data-v="1"]');
+  await p.focus('#cr-size'); await p.keyboard.press('ArrowRight');
+  await p.click('#cr-move'); await p.click('#cr-outline');
+  const own = await cross(), mine = await code();
+  check('colour, size, outline and moving with the spread go into the same crosshair', own.color === 1 && own.size === 6 && own.move === true && own.outline === false && /^PX-/.test(mine), own);
+  await p.click('#crPreset3');
+  check('a ready-made one replaces everything', (await cross()).style === 'tee' && (await code()) !== mine && (await t.ev(() => document.getElementById('crPreset3').getAttribute('aria-pressed'))) === 'true');
+  await t.ev(() => { window.__clip = ''; Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (x) => { window.__clip = x; }, readText: async () => window.__clip } }); });
+  await p.click('#crCopy'); await t.frames(2);
+  check('Copy puts the code on the clipboard and says so', (await t.ev(() => window.__clip)) === (await code()) && /Copied/.test(await say()), await say());
+  await t.ev((c) => { window.__clip = 'mine is ' + c.toLowerCase() + ', try it'; }, mine);
+  await p.click('#crPaste'); await t.frames(2);
+  check('Paste finds the code in a message and wears it', same(await cross(), own), [await cross(), await say()]);
+  await t.ev(() => { window.__clip = 'PX-000000'; });
+  await p.click('#crPaste'); await t.frames(2);
+  check('a wrong code says so in plain words and changes nothing', /That is not a crosshair code/.test(await say()) && same(await cross(), own), await say());
+  await p.fill('#crCode', mine.slice(0, 5)); await p.keyboard.press('Enter');
+  check('...typed ones too', /That is not a crosshair code/.test(await say()) && same(await cross(), own), await say());
+  await t.ev(() => { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => { throw new Error('no'); }, readText: async () => { throw new Error('no'); } } }); });
+  await p.click('#crPaste'); await t.frames(2);
+  check('where the browser refuses the clipboard, the field is ready for it', (await t.ev(() => document.activeElement.id)) === 'crCode' && /field/.test(await say()), await say());
+  await p.click('#crReset');
+  check('Reset goes back to the white dot', same(await cross(), await t.ev(() => window.__demo.DEFAULT_CFG.cross)) && /white dot/.test(await say()), await cross());
+  await p.click('#crBack');
+  check('Back returns to Settings, on the crosshair row', (await t.shown('.sc-m-settings')) && (await t.ev(() => document.activeElement.id)) === 'btnCross');
+  await p.click('#btnCross'); await p.keyboard.press('Escape');
+  check('Escape does the same', await t.shown('.sc-m-settings'));
+  await t.done('cross');
 }
 
 async function shopSuite(browser, srv) {
@@ -297,6 +347,9 @@ async function shopSuite(browser, srv) {
   const sounds = () => t.ev(() => window.__demo.demo.sounds.slice());
   const clearSounds = () => t.ev(() => { window.__demo.demo.sounds.length = 0; });
   const act = (id) => '#shopItem-' + id.replace(/:/g, '-') + ' .sh-act';
+  const fam = (id) => t.ev((x) => { const b = document.getElementById('shopBack'); if (b) b.click(); document.querySelector('#shopFams [data-v="' + window.__demo.C.WEAPONS[x].fam + '"]').click(); }, id);
+  const gun = async (id) => { await fam(id); await p.click('#shopItem-b-' + id); };
+  const missing = (id) => t.ev((x) => (window.__demo.Econ.item(x).price - window.__demo.G.profile.cash).toLocaleString('en-US') + ' more cash', id);
   await t.step('home');
   await t.ev(() => { window.__econ = []; window.__demo.bus.on('econ', (e) => window.__econ.push(e.why)); });
   const start = await cash();
@@ -305,23 +358,39 @@ async function shopSuite(browser, srv) {
   check('five tabs with their ids: Blasters, Finishes, Beams, Boosts, Cash', same(await t.ev(() => ['blasters', 'finishes', 'beams', 'boosts', 'cash'].map((v) => { const el = document.getElementById('shopTab-' + v); return el ? el.tagName + ':' + el.textContent.replace(/\s*\(.*\)\s*$/, '').trim() : null; })), ['BUTTON:Blasters', 'BUTTON:Finishes', 'BUTTON:Beams', 'BUTTON:Boosts', 'BUTTON:Cash']));
   check('the shop shows the same balance as the home screen', (await t.text('#shopCash')) === start.toLocaleString('en-US') && (await t.text('#walletCash')) === start.toLocaleString('en-US'));
 
-  // blasters: the old loadout
-  check('four blaster cards, each with four stat bars and a silhouette', (await t.count('.sh-gcard')) === 4 && (await t.count('.sh-gcard .sc-bar')) === 16 && (await t.count('.sh-gcard svg.sc-gun')) === 4 && /Shotgun/.test(await t.text('#shopItem-b-scatter')));
-  check('the mark is in the name', /Pulse Rifle\s*Mk II/.test(await t.text('#shopItem-b-pulse .sh-card-n')) && /Longshot\s*Mk I$/.test(await t.text('#shopItem-b-longshot .sh-card-n')), await t.text('#shopItem-b-pulse .sh-card-n'));
-  const bars = await t.ev(() => { const C = window.__demo.C, P = window.__demo.G.profile, E = window.__demo.Econ; const g = C.gunAt('pulse', E.markOf(P, 'pulse')); return { dmg: String(g.dmg), mag: String(g.mag) }; });
-  check('stat bars come from gunAt(id, mark)', Math.abs(Number(await t.text('#shopItem-b-pulse .sc-bar:nth-child(1) .sc-bar-v')) - Number(bars.dmg)) < 0.06 && Number(bars.dmg) > 11 && (await t.text('#shopItem-b-pulse .sc-bar:nth-child(3) .sc-bar-v')) === bars.mag && /^70$/.test(await t.text('#shopItem-b-longshot .sc-bar:nth-child(1) .sc-bar-v')) && /9 × 8/.test(await t.text('#shopItem-b-scatter .sc-bar:nth-child(1)')), bars);
-  check('cards say which slot holds them', /Slot 1/.test(await t.text('#shopItem-b-pulse .sh-slot')) && /Slot 2/.test(await t.text('#shopItem-b-longshot .sh-slot')) && (await t.count('#shopItem-b-scatter .sh-slot')) === 0);
-  check('the next upgrade shows its price and what it adds', /Mk III upgrade/i.test(await t.text('#shopItem-m-pulse-3')) && /9,000/.test(await t.text('#shopItem-m-pulse-3')) && /→/.test(await t.text('#shopItem-m-pulse-3 .sh-up-rows')) && /Mk II upgrade/i.test(await t.text('#shopItem-m-scatter-2')));
-  check('every card has exactly one button', await t.ev(() => [...document.querySelectorAll('.sc-m-shop .sh-gcard, .sc-m-shop .sh-up:not(.sh-up-max)')].every((c) => c.querySelectorAll('button').length === 1)));
-  check('locked items say exactly what is missing: a level, cash, or the blaster', (await t.text(act('m:pulse:3'))).trim() === 'Level 8' && (await t.text(act('m:scatter:2'))).trim() === (2500 - start).toLocaleString('en-US') + ' more cash' && (await t.text(act('m:volt:2'))).trim() === 'Buy the Volt first', [await t.text(act('m:pulse:3')), await t.text(act('m:scatter:2')), await t.text(act('m:volt:2'))]);
+  // blasters: the loadout on top, one kind at a time, a page for each
+  check('the two places and the blade stand on top, with pictures', same(await t.ev(() => [1, 2, 3].map((n) => document.querySelector('#shopLo' + n + ' b').textContent)), await t.ev(() => { const D = window.__demo; return [...D.G.profile.slots, D.C.BLADE].map((id) => D.C.WEAPONS[id].name); })) && (await t.count('.sh-lo .sh-pic')) === 3);
+  const all = await t.ev(async () => { const D = window.__demo, seen = [], per = {}; for (const [f] of D.C.FAMS) { document.querySelector('#shopFams [data-v="' + f + '"]').click(); const ids = [...document.querySelectorAll('.sh-gcard')].map((n) => n.id.slice(11)); per[f] = ids.length; seen.push(...ids); if (ids.some((id) => D.C.WEAPONS[id].fam !== f)) seen.push('wrong kind'); } return { seen: seen.sort(), want: D.C.WEAPON_IDS.slice().sort(), per }; });
+  check('the kinds together show every blaster and the blade once, never more than four at a time', same(all.seen, all.want) && Object.values(all.per).every((n) => n >= 1 && n <= 4), all);
+  await fam('pulse');
+  check('a card is one button with a picture, the name, the class and where it is carried', (await t.ev(() => [...document.querySelectorAll('.sh-gcard')].every((c) => c.tagName === 'BUTTON' && c.querySelector('.sh-pic') && c.querySelector('.sh-card-n') && c.querySelector('.sh-state')))) && /Pulse Rifle\s*Mk II/.test(await t.text('#shopItem-b-pulse .sh-card-n')) && /Slot 1/.test(await t.text('#shopItem-b-pulse')) && /1,600/.test(await t.text('#shopItem-b-trident')), await t.text('#shopItem-b-pulse'));
+  await fam('scatter');
+  check('an owned one says Owned; one above your level says which level opens it', /Owned/.test(await t.text('#shopItem-b-scatter')) && (await fam('cadence'), /Level 8/.test(await t.text('#shopItem-b-cadence'))));
+  await gun('pulse');
+  const row = (k) => t.ev((x) => { const n = document.querySelector('.sh-fact[data-f="' + x + '"]'); return n ? n.querySelector('.sc-mono').textContent : null; }, k);
+  const want = await t.ev(() => { const D = window.__demo, g = D.C.gunAt('pulse', D.Econ.markOf(D.G.profile, 'pulse')); return { dmg: g.dmg, rpm: Math.round(60 / g.gap), body: Math.ceil(100 / g.dmg), head: Math.ceil(100 / (g.dmg * D.C.zoneMul(g, 'head'))) }; });
+  check('its page shows real numbers from gunAt(id, mark)', Math.abs(Number(await row('Damage')) - want.dmg) < 0.06 && (await row('Rate of fire')).startsWith(String(want.rpm)) && (await t.count('.sh-facts .sc-bar-t')) === 6, [await row('Damage'), await row('Rate of fire'), want]);
+  const downs = await t.ev(() => [...document.querySelectorAll('#shopDowns tbody tr')].map((r) => [...r.children].map((c) => c.textContent)));
+  check('and how many shots it takes, body and head, at 5, 15 and 30 m', downs.length === 2 && downs[0][0] === 'Body' && downs[1][0] === 'Head' && Number(downs[0][1]) === want.body && Number(downs[1][1]) === want.head && /5 m.*15 m.*30 m/.test(await t.text('#shopDowns thead')), downs);
+  check('the next upgrade shows its price and what it adds', /Mk III upgrade/i.test(await t.text('#shopItem-m-pulse-3')) && /9,000/.test(await t.text('#shopItem-m-pulse-3')) && /→/.test(await t.text('#shopItem-m-pulse-3 .sh-up-rows')));
+  check('the one in hand is not compared with itself', (await t.count('.sh-cmp')) === 0 && /in your hand/.test(await t.text('#shopCmp')));
+  const lockP = (await t.text(act('m:pulse:3'))).trim();
   await clearSounds();
   await p.click(act('m:pulse:3'), { force: true });           // locked buttons are aria-disabled, but a tap still answers
   check('a locked item cannot be bought: no sheet, no charge, the reason in words and the deny sound', (await t.count('.sh-sheet')) === 0 && (await cash()) === start && /level 8/i.test(await note()) && (await sounds()).includes('ui_deny'), await note());
-  await p.click(act('m:volt:2'), { force: true });
-  check('an upgrade for a blaster you do not own says to buy the blaster first', /Volt/.test(await note()) && (await cash()) === start, await note());
+  await gun('scatter');
+  check('locked items say exactly what is missing: a level or cash', lockP === 'Level 8' && (await t.text(act('m:scatter:2'))).trim() === (await missing('m:scatter:2')), [lockP, await t.text(act('m:scatter:2'))]);
+  check('another blaster is compared with the one in hand by small marks that also say it in words', (await t.count('.sh-cmp-up')) > 0 && (await t.count('.sh-cmp-down')) > 0 && /Compared with the Pulse Rifle Mk II/.test(await t.text('#shopCmp')) && / better| worse/.test(await t.text('.sh-facts')));
+  await gun('edge');
+  check('the blade has its own table, no slot and no upgrade, and can be tried', /Quick swing/.test(await t.text('#shopDowns')) && /From behind/.test(await t.text('#shopDowns')) && (await t.count('.sh-up')) === 0 && !(await t.shown('#shopEquip1')) && (await t.shown('#shopTry')));
+  await gun('volt');
+  check('one you do not own: its price, Buy, Try it, and the upgrade only as a hint', /1,200/.test(await t.text('#shopBuyGun')) && (await t.shown('#shopTry')) && /Once you own it/.test(await t.text('#shopItem-m-volt-2')) && (await t.count('#shopItem-m-volt-2 button')) === 0 && !(await t.shown('#shopEquip1')));
+  await p.keyboard.press('Escape');
+  check('Escape leaves the page, not the shop, and the card has the focus again', (await t.shown('.sc-m-shop')) && !(await t.shown('#shopGun')) && (await t.ev(() => document.activeElement.id)) === 'shopItem-b-volt', await t.ev(() => document.activeElement.id));
+  await p.click('#shopItem-b-volt');
 
   // buying asks once
-  await p.click(act('b:volt'));
+  await p.click('#shopBuyGun');
   check('Buy asks once in a small sheet with the price', (await t.shown('.sh-sheet[role="alertdialog"]')) && (await t.text('#shopSheetTitle')) === 'Buy Volt for 1,200?' && (await t.shown('#shopBuy')) && (await cash()) === start, await t.text('#shopSheetTitle'));
   check('the sheet says what will be left', new RegExp((start - 1200).toLocaleString('en-US')).test(await t.text('.sh-sheet')));
   check('the confirm button has the focus and the shop behind is out of reach', (await t.ev(() => document.activeElement.id)) === 'shopBuy' && (await t.ev(() => document.querySelector('.sh-body').closest('[inert]') !== null || document.querySelector('.sh-body').hasAttribute('inert'))));
@@ -330,12 +399,12 @@ async function shopSuite(browser, srv) {
   check('Tab stays inside the small sheet', inSheet.every(Boolean), inSheet);
   await p.keyboard.press('Escape');
   check('Escape closes the small sheet only: nothing is bought and the shop stays open', (await t.count('.sh-sheet')) === 0 && (await t.shown('.sc-m-shop')) && (await cash()) === start && !(await owns('b:volt')));
-  await p.click(act('b:volt'));
+  await p.click('#shopBuyGun');
   await p.click('#shopCancel');
   check('Cancel does the same', (await t.count('.sh-sheet')) === 0 && (await cash()) === start && !(await owns('b:volt')));
   await clearSounds();
   await t.ev(() => { window.__econ.length = 0; });
-  await p.click(act('b:volt'));
+  await p.click('#shopBuyGun');
   await p.click('#shopBuy');
   await t.frames();
   check('confirming buys through economy.buy: the blaster is owned and the price is taken once', (await owns('b:volt')) && (await cash()) === start - 1200, await cash());
@@ -343,17 +412,24 @@ async function shopSuite(browser, srv) {
   check('the purchase is committed (saved, econ event) and plays ui_buy', same(await t.ev(() => window.__econ), ['buy']) && ((await t.profile()) || {}).cash === start - 1200 && (await sounds()).includes('ui_buy'), await t.ev(() => window.__econ));
   check('the upgrade that needed the blaster is now only short of cash', / more cash$/.test((await t.text(act('m:volt:2'))).trim()), await t.text(act('m:volt:2')));
 
-  // the two slots
-  await p.click(act('b:volt'));
-  check('an owned blaster asks which slot it goes in', (await t.shown('#shopSlot1')) && (await t.shown('#shopSlot2')) && /replaces Pulse Rifle/.test(await t.text('#shopSlot1')) && /replaces Longshot/.test(await t.text('#shopSlot2')));
-  await p.click('#shopSlot2');
-  check('picking a slot calls setSlot and saves', same(await slots(), ['pulse', 'volt']) && same(((await t.profile()) || {}).slots, ['pulse', 'volt']) && /Slot 2/.test(await t.text('#shopItem-b-volt .sh-slot')) && (await t.count('#shopItem-b-longshot .sh-slot')) === 0);
-  await p.click(act('b:pulse'));
-  check('a carried blaster swaps the two slots, never duplicates', same(await slots(), ['volt', 'pulse']), await slots());
+  // the two slots, both ways round
+  check('an owned blaster can go in either place', (await t.shown('#shopEquip1')) && (await t.shown('#shopEquip2')) && !(await t.shown('#shopBuyGun')));
+  await p.click('#shopEquip2');
+  check('blaster first, then the place: it is there and saved', same(await slots(), ['pulse', 'volt']) && same(((await t.profile()) || {}).slots, ['pulse', 'volt']) && /In slot 2/.test(await t.text('#shopEquip2')), await slots());
+  await p.click('#shopBack');
+  check('the card and the strip on top say so', /Slot 2/.test(await t.text('#shopItem-b-volt')) && /Volt/.test(await t.text('#shopLo2')));
+  await p.click('#shopLo1');
+  check('a place first: it waits for a blaster', (await t.ev(() => document.getElementById('shopLo1').getAttribute('aria-pressed'))) === 'true' && /Pick a blaster/.test(await t.text('#shopLo1')));
+  await t.ev(() => document.querySelector('#shopFams [data-v="smg"]').click());
+  await p.click('#shopItem-b-volt');
+  check('...then the blaster: a carried one swaps the two places, never duplicates', same(await slots(), ['volt', 'pulse']) && !(await t.shown('#shopGun')) && (await t.ev(() => document.getElementById('shopLo1').getAttribute('aria-pressed'))) === 'false', await slots());
+  await p.click('#shopLo1'); await fam('trident'); await p.click('#shopItem-b-trident');
+  check('one you do not own opens its page instead', (await t.shown('#shopBuyGun')) && same(await slots(), ['volt', 'pulse']));
+  await p.click('#shopBack');
 
   // finishes
   await p.click('#shopTab-finishes');
-  check('twelve finishes, each drawn on the blaster in hand with its style in a word', (await t.count('.sh-t-finishes .sh-tile, .sh-tiles .sh-tile')) === 12 && (await t.count('.sh-tile svg.sh-gunart')) === 12 && /Stripes/.test(await t.text('#shopItem-f-hazard')) && /Camo/.test(await t.text('#shopItem-f-digital')), await t.count('.sh-tile'));
+  check('every finish, each on the blaster in hand with its style in a word', (await t.count('.sh-tiles .sh-tile')) === (await t.ev(() => window.__demo.C.SKINS.length)) && (await t.count('.sh-tile .sh-pic')) === (await t.ev(() => window.__demo.C.SKINS.length)) && (await t.ev(() => window.__demo.demo.asked.slice(-3).every((a) => a.id === window.__demo.G.profile.slots[0]))) && /Stripes/.test(await t.text('#shopItem-f-hazard')) && /Camo/.test(await t.text('#shopItem-f-digital')), await t.count('.sh-tile'));
   check('the equipped finish says so and has no button to press', /Equipped/.test(await t.text('#shopItem-f-range')) && (await t.ev(() => document.querySelector('#shopItem-f-range .sh-act').classList.contains('sh-done'))));
   await p.click(act('f:frost'));
   check('an owned finish is equipped with one tap and saved', (await worn('f:frost')) && !(await worn('f:range')) && (await t.ev(() => { const a = JSON.parse(window.localStorage.getItem('prismtag2:profile')); return window.__demo.Econ.equipped(a, 'f:frost'); })) && /Frost finish equipped/.test(await note()), await note());
@@ -379,9 +455,14 @@ async function shopSuite(browser, srv) {
   await p.click('#shopBuy');
   await t.frames();
   check('then one is bought', (await cash()) === c0 - 120 && (await t.ev(() => window.__demo.Econ.stock(window.__demo.G.profile, 'hands'))) === 1 && /You have 1/.test(await t.text('#shopItem-x-hands')));
+  check('...and it is on for the next match, a rematch included', (await worn('x:hands')) && /on for your next match/.test(await note()), await note());
   await p.click(act('x:hands'));
   await t.frames();
   check('after that every tap buys one more, with no question', (await t.count('.sh-sheet')) === 0 && (await cash()) === c0 - 240 && (await t.ev(() => window.__demo.Econ.stock(window.__demo.G.profile, 'hands'))) === 2 && /You have 2/.test(await t.text('#shopItem-x-hands')));
+  await p.click('#shopUse-hands');
+  check('the switch turns it off', !(await worn('x:hands')));
+  await p.click(act('x:hands')); await t.frames();
+  check('one kept off on purpose stays off when another is bought', !(await worn('x:hands')) && (await t.ev(() => window.__demo.Econ.stock(window.__demo.G.profile, 'hands'))) === 3);
   await p.click('#shopUse-hands');
   check('the switch arms the boost for the next match', (await worn('x:hands')) && (await t.ev(() => document.getElementById('shopUse-hands').getAttribute('aria-checked'))) === 'true' && same(await t.ev(() => window.__demo.G.profile.use.slice().sort()), ['armor', 'hands']), await t.ev(() => window.__demo.G.profile.use));
   await t.ev(() => { const D = window.__demo; D.Econ.grant(D.G.profile, { boosts: { xp2: 1 } }, Date.now(), 'test'); D.bus.emit('econ', { why: 'test', cash: D.G.profile.cash }); });
@@ -410,6 +491,42 @@ async function shopSuite(browser, srv) {
   check('nothing in the shop is a "loadout" or a "yard"', !/loadout|yard|Camera AR/i.test(await t.ev(() => document.querySelector('#screens').textContent)));
   await t.done('shop');
 
+  // pictures: asked for only what is seen, at the size it is shown, all let go when the shop closes
+  {
+    const g = await open(browser, srv, { w: 640, h: 360 });
+    await g.step('home');
+    await g.page.click('#btnShop'); await g.frames(6);
+    const first = await g.ev(() => window.__demo.demo.asked.filter((a) => a.h < 200).map((a) => a.id + ' ' + a.w + 'x' + a.h));
+    check('opening the shop asks for the pictures in sight and no others', first.length <= 7 && first.length >= 6 && new Set(first).size === first.length, first);
+    await g.page.click('#shopTab-finishes'); await g.frames(6);
+    const n1 = await g.ev(() => window.__demo.demo.asked.length);
+    check('the finishes further down wait until they are scrolled to', n1 - first.length < 17 && n1 > first.length, n1 - first.length);
+    await g.ev(() => { document.querySelector('.sh-body').scrollTop = 9999; }); await g.frames(8);
+    check('...and then arrive', (await g.ev(() => window.__demo.demo.asked.length)) > n1 && (await g.until(() => !![...document.querySelectorAll('.sh-tile')].pop().querySelector('.sh-pic.is-real canvas'))));
+    await g.page.click('#shopTab-blasters'); await g.frames(6);
+    const n2 = await g.ev(() => window.__demo.demo.asked.length);
+    await g.ev(() => { window.__demo.bus.emit('econ', { why: 'test', cash: 1 }); }); await g.frames(6);
+    check('a repaint uses the pictures it has', (await g.ev(() => window.__demo.demo.asked.length)) === n2 && (await g.count('.sh-gcard .is-real canvas')) === 4);
+    const cv = await g.page.evaluateHandle(() => [...document.querySelectorAll('.sc-m-shop canvas')]);
+    await g.page.click('.sc-m-shop .sc-x');
+    check('closing gives the memory back', (await cv.evaluate((l) => l.length > 0 && l.every((c) => c.width === 0))) && (await g.ev(() => window.__demo.demo.dropped)) === 1);
+    await g.ev(() => { window.__demo.demo.pics = 'none'; }); await g.page.click('#btnShop'); await g.frames(4);
+    check('without 3D the flat drawings stand in', (await g.count('.sh-gcard .sh-pic svg')) === 4 && (await g.count('.sc-m-shop .is-real')) === 0);
+    // try it: the range with a blaster not owned, and back to its page
+    await g.ev(() => { document.querySelector('#shopFams [data-v="smg"]').click(); }); await g.page.click('#shopItem-b-volt'); await g.page.click('#shopTry');
+    await g.until(() => window.__demo.G.phase === 'play');
+    check('Try it calls Client.tryOut(id) and the shop makes way', same((await g.calls('tryOut')).map((c) => c.args), [['volt']]) && !(await g.shown('.sc-m-shop')));
+    await g.ev(() => window.__demo.Flow.pause(true)); await g.frames();
+    check('its pause menu goes back to the shop with one tap, and says nothing is counted', /Back to the shop/.test(await g.text('#btnPauseLeave')) && /trying out the Volt/.test(await g.text('#screens')), await g.text('#screens'));
+    await g.page.click('#btnPauseLeave');
+    check('...on the page of that blaster', (await g.until(() => !!document.getElementById('shopGun'))) && /Volt/.test(await g.text('#shopGun')) && !(await g.ev(() => window.__demo.Econ.owns(window.__demo.G.profile, 'b:volt'))));
+    await g.ev(() => { window.__demo.demo.tryFails = true; }); await g.page.click('#shopTry'); await g.frames(3);
+    check('a range that does not open says so', /did not open/.test(await g.text('.sh-note')) && (await g.shown('#shopTry')), await g.text('.sh-note'));
+    await g.step('end-shop');
+    check('the results have a quiet way to the shop, so a boost bought there counts in the rematch', (await g.shown('.sc-m-shop')) && (await g.ev(() => window.__demo.G.phase)) === 'end');
+    await g.done('shop (pictures, try it)');
+  }
+
   // real money: only when a provider is on (the demo's stand-in for src/client/pay.js)
   group = 'shop';
   const s = await open(browser, srv);
@@ -433,6 +550,7 @@ async function shopSuite(browser, srv) {
   await s.ev(() => { window.__demo.demo.payWhy = ''; });
   check('the code field is there when the provider can redeem', (await s.shown('#shopCode')) && (await s.shown('#shopRedeem')));
   await sp.click('#shopRedeem');
+  check('the note does not lie on the code field or its button (844x390)', await s.ev(() => { const n = document.querySelector('.sh-note').getBoundingClientRect(); return ['shopCode', 'shopRedeem'].every((id) => { const r = document.getElementById(id).getBoundingClientRect(); return r.bottom <= n.top || r.top >= n.bottom || r.right <= n.left || r.left >= n.right; }); }));
   check('an empty code is refused without calling Pay', (await s.calls('pay.redeem')).length === 0 && /Enter your code/.test(await s.text('.sh-note')), await s.text('.sh-note'));
   await sp.fill('#shopCode', 'NOT-A-CODE');
   await sp.click('#shopRedeem');
@@ -451,9 +569,11 @@ async function shopSuite(browser, srv) {
   await q.step('home');
   await q.page.click('#dailyClaim');
   await q.page.click('#btnShop');
-  await q.page.click('#shopItem-b-volt .sh-act');
+  await q.ev(() => document.querySelector('#shopFams [data-v="smg"]').click());
+  await q.page.click('#shopItem-b-volt');
+  await q.page.click('#shopBuyGun');
   await q.page.click('#shopBuy');
-  await q.page.click('#shopItem-m-pulse-3 .sh-act', { force: true });
+  await q.page.click('#shopItem-m-volt-2 .sh-act', { force: true });
   check('a sound module that throws does not break claiming or buying', (await q.ev(() => window.__demo.Econ.owns(window.__demo.G.profile, 'b:volt'))) && /claimed/i.test(await q.text('#dailyClaim')));
   await q.done('shop (sounds)');
 }
@@ -1096,9 +1216,9 @@ async function liveSuite(browser, srv) {
   group = 'live';
   const t = await open(browser, srv, { query: 'live=1' });
   check('first visit plays the entrance (not in test mode)', (await t.count('.sc-home.sc-intro')) === 1);
-  check('the title is painted on the canvas over real text', (await t.count('.sc-title.sc-painted')) === 1 && (await t.ev(() => { const c = document.querySelector('.sc-title-c'); const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 3; i < d.length; i += 16) if (d[i] > 200) n++; return n; })) > 500);
+  check('the stage behind the home screen shows the blaster in slot 1, its name and its quality step, and nothing is drawn in 3D behind it', await t.ev(() => { const G = window.__demo.G, n = document.querySelector('.st-plate b'); return !!n && n.textContent.length > 2 && /\bq-[1-5]\b/.test(n.parentElement.className) && document.querySelector('.st-stage').getAttribute('aria-hidden') === 'true' && G.still === true; }));
   await sleep(2300);
-  check('the entrance ends and leaves everything visible', (await t.count('.sc-home.sc-intro')) === 0 && (await t.ev(() => ['.sc-title-c', '#btnPractice', '#btnHost', '.sc-join', '.sc-home-side', '.sc-home-nav'].map((s) => window.getComputedStyle(document.querySelector(s)).opacity))).every((o) => o === '1'));
+  check('the entrance ends and leaves everything visible', (await t.count('.sc-home.sc-intro')) === 0 && (await t.ev(() => ['.sc-title-t', '#btnPractice', '#btnHost', '.sc-join', '.sc-home-side', '.sc-home-nav'].map((s) => window.getComputedStyle(document.querySelector(s)).opacity))).every((o) => o === '1'));
   await t.ev(() => window.__demo.Flow.leave());
   await t.step('home');
   check('the entrance plays once per visit', (await t.count('.sc-home.sc-intro')) === 0);
@@ -1488,6 +1608,7 @@ async function modalSuite(browser, srv) {
   check('How to play covers touch, keys, the four modes, six gadgets with costs and real-world tips', /move it to aim/.test(how) && !/Drag anywhere|swipe/i.test(how) && /W A S D/.test(how) && /Scope/.test(how) && /Reload/.test(how) && /Cash and the shop/.test(how) && !/yard|Camera AR|loadout/i.test(how) && ['Free For All', 'Team Battle', 'Hold The Zone', 'Last Stand', 'Shield', 'Flash', 'Grenade', 'Rocket', 'Turret', 'Airstrike', 'traffic'].every((w) => how.includes(w)) && same(await t.ev(() => [...document.querySelectorAll('.sc-cost')].map((c) => c.textContent)), ['2', '3', '3', '4', '5', '7']));
   const lines = await t.ev(() => { const out = {}; document.querySelectorAll('.sc-m-howto .sc-h').forEach((hd) => { out[hd.textContent] = hd.parentNode.textContent; }); return out; });
   check('How to play: the grenade is on the simple screen, in the text and in the diagram', /The grenade above Scope lands where you aim/.test(how) && !/above Reload/.test(how) && /scopes in for as long as you hold it/.test(how) && !/tap to keep the scope up/.test(how) && /Simple controls carry the grenade; Pro controls carry all six/.test(how) && (await t.ev(() => { const d = document.querySelector('.sc-m-howto .sc-dz-nade'), r = document.querySelector('.sc-m-howto .sc-dz-move'); if (!d || !r) return false; const a = d.getBoundingClientRect(), b = r.getBoundingClientRect(), box = d.parentNode.getBoundingClientRect(); return a.bottom <= b.top && a.top >= box.top && Math.abs((a.left + a.right) - (b.left + b.right)) < 2; })), how.slice(0, 0));
+  check('How to play: switching, inspecting, the two scope steps, the blade and the keys for them', /Tap a blaster icon under the ammo count to switch\. Hold the one in your hand to look it over/.test(how) && /two steps/.test(how) && /Scope swings hard/.test(how) && /only hits drones/.test(how) && /Inspect/.test(how) && /Last one used/.test(how) && !/Tap the ammo count to swap/.test(how));
   check('How to play: healing behind real cover', /Out of fire for 5 seconds, your health grows back/.test(lines['Real cover'] || '') && /behind a real wall/.test(lines['Real cover'] || '') && /final minute nobody heals/.test(lines['Real cover'] || ''), lines['Real cover']);
   check('How to play: one-life rounds', /one life/.test(lines['One-life rounds'] || '') && /out until the round ends/.test(lines['One-life rounds'] || '') && /half damage/.test(lines['One-life rounds'] || '') && /last one standing wins/i.test(lines['One-life rounds'] || '') && /last team/.test(lines['One-life rounds'] || ''), lines['One-life rounds']);
   check('How to play: bosses and the four upgrades, by name', /every fifth wave brings a boss/.test(lines['Bosses and upgrades'] || '') && /Tag one to take it/.test(lines['Bosses and upgrades'] || '') && (await t.ev(() => Object.values(window.__demo.C.PERKS).every((k) => document.querySelector('.sc-m-howto').textContent.includes(k.name) && document.querySelector('.sc-m-howto').textContent.includes(k.text)))) && Object.keys(lines).length >= 8, lines['Bosses and upgrades']);
@@ -1627,7 +1748,7 @@ async function layoutSuite(browser, srv) {
   for (const size of SIZES) {
     group = 'layout ' + size.name;
     const t = await open(browser, srv, size);
-    for (const step of LAYOUT_STEPS) {
+    for (const step of LAYOUT_STEPS.filter((x) => !some || some.includes(x))) {
       await t.step(step);
       await sleep(step.indexOf('lobby') === 0 ? 260 : 60);
       await t.frames(3);
@@ -1639,7 +1760,7 @@ async function layoutSuite(browser, srv) {
   for (const size of [SIZES[0], SIZES[2], SIZES[4]]) {      // fallback fonts are wider: the layout must hold without the web fonts
     group = 'layout ' + size.name + ' (no web fonts)';
     const t = await open(browser, srv, { ...size, noFonts: true });
-    for (const step of LAYOUT_STEPS) {
+    for (const step of LAYOUT_STEPS.filter((x) => !some || some.includes(x))) {
       await t.step(step);
       await sleep(step.indexOf('lobby') === 0 ? 260 : 60);
       await t.frames(3);
@@ -1654,7 +1775,7 @@ async function layoutSuite(browser, srv) {
   const t0 = Date.now();
   await buildPage('demo/shop.demo.js', path.join(ROOT, '.tmp', 'screens-e2e.html'));
   const srv = await startServer(0), browser = await launch();
-  const suites = { ids: idsSuite, practice: practiceSuite, join: joinSuite, name: nameSuite, settings: settingsSuite, shop: shopSuite, daily: dailySuite, lobby: lobbySuite, flow: flowSuite, end: endSuite, moment: momentSuite, podium: podiumSuite, live: liveSuite, pause: pauseSuite, noaim: noaimSuite, chance: chanceSuite, review: reviewSuite, toasts: toastSuite, modals: modalSuite, layout: layoutSuite };
+  const suites = { ids: idsSuite, practice: practiceSuite, join: joinSuite, name: nameSuite, settings: settingsSuite, cross: crossSuite, shop: shopSuite, daily: dailySuite, lobby: lobbySuite, flow: flowSuite, end: endSuite, moment: momentSuite, podium: podiumSuite, live: liveSuite, pause: pauseSuite, noaim: noaimSuite, chance: chanceSuite, review: reviewSuite, toasts: toastSuite, modals: modalSuite, layout: layoutSuite };
   for (const name of Object.keys(suites)) {
     if (!want(name)) continue;
     try { await suites[name](browser, srv); } catch (err) { group = name; check('suite ran to the end', false, String(err && err.stack || err).split('\n').slice(0, 4).join(' | ')); }

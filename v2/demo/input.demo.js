@@ -1,4 +1,4 @@
-// Input test rig: the real Input module driving a stand-in HUD (the data-act / #stickZone protocol of SPEC 6.5),
+// Input test rig: the real Input module driving a stand-in HUD (the data-act protocol of SPEC 6.5),
 // a stand-in Client (walks the range with G.input and, like the real one, slows the look by cfg.adsSens / zoom while
 // aiming) and a stand-in menu + pause overlay (to prove menu mode lets go).
 // Play it on a phone or desktop, or drive it from test/e2e/input.cjs through window.__demo.
@@ -24,12 +24,10 @@ const CSS = `
   text-shadow:0 1px 2px #000;transition:transform .05s}
 .dm-btn[data-held]{background:rgba(233,238,228,.3);border-color:var(--ink);transform:scale(.93)}
 .dm-btn.is-on{border-color:var(--hot);color:var(--hot)}
-#stickZone{position:absolute;left:var(--sa-l);bottom:0;width:42%;height:72%;pointer-events:auto}
-#stickZone::after{content:"MOVE";position:absolute;left:74px;bottom:66px;font:600 11px var(--ui);letter-spacing:.2em;color:rgba(233,238,228,.28)}
 #dmFire{right:calc(26px + var(--sa-r));bottom:calc(26px + var(--sa-b));width:92px;height:92px;border:2px solid var(--hot);font-size:15px}
 #dmAds{right:calc(128px + var(--sa-r));bottom:calc(64px + var(--sa-b));width:60px;height:60px}
-#dmReload{right:calc(104px + var(--sa-r));bottom:calc(140px + var(--sa-b));width:52px;height:52px}
-#dmSwap{right:calc(30px + var(--sa-r));bottom:calc(136px + var(--sa-b));width:52px;height:52px}
+#dmReload{right:calc(172px + var(--sa-r));bottom:calc(140px + var(--sa-b));width:52px;height:52px}
+#dmSlots{position:absolute;right:calc(26px + var(--sa-r));bottom:calc(136px + var(--sa-b));display:flex;gap:2px} #dmSlots .dm-btn{position:static;width:44px;height:44px;border-radius:var(--r);font-size:10px}
 #dmGadgets{position:absolute;right:calc(26px + var(--sa-r));bottom:calc(200px + var(--sa-b));display:grid;grid-template-columns:repeat(3,46px);gap:6px}
 #dmGadgets .dm-btn{position:static;width:46px;height:46px;border-radius:var(--r);font-size:10px;letter-spacing:.04em}
 #dmPause,#dmBoard{top:calc(10px + var(--sa-t));width:44px;height:44px;border-radius:var(--r)}
@@ -52,13 +50,15 @@ const CSS = `
 [hidden]{display:none!important}`;
 document.head.appendChild(el('style')).textContent = CSS;
 
-// ---------- stand-in HUD: the protocol hud.js follows (buttons with data-act, a #stickZone) ----------
+// ---------- stand-in HUD: the protocol hud.js follows (buttons with data-act) ----------
 const hudBtn = (id, act, label) => el('button', { id, class: 'dm-btn', type: 'button', tabindex: '-1', 'data-act': act }, label);
 const gadgets = el('div', { id: 'dmGadgets' });
 C.GADGET_IDS.forEach((g) => gadgets.appendChild(hudBtn('dmG_' + g, 'g:' + g, C.GADGETS[g].name.slice(0, 6))));
+const slots = el('div', { id: 'dmSlots' });
+for (let i = 0; i < 3; i++) slots.appendChild(hudBtn('dmSlot' + i, 'slot:' + i, String(i + 1)));
 const read = el('div', { id: 'dmRead' }), cross = el('div', { id: 'dmCross' }), boardBox = el('div', { id: 'dmBoardBox', hidden: '' }, 'SCOREBOARD');
-dom.hud.append(el('div', { id: 'stickZone' }), cross, boardBox, hudBtn('dmFire', 'fire', 'Fire'), hudBtn('dmAds', 'ads', 'Aim'),
-  hudBtn('dmReload', 'reload', 'Rld'), hudBtn('dmSwap', 'swap', 'Swap'), gadgets, hudBtn('dmPause', 'pause', 'II'), hudBtn('dmBoard', 'board', 'Tab'), read);
+dom.hud.append(cross, boardBox, hudBtn('dmFire', 'fire', 'Fire'), hudBtn('dmAds', 'ads', 'Aim'),
+  hudBtn('dmReload', 'reload', 'Rld'), slots, gadgets, hudBtn('dmPause', 'pause', 'II'), hudBtn('dmBoard', 'board', 'Tab'), read);
 
 // ---------- stand-in menu and pause overlay: what screens.js puts in #screens ----------
 const menu = el('div', { id: 'menu', class: 'dm-panel' }), pauseBox = el('div', { id: 'pauseBox', class: 'dm-panel', hidden: '' });
@@ -74,7 +74,7 @@ pauseBox.append(el('h1', null, 'Paused'), el('p', null, 'The cursor and every ta
 dom.screens.append(menu, pauseBox);
 
 // ---------- context ----------
-const demo = { auto: true, client: true, frame: 0, log: [], pauseCalls: [], count: { shots: 0, reload: 0, swap: 0, gadgets: [], menuClicks: 0, clicks: 0 } };
+const demo = { auto: true, client: true, frame: 0, log: [], pauseCalls: [], count: { shots: 0, reload: 0, swap: 0, inspect: 0, gadgets: [], menuClicks: 0, clicks: 0 } };
 const Flow = { pause(on) { G.paused = !!on; demo.pauseCalls.push(G.paused); bus.emit('pause', { on: G.paused }); } };
 G.test = query.has('test');
 // the rig has every control of the pro scheme (aim, swap, six gear buttons); ?controls=simple checks that gear stays off
@@ -103,13 +103,18 @@ dom.stage.addEventListener('click', () => { demo.count.clicks++; });
 function client(dt, now) {
   const s = G.self, inp = G.input;
   if (G.paused || Input.mode !== 'play') return;
-  const aim = U.lerp(1, G.cfg.adsSens / C.WEAPONS[s.weapon].zoom, s.ads);
+  const aim = U.lerp(1, G.cfg.adsSens / Math.max(1, s.zoom), s.ads);
   s.yaw = U.wrap360(s.yaw + inp.lookX * aim); s.pitch = U.clamp(s.pitch + inp.lookY * aim, -80, 80);
-  s.adsOn = inp.ads; s.ads = U.clamp(s.ads + (s.adsOn ? dt : -dt) / 0.16, 0, 1);
+  const w = C.WEAPONS[s.weapon], up = inp.ads && !w.melee;
+  if (up && !s.adsOn) s.zoomLv = 1; else if (!up) s.zoomLv = 0; else if (inp.zoom && w.zooms) s.zoomLv = 3 - s.zoomLv;
+  s.zoom = s.zoomLv ? C.zoomAt(w, s.zoomLv) : 1;
+  s.adsOn = up; s.ads = U.clamp(s.ads + (s.adsOn ? dt : -dt) / 0.16, 0, 1);
   const speed = U.lerp(C.RULES.walk, C.RULES.adsWalk, s.ads), y = s.yaw * U.DEG, fx = Math.sin(y), fz = -Math.cos(y);
   const to = Arena.collide('sim', s.x + (-fz * inp.mx + fx * inp.mz) * speed * dt, s.z + (fx * inp.mx + fz * inp.mz) * speed * dt);
   s.x = to.x; s.z = to.z;
-  if (inp.swap) { s.weapon = s.slots[(s.slots.indexOf(s.weapon) + 1) % 2]; demo.count.swap++; bus.emit('swap', { by: 'me', w: s.weapon, mine: true }); }
+  const next = inp.slot === 2 ? s.blade : inp.slot !== null ? s.slots[inp.slot] : inp.swap ? (s.weapon === s.slots[0] ? s.slots[1] : s.slots[0]) : s.weapon;
+  if (next !== s.weapon) { const from = s.weapon; s.weapon = next; s.zoomLv = 0; s.adsOn = false; demo.count.swap++; bus.emit('swap', { by: 'me', w: next, from, draw: 0.5, mine: true }); }
+  if (inp.inspect) demo.count.inspect++;
   if (inp.reload) demo.count.reload++;
   if (inp.gadget) demo.count.gadgets.push(inp.gadget);
   if (inp.fire && now >= s.nextFire) { s.nextFire = now + C.WEAPONS[s.weapon].gap; s.lastShot = now; demo.count.shots++; }
@@ -144,9 +149,9 @@ function buildRange() {
   return { renderer, scene, camera };
 }
 function render() {
-  const s = G.self, w = C.WEAPONS[s.weapon];
+  const s = G.self;
   R.camera.position.set(s.x, C.EYE, s.z); R.camera.rotation.y = -s.yaw * U.DEG; R.camera.rotation.x = s.pitch * U.DEG;
-  R.camera.fov = 62 / U.lerp(1, w.zoom, s.ads); R.camera.updateProjectionMatrix();
+  R.camera.fov = 62 / s.zoom; R.camera.updateProjectionMatrix();
   R.renderer.render(R.scene, R.camera);
 }
 
@@ -156,7 +161,7 @@ let lastText = '', lastOn = '';
 function paint(now) {
   const i = G.input, s = G.self;
   const text = `move  ${f2(i.mx)} ${f2(i.mz)}   ${Input.mode}${G.paused ? ' PAUSED' : ''}\nlook  yaw ${s.yaw.toFixed(1).padStart(5)}  pitch ${f2(s.pitch)}\n`
-    + `fire ${i.fire ? 'ON ' : 'off'} ads ${i.ads ? 'ON ' : 'off'} board ${i.board ? 'ON ' : 'off'}\n${s.weapon}  shots ${demo.count.shots}  rld ${demo.count.reload}  swap ${demo.count.swap}\n`
+    + `fire ${i.fire ? 'ON ' : 'off'} ads ${i.ads ? 'ON ' : 'off'} board ${i.board ? 'ON ' : 'off'}\n${s.weapon}  shots ${demo.count.shots}  rld ${demo.count.reload}  swap ${demo.count.swap}  look ${demo.count.inspect}  x${s.zoom}\n`
     + `gadget ${demo.count.gadgets.slice(-3).join(' ') || '-'}\n${i.touch ? 'touch' : 'mouse/keys'}${i.locked ? '  LOCKED' : ''}  rot ${View.rot}`;
   if (text !== lastText) { read.textContent = lastText = text; }
   const on = (i.ads ? 'a' : '') + (i.board ? 'b' : '') + (now - s.lastShot < 0.06 ? 's' : '');
@@ -166,7 +171,7 @@ function paint(now) {
 }
 
 // ---------- frame loop + test hooks ----------
-const FIELDS = ['mx', 'mz', 'lookX', 'lookY', 'aimX', 'fire', 'ads', 'reload', 'swap', 'gadget', 'board', 'pause', 'touch', 'locked'];
+const FIELDS = ['mx', 'mz', 'lookX', 'lookY', 'aimX', 'fire', 'ads', 'reload', 'swap', 'slot', 'zoom', 'inspect', 'gadget', 'board', 'pause', 'touch', 'locked'];
 function step(dt, now) {
   G.now = now; G.dt = dt;
   Input.update(dt, now);

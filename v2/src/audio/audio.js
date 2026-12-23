@@ -6,7 +6,7 @@
 import { G } from '../core/state.js';
 import { bus } from '../core/bus.js';
 import { DEFAULT_CFG } from '../core/store.js';
-import { RULES, WEAPONS, GADGETS, MODES, LINES, EYE } from '../core/const.js';
+import { RULES, WEAPONS, GADGETS, MODES, LINES, EYE, spaceOf } from '../core/const.js';
 import { los } from '../core/arena.js';
 import { clamp, lerp, DEG, dist2, bearing, angDiff, makeRng } from '../core/util.js';
 
@@ -33,7 +33,7 @@ const sharedBySr = new Map();
  *  rate, usable in any context. */
 function shared(ac) {
   const sr = ac.sampleRate; let s = sharedBySr.get(sr);
-  if (!s) { s = { noise: whiteNoise(ac), crackle: crackleNoise(ac), ir: null, sat: satCurve(), clip: clipCurve() }; sharedBySr.set(sr, s); }
+  if (!s) { s = { noise: whiteNoise(ac), crackle: crackleNoise(ac), ir: {}, sat: satCurve(), clip: clipCurve() }; sharedBySr.set(sr, s); }
   return s;
 }
 function whiteNoise(ac) {
@@ -51,17 +51,25 @@ function crackleNoise(ac) {
   }
   return buf;
 }
-/** Open yard between steel containers: a few slap-backs, then a short tail that darkens as it decays. */
-function yardIR(ac) {
-  const sr = ac.sampleRate, n = Math.round(sr * 1.2), buf = ac.createBuffer(2, n, sr), rnd = makeRng(1701);
+/** How a place answers a loud sound. n: seconds of tail, tau: its decay, rise: how slowly it builds; slaps: echoes off
+ *  walls, the first after `first` s and then `gap` (+ `jit`) s apart, each `fall` of the one before; wet: reverb send. */
+const TAILS = {
+  room: { n: 0.5, tau: 0.075, rise: 0.008, first: 0.006, gap: 0.011, jit: 0.008, slaps: 7, fall: 0.78, wet: 0.75 },
+  yard: { n: 1.2, tau: 0.2, rise: 0.04, first: 0.03, gap: 0.034, jit: 0.022, slaps: 7, fall: 0.7, wet: 1 },
+  field: { n: 1.9, tau: 0.42, rise: 0.12, first: 0.11, gap: 0.12, jit: 0.05, slaps: 5, fall: 0.62, wet: 1.5 },
+};
+const tailOf = (kind) => TAILS[kind] || TAILS.yard;
+/** A few slap-backs, then a tail that darkens as it decays. */
+function placeIR(ac, kind) {
+  const T = tailOf(kind), sr = ac.sampleRate, n = Math.round(sr * T.n), buf = ac.createBuffer(2, n, sr), rnd = makeRng(1701);
   for (let c = 0; c < 2; c++) {
     const d = buf.getChannelData(c); let lp = 0;
     for (let i = 0; i < n; i++) {
-      const t = i / sr, x = (rnd() * 2 - 1) * Math.exp(-t / 0.2) * Math.min(1, t / 0.04);
-      lp += (0.05 + 0.55 * Math.exp(-t / 0.3)) * (x - lp); d[i] = lp * 0.6;
+      const t = i / sr, x = (rnd() * 2 - 1) * Math.exp(-t / T.tau) * Math.min(1, t / T.rise);
+      lp += (0.05 + 0.55 * Math.exp(-t / (T.tau * 1.5))) * (x - lp); d[i] = lp * 0.6;
     }
-    for (let e = 0; e < 7; e++) {
-      const at = Math.round(sr * (0.03 + 0.034 * e + rnd() * 0.022)), amp = Math.pow(0.7, e) * (rnd() < 0.5 ? -1 : 1);
+    for (let e = 0; e < T.slaps; e++) {
+      const at = Math.round(sr * (T.first + T.gap * e + rnd() * T.jit)), amp = Math.pow(T.fall, e) * (rnd() < 0.5 ? -1 : 1);
       for (let j = 0; j < 120 && at + j < n; j++) d[at + j] += amp * (rnd() * 2 - 1) * Math.exp(-j / 26);
     }
   }
@@ -206,28 +214,268 @@ def('shot_volt', [-8, 0.39, 0.14, 0.045, 3, 3], { wet: 0.08, vars: 4 }, (k, t, o
   tone(k, o, t, { w: 'triangle', f: 260, to: 120, glide: 0.03, d: 0.08, v: 0.4 });
   hiss(k, o, t + 0.004, { buf: 'crackle', f: 4600, q: 1.2, d: 0.1, v: 0.2, a: 0.001 });
 });
+// The rest of the rack. Each report is a sharp transient, a body that says how heavy it is and a short tail; every one
+// has a colour of its own (test/e2e/audio.cjs measures how far apart they are). ref: metres at which it is half as loud.
+// Forge: the heavy rifle. A hoarse bark, low and slow to die, with a knock in the chest.
+def('shot_forge', [-4, 0.567, 0.5, 0.065, 3, 3], { wet: 0.12, vars: 3, ref: 10 }, (k, t, o) => {
+  const d = drive(k, o, 0.62);
+  hiss(k, o, t, { ft: 'highpass', f: 2600, d: 0.03, v: 0.26, a: 0.0005 });
+  hiss(k, d, t, { f: 980, to: 430, q: 0.8, d: 0.2, v: 0.85, a: 0.001 });
+  tone(k, d, t, { w: 'sawtooth', f: 400, to: 88, glide: 0.14, d: 0.34, v: 0.65, lp: 1300 });
+  tone(k, d, t, { w: 'sawtooth', f: 418, to: 95, glide: 0.14, d: 0.3, v: 0.35, lp: 1300 });
+  tone(k, d, t, { f: 150, to: 50, glide: 0.09, d: 0.26, v: 0.8, a: 0.002 });
+  hiss(k, o, t + 0.012, { f: 620, to: 380, q: 0.6, d: 0.48, v: 0.2, a: 0.004 });
+});
+// Trident: three quick dry cracks to a pull, so each is short, hard and bright on top of a small knock.
+def('shot_trident', [-6, 0.378, 0.24, 0.045, 4, 3], { wet: 0.1, vars: 4 }, (k, t, o) => {
+  const d = drive(k, o, 0.6);
+  hiss(k, o, t, { ft: 'highpass', f: 5400, d: 0.05, v: 0.5, a: 0.0005 });
+  hiss(k, d, t, { f: 4400, to: 2600, q: 1.1, d: 0.055, v: 0.7, a: 0.0005 });
+  tone(k, d, t, { w: 'square', f: 1180, to: 420, glide: 0.03, d: 0.07, v: 0.36, lp: 5000 });
+  tone(k, d, t, { f: 260, to: 105, glide: 0.035, d: 0.11, v: 0.5 });
+  hiss(k, o, t + 0.006, { f: 4200, to: 2200, q: 0.8, d: 0.2, v: 0.09, a: 0.002 });
+});
+// Meridian: a long clean barrel. The crack is followed by a singing tone and an even, airy tail.
+def('shot_meridian', [-5, 0.525, 0.62, 0.06, 3, 3], { wet: 0.13, vars: 3, ref: 10 }, (k, t, o) => {
+  const d = drive(k, o, 0.5);
+  hiss(k, o, t, { ft: 'highpass', f: 3400, d: 0.035, v: 0.4, a: 0.0005 });
+  hiss(k, d, t, { f: 2100, to: 1300, q: 0.9, d: 0.1, v: 0.5, a: 0.001 });
+  tone(k, d, t, { w: 'sawtooth', f: 1150, to: 300, glide: 0.06, d: 0.18, v: 0.45, lp: 3400 });
+  tone(k, d, t, { f: 175, to: 74, glide: 0.06, d: 0.18, v: 0.55 });
+  fm(k, o, t + 0.004, { f: 860, to: 790, ratio: 1.5, idx: 1.6, idxTo: 0.1, d: 0.5, v: 0.17, a: 0.003 });
+  hiss(k, o, t + 0.02, { f: 1500, to: 800, q: 0.6, d: 0.55, v: 0.1, a: 0.01 });
+});
+// Wasp: shrouded. No crack at all: a soft pat of air, the small thump under it and the bolt ticking over.
+def('shot_wasp', [-12, 0.275, 0.2, 0.05, 3, 3], { wet: 0.03, vars: 4, ref: 4 }, (k, t, o) => {
+  const d = drive(k, o, 0.75);
+  hiss(k, d, t, { ft: 'lowpass', f: 1700, to: 420, d: 0.12, v: 0.7, a: 0.003 });
+  tone(k, d, t, { f: 310, to: 120, glide: 0.04, d: 0.12, v: 0.6, a: 0.003 });
+  hiss(k, o, t + 0.026, { f: 3100, q: 2, d: 0.025, v: 0.4, a: 0.001 });
+  hiss(k, o, t + 0.01, { f: 700, q: 0.8, d: 0.18, v: 0.16, a: 0.006 });
+});
+// Cyclone: a fast, tinny rattle. Loose metal over a hollow midrange, hardly any low end.
+def('shot_cyclone', [-7, 0.411, 0.2, 0.045, 3, 3], { wet: 0.08, vars: 4 }, (k, t, o) => {
+  const d = drive(k, o, 0.55);
+  hiss(k, d, t, { f: 1700, q: 1.6, d: 0.07, v: 0.7, a: 0.0008 });
+  tone(k, d, t, { w: 'square', f: 610, to: 290, glide: 0.05, d: 0.12, v: 0.42, lp: 2200 });
+  fm(k, o, t + 0.002, { f: 1370, to: 1240, ratio: 1.76, idx: 1.2, idxTo: 0.2, d: 0.17, v: 0.32, a: 0.001 });
+  tone(k, d, t, { f: 220, to: 110, glide: 0.03, d: 0.09, v: 0.35 });
+  hiss(k, o, t + 0.03, { buf: 'crackle', f: 2600, q: 1.4, d: 0.15, v: 0.2, a: 0.001 });
+});
+// Spark: the first sidearm. A light clean snap with a small bright ping.
+def('shot_spark', [-7, 0.351, 0.26, 0.08, 3, 3], { wet: 0.09, vars: 3 }, (k, t, o) => {
+  hiss(k, o, t, { ft: 'highpass', f: 2900, d: 0.04, v: 0.65, a: 0.0005 });
+  tone(k, o, t, { w: 'triangle', f: 1250, to: 340, glide: 0.035, d: 0.12, v: 0.6 });
+  tone(k, o, t, { f: 230, to: 105, glide: 0.04, d: 0.12, v: 0.45 });
+  tone(k, o, t + 0.003, { f: 2380, d: 0.22, v: 0.1, a: 0.002 });
+  hiss(k, o, t + 0.01, { f: 2500, to: 1100, q: 0.8, d: 0.22, v: 0.09, a: 0.003 });
+});
+// Hush: the other quiet one, lower and slower than Wasp: one round thup and a breath of gas.
+def('shot_hush', [-11, 0.31, 0.34, 0.1, 3, 3], { wet: 0.03, vars: 3, ref: 4.5 }, (k, t, o) => {
+  tone(k, o, t, { f: 215, to: 74, glide: 0.06, d: 0.2, v: 0.85, a: 0.004 });
+  tone(k, o, t, { w: 'triangle', f: 430, to: 150, glide: 0.05, d: 0.1, v: 0.22, a: 0.004 });
+  hiss(k, o, t, { ft: 'lowpass', f: 760, to: 260, d: 0.16, v: 0.5, a: 0.005 });
+  hiss(k, o, t + 0.02, { f: 1150, to: 600, q: 0.7, d: 0.3, v: 0.13, a: 0.02 });
+});
+// Buzz: a pocket hornet. The report itself is ripped by a fast flutter, so a burst snarls.
+def('shot_buzz', [-7, 0.315, 0.24, 0.06, 3, 3], { wet: 0.08, vars: 4 }, (k, t, o) => {
+  const d = drive(k, o, 0.7), w = wobble(k, d, t, 92, 0.75, 0.2);
+  hiss(k, o, t, { ft: 'highpass', f: 4200, d: 0.02, v: 0.25, a: 0.0005 });
+  tone(k, w, t, { w: 'sawtooth', f: 830, to: 560, glide: 0.1, d: 0.2, v: 0.5, lp: 5200, lpTo: 2400 });
+  tone(k, w, t, { w: 'square', f: 1245, to: 850, glide: 0.1, d: 0.16, v: 0.28, lp: 5200 });
+  hiss(k, w, t, { f: 2700, q: 1, d: 0.12, v: 0.4, a: 0.001 });
+  tone(k, o, t, { f: 240, to: 120, glide: 0.03, d: 0.09, v: 0.4 });
+});
+// Brute: a hand cannon. One huge knock, a crack on top, and the frame ringing after it.
+def('shot_brute', [-3, 0.493, 0.8, 0.15, 2, 3], { wet: 0.15, vars: 2, ref: 12 }, (k, t, o) => {
+  const d = drive(k, o, 0.72);
+  hiss(k, o, t, { ft: 'highpass', f: 2400, d: 0.045, v: 0.5, a: 0.0005 });
+  hiss(k, d, t, { ft: 'lowpass', f: 3400, to: 380, glide: 0.12, d: 0.26, v: 0.8, a: 0.001 });
+  tone(k, d, t, { w: 'sawtooth', f: 360, to: 66, glide: 0.09, d: 0.3, v: 0.6, lp: 1500 });
+  tone(k, d, t, { f: 128, to: 40, glide: 0.13, d: 0.42, v: 1, a: 0.002 });
+  fm(k, o, t + 0.006, { f: 1310, ratio: 1.83, idx: 1.3, idxTo: 0.05, d: 0.62, v: 0.19, a: 0.002 });
+  tone(k, o, t + 0.006, { f: 1322, d: 0.7, v: 0.08, a: 0.002 });
+  hiss(k, o, t + 0.03, { ft: 'lowpass', f: 1300, to: 260, d: 0.74, v: 0.14, a: 0.015 });
+});
+// Skylark: the light long barrel. A whip: all crack and a thin falling zip, little weight, a short high ring.
+def('shot_skylark', [-4, 0.511, 0.95, 0.4, 2, 3], { wet: 0.15, st: 1, vars: 2, ref: 14 }, (k, t, o) => {
+  hiss(k, o, t, { ft: 'highpass', f: 4600, d: 0.05, v: 0.75, a: 0.0005 });
+  const d = drive(k, o, 0.5);
+  hiss(k, d, t, { f: 3300, to: 1700, q: 0.8, d: 0.09, v: 0.55, a: 0.0005 });
+  tone(k, d, t, { w: 'sawtooth', f: 4300, to: 820, glide: 0.07, d: 0.17, v: 0.4, lp: 7500 });
+  tone(k, d, t + 0.003, { f: 210, to: 82, glide: 0.07, d: 0.2, v: 0.55, a: 0.003 });
+  tone(k, o, t + 0.004, { f: 1046, d: 0.8, v: 0.1, a: 0.003 });
+  tone(k, o, t + 0.004, { f: 1055, d: 0.7, v: 0.08, a: 0.003 });
+  hiss(k, o, t + 0.02, { f: 2600, to: 1100, q: 0.6, d: 0.85, v: 0.1, a: 0.015, st: 1 });
+});
+// Cadence: the repeating long gun. A square, hard slam with a steel action closing right behind it.
+def('shot_cadence', [-3, 0.557, 0.85, 0.15, 3, 3], { wet: 0.14, st: 1, vars: 2, ref: 14 }, (k, t, o) => {
+  const d = drive(k, o, 0.7);
+  hiss(k, o, t, { ft: 'highpass', f: 3000, d: 0.04, v: 0.5, a: 0.0005 });
+  hiss(k, d, t, { f: 1700, to: 800, q: 0.7, d: 0.14, v: 0.7, a: 0.0008 });
+  tone(k, d, t, { w: 'square', f: 640, to: 130, glide: 0.07, d: 0.22, v: 0.5, lp: 2200 });
+  tone(k, d, t + 0.002, { f: 142, to: 48, glide: 0.1, d: 0.34, v: 0.9, a: 0.003 });
+  hiss(k, o, t + 0.085, { f: 2900, q: 2.6, d: 0.04, v: 0.2, a: 0.001 });
+  tone(k, o, t + 0.085, { w: 'triangle', f: 540, to: 460, d: 0.09, v: 0.12, a: 0.001 });
+  hiss(k, o, t + 0.03, { f: 1100, to: 420, q: 0.6, d: 0.75, v: 0.15, a: 0.015, st: 1 });
+});
+// Torrent: the fast shotgun. Tighter and brighter than Scatter, a slap in place of a rumble, no pump behind it.
+def('shot_torrent', [-4, 0.638, 0.55, 0.15, 3, 3], { wet: 0.12, st: 1, vars: 3, ref: 10 }, (k, t, o) => {
+  const d = drive(k, o, 0.5);
+  hiss(k, d, t, { ft: 'lowpass', f: 7000, to: 900, glide: 0.1, d: 0.22, v: 0.95, a: 0.0008, st: 1 });
+  tone(k, d, t, { w: 'sawtooth', f: 420, to: 105, glide: 0.07, d: 0.18, v: 0.5, lp: 2000 });
+  tone(k, d, t, { f: 165, to: 58, glide: 0.08, d: 0.24, v: 0.8, a: 0.002 });
+  hiss(k, d, t + 0.006, { buf: 'crackle', f: 4200, q: 0.7, d: 0.1, v: 0.55, a: 0.001 });
+  hiss(k, o, t + 0.015, { ft: 'lowpass', f: 2300, to: 500, d: 0.5, v: 0.13, a: 0.006, st: 1 });
+});
+// Monsoon: the big one. A deep chug with a belt clanking on top; at full tilt the thuds run into one another.
+def('shot_monsoon', [-6, 0.51, 0.36, 0.05, 3, 3], { wet: 0.12, vars: 4, ref: 13 }, (k, t, o) => {
+  const d = drive(k, o, 0.45);
+  hiss(k, d, t, { ft: 'lowpass', f: 2200, to: 420, glide: 0.05, d: 0.11, v: 0.7, a: 0.001 });
+  tone(k, d, t, { w: 'sawtooth', f: 250, to: 74, glide: 0.07, d: 0.2, v: 0.75, lp: 900 });
+  tone(k, d, t, { f: 112, to: 44, glide: 0.08, d: 0.24, v: 1, a: 0.002 });
+  fm(k, o, t + 0.034, { f: 1160, to: 1080, ratio: 2.31, idx: 1.5, idxTo: 0.1, d: 0.12, v: 0.36, a: 0.001 });
+  hiss(k, o, t + 0.034, { f: 3400, q: 2, d: 0.04, v: 0.3, a: 0.001 });
+  hiss(k, o, t + 0.02, { ft: 'lowpass', f: 1000, to: 260, d: 0.32, v: 0.14, a: 0.005 });
+});
+
+// The blade: light humming through air. quick is one cut; heavy winds up for 0.22 s and falls. hit sizzles, miss only
+// lets the hum swing past.
+const WIND = WEAPONS.edge.heavy.wind;
+def('blade_quick', [-10, 0.695, 0.34, 0.12, 2, 3], { wet: 0.05, vars: 3, ref: 5 }, (k, t, o) => {
+  hiss(k, o, t, { f: 700, to: 3400, glide: 0.09, q: 1.3, d: 0.22, v: 0.6, a: 0.05 });
+  fm(k, o, t, { f: 210, to: 420, ratio: 1.01, idx: 2.4, idxTo: 0.6, glide: 0.1, d: 0.32, v: 0.22, a: 0.05 });
+  tone(k, o, t, { w: 'sawtooth', f: 330, to: 620, glide: 0.09, d: 0.24, v: 0.12, a: 0.05, lp: 2400 });
+});
+def('blade_heavy', [-8, 0.594, WIND + 0.46, 0.3, 2, 3], { wet: 0.07, vars: 2, ref: 6 }, (k, t, o) => {
+  tone(k, o, t, { w: 'sawtooth', f: 105, to: 330, glide: WIND, d: WIND + 0.1, v: 0.12, a: WIND * 0.9, lp: 1400 });
+  fm(k, o, t, { f: 120, to: 250, ratio: 1.01, idx: 1.5, idxTo: 2.5, glide: WIND, d: WIND + 0.12, v: 0.16, a: WIND * 0.9 });
+  const at = t + WIND - 0.05;
+  hiss(k, o, at, { f: 420, to: 2300, glide: 0.1, q: 1, d: 0.34, v: 0.8, a: 0.05 });
+  tone(k, o, at, { w: 'sawtooth', f: 520, to: 150, glide: 0.2, d: 0.42, v: 0.2, a: 0.04, lp: 2000 });
+  tone(k, o, at, { f: 170, to: 62, glide: 0.18, d: 0.36, v: 0.45, a: 0.03 });
+});
+def('blade_hit', [-6, 0.452, 0.42, 0.1, 2, 3], { wet: 0.06, vars: 2, ref: 6 }, (k, t, o) => {
+  const d = drive(k, o, 0.6);
+  hiss(k, d, t, { f: 2700, to: 900, q: 0.8, d: 0.09, v: 0.8, a: 0.0008 });
+  tone(k, d, t, { f: 180, to: 60, glide: 0.07, d: 0.2, v: 0.9 });
+  hiss(k, o, t + 0.01, { buf: 'crackle', f: 4200, q: 0.9, d: 0.36, v: 0.4, a: 0.001 });
+  fm(k, o, t, { f: 640, to: 300, ratio: 1.41, idx: 3.5, idxTo: 0.4, glide: 0.2, d: 0.34, v: 0.22 });
+});
+def('blade_miss', [-15, 0.403, 0.36, 0.12, 2, 1], { wet: 0.05, ref: 4 }, (k, t, o) => {
+  hiss(k, o, t, { f: 2600, to: 700, glide: 0.2, q: 1.1, d: 0.3, v: 0.5, a: 0.03 });
+  fm(k, o, t, { f: 400, to: 190, ratio: 1.01, idx: 1.6, idxTo: 0.3, glide: 0.25, d: 0.34, v: 0.2, a: 0.03 });
+});
 def('dry', [-13, 0.626, 0.1, 0.12, 2, 3], { wet: 0.03 }, (k, t, o) => {
   hiss(k, o, t, { f: 2400, q: 1.5, d: 0.03, v: 0.4, a: 0.0008 });
   tone(k, o, t, { w: 'square', f: 1250, to: 900, d: 0.025, v: 0.3, a: 0.001 });
   hiss(k, o, t + 0.05, { f: 1500, q: 1.5, d: 0.03, v: 0.2, a: 0.001 });
   tone(k, o, t + 0.05, { w: 'square', f: 900, to: 700, d: 0.02, v: 0.15, a: 0.001 });
 });
-// Reload fitted to opts.dur: unlatch and slide the cell out, seat the new one, charge up, bolt home.
-def('reload', [-11, 0.507, 1.84, 0.3, 2, 2], { wet: 0.04, live: 1, len: (o) => (o.dur || 1.7) + 0.14 }, (k, t, o, p) => {
-  const D = p.dur || 1.7, seat = t + D * 0.56, charge = t + D * 0.74, rise = D * 0.2, bolt = t + D * 0.94;
-  hiss(k, o, t, { f: 3000, q: 2.5, d: 0.04, v: 0.5, a: 0.001 });
-  tone(k, o, t, { f: 900, to: 320, glide: 0.12, d: 0.16, v: 0.12 });
-  hiss(k, o, t + 0.07, { f: 1100, to: 600, q: 1.2, d: 0.16, v: 0.22, a: 0.02 });
-  tone(k, o, seat, { f: 190, to: 85, glide: 0.05, d: 0.14, v: 0.5 });
-  hiss(k, o, seat, { f: 1800, q: 1.5, d: 0.05, v: 0.5, a: 0.001 });
-  tone(k, o, charge, { w: 'sawtooth', f: 280, to: 1250, glide: rise, d: rise + 0.05, v: 0.09, a: rise * 0.85, lp: 2400 });
-  hiss(k, o, bolt, { f: 3600, q: 2, d: 0.035, v: 0.6, a: 0.0008 });
-  tone(k, o, bolt, { f: 250, to: 130, glide: 0.04, d: 0.1, v: 0.4 });
+// What the hands do. Reloads and draws are built to the length of the action (opts.dur) and follow its picture:
+// RL are the moments of render/viewmodel.js, a draw goes down for a moment and then through the curve of gunmotion.js.
+const RL = { reach: 0.11, pull: 0.20, seat: 0.66, toCharge: 0.76, charge: 0.88 };
+const RL_LID = { reach: 0.27, pull: 0.34, seat: 0.69, toCharge: 0.88, charge: 0.95 };                 // RL_COVER there: under a top cover
+/** A hard click of metal: v loud, hz high or low. */
+function click(k, o, t, hz, v) {
+  hiss(k, o, t, { f: hz, q: 2.2, d: 0.035, v, a: 0.0008 });
+  tone(k, o, t, { w: 'triangle', f: hz * 0.24, to: hz * 0.17, glide: 0.02, d: 0.05, v: v * 0.4, a: 0.001 });
+}
+/** Weight arriving: a low knock with a dull slap on it. */
+function thud(k, o, t, hz, v) {
+  tone(k, o, t, { f: hz, to: hz * 0.45, glide: 0.05, d: 0.15, v });
+  hiss(k, o, t, { ft: 'lowpass', f: 900, d: 0.05, v: v * 0.5, a: 0.001 });
+}
+/** Metal sliding on metal, or cloth when it is low and soft. */
+function slide(k, o, t, d, f, to, v) { hiss(k, o, t, { f, to, glide: d, q: 1.3, d: d + 0.05, v, a: d * 0.35 }); }
+// Reload: the catch, the cell out, the new one home, then the action if the blaster was empty (opts.part: it was not).
+// opts.kind: cell (a charging handle), slide (a sidearm), pump (a shotgun), lid (the heavy one: cover up, a big cell,
+// cover down).
+def('reload', [-11, 0.46, 2.14, 0.3, 2, 2], { wet: 0.04, live: 1, len: (o) => (o.dur || 2) + 0.14 }, (k, t, o, p) => {
+  const D = p.dur || 2, at = (u) => t + D * u, kind = p.kind || 'cell', big = kind === 'lid', small = kind === 'slide', low = big ? 0.7 : small ? 1.25 : 1, R = big ? RL_LID : RL;
+  slide(k, o, t, 0.08, 700, 1500, 0.14);
+  if (big) { click(k, o, at(0.08), 1700, 0.45); slide(k, o, at(0.085), D * 0.07, 500, 1300, 0.2); thud(k, o, at(0.17), 210, 0.35); }
+  click(k, o, at(R.reach), 2900 * low, 0.45);
+  slide(k, o, at(R.reach) + 0.02, D * (R.pull - R.reach), 1300 * low, 620 * low, 0.24);
+  tone(k, o, at(R.reach), { f: 900, to: 320, glide: 0.12, d: 0.18, v: 0.1 });
+  slide(k, o, at(R.seat - 0.07), D * 0.06, 700 * low, 1500 * low, 0.2);
+  thud(k, o, at(R.seat), 190 * low, big ? 0.75 : small ? 0.35 : 0.5); click(k, o, at(R.seat), 1900 * low, 0.5);
+  tone(k, o, at(R.seat), { w: 'sawtooth', f: 280 * low, to: 1250 * low, glide: D * 0.2, d: D * 0.22, v: 0.06, a: D * 0.17, lp: 2400 });
+  if (big) { slide(k, o, at(0.77), D * 0.05, 1300, 500, 0.2); thud(k, o, at(0.83), 160, 0.7); click(k, o, at(0.83), 1500, 0.5); }
+  const c0 = at(R.toCharge), c = D * (R.charge - R.toCharge);
+  if (p.part) thud(k, o, at(0.86), 240 * low, 0.14);                                     // the hand back on the handguard
+  else if (kind === 'pump') {
+    slide(k, o, c0 + c * 0.1, c * 0.34, 900, 1500, 0.25); click(k, o, c0 + c * 0.45, 1500, 0.55);
+    slide(k, o, c0 + c * 0.55, c * 0.34, 1500, 900, 0.25); click(k, o, c0 + c * 0.92, 2100, 0.65); thud(k, o, c0 + c * 0.92, 230, 0.35);
+  } else {
+    slide(k, o, c0 + c * 0.05, c * 0.5, 1000 * low, 2300 * low, 0.22); click(k, o, c0 + c * 0.72, 3100 * low, small ? 0.45 : 0.6);
+    tone(k, o, c0 + c * 0.72, { f: 250 * low, to: 130 * low, glide: 0.04, d: 0.1, v: small ? 0.25 : 0.4 });
+  }
+  slide(k, o, at(0.94), 0.05, 1100, 700, 0.12);
 });
-def('swap', [-14, 0.445, 0.28, 0.15, 2, 2], { wet: 0.04 }, (k, t, o) => {
-  hiss(k, o, t, { f: 800, to: 2000, glide: 0.1, q: 0.9, d: 0.2, v: 0.3, a: 0.04 });
-  hiss(k, o, t + 0.15, { f: 2800, q: 2.2, d: 0.035, v: 0.5, a: 0.001 });
-  tone(k, o, t + 0.15, { f: 210, to: 120, glide: 0.03, d: 0.09, v: 0.4 });
+// The bolt of Longshot and Skylark worked between shots: up and back, a beat, home. Longshot's own pace; Skylark plays it faster.
+def('bolt', [-13, 0.39, 0.5, 0.3, 1, 2], { wet: 0.04, vars: 2 }, (k, t, o) => {
+  click(k, o, t, 2300, 0.5); slide(k, o, t + 0.015, 0.09, 1000, 2100, 0.3); click(k, o, t + 0.11, 1600, 0.45);
+  slide(k, o, t + 0.15, 0.14, 2000, 900, 0.26); click(k, o, t + 0.31, 2700, 0.6); thud(k, o, t + 0.31, 230, 0.4);
+});
+/** The moment u (0..1) of a draw of D seconds, after the old one has gone down. */
+const drawAt = (D, u) => { const down = Math.min(0.15, D * 0.3); return down + u * (D - down); };
+const drawn = (dur) => ({ live: 1, wet: 0.04, len: (o) => (o.dur || dur) + 0.14 });
+// Rifles and SMGs: swung up, caught by the other hand, the cell tapped home.
+def('swap', [-14, 0.417, 0.74, 0.05, 2, 2], drawn(0.6), (k, t, o, p) => {
+  const D = p.dur || 0.6;
+  slide(k, o, t, 0.13, 1700, 700, 0.2); slide(k, o, t + drawAt(D, 0.08), 0.12, 700, 1900, 0.3);
+  thud(k, o, t + drawAt(D, 0.44), 260, 0.22); click(k, o, t + drawAt(D, 0.62), 2300, 0.4); click(k, o, t + drawAt(D, 0.79), 2900, 0.5);
+  tone(k, o, t + drawAt(D, 0.79), { f: 210, to: 120, glide: 0.03, d: 0.09, v: 0.35 });
+});
+// Sidearms: out of the pouch and one light click.
+def('draw_side', [-15, 0.573, 0.54, 0.05, 2, 2], drawn(0.4), (k, t, o, p) => {
+  const D = p.dur || 0.4;
+  slide(k, o, t, 0.07, 1500, 2600, 0.24); click(k, o, t + drawAt(D, 0.4), 3700, 0.55); click(k, o, t + drawAt(D, 0.66), 4400, 0.22);
+});
+// Snipers: a long swing, the bolt drawn and closed, a tick of glass.
+def('draw_sniper', [-13, 0.506, 1.04, 0.05, 2, 2], drawn(0.9), (k, t, o, p) => {
+  const D = p.dur || 0.9, act = drawAt(D, 0.56), shut = drawAt(D, 0.8);
+  slide(k, o, t, 0.15, 1300, 550, 0.2); slide(k, o, t + drawAt(D, 0.05), 0.2, 500, 1500, 0.3); thud(k, o, t + drawAt(D, 0.44), 200, 0.35);
+  click(k, o, t + act, 2100, 0.4); slide(k, o, t + act + 0.01, (shut - act) * 0.7, 1000, 2000, 0.24);
+  click(k, o, t + shut, 2500, 0.55); thud(k, o, t + shut, 210, 0.35); tone(k, o, t + shut + 0.05, { f: 3100, d: 0.08, v: 0.08, a: 0.001 });
+});
+// Shotguns: the rack, back and forward.
+def('draw_shotgun', [-11, 0.413, 0.84, 0.05, 2, 2], drawn(0.7), (k, t, o, p) => {
+  const D = p.dur || 0.7, a = drawAt(D, 0.44), b = drawAt(D, 0.6), c = drawAt(D, 0.8);
+  slide(k, o, t, 0.14, 600, 1500, 0.22);
+  slide(k, o, t + a, b - a, 700, 1300, 0.35); click(k, o, t + b, 1500, 0.6); thud(k, o, t + b, 250, 0.35);
+  slide(k, o, t + b + 0.02, (c - b) * 0.8, 1300, 700, 0.35); click(k, o, t + c, 2000, 0.75); thud(k, o, t + c, 200, 0.5);
+});
+// Monsoon: hauled up, dropped into the arms, the handle thrown, everything on it still rattling.
+def('draw_heavy', [-9, 0.385, 1.24, 0.05, 2, 2], drawn(1.1), (k, t, o, p) => {
+  const D = p.dur || 1.1, land = drawAt(D, 0.5), pull = drawAt(D, 0.62), shut = drawAt(D, 0.78);
+  slide(k, o, t, 0.15, 900, 400, 0.2); slide(k, o, t + drawAt(D, 0.05), land * 0.6, 260, 800, 0.35);
+  thud(k, o, t + land, 130, 0.7); fm(k, o, t + land, { f: 470, ratio: 1.73, idx: 1.6, idxTo: 0.1, d: 0.24, v: 0.24, a: 0.001 });
+  hiss(k, o, t + land + 0.02, { buf: 'crackle', f: 1900, q: 1.2, d: 0.26, v: 0.3, a: 0.002 });
+  click(k, o, t + pull, 1300, 0.5); slide(k, o, t + pull, (shut - pull) * 0.8, 600, 1100, 0.3); click(k, o, t + shut, 1500, 0.7); thud(k, o, t + shut, 150, 0.6);
+});
+// The blade: it lights with a rising hum that settles and fades.
+def('draw_blade', [-12, 0.459, 0.8, 0.05, 2, 2], { live: 1, wet: 0.05, len: (o) => (o.dur || 0.3) + 0.5 }, (k, t, o, p) => {
+  const D = p.dur || 0.3, d = D + 0.46;
+  hiss(k, o, t, { f: 1800, to: 5200, glide: D * 0.6, q: 1.4, d: D * 0.9, v: 0.35, a: D * 0.3 });
+  fm(k, o, t, { f: 74, to: 148, ratio: 2.01, idx: 5, idxTo: 1.6, glide: D * 0.7, d, v: 0.4, a: D * 0.5 });
+  tone(k, wobble(k, o, t, 11, 0.25, d), t, { w: 'sawtooth', f: 148, to: 296, glide: D * 0.7, d, v: 0.18, a: D * 0.5, lp: 1800, lpTo: 700 });
+});
+// The scope: the glass coming up to the eye, a softer click for the second step, and down again.
+def('scope_in', [-14, 0.648, 0.17, 0.05, 2, 2], { wet: 0.02 }, (k, t, o) => {
+  slide(k, o, t, 0.07, 900, 2600, 0.24); click(k, o, t + 0.06, 3300, 0.5); tone(k, o, t + 0.06, { f: 2350, d: 0.09, v: 0.1, a: 0.001 });
+});
+def('scope_step', [-17, 0.659, 0.09, 0.05, 2, 2], { wet: 0.02 }, (k, t, o) => {
+  click(k, o, t, 2500, 0.4); tone(k, o, t + 0.012, { f: 1750, d: 0.06, v: 0.12, a: 0.001 });
+});
+def('scope_out', [-16, 0.919, 0.14, 0.05, 2, 2], { wet: 0.02 }, (k, t, o) => {
+  slide(k, o, t, 0.08, 2300, 800, 0.35); click(k, o, t + 0.01, 1900, 0.3);
+});
+// Looking it over (2.5 s): turned one way, a pat, turned the other, back into the shoulder.
+def('inspect', [-16, 0.467, 2.45, 0.8, 1, 1], { wet: 0.03 }, (k, t, o) => {
+  slide(k, o, t, 0.22, 600, 1500, 0.3); click(k, o, t + 0.36, 2700, 0.3); slide(k, o, t + 1.0, 0.3, 1400, 700, 0.28);
+  click(k, o, t + 1.42, 2100, 0.34); click(k, o, t + 1.5, 3200, 0.2); slide(k, o, t + 2.0, 0.24, 700, 1300, 0.28); thud(k, o, t + 2.28, 260, 0.35);
 });
 // Hit marker: a crisp tick. The head version is brighter and rings; the tag confirm is two rising notes with weight.
 def('hit', [-9, 0.388, 0.1, 0.035, 3, 3], { ui: 1 }, (k, t, o) => {
@@ -240,6 +488,18 @@ def('hit_head', [-8, 0.395, 0.22, 0.05, 2, 3], { ui: 1 }, (k, t, o) => {
   tone(k, o, t, { f: 4440, d: 0.14, v: 0.3, a: 0.001 });
   tone(k, o, t, { w: 'triangle', f: 5920, d: 0.08, v: 0.12, a: 0.001 });
   hiss(k, o, t, { ft: 'highpass', f: 7500, d: 0.02, v: 0.4, a: 0.0005 });
+});
+// The shield took it: a glassy zap in place of the tick. The one that breaks it: a crack and a falling chord.
+def('hit_shield', [-10, 0.461, 0.16, 0.035, 3, 3], { ui: 1 }, (k, t, o) => {
+  fm(k, o, t, { f: 1180, to: 820, ratio: 1.68, idx: 1.8, idxTo: 0.2, glide: 0.08, d: 0.14, v: 0.5, a: 0.001 });
+  tone(k, o, t, { f: 3340, d: 0.07, v: 0.16, a: 0.001 });
+  hiss(k, o, t, { f: 5200, q: 1.5, d: 0.04, v: 0.3, a: 0.0008 });
+});
+def('hit_break', [-7, 0.425, 0.42, 0.1, 2, 3], { ui: 1 }, (k, t, o) => {
+  hiss(k, o, t, { ft: 'highpass', f: 3800, d: 0.06, v: 0.5, a: 0.0005 });
+  hiss(k, o, t + 0.008, { buf: 'crackle', ft: 'highpass', f: 2800, d: 0.3, v: 0.45, a: 0.001 });
+  notes(k, o, t, [[2093, 0, 0.16], [1568, 0.045, 0.18], [1046.5, 0.09, 0.3]], { w: 'triangle', v: 0.42, a: 0.001 });
+  tone(k, o, t, { f: 210, to: 90, glide: 0.08, d: 0.14, v: 0.4 });
 });
 def('kill', [-6, 0.519, 0.45, 0.25, 2, 3], { ui: 1 }, (k, t, o) => {
   tone(k, o, t, { w: 'triangle', f: 880, d: 0.16, v: 0.55 });
@@ -559,11 +819,19 @@ function warmStart(ac, m) {
   early.gain.setValueAtTime(COMP_GAIN, t); early.gain.linearRampToValueAtTime(0, t + 0.04);
   m.limited.gain.setValueAtTime(0, t); m.limited.gain.linearRampToValueAtTime(1, t + 0.04);
 }
-/** Switch the yard reverb on. Its impulse response is the slowest part of starting up, so the live engine does this a
- *  moment after the gesture that unlocked it and not inside it (until then world sounds are dry). */
-function reverbOn(E) {
-  const sh = shared(E.ac); if (!sh.ir) sh.ir = yardIR(E.ac);
-  E.mix.verb.buffer = sh.ir;
+/** Give the reverb the tail of a place. An impulse response is the slowest part of starting up, so the live engine
+ *  builds it a moment after the gesture that unlocked it and not inside it (until then world sounds are dry). */
+function reverbOn(E, kind) {
+  const ir = shared(E.ac).ir, k = TAILS[kind] ? kind : 'yard';
+  if (E.place === k) return;
+  if (!ir[k]) ir[k] = placeIR(E.ac, k);
+  E.mix.verb.buffer = ir[k]; E.place = k;
+}
+const placeNow = () => (G.world === 'ar' ? spaceOf(G.set).id : 'yard');
+/** The place of this match (called while nothing rings: at the countdown). */
+function settle() {
+  const E = S.E; if (!E || !E.place) return;
+  try { reverbOn(E, placeNow()); } catch (e) { /* the tail of the last place stays */ }
 }
 /** A channel strip: level -> distance low-pass -> pan -> world or clean bus, plus a reverb send. Reused by every voice. */
 function makeStrip(ac, m) {
@@ -577,8 +845,8 @@ function makeStrip(ac, m) {
 function makeEngine(ac, cfg) {
   const mix = makeMix(ac, cfg), strips = [];
   for (let i = 0; i < STRIPS; i++) strips.push(makeStrip(ac, mix));
-  return { ac, k: makeKit(ac, 11), mix, strips, scratch: [], bank: {}, last: new Map(), rr: {}, track: null, dying: [],
-    duckEnd: 0, duckTo: 1, started: 0, stolen: 0, dropped: 0, baked: false };
+  return { ac, k: makeKit(ac, 11), mix, strips, scratch: [], bank: {}, last: new Map(), rr: {}, track: null, dying: [], active: 0,
+    place: '', duckEnd: 0, duckTo: 1, started: 0, stolen: 0, dropped: 0, baked: false };
 }
 
 // ---------- voices ----------
@@ -598,11 +866,15 @@ function claim(E, grp, poly, prio, at) {
     if (s.grp === grp) { same++; if (!oldest || s.t0 < oldest.t0) oldest = s; }
     if (!victim || s.prio < victim.prio || (s.prio === victim.prio && s.t0 < victim.t0)) victim = s;
   }
+  E.active = active;
   if (!free) return null;
   if (same >= poly) steal(E, oldest, at);
   else if (active >= MAX_VOICES) { if (victim.prio > prio) return null; steal(E, victim, at); }
   return free;
 }
+/** The more is sounding, the lower the next sound of the world comes in, so a crowd is as loud as a duel and the
+ *  limiter has little to do. What is mine keeps its level. */
+const crowd = (active) => (active > 3 ? Math.pow(3 / active, 0.8) : 1);
 function setStrip(s, at, g, lp, pan, ui, wet) {
   s.in.gain.cancelScheduledValues(at); s.in.gain.setValueAtTime(g, at);
   s.lp.frequency.setValueAtTime(lp, at); if (s.pan) s.pan.pan.setValueAtTime(pan, at);
@@ -613,19 +885,20 @@ function playBuf(E, s, e, at, rate) {
   n.connect(s.in); n.start(at, e.head, e.len); s.src.push(n);
   return e.len / rate;
 }
-/** Start one voice at audio time `at`. o: vol, rate, pan, dur, key (rate-limit key), grp, prio; sp: spatial() or null. */
+/** Start one voice at audio time `at`. o: vol, rate, pan, dur, kind, key (rate-limit key), grp and poly (at most poly
+ *  voices of a group, the oldest gives way), prio; sp: spatial() or null. */
 function startVoice(E, id, o, sp, at) {
   const def = DEFS[id] || FALLBACK, bank = E.bank[id];
   if (!bank && !def.build) return false;
   const key = o.key || id, last = E.last.get(key);
   if (last !== undefined && at - last < def.cool) { E.dropped++; return false; }
-  const grp = o.grp || id, prio = o.prio != null ? o.prio : def.prio, s = claim(E, grp, def.poly, prio, at);
+  const grp = o.grp || id, prio = o.prio != null ? o.prio : def.prio, s = claim(E, grp, o.poly || def.poly, prio, at);
   if (!s) { E.dropped++; return false; }
   E.last.set(key, at); E.started++;
   const e = bank ? bank[E.rr[id] = ((E.rr[id] || 0) + 1 + (E.k.rnd() < 0.35 ? 1 : 0)) % bank.length] : null;
   const stereo = e ? e.buf.numberOfChannels > 1 : !!def.st, ui = !!def.ui && !sp, rate = o.rate || 1;
-  const level = (o.vol != null ? o.vol : 1) * (sp ? sp.gain : 1) * (e ? e.gain : def.g) * (stereo || !s.pan ? 1 : Math.SQRT2);
-  setStrip(s, at, level, sp ? sp.lp : E.mix.open, sp ? sp.pan : o.pan || 0, ui, ui ? 0 : sp ? sp.wet : def.wet);
+  const level = (o.vol != null ? o.vol : 1) * (sp ? sp.gain * crowd(E.active) : 1) * (e ? e.gain : def.g) * (stereo || !s.pan ? 1 : Math.SQRT2);
+  setStrip(s, at, level, sp ? sp.lp : E.mix.open, sp ? sp.pan : o.pan || 0, ui, ui ? 0 : Math.min(0.7, (sp ? sp.wet : def.wet) * tailOf(E.place).wet));
   s.src.length = 0; s.grp = grp; s.prio = prio; s.ui = ui; s.t0 = at; s.fading = false;
   let dur;
   if (e) dur = playBuf(E, s, e, at, rate);
@@ -633,6 +906,10 @@ function startVoice(E, id, o, sp, at) {
   s.t1 = at + dur + 0.02;
   if (def.duck) duck(E, lerp(1, def.duck, sp ? clamp(sp.gain * 2.5, 0, 1) : 1), dur * 0.45, at);
   return true;
+}
+/** Fade every voice of a group. */
+function still(E, grp, at) {
+  for (let i = 0; i < E.strips.length; i++) { const s = E.strips[i]; if (s.t1 > at && s.grp === grp && !s.fading) steal(E, s, at); }
 }
 /** Fade every world voice (leaving a match). */
 function hush(E, at) {
@@ -748,9 +1025,12 @@ function makeAnnouncer() {
 // ---------- runtime state ----------
 const S = {
   E: null, dead: false, tries: 0, triedAt: -1e9, hidden: false, wokeAt: -1e9, early: 0, inited: false,
+  ran: false, clock: -1, clockAt: 0, nudgeAt: 0, taps: 0, tapAt: 0, rebuilt: 0, bank: null, baked: false,   // see watch()
   now: 0, dt: 0, rnd: makeRng(90210), vo: makeAnnouncer(),
   musicWant: 'none', musicOn: null,
-  pend: [],                                   // sounds waiting for their moment: {at, id, o}
+  pend: [], spare: [],                        // sounds waiting for their moment: {at, id, o}, and used records
+  keys: new Map(),                            // rate-limit and group names per player, made once
+  sight: 0, sightOf: '', lookEnd: 0, soakTo: null, soak: 0, soakAt: -9,
   packAsked: false, packSeen: {}, decodeQ: [], decoding: false,
   trk: new Map(), turrets: new Map(),         // per-player stride / shield memory; last known turret positions
   stride: 0, foot: 1, beatAt: 0, shield: 0, shieldHit: -9, hp: 100, healing: false,
@@ -782,15 +1062,18 @@ function live() {
   if (E.ac.state === 'running') { S.early = 0; return E; }
   return ms() - S.wokeAt < 500 && S.early < EARLY_MAX ? E : null;
 }
+function resume(ac) { try { const p = ac.resume(); if (p && p.catch) p.catch(() => {}); } catch (e) { /* refused: tried again */ } }
 function wake() {
   const ac = S.E && S.E.ac; if (!ac || S.hidden || ac.state === 'running' || ac.state === 'closed') return;
-  S.wokeAt = ms();
-  try { const p = ac.resume(); if (p && p.catch) p.catch(() => {}); } catch (e) { /* refused: the next gesture retries */ }
+  S.wokeAt = ms(); resume(ac);
+}
+/** iPhone: without this the ringer switch silences the page. Asked again after an interruption, which may undo it. */
+function claimSession() {
+  try { const a = navigator.audioSession; if (a && a.type !== 'playback') a.type = 'playback'; } catch (e) { /* not offered here */ }
 }
 function boot() {
   const AC = ctor(); let ac = null;
-  S.triedAt = ms();
-  try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) { /* iOS only: play with the silent switch on */ }
+  S.triedAt = ms(); claimSession();
   try { ac = new AC({ latencyHint: 'interactive' }); } catch (e) { try { ac = new AC(); } catch (e2) { ac = null; } }
   try { if (ac) S.E = makeEngine(ac, cfgNow()); } catch (e) { S.E = null; }
   if (!S.E) {                                 // no audio device right now (a call, another app): the game goes on silent
@@ -798,14 +1081,45 @@ function boot() {
     if (ac) { try { ac.close(); } catch (e) { /* nothing to close */ } }
     return;
   }
-  S.wokeAt = ms(); loadPack();
-  setTimeout(() => { try { reverbOn(S.E); } catch (e) { /* the mix stays dry */ } }, 120);
-  setTimeout(() => bake(S.E), 400);
+  const E = S.E;
+  S.wokeAt = S.clockAt = ms(); S.clock = -1; S.ran = false;
+  ac.onstatechange = () => { if (S.E === E && ac.state !== 'running') S.nudgeAt = Math.min(S.nudgeAt, ms() - NUDGE + 150); };
+  if (S.bank) { E.bank = S.bank; E.baked = S.baked; }
+  loadPack();
+  setTimeout(() => { try { reverbOn(E, placeNow()); } catch (e) { /* the mix stays dry */ } }, 120);
+  setTimeout(() => bake(E), 400);
 }
-function onVisibility() {
-  S.hidden = document.hidden; S.vo.clear(); S.pend.length = 0;
-  const ac = S.E && S.E.ac; if (!ac || ac.state === 'closed') return;
-  try { const p = S.hidden ? ac.suspend() : ac.resume(); if (p && p.catch) p.catch(() => {}); } catch (e) { /* the next gesture resumes */ }
+const NUDGE = 1000, FROZEN = 1200;           // ms between tries to get the sound back; a clock that stands this long is stuck
+/** A call, an alarm or another app takes the sound away without hiding the page: the context reads 'interrupted' or
+ *  'suspended', or claims to run while its clock stands still. Every frame looks; what was running is asked for again
+ *  once a second, and the next taps do what only a gesture may (unstick). */
+function watch() {
+  const E = S.E; if (!E || S.hidden) return;
+  const ac = E.ac, t = ms();
+  if (ac.state === 'running') { if (ac.currentTime !== S.clock) { S.clock = ac.currentTime; S.clockAt = t; S.taps = 0; S.ran = S.clock > 0; } }
+  else if (S.ran && ac.state !== 'closed' && t - S.nudgeAt >= NUDGE) { S.nudgeAt = t; claimSession(); resume(ac); }
+}
+/** In a gesture, with a context that ran once and is stuck: first resume it (or stop and start a frozen one); if two
+ *  more taps have not helped, build a new one. The sample bank moves over, so nothing is rendered again. */
+function unstick() {
+  const E = S.E, t = ms(); if (!E || !S.ran || S.hidden || t - S.clockAt < FROZEN || t - S.tapAt < 400) return;
+  const ac = E.ac, frozen = ac.state === 'running'; S.tapAt = t;
+  if (++S.taps < 3 && ac.state !== 'closed') {
+    if (frozen) { try { const p = ac.suspend(); if (p && p.then) p.then(() => resume(ac), () => {}); } catch (e) { /* the next tap builds a new one */ } }
+    return;
+  }
+  S.taps = 0; S.tries = 0; S.rebuilt++; S.bank = E.bank; S.baked = E.baked; S.E = null; S.musicOn = null; S.ring = null;
+  try { const p = ac.close(); if (p && p.catch) p.catch(() => {}); } catch (e) { /* already gone */ }
+  boot();
+}
+/** The page went out of sight or came back (tab, app switch, lock screen, back button). */
+function onVisibility(e) {
+  const gone = document.hidden || (e && e.type === 'pagehide') || false, ac = S.E && S.E.ac;
+  if (gone !== S.hidden || gone) { S.vo.clear(); for (let i = S.pend.length - 1; i >= 0; i--) unpend(i); }
+  S.hidden = gone; S.clockAt = ms();
+  if (!ac || ac.state === 'closed') return;
+  if (!gone) { if (S.ran) { claimSession(); resume(ac); } return; }
+  try { const p = ac.suspend(); if (p && p.catch) p.catch(() => {}); } catch (err) { /* already stopped by the phone */ }
 }
 
 // ---------- sample bank: startup bake and recorded takes ----------
@@ -815,27 +1129,34 @@ function render(off) {
     try { const p = off.startRendering(); if (p && p.catch) p.catch(fail); } catch (e) { fail(e); }
   });
 }
-/** Render every fixed sound once, offline, into one timeline and slice it into buffers: one node per voice after that. */
+/** Render every fixed sound once, offline, and slice it into buffers: one node per voice after that. In batches of a
+ *  few seconds of sound, one after another, so that no frame builds hundreds of nodes and no phone holds one huge
+ *  render. Until its batch is done a sound is played by the live synth. */
+const BATCH = 7;
 function bake(E) {
-  const OAC = offlineCtor(); if (!OAC || E.baked) return;
-  const sr = E.ac.sampleRate, jobs = []; let t = 0.01;
-  for (const id of SFX_IDS) {
-    const d = DEFS[id]; if (d.live) continue;
-    for (let v = 0; v < (d.vars || 1); v++) { jobs.push({ d, at: Math.ceil(t * sr) / sr }); t += d.dur + 0.03; }
-  }
-  let off;
-  try {
-    off = new OAC(2, Math.ceil(t * sr), sr); const k = makeKit(off, 2024);
-    for (const j of jobs) { const g = gainNode(off, j.d.g); g.connect(off.destination); j.d.build(k, j.at, g, NONE); }
-  } catch (e) { return; }                                // no offline rendering here: the live synth carries on
-  render(off).then((big) => { for (const j of jobs) slice(E, big, j); E.baked = true; }, () => {});
+  const OAC = offlineCtor(); if (!OAC || E.baked || E.baking) return;
+  const sr = E.ac.sampleRate, queue = []; let next = 0;
+  for (const id of SFX_IDS) { const d = DEFS[id]; if (!d.live) for (let v = (E.bank[id] || []).length; v < (d.vars || 1); v++) queue.push(d); }
+  let k = null; E.baking = true;
+  const step = () => {
+    const jobs = []; let t = 0.01;
+    while (next < queue.length && (t < BATCH || !jobs.length)) { const d = queue[next++]; jobs.push({ d, at: Math.ceil(t * sr) / sr }); t += d.dur + 0.03; }
+    if (!jobs.length) { E.baked = true; return; }
+    let off;
+    try {
+      off = new OAC(2, Math.ceil(t * sr), sr); if (!k) k = makeKit(off, 2024); k.ac = off; k.src.length = 0;
+      for (const j of jobs) { const g = gainNode(off, j.d.g); g.connect(off.destination); j.d.build(k, j.at, g, NONE); }
+    } catch (e) { return; }                              // no offline rendering here: the live synth carries on
+    render(off).then((big) => { for (const j of jobs) slice(E, big, j); setTimeout(step, 30); }, () => {});
+  };
+  step();
 }
 /** A variant is one draw of the noise, and a draw can come out hot or thin. None plays further than this from the
  *  design peak of its sound (dB): the ones inside it are left as they are. */
 const VAR_DB = 2.5;
 function slice(E, big, j) {
   const id = j.d.id, sr = big.sampleRate, have = E.bank[id];
-  if (have && have[0].rec) return;                      // a recorded take already owns this id
+  if (have && (have[0].rec || have.length >= (j.d.vars || 1))) return;       // a recorded take owns this id, or it is complete
   const n = Math.ceil(j.d.dur * sr), from = Math.round(j.at * sr), ch = j.d.st ? 2 : 1, buf = E.ac.createBuffer(ch, n, sr);
   let peak = 0;
   for (let c = 0; c < ch; c++) {
@@ -907,12 +1228,30 @@ function emit(id, o, arrived) {
   count(S.stats.by, id); if (E.bank[id] && E.bank[id][0].rec) count(S.stats.rec, id);
   return true;
 }
-function later(delay, id, o) { if (live()) S.pend.push({ at: S.now + delay, id, o }); }
+const FIELDS = ['x', 'z', 'vol', 'rate', 'pan', 'dur', 'kind', 'part', 'key', 'grp', 'poly', 'prio'];
+function fill(to, o) { for (let i = 0; i < FIELDS.length; i++) to[FIELDS[i]] = o[FIELDS[i]]; return to; }
+/** Options for a sound that is played at once: one record used again and again, so a firefight leaves no litter. */
+const ONE = fill({}, NONE);
+function opt(vol, rate, x, z) { fill(ONE, NONE); ONE.vol = vol; ONE.rate = rate; ONE.x = x; ONE.z = z; return ONE; }
+function later(delay, id, o) {
+  if (!live()) return;
+  const p = S.spare.pop() || { at: 0, id: '', o: {} }; p.at = S.now + delay; p.id = id; fill(p.o, o); S.pend.push(p);
+}
+function unpend(i) { const p = S.pend[i], top = S.pend.pop(); if (i < S.pend.length) S.pend[i] = top; S.spare.push(p); return p; }
 function firePending(now) {
   for (let i = S.pend.length - 1; i >= 0; i--) {
-    const p = S.pend[i]; if (now < p.at) continue;
-    S.pend.splice(i, 1); if (now - p.at < 0.5) emit(p.id, p.o, true);
+    if (now < S.pend[i].at) continue;
+    const p = unpend(i); if (now - p.at < 0.5) emit(p.id, p.o, true);
   }
+}
+/** My hands do one thing at a time: what they were doing falls silent, and so does what they were about to do. */
+function handsOff() {
+  for (let i = S.pend.length - 1; i >= 0; i--) if (S.pend[i].o.grp === 'hands') unpend(i);
+  const E = live(); if (E) still(E, 'hands', E.ac.currentTime);
+}
+function hands(id, dur, kind, delay, part) {
+  const o = opt(1, 1); o.dur = dur; o.kind = kind; o.part = !!part; o.grp = 'hands'; o.poly = 1;
+  if (delay) later(delay, id, o); else emit(id, o);
 }
 /** Start the next announcer line when the voice is free. */
 function announce(E, now) {
@@ -926,8 +1265,10 @@ function announce(E, now) {
 
 // ---------- game glue ----------
 function resetMatch() {
-  S.trk.clear(); S.turrets.clear(); S.pend.length = 0; S.vo.clear();
+  for (let i = S.pend.length - 1; i >= 0; i--) unpend(i);
+  S.trk.clear(); S.turrets.clear(); S.vo.clear();
   S.stride = 0; S.beatAt = 0; S.shield = 0; S.ringUntil = 0; S.cdN = 0; S.endN = 0; S.leftMax = 0; S.verdictAt = 0;
+  S.keys.clear(); S.sight = 0; S.lookEnd = 0; S.soakTo = null;
   if (S.E) S.E.last.clear();
 }
 const posX = (p) => (p.rx != null ? p.rx : p.x), posZ = (p) => (p.rz != null ? p.rz : p.z);
@@ -936,6 +1277,26 @@ function atPlayer(id, sound, o) {
   const p = G.players.get(id); if (!p) return;
   if (p.isMe || id === G.meId) emit(sound, o); else emit(sound, { ...o, x: posX(p), z: posZ(p) });
 }
+/** Names for the reports of one other player's blaster: [rate-limit key, group]. */
+function shotNames(by, id) {
+  let k = S.keys.get(by); if (!k) S.keys.set(by, k = {});
+  return k[id] || (k[id] = [id + by, id + '@']);
+}
+/** Sounds of the hands per weapon family: how it is drawn, which reload it has, and the pitch of its empty click. */
+const HANDS = {
+  rifle: { draw: 'swap', load: 'cell', dry: 1 }, smg: { draw: 'swap', load: 'cell', dry: 1.1 }, sidearm: { draw: 'draw_side', load: 'slide', dry: 1.25 },
+  sniper: { draw: 'draw_sniper', load: 'cell', dry: 0.88 }, shotgun: { draw: 'draw_shotgun', load: 'pump', dry: 0.82 },
+  heavy: { draw: 'draw_heavy', load: 'lid', dry: 0.68 }, blade: { draw: 'draw_blade', load: '', dry: 1 },
+};
+/** Bolt actions: seconds after the shot at which the hand works the bolt, and how fast (the timing of the models). */
+const BOLT = { longshot: [0.34, 1], skylark: [0.24, 1.19] };
+const LOOK_T = 2.5;                          // how long looking a blaster over takes
+function lookOver(now) {
+  const s = G.self; if (!s || !s.alive || now < S.lookEnd || now < s.reloadUntil || now < s.drawUntil) return;
+  S.lookEnd = now + LOOK_T; hands('inspect');
+}
+/** Something with more point to it than looking the blaster over. */
+function busy() { if (S.lookEnd > S.now) handsOff(); S.lookEnd = 0; }
 /** My own action is centred; anyone else's comes from `pos` ([x, y, z]) or their player position. */
 function actor(e, sound, pos, o) {
   if (e.mine) emit(sound, o); else if (pos) emit(sound, { ...o, x: pos[0], z: pos[2] }); else atPlayer(e.by, sound, o);
@@ -951,7 +1312,7 @@ function whiz(e) {
   const along = (s.x - o[0]) * d[0] + (EYE - o[1]) * d[1] + (s.z - o[2]) * d[2];
   if (along < 3 || along > (e.len || 0) - 0.2) return;
   const cx = o[0] + d[0] * along, cy = o[1] + d[1] * along, cz = o[2] + d[2] * along, miss = Math.hypot(cx - s.x, cy - EYE, cz - s.z);
-  if (miss < WHIZ_R) emit('whiz', { x: cx, z: cz, vol: 1.15 - 0.5 * miss / WHIZ_R, rate: 0.9 + S.rnd() * 0.25 });
+  if (miss < WHIZ_R) emit('whiz', opt(1.15 - 0.5 * miss / WHIZ_R, 0.9 + S.rnd() * 0.25, cx, cz));
 }
 function strike(e) {
   const to = e.to; if (!to) return;
@@ -976,32 +1337,60 @@ function stinger() {
   S.verdictAt = 0; emit('go', { vol: 0.7, rate: 0.75, key: 'horn' });
   if (S.verdict !== 'draw') later(STING, S.verdict, NONE);
 }
+const SHOT_ID = {}; for (const id of Object.keys(WEAPONS)) SHOT_ID[id] = 'shot_' + id;
 const BOOMS = { nade: [1, 1], rocket: [0.95, 1.12], strike: [1.15, 0.86], turret: [0.6, 1.5] };   // [volume, pitch]
 
 const ON = {
   phase({ from, to }) {
-    if (to === 'countdown') { resetMatch(); S.musicWant = 'none'; return; }
+    if (to === 'countdown') { resetMatch(); setTimeout(settle, 0); S.musicWant = 'none'; return; }
     if (to === 'play') { S.musicWant = 'match'; if (from === 'countdown') { emit('go', NONE); Sound.say('go'); } return; }
     S.musicWant = 'menu';
     if (to === 'end') return;                 // the last tag still gets its confirm; the world rings out
-    S.pend.length = 0; if (S.E) hush(S.E, S.E.ac.currentTime);
+    for (let i = S.pend.length - 1; i >= 0; i--) unpend(i);
+    if (S.E) hush(S.E, S.E.ac.currentTime);
   },
   cfg() { applyCfg(); },
   pause({ on }) { const E = S.E; if (E) E.mix.world.gain.setTargetAtTime(on && G.role === 'solo' ? 0 : 1, E.ac.currentTime, 0.03); },
   shot(e) {
-    const id = 'shot_' + e.w, w = WEAPONS[e.w]; if (!w) return;
-    if (!e.mine) { if (e.o) emit(id, { x: e.o[0], z: e.o[2], rate: 0.95 + S.rnd() * 0.1, key: id + e.by, grp: id + '@', prio: 2 }); whiz(e); return; }
-    if (!emit(id, { rate: 0.97 + S.rnd() * 0.06 })) return;
-    const left = G.self && G.self.ammo ? G.self.ammo[e.w] : null;
-    if (left != null && left <= Math.max(1, w.mag * 0.2)) emit('dry', { vol: 0.5, rate: 1.25, key: 'low' });   // the magazine is running out
-    if (e.hit && e.hit.kind === 'turret') emit('hit', { vol: 0.7, rate: 0.7 });
+    const w = WEAPONS[e.w]; if (!w || w.melee) return;
+    const id = SHOT_ID[e.w];
+    if (!e.mine) {
+      if (e.o) { const o = opt(1, 0.95 + S.rnd() * 0.1, e.o[0], e.o[2]), n = shotNames(e.by, id); o.key = n[0]; o.grp = n[1]; o.prio = 2; emit(id, o); }
+      whiz(e); return;
+    }
+    if (!emit(id, opt(1, 0.97 + S.rnd() * 0.06))) return;
+    busy();
+    const left = G.self && G.self.ammo ? G.self.ammo[e.w] : null, fam = HANDS[w.fam], bolt = BOLT[e.w];
+    if (left != null && left <= Math.max(1, w.mag * 0.2)) { const o = opt(0.5, 1.25 * fam.dry); o.key = 'low'; emit('dry', o); }   // the magazine is running out
+    if (bolt && left !== 0) { const o = opt(1, bolt[1]); o.grp = 'hands'; o.poly = 1; later(bolt[0], 'bolt', o); }
+    if (e.hit && e.hit.kind === 'turret') emit('hit', opt(0.7, 0.7));
   },
+  /** The blade: the cut, then what became of it. A heavy one of mine is told at the press and lands `wind` s later. */
+  swing(e) {
+    const wind = e.mine && e.heavy ? (e.wind != null ? e.wind : WIND) : 0, h = e.hit, what = h ? 'blade_hit' : 'blade_miss';
+    const vol = !h ? 1 : h.kind === 'player' || h.kind === 'turret' ? (e.heavy ? 1.1 : 0.85) : 0.55, rate = (e.heavy ? 0.82 : 1) * (h && h.kind !== 'player' ? 1.35 : 1);
+    if (e.mine) { busy(); emit(e.heavy ? 'blade_heavy' : 'blade_quick', opt(1, 0.96 + S.rnd() * 0.08)); later(wind + 0.06, what, opt(vol, rate)); return; }
+    const p = G.players.get(e.by); if (!p) return;
+    const o = opt(e.heavy ? 1.2 : 1, e.heavy ? 0.72 : 1, posX(p), posZ(p)); o.key = shotNames(e.by, 'blade')[0]; emit('blade_quick', o);
+    if (h) emit('blade_hit', opt(vol, rate, posX(p), posZ(p)));
+  },
+  inspect(e) { if (e && e.mine !== false) lookOver(S.now); },
+  /** Body, head, a shield that held, a shield I just broke: four different answers to a hit. */
   hitconfirm(e) {
     if (e.to != null && !G.players.has(e.to) && findTurret(e.to)) return;      // a turret: the shot already ticked
-    emit(e.head ? 'hit_head' : 'hit', NONE); if (e.kill) later(0.07, 'kill', NONE);
+    const soak = S.soakTo === e.to && S.now - S.soakAt < 0.05 ? S.soak : 0; S.soakTo = null;
+    emit(e.head ? 'hit_head' : soak === 1 ? 'hit_shield' : 'hit', opt(1, e.zone === 'legs' ? 0.88 : 1));
+    if (soak === 2) emit('hit_break', NONE);
+    if (e.kill) later(0.07, 'kill', NONE);
   },
   damage(e) {
-    if (!e.me) return;
+    if (!e.me) {
+      if (!e.mine || !(e.absorbed > 0)) return;
+      const p = G.players.get(e.to), t = S.trk.get(e.to), broke = !!p && !(p.shield > 0);
+      S.soakTo = e.to; S.soak = broke ? 2 : 1; S.soakAt = S.now;
+      if (broke && t) t.shield = 0;           // my own confirm says it: eachPlayer need not say it again
+      return;
+    }
     const s = G.self, soft = e.absorbed > 0 && (e.hp != null ? e.hp >= S.hp : !(e.amt > 0));
     if (e.absorbed > 0) S.shieldHit = S.now;
     if (e.hp != null) S.hp = e.hp;
@@ -1009,7 +1398,7 @@ const ON = {
       pan: s && e.fromYaw != null ? Math.sin(angDiff(e.fromYaw, s.yaw) * DEG) * 0.7 : 0 });
   },
   kill(e) {
-    if (e.me) { S.ringUntil = 0; emit('hurt', { vol: 1.25, rate: 0.62, key: 'down' }); emit('shield_break', { vol: 0.7, rate: 0.7, key: 'down2' }); return; }
+    if (e.me) { S.ringUntil = 0; handsOff(); emit('hurt', { vol: 1.25, rate: 0.62, key: 'down' }); emit('shield_break', { vol: 0.7, rate: 0.7, key: 'down2' }); return; }
     if (e.mine) later(0.07, 'kill', NONE);
     const p = G.players.get(e.to);
     if (p && p.boss) { emit('boom', { x: posX(p), z: posZ(p), vol: 1.15, rate: 0.72 }); later(0.35, 'level_up', { vol: 0.8, key: 'bossdown' }); return; }   // a boss goes down with a blast and a fanfare
@@ -1018,11 +1407,14 @@ const ON = {
   streak(e) { later(0.22, 'kill', { rate: 1.12 + Math.min(e.n || 2, 10) * 0.04, key: 'streak' }); if (e.line) Sound.say(e.line); },
   spawn(e) { if (G.phase !== 'play') return; if (e.me) emit('respawn', NONE); else emit('respawn', { x: e.x, z: e.z, vol: 0.6, prio: 1 }); },
   reload(e) {
-    const w = WEAPONS[e.w], dur = e.dur || (w ? w.reload : 1.7);
-    actor(e, 'reload', null, e.mine ? { dur } : { dur, vol: 0.7, prio: 1, key: 'reload' + e.by });
+    const w = WEAPONS[e.w], dur = e.dur || (w ? w.reload : 2), kind = w ? HANDS[w.fam].load : 'cell';
+    if (e.mine) { S.lookEnd = 0; handsOff(); hands('reload', dur, kind, 0, G.self && G.self.ammo && G.self.ammo[e.w] > 0); } else atPlayer(e.by, 'reload', { dur, kind, vol: 0.7, prio: 1, key: 'reload' + e.by });
   },
-  swap(e) { if (e.mine) emit('swap', NONE); },
-  dry() { emit('dry', NONE); },
+  swap(e) {
+    const w = WEAPONS[e.w]; if (!e.mine || !w) return;
+    S.lookEnd = 0; S.sight = 0; S.sightOf = w.id; handsOff(); hands(HANDS[w.fam].draw, e.draw > 0 ? e.draw : w.draw);
+  },
+  dry() { const w = G.self && WEAPONS[G.self.weapon]; busy(); emit('dry', opt(1, w ? HANDS[w.fam].dry : 1)); },
   gadget(e) {
     const g = e.g;
     if (g === 'shield') actor(e, 'shield_on', null, NONE);
@@ -1096,6 +1488,18 @@ function clocks() {
     else if (n === 60 && S.leftMax > 90) chirp(1.26, 1 / RISE);
     else if (n === 10 && S.leftMax > 20) chirp(1.5, 1 / RISE);
   }
+}
+/** Things the picture does without an event: the scope coming up, its second step, coming down; and a blaster that is
+ *  looked over. Only a real scope has glass to hear. */
+function sights(now) {
+  const s = G.self; if (!s) return;
+  const w = WEAPONS[s.weapon], lv = s.alive && w && w.scope ? s.zoomLv | 0 : 0;
+  if (s.weapon !== S.sightOf) { S.sightOf = s.weapon; S.sight = lv; }
+  if (lv !== S.sight) {
+    if (lv && !S.sight) busy();
+    emit(!lv ? 'scope_out' : S.sight ? 'scope_step' : 'scope_in', opt(1, S.sight > lv && lv ? 0.88 : 1)); S.sight = lv;
+  }
+  if (G.input && G.input.inspect) lookOver(now);
 }
 /** My footsteps follow the distance I cover; slower while aiming. Only in the yard: in AR my real feet do it. */
 function footsteps(dt) {
@@ -1181,10 +1585,10 @@ function labState() {
   const E = S.E, bank = {}; let voices = 0;
   if (E) { for (const id of Object.keys(E.bank)) bank[id] = { n: E.bank[id].length, rec: E.bank[id][0].rec, len: E.bank[id][0].len, gain: E.bank[id][0].gain }; }
   if (E) { const t = E.ac.currentTime; for (const s of E.strips) if (s.t1 > t && !s.fading) voices++; }
-  return { unlocked: !!E, state: E ? E.ac.state : 'none', hidden: S.hidden, baked: !!(E && E.baked), bank, voices,
+  return { unlocked: !!E, state: E ? E.ac.state : 'none', hidden: S.hidden, rebuilt: S.rebuilt, baked: !!(E && E.baked), bank, voices,
     started: E ? E.started : 0, stolen: E ? E.stolen : 0, dropped: E ? E.dropped : 0, decoding: S.decoding || S.decodeQ.length > 0,
     music: E && E.track ? { name: E.track.name, rec: E.track.rec, step: E.track.step } : null, musicWant: S.musicWant,
-    queue: S.vo.q.map((e) => e.line), pending: S.pend.length, ring: !!S.ring, stats: S.stats };
+    place: E ? E.place : '', queue: S.vo.q.map((e) => e.line), pending: S.pend.length, ring: !!S.ring, stats: S.stats };
 }
 
 export const Sound = {
@@ -1196,22 +1600,24 @@ export const Sound = {
     if (typeof window === 'undefined' || typeof document === 'undefined') return;
     for (const type of ['pointerup', 'touchend', 'click']) window.addEventListener(type, Sound.unlock, { passive: true, capture: true });
     document.addEventListener('visibilitychange', onVisibility);
+    for (const type of ['pagehide', 'pageshow', 'focus']) window.addEventListener(type, onVisibility);
+    try { navigator.audioSession.addEventListener('statechange', () => { S.nudgeAt = 0; }); } catch (e) { /* not an iPhone */ }
   },
   /** Create or resume the audio context. Must run inside a user gesture; safe to call on every one. */
   unlock() {
     if (S.dead || !ctor()) return;
     if (!S.E) { if (ms() - S.triedAt < BOOT_GAP) return; boot(); }
-    wake();
+    unstick(); wake();
   },
   update(dt, now) {
-    S.now = now; S.dt = dt;
+    S.now = now; S.dt = dt; watch();
     const E = live(); if (!E) return;
     const t = E.ac.currentTime;
     if (S.musicOn !== S.musicWant) { S.musicOn = S.musicWant; setMusic(E, S.musicWant, t + 0.02); }
     tickMusic(E, t + LOOKAHEAD, t);
     firePending(now); announce(E, now); clocks();
     if (S.verdictAt && now >= S.verdictAt) stinger();
-    if (G.phase === 'play' && !(G.paused && G.role === 'solo')) { footsteps(dt); vitals(now); G.players.forEach(eachPlayer); rememberTurrets(); }
+    if (G.phase === 'play' && !(G.paused && G.role === 'solo')) { sights(now); footsteps(dt); vitals(now); G.players.forEach(eachPlayer); rememberTurrets(); }
     ringing(E, now);
   },
   /** Play a sound id. opts: {x, z} world position in metres (omit for a centred sound), vol (1 = designed level), rate (pitch). */
@@ -1223,5 +1629,5 @@ export const Sound = {
   },
   /** 'menu' | 'match' | 'none'. Cross-fades; a recorded mus_<name> take replaces the generated bed. */
   music(name) { S.musicWant = MUSIC[name] ? name : 'none'; },
-  lab: { ids: SFX_IDS, defs: DEFS, music: MUSIC, ceiling: CLIP_TOP, render: renderDef, mix: renderMix, spatial, announcer: makeAnnouncer, state: labState, engine: () => S.E },
+  lab: { ids: SFX_IDS, defs: DEFS, music: MUSIC, ceiling: CLIP_TOP, ref: REF, hands: HANDS, tail: (kind) => tailOf(kind).tau * tailOf(kind).wet, render: renderDef, mix: renderMix, spatial, announcer: makeAnnouncer, state: labState, engine: () => S.E },
 };

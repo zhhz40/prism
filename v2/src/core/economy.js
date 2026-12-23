@@ -1,7 +1,7 @@
 // Prism Tag v2 — Economy (SPEC 12): cash, the shop, blaster upgrades, boosts, the daily reward, daily tasks and the
 // real-money products. Pure logic on a profile object: no DOM, no storage, no clock. Callers pass `now` (ms since
 // epoch) and save the profile afterwards (store.js: commit). READ-ONLY for module authors (ask for changes).
-import { WEAPONS, WEAPON_IDS, DEFAULT_SLOTS, SKINS, BEAMS, BOOSTS, BOOST_IDS, MARKS, XP, levelForXp } from './const.js';
+import { WEAPONS, WEAPON_IDS, GUN_IDS, BLADE, DEFAULT_SLOTS, SKINS, BEAMS, BOOSTS, BOOST_IDS, MARKS, XP, levelForXp } from './const.js';
 
 export const ECON_V = 1;
 export const START_CASH = 300;
@@ -17,8 +17,10 @@ export const FULL_SECS = 90;          // a match this long pays in full for play
 export const CASH = { played: 60, win: 100, tag: 15, assist: 8, head: 5, wave: 30, boss: 100, zone: 1, friends: 0.5, levelBase: 150, levelStep: 50, tasksBonus: 300 };
 /** Daily reward ladder: day 1..7 of a streak, then it starts over. Missing a day starts over too. */
 export const DAILY = [100, 150, 200, 250, 300, 400, 800];
-/** Blasters: [cash, level]. The two starters are free. */
-export const BLASTER_PRICE = { pulse: [0, 1], scatter: [0, 1], volt: [1200, 2], longshot: [3500, 4] };
+/** Blasters: [cash, level]. The three starters and the blade are free. */
+export const BLASTER_PRICE = { pulse: [0, 1], scatter: [0, 1], spark: [0, 1], edge: [0, 1], hush: [900, 1], buzz: [1100, 2], volt: [1200, 2],
+  trident: [1600, 2], brute: [1800, 3], wasp: [1900, 3], skylark: [2400, 3], torrent: [2800, 4], cyclone: [2900, 5], forge: [3200, 4],
+  longshot: [3500, 4], meridian: [4200, 6], monsoon: [5500, 7], cadence: [6500, 8] };
 
 /** Daily tasks. need/cash by tier (0 easy .. 2 hard). stat = what a finished match adds (see applyMatch). */
 export const TASKS = {
@@ -56,7 +58,7 @@ export function packBonus(pr) {
 function build() {
   const out = [];
   for (const id of WEAPON_IDS) { const pr = BLASTER_PRICE[id] || [0, 1]; out.push({ id: 'b:' + id, kind: 'blaster', ref: id, name: WEAPONS[id].name, price: pr[0], lvl: pr[1] }); }
-  for (const id of WEAPON_IDS) for (let mk = 2; mk < MARKS.length; mk++) out.push({ id: 'm:' + id + ':' + mk, kind: 'mark', ref: id, mk, name: WEAPONS[id].name + ' ' + MARKS[mk].name, price: MARKS[mk].price, lvl: MARKS[mk].lvl });
+  for (const id of GUN_IDS) for (let mk = 2; mk < MARKS.length; mk++) out.push({ id: 'm:' + id + ':' + mk, kind: 'mark', ref: id, mk, name: WEAPONS[id].name + ' ' + MARKS[mk].name, price: MARKS[mk].price, lvl: MARKS[mk].lvl });
   for (const s of SKINS) out.push({ id: 'f:' + s.id, kind: 'finish', ref: s.id, name: s.name, price: s.price || 0, lvl: 1 });
   for (const b of BEAMS) out.push({ id: 't:' + b.id, kind: 'beam', ref: b.id, name: b.name, price: b.price || 0, lvl: 1 });
   for (const id of BOOST_IDS) out.push({ id: 'x:' + id, kind: 'boost', ref: id, name: BOOSTS[id].name, price: BOOSTS[id].price, lvl: 1, many: true });
@@ -66,6 +68,8 @@ export const ITEMS = build();
 const BY_ID = {}; for (const it of ITEMS) BY_ID[it.id] = it;
 const has = (o, k) => !!o && typeof k === 'string' && Object.prototype.hasOwnProperty.call(o, k);   // ids are strings: ['pulse'] is not 'pulse'
 export const item = (id) => (has(BY_ID, id) ? BY_ID[id] : null);
+/** The quality step of an item, 1..5, by what it costs (the line under it: tokens.css .q-1 to .q-5). */
+export const bandOf = (id) => { const p = (item(id) || { price: 0 }).price; return p <= 0 ? 1 : p <= 1500 ? 2 : p <= 4000 ? 3 : p <= 9000 ? 4 : 5; };
 export const itemsOf = (kind) => ITEMS.filter((it) => it.kind === kind);
 
 // ---------------------------------------------------------------- helpers
@@ -94,10 +98,10 @@ export function owns(p, id) {
   return has(p.own, id) && p.own[id] === true;
 }
 export const stock = (p, boostId) => int(p && p.boosts && has(p.boosts, boostId) ? p.boosts[boostId] : 0);
-/** Is this item in use: a blaster in a slot, the finish or beam worn, a boost armed for the next match. */
+/** Is this item in use: a blaster in a slot (the blade always is: everyone carries it), the finish or beam worn, a boost armed for the next match. */
 export function equipped(p, id) {
   const it = item(id); if (!it || !p) return false;
-  if (it.kind === 'blaster') return Array.isArray(p.slots) && p.slots.indexOf(it.ref) >= 0;
+  if (it.kind === 'blaster') return it.ref === BLADE || (Array.isArray(p.slots) && p.slots.indexOf(it.ref) >= 0);
   if (it.kind === 'finish') return p.skin === it.ref;
   if (it.kind === 'beam') return (p.beam || 'stock') === it.ref;
   if (it.kind === 'boost') return Array.isArray(p.use) && p.use.indexOf(it.ref) >= 0;
@@ -117,7 +121,7 @@ export function upgradeProfile(p) {
   if (fresh) for (const w of s) if (item('b:' + w)) own['b:' + w] = true;   // ...and the blasters it carried
   p.own = own;
   const marks = {};
-  for (const id of WEAPON_IDS) { const m = p.marks && has(p.marks, id) ? p.marks[id] : 1; if ((m === 2 || m === 3) && own['b:' + id]) marks[id] = m; }
+  for (const id of GUN_IDS) { const m = p.marks && has(p.marks, id) ? p.marks[id] : 1; if ((m === 2 || m === 3) && own['b:' + id]) marks[id] = m; }
   p.marks = marks;
   const boosts = {};
   for (const id of BOOST_IDS) { const n = Math.min(MAX_STOCK, int(p.boosts && has(p.boosts, id) ? p.boosts[id] : 0)); if (n) boosts[id] = n; }
@@ -127,8 +131,9 @@ export function upgradeProfile(p) {
   p.use = use;
   if (!(typeof p.skin === 'string' && own['f:' + p.skin])) p.skin = SKINS[0].id;
   if (!(typeof p.beam === 'string' && own['t:' + p.beam])) p.beam = BEAMS[0].id;
-  if (!(s.length === 2 && s[0] !== s[1] && own['b:' + s[0]] && own['b:' + s[1]])) {
-    const mine = WEAPON_IDS.filter((id) => own['b:' + id]), a = own['b:' + s[0]] ? s[0] : mine[0], b = own['b:' + s[1]] && s[1] !== a ? s[1] : mine.find((id) => id !== a);
+  const mine = GUN_IDS.filter((id) => own['b:' + id]), fits = (id) => mine.includes(id);          // the blade is never in a slot
+  if (!(s.length === 2 && s[0] !== s[1] && fits(s[0]) && fits(s[1]))) {
+    const a = fits(s[0]) ? s[0] : mine.find((id) => id !== s[1]), b = fits(s[1]) && s[1] !== a ? s[1] : mine.find((id) => id !== a);
     p.slots = a && b ? [a, b] : DEFAULT_SLOTS.slice();
   } else p.slots = s;
   const perks = {};
@@ -197,9 +202,10 @@ export function equip(p, id) {
   if (it.kind === 'finish') p.skin = it.ref; else if (it.kind === 'beam') p.beam = it.ref; else return { ok: false, why: 'kind', item: it };
   return { ok: true, item: it };
 }
-/** Put an owned blaster in slot 0 or 1. Picking the blaster of the other slot swaps the two. */
+/** Put an owned blaster in slot 0 or 1 (the blade has its own place: 'kind'). Picking the blaster of the other slot swaps the two. */
 export function setSlot(p, i, weaponId) {
   if (!p || (i !== 0 && i !== 1) || typeof weaponId !== 'string' || !item('b:' + weaponId)) return { ok: false, why: 'unknown' };
+  if (!GUN_IDS.includes(weaponId)) return { ok: false, why: 'kind' };
   if (!owns(p, 'b:' + weaponId)) return { ok: false, why: 'locked' };
   const s = Array.isArray(p.slots) && p.slots.length === 2 ? p.slots.slice() : DEFAULT_SLOTS.slice();
   if (s[i] === weaponId) return { ok: true, slots: s, same: true };

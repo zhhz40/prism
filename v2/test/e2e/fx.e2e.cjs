@@ -165,6 +165,26 @@ async function sampleAllocations(page, run) {
     check('Fx.clear() empties the pools and hides the meshes and the light', flow.clear);
     check('phase -> countdown clears the previous match', flow.phase);
 
+    // --- the armoury (SPEC 14.10): every blaster has a beam, the quiet ones next to none; spent cells; the blade --------
+    const arm = await ev(() => {
+      const { Fx, G, C, bus, tick, reset, place, addPlayer, fire } = window.__fx, S = Fx._debug.S, out = { light: {}, bad: [] }, q0 = S.q;
+      const ink = () => { const a = S.buf.array; let sum = 0; for (let i = 0; i < S.count; i++) sum += Math.min(1, a[i * 20 + 8]) * Math.min(4, a[i * 20 + 9]) * a[i * 20 + 19] * (a[i * 20 + 16] + a[i * 20 + 17] + a[i * 20 + 18]); return sum; };
+      for (const w of C.WEAPON_IDS) { if (C.WEAPONS[w].melee) continue; reset(); place(-28, -6, 90, 0); addPlayer('a', -20, -2, 270, 1); fire('a', w, 270, 0); tick(0.016); const v = ink(); out.light[w] = +v.toFixed(3); if (!(v > 0)) out.bad.push(w); tick(2); if (Fx.stats().tracers) out.bad.push(w + ' stays'); }
+      const cell = (q) => { reset(); place(0, 0, 0, 0); S.q = q; const g0 = Fx.stats().glow; Fx.casing(0.2, 1.4, -0.4, 1.3, 1.1, 0, { r: 1, g: 0.6, b: 0.2 }); tick(0.05); const n = Fx.stats().glow - g0; tick(0.8); const mid = Fx.stats().glow - g0; tick(0.8); return { n, mid, left: Fx.stats().glow }; };
+      out.cell = [cell(0), cell(1), cell(2)];
+      const wisp = (q) => { reset(); S.q = q; Fx.wisp(0, 1.4, -1, 1); tick(0.05); return Fx.stats().smoke; }; out.wisp = [wisp(1), wisp(2)];
+      S.q = q0;
+      const cut = (ar, tm, bot) => { reset({ ar }); place(0, 0, 0, 0); addPlayer('p', 0, -2, 180, tm); const p = G.players.get('p'); if (p && bot !== undefined) p.bot = bot; bus.emit('swing', { by: 'host', heavy: true, mine: true, hit: { kind: 'player', id: 'p', p: [0, 1.2, -1.8] } }); tick(0.02); return Fx.stats().glow; };
+      out.cutRange = cut(false, 1);
+      for (const junk of [null, {}, { hit: {} }, { hit: { kind: 'world', p: [NaN, 0, 0] } }]) bus.emit('swing', junk);
+      reset(); return out;
+    });
+    check('every blaster has a beam that shows and goes', arm.bad.length === 0, JSON.stringify(arm.bad));
+    check('the quiet blasters leave next to nothing in the air', Math.max(arm.light.hush, arm.light.wasp) < 0.2 * Math.min(arm.light.pulse, arm.light.forge, arm.light.spark), JSON.stringify(arm.light));
+    check('a spent cell: none on the lowest quality, one that falls and is gone in a second and a half above it', arm.cell[0].n === 0 && arm.cell[1].n === 1 && arm.cell[1].mid === 1 && arm.cell[1].left === 0 && arm.cell[2].n === 1 && arm.cell[2].left === 0, JSON.stringify(arm.cell));
+    check('vapour off a hot muzzle on the highest quality only', arm.wisp[0] === 0 && arm.wisp[1] === 1, JSON.stringify(arm.wisp));
+    check('a swing that lands on a drawn body throws sparks', arm.cutRange > 3, String(arm.cutRange));
+
     // --- event shapes: turret, drops, own events, junk ---------------------------------------------------------------
     const misc = await ev(() => {
       const { Fx, G, bus, tick, reset, place, addPlayer } = window.__fx, out = {};
@@ -323,7 +343,7 @@ async function sampleAllocations(page, run) {
         fire('host', 'pulse', 90, 25, { spread: 0 }); const d = C.WEAPONS.pulse.range, dir = [Math.cos(25 * Math.PI / 180), Math.sin(25 * Math.PI / 180)];
         const end = [-28 + dir[0] * d, C.EYE + dir[1] * d, -6];
         tick(0.1); const early = live(P.glow, null, end, 1.5) + live(P.smoke, null, end, 1.5);
-        tick(0.2); out.miss[ar ? 'ar' : 'range'] = { early, puff: live(P.glow, null, end, 1.5) + live(P.smoke, null, end, 1.5) };
+        tick(d / 220); out.miss[ar ? 'ar' : 'range'] = { early, puff: live(P.glow, null, end, 1.5) + live(P.smoke, null, end, 1.5) };
         tick(2); out.miss[ar ? 'ar' : 'range'].left = Fx.stats().glow + Fx.stats().smoke;
       }
       // 5. a drone going down: a flash, sparks, debris that bounces, smoke that hangs for a moment

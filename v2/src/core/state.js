@@ -1,6 +1,6 @@
 // The single client-side state object. Client writes players/self/ents/clock; Input writes input; Sensors writes pose.
 // Renderers, HUD and audio only READ it (and listen to bus events). See SPEC.md section 4 for every field.
-import { RULES, DEFAULT_SLOTS, WEAPONS, gunAt } from './const.js';
+import { BLADE, RULES, DEFAULT_SLOTS, WEAPONS, gunAt } from './const.js';
 import { markOf } from './economy.js';
 import { bus } from './bus.js';
 import { located } from './util.js';
@@ -24,7 +24,7 @@ export const G = {
   teamScore: { 1: 0, 2: 0 },
   lobby: { players: [], canStart: false, why: '' },
   result: null,
-  input: { mx: 0, mz: 0, lookX: 0, lookY: 0, aimX: 0, fire: false, ads: false, reload: false, swap: false, gadget: null, board: false, pause: false, touch: false, locked: false },
+  input: { mx: 0, mz: 0, lookX: 0, lookY: 0, aimX: 0, fire: false, ads: false, reload: false, swap: false, slot: null, zoom: false, inspect: false, gadget: null, board: false, pause: false, touch: false, locked: false },
   // The phone as a window (written by Sensors). yaw/pitch/roll: degrees, the pose of the camera picture ON SCREEN
   // (lag seconds old, so holograms stay glued to the video). heading: yaw when a compass vouches for it, else null.
   // camAspect: width / height of the camera picture as the player sees it. vision: 'off' | 'loading' | 'on' | 'failed'
@@ -33,12 +33,13 @@ export const G = {
   // moving: the player is walking (true/false, null = not known).
   // anchor: true = no usable GPS, the player is pinned at the arena origin.
   pose: { ok: false, yaw: 0, pitch: 0, roll: 0, turn: null, fix: null, acc: 999, heading: null, camera: false, camAspect: 16 / 9, lag: 0,
-    vision: 'off', seen: null, box: null, dark: false, moving: null, anchor: true, err: '' },
+    vision: 'off', seen: null, box: null, dark: false, moving: null, steps: false, anchor: true, err: '' },
   net: { code: '', status: 'idle', ping: 0 },
   origin: null,           // {lat, lon} of the arena origin in AR matches
   cfg: null,              // settings (core/store DEFAULT_CFG)
   profile: null,
   paused: false,
+  tryOut: null,           // id of the blaster being tried on the range from the shop (Client.tryOut, SPEC 14.9), else null
   test: false,            // true when the page was opened with ?test=1
 };
 
@@ -54,7 +55,13 @@ export function resetSelf(slots, marks) {
     slots: s, weapon: s[0], ammo: { [s[0]]: gunAt(s[0], m0).mag, [s[1]]: gunAt(s[1], m1).mag },
     marks: { [s[0]]: m0, [s[1]]: m1 },         // upgrade mark (1-3) of each carried blaster: use gunOf(G.self) for its numbers
     boosts: [],                                 // boost ids in effect this match (SPEC 12.4)
+    blade: BLADE,                               // always carried, in the third place (never in `slots`); weapon === blade while it is out
+    lastGun: s[1],                              // what a plain swap goes back to
+    drawUntil: 0, drawDur: 0,                   // G.now when the blaster just drawn can fire, and how long its draw takes
+    zoomLv: 0,                                  // scope step in use: 0 not aiming, 1, 2 (only blasters with `zooms` have 2)
+    zoom: 1,                                    // magnification of the picture right now (1 at the hip, eased): read this, not WEAPONS[].zoom
     reloadUntil: 0, reloadDur: 0, nextFire: 0, lastShot: -9,
+    sprayX: 0, sprayY: 0,                       // where the phone aims: how far off the dot the next shot of a held trigger goes (degrees right / up)
     ads: 0, adsOn: false, spread: WEAPONS[s[0]].spreadHip, kickPitch: 0, kickYaw: 0,
     energy: RULES.energyStart, blindUntil: 0,
     lastDamageAt: -9, lastDamageYaw: 0, killedBy: null, lives: 0,

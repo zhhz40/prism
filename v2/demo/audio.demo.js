@@ -1,16 +1,16 @@
 // Sound lab: every synthesized id rendered offline and drawn as a spectrogram with its measured numbers, plus a board
 // to audition the live engine (tiles play, sliders are the cfg mixer, "Firefight" feeds fake bus events).
-//   node tools/shot.cjs demo/audio.demo.js --w 1600 --h 1100 --steps all,weapons,blasts,music,mix --touch 0
+//   node tools/shot.cjs demo/audio.demo.js --w 1600 --h 1100 --steps all,weapons,armoury,hands,blasts,music,mix --touch 0
 // test/e2e/audio.cjs drives window.__audioLab (measurements) and window.__audio (the live module) from this page.
 import { Sound } from '../src/audio/audio.js';
 import { bus } from '../src/core/bus.js';
 import { G, resetSelf, setPhase } from '../src/core/state.js';
 import { DEFAULT_CFG } from '../src/core/store.js';
-import { WEAPON_IDS, GADGETS } from '../src/core/const.js';
+import { WEAPONS, WEAPON_IDS, GADGETS } from '../src/core/const.js';
 import { dirFrom, makeRng } from '../src/core/util.js';
 import * as Arena from '../src/core/arena.js';
 
-const lab = Sound.lab, SR = 48000;
+const lab = Sound.lab, SR = 48000, GUNS = WEAPON_IDS.filter((id) => !WEAPONS[id].melee), FIRST = ['pulse', 'scatter', 'longshot', 'volt'];
 G.cfg = { ...DEFAULT_CFG }; G.profile = { cfg: G.cfg }; G.meId = 'me'; resetSelf();
 Sound.init({});
 
@@ -69,8 +69,9 @@ function analyze(buf, dur) {
     for (let i = 0; i < n; i++) { const v = d[i], a = Math.abs(v); if (!Number.isFinite(v)) nan++; if (a > peak) peak = a; if (i >= end && a > tail) tail = a; mono[i] += v / ch; }
   }
   let last = 0; for (let i = n - 1; i >= 0; i--) if (Math.abs(mono[i]) > peak * 0.01) { last = i; break; }
+  let top = 0; for (let i = 0; i < n; i++) if (Math.abs(mono[i]) > Math.abs(mono[top])) top = i;
   for (let i = 0; i <= last; i++) sum += mono[i] * mono[i];
-  return { ch, nan, peakDb: r1(dB(peak)), rmsDb: r1(dB(Math.sqrt(sum / (last + 1)))), t40: Math.round(last / sr * 1000) / 1000,
+  return { ch, nan, top: Math.round(top / sr * 1000) / 1000, peakDb: r1(dB(peak)), rmsDb: r1(dB(Math.sqrt(sum / (last + 1)))), t40: Math.round(last / sr * 1000) / 1000,
     tailDb: r1(dB(tail)), centroid: Math.round(centroid(mono, sr, 0, last + 1, 2)), attack: Math.round(centroid(mono, sr, 0, Math.round(sr * 0.03), 2)),
     magCentroid: Math.round(centroid(mono, sr, 0, last + 1, 1)), magAttack: Math.round(centroid(mono, sr, 0, Math.round(sr * 0.03), 1)),
     phoneDb: r1(dB(above(mono, sr, 300).peak)), mono };
@@ -87,6 +88,25 @@ async function measure(id, opts) {
   m.id = id; m.dur = dur; m.pk = d.pk; m.gain = d.g; m.peakAvgDb = r1(avg); m.peakMinDb = r1(Math.min(...peaks)); m.peakMaxDb = r1(Math.max(...peaks));
   m.suggest = Math.round(d.g * Math.pow(10, (d.pk - avg) / 20) * 1000) / 1000;
   cache.set(key, m); return m;
+}
+/** What the ear goes by, on a phone speaker: how the energy above 300 Hz is spread over eight bands (to 12 kHz) and five
+ *  stretches of time, in dB below the loudest patch (at most 36), so level plays no part. */
+const EDGES = [300, 480, 760, 1200, 1900, 3000, 4800, 7600, 12000], SLICES = [0, 0.02, 0.06, 0.14, 0.3, 0.7];
+function fingerprint(m) {
+  const mag = new Float32Array(N / 2), out = []; let top = 0;
+  for (let s = 0; s < SLICES.length - 1; s++) {
+    const a = Math.round(SLICES[s] * SR), b = Math.round(SLICES[s + 1] * SR), sum = new Float64Array(8);
+    for (let p = a; p < b; p += N / 4) { spectrum(m.mono, p, Math.min(b, p + N, m.mono.length), mag); for (let i = 1; i < N / 2; i++) { const f = i * SR / N, k = EDGES.findIndex((e) => f < e) - 1; if (k >= 0) sum[k] += mag[i] * mag[i]; } }
+    for (const v of sum) { out.push(v); top = Math.max(top, v); }
+  }
+  return out.map((v) => Math.max(-36, 10 * Math.log10(v / top + 1e-9)));
+}
+/** How far apart the reports are: for every pair the RMS difference of their fingerprints (dB), nearest first. */
+async function apart() {
+  const list = []; for (const id of GUNS) list.push([id, fingerprint(await measure('shot_' + id))]);
+  const out = [];
+  for (let i = 0; i < list.length; i++) for (let j = 0; j < i; j++) out.push([list[j][0], list[i][0], r1(Math.sqrt(list[i][1].reduce((q, v, k) => q + (v - list[j][1][k]) ** 2, 0) / 40))]);
+  return out.sort((a, b) => a[2] - b[2]);
 }
 function strip(m) { const o = { ...m }; delete o.mono; return o; }
 /** Output numbers of a mix render. `master` = master gain: `hotPct` counts samples inside the soft clipper's bend and
@@ -120,9 +140,24 @@ const scenarios = {
   // the very first thing a new mixer plays (the tap that unlocked the audio)
   first: (id) => (rig) => { rig.play(id, 0.002); },
 };
+/** Six blasters at once for 4 s as the game plays them: mine in the middle, five others 3 to 12 m away, everyone holding
+ *  the trigger. The highest number of voices sounding at one moment is noted on the rig. */
+const SIX = [['rapid', 'monsoon', ['volt', 'cyclone', 'buzz', 'wasp', 'forge']], ['heavy', 'cadence', ['torrent', 'brute', 'monsoon', 'scatter', 'skylark']], ['same', 'monsoon', ['monsoon', 'monsoon', 'monsoon', 'monsoon', 'monsoon']]];
+const AROUND = [[3, -1], [-5, -4], [2, -8], [-9, 5], [8, 9]];
+const six = (own, others) => (rig) => {
+  const shots = [];
+  [own, ...others].forEach((w, i) => { for (let t = 0.05 + i * 0.013; t < 4; t += Math.max(WEAPONS[w].gap, 0.05)) shots.push([t, w, i]); });
+  shots.sort((a, b) => a[0] - b[0]);
+  for (const [t, w, i] of shots) {
+    const id = 'shot_' + w; let most = 0;
+    if (!i) rig.play(id, T0 + t); else rig.play(id, T0 + t, { key: id + i, grp: id + '@', prio: 2 }, lab.spatial(0, 0, 0, AROUND[i - 1][0], AROUND[i - 1][1], lab.defs[id].ref || lab.ref, {}));
+    for (const s of rig.E.strips) if (s.t1 > T0 + t && !s.fading) most++;
+    rig.E.most = Math.max(rig.E.most || 0, most);
+  }
+};
 async function mixRun(seconds, fn, cfg) {
   let E = null; const c = { ...DEFAULT_CFG, ...cfg }, buf = await lab.mix(seconds, (rig) => { E = rig.E; fn(rig); }, c, SR);
-  return { ...mixStats(buf, c.vol * c.vol), started: E.started, stolen: E.stolen, dropped: E.dropped };
+  return { ...mixStats(buf, c.vol * c.vol), most: E.most || 0, started: E.started, stolen: E.stolen, dropped: E.dropped };
 }
 const LOUD = { vol: 1, sfx: 1, voice: 1, music: 1 };
 /** A steady quiet tone (`hz`) through the whole mixer from the first sample. A new limiter starts 12 dB down and takes
@@ -140,13 +175,14 @@ async function warmup(hz, sr) {
 }
 async function mixTests() {
   const out = {}, bed = (rig) => { rig.music('match', 0); rig.tick(4.8); firefight(rig); };
-  for (const w of WEAPON_IDS) {
+  for (const w of FIRST) {
     out['single_' + w] = await mixRun(2.5, scenarios.single('shot_' + w));
     out['managed_' + w] = await mixRun(2.5, scenarios.managed('shot_' + w));
     out['raw_' + w] = await mixRun(2.5, scenarios.raw('shot_' + w));
     out['raw_' + w + '_max'] = await mixRun(2.5, scenarios.raw('shot_' + w), LOUD);
   }
-  out.raw_all4_plus_boom_max = await mixRun(3.3, (rig) => { let i = 0; for (const w of WEAPON_IDS) for (let n = 0; n < 5; n++) rig.play('shot_' + w, T0 + (i++) * 0.004, { key: 'k' + i, grp: 'g' + i }); rig.play('boom', T0 + 0.01); }, LOUD);
+  out.raw_all4_plus_boom_max = await mixRun(3.3, (rig) => { let i = 0; for (const w of FIRST) for (let n = 0; n < 5; n++) rig.play('shot_' + w, T0 + (i++) * 0.004, { key: 'k' + i, grp: 'g' + i }); rig.play('boom', T0 + 0.01); }, LOUD);
+  for (const [name, own, others] of SIX) { out['six_' + name] = await mixRun(4.8, six(own, others)); out['six_' + name + '_max'] = await mixRun(4.8, six(own, others), LOUD); }
   out.firefight = await mixRun(4.8, bed);
   out.firefight_max = await mixRun(4.8, bed, LOUD);
   for (const id of ['ui_tap', 'beep', 'boom']) { out['first_' + id] = await mixRun(2.8, scenarios.first(id)); out['later_' + id] = await mixRun(2.8, scenarios.single(id)); }
@@ -184,7 +220,8 @@ function wav(freq, seconds, amp, sr = 22050) {
 const cap = { sp: null, l: 0, r: 0, rec: null };
 /** Tap the master output of the running engine with a ScriptProcessor (gapless, unlike an analyser poll). */
 function tap() {
-  const E = lab.engine(); if (!E || cap.sp) return !!cap.sp;
+  const E = lab.engine(); if (!E) return false;
+  if (cap.sp && cap.sp.context === E.ac) return true;                // a rebuilt engine (a phone call) needs a new tap
   cap.sp = E.ac.createScriptProcessor(1024, 2, 2);
   cap.sp.onaudioprocess = (ev) => {
     const L = ev.inputBuffer.getChannelData(0), R = ev.inputBuffer.getChannelData(1); let l = 0, r = 0;
@@ -242,7 +279,7 @@ async function run(seconds, drive) {
 window.__audioLab = {
   run, warmup, measure: async (id, opts) => strip(await measure(id, opts)),
   measureAll: async () => { const out = []; for (const id of lab.ids) out.push(strip(await measure(id))); return out; },
-  mixTests, musicTest: async (name, seconds) => strip(await musicTest(name, seconds)), wav, recStart, recStop, bankPeaks,
+  mixTests, apart, musicTest: async (name, seconds) => strip(await musicTest(name, seconds)), wav, recStart, recStop, bankPeaks,
   mixGains: () => { const m = lab.engine().mix, o = {}; for (const key of ['master', 'sfx', 'voice', 'music', 'duck', 'world']) o[key] = Math.round(m[key].gain.value * 1e4) / 1e4; o.muffle = Math.round(m.muffle.frequency.value); return o; },
 };
 window.__audio = { Sound, bus, G, setPhase, Arena };
@@ -381,6 +418,8 @@ const WEAPONS4 = ['shot_pulse', 'shot_scatter', 'shot_longshot', 'shot_volt'];
 const BLASTS = ['boom', 'flash', 'rocket', 'strike_siren', 'strike_fall', 'shield_on', 'shield_break', 'drop', 'respawn'];
 window.__step = async (name) => {
   if (name === 'weapons') await grid(WEAPONS4, 760, 330, true);
+  else if (name === 'armoury') await grid([...GUNS.map((id) => 'shot_' + id), 'blade_quick', 'blade_heavy', 'blade_hit'], 290, 170);
+  else if (name === 'hands') await grid(['reload', 'bolt', 'swap', 'draw_side', 'draw_sniper', 'draw_shotgun', 'draw_heavy', 'draw_blade', 'scope_in', 'scope_step', 'scope_out', 'inspect', 'hit', 'hit_head', 'hit_shield', 'hit_break'], 290, 170);
   else if (name === 'blasts') await grid(BLASTS, 500, 230);
   else if (name === 'music') await showMusic();
   else if (name === 'mix') await showMix();

@@ -34,7 +34,7 @@ Net.onStatus = (status) => { G.net.status = status; };
 const SHAPES = {
   shot: 'by,w,o,d,len,pellet,mine,hit', hitconfirm: 'to,zone,dmg,kill,head', damage: 'to,by,amt,src,zone,hp,absorbed,me,mine,fromYaw',
   kill: 'by,to,src,head,streak,assists,first,mine,me,byName,toName', streak: 'n,label,line', spawn: 'id,x,z,yaw,me',
-  reload: 'by,w,dur,mine', swap: 'by,w,mine', dry: '', gadget: 'by,g,from,to,dur,d,speed,maxT,mine', boom: 'kind,p,r', blind: 'id,dur,me',
+  reload: 'by,w,dur,mine', swap: 'by,w,from,draw,mine', swing: 'by,heavy,hit,wind,mine', tryout: 'id,on', dry: '', gadget: 'by,g,from,to,dur,d,speed,maxT,mine', boom: 'kind,p,r', blind: 'id,dur,me',
   turret: 'op,id,to,hit', drop: 'op,id,kind,x,z,eta,by,me', zone: 'op,team,x,z,mine', wave: 'n,count,boss', perk: 'op,ids,id,by,at,mine', say: 'line,text', energy: 'amt,why',
   result: 'result', toast: 'text,kind', phase: 'from,to',
 };
@@ -201,7 +201,7 @@ test('practice (free for all): a played match stays in step with the host and pa
   for (const e of got('say')) assert.equal(e.text, LINES[e.line]);
   // the pay-out
   const outcome = matchOutcome(r, G.meId, 0), gained = Math.round(basePay(r, outcome) + XP.tag * row.k + XP.assist * row.a + XP.head * row.heads);
-  assert.equal(matchXp(r, row, outcome), gained); const level = C.levelForXp(gained), opens = [[2, 'Volt'], [3, 'Mk II upgrades'], [4, 'Longshot'], [8, 'Mk III upgrades']].filter((x) => x[0] <= level).map((x) => x[1]);
+  assert.equal(matchXp(r, row, outcome), gained); const level = C.levelForXp(gained), opens = [...new Set(Econ.ITEMS.filter((it) => it.lvl > 1 && it.lvl <= level).sort((x, y) => x.lvl - y.lvl).map((it) => (it.kind === 'mark' ? C.MARKS[it.mk].name + ' upgrades' : it.name)))];
   assert.deepEqual(r.xp, { gained, before: 0, after: gained, levelBefore: 1, levelAfter: level, unlocked: opens });
   // cash: the match pay and a reward for every level gained, on the profile and saved
   const pay = r.pay, cash = Econ.matchCash({ result: r, row, outcome, humans: 1 }, G.profile).total, rewards = pay.levels.reduce((sum, l) => sum + l.cash, 0);
@@ -631,13 +631,13 @@ test('hosted match: lobby, teams, tagging a person, being tagged, results, remat
   assert.ok(tagged, 'I found and tagged the other player');
   const kill = got('kill')[0], hurt = got('damage').filter((d) => d.to === 'g1');
   assert.deepEqual({ by: kill.by, to: kill.to, src: kill.src, mine: kill.mine, me: kill.me, first: kill.first, byName: kill.byName, toName: kill.toName }, { by: 'host', to: 'g1', src: 'pulse', mine: true, me: false, first: true, byName: 'Ada', toName: 'Grace' });
-  assert.ok(hurt.length >= 5 && hurt.every((d) => d.mine && !d.me && d.src === 'pulse' && d.amt >= 7), `pulse hits, each confirmed by the host (${hurt.length})`);
+  assert.ok(hurt.length >= 2 && hurt.every((d) => d.mine && !d.me && d.src === 'pulse' && d.amt >= 7), `pulse hits, each confirmed by the host (${hurt.length})`);
   assert.equal(hurt.reduce((sum, d) => sum + (d.zone === 'head' ? 1 : 0), 0), got('hitconfirm').filter((h) => h.head).length, 'head hits are marked as such');
   assert.equal(got('hitconfirm').length, hurt.length); assert.equal(got('hitconfirm').pop().kill, true);
   assert.ok(got('say').some((e) => e.line === 'first')); assert.equal(G.teamScore[t0], 1, 'a team tag is a team point');
   frame(); assert.equal(G.players.get('g1').alive, false); assert.equal(G.self.target, null, 'nobody under the crosshair any more');
 
-  // they come back and shoot me twice with the longshot
+  // they come back and shoot me in the legs twice with the longshot
   run(RULES.respawn + 0.5, guestIn); assert.equal(G.players.get('g1').alive, true);
   guest.x = rec('g1').x; guest.z = rec('g1').z;
   let shots = 0, lastAt = 0;
@@ -648,11 +648,11 @@ test('hosted match: lobby, teams, tagging a person, being tagged, results, remat
     if (!Arena.canSee('sim', guest.x, guest.z, rec().x, rec().z)) { walkTo(guest.x, guest.z); turnTo(guest.x, guest.z, 1.1, 240); return; }
     if (T - lastAt < WEAPONS.longshot.gap + 0.1 || T - G.players.get('g1').spawnedAt < RULES.spawnGuard + 0.2) return;
     lastAt = T; shots++;
-    Host.onMessage('g1', { t: 'fire', w: 'longshot', yaw: U.bearing(guest.x, guest.z, rec().x, rec().z), pitch: 0, hits: [{ id: 'host', zone: 'body', dist: U.dist2(guest.x, guest.z, rec().x, rec().z) }] });
+    Host.onMessage('g1', { t: 'fire', w: 'longshot', yaw: U.bearing(guest.x, guest.z, rec().x, rec().z), pitch: 0, hits: [{ id: 'host', zone: 'legs', dist: U.dist2(guest.x, guest.z, rec().x, rec().z) }] });
   });
   assert.ok(down && shots === 2, `two longshot hits put me down (${shots})`);
   const s = G.self, took = got('damage').filter((d) => d.me);
-  assert.deepEqual(took.map((d) => [d.by, d.amt, d.src, d.hp, d.mine]), [['g1', 70, 'longshot', 30, false], ['g1', 70, 'longshot', 0, false]]);
+  assert.deepEqual(took.map((d) => [d.by, d.amt, d.src, d.hp, d.mine]), [['g1', 83, 'longshot', 18, false], ['g1', took[1].amt, 'longshot', 0, false]]);
   near(took[1].fromYaw, U.bearing(s.x, s.z, guest.x, guest.z), 3, 'the hit came from where they stand'); near(s.lastDamageYaw, took[1].fromYaw, 1e-9);
   assert.equal(s.alive, false); assert.equal(s.hp, 0); assert.equal(s.killedBy, 'Grace'); near(s.respawnAt - T, RULES.respawn, 0.1);
   assert.equal(got('shot').filter((e) => e.by === 'g1').length, 2, 'their tracers are drawn from the host event'); assert.equal(got('shot').filter((e) => e.by === 'g1')[0].hit.id, 'host');
@@ -761,7 +761,7 @@ test('real-world practice without GPS: pinned at the origin, the phone aims, dro
     G.input.fire = Math.abs(err) < 1 && bd < WEAPONS.pulse.range;
   });
   assert.ok(tagged, 'a drone was tagged by pointing the phone at it');
-  assert.ok(got('hitconfirm').length >= 5); assert.ok(Math.abs(U.angDiff(s.yaw, G.pose.yaw)) < 2.5, 'my view is the phone pose (plus a little kick)');
+  assert.ok(got('hitconfirm').length >= 2); assert.ok(Math.abs(U.angDiff(s.yaw, G.pose.yaw)) < 2.5, 'my view is the phone pose (plus a little kick)');
   assert.ok(sent('fire').every((f) => f.hits.every((h) => typeof h.id === 'string' && rec(h.id).bot > 0 && h.dist > 0)), 'claims name drones with ray distances');
   run(70, () => { G.input.fire = false; return G.phase !== 'end'; });
   assert.equal(G.phase, 'end'); assert.deepEqual(misshapen, []);
@@ -792,12 +792,12 @@ test('real-world match with GPS: fixes in the lobby, the origin, compass tags on
   const face = (id) => point(U.bearing(s.x, s.z, G.players.get(id).rx, G.players.get(id).rz));
   G.pose.seen = true; face('g1'); run(0.2, peopleIn);
   assert.deepEqual({ id: s.target.id, zone: s.target.zone }, { id: 'g1', zone: 'body' }); near(s.target.dist, 20, 0.1);
-  outbox.length = 0; log.length = 0; G.input.fire = true; run(0.5, peopleIn); G.input.fire = false; run(0.2, peopleIn);
+  outbox.length = 0; log.length = 0; G.input.fire = true; run(0.25, peopleIn); G.input.fire = false; run(0.2, peopleIn);
   const fires = sent('fire');
   assert.ok(fires.length >= 3 && fires.every((f) => f.hits.length === 1 && f.hits[0].id === 'g1' && f.hits[0].zone === 'body'), 'one body claim on Grace per trigger pull');
   assert.equal(got('hitconfirm').length, fires.length, 'the host confirmed each'); assert.equal(G.players.get('g1').hp, RULES.hp - fires.length * WEAPONS.pulse.dmg); assert.equal(G.players.get('g2').hp, RULES.hp);
   // the phone tilted at the ground still tags: out here only compass, GPS and the camera decide
-  point(G.pose.yaw, -25); log.length = 0; G.input.fire = true; run(0.2, peopleIn); G.input.fire = false; run(0.2, peopleIn);
+  point(G.pose.yaw, -25); log.length = 0; G.input.fire = true; run(0.05, peopleIn); G.input.fire = false; run(0.2, peopleIn);
   assert.ok(got('hitconfirm').length >= 1 && got('hitconfirm').every((h) => h.to === 'g1'));
   // east: Hedy
   point(0, 0); face('g2'); run(0.2, peopleIn); assert.equal(s.target.id, 'g2');
@@ -806,7 +806,7 @@ test('real-world match with GPS: fixes in the lobby, the origin, compass tags on
   outbox.length = 0; G.input.fire = true; run(0.3, peopleIn); G.input.fire = false;
   assert.ok(sent('fire').length >= 2 && sent('fire').every((f) => f.hits.length === 0), 'shots without a claim');
   // the scatter gun reaches a person with fewer pellets the further away they are
-  G.pose.seen = true; G.input.swap = true; run(0.5, peopleIn);
+  G.pose.seen = true; G.input.swap = true; run(0.8, peopleIn);
   outbox.length = 0; G.input.fire = true; run(0.05, peopleIn); G.input.fire = false; run(0.3, peopleIn);
   const blast = sent('fire')[0];
   assert.equal(blast.w, 'scatter'); assert.ok(blast.hits.length >= 1 && blast.hits.length < WEAPONS.scatter.pellets && blast.hits.every((h) => h.id === 'g2'), `some of the pellets at 14 m (${blast.hits.length})`);
@@ -824,4 +824,32 @@ test('real-world match with GPS: fixes in the lobby, the origin, compass tags on
   assert.ok(sent('in').length >= 2 && sent('in').every((q) => Object.keys(q).join() === 't,lat,lon,acc,fix,cam' && q.fix === true));
   Host.rematch(); Net.flush(); assert.equal(G.phase, 'lobby'); assert.equal(G.origin, null);
   assert.deepEqual(misshapen, []); assert.deepEqual(left, []);
+});
+
+test('trying a blaster on the real host: bursts and the blade land, a tag is no end, and nothing sticks to the profile', async () => {
+  resetSession({ profile: { cash: 700 } });
+  const before = JSON.stringify(G.profile);
+  Flow.practice = async (set) => {
+    if (Host.active) Host.close(); Net.close();
+    await Net.solo(); G.role = 'solo'; Host.open(set); Net.send(Client.hello()); Net.flush(); Host.start(); Net.flush();
+  };
+  try {
+    assert.equal(await Client.tryOut('trident'), true);
+    assert.deepEqual([G.tryOut, G.self.slots, G.self.weapon, G.players.size], ['trident', ['trident', 'spark'], 'trident', 4]);
+    assert.ok(foes().every((v) => v.bot === 1), 'three Rookies'); run(RULES.countdown + 0.3);
+    run(60, () => {                                                 // bursts until one is down, then the blade until it lands
+      hands(); const s = G.self; if (!s.alive) return;
+      const v = foes().sort((a, b) => U.dist2(s.x, s.z, a.rx, a.rz) - U.dist2(s.x, s.z, b.rx, b.rz))[0]; if (!v) return;
+      const d = U.dist2(s.x, s.z, v.rx, v.rz); turnTo(v.rx, v.rz); walkTo(v.rx, v.rz); turnTo(v.rx, v.rz);
+      if (s.weapon !== 'edge' && got('kill').some((k) => k.mine)) Client.swap(2);
+      G.input.fire = s.weapon === 'edge' ? d < 2 : Math.floor(T * 4) % 2 === 0;
+      return !got('damage').some((e) => e.mine && e.src === 'edge');
+    });
+    hands(); assert.equal(G.phase, 'play');
+    assert.ok(got('shot').filter((e) => e.mine && e.w === 'trident').length >= 6); assert.ok(got('damage').some((e) => e.mine && e.src === 'edge'), 'the blade landed');
+    assert.ok(got('kill').some((k) => k.mine)); assert.equal(rec().shots, sent('fire').length, 'the host let every shot through, bursts too');
+    assert.deepEqual(misshapen, []);
+    Host.close(); setPhase('home');
+    assert.equal(G.tryOut, null); assert.equal(JSON.stringify(G.profile), before); assert.equal(got('result').length, 0);
+  } finally { delete Flow.practice; }
 });

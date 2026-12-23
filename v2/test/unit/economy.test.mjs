@@ -6,7 +6,7 @@ import * as C from '../../src/core/const.js';
 import * as E from '../../src/core/economy.js';
 import { makeRng } from '../../src/core/util.js';
 
-const { WEAPON_IDS, BOOSTS, BOOST_IDS, SKINS, BEAMS, MARKS, DEFAULT_SLOTS, xpForLevel, levelForXp, XP } = C;
+const { WEAPON_IDS, GUN_IDS, BOOSTS, BOOST_IDS, SKINS, BEAMS, MARKS, DEFAULT_SLOTS, xpForLevel, levelForXp, XP } = C;
 const { CASH, DAILY, TASKS, TASK_IDS, TASKS_A_DAY, PRODUCTS, ITEMS, CASH_CAP, MAX_STOCK, MAX_ARMED, START_CASH } = E;
 
 // ------------------------------------------------------------------------------------------------ helpers
@@ -52,7 +52,7 @@ function assertSound(p, label = '') {
   assert.ok(typeof p.skin === 'string' && p.own['f:' + p.skin] === true, say('skin is owned'));
   assert.ok(typeof p.beam === 'string' && p.own['t:' + p.beam] === true, say('beam is owned'));
   assert.ok(Array.isArray(p.slots) && p.slots.length === 2, say('two slots'));
-  for (const w of p.slots) assert.ok(typeof w === 'string' && WEAPON_IDS.includes(w) && p.own['b:' + w] === true, say('slot holds an owned blaster id: ' + JSON.stringify(w)));
+  for (const w of p.slots) assert.ok(typeof w === 'string' && GUN_IDS.includes(w) && p.own['b:' + w] === true, say('slot holds an owned blaster id: ' + JSON.stringify(w)));
   assert.notEqual(p.slots[0], p.slots[1], say('two different blasters'));
   for (const k of Object.keys(p.perks)) { assert.ok(PRODUCTS.some((pr) => pr.once && pr.id === k), say('perk ' + k)); assert.equal(p.perks[k], true); }
   assert.ok(p.daily.day === '' || (typeof p.daily.day === 'string' && DAY_RE.test(p.daily.day)), say('daily.day'));
@@ -89,9 +89,9 @@ test('catalogue: every item has a unique id, a short name, a fair price and a le
     assert.ok(isInt(it.lvl) && it.lvl >= 1 && it.lvl <= 99, it.id + ' level');
     assert.equal(E.item(it.id), it);
   }
-  assert.equal(ITEMS.length, WEAPON_IDS.length * 3 + SKINS.length + BEAMS.length + BOOST_IDS.length);
+  assert.equal(ITEMS.length, WEAPON_IDS.length + GUN_IDS.length * 2 + SKINS.length + BEAMS.length + BOOST_IDS.length);
   assert.deepEqual(E.itemsOf('blaster').map((it) => it.ref), WEAPON_IDS);
-  assert.equal(E.itemsOf('mark').length, WEAPON_IDS.length * (MARKS.length - 2));
+  assert.equal(E.itemsOf('mark').length, GUN_IDS.length * (MARKS.length - 2));
   assert.equal(E.itemsOf('nothing').length, 0);
   for (const w of DEFAULT_SLOTS) assert.equal(E.item('b:' + w).price, 0, 'the starters are free');
   assert.deepEqual([E.item('b:volt').price, E.item('b:volt').lvl], [1200, 2]);
@@ -147,7 +147,7 @@ test('upgradeProfile: a new player', () => {
   const p = fresh();
   assertSound(p, 'new');
   assert.equal(p.cash, START_CASH);
-  assert.deepEqual(Object.keys(p.own).sort(), ['b:pulse', 'b:scatter', 'f:range', 'f:stock', 't:stock']);
+  assert.deepEqual(Object.keys(p.own).sort(), ['b:edge', 'b:pulse', 'b:scatter', 'b:spark', 'f:range', 'f:stock', 't:stock']);
   assert.deepEqual([p.marks, p.boosts, p.use, p.perks, p.codes, p.log], [{}, {}, [], {}, {}, []]);
   assert.deepEqual(p.daily, { day: '', streak: 0 });
   assert.deepEqual(p.tasks, { day: '', bonus: false, list: [] });
@@ -173,6 +173,39 @@ test('upgradeProfile: an old save keeps the finish it wore and the blasters it c
   E.upgradeProfile(again);
   assert.equal(again.skin, 'stock', 'a current save cannot wear what it does not own');
   assert.equal(again.own['f:prism'], undefined);
+});
+
+test('upgradeProfile: a save from before the armoury keeps everything it had, gains the Spark and the blade, and never carries the blade in a slot', () => {
+  const old = { econ: 1, pid: 'o', xp: 9000, cash: 4321, own: { 'b:volt': true, 'b:longshot': true, 'f:carbon': true, 't:ice': true }, marks: { volt: 3 }, boosts: { armor: 2 }, skin: 'carbon', beam: 'ice', slots: ['volt', 'longshot'] };
+  const p = E.upgradeProfile(clone(old));
+  assertSound(p, 'before the armoury');
+  assert.deepEqual([p.cash, p.slots, p.marks, p.boosts, p.skin, p.beam], [4321, ['volt', 'longshot'], { volt: 3 }, { armor: 2 }, 'carbon', 'ice']);
+  for (const id of ['b:volt', 'b:longshot', 'b:pulse', 'b:scatter', 'b:spark', 'b:edge', 'f:carbon', 't:ice']) assert.equal(p.own[id], true, id);
+  for (const [slots, want] of [[['edge', 'volt'], ['pulse', 'volt']], [['volt', 'edge'], ['volt', 'pulse']], [['edge', 'pulse'], ['scatter', 'pulse']], [['edge', 'edge'], ['pulse', 'scatter']], [['laser', 'longshot'], ['pulse', 'longshot']]])
+    assert.deepEqual(E.upgradeProfile({ ...clone(old), slots }).slots, want, 'repaired: ' + slots);
+  assert.deepEqual(E.setSlot(p, 0, 'edge'), { ok: false, why: 'kind' });
+  assert.deepEqual([p.slots, E.owns(p, 'b:edge'), E.equipped(p, 'b:edge')], [['volt', 'longshot'], true, true], 'always carried, never in a slot');
+});
+
+test('prices: the first new blaster comes after about two matches, then something new every few matches, and all of them within some weeks of playing', () => {
+  const p = fresh(), got = [];
+  let n = 0;
+  for (let day = 0; day < 30; day++) {
+    const now = at(2026, 12, 1) + day * 864e5;
+    E.claimDaily(p, now);
+    for (let i = 0; i < 4; i++) {                                  // four matches a day, two of them Last Stand, one in four won
+      const horde = i % 2 === 1; n++;
+      E.applyMatch(p, { result: { mode: horde ? 'horde' : 'ffa', secs: 240, waves: 4, bosses: 0 }, row: row({ k: horde ? 14 : 8, heads: 3, secs: 240 }), outcome: i === 0 ? 'win' : 'lose', humans: 1, used: [], now });
+      const next = E.itemsOf('blaster').filter((it) => it.price && E.canBuy(p, it.id).ok).sort((a, b) => a.price - b.price)[0];
+      if (next) { E.buy(p, next.id, now); got.push(n); }
+    }
+  }
+  assert.equal(got.length, E.itemsOf('blaster').filter((it) => it.price).length, 'all of them');
+  assert.ok(got[0] >= 1 && got[0] <= 3 && got[1] <= 6, 'the first: ' + got);
+  const gaps = got.slice(1).map((v, i) => v - got[i]);
+  assert.ok(Math.max(...gaps) <= 8 && gaps.slice(2).reduce((a, b) => a + b, 0) / (gaps.length - 2) >= 1.8 && got[got.length - 1] <= 70, 'the gaps: ' + gaps);
+  const order = E.itemsOf('blaster').filter((it) => it.price).sort((a, b) => a.price - b.price);
+  for (let i = 1; i < order.length; i++) assert.ok(order[i].lvl >= order[i - 1].lvl - 1, 'dearer ones ask for at least about the same level: ' + order[i].id);
 });
 
 test('upgradeProfile: idempotent, also through a save and load', () => {
@@ -242,7 +275,7 @@ test('upgradeProfile: a hostile save cannot smuggle items, marks, boosts or perk
     perks: JSON.parse('{"__proto__":{"double":true},"starter":"true","cash1":true}'),
     use: ['armor', 'hands', 'hands', 'xp2', ['hands']], skin: 'prism', beam: 'prism', slots: ['longshot', 'volt'] });
   assertSound(p, 'hostile');
-  assert.deepEqual(Object.keys(p.own).sort(), ['b:pulse', 'b:scatter', 'f:range', 'f:stock', 't:stock']);
+  assert.deepEqual(Object.keys(p.own).sort(), ['b:edge', 'b:pulse', 'b:scatter', 'b:spark', 'f:range', 'f:stock', 't:stock']);
   assert.deepEqual(p.marks, {}, 'no marks for blasters that are not owned, no mark 4, no "3"');
   assert.deepEqual(p.boosts, { hands: MAX_STOCK });
   assert.deepEqual(p.use, ['hands']);
@@ -254,7 +287,7 @@ test('upgradeProfile: a hostile save cannot smuggle items, marks, boosts or perk
 
 test('upgradeProfile: slots, boosts in use and tasks hold plain ids only (no look-alikes)', () => {
   let p = E.upgradeProfile({ econ: 1, slots: [['pulse'], 'pulse'] });
-  assert.deepEqual(p.slots, ['pulse', 'scatter'], 'an array that reads like an id is not an id');
+  assert.deepEqual(p.slots, ['scatter', 'pulse'], 'an array that reads like an id is not an id; the good one keeps its place');
   p = E.upgradeProfile({ econ: 1, slots: [['scatter'], ['pulse']] });
   assert.ok(p.slots.every((w) => typeof w === 'string') && p.slots[0] !== p.slots[1]);
   p = E.upgradeProfile({ econ: 1, boosts: { armor: 5 }, use: [['armor'], 'armor'] });

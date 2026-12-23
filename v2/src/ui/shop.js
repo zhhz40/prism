@@ -1,16 +1,21 @@
-// Prism Tag v2 — the shop (SPEC 12.5): Blasters (buy, upgrade, pick the two slots: the old loadout), Finishes, Beams,
-// Boosts and Cash (daily reward, today's tasks, real-money packs, redeem codes). One sheet, opened from the home screen.
+// Prism Tag v2 — the shop (SPEC 12.5, 14.12): Blasters (the loadout on top, cards by family, a page for each blaster:
+// buy, upgrade, equip, try it), Finishes, Beams, Boosts and Cash (daily reward, today's tasks, real-money packs, redeem
+// codes). One sheet, opened from the home screen and from the results.
 // The profile is only read and changed through core/economy.js; every change is followed by commit(G, why), and the
 // sheet repaints on the bus event 'econ'. Screens hands its DOM kit to init(), so the two files do not import in a circle.
 import { commit } from '../core/store.js';
-import { WEAPONS, WEAPON_IDS, SKINS, BEAMS, BOOSTS, MARKS, gunAt, levelForXp } from '../core/const.js';
+import { WEAPONS, WEAPON_IDS, BLADE, FAMS, SKINS, BEAMS, BOOSTS, MARKS, gunAt, levelForXp } from '../core/const.js';
 import {
-  item, itemsOf, owns, equipped, markOf, stock, canBuy, buy, equip, setSlot, arm, tasksFor, dailyState, claimDaily,
+  item, itemsOf, bandOf, owns, equipped, markOf, stock, canBuy, buy, equip, setSlot, arm, tasksFor, dailyState, claimDaily,
   DAILY, CASH, MAX_ARMED, MAX_STOCK,
 } from '../core/economy.js';
+import { GUN_ICON } from '../hud/gunicons.js';
+import { facts, compare, downsTable, traits } from './gunfacts.js';
+import { makePics } from './gunpic.js';
 
 let ctx = null, G = null, K = null;
-const S = { tab: 'blasters', m: null, body: null, note: null, noteT: 0, sheet: null, tabs: null, wallet: null, dot: null, counters: new Set(), asked: {}, econ: 0, busy: false, uid: 0, code: '' };
+const S = { tab: 'blasters', m: null, body: null, note: null, noteT: 0, sheet: null, tabs: null, wallet: null, dot: null, counters: new Set(), asked: {}, econ: 0, busy: false, uid: 0, code: '',
+  fam: '', slot: -1, page: '', at: 0, pics: null, pressed: null };      // slot: the place waiting for a blaster; page: the blaster whose page is open; at: how far its list was scrolled; pressed: the last control used
 
 const TABS = [['blasters', 'Blasters'], ['finishes', 'Finishes'], ['beams', 'Beams'], ['boosts', 'Boosts'], ['cash', 'Cash']];
 const NS = 'http://www.w3.org/2000/svg';
@@ -79,23 +84,9 @@ export function claimDailyNow() {
 }
 
 // ---------------------------------------------------------------- blaster drawings
-// Side-on stencil silhouettes, muzzle to the right, in a 124 x 42 box (even-odd fill, so inner shapes are cut-outs).
-// The last entry of each list is the glowing strip.
-const GUN_ART = {
-  pulse: ['M2 13L21 10.500h6v12h-6L8 28.500H2zM7 15.800l13-1.800v5.500L7 24.500z', 'M29 9h40l3 3v11.500H29z',
-    'M74 11.500h23l3 2.500v6.500l-26 1zM78 14.500h4v2.400h-4zM84.500 14.500h4v2.400h-4zM91 14.500h4v2.400h-4z', 'M101.500 14.600H114V18h-12.500z',
-    'M115.500 12.500h4l1.500 1.500v4.600l-1.500 1.500h-4z', 'M36.500 25H46l-3.500 12H34z', 'M51.500 25H63l-2.500 13.500h-8z', 'M31 5.500h7V8h-7zM40 7h26v1H40zM91 6.500h3.500v4H91z',
-    'M52 14h14v2.400H52z'],
-  scatter: ['M2 17l17-4h8v11.500h-7L7 32H2z', 'M29 11h28l2 2v11.500H29z', 'M61 9.500h52v5.700H61z', 'M114.500 8.200h5v8.300h-5z', 'M61 17h42v4.500H61z',
-    'M69 16.200h24v10.300H69zM72.500 18.600h2v5.600h-2zM77.500 18.600h2v5.600h-2zM82.500 18.600h2v5.600h-2zM87.500 18.600h2v5.600h-2z', 'M32 26h9.500l-4 11h-8z', 'M108.500 7h3v2.500h-3z',
-    'M34 14.500h16v2.400H34z'],
-  longshot: ['M2 13.500L19 11l8 1.500v9l-9 1-5 6.500H2zM7 16.500L17 15l-1 5-6 5H7z', 'M29 12h34l3 2.500V22H29z', 'M67.500 15H112v3H67.500z', 'M113.500 13h7v7h-7zM116 14.800h2v3.400h-2z',
-    'M29.500 2.600h6v7h-6zM36.500 3.800h23v4.800h-23zM60.500 2H69v8.400h-8.500zM45.500 1.200h5v2.600h-5zM40 8.600h3.500V12H40zM54 8.600h3.500V12H54z', 'M34.500 23.500H43l-3 11h-7.500z', 'M48 23.500h8.500v7H48z',
-    'M84 18.300h2.500l7 15.200H91zM84.500 18.300H82l-4 15.200h2.500z', 'M45 15.800h15v2.400H45z'],
-  volt: ['M9 12.500h23v3.300H13V27H9z', 'M33 9.800h38l3 2.700v11H33z', 'M75.500 12.300H97V21H75.500zM79 15.200h3v3h-3zM85 15.200h3v3h-3zM91 15.200h3v3h-3z', 'M98.500 14h6.500v5.300h-6.500z',
-    'M38.500 25h9L44 36.500h-8z', 'M54 25h9.500v15.500H54z', 'M79.500 22.300h6l-1 9.700h-5z', 'M40 5.300h5v3.200h-5zM64 6h4v2.500h-4z', 'M42 14h19v2.400H42z'],
-};
-const STYLE_WORD = { plain: 'Solid', stripes: 'Stripes', camo: 'Camo', weave: 'Weave', metal: 'Polished', glow: 'Glow lines', flow: 'Flowing', holo: 'Holo' };
+// Flat drawings for small places and for phones without 3D: the silhouette traced from the model (GUN_ICON). Everywhere
+// else the shop shows a picture of the real model (gunpic.js).
+const STYLE_WORD = { plain: 'Solid', stripes: 'Stripes', camo: 'Camo', weave: 'Weave', metal: 'Polished', glow: 'Glow lines', flow: 'Flowing', holo: 'Holo', fade: 'Fade', patina: 'Heat-tempered', contour: 'Map lines', circuit: 'Circuit', marble: 'Marble' };
 const mixHex = (a, b, t) => { const c = (s) => Math.round(((a >> s) & 255) * (1 - t) + ((b >> s) & 255) * t); return hex((c(16) << 16) | (c(8) << 8) | c(0)); };
 /** The paint of a finish as an SVG paint server (pattern or gradient), or null for one solid colour. */
 function finishPaint(s, pid) {
@@ -111,22 +102,26 @@ function finishPaint(s, pid) {
     case 'metal': return sv('linearGradient', lin(14, 42), [stop(0, acc), stop(0.24, body), stop(0.44, mixHex(s.body, s.accent, 0.85)), stop(0.56, body), stop(0.82, mixHex(s.body, 0x000000, 0.45)), stop(1, body)]);
     case 'flow': return sv('linearGradient', lin(34, 13, { spreadMethod: 'reflect' }), [stop(0, body), stop(0.42, body), stop(0.7, acc), stop(0.9, alt), stop(1, '#fff3c4')]);
     case 'holo': return sv('linearGradient', lin(124, 26), [stop(0, '#6ff0ff'), stop(0.2, '#b58bff'), stop(0.4, '#ff8ad8'), stop(0.6, '#ffe58a'), stop(0.8, '#8affc1'), stop(1, '#6ff0ff')]);
+    case 'fade': return sv('linearGradient', { id: pid, gradientUnits: 'objectBoundingBox', x1: 0, y1: 0, x2: 1, y2: 0.2 }, [stop(0.1, body), stop(0.9, alt)]);
+    case 'patina': return sv('linearGradient', lin(60, 18, { spreadMethod: 'repeat' }), [stop(0, body), stop(0.3, '#6a4a86'), stop(0.5, alt), stop(0.68, acc), stop(0.84, mixHex(s.body, 0x7fb0d8, 0.6)), stop(1, body)]);
+    case 'contour': return sv('pattern', { ...user, width: 22, height: 14 }, [rect(0, 0, 22, 14, body), ...['M0 4c5-4 9 3 14 0s6-2 8 0', 'M0 9c6-3 8 2 13 0s6-3 9 0', 'M4 14c2-3 7-3 9 0'].map((d) => sv('path', { d, fill: 'none', stroke: alt, 'stroke-width': 0.9 }))]);
+    case 'circuit': return sv('pattern', { ...user, width: 20, height: 14 }, [rect(0, 0, 20, 14, body), sv('path', { d: 'M0 3h7l3 3h10M4 14v-4h6l2 2M15 0v3', fill: 'none', stroke: alt, 'stroke-width': 1 }), sv('circle', { cx: 10, cy: 6, r: 1.3, fill: acc }), sv('circle', { cx: 4, cy: 10, r: 1.1, fill: acc })]);
+    case 'marble': return sv('pattern', { ...user, width: 34, height: 22 }, [rect(0, 0, 34, 22, body), sv('path', { d: 'M0 6c8 3 11-5 19-1s8 6 15 2M6 22c1-6 8-6 10-11', fill: 'none', stroke: alt, 'stroke-width': 0.9 }), sv('path', { d: 'M22 22c1-7 6-5 12-9', fill: 'none', stroke: acc, 'stroke-width': 0.7 })]);
     default: return null;
   }
 }
 /** A blaster silhouette. skinId paints it with that finish (body, accent, pattern); without one it is plain stencil ink. */
 export function gunArt(id, skinId, cls) {
-  const paths = GUN_ART[id] || GUN_ART.pulse, w = WEAPONS[id] || WEAPONS.pulse, s = skinId ? SKINS.find((x) => x.id === skinId) || null : null;
+  const w = WEAPONS[id] || WEAPONS.pulse, ic = GUN_ICON[w.id], s = skinId ? SKINS.find((x) => x.id === skinId) || null : null;
   const pid = 'shf' + (++S.uid), def = s ? finishPaint(s, pid) : null;
-  const art = sv('svg', { viewBox: '0 0 124 42', class: 'sc-gun' + (s ? ' sh-painted sh-st-' + s.style : '') + (cls ? ' ' + cls : ''), 'aria-hidden': 'true', focusable: 'false', preserveAspectRatio: cls ? 'xMidYMid meet' : 'xMinYMid meet' });
+  const art = sv('svg', { viewBox: '0 0 ' + ic.w + ' ' + ic.h, 'data-gun': w.id, class: 'sc-gun' + (s ? ' sh-painted sh-st-' + s.style : '') + (cls ? ' ' + cls : ''), 'aria-hidden': 'true', focusable: 'false', preserveAspectRatio: cls ? 'xMidYMid meet' : 'xMinYMid meet' });
   if (def) art.append(sv('defs', {}, [def]));
-  const fill = s ? (def ? 'url(#' + pid + ')' : hex(s.body)) : null, strip = s ? hex(s.accent) : hex(w.tint), glow = !!s && s.style === 'glow';
-  paths.forEach((d, i) => {
-    if (i === paths.length - 1) art.append(sv('path', { d, fill: strip, class: 'sc-gun-glow', style: glow ? 'filter:drop-shadow(0 0 1.6px ' + strip + ')' : null }));
-    else art.append(sv('path', { d, 'fill-rule': 'evenodd', fill, class: s ? 'sh-skin' : null, stroke: glow ? strip : null, style: glow ? 'filter:drop-shadow(0 0 1.2px ' + strip + ')' : null }));
-  });
+  const fill = s ? (def ? 'url(#' + pid + ')' : hex(s.body)) : null, glow = !!s && s.style === 'glow';
+  art.append(sv('path', { d: ic.d, 'fill-rule': 'evenodd', fill, class: s ? 'sh-skin' : null, stroke: glow ? hex(s.accent) : null }));
   return art;
 }
+/** The flat drawing gunpic.js puts in a place: plain while the real picture is on its way, painted when none will come. */
+const flatArt = (id, skin, plain) => gunArt(id, plain ? null : skin, 'sh-gunart');
 function beamArt(b, gunTint) {
   const cycle = b.tint === 'cycle', c = hex(typeof b.tint === 'number' ? b.tint : gunTint);
   const el = h('span', { class: 'sh-beam' + (cycle ? ' sh-beam-cycle' : ''), 'aria-hidden': 'true' }, h('i'), h('i'));
@@ -140,23 +135,6 @@ const BOOST_ICON = {
 };
 const boostIcon = (id) => sv('svg', { viewBox: '0 0 24 24', class: 'sc-ic sh-bicon', 'aria-hidden': 'true', focusable: 'false' }, [sv('path', { d: BOOST_ICON[id] || BOOST_ICON.armor })]);
 
-const GUN_MAX = (() => {
-  const m = { dmg: 1, rate: 1, mag: 1, reload: 99 };
-  for (const id of WEAPON_IDS) for (let mk = 1; mk < MARKS.length; mk++) {
-    const w = gunAt(id, mk);
-    m.dmg = Math.max(m.dmg, w.dmg * w.pellets); m.rate = Math.max(m.rate, 1 / w.gap); m.mag = Math.max(m.mag, w.mag); m.reload = Math.min(m.reload, w.reload);
-  }
-  return m;
-})();
-function gunStats(w) {
-  const curve = (v, max) => Math.max(0.06, Math.min(1, Math.pow(v / max, 0.62)));
-  return [
-    { k: 'Damage', v: curve(w.dmg * w.pellets, GUN_MAX.dmg), t: w.pellets > 1 ? n1(w.dmg) + ' × ' + w.pellets : n1(w.dmg) },
-    { k: 'Rate', v: curve(1 / w.gap, GUN_MAX.rate), t: Math.round(60 / w.gap) + ' / min' },
-    { k: 'Magazine', v: curve(w.mag, GUN_MAX.mag), t: String(w.mag) },
-    { k: 'Reload', v: curve(GUN_MAX.reload / w.reload, 1), t: w.reload + ' s' },
-  ];
-}
 const gunName = (id, mk) => (WEAPONS[id] ? WEAPONS[id].name : 'Blaster') + ' ' + MARKS[mk === 2 || mk === 3 ? mk : 1].name;
 const theName = (name) => (/^the /i.test(name) ? name : 'the ' + name);
 
@@ -191,7 +169,15 @@ function note(text, kind) {
   const n = S.note; if (!n) return;
   n.textContent = text || ''; n.className = 'sh-note sh-note-' + (kind || 'info') + (text ? ' sh-on' : '');
   clearTimeout(S.noteT);
+  // it must not lie on what was just used (the code field and its button, a buy button low on the sheet): then it goes to the top
+  n.classList.remove('sh-top');
+  if (text && dodge(n)) n.classList.add('sh-top');
   if (text) S.noteT = setTimeout(() => { if (S.note === n) n.classList.remove('sh-on'); }, 4200);
+}
+function dodge(n) {
+  const r = n.getBoundingClientRect(), used = S.pressed && S.pressed.isConnected ? S.pressed : null, key = S.pressed && S.pressed.getAttribute('data-k');
+  const same = !used && key && S.body ? [...S.body.querySelectorAll('[data-k]')].find((b) => b.getAttribute('data-k') === key) : null;      // painted anew since the tap
+  return (S.tab === 'blasters' && !!S.page) || [used || same, S.body && S.body.querySelector('.sh-redeem')].some((el) => { if (!el || el === S.body) return false; const q = el.getBoundingClientRect(); return q.width > 0 && q.bottom > r.top - 6 && q.top < r.bottom + 2 && q.right > r.left && q.left < r.right; });
 }
 function deny(btn, text) {
   K.sfx('ui_deny'); note(text, 'warn');
@@ -231,14 +217,35 @@ function sheet(o) {
   try { panel.querySelector('[data-autofocus]').focus({ preventScroll: true }); } catch (e) { /* not focusable */ }
 }
 
+/** Look closer: the blaster over the whole sheet, on the same stage as at home. One tap anywhere, or back, closes it. */
+function look(id, skin, mk, opener) {
+  closeSheet();
+  if (!S.m) return;
+  const box = S.m.box, veil = h('button', { type: 'button', class: 'sh-look ' + qOf('b:' + id), id: 'shopLookBig', 'data-snd': 'ui_back', 'aria-label': 'Back to the numbers' },
+    S.pics.el(id, skin, { mk, cls: 'sh-look-pic', view: 'stage' }), h('span', { class: 'sh-look-t' }, h('b', { text: gunName(id, mk) }), h('span', { text: WEAPONS[id].cls + ' · ' + WEAPONS[id].code }), qLine()));
+  veil.addEventListener('click', closeSheet);
+  const frozen = [...box.children];
+  for (const n of frozen) n.setAttribute('inert', '');
+  box.append(veil); S.pics.watch(veil);
+  S.sheet = { veil, frozen, key: opener.getAttribute('data-k') };
+  try { veil.focus({ preventScroll: true }); } catch (e) { /* not focusable */ }
+}
+
 // ---------------------------------------------------------------- buying and wearing
+/** The quality step of an item: its class on the box, the line itself (tokens.css .q-line). */
+const qOf = (id) => 'q-' + bandOf(id);
+const qLine = () => h('i', { class: 'q-line', 'aria-hidden': 'true' });
 function doBuy(it, btn) {
   const r = buy(prof(), it.id, Date.now());
   if (!r.ok) { deny(btn, lockWhy(r, it)); return; }
-  if (it.kind === 'boost') S.asked[it.id] = true;
+  // The first one of a kind (or the first after the last was used up) is on for the next match, a rematch included:
+  // whoever buys one between two matches wants it in the next. A boost kept off on purpose while in stock stays off.
+  let on = false;
+  if (it.kind === 'boost') { S.asked[it.id] = true; on = stock(prof(), it.ref) === 1 && !equipped(prof(), it.id) && arm(prof(), it.ref, true).ok; }
   K.sfx('ui_buy');
-  commit(G, 'buy');
-  const got = it.kind === 'mark' ? gunName(it.ref, it.mk) + ' is ready.' : it.kind === 'boost' ? it.name + ' bought. You have ' + stock(prof(), it.ref) + '.' : it.name + ' is yours.';
+  S.fresh = it.id;                                                       // its picture arrives (css .sh-new), once
+  commit(G, 'buy'); setTimeout(() => { S.fresh = ''; }, 0);
+  const got = it.kind === 'mark' ? gunName(it.ref, it.mk) + ' is ready.' : it.kind === 'boost' ? it.name + ' bought. ' + (on ? 'It is on for your next match.' : 'You have ' + stock(prof(), it.ref) + '.') : it.name + ' is yours.';
   note(got + ' ' + num(r.cash) + ' cash left.', 'good');
 }
 /** Buying asks once ("Buy Volt for 1,200?"). A boost only asks the first time: after that one tap buys one more. */
@@ -264,18 +271,9 @@ function carry(id, i) {
   const p = prof(), r = setSlot(p, i, id);
   if (!r.ok) { deny(null, 'Buy it first.'); return; }
   K.sfx('ui_tap'); commit(G, 'slot');
-  note(r.swapped ? 'The two blasters swapped slots.' : WEAPONS[id].name + ' is in slot ' + (i + 1) + '.', 'good');
+  if (r.same) note(WEAPONS[id].name + ' is already in slot ' + (i + 1) + '.');
+  else note(r.swapped ? 'The two blasters swapped slots.' : WEAPONS[id].name + ' is in slot ' + (i + 1) + '.', 'good');
 }
-function askSlot(id, btn) {
-  const p = prof();
-  K.sfx('ui_tap');
-  sheet({
-    title: 'Which slot for ' + theName(WEAPONS[id].name) + '?',
-    choices: [0, 1].map((i) => ({ label: 'Slot ' + (i + 1), sub: (i ? 'Swap to' : 'In hand') + ' · replaces ' + WEAPONS[p.slots[i]].name, id: 'shopSlot' + (i + 1), on: () => { closeSheet(); carry(id, i); } })),
-    opener: btn,
-  });
-}
-
 // ---------------------------------------------------------------- card parts
 /** The one button of a card. o: { k, on, lock (reason: the item cannot be bought yet), done (already in use) }. */
 function act(text, o) {
@@ -294,42 +292,106 @@ function buyAct(it, k, word) {
 function tile(it, art, sub) {
   const p = prof(), worn = equipped(p, it.id), mine = owns(p, it.id), k = it.id;
   const b = worn ? act('Equipped', { k, done: true }) : mine ? act('Equip', { k, on: () => wear(it) }) : buyAct(it, k);
-  return h('div', { class: 'sh-card sh-tile' + (worn ? ' sh-worn' : '') + (mine ? ' sh-mine' : ''), id: domId(it.id) },
-    h('div', { class: 'sh-art' }, art), h('b', { class: 'sh-card-n', text: it.name }),
+  return h('div', { class: 'sh-card sh-tile' + (worn ? ' sh-worn' : '') + (mine ? ' sh-mine ' : ' ') + qOf(it.id) + (S.fresh === it.id ? ' sh-new' : ''), id: domId(it.id) },
+    h('div', { class: 'sh-art' }, art), qLine(), h('b', { class: 'sh-card-n', text: it.name }),
     stateRow(sub, worn || mine ? (worn ? 'Equipped' : 'Owned') : cashAmount(it.price)), b);
 }
 
 // ---------------------------------------------------------------- tabs
-function gunColumn(id) {
-  const p = prof(), it = item('b:' + id), mk = markOf(p, id), w = gunAt(id, mk), mine = owns(p, it.id), at = mine ? p.slots.indexOf(id) : -1;
-  let state, btn;
-  if (!mine) { state = stateRow('Price', cashAmount(it.price)); btn = buyAct(it, it.id); }
-  else if (at >= 0) { state = stateRow(at ? 'Swap to' : 'In hand', 'Slot ' + (at + 1)); btn = act('Swap slots', { k: it.id, on: () => carry(id, 1 - at) }); }
-  else { state = stateRow('Not carried', 'Owned'); btn = act('Equip', { k: it.id, on: (b) => askSlot(id, b) }); }
-  const main = h('div', { class: 'sh-card sh-gcard' + (at >= 0 ? ' sh-worn' : '') + (mine ? ' sh-mine' : ''), id: domId(it.id) },
-    h('div', { class: 'sh-gtop' }, h('span', { class: 'sc-label', text: w.cls + ' · ' + w.range + ' m' }), at >= 0 ? h('em', { class: 'sh-slot sc-mono', text: 'Slot ' + (at + 1) }) : null),
-    gunArt(id, mine ? p.skin : null), h('b', { class: 'sh-card-n' }, w.name + ' ', h('em', { text: MARKS[mk].name })),
-    h('span', { class: 'sc-bars' }, gunStats(w).map((s) => {
-      const fill = h('i'); fill.style.width = (s.v * 100).toFixed(0) + '%';
-      return h('span', { class: 'sc-bar' }, h('span', { class: 'sc-bar-k', text: s.k }), h('span', { class: 'sc-bar-t' }, fill), h('span', { class: 'sc-bar-v sc-mono', text: s.t }));
-    })), state, btn);
-
-  const next = mk + 1 < MARKS.length ? mk + 1 : 0;
-  let strip;
-  if (!next) strip = h('div', { class: 'sh-up sh-up-max', id: domId('m:' + id + ':' + mk) }, h('b', { class: 'sh-up-t', text: MARKS[mk].name }), h('span', { class: 'sh-up-s', text: 'Fully upgraded' }));
-  else {
-    const up = item('m:' + id + ':' + next), b = gunAt(id, next), row = (k, a, z) => h('span', { class: 'sh-up-r' }, h('span', { text: k }), h('span', { class: 'sc-mono', text: a + ' → ' + z }));
-    strip = h('div', { class: 'sh-up', id: domId(up.id) },
-      h('div', { class: 'sh-state' }, h('b', { class: 'sh-up-t', text: MARKS[next].name + ' upgrade' }), cashAmount(up.price)),
-      h('span', { class: 'sh-up-rows' }, row('Damage', n1(w.dmg), n1(b.dmg)), row('Magazine', w.mag, b.mag), row('Reload', w.reload + ' s', b.reload + ' s')),
-      buyAct(up, up.id, 'Upgrade'));
-  }
-  return h('div', { class: 'sh-gun' }, main, strip);
+const LO_WORD = ['In hand', 'Second', 'Always carried'];
+/** The three places on top of the armoury. Tap 1 or 2, then a blaster you own: it goes there. */
+function loadout() {
+  const p = prof();
+  return h('div', { class: 'sh-lo', role: 'group', 'aria-label': 'Your loadout' }, [p.slots[0], p.slots[1], BLADE].map((id, i) => {
+    const wait = S.slot === i, b = h('button', { type: 'button', class: 'sh-lo-b' + (wait ? ' sh-wait' : ''), id: 'shopLo' + (i + 1), 'data-k': 'lo:' + i, 'data-snd': 'off', 'aria-pressed': i < 2 ? (wait ? 'true' : 'false') : null },
+      h('em', { class: 'sh-slot sc-mono', text: String(i + 1) }), S.pics.el(id, p.skin, { mk: markOf(p, id), cls: 'sh-lo-pic' }),
+      h('span', { class: 'sh-lo-t' }, h('b', { text: WEAPONS[id].name }), h('small', { text: wait ? 'Pick a blaster' : LO_WORD[i] })));
+    b.addEventListener('click', () => { K.sfx('ui_tap'); if (i === 2) { openPage(id); return; } S.slot = wait ? -1 : i; paintTab(); });
+    return b;
+  }));
 }
-const tabBlasters = () => [h('div', { class: 'sh-guns' }, WEAPON_IDS.map(gunColumn))];
+/** One blaster: picture, name, class, and the price, Owned, its slot or the level it opens at. Tap = its page. */
+function gunCard(id) {
+  const p = prof(), it = item('b:' + id), w = WEAPONS[id], mk = markOf(p, id), mine = owns(p, it.id), at = id === BLADE ? 2 : mine ? p.slots.indexOf(id) : -1, lvl = levelForXp(p.xp || 0) < it.lvl;
+  const say = mine ? h('b', { text: 'Owned' }) : lvl ? h('span', { class: 'sh-lvl' }, K.icon('lock'), 'Level ' + it.lvl) : cashAmount(it.price);
+  const b = h('button', { type: 'button', class: 'sh-card sh-gcard' + (at >= 0 ? ' sh-worn' : '') + (mine ? ' sh-mine ' : ' ') + qOf(it.id), id: domId(it.id), 'data-k': it.id, 'data-snd': 'off' },
+    S.pics.el(id, mine ? p.skin : 'stock', { mk, cls: 'sh-card-pic' }), qLine(), h('b', { class: 'sh-card-n' }, w.name + ' ', mk > 1 ? h('em', { text: MARKS[mk].name }) : null),
+    h('span', { class: 'sh-state' }, h('span', { text: w.cls }), at >= 0 ? h('em', { class: 'sh-slot sc-mono', text: 'Slot ' + (at + 1) }) : say));
+  b.addEventListener('click', () => {
+    if (S.slot >= 0 && mine && id !== BLADE) { const i = S.slot; S.slot = -1; S.pressed = b; carry(id, i); return; }
+    K.sfx('ui_tap'); openPage(id);
+  });
+  return b;
+}
+function tabBlasters() {
+  if (S.page && WEAPONS[S.page]) return gunPage(S.page);
+  if (!FAMS.some((f) => f[0] === S.fam)) S.fam = WEAPONS[prof().slots[0]].fam;
+  const fam = K.seg({ label: 'Kinds of blaster', k: 'fam', id: 'shopFams', cls: 'sh-fams', value: S.fam, options: FAMS.map(([v, label]) => ({ v, label })), onpick: (v) => { S.fam = v; S.body.scrollTop = 0; paintTab(); } });
+  const list = WEAPON_IDS.filter((id) => WEAPONS[id].fam === S.fam).map((id) => item('b:' + id)).sort((a, b) => a.price - b.price || a.lvl - b.lvl);
+  return [loadout(), fam.el, h('div', { class: 'sh-guns' }, list.map((it) => gunCard(it.ref)))];
+}
+function openPage(id) { S.at = S.body ? S.body.scrollTop : 0; S.page = id; S.slot = -1; S.fam = WEAPONS[id].fam; note(''); paintTab(); S.body.scrollTop = 0; focusOn('back'); }
+function closePage() {
+  const id = S.page; if (!id) return false;
+  S.page = ''; note(''); paintTab(); S.body.scrollTop = S.at; focusOn('b:' + id);
+  return true;
+}
+function focusOn(key) { const n = [...S.body.querySelectorAll('[data-k]')].find((b) => b.getAttribute('data-k') === key); try { n.focus({ preventScroll: true }); } catch (e) { /* not there */ } }
+const mark = (d) => sv('svg', { viewBox: '0 0 10 10', class: 'sh-cmp sh-cmp-' + (d > 0 ? 'up' : 'down'), 'aria-hidden': 'true', focusable: 'false' }, [sv('path', { d: d > 0 ? 'M5 1.500l4 7H1z' : 'M5 8.500l4-7H1z' })]);
+/** Everything about one blaster on one screen: picture and buttons on the left, numbers on the right. */
+function gunPage(id) {
+  const p = prof(), it = item('b:' + id), mk = markOf(p, id), w = gunAt(id, mk), mine = owns(p, it.id), blade = id === BLADE, at = mine && !blade ? p.slots.indexOf(id) : -1;
+  const hand = p.slots[0], ref = hand !== id ? gunAt(hand, markOf(p, hand)) : null, cmp = ref ? compare(w, ref) : [];
+  const back = h('button', { type: 'button', class: 'sc-btn sh-back', id: 'shopBack', 'data-k': 'back', 'data-snd': 'off', 'aria-label': 'Back to all blasters' }, K.icon('back'));
+  back.addEventListener('click', () => { K.sfx('ui_back'); closePage(); });
+  const buttons = [];
+  if (blade) buttons.push(act('Always carried', { k: 'have', done: true }));
+  else if (!mine) { const b = buyAct(it, it.id); b.id = 'shopBuyGun'; if (canBuy(p, it.id).ok) b.append(cashAmount(it.price)); buttons.push(b); }
+  else for (const i of [0, 1]) { const b = at === i ? act('In slot ' + (i + 1), { k: 'eq:' + i, done: true }) : act('Equip in slot ' + (i + 1), { k: 'eq:' + i, on: (x) => { S.pressed = x; carry(id, i); } }); b.id = 'shopEquip' + (i + 1); buttons.push(b); }
+  const client = mod('Client');
+  const go = G.phase === 'home' && client ? K.button('Try it', { id: 'shopTry', k: 'try', cls: 'sh-try', snd: 'off', on: (e) => tryOut(id, e.currentTarget) }) : null;
+  const pic = h('button', { type: 'button', class: 'sh-pg-look ' + qOf(it.id) + (S.fresh === it.id || S.fresh === 'm:' + id + ':' + mk ? ' sh-new' : ''), id: 'shopLook', 'data-k': 'look', 'aria-label': 'Look at the ' + gunName(id, mk) + ' up close' },
+    S.pics.el(id, mine ? p.skin : 'stock', { mk, cls: 'sh-pg-pic', view: 'stage' }), qLine());
+  pic.addEventListener('click', () => look(id, mine ? p.skin : 'stock', mk, pic));
+  const left = h('div', { class: 'sh-pg-l' },
+    h('div', { class: 'sh-pg-h' }, back, h('div', {}, h('h3', { class: 'sh-card-n', id: 'shopGun' }, w.name + ' ', mk > 1 ? h('em', { text: MARKS[mk].name }) : null), h('span', { class: 'sc-label', text: w.cls + ' · ' + w.code })), mine ? null : h('span', { class: 'sh-pg-price' }, cashAmount(it.price))),
+    pic,
+    h('p', { class: 'sh-card-p', text: traits(w).join(' · ') }),
+    h('div', { class: 'sh-pg-act' }, buttons), go);
+
+  const t = downsTable(w), next = !blade && mk + 1 < MARKS.length ? mk + 1 : 0;
+  const right = h('div', { class: 'sh-pg-r' },
+    h('p', { class: 'sh-pg-cap', id: 'shopCmp', text: ref ? 'Compared with the ' + gunName(hand, ref.mk) + ' in your hand' : 'This is the blaster in your hand' }),
+    h('div', { class: 'sh-facts' }, facts(w).map((f) => {
+      const c = cmp.find((x) => x.k === f.k), fill = h('i'), bar = h('span', { class: 'sc-bar-t' }, fill); fill.style.width = (f.v * 100).toFixed(0) + '%';
+      if (c) { const m = h('u'); m.style.left = (c.v * 100).toFixed(0) + '%'; bar.append(m); }
+      return h('div', { class: 'sh-fact', 'data-f': f.k }, h('span', { text: f.k }), bar, h('b', { class: 'sc-mono', text: f.t }),
+        h('span', { class: 'sh-fact-c' }, c && c.d ? [mark(c.d), h('span', { class: 'sh-sr', text: c.d > 0 ? ' better' : ' worse' })] : null));
+    }), blade ? null : h('div', { class: 'sh-fact sh-fact-2' }, h('span', { text: 'Magazine' }), h('b', { class: 'sc-mono', text: String(w.mag) }), h('span', { text: 'Reload' }), h('b', { class: 'sc-mono', text: w.reload + ' s' }))),
+    h('table', { class: 'sh-downs', id: 'shopDowns' }, h('thead', {}, h('tr', {}, h('th', { scope: 'col', text: blade ? 'Swings to down' : 'Shots to down' }), t.cols.map((c) => h('th', { scope: 'col', text: c })))),
+      h('tbody', {}, t.rows.map((r) => h('tr', {}, h('th', { scope: 'row', text: r.k }), r.v.map((n) => h('td', { class: 'sc-mono', 'aria-label': n ? null : 'out of range', text: n ? String(n) : '–' })))))));
+  if (next && !mine) {
+    right.append(h('div', { class: 'sh-up sh-up-max', id: domId('m:' + id + ':2') }, h('span', { class: 'sh-up-h' }, h('b', { class: 'sh-up-t', text: 'Mk II upgrade' }), cashAmount(item('m:' + id + ':2').price)), h('span', { class: 'sh-up-s', text: 'Once you own it' })));
+  } else if (next) {
+    const up = item('m:' + id + ':' + next), b = gunAt(id, next), row = (k, a, z) => h('span', {}, k + ' ', h('b', { class: 'sc-mono', text: a + '→' + z }));
+    right.append(h('div', { class: 'sh-up', id: domId(up.id) }, h('div', { class: 'sh-up-h' }, h('b', { class: 'sh-up-t', text: MARKS[next].name + ' upgrade' }), cashAmount(up.price)),
+      h('p', { class: 'sh-up-rows' }, row('Damage', n1(w.dmg), n1(b.dmg)), row('Magazine', w.mag, b.mag), row('Reload', w.reload, b.reload)), buyAct(up, up.id, 'Upgrade')));
+  } else if (!blade) right.append(h('div', { class: 'sh-up sh-up-max', id: domId('m:' + id + ':' + mk) }, h('b', { class: 'sh-up-t', text: MARKS[mk].name }), h('span', { class: 'sh-up-s', text: 'Fully upgraded' })));
+  return [h('div', { class: 'sh-page', role: 'group', 'aria-labelledby': 'shopGun' }, left, right)];
+}
+/** The range with this blaster, owned or not (SPEC 14.9). Called inside the tap: an iPhone asks for its motion sensors there. */
+async function tryOut(id, btn) {
+  if (S.busy) return;
+  K.sfx('ui_tap'); K.goFull();
+  S.busy = true; if (btn) btn.disabled = true;
+  let ok = false;
+  try { ok = (await mod('Client').tryOut(id)) !== false; } catch (e) { ok = false; }
+  S.busy = false; if (btn) btn.disabled = false;
+  if (!ok) deny(btn, 'The range did not open. Try again.');
+}
 function tabFinishes() {
   const gun = prof().slots[0];
-  return [h('div', { class: 'sh-tiles' }, itemsOf('finish').map((it) => { const s = SKINS.find((x) => x.id === it.ref); return tile(it, gunArt(gun, it.ref, 'sh-gunart'), STYLE_WORD[s.style] || ''); }))];
+  return [h('div', { class: 'sh-tiles' }, itemsOf('finish').map((it) => { const s = SKINS.find((x) => x.id === it.ref); return tile(it, S.pics.el(gun, it.ref, { mk: markOf(prof(), gun), cls: 'sh-art-pic' }), STYLE_WORD[s.style] || ''); }))];
 }
 function tabBeams() {
   const tint = (WEAPONS[prof().slots[0]] || WEAPONS.pulse).tint;
@@ -460,7 +522,9 @@ const TAB = { blasters: tabBlasters, finishes: tabFinishes, beams: tabBeams, boo
 function paintTab() {
   if (!S.m || !S.body) return;
   S.body.className = 'sc-modal-body sh-body sh-t-' + S.tab;
+  S.body.classList.toggle('sh-on-page', S.tab === 'blasters' && !!S.page);
   K.swapKids(S.body, TAB[S.tab]());
+  S.pics.watch(S.body);
   if (S.dot) S.dot.hidden = !dailyInfo().ready;
   if (S.wallet) S.wallet.set(prof().cash || 0);
 }
@@ -470,29 +534,33 @@ function onEcon() {
 }
 
 export const Shop = {
-  /** kit = the DOM helpers of screens.js: { h, icon, button, seg, toggle, openModal, swapKids, sfx, num }. */
+  /** kit = the DOM helpers of screens.js: { h, icon, button, seg, toggle, openModal, swapKids, sfx, num, goFull }. */
   init(c, kit) {
     if (ctx) return;
     ctx = c; G = c.G; K = kit || null;
+    S.pics = makePics({ vm: () => mod('Viewmodel'), art: flatArt, h });
     c.bus.on('econ', onEcon);
   },
-  /** Open the shop on a tab: 'blasters' | 'finishes' | 'beams' | 'boosts' | 'cash' (left out = the last one shown). */
-  open(tab, opener) {
+  /** Open the shop on a tab: 'blasters' | 'finishes' | 'beams' | 'boosts' | 'cash' (left out = the last one shown).
+   *  gun: straight to the page of this blaster (back from trying it). */
+  open(tab, opener, gun) {
     if (!K || !G || !G.profile) return null;
     if (Object.prototype.hasOwnProperty.call(TAB, tab)) S.tab = tab;
+    S.slot = -1; S.at = 0; S.page = Object.prototype.hasOwnProperty.call(WEAPONS, gun) ? gun : ''; S.fam = WEAPONS[S.page || prof().slots[0]].fam;
     return K.openModal('shop', 'Shop', (body, foot, m) => {
       S.m = m; S.body = body; S.sheet = null;
       const head = m.box.querySelector('.sc-modal-head'), x = head.lastChild;
       S.tabs = K.seg({ label: 'Shop sections', k: 'shoptab', id: 'shopTabs', cls: 'sh-tabs', value: S.tab, options: TABS.map(([v, text]) => ({ v, label: text })),
-        onpick: (v) => { S.tab = v; body.scrollTop = 0; note(''); paintTab(); } });
+        onpick: (v) => { S.tab = v; S.page = ''; S.slot = -1; body.scrollTop = 0; note(''); paintTab(); } });
       for (const b of S.tabs.el.children) b.id = 'shopTab-' + b.getAttribute('data-v');
       S.dot = h('i', { class: 'sc-dot', hidden: true }, h('span', { class: 'sh-sr', text: ' (daily reward waiting)' })); S.tabs.el.lastChild.append(S.dot);
       const cash = cashAmount(prof().cash || 0, { cls: 'sh-wallet', id: 'shopCash' });
       S.wallet = counter(cash.querySelector('.sh-cash-n'), prof().cash || 0);
       head.insertBefore(S.tabs.el, x); head.insertBefore(cash, x);
       S.note = h('p', { class: 'sh-note', role: 'status' }); m.box.append(S.note);
-      m.esc = () => closeSheet();
-      m.onclose = () => { clearTimeout(S.noteT); S.m = null; S.body = null; S.note = null; S.sheet = null; S.tabs = null; S.wallet = null; S.dot = null; };
+      body.addEventListener('click', (e) => { S.pressed = (e.target.closest && e.target.closest('button, input')) || null; }, true);
+      m.esc = () => closeSheet() || closePage();
+      m.onclose = () => { S.pics.drop(); clearTimeout(S.noteT); S.page = ''; S.slot = -1; S.pressed = null; S.m = null; S.body = null; S.note = null; S.sheet = null; S.tabs = null; S.wallet = null; S.dot = null; };
       paintTab();
     }, opener);
   },

@@ -8,14 +8,14 @@ import { bus } from '../../src/core/bus.js';
 import { G, resetSelf, resetMatch, setPhase } from '../../src/core/state.js';
 import { DEFAULT_CFG, newProfile, Store } from '../../src/core/store.js';
 import * as Econ from '../../src/core/economy.js';
-import { Client, raySphere, rayCylinder, rayBody, spreadDir, pelletDir, resolveVictim, matchOutcome, matchXp } from '../../src/client/client.js';
+import { Client, raySphere, rayCylinder, rayBody, spreadDir, pelletDir, resolveVictim, matchOutcome, matchXp, sprayAt, boltAction } from '../../src/client/client.js';
 
 const { EYE, WEAPONS, GADGETS, RULES, BOOSTS, gunAt } = C;
 const near = (a, b, eps = 1e-6, msg = '') => assert.ok(Math.abs(a - b) <= eps, `${msg} expected ${b} +/- ${eps}, got ${a}`);
 
 // ------------------------------------------------------------------------------------------------ harness
 const EVENT_NAMES = ['econ', 'phase', 'shot', 'hitconfirm', 'damage', 'kill', 'streak', 'spawn', 'reload', 'swap', 'dry', 'gadget', 'boom',
-  'blind', 'turret', 'drop', 'zone', 'wave', 'perk', 'say', 'energy', 'result', 'toast', 'need', 'chance'];
+  'blind', 'turret', 'drop', 'zone', 'wave', 'perk', 'say', 'energy', 'result', 'toast', 'need', 'chance', 'swing', 'tryout'];
 const log = [];
 for (const name of EVENT_NAMES) bus.on(name, (data) => log.push({ name, data }));
 const got = (name) => log.filter((e) => e.name === name).map((e) => e.data);
@@ -209,7 +209,7 @@ test('rayBody: head at eye level, body at the chest, nearest volume wins, grow w
   assert.equal(rayBody(0.3, EYE, 0, 0, 0, -1, 0, -10, 0.2).zone, 'head', 'the head grows by half');
   assert.equal(rayBody(0, EYE, 0, 0, 0, 1, 0, -10), null, 'behind me');
   const feet = U.dirFrom(0, Math.atan2(0.1 - EYE, 4.6) / U.DEG);
-  assert.equal(rayBody(0, EYE, 0, feet[0], feet[1], feet[2], 0, -5).zone, 'body', 'shins');
+  assert.equal(rayBody(0, EYE, 0, feet[0], feet[1], feet[2], 0, -5).zone, 'legs', 'shins');
   const down = U.dirFrom(0, -70);
   assert.equal(rayBody(0, EYE, 0, down[0], down[1], down[2], 0, -5), null, 'into the ground in front of the feet');
   assert.equal(rayBody(0.1, 1, 0.1, 0, 0, -1, 0, 0).t, 0, 'standing inside someone');
@@ -267,10 +267,10 @@ test('pelletDir: a blast puts one pellet in the middle and an even ring around i
 
 test('falloff: damage multiplier by distance for every blaster', () => {
   const f = (id, d) => U.falloffMul(d, WEAPONS[id].falloff, WEAPONS[id].range);
-  assert.equal(f('pulse', 0), 1); assert.equal(f('pulse', 30), 1); near(f('pulse', 39), 0.85); near(f('pulse', 48), 0.7); assert.equal(f('pulse', 80), 0.7);
-  assert.equal(f('scatter', 8), 1); near(f('scatter', 14), 0.675); near(f('scatter', 20), 0.35);
+  assert.equal(f('pulse', 0), 1); assert.equal(f('pulse', 28), 1); near(f('pulse', 59), 0.875); near(f('pulse', 90), 0.75); assert.equal(f('pulse', 120), 0.75);
+  assert.equal(f('scatter', 7), 1); near(f('scatter', 15.5), 0.625); near(f('scatter', 24), 0.25);
   assert.equal(f('longshot', 5), 1); assert.equal(f('longshot', 95), 1);
-  near(f('volt', 21), 0.775); near(f('volt', 28), 0.55);
+  near(f('volt', 27.5), 0.75); near(f('volt', 45), 0.5);
   for (const id of C.WEAPON_IDS) {
     let last = 1;
     for (let d = 0; d <= WEAPONS[id].range + 5; d += 0.5) { const m = f(id, d); assert.ok(m <= last + 1e-12 && m >= WEAPONS[id].falloff[1] - 1e-12, id + ' never rises, never below its floor'); last = m; }
@@ -754,15 +754,15 @@ test('sights: blend takes about 0.16 s (a scope a little longer) and drops for r
 test('automatic fire keeps the exact cadence of the blaster', () => {
   play();
   hold(1.45);
-  assert.equal(got('shot').length, 10, 'pulse: shots at 0, 0.15 ... 1.35 s'); assert.equal(out('fire').length, 10); assert.equal(G.self.ammo.pulse, 14);
-  assert.equal(G.self.stats.shots, 10);
+  assert.equal(got('shot').length, 16, 'pulse: shots at 0, 0.095 ... 1.425 s'); assert.equal(out('fire').length, 16); assert.equal(G.self.ammo.pulse, 14);
+  assert.equal(G.self.stats.shots, 16);
   for (const f of out('fire')) { assert.equal(f.w, 'pulse'); assert.ok(Array.isArray(f.hits)); assert.equal(typeof f.yaw, 'number'); assert.equal(typeof f.pitch, 'number'); }
   for (const e of got('shot')) { assert.equal(e.by, 'me'); assert.equal(e.mine, true); assert.equal(e.pellet, 0); assert.equal(e.w, 'pulse'); assert.deepEqual(e.o, [-20, EYE, 21.3]); near(Math.hypot(...e.d), 1, 1e-9); }
   play({ profile: { slots: ['volt', 'pulse'] } });
-  hold(1.99);
-  assert.equal(out('fire').length, 25, 'volt: 12.5 shots a second even though frames are 16.7 ms apart'); assert.equal(G.self.ammo.volt, 7);
+  hold(1.53);
+  assert.equal(out('fire').length, 25, 'volt: 16 shots a second even though frames are 16.7 ms apart'); assert.equal(G.self.ammo.volt, 7);
   play({ profile: { slots: ['volt', 'pulse'] } });
-  hold(1.99, 1 / 30);
+  hold(1.53, 1 / 30);
   assert.equal(out('fire').length, 25, 'and at 30 fps');
   assert.deepEqual(rumbles.length, 25, 'a haptic tick per shot');
 });
@@ -770,7 +770,7 @@ test('automatic fire keeps the exact cadence of the blaster', () => {
 test('a shot is answered in the same frame as the trigger', () => {
   play();
   G.input.fire = true; T += 1 / 60; G.now = T; Client.update(1 / 60, T);
-  assert.equal(got('shot').length, 1); assert.equal(out('fire').length, 1); assert.equal(G.self.ammo.pulse, 23); assert.equal(G.self.lastShot, T);
+  assert.equal(got('shot').length, 1); assert.equal(out('fire').length, 1); assert.equal(G.self.ammo.pulse, 29); assert.equal(G.self.lastShot, T);
   assert.equal(G.players.get('me').lastShot, T); assert.ok(G.self.spread > WEAPONS.pulse.spreadHip, 'the crosshair opens at once');
   assert.equal(G.self.guard, false, 'firing ends my spawn guard');
 });
@@ -796,7 +796,7 @@ test('semi-automatic: one shot per press, with a 0.12 s buffer for early presses
 test('Client.fire() is one trigger pull and reports whether a shot left', () => {
   play();
   assert.equal(Client.fire(), true); assert.equal(Client.fire(), false, 'too soon');
-  step(0.16); assert.equal(Client.fire(), true); assert.equal(out('fire').length, 2);
+  step(0.16); assert.equal(out('fire').length, 2, 'but remembered'); step(0.05); assert.equal(Client.fire(), true); assert.equal(out('fire').length, 3);
   G.paused = true; step(0.3); assert.equal(Client.fire(), false, 'paused'); G.paused = false;
   step(0.3); host.ev({ k: 'kill', by: 'b1', to: 'me', src: 'pulse', head: false, streak: 1, assists: [], first: false });
   assert.equal(Client.fire(), false, 'down');
@@ -813,7 +813,7 @@ test('empty magazine: dry click on a fresh press, automatic reload, reload timin
   assert.deepEqual(got('reload'), [{ by: 'me', w: 'pulse', dur: WEAPONS.pulse.reload, mine: true }]); assert.deepEqual(out('reload'), [{ t: 'reload', w: 'pulse' }]);
   assert.equal(s.reloadDur, WEAPONS.pulse.reload); near(s.reloadUntil - s.lastShot, WEAPONS.pulse.gap + WEAPONS.pulse.reload, 0.02, 'the reload starts when the next shot was due');
   step(s.reloadUntil - T - 0.05); assert.equal(s.ammo.pulse, 0); assert.equal(out('fire').length, 2, 'cannot fire while reloading');
-  step(0.1); assert.equal(s.reloadUntil, 0); assert.ok(s.ammo.pulse >= 23, 'full again (and already firing: the trigger is still held)'); assert.equal(out('fire').length, 3);
+  step(0.1); assert.equal(s.reloadUntil, 0); assert.ok(s.ammo.pulse >= 28, 'full again (and already firing: the trigger is still held)'); assert.equal(out('fire').length, 3);
   G.input.fire = false; step(0.5);
   // a fresh press on an empty magazine clicks once and reloads
   play({ profile: { slots: ['scatter', 'pulse'] } });
@@ -829,21 +829,24 @@ test('manual reload and weapon swap', () => {
   play();
   const s = G.self;
   assert.equal(Client.reload(), false, 'magazine is full');
-  hold(0.5); const leftIn = s.ammo.pulse; assert.equal(leftIn, 20);
+  hold(0.5); const leftIn = s.ammo.pulse; assert.equal(leftIn, 24);
   G.input.reload = true; step(1 / 60);
   assert.equal(got('reload').length, 1); assert.equal(Client.reload(), false, 'already reloading'); assert.equal(Client.fire(), false);
-  // swapping cancels the reload, takes 0.35 s, keeps a magazine per blaster
+  // swapping cancels the reload, takes the draw time of what comes up, keeps a magazine per blaster
+  const draw = WEAPONS.scatter.draw;
   step(0.5); const before = out('fire').length; assert.equal(Client.swap(), true);
-  assert.equal(s.weapon, 'scatter'); assert.equal(s.reloadUntil, 0); assert.deepEqual(got('swap'), [{ by: 'me', w: 'scatter', mine: true }]); assert.deepEqual(out('swap'), [{ t: 'swap', w: 'scatter' }]);
+  assert.equal(s.weapon, 'scatter'); assert.equal(s.reloadUntil, 0); assert.deepEqual(got('swap'), [{ by: 'me', w: 'scatter', from: 'pulse', draw, mine: true }]); assert.deepEqual(out('swap'), [{ t: 'swap', w: 'scatter' }]);
+  assert.equal(s.drawDur, draw); near(s.drawUntil - T, draw, 1e-9);
   assert.equal(Client.swap(), false, 'wheel flutter is ignored'); assert.equal(Client.fire(), false, 'still drawing');
-  step(0.2); assert.equal(Client.fire(), false, 'not after 0.2 s'); step(0.13); assert.equal(out('fire').length, before, 'nor after 0.33 s');
+  step(0.3); assert.equal(Client.fire(), false, 'not half way'); step(draw - 0.32); assert.equal(out('fire').length, before, 'nor just before the end');
   assert.equal(Client.fire(), false, 'a press 20 ms early is remembered'); step(0.04);
-  assert.equal(out('fire').length, before + 1, 'and fires the moment the blaster is up, 0.35 s after the swap');
+  assert.equal(out('fire').length, before + 1, 'and fires the moment the blaster is up');
   assert.equal(s.ammo.scatter, 5); assert.equal(s.ammo.pulse, leftIn, 'the cancelled reload did not fill the magazine');
   step(0.3); G.input.swap = true; step(1 / 60); assert.equal(s.weapon, 'pulse'); assert.equal(got('swap').length, 2);
-  step(0.4); assert.equal(Client.reload(), true); step(WEAPONS.pulse.reload + 0.02); assert.equal(s.ammo.pulse, 24); assert.equal(s.ammo.scatter, 5);
+  assert.equal(Client.reload(), false, 'no reload with a blaster that is not up yet');
+  step(0.65); assert.equal(Client.reload(), true); step(WEAPONS.pulse.reload + 0.02); assert.equal(s.ammo.pulse, 30); assert.equal(s.ammo.scatter, 5);
   // swapping to an empty blaster reloads it once it is up
-  s.ammo.scatter = 0; Client.swap(); step(0.3); assert.equal(s.reloadUntil, 0); step(0.4); assert.ok(s.reloadUntil > 0); assert.equal(got('reload').pop().w, 'scatter');
+  s.ammo.scatter = 0; Client.swap(); step(draw - 0.05); assert.equal(s.reloadUntil, 0); step(0.4); assert.ok(s.reloadUntil > 0); assert.equal(got('reload').pop().w, 'scatter');
 });
 
 test('recoil: the view climbs per shot, settles back part of the way, and the offsets are exposed', () => {
@@ -853,10 +856,11 @@ test('recoil: the view climbs per shot, settles back part of the way, and the of
   step(0.8, 1 / 60, () => { if (s.pitch > last + 0.05) rises++; last = s.pitch; peak = Math.max(peak, s.kickPitch); });
   G.input.fire = false;
   const shots = out('fire').length, top = s.pitch;
-  assert.equal(shots, 6); assert.ok(rises >= 6, 'every shot lifts the view');
+  assert.equal(shots, 9); assert.ok(rises >= 9, 'every shot lifts the view');
   assert.ok(top > 1.2 && top < 0.9 * shots, `climbed while firing (${top})`); assert.ok(peak > 0.5 && peak < 2, `visible bounce (${peak})`);
   assert.ok(s.kickPitch > 0.2, 'part of the climb is a recoverable offset');
-  const pitches = out('fire').map((f) => f.pitch); for (let i = 1; i < pitches.length; i++) assert.ok(pitches[i] > pitches[i - 1], 'each shot leaves higher than the last');
+  const pitches = out('fire').map((f) => f.pitch); for (let i = 1; i < pitches.length; i++) assert.ok(pitches[i] >= pitches[i - 1], 'no shot leaves lower than the last');
+  assert.ok(pitches[4] > pitches[2] + 0.2, 'it climbs first and levels off later'); assert.ok(pitches[8] - pitches[6] < pitches[2] - pitches[0]);
   step(1.5);
   assert.equal(s.kickPitch, 0); assert.equal(s.kickYaw, 0);
   assert.ok(s.pitch < top - 0.3, 'the view came back down'); assert.ok(s.pitch > 0.15 * 0.9 * shots, `but not all the way (${s.pitch})`);
@@ -887,7 +891,7 @@ test('spread: blooms per shot, recovers, grows on the move, tightens in the sigh
   const s = G.self, w = WEAPONS.pulse;
   near(s.spread, w.spreadHip, 1e-9);
   G.input.fire = true; step(0.35); G.input.fire = false;
-  near(s.spread, w.spreadHip + 3 * w.bloom, 1e-9, 'three shots of bloom');
+  near(s.spread, w.spreadHip + 4 * w.bloom, 1e-9, 'four shots of bloom');
   step(1.2); near(s.spread, w.spreadHip, 1e-9, 'recovered');
   hold(2); step(0.01); assert.ok(s.spread <= w.spreadHip + 5 * w.bloom + 1e-9 && s.spread > w.spreadHip + 3 * w.bloom, 'bloom is capped');
   step(1.5);
@@ -895,7 +899,7 @@ test('spread: blooms per shot, recovers, grows on the move, tightens in the sigh
   G.input.ads = true; step(0.3); near(s.spread, w.spreadAds, 1e-9, 'sights, standing');
   G.input.mz = 1; step(0.6); near(s.spread, w.spreadAds * 1.6 + 0.25, 1e-9, 'sights, walking'); G.input.mz = 0; step(0.5);
   G.input.fire = true; step(0.35); G.input.fire = false;
-  near(s.spread, w.spreadAds + 3 * w.bloom * 0.4, 1e-9, 'aimed bursts bloom less');
+  near(s.spread, w.spreadAds + 4 * w.bloom * 0.4, 1e-9, 'aimed bursts bloom less');
   play({ profile: { slots: ['longshot', 'scatter'] } });
   near(G.self.spread, WEAPONS.longshot.spreadHip, 1e-9, 'no-scope is a gamble'); scoped(); near(G.self.spread, WEAPONS.longshot.spreadAds, 1e-9);
   Client.swap(); near(G.self.spread, lerpSpread('scatter', G.self.ads), 1e-9, 'the new blaster shows its own spread at once');
@@ -924,10 +928,10 @@ test('hit claims: head and body by aim, distance along the ray, one message per 
   assert.equal(e.hit.kind, 'player'); assert.equal(e.hit.id, 'b1'); assert.equal(e.hit.zone, 'head'); near(e.len, f.hits[0].dist, 0.006); near(e.hit.p[0], -20 + e.len, 0.01);
   for (let k = 0; k < 3; k++) near(e.hit.n[k], -e.d[k], 1e-12, 'the burst faces the shooter');
   assert.equal(G.self.stats.hits, 1); assert.equal(G.self.stats.heads, 1); assert.deepEqual(got('hitconfirm'), [], 'the marker waits for the host');
-  step(1.3); sent.length = 0; log.length = 0;
-  aimAt(-5, 1.0, 21.3); tap();
+  step(1.45); sent.length = 0; log.length = 0;
+  aimAt(-5, 1.2, 21.3); tap();
   f = out('fire')[0];
-  assert.equal(f.hits[0].zone, 'body'); near(f.hits[0].dist, (15 - C.BODY_R) / Math.cos(Math.atan2(EYE - 1, 15)), 0.011);
+  assert.equal(f.hits[0].zone, 'body'); near(f.hits[0].dist, (15 - C.BODY_R) / Math.cos(Math.atan2(EYE - 1.2, 15)), 0.011);
   assert.equal(G.self.stats.hits, 2); assert.equal(G.self.stats.heads, 1); assert.equal(G.self.stats.shots, 2);
 });
 
@@ -963,9 +967,9 @@ test('hit claims: ground shots and shots into the sky', () => {
   play(); G.self.pitch = 30; tap();
   e = got('shot')[0];
   assert.equal(e.hit, null); assert.equal(e.len, WEAPONS.pulse.range, 'the tracer runs to the end of the range');
-  play({ others: [P('b1', { bot: 1, x: 30, z: 21.3 })] });
+  play({ profile: { slots: ['volt', 'pulse'] }, others: [P('b1', { bot: 1, x: 30, z: 21.3 })] });
   G.input.ads = true; step(0.3); tap();
-  assert.deepEqual(out('fire')[0].hits, [], '50 m is beyond the pulse rifle');
+  assert.deepEqual(out('fire')[0].hits, [], '50 m is beyond the Volt');
 });
 
 test('hit claims: turrets are spheres at 0.7 m; my own turret is not a target', () => {
@@ -1255,7 +1259,7 @@ test('spawn: I am placed, healed and reloaded; others appear where they spawn', 
   step(1); log.length = 0;
   host.ev({ k: 'spawn', id: 'me', x: 29.5, z: 15, yaw: 270 });
   assert.equal(s.alive, true); assert.equal(s.hp, 100); assert.equal(s.x, 29.5); assert.equal(s.z, 15); assert.equal(s.yaw, 270); assert.equal(s.pitch, 0);
-  assert.equal(s.ammo.pulse, 24); assert.equal(s.ammo.scatter, 6); assert.equal(s.guard, true); assert.equal(s.killedBy, null); assert.equal(s.respawnAt, 0);
+  assert.equal(s.ammo.pulse, 30); assert.equal(s.ammo.scatter, 6); assert.equal(s.guard, true); assert.equal(s.killedBy, null); assert.equal(s.respawnAt, 0);
   assert.equal(s.kickPitch, 0); assert.equal(s.reloadUntil, 0);
   assert.deepEqual(got('spawn'), [{ id: 'me', x: 29.5, z: 15, yaw: 270, me: true }]);
   host.ev({ k: 'spawn', id: 'b1', x: 0, z: 20.5, yaw: 0 });
@@ -1294,7 +1298,7 @@ test('other players: shots, reloads and swaps become bus events; my own echoes a
   for (const x of blast.slice(2)) { assert.ok(offOf(x.d, 90, 0).off <= WEAPONS.scatter.spreadHip + 1e-6); assert.ok(x.len <= WEAPONS.scatter.range + 1e-9); near(Math.hypot(...x.d), 1, 1e-9); }
   log.length = 0;
   host.ev({ k: 'reload', by: 'b1', w: 'volt' }, { k: 'swap', by: 'b1', w: 'scatter' }, { k: 'swap', by: 'b1', w: 'banana' }, { k: 'shot', by: 'b1', w: 'banana', o: [0, 0, 0], d: [1, 0, 0] }, { k: 'shot', by: 'b1', w: 'pulse', o: 'x', d: [1, 0, 0] });
-  assert.deepEqual(got('reload'), [{ by: 'b1', w: 'volt', dur: WEAPONS.volt.reload, mine: false }]); assert.deepEqual(got('swap'), [{ by: 'b1', w: 'scatter', mine: false }]);
+  assert.deepEqual(got('reload'), [{ by: 'b1', w: 'volt', dur: WEAPONS.volt.reload, mine: false }]); assert.deepEqual(got('swap'), [{ by: 'b1', w: 'scatter', from: 'pulse', draw: WEAPONS.scatter.draw, mine: false }]);
   assert.equal(G.players.get('b1').w, 'scatter'); assert.equal(got('shot').length, 0, 'malformed shots are dropped');
 });
 
@@ -1424,7 +1428,7 @@ test('match end: XP, cash, level, unlocks, profile stats, announcer, result even
   host.end(result);
   const gained = 100 + 300 + 12 * 100 + 4 * 50 + 3 * 25;
   assert.equal(G.phase, 'end'); assert.equal(gained, 1875);
-  assert.deepEqual(G.result.xp, { gained, before: 300, after: 2175, levelBefore: 1, levelAfter: 4, unlocked: ['Volt', 'Mk II upgrades', 'Longshot'] },
+  assert.deepEqual(G.result.xp, { gained, before: 300, after: 2175, levelBefore: 1, levelAfter: 4, unlocked: ['Volt', 'Trident', 'Buzz', 'Wasp', 'Brute', 'Skylark', 'Mk II upgrades', 'Longshot', 'Forge', 'Torrent'] },
     'the shape the end screen reads; unlocked = what the new levels open in the shop, lowest level first, upgrades named once');
   assert.equal(G.result.mode, 'ffa'); assert.deepEqual(G.result.board, result.board.map((r) => ({ ...r, out: false, w: 'pulse' })), 'every row says whether it is out and which blaster it held');
   assert.equal(result.xp, undefined, 'the host message is not modified'); assert.equal(result.pay, undefined); assert.equal('out' in result.board[0], false);
@@ -1460,7 +1464,7 @@ test('match end: defeat, draw, team and horde results add up over several matche
   host.end({ mode: 'horde', reason: 'wiped', winner: { team: 0, id: null, draw: false }, teamScore: { 1: 0, 2: 0 }, waves: 7, board: BOARD({ k: 40, a: 0, heads: 10, best: 12 }) });
   assert.deepEqual(got('say'), [{ line: 'lose', text: 'Defeat.' }]); assert.equal(G.result.xp.gained, 100 + 4000 + 250 + 7 * 120);
   assert.equal(G.profile.stats.waves, 7); assert.equal(G.profile.stats.bestStreak, 12); assert.equal(G.profile.stats.matches, 12); assert.equal(G.profile.stats.tags, 42);
-  assert.deepEqual([G.result.xp.levelBefore, G.result.xp.levelAfter, G.result.xp.unlocked], [6, 9, ['Mk III upgrades']], 'level 8 opens the Mk III upgrades: said once, not once per blaster');
+  assert.deepEqual([G.result.xp.levelBefore, G.result.xp.levelAfter, G.result.xp.unlocked], [6, 9, ['Monsoon', 'Cadence', 'Mk III upgrades']], 'level 8 opens the Mk III upgrades: said once, not once per blaster');
   assert.deepEqual(G.result.pay.cash.parts.find((x) => x.label === '7 waves'), { label: '7 waves', cash: 7 * Econ.CASH.wave });
   play({ mode: 'ffa' });
   host.end({ mode: 'ffa', reason: 'time', winner: { team: 0, id: null, draw: true }, teamScore: { 1: 0, 2: 0 }, waves: 0, board: BOARD({ k: 0, a: 0, heads: 0 }) });
@@ -1525,7 +1529,7 @@ test('upgrades: my blaster numbers are gunAt(weapon, mark): magazines, reloads, 
   step(0.1); assert.equal(s.ammo.pulse, mk3.mag);
   assert.equal(Client.reload(), false, 'a full Mk III magazine needs no reload');
   // the other blaster has its own mark
-  Client.swap(); step(0.5);
+  Client.swap(); step(mk2.draw + 0.05);
   assert.equal(G.players.get('me').mk, 2);
   s.ammo.scatter = 1; log.length = 0; Client.reload();
   assert.equal(got('reload')[0].dur, mk2.reload);
@@ -1719,7 +1723,7 @@ test('rematch: a new countdown starts from a clean slate', () => {
   host.phase('lobby'); assert.equal(G.phase, 'lobby');
   host.phase('countdown', { countdown: 4 });
   const s = G.self;
-  assert.equal(G.phase, 'countdown'); assert.equal(G.result, null); assert.equal(G.players.size, 0); assert.equal(s.weapon, 'pulse'); assert.equal(s.ammo.pulse, 24);
+  assert.equal(G.phase, 'countdown'); assert.equal(G.result, null); assert.equal(G.players.size, 0); assert.equal(s.weapon, 'pulse'); assert.equal(s.ammo.pulse, 30);
   assert.equal(s.blindUntil, 0); assert.deepEqual(s.stats, { shots: 0, hits: 0, heads: 0 }); assert.equal(s.hp, 100); assert.equal(s.pitch, 0);
   host.snap([P('me', { x: 29.5, z: 0, yaw: 270 })]); assert.equal(s.x, 29.5); assert.equal(s.yaw, 270);
 });
@@ -1844,10 +1848,10 @@ test('AR: the weapon cone and range apply; a blast claims pellets by distance', 
   assert.equal(pull(['longshot', 'scatter'], at(15, 15)).length, 1);
   assert.equal(pull(['scatter', 'pulse'], at(38, 15)).length > 0, true, 'scatter: cone x1.5 = 42 degrees');
   assert.equal(pull(['pulse', 'scatter'], at(38, 15)).length, 0);
-  assert.equal(pull(['scatter', 'pulse'], at(0, 31)).length, 0, 'beyond scatter range + both accuracies');
-  assert.equal(pull(['pulse', 'scatter'], at(0, 31)).length, 1);
+  assert.equal(pull(['scatter', 'pulse'], at(0, 35)).length, 0, 'beyond scatter range + both accuracies');
+  assert.equal(pull(['pulse', 'scatter'], at(0, 35)).length, 1);
   const close = pull(['scatter', 'pulse'], at(0, 3)), mid = pull(['scatter', 'pulse'], at(0, 10)), far = pull(['scatter', 'pulse'], at(0, 18));
-  assert.equal(close.length, 8); assert.equal(mid.length, 4); assert.equal(far.length, 1);
+  assert.equal(close.length, 8); assert.equal(mid.length, 5); assert.equal(far.length, 1);
   for (const h of close) assert.deepEqual(h, { id: 'p2', zone: 'body', dist: 3 });
 });
 
@@ -2044,7 +2048,7 @@ test('a boss is as big as its size says in every ray test; an upgrade target is 
   assert.deepEqual(fire(BOSS(), -5, (C.HEAD_Y + C.HEAD_R) * k + 0.15, 21.3).hits, [], 'over the head of the boss');
   // past the shoulder of a drone, in the side of the boss (on the north side: the fence runs 0.7 m south of this lane)
   assert.deepEqual(fire(DRONE(), -5, 1.0, 20.7).hits, []);
-  assert.deepEqual(fire(BOSS(), -5, 1.0, 20.7).hits.map((h) => [h.id, h.zone]), [['boss', 'body']]);
+  assert.deepEqual(fire(BOSS(), -5, 1.0, 20.7).hits.map((h) => [h.id, h.zone]), [['boss', 'legs']], 'as high as the chest of a drone, it is still legs');
   assert.deepEqual(fire(BOSS(), -5, 1.0, 21.3 - R - 0.15).hits, [], 'past the boss');
   // an upgrade target is hit where a drone is hit, and nowhere else
   r = fire(UP('medic'), -5, 1.0, 21.3);
@@ -2528,21 +2532,21 @@ test('second chance: only a run played alone is offered one', () => {
 test('swap: a blaster keeps its own gap across swaps - away and back does not make the Scatter ready early', () => {
   play();
   const s = G.self;
-  Client.swap(); step(0.4);
+  const gap = WEAPONS.scatter.gap, draw = WEAPONS.scatter.draw;
+  Client.swap(); step(draw + 0.05);
   assert.equal(s.weapon, 'scatter');
   assert.equal(Client.fire(), true); const t0 = T;
-  step(0.02); assert.equal(Client.swap(), true); step(0.21); assert.equal(Client.swap(), true);
+  // the quickest way back: the blade shows for a fifth of a second, then the Scatter again
+  step(0.02); assert.equal(Client.swap(2), true); assert.equal(Client.swap(1), true);
   assert.equal(s.weapon, 'scatter');
-  step(0.36);                                                       // the draw is over, 0.59 s after the shot
+  step(draw + 0.01);                                                // the draw is over, 0.68 s after the shot
   const fired = out('fire').length;
-  assert.equal(Client.fire(), false, 'not ' + (T - t0).toFixed(2) + ' s after its last shot');
-  step(0.1); assert.equal(Client.fire(), false, 'nor at 0.7 s');
-  step(WEAPONS.scatter.gap - (T - t0) + 0.02);
-  assert.equal(out('fire').length, fired, 'those early pulls sent nothing');
-  assert.equal(Client.fire(), true, 'it fires when its own ' + WEAPONS.scatter.gap + ' s are over');
+  assert.ok(T - t0 < gap - 0.12); assert.equal(Client.fire(), false, 'not ' + (T - t0).toFixed(2) + ' s after its last shot');
+  step(gap - (T - t0) + 0.14 - 0.12); assert.equal(out('fire').length, fired, 'that early pull sent nothing');
+  assert.equal(Client.fire(), true, 'it fires when its own ' + gap + ' s are over');
   // the blaster swapped to keeps its own gap too, and a swap never shortens the draw
   play();
-  assert.equal(Client.fire(), true); Client.swap(); step(0.2);
+  assert.equal(Client.fire(), true); Client.swap(); step(draw - 0.15);
   assert.equal(Client.fire(), false, 'still drawing'); step(0.17);
   assert.equal(Client.fire(), true, 'a rested Scatter fires as soon as it is up');
 });
@@ -2642,4 +2646,156 @@ test('the lobby heartbeat of a real-world match says whether the camera is on', 
   assert.equal(out('in')[0].cam, false);
   G.pose.camera = true; sent.length = 0; step(0.6);
   assert.equal(out('in')[0].cam, true);
+});
+
+// ------------------------------------------------------------------------------------------------ the armoury (SPEC 14)
+const GUNS = C.GUN_IDS;
+const carry = (...slots) => ({ profile: { slots } });
+
+test('spray: the same shots walk the same path, it climbs, levels off and swings; blasters without one stay put', () => {
+  for (const id of GUNS) {
+    const w = WEAPONS[id], path = Array.from({ length: 40 }, (_, n) => sprayAt(w, n));
+    assert.deepEqual(path, Array.from({ length: 40 }, (_, n) => sprayAt(w, n)), id + ' is learnable');
+    assert.deepEqual(path[0], [0, 0], id + ': the first shot goes where the dot is');
+    if (!w.spray) { assert.ok(path.every(([x, y]) => x === 0 && y === 0)); continue; }
+    for (let n = 1; n < 40; n++) assert.ok(path[n][1] > path[n - 1][1], id + ' climbs');
+    assert.ok(path[39][1] - path[29][1] < 0.2 * (path[10][1] - path[0][1]), id + ' levels off');
+    const x = path.map((p) => p[0]); assert.ok(Math.max(...x) > 0.05 && Math.min(...x) < -0.05, id + ' swings both ways');
+  }
+  // in play: two held triggers with different dice draw the same line on the wall
+  const line = () => { play(); hold(1); const p = out('fire').map((f) => [f.yaw, f.pitch]); return p; };
+  assert.deepEqual(line(), line());
+});
+
+test('spray where the phone is the aim: the view stays on the phone, the dot stays put, only the shots walk a little', () => {
+  playAR({ hit: 'gps', others: [] });
+  G.pose.yaw = 0; G.pose.pitch = 0; step(0.2); sent.length = 0;
+  hold(1); const f = out('fire').map((m) => m.pitch), up = f[f.length - 1] - f[0];
+  assert.ok(up > 0.3 && up < 6, `the shots climb (${up})`);
+  step(1); assert.equal(G.self.sprayX, 0); assert.equal(G.self.sprayY, 0, 'a pause starts the walk again');
+  near(G.self.pitch, 0, 1e-6); sent.length = 0; tap(); assert.equal(out('fire')[0].pitch, 0, 'the first shot is on the dot');
+});
+
+test('bursts: one pull is three quick shots, a cut-off magazine cuts it, a swap ends it, holding does not repeat', () => {
+  const w = WEAPONS.trident;
+  play(carry('trident', 'spark'));
+  const at = []; G.input.fire = true;
+  step(1.2, 1 / 240, () => { if (out('fire').length > at.length) at.push(T); });
+  G.input.fire = false; step(0.02);
+  assert.equal(out('fire').length, 3, 'one pull, one burst'); assert.equal(G.self.ammo.trident, w.mag - 3); assert.equal(G.self.stats.shots, 3);
+  near(at[1] - at[0], w.burstGap, 0.006); near(at[2] - at[1], w.burstGap, 0.006);
+  tap(); assert.equal(out('fire').length, 4); assert.equal(Client.fire(), false, 'not inside a burst'); step(0.2); assert.equal(out('fire').length, 6, 'letting go does not stop it');
+  step(1); G.self.ammo.trident = 2; tap(); step(0.2); assert.equal(out('fire').length, 8, 'two left, two shots'); assert.equal(G.self.ammo.trident, 0);
+  play(carry('trident', 'spark')); tap(); Client.swap(); step(0.6); assert.equal(out('fire').length, 1, 'drawing something else ends it'); assert.equal(G.self.ammo.spark, WEAPONS.spark.mag);
+});
+
+test('a Monsoon steadies while it fires and wanders again when it rests', () => {
+  play(carry('monsoon', 'spark'));
+  const s = G.self, w = WEAPONS.monsoon;
+  assert.equal(s.ammo.monsoon, 100); near(s.spread, w.spreadHip, 1e-9);
+  let last = s.spread; const seen = [];
+  G.input.fire = true; step(1.2, 1 / 60, () => { if (s.spread !== last) { assert.ok(s.spread < last, 'only tighter'); last = s.spread; seen.push(last); } });
+  G.input.fire = false; assert.ok(seen.length >= 10); assert.ok(last < 0.75 * w.spreadHip); assert.ok(last >= 0.35 * w.spreadHip - 1e-9, 'never a laser');
+  step(1.5); near(s.spread, w.spreadHip, 1e-9);
+});
+
+test('swap: to a slot, to the blade, and back to what I had before; what is not there changes nothing', () => {
+  play(carry('pulse', 'brute'));
+  const s = G.self;
+  assert.deepEqual([s.weapon, s.lastGun, s.blade], ['pulse', 'brute', 'edge']);
+  assert.equal(Client.swap(0), false, 'already in my hand'); assert.equal(Client.swap(7), false); assert.equal(got('swap').length, 0);
+  G.input.slot = 2; step(1 / 60); G.input.slot = null;
+  assert.equal(s.weapon, 'edge'); assert.equal(s.lastGun, 'pulse'); near(s.drawUntil - T, WEAPONS.edge.draw, 1e-9);
+  step(0.4); Client.swap(); assert.equal(s.weapon, 'pulse', 'back to the blaster I had, not on to the next'); assert.equal(s.lastGun, 'edge');
+  step(0.3); Client.swap(1); assert.equal(s.weapon, 'brute', 'asked for by place: at once, in the middle of a draw too');
+  step(0.3); Client.swap(); assert.equal(s.weapon, 'pulse');
+  assert.deepEqual(got('swap').map((e) => [e.from, e.w, e.draw]), [['pulse', 'edge', 0.3], ['edge', 'pulse', 0.6], ['pulse', 'brute', 0.55], ['brute', 'pulse', 0.6]]);
+  assert.deepEqual(out('swap').map((m) => m.w), ['edge', 'pulse', 'brute', 'pulse']);
+  host.ev({ k: 'kill', by: 'b1', to: 'me', src: 'pulse', head: false, streak: 1, assists: [], first: false });
+  assert.equal(Client.swap(), false, 'not while down');
+});
+
+test('coming back fills both magazines, with what I held still in my hand and ready', () => {
+  play(carry('pulse', 'brute')); const s = G.self;
+  hold(0.5); Client.swap(1); step(0.6); tap(); Client.swap(2);
+  host.ev({ k: 'kill', by: 'b1', to: 'me', src: 'pulse', head: false, streak: 1, assists: [], first: false }); step(1);
+  host.ev({ k: 'spawn', id: 'me', x: 0, z: 0, yaw: 0 });
+  assert.deepEqual(s.ammo, { pulse: WEAPONS.pulse.mag, brute: WEAPONS.brute.mag }); assert.equal(s.weapon, 'edge'); assert.equal(s.reloadUntil, 0); assert.ok(s.drawUntil <= T);
+  Client.swap(); step(WEAPONS.brute.draw + 0.02); assert.equal(s.weapon, 'brute'); assert.equal(Client.fire(), true);
+});
+
+test('blade: a quick swing lands at once, a heavy one after its wind-up; reach, side and no magazine', () => {
+  play({ ...carry('pulse', 'scatter'), others: [P('b1', { bot: 2, x: -18, z: 21.3, yaw: 90 })] });
+  const w = WEAPONS.edge;
+  Client.swap(2); step(0.4); log.length = 0; sent.length = 0;
+  tap();
+  assert.deepEqual(out('swing').map((m) => [m.t, m.heavy, m.hits.length, m.hits[0].id]), [['swing', false, 1, 'b1']]); near(out('swing')[0].hits[0].dist, 2, 0.011);
+  const e = got('swing')[0]; assert.deepEqual([e.by, e.heavy, e.mine, e.hit.id], ['me', false, true, 'b1']);
+  assert.equal(out('fire').length, 0); assert.equal(got('shot').length, 0); assert.equal(out('reload').length, 0, 'nothing to reload'); assert.equal(Client.reload(), false);
+  tap(); assert.equal(out('swing').length, 1, 'not twice as fast'); step(w.gap);
+  // held: it goes on at its own pace
+  sent.length = 0; hold(w.gap * 3 + 0.12); assert.equal(out('swing').length, 4);
+  // Scope is the heavy swing, and it is not a scope
+  step(1); sent.length = 0; log.length = 0; G.input.ads = true; step(1 / 60);
+  assert.equal(got('swing').length, 1, 'the arm goes back at once'); assert.equal(got('swing')[0].heavy, true); assert.equal(got('swing')[0].wind, w.heavy.wind); assert.equal(out('swing').length, 0, 'it has not landed yet');
+  step(w.heavy.wind + 0.02); assert.equal(out('swing').length, 1); assert.equal(out('swing')[0].heavy, true); assert.equal(out('swing')[0].hits[0].id, 'b1');
+  assert.equal(G.self.ads, 0); assert.equal(G.self.zoom, 1); step(2); assert.equal(out('swing').length, 1, 'held Scope is one swing'); G.input.ads = false; step(0.1);
+  // out of reach, and beside me
+  const miss = (o) => { play({ ...carry('pulse', 'scatter'), others: [P('b1', { bot: 2, ...o })] }); Client.swap(2); step(0.4); sent.length = 0; tap(); return out('swing')[0].hits; };
+  assert.deepEqual(miss({ x: -20 + w.range + C.BODY_R + 0.1, z: 21.3 }), []); assert.deepEqual(miss({ x: -20, z: 19.3 }), []);
+  // a swap in the middle of a heavy swing stops it
+  Client.swap(0); step(0.7); Client.swap(2); step(0.4); sent.length = 0; G.input.ads = true; step(0.05); Client.swap(0); step(0.5); assert.equal(out('swing').length, 0);
+});
+
+test('blade in the real world: drones only, never a person, however near they stand', () => {
+  playAR({ hit: 'both', others: [P('p2', { x: 0, z: -1.5, acc: 3 })] });
+  G.pose.yaw = 0; step(0.2); Client.swap(2); step(0.4); sent.length = 0; tap();
+  assert.deepEqual(out('swing').map((m) => m.hits), [[]], 'nobody has a reason to run at a person'); assert.equal(G.self.target, null);
+  playAR({ hit: 'both', others: [P('b1', { bot: 2, x: 0, z: -1.5 })] });
+  G.pose.yaw = 0; step(0.2); Client.swap(2); step(0.4); sent.length = 0; tap();
+  assert.deepEqual(out('swing')[0].hits.map((h) => h.id), ['b1']);
+});
+
+test('scope: two steps where a blaster has them, told on G.self; Scope up again starts at the first', () => {
+  play({ ...SNIPER }); const s = G.self, tapZoom = () => { G.input.zoom = true; step(1 / 60); G.input.zoom = false; step(0.5); };
+  tapZoom(); assert.deepEqual([s.zoom, s.zoomLv], [1, 0], 'nothing to zoom from the hip');
+  G.input.ads = true; step(0.6); near(s.zoom, 3.2, 0.01); assert.equal(s.zoomLv, 1);
+  tapZoom(); near(s.zoom, 7, 0.01); assert.equal(s.zoomLv, 2); tapZoom(); near(s.zoom, 3.2, 0.01); tapZoom();
+  G.input.ads = false; step(0.5); assert.deepEqual([s.zoom, s.zoomLv], [1, 0]); G.input.ads = true; step(0.6); near(s.zoom, 3.2, 0.01);
+  play(); G.input.ads = true; step(0.4); tapZoom(); near(G.self.zoom, WEAPONS.pulse.zoom, 1e-6, 'one step only'); assert.equal(G.self.zoomLv, 1);
+});
+
+test('scope: a bolt-action drops it while the bolt is worked and has it up again, at its step, for the next shot', () => {
+  assert.deepEqual(GUNS.filter((id) => boltAction(WEAPONS[id])), ['longshot', 'skylark']);
+  play({ ...SNIPER }); const s = G.self;
+  G.input.ads = true; step(0.6); G.input.zoom = true; step(1 / 60); G.input.zoom = false; step(0.5); tap();
+  let low = 1; step(WEAPONS.longshot.gap - 0.02, 1 / 60, () => { low = Math.min(low, s.ads); });
+  assert.equal(low, 0, 'down it goes'); near(s.ads, 1, 0.05, 'up again in time'); assert.equal(s.zoomLv, 2, 'at the step it was on');
+  step(0.05); assert.equal(Client.fire(), true);
+  play(carry('cadence', 'pulse')); G.input.ads = true; step(0.6); tap(); low = 1; step(0.6, 1 / 60, () => { low = Math.min(low, G.self.ads); }); assert.equal(low, 1, 'a self-loader keeps it up');
+});
+
+test('trying a blaster: it is in my hand at Mk I, nothing is used up, paid or saved, and leaving clears it away', async () => {
+  boot({ role: null, profile: { xp: 0, cash: 500, slots: ['pulse', 'scatter'], armed: { rush: true }, own: { 'b:pulse': true, 'b:scatter': true } } });
+  const before = JSON.stringify(G.profile), calls = [];
+  Object.assign(ctx.Flow, { practice: async (set) => { calls.push(set); G.role = 'solo'; } });
+  try {
+    assert.equal(await Client.tryOut('nothing'), false); assert.equal(G.tryOut, null);
+    assert.equal(await Client.tryOut('monsoon'), true);
+    assert.equal(G.tryOut, 'monsoon'); assert.deepEqual(got('tryout'), [{ id: 'monsoon', on: true }]);
+    assert.equal(calls.length, 1); assert.equal(calls[0].world, 'sim'); assert.equal(calls[0].botLevel, 1); assert.equal(calls[0].free, true);
+    host.welcome(calls[0]); host.phase('countdown', { countdown: 0 }); host.snap([P('me', { x: -20, z: 21.3, yaw: 90 })]); host.ev({ k: 'spawn', id: 'me', x: -20, z: 21.3, yaw: 90 }); host.phase('play'); step(1 / 60);
+    assert.equal(G.self.weapon, 'monsoon'); assert.equal(G.self.ammo.monsoon, 100); assert.deepEqual(G.self.boosts, []);
+    hold(1); assert.ok(out('fire').length > 5); assert.equal(out('fire')[0].w, 'monsoon');
+    assert.equal(await Client.tryOut('volt'), false, 'one at a time');
+    host.end({ mode: 'ffa', reason: 'time', winner: { team: 0, id: 'me', draw: false }, teamScore: { 1: 0, 2: 0 }, waves: 0, board: BOARD() });
+    assert.equal(left.length, 1, 'no results screen: straight out'); assert.equal(got('econ').length, 0);
+    setPhase('home');
+    assert.equal(G.tryOut, null); assert.deepEqual(got('tryout')[1], { id: 'monsoon', on: false });
+    assert.equal(JSON.stringify(G.profile), before, 'my profile is as it was');
+    // the range could not be opened: no trial is left behind
+    ctx.Flow.practice = async () => { throw new Error('no'); };
+    assert.equal(await Client.tryOut('edge'), false); assert.equal(G.tryOut, null);
+  } finally { delete ctx.Flow.practice; G.tryOut = null; }
+  play(); assert.equal(G.self.weapon, 'pulse', 'the next match is played with my own');
 });

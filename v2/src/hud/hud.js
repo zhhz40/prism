@@ -1,6 +1,6 @@
 // Prism Tag v2 — in-match HUD and touch controls (SPEC 6.12, the thin look and its places: SPEC 13.18).
 // The whole DOM is built once inside #hud; update() then writes only the values that changed.
-// Input reads the controls through [data-act] (fire | ads | reload | swap | pause | board | g:<gadget>) and #stickZone.
+// Input reads the controls through [data-act] (fire | ads | reload | slot:0 | slot:1 | slot:2 | pause | board | g:<gadget>).
 import { WEAPONS, GADGETS, GADGET_IDS, MODES, MODE_IDS, RULES, TEAM, HOSTILE, FRIENDLY, DROPS, BOT_LEVELS, LINES, STREAKS, MARKS, BOOSTS,
   END_MOMENT, oneLife, bossOf, BOSSES, PERKS, PERK_IDS, PICK_S, SIMPLE_GADGET, AT_SPOT } from '../core/const.js';
 import { G, isFoe, gunOf, unplaced } from '../core/state.js';
@@ -10,15 +10,18 @@ import { View } from '../core/view.js';
 import { ARENA, canSee } from '../core/arena.js';
 import { DEG, clamp, angDiff, bearing, fmtClock } from '../core/util.js';
 import { Lock } from '../render/lock.js';
+import { GUN_ICON } from './gunicons.js';
+import { drawCross, OPEN_MAX } from './cross.js';
+import { drawScope } from './scopes.js';
 
 const TAU = Math.PI * 2;
 const ARCS = 6, FEED = 4, ALERTS = 4, ROWS = 8, CHIPS = 6, QUEUE = 4;
 const SIM_RANGE = 34, AR_RANGE = 48;          // radar radius in metres
 const FEED_LIFE = 7, SEEN_RANGE = 30, SHOT_PING = 2;
 const PIPS = RULES.maxPlayers, OUT_CARD = 3.5, BOSS_TIP = 6;      // one-life pips a side; seconds the out card and the boss hint stay up
-const TICKS = 30, NOTE_ROWS = 3;              // ammo gauge: a tick a round up to here, bigger magazines share them; lines the simple screen's notes corner holds
+const TICKS = 30, NOTE_ROWS = 3, GEAR_KEY = 4;             // ammo gauge: a tick a round up to here, bigger magazines share them; lines the simple screen's notes corner holds
 const HP_STEPS = [0.6, 0.35, 0.18];           // share of full health under which the read-out turns amber, orange, red
-const INK = '#e9eee4', HOT = '#ff6b1a', WARN = '#f2c200';
+const INK = '#eef1f3', HOT = '#e9d5a4', WARN = '#f3c33c';
 const GAD_SIDE = { shield: 'm', flash: 'm', turret: 'm', nade: 'a', rocket: 'a', strike: 'a' };
 const SRC_NAME = { nade: 'Grenade', rocket: 'Rocket', turret: 'Turret', strike: 'Airstrike' };
 const WHY = { tag: 'Tag', kill: 'Tag', assist: 'Assist', zone: 'Zone', wave: 'Wave' };
@@ -56,23 +59,15 @@ const SYM = {
   over: ['0 0 24 24', '<path d="M12 3l8 8h-5l-3-3-3 3H4zM12 12l8 8h-5l-3-3-3 3H4z"/>'],
   head: ['0 0 24 24', '<circle cx="12" cy="7.4" r="4.6"/><path d="M3.4 21.6c0-5 3.7-8.2 8.6-8.2s8.6 3.2 8.6 8.2z"/>'],
   nav: ['0 0 24 24', '<path d="M12 2.5 20 20l-8-4.2L4 20z"/>'],
-  pulse: ['0 0 48 18', '<path d="M1 6.4h9.6v5l-6 2.3H1zM11.8 5h15v6.3h-15zM28 5.8h9.8v4.4H28zM39 7h8v2h-8zM14.2 2.8h9v1.3h-9zM34.6 3.8h1.7v1.5h-1.7zM13.2 12.3h3.7l-1.4 5.1h-3.5zM20.2 12.3h4.6l1.2 4.5h-4.6z"/>'],
-  scatter: ['0 0 48 18', '<path d="M1 6.8h10v4.4l-6.4 3.4H1zM12.2 5.2H22v6.6h-9.8zM23.2 5.2H46v2.7H23.2zM23.2 8.9h17.6v2.5H23.2zM27.4 12.4H37v2.7h-9.6zM13.6 12.9h3.5l-1.6 4.5h-3.3z"/>'],
-  longshot: ['0 0 48 18', '<path d="M1 6.2h8l1.4-1.3H12v6.6l-7 2.7H1zM13.2 6h12v5.3h-12zM14 .9h3.2v.9h6.6V.9h3.4v3.5h-3.4v-.9h-6.6v.9H14zM16.6 4.5H18v1h-1.4zM22.4 4.5h1.4v1h-1.4zM26.4 6.8H34v3.5h-7.6zM35.2 7.6h8v1.7h-8zM44.2 6.6h3v3.7h-3zM18 12.3h3.7V16H18zM13.4 12.3h3.3l-1.4 5.1H12zM30.6 11.2h1.5l-1.9 6.2h-1.5z"/>'],
-  volt: ['0 0 48 18', '<path d="M1 6.2h7.5v1.7H2.7v2.5h5.8v1.7H1zM9.7 4.8h17.2v6.7H9.7zM28 5.8h6.4v4.7H28zM35.5 7.2h4.8v1.9h-4.8zM12.6 2.6h9.6v1.2h-9.6zM17.4 12.5h3.9l-.8 5.3h-3.9zM24.4 12.5h3.1v4.1h-3.1zM10.7 12.5h3.4l-1.3 4.7H9.6z"/>'],
+  auto: ['0 0 24 12', '<path d="M1 0h4v12H1zM8 0h4v12H8zM15 2h3v8h-3zM20 4h3v4h-3z"/>'],
+  burst: ['0 0 24 12', '<path d="M1 0h4v12H1zM8 0h4v12H8zM15 0h4v12h-4z"/>'],
 };
+// the flat pictures of the blasters (SPEC 14.8): one symbol each
+for (const id of Object.keys(GUN_ICON)) SYM[id] = [`0 0 ${GUN_ICON[id].w} ${GUN_ICON[id].h}`, `<path fill-rule="evenodd" d="${GUN_ICON[id].d}"/>`];
+const gunSym = (id) => (GUN_ICON[id] ? id : 'pulse');
 const sprite = () => '<svg class="h-sprite" aria-hidden="true"><defs>'
   + Object.keys(SYM).map((k) => `<symbol id="hi-${k}" viewBox="${SYM[k][0]}">${SYM[k][1]}</symbol>`).join('') + '</defs></svg>';
 const ic = (id, cls) => `<svg class="h-ic${cls ? ' ' + cls : ''}" aria-hidden="true"><use href="#hi-${id}"/></svg>`;
-
-const SCOPE = '<svg class="h-ret" viewBox="-100 -100 200 200" aria-hidden="true"><g fill="none">'
-  + '<path d="M-100 0H-9M9 0H100M0-100V-9M0 9V100" stroke="rgba(0,0,0,.55)" stroke-width="1.5"/>'
-  + '<path d="M-100 0H-9M9 0H100M0-100V-9M0 9V100" stroke="rgba(233,238,228,.9)" stroke-width=".45"/>'
-  + '<path d="M-100 0H-54M54 0H100M0 54V100" stroke="#060807" stroke-width="3.6"/>'
-  + '<path d="M-4 17H4M-3 27H3M-2 37H2M-17-3V3M-27-2V2M17-3V3M27-2V2" stroke="rgba(233,238,228,.9)" stroke-width=".5"/>'
-  + '<circle r="4" stroke="#ff6b1a" stroke-width=".5"/></g><circle r="1.1" fill="#ff6b1a"/></svg>';
-
-const PEL = 'M48.4 7.67A49 49 0 0 1 7.67 48.4M-7.67 48.4A49 49 0 0 1-48.4 7.67M-48.4-7.67A49 49 0 0 1-7.67-48.4M7.67-48.4A49 49 0 0 1 48.4-7.67';
 
 // ---------------------------------------------------------------- template (built once)
 const btn = (act, cls, label, inner) => `<button type="button" tabindex="-1" class="${cls}" data-act="${act}" aria-label="${label}">${inner}</button>`;
@@ -81,15 +76,15 @@ const ring = (r) => `<svg class="h-rg" viewBox="0 0 50 50" aria-hidden="true"><c
 const word = (t) => `<span class="h-wd">${t}</span>`;
 
 function tplFx() {
-  const arc = '<svg viewBox="0 0 120 34" aria-hidden="true"><path d="M2 32Q60-12 118 32Q60 10 2 32z"/><path class="h-core" d="M30 15.5Q60 3 90 15.5Q60 8 30 15.5z"/></svg>';
+  const arc = '<svg viewBox="0 0 120 34" aria-hidden="true"><path d="M8 30Q60-4 112 30Q60 4 8 30z"/></svg>';
   return '<div class="h-fx" aria-hidden="true"><div class="h-dim"></div>'
-    + `<div class="h-scope" id="hudScope">${SCOPE}<div class="h-scope-rd"><b id="hudScopeM"></b><i id="hudScopeX"></i></div></div>`
+    + '<div class="h-scope" id="hudScope"><i class="h-frame"></i><div class="h-glass"><canvas id="hudLines"></canvas></div><div class="h-glass"><canvas id="hudTube"></canvas></div>'
+    + '<div class="h-scope-rd"><b id="hudScopeX"></b><span class="h-steps"><i></i><i></i></span><span id="hudScopeM"></span></div></div>'
     + '<div class="h-low" id="hudLow"></div><div class="h-hurt" id="hudHurt"></div><div class="h-blind" id="hudBlind"></div>'
     + `<div class="h-arcs" id="hudArcs">${('<i class="h-arc">' + arc + '</i>').repeat(ARCS)}<i class="h-arc is-warn" id="hudWarnArc">${arc}</i></div></div>`;
 }
 function tplMid() {
-  return '<div class="h-cross" id="hudCross"><i class="h-tk h-t"></i><i class="h-tk h-r"></i><i class="h-tk h-b"></i><i class="h-tk h-l"></i>'
-    + `<svg class="h-pl" viewBox="-50 -50 100 100" aria-hidden="true"><path class="h-ol" d="${PEL}"/><path d="${PEL}"/></svg><i class="h-dot"></i>`
+  return '<div class="h-cross" id="hudCross"><canvas id="hudMarks"></canvas>'
     + '<svg class="h-rl" viewBox="0 0 60 60" aria-hidden="true"><circle class="h-rl-bg" cx="30" cy="30" r="27"/><circle class="h-rl-fg" id="hudReload" cx="30" cy="30" r="27" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/></svg></div>'
     + '<div class="h-hit" id="hudHit"><i></i><i></i><i></i><i></i><b></b></div>'
     + '<div class="h-target" id="hudTarget" data-block="target"><span class="h-nm"></span><span class="h-bar"><i></i></span><span class="h-m"></span></div>'
@@ -121,7 +116,7 @@ function tplTop() {
     + '<div class="h-compass" data-block="compass"><canvas id="hudTape"></canvas><i class="h-caret"></i></div></div>';
 }
 function tplCorners() {
-  const line = `<div class="h-kl"><span class="h-nm"></span>${ic('pulse', 'h-gl')}${ic('head', 'h-hd')}<span class="h-nm"></span></div>`;
+  const line = `<div class="h-kl"><span class="h-nm"></span>${ic(gunSym('pulse'), 'h-gl')}${ic('head', 'h-hd')}<span class="h-nm"></span></div>`;
   const sys = (act, label) => btn(act, 'h-sbtn', label, ic(act));
   return '<div class="h-radar h-sm" id="hudRadar" data-block="radar"><canvas></canvas></div>'
     + `<div class="h-chips h-sm" id="hudChips" data-block="chips">${'<div class="h-chip"><i></i><span></span></div>'.repeat(CHIPS)}<div class="h-perks" id="hudPerks">`
@@ -134,26 +129,27 @@ function tplDash() {
     + '<div class="h-hpw"><span class="h-shn" id="hudShieldN"></span><div class="h-shb"><i id="hudShield"></i></div>'
     + '<div class="h-hpb"><i class="h-trail" id="hudHpTrail"></i><i class="h-fill" id="hudHpFill"></i><i class="h-flash" id="hudHpFlash"></i>' + ic('plus', 'h-heal') + '</div></div>'
     + `<span class="h-en">${ic('bolt')}<span id="hudEnergyN">0</span></span><div class="h-cells" id="hudEnergy">${'<i></i>'.repeat(RULES.energyMax)}</div></div>`
-    + `<div class="h-ammo" id="hudAmmo" data-block="ammo" data-act="swap" role="button" aria-label="Swap blaster">${ic('pulse', 'h-gun')}<div class="h-mag"><b id="hudMag">0</b><span id="hudMagMax">/0</span></div>`
+    + `<div class="h-ammo" id="hudAmmo" data-block="ammo">${ic(gunSym('pulse'), 'h-gun')}<div class="h-mag"><b id="hudMag">0</b><span class="h-mm">${ic('auto', 'h-md')}<span id="hudMagMax">/0</span></span></div>`
     + `<div class="h-tks" id="hudTicks">${'<i></i>'.repeat(TICKS)}</div>`
-    + `<i class="h-mkt" id="hudMarkTag"></i><span class="h-wn"><span id="hudWeapon"></span><i class="h-mk" id="hudMark"></i></span><span class="h-alt">${ic('swapar', 'h-sw')}${ic('scatter')}<span id="hudAltMag">0</span></span><i class="h-rbar" id="hudAmmoBar"></i></div></div>`;
+    + `<i class="h-mkt" id="hudMarkTag"></i><span class="h-wn"><span id="hudWeapon"></span><i class="h-mk" id="hudMark"></i></span><span class="h-alt">${ic(gunSym('scatter'))}<span id="hudAltMag">0</span></span><i class="h-rbar" id="hudAmmoBar"></i></div></div>`;
 }
 function tplControls() {
   let gadgets = '';
   GADGET_IDS.forEach((id, i) => {
     const g = GADGETS[id];
     gadgets += btn('g:' + id, `h-btn h-gad h-g-${id} h-s${GAD_SIDE[id]}`, `${g.name}, ${g.cost} energy`,
-      `${ring(24.2)}${ic(id)}<span class="h-cost">${g.cost}</span><kbd class="h-key">${i + 1}</kbd>`).replace('<button ', `<button style="--i:${GADGET_IDS.length - 1 - i}" `);
+      `${ring(24.2)}${ic(id)}<span class="h-cost">${g.cost}</span><kbd class="h-key">${i + GEAR_KEY}</kbd>`).replace('<button ', `<button style="--i:${GADGET_IDS.length - 1 - i}" `);
   });
+  // the places: two blasters and the blade. A tap on another one switches, holding the one in hand shows it off (input.js)
+  const slot = (i) => btn('slot:' + i, 'h-slot', '', `${ic(gunSym(i > 1 ? 'edge' : 'pulse'))}<span></span><kbd class="h-key">${i + 1}</kbd>`);
   const key = (k, t) => `<span><kbd>${k}</kbd>${t}</span>`;
-  return '<div id="stickZone"><i class="h-hint"></i></div>'
-    + btn('fire', 'h-btn h-fire h-sa', 'Fire', `<i class="h-tp"></i>${word('Fire')}`)       // .h-tp: the small disc under the thumb
+  return btn('fire', 'h-btn h-fire h-sa', 'Fire', `<i class="h-tp"></i>${word('Fire')}`)       // .h-tp: the small disc under the thumb
     + btn('ads', 'h-btn h-ads h-sa', 'Scope', word('Scope'))
     + btn('reload', 'h-btn h-reload h-sa', 'Reload', ring(24.2) + ic('reload'))
-    + btn('swap', 'h-btn h-swap h-sa', 'Swap blaster', ic('swapar', 'h-ar') + ic('scatter', 'h-gl'))
+    + `<div class="h-slots h-sa" id="hudSlots">${slot(0)}${slot(1)}${slot(2)}</div><div class="h-name" id="hudName" data-block="name"><b></b><span></span></div>`
     + gadgets
     + `<div class="h-keys h-k1" data-block="keys">${key('WASD', 'Move')}${key('Tab', 'Scores')}${key('Esc', 'Pause')}</div>`
-    + `<div class="h-keys h-k2" data-block="keys2">${key('LMB', 'Fire')}${key('RMB', 'Aim')}${key('R', 'Reload')}${key('Q', 'Swap')}</div>`;
+    + `<div class="h-keys h-k2" data-block="keys2">${key('LMB', 'Fire')}${key('RMB', 'Aim')}${key('R', 'Reload')}${key('Q', 'Last used')}${key('F', 'Look')}</div>`;
 }
 function tplOverlays() {
   const th = '<div class="h-bd-th"><span class="h-tn"><span></span><b></b></span><em>Tags</em><em>Downs</em><em>Assists</em><em>Score</em></div>';
@@ -161,7 +157,7 @@ function tplOverlays() {
   const tab = `<div class="h-bd-tab">${th}${row.repeat(ROWS)}</div>`;
   return '<div class="h-respawn" id="hudRespawn" data-block="respawn"><b class="h-out">Out this round</b>'
     + '<span class="h-who"><span class="h-lab" id="hudRsLab">Tagged by</span><b class="h-by" id="hudRsBy"></b></span>'
-    + `<span class="h-how">${ic('pulse', 'h-gl')}<span id="hudRsHow"></span><em>Headshot</em></span>`
+    + `<span class="h-how">${ic(gunSym('pulse'), 'h-gl')}<span id="hudRsHow"></span><em>Headshot</em></span>`
     + '<span class="h-in"><span id="hudRsInLab">Back in</span><b id="hudRsN">0</b></span><span class="h-bar"><i id="hudRsBar"></i></span></div>'
     + '<div class="h-count" id="hudCount"><b></b></div>'
     + '<div class="h-brief" id="hudBrief" data-block="brief"><b></b><span></span><em></em></div>'
@@ -186,15 +182,15 @@ function freshState() {
   Object.assign(S, {
     layout: true, short: false, chipW: -1, feedMax: FEED, mode: '', friend: '', foe: '', hfov: 45, drones: 0, myTurret: false,
     slowAt: 0, radarAt: 0, sightAt: 0, tapeYaw: 999,
-    gap: -1, tk: -1, scope: -1, scopeM: -2, scopeX: '',
+    cross: 0, open: -1, scope: -1, scopeM: -2, scopeX: '', scopeId: '', zoomStep: -1, swX: 0, swY: 0, qx: 0, qy: 0, lookX: 0, lookY: 0, step: 0, dpr: 1,
     hp: -1, trail: 0, trailQ: -1, trailHold: 0, shield: -1, energy: -1,
-    weapon: '', gun: null, boostAt: 0, alt: '', mag: -1, altMag: -1, reload: -2, low: false, tkN: 0, hpLv: -1, rows: -1, feedCap: FEED,
+    weapon: '', gun: null, melee: false, boostAt: 0, alt: '', mag: -1, altMag: -1, reload: -2, low: false, tkN: 0, hpLv: -1, rows: -1, feedCap: FEED,
     blindFrom: 0, blindUntil: 0, blind: -1,
     tgtId: null, tgtHp: -1, tgtM: -1, confirmUntil: 0,
     promptKind: '', needUntil: 0, needTxt: '', sightN: 0, sightAt: -9, sightUntil: 0, sightQuiet: 0,
     alertIdx: -1, alertM: -1, alertTm: -1, alertRot: 999, warnRot: 999, warnOn: false,
     clock: -1, respawnN: -1, respawnBar: -1, cdN: -99, goUntil: 0, killer: null, offer: false,
-    b1: -1, b2: -1, boardOn: false, moveUntil: 0, qHead: 0, qLen: 0, toastUntil: 0, toastAt: 0,
+    b1: -1, b2: -1, boardOn: false, qHead: 0, qLen: 0, toastUntil: 0, toastAt: 0,
     one: false, inN: 0, in1: 0, in2: 0, sz1: 0, sz2: 0, downAt: 0, watch: false, endAt: 0,
     bossId: null, bossHp: -1, bossSeen: false, tipUntil: 0, pickN: -1, pickBar: -1, perkN: 0, chipMax: CHIPS,
   });
@@ -212,24 +208,26 @@ function use(node, id) { if (node._u !== id) { node._u = id; node.setAttribute('
 const running = new WeakMap();
 function play(node, frames, ms, easing) {
   if (!node.animate) return;
+  if (S.still === undefined) S.still = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  if (S.still) frames = frames.map(({ transform, ...f }) => f);       // reduced motion: it still appears and goes, nothing moves
   const old = running.get(node); if (old) old.cancel();
   running.set(node, node.animate(frames, { duration: ms, easing: easing || 'ease-out' }));
 }
 const KF = {
-  hit: [{ opacity: 1, transform: 'scale(1.5)' }, { opacity: 1, transform: 'scale(1)', offset: 0.4 }, { opacity: 0, transform: 'scale(.9)' }],
-  head: [{ opacity: 1, transform: 'scale(2)' }, { opacity: 1, transform: 'scale(1.4)', offset: 0.35 }, { opacity: 0, transform: 'scale(1.3)' }],
-  kill: [{ opacity: 1, transform: 'scale(2.3)' }, { opacity: 1, transform: 'scale(1.6)', offset: 0.28 }, { opacity: 1, transform: 'scale(1.6)', offset: 0.72 }, { opacity: 0, transform: 'scale(1.8)' }],
+  hit: [{ opacity: 1, transform: 'scale(1.18)' }, { opacity: 1, transform: 'scale(1)', offset: 0.4 }, { opacity: 0, transform: 'scale(.95)' }],
+  head: [{ opacity: 1, transform: 'scale(1.28)' }, { opacity: 1, transform: 'scale(1.05)', offset: 0.35 }, { opacity: 0, transform: 'scale(1)' }],
+  kill: [{ opacity: 1, transform: 'scale(1.36)' }, { opacity: 1, transform: 'scale(1.1)', offset: 0.28 }, { opacity: 1, transform: 'scale(1.1)', offset: 0.72 }, { opacity: 0, transform: 'scale(1.25)' }],
   ring: [{ opacity: 0.95, transform: 'scale(.5)' }, { opacity: 0, transform: 'scale(2.3)' }],
   flash: [{ opacity: 0.95 }, { opacity: 0 }],
   hurt: [{ opacity: 1 }, { opacity: 0 }],
   graze: [{ opacity: 0.5 }, { opacity: 0 }],
-  gain: [{ transform: 'scale(1.7)', backgroundColor: '#fff' }, { transform: 'scale(1)', backgroundColor: HOT }],
+  gain: [{ transform: 'scale(1.35)', backgroundColor: '#fff' }, { transform: 'scale(1)', backgroundColor: HOT }],
   nudge: [{ transform: 'translateX(0)' }, { transform: 'translateX(-4px)' }, { transform: 'translateX(4px)' }, { transform: 'translateX(-2px)' }, { transform: 'translateX(0)' }],
   swap: [{ opacity: 0.2, transform: 'translateY(5px)' }, { opacity: 1, transform: 'translateY(0)' }],
-  banner: [{ opacity: 0, transform: 'scale(1.16)' }, { opacity: 1, transform: 'scale(1)', offset: 0.07 }, { opacity: 1, transform: 'scale(1)', offset: 0.86 }, { opacity: 0, transform: 'translateY(4px)' }],
+  banner: [{ opacity: 0, transform: 'translateY(5px)', easing: 'cubic-bezier(.2,.75,.2,1)' }, { opacity: 1, transform: 'translateY(0)', offset: 0.1 }, { opacity: 1, transform: 'translateY(0)', offset: 0.9 }, { opacity: 0, transform: 'translateY(0)' }],
   line: [{ opacity: 0, transform: 'translateY(4px)' }, { opacity: 1, transform: 'translateY(0)', offset: 0.07 }, { opacity: 1, transform: 'translateY(0)', offset: 0.88 }, { opacity: 0, transform: 'translateY(0)' }],
-  count: [{ opacity: 0, transform: 'translate(-50%,-50%) scale(1.7)' }, { opacity: 1, transform: 'translate(-50%,-50%) scale(1)' }],
-  end: [{ opacity: 0, transform: 'scale(1.5)' }, { opacity: 1, transform: 'scale(1)' }],
+  count: [{ opacity: 0, transform: 'translate(-50%,-50%) scale(1.14)' }, { opacity: 1, transform: 'translate(-50%,-50%) scale(1)' }],
+  end: [{ opacity: 0, transform: 'scale(1.07)' }, { opacity: 1, transform: 'scale(1)' }],
 };
 
 // ---------------------------------------------------------------- init
@@ -237,7 +235,7 @@ function collect() {
   const $ = (id) => root.querySelector('#' + id), q = (sel, base) => (base || root).querySelector(sel), all = (sel, base) => Array.from((base || root).querySelectorAll(sel));
   const useOf = (node) => node.querySelector('use');
   Object.assign(el, {
-    scope: $('hudScope'), scopeM: $('hudScopeM'), scopeX: $('hudScopeX'), low: $('hudLow'), hurt: $('hudHurt'), blind: $('hudBlind'), warnArc: $('hudWarnArc'),
+    scope: $('hudScope'), scopeM: $('hudScopeM'), scopeX: $('hudScopeX'), steps: q('.h-steps'), frame: q('.h-frame'), lines: $('hudLines'), tube: $('hudTube'), marks: $('hudMarks'), low: $('hudLow'), hurt: $('hudHurt'), blind: $('hudBlind'), warnArc: $('hudWarnArc'),
     cross: $('hudCross'), reload: $('hudReload'), hit: $('hudHit'), hitRing: q('#hudHit b'),
     target: $('hudTarget'), tgtName: q('#hudTarget .h-nm'), tgtBar: q('#hudTarget .h-bar i'), tgtM: q('#hudTarget .h-m'),
     confirm: $('hudConfirm'), confirmLab: q('#hudConfirm span'), confirmName: q('#hudConfirm b'),
@@ -256,10 +254,11 @@ function collect() {
     chips: all('.h-chip').map((node) => ({ node, txt: node.querySelector('span') })),
     feed: all('.h-kl').map((node) => { const nm = node.querySelectorAll('.h-nm'), gl = node.querySelector('.h-gl'); return { node, a: nm[0], v: nm[1], gl, use: useOf(gl) }; }),
     boardBtn: q('.h-sys [data-act="board"]'), fire: q('[data-act="fire"]'), ads: q('[data-act="ads"]'), reloadBtn: q('[data-act="reload"]'),
-    reloadArc: q('[data-act="reload"] .h-pg'), swapUse: useOf(q('[data-act="swap"] .h-gl')), stick: $('stickZone'), thumb: q('.h-fire .h-tp'),
+    reloadArc: q('[data-act="reload"] .h-pg'), fireW: q('.h-fire .h-wd'), adsW: q('.h-ads .h-wd'),
+    slots: all('.h-slot').map((node) => ({ node, use: useOf(node), n: node.querySelector('span') })), slotBox: $('hudSlots'), name: $('hudName'), nameB: q('#hudName b'), nameF: q('#hudName span'), thumb: q('.h-fire .h-tp'),
     vitals: $('hudVitals'), hp: $('hudHp'), hpFill: $('hudHpFill'), hpTrail: $('hudHpTrail'), hpFlash: $('hudHpFlash'), shield: $('hudShield'), shieldN: $('hudShieldN'),
     energyN: $('hudEnergyN'), cells: all('#hudEnergy i'),
-    ammo: $('hudAmmo'), gunUse: useOf(q('#hudAmmo .h-gun')), mag: $('hudMag'), magMax: $('hudMagMax'), weapon: $('hudWeapon'), mark: $('hudMark'), markTag: $('hudMarkTag'), altUse: useOf(q('#hudAmmo .h-alt .h-ic:not(.h-sw)')), altMag: $('hudAltMag'), ammoBar: $('hudAmmoBar'), ticks: all('#hudTicks i'),
+    ammo: $('hudAmmo'), gunUse: useOf(q('#hudAmmo .h-gun')), mag: $('hudMag'), magMax: $('hudMagMax'), weapon: $('hudWeapon'), mark: $('hudMark'), markTag: $('hudMarkTag'), modeUse: useOf(q('#hudAmmo .h-md')), mode: q('#hudAmmo .h-md'), altUse: useOf(q('#hudAmmo .h-alt')), altMag: $('hudAltMag'), ammoBar: $('hudAmmoBar'), ticks: all('#hudTicks i'),
     respawn: $('hudRespawn'), rsLab: $('hudRsLab'), rsBy: $('hudRsBy'), rsHow: $('hudRsHow'), rsGl: q('#hudRespawn .h-gl'), rsUse: useOf(q('#hudRespawn .h-gl')), rsN: $('hudRsN'), rsBar: $('hudRsBar'),
     count: $('hudCount'), countN: q('#hudCount b'), briefB: q('#hudBrief b'), briefT: q('#hudBrief span'), briefE: q('#hudBrief em'),
     board: $('hudBoard'), bdTitle: q('.h-bd-head b'), bdSub: q('.h-bd-head span'), bdClock: q('.h-bd-head i'), bdFoot: q('.h-bd-foot'),
@@ -314,7 +313,7 @@ function pressGadget(rec) {
 function onNeed(e) { if (live() && e) pressGadget(gadById[e.g]); }
 
 function bindBus() {
-  bus.on('phase', onPhase); bus.on('resize', () => { S.layout = true; });
+  bus.on('phase', onPhase); bus.on('resize', () => { S.layout = true; }); bus.on('cfg', (e) => { if (e && e.key === 'cross') S.cross = 0; });
   bus.on('hitconfirm', onHit); bus.on('damage', onDamage); bus.on('kill', onKill);
   bus.on('streak', onStreak); bus.on('say', onSay); bus.on('wave', onWave);
   bus.on('gadget', onGadget); bus.on('boom', onBoom); bus.on('blind', onBlind);
@@ -359,7 +358,7 @@ function onHit(e) {
   if (!live() || !e) return;
   const kind = e.kill ? 'kill' : e.head || e.zone === 'head' ? 'head' : 'hit';
   flag(el.hit, 'is-head', kind === 'head'); flag(el.hit, 'is-kill', kind === 'kill');
-  play(el.hit, KF[kind], kind === 'kill' ? 460 : kind === 'head' ? 300 : 190);
+  play(el.hit, KF[kind], kind === 'kill' ? 420 : kind === 'head' ? 260 : 180);
   if (kind === 'kill') play(el.hitRing, KF.ring, 420); else { const r = running.get(el.hitRing); if (r) r.cancel(); }
 }
 function onDamage(e) {
@@ -501,7 +500,7 @@ function rel(p) {
   if (p.isMe || p.id === G.meId) return 'me';
   return (p.foe != null ? p.foe : isFoe(G.players.get(G.meId), p)) ? 'fo' : 'fr';
 }
-function srcIcon(src) { return SYM[src] ? src : 'pulse'; }
+function srcIcon(src) { return GADGETS[src] ? src : gunSym(src); }
 function srcName(src) { return (WEAPONS[src] && WEAPONS[src].name) || SRC_NAME[src] || 'Blaster'; }
 function sideColours() {
   const m = G.players.get(G.meId), team = m ? m.team | 0 : 0, mode = MODES[G.set.mode];
@@ -517,9 +516,11 @@ function turretIsFoe(t) {
   const m = G.players.get(G.meId);
   return !(m && m.team && t.team === m.team);
 }
-function fovV(w, ads) {
-  if (G.world === 'ar') return 2 * Math.atan(Math.tan(((G.cfg && G.cfg.arFov) || 66) * DEG / 2) * View.h / Math.max(1, View.w) / (1 + (w.zoom - 1) * ads)) / DEG;
-  return 62 / (1 + (w.zoom - 1) * ads);
+/** The upright angle of the picture now; G.self.zoom is how far it is magnified (SPEC 14.6). */
+function fovV(s) {
+  const z = Math.max(1, s.zoom || 1);
+  if (G.world === 'ar') return 2 * Math.atan(Math.tan(((G.cfg && G.cfg.arFov) || 66) * DEG / 2) * View.h / Math.max(1, View.w) / z) / DEG;
+  return 62 / z;
 }
 
 // ---------------------------------------------------------------- frame update
@@ -530,10 +531,10 @@ function update(dt, now) {
   const w = WEAPONS[s.weapon] || WEAPONS.pulse, ads = clamp(s.ads || 0, 0, 1);
   syncFlags(s, now);
   if (S.layout) layout();
-  tickCross(s, w, ads); tickScope(s, w, ads, now);
+  tickCross(s, w, ads); tickScope(s, w, ads, dt);
   const aiming = !!s.alive && ads > 0.5;                    // scoped in: the frame steps back, the sights and the ammo count stay
   if (aiming !== S.aiming) { S.aiming = aiming; flag(root, 'aiming', aiming); }
-  tickVitals(s, dt, now); tickAmmo(s, w, now); tickGadgets(s, now);
+  tickVitals(s, dt, now); tickAmmo(s, w); tickReload(s, w, now); tickSlots(s, w); tickGadgets(s, now);
   tickBlind(s, now); tickArcs(s, now);
   tickTarget(s, now); tickAlert(s, now); tickPrompt(s, now); tickToast(now);
   tickRespawn(s, now); tickCountdown(now); tickClock(); tickBoss(now); tickPick();
@@ -558,8 +559,6 @@ function syncFlags(s, now) {
   flag(el.fire, 'is-held', inp.fire && s.alive && playing);
   flag(el.ads, 'is-on', s.adsOn || inp.ads);
   flag(el.boardBtn, 'is-held', inp.board);
-  if (inp.mx || inp.mz) S.moveUntil = now + 0.5;
-  flag(el.stick, 'is-busy', now < S.moveUntil);
   S.boardOn = !!inp.board;
   if (flag(root, 'boarding', S.boardOn) && S.boardOn) { S.slowAt = 0; }
 }
@@ -581,17 +580,17 @@ function layout() {
   if (avail !== S.chipW) { S.chipW = avail; cb.style.maxWidth = Math.max(0, avail) + 'px'; }
   flag(root, 'tight', !locked && el.toast.offsetTop < el.alert.offsetTop + el.alert.offsetHeight + 2);
   const sg = gadById[SIMPLE_GADGET].btn, sk = sg.querySelector('.h-key');   // its key: G on the simple screen, its number among the pro gear
-  put(sk, simple ? 'G' : String(GADGET_IDS.indexOf(SIMPLE_GADGET) + 1));
+  put(sk, simple ? 'G' : String(GADGET_IDS.indexOf(SIMPLE_GADGET) + GEAR_KEY));
   // the feed ends above the highest button on its side; on the simple screen it shares the notes corner with the chips (tickChips)
-  const room = locked ? 1e4 : gadById.strike.btn.offsetTop - el.feedBox.offsetTop - 4;
+  const room = locked ? 1e4 : Math.min(gadById.strike.btn.offsetTop, el.slotBox.offsetTop) - el.feedBox.offsetTop - 4;
   S.feedCap = simple ? NOTE_ROWS : clamp(Math.floor((room + 2) / (17 * f + 2)), 2, FEED); S.feedMax = S.feedCap; S.rows = -1;
-  S.slowAt = 0;
+  S.slowAt = 0; S.dpr = Math.min(4, window.devicePixelRatio || 1); S.cross = 0; S.scopeId = '';
   const dpr = Math.min(2, window.devicePixelRatio || 1);
   fit(el.radarCv, dpr); fit(el.tapeCv, dpr);
   const cv = el.radarCv, c = cv.width / 2, g = el.radarG;
   if (g) { S.cone = g.createRadialGradient(c, c, 0, c, c, c); S.cone.addColorStop(0, 'rgba(233,238,228,.26)'); S.cone.addColorStop(1, 'rgba(233,238,228,.03)'); }
-  S.tapeFont = '700 ' + Math.round(11.5 * dpr * tapeScale()) + 'px "Barlow Condensed","Arial Narrow",sans-serif';
-  S.rimFont = '700 ' + Math.round(9.5 * dpr) + 'px "Barlow Condensed","Arial Narrow",sans-serif';
+  S.tapeFont = '700 ' + Math.round(11.5 * dpr * tapeScale()) + 'px "Prism UI","Arial Narrow",sans-serif';
+  S.rimFont = '700 ' + Math.round(9.5 * dpr) + 'px "Prism UI","Arial Narrow",sans-serif';
   S.radarAt = 0; S.tapeYaw = 999;
 }
 const tapeScale = () => clamp(View.h / 390, 1, 1.22);
@@ -602,30 +601,45 @@ function fit(cv, dpr) {
 }
 
 // ---------------------------------------------------------------- crosshair, scope
+/** The player's own crosshair (SPEC 14.7) is drawn once and again only when it changes, or opens with the spread. */
 function tickCross(s, w, ads) {
-  const fov = fovV(w, ads), half = Math.tan(fov * DEG / 2);
+  const half = Math.tan(fovV(s) * DEG / 2), cross = (G.cfg && G.cfg.cross) || null;
   S.hfov = Math.atan(half * View.w / Math.max(1, View.h)) / DEG;
-  const gap = clamp(View.h * 0.5 * Math.tan((s.spread || 0) * DEG) / half, 3, View.h * 0.2), q = Math.round(gap * 2) / 2;
-  if (q !== S.gap) { S.gap = q; el.cross.style.setProperty('--gap', q + 'px'); el.cross.style.setProperty('--gs', (q / 49).toFixed(3)); }
-  const tk = w.scope ? 1 : Math.round((1 - clamp((ads - 0.5) / 0.4, 0, 1)) * 10) / 10;
-  if (tk !== S.tk) { S.tk = tk; el.cross.style.setProperty('--tk', tk); }
-  const tgt = s.alive ? s.target : null;
-  flag(el.cross, 'is-off', !s.alive || (w.scope && ads > 0.85) || G.phase !== 'play');
-  flag(el.cross, 'is-pel', w.pellets > 1);
-  flag(el.cross, 'is-lock', !!tgt); flag(el.cross, 'is-head', !!tgt && tgt.zone === 'head');
-  flag(el.cross, 'is-oc', !!s.overcharge && !tgt);
-  flag(el.cross, 'is-seen', G.world === 'ar' && !!G.pose && G.pose.seen === true && !tgt);
+  const k = clamp(View.h / 390, 0.92, 1.3), shown = s.alive && G.phase === 'play' && !(w.scope && ads > 0.85);
+  let open = 0;
+  if (cross && cross.move && shown && !w.melee) {               // how much wider than at rest the shots go now, in crosshair px
+    const g = gunOf(s), px = (d) => View.h * 0.5 * Math.tan(clamp(d || 0, 0, 30) * DEG) / half / k;
+    open = Math.round(clamp(px(s.spread) - px(s.adsOn ? g.spreadAds : g.spreadHip), 0, OPEN_MAX));
+  }
+  if (cross !== S.cross || open !== S.open) { S.cross = cross; S.open = open; drawCross(el.marks, cross, open, k, View.w, View.h, S.dpr); }
+  flag(el.cross, 'is-off', !shown);
+  flag(el.cross, 'is-bare', ads > 0.85 && (w.sight === 'dot' || w.sight === 'ring'));      // the lit mark of the blaster's own sight stands there now
+  flag(el.cross, 'is-seen', G.world === 'ar' && !!G.pose && G.pose.seen === true && !s.target);
 }
-function tickScope(s, w, ads, now) {
+const LAG = 0.05;                                               // how far the tube may trail the hand, as a share of the glass
+/** Scopes (SPEC 14.6): two still pictures, drawn when the blaster is taken in hand; after that only transforms and the read-outs. */
+function tickScope(s, w, ads, dt) {
+  if (w.scope && w.id !== S.scopeId) {
+    S.scopeId = w.id; S.glass = drawScope(el.lines, el.tube, w.id, View.w, View.h, S.dpr);
+    const r = S.glass * (1 + LAG) + 2; el.frame.style.borderWidth = Math.max(0, Math.ceil(View.h / 2 - r)) + 'px ' + Math.max(0, Math.ceil(View.w / 2 - r)) + 'px';
+    el.scope.style.setProperty('--r', S.glass.toFixed(1) + 'px'); flag(el.steps, 'is-on', !!w.zooms);
+  }
   const k = w.scope && s.alive ? clamp((ads - 0.85) / 0.13, 0, 1) : 0, q = Math.round(k * 20) / 20;
   if (q !== S.scope) {
     S.scope = q; flag(root, 'scoped', q > 0);
-    el.scope.style.opacity = q; el.scope.style.transform = 'scale(' + (1.16 - 0.16 * q).toFixed(3) + ')';
+    el.scope.style.opacity = q; el.scope.style.transform = q < 1 ? 'scale(' + (1.16 - 0.16 * q).toFixed(3) + ')' : '';
   }
-  if (q <= 0) return;
+  // the tube trails a turning hand and nods a little with the steps; the lines never leave the middle
+  const dx = angDiff(s.yaw || 0, S.lookX), dy = (s.pitch || 0) - S.lookY; S.lookX = s.yaw || 0; S.lookY = s.pitch || 0;
+  if (q <= 0) { S.swX = S.swY = 0; return; }
+  const max = S.glass * LAG, ease = Math.exp(-9 * dt), go = clamp((s.speed || 0) / RULES.walk, 0, 1); S.step += dt * 9;
+  S.swX = clamp((S.swX - dx * max * 0.35) * ease, -max, max); S.swY = clamp((S.swY + dy * max * 0.35) * ease, -max, max);
+  const x = Math.round(clamp(S.swX + Math.sin(S.step) * go * max * 0.3, -max, max)), y = Math.round(clamp(S.swY + Math.abs(Math.cos(S.step)) * go * max * 0.3, -max, max));
+  if (x !== S.qx || y !== S.qy) { S.qx = x; S.qy = y; el.tube.style.transform = 'translate(' + x + 'px,' + y + 'px)'; }
   const t = s.target, m = t ? Math.round(Lock.on(t.id) ? Lock.dist : t.dist) : s.aim && s.aim.ok ? Math.round(s.aim.dist) : -1;
   if (m !== S.scopeM) { S.scopeM = m; el.scopeM.textContent = m < 0 ? '--- m' : m + ' m'; }
-  if (w.id !== S.scopeX) { S.scopeX = w.id; el.scopeX.textContent = w.zoom.toFixed(1) + 'x'; }
+  put(el.scopeX, (s.zoom || 1).toFixed(1) + 'x');
+  flag(el.steps, 'is-2', s.zoomLv === 2);
 }
 
 // ---------------------------------------------------------------- vitals, ammo, gadgets
@@ -657,13 +671,18 @@ function tickVitals(s, dt, now) {
     for (let i = 0; i < el.cells.length; i++) { flag(el.cells[i], 'is-on', i < en); if (from >= 0 && i >= from && i < en) play(el.cells[i], KF.gain, 420); }
   }
 }
-function tickAmmo(s, w, now) {
+function tickAmmo(s, w) {
   if (w.id !== S.weapon) {
-    const first = !S.weapon; S.weapon = w.id; S.mag = -1;
-    use(el.gunUse, w.id);
-    if (!first) play(el.ammo, KF.swap, 200);
-    // the simple screen does not carry the blaster's name: a short pill says it when the blaster in hand changes
-    if (!first && !(G.cfg && G.cfg.controls === 'pro')) { const g = gunOf(s); toast(w.id, '', g.mk > 1 ? w.name + ' ' + MARKS[g.mk].name : w.name, ''); }
+    const first = !S.weapon, g = gunOf(s); S.weapon = w.id; S.melee = !!w.melee; S.mag = -1;
+    use(el.gunUse, gunSym(w.id));
+    if (!first) {
+      play(el.ammo, KF.swap, 200);
+      put(el.nameB, g.mk > 1 ? w.name + ' ' + MARKS[g.mk].name : w.name); put(el.nameF, w.cls === w.name ? '' : w.cls); play(el.name, KF.line, 1150, 'linear');
+    }
+    flag(root, 'blade', S.melee);                         // the blade: no shots to count, nothing to reload, two kinds of swing
+    put(el.fireW, S.melee ? 'Swing' : 'Fire'); put(el.adsW, S.melee ? 'Heavy' : 'Scope');
+    attr(el.fire, 'aria-label', S.melee ? 'Swing' : 'Fire'); attr(el.ads, 'aria-label', S.melee ? 'Heavy swing' : 'Scope');
+    const mode = w.melee ? '' : w.burst > 1 ? 'burst' : w.auto ? 'auto' : ''; flag(el.mode, 'is-on', !!mode); if (mode) use(el.modeUse, mode);
   }
   const gun = gunOf(s);                                   // the blaster in hand with its upgrade mark (shared, frozen)
   if (gun !== S.gun) {
@@ -677,22 +696,33 @@ function tickAmmo(s, w, now) {
   if (mag !== S.mag) {
     S.mag = mag; el.mag.textContent = mag;
     S.low = mag > 0 && mag <= Math.ceil(gun.mag * 0.25);
-    flag(el.ammo, 'is-low', S.low); flag(el.ammo, 'is-empty', mag === 0);
+    flag(el.ammo, 'is-low', S.low); flag(el.ammo, 'is-empty', mag === 0 && !S.melee);
     const lit = Math.min(S.tkN, Math.ceil(mag * S.tkN / Math.max(1, gun.mag)));
     for (let i = 0; i < S.tkN; i++) flag(el.ticks[i], 'is-on', i < lit);      // a shot: one class changes, the rest are compares
   }
-  const slots = s.slots || [], alt = slots[0] === w.id ? slots[1] : slots[0];
-  if (alt !== S.alt) { S.alt = alt; S.altMag = -1; if (alt) { use(el.altUse, srcIcon(alt)); use(el.swapUse, srcIcon(alt)); } }
+  const slots = s.slots || [], alt = w.melee ? s.lastGun || slots[0] : slots[0] === w.id ? slots[1] : slots[0];
+  if (alt !== S.alt) { S.alt = alt; S.altMag = -1; if (alt) use(el.altUse, gunSym(alt)); }
   const am = alt && s.ammo ? s.ammo[alt] | 0 : 0;
   if (am !== S.altMag) { S.altMag = am; el.altMag.textContent = am; }
-  const busy = s.alive && s.reloadUntil > now && s.reloadDur > 0;
+  flag(el.ammo, 'is-oc', !!s.overcharge);
+}
+function tickReload(s, w, now) {
+  const busy = s.alive && !w.melee && s.reloadUntil > now && s.reloadDur > 0;
   const rq = busy ? Math.round(clamp(1 - (s.reloadUntil - now) / s.reloadDur, 0, 1) * 100) : -1;
   if (rq !== S.reload) {
     S.reload = rq; flag(root, 'reloading', rq >= 0);
     if (rq >= 0) { el.reload.style.strokeDashoffset = 100 - rq; el.reloadArc.style.strokeDashoffset = 100 - rq; el.ammoBar.style.transform = 'scaleX(' + rq / 100 + ')'; }
   }
-  flag(el.reloadBtn, 'is-need', mag === 0 && rq < 0 && s.alive);
-  flag(el.ammo, 'is-oc', !!s.overcharge);
+  flag(el.reloadBtn, 'is-need', S.mag === 0 && !w.melee && rq < 0 && s.alive);
+}
+/** The switcher: the one in hand bright, the shots left in the other one beside its picture. */
+function tickSlots(s, w) {
+  for (let i = 0; i < 3; i++) {
+    const c = el.slots[i], id = i < 2 ? s.slots && s.slots[i] : s.blade || 'edge', g = id && WEAPONS[id], mine = id === w.id, n = g && !g.melee && !mine ? (s.ammo && s.ammo[id]) | 0 : -1;
+    flag(c.node, 'is-none', !g); if (!g) continue;
+    use(c.use, gunSym(id)); flag(c.node, 'is-in', mine); flag(c.node, 'is-dry', n === 0);
+    if (n !== c.v || id !== c.id || mine !== c.mine) { c.v = n; c.id = id; c.mine = mine; put(c.n, n < 0 ? '' : String(n)); attr(c.node, 'aria-label', g.name + (mine ? ', in hand' : '')); }
+  }
 }
 function tickGadgets(s, now) {
   const ready = s.alive && G.phase === 'play', en = S.energy, simple = G.cfg && G.cfg.controls !== 'pro';
@@ -781,7 +811,7 @@ function tickAlert(s, now) {
 function tickPrompt(s, now) {
   let kind = '';
   // under the centre dot, one word at a time: the empty magazine in red, then why a pull did nothing, then the low magazine in white
-  if (S.alertIdx < 0 && s.alive && G.phase === 'play') kind = now < S.needUntil ? 'energy' : S.mag === 0 && S.reload < 0 ? 'reload' : now < S.sightUntil ? 'sight' : S.low && S.reload < 0 ? 'low' : '';
+  if (S.alertIdx < 0 && s.alive && G.phase === 'play') kind = now < S.needUntil ? 'energy' : S.mag === 0 && !S.melee && S.reload < 0 ? 'reload' : now < S.sightUntil ? 'sight' : S.low && S.reload < 0 ? 'low' : '';
   if (kind === S.promptKind) return;
   S.promptKind = kind; flag(el.prompt, 'is-on', !!kind); attr(el.prompt, 'data-k', kind);
   if (kind === 'reload') { put(el.promptKey, 'R'); put(el.promptTxt, 'Reload'); }
@@ -793,7 +823,7 @@ function tickToast(now) {
   if (!S.qLen || now < S.toastAt + 0.9) return;
   if ((S.alertIdx >= 0 || S.promptKind || (S.downAt && !S.watch)) && root.classList.contains('tight')) return;      // short stage: the warning line or the card owns that strip
   const t = queue[S.qHead]; S.qHead = (S.qHead + 1) % QUEUE; S.qLen--;
-  use(el.toastUse, t.icon); put(el.toastVal, t.val); put(el.toastTxt, t.text); put(el.toastMore, t.more); flag(el.toast, 'is-cash', t.icon === 'cash'); flag(el.toast, 'is-gun', !!WEAPONS[t.icon]);
+  use(el.toastUse, t.icon); put(el.toastVal, t.val); put(el.toastTxt, t.text); put(el.toastMore, t.more); flag(el.toast, 'is-cash', t.icon === 'cash');
   S.toastAt = now; play(el.toast, KF.line, 2100, 'linear');
 }
 
@@ -863,7 +893,7 @@ function showEnd(r) {
   if (m.coop && r.bosses > 0) line += ' · ' + (r.bosses | 0) + (r.bosses === 1 ? ' boss down' : ' bosses down');
   put(el.endS, line);
   flag(el.end, 'is-win', kind === 'win'); flag(el.end, 'is-lose', kind === 'lose');
-  play(el.end, KF.end, 380);
+  play(el.end, KF.end, 320, 'cubic-bezier(.2,.75,.2,1)');
 }
 function tickCountdown(now) {
   if (G.phase === 'countdown') {

@@ -1,0 +1,16 @@
+/* The one hint that the game can live on the home screen (src/client/app.js). It stands in the free space of the first
+   page and covers none of its buttons: between title and player card, or above Create game on an upright phone. */
+.app-hint {
+  position: absolute; z-index: 40; top: calc(var(--sa-t) + 14px); left: 44.5%; width: clamp(120px, 26vw - 50px, 214px);
+  display: flex; flex-direction: column; gap: 8px; padding: 8px; text-align: center;
+  background: var(--panel-solid); border: 1px solid var(--line); border-radius: var(--r); color: var(--ink); font: 500 16px/1.2 var(--ui);
+  animation: app-in .25s ease-out;
+}
+.app-hint p { flex: 1; }
+.app-hint button { min-height: 44px; padding: 4px 10px; border-radius: var(--r); font: 600 16px/1.1 var(--ui); }
+.app-hint .app-yes { background: var(--ink); color: #14100c; }
+.app-hint .app-no { color: var(--ink); border: 1px solid var(--line); }
+@media (orientation: portrait) {
+  .app-hint { top: auto; bottom: calc(var(--sa-b) + 274px); left: 16px; width: calc(100% - 32px); flex-direction: row; align-items: center; text-align: left; padding: 8px 8px 8px 14px; }
+}
+@keyframes app-in { from { opacity: 0; } to { opacity: 1; } }

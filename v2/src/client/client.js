@@ -3,7 +3,7 @@
 import {
   VERSION, TICK_HZ, EYE, BODY_R, BODY_H, HEAD_Y, HEAD_R, RULES, WEAPONS, DEFAULT_SLOTS, GADGETS, MODES, STREAKS, LINES,
   DROPS, SKINS, BEAM_IDS, BOOSTS, MARKS, PERKS, PERK_IDS, PICK_S, CHANCE, AT_SPOT, END_MOMENT, SIMPLE_GADGET, gunAt, levelForXp, livesOf, oneLife, noHeal, bossOf, BOSS_EVERY,
-  spaceOf,
+  spaceOf, BLADE, GUN_IDS, ZONES, zoneAt, zoomAt,
 } from '../core/const.js';
 import * as RealArena from '../core/arena.js';
 import * as U from '../core/util.js';
@@ -18,7 +18,7 @@ const TICK = 1 / TICK_HZ;
 const INTERP = 0.12;              // remote players are drawn this far in the past (s)
 const SAMPLES = 6;                // snapshots kept per remote player
 const FIRE_BUFFER = 0.12;         // a trigger press this early still fires the moment the weapon is ready
-const SWAP_TIME = 0.35;
+const SWAP_LOCK = 0.2;            // a plain swap this soon after another is a wheel fluttering, not a wish
 const ADS_TIME = 0.16;
 const AIM_MAX = 90;               // the gadget aim point counts up to this distance (m)
 const AIM_CLEAR = 0.35;           // ... and keeps this far from the fence and anything solid, so nothing lands inside it
@@ -28,7 +28,12 @@ const TURRET_Y = 0.7, TURRET_R = 0.5;
 const KICK_KEEP = { auto: 0.3, semi: 0.18 };   // share of every kick that stays in the view; the rest recovers by itself
 const KICK_RISE = 42;             // 1/s: how fast a kick travels into the view
 const AR_KICK = 0.4;              // view kick scale when the phone itself is the aim (all of it recovers)
-const BLOOM_SHOTS = 5;            // bloom saturates after this many shots
+const BLOOM_SHOTS = 5, CALM_SHOTS = 20;   // bloom saturates after this many shots; one that steadies (bloom below zero) takes longer
+const SPRAY_LEVEL = 10;           // shots after which the climb of a spray has mostly levelled off
+const SPRAY_AR = 0.2;             // share of the spray that walks the shots off the dot where the phone is the aim (nothing can push that view)
+const ZOOM_RATE = 14;             // 1/s: how fast the picture goes from one scope step to the other
+const BOLT_SEE = 0.12;            // a bolt-action scope stays up this long after a shot, then drops while the bolt is worked
+const BLADE_CONE = 40;            // degrees off the middle a swing still finds somebody
 const MOVING = 2.2;               // m/s that counts as fully "on the move" for accuracy
 /** Touch aim assist: look slow-down on target, the cone it fades over (deg), how close counts as "on target" for
  *  the HUD (deg), and how far a near miss is bent into the body (metres: base + per metre of range, capped). */
@@ -44,6 +49,8 @@ const LOW_HP = 30, LOW_OK = 60;   // "health low" below the first, said again on
 const FLANK_GAP = 8, FLANK_SAME = 20;                     // s between two calls, and before the same side is called again
 const FLANK_VIEW = 50, FLANK_BACK = 120;                  // degrees off my view: seen / to a side / behind
 const CHEST = 1.1;                // where a body is hit when nobody says where (m up)
+const HIT_Y = { head: HEAD_Y, body: CHEST, belly: 0.8, legs: 0.35 };
+const TRY = { mode: 'ffa', world: 'sim', botCount: 3, botLevel: 1, mins: 60, lives: 0, fair: false, free: true };   // the range for trying a blaster (SPEC 14.9)
 
 const own = (table, key) => (typeof key === 'string' && Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined);
 const r1 = (v) => Math.round(v * 10) / 10;
@@ -53,6 +60,7 @@ const num = (v) => (Number.isFinite(v) ? v : 0);
 const count = (v, most) => clamp(Math.floor(num(v)), 0, most);
 const vec3 = (a) => Array.isArray(a) && Number.isFinite(a[0]) && Number.isFinite(a[1]) && Number.isFinite(a[2]);
 const hasSpot = (q) => !!q && typeof q === 'object' && Number.isFinite(q.x) && Number.isFinite(q.z);
+const zoneOf = (z) => (z === 'head' || own(ZONES, z) ? z : 'body');
 const things = (list) => (Array.isArray(list) ? list.filter((q) => hasSpot(q) && typeof q.id === 'string') : []);
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -92,14 +100,15 @@ export function rayCylinder(ox, oy, oz, dx, dy, dz, cx, cz, r, h) {
 }
 
 let zoneOut = 'body';
-/** A standing player's hit volumes (body cylinder + head sphere), k times life size (a boss), optionally grown. Sets zoneOut. */
+/** A standing player's hit volumes (body cylinder + head sphere), k times life size (a boss), optionally grown. Sets
+ *  zoneOut: 'head', or what part of the body the ray enters by its height there (SPEC 14.2). */
 function bodyT(ox, oy, oz, dx, dy, dz, px, pz, grow, k) {
   const body = rayCylinder(ox, oy, oz, dx, dy, dz, px, pz, BODY_R * k + grow, BODY_H * k);
   const head = raySphere(ox, oy, oz, dx, dy, dz, px, HEAD_Y * k, pz, HEAD_R * k + grow * 0.5);
-  zoneOut = head <= body ? 'head' : 'body';
+  zoneOut = head <= body ? 'head' : zoneAt(oy + dy * body, k);
   return head <= body ? head : body;
 }
-/** Ray against a player standing at (px,pz): {t, zone: 'head'|'body'} for the nearer volume, or null.
+/** Ray against a player standing at (px,pz): {t, zone: 'head'|'body'|'belly'|'legs'} for the nearer volume, or null.
  *  size = the scale of the whole figure (BOSSES[].size; everyone else is 1). */
 export function rayBody(ox, oy, oz, dx, dy, dz, px, pz, grow = 0, size = 1) {
   const t = bodyT(ox, oy, oz, dx, dy, dz, px, pz, grow, size);
@@ -126,6 +135,18 @@ export function pelletDir(yaw, pitch, deg, i, n, rng, out = [0, 0, 0]) {
   else { r = Math.sqrt(0.2 + 0.8 * rng()); roll = ((i - 1 + rng()) / (n - 1)) * 2 * Math.PI; }
   return spreadDir(yaw, pitch, deg * r, roll, out);
 }
+
+/** The walk of a held trigger (SPEC 14.2): how far shot n (0 = the first) lies off the first one, in degrees
+ *  [right, up]. It climbs and levels off while it swings from side to side: the same shots, the same path, always. */
+export function sprayAt(w, n, out = [0, 0]) {
+  const p = w.spray;
+  if (!p || !(n > 0)) { out[0] = 0; out[1] = 0; return out; }
+  out[0] = w.kick[1] * p.side * p.turn * 0.25 * Math.sin((2 * Math.PI * n) / p.turn) * Math.min(1, n / p.turn);
+  out[1] = w.kick[0] * p.up * SPRAY_LEVEL * (1 - Math.exp(-n / SPRAY_LEVEL));
+  return out;
+}
+/** A sniper with a bolt to work after every shot: its scope comes down for that (SPEC 14.6). */
+export const boltAction = (w) => w.fam === 'sniper' && !w.auto && w.gap >= 0.8;
 
 const located = U.located;
 
@@ -193,7 +214,10 @@ let missT = 0, bentT = 0;
 
 function resetGun() {
   Object.assign(L, {
-    held: false, pressAt: -9, steady: false, cold: false, swapUntil: 0, bloom: 0, spray: 0, sprayPhase: 0,
+    held: false, pressAt: -9, steady: false, cold: false, swapAt: -9, bloom: 0, spray: 0, sprayPhase: 0,
+    burst: 0, burstAt: 0,         // shots a pulled burst still owes, and when the next one leaves
+    windAt: 0, heavyAt: -9, adsWas: null,   // when a heavy swing lands (0 = none on its way), when one was asked for; Scope as it was last frame (null = not known)
+    step: 1, mag: 0,              // scope step asked for while Scope is held, and the magnification on its way there (0 = start at the step)
     pendUp: 0, pendSide: 0, keepUp: 0, keepSide: 0, turnUp: 0, turnSide: 0, slow: 1,
     ready: {},                    // blaster id -> when its own gap since its last shot is over (a swap does not reset it)
   });
@@ -231,17 +255,24 @@ function cleanBoosts(list, fair) {
   if (Array.isArray(list)) for (const id of list) if (own(BOOSTS, id) && !out.includes(id) && out.length < MAX_ARMED && (!fair || BOOSTS[id].fair === true)) out.push(id);
   return out;
 }
+const loadoutLook = (p) => ({
+  skin: typeof p.skin === 'string' && owns(p, 'f:' + p.skin) ? p.skin : SKINS[0].id,
+  beam: typeof p.beam === 'string' && owns(p, 't:' + p.beam) ? p.beam : BEAM_IDS[0],
+});
 /** What my profile may bring to a match: only things it owns. Two different owned blasters (else the two starters)
  *  with their upgrade marks, the finish and beam it wears, the armed boosts it has in stock. */
 function loadout(p) {
   p = p || {};
+  if (G.tryOut) {                                                  // on trial (SPEC 14.9): that blaster as it comes, and nothing of mine is used up
+    const id = GUN_IDS.includes(G.tryOut) ? G.tryOut : DEFAULT_SLOTS[0];
+    return { ...loadoutLook(p), slots: [id, id === 'spark' ? DEFAULT_SLOTS[0] : 'spark'], mk: [1, 1], use: [] };
+  }
   const a = Array.isArray(p.slots) ? p.slots : [];
-  const mine = a.length === 2 && a[0] !== a[1] && a.every((id) => !!own(WEAPONS, id) && owns(p, 'b:' + id));
+  const mine = a.length === 2 && a[0] !== a[1] && a.every((id) => GUN_IDS.includes(id) && owns(p, 'b:' + id));
   const slots = mine ? a.slice() : DEFAULT_SLOTS.slice();
   return {
     slots, mk: slots.map((id) => (owns(p, 'b:' + id) ? markOf(p, id) : 1)),
-    skin: typeof p.skin === 'string' && owns(p, 'f:' + p.skin) ? p.skin : SKINS[0].id,
-    beam: typeof p.beam === 'string' && owns(p, 't:' + p.beam) ? p.beam : BEAM_IDS[0],
+    ...loadoutLook(p),
     use: cleanBoosts(p.use, false).filter((id) => stock(p, id) > 0),
   };
 }
@@ -280,11 +311,15 @@ function place(x, z, yaw) {
   if (Number.isFinite(yaw)) { s.yaw = U.wrap360(yaw); s.pitch = 0; }
 }
 
+/** Nothing is aimed: the scope is down and the picture is as wide as it gets, at once. */
+function hipFire(s) { s.ads = 0; s.adsOn = false; s.zoomLv = 0; s.zoom = 1; L.step = 1; L.mag = 0; }
+
 function revive() {
   const s = G.self;
   s.alive = true; s.hp = RULES.hp; s.respawnAt = 0; s.killedBy = null; s.guard = true; s.blindUntil = 0; L.lowSaid = false;
   for (const id of s.slots) s.ammo[id] = myGun(id).mag;
-  s.reloadUntil = 0; s.reloadDur = 0; s.nextFire = 0; s.ads = 0; s.adsOn = false; s.kickPitch = 0; s.kickYaw = 0;
+  s.reloadUntil = 0; s.reloadDur = 0; s.nextFire = 0; s.drawUntil = 0; s.drawDur = 0; s.kickPitch = 0; s.kickYaw = 0;
+  hipFire(s);
   L.healAt = -9;
   resetGun();
 }
@@ -293,11 +328,11 @@ function die(now, byName) {
   const s = G.self;
   if (!s.alive) { if (byName) s.killedBy = byName; return; }      // the snapshot got here first: only add the name
   s.alive = false; s.hp = 0; s.shield = 0; s.overcharge = 0; s.killedBy = byName; s.healing = false;
-  s.reloadUntil = 0; s.adsOn = false; s.vx = 0; s.vz = 0; s.speed = 0; s.target = null;
+  s.reloadUntil = 0; s.adsOn = false; s.zoomLv = 0; s.vx = 0; s.vz = 0; s.speed = 0; s.target = null;
   // counted lives (Last Stand, a one-life round): the last one gone means out, and nothing counts down
   if (livesOf(G.set)) { s.lives = Math.max(0, s.lives - 1); s.respawnAt = s.lives > 0 ? now + RULES.respawn : 0; }
   else s.respawnAt = now + RULES.respawn;
-  L.pressAt = -9; L.healAt = -9;
+  L.pressAt = -9; L.healAt = -9; L.burst = 0; L.windAt = 0;
   rumble(220);
 }
 
@@ -317,11 +352,21 @@ function recoil(dt, now, s, w) {
   L.turnUp = up; L.turnSide = side;
 }
 
+const STEADY = 0.72;              // share of kick and spray left when aiming
+const WALK = [0, 0], WALK2 = [0, 0];
+/** The kick of one shot. A blaster with a spray path climbs along it, the same way every time; the others jump a little
+ *  differently with every pull. */
 function kick(s, w) {
-  const steady = lerp(1, 0.72, s.ads);
-  const climb = lerp(1, 0.45, Math.min(1, L.spray / 10));                // long sprays level off
-  const up = w.kick[0] * steady * climb * (0.9 + 0.2 * L.rng());
-  const side = w.kick[1] * steady * (0.55 * Math.sin(L.spray * 1.25 + L.sprayPhase) + 0.45 * (L.rng() * 2 - 1));
+  const steady = lerp(1, STEADY, s.ads);
+  let up, side;
+  if (w.spray) {
+    sprayAt(w, L.spray, WALK); sprayAt(w, L.spray + 1, WALK2);
+    up = (WALK2[1] - WALK[1]) * steady; side = (WALK2[0] - WALK[0]) * steady;
+  } else {
+    const climb = lerp(1, 0.45, Math.min(1, L.spray / 10));                // long sprays level off
+    up = w.kick[0] * steady * climb * (0.9 + 0.2 * L.rng());
+    side = w.kick[1] * steady * (0.55 * Math.sin(L.spray * 1.25 + L.sprayPhase) + 0.45 * (L.rng() * 2 - 1));
+  }
   if (G.pose.ok) { L.pendUp += up * AR_KICK; L.pendSide += side * AR_KICK; return; }   // the phone is the aim (both worlds): the hand holds it, so all of the kick recovers
   const keep = w.auto ? KICK_KEEP.auto : KICK_KEEP.semi;
   L.pendUp += up * (1 - keep); L.keepUp += up * keep;
@@ -334,7 +379,7 @@ function look(s, w, inp) {
     s.yaw = U.wrap360(num(pose.yaw) + s.kickYaw); s.pitch = clamp(num(pose.pitch) + s.kickPitch, -80, 80);
     return;
   }
-  const scale = lerp(1, ((G.cfg || DEFAULT_CFG).adsSens || 1) / w.zoom, s.ads) * L.slow;
+  const scale = lerp(1, (G.cfg || DEFAULT_CFG).adsSens || 1, s.ads) / s.zoom * L.slow;
   if (pose.ok) {                                                   // the training range on a phone: the phone is the blaster here too
     // Its tilt is the view's tilt (level phone = level view, so the horizon never drifts) and every degree it turns
     // turns the view one degree: never scaled by a sensitivity, the scope or the aim assist.
@@ -386,13 +431,21 @@ function moveReal(dt, s) {
 
 function setSpread(s, w) {
   const moving = Math.min(1, s.speed / MOVING);
-  s.spread = lerp(w.spreadHip, w.spreadAds, s.ads) * (1 + 0.6 * moving) + 0.25 * moving * s.ads + L.bloom * lerp(1, 0.4, s.ads);
+  if (w.melee) { s.spread = 0; s.sprayX = 0; s.sprayY = 0; return; }
+  const rest = lerp(w.spreadHip, w.spreadAds, s.ads) * (1 + 0.6 * moving) + 0.25 * moving * s.ads;
+  s.spread = Math.max(rest * 0.35, rest + L.bloom * lerp(1, 0.4, s.ads));
+  // where the phone is the aim nothing pushes the view: the next shot of a held trigger goes this far off the dot
+  sprayAt(w, G.pose.ok && G.now - s.lastShot <= walkOver(w) ? L.spray : 0, WALK);
+  const k = SPRAY_AR * lerp(1, STEADY, s.ads);
+  s.sprayX = WALK[0] * k; s.sprayY = WALK[1] * k;
 }
+/** A pause this long and the next shot starts the walk from the beginning. */
+const walkOver = (w) => (w.burst ? 0.25 : Math.max(0.3, w.gap * 2.5));
 
 function startReload(now) {
   const s = G.self, w = gunOf(s), dur = w.reload * quick(s);
-  if (!s.alive || s.reloadUntil || now < L.swapUntil || s.ammo[w.id] >= w.mag) return false;
-  s.reloadUntil = now + dur; s.reloadDur = dur;
+  if (w.melee || !s.alive || s.reloadUntil || now < s.drawUntil || s.ammo[w.id] >= w.mag) return false;
+  s.reloadUntil = now + dur; s.reloadDur = dur; L.burst = 0;
   bus.emit('reload', { by: G.meId, w: w.id, dur, mine: true });
   send({ t: 'reload', w: w.id });
   return true;
@@ -463,9 +516,13 @@ function probe(now) {
   if (on || (near && !Arena.canSee(G.world, ox, oz, near.rx, near.rz))) near = null;
   let target = on, dist = onT, zone = onZone;
   if (near && nearAng <= ASSIST.lock) { target = near; dist = nearT; zone = 'body'; }
+  if (gunOf(s).melee) {                                             // the blade: only somebody it can reach, and never a person out there
+    const b = sighted ? reachFor(gunOf(s)) : null;
+    target = b ? b.v : null; if (b) { dist = b.d; zone = b.zone; }
+  }
   const close = on ? onT : near ? nearT : Infinity;
   L.slow = close <= gunOf(s).range * 1.2 && assistOn() ? (on ? ASSIST.slow : lerp(ASSIST.slow, 1, nearAng / ASSIST.cone)) : 1;
-  if (ar && sighted) {
+  if (ar && sighted && !gunOf(s).melee) {
     const person = realVictim(now, false), far = person ? U.dist2(ox, oz, person.rx, person.rz) : 0;
     if (person && (!target || far < dist)) { target = person; dist = far; zone = 'body'; }
   }
@@ -498,22 +555,68 @@ function magnetise(ox, oz, limit, ar) {
   const t = bodyT(ox, EYE, oz, bx / len, by / len, bz / len, best.rx, best.rz, 0, k);
   if (t === Infinity || Arena.ray(G.world, ox, EYE, oz, bx / len, by / len, bz / len, t).kind !== 'none') return null;   // behind cover
   D[0] = bx / len; D[1] = by / len; D[2] = bz / len; bentT = t;
+  if (zoneOut === 'head') zoneOut = 'body';                        // help finds the body, never the head
   return best;
+}
+
+const BLOW = { v: null, d: 0, zone: 'body', y: 0 };
+/** Who a swing of the blade would hit right now: the living foe in reach nearest the middle, or null. In the real world
+ *  only drones ever count (SPEC 14.5): nobody is given a reason to run at a person. d = distance to their middle. */
+function reachFor(w) {
+  const s = G.self, ar = G.world === 'ar', ox = s.x, oz = s.z;
+  let best = null, low = Infinity;
+  setDir(s.yaw, s.pitch);
+  for (let i = 0; i < L.list.length; i++) {
+    const v = L.list[i];
+    if (!rayTarget(v, ar)) continue;
+    const k = sizeOf(v), d = U.dist2(ox, oz, v.rx, v.rz);
+    if (d - BODY_R * k > w.range) continue;
+    const t = bodyT(ox, EYE, oz, D[0], D[1], D[2], v.rx, v.rz, 0, k), zone = v.perk ? 'body' : t === Infinity ? 'body' : zoneOut;
+    const off = t < Infinity || d < BODY_R * k ? 0 : Math.abs(U.angDiff(U.bearing(ox, oz, v.rx, v.rz), s.yaw));
+    if (off > BLADE_CONE || off + d >= low || !Arena.canSee(G.world, ox, oz, v.rx, v.rz)) continue;
+    low = off + d; best = BLOW; BLOW.v = v; BLOW.d = d; BLOW.zone = zone;
+    BLOW.y = t < Infinity ? clamp(EYE + D[1] * t, 0.2, (HEAD_Y + HEAD_R) * k) : CHEST * k;
+  }
+  return best;
+}
+/** One swing of the blade: the quick one lands at once, the heavy one `wind` s later (landSwing). */
+function swing(now, s, w, heavy) {
+  if (now < s.nextFire || now < s.drawUntil || L.windAt) return false;
+  const b = reachFor(w), wind = heavy ? w.heavy.wind : 0;
+  s.nextFire = now + (heavy ? w.heavy.gap : w.gap); L.ready[w.id] = s.nextFire;
+  s.lastShot = now; s.guard = false; L.pressAt = -9;
+  const mine = G.players.get(G.meId);
+  if (mine) mine.lastShot = now;
+  let hit = null;
+  if (b) { const r = BODY_R * sizeOf(b.v), f = b.d > r ? (b.d - r) / b.d : 0; hit = { kind: 'player', id: b.v.id, zone: b.zone, p: [s.x + (b.v.rx - s.x) * f, b.y, s.z + (b.v.rz - s.z) * f] }; }
+  bus.emit('swing', { by: G.meId, heavy, hit, wind, mine: true });
+  if (heavy) L.windAt = now + wind; else landSwing(s, w, false, b);
+  return true;
+}
+function landSwing(s, w, heavy, b) {
+  L.windAt = 0;
+  send({ t: 'swing', heavy, yaw: r1(s.yaw), hits: b ? [{ id: b.v.id, zone: b.zone, dist: r2(b.d) }] : [] });
+  rumble(b ? (heavy ? 60 : 35) : 12);
 }
 
 /** How many pellets of a blast reach a real person at this GPS distance (they are claimed, not ray-tested). */
 const realPellets = (w, dist) => (w.pellets === 1 ? 1 : Math.max(1, Math.round(w.pellets * clamp(1.15 - dist / (w.range * 0.75), 0.15, 1))));
 
-/** One trigger pull: a local shot event per pellet right now, and one fire claim for the host. */
-function shoot(now, s, w) {
-  const ar = G.world === 'ar', ox = s.x, oz = s.z, yaw = s.yaw, pitch = s.pitch, me = G.meId, assist = assistOn();
+/** One shot: a local shot event per pellet right now, and one fire claim for the host. follow = a later shot of a burst:
+ *  the gap counts from the first. */
+function shoot(now, s, w, follow = false) {
+  if (now - s.lastShot > walkOver(w)) { L.spray = 0; L.sprayPhase = L.rng() * 2 * Math.PI; }
+  setSpread(s, w);
+  const ar = G.world === 'ar', ox = s.x, oz = s.z, yaw = U.wrap360(s.yaw + s.sprayX), pitch = s.pitch + s.sprayY, me = G.meId, assist = assistOn();
   const turrets = G.ents.turrets, hits = [];
-  if (now - s.lastShot > Math.max(0.3, w.gap * 2.5)) { L.spray = 0; L.sprayPhase = L.rng() * 2 * Math.PI; }
   const person = ar ? realVictim(now, true) : null, personT = person ? Math.max(0.5, U.dist2(ox, oz, person.rx, person.rz)) : Infinity;
   let personLeft = person ? realPellets(w, personT) : 0, head = false;
   s.ammo[w.id]--; s.lastShot = now; s.guard = false;
-  s.nextFire = (L.steady && now - s.nextFire <= 0.05 ? s.nextFire : now) + w.gap;       // held triggers keep exact cadence
-  L.ready[w.id] = s.nextFire;
+  if (!follow) {
+    s.nextFire = (L.steady && now - s.nextFire <= 0.05 ? s.nextFire : now) + w.gap;     // held triggers keep exact cadence
+    L.ready[w.id] = s.nextFire;
+    if (w.burst) { L.burst = w.burst - 1; L.burstAt = now + w.burstGap; }
+  }
   const mine = G.players.get(me);
   if (mine) mine.lastShot = now;
   for (let i = 0; i < w.pellets; i++) {
@@ -534,7 +637,7 @@ function shoot(now, s, w) {
     }
     if (assist && kind !== 'player' && kind !== 'turret') {
       const v = magnetise(ox, oz, t, ar);
-      if (v) { t = bentT; kind = 'player'; id = v.id; zone = 'body'; }
+      if (v) { t = bentT; kind = 'player'; id = v.id; zone = v.perk ? 'body' : zoneOut; }
     }
     // a real person is found by compass and GPS: only a drone or a turret in front of them takes the pellet instead
     if (personLeft > 0 && (personT < t || (kind !== 'player' && kind !== 'turret'))) { personLeft--; t = personT; kind = 'player'; id = person.id; zone = 'body'; }
@@ -551,7 +654,7 @@ function shoot(now, s, w) {
   if (head) s.stats.heads++;
   send({ t: 'fire', w: w.id, yaw: r1(yaw), pitch: r1(pitch), hits });
   kick(s, w);
-  L.bloom = Math.min(w.bloom * BLOOM_SHOTS, L.bloom + w.bloom);
+  L.bloom = w.bloom < 0 ? Math.max(w.bloom * CALM_SHOTS, L.bloom + w.bloom) : Math.min(w.bloom * BLOOM_SHOTS, L.bloom + w.bloom);
   L.spray++;
   setSpread(s, w);
   rumble(Math.round(8 + w.kick[0] * 6));
@@ -566,8 +669,9 @@ function pullTrigger(now, held) {
   L.held = held;
   if (!canAct()) { L.pressAt = -9; return false; }
   const w = gunOf(s), pressed = now - L.pressAt <= FIRE_BUFFER;
+  if (w.melee) return pressed || held ? swing(now, s, w, false) : false;
   if (!pressed && !(w.auto && held)) return false;
-  if (now < s.nextFire || now < L.swapUntil || s.reloadUntil) return false;
+  if (now < s.nextFire || now < s.drawUntil || s.reloadUntil || L.burst) return false;
   if (s.ammo[w.id] <= 0) {
     if (pressed) { L.pressAt = -9; s.nextFire = now + 0.3; bus.emit('dry', {}); }
     startReload(now);
@@ -578,31 +682,69 @@ function pullTrigger(now, held) {
   return true;
 }
 
+/** The rest of a burst leaves by itself: letting go of the trigger does not stop it, an empty magazine does. */
+function runBurst(now) {
+  const s = G.self, w = gunOf(s);
+  while (L.burst > 0 && now >= L.burstAt - 1e-6) {
+    if (!canAct() || !w.burst || s.reloadUntil || now < s.drawUntil || s.ammo[w.id] <= 0) { L.burst = 0; return; }
+    const at = L.burstAt;
+    L.burst--; shoot(now, s, w, true); L.burstAt = at + w.burstGap;
+  }
+}
+
+/** Aiming (SPEC 14.6): how far Scope is up (s.ads), its step and what the picture is magnified by. A bolt-action drops the
+ *  scope while the bolt is worked and raises it again, at the step it was on, in time for the next shot. */
+function scope(dt, now, s, w, inp) {
+  const rise = w.scope ? ADS_TIME * 1.25 : ADS_TIME, want = !!inp.ads && s.alive && !w.melee;
+  if (!want) L.step = 1; else if (inp.zoom && w.zooms) L.step = L.step === 2 ? 1 : 2;
+  const bolt = boltAction(w) && now > s.lastShot + BOLT_SEE && now < (L.ready[w.id] || 0) - rise;
+  s.adsOn = want && !s.reloadUntil && now >= s.drawUntil && !bolt;
+  s.ads = clamp(s.ads + (s.adsOn ? dt : -dt) / rise, 0, 1);
+  s.zoomLv = s.adsOn ? (w.zooms ? L.step : 1) : 0;
+  const to = zoomAt(w, want ? L.step : 1);
+  if (s.ads <= 0) { L.mag = 0; s.zoom = 1; return; }
+  if (!L.mag) L.mag = to;
+  if (want) { L.mag = U.damp(L.mag, to, ZOOM_RATE, dt); if (Math.abs(L.mag - to) < 0.005) L.mag = to; }
+  s.zoom = lerp(1, L.mag, s.ads);
+}
+
+/** With the blade in hand Scope is the heavy swing. Where a tap switches Scope (cfg.scopeTap) every tap is one. */
+function blade(now, s, inp) {
+  const w = gunOf(s), on = !!inp.ads, was = L.adsWas;
+  L.adsWas = on;
+  if (!w.melee) return;
+  if (L.windAt && now >= L.windAt) { if (canAct()) landSwing(s, w, true, reachFor(w)); else L.windAt = 0; }
+  if (was !== null && on !== was && (on || (inp.touch && (G.cfg || DEFAULT_CFG).scopeTap)) && canAct()) L.heavyAt = now;
+  if (now - L.heavyAt <= FIRE_BUFFER && canAct() && swing(now, s, w, true)) L.heavyAt = -9;
+}
+
 function simulate(dt, now) {
   const s = G.self, inp = G.input, play = G.phase === 'play';
   let w = gunOf(s);
   if (s.reloadUntil && now >= s.reloadUntil) { s.ammo[w.id] = w.mag; s.reloadUntil = 0; }
-  s.adsOn = !!inp.ads && s.alive && !s.reloadUntil && now >= L.swapUntil;
-  s.ads = clamp(s.ads + (s.adsOn ? dt : -dt) / (w.scope ? ADS_TIME * 1.25 : ADS_TIME), 0, 1);
+  scope(dt, now, s, w, inp);
   recoil(dt, now, s, w);
   look(s, w, inp);
   if (G.world === 'ar') moveReal(dt, s); else moveYard(dt, s, w, inp, play && s.alive);
   if (s.overcharge > 0) s.overcharge = Math.max(0.1, s.overcharge - dt);    // the host says when it really ends
-  if (L.bloom > 0 && now - s.lastShot > w.gap * 1.5 + 0.04) { L.bloom *= Math.exp(-dt * 7); if (L.bloom < 0.005) L.bloom = 0; }
+  if (L.bloom !== 0 && now - s.lastShot > w.gap * 1.5 + 0.04) { L.bloom *= Math.exp(-dt * 7); if (Math.abs(L.bloom) < 0.005) L.bloom = 0; }
   setSpread(s, w);
   probe(now);
-  if (inp.swap) Client.swap();
+  if (inp.slot === 0 || inp.slot === 1 || inp.slot === 2) Client.swap(inp.slot); else if (inp.swap) Client.swap();
   if (inp.reload) Client.reload();
   if (inp.gadget) Client.useGadget(inp.gadget);
+  blade(now, s, inp);
+  runBurst(now);
   pullTrigger(now, !!inp.fire);
   w = gunOf(s);
-  if (canAct() && s.ammo[w.id] <= 0 && now - s.lastShot > 0.25) startReload(now);
+  if (!w.melee && canAct() && s.ammo[w.id] <= 0 && now - s.lastShot > 0.25) startReload(now);
 }
 
 /** Paused: hands off. Nothing moves, and a trigger held through the menu does not fire the moment play resumes. */
 function idle() {
   const s = G.self;
   s.vx = 0; s.vz = 0; s.speed = 0; s.adsOn = false;
+  L.adsWas = null;                                                 // Scope held through the menu is no heavy swing either
   L.held = false; L.steady = false; L.pressAt = -9; L.cold = true;
 }
 
@@ -612,7 +754,7 @@ function shiftTimers(dt) {
   if (s.reloadUntil) s.reloadUntil += dt;
   if (s.respawnAt) s.respawnAt += dt;
   if (s.blindUntil) s.blindUntil += dt;
-  s.nextFire += dt; s.lastShot += dt; s.lastDamageAt += dt; L.swapUntil += dt; L.gadgetAt += dt; L.snapT += dt; L.healAt += dt;
+  s.nextFire += dt; s.lastShot += dt; s.lastDamageAt += dt; L.swapAt += dt; L.burstAt += dt; if (L.windAt) L.windAt += dt; s.drawUntil += dt; L.gadgetAt += dt; L.snapT += dt; L.healAt += dt;
   for (const id in L.ready) L.ready[id] += dt;
   for (let i = 0; i < L.list.length; i++) {
     const v = L.list[i], b = v._buf;
@@ -705,6 +847,7 @@ function beginMatch(m) {
   resetMatch();
   const mine = L.slots ? L : loadout(G.profile);                 // the loadout my hello announced
   resetSelf(mine.slots, G.set.fair ? [1, 1] : mine.mk);          // fair play: every blaster is Mk I
+  if (G.tryOut === BLADE) G.self.weapon = BLADE;
   resetRound();
   L.matchN = Number.isFinite(m.n) ? m.n : null;
   const o = m.origin;
@@ -745,7 +888,7 @@ function settleBoosts(m) {
   }
   if (!L.settled) {
     L.settled = true;
-    s.boosts = G.profile ? cleanBoosts(takeBoosts(G.profile, wall(), fair), fair) : [];
+    s.boosts = G.profile && !G.tryOut ? cleanBoosts(takeBoosts(G.profile, wall(), fair), fair) : [];
     if (s.boosts.length) commit(G, 'boost');
   }
   send({ t: 'boost', use: s.boosts.slice() });
@@ -969,13 +1112,13 @@ function onShot(e) {
     const h = hits[i], d = [0, 0, 0];
     let len, hit = null, p = null;
     if (h && h.turret != null) { const u = G.ents.turrets.find((q) => q.id === h.turret); p = vec3(h.p) ? h.p : u ? [u.x, TURRET_Y, u.z] : null; }
-    else if (h && h.id != null) { const v = G.players.get(h.id); p = vec3(h.p) ? h.p : v ? [v.rx, (h.zone === 'head' ? HEAD_Y : CHEST) * sizeOf(v), v.rz] : null; }
+    else if (h && h.id != null) { const v = G.players.get(h.id); p = vec3(h.p) ? h.p : v ? [v.rx, HIT_Y[zoneOf(h.zone)] * sizeOf(v), v.rz] : null; }
     if (p) {
       d[0] = p[0] - o[0]; d[1] = p[1] - o[1]; d[2] = p[2] - o[2];
       len = Math.max(1e-3, Math.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]));
       d[0] /= len; d[1] /= len; d[2] /= len;
       const turret = h.turret != null;
-      hit = { kind: turret ? 'turret' : 'player', id: turret ? h.turret : h.id, zone: turret ? null : h.zone === 'head' ? 'head' : 'body', p: [p[0], p[1], p[2]], n: [-d[0], -d[1], -d[2]] };
+      hit = { kind: turret ? 'turret' : 'player', id: turret ? h.turret : h.id, zone: turret ? null : zoneOf(h.zone), p: [p[0], p[1], p[2]], n: [-d[0], -d[1], -d[2]] };
     } else {
       if (n > 1) pelletDir(aim.yaw, aim.pitch, w.spreadHip, i, n, L.rng, d); else spreadDir(aim.yaw, aim.pitch, 0, 0, d);
       const reach = n === 1 && Number.isFinite(e.len) ? e.len : w.range;
@@ -993,7 +1136,7 @@ const isUpgrade = (id) => { const v = G.players.get(id); return !!v && v.perk !=
 function onDmg(e) {
   if (isUpgrade(e.to)) return;
   const now = G.now, s = G.self, v = G.players.get(e.to), isMe = e.to === G.meId, mine = e.by === G.meId;
-  const amt = num(+e.amt), absorbed = num(+e.absorbed), zone = e.zone === 'head' ? 'head' : 'body';
+  const amt = num(+e.amt), absorbed = num(+e.absorbed), zone = zoneOf(e.zone);
   const hp = Number.isFinite(e.hp) ? e.hp : Math.max(0, (isMe ? s.hp : v ? v.hp : 0) - amt);
   const fromYaw = hurtBearing(e, v);
   if (v) { v.hp = hp; v.lastHurt = now; v.shield = Math.max(0, v.shield - absorbed); }
@@ -1045,8 +1188,17 @@ function onReload(e) {
 function onSwap(e) {
   const w = own(WEAPONS, e.w), v = G.players.get(e.by);
   if (!w || e.by === G.meId) return;
+  const from = v ? v.w : null;
   if (v) v.w = w.id;
-  bus.emit('swap', { by: e.by, w: w.id, mine: false });
+  bus.emit('swap', { by: e.by, w: w.id, from, draw: w.draw, mine: false });
+}
+/** Somebody else's blade (mine was drawn when I swung it): it comes when the swing lands. */
+function onSwing(e) {
+  if (e.by === G.meId) return;
+  const by = G.players.get(e.by), h = e.hit, v = h && typeof h === 'object' ? G.players.get(h.id) : null;
+  if (by) by.lastShot = G.now;
+  const hit = v ? { kind: 'player', id: v.id, zone: zoneOf(h.zone), p: vec3(h.p) ? h.p : [v.rx, CHEST * sizeOf(v), v.rz] } : null;
+  bus.emit('swing', { by: e.by, heavy: !!e.heavy, hit, wind: 0, mine: false });
 }
 function onGadget(e) {
   if (!own(GADGETS, e.g)) return;
@@ -1139,7 +1291,7 @@ function onEnergy(e) { if (e.id === G.meId) bus.emit('energy', { amt: num(e.amt)
 function onToast(e) { if (forMe(e.to) && typeof e.text === 'string') bus.emit('toast', { text: e.text, kind: 'info' }); }
 
 const EVENTS = Object.assign(Object.create(null), {
-  shot: onShot, dmg: onDmg, kill: onKill, spawn: onSpawn, reload: onReload, swap: onSwap, gadget: onGadget, boom: onBoom,
+  shot: onShot, dmg: onDmg, kill: onKill, spawn: onSpawn, reload: onReload, swap: onSwap, swing: onSwing, gadget: onGadget, boom: onBoom,
   blind: onBlind, turret: onTurret, drop: onDrop, zone: onZone, wave: onWave, perk: onPerk, say: onSay, energy: onEnergy, toast: onToast,
   chance: onChance,
 });
@@ -1172,6 +1324,14 @@ function unlockedBy(from, to) {
  *  out) and w (the blaster in hand at the end; always one that exists). */
 const boardRow = (r) => ({ ...r, out: r.out === true, w: own(WEAPONS, r.w) ? r.w : DEFAULT_SLOTS[0] });
 
+/** Trying a blaster is over (left, or another match was started over it). */
+function endTry() {
+  const id = G.tryOut;
+  if (!id) return;
+  G.tryOut = null; L.slots = null; L.mk = null;
+  bus.emit('tryout', { id, on: false });
+}
+
 /** My profile changed while I wait in a lobby (something bought or put on): tell the host what I bring now. */
 function onEcon() { if (G.phase === 'lobby' && G.meId && G.role !== 'solo') send(Client.hello()); }
 
@@ -1182,6 +1342,7 @@ const matchKey = (n) => (G.net && G.net.code && Number.isFinite(n) ? G.net.code 
 function onEnd(m) {
   const result = m.result;
   if (!result || typeof result !== 'object') return;
+  if (G.tryOut) { if (ctx && ctx.Flow) ctx.Flow.leave(); return; }          // trying a blaster has no result: nothing is paid or counted (SPEC 14.9)
   if (inMatch()) {
     if (Number.isFinite(m.n) && L.matchN !== null && m.n !== L.matchN) return;   // the end of some other match, replayed
     settle(result, matchKey(Number.isFinite(m.n) ? m.n : L.matchN), true);
@@ -1296,7 +1457,7 @@ export const Client = {
     L.rng = U.makeRng(seed != null && seed !== '' ? Number(seed) || 1 : G.test ? 20260 : (Date.now() ^ (Math.random() * 0x7fffffff)) >>> 0);
     L.said = {}; L.slots = null; L.mk = null; L.mark = 0;
     Arena = (c && c.Arena) || RealArena;
-    if (!hooked) { hooked = true; bus.on('econ', onEcon); }
+    if (!hooked) { hooked = true; bus.on('econ', onEcon); bus.on('phase', ({ to }) => { if (to === 'home') endTry(); }); }
     resetRound();
   },
 
@@ -1304,6 +1465,8 @@ export const Client = {
    *  profile owns. use = the boosts I bring: armed and in stock, or, once I have used mine up for the match that is
    *  running, exactly those (so a receipt that got lost on a bad connection can be handed in again). */
   hello() {
+    const host = ctx && ctx.mods && ctx.mods.Host;
+    if (G.tryOut && (G.role !== 'solo' || (host && host.H && !host.H.set.free))) endTry();      // this is some other match
     const p = G.profile || {}, mine = loadout(p);
     L.slots = mine.slots; L.mk = mine.mk;
     const use = L.settled && inMatch() && G.self ? cleanBoosts(G.self.boosts, false) : mine.use;
@@ -1352,18 +1515,42 @@ export const Client = {
 
   reload() { return canAct() && startReload(G.now); },
 
-  swap() {
+  /** Draw something else (SPEC 14.3). to: 0 | 1 = the blaster in that slot, 2 = the blade, left out = what I had before.
+   *  False when nothing changes. It can fire after its draw time, and never before the gap it still owes since its own
+   *  last shot (the host holds it to that). A shot in the middle of a draw, a reload or a burst does not happen. */
+  swap(to) {
     const s = G.self, now = G.now;
-    if (!s || !s.alive || G.paused || !inMatch() || now < L.swapUntil - 0.15) return false;      // also ignores wheel flutter
-    const next = s.slots[s.slots[0] === s.weapon ? 1 : 0];
-    if (!own(WEAPONS, next) || next === s.weapon) return false;
-    // up after SWAP_TIME, and never before the gap this blaster still owes since its own last shot (the host holds it to that)
-    s.weapon = next; s.reloadUntil = 0; s.reloadDur = 0; s.nextFire = Math.max(now + SWAP_TIME, L.ready[next] || 0); L.swapUntil = now + SWAP_TIME;
-    L.bloom = 0; L.spray = 0; L.steady = false;
-    setSpread(s, myGun(next));
-    bus.emit('swap', { by: G.meId, w: next, mine: true });
+    if (!s || !s.alive || G.paused || !inMatch()) return false;
+    const from = s.weapon, place = to === 0 || to === 1 ? s.slots[to] : to === 2 ? s.blade : undefined;
+    if (to !== undefined && to !== null && !place) return false;
+    if (!place && now < L.swapAt + SWAP_LOCK) return false;
+    const has = (id) => id === s.blade || s.slots.includes(id), next = place || (has(s.lastGun) && s.lastGun !== from ? s.lastGun : s.slots[s.slots[0] === from ? 1 : 0]);
+    if (!own(WEAPONS, next) || next === from) return false;
+    const w = myGun(next);
+    s.lastGun = from; s.weapon = next; s.reloadUntil = 0; s.reloadDur = 0; s.drawDur = w.draw; s.drawUntil = now + w.draw;
+    s.nextFire = Math.max(s.drawUntil, L.ready[next] || 0);
+    hipFire(s);
+    L.swapAt = now; L.bloom = 0; L.spray = 0; L.steady = false; L.burst = 0; L.windAt = 0; L.heavyAt = -9; L.pressAt = -9;
+    setSpread(s, w);
+    bus.emit('swap', { by: G.meId, w: next, from, draw: w.draw, mine: true });
     send({ t: 'swap', w: next });
     return true;
+  },
+
+  /** Try a blaster (or the blade) before buying it (SPEC 14.9): the training range alone with three Rookie drones that
+   *  come back, that blaster at Mk I, nothing earned, used up or counted. Leave with Flow.leave(). Call from a tap.
+   *  G.tryOut = the id meanwhile; bus 'tryout' { id, on } when it starts and when it is over. Resolves false for an
+   *  unknown id or when the range could not be opened. */
+  async tryOut(id) {
+    const flow = ctx && ctx.Flow;
+    if (!own(WEAPONS, id) || !flow || G.phase !== 'home') return false;
+    try {
+      const going = flow.practice({ ...TRY });                     // the old session is torn down before this returns, the new one says hello after it
+      G.tryOut = id;
+      bus.emit('tryout', { id, on: true });
+      await going;
+      return true;
+    } catch (e) { endTry(); return false; }
   },
 
   useGadget(id) {

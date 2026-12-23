@@ -1,8 +1,8 @@
 // The blaster in hand, as a player sees it: real matches (camera picture of a room, and the range), every blaster,
-// frozen at the hip, scoped, on the frame of a shot, at the top of the kick and mid-reload, at deviceScaleFactor 2.
-//   node tools/vm-look.cjs <tag> [--worlds ar,sim] [--sizes 844x390,640x360] [--guns pulse,scatter,longshot,volt]
-//                               [--states hip,scope,shot,kick,reload] [--skin stock] [--q 2]
-// Writes one sheet per world, size and state (the four blasters, 2 x 2) to shots/look/<tag>-<world>-<WxH>-<state>.png,
+// frozen at the hip, scoped, on the frame of a shot, at the top of the kick, half-way through being drawn and mid-reload.
+//   node tools/vm-look.cjs <tag> [--worlds ar,sim] [--sizes 844x390,640x360] [--guns pulse,edge,...]
+//                               [--states hip,scope,shot,kick,switch,reload,fresh] [--skin stock] [--q 2] [--scale 2]
+// Writes one sheet per world, size and state (three blasters a row) to shots/look/<tag>-<world>-<WxH>-<state>.png,
 // the single frames to shots/look/raw/<tag>/, and prints draw calls, triangles and the viewmodel's CPU time per frame.
 const path = require('path'), fs = require('fs');
 const { chromium } = require('playwright');
@@ -14,8 +14,8 @@ const { fakePhone, helpers, clipFile, ARGS } = require('./artest.cjs');
 const argv = process.argv.slice(2), TAG = argv[0] && !argv[0].startsWith('--') ? argv[0] : 'look';
 const opt = (k, d) => { const i = argv.indexOf('--' + k); return i >= 0 ? argv[i + 1] : d; };
 const WORLDS = opt('worlds', 'ar,sim').split(','), SIZES = opt('sizes', '844x390,640x360').split(',').map((s) => s.split('x').map(Number));
-const GUNS = opt('guns', 'pulse,scatter,longshot,volt').split(','), STATES = opt('states', 'hip,scope,shot,kick,reload,fresh').split(',');
-const SKIN = opt('skin', 'stock'), Q = opt('q', ''), SCALE = 2;
+const GUNS = opt('guns', 'pulse,forge,trident,meridian,volt,wasp,cyclone,spark,hush,buzz,brute,longshot,skylark,cadence,scatter,torrent,monsoon,edge').split(','), STATES = opt('states', 'hip,scope,shot,kick,reload,fresh').split(',');
+const SKIN = opt('skin', 'stock'), Q = opt('q', ''), SCALE = +opt('scale', 2), COLS = 3;
 const OUT = path.join(ROOT, 'shots', 'look'), RAW = path.join(OUT, 'raw', TAG);
 
 /** In the page: take the viewmodel's clock so a moment can be held still for the screenshot. */
@@ -44,8 +44,8 @@ async function session(browser, srv, world, W, H, pair, report) {
   await page.evaluate(rig);
   await page.evaluate(([pair, skin, world]) => {
     const pt = window.__pt, pr = pt.G.profile;
-    pr.own = pr.own || {}; for (const w of pair) pr.own['b:' + w] = true;
-    pr.own['f:' + skin] = true; pr.skin = skin; pr.slots = pair.slice();
+    pr.own = pr.own || {}; for (const w of [...pair, 'volt']) pr.own['b:' + w] = true;
+    pr.own['f:' + skin] = true; pr.skin = skin; pr.slots = pair[1] === 'edge' ? [pair[0], 'volt'] : pair.slice();
     return pt.mods.Flow.practice({ mode: 'ffa', world, botCount: 2, botLevel: 1, mins: 5, space: 'room' });
   }, [pair, SKIN, world]);
   await page.waitForFunction((w) => window.__pt.G.phase === 'play' && window.__pt.G.world === w, world, { timeout: 40000 });
@@ -62,9 +62,10 @@ async function session(browser, srv, world, W, H, pair, report) {
   for (let gi = 0; gi < pair.length; gi++) {
     const gun = pair[gi];
     if (!GUNS.includes(gun)) continue;
-    if (gi === 1) { await page.evaluate(() => { window.__vm.hold = false; window.__pt.mods.Client.swap(); }); await sleep(1500); }
+    if (gi === 1) { await page.evaluate((to) => { window.__vm.hold = false; window.__pt.mods.Client.swap(to); }, gun === 'edge' ? 2 : 1); await sleep(1500); }
     await page.evaluate(() => { const pt = window.__pt, s = pt.G.self; s.hp = 100; });
     for (const state of STATES) {
+      if (gun === 'edge' && !['hip', 'switch'].includes(state)) continue;
       await page.evaluate(() => { window.__vm.hold = false; });
       await page.keyboard.up('Shift');
       await face(); await sleep(900);
@@ -86,6 +87,12 @@ async function session(browser, srv, world, W, H, pair, report) {
         if (!ok) report.notes.push(`${world} ${gun} ${state}: the shot did not leave`);
         await page.waitForFunction(() => window.__vm.hold, null, { timeout: 4000 }).catch(() => {});
         if (state === 'kick') await page.evaluate(() => window.__vm.step(0.04));
+      } else if (state === 'switch') {
+        const back = gun === 'edge' ? 2 : gi;
+        await page.evaluate((b) => window.__pt.mods.Client.swap(b === 0 ? 1 : 0), back); await sleep(1500);
+        await page.evaluate((b) => window.__pt.mods.Client.swap(b), back);
+        await page.waitForFunction(() => { const pt = window.__pt, s = pt.G.self; return 1 - (s.drawUntil - pt.G.now) / s.drawDur >= 0.45; }, null, { timeout: 5000 });
+        await page.evaluate(() => { window.__vm.hold = true; });
       } else if (state === 'reload' || state === 'fresh') {          // reload: the old cell in the hand; fresh: the new one on its way in
         await page.evaluate(() => { const pt = window.__pt, s = pt.G.self; s.ammo[s.weapon] = Math.max(0, (s.ammo[s.weapon] | 0) - 2); pt.mods.Client.reload(); });
         await page.waitForFunction((f) => { const pt = window.__pt, s = pt.G.self; return s.reloadDur > 0 && 1 - (s.reloadUntil - pt.G.now) / s.reloadDur >= f; }, state === 'fresh' ? 0.6 : 0.17, { timeout: 5000 }).catch(() => report.notes.push(`${gun}: no reload`));
@@ -101,8 +108,9 @@ async function session(browser, srv, world, W, H, pair, report) {
 }
 
 async function sheet(browser, srv, world, W, H, state) {
-  const p = await newPage(browser, { w: W * 2, h: H * 2, touch: false, scale: 1 }), page = p.page;
-  const imgs = GUNS.map((g) => `<img src="/shots/look/raw/${TAG}/${world}-${W}x${H}-${g}-${state}.png" style="width:${W}px;height:${H}px;display:block;float:left">`).join('');
+  const list = GUNS.filter((g) => fs.existsSync(path.join(RAW, `${world}-${W}x${H}-${g}-${state}.png`))), k = Math.min(1, 1500 / (W * COLS)), tw = Math.round(W * k), th = Math.round(H * k);
+  const p = await newPage(browser, { w: tw * COLS, h: th * Math.ceil(list.length / COLS), touch: false, scale: 1 }), page = p.page;
+  const imgs = list.map((g) => `<img src="/shots/look/raw/${TAG}/${world}-${W}x${H}-${g}-${state}.png" style="width:${tw}px;height:${th}px;display:block;float:left">`).join('');
   await page.goto(srv.url + '/tools/serve.cjs').catch(() => {});
   await page.setContent(`<body style="margin:0;background:#000">${imgs}</body>`);
   await page.waitForFunction(() => [...document.images].every((i) => i.complete), null, { timeout: 15000 }).catch(() => {});

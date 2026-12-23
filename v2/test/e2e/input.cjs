@@ -7,9 +7,8 @@ const { buildPage, ROOT } = require('../../build.cjs');
 const { startServer } = require('../../tools/serve.cjs');
 const { launch, newPage, sleep } = require('../../tools/browser.cjs');
 
-const MOUSE_DEG = 0.08, DRAG_DEG = 0.14, STICK_R = 52, STICK_DEAD = 0.12, STICK_CURVE = 1.4;
+const MOUSE_DEG = 0.08, DRAG_DEG = 0.14;
 const GADGETS = ['shield', 'flash', 'nade', 'rocket', 'turret', 'strike'];
-const stickOut = (px, r = STICK_R) => { const m = Math.min(1, px / r); return m > STICK_DEAD ? Math.pow((m - STICK_DEAD) / (1 - STICK_DEAD), STICK_CURVE) : 0; };
 
 const args = process.argv.slice(2);
 const only = args.includes('--only') ? args[args.indexOf('--only') + 1].split(',') : null;
@@ -20,7 +19,7 @@ function check(name, cond, detail) {
   if (!cond) console.log(`  FAIL [${group}] ${name}${detail !== undefined ? '  -> ' + JSON.stringify(detail) : ''}`);
 }
 const near = (a, b, eps = 1e-6) => typeof a === 'number' && Math.abs(a - b) <= eps;
-const quiet = (s) => s.mx === 0 && s.mz === 0 && s.lookX === 0 && s.lookY === 0 && !s.fire && !s.ads && !s.reload && !s.swap && s.gadget === null && !s.board && !s.pause;
+const quiet = (s) => s.mx === 0 && s.mz === 0 && s.lookX === 0 && s.lookY === 0 && !s.fire && !s.ads && !s.reload && !s.swap && s.slot === null && !s.zoom && !s.inspect && s.gadget === null && !s.board && !s.pause;
 
 /** One page of the rig plus helpers. Coordinates given to the helpers are STAGE px. */
 async function openRig(browser, srv, { w, h, touch, query = '' }) {
@@ -39,11 +38,11 @@ async function openRig(browser, srv, { w, h, touch, query = '' }) {
   // Chromium's Input.dispatchTouchEvent (probed on this build): touchStart/touchMove list every finger that is down;
   // touchEnd with points lifts exactly those fingers; touchEnd / touchCancel with [] ends every finger.
   const send = async (type, list) => {
-    const touchPoints = list.map(([id, p]) => ({ ...rig.client(p), id, radiusX: 7, radiusY: 7, force: 1 }));
+    const touchPoints = list.map(([id, p]) => ({ ...rig.client(p), id, radiusX: p.r || 7, radiusY: p.r || 7, force: 1 }));
     await cdp.send('Input.dispatchTouchEvent', { type, touchPoints });
     await rig.settle();
   };
-  rig.down = (id, x, y) => { fingers.set(id, { x, y }); return send('touchStart', [...fingers]); };
+  rig.down = (id, x, y, r) => { fingers.set(id, { x, y, r }); return send('touchStart', [...fingers]); };
   rig.move = (id, x, y) => { fingers.set(id, { x, y }); return send('touchMove', [...fingers]); };
   rig.up = (id) => { const p = fingers.get(id); fingers.delete(id); return send('touchEnd', fingers.size ? [[id, p]] : []); };
   rig.cancel = () => { fingers.clear(); return send('touchCancel', []); };
@@ -57,7 +56,7 @@ async function openRig(browser, srv, { w, h, touch, query = '' }) {
   rig.play = async (on) => { await page.evaluate((v) => window.__demo.setPlay(v), on); await rig.sync(); };
   rig.reset = async () => {       // back to a clean play state between cases
     await rig.lift();
-    await page.evaluate(() => { const { G, mods } = window.__pt; window.__demo.setPlay(false); window.__demo.setPlay(true); Object.assign(G.cfg, { sens: 1, adsSens: 0.6, invertY: false, haptics: true, scopeTap: false }); G.pose.ok = false; G.pose.turn = null; G.self.ads = 0; G.self.adsOn = false; G.self.weapon = 'pulse'; G.role = null; G.world = 'sim'; window.__demo.pauseCalls.length = 0; return mods.Input.mode; });
+    await page.evaluate(() => { const { G, mods } = window.__pt; window.__demo.setPlay(false); window.__demo.setPlay(true); Object.assign(G.cfg, { sens: 1, adsSens: 0.6, invertY: false, haptics: true, scopeTap: false }); G.pose.ok = false; G.pose.turn = null; G.self.ads = 0; G.self.adsOn = false; G.self.zoomLv = 0; G.self.slots = ['pulse', 'scatter']; G.self.weapon = 'pulse'; G.role = null; G.world = 'sim'; window.__demo.pauseCalls.length = 0; return mods.Input.mode; });
     await rig.sync(); await rig.tick(2);
   };
   rig.shot = (name) => page.screenshot({ path: path.join(ROOT, 'shots', name) });
@@ -70,82 +69,14 @@ async function touchSuite(r, label) {
   const g = (name) => { group = `${label}: ${name}`; };
   const fire = await r.at('#dmFire'), zone = { x: 130, y: r.h - 120 }, sky = { x: Math.round(r.w * 0.56), y: Math.round(r.h * 0.4) };
 
-  g('stick');
+  g('no joystick');
+  // The owner's rule: the play screen has no joystick. On the range the player's own steps walk (G.pose.steps).
   await r.reset();
-  await r.down(1, zone.x, zone.y);
+  await r.down(1, zone.x, zone.y); await r.move(1, zone.x, zone.y - 80);
   let s = await r.now();
-  check('landing the thumb moves nothing', s.mx === 0 && s.mz === 0, s);
-  let vis = await r.eval(() => { const e = document.querySelector('#stickZone > #stick'), k = e && e.querySelector('.pt-knob'); if (!e) return null; const b = e.querySelector('.pt-ring').getBoundingClientRect(), kb = k.getBoundingClientRect(); return { on: e.classList.contains('on'), opacity: +getComputedStyle(e).opacity, bx: b.left + b.width / 2, by: b.top + b.height / 2, kx: kb.left + kb.width / 2, ky: kb.top + kb.height / 2, bw: b.width }; });
-  const zc = r.client(zone);
-  check('#stick is drawn inside #stickZone and shown', vis && vis.on, vis);
-  check('stick base re-centres exactly under the thumb', vis && near(vis.bx, zc.x, 0.6) && near(vis.by, zc.y, 0.6), { vis, zc });
-  check('stick base is ~52 px in radius', vis && near(vis.bw / 2, 52, 1.5), vis && vis.bw);
-  await r.move(1, zone.x, zone.y - 5); s = await r.now();
-  check('inside the dead zone: still nothing', s.mx === 0 && s.mz === 0, s);
-  await r.move(1, zone.x, zone.y - 30); s = await r.now();
-  check('up = forward (+mz), on the response curve', near(s.mz, stickOut(30), 1e-6) && near(s.mx, 0, 1e-9), { got: s.mz, want: stickOut(30) });
-  await r.move(1, zone.x, zone.y + 30); s = await r.now();
-  check('down = back (-mz)', near(s.mz, -stickOut(30), 1e-6) && near(s.mx, 0, 1e-9), s);
-  await r.move(1, zone.x + 30, zone.y); s = await r.now();
-  check('right = strafe right (+mx)', near(s.mx, stickOut(30), 1e-6) && near(s.mz, 0, 1e-9), s);
-  await r.move(1, zone.x - 30, zone.y); s = await r.now();
-  check('left = strafe left (-mx)', near(s.mx, -stickOut(30), 1e-6) && near(s.mz, 0, 1e-9), s);
-  await r.move(1, zone.x + 52, zone.y); s = await r.now();
-  check('full speed exactly at the rim', near(s.mx, 1, 1e-9), s);
-  const curve = [];
-  for (let d = 52; d >= 0; d -= 4) { await r.move(1, zone.x + d, zone.y); curve.push((await r.now()).mx); }
-  check('response curve is smooth and monotonic (0 at rest, 1 at the rim)', curve[0] === 1 && curve[curve.length - 1] === 0 && curve.every((v, i) => i === 0 || v <= curve[i - 1]) && curve.every((v, i) => i === 0 || curve[i - 1] - v < 0.14), curve);
-  await r.move(1, zone.x + 150, zone.y); s = await r.now();
-  check('pushed far past the rim: clamps at 1', near(s.mx, 1, 1e-9) && near(s.mz, 0, 1e-9), s);
-  vis = await r.eval(() => { const e = document.querySelector('#stick'), b = e.querySelector('.pt-ring').getBoundingClientRect(), kb = e.querySelector('.pt-knob').getBoundingClientRect(); return { full: e.classList.contains('full'), bx: b.left + b.width / 2, by: b.top + b.height / 2, kx: kb.left + kb.width / 2, ky: kb.top + kb.height / 2 }; });
-  const thumb = r.client({ x: zone.x + 150, y: zone.y }), base = r.client({ x: zone.x + 98, y: zone.y });
-  check('knob stays under the thumb, clamped at the radius', near(vis.kx, thumb.x, 0.6) && near(vis.ky, thumb.y, 0.6) && near(Math.hypot(vis.kx - vis.bx, vis.ky - vis.by), 52, 0.6), { vis, thumb });
-  check('base trails the thumb (floating stick)', near(vis.bx, base.x, 0.6) && near(vis.by, base.y, 0.6) && vis.full, { vis, base });
-  await r.move(1, zone.x + 98, zone.y); s = await r.now();
-  check('coming back one radius stops (reversing never costs more than a diameter)', near(s.mx, 0, 1e-9), s);
-  await r.move(1, zone.x + 46, zone.y); s = await r.now();
-  check('and one more radius is full reverse', near(s.mx, -1, 1e-9), s);
-  await r.up(1); s = await r.now();
-  check('lifting the thumb stops', s.mx === 0 && s.mz === 0, s);
-  check('stick hides again', await r.eval(() => !document.querySelector('#stick').classList.contains('on')));
-  // the zone's size depends on the layout: land well inside it, wherever it is
-  const [z1, z2] = await r.eval(() => { const b = document.getElementById('stickZone').getBoundingClientRect(), V = window.__pt.View; return [[0.6, 0.4], [0.3, 0.7]].map(([fx, fy]) => V.point(b.left + b.width * fx, b.top + b.height * fy)); });
-  await r.down(1, z1.x, z1.y); await r.move(1, z1.x + 40, z1.y - 40); s = await r.now();
-  check('re-centres where the thumb lands next; diagonal is a unit vector', near(s.mx, Math.SQRT1_2, 1e-6) && near(s.mz, Math.SQRT1_2, 1e-6), s);
-  await r.down(2, z2.x, z2.y); await r.move(2, z2.x + 25, z2.y); s = await r.now();
-  check('a second finger in the stick zone does not aim, and the stick is untouched', s.lookX === 0 && s.lookY === 0 && near(s.mx, Math.SQRT1_2, 1e-6), s);
+  check('a thumb pushed up on the left side walks nowhere', s.mx === 0 && s.mz === 0, s);
+  check('...and nothing is drawn under it', await r.eval(() => !document.querySelector('#stick, #stickZone')));
   await r.lift();
-  const ring = () => r.eval(() => { const e = document.querySelector('#stick'), b = e.querySelector('.pt-ring').getBoundingClientRect(), k = e.querySelector('.pt-knob').getBoundingClientRect(); return { r: b.width / 2, x: b.left + b.width / 2, y: b.top + b.height / 2, kx: k.left + k.width / 2, ky: k.top + k.height / 2 }; });
-  await r.down(1, 40, r.h - 120); s = await r.now(); vis = await ring();     // 40 px from the left edge: 34 px of room
-  check('landing near a screen edge still moves nothing', s.mx === 0 && s.mz === 0, s);
-  check('...and the stick is drawn at the size it will play at, centred on the thumb', near(vis.r, 34, 1.5) && near(vis.x, r.client({ x: 40, y: r.h - 120 }).x, 0.6) && near(vis.y, r.client({ x: 40, y: r.h - 120 }).y, 0.6), vis);
-  await r.move(1, 23, r.h - 120); s = await r.now();
-  check('...it is fitted to the room: half the way to the edge is half deflection', near(s.mx, -stickOut(17, 34), 1e-6), { got: s.mx, want: -stickOut(17, 34) });
-  await r.move(1, 6, r.h - 120); s = await r.now(); vis = await ring();
-  check('...and full speed towards the edge is reachable', near(s.mx, -1, 1e-9) && near(Math.hypot(vis.kx - vis.x, vis.ky - vis.y), 34, 0.8), { s, vis });
-  await r.up(1);
-  await r.down(1, 130, r.h - 14); await r.move(1, 130, r.h - 42); s = await r.now(); vis = await ring();
-  check('the stick never shrinks below 28 px', near(s.mz, 1, 1e-9) && near(vis.r, 28, 1.5), { s, vis });
-  await r.move(1, 130, r.h - 28); s = await r.now();
-  check('...and half of that is still gentle', near(s.mz, stickOut(14, 28), 1e-6), s);
-  await r.up(1);
-  await r.down(1, zone.x, zone.y); await r.move(1, zone.x + 26, zone.y); s = await r.now(); vis = await ring();
-  check('away from the edges it is full size again', near(s.mx, stickOut(26), 1e-6) && near(vis.r, 52, 1.5), { s, vis });
-  await r.lift();
-
-  g('lefty layout');
-  await r.reset();
-  await r.eval(() => { const z = document.getElementById('stickZone'); z.style.left = 'auto'; z.style.right = '0'; });   // as hud.css does for cfg.lefty
-  const lz = { x: r.w - 40, y: r.h - 127 };       // between the stand-in fire and swap buttons, 40 px from the right edge
-  check('a mirrored #stickZone is found wherever the HUD puts it', await r.eval((q) => { const c = window.__demo.toClient(q.x, q.y); return document.elementFromPoint(c.x, c.y).id; }, lz) === 'stickZone');
-  await r.down(1, lz.x, lz.y); await r.move(1, lz.x + 17, lz.y); s = await r.now(); vis = await ring();
-  check('the stick works there, drawn under the thumb and fitted to the right-hand edge', near(s.mx, stickOut(17, 34), 1e-6) && near(s.mz, 0, 1e-9) && near(vis.r, 34, 1.5) && near(vis.x, r.client(lz).x, 0.6) && near(vis.y, r.client(lz).y, 0.6), { s, vis });
-  await r.move(1, lz.x + 34, lz.y); s = await r.now();
-  check('...full speed towards that edge', near(s.mx, 1, 1e-9), s);
-  await r.move(1, lz.x - 34, lz.y - 34); s = await r.now();
-  check('...and away from it', near(s.mx, -Math.SQRT1_2, 1e-6) && near(s.mz, Math.SQRT1_2, 1e-6), s);
-  await r.lift();
-  await r.eval(() => { const z = document.getElementById('stickZone'); z.style.left = z.style.right = ''; });
 
   g('no finger aim');
   // On a phone the phone itself is the aim (SPEC 6.5): a finger on the glass never turns the view, not even before the
@@ -191,26 +122,24 @@ async function touchSuite(r, label) {
   await r.reset();
   await r.down(1, zone.x, zone.y); await r.down(2, sky.x, sky.y); await r.down(3, fire.x, fire.y);
   await r.move(1, zone.x, zone.y - 80); await r.move(2, sky.x + 20, sky.y); await r.move(3, fire.x, fire.y - 10); s = await r.now();
-  check('move + fire in the same frame; the finger on the glass adds no look', near(s.mz, 1, 1e-9) && s.lookX === 0 && s.lookY === 0 && s.fire === true, s);
+  check('fire works beside two other fingers, and neither of them moves or looks', s.mx === 0 && s.mz === 0 && s.lookX === 0 && s.lookY === 0 && s.fire === true, s);
   await r.shot(`input-${label}-combo.png`);
-  await r.up(2); await r.move(1, zone.x + 80, zone.y - 28); s = await r.now();
-  check('lifting the finger on the glass leaves stick and fire alone', s.fire === true && near(s.mx, 1, 1e-6) && near(s.mz, 0, 1e-6) && s.lookX === 0, s);
+  await r.up(2); await r.up(1); s = await r.now();
+  check('lifting the other fingers leaves fire alone', s.fire === true && s.lookX === 0, s);
   await r.move(3, fire.x - 20, fire.y - 10); s = await r.now();
-  check('the fire thumb still does not aim', s.fire === true && s.lookX === 0 && s.lookY === 0 && near(s.mx, 1, 1e-6), s);
-  await r.up(1); s = await r.now();
-  check('lifting the stick leaves fire alone', s.fire === true && s.mx === 0 && s.mz === 0, s);
-  await r.down(1, zone.x, zone.y); await r.move(1, zone.x - 60, zone.y); await r.up(3); s = await r.now();
-  check('a new stick touch while firing, then fire released', s.fire === false && near(s.mx, -1, 1e-9), s);
+  check('the fire thumb still does not aim', s.fire === true && s.lookX === 0 && s.lookY === 0, s);
+  await r.up(3); s = await r.now();
+  check('lifting it stops the fire', s.fire === false, s);
   await r.lift();
 
   g('pulses');
   await r.reset();
   await r.eval(() => { window.__demo.count.clicks = 0; });
-  for (const act of ['reload', 'swap']) {
+  for (const [act, key, want] of [['reload', 'reload', true], ['slot:1', 'slot', 1], ['slot:2', 'slot', 2]]) {
     const p = await r.at(`[data-act="${act}"]`);
     await r.tap(4, p.x, p.y);
     const f = await r.tick(3);
-    check(`${act} pulses for exactly one frame`, f[0][act] === true && f[1][act] === false && f[2][act] === false && !f[0].fire, f.map((x) => x[act]));
+    check(`${act} pulses for exactly one frame`, f[0][key] === want && !f[1][key] && !f[2][key] && !f[0].fire, f.map((x) => x[key]));
   }
   check('taps on the controls leave no click behind (nothing to double-fire, no focus, no zoom)', await r.eval(() => window.__demo.count.clicks) === 0);
   for (const id of GADGETS) {
@@ -233,6 +162,77 @@ async function touchSuite(r, label) {
   check('board is held', f.every((x) => x.board === true), f.map((x) => x.board));
   await r.up(4); s = await r.now();
   check('board released', s.board === false, s);
+
+  g('places');
+  await r.reset();
+  const mine = await r.at('[data-act="slot:0"]'), other = await r.at('[data-act="slot:1"]'), blade = await r.at('[data-act="slot:2"]');
+  await r.tap(4, mine.x, mine.y); f = await r.tick(3);
+  check('a tap on the one in hand changes nothing', f.every(quiet), f);
+  await r.down(4, mine.x, mine.y); f = await r.tick(26);
+  check('a thumb resting on it for less than 0.45 s: still nothing', f.every(quiet), f.map((x) => x.inspect));
+  f = await r.tick(12); await r.up(4); f = f.concat(await r.tick(3));
+  check('at 0.45 s the blaster is looked at, once', f.filter((x) => x.inspect).length === 1 && f.every((x) => x.slot === null), f.map((x) => x.inspect));
+  await r.down(4, other.x, other.y); f = await r.tick(40); await r.up(4);
+  check('the other one comes up at the touch, not at the lift, and a long press there is only a switch', f[0].slot === 1 && f.slice(1).every((x) => x.slot === null) && f.every((x) => !x.inspect), f.map((x) => x.slot));
+  await r.down(4, mine.x, mine.y); await r.move(4, mine.x - 60, mine.y); f = await r.tick(40); await r.up(4);
+  check('a thumb that rolled away is not looking at anything', f.every((x) => !x.inspect && x.slot === null), f.map((x) => x.inspect));
+  await r.eval(() => { window.__pt.G.self.weapon = window.__pt.G.self.blade; });
+  await r.down(4, blade.x, blade.y); f = await r.tick(40); await r.up(4);
+  check('with the blade in hand its own icon looks at it', f.filter((x) => x.inspect).length === 1 && f.every((x) => x.slot === null));
+  await r.tap(4, mine.x, mine.y);
+  check('and the first icon goes back to the blaster', (await r.now()).slot === 0);
+  const sc = await r.at('[data-act="ads"]');
+  await r.tap(4, sc.x, sc.y); f = await r.tick(3);
+  check('blade in hand: a tap on Scope shorter than a frame is still one heavy swing', f[0].ads === true && f[1].ads === false && f[2].ads === false, f.map((x) => x.ads));
+
+  g('hands');                                    // both thumbs and a third finger at once, as a match is played
+  await r.reset();
+  const rel = await r.at('[data-act="reload"]');
+  await r.down(1, sc.x, sc.y); await r.down(2, fire.x, fire.y); s = await r.now();
+  await r.tap(3, rel.x, rel.y); f = await r.tick(3);
+  check('Scope held, Fire held and a tap on Reload: all three count', s.ads && s.fire && f[0].reload === true && f[1].reload === false && f.every((x) => x.ads && x.fire), f.map((x) => [x.ads, x.fire, x.reload]));
+  await r.move(1, sc.x + 150, sc.y - 40); await r.move(2, fire.x - 160, fire.y - 60); f = await r.tick(3);
+  check('thumbs that slid off their rings still hold them', f.every((x) => x.ads && x.fire && x.lookX === 0 && x.lookY === 0), f);
+  await r.up(1); s = await r.now();
+  check('lifting one leaves the other', !s.ads && s.fire, s);
+  await r.down(4, sc.x, sc.y); await r.cancel(); f = await r.tick(2);
+  check('touchcancel lets go of everything', f.every(quiet), f);
+  await r.down(2, fire.x, fire.y); await r.tick(2); await r.up(2); await r.down(2, fire.x, fire.y); f = await r.tick(3); await r.up(2);
+  check('let go and pressed again between two frames: the trigger is seen open once, so the second pull counts', f.map((x) => x.fire).join() === 'false,true,true', f.map((x) => x.fire));
+  await r.tick(2); await r.down(2, fire.x, fire.y); await r.tick(2); await r.up(2); await r.tap(2, fire.x, fire.y); f = await r.tick(3);
+  check('...also when the second pull is over before the frame', f.map((x) => x.fire).join() === 'false,true,false', f.map((x) => x.fire));
+  await r.down(5, rel.x, rel.y, 70); await r.up(5); f = await r.tick(2);
+  check('the ball of a hand on a control is no press', f.every(quiet), f);
+  await r.tap(5, rel.x, rel.y);
+  check('a finger there is', (await r.now()).reload === true);
+  const native = await r.eval(() => ['gesturestart', 'selectstart', 'dragstart', 'contextmenu'].map((t) => { const e = new Event(t, { bubbles: true, cancelable: true }); document.getElementById('stage').dispatchEvent(e); return e.defaultPrevented; }));
+  check('no pinch, text selection, drag or long-press menu while playing', native.every(Boolean), native);
+  check('the play screen gives the browser no gesture of its own', await r.eval(() => getComputedStyle(document.getElementById('hud')).touchAction === 'none' && getComputedStyle(document.getElementById('gl')).touchAction === 'none' && getComputedStyle(document.documentElement).overscrollBehaviorY === 'none' && getComputedStyle(document.body).userSelect === 'none'));
+
+  g('scope steps');
+  await r.reset();
+  await r.eval(() => { window.__demo.client = true; window.__pt.G.self.slots = ['longshot', 'pulse']; window.__pt.G.self.weapon = 'longshot'; });
+  const lv = () => r.eval(() => window.__pt.G.self.zoomLv), slide = async (dy, n = 3) => { await r.move(1, sc.x + 2, sc.y + dy); return r.tick(n); };
+  await r.down(1, sc.x, sc.y); await r.tick(3);
+  check('Scope starts at the first step', await lv() === 1);
+  await slide(-20); check('20 px up is still the first', await lv() === 1);
+  f = await slide(-34); check('past 28 px it is the second, asked for once', await lv() === 2 && f.filter((x) => x.zoom).length === 1 && f.every((x) => x.ads && x.lookX === 0 && x.lookY === 0), f.map((x) => x.zoom));
+  f = await slide(-90, 20); check('further up stays there', await lv() === 2 && f.every((x) => !x.zoom));
+  await slide(-70); check('a little back is no slide', await lv() === 2);
+  await slide(-58); check('28 px back down is the first again', await lv() === 1);
+  await slide(-90); check('and up again the second', await lv() === 2);
+  await r.eval(() => { const s = window.__pt.G.self; window.__demo.client = false; s.zoomLv = 0; s.adsOn = false; s.ads = 0; }); f = await r.tick(20);
+  check('while the bolt is worked the scope is down and nothing is asked', f.every((x) => !x.zoom && x.ads));
+  await r.eval(() => { window.__demo.client = true; }); await r.tick(3);
+  check('raised again it is back on the step the thumb had picked', await lv() === 2);
+  await r.up(1); await r.tick(2); check('lifting the thumb ends it', await lv() === 0);
+  await r.down(1, sc.x, sc.y); await r.tick(2); check('the next hold starts at the first step', await lv() === 1); await r.up(1); await r.tick(1);
+  await r.eval(() => { window.__pt.G.self.weapon = 'pulse'; }); await r.down(1, sc.x, sc.y); await r.tick(2); f = await slide(-60, 12); await r.up(1);
+  check('a blaster with one step has nothing to slide to', f.every((x) => !x.zoom && x.ads));
+  await r.eval(() => { window.__pt.G.self.weapon = 'longshot'; window.__pt.G.cfg.scopeTap = true; }); await r.tick(2);
+  const steps = []; for (let i = 0; i < 4; i++) { await r.tap(1, sc.x, sc.y); await r.tick(20); steps.push(await lv()); }
+  check('Tap to scope: first step, second step, off, first step', steps.join() === '1,2,0,1', steps);
+  await r.eval(() => { window.__pt.G.cfg.scopeTap = false; window.__demo.client = false; });
 
   g('ads');
   await r.reset();
@@ -288,10 +288,10 @@ async function touchSuite(r, label) {
   const pz = await r.at('[data-act="pause"]');
   await r.down(1, zone.x, zone.y); await r.move(1, zone.x, zone.y - 80); await r.down(3, fire.x, fire.y);
   await r.tap(4, pz.x, pz.y); f = await r.tick(2);
-  let st = await r.eval(() => ({ paused: window.__pt.G.paused, calls: window.__demo.pauseCalls.slice(), held: !!document.querySelector('[data-held]'), stick: document.querySelector('#stick').classList.contains('on') }));
+  let st = await r.eval(() => ({ paused: window.__pt.G.paused, calls: window.__demo.pauseCalls.slice(), held: !!document.querySelector('[data-held]') }));
   check('pause control calls Flow.pause(true) once', st.paused === true && st.calls.length === 1 && st.calls[0] === true, st);
   check('pause pulses for exactly one frame', f[0].pause === true && f[1].pause === false, f.map((x) => x.pause));
-  check('pausing lets go of every held control', f[0].fire === false && f[0].mz === 0 && !st.held && !st.stick, { f: f[0], st });
+  check('pausing lets go of every held control', f[0].fire === false && f[0].mz === 0 && !st.held, { f: f[0], st });
   await r.lift();
   await r.down(2, sky.x, sky.y); await r.move(2, sky.x + 40, sky.y); await r.down(3, fire.x, fire.y); s = await r.now();
   check('while paused the controls are dead', quiet(s), s);
@@ -314,10 +314,10 @@ async function touchSuite(r, label) {
   g('recovery');
   await r.reset();
   await r.down(1, zone.x, zone.y); await r.move(1, zone.x + 80, zone.y); await r.down(3, fire.x, fire.y); await r.down(2, sky.x, sky.y); s = await r.now();
-  check('setup: stick + fire + look down', s.fire && near(s.mx, 1, 1e-9), s);
+  check('setup: fire down, two more fingers on the glass', s.fire, s);
   await r.cancel(); s = await r.now();
-  st = await r.eval(() => ({ held: !!document.querySelector('[data-held]'), stick: document.querySelector('#stick').classList.contains('on') }));
-  check('pointercancel releases fire, stick and look', quiet(s) && !st.held && !st.stick, { s, st });
+  st = await r.eval(() => ({ held: !!document.querySelector('[data-held]') }));
+  check('pointercancel releases everything', quiet(s) && !st.held, { s, st });
   await r.eval(() => document.getElementById('dmFire').dispatchEvent(new PointerEvent('pointerdown', { pointerId: 61, pointerType: 'touch', clientX: 5, clientY: 5, bubbles: true, cancelable: true })));
   s = await r.now();
   await r.eval(() => window.dispatchEvent(new PointerEvent('pointercancel', { pointerId: 61, pointerType: 'touch', bubbles: true })));
@@ -358,8 +358,8 @@ async function touchSuite(r, label) {
   await r.down(3, fire.x, fire.y); await r.down(1, zone.x, zone.y); await r.move(1, zone.x, zone.y - 80);
   check('setup: held in play', (await r.now()).fire === true);
   await r.play(false); s = await r.now();
-  st = await r.eval(() => ({ held: !!document.querySelector('[data-held]'), stick: document.querySelector('#stick').classList.contains('on'), mode: window.__pt.mods.Input.mode }));
-  check('setMode("menu") releases everything', quiet(s) && !st.held && !st.stick && st.mode === 'menu', { s, st });
+  st = await r.eval(() => ({ held: !!document.querySelector('[data-held]'), mode: window.__pt.mods.Input.mode }));
+  check('setMode("menu") releases everything', quiet(s) && !st.held && st.mode === 'menu', { s, st });
   await r.move(1, zone.x + 40, zone.y - 120); await r.lift();
   const where = await r.eval(() => [[30, 30], [window.innerWidth - 30, 30], [30, window.innerHeight - 30]].map(([x, y]) => ({ x, y })).find((q) => document.elementFromPoint(q.x, q.y).id === 'gl'));
   check('the menu leaves bare canvas to tap', !!where, where);
@@ -399,13 +399,13 @@ async function touchSuite(r, label) {
   const seen = [];
   await r.down(1, zone.x, zone.y); await r.move(1, zone.x + 30, zone.y - 30); await r.down(2, sky.x, sky.y); await r.move(2, sky.x + 9, sky.y - 4); await r.down(3, fire.x, fire.y);
   seen.push(...await r.tick(2));
-  for (const act of ['reload', 'swap', 'g:rocket', 'ads', 'board']) { const p = await r.at(`[data-act="${act}"]`); await r.down(4, p.x, p.y); seen.push(await r.now()); await r.up(4); }
+  for (const act of ['reload', 'slot:1', 'g:rocket', 'ads', 'board']) { const p = await r.at(`[data-act="${act}"]`); await r.down(4, p.x, p.y); seen.push(await r.now()); await r.up(4); }
   await r.lift(); await r.tap(4, pz.x, pz.y); seen.push(...await r.tick(2)); await r.tap(4, pz.x, pz.y); seen.push(...await r.tick(2));
-  const FIELDS = { mx: 'number', mz: 'number', lookX: 'number', lookY: 'number', aimX: 'number', fire: 'boolean', ads: 'boolean', reload: 'boolean', swap: 'boolean', pause: 'boolean', board: 'boolean', touch: 'boolean', locked: 'boolean' };
-  check('G.input holds exactly the fourteen fields of SPEC 4.5', (await r.eval(() => Object.keys(window.__pt.G.input).sort().join())) === Object.keys(FIELDS).concat('gadget').sort().join());
-  check('every frame publishes strict types (numbers, booleans, gadget id or null)', seen.length === 11 && seen.every((x) => Object.keys(FIELDS).every((k) => typeof x[k] === FIELDS[k] && (FIELDS[k] !== 'number' || Number.isFinite(x[k]))) && (x.gadget === null || GADGETS.includes(x.gadget))), seen);
+  const FIELDS = { mx: 'number', mz: 'number', lookX: 'number', lookY: 'number', aimX: 'number', fire: 'boolean', ads: 'boolean', reload: 'boolean', swap: 'boolean', pause: 'boolean', board: 'boolean', zoom: 'boolean', inspect: 'boolean', touch: 'boolean', locked: 'boolean' };
+  check('G.input holds exactly the seventeen fields of SPEC 4.5 and 14.4', (await r.eval(() => Object.keys(window.__pt.G.input).sort().join())) === Object.keys(FIELDS).concat('gadget', 'slot').sort().join());
+  check('every frame publishes strict types (numbers, booleans, gadget id or null)', seen.length === 11 && seen.every((x) => Object.keys(FIELDS).every((k) => typeof x[k] === FIELDS[k] && (FIELDS[k] !== 'number' || Number.isFinite(x[k]))) && (x.gadget === null || GADGETS.includes(x.gadget)) && [null, 0, 1, 2].includes(x.slot)), seen);
   check('mx / mz never leave [-1, 1]', seen.every((x) => Math.hypot(x.mx, x.mz) <= 1 + 1e-9));
-  check('that sequence exercised every field a thumb can set (never the look)', ['mx', 'mz', 'fire', 'ads', 'reload', 'swap', 'pause', 'board', 'gadget'].every((k) => seen.some((x) => x[k])) && seen.every((x) => x.lookX === 0 && x.lookY === 0), seen);
+  check('that sequence exercised every field a thumb can set (never the look)', ['mx', 'mz', 'fire', 'ads', 'reload', 'slot', 'pause', 'board', 'gadget'].every((k) => seen.some((x) => x[k])) && seen.every((x) => x.lookX === 0 && x.lookY === 0), seen);
   const stray = await r.eval(() => ({ writes: window.__writes, keys: Object.keys(window.__pt.G).sort().join(), was: window.__demo.gKeys }));
   check('Input writes G.input and no other part of G', stray.writes.length === 0 && stray.keys === stray.was && stray.was.includes('input'), stray);
 }
@@ -430,8 +430,8 @@ async function simpleSuite(r) {
   let f = await tapAct('g:nade');
   check('the grenade button throws, for exactly one frame', f[0] === 'nade' && f[1] === null, f);
   for (const id of ['shield', 'flash', 'rocket', 'turret', 'strike']) { f = await tapAct('g:' + id); check(`${id} stays with the pro controls`, f[0] === null && f[1] === null, f); }
-  for (const code of ['KeyG', 'Digit3', 'Numpad3']) { await kb.press(code); f = (await r.tick(2)).map((x) => x.gadget); check(`${code} throws the grenade`, f[0] === 'nade' && f[1] === null, f); }
-  await kb.press('Digit1'); f = (await r.tick(2)).map((x) => x.gadget);
+  for (const code of ['KeyG', 'Digit6', 'Numpad6']) { await kb.press(code); f = (await r.tick(2)).map((x) => x.gadget); check(`${code} throws the grenade`, f[0] === 'nade' && f[1] === null, f); }
+  await kb.press('Digit4'); f = (await r.tick(2)).map((x) => x.gadget);
   check('the other gear keys do nothing', f[0] === null, f);
   await r.eval(() => { window.__pt.G.cfg.nade = false; });
   f = await tapAct('g:nade'); await kb.press('KeyG'); const k = (await r.tick(2)).map((x) => x.gadget);
@@ -473,11 +473,14 @@ async function desktopSuite(r) {
   await kb.press('KeyQ'); f = await r.tick(2);
   check('Q swaps for exactly one frame', f[0].swap === true && f[1].swap === false, f.map((x) => x.swap));
   for (let i = 0; i < 6; i++) {
-    await kb.press('Digit' + (i + 1)); f = await r.tick(2);
-    check(`${i + 1} = ${GADGETS[i]}`, f[0].gadget === GADGETS[i] && f[1].gadget === null, f.map((x) => x.gadget));
+    await kb.press('Digit' + (i + 4)); f = await r.tick(2);
+    check(`${i + 4} = ${GADGETS[i]}`, f[0].gadget === GADGETS[i] && f[1].gadget === null, f.map((x) => x.gadget));
   }
-  await kb.press('Numpad3');
+  await kb.press('Numpad6');
   check('numpad digits work too', (await r.now()).gadget === 'nade');
+  for (let i = 0; i < 3; i++) { await kb.press('Digit' + (i + 1)); f = await r.tick(2); check(`${i + 1} = place ${i + 1}`, f[0].slot === i && f[1].slot === null && f[0].gadget === null, f.map((x) => x.slot)); }
+  await kb.press('KeyF'); f = await r.tick(2);
+  check('F looks at the blaster', f[0].inspect === true && f[1].inspect === false, f.map((x) => x.inspect));
   await kb.down('Tab'); f = await r.tick(2);
   check('Tab holds the scoreboard', f[0].board && f[1].board, f.map((x) => x.board));
   await kb.up('Tab');
@@ -488,7 +491,7 @@ async function desktopSuite(r) {
   check('Shift also aims', s.ads === true && (await r.now()).ads === false, s);
   let p = await probe(r);
   const fate = (code) => p.keys.filter((k) => k.startsWith(code + ':')).map((k) => k.split(':')[1]);
-  check('play mode takes Tab, arrows, Space and game keys away from the page', ['Tab', 'ArrowUp', 'Space', 'KeyW', 'KeyR', 'KeyQ', 'Digit1', 'ShiftLeft'].every((c) => fate(c).length && fate(c).every((v) => v === 'true')), p.keys);
+  check('play mode takes Tab, arrows, Space and game keys away from the page', ['Tab', 'ArrowUp', 'Space', 'KeyW', 'KeyR', 'KeyQ', 'KeyF', 'Digit1', 'ShiftLeft'].every((c) => fate(c).length && fate(c).every((v) => v === 'true')), p.keys);
   await kb.down('Control'); await kb.down('KeyR'); s = await r.now(); await kb.up('KeyR'); await kb.up('Control');
   p = await probe(r);
   check('Ctrl+R stays the browser\'s: no reload pulse, default not prevented', s.reload === false && p.keys.includes('KeyR:false'), { s, keys: p.keys });
@@ -570,12 +573,12 @@ async function desktopSuite(r) {
   p = await probe(r);
   check('a context menu raised while locked is suppressed', p.menus.length === 1 && p.menus[0] === true, p.menus);
   await mouse.wheel(0, 120); f = await r.tick(2);
-  check('wheel swaps for exactly one frame', f[0].swap === true && f[1].swap === false, f.map((x) => x.swap));
+  check('the wheel goes to the next place, for exactly one frame', f[0].slot === 1 && f[1].slot === null && !f[0].swap, f.map((x) => x.slot));
   await sleep(220);
-  const coast = await r.eval(() => { const out = []; for (let i = 0; i < 6; i++) { document.getElementById('gl').dispatchEvent(new WheelEvent('wheel', { deltaY: 40, bubbles: true, cancelable: true })); out.push(window.__demo.tick(1)[0].swap); } return out; });
-  check('one coasting wheel gesture is one swap, however many frames it spans', coast.join() === 'true,false,false,false,false,false', coast);
+  const coast = await r.eval(() => { const out = []; for (let i = 0; i < 6; i++) { document.getElementById('gl').dispatchEvent(new WheelEvent('wheel', { deltaY: 40, bubbles: true, cancelable: true })); out.push(window.__demo.tick(1)[0].slot); } return out; });
+  check('one coasting wheel gesture is one swap, however many frames it spans', coast.join() === '1,,,,,', coast);
   await sleep(220); await mouse.wheel(0, -120);
-  check('the next gesture swaps again', (await r.now()).swap === true);
+  check('the next gesture goes on, and the other way round goes back', (await r.now()).slot === 2);
   p = await probe(r);
   check('the wheel never scrolls or zooms the page in play', p.wheels.length >= 8 && p.wheels.every(Boolean), p.wheels);
 
@@ -653,10 +656,10 @@ async function fallbackSuite(r) {
   check('RMB released: ADS off', (await r.now()).ads === false);
   let p = await probe(r);
   check('the right click raises no context menu in play', p.menus.length === 1 && p.menus[0] === true, p.menus);
-  await r.page.click('[data-act="swap"]', { button: 'right' }); p = await probe(r);
-  check('nor on a HUD control (and a right click does not press it)', p.menus.length === 1 && p.menus[0] === true && (await r.now()).swap === false, p.menus);
+  await r.page.click('[data-act="slot:1"]', { button: 'right' }); p = await probe(r);
+  check('nor on a HUD control (and a right click does not press it)', p.menus.length === 1 && p.menus[0] === true && (await r.now()).slot === null, p.menus);
   await mouse.down({ button: 'right' }); s = await r.now(); await mouse.up({ button: 'right' });
-  check('RMB is ADS wherever the cursor is, HUD controls included', s.ads === true && s.swap === false && (await r.now()).ads === false, s);
+  check('RMB is ADS wherever the cursor is, HUD controls included', s.ads === true && s.slot === null && (await r.now()).ads === false, s);
   await mouse.move(550, 300); await r.tick(1);
   await mouse.down({ button: 'middle' }); await mouse.move(520, 310); s = await r.now(); await mouse.up({ button: 'middle' });
   check('middle drag: look only', near(s.lookX, -30 * DRAG_DEG, 1e-6) && near(s.lookY, -10 * DRAG_DEG, 1e-6) && !s.fire && !s.ads, s);

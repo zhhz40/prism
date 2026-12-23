@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { Host } from '../../src/host/host.js';
 import { VERSION, TICK_HZ, RULES, WEAPONS, GADGETS, MODES, DROPS, LINES, STREAKS, EYE, HEAD_Y, MOVE_R, BOOSTS, MARKS, gunAt,
-  BOSS_EVERY, BOSSES, bossOf, PERKS, PERK_IDS, PICK_S, SPACES, WEAPON_IDS, CHANCE } from '../../src/core/const.js';
+  BOSS_EVERY, BOSSES, bossOf, PERKS, PERK_IDS, PICK_S, SPACES, WEAPON_IDS, GUN_IDS, CHANCE, WAVE_HP, SHIELD_PEN, zoneMul, botDmg, botHead, BLADE, BODY_R, ZONES } from '../../src/core/const.js';
 import * as Arena from '../../src/core/arena.js';
 import * as U from '../../src/core/util.js';
 
@@ -24,7 +24,7 @@ const MSG_MAY = { phase: ['boosts'] };
 const EV = {
   shot: { must: ['by', 'w', 'o', 'd', 'len', 'n', 'hits'] }, dmg: { must: ['to', 'by', 'amt', 'src', 'zone', 'hp', 'absorbed'] },
   kill: { must: ['by', 'to', 'src', 'head', 'streak', 'assists', 'first'] }, spawn: { must: ['id', 'x', 'z', 'yaw'] },
-  reload: { must: ['by', 'w', 'dur'] }, swap: { must: ['by', 'w'] },
+  reload: { must: ['by', 'w', 'dur'] }, swap: { must: ['by', 'w'] }, swing: { must: ['by', 'heavy', 'hit'] },
   gadget: { must: ['by', 'g'], may: ['from', 'to', 'dur', 'd', 'speed', 'maxT', 'fuse', 'id'] },
   boom: { must: ['kind', 'p', 'r'] }, blind: { must: ['id', 'dur'] }, turret: { must: ['op', 'id'], may: ['to', 'hit'] },
   drop: { must: ['op', 'id', 'kind', 'x', 'z'], may: ['eta', 'by'] }, zone: { must: ['op', 'team', 'x', 'z'] },
@@ -48,13 +48,13 @@ function wire(m) {
   if (m.n !== undefined) assert.ok(Number.isInteger(m.n) && m.n >= 0, 'the match number is a whole number');
   if (m.boosts !== undefined) assert.ok(Array.isArray(m.boosts) && m.boosts.length <= 2 && m.boosts.every((id) => typeof BOOSTS[id] === 'object'), 'boosts are known ids, two at most');
   seen.msg.add(m.t);
-  if (m.set) sameKeys(m.set, SET_FIELDS, 'set fields');
+  if (m.set) { const { free, ...rest } = m.set; sameKeys(rest, SET_FIELDS, 'set fields'); assert.ok(free === undefined || free === true, 'the range for trying things says so'); }
   if (m.t === 'snap') {
     dec(m.left, 1, 'left');
     for (const p of m.players) { sameKeys(Object.fromEntries(Object.entries(p).filter(([k]) => !SNAP_MAY.includes(k))), SNAP_FIELDS, 'snapshot player fields'); assert.ok([1, 2, 3].includes(p.mk) && typeof p.beam === 'string', 'a mark and a beam'); dec(p.x, 2, 'x'); dec(p.z, 2, 'z'); dec(p.yaw, 1, 'yaw'); dec(p.pitch, 1, 'pitch'); assert.ok(Number.isInteger(p.hp) && p.hp >= 0 && Number.isInteger(p.shield) && Number.isInteger(p.energy), 'whole numbers in a snapshot');
       if ('boss' in p) assert.ok(bossOf(p.boss) && p.bot === 3 && p.hpMax > RULES.hp && p.name === bossOf(p.boss).name.toUpperCase(), 'a boss: a known id, an Elite, its own health and name');
       if ('perk' in p) assert.ok(PERK_IDS.includes(p.perk) && p.bot === 1 && p.hpMax === 1 && p.hp <= 1 && p.name === PERKS[p.perk].name.toUpperCase(), 'an upgrade target');
-      if ('hpMax' in p) assert.ok(Number.isInteger(p.hpMax) && p.hpMax !== RULES.hp && ('boss' in p || 'perk' in p), 'hpMax only where full health is not RULES.hp');
+      if ('hpMax' in p) assert.ok(Number.isInteger(p.hpMax) && p.hpMax !== RULES.hp && ('boss' in p || 'perk' in p || (p.bot && p.hpMax === WAVE_HP)), 'hpMax only where full health is not RULES.hp');
       assert.ok(Number.isInteger(p.lives) && p.lives >= 0 && p.lives <= MODES.horde.lives, 'lives');
       assert.ok(p.acc === null || (Number.isInteger(p.acc) && p.acc >= 0 && p.acc <= 150), 'acc is metres, or null for a position nobody knows: ' + p.acc); }
     sameKeys(m.ents, ['turrets', 'drops', 'zone', 'wave'], 'ents');
@@ -266,7 +266,7 @@ test('a client on another version is kicked and gets no record', () => {
   Host.onMessage('g2', { t: 'hello', pid: 'pid-g2-xyz', name: 'None' });
   assert.equal(H.players.size, 1);
   assert.deepEqual(T.sent.map((s) => s.to + ':' + s.m.t), ['g1:kick', 'g2:kick']);
-  assert.match(T.sent[0].m.why, /version 2\.0/);
+  assert.match(T.sent[0].m.why, /version 2\.1/);
   assert.match(T.sent[0].m.why, /Reload/);
 });
 
@@ -798,10 +798,10 @@ wallTest('a valid hit: shot and dmg events with the contract fields, health drop
   assert.deepEqual(T.ev().map((e) => e.k), ['shot', 'dmg']);
   const [shot, dmg] = T.ev();
   assert.deepEqual(shot, { k: 'shot', by: 'host', w: 'pulse', o: [-3, EYE, 0], d: [1, 0, 0], len: 6, n: 1, hits: [{ id: 'g1', zone: 'body', p: [3, 1.1, 0] }] });
-  assert.deepEqual(dmg, { k: 'dmg', to: 'g1', by: 'host', amt: 11, src: 'pulse', zone: 'body', hp: 89, absorbed: 0 });
+  assert.deepEqual(dmg, { k: 'dmg', to: 'g1', by: 'host', amt: 22, src: 'pulse', zone: 'body', hp: 78, absorbed: 0 });
   assert.equal(T.p('g1').hp, RULES.hp - WEAPONS.pulse.dmg);
-  assert.equal(T.last('snap').players.find((p) => p.id === 'g1').hp, 89);
-  assert.deepEqual([T.p('host').shots, T.p('host').hits, T.p('host').dmg], [1, 1, 11]);
+  assert.equal(T.last('snap').players.find((p) => p.id === 'g1').hp, 78);
+  assert.deepEqual([T.p('host').shots, T.p('host').hits, T.p('host').dmg], [1, 1, 22]);
   // a miss still shows: the tracer runs to the wall the host finds along the aim
   T.clear();
   Host.onMessage('host', { t: 'fire', w: 'pulse', yaw: 0, pitch: 0, hits: [] });
@@ -817,7 +817,7 @@ test('fire rate: a token bucket per weapon lets a short bunch through, then hold
   T.p('g1').hp = 1e6;
   for (let i = 0; i < 20; i++) T.fire('host', 'g1');
   T.tick();
-  assert.equal(T.ev('shot').length, 4, 'pulse: four bunched packets at most');
+  assert.equal(T.ev('shot').length, 5, 'pulse: five bunched packets at most');
   T.clear();
   for (let n = 0; n < 5 * TICK_HZ; n++) { for (let i = 0; i < 3; i++) T.fire('host', 'g1'); T.tick(); }
   const legal = 5 / WEAPONS.pulse.gap, got = T.ev('shot').length;
@@ -840,22 +840,23 @@ test('fire rate: a token bucket per weapon lets a short bunch through, then hold
 
 test('range: nothing beyond weapon range x 1.15, and the claimed distance has to agree with the host', () => {
   const T = duel();
-  T.put('host', -29, 0, 90); T.put('g1', 29, 0, 270);          // 58 m along the open centre line; pulse reaches 48
+  T.p('host').slots = ['volt', 'scatter']; T.p('host').w = 'volt';
+  T.put('host', -29, 0, 90); T.put('g1', 26, 0, 270);          // 55 m along the open centre line; volt reaches 45
   T.fire('host', 'g1');
-  T.put('g1', 25, 0, 270);                                      // 54 m: inside 48 x 1.15
+  T.put('g1', 21, 0, 270);                                      // 50 m: inside 45 x 1.15
   T.fire('host', 'g1', { dist: 20 });                           // but the client says 20 m
   T.tick();
   assert.equal(T.ev('dmg').length, 0);
   assert.equal(T.ev('shot').length, 2, 'the shots are still seen');
-  assert.ok(near(T.ev('shot')[0].len, WEAPONS.pulse.range), 'and travel the weapon range');
+  assert.ok(near(T.ev('shot')[0].len, WEAPONS.volt.range), 'and travel the weapon range');
   T.clear();
   T.fire('host', 'g1');
   T.tick();
-  assert.deepEqual(T.ev('dmg').map((e) => e.amt), [Math.round(WEAPONS.pulse.dmg * WEAPONS.pulse.falloff[1])], 'at range the minimum falloff applies');
+  assert.deepEqual(T.ev('dmg').map((e) => e.amt), [Math.round(WEAPONS.volt.dmg * WEAPONS.volt.falloff[1])], 'at range the minimum falloff applies');
   T.clear();
-  T.put('g1', -22, 0);                                          // scatter: 20 m range, 7 m away
+  T.put('g1', -22, 0);                                          // scatter: 24 m range, 7 m away
   T.fire('host', 'g1', { w: 'scatter', n: 1 });
-  T.put('g1', -3, 0);                                           // 26 m
+  T.put('g1', 1, 0);                                            // 30 m
   T.fire('host', 'g1', { w: 'scatter', n: 1 });
   T.tick();
   assert.equal(T.ev('dmg').length, 1);
@@ -911,10 +912,11 @@ test('foes only: no friendly fire, no self hits, nobody dead, away or unknown', 
   T.p('g1').alive = true; T.p('g1').away = true;                // lost its connection
   T.guests = ['g2'];
   T.fire('host', 'g1');
+  T.fire('host', 'g1');
   assert.deepEqual(T.api.foes(T.p('host')).map((p) => p.id), ['b1'], 'api.foes: alive, connected enemies');
   T.tick();
   assert.equal(T.ev('dmg').length, 0);
-  assert.equal(T.ev('shot').length, 4, 'four went out (the bucket held the fifth), all without hits');
+  assert.equal(T.ev('shot').length, 5, 'five went out (the bucket held the sixth), all without hits');
   assert.ok(T.ev('shot').every((e) => e.hits.length === 0));
   assert.deepEqual([T.p('g2').hp, T.p('host').hp, T.p('g1').hp], [100, 100, 100]);
 });
@@ -941,12 +943,13 @@ test('spawn guard protects the victim and ends the moment the protected player f
 test('pellets: at most WEAPONS[w].pellets claims count, summed into one dmg per victim', () => {
   const T = duel();
   T.put('g1', 1, 0);                                             // 4 m: inside the scatter's full-damage range
+  T.p('g1').hp = 1000;
   T.fire('host', 'g1', { w: 'scatter', n: 20 });
   T.tick();
   const shot = T.ev('shot')[0], dmg = T.ev('dmg');
   assert.deepEqual([shot.n, shot.hits.length], [WEAPONS.scatter.pellets, WEAPONS.scatter.pellets]);
   assert.deepEqual(dmg.map((e) => [e.to, e.amt]), [['g1', WEAPONS.scatter.pellets * WEAPONS.scatter.dmg]], 'eight pellets, one number');
-  assert.equal(T.p('g1').hp, 100 - 72);
+  assert.equal(T.p('g1').hp, 1000 - 120);
   assert.deepEqual([T.p('host').shots, T.p('host').hits], [1, 1], 'one trigger pull, one hit for the accuracy stat');
   // pellets may spread over two victims; a single-shot weapon takes one claim
   T.clear();
@@ -956,45 +959,115 @@ test('pellets: at most WEAPONS[w].pellets claims count, summed into one dmg per 
   Host.onMessage('host', { t: 'fire', w: 'scatter', yaw: 85, pitch: 0, hits: two });
   Host.onMessage('host', { t: 'fire', w: 'longshot', yaw: 85, pitch: 0, hits: two });
   T.tick();
-  assert.deepEqual(T.ev('dmg').map((e) => [e.to, e.amt, e.zone]), [['g1', 9, 'body'], ['b1', Math.round(9 * 1.25 + 9), 'head']]);
+  assert.deepEqual(T.ev('dmg').map((e) => [e.to, e.amt, e.zone]), [['g1', 15, 'body'], ['b1', Math.round(15 * 1.5 + 15), 'head']]);
   assert.equal(T.ev('shot').length, 1, 'the longshot is not in this loadout');
 });
 
-test('damage maths: head multiplier per weapon, distance falloff, overcharge x1.6, shield first', () => {
+test('damage maths: head multiplier per weapon, distance falloff, overcharge x1.6, a shield and what gets past it', () => {
   const T = duel();
   const big = () => { T.p('g1').hp = 1000; T.p('host').tok = {}; T.p('host').tokAt = {}; T.clear(); };
   const hit = (o) => { big(); T.fire('host', 'g1', o); T.tick(); return T.ev('dmg')[0]; };
   T.p('host').slots = ['pulse', 'longshot'];
-  assert.equal(hit({ zone: 'head' }).amt, Math.round(11 * 1.6), 'pulse head');
-  assert.equal(hit({ w: 'longshot', zone: 'head' }).amt, 140, 'longshot head: 70 x 2.0');
-  assert.equal(hit({ w: 'longshot' }).amt, 70);
+  assert.equal(hit({ zone: 'head' }).amt, 88, 'pulse head: 22 x 4');
+  assert.equal(hit({ w: 'longshot', zone: 'head' }).amt, 220, 'longshot head: 110 x 2');
+  assert.equal(hit({ w: 'longshot' }).amt, 110);
   T.p('host').slots = ['volt', 'scatter'];
-  assert.equal(hit({ w: 'volt', zone: 'head' }).amt, Math.round(7 * 1.5));
-  // falloff: volt is full to 14 m, 55 % at 28 m, linear between
-  T.put('host', -10, 0, 90); T.put('g1', 11, 0, 270);
-  const d21 = hit({ w: 'volt' });
-  assert.ok(near(1000 - T.p('g1').hp, 7 * U.falloffMul(21, WEAPONS.volt.falloff, WEAPONS.volt.range), 1e-9));
-  assert.ok(near(1000 - T.p('g1').hp, 7 * 0.775, 1e-9), 'halfway down the slope');
-  assert.equal(d21.amt, 5);
+  assert.equal(hit({ w: 'volt', zone: 'head' }).amt, Math.round(17 * 3.5));
+  // falloff: volt is full to 10 m, half at 45 m, linear between
+  T.put('host', -13.5, 0, 90); T.put('g1', 14, 0, 270);
+  const d27 = hit({ w: 'volt' });
+  assert.ok(near(1000 - T.p('g1').hp, 17 * U.falloffMul(27.5, WEAPONS.volt.falloff, WEAPONS.volt.range), 1e-9));
+  assert.ok(near(1000 - T.p('g1').hp, 17 * 0.75, 1e-9), 'halfway down the slope');
+  assert.equal(d27.amt, 13);
   // overcharge multiplies weapon damage
   T.put('host', -3, 0, 90); T.put('g1', 3, 0, 270);
   T.p('host').overUntil = H.now + 5;
-  assert.ok(near(hit({ w: 'volt' }).amt, Math.round(7 * DROPS.overcharge.mul)));
-  assert.ok(near(1000 - T.p('g1').hp, 7 * 1.6, 1e-9));
+  assert.ok(near(hit({ w: 'volt' }).amt, Math.round(17 * DROPS.overcharge.mul)));
+  assert.ok(near(1000 - T.p('g1').hp, 17 * 1.6, 1e-9));
   assert.equal(T.last('snap').players.find((p) => p.id === 'host').over, true);
   T.p('host').overUntil = 0;
-  // a shield soaks damage before health does
-  T.p('host').slots = ['pulse', 'longshot'];
-  big(); T.p('g1').hp = 100; T.p('g1').shield = 50; T.p('g1').shieldUntil = H.now + 5;
-  T.fire('host', 'g1', { w: 'longshot' });
+  // a shield does most of the work: pen x SHIELD_PEN of a hit gets past it, the rest wears it down, what it cannot hold goes through
+  T.p('host').slots = ['pulse', 'longshot']; T.p('host').w = 'pulse';
+  const shielded = (shield, o) => { big(); Object.assign(T.p('g1'), { hp: 100, shield, shieldUntil: H.now + 5 }); T.fire('host', 'g1', o); T.tick(); return T.ev('dmg')[0]; };
+  const past = 22 * WEAPONS.pulse.pen * SHIELD_PEN;
+  assert.deepEqual([shielded(80, {}).absorbed, T.p('g1').hp, T.p('g1').shield].map((v) => +v.toFixed(6)), [Math.round(22 - past), 100 - past, 80 - (22 - past)].map((v) => +v.toFixed(6)));
+  assert.ok(past > 6 && past < 8, 'a third of a rifle hit at most: ' + past);
+  assert.deepEqual([shielded(50, { w: 'longshot' }).hp, T.p('g1').shield, T.ev('dmg')[0].absorbed], [40, 0, 50], '110 on a shield of 50: 60 to health');
+  assert.equal(shielded(80, { w: 'longshot', zone: 'head' }).hp, 0, 'a sniper head hit downs through a full shield');
+});
+
+test('zones: head, body, belly and legs price a hit (SPEC 14.2), the events name the zone, anything unknown is the body', () => {
+  const T = duel();
+  const hit = (zone, o = {}) => { T.p('g1').hp = 1000; T.p('host').tok = {}; T.p('host').tokAt = {}; T.clear(); T.fire('host', 'g1', { zone, ...o }); T.tick(); return [T.ev('dmg')[0], T.ev('shot')[0].hits[0]]; };
+  const want = { head: [88, HEAD_Y], body: [22, 1.1], belly: [28, 0.8], legs: [17, 0.35] };
+  for (const [zone, [amt, y]] of Object.entries(want)) {
+    const [d, h] = hit(zone);
+    assert.deepEqual([d.zone, d.amt, h.zone, h.p[1]], [zone, amt, zone, y], zone);
+    assert.ok(near(1000 - T.p('g1').hp, 22 * zoneMul(WEAPONS.pulse, zone), 1e-9));
+  }
+  for (const zone of ['arm', '__proto__', 'constructor', null, 7]) assert.deepEqual(hit(zone).map((e) => e.zone), ['body', 'body'], 'not a zone: ' + zone);
+  // eight pellets over several zones: one number, called a head hit when any pellet found the head, else by its best pellet
+  T.p('g1').hp = 1000; T.p('host').tok = {}; T.p('host').tokAt = {}; T.clear();
+  const mix = (zones) => { T.p('g1').hp = 1000; T.p('host').tok = {}; T.p('host').tokAt = {}; T.clear();
+    Host.onMessage('host', { t: 'fire', w: 'scatter', yaw: 90, pitch: 0, hits: zones.map((zone) => ({ id: 'g1', zone, dist: 6 })) }); T.tick(); return T.ev('dmg').map((e) => [e.zone, e.amt]); };
+  assert.deepEqual(mix(['legs', 'belly', 'body']), [['belly', Math.round(15 * 3)]]);
+  assert.deepEqual(mix(['belly', 'head', 'legs']), [['head', Math.round(15 * (1.25 + 1.5 + 0.75))]]);
+  // a real person found by compass or camera has no zones but the body and the head; a drone in the real world has them all
+  const A = boot({ set: { mode: 'team', world: 'ar', hit: 'both' } });
+  A.join('g1', 'Bo'); Host.addBot(2, 2);
+  for (const id of ['host', 'g1']) Host.onMessage(id, { t: 'fix', lat: 52, lon: 4, acc: 4 });
+  A.begin();
+  A.put('host', 0, 0, 90); A.put('g1', 5, 0); A.put('b1', 5, 0);
+  for (const [id, zone] of [['g1', 'body'], ['b1', 'legs']]) { A.p('host').tok = {}; A.p('host').tokAt = {}; A.clear(); A.fire('host', id, { zone: 'legs' }); A.tick(); assert.deepEqual(A.ev('dmg').map((e) => e.zone), [zone], id); }
+});
+
+test('bursts: the bucket holds one whole burst and refills by the gap between bursts', () => {
+  const T = boot({ set: { mode: 'team', mins: 5 } }), w = WEAPONS.trident;
+  T.join('g1', 'Bo', { slots: ['trident', 'spark'] }); T.begin();
+  T.put('host', -3, 0, 90); T.put('g1', 3, 0, 270); T.p('host').hp = 1e6;
+  for (let i = 0; i < 12; i++) T.fire('g1', 'host', { w: 'trident' });
   T.tick();
-  assert.deepEqual(T.ev('dmg')[0], { k: 'dmg', to: 'g1', by: 'host', amt: 70, src: 'longshot', zone: 'body', hp: 80, absorbed: 50 });
-  assert.deepEqual([T.p('g1').shield, T.p('g1').hp], [0, 80]);
-  T.p('g1').shield = 80; T.p('g1').shieldUntil = H.now + 5; T.clear(); T.p('host').tok = {}; T.p('host').tokAt = {};
-  T.fire('host', 'g1', { w: 'pulse' });
-  T.tick();
-  assert.deepEqual([T.ev('dmg')[0].absorbed, T.ev('dmg')[0].hp, T.p('g1').shield], [11, 80, 69], 'fully absorbed');
-  assert.equal(T.last('snap').players.find((p) => p.id === 'g1').shield, 69);
+  const first = T.ev('shot').length;
+  assert.ok(first >= w.burst && first <= 2 * w.burst, 'one burst passes in one packet: ' + first);
+  T.run(3); T.clear();
+  for (let i = 0; i < 5 * TICK_HZ; i++) { for (let k = 0; k < 4; k++) T.fire('g1', 'host', { w: 'trident' }); T.tick(); }
+  const legal = 5 / w.gap * w.burst, got = T.ev('shot').length;
+  assert.ok(got >= legal * 0.95 && got <= legal * 1.06 + w.burst, `five seconds of spam gave ${got} shots, the Trident allows ${legal.toFixed(1)}`);
+});
+
+const swing = (T, by, to, o = {}) => { const a = T.p(by), v = T.p(to); Host.onMessage(by, { t: 'swing', heavy: !!o.heavy, yaw: o.yaw === undefined ? U.bearing(a.x, a.z, v.x, v.z) : o.yaw, hits: to ? [{ id: to, zone: o.zone || 'body', dist: 1 }] : [] }); };
+test('blade: in reach and in front of you, a quick and a heavy swing, double from behind, held to its cadence', () => {
+  const T = duel(), w = WEAPONS.edge, foe = T.p('g1');
+  const go = (o = {}) => { foe.hp = 1000; T.clear(); swing(T, 'host', 'g1', o); T.tick(); return T.ev('dmg').map((e) => [e.amt, e.zone, e.src]); };
+  T.put('host', 0, 0, 90); T.put('g1', 2, 0, 270);                // face to face
+  assert.deepEqual(go(), [[w.dmg, 'body', 'edge']]);
+  assert.deepEqual(T.ev('swing').map((e) => [e.by, e.heavy, e.hit.id, e.hit.zone]), [['host', false, 'g1', 'body']]);
+  assert.equal(T.last('snap').players.find((p) => p.id === 'host').w, 'edge', 'in hand for everyone to see');
+  assert.deepEqual(go(), [], 'a tenth of a second later: too soon');
+  T.run(w.gap); assert.deepEqual(go({ heavy: true }), [[w.heavy.dmg, 'body', 'edge']]);
+  T.run(0.4); assert.deepEqual(go(), [], 'after a heavy swing you wait longer');
+  T.run(w.heavy.gap); T.put('g1', 2, 0, 100); assert.deepEqual(go(), [[w.dmg * 2, 'body', 'edge']], 'from behind: double');
+  T.run(1); assert.deepEqual(go({ yaw: 270 }), [], 'swung the other way');
+  T.run(1); T.put('g1', w.range * 1.15 + BODY_R - 0.05, 0, 270); assert.equal(go().length, 1, 'just in reach');
+  T.run(1); T.put('g1', w.range * 1.15 + BODY_R + 0.1, 0, 270); assert.deepEqual(go(), [], 'just out of reach');
+  assert.equal(T.ev('swing')[0].hit, null, 'the swing is still seen');
+  T.put('g1', 2, 0, 270); T.run(1); foe.guardUntil = H.now + 5; assert.deepEqual(go(), [], 'spawn guard');
+  foe.guardUntil = 0; T.join('g2', 'Cy'); T.p('g2').guardUntil = 0; T.p('g2').team = 1; T.put('g2', 1, 0); T.run(1); T.clear(); swing(T, 'host', 'g2'); T.tick();
+  assert.deepEqual(T.ev('dmg'), [], 'not a friend');
+  for (const hits of [null, [null], [{ id: 'nobody' }], 7]) { T.run(1); Host.onMessage('host', { t: 'swing', heavy: 1, hits }); }
+  T.run(1); foe.hp = 30; T.clear(); swing(T, 'host', 'g1'); T.tick();
+  assert.deepEqual(T.ev('kill').map((e) => [e.by, e.to, e.src, e.head]), [['host', 'g1', 'edge', false]]);
+});
+
+test('blade in the real world: drones only - never a person, however close', () => {
+  const T = boot({ set: { mode: 'team', world: 'ar', hit: 'both' } });
+  T.join('g1', 'Bo'); Host.addBot(2, 2);
+  for (const id of ['host', 'g1']) Host.onMessage(id, { t: 'fix', lat: 52, lon: 4, acc: 4 });
+  T.begin();
+  T.put('host', 0, 0, 90); T.put('g1', 1.5, 0, 270); T.put('b1', 1.5, 0, 270);
+  for (const heavy of [false, true]) { T.run(1.2); T.put('host', 0, 0, 90); T.put('g1', 1.5, 0, 270); T.clear(); swing(T, 'host', 'g1', { heavy }); T.tick(); assert.deepEqual([T.ev('dmg').length, T.ev('swing')[0].hit], [0, null]); }
+  T.run(1.2); T.put('host', 0, 0, 90); T.put('b1', 1.5, 0, 270); T.clear(); swing(T, 'host', 'b1'); T.tick();
+  assert.deepEqual(T.ev('dmg').map((e) => [e.to, e.src]), [['b1', 'edge']]);
 });
 
 test('claims that cannot be true are refused: aiming elsewhere, a weapon not carried, firing while down', () => {
@@ -1277,15 +1350,16 @@ test('shield: 80 points for 6 seconds in front of health; raising it does not en
   assert.deepEqual([me.shield, me.energy, mine().shield, mine().guard], [80, 1, 80, true]);
   me.guardUntil = 0;
   T.clear();
-  T.fire('g1', 'host', { w: 'scatter', n: 8 });                // 8 x 9 at 6 m
+  T.fire('g1', 'host', { w: 'scatter', n: 4 });                // 4 x 15 at 6 m
   T.tick();
-  assert.deepEqual(T.ev('dmg')[0], { k: 'dmg', to: 'host', by: 'g1', amt: 72, src: 'scatter', zone: 'body', hp: 100, absorbed: 72 });
-  assert.equal(me.shield, 8);
+  const past = 60 * WEAPONS.scatter.pen * SHIELD_PEN;            // 13.5 gets past the shield
+  assert.deepEqual(T.ev('dmg')[0], { k: 'dmg', to: 'host', by: 'g1', amt: 60, src: 'scatter', zone: 'body', hp: 87, absorbed: 47 });
+  assert.deepEqual([me.shield, me.hp], [80 - 60 + past, 100 - past]);
   T.clear();
   T.run(1);
-  T.fire('g1', 'host', { w: 'scatter', n: 8 });
+  T.fire('g1', 'host', { w: 'scatter', n: 4 });
   T.tick();
-  assert.deepEqual([T.ev('dmg')[0].absorbed, T.ev('dmg')[0].hp, me.shield, me.hp], [8, 36, 0, 36], 'what the shield cannot take goes through');
+  assert.deepEqual([T.ev('dmg')[0].absorbed, T.ev('dmg')[0].hp, me.shield, me.hp], [34, 60, 0, 60], 'what the shield cannot take goes through');
   me.energy = 2;
   use('host', 'shield');
   T.run(GADGETS.shield.dur - 0.2);
@@ -1491,10 +1565,10 @@ wallTest('turret: foes shoot it down (its own side cannot), explosions break it,
   shoot('host', 'pulse', 't1');
   T.tick();
   assert.deepEqual(T.ev('shot')[0].hits, [{ turret: 't1', zone: 'body', p: [1, 0.7, 0] }]);
-  assert.equal(tur()[0].hp, 79);
-  shoot('host', 'scatter', 't1', 8);
+  assert.equal(tur()[0].hp, 68);
+  shoot('host', 'scatter', 't1', 4);
   T.tick();
-  assert.equal(tur()[0].hp, 7);
+  assert.equal(tur()[0].hp, 8);
   T.clear();
   shoot('host', 'pulse', 't1');
   T.tick();
@@ -1637,11 +1711,10 @@ test('drone API: fire keeps the weapon cadence and magazine; reload and swap tak
   const shot = T.ev('shot')[0], len = Math.hypot(6, 1.1 - EYE, 2.5);
   assert.deepEqual(shot, { k: 'shot', by: 'b1', w: 'pulse', o: [3, EYE, 2.5], d: [+(-6 / len).toFixed(4), +((1.1 - EYE) / len).toFixed(4), +(-2.5 / len).toFixed(4)],
     len: +len.toFixed(2), n: 1, hits: [{ id: 'host', zone: 'body', p: [-3, 1.1, 0] }] });
-  assert.deepEqual(T.ev('dmg')[0], { k: 'dmg', to: 'host', by: 'b1', amt: 11, src: 'pulse', zone: 'body', hp: 999989, absorbed: 0 });
+  assert.deepEqual(T.ev('dmg')[0], { k: 'dmg', to: 'host', by: 'b1', amt: 7, src: 'pulse', zone: 'body', hp: 999994, absorbed: 0 });
   let n = 1;
-  for (let i = 1; i < 45; i++) { if (pull()) n++; T.tick(); }
-  assert.equal(n, 20, 'three seconds of holding the trigger: 3 / 0.15 shots');
-  assert.equal(bot.ammo.pulse, 4);
+  for (let i = 1; i < 38; i++) { if (pull()) n++; T.tick(); }
+  assert.ok(n >= 26 && n <= 28, 'two and a half seconds of holding the trigger: ' + n + ' of 2.53 / 0.095 shots');
   while (bot.ammo.pulse > 0) { pull(); T.tick(); }
   T.clear();
   assert.equal(pull(), false, 'empty: the pull starts a reload instead');
@@ -1654,7 +1727,7 @@ test('drone API: fire keeps the weapon cadence and magazine; reload and swap tak
   assert.equal(bot.ammo.pulse, WEAPONS.pulse.mag);
   assert.equal(pull(), true);
   assert.equal(api.reload(bot), true, 'topping up by choice');
-  assert.equal(api.reload({ ...bot, ammo: { pulse: 24 } }), false, 'a full magazine needs no reload');
+  assert.equal(api.reload({ ...bot, ammo: { pulse: WEAPONS.pulse.mag } }), false, 'a full magazine needs no reload');
   // swapping: a short delay, and asking to fire the other weapon swaps first
   T.run(2); T.clear();
   assert.equal(api.swap(bot, 'pulse'), false, 'already in hand');
@@ -1664,15 +1737,15 @@ test('drone API: fire keeps the weapon cadence and magazine; reload and swap tak
   T.tick();
   assert.deepEqual(T.ev('swap'), [{ k: 'swap', by: 'b1', w: 'scatter' }]);
   assert.equal(T.last('snap').players.find((p) => p.id === 'b1').w, 'scatter');
-  T.tick(3);
-  assert.equal(pull(), false, '0.27 s: still raising it');
-  T.tick(2); T.clear();
+  T.run(WEAPONS.scatter.draw - 0.2);
+  assert.equal(pull(), false, 'still raising it');
+  T.run(0.2); T.clear();
   assert.equal(pull(), true);
   T.tick();
   const blast = T.ev('shot')[0], hurt = T.ev('dmg')[0];
   assert.equal(blast.n, WEAPONS.scatter.pellets);
   assert.ok(blast.hits.length >= 1 && blast.hits.length <= 8);
-  assert.equal(hurt.amt, blast.hits.length * WEAPONS.scatter.dmg, 'pellets that connect at 6.5 m, full damage');
+  assert.equal(hurt.amt, Math.round(blast.hits.length * botDmg(WEAPONS.scatter)), 'pellets that connect at 6.5 m, each worth what a drone\'s pellet is worth');
   assert.equal(pull(), false, 'and no second blast for 0.85 s');
   T.tick(11);
   assert.equal(pull(), false);
@@ -1697,7 +1770,7 @@ wallTest('drone API: the host still checks every hit (foe, range, sight, guard) 
   assert.deepEqual([T.ev('shot')[0].hits, T.ev('dmg').length, bot.shots, bot.hits], [[], 0, 1, 0]);
   assert.deepEqual(T.ev('shot')[0].d, U.dirFrom(250, 2).map((v) => +v.toFixed(4)), 'missed shots fly where the drone aimed');
   assert.equal(tryHit('host', 'head'), true);
-  assert.deepEqual([T.ev('dmg')[0].amt, T.ev('dmg')[0].zone, T.ev('shot')[0].hits[0].p], [18, 'head', [-3, HEAD_Y, 0]]);
+  assert.deepEqual([T.ev('dmg')[0].amt, T.ev('dmg')[0].zone, T.ev('shot')[0].hits[0].p], [Math.round(botDmg(WEAPONS.pulse) * botHead(WEAPONS.pulse)), 'head', [-3, HEAD_Y, 0]]);
   assert.equal(bot.hits, 1);
   tryHit('g1');
   assert.equal(T.ev('dmg').length, 0, 'no friendly fire');
@@ -1712,13 +1785,14 @@ wallTest('drone API: the host still checks every hit (foe, range, sight, guard) 
   tryHit('host');
   assert.equal(T.ev('dmg').length, 0, 'out of sight');
   assert.equal(T.ev('shot').length, 1, 'the shot still goes out');
-  T.put('host', -29, 0); T.put('b1', 25, 0);
+  T.put('host', -29, 0); T.put('b1', 25, 0); bot.slots = ['volt', 'scatter']; bot.w = 'volt';
   assert.equal(api.canSee(bot, me), true);
-  tryHit('host');
-  assert.equal(T.ev('dmg').length, 0, '54 m is past the rifle\'s 48');
+  bot.tok = {}; bot.tokAt = {}; T.clear(); assert.equal(api.fire(bot, { w: 'volt', yaw: 270, pitch: 0, hit: { id: 'host', zone: 'body' } }), true); T.tick();
+  assert.equal(T.ev('dmg').length, 0, '54 m is past the Volt\'s 45');
+  bot.slots = ['pulse', 'scatter']; bot.w = 'pulse';
   T.put('b1', 15, 0);
   tryHit('host');
-  assert.deepEqual(T.ev('dmg').map((e) => e.amt), [Math.round(11 * U.falloffMul(44, WEAPONS.pulse.falloff, 48))], 'falloff at 44 m');
+  assert.deepEqual(T.ev('dmg').map((e) => e.amt), [Math.round(botDmg(WEAPONS.pulse) * U.falloffMul(44, WEAPONS.pulse.falloff, WEAPONS.pulse.range))], 'falloff at 44 m');
   // gadgets: the same rules as for people
   T.put('host', -3, 0); T.put('b1', 3, 2.5);
   T.clear();
@@ -1815,7 +1889,7 @@ test('supply drops: Energy Cell +4 energy, Med Kit full health and a 40-point sh
   foe.hp = 1000; T.clear();
   T.fire('host', 'g1');
   T.tick();
-  assert.equal(T.ev('dmg')[0].amt, Math.round(11 * DROPS.overcharge.mul));
+  assert.equal(T.ev('dmg')[0].amt, Math.round(22 * DROPS.overcharge.mul));
   T.run(DROPS.overcharge.dur - 0.3);
   assert.equal(T.last('snap').players[0].over, true);
   T.run(0.4);
@@ -1823,7 +1897,7 @@ test('supply drops: Energy Cell +4 energy, Med Kit full health and a 40-point sh
   T.clear();
   T.fire('host', 'g1');
   T.tick();
-  assert.equal(T.ev('dmg')[0].amt, 11);
+  assert.equal(T.ev('dmg')[0].amt, 22);
   // the downed and the disconnected cannot pick up; anyone else can, drones included
   me.alive = false; me.respawnAt = H.now + 60;
   give('energy');
@@ -2190,24 +2264,24 @@ test('real world: origin at the centroid of the fixes, people placed from GPS, d
   const shoot = () => { me.tok = {}; me.tokAt = {}; T.clear(); T.fire('host', 'g1'); T.tick(); return T.ev('dmg').map((e) => e.amt); };
   bo.hp = 1e6;
   live('host', 0, 10); live('g1', 0, -10);
-  assert.deepEqual(shoot(), [11], '20 m');
-  live('g1', 0, -80);
-  assert.deepEqual(shoot(), [], '90 m is out of reach even with both GPS errors added');
-  live('g1', 0, -55);
-  assert.deepEqual(shoot(), [8], '65 m: inside range + accuracies + 10, at minimum falloff');
+  assert.deepEqual(shoot(), [22], '20 m');
+  live('g1', 0, -120);
+  assert.deepEqual(shoot(), [], '130 m is out of reach even with both GPS errors added');
+  live('g1', 0, -90);
+  assert.deepEqual(shoot(), [17], '100 m: inside range + accuracies + 10, at minimum falloff');
   live('g1', 0, -80);
   T.guests = [];
   T.run(12.5);                                                  // neither phone has reported a fix for 12 s
-  assert.deepEqual(shoot(), [8], 'stale GPS cannot veto what the camera saw');
+  assert.deepEqual(shoot(), [17], 'stale GPS cannot veto what the camera saw');
   assert.equal(T.last('snap').players[1].acc, Math.round(5 + (12.5 + 2 / 15 - 3) * 1.5), 'and the published accuracy widens with age');
   T.run(33);
   assert.equal(T.last('snap').players[1].acc, null, 'no fix for 45 s: nobody knows where Bo is (v1 pub)');
   // drones are checked by distance with the shooter's accuracy as slack
   const atBot = () => { me.tok = {}; me.tokAt = {}; T.clear(); T.fire('host', 'b1'); T.tick(); return T.ev('dmg').length; };
-  live('host', 0, 10); T.put('b1', 0, -40);
-  assert.equal(atBot(), 1, '50 m with a 5 m fix: 48 x 1.15 + 2 + 5');
-  T.put('b1', 0, -56);
-  assert.equal(atBot(), 0, '66 m');
+  live('host', 0, 10); T.put('b1', 0, -98);
+  assert.equal(atBot(), 1, '108 m with a 5 m fix: 90 x 1.15 + 2 + 5');
+  T.put('b1', 0, -104);
+  assert.equal(atBot(), 0, '114 m');
   // people come back where they stand, drones on the ring
   live('g1', 3, -12); bo.hp = 5; bot.hp = 5; T.put('b1', 0, 0);
   T.fire('host', 'g1'); me.tok = {}; me.tokAt = {}; T.fire('host', 'b1');
@@ -2737,7 +2811,7 @@ test('upgrades: a player\'s blaster numbers come from gunAt(weapon, mark); drone
   me.hp = 100; T.clear();
   assert.equal(T.api.fire(bot, { w: 'pulse', yaw: 270, pitch: 0, hit: { id: 'host', zone: 'body' } }), true);
   T.tick();
-  assert.ok(near(me.hp, 100 - WEAPONS.pulse.dmg * U.falloffMul(U.dist2(3, 2.5, -3, 0), WEAPONS.pulse.falloff, WEAPONS.pulse.range), 1e-9), 'stock damage');
+  assert.ok(near(me.hp, 100 - botDmg(WEAPONS.pulse) * U.falloffMul(U.dist2(3, 2.5, -3, 0), WEAPONS.pulse.falloff, WEAPONS.pulse.range), 1e-9), 'a drone\'s own damage (BOT_DMG), whatever the mark');
   assert.equal(view('b1').mk, 1);
   bot.ammo.pulse = 0; T.clear();
   T.api.fire(bot, { w: 'pulse', yaw: 270, pitch: 0, hit: null });
@@ -2813,16 +2887,17 @@ test('boosts: nothing without a receipt, one receipt a match, only what was arme
   T.clear();
   T.fire('host', 'g1');
   T.tick();
-  assert.deepEqual(T.ev('dmg').map((e) => [e.amt, e.absorbed, e.hp]), [[11, 11, 100]]);
+  assert.deepEqual(T.ev('dmg').map((e) => [e.amt, e.absorbed, e.hp]), [[22, 15, 94]], 'a little of a rifle hit gets past armor too');
   T.run(30);
-  assert.equal(g1.shield, 19, 'what is left stays until it is shot away');
+  assert.equal(Math.round(g1.shield), 15, 'what is left stays until it is shot away');
   // a shield gadget goes on top and leaves the armor behind when it runs out
   T.clear();
   Host.onMessage('g1', { t: 'use', g: 'shield' });
-  assert.equal(g1.shield, GADGETS.shield.absorb + 19);
+  const was = g1.armor;
+  assert.equal(g1.shield, GADGETS.shield.absorb + was);
   T.fire('host', 'g1');
   T.run(GADGETS.shield.dur + 0.2);
-  assert.equal(g1.shield, 19, 'the gadget took the shot and then ran out; the armor is untouched');
+  assert.equal(g1.shield, was, 'the gadget took the shot and then ran out; the armor is untouched');
   g1.shield = 0; g1.armor = 0;
   // down and back up: armor again, for the player who used one
   T.tag('host', 'g1');
@@ -2910,7 +2985,7 @@ const again = (T, id) => { T.p(id).tok = {}; T.p(id).tokAt = {}; };
 
 test('healing: out of fire for exactly RULES.regenDelay seconds, then health grows back at regenRate a second up to RULES.hp', () => {
   const T = duel();
-  const me = T.p('host'), ticks = Math.round(RULES.regenDelay * TICK_HZ), dmg = WEAPONS.pulse.dmg;
+  const me = T.p('host'), ticks = Math.round(RULES.regenDelay * TICK_HZ), dmg = WEAPONS.pulse.dmg, past = dmg * WEAPONS.pulse.pen * SHIELD_PEN;
   T.put('b1', 20, 15);
   T.fire('g1', 'host');
   assert.equal(me.hp, RULES.hp - dmg);
@@ -2935,28 +3010,29 @@ test('healing: out of fire for exactly RULES.regenDelay seconds, then health gro
   assert.equal(me.hp, 40 - dmg, 'hit again before the delay was over: still waiting');
   me.shield = 50; me.shieldUntil = H.now + 60;
   again(T, 'g1'); T.fire('g1', 'host');
-  assert.deepEqual([me.hp, me.shield, me.hurtAt], [40 - dmg, 50 - dmg, H.now], 'the shield took it, and the wait starts over');
+  assert.ok(near(me.hp, 40 - dmg - past, 1e-9) && near(me.shield, 50 - dmg + past, 1e-9) && me.hurtAt === H.now, 'the shield took most of it, and the wait starts over');
+  const low = me.hp;
   T.run(RULES.regenDelay - 0.2);
-  assert.equal(me.hp, 40 - dmg);
+  assert.equal(me.hp, low);
   T.run(0.4);
-  assert.ok(me.hp > 40 - dmg && me.hp < 40 - dmg + 0.5 * RULES.regenRate, 'and then it grows');
+  assert.ok(me.hp > low && me.hp < low + 0.5 * RULES.regenRate, 'and then it grows');
 });
 
 test('healing: a shield and armor are not healed; lobby drones heal like people; nobody heals while down', () => {
   const T = duel();
-  const foe = T.p('g1'), bot = T.p('b1'), dmg = WEAPONS.pulse.dmg;
+  const foe = T.p('g1'), bot = T.p('b1'), dmg = WEAPONS.pulse.dmg, past = dmg * WEAPONS.pulse.pen * SHIELD_PEN;
   foe.shield = 40; foe.shieldUntil = H.now + 60;
   T.fire('host', 'g1');
-  assert.deepEqual([foe.hp, foe.shield], [RULES.hp, 40 - dmg]);
+  assert.ok(near(foe.hp, RULES.hp - past, 1e-9) && near(foe.shield, 40 - dmg + past, 1e-9));
   again(T, 'host'); T.fire('host', 'b1');
   assert.equal(bot.hp, RULES.hp - dmg);
   T.run(RULES.regenDelay + 2);
-  assert.deepEqual([foe.hp, foe.shield], [RULES.hp, 40 - dmg], 'the shield stays as it was shot');
+  assert.ok(foe.hp === RULES.hp && near(foe.shield, 40 - dmg + past, 1e-9), 'the shield stays as it was shot');
   assert.equal(bot.hp, RULES.hp, 'the drone of the lobby is whole again');
   foe.shield = 30; foe.armor = 30; foe.shieldUntil = 0;         // the Armor boost
   again(T, 'host'); T.fire('host', 'g1');
   T.run(RULES.regenDelay + 2);
-  assert.deepEqual([foe.hp, foe.shield, foe.armor], [RULES.hp, 30 - dmg, 30 - dmg], 'armor does not grow back either');
+  assert.ok(foe.hp === RULES.hp && near(foe.shield, 30 - dmg + past, 1e-9) && foe.armor === foe.shield, 'armor does not grow back either');
   T.tag('host', 'g1');
   T.run(RULES.respawn - 0.2);
   assert.deepEqual([foe.alive, foe.hp], [false, 0], 'down is down');
@@ -3002,7 +3078,7 @@ test('healing in Last Stand: people heal to the last second and hear one_min; wa
   const d = T.drones()[0];
   T.put(d.id, 3, 0); d.guardUntil = 0;
   T.fire('host', d.id);
-  assert.equal(d.hp, RULES.hp - WEAPONS.pulse.dmg);
+  assert.deepEqual([d.hp, d.hpMax], [WAVE_HP - WEAPONS.pulse.dmg, WAVE_HP]);
   while (H.endsAt - H.now > 60.2) T.tick();
   assert.equal(T.says('one_min').length, 0);
   T.clear(); T.run(0.4);
@@ -3011,7 +3087,7 @@ test('healing in Last Stand: people heal to the last second and hear one_min; wa
   me.hp = 30; me.hurtAt = H.now;
   T.run(RULES.regenDelay + 2);
   assert.ok(me.hp > 30 + 1.5 * RULES.regenRate, 'healing inside the final minute: ' + me.hp);
-  assert.equal(d.hp, RULES.hp - WEAPONS.pulse.dmg, 'a wave drone stays as it was shot');
+  assert.equal(d.hp, WAVE_HP - WEAPONS.pulse.dmg, 'a wave drone stays as it was shot');
 });
 
 // =====================================================================================================================
@@ -3059,11 +3135,11 @@ wallTest('one life: every point of damage to a player counts half, own explosive
   T.fire('host', 'g1');
   T.tick();
   assert.equal(foe.hp, RULES.hp - WEAPONS.pulse.dmg * RULES.oneLifeDmg);
-  assert.deepEqual(T.ev('dmg'), [{ k: 'dmg', to: 'g1', by: 'host', amt: Math.round(WEAPONS.pulse.dmg * RULES.oneLifeDmg), src: 'pulse', zone: 'body', hp: 95, absorbed: 0 }]);
+  assert.deepEqual(T.ev('dmg'), [{ k: 'dmg', to: 'g1', by: 'host', amt: Math.round(WEAPONS.pulse.dmg * RULES.oneLifeDmg), src: 'pulse', zone: 'body', hp: 89, absorbed: 0 }]);
   assert.equal(me.dmg, WEAPONS.pulse.dmg * RULES.oneLifeDmg, 'the board counts what landed');
   foe.shield = 10; foe.shieldUntil = H.now + 60;                 // a shield soaks the halved amount
   again(T, 'host'); T.fire('host', 'g1', { zone: 'head' });
-  assert.ok(near(foe.shield, 10 - WEAPONS.pulse.dmg * WEAPONS.pulse.headMul * RULES.oneLifeDmg, 1e-9));
+  assert.ok(foe.shield === 0 && near(foe.hp, 89 - (88 * RULES.oneLifeDmg - 10), 1e-9));
   // my own grenade at my feet: half for being mine, half again for the round
   T.put('g1', 20, 15); me.energy = 10; T.clear();
   use('host', 'nade', { x: -3, z: 0.2 });
@@ -3372,11 +3448,11 @@ test('boss wave: every fifth wave is the next boss of the list with its escorts;
     T.run(0.6 * (def.escorts + humans) + 0.2);
     const esc = T.drones().filter((d) => !d.boss);
     assert.equal(esc.length, Math.min(def.escorts + humans - 1, U.clamp(11 - humans, 4, 8) - 1), 'the escorts follow, one every 0.6 s');
-    assert.ok(esc.every((d) => d.bot >= 2 && d.wave && !d.hpMax && d.hp === RULES.hp), 'Veterans or better: ' + esc.map((d) => d.bot));
-    assert.ok(esc.every((d) => { const q = snapOf(T, d.id); return !('boss' in q) && !('hpMax' in q) && !('perk' in q); }), 'plain drones carry none of the new fields');
+    assert.ok(esc.every((d) => d.bot >= 2 && d.wave && d.hpMax === WAVE_HP && d.hp === WAVE_HP), 'Veterans or better: ' + esc.map((d) => d.bot));
+    assert.ok(esc.every((d) => { const q = snapOf(T, d.id); return !('boss' in q) && q.hpMax === WAVE_HP && !('perk' in q); }), 'plain drones only say how much health is full');
     assert.ok(T.last('snap').players.filter((p) => !p.bot).every((p) => !('boss' in p) && !('hpMax' in p) && !('perk' in p)));
   }
-  assert.deepEqual([hpOf(BOSSES[0], 1, 0), hpOf(BOSSES[0], 2, 0), hpOf(BOSSES[4], 1, 1), hpOf(BOSSES[4], 1, 2)], [600, 810, 2250, 2700], 'the numbers of SPEC 13.3');
+  assert.deepEqual([hpOf(BOSSES[0], 1, 0), hpOf(BOSSES[0], 2, 0), hpOf(BOSSES[4], 1, 1), hpOf(BOSSES[4], 1, 2)], [1500, 2025, 5625, 6750], 'the numbers of SPEC 13.3 and 14.2');
 });
 
 test('boss wave: under two thirds and under one third of its health the boss calls two more escorts - once each', () => {
@@ -3893,7 +3969,7 @@ test('upgrade Overclock: +15 % blaster damage on drones for every stack, on top 
   assert.equal(T.api.fire(d, { w: d.w, yaw: 270, pitch: 0, hit: { id: 'host', zone: 'body' } }), true);
   T.tick();
   const e = T.ev('dmg')[0], w = WEAPONS[d.w];
-  assert.ok(e.amt <= Math.round(w.dmg * w.pellets) && e.amt >= 1, 'no bonus for drones: ' + e.amt);
+  assert.ok(e.amt <= Math.round(botDmg(w) * w.pellets) && e.amt >= 1, 'no bonus for drones: ' + e.amt);
 });
 
 test('upgrade Plating: at the start of every wave each human has at least 30 armor per stack; it is not refilled in between', () => {
@@ -3912,7 +3988,7 @@ test('upgrade Plating: at the start of every wave each human has at least 30 arm
   Object.assign(d, { tok: {}, tokAt: {}, swapUntil: 0, reloadUntil: 0 }); d.ammo[d.w] = 3;
   assert.equal(T.api.fire(d, { w: d.w, yaw: 270, pitch: 0, hit: { id: 'host', zone: 'body' } }), true);
   const left = me.armor;
-  assert.ok(left < 30 && me.shield === left && me.hp === RULES.hp, 'armor takes the hit first: ' + left);
+  assert.ok(left < 30 && me.shield === left && me.hp > RULES.hp - 10, 'armor takes the hit first: ' + left);
   mate.shield = 80; mate.shieldUntil = H.now + 600;                // a longer-lived shield on top of the armor
   H.ents.wave.perks.plating = 2;
   T.fight();
@@ -4128,4 +4204,28 @@ test('lobby: the row says whose camera is off once the phone has told the host',
   assert.deepEqual(cam(), [null, true]);
   Host.onMessage('g1', { t: 'in', cam: 'yes' });
   assert.equal(T.p('g1').cam, true, 'anything but a flag is ignored');
+});
+
+test('drones carry blasters from the whole table: easy ones from the simple half, distance decides, never the blade', () => {
+  const seen = { 1: new Map(), 2: new Map(), 3: new Map() };
+  const count = (o, first) => { const n = new Map(); for (let k = 0; k < 40; k++) { boot({ role: 'solo', seed: String(k + 1), set: { mode: 'ffa', botCount: 7, ...o } }); Host.start(); for (const p of H.players.values()) if (p.bot) for (const id of first ? p.slots.slice(0, 1) : p.slots) n.set(id, (n.get(id) || 0) + 1); } return n; };
+  for (const lv of [1, 2, 3]) seen[lv] = count({ botLevel: lv });
+  for (const lv of [1, 2, 3]) for (const id of seen[lv].keys()) assert.ok(GUN_IDS.includes(id), id + ' has a magazine');
+  assert.deepEqual([...seen[3].keys()].sort(), [...GUN_IDS].sort(), 'an Elite may bring anything');
+  for (const id of ['longshot', 'skylark', 'cadence', 'monsoon', 'forge']) assert.ok(!seen[1].has(id), 'a Rookie does not bring a ' + id);
+  boot({ role: 'solo', set: { mode: 'ffa', botCount: 7, botLevel: 3 } }); Host.start();
+  for (const p of H.players.values()) if (p.bot) assert.notEqual(WEAPONS[p.slots[0]].fam, WEAPONS[p.slots[1]].fam, 'two different kinds');
+  const share = (n, fam) => [...n].reduce((s, [id, k]) => s + (fam.includes(WEAPONS[id].fam) ? k : 0), 0) / [...n.values()].reduce((a, b) => a + b, 0);
+  const room = count({ botLevel: 3, world: 'ar', space: 'room' }, true), field = count({ botLevel: 3, world: 'ar', space: 'field' }, true);
+  assert.ok(share(room, ['smg', 'shotgun']) > 1.5 * share(field, ['smg', 'shotgun']), 'a room is for quick blasters');
+  assert.ok(share(field, ['sniper']) > 2 * share(room, ['sniper']), 'a field is for far ones');
+});
+
+test('trying a blaster: the range has no tag limit, and only the one who opens it can say so', () => {
+  const T = boot({ role: 'solo', set: { mode: 'ffa', mins: 3, botCount: 1, botLevel: 1, free: true } });
+  assert.equal(H.set.free, true); Host.start(); T.run(RULES.countdown + 0.2); assert.equal(H.phase, 'play');
+  T.p('host').k = MODES.ffa.limit + 5; T.p('b1').guardUntil = 0; T.tag('host', 'b1'); T.tick();
+  assert.equal(H.phase, 'play', 'it goes on');
+  const N = boot({ set: { mode: 'ffa' } });
+  assert.equal('free' in H.set, false, 'not carried over'); assert.equal(Host.setOption('free', true), false); assert.equal('free' in H.set, false);
 });

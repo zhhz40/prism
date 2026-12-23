@@ -3,7 +3,10 @@
 //   node --test test/unit/sensors.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { deviceMatrix, cameraPose, topEdgeHeading, ease, trackFix, makeFlick } from '../../src/client/sensors.js';
+import { lensRange, makeLens, growth, thumb, THUMB } from '../../src/client/zoom.js';
+import { isApple, pickRear, rearUnsure, cameraSize, refusedText } from '../../src/client/camera.js';
+import { hintKind } from '../../src/client/app.js';
+import { deviceMatrix, cameraPose, topEdgeHeading, ease, trackFix, makeFlick, makeSteps } from '../../src/client/sensors.js';
 
 const D = Math.PI / 180;
 const wrap = (d) => ((d % 360) + 540) % 360 - 180;
@@ -244,4 +247,121 @@ test('makeFlick: a snap of the phone towards the ground is the reload gesture; a
   const cleared = makeFlick();
   cleared.step(30, 0); cleared.clear();
   assert.equal(cleared.step(0, 0.05), false, 'after clear() the samples from before are forgotten');
+});
+
+/* ---------- the camera of each phone ---------- */
+const cam = (label, i) => ({ kind: 'videoinput', deviceId: 'id' + i, label });
+test('pickRear: Android takes the lowest numbered camera on the back, never the front one', () => {
+  const list = [cam('camera2 1, facing front', 1), cam('camera2 2, facing back', 2), cam('camera2 0, facing back', 0)];
+  assert.equal(pickRear(list, 'camera2 2, facing back', true), 'id0');
+  assert.equal(pickRear(list, 'camera2 0, facing back', true), '');
+  assert.equal(pickRear([], 'camera2 2, facing back', true), '');
+});
+test('pickRear: iPhone swaps the ultra-wide and the tele for the main camera, and leaves names it cannot read alone', () => {
+  const list = [cam('Front Camera', 1), cam('Back Ultra Wide Camera', 2), cam('Back Camera', 3), cam('Back Triple Camera', 4), cam('Back Telephoto Camera', 5)];
+  assert.equal(pickRear(list, 'Back Ultra Wide Camera', true), 'id3');
+  assert.equal(pickRear(list, 'Back Telephoto Camera', true), 'id3');
+  assert.equal(pickRear(list, 'Back Triple Camera', true), '', 'a joined camera with a zoom starts on the main lens');
+  assert.equal(pickRear(list, 'Back Triple Camera', false), 'id3', 'without one it starts on the ultra-wide');
+  assert.equal(pickRear(list, 'R\u00fcckkamera', true), '');
+  assert.equal(pickRear(undefined, undefined, false), '');
+});
+test('rearUnsure: the list is only asked for when another camera could be the right one', () => {
+  for (const [l, z, want] of [['camera2 0, facing back', true, false], ['camera2 2, facing back', true, true], ['Back Triple Camera', false, true], ['Back Triple Camera', true, false], ['Back Camera', false, false], ['', false, false]]) assert.equal(rearUnsure(l, z), want, l);
+});
+test('cameraSize: by what the phone carries; heat and dim light take the pictures a second first', () => {
+  assert.deepEqual(cameraSize('high', 0, false), { width: 1920, height: 1080, fps: 60 });
+  assert.equal(cameraSize('high', 0, true).fps, 30); assert.equal(cameraSize('high', 1, false).fps, 30);
+  assert.equal(cameraSize('mid', 2, false).width, 1280); assert.deepEqual(cameraSize('low', 0, false), { width: 1280, height: 720, fps: 30 });
+});
+test('refusedText: says which one, and where to switch it on, on iPhone and on Android', () => {
+  for (const what of ['camera', 'motion', 'location']) for (const apple of [true, false]) for (const app of [true, false]) {
+    const t = refusedText(what, apple, app);
+    assert.match(t, /^(Camera|Motion sensor|Location) access was refused\. [A-Z].{20,110}\.$/);
+  }
+  assert.ok(isApple('Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X)', 5)); assert.ok(isApple('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', 5)); assert.ok(!isApple('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', 0)); assert.ok(!isApple('Mozilla/5.0 (Linux; Android 15)', 5));
+});
+test('hintKind: once, on a phone, in a plain browser tab, and only what that browser can do', () => {
+  const env = { seen: false, installed: false, framed: false, test: false, touch: true, prompt: false, apple: true };
+  assert.equal(hintKind(env), 'share'); assert.equal(hintKind({ ...env, apple: false }), ''); assert.equal(hintKind({ ...env, apple: false, prompt: true }), 'prompt');
+  for (const k of ['seen', 'installed', 'framed', 'test']) assert.equal(hintKind({ ...env, [k]: true }), '');
+  assert.equal(hintKind({ ...env, touch: false }), '');
+});
+
+/* ---------- the lens of the phone does its share of a scope ---------- */
+test('lensRange: 1 is the main camera; a lens that hardly zooms is not used', () => {
+  assert.deepEqual(lensRange({ min: 0.5, max: 10 }, 1), { base: 1, max: 10 });
+  assert.deepEqual(lensRange({ min: 1, max: 8 }, 1), { base: 1, max: 8 });
+  assert.deepEqual(lensRange({ min: 100, max: 800 }, 100), { base: 100, max: 800 });
+  assert.equal(lensRange({ min: 1, max: 1.2 }, 1), null); assert.equal(lensRange(undefined, 1), null); assert.equal(lensRange({ min: 1, max: 1 }, 1), null);
+});
+test('makeLens: page scale times lens is always the scope, the lens moves only once the scope rests', () => {
+  const l = makeLens(); let z = 1, asked = [], t = 0, worst = 0, landAt = -1, real = 1;
+  for (; t < 3; t += 1 / 60) {
+    z = t < 0.1 ? 1 : t > 1.5 ? Math.max(1, z - 0.25) : Math.min(3, z + 0.25);
+    const goal = t > 0.1 && t < 1.5 ? 3 : 1, k = l.step(t, z, goal, 2);
+    if (k) { asked.push([+t.toFixed(2), k]); landAt = t + 0.1; }
+    if (l.busy && landAt > 0 && t >= landAt) { const was = real; real = l.to; l.accepted(t, l.to); l.saw(real / was); landAt = -1; }
+    const page = Math.max(z, l.on) / l.on; worst = Math.max(worst, Math.abs(page * l.on - Math.max(z, l.on)));
+    assert.ok(page >= 1);
+  }
+  assert.equal(asked.length, 2, JSON.stringify(asked)); assert.equal(asked[0][1], 2, 'as far as the lens goes'); assert.ok(asked[0][0] >= 0.3); assert.equal(asked[1][1], 1);
+  assert.ok(asked[1][0] < 1.62, 'let go at once'); assert.equal(l.on, 1); assert.ok(worst < 1e-9);
+});
+test('makeLens: a weak scope leaves the lens alone, a refusal and a silent phone never leave it hanging', () => {
+  const l = makeLens(); for (let t = 0; t < 1; t += 0.02) assert.equal(l.step(t, 1.25, 1.25, 8), 0);
+  for (let t = 1; t < 1.4 && !l.busy; t += 0.02) l.step(t, 4, 4, 8);
+  assert.ok(l.busy); l.refused(); assert.equal(l.on, 1); assert.ok(!l.busy);
+  assert.equal(l.step(2, 4, 4, 8), 4); l.accepted(2.1, 3.5); l.step(2.5, 4, 4, 8); assert.ok(l.busy); l.step(2.8, 4, 4, 8);
+  assert.equal(l.on, 3.5, 'no camera picture told us: after a moment the phone\'s own number holds');
+});
+test('makeLens: a phone that says yes and still tells the old number, and one that says yes and does nothing', () => {
+  const go = (l) => { for (let t = 0; t < 1 && !l.busy; t += 0.02) l.step(t, 3, 3, 8); };
+  const a = makeLens(); go(a); a.accepted(1, 1); assert.ok(a.busy); assert.equal(a.to, 3); a.saw(3); assert.equal(a.on, 3);
+  const b = makeLens(); go(b); b.accepted(1, 1); b.step(1.7, 3, 3, 8, () => 1); assert.equal(b.on, 1, 'the picture never grew: the page does it all');
+});
+test('growth: finds the picture in which the lens has moved, not a hand that shakes', () => {
+  // a made-up scene, sampled at a magnification and an offset
+  const scene = (x, y) => 120 + 50 * Math.sin(x * 0.31 + 1) * Math.cos(y * 0.23) + 40 * Math.sin(x * 0.11 - y * 0.17) + (Math.hypot(x - 4, y + 5) < 5 ? 60 : 0);
+  const shot = (k, dx = 0, dy = 0) => {
+    const rgba = new Uint8ClampedArray(THUMB * THUMB * 4), out = new Float32Array(THUMB * THUMB), c = (THUMB - 1) / 2;
+    for (let y = 0; y < THUMB; y++) for (let x = 0; x < THUMB; x++) for (let i = 0; i < 3; i++) rgba[(y * THUMB + x) * 4 + i] = scene((x - c) / k + dx, (y - c) / k + dy);
+    assert.ok(thumb(rgba, out) > 4); return out;
+  };
+  const steps = [1, Math.cbrt(2), Math.cbrt(4), 2];
+  assert.equal(growth(shot(1), shot(1), steps), 1); assert.equal(growth(shot(1), shot(1, 1.5, -1), steps), 1);
+  assert.equal(growth(shot(1), shot(2), steps), 2); assert.equal(growth(shot(1), shot(2, 0.5, 0.4), steps), 2);
+  assert.equal(growth(shot(2), shot(1), [1, Math.cbrt(0.5), Math.cbrt(0.25), 0.5]), 0.5);
+  assert.equal(thumb(new Uint8ClampedArray(THUMB * THUMB * 4).fill(30), new Float32Array(THUMB * THUMB)), 0, 'nothing to see in the dark');
+});
+
+// ---------- steps: how you walk on the training range (the screen has no joystick) ----------
+/** Feeds `sig(t)` (m/s2 straight up, gravity taken out) at `hz` for `secs`; returns when it said "walking". */
+function march(sig, secs, hz = 60, steps = makeSteps()) {
+  const on = []; let first = null, last = null;
+  for (let i = 0; i < secs * hz; i++) { const t = i / hz; if (steps.step(sig(t), t)) { on.push(t); if (first === null) first = t; last = t; } }
+  return { first, last, share: on.length / (secs * hz) };
+}
+const strides = (rate, size = 2.2) => (t) => size * Math.sin(2 * Math.PI * rate * t) + 0.4 * Math.sin(4 * Math.PI * rate * t + 1);
+test('makeSteps: real steps are heard, on the spot too, at any sane pace and sensor rate', () => {
+  for (const rate of [1.4, 1.8, 2.4, 3]) for (const hz of [20, 60, 100]) {
+    const r = march(strides(rate), 6, hz);
+    assert.ok(r.first !== null && r.first < 2.3, `${rate} steps/s at ${hz} Hz: heard after ${r.first} s`);
+    assert.ok(r.last > 5.9, 'and for as long as they go on');
+  }
+  const upsideDown = march((t) => -strides(1.8)(t), 6);
+  assert.ok(upsideDown.first < 2.3, 'an iPhone reports the opposite sign: same feet');
+});
+test('makeSteps: standing still stops the walk within a second', () => {
+  const r = march((t) => (t < 4 ? strides(1.8)(t) : 0.05 * Math.sin(50 * t)), 8);
+  assert.ok(r.last > 3.6 && r.last < 5, `walked until ${r.last}`);
+});
+test('makeSteps: aiming, shooting, tapping and the reload snap never walk', () => {
+  const never = (sig, what) => assert.equal(march(sig, 10).first, null, what);
+  never((t) => 0.25 * Math.sin(2 * Math.PI * 9 * t) + 0.2 * Math.sin(2 * Math.PI * 0.4 * t), 'a hand that trembles and sways');
+  never((t) => ((t * 10) % 1 < 0.12 ? 6 * Math.sin(1300 * t) : 0), 'the buzz of a held trigger, ten shots a second');
+  never((t) => ((t * 2.5) % 1 < 0.07 ? 5 : 0), 'a thumb tapping Fire in a steady beat');
+  never((t) => (t > 3 && t < 3.3 ? 14 * Math.sin((t - 3) * 21) : 0), 'one snap to reload');
+  never((t) => 5 * Math.sin(2 * Math.PI * 6 * t), 'a phone that is shaken');
+  never(() => NaN, 'a sensor that says nothing');
 });

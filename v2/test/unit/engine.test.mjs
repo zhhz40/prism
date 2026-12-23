@@ -3,81 +3,151 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Engine } from '../../src/render/engine.js';
+import { makeGovernor, ladderFor, gpuClass, PR_CAP } from '../../src/render/governor.js';
 import { ARENA } from '../../src/core/arena.js';
 
-/** Feed the governor frame times that depend on its tier; returns the governor and a log of [seconds, tier]. */
-function run(msForTier, start, secs, maxFails = 3, lo = 0, hi = 5) {
-  const g = Engine.makeGovernor(lo, hi, start, false, maxFails), log = [[0, g.tier]];
-  let now = 0, seed = 7;
-  const jitter = () => { seed = (seed * 16807) % 2147483647; return 0.97 + 0.06 * (seed / 2147483647); };
-  g.settle(0, 3);
-  while (now < secs) {
-    const ms = msForTier(g.tier, now) * jitter();
-    now += ms / 1000;
-    if (g.sample(ms, now)) log.push([+now.toFixed(1), g.tier]);
+/** A made-up phone on a screen of `hz`: cost(tier, now) = { gpu, cpu } ms a frame. Frames end on the screen's beat, as in a
+ *  browser. Returns the governor, a log of [seconds, tier, rate, heat] and the frame times of the last ten seconds. */
+function run(cost, secs, opts = {}) {
+  const { hz = 60, noise = 0.04, ...o } = opts, g = makeGovernor({ start: 0, ...o }), log = [[0, g.tier, g.rate, g.heat]], v = 1000 / hz, tail = [];
+  let t = 0, busy = 0, last = 0, seed = 7;
+  const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  g.settle(0, 2);
+  while (t < secs * 1000) {
+    t += v; if (t < busy) continue;                                    // still busy with the last one: this beat is missed
+    if (!g.pass(t)) continue;
+    const c = cost(g.tier, t / 1000), k = 1 - noise + 2 * noise * rnd();
+    busy = t + Math.max(c.gpu || 0, c.cpu || 0) * k - 0.01;
+    const ms = last ? t - last : v; last = t;
+    if (t > (secs - 10) * 1000) tail.push(ms);
+    if (g.sample(ms, t / 1000, (c.cpu || 0) * k)) log.push([+(t / 1000).toFixed(1), g.tier, g.rate, g.heat]);
   }
-  return { g, log };
+  return { g, log, tail };
 }
+const px = [1, 0.74, 0.55, 0.55, 0.38, 0.38, 0.25];                    // pixels a tier draws, as a share
+const even = (l, ms) => l.filter((x) => Math.abs(x - ms) < 1).length / l.length;
 
-test('quality ladder runs from pixel ratio 2 at quality 2 down to 0.75 at quality 0', () => {
-  assert.deepEqual(Engine.TIERS[0], [2, 2]);
-  assert.deepEqual(Engine.TIERS[Engine.TIERS.length - 1], [0.75, 0]);
-  for (let i = 1; i < Engine.TIERS.length; i++) {
-    assert.ok(Engine.TIERS[i][0] <= Engine.TIERS[i - 1][0], 'pixel ratio never rises down the ladder');
-    assert.ok(Engine.TIERS[i][1] <= Engine.TIERS[i - 1][1], 'quality never rises down the ladder');
+test('the ladder: resolution goes first, then effects, and neither ever rises on the way down', () => {
+  for (const [dpr, cls] of [[3, 'high'], [2.6, 'mid'], [2, 'low'], [1, 'high']]) {
+    const l = ladderFor(dpr, cls);
+    for (let i = 1; i < l.length; i++) {
+      assert.ok(l[i][0] <= l[i - 1][0] && l[i][1] <= l[i - 1][1]);
+      assert.ok(!(l[i][0] < l[i - 1][0] && l[i][1] < l[i - 1][1]), 'one thing at a time');
+    }
+    assert.ok(l[0][0] === Math.min(dpr, PR_CAP[cls]) && l[l.length - 1][0] >= 0.62);
+  }
+  assert.deepEqual(ladderFor(3, 'low', 'high'), [[2, 2]], 'the player asked for High');
+  assert.ok(ladderFor(3, 'high', 'low').every((l) => l[1] === 0 && l[0] <= 1.25));
+});
+
+test('gpuClass: phones by what their graphics chip is called', () => {
+  const is = (want, ...names) => { for (const n of names) assert.equal(gpuClass(n), want, n); };
+  is('high', 'Apple GPU', 'ANGLE (Qualcomm, Adreno (TM) 750, OpenGL ES 3.2)', 'Adreno (TM) 830', 'Mali-G715', 'ANGLE (ARM, Immortalis-G720 MC12, OpenGL ES 3.2)', 'ANGLE (Samsung Electronics Co., Ltd., Xclipse 940)');
+  is('mid', 'Adreno (TM) 660', 'Adreno (TM) 642L', 'Mali-G78', 'Mali-G610 MC6', 'Xclipse 540');
+  is('low', 'Adreno (TM) 610', 'Adreno (TM) 506', 'Mali-G52 MC2', 'Mali-G57', 'PowerVR Rogue GE8320', 'Google SwiftShader', 'Mali-T830');
+  assert.equal(gpuClass('', 8, 8), 'high'); assert.equal(gpuClass('', 8, 4), 'mid'); assert.equal(gpuClass('', 4, 2), 'low');
+});
+
+test('a phone with power to spare stays at the best picture and the rate of its own screen', () => {
+  for (const hz of [60, 90, 120]) {
+    const { g, log, tail } = run(() => ({ gpu: 5, cpu: 3 }), 90, { hz });
+    assert.deepEqual([g.tier, g.rate, g.heat, g.hz], [0, hz, 0, hz]);
+    assert.equal(log.length, 1, JSON.stringify(log));
+    assert.ok(even(tail, 1000 / hz) > 0.99);
   }
 });
 
-test('a fast device climbs to the best tier, one step at a time', () => {
-  const { g, log } = run(() => 16.7, 3, 60, 1);
+test('too many pixels: it finds the resolution that holds within seconds, keeps the effects, and stays there', () => {
+  const { g, log, tail } = run((t) => ({ gpu: 24 * px[t], cpu: 4 }), 300);
+  assert.equal(g.tier, 2); assert.equal(g.rate, 60);
+  assert.ok(log[2][0] < 9, 'sharp drop: ' + JSON.stringify(log));
+  assert.ok(log.length <= 5, 'one try at going back up, not more: ' + JSON.stringify(log));
+  assert.ok(even(tail, 16.7) > 0.95);
+});
+
+test('it climbs back slowly, one step at a time', () => {
+  const { g, log } = run(() => ({ gpu: 6, cpu: 4 }), 120, { start: 4 });
   assert.equal(g.tier, 0);
-  assert.deepEqual(log.map((l) => l[1]), [3, 2, 1, 0]);
-  for (let i = 2; i < log.length; i++) assert.ok(log[i][0] - log[i - 1][0] >= 6, 'at least 6 s of fast frames between steps up');
+  for (let i = 1; i < log.length; i++) { assert.equal(log[i][1], log[i - 1][1] - 1); assert.ok(log[i][0] - log[i - 1][0] >= 10); }
 });
 
-test('a slow device falls to the lowest tier within a few seconds', () => {
-  const { g, log } = run((t) => 60 - t * 4, 2, 60, 1);
-  assert.equal(g.tier, 5);
-  assert.ok(log[log.length - 1][0] < 15);
+test('a 120 Hz phone that cannot hold 120 plays an even 60 with a sharp picture, not a soft uneven 90', () => {
+  const { g, tail, log } = run((t) => ({ gpu: 14 * Math.max(0.7, px[t]), cpu: 5 }), 240, { hz: 120 });
+  assert.equal(g.rate, 60, JSON.stringify(log)); assert.equal(g.tier, 0);
+  assert.ok(even(tail, 1000 / 60) > 0.97, 'even: ' + even(tail, 1000 / 60));
 });
 
-test('a step up that does not hold is undone and, on a phone, not tried again', () => {
-  const { g, log } = run((t) => (t <= 2 ? 26 : 16), 2, 300, 1);
-  assert.equal(g.tier, 3);
-  assert.deepEqual(log.map((l) => l[1]), [2, 3, 2, 3]);
+test('the last step is an even 30, and it does not hop back and forth', () => {
+  const { g, tail, log } = run(() => ({ gpu: 22, cpu: 21 }), 400, {});
+  assert.equal(g.rate, 30); assert.ok(even(tail, 1000 / 30) > 0.97);
+  const at = log.findIndex((l) => l[2] === 30);
+  assert.ok(at > 0 && at <= 6 && log[at][0] < 15 && log.slice(at).every((l) => l[2] === 30), JSON.stringify(log));
+  for (let i = at + 1; i < log.length; i++) assert.ok(log[i][1] < log[i - 1][1], 'then only the picture gets better: ' + JSON.stringify(log));
 });
 
-test('on desktop the failed step is retried with a growing back-off, then given up', () => {
-  const { g, log } = run((t) => (t <= 2 ? 26 : 16), 2, 1200, 3);
-  assert.equal(g.tier, 3);
-  const ups = log.filter((l, i) => i > 0 && l[1] < log[i - 1][1]).map((l) => l[0]);
-  assert.equal(ups.length, 3);
-  assert.ok(ups[2] - ups[1] > ups[1] - ups[0], 'back-off grows');
+test('a phone whose graphics cannot do 60 at all: 30 for good after one try', () => {
+  const { g, log, tail } = run((t) => ({ gpu: 24 * Math.max(0.8, px[t]), cpu: 5 }), 600);
+  assert.equal(g.rate, 30); assert.ok(even(tail, 1000 / 30) > 0.97);
+  assert.ok(log.filter((l, i) => i && l[2] !== log[i - 1][2]).length <= 3, JSON.stringify(log));
 });
 
-test('steady 50 fps sits in the hysteresis band and never moves', () => {
-  const { g, log } = run(() => 20, 2, 120, 1);
-  assert.equal(g.tier, 2);
-  assert.equal(log.length, 1);
+test('when the script fills the frame, fewer pixels are not tried one by one: the effects go', () => {
+  const { log } = run((t) => ({ gpu: 4, cpu: t < 3 ? 20 : 12 }), 60);
+  assert.equal(log[1][1], 3, JSON.stringify(log));
 });
 
-test('a browser capped at 30 Hz is recognised and quality is handed back', () => {
-  const { g } = run(() => 33.3, 2, 120, 1);
-  assert.equal(g.capped, true);
-  assert.ok(g.tier <= 2, 'tier ' + g.tier);
+test('an iPhone in low power mode (never above 30) keeps its picture', () => {
+  const { g, log } = run(() => ({ gpu: 4, cpu: 4 }), 120, { hz: 30 });
+  assert.equal(g.capped, true); assert.equal(g.rate, 30); assert.equal(g.tier, 0, JSON.stringify(log));
+  assert.ok(log.length <= 4);
 });
 
-test('long gaps (tab switches) are ignored, frozen governors never move, limits hold', () => {
-  const spiky = run((t, now) => (Math.floor(now * 3) % 20 === 0 ? 400 : 16.7), 3, 60, 1);
-  assert.equal(spiky.g.tier, 0);
-  const fz = Engine.makeGovernor(0, 5, 3, true, 1);
-  let changed = false;
-  for (let i = 0; i < 600; i++) changed = fz.sample(60, i * 0.06) || changed;
-  assert.equal(changed, false); assert.equal(fz.tier, 3);
-  const low = run(() => 10, 4, 60, 1, 4, 5);
-  assert.equal(low.g.tier, 4, 'the low setting never climbs above tier 4');
-  const high = Engine.makeGovernor(0, 0, 0, true);
-  assert.equal(high.tier, 0);
+test('low power mode ends (the phone is charging): the full rate is taken up again', () => {
+  const g = makeGovernor({ start: 0 }); let t = 0; g.settle(0, 1);
+  const go = (ms, secs) => { for (const end = t + secs * 1000; t < end;) { t += ms; if (g.pass(t)) g.sample(ms, t / 1000, 4); } };
+  go(33.3, 40); assert.equal(g.rate, 30);
+  go(16.67, 5); assert.equal(g.rate, 60);
+});
+
+test('heat: the same work takes longer minute by minute; the resolution and the detector give way before a frame is lost', () => {
+  let lateBefore = 0;
+  const { g, log } = run((t, now) => { const c = 7 * (1 + Math.min(0.9, Math.max(0, now - 60) / 120)); if (c > 16.6) lateBefore++; return { gpu: c, cpu: c }; }, 240);
+  const hot = log.find((l) => l[3] > 0);
+  assert.ok(hot && hot[0] < 130, JSON.stringify(log)); assert.equal(hot[1], 0, 'nothing else changed'); assert.equal(lateBefore, 0);
+  assert.ok(g.heat >= 1);
+});
+
+test('no heat is seen in work that only goes up and down with the fight', () => {
+  const { g } = run((t, now) => { const c = 6 + 1.2 * Math.sin(now * 0.7) + (Math.floor(now / 9) % 3 === 0 ? 1 : 0); return { gpu: c, cpu: c }; }, 300);
+  assert.equal(g.heat, 0);
+});
+
+test('cooled down again: the heat is taken back after two quiet minutes', () => {
+  const { g, log } = run((t, now) => { const c = now < 60 ? 7 : now < 150 ? 10 : 6.5; return { gpu: c, cpu: c }; }, 420);
+  assert.ok(log.some((l) => l[3] === 1)); assert.equal(g.heat, 0, JSON.stringify(log));
+});
+
+test('hitches are not a slow phone: single long frames, a tab switch, a recorded start of a match', () => {
+  const g = makeGovernor({ start: 0 }); let now = 0;
+  const feed = (list) => { for (const ms of list) { now += ms / 1000; g.sample(ms, now, 4); } };
+  for (let i = 0; i < 40; i++) feed([...Array(50).fill(16.7), 33.4, 50, 16.7]);
+  feed([400, 3000, 16.7]);
+  // recorded at Go on a phone: a burst of long frames, then smooth
+  feed([16.7, 16.6, 83.4, 50, 33.3, 16.7, 16.7, 33.4, 16.6, 16.7, 16.7, ...Array(120).fill(16.7)]);
+  assert.equal(g.tier, 0);
+});
+
+test('a frozen governor never moves, and limits hold', () => {
+  const f = makeGovernor({ start: 3, frozen: true }); let any = '';
+  for (let i = 0; i < 600; i++) any = any || f.sample(60, i * 0.06, 50);
+  assert.equal(any, ''); assert.equal(f.tier, 3); assert.equal(f.pass(1) && f.pass(9), true);
+  assert.equal(run(() => ({ gpu: 3, cpu: 3 }), 90, { start: 4, lo: 4 }).g.tier, 4);
+  assert.equal(run(() => ({ gpu: 60, cpu: 60 }), 60, { start: 0, hi: 1 }).g.tier, 1);
+});
+
+test('a phone right on the edge does not swing: few changes in ten minutes', () => {
+  const { log } = run((t, now) => ({ gpu: (15.2 + 2.2 * Math.sin(now / 25)) * px[t], cpu: 5 }), 600);
+  assert.ok(log.length <= 9, log.length + ' ' + JSON.stringify(log));
 });
 
 test('menu flight is a closed, slow loop that keeps clear of every box and the perimeter', () => {
@@ -104,15 +174,9 @@ test('menu flight is a closed, slow loop that keeps clear of every box and the p
   assert.ok(minLook > 4, 'the look target never collapses onto the camera');
 });
 
-test('skyAt: warm low in the west, cool and dark overhead, fog colour at the horizon', () => {
-  const west = Engine.skyAt(Engine.GLOW_DIR[0], 0.05, Engine.GLOW_DIR[2], [0, 0, 0]).slice();
-  const east = Engine.skyAt(-Engine.GLOW_DIR[0], 0.05, -Engine.GLOW_DIR[2], [0, 0, 0]).slice();
-  const zen = Engine.skyAt(0, 1, 0, [0, 0, 0]).slice();
-  const hor = Engine.skyAt(1, -0.06, 0, [0, 0, 0]).slice();
-  assert.ok(west[0] > west[2] * 1.5 && west[0] > east[0] * 1.3, 'west is warm ' + west.map((v) => v.toFixed(2)));
-  assert.ok(zen[2] > zen[0] * 2 && zen[2] < 0.25, 'zenith is deep blue ' + zen.map((v) => v.toFixed(2)));
-  const fog = [(Engine.SKY.fog >> 16 & 255) / 255, (Engine.SKY.fog >> 8 & 255) / 255, (Engine.SKY.fog & 255) / 255];
-  for (let i = 0; i < 3; i++) assert.ok(Math.abs(hor[i] - fog[i]) < 0.01, 'sky meets the fog colour below the horizon');
+test('the key light comes from above in both worlds, and on the range from where the sun was baked', () => {
+  for (const k of ['ar', 'sim']) { const d = Engine.KEYS[k]; assert.ok(Math.abs(Math.hypot(d[0], d[1], d[2]) - 1) < 1e-9 && d[1] > 0.5, k); }
+  assert.ok(Engine.KEYS.sim[0] < 0 && Engine.KEYS.sim[2] > 0, 'afternoon sun, south-west');
 });
 
 // ---- light from the camera picture (SPEC 13.20) ----
