@@ -1,0 +1,36 @@
+What assets/sfx-pack.js is made of. Every recording below is CC0 (public domain dedication); each page was read before use.
+Nothing of a game, a film or a maker's product. The recipes (cuts, mixes, filters) are in guns.py and make.py.
+
+Reports of the weapons, their tails and distant versions
+  The Free Firearm Sound Library, Ben Jaszczak and others, CC0
+  https://opengameart.org/content/the-free-firearm-sound-library
+  close takes  A_42P B_24P C_28P D_32P E_25P F_47P G_31P H_21P I_22P K_22P M_21P N_30P O_21P P_30P R_35P T_27P U_14P V_27P X_39P
+  farther takes  A_34P C_31P D_24P F_41P G_20P K_17P M_26P O_17P P_16P T_17P U_19P X_31P
+
+Everything else: https://opengameart.org/content/<id>, all CC0
+  handgun-reload-sound-effect          zer0_sol               magazine and slide of the sidearms, dry click
+  shotgun-reload-sound-effects         zer0_sol               shells, pump
+  gun-reload-sounds                    SpringySpringo         magazine, bolt
+  gun-reload-sound-effects             BMacZero               magazine, bolt, cover
+  2-gun-reloads                        StarNinjas             magazine, bolt
+  equipment-clicks-iii                 LFA                    scope, grip, small clicks
+  mechanical-sounds                    BMacZero               turret, heavy parts
+  metal-impact-sounds                  BMacZero               cases, plates, thuds
+  100-cc0-sfx                          rubberduck             slams, thuds
+  100-cc0-sfx-2                        rubberduck             stones, wood
+  100-cc0-metal-and-wood-sfx           rubberduck             knocks, plates
+  75-cc0-breaking-falling-hit-sfx      rubberduck             falls, breaks
+  25-cc0-bang-firework-sfx             rubberduck             thumps
+  202-more-sound-effects               OwlishMedia            cloth, velcro
+  87-clickety-clips                    OwlishMedia            interface clicks
+  zippo-click-sound                    dawith / qubodup       interface click
+  small-metal-clasp-open-close-switching  sinny               clasps, belt
+  coin-drop                            Vinrax                 cash, cases
+  fantozzis-footsteps-grasssand-stone  Fantozzi / qubodup     boots on stone
+  metal-footsteps-on-concrete          Thimras                boots on stone
+  punch                                qubodup                body hits, drums
+  impact                               qubodup                body hits
+  steam-release-sounds                 bart                   smoke, rush of air, rocket
+  swishes-sound-pack                   artisticdude           blade, throw
+  chunky-explosion                     Joth                   blast, rocket
+  flash-bang-sound                     teeeece                flash

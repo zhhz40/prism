@@ -185,7 +185,7 @@ async function layoutAt(browser, url, w, h) {
   const right = rects(a);
   await step(page, 'play+pro+lefty', 340);
   left = rects(await audit(page)); off = mirrored(a, right, left); moved = sides(a, right, left, ['act:fire', 'act:g:shield', 'radar', 'feed']);
-  check(g, 'pro: lefty mirrors the layout', off.length === 0 && moved.length === 5, off.join(' | ') + ' moved=' + moved.join(','));
+  check(g, 'pro: lefty mirrors the layout', off.length === 0 && moved.length === 4, off.join(' | ') + ' moved=' + moved.join(','));
   // AR: no stick (you walk), the radar takes its place and is larger
   await step(page, 'ar+pro');
   a = await audit(page); names = seen(a); c = await controls(page);

@@ -3,11 +3,14 @@
 // so the same code feeds the live mix, the startup bake (one offline render sliced into a sample bank) and the
 // measurement lab. Recorded takes from window.PT_AUDIO replace the synth per id. Nothing here touches the DOM or an
 // AudioContext before unlock(); until then, without WebAudio, and under Node every call is a no-op.
+// The sounds of the game are recordings in sfx-pack.js (window.PT_SFX, made by tools/sfx). They are decoded one by one
+// after the first gesture; until a take is there, and wherever the pack is missing, the synth of the same id plays.
 import { G } from '../core/state.js';
 import { bus } from '../core/bus.js';
 import { DEFAULT_CFG } from '../core/store.js';
 import { RULES, WEAPONS, GADGETS, MODES, LINES, EYE, spaceOf } from '../core/const.js';
 import { los } from '../core/arena.js';
+import { GUNS, EXTRA, reloadPlan, drawPlan, inspectPlan, ground, shedId, farShare, decodeOrder } from './takes.js';
 import { clamp, lerp, DEG, dist2, bearing, angDiff, makeRng } from '../core/util.js';
 
 const MAX_VOICES = 20, STRIPS = 24;          // audible voices; the spare strips cover the fade of stolen ones
@@ -19,7 +22,9 @@ const COMP_LAG = 0.006, COMP_GAIN = 1.646;   // the limiter's look-ahead, and it
 const WARM = 0.16;                           // seconds a new limiter needs before its gain is usable
 const CLIP_KNEE = 0.7, CLIP_TOP = (1 + CLIP_KNEE) / 2;   // soft clipper after the limiter: where it bends, and its ceiling
 const VOICE_RMS = 0.14, MUSIC_RMS = 0.16;    // loudness targets for recorded voice and music takes (music then meets its slider)
-const HP_LOW = 30, STRIDE = 1.5, STEP_HEAR = 16, WHIZ_R = 1.8, RING = 0.05;
+const HP_LOW = 30, STRIDE = 1.5, STEP_HEAR = 16, WHIZ_R = 1.8, SNAP_R = 4.5, RING = 0.05;
+const RATES = { sfx: 44100, voice: 32000 };   // decoded sample rates: what the recordings hold, not what the phone runs at
+const BLAST_R = 4.5;                         // a blast closer than this (metres) leaves the ears ringing for a moment
 const STING = 0.45;                          // the verdict fanfare and its announcer line follow the end horn by this
 const RISE = 1.26;                           // pitch step of a two-note chirp (a major third)
 const EARLY_MAX = 3;                         // sounds that may be scheduled while a woken context is not running yet
@@ -716,13 +721,13 @@ const SFX_IDS = Object.keys(DEFS);
 const FALLBACK = { cool: 0.03, poly: 4, prio: 2, wet: 0.06 };   // voice settings for a take with an id outside DEFS
 
 // ---------- generated music beds ----------
-// Written for phone speakers first: every part keeps something above 300 Hz, the sub is a bonus for headphones.
-const MENU_CHORDS = [[38, 45, 53, 57, 64], [34, 41, 50, 57, 60], [31, 38, 46, 53, 57], [33, 40, 50, 55, 64]];   // Dm9 Bbmaj9 Gm9 A7sus
-const MENU_PULSE = [1, 0.55, 0.8, 0.55];
-const BASS = [38, 38, 41, 39], KICKS = [[0, 10], [0, 7, 10], [0, 10], [0, 10, 13]], PULSE = [0, 3, 6, 8, 11, 14];
+// The menu has a low, quiet pulse; a fight has next to nothing, so that boots and shots are heard, until its last seconds.
+// Every part keeps something above 300 Hz: a phone speaker plays nothing below that.
+const MENU_CHORDS = [[38, 45, 53, 57], [38, 45, 52, 57], [34, 41, 50, 57], [36, 43, 52, 55]];   // Dm, D sus, Bb, C: low and open
+const LAST_S = 30, FINAL_S = 10;             // seconds before the end from which the pulse is heard, and quickens
 const MUSIC = {
-  menu: { dt: 0.5, g: 1.05, start: menuStart, step: menuStep },             // g: bed level, set from measurement
-  match: { dt: 60 / 92 / 4, g: 1.2, start: matchStart, step: matchStep },
+  menu: { dt: 0.5, g: 0.42, start: menuStart, step: menuStep },            // g: bed level, set from measurement
+  match: { dt: 0.25, g: 0.7, start: matchStart, step: matchStep },
 };
 /** Feedback echo into the track bus; returns its input (the dry signal passes too). */
 function echo(tr, ac, time, feedback, cut) {
@@ -731,64 +736,46 @@ function echo(tr, ac, time, feedback, cut) {
   chain(input, d, f, g, d); f.connect(tr.bus); input.connect(tr.bus); tr.fx.push(d, f, g, input);
   return input;
 }
-/** One pad chord: detuned saws spread left and right behind a slowly opening filter, cross-fading with its neighbours. */
+/** One pad chord: soft triangles, a little apart left and right, behind a low filter, cross-fading with its neighbours. */
 function pad(k, out, t, chord, len, fade) {
   const ac = k.ac, end = t + len + fade;
   for (const side of [-1, 1]) {
     const f = ac.createBiquadFilter(), g = ac.createGain(), p = ac.createStereoPanner ? ac.createStereoPanner() : null;
-    f.type = 'lowpass'; f.Q.value = 0; from(f.frequency, 420, t);
-    f.frequency.linearRampToValueAtTime(1100, t + len * 0.6); f.frequency.linearRampToValueAtTime(380, end);
-    from(g.gain, 0, t); g.gain.linearRampToValueAtTime(0.19, t + fade);
-    g.gain.setValueAtTime(0.19, t + len); g.gain.linearRampToValueAtTime(0, end);
-    for (const m of chord) { const o = ac.createOscillator(); o.type = 'sawtooth'; o.frequency.value = NOTE(m); o.detune.value = side * 7; o.connect(f); o.start(t); o.stop(end + 0.05); }
-    chain(f, g); if (p) { p.pan.value = side * 0.55; chain(g, p, out); } else g.connect(out);
+    f.type = 'lowpass'; f.Q.value = 0; from(f.frequency, 500, t);
+    f.frequency.linearRampToValueAtTime(900, t + len * 0.6); f.frequency.linearRampToValueAtTime(450, end);
+    from(g.gain, 0, t); g.gain.linearRampToValueAtTime(0.16, t + fade);
+    g.gain.setValueAtTime(0.16, t + len); g.gain.linearRampToValueAtTime(0, end);
+    for (const m of chord) { const o = ac.createOscillator(); o.type = 'triangle'; o.frequency.value = NOTE(m); o.detune.value = side * 5; o.connect(f); o.start(t); o.stop(end + 0.05); }
+    chain(f, g); if (p) { p.pan.value = side * 0.4; chain(g, p, out); } else g.connect(out);
   }
 }
-function menuStart(E, tr) { tr.echo = echo(tr, E.ac, 0.75, 0.42, 900); }
-/** Menu: a slow dark pad (one chord every 8 s), a distant pulse that rests on the last chord, a faint high ping. */
+/** One beat of the pulse: a muffled drum, two strokes close together like a heart, with a knock a phone can play. */
+function beat(k, o, t, v) {
+  tone(k, o, t, { f: 74, to: 46, glide: 0.09, d: 0.4, v: v * 0.45, a: 0.005 });
+  tone(k, o, t, { w: 'triangle', f: 330, to: 210, glide: 0.09, d: 0.2, v: v * 0.36, a: 0.004 });
+  hiss(k, o, t, { f: 520, q: 0.9, d: 0.1, v: v * 0.7, a: 0.003 });
+}
+function menuStart(E, tr) { tr.echo = echo(tr, E.ac, 0.75, 0.25, 700); }
+/** Menu: a slow dark pad, one chord every 16 s, under a pulse of two muffled strokes every two seconds. */
 function menuStep(E, tr, i, t) {
-  const k = E.k, bar = Math.floor(i / 16), s = i % 16, chord = MENU_CHORDS[bar % 4];
-  if (tr.mark !== bar) { tr.mark = bar; pad(k, tr.bus, t, chord, 8, 3.6); }
-  if (s % 4 === 0 && (bar % 4 !== 3 || s === 0)) {
-    const v = MENU_PULSE[s / 4];
-    tone(k, tr.echo, t, { f: 62, to: 47, glide: 0.2, d: 0.6, v: v * 0.24, a: 0.006 });
-    tone(k, tr.echo, t, { w: 'triangle', f: 186, to: 141, glide: 0.2, d: 0.4, v: v * 0.1, a: 0.006 });
-    tone(k, tr.echo, t, { f: 372, to: 282, glide: 0.15, d: 0.25, v: v * 0.05, a: 0.006 });
-  }
-  if (s === 9) tone(k, tr.echo, t, { f: NOTE(chord[4 - (bar % 2)] + 24), d: 3, v: 0.06, a: 0.03 });
+  const k = E.k, bar = Math.floor(i / 32), s = i % 4;
+  if (tr.mark !== bar) { tr.mark = bar; pad(k, tr.bus, t, MENU_CHORDS[bar % 4], 16, 5); }
+  if (s === 0) { beat(k, tr.echo, t, 0.8); beat(k, tr.bus, t + 0.32, 0.42); }
 }
-/** Match drone: detuned saws (D2 D2 A2 D3) under a slowly breathing low-pass, and a D1 sine for headphones. */
+/** Match: open air, so low that it is felt rather than heard. */
 function matchStart(E, tr, t) {
-  const ac = E.ac, lp = ac.createBiquadFilter(), sway = ac.createOscillator(), depth = gainNode(ac, 220);
-  lp.type = 'lowpass'; lp.frequency.value = 480; lp.Q.value = 1.5;
-  for (const [m, cents, level, wave, to] of [[38, -6, 0.13, 'sawtooth', lp], [38, 6, 0.13, 'sawtooth', lp], [45, 3, 0.1, 'sawtooth', lp], [50, -4, 0.1, 'sawtooth', lp], [26, 0, 0.08, 'sine', tr.bus]]) {
-    const o = ac.createOscillator(), g = gainNode(ac, level);
-    o.type = wave; o.frequency.value = NOTE(m); o.detune.value = cents; chain(o, g, to); o.start(t); tr.keep.push(o);
-  }
-  sway.frequency.value = 0.09; chain(sway, depth); depth.connect(lp.frequency); sway.start(t); tr.keep.push(sway);
-  lp.connect(tr.bus); tr.echo = echo(tr, ac, tr.dt * 3, 0.32, 1400);
+  const ac = E.ac, n = ac.createBufferSource(), f = ac.createBiquadFilter(), g = gainNode(ac, 0.010);
+  n.buffer = shared(ac).noise; n.loop = true; f.type = 'lowpass'; f.frequency.value = 420; f.Q.value = 0; chain(n, f, g, tr.bus); n.start(t); tr.keep.push(n);
 }
-function kick(k, o, t) {
-  tone(k, o, t, { f: 95, to: 40, glide: 0.09, d: 0.32, v: 0.42 });
-  tone(k, o, t, { w: 'triangle', f: 190, to: 80, glide: 0.06, d: 0.14, v: 0.2 });
-  hiss(k, o, t, { ft: 'lowpass', f: 900, d: 0.04, v: 0.15, a: 0.001 });
-}
-/** Match: sparse kicks and a syncopated bass (D D F Eb, doubled by a muted pluck two octaves up) over the drone, in
- *  four 4-bar phrases: bare, with ticks, with a distant clang, then down to drone and one kick. A riser leads into
- *  every phrase; the last 30 s add a nervous tick. */
+/** Seconds the match still has, 0 when it is not played against the clock. */
+const secondsLeft = () => (G.phase === 'play' && G.clock.left > 0 ? G.clock.left : 0);
+/** Match: silence, then in the last half minute the drum of the menu comes up, and in the last ten seconds it doubles
+ *  with a dry tick between the strokes. */
 function matchStep(E, tr, i, t) {
-  const k = E.k, s = i % 16, bar = Math.floor(i / 16), b = bar % 4, phrase = Math.floor(bar / 4) % 4, o = tr.bus, half = tr.dt * 8;
-  const full = phrase !== 3, urgent = G.phase === 'play' && G.clock.left > 0 && G.clock.left < 30;
-  if (KICKS[b].includes(s) && (full || s === 0)) kick(k, o, t);
-  if (full && PULSE.includes(s)) {
-    tone(k, o, t, { w: 'sawtooth', f: NOTE(BASS[b]), d: 0.26, v: 0.26, a: 0.004, lp: 900, lpTo: 120 });
-    tone(k, o, t, { w: 'square', f: NOTE(BASS[b] + 24), d: 0.13, v: 0.05, a: 0.003, lp: 1800, lpTo: 500 });
-  }
-  if (phrase > 0 && (s === 4 || s === 12)) hiss(k, tr.echo, t, { ft: 'highpass', f: 6500, d: 0.035, v: 0.08, a: 0.001 });
-  else if (urgent ? s % 2 === 1 : full && s % 4 === 2) hiss(k, o, t, { ft: 'highpass', f: 7500, d: 0.02, v: urgent ? 0.06 : 0.035, a: 0.001 });
-  if (full && b === 3 && s >= 14) tone(k, o, t, { f: 150 - (s - 14) * 30, to: 70, glide: 0.09, d: 0.3, v: 0.4 });
-  if (phrase === 2 && b === 1 && s === 8) fm(k, tr.echo, t, { f: 311, ratio: 1.41, idx: 2.2, idxTo: 0.1, d: 1.8, v: 0.06, a: 0.003 });
-  if (b === 3 && s === 8) hiss(k, o, t, { f: 320, to: 2400, glide: half, q: 2.2, d: half + 0.06, v: 0.12, a: half - 0.01 });
+  const left = secondsLeft(), k = E.k, o = tr.bus; if (!left || left > LAST_S) return;
+  const last = left <= FINAL_S, s = i % (last ? 2 : 4), v = last ? 1.15 : lerp(1, 0.5, (left - FINAL_S) / (LAST_S - FINAL_S));
+  if (s === 0) beat(k, o, t, v);
+  else if (last || s === 1) { if (!last) beat(k, o, t + 0.05, v * 0.5); else hiss(k, o, t, { f: 2600, q: 1.6, d: 0.03, v: 0.2, a: 0.001 }); }
 }
 
 // ---------- mixer ----------
@@ -888,7 +875,7 @@ function playBuf(E, s, e, at, rate) {
 /** Start one voice at audio time `at`. o: vol, rate, pan, dur, kind, key (rate-limit key), grp and poly (at most poly
  *  voices of a group, the oldest gives way), prio; sp: spatial() or null. */
 function startVoice(E, id, o, sp, at) {
-  const def = DEFS[id] || FALLBACK, bank = E.bank[id];
+  const def = DEFS[id] || EXTRA[id] || FALLBACK, bank = E.bank[id];
   if (!bank && !def.build) return false;
   const key = o.key || id, last = E.last.get(key);
   if (last !== undefined && at - last < def.cool) { E.dropped++; return false; }
@@ -1031,7 +1018,7 @@ const S = {
   pend: [], spare: [],                        // sounds waiting for their moment: {at, id, o}, and used records
   keys: new Map(),                            // rate-limit and group names per player, made once
   sight: 0, sightOf: '', lookEnd: 0, soakTo: null, soak: 0, soakAt: -9,
-  packAsked: false, packSeen: {}, decodeQ: [], decoding: false,
+  packAsked: false, sfxAsked: false, sfx: null, decoders: null, packSeen: {}, decodeQ: [], decoding: false,
   trk: new Map(), turrets: new Map(),         // per-player stride / shield memory; last known turret positions
   stride: 0, foot: 1, beatAt: 0, shield: 0, shieldHit: -9, hp: 100, healing: false,
   ring: null, ringUntil: 0, ringFor: 2.8,
@@ -1136,7 +1123,7 @@ const BATCH = 7;
 function bake(E) {
   const OAC = offlineCtor(); if (!OAC || E.baked || E.baking) return;
   const sr = E.ac.sampleRate, queue = []; let next = 0;
-  for (const id of SFX_IDS) { const d = DEFS[id]; if (!d.live) for (let v = (E.bank[id] || []).length; v < (d.vars || 1); v++) queue.push(d); }
+  for (const id of SFX_IDS) { const d = DEFS[id]; if (!d.live && !coming(id)) for (let v = (E.bank[id] || []).length; v < (d.vars || 1); v++) queue.push(d); }
   let k = null; E.baking = true;
   const step = () => {
     const jobs = []; let t = 0.01;
@@ -1166,30 +1153,81 @@ function slice(E, big, j) {
   const off = peak > 1e-4 && Number.isFinite(j.d.pk) ? 20 * Math.log10(peak) - j.d.pk : 0;
   (have || (E.bank[id] = [])).push({ buf, gain: Math.pow(10, (clamp(off, -VAR_DB, VAR_DB) - off) / 20), head: 0, len: j.d.dur, rec: false });
 }
-/** Ask for audio-pack.js (it may not exist) and take whatever window.PT_AUDIO holds. */
+/** Ask for the two packs (either may be missing) and take whatever window.PT_AUDIO and window.PT_SFX hold. */
 function loadPack() {
   if (S.packAsked || typeof document === 'undefined') return; S.packAsked = true;
-  ingest();
+  ingest(); script('audio-pack.js', ingest); loadSfx();
+}
+function script(src, done) {
   try {
-    const s = document.createElement('script'); s.src = 'audio-pack.js'; s.async = true;
-    s.onload = ingest; s.onerror = () => {}; document.head.appendChild(s);
+    const s = document.createElement('script'); s.src = src; s.async = true;
+    s.onload = done; s.onerror = () => {}; document.head.appendChild(s);
   } catch (e) { /* no takes: the synth covers everything */ }
 }
+/** The recorded sounds of the game. Asked for shortly after the page has loaded, so that they are usually here before
+ *  the first gesture; only then are they decoded. */
+function loadSfx() { if (S.sfxAsked || typeof document === 'undefined') return; S.sfxAsked = true; if (window.PT_SFX) ingest(); else script('sfx-pack.js', ingest); }
+/** A take of this id is on its way: the synth stands in for it live, and is not baked. */
+const coming = (id) => !!(S.sfx && S.sfx[id]);
+/** A recorded take of this id can be played now. */
+const ready = (E, id) => { const b = E.bank[id]; return !!b && b[0].rec; };
+/** Somebody needs this one: decode it next. */
+function hurry(id) {
+  if (!coming(id)) return; const q = S.decodeQ;
+  let to = 0; for (let i = 0; i < q.length; i++) if (q[i].id === id) { const j = q[i]; q.splice(i, 1); q.splice(to++, 0, j); }
+}
+/** Queue every take that is new, one job per take: {id, b64, sec, pk, soft} (sec 0: a voice or music take, or a stand-in
+ *  of any length from PT_AUDIO, which wins over PT_SFX). */
 function ingest() {
-  const pack = typeof window !== 'undefined' ? window.PT_AUDIO : null; if (!S.E || !pack || typeof pack !== 'object') return;
-  for (const id of Object.keys(pack)) { if (!S.packSeen[id] && typeof pack[id] === 'string') { S.packSeen[id] = true; S.decodeQ.push(id); } }
-  S.decodeQ.sort((a, b) => (a.startsWith('mus_') ? 1 : 0) - (b.startsWith('mus_') ? 1 : 0));    // long music decodes last
+  if (!S.E || typeof window === 'undefined') return;
+  const pack = window.PT_AUDIO, sfx = window.PT_SFX;
+  if (pack && typeof pack === 'object') for (const id of Object.keys(pack)) { if (!S.packSeen[id] && typeof pack[id] === 'string') { S.packSeen[id] = true; S.decodeQ.push({ id, b64: pack[id], sec: 0 }); } }
+  if (sfx && typeof sfx === 'object' && !S.sfx) {
+    S.sfx = {}; const s = G.self, mine = [s && s.weapon].concat((s && s.slots) || []).filter((x) => typeof x === 'string');
+    for (const id of decodeOrder(Object.keys(sfx), mine)) {
+      const r = sfx[id]; if (!Array.isArray(r) || !Array.isArray(r[2]) || S.packSeen[id]) continue;
+      S.sfx[id] = r[2].length; for (const t of r[2]) S.decodeQ.push({ id, b64: t[1], sec: t[0], pk: r[0], soft: r[1] });
+    }
+    window.PT_SFX = null;                     // the text is large: each piece is let go once it is decoded
+  }
+  const late = (j) => (j.id.startsWith('mus_') ? 2 : j.id.startsWith('vo_') ? 1 : 0);
+  S.decodeQ.sort((a, b) => late(a) - late(b));          // short sounds first, then the voice; long music decodes last
   decodeNext();
 }
+/** A decoder that gives buffers at a fixed rate, so that a phone running at 48 kHz (or 96) does not hold more than the
+ *  recordings have. Phones that cannot do it decode at their own rate. */
+function decoderAt(E, rate) {
+  const D = S.decoders || (S.decoders = {}), OAC = offlineCtor();
+  if (D[rate] === undefined) { try { D[rate] = OAC && rate < E.ac.sampleRate ? new OAC(1, 1, rate) : null; } catch (e) { D[rate] = null; } }
+  return D[rate] || E.ac;
+}
+const DECODE_GAP = 8;                        // ms between two takes, so that no frame carries more than one
 function decodeNext() {
   const E = S.E; if (S.decoding || !S.decodeQ.length) return;
-  const id = S.decodeQ.shift(); let settled = false; S.decoding = true;
-  const done = (buf) => { if (settled) return; settled = true; S.decoding = false; if (buf) addTake(E, id, buf); decodeNext(); };
+  const job = S.decodeQ.shift(), id = job.id; let settled = false; S.decoding = true;
+  const done = (buf) => {
+    if (settled) return; settled = true;
+    try { if (buf) { if (job.sec) addSfx(E, job, buf); else addTake(E, id, buf); } } catch (e) { /* a broken take: the synth stays */ }
+    setTimeout(() => { S.decoding = false; decodeNext(); }, DECODE_GAP);
+  };
   try {
-    const b64 = window.PT_AUDIO[id], raw = atob(b64.slice(b64.indexOf(',') + 1)), bytes = new Uint8Array(raw.length);
+    const b64 = job.b64, raw = atob(b64.slice(b64.indexOf(',') + 1)), bytes = new Uint8Array(raw.length);
     for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
-    const p = E.ac.decodeAudioData(bytes.buffer, done, () => done(null)); if (p && p.catch) p.catch(() => done(null));
+    const ac = decoderAt(E, job.sec ? RATES.sfx : id.startsWith('vo_') ? RATES.voice : 1e9);
+    const p = ac.decodeAudioData(bytes.buffer, done, () => done(null)); if (p && p.catch) p.catch(() => done(null));
   } catch (e) { done(null); }
+}
+/** Store a take of sfx-pack.js. Decoders disagree about the silence an MP3 begins with, so the start is found by ear:
+ *  the first sample that comes near the peak. Length and level come from the pack. */
+function addSfx(E, job, buf) {
+  const d = buf.getChannelData(0), sr = buf.sampleRate, n = d.length; let peak = 0, i = 0;
+  for (let j = 0; j < n; j++) { const a = d[j] < 0 ? -d[j] : d[j]; if (a > peak) peak = a; }
+  if (peak < 0.002) return;
+  const near = peak * (job.soft ? 0.012 : 0.07); while (i < n && d[i] < near && d[i] > -near) i++;
+  const a = Math.max(0, i - Math.round(sr * (job.soft ? 0.004 : 0.0008))), m = Math.min(Math.ceil(job.sec * sr), n - a), cut = E.ac.createBuffer(1, m, sr);
+  cut.getChannelData(0).set(d.subarray(a, a + m));                        // only what is heard is kept in memory
+  const e = { buf: cut, gain: Math.pow(10, job.pk / 20) / 0.92, head: 0, len: m / sr, rec: true };
+  const have = E.bank[job.id]; if (have && have[0].rec) have.push(e); else E.bank[job.id] = [e];
 }
 /** Store a decoded take: trimmed of silence, levelled to the synth it replaces (or the voice / music target). */
 function addTake(E, id, buf) {
@@ -1214,8 +1252,9 @@ function count(table, id) { table[id] = (table[id] || 0) + 1; }
 /** Play a sound now. With o.x / o.z it is a world sound: attenuated, panned, filtered, occluded and (far away) late. */
 function emit(id, o, arrived) {
   const E = live(); if (!E) return false;
-  const def = DEFS[id]; let sp = null;
-  if (!def && !E.bank[id]) return false;
+  const def = DEFS[id] || EXTRA[id]; let sp = null;
+  if (coming(id) && !ready(E, id)) hurry(id);
+  if (!(def && def.build) && !E.bank[id]) return false;
   if (o.x != null && o.z != null) {
     const s = G.self, lx = s ? s.x : 0, lz = s ? s.z : 0;
     sp = spatial(lx, lz, s ? s.yaw : 0, o.x, o.z, (def && def.ref) || REF, SP);
@@ -1223,6 +1262,7 @@ function emit(id, o, arrived) {
     if (sp.dist > 2 && !los(G.world, lx, EYE, lz, o.x, 1.3, o.z)) { sp.gain *= 0.6; sp.lp = Math.max(700, sp.lp * 0.33); sp.wet = Math.min(0.6, sp.wet + 0.12); }
     if (!arrived && sp.dist > 12) { later(Math.min(sp.dist / SOUND_SPEED, MAX_LAG), id, o); return true; }
   }
+  if (sp && id.startsWith('far_')) sp.lp = Math.max(sp.lp, 3200);      // the take is dull already
   if (!startVoice(E, id, o, sp, E.ac.currentTime + 0.002)) return false;
   if (E.ac.state !== 'running') S.early++;
   count(S.stats.by, id); if (E.bank[id] && E.bank[id][0].rec) count(S.stats.rec, id);
@@ -1253,6 +1293,29 @@ function hands(id, dur, kind, delay, part) {
   const o = opt(1, 1); o.dur = dur; o.kind = kind; o.part = !!part; o.grp = 'hands'; o.poly = 1;
   if (delay) later(delay, id, o); else emit(id, o);
 }
+/** The hands as recorded steps (takes.js), each at its moment. False while a take is missing: then the synth of the whole
+ *  action plays instead, and what is missing is decoded next. o.x, o.z: somebody else's hands. */
+function steps(plan, o) {
+  const E = live(); if (!E) return false; let all = true;
+  for (let i = 0; i < plan.length; i++) if (!ready(E, plan[i].id)) { hurry(plan[i].id); all = false; }
+  if (!all) return false;
+  for (let i = 0; i < plan.length; i++) {
+    const p = plan[i]; opt((o ? o.vol : 1) * p.vol, p.rate, o ? o.x : null, o ? o.z : null); ONE.grp = o ? 'hands@' + o.key : 'hands'; ONE.poly = 3; if (o) { ONE.prio = 1; ONE.key = p.id + o.key; }
+    if (p.at < 0.012) emit(p.id, ONE); else later(p.at, p.id, ONE);
+  }
+  return true;
+}
+/** What a shot leaves behind once it is out: the open air answering, and the case landing. Only with recordings, and
+ *  each kind in a group of its own, so that full auto holds two tails and not twenty. */
+function aftermath(id, x, z) {
+  const E = live(), g = GUNS[id], tail = g && 'tail_' + g.cls; if (!E || !g) return;
+  const mine = x == null;
+  if (g.air && E.place !== 'room' && ready(E, tail)) { const o = opt(g.air * (E.place === 'field' ? 1.25 : 1) * (mine ? 1 : 0.7), 0.96 + S.rnd() * 0.08, x, z); o.grp = mine ? 'tail' : 'tail@'; o.poly = mine ? 2 : 1; o.key = mine ? 'tail' : 'tail@'; emit(tail, o); }
+  if (!mine) return;
+  const shed = shedId(id, ground(G.world, E.place)); if (!shed || !ready(E, shed)) return;
+  const o = opt((g.air ? 0.8 : 1) * (0.75 + S.rnd() * 0.35), (g.cls === 'heavy' ? 0.82 : g.cls === 'mid' ? 0.94 : 1.1) + S.rnd() * 0.12); o.pan = 0.3 + S.rnd() * 0.35; o.key = 'case'; o.grp = 'case';
+  later((BOLT[id] ? BOLT[id][0] + 0.55 : id === 'scatter' ? 0.75 : 0.44) + S.rnd() * 0.09, shed, o);
+}
 /** Start the next announcer line when the voice is free. */
 function announce(E, now) {
   const line = S.vo.next(now); if (!line) return;
@@ -1280,7 +1343,7 @@ function atPlayer(id, sound, o) {
 /** Names for the reports of one other player's blaster: [rate-limit key, group]. */
 function shotNames(by, id) {
   let k = S.keys.get(by); if (!k) S.keys.set(by, k = {});
-  return k[id] || (k[id] = [id + by, id + '@']);
+  return k[id] || (k[id] = [id + by, id + '@', 'far' + by]);
 }
 /** Sounds of the hands per weapon family: how it is drawn, which reload it has, and the pitch of its empty click. */
 const HANDS = {
@@ -1293,7 +1356,7 @@ const BOLT = { longshot: [0.34, 1], skylark: [0.24, 1.19] };
 const LOOK_T = 2.5;                          // how long looking a blaster over takes
 function lookOver(now) {
   const s = G.self; if (!s || !s.alive || now < S.lookEnd || now < s.reloadUntil || now < s.drawUntil) return;
-  S.lookEnd = now + LOOK_T; hands('inspect');
+  S.lookEnd = now + LOOK_T; if (!steps(inspectPlan(s.weapon))) hands('inspect');
 }
 /** Something with more point to it than looking the blaster over. */
 function busy() { if (S.lookEnd > S.now) handsOff(); S.lookEnd = 0; }
@@ -1313,6 +1376,12 @@ function whiz(e) {
   if (along < 3 || along > (e.len || 0) - 0.2) return;
   const cx = o[0] + d[0] * along, cy = o[1] + d[1] * along, cz = o[2] + d[2] * along, miss = Math.hypot(cx - s.x, cy - EYE, cz - s.z);
   if (miss < WHIZ_R) emit('whiz', opt(1.15 - 0.5 * miss / WHIZ_R, 0.9 + S.rnd() * 0.25, cx, cz));
+  const g = GUNS[e.w]; if (g && g.air && g.cls !== 'light' && miss < SNAP_R) emit('snap', opt(1 - 0.75 * miss / SNAP_R, 0.92 + S.rnd() * 0.16, cx, cz));   // faster than sound: it cracks as it goes by
+}
+/** A thrown thing lands and skips once more. Recordings only. */
+function bounces(e) {
+  const at = e.dur > 0 ? e.dur : 0.8, hard = ground(G.world, S.E ? S.E.place : '') !== 'grass' ? 1 : 0.35, o = { x: e.to[0], z: e.to[2] };
+  later(at, 'bounce', { ...o, vol: hard, rate: 1, key: 'bounce1' }); later(at + 0.24, 'bounce', { ...o, vol: 0.45 * hard, rate: 1.12, key: 'bounce2' }); later(at + 0.38, 'bounce', { ...o, vol: 0.2 * hard, rate: 1.2, key: 'bounce3' });
 }
 function strike(e) {
   const to = e.to; if (!to) return;
@@ -1355,13 +1424,20 @@ const ON = {
     const w = WEAPONS[e.w]; if (!w || w.melee) return;
     const id = SHOT_ID[e.w];
     if (!e.mine) {
-      if (e.o) { const o = opt(1, 0.95 + S.rnd() * 0.1, e.o[0], e.o[2]), n = shotNames(e.by, id); o.key = n[0]; o.grp = n[1]; o.prio = 2; emit(id, o); }
+      if (e.o) {                                // near: its own report; far: more and more the dull one of its calibre
+        const s = G.self, E = live(), g = GUNS[e.w] || GUNS.pulse, far = 'far_' + g.cls, d = s ? dist2(s.x, s.z, e.o[0], e.o[2]) : 0, m = g.air && E && ready(E, far) ? farShare(d) : 0, n = shotNames(e.by, id);
+        if (m < 0.9) { const o = opt(1 - m, 0.95 + S.rnd() * 0.1, e.o[0], e.o[2]); o.key = n[0]; o.grp = n[1]; o.prio = 2; emit(id, o); }
+        if (m > 0.1) { const o = opt(m, 0.94 + S.rnd() * 0.12, e.o[0], e.o[2]); o.key = n[2]; o.grp = 'far@'; o.poly = 3; o.prio = 1; emit(far, o); }
+        else if (d > 2) aftermath(e.w, e.o[0], e.o[2]);
+      }
       whiz(e); return;
     }
-    if (!emit(id, opt(1, 0.97 + S.rnd() * 0.06))) return;
-    busy();
+    const r = opt(1, 0.97 + S.rnd() * 0.06); if (S.E && ready(S.E, id)) r.poly = 2;       // a recording rings on: the round after next cuts it
+    if (!emit(id, r)) return;
+    busy(); aftermath(e.w);
     const left = G.self && G.self.ammo ? G.self.ammo[e.w] : null, fam = HANDS[w.fam], bolt = BOLT[e.w];
     if (left != null && left <= Math.max(1, w.mag * 0.2)) { const o = opt(0.5, 1.25 * fam.dry); o.key = 'low'; emit('dry', o); }   // the magazine is running out
+    if (GUNS[e.w] && GUNS[e.w].load === 'shell' && left !== 0) { const o = opt(1, 1); o.grp = 'hands'; o.poly = 2; later(0.2, 'pump', o); }      // the recorded blast has no action in it
     if (bolt && left !== 0) { const o = opt(1, bolt[1]); o.grp = 'hands'; o.poly = 1; later(bolt[0], 'bolt', o); }
     if (e.hit && e.hit.kind === 'turret') emit('hit', opt(0.7, 0.7));
   },
@@ -1394,31 +1470,33 @@ const ON = {
     const s = G.self, soft = e.absorbed > 0 && (e.hp != null ? e.hp >= S.hp : !(e.amt > 0));
     if (e.absorbed > 0) S.shieldHit = S.now;
     if (e.hp != null) S.hp = e.hp;
-    emit('hurt', { vol: soft ? 0.5 : clamp(0.65 + (e.amt || 0) / 80, 0.65, 1.2), rate: soft ? 1.7 : 1,
+    emit('hurt', { vol: soft ? 0.5 : clamp(0.65 + (e.amt || 0) / 80, 0.65, 1.2), rate: soft ? (S.E && ready(S.E, 'hurt') ? 1.25 : 1.7) : 1,
       pan: s && e.fromYaw != null ? Math.sin(angDiff(e.fromYaw, s.yaw) * DEG) * 0.7 : 0 });
   },
   kill(e) {
-    if (e.me) { S.ringUntil = 0; handsOff(); emit('hurt', { vol: 1.25, rate: 0.62, key: 'down' }); emit('shield_break', { vol: 0.7, rate: 0.7, key: 'down2' }); return; }
+    if (e.me) { S.ringUntil = 0; handsOff(); emit('hurt', { vol: 1.25, rate: 0.62, key: 'down' }); if (!emit('fall', { vol: 0.9, rate: 0.95, key: 'down2' })) emit('shield_break', { vol: 0.7, rate: 0.7, key: 'down2' }); return; }
     if (e.mine) later(0.07, 'kill', NONE);
     const p = G.players.get(e.to);
     if (p && p.boss) { emit('boom', { x: posX(p), z: posZ(p), vol: 1.15, rate: 0.72 }); later(0.35, 'level_up', { vol: 0.8, key: 'bossdown' }); return; }   // a boss goes down with a blast and a fanfare
-    if (p) emit('shield_break', { x: posX(p), z: posZ(p), vol: 0.5, rate: 1.25, prio: 1 });
+    if (p && !emit('fall', { x: posX(p), z: posZ(p), rate: 0.94 + S.rnd() * 0.12, prio: 2 })) emit('shield_break', { x: posX(p), z: posZ(p), vol: 0.5, rate: 1.25, prio: 1 });   // gear and weapon hit the ground
   },
   streak(e) { later(0.22, 'kill', { rate: 1.12 + Math.min(e.n || 2, 10) * 0.04, key: 'streak' }); if (e.line) Sound.say(e.line); },
   spawn(e) { if (G.phase !== 'play') return; if (e.me) emit('respawn', NONE); else emit('respawn', { x: e.x, z: e.z, vol: 0.6, prio: 1 }); },
   reload(e) {
     const w = WEAPONS[e.w], dur = e.dur || (w ? w.reload : 2), kind = w ? HANDS[w.fam].load : 'cell';
-    if (e.mine) { S.lookEnd = 0; handsOff(); hands('reload', dur, kind, 0, G.self && G.self.ammo && G.self.ammo[e.w] > 0); } else atPlayer(e.by, 'reload', { dur, kind, vol: 0.7, prio: 1, key: 'reload' + e.by });
+    const left = e.mine && G.self && G.self.ammo ? G.self.ammo[e.w] || 0 : 0, plan = GUNS[e.w] ? reloadPlan(e.w, dur, left) : null, p = e.mine ? null : G.players.get(e.by);
+    if (e.mine) { S.lookEnd = 0; handsOff(); if (!plan || !steps(plan)) hands('reload', dur, kind, 0, left > 0); }
+    else if (!plan || !p || !steps(plan.filter((s) => s.id !== 'cloth'), { x: posX(p), z: posZ(p), vol: 0.8, key: e.by })) atPlayer(e.by, 'reload', { dur, kind, vol: 0.7, prio: 1, key: 'reload' + e.by });
   },
   swap(e) {
     const w = WEAPONS[e.w]; if (!e.mine || !w) return;
-    S.lookEnd = 0; S.sight = 0; S.sightOf = w.id; handsOff(); hands(HANDS[w.fam].draw, e.draw > 0 ? e.draw : w.draw);
+    S.lookEnd = 0; S.sight = 0; S.sightOf = w.id; handsOff(); const D = e.draw > 0 ? e.draw : w.draw; if (!steps(drawPlan(w.id, D))) hands(HANDS[w.fam].draw, D);
   },
   dry() { const w = G.self && WEAPONS[G.self.weapon]; busy(); emit('dry', opt(1, w ? HANDS[w.fam].dry : 1)); },
   gadget(e) {
     const g = e.g;
     if (g === 'shield') actor(e, 'shield_on', null, NONE);
-    else if (g === 'flash' || g === 'nade') actor(e, 'throw', e.from, NONE);
+    else if (g === 'flash' || g === 'nade' || g === 'smoke') { actor(e, 'throw', e.from, NONE); if (e.to) bounces(e); }
     else if (g === 'rocket') actor(e, 'rocket', e.from, NONE);
     else if (g === 'turret' && e.to) emit('turret_place', { x: e.to[0], z: e.to[2] });
     else if (g === 'strike') strike(e);
@@ -1426,7 +1504,10 @@ const ON = {
   boom(e) {
     const p = e.p; if (!p) return;
     if (e.kind === 'flash') { emit('flash', { x: p[0], z: p[2] }); return; }
-    const m = BOOMS[e.kind] || BOOMS.nade; emit('boom', { x: p[0], z: p[2], vol: m[0], rate: m[1] });
+    if (e.kind === 'smoke') { emit('smoke', { x: p[0], z: p[2] }); later(0.62, 'smoke', { x: p[0], z: p[2], vol: 0.7, rate: 0.93, key: 'smoke2' }); return; }
+    const s = G.self, d = s && s.alive ? dist2(s.x, s.z, p[0], p[2]) : 99;
+    if (d < BLAST_R && !(S.ringUntil > S.now)) { S.ringFor = 1.6; S.ringUntil = S.now + 0.7 + 0.9 * (1 - d / BLAST_R); }
+    const m = BOOMS[e.kind] || BOOMS.nade; emit('boom', { x: p[0], z: p[2], vol: m[0] * (S.E && ready(S.E, 'boom') ? 1.3 : 1), rate: m[1] });
   },
   blind(e) { if (e.me) { S.ringFor = e.dur || GADGETS.flash.blind; S.ringUntil = S.now + S.ringFor; } },
   turret(e) {
@@ -1501,13 +1582,15 @@ function sights(now) {
   }
   if (G.input && G.input.inspect) lookOver(now);
 }
+/** Boots on stone, or on a floor (and softer on grass) where the match is played indoors or on a field. */
+function stepId() { return S.E && ground(G.world, S.E.place) !== 'stone' && ready(S.E, 'step_in') ? 'step_in' : 'step'; }
 /** My footsteps follow the distance I cover; slower while aiming. Only in the yard: in AR my real feet do it. */
 function footsteps(dt) {
   const s = G.self; if (!s || !s.alive || G.world !== 'sim') return;
   const v = s.speed || 0; if (v < 0.7) { S.stride = Math.min(S.stride, STRIDE * 0.6); return; }
   S.stride += v * dt; if (S.stride < STRIDE) return;
   S.stride -= STRIDE; S.foot = -S.foot;
-  emit('step', { vol: clamp(0.45 + 0.55 * v / RULES.walk, 0.45, 1.05), rate: 0.94 + S.rnd() * 0.12, pan: S.foot * 0.12 });
+  emit(stepId(), { vol: clamp(0.45 + 0.55 * v / RULES.walk, 0.45, 1.05), rate: 0.94 + S.rnd() * 0.12, pan: S.foot * 0.12 });
 }
 /** Heartbeat under 30 hp (faster and louder as it drops), my shield giving out, and health starting to grow back. */
 function vitals(now) {
@@ -1519,7 +1602,7 @@ function vitals(now) {
   const sh = s.shield || 0, hit = now - S.shieldHit < 0.5;
   if (S.shield > 0 && sh <= 0 && s.alive) emit('shield_break', { vol: hit ? 1 : 0.45, rate: hit ? 1 : 0.8 });
   const healing = !!s.healing && !!s.alive;
-  if (healing && !S.healing) emit('shield_on', { vol: 0.3, rate: 1.7, key: 'heal' });   // health starts to grow back: a soft rising tone
+  if (healing && !S.healing && !(S.E && ready(S.E, 'cloth') && emit('cloth', { vol: 0.8, key: 'heal' }))) emit('shield_on', { vol: 0.3, rate: 1.7, key: 'heal' });   // health starts to grow back: a soft rising tone
   S.shield = sh; S.hp = s.hp; S.healing = healing;
 }
 /** Other players: footsteps I can hear close by (drones always, people only in the yard) and their shields breaking. */
@@ -1532,7 +1615,7 @@ function eachPlayer(p) {
   if (!p.alive || !(p.speed > 1.2) || (G.world !== 'sim' && !p.bot)) return;
   t.acc += p.speed * S.dt; if (t.acc < STRIDE) return;
   t.acc = 0;
-  if (s && dist2(s.x, s.z, x, z) < STEP_HEAR) emit('step', { x, z, vol: 1.5, rate: 0.9 + S.rnd() * 0.16, key: 'step' + p.id });
+  if (s && dist2(s.x, s.z, x, z) < STEP_HEAR) emit(stepId(), { x, z, vol: 1.5, rate: 0.9 + S.rnd() * 0.16, key: 'step' + p.id });
 }
 function rememberTurrets() {
   const list = G.ents.turrets || [];
@@ -1583,11 +1666,11 @@ function renderMix(seconds, fn, cfg, sampleRate, tap) {
 }
 function labState() {
   const E = S.E, bank = {}; let voices = 0;
-  if (E) { for (const id of Object.keys(E.bank)) bank[id] = { n: E.bank[id].length, rec: E.bank[id][0].rec, len: E.bank[id][0].len, gain: E.bank[id][0].gain }; }
+  if (E) { for (const id of Object.keys(E.bank)) bank[id] = { n: E.bank[id].length, bytes: E.bank[id].reduce((n, e) => n + e.buf.length * e.buf.numberOfChannels * 4, 0), rec: E.bank[id][0].rec, len: E.bank[id][0].len, gain: E.bank[id][0].gain }; }
   if (E) { const t = E.ac.currentTime; for (const s of E.strips) if (s.t1 > t && !s.fading) voices++; }
   return { unlocked: !!E, state: E ? E.ac.state : 'none', hidden: S.hidden, rebuilt: S.rebuilt, baked: !!(E && E.baked), bank, voices,
     started: E ? E.started : 0, stolen: E ? E.stolen : 0, dropped: E ? E.dropped : 0, decoding: S.decoding || S.decodeQ.length > 0,
-    music: E && E.track ? { name: E.track.name, rec: E.track.rec, step: E.track.step } : null, musicWant: S.musicWant,
+    sfx: S.sfx ? Object.keys(S.sfx).length : 0, waiting: S.decodeQ.length, music: E && E.track ? { name: E.track.name, rec: E.track.rec, step: E.track.step } : null, musicWant: S.musicWant,
     place: E ? E.place : '', queue: S.vo.q.map((e) => e.line), pending: S.pend.length, ring: !!S.ring, stats: S.stats };
 }
 
@@ -1601,6 +1684,7 @@ export const Sound = {
     for (const type of ['pointerup', 'touchend', 'click']) window.addEventListener(type, Sound.unlock, { passive: true, capture: true });
     document.addEventListener('visibilitychange', onVisibility);
     for (const type of ['pagehide', 'pageshow', 'focus']) window.addEventListener(type, onVisibility);
+    setTimeout(() => { if (ctor()) loadSfx(); }, 1200);      // after the first picture, before the first tap
     try { navigator.audioSession.addEventListener('statechange', () => { S.nudgeAt = 0; }); } catch (e) { /* not an iPhone */ }
   },
   /** Create or resume the audio context. Must run inside a user gesture; safe to call on every one. */
@@ -1629,5 +1713,5 @@ export const Sound = {
   },
   /** 'menu' | 'match' | 'none'. Cross-fades; a recorded mus_<name> take replaces the generated bed. */
   music(name) { S.musicWant = MUSIC[name] ? name : 'none'; },
-  lab: { ids: SFX_IDS, defs: DEFS, music: MUSIC, ceiling: CLIP_TOP, ref: REF, hands: HANDS, tail: (kind) => tailOf(kind).tau * tailOf(kind).wet, render: renderDef, mix: renderMix, spatial, announcer: makeAnnouncer, state: labState, engine: () => S.E },
+  lab: { ids: SFX_IDS, defs: DEFS, rates: RATES, music: MUSIC, ceiling: CLIP_TOP, ref: REF, hands: HANDS, tail: (kind) => tailOf(kind).tau * tailOf(kind).wet, render: renderDef, mix: renderMix, spatial, announcer: makeAnnouncer, state: labState, engine: () => S.E },
 };

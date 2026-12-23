@@ -2,6 +2,7 @@
 // to audition the live engine (tiles play, sliders are the cfg mixer, "Firefight" feeds fake bus events).
 //   node tools/shot.cjs demo/audio.demo.js --w 1600 --h 1100 --steps all,weapons,armoury,hands,blasts,music,mix --touch 0
 // test/e2e/audio.cjs drives window.__audioLab (measurements) and window.__audio (the live module) from this page.
+import { GUNS as TAKES } from '../src/audio/takes.js';
 import { Sound } from '../src/audio/audio.js';
 import { bus } from '../src/core/bus.js';
 import { G, resetSelf, setPhase } from '../src/core/state.js';
@@ -173,6 +174,13 @@ async function warmup(hz, sr) {
   for (const ms of [10, 30, 60, 100, 150, 170, 180, 190, 210, 300]) out.at[ms] = r2(dB(level(Math.round(sr * ms / 1000)) / ref));
   return out;
 }
+/** Ten rounds of a weapon at its own pace, from the recordings the page has decoded, with the open-air tails they leave. */
+const burst = (w, vol) => mixRun(1.2 + 10 * Math.max(WEAPONS[w].gap, 0.05), (rig) => {
+  rig.E.bank = lab.engine().bank; const g = TAKES[w], id = 'shot_' + w;
+  for (let i = 0; i < 10; i++) { const t = T0 + i * Math.max(WEAPONS[w].gap, 0.05); rig.play(id, t, { rate: 0.97 + (i % 4) * 0.02 }); if (g.air) rig.play('tail_' + g.cls, t, { vol: g.air, key: 'tail', grp: 'tail', poly: 2 }); }
+}, vol);
+/** The firefight of mixTests() with recordings: six people holding the trigger, and a grenade. */
+const packFight = (vol) => mixRun(4.8, (rig) => { rig.E.bank = lab.engine().bank; six('forge', ['monsoon', 'cyclone', 'cadence', 'scatter', 'skylark'])(rig); rig.play('boom', T0 + 1.5, {}, lab.spatial(0, 0, 0, 5, -3, 16, {})); }, vol);
 async function mixTests() {
   const out = {}, bed = (rig) => { rig.music('match', 0); rig.tick(4.8); firefight(rig); };
   for (const w of FIRST) {
@@ -279,7 +287,7 @@ async function run(seconds, drive) {
 window.__audioLab = {
   run, warmup, measure: async (id, opts) => strip(await measure(id, opts)),
   measureAll: async () => { const out = []; for (const id of lab.ids) out.push(strip(await measure(id))); return out; },
-  mixTests, apart, musicTest: async (name, seconds) => strip(await musicTest(name, seconds)), wav, recStart, recStop, bankPeaks,
+  mixTests, apart, burst: (w, max) => burst(w, max ? LOUD : null), packFight: (max) => packFight(max ? LOUD : null), musicTest: async (name, seconds) => strip(await musicTest(name, seconds)), wav, recStart, recStop, bankPeaks,
   mixGains: () => { const m = lab.engine().mix, o = {}; for (const key of ['master', 'sfx', 'voice', 'music', 'duck', 'world']) o[key] = Math.round(m[key].gain.value * 1e4) / 1e4; o.muffle = Math.round(m.muffle.frequency.value); return o; },
 };
 window.__audio = { Sound, bus, G, setPhase, Arena };

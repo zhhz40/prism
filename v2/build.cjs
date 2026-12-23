@@ -9,9 +9,9 @@ const FONTS = [['Prism UI', 'prism-ui.woff2', '400 800'], ['Prism Title', 'prism
 const fontCss = () => '/* Prism UI and Prism Title are subsets of Archivo, (c) The Archivo Project Authors (github.com/Omnibus-Type/Archivo), SIL Open Font License 1.1 (openfontlicense.org) */\n' + FONTS.map(([name, file, weight]) => `@font-face { font-family: "${name}"; font-weight: ${weight}; font-display: block; src: url(data:font/woff2;base64,${fs.readFileSync(path.join(ROOT, 'vendor/fonts', file)).toString('base64')}) format("woff2"); }`).join('\n');
 
 /** What is too heavy for the page lies beside it as script files. The menus need the stage at once, so a demo page gets it too. */
-// beside the page: sound, menu stage, the opponents, the pictures of the weapons for the shop, the training range (3 MB). What
+// beside the page: music and voices, recorded effects, menu stage, the opponents, the pictures of the weapons for the shop, the training range (3 MB). What
 // is in KEEP is stored with the installed app at once; the rest, and every packed weapon, when it was first used (app/sw.js).
-const PACKS = ['audio-pack.js', 'stage-pack.js', 'trooper-pack.js', 'pics-pack.js', 'range-pack.js'], KEEP = new Set(['audio-pack.js', 'stage-pack.js', 'trooper-pack.js', 'pics-pack.js']);
+const PACKS = ['audio-pack.js', 'sfx-pack.js', 'stage-pack.js', 'trooper-pack.js', 'pics-pack.js', 'range-pack.js'], KEEP = new Set(['audio-pack.js', 'sfx-pack.js', 'stage-pack.js', 'trooper-pack.js', 'pics-pack.js']);
 /** What a new player carries: stored at once too, so the first match works without a network. */
 const starters = () => { const s = fs.readFileSync(path.join(ROOT, 'src/core/const.js'), 'utf8'), ids = [...(/DEFAULT_SLOTS = \[([^\]]*)\]/.exec(s) || ['', ''])[1].matchAll(/\w+/g)].map((m) => m[0]); return ['hands', ...ids, (/BLADE = '(\w+)'/.exec(s) || [])[1]].map((id) => 'gun-' + id + '.js'); };
 const copyPack = (dir, f) => { const from = path.join(ROOT, 'assets', f); if (fs.existsSync(from)) fs.copyFileSync(from, path.join(dir, f)); };

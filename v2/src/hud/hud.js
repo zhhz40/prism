@@ -223,7 +223,7 @@ const KF = {
   graze: [{ opacity: 0.5 }, { opacity: 0 }],
   gain: [{ transform: 'scale(1.35)', backgroundColor: '#fff' }, { transform: 'scale(1)', backgroundColor: HOT }],
   nudge: [{ transform: 'translateX(0)' }, { transform: 'translateX(-4px)' }, { transform: 'translateX(4px)' }, { transform: 'translateX(-2px)' }, { transform: 'translateX(0)' }],
-  swap: [{ opacity: 0.2, transform: 'translateY(5px)' }, { opacity: 1, transform: 'translateY(0)' }],
+  swap: [{ opacity: 0.2, transform: 'translateY(-4px)' }, { opacity: 1, transform: 'translateY(0)' }],
   banner: [{ opacity: 0, transform: 'translateY(5px)', easing: 'cubic-bezier(.2,.75,.2,1)' }, { opacity: 1, transform: 'translateY(0)', offset: 0.1 }, { opacity: 1, transform: 'translateY(0)', offset: 0.9 }, { opacity: 0, transform: 'translateY(0)' }],
   line: [{ opacity: 0, transform: 'translateY(4px)' }, { opacity: 1, transform: 'translateY(0)', offset: 0.07 }, { opacity: 1, transform: 'translateY(0)', offset: 0.88 }, { opacity: 0, transform: 'translateY(0)' }],
   count: [{ opacity: 0, transform: 'translate(-50%,-50%) scale(1.14)' }, { opacity: 1, transform: 'translate(-50%,-50%) scale(1)' }],

@@ -1,11 +1,12 @@
 // E2E and measurement for src/audio/audio.js, against demo/audio.demo.js (the sound lab), in headless Chromium.
-//   node test/e2e/audio.cjs [--only measure,mix,music,live,events,pack,platform,gesture]
+//   node test/e2e/audio.cjs [--only measure,mix,music,live,events,pack,sfx,platform,gesture]
 // measure  every synthesized id rendered through its builder on an OfflineAudioContext; numbers asserted, table printed
 // mix      overlapping shots and a firefight through the whole mixer and limiter, offline
 // music    the two generated beds, offline
 // live     the real engine: unlock on a click, live synth, startup bake, pan / distance / occlusion, sliders, music
 // events   bus events and game state -> sounds, with the game clock driven by the test
 // pack     recorded takes through window.PT_AUDIO (base64 WAV made here, two real MP3s) and the announcer queue
+// sfx      the recordings of sfx-pack.js: decoding, stand-in, every weapon's sounds, distance, places, voices, levels
 // platform browsers without WebAudio, with a broken one, and with the old prefixed, callback-only, panner-less one
 // gesture  the phone unlock flow in a browser that enforces the autoplay policy (the others run with it switched off)
 const path = require('path');
@@ -18,6 +19,7 @@ const MP3 = require('./audio.fixtures.cjs');
 const args = process.argv.slice(2);
 const only = args.includes('--only') ? args[args.indexOf('--only') + 1].split(',') : null;
 const wanted = (g) => !only || only.includes(g);
+const SFX_PACK = require('fs').readFileSync(require('path').join(__dirname, '../../assets/sfx-pack.js'), 'utf8');
 const results = [];
 let group = '';
 function check(name, cond, detail) {
@@ -46,13 +48,15 @@ const PACK = {
   vo_triple: MP3.tone, mus_match: MP3.noise,
 };
 
-/** A sound lab page. pack: what audio-pack.js serves (null: 404). init: runs in the page before any of its scripts. */
-async function open(browser, srv, pack, init) {
+/** A sound lab page. pack: what audio-pack.js serves (null: 404). init: runs in the page before any of its scripts.
+ *  sfx: serve the real sfx-pack.js; without it the synths stand in for every recording, which is what most groups test. */
+async function open(browser, srv, pack, init, sfx) {
   const { page, errors, logs } = await newPage(browser, { w: 1280, h: 800, touch: false });
   if (init) await page.addInitScript(init);
-  await page.route('**/audio-pack.js', (r) => (pack ? r.fulfill({ contentType: 'application/javascript', body: 'window.PT_AUDIO = Object.assign(window.PT_AUDIO || {}, ' + JSON.stringify(pack) + ');' }) : r.fulfill({ status: 404, body: 'not found' })));
+  await page.route('**/audio-pack.js', (r) => (pack ? r.fulfill({ contentType: 'application/javascript', body: typeof pack === 'string' ? pack : 'window.PT_AUDIO = Object.assign(window.PT_AUDIO || {}, ' + JSON.stringify(pack) + ');' }) : r.fulfill({ status: 404, body: 'not found' })));
+  await page.route('**/sfx-pack.js', (r) => (sfx ? r.fulfill({ contentType: 'application/javascript', body: SFX_PACK }) : r.fulfill({ status: 404, body: 'not found' })));
   await page.goto(`${srv.url}/.tmp/audio.html`);
-  await page.waitForFunction(() => window.__ready === true, null, { timeout: 60000 });
+  await page.waitForFunction(() => window.__ready === true, null, { timeout: 180000 });
   const rig = { page, errors, logs };
   /** A real click on the page title: nothing listens there except Sound's own unlock listeners. */
   rig.tapTitle = () => page.getByText('PRISM TAG · SOUND LAB').click();
@@ -170,23 +174,25 @@ async function mix(rig) {
 async function music(rig) {
   group = 'music';
   const out = {};
-  for (const name of ['menu', 'match']) {
+  for (const name of ['menu']) {
     const r = out[name] = await rig.page.evaluate((n) => window.__audioLab.musicTest(n, 44), name);
     console.log(`\n${pad('mus_' + name, 10)} at the music bus: peak ${r.peakDb} dBFS, rms ${r.rmsDb}, half-second levels ${r.softestHalfSecondDb} .. ${r.loudestHalfSecondDb}, centroid ${r.centroid} Hz, above 300 Hz rms ${r.phoneRmsDb}`);
     check(`${name}: no NaN`, r.nan === 0);
     check(`${name}: never drops out (every half second after the fade-in is audible)`, r.quietHalfSeconds === 0, r.quietHalfSeconds);
-    check(`${name}: sits at the bed level (-16.5 .. -13 dBFS rms)`, r.rmsDb >= -16.5 && r.rmsDb <= -13, r.rmsDb);
-    check(`${name}: no peak above 0.5 dBFS at the bus`, r.peakDb <= 0.5, r.peakDb);
+    check(`${name}: sits low, under everything else (-25 .. -21 dBFS rms)`, r.rmsDb >= -25 && r.rmsDb <= -21, r.rmsDb);
+    check(`${name}: no peak above -6 dBFS at the bus`, r.peakDb <= -6, r.peakDb);
     check(`${name}: even level (half seconds within 7 dB of each other)`, r.loudestHalfSecondDb - r.softestHalfSecondDb <= 7, [r.softestHalfSecondDb, r.loudestHalfSecondDb]);
     check(`${name}: dark`, r.centroid < 400, r.centroid);
     check(`${name}: still there above 300 Hz`, r.phoneRmsDb >= r.rmsDb - 11, [r.rmsDb, r.phoneRmsDb]);
   }
-  const urgent = await rig.page.evaluate(async () => {
-    const G = window.__audio.G, keep = [G.phase, G.clock.left]; G.phase = 'play'; G.clock.left = 20;
-    const r = await window.__audioLab.musicTest('match', 24); G.phase = keep[0]; G.clock.left = keep[1]; return r;
-  });
-  const calm = await rig.page.evaluate(() => window.__audioLab.musicTest('match', 24));
-  check('match: the last 30 seconds add ticks (more energy above 5 kHz)', urgent.airRmsDb > calm.airRmsDb + 2, [calm.airRmsDb, urgent.airRmsDb]);
+  const at = (left) => rig.page.evaluate(async (t) => {
+    const G = window.__audio.G, keep = [G.phase, G.clock.left]; G.phase = 'play'; G.clock.left = t;
+    const r = await window.__audioLab.musicTest('match', 16); G.phase = keep[0]; G.clock.left = keep[1]; return r;
+  }, left);
+  const calm = await at(120), late = await at(28), last = await at(5);
+  console.log(`\nmus_match at the music bus: calm ${calm.rmsDb}, with 28 s left ${late.rmsDb}, with 5 s left ${last.rmsDb} dBFS rms`);
+  check('match: almost nothing during the fight (under -48 dBFS rms), so that steps are heard', calm.nan === 0 && calm.rmsDb < -48, calm.rmsDb);
+  check('match: the last half minute brings the pulse, the last ten seconds quicken it', late.rmsDb > calm.rmsDb + 15 && last.rmsDb > late.rmsDb + 2 && last.rmsDb < -18 && last.peakDb < -3, [calm.rmsDb, late.rmsDb, last.rmsDb, last.peakDb]);
   return out;
 }
 
@@ -313,10 +319,10 @@ async function live(rig, offline) {
   check('no music and no voices: digital silence', silence.peak < 0.0002, silence.peak);
   await page.evaluate(() => window.__audio.Sound.music('menu')); await sleep(2600);
   const menu = await rig.rec(1500), stMenu = await rig.state();
-  check('music("menu") starts the generated bed, well under the effects', stMenu.music && stMenu.music.name === 'menu' && !stMenu.music.rec && menu.rmsL > -40 && menu.rmsL < -18 && menu.quietestDb > -50, [stMenu.music, menu.rmsL, menu.quietestDb]);
+  check('music("menu") starts the generated bed, well under the effects', stMenu.music && stMenu.music.name === 'menu' && !stMenu.music.rec && menu.rmsL > -52 && menu.rmsL < -26 && menu.quietestDb > -65, [stMenu.music, menu.rmsL, menu.quietestDb]);
   await page.evaluate(() => window.__audioLab.recStart()); await page.evaluate(() => window.__audio.Sound.music('match')); await sleep(3000);
   const cross = await page.evaluate(() => window.__audioLab.recStop()), stMatch = await rig.state();
-  check('music("match") cross-fades without a gap or a jump', stMatch.music.name === 'match' && cross.quietestDb > -50 && cross.peak < 0.4, [stMatch.music, cross.quietestDb, cross.peak]);
+  check('music("match") fades the menu bed out without a jump', stMatch.music.name === 'match' && cross.quietestDb > -90 && cross.peak < 0.2, [stMatch.music, cross.quietestDb, cross.peak]);
   note('music at the output', `menu bed ${menu.rmsL} dBFS rms (quietest 100 ms ${menu.quietestDb}); 3 s across the cross-fade to match: rms ${cross.rmsL}, quietest 100 ms ${cross.quietestDb}, peak ${cross.peak}`);
   const duck0 = await rig.gains();
   await page.evaluate(() => window.__audio.Sound.play('boom')); await sleep(250);
@@ -607,8 +613,95 @@ async function pack(browser, srv) {
   await page.evaluate(() => { const { G, setPhase } = window.__audio; G.phase = 'lobby'; G.clock.countdown = 3.99; setPhase('countdown'); }); await rig.run(4.1, { countdown: 3.99 });
   await page.evaluate(() => window.__audio.setPhase('play')); await rig.run(0.4);
   check('phase play after the countdown says "go" (data: URL take)', same((await spoken()).slice(-1), ['go']), await spoken());
-  const bad = rig.logs.filter((l) => !/decod|EncodingError/i.test(l));
+  const bad = rig.logs.filter((l) => !/decod|EncodingError/i.test(l) && !NOT_FOUND.test(l));   // this page has no sfx-pack.js
   check('no page errors and no failed bus handler on the pack page', rig.errors.length === 0 && bad.length === 0, [rig.errors, bad]);
+  await page.close();
+}
+
+// ---------- sfx ----------
+/** The real packs. T: takes.js, so that what is heard is compared with what was planned. */
+async function sfx(browser, srv) {
+  group = 'sfx';
+  const T = await import('../../src/audio/takes.js'), { WEAPONS, WEAPON_IDS } = await import('../../src/core/const.js');
+  const voice = require('fs').readFileSync(path.join(ROOT, 'assets/audio-pack.js'), 'utf8');
+  const rig = await open(browser, srv, voice, null, true), { page, emit } = rig, st = () => rig.state();
+  await page.waitForFunction(() => !!window.PT_SFX, null, { timeout: 15000 });
+  const idle = await st();
+  check('the pack is fetched before the first tap, and nothing is created or decoded yet', !idle.unlocked && idle.sfx === 0 && idle.waiting === 0, [idle.unlocked, idle.sfx]);
+  await page.evaluate((guns) => {
+    const { G, Sound } = window.__audio; Sound.music('none'); G.meId = 'me'; G.world = 'ar'; G.phase = 'play'; G.role = 'host'; G.set = { ...G.set, space: 'yard' };
+    Object.assign(G.self, { x: 0, z: 0, yaw: 0, speed: 0, hp: 100, alive: true, shield: 0, blindUntil: 0, weapon: 'forge', slots: ['forge', 'spark', 'edge'] });
+    G.self.ammo = Object.fromEntries(guns.map((w) => [w, 99]));
+    G.players.clear(); G.players.set('me', { id: 'me', isMe: true, team: 1, bot: 0, alive: true, x: 0, z: 0, rx: 0, rz: 0, speed: 0, shield: 0 });
+    G.players.set('b1', { id: 'b1', isMe: false, team: 2, bot: 2, alive: true, x: 6, z: 0, rx: 6, rz: 0, speed: 0, shield: 0 });
+    // the first shot comes with the first tap
+    document.addEventListener('click', () => { window.__t0 = performance.now(); Sound.unlock(); window.__audio.bus.emit('shot', { by: 'me', w: 'volt', o: [0, 1.5, 0], d: [0, 0, -1], len: 40, pellet: 0, mine: true, hit: null }); window.__first = Sound.lab.state(); }, { once: true });
+  }, T.FIRING);
+  await rig.tapTitle();
+  const first = await page.evaluate(() => window.__first);
+  check('a shot with the first tap is heard at once: the synth stands in for the take that is not decoded', first.stats.by.shot_volt === 1 && !first.stats.rec.shot_volt && first.sfx > 80, [first.stats.by, first.sfx]);
+  const early = page.waitForFunction(() => { const b = window.__audio.Sound.lab.state().bank; return ['shot_forge', 'shot_spark'].every((id) => b[id] && b[id].rec) && performance.now() - window.__t0; }, null, { timeout: 60000, polling: 20 }).then((h) => h.jsonValue());
+  const mine = await early; await page.waitForFunction(() => { const s = window.__audio.Sound.lab.state(); return s.baked && !s.decoding; }, null, { timeout: 100000 });
+  const all = await page.evaluate(() => performance.now() - window.__t0), s = await st(), win = {}; new Function('window', SFX_PACK)(win); const P = win.PT_SFX, ids = Object.keys(P);
+  note('decoded', `the weapons I carry after ${Math.round(mine)} ms, all ${ids.length} sounds and ${Object.keys(s.bank).length - ids.length} others after ${Math.round(all)} ms (software machine under load)`);
+  check('every sound of the pack is decoded with all its takes', ids.every((id) => s.bank[id] && s.bank[id].rec && s.bank[id].n === P[id][2].length), ids.filter((id) => !s.bank[id] || s.bank[id].n !== P[id][2].length));
+  const bytes = Object.values(s.bank).reduce((n, b) => n + b.bytes, 0), own = ids.reduce((n, id) => n + s.bank[id].bytes, 0);
+  check('decoded sound memory under 25 MB, voice and baked synths included', bytes < 25e6, bytes); note('decoded memory', `${(bytes / 1e6).toFixed(1)} MB, of which the pack ${(own / 1e6).toFixed(1)}`);
+  check('the text of the pack is let go once it is decoded', await page.evaluate(() => window.PT_SFX === null), '');
+  const pk = await page.evaluate(() => window.__audioLab.bankPeaks()), off = ids.filter((id) => Math.max(...pk[id]) > P[id][0] + 1.5 || Math.max(...pk[id]) < P[id][0] - 2.5 || pk[id].some((v) => v < P[id][0] - 7));
+  check('every sound plays at its design level (the start is found, the MP3 adds no peaks; softer takes are as loud to the ear)', off.length === 0, off.map((id) => [id, P[id][0], pk[id]]));
+  const len = ids.filter((id) => s.bank[id].len < P[id][2][0][0] - 0.03); check('no take is cut short', len.length === 0, len);
+
+  const shot = (w, extra) => ({ by: 'me', w, o: [0, 1.5, 0], d: [0, 0, -1], len: 40, pellet: 0, mine: true, hit: null, ...extra }), theirs = (w, d, extra) => shot(w, { by: 'b1', mine: false, o: [d, 1.5, 0], d: [1, 0, 0], ...extra });
+  const count = (list) => list.reduce((o, id) => { o[id] = (o[id] || 0) + 1; return o; }, {}), is = (name, got, want) => check(name, same(got, want), [got, want]);
+  const heard = await page.evaluate(() => { const r = window.__audio.Sound.lab.state().stats.rec; return Object.keys(r).length; });
+  for (const w of T.FIRING) {
+    const g = T.GUNS[w], want = { ['shot_' + w]: 1, [T.shedId(w, 'stone')]: 1 }; if (g.air) want['tail_' + g.cls] = 1; if (w === 'longshot' || w === 'skylark') want.bolt = 1; if (w === 'scatter') want.pump = 1;
+    is(`shot (${w}): its own report, the yard answers${g.air ? '' : ' (not to a silenced one)'}, the case lands`, await emit('shot', shot(w), w === 'longshot' || w === 'skylark' ? 1.15 : 0.95), want);
+  }
+  check('recordings are what is played', (await st()).stats.rec.shot_monsoon === 1 && heard >= 0, '');
+  for (const w of WEAPON_IDS) is(`draw (${w})`, await emit('swap', { by: 'me', w, draw: WEAPONS[w].draw, mine: true }, WEAPONS[w].draw + 0.1), count(T.drawPlan(w, WEAPONS[w].draw).map((x) => x.id)));
+  for (const [w, left] of [['forge', 0], ['spark', 0], ['spark', 3], ['scatter', 0], ['monsoon', 0]]) {
+    await page.evaluate(([w, n]) => { window.__audio.G.self.ammo[w] = n; }, [w, left]); const D = WEAPONS[w].reload;
+    is(`reload (${w}, ${left} left): step by step`, await emit('reload', { by: 'me', w, dur: D, mine: true }, D + 0.1), count(T.reloadPlan(w, D, left).map((x) => x.id)));
+  }
+  is('a swap in the middle of a reload stops the hands', await rig.delta(() => { const { bus } = window.__audio; bus.emit('reload', { by: 'me', w: 'forge', dur: 2.4, mine: true }); bus.emit('swap', { by: 'me', w: 'spark', draw: 0.38, mine: true }); }, null, 2), count(T.drawPlan('spark', 0.38).map((x) => x.id)));
+
+  is('another player close by: the report and the yard', await emit('shot', theirs('forge', 8)), { shot_forge: 1, tail_mid: 1 });
+  is('at 35 m the dull report of its calibre joins in', await emit('shot', theirs('forge', 35)), { shot_forge: 1, far_mid: 1 });
+  is('at 70 m only that is left', await emit('shot', theirs('longshot', 70)), { far_heavy: 1 });
+  is('a silenced one does not carry', await emit('shot', theirs('hush', 60)), { shot_hush: 1 });
+  is('a round past my head: it whizzes and cracks', await emit('shot', theirs('forge', 10, { o: [10, 1.6, -0.5], d: [-1, 0, 0] })), { shot_forge: 1, tail_mid: 1, whiz: 1, snap: 1 });
+  is('a slow one only whizzes', await emit('shot', theirs('spark', 10, { o: [10, 1.6, -0.5], d: [-1, 0, 0] })), { shot_spark: 1, tail_light: 1, whiz: 1 });
+  is('a bot goes down: gear and weapon on the ground', await emit('kill', { by: 'x', to: 'b1', src: 'pulse', mine: false, me: false }), { fall: 1 });
+  is('a grenade: thrown, it lands and skips', await emit('gadget', { by: 'me', g: 'nade', from: [0, 1.5, 0], to: [4, 0, -4], dur: 0.6, mine: true }, 1.3), { throw: 1, bounce: 3 });
+  const near = await rig.delta(() => window.__audio.bus.emit('boom', { p: [1.5, 0, 1], r: 4, kind: 'nade', by: 'b1' }), null, 0.2), rings = (await st()).ring; await rig.run(2); const still = (await st()).ring;
+  check('a blast two metres away leaves the ears ringing for a moment, then it is over', near.boom === 1 && rings && !still, [near, rings, still]);
+  await rig.delta(() => window.__audio.bus.emit('boom', { p: [12, 0, 1], r: 4, kind: 'nade', by: 'b1' }), null, 0.2); check('one 12 m away does not', !(await st()).ring, '');
+
+  const go = async (space) => { await page.evaluate((x) => { const { G, setPhase } = window.__audio; G.set = { ...G.set, space: x }; G.clock.countdown = 0.2; G.phase = 'lobby'; setPhase('countdown'); setPhase('play'); }, space); await rig.run(1); await rig.quiet(); };
+  await go('room'); check('the countdown moves the sound indoors', (await st()).place === 'room', (await st()).place);
+  is('indoors: no open-air tail (the room answers), the case is dull', await emit('shot', shot('pulse'), 0.9), { shot_pulse: 1, case_floor: 1 });
+  const steps = await rig.delta(() => { window.__audio.G.players.get('b1').speed = 4; }, null, 1.8); await page.evaluate(() => { window.__audio.G.players.get('b1').speed = 0; });
+  check('indoors: boots on a floor', steps.step_in >= 2 && !steps.step, steps);
+  await go('yard');
+
+  const auto = await page.evaluate(async () => {
+    const { Sound, bus, G } = window.__audio, A = { ...Sound.lab.state().stats.by }; let most = 0, tails = 0; const E = Sound.lab.engine(), t0 = performance.now(); let n = 0;
+    const id = setInterval(() => { for (const w of ['monsoon']) bus.emit('shot', { by: 'me', w, o: [0, 1.5, 0], d: [0, 0, -1], len: 40, pellet: 0, mine: true, hit: null }); for (const [i, w] of ['cyclone', 'volt', 'forge', 'cadence', 'trident'].entries()) bus.emit('shot', { by: 'p' + i, w, o: [3 + 6 * i, 1.5, 4], d: [1, 0, 0], len: 40, pellet: 0, mine: false, hit: null });
+      const now = E.ac.currentTime; let v = 0, tl = 0; for (const s of E.strips) if (s.t1 > now && !s.fading) { v++; if (s.grp === 'tail' || s.grp === 'tail@') tl++; } most = Math.max(most, v); tails = Math.max(tails, tl); n++; }, 75);
+    await window.__audioLab.run(3); clearInterval(id); return { most, tails, n, sec: (performance.now() - t0) / 1000 };
+  });
+  check('full auto among five others: tails steal from each other, voices stay in their limits', auto.tails <= 3 && auto.most <= 24, auto); note('full auto, six weapons', `${auto.n} volleys, at most ${auto.most} voices, ${auto.tails} tails`);
+  await rig.quiet();
+  console.log('\nten rounds of each weapon through the whole mixer, offline (peak dBFS at the default volume, at full volume, rms at full):');
+  const rows = {}; for (const w of T.FIRING) rows[w] = [await page.evaluate((x) => window.__audioLab.burst(x, false), w), await page.evaluate((x) => window.__audioLab.burst(x, true), w)];
+  for (const w of T.FIRING) { const [a, b] = rows[w]; note(pad(w, 9), `${pad(a.peakDb, 6)} ${pad(b.peakDb, 6)} ${b.rmsDb}  in the soft clipper ${b.hotPct} %`); }
+  check('ten rounds of any weapon peak under -1 dBFS, at full volume too', Object.values(rows).every((r) => r.every((x) => x.nan === 0 && x.peakDb < -1)), Object.entries(rows).map(([w, r]) => [w, r[0].peakDb, r[1].peakDb]));
+  check('and hardly touch the soft clipper (under 2 % of the samples)', Object.values(rows).every((r) => r[1].hotPct < 2), Object.entries(rows).map(([w, r]) => [w, r[1].hotPct]));
+  const fight = [await page.evaluate(() => window.__audioLab.packFight(false)), await page.evaluate(() => window.__audioLab.packFight(true))];
+  check('six weapons and a grenade at once stay under -1 dBFS', fight.every((f) => f.nan === 0 && f.peakDb < -1), fight); note('six weapons and a grenade', fight.map((f) => `peak ${f.peakDb}, rms ${f.rmsDb}, clipper ${f.hotPct} %`).join(' | '));
+  check('no page errors and nothing in the console', rig.errors.length === 0 && rig.logs.length === 0, [rig.errors, rig.logs]);
   await page.close();
 }
 
@@ -636,7 +729,7 @@ async function platform(browser, srv) {
   rig = await open(browser, srv, null, broken);
   await rig.tapTitle(); await rig.tapTitle();
   const dead = await rig.page.evaluate(poke), tries = [dead.made, await made(rig, 3100), await made(rig, 3100), await made(rig, 3100)];
-  check('an AudioContext that cannot be created: silence without errors', !dead.st.unlocked && dead.st.started === 0 && rig.errors.length === 0 && rig.logs.length === 0, [rig.errors, rig.logs]);
+  check('an AudioContext that cannot be created: silence without errors', !dead.st.unlocked && dead.st.started === 0 && rig.errors.length === 0 && rig.logs.every((l) => NOT_FOUND.test(l)), [rig.errors, rig.logs]);
   check('it is tried again on gestures 3 s apart, three times in all, then left alone', same(tries, [2, 4, 6, 6]) && !(await rig.state()).unlocked, tries);
   await rig.page.close();
   rig = await open(browser, srv, null, broken);
@@ -693,7 +786,7 @@ async function platform(browser, srv) {
   check('callback-only decodeAudioData: the takes are decoded (WAV and MP3)', old.bank.hit && old.bank.hit.rec && old.bank.vo_triple && old.bank.vo_triple.rec && old.bank.mus_match && old.bank.mus_match.rec && !old.bank.broken, Object.keys(old.bank).filter((id) => old.bank[id].rec));
   check('navigator.audioSession is switched to "playback" (iOS: sound with the silent switch on)', session === 'playback', session);
   check('no StereoPanner: sounds play centred at their normal level, distance still applies', Math.abs(rel(mid.peak, 0.297)) < 0.6 && Math.abs(mid.peakL - mid.peakR) < 0.1 && Math.abs(side.peakL - side.peakR) < 0.1 && mid.peakL - side.peakL > 3, [mid.peak, mid.peakL, mid.peakR, side.peakL, side.peakR]);
-  check('no page errors on the old-WebKit page', rig.errors.length === 0 && rig.logs.filter((l) => !/decod|EncodingError/i.test(l)).length === 0, [rig.errors, rig.logs]);
+  check('no page errors on the old-WebKit page', rig.errors.length === 0 && rig.logs.filter((l) => !/decod|EncodingError/i.test(l) && !NOT_FOUND.test(l)).length === 0, [rig.errors, rig.logs]);
   await rig.page.close();
 
   rig = await open(browser, srv, null);
@@ -731,7 +824,7 @@ async function gesture(srv) {
   const browser = await chromium.launch({ args: ['--autoplay-policy=document-user-activation-required'] });
   try {
     const { page, errors } = await newPage(browser, { w: 844, h: 390, touch: true });
-    await page.route('**/audio-pack.js', (r) => r.fulfill({ status: 404, body: 'not found' }));
+    for (const f of ['audio', 'sfx']) await page.route(`**/${f}-pack.js`, (r) => r.fulfill({ status: 404, body: 'not found' }));
     const armed = new Promise((ok, fail) => { page.on('console', (m) => { if (m.text() === 'audio-gesture-armed') ok(); }); setTimeout(() => fail(new Error('the sound lab did not load')), 60000); });
     await page.addInitScript(armGesture);
     await page.goto(`${srv.url}/.tmp/audio.html`);
@@ -767,10 +860,11 @@ async function gesture(srv) {
     if (wanted('events')) await events(rig);
     group = 'page';
     const st = await rig.state();
-    if (st.unlocked) check('missing audio-pack.js: one 404 in the console, nothing else', rig.logs.length === 1 && NOT_FOUND.test(rig.logs[0]), rig.logs);
-    else check('no console errors', rig.logs.length === 0, rig.logs);
+    if (st.unlocked) check('missing audio-pack.js and sfx-pack.js: one 404 each in the console, nothing else', rig.logs.length === 2 && rig.logs.every((l) => NOT_FOUND.test(l)), rig.logs);
+    else check('no console errors', rig.logs.every((l) => NOT_FOUND.test(l)), rig.logs);
     check('no page errors', rig.errors.length === 0, rig.errors);
     if (wanted('pack')) await pack(browser, srv);
+    if (wanted('sfx')) await sfx(browser, srv);
     if (wanted('platform')) await platform(browser, srv);
     if (wanted('gesture')) await gesture(srv);
   } catch (e) { group = 'run'; check('test run completed', false, String(e && e.stack || e)); }

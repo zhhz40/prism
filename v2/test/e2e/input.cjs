@@ -327,15 +327,15 @@ async function touchSuite(r, label) {
   await r.eval(() => window.dispatchEvent(new TouchEvent('touchend', { touches: [], bubbles: true })));
   check('a pointerup that never arrives: the last finger leaving the glass releases all the same', s.fire === true && (await r.tick(2))[1].fire === false && await r.eval(() => !document.querySelector('[data-held]')), s);
   await r.down(1, zone.x, zone.y); await r.move(1, zone.x, zone.y - 80); await r.down(3, fire.x, fire.y); s = await r.now();
-  check('the next touches work as before', s.fire === true && near(s.mz, 1, 1e-9), s);
+  check('the next touches work as before: Fire, and a thumb on the glass never walks', s.fire === true && s.mx === 0 && s.mz === 0, s);
   await r.eval(() => window.__pt.mods.Input.setMode('play'));
   s = await r.now();
-  check('setMode("play") again (countdown -> play) keeps held thumbs', s.fire === true && near(s.mz, 1, 1e-9), s);
+  check('setMode("play") again (countdown -> play) keeps held thumbs', s.fire === true, s);
   await r.eval(() => { window.__ids = []; window.addEventListener('pointermove', (e) => { if (!window.__ids.includes(e.pointerId)) window.__ids.push(e.pointerId); }); });
   await r.move(3, fire.x + 2, fire.y);
   await r.eval(() => { const stage = document.getElementById('stage'); for (const id of window.__ids) { if (stage.hasPointerCapture(id)) stage.releasePointerCapture(id); } });
   await r.move(3, fire.x + 4, fire.y); await r.move(3, fire.x + 6, fire.y); s = await r.now();
-  check('lostpointercapture ends that pointer (no stuck fire)', s.fire === false && near(s.mz, 1, 1e-9), s);
+  check('lostpointercapture ends that pointer (no stuck fire)', s.fire === false, s);
   await r.lift();
   await r.down(3, fire.x, fire.y); await r.down(1, zone.x, zone.y); await r.move(1, zone.x, zone.y - 80);
   await r.eval(() => window.dispatchEvent(new Event('blur'))); s = await r.now();
@@ -405,7 +405,7 @@ async function touchSuite(r, label) {
   check('G.input holds exactly the seventeen fields of SPEC 4.5 and 14.4', (await r.eval(() => Object.keys(window.__pt.G.input).sort().join())) === Object.keys(FIELDS).concat('gadget', 'slot').sort().join());
   check('every frame publishes strict types (numbers, booleans, gadget id or null)', seen.length === 11 && seen.every((x) => Object.keys(FIELDS).every((k) => typeof x[k] === FIELDS[k] && (FIELDS[k] !== 'number' || Number.isFinite(x[k]))) && (x.gadget === null || GADGETS.includes(x.gadget)) && [null, 0, 1, 2].includes(x.slot)), seen);
   check('mx / mz never leave [-1, 1]', seen.every((x) => Math.hypot(x.mx, x.mz) <= 1 + 1e-9));
-  check('that sequence exercised every field a thumb can set (never the look)', ['mx', 'mz', 'fire', 'ads', 'reload', 'slot', 'pause', 'board', 'gadget'].every((k) => seen.some((x) => x[k])) && seen.every((x) => x.lookX === 0 && x.lookY === 0), seen);
+  check('that sequence exercised every field a thumb can set (never the look, never walking)', ['fire', 'ads', 'reload', 'slot', 'pause', 'board', 'gadget'].every((k) => seen.some((x) => x[k])) && seen.every((x) => x.mx === 0 && x.mz === 0 && x.lookX === 0 && x.lookY === 0), seen);
   const stray = await r.eval(() => ({ writes: window.__writes, keys: Object.keys(window.__pt.G).sort().join(), was: window.__demo.gKeys }));
   check('Input writes G.input and no other part of G', stray.writes.length === 0 && stray.keys === stray.was && stray.was.includes('input'), stray);
 }

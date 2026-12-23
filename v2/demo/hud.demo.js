@@ -10,7 +10,7 @@
 //           armoury round: longshot longshot2 skylark skylark2 cadence cadence2 meridian (scopes, 2 = second step) sight blade
 //           places auto100 burst · hitbody hithead hitkill · cross-<style> cross-black cross-open
 //           perks (Last Stand) · endwin endlose enddraw endteam endwave (the end moment) · stress3 stress4
-// By hand: open the page (?scene=team+lefty), drag to look, use the stick and the buttons; [ and ] change scene.
+// By hand: open the page (?scene=team+lefty), drag to look, use the buttons; [ and ] change scene.
 // test/e2e/hud.cjs drives the same page through window.__demo.
 import { G, resetSelf, resetMatch, setPhase, isFoe, gunOf } from '../src/core/state.js';
 import { bus } from '../src/core/bus.js';
@@ -67,8 +67,6 @@ const CSS = `
 #dmSheet .wide svg{width:92px;height:34.5px;margin:5.75px 0}
 #dmSheet .wide{grid-column:span 2}
 #dmPause{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);padding:14px 22px;background:var(--panel-solid);border:1px solid var(--line);border-radius:var(--r);font:900 26px var(--display);letter-spacing:.08em;pointer-events:auto}
-#dmStick{position:absolute;width:104px;height:104px;margin:-52px 0 0 -52px;border-radius:50%;box-shadow:inset 0 0 0 1.5px rgba(233,238,228,.6);background:rgba(9,12,10,.25);pointer-events:none;display:none}
-#dmStick i{position:absolute;left:50%;top:50%;width:44px;height:44px;margin:-22px 0 0 -22px;border-radius:50%;background:rgba(233,238,228,.28);box-shadow:inset 0 0 0 1.5px rgba(233,238,228,.8)}
 [hidden]{display:none!important}`;
 document.head.appendChild(el('style')).textContent = CSS;
 const bg = el('div'); bg.id = 'dmBg';
@@ -471,9 +469,7 @@ function step(spec) {
 // ---------------------------------------------------------------- hands-on: enough of a game to feel the controls
 const pauseBox = el('button', '', 'Paused — tap to resume'); pauseBox.id = 'dmPause'; pauseBox.hidden = true; dom.screens.appendChild(pauseBox);
 pauseBox.addEventListener('click', () => { ctx.Flow.pause(false); pauseBox.hidden = true; });
-const stickEl = el('div'); stickEl.id = 'dmStick'; stickEl.appendChild(el('i'));
 const ptr = new Map();
-let stickId = null, sx = 0, sy = 0;
 function act(name, down) {
   const s = G.self, w = gunOf(s);
   if (name === 'fire') { G.input.fire = down; if (down && !w.melee && !s.ammo[s.weapon]) bus.emit('dry', {}); return; }
@@ -488,30 +484,20 @@ function act(name, down) {
 }
 dom.stage.addEventListener('pointerdown', (e) => {
   if (dom.screens.contains(e.target) || state.synthetic || state.real) return;
-  const b = e.target.closest ? e.target.closest('[data-act]') : null, zone = !b && e.target.closest && e.target.closest('#stickZone');
+  const b = e.target.closest ? e.target.closest('[data-act]') : null;
   const p = View.point(e.clientX, e.clientY);
   ptr.set(e.pointerId, { act: b ? b.dataset.act : null, x: p.x, y: p.y });
   if (b) act(b.dataset.act, true);
-  else if (zone && stickId === null) {
-    stickId = e.pointerId; sx = p.x; sy = p.y;
-    if (stickEl.parentNode !== zone) zone.appendChild(stickEl);
-    const zr = zone.getBoundingClientRect(), zp = View.rot ? { x: zr.top, y: window.innerWidth - zr.right } : { x: zr.left, y: zr.top };
-    stickEl.style.left = (p.x - zp.x) + 'px'; stickEl.style.top = (p.y - zp.y) + 'px'; stickEl.style.display = 'block'; stickEl.firstChild.style.transform = '';
-  }
   try { dom.stage.setPointerCapture(e.pointerId); } catch (err) { /* synthetic pointer */ }
 });
 dom.stage.addEventListener('pointermove', (e) => {
   const q = ptr.get(e.pointerId); if (!q) return;
   const p = View.point(e.clientX, e.clientY), dx = p.x - q.x, dy = p.y - q.y; q.x = p.x; q.y = p.y;
-  if (e.pointerId === stickId) {
-    let mx = (p.x - sx) / 52, my = (p.y - sy) / 52; const len = Math.hypot(mx, my); if (len > 1) { mx /= len; my /= len; }
-    G.input.mx = mx; G.input.mz = -my; stickEl.firstChild.style.transform = 'translate(' + mx * 52 + 'px,' + my * 52 + 'px)';
-  } else if (!q.act || q.act === 'fire') { G.self.yaw = U.wrap360(G.self.yaw + dx * 0.3); G.self.pitch = U.clamp(G.self.pitch - dy * 0.2, -60, 60); }
+  if (!q.act || q.act === 'fire') { G.self.yaw = U.wrap360(G.self.yaw + dx * 0.3); G.self.pitch = U.clamp(G.self.pitch - dy * 0.2, -60, 60); }
 });
 const lift = (e) => {
   const q = ptr.get(e.pointerId); if (!q) return; ptr.delete(e.pointerId);
   if (q.act) act(q.act, false);
-  if (e.pointerId === stickId) { stickId = null; G.input.mx = G.input.mz = 0; stickEl.style.display = 'none'; }
 };
 dom.stage.addEventListener('pointerup', lift); dom.stage.addEventListener('pointercancel', lift);
 window.addEventListener('keydown', (e) => {

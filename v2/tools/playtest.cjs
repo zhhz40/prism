@@ -191,12 +191,19 @@ function installHelpers() {
 
 /** o.phone: a phone whose motion sensors answer (the fake phone of tools/artest.cjs, no GPS), so the phone is the aim
  *  on the range as on a real one and the play screen has no "Switch on motion aim" offer on it. */
+/** Open the game and wait until it is ready. quick: from then on do not ask the driver about every shader. The game asks only in a
+ *  test, never for a player, and each question makes the page stand still: with two tabs open on one machine, for many seconds.
+ *  Every scenario that does not say quick still looks for shader errors. */
+async function start(page, url, quick) {
+  await page.goto(url, { waitUntil: 'commit', timeout: 60000 });
+  await page.waitForFunction(() => window.__pt && window.__pt.ready, null, { timeout: 60000 });
+  if (quick) await page.evaluate(() => { window.__pt.mods.Engine.R.renderer.debug.checkShaderErrors = false; });
+  await page.evaluate(installHelpers);
+}
 async function open(browser, url, o = {}) {
   const p = await newPage(browser, o);
   if (o.phone) await p.ctx.addInitScript(fakePhone, { gps: false });
-  await p.page.goto(url);
-  await p.page.waitForFunction(() => window.__pt && window.__pt.ready, null, { timeout: 25000 });
-  await p.page.evaluate(installHelpers);
+  await start(p.page, url, o.quick);
   return p;
 }
 const info = (page) => page.evaluate(() => window.__t.info());
@@ -207,10 +214,22 @@ const until = (page, fn, arg, ms = 15000) => page.waitForFunction(fn, arg, { tim
 // These scenarios play on the training range (the no-camera fallback); the real-world game is tested by tools/artest.cjs.
 /** The results screen is open: it waits END_MOMENT s after the end message while the win moment plays (SPEC 13.6). */
 const results = (page, ms = 12000) => until(page, () => { const e = document.getElementById('endTitle'); return window.__pt.G.phase === 'end' && window.__pt.mods.Flow.endWait() === 0 && !!e && e.getClientRects().length > 0; }, null, ms);
-const practice = async (page, set) => { await page.evaluate((s) => window.__pt.mods.Flow.practice({ world: 'sim', ...s }), set); return until(page, () => window.__pt.G.phase === 'play', null, 20000); };
+const practice = async (page, set) => { await page.evaluate((s) => window.__pt.mods.Flow.practice({ world: 'sim', ...s }), set); return until(page, () => window.__pt.G.phase === 'play', null, 45000); };
+/** Join like a person: when nobody answers, press Join again. The local test link gives up after 3 s, and on a busy machine the
+ *  host's tab can stand still for longer than that. Each extra press is written in the notes. Any other refusal stops at once. */
+const joinMatch = async (page, code, s) => {
+  for (let n = 1; ; n++) {
+    const err = await page.evaluate(async (c) => { try { await window.__pt.mods.Flow.join(c); return ''; } catch (e) { return String(e.message); } }, code);
+    if (!err) return '';
+    s.notes.push('join, try ' + n + ': ' + err);
+    if (n === 6 || !/no match with that code/i.test(err)) return err;
+    await sleep(1500);
+  }
+};
 
+let running = null;      // the scenario at work: what it had already checked is reported too when it breaks off half way
 function scenario(name) {
-  const s = { name, ok: true, checks: [], shots: [], notes: [] };
+  const s = running = { name, ok: true, checks: [], shots: [], notes: [] };
   s.check = (what, ok, got) => { s.checks.push({ what, ok: !!ok, got }); if (!ok) s.ok = false; return !!ok; };
   s.shot = async (page, label) => { const f = path.join(SHOTS, `pt-${name}-${label}.png`); await page.screenshot({ path: f }); s.shots.push(f); };
   s.clean = (p, i) => { s.check('no page errors', !p.errors.length, p.errors.slice(0, 5)); s.check('no module errors', !i.errors.length, i.errors.slice(0, 5)); };
@@ -660,7 +679,7 @@ const SC = {
   /** Two players in one match. local = BroadcastChannel in one browser context; otherwise the real relay over the network. */
   async mp(browser, base, net) {
     const s = scenario(net ? 'mpnet' : 'mp'), q = net ? '' : '&local=1';
-    const a = await open(browser, base + q, { w: 844, h: 390, touch: true });
+    const a = await open(browser, base + q, { w: 844, h: 390, touch: true, quick: true });
     await a.page.evaluate(() => { const g = window.__pt.G; g.profile.name = 'ALPHA'; });
     let code = null, err = null;
     try { code = await a.page.evaluate(() => window.__pt.mods.Flow.host({ mode: 'ffa', world: 'sim', mins: 3 })); } catch (e) { err = e.message; }
@@ -671,11 +690,11 @@ const SC = {
     s.check('lobby shows the code', await a.page.evaluate((c) => { const e = document.getElementById('lobbyCode'); return !!e && e.textContent.replace(/\s/g, '').includes(c); }, code), code);
     // The guest: same context for the local transport (BroadcastChannel), its own context for the real network.
     let b;
-    if (net) b = await open(browser, base + q, { w: 844, h: 390, touch: true });
-    else { const page = await a.ctx.newPage(); const errors = [], logs = []; page.on('pageerror', (e) => errors.push(String(e.message || e))); await page.addInitScript(() => { try { window.localStorage.removeItem('prismtag2:profile'); } catch (e) { /* none */ } }); await page.goto(base + q); await page.waitForFunction(() => window.__pt && window.__pt.ready, null, { timeout: 25000 }); await page.evaluate(installHelpers); b = { page, ctx: null, errors, logs }; }
+    if (net) b = await open(browser, base + q, { w: 844, h: 390, touch: true, quick: true });
+    else { const page = await a.ctx.newPage(); const errors = [], logs = []; page.on('pageerror', (e) => errors.push(String(e.message || e))); await page.addInitScript(() => { try { window.localStorage.removeItem('prismtag2:profile'); } catch (e) { /* none */ } }); await start(page, base + q, true); b = { page, ctx: null, errors, logs }; }
     await b.page.evaluate(() => { window.__pt.G.profile.name = 'BRAVO'; });
     let jerr = null;
-    try { await b.page.evaluate((c) => window.__pt.mods.Flow.join(c), code); } catch (e) { jerr = e.message; }
+    jerr = (await joinMatch(b.page, code, s)) || jerr;
     s.check('guest joins by code', !jerr, jerr);
     const both = await until(a.page, () => window.__pt.G.lobby.players.length === 2, null, 30000);
     s.check('host sees two players in the lobby', both, await a.page.evaluate(() => window.__pt.G.lobby.players.map((x) => x.name)));
@@ -724,7 +743,7 @@ const SC = {
    *  with nothing: the match ends on the guest's phone, with results and pay. */
   async gone(browser, base) {
     const s = scenario('gone'), q = '&local=1', KEY = 'prismtag2:profile';
-    const a = await open(browser, base + q, { w: 844, h: 390, touch: true });
+    const a = await open(browser, base + q, { w: 844, h: 390, touch: true, quick: true });
     await a.page.evaluate(() => { window.__pt.G.profile.name = 'ALPHA'; });
     let code = null, err = null;
     try { code = await a.page.evaluate(() => window.__pt.mods.Flow.host({ mode: 'team', world: 'sim', mins: 5, lives: 0 })); } catch (e) { err = e.message; }
@@ -732,9 +751,9 @@ const SC = {
     if (!code) { await a.ctx.close(); return s; }
     const page = await a.ctx.newPage(), errors = [];
     page.on('pageerror', (e) => errors.push(String(e.message || e)));
-    await page.goto(base + q); await page.waitForFunction(() => window.__pt && window.__pt.ready, null, { timeout: 25000 }); await page.evaluate(installHelpers);
+    await start(page, base + q, true);
     await page.evaluate(() => { window.__pt.G.profile.name = 'BRAVO'; });
-    await page.evaluate((c) => window.__pt.mods.Flow.join(c), code);
+    await joinMatch(page, code, s);
     await until(a.page, () => window.__pt.G.lobby.players.length === 2 && window.__pt.G.lobby.canStart, null, 30000);
     await a.page.evaluate(() => window.__pt.mods.Flow.start());
     const play = await until(a.page, () => window.__pt.G.phase === 'play', null, 20000) && await until(page, () => window.__pt.G.phase === 'play', null, 20000);
@@ -780,7 +799,7 @@ const SC = {
     const econ = await load('src/core/economy.js'), K = await load('src/core/const.js');
     const fmt = (n) => Math.round(n).toLocaleString('en-US');
     const p = await newPage(browser, { w: 844, h: 390, touch: true }), page = p.page;
-    const boot = async (pg, q = '') => { await pg.goto(base + '&seed=5' + q, { waitUntil: 'commit', timeout: 60000 }); await pg.waitForFunction(() => window.__pt && window.__pt.ready, null, { timeout: 25000 }); await pg.evaluate(installHelpers); await sleep(500); };
+    const boot = async (pg, q = '') => { await start(pg, base + '&seed=5' + q, q.includes('local')); await sleep(500); };
     const prof = (pg = page) => pg.evaluate(() => JSON.parse(JSON.stringify(window.__pt.G.profile)));
     const text = (sel, pg = page) => pg.evaluate((q) => { const e = document.querySelector(q); return e ? e.textContent.replace(/\s+/g, ' ').trim() : null; }, sel);
     const has = (sel, pg = page) => pg.evaluate((q) => { const e = document.querySelector(q); return !!e && !e.hidden && e.getClientRects().length > 0; }, sel);
@@ -810,6 +829,8 @@ const SC = {
     };
     const openShop = async (tab) => { if (!(await has('#shopTabs'))) await tap('#btnShop'); if (tab) await tap('#shopTab-' + tab); };
     const closeShop = async () => { if (await has('#shopTabs')) await tap('.sc-m-shop .sc-x'); };
+    /** A weapon has a page of its own: its family, then its card (SPEC 14.9). */
+    const openGun = async (id) => { if (await has('#shopBack')) await tap('#shopBack'); await tap('#shopFams [data-v="' + K.WEAPONS[id].fam + '"]'); return tap('#shopItem-b-' + id); };
     const buyHere = async (id) => { const sel = '#shopItem-' + id.replace(/:/g, '-') + ' .sh-act'; return (await tap(sel)) && (await has('#shopBuy')) && (await tap('#shopBuy')); };
     const endMatch = async (pg = page) => { await pg.evaluate(() => { const H = window.__pt.mods.Host.H; H.endsAt = H.now + 1.5; }); return (await until(pg, () => window.__pt.G.phase === 'end', null, 30000)) && (await results(pg)); };
     const home = async () => { await page.evaluate(() => window.__pt.mods.Flow.leave()); await until(page, () => window.__pt.G.phase === 'home', null, 8000); await sleep(400); };
@@ -865,10 +886,11 @@ const SC = {
     s.check('the shop opens from the home screen with its five tabs', tabs.join() === 'blasters,finishes,beams,boosts,cash' && (await text('#shopCash')) === fmt(p2.cash), [tabs, await text('#shopCash')]);
     await s.shot(page, 'shop-blasters');
     s.check('test premise: the player is below level 4 after one short match', level(p2) < 4, level(p2));
-    const lockL = await text('#shopItem-b-longshot .sh-act');
-    await poke('#shopItem-b-longshot .sh-act');
+    await openGun('longshot');
+    const lockL = await text('#shopBuyGun');
+    await poke('#shopBuyGun');
     const noteL = await text('.sh-note'), p3 = await prof();
-    s.check('a level-locked blaster says the level and cannot be bought', lockL === 'Level 4' && /opens at level 4/.test(noteL || '') && !(await has('#shopBuy')) && !p3.own['b:longshot'] && p3.cash === p2.cash, [lockL, noteL]);
+    s.check('a level-locked weapon says the level and cannot be bought', lockL === 'Level 4' && /opens at level 4/.test(noteL || '') && !(await has('#shopBuy')) && !p3.own['b:longshot'] && p3.cash === p2.cash, [lockL, noteL]);
     await s.shot(page, 'shop-locked-level');
     await tap('#shopTab-finishes');
     const short = econ.item('f:prism').price - p2.cash, lockC = await text('#shopItem-f-prism .sh-act');
@@ -898,11 +920,10 @@ const SC = {
 
     // the Volt: level 2 and 1,200 cash; bought, put in slot 1, and the next match starts with it
     await tap('#shopTab-blasters');
-    const boughtVolt = await buyHere('b:volt'), p6 = await prof();
+    const boughtVolt = (await openGun('volt')) && (await tap('#shopBuyGun')) && (await has('#shopBuy')) && (await tap('#shopBuy')), p6 = await prof();
     s.check('at level 3 the Volt is bought for 1,200', boughtVolt && p6.own['b:volt'] === true && p6.cash === p5.cash - econ.item('b:volt').price, [boughtVolt, p6.cash]);
-    await tap('#shopItem-b-volt .sh-act');
     await s.shot(page, 'shop-slot');
-    await tap('#shopSlot1');
+    await tap('#shopEquip1');
     const p6b = await prof();
     s.check('the Volt goes into slot 1', p6b.slots.join() === 'volt,scatter', p6b.slots);
     await closeShop();
@@ -915,24 +936,27 @@ const SC = {
 
     // Mk II: the card shows the new numbers
     await openShop('blasters');
-    const stats = () => page.evaluate(() => [...document.querySelectorAll('#shopItem-b-volt .sc-bar-v')].map((e) => e.textContent.trim()));
-    const st1 = await stats(), name1 = await text('#shopItem-b-volt .sh-card-n');
+    const stats = () => page.evaluate(() => [...document.querySelectorAll('.sh-fact-2 b')].map((e) => e.textContent.trim()));         // magazine, reload
+    await openGun('volt');
+    const st1 = await stats(), name1 = (await text('#shopGun') || '').trim();
     await tap('#shopItem-m-volt-2 .sh-act');
     const askUp = await text('#shopSheetTitle');
     await tap('#shopBuy');
-    const p7 = await prof(), st2 = await stats(), name2 = await text('#shopItem-b-volt .sh-card-n'), g1 = K.gunAt('volt', 1), g2 = K.gunAt('volt', 2);
+    const p7 = await prof(), st2 = await stats(), name2 = (await text('#shopGun') || '').trim(), g1 = K.gunAt('volt', 1), g2 = K.gunAt('volt', 2);
     s.check('the Mk II upgrade is bought for 2,500', /^Upgrade to Volt Mk II for 2,500\?$/.test(askUp || '') && p7.marks.volt === 2 && p7.cash === p6.cash - K.MARKS[2].price, [askUp, p7.marks, p7.cash]);
-    s.check('the card shows the Mk II name and numbers', name1 === 'Volt Mk I' && name2 === 'Volt Mk II' && st1[2] === String(g1.mag) && st2[2] === String(g2.mag) && st1[3] === g1.reload + ' s' && st2[3] === g2.reload + ' s' && st1[0] !== st2[0] && g2.mag > g1.mag && g2.dmg > g1.dmg, [name1, st1, name2, st2]);
+    s.check('the page shows the Mk II name and numbers', name1 === 'Volt' && name2 === 'Volt Mk II' && st1[0] === String(g1.mag) && st2[0] === String(g2.mag) && st1[1] === g1.reload + ' s' && st2[1] === g2.reload + ' s' && g2.mag > g1.mag && g2.dmg > g1.dmg, [name1, st1, name2, st2]);
     await s.shot(page, 'shop-upgraded');
 
     // a boost: bought three times (asks only the first time), switched on, used up once per match that starts
     await tap('#shopTab-boosts');
-    const b1 = await buyHere('x:armor');
+    const b1 = await buyHere('x:armor'), first = (await prof()).use.join();
+    s.check('the first boost bought is on for the next match, without another tap', b1 && first === 'armor', first);
     await tap('#shopItem-x-armor .sh-act'); const askAgain = await has('#shopBuy');
     await tap('#shopItem-x-armor .sh-act');
-    await tap('#shopUse-armor');
+    await tap('#shopUse-armor'); const off = (await prof()).use.join(); await tap('#shopUse-armor');
+    s.check('its switch turns it off, and on again', off === '' && (await prof()).use.join() === 'armor', [off, (await prof()).use]);
     const p8 = await prof(), hello2 = await page.evaluate(() => window.__pt.mods.Client.hello());
-    s.check('three Armor boosts are bought and one is switched on', b1 && !askAgain && p8.boosts.armor === 3 && p8.use.join() === 'armor' && p8.cash === p7.cash - 3 * K.BOOSTS.armor.price && hello2.use.join() === 'armor' && hello2.mk.join() === '2,1', [p8.boosts, p8.use, p8.cash, hello2]);
+    s.check('three Armor boosts are bought and Armor is switched on', b1 && !askAgain && p8.boosts.armor === 3 && p8.use.join() === 'armor' && p8.cash === p7.cash - 3 * K.BOOSTS.armor.price && hello2.use.join() === 'armor' && hello2.mk.join() === '2,1', [p8.boosts, p8.use, p8.cash, hello2]);
     await s.shot(page, 'shop-boosts');
     await closeShop();
     s.check('practice starts with the boost', await practice(page, { mode: 'ffa', botCount: 1, botLevel: 1, mins: 3 }), (await info(page)).phase);
@@ -1000,7 +1024,7 @@ const SC = {
     await guest.addInitScript((k) => { try { window.localStorage.removeItem(k); } catch (e) { /* none */ } }, KEY);   // the guest is somebody else: a new profile
     await boot(guest, '&local=1');
     await guest.evaluate(() => { window.__pt.G.profile.name = 'BRAVO'; });
-    try { await guest.evaluate((c) => window.__pt.mods.Flow.join(c), lobby); } catch (e) { s.notes.push('join: ' + e.message); }
+    await joinMatch(guest, lobby, s);
     s.check('the guest joins', await until(page, () => window.__pt.G.lobby.players.length === 2, null, 30000) && await until(guest, () => window.__pt.G.phase === 'lobby' && window.__pt.G.lobby.players.length === 2, null, 15000), null);
     await page.bringToFront(); await sleep(500);
     const row = await guest.evaluate(() => { const r = window.__pt.G.lobby.players.find((q) => q.host); return r ? { skin: r.skin, mk: r.mk, level: r.level } : null; });
@@ -1015,6 +1039,7 @@ const SC = {
       await sleep(3200);                                            // spawn protection ends
       return page.evaluate(async (id) => {
         const pt = window.__pt, G = pt.G, rec = pt.mods.Host.H.players.get(id), hits = [], on = (e) => { if (e.mine && e.to === id) hits.push(e.zone); };
+        if (!rec) return { n: 0, gone: 'the host no longer has the guest', players: [...pt.mods.Host.H.players.keys()], phase: G.phase, net: G.net.status, sh0: -1, zones: '', per: 0 };
         const hp0 = rec.hp, sh0 = rec.shield, off = pt.bus.on('damage', on);
         for (let i = 0; i < 4 && rec.alive; i++) { const v = G.players.get(id); window.__t.aimAt(v.rx, 1.25, v.rz); pt.mods.Client.fire(); await new Promise((r) => setTimeout(r, 260)); }
         await new Promise((r) => setTimeout(r, 500));
@@ -1143,7 +1168,7 @@ const SC = {
     const s = scenario('tryout'), p = await open(browser, base + '&seed=5', { w: 844, h: 390, touch: true, phone: true }), page = p.page;
     const mine = () => page.evaluate(() => { const q = window.__pt.G.profile; return JSON.stringify([q.xp, q.cash, q.own, q.slots, q.boosts, q.stats, q.tasks, q.log]); });
     const before = await mine();
-    s.check('a blaster nobody owns can be tried', await page.evaluate(() => window.__pt.mods.Client.tryOut('trident')) === true && await until(page, () => window.__pt.G.phase === 'play', null, 20000), (await info(page)).phase);
+    s.check('a blaster nobody owns can be tried', await page.evaluate(() => window.__pt.mods.Client.tryOut('trident')) === true && await until(page, () => window.__pt.G.phase === 'play', null, 45000), (await info(page)).phase);
     const st = await page.evaluate(() => { const G = window.__pt.G; return { id: G.tryOut, slots: G.self.slots, w: G.self.weapon, bots: [...G.players.values()].filter((q) => q.bot).map((q) => q.bot), world: G.world }; });
     s.check('it is in my hand on the range, with three Rookies', st.id === 'trident' && st.w === 'trident' && st.slots.join() === 'trident,spark' && st.bots.join() === '1,1,1' && st.world === 'sim', st);
     await sleep(900);
@@ -1220,7 +1245,7 @@ const SC = {
     await p.ctx.close();
 
     // ---- run 2: two players and a drone; the friend tags me out and the round goes on
-    const a = await open(browser, base + '&local=1&seed=6', { w: 844, h: 390, touch: true, phone: true });
+    const a = await open(browser, base + '&local=1&seed=6', { w: 844, h: 390, touch: true, phone: true, quick: true });
     await a.page.evaluate(() => { window.__pt.G.profile.name = 'ALPHA'; });
     let code = null;
     try { code = await a.page.evaluate(() => window.__pt.mods.Flow.host({ mode: 'ffa', world: 'sim', mins: 3, lives: 1 })); } catch (e) { s.notes.push('host: ' + e.message); }
@@ -1229,9 +1254,9 @@ const SC = {
     const me = await a.ctx.newPage(), merr = [];
     me.on('pageerror', (e) => merr.push(String(e.message || e)));
     await me.addInitScript(() => { try { window.localStorage.removeItem('prismtag2:profile'); } catch (e) { /* none */ } });
-    await me.goto(base + '&local=1'); await me.waitForFunction(() => window.__pt && window.__pt.ready, null, { timeout: 25000 }); await me.evaluate(installHelpers);
+    await start(me, base + '&local=1', true);
     await me.evaluate(() => { window.__pt.G.profile.name = 'BRAVO'; });
-    try { await me.evaluate((c) => window.__pt.mods.Flow.join(c), code); } catch (e) { s.notes.push('join: ' + e.message); }
+    await joinMatch(me, code, s);
     s.check('I join', await until(a.page, () => window.__pt.G.lobby.players.length === 2, null, 30000) && await until(me, () => window.__pt.G.phase === 'lobby', null, 15000), null);
     const droneId = await a.page.evaluate(() => window.__pt.mods.Flow.addBot(1) || window.__pt.mods.Host.H && [...window.__pt.mods.Host.H.players.values()].filter((q) => q.bot).map((q) => q.id)[0]);
     await sleep(600);
@@ -1466,7 +1491,10 @@ const SC = {
       else if (name === 'mpnet') r = await SC.mp(browser, base, true);
       else if (SC[name]) r = await SC[name](browser, base);
       else r = { name, ok: false, checks: [{ what: 'known scenario', ok: false, got: name }], shots: [], notes: [] };
-    } catch (e) { r = { name, ok: false, checks: [{ what: 'scenario ran to the end', ok: false, got: String(e && e.message || e).split('\n')[0] }], shots: [], notes: [] }; }
+    } catch (e) {
+      r = running && running.name === name ? running : { name, checks: [], shots: [], notes: [] };
+      r.ok = false; r.checks.push({ what: 'scenario ran to the end', ok: false, got: String(e && e.message || e).split('\n')[0] });
+    }
     r.secs = Math.round((Date.now() - t0) / 1000); delete r.check; delete r.shot; delete r.clean;
     out.push(r);
     const bad = r.checks.filter((c) => !c.ok);

@@ -50,7 +50,7 @@ G.worker = async (b, site) => {
   await page.goto(site.url); check('the worker comes up after the page has settled', await until(page, () => navigator.serviceWorker.controller, null, 20000));
   const kept = () => page.evaluate(async () => { const out = {}; for (const n of await caches.keys()) out[n] = (await (await caches.open(n)).keys()).map((r) => r.url); return out; });
   const k = await kept(), own = Object.keys(k).find((n) => n !== 'prism-libs-1' && n !== 'prism-packs');
-  check('kept: the game\'s own files, and libraries by name, nothing else', k[own].length === 10 && k[own].every((u) => u.startsWith(site.url)) && (k['prism-libs-1'] || []).every((u) => /^https:\/\/(cdnjs\.cloudflare|fonts\.g|cdn\.jsdelivr|storage\.googleapis)/.test(u)), k);
+  check('kept: the game\'s own files, and libraries by name, nothing else', k[own].length === 6 + fs.readdirSync(DIST).filter((f) => /^(audio|sfx|stage|trooper|pics)-pack\.js$/.test(f)).length && k[own].every((u) => u.startsWith(site.url)) && (k['prism-libs-1'] || []).every((u) => /^https:\/\/(cdnjs\.cloudflare|fonts\.g|cdn\.jsdelivr|storage\.googleapis)/.test(u)), k);
   const packs = (k['prism-packs'] || []).map((u) => /gun-(\w+)\.js\?sum=/.exec(u)).map((m) => m && m[1]).sort();
   check('kept: the weapons a new player carries, not all of them', packs.includes('hands') && packs.includes('pulse') && packs.length <= 4 && packs.every(Boolean), packs);
   // a new version is on the site although the browser may keep the old page for ten minutes
