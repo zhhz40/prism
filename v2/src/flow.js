@@ -9,7 +9,7 @@ let endFrom = -1;                      // G.now when a match I was in ended (-1 
 
 /** On a phone the phone itself is the aim, in both worlds: switch its motion sensors on. Asked once per session, from
  *  the tap that starts or joins a game where there is one (an iPhone answers only inside a tap). Never waited for:
- *  until the sensors answer, and where they never do, a drag on the glass aims. */
+ *  where the sensors have not answered, the play screen offers one tap that asks again (a finger never aims). */
 function wantAim() {
   if (aimAsked || (G.pose && G.pose.ok) || !Flow.motionAim()) return;
   aimAsked = true;
@@ -62,7 +62,7 @@ export const Flow = {
   },
 
   /** True on a phone or tablet whose motion sensors this page may read: there you aim by moving the phone, in both
-   *  worlds, and a drag on the glass does not aim. */
+   *  worlds. (A drag on the glass never aims, here or anywhere.) */
   motionAim() {
     try {
       const s = M.Sensors.support();

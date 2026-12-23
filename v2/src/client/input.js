@@ -1,13 +1,12 @@
 // Player input (SPEC 6.5): touch, mouse, keyboard, gamepad and the phone's own motion -> G.input (SPEC 4.5).
-// On a phone you aim by moving the phone, in both worlds. A drag on the glass aims only while the phone's motion is
-// not live (a viewer that blocks the sensors, a device without them), so the game is never left without an aim.
+// On a phone you aim by moving the phone, in both worlds, and by nothing else: a finger on the glass never turns the
+// view (the owner's rule: no swipe-to-aim), also before the phone's motion is live. The mouse and the pad aim a desktop.
 // Event handlers only collect. update() publishes once per frame and then clears the one-frame buffers, so Client
 // sees every pulse and every look delta for exactly one frame. Positions and deltas go through View, so a stage
 // rotated by the landscape lock plays exactly like an upright one.
 import { GADGETS, GADGET_IDS, SIMPLE_GADGET } from '../core/const.js';
 import { clamp, angDiff } from '../core/util.js';
 
-const TOUCH_DEG = 0.20;    // look-drag: degrees per stage px
 const MOUSE_DEG = 0.08;    // pointer-locked mouse: degrees per count
 const DRAG_DEG = 0.14;     // hold-drag mouse look (pointer lock refused): degrees per px
 const STICK_R = 52;        // px of thumb travel from the stick centre to full speed
@@ -15,7 +14,7 @@ const STICK_MIN = 28;      // ...and the least it shrinks to when the thumb land
 const STICK_EDGE = 6;      // px along a screen edge that the pad of a thumb cannot reach
 const STICK_DEAD = 0.12;
 const STICK_CURVE = 1.4;   // above 1: finer control around the centre
-const ADS_SLOP = 10;       // px a thumb may roll on the ADS button before it starts to aim
+const ADS_SLOP = 10;       // px the mouse may move on the ADS button before it starts to drag the view
 const ADS_TAP = 0.22;      // s: a shorter press on Scope is a tap (it switches the scope); a longer one holds it up until the thumb lifts
 const WHEEL_GAP = 160;     // ms without wheel events that separates two swap gestures
 const GHOST_MS = 800;      // mouse events this soon after a touch are the browser echoing the tap
@@ -85,7 +84,7 @@ function tap(act) {
 /** A pointer (finger, or the mouse on a HUD control) lands on a [data-act] element other than pause. */
 function press(p, el) {
   const act = el.dataset.act;
-  p.el = el; p.look = act === 'fire';
+  p.el = el; p.drag = p.mouse && act === 'fire';   // the mouse held on Fire drags the view; a thumb only fires
   p.role = act === 'fire' || act === 'ads' || act === 'board' ? act : 'tap';
   if (act === 'fire') pend.fire = true;         // latched for one frame, so a tap shorter than a frame still fires
   else if (act === 'ads') { p.t0 = clock; p.was = adsToggle; }   // the scope is up while the thumb is down; lifting it decides what stays (endPointer)
@@ -94,8 +93,9 @@ function press(p, el) {
 }
 
 // ---------- pointers (touch and pen) ----------
-const newPointer = (x, y, deg, finger) => ({ role: 'look', look: true, finger, el: null, x, y, sx: x, sy: y, deg });
-/** The phone itself aims while its motion is live; then a finger on the glass never does. */
+/** A finger or pen on the glass, or the mouse on a HUD control (`mouse`). Only the mouse can ever drag the view. */
+const newPointer = (x, y, finger, mouse) => ({ role: 'rest', drag: false, mouse: !!mouse, finger, el: null, x, y, sx: x, sy: y });
+/** The phone's motion is live: it is the aim, and its flick reloads. */
 const motionAim = () => { const p = G && G.pose; return !!(p && p.ok); };
 function addLook(dx, dy, deg) { const d = View.delta(dx, dy); pend.lookX += d.x * deg; pend.lookY -= d.y * deg; }
 function recount() {
@@ -114,7 +114,7 @@ function onPointerDown(e) {
   e.preventDefault();
   if (locked) unlock();                         // a thumb on the glass: give the screen back to the touch controls
   endPointer(e.pointerId);
-  const p = newPointer(e.clientX, e.clientY, TOUCH_DEG, e.pointerType === 'touch');
+  const p = newPointer(e.clientX, e.clientY, e.pointerType === 'touch', false);
   pointers.set(e.pointerId, p);
   // Capture on the stage: the HUD may redraw the element under the thumb without costing us the touch.
   try { dom.stage.setPointerCapture(e.pointerId); } catch (err) { /* synthetic pointer: its events still bubble to us */ }
@@ -127,8 +127,9 @@ function movePointer(p, cx, cy) {
   const dx = cx - p.x, dy = cy - p.y;
   p.x = cx; p.y = cy;
   if (p.role === 'stick') moveStick(cx, cy);
-  else if (p.look) { if (!motionAim()) addLook(dx, dy, p.deg); }
-  else if (p.role === 'ads' && Math.hypot(cx - p.sx, cy - p.sy) >= ADS_SLOP) p.look = true;   // a deliberate drag aims; a tap never nudges
+  else if (!p.mouse) return;                    // a finger never aims: on a phone the phone itself is the aim (SPEC 6.5)
+  else if (p.drag) addLook(dx, dy, DRAG_DEG);
+  else if (p.role === 'ads' && Math.hypot(cx - p.sx, cy - p.sy) >= ADS_SLOP) p.drag = true;   // a deliberate drag aims; a click never nudges
 }
 function endPointer(id) {
   const p = pointers.get(id);
@@ -162,7 +163,7 @@ function onAnyPointer(e) {
 // ---------- floating move stick ----------
 function startStick(p, id, zone) {
   const o = View.point(p.x, p.y);
-  p.role = 'stick'; p.look = false;
+  p.role = 'stick';
   stick.id = id; stick.ox = p.x; stick.oy = p.y; stick.x = stick.y = stick.kx = stick.ky = 0; stick.full = false;
   // Against an edge a full-size stick could never be pushed that way: fit this one to the room the thumb has.
   stick.r = clamp(Math.min(o.x, o.y, View.w - o.x, View.h - o.y) - STICK_EDGE, STICK_MIN, STICK_R);
@@ -235,7 +236,7 @@ function onMouseDown(e) {
 }
 function pressWithMouse(el) {
   endPointer(MOUSE);
-  const p = newPointer(mouse.x, mouse.y, DRAG_DEG, false);
+  const p = newPointer(mouse.x, mouse.y, false, true);
   pointers.set(MOUSE, p);
   press(p, el);
   recount();

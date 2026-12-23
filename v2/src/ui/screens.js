@@ -1485,19 +1485,23 @@ function netToast() {
   sticky('net', S.net === 'reconnecting' && G.role === 'guest' && S.screen !== 'lobby' ? 'Reconnecting…' : null, 'warn');
 }
 // ---------------------------------------------------------------- motion aim: one tap on the play screen when the sensors are still off
-/** On a phone the phone itself is the aim. A match can open without a tap on this phone (a friend started it), and an
- *  iPhone only answers the motion question inside a tap: so the play screen offers that tap. Until it is taken (or
- *  where the sensors cannot work at all) a drag on the glass still aims, so nobody is left without an aim. */
+/** On a phone the phone itself is the aim, and the only one: a finger on the glass never aims (SPEC 6.5). A match can
+ *  open without a tap on this phone (a friend started it), and an iPhone only answers the motion question inside a
+ *  tap: so the play screen offers that tap, in both worlds, and keeps offering it until the phone's motion is live. */
 function syncAimAsk(now) {
   // 2.2 s: Flow asked the sensors when the match opened, and they get 1.5 s to send a first reading
   // not while I am down: there is nothing to aim, and the respawn / out card stands where the offer would
-  const base = inMatch(G.phase) && !G.paused && !S.aimOff && !S.modal && now - S.matchAt > 2.2 && now > S.aimHold && !(G.self && G.self.alive === false), p = G.pose || {};
-  // A real-world match with friends that this phone entered without its lobby (joined by code while it ran, came
-  // back after a reload or a lost connection): the camera and the position were never asked for. One tap asks.
-  const real = base && G.world === 'ar' && G.role !== 'solo';
-  let want = base && G.world === 'sim' && !p.ok, ar = false;
-  if (want) { S.supAt = -9; want = motionAimHere(); }                  // ask the sensors afresh: a device that turned out to have none is not offered this
-  if (real) { S.supAt = -9; const sup = support(); ar = want = !!sup.secure && ((sup.camera && !p.camera) || (sup.motion && !p.ok)); }
+  const base = inMatch(G.phase) && !G.paused && !S.modal && now - S.matchAt > 2.2 && now > S.aimHold && !(G.self && G.self.alive === false), p = G.pose || {};
+  let want = false, ar = false;
+  if (base) {
+    S.supAt = -9;                                                      // ask the sensors afresh: a device that turned out to have none is not offered this
+    const sup = support(), aim = !p.ok && motionAimHere();             // no motion, no aim: this offer is never withdrawn
+    // A real-world match with friends that this phone entered without its lobby (joined by code while it ran, came
+    // back after a reload or a lost connection): the camera and the position were never asked for. One tap asks
+    // for everything; refused once, that question is not put again (S.aimOff).
+    ar = G.world === 'ar' && G.role !== 'solo' && !S.aimOff && !!sup.secure && ((sup.camera && !p.camera) || (sup.motion && !p.ok));
+    want = ar || aim;
+  }
   if (!want) { if (S.aimAsk && !S.aimAsk.hidden) S.aimAsk.hidden = true; return; }
   if (!S.aimAsk) {
     const b = button('Switch on motion aim', { id: 'btnAimAsk', cls: 'sc-primary', k: 'aimask', on: () => (S.aimAsk.ar ? safetyFirst(askAim) : askAim()) });
@@ -1529,8 +1533,7 @@ async function askAim() {
     return;
   }
   if (res && res.motion) { toast('Motion aim is on. Move your phone to aim.', 'good'); return; }
-  S.aimOff = true;                                                     // asked and refused: do not nag for the rest of this visit
-  toast((why || 'The motion sensors could not be switched on.') + ' Until then, drag on the screen to aim.', 'warn');
+  toast(why || 'The motion sensors could not be switched on. Allow motion for this site, then tap again.', 'warn');   // the offer stays: there is no other aim
 }
 
 /** Seconds the results still have to wait: the win or lose moment plays over the live view first (Flow times it). */

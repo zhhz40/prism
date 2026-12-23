@@ -647,7 +647,7 @@ async function withInput(browser, base) {
   const yaw1 = await ev(() => window.__demo.G.self.yaw);
   await touch('touchEnd', []); await frames(page, 2);
   const fireOff = await ev(() => window.__demo.G.input.fire);
-  check(g, 'fire: held while the thumb is down, dragging it aims', r.fire === true && r.held && r.core === 'rgb(255, 107, 26)' && yaw1 !== yaw0 && fireOff === false, JSON.stringify(r) + ' yaw ' + yaw0.toFixed(1) + ' -> ' + yaw1.toFixed(1));
+  check(g, 'fire: held while the thumb is down; a thumb sliding on it never aims', r.fire === true && r.held && r.core === 'rgb(255, 107, 26)' && yaw1 === yaw0 && fireOff === false, JSON.stringify(r) + ' yaw ' + yaw0.toFixed(1) + ' -> ' + yaw1.toFixed(1));
 
   await sleep(1900);                               // the reload from the first check finishes
   c = await centre('#hudAmmo'); const gun0 = await ev(() => window.__demo.G.self.weapon); n0 = await ev(() => window.__demo.taps.length);

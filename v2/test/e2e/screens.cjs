@@ -1523,6 +1523,32 @@ async function reviewSuite(browser, srv) {
   await sleep(400); await t.frames();
   check('a refusal is said in the phone\'s own words, and the offer does not nag again', (await ask()) === null && (await t.ev(() => window.__demo.G.pose.camera)) === false, await ask());
   await t.ev(() => { window.__demo.demo.arResult = null; });
+
+  // a phone whose motion is off has no aim at all (a finger never aims, SPEC 6.5): the play screen offers the tap in
+  // both worlds, solo too, and the offer stays until it works (the refusal above, of camera and location, does not end it)
+  const REFUSED = 'Motion sensor access was refused. On iPhone: Settings > Safari > Motion & Orientation Access, then reload.';
+  await bare('solo', 'ar');
+  await t.ev((why) => { const D = window.__demo; D.G.pose.camera = true; D.demo.aimResult = { camera: false, motion: false, gps: false, errors: [why] }; }, REFUSED);
+  await t.until(() => { const b = document.getElementById('btnAimAsk'); return !!b && b.offsetParent !== null; }, null, 4000);
+  check('solo in the real world with the motion sensors off: the play screen offers "Switch on motion aim"', (await ask()) === 'Switch on motion aim | Move your phone to aim.', await ask());
+  await t.clearCalls();
+  await p.click('#btnAimAsk');
+  await t.until(() => [...document.querySelectorAll('#toasts .sc-toast')].some((x) => /Motion sensor access was refused/.test(x.textContent)));
+  await sleep(400); await t.frames();
+  const said = await t.ev(() => [...document.querySelectorAll('#toasts .sc-toast')].map((x) => x.textContent).join(' | '));
+  check('refused: said in the phone\'s own words, with no word of dragging to aim, and the offer stays (the phone is the only aim)', (await ask()) === 'Switch on motion aim | Move your phone to aim.' && !/drag/i.test(said) && same((await t.calls('prepAR')).map((c) => c.args[0]), [{ motion: true }]), [await ask(), said, await t.calls('prepAR')]);
+  await t.ev(() => { window.__demo.demo.aimResult = null; });
+  await p.click('#btnAimAsk');
+  await t.until(() => window.__demo.G.pose.ok === true, null, 4000); await t.frames(6);
+  check('...and the next tap that works switches the aim on and takes the offer away', (await ask()) === null, await ask());
+  await bare('solo', 'sim');
+  await t.ev((why) => { window.__demo.demo.aimResult = { camera: false, motion: false, gps: false, errors: [why] }; }, REFUSED);
+  await t.until(() => { const b = document.getElementById('btnAimAsk'); return !!b && b.offsetParent !== null; }, null, 4000);
+  await p.click('#btnAimAsk');
+  await t.until(() => [...document.querySelectorAll('#toasts .sc-toast')].some((x) => /Motion sensor access was refused/.test(x.textContent)));
+  await sleep(400); await t.frames();
+  check('on the range the same: after a refusal the offer is still there', (await ask()) === 'Switch on motion aim | Move your phone to aim.', await ask());
+  await t.ev(() => { window.__demo.demo.aimResult = null; });
   await t.done('review');
 
   // labels that must be read whole, and tap targets of 44 px, at the phone sizes that matter

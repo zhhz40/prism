@@ -294,8 +294,8 @@ const SC = {
     await p.ctx.close(); return s;
   },
 
-  /** Phone: the phone itself is the aim, on the training range too. A drag on the glass does not aim while its motion
-   *  is live. An iPhone answers the motion question only inside a tap: the play screen offers that tap. */
+  /** Phone: the phone itself is the aim, on the training range too. A drag on the glass never aims, not even before
+   *  the phone's motion is live. An iPhone answers the motion question only inside a tap: the play screen offers it. */
   async aim(browser, base) {
     const s = scenario('aim');
     const wrap = (d) => ((d % 360) + 540) % 360 - 180;
@@ -373,7 +373,7 @@ const SC = {
     const y0 = (await state(qp)).yaw;
     await drag2(q, qp, 160);
     const y1 = (await state(qp)).yaw;
-    s.check('iPhone: until then a drag still aims (nobody is left without an aim)', Math.abs(wrap(y1 - y0)) > 4, wrap(y1 - y0));
+    s.check('iPhone: until then a drag does not aim either: the phone is the only aim, and the tap switches it on', Math.abs(wrap(y1 - y0)) < 1, wrap(y1 - y0));
     await s.shot(qp, 'offer');
     const lay2 = await qp.evaluate(() => { const el = document.getElementById('btnAimAsk'); if (!el) return { w: 0, h: 0, hit: ['no button'] }; const b = el.getBoundingClientRect(), hit = [...document.querySelectorAll('#hud [data-act]')].filter((e) => { const r = e.getBoundingClientRect(), cs = getComputedStyle(e); return r.width > 1 && cs.display !== 'none' && cs.visibility !== 'hidden' && +cs.opacity > 0.05 && !(r.right <= b.left || r.left >= b.right || r.bottom <= b.top || r.top >= b.bottom); }).map((e) => e.dataset.act); return { w: b.width, h: b.height, hit }; });
     s.check('iPhone: the offer is a full-size button clear of the play controls', lay2.h >= 44 && lay2.w >= 120 && !lay2.hit.length, lay2);
@@ -472,13 +472,13 @@ const SC = {
       const rest = await p.page.evaluate(() => window.__pt.G.input.mz);
       s.check('stick releases to zero', Math.abs(rest) < 0.05, rest);
     }
-    // Look-drag on empty stage: drag right -> yaw increases (turn right).
+    // A drag on the empty stage does not turn the view: on a phone the phone itself is the aim (SPEC 6.5).
     const y0 = (await info(p.page)).self.yaw, W = 844, H = 390;
     await touch('touchStart', [{ x: W * 0.55, y: H * 0.4 }]);
     for (let k = 1; k <= 8; k++) { await touch('touchMove', [{ x: W * 0.55 + k * 12, y: H * 0.4 }]); await sleep(25); }
     await touch('touchEnd', []); await sleep(150);
     const y1 = (await info(p.page)).self.yaw, dy = ((y1 - y0 + 540) % 360) - 180;
-    s.check('drag right turns right', dy > 5 && dy < 80, dy);
+    s.check('a drag on the glass does not turn the view', Math.abs(dy) < 1, dy);
     // Fire (held).
     const fb = await c('#hud [data-act="fire"]'), f0 = await info(p.page);
     await touch('touchStart', [{ x: fb.x, y: fb.y }]); await sleep(900); await touch('touchEnd', []);

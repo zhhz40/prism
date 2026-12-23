@@ -7,7 +7,7 @@ const { buildPage, ROOT } = require('../../build.cjs');
 const { startServer } = require('../../tools/serve.cjs');
 const { launch, newPage, sleep } = require('../../tools/browser.cjs');
 
-const TOUCH_DEG = 0.20, MOUSE_DEG = 0.08, DRAG_DEG = 0.14, STICK_R = 52, STICK_DEAD = 0.12, STICK_CURVE = 1.4;
+const MOUSE_DEG = 0.08, DRAG_DEG = 0.14, STICK_R = 52, STICK_DEAD = 0.12, STICK_CURVE = 1.4;
 const GADGETS = ['shield', 'flash', 'nade', 'rocket', 'turret', 'strike'];
 const stickOut = (px, r = STICK_R) => { const m = Math.min(1, px / r); return m > STICK_DEAD ? Math.pow((m - STICK_DEAD) / (1 - STICK_DEAD), STICK_CURVE) : 0; };
 
@@ -113,7 +113,7 @@ async function touchSuite(r, label) {
   await r.down(1, z1.x, z1.y); await r.move(1, z1.x + 40, z1.y - 40); s = await r.now();
   check('re-centres where the thumb lands next; diagonal is a unit vector', near(s.mx, Math.SQRT1_2, 1e-6) && near(s.mz, Math.SQRT1_2, 1e-6), s);
   await r.down(2, z2.x, z2.y); await r.move(2, z2.x + 25, z2.y); s = await r.now();
-  check('a second finger in the stick zone is a look finger, the stick is untouched', near(s.lookX, 25 * TOUCH_DEG, 1e-6) && near(s.mx, Math.SQRT1_2, 1e-6), s);
+  check('a second finger in the stick zone does not aim, and the stick is untouched', s.lookX === 0 && s.lookY === 0 && near(s.mx, Math.SQRT1_2, 1e-6), s);
   await r.lift();
   const ring = () => r.eval(() => { const e = document.querySelector('#stick'), b = e.querySelector('.pt-ring').getBoundingClientRect(), k = e.querySelector('.pt-knob').getBoundingClientRect(); return { r: b.width / 2, x: b.left + b.width / 2, y: b.top + b.height / 2, kx: k.left + k.width / 2, ky: k.top + k.height / 2 }; });
   await r.down(1, 40, r.h - 120); s = await r.now(); vis = await ring();     // 40 px from the left edge: 34 px of room
@@ -147,46 +147,23 @@ async function touchSuite(r, label) {
   await r.lift();
   await r.eval(() => { const z = document.getElementById('stickZone'); z.style.left = z.style.right = ''; });
 
-  g('look');
+  g('no finger aim');
+  // On a phone the phone itself is the aim (SPEC 6.5): a finger on the glass never turns the view, not even before the
+  // phone's motion is live (it is not live here: G.pose.ok is false in this suite until the motion group).
   await r.reset();
   await r.down(2, sky.x, sky.y); s = await r.now();
-  check('touching the view looks nowhere yet', s.lookX === 0 && s.lookY === 0, s);
+  check('touching the view looks nowhere', s.lookX === 0 && s.lookY === 0, s);
   await r.move(2, sky.x + 50, sky.y); s = await r.now();
-  check('drag right = +lookX = turn right, 0.20 deg/px', near(s.lookX, 10, 1e-6) && near(s.lookY, 0, 1e-9), s);
-  s = await r.now();
-  check('look delta is published for exactly one frame', s.lookX === 0 && s.lookY === 0, s);
-  await r.move(2, sky.x + 50, sky.y - 30); s = await r.now();
-  check('drag up = +lookY = look up', near(s.lookY, 6, 1e-6) && near(s.lookX, 0, 1e-9), s);
-  await r.move(2, sky.x + 20, sky.y + 10); s = await r.now();
-  check('drag left/down = negative', near(s.lookX, -6, 1e-6) && near(s.lookY, -8, 1e-6), s);
-  await r.eval(() => { window.__pt.G.cfg.invertY = true; });
-  await r.move(2, sky.x + 20, sky.y - 20); s = await r.now();
-  check('invertY flips pitch only', near(s.lookY, -6, 1e-6), s);
-  await r.move(2, sky.x + 40, sky.y - 20); s = await r.now();
-  check('invertY leaves yaw alone', near(s.lookX, 4, 1e-6), s);
-  await r.eval(() => { window.__pt.G.cfg.invertY = false; window.__pt.G.cfg.sens = 2.5; });
-  await r.move(2, sky.x + 50, sky.y - 20); s = await r.now();
-  check('cfg.sens scales the look', near(s.lookX, 10 * TOUCH_DEG * 2.5, 1e-6), s);
-  await r.eval(() => { window.__pt.G.cfg.sens = 1; });
-  await r.move(2, sky.x + 60, sky.y - 20); await r.move(2, sky.x + 65, sky.y - 20); await r.move(2, sky.x + 67.5, sky.y - 20); s = await r.now();
-  check('moves between two frames add up', near(s.lookX, 17.5 * TOUCH_DEG, 1e-6), s);
-  await r.move(2, sky.x - 132.5, sky.y - 20); const fast = (await r.now()).lookX;
-  let slow = 0;
-  for (let i = 1; i <= 20; i++) { await r.move(2, sky.x - 132.5 + i * 10, sky.y - 20); slow += (await r.now()).lookX; }
-  check('no acceleration: one 200 px flick equals twenty 10 px steps', near(fast, -40, 1e-6) && near(slow, 40, 1e-6), { fast, slow });
-  await r.down(3, sky.x - 100, sky.y + 60); await r.move(3, sky.x - 100 + 10, sky.y + 60); await r.move(2, sky.x + 67.5 + 10, sky.y - 20); s = await r.now();
-  check('two look fingers add', near(s.lookX, 20 * TOUCH_DEG, 1e-6), s);
+  check('a drag on the glass does not aim', s.lookX === 0 && s.lookY === 0, s);
+  await r.move(2, sky.x + 50, sky.y - 30); const drags = [await r.now()]; await r.move(2, sky.x - 150, sky.y + 40); drags.push(await r.now());
+  check('...up, down or back, slow or fast', drags.every((x) => x.lookX === 0 && x.lookY === 0), drags.map((x) => [x.lookX, x.lookY]));
+  await r.eval(() => { window.__pt.G.cfg.invertY = true; window.__pt.G.cfg.sens = 2.5; });
+  await r.move(2, sky.x + 60, sky.y - 20); s = await r.now();
+  check('...whatever the look settings say', s.lookX === 0 && s.lookY === 0, s);
+  await r.eval(() => { window.__pt.G.cfg.invertY = false; window.__pt.G.cfg.sens = 1; });
+  await r.down(3, sky.x - 100, sky.y + 60); await r.move(3, sky.x - 60, sky.y + 60); await r.move(2, sky.x + 90, sky.y - 20); s = await r.now();
+  check('...and two fingers do not either', s.lookX === 0 && s.lookY === 0, s);
   await r.lift();
-  const sub = await r.eval(() => {           // fractional client coordinates, straight into the handlers
-    const gl = document.getElementById('gl'), ev = (type, x, target) => target.dispatchEvent(new PointerEvent(type, { pointerId: 77, pointerType: 'touch', clientX: x, clientY: 200.2, bubbles: true, cancelable: true }));
-    ev('pointerdown', 150.1, gl);
-    const total = { x: 0, y: 0, frames: 0 };
-    for (let i = 1; i <= 40; i++) { ev('pointermove', 150.1 + i * 0.125, window); if (i % 4 === 0) { const f = window.__demo.tick(1)[0]; total.x += f.lookX; total.y += f.lookY; if (f.lookX || f.lookY) total.frames++; } }
-    ev('pointerup', 155.1, window);
-    return total;
-  });
-  // 5 client px to the right: a right turn on an upright stage, a look up on the rotated one (client right is stage up)
-  check('sub-pixel moves accumulate without loss (40 x 0.125 px)', sub.frames === 10 && near(sub.x, r.rot ? 0 : 5 * TOUCH_DEG, 1e-9) && near(sub.y, r.rot ? 5 * TOUCH_DEG : 0, 1e-9), sub);
 
   g('fire');
   await r.reset();
@@ -196,9 +173,9 @@ async function touchSuite(r, label) {
   s = (await r.tick(5))[4];
   check('fire stays held', s.fire === true, s);
   await r.move(3, fire.x - 40, fire.y - 15); s = await r.now();
-  check('the fire thumb drags the aim', s.fire === true && near(s.lookX, -8, 1e-6) && near(s.lookY, 3, 1e-6), s);
+  check('a thumb sliding on Fire fires and does not aim', s.fire === true && s.lookX === 0 && s.lookY === 0, s);
   await r.move(3, fire.x - 300, fire.y - 100); s = await r.now();
-  check('far off the button it still fires and aims', s.fire === true && near(s.lookX, -52, 1e-6), s);
+  check('far off the button it still fires, and still does not aim', s.fire === true && s.lookX === 0 && s.lookY === 0, s);
   await r.up(3); s = await r.now();
   check('release stops fire', s.fire === false, s);
   check('[data-held] is cleared', await r.eval(() => !document.querySelector('[data-held]')));
@@ -214,12 +191,12 @@ async function touchSuite(r, label) {
   await r.reset();
   await r.down(1, zone.x, zone.y); await r.down(2, sky.x, sky.y); await r.down(3, fire.x, fire.y);
   await r.move(1, zone.x, zone.y - 80); await r.move(2, sky.x + 20, sky.y); await r.move(3, fire.x, fire.y - 10); s = await r.now();
-  check('move + look + fire in the same frame', near(s.mz, 1, 1e-9) && near(s.lookX, 4, 1e-6) && near(s.lookY, 2, 1e-6) && s.fire === true, s);
+  check('move + fire in the same frame; the finger on the glass adds no look', near(s.mz, 1, 1e-9) && s.lookX === 0 && s.lookY === 0 && s.fire === true, s);
   await r.shot(`input-${label}-combo.png`);
   await r.up(2); await r.move(1, zone.x + 80, zone.y - 28); s = await r.now();
-  check('lifting the look finger leaves stick and fire alone', s.fire === true && near(s.mx, 1, 1e-6) && near(s.mz, 0, 1e-6) && s.lookX === 0, s);
+  check('lifting the finger on the glass leaves stick and fire alone', s.fire === true && near(s.mx, 1, 1e-6) && near(s.mz, 0, 1e-6) && s.lookX === 0, s);
   await r.move(3, fire.x - 20, fire.y - 10); s = await r.now();
-  check('the fire thumb still aims', s.fire === true && near(s.lookX, -4, 1e-6) && near(s.lookY, 0, 1e-6) && near(s.mx, 1, 1e-6), s);
+  check('the fire thumb still does not aim', s.fire === true && s.lookX === 0 && s.lookY === 0 && near(s.mx, 1, 1e-6), s);
   await r.up(1); s = await r.now();
   check('lifting the stick leaves fire alone', s.fire === true && s.mx === 0 && s.mz === 0, s);
   await r.down(1, zone.x, zone.y); await r.move(1, zone.x - 60, zone.y); await r.up(3); s = await r.now();
@@ -273,7 +250,7 @@ async function touchSuite(r, label) {
   await r.down(4, ads.x, ads.y); await r.move(4, ads.x + 3, ads.y); await r.move(4, ads.x + 6, ads.y - 3); await r.move(4, ads.x + 8, ads.y + 2); s = await r.now();
   check('a thumb rolling on the ADS button does not nudge the aim', s.ads === true && s.lookX === 0 && s.lookY === 0, s);
   await r.move(4, ads.x + 30, ads.y); await r.tick(1); await r.move(4, ads.x + 50, ads.y); s = await r.now();
-  check('a deliberate drag from the ADS button aims', near(s.lookX, 20 * TOUCH_DEG, 1e-6) && s.ads === true, s);
+  check('a long drag from the Scope button does not aim either, and the scope stays up', s.lookX === 0 && s.lookY === 0 && s.ads === true, s);
   await r.up(4);
   for (const [ev, data] of [['spawn', { me: true }], ['kill', { me: true }], ['swap', { mine: true }]]) {
     await r.eval(() => { window.__pt.G.self.ads = 0; });
@@ -289,7 +266,7 @@ async function touchSuite(r, label) {
   await r.down(2, sky.x, sky.y);
   await r.eval(() => { window.__pt.G.self.weapon = 'longshot'; window.__pt.G.self.ads = 1; window.__pt.G.self.adsOn = true; });
   await r.move(2, sky.x + 50, sky.y); s = await r.now();
-  check('Input publishes the raw request while scoped: ADS and zoom scaling belong to the Client, once', near(s.lookX, 10, 1e-6), s);
+  check('scoped in, a drag on the glass does not aim either', s.lookX === 0 && s.lookY === 0, s);
   await r.lift();
 
   g('pause');
@@ -414,7 +391,7 @@ async function touchSuite(r, label) {
   check('G.input holds exactly the fourteen fields of SPEC 4.5', (await r.eval(() => Object.keys(window.__pt.G.input).sort().join())) === Object.keys(FIELDS).concat('gadget').sort().join());
   check('every frame publishes strict types (numbers, booleans, gadget id or null)', seen.length === 11 && seen.every((x) => Object.keys(FIELDS).every((k) => typeof x[k] === FIELDS[k] && (FIELDS[k] !== 'number' || Number.isFinite(x[k]))) && (x.gadget === null || GADGETS.includes(x.gadget))), seen);
   check('mx / mz never leave [-1, 1]', seen.every((x) => Math.hypot(x.mx, x.mz) <= 1 + 1e-9));
-  check('that sequence exercised every field', ['mx', 'mz', 'lookX', 'lookY', 'fire', 'ads', 'reload', 'swap', 'pause', 'board', 'gadget'].every((k) => seen.some((x) => x[k])), seen);
+  check('that sequence exercised every field a thumb can set (never the look)', ['mx', 'mz', 'fire', 'ads', 'reload', 'swap', 'pause', 'board', 'gadget'].every((k) => seen.some((x) => x[k])) && seen.every((x) => x.lookX === 0 && x.lookY === 0), seen);
   const stray = await r.eval(() => ({ writes: window.__writes, keys: Object.keys(window.__pt.G).sort().join(), was: window.__demo.gKeys }));
   check('Input writes G.input and no other part of G', stray.writes.length === 0 && stray.keys === stray.was && stray.was.includes('input'), stray);
 }
@@ -561,6 +538,10 @@ async function desktopSuite(r) {
   await r.eval(() => { window.__pt.G.cfg.invertY = true; window.__pt.G.cfg.sens = 2; });
   await mm(10, -10); s = await r.now();
   check('sens and invertY apply to the mouse', near(s.lookX, 10 * MOUSE_DEG * 2, 1e-9) && near(s.lookY, -10 * MOUSE_DEG * 2, 1e-9), s);
+  await r.eval(() => { const G = window.__pt.G; G.cfg.invertY = false; G.cfg.sens = 1; G.self.weapon = 'longshot'; G.self.ads = 1; G.self.adsOn = true; });
+  await mm(100, 0); s = await r.now();
+  check('Input publishes the raw request while scoped: ADS and zoom scaling belong to the Client, once', near(s.lookX, 100 * MOUSE_DEG, 1e-9), s);
+  await r.eval(() => { const G = window.__pt.G; G.self.ads = 0; G.self.adsOn = false; G.self.weapon = 'pulse'; });
   await r.eval(() => { window.__pt.G.cfg.invertY = false; window.__pt.G.cfg.sens = 1; });
   await mouse.down(); await r.tick(1); await mm(40, 0, 0); s = await r.now();
   check('locked: fire holds while the mouse moves', s.fire === true && near(s.lookX, 40 * MOUSE_DEG, 1e-9), s);
@@ -811,7 +792,7 @@ async function deviceSuite(r) {
   await r.tick(1);
   await r.down(2, mid.x, mid.y - 60); await r.tick(1);
   await r.move(2, mid.x + 50, mid.y - 60); s = await r.now();
-  check('the sensors go quiet: a drag aims again', near(s.lookX, 50 * TOUCH_DEG, 1e-6), s);
+  check('the sensors go quiet: a drag still does not aim (there is no finger aim to fall back to)', s.lookX === 0 && s.lookY === 0, s);
   await r.up(2);
   await r.eval(() => { window.__pt.G.pose.ok = false; window.__pt.G.pose.turn = null; });
 

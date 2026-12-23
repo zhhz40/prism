@@ -248,12 +248,13 @@ lands (draw `#stick` inside it; radius ~52 px, dead zone 0.12). Call `ctx.Flow.p
 the Client reads `G.pose` as the absolute direction. On the training range the phone's tilt is the view's tilt
 (`pose.pitch`, read by the Client) and its turn is published as `aimX` (the change of `pose.turn` since the last
 frame; a jump of 30+ degrees faster than a hand can turn is the sensor re-centring and is dropped). While
-`G.pose.ok` a finger on the glass never aims: not on the empty view, not sliding on Fire, not on Scope. Only while
-the phone's motion is NOT live (a viewer that forbids the sensors, a device without them, an iPhone that has not been
-asked yet) any other touch on the stage is look-drag (~0.20 deg/px x `cfg.sens`; multi-touch safe; pointer capture),
-so nobody is ever left without an aim. `Flow` switches the sensors on (`Sensors.prep({ motion: true })`) inside the
-tap that starts, creates or joins a game, and again when a match opens; an iPhone answers only inside a tap, so when a
-match opened without one the play screen shows one button, "Switch on motion aim" (`#btnAimAsk`). There is no gyro
+A finger (or pen) on the glass NEVER aims: not on the empty view, not sliding on Fire, not on Scope, and not while the
+phone's motion is not live either (a viewer that forbids the sensors, an iPhone that has not been asked yet). There is
+no look-drag on touch at all; `cfg.sens`, `cfg.adsSens` and `cfg.invertY` belong to the mouse and the gamepad.
+`Flow` switches the sensors on (`Sensors.prep({ motion: true })`) inside the tap that starts, creates or joins a game,
+and again when a match opens; an iPhone answers only inside a tap, so whenever a match runs on a phone whose motion is
+not live the play screen shows one button, "Switch on motion aim" (`#btnAimAsk`), in both worlds and solo too. A
+refusal is said in the phone's own words and the button stays: it is the only way to an aim. There is no gyro
 setting. Sensors that were allowed and stayed silent mean the device has none: `support().motion` turns false.
 **Flick to reload** (`cfg.flick`, on by default; Settings, Controls): Sensors emits the bus event `flick {}` when the
 phone is snapped towards the ground (`makeFlick`: the tilt dips 26 degrees within 0.14 s, at most once in 0.9 s; far

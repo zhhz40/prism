@@ -3239,7 +3239,7 @@ a.sh-link svg { flex: none; }
       }
     },
     /** True on a phone or tablet whose motion sensors this page may read: there you aim by moving the phone, in both
-     *  worlds, and a drag on the glass does not aim. */
+     *  worlds. (A drag on the glass never aims, here or anywhere.) */
     motionAim() {
       try {
         const s = M.Sensors.support();
@@ -9381,7 +9381,6 @@ a.sh-link svg { flex: none; }
   };
 
   // src/client/input.js
-  var TOUCH_DEG = 0.2;
   var MOUSE_DEG = 0.08;
   var DRAG_DEG = 0.14;
   var STICK_R = 52;
@@ -9470,7 +9469,7 @@ a.sh-link svg { flex: none; }
   function press(p, el2) {
     const act3 = el2.dataset.act;
     p.el = el2;
-    p.look = act3 === "fire";
+    p.drag = p.mouse && act3 === "fire";
     p.role = act3 === "fire" || act3 === "ads" || act3 === "board" ? act3 : "tap";
     if (act3 === "fire") pend.fire = true;
     else if (act3 === "ads") {
@@ -9479,7 +9478,7 @@ a.sh-link svg { flex: none; }
     } else if (act3 !== "board") tap(act3);
     el2.setAttribute("data-held", "");
   }
-  var newPointer = (x, y, deg, finger) => ({ role: "look", look: true, finger, el: null, x, y, sx: x, sy: y, deg });
+  var newPointer = (x, y, finger, mouse2) => ({ role: "rest", drag: false, mouse: !!mouse2, finger, el: null, x, y, sx: x, sy: y });
   var motionAim = () => {
     const p = G2 && G2.pose;
     return !!(p && p.ok);
@@ -9517,7 +9516,7 @@ a.sh-link svg { flex: none; }
     e.preventDefault();
     if (locked) unlock();
     endPointer(e.pointerId);
-    const p = newPointer(e.clientX, e.clientY, TOUCH_DEG, e.pointerType === "touch");
+    const p = newPointer(e.clientX, e.clientY, e.pointerType === "touch", false);
     pointers.set(e.pointerId, p);
     try {
       dom2.stage.setPointerCapture(e.pointerId);
@@ -9535,9 +9534,9 @@ a.sh-link svg { flex: none; }
     p.x = cx;
     p.y = cy;
     if (p.role === "stick") moveStick(cx, cy);
-    else if (p.look) {
-      if (!motionAim()) addLook(dx, dy, p.deg);
-    } else if (p.role === "ads" && Math.hypot(cx - p.sx, cy - p.sy) >= ADS_SLOP) p.look = true;
+    else if (!p.mouse) return;
+    else if (p.drag) addLook(dx, dy, DRAG_DEG);
+    else if (p.role === "ads" && Math.hypot(cx - p.sx, cy - p.sy) >= ADS_SLOP) p.drag = true;
   }
   function endPointer(id) {
     const p = pointers.get(id);
@@ -9583,7 +9582,6 @@ a.sh-link svg { flex: none; }
   function startStick(p, id, zone) {
     const o = View2.point(p.x, p.y);
     p.role = "stick";
-    p.look = false;
     stick.id = id;
     stick.ox = p.x;
     stick.oy = p.y;
@@ -9683,7 +9681,7 @@ a.sh-link svg { flex: none; }
   }
   function pressWithMouse(el2) {
     endPointer(MOUSE);
-    const p = newPointer(mouse.x, mouse.y, DRAG_DEG, false);
+    const p = newPointer(mouse.x, mouse.y, false, true);
     pointers.set(MOUSE, p);
     press(p, el2);
     recount();
@@ -30148,17 +30146,13 @@ void main() {
     sticky("net", S9.net === "reconnecting" && G5.role === "guest" && S9.screen !== "lobby" ? "Reconnecting…" : null, "warn");
   }
   function syncAimAsk(now) {
-    const base = inMatch3(G5.phase) && !G5.paused && !S9.aimOff && !S9.modal && now - S9.matchAt > 2.2 && now > S9.aimHold && !(G5.self && G5.self.alive === false), p = G5.pose || {};
-    const real = base && G5.world === "ar" && G5.role !== "solo";
-    let want2 = base && G5.world === "sim" && !p.ok, ar = false;
-    if (want2) {
+    const base = inMatch3(G5.phase) && !G5.paused && !S9.modal && now - S9.matchAt > 2.2 && now > S9.aimHold && !(G5.self && G5.self.alive === false), p = G5.pose || {};
+    let want2 = false, ar = false;
+    if (base) {
       S9.supAt = -9;
-      want2 = motionAimHere();
-    }
-    if (real) {
-      S9.supAt = -9;
-      const sup = support();
-      ar = want2 = !!sup.secure && (sup.camera && !p.camera || sup.motion && !p.ok);
+      const sup = support(), aim3 = !p.ok && motionAimHere();
+      ar = G5.world === "ar" && G5.role !== "solo" && !S9.aimOff && !!sup.secure && (sup.camera && !p.camera || sup.motion && !p.ok);
+      want2 = ar || aim3;
     }
     if (!want2) {
       if (S9.aimAsk && !S9.aimAsk.hidden) S9.aimAsk.hidden = true;
@@ -30207,8 +30201,7 @@ void main() {
       toast2("Motion aim is on. Move your phone to aim.", "good");
       return;
     }
-    S9.aimOff = true;
-    toast2((why || "The motion sensors could not be switched on.") + " Until then, drag on the screen to aim.", "warn");
+    toast2(why || "The motion sensors could not be switched on. Allow motion for this site, then tap again.", "warn");
   }
   var endWait = () => Flow2 && typeof Flow2.endWait === "function" ? Flow2.endWait() : 0;
   function onPhase4(e) {
