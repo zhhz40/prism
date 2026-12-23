@@ -73,8 +73,8 @@ function boot() {
   Net.hello = () => Client.hello();
   Net.onStatus = (status, detail) => {
     G.net.status = status; bus.emit('net', { status, detail });
-    if (status === 'lost') Flow.leave(detail || 'Lost the connection to the host.');
-    if (status === 'hostbye') Flow.leave(detail || 'The host ended the match.');
+    if (status === 'lost') Flow.hostGone(detail || 'Lost the connection to the host.');
+    if (status === 'hostbye') Flow.hostGone(detail || 'The host ended the match.');
   };
 
   const unlock = () => safe('Sound.unlock', () => Sound.unlock());

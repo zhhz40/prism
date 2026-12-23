@@ -47,6 +47,7 @@ const Flow = {
   goFullscreen() { rec('goFullscreen'); },
   async practice(opts = {}) {
     rec('practice', opts);
+    if (demo.practiceMs) await new Promise((r) => setTimeout(r, demo.practiceMs));     // a phone taking its time over the camera
     G.role = 'solo'; G.meId = ME; G.set = { mode: 'ffa', mins: 5, lives: 0, world: 'sim', botCount: 3, botLevel: 2, hit: 'both', space: 'yard', fair: false, ...opts }; G.world = G.set.world;
     setPhase('countdown');
     return true;
@@ -112,12 +113,12 @@ const Flow = {
 // The real Flow marks the stage (data-phase, data-moment) and locks the view; it is started before Screens, as in main.js.
 const bench = [], recB = (name, ...args) => { bench.push({ name, args: JSON.parse(JSON.stringify(args)) }); if (bench.length > 200) bench.shift(); };   // what the real Flow asked of its modules
 const benchMods = {
-  Sensors: { support: () => ({ ...demo.sup }), prep: async (o) => { recB('Sensors.prep', o); return { camera: !!demo.sup.camera, motion: !!demo.sup.motion, gps: !!demo.sup.gps, errors: [] }; }, stop() {} },
+  Sensors: { support: () => ({ ...demo.sup }), prep: async (o) => { recB('Sensors.prep', o); return { camera: !demo.prepFail && !!demo.sup.camera, motion: !!demo.sup.motion, gps: !!demo.sup.gps, errors: demo.prepFail ? [demo.prepFail] : [] }; }, stop() {} },   // prepFail: the camera is there and was refused
   Input: { setMode() {} }, Engine: { setWorld() {} },
   Net: { code: 'KRWT', host: async () => 'KRWT', join: async () => true, solo: async () => true, send() {}, flush() {}, close() {} },
   Host: { active: false, open(set) { recB('Host.open', set); }, start() { recB('Host.start'); }, close() {}, rematch() {}, setOption() {}, addBot() {}, removeBot() {} },
-  Client: { hello: () => ({ t: 'hello' }), setTeam() {} },
-  Screens: { toast() {} },
+  Client: { hello: () => ({ t: 'hello' }), setTeam() {}, endLocal() { recB('Client.endLocal'); return G.role === 'guest' && G.phase === 'play'; } },
+  Screens: { toast(text) { recB('toast', text); } },
 };
 RealFlow.init({ mods: benchMods, dom });
 bus.on('phase', () => paintScene());

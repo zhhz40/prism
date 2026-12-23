@@ -125,6 +125,9 @@ export const PICK_S = 12;             // seconds the squad has to tag an upgrade
 /** Second chance (SPEC 13.16): a Last Stand run played alone may be carried on once. secs = how long the offer stands,
  *  guard = seconds of protection on coming back, hold = how long the host waits for an ad that is playing. */
 export const CHANCE = { secs: 8, guard: 3, hold: 240 };
+/** Real world, two people who are not both placed (SPEC 13.14): a gadget that lands within this many metres of the spot
+ *  a player is held at was thrown at them. The host judges by it, the client warns by it. */
+export const AT_SPOT = 1;
 
 /** team 0 = no team (FFA / horde humans). In FFA every foe is drawn in HOSTILE. */
 export const TEAM = {

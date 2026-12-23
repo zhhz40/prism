@@ -9,7 +9,7 @@ import {
   VERSION, RULES, WEAPONS, GADGETS, GADGET_IDS, MODES, MODE_IDS, MINUTES, BOT_LEVELS, SPACES, SPACE_IDS,
   TEAM, XP, BOSS_EVERY, PERKS, PERK_IDS, oneLife, xpForLevel, levelForXp, rankForLevel,
 } from '../core/const.js';
-import { ITEMS, CHANCE_COST, grant, lengthMul } from '../core/economy.js';
+import { ITEMS, CHANCE_COST, grant, lengthMul, tally } from '../core/economy.js';
 import { Shop, cashAmount, counter, dailyInfo, claimDailyNow, gunArt } from './shop.js';
 
 let ctx = null, G = null, bus = null, View = null, Store = null, Flow = null;
@@ -20,7 +20,7 @@ const S = {
   modal: null, pause: null, chance: null, net: 'idle', introDone: false,
   lobbyAt: 0, arAsked: false, arErrors: [], arBusy: false, botSkill: 2,
   end: null, toasts: [], sticky: {}, clock: 0, sup: null, supAt: -9, busyToken: 0, xpShown: -1, dayShown: '', dayAt: 0,
-  matchAt: 0, aimAsk: null, aimBusy: false, aimOff: false, endHold: false,
+  matchAt: 0, aimAsk: null, aimBusy: false, aimOff: false, aimHold: 0, endHold: false,
 };
 const adPaid = new WeakSet();          // results whose "double the match cash" was already granted
 
@@ -204,11 +204,13 @@ function toggle(o) {
   paint(!!o.value);
   return { el: b, set: (v) => paint(!!v) };
 }
-/** Second tap confirms. o: {idle(), armed(), go()} — labels are functions so they can depend on the role. */
+/** Second tap confirms. o: {idle(), armed(), go(), when()} — labels are functions so they can depend on the role;
+ *  while when() says no, a tap does nothing at all. */
 function twoTap(b, o) {
   let timer = 0;
   const disarm = () => { clearTimeout(timer); timer = 0; b.classList.remove('sc-armed'); setLabel(b, o.idle()); };
   b.addEventListener('click', () => {
+    if (o.when && !o.when()) return;
     if (timer) { disarm(); o.go(); return; }
     b.classList.add('sc-armed'); setLabel(b, o.armed()); timer = setTimeout(disarm, 3200);
   });
@@ -259,6 +261,12 @@ function safetyFirst(then, opener) {
     foot.append(ok);
   }, opener);
 }
+/** A cover over the menu while a match that was just asked for is starting. Returns the function that takes it away. */
+function starting() {
+  const veil = h('div', { class: 'sc-veil sc-starting', id: 'scStarting', role: 'status' }, h('p', { class: 'sc-starting-t', text: 'Starting…' }));
+  modalHost.append(veil);
+  return () => veil.remove();
+}
 const SAFETY = [
   'Look around first. Clear the floor and keep away from stairs, roads, water and roofs.',
   'Stop walking before you look at the screen.',
@@ -266,6 +274,9 @@ const SAFETY = [
 ];
 const PRIVACY = 'Your camera picture stays on this phone. It shows the game over your surroundings and tells the game who is in your sights; it is never sent or saved. '
   + 'With friends, your position goes only to the phones in your match, while it runs.';
+/** The stage says when a sheet is open (class "sheet"): a sheet can open over a running match (the note before the
+ *  camera is first asked for), and the HUD's buttons must not lie on top of it then (hud.css). */
+const markSheet = () => { const st = ctx && ctx.dom && ctx.dom.stage; if (st) st.classList.toggle('sheet', !!S.modal); };
 function openModal(name, title, build, opener) {
   closeModal();
   const body = h('div', { class: 'sc-modal-body' }), foot = h('div', { class: 'sc-modal-foot' });
@@ -275,7 +286,7 @@ function openModal(name, title, build, opener) {
   const veil = h('div', { class: 'sc-veil' }, box);
   veil.addEventListener('click', (e) => { if (e.target === veil) { sfx('ui_back'); closeModal(); } });
   const m = { name, veil, box, opener: opener || document.activeElement, onclose: null, sync: null };
-  S.modal = m;
+  S.modal = m; markSheet();
   build(body, foot, m);
   if (!foot.firstChild) foot.remove();
   modalHost.append(veil);
@@ -284,7 +295,7 @@ function openModal(name, title, build, opener) {
 }
 function closeModal() {
   const m = S.modal; if (!m) return false;
-  S.modal = null;
+  S.modal = null; markSheet();
   if (m.onclose) m.onclose();
   m.veil.remove();
   if (m.opener && m.opener.isConnected) { try { m.opener.focus({ preventScroll: true }); } catch (e) { /* gone */ } }
@@ -538,7 +549,13 @@ function openPractice(opener) {
       const opts = { mode: st.mode, world: st.world, botCount: st.botCount, botLevel: st.botLevel, mins: st.mins, space: st.space, lives: st.lives };
       Store.set('practice', opts);
       if (opts.world === 'ar' && !G.cfg.arSafety) {              // the first real-world match on this phone: the note first, then straight in
-        safetyFirst(() => { goFull(); Promise.resolve().then(() => Flow.practice(opts)).catch((e) => toast(errText(e, 'Could not start the match. Try again.'), 'warn')); });
+        // After "Got it" the sheet is gone and the phone may take seconds over the camera: a cover says the match is
+        // on its way and keeps the home screen under it from being tapped meanwhile.
+        safetyFirst(() => {
+          goFull();
+          const done = starting();
+          Promise.resolve().then(() => Flow.practice(opts)).catch((e) => toast(errText(e, 'Could not start the match. Try again.'), 'warn')).then(done);
+        });
         return;
       }
       goFull();
@@ -811,9 +828,11 @@ function playerRow(p, o) {
   if (p.host && !(mine && o.ar && !p.fix)) bits.push('Host');      // my own row is short on room: the warning matters more
   if (p.bot) bits.push(typeof p.bot === 'number' && BOT_LEVELS[p.bot] ? 'Drone · ' + BOT_LEVELS[p.bot].name : 'Drone');
   else if (p.level && !(mine && (p.host || o.ar))) bits.push('Level ' + p.level);
-  if (o.ar && !p.bot) bits.push(p.fix ? 'Ready' : 'No location yet');
+  // real world: "Ready" needs the location, and not a camera this phone has told the host is off (p.cam false; null = not said)
+  const noCam = o.ar && !p.bot && p.cam === false;
+  if (o.ar && !p.bot) bits.push(!p.fix ? 'No location yet' : noCam ? 'No camera' : 'Ready');
   const canSwitch = mine && o.teams, team = p.team === 1 || p.team === 2 ? p.team : 0;
-  const row = h(canSwitch ? 'button' : 'div', { class: 'sc-prow' + (mine ? ' sc-me' : '') + (p.bot ? ' sc-drone' : '') + (o.ar && !p.bot && !p.fix ? ' sc-nofix' : ''), 'data-k': 'p:' + p.id, 'data-pid': p.id, type: canSwitch ? 'button' : null },
+  const row = h(canSwitch ? 'button' : 'div', { class: 'sc-prow' + (mine ? ' sc-me' : '') + (p.bot ? ' sc-drone' : '') + (o.ar && !p.bot && (!p.fix || noCam) ? ' sc-nofix' : ''), 'data-k': 'p:' + p.id, 'data-pid': p.id, type: canSwitch ? 'button' : null },
     h('span', { class: 'sc-prow-t' }, h('b', { text: p.name || 'Player' }), h('small', { text: bits.join(' · ') })));
   row.style.setProperty('--tc', o.teams && team ? TEAM[team].hex : 'var(--dim)');
   if (canSwitch) {
@@ -882,7 +901,8 @@ function arChecks() {
   let loc = none;
   if (sup.gps) {
     const a = p.fix ? Math.round(p.fix.acc != null ? p.fix.acc : p.acc) : null;
-    loc = a == null ? ['wait', S.arAsked ? 'Looking for satellites…' : 'Off'] : a <= 20 ? ['ok', 'Good to ' + a + ' m'] : ['warn', 'Only good to ' + a + ' m. Move into the open.'];
+    const refused = [p.err].concat(S.arErrors).some((t) => /location access was refused/i.test(t || ''));        // waiting will not help: say so
+    loc = a == null ? (refused ? ['bad', 'Refused'] : ['wait', S.arAsked ? 'Looking for satellites…' : 'Off']) : a <= 20 ? ['ok', 'Good to ' + a + ' m'] : ['warn', 'Only good to ' + a + ' m. Move into the open.'];
   }
   return { rows: [['Camera', cam], ['Motion sensors', mot], ['Location', loc]], ready: cam[0] === 'ok' && mot[0] === 'ok' && (loc[0] === 'ok' || loc[0] === 'warn'), rough: loc[0] === 'warn', secure: !!sup.secure };
 }
@@ -919,7 +939,9 @@ function paintFoot() {
   const P = S.parts, L = G.lobby || {}, n = (L.players || []).length;
   if (P.start) {
     P.start.disabled = !L.canStart;
-    P.why.textContent = L.canStart ? plural(n, 'player') + ' ready. Start when everyone is in.' : (L.why || 'Waiting for players…');
+    const dark = G.set.world === 'ar' && L.canStart ? (L.players || []).filter((p) => !p.bot && p.cam === false) : [];      // would play without a picture
+    P.why.textContent = dark.length ? (dark.length === 1 ? (dark[0].id === G.meId ? 'Your camera is off.' : (dark[0].name || 'A player') + ' has no camera on.') : dark.length + ' players have no camera on.') + ' You can still start.'
+      : L.canStart ? plural(n, 'player') + ' ready. Start when everyone is in.' : (L.why || 'Waiting for players…');
     P.why.classList.toggle('sc-blocked', !L.canStart);
   } else {
     P.why.textContent = S.net === 'reconnecting' ? 'Reconnecting to the host…' : 'Waiting for the host to start the match.';
@@ -938,7 +960,7 @@ function syncLobby() {
   if (changed('players', [list, set.mode, ar])) paintPlayers();
   if (changed('setup', [set, list.length, list.filter((q) => q.bot).length, S.botSkill, support()])) paintSetup();
   if (changed('ar', ar ? [p.camera, p.ok, p.fix ? Math.round(p.fix.acc != null ? p.fix.acc : p.acc) : null, p.err, S.arAsked, S.arBusy, S.arErrors, support()] : [motionAimHere(), p.ok, S.arBusy, S.arErrors])) paintAR();
-  if (changed('foot', [L.canStart, L.why, list.length, S.net, fullscreenOn()])) paintFoot();
+  if (changed('foot', [L.canStart, L.why, list.length, S.net, fullscreenOn(), ar && list.filter((q) => q.cam === false).map((q) => q.id + q.name)])) paintFoot();
 }
 function showLink(url, note) {
   const P = S.parts; if (S.screen !== 'lobby' || !P) return;
@@ -975,12 +997,25 @@ const AWARDS = {
 };
 const accOf = (b) => (b.shots > 0 ? Math.round(100 * Math.min(b.shots, b.hits || 0) / b.shots) + '%' : '–');
 
+/** A tied free for all names who shares the top (winner.ids, SPEC 13.2). True for a player who is not one of them:
+ *  for that player it is a loss, not a draw. */
+const below = (r, mine) => !(MODES[r.mode] || MODES.ffa).teams && Array.isArray((r.winner || {}).ids) && !r.winner.ids.includes(mine.id);
+/** "You and Viper", "Viper, Mako and Onyx": the players who share the top of a tied free for all, or '' when the host named none. */
+function tiedNames(r, mine) {
+  const ids = (r.winner || {}).ids, board = r.board || [];
+  const names = (Array.isArray(ids) ? ids : []).map((id) => board.find((b) => b.id === id)).filter(Boolean).map((b) => (mine && b.id === mine.id ? 'You' : b.name));
+  if (names.length < 2) return '';
+  names.sort((a, b) => (b === 'You') - (a === 'You'));
+  return names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1];
+}
 /** A one-life round (SPEC 13.2): it ended with one side left, or somebody on its board is out for the round. */
 const oneLifeResult = (r) => r.mode !== 'horde' && (r.reason === 'last' || (r.board || []).some((b) => b.out === true));
 function outcome(r, mine) {
   const mode = MODES[r.mode] || MODES.ffa, w = r.winner || {}, board = r.board || [];
   if (r.mode === 'horde') return { kind: 'horde', title: r.waves > 0 ? 'Wave ' + r.waves + ' reached' : 'Run over' };      // no wave cleared: no "Wave 0"
-  if (r.reason === 'quit') return { kind: 'draw', title: 'Match ended' };
+  // ended from the menu, the host was lost in the middle of it, or the host's own phone slept until the others were gone
+  if (r.reason === 'quit' || r.reason === 'lost' || (r.reason === 'left' && w.draw)) return { kind: 'draw', title: 'Match ended' };
+  if (w.draw && mine && below(r, mine)) return { kind: 'lose', title: mine.out ? 'Tagged out' : 'Defeat' };
   if (w.draw) return { kind: 'draw', title: 'Draw' };
   if (!mine) {
     const who = mode.teams ? (TEAM[w.team] && TEAM[w.team].name) : (board.find((b) => b.id === w.id) || {}).name;
@@ -1001,23 +1036,28 @@ function lastLine(r, mine, out) {
   if (mode.teams) {
     const n = (t) => left.filter((b) => b.team === t).length, win = TEAM[w.team], t2 = w.team === 1 ? 2 : 1;
     if (!win) return time ? 'Time is up, and the teams are level.' : 'Nobody is left standing.';
-    if (!time && !n(t2)) return win.name + ' tagged out all of ' + TEAM[t2].name + '.';
+    // "tagged out" only when somebody was: a team whose players all went away (no downs on its side) has left
+    if (!time && !n(t2)) return board.some((b) => b.team === t2 && b.d > 0) ? win.name + ' tagged out all of ' + TEAM[t2].name + '.' : TEAM[t2].name + ' left the round, so ' + win.name + ' is the last team in.';
     return (time ? 'Time is up. ' : 'Every player is out. ') + win.name + ' had ' + n(w.team) + ' still in, ' + TEAM[t2].name + ' ' + n(t2) + '.';
   }
-  const top = board.find((b) => b.id === w.id);
-  if (!top) return time ? 'Time is up, and nobody is ahead.' : 'Nobody is left standing.';
+  const top = board.find((b) => b.id === w.id), tied = tiedNames(r, mine);
+  if (!top) return !time ? 'Nobody is left standing.' : tied ? 'Time is up. ' + tied + ' are level at the top of those still in.' : 'Time is up, and nobody is ahead.';
   const me = !!mine && top.id === mine.id;
+  if (!time && left.length === 1 && board.length > 1 && !board.some((b) => b.d > 0)) return me ? 'Everyone else left the round.' : 'Everyone else left the round. ' + top.name + ' is the last one in.';
   if (!time && left.length === 1) return me ? 'Everyone else is out.' : top.name + ' is the last one standing.';
   if (!time) return 'Every player is out. ' + top.name + ' wins with ' + plural(top.k || 0, 'tag') + '.';
   return 'Time is up. ' + (me ? 'You' : top.name) + ' led the ' + left.length + ' still in with ' + plural(top.k || 0, 'tag') + '.';
 }
 function reasonLine(r, mine, out) {
   const mode = MODES[r.mode] || MODES.ffa, board = r.board || [], ts = r.teamScore || {}, w = r.winner || {};
-  if (r.reason === 'left') return 'The other players left the match.';
+  if (r.reason === 'left') return w.draw ? 'This phone was away for a while and the other players lost the connection. Nobody wins this one.' : 'The other players left the match.';
   if (r.reason === 'quit' && r.mode !== 'horde') return 'Ended early from the menu. You keep what you earned; nobody gets the win bonus.';
+  if (r.reason === 'lost' && r.mode !== 'horde') return 'The host is gone, so the match ended here. You keep what you earned; nobody gets the win bonus.';
   if (r.mode === 'horde') {
     const squad = board.filter((b) => !b.bot), tags = squad.reduce((s, b) => s + (b.k || 0), 0);
     if (r.reason === 'quit') return 'Run ended from the menu. ' + plural(tags, 'drone') + ' tagged, and you keep what you earned.';
+    if (r.reason === 'lost') return 'The host is gone, so the run ended here. ' + plural(tags, 'drone') + ' tagged, and you keep what you earned.';
+    if (r.reason === 'time' && !(r.waves >= 1)) return 'Time is up, and no wave was cleared. ' + plural(tags, 'drone') + ' tagged.';    // sitting the clock out is no win
     const how = r.reason === 'time' ? 'You held out to the final whistle. ' : squad.length > 1 ? 'The whole squad is down. ' : 'You are out of lives. ';
     return how + plural(tags, 'drone') + ' tagged.';
   }
@@ -1032,7 +1072,9 @@ function reasonLine(r, mine, out) {
   if (!top) return 'Time is up.';
   const who = mine && top.id === mine.id ? 'You' : top.name;
   if (r.reason === 'limit') return who + ' reached ' + mode.limit + ' tags.';
-  return out.kind === 'draw' ? 'Time is up, and the top score is tied.' : 'Time is up. ' + who + ' led with ' + plural(top.k || 0, 'tag') + '.';
+  const tied = w.draw ? tiedNames(r, mine) : '';
+  if (tied) return 'Time is up. ' + tied + ' tied at the top with ' + plural(top.k || 0, 'tag') + '.';
+  return w.draw ? 'Time is up, and the top score is tied.' : 'Time is up. ' + who + ' led with ' + plural(top.k || 0, 'tag') + '.';
 }
 /** Accepts whatever shape Client stored in result.xp (number or object) and falls back to the XP table. */
 function readXp(r, mine, out) {
@@ -1073,14 +1115,14 @@ function shortUnlocks(names) {
 function xpParts(r, mine, out) {
   // A short round pays part of "played" and "win" (SPEC 13.2). Client rounds the two together, so "win" is what is
   // left of that sum: the lines add up to the gain.
-  const short = lengthMul(r), played = Math.round(XP.played * short);
+  const short = lengthMul(r, mine), played = Math.round(XP.played * short), did = tally(r, mine);   // did: this row's own waves and bosses (a late joiner)
   const parts = [{ label: 'Match played', xp: played }];
-  if (out.kind === 'win' || (out.kind === 'horde' && r.reason === 'time')) parts.push({ label: out.kind === 'win' ? 'Win' : 'Held to the end', xp: Math.round((XP.played + XP.win) * short) - played });
+  if (out.kind === 'win' || (out.kind === 'horde' && r.reason === 'time' && r.waves >= 1)) parts.push({ label: out.kind === 'win' ? 'Win' : 'Held to the end', xp: Math.round((XP.played + XP.win) * short) - played });
   if (mine.k) parts.push({ label: plural(mine.k, 'tag'), xp: mine.k * XP.tag });
   if (mine.a) parts.push({ label: plural(mine.a, 'assist'), xp: mine.a * XP.assist });
   if (mine.heads) parts.push({ label: plural(mine.heads, 'headshot'), xp: mine.heads * XP.head });
-  if (r.mode === 'horde' && r.waves) parts.push({ label: plural(r.waves, 'wave'), xp: r.waves * XP.wave });
-  if (r.mode === 'horde' && r.bosses > 0) parts.push({ label: plural(r.bosses, 'boss', 'bosses'), xp: r.bosses * XP.boss });
+  if (did.waves) parts.push({ label: plural(did.waves, 'wave'), xp: did.waves * XP.wave });
+  if (did.bosses) parts.push({ label: plural(did.bosses, 'boss', 'bosses'), xp: did.bosses * XP.boss });
   if (r.mode === 'zone' && mine.team && r.teamScore) parts.push({ label: 'Zone points', xp: (r.teamScore[mine.team] || 0) * XP.zone });
   return parts;
 }
@@ -1171,7 +1213,7 @@ function buildEnd() {
   }
   const canAgain = G.role === 'solo' || G.role === 'host';
   E.again = canAgain ? button('Play again', { id: 'btnAgain', cls: 'sc-primary', tail: 'arrow', on: doAgain }) : null;
-  const wait = canAgain ? null : h('p', { class: 'sc-why', role: 'status', text: 'Waiting for the host to start the next match.' });
+  const wait = canAgain ? null : h('p', { class: 'sc-why', role: 'status', text: r.reason === 'lost' ? 'The host is gone. Leave to start or join another match.' : 'Waiting for the host to start the next match.' });
   const leave = button(G.role === 'host' ? 'Close the lobby' : 'Leave', { id: 'btnLeave', snd: 'ui_back', on: () => Flow.leave() });
   S.end = E; S.parts = {}; S.sig = {};
   const cashBox = mine ? buildEndCash(E, r) : null;
@@ -1195,6 +1237,18 @@ function skipEnd() {
   stepEnd(99);
   const c = E.cash;
   if (c) { if (!c.busy) c.el.textContent = '+' + num(c.gain.value); c.have.set(G.profile.cash || 0, true); }
+  walletInView(true);
+}
+/** The wallet has to be in view while it climbs (SPEC 13.15). On a phone on its side the "You have" row stands high in
+ *  its plate, but a reason of three lines or the level stamp can still push it under the action bar: from the first
+ *  frame of results that count until the count is over (and when it is skipped) the column then scrolls up by just
+ *  what is missing. */
+function walletInView(landed) {
+  const E = S.end, row = E && E.cash && E.cash.row;
+  if (!row || E.still || (E.done && !landed) || !root.classList.contains('sc-squat')) return;
+  const body = row.closest('.sc-end-body'); if (!body) return;
+  const over = row.getBoundingClientRect().bottom - body.getBoundingClientRect().bottom;      // the action bar begins where the body ends
+  if (over > -2) body.scrollTop += Math.ceil(over) + 2;
 }
 /** The cash the match paid (G.result.pay, from economy.applyMatch): where it came from, and the new balance.
  *  Nothing is shown when there is no pay (a spectator, or a client that sent none). */
@@ -1224,7 +1278,7 @@ function buildEndCash(E, r) {
   if (paid) E.cash.parts.append(part({ label: 'Ad bonus', cash: match }, 'sc-cash-bonus'));
   const box = h('section', { class: 'sc-xp sc-cash', 'aria-label': 'Cash' },
     h('div', { class: 'sc-xp-top' }, h('span', { class: 'sc-label', text: 'Cash earned' }), gain), E.cash.parts, E.cash.extra,
-    h('div', { class: 'sc-cash-have' }, h('span', { class: 'sc-label', text: 'You have' }), have), E.cash.ad, E.cash.note);
+    E.cash.row = h('div', { class: 'sc-cash-have' }, h('span', { class: 'sc-label', text: 'You have' }), have), E.cash.ad, E.cash.note);
   paintAd();
   return box;
 }
@@ -1349,9 +1403,9 @@ function buildChance() {
   const armed = () => S.clock - born >= CHANCE_ARM && !busy;
   const born = S.clock;
   let busy = false;
-  const note = h('p', { class: 'sc-chance-note', role: 'status' });
+  const note = h('p', { id: 'scChanceNote', class: 'sc-chance-note', role: 'status' });
   const say = (text) => { note.textContent = text; };
-  const lock = (on) => { busy = on; pay.disabled = on || short > 0; ad.disabled = on; end.disabled = on; };
+  const lock = (on) => { busy = on; pay.disabled = on || short > 0; ad.disabled = on; end.disabled = on; if (on) calm(); };
   const pay = button('Carry on', { id: 'btnChanceCash', cls: 'sc-primary', snd: 'off', on: () => {
     if (!armed()) return;
     if (client.secondChance('cash')) { sfx('ui_tap'); lock(true); } else { sfx('ui_deny'); say('Not enough cash.'); }
@@ -1361,17 +1415,23 @@ function buildChance() {
     if (!armed()) return;
     if (client.secondChance('ad')) { sfx('ui_tap'); lock(true); } else { sfx('ui_deny'); ad.hidden = true; say('No ad to show right now.'); }
   } });
-  const end = button('End run', { id: 'btnChanceNo', snd: 'off', on: () => { if (armed() && client.secondChance('no')) { sfx('ui_back'); lock(true); } } });
+  // Ending the run gives the one chance away for good: it takes two taps, as on the pause sheet. The play controls
+  // stood here a moment ago, and a thumb that comes down once more must not end the run.
+  const end = button('End run', { id: 'btnChanceNo', cls: 'sc-danger', snd: 'off', on: () => { if (armed()) sfx('ui_back'); } });
+  const calm = twoTap(end, { idle: () => 'End run', armed: () => 'Tap again to end the run', when: armed, go: () => { if (client.secondChance('no')) lock(true); } });
   ad.hidden = !(ads && typeof ads.ready === 'function' && ads.ready());
   const fill = h('i'), secs = h('b', { class: 'sc-mono' });
   const box = h('div', { class: 'sc-plate sc-chance-box', tabindex: '-1' },
     h('div', { class: 'sc-hazard', 'aria-hidden': 'true' }),
     h('h2', { id: 'scChanceTitle', class: 'sc-chance-title', text: 'Second chance' }),
-    h('p', { class: 'sc-hint', text: 'Back in with full health and one life. Once a run.' }),
+    // the seconds bar is a picture: whoever cannot see it is told the limit in words, with what the card is (aria-describedby)
+    h('p', { id: 'scChanceHint', class: 'sc-hint' }, 'Back in with full health and one life. Once a run.', h('span', { class: 'sc-sr', text: ' ' + Math.round(c.secs) + ' seconds to decide.' })),
     h('div', { class: 'sc-chance-bar', 'aria-hidden': 'true' }, h('span', null, fill), secs),
-    h('p', { class: 'sc-chance-have' }, 'You have ', cashAmount(have)),
-    pay, ad, end, note);
-  const el = h('div', { class: 'sc-chance', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'scChanceTitle' }, box);
+    // what is missing stands beside what I have, above the button it switches off
+    h('div', { class: 'sc-chance-wallet' }, h('p', { class: 'sc-chance-have' }, 'You have ', cashAmount(have)), note),
+    pay, ad, end);
+  const el = h('div', { class: 'sc-chance', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'scChanceTitle', 'aria-describedby': 'scChanceHint scChanceNote' }, box);
+  box.addEventListener('keydown', (e) => { if (e.repeat && e.key === 'Enter') e.preventDefault(); });   // Enter held down would press again and again: the second press confirms "End run"
   lock(false);
   if (short > 0) say('You need ' + num(short) + ' more cash.');
   let shown = -1;
@@ -1397,6 +1457,7 @@ function syncChance() {
 }
 function onChance(e) {
   syncChance();
+  if (e && e.op === 'take') S.aimHold = S.clock + 2;                   // back in: the HUD's banner "Second chance" (1.9 s) has the place of the motion-aim offer first
   if (S.chance && e && e.op === 'ad' && !e.on) S.chance.adOver(!!e.ok);
 }
 
@@ -1430,28 +1491,46 @@ function netToast() {
 function syncAimAsk(now) {
   // 2.2 s: Flow asked the sensors when the match opened, and they get 1.5 s to send a first reading
   // not while I am down: there is nothing to aim, and the respawn / out card stands where the offer would
-  let want = inMatch(G.phase) && !G.paused && G.world === 'sim' && !(G.pose && G.pose.ok) && !S.aimOff && now - S.matchAt > 2.2 && !(G.self && G.self.alive === false);
+  const base = inMatch(G.phase) && !G.paused && !S.aimOff && !S.modal && now - S.matchAt > 2.2 && now > S.aimHold && !(G.self && G.self.alive === false), p = G.pose || {};
+  // A real-world match with friends that this phone entered without its lobby (joined by code while it ran, came
+  // back after a reload or a lost connection): the camera and the position were never asked for. One tap asks.
+  const real = base && G.world === 'ar' && G.role !== 'solo';
+  let want = base && G.world === 'sim' && !p.ok, ar = false;
   if (want) { S.supAt = -9; want = motionAimHere(); }                  // ask the sensors afresh: a device that turned out to have none is not offered this
+  if (real) { S.supAt = -9; const sup = support(); ar = want = !!sup.secure && ((sup.camera && !p.camera) || (sup.motion && !p.ok)); }
   if (!want) { if (S.aimAsk && !S.aimAsk.hidden) S.aimAsk.hidden = true; return; }
   if (!S.aimAsk) {
-    const b = button('Switch on motion aim', { id: 'btnAimAsk', cls: 'sc-primary', k: 'aimask', on: askAim });
-    S.aimAsk = h('div', { class: 'sc-aimask', hidden: true }, b, h('small', { text: 'Move your phone to aim.' }));
+    const b = button('Switch on motion aim', { id: 'btnAimAsk', cls: 'sc-primary', k: 'aimask', on: () => (S.aimAsk.ar ? safetyFirst(askAim) : askAim()) });
+    S.aimAsk = h('div', { class: 'sc-aimask', hidden: true }, b, h('small'));
     ctx.dom.toasts.append(S.aimAsk);
   }
   const b = S.aimAsk.firstChild;
+  if (S.aimAsk.ar !== ar || !S.aimAsk.lastChild.textContent) {
+    S.aimAsk.ar = ar; delete b.dataset.idle;
+    setLabel(b, ar ? 'Enable camera and location' : 'Switch on motion aim');
+    S.aimAsk.lastChild.textContent = ar ? 'This phone has not switched them on yet.' : 'Move your phone to aim.';
+  }
   b.disabled = S.aimBusy; setBusy(b, S.aimBusy ? 'Asking your phone…' : null);
   S.aimAsk.hidden = false;
 }
 async function askAim() {
   if (S.aimBusy) return;
+  const ar = !!(S.aimAsk && S.aimAsk.ar);
   S.aimBusy = true; sfx('ui_tap');
   let res = null;
-  try { res = await Flow.prepAR({ motion: true }); } catch (e) { res = null; }   // called inside the tap: an iPhone asks right here
+  try { res = await (ar ? Flow.prepAR() : Flow.prepAR({ motion: true })); } catch (e) { res = null; }   // called inside the tap: an iPhone asks right here
   S.aimBusy = false;
+  const why = res && Array.isArray(res.errors) && res.errors[0] ? String(res.errors[0]) : '';
+  if (ar) {
+    S.arAsked = true;
+    if (res && res.camera && res.motion) { toast(why || 'The camera is on. Turn your phone to look around.', why ? 'warn' : 'good'); return; }
+    S.aimOff = true;                                                   // asked and refused: do not nag for the rest of this visit
+    toast(why || 'The camera and location could not be turned on. Check the permissions for this site.', 'warn');
+    return;
+  }
   if (res && res.motion) { toast('Motion aim is on. Move your phone to aim.', 'good'); return; }
   S.aimOff = true;                                                     // asked and refused: do not nag for the rest of this visit
-  const why = res && Array.isArray(res.errors) && res.errors[0] ? String(res.errors[0]) : 'The motion sensors could not be switched on.';
-  toast(why + ' Until then, drag on the screen to aim.', 'warn');
+  toast((why || 'The motion sensors could not be switched on.') + ' Until then, drag on the screen to aim.', 'warn');
 }
 
 /** Seconds the results still have to wait: the win or lose moment plays over the live view first (Flow times it). */
@@ -1539,7 +1618,7 @@ export const Screens = {
     if (!!S.chance !== (!!G.chance && G.phase === 'play')) syncChance();
     if (S.chance) S.chance.step();
     if (S.screen === 'lobby') { if (Math.abs(now - S.lobbyAt) > 0.2) { S.lobbyAt = now; syncLobby(); } }
-    else if (S.screen === 'end') { stepEnd(dt); if (Math.abs(now - S.dayAt) > 0.5) { S.dayAt = now; paintAd(); } }   // an ad can become ready a moment later
+    else if (S.screen === 'end') { stepEnd(dt); walletInView(false); if (Math.abs(now - S.dayAt) > 0.5) { S.dayAt = now; paintAd(); } }   // an ad can become ready a moment later
     else if (S.screen === 'home') {
       const xp = (G.profile && G.profile.xp) || 0; if (xp !== S.xpShown) { S.xpShown = xp; paintProfile(); }
       if (Math.abs(now - S.dayAt) > 5) { S.dayAt = now; if (new Date().toDateString() !== S.dayShown) paintWallet(); }   // midnight: the daily reward is back

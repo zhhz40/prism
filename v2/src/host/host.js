@@ -2,7 +2,7 @@
 // The host owns health, score, energy, gadgets, drops, objectives and the clock. Every client (the host's own one
 // included, through the Net loopback) sends poses and hit claims; what they see comes back as one snap + one ev a tick.
 import { VERSION, TICK_HZ, EYE, HEAD_Y, RULES, WEAPONS, DEFAULT_SLOTS, GADGETS, MODES, MODE_IDS, BOT_NAMES, STREAKS, DROPS, SKINS, BEAM_IDS,
-  BOOSTS, SPACE_IDS, gunAt, livesOf, oneLife, noHeal, spaceOf, BOSS_EVERY, BOSSES, bossOf, PERKS, PERK_IDS, PICK_S, CHANCE } from '../core/const.js';
+  BOOSTS, SPACE_IDS, gunAt, livesOf, oneLife, noHeal, spaceOf, BOSS_EVERY, BOSSES, bossOf, PERKS, PERK_IDS, PICK_S, CHANCE, AT_SPOT } from '../core/const.js';
 import { MAX_ARMED } from '../core/economy.js';
 import * as RealArena from '../core/arena.js';
 import * as U from '../core/util.js';
@@ -14,6 +14,8 @@ const AWAY_AFTER = 15, DROP_AFTER = 75;   // seconds of silence before a guest i
 const FIX_FRESH = 45;                     // a lobby fix this recent lets a real-world match start (v1 needFix)
 const FIX_LIVE = 12;                      // a fix this recent is trusted for range checks (v1 fresh)
 const LEFT_GRACE = 20;                    // an empty side has this long to reconnect before the match ends ('left')
+const HOST_STALL = 28, STALL_BLAME = 90;  // this page stood still that long (guests give the host up after 30 s): whoever goes in the next 90 s went because of it
+const FIRE_SLACK = 0.35, SLOW_SLACK = 0.2; // s of bunched packets the fire-rate bucket forgives: fast blasters / a gap of FIRE_SLACK s and more
 const HOLD_S = 1.5, HOLD_R = 3;           // after the host places a player, poses from before the teleport are ignored
 const TWIN_S = 1.2;                       // a record heard from this recently is not taken over by another connection
 const SPEED_SLACK = 1.3, STEP_SLACK = 1.5;
@@ -56,7 +58,7 @@ const H = {
 function defaultSet() { return { mode: 'ffa', mins: 5, world: 'sim', botCount: 3, botLevel: 2, hit: 'both', space: 'yard', fair: false, lives: 0 }; }
 function freshMatch() {
   return { firstTag: false, leader: null, oneMin: false, tenSec: false, dropAt: 0, queue: [], spawnAt: 0, waves: 0, bosses: 0, ending: null, leftAt: 0,
-    t0: 0, contest: false };
+    t0: 0, contest: false, stallAt: -1e9 };
 }
 
 const r1 = (v) => Math.round(v * 10) / 10 + 0;          // "+ 0": never -0 on the wire
@@ -104,7 +106,7 @@ function matchFields() {
     energy: RULES.energyStart, energyT: 0, k: 0, d: 0, a: 0, score: 0, obj: 0, streak: 0, best: 0, lives: 0, out: false, outAt: 0, hurtAt: -99,
     heads: 0, shots: 0, hits: 0, dmg: 0, tok: {}, tokAt: {}, ammo: {}, reloadUntil: 0, reloadW: null,
     swapUntil: 0, gadgetAt: 0, toldAt: { reload: -9, swap: -9 }, hurtBy: new Map(), lastKiller: null, removeAt: 0, hold: null,
-    hist: [], ads: false, pitch: 0, boosts: [], paid: false, armor: 0 };
+    hist: [], ads: false, pitch: 0, boosts: [], paid: false, armor: 0, inAt: 0, goneAt: 0, w0: 0, b0: 0 };
 }
 // ---------- loadout: upgrades and boosts (SPEC 12.4) ----------
 /** The upgrade mark a player's blaster counts as right now: drones are always Mk I, and so is everyone in a fair match. */
@@ -139,7 +141,7 @@ function onBoost(p, m) {
 function loadWeapons(p) { p.w = p.slots[0]; p.ammo = {}; for (const w of p.slots) p.ammo[w] = gun(p, w).mag; }
 function newPlayer(id, over) {
   const p = { id, pid: null, name: 'Player', team: 0, bot: 0, host: false, level: 1, skin: 'stock', beam: 'stock', wave: false,
-    slots: DEFAULT_SLOTS.slice(), mk: [1, 1], use: [], w: DEFAULT_SLOTS[0], x: 0, z: 0, yaw: 0, fix: null, fixAt: -99, acc: 99,
+    slots: DEFAULT_SLOTS.slice(), mk: [1, 1], use: [], w: DEFAULT_SLOTS[0], x: 0, z: 0, yaw: 0, fix: null, fixAt: -99, acc: 99, cam: null,
     seen: H.now, away: false, posAt: H.now, ai: null, ...matchFields(), ...over };
   loadWeapons(p);
   return p;
@@ -221,6 +223,12 @@ function applyOption(set, key, v) {
 // ---------- what clients are told ----------
 const freshFix = (p) => !!p.fix && H.now - p.fix.at < FIX_FRESH;
 const liveFix = (p) => H.now - p.fixAt < FIX_LIVE;
+/** Real world, two people, and no live fix on at least one of them: nobody knows how far apart they stand (without
+ *  any fix both are held at the origin; a lost fix leaves a phone at its last spot). Like the blaster, an area effect
+ *  between them then goes by the camera: it counts only when it was thrown at the other's own spot (farFrom), which
+ *  is where the client lands it with that person in the sights. Drones always stand where the rules hold them. */
+const unplaced = (a, b) => H.world !== 'sim' && a !== b && !a.bot && !b.bot && !(liveFix(a) && liveFix(b));
+const farFrom = (q, x, z) => U.dist2(q.x, q.z, x, z) > AT_SPOT;
 /** GPS uncertainty to publish for a real-world human: widened while the fix ages, null once nobody knows where they
  *  are (v1 pub; clients then leave them out of everything that goes by position). */
 function pubAcc(p) {
@@ -285,7 +293,8 @@ function startState() {
   }
   return { ok: true, why: '' };
 }
-const lobbyRow = (p) => ({ id: p.id, name: p.name, team: p.team, bot: p.bot, host: p.host, fix: freshFix(p), level: p.level, skin: p.skin,
+/** cam: what the phone last said about its camera (true on, false off; null = it has not said, and for a drone). */
+const lobbyRow = (p) => ({ id: p.id, name: p.name, team: p.team, bot: p.bot, host: p.host, fix: freshFix(p), cam: p.cam, level: p.level, skin: p.skin,
   beam: p.beam, mk: markOf(p, p.w) });
 function lobbyMsg() {
   const st = startState();
@@ -306,6 +315,8 @@ function reId(a, b) {
   if (!H.result) return;
   for (const r of H.result.board) if (r.id === a) r.id = b;
   if (H.result.winner.id === a) H.result.winner.id = b;
+  const tied = H.result.winner.ids;
+  if (tied && tied.includes(a)) tied[tied.indexOf(a)] = b;
 }
 function onHello(id, m) {
   if (String(m.ver) !== VERSION) {
@@ -352,7 +363,7 @@ function helloAtEnd(id, back) {
 function enterRunning(p, fresh) {
   const shut = oneLife(H.set) && H.phase === 'play', late = shut && (fresh || !p.out);
   emit('toast', { text: p.name + (fresh ? (late ? ' joined.' : ' joined the match.') : ' is back.') + (late ? ' In from the next round.' : ''), to: null });
-  if (fresh) resetForMatch(p);
+  if (fresh) { resetForMatch(p); if (H.phase === 'play') Object.assign(p, { inAt: H.now, w0: M.waves, b0: M.bosses }); }   // paid from here on (buildResult)
   if (late) Object.assign(p, { alive: false, hp: 0, shield: 0, armor: 0, lives: 0, out: true, outAt: fresh ? 0 : p.outAt || H.now, respawnAt: Infinity });
   else if (fresh) respawn(p);
   else if (p.alive) place(p, p.x, p.z, p.yaw);
@@ -373,6 +384,7 @@ function dropPlayer(id) {
   dropOwned(id);
   if (!inMatch()) return;
   if (!p.out) p.outAt = H.now;              // a one-life board lists whoever walked away by when they went
+  p.goneAt = H.now;
   emit('toast', { text: p.name + ' left the match.', to: null });
   if (sidesLeft() < 2 && !M.leftAt) M.leftAt = H.now + LEFT_GRACE;
 }
@@ -410,6 +422,7 @@ function movePlayer(p, x, z) {
   p.x = c.x; p.z = c.z; p.posAt = H.now;
 }
 function onIn(p, m) {
+  if (typeof m.cam === 'boolean' && m.cam !== p.cam) { p.cam = m.cam; pushLobby(); }      // the lobby says whose camera is still off
   if (okPos(m.lat, m.lon) && m.fix !== false) {
     const had = freshFix(p);
     p.fix = { lat: m.lat, lon: m.lon, acc: U.clamp(num(m.acc, 30), 3, 150), at: H.now };
@@ -567,6 +580,9 @@ function startMatch() {
   setOrigin();
   H.phase = 'countdown'; H.playAt = H.now + RULES.countdown; matchN++;
   for (const p of everyone()) { resetForMatch(p); p.guardUntil = H.playAt + RULES.spawnGuard; }
+  // Two sides at the start make it a round somebody can be the last of, whoever is still here at "Go": an opponent
+  // who drops in the countdown ends it there (practice alone on the range is no such round)
+  M.contest = sidesIn().n > 1;
   placeAll();
   net().toAll(phaseMsg());
   sendTick();
@@ -574,7 +590,7 @@ function startMatch() {
 }
 function beginPlay() {
   H.phase = 'play'; H.endsAt = H.now + H.set.mins * 60; M.t0 = H.now;
-  M.contest = sidesIn().n > 1;              // practice alone on the range is not a round somebody can be the last of
+  M.contest = M.contest || sidesIn().n > 1; // ... and so does somebody who joined in the countdown
   M.dropAt = H.now + U.rand(H.rng, RULES.dropEvery[0], RULES.dropEvery[1]);
   for (const p of everyone()) p.guardUntil = H.now + RULES.spawnGuard;
   if (H.world !== 'sim') placeDrones(true);
@@ -617,6 +633,12 @@ function finish() {
 // ---------- one-life rounds (SPEC 13.2) ----------
 /** Still in the round: present and not tagged out. */
 const stillIn = (p) => !p.out && !p.wave && H.players.get(p.id) === p;
+/** Still in when the round is decided: nobody can tag a player whose phone has gone quiet (away), so such a player
+ *  cannot be the one who wins it and is listed as out. */
+const standing = (p) => stillIn(p) && !p.away;
+/** The other players went because this page stood still (a locked phone, a call), not because they chose to: such a
+ *  match has no winner. */
+const hostFault = () => [...H.gone.values()].some((p) => p.goneAt >= M.stallAt && p.goneAt - M.stallAt < STALL_BLAME);
 const byStanding = (a, b) => b.k - a.k || Math.ceil(b.hp) - Math.ceil(a.hp);
 /** Sides that can still win (ffa: players, team: teams), and whether a person who is here is among them. */
 function sidesIn() {
@@ -626,12 +648,12 @@ function sidesIn() {
 /** The round is over once one side is left, or once every person here has been tagged out (nobody watches drones). */
 function tickLast() {
   const s = sidesIn();
-  if (M.contest && (s.n < 2 || !s.human)) endMatch('last');
+  if (M.contest && (s.n < 2 || !s.human)) endMatch(hostFault() ? 'left' : 'last');
 }
 /** However the round ended: ffa - the only player still in, else most tags, then most health; team - more players
  *  still in, then more team tags. Level, or nobody in: a draw. */
 function lastWinner(present) {
-  const draw = { team: 0, id: null, draw: true }, inn = present.filter(stillIn);
+  const draw = { team: 0, id: null, draw: true }, inn = present.filter(standing);
   if (!inn.length) return draw;
   if (mode().teams) {
     const a = inn.filter((p) => p.team === 1).length, b = inn.length - a;
@@ -639,7 +661,7 @@ function lastWinner(present) {
     return t ? { team: t, id: null, draw: false } : draw;
   }
   inn.sort(byStanding);
-  return inn.length > 1 && !byStanding(inn[0], inn[1]) ? draw : { team: 0, id: inn[0].id, draw: false };
+  return inn.length > 1 && !byStanding(inn[0], inn[1]) ? { ...draw, ids: inn.filter((p) => !byStanding(inn[0], p)).map((p) => p.id) } : { team: 0, id: inn[0].id, draw: false };
 }
 
 // ---------- results ----------
@@ -647,14 +669,16 @@ function winnerOf(reason, present) {
   const none = { team: 0, id: null, draw: false };
   if (H.set.mode === 'horde') return none;
   if (reason === 'quit') return { ...none, draw: true };      // ended from the menu: nobody wins it (SPEC 13.11)
+  if (reason === 'left' && hostFault()) return { ...none, draw: true };   // nor a match this phone slept through
   if (oneLife(H.set)) return lastWinner(present);
   if (mode().teams) {
     if (reason === 'left') { const t = teamSize(1) ? 1 : teamSize(2) ? 2 : 0; return t ? { team: t, id: null, draw: false } : { ...none, draw: true }; }
     if (H.score[1] === H.score[2]) return { ...none, draw: true };
     return { team: H.score[1] > H.score[2] ? 1 : 2, id: null, draw: false };
   }
-  const top = present.slice().sort((a, b) => b.k - a.k)[0];
-  if (!top || (present.length > 1 && present.filter((p) => p.k === top.k).length > 1)) return { ...none, draw: true };
+  const top = present.slice().sort((a, b) => b.k - a.k)[0], tied = top ? present.filter((p) => p.k === top.k) : [];
+  if (!top) return { ...none, draw: true };
+  if (tied.length > 1) return { ...none, draw: true, ids: tied.map((p) => p.id) };     // a draw for those at the top; everyone below them lost
   return { team: 0, id: top.id, draw: false };
 }
 /** One award per player and one player per award, handed out in this order down the board. "Best accuracy" is not
@@ -673,17 +697,22 @@ function giveAwards(board) {
   give('survivor', (r) => -r.d, (r) => r.k + r.a > 0);
 }
 /** secs: whole seconds of play (0 when it ended in the countdown) - the economy pays short rounds less. A one-life
- *  board lists who is still in first (tags, then health), then the others, the last one out first. */
+ *  board lists who is still in first (tags, then health), then the others, the last one out first. Every row says
+ *  what its player was there for: secs (seconds of play since they came in), and in Last Stand the waves and bosses
+ *  cleared since then - whoever joins a run late is paid from that moment on. */
 function buildResult(reason) {
-  const present = everyone().filter((p) => !p.wave), one = oneLife(H.set), inn = (p) => (one && stillIn(p) ? 1 : 0);
+  const present = everyone().filter((p) => !p.wave), one = oneLife(H.set), inn = (p) => (one && standing(p) ? 1 : 0);
+  const secs = H.phase === 'play' ? Math.floor(H.now - M.t0 + 1e-6) : 0, horde = H.set.mode === 'horde';
+  const there = (p) => (H.phase === 'play' ? Math.max(0, Math.min(secs, Math.floor(H.now - Math.max(M.t0, p.inAt) + 1e-6))) : 0);
   const rows = present.concat([...H.gone.values()]).filter((p) => H.set.mode !== 'horde' || !p.bot);
-  rows.sort((a, b) => (one ? inn(b) - inn(a) || (inn(a) ? byStanding(a, b) : b.outAt - a.outAt) : 0)
+  const went = (p) => (stillIn(p) ? 1e9 : p.outAt);            // away at the end: listed first among the others
+  rows.sort((a, b) => (one ? inn(b) - inn(a) || (inn(a) ? byStanding(a, b) : went(b) - went(a)) : 0)
     || b.score - a.score || b.k - a.k || a.d - b.d || b.a - a.a || (a.name < b.name ? -1 : 1));
   const board = rows.map((p) => ({ id: p.id, name: p.name, team: p.team, bot: p.bot, k: p.k, d: p.d, a: p.a, score: p.score, heads: p.heads,
-    shots: p.shots, hits: p.hits, dmg: Math.round(p.dmg), best: p.best, obj: p.obj, out: one ? !inn(p) : p.out, w: p.w, awards: [] }));
+    shots: p.shots, hits: p.hits, dmg: Math.round(p.dmg), best: p.best, obj: p.obj, out: one ? !inn(p) : p.out, w: p.w, secs: there(p),
+    waves: horde ? Math.max(0, M.waves - p.w0) : 0, bosses: horde ? Math.max(0, M.bosses - p.b0) : 0, awards: [] }));
   giveAwards(board);
-  return { mode: H.set.mode, reason, winner: winnerOf(reason, present), teamScore: { 1: H.score[1], 2: H.score[2] }, waves: M.waves, bosses: M.bosses,
-    secs: H.phase === 'play' ? Math.floor(H.now - M.t0 + 1e-6) : 0, board };
+  return { mode: H.set.mode, reason, winner: winnerOf(reason, present), teamScore: { 1: H.score[1], 2: H.score[2] }, waves: M.waves, bosses: M.bosses, secs, board };
 }
 
 // ---------- damage, tags, energy ----------
@@ -773,10 +802,12 @@ function damage(from, to, amt, src, zone) {
 }
 
 // ---------- fire ----------
-/** Token bucket per weapon (v1 p.tok): the legal cadence, tolerant of packets that arrive in a bunch. Drones have no
- *  network to forgive: they keep at most one tick of credit, so a rested drone can never double-tap a Longshot. */
+/** Token bucket per weapon (v1 p.tok): the legal cadence, tolerant of packets that arrive in a bunch (FIRE_SLACK s of
+ *  them). A slow blaster (a gap of FIRE_SLACK s or more) holds one shot and SLOW_SLACK s on top, never a second shot:
+ *  two Longshot or Scatter pulls cannot land together, whatever a client does with its swaps. Drones have no network
+ *  to forgive: they keep at most one tick of credit, so a rested drone can never double-tap a Longshot. */
 function takeToken(p, w) {
-  const cap = p.bot ? 1 + STEP / w.gap : Math.max(2, Math.ceil(0.35 / w.gap) + 1);
+  const cap = p.bot ? 1 + STEP / w.gap : w.gap >= FIRE_SLACK ? 1 + SLOW_SLACK / w.gap : Math.max(2, Math.ceil(FIRE_SLACK / w.gap) + 1);
   const had = p.tokAt[w.id] === undefined ? (p.bot ? 1 : cap) : Math.min(cap, p.tok[w.id] + ((H.now - p.tokAt[w.id]) / w.gap) * (p.bot ? 1 : 1.03));
   const ok = had >= 1 - 1e-9;
   p.tokAt[w.id] = H.now;
@@ -968,22 +999,26 @@ function callStrike(p, g, spot) {
   for (let i = 0; i < g.blasts; i++) {      // the first blast lands on the mark, the rest scatter around it
     const a = H.rng() * Math.PI * 2, off = i ? g.radius * STRIKE_SCATTER * Math.sqrt(H.rng()) : 0;
     const raw = { x: spot.x + Math.cos(a) * off, z: spot.z + Math.sin(a) * off }, at = H.world === 'sim' ? Arena.collide('sim', raw.x, raw.z, 0.3) : raw;
-    H.fx.push({ kind: 'strike', owner: p.id, x: at.x, y: BLAST_Y, z: at.z, at: H.now + g.warn + (g.blasts > 1 ? (i * g.spreadT) / (g.blasts - 1) : 0) });
+    H.fx.push({ kind: 'strike', owner: p.id, x: at.x, y: BLAST_Y, z: at.z, mark: spot, at: H.now + g.warn + (g.blasts > 1 ? (i * g.spreadT) / (g.blasts - 1) : 0) });
   }
   emit('gadget', { by: p.id, g: g.id, to: P3(spot.x, 0, spot.z), dur: g.warn });
   let ownIn = false;
-  for (const q of everyone()) {
-    if (!q.alive || q.away || U.dist2(q.x, q.z, spot.x, spot.z) > g.radius || (q !== p && !isFoe(p, q))) continue;
+  for (const q of everyone()) {             // "take cover" only for those the strike can hurt: in the real world never its caller (SPEC 13.14)
+    if (!q.alive || q.away || U.dist2(q.x, q.z, spot.x, spot.z) > g.radius) continue;
+    if (q === p ? H.world !== 'sim' : !isFoe(p, q) || (unplaced(p, q) && farFrom(q, spot.x, spot.z))) continue;
     ownIn = ownIn || q === p;
     say('strike_in', q.id);
   }
   if (!ownIn) say('strike_out', p.id);
 }
-/** An explosion: foes take U.blastDmg, the owner half of it, friends nothing. Solid things give shelter on the range. */
-function blast(owner, src, x, y, z, radius, dmg) {
-  const by = Math.max(y, BLAST_Y), open = (tx, ty, tz) => H.world !== 'sim' || Arena.los('sim', x, by, z, tx, ty, tz);
+/** An explosion: foes take U.blastDmg, the owner half of it, friends nothing. Solid things give shelter on the range.
+ *  aim: where it was thrown or called (an airstrike's mark; otherwise the blast itself) - all that counts between two
+ *  people the rules cannot place (unplaced). */
+function blast(owner, src, x, y, z, radius, dmg, aim) {
+  const by = Math.max(y, BLAST_Y), open = (tx, ty, tz) => H.world !== 'sim' || Arena.los('sim', x, by, z, tx, ty, tz), to = aim || { x, z };
   for (const q of everyone()) {
     if (!q.alive || (q === owner ? H.world === 'ar' : !isFoe(owner, q))) continue;    // real world: nobody can step back from their own blast (SPEC 13.14)
+    if (unplaced(owner, q) && farFrom(q, to.x, to.z)) continue;
     const d = Math.hypot(q.x - x, q.z - z, by - U.clamp(by, 0.2, 1.5));
     if (d >= radius || !(open(q.x, CHEST_Y, q.z) || open(q.x, EYE, q.z))) continue;
     damage(owner, q, U.blastDmg(d, radius, dmg) * (q === owner ? SELF_BLAST : 1), src, 'body');
@@ -999,6 +1034,7 @@ function flashBang(f, o) {
   emit('boom', { kind: 'flash', p: P3(f.x, f.y, f.z), r: g.radius });
   for (const q of everyone()) {
     if (!q.alive || q.away || q.perk || H.now < q.guardUntil || U.dist2(q.x, q.z, f.x, f.z) > g.radius) continue;
+    if (H.world !== 'sim' && (q === o || (unplaced(o, q) && farFrom(q, f.x, f.z)))) continue;   // real world: never the thrower - nobody can step back from their own flash either
     if (H.world === 'sim' && !Arena.los('sim', f.x, f.y, f.z, q.x, EYE, q.z)) continue;
     const dur = g.blind * (q === o || !isFoe(o, q) ? 0.5 : 1);     // friends (and the thrower) recover in half the time
     q.blindUntil = Math.max(q.blindUntil, H.now + dur);
@@ -1013,7 +1049,7 @@ function flyRocket(f, o) {
   for (let s = 1; s <= 4 && !hit; s++) {    // sub-steps: 30 m/s is 2 m a tick
     const c = at(f.t + ((t1 - f.t) * s) / 4);
     for (const q of everyone()) {
-      if (!q.alive || q.away || !isFoe(o, q)) continue;
+      if (!q.alive || q.away || !isFoe(o, q) || unplaced(o, q)) continue;     // nobody knows whether it passes that person: no fuse, the blast decides
       const s = sizeOf(q), qy = U.clamp(c[1], 0.3, 1.5 * s);
       if (Math.hypot(q.x - c[0], qy - c[1], q.z - c[2]) > ROCKET_PROX * s) continue;
       if (H.world === 'sim' && !Arena.los('sim', c[0], c[1], c[2], q.x, qy, q.z)) continue;
@@ -1038,7 +1074,7 @@ function tickFx() {
       else {
         const g = GADGETS[f.kind], r = f.kind === 'strike' ? g.radius * STRIKE_BLAST : g.radius;
         emit('boom', { kind: f.kind, p: P3(f.x, f.y, f.z), r: r2(r) });
-        blast(o, f.kind, f.x, f.y, f.z, r, g.dmg);
+        blast(o, f.kind, f.x, f.y, f.z, r, g.dmg, f.mark);
       }
     }
     if (done) { const i = H.fx.indexOf(f); if (i >= 0) H.fx.splice(i, 1); }
@@ -1273,31 +1309,39 @@ function takePerk(p, t) {
   endPick(w); w.next = PERK_NEXT;
 }
 // ---------- second chance (SPEC 13.16) ----------
-/** A run played alone, once: the last life is gone and the player may carry on. True while the offer stands: the
- *  match clock, the wave and the upgrade pick wait for the answer. */
-function chanceStands(w) {
-  if (w.chance > 0) {
-    H.endsAt += STEP;
-    if ((w.chance -= STEP) > 1e-6) return true;
-    w.chance = 0; emit('chance', { op: 'gone' });
-    return false;
-  }
-  if (w.chanced || !isSolo()) return false;
+/** A run played alone, once: the last life is gone and the player may carry on. True when the offer is made, in the
+ *  tick the last life went; from the next tick on the whole run waits for the answer (waitChance). A run whose clock
+ *  runs out in this same tick has nothing left to carry on: it is lost, not held to the end. */
+function offerChance(w) {
+  if (w.chanced || !isSolo() || H.endsAt - H.now <= 1e-6) return false;
   w.chanced = true; w.chance = CHANCE.secs;
   emit('chance', { op: 'offer', secs: CHANCE.secs });
   return true;
 }
+/** One tick with the offer standing. The run waits exactly as a paused one does: no host time passes, so no drone
+ *  moves or shoots, no gear fires or goes off, nothing heals and no second is played (result.secs) - gear left behind
+ *  must not go on scoring for a player who is out. Only the offer's own seconds run, and the snapshot still goes out
+ *  so that the card can show them. The run ends here when they run out, or when it was ended meanwhile (the answer
+ *  "no", the pause sheet). */
+function waitChance(w) {
+  if (!M.ending && (w.chance -= STEP) <= 1e-6) { emit('chance', { op: 'gone' }); endMatch('wiped'); }
+  if (M.ending) w.chance = 0;
+  sendTick();
+  if (M.ending) finish();
+}
 /** The answer: take: true = back in with full health; hold: true = an ad is playing, wait for it (once); hold:
- *  false = that ad did not pay, the offer stands for CHANCE.secs more; anything else ends the run. Counts only while
- *  the offer stands, from the player it was made to. */
+ *  false = that ad did not pay, the offer stands for CHANCE.secs more; anything else ends the run (on the host's next
+ *  tick, still without a tick of play: waitChance). Counts only while the offer stands and the run is not ending
+ *  already, from the player it was made to. */
 function onChance(p, msg) {
   const w = H.ents.wave;
-  if (H.phase !== 'play' || !w || !(w.chance > 0) || !p.out) return;
+  if (H.phase !== 'play' || M.ending || !w || !(w.chance > 0) || !p.out) return;
   if (msg.hold === true) { if (!w.held) { w.held = true; w.chance = CHANCE.hold; } return; }
   if (msg.hold === false) { if (w.held) w.chance = Math.min(w.chance, CHANCE.secs); return; }
-  w.chance = 0;
   if (msg.take !== true) { emit('chance', { op: 'gone' }); endMatch('wiped'); return; }
+  w.chance = 0;
   p.out = false; p.lives = 1;
+  p.tok = {}; p.tokAt = {};                 // no host time passed on the card: the blasters come back rested, as on the phone (its revive resets them)
   respawn(p);
   p.guardUntil = H.now + CHANCE.guard;
   emit('chance', { op: 'take' });
@@ -1305,7 +1349,7 @@ function onChance(p, msg) {
 }
 function tickHorde() {
   const w = H.ents.wave, hs = humans().filter((h) => !h.away);
-  if (!hs.length || hs.every((h) => h.out)) { if (hs.length && chanceStands(w)) return; endMatch('wiped'); return; }
+  if (!hs.length || hs.every((h) => h.out)) { if (hs.length && offerChance(w)) return; endMatch('wiped'); return; }
   if (w.pick > 0 && (w.pick = Math.max(0, w.pick - STEP)) < 1e-6) { endPick(w); emit('perk', { op: 'gone' }); }
   if (w.next > 0) {
     w.next = Math.max(0, w.next - STEP);
@@ -1348,6 +1392,7 @@ function tickPlay() {
   tickClock();
 }
 function step() {
+  if (H.phase === 'play' && H.ents.wave && H.ents.wave.chance > 0) { waitChance(H.ents.wave); return; }   // before the clock moves: this tick is not played
   stepN++; H.now = stepN / TICK_HZ;
   tickLinks();
   if (H.phase === 'lobby') { if (H.now - lobbyAt >= LOBBY_EVERY - 1e-6) pushLobby(); return; }
@@ -1497,6 +1542,7 @@ export const Host = {
     const gap = lastWall === null ? 0 : now - lastWall;
     lastWall = now;
     if (ctx.G && ctx.G.paused && isSolo()) return;
+    if (gap >= HOST_STALL && inMatch()) M.stallAt = H.now;       // the guests gave this host up meanwhile: nobody wins by that (hostFault)
     // Alone, the countdown waits for the page: a frame that stalled (the range being built and first drawn) counts
     // as the quarter second the client's clock counts for it, so the 3-2-1 is seen and heard in full. With friends
     // the countdown keeps real time, and every phone follows it (Client tickClock).

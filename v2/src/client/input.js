@@ -273,6 +273,7 @@ function requestLock() {
   // A sandboxed frame refuses every time and logs each refusal: stop asking there. A browser that has granted the lock
   // before is only refusing for a moment (Chrome does for a second after Esc), so there every click asks again.
   if (!el || !el.requestPointerLock || (!lockProven && lockMisses >= LOCK_TRIES)) return;
+  if (G.chance) return;                         // the second-chance card stands (SPEC 13.16): its buttons need the cursor until it is answered
   try {
     const p = rawLook ? el.requestPointerLock({ unadjustedMovement: true }) : el.requestPointerLock();   // raw counts: no OS pointer acceleration
     lockAsync = !!(p && p.catch);
@@ -292,7 +293,7 @@ function unlock() {
 function onLockChange() {
   const was = locked;
   locked = !!dom.gl && document.pointerLockElement === dom.gl;
-  if (locked) { skipMove = true; lockProven = true; lockMisses = 0; if (!live()) unlock(); return; }
+  if (locked) { skipMove = true; lockProven = true; lockMisses = 0; if (!live() || G.chance) unlock(); return; }   // granted too late: a menu or the card is up
   if (!was) return;
   mouse.fire = mouse.ads = mouse.drag = false;
   if (expectUnlock) { expectUnlock = false; return; }
@@ -382,6 +383,7 @@ function onPause(ev) {
   if (on && locked) relock = true;
   releaseHeld();
   if (on) return unlock();                      // the pause overlay needs the cursor
+  if (G.chance) return;                         // resumed under the second-chance card: the cursor stays with it, mouse look comes back when it is taken (onChance)
   const again = relock && mode === 'play' && !touch && navigator.userActivation && navigator.userActivation.isActive;
   relock = false;
   if (again) requestLock();                     // resumed by a click or a key: go straight back to mouse look

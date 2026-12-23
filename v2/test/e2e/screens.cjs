@@ -1,7 +1,7 @@
 // E2E for src/ui/screens.js and src/ui/shop.js, driven through demo/shop.demo.js, which starts the bench in
 // demo/screens.demo.js (fake G, a Flow stub that records its calls, Sensors/Sound/Pay/Ads stubs) and adds the money
 // steps. Clicks and keys go through Playwright, so buttons have to be real and reachable.
-//   node test/e2e/screens.cjs [--only ids,practice,join,name,settings,shop,daily,lobby,flow,end,moment,podium,live,pause,toasts,modals,layout]
+//   node test/e2e/screens.cjs [--only ids,practice,join,name,settings,shop,daily,lobby,flow,end,moment,podium,live,pause,chance,review,toasts,modals,layout]
 const path = require('path');
 const qrcode = require('qrcode-generator');
 const { buildPage, ROOT } = require('../../build.cjs');
@@ -121,8 +121,14 @@ async function practiceSuite(browser, srv) {
   await t.frames();
   check('the first real-world start on a phone shows "Before you play" first, and starts nothing yet (SPEC 13.12)', (await t.shown('.sc-m-safety')) && (await t.calls()).length === 0
     && /stairs, roads, water and roofs/.test(await t.text('.sc-m-safety')) && /stays on this phone/.test(await t.text('#scPrivacy')) && /never sent or saved/.test(await t.text('#scPrivacy')), await t.text('.sc-m-safety'));
+  await t.ev(() => { window.__demo.demo.practiceMs = 700; });   // the phone takes a moment over the camera
   await p.click('#btnSafetyOk');
   await t.frames();
+  const cover = await t.ev(() => { const c = document.getElementById('scStarting'), b = document.getElementById('btnHost').getBoundingClientRect(), top = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return { text: c ? c.textContent : null, role: c ? c.getAttribute('role') : null, over: !!c && !!top && c.contains(top), phase: window.__demo.G.phase }; });
+  check('after "Got it" a "Starting…" cover stands over the home screen until the match is there, so nothing under it can be tapped', same(cover, { text: 'Starting…', role: 'status', over: true, phase: 'home' }), cover);
+  await t.until(() => window.__demo.G.phase === 'countdown');
+  await t.frames();
+  await t.ev(() => { window.__demo.demo.practiceMs = 0; });
   check('"Got it" is remembered on this phone', (await t.ev(() => window.__demo.G.cfg.arSafety)) === true);
   const calls = await t.calls();
   check('Start calls Flow.goFullscreen() then Flow.practice(opts)', calls.length === 2 && calls[0].name === 'goFullscreen' && calls[1].name === 'practice', calls);
@@ -709,6 +715,33 @@ async function flowSuite(browser, srv) {
   check('...in the real world too', o.open && o.open.world === 'ar' && o.open.lives === 1, o);
   const again = await t.ev(async () => { const D = window.__demo; D.goHome(); await D.RealFlow.practice({ mode: 'ffa', world: 'sim', lives: 1 }); D.bench.length = 0; await D.RealFlow.again(); const c = D.bench.filter((x) => x.name === 'Host.open').pop(); D.goHome(); return c ? c.args[0] : null; });
   check('Play again after a one-life practice is one life again', !!again && again.lives === 1 && again.mode === 'ffa', again);
+  // the camera is there and the player said no (or another app holds it): the toast says that, and how to put it right
+  const refused = await t.ev(async (why) => {
+    const D = window.__demo, out = {};
+    for (const k of ['refused', 'none']) {
+      D.goHome(); D.bench.length = 0;
+      if (k === 'refused') D.demo.prepFail = why; else D.demo.sup = { ...D.demo.sup, camera: false };
+      await D.RealFlow.practice({ mode: 'ffa', world: 'ar' });
+      out[k] = { toasts: D.bench.filter((c) => c.name === 'toast').map((c) => c.args[0]), world: (D.bench.filter((c) => c.name === 'Host.open').pop() || { args: [{}] }).args[0].world };
+      D.demo.prepFail = ''; D.demo.sup = { secure: true, camera: true, motion: true, gps: true };
+    }
+    D.goHome();
+    return out;
+  }, 'Camera access was refused. Allow the camera for this site, then try again.');
+  check('camera refused on a phone: the match runs on the range and the toast says how to allow the camera', refused.refused.world === 'sim' && same(refused.refused.toasts, ['Camera access was refused. Allow the camera for this site, then try again. Until then this match runs on the training range.']), refused.refused);
+  check('...and "open the game on your phone" is only said where there is no camera at all', refused.none.world === 'sim' && refused.none.toasts.length === 1 && /^No camera or motion sensors here/.test(refused.none.toasts[0]) && /on your phone/.test(refused.none.toasts[0]), refused.none);
+  // the host is gone (SPEC 13.11): in the middle of play the match ends on this phone; anywhere else it is a leave
+  const gone = await t.ev(async () => {
+    const D = window.__demo, out = {}, names = () => D.bench.map((c) => c.name).filter((n) => n === 'Client.endLocal' || n === 'toast');
+    await D.STEPS['pause-online'](); D.bench.length = 0;
+    out.play = { ended: D.RealFlow.hostGone('Lost the connection to the host.'), phase: D.G.phase, paused: D.G.paused, bench: names(), toast: (D.bench.filter((c) => c.name === 'toast').pop() || { args: [] }).args[0] };
+    await D.STEPS['lobby-guest'](); D.bench.length = 0;
+    out.lobby = { ended: D.RealFlow.hostGone('The host ended the match.'), phase: D.G.phase, toast: (D.bench.filter((c) => c.name === 'toast').pop() || { args: [] }).args[0] };
+    D.goHome();
+    return out;
+  });
+  check('host gone in play: Flow ends the match here (Client.endLocal), lifts the pause and says why; the player is not thrown out', same(gone.play, { ended: true, phase: 'play', paused: false, bench: ['Client.endLocal', 'toast'], toast: 'Lost the connection to the host.' }), gone.play);
+  check('host gone in the lobby: a leave with the reason, as before', same(gone.lobby, { ended: false, phase: 'home', toast: 'The host ended the match.' }), gone.lobby);
   await t.step('lobby-host');
   const ph1 = await t.ev(() => document.querySelector('#stage').dataset.phase);
   await t.step('play');
@@ -986,6 +1019,32 @@ async function endSuite(browser, srv) {
   check('one life, teams: LAST TEAM STANDING', same(await head(), ['Last team standing', 'Ember tagged out all of Frost.']) && same(await outs(), ['Nadia', 'Mika:out:Out', 'Jonas:out:Out', 'Priya:out:Out']) && (await t.count('#scPodium')) === 0, await head());
   await t.step('end-one-team-lose');
   check('...and TAGGED OUT for the team that is out', same(await head(), ['Tagged out', 'Frost tagged out all of Ember.']) && (await t.text('.sc-board-team b')) === 'Ember', await head());
+  // review round: what the headline and the line under it say in the cases the host or the client now tell apart
+  const reEnd = async (fn, arg) => { await t.ev(fn, arg); await t.ev(() => window.__demo.reEnd()); await t.frames(); return head(); };
+  await t.step('end-one-team');
+  let hd = await reEnd(() => { const r = window.__demo.G.result; r.board.forEach((b) => { if (b.team === 2) b.d = 0; }); });
+  check('one life, teams: a team that left without being tagged is not called "tagged out"', same(hd, ['Last team standing', 'Frost left the round, so Ember is the last team in.']), hd);
+  await t.step('end-ffa');
+  const ids = await t.ev(() => window.__demo.G.result.board.map((b) => [b.id, b.name, b.id === window.__demo.G.meId]));
+  const others = ids.filter((x) => !x[2]), me = ids.find((x) => x[2]);
+  hd = await reEnd((w) => { window.__demo.G.result.winner = { team: 0, id: null, draw: true, ids: w }; }, [others[0][0], others[1][0]]);
+  check('free for all, a tie at the top I am not part of: Defeat, and the tied players by name', same(hd, ['Defeat', 'Time is up. ' + others[0][1] + ' and ' + others[1][1] + ' tied at the top with 17 tags.']) && (await t.count('.sc-end-head.sc-lose')) === 1, hd);
+  hd = await reEnd((w) => { window.__demo.G.result.winner = { team: 0, id: null, draw: true, ids: w }; }, [others[0][0], me[0]]);
+  check('...and a Draw for the players who share it', hd[0] === 'Draw' && hd[1] === 'Time is up. You and ' + others[0][1] + ' tied at the top with 17 tags.', hd);
+  hd = await reEnd(() => { window.__demo.G.result.winner = { team: 0, id: null, draw: true }; });
+  check('...a host that names nobody: the old line', same(hd, ['Draw', 'Time is up, and the top score is tied.']), hd);
+  await t.step('end-guest');
+  hd = await reEnd(() => { const r = window.__demo.G.result; r.reason = 'lost'; r.winner = { team: 0, id: null, draw: true }; });
+  check('the host was lost in the middle of the match: "Match ended", what happened, and that the earnings are kept', same(hd, ['Match ended', 'The host is gone, so the match ended here. You keep what you earned; nobody gets the win bonus.']), hd);
+  check('...and the guest is told to leave, not to wait for a host who is gone', (await t.text('.sc-lb-foot .sc-why')) === 'The host is gone. Leave to start or join another match.' && (await t.shown('#btnLeave')) && (await t.count('#btnAgain')) === 0, await t.text('.sc-lb-foot .sc-why'));
+  await t.step('end-win');
+  hd = await reEnd(() => { const r = window.__demo.G.result; r.reason = 'left'; r.winner = { team: 0, id: null, draw: true }; });
+  check('a host whose phone slept until the others were gone is not shown a win', same(hd, ['Match ended', 'This phone was away for a while and the other players lost the connection. Nobody wins this one.']), hd);
+  await t.step('end-horde');
+  hd = await reEnd(() => { const D = window.__demo, r = D.G.result; r.reason = 'time'; r.waves = 0; r.bosses = 0; r.xp = 100; r.board.forEach((b) => { b.k = 0; b.a = 0; b.heads = 0; }); });
+  check('Last Stand, the clock ran out with no wave cleared: no "held out", and no win line in the XP', same(hd, ['Run over', 'Time is up, and no wave was cleared. 0 drones tagged.']) && same(await t.ev(() => [...document.querySelectorAll('.sc-xp:not(.sc-cash) .sc-xp-parts span')].map((x) => x.textContent)), ['Match played +100']), [hd, await t.text('.sc-xp-parts')]);
+  hd = await reEnd(() => { const D = window.__demo, r = D.G.result, X = D.C.XP; r.reason = 'time'; r.waves = 7; r.bosses = 1; const mine = r.board.find((b) => b.id === D.G.meId); mine.waves = 2; mine.bosses = 0; mine.secs = 45; r.secs = 600; r.xp = Math.round((X.played + X.win) * 0.5) + 2 * X.wave; });
+  check('Last Stand, joined late: the XP lines count my own waves and my own time, and add up', /^You held out/.test(hd[1]) && same(await t.ev(() => [...document.querySelectorAll('.sc-xp:not(.sc-cash) .sc-xp-parts span')].map((x) => x.textContent.replace(/\s+/g, ' '))), ['Match played +50', 'Held to the end +150', '2 waves +' + (await t.ev(() => 2 * window.__demo.C.XP.wave))]), [hd, await t.text('.sc-xp-parts')]);
   await t.step('end-ffa');
   check('a respawn round keeps Victory / Defeat and marks nobody', (await t.text('#endTitle')) === 'Defeat' && (await t.count('.sc-out, .sc-out-m')) === 0);
   await t.step('end-old');
@@ -1099,6 +1158,169 @@ async function liveSuite(browser, srv) {
     && document.querySelector('#endCash').textContent === window.__demo.G.profile.cash.toLocaleString('en-US')));
   check('with prefers-reduced-motion the numbers stand at once, the level with them', same(await q.ev(() => window.__first), ['+2,150', cash]) && (await q.shown('.sc-levelup')) && /871 \/ 1,529 XP/.test(await q.text('.sc-xp-line')) && (await q.count('.sc-xp-bar.sc-full')) === 0, await q.ev(() => window.__first));
   await q.done('live (reduced motion)');
+}
+
+// The second-chance card (SPEC 13.16) on the bench: the offer is set the way Client sets it (G.chance, the bus) and
+// Client.secondChance is a recorder. The card together with the real HUD and a real host: peek/chance-check.cjs.
+async function chanceSuite(browser, srv) {
+  group = 'chance';
+  const offer = (t, o = {}) => t.ev((opt) => {
+    const d = window.__demo, G = d.G;
+    G.profile.cash = opt.cash == null ? 400 : opt.cash; d.Ads.on = !!opt.ads;
+    window.__chance = []; d.ctx.mods.Client = { secondChance(how) { window.__chance.push(how); return how !== 'cash' || G.profile.cash >= 150; } };
+    G.set = { ...G.set, mode: 'horde' }; G.ents.wave = { n: 2, left: 3, chance: 8 }; G.self = Object.assign(G.self || {}, { alive: false });
+    G.chance = { secs: 8, cost: 150, how: null, adUsed: false }; d.bus.emit('chance', { op: 'offer', secs: 8, cost: 150 });
+  }, o);
+  const answered = (t) => t.ev(() => window.__chance.slice());
+  const t = await open(browser, srv);
+  const p = t.page;
+  await t.step('play');
+  const plate = () => t.ev(() => { const a = document.querySelector('.sc-aimask'); return !!a && !a.hidden; });
+  await t.ev(() => { window.__demo.G.pose.ok = false; });
+  check('training range on a phone, motion aim not on yet: the play screen offers the tap for it', await t.until(() => { const a = document.querySelector('.sc-aimask'); return !!a && !a.hidden; }, null, 5000));
+  await offer(t);
+  await t.frames();
+  check('...not while I am down and the card stands', !(await plate()) && (await t.shown('.sc-chance')));
+  await t.ev(() => document.getElementById('btnChanceNo').click());
+  check('a press on End run as the card appears does nothing (the first 0.6 s)', (await t.text('#btnChanceNo')) === 'End run' && (await answered(t)).length === 0, [await t.text('#btnChanceNo'), await answered(t)]);
+  await sleep(750);
+  await p.tap('#btnChanceNo');
+  await t.frames();
+  check('End run takes two taps, like the same button on the pause sheet: the first one only asks', (await answered(t)).length === 0 && (await t.text('#btnChanceNo')) === 'Tap again to end the run' && (await t.count('#btnChanceNo.sc-armed')) === 1 && (await t.shown('.sc-chance')), [await answered(t), await t.text('#btnChanceNo')]);
+  await p.tap('#btnChanceNo');
+  check('...the second tap ends the run', same(await answered(t), ['no']), await answered(t));
+  check('...and after it no button takes another press', same(await t.ev(() => ['btnChanceCash', 'btnChanceNo'].map((id) => document.getElementById(id).disabled)), [true, true]));
+  // what assistive technology is told: what the card is, and that it is timed (the seconds bar itself is hidden from it)
+  const said = await t.ev(() => { const c = document.querySelector('.sc-chance'), ids = (c.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean); return { role: c.getAttribute('role'), name: (document.getElementById(c.getAttribute('aria-labelledby')) || {}).textContent, ids, text: ids.map((id) => (document.getElementById(id) || {}).textContent || '').join(' ').replace(/\s+/g, ' ').trim() }; });
+  check('the dialog is described by its hint, and the hint says how long there is to decide', said.role === 'dialog' && said.name === 'Second chance' && said.ids.includes('scChanceHint') && /full health and one life\. Once a run\. 8 seconds to decide\./.test(said.text), said);
+  const tree = await p.locator('.sc-chance').ariaSnapshot();
+  check('the accessibility tree of the card carries the time limit', /8 seconds to decide/.test(tree), tree);
+  check('the limit in words does not change what is seen: the hint still shows its one sentence pair', (await t.ev(() => { const s = document.querySelector('#scChanceHint .sc-sr'); return s ? s.getBoundingClientRect().width : -1; })) <= 1.5 && /^Back in with full health and one life\. Once a run\.$/.test(await t.ev(() => { const n = document.getElementById('scChanceHint'); return n ? n.firstChild.textContent : ''; })), await t.text('#scChanceHint'));
+  // carried on: the banner "Second chance" has the top of the screen for its two seconds, then the motion-aim offer returns
+  await t.ev(() => { const d = window.__demo; d.G.chance = null; d.G.self.alive = true; d.bus.emit('chance', { op: 'take', how: 'cash', paid: 150 }); });
+  await t.frames(3);
+  const early = [];
+  for (let i = 0; i < 6; i++) { early.push(await plate()); await sleep(250); }
+  check('after Carry on the "Switch on motion aim" plate waits for the banner to go (about 2 s)', early.every((on) => !on) && (await t.count('.sc-chance')) === 0, early);
+  check('...and then it is offered again', await t.until(() => { const a = document.querySelector('.sc-aimask'); return !!a && !a.hidden; }, null, 2500));
+  // too little cash: the button is off, its label can still be read, and it does not look like the live one
+  await t.step('play');
+  await offer(t, { cash: 100 });
+  await sleep(750); await t.frames();
+  const look = () => t.ev(() => {
+    const rgb = (v) => { const m = v.match(/[\d.]+/g).map(Number); return { r: m[0], g: m[1], b: m[2], a: m.length > 3 ? m[3] : 1 }; };
+    const over = (top, under, a) => ({ r: top.r * a + under.r * (1 - a), g: top.g * a + under.g * (1 - a), b: top.b * a + under.b * (1 - a) });
+    const lum = (c) => { const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }; return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b); };
+    const b = document.getElementById('btnChanceCash'), cb = getComputedStyle(b), panel = rgb(getComputedStyle(document.querySelector('.sc-chance-box')).backgroundColor);
+    const op = +cb.opacity, bg = rgb(cb.backgroundColor), ink = rgb(getComputedStyle(b.querySelector('.sc-btn-l')).color);
+    const back = over(over(bg, panel, bg.a), panel, op), text = over(over(ink, bg, ink.a), panel, op), l1 = lum(text), l2 = lum(back);   // as painted: the button's own opacity lets the plate through
+    return { off: b.disabled, ratio: +((Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)).toFixed(2), bg: cb.backgroundColor, note: document.querySelector('.sc-chance-note').textContent, price: b.textContent.replace(/\s+/g, ' ').trim() };
+  });
+  const short = await look();
+  check('with too little cash "Carry on" is off, keeps its price, and its label can be read (3:1 or better against its button)', short.off && /Carry on.*150/.test(short.price) && short.ratio >= 3 && /You need 50 more cash\./.test(short.note), short);
+  await p.tap('#btnChanceCash', { force: true });
+  check('...a tap on it buys nothing', (await answered(t)).length === 0 && (await t.shown('.sc-chance')));
+  await t.step('play');
+  await offer(t, { cash: 400 });
+  await sleep(750); await t.frames();
+  const live = await look();
+  check('...and it still looks unavailable: not the orange of the live button, and quieter than it', !live.off && short.bg !== live.bg && short.ratio < live.ratio - 1, { short, live });
+  await p.tap('#btnChanceCash');
+  check('Carry on is one tap on the priced button', same(await answered(t), ['cash']), await answered(t));
+  await t.done('chance');
+
+  // a keyboard: End run needs two presses there as well, and a key held down is one press
+  group = 'chance';
+  const k = await open(browser, srv, { w: 1280, h: 720, touch: false });
+  await k.step('play');
+  await offer(k);
+  await sleep(750); await k.frames();
+  await k.page.keyboard.press('Tab'); await k.page.keyboard.press('Tab');
+  check('keyboard: Tab reaches End run', (await k.ev(() => document.activeElement.id)) === 'btnChanceNo');
+  await k.page.keyboard.down('Enter');
+  for (let i = 0; i < 6; i++) await k.page.keyboard.down('Enter');     // the key repeats while it is held
+  await k.page.keyboard.up('Enter');
+  await k.frames();
+  check('keyboard: Enter held down on End run is one press: it asks, it does not end the run', (await answered(k)).length === 0 && (await k.text('#btnChanceNo')) === 'Tap again to end the run', [await answered(k), await k.text('#btnChanceNo')]);
+  await k.page.keyboard.press('Space');
+  check('keyboard: the second press ends the run', same(await answered(k), ['no']), await answered(k));
+  await k.done('chance (keyboard)');
+
+  // the smallest phones, the tallest card (three buttons and what is missing), also behind a notch and a home bar
+  for (const size of [{ w: 667, h: 375 }, { w: 640, h: 360 }]) {
+    group = 'chance';
+    const n = await open(browser, srv, size);
+    await n.step('play');
+    await offer(n, { cash: 40, ads: true });
+    await sleep(750); await n.frames();
+    const fit = () => n.ev(() => {
+      const box = document.querySelector('.sc-chance-box'), r = box.getBoundingClientRect(), cs = getComputedStyle(document.getElementById('stage')), px = (k) => parseFloat(cs.getPropertyValue(k)) || 0;
+      const btns = [...box.querySelectorAll('button')].filter((b) => !b.hidden).map((b) => b.getBoundingClientRect());
+      return { box: [r.left, r.top, r.right, r.bottom].map(Math.round), safe: [px('--sa-l'), px('--sa-t'), window.innerWidth - px('--sa-r'), window.innerHeight - px('--sa-b')], scroll: box.scrollHeight - box.clientHeight, n: btns.length, low: Math.min(...btns.map((b) => b.height)),
+        wide: btns.every((b) => b.left >= r.left && b.right <= r.right), note: document.querySelector('.sc-chance-note').textContent, mid: Math.round((r.left + r.right) / 2 - (px('--sa-l') + window.innerWidth - px('--sa-r')) / 2), issues: window.__audit() };
+    });
+    const ok = (f) => f.n === 3 && /You need 110 more cash\./.test(f.note) && f.scroll <= 0 && f.low >= 44 && f.wide && f.box[0] >= f.safe[0] && f.box[1] >= f.safe[1] && f.box[2] <= f.safe[2] && f.box[3] <= f.safe[3] && Math.abs(f.mid) <= 1 && f.issues.length === 0;
+    let f = await fit();
+    check(`${size.w}x${size.h}: the tallest card is one column in the middle, all of it on the screen, buttons 44 px or more, nothing to scroll`, ok(f) && f.box[2] - f.box[0] <= 320, f);
+    await n.ev(() => { const st = document.getElementById('stage').style; st.setProperty('--sa-l', '47px'); st.setProperty('--sa-r', '47px'); st.setProperty('--sa-b', '21px'); });
+    await n.frames(3);
+    f = await fit();
+    check(`${size.w}x${size.h}: ...and inside the safe area of a phone with a notch and a home bar`, ok(f) && f.safe[0] === 47 && f.safe[3] === size.h - 21, f);
+    await n.done('chance ' + size.w + 'x' + size.h);
+  }
+
+  // the results on the smallest phone, counting (live=1), with a reward of several lines and a level-up: the wallet
+  // that climbs must be seen above the bottom bar while it climbs
+  group = 'chance';
+  const e = await open(browser, srv, { w: 667, h: 375, query: 'live=1' });
+  await e.ev(() => {
+    window.__wallet = [];
+    const tick = () => {
+      window.requestAnimationFrame(tick);
+      const have = document.querySelector('.sc-cash-have'), foot = document.querySelector('.sc-end .sc-lb-foot'), n = document.getElementById('endCash'); if (!have || !foot || !n) return;
+      const r = have.getBoundingClientRect(), f = foot.getBoundingClientRect(), top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2), v = n.textContent, list = window.__wallet;
+      if (!list.length || list[list.length - 1].v !== v) list.push({ v, bottom: Math.round(r.bottom), foot: Math.round(f.top), seen: !!top && have.contains(top) });
+    };
+    window.requestAnimationFrame(tick);
+  });
+  await e.step('end-levels');
+  await e.until(() => { const u = document.querySelector('.sc-levelup'), n = document.getElementById('endCash'); return !!u && !u.hidden && !!n && n.textContent === window.__demo.G.profile.cash.toLocaleString('en-US') && window.__wallet.length > 3; }, null, 8000);
+  await sleep(300);
+  const w = await e.ev(() => ({ list: window.__wallet, lines: document.querySelectorAll('.sc-cash .sc-xp-parts > span').length, up: !document.querySelector('.sc-levelup').hidden, extra: !document.querySelector('.sc-cash-extra').hidden }));
+  check('667x375 results: this is a reward of several lines with a level-up, and the wallet climbs', w.lines >= 3 && w.up && w.extra && w.list.length > 5, { lines: w.lines, up: w.up, extra: w.extra, n: w.list.length });
+  const hid = w.list.filter((x) => !x.seen || x.bottom > x.foot);
+  check('667x375 results: the "You have" row is above the bottom bar in every frame of the count', w.list.length > 5 && hid.length === 0, { n: w.list.length, hidden: hid.length, first: w.list[0], last: w.list[w.list.length - 1] });
+  await e.done('chance (results)', { logsOk: true });
+
+  // ...and on the results with the longest reasons (the host is gone; this phone slept and the others lost it): three
+  // lines under the headline push the cash plate down, and the wallet still has to be seen while it climbs
+  for (const size of [{ w: 667, h: 375 }, { w: 640, h: 360 }]) {
+    for (const reason of ['lost', 'left']) {
+      const g = await open(browser, srv, { ...size, query: 'live=1' });
+      group = 'chance (results, ' + reason + ' ' + size.w + 'x' + size.h + ')';
+      await g.step(reason === 'lost' ? 'end-guest' : 'end-win');
+      await g.ev((why) => {
+        const D = window.__demo; D.G.result.reason = why; D.G.result.winner = { team: 0, id: null, draw: true };
+        window.__wallet = [];
+        const tick = () => {
+          window.requestAnimationFrame(tick);
+          const have = document.querySelector('.sc-cash-have'), foot = document.querySelector('.sc-end .sc-lb-foot'), n = document.getElementById('endCash'); if (!have || !foot || !n) return;
+          const r = have.getBoundingClientRect(), f = foot.getBoundingClientRect(), top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2), v = n.textContent, list = window.__wallet;
+          if (!list.length || list[list.length - 1].v !== v) list.push({ v, bottom: Math.round(r.bottom), foot: Math.round(f.top), seen: !!top && have.contains(top) });
+        };
+        D.reEnd();
+        window.requestAnimationFrame(tick);
+      }, reason);
+      await g.until(() => { const u = document.querySelector('.sc-levelup'), n = document.getElementById('endCash'); return !!u && !u.hidden && !!n && n.textContent === window.__demo.G.profile.cash.toLocaleString('en-US') && window.__wallet.length > 3; }, null, 8000);
+      await sleep(300);
+      const v = await g.ev(() => ({ list: window.__wallet, why: document.querySelector('.sc-end-why').textContent, lines: Math.round(document.querySelector('.sc-end-why').getBoundingClientRect().height / parseFloat(window.getComputedStyle(document.querySelector('.sc-end-why')).lineHeight)), up: !document.querySelector('.sc-levelup').hidden, title: Math.round(document.getElementById('endTitle').getBoundingClientRect().bottom), body: Math.round(document.querySelector('.sc-end-body').getBoundingClientRect().top) }));
+      const gone = v.list.filter((x) => !x.seen || x.bottom > x.foot);
+      check(`${size.w}x${size.h} results, reason "${reason}": a reason of three lines and a level-up, and the wallet climbs`, v.lines >= 3 && v.up && v.list.length > 5 && /^(The host is gone|This phone was away)/.test(v.why), { lines: v.lines, up: v.up, n: v.list.length, why: v.why });
+      check(`${size.w}x${size.h} results, reason "${reason}": the "You have" row is above the bottom bar in every frame of the count`, v.list.length > 5 && gone.length === 0, { n: v.list.length, hidden: gone.length, firstHidden: gone[0], last: v.list[v.list.length - 1] });
+      check(`${size.w}x${size.h} results, reason "${reason}": ...and the headline is still on the screen`, v.title > v.body + 20, { title: v.title, body: v.body });
+      await g.done('chance (results, ' + reason + ' ' + size.w + 'x' + size.h + ')', { logsOk: true });
+    }
+  }
 }
 
 async function pauseSuite(browser, srv) {
@@ -1250,6 +1472,86 @@ async function modalSuite(browser, srv) {
   await k.done('modals (keyboard)');
 }
 
+// The review round: what the lobby says about a camera that is off or a location that was refused, the step that
+// switches them on inside a running match, labels that must not be cut short, and tap targets of 44 px.
+async function reviewSuite(browser, srv) {
+  group = 'review';
+  let t = await open(browser, srv), p = t.page;
+  const settle = async () => { await sleep(260); await t.frames(3); };
+  const rows = () => t.ev(() => [...document.querySelectorAll('.sc-prow')].map((r) => r.querySelector('b').textContent + ': ' + r.querySelector('small').textContent + (r.classList.contains('sc-nofix') ? ' !' : '')));
+  const mark = (id, o) => t.ev(([i, v]) => { const D = window.__demo; Object.assign(D.G.lobby.players.find((q) => q.id === i), v); D.relobby(); D.bus.emit('lobby', {}); }, [id, o]);
+  await t.step('lobby-ar');
+  await mark('h3', { fix: true }); await settle();
+  check('real-world lobby: everyone with a location is Ready and the host may start', (await rows()).filter((x) => /Ready$/.test(x)).length === 4 && /4 players ready/.test(await t.text('#startWhy')) && !(await t.ev(() => document.querySelector('#btnStart').disabled)), [await rows(), await t.text('#startWhy')]);
+  await mark('h3', { cam: false }); await settle();
+  check('a friend whose camera is off is not called Ready: the row says "No camera"', (await rows()).some((x) => x === 'Jonas: Level 4 · No camera !') && (await rows()).filter((x) => /Ready$/.test(x)).length === 3, await rows());
+  check('...and the host is told before starting, without being blocked', (await t.text('#startWhy')) === 'Jonas has no camera on. You can still start.' && !(await t.ev(() => document.querySelector('#btnStart').disabled)), await t.text('#startWhy'));
+  await mark('h4', { cam: false }); await settle();
+  check('...two of them: counted', (await t.text('#startWhy')) === '2 players have no camera on. You can still start.', await t.text('#startWhy'));
+  await mark('h3', { cam: true }); await mark('h4', { cam: true }); await settle();
+  check('...and Ready again once the camera is on', (await rows()).filter((x) => /Ready$/.test(x)).length === 4 && /4 players ready/.test(await t.text('#startWhy')), await rows());
+  const locRow = () => t.ev(() => { const li = [...document.querySelectorAll('.sc-check')].find((x) => x.querySelector('b').textContent === 'Location'); return li.className.replace('sc-check ', '') + ':' + li.querySelector('span').textContent; });
+  await t.step('lobby-ar-ask');
+  await t.ev(() => { const D = window.__demo; D.G.cfg.arSafety = true; D.demo.arResult = { camera: true, motion: true, gps: false, errors: [] }; });
+  await p.click('#btnPrepAR'); await t.until(() => document.querySelectorAll('.sc-check.sc-ok').length === 2); await settle();
+  check('location asked for and not there yet: "Looking for satellites"', (await locRow()) === 'sc-wait:Looking for satellites…', await locRow());
+  await t.ev(() => { window.__demo.demo.arResult = { camera: true, motion: true, gps: false, errors: ['Location access was refused. Allow location for this site, then try again.'] }; });
+  await p.click('#btnPrepAR'); await t.until(() => /refused/.test(document.querySelector('.sc-ar-errs').textContent)); await settle();
+  check('location refused: the row says "Refused", not that satellites are being looked for', (await locRow()) === 'sc-bad:Refused' && /Location access was refused/.test(await t.text('.sc-ar-errs')) && (await t.shown('#btnPrepAR')), await locRow());
+  await t.ev(() => { window.__demo.demo.arResult = null; });
+
+  // in a running real-world match (joined by code, back after a reload): one tap switches camera and location on
+  const ask = () => t.ev(() => { const b = document.getElementById('btnAimAsk'); return b && b.offsetParent !== null ? b.textContent.trim() + ' | ' + b.parentNode.querySelector('small').textContent : null; });
+  const bare = (role, world) => t.ev(async ([r, w]) => { const D = window.__demo; await D.STEPS[r === 'guest' ? 'pause-online' : 'play'](); D.Flow.pause(false); D.G.world = w; D.G.set = { ...D.G.set, world: w }; D.G.pose.camera = false; D.G.pose.ok = false; D.G.pose.fix = null; D.G.cfg.arSafety = false; }, [role, world]);
+  await bare('guest', 'ar');
+  await sleep(1200); await t.frames();
+  check('nothing is offered in the first two seconds of a match', (await ask()) === null, await ask());
+  await t.until(() => { const b = document.getElementById('btnAimAsk'); return !!b && b.offsetParent !== null; }, null, 4000);
+  check('in a real-world match with the camera off the play screen offers "Enable camera and location"', (await ask()) === 'Enable camera and location | This phone has not switched them on yet.', await ask());
+  await t.clearCalls();
+  await p.click('#btnAimAsk'); await t.frames();
+  check('the first time on this phone "Before you play" comes first (SPEC 13.12), and nothing is asked yet', (await t.shown('.sc-m-safety')) && (await t.calls('prepAR')).length === 0 && (await ask()) === null);
+  await p.click('#btnSafetyOk');
+  await t.until(() => window.__demo.G.pose.camera === true);
+  await t.frames(6);
+  check('"Got it" asks for camera, motion, location and the detector (Flow.prepAR with no narrowing), and the offer goes', same((await t.calls('prepAR')).map((c) => c.args[0]), [null]) && (await ask()) === null && (await t.ev(() => [...document.querySelectorAll('#toasts .sc-toast')].some((x) => /camera is on/i.test(x.textContent)))), [await t.calls('prepAR'), await ask()]);
+  await bare('guest', 'ar');
+  await t.ev(() => { const D = window.__demo; D.G.cfg.arSafety = true; D.demo.arResult = { camera: false, motion: true, gps: false, errors: ['Camera access was refused. Allow the camera for this site, then try again.'] }; });
+  await t.until(() => { const b = document.getElementById('btnAimAsk'); return !!b && b.offsetParent !== null; }, null, 4000);
+  await p.click('#btnAimAsk');
+  await t.until(() => [...document.querySelectorAll('#toasts .sc-toast')].some((x) => /Camera access was refused/.test(x.textContent)));
+  await sleep(400); await t.frames();
+  check('a refusal is said in the phone\'s own words, and the offer does not nag again', (await ask()) === null && (await t.ev(() => window.__demo.G.pose.camera)) === false, await ask());
+  await t.ev(() => { window.__demo.demo.arResult = null; });
+  await t.done('review');
+
+  // labels that must be read whole, and tap targets of 44 px, at the phone sizes that matter
+  for (const size of [SIZES[0], SIZES[1], SIZES[5], SIZES[4]]) {
+    group = 'review ' + size.name;
+    t = await open(browser, srv, size); p = t.page;
+    const cut = (sel) => t.ev((q) => [...document.querySelectorAll(q)].filter((el) => el.getClientRects().length && (el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 2)).map((el) => el.textContent), sel);
+    const low = (sel, min) => t.ev(([q, m]) => [...document.querySelectorAll(q)].filter((el) => el.getClientRects().length && el.getBoundingClientRect().height < m - 0.5).map((el) => (el.id || el.textContent.trim().slice(0, 12)) + ' ' + Math.round(el.getBoundingClientRect().height)), [sel, min]);
+    await t.step('home');
+    check('home: the big buttons show their whole label and the line under it', (await cut('.sc-big .sc-btn-l, .sc-big small')).length === 0, await cut('.sc-big .sc-btn-l, .sc-big small'));
+    for (const [step, label] of [['pause', 'Tap again: you keep your Cash'], ['pause-host', 'Tap again: ends it for everyone'], ['pause-online', 'Tap again to leave']]) {
+      await t.step(step);
+      await p.click('#btnPauseLeave'); await t.frames();
+      const got = await t.text('#btnPauseLeave .sc-btn-l');
+      check(`${step}: the armed button says "${label}" in full`, got === label && (await cut('#btnPauseLeave .sc-btn-l')).length === 0 && (await t.ev(() => window.__audit())).length === 0, [got, await cut('#btnPauseLeave .sc-btn-l'), await t.ev(() => window.__audit())]);
+      check(`${step}: the sliders are 44 px to the thumb`, (await low('.sc-pause .sc-range', 44)).length === 0, await low('.sc-pause .sc-range', 44));
+    }
+    await t.step('practice');
+    check('practice sheet: every choice button is at least 44 px high', (await low('.sc-m-practice .sc-seg-b', 44)).length === 0, await low('.sc-m-practice .sc-seg-b', 44));
+    await t.step('practice-ar');
+    check('...in the real-world layout of the sheet too', (await low('.sc-m-practice .sc-seg-b', 44)).length === 0, await low('.sc-m-practice .sc-seg-b', 44));
+    await t.step('lobby-host');
+    check('lobby: every choice button is at least 44 px high', (await low('.sc-lobby .sc-seg-b', 44)).length === 0, await low('.sc-lobby .sc-seg-b', 44));
+    await t.step('settings');
+    check('settings: the sliders are 44 px to the thumb', (await low('.sc-m-settings .sc-range', 44)).length === 0, await low('.sc-m-settings .sc-range', 44));
+    await t.done('review ' + size.name);
+  }
+}
+
 async function layoutSuite(browser, srv) {
   for (const size of SIZES) {
     group = 'layout ' + size.name;
@@ -1281,7 +1583,7 @@ async function layoutSuite(browser, srv) {
   const t0 = Date.now();
   await buildPage('demo/shop.demo.js', path.join(ROOT, '.tmp', 'screens-e2e.html'));
   const srv = await startServer(0), browser = await launch();
-  const suites = { ids: idsSuite, practice: practiceSuite, join: joinSuite, name: nameSuite, settings: settingsSuite, shop: shopSuite, daily: dailySuite, lobby: lobbySuite, flow: flowSuite, end: endSuite, moment: momentSuite, podium: podiumSuite, live: liveSuite, pause: pauseSuite, toasts: toastSuite, modals: modalSuite, layout: layoutSuite };
+  const suites = { ids: idsSuite, practice: practiceSuite, join: joinSuite, name: nameSuite, settings: settingsSuite, shop: shopSuite, daily: dailySuite, lobby: lobbySuite, flow: flowSuite, end: endSuite, moment: momentSuite, podium: podiumSuite, live: liveSuite, pause: pauseSuite, chance: chanceSuite, review: reviewSuite, toasts: toastSuite, modals: modalSuite, layout: layoutSuite };
   for (const name of Object.keys(suites)) {
     if (!want(name)) continue;
     try { await suites[name](browser, srv); } catch (err) { group = name; check('suite ran to the end', false, String(err && err.stack || err).split('\n').slice(0, 4).join(' | ')); }

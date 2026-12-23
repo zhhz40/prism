@@ -72,6 +72,8 @@ export const itemsOf = (kind) => ITEMS.filter((it) => it.kind === kind);
 const int = (v) => { const n = typeof v === 'number' || typeof v === 'string' ? Math.floor(+v) : NaN; return Number.isFinite(n) && n > 0 ? n : 0; };
 const str = (v) => (typeof v === 'string' ? v : '');
 const count = (v) => Math.min(MAX_COUNT, int(v));
+/** A share of one match that a short round left on a task (applyMatch): more than nothing, less than one. */
+const isPart = (v) => typeof v === 'number' && v > 0 && v < 1;
 const plural = (n, w) => n + ' ' + w + (n === 1 ? '' : 's');
 const pad = (n) => (n < 10 ? '0' : '') + n;
 /** The player's calendar day, as 'YYYY-MM-DD' in local time. */
@@ -137,7 +139,7 @@ export function upgradeProfile(p) {
   const t = p.tasks && typeof p.tasks === 'object' ? p.tasks : {}, seen = {};
   p.tasks = { day: isDay(t.day) ? t.day : '', bonus: t.bonus === true,
     list: (Array.isArray(t.list) ? t.list : []).filter((x) => x && has(TASKS, x.id) && !seen[x.id] && (seen[x.id] = true)).slice(0, TASKS_A_DAY)
-      .map((x) => ({ id: x.id, tier: Math.min(2, int(x.tier)), have: int(x.have), done: x.done === true })) };
+      .map((x) => { const t = { id: x.id, tier: Math.min(2, int(x.tier)), have: int(x.have), done: x.done === true }; if (isPart(x.part)) t.part = x.part; return t; }) };
   const codes = {}; let kept = 0;
   if (p.codes && typeof p.codes === 'object') for (const k of Object.keys(p.codes)) if (p.codes[k] === true && kept < MAX_CODES) { codes[k] = true; kept++; }
   p.codes = codes;
@@ -234,22 +236,26 @@ export function takeBoosts(p, now, fair) {
 // ---------------------------------------------------------------- earning
 export const levelCash = (level) => CASH.levelBase + CASH.levelStep * int(level);
 /** The share of the "played" and "win" pay a match of this length earns (SPEC 13.2): secs / FULL_SECS, at most 1.
- *  A result that does not say how long it ran (an older host) counts as full length. */
-export function lengthMul(result) {
-  const secs = result && typeof result === 'object' ? result.secs : undefined;
-  return typeof secs === 'number' && Number.isFinite(secs) ? Math.min(1, Math.max(0, secs / FULL_SECS)) : 1;
+ *  A result that does not say how long it ran (an older host) counts as full length. With a board row that says how
+ *  long its player was in the match (row.secs: someone who joined late), the shorter of the two counts. */
+export function lengthMul(result, row) {
+  const of = (o) => { const secs = o && typeof o === 'object' ? o.secs : undefined; return typeof secs === 'number' && Number.isFinite(secs) ? Math.min(1, Math.max(0, secs / FULL_SECS)) : 1; };
+  return Math.min(of(result), of(row));
 }
-/** What one board row is paid for, every count capped: tags, assists, headshots, and by mode waves, bosses, zone points. */
-function tally(result, row) {
+/** What one board row is paid for, every count capped: tags, assists, headshots, and by mode waves, bosses, zone points.
+ *  Waves and bosses are the row's own where the host says them (cleared while that player was in the squad: SPEC
+ *  13.11), else the squad's. */
+export function tally(result, row) {
   const horde = result.mode === 'horde', zone = result.mode === 'zone' && row.team && result.teamScore;
-  return { k: count(row.k), a: count(row.a), heads: count(row.heads), waves: horde ? count(result.waves) : 0, bosses: horde ? count(result.bosses) : 0,
+  const mine = (key) => (!horde ? 0 : count(typeof row[key] === 'number' && Number.isFinite(row[key]) ? row[key] : result[key]));
+  return { k: count(row.k), a: count(row.a), heads: count(row.heads), waves: mine('waves'), bosses: mine('bosses'),
     zone: zone ? count(result.teamScore[row.team]) : 0 };
 }
 /** XP for one finished match, from the XP table (0 without a board row: spectators earn nothing). */
 export function matchXp(result, row, outcome) {
   if (!row || typeof row !== 'object') return 0;
   const r = result && typeof result === 'object' ? result : {}, t = tally(r, row);
-  return Math.round((XP.played + (outcome === 'win' ? XP.win : 0)) * lengthMul(r) + XP.tag * t.k + XP.assist * t.a + XP.head * t.heads
+  return Math.round((XP.played + (outcome === 'win' ? XP.win : 0)) * lengthMul(r, row) + XP.tag * t.k + XP.assist * t.a + XP.head * t.heads
     + XP.wave * t.waves + XP.boss * t.bosses + XP.zone * t.zone);
 }
 /** Cash for one finished match. m: { result, row, outcome, humans }. Returns { total, parts: [{ label, cash, bonus? }] }.
@@ -257,7 +263,7 @@ export function matchXp(result, row, outcome) {
 export function matchCash(m, p) {
   const result = m && m.result && typeof m.result === 'object' ? m.result : {}, row = m && m.row, parts = [];
   if (!row || typeof row !== 'object') return { total: 0, parts };
-  const t = tally(result, row), mul = lengthMul(result), played = Math.round(CASH.played * mul), win = m.outcome === 'win' ? Math.round(CASH.win * mul) : 0;
+  const t = tally(result, row), mul = lengthMul(result, row), played = Math.round(CASH.played * mul), win = m.outcome === 'win' ? Math.round(CASH.win * mul) : 0;
   if (played) parts.push({ label: 'Match played', cash: played });
   if (win) parts.push({ label: 'Win', cash: win });
   if (t.k) parts.push({ label: plural(t.k, 'tag'), cash: t.k * CASH.tag });
@@ -306,6 +312,9 @@ export function claimDaily(p, now) {
 }
 
 /** A match ended: add XP and cash, pay level rewards, move the daily tasks along. Mutates the profile.
+ *  The tasks that count matches ("play", "win", "with a friend") count a short round as the share of a match it was
+ *  (lengthMul, the same share its pay gets): a run ended at once is no match played, three wins of 30 s are one win.
+ *  What is left of a share waits on the task (part) for the next match of the day.
  *  m: { xp (what the caller worked out from the XP table; left out, matchXp works it out), result, row, outcome ('win'|'lose'|'draw'),
  *  humans (people in the match), used: [boost ids], now }.
  *  Returns what the end screen shows:
@@ -321,12 +330,15 @@ export function applyMatch(p, m) {
   p.xp = xpAfter;
   if (row) {
     for (let l = levelBefore + 1; l <= levelAfter; l++) levels.push({ level: l, cash: levelCash(l) });
-    const add = { k: int(row.k), heads: int(row.heads), a: int(row.a), win: m.outcome === 'win' ? 1 : 0, played: 1, social: int(m.humans) >= 2 ? 1 : 0 };
+    const share = lengthMul(m.result, row);
+    const add = { k: int(row.k), heads: int(row.heads), a: int(row.a), win: m.outcome === 'win' ? share : 0, played: share, social: int(m.humans) >= 2 ? share : 0 };
     const view = tasksFor(p, now);
     p.tasks.list.forEach((t, i) => {
       if (t.done) return;
-      const T = TASKS[t.id], need = T.need[t.tier];
-      t.have = Math.min(need, int(t.have) + (add[T.stat] || 0));
+      const T = TASKS[t.id], need = T.need[t.tier], got = (isPart(t.part) ? t.part : 0) + (add[T.stat] || 0), whole = Math.floor(got + 1e-4);
+      const part = Math.round(Math.max(0, got - whole) * 1e6) / 1e6;
+      t.have = Math.min(need, int(t.have) + whole);
+      if (isPart(part) && t.have < need) t.part = part; else delete t.part;
       if (t.have >= need) { t.done = true; tasks.push({ id: t.id, text: view[i].text, cash: T.cash[t.tier] }); }
     });
     if (!p.tasks.bonus && p.tasks.list.length >= TASKS_A_DAY && p.tasks.list.every((t) => t.done)) { p.tasks.bonus = true; bonus = CASH.tasksBonus; }

@@ -268,6 +268,55 @@ test('practice (last stand): lives run down with the host, the last one is calle
   assert.equal(G.profile.stats.wins, 0); assert.equal(G.profile.stats.downs, 3); assert.equal(G.profile.stats.waves, G.result.waves);
 });
 
+test('practice (last stand), second chance: time on the card or in an ad pays nothing and gear left behind scores nothing; "Carry on" is charged once and the run goes on', async () => {
+  const Ads = { done: null, ready: () => true, rewarded() { return new Promise((res) => { this.done = res; }); } };
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  /** Wave 1, a turret two metres ahead, then I stand still until the drones' own fire has taken my last life. */
+  const untilOut = async () => {
+    await practice({ mode: 'horde', mins: 10 }, { profile: { cash: 500 } });
+    run(RULES.countdown + 3.5);
+    const me = rec();
+    me.lives = 1; me.energy = 10;
+    Net.send({ t: 'use', g: 'turret', x: me.x + 2, z: me.z }); Net.flush();
+    assert.equal(Host.H.ents.turrets.length, 1, 'the turret stands');
+    run(60, () => { hands(); const m = rec(); if (m.out) return false; if (m.alive) { m.hp = 1; m.shield = 0; m.guardUntil = 0; } });
+    frame();
+    assert.ok(rec().out && G.chance && G.phase === 'play', 'out, and the offer is up');
+    return { now: Host.H.now, k: rec().k, cash: G.profile.cash };
+  };
+  ctx.mods.Ads = Ads;
+  try {
+    const ended = async (how) => {
+      const at = await untilOut();
+      if (how === 'the card left alone') run(C.CHANCE.secs + 1);
+      else if (how === 'an ad sat through for 30 s that did not pay') {
+        assert.equal(Client.secondChance('ad'), true); await tick(); run(30);
+        assert.equal(Host.H.now, at.now, 'the host has not played a tick while the ad ran');
+        Ads.done({ ok: false }); await tick(); await tick(); run(0.1);
+        assert.equal(Client.secondChance('no'), true); run(0.5);
+      } else { assert.equal(Client.secondChance('no'), true); run(0.5); }
+      assert.equal(G.phase, 'end', how);
+      const r = G.result, row = r.board.find((b) => b.id === G.meId);
+      assert.deepEqual([r.reason, row.k, G.profile.cash], ['wiped', at.k, at.cash + r.pay.cash.gained], how + ': no tag after the last life went, and nothing was charged');
+      return { k: row.k, score: row.score, secs: r.secs, xp: r.xp.gained, cash: r.pay.cash.gained };
+    };
+    const base = await ended('End run at once');
+    for (const how of ['the card left alone', 'an ad sat through for 30 s that did not pay']) assert.deepEqual(await ended(how), base, how + ' pays what "End run" at once pays');
+    // Carry on: charged when the host takes it, and the run is on again from where it stood
+    const at = await untilOut(), drones = () => [...Host.H.players.values()].filter((p) => p.wave && p.alive).map((p) => [p.id, p.x, p.z]);
+    const stood = drones();
+    run(2);
+    assert.deepEqual([Host.H.now, drones(), G.profile.cash], [at.now, stood, at.cash], 'two seconds on the card: the host waits, nobody moved, nothing is charged for looking');
+    assert.equal(Client.secondChance('cash'), true); run(0.3);
+    assert.deepEqual([G.phase, rec().out, rec().alive, G.self.alive, G.chance, G.profile.cash], ['play', false, true, true, null, at.cash - Econ.CHANCE_COST]);
+    assert.ok(Host.H.now > at.now, 'and time runs again');
+    // "End run" on the pause sheet and "Carry on" on the card in the same frame: the run ends and nothing is charged
+    const late = await untilOut();
+    assert.equal(Host.endNow(), true); Client.secondChance('cash'); run(0.3);
+    assert.deepEqual([G.phase, G.result.reason, G.profile.cash], ['end', 'quit', late.cash + G.result.pay.cash.gained]);
+  } finally { delete ctx.mods.Ads; }
+});
+
 // ------------------------------------------------------------------------------------------------ the feel round (SPEC 13)
 test('practice: health grows back out of fire, G.self.healing shows it, and the final minute stops it', async () => {
   await practice({ mode: 'ffa', mins: 3, botCount: 0 });
@@ -726,7 +775,7 @@ test('real-world match with GPS: fixes in the lobby, the origin, compass tags on
   run(0.2);
   assert.equal(G.lobby.canStart, false); assert.match(G.lobby.why, /location fix/);
   const m = sent('in').pop();
-  assert.deepEqual(Object.keys(m), ['t', 'lat', 'lon', 'acc', 'fix'], 'no arena frame yet: raw GPS'); near(m.lat, gps(0, -10).lat, 1e-9); assert.equal(m.fix, true); assert.equal(m.acc, 5);
+  assert.deepEqual(Object.keys(m), ['t', 'lat', 'lon', 'acc', 'fix', 'cam'], 'no arena frame yet: raw GPS, and whether the camera is on'); near(m.lat, gps(0, -10).lat, 1e-9); assert.equal(m.fix, true); assert.equal(m.acc, 5);
   run(2, () => { for (const id in people) { const p = gps(people[id].x, people[id].z, 6); Host.onMessage(id, { t: 'in', lat: p.lat, lon: p.lon, acc: 6, fix: true }); } });
   assert.deepEqual(G.lobby.players.map((p) => p.fix), [true, true, true]); assert.equal(G.lobby.canStart, true);
   Host.start(); Net.flush();
@@ -772,7 +821,7 @@ test('real-world match with GPS: fixes in the lobby, the origin, compass tags on
   // back to raw GPS once the match is over, for the next origin
   run(70, () => { peopleIn(); return G.phase !== 'end'; });
   assert.equal(G.phase, 'end'); outbox.length = 0; G.pose.fix = gps(1, 1); G.pose.anchor = false; run(1.1);
-  assert.ok(sent('in').length >= 2 && sent('in').every((q) => Object.keys(q).join() === 't,lat,lon,acc,fix' && q.fix === true));
+  assert.ok(sent('in').length >= 2 && sent('in').every((q) => Object.keys(q).join() === 't,lat,lon,acc,fix,cam' && q.fix === true));
   Host.rematch(); Net.flush(); assert.equal(G.phase, 'lobby'); assert.equal(G.origin, null);
   assert.deepEqual(misshapen, []); assert.deepEqual(left, []);
 });

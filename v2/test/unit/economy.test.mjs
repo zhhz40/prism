@@ -1151,3 +1151,51 @@ test('a long random session keeps the books straight', () => {
   assert.ok(earned > 0 && spent > 0);
   assertClean();
 });
+
+// ------------------------------------------------------------------------------------------------ review round
+test('daily tasks count a short round as the share of a match it was: a run ended at once is no match, short wins add up', () => {
+  const now = at(2026, 12, 22);
+  const prof = (id, tier = 0) => { const p = fresh(); p.tasks = { day: E.dayKey(now), bonus: false, list: [{ id, tier, have: 0, done: false }] }; return p; };
+  const play = (p, m) => E.applyMatch(p, match({ now, ...m }));
+  // three "End run" taps the moment play begins: nothing played, nothing paid
+  let p = prof('matches');
+  for (let i = 0; i < 3; i++) assert.deepEqual(play(p, { result: { mode: 'horde', reason: 'quit', secs: 0, waves: 0 }, outcome: 'draw' }).tasks, []);
+  assert.deepEqual(p.tasks.list, [{ id: 'matches', tier: 0, have: 0, done: false }]);
+  // a six-second win is a fifteenth of a win; a full-length one is a win
+  p = prof('wins');
+  assert.deepEqual(play(p, { result: { mode: 'ffa', secs: 6 }, outcome: 'win' }).tasks, []);
+  assert.equal(p.tasks.list[0].have, 0);
+  assert.equal(play(p, { result: { mode: 'ffa', secs: 90 }, outcome: 'win' }).tasks.length, 1, 'a full match still counts as one');
+  // short rounds add up: three wins of 30 s are one win, and what is left over waits for the next match
+  p = prof('wins');
+  play(p, { result: { mode: 'ffa', secs: 30 }, outcome: 'win' }); play(p, { result: { mode: 'ffa', secs: 30 }, outcome: 'win' });
+  assert.deepEqual([p.tasks.list[0].have, p.tasks.list[0].done], [0, false]);
+  assert.ok(p.tasks.list[0].part > 0.66 && p.tasks.list[0].part < 0.67, 'two thirds of a win so far: ' + p.tasks.list[0].part);
+  assert.deepEqual(E.tasksFor(p, now)[0].have, 0, 'the list shows whole matches');
+  const kept = E.upgradeProfile(clone(p)).tasks.list[0];
+  assert.equal(kept.part, p.tasks.list[0].part, 'a save keeps the share');
+  assert.equal(play(p, { result: { mode: 'ffa', secs: 30 }, outcome: 'win' }).tasks.length, 1);
+  assert.deepEqual(p.tasks.list[0], { id: 'wins', tier: 0, have: 1, done: true });
+  // the friends task the same way; tags, assists and headshots count as before
+  p = prof('friends');
+  play(p, { result: { mode: 'team', secs: 45 }, humans: 2 });
+  assert.equal(p.tasks.list[0].part, 0.5);
+  p = prof('tags');
+  play(p, { result: { mode: 'ffa', secs: 3 }, row: row({ k: 5 }) });
+  assert.deepEqual(p.tasks.list[0], { id: 'tags', tier: 0, have: 5, done: false });
+  // junk in a save is no share
+  for (const part of [1, 5, -1, 'x', NaN, null]) assert.equal('part' in E.upgradeProfile({ ...fresh(), tasks: { day: E.dayKey(now), bonus: false, list: [{ id: 'wins', tier: 0, have: 0, done: false, part }] } }).tasks.list[0], false);
+});
+
+test('Last Stand pay: a board row that says its own waves, bosses and seconds is paid for those, not for the whole run', () => {
+  const p = fresh(), result = { mode: 'horde', reason: 'quit', secs: 600, waves: 5, bosses: 1 };
+  const whole = E.matchCash(match({ result, row: row({ k: 3, secs: 600, waves: 5, bosses: 1 }), outcome: 'draw' }), p);
+  assert.deepEqual(whole.parts.map((x) => x.label), ['Match played', '3 tags', '5 waves', '1 boss']);
+  const late = E.matchCash(match({ result, row: row({ secs: 1, waves: 0, bosses: 0 }), outcome: 'draw' }), p);
+  assert.deepEqual(late.parts, [{ label: 'Match played', cash: Math.round(CASH.played / 90) }], 'one second in: a ninetieth of the match and none of its waves');
+  assert.equal(E.matchXp(result, row({ secs: 1, waves: 0, bosses: 0 }), 'draw'), Math.round(XP.played / 90));
+  assert.equal(E.matchXp(result, row({ secs: 300, waves: 2, bosses: 1 }), 'draw'), XP.played + 2 * XP.wave + XP.boss);
+  assert.equal(E.matchXp(result, row(), 'draw'), XP.played + 5 * XP.wave + XP.boss, 'a row that says nothing (an older host) gets the squad\'s count');
+  assert.equal(E.lengthMul({ secs: 600 }, { secs: 45 }), 0.5); assert.equal(E.lengthMul({ secs: 30 }, { secs: 600 }), 30 / 90); assert.equal(E.lengthMul({ secs: 600 }, {}), 1);
+  assert.equal(E.matchXp({ mode: 'ffa', secs: 600, waves: 9 }, row({ waves: 4 }), 'lose'), XP.played, 'waves pay in Last Stand only');
+});

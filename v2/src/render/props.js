@@ -1317,7 +1317,9 @@ export const Props = {
 
   update(dt, now) {
     if (!ready) return;
-    const d = G.paused && G.role === 'solo' ? 0 : Math.min(dt, 0.1);   // solo pause freezes the host, so freeze its props too
+    // Alone, a pause freezes the host, and so does a second chance on offer (SPEC 13.16): its props wait with it, or a
+    // grenade's flight and a drop's fall would be over here while the host still has them in the air.
+    const d = (G.paused || G.chance) && G.role === 'solo' ? 0 : Math.min(dt, 0.1);
     T += d; stamp++;
     frameSetup();
     syncTurrets(); syncDrops(); syncZone();

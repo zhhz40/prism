@@ -287,7 +287,19 @@ const SC = {
       await s.shot(p.page, 'late');
     }
     s.check('no errors', !a.errors.length && !p.errors.length, [a.errors, p.errors]);
-    await p.ctx.close(); return s;
+    await p.ctx.close();
+    // The player says no to the camera question (the phone has a camera, and its motion sensors answer): the match
+    // runs on the range, and the toast says how to allow the camera instead of sending them to "your phone".
+    const d = await phonePage(browser, base + '&seed=9', { abs: true, gps: false });
+    await d.page.evaluate(() => { navigator.mediaDevices.getUserMedia = () => Promise.reject(new DOMException('Permission denied', 'NotAllowedError')); });
+    await d.page.evaluate(() => window.__pt.mods.Flow.practice({ mode: 'ffa', world: 'ar', botCount: 1, botLevel: 1, mins: 3 }));
+    await until(d.page, () => ['countdown', 'play'].includes(window.__pt.G.phase), null, 20000);
+    await sleep(300);
+    const no = await d.page.evaluate(() => ({ phase: window.__pt.G.phase, world: window.__pt.G.world, toasts: [...document.querySelectorAll('#toasts .sc-toast')].map((t) => t.textContent) }));
+    s.check('camera refused: the match starts on the training range', ['countdown', 'play'].includes(no.phase) && no.world === 'sim', no);
+    s.check('...and the toast says the camera was refused and how to allow it, not "open the game on your phone"', no.toasts.some((t) => /Camera access was refused\. Allow the camera for this site/.test(t) && /training range/.test(t)) && !no.toasts.some((t) => /on your phone/.test(t)), no.toasts);
+    await s.shot(d.page, 'camera-refused');
+    await d.ctx.close(); return s;
   },
 
   async duo(browser, base) {
@@ -311,12 +323,19 @@ const SC = {
     s.check('both are in the lobby', await until(a.page, () => window.__pt.G.lobby.players.length === 2, null, 15000), (await st(a.page)).lobby);
     const before = await st(a.page);
     s.check('start is blocked until everyone shares location', before.lobby.canStart === false && !!before.lobby.why, [before.lobby.canStart, before.lobby.why]);
+    // the lobby knows whose camera is off: the friend's phone has said so before anything was switched on
+    const rowOf = (pg, name) => pg.evaluate((n) => { const r = [...document.querySelectorAll('.sc-prow')].find((x) => x.querySelector('b').textContent === n); return r ? r.querySelector('small').textContent : null; }, name);
+    const camSaid = await until(a.page, () => window.__pt.G.lobby.players.some((q) => q.name === 'BRAVO' && q.cam === false), null, 8000);
+    s.check('before the friend enables anything the host hears that their camera is off', camSaid, (await st(a.page)).lobby.players.map((q) => [q.name, q.cam, q.fix]));
     await s.shot(a.page, 'lobby-before');
     const ra = await a.page.evaluate(() => window.__pt.mods.Flow.prepAR()), rb = await page.evaluate(() => window.__pt.mods.Flow.prepAR());
     s.check('host phone grants camera + motion + location', ra && ra.camera && ra.motion && ra.gps, ra);
     s.check('friend phone grants camera + motion + location', rb && rb.camera && rb.motion && rb.gps, rb);
     const ready = await until(a.page, () => window.__pt.G.lobby.canStart === true, null, 15000);
     s.check('start unlocks once both have a fix', ready, (await st(a.page)).lobby);
+    await until(a.page, () => window.__pt.G.lobby.players.every((q) => q.cam === true), null, 8000);
+    await sleep(400);
+    s.check('with camera and location on, the friend\'s row reads Ready', /Ready$/.test((await rowOf(a.page, 'BRAVO')) || '') && (await st(a.page)).lobby.players.every((q) => q.cam === true), [await rowOf(a.page, 'BRAVO'), (await st(a.page)).lobby.players.map((q) => [q.name, q.cam])]);
     await s.shot(a.page, 'lobby-ready');
     await a.page.evaluate(() => window.__pt.mods.Flow.start());
     const pa = await until(a.page, () => window.__pt.G.phase === 'play', null, 20000), pb = await until(page, () => window.__pt.G.phase === 'play', null, 20000);
@@ -348,6 +367,49 @@ const SC = {
     await s.shot(a.page, 'host-after'); await page.bringToFront(); await sleep(300); await s.shot(page, 'friend-down');
     s.check('host has no errors', !A.errors.length && !a.errors.length, [A.errors, a.errors]);
     s.check('friend has no errors', !B.errors.length && !berr.length, [B.errors, berr]);
+    // A second match, with respawns (the round above was one life and is over). In the middle of it the friend's
+    // browser reloads the page (phones do after an app switch) and they come back by code: straight into play, with
+    // nothing switched on. The play screen must offer the one tap.
+    await a.page.evaluate(() => window.__pt.mods.Flow.leave());
+    const code2 = await a.page.evaluate(() => window.__pt.mods.Flow.host({ mode: 'ffa', world: 'ar', hit: 'gps', mins: 5, lives: 0 }));
+    await page.evaluate((c) => window.__pt.mods.Flow.join(c), code2);
+    await until(a.page, () => window.__pt.G.lobby.players.length === 2, null, 15000);
+    await a.page.evaluate(() => window.__pt.mods.Flow.prepAR()); await page.evaluate(() => window.__pt.mods.Flow.prepAR());
+    await until(a.page, () => window.__pt.G.lobby.canStart === true, null, 15000);
+    await a.page.evaluate(() => window.__pt.mods.Flow.start());
+    const again = await until(a.page, () => window.__pt.G.phase === 'play', null, 20000) && await until(page, () => window.__pt.G.phase === 'play', null, 20000);
+    s.check('a second match, with respawns, is running on both phones', again && (await a.page.evaluate(() => window.__pt.G.set.lives)) === 0, [(await st(a.page)).phase, (await st(page)).phase]);
+    await sleep(1000);
+    await page.reload(); await page.waitForFunction(() => window.__pt && window.__pt.ready, null, { timeout: 25000 }); await page.evaluate(helpers);
+    await page.evaluate(() => { window.__pt.G.profile.name = 'BRAVO'; });
+    let rerr = null; try { await page.evaluate((c) => window.__pt.mods.Flow.join(c), code2); } catch (e) { rerr = e.message; }
+    const back = await until(page, () => window.__pt.G.phase === 'play', null, 20000);
+    B = await st(page);
+    s.check('the friend is back in the running match, with camera and location still off', !rerr && back && B.world === 'ar' && B.pose.camera === false && !B.pose.fix, [rerr, B.phase, B.world, B.pose.camera, B.pose.fix, await a.page.evaluate(() => [window.__pt.G.phase, window.__pt.G.result && window.__pt.G.result.reason, window.__pt.G.clock.left])]);
+    const offer = await until(page, () => { const b = document.getElementById('btnAimAsk'); return !!b && b.offsetParent !== null && /Enable camera and location/.test(b.textContent); }, null, 12000);
+    await sleep(300); await s.shot(page, 'friend-back-offer');
+    s.check('the play screen offers "Enable camera and location"', offer, await page.evaluate(() => { const b = document.getElementById('btnAimAsk'); return b ? [b.textContent, b.offsetParent !== null] : null; }));
+    if (offer) {
+      const tapOn = async (sel) => { const c = await page.evaluate((q2) => { const r = document.querySelector(q2).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; }, sel); await page.touchscreen.tap(c.x, c.y); };
+      await tapOn('#btnAimAsk'); await sleep(500);
+      if (await page.evaluate(() => !!document.getElementById('btnSafetyOk'))) {
+        s.notes.push('the note "Before you play" came first on the reloaded phone');
+        const top = await page.evaluate(() => { const b = document.getElementById('btnSafetyOk'), r = b.getBoundingClientRect(), t = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return { ok: !!t && b.contains(t), top: t ? t.tagName + '.' + t.className : null, hud: [...document.querySelectorAll('#hud [data-act]')].filter((e) => getComputedStyle(e).visibility !== 'hidden').length }; });
+        s.check('the note lies on top of the match: no HUD button covers "Got it"', top.ok && top.hud === 0, top);
+        await s.shot(page, 'friend-back-note');
+        await tapOn('#btnSafetyOk');
+      }
+      const on = await until(page, () => { const p = window.__pt.G.pose; return p.camera === true && p.ok === true && !!p.fix; }, null, 20000);
+      await sleep(1500);
+      B = await st(page); A = await st(a.page);
+      const seen = A.players.find((q) => q.name === 'BRAVO');
+      s.check('one tap switches camera, motion and location on', on, [B.pose.camera, B.pose.ok, B.pose.fix, B.toasts, await page.evaluate(() => { const b = document.getElementById('btnAimAsk'); return { note: !!document.querySelector('.sc-m-safety'), btn: b ? [b.textContent, b.disabled, b.parentNode.hidden] : null, err: window.__pt.G.pose.err, phase: window.__pt.G.phase, alive: window.__pt.G.self.alive }; })]);
+      s.check('...the offer goes away', await page.evaluate(() => { const b = document.getElementById('btnAimAsk'); return !b || b.offsetParent === null; }));
+      s.check('...and the host has the friend where they stand again, not at the centre of the map', !!seen && Math.abs(seen.z + 6) < 2 && Math.abs(B.self.z + 6) < 1.5, [seen && [seen.x, seen.z], [B.self.x, B.self.z]]);
+      await s.shot(page, 'friend-back-on');
+    }
+    B = await st(page);
+    s.check('friend has no errors after coming back', !B.errors.length && !berr.length, [B.errors, berr]);
     await a.ctx.close(); return s;
   },
 };

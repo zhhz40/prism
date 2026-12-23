@@ -102,3 +102,55 @@ test('motion aim on the range follows the phone, not the compass: slow north cor
   assert.equal(G.input.aimX, 2);
   Input.setMode('menu'); G.pose.ok = false; G.pose.turn = null; G.cfg = null;
 });
+
+/** The few browser objects Input touches for the mouse capture, enough to drive it without a browser. */
+function fakeBrowser() {
+  const hear = () => { const on = {}; return { on, addEventListener(type, fn) { (on[type] = on[type] || []).push(fn); }, removeEventListener(type, fn) { on[type] = (on[type] || []).filter((f) => f !== fn); } }; };
+  const fire = (target, type, ev) => (target.on[type] || []).slice().forEach((fn) => fn(ev || {}));
+  const asked = [], gl = { requestPointerLock() { asked.push('lock'); } };
+  const doc = Object.assign(hear(), { pointerLockElement: null, activeElement: null, head: { appendChild() {} }, createElement: () => ({}),
+    exitPointerLock() { asked.push('free'); doc.pointerLockElement = null; fire(doc, 'pointerlockchange'); } });
+  const old = { window: globalThis.window, document: globalThis.document, navigator: Object.getOwnPropertyDescriptor(globalThis, 'navigator') };
+  globalThis.window = hear(); globalThis.document = doc;
+  Object.defineProperty(globalThis, 'navigator', { value: { userActivation: { isActive: true } }, configurable: true, writable: true });
+  return { asked, gl, stage: Object.assign(hear(), { contains: () => false }),
+    /** The browser grants (or takes away) the capture. */
+    capture(on) { doc.pointerLockElement = on ? gl : null; fire(doc, 'pointerlockchange'); },
+    restore() { globalThis.window = old.window; globalThis.document = old.document; if (old.navigator) Object.defineProperty(globalThis, 'navigator', old.navigator); else delete globalThis.navigator; } };
+}
+
+test('while the second-chance card stands the mouse is never captured; taking it brings mouse look back (SPEC 13.16)', () => {
+  const b = fakeBrowser();
+  try {
+    G.cfg = { ...DEFAULT_CFG }; G.paused = false; G.chance = null; G.role = 'solo';
+    Input.init({ ...ctx, dom: { stage: b.stage, gl: b.gl } });
+    Input.setMode('play');
+    b.capture(true);
+    Input.update(1 / 60, 0);
+    assert.equal(G.input.locked, true, 'the mouse is captured for play');
+    G.chance = { secs: 8, cost: 150, how: null, adUsed: false };
+    bus.emit('chance', { op: 'offer', secs: 8, cost: 150 });
+    assert.deepEqual(b.asked, ['free'], 'the card gets the cursor');
+    ctx.Flow.pause(true); ctx.Flow.pause(false);          // P twice, or Esc and a click on Resume, or the window lost and found again
+    assert.deepEqual(b.asked, ['free'], 'a resume under the card does not take the cursor back');
+    b.capture(true);                                      // a capture asked for just before the card came up is granted late
+    assert.deepEqual(b.asked, ['free', 'free'], 'a capture that arrives while the card stands is handed back');
+    ctx.Flow.pause(true); ctx.Flow.pause(false);
+    assert.deepEqual(b.asked, ['free', 'free'], 'and it stays that way however often the run is paused');
+    G.chance = null;
+    bus.emit('chance', { op: 'take', how: 'cash', paid: 150 });
+    assert.deepEqual(b.asked, ['free', 'free', 'lock'], '"Carry on" taken: mouse look is asked for again, once');
+    b.capture(true);
+    Input.update(1 / 60, 0);
+    assert.equal(G.input.locked, true);
+    // turned down, or the seconds ran out: nothing is asked for, also not by a later resume
+    G.chance = { secs: 8, cost: 150, how: null, adUsed: false };
+    bus.emit('chance', { op: 'offer', secs: 8, cost: 150 });
+    ctx.Flow.pause(true); ctx.Flow.pause(false);
+    G.chance = null;
+    bus.emit('chance', { op: 'gone', how: null, paid: 0 });
+    ctx.Flow.pause(true); ctx.Flow.pause(false);
+    assert.deepEqual(b.asked, ['free', 'free', 'lock', 'free'], 'a run that ended at the card never captures the mouse again');
+    Input.setMode('menu');
+  } finally { G.chance = null; G.cfg = null; G.paused = false; G.role = null; Input.init(ctx); b.restore(); }
+});

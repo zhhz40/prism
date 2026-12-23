@@ -299,8 +299,8 @@ const SC = {
   async aim(browser, base) {
     const s = scenario('aim');
     const wrap = (d) => ((d % 360) + 540) % 360 - 180;
-    const openPhone = async (ios) => {
-      const p = await newPage(browser, { w: 844, h: 390, touch: true });
+    const openPhone = async (ios, size = { w: 844, h: 390 }) => {
+      const p = await newPage(browser, { ...size, touch: true });
       await p.ctx.addInitScript(fakePhone, { gps: false });
       if (ios) await p.ctx.addInitScript(() => {
         const quiet = () => { if (!window.__phone) return setTimeout(quiet, 2); window.__phone.on = false; }; quiet();
@@ -387,6 +387,37 @@ const SC = {
     s.check('iPhone: turning the phone 40° turns the view 40°', c && Math.abs(c.turn - 40) < 2.5 && Math.abs(c.pitch - 6) < 2, c && [c.turn, c.pitch]);
     s.clean(q, await info(qp));
     await q.ctx.close();
+
+    // ---- the same offer in a boss wave of Last Stand: the simple screen drops its announcer line under the boss bar,
+    // and the plate must not lie on that line (SPEC 13.17: these lines are written, not only heard)
+    const K = await import(pathToFileURL(path.join(ROOT, 'src/core/const.js')).href);
+    for (const size of [{ w: 667, h: 375 }, { w: 640, h: 360 }]) {
+      const b = await openPhone(true, size), bp = b.page, tag = size.w + 'x' + size.h;
+      await bp.evaluate(() => { const pt = window.__pt; pt.mods.Flow.practice({ world: 'sim', mode: 'horde', mins: 10 });
+        const skip = setInterval(() => { if (pt.mods.Host.skipToWave(5)) clearInterval(skip); }, 20);        // the host opens a moment after the call
+        setInterval(() => { const h = pt.mods.Host.H.players.get(pt.G.meId); if (h && h.alive) { h.hp = 100; h.lives = 3; } }, 200); });          // test-only: the look at the screen must not end with a tag
+      const up = await until(bp, () => document.getElementById('hud').className.split(' ').includes('boss') && (() => { const e = document.getElementById('btnAimAsk'); return !!e && e.offsetParent !== null; })(), null, 40000);
+      s.check(`boss wave ${tag}: the boss bar is up on the simple screen and the tap for motion aim is offered`, up && await bp.evaluate(() => document.getElementById('hud').classList.contains('simple')), await bp.evaluate(() => document.getElementById('hud').className));
+      for (const line of ['boss_half', 'low_hp', 'boss_next']) {
+        const r = await bp.evaluate((l) => new Promise((res) => {
+          const pt = window.__pt; pt.bus.emit('say', { line: l, text: pt.C.LINES[l] });
+          const t0 = performance.now(), look = () => {
+            if (+window.getComputedStyle(document.getElementById('hudSay')).opacity <= 0.5 && performance.now() - t0 < 1500) return setTimeout(look, 50);       // the line fades in
+            const R = (e) => { const q = e.getBoundingClientRect(); return [Math.round(q.left), Math.round(q.top), Math.round(q.right), Math.round(q.bottom)]; };
+            const say = document.getElementById('hudSay'), plate = document.querySelector('.sc-aimask'), a = R(say), parts = [...plate.children].map(R);
+            const top = document.elementFromPoint((a[0] + a[2]) / 2, a[3] - 2), cross = document.querySelector('#hud .h-cross'), dot = cross ? cross.getBoundingClientRect() : null;
+            res({ text: say.textContent, seen: +window.getComputedStyle(say).opacity > 0.5, say: a, parts, on: top ? top.id || top.className : null,
+              hit: parts.some((p) => a[0] < p[2] && p[0] < a[2] && a[1] < p[3] && p[1] < a[3]), plateBottom: Math.max(...parts.map((p) => p[3])), centre: dot ? Math.round(dot.top + dot.height / 2) : -1 });
+          };
+          window.requestAnimationFrame(() => window.requestAnimationFrame(look));
+        }), line);
+        s.check(`boss wave ${tag}: the line "${K.LINES[line]}" is written clear of the offer`, r.seen && r.text.length > 5 && !r.hit, r);
+        if (line === 'boss_half') { s.check(`boss wave ${tag}: ...and the offer stays above the crosshair`, r.plateBottom < r.centre - 4, [r.plateBottom, r.centre]); await s.shot(bp, 'offer-boss-' + tag); }
+        await sleep(2500);
+      }
+      s.clean(b, await info(bp));
+      await b.ctx.close();
+    }
     return s;
   },
 
@@ -631,6 +662,57 @@ const SC = {
     s.clean(a, await info(a.page));
     s.check('guest has no module errors', !(await info(b.page)).errors.length && !b.errors.length, [(await info(b.page)).errors, b.errors]);
     await a.ctx.close(); if (b.ctx) await b.ctx.close(); return s;
+  },
+  /** The host is gone in the middle of a match (SPEC 13.11): its page is closed. The guest must not be thrown out
+   *  with nothing: the match ends on the guest's phone, with results and pay. */
+  async gone(browser, base) {
+    const s = scenario('gone'), q = '&local=1', KEY = 'prismtag2:profile';
+    const a = await open(browser, base + q, { w: 844, h: 390, touch: true });
+    await a.page.evaluate(() => { window.__pt.G.profile.name = 'ALPHA'; });
+    let code = null, err = null;
+    try { code = await a.page.evaluate(() => window.__pt.mods.Flow.host({ mode: 'team', world: 'sim', mins: 5, lives: 0 })); } catch (e) { err = e.message; }
+    s.check('host opens a lobby', /^[A-Z]{4}$/.test(code || ''), err || code);
+    if (!code) { await a.ctx.close(); return s; }
+    const page = await a.ctx.newPage(), errors = [];
+    page.on('pageerror', (e) => errors.push(String(e.message || e)));
+    await page.goto(base + q); await page.waitForFunction(() => window.__pt && window.__pt.ready, null, { timeout: 25000 }); await page.evaluate(installHelpers);
+    await page.evaluate(() => { window.__pt.G.profile.name = 'BRAVO'; });
+    await page.evaluate((c) => window.__pt.mods.Flow.join(c), code);
+    await until(a.page, () => window.__pt.G.lobby.players.length === 2 && window.__pt.G.lobby.canStart, null, 30000);
+    await a.page.evaluate(() => window.__pt.mods.Flow.start());
+    const play = await until(a.page, () => window.__pt.G.phase === 'play', null, 20000) && await until(page, () => window.__pt.G.phase === 'play', null, 20000);
+    s.check('both reach play', play, [(await info(a.page)).phase, (await info(page)).phase]);
+    if (!play) { await a.ctx.close(); return s; }
+    // The guest plays for a few seconds: a tag on the host (placed face to face by the host's own test hook) and some shots.
+    const gid = await page.evaluate(() => window.__pt.G.meId), pair = await a.page.evaluate(() => window.__t.openPair(6));
+    if (pair) await a.page.evaluate(([q2, id]) => { const H = window.__pt.mods.Host; H._place(id, q2.x, q2.z, 180); H._place(window.__pt.G.meId, q2.x2, q2.z2, 0); }, [pair, gid]);
+    await page.bringToFront(); await sleep(1200);
+    await page.evaluate(() => window.__t.autoplay(true, {}));
+    await until(page, () => window.__t.mine.kills > 0, null, 25000);
+    await page.evaluate(() => window.__t.autoplay(false));
+    await sleep(600);
+    const before = await page.evaluate((k) => { const G = window.__pt.G, me = G.players.get(G.meId); return { phase: G.phase, k: me ? me.k : -1, cash: G.profile.cash, matches: (G.profile.stats || {}).matches || 0, saved: (JSON.parse(window.localStorage.getItem(k) || '{}')).cash }; }, KEY);
+    s.check('the guest has something to lose: a tag in a running match', before.phase === 'play' && before.k >= 1, before);
+    // The host is gone: its page is closed in the middle of the match (no Leave, no "End match").
+    await a.page.close({ runBeforeUnload: false });
+    const t0 = Date.now();
+    const ended = await until(page, () => window.__pt.G.phase !== 'play', null, 60000), secs = Math.round((Date.now() - t0) / 1000);
+    const after = await page.evaluate((k) => { const G = window.__pt.G, r = G.result; return { phase: G.phase, role: G.role, status: G.net.status, reason: r && r.reason, outcome: r && r.outcome, draw: r && r.winner && r.winner.draw, row: r && (r.board.find((b) => b.id === G.meId) || {}).k,
+      parts: r && r.pay ? r.pay.cash.parts.map((x) => x.label) : null, gained: r && r.pay ? r.pay.cash.gained : 0, cash: G.profile.cash, matches: (G.profile.stats || {}).matches || 0, wins: (G.profile.stats || {}).wins || 0, saved: (JSON.parse(window.localStorage.getItem(k) || '{}')).cash, toasts: [...document.querySelectorAll('#toasts .sc-toast')].map((t) => t.textContent) }; }, KEY);
+    s.check('host gone: the guest is not thrown out to the home screen, the match ends on this phone (' + secs + ' s)', ended && after.phase === 'end' && after.reason === 'lost', after);
+    s.check('...as a match nobody won, with the tags the guest made', after.outcome === 'draw' && after.draw === true && after.row === before.k, after);
+    s.check('...paid for what was done, with no win bonus, and saved', after.gained > 0 && after.cash === before.cash + after.gained && after.saved === after.cash && after.matches === before.matches + 1 && after.wins === 0 && !!after.parts && after.parts.includes('Match played') && !after.parts.includes('Win'), after);
+    s.check('...and told why', (after.toasts || []).some((t) => /host/i.test(t || '')), after.toasts);
+    const open2 = await until(page, () => { const e = document.getElementById('endTitle'); return !!e && e.getClientRects().length > 0; }, null, 12000);
+    await sleep(600); await s.shot(page, 'guest-results');
+    const scr = await page.evaluate(() => ({ title: (document.getElementById('endTitle') || {}).textContent, why: (document.querySelector('.sc-end-why') || {}).textContent, foot: (document.querySelector('.sc-lb-foot .sc-why') || {}).textContent, again: !!document.getElementById('btnAgain'), leave: !!document.getElementById('btnLeave') }));
+    s.check('the results say what happened and that the earnings are kept', open2 && scr.title === 'Match ended' && /host is gone/i.test(scr.why || '') && /keep what you earned/.test(scr.why || ''), scr);
+    s.check('...with Leave as the way on, not a wait for a host who is gone', scr.leave && !scr.again && /host is gone/i.test(scr.foot || '') && !/Waiting/.test(scr.foot || ''), scr);
+    await page.evaluate(() => { const b = document.getElementById('btnLeave'); if (b) b.click(); }); await sleep(800);
+    const home = await page.evaluate(() => ({ phase: window.__pt.G.phase, cash: window.__pt.G.profile.cash }));
+    s.check('Leave goes home with the cash kept', home.phase === 'home' && home.cash === after.cash, home);
+    s.check('guest has no page or module errors', !errors.length && !(await info(page)).errors.length, [errors, (await info(page)).errors]);
+    await a.ctx.close(); return s;
   },
   /** The whole money loop in the real page, on a fresh profile (SPEC 12): 300 cash to start, the daily reward, what a
    *  match pays, the shop (finish, locked items, Volt, Mk II, boost), the sandbox store, a redeem code, fair play.
@@ -1261,7 +1343,7 @@ const SC = {
     s.check('the end moment says the wave and the boss', mo.ending && /^wave \d+$/i.test(mo.word || '') && /1 boss down/i.test(mo.line || ''), mo);
     if (res) {
       const part = res.cash.parts.find((q) => q.label === '1 boss'), sum = res.cash.parts.reduce((t, q) => t + q.cash, 0) + res.levels.reduce((t, q) => t + q.cash, 0) + res.tasks.reduce((t, q) => t + q.cash, 0) + res.bonus;
-      const r0 = { mode: 'horde', waves: res.waves, bosses: res.bosses, secs: res.secs }, xp = E.matchXp(r0, res.row, res.outcome), xp0 = E.matchXp({ ...r0, bosses: 0 }, res.row, res.outcome);
+      const r0 = { mode: 'horde', waves: res.waves, bosses: res.bosses, secs: res.secs }, xp = E.matchXp(r0, res.row, res.outcome), xp0 = E.matchXp({ ...r0, bosses: 0 }, { ...res.row, bosses: 0 }, res.outcome);   // the row carries the player's own bosses (SPEC 13.2)
       s.check('the economy pays CASH.boss for it', !!part && part.cash === E.CASH.boss && E.CASH.boss === 100 && sum === res.cash.gained && res.cash.after - res.cash.before === res.cash.gained, [part, sum, res.cash.gained]);
       s.check('and XP.boss', res.xp.gained === xp && xp - xp0 === K.XP.boss && K.XP.boss === 150, [res.xp.gained, xp, xp0]);
     }
@@ -1279,7 +1361,7 @@ const SC = {
   if (!flag('no-build')) execFileSync('node', [path.join(ROOT, 'build.cjs')], { stdio: 'inherit' });
   fs.mkdirSync(SHOTS, { recursive: true });
   const srv = await startServer(0), base = srv.url + '/dist/index.html?test=1';
-  const all = ['boot', 'ffa', 'team', 'zone', 'horde', 'touch', 'aim', 'desktop', 'sizes', 'mp', 'end', 'shop', 'heal', 'onelife', 'boss'];
+  const all = ['boot', 'ffa', 'team', 'zone', 'horde', 'touch', 'aim', 'desktop', 'sizes', 'mp', 'gone', 'end', 'shop', 'heal', 'onelife', 'boss'];
   const list = wanted.length ? wanted : all;
   const needNet = list.includes('mpnet');
   const browser = await chromium.launch({ args: ARGS, proxy: needNet && process.env.HTTPS_PROXY ? { server: process.env.HTTPS_PROXY } : undefined });

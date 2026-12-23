@@ -292,6 +292,11 @@ async function behaviour(browser, url, w, h) {
   await ev(() => { window.__demo.kill('p3', 'me', 'longshot', true); }); await frames(page);
   r = await ev(() => Array.from(document.querySelectorAll('#hudFeed .h-kl.is-on')).map((n) => n.textContent.replace(/\s+/g, ' ').trim() + '|' + n.className.replace('h-kl is-on', '').trim() + '|' + n.querySelector('use').getAttribute('href')));
   check(g, 'tag feed: 4 lines, mine highlighted, headshot mark, weapon glyph', r.length === 4 && /Onyx.*Riley\|.*is-head.*\|#hi-longshot/.test(r[3]) && /is-mine/.test(r[3]) && /is-mine/.test(r[2]) && !/is-mine/.test(r[0]) && /#hi-nade/.test(r[1]), JSON.stringify(r));
+  // a default call sign is 11 characters ("Player 4821"): the feed shows it whole, on my own tags and on others'
+  await ev(() => { const D = window.__demo; D.G.players.get('me').name = 'Player 4821'; D.G.players.get('p3').name = 'Player 0000'; D.kill('me', 'p3', 'pulse', false); }); await frames(page);
+  r = await ev(() => { const n = Array.from(document.querySelectorAll('#hudFeed .h-kl.is-on')).pop(); return Array.from(n.querySelectorAll('.h-nm')).map((x) => x.textContent + ':' + (x.scrollWidth > x.clientWidth + 1 ? 'cut' : 'whole')); });
+  check(g, 'tag feed: an 11-character name is not cut short', r.length === 2 && r.every((x) => /^Player \d{4}:whole$/.test(x)), JSON.stringify(r));
+  await ev(() => { const D = window.__demo; D.G.players.get('me').name = 'Riley'; D.G.players.get('p3').name = 'Onyx'; });
   // score blocks
   await ev(() => { window.__demo.G.players.get('me').k = 12; }); await sleep(350); await frames(page);
   r = await ev(() => ['hudFfaRank', 'hudFfaTags', 'hudFfaLab', 'hudFfaRival', 'hudFfaRivalTags', 'hudCap'].map((id) => document.getElementById(id).textContent));
@@ -318,6 +323,25 @@ async function behaviour(browser, url, w, h) {
     say: document.getElementById('hudSay').textContent, toast: document.getElementById('hudToast').textContent.trim(), toastOn: document.getElementById('hudToast').getAnimations().length }));
   check(g, 'grenade landing near me: alert with distance and direction', /is-on/.test(r.alert) && r.txt === 'Grenade' && r.m === '4 m' && r.arc > 0.9, JSON.stringify(r));
   check(g, 'streak banner, announcer line, cash note', r.banner === 'Triple Tag/3 in a row' && r.bannerOn === 1 && r.say === 'You have the lead' && /\+15\s*Tag/.test(r.toast) && r.toastOn === 1, JSON.stringify(r));
+  // SPEC 13.14: in the real world, between two people who are not both placed, a grenade counts only when it is thrown
+  // at my own spot (within 1 m): only that one raises the alert. Each case starts from a clean scene.
+  const arNade = async (o) => {
+    await step(page, 'ar');
+    return ev(async (c) => {
+      const d = window.__demo, G = d.G, s = G.self, mine = G.players.get(G.meId);
+      const by = [...G.players.values()].find((p) => p.id !== G.meId && !p.isMe && (p.foe != null ? p.foe : p.team !== mine.team));
+      const was = /is-on/.test(document.getElementById('hudAlert').className);
+      by.bot = c.drone ? 2 : 0; by.acc = c.theirFix ? 5 : null;
+      if (!c.myFix) { G.pose.fix = null; G.pose.anchor = true; }
+      d.bus.emit('gadget', { by: by.id, g: c.g || 'nade', from: [s.x + 6, 1.4, s.z], to: [s.x + c.at, 0, s.z], dur: 0.8, mine: false });
+      await new Promise((res) => window.requestAnimationFrame(() => window.requestAnimationFrame(res)));
+      return (was ? 'stale ' : '') + (/is-on/.test(document.getElementById('hudAlert').className) ? 'alert' : 'none');
+    }, o);
+  };
+  r = [await arNade({ myFix: false, theirFix: false, at: 4 }), await arNade({ myFix: true, theirFix: false, at: 4 }), await arNade({ myFix: false, theirFix: true, at: 4 }), await arNade({ myFix: false, theirFix: false, at: 4, g: 'strike' })];
+  check(g, 'real world, two people not both placed: a grenade or airstrike 4 m from my spot cannot hurt me and raises no alert', r.join() === 'none,none,none,none', r.join());
+  r = [await arNade({ myFix: false, theirFix: false, at: 0.6 }), await arNade({ myFix: true, theirFix: true, at: 4 }), await arNade({ myFix: false, theirFix: false, drone: true, at: 4 })];
+  check(g, '...one thrown at my own spot does, and so does any grenade between two placed people or from a drone', r.join() === 'alert,alert,alert', r.join());
   await step(page, 'alert+pro', 250);
   let seenToasts = '';
   for (let i = 0; i < 16 && !/\+2\s*Energy · Tag/.test(seenToasts); i++) { seenToasts += ' | ' + await ev(() => (document.getElementById('hudToast').getAnimations().length ? document.getElementById('hudToast').textContent.trim() : '')); await sleep(250); }
@@ -550,6 +574,17 @@ async function behaviour(browser, url, w, h) {
   await step(page, 'play');
   await D(() => { const d = window.__demo; d.G.result = { mode: 'ffa', outcome: 'lose', winner: { team: 0, id: 'me', draw: false }, board: [] }; d.G.endAt = d.G.now; d.setPhase('end'); document.getElementById('stage').dataset.phase = 'end'; }); await frames(page, 3);
   r = await end(); check(g, "end moment: Client's outcome is the word shown", has(r.cls, 'ending') && r.word === 'Defeat' && /is-lose/.test(r.end), JSON.stringify(r));
+  // a run that ends at the second-chance card (turned down, or its seconds ran out, SPEC 13.16): 'gone' and the result
+  // arrive in the same host tick, so no play frame runs in between and the hiding of the offer must end with the offer
+  await step(page, 'horde');
+  await D(() => { const d = window.__demo, s = d.G.self; s.alive = false; s.hp = 0; s.lives = 0; d.G.chance = { secs: 8, cost: 150, how: null, adUsed: false }; }); await frames(page, 3);
+  r = await D(() => ({ cls: document.getElementById('hud').className, seen: Array.from(document.getElementById('hud').children).filter((n) => getComputedStyle(n).display !== 'none' && getComputedStyle(n).visibility !== 'hidden').map((n) => n.id || n.className) }));
+  check(g, 'second chance: while the card stands the whole HUD is hidden', has(r.cls, 'offer') && r.seen.length === 0, JSON.stringify(r));
+  await D(() => { const d = window.__demo; d.G.chance = null; d.bus.emit('chance', { op: 'gone', how: null, paid: 0 });
+    d.G.result = { mode: 'horde', reason: 'wiped', winner: { team: 0, id: null, draw: false }, waves: 3, bosses: 0, board: [{ id: 'me', name: 'Riley', team: 0, bot: 0 }] };
+    d.G.endAt = d.G.now; d.setPhase('end'); document.getElementById('stage').dataset.phase = 'end'; }); await frames(page, 3); await sleep(300);
+  r = await end(); r.vis = await D(() => getComputedStyle(document.getElementById('hudEnd')).visibility);
+  check(g, 'second chance turned down or run out: the end word shows over the live view, the offer class is gone', has(r.cls, 'ending') && !has(r.cls, 'offer') && r.shown && r.vis === 'visible' && r.word === 'Wave 3' && r.score, JSON.stringify(r));
   await D(() => { const d = window.__demo; d.G.result = null; d.setPhase('home'); document.getElementById('stage').dataset.phase = 'home'; d.state.holdEnd = true; }); await frames(page, 2);
 
   // writes only what changed: a quiet second touches the DOM a handful of times (the clock), not every frame

@@ -131,6 +131,21 @@ function check(name, cond, detail) {
     check('strike: one that never booms times out', gd.neverBoomed === 0, gd.neverBoomed);
     check('malformed gadget and boom events are ignored', gd.odd.nade === 0 && gd.odd.rocket === 0 && gd.odd.curtains === 0, gd.odd);
 
+    // ---- the world stands still: a run played alone that is paused, or whose second chance is on offer (SPEC 13.16)
+    const hold = await run(() => {
+      const d = window.__demo, G = d.G, out = {}, role = G.role; d.baseState('team');
+      const throwOne = () => { d.bus.emit('gadget', { by: 'b1', g: 'nade', from: [-5, 1.5, 0], to: [0, 0, 0], dur: 0.8 }); d.bus.emit('drop', { op: 'call', id: 'w', kind: 'energy', x: 4, z: 0, eta: 2 }); d.ff(0.4); };
+      G.role = 'solo'; throwOne(); G.chance = { secs: 8, cost: 150, how: null, adUsed: false }; d.ff(6); out.offer = d.counts();   // the host waits: its boom and its landing come later
+      G.chance = null; d.ff(0.2); out.after = d.counts(); d.ff(8); out.spent = d.counts();
+      d.baseState('team'); G.role = 'solo'; throwOne(); G.paused = true; d.ff(6); out.paused = d.counts(); G.paused = false; d.ff(8);
+      d.baseState('team'); G.role = 'host'; throwOne(); G.paused = true; d.ff(6); out.hosted = d.counts(); G.paused = false;
+      G.role = role; d.baseState('team');
+      return out;
+    });
+    check('alone, second chance on offer: a grenade in flight and a falling drop wait for the answer', hold.offer.nade === 1 && hold.offer.chute === 1 && hold.after.nade === 1 && hold.after.chute === 1, [hold.offer, hold.after]);
+    check('alone, and they carry on from there once it is answered', hold.spent.nade === 0 && hold.spent.chute === 0, hold.spent);
+    check('alone, a pause holds them too; a pause in a hosted match does not', hold.paused.nade === 1 && hold.paused.chute === 1 && hold.hosted.nade === 0, [hold.paused, hold.hosted]);
+
     // ---- aim marker
     const am = await run(() => {
       const d = window.__demo, G = d.G, out = {}; d.baseState('team'); d.eye(0, 1.62, 9, 0, 0, 0);

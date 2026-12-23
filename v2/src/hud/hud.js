@@ -2,8 +2,8 @@
 // The whole DOM is built once inside #hud; update() then writes only the values that changed.
 // Input reads the controls through [data-act] (fire | ads | reload | swap | pause | board | g:<gadget>) and #stickZone.
 import { WEAPONS, GADGETS, GADGET_IDS, MODES, MODE_IDS, RULES, TEAM, HOSTILE, FRIENDLY, DROPS, BOT_LEVELS, LINES, STREAKS, MARKS, BOOSTS,
-  END_MOMENT, oneLife, bossOf, BOSSES, PERKS, PERK_IDS, PICK_S, SIMPLE_GADGET } from '../core/const.js';
-import { G, isFoe, gunOf } from '../core/state.js';
+  END_MOMENT, oneLife, bossOf, BOSSES, PERKS, PERK_IDS, PICK_S, SIMPLE_GADGET, AT_SPOT } from '../core/const.js';
+import { G, isFoe, gunOf, unplaced } from '../core/state.js';
 import { CASH } from '../core/economy.js';
 import { bus } from '../core/bus.js';
 import { View } from '../core/view.js';
@@ -324,8 +324,9 @@ function onPhase(e) {
 }
 /** The match is over or left: nothing of the fight may stay on the picture (a grey view, the scope, a held scoreboard). */
 function leaveMatch(e) {
-  for (const name of ['dead', 'watch', 'aiming', 'scoped', 'boarding', 'reloading', 'paused', 'boss', 'picking', 'noheal']) flag(root, name, false);
+  for (const name of ['dead', 'watch', 'aiming', 'scoped', 'boarding', 'reloading', 'paused', 'boss', 'picking', 'noheal', 'offer']) flag(root, name, false);
   S.aiming = false; S.scope = -1; S.reload = -2; S.bossId = null; S.pickN = -1; el.scope.style.opacity = 0;
+  S.offer = false;                                            // a run that ended at the second-chance card: the card is gone, the end word must show (SPEC 13.16)
   S.endAt = e.to === 'end' ? G.now : 0;                       // for a client that does not stamp G.endAt
 }
 function resetMatchView() {
@@ -420,7 +421,10 @@ function onGadget(e) {
     rec.from = now; rec.until = now + dur; rec.total = dur;
   }
   if ((e.g === 'nade' || e.g === 'strike') && e.to) {
-    if (e.mine ? G.world === 'ar' : rel(G.players.get(e.by)) === 'fr') return;      // cannot hurt me: a friend's, or my own in the real world (SPEC 13.14)
+    const by = G.players.get(e.by);
+    if (e.mine ? G.world === 'ar' : rel(by) === 'fr') return;      // cannot hurt me: a friend's, or my own in the real world (SPEC 13.14)
+    // ...nor one from a person while we are not both placed, unless it lands on my own spot (I stand still for the rules then)
+    if (!e.mine && unplaced(by) && Math.hypot(e.to[0] - G.self.x, e.to[2] - G.self.z) > AT_SPOT) return;
     let a = alerts[0];
     for (const x of alerts) { if (!x.on) { a = x; break; } if (x.until < a.until) a = x; }
     a.on = true; a.g = e.g; a.x = e.to[0]; a.z = e.to[2]; a.r = g.radius;
@@ -817,7 +821,7 @@ function tickPick() {
 }
 /** The win / lose moment: for END_MOMENT s after the result the HUD stays over the live view, controls hidden (SPEC 13.5). */
 function tickEnd(now) {
-  const at = G.phase === 'end' && G.result ? G.endAt || S.endAt : 0, on = at > 0 && now - at < END_MOMENT;
+  const at = G.phase === 'end' && G.result && !G.result.late ? G.endAt || S.endAt : 0, on = at > 0 && now - at < END_MOMENT;
   if (flag(root, 'ending', on) && on) showEnd(G.result);
 }
 function showEnd(r) {
@@ -828,7 +832,7 @@ function showEnd(r) {
   for (let i = 0; i < board.length; i++) { const row = board[i]; if (!row) continue; if (row.bot) drones++; else humans++; if (row.id === G.meId) team = row.team | 0; }
   const said = r.outcome === 'win' || r.outcome === 'lose' || r.outcome === 'draw' ? r.outcome : '';      // Client's verdict, the one the results show
   const kind = m.coop ? 'wave' : said || (w.draw ? 'draw' : (m.teams ? !!w.team && w.team === team : w.id != null && w.id === G.meId) ? 'win' : 'lose');
-  put(el.endT, kind === 'wave' ? (r.waves > 0 ? 'Wave ' + (r.waves | 0) : 'Over') : kind === 'win' ? 'Victory' : kind === 'lose' ? 'Defeat' : r.reason === 'quit' ? 'Match ended' : 'Draw');
+  put(el.endT, kind === 'wave' ? (r.waves > 0 ? 'Wave ' + (r.waves | 0) : 'Over') : kind === 'win' ? 'Victory' : kind === 'lose' ? 'Defeat' : r.reason === 'quit' || r.reason === 'lost' || r.reason === 'left' ? 'Match ended' : 'Draw');
   let line = m.name + ' · ' + humans + (humans === 1 ? ' player' : ' players');
   if (drones) line += ' · ' + drones + (drones === 1 ? ' drone' : ' drones');
   if (m.coop && r.bosses > 0) line += ' · ' + (r.bosses | 0) + (r.bosses === 1 ? ' boss down' : ' bosses down');

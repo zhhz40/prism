@@ -75,7 +75,7 @@ export const Flow = {
    *  arrived (G.endAt; where Client set none for this match, the moment the phase turned). 0 outside that wait: a
    *  match that was left or started again has no results to wait for. */
   endWait() {
-    if (G.phase !== 'end' || endFrom < 0) return 0;
+    if (G.phase !== 'end' || endFrom < 0 || (G.result && G.result.late)) return 0;     // late: the result of a match long over (Client)
     const at = G.endAt > 0 && G.endAt <= endFrom && endFrom - G.endAt < END_MOMENT ? G.endAt : endFrom;
     return Math.max(0, Math.min(END_MOMENT, END_MOMENT - (G.now - at)));
   },
@@ -89,7 +89,11 @@ export const Flow = {
     if (set.world === 'ar') {
       const s = await M.Sensors.prep({ camera: true, motion: true, gps: false });
       if (!s.camera || !s.motion) {
-        M.Screens.toast('No camera or motion sensors here, so this match runs on the training range. Open the game on your phone for the real thing.', 'warn');
+        // Why, in the sensors' own words when they gave a reason (the camera was refused, another app holds it): that
+        // sentence says how to put it right. Only a device that has neither is sent to a phone.
+        const why = Array.isArray(s.errors) && s.errors[0] ? String(s.errors[0]) : '';
+        M.Screens.toast(why ? why + ' Until then this match runs on the training range.'
+          : 'No camera or motion sensors here, so this match runs on the training range. Open the game on your phone for the real thing.', 'warn');
         set.world = 'sim';
       }
     } else wantAim();                                                  // the training range: the phone aims there too. Asked inside this tap.
@@ -151,6 +155,18 @@ export const Flow = {
     if (mine && G.phase === 'play' && M.Host.active && M.Host.endNow()) { this.pause(false); return true; }
     this.leave();
     return false;
+  },
+
+  /** The host is gone: the connection was lost for good, or the host closed the match. A guest in the middle of play
+   *  ends the match on this phone and keeps what they earned (Client.endLocal, SPEC 13.11): the results come up, with
+   *  the reason as a toast. Anywhere else there is nothing to keep, and it is a leave. True when a match was ended. */
+  hostGone(reason) {
+    let ended = false;
+    try { ended = G.role === 'guest' && G.phase === 'play' && M.Client.endLocal(); } catch (e) { console.error(e); }
+    if (!ended) { this.leave(reason); return false; }
+    this.pause(false);
+    if (reason) M.Screens.toast(reason, 'warn');
+    return true;
   },
 
   /** Tear down any session without changing screen. */

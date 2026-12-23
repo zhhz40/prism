@@ -1472,6 +1472,7 @@ test('the real host: every mode in the yard and in the real world — nothing re
         continue;
       }
       if (H.phase !== 'play') continue;
+      if (H.ents.wave && H.ents.wave.chance > 0) { trail.clear(); continue; }   // a second chance on offer: the run waits, so every drone rightly stands still (SPEC 13.16)
       const now = me.hp + (me.shield || 0);
       if (me.alive && now < health) s.hurt += health - now;
       health = me.alive ? now : RULES.hp;

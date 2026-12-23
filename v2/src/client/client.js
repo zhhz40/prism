@@ -2,15 +2,15 @@
 // G state and bus events. No DOM and no three.js: this file runs in Node for tests. Contract: SPEC.md 6.4, 4, 5, 7.
 import {
   VERSION, TICK_HZ, EYE, BODY_R, BODY_H, HEAD_Y, HEAD_R, RULES, WEAPONS, DEFAULT_SLOTS, GADGETS, MODES, STREAKS, LINES,
-  DROPS, SKINS, BEAM_IDS, BOOSTS, MARKS, PERKS, PERK_IDS, PICK_S, CHANCE, END_MOMENT, SIMPLE_GADGET, gunAt, levelForXp, livesOf, oneLife, noHeal, bossOf, BOSS_EVERY,
+  DROPS, SKINS, BEAM_IDS, BOOSTS, MARKS, PERKS, PERK_IDS, PICK_S, CHANCE, AT_SPOT, END_MOMENT, SIMPLE_GADGET, gunAt, levelForXp, livesOf, oneLife, noHeal, bossOf, BOSS_EVERY,
   spaceOf,
 } from '../core/const.js';
 import * as RealArena from '../core/arena.js';
 import * as U from '../core/util.js';
 import { bus } from '../core/bus.js';
-import { G, resetSelf, resetMatch, isFoe, setPhase, gunOf } from '../core/state.js';
+import { G, resetSelf, resetMatch, isFoe, setPhase, gunOf, unplaced } from '../core/state.js';
 import { commit, DEFAULT_CFG } from '../core/store.js';
-import { ITEMS, MAX_ARMED, MAX_COUNT, CHANCE_COST, owns, markOf, stock, takeBoosts, applyMatch, payChance, matchXp as econXp } from '../core/economy.js';
+import { ITEMS, MAX_ARMED, MAX_COUNT, CHANCE_COST, owns, markOf, stock, takeBoosts, applyMatch, payChance, tally, matchXp as econXp } from '../core/economy.js';
 
 const { DEG, clamp, lerp } = U;
 
@@ -164,9 +164,12 @@ export function resolveVictim(q) {
 /** 'win' | 'lose' | 'draw' for the player with this id and team. */
 export function matchOutcome(result, meId, team) {
   const w = result.winner || {}, mode = own(MODES, result.mode) || MODES.ffa;
-  if (result.reason === 'quit') return 'draw';                      // ended from the menu: paid for what was done, no win (SPEC 13.11)
-  if (mode.coop) return result.reason === 'time' ? 'win' : 'lose';   // Last Stand: holding out to the whistle is the win
-  if (w.draw) return 'draw';
+  // ended from the menu, or the host was lost in the middle of it: paid for what was done, no win (SPEC 13.11)
+  if (result.reason === 'quit' || result.reason === 'lost') return 'draw';
+  // Last Stand: holding out to the whistle is the win - for a squad that cleared a wave, not for sitting the clock out
+  if (mode.coop) return result.reason === 'time' && result.waves >= 1 ? 'win' : 'lose';
+  // a tied free for all names who shares the top (winner.ids): it is their draw, everyone below them lost
+  if (w.draw) return !mode.teams && Array.isArray(w.ids) && !w.ids.includes(meId) ? 'lose' : 'draw';
   return (mode.teams ? !!w.team && w.team === team : w.id != null && w.id === meId) ? 'win' : 'lose';
 }
 
@@ -192,6 +195,7 @@ function resetGun() {
   Object.assign(L, {
     held: false, pressAt: -9, steady: false, cold: false, swapUntil: 0, bloom: 0, spray: 0, sprayPhase: 0,
     pendUp: 0, pendSide: 0, keepUp: 0, keepSide: 0, turnUp: 0, turnSide: 0, slow: 1,
+    ready: {},                    // blaster id -> when its own gap since its last shot is over (a swap does not reset it)
   });
 }
 function resetRound() {
@@ -200,8 +204,9 @@ function resetRound() {
     placed: false, drift: 0, arLive: false, snapT: 0, sendAt: 0, counted: 0, cdAt: null, gadgetAt: -9, energyHold: 0, noteAt: -9,
     victim: null, victimAt: -9, victimW: '', boomAt: -9, boomX: 0, boomZ: 0, confirmTo: null, confirmAt: -9, confirmKill: false,
     headshot: false, spoke: false, settled: false, matchN: null, healAt: -9,
-    rIn: false, rMost: 0, rMates: 0, rFoes: 0, rOut: false, rLast: false, rDuel: false, rHurt: false,
+    rIn: false, rMost: 0, rMates: 0, rFoes: 0, rOut: false, rLast: false, rDuel: false, rHurt: false, rFaced: false,
     lowSaid: false, flankAt: -99, flankLine: null, waveN: 0, bossKind: null, bossAt: -9, halfFor: null,
+    heads: 0, best: 0, bosses: 0,                                  // what the events said of this match so far (endLocal)
   });
   L.list.length = 0;
 }
@@ -508,6 +513,7 @@ function shoot(now, s, w) {
   let personLeft = person ? realPellets(w, personT) : 0, head = false;
   s.ammo[w.id]--; s.lastShot = now; s.guard = false;
   s.nextFire = (L.steady && now - s.nextFire <= 0.05 ? s.nextFire : now) + w.gap;       // held triggers keep exact cadence
+  L.ready[w.id] = s.nextFire;
   const mine = G.players.get(me);
   if (mine) mine.lastShot = now;
   for (let i = 0; i < w.pellets; i++) {
@@ -607,6 +613,7 @@ function shiftTimers(dt) {
   if (s.respawnAt) s.respawnAt += dt;
   if (s.blindUntil) s.blindUntil += dt;
   s.nextFire += dt; s.lastShot += dt; s.lastDamageAt += dt; L.swapUntil += dt; L.gadgetAt += dt; L.snapT += dt; L.healAt += dt;
+  for (const id in L.ready) L.ready[id] += dt;
   for (let i = 0; i < L.list.length; i++) {
     const v = L.list[i], b = v._buf;
     v.lastShot += dt; v.lastHurt += dt; v.diedAt += dt; v.spawnedAt += dt;
@@ -845,7 +852,11 @@ function callRound() {
   if (all > L.rMost) L.rMost = all;
   if (mates > L.rMates) L.rMates = mates;
   if (foes > L.rFoes) L.rFoes = foes;
-  if (G.phase !== 'play' || !L.rIn) return;
+  if (G.phase !== 'play') return;
+  // someone to play against was in the round once it was played (out by now or not): an opponent who left during the
+  // countdown never was, and a round won that way is no "flawless"
+  for (let i = 0; !L.rFaced && i < L.list.length; i++) if (L.list[i].foe && !L.list[i].isMe) L.rFaced = true;
+  if (!L.rIn) return;
   const teams = teamRound();
   if (!here) {
     if (!L.rOut) { L.rOut = true; if (people > 0 && (teams ? mates > 0 && foes > 0 : foes > 1)) say('out'); }
@@ -1002,7 +1013,8 @@ function onKill(e) {
   const now = G.now, to = G.players.get(e.to), by = G.players.get(e.by), isMe = e.to === G.meId, mine = e.by === G.meId;
   const what = own(SRC_NAME, e.src), head = !!e.head, streak = num(e.streak), first = !!e.first;
   const byName = by ? by.name : what ? what[0].toUpperCase() + what.slice(1) : 'Someone', toName = to ? to.name : 'Someone';
-  if (to) { to.alive = false; to.hp = 0; to.diedAt = now; }
+  if (to) { to.alive = false; to.hp = 0; to.diedAt = now; if (to.boss) L.bosses++; }
+  if (mine && !isMe) { if (head) L.heads++; L.best = Math.max(L.best, streak); }
   if (isMe) die(now, mine ? 'your own ' + (what || 'shot') : byName);
   bus.emit('kill', { by: e.by == null ? null : e.by, to: e.to, src: e.src, head, streak, assists: Array.isArray(e.assists) ? e.assists : [], first, mine, me: isMe, byName, toName });
   if (!isMe && to && oneLife(G.set) && G.phase === 'play' && L.rIn && G.self.alive) callOut(to, mine);
@@ -1041,11 +1053,14 @@ function onGadget(e) {
   const at = (a) => (vec3(a) ? a : null), n = (v) => (Number.isFinite(v) ? v : null);     // each gadget fills in its own fields
   bus.emit('gadget', { by: e.by, g: e.g, from: at(e.from), to: at(e.to), dur: n(e.dur), d: at(e.d), speed: n(e.speed), maxT: n(e.maxT), mine: e.by === G.meId });
   // SPEC 13.17: my own grenade or flash is called as it leaves my hand; a grenade that is not mine or a friend's and
-  // will land on me is shouted (the HUD shows it too)
+  // will land on me is shouted (the HUD shows it too). Real world, the thrower a person and we are not both placed
+  // (13.14): the host counts it on me only when it lands on my own spot, so only then is anyone told to move.
   if (e.by === G.meId) { if (e.g === 'nade') say('nade_out'); else if (e.g === 'flash') say('flash_out'); return; }
   if (e.g !== 'nade' || !vec3(e.to) || G.phase !== 'play' || !G.self.alive) return;
   const by = G.players.get(e.by);
-  if (!(by && !by.foe) && U.dist2(G.self.x, G.self.z, e.to[0], e.to[2]) < GADGETS.nade.radius) say('nade_near');
+  if (by && !by.foe) return;
+  const reach = unplaced(by) ? AT_SPOT : GADGETS.nade.radius;
+  if (U.dist2(G.self.x, G.self.z, e.to[0], e.to[2]) < reach) say('nade_near');
 }
 function onBoom(e) {
   if (!vec3(e.p)) return;
@@ -1160,39 +1175,78 @@ const boardRow = (r) => ({ ...r, out: r.out === true, w: own(WEAPONS, r.w) ? r.w
 /** My profile changed while I wait in a lobby (something bought or put on): tell the host what I bring now. */
 function onEcon() { if (G.phase === 'lobby' && G.meId && G.role !== 'solo') send(Client.hello()); }
 
+/** The match key a profile was last paid for (host code and match number): a result is never paid twice, however
+ *  often the page is reloaded or the host repeats it. '' when there is nothing to tell matches apart by. */
+const matchKey = (n) => (G.net && G.net.code && Number.isFinite(n) ? G.net.code + ':' + n : '');
+
 function onEnd(m) {
   const result = m.result;
-  if (!result || typeof result !== 'object' || !inMatch()) return;     // a repeated end must not pay out twice
-  if (Number.isFinite(m.n) && L.matchN !== null && m.n !== L.matchN) return;   // ... nor the end of some other match, replayed
+  if (!result || typeof result !== 'object') return;
+  if (inMatch()) {
+    if (Number.isFinite(m.n) && L.matchN !== null && m.n !== L.matchN) return;   // the end of some other match, replayed
+    settle(result, matchKey(Number.isFinite(m.n) ? m.n : L.matchN), true);
+    return;
+  }
+  // Not in a match: a repeated end must not pay out twice. One case is news: I played that match, my page was
+  // reloaded (or lost the host) before it ended, and I am back while the host still shows the result. Then it is
+  // mine too, once: the results come up and I am paid for what I did in it (SPEC 13.11).
+  const key = matchKey(m.n), prof = G.profile;
+  if (G.phase !== 'lobby' || G.role === 'solo' || !key || !prof || prof.paidFor === key) return;
+  if (!Array.isArray(result.board) || !result.board.some((r) => r && r.id === G.meId)) return;
+  settle(result, key, false);
+}
+
+/** A result is in: work out my verdict, pay my profile once, and hand the result to the screens. live = it ended
+ *  while I was playing it (the win or lose moment plays first); otherwise the results open at once. */
+function settle(result, key, live) {
   const board = Array.isArray(result.board) ? result.board.filter((r) => r && typeof r === 'object').map(boardRow) : [], row = board.find((r) => r.id === G.meId) || null;
   const outcome = matchOutcome(result, G.meId, row ? row.team : myTeam()), prof = G.profile;
   const clean = { ...result, board, bosses: count(result.bosses, MAX_COUNT) };       // my copy: the host's message stays as it came
   if (Number.isFinite(result.secs)) clean.secs = Math.max(0, Math.floor(result.secs)); else delete clean.secs;   // not said = full length
   let pay = null, xp = { gained: 0, before: prof ? num(prof.xp) : 0, after: prof ? num(prof.xp) : 0 };
-  if (prof && row) {
+  if (prof && row && !(key && prof.paidFor === key)) {
     const st = prof.stats || (prof.stats = {});
     const add = (key, n) => { st[key] = num(st[key]) + num(n); };
     add('matches', 1); add('wins', outcome === 'win' ? 1 : 0); add('tags', row.k); add('downs', row.d); add('assists', row.a);
-    add('heads', row.heads); add('shots', row.shots); add('hits', row.hits); add('waves', result.mode === 'horde' ? result.waves : 0);
+    add('heads', row.heads); add('shots', row.shots); add('hits', row.hits); add('waves', tally(clean, row).waves);
     st.bestStreak = Math.max(num(st.bestStreak), num(row.best));
     // XP (doubled by the Double XP boost), cash, level rewards and daily tasks, all in one place: core/economy.js
     pay = applyMatch(prof, { xp: matchXp(clean, row, outcome), result: clean, row, outcome, humans: board.filter((r) => !r.bot).length,
-      used: G.self.boosts.slice(), now: wall() });
+      used: live ? G.self.boosts.slice() : [], now: wall() });
     xp = pay.xp;
+    if (key) prof.paidFor = key;
     commit(G, 'match');
   }
   const levelBefore = levelForXp(xp.before), levelAfter = levelForXp(xp.after);
   G.result = { ...clean, outcome, xp: { gained: xp.gained, before: xp.before, after: xp.after, levelBefore, levelAfter, unlocked: unlockedBy(levelBefore, levelAfter) }, pay };
   if (result.teamScore) G.teamScore = { 1: num(+result.teamScore[1]), 2: num(+result.teamScore[2]) };
-  L.sendAt = 0; G.endAt = G.now; G.self.healing = false;          // the end moment is timed from here (SPEC 13.1)
+  L.sendAt = 0; G.self.healing = false;
+  G.endAt = live ? G.now : 0;                                      // the end moment is timed from here (SPEC 13.1)
+  if (!live) G.result.late = true;                                 // a match long over has no such moment: the results open at once
   idle();
   for (let i = 0; i < L.list.length; i++) L.list[i].speed = 0;
   setPhase('end');
   bus.emit('result', { result: G.result });
-  if (outcome === 'win' && oneLife(G.set) && L.rIn && G.self.alive) {      // a win worth a word of its own (SPEC 13.17)
-    if (L.rLast) say('clutch'); else if (!L.rHurt && L.rMost > 1) say('flawless');
+  if (live) {
+    if (outcome === 'win' && oneLife(G.set) && L.rIn && G.self.alive) {      // a win worth a word of its own (SPEC 13.17)
+      if (L.rLast) say('clutch'); else if (!L.rHurt && L.rFaced) say('flawless');
+    }
+    say(outcome);
   }
-  say(outcome);
+}
+
+/** The result of the match as this phone last saw it (endLocal): the board from the last snapshot, my own row with
+ *  what the events told me (head tags, best streak) and what I counted myself (shots, hits). */
+function localResult() {
+  const horde = G.set.mode === 'horde', lives = !!livesOf(G.set), wave = G.ents.wave, s = G.self;
+  const rows = [...G.players.values()].filter((v) => !v.perk && (!horde || !v.bot)).map((v) => ({
+    id: v.id, name: v.name, team: v.team, bot: v.bot, k: v.k, d: v.d, a: v.a, score: v.score, heads: v.isMe ? L.heads : 0,
+    shots: v.isMe ? s.stats.shots : 0, hits: v.isMe ? Math.min(s.stats.shots, s.stats.hits) : 0, dmg: 0, best: v.isMe ? Math.max(L.best, v.streak) : 0, obj: 0,
+    out: lives && !v.alive && !(v.lives > 0), w: v.w, awards: [] }));
+  rows.sort((a, b) => b.score - a.score || b.k - a.k || a.d - b.d || (a.name < b.name ? -1 : 1));
+  return { mode: G.set.mode, reason: 'lost', winner: { team: 0, id: null, draw: true }, teamScore: { 1: num(G.teamScore[1]), 2: num(G.teamScore[2]) },
+    waves: horde && wave ? Math.max(0, Math.floor(wave.next > 0 ? wave.n : wave.n - 1)) : 0, bosses: horde ? L.bosses : 0,
+    secs: Math.max(0, Math.floor(num(G.set.mins) * 60 - num(G.clock.left))), board: rows };
 }
 
 const HANDLERS = Object.assign(Object.create(null), { welcome: onWelcome, kick: onKick, lobby: onLobby, phase: onPhase, snap: onSnap, ev: onEv, end: onEnd });
@@ -1204,7 +1258,7 @@ function report(now) {
   L.sendAt = L.sendAt + every < now ? now + every : L.sendAt + every;
   const fix = ar && !pose.anchor && pose.fix ? pose.fix : null;
   if (ar && !inMatch()) {                                          // between matches there is no arena frame: raw GPS for the next origin
-    send({ t: 'in', lat: fix ? fix.lat : null, lon: fix ? fix.lon : null, acc: fix ? r1(num(fix.acc)) : null, fix: !!fix });
+    send({ t: 'in', lat: fix ? fix.lat : null, lon: fix ? fix.lon : null, acc: fix ? r1(num(fix.acc)) : null, fix: !!fix, cam: !!pose.camera });
     return;
   }
   send({
@@ -1280,6 +1334,15 @@ export const Client = {
     report(now);
   },
 
+  /** The host is gone in the middle of play and I am a guest (SPEC 13.11): the match ends here, on this phone. The
+   *  result is built from the last snapshot with reason 'lost' and no winner, and I am paid for what I did in it,
+   *  like a match that was ended from the menu. True when a match was ended (Flow then shows why). */
+  endLocal() {
+    if (G.phase !== 'play' || G.role !== 'guest' || !G.meId || !G.self) return false;
+    settle(localResult(), matchKey(L.matchN), true);
+    return true;
+  },
+
   /** Pull the trigger now (one press). True when a shot left the barrel. */
   fire() {
     if (!G.self) return false;
@@ -1294,7 +1357,8 @@ export const Client = {
     if (!s || !s.alive || G.paused || !inMatch() || now < L.swapUntil - 0.15) return false;      // also ignores wheel flutter
     const next = s.slots[s.slots[0] === s.weapon ? 1 : 0];
     if (!own(WEAPONS, next) || next === s.weapon) return false;
-    s.weapon = next; s.reloadUntil = 0; s.reloadDur = 0; s.nextFire = now + SWAP_TIME; L.swapUntil = now + SWAP_TIME;
+    // up after SWAP_TIME, and never before the gap this blaster still owes since its own last shot (the host holds it to that)
+    s.weapon = next; s.reloadUntil = 0; s.reloadDur = 0; s.nextFire = Math.max(now + SWAP_TIME, L.ready[next] || 0); L.swapUntil = now + SWAP_TIME;
     L.bloom = 0; L.spray = 0; L.steady = false;
     setSpread(s, myGun(next));
     bus.emit('swap', { by: G.meId, w: next, mine: true });

@@ -7,7 +7,7 @@ import { Host } from '../../src/host/host.js';
 import { Bots } from '../../src/host/bots.js';
 import * as Arena from '../../src/core/arena.js';
 import * as U from '../../src/core/util.js';
-import { VERSION, TICK_HZ, RULES, WEAPONS, GADGETS, MODES, BOOSTS, BEAM_IDS, BOSSES, PERKS, PERK_IDS, PICK_S, gunAt } from '../../src/core/const.js';
+import { VERSION, TICK_HZ, RULES, WEAPONS, GADGETS, MODES, BOOSTS, BEAM_IDS, BOSSES, PERKS, PERK_IDS, PICK_S, CHANCE, gunAt } from '../../src/core/const.js';
 
 const STEP = 1 / TICK_HZ;
 const H = Host.H;
@@ -57,7 +57,7 @@ function play({ mode, world = 'sim', seed = '1', mins = 1.5, bots = 5, level = 2
   }
   const sent = [], solo = guests === 0, rng = U.makeRng(4711);
   const book = { k: {}, d: {}, a: {}, shots: {}, pulls: {}, down: new Set(), kinds: {}, says: {}, gadgets: {}, clears: 0, ends: 0, ticks: 0, playTicks: 0, closing: false,
-    paid: false, fresh: new Set(), armored: 0, marks: new Set(), reloads: new Set(), spawns: {}, back: {}, perks: [], big: new Map(), targets: new Map(), waves: [], healed: 0, last: new Map() };
+    paid: false, fresh: new Set(), armored: 0, marks: new Set(), reloads: new Set(), spawns: {}, back: {}, perks: [], big: new Map(), targets: new Map(), waves: [], healed: 0, last: new Map(), held: null, waiting: false, waits: 0 };
   const note = (to, m) => { check(m, to); sent.push({ to, m }); };
   const check = (m) => {
     assert.deepEqual(JSON.parse(JSON.stringify(m)), m, 'wire-clean ' + m.t);
@@ -95,9 +95,16 @@ function play({ mode, world = 'sim', seed = '1', mins = 1.5, bots = 5, level = 2
       assert.equal(w.left >= m.players.filter((q) => q.bot && q.alive && !q.perk).length, true, 'targets are no drones of the wave');
       for (const id of PERK_IDS) assert.ok(w.perks[id] >= 0 && w.perks[id] <= PERKS[id].max);
     }
+    if (m.t === 'snap') {                                          // a second chance on offer (SPEC 13.16): the run waits, only the offer's seconds move
+      const w = m.ents.wave, on = !!w && w.chance > 0, rest = on ? JSON.stringify({ ...m, ents: { ...m.ents, wave: { ...w, chance: 0 } } }) : null;
+      book.waiting = on && book.held !== null;
+      if (book.waiting) { assert.equal(rest, book.held, 'while the offer stands nobody moves, nothing is hurt, scored or spent, and the clock stands'); book.waits++; }
+      book.held = rest;
+    }
     if (m.t === 'snap') book.fresh.clear();
     if (m.t === 'end') book.ends++;
     if (m.t !== 'ev') return;
+    if (book.waiting) assert.deepEqual(m.e.filter((e) => e.k !== 'chance'), [], 'and nothing happens');
     for (const e of m.e) {
       assert.ok(KINDS.includes(e.k), 'event kind ' + e.k);
       bump(book.kinds, e.k);
@@ -144,9 +151,9 @@ function play({ mode, world = 'sim', seed = '1', mins = 1.5, bots = 5, level = 2
     if (idle) quiet(); else for (const act of people) act();
     if (kit && !book.paid && H.phase === 'play') { book.paid = true; for (const id of ids) Host.onMessage(id, { t: 'boost', use: ['armor', 'hands'] }); }
     if (!idle && H.phase === 'play' && rng() < 0.02) for (const id of ids) { const p = H.players.get(id); if (p && p.alive) Host.onMessage(id, { t: 'reload', w: p.w }); }
-    const before = sent.length, playing = H.phase === 'play';
+    const before = sent.length, playing = H.phase === 'play', onOffer = playing && !!H.ents.wave && H.ents.wave.chance > 0;
     clock += STEP; Host.update(clock);
-    if (playing) book.playTicks++;
+    if (playing && !onOffer) book.playTicks++;                   // a tick with a second chance on offer is not played: the run waits (SPEC 13.16)
     const out = sent.slice(before).filter((s) => s.to === null).map((s) => s.m.t).join(' ');
     assert.match(out, /^(phase )?snap( ev)?( end)?$/, 'one snapshot and at most one event batch a tick');
   }
@@ -221,6 +228,7 @@ test('practice, Last Stand: waves come until the player is out', () => {
   assert.deepEqual([r.board.length, r.board[0].id, r.winner], [1, 'host', { team: 0, id: null, draw: false }]);
   assert.ok(g.book.says.wave >= 1 && g.book.kinds.wave === g.book.says.wave);
   if (r.reason === 'wiped') assert.deepEqual([r.board[0].d, g.book.says.last_life], [MODES.horde.lives, 1], 'three lives, the last one called');
+  if (r.reason === 'wiped') assert.deepEqual([g.book.kinds.chance, g.book.waits], [2, CHANCE.secs * TICK_HZ - 1], 'alone: a second chance was offered and ran out, and the run waited every tick of it');
 });
 
 test('real-world practice without GPS: all four modes play to the end around a pinned player', () => {

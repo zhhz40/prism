@@ -371,8 +371,8 @@ test('matchOutcome and matchXp follow the XP table', () => {
   assert.equal(matchOutcome({ mode: 'team', winner: { team: 2, id: 'x', draw: false } }, 'me', 1), 'lose');
   assert.equal(matchOutcome({ mode: 'team', winner: { team: 1, id: 'mate', draw: false } }, 'me', 1), 'win', 'my team won, someone else is named');
   assert.equal(matchOutcome({ mode: 'horde', reason: 'wiped', winner: { team: 0, id: null, draw: false } }, 'me', 0), 'lose');
-  assert.equal(matchOutcome({ mode: 'horde', reason: 'time', winner: { team: 0, id: null, draw: false } }, 'me', 0), 'win', 'survived to the end');
-  assert.equal(matchOutcome({ mode: 'horde', reason: 'time', winner: { team: 0, id: null, draw: true } }, 'me', 0), 'win', 'Last Stand is decided by the reason alone');
+  assert.equal(matchOutcome({ mode: 'horde', reason: 'time', waves: 3, winner: { team: 0, id: null, draw: false } }, 'me', 0), 'win', 'survived to the end');
+  assert.equal(matchOutcome({ mode: 'horde', reason: 'time', waves: 3, winner: { team: 0, id: null, draw: true } }, 'me', 0), 'win', 'Last Stand is decided by the reason and the waves, not by a winner');
   assert.equal(matchOutcome({ mode: 'ffa' }, 'me', 0), 'lose', 'no winner named: the same verdict as the results screen');
   assert.equal(matchOutcome({ mode: 'ffa', reason: 'quit', winner: { team: 0, id: 'me', draw: false } }, 'me', 0), 'draw', 'ended from the menu: nobody wins');
   assert.equal(matchOutcome({ mode: 'horde', reason: 'quit', winner: { team: 0, id: null, draw: false } }, 'me', 0), 'draw', 'a run ended from the menu is not a defeat');
@@ -1873,9 +1873,9 @@ test('AR: drones are ray-tested like on the range, and the nearer target wins', 
 test('AR lobby: raw GPS goes to the host until the match has an origin', () => {
   boot({ role: 'guest' }); host.welcome({ world: 'ar' }); host.lobby(undefined, { set: { world: 'ar' } });
   step(1.1);
-  assert.deepEqual(out('in')[0], { t: 'in', lat: null, lon: null, acc: null, fix: false }, 'no fix yet');
+  assert.deepEqual(out('in')[0], { t: 'in', lat: null, lon: null, acc: null, fix: false, cam: false }, 'no fix yet');
   Object.assign(G.pose, { anchor: false, fix: { lat: 52.00012345, lon: 13.00054321, acc: 7.26, t: 0 }, acc: 7.26 }); sent.length = 0; step(1.1);
-  assert.deepEqual(out('in')[0], { t: 'in', lat: 52.00012345, lon: 13.00054321, acc: 7.3, fix: true });
+  assert.deepEqual(out('in')[0], { t: 'in', lat: 52.00012345, lon: 13.00054321, acc: 7.3, fix: true, cam: false });
   host.phase('countdown', { countdown: 4, origin: { lat: 52.0001, lon: 13.0005 } }); sent.length = 0; step(0.2);
   const m = out('in')[0]; assert.ok('x' in m && !('lat' in m), 'arena metres once the origin exists'); near(m.z, -(52.00012345 - 52.0001) * 110540, 0.011);
 });
@@ -2181,6 +2181,27 @@ test("grenade warning: a foe's grenade about to land on me is called out; one th
   nade('a', -20); assert.deepEqual(says(), [], 'down already');
 });
 
+test('grenade warning in the real world: between two people who are not both placed it is said only for a grenade thrown at my own spot (SPEC 13.14)', () => {
+  const nade = (by, x, z) => { log.length = 0; host.ev({ k: 'gadget', by, g: 'nade', from: [0, 1.4, 0], to: [x, 0, z], dur: 0.8 }); return says(); };
+  const NO_FIX = { anchor: true, fix: null }, ROOM = { set: { space: 'room', lives: 1 } };
+  // the indoor duel: neither phone has a fix, both are held at the origin; the host counts a blast only within 1 m of my spot
+  playAR({ ...ROOM, pose: NO_FIX, others: [P('a', { acc: null })] });
+  assert.deepEqual(nade('a', 0, -5), [], 'thrown at nobody, 5 m ahead: it cannot hurt me, so nobody is told to move');
+  assert.deepEqual(nade('a', 3, -2), [], 'off to the side: the same');
+  assert.deepEqual(nade('a', 0.6, 0), ['nade_near'], 'thrown at me (it lands on my spot): the warning is true');
+  // one of the two without a fix is enough, whichever it is
+  playAR({ ...ROOM, pose: NO_FIX, others: [P('a', { acc: 5, x: 4, z: 0 })] });
+  assert.deepEqual(nade('a', 0, -5), [], 'the thrower is placed, I am not');
+  playAR({ ...ROOM, others: [P('a', { acc: null })] });
+  assert.deepEqual(nade('a', 0, -5), [], 'I am placed, the thrower is not');
+  assert.deepEqual(nade('a', 0, 0.9), ['nade_near']);
+  // both placed, or a drone (it always stands where the rules hold it): by distance, as on the range
+  playAR({ ...ROOM, others: [P('a', { acc: 5, x: 4, z: 0 })] });
+  assert.deepEqual(nade('a', 0, -5), ['nade_near'], 'two people with a fix each');
+  playAR({ ...ROOM, pose: NO_FIX, others: [P('b1', { bot: 2, acc: 0, x: 4, z: 0 })] });
+  assert.deepEqual(nade('b1', 0, -5), ['nade_near'], "a drone's grenade");
+});
+
 test('one-life rounds: "out" is said when the round goes on without me, not when my going out ends it', () => {
   const ONE = { lives: 1, mins: 3 }, IN = { lives: 1 };
   play({ mode: 'ffa', set: ONE, others: [P('a', IN), P('b', { ...IN, x: 5 })] });          // three in a free-for-all: two fight on
@@ -2367,6 +2388,21 @@ test('one-life rounds won: "clutch" for the last of a side, "flawless" for a win
   host.end(WON()); assert.deepEqual(says(), ['win']);
 });
 
+test('one-life rounds: no "flawless" for a round nobody else was in - the only opponent left during the countdown and the round ended at "Go"', () => {
+  const LAST = { mode: 'ffa', reason: 'last', winner: { team: 0, id: 'me', draw: false }, teamScore: { 1: 0, 2: 0 }, waves: 0, secs: 0, board: [] };
+  const into = (whenPlayed) => {
+    boot(); host.welcome({ mode: 'ffa', lives: 1, mins: 3 });
+    host.phase('countdown', { countdown: 4 });
+    host.snap([ME({ lives: 1 }), P('a', { lives: 1 })]); host.ev({ k: 'spawn', id: 'me', x: -20, z: 21.3, yaw: 90 });
+    step(1.5); host.snap([ME({ lives: 1 })]);                       // the opponent's phone is gone before the round began
+    step(2.5); host.phase('play'); step(1 / 60); log.length = 0;
+    host.snap(whenPlayed); host.end(LAST);
+    return says();
+  };
+  assert.deepEqual(into([ME({ lives: 1 })]), ['win'], 'alone from the first moment of play: a win by default is not "flawless"');
+  assert.deepEqual(into([ME({ lives: 1 }), P('a', { lives: 1, ...OUT })]), ['flawless', 'win'], 'an opponent who was in the round when it was played: the word stands');
+});
+
 test('one-life rounds: a teammate or a foe going out is called while the round is still open', () => {
   const ONE = { lives: 1, mins: 3 }, T1 = { team: 1, lives: 1 }, T2 = { team: 2, lives: 1, z: 21.3 };
   const others = [P('f', T1), P('g', { ...T1, x: 3 }), P('a', { ...T2, x: -5 }), P('b', { ...T2, x: -6 }), P('c', { ...T2, x: -7 })];
@@ -2486,4 +2522,124 @@ test('second chance: only a run played alone is offered one', () => {
   assert.equal(G.chance.secs, C.CHANCE.secs, 'a host that does not say how long: the usual');
   host.ev({ k: 'chance', op: 'offer', secs: 1e9 });
   assert.equal(G.chance.secs, C.CHANCE.hold);
+});
+
+// ------------------------------------------------------------------------------------------------ review round
+test('swap: a blaster keeps its own gap across swaps - away and back does not make the Scatter ready early', () => {
+  play();
+  const s = G.self;
+  Client.swap(); step(0.4);
+  assert.equal(s.weapon, 'scatter');
+  assert.equal(Client.fire(), true); const t0 = T;
+  step(0.02); assert.equal(Client.swap(), true); step(0.21); assert.equal(Client.swap(), true);
+  assert.equal(s.weapon, 'scatter');
+  step(0.36);                                                       // the draw is over, 0.59 s after the shot
+  const fired = out('fire').length;
+  assert.equal(Client.fire(), false, 'not ' + (T - t0).toFixed(2) + ' s after its last shot');
+  step(0.1); assert.equal(Client.fire(), false, 'nor at 0.7 s');
+  step(WEAPONS.scatter.gap - (T - t0) + 0.02);
+  assert.equal(out('fire').length, fired, 'those early pulls sent nothing');
+  assert.equal(Client.fire(), true, 'it fires when its own ' + WEAPONS.scatter.gap + ' s are over');
+  // the blaster swapped to keeps its own gap too, and a swap never shortens the draw
+  play();
+  assert.equal(Client.fire(), true); Client.swap(); step(0.2);
+  assert.equal(Client.fire(), false, 'still drawing'); step(0.17);
+  assert.equal(Client.fire(), true, 'a rested Scatter fires as soon as it is up');
+});
+
+test('Last Stand: the clock running out is a win only when a wave was cleared', () => {
+  const r = (o) => ({ mode: 'horde', reason: 'time', winner: { team: 0, id: null, draw: false }, ...o });
+  assert.equal(matchOutcome(r({ waves: 0 }), 'me', 0), 'lose', 'nothing cleared: sitting it out is no win');
+  assert.equal(matchOutcome(r({}), 'me', 0), 'lose');
+  assert.equal(matchOutcome(r({ waves: 1 }), 'me', 0), 'win');
+  assert.equal(matchOutcome(r({ waves: 7, reason: 'wiped' }), 'me', 0), 'lose');
+  // the whole path: no win line, no win on the record, no "Win a match" task
+  play({ mode: 'horde', role: 'solo', profile: { pid: 'pid-idle-1' } });
+  G.profile.tasks = { day: Econ.dayKey(DAY), bonus: false, list: [{ id: 'wins', tier: 0, have: 0, done: false }] };
+  host.end({ mode: 'horde', reason: 'time', winner: { team: 0, id: null, draw: false }, teamScore: { 1: 0, 2: 0 }, waves: 0, bosses: 0, secs: 180, board: BOARD({ k: 0, a: 0, heads: 0, shots: 0, hits: 0, best: 0, awards: [] }) });
+  assert.equal(G.result.outcome, 'lose');
+  assert.deepEqual(G.result.pay.cash.parts, [{ label: 'Match played', cash: 60 }]);
+  assert.deepEqual([G.result.xp.gained, G.result.pay.tasks, G.profile.stats.wins], [100, [], 0]);
+});
+
+test('matchOutcome: in a tied free for all only the players at the top drew; a match the host was lost in is nobody\'s win', () => {
+  const tie = { mode: 'ffa', reason: 'time', winner: { team: 0, id: null, draw: true, ids: ['a', 'b'] } };
+  assert.equal(matchOutcome(tie, 'a', 0), 'draw'); assert.equal(matchOutcome(tie, 'b', 0), 'draw');
+  assert.equal(matchOutcome(tie, 'me', 0), 'lose', 'fourth of four is not a draw');
+  assert.equal(matchOutcome({ ...tie, winner: { team: 0, id: null, draw: true } }, 'me', 0), 'draw', 'a host that names nobody: a draw for all, as before');
+  assert.equal(matchOutcome({ mode: 'team', winner: { team: 0, id: null, draw: true, ids: ['a'] } }, 'me', 1), 'draw', 'teams draw together');
+  assert.equal(matchOutcome({ mode: 'ffa', reason: 'lost', winner: { team: 0, id: 'me', draw: false } }, 'me', 0), 'draw');
+  assert.equal(matchOutcome({ mode: 'horde', reason: 'lost', waves: 4, winner: { team: 0, id: null, draw: false } }, 'me', 0), 'draw');
+});
+
+test('host gone in play: the match ends on this phone with a result from the last snapshot, and what was earned is paid (SPEC 13.11)', () => {
+  play({ mode: 'team', team: 2, set: { mins: 5 }, others: [P('kai', { team: 1, name: 'Kai' })], profile: { pid: 'pid-lost-1' } });
+  G.net.code = 'ABCD';
+  host.snap([P('me', { name: 'Ada', team: 2, k: 2, a: 1, score: 250, x: -20, z: 21.3 }), P('kai', { team: 1, name: 'Kai', d: 2 })], { left: 180, score: { 1: 0, 2: 2 } });
+  host.ev({ k: 'kill', by: 'me', to: 'kai', src: 'pulse', head: true, streak: 2, assists: [], first: false });
+  hold(0.3); const shots = out('fire').length;
+  const cash0 = G.profile.cash; log.length = 0;
+  assert.equal(Client.endLocal(), true);
+  assert.equal(G.phase, 'end');
+  const r = G.result;
+  assert.deepEqual([r.mode, r.reason, r.outcome, r.winner, r.teamScore, r.secs], ['team', 'lost', 'draw', { team: 0, id: null, draw: true }, { 1: 0, 2: 2 }, 120]);
+  assert.deepEqual(r.board.map((x) => [x.id, x.name, x.team, x.k, x.d, x.a, x.heads, x.best, x.shots]), [['me', 'Ada', 2, 2, 0, 1, 1, 2, shots], ['kai', 'Kai', 1, 0, 2, 0, 0, 0, 0]]);
+  assert.deepEqual(r.pay.cash.parts.map((x) => x.label), ['Match played', '2 tags', '1 assist', '1 headshot', 'Friends bonus'], 'paid for what was done; no win bonus');
+  assert.equal(G.profile.cash, cash0 + r.pay.cash.gained); assert.ok(r.pay.cash.gained > 100);
+  assert.deepEqual([G.profile.stats.matches, G.profile.stats.wins, G.profile.stats.tags], [1, 0, 2]);
+  assert.deepEqual(got('say'), [{ line: 'draw', text: 'Draw.' }]); assert.deepEqual(got('phase'), [{ from: 'play', to: 'end' }]);
+  assert.equal(Client.endLocal(), false, 'once');
+  // the host comes back and replays its own end of that match: not paid a second time
+  const paid = copy(G.profile);
+  host.lobby(); host.end({ mode: 'team', reason: 'left', winner: { team: 0, id: null, draw: true }, teamScore: { 1: 0, 2: 2 }, waves: 0, bosses: 0, secs: 125, board: BOARD({ team: 2, k: 2 }) });
+  assert.deepEqual(copy(G.profile), paid);
+  // nothing to end outside play, or for whoever runs the match
+  play(); setPhase('countdown'); assert.equal(Client.endLocal(), false);
+  play({ role: 'host' }); assert.equal(Client.endLocal(), false);
+  boot(); assert.equal(Client.endLocal(), false);
+  // Last Stand: the waves cleared so far and the bosses seen going down are on the result
+  play({ mode: 'horde', others: [P('b9', { bot: 3, boss: 'anvil', hpMax: 600, name: 'ANVIL' })], ents: { ...NO_ENTS(), wave: { n: 5, left: 3, next: 0, boss: 'b9', perks: {}, pick: 0 } } });
+  host.ev({ k: 'kill', by: 'me', to: 'b9', src: 'pulse', head: false, streak: 1, assists: [], first: false });
+  host.snap([P('me', { name: 'Ada', k: 9, lives: 2 })], { left: 100, ents: { ...NO_ENTS(), wave: { n: 5, left: 0, next: 6, boss: null, perks: {}, pick: 0 } } });
+  assert.equal(Client.endLocal(), true);
+  assert.deepEqual([G.result.reason, G.result.outcome, G.result.waves, G.result.bosses, G.result.board.length], ['lost', 'draw', 5, 1, 1]);
+  assert.ok(G.result.pay.cash.parts.some((x) => x.label === '5 waves') && G.result.pay.cash.parts.some((x) => x.label === '1 boss'));
+});
+
+test('back after the match ended: a page that was reloaded gets the result of the match it played, once', () => {
+  boot({ profile: { pid: 'pid-back-1' } });
+  G.net.code = 'WXYZ';
+  host.welcome({ mode: 'team', lives: 1 }, 'end');
+  host.lobby([{ id: 'me', name: 'Ada', team: 2, bot: 0, host: false, fix: true, level: 1, skin: 'stock' }]);
+  assert.equal(G.phase, 'lobby');
+  const result = { mode: 'team', reason: 'last', winner: { team: 1, id: null, draw: false }, teamScore: { 1: 0, 2: 1 }, waves: 0, bosses: 0, secs: 120,
+    board: [{ id: 'kai', name: 'Kai', team: 1, bot: 0, k: 0, d: 1, a: 0, score: 0, heads: 0, shots: 3, hits: 0, dmg: 0, best: 0, out: false, w: 'pulse', awards: [] },
+      { id: 'me', name: 'Ada', team: 2, bot: 0, k: 1, d: 0, a: 0, score: 100, heads: 0, shots: 9, hits: 4, dmg: 100, best: 1, out: true, w: 'pulse', awards: ['mvp'] }] };
+  const cash0 = G.profile.cash; log.length = 0;
+  host.end(result, 3);
+  assert.equal(G.phase, 'end', 'the results come up');
+  assert.deepEqual([G.result.outcome, G.result.pay.cash.parts.map((x) => x.label)], ['lose', ['Match played', '1 tag', 'Friends bonus']]);
+  assert.equal(G.profile.cash, cash0 + G.result.pay.cash.gained); assert.equal(G.profile.stats.matches, 1);
+  assert.deepEqual([G.endAt, G.result.late], [0, true], 'no win or lose moment for a match that is long over');
+  assert.deepEqual(got('say'), [], 'and no announcer');
+  // reloaded once more while the host still shows the results: the same end again, nothing paid again
+  const prof = G.profile;
+  boot({ profile: prof }); G.net.code = 'WXYZ';
+  host.welcome({ mode: 'team', lives: 1 }, 'end'); host.lobby([{ id: 'me', name: 'Ada', team: 2, bot: 0, host: false, fix: true, level: 1, skin: 'stock' }]);
+  const paid = copy(G.profile);
+  host.end(result, 3);
+  assert.equal(G.phase, 'lobby'); assert.deepEqual(copy(G.profile), paid);
+  // a stranger in the lobby (not on the board) is not moved by somebody else's result
+  boot({ profile: { pid: 'pid-back-2' } }); G.net.code = 'WXYZ';
+  host.welcome({}, 'end'); host.lobby();
+  host.end({ ...result, board: [result.board[0]] }, 3);
+  assert.equal(G.phase, 'lobby'); assert.equal(G.result, null);
+});
+
+test('the lobby heartbeat of a real-world match says whether the camera is on', () => {
+  boot(); host.welcome({ world: 'ar' }); host.lobby();
+  sent.length = 0; step(0.6);
+  assert.equal(out('in')[0].cam, false);
+  G.pose.camera = true; sent.length = 0; step(0.6);
+  assert.equal(out('in')[0].cam, true);
 });

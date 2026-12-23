@@ -421,9 +421,10 @@ Numbers on the wire: positions 2 decimals, angles 1 decimal.
   `assistWindow` s (+1 energy). No friendly fire. Self-damage from your own explosives: 50%.
 - Energy: +1 every `energyEvery` s alive, max `energyMax`; gadgets spend it (`GADGETS[g].cost`).
 - Gadgets: `shield` (absorbs `absorb` for `dur`), `flash` and `nade` (arc to the spot within `range`, `flight` then
-  `fuse`, then `boom`; flash blinds everyone within `radius` with line of sight for `blind` s — friends half), `rocket`
-  (flies `speed` m/s along the aim; host ray-casts the wall impact at launch and checks proximity 1.4 m to foes each
-  tick; `boom` on impact or `maxT`), `turret` (spot within `range`; shoots the nearest visible foe within `reach`;
+  `fuse`, then `boom`; flash blinds everyone within `radius` with line of sight for `blind` s — friends half; real world: never its
+  thrower, 13.14), `rocket` (flies `speed` m/s along the aim; host ray-casts the wall impact at launch and checks
+  proximity 1.4 m to foes each tick, not to a person without a live fix in the real world, 13.14; `boom` on impact
+  or `maxT`), `turret` (spot within `range`; shoots the nearest visible foe within `reach`;
   has `hp`, can be shot; expires after `life`), `strike` (spot within `range`; `warn` seconds of siren then `blasts`
   explosions spread over `spreadT`). Blast damage uses `U.blastDmg` with line of sight in sim. Spots must be in the
   yard (sim) / within `AR_RADIUS` of the centre (ar).
@@ -436,7 +437,8 @@ Numbers on the wire: positions 2 decimals, angles 1 decimal.
   (`result.waves`), friendly fire off.
 - Announcer (`say`): `first` on the first tag, streak lines to the killer, `payback` when you tag your last killer,
   `lead_taken/lead_lost` (ffa: to the player; team: 't1'/'t2'), `one_min`, `ten_sec`, zone and drop and wave lines,
-  `strike_in` to players inside the radius, `turret_up` to the owner, `last_life` in horde. `win/lose/draw` are said
+  `strike_in` to players inside the radius whom the strike can hurt (real world: never its caller, 13.14),
+  `strike_out` to the caller otherwise, `turret_up` to the owner, `last_life` in horde. `win/lose/draw` are said
   by the client from the result.
 - Connection: v1 behaviour — `away` after 15 s without `in`, dropped at 75 s, record kept for rejoin by `pid`;
   bots fill nothing automatically online. Host leaving ends the match for everyone (`hostbye`).
@@ -743,17 +745,32 @@ lines `final_min`, `boss`, `boss_down`, `perk`). Use them; do not re-derive them
   - Every point of damage to a PLAYER is multiplied by `RULES.oneLifeDmg` (turrets are not affected), own explosives
     included.
   - The round ends with reason `'last'` in the tick in which at most one side is still in (ffa: one player; team: one
-    team), or no human who is present is still in.
+    team), or no human who is present is still in. Whether the round is a contest (two or more sides) is decided when
+    the match starts, at the first count of the countdown: if the only opponent drops during the countdown, the round
+    is over as `'last'` at "Go" (with `secs: 0`), not when the clock runs out.
   - Winner, for `'last'` and for `'time'` alike: ffa — the only player still in; several still in: most tags, then most
     health, else a draw. team — the team with more players still in, then more team tags, else a draw. Nobody in: draw.
-  - Board order: players still in first (tags, then health), then the others, the last one out first.
+    A player whose phone has gone quiet (`away`) cannot be tagged, so they do not count as still in for the winner or
+    for the board's `out` flag: an away player never wins a round by waiting it out.
+  - Board order: players still in first (tags, then health), then the others, the last one out first (an away player
+    who was never tagged leads that second group).
+  - A draw in free for all names the players who share the top: `winner.ids` (two or more ids; respawn rounds too).
+    `matchOutcome` is `'draw'` for them and `'lose'` for everyone below; the results name them ("You and Viper tied
+    at the top with 4 tags."). A host that sends no `ids` gives everyone a draw, as before.
   - A player who joins or rejoins a running one-life round is out until the next round (a returning player keeps the
     state their record had).
 - Result: `reason` may be `'last'`; board rows gain `out` (bool) and `w` (the blaster in hand at the end; all modes).
-  The result gains `secs` (whole seconds of play, 0 when it ended in the countdown).
+  The result gains `secs` (whole seconds of play, 0 when it ended in the countdown; the time a second chance stood on
+  offer, 13.16, is not play).
 - Economy (short rounds must not be a cash farm): the `played` and `win` parts of cash and XP are multiplied by
   `min(1, secs / 90)`; a result without `secs` counts as full length (old saves, old hosts). Tags, assists and the
-  other counts pay as before.
+  other counts pay as before. The daily tasks that count matches ("Play", "Win", "with a friend") count the same
+  share: a run ended the moment it began is no match played, three wins of 30 s are one win. What is left of a share
+  stays on the task (`part`, between 0 and 1) for the next match of the day; the task list shows whole matches.
+- Board rows carry what is the player's own (13.11): `secs` (seconds they were in the match, at most the result's),
+  and in Last Stand `waves` and `bosses` cleared while they were in the squad. Pay, XP and the "waves" record use the
+  row's numbers where the host sends them (someone who joins a run late is not paid for the waves before they came),
+  and the shorter of the two `secs` for the "played" share.
 - Flow (13.6): a hosted game starts as a one-life round of 3 minutes in the real world, and as respawn / 5 minutes on
   the training range. Solo practice keeps respawn unless the player picks one life.
 
@@ -829,6 +846,34 @@ lines `final_min`, `boss`, `boss_down`, `perk`). Use them; do not re-derive them
   in pitch, the lines the totals are made of arrive one after another, and "You have" climbs from the balance before
   the match to the new one. A tap anywhere on the results lands every number at once, without a sound.
 - How to play gains short lines on healing and real cover, one-life rounds, bosses and upgrades.
+- Real-world lobby: each phone tells the host whether its camera is on (`cam` in the `in` message, `cam` in the lobby
+  row: true / false / null = not said). A player with a location and the camera off reads "No camera" instead of
+  "Ready", and the host's foot line says "<name> has no camera on. You can still start." (start is not blocked). The
+  location row reads "Refused" after a refusal, never "Looking for satellites…".
+- Fire rate (8): a blaster with a gap of 0.35 s or more (Scatter, Longshot) holds one shot and 0.2 s of slack in the
+  host's bucket, never a second shot, so two pulls cannot land half a second apart; faster blasters keep the 0.35 s
+  of bunched packets they had. The client keeps each blaster's own ready time across swaps (a swap away and back
+  does not make a slow blaster ready early: ready is the later of the draw and its own gap).
+- Names (originality): the rank names are Recruit, Runner, Marksman, Vanguard, Specter, Paragon, Apex. No name a
+  player can read may be one of another game's names (`test/unit/names.test.mjs` holds the list and checks every
+  `name` in `const.js` and `economy.js` and the phrases in `src/`).
+- The tag feed gives a name 11ch (as the target plate does), so a default call sign, "Player " and four digits, is read
+  whole. On a narrow stage (`#hud.slim`) it is 10ch, which still holds it, and the line gives up some air between its
+  parts instead, so that two long names stay clear of the banner in the middle.
+- A phone that enters a running real-world match without its lobby (joined by code, back after a reload or a lost
+  connection) has camera, motion and location off: after 2.2 s the play screen offers one button, "Enable camera and
+  location" (`#btnAimAsk`, the same place as "Switch on motion aim" on the range), which goes through 13.12 and then
+  `Flow.prepAR()`. Not while the player is down, not in solo practice, and not again after a refusal. While a sheet is
+  open over a match the HUD is hidden (stage class `sheet`), so no play button lies on top of it.
+- Solo practice in the real world when the camera or the motion sensors cannot be had: the match runs on the range
+  and the toast gives the sensors' own reason when there is one ("Camera access was refused. Allow the camera for
+  this site, then try again. Until then this match runs on the training range."); "Open the game on your phone" is
+  only said where the device has neither.
+- The first real-world start (after "Got it" in 13.12): a cover "Starting…" (`#scStarting`) stays over the home screen
+  until `Flow.practice` is done, so nothing under it can be tapped in the seconds the phone takes over the camera.
+- Tap targets (12.5): choice buttons (`.sc-seg-b`) and the sliders' touch height are 44 px at every size; the sheets
+  scroll where that needs room. Labels that carry a message are never cut short: at 667x375 the home buttons stack
+  label over sub-line, and the armed "Tap again: …" button in the pause box wraps to two lines.
 
 ### 13.7 Render (`src/render/actors.js`, `src/render/fx.js`)
 - A boss is the drone rig scaled by its `size`, in its `tint`, with a larger plate (name and a health bar from
@@ -898,6 +943,23 @@ Leaving a run must never throw away what the player did in it.
 - `Host.endNow()` only works in play and only once; in the countdown, in the lobby and for a guest the button is the
   plain "Leave match" as before (a guest who leaves gives up the match).
 - Last Stand headline: "Wave N reached" from the first cleared wave on, "Run over" before that (never "Wave 0").
+- Last Stand is a win only when the clock runs out AND at least one wave was cleared (`reason 'time'`, `waves >= 1`):
+  sitting the clock out with nothing cleared is not a win, pays no win bonus and moves no "Win" task.
+- The host is gone in the middle of play (the guest's page gave the connection up, or the host closed the match):
+  `Flow.hostGone` calls `Client.endLocal()`. The match ends on the guest's phone with a result built from the last
+  snapshot, `reason 'lost'`, no winner (`matchOutcome` `'draw'`): the guest is paid for what they did, with no win
+  bonus, and reads "Match ended · The host is gone, so the match ended here. You keep what you earned" with "Leave" as
+  the way on. Outside play (lobby, countdown, results) a lost host is a leave with the reason, as before.
+- A host whose own page stood still for 28 s or more (`HOST_STALL`: the phone slept, the tab was in the background)
+  is not handed the match by the guests it lost that way: if a player goes within 90 s (`STALL_BLAME`) of such a
+  stall and the match then ends because the others are gone, it ends as `reason 'left'` with no winner
+  (`winner.draw`), in one-life rounds too (instead of `'last'`). Results: "Match ended" and a line that says so.
+- A profile is paid once per match (`profile.paidFor` = match code and number). A guest whose page reloaded during a
+  match and who is back while the host still shows its result gets that result once (the host sends it to a
+  returning player, `helloAtEnd`): the results open at once, without the end moment, and pay what the board row says.
+  The same result sent again, or the host's own end of a match this phone already ended with `'lost'`, pays nothing more.
+- One-life results say what happened: "tagged out all of" only when somebody on that side was tagged; a side that
+  went away untouched "left the round".
 
 ### 13.12 Before you play (`safetyFirst` in `src/ui/screens.js`) — orchestrator
 - Once per phone (`cfg.arSafety`), before the camera is first asked for in the real world (the practice sheet's start
@@ -931,14 +993,32 @@ Leaving a run must never throw away what the player did in it.
   than the play space's far ring (`spaceOf(set).far`: Room 6 m, Yard 13 m, Field 24 m). With someone in the sights
   it lands at their feet, up to the gadget's own range.
 - In the real world nobody can step back from their own blast, so there a blast never hurts the player who caused it
-  (grenade, rocket, airstrike), and their own grenade raises no "get clear" warning. On the training range a player's
-  own blast still does half damage to them.
+  (grenade, rocket, airstrike), their own flash never blinds them, their own grenade raises no "get clear" warning,
+  and the caller of an airstrike hears `strike_out`, never `strike_in`, from their own strike. On the training range a
+  player's own blast still does half damage to them, their own flash blinds them for half the time, and `strike_in`
+  warns them.
+- In the real world, between two **people** of whom at least one has no live position fix (`liveFix`, 12 s), nobody
+  knows how far apart they stand: a game for two may start without any fix and then both are held at the origin, and
+  a phone that loses its fix stays at its last spot. Like the blaster, area effects between them go by the camera: a
+  grenade blast, a flash and an airstrike (all its blasts, judged by its mark) count on the other person only when
+  thrown or called within 1 m of the spot the rules hold them at, which is where the client lands a gadget with that
+  person in the sights; `strike_in` is said to them only then, and only then does the client say `nade_near` (13.17)
+  and the HUD raise its grenade or airstrike alert. The metre is `AT_SPOT` in `core/const.js`, for host, client and
+  HUD; a phone reads "not both placed" from `unplaced(view)` in `core/state.js`: the real world, the other a person,
+  and no position fix of my own to report or their `acc` is `null`. A rocket's proximity fuse passes such a person; a
+  rocket that ends its flight within 1 m of their spot still counts. Drones against people, people against drones,
+  and two people with a live fix each go by distance as everywhere else.
 
 ### 13.15 Rewards that count up (`src/ui/screens.js`) — orchestrator
 - Results outside `?test=1` and without `prefers-reduced-motion` carry the class `sc-count` on `.sc-end`: the parts of
   "XP earned" and "Cash earned" (`.sc-xp-parts > span`, index in `--k`) rise in 80 ms apart; `stepEnd` plays `ui_cash`
   with `{ rate: 0.85 .. 1.45, vol: 0.7 }` every `TICK_S` while the totals count; the wallet counter starts at
-  `cash - gained` (never below 0) and is set to the profile's cash when the count begins.
+  `cash - gained` (never below 0) and is set to the profile's cash when the count begins. The wallet has to be in
+  view while it climbs: on a phone on its side (`.sc-squat`) the "You have" row stands right under the "Cash earned"
+  headline and not under the breakdown, which a long reward pushes below the action bar. Where it still ends under
+  the bar (a reason of three lines, as on a `lost` or `left` result, with a level-up), `walletInView` scrolls the
+  summary column (`.sc-end-body`) up by just what is missing: every frame from the first one until the count is over,
+  and once when it is skipped; never on results that stand still.
 - `skipEnd()` (a `pointerdown` anywhere on the results): final numbers, final bar, the level stamp without its
   sound, the wallet at its balance. Buttons under the finger still do what they do.
 - Where numbers stand still (test mode, reduced motion) none of this runs: no class, no tick, final values from the
@@ -947,13 +1027,23 @@ Leaving a run must never throw away what the player did in it.
 ### 13.16 Second chance (`src/host/host.js`, `src/client/client.js`, `src/ui/screens.js`) — orchestrator
 A Last Stand run **played alone** (`isSolo()`) may be carried on **once**. Never with friends in the room.
 - Host: when every human is out and the run has not used its chance, the run does not end. `wave.chance` is set to
-  `CHANCE.secs` (8) and `chance {op: 'offer', secs}` goes out. While `wave.chance > 0` the match clock (`endsAt`), the
-  wave (spawns, clears) and the upgrade pick wait. The snap carries `wave.chance` (seconds left, one decimal).
+  `CHANCE.secs` (8) and `chance {op: 'offer', secs}` goes out. While `wave.chance > 0` the whole run waits
+  exactly as a paused run played alone does: no host time passes (`H.now` stands and `endsAt` is never moved), so no
+  drone moves or shoots, no turret fires, no grenade, rocket or airstrike flies or goes off, no drop falls, nothing
+  heals, the wave and the upgrade pick stand, and none of it is time played (`result.secs`). Gear left behind scores
+  nothing for a player who is out. Only the offer's own seconds run, and the snap still goes out every tick with
+  `wave.chance` (seconds left, one decimal). No offer is made when the run clock runs out in the tick the last life
+  goes: that run ends `wiped`.
 - The player answers with `{t: 'chance', ...}`: `take: true` → back in at once: `out` false, one life, full health,
-  `CHANCE.guard` (3) seconds of protection, `chance {op: 'take'}`, the host says `last_life`. `hold: true` (once) →
+  `CHANCE.guard` (3) seconds of protection, `chance {op: 'take'}`, the host says `last_life`; the player's fire
+  buckets are new (`p.tok`, `p.tokAt`): no host time passed on the card, the phone resets its blasters with the
+  respawn, and so the first pull after "Carry on" is a shot, also with Longshot or Scatter. `hold: true` (once) →
   an ad is playing: the offer stands for up to `CHANCE.hold` (240) seconds. `hold: false` → that ad did not pay: the
   offer stands for at most `CHANCE.secs` more. Anything else, or the seconds running out → `chance {op: 'gone'}` and
-  the run ends `wiped` in that tick, exactly as it did before. Answers count only while the offer stands.
+  the run ends `wiped` without another tick of play: the result is the one of the tick the last life went, whether
+  the offer was turned down at once, ran out or was held for an ad. Answers count only while the offer stands and the
+  run is not already ending: "Carry on" after "End run" on the pause sheet takes nothing, so nothing is charged.
+  After `take` everything goes on from where it stood.
 - Client (`G.role === 'solo'` only): `G.chance = {secs, cost, how, adUsed}` while the offer stands (cleared with the
   phase). `Client.secondChance('cash' | 'ad' | 'no')`. Cash: `CHANCE_COST` (150, `core/economy.js`), checked before the
   answer is sent and **charged only when the host's `take` arrives** (`payChance`, profile log `chance`, `commit`), so
@@ -966,10 +1056,27 @@ A Last Stand run **played alone** (`isSolo()`) may be carried on **once**. Never
   seconds and no button holds the focus when it opens, so a thumb on its way to Fire or a held key buys nothing; with
   too little cash the button is off and the card says how much is missing — it never offers to sell cash. A pause
   hides the card and (alone) stops the host, so the seconds wait too.
+  - **End run** gives the one chance away for good, so it takes two taps, as on the pause sheet (`twoTap`: "End run",
+    then "Tap again to end the run"; the same two presses by keyboard, and Enter held down is one press).
+  - "You need N more cash." stands beside "You have N", above the button it switches off; the label of that button
+    stays readable (3:1 or better against the button) and still looks switched off.
+  - The dialog is described (`aria-describedby`) by its hint and that note; for screen readers the hint ends with the
+    limit in words, "8 seconds to decide." (the offer's seconds, `CHANCE.secs`): the seconds bar itself is a picture.
+  - On a phone on its side (`.compact`) the card comes up where the thumbs were a moment ago. There it is one narrow
+    column in the middle of the screen, above the strip of the ammo plate, the seconds beside the title: no card
+    button lies under the middle of a play control of the simple screen (Fire, Reload, the grenade, Scope, the ammo
+    plate, the stick zone), for either hand, on the range and in the real world. Every button is 44 px high or more
+    and the tallest card (three buttons and the note) fits without scrolling, inside the safe area.
 - Input gives the cursor and the keyboard back while the card stands (as for the pause sheet: Tab, Space and Enter
-  work the card, no game key is taken; Esc and P still pause). HUD: `#hud.offer` hides the whole HUD,
-  as `#hud.paused` does (the card has the screen to itself and no play control can take a press meant for it); coming
-  back shows the banner "Second chance".
+  work the card, no game key is taken; Esc and P still pause). While it stands the mouse is never captured, also not
+  by a pause and a resume under it; mouse look comes back with the press that takes "Carry on". HUD: `#hud.offer`
+  hides the whole HUD, as `#hud.paused` does (the card has the screen to itself and no play control can take a press
+  meant for it), and goes with the offer: a run that ends at the card shows its end word (13.5) like any other.
+  Coming back shows the banner "Second chance"; the "Switch on motion aim" offer of the play screen waits about 2 s
+  for it.
+- Render: while the offer stands `Props` stands still, as it does in a pause of a run played alone (a grenade or
+  rocket in flight, an airstrike's mark, a falling drop, a turret): the host has them waiting, and they go on in
+  step with it after "Carry on". Effects that are only pictures (`Fx`) play out.
 
 ### 13.17 Announcer moments (`src/client/client.js`, `src/audio/audio.js`, `src/hud/hud.js`, `src/ui/screens.js`) — orchestrator
 The host's lines (section 8) are joined by lines the **client says itself**, from what it already knows: nothing new
@@ -977,6 +1084,10 @@ goes over the wire, and a guest hears them as the host does. Each is a key of `L
 `say {line, text}` like any other; a line without a recorded take (6.14) is silent.
 - Grenades: `nade_out` / `flash_out` when the host confirms my own throw. `nade_near` when a grenade that is neither
   mine nor a friend's will land within `GADGETS.nade.radius` of me while I stand: priority 3, dropped when 0.7 s late.
+  In the real world, thrown by a person while we are not both placed (13.14: my phone has no position fix to report,
+  or the thrower's `acc` is `null`), only when it will land within `AT_SPOT` (1 m) of me: the host counts no other
+  on me, and nobody is told to move for a grenade that cannot hurt them. (The client cannot see the host's 12 s
+  `liveFix` of the thrower, only `acc`, which turns `null` after 45 s: in between it still goes by the radius.)
 - Flank: blaster damage (a `src` that is a weapon) on me while I stand, from more than `FLANK_VIEW` (50°) off my view:
   `side_l` / `side_r`; from `FLANK_BACK` (120°) on: `behind`. Only from an attacker whose place is sure: anyone on the
   range, in the real world only a drone (a friend's place there is a GPS guess). At most one call every `FLANK_GAP`
@@ -991,7 +1102,9 @@ goes over the wire, and a guest hears them as the host does. Each is a key of `L
   is down to its last one (it had more), or a free-for-all is down to two (it began with more). On a tag that leaves
   the round open and is not mine: `mate_down` / `foe_down` (never where `last_alive` or `duel` is about to be said).
   Won while still standing: `clutch` if I was the last of my side, else `flawless` if nothing ever hit me and I was
-  not alone in the round; said before the verdict (priority 3, the verdict follows).
+  not alone in the round: a foe was on the roster while the round was played (still in or out). An opponent who left
+  during the countdown never was, so a round that ends at "Go" for want of one is a plain win. Said before the
+  verdict (priority 3, the verdict follows).
 - Last Stand: the host's `boss` is said as `boss_<id>` when the `wave` event that named the boss came in the second
   before it; the host's `wave_clear` is followed by `boss_next` when the wave after it is a boss wave
   (`(n + 1) % BOSS_EVERY === 0`); `boss_half`, once for each boss, when a hit leaves it at half its health or less;
@@ -999,6 +1112,9 @@ goes over the wire, and a guest hears them as the host does. Each is a key of `L
 - Menus: `level_up` with the level-up sound on the results screen (`Sound.say`, no caption there).
 - Captions (`#hudSay`): what the screen already shows is only heard: the count, streak lines, `perk`, `nade_near`,
   `nade_out`, `flash_out`, `out`, `behind`, `side_l`, `side_r`, `low_hp_solo`, `mate_down`, `foe_down`, `overcharge`,
-  `clutch`, `flawless`, every `boss_<id>` and `perk_<id>`. Every other line is written too.
+  `clutch`, `flawless`, every `boss_<id>` and `perk_<id>`. Every other line is written too. In a boss wave the
+  simple play screen drops that line under the boss bar (`--drop`); the play screen's offer (`.sc-aimask`: "Switch on
+  motion aim", "Enable camera and location") then starts under the line (`#hud.simple.boss ~ #toasts .sc-aimask`),
+  so the offer does not lie on what is written.
 - No line sells or hurries a purchase: nothing is said on the second chance card, in the shop, or about missing cash.
 - `assets/audio-pack.js` carries one take for every key of `LINES`, and no take for a line the game cannot say.

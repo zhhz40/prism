@@ -219,7 +219,10 @@
 .h-kl { display: none; height: calc(17 * var(--f)); align-items: center; gap: calc(5 * var(--f)); padding: 0 calc(6 * var(--f)); background: var(--plate-lo); border-radius: 2px; font: 600 calc(12.5 * var(--f)) / 1 var(--ui); letter-spacing: .03em; white-space: nowrap; }
 .h-kl.is-on { display: flex; }
 .h-kl.is-old { opacity: .62; }
-.h-kl .h-nm { max-width: 9ch; overflow: hidden; text-overflow: ellipsis; }
+.h-kl .h-nm { max-width: 11ch; overflow: hidden; text-overflow: ellipsis; }   /* a default call sign ("Player 4821", 11 characters) is read whole */
+#hud.slim .h-kl { gap: calc(3 * var(--f)); padding: 0 calc(4 * var(--f)); }     /* a narrow stage: the line gives up air, not letters, to stay clear of the banner */
+#hud.slim .h-kl .h-nm { max-width: 10ch; }
+#hud.slim .h-kl .h-gl:not(.is-sq) { width: calc(24 * var(--f)); }
 .h-kl .h-nm:empty { display: none; }
 .h-kl .is-fr { color: var(--friend); } .h-kl .is-fo { color: var(--foe); } .h-kl .is-me { color: var(--ink); font-weight: 700; }
 .h-kl .h-gl { width: calc(27 * var(--f)); height: calc(10 * var(--f)); opacity: .92; }
@@ -442,6 +445,7 @@ body:has(#hud.dead) #cam, body:has(#hud.dead) #gl { filter: grayscale(1) brightn
 .h-bd-foot:empty { display: none; }
 
 #hud.paused > * { visibility: hidden; }
+.sheet #hud > * { visibility: hidden; }   /* a sheet over the match (Screens marks the stage): its buttons are the only ones */
 
 /* ================= simple play screen (cfg.controls 'simple', the default) =================
    Two buttons: fire and reload. No aim / swap / gear buttons, no radar, compass or status chips unless something

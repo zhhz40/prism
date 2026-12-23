@@ -3,6 +3,7 @@
 import { RULES, DEFAULT_SLOTS, WEAPONS, gunAt } from './const.js';
 import { markOf } from './economy.js';
 import { bus } from './bus.js';
+import { located } from './util.js';
 
 export const G = {
   phase: 'home',          // home | lobby | countdown | play | end
@@ -70,6 +71,10 @@ export function resetMatch() {
 export const me = () => G.players.get(G.meId) || null;
 /** The numbers of the blaster in hand of a self-shaped object (weapon + marks), upgrades included. */
 export const gunOf = (s) => gunAt(s && s.weapon, s && s.marks ? s.marks[s.weapon] : 1);
+/** Real world: this person and I are not both placed (the host's `unplaced`, SPEC 13.14) - my phone has no position
+ *  fix to report, or nobody knows where they are (acc null). A drone always stands where the rules hold it. Between
+ *  two such people an area effect counts only when it lands on the other's own spot (AT_SPOT). */
+export const unplaced = (v) => G.world === 'ar' && !!v && !v.bot && !((!G.pose.anchor && G.pose.fix) && located(v));
 /** Are two player views on opposite sides? (FFA: everyone else; horde: humans vs bots.) */
 export function isFoe(a, b) {
   if (!a || !b || a.id === b.id) return false;

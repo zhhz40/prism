@@ -77,7 +77,7 @@
 /* segmented choice: selection is stencil white, never orange */
 .sc-seg { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); background: var(--well); border: 1px solid var(--line); border-radius: var(--r); overflow: hidden; }
 .sc-seg-b {
-  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-height: 42px; min-width: 0; padding: 2px 6px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-height: 44px; min-width: 0; padding: 2px 6px;
   font: 600 16px/1.05 var(--ui); color: var(--dim); text-align: center; border-right: 1px solid var(--line); transition: background-color .1s, color .1s;
 }
 .sc-seg-b:last-child { border-right: 0; }
@@ -106,7 +106,7 @@
 .sc-slider-t { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; font-size: 16px; }
 .sc-slider-t b { font-weight: 600; }
 .sc-range-v { font: 500 14px/1 var(--mono); color: var(--ink); }
-.sc-range { -webkit-appearance: none; appearance: none; display: block; width: 100%; height: 34px; margin: 0; background: transparent; cursor: pointer; --p: 50%; }
+.sc-range { -webkit-appearance: none; appearance: none; display: block; width: 100%; height: 44px; margin: 0; background: transparent; cursor: pointer; --p: 50%; }   /* 44 px to the thumb (SPEC 12.5) */
 .sc-range::-webkit-slider-runnable-track { height: 6px; background: linear-gradient(90deg, var(--ink) var(--p), rgba(233, 238, 228, .2) var(--p)); }
 .sc-range::-webkit-slider-thumb { -webkit-appearance: none; width: 16px; height: 26px; margin-top: -10px; background: var(--ink); border: 0; border-radius: 2px; box-shadow: 0 0 0 2px var(--night); }
 .sc-range::-moz-range-track { height: 6px; background: rgba(233, 238, 228, .2); }
@@ -214,6 +214,11 @@
 .compact .sc-home { padding: max(14px, var(--sa-t)) max(22px, var(--sa-r)) max(12px, var(--sa-b)) max(22px, var(--sa-l)); column-gap: 12px; }
 .compact .sc-actions { margin-top: 12px; gap: 7px; }
 .compact .sc-big { min-height: 48px; }
+/* a short and narrow phone (667x375): the label and the line under it do not fit side by side, so they stack and are read whole */
+.compact.narrow .sc-home .sc-big { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-content: center; column-gap: 8px; row-gap: 3px; min-height: 52px; padding-top: 5px; padding-bottom: 5px; }
+.compact.narrow .sc-home .sc-big .sc-btn-l { grid-column: 1; margin: 0; font-size: 21px; text-align: left; }
+.compact.narrow .sc-home .sc-big small { grid-column: 1; grid-row: 2; text-align: left; }
+.compact.narrow .sc-home .sc-big > svg:last-child { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
 .compact .sc-promise { font-size: 16px; }
 .compact .sc-home-head .sc-hazard { margin: 8px 0 9px; }
 .compact .sc-home-side { padding: 8px 10px 10px; }
@@ -283,7 +288,6 @@
 .compact .sc-cards small { display: none; }
 .compact .sc-cards em { font-size: 10px; }
 .compact .sc-pr-modeline { display: block; }
-.compact .sc-m-practice .sc-seg:not(.sc-cards) .sc-seg-b { min-height: 38px; }
 .sc-stack .sc-m-practice .sc-modal-body { grid-template-columns: minmax(0, 1fr); }
 
 /* settings and how to play flow into two columns when there is room */
@@ -430,7 +434,6 @@ button.sc-prow:active { background: rgba(233, 238, 228, .2); }
 .compact .sc-lb-setupbody { gap: 8px; }
 .compact .sc-lb-setupbody .sc-field { display: grid; grid-template-columns: 84px minmax(0, 1fr); align-items: center; gap: 4px 8px; }
 .compact .sc-lb-setupbody .sc-field > .sc-hint { grid-column: 2; }
-.compact .sc-lobby .sc-seg-b { min-height: 38px; }
 .compact .sc-lobby .sc-rows .sc-seg-b { padding: 6px 10px; }
 .compact .sc-prow { min-height: 40px; }
 .sc-stack .sc-lb-foot { flex-wrap: wrap; gap: 8px; }
@@ -568,6 +571,10 @@ button.sc-prow:active { background: rgba(233, 238, 228, .2); }
 .sc-squat .sc-levelup { padding: 4px 9px 3px; }
 .sc-squat .sc-levelup b { font-size: 19px; }
 .sc-squat .sc-cash-extra, .sc-squat .sc-cash-have { padding-top: 5px; }
+/* ...and the wallet climbs while the reward counts (SPEC 13.15), so it has to be in view then: it stands right under
+   the "Cash earned" headline, not under a breakdown that a long reward pushes below the action bar */
+.sc-squat .sc-cash > .sc-xp-top { order: -2; }
+.sc-squat .sc-cash > .sc-cash-have { order: -1; padding-top: 0; border-top: 0; }
 /* the reason sits beside the title while there is room for it, and drops under a long title */
 .sc-squat .sc-end-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
 .sc-squat .sc-end-head > .sc-label { display: none; }
@@ -599,20 +606,30 @@ button.sc-prow:active { background: rgba(233, 238, 228, .2); }
 .sc-chance-bar > span { flex: 1; height: 5px; background: rgba(255, 255, 255, .12); overflow: hidden; }
 .sc-chance-bar i { display: block; height: 100%; background: var(--warn); transform-origin: left; }
 .sc-chance-bar b { min-width: 2ch; text-align: right; font-size: 15px; color: var(--warn); }
+.sc-chance-wallet { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; }
 .sc-chance-have, .sc-chance-note { font: 500 14px/1.3 var(--ui); color: var(--dim); }
 .sc-chance-note:empty { display: none; }
 .sc-chance-box .sc-btn { min-height: 48px; }
 .sc-chance-box .sc-btn[hidden] { display: none; }
 .sc-chance-cost { margin-left: auto; }
 .sc-chance-cost .sh-coin { stroke: currentColor; }
-.compact .sc-chance-box { width: min(100%, 600px); grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); column-gap: 20px; align-items: start; padding-bottom: 12px; }
-.compact .sc-chance-box > .sc-hazard { grid-column: 1 / -1; }
-.compact .sc-chance-box > .sc-chance-title, .compact .sc-chance-box > .sc-hint, .compact .sc-chance-box > .sc-chance-bar, .compact .sc-chance-box > .sc-chance-have, .compact .sc-chance-box > .sc-chance-note { grid-column: 1; }
-.compact .sc-chance-box > .sc-btn { grid-column: 2; }
-.compact .sc-chance-box > #btnChanceCash { grid-row: 2; }
-.compact .sc-chance-box > #btnChanceAd { grid-row: 3; }
-.compact .sc-chance-box > #btnChanceNo { grid-row: 4; }
-.compact .sc-chance-title { font-size: 34px; }
+/* too little cash: the button is off, but what it would do still has to be read (the stock label is dark on dark) */
+.sc-chance-box .sc-primary:disabled { color: #c4a48d; }
+/* A phone on its side. A moment ago the thumbs were on Fire, Reload, the grenade and Scope at the two sides, on the
+   stick, or on the ammo plate at the bottom: the card is one narrow column in the middle, above the strip of the
+   plate, so that no card button stands where a thumb comes down (either hand, range and real world). The seconds
+   move up beside the title to make the column short enough. */
+.compact .sc-chance { padding-bottom: max(calc(var(--vh) * 18), var(--sa-b)); }
+.compact .sc-chance-box { width: min(100%, 320px, calc(var(--vw) * 48)); grid-template-columns: minmax(0, 1fr) auto; gap: 6px 10px; padding: 0 14px 10px; }
+.compact .sc-chance-box > * { grid-column: 1 / -1; }
+.compact .sc-chance-box > .sc-hazard { margin: 0 -14px; }
+.compact .sc-chance-box > .sc-chance-title { grid-column: 1; grid-row: 2; align-self: end; font-size: 27px; }
+.compact .sc-chance-bar { display: contents; }
+.compact .sc-chance-bar > b { grid-column: 2; grid-row: 2; align-self: end; font-size: 24px; line-height: .9; }
+.compact .sc-chance-bar > span { grid-column: 1 / -1; grid-row: 3; }
+.compact .sc-chance-box > .sc-hint { font-size: 13px; line-height: 1.25; }
+.compact .sc-chance-have, .compact .sc-chance-note { font-size: 13px; }
+.compact .sc-chance-box .sc-btn { min-height: 44px; }
 
 /* ---------------------------------------------------------------- pause */
 .sc-pause {
@@ -621,6 +638,8 @@ button.sc-prow:active { background: rgba(233, 238, 228, .2); }
 }
 .sc-pause-box { display: grid; gap: 10px; width: min(100%, 400px); max-height: 100%; overflow: hidden auto; padding: 0 16px 14px; background: var(--panel-solid); box-shadow: 0 18px 50px rgba(0, 0, 0, .55); }
 .sc-pause-box > .sc-hazard { width: auto; margin: 0 -16px 4px; }
+/* "Tap again: you keep your Cash" is the sentence that says the Cash is safe: it wraps, it is never cut short */
+.sc-pause-box .sc-armed .sc-btn-l { white-space: normal; overflow: visible; line-height: 1.12; text-align: center; }
 .sc-pause-title { font: 900 44px/.9 var(--display); letter-spacing: .04em; text-transform: uppercase; }
 .sc-pause-quick { display: grid; gap: 4px; }
 .compact .sc-pause-box { width: min(100%, 600px); grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); column-gap: 20px; align-items: start; padding-bottom: 12px; }
@@ -652,7 +671,14 @@ button.sc-prow:active { background: rgba(233, 238, 228, .2); }
 .sc-toast-warn i { width: 8px; background: repeating-linear-gradient(-45deg, var(--warn) 0 4px, #17160e 4px 8px); }
 .sc-toast.sc-out { opacity: 0; transform: translateY(-6px); }
 /* the one-tap offer to switch the motion sensors on, above the crosshair */
+/* a match is on its way (the first real-world start, after "Got it"): nothing under it can be tapped */
+.sc-starting { display: flex; align-items: center; justify-content: center; background: rgba(4, 6, 5, .86); }
+.sc-starting-t { font: 700 22px/1.2 var(--display, var(--ui)); letter-spacing: .08em; text-transform: uppercase; color: var(--ink); animation: sc-pulse 1s ease-in-out infinite; }
+.sc-still .sc-starting-t { animation: none; }
 .sc-aimask { position: absolute; left: 50%; top: 22%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 6px; pointer-events: none; font-family: var(--ui); }
 .sc-aimask[hidden] { display: none; }
+/* a boss wave on the simple play screen: the HUD drops its announcer line under the boss bar (hud.css: --drop, the
+   line then ends at --pt + 81 * --f), and the offer starts under that line instead of lying on it */
+#hud.simple.boss ~ #toasts .sc-aimask { top: max(22%, calc(max(8px, var(--sa-t)) + 86 * clamp(1px, calc(var(--vh) * .2564), 1.22px))); }
 .sc-aimask .sc-btn { pointer-events: auto; min-height: 48px; padding: 0 20px; box-shadow: 0 6px 20px rgba(0, 0, 0, .55); }
 .sc-aimask small { font: 600 14px/1.2 var(--ui); color: var(--ink); background: rgba(9, 12, 10, .85); padding: 4px 9px; border-radius: var(--r); }
