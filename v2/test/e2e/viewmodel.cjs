@@ -533,7 +533,8 @@ async function throwPart(browser, srv) {
       const el = document.querySelector('[data-act="g:nade"]'), touch = (type) => el.dispatchEvent(new PointerEvent(type, { pointerId: 9, pointerType: 'touch', clientX: x, clientY: y, bubbles: true, cancelable: true }));
       const grenades = () => { const out = []; R.world.traverse((o) => { if (!/^props-nade/.test(o.name) || !o.visible) return; for (let i = 0; i < o.count; i++) { m.fromArray(o.instanceMatrix.array, i * 16); const k = Math.hypot(m.elements[0], m.elements[1], m.elements[2]); if (k > 1e-3) out.push([...v.setFromMatrixPosition(m).toArray(), k * 1.55, m.elements[4] / k, m.elements[5] / k, m.elements[6] / k]); } }); return out; };
       let boom = 0; const off = pt.bus.on('boom', () => { boom = boom || G.now; }), pv = R.viewCam.projectionMatrix.elements;
-      V.take(); touch('pointerdown'); touch('pointerup');
+      V.take(); while (!V.q.length) await new Promise((r) => setTimeout(r, 4));      // the frame still out with the browser comes when a busy machine gets to it: steps before that would move nothing
+      touch('pointerdown'); touch('pointerup');
       for (let i = 0; i < 260 && !boom; i++) {
         while (wait.length && G.now >= wait[0][0]) { const e = wait.shift(); h0(e[1], e[2]); }
         V.step(1000 / 60); const h = M.Viewmodel._dbg.probe().hands, pc = R.camera.projectionMatrix.elements, r = h.rig, row = { t: +h.t.toFixed(3), n: h.on && h.body ? 1 : 0, world: 0, p: null, s: 0 };

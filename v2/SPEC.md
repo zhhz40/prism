@@ -238,11 +238,8 @@ Friends 1 m and 100 m apart must see each other move alike, so nothing that is s
 - `test/e2e/net.cjs lanes`: two pages on real data channels: both lanes, no second channel, an older version, closed mid-match.
 ### Range, 1 m to 100 m (reviewed)
 - Alike at every distance: movement, delay, rounding, claims (drones: distance and direction as drawn).
-- The camera: photos of 6 people shrunk to their size at a distance (720p picture, 66 degrees wide), one look at each with the
-  game's model and score. Found, clean / noisy picture: 6 and 6 of 6 up to 25 m, 6 / 4 at 50 m, 3 / 2 at 70 m, 1 / 1 at 100 m; through a
-  strong scope 6 / 2 at 70 m, 5 / 2 at 100 m. In mode `both` somebody the camera does not find cannot be tagged, so past about 50 m
-  one has to scope in. Open: let `Vision` take the tight cut whenever GPS says the foe under the compass is far (`sensors.js`).
-- `lock.js` draws a confirmed person at 40 m at most; name plates shrink from 40 m on (x 0.4 at 100 m); the radar ends at 48 m (dots at the rim).
+- The camera finds a friend from 1 m to 100 m without the scope: 11.2.1, with the numbers.
+- `lock.js` holds a confirmed person as far as a weapon reaches (`REACH`, 160 m); plates stay readable to there; the radar opens for a far opponent.
 - Several friends within a few metres: GPS cannot tell them apart, only the duel is settled by the camera alone.
 
 ### 6.2 `Host` (src/host/host.js) — authoritative rules. Pure logic: NO DOM, NO three.js. Must run in Node for tests.
@@ -544,10 +541,172 @@ and real walls, cars and trees are the cover. Everything virtual that looked lik
   detector starts automatically (in the lobby, so it is ready at "Go") for every real-world match with more than one
   human. Its state is `G.pose.vision`: 'off' | 'loading' | 'on' | 'failed'. When it cannot run, the lobby and the HUD
   say plainly that tags fall back to compass + GPS and real cover will not block.
-- The detector looks where the player aims: it checks the middle of the picture at two scales (whole frame, and a
-  centre crop for people far away), a few times a second, with a short hold so `seen` does not flicker.
+- The detector looks where the player aims, at two cuts of the picture: 11.2.1.
 - Drones are holograms. A camera overlay has no depth, so real things cannot block them. How to play says so in
   one line. You beat drones by moving, shielding and out-shooting them, not by hiding.
+
+
+### 11.2.1 Finding a friend from 1 m to 100 m (`src/client/sights.js`, `src/client/vision.js`, `src/client/sensors.js`, `src/render/lock.js`)
+
+What the player notices: a friend at 60 m is found as surely as one across the room and one at 100 m nearly so, without the
+scope too; the plate, the lock and the radar stay with them as far as the longest weapon reaches; the crosshair forgives the same small
+angle at every distance. A real wall still protects: `G.pose.seen === false` means no tag, as before.
+
+**How small a friend is.** On a 1920 px wide camera picture (66 degrees) a standing person is 254 px tall at 10 m, 85 px
+at 30 m, 42 px at 60 m and 25 px at 100 m. The detector (EfficientDet-Lite0, 320 x 320 px in) needs about 30 px of
+person in its own input, so what it is shown decides everything.
+
+**What each look shows it.** One look feeds one square around the crosshair, taken from the camera's own pixels:
+- `CUTS = [1, 0.2]`: the whole visible height (887 px of a 1080 px picture on an 844 x 390 screen), or a tight cut of a
+  fifth of it (177 px, magnified to 320). The old middle cut (0.45) is gone: it was too coarse from 50 m on and showed
+  nothing the other two do not.
+- Which one is next (`fits`, `better`, `choose`): after a sighting the one that suits that person's size (two looks of
+  three); without one, those that suit the distance GPS puts the people to tag at (`expect`: everybody the compass
+  points at within 30 degrees plus what GPS cannot tell; both phones' errors added), with a glance at the other cut
+  every fourth look, because GPS may be wrong; with nothing known, both in turn. The hand-over is at about 30 m: there a
+  person is a tenth of the whole height and half of the tight cut, so nobody falls between the two.
+- The size of the detector's input and the model are what they were, and so is the number of looks a second in nearly every place. Only
+  where one look asks for the next (below) a slow or hot phone looks more often: 1.6 instead of 1.3 times a second with 250 ms a look and a
+  friend at 24 m, 1.1 instead of 0.8 when it is hot. Along a hedge (`lately`) that is over after the first answer.
+
+**What counts as a person** (`counts`), by cut and size:
+
+| Where | At once | When a second look shows the same |
+|---|---|---|
+| whole height | score 0.32 | 0.20 |
+| whole height, 0.6 of it or taller (nearer than 5 m: legs, an arm, a back) | 0.25 | 0.15 |
+| tight cut, as large as GPS says they must be (within a factor 1.6) | 0.13 | 0.05 |
+| tight cut, nothing known about the distance | 0.20 | 0.10 |
+| tight cut, but GPS says everybody is at another distance (head and shoulders look further away than they are: for them the line above) | 0.32 | never |
+| any cut, in the dark (mean brightness of the cut under `DARK` = 38, 13.13) | 0.32 | never |
+
+- In the tight cut a find counts only if it is wholly inside, at most half as tall as the cut and not wider than 1.4
+  times its height (0.75 for a faint one). Nearly every false find there is a piece of a wall, a car or a bush that
+  runs out of the cut; somebody that large is shown better by the wider cut, which is asked next (`ask`).
+- Somebody under the crosshair who is too tall for the tight cut (`fills`: by score, whatever their shape, because near ones come back
+  as wide as they are tall) is who I am aiming at: that look says nothing, neither "nobody" nor who is a degree beside them, and the
+  whole height comes next (`wanted`). If it shows nobody either (at 20 to 28 m a person can be a little too small for it, `vainAt`), the
+  tight cut comes back and decides, and for 2 s no more is asked in that place (`A`; a hedge I pointed at a moment ago says nothing about here).
+  Asking and answering are half a look each, so on the worker they follow at once (`soon`), but not again and again in those 2 s: a phone that takes 250 ms a look has somebody 3 to 6 m away
+  after a swing within 1.1 s nine times of ten, with the pause between them 1.6 s. There they count (`stands`) when they have the shape of a person and are
+  in the cut but for their feet, which are outside it when I aim at the head. An "empty" look from before, on the way to them, is no such
+  answer: after a quick sweep the one beside them would get the tag.
+- A look that was asked for and shows nobody counts as one that found nobody only when it is the second one in those 2 s, or when it is
+  the cut that showed them last (`K.i`): otherwise a friend who has gone behind a hedge I search along could be tagged for a minute. As it is
+  they are gone after 1 to 3 s, at worst 4.5 s on a phone that needs 160 ms a look on the page itself and 6.6 s on a hot one with 250 ms.
+  (Counting the look that only asks as well ends that sooner, 3 and 3.4 s, but a friend in plain sight then blinks out for up to 0.8 s: not taken.)
+- One photo in four of people at 2 to 5 m shows the tight cut nobody, or somebody faint. While the whole height has just shown somebody under the
+  crosshair who is too tall for the tight cut (`held`), whoever is much smaller in it stands behind them: nobody's sighting, and the look counts as
+  one that found nobody, so a wall between us ends it as soon as ever. Not so whoever is under the crosshair itself: then the near one has left. Without it the tag jumped to and fro between the two, half of the time each.
+- Whoever the crosshair is on comes before somebody it is only close to, whatever the scores.
+- A look that shows only somebody beside the crosshair does not say that who I am on has gone: a friend 28 to 60 m away is often too small for the whole
+  height, which shows the team-mate 6 m away instead. The cut that showed them comes next. Without it the friend blinked out up to 15 times a minute
+  on phones that need 100 ms a look; it costs 0.1 s at a wall, and 0.2 s when I swing from the far one to the near one.
+- `looksTo`: a person who looks much further away than any opponent can be (GPS, both errors added) is a stranger, and nobody.
+  Otherwise a walker 100 m off would open the wall a friend stands behind, eight metres away. How much is "much" depends on what the box
+  shows (`partOf`, by its width / height): all of somebody (0.5 or less; whole people measure 0.3 to 0.55) looks at most 1.6 times
+  further away than they are, head and shoulders over a wall (0.75) up to 4 times, a head alone (1.05 and more) up to 6.9 times, from the
+  waist up in between. One factor for all of them would multiply the error of GPS too: with two phones that are ten metres wrong everybody up to
+  110 m counted. At least 12 m are allowed for GPS. Measured with real photos, opponents up to 28 m away and the walker further on:
+  the wall is open 34, 23 and 12 % of the time with the walker at 60, 80 and 100 m, before all this 75, 51 and 29 %.
+  When one of the two phones has no position, nothing tells a stranger from the only opponent, not even the direction, and the camera is believed:
+  that finds a friend at 100 m without GPS (92 % instead of 35), and by the same looks a stranger 100 m off in the sights counts as the only opponent,
+  wherever that one is, 89 % of the time instead of 32. With both phones +-15 m the walls are open 91 % of the time instead of 72 with a walker at
+  60 m, and 49 instead of 52 at 80 m; with both at 3 to 5 m it is 0 to 1 instead of 23. The owner asked for 1 m to 100 m, so finding comes first
+  (a hard limit of 75 m without GPS was measured: it takes the same half of the finds from the friend at 100 m).
+- The second look (`again`): one of the two looks before showed a box of about the same size (factor 1.6) in the same
+  direction of the world (within 0.7 of half its height), at most 3 s ago. By looks, not by the clock, so a slow or
+  warm phone has it as well. Twelve finds are remembered (directions and sizes, no picture).
+- In the dark the same noise lies in every look and would confirm itself; there only what the game always believed counts.
+  The light of the place is read from the whole height only, or from the whole picture (the renderer's sample) when the last such look is 2.5 s old: a tight cut on a hedge or a dark coat would switch the camera's speed and
+  say "too dark" by day. Of the whole picture only the middle half counts (`middle`), which is what the whole height shows, and a sample counts only when
+  about a second has gone since the last one, whoever took it: one black picture after coming back is no evening. The tight cut's own brightness counts where the place itself is dim (`DUSK` = 70: a street lamp in a black street).
+
+**What a sighting means between two looks.** It is a direction in the world (`rayOut`, `rayIn`), not a place on the
+screen. The box is laid on the picture as the phone points now, although the answer is a few frames old; somebody seen
+beside the crosshair counts the moment it comes to them (for 0.4 s); once the phone has been off them for 0.25 s the next
+look that finds nobody ends it. Otherwise it takes two looks without them, half a second after the last find.
+- Somebody who was tall in the scope is small when it comes down (a bolt rifle does that after every shot): after one look at the whole height
+  without them the tight cut has its turn before anybody says "nobody", if they would fit it.
+- A strong scope at arm's length shows nothing but cloth, in which the detector finds nobody. While the person was seen
+  a moment ago, the phone has not turned away and they must be 2.5 times as tall as the picture, "nobody" does not count
+  for 1.2 s.
+
+**The aim.** The crosshair may be `SLACK` = 12 px of an 844 px wide screen beside a person: about one degree in the hand,
+the same on the glass at 1 m and at 100 m, for both sides alike. A scope magnifies the person, not the slack, so out
+there it forgives less the more it magnifies. (Before, the slack was a share of the cut that happened to be looked at.)
+
+**Who gets the tag** (`Client.resolveVictim`): compass and GPS as before. New: `size`, how far away the person in the
+sights is by their size in the picture (`G.pose.box.m`, 0 = cannot tell), and `part`, how much of a piece of them the box shows
+(`G.pose.box.part`). An opponent who is nearer than somebody of that size can be (`looksTo`, for each opponent by their own
+distance and GPS error) cannot be them, not even at point blank: one opponent 70 m away and off to the side must not let a walker open the wall
+another one stands behind. Between two friends on one line the nearer one is meant, unless the person in the sights is more than
+1.6 times too large to be them: nobody looks larger than they are. Somebody in the sights who fits no opponent's direction is nobody's tag: a
+rule that gave it to the only opponent within 45 degrees was tried, and taken out again because every passer-by and
+team-mate then tagged an opponent who was not in the picture. `seen === false` is still
+the first question asked and still means nobody.
+
+**Plates, lock, radar.** `REACH` (const.js) is the longest range any weapon has, 160 m. The lock works to there (it
+stopped at 40 m); `markScale(d)` draws the plate at full size to 40 m and never under 0.72 of it, so that name, health and
+metres can be read; hit numbers use the same scale. A team-mate's plate goes on shrinking to half, or two of them far away cover
+each other. The radar of the real world looks 48 m far and grows, up to `REACH`, for an opponent it shows further away
+(`radarReach`); it opens at once and closes over many seconds (`radarStep`); a friend the camera has locked is drawn where the camera sees them.
+The letters of the compass rose lie under the dots.
+
+**The camera.** 1920 x 1080 as before (1280 x 720 on slow or hot phones). From 1.5x on a scope uses the camera's own lens
+where the browser offers it (`track.getCapabilities().zoom`, section 14 "Camera"); that is real detail and is why 100 m is
+certain through it. Where it does not, the page magnifies the same pixels, and the tight cut is what finds people. A 4K
+stream was not switched on: nobody has tried it on a phone here, it would cost heat all the time, and it helps only as
+far as the lens is sharper than 1080 lines.
+
+**Main thread.** A frame without a look: a few sums and no new objects (0.12 to 0.16 microseconds before, 0.21 to 0.25 now, on
+this machine). A look: the same single 320 x 320 draw as before; judging the finds took 2 microseconds and takes 7 to 8, in the
+browser with the processor slowed four times 0.2 ms before and 1.2 ms now (median; 95 %: 2.4 and 5 ms, on a busy machine).
+
+#### Measured
+| Found within 1.6 s, % of scenes, before -> now | 1 m | 3 m | 10 m | 30 m | 60 m | 100 m | nobody there |
+|---|---|---|---|---|---|---|---|
+| no scope | 100 -> 100 | 100 -> 100 | 100 -> 100 | 97 -> 100 | 73 -> 100 | 33 -> 93 | 2 -> 2 |
+| no scope, no GPS | 95 -> 100 | - | 100 -> 100 | 98 -> 100 | 80 -> 98 | 35 -> 92 | 1 -> 2 |
+| 4x scope, the camera's own lens | 68 -> 85 | 95 -> 98 | 100 -> 100 | 100 -> 100 | 100 -> 100 | 100 -> 100 | 9 -> 5 |
+| 4x scope, page only | 95 -> 100 | 100 -> 100 | 100 -> 100 | 100 -> 100 | 88 -> 100 | 58 -> 92 | 4 -> 1 |
+| no scope, 1280 px camera | 92 -> 98 | - | 100 -> 100 | 95 -> 100 | 75 -> 100 | 32 -> 90 | - |
+| no scope, sharp and still | 85 -> 100 | - | 100 -> 100 | - | 95 -> 100 | 55 -> 100 | - |
+| no scope, blur and noise ("hard") | 98 -> 100 | - | 100 -> 100 | - | 65 -> 100 | 18 -> 78 | - |
+| no scope, phone moving fast | 92 -> 100 | - | 100 -> 100 | - | 70 -> 98 | 38 -> 82 | - |
+
+| Of the time counted as "seen", %, before -> now | 1 m | 3 m | 10 m | 30 m | 60 m | 100 m | nobody there |
+|---|---|---|---|---|---|---|---|
+| no scope | 99 -> 99 | 100 -> 100 | 99 -> 100 | 95 -> 100 | 68 -> 99 | 25 -> 91 | 1 -> 1 |
+| no scope, no GPS | 91 -> 99 | - | 100 -> 100 | 98 -> 100 | 75 -> 96 | 29 -> 86 | 1 -> 2 |
+| 4x scope, the camera's own lens | 64 -> 81 | 92 -> 98 | 100 -> 100 | 100 -> 100 | 100 -> 100 | 100 -> 100 | 7 -> 3 |
+| 4x scope, page only | 93 -> 100 | 100 -> 100 | 100 -> 100 | 100 -> 99 | 85 -> 98 | 45 -> 88 | 2 -> 1 |
+
+How it was measured. The real detector file (EfficientDet-Lite0, TensorFlow Lite on this machine's processor) and the real
+`vision.js` of both trees; only the camera is pretended. Each scene is a photo of somebody standing in their own
+surroundings, shrunk until they are as tall as a 1.72 m person is at that distance on a 1920 px camera, then blurred by
+the lens (0.8 px), by motion (3 px), given sensor noise and compressed again; "hard" is 1.0 px, 7 px and more than twice the
+noise, "moving" 9 px of motion, "sharp and still" 0.5 px and none. The hand trembles by about 0.1 degree, the crosshair is
+somewhere on the body, each answer comes 40 ms late, 1.6 s a scene: 11 looks in both trees. 60 scenes a distance in the first
+row and 300 places without people, 40 and 150 in the others. 240 photos of people and 300 of places without any
+(hedges, signs, shop fronts, lamp posts, playgrounds, trees), all CC0 1.0 or Public Domain Mark, from the PD12M collection
+(Wikimedia Commons and others); list with address and licence of each beside the lab, no picture is committed.
+- With people cut out of their photo and set into other places (harder: hard edges, wrong light), before -> now:
+  | | 30 m | 60 m | 100 m |
+  |---|---|---|---|
+  | no scope | 97 -> 97 | 47 -> 87 | 5 -> 55 |
+  | no scope, no GPS | - | 40 -> 82 | 5 -> 40 |
+- Further than 100 m, no scope, GPS known, 40 scenes each: 80 m 62 -> 100 %, 130 m 22 -> 90 %.
+- A scope put on somebody already in view (0.8 s without it, then a 4x lens): of the time it is up they count as seen
+  72 % before, 90 % now at 1 m, and 93 % before, 98 % now at 3 m.
+- Three larger networks on the same tight cuts (EfficientDet-Lite2, SSD MobileNet, Faster R-CNN) found no more at the same
+  rate of false finds, the first of them at three times the cost: that is why the model stayed.
+
+What the numbers do not say: no phone and no real field was used. In the 60 m and 100 m scenes the photo is smaller than the
+camera's view, so what lies outside it is mirrored; the tight cut lies inside it, the old middle cut often did not, which
+may make "before" look a little worse than it was (the pasted people, whose places fill the view, show the same step). About
+one in seven of the 1 m scenes is a drawing, a painting or a statue. Of the 100 m finds about one in ten is a larger
+person than the one meant (somebody nearer, on the same line).
 
 ### 11.3 The real-world view is the main view — quality bar
 - Registration: drones, markers, tracers and effects stay glued to the world while the phone pans, tilts and rolls.

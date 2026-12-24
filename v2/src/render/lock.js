@@ -7,13 +7,14 @@
 // who is hit is still decided by Client.resolveVictim.
 import { G } from '../core/state.js';
 import { View } from '../core/view.js';
+import { REACH } from '../core/const.js';
 import { clamp, damp, located } from '../core/util.js';
 
 const HEIGHT = 1.7;                  // metres: a standing person, for telling the distance from the box
 const OVER = 0.05;                   // the anchor sits this share of the box height above the box
 const TOP = 0.27, LOW = 0.8;         // ...kept between these shares of the stage height: the plate above it stays on the stage
 const SIDE = 0.1;                    // ...and this share of the width away from the side edges
-const NEAR = 1.5, FAR = 40;          // metres: limits of the distance
+const NEAR = 1.5, FAR = REACH;       // metres: limits of the distance (as far as a weapon reaches)
 const GRACE = 0.3;                   // seconds a lock outlives the last frame it was live (a target that flickers)
 const WHOLE = 1.5;                   // seconds a sighting of the whole person outranks boxes that are cut off (box.cut)
 const IN = 18, OUT = 7, TURN = 16;   // easing per second: taking hold, letting go, following a new sighting
@@ -34,9 +35,15 @@ export function rayOf(x, y, w, h, p0, p5, out) {
 /** Distance (m) to a person whose box is `bh` px tall; pxTan = stage px per unit of view tangent. With a GPS distance
  *  and its slack (both m) the camera only refines it: the answer stays within the slack of the GPS distance. */
 export function distOf(bh, pxTan, gps, slack) {
-  const cam = (HEIGHT * pxTan) / Math.max(8, bh);
+  const cam = (HEIGHT * pxTan) / Math.max(1, bh);
   return clamp(Number.isFinite(gps) ? clamp(cam, gps - slack, gps + slack) : cam, NEAR, FAR);
 }
+
+/** How large the plate of a real person is drawn, by distance (m): a little larger at arm's length, full size to 40 m,
+ *  and never so small that name, health and metres cannot be read, as far as a weapon reaches. Actors draws the plate,
+ *  Fx puts the hit numbers beside it. A team-mate's (`mate`) goes on shrinking to half: all of theirs are up all the time, and two
+ *  of them far away must not cover each other. */
+export const markScale = (d, mate) => 1.18 * (d < 5 ? Math.min(1.45, 5 / Math.max(1.5, d)) : d > 40 ? Math.max(mate ? 0.5 : 0.72, 1 - (d - 40) / (mate ? 80 : 300)) : 1);
 
 const S = { ctx: null, box: null, has: false, rough: false, wholeAt: -9, liveAt: -9, d: 0, td: 0, dir: [0, 0, -1], to: [0, 0, -1] };
 const P2 = [0, 0], RAY = [0, 0, -1];

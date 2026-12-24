@@ -423,6 +423,7 @@ const CLIPS = {
   person: { url: 'https://storage.googleapis.com/mediapipe-assets/pose.jpg', vf: fit(640, 360), t: '2', r: '10' },
   nobody: { url: 'https://storage.googleapis.com/mediapipe-tasks/object_detector/cat_and_dog.jpg', vf: fit(640, 360), t: '2', r: '10' },
   dark: { from: 'nobody', vf: fit(640, 360) + ',eq=contrast=0.12:brightness=-0.46', t: '2', r: '10' },      // a room with the lights off (SPEC 13.13)
+  far: { from: 'person', vf: 'scale=-2:70,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=0x8a8f88', t: '1', r: '5' },   // the same person sixty metres away (SPEC 11.2.1)
   room: { url: 'https://commons.wikimedia.org/wiki/Special:FilePath/Living_room.jpg?width=1280', vf: fit(1280, 720), t: '1', r: '5' },
   street: { url: 'https://commons.wikimedia.org/wiki/Special:FilePath/Abbey_Road_Zebra_crossing_2004-01.jpg?width=1280', vf: fit(1280, 720), t: '1', r: '5' },
 };
@@ -438,8 +439,8 @@ function clipFile(name) {
 }
 
 /** Two phones in one real-world match with camera-confirmed tags; the host's camera shows `clip`. */
-async function visionDuel(s, base, clip, hit) {
-  const tag = clip + '/' + hit, LAT = 24.86, LON = 67.01, north = 12 / 110540;
+async function visionDuel(s, base, clip, hit, metres = 12) {
+  const tag = clip + '/' + hit, LAT = 24.86, LON = 67.01, north = metres / 110540;
   const launch = { args: [...ARGS, '--use-file-for-fake-video-capture=' + clipFile(clip)] };
   if (process.env.HTTPS_PROXY) launch.proxy = { server: process.env.HTTPS_PROXY, bypass: '127.0.0.1,localhost' };
   const browser = await chromium.launch(launch);
@@ -466,7 +467,7 @@ async function visionDuel(s, base, clip, hit) {
     if (!play) return;
     await look(a.page, 0, 0); await look(page, 180, 0);
     // The detector downloads ~8 MB on first use and then looks at the camera a few times a second.
-    const want = clip === 'person';
+    const want = clip === 'person' || clip === 'far';
     const ready = await until(a.page, () => window.__pt.G.pose.seen === true || window.__pt.G.pose.seen === false, null, 90000);
     let A = await st(a.page);
     s.check(tag + ': the person detector is running on the host phone', ready, [A.pose, await a.page.evaluate(() => window.__pt.G.pose.vision)]);
@@ -480,10 +481,13 @@ async function visionDuel(s, base, clip, hit) {
         return { id: L.id, friend: f && f.id, k: +L.k.toFixed(2), dist: +L.dist.toFixed(1), tgt: pt.G.self.target && pt.G.self.target.dist, pos: f && [f.x, f.z, f.rx, f.rz, f.acc], me: [pt.G.self.x, pt.G.self.z], box: b && { x: Math.round(b.x), y: Math.round(b.y), w: Math.round(b.w), h: Math.round(b.h), cut: b.cut }, at: { x: Math.round(at.x), y: Math.round(at.y), behind: at.behind }, h: pt.View.h };
       });
       s.check(tag + ': the lock is on the friend', held && lock.id === lock.friend, lock);
+      if (metres > 40) s.check(tag + ': the plate says how far away they really are', Math.abs(lock.dist - metres) < 0.35 * metres, lock.dist);
       const top = lock.box ? Math.max(lock.h * 0.27, lock.box.y - lock.box.h * 0.05) : 0;
       s.check(tag + ': their plate hangs over the person in the picture', !!lock.box && !lock.at.behind && lock.at.x > lock.box.x && lock.at.x < lock.box.x + lock.box.w && Math.abs(lock.at.y - top) < 16, [lock, top]);
     }
     await s.shot(a.page, clip + '-' + hit);
+    // the light is read from the looks at the whole view, once a second; it takes two dark ones to call a place dark
+    await until(a.page, (d) => { const v = window.__pt.mods.Sensors.vision; return d ? v.dark === true : v.luma !== null; }, clip === 'dark', 20000);
     const lit = await a.page.evaluate(() => ({ dark: window.__pt.G.pose.dark, luma: Math.round(window.__pt.mods.Sensors.vision.luma) }));
     const said = new Set();                                  // what the prompt line said while the trigger was pulled
     for (let i = 0; i < 24 && (await st(page)).mine.deaths === 0; i++) {
@@ -514,9 +518,9 @@ async function visionDuel(s, base, clip, hit) {
 SC.vision = async (browser, base) => {
   const s = scenario('vision');
   const only = process.env.PT_VISION || '';                // e.g. PT_VISION=dark/both runs that one case
-  for (const [clip, hit] of [['person', 'both'], ['nobody', 'both'], ['person', 'cam'], ['nobody', 'gps'], ['dark', 'both']]) {
+  for (const [clip, hit, metres] of [['person', 'both'], ['nobody', 'both'], ['person', 'cam'], ['nobody', 'gps'], ['dark', 'both'], ['far', 'both', 60]]) {
     if (only && only !== clip + '/' + hit) continue;
-    try { await visionDuel(s, base, clip, hit); } catch (e) { s.check(clip + '/' + hit + ': ran to the end', false, String(e && e.message || e).split('\n')[0]); }
+    try { await visionDuel(s, base, clip, hit, metres); } catch (e) { s.check(clip + '/' + hit + ': ran to the end', false, String(e && e.message || e).split('\n')[0]); }
   }
   return s;
 };

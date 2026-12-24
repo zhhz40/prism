@@ -1,14 +1,14 @@
 // Prism Tag v2 — in-match HUD and touch controls (SPEC 6.12, the thin look and its places: SPEC 13.18).
 // The whole DOM is built once inside #hud; update() then writes only the values that changed.
 // Input reads the controls through [data-act] (fire | ads | reload | slot:0 | slot:1 | slot:2 | pause | board | g:<gadget>).
-import { WEAPONS, GADGETS, GADGET_IDS, MODES, MODE_IDS, RULES, TEAM, HOSTILE, FRIENDLY, DROPS, BOT_LEVELS, LINES, STREAKS, MARKS, BOOSTS,
+import { WEAPONS, GADGETS, GADGET_IDS, MODES, MODE_IDS, RULES, TEAM, HOSTILE, FRIENDLY, DROPS, BOT_LEVELS, LINES, STREAKS, MARKS, BOOSTS, REACH,
   END_MOMENT, oneLife, bossOf, BOSSES, PERKS, PERK_IDS, PICK_S, SIMPLE_GADGET, AT_SPOT } from '../core/const.js';
 import { G, isFoe, gunOf, unplaced } from '../core/state.js';
 import { CASH } from '../core/economy.js';
 import { bus } from '../core/bus.js';
 import { View } from '../core/view.js';
 import { ARENA, canSee } from '../core/arena.js';
-import { DEG, clamp, angDiff, bearing, fmtClock } from '../core/util.js';
+import { DEG, clamp, angDiff, bearing, fmtClock, located } from '../core/util.js';
 import { Lock } from '../render/lock.js';
 import { GUN_ICON } from './gunicons.js';
 import { drawCross, OPEN_MAX } from './cross.js';
@@ -17,7 +17,11 @@ import { drawScope } from './scopes.js';
 const TAU = Math.PI * 2;
 const plural = (n, w) => n + ' ' + w + (n === 1 ? '' : 's');
 const ARCS = 6, FEED = 4, ALERTS = 4, ROWS = 8, CHIPS = 6, QUEUE = 4;
-const SIM_RANGE = 34, AR_RANGE = 48;          // radar radius in metres
+const SIM_RANGE = 34, AR_RANGE = 48;          // radar radius in metres; out there it grows for an opponent it shows further away:
+/** How far the radar of the real world looks (m) when the furthest opponent on it stands `far` metres away. */
+export const radarReach = (far) => clamp(far * 1.12, AR_RANGE, REACH);
+/** ... from one drawing (thirty a second) to the next: it opens at once and closes over many seconds, or a friend beside me would slide in and out with every shot from afar. */
+export const radarStep = (reach, far) => { const to = radarReach(far); return reach + (to - reach) * (to > reach ? 0.15 : 0.005); };
 const FEED_LIFE = 7, SEEN_RANGE = 30, SHOT_PING = 2;
 const PIPS = RULES.maxPlayers, OUT_CARD = 3.5, BOSS_TIP = 6;      // one-life pips a side; seconds the out card and the boss hint stay up
 const TICKS = 30, NOTE_ROWS = 3, GEAR_KEY = 4;             // ammo gauge: a tick a round up to here, bigger magazines share them; lines the simple screen's notes corner holds
@@ -176,13 +180,14 @@ const feed = [];                   // oldest first: {by, to, byRel, toRel, icon,
 const queue = [];                  // pending toasts (ring): {icon, val, text}
 const seenAt = new Map();          // foe id -> last time it stood in my view cone
 const plist = [], bufA = [], bufB = [];
-const rd = { g: null, c: 0, R: 0, k: 1, d: 1, sn: 0, cs: 1, bx: 0, by: 0, out: false };
+const rd = { g: null, c: 0, R: 0, k: 1, d: 1, sn: 0, cs: 1, bx: 0, by: 0, out: false, far: 0 };
+const AT = [0, 0, 0];
 const S = {};
 
 function freshState() {
   Object.assign(S, {
     layout: true, short: false, chipW: -1, feedMax: FEED, mode: '', friend: '', foe: '', hfov: 45, drones: 0, myTurret: false,
-    slowAt: 0, radarAt: 0, sightAt: 0, tapeYaw: 999,
+    slowAt: 0, radarAt: 0, sightAt: 0, tapeYaw: 999, reach: AR_RANGE,
     cross: 0, open: -1, scope: -1, scopeM: -2, scopeX: '', scopeId: '', zoomStep: -1, swX: 0, swY: 0, qx: 0, qy: 0, lookX: 0, lookY: 0, step: 0, dpr: 1,
     hp: -1, trail: 0, trailQ: -1, trailHold: 0, shield: -1, energy: -1,
     weapon: '', gun: null, melee: false, boostAt: 0, alt: '', mag: -1, altMag: -1, reload: -2, low: false, tkN: 0, hpLv: -1, rows: -1, feedCap: FEED,
@@ -1089,6 +1094,7 @@ function tickSight(s, now) {
   for (let i = 0; i < plist.length; i++) {
     const p = plist[i]; if (!p.alive || p.perk || rel(p) !== 'fo') continue;
     const px = p.rx != null ? p.rx : p.x, pz = p.rz != null ? p.rz : p.z, dx = px - s.x, dz = pz - s.z;
+    if (Lock.on(p.id)) { seenAt.set(p.id, now); continue; }                   // the camera has them in my sights, however far
     if (!(dx * dx + dz * dz <= SEEN_RANGE * SEEN_RANGE)) continue;
     if (Math.abs(angDiff(bearing(s.x, s.z, px, pz), s.yaw)) > S.hfov) continue;
     if (sim && !canSee('sim', s.x, s.z, px, pz)) continue;
@@ -1115,7 +1121,7 @@ function diamond(g, x, y, r) { g.beginPath(); g.moveTo(x, y - r); g.lineTo(x + r
 function drawRadar(s, now) {
   const cv = el.radarCv, g = el.radarG, W = cv.width; if (!g || W < 16) return;
   const d = cv._dpr || 1, c = W / 2, R = c - 2 * d, ar = G.world === 'ar', yaw = s.yaw * DEG;
-  rd.g = g; rd.c = c; rd.R = R; rd.d = d; rd.k = (R - 4 * d) / (ar ? AR_RANGE : SIM_RANGE); rd.sn = Math.sin(yaw); rd.cs = Math.cos(yaw);
+  rd.g = g; rd.c = c; rd.R = R; rd.d = d; if (ar) S.reach = radarStep(S.reach, rd.far); rd.far = 0; rd.k = (R - 4 * d) / (ar ? S.reach : SIM_RANGE); rd.sn = Math.sin(yaw); rd.cs = Math.cos(yaw);
   g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, W, W);
   g.save(); g.beginPath(); g.arc(c, c, R, 0, TAU); g.clip();
   g.fillStyle = 'rgba(6,8,7,.3)'; g.fillRect(0, 0, W, W);
@@ -1133,11 +1139,11 @@ function drawRadar(s, now) {
   g.strokeStyle = 'rgba(233,238,228,.13)'; g.lineWidth = d;
   for (let i = 1; i <= (ar ? 2 : 1); i++) { g.beginPath(); g.arc(c, c, (R - 4 * d) * i / (ar ? 3 : 2), 0, TAU); g.stroke(); }
   if (z) { place(z.x - s.x, z.z - s.z); if (rd.out) { g.fillStyle = zc; diamond(g, rd.bx, rd.by, 4 * d); g.fill(); } }
+  radarRose(ar);                                     // under the dots: an opponent due east is not hidden by the E
   radarEnts(s, now); radarPlayers(s, now, ar);
   g.restore();
   g.lineWidth = 3 * d; g.strokeStyle = 'rgba(0,0,0,.25)'; g.beginPath(); g.arc(c, c, R, 0, TAU); g.stroke();
   g.lineWidth = 1.5 * d; g.strokeStyle = 'rgba(255,255,255,.85)'; g.beginPath(); g.arc(c, c, R, 0, TAU); g.stroke();
-  radarRose(ar);
   g.fillStyle = INK; g.strokeStyle = 'rgba(0,0,0,.75)'; g.lineWidth = d;
   g.beginPath(); g.moveTo(c, c - 6 * d); g.lineTo(c + 4.4 * d, c + 4.6 * d); g.lineTo(c, c + 2.2 * d); g.lineTo(c - 4.4 * d, c + 4.6 * d); g.closePath(); g.fill(); g.stroke();
 }
@@ -1171,12 +1177,14 @@ function radarPlayers(s, now, ar) {
   for (let i = 0; i < plist.length; i++) {
     const p = plist[i]; if (!p.alive || p.perk) continue;
     const r = rel(p); if (r === 'me' || !r) continue;
-    const px = p.rx != null ? p.rx : p.x, pz = p.rz != null ? p.rz : p.z; if (px == null || pz == null) continue;
+    let px = p.rx != null ? p.rx : p.x, pz = p.rz != null ? p.rz : p.z; if (px == null || pz == null) continue;
+    if (ar && Lock.on(p.id)) { Lock.anchor(p.id, px, 0, pz, located(p), AT); px = AT[0]; pz = AT[2]; }        // where the camera sees them, not where GPS puts them
     let ping = 0;
     if (r === 'fo') {
       const shot = now - (p.lastShot != null ? p.lastShot : -9);
       if (shot >= 0 && shot < SHOT_PING) ping = 1 - shot / SHOT_PING; else if (now - (seenAt.get(p.id) || -9) > 0.35) continue;
     }
+    if (ar && r === 'fo') rd.far = Math.max(rd.far, Math.hypot(px - s.x, pz - s.z));
     place(px - s.x, pz - s.z);
     if (rd.out && r === 'fo' && !ping) continue;
     const col = r === 'fo' ? S.foe : S.friend; g.fillStyle = col;

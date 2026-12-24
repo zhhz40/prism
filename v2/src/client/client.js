@@ -12,6 +12,7 @@ import { G, resetSelf, resetMatch, isFoe, setPhase, gunOf, unplaced } from '../c
 import { commit, DEFAULT_CFG } from '../core/store.js';
 import { BY_HAND, M_PIN, M_ARM, M_LEVER, M_AWAY, M_OVER, beginPrime, stepPrime, endPrime, stageOf } from '../core/throwing.js';
 import { Playback } from './playback.js';
+import { looksTo } from './sights.js';
 import { ITEMS, MAX_ARMED, MAX_COUNT, CHANCE_COST, owns, markOf, stock, takeBoosts, applyMatch, payChance, tally, matchXp as econXp } from '../core/economy.js';
 
 const { DEG, clamp, lerp } = U;
@@ -152,10 +153,16 @@ export function sprayAt(w, n, out = [0, 0]) {
 export const boltAction = (w) => w.fam === 'sniper' && !w.auto && w.gap >= 0.8;
 
 const located = U.located;
+const SIZE_ERR = 1.6;         // nobody looks nearer than they are, but for this factor
+/** Can the person in the sights be somebody who is d metres away, give or take `slack`? Not if they look much further away than that
+ *  (sights.js looksTo): that is a walker behind the wall a friend stands behind. */
+const couldBe = (q, d, slack) => !(q.mode !== 'gps' && q.seen === true && q.size > 0) || q.size <= looksTo(d + slack, q.part || 0);
 
 /** Real-world victim: which opponent is the phone pointing at? Port of v1 resolveVictim to arena metres.
  *  q = { me: {x, z, acc} | null (no GPS fix), heading: compass degrees | null, foes: [{id, x, z, acc, hp}],
- *        range (m), cone (weapon multiplier), mode: 'both'|'cam'|'gps', seen: true|false|null (camera) }.
+ *        range (m), cone (weapon multiplier), mode: 'both'|'cam'|'gps', seen: true|false|null (camera),
+ *        size: how far away (m) the person in the sights is by their size in the picture, 0 = cannot tell,
+ *        part: 0 = the picture shows all of them .. 1 = head and shoulders .. 2.2 = a head (sights.js partOf) }.
  *  Returns one of q.foes or null. A foe with acc null (or >= 500) has no known position. */
 export function resolveVictim(q) {
   const foes = q.foes;
@@ -168,14 +175,16 @@ export function resolveVictim(q) {
     for (const o of foes) {
       if (!located(o)) continue;
       const d = U.dist2(me.x, me.z, o.x, o.z), slack = (me.acc || 20) + (o.acc || 20);
-      if (d > q.range + slack) continue;
-      const tol = clamp(clamp(Math.atan2(slack * 0.6 + 2, Math.max(1, d)) / DEG, 20, 55) * q.cone, 10, 70);
+      if (d > q.range + slack || !couldBe(q, d, slack)) continue;
       const off = Math.abs(U.angDiff(U.bearing(me.x, me.z, o.x, o.z), q.heading));
-      const score = off / tol + d / (q.range * 2);                // prefer the nearer of two players on one line
+      const tol = clamp(clamp(Math.atan2(slack * 0.6 + 2, Math.max(1, d)) / DEG, 20, 55) * q.cone, 10, 70);
+      // prefer the nearer of two players on one line, unless the person in the sights is much too large to be them
+      const wrong = seen === true && q.size > 0 && d > slack ? Math.max(0, Math.log((d - slack) / SIZE_ERR / q.size)) : 0;
+      const score = off / tol + d / (q.range * 2) + 2 * wrong;
       if (off < tol && score < low) { low = score; best = o; }
     }
     if (!best && seen === true) {                                 // point blank: bearings are noise, the camera decides
-      const near = foes.filter((o) => located(o) && U.dist2(me.x, me.z, o.x, o.z) < Math.min((me.acc || 20) + (o.acc || 20), 12));
+      const near = foes.filter((o) => { const d = located(o) ? U.dist2(me.x, me.z, o.x, o.z) : Infinity, slack = (me.acc || 20) + (o.acc || 20); return d < Math.min(slack, 12) && couldBe(q, d, slack); });
       if (near.length === 1) best = near[0];
     }
     if (best) return best;
@@ -564,7 +573,7 @@ function realVictim(now, fresh) {
   const hit = resolveVictim({
     me: fix ? { x: s.x, z: s.z, acc: num(fix.acc) || num(pose.acc) || 20 } : null,
     heading: pose.heading != null && pose.ok ? num(pose.yaw) : null,
-    foes, range: w.range, cone: w.cone, mode: G.set.hit, seen: pose.seen === undefined ? null : pose.seen,
+    foes, range: w.range, cone: w.cone, mode: G.set.hit, seen: pose.seen === undefined ? null : pose.seen, size: pose.box ? num(pose.box.m) : 0, part: pose.box ? num(pose.box.part) : 0,
   });
   L.victim = hit ? hit.view : null; L.victimAt = now; L.victimW = w.id;
   return L.victim;

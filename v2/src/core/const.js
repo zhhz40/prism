@@ -96,6 +96,8 @@ export const WEAPONS = {
   edge:     { id: 'edge',     name: 'Edge',        cls: 'Blade',     fam: 'blade',   code: 'ED-1',   auto: false, melee: true, mag: 0, gap: 0.45, dmg: 40, pen: 0.85, pellets: 1, range: 2.4, falloff: [2.4, 1], reload: 0, draw: 0.30, spreadHip: 0, spreadAds: 0, bloom: 0, kick: [0.6, 0.4], spray: null, heavy: { dmg: 85, gap: 1.0, wind: 0.22 }, zoom: 1, sight: 'iron', scope: false, move: 1.12, cone: 2.0, headMul: 1.0, stand: 2, tint: 0x7be36b },
 };
 export const WEAPON_IDS = ['pulse', 'scatter', 'longshot', 'volt', 'forge', 'trident', 'meridian', 'wasp', 'cyclone', 'spark', 'hush', 'buzz', 'brute', 'skylark', 'cadence', 'torrent', 'monsoon', 'edge'];
+/** The longest range any weapon has (m): as far as people are found, marked and shown on the radar. */
+export const REACH = Math.max(...WEAPON_IDS.map((id) => WEAPONS[id].range));
 /** Everything with a magazine: what a loadout slot can hold. The blade is always carried as well, in the third place. */
 export const GUN_IDS = WEAPON_IDS.filter((id) => !WEAPONS[id].melee);
 export const BLADE = 'edge';

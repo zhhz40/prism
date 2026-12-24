@@ -134,7 +134,11 @@ const parts = {
         if (zs[2]) { check(`${w}: the thumb slid up steps to ${zs[1]}x`, s.lv === 2 && Math.abs(s.zoom - zs[1]) < 0.05 && h.includes('scope_step'), { s, h }); await g.shot('scope-' + w + '-step-2'); } else check(`${w}: one step only`, s.lv === 1 && !h.includes('scope_step'), { s, h });
         const f = await g.at('[data-act="fire"]'), bolt = w === 'longshot' || w === 'skylark'; let down, back;
         // The software graphics of a crowded test machine can stand still for a second when something is drawn for the first time, and a step of the hands more than half a second late is left out on purpose: then one more shot.
-        for (let shot = 0, hung = 999; shot < 3 && hung > 400; shot++) {
+        for (let shot = 0, hung = 999; shot < 3 && hung > 400 && (bolt || !shot); shot++) {
+        if (shot) {                                                   // both thumbs off (a finger left out of a move stays down here), and the scope up again at the same step
+          await g.touch('touchEnd', []); await g.until(() => window.__pt.G.self.ads <= 0, null, 4000); await g.touch('touchStart', [[x, y]]); await g.until(() => window.__pt.G.self.ads >= 1, null, 4000);
+          await g.touch('touchMove', [[x, y - 20]]); await g.touch('touchMove', [[x, y - 40]]); await sleep(700);
+        }
         await g.heard(); await g.ev(() => { window.__hang = 0; const id = window.__hid = (window.__hid || 0) + 1; let l = performance.now(); const k = () => { if (id !== window.__hid) return; const n = performance.now(); window.__hang = Math.max(window.__hang, n - l); l = n; window.requestAnimationFrame(k); }; window.requestAnimationFrame(k); });
         await g.touch('touchStart', [[x, y - 40], f]); await sleep(60); await g.touch('touchMove', [[x, y - 40]]);
         down = await g.until(() => window.__pt.G.self.ads < 0.5, null, 1200); back = await g.until(() => window.__pt.G.self.ads >= 1, null, 6000); await sleep(700); s = await g.self(); h = await g.heard(); hung = await g.ev(() => window.__hang);

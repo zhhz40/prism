@@ -97,3 +97,11 @@ test('armour (the shield gear): no glowing ball round a soldier; a steel bar on 
   const src = (await import('node:fs')).readFileSync(new URL('../../src/render/actors.js', import.meta.url), 'utf8');
   assert.ok(!/hexLine|SphereGeometry\( ?1, 20, 12/.test(src), 'the ball is gone');
 });
+
+test('the plate of a real person can be read as far as a weapon reaches, and never jumps in size', async () => {
+  const { markScale } = await import('../../src/render/lock.js'), { REACH } = await import('../../src/core/const.js');
+  assert.ok(markScale(1) > markScale(10), 'larger at arm\'s length'); assert.equal(markScale(10), markScale(39.9));
+  for (let d = 1.5; d < REACH; d += 0.5) { assert.ok(markScale(d) >= 0.7 * markScale(20), d + ' m: ' + markScale(d)); assert.ok(markScale(d) - markScale(d + 0.5) < (d < 5 ? 0.25 : 0.01), d + ' m: no jump'); }
+  for (let d = 1.5; d < REACH; d += 0.5) { assert.ok(markScale(d, true) <= markScale(d) && markScale(d, true) >= 0.45 * markScale(20), 'a team-mate: ' + d); if (d <= 40) assert.equal(markScale(d, true), markScale(d)); }
+  assert.ok(markScale(80, true) < 0.75 * markScale(80), 'two team-mates far away do not cover each other');
+});

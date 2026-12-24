@@ -1,0 +1,119 @@
+// Who is in my sights (SPEC 11.2.1): the sums behind vision.js, kept apart so they can be checked without a camera.
+//
+// The detector looks at a small square picture. A person must be neither much smaller than that square nor much larger,
+// so there are two cuts around the crosshair: the whole height of the view for people up to about 20 m away, and a tight
+// one that uses every pixel the camera has, for people from there to 100 m and more. fits() says which of them suit
+// somebody whose distance GPS knows, better() which one to take after a sighting.
+//
+// A sighting is remembered as a direction in the world (rayOut), so it can be laid on the picture as it is now (rayIn):
+// the detector answers a few frames late, and at 100 m a person is only a few pixels wide.
+//
+// Tangents: a point of the picture is (u, v) = right and up from the crosshair, as the tangent of the angle. Nothing in
+// here allocates.
+import { DEG, angDiff, bearing, located } from '../core/util.js';
+
+/** The cuts, as shares of the visible height of the camera picture (measured: SPEC 11.2.1). */
+export const CUTS = [1, 0.2];
+/** From which score on a find counts [at once, when a second look shows the same in the same place] (measured: SPEC 11.2.1):
+ *  in the whole height; there, for something tall, who may be somebody right in front of me; in the tight cut, where a
+ *  person is a few pixels tall and scores low; there, for somebody just as large as GPS says they must be; and only what
+ *  is sure: when GPS says they are somewhere else, and in the dark, where noise scores as high as somebody faint. */
+const WHOLE = [0.32, 0.2], TALLISH = [0.25, 0.15], TIGHT = [0.2, 0.1], EXPECTED = [0.13, 0.05], SURE = [0.32, 1];
+const TALL_H = 0.6;          // what "tall" is, a share of the cut's side: somebody nearer than five metres
+/** The lowest of these: the detector need not report anything fainter. */
+export const FAINT = 0.05;
+const EDGE = 0.02;           // a box this close to the edge of the cut (share of its side) is cut off there
+const ABOUT = 1.6;           // a size in the picture tells the distance to about this factor (somebody crouching, a child)
+const TALL = 1.7;            // metres: a standing person
+const PIECE = 4;             // ... but head and shoulders over a wall look this many times further away than they are, a head alone nearly seven times
+const CLOSE = 12;            // metres: nearer than this GPS is a little more wrong than it says it is
+const SMALL = 0.1;           // a person this share of the whole height is still found there every time: about 28 m...
+const FULL = 0.5;            // ... which is where they are this share of the tight cut: from there on it shows them better
+/** How far beside a person the crosshair may be, as a share of the width of the glass: the same angle in the hand at every
+ *  distance (12 px on a phone 844 px wide, about a degree), and less out there the more a scope magnifies. */
+export const SLACK = 12 / 844;
+
+/** How far away (m) a cut with a side of `px` camera pixels still shows a person large enough. f: focal length, camera px. */
+export const reachOf = (px, f) => (TALL * f) / (SMALL * px);
+
+/** The cuts that suit a person between `near` and `far` metres away -> out = [first, last] (indices of CUTS). far 0 = not known.
+ *  f: focal length in camera px; whole: the visible height of the picture in camera px. */
+export function fits(near, far, f, whole, out) {
+  const last = CUTS.length - 1;
+  out[0] = 0; out[1] = last;
+  if (!(far > 0)) return out;
+  while (out[0] < last && reachOf(CUTS[out[0]] * whole, f) < near) out[0]++;                         // too small in this one
+  while (out[1] > out[0] && (TALL * f) / Math.max(0.5, far) > FULL * CUTS[out[1]] * whole) out[1]--;     // even the furthest of them is too large for it
+  return out;
+}
+
+/** Is this the shape of a piece of somebody? 0 = no, all of them: the detector's boxes of whole people are 0.3 to 0.55 as wide as they are
+ *  tall -> 1 = head and shoulders (0.75) -> 2.2 = a head and little else (1.05 and more). shape: width / height of the box. */
+export const partOf = (shape) => Math.min(2.2, Math.max(0, (shape - 0.5) * 4));
+/** How far away (m) somebody can look who is at most `far` metres away. Whoever looks further away is not them: a walker down the
+ *  street, seen through the place where a friend hides. part: how much of a piece of them the box shows (partOf). */
+export const looksTo = (far, part) => Math.max(far, CLOSE) * (ABOUT + (PIECE - ABOUT) * part);
+
+/** Does a find `b` {x, y, w, h: shares of the cut's side, score} in cut `i` count? 2 = yes; 1 = if another look shows the
+ *  same in the same place; 0 = no. m: how far away it would be (metres); near, far: where GPS puts the people to tag,
+ *  far 0 = not known; dark: the picture is too dark to trust. A walker much further away than any of them is nobody
+ *  (looksTo): a tag would go through the wall a friend stands behind. The tight cut is for people who are wholly in it: a find that is
+ *  wide, tall or cut off at an edge is a piece of a wall, a car or a bush (nearly every false one is), or somebody so near that the wider cut shows them better. */
+export function counts(i, b, m, near, far, dark) {
+  const part = partOf(b.w / b.h);
+  if (far > 0 && m > looksTo(far, part)) return 0;
+  if (i > 0 && (b.h > FULL || b.w > 1.4 * b.h || b.x < EDGE || b.y < EDGE || b.x + b.w > 1 - EDGE || b.y + b.h > 1 - EDGE)) return 0;
+  const fit = far > 0 && m > near / ABOUT && m < far * ABOUT;
+  const other = far > 0 && !(part >= 1 && m > far);                   // GPS knows better, but a head looks far away wherever it is
+  const lim = dark ? SURE : i === 0 ? (b.h >= TALL_H ? TALLISH : WHOLE) : fit ? EXPECTED : other ? SURE : TIGHT;
+  if (b.score >= lim[0]) return 2;
+  return b.score >= lim[1] && !(fit && i > 0 && b.w > 0.75 * b.h) ? 1 : 0;
+}
+
+/** The cut to look at next after cut `i` showed a person `h` camera px tall (off: cut off at its edge). */
+export function better(i, h, whole, off) {
+  if (off) return Math.max(0, i - 1);
+  while (i > 0 && h > FULL * CUTS[i] * whole) i--;
+  while (i < CUTS.length - 1 && h < 0.84 * FULL * CUTS[i + 1] * whole) i++;
+  return i;
+}
+
+/** Arena direction (x east, y up, z south) through the point (u, v) of a picture taken at `pose` {yaw, pitch, roll} (degrees). */
+export function rayOut(pose, u, v, out) {
+  const y = pose.yaw * DEG, p = pose.pitch * DEG, r = (pose.roll || 0) * DEG, sy = Math.sin(y), cy = Math.cos(y), sp = Math.sin(p), cp = Math.cos(p), sr = Math.sin(r), cr = Math.cos(r);
+  const a = u * cr + v * sr, b = v * cr - u * sr;                    // right and up of a phone held level
+  out[0] = sy * cp + a * cy - b * sy * sp; out[1] = sp + b * cp; out[2] = -cy * cp + a * sy + b * cy * sp;
+  return out;
+}
+/** Where an arena direction lies in a picture taken at `pose` -> out = [u, v, forward]; forward <= 0: behind the phone. */
+export function rayIn(pose, d, out) {
+  const y = pose.yaw * DEG, p = pose.pitch * DEG, r = (pose.roll || 0) * DEG, sy = Math.sin(y), cy = Math.cos(y), sp = Math.sin(p), cp = Math.cos(p), sr = Math.sin(r), cr = Math.cos(r);
+  const f = d[0] * sy * cp + d[1] * sp - d[2] * cy * cp, a = d[0] * cy + d[2] * sy, b = -d[0] * sy * sp + d[1] * cp + d[2] * cy * sp;
+  const k = f > 1e-6 ? 1 / f : 0;
+  out[0] = (a * cr - b * sr) * k; out[1] = (a * sr + b * cr) * k; out[2] = f;
+  return out;
+}
+
+/** How far (tangent) the crosshair is outside a box centred at (u, v) with half sides hw, hh; 0 = inside. */
+export function offOf(u, v, hw, hh) {
+  const x = Math.max(0, Math.abs(u) - hw), y = Math.max(0, Math.abs(v) - hh);
+  return x === 0 ? y : y === 0 ? x : Math.sqrt(x * x + y * y);
+}
+
+const BESIDE = 30;           // degrees a person may be off the compass and still be the one the phone points at, plus what GPS cannot tell
+/** How far away are the people I may be pointing at -> out.near, out.far (metres; far 0 = not known, because somebody has no
+ *  position). me {x, z}; acc: my own accuracy, 0 = no fix; heading: degrees or null. Nobody that way: all of them. */
+export function expect(me, acc, heading, players, out) {
+  let n0 = Infinity, f0 = 0, n1 = Infinity, f1 = 0;
+  out.near = 0; out.far = 0;
+  if (!me || !(acc > 0)) return out;
+  for (const q of players.values()) {
+    if (!q.foe || q.bot > 0 || q.isMe || q.alive === false) continue;
+    if (!located(q)) return out;
+    const x = q.rx !== undefined ? q.rx : q.x, z = q.rz !== undefined ? q.rz : q.z, d = Math.hypot(x - me.x, z - me.z), slack = acc + (q.acc || 20);
+    n0 = Math.min(n0, d - slack); f0 = Math.max(f0, d + slack);
+    if (heading === null || Math.abs(angDiff(bearing(me.x, me.z, x, z), heading)) <= BESIDE + Math.atan2(slack, d) / DEG) { n1 = Math.min(n1, d - slack); f1 = Math.max(f1, d + slack); }
+  }
+  if (f1 > 0) { out.near = Math.max(0, n1); out.far = f1; } else if (f0 > 0) { out.near = Math.max(0, n0); out.far = f0; }
+  return out;
+}

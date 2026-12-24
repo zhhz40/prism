@@ -11,7 +11,7 @@
 /* global THREE */
 import { TEAM, HOSTILE, FRIENDLY, WEAPONS, GADGETS, RULES, SKINS, PERKS, BOSSES, bossOf } from '../core/const.js';
 import { DEG, clamp, lerp, damp, angDiff, located } from '../core/util.js';
-import { Lock } from './lock.js';
+import { Lock, markScale } from './lock.js';
 import { Trooper, LOOKS, BOSS_LOOKS } from './trooper.js';
 
 // ---------------------------------------------------------------------------------------------- skeleton
@@ -1890,7 +1890,7 @@ function drawPlateFor(a, p, x, y, z, ar) {
   const s = plateSlot(a.plateKey, a.plateText, bot, ar);
   if (!s) return;
   const G = S.G, me = G.self, gd = me ? Math.hypot(x - me.x, z - me.z) : a.dist, d = a.dist, c = a.col;
-  const sc = ar ? 1.18 * (d < 5 ? Math.min(1.45, 5 / Math.max(1.5, d)) : d > 40 ? 40 / d : 1) : clamp(1.12 - d / 70, 0.66, 1.12) * (d < 4 ? Math.min(1.3, 4 / Math.max(2, d)) : 1);
+  const sc = ar ? markScale(d, !a.foe) : clamp(1.12 - d / 70, 0.66, 1.12) * (d < 4 ? Math.min(1.3, 4 / Math.max(2, d)) : 1);
   const lk = ar && Lock.on(p.id) ? Lock.k : 0;                 // the camera has them: the plate is sure of its place (SPEC 13.10)
   const w = 138 * sc, h = 34.5 * sc, top = a.foe && !ar ? 2 : 4, al = a.plate * (ar ? lerp(clamp(1.15 - num(p.acc, 5) / 60, 0.55, 1), 1, lk) * (located(p) ? 1 : lk) : 1);
   const poor = ar ? clamp((num(p.acc, 6) - 6) / 24, 0, 1) * (1 - lk) : 0, wob = poor * (0.5 + 0.5 * Math.sin(S.time * 4 + a.seed * 6));

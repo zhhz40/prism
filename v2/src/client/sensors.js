@@ -12,6 +12,7 @@ import { DEG, clamp, wrap360, angDiff, nowS } from '../core/util.js';
 import { zoomAt, WEAPONS } from '../core/const.js';
 import { Store } from '../core/store.js';
 import { Vision } from './vision.js';
+import { expect } from './sights.js';
 import { selfZoom, lensRange, makeLens, thumb, growth, THUMB } from './zoom.js';
 import { isApple, pickRear, rearUnsure, cameraSize, refusedText } from './camera.js';
 
@@ -623,6 +624,17 @@ export function createSensors(opts = {}) {
     return false;
   }
 
+  /** What the detector is told every frame: where the camera frame on the screen points, how wide it is, and, four times a
+   *  second, how far away GPS puts the people I may be pointing at (SPEC 11.2.1). */
+  const aim = { yaw: 0, pitch: 0, roll: 0, tan: 0, near: 0, far: 0, at: -9 };
+  function takeAim(now) {
+    const G = S.ctx.G, fix = P.fix && now - P.fix.t <= FIX_AGE ? P.fix : null;
+    aim.yaw = M.yaw; aim.pitch = M.pitch; aim.roll = M.roll;
+    aim.tan = Math.tan(clamp((G.cfg && G.cfg.arFov) || 66, 30, 120) * DEG / 2) / lens.on;
+    if (now - aim.at >= 0.25 || now < aim.at) { aim.at = now; expect(G.self, fix ? fix.acc : 0, M.live && northKnown(now) ? M.yaw : null, G.players, aim); }
+    return aim;
+  }
+
   /* ---------- G.pose ---------- */
 
   function trouble() {
@@ -729,7 +741,7 @@ export function createSensors(opts = {}) {
     stepPose(now);
     wantVision();
     const looking = watching();
-    if (looking) Vision.update(t, Math.max(1, ((S.ctx.R && S.ctx.R.camZoom) || 1) / lens.on));   // the detector gets the camera's own picture: only what the page magnifies is news to it
+    if (looking) Vision.update(t, Math.max(1, ((S.ctx.R && S.ctx.R.camZoom) || 1) / lens.on), takeAim(t));   // the detector gets the camera's own picture: only what the page magnifies is news to it
     publish(now, looking);
   }
 

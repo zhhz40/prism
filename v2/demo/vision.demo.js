@@ -11,12 +11,12 @@ const cross = document.createElement('div'); cross.style.cssText = 'position:abs
 const label = document.createElement('div'); label.style.cssText = 'position:absolute;left:12px;top:12px;font:700 18px var(--mono);color:#fff;background:rgba(0,0,0,.6);padding:6px 10px';
 hud.append(box, cross, label);
 let zoom = 1, started = 0;
-const slow = +(new URLSearchParams(location.search).get('slow') || 0); if (slow) Vision.slowMs = slow;   // software GL in tests
+const ask = new URLSearchParams(location.search), slow = +(ask.get('slow') || 0), tall = +(ask.get('cam') || 720); if (slow) Vision.slowMs = slow;   // software GL in tests
 const P = { state: 'boot', err: '' };
 
 async function boot() {
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: tall * 16 / 9 }, height: { ideal: tall } }, audio: false });
     cam.srcObject = stream; cam.muted = true; cam.playsInline = true; await cam.play();
     started = performance.now();
     P.state = await Vision.start(cam);

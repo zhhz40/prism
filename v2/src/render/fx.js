@@ -7,7 +7,7 @@
 // (R.camLight). On a real person in the real world nothing is drawn where the shot lands.
 import { WEAPONS, TEAM, HOSTILE, FRIENDLY, EYE, BEAMS, BOSSES, PERKS } from '../core/const.js';
 import { clamp, DEG, makeRng, located } from '../core/util.js';
-import { Lock } from './lock.js';
+import { Lock, markScale } from './lock.js';
 import { makePhysics } from './physics.js';
 import { makeWorldCases } from './worldcases.js';
 import { SHEET_COLOR, SHEET_ALPHA, SHEET_SEQ } from './fxsheet.js';
@@ -1081,7 +1081,7 @@ const PLATE_Y = 2.0, MARK_Y = 2.15, PL = new Float32Array(2), NK = new Float64Ar
 function plateBox(kind, dist) {
   let sc;
   if (kind === N_PLATE) { sc = clamp(1.12 - dist / 70, 0.66, 1.12) * (dist < 4 ? Math.min(1.3, 4 / Math.max(2, dist)) : 1); PL[1] = 18.4 * sc + 2; }
-  else { sc = 1.18 * (dist < 5 ? Math.min(1.45, 5 / Math.max(1.5, dist)) : dist > 40 ? 40 / dist : 1); PL[1] = 24.4 * sc + 2; }
+  else { sc = markScale(dist); PL[1] = 24.4 * sc + 2; }
   PL[0] = 69 * sc;
 }
 /** Where a number for this target hangs -> anchor kind (0 = unknown target). */

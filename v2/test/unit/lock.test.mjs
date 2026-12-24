@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { Lock, headPoint, rayOf, distOf } from '../../src/render/lock.js';
 import { G } from '../../src/core/state.js';
 import { View } from '../../src/core/view.js';
+import { WEAPONS, REACH } from '../../src/core/const.js';
 
 const W = 844, H = 390, FOV = 60, F = 1 / Math.tan((FOV / 2) * Math.PI / 180), P0 = F / (W / H), PX_TAN = 0.5 * H * F;
 const near = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, `${msg || ''} ${a} vs ${b} (±${tol})`);
@@ -58,7 +59,9 @@ test('a stage point becomes the direction that projects back onto it', () => {
 test('distance: from the height of the box, kept within what GPS cannot tell', () => {
   near(distOf(200, PX_TAN), 1.7 * PX_TAN / 200, 1e-9, 'no GPS: a standing person 200 px tall');
   assert.equal(distOf(2000, PX_TAN), 1.5, 'never nearer than 1.5 m');
-  assert.equal(distOf(2, PX_TAN), 40, 'never further than 40 m');
+  assert.equal(REACH, Math.max(...Object.values(WEAPONS).map((w) => w.range)), 'the longest range a weapon has');
+  assert.equal(distOf(0.5, PX_TAN), REACH, 'never further than a weapon reaches');
+  for (const d of [1.5, 3, 10, 30, 60, 100, 150]) near(distOf(1.7 * PX_TAN / d, PX_TAN), d, 1e-9, 'a standing person ' + d + ' m away is placed at ' + d + ' m');
   assert.equal(distOf(200, PX_TAN, 30, 8), 22, 'GPS says 30 m ± 8: the camera may pull it in to 22 m, no further');
   assert.equal(distOf(60, PX_TAN, 3, 2), 5, 'GPS says 3 m ± 2: a small box (someone crouching) may push it out to 5 m');
   near(distOf(200, PX_TAN, 4, 10), 1.7 * PX_TAN / 200, 1e-9, 'inside the slack the camera decides');
@@ -105,6 +108,16 @@ test('GPS decides the distance when it is good enough; no GPS at all still works
   near(Lock.dist, 1.7 * PX_TAN / 200, 1e-6);
   const o = [0, 0, 0];
   assert.ok(Lock.anchor('b', 0, 2.15, 0, false, o) > 0.99); assert.deepEqual(o, [Lock.x, Lock.y, Lock.z], 'someone without a position is placed by the lock alone');
+});
+
+test('a friend 60 or 100 m away is locked where they are, with their true distance on the plate', () => {
+  for (const d of [60, 100]) {
+    const R = world({ acc: 8, fix: { acc: 6 }, at: [0, -d] }), h = 1.7 * PX_TAN / d;
+    G.pose.box = { x: W / 2 - h * 0.15, y: H / 2 - h / 2, w: h * 0.3, h, score: 0.6 };
+    run(0.5);
+    near(Lock.dist, d, 0.1, d + ' m'); assert.ok(Lock.k > 0.99);
+    const s = project(R.camera, Lock.x, Lock.y, Lock.z); near(s.x, W / 2, 0.01); near(s.y, H / 2 - h * 0.55, 0.01, 'just over their head');
+  }
 });
 
 test('the lock lets go: nobody in the sights, another target, a drone, out of play', () => {

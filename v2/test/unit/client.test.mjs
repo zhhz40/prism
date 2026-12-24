@@ -363,6 +363,47 @@ test('resolveVictim: camera rules, hit modes, point blank, missing fixes', () =>
   assert.equal(resolveVictim(Q({ mode: 'both', seen: true, heading: 180, foes: [F('c', 13, 0), other] })), null, '13 m is not point blank');
 });
 
+test('resolveVictim: how large the person in the sights is says which of two friends on one line they are', () => {
+  const close = F('close', 1, -4), away = F('away', 4, -95), q = { mode: 'both', seen: true, range: 110, foes: [close, away] };
+  assert.equal(resolveVictim(Q({ ...q })).id, 'close', 'size not known: the nearer one, as ever');
+  assert.equal(resolveVictim(Q({ ...q, size: 80 })).id, 'away', 'a person as small as eighty metres makes them is not the one beside me');
+  assert.equal(resolveVictim(Q({ ...q, size: 3 })).id, 'close'); assert.equal(resolveVictim(Q({ ...q, size: 14 })).id, 'close', 'GPS cannot tell four metres from fourteen');
+  assert.equal(resolveVictim(Q({ ...q, foes: [close], size: 80 })).id, 'close', 'with one opponent size changes nothing');
+  assert.equal(resolveVictim(Q({ ...q, mode: 'gps', size: 80 })).id, 'close', 'gps mode never asks the camera');
+});
+
+test('resolveVictim: somebody who is no opponent stands in the sights: nobody off to the side is tagged for them', () => {
+  // a passer-by or a team-mate five metres away; the opponents are beside and behind me
+  for (const off of [25, 30, 40, 44]) for (const cone of [1, 0.6]) for (const size of [0, 5.5]) {
+    const side = F('side', 50 * Math.sin(off * U.DEG), -50 * Math.cos(off * U.DEG)), back = F('back', 0, 30);
+    assert.equal(resolveVictim(Q({ mode: 'both', seen: true, range: 110, cone, size, foes: [side, back] })), null, off + ' degrees beside them, cone ' + cone);
+  }
+});
+
+test('resolveVictim: a friend who shows only head and shoulders is meant, not the one far behind', () => {
+  // half a metre of a person looks like a whole one 3.4 times as far away
+  const pair = (d1, d2, off) => [F('peek', 0, -d1, { acc: 5 }), F('far', d2 * Math.sin(off * U.DEG), -d2 * Math.cos(off * U.DEG), { acc: 5 })], me = { x: 0, z: 0, acc: 5 };
+  for (const [d1, d2, off] of [[15, 60, 3], [20, 70, 3], [20, 70, 5], [30, 100, 5]]) for (const cone of [1, 0.6])
+    assert.equal(resolveVictim(Q({ mode: 'both', seen: true, range: 110, cone, me, foes: pair(d1, d2, off), size: 3.4 * d1, part: 1 })).id, 'peek', `${d1} m and ${d2} m, ${off} degrees beside`);
+  // phones at their best, and hardly more than a head to see
+  const best = (d1, d2, off) => pair(d1, d2, off).map((o) => ({ ...o, acc: 3 }));
+  assert.equal(resolveVictim(Q({ mode: 'both', seen: true, range: 110, me: { x: 0, z: 0, acc: 3 }, foes: best(14, 60, 3), size: 66, part: 1 })).id, 'peek');
+  assert.equal(resolveVictim(Q({ mode: 'both', seen: true, range: 110, me, foes: pair(20, 60, 3), size: 94, part: 1 })).id, 'peek');
+  assert.equal(resolveVictim(Q({ mode: 'both', seen: true, range: 110, me: { x: 0, z: 0, acc: 3 }, foes: best(14, 60, 3), size: 85, part: 2 })).id, 'peek', 'only the head over a sofa');
+  assert.equal(resolveVictim(Q({ mode: 'both', seen: true, range: 110, me: { x: 0, z: 0, acc: 3 }, foes: best(20, 60, 3), size: 60, part: 0 })).id, 'far', 'all of somebody, as small as sixty metres make them: not the one at twenty');
+  assert.equal(resolveVictim(Q({ mode: 'both', seen: true, range: 160, me, foes: pair(10, 100, 1), size: 100 })).id, 'far', 'ten times too small: that is the far one');
+  // nobody looks larger than they are
+  assert.equal(resolveVictim(Q({ mode: 'both', seen: true, range: 160, me, foes: [F('near', 3, -20, { acc: 5 }), F('far', 0, -100, { acc: 5 })], size: 20 })).id, 'near');
+});
+
+test('resolveVictim: a walker far behind the wall is not the friend who stands behind it', () => {
+  // two opponents, neither in the picture: one eight metres away, one seventy metres away and well to the side
+  const me = { x: 0, z: 0, acc: 5 }, at = (off) => F('side', 70 * Math.sin(off * U.DEG), -70 * Math.cos(off * U.DEG), { acc: 5 }), wall = F('wall', 0, -8, { acc: 5 });
+  for (const size of [60, 80, 100]) for (const off of [35, 90, 180]) for (const cone of [1, 0.6]) assert.equal(resolveVictim(Q({ mode: 'both', seen: true, range: 110, cone, me, foes: [wall, at(off)], size, part: 0 })), null, `a walker who looks ${size} m away`);
+  assert.equal(resolveVictim(Q({ mode: 'both', seen: true, range: 110, me, foes: [wall, at(35)], size: 9, part: 0 })).id, 'wall', 'somebody of the right size is them');
+  assert.equal(resolveVictim(Q({ mode: 'cam', seen: true, range: 110, me, foes: [wall, at(35)], size: 80, part: 0 })).id, 'wall', 'camera only never asks GPS');
+});
+
 test('matchOutcome and matchXp follow the XP table', () => {
   const row = { id: 'me', team: 1, k: 7, a: 3, heads: 2, d: 4 };
   assert.equal(matchOutcome({ mode: 'ffa', winner: { team: 0, id: 'me', draw: false } }, 'me', 0), 'win');

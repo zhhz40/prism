@@ -1422,14 +1422,16 @@ const SC = {
     s.check('the HUD names what was taken and what it does', !!want && aft.bannerOn && (aft.banner || '').toLowerCase().includes(K.PERKS[want].name.toLowerCase()) && (aft.banner || '').includes(K.PERKS[want].text), aft.banner);
     s.check('its chip appears in #hudPerks', !!want && aft.chip && (aft.chipText || '').toLowerCase().includes(K.PERKS[want].name.toLowerCase()) && aft.others === 0 && aft.perks[want] === 1, [aft.chipText, aft.perks, aft.others]);
     await s.shot(page, 'taken');
+    // the armor is there for an instant only: the first bot of the wave may have hit it before a busy machine gets round to looking
+    await page.evaluate(() => { const pt = window.__pt, t = window.__t; t.arm = null; const every = setInterval(() => { const h = pt.mods.Host.H.players.get(pt.G.meId); if (h && h.armor > (t.arm ? t.arm.armor : 0)) t.arm = { armor: h.armor, hostShield: h.shield }; if (t.waves.some((q) => q.n === 7)) clearInterval(every); }, 8); });
     const next = await until(page, () => window.__t.waves.some((q) => q.n === 6), null, 10000);
     const gap = await page.evaluate(() => { const w = window.__t.waves.find((q) => q.n === 6), t = window.__t.perks.find((q) => q.op === 'take'); return w && t ? w.t - t.t : -1; });
     s.check('the next wave starts about 3 s later', next && Math.abs(gap - 3) < 0.6, +gap.toFixed(2));
     // ---- the effect is real
     if (want === 'plating') {
       await sleep(500);
-      const pl = await page.evaluate(() => { const pt = window.__pt, h = pt.mods.Host.H.players.get(pt.G.meId); return { armor: h.armor, hostShield: h.shield, shield: pt.G.self.shield, hud: window.__t.text('#hudShieldN') }; });
-      s.check('Plating is real: +30 armor as the next wave starts', before.armor === 0 && pl.armor === K.PERKS.plating.armor && pl.hostShield >= pl.armor && pl.shield >= pl.armor, [before.armor, before.shield, pl]);
+      const pl = await page.evaluate(() => { const pt = window.__pt, h = pt.mods.Host.H.players.get(pt.G.meId); return { ...(window.__t.arm || { armor: 0, hostShield: 0 }), now: h.armor, shield: pt.G.self.shield, hud: window.__t.text('#hudShieldN') }; });
+      s.check('Plating is real: +30 armor as the next wave starts', before.armor === 0 && pl.armor === K.PERKS.plating.armor && pl.hostShield >= pl.armor && pl.shield >= Math.floor(pl.now) - 5 && pl.shield > 0, [before.armor, before.shield, pl]);
       s.notes.push('plating: ' + JSON.stringify(pl));
     } else if (want === 'overclock') {
       const oc = await page.evaluate(async () => {

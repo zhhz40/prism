@@ -561,6 +561,20 @@ async function behaviour(browser, url, w, h) {
   }));
   check(g, 'pro: radar and compass redraw at 30 Hz at most', r.frames > 20 && r.radar >= 8 && r.radar <= 32 && r.comp <= 32 && r.comp >= 8, JSON.stringify(r));
   check(g, 'pro: radar is painted (disc, foes that fired show red)', r.lit > 0.6 && r.red > 4, JSON.stringify(r));
+  // the real world: two who fire, 45 m north and 90 m east - the radar makes room for both, in proportion (SPEC 11.2.1)
+  await step(page, 'play+pro+ar');
+  r = await ev(() => new Promise((res) => {
+    const D = window.__demo, G = D.G, cv = document.querySelector('#hudRadar canvas'), at = [[0, -45], [90, 0]]; G.self.x = 0; G.self.z = 0; G.self.yaw = 0; let k = 0;
+    G.players.forEach((p) => { if (p.isMe) return; const q = p.foe && k < 2 ? at[k++] : null; if (!q) { p.alive = false; return; } p.x = p.rx = q[0]; p.z = p.rz = q[1]; p.acc = 3; p.keep = 1; });
+    const t = performance.now(), tick = () => { G.self.yaw = 0; G.players.forEach((p) => { if (p.keep) p.lastShot = G.now; }); if (performance.now() - t < 1500) { requestAnimationFrame(tick); return; }
+      const c = cv.width / 2, px = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data, n = [0, 0], e = [0, 0];
+      for (let y = 0; y < cv.height; y++) for (let x = 0; x < cv.width; x++) { const i = (y * cv.width + x) * 4; if (px[i] > 200 && px[i + 1] < 110 && px[i + 2] < 110) { const dx = (x - c) / c, dy = (c - y) / c;            // a turret stands near the middle
+        if (Math.abs(dx) < 0.12 && dy > 0.1) { n[0]++; n[1] += dy; } else if (Math.abs(dy) < 0.12 && dx > 0.3) { e[0]++; e[1] += dx; } } }
+      res({ north: n[1] / n[0], east: e[1] / e[0] }); };
+    requestAnimationFrame(tick);
+  }));
+  check(g, 'radar in the real world: somebody 90 m away is on it, twice as far out as somebody 45 m away', r.east > 0.7 && r.east < 0.95 && Math.abs(r.north / r.east - 0.5) < 0.08, JSON.stringify(r));
+  await page.screenshot({ path: path.join(ROOT, 'shots', 'hud-radar-far.png') });
   // ---------------- feel round (SPEC 13.5)
   const D = (fn, arg) => ev(fn, arg), cls = () => ev(() => document.getElementById('hud').className);
   const has = (c, name) => new RegExp('\\b' + name + '\\b').test(c);
