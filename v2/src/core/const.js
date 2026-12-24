@@ -4,6 +4,21 @@ export const NET_PREFIX = 'prismtag-v2-';
 /** The public home of the game. Shown (with a QR code) wherever the camera or online play cannot work. */
 export const PLAY_URL = 'https://zhhz40.github.io/prism/';
 export const TICK_HZ = 15;            // host simulation + snapshot rate
+/** The line between the phones (SPEC 6.1.1 - 6.1.3). Bytes, snapshots (n) and seconds. */
+export const NET = {
+  packet: 1100,         // the most text in one packet: more would travel as two, and be lost twice as often
+  channel: 10,          // id of the fast channel, the same at both ends (the library's own channel has 0 or 1)
+  fastFull: 2400,       // bytes still unsent on the fast channel after which the next frame is left out
+  sureFull: 4096,       // ... on the sure one, after which a snapshot or a pose is not put there as well
+  keep: 48,             // n: snapshots both sides remember to build the next one on
+  fullEvery: 75,        // n: a whole one this often, when it fits into a packet
+  copiesDown: 4, copiesUp: 8,     // times an unconfirmed message rides along on the fast lane, from the host / from a guest
+  quiet: 0.8,           // s without anything on the fast lane until it counts as shut
+  clockWindow: 2, clockJump: 3, clockLate: 0.4,   // s: how long the quickest message counts as "on time" / a phone this far behind has slept / so has one when five in a row are this late
+  delayMin: 0.03, delayMax: 0.35, // s: people are drawn at least / at most this far behind the quickest news of them
+  carry: 0.25,          // s: how long a gap is bridged with their last movement
+  lookBack: 0.8,        // s: the oldest picture a hit is judged by; what is older counts as this old
+};
 
 // Body metrics (metres). A standing player is a cylinder (feet at y=0) plus a head sphere.
 export const EYE = 1.62;

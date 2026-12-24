@@ -1,5 +1,5 @@
 // E2E for src/net/net.js in headless Chromium against demo/net.demo.js (the real Net, wired like main.js).
-//   node test/e2e/net.cjs [--only online,errors,reconnect,local]
+//   node test/e2e/net.cjs [--only online,lanes,errors,reconnect,local]
 // Online play runs the real PeerJS library and real WebRTC data channels between separate browser contexts. Only the
 // signalling broker (wss://0.peerjs.com) is played by this script, and the three CDN copies of PeerJS come from
 // ./vendor. The browser is sealed (every request that is not loopback or answered here dies at a dead proxy), so
@@ -181,6 +181,72 @@ async function online(browser, srv) {
   check('a code whose host is gone gives "No match"', same(await call(C, 'join', code), { ok: false, error: TEXT.none }));
 }
 
+/** The two lanes on real data channels (SPEC 6.1.1): the fast one opens at both ends beside PeerJS's own, carries the
+ *  snapshots and the poses, and when it is closed, was never there or the other end is an older version, nobody misses anything. */
+async function lanes(browser, srv) {
+  group = 'lanes';
+  const broker = makeBroker();
+  const H = await open(browser, srv, broker, { name: 'host', wrapPeer: true }), A = await open(browser, srv, broker, { name: 'ann', wrapPeer: true });
+  const B = await open(browser, srv, broker, { name: 'bob', wrapPeer: true }), C = await open(browser, srv, broker, { name: 'cat', wrapPeer: true });
+  await B.page.evaluate(() => { RTCPeerConnection.prototype.createDataChannel = ((was) => function (label, o) { if (label === 'fast') throw new TypeError('not here'); return was.call(this, label, o); })(RTCPeerConnection.prototype.createDataChannel); });      // a browser that cannot
+  await C.page.evaluate(() => {                                    // an older version of the game: '#f1' means nothing to it
+    const old = window.Peer; window.Peer = class extends old { connect(...a) { const c = super.connect(...a), send = c.send.bind(c), on = c.on.bind(c); c.send = (d, x) => { if (d !== '#f1') send(d, x); }; c.on = (k, fn) => on(k, k === 'data' ? (d) => { if (d !== '#f1') fn(d); } : fn); return c; } };
+  });
+  const code = (await call(H, 'host')).v, joined = [];
+  for (const rig of [A, B, C]) joined.push(await call(rig, 'join', code));
+  check('all three join', joined.every((j) => j.ok), joined);
+  const [a, b, c] = [(await state(A)).id, (await state(B)).id, (await state(C)).id];
+  /** The host sends n snapshots of eight people, one every 1/15 s, and an event with every fifth; the guests answer with poses and shots. */
+  const play = async (from, n) => {
+    const run = (rig, fn) => rig.page.evaluate(fn, [from, n, [a, b, c]]);
+    // was the fast lane heard at any time? noted while the messages flow: 0.8 s after the last one it counts as shut
+    await Promise.all([run(H, async ([from, n, ids]) => {
+      const net = window.__lab.net(), heard = window.__heard = window.__heard || {};
+      for (let k = from; k < from + n; k++) {
+        const players = []; for (let i = 0; i < 8; i++) players.push({ id: 'p' + i, name: 'Player ' + i, team: 0, bot: 0, skin: 'stock', beam: 'stock', mk: 1, w: 'pulse', x: Math.round(100 * Math.sin(k / 9 + i) * 8) / 100 + 0, z: i + k / 100, yaw: (k * 3 + i * 45) % 360, pitch: 0, ads: false, hp: 100, alive: true, guard: false, shield: 0, over: false, energy: 3, k: 0, d: 0, a: 0, score: k, streak: 0, lives: 0, away: false, acc: 4, at: 1000 + k * 67 });
+        const ev = k % 5 === 0; net.toAll({ t: 'snap', at: 1000 + k * 67, left: 200, players, ents: { turrets: [], drops: [], zone: null, wave: null }, score: { 1: 0, 2: 0 } }, ev);
+        if (ev) net.toAll({ t: 'ev', e: [{ k: 'say', line: 'n' + k, to: null }] });
+        await new Promise((r) => setTimeout(r, 1000 / 15)); for (const id of ids) heard[id] = heard[id] || net.line(id).fast;
+      }
+    }), ...[A, B, C].map((rig) => run(rig, async ([from, n]) => {
+      const net = window.__lab.net(), heard = window.__heard = window.__heard || {};
+      for (let k = from; k < from + n; k++) { net.send({ t: 'in', x: k / 10, z: 0, yaw: 0, pitch: 0, w: 'pulse', ads: false, fix: true, acc: 0, seen: null }); if (k % 7 === 0) net.send({ t: 'fire', w: 'pulse', yaw: k, pitch: 0, hits: [] }); await new Promise((r) => setTimeout(r, 1000 / 15)); heard[net.id] = heard[net.id] || net.line().fast; }
+    }))]);
+    await sleep(400);
+  };
+  const line = (rig, id) => rig.page.evaluate((id) => { const net = window.__lab.net(); return { ...net.line(id), heard: window.__heard[id || net.id] }; }, id);
+  /** Messages per data channel at this end, from the browser itself. */
+  const counts = (rig) => rig.page.evaluate(async () => { const out = {}; for (const c of [].concat(...Object.values(window.__peers[0].connections))) (await c.peerConnection.getStats()).forEach((r) => { if (r.type === 'data-channel') { const o = out[r.label === 'fast' ? 'fast' : 'own'] = out[r.label === 'fast' ? 'fast' : 'own'] || { sent: 0, got: 0, bytes: 0 }; o.sent += r.messagesSent; o.got += r.messagesReceived; o.bytes += r.bytesReceived; } }); return out; });
+  await play(1, 30);
+  const [la, ha, lb, hb, lc, hc] = [await line(A), await line(H, a), await line(B), await line(H, b), await line(C), await line(H, c)];
+  check('the fast lane is in use at both ends', la.on && la.heard && ha.on && ha.heard, { la, ha });
+  check('a browser that cannot open it knows the lanes and stays on the sure one', lb.on && !lb.fast && !lb.heard && hb.on && !hb.fast && !hb.heard, { lb, hb });
+  check('an older version of the game is spoken to as ever', !lc.on && !hc.on, { lc, hc });
+  const made = await A.page.evaluate(() => { const c = [].concat(...Object.values(window.__peers[0].connections)).find((q) => q.open)._fast; return [c.readyState, c.ordered, c.maxRetransmits, c.negotiated, c.id]; });
+  check('the channel: open, unordered, nothing sent twice, agreed on beforehand', same(made, ['open', false, 0, true, 10]), made);
+  const before = await counts(A);
+  await play(31, 60);
+  const after = await counts(A), snaps = (s) => of(s, 'client').filter((m) => m.t === 'snap').map((m) => m.players[0].score), says = (s) => of(s, 'client').filter((m) => m.t === 'ev').map((m) => +m.e[0].line.slice(1));
+  const got = { fast: after.fast.got - before.fast.got, own: after.own.got - before.own.got, bytes: (after.fast.bytes + after.own.bytes - before.fast.bytes - before.own.bytes) / 60 };
+  check('the snapshots come by the fast channel, only events and pings by the other', got.fast >= 55 && got.own < 25, got);
+  console.log(`  snapshots of eight over the real channel: ${got.bytes.toFixed(0)} bytes each, everything included`);
+  check('a snapshot takes far less than the 2 KB it did', got.bytes < 700, got);
+  const all = Array.from({ length: 90 }, (_, i) => i + 1), fives = all.filter((k) => k % 5 === 0);
+  let [as, bs, cs, hs] = [await state(A), await state(B), await state(C), await state(H)];
+  for (const [name, s] of [['fast', as], ['sure', bs], ['old', cs]]) {
+    const k = snaps(s); check(`${name}: at least 88 of 90 snapshots, in order, and all events once`, k.length >= 88 && k.every((v, i) => !i || v > k[i - 1]) && same(says(s), fives), { n: k.length, says: says(s) });
+    const m = of(s, 'client').filter((q) => q.t === 'snap').pop(); check(`${name}: a snapshot is the message the host sent`, !!m && m.players.length === 8 && m.players[7].name === 'Player 7' && m.at === 1000 + 67 * m.players[0].score && m.ents.zone === null && Object.keys(m.players[0]).length === 28, m);
+  }
+  for (const id of [a, b, c]) { const yaws = of(hs, 'host').filter((m) => m[0] === id && m[1].t === 'fire').map((m) => m[1].yaw), poses = of(hs, 'host').filter((m) => m[0] === id && m[1].t === 'in').length; check('every shot of a guest once, in order, and its poses', same(yaws, all.filter((k) => k % 7 === 0)) && poses >= 86, { id, yaws, poses }); }
+
+  const mid = play(91, 45); await sleep(1000);                    // and now the fast channel is closed while it is in use
+  await H.page.evaluate(() => { for (const c of [].concat(...Object.values(window.__peers[0].connections))) if (c._fast) c._fast.close(); });
+  await mid; as = await state(A); hs = await state(H);
+  const k = snaps(as).filter((v) => v > 90);
+  check('closed in the middle: hardly a snapshot is missing, no event is', k.length >= 41 && k.every((v, i) => !i || v > k[i - 1]) && same(says(as), Array.from({ length: 27 }, (_, i) => (i + 1) * 5)), { n: k.length, says: says(as) });
+  check('no reconnecting, nobody thrown out', same(of(as, 'status'), [['connecting'], ['open']]) && !(await line(A)).fast && of(hs, 'peer').every((p) => p[1] === 'open'), of(as, 'status'));
+}
+
 async function errors(browser, srv) {
   group = 'errors';
   const broker = makeBroker();
@@ -311,7 +377,10 @@ async function reconnect(browser, srv) {
   await call(H, 'toAll', { t: 'lobby', after: 'kick' });
   as = await waitState(A, (s) => of(s, 'client').some((m) => m.after === 'kick'));
   check('and the old guest never noticed', of(as, 'client').some((m) => m.after === 'kick') && of(as, 'status').length === 6, of(as, 'status'));
+  const did = (await state(D)).id;
   await call(D, 'close');
+  hs = await waitState(H, (s) => of(s, 'peer').some((p) => same(p, [did, 'close'])));       // or his "close" is counted as the other guest's below
+  check('the guest that left after the kick is reported, and only that one', same(of(hs, 'peer').slice(-2), [[did, 'open'], [did, 'close']]), of(hs, 'peer'));
 
   const peersBefore = of(await state(H), 'peer').length, statusBefore = of(await state(A), 'status').length;
   const frozen = H.page.evaluate(() => window.__lab.freeze(6500));   // the host tab stalls for 6.5 s
@@ -391,7 +460,7 @@ async function local(browser, srv) {
 (async () => {
   await buildPage('demo/net.demo.js', path.join(ROOT, '.tmp', 'net.html'));
   const srv = await startServer(0), browser = await launchSealed();
-  const groups = { online, errors, reconnect, local };
+  const groups = { online, lanes, errors, reconnect, local };
   try {
     for (const [name, run] of Object.entries(groups)) {
       if (only && !only.includes(name)) continue;

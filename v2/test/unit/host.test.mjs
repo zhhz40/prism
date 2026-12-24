@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { Host } from '../../src/host/host.js';
-import { VERSION, TICK_HZ, RULES, WEAPONS, GADGETS, MODES, DROPS, LINES, STREAKS, EYE, HEAD_Y, MOVE_R, BOOSTS, MARKS, gunAt,
+import { VERSION, TICK_HZ, NET, RULES, WEAPONS, GADGETS, MODES, DROPS, LINES, STREAKS, EYE, HEAD_Y, MOVE_R, BOOSTS, MARKS, gunAt,
   BOSS_EVERY, BOSSES, bossOf, PERKS, PERK_IDS, PICK_S, SPACES, WEAPON_IDS, GUN_IDS, CHANCE, WAVE_HP, SHIELD_PEN, zoneMul, botDmg, botHead, BLADE, BODY_R, ZONES } from '../../src/core/const.js';
 import * as Arena from '../../src/core/arena.js';
 import * as U from '../../src/core/util.js';
@@ -11,14 +11,14 @@ import * as U from '../../src/core/util.js';
 const STEP = 1 / TICK_HZ, H = Host.H;
 const near = (a, b, eps = 0.011) => Math.abs(a - b) <= eps;
 const SNAP_FIELDS = ['id', 'name', 'team', 'bot', 'skin', 'beam', 'mk', 'w', 'x', 'z', 'yaw', 'pitch', 'ads', 'hp', 'alive', 'guard', 'shield', 'over', 'energy',
-  'k', 'd', 'a', 'score', 'streak', 'lives', 'away', 'acc'];
+  'k', 'd', 'a', 'score', 'streak', 'lives', 'away', 'acc', 'at'];
 /** SPEC 13.3 / 13.4: only a boss carries boss, only a record whose full health is not RULES.hp carries hpMax, only an upgrade target carries perk. */
 const SNAP_MAY = ['boss', 'hpMax', 'perk'];
 const WAVE_FIELDS = ['n', 'left', 'next', 'boss', 'perks', 'pick', 'chance'];
 
 // SPEC section 7, checked on every message the host sends in every test below.
 const MSG = { welcome: ['id', 'ver', 'set', 'phase'], kick: ['why'], hostbye: [], lobby: ['set', 'players', 'canStart', 'why'],
-  phase: ['phase', 'n', 'set', 'countdown', 'origin'], snap: ['left', 'players', 'ents', 'score'], ev: ['e'], end: ['n', 'result'] };
+  phase: ['phase', 'n', 'set', 'countdown', 'origin'], snap: ['at', 'left', 'players', 'ents', 'score'], ev: ['e'], end: ['n', 'result'] };
 /** Fields a message may carry on top: phase.boosts is only in the copy for a player whose boost receipt the host holds. */
 const MSG_MAY = { phase: ['boosts'] };
 const EV = {
@@ -50,7 +50,7 @@ function wire(m) {
   seen.msg.add(m.t);
   if (m.set) { const { free, ...rest } = m.set; sameKeys(rest, SET_FIELDS, 'set fields'); assert.ok(free === undefined || free === true, 'the range for trying things says so'); }
   if (m.t === 'snap') {
-    dec(m.left, 1, 'left');
+    dec(m.left, 1, 'left'); assert.ok(Number.isInteger(m.at) && m.players.every((p) => Number.isInteger(p.at) && p.at <= m.at + 67), 'the time of the match and of every pose in whole ms');
     for (const p of m.players) { sameKeys(Object.fromEntries(Object.entries(p).filter(([k]) => !SNAP_MAY.includes(k))), SNAP_FIELDS, 'snapshot player fields'); assert.ok([1, 2, 3].includes(p.mk) && typeof p.beam === 'string', 'a mark and a beam'); dec(p.x, 2, 'x'); dec(p.z, 2, 'z'); dec(p.yaw, 1, 'yaw'); dec(p.pitch, 1, 'pitch'); assert.ok(Number.isInteger(p.hp) && p.hp >= 0 && Number.isInteger(p.shield) && Number.isInteger(p.energy), 'whole numbers in a snapshot');
       if ('boss' in p) assert.ok(bossOf(p.boss) && p.bot === 3 && p.hpMax > RULES.hp && p.name === bossOf(p.boss).name.toUpperCase(), 'a boss: a known id, an Elite, its own health and name');
       if ('perk' in p) assert.ok(PERK_IDS.includes(p.perk) && p.bot === 1 && p.hpMax === 1 && p.hp <= 1 && p.name === PERKS[p.perk].name.toUpperCase(), 'an upgrade target');
@@ -566,7 +566,7 @@ test('every tick sends exactly one snap; ev only when something happened; player
   assert.equal(T.msgs('snap').length, 30);
   assert.equal(T.msgs('ev').length, 0, 'quiet ticks send no ev');
   const s = T.last('snap');
-  assert.deepEqual(Object.keys(s).sort(), ['ents', 'left', 'players', 'score', 't']);
+  assert.deepEqual(Object.keys(s).sort(), ['at', 'ents', 'left', 'players', 'score', 't']);
   assert.deepEqual(Object.keys(s.players[0]), SNAP_FIELDS);
   assert.deepEqual(s.score, { 1: 0, 2: 0 });
   assert.deepEqual(s.ents, { turrets: [], drops: [], zone: null, wave: null });
@@ -836,6 +836,176 @@ test('fire rate: a token bucket per weapon lets a short bunch through, then hold
   T.fire('host', 'g1', { w: 'scatter', n: 1 });
   T.tick();
   assert.equal(T.ev('shot').length, 1, 'one gap later');
+});
+
+// ---------- what the shooter saw counts, on a slow line too (SPEC 6.1.2) ----------
+/** A message that left the other phone `ago` seconds before now (net/lane.js says so on the message, not in it). */
+const sentAgo = (T, m, ago) => Object.defineProperty(m, 'when', { value: T.clock - ago });
+const nowMs = () => Math.round(H.now * 1000);
+/** g1 walks over a slow line: the pose of `ago` seconds ago comes in now, once a tick, path(match time) -> [x, z]. */
+function strolls(T, path, ago, secs) {
+  for (let i = 0; i < Math.round(secs * TICK_HZ); i++) { const [x, z] = path(H.now - ago); Host.onMessage('g1', sentAgo(T, { t: 'in', x, z, yaw: 0, pitch: 0 }, ago)); T.clock += STEP; Host.update(T.clock); }
+}
+const claim = (T, o = {}) => ({ t: 'fire', w: 'pulse', yaw: o.yaw || 0, pitch: 0, hits: [{ id: 'g1', zone: 'body', dist: o.dist === undefined ? 20 : o.dist, ...(o.at === undefined ? {} : { at: o.at }) }] });
+
+test('every pose in a snapshot carries the time it was true, not the time it came in', () => {
+  const T = duel(); T.put('host', 0, 0); T.put('g1', 0, -20);
+  strolls(T, () => [0, -20], 0.12, 1);
+  const s = T.last('snap'), g = s.players.find((p) => p.id === 'g1');
+  assert.equal(s.at, nowMs()); assert.ok(near(s.at - g.at, 120 + 1000 * STEP, 3), 'sent 0.12 s before a tick that ended one step later: ' + (s.at - g.at));
+  T.tick(); assert.ok(T.last('snap').at - T.last('snap').players.find((p) => p.id === 'g1').at <= 1000 * STEP + 3, 'a pose without a word about it (an older version): the moment it came in');
+});
+
+wallTest('a hit counts where the shooter saw the target, even when it has got behind something since', () => {
+  const T = duel(); T.put('host', 0, 5); T.p('g1').hp = 1e6;
+  const t0 = H.now + 0.5, path = (t) => [U.clamp(-14 + 6 * (t - t0), -14, -7), -9];        // from the open into the shadow of the wall within a second
+  T.put('g1', -14, -9); strolls(T, path, 0.1, 1.65);
+  const at = (ago) => nowMs() - Math.round(ago * 1000), then = (ago) => { const [x, z] = path(H.now - ago); return { at: at(ago), yaw: U.bearing(0, 5, x, z), dist: U.dist2(0, 5, x, z) }; };
+  const lands = (o) => { T.clear(); T.p('host').tok = {}; T.p('host').tokAt = {}; Host.onMessage('host', claim(T, o)); T.tick(); return T.ev('dmg').length; };
+  assert.equal(lands(then(0)), 0, 'where they are now nobody can see them');
+  strolls(T, path, 0.1, 0.05);
+  const seen = then(0.75); assert.equal(WALLED.canSee('sim', 0, 5, path(H.now - 0.75)[0], -9), true, 'three quarters of a second ago they stood in the open');
+  assert.equal(lands(seen), 1, 'and that is what the shooter had on the screen');
+  assert.equal(T.ev('shot').length, 1);
+  strolls(T, path, 0.1, 0.4);
+  assert.equal(lands({ ...seen }), 0, 'a second later the same claim is too old: whoever got away is safe');
+  assert.equal(lands({ ...then(0), at: nowMs() + 5000 }), 0, 'and a moment that has not been yet is now');
+});
+
+test('the shooter is taken where they fired from, and the marker sits where the target was seen', () => {
+  const T = duel(); T.put('host', 0, 0); T.put('g1', 0, -10); T.p('g1').hp = 1e6;
+  const t0 = H.now; strolls(T, (t) => [6 * (t - t0), -10], 0.1, 0.8);
+  T.clear(); const ago = 0.4, x = 6 * (H.now - ago - t0);
+  Host.onMessage('host', claim(T, { at: nowMs() - ago * 1000, yaw: U.bearing(0, 0, x, -10), dist: Math.hypot(x, 10) })); T.tick();
+  assert.ok(near(T.ev('shot')[0].hits[0].p[0], x, 0.15), `at ${x}: ${T.ev('shot')[0].hits[0].p}`);
+});
+
+test('nobody is hit for where they stood before they came back into the match', () => {
+  const T = duel(); T.put('host', 0, 0); T.put('g1', 0, -20); T.tag('host', 'g1'); T.tick(); assert.equal(T.p('g1').alive, false);
+  T.run(RULES.respawn + 0.1); const v = T.p('g1'); assert.equal(v.alive, true); v.guardUntil = 0;
+  T.clear(); T.p('host').tok = {}; T.p('host').tokAt = {}; Host.onMessage('host', claim(T, { at: Math.round(v.placedAt * 1000) - 60, yaw: U.bearing(0, 0, v.x, v.z), dist: U.dist2(0, 0, v.x, v.z) })); T.tick();
+  assert.equal(T.ev('shot').length, 1); assert.equal(T.ev('dmg').length, 0);
+});
+
+test('a shot older than the first pose after a spawn is judged at that first pose', () => {
+  const T = duel(); T.put('host', 0, 0); T.run(1); T.put('g1', 0, -20); T.p('g1').trail.length = 0;
+  Host.onMessage('g1', sentAgo(T, { t: 'in', x: 0, z: -20, yaw: 180, pitch: 0 }, 0.05)); assert.equal(T.p('g1').trail.length, 1);
+  T.clear(); Host.onMessage('g1', sentAgo(T, { t: 'fire', w: 'pulse', yaw: 180, pitch: 0, hits: [{ id: 'host', zone: 'body', dist: 20 }] }, 0.1)); T.tick();
+  assert.equal(T.ev('dmg').length, 1, 'the shot overtook a pose that was lost');
+});
+
+test('shots a bad line held up and brings in one go all count, because they say when they were fired', () => {
+  const T = duel(), gap = WEAPONS.pulse.gap; T.p('g1').hp = 1e6; T.run(1);
+  const n = Math.floor(0.7 / gap); assert.ok(n > 5);
+  for (let i = 0; i < n; i++) { const m = claim(T, { dist: U.dist2(T.p('host').x, T.p('host').z, T.p('g1').x, T.p('g1').z), yaw: U.bearing(T.p('host').x, T.p('host').z, T.p('g1').x, T.p('g1').z) }); Host.onMessage('host', sentAgo(T, m, 0.7 - i * gap)); }
+  T.tick(); assert.equal(T.ev('shot').length, n, 'the cadence was legal'); assert.equal(T.ev('dmg').reduce((a, e) => a + e.amt, 0) > 0, true);
+  T.clear(); for (let i = 0; i < 3 * n; i++) Host.onMessage('host', sentAgo(T, claim(T), 0.2 - i * 0.001)); T.tick();
+  assert.ok(T.ev('shot').length <= 5, 'many at one moment are still held to it: ' + T.ev('shot').length);
+});
+
+test('a shot fired before its shooter went down lands; one fired after, or longer ago than the limit when they are down, does not', () => {
+  const T = duel(); T.put('host', 0, 0); T.put('g1', 0, -20); T.run(0.5);
+  const aim = (by, to, ago) => { const a = T.p(by), v = T.p(to); return sentAgo(T, { t: 'fire', w: 'pulse', yaw: U.bearing(a.x, a.z, v.x, v.z), pitch: 0, hits: [{ id: to, zone: 'body', dist: U.dist2(a.x, a.z, v.x, v.z) }] }, ago); };
+  T.p('g1').hp = 1; T.fire('host', 'g1'); T.tick(2); assert.equal(T.p('g1').alive, false); T.clear();
+  Host.onMessage('g1', aim('g1', 'host', 0.3)); T.tick(); assert.equal(T.ev('dmg').length, 1, 'both pulled the trigger in time');
+  T.clear(); Host.onMessage('g1', aim('g1', 'host', 0.02)); T.tick(); assert.equal(T.ev('shot').length, 0, 'the dead do not shoot');
+  T.run(NET.lookBack + 0.4); T.p('g1').tok = {}; T.p('g1').tokAt = {}; T.clear(); Host.onMessage('g1', aim('g1', 'host', NET.lookBack + 0.9)); T.tick(); assert.equal(T.ev('shot').length, 0, 'fired in time, but whoever has been down for longer than the limit is out of it');
+});
+
+// ---------- nothing is void because the line is slow: what is older than the limit is judged at the limit ----------
+const rested = (T, id) => { T.p(id).tok = {}; T.p(id).tokAt = {}; };
+/** What g2 fires at g1 from where the host has them both: `ago` s on its way, at a picture `pic` s old (null: a real person in the camera). */
+function threeUp(set = {}) { const T = boot({ set: { mode: 'ffa', mins: 5, ...set } }); T.join('g1', 'Bo'); T.join('g2', 'Cy'); T.begin(); T.put('host', 0, 0); T.put('g1', 0, -20); T.put('g2', 20, 20); T.p('g1').hp = 1e6; return T; }
+const fireAt = (T, by, to, pic = null, x = null, z = null) => { const a = T.p(by), v = x === null ? T.p(to) : { x, z }; return { t: 'fire', w: 'pulse', yaw: U.bearing(a.x, a.z, v.x, v.z), pitch: 0, hits: [{ id: to, zone: 'body', dist: U.dist2(a.x, a.z, v.x, v.z), ...(pic === null ? {} : { at: Math.round((H.now - pic) * 1000) }) }] }; };
+
+test('a slow line does not make anybody untouchable: a picture older than the limit is judged at the limit', () => {
+  for (const pic of [0.7, NET.lookBack + 0.05, 1.2, 5]) {
+    const T = threeUp(); T.run(3); T.clear();
+    Host.onMessage('g2', sentAgo(T, fireAt(T, 'g2', 'g1', pic), 0.02)); T.tick();
+    assert.equal(T.ev('dmg').length, 1, `a picture ${pic} s old of somebody who has not moved since`);
+  }
+  // somebody on the move: judged where they were NET.lookBack ago, a little further on than they were drawn
+  const T = threeUp(); T.put('g1', -10, -20); const t0 = H.now, path = (t) => [-10 + 4 * (t - t0), -20]; strolls(T, path, 0.02, 2.5);
+  const [x, z] = path(H.now - 1.1); T.clear(); Host.onMessage('g2', sentAgo(T, fireAt(T, 'g2', 'g1', 1.1, x, z), 0.4)); const limit = path(H.now - NET.lookBack)[0]; T.tick();
+  assert.equal(T.ev('dmg').length, 1); assert.ok(near(T.ev('shot')[0].hits[0].p[0], limit, 0.15), `the marker sits at ${T.ev('shot')[0].hits[0].p[0]}, they were at ${limit} at the limit`);
+});
+
+test('a shot or a swing the line held up for longer than the limit still counts, at a real person in the camera too', () => {
+  for (const ago of [0.5, NET.lookBack + 0.1, 2]) {
+    const T = threeUp(); T.run(3); T.clear();
+    Host.onMessage('g2', sentAgo(T, fireAt(T, 'g2', 'g1'), ago)); T.tick();
+    assert.equal(T.ev('dmg').length, 1, `fired ${ago} s ago at a person the camera confirmed`);
+    T.put('g2', 0, -18.5); T.run(1); T.clear();
+    Host.onMessage('g2', sentAgo(T, { t: 'swing', heavy: false, yaw: 0, hits: [{ id: 'g1', zone: 'body', dist: 1.5 }] }, ago)); T.tick();
+    assert.equal(T.ev('dmg').length, 1, `a swing of ${ago} s ago`);
+  }
+  // held up for long is no licence: what comes in one go is still held to the cadence of about one second
+  const T = threeUp(); T.run(3); T.clear(); const gap = WEAPONS.pulse.gap;
+  for (let i = 0; i < 40; i++) Host.onMessage('g2', sentAgo(T, fireAt(T, 'g2', 'g1'), 0.02 + (40 - i) * gap)); T.tick();
+  assert.ok(T.ev('shot').length < 1.6 / gap && T.ev('shot').length > 0.7 / gap, `of 40 shots over ${(40 * gap).toFixed(1)} s that came in one go ${T.ev('shot').length} counted`);
+});
+
+test('whoever came back into the match since is not hit for their life before, however old the claim is', () => {
+  const T = threeUp(); T.tag('host', 'g1'); T.tick(); T.run(RULES.respawn + 0.1); const v = T.p('g1'); assert.equal(v.alive, true); v.guardUntil = 0;
+  T.run(NET.lookBack + 0.6); assert.ok(H.now - NET.lookBack > v.placedAt, 'they have been back for longer than the limit');
+  const old = H.now - v.placedAt + 0.05; v.guardUntil = 0;
+  for (const m of [sentAgo(T, fireAt(T, 'g2', 'g1', old), 0.02), sentAgo(T, fireAt(T, 'g2', 'g1'), old)]) { T.clear(); rested(T, 'g2'); Host.onMessage('g2', m); T.tick(); assert.equal(T.ev('shot').length, 1); assert.equal(T.ev('dmg').length, 0); }
+  T.clear(); rested(T, 'g2'); Host.onMessage('g2', sentAgo(T, fireAt(T, 'g2', 'g1', 0.1), 0.02)); T.tick(); assert.equal(T.ev('dmg').length, 1, 'their life now counts');
+});
+
+test('a pose that comes in between two steps of the match is stamped with its own moment, not with that of the step before', () => {
+  const T = threeUp(), at = () => T.last('snap').players.find((p) => p.id === 'g1').at;
+  for (const part of [0.2, 0.45, 0.7, 0.95]) {
+    const was = H.now + STEP * part; T.clear(); Host.onMessage('g1', Object.defineProperty({ t: 'in', x: 0, z: -20 + part, yaw: 0, pitch: 0 }, 'when', { value: T.clock + STEP * part })); T.tick();
+    assert.ok(Math.abs(at() - was * 1000) <= 1, `off by ${(at() - was * 1000).toFixed(0)} ms`);
+  }
+});
+
+test('a guest that says its poses are old does not become untouchable by it', () => {
+  const T = threeUp();
+  for (let i = 0; i < 45; i++) { Host.onMessage('g1', Object.defineProperty({ t: 'in', x: 0, z: -20 + i * 0.01, yaw: 0, pitch: 0 }, 'when', { value: -1e6 })); T.clock += STEP; Host.update(T.clock); }
+  const g = T.last('snap').players.find((p) => p.id === 'g1'); assert.ok(nowMs() - g.at <= NET.lookBack * 1000 + 70, `their pose is stamped ${nowMs() - g.at} ms ago`);
+  T.clear(); Host.onMessage('host', fireAt(T, 'host', 'g1', (nowMs() - g.at) / 1000 + 0.1)); T.tick(); assert.equal(T.ev('dmg').length, 1, 'and a claim on what others see of them counts');
+});
+
+// ---------- the length of a guest's line: msg.trip, there and back, measured by net/lane.js ----------
+/** A pose over a line of `ago` s each way, as the lane brings it: when = the moment the quickest news would have come in. */
+const poseBy = (T, id, x, z, ago) => Host.onMessage(id, Object.defineProperties({ t: 'in', x, z, yaw: 0, pitch: 0 }, { when: { value: T.clock }, trip: { value: 2 * ago } }));
+
+test('two people shoot each other at nearly the same time: both shots land, however long the way to the host is', () => {
+  for (const [ago, after, lands] of [[0.08, 0.03, 1], [0.15, 0.1, 1], [0.08, -0.03, 0], [0.02, -0.05, 0]]) {      // a line of `ago` s each way; the host fires `after` s after the guest (or before it)
+    const T = threeUp(); T.p('g1').hp = 1; T.run(0.5); poseBy(T, 'g1', 0, -20, ago); T.clear(); const t0 = T.clock, theirs = fireAt(T, 'g1', 'host');
+    const go = (t) => { T.clock = t; Host.update(T.clock); };
+    for (const [t, fn] of [[t0 + Math.max(0, after), () => T.fire('host', 'g1')], [t0 + Math.max(0, -after) + ago, () => Host.onMessage('g1', Object.defineProperty(theirs, 'when', { value: T.clock }))]]) { go(t); fn(); }
+    T.tick(2); assert.equal(T.ev('kill').filter((e) => e.to === 'g1').length, 1);
+    assert.equal(T.ev('dmg').filter((e) => e.to === 'host').length, lands, `a line of ${ago} s, the host fired ${after} s after the guest`);
+  }
+});
+
+wallTest('a shot fired from the open counts although its shooter has stepped behind something since', () => {
+  const T = boot({ set: { mode: 'ffa', mins: 5 } }); T.join('g1', 'Bo'); T.begin(); T.put('host', 0, 5); T.p('host').hp = 1e6;
+  let hid = -14; while (WALLED.canSee('sim', hid, -9, 0, 5)) hid += 0.05;
+  const t0 = H.now + 0.7, path = (t) => [U.clamp(hid - 0.3 + 4 * (t - t0), hid - 0.3, hid + 1.5), -9];
+  T.put('g1', hid - 0.3, -9); T.run(0.1); strolls(T, path, 0.05, 0.5);
+  const a = { x: T.p('g1').x, z: -9 }, fired = T.clock; assert.ok(WALLED.canSee('sim', a.x, a.z, 0, 5));
+  const shot = fireAt(T, 'g1', 'host', 0.05), tur = { t: 'fire', w: 'pulse', yaw: 180, pitch: 0, hits: [{ turret: 't9' }] };
+  strolls(T, path, 0.05, 0.4); assert.equal(WALLED.canSee('sim', T.p('g1').x, -9, 0, 5), false, 'by now out of sight');
+  T.clear(); Host.onMessage('g1', Object.defineProperty(shot, 'when', { value: fired })); T.tick();
+  assert.equal(T.ev('dmg').length, 1, 'fired in plain sight');
+  H.ents.turrets.push({ id: 't9', owner: 'host', team: 0, x: 0, z: 5, yaw: 0, hp: 60, until: H.now + 60, readyAt: H.now + 60 }); rested(T, 'g1');
+  Host.onMessage('g1', Object.defineProperty(tur, 'when', { value: fired })); assert.ok(H.ents.turrets[0].hp < 60, 'a turret in sight then is hit as well');
+  T.clear(); rested(T, 'g1'); Host.onMessage('g1', sentAgo(T, fireAt(T, 'g1', 'host', 0.05), 0.01)); T.tick(); assert.equal(T.ev('dmg').length, 0, 'fired from behind it: nothing');
+});
+
+wallTest('a picture is at most as old as the line of its shooter explains: on a quick line nobody is hit who got behind something long ago', () => {
+  for (const [ago, hit] of [[0.02, 0], [0.3, 1]]) {
+    const T = boot({ set: { mode: 'ffa', mins: 5 } }); T.join('g1', 'Bo'); T.join('g2', 'Cy'); T.begin(); T.put('g2', 0, 5); T.p('g1').hp = 1e6;
+    let hid = -14; while (WALLED.canSee('sim', 0, 5, hid, -9)) hid += 0.05;
+    const t0 = H.now + 0.3, path = (t) => [U.clamp(hid - 0.2 + 4 * (t - t0), hid - 0.2, hid + 3.5), -9];
+    T.put('g1', hid - 0.2, -9); strolls(T, path, 0.02, 0.3 + 0.76); poseBy(T, 'g2', 0, 5, ago);
+    const [x, z] = path(H.now - 0.75); T.clear(); Host.onMessage('g2', sentAgo(T, fireAt(T, 'g2', 'g1', 0.75, x, z), 0)); T.tick();
+    assert.equal(T.ev('dmg').length, hit, `a claim on a picture 0.75 s old over a line of ${ago} s each way, ${(T.p('g1').x - hid).toFixed(2)} m past the edge`);
+  }
 });
 
 test('range: nothing beyond weapon range x 1.15, and the claimed distance has to agree with the host', () => {
@@ -3205,6 +3375,23 @@ test('one life: the last two tag each other out in the same tick - a draw', () =
   assert.deepEqual(T.ev('kill').map((e) => [e.by, e.to, e.src]), [['host', 'g1', 'nade'], ['g1', 'host', 'nade']], 'both grenades went off in the tick that ended it');
   assert.deepEqual([r.reason, r.winner], ['last', { team: 0, id: null, draw: true }]);
   assert.deepEqual(r.board.map((x) => [x.id, x.out, x.k]), [['host', true, 1], ['g1', true, 1]]);
+});
+
+test('one life: the round waits for a shot the last guest out had already fired: first on the trigger is never the loser', () => {
+  const duelOf = (ago, after, hits = true) => {                      // both have a sliver of health; the host fires `after` s after the guest, whose messages take `ago` s
+    const T = round({ guests: 1 }); T.put('host', 0, 0); T.put('g1', 0, -10); for (const id of ['host', 'g1']) { T.p(id).hp = 1; T.p(id).hurtAt = H.now; }
+    poseBy(T, 'g1', 0, -10, ago); T.clear(); const t0 = T.clock, theirs = fireAt(T, 'g1', 'host'); if (!hits) theirs.hits = [];
+    const go = (t) => { while (T.clock + STEP < t) { T.clock += STEP; Host.update(T.clock); } T.clock = t; Host.update(t); };
+    const todo = [[after, () => T.fire('host', 'g1')], [ago, () => Host.onMessage('g1', Object.defineProperty(theirs, 'when', { value: T.clock }))]].sort((a, b) => a[0] - b[0]);
+    for (const [at, fn] of todo) { go(t0 + at); fn(); }
+    const out = H.now; let n = 0; while (H.phase === 'play' && n++ < 30) T.tick(); assert.equal(H.phase, 'end'); return { r: T.last('end').result, waited: H.now - out, T };
+  };
+  for (const [ago, after] of [[0.03, 0.01], [0.08, 0.03], [0.08, 0.07], [0.2, 0.15]]) { const { r } = duelOf(ago, after); assert.deepEqual([r.reason, r.winner], ['last', { team: 0, id: null, draw: true }], `a line of ${ago} s, the host ${after} s later`); assert.deepEqual(r.board.map((x) => [x.out, x.k]), [[true, 1], [true, 1]]); }
+  const miss = duelOf(0.08, 0.03, false); assert.deepEqual(miss.r.winner, { team: 0, id: 'host', draw: false }, 'a shot that missed changes nothing'); assert.ok(miss.waited < 0.3, 'and nobody waits long for it: ' + miss.waited);
+  assert.deepEqual(duelOf(0.08, 0.12).r.winner, { team: 0, id: 'g1', draw: false }, 'a shot that is there before the host fires wins');
+  // nobody whose shots are here at once is waited for: a drone, the host itself, a guest who left
+  const T = round({ guests: 1 }); T.put('host', 0, 0); T.put('g1', 0, -10); poseBy(T, 'g1', 0, -10, 0.3); T.tag('g1', 'host'); T.tick(); assert.equal(H.phase, 'end');
+  const S = round({ guests: 2 }); S.put('host', 0, 0); S.put('g1', 0, -10); S.put('g2', 9, 9); poseBy(S, 'g1', 0, -10, 0.3); S.tag('host', 'g1'); S.tick(); Host.onPeer('g1', 'close'); Host.onPeer('g2', 'close'); S.tick(); assert.equal(H.phase, 'end');
 });
 
 test('one life: a player who leaves mid-round ends it as soon as one side is left - no 20 s wait', () => {

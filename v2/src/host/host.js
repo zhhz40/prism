@@ -1,7 +1,7 @@
 // Prism Tag v2 — authoritative match rules (SPEC 6.2, 7, 8). Pure logic: no DOM, no three.js, runs under node --test.
 // The host owns health, score, energy, gadgets, drops, objectives and the clock. Every client (the host's own one
 // included, through the Net loopback) sends poses and hit claims; what they see comes back as one snap + one ev a tick.
-import { VERSION, TICK_HZ, EYE, HEAD_Y, RULES, WEAPONS, GUN_IDS, BLADE, ZONES, SHIELD_PEN, zoneMul, botDmg, botHead, WAVE_HP, BODY_R, DEFAULT_SLOTS, GADGETS, MODES, MODE_IDS, BOT_NAMES, STREAKS, DROPS, SKINS, BEAM_IDS,
+import { VERSION, TICK_HZ, NET, EYE, HEAD_Y, RULES, WEAPONS, GUN_IDS, BLADE, ZONES, SHIELD_PEN, zoneMul, botDmg, botHead, WAVE_HP, BODY_R, DEFAULT_SLOTS, GADGETS, MODES, MODE_IDS, BOT_NAMES, STREAKS, DROPS, SKINS, BEAM_IDS,
   BOOSTS, SPACE_IDS, gunAt, livesOf, oneLife, noHeal, spaceOf, BOSS_EVERY, BOSSES, bossOf, PERKS, PERK_IDS, PICK_S, CHANCE, AT_SPOT } from '../core/const.js';
 import { MAX_ARMED } from '../core/economy.js';
 import * as RealArena from '../core/arena.js';
@@ -15,6 +15,7 @@ const FIX_FRESH = 45;                     // a lobby fix this recent lets a real
 const FIX_LIVE = 12;                      // a fix this recent is trusted for range checks (v1 fresh)
 const LEFT_GRACE = 20;                    // an empty side has this long to reconnect before the match ends ('left')
 const HOST_STALL = 28, STALL_BLAME = 90;  // this page stood still that long (guests give the host up after 30 s): whoever goes in the next 90 s went because of it
+const SEEN_SLACK = 0.15, LAST_WORD = 0.1;    // s: a picture may be older than a shooter's line and playback explain by · a last shot may be later than its line is long by
 const FIRE_SLACK = 0.35, SLOW_SLACK = 0.2; // s of bunched packets the fire-rate bucket forgives: fast blasters / a gap of FIRE_SLACK s and more
 const HOLD_S = 1.5, HOLD_R = 3;           // after the host places a player, poses from before the teleport are ignored
 const TWIN_S = 1.2;                       // a record heard from this recently is not taken over by another connection
@@ -72,7 +73,12 @@ const D3 = (d) => [r4(d[0]), r4(d[1]), r4(d[2])];
 const num = (v, d) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
 const own = (o, k) => typeof k === 'string' && Object.prototype.hasOwnProperty.call(o, k);
 const okPos = (la, lo) => Number.isFinite(la) && Number.isFinite(lo) && Math.abs(la) <= 90 && Math.abs(lo) <= 180;
+const ms = (t) => Math.round(t * 1000) + 0;
 const net = () => ctx.mods.Net;
+/** The clock of the match between two steps, and on it the moment `t` of the page clock (msg.when, SPEC 6.1.2: when a
+ *  message was sent). No moment given (my own client, an older version of the game): now. */
+const hostNow = () => H.now + acc;
+const hostTime = (t) => (Number.isFinite(t) && lastWall !== null ? Math.min(H.now + acc + t - lastWall, H.now + acc + STEP) : hostNow());
 const isSolo = () => (net().role || (ctx.G && ctx.G.role)) === 'solo';
 const selfId = () => net().id || 'host';
 const mode = () => MODES[H.set.mode];
@@ -109,7 +115,7 @@ function matchFields() {
     energy: RULES.energyStart, energyT: 0, k: 0, d: 0, a: 0, score: 0, obj: 0, streak: 0, best: 0, lives: 0, out: false, outAt: 0, hurtAt: -99,
     heads: 0, shots: 0, hits: 0, dmg: 0, tok: {}, tokAt: {}, swingAt: 0, ammo: {}, reloadUntil: 0, reloadW: null,
     swapUntil: 0, gadgetAt: 0, toldAt: { reload: -9, swap: -9 }, hurtBy: new Map(), lastKiller: null, removeAt: 0, hold: null,
-    hist: [], ads: false, pitch: 0, boosts: [], paid: false, armor: 0, inAt: 0, goneAt: 0, w0: 0, b0: 0 };
+    hist: [], trail: [], poseAt: H.now, placedAt: -99, downAt: -99, ads: false, pitch: 0, boosts: [], paid: false, armor: 0, inAt: 0, goneAt: 0, w0: 0, b0: 0 };
 }
 // ---------- loadout: upgrades and boosts (SPEC 12.4) ----------
 /** The upgrade mark a player's blaster counts as right now: drones are always Mk I, and so is everyone in a fair match. */
@@ -262,7 +268,7 @@ function gpsSlack(p, most) {
 function pubPlayer(p) {
   const o = { id: p.id, name: p.name, team: p.team, bot: p.bot, skin: p.skin, beam: p.beam, mk: markOf(p, p.w), w: p.w, x: r2(p.x), z: r2(p.z), yaw: r1(p.yaw), pitch: r1(p.pitch),
     ads: !!p.ads, hp: p.alive ? Math.ceil(p.hp) : 0, alive: p.alive, guard: p.alive && H.now < p.guardUntil, shield: Math.round(p.shield),
-    over: H.now < p.overUntil, energy: p.energy, k: p.k, d: p.d, a: p.a, score: p.score, streak: p.streak, lives: p.lives, away: p.away, acc: pubAcc(p) };
+    over: H.now < p.overUntil, energy: p.energy, k: p.k, d: p.d, a: p.a, score: p.score, streak: p.streak, lives: p.lives, away: p.away, acc: pubAcc(p), at: ms(p.bot ? H.now : Math.min(H.now, p.poseAt)) };
   if (p.boss) o.boss = p.boss;
   if (p.hpMax && p.hpMax !== RULES.hp) o.hpMax = p.hpMax;
   if (p.perk) o.perk = p.perk;
@@ -278,7 +284,8 @@ function pubEnts() {
   };
 }
 const leftNow = () => (H.phase === 'play' ? Math.max(0, H.endsAt - H.now) : H.phase === 'countdown' ? H.set.mins * 60 : 0);
-const snapMsg = () => ({ t: 'snap', left: r1(leftNow()), players: everyone().map(pubPlayer), ents: pubEnts(), score: { 1: H.score[1], 2: H.score[2] } });
+/** at = the time of the match in ms; a player's own at = when they stood there (a guest's pose was on its way for a while). */
+const snapMsg = () => ({ t: 'snap', at: ms(H.now), left: r1(leftNow()), players: everyone().map(pubPlayer), ents: pubEnts(), score: { 1: H.score[1], 2: H.score[2] } });
 /** to: the player this copy is for (a hello answer). Someone whose boost receipt the host already holds for this
  *  match is told so (boosts), so that a page that was reloaded does not use its boosts up a second time. */
 function phaseMsg(to) {
@@ -288,7 +295,7 @@ function phaseMsg(to) {
   return m;
 }
 function sendTick() {
-  net().toAll(snapMsg());
+  net().toAll(snapMsg(), events.length > 0);
   if (events.length) { const e = events; events = []; net().toAll({ t: 'ev', e }); }
 }
 
@@ -439,7 +446,40 @@ function movePlayer(p, x, z) {
   const c = Arena.collide('sim', x, z);
   p.x = c.x; p.z = c.z; p.posAt = H.now;
 }
+/** Where a player stood lately, for claims about what a shooter saw then (SPEC 6.1.2). */
+function leaveTrail(p, t) {
+  const b = p.trail, last = b[b.length - 1];
+  if (last && t <= last.t) { last.x = p.x; last.z = p.z; return; }
+  b.push({ t, x: p.x, z: p.z });
+  while (b.length > 2 && b[1].t < H.now - NET.lookBack - 0.2) b.shift();
+}
+/** The place at time t: between the poses of that time, never beyond the first or the last. t null = now. */
+function whereAt(p, t) {
+  const b = p.trail;
+  if (t === null || !b.length || t >= b[b.length - 1].t) return p;
+  let i = b.length - 1;
+  while (i > 0 && b[i].t > t) i--;
+  const a = b[i], c = b[i + 1];
+  if (!c) return a;                          // only one pose since they were put there
+  const f = U.clamp((t - a.t) / (c.t - a.t), 0, 1);
+  return { x: a.x + (c.x - a.x) * f, z: a.z + (c.z - a.z) * f };
+}
+/** Nothing is judged further back than NET.lookBack: whoever got away by then is safe. What a slow line brings later than
+ *  that is not void, it counts as that old (somebody who has not moved since is hit all the same). */
+const lately = (t) => U.clamp(t, hostNow() - NET.lookBack, hostNow());
+/** When a shot was fired, on the clock of the match; null when the message does not say. */
+const firedAt = (m) => (m.when === undefined ? null : lately(hostTime(m.when)));
+/** msg.when counts the quickest news of a line as on time (net/lane.js), so it is late by the way that takes: half of there and
+ *  back. Nobody whose messages say nothing about their line (this phone's own, an older version) is given any. */
+const wayOf = (p) => (p.trip === undefined ? 0 : Math.min(p.trip, NET.lookBack) / 2);
+/** The moment of the picture a claim was made on: people are drawn a little in the past, and the claim says how far. No
+ *  further than the line of this shooter and the longest wait of the playback explain. A claim without a word about it: the
+ *  moment of the shot (a real person in the camera is seen as they stand). */
+const seenAt = (p, c, ft) => (Number.isFinite(c.at) ? Math.max(lately(c.at / 1000), p.trip === undefined ? 0 : (ft === null ? hostNow() : ft) - p.trip - NET.delayMax - SEEN_SLACK) : ft);
+/** The claim is about the life before: they came back into the match after the picture (or the shot), whenever that was. */
+const lifeBefore = (v, c, m) => (Number.isFinite(c.at) ? c.at / 1000 : m.when === undefined ? Infinity : hostTime(m.when)) < v.placedAt;
 function onIn(p, m) {
+  if (Number.isFinite(m.trip)) p.trip = m.trip;                                           // how long their line is, there and back
   if (typeof m.cam === 'boolean' && m.cam !== p.cam) { p.cam = m.cam; pushLobby(); }      // the lobby says whose camera is still off
   if (okPos(m.lat, m.lon) && m.fix !== false) {
     const had = freshFix(p);
@@ -453,6 +493,9 @@ function onIn(p, m) {
   if (Number.isFinite(m.yaw)) p.yaw = U.wrap360(m.yaw);
   if (Number.isFinite(m.pitch)) p.pitch = U.clamp(m.pitch, -80, 80);
   if (Number.isFinite(m.x) && Number.isFinite(m.z)) movePlayer(p, m.x, m.z);
+  if ((!p.alive && H.world === 'sim') || (H.ents.wave && H.ents.wave.chance > 0)) return;     // down on the range they stay where they fell; while a second chance is on offer the clock stands
+  p.poseAt = Math.max(p.poseAt, hostTime(m.when), hostNow() - NET.lookBack);
+  leaveTrail(p, p.poseAt);
 }
 function onTeam(p, m) {
   if (H.phase !== 'lobby' || !mode().teams) return;
@@ -471,7 +514,7 @@ function shuffled(list) {
 /** Put a player somewhere and tell everyone. Their own client teleports on the spawn event; until its poses arrive
  *  from the new spot the old ones are ignored (otherwise lag would drag the record back to where it was). */
 function place(p, x, z, yaw) {
-  p.x = x; p.z = z; p.yaw = U.wrap360(yaw); p.pitch = 0; p.hist.length = 0; p.posAt = H.now;
+  p.x = x; p.z = z; p.yaw = U.wrap360(yaw); p.pitch = 0; p.hist.length = 0; p.trail.length = 0; p.posAt = p.placedAt = H.now; p.poseAt = Math.max(p.poseAt, H.now);
   p.hold = H.world === 'sim' && !p.bot ? { x, z, until: H.now + HOLD_S } : null;
   emit('spawn', { id: p.id, x: r2(x), z: r2(z), yaw: r1(p.yaw) });
 }
@@ -663,10 +706,13 @@ function sidesIn() {
   const inn = everyone().filter(stillIn);
   return { n: mode().teams ? new Set(inn.map((p) => p.team)).size : inn.length, human: inn.some((p) => !p.bot && !p.away) };
 }
-/** The round is over once one side is left, or once every person here has been tagged out (nobody watches drones). */
+/** The round is over once one side is left, or once every person here has been tagged out (nobody watches drones). The
+ *  last guest to go out may have fired before that: the verdict waits for as long as a shot of theirs is on its way, so
+ *  that whoever pulled the trigger first does not lose because of the line. If it lands on the last one in, it is a draw. */
 function tickLast() {
   const s = sidesIn();
-  if (M.contest && (s.n < 2 || !s.human)) endMatch(hostFault() ? 'left' : 'last');
+  if (!M.contest || (s.n > 1 && s.human)) return;
+  if (!everyone().some((p) => p.out && p.trip !== undefined && H.now - p.downAt < wayOf(p) + LAST_WORD)) endMatch(hostFault() ? 'left' : 'last');
 }
 /** However the round ended: ffa - the only player still in, else most tags, then most health; team - more players
  *  still in, then more team tags. Level, or nobody in: a draw. */
@@ -772,7 +818,7 @@ function announceTag(killer, v, first) {
 function down(v, by, src, head) {
   const killer = by && by !== v ? by : null, assists = [];
   v.alive = false; v.hp = 0; v.d++; v.streak = 0; v.shield = 0; v.armor = 0; v.shieldUntil = 0; v.overUntil = 0; v.blindUntil = 0; v.ads = false;
-  v.respawnAt = H.now + RULES.respawn;
+  v.respawnAt = H.now + RULES.respawn; v.downAt = H.now;
   for (const [id, t] of v.hurtBy) {
     const q = H.players.get(id);
     if (!q || q === killer || H.now - t > RULES.assistWindow || !isFoe(q, v)) continue;
@@ -825,20 +871,24 @@ function damage(from, to, amt, src, zone, pen = 0) {
 /** Token bucket per weapon (v1 p.tok): the legal cadence, tolerant of packets that arrive in a bunch (FIRE_SLACK s of
  *  them). A slow blaster (a gap of FIRE_SLACK s or more) holds one shot and SLOW_SLACK s on top, never a second shot:
  *  two Longshot or Scatter pulls cannot land together, whatever a client does with its swaps. Drones have no network
- *  to forgive: they keep at most one tick of credit, so a rested drone can never double-tap a Longshot. */
-function takeToken(p, w) {
+ *  to forgive: they keep at most one tick of credit, so a rested drone can never double-tap a Longshot. t: when the shot
+ *  was fired, so that shots a bad line held up and brings in one go all count. */
+function takeToken(p, w, t = H.now) {
   const n = w.burst || 1;                  // a burst is that many shots a gap, and the bucket holds one whole burst
   const cap = n * (p.bot ? 1 + STEP / w.gap : w.gap >= FIRE_SLACK ? 1 + SLOW_SLACK / w.gap : Math.max(2, Math.ceil(FIRE_SLACK / w.gap) + 1));
-  const had = p.tokAt[w.id] === undefined ? (p.bot ? n : cap) : Math.min(cap, p.tok[w.id] + ((H.now - p.tokAt[w.id]) / w.gap) * n * (p.bot ? 1 : 1.03));
+  const had = p.tokAt[w.id] === undefined ? (p.bot ? n : cap) : Math.min(cap, p.tok[w.id] + (Math.max(0, t - p.tokAt[w.id]) / w.gap) * n * (p.bot ? 1 : 1.03));
   const ok = had >= 1 - 1e-9;
-  p.tokAt[w.id] = H.now;
+  p.tokAt[w.id] = Math.max(t, p.tokAt[w.id] === undefined ? t : p.tokAt[w.id]);
   p.tok[w.id] = ok ? had - 1 : had;
   return ok;
 }
 /** Line of sight for a hit claim. People shoot at what they saw a moment ago, so the victim (and the shooter) are
- *  also tried where they stood up to a third of a second back. Drones shoot from exact positions. */
-function sees(a, b) {
-  if (H.world !== 'sim' || Arena.canSee('sim', a.x, a.z, b.x, b.z)) return true;
+ *  also tried where they stood up to a third of a second back. Drones shoot from exact positions. tv, from: a claim that
+ *  says when its picture was taken - the victim as they stood then, seen from the place the shot was fired at. */
+function sees(a, b, tv = null, from = a) {
+  if (H.world !== 'sim') return true;
+  if (tv !== null) return [tv, tv - STEP, tv + STEP].some((t) => { const q = whereAt(b, t); return Arena.canSee('sim', from.x, from.z, q.x, q.z); });
+  if (Arena.canSee('sim', a.x, a.z, b.x, b.z)) return true;
   if (a.bot) return false;
   for (let k = 1; k < 6; k += 2) {
     const hb = b.hist[k], ha = a.hist[k];
@@ -853,10 +903,11 @@ const tough = (v) => (v.boss ? BOSS_TOUGH : v.wave ? WAVE_HP / RULES.hp : 1);
 /** How much bigger than a player this record's body and head are (a boss: BOSSES size). */
 const sizeOf = (v) => (v.boss ? bossOf(v.boss).size : 1);
 /** Host distance to a claimed victim (a foe, or an upgrade target), or -1 when the claim cannot be true. Every
- *  allowance for the body grows with a boss's size. */
-function claimDist(p, w, v, c, yaw) {
+ *  allowance for the body grows with a boss's size. ft, tv: when it was fired and the moment of the picture it was aimed
+ *  at, so both stand where they stood then (null: where they stand now). */
+function claimDist(p, w, v, c, yaw, ft = null, tv = null) {
   if (!v || v === p || !v.alive || v.away || !(isFoe(p, v) || v.perk) || H.now < v.guardUntil) return -1;
-  const dist = U.dist2(p.x, p.z, v.x, v.z), s = sizeOf(v);
+  const from = whereAt(p, ft), to = whereAt(v, tv), dist = U.dist2(from.x, from.z, to.x, to.z), s = sizeOf(v);
   if (H.world !== 'sim') {
     if (v.bot) return dist <= w.range * 1.15 + 2 * s + gpsSlack(p, 15) ? dist : -1;
     // two real people (v1): camera and compass picked the victim; GPS may only veto while both fixes are live
@@ -865,13 +916,14 @@ function claimDist(p, w, v, c, yaw) {
   }
   if (dist > w.range * 1.15 + 2 * s) return -1;
   if (Math.abs(num(c.dist, dist) - dist) > 4 * s + dist * 0.15) return -1;
-  if (dist > 2.5 * s && Math.abs(U.angDiff(U.bearing(p.x, p.z, v.x, v.z), yaw)) > 10 + w.spreadHip * 2 + Math.atan2(3 * s, dist) / U.DEG) return -1;
-  return sees(p, v) ? dist : -1;
+  if (dist > 2.5 * s && Math.abs(U.angDiff(U.bearing(from.x, from.z, to.x, to.z), yaw)) > 10 + w.spreadHip * 2 + Math.atan2(3 * s, dist) / U.DEG) return -1;
+  return sees(p, v, tv, from) ? dist : -1;
 }
-function turretClaim(p, w, id) {
+/** from: the place the shot was fired at. */
+function turretClaim(p, w, id, from) {
   const u = H.ents.turrets.find((t) => t.id === id), o = u ? H.players.get(u.owner) : null;
-  if (!u || o === p || (o && !isFoe(p, o)) || U.dist2(p.x, p.z, u.x, u.z) > w.range * 1.15 + 2) return null;
-  const open = H.world !== 'sim' || Arena.los('sim', p.x, EYE, p.z, u.x, TURRET_Y, u.z) || Arena.los('sim', p.x, EYE, p.z, u.x, TURRET_Y + 0.4, u.z);
+  if (!u || o === p || (o && !isFoe(p, o)) || U.dist2(from.x, from.z, u.x, u.z) > w.range * 1.15 + 2) return null;
+  const open = H.world !== 'sim' || Arena.los('sim', from.x, EYE, from.z, u.x, TURRET_Y, u.z) || Arena.los('sim', from.x, EYE, from.z, u.x, TURRET_Y + 0.4, u.z);
   return open ? u : null;
 }
 function shotEvent(p, w, d, hits, stop) {
@@ -885,14 +937,14 @@ const hitZone = (v, z) => ((z === 'head' || own(ZONES, z)) && !v.perk && (H.worl
  *  its cadence, reach, a foe and sight; in the real world it never touches a person. From behind it counts double. */
 function onSwing(p, m) {
   if (H.phase !== 'play' || M.ending || !p.alive) return;
-  const w = WEAPONS[BLADE], heavy = m.heavy === true, blow = heavy ? w.heavy : w;
-  if (H.now < p.swingAt - SLOW_SLACK) return;
-  p.swingAt = Math.max(H.now, p.swingAt) + (heavy ? w.heavy.gap - w.heavy.wind : w.gap);   // from here to when the next one can land
+  const w = WEAPONS[BLADE], heavy = m.heavy === true, blow = heavy ? w.heavy : w, ft = firedAt(m), t = ft === null ? H.now : ft;
+  if (t < p.swingAt - SLOW_SLACK) return;
+  p.swingAt = Math.max(t, p.swingAt) + (heavy ? w.heavy.gap - w.heavy.wind : w.gap);   // from here to when the next one can land
   p.w = BLADE; p.guardUntil = 0;
   const yaw = U.wrap360(num(m.yaw, p.yaw)), c = Array.isArray(m.hits) ? m.hits[0] : null, v = c && typeof c === 'object' ? H.players.get(c.id) : null;
-  const ok = !!v && v !== p && v.alive && !v.away && (isFoe(p, v) || v.perk) && !(H.now < v.guardUntil) && (H.world === 'sim' || v.bot);
-  const d = ok ? U.dist2(p.x, p.z, v.x, v.z) : 0, r = ok ? BODY_R * sizeOf(v) : 0;
-  const near = ok && d - r <= w.range * BLADE_REACH && (d <= r + 0.5 || Math.abs(U.angDiff(U.bearing(p.x, p.z, v.x, v.z), yaw)) <= BLADE_CONE) && sees(p, v);
+  const tv = v ? seenAt(p, c, ft) : null, ok = !!v && v !== p && v.alive && !v.away && (isFoe(p, v) || v.perk) && !(H.now < v.guardUntil) && !lifeBefore(v, c, m) && (H.world === 'sim' || v.bot);
+  const from = whereAt(p, ft), to = ok ? whereAt(v, tv) : v, d = ok ? U.dist2(from.x, from.z, to.x, to.z) : 0, r = ok ? BODY_R * sizeOf(v) : 0;
+  const near = ok && d - r <= w.range * BLADE_REACH && (d <= r + 0.5 || Math.abs(U.angDiff(U.bearing(from.x, from.z, to.x, to.z), yaw)) <= BLADE_CONE) && sees(p, v, tv, from);
   const zone = near ? hitZone(v, c.zone) : 'body';
   emit('swing', { by: p.id, heavy, hit: near ? { id: v.id, zone, p: P3(v.x, HIT_Y[zone] * sizeOf(v), v.z) } : null });
   if (!near) return;
@@ -902,24 +954,26 @@ function onSwing(p, m) {
   damage(p, v, blow.dmg * zoneMul(w, zone) * punch(w, v) * back * over, w.id, zone, w.pen);
 }
 /** One trigger pull from a client: every pellet's claim is checked, damage is summed per target. A pellet on an
- *  upgrade target takes the upgrade instead (the first one, if the pattern covers two). */
+ *  upgrade target takes the upgrade instead (the first one, if the pattern covers two). A shot counts from the moment it was
+ *  fired: one from before its shooter went down still lands, whatever its way to here takes (up to NET.lookBack). */
 function onFire(p, m) {
-  if (H.phase !== 'play' || M.ending || !p.alive) return;
+  const ft = firedAt(m);
+  if (H.phase !== 'play' || M.ending || !(p.alive || (ft !== null && ft - wayOf(p) < p.downAt))) return;
   const w = own(WEAPONS, m.w) && p.slots.includes(m.w) ? gun(p, m.w) : null;
-  if (!w || !takeToken(p, w)) return;
+  if (!w || !takeToken(p, w, ft === null ? H.now : ft)) return;
   p.w = w.id; p.guardUntil = 0; p.shots++;
   const yaw = U.wrap360(num(m.yaw, p.yaw)), pitch = U.clamp(num(m.pitch, p.pitch), -89, 89);
   const over = (H.now < p.overUntil ? OVER_MUL : 1) * (1 + PERKS.overclock.dmg * perkN('overclock'));
-  const claims = Array.isArray(m.hits) ? m.hits.slice(0, w.pellets) : [], hits = [], tally = new Map();
+  const claims = Array.isArray(m.hits) ? m.hits.slice(0, w.pellets) : [], hits = [], tally = new Map(), from = whereAt(p, ft);
   let reach = Infinity, pick = null;
   for (const c of claims) {
     if (!c || typeof c !== 'object') continue;
-    const u = typeof c.turret === 'string' ? turretClaim(p, w, c.turret) : null, v = u ? null : H.players.get(c.id);
-    const dist = u ? U.dist2(p.x, p.z, u.x, u.z) : claimDist(p, w, v, c, yaw);
-    if (dist < 0) continue;
-    const zone = u ? 'body' : hitZone(v, c.zone), sum = tally.get(u || v) || { amt: 0, zone: 'body', top: 0, turret: !!u };
+    const u = typeof c.turret === 'string' ? turretClaim(p, w, c.turret, from) : null, v = u ? null : H.players.get(c.id);
+    const tv = u ? null : seenAt(p, c, ft), dist = u ? U.dist2(from.x, from.z, u.x, u.z) : claimDist(p, w, v, c, yaw, ft, tv);
+    if (dist < 0 || (v && lifeBefore(v, c, m))) continue;
+    const zone = u ? 'body' : hitZone(v, c.zone), at = u || whereAt(v, tv), sum = tally.get(u || v) || { amt: 0, zone: 'body', top: 0, turret: !!u };
     reach = Math.min(reach, dist);
-    hits.push(u ? { turret: u.id, zone: 'body', p: P3(u.x, TURRET_Y, u.z) } : { id: v.id, zone, p: P3(v.x, HIT_Y[zone] * sizeOf(v), v.z) });
+    hits.push(u ? { turret: u.id, zone: 'body', p: P3(u.x, TURRET_Y, u.z) } : { id: v.id, zone, p: P3(at.x, HIT_Y[zone] * sizeOf(v), at.z) });
     if (v && v.perk) { pick = pick || v; continue; }
     const amt = w.dmg * U.falloffMul(dist, w.falloff, w.range) * (u ? 1 : zoneMul(w, zone) * punch(w, v)) * over;
     sum.amt += amt;
@@ -1431,6 +1485,7 @@ function tickPlayers() {
     if (p.reloadUntil && due(p.reloadUntil)) { p.ammo[p.reloadW] = gun(p, p.reloadW).mag; p.reloadUntil = 0; }
     p.hist.unshift({ x: p.x, z: p.z });
     if (p.hist.length > 8) p.hist.length = 8;
+    if (p.bot) leaveTrail(p, H.now);
   }
 }
 function tickPlay() {

@@ -11,13 +11,14 @@ import { bus } from '../core/bus.js';
 import { G, resetSelf, resetMatch, isFoe, setPhase, gunOf, unplaced } from '../core/state.js';
 import { commit, DEFAULT_CFG } from '../core/store.js';
 import { BY_HAND, M_PIN, M_ARM, M_LEVER, M_AWAY, M_OVER, beginPrime, stepPrime, endPrime, stageOf } from '../core/throwing.js';
+import { Playback } from './playback.js';
 import { ITEMS, MAX_ARMED, MAX_COUNT, CHANCE_COST, owns, markOf, stock, takeBoosts, applyMatch, payChance, tally, matchXp as econXp } from '../core/economy.js';
 
 const { DEG, clamp, lerp } = U;
 
 const TICK = 1 / TICK_HZ;
-const INTERP = 0.12;              // remote players are drawn this far in the past (s)
-const SAMPLES = 6;                // snapshots kept per remote player
+const INTERP = 0.12;              // a host that does not say when a pose was taken: remote players are drawn this far in the past (s)
+const SAMPLES = 6;                // ... and that many of its snapshots are kept per player. Everybody else: playback.js
 const FIRE_BUFFER = 0.12;         // a trigger press this early still fires the moment the weapon is ready
 const SWAP_LOCK = 0.2;            // a plain swap this soon after another is a wheel fluttering, not a wish
 const ADS_TIME = 0.16;
@@ -228,7 +229,7 @@ function resetGun() {
 function resetRound() {
   resetGun();
   Object.assign(L, {
-    placed: false, drift: 0, arLive: false, snapT: 0, sendAt: 0, counted: 0, cdAt: null, gadgetAt: -9, energyHold: 0, noteAt: -9,
+    placed: false, drift: 0, arLive: false, snapT: 0, at: 0, sendAt: 0, counted: 0, cdAt: null, gadgetAt: -9, energyHold: 0, noteAt: -9,
     victim: null, victimAt: -9, victimW: '', boomAt: -9, boomX: 0, boomZ: 0, confirmTo: null, confirmAt: -9, confirmKill: false,
     headshot: false, spoke: false, settled: false, matchN: null, healAt: -9,
     rIn: false, rMost: 0, rMates: 0, rFoes: 0, rOut: false, rLast: false, rDuel: false, rHurt: false, rFaced: false,
@@ -665,7 +666,7 @@ function swing(now, s, w, heavy) {
 }
 function landSwing(s, w, heavy, b) {
   L.windAt = 0;
-  send({ t: 'swing', heavy, yaw: r1(s.yaw), hits: b ? [{ id: b.v.id, zone: b.zone, dist: r2(b.d) }] : [] });
+  send({ t: 'swing', heavy, yaw: r1(s.yaw), hits: b ? [drawnAt(b.v, { id: b.v.id, zone: b.zone, dist: r2(b.d) })] : [] });
   rumble(b ? (heavy ? 60 : 35) : 12);
 }
 
@@ -714,7 +715,10 @@ function shoot(now, s, w, follow = false) {
     let hit = null;
     if (kind) {
       hit = { kind, id, zone, p: [ox + D[0] * t, EYE + D[1] * t, oz + D[2] * t], n: kind === 'world' ? [wall.nx, wall.ny, wall.nz] : [-D[0], -D[1], -D[2]] };
-      if (kind === 'player') { hits.push({ id, zone, dist: r2(t) }); if (zone === 'head') head = true; }
+      if (kind === 'player') {                                      // a real person in the camera is seen as they stand, not as they are drawn
+        const claim = { id, zone, dist: r2(t) };
+        hits.push(person && id === person.id ? claim : drawnAt(G.players.get(id), claim)); if (zone === 'head') head = true;
+      }
       else if (kind === 'turret') hits.push({ turret: id, dist: r2(t) });
     }
     bus.emit('shot', { by: me, w: w.id, o: [ox, EYE, oz], d: [D[0], D[1], D[2]], len: t, pellet: i, mine: true, hit });
@@ -832,6 +836,7 @@ function shiftTimers(dt) {
     const v = L.list[i], b = v._buf;
     v.lastShot += dt; v.lastHurt += dt; v.diedAt += dt; v.spawnedAt += dt;
     for (let k = 0; k < b.length; k++) b[k].t += dt;
+    v._play.hold(dt);
   }
 }
 
@@ -857,17 +862,29 @@ function makeView(id) {
     hp: RULES.hp, alive: true, guard: false, shield: 0, over: false, energy: 0, k: 0, d: 0, a: 0, score: 0, streak: 0,
     lives: 0, away: false, acc: 0, boss: null, hpMax: RULES.hp, perk: null,
     rx: 0, rz: 0, ryaw: 0, rpitch: 0, speed: 0, isMe: false, foe: false, lastShot: -9, lastHurt: -9, diedAt: -9, spawnedAt: -9,
-    _buf: [], _mark: 0, _size: 1,
+    _buf: [], _play: new Playback(), _mark: 0, _size: 1,
   };
 }
 
 function snapTo(v, x, z, yaw, pitch) {
-  v._buf.length = 0; v.rx = x; v.rz = z; v.ryaw = yaw; v.rpitch = pitch; v.speed = 0;
+  v._buf.length = 0; v._play.reset(); v.rx = x; v.rz = z; v.ryaw = yaw; v.rpitch = pitch; v.speed = 0;
 }
+/** News of where somebody stands. at: when that was (match time in ms), from hosts that say so. */
+function hearPose(v, at) {
+  if (Number.isFinite(at)) v._play.push(at / 1000, v.x, v.z, v.yaw, v.pitch, G.now); else pushSample(v, L.snapT, v.x, v.z, v.yaw, v.pitch);
+}
+function draw(v, now, dt) {
+  if (!v._play.poses.length) { interpolate(v, now - INTERP, dt); return; }
+  const pace = v._play.step(v, now, dt, !v.alive);
+  v.speed = U.damp(v.speed, v.alive ? Math.min(pace, 9) : 0, 10, dt);
+}
+/** For a hit claim: the moment of the match this player is drawn at, so that the host can look where they were then. */
+const drawnAt = (v, claim) => { if (v && v._play.at !== null && v._play.poses.length) claim.at = Math.round(v._play.at * 1000); return claim; };
 
+/** For hosts that do not say when. Two snapshots that come (nearly) at once are one: the line held the first one up. */
 function pushSample(v, t, x, z, yaw, pitch) {
   const b = v._buf, last = b[b.length - 1];
-  if (last && t <= last.t) t = last.t + 1e-3;
+  if (last && t < last.t + 0.02) { last.x = x; last.z = z; last.yaw = yaw; last.pitch = pitch; return; }
   const q = b.length >= SAMPLES ? b.shift() : { t: 0, x: 0, z: 0, yaw: 0, pitch: 0 };
   q.t = t; q.x = x; q.z = z; q.yaw = yaw; q.pitch = pitch;
   b.push(q);
@@ -1026,6 +1043,7 @@ function onSnap(m) {
   const now = G.now, due = L.snapT + TICK;
   // arrival times jitter; a slowly corrected tick clock keeps the samples evenly spaced
   L.snapT = L.snapT > 0 && Math.abs(now - due) < 0.25 ? Math.min(now, due + (now - due) * 0.1) : now;
+  L.at = Number.isFinite(m.at) ? m.at : 0;                         // the time of the match, from hosts that say it
   if (Number.isFinite(m.left)) G.clock.left = m.left;
   if (m.score && typeof m.score === 'object') G.teamScore = { 1: num(+m.score[1]), 2: num(+m.score[2]) };
   if (Array.isArray(m.players)) { readRoster(m.players); callRound(); }
@@ -1127,7 +1145,7 @@ function readRoster(players) {
     v._mark = mark; v.isMe = p.id === G.meId;
     if (v.isMe) { mine = p; continue; }
     if (fresh || (v.alive && !wasAlive) || U.dist2(px, pz, v.x, v.z) > 8) snapTo(v, v.x, v.z, v.yaw, v.pitch);
-    pushSample(v, L.snapT, v.x, v.z, v.yaw, v.pitch);
+    hearPose(v, p.at);
   }
   for (const [id, v] of G.players) if (v._mark !== mark) G.players.delete(id);      // they left the match
   relist();
@@ -1205,15 +1223,17 @@ function onShot(e) {
 /** An upgrade target is taken, never tagged (SPEC 13.4): whatever a host says about hurting or downing one is no news. */
 const isUpgrade = (id) => { const v = G.players.get(id); return !!v && v.perk !== null; };
 
-function onDmg(e) {
+// old (SPEC 6.1.1): a newer snapshot got here before this event. It has told the outcome, so the event is shown and changes nothing.
+function onDmg(e, old) {
   if (isUpgrade(e.to)) return;
   const now = G.now, s = G.self, v = G.players.get(e.to), isMe = e.to === G.meId, mine = e.by === G.meId;
   const amt = num(+e.amt), absorbed = num(+e.absorbed), zone = zoneOf(e.zone);
   const hp = Number.isFinite(e.hp) ? e.hp : Math.max(0, (isMe ? s.hp : v ? v.hp : 0) - amt);
   const fromYaw = hurtBearing(e, v);
-  if (v) { v.hp = hp; v.lastHurt = now; v.shield = Math.max(0, v.shield - absorbed); }
+  if (v) { v.lastHurt = now; if (!old) { v.hp = hp; v.shield = Math.max(0, v.shield - absorbed); } }
   if (isMe) {
-    s.hp = hp; s.shield = Math.max(0, s.shield - absorbed); s.lastDamageAt = now; s.lastDamageYaw = fromYaw; L.healAt = -9;
+    if (!old) { s.hp = hp; s.shield = Math.max(0, s.shield - absorbed); }
+    s.lastDamageAt = now; s.lastDamageYaw = fromYaw; L.healAt = -9;
     rumble(amt >= 30 ? 90 : 45);
     if (amt > 0 || absorbed > 0) L.rHurt = true;
   }
@@ -1223,14 +1243,14 @@ function onDmg(e) {
   if (mine && !isMe) confirmHit(e.to, zone, Math.max(amt, absorbed), hp <= 0);
 }
 
-function onKill(e) {
+function onKill(e, old) {
   if (isUpgrade(e.to)) return;
-  const now = G.now, to = G.players.get(e.to), by = G.players.get(e.by), isMe = e.to === G.meId, mine = e.by === G.meId;
+  const now = G.now, s = G.self, to = G.players.get(e.to), by = G.players.get(e.by), isMe = e.to === G.meId, mine = e.by === G.meId;
   const what = own(SRC_NAME, e.src), head = !!e.head, streak = num(e.streak), first = !!e.first;
   const byName = by ? by.name : what ? what[0].toUpperCase() + what.slice(1) : 'Someone', toName = to ? to.name : 'Someone';
-  if (to) { to.alive = false; to.hp = 0; to.diedAt = now; if (to.boss) L.bosses++; }
+  if (to) { if (!(old && to.alive)) { to.alive = false; to.hp = 0; to.diedAt = now; } if (to.boss) L.bosses++; }
   if (mine && !isMe) { if (head) L.heads++; L.best = Math.max(L.best, streak); }
-  if (isMe) die(now, mine ? 'your own ' + (what || 'shot') : byName);
+  if (isMe && !(old && s.alive)) die(now, mine ? 'your own ' + (what || 'shot') : byName);
   bus.emit('kill', { by: e.by == null ? null : e.by, to: e.to, src: e.src, head, streak, assists: Array.isArray(e.assists) ? e.assists : [], first, mine, me: isMe, byName, toName });
   if (!isMe && to && oneLife(G.set) && G.phase === 'play' && L.rIn && G.self.alive) callOut(to, mine);
   if (!mine || isMe) return;
@@ -1241,13 +1261,14 @@ function onKill(e) {
   rumble(30);
 }
 
-function onSpawn(e) {
+function onSpawn(e, old) {
   const v = G.players.get(e.id), isMe = e.id === G.meId, x = num(+e.x), z = num(+e.z), yaw = num(+e.yaw);
-  if (v) {
-    v.alive = true; v.hp = v.hpMax || RULES.hp; v.spawnedAt = G.now; v.x = x; v.z = z; v.yaw = yaw; v.pitch = 0;       // a boss arrives with its own health
-    if (!isMe) { snapTo(v, x, z, yaw, 0); pushSample(v, Math.min(G.now, L.snapT || G.now), x, z, yaw, 0); }
+  if (v) v.spawnedAt = G.now;
+  if (v && !old) {
+    v.alive = true; v.hp = v.hpMax || RULES.hp; v.x = x; v.z = z; v.yaw = yaw; v.pitch = 0;       // a boss arrives with its own health
+    if (!isMe) { snapTo(v, x, z, yaw, 0); if (L.at) v._play.push(L.at / 1000, x, z, yaw, 0, G.now); else pushSample(v, Math.min(G.now, L.snapT || G.now), x, z, yaw, 0); }
   }
-  if (isMe) { revive(); if (G.world === 'sim') place(x, z, yaw); L.placed = true; L.drift = 0; mirrorSelf(); }
+  if (isMe && !(old && L.placed)) { revive(); if (G.world === 'sim') place(x, z, yaw); L.placed = true; L.drift = 0; mirrorSelf(); }
   bus.emit('spawn', { id: e.id, x, z, yaw, me: isMe });
 }
 
@@ -1379,7 +1400,7 @@ function onEv(m) {
   L.headshot = false; L.spoke = false;
   for (const e of m.e) {
     const fn = e && EVENTS[e.k];
-    if (fn && (live || fn === onSay || fn === onToast)) fn(e);     // match events mean nothing once the match is over
+    if (fn && (live || fn === onSay || fn === onToast)) fn(e, m.old === true);     // match events mean nothing once the match is over
   }
   if (L.headshot && !L.spoke) say('headshot');
   for (const [id, q] of STRUCK) confirmHit(id, 'body', Math.max(1, Math.round(q.dmg)), q.kill);
@@ -1495,10 +1516,13 @@ function localResult() {
 
 const HANDLERS = Object.assign(Object.create(null), { welcome: onWelcome, kick: onKick, lobby: onLobby, phase: onPhase, snap: onSnap, ev: onEv, end: onEnd });
 
-/** My pose for the host: TICK_HZ in a match, a 2 Hz heartbeat in the lobby and on the results screen. */
+/** Is there a fast lane to the host (SPEC 6.1.1)? */
+const fastLine = () => { const net = ctx && ctx.mods && ctx.mods.Net, l = net && typeof net.line === 'function' ? net.line() : null; return !!l && l.fast; };
+/** My pose for the host: TICK_HZ in a match, a 2 Hz heartbeat in the lobby and on the results screen. Over a fast lane
+ *  twice as often: it costs little there, one that is lost matters less, and the host's next step has a fresher one. */
 function report(now) {
   if (!G.meId || G.phase === 'home' || now < L.sendAt) return;
-  const every = inMatch() ? TICK : 0.5, s = G.self, ar = G.world === 'ar', pose = G.pose;
+  const every = inMatch() ? (fastLine() ? TICK / 2 : TICK) : 0.5, s = G.self, ar = G.world === 'ar', pose = G.pose;
   L.sendAt = L.sendAt + every < now ? now + every : L.sendAt + every;
   const fix = ar && !pose.anchor && pose.fix ? pose.fix : null;
   if (ar && !inMatch()) {                                          // between matches there is no arena frame: raw GPS for the next origin
@@ -1571,7 +1595,7 @@ export const Client = {
       const held = G.paused && G.role === 'solo';                  // a paused practice match: the host stands still too
       if (held) shiftTimers(dt); else tickClock(dt, now);
       if (G.paused) idle(); else simulate(dt, now);
-      if (!held) for (let i = 0; i < L.list.length; i++) if (!L.list[i].isMe) interpolate(L.list[i], now - INTERP, dt);
+      if (!held) for (let i = 0; i < L.list.length; i++) if (!L.list[i].isMe) draw(L.list[i], now, dt);
       mirrorSelf();
     } else if (G.phase === 'end' && G.endAt > 0 && now - G.endAt < END_MOMENT && !G.paused) {
       look(s, gunOf(s), G.input); mirrorSelf();                    // the win moment sits over the live view: it still follows my aim

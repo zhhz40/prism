@@ -195,6 +195,56 @@ until that wait is over. Host: `onPeer(id,'close')` when a guest drops; a `{t:'h
 guests report `hostbye`. PeerJS is loaded lazily with the same URL + SRI as v1; if it cannot load or WebRTC is
 blocked, reject with "Online play is not available in this viewer. Open the game in a browser.".
 
+### 6.1.1 The line: two lanes, short snapshots (`src/net/lane.js`, `src/net/lean.js`, numbers in `NET` of const.js)
+Friends 1 m and 100 m apart must see each other move alike, so nothing that is soon outdated may wait for a lost packet.
+- **Sure lane**: the PeerJS channel, reliable and in order; every message is numbered. **Fast lane**: a second channel both ends
+  make themselves on `conn.peerConnection` (`negotiated`, id `NET.channel` 10, unordered, no repeats). PeerJS 1.5.4 cannot ask for
+  one, and would take a channel the other end announces for its own. It carries the host's snapshots, a guest's pose (30 a second
+  while it works, else 15) and copies of sure messages the other end has not confirmed yet (4 down, 8 up).
+- Agreement: the guest says `#f1` on every new wire, a host that knows it answers `#f1`. Older versions ignore it: plain JSON over
+  the one channel, as before, so `VERSION` stays. A fast channel that cannot be opened, closes or says nothing for 0.8 s:
+  snapshots and poses go over the sure one as well (left out when it is congested) until it is heard again. No status changes.
+- Snapshots are numbered; a guest confirms the newest with each pose, the host sends the difference to that one, in short
+  readable JSON lists with whole numbers (positions 1 cm, angles 0.1 degrees). A whole one goes to whoever has none in common, and
+  every 75th when it fits into 1100 bytes. An older or repeated one is dropped. Host and client code see the messages of section 7 only.
+- Fight messages (`fire, swing, reload, swap, use`, events without `wave/perk/chance`) may overtake each other; anything that
+  changes the state of the match never does. Each is handled exactly once. An event that a newer snapshot overtook carries `old`
+  (not enumerable): the client shows it but keeps the snapshot's hp, place and alive.
+- What the lane notes on a message, never listed among its fields: `when` (sent then, my clock: the quickest news of the last 2 to
+  4 s counts as on time, so it is late by the shortest way here), `trip` on a guest's pose (shortest way there and back lately, from
+  the snapshot it confirms), `old`. The same names in what comes in are thrown away (`bare`). A clock 3 s behind at once, or
+  0.4 s behind in five messages in a row that did not come in a heap, has slept: it is learned anew.
+- `Net.line(id)` -> `{on, fast, sent, got, owed, copies, newest, acked}` for tests. `Net.toAll(msg, more)`: more = another follows this tick.
+### 6.1.2 Hits count as they were seen (`src/host/host.js`)
+- `snap.at` and each player's `at` = ms of match time when that was true. A claim (`fire`, `swing` hits) carries `at`: the moment
+  the target was drawn at. Turrets and real people the camera confirmed carry none. The host judges distance, direction, cover and
+  cadence with both players where they stood then (`whereAt`, a trail of 1 s) and when the shot was fired (`msg.when`).
+- `NET.lookBack` 0.8 s is the furthest the host looks back. An older shot, swing, claim or pose is not void, it counts as that old:
+  no shot is lost for being late. A picture is no older than `trip` + `delayMax` + 0.15 s explains. No hit on somebody who came back
+  into the match since. Without `at` (older guests) all is judged as before.
+- A shot fired before its shooter's own tag counts, their way (`trip` / 2) allowed for: both can go down. One life (13.2): when the
+  last guest out went down less than that way + 0.1 s ago the round waits, not "in the tick"; if their shot tags the last one in,
+  it is a draw. Nobody waits for drones, the host's own player, guests who left or older versions.
+### 6.1.3 Drawing other people (`src/client/playback.js`, one per player in client.js)
+- Poses are played by when they were true, not by when they came. The delay covers 85 % of the waits of the last 4 s, 0.03 to
+  0.35 s behind the quickest news, and moves by at most 0.1 s per second. Gaps: up to 0.25 s of fading last movement, then the
+  figure stands still; a wrong guess is mended at up to 8 m/s, never by a jump. A respawn is a jump on purpose (`reset`).
+- News 0.4 s fresher than ever: my own phone slept, the line is learned anew at once.
+- Hosts without `at`: the old fixed 0.12 s; two snapshots less than 20 ms apart count as one.
+### Tests and the line simulator
+- `test/unit/line.mjs`: clock and wires of our own (delay, jitter, loss in bursts, overtaking, a hole). `line.test.mjs` runs real
+  Net + Host + Client, each phone on its own clock, over five lines (`far` = 0.4 s each way), and without the second channel.
+  `node tools/linetest.mjs --secs 120 [--src other/src] [--lines edge] [--seeds 1,2] [--view guest,host] [--nofast both]` prints it.
+- `test/e2e/net.cjs lanes`: two pages on real data channels: both lanes, no second channel, an older version, closed mid-match.
+### Range, 1 m to 100 m (reviewed)
+- Alike at every distance: movement, delay, rounding, claims (drones: distance and direction as drawn).
+- The camera: photos of 6 people shrunk to their size at a distance (720p picture, 66 degrees wide), one look at each with the
+  game's model and score. Found, clean / noisy picture: 6 and 6 of 6 up to 25 m, 6 / 4 at 50 m, 3 / 2 at 70 m, 1 / 1 at 100 m; through a
+  strong scope 6 / 2 at 70 m, 5 / 2 at 100 m. In mode `both` somebody the camera does not find cannot be tagged, so past about 50 m
+  one has to scope in. Open: let `Vision` take the tight cut whenever GPS says the foe under the compass is far (`sensors.js`).
+- `lock.js` draws a confirmed person at 40 m at most; name plates shrink from 40 m on (x 0.4 at 100 m); the radar ends at 48 m (dots at the rim).
+- Several friends within a few metres: GPS cannot tell them apart, only the duel is settled by the camera alone.
+
 ### 6.2 `Host` (src/host/host.js) — authoritative rules. Pure logic: NO DOM, NO three.js. Must run in Node for tests.
 `active`, `H` (state), `init(ctx)`, `open(set)` (fresh lobby, active = true), `close()`, `onMessage(fromId, msg)`,
 `onPeer(id, what)`, `setOption(key, value)`, `addBot(level, team?)`, `removeBot(id?)`, `start()`, `rematch()`,
@@ -755,7 +805,8 @@ lines `final_min`, `boss`, `boss_down`, `perk`). Use them; do not re-derive them
     respawn, `outAt = now`. In the snap an out player is `alive: false, lives: 0`.
   - Every point of damage to a PLAYER is multiplied by `RULES.oneLifeDmg` (turrets are not affected), own explosives
     included.
-  - The round ends with reason `'last'` in the tick in which at most one side is still in (ffa: one player; team: one
+  - The round ends with reason `'last'` once at most one side is still in, in that tick or, when the last guest out may still
+    have a shot under way, up to 0.5 s later (6.1.2: if that shot tags the last one in, it is a draw) (ffa: one player; team: one
     team), or no human who is present is still in. Whether the round is a contest (two or more sides) is decided when
     the match starts, at the first count of the countdown: if the only opponent drops during the countdown, the round
     is over as `'last'` at "Go" (with `secs: 0`), not when the clock runs out.

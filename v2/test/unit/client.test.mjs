@@ -1576,6 +1576,131 @@ test('interpolation: teleports and respawns snap instead of sliding across the r
   assert.equal(v.rx, 20, 'revived somewhere else: no slide'); step(0.1); assert.equal(v.speed, 0);
 });
 
+// ------------------------------------------------------------------------------------------------ hosts that say when (SPEC 6.1)
+/** One snapshot from a host that says what time it is in the match (at, ms) and when everybody stood where they stood. */
+function stamped(at, others, o = {}) {
+  Client.onMessage({ t: 'snap', at, left: 200, players: [P('me', { x: -20, z: 21.3, ...o.me }), ...others], ents: NO_ENTS(), score: { 1: 0, 2: 0 } });
+}
+/** What a newer snapshot has overtaken on a bad line (net/lane.js marks it). */
+const lateEv = (...e) => { const m = { t: 'ev', e }; Object.defineProperty(m, 'old', { value: true }); Client.onMessage(m); };
+
+test('stamped poses: played back by when they were true, not by when they came; the delay follows the line', () => {
+  play();
+  const jitter = [0, 0.03, 0.012, 0.028, 0.004, 0.02], due = [], seen = []; let t = 0, n = 0;
+  step(6, 1 / 60, (i) => {
+    t += 1 / 60;
+    if (i % 4 === 0) { const hostT = Math.round(t * 1000); due.push({ at: t + jitter[n++ % jitter.length], hostT, x: -10 + 2 * hostT / 1000 }); }
+    while (due.length && due[0].at <= t) { const d = due.shift(); stamped(d.hostT + 5000, [P('b1', { bot: 2, x: d.x, z: 5, at: d.hostT + 5000 })]); }
+    const v = G.players.get('b1'); if (v && t > 3) seen.push(v.rx);
+  });
+  for (let i = 1; i < seen.length; i++) assert.ok(Math.abs(seen[i] - seen[i - 1] - 2 / 60) < 0.004, `even steps however the news comes in (${seen[i] - seen[i - 1]})`);
+  const lag = t - (seen[seen.length - 1] + 10) / 2;
+  assert.ok(lag > 0.05 && lag < 0.14, `no later than this line needs (${lag})`);
+});
+
+test('a claim says which moment it was aimed at: the one the target is drawn at', () => {
+  play({ x: 0, z: 10, yaw: 0 });
+  let t = 5;
+  step(1, 1 / 60, (i) => { t += 1 / 60; if (i % 4 === 0) stamped(Math.round(t * 1000), [P('b1', { bot: 2, x: 0, z: 0, at: Math.round(t * 1000) })], { me: { x: 0, z: 10 } }); });
+  aimAt(0, 1.1, 0); sent.length = 0; tap();
+  const c = out('fire')[0].hits[0];
+  assert.equal(c.id, 'b1'); assert.ok(Number.isInteger(c.at), 'whole milliseconds of the match');
+  assert.ok(t * 1000 - c.at > 40 && t * 1000 - c.at < 200, `a little in the past (${t * 1000 - c.at} ms)`);
+  play({ x: 0, z: 10, yaw: 0, others: [P('b1', { bot: 2, x: 0, z: 0 })] });
+  step(0.3); aimAt(0, 1.1, 0); sent.length = 0; tap();
+  assert.deepEqual(Object.keys(out('fire')[0].hits[0]).sort(), ['dist', 'id', 'zone'], 'a host that does not say the time is not told one');
+});
+
+test('a paused practice match: people go on from where they stood, as evenly as before', () => {
+  play({ role: 'solo' }); let t = 5, x = null, most = 0, worst = 0;
+  const walk = (secs) => step(secs, 1 / 60, (i) => {
+    t += 1 / 60; if (i % 4 === 0) { const at = Math.round(t * 1000); stamped(at, [P('b1', { bot: 2, x: 2 * (t - 5), z: 5, at })]); }
+    const v = G.players.get('b1'); if (v && t > 7) { if (x !== null) most = Math.max(most, Math.abs(v.rx - x)); x = v.rx; worst = Math.max(worst, 2 * (t - 5) - v.rx); }
+  });
+  walk(4); const [step0, behind] = [most, worst]; most = 0; worst = 0;
+  const there = G.players.get('b1').rx; G.paused = true; step(2); assert.equal(G.players.get('b1').rx, there, 'nobody walks in a pause'); G.paused = false;
+  walk(2); assert.ok(most < step0 + 0.01, `steps of ${most.toFixed(3)} m after it, ${step0.toFixed(3)} before`); assert.ok(worst < behind + 0.05, `${worst.toFixed(2)} m behind after it, ${behind.toFixed(2)} before`);
+});
+
+test('a swing of the blade says which moment it saw, as a shot does', () => {
+  play({ profile: { slots: ['pulse', 'scatter'] } }); let t = 5; Client.swap(2);
+  step(1, 1 / 60, (i) => { t += 1 / 60; if (i % 4 === 0) stamped(Math.round(t * 1000), [P('b1', { bot: 2, x: -18, z: 21.3, at: Math.round(t * 1000) })]); });
+  sent.length = 0; tap(); const c = out('swing')[0].hits[0];
+  assert.equal(c.id, 'b1'); assert.ok(Number.isInteger(c.at) && t * 1000 - c.at > 40 && t * 1000 - c.at < 200, `a little in the past (${t * 1000 - c.at} ms)`);
+});
+
+test('a real person the camera has confirmed is claimed as they stand, without a word about a drawn moment; a drone beside them with one', () => {
+  const p2 = (at) => P('p2', { name: 'Bo', x: 0, z: -15, acc: 6, at }), b1 = (at) => P('b1', { bot: 2, x: 0, z: -8, at });
+  for (const [others, id, says] of [[[p2], 'p2', false], [[p2, b1], 'b1', true]]) {
+    playAR({ hit: 'both', others: others.map((f) => f(5000)), pose: { seen: true } }); let t = 5;
+    step(1, 1 / 60, (i) => { t += 1 / 60; if (i % 4 === 0) { const at = Math.round(t * 1000); stamped(at, others.map((f) => f(at)), { me: { x: 0, z: 0, acc: 5 } }); } });
+    assert.ok(G.players.get('p2')._play.poses.length > 5, 'they are drawn by time as everybody is'); sent.length = 0; tap(); const c = out('fire')[0].hits[0];
+    assert.equal(c.id, id); assert.equal('at' in c, says, id + (says ? ' is where I see it drawn' : ' is where I see them stand: the host takes the moment of the shot'));
+  }
+});
+
+test('a host of an older version on an uneven line: snapshots that come in twos and threes do not fling anybody about', () => {
+  play(); const rng = U.makeRng(4), due = [], way = (t) => [6 * Math.sin(t * 0.65), 5 + 6 * Math.cos(t * 0.65)]; let t = 0, last = 0, px = null, pz = 0, most = 0;      // round and round at 3.9 m/s
+  step(60, 1 / 60, (i) => {
+    t += 1 / 60;
+    if (i % 4 === 0) { last = Math.max(last, t + 0.05 + 0.06 * rng() + (rng() < 0.04 ? 0.25 : 0)); due.push({ at: last, p: way(t) }); }
+    while (due.length && due[0].at <= t) { const [x, z] = due.shift().p; G.now = t + 100; host.snap([P('me', { x: -20, z: 21.3 }), P('b1', { bot: 2, x, z })]); }
+    const v = G.players.get('b1'); if (v && t > 2) { if (px !== null) most = Math.max(most, Math.hypot(v.rx - px, v.rz - pz)); px = v.rx; pz = v.rz; }
+  });
+  assert.ok(most < 3.9 * 0.31, 'never further at once than they walk while the line is stuck (0.31 s): ' + most.toFixed(2) + ' m');
+});
+
+test('events a newer snapshot has overtaken: they are shown, but they do not undo what the snapshot says', () => {
+  play({ others: [P('b1', { bot: 2, x: 0, z: 5 })] });
+  stamped(9000, [P('b1', { bot: 2, x: 4, z: 5, hp: 40, at: 9000 })]); log.length = 0;
+  lateEv({ k: 'dmg', to: 'b1', by: 'me', amt: 30, src: 'pulse', zone: 'body', hp: 70 });
+  const v = G.players.get('b1');
+  assert.equal(v.hp, 40, 'the newer number stays'); assert.equal(got('damage')[0].hp, 70); assert.equal(got('hitconfirm').length, 1, 'and my hit marker shows');
+  lateEv({ k: 'kill', to: 'b1', by: 'me', src: 'pulse', streak: 1 });
+  assert.equal(v.alive, true, 'back on their feet since'); assert.equal(got('kill').length, 1, 'the tag still counts for the feed');
+  const x = v.rx;
+  lateEv({ k: 'spawn', id: 'b1', x: 20, z: -9, yaw: 0 });
+  assert.equal(v.rx, x, 'no jump back to where they came in'); assert.equal(got('spawn').length, 1);
+  lateEv({ k: 'dmg', to: 'me', by: 'b1', amt: 30, src: 'pulse', zone: 'body', hp: 20 });
+  assert.equal(G.self.hp, 100, 'my own health too'); assert.equal(got('damage')[1].me, true);
+  lateEv({ k: 'kill', to: 'me', by: 'b1', src: 'pulse', streak: 1 }); assert.equal(G.self.alive, true);
+  host.ev({ k: 'dmg', to: 'b1', by: 'me', amt: 30, src: 'pulse', zone: 'body', hp: 10 });
+  assert.equal(v.hp, 10, 'in the usual order the event is the newest word');
+});
+
+test('my own way back into the match comes by the snapshot or by the event, whichever is first, and only once', () => {
+  play();
+  stamped(9000, [], { me: { alive: false, hp: 0 } }); assert.equal(G.self.alive, false);
+  stamped(12000, [], { me: { x: 3, z: 4, yaw: 10 } }); assert.equal(G.self.alive, true); assert.deepEqual([G.self.x, G.self.z], [3, 4]);
+  G.self.ammo.pulse = 5; G.self.x = 5;
+  lateEv({ k: 'spawn', id: 'me', x: 3, z: 4, yaw: 10 });
+  assert.deepEqual([G.self.x, G.self.ammo.pulse], [5, 5], 'I walked on and fired since'); assert.equal(got('spawn').at(-1).me, true);
+});
+
+test('a friend 1 m away and one 100 m away: drawn as evenly, and found by camera and compass alike', () => {
+  const lags = [];
+  for (const far of [1, 3, 10, 30, 60, 100]) {
+    play({ x: 0, z: 0, yaw: 0 });
+    const seen = []; let t = 5;
+    step(4, 1 / 60, (i) => {
+      t += 1 / 60;
+      if (i % 4 === 0) { const at = Math.round(t * 1000); stamped(at, [P('b1', { bot: 2, x: Math.round(130 * (t - 7)) / 100, z: -far, at })], { me: { x: 0, z: 0 } }); }
+      const v = G.players.get('b1'); if (v && t > 7) seen.push(v.rx);
+    });
+    for (let i = 1; i < seen.length; i++) assert.ok(Math.abs(seen[i] - seen[i - 1] - 1.3 / 60) < 0.012, `${far} m: even steps (${seen[i] - seen[i - 1]})`);
+    lags.push(t - 7 - seen.at(-1) / 1.3);
+    assert.equal(resolveVictim(Q({ mode: 'both', seen: true, range: 110, foes: [F('friend', 0, -far)], heading: 15 })).id, 'friend', far + ' m: the cone still has them');
+  }
+  assert.ok(Math.max(...lags) - Math.min(...lags) < 0.005, `and as late at any distance (${lags})`);
+});
+
+test('over a fast lane my pose goes out twice as often', () => {
+  play({ x: 0, z: 0, yaw: 0 });
+  const net = ctx.mods.Net; net.line = () => ({ on: true, fast: true });
+  try { sent.length = 0; G.input.mx = 0.2; step(2); assert.ok(out('in').length >= 58 && out('in').length <= 61, `30 a second (${out('in').length})`); } finally { delete net.line; }
+  sent.length = 0; step(2); assert.ok(out('in').length >= 29 && out('in').length <= 31, 'and as before without one');
+});
+
 // ------------------------------------------------------------------------------------------------ reporting to the host
 test('my pose goes to the host at TICK_HZ in a match and at 2 Hz in the lobby', () => {
   boot({ role: 'guest' }); step(1); assert.equal(sent.length, 0, 'nothing at home');

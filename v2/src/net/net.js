@@ -3,9 +3,12 @@
 //   loopback  the host's (or the solo player's) own client, through a FIFO queue that is never re-entrant
 //   local     BroadcastChannel NET_PREFIX + code when the page URL has ?local (tests, several tabs on one machine)
 //   online    PeerJS data channels (WebRTC); the library is fetched on first use with the same pinned hash as v1
-// A frame is a string: the JSON text of a game message, or '#...' for transport control (join, bye, ping).
+// A frame is a string: the JSON text of a game message, '#...' for transport control (join, bye, ping), or a JSON list
+// once both ends know the two lanes (lane.js): a sure one and a fast one for what the next message makes outdated.
 // Every message is copied through JSON on every path, so a solo player sees exactly what a remote guest would.
-import { NET_PREFIX, RULES } from '../core/const.js';
+import { NET, NET_PREFIX, RULES } from '../core/const.js';
+import { bare, createBook, createLane, HELLO as LANES } from './lane.js';
+import { packMsg } from './lean.js';
 
 const PEER_SRI = 'sha384-nlUQ8ZqCbvStErob+biJNzSgltf6urV3VGqhfIfzhmg9RXmpeRm76ELw0pYnKlTR';
 const PEER_URLS = [
@@ -141,7 +144,7 @@ function localTaken(code) {
 }
 function localHost(code, hooks) {
   const bc = new BroadcastChannel(NET_PREFIX + code), ids = new Set();
-  const post = (to, d) => { try { bc.postMessage({ from: 'host', to, d }); } catch (e) { /* channel closed */ } };
+  const post = (to, d, fast) => { try { bc.postMessage(fast ? { from: 'host', to, d, fast } : { from: 'host', to, d }); } catch (e) { /* channel closed */ } };
   bc.onmessage = (e) => {
     const m = e.data;
     if (!m || m.to !== 'host' || typeof m.from !== 'string' || typeof m.d !== 'string') return;
@@ -149,15 +152,17 @@ function localHost(code, hooks) {
     if (m.d === '#join') {
       const fresh = !ids.has(m.from);
       if (fresh && (!GUEST_ID.test(m.from) || ids.size >= MAX_CONNS)) return;
-      ids.add(m.from); post(m.from, '#ok');
+      ids.add(m.from); hooks.wire(m.from); post(m.from, '#ok');
       if (fresh) hooks.up(m.from);
       return;
     }
-    if (ids.has(m.from)) hooks.frame(m.from, m.d);
+    if (ids.has(m.from)) hooks.frame(m.from, m.d, m.fast === true);
   };
   return {
     open: () => Promise.resolve(),
     send(to, frame) { if (to == null) ids.forEach((id) => post(id, frame)); else if (ids.has(to)) post(to, frame); },
+    openFast() {},
+    fling(to, frame) { if (!ids.has(to)) return false; post(to, frame, true); return true; },
     drop(id) { if (ids.delete(id)) hooks.down(id); },
     maintain() {},
     close(bye) { if (bye) ids.forEach((id) => post(id, bye)); ids.clear(); bc.onmessage = null; bc.close(); },
@@ -166,7 +171,7 @@ function localHost(code, hooks) {
 function localGuest(code, id, hooks) {
   const bc = new BroadcastChannel(NET_PREFIX + code);
   let joined = false, pending = null, retry = null, timer = null;
-  const post = (d) => { try { bc.postMessage({ from: id, to: 'host', d }); } catch (e) { /* channel closed */ } };
+  const post = (d, fast) => { try { bc.postMessage(fast ? { from: id, to: 'host', d, fast } : { from: id, to: 'host', d }); } catch (e) { /* channel closed */ } };
   const settle = (err) => {
     if (!pending) return;
     const p = pending; pending = null; clearInterval(retry); if (timer) timer();
@@ -175,8 +180,8 @@ function localGuest(code, id, hooks) {
   bc.onmessage = (e) => {
     const m = e.data;
     if (!m || m.from !== 'host' || m.to !== id || typeof m.d !== 'string') return;
-    if (m.d === '#ok') { const again = joined; joined = true; if (pending) settle(null); else if (again) hooks.up(); return; }
-    if (joined) hooks.frame(m.d);
+    if (m.d === '#ok') { const again = joined; joined = true; hooks.wire(); if (pending) settle(null); else if (again) hooks.up(); return; }
+    if (joined) hooks.frame(m.d, m.fast === true);
   };
   return {
     open: () => new Promise((resolve, reject) => {
@@ -186,6 +191,8 @@ function localGuest(code, id, hooks) {
       post('#join');
     }),
     send(frame) { if (joined) post(frame); },
+    openFast() {},
+    fling(frame) { if (joined) post(frame, true); return joined; },
     redial() { post('#join'); },
     isUp: () => joined,
     close(bye) {
@@ -197,10 +204,30 @@ function localGuest(code, id, hooks) {
 }
 
 // ---------- online transport: PeerJS ----------
+/** soft: true, or the most bytes that may still be waiting to leave; with more than that this frame is skipped. */
 function peerSend(c, frame, soft) {
   if (!c || !c.open) return;
-  if (soft && c.dataChannel && c.dataChannel.bufferedAmount > SOFT_BACKLOG) return;   // congested: this one can be skipped
+  if (soft && c.dataChannel && c.dataChannel.bufferedAmount > (soft === true ? SOFT_BACKLOG : soft)) return;   // congested: this one can be skipped
   try { c.send(frame); } catch (e) { /* closing */ }
+}
+/** The fast channel of a connection: unordered, nothing sent twice. PeerJS takes any channel the other end opens for its own
+ *  (it would replace the one in use) and cannot ask for one without repeats, so both ends make this one themselves, under a
+ *  number they both know ("negotiated"): no new offer, no event, and an end that does not make it simply never hears it. */
+function openFast(c, got) {
+  if (!c || c._fast) return;
+  try {
+    const ch = c.peerConnection.createDataChannel('fast', { negotiated: true, id: NET.channel, ordered: false, maxRetransmits: 0 });
+    ch.onmessage = (e) => { if (typeof e.data === 'string') got(e.data); };
+    ch.onerror = () => {};                                     // it closes; the lane notices
+    c._fast = ch;
+  } catch (e) { /* an old browser: everything stays on the sure channel */ }
+}
+/** Did it leave? A frame that is left out because too much is waiting counts as gone: the next one is newer anyway. */
+function fling(c, frame) {
+  const ch = c && c._fast;
+  if (!ch || ch.readyState !== 'open') return false;
+  if (ch.bufferedAmount > NET.fastFull) return true;
+  try { ch.send(frame); return true; } catch (e) { return false; }
 }
 function destroyLater(peer) {
   if (peer) setTimeout(() => { try { peer.destroy(); } catch (e) { /* gone */ } }, LINGER);   // let the last frame leave
@@ -227,10 +254,10 @@ function peerHost(Peer, code, hooks) {
     c.on('open', () => {
       if (dead) { shut(c); return; }
       const old = conns.get(id);
-      conns.set(id, c);
+      conns.set(id, c); hooks.wire(id);
       if (old) shut(old); else hooks.up(id);   // a guest that dialled again keeps its id; only the wire is new
     });
-    c.on('data', (d) => { if (conns.get(id) === c && typeof d === 'string') hooks.frame(id, d); });
+    c.on('data', (d) => { if (conns.get(id) === c && typeof d === 'string') hooks.frame(id, d, false); });
     c.on('close', gone);
     c.on('error', () => { shut(c); gone(); });
   }
@@ -246,6 +273,8 @@ function peerHost(Peer, code, hooks) {
       peer.on('disconnected', rejoinBroker);
     }),
     send(to, frame, soft) { if (to == null) conns.forEach((c) => peerSend(c, frame, soft)); else peerSend(conns.get(to), frame, soft); },
+    openFast(id) { const c = conns.get(id); openFast(c, (d) => { if (conns.get(id) === c) hooks.frame(id, d, true); }); },
+    fling: (id, frame) => fling(conns.get(id), frame),
     drop(id) { const c = conns.get(id); if (c) { conns.delete(id); shut(c); hooks.down(id); } },
     maintain: rejoinBroker,
     close(bye) {
@@ -275,9 +304,10 @@ function peerGuest(Peer, code, id, hooks) {
       const old = conn;
       dial = null; conn = c;
       if (old) setTimeout(() => shut(old), OLD_WIRE);   // the host swaps wires when its end opens; cutting ours first would look like a drop
+      hooks.wire();
       if (pending) settle(null); else hooks.up();
     });
-    c.on('data', (d) => { if (c === conn && typeof d === 'string') hooks.frame(d); });
+    c.on('data', (d) => { if (c === conn && typeof d === 'string') hooks.frame(d, false); });
     c.on('close', gone);
     c.on('error', () => { shut(c); gone(); });
   }
@@ -313,6 +343,8 @@ function peerGuest(Peer, code, id, hooks) {
       });
     }),
     send(frame, soft) { peerSend(conn, frame, soft); },
+    openFast() { const c = conn; openFast(c, (d) => { if (c === conn) hooks.frame(d, true); }); },
+    fling: (frame) => fling(conn, frame),
     redial() { if (!dial || Date.now() - dialAt > STALE_DIAL) startDial(); },
     isUp: () => !!(conn && conn.open),
     close(bye) {
@@ -328,6 +360,7 @@ function peerGuest(Peer, code, id, hooks) {
 /** Build an independent Net. The game uses the one exported below; tests make several and may pass {newCode}. */
 export function createNet(opts = {}) {
   const newCode = typeof opts.newCode === 'function' ? opts.newCode : () => pickFrom(CODE_LETTERS, 4);
+  const clock = typeof opts.clock === 'function' ? opts.clock : () => performance.now() / 1000;      // the page clock, as main.js hands it to the host rules
   let ctx = null, useLocal = false, hooked = false;
   let gen = 0;               // session generation: close() bumps it and every late callback of an older session bails out
   let link = null;           // transport for host / guest; null for solo
@@ -337,6 +370,8 @@ export function createNet(opts = {}) {
   let draining = false, scheduled = false;
   const watch = { last: null, seen: 0, heard: false, hello: -1e9, ping: -1e9, dial: -1e9 };
   let pingSeq = 0, pingAt = 0, ping = 0;
+  const lanes = new Map();   // host: guest id -> the two lanes to that guest (lane.js)
+  let lane = null, book = createBook();   // guest: the two lanes to the host · host: the snapshots its guests build on
 
   const net = {
     role: null, id: null, code: null, status: 'idle',
@@ -380,7 +415,7 @@ export function createNet(opts = {}) {
         Object.assign(watch, { last: null, seen: 0, heard: false, hello: -1e9, ping: -1e9, dial: -1e9 });
         setStatus('open');
         if (my !== gen) throw new Error(MSG.cancelled);
-        sendHello(); sendPing();
+        lane.start(); sendHello(); sendPing();
       } catch (err) { if (my === gen) failed(err); throw err; }
     },
 
@@ -395,27 +430,37 @@ export function createNet(opts = {}) {
     /** me -> host */
     send(msg) {
       if (!msg || typeof msg !== 'object' || !net.role) return;
-      if (net.role === 'guest') link.send(JSON.stringify(msg), msg.t === 'in');
+      if (net.role === 'guest') { if (!lane.on) link.send(JSON.stringify(msg), msg.t === 'in'); else if (msg.t === 'in') lane.pose(msg); else lane.send(msg); }
       else push(TO_HOST, JSON.stringify(msg));
     },
-    /** host -> everyone, my own client included */
-    toAll(msg) {
+    /** host -> everyone, my own client included. more: another message of the same tick follows at once (it can share the packet) */
+    toAll(msg, more = false) {
       if (!msg || typeof msg !== 'object' || (net.role !== 'host' && net.role !== 'solo')) return;
       const frame = JSON.stringify(msg);
-      if (msg.t === 'hostbye') byeSent = true; else push(TO_CLIENT, frame);   // my own client needs no goodbye from me
-      if (link) link.send(null, frame, msg.t === 'snap');
+      if (msg.t === 'hostbye') { byeSent = true; if (link) link.send(null, frame, false); return; }   // my own client needs no goodbye from me
+      push(TO_CLIENT, frame);
+      const n = link && lanes.size && msg.t === 'snap' ? book.add(msg) : 0; let text = null;
+      for (const [id, l] of lanes) {
+        if (!l.on) link.send(id, frame, msg.t === 'snap');
+        else if (n) l.snap(more);
+        else l.send(msg, text = text || JSON.stringify(packMsg(msg)));
+      }
     },
     /** host -> one player */
     to(id, msg) {
       if (!msg || typeof msg !== 'object' || (net.role !== 'host' && net.role !== 'solo')) return;
-      if (id === net.id) { if (msg.t !== 'hostbye') push(TO_CLIENT, JSON.stringify(msg)); } else if (link) link.send(id, JSON.stringify(msg), msg.t === 'snap');
+      if (id === net.id) { if (msg.t !== 'hostbye') push(TO_CLIENT, JSON.stringify(msg)); return; }
+      const l = link && lanes.get(id);
+      if (!l || !l.on || msg.t === 'hostbye') { if (link) link.send(id, JSON.stringify(msg), msg.t === 'snap'); } else if (msg.t === 'snap' && book.add(msg)) l.snap(); else l.send(msg);
     },
 
     update(now) {
       if (queue.length) drain();
       if (net.role === 'guest') beat(now);
-      else if (net.role === 'host') link.maintain();
+      else if (net.role === 'host') { link.maintain(); for (const l of lanes.values()) l.flush(); }
     },
+    /** How the line is used, for tests and the lab page: { on, fast, ... } of me as a guest, or of one guest of mine. */
+    line(id) { const l = id === undefined ? lane : lanes.get(id); return l ? l.stats : null; },
 
     /** Deliver every queued loopback message now, in order (also the ones the handlers queue while this runs). */
     flush() { drain(); },
@@ -432,7 +477,7 @@ export function createNet(opts = {}) {
   }
   function begin() { const my = ++gen; setStatus('connecting'); return my; }
   function reset() {
-    gen++; link = null; opening = null; queue.length = 0;
+    gen++; link = null; opening = null; queue.length = 0; lanes.clear(); lane = null; book = createBook();
     net.role = null; net.id = null; net.code = null;
     setPing(0);
   }
@@ -471,19 +516,25 @@ export function createNet(opts = {}) {
 
   // ----- hosting -----
   function hostHooks(my) {
+    const laneTo = (id) => createLane({ host: true, clock, book,
+      put: (text, soft) => { if (link) link.send(id, text, soft ? NET.sureFull : false); }, fling: (text) => !!link && link.fling(id, text), open: () => { if (link) link.openFast(id); },
+      give: (msg) => { if (my === gen && net.onHost) net.onHost(id, msg); } });
     return {
+      /** A guest has a wire of its own, for the first time or a new one: nothing is known about what it understands. */
+      wire(id) { if (my !== gen) return; if (!lanes.has(id)) lanes.set(id, laneTo(id)); lanes.get(id).start(); },
       up(id) { if (my !== gen) return; byeSent = false; if (net.onPeer) net.onPeer(id, 'open'); },
-      down(id) { if (my === gen && net.onPeer) net.onPeer(id, 'close'); },
-      frame(id, frame) {
+      down(id) { if (my !== gen) return; lanes.delete(id); if (net.onPeer) net.onPeer(id, 'close'); },
+      frame(id, frame, fast) {
         if (my !== gen || !link || frame.length > MAX_FRAME) return;
         if (frame[0] === '#') {
           if (frame.length > MAX_CONTROL) return;
           if (frame[1] === 'p') link.send(id, '#q' + frame.slice(2), false);   // ping -> pong
           else if (frame === '#bye') link.drop(id);
+          else if (frame === LANES && lanes.has(id)) lanes.get(id).control();
           return;
         }
         const msg = parse(frame);
-        if (msg && net.onHost) net.onHost(id, msg);
+        if (Array.isArray(msg)) { if (lanes.has(id)) lanes.get(id).frame(msg, fast); } else if (msg && net.onHost) net.onHost(id, bare(msg));
       },
     };
   }
@@ -505,7 +556,14 @@ export function createNet(opts = {}) {
 
   // ----- joining -----
   function guestHooks(my) {
+    const hear = (msg) => {
+      if (my !== gen) return;
+      if (msg.t === 'hostbye') end('hostbye', MSG.hostbye); else if (net.onClient) net.onClient(msg);
+    };
+    lane = createLane({ clock, put: (text, soft) => { if (link) link.send(text, soft ? NET.sureFull : false); }, fling: (text) => !!link && link.fling(text), open: () => { if (link) link.openFast(); }, give: hear });
     return {
+      /** A new wire: ask again what the other end understands (the first time join() does, once it holds the link). */
+      wire() { if (my === gen && link) lane.start(); },
       /** The wire came back after a drop. */
       up() {
         if (my !== gen) return;
@@ -519,15 +577,13 @@ export function createNet(opts = {}) {
         watch.dial = -1e9;                                   // dial again on the next beat
         if (net.status === 'open') setStatus('reconnecting', MSG.reconnecting);
       },
-      frame(frame) {
+      frame(frame, fast) {
         if (my !== gen) return;
         watch.heard = true;
         if (net.status === 'reconnecting') { setStatus('open'); if (my !== gen) return; }
-        if (frame[0] === '#') { if (frame[1] === 'q') pong(frame); return; }
+        if (frame[0] === '#') { if (frame[1] === 'q') pong(frame); else if (frame === LANES && link) lane.control(); return; }
         const msg = parse(frame);
-        if (!msg) return;
-        if (msg.t === 'hostbye') { end('hostbye', MSG.hostbye); return; }
-        if (net.onClient) net.onClient(msg);
+        if (Array.isArray(msg)) lane.frame(msg, fast); else if (msg) hear(bare(msg));
       },
     };
   }
