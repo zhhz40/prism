@@ -409,7 +409,7 @@ export const DECALS = {              // px rects in the stencil atlas
 };
 // every blaster's code (WEAPONS[].code) is stencilled in the lower half, except the four that have a big place above
 WEAPON_IDS.filter((id) => !DECALS[id]).forEach((id, i) => { DECALS[id] = [4 + (i % 4) * 127, 262 + ((i / 4) | 0) * 46, 119, 38]; });
-export const FX_CELLS = { dot: 0, burstA: 1, burstB: 2, jet: 3, ring: 4, glint: 5, reticle: 6, arc: 7, halo: 8, aimdot: 9, aimring: 10, fan: 11, star: 12 };   // star: four of them, 12 to 15
+export const FX_CELLS = { dot: 0, glint: 5, reticle: 6, halo: 8, aimdot: 9, aimring: 10 };   // 1 to 4 and 11 to 15: the flash's gas (muzzle.js)
 export function fxRect(cell) { const i = FX_CELLS[cell], x = i % 4, y = (i / 4) | 0; return [x / 4 + 0.004, 1 - (y + 1) / 4 + 0.004, 0.242, 0.242]; }
 
 // ---------------------------------------------------------------- gloved hands
@@ -564,20 +564,10 @@ export function reloadHands(pose, cellAt, chargeAt, rackAt, grab) {
   return out;
 }
 
-/** Muzzle flash: how large it is (burst: width of the star, len and wid: the tongue ahead of it, side: jets out of a
- *  brake, ring: a ring round it). The cards are made by flashCards once the blaster's muzzleStyle is known. */
+/** Muzzle flash: how large it is (burst: width of the cloud, len: how far ahead it reaches, side: jets out of a brake).
+ *  The cards are made by flashCards once the blaster's muzzleStyle is known; muzzle.js has the rest. */
 export function buildFlash(k, f) { k.flash = f; }
-/** The cards of a flash around the origin (its node sits on the muzzle). Small and sharp: a star with a hot heart and
- *  a tongue, tinted by the shot; the runtime turns, stretches and swaps the star for every shot. */
-export function flashCards(k, style) {
-  const f = k.flash; if (!f || style === 'quiet') return;
-  const S = f.burst * (style === 'wide' ? 0.52 : style === 'long' ? 0.46 : 0.60), L = f.len * (style === 'wide' ? 0.62 : style === 'long' ? 0.72 : 0.60), wd = f.wid * (style === 'wide' ? 0.72 : 0.50);
-  k.to('flash');
-  k.fx('star', S, S, 'rear', { p: [0, 0, -0.010], bucket: 'star' });
-  k.fx('dot', S * 0.36, S * 0.36, 'rear', { p: [0, 0, -0.006], bucket: 'hot' });
-  for (const a of [0, 60, 120]) k.quad(fxRect(style === 'wide' ? 'fan' : 'jet'), L, wd, 'right', 'lit', { p: [0, 0, -L * 0.47], r: [0, 0, a], bucket: 'flash' });
-  if (f.side || style === 'long') { const s = f.side || f.burst * 0.8; for (const x of [-1, 1]) k.fx('jet', s * 0.62, s * 0.22, 'rear', { p: [x * s * 0.30, 0, 0.012], r: [0, 0, x > 0 ? 0 : 180], bucket: 'flash' }); }
-}
+export { gasCards as flashCards } from './muzzle.js';
 export function buildHands(k, gripPose, holdPose) {
   const R = buildHand(k, 'handR', gripPose || 'grip', false, true);           // the trigger hand sits behind the blaster: fewer sides
   const bend = KIT_DBG.holdArm || HAND_POSE[holdPose || 'hold'].arm;

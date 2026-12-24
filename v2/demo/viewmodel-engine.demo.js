@@ -261,6 +261,7 @@ function startReload(w, dur) {
   return dur;
 }
 window.__demo = {
+  Fx,
   G, bus, C, U, View, R, Engine, Viewmodel, tick, run, draw, reset, shoot, startReload, swapTo, stage, owned, brightness, grab,
   probe: () => Viewmodel._dbg.probe(), get clock() { return clock; }, set clock(v) { clock = v; }, errors,
 };

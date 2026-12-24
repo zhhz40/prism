@@ -11,6 +11,7 @@ import { ROOM_ENV } from './roomenv.js';
 import { makeFloor, makeSoftShadows } from './floor.js';
 import { makeFinish } from './finish.js';
 import { FILM } from './film.js';
+import { reflect } from './reflect.js';
 
 const FOV_HIP = 62, FOV_VIEW = 50, FOV_MENU = 46, NEAR = 0.12, FAR = 1500;
 const SKY_CLEAR = 0x9fb3c6;                    // behind the range until its sky is there
@@ -142,14 +143,7 @@ const ENV_FS = `uniform sampler2D tEnv; uniform float uK; varying vec3 vDir;
 void main() { vec3 d = normalize(vDir); vec3 v = texture2D(tEnv, vec2(atan(d.z, d.x) * 0.15915494 + 0.5, asin(clamp(d.y, -1.0, 1.0)) * 0.31830989 + 0.5)).rgb; v *= v; gl_FragColor = vec4(uK * v / max(1.0 - v, 0.03), 1.0);
 #include <encodings_fragment>
 }`;
-/** A scene all round -> the filtered reflection map three.js materials read. */
-function filterEnv(scene) {
-  const pm = new T.PMREMGenerator(R.renderer), auto = R.renderer.autoClear, tm = R.renderer.toneMapping;
-  R.renderer.autoClear = true; R.renderer.toneMapping = T.NoToneMapping;
-  const rt = pm.fromScene(scene, 0.012, 0.1, 100);
-  R.renderer.autoClear = auto; R.renderer.toneMapping = tm; pm.dispose();
-  return rt;
-}
+const filterEnv = (scene) => reflect(R.renderer, scene, 0.012, 0.1, 100);
 /** The room: a small photograph of a lit room (roomenv.js). Until it is decoded a plain bright ceiling and dark floor. */
 function buildRoomEnv() {
   const tex = new T.Texture(S.roomPic || undefined); tex.minFilter = T.LinearFilter; tex.generateMipmaps = false; tex.wrapS = T.RepeatWrapping;

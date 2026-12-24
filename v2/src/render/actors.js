@@ -11,8 +11,11 @@
 /* global THREE */
 import { TEAM, HOSTILE, FRIENDLY, WEAPONS, GADGETS, RULES, SKINS, PERKS, BOSSES, bossOf } from '../core/const.js';
 import { DEG, clamp, lerp, damp, angDiff, located } from '../core/util.js';
+import { CALM, calmer } from '../core/calm.js';
 import { Lock, markScale } from './lock.js';
 import { Trooper, LOOKS, BOSS_LOOKS } from './trooper.js';
+/** How far a body or its lamp lights up when it is hit or fires (calm light: a quarter). */
+const blink = () => (calmer() ? CALM.light : 1);
 
 // ---------------------------------------------------------------------------------------------- skeleton
 // Bind pose in actor space: feet at y 0, facing -z, right hand side = +x. Limb bones run down -y.
@@ -1554,8 +1557,8 @@ function syncPlayer(p) {
 }
 function startDown(a, head, now) {
   if (a.state === DOWN) return;
-  if (a.kind === K_TROOP) { a.state = DOWN; a.downAt = now; a.downHead = !!head; a.downWay = a.boss && BOSS_FALL[a.bossId] ? BOSS_FALL[a.bossId][0] : Trooper.pickWay(a, !!head, Math.random()); a.sparked = 0; a.flash = 0.5; a.shield = a.guard = 0; return; }
-  a.state = DOWN; a.downAt = now; a.downHead = !!head; a.downWay = head ? 2 : a.seed * 7 % 1 > 0.45 ? 0 : 1; a.sparked = 0; a.flash = 1; a.shield = 0; a.guard = 0;
+  if (a.kind === K_TROOP) { a.state = DOWN; a.downAt = now; a.downHead = !!head; a.downWay = a.boss && BOSS_FALL[a.bossId] ? BOSS_FALL[a.bossId][0] : Trooper.pickWay(a, !!head, Math.random()); a.sparked = 0; a.flash = 0.5 * blink(); a.shield = a.guard = 0; return; }
+  a.state = DOWN; a.downAt = now; a.downHead = !!head; a.downWay = head ? 2 : a.seed * 7 % 1 > 0.45 ? 0 : 1; a.sparked = 0; a.flash = blink(); a.shield = 0; a.guard = 0;
 }
 function startSpawn(a, now) { a.state = ALIVE; a.spawnAt = now; a.fresh = true; a.flinch = a.flinchK = a.kick = a.rec = a.flash = 0; if (a.mo) Trooper.reset(a.mo); }
 
@@ -1668,7 +1671,7 @@ function stepActor(a, dt, now) {
   } else { poseBase(a, now); poseRecoilFlinch(a); }
   let cut = 2, mix = 0, edge = 0.1, vis = 1;
   if (a.state === DOWN) {
-    if (drone) { poseDroneDown(a, td); cut = 1.12 - 1.2 * ease((td - 0.62) / 0.62); mix = 0.82; edge = 0.12; vis = Math.max(0, 1 - td / 0.4) * (Math.sin(td * 70 + a.seed * 9) > -0.2 ? 1 : 0.15); downSparks(a, td); }
+    if (drone) { poseDroneDown(a, td); cut = 1.12 - 1.2 * ease((td - 0.62) / 0.62); mix = 0.82; edge = 0.12; vis = Math.max(0, 1 - td / 0.4) * (calmer() || Math.sin(td * 70 + a.seed * 9) > -0.2 ? 1 : 0.15); downSparks(a, td); }
     else { poseOpDown(a, td); cut = 1.08 - 1.16 * ease((td - 0.5) / 0.72); mix = 0.1; edge = 0.07; vis = Math.max(0, 1 - td / 0.7); if (td > 0.5 && Math.random() < dt * 26) spark(a.x + (Math.random() - 0.5) * 0.5, 0.2 + Math.random() * 1.2, a.z + (Math.random() - 0.5) * 0.5, 0, 0.9, 0, 0.6, 0.03, c, -0.6); }
   } else if (ts < 0.5) { cut = -0.05 + 1.2 * ease(ts / 0.42); mix = 0.06; edge = 0.07; vis = clamp((cut * 1.9 - 1.62) / 0.16, 0, 1); }
   if (drone) solveDrone(a, rig); else solvePose(a, rig);
@@ -1775,7 +1778,7 @@ function drawTrooper(a, p, rig, boss, slow, now, dt, tgt) {
   if (rig.look !== a.look || rig.tint !== a.tint || rig.skin !== skin) { rig.look = a.look; rig.tint = a.tint; rig.skin = skin; Trooper.dress(u, a.look, c.l, skin && skin !== 'stock' ? finishOf(skin) : null); }
   mesh.castShadow = casts;
   if (rig.tier > 1) rig.mat.envMapIntensity = rig.soft.envMapIntensity = (L.mix || 1.4) * L.env;
-  const fade = down ? 1 - ease((td - (TROOP_LIE - 0.75)) / 0.7) : ease(ts / 0.4), live = down ? Math.max(0, 1 - td / 0.35) * (Math.sin(td * 70 + a.seed * 9) > -0.2 ? 1 : 0.1) : 1;
+  const fade = down ? 1 - ease((td - (TROOP_LIE - 0.75)) / 0.7) : ease(ts / 0.4), live = down ? Math.max(0, 1 - td / 0.35) * (calmer() || Math.sin(td * 70 + a.seed * 9) > -0.2 ? 1 : 0.1) : 1;
   u.uFade.value = fade; mesh.material = fade < 0.999 ? rig.soft : rig.mat;
   // a thin edge in the team colour: enough to say "part of the game", never a glow, and calm when it stands right in front of you
   const near = lerp(S.ar ? 0.12 : 0.28, 1, ease((a.dist / sc - 1.2) / (S.ar ? 5 : 3.2))), wide = R_.getPixelRatio ? R_.getPixelRatio() : 1;
@@ -1928,7 +1931,7 @@ function onShot(e) {
   const w = WEAPONS[e.w];
   a.recAmp = w ? clamp(0.55 + w.kick[0] * 0.26, 0.6, 2) : 1;
   if (a.mo) Trooper.shot(a.mo, a.recAmp * (a.boss ? 0.6 : 1), Math.random() < 0.5 ? -1 : 1, S.time);
-  a.kick = 1; a.rec = Math.min(1.5, a.rec + 0.45 * a.recAmp); a.flare = 1; a.shotAt = S.time; a.kickSide = Math.random() < 0.5 ? -1 : 1;
+  a.kick = 1; a.rec = Math.min(1.5, a.rec + 0.45 * a.recAmp); a.flare = blink(); a.shotAt = S.time; a.kickSide = Math.random() < 0.5 ? -1 : 1;
   if (w) a.weapon = e.w;
 }
 function onDamage(e) {
@@ -1948,7 +1951,7 @@ function onDamage(e) {
   a.flinch = Math.max(a.flinch, amp); a.flinchK = Math.max(a.flinchK, amp); a.hitHead = e.zone === 'head'; a.hitZone = e.zone || 'body';
   if (a.mo && !soaked && num(e.amt, 0) >= 28 && !a.boss) Trooper.shove(a.mo, a.pushX * 0.17 * amp, a.pushZ * 0.17 * amp);      // a heavy hit: it has to catch itself
   if (!soaked) {
-    a.flash = 1;
+    a.flash = blink();
     if (a.kind === K_DRONE && a.col) burst(a.x - dx * 0.25 * k, (a.hitHead ? 1.62 : 1.15 + Math.random() * 0.25) * k, a.z - dz * 0.25 * k, 3, 2.2, a.col, 0.8, 0.3);
   }
 }

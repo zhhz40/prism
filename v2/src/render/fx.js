@@ -7,6 +7,7 @@
 // (R.camLight). On a real person in the real world nothing is drawn where the shot lands.
 import { WEAPONS, TEAM, HOSTILE, FRIENDLY, EYE, BEAMS, BOSSES, PERKS } from '../core/const.js';
 import { clamp, DEG, makeRng, located } from '../core/util.js';
+import { CALM, calmer } from '../core/calm.js';
 import { Lock, markScale } from './lock.js';
 import { makePhysics } from './physics.js';
 import { makeWorldCases } from './worldcases.js';
@@ -503,6 +504,12 @@ function sheetFrame(sprite, flip) {
   SF[0] = flip ? u + w - e : u + e; SF[2] = flip ? 2 * e - w : w - 2 * e; SF[1] = v + w - e; SF[3] = 2 * e - w;
   SF[7] = size;
 }
+/** Calm light (core/calm.js): flashes, sparks and the fire in a blast are written smaller and dimmer; smoke, dust and marks as ever. */
+function calmDown(out, i, ramp, sprite) {
+  if (ramp === RAMP.flash || ramp === RAMP.fade) { out[i + 8] *= CALM.size; out[i + 9] *= CALM.size; out[i + 11] *= CALM.light; out[i + 19] *= CALM.light; }
+  else if (ramp === RAMP.spark) { out[i + 11] *= CALM.light; out[i + 19] *= CALM.light; }
+  else if (sprite === BURST || sprite === BALL) out[i + 11] *= CALM.light * CALM.size;
+}
 function writePool(pool, out, n) {
   const d = pool.d, cnt = pool.n, sorted = pool.sorted && cnt > 1;
   if (sorted) sortPool(pool);
@@ -543,6 +550,7 @@ function writePool(pool, out, n) {
     out[i + 17] = (RAMPS[a0 + 1] + (RAMPS[a1 + 1] - RAMPS[a0 + 1]) * rk) * d[o + TG];
     out[i + 18] = (RAMPS[a0 + 2] + (RAMPS[a1 + 2] - RAMPS[a0 + 2]) * rk) * d[o + TBL];
     out[i + 19] = alpha;
+    if (S.calm) calmDown(out, i, d[o + RAMPI], d[o + SPRITE]);
     n++;
   }
   return n;
@@ -593,17 +601,29 @@ function floorUnder(x, y, z, reach) {
 // ---------------------------------------------------------------------------------------------------------------
 const TRC = [];
 let trN = 0;
+/** The part of my own round's way that is drawn, out[0] to out[1] metres from the muzzle; false once it is over. Seen from
+ *  behind, a round at 300 m/s is under the dot in its second frame, and in the first the gas of the muzzle hides it. So the
+ *  streak is measured for the eye: it runs up the way as fast as the eye can tell, a short piece that is never ahead of the
+ *  round itself, and is gone after four frames. */
+const OWN_T = 0.067, OWN = [0, 0];
+function ownStreak(age, head, out) {
+  const u = age / 0.05, a = 1.2 * u * u * u; if (age > OWN_T + 1e-6 || a >= head) return false;
+  out[0] = a; out[1] = Math.min(head, 4 * a + 0.8); return true;
+}
+/** My eye is at a sight or a scope: a heavy round then shows nothing but the air it tore, or its light would lie on the target. */
+function scoped() { const s = S.G && S.G.self; return !!s && s.ads > 0.5; }
 function addTracer(look, c, sx, sy, sz, dx, dy, dz, len, mine) {
   if (trN >= TRACER_MAX) return;
   const t = TRC[trN++], ar = S.ar ? 1.3 : 1;
   t.k = (mine ? 1.3 : 1) * (look.dim || 1); t.dim = look.dim || 1;                                     // my own bolts are seen end-on: a little bolder
   t.x = sx; t.y = sy; t.z = sz; t.dx = dx; t.dy = dy; t.dz = dz; t.len = len; t.head = 0; t.age = 0;
+  t.mine = !!mine && t.dim === 1; t.bare = t.mine && !!look.wake && scoped();
   t.speed = look.speed; t.bolt = look.bolt; t.trail = look.trail; t.wake = look.wake || 0;
   t.core = look.core * ar; t.halo = look.halo * (S.ar ? 1.12 : 1); t.glow = look.glow * ar; t.c = c;
 }
 // Rows of a tracer are staged in LAY and written by one loop, so no float ever travels through a function call.
 // Per layer: from, to (metres along the bolt), width, sprite, tint gain, alpha, hot, min px, additive, flags.
-const LW = 10, LAY = new Float32Array(6 * LW), L_BILL = 1, L_AIR = 2;   // L_BILL: a billboard at `to`, `width` across; L_AIR: plain air, not the tracer's colour
+const LW = 10, LAY = new Float32Array(7 * LW), L_BILL = 1, L_AIR = 2;   // L_BILL: a billboard at `to`, `width` across; L_AIR: plain air, not the tracer's colour
 function flushLayers(t, out, n, end) {
   const L = LAY;
   for (let o = 0; o < end && n < INST_MAX; o += LW, n++) {
@@ -613,31 +633,35 @@ function flushLayers(t, out, n, end) {
     else { out[i + 3] = L[o + 7]; out[i + 4] = t.dx; out[i + 5] = t.dy; out[i + 6] = t.dz; out[i + 7] = 1; out[i + 8] = L[o + 2]; out[i + 9] = to - from; }
     out[i + 10] = L[o + 8]; out[i + 11] = L[o + 6];
     out[i + 12] = RECT[s]; out[i + 13] = RECT[s + 1]; out[i + 14] = RECT[s + 2]; out[i + 15] = RECT[s + 3];
-    out[i + 16] = c[0] * k; out[i + 17] = c[1] * k; out[i + 18] = c[2] * k; out[i + 19] = L[o + 5];
+    out[i + 16] = c[0] * k; out[i + 17] = c[1] * k; out[i + 18] = c[2] * k; out[i + 19] = S.calm && L[o + 8] ? L[o + 5] * CALM.light : L[o + 5];
   }
   return n;
 }
 function writeBolt(t, out, n) {
-  const L = LAY, b = Math.min(t.head, t.len);
-  const a = Math.min(b, Math.max(0, t.head - t.trail * t.speed)), a2 = Math.max(0, t.head - t.bolt);
-  let o = 0;
+  const L = LAY;
+  let o = 0, b = Math.min(t.head, t.len), a = Math.min(b, Math.max(0, t.head - t.trail * t.speed)), a2 = Math.max(0, t.head - t.bolt);
   if (t.wake && t.age < t.wake) {                           // the air a heavy round has torn: faint, thin, wider as it goes
     const u = t.age / t.wake, a0 = Math.min(b * 0.12, 0.5);
     L[o] = a0; L[o + 1] = b; L[o + 2] = 0.018 + 0.05 * u; L[o + 3] = SPR.line; L[o + 4] = 1.15; L[o + 5] = 0.2 * (1 - u) * (1 - u); L[o + 6] = 0; L[o + 7] = 1.6 + 1.6 * u; L[o + 8] = 0; L[o + 9] = L_AIR; o += LW;
   }
+  if (t.mine) { if (!t.bare && ownStreak(t.age, b, OWN)) { a = OWN[0]; b = OWN[1]; a2 = a + (b - a) * 0.2; } else a = a2 = b; }
+  const thin = t.mine ? 0.4 : 1;                            // mine is a step from the eye: as wide as anybody's it would be a bar
   if (b - a > 0.02) {
     if (S.ar && t.dim === 1) {                              // dark underlay: the bolt reads on a bright camera image
-      L[o] = a; L[o + 1] = b; L[o + 2] = t.halo * 1.25; L[o + 3] = SPR.trail; L[o + 4] = 0.1; L[o + 5] = 0.55; L[o + 6] = 0; L[o + 7] = 6; L[o + 8] = 0; L[o + 9] = 0; o += LW;
+      L[o] = a; L[o + 1] = b; L[o + 2] = t.halo * 1.25 * thin; L[o + 3] = SPR.trail; L[o + 4] = 0.1; L[o + 5] = 0.55; L[o + 6] = 0; L[o + 7] = 6; L[o + 8] = 0; L[o + 9] = 0; o += LW;
       if (b - a2 > 0.02) {                                  // and a tight dark casing round the hot streak, for pale beams
-        L[o] = a2; L[o + 1] = b; L[o + 2] = t.core * 3.4; L[o + 3] = SPR.core; L[o + 4] = 0.05; L[o + 5] = 0.8; L[o + 6] = 0; L[o + 7] = 5.5 * t.k; L[o + 8] = 0; L[o + 9] = 0; o += LW;
+        L[o] = a2; L[o + 1] = b; L[o + 2] = t.core * 3.4 * thin; L[o + 3] = SPR.core; L[o + 4] = 0.05; L[o + 5] = 0.8; L[o + 6] = 0; L[o + 7] = 5.5 * t.k; L[o + 8] = 0; L[o + 9] = 0; o += LW;
       }
     }
-    L[o] = a; L[o + 1] = b; L[o + 2] = t.halo; L[o + 3] = SPR.trail; L[o + 4] = 1; L[o + 5] = 0.9 * t.k; L[o + 6] = 0; L[o + 7] = 4.5 * t.k; L[o + 8] = 1; L[o + 9] = 0; o += LW;
+    L[o] = a; L[o + 1] = b; L[o + 2] = t.halo * thin; L[o + 3] = SPR.trail; L[o + 4] = 1; L[o + 5] = 0.9 * t.k; L[o + 6] = 0; L[o + 7] = 4.5 * t.k; L[o + 8] = 1; L[o + 9] = 0; o += LW;
+  }
+  if (t.mine && b - a > 0.02) {                             // light alone is lost on pale ground in the sun: a body of its own colour
+    L[o] = a; L[o + 1] = b; L[o + 2] = t.core * 2.2 * thin; L[o + 3] = SPR.core; L[o + 4] = 1; L[o + 5] = 0.85; L[o + 6] = 0.35; L[o + 7] = 4; L[o + 8] = 0; L[o + 9] = 0; o += LW;
   }
   if (b - a2 > 0.02) {                                      // white-hot streak
-    L[o] = a2; L[o + 1] = b; L[o + 2] = t.core; L[o + 3] = SPR.core; L[o + 4] = 1; L[o + 5] = t.dim < 1 ? 0.55 : 1; L[o + 6] = 1.5; L[o + 7] = 1.8 * t.k; L[o + 8] = 1; L[o + 9] = 0; o += LW;
+    L[o] = a2; L[o + 1] = b; L[o + 2] = t.core * thin; L[o + 3] = SPR.core; L[o + 4] = 1; L[o + 5] = t.dim < 1 ? 0.55 : 1; L[o + 6] = 1.5; L[o + 7] = 1.8 * t.k; L[o + 8] = 1; L[o + 9] = 0; o += LW;
   }
-  if (t.head < t.len && S.q > 0 && t.dim === 1) {           // head glow while in flight
+  if (t.head < t.len && S.q > 0 && t.dim === 1 && !t.mine) {           // head glow while in flight
     L[o] = b; L[o + 1] = b; L[o + 2] = t.glow; L[o + 3] = SPR.glow; L[o + 4] = 1; L[o + 5] = 0.9; L[o + 6] = 1; L[o + 7] = 0; L[o + 8] = 1; L[o + 9] = L_BILL; o += LW;
   }
   return flushLayers(t, out, n, o);
@@ -649,10 +673,10 @@ function stepTracers(out, n) {
     const t = TRC[i];
     const step = t.speed * dt;                              // the first frame never carries it past its mark: a shot at three metres is seen too
     t.head += t.age === 0 ? Math.min(step, t.len * (0.5 + 0.35 * rng())) : step; t.age += dt;
-    const done = t.head - t.trail * t.speed >= t.len && t.age >= t.wake;
+    const done = (t.mine ? t.age > OWN_T : t.head - t.trail * t.speed >= t.len) && t.age >= t.wake;
     if (done) { trN--; TRC[i] = TRC[trN]; TRC[trN] = t; continue; }
     n = writeBolt(t, out, n);
-    i++;
+    if (t.mine && t.age >= t.wake && t.age > OWN_T - 0.002) { trN--; TRC[i] = TRC[trN]; TRC[trN] = t; } else i++;      // that was its last frame
   }
   return n;
 }
@@ -662,6 +686,7 @@ function stepTracers(out, n) {
 // ---------------------------------------------------------------------------------------------------------------
 function sparks(pool, n, ramp, x, y, z, nx, ny, nz, spread, v0, v1, life0, life1, size, c, ck, delay, grav, bounce) {
   const d = pool.d;
+  if (S.calm) n = Math.ceil(n * CALM.count);
   basis(nx, ny, nz);
   for (let i = 0; i < n; i++) {
     coneDir(nx, ny, nz, spread, D);
@@ -792,12 +817,14 @@ function casing(e, x, y, z, dx, dy, dz) {
   const v = rnd(1.5, 2.4);
   S.cases.add(caseKind(e.w), x - dx * back + rx * 0.04, y - dy * back + 0.02, z - dz * back + rz * 0.04, rx * v - dx * rnd(0, 0.5), rnd(0.9, 1.7), rz * v - dz * rnd(0, 0.5), S.q);
 }
+/** A paused practice match stands still: nothing moves, and nothing new is let off that would burst out on Resume. */
+const stopped = () => !!S.G.paused && S.G.role === 'solo';
 /** A thread of warm vapour off a hot muzzle after long fire (k: how hot, 0..1). */
-const VAPOUR = [0.42, 0.43, 0.45];
+const VAPOUR = [0.62, 0.63, 0.65];
 function wisp(x, y, z, k) {
-  if (!S.ready || S.q < 1) return;
-  const s = P.smoke, d = s.d, o = emit(s, PUFF, RAMP.smoke, x, y, z, rnd(0.6, 0.9), 0.022, rnd(0.09, 0.13));
-  vel(d, o, rnd(-0.05, 0.05), rnd(0.22, 0.34), rnd(-0.05, 0.05)); tint(d, o, VAPOUR); d[o + ALPHA] = 0.18 * k; d[o + ROT] = rng() * TAU; d[o + SPIN] = rnd(-1, 1); d[o + GROW] = 1.6; d[o + SOFTG] = 0.05; d[o + STRETCH] = 1; d[o + DRAG] = 0.8;
+  if (!S.ready || S.q < 1 || stopped()) return;
+  const s = P.smoke, d = s.d, o = emit(s, PUFF, RAMP.smoke, x, y, z, rnd(0.6, 0.9), 0.012, rnd(0.045, 0.07));
+  vel(d, o, rnd(-0.03, 0.03), rnd(0.26, 0.32), rnd(-0.03, 0.03)); tint(d, o, VAPOUR); d[o + ALPHA] = 0.7 * k; d[o + ROT] = rnd(-0.3, 0.3); d[o + SPIN] = rnd(-0.4, 0.4); d[o + GROW] = 1.6; d[o + SOFTG] = 0.05; d[o + ASPECT] = 2.6; d[o + STRETCH] = 1; d[o + DRAG] = 0.8;
 }
 /** Smoke that hangs for a moment where a rig came apart: n puffs between y0 and y1, rising slowly. */
 function wreckSmoke(n, x, y0, y1, z, size) {
@@ -998,7 +1025,7 @@ function explode(kind, x, y, z, r) {
   // 4. sparks, thrown stones, and dust lifted off the floor
   sparks(g, many(b.sparks * 0.7), RAMP.spark, x, cy, z, 0, 1, 0, 1.05, 8, 20 * Math.sqrt(fb / 1.9) + 6, 0.18, 0.55, 0.018, HOT, 1.1, 0, 12, 0.3);
   if (grounded) {
-    const big = Math.min(fb * b.scorch * 2, S.ar ? 6 : 99);
+    const big = Math.min(fb * b.scorch * 2, S.ar ? 1.6 : 99);           // in a real room only the spot under the blast is surely floor: a wide mark would lie across a wall
     decal(SOOTED, x, floor, z, 0, 1, 0, big, 26, 1, 0.03); P.decal.d[P.decal.last + HOTK] = 5; tint(P.decal.d, P.decal.last, CHAR);      // HOTK on a cold picture: denser
     groundRing(x, floor, z, fb, sh);
     dustRing(x, z, S.q > 0 ? 6 : 3, fb * 3.4, fb * 0.8, 0.5);
@@ -1043,6 +1070,7 @@ function flashBang(x, y, z, r) {
 function pulseLight(x, y, z, c, intensity, dist, dur) {
   const l = S.light;
   if (!l || S.q < 1) return;
+  if (S.calm) intensity *= CALM.light;
   const left = S.lightPeak * Math.pow(Math.max(0, 1 - S.lightAge / S.lightDur), 2);
   if (intensity < left) return;
   l.position.set(x, y, z); l.color.setRGB(c[0], c[1], c[2]); l.distance = dist;
@@ -1058,7 +1086,7 @@ function stepLight() {
 }
 function shake(amount, x, y, z, r) {
   const me = S.G.self, R = S.R;
-  if (!me || typeof R.shake !== 'function') return;
+  if (!me || typeof R.shake !== 'function' || calmer()) return;       // reduce motion: the picture stays where it is
   const dist = Math.hypot(x - me.x, y - EYE, z - me.z), k = sat(1 - dist / (r * 3 + 8));
   const amt = amount * k * k;
   if (amt > 0.02) { try { R.shake(Math.min(1, amt)); } catch (e) { /* engine not ready */ } }
@@ -1489,7 +1517,7 @@ function buildMeshes(THREE, R) {
 
 function syncEnv() {
   const R = S.R, G = S.G, View = S.View;
-  S.q = clamp(R.quality == null ? 2 : R.quality | 0, 0, 2);
+  S.q = clamp(R.quality == null ? 2 : R.quality | 0, 0, 2); S.calm = calmer();
   S.ar = !!R.isAR; S.phys = S.ar || G.world !== 'sim' ? S.roomPhys : S.yardPhys;
   P.decal.soft = SOFT.decal[S.q]; P.smoke.soft = SOFT.smoke[S.q]; P.glow.soft = SOFT.glow[S.q];
   if (R.camera) {
@@ -1520,7 +1548,7 @@ export const Fx = {
     bakeRamps();
     ATLAS = buildAtlas(THREE);
     P.decal = makePool(CAP.decal, false); P.smoke = makePool(CAP.smoke, true); P.glow = makePool(CAP.glow, false);
-    for (let i = 0; i < TRACER_MAX; i++) TRC.push({ x: 0, y: 0, z: 0, dx: 0, dy: 0, dz: 1, len: 0, head: 0, age: 0, speed: 0, bolt: 0, trail: 0, wake: 0, core: 0, halo: 0, glow: 0, k: 1, dim: 1, c: WHITE });
+    for (let i = 0; i < TRACER_MAX; i++) TRC.push({ x: 0, y: 0, z: 0, dx: 0, dy: 0, dz: 1, len: 0, head: 0, age: 0, speed: 0, bolt: 0, trail: 0, wake: 0, core: 0, halo: 0, glow: 0, k: 1, dim: 1, mine: false, bare: false, c: WHITE });
     for (let i = 0; i < NUM_MAX; i++) NUMS.push({ on: false, id: null, val: 0, head: false, kill: false, t0: 0, age: 0, pop: 0, life: 1, lift: 0, shown: 0, x: 0, y: 0, z: 0, jx: 0, kind: 0, k: 1, follow: false, h: 0, h0: 0, rise: 0, top: 0, side: -1 });
     const mr = makeRng(0x0d057);
     for (let i = 0; i < MOTE.length; i++) MOTE[i] = mr();
@@ -1537,7 +1565,7 @@ export const Fx = {
 
   update(dt, now) {
     if (!S.ready) return;
-    const G = S.G, frozen = !!G.paused && G.role === 'solo', sdt = frozen ? 0 : Math.min(dt, 0.1);
+    const G = S.G, frozen = stopped(), sdt = frozen ? 0 : Math.min(dt, 0.1);
     syncEnv();
     if (seenH.size) seenH.clear();                            // Map.clear() allocates a fresh table even when empty
     if (seenD.size) seenD.clear();
@@ -1568,5 +1596,5 @@ export const Fx = {
     return S.ready ? { instances: S.count, digits: S.digits, decals: P.decal.n, smoke: P.smoke.n, glow: P.glow.n, tracers: trN, cases: S.cases.count,
       drawCalls: (S.mesh.visible ? 1 : 0) + (S.numMesh.visible ? 1 : 0) + (S.cases.count ? 1 : 0), triangles: (S.count + S.digits) * 2 + S.cases.count * S.cases.triangles, quality: S.q, ar: S.ar } : null;
   },
-  _debug: { TRACER, caseKind, flashOf, FLASH_LIFE, S, P, SPR, atlas: () => ATLAS, rect: () => RECT, AW, AH, F: { PX, PY, PZ, AGE, S0, S1, TR, TG, TBL, SPRITE, STRIDE } },
+  _debug: { TRACER, ownStreak, OWN_T, caseKind, flashOf, FLASH_LIFE, S, P, SPR, atlas: () => ATLAS, rect: () => RECT, AW, AH, F: { PX, PY, PZ, AGE, S0, S1, TR, TG, TBL, SPRITE, STRIDE } },
 };

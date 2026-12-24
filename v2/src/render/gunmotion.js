@@ -95,6 +95,14 @@ export function makeMotion() {
 function begin(m, kind, dur) { m.kind = kind; m.t = 0; m.u = 0; m.dur = dur; m.cut = true; }
 /** Draw a blaster in `style`, `dur` seconds from the press until it is ready. skip: nothing in hand yet, so nothing goes down first. */
 export function playDraw(m, style, dur, skip) { m.style = DRAW[style] ? style : 'lift'; begin(m, skip ? 'up' : 'down', dur); m.down = skip ? 0 : downTime(dur); if (skip) { m.cut = false; m.rx.fill(0); m.rv.fill(0); } }
+/** First in hand, with nothing to put away. Where the rules let it fire at once (right after a respawn, or let into a running
+ *  match) it is held from the first frame and only settles into the hands: a shot shows weapon, hands and flash in place.
+ *  Otherwise it is drawn. */
+const SETTLE = [0.004, -0.016, 0.012, -4, 1.5, -3, 0];
+export function takeUp(m, style, dur, ready) {
+  if (!ready) { playDraw(m, style, dur, true); return; }
+  resetMotion(m); const k = m.calm ? 0.4 : 1; for (let i = 0; i < CH; i++) m.rx[i] = m.off[i] = SETTLE[i] * k;
+}
 export function playInspect(m, style) { m.style = INSPECT[style] ? style : 'roll'; m.rows = INSPECT[m.style]; begin(m, 'inspect', INSPECT_T); }
 export function playSwing(m, sw) { m.rows = sw.rows; begin(m, 'swing', sw.rows[sw.rows.length - 1][0]); }
 /** Let go of the move: back to where the blaster is held. */
@@ -128,6 +136,12 @@ export function stepMotion(m, dt, at) {
   }
   return change;
 }
+/** The new blaster has just taken the old one's place: its own way up from here, standing still for this frame, so that whatever
+ *  breaks in on the next one carries no speed over from the change. */
+export function takeOver(m, style) { m.style = style; stepMotion(m, 1e-4, -1); m.vel.fill(0); }
+/** How far a draw is by the clock of the rules (left: seconds until it is ready, of dur), -1 when they run none. A pause pushes that
+ *  clock along frame by frame, so what is left may stand a rounding error above dur. */
+export const drawClock = (left, dur) => (left > 0 && dur > 0.05 && left <= dur + 1e-3 ? Math.max(0, dur - left) : -1);
 /** The control a draw works (bolt, pump, cell tap): 0..1 through it, or -1. */
 export function drawAct(m) { const a = m.kind === 'up' && !m.calm ? DRAW[m.style].act : null; return a && m.u >= a[0] && m.u <= a[1] ? (m.u - a[0]) / (a[1] - a[0]) : -1; }
 

@@ -8,7 +8,7 @@ import { Viewmodel, HIP, HELD, FEEL, RL, RL_COVER, reloadTrack, drawTrack, style
 import { WEAPONS } from '../../src/core/const.js';
 import { BUILDERS } from '../../src/render/guns/index.js';
 import { Kit, flashCards, buildMarks, MAX_PARTS } from '../../src/render/gunkit.js';
-import { DRAW } from '../../src/render/gunmotion.js';
+import { DRAW, makeMotion, stepMotion, stopMotion, takeUp } from '../../src/render/gunmotion.js';
 import { AUTOS } from '../../src/render/guns/autos.js';
 import { SIDEARMS, SWING } from '../../src/render/guns/sidearms.js';
 
@@ -175,4 +175,26 @@ test('submachine blasters and rifles: each has its own model, hold and kick', ()
   const rise = (w) => recoilTrace(w).peakRise;
   assert.ok(rise('forge') > 1.2 * rise('pulse') && rise('pulse') > rise('meridian') && rise('meridian') > rise('trident'), 'the Forge kicks hardest of the rifles');
   assert.ok(rise('wasp') < rise('cyclone') && rise('cyclone') < rise('volt') && FEEL.wasp.light < FEEL.cyclone.light, 'the quiet Wasp is the softest');
+});
+
+test('respawn: Fire works from the first moment, so the weapon is in the picture at the first shot with the support hand on it, and nothing jumps', () => {
+  const LIMIT = [4.5, 7.5, 8, 2000, 2000, 2300, 6000];                     // per second, as for a move broken into (gunmotion.test.mjs)
+  for (const w of GUNS) {
+    const { def } = build(w); if (!def.hands.hold) continue;
+    const style = stylesOf(WEAPONS[w], def).draw, hold = def.hands.hold.p.toArray();
+    for (const fps of [60, 30, 20]) {
+      const m = makeMotion(), tag = `${w} at ${fps} frames`; takeUp(m, style, WEAPONS[w].draw, true); stepMotion(m, 1 / fps, -1);
+      assert.notEqual(m.kind, 'up', `${tag}: the support hand is still on its way up at the shot`);
+      const pose = { p: HIP[w].p.map((v, i) => v + m.off[i]), r: HIP[w].r.map((v, i) => v + m.off[i + 3]) };
+      for (const asp of ASPECTS) {
+        const q = stagePoint(pose, def.muzzle, asp), h = stagePoint(pose, hold, asp)[1], rest = stagePoint(HIP[w], hold, asp)[1];      // the wrist: at the lower edge even at rest with three sidearms
+        assert.ok(Math.abs(q[0]) < 0.9 && Math.abs(q[1]) < 0.9, `${tag}: the muzzle is not in the picture at the shot (${q.map((v) => v.toFixed(2))})`);
+        assert.ok(h > rest - 0.15, `${tag}: the support hand is lower than where it is held (${h.toFixed(2)}, at rest ${rest.toFixed(2)})`);
+      }
+      if (m.kind) stopMotion(m);                                            // what a shot does (onShot)
+      let last = Array.from(m.off); for (let t = 0; t < 0.5; t += 1 / fps) { stepMotion(m, 1 / fps, -1); m.off.forEach((v, i) => assert.ok(Math.abs(v - last[i]) * fps <= LIMIT[i], `${tag}: jumps`)); last = Array.from(m.off); }
+      assert.ok(last.every((v, i) => Math.abs(v) < (i < 3 ? 0.001 : 0.2)), `${tag}: at rest half a second later`);
+    }
+  }
+  const c = makeMotion(); takeUp(c, 'lift', 0.6, false); assert.equal(c.kind, 'up', 'while the rules still hold the fire it is drawn as ever');
 });

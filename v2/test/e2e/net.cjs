@@ -224,11 +224,11 @@ async function lanes(browser, srv) {
   check('an older version of the game is spoken to as ever', !lc.on && !hc.on, { lc, hc });
   const made = await A.page.evaluate(() => { const c = [].concat(...Object.values(window.__peers[0].connections)).find((q) => q.open)._fast; return [c.readyState, c.ordered, c.maxRetransmits, c.negotiated, c.id]; });
   check('the channel: open, unordered, nothing sent twice, agreed on beforehand', same(made, ['open', false, 0, true, 10]), made);
-  const before = await counts(A);
+  const before = await counts(A), t0 = Date.now();
   await play(31, 60);
   const after = await counts(A), snaps = (s) => of(s, 'client').filter((m) => m.t === 'snap').map((m) => m.players[0].score), says = (s) => of(s, 'client').filter((m) => m.t === 'ev').map((m) => +m.e[0].line.slice(1));
-  const got = { fast: after.fast.got - before.fast.got, own: after.own.got - before.own.got, bytes: (after.fast.bytes + after.own.bytes - before.fast.bytes - before.own.bytes) / 60 };
-  check('the snapshots come by the fast channel, only events and pings by the other', got.fast >= 55 && got.own < 25, got);
+  const got = { secs: (Date.now() - t0) / 1000, fast: after.fast.got - before.fast.got, own: after.own.got - before.own.got, bytes: (after.fast.bytes + after.own.bytes - before.fast.bytes - before.own.bytes) / 60 };
+  check('the snapshots come by the fast channel, only events and pings by the other', got.fast >= 55 && got.own < Math.min(60, 14 + 3 * got.secs), got);      // the pings go by the clock: more of them on a slow machine
   console.log(`  snapshots of eight over the real channel: ${got.bytes.toFixed(0)} bytes each, everything included`);
   check('a snapshot takes far less than the 2 KB it did', got.bytes < 700, got);
   const all = Array.from({ length: 90 }, (_, i) => i + 1), fives = all.filter((k) => k % 5 === 0);

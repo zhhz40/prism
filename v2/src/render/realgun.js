@@ -5,6 +5,7 @@
 import { anchor, reloadHands, OPEN_R, MAX_PARTS } from './gunkit.js';
 import { handRig, handBones, handSkin, moved } from './handpose.js';
 import { pack, packTex, openBytes } from './gunpack.js';
+import { reflect } from './reflect.js';
 import { FINISH_PARS, FINISH_MAIN, PART_PARS, VM_TIME, REAL_ENV, gunLook } from './gunskin.js';
 
 /* global THREE */
@@ -209,6 +210,8 @@ export function realLook(w, tex, skin, room, env, bump) {
 /** A plain room to mirror: pale ceiling, two windows, a lamp. The engine's own surroundings are a yard at dusk, which
  *  turns black steel brown; over a camera picture the blaster should stand in a room. Made once, about 1 MB. */
 let ROOM = null;
+/** The phone took the 3D view away and gave it back: the map is gone with it and is made again when it is next asked for. */
+export function forgetRoom() { ROOM = null; }
 export function roomEnv(renderer) {
   if (ROOM) return ROOM;
   const es = new THREE.Scene(), tmp = [], M = (o) => { const m = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, ...o }); tmp.push(m); return m; };
@@ -217,8 +220,7 @@ export function roomEnv(renderer) {
   geo.setAttribute('color', new THREE.BufferAttribute(col, 3)); es.add(new THREE.Mesh(geo, M({ vertexColors: true })));
   const card = (w, h, c, az, el) => { const g = new THREE.PlaneGeometry(w, h), m = new THREE.Mesh(g, M({ color: new THREE.Color(c[0], c[1], c[2]) })), a = az * Math.PI / 180, e = el * Math.PI / 180; tmp.push(g); m.position.set(Math.sin(a) * Math.cos(e) * 12, Math.sin(e) * 12, -Math.cos(a) * Math.cos(e) * 12); m.lookAt(0, 0, 0); es.add(m); };
   card(7, 8, [5.2, 5.6, 6.2], -62, 20); card(5, 8, [4.0, 4.3, 4.8], 150, 24); card(4, 4, [6.5, 5.9, 5.0], 40, 66); card(9, 2.2, [0.05, 0.05, 0.05], 85, 4); card(7, 1.6, [0.07, 0.07, 0.07], -130, -2);
-  const pm = new THREE.PMREMGenerator(renderer), auto = renderer.autoClear, was = renderer.getRenderTarget(); renderer.autoClear = true;
-  try { ROOM = pm.fromScene(es, 0.02, 0.1, 60).texture; } catch (e) { ROOM = null; }
-  renderer.autoClear = auto; renderer.setRenderTarget(was); pm.dispose(); for (const o of tmp) o.dispose();
+  try { ROOM = reflect(renderer, es, 0.02, 0.1, 60).texture; } catch (e) { ROOM = null; }
+  for (const o of tmp) o.dispose();
   return ROOM;
 }

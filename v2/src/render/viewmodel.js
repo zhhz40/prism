@@ -4,14 +4,16 @@
 // Gun space: metres, +x right, +y up, -z forward (muzzle), origin on the bore axis above the trigger.
 import { WEAPONS, WEAPON_IDS, SKINS, BEAMS, RULES, END_MOMENT, BLADE, gunAt } from '../core/const.js';
 import { clamp, lerp, damp, DEG, angDiff, makeRng } from '../core/util.js';
+import { Calm, calmer } from '../core/calm.js';
+import { newFlash, flashNow, setGas, fitGas, CALM, gapOf, GLARE_T, threadOf } from './muzzle.js';
 import { Kit, KIT_DBG, buildMarks, flashCards, handQuat, PALM, FX_CELLS, MAX_PARTS, sat, smooth, seg, easeOut, easeIn, pulse01 } from './gunkit.js';
 import { VM_TIME, LIGHT, additive, makeTextures, skinUniforms, applySkin, gunLook, fadeLook, lightLook, lookLevels, envLook, bumpLook, disposeLook } from './gunskin.js';
-import { DRAW, SWING, makeMotion, resetMotion, stepMotion, stopMotion, playDraw, playInspect, playSwing, drawAct, boltPull, pumpRack, swingOf, keyPose, CH } from './gunmotion.js';
-import { reloadBody, shellSeats, shellCell, shellTrack, boltTrack, boltBody, PUMP_BODY, CARRY, carryWant, firstDraw, bendArm, PRESS, pressRun, pressWant } from './handmove.js';
+import { DRAW, SWING, makeMotion, resetMotion, stepMotion, takeOver, drawClock, stopMotion, playDraw, takeUp, playInspect, playSwing, drawAct, boltPull, pumpRack, swingOf, keyPose, CH } from './gunmotion.js';
+import { reloadBody, shellSeats, shellCell, shellTrack, boltTrack, boltBody, PUMP_BODY, CARRY, carryWant, firstDraw, bendArm, PRESS, pressRun, pressWant, HAND_GO, HAND_SHOT, handLeft } from './handmove.js';
 import { BUILDERS, HIP, FEEL } from './guns/index.js';
-import { PACKED, NOW, CARRIED, SHOWN, askPack, packState, packsReady, packAniso, packSide, stepPacks, keepPacks, packsHeld, repaintPacks } from './gunpack.js';
+import { PACKED, NOW, CARRIED, SHOWN, askPack, packState, packsReady, packAniso, packSide, stepPacks, keepPacks, packsHeld, repaintPacks, repainting } from './gunpack.js';
 import { makeCases, caseOf } from './cases.js';
-import { realReady, realDef, realBounds, realSteps, realLook, roomEnv, markLeft, LEFT } from './realgun.js';
+import { realReady, realDef, realBounds, realSteps, realLook, roomEnv, forgetRoom, markLeft, LEFT } from './realgun.js';
 import { initHands, stepHands, stepMake, dropHands, handThrew, handPoint, handLook, handGuns, handGear, handProbe } from './nadehand.js';
 
 export { HIP, FEEL };
@@ -22,7 +24,7 @@ export { HIP, FEEL };
 const CLIMB_FALL = 5;                            // per second: how fast the climb of held fire eases off
 const VIEW_TAN = Math.tan(25 * DEG);            // the weapon camera: 50 degrees top to bottom (SPEC 6.7)
 /** Narrow screens pull the blaster in a little, wide ones let it out. */
-const edgeFor = (aspect) => lerp(1, clamp((aspect || 2.16) / 2.164, 0.72, 1.12), 0.6);
+export const edgeFor = (aspect) => lerp(1, clamp((aspect || 2.16) / 2.164, 0.72, 1.12), 0.6);
 /** Where a point of a blaster held in `pose` lands on screen: [x, y, depth], x and y from -1 to 1 (y up). */
 export function stagePoint(pose, pt, aspect, out = [0, 0, 0]) {
   const cx = Math.cos(pose.r[0] * DEG), sx = Math.sin(pose.r[0] * DEG), cy = Math.cos(pose.r[1] * DEG), sy = Math.sin(pose.r[1] * DEG), cz = Math.cos(pose.r[2] * DEG), sz = Math.sin(pose.r[2] * DEG);
@@ -111,7 +113,7 @@ export function drawTrack(style, charge, hasCell) {
   return rows;
 }
 const GD_KEYS = [row(0, 'hold'), row(0.24, 'wind'), row(0.50, 'throw'), row(0.66, 'throw'), row(1, 'hold')];
-const FLASH_T = 0.030, TRAIL = 14, TRAIL_T = 0.085;
+const TRAIL = 14, TRAIL_T = 0.085;
 // what a model may leave out
 const FAM_DRAW = { sidearm: 'snap', pistol: 'snap', shotgun: 'rack', heavy: 'heave', blade: 'flick' };
 const FAM_LOOK = { sidearm: 'spin', pistol: 'spin', shotgun: 'tilt', heavy: 'tilt', sniper: 'tilt', blade: 'roll' };
@@ -131,7 +133,7 @@ const M = makeMotion();
 const A = {
   rng: null, look: false, calm: false, yaw: 0, pitch: 0, lagX: spring(), lagY: spring(), bobT: 0, bobAmt: 0, strafe: 0, fwd: 0, ads: 0, adsRaw: 0, sway: 0,
   climb: 0, kz: spring(), kp: spring(), kr: spring(), ky: spring(), jx: spring(), jy: spring(), jr: spring(), kw: 28, kzeta: 0.55,
-  shotAt: -9, shotW: '', hue: 0, flash: 0, glare: 0, flashRoll: 0, flashSize: 1, flashLong: 1, star: 0, heat: 0, wispAt: 0, boltT: 9, pumpAt: -1, pumpT: 9, pumpX: 0, boltX: 0, strip: 0, spin: 0, spinTo: 0,
+  shotAt: -9, shotW: '', hue: 0, flash: 0, glare: 0, flashRoll: 0, flashSize: 1, flashLong: 1, gasA: 0, gasB: 1, heat: 0, wispAt: 0, boltT: 9, pumpAt: -1, pumpT: 9, pumpX: 0, boltX: 0, strip: 0, spin: 0, spinTo: 0,
   raise: 0, fresh: true, to: '', stow: 0,        // stow: how far the blaster is put away for a grenade in the hands
   rl: { on: false, w: '', dur: 1, t: 0, pt: 0, synced: false, w8: 0, g: null, empty: true, body: null, track: null, seats: null },
   press: spring(), run: 0,                       // held fire: how far it is leaned into, and shots without a pause
@@ -139,7 +141,7 @@ const A = {
   gd: { on: false, t: 0, dur: 0.5, amp: 1 },
   swing: { on: false, heavy: false, def: null, landed: false, next: 0, last: -9, back: false, held: false, n: 0 },
   // the support hand: where it is, and what is left of the last place when it is sent somewhere else in the middle of a move
-  hp: null, hq: null, hm: 0, onCell: 0, cellK: 0, onPull: 0, pullK: 0, src: '', rp: null, rq: null, rm: 0, rt: 9,
+  hp: null, hq: null, hm: 0, onCell: 0, cellK: 0, onPull: 0, pullK: 0, src: '', rp: null, rq: null, rm: 0, rt: 9, rk: HAND_GO, back: false,
 };
 const _t = {};          // scratch objects (made in init so nothing is allocated per frame)
 
@@ -189,7 +191,7 @@ function* weaponSteps(w, lite, real) {
   const st = def.style = stylesOf(W, real && !W.melee && def.inspectStyle === 'spin' ? { ...def, inspectStyle: 'roll' } : def), has = (g) => !!(real ? sizes[g] : k.out[g]), skip = h.hold ? null : ['handL', 'handLopen'];
   def.hip = def.hip || HIP[w] || HIP.pulse; def.feel = def.feel || FEEL[w] || FEEL.pulse; def.muzzle = def.muzzle || [0, 0, -0.3]; def.sight = def.sight || [0, 0.05, 0]; def.relief = def.relief || 0.2;
   if (real) k.flash = def.flash; else buildMarks(k, def.mark);
-  flashCards(k, st.muzzle);
+  def.gas = flashCards(k, st.muzzle, W.fam);
   const aim = aimOf(w);
   if (aim) k.to('aim').fx('aimdot', 1, 1, 'rear', { bucket: 'aim' });
   const lo = [9, 9, 9], hi = [-9, -9, -9], gmin = {}, gmax = {};      // size of the blaster, for the finishes and the pictures
@@ -338,13 +340,14 @@ function onShot(e) {
   if (e.w === A.shotW && now - A.shotAt < 0.03) return;      // pellets of one trigger pull share one kick
   if (WEAPONS[e.w]) A.run = pressRun(e.w === A.shotW ? A.run : 0, now - A.shotAt, WEAPONS[e.w].gap); A.shotAt = now; A.shotW = e.w;
   const gun = S.cur; if (!gun || (gun.w !== e.w && BUILDERS[e.w]) || M.kind === 'down') return;
+  A.back = M.kind === 'up' || A.gd.on; A.gd.on = false;                  // fired while the support hand was elsewhere (right after a respawn, a turret put down): it comes back at once
   if (M.kind) stopMotion(M);
   syncBeam();
   const f = gun.def.feel, a = 1 - 0.5 * A.ads, r = A.rng;
   kickRecoil(A.kz, A.kp, f, a); A.climb += (f.climb || 0) * a;
   kick(A.kr, f.roll * a * (r() * 2 - 1), f.w * 1.2, f.z * 0.8); kick(A.ky, f.yaw * a * (r() * 2 - 1), f.w * 1.1, f.z);
-  A.flash = FLASH_T; A.glare = 1; A.flashRoll = r() * Math.PI * 2; A.star = (A.star + 1 + ((r() * 3) | 0)) % 4; A.flashSize = 0.80 + r() * 0.40; A.flashLong = 0.75 + r() * 0.5;
-  A.heat = Math.min(1, A.heat + f.heat); A.boltT = 0; A.strip = 1;
+  newFlash(A, r);
+  A.heat = Math.min(1, A.heat + f.heat); A.wispAt = 0; A.boltT = 0; A.strip = 1;
   for (const m of gun.def.moving) if (m.when === 'spin') A.spinTo += m.open;
   if (gun.def.pump) A.pumpAt = now + 0.2;
   else if (!(gun.def.bolt && gun.def.bolt.auto === 2)) spend(gun, 1);
@@ -474,7 +477,6 @@ function ensureLights() {
   S.root.add(sky); S.root.add(key); S.fill = [sky, 0.8, key, 1.15];
 }
 /** Reduced motion: the system setting, unless a test pins it. */
-function calmer() { const o = Viewmodel._dbg.calm; return o === true || o === false ? o : !!(S.rm && S.rm.matches); }
 /** The room's light (SPEC 13.19): read from the engine's camera light each frame in the real world, eased so a
  *  passing shadow does not make the blaster flicker; the training range keeps its own light. The engine lights the
  *  weapon layer with it (its lamps and the exposure, SPEC 13.20), so only what the blaster and the glass mirror follows
@@ -558,9 +560,9 @@ function display(w, skinId, mk) {
 function showLights(gun) { const L = gun.look; L.gauge.value.y = 99; L.gauge.value.z = -1; L.glow.value.copy(L.tint); L.lamp.value.copy(L.tint); L.shine.value[LIGHT.halo].copy(L.tint).multiplyScalar(0.3); }
 function freeDisplay(gun) { disposeLook(gun.look); if (gun.own && !(S.guns[gun.w] && S.guns[gun.w].model === gun.model)) freeModel(gun.model); }
 /** Between matches: one picture every few frames, so a menu never stutters. A picture waits for its pack; another whose
- *  pack is here goes first. Where the pack cannot be had the built model is drawn. */
+ *  pack is here goes first. Where the pack cannot be had the built model is drawn. All wait while the phone has the 3D view. */
 function stepPictures() {
-  const P = S.pics; if (!P.jobs.length || (S.frame % 3) !== 1) return;
+  const P = S.pics; if (!P.jobs.length || (S.frame % 3) !== 1 || repainting() || S.R.renderer.getContext().isContextLost()) return;
   const i = P.jobs.findIndex((j) => !onItsWay(j.id) || wantReal(j.id, SHOWN)); if (i < 0) return;
   const j = P.jobs.splice(i, 1)[0]; let cv = P.done.get(j.key) || null;
   if (!cv) {
@@ -596,11 +598,11 @@ function syncScene(dt, now) {
   if (armed()) { if (M.kind) stopMotion(M); A.rl.on = false; A.gd.on = false; } else if (A.stow > 0 && self.alive !== false) { A.fresh = true; A.stow = 0; }      // it comes up again the way it is drawn
   if (A.fresh || !S.cur || (S.cur.w !== want && M.kind !== 'down')) {     // first in hand: only the coming up is seen
     A.fresh = false; show(want); A.raise = self.alive === false ? 0 : 1; resetMotion(M);
-    const own = WEAPONS[want].draw || 0.5; playDraw(M, S.cur.def.style.draw, G.phase === 'countdown' ? firstDraw(own) : own, true);        // at the start of a match there is time to do it properly
+    const own = WEAPONS[want].draw || 0.5, early = G.phase === 'countdown'; takeUp(M, S.cur.def.style.draw, early ? firstDraw(own) : own, !early && left <= 0);        // at the start of a match there is time to do it properly
   }
-  const clocked = left > 0 && dur > 0.05 && left <= dur;
-  if (clocked && (M.kind === 'down' || M.kind === 'up') && Math.abs(M.dur - dur) > 1e-3) { M.dur = dur; if (M.down) M.down = Math.min(0.15, dur * 0.3); }
-  if (stepMotion(M, dt, clocked ? dur - left : -1)) { const same = S.cur.w === want; show(want); if (same) { A.src = ''; A.heat *= 0.3; } M.style = S.cur.def.style.draw; stepMotion(M, 1e-4, -1); }
+  const clock = drawClock(left, dur);
+  if (clock >= 0 && (M.kind === 'down' || M.kind === 'up') && Math.abs(M.dur - dur) > 1e-3) { M.dur = dur; if (M.down) M.down = Math.min(0.15, dur * 0.3); }
+  if (stepMotion(M, dt, clock)) { const same = S.cur.w === want; show(want); if (same) { A.src = ''; A.heat *= 0.3; } takeOver(M, S.cur.def.style.draw); }
   if (S.cur.mk !== markOf(self)) setMark(S.cur, markOf(self));
   syncBeam();
   A.raise = sat(A.raise + (self.alive === false ? -dt / 0.22 : dt / 0.28));
@@ -805,9 +807,9 @@ function poseHand(gun, dt, rlT, gdT) {
   }
   if (src !== A.src) {                                                    // sent elsewhere: carry on from where it is
     if (A.src) { A.rp.copy(A.hp).sub(_t.a); A.rq.copy(A.hq).multiply(_t.q2.copy(_t.q).invert()); A.rm = A.hm - open; A.rt = 0; } else A.rt = 9;
-    A.src = src;
+    A.src = src; A.rk = A.back ? HAND_SHOT : HAND_GO; A.back = false;
   }
-  A.rt += dt; const w = 26 * A.rt, k = A.rt < 0.6 ? (1 + w) * Math.exp(-w) : 0;
+  A.rt += dt; const k = handLeft(A.rt, A.rk);
   A.hp.copy(_t.a).addScaledVector(A.rp, k); A.hq.copy(_t.q); if (k > 0) A.hq.premultiply(_t.q2.set(0, 0, 0, 1).slerp(A.rq, k)); A.hm = clamp(open + A.rm * k, 0, 1);
   node.position.copy(A.hp); node.quaternion.copy(A.hq); gun.look.open.value = A.hm;
   if (gun.look.cellK) { A.cellK += (A.onCell - A.cellK) * (1 - Math.exp(-30 * dt)); gun.look.cellK.value = A.cellK; A.pullK += (A.onPull - A.pullK) * (1 - Math.exp(-30 * dt)); gun.look.pullK.value = A.pullK; }
@@ -890,25 +892,41 @@ function drawGlow(gun, self, now, rlT) {
   const aim = aimOf(gun.w);
   if (aim) { const on = smooth(seg(A.ads, 0.55, 0.95)); sh[LIGHT.aim].copy(tint).lerp(WHITE, 0.30 * on).multiplyScalar(lerp(aim[2], 1.25, on)); L.aim.value = A.ads > 0.9 ? 1 : 0; gun.parts.aim.visible = on > 0.01 || aim[2] > 0; }
 }
+/** For tests: how the gas really lies in the view, from the matrices it is drawn with. gap: the slope between its edge and the dot or
+ *  the middle of somebody at nine metres (below 0: it touches); width: of the cloud, as a slope; ahead: how
+ *  far its middle lies in front of the muzzle on the glass, along the barrel (below 0: on the stock side). */
+function gasSeen(g) {
+  const n = g.parts.flash, G = g.def.gas; if (!n || !n.visible || !G) return null;
+  n.updateWorldMatrix(true, false); const m = _t.m.multiplyMatrices(S.R.viewCam.matrixWorldInverse, n.matrixWorld), v = new THREE.Vector3(), k = v.setFromMatrixColumn(m, 0).length(), r3 = (x) => Math.round(x * 1000) / 1000;
+  let gap = 9; const core = g.look.gas.value[3].z > 0.5;
+  for (const [z, r] of core ? [[-G.reach, 0.383 * G.ball]] : [[-0.3 * G.reach, 0.58 * G.ball], [-G.reach, 0.383 * G.ball], [0.004, G.side]]) { v.set(0, 0, z).applyMatrix4(m); gap = Math.min(gap, gapOf(v.x, v.y, -v.z, r * k)); }
+  const c = new THREE.Vector3(0, 0, -0.3 * G.reach).applyMatrix4(m), [mx, my, mz] = g.def.muzzle, onGlass = (dz) => { const q = new THREE.Vector3(mx, my, mz + dz); return n.parent.localToWorld(q).applyMatrix4(S.R.viewCam.matrixWorldInverse); };
+  const p = onGlass(0), q = onGlass(-0.05), fx = q.x / -q.z - p.x / -p.z, fy = q.y / -q.z - p.y / -p.z, ahead = ((c.x / -c.z - p.x / -p.z) * fx + (c.y / -c.z - p.y / -p.z) * fy) / (Math.hypot(fx, fy) || 1);
+  return { gap: r3(gap), width: r3(G.ball * k / -c.z), ahead: r3(ahead), muzzle: [r3(p.x), r3(p.y), r3(-p.z)], size: r3(k) };
+}
 function drawFlash(gun, dt, now, room) {
-  const on = A.flash > 0 && S.fade > 0.5, k = sat(A.flash / FLASH_T), node = gun.parts.flash, L = gun.look, quiet = gun.def.style.muzzle === 'quiet';
+  const F = flashNow(A, A.ads, A.calm, room, gun.def.gas ? gun.def.gas.hip : 1), node = gun.parts.flash, L = gun.look, quiet = gun.def.style.muzzle === 'quiet';
   if (node) {
-    node.visible = on;
-    if (on) {                                                             // small and sharp, another one every shot
-      const f = Math.pow(k, 0.7), sh = L.shine.value, c = S.beamCol, z = A.flashSize * (1.25 - 0.45 * k);
-      node.rotation.z = gun.def.style.muzzle === 'long' ? Math.sin(A.flashRoll) * 0.3 : A.flashRoll; node.scale.set(z, z, z * A.flashLong);
-      L.cell.value.x = A.star / 4;
-      sh[LIGHT.star].copy(c).lerp(WHITE, 0.25).multiplyScalar(1.25 * f); sh[LIGHT.hot].copy(c).lerp(WHITE, 0.75).multiplyScalar(1.5 * f); sh[LIGHT.flash].copy(c).lerp(WHITE, 0.10).multiplyScalar(0.8 * f);
+    node.visible = F.on && S.fade > 0.5;
+    if (node.visible) {                                                   // torn gas, another cloud every shot (muzzle.js)
+      const m = gun.def.muzzle, G = gun.def.gas, long = A.flashLong * (F.core ? 0.2 : 1), hip = 1 - A.ads; let z = A.flashSize * F.size;
+      node.parent.updateWorldMatrix(true, false); _t.m.multiplyMatrices(S.R.viewCam.matrixWorldInverse, node.parent.matrixWorld);
+      const at = _t.a.set(m[0], m[1], m[2]).applyMatrix4(_t.m), e = _t.m.elements;
+      A.gasFit = Math.min(A.gasFit, fitGas(at.x, at.y, -at.z, -e[8] / e[10], -e[9] / e[10], G, F.core ? z / CALM : z, A.flashLong)); z *= 1 + (A.gasFit - 1) * hip;      // clear of the dot at the hip; what is left on the next frame does not grow again
+      node.position.set(m[0], m[1] - F.drop, m[2]);
+      node.rotation.z = Math.sin(A.flashRoll) * (G.side ? 0.12 : 0.6); node.scale.set(z, z, z * long);
+      setGas(L.gas.value, L.shine.value, A, F, S.beam === 'stock' ? null : S.beamCol);
     }
   }
-  // the flash lights the blaster and the gloves: full on the frame of the shot whatever the frame rate, gone in a few
+  // the flash lights the blaster and the gloves: full on the frame of the shot whatever the frame rate, gone with it
   S.flashDiv = Math.max(0.3, room);
-  S.light.intensity = A.glare * A.glare * (gun.def.feel.light || 2.4) * (quiet ? 0.18 : gun.model.real ? 2 : 1) * S.fade / S.flashDiv;
-  A.flash -= dt; A.glare = Math.max(0, A.glare - dt / 0.07);
+  S.light.intensity = F.glare * (gun.def.feel.light || 2.4) * (quiet ? 0.18 : gun.model.real ? 2 : 1) * S.fade / S.flashDiv;
+  A.flash -= dt; A.glare = Math.max(0, A.glare - dt / GLARE_T);
   // firing leaves a thin wisp at the muzzle for a moment
-  if (A.heat > 0.22 && S.R.quality > 1 && S.fade > 0.5 && now - A.shotAt > 0.10 && now - A.shotAt < 1.4 && now >= A.wispAt) {
-    const F = S.ctx.mods && S.ctx.mods.Fx; A.wispAt = now + 0.09;
-    if (F && F.wisp) { portWorld(gun.def.muzzle, _t.port); F.wisp(_t.port.x, _t.port.y, _t.port.z, A.heat); }
+  const thread = S.R.quality > 0 && S.fade > 0.5 && now >= A.wispAt ? threadOf(A.heat, quiet, now - A.shotAt, gunAt(gun.w, gun.mk).gap || 0.2, A.adsRaw) : 0;        // adsRaw: still aiming while a bolt is worked
+  if (thread > 0) {
+    const F = S.ctx.mods && S.ctx.mods.Fx; A.wispAt = now + (S.R.quality > 1 ? 0.03 : 0.05);      // narrow pieces that overlap: a thread
+    if (F && F.wisp) { portWorld(gun.def.muzzle, _t.port); F.wisp(_t.port.x, _t.port.y, _t.port.z, thread); }
   }
 }
 
@@ -932,7 +950,7 @@ export const Viewmodel = {
     arHip: AR_HIP,
     get holdArm() { return KIT_DBG.holdArm; }, set holdArm(v) { KIT_DBG.holdArm = v; },      // staging trials: another bend for the support arm
     keep: [],                                     // packs a tool wants to stay whatever is carried
-    calm: null,                                   // true or false overrides the system's reduced-motion setting
+    get calm() { return Calm.force; }, set calm(v) { Calm.force = v; },      // true or false overrides the system's reduced-motion setting, for the effects too
     feel: (w) => FEEL[w],
     room: () => S.room.slice(),
     /** What the viewmodel itself does with the room's light, each as a multiple of neutral: its shader's multiplier
@@ -962,10 +980,10 @@ export const Viewmodel = {
         handL: hand(P.handL, arms.L, P.armL), handR: hand(P.handR, arms.R, P.armR),
         cell: P.cell ? { p: P.cell.position.toArray().map(r3), seated: P.cell.position.lengthSq() < 1e-10 && P.cell.visible, visible: P.cell.visible, at: at(P.cell, (d.hands && d.hands.cellAt) || [0, 0, 0]) } : null,
         bolt: r3(A.boltX), pump: r3(A.pumpX), reload: { on: A.rl.on, t: r3(A.rl.t), dur: A.rl.dur, empty: A.rl.empty },
-        flash: !!(P.flash && P.flash.visible), star: A.star, light: r3(S.light.intensity), lightAt: at(S.rig, S.light.position.toArray()),
+        flash: !!(P.flash && P.flash.visible), star: A.gasA, real: !!g.model.real, gas: gasSeen(g), light: r3(S.light.intensity), lightAt: at(S.rig, S.light.position.toArray()),
         glow: r3(c.r + c.g + c.b), heat: r3(g.look.shine.value[LIGHT.heat].r), ads: r3(A.ads), morph: r3(A.hm),
         kick: { rise: r3(A.kp.x + A.climb), back: Math.round(A.kz.x * 1e5) / 1e5 }, lag: { yaw: r3(A.lagX.x), pitch: r3(A.lagY.x) }, calm: A.calm,
-        move: { kind: M.kind, style: M.kind === 'inspect' ? d.style.inspect : d.style.draw, u: r3(M.u), t: r3(M.t), dur: r3(M.dur), off: Array.from(M.off, r3) }, hands: handProbe(), stow: r3(A.stow), trail: S.trail.visible, swings: A.swing.n,
+        move: { kind: M.kind, style: M.kind === 'inspect' ? d.style.inspect : d.style.draw, u: r3(M.u), t: r3(M.t), dur: r3(M.dur), off: Array.from(M.off, r3) }, hands: handProbe(), stow: r3(A.stow), away: P.handL && d.hands.hold ? r3(Math.hypot(A.hp.x - d.hands.hold.p.x, A.hp.y - d.hands.hold.p.y, A.hp.z - d.hands.hold.p.z - A.pumpX)) : 0, late: r3(A.rp.length() * handLeft(A.rt, A.rk)), bolt2: !!d.cycle, trail: S.trail.visible, swings: A.swing.n,
         open: d.moving.map((m) => r3(2 * Math.acos(Math.min(1, Math.abs(P[m.group].quaternion.w))) / DEG)),
       };
     },
@@ -1036,7 +1054,6 @@ export const Viewmodel = {
     S.tex = makeTextures(aniso);
     beamColours();
     S.roomU = { value: new THREE.Vector3(1, 1, 1) }; S.roomOne = { value: new THREE.Vector3(1, 1, 1) }; _t.room = [1, 1, 1];
-    S.rm = typeof window !== 'undefined' && window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
     S.skin = skinUniforms((S.G.profile && S.G.profile.skin) || 'stock');
     S.plain = skinUniforms('stock');
     S.env = R.env;
@@ -1046,7 +1063,7 @@ export const Viewmodel = {
     S.trail = makeTrail(); if (R.scene) S.cases = makeCases({ scene: R.scene, env: () => R.env });
     S.rig.add(S.light); S.root.add(S.rig); S.root.add(S.trail); initHands({ assemble: (m, look) => { const g = assemble(m, look); setSide(g); return g; }, look: lookFor, draw: drawOnce, free: (g) => freeModel(g.model) }, S.root); R.viewScene.add(S.root);
     packAniso(aniso); packSide(R.quality === 0 || (navigator.deviceMemory && navigator.deviceMemory <= 2) ? 512 : 1024); packsReady(() => { S.arrived = true; });
-    if (R.renderer.domElement && R.renderer.domElement.addEventListener) R.renderer.domElement.addEventListener('webglcontextrestored', repaintPacks);
+    if (R.renderer.domElement && R.renderer.domElement.addEventListener) R.renderer.domElement.addEventListener('webglcontextrestored', () => { forgetRoom(); repaintPacks(); });
     listen(ctx.bus);
     queueLoadout();
     R.muzzle = muzzleWorld;

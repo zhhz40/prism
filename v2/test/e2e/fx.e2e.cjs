@@ -180,6 +180,8 @@ async function sampleAllocations(page, run) {
       const slow = (dt) => Fx.update(dt, G.now);
       out.close = 0; for (let k = 0; k < 8; k++) { reset(); place(-28, -6, 90, 0); addPlayer('d', -25, -6, 270, 0, 2); fire('host', 'longshot', 90, -8, { spread: 0 }); slow(1 / 20); if (ink() > 0 && Fx.stats().tracers) out.close++; }
       const wisp = (q) => { reset(); S.q = q; Fx.wisp(0, 1.4, -1, 1); tick(0.05); return Fx.stats().smoke; }; out.wisp = [wisp(0), wisp(1), wisp(2)];
+      // a paused solo match stands still: what is let off then would hang in one spot and burst out on Resume
+      { reset(); S.q = 2; tick(0.05); const role = G.role, n0 = Fx.stats().smoke; G.role = 'solo'; G.paused = true; for (let i = 0; i < 30; i++) { Fx.wisp(0, 1.4, -1, 1); tick(0.05); } G.paused = false; tick(0.05); out.pausedWisp = Fx.stats().smoke - n0; G.role = role; }
       // another shooter's flash: how many frames it is drawn at 60, 30 and 15 pictures a second, how far it reaches, and the wisp after a burst
       const flash = (w, fps) => { reset(); place(0, 0, 0, 0); addPlayer('a', 0, -6, 90, 1); fire('a', w, 90, 0); let n = 0, reach = 0; for (let i = 0; i < fps; i++) { slow(1 / fps); const d = Fx._debug.P.glow.d, F = Fx._debug.F; let on = 0; for (let k = 0; k < Fx.stats().glow; k++) { const o = k * F.STRIDE; if (d[o + F.AGE] >= 0 && d[o + F.SPRITE] === Fx._debug.SPR.muzzle && Math.abs(d[o + F.PZ] + 6) < 0.5 && Math.abs(d[o + F.PX]) < 1.2) { on++; reach = Math.max(reach, d[o + F.S0]); } } if (on) n++; } return [n, +reach.toFixed(2)]; };
       out.flash = { q60: flash('pulse', 60), q30: flash('pulse', 30), q15: flash('pulse', 15), big: flash('scatter', 60), quiet: flash('wasp', 60) };
@@ -196,6 +198,7 @@ async function sampleAllocations(page, run) {
     check('the case of a bot\'s weapon falls, lies on the ground and is cleared away; none on the lowest quality', arm.cell[0].n === 0 && arm.cell.slice(1).every((c) => c.n === 1 && c.y > 0 && c.y < 0.03 && c.still < 0.3 && c.left === 0), JSON.stringify(arm.cell));
     check('one case a pull (a shotgun too), none from my own hands (the weapon there throws it itself), none far away, none off a real person', arm.mine === 0 && arm.shell === 1 && arm.farCase === 0 && arm.personCase === 0, JSON.stringify([arm.mine, arm.shell, arm.farCase, arm.personCase]));
     check('a round at three metres is seen at 20 frames a second', arm.close === 8, String(arm.close));
+    check('nothing is let off into a paused match', arm.pausedWisp === 0, String(arm.pausedWisp));
     check('vapour off a hot muzzle, not on the lowest quality', arm.wisp[0] === 0 && arm.wisp[1] === 1 && arm.wisp[2] === 1, JSON.stringify(arm.wisp));
     check('another shooter\'s flash: two frames at 60 a second, one however slow the phone, bigger for a shotgun, none for a quiet weapon', arm.flash.q60[0] === 2 && arm.flash.q30[0] === 1 && arm.flash.q15[0] === 1 && arm.flash.big[1] > arm.flash.q60[1] && arm.flash.quiet[0] === 0, JSON.stringify(arm.flash));
     check('a barrel smokes after a burst and after one round of a bolt rifle, not after a single shot', arm.burst[0] <= 0 && arm.burst[1] > 0 && arm.burst[2] > 0, JSON.stringify(arm.burst));
@@ -296,6 +299,19 @@ async function sampleAllocations(page, run) {
     const lsSteps = [];
     for (const n of ['boss_down', 'boss_down_end', 'boss_down_q0', 'boss_numbers', 'perk_take', 'perk_offer', 'ar_boss_down', 'ar_perk_take', 'ar_perk_offer']) { const i = await step(n); lsSteps.push(`${n} ${i.fxCalls}/${i.fxTriangles}`); if (i.fxCalls > 2) lsSteps.push('TOO MANY'); }
     check('Last Stand steps render within 2 draw calls', !lsSteps.includes('TOO MANY'), lsSteps.join(', '));
+
+    // --- the phone's "reduce motion": light for people who are sensitive to flashes (core/calm.js) ------------------------------
+    const glare = () => ev(() => {
+      const { Fx, bus, tick, reset, place } = window.__fx, S = Fx._debug.S, out = {};
+      for (const kind of ['nade', 'flash']) {
+        reset(); place(-28, -6, 90, 0); bus.emit('boom', { kind, p: [-22, 0.15, -6], r: 6.5 }); let light = 0, room = 0;
+        for (let f = 0; f < 12; f++) { tick(1 / 60); const o = S.buf.array; let sum = 0; for (let i = 0; i < S.count * 20; i += 20) if (o[i + 10] >= 0.5) sum += o[i + 8] * o[i + 9] * o[i + 19]; light = Math.max(light, sum); room = Math.max(room, S.light.intensity); }
+        out[kind] = { light: +light.toFixed(2), room: +room.toFixed(2), smoke: Fx.stats().smoke };
+      }
+      return out;
+    });
+    const loud = await glare(); await page.emulateMedia({ reducedMotion: 'reduce' }); const calm = await glare(); await page.emulateMedia({ reducedMotion: null }); const again = await glare();
+    check('reduced motion on the phone: a third of the light of a blast at most, as much smoke; switched off again it is all back', ['nade', 'flash'].every((k) => loud[k].light > 5 && calm[k].light <= loud[k].light / 3 && calm[k].room <= loud[k].room / 3 && calm[k].smoke >= loud[k].smoke * 0.85 && again[k].light > loud[k].light * 0.8), JSON.stringify([loud, calm, again]));
 
     // --- shots, hits and tags, as they have to read at room distances (SPEC 13.20) ---------------------------------------
     const sh = await ev(() => {

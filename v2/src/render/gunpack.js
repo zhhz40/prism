@@ -92,11 +92,14 @@ function pictures(e) {
   }
   return T;
 }
+let REDO = 0;
 function paint(e, T, k, again) {
-  picture(e.data[k]).then((im) => { if (T.gone) { if (im.close) im.close(); return; } const t = T[k]; t.image = im; t.needsUpdate = true; if (!again) T.up.push(k); }, () => { if (!T.gone && !again) { e.state = 'gone'; e.tries = TRIES; } });
+  return picture(e.data[k]).then((im) => { if (T.gone) { if (im.close) im.close(); return; } const t = T[k]; t.image = im; t.needsUpdate = true; if (!again) T.up.push(k); }, () => { if (!T.gone && !again) { e.state = 'gone'; e.tries = TRIES; } });
 }
 /** After the phone took the graphics chip away and gave it back: every picture once more. */
-export function repaintPacks() { for (const e of Object.values(P)) if (e.tex) for (const k of KEYS) if (e.tex[k] && !e.tex.up.includes(k)) paint(e, e.tex, k, true); }
+export function repaintPacks() { for (const e of Object.values(P)) if (e.tex) for (const k of KEYS) if (e.tex[k] && !e.tex.up.includes(k)) { REDO++; paint(e, e.tex, k, true).then(() => { REDO--; }); } }
+/** Are they still being unpacked? Until then a blaster has nothing on. */
+export const repainting = () => REDO > 0;
 const plainImage = (src) => new Promise((done, no) => { const im = new Image(); im.onload = () => done(im); im.onerror = no; im.src = src; });
 /** A data address to a decoded picture, off the main thread where the phone can. */
 function picture(src) {

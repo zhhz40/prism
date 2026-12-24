@@ -9,6 +9,7 @@ import { bus } from '../core/bus.js';
 import { View } from '../core/view.js';
 import { ARENA, canSee } from '../core/arena.js';
 import { DEG, clamp, angDiff, bearing, fmtClock, located } from '../core/util.js';
+import { calmer, newCover, coverMore, coverStep } from '../core/calm.js';
 import { Lock } from '../render/lock.js';
 import { GUN_ICON } from './gunicons.js';
 import { drawCross, OPEN_MAX } from './cross.js';
@@ -191,7 +192,7 @@ function freshState() {
     cross: 0, open: -1, scope: -1, scopeM: -2, scopeX: '', scopeId: '', zoomStep: -1, swX: 0, swY: 0, qx: 0, qy: 0, lookX: 0, lookY: 0, step: 0, dpr: 1,
     hp: -1, trail: 0, trailQ: -1, trailHold: 0, shield: -1, energy: -1,
     weapon: '', gun: null, melee: false, boostAt: 0, alt: '', mag: -1, altMag: -1, reload: -2, low: false, tkN: 0, hpLv: -1, rows: -1, feedCap: FEED,
-    blindFrom: 0, blindUntil: 0, blind: -1,
+    cover: newCover(), blind: -1,
     tgtId: null, tgtHp: -1, tgtM: -1, confirmUntil: 0,
     promptKind: '', needUntil: 0, needTxt: '', sightN: 0, sightAt: -9, sightUntil: 0, sightQuiet: 0,
     alertIdx: -1, alertM: -1, alertTm: -1, alertRot: 999, warnRot: 999, warnOn: false,
@@ -214,8 +215,7 @@ function use(node, id) { if (node._u !== id) { node._u = id; node.setAttribute('
 const running = new WeakMap();
 function play(node, frames, ms, easing) {
   if (!node.animate) return;
-  if (S.still === undefined) S.still = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-  if (S.still) frames = frames.map(({ transform, ...f }) => f);       // reduced motion: it still appears and goes, nothing moves
+  if (calmer()) frames = frames.map(({ transform, ...f }) => f);       // reduced motion: it still appears and goes, nothing moves
   const old = running.get(node); if (old) old.cancel();
   running.set(node, node.animate(frames, { duration: ms, easing: easing || 'ease-out' }));
 }
@@ -372,7 +372,7 @@ function onDamage(e) {
   const s = G.self, yaw = e.fromYaw != null ? e.fromYaw : s ? s.lastDamageYaw : null;
   const own = e.by === G.meId;
   if (yaw != null && !own) addArc(yaw, e.amt || 10);
-  play(el.hurt, (e.amt || 0) >= 22 ? KF.hurt : KF.graze, 340);
+  play(el.hurt, (e.amt || 0) >= 22 && !calmer() ? KF.hurt : KF.graze, 340);
   if (e.absorbed && !(e.amt > e.absorbed)) play(el.shield.parentNode, KF.flash, 200);
 }
 function addArc(yaw, amt) {
@@ -466,7 +466,7 @@ function onBoom(e) {
 }
 function onBlind(e) {
   if (!live() || !e || !(e.me || e.id === G.meId)) return;
-  S.blindFrom = G.now; S.blindUntil = G.now + (e.dur || 1); S.blind = 1; el.blind.style.opacity = 1;
+  coverMore(S.cover, G.now, e.dur || 1, calmer()); showCover(S.cover.k);
 }
 function onDrop(e) {
   if (!live() || !e || e.op !== 'pick' || !e.me) return;
@@ -505,7 +505,7 @@ function droneInView(s) {
   }
   return false;
 }
-function onSpawn(e) { if (e && (e.me || e.id === G.meId)) { S.killer = null; S.blindUntil = 0; } }
+function onSpawn(e) { if (e && (e.me || e.id === G.meId)) { S.killer = null; S.cover = newCover(); } }
 
 // ---------------------------------------------------------------- relations and colours
 function rel(p) {
@@ -758,12 +758,9 @@ function tickGadgets(s, now) {
 }
 
 // ---------------------------------------------------------------- blind, damage arcs
+function showCover(k) { const q = Math.round(k * 25) / 25; if (q !== S.blind) { S.blind = q; el.blind.style.opacity = q; } }
 function tickBlind(s, now) {
-  if (s.blindUntil > now + 0.05 && s.blindUntil > S.blindUntil + 0.1) { S.blindFrom = now; S.blindUntil = s.blindUntil; }
-  let k = 0;
-  if (now < S.blindUntil) { const t = (S.blindUntil - now) / Math.max(0.2, S.blindUntil - S.blindFrom); k = t > 0.5 ? 1 : Math.pow(t / 0.5, 1.5); }
-  const q = Math.round(k * 25) / 25;
-  if (q !== S.blind) { S.blind = q; el.blind.style.opacity = q; }
+  const calm = calmer(); flag(el.blind, 'is-calm', calm); showCover(coverStep(S.cover, now, s.blindUntil, calm));
 }
 function tickArcs(s, now) {
   for (let i = 0; i < arcs.length; i++) {

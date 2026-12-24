@@ -1,7 +1,7 @@
 // What the weapon does while the hands work on it, and how the arms follow, as plain numbers.   node --test test/unit/handmove.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { reloadBody, shellSeats, shellCell, shellTrack, boltTrack, boltBody, PUMP_BODY, CARRY, carryWant, firstDraw, bendArm } from '../../src/render/handmove.js';
+import { reloadBody, shellSeats, shellCell, shellTrack, boltTrack, boltBody, PUMP_BODY, CARRY, carryWant, firstDraw, bendArm, HAND_GO, HAND_SHOT, handLeft } from '../../src/render/handmove.js';
 import { keyPose, CH } from '../../src/render/gunmotion.js';
 import { RL, RL_COVER, pressTrace } from '../../src/render/viewmodel.js';
 import { RL as HEARD, reloadPlan } from '../../src/audio/takes.js';
@@ -77,4 +77,13 @@ test('held fire: leaned into after a few shots, past rest once when let go, stil
     if (W.gap >= 0.25) { assert.equal(many.peak, 0, `${w}: each shot stands alone`); continue; }
     assert.ok(many.peak > 0.9 && many.peak < 1.25, `${w}: ${many.peak}`); assert.ok(many.dip < -0.04 && many.dip > -0.25, `${w}: swings past rest a little (${many.dip})`); assert.ok(many.still < 0.75, `${w}: at rest ${many.still} s after the last shot`);
   }
+});
+
+test('a shot calls the support hand back: on the weapon within a tenth of a second at 20 to 60 frames, from as far as any move takes it', () => {
+  for (const fps of [20, 30, 60]) {
+    let off = 0; for (let i = 1; 0.40 * handLeft(i / fps, HAND_SHOT) > 0.04; i++) off += 1 / fps;      // 40 cm: the farthest measured was 37, in a turret put down
+    assert.ok(off < 0.1, `${fps} frames a second: more than 4 cm off the weapon for ${(off * 1000).toFixed(0)} ms`);
+  }
+  assert.ok(handLeft(0, HAND_SHOT) === 1 && handLeft(0, HAND_GO) === 1, 'from where it is: it never jumps');
+  assert.ok(handLeft(0.6, HAND_GO) === 0 && handLeft(0.1, HAND_GO) > 0.2, 'at any other time it takes its time');
 });

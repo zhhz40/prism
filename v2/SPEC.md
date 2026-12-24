@@ -1815,7 +1815,7 @@ them. Optional parts of a definition: `hands.hold: null` (no support hand: the b
 when }]` a hinged or turning part (kit group `group`, pivot `at`, `axis` unit vector, `open` degrees, `when`: 'reload' |
 'draw' | 'fire' | 'spin'), `drawStyle: 'lift' | 'rack' | 'snap' | 'flick' | 'heave'`, `inspectStyle: 'roll' | 'tilt' | 'spin'`,
 `muzzleStyle: 'open' | 'quiet' | 'wide' | 'long'`. A switch is: old one down (0.15 s, or less when `draw` is short), new one
-drawn in its own style, ready exactly at `drawUntil`. Budget: at most 9 000 triangles a blaster with hands on the lowest
+drawn in its own style, ready exactly at `drawUntil` (`drawClock`, also after a pause). Budget: at most 9 000 triangles a blaster with hands on the lowest
 tier's plain model, at most 7 draw calls in hand, under 60 ms to build on this machine.
 
 `render/gunmotion.js` holds the moves as plain numbers (tested in Node): offsets from rest in seven channels, five draw
@@ -1893,7 +1893,7 @@ done in the picture on the glass; `R.camZoom` stays the whole zoom, `#cam` is sc
 `camZoom`, so drones stay glued. The stream is not reopened for a scope (that shows a black picture).
 **Detector.** In a worker, made from text in the page; the picture stays on the phone. On the page where that is impossible.
 **Coming back.** Camera ended, frozen or muted: opened again. Sensors silent: listened to again; `pose.turn` goes on without a
-jump. A match alone pauses while the page is hidden. 3D context lost: everything is made ready again.
+jump. A match alone pauses while the page is hidden. 3D context lost: everything is made ready again. Reflection maps are only made through `reflect` (reflect.js): two in one frame made with three.js alone leave the second one blank. Weapon pictures for the menus wait until the packs are unpacked again.
 **Home screen.** `build.cjs` writes `manifest.webmanifest`, the icons (`app/icons.cjs`) and `sw.js` (`app/sw.js`) next to
 `index.html`; all of `dist/` is uploaded together. The worker asks the network first and falls back to its copy after 3 s;
 it is off with `?test`, in a frame and on `file://`. `client/app.js` shows its one hint once, on the first page after a match.
@@ -1981,3 +1981,55 @@ spinning through it; `spin` is left to the blade and coded shapes. The heavy swi
 
 **Trying it out**: `tools/vm-try.cjs <name> --film-at 0.05,0.1,0.2 <step>` films any step at given times, and waits for the modelled weapons first. Steps with
 seconds: `single-`, `burst-`, `last-`, `first-`, `scope-`, `walk-<w>`, `swingt-<quick|back|heavy>`. Checks: `test/e2e/viewmodel.cjs --only reload,arms`.
+
+### 14.16 The yard Salt Quay, its light, and the effects of shots and blasts — overrides 13.20 where they disagree
+
+#### The yard is open: src/core/arena.js
+- No solids in the yard, by the owner's rule: `YARD = []` must stay empty. Only the four outer walls (4 m) stop feet, shots and grenades. In the real world ('ar') there are not even those.
+- `makeArena(boxes)` returns {ARENA, blocked, collide, ray, los, canSee, clearWalk, findPath, randomOpen, pickSpawn, arrival, findCover}. The module exports those of the empty yard; tests that need something in the way make their own.
+- test/unit/arena.test.mjs holds the rule for the numbers, test/unit/yard.test.mjs for the picture: it reads assets/range-pack.js and fails when a triangle stands between 3 cm and 2.1 m high further than 0.39 m from an outer wall (players keep 0.38 m). New scenery goes flat on the floor, flat on a wall, overhead or behind the walls.
+
+#### Loading
+- assets/range-pack.js (2.56 MB, 1.45 MB gzip) is asked for by Arena3D.update when !R.isAR and G.phase is not 'home'. The menus never load it.
+  A screen that knows a yard match is coming may call `Arena3D.load()` early (it only asks once). Until it is there buildPlain() stands in: floor and walls.
+- Service worker: names in build.cjs LATER are not fetched ahead; the first use stores them in cache 'prism-packs-1' under their content hash.
+
+#### Rebuilding the yard (tools/range)
+- PT_WORK=<work folder with dl/ and build/>. sheet_b.py (atlas) -> light.py 64 -> sky.py -> pack.py (writes assets/range-pack.js, PT_OUT overrides).
+- light.py + light.c trace the light on one core without Blender (needs cc). `bake.sh bake.py 2048 32 both` (Cycles) writes the same files and stays the reference: light.py is 0.3 % darker in the sun and 3 % brighter in the soft light.
+- Tints are data of the faces: changing one needs pack.py only. Changing geometry or the order of random numbers in place.py needs the light again.
+
+#### Effects: src/render/fx.js, worldcases.js, physics.js
+- Every gun fires bullets. TRACER[w]: speed, length and trail of the streak (never more than 4.5 m), `every` = one shot in so many shows it (a bought colour one in two; the colour tints the streak only), `wake` = seconds of torn air behind a bolt rifle (0.15 at most). There is no beam style; test/unit/rounds.test.mjs keeps it so.
+- FLASH[class]: the flash at SOMEBODY ELSE'S muzzle (star, tongue, side jets, grains, smoke, heat for the wisp after a burst), 33 ms, nothing for quiet weapons. My own is the next chapter.
+- worldcases.js: spent cases of other shooters' weapons, thrown by Fx itself (12 at most on middle, 20 on high quality, none on low, within 12 / 16 m, never from a real person). The weapon in my hands throws its own; there is no Fx.casing, so nothing can throw two.
+- Whatever is shorter than a frame is drawn for one frame at least (particles, muzzle light, tracers), however slow the phone.
+- Particle layout: height is size * ASPECT. STRETCH does nothing to a billboard but above 0.5 marks it as glare (iAxis.z), which walls and floor do not cut off.
+- `Fx.wisp(x,y,z,k)`: one piece of the thread of smoke off my muzzle, from middle quality up, nothing while a solo match is paused. When and how thick: `threadOf` (muzzle.js): under half a second after one shot, about one second off a hot barrel, none with the sight up, where it would stand before the target. Muzzle light: one PointLight; shots pulse it by themselves, and the yard's stones take it too.
+- Hits: bots = cloth puff and lint, metal = sparks, ground = dust and chips. Arrivals, pickups, upgrades: dust only. No rings, beams, columns, blood. Real people: only the number.
+- BOOM[kind]: 60 ms of white, a small dark fire that is out in a fifth of a second, dust running out along the ground, stones, smoke that is gone after about three seconds, scorch (3.4 m for a grenade in the yard; 1.6 m at most in the real world, where only the spot under the blast is surely floor).
+- physics.js: makePhysics(boxes, yard) -> {step, run+io (no boxing), touch}; planThrow/sampleThrow plan a grenade's whole way from hand to the spot the host chose, with bounces off the floor and, in the yard, the outer walls. Pictures only, the host decides.
+
+#### Shadows and light
+- floor.js: top tier contact shadow without grain; `makeSoftShadows` (mesh 'soft-shadows', one draw call, quality < 2) = figure shaped shadow under players, bots only in 'ar'.
+- Real world light side: Vision.sides() gives 8 column means of the same 8 x 8 px read as before; roomLook/roomSide in engine.js gather them by yaw; when sure >= .5 KEYS.ar is turned in place, 0.35 rad/s. Read directions from KEYS, never copy them.
+- actors.js no longer draws rings on the ground for boss, last stand or guard, nor glows at the muzzles.
+
+#### The flash at my own weapon: src/render/muzzle.js (sums, painting, shader text), gunkit/gunskin/viewmodel (few lines)
+- The atlas cells hold density, not colour. The shader joins two of six clouds, tears them with grain and turns density into white, yellow, orange. Six shapes, turned and scaled by chance, never the same twice running. A bought tracer colour tints the rim only.
+- Two frames: under a third of the area is left on the second. Size at the hip is HIP / HIP_BIG, with the sight up SIGHT.
+- `fitGas` (first frame of every shot, from where the muzzle really is): gas leaves in front of the muzzle and is never moved back; where the dot or the middle of somebody at 9 m is closer than CLEAR it gets smaller. A new weapon needs no numbers for this, but one held with its muzzle close to the dot gets a small cloud: give it room in the `hip` of its pack (muzzle.test.mjs asks for it; the numbers in guns/*.js are the stand-in's). The recoil has lifted the muzzle to the height of the dot when the flash is drawn, so the room beside the dot counts. The hole round the dot (AIM_GAP) is there with the sight up only.
+- A.calm = the phone's "reduce motion": a core half as large (CALM) and a weak light, no cloud, no jets.
+- Calm light (src/core/calm.js): `calmer()` = the phone asks for less motion; there is no switch in the settings. `CALM` = { size .5, light .25, count .4 }. Fx, Props, Viewmodel, Actors and the HUD ask it. A blast does not shake the picture either. `Calm.force = true|false|null` is for tests and tools only.
+- A new bright, brief moment must follow it: add it to MOMENTS in test/unit/lightmeter.mjs; calm.test.mjs then demands a third of the light at most, and that dust, smoke and numbers stay.
+- The flash grenade's white-out is grey for calm players and takes 0.25 s to come up (`whiteOut`), then hides as much as for anybody: a second one while still blind starts from what is covered, and a pause makes the cover wait (`coverMore`, `coverStep`).
+- `takeUp` (gunmotion.js): where the rules let it fire at once (respawn, joining a running match) the weapon is held from the first frame and settles; otherwise it is drawn. A shot that breaks into a draw or a turret put down calls the support hand back at HAND_SHOT (handmove.js) and ends the gesture.
+- My own tracer is drawn in terms of the glass (`ownStreak`, 67 ms), because seen from behind it would hide under the dot. Through a scope the heavy rounds show their wake only.
+- `Viewmodel._dbg.probe().gas` = {gap, width, ahead, muzzle, size}: gap below 0 = touches dot or target, ahead below 0 = behind the muzzle. `probe().away` = metres between the support hand and its hold, `late` = the way left to where it should be (bolt rifles). `probe().real` = the real model is in the hands, not the stand-in.
+- Pictures: tools/flashlook.cjs holds the game at 0, 16, 33 ms after a shot (options in its head; --calm 1, --respawn 1).
+
+#### Props: src/render/props.js
+- 11 solid batches (leg body gun barrel crate med chute post nade flash rocket) and 2 quad batches (decals, sprites). Health drops are 'med', the others 'crate'.
+- Zone = worn painted ring, inner lane = progress, 8 pennants in the holder's colour (16 while it moves). Drops and strikes are marked with coloured smoke.
+- A live grenade that can hurt you gets a small sign over it; nothing glows.
+- Grenades: `makeGrenade('nade'|'flash')` (export of props.js) gives a THREE.Group for the hands with the meshes 'body', 'lever', 'pin': life size (6 and 4 cm across), metres, origin in the middle of the body, +y to the fuse, lever on +x, ring of the pin on -x. Standard material, needs your envMap. The one that flies is the same body without lever and pin, 1.55 times as large. `geoNade(part, lod)` / `geoFlash(part, lod)` give the bare geometries ('body' | 'lever' | 'pin', nothing = all; lod 0 hands, 1 near, 2 far).

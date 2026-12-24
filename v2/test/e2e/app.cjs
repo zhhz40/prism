@@ -117,6 +117,37 @@ G.warm = async (b, site) => {
   check('no page errors', !errors.length, errors);
 };
 
+/** The phone takes the 3D view away (another app, a call) and gives it back: the weapon is lit as before, in both worlds. */
+G.regained = async (b, site) => {
+  for (const world of ['ar', 'sim']) {
+    const { page, errors } = await newPage(b); await page.addInitScript(phone);
+    await page.goto(site.url); await until(page, () => window.__pt && window.__pt.ready, null, 30000);
+    await page.evaluate((world) => { window.__pt.mods.Flow.practice({ mode: 'ffa', world, botCount: 1, botLevel: 0, mins: 5 }); }, world);
+    // the light of the weapon alone, on a black ground
+    const gun = () => page.evaluate(() => new Promise((ok) => requestAnimationFrame(() => {
+      const { ctx, mods, G } = window.__pt, R = ctx.R, r = R.renderer, was = r.getClearAlpha(), hue = r.getClearColor(new window.THREE.Color()); R.world.visible = false; r.setClearColor(0x000000, 0); mods.Engine.render(0.016, G.now);
+      const g = r.getContext(), w = g.drawingBufferWidth, h = g.drawingBufferHeight, px = new Uint8Array(w * h * 4); g.readPixels(0, 0, w, h, g.RGBA, g.UNSIGNED_BYTE, px); R.world.visible = true; r.setClearColor(hue, was);
+      let n = 0, sum = 0; for (let i = 0; i < px.length; i += 4) if (px[i + 3] > 200) { n++; sum += px[i] + px[i + 1] + px[i + 2]; } ok({ part: +(n / w / h).toFixed(3), light: +(sum / 3 / Math.max(1, n)).toFixed(1) }); })));
+    const still = () => until(page, () => { const w = window, p = w.__pt.G.phase === 'play' && w.__pt.mods.Viewmodel._dbg.probe(); w.__calm = p && p.real ? (w.__calm || 0) + 1 : 0; return w.__calm > 5; }, null, 90000);
+    const near = (p, q) => p.part > 0.02 && q.part > 0.8 * p.part && Math.abs(q.light / p.light - 1) < 0.12;
+    check(world + ': the weapon is in the hands', await still()); let a = await gun(); for (let i = 0; i < 20; i++) { await sleep(700); const q = await gun(), same = near(a, q) && Math.abs(q.light / a.light - 1) < 0.02; a = q; if (same) break; }
+    await page.evaluate(() => { window.__lose = window.__pt.ctx.R.renderer.getContext().getExtension('WEBGL_lose_context'); window.__lose.loseContext(); }); await sleep(600);
+    await page.evaluate(() => { window.__calm = 0; window.__lose.restoreContext(); }); await sleep(1500);
+    check(world + ': ... and again once the 3D view is back', await still()); let z = await gun(); for (let i = 0; i < 20 && !near(a, z); i++) { await sleep(700); z = await gun(); }      // its pictures are unpacked once more
+    check(world + ': it is as bright as before', near(a, z), [a, z]);
+    check(world + ': no page errors', !errors.length, errors); await page.close();
+  }
+  // in the menu: a picture of a weapon asked for while the view is away, or while the weapon's own pictures are unpacked again, waits
+  const { page, errors } = await newPage(b);
+  await page.addInitScript(() => { const make = window.createImageBitmap.bind(window); window.createImageBitmap = async (...a) => { if (window.__slow) await new Promise((r) => setTimeout(r, 900)); return make(...a); }; });
+  await page.goto(site.url); await until(page, () => window.__pt && window.__pt.ready, null, 30000);
+  const pic = (skin) => page.evaluate((skin) => new Promise((ok) => { setTimeout(() => ok('no answer'), 40000); window.__pt.mods.Viewmodel.picture('scatter', skin, (cv) => { let n = 0; if (cv) { const d = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data; for (let i = 3; i < d.length; i += 4) if (d[i] > 200) n++; } ok(n); }, { w: 320, h: 140 }); }), skin);
+  const whole = await pic('stock'); await page.evaluate(() => { window.__slow = true; window.__lose = window.__pt.ctx.R.renderer.getContext().getExtension('WEBGL_lose_context'); window.__lose.loseContext(); }); await sleep(300);
+  const skins = await page.evaluate(() => window.__pt.C.SKINS.map((s) => s.id).filter((s) => s !== 'stock').slice(0, 2)), away = pic(skins[0]); await sleep(500); await page.evaluate(() => window.__lose.restoreContext()); await sleep(200); const early = await pic(skins[1]), late = await away;
+  check('menu: weapon pictures asked for while the 3D view is away, or just back, are whole', whole > 2000 && [late, early].every((n) => Math.abs(n / whole - 1) < 0.1), [whole, late, early]);
+  check('menu: no page errors', !errors.length, errors); await page.close();
+};
+
 G.back = async (b, site) => {
   const { page, errors } = await newPage(b); await page.addInitScript(phone);
   await page.addInitScript(() => { window.__locks = []; Object.defineProperty(navigator, 'wakeLock', { configurable: true, value: { request: async () => { if (document.hidden) throw new DOMException('hidden', 'NotAllowedError'); const l = new EventTarget(); l.release = async () => { l.gone = true; l.dispatchEvent(new Event('release')); }; window.__locks.push(l); return l; } } }); });

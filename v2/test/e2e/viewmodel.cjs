@@ -136,7 +136,7 @@ async function demoPart(browser, srv) {
       const body = d.owned('body'), L = d.owned('handL'), Rh = d.owned('handR'), rest = d.probe();
       out.b0 = [d.brightness(body), d.brightness(L), d.brightness(Rh)];
       d.shoot(w); d.tick(1 / 60); d.draw();
-      const p1 = d.probe(); out.flash = p1.flash; out.light1 = p1.light; out.glow1 = p1.glow; out.heat1 = p1.heat; out.up = 0;
+      const p1 = d.probe(); out.flash = p1.flash; out.size1 = p1.gas && p1.gas.size; out.light1 = p1.light; out.glow1 = p1.glow; out.heat1 = p1.heat; out.up = 0;
       out.b1 = [d.brightness(body), d.brightness(L), d.brightness(Rh)];
       let moved = 0, lit = 1, glowMax = p1.glow;
       for (let i = 1; i < 90; i++) {
@@ -148,6 +148,25 @@ async function demoPart(browser, srv) {
       out.restBolt = Math.abs(out.end.bolt) + Math.abs(out.end.pump);
       // a slow phone (20 frames a second): the flash still shows and still lights the blaster on its one frame
       d.reset(w, 'open', 'ar'); d.run(0.6); d.shoot(w); d.tick(0.05); d.draw(); const slow = d.probe(); out.slow = { flash: slow.flash, light: slow.light };
+      out.shapes = []; out.gaps = []; out.aheads = []; out.sizes = []; for (let i = 0; i < 8; i++) { d.reset(w, 'open', 'ar'); d.run(0.2); d.shoot(w); d.tick(1 / 60); const p = d.probe(); if (p.flash) { out.shapes.push(p.star); out.gaps.push(p.gas.gap); out.aheads.push(p.gas.ahead); out.sizes.push(p.gas.size); d.tick(1 / 60); const p2 = d.probe(); if (p2.gas) out.aheads.push(p2.gas.ahead); } }
+      const calmWas = d.Viewmodel._dbg.calm; d.Viewmodel._dbg.calm = true; d.reset(w, 'open', 'ar'); d.run(0.6); d.shoot(w); d.tick(1 / 60); d.draw(); const cm = d.probe(); out.calm = { gas: cm.gas, light: cm.light }; d.Viewmodel._dbg.calm = calmWas;
+      // Fire held through a respawn: the shot on the first frame, before or after it is drawn, and a little later. And straight after a turret is put down, while that hand is still away
+      out.hand = [];
+      const at = (p) => [p.muzzle[0], p.muzzle[1], p.sight[0], p.sight[1], p.handL ? p.handL.back[0] : 0, p.handL ? p.handL.back[1] : 0], gap = (a, b) => Math.max(...a.map((v, i) => Math.abs(v - b[i])));
+      for (const fps of [20, 30, 60]) for (const [how, t] of [['respawn', 0], ['respawn', 1 / fps], ['respawn', 0.2], ['turret', 0.12]]) {
+        d.reset(w, 'open', 'ar'); d.run(0.6); const rest = d.probe(), far = (p) => (p.bolt2 ? p.late : p.away);          // that hand works a bolt after the shot: there it counts how far it still is from where it should be
+        if (how === 'respawn') d.bus.emit('spawn', { id: 'host', x: d.G.self.x, z: d.G.self.z, yaw: d.G.self.yaw, me: true }); else d.bus.emit('gadget', { by: 'host', g: 'turret', mine: true });
+        for (let i = 0; i < Math.round(t * fps); i++) d.tick(1 / fps);
+        const from = t ? d.probe().away : 0; d.shoot(w); d.tick(1 / fps); let p = d.probe(), last = p, off = 0, jump = 0;
+        const o = { how, fps, t: +t.toFixed(3), from, shot: p.away, flash: p.flash, seen: p.visible && Math.abs(p.muzzle[0]) < 0.9 && Math.abs(p.muzzle[1]) < 0.9 && (!p.handL || p.handL.back[1] > rest.handL.back[1] - 0.15) };
+        for (let i = 0; i < fps * 0.5; i++) {
+          if (far(p) > 0.04) off = (i + 1) / fps;
+          d.tick(1 / fps); p = d.probe(); if (how === 'respawn') jump = Math.max(jump, gap(at(p), at(last)) * fps); last = p;
+        }
+        o.ms = Math.round(off * 1000); o.jump = +jump.toFixed(1); out.hand.push(o);
+      }
+      // the thread of smoke after a shot: from the hip there is one, with the sight up nothing rises before the target
+      { const was = d.Fx.wisp; let n = 0; d.Fx.wisp = () => { n++; }; const smoke = (ads) => { d.reset(w, 'open', 'ar'); d.G.self.adsOn = !!ads; d.G.self.ads = ads; d.run(0.6); n = 0; d.shoot(w); d.run(1.5); return n; }; out.smoke = [smoke(0), smoke(1)]; d.G.self.adsOn = false; d.G.self.ads = 0; d.Fx.wisp = was; }
       out.feel = { ...d.Viewmodel._dbg.feel(w) }; out.quiet = d.Viewmodel._dbg.info(w).style.muzzle === 'quiet';
       return out;
     }, w);
@@ -157,6 +176,15 @@ async function demoPart(browser, srv) {
     if (!r.quiet) check(tag + 'it lights the weapon and the glove in front', r.b1[0] > r.b0[0] * 1.10 && r.b1[1] > r.b0[1] * 1.03, { before: r.b0.map(Math.round), shot: r.b1.map(Math.round) });
     check(tag + 'for a frame or two, then it is gone', r.litFrames >= 2 && r.litFrames <= 7, r.litFrames);
     check(tag + 'at 20 frames a second the flash still shows and lights', r.quiet ? !r.slow.flash && r.slow.light > 0 : r.slow.flash && r.slow.light >= 0.8 * r.feel.light, r.slow);
+    const born = r.hand.filter((h) => h.how === 'respawn'), away = r.hand.filter((h) => h.how === 'turret');
+    check(tag + 'fired from the first moment after a respawn: weapon and support hand are in the picture and in place, the flash with them, and nothing jumps', born.every((h) => h.seen && h.shot < 0.01 && h.ms === 0 && h.jump < 26 && h.flash === !r.quiet), born.filter((h) => !(h.seen && h.shot < 0.01 && h.ms === 0 && h.jump < 26 && h.flash === !r.quiet)).concat(born[0]));
+    check(tag + 'fired while the support hand puts a turret down: it is back on the weapon within a tenth of a second', away.some((h) => h.from > 0.1) && away.every((h) => h.ms <= 100), away);
+    if (!r.quiet) {
+      check(tag + 'fired from the hip the gas stays at the muzzle, never on the stock side of it, clear of the dot and of the middle of somebody at nine metres', Math.min(...r.gaps) > 0.01 && Math.min(...r.aheads) >= 0, { gap: Math.min(...r.gaps), ahead: Math.min(...r.aheads), size: [Math.min(...r.sizes), Math.max(...r.sizes)] });
+      check(tag + 'for somebody who asked for less movement: a small core and a weak light', r.calm.gas && r.calm.gas.size <= 0.6 * r.size1 && r.calm.light > 0 && r.calm.light <= 0.5 * r.light1, { ...r.calm, size: r.size1, full: r.light1 });
+    }
+    check(tag + (r.quiet ? 'silenced: no flash at all' : 'another cloud of gas every shot'), r.quiet ? r.shapes.length === 0 : r.shapes.length === 8 && r.shapes.every((c, i) => !i || c !== r.shapes[i - 1]) && new Set(r.shapes).size >= 3, r.shapes);
+    check(tag + 'a thread of smoke after a shot from the hip, none before the target with the sight up', r.smoke[0] > 0 && r.smoke[1] === 0, r.smoke);
     check(tag + 'a kick: it climbs and is pushed back at once, and you can see it', peak >= 0.7 * r.feel.rise && peak >= 1 && peakAt <= 0.13 && back >= 0.6 * r.feel.back && r.up >= 3, { peak, peakAt, back, muzzleUpPx: +r.up.toFixed(1) });
     check(tag + 'and recovers onto the aim', Math.max(...last) < 0.12 && Math.abs(r.back[r.back.length - 1]) < 0.0015, { last: last[5], back: r.back[r.back.length - 1] });
     check(tag + 'something on the blaster cycles (a moving part) and pulses (its lights)', r.moved >= 0.008 && r.restBolt < 0.001 && r.glow1 >= 1.2 * r.glow0 && r.heat1 > 0.02, { moved: r.moved, rest: r.restBolt, glow: [r.glow0, r.glow1], heat: r.heat1 });
@@ -267,7 +295,7 @@ async function demoPart(browser, srv) {
       for (const [what, f] of [['fire', () => d.shoot('pulse')], ['aim', () => { G.self.adsOn = true; G.self.ads = 0.3; }], ['reload', () => d.startReload('pulse')], ['switch', () => d.swapTo('scatter')]]) {
         go('pulse'); d.bus.emit('inspect', { mine: true }); d.run(0.8); const was = d.probe().move.kind; f(); d.run(0.05); out.cut[what] = was === 'inspect' && d.probe().move.kind !== 'inspect';
       }
-      const free = () => d.Viewmodel.handsFree(); go('pulse'); out.free = [free()]; d.bus.emit('phase', { to: 'countdown', from: 'lobby' }); d.run(0.1); out.free.push(free()); d.run(2.2); out.free.push(free()); d.startReload('pulse'); d.run(0.1); out.free.push(free());
+      const free = () => d.Viewmodel.handsFree(); go('pulse'); out.free = [free()]; G.phase = 'countdown'; d.bus.emit('phase', { to: 'countdown', from: 'lobby' }); d.run(0.1); out.free.push(free()); d.run(2.2); out.free.push(free()); G.phase = 'play'; d.startReload('pulse'); d.run(0.1); out.free.push(free());
       const rest = go('edge'); out.oneHand = rest.handL === null;
       for (const heavy of [false, true]) {
         go('edge'); d.clock = heavy ? 300 : 200; d.tick(1 / 60); let trail = 0, x0 = 9, x1 = -9, t0 = -1; const W = d.C.WEAPONS.edge, lands = heavy ? W.heavy.wind : 0;

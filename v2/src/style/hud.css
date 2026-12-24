@@ -70,6 +70,7 @@
 @keyframes h-pulse { 0%, 100% { opacity: 0; } 42% { opacity: 1; } }
 .h-hurt { opacity: 0; background: radial-gradient(ellipse 78% 86% at 50% 50%, rgba(58, 10, 10, 0) 56%, rgba(58, 10, 10, .58) 100%); }
 .h-blind { opacity: 0; background: #f6f8f1; }
+.h-blind.is-calm { background: #5a5e5b; }      /* reduced motion: it hides as much, without the white (core/calm.js) */
 
 .h-arc { position: absolute; left: 50%; top: 50%; width: 0; height: 0; opacity: 0; }
 .h-arc svg { position: absolute; left: calc(var(--u) * -66); top: calc(var(--vh) * -29 - var(--u) * 14); width: calc(var(--u) * 132); height: calc(var(--u) * 28); fill: #d0453f; stroke: rgba(0, 0, 0, .5); stroke-width: .8; }

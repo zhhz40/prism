@@ -18,6 +18,20 @@ test('every gun has a round of its own: short, very fast, no other kind of shot'
     assert.ok(t.every >= 1, w);
   }
 });
+test('my own round is seen from behind: a short streak for the eye, clear of the gas on the third frame, gone after the fourth, never ahead of the round', () => {
+  const { ownStreak, OWN_T } = Fx._debug, out = [0, 0], EYE = 0.6, F = 1 / 60;      // EYE: from the eye to the muzzle; EYE / (EYE + d) = how far from the dot, of the way to the muzzle
+  const far = (d) => EYE / (EYE + d);
+  for (const speed of [240, 300, 620]) for (const len of [3, 6, 45]) {
+    let was = -1;
+    for (let f = 1; f * F <= OWN_T + 1e-6; f++) {
+      const head = Math.min(speed * f * F, len); if (!ownStreak(f * F, head, out)) { assert.ok(f > 2, 'not drawn at all'); break; }
+      assert.ok(out[1] <= head + 1e-9 && out[0] < out[1], `frame ${f}: ${out} with the round at ${head}`); assert.ok(out[0] > was, 'it stands still'); was = out[0];
+      assert.ok(out[1] - out[0] <= 14, 'a line of ' + (out[1] - out[0]) + ' m');
+      if (f === 3 && len > 3) assert.ok(far(out[0]) > 0.25 && far(out[0]) - far(out[1]) > 0.12, 'nothing to see: ' + out);
+    }
+  }
+  assert.ok(OWN_T > 0.05 && OWN_T <= 0.07, String(OWN_T)); assert.equal(ownStreak(OWN_T + F, 30, out), false);
+});
 test('only a bolt rifle leaves a wake of air, and it is gone in 0.15 s', () => {
   for (const w of guns) {
     const wake = TRACER[w].wake || 0; assert.ok(wake <= 0.15, w + ' ' + wake);

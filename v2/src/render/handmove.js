@@ -80,6 +80,12 @@ export const PRESS = [-0.004, -0.008, 0.019, 1.2, 1.0, -5];
 export const pressRun = (run, since, gap) => (gap < 0.25 && since < gap * 1.6 + 0.03 ? run + 1 : 1);
 export const pressWant = (run, since, gap) => (since < gap * 1.3 + 0.03 ? clamp((run - 1) / 4, 0, 1) : 0);
 
+// ---------------------------------------------------------------- the support hand sent elsewhere
+/** How fast it leaves for its next place (1/s, critically damped), and how fast a shot calls it back onto the weapon. */
+export const HAND_GO = 26, HAND_SHOT = 60;
+/** The share of the way that is still before it t seconds later. */
+export const handLeft = (t, rate) => (t < 0.6 ? (1 + rate * t) * Math.exp(-rate * t) : 0);
+
 // ---------------------------------------------------------------- arms
 /** The wrist: the turn (quaternion into out) that brings the forearm from `fore` towards `want` (unit vectors in the
  *  hand's space). A small way is gone whole, a long one ever less, never past `max` degrees; none for one straight behind. */

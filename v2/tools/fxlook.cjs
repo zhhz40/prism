@@ -1,6 +1,6 @@
 // Effects and light, looked at (SPEC 13.20): the Fx integration demo (real Engine, Actors, Viewmodel, Props, Fx on a
 // manual clock) over a camera clip, photographed at device pixel ratio 2.
-//   node tools/fxlook.cjs <label> [--scenes room,street,dark,range] [--steps a,b,c] [--q 2] [--scale 2]
+//   node tools/fxlook.cjs <label> [--scenes room,street,dark,range] [--steps a,b,c] [--q 2] [--scale 2] [--calm 1]
 // A scene other than `range` plays its clip (tools/artest.cjs clipFile) into the page's camera, so the Engine reads the
 // room's light from it as it does on a phone; steps then run in the real world (ar-<step>). `range` is the training range.
 // Output: shots/look/<label>-<scene>-<step>.png and one line of numbers per picture (draw calls, triangles, light).
@@ -27,6 +27,7 @@ const PIN = opt('pin', null);          // --pin <0..255>: light the real scenes 
     const browser = await chromium.launch({ args: real ? [...ARGS, '--use-file-for-fake-video-capture=' + clipFile(scene)] : ARGS });
     const { page, errors, logs } = await newPage(browser, { w: W, h: H, touch: true, scale: SCALE });
     try {
+      if (+opt('calm', 0)) await page.emulateMedia({ reducedMotion: 'reduce' });       // as for a player whose phone asks for less movement
       await page.goto(`${srv.url}/.tmp/fx.real.html?test=1&q=${Q}${real ? '&cam=1' : ''}`);
       await page.waitForFunction(() => window.__ready === true, null, { timeout: 40000 });
       await page.waitForFunction(() => { window.__step('fight'); const k = window.__demo.Arena3D && window.__demo.Arena3D.state; return k === 'ready' || k === 'missing'; }, null, { timeout: 60000, polling: 400 }); await sleep(1500);

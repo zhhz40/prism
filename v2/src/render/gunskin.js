@@ -5,6 +5,7 @@
 import { WEAPONS, WEAPON_IDS, SKINS } from '../core/const.js';
 import { clamp, lerp, makeRng } from '../core/util.js';
 import { ATLAS_W, ATLAS_H, DECALS, FX_CELLS, TONE, OPEN_R, MAX_PARTS, smooth } from './gunkit.js';
+import { paintGas, GAS_VERTEX, GAS_GLSL } from './muzzle.js';
 
 /* global THREE */
 
@@ -41,27 +42,7 @@ function fxTexture() {
   const g = cv.getContext('2d'), rng = makeRng(31);
   const cell = (name, draw) => { const i = FX_CELLS[name]; g.save(); g.translate((i % 4) * C + C / 2, ((i / 4) | 0) * C + C / 2); g.beginPath(); g.rect(-C / 2, -C / 2, C, C); g.clip(); draw(); g.restore(); };
   const glow = (r, stops) => { const gr = g.createRadialGradient(0, 0, 0, 0, 0, r); for (const [o, a] of stops) gr.addColorStop(o, 'rgba(255,255,255,' + a + ')'); g.fillStyle = gr; g.fillRect(-C / 2, -C / 2, C, C); };
-  const spikes = (n, r0, r1, wd, jit) => {
-    g.globalCompositeOperation = 'lighter';
-    for (let i = 0; i < n; i++) {
-      const a = (i / n) * Math.PI * 2 + (rng() - 0.5) * jit, len = lerp(r0, r1, rng());
-      g.save(); g.rotate(a); const gr = g.createLinearGradient(0, 0, len, 0); gr.addColorStop(0, 'rgba(255,255,255,0.95)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
-      g.fillStyle = gr; g.beginPath(); g.moveTo(0, -wd); g.quadraticCurveTo(len * 0.5, -wd * 0.5, len, 0); g.quadraticCurveTo(len * 0.5, wd * 0.5, 0, wd); g.fill(); g.restore();
-    }
-    g.globalCompositeOperation = 'source-over';
-  };
   cell('dot', () => glow(60, [[0, 1], [0.25, 0.55], [0.6, 0.12], [1, 0]]));
-  cell('burstA', () => { glow(34, [[0, 1], [0.4, 0.7], [1, 0]]); spikes(7, 30, 60, 9, 0.5); glow(16, [[0, 1], [1, 0]]); });
-  cell('burstB', () => { glow(28, [[0, 1], [0.5, 0.55], [1, 0]]); spikes(5, 38, 62, 11, 0.9); spikes(9, 14, 30, 5, 0.6); });
-  cell('jet', () => {
-    g.globalCompositeOperation = 'lighter';
-    for (const [len, wd, a] of [[118, 22, 0.55], [92, 13, 0.8], [60, 7, 1]]) {
-      const gr = g.createLinearGradient(-60, 0, -60 + len, 0); gr.addColorStop(0, 'rgba(255,255,255,' + a + ')'); gr.addColorStop(0.5, 'rgba(255,255,255,' + a * 0.5 + ')'); gr.addColorStop(1, 'rgba(255,255,255,0)');
-      g.fillStyle = gr; g.beginPath(); g.moveTo(-60, 0); g.quadraticCurveTo(-60 + len * 0.18, -wd, -60 + len * 0.45, -wd * 0.55); g.lineTo(-60 + len, 0); g.lineTo(-60 + len * 0.45, wd * 0.55); g.quadraticCurveTo(-60 + len * 0.18, wd, -60, 0); g.fill();
-    }
-    g.globalCompositeOperation = 'source-over';
-  });
-  cell('ring', () => { g.lineWidth = 7; g.strokeStyle = 'rgba(255,255,255,0.8)'; g.shadowColor = '#fff'; g.shadowBlur = 12; g.beginPath(); g.arc(0, 0, 42, 0, 7); g.stroke(); });
   cell('glint', () => {
     g.shadowColor = '#fff'; g.shadowBlur = 10; g.lineCap = 'round';
     g.lineWidth = 9; g.strokeStyle = 'rgba(255,255,255,0.75)'; g.beginPath(); g.arc(0, 0, 40, Math.PI * 1.08, Math.PI * 1.5); g.stroke();
@@ -72,15 +53,6 @@ function fxTexture() {
     g.beginPath(); g.arc(0, 0, 34, 0, 7); g.stroke(); g.beginPath(); g.arc(0, 0, 3.4, 0, 7); g.fill();
     for (let i = 0; i < 4; i++) { g.save(); g.rotate(i * Math.PI / 2); g.fillRect(-1.6, 34, 3.2, 12); g.restore(); }
   });
-  cell('arc', () => {
-    g.strokeStyle = '#fff'; g.shadowColor = '#fff'; g.shadowBlur = 8; g.lineJoin = 'round';
-    for (let k = 0; k < 6; k++) {
-      const a = rng() * 7; let r = 4; g.lineWidth = 1.5 + rng() * 2.5; g.beginPath(); g.moveTo(Math.cos(a) * r, Math.sin(a) * r);
-      for (let s = 0; s < 6; s++) { r += 6 + rng() * 6; const b = a + (rng() - 0.5) * 1.1; g.lineTo(Math.cos(b) * r, Math.sin(b) * r); }
-      g.stroke();
-    }
-    glow(20, [[0, 0.9], [1, 0]]);
-  });
   // the aim marks are drawn at the size they have on screen, so they stay crisp
   cell('aimdot', () => { glow(60, [[0, 1], [0.30, 1], [0.42, 0.30], [0.7, 0.08], [1, 0]]); });
   cell('aimring', () => {
@@ -88,20 +60,8 @@ function fxTexture() {
     for (let i = 0; i < 4; i++) { g.beginPath(); g.arc(0, 0, 48, i * Math.PI / 2 + 0.22, (i + 1) * Math.PI / 2 - 0.22); g.stroke(); }
     g.beginPath(); g.arc(0, 0, 6.5, 0, 7); g.fill();
   });
-  cell('fan', () => {
-    g.globalCompositeOperation = 'lighter';
-    for (let i = 0; i < 9; i++) {
-      const a = (i - 4) * 0.115 + (rng() - 0.5) * 0.06, len = 64 + rng() * 54;
-      g.save(); g.translate(-62, 0); g.rotate(a); const gr = g.createLinearGradient(0, 0, len, 0); gr.addColorStop(0, 'rgba(255,255,255,0.6)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
-      g.fillStyle = gr; g.beginPath(); g.moveTo(0, -3.5); g.lineTo(len, 0); g.lineTo(0, 3.5); g.fill(); g.restore();
-    }
-    g.globalCompositeOperation = 'source-over';
-  });
-  for (let i = 0; i < 4; i++) {
-    FX_CELLS['star' + i] = FX_CELLS.star + i;
-    cell('star' + i, () => { glow(20, [[0, 0.9], [0.5, 0.35], [1, 0]]); spikes(3 + (i & 1), 46, 63, 4.6, 0.8); spikes(5 + i, 18, 40, 2.6, 0.9); });
-  }
   cell('halo', () => { g.save(); g.scale(1, 0.34); glow(62, [[0, 0.9], [0.35, 0.4], [1, 0]]); g.restore(); });
+  paintGas(g, C);
   const t = new THREE.CanvasTexture(cv); t.encoding = THREE.sRGBEncoding; t.anisotropy = 2;
   return t;
 }
@@ -317,24 +277,28 @@ export function additive(m) {
   m.blendSrc = THREE.SrcAlphaFactor; m.blendDst = THREE.OneFactor; m.blendSrcAlpha = THREE.ZeroFactor; m.blendDstAlpha = THREE.OneFactor;
   return m;
 }
-/** Kinds of light (gunkit.js, SLOT): glowing barrel, glints, gauge halo, upgrade halo, flash star, its heart, its
- *  tongues, the aim mark. Each has its own colour; all are one draw call. */
+/** Kinds of light (gunkit.js, SLOT): glowing barrel, glints, gauge halo, upgrade halo, the flash (muzzle.js: its cloud,
+ *  the plume ahead, the jets to the sides), the aim mark. Each has its own colour; all are one draw call. */
 export const LIGHT = { heat: 0, add: 1, halo: 2, pip: 3, star: 4, hot: 5, flash: 6, aim: 7 };
 function lightMaterial(set, tex) {
   const m = new THREE.ShaderMaterial({
-    uniforms: { uPart: set.part, uShine: set.shine, uCell: set.cell, uAim: set.aim, uFade: set.fade, map: { value: tex } },
+    uniforms: { uPart: set.part, uShine: set.shine, uCell: set.cell, uAim: set.aim, uFade: set.fade, uGas: set.gas, map: { value: tex } },
     transparent: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false,
-    vertexShader: PART_PARS + `uniform vec3 uShine[ 8 ]; uniform vec4 uCell; uniform float uAim; varying vec2 vUv; varying vec3 vCol; varying float vHow;
+    vertexShader: PART_PARS + `uniform vec3 uShine[ 8 ]; uniform vec4 uCell; uniform float uAim; varying vec2 vUv; varying vec3 vCol; varying float vHow;${GAS_VERTEX}
 void main() {
-  int k = int( part.y + 0.5 ); vCol = uShine[ k ]; vHow = k == 0 ? 0.0 : ( k == 7 ? 2.0 : 1.0 );
-  vUv = uv + ( k == 4 ? uCell.xy : ( k == 7 ? uCell.zw : vec2( 0.0 ) ) );
+  int k = int( part.y + 0.5 ); vCol = uShine[ k ]; vHow = k == 0 ? 0.0 : ( k == 7 ? 2.0 : ( k == 4 ? 4.0 : ( k > 4 ? 3.0 : 1.0 ) ) );
+  vUv = uv + ( k == 7 ? uCell.zw : vec2( 0.0 ) ); vGas = vec4( 0.0 ); vOrg = vec2( 0.0 );
+  if ( k > 3 && k < 7 ) gasPlace( k, uv );
   gl_Position = projectionMatrix * modelViewMatrix * vec4( vmMove( position, 1.0 ), 1.0 );
+  vEye = vec3( gl_Position.x * projectionMatrix[ 1 ][ 1 ] / projectionMatrix[ 0 ][ 0 ], gl_Position.yw );
+  if ( uGas[ 3 ].z > 0.5 && ( k == 4 || k == 6 ) ) gl_Position = vec4( 0.0, 0.0, -2.0, 1.0 );      // a calm flash: its core alone
   if ( k == 7 && uAim > 0.5 ) gl_Position.z = -0.99 * gl_Position.w;   // the aim mark is seen through the sight, not covered by it
 }`,
     // light adds and leaves the canvas alpha alone (see additive); the aim mark covers what is behind its heart and
     // darkens it a little around, so it reads on a sunlit wall as well as in the dark
-    fragmentShader: `uniform sampler2D map; uniform float uFade; varying vec2 vUv; varying vec3 vCol; varying float vHow;
+    fragmentShader: `uniform sampler2D map; uniform float uFade; varying vec2 vUv; varying vec3 vCol; varying float vHow;${GAS_GLSL}
 void main() {
+  if ( vHow > 2.5 ) { gl_FragColor = gas( vHow > 3.5 ? 1.0 : 0.0, vCol ) * uFade; return; }
   vec3 c = linearToOutputTexel( vec4( vCol, 1.0 ) ).rgb;
   float a = vHow < 0.5 ? 1.0 : texture2D( map, vUv ).a;
   if ( vHow < 1.5 ) gl_FragColor = vec4( c * a * uFade, 0.0 );
@@ -366,7 +330,7 @@ export function makeTextures(aniso) { return { grain: grainTexture(aniso), fx: f
  *  room: uniform with the room's light. env, bump as the engine's tier has them. */
 export function gunLook(tex, skin, room, env, bump, bare) {
   const set = { skin, part: { value: new Float32Array(MAX_PARTS * 12) }, open: { value: 0 }, span: { value: new THREE.Vector2(-0.4, 0.2) }, gauge: { value: new THREE.Vector3(8, 8, -1) },
-    glow: { value: new THREE.Color() }, lamp: { value: new THREE.Color() }, shine: { value: Array.from({ length: 8 }, () => new THREE.Color(0, 0, 0)) }, cell: { value: new THREE.Vector4(0, 0, 0, 0) }, aim: { value: 0 }, fade: { value: 1 }, tint: new THREE.Color(1, 1, 1) };
+    glow: { value: new THREE.Color() }, lamp: { value: new THREE.Color() }, shine: { value: Array.from({ length: 8 }, () => new THREE.Color(0, 0, 0)) }, cell: { value: new THREE.Vector4(0, 0, 0, 0) }, gas: { value: [0, 1, 2, 3].map(() => new THREE.Vector4()) }, aim: { value: 0 }, fade: { value: 1 }, tint: new THREE.Color(1, 1, 1) };
   if (!bare) set.solid = solidMaterial(set, room, { roughnessMap: tex.grain, bumpMap: bump ? tex.grain : null, bumpScale: 0.00007, envMap: env }, false);
   if (!bare) set.decal = solidMaterial(set, room, { map: tex.decal, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, envMap: env, opacity: INK }, true);
   set.glass = new THREE.MeshStandardMaterial({ color: 0x0d1c26, roughness: 0.03, metalness: 0.9, transparent: true, opacity: GLASS, depthWrite: false, envMap: env, envMapIntensity: GLASS_ENV, side: THREE.DoubleSide });

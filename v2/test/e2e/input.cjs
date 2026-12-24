@@ -596,11 +596,12 @@ async function desktopSuite(r) {
   st = await r.eval(() => ({ paused: window.__pt.G.paused, el: document.pointerLockElement && document.pointerLockElement.id }));
   check('resuming by a click goes straight back to mouse look', st.paused === false && st.el === 'gl', st);
   await r.tick(2);
-  await r.eval(() => document.exitPointerLock()); await lockIs(false); f = await r.tick(2);
-  st = await r.eval(() => ({ paused: window.__pt.G.paused, calls: window.__demo.pauseCalls.slice() }));
+  // Esc in a real browser: the lock drops, and its keydown may still come. The page sends it itself: from here it could take longer than the 400 ms the game waits for it
+  await r.eval(() => { window.__echo = 0; document.addEventListener('pointerlockchange', () => { const t = performance.now(); setTimeout(() => { window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', key: 'Escape', bubbles: true })); window.__echo = performance.now() - t; }, 30); }, { once: true }); document.exitPointerLock(); });
+  await lockIs(false); await r.page.waitForFunction(() => window.__echo > 0); f = await r.tick(2);
+  st = await r.eval(() => ({ paused: window.__pt.G.paused, calls: window.__demo.pauseCalls.slice(), echo: Math.round(window.__echo) }));
   check('the browser dropping the lock (Esc in a real browser) pauses once', st.paused === true && st.calls.join() === 'true,false,true' && f[0].pause === true && f[0].locked === false, { st, f });
-  await r.eval(() => window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', key: 'Escape', bubbles: true })));
-  check('an Escape keydown that follows the dropped lock is the same press', await r.eval(() => window.__pt.G.paused) === true && await r.eval(() => window.__demo.pauseCalls.length) === 3);
+  check('an Escape keydown that follows the dropped lock is the same press', st.paused === true && st.calls.length === 3, st);
   await kb.press('KeyP'); const back = await lockIs(true);
   check('P resumes, straight back into mouse look (a key press is a user gesture too)', await r.eval(() => window.__pt.G.paused) === false && back && (await r.now()).locked === true);
   await r.play(false); await lockIs(false);

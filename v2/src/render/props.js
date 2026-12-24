@@ -9,6 +9,7 @@
 import { GADGETS, GADGET_IDS, MODES, TEAM, HOSTILE, FRIENDLY } from '../core/const.js';
 import { isFoe } from '../core/state.js';
 import { DEG, clamp, lerp, angDiff, bearing, makeRng } from '../core/util.js';
+import { CALM, calmer } from '../core/calm.js';
 import { makePhysics, planThrow, sampleThrow, PLAN_N } from './physics.js';
 
 const EMPTY = [], TAU = Math.PI * 2;
@@ -41,6 +42,7 @@ const PAL = { armour: 0x7d806c, armour2: 0x55594b, gun: 0x6f7278, steel: 0xd4d7d
 
 let G = null, R = null, View = null, root = null, ready = false;
 let T = 0, warm = 3, stamp = 0, quality = 1, softShadow = 0.55;
+let calm = false, dim = 1, wide = 1;                        // calm light (core/calm.js): what is left of the brightness and the width of a flash
 const cam = { x: 0, y: 1.6, z: 0 };
 
 // ---------- small helpers ----------
@@ -778,6 +780,7 @@ const smoke = (x, y, z, vx, vy, vz, life, s0, s1, heat, tone, a, hue) => particl
 /** Dust knocked up in a low ring. */
 function dust(n, x, z, r, v, a) { for (let i = 0; i < n; i++) { const t = (i + rnd()) / n * TAU, c = Math.cos(t), s = Math.sin(t); smoke(x + c * r, 0.08, z + s * r, c * v, rr(0.15, 0.4), s * v, rr(0.6, 1.1), 0.12, rr(0.35, 0.6), 0, 0.95, a); } }
 function sparks(n, x, y, z, speed, up) {
+  if (calm) n = Math.ceil(n * CALM.count);
   for (let i = 0; i < n; i++) {
     const a = rnd() * TAU, e = rr(-0.2, 1), h = Math.sqrt(1 - Math.min(1, e * e)), v = speed * rr(0.45, 1);
     particle(2, x, y, z, Math.cos(a) * h * v, e * v + up, Math.sin(a) * h * v, rr(0.3, 0.7), 0.012, 0, 0, 0, 1);
@@ -794,7 +797,7 @@ function drawParticles(dt) {
       const drag = Math.exp(-1.6 * dt);
       pVX[i] *= drag; pVZ[i] *= drag; pVY[i] = pVY[i] * drag + 0.5 * dt;
       pX[i] += pVX[i] * dt; pY[i] += pVY[i] * dt; pZ[i] += pVZ[i] * dt;
-      const h = Math.max(0, 1 - age / 0.08) * pHeat[i], tn = pTone[i], k = 1 - (1 - u) * (1 - u);
+      const h = Math.max(0, 1 - age / 0.08) * pHeat[i] * dim, tn = pTone[i], k = 1 - (1 - u) * (1 - u);
       _pc.r = lerp(lerp(soot.r, pale.r, tn), hot.r * 1.25, h); _pc.g = lerp(lerp(soot.g, pale.g, tn), hot.g, h); _pc.b = lerp(lerp(soot.b, pale.b, tn), hot.b * 0.8, h);
       const hue = pHue[i]; if (hue) { const c = rgb(hue === 1 ? C.red : HUES[hue]), l = 0.75 + 0.35 * u; _pc.r = c.r * l + 0.1; _pc.g = c.g * l + 0.1; _pc.b = c.b * l + 0.1; }
       spr(pX[i], pY[i], pZ[i], lerp(pS0[i], pS1[i], k), _pc, pA[i] * (0.7 + 0.3 * h) * sat(age * 28) * (1 - u) * (1 - 0.5 * u), CELL.smoke, 1 - 0.75 * h, 0, pRot[i] * (1 + age * 0.35), 0);
@@ -802,7 +805,7 @@ function drawParticles(dt) {
       pVY[i] -= 9.8 * dt;
       pX[i] += pVX[i] * dt; pY[i] += pVY[i] * dt; pZ[i] += pVZ[i] * dt;
       if (pY[i] < 0.03 && pVY[i] < 0) { pY[i] = 0.03; pVY[i] *= -0.35; pVX[i] *= 0.6; pVZ[i] *= 0.6; }
-      beam(pX[i], pY[i], pZ[i], -pVX[i] * 0.04, -pVY[i] * 0.04, -pVZ[i] * 0.03, 0.012, hot, 1.3 * (1 - u * u), 0, 0.6, 1.3);
+      beam(pX[i], pY[i], pZ[i], -pVX[i] * 0.04, -pVY[i] * 0.04, -pVZ[i] * 0.03, 0.012, hot, 1.3 * (1 - u * u) * dim, 0, 0.6, 1.3);
     }
   }
 }
@@ -874,29 +877,29 @@ function drawTurret(t, dt) {
     lift = (1 - smooth(sat(age / 0.16))) * 0.5;
     splay = lerp(A_FOLD, A_OPEN, backOut(sat((age - 0.14) / 0.42)));
     pitch = lerp(FOLD_PITCH, 0, backOut(smooth(g))); slide = (1 - smooth(g)) * 0.15;
-    glow = b <= 0 ? 0 : b >= 1 ? 1 : Math.sin(b * 42) > -0.3 ? b : 0.08;
+    glow = b <= 0 ? 0 : b >= 1 ? 1 : calm || Math.sin(b * 42) > -0.3 ? b : 0.08;
     if (age >= 0.98) setTurretState(t, LIVE);
   } else if (t.st === LIVE) {
     pitch = Math.sin(T * 1.3 + t.seed) * 0.008;
     if (hpK < 0.4) {                                     // failing: sparks, smoke, an ember inside, a stutter in the eye and the servos
       const n = Math.sin(T * 31 + t.seed) * Math.sin(T * 17.3 + t.seed * 2);
-      glow = n > 0.55 ? 0.12 : 0.65 + 0.35 * n; twitch = (n > 0.7 ? 1 : 0) * 0.05 * Math.sin(T * 90);
-      droop = 0.17; pitch -= 0.06; ember = 0.6 + 0.4 * Math.sin(T * 23 + t.seed) * Math.sin(T * 7.1 + t.seed);
+      glow = calm ? 0.5 : n > 0.55 ? 0.12 : 0.65 + 0.35 * n; twitch = (n > 0.7 ? 1 : 0) * 0.05 * Math.sin(T * 90);
+      droop = 0.17; pitch -= 0.06; ember = calm ? 0.35 : 0.6 + 0.4 * Math.sin(T * 23 + t.seed) * Math.sin(T * 7.1 + t.seed);
       if (T >= t.sparkAt) { sparks(3 + quality * 2, t.x + rr(-0.1, 0.1), HEAD_Y + rr(-0.05, 0.12), t.z + rr(-0.1, 0.1), 2.8, 1.3); t.sparkAt = T + rr(0.15, 0.5); t.hitAt = T - 0.1; }
       if (T >= t.smokeAt) { smoke(t.x + rr(-0.06, 0.06), HEAD_Y + 0.2, t.z + rr(-0.06, 0.06), rr(-0.2, 0.2), rr(0.7, 1.1), rr(-0.2, 0.2), rr(1, 1.5), 0.08, 0.42, 0, 0.45); t.smokeAt = T + (quality ? 0.1 : 0.22); }
     } else if (hpK < 0.7 && T >= t.sparkAt) { sparks(2, t.x, HEAD_Y, t.z, 2, 1); t.sparkAt = T + rr(1.4, 3.2); }
   } else if (t.st === DYING) {                           // wreck: slumped, charred, burning out, then dissolves
     const k = backOut(sat(age / 0.32));
     lean = 0.17 * k; pitch = -0.46 * k; roll = 0.26 * k; droop = 0.3 * k; slump = 0.1 * k; slide = 0.05 * k;
-    dark = lerp(dark, 0.9, sat(age / 0.25)); glow = age < 0.4 && Math.sin(age * 70) > 0.2 ? 0.7 : 0;
+    dark = lerp(dark, 0.9, sat(age / 0.25)); glow = calm ? 0.5 * sat(1 - age / 0.4) : age < 0.4 && Math.sin(age * 70) > 0.2 ? 0.7 : 0;
     fade = 1 - sat((age - 3.1) / 0.9);
-    ember = Math.max(0, 1 - age / 2.4) * (0.65 + 0.35 * Math.sin(T * 29 + t.seed) * Math.sin(T * 11.3));
+    ember = Math.max(0, 1 - age / 2.4) * (calm ? 0.35 : 0.65 + 0.35 * Math.sin(T * 29 + t.seed) * Math.sin(T * 11.3));
     if (age < 2.8 && T >= t.smokeAt) { smoke(t.x + rr(-0.1, 0.1), HEAD_Y - 0.12, t.z + rr(-0.1, 0.1), rr(-0.25, 0.25), rr(0.8, 1.5), rr(-0.25, 0.25), rr(1.2, 2), 0.12, 0.7, age < 0.6 ? 0.8 : 0, 0.4); t.smokeAt = T + (quality ? 0.075 : 0.17) + age * 0.04; }
     if (age < 1.5 && T >= t.sparkAt) { sparks(3 + quality * 2, t.x, HEAD_Y - 0.1, t.z, 3, 1.4); t.sparkAt = T + rr(0.15, 0.4); }
     if (age > 4) { bury(t); return; }
   } else {                                               // expiring: power down, fold, dissolve
     const g = smooth(sat((age - 0.1) / 0.4));
-    glow = age < 0.3 ? (Math.sin(age * 60) > 0 ? 1 : 0.1) : 0;
+    glow = calm ? sat(1 - age / 0.3) : age < 0.3 ? (Math.sin(age * 60) > 0 ? 1 : 0.1) : 0;
     pitch = FOLD_PITCH * g; slide = 0.15 * g;
     splay = lerp(A_OPEN, A_FOLD, smooth(sat((age - 0.4) / 0.45)));
     fade = 1 - sat((age - 0.72) / 0.4);
@@ -915,7 +918,7 @@ function drawTurret(t, dt) {
   mA.copy(mBase); mT(mA, 0, hubY, 0); mRY(mA, -t.yaw * DEG + twitch + flinch * 0.05 * Math.sin(T * 80));
   put(B.body, mA, col, fade, glow, dark);
   mB.copy(mA); mT(mB, 0, TRUN, 0); mRX(mB, pitch + t.kick * 0.03 - flinch * 0.03); if (roll) mRZ(mB, roll);
-  put(B.gun, mB, col, fade, glow * (1 + 1.2 * Math.max(0, 1 - (T - t.flashAt) / 0.12)), dark);
+  put(B.gun, mB, col, fade, glow * (1 + 1.2 * dim * Math.max(0, 1 - (T - t.flashAt) / 0.12)), dark);
   for (let k = 0; k < 2; k++) {
     const sx = k ? BARREL_X : -BARREL_X, back = slide + t.rec[k] * 0.09 + (t.st === DYING && k ? 0.07 : 0);
     mC.copy(mB); mT(mC, sx, BARREL_Y, MANTLET_Z + back); if (droop && !k) mRX(mC, -droop);
@@ -945,8 +948,8 @@ function drawTurretFire(t) {
   const k = t.flashK, x = t.mx[k], y = t.my[k], z = t.mz[k], fa = T - t.flashAt, ta = T - t.trAt;
   if (fa < 0.05) {
     const u = fa / 0.05;
-    spr(x, y, z, 0.26 * (1 - 0.35 * u), rgb(C.hot), 1 - u, CELL.muzzle, 0.2, 4, t.flashRot, 0.16);
-    spr(x, y, z, 0.42, rgb(C.fire), 0.4 * (1 - u), CELL.glow, 0, 4, 0, 0.1);
+    spr(x, y, z, 0.26 * (1 - 0.35 * u) * wide, rgb(C.hot), (1 - u) * dim, CELL.muzzle, 0.2, 4, t.flashRot, 0.16);
+    spr(x, y, z, 0.42 * wide, rgb(C.fire), 0.4 * (1 - u) * dim, CELL.glow, 0, 4, 0, 0.1);
   }
   if (ta > 0.3) return;
   let dx, dy, dz;                                        // its round: a short hot streak from the muzzle to the target, or 14 m down the barrel
@@ -954,8 +957,8 @@ function drawTurretFire(t) {
   const len = len3(dx, dy, dz) || 1, head = Math.max(ta * 300, Math.min(len * 0.6, 3)), tail = Math.max(0, head - 1.8);      // seen for one frame at least
   if (tail >= len) return;
   const a0 = tail / len, a1 = Math.min(1, head / len), sx = dx * (a1 - a0), sy = dy * (a1 - a0), sz = dz * (a1 - a0);
-  beam(x + dx * a1, y + dy * a1, z + dz * a1, -sx, -sy, -sz, 0.03, rgb(C.fire), 0.5, 0.1, 1.1, 1.8);
-  beam(x + dx * a1, y + dy * a1, z + dz * a1, -sx, -sy, -sz, 0.011, rgb(C.hot), 0.95, 0.2, 0.7, 1);
+  beam(x + dx * a1, y + dy * a1, z + dz * a1, -sx, -sy, -sz, 0.03, rgb(C.fire), 0.5 * dim, 0.1, 1.1, 1.8);
+  beam(x + dx * a1, y + dy * a1, z + dz * a1, -sx, -sy, -sz, 0.011, rgb(C.hot), 0.95 * dim, 0.2, 0.7, 1);
 }
 
 // ============================================================ supply drops
@@ -1225,15 +1228,15 @@ function drawThrown(o, dt) {
 function drawRocket(o, dt) {
   const t = T - o.t0, fire = rgb(C.fire), hot = rgb(C.hot);
   if (t > o.maxT + 0.05) { o.on = false; return; }
-  const s = o.speed * t, j = o.mine ? 1 - smooth(sat(s / 12)) : 0, fl = 0.85 + 0.3 * rnd();
+  const s = o.speed * t, j = o.mine ? 1 - smooth(sat(s / 12)) : 0, shiver = 0.85 + 0.3 * rnd(), fl = calm ? 1 : shiver;
   const x = o.fx + o.dx * s + o.ox * j, y = o.fy + o.dy * s + o.oy * j, z = o.fz + o.dz * s + o.oz * j;
   _q.setFromUnitVectors(FWD, _v.set(o.dx, o.dy, o.dz)); _q2.setFromAxisAngle(FWD, t * 9); _q.multiply(_q2);
   mA.compose(_v.set(x, y, z), _q, _v2.set(1, 1, 1));
   put(B.rocket, mA, rgb(o.col), 1, 2, 0);
   const B0 = 0.27 * ROCKET_S, tx = x - o.dx * B0, ty = y - o.dy * B0, tz = z - o.dz * B0;
-  beam(tx, ty, tz, -o.dx * 0.9 * fl, -o.dy * 0.9 * fl, -o.dz * 0.9 * fl, 0.10, fire, 0.9, 0.05, 1.2, 2);
-  spr(tx, ty, tz, 0.42 * fl, fire, 0.45, CELL.glow, 0, 4, 0, 0);
-  spr(tx, ty, tz, 0.12 * fl, hot, 1, CELL.glow, 0.2, 2.2, 0, 0.12);
+  beam(tx, ty, tz, -o.dx * 0.9 * fl, -o.dy * 0.9 * fl, -o.dz * 0.9 * fl, 0.10, fire, 0.9 * dim, 0.05, 1.2, 2);
+  spr(tx, ty, tz, 0.42 * fl * wide, fire, 0.45 * dim, CELL.glow, 0, 4, 0, 0);
+  spr(tx, ty, tz, 0.12 * fl, hot, dim, CELL.glow, 0.2, 2.2, 0, 0.12);
   // a trail that hangs in the air: one puff every `gap` metres. Mine is seen end-on, down my own sight line, so it
   // starts further out and stays thin: I must be able to watch the rocket arrive.
   const gap = (quality ? 0.55 : 1.1) * (o.mine ? 1.6 : 1), thin = o.mine ? 0.4 : 1, grow = o.mine ? 0.6 : 1;
@@ -1279,7 +1282,7 @@ function reset() {
   pKind.fill(0); tombs.fill(''); aim.a = 0;
 }
 function frameSetup() {
-  quality = R.quality == null ? 1 : R.quality;
+  quality = R.quality == null ? 1 : R.quality; calm = calmer(); dim = calm ? CALM.light : 1; wide = calm ? CALM.size : 1;
   const e = R.camera.matrixWorld.elements, r = R.renderer, ar = (R.isAR == null ? G.world === 'ar' : R.isAR) ? 1 : 0;
   cam.x = e[12]; cam.y = e[13]; cam.z = e[14];
   softShadow = r && r.shadowMap.enabled && quality >= 2 ? 0.28 : 0.55;

@@ -373,7 +373,7 @@ function busy(world) {
 const STEPS = {
   busy, bossin: (w) => bossIn(w, 0.12), 'bossin-land': (w) => bossIn(w, 0.38), 'bossin-late': (w) => bossIn(w, 0.6),
   'room-tag': (w) => roomTag(w, 0.07), 'room-tag-mid': (w) => roomTag(w, 0.22), 'room-tag-late': (w) => roomTag(w, 0.6),
-  'floor-still': (w) => floorRoom(w, '', 0), 'floor-shots': (w) => floorRoom(w, 'shots', 0.12), 'floor-after': (w) => floorRoom(w, 'shots', 1.5), 'floor-boom': (w) => floorRoom(w, 'boom', 0.12), 'floor-smoke': (w) => floorRoom(w, 'boom', 0.9),
+  'floor-still': (w) => floorRoom(w, '', 0), 'floor-shots': (w) => floorRoom(w, 'shots', 0.12), 'floor-after': (w) => floorRoom(w, 'shots', 1.5), 'floor-boom': (w) => floorRoom(w, 'boom', 0.12), 'floor-smoke': (w) => floorRoom(w, 'boom', 0.9), 'floor-scorch': (w) => floorRoom(w, 'boom', 4),
   'room-boom': (w) => roomBoom(w, 0.1), 'room-boom-mid': (w) => roomBoom(w, 0.7), 'room-boom-late': (w) => roomBoom(w, 1.8),
   bossdown: (w) => bossDown(w, 0.1), 'bossdown-mid': (w) => bossDown(w, 0.5), 'bossdown-end': (w) => bossDown(w, 1.08), 'bossdown-late': (w) => bossDown(w, 1.5), bosshit: bossHit,
   perkoffer: (w) => perks(w, 'offer', 0.2), 'perkoffer-late': (w) => perks(w, 'offer', 0.5), perktake: (w) => perks(w, 'take', 0.1), 'perktake-late': (w) => perks(w, 'take', 0.3), perktake9: (w) => perks(w, 'take', 0.12, 9),

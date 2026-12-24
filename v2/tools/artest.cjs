@@ -294,11 +294,15 @@ const SC = {
     // The player says no to the camera question (the phone has a camera, and its motion sensors answer): the match
     // runs on the range, and the toast says how to allow the camera instead of sending them to "your phone".
     const d = await phonePage(browser, base + '&seed=9', { abs: true, gps: false });
-    await d.page.evaluate(() => { navigator.mediaDevices.getUserMedia = () => Promise.reject(new DOMException('Permission denied', 'NotAllowedError')); });
+    await d.page.evaluate(() => {
+      navigator.mediaDevices.getUserMedia = () => Promise.reject(new DOMException('Permission denied', 'NotAllowedError'));
+      // every toast that is shown is noted: on a slow machine it has gone before the match has started
+      window.__said = []; new MutationObserver((all) => { for (const m of all) for (const n of m.addedNodes) { const el = n.nodeType === 1 && (n.matches('.sc-toast') ? n : n.querySelector('.sc-toast')); if (el && el.closest('#toasts')) window.__said.push(el.textContent); } }).observe(document.body, { childList: true, subtree: true });
+    });
     await d.page.evaluate(() => window.__pt.mods.Flow.practice({ mode: 'ffa', world: 'ar', botCount: 1, botLevel: 1, mins: 3 }));
     await until(d.page, () => ['countdown', 'play'].includes(window.__pt.G.phase), null, 20000);
     await sleep(300);
-    const no = await d.page.evaluate(() => ({ phase: window.__pt.G.phase, world: window.__pt.G.world, toasts: [...document.querySelectorAll('#toasts .sc-toast')].map((t) => t.textContent) }));
+    const no = await d.page.evaluate(() => ({ phase: window.__pt.G.phase, world: window.__pt.G.world, toasts: window.__said }));
     s.check('camera refused: the match starts on the training range', ['countdown', 'play'].includes(no.phase) && no.world === 'sim', no);
     s.check('...and the toast says the camera was refused and how to allow it, not "open the game on your phone"', no.toasts.some((t) => /Camera access was refused\. Tap .* and allow Camera/.test(t) && /training range/.test(t)) && !no.toasts.some((t) => /on your phone/.test(t)), no.toasts);
     await s.shot(d.page, 'camera-refused');

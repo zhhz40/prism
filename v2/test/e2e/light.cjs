@@ -107,10 +107,11 @@ function wired() {     // raw: the test divides by the same values in a neutral 
       });
       await page.goto(`${srv.url}/.tmp/fx.real.html?test=1&q=2&cam=1`);
       await page.waitForFunction(() => window.__ready === true, null, { timeout: 40000 });
-      /** Draw frames for `secs` of real time, about 25 a second; returns the light after each frame. */
+      /** Draw frames for `secs` by a clock of the page that goes 40 ms a frame, however long this machine takes for one; returns the light after each. */
       const play = (secs, off = -1) => page.evaluate(async ([s, off]) => {          // off: the lamp goes out after so many seconds (measured from frames already seen)
-        const { Engine, tick, draw } = window.__demo, out = [], t0 = performance.now();
-        while (performance.now() - t0 < s * 1000) { tick(1 / 60); draw(); out.push([+((performance.now() - t0) / 1000).toFixed(2), +Engine.camLight.level.toFixed(3)]); if (off >= 0 && out.length > 2 && performance.now() - t0 > off * 1000) window.__spy.dark = true; await new Promise((r) => setTimeout(r, 40)); }
+        const { Engine, tick, draw } = window.__demo, out = []; if (!window.__clock) { window.__clock = performance.now(); performance.now = () => window.__clock; } const t0 = window.__clock;
+        while (window.__clock - t0 < s * 1000) { tick(1 / 60); draw(); const at = window.__clock - t0; out.push([+(at / 1000).toFixed(2), +Engine.camLight.level.toFixed(3)]); if (off >= 0 && out.length > 2 && at > off * 1000) window.__spy.dark = true; window.__clock += 40; await new Promise((r) => setTimeout(r, 4)); }
+        performance.now = Performance.prototype.now; const gap = performance.now() - window.__clock; performance.now = () => Performance.prototype.now.call(performance) - gap; window.__clock = 0;      // goes on from there
         return out;
       }, [secs, off]);
       await page.evaluate(() => { window.__step('ar-room-tag'); window.__spy.reads.length = 0; window.__spy.other = 0; });

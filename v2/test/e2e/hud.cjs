@@ -390,6 +390,17 @@ async function behaviour(browser, url, w, h) {
   await ev(() => { const D = window.__demo; D.G.self.blindUntil = D.G.now + 2; D.bus.emit('blind', { id: 'me', dur: 2, me: true }); });
   const b0 = (await q('#hudBlind')).op; await sleep(1500); await frames(page); const b1 = (await q('#hudBlind')).op; await sleep(800); await frames(page); const b2 = (await q('#hudBlind')).op;
   check(g, 'blind: white-out at once, then fades to nothing', b0 === 1 && b1 > 0 && b1 < 1 && b2 === 0, [b0, b1, b2].join(' -> '));
+  await page.emulateMedia({ reducedMotion: 'reduce' });         // people who are sensitive to flashes: it hides as much, but comes up slowly and grey
+  await ev(() => { const D = window.__demo; D.G.self.blindUntil = D.G.now + 2; D.bus.emit('blind', { id: 'me', dur: 2, me: true }); });
+  const soft0 = (await q('#hudBlind')).op; await sleep(500); await frames(page); const soft1 = (await q('#hudBlind')).op, grey = await ev(() => window.getComputedStyle(document.getElementById('hudBlind')).backgroundColor);
+  check(g, 'blind with reduced motion: grey, and not at once', soft0 === 0 && soft1 === 1 && grey === 'rgb(90, 94, 91)', [soft0, soft1, grey].join(' -> '));
+  r = await ev(() => new Promise((res) => { const D = window.__demo, el = document.getElementById('hudBlind'), s = D.G.self; s.blindUntil = Math.max(s.blindUntil, D.G.now + 1.4); D.bus.emit('blind', { id: 'me', dur: 1.4, me: true }); let least = +el.style.opacity, n = 0; const f = () => { least = Math.min(least, +el.style.opacity); if (++n < 20 && D.G.now < s.blindUntil - 0.9) requestAnimationFrame(f); else res({ least, n }); }; requestAnimationFrame(f); }));
+  check(g, 'blinded again while still blind: nothing of the view comes back in between', r.least === 1 && r.n > 2, JSON.stringify(r));
+  // the phone's setting may change while the page is open: the hit marker follows it at once
+  const moves = () => ev(() => { window.__demo.bus.emit('hitconfirm', { to: 'p1', dmg: 20 }); return document.getElementById('hud').getAnimations({ subtree: true }).some((a) => a.effect.getKeyframes().some((k) => k.transform && k.transform !== 'none')); });
+  const calmHit = await moves(), after = []; await sleep(700); await page.emulateMedia({ reducedMotion: 'no-preference' }); after.push(await moves()); await sleep(700); await page.emulateMedia({ reducedMotion: 'reduce' }); after.push(await moves());
+  check(g, 'the hit marker moves, or not, as the phone asks for now', !calmHit && after[0] && !after[1], [calmHit, ...after].join());
+  await page.emulateMedia({ reducedMotion: null }); await sleep(1700); await frames(page);
   // feed
   await step(page, 'play');
   await ev(() => { window.__demo.kill('p3', 'me', 'longshot', true); }); await frames(page);

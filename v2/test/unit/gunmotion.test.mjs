@@ -1,7 +1,7 @@
 // How a blaster is drawn, looked over and swung, as plain numbers (SPEC 14.3, 14.10).   node --test test/unit/gunmotion.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CH, DRAW, INSPECT, INSPECT_T, SWING, downTime, raisePose, keyPose, makeMotion, playDraw, playInspect, playSwing, stopMotion, resetMotion, stepMotion, swingOf, drawAct, boltPull, pumpRack } from '../../src/render/gunmotion.js';
+import { CH, DRAW, INSPECT, INSPECT_T, SWING, downTime, raisePose, keyPose, makeMotion, playDraw, playInspect, playSwing, stopMotion, resetMotion, stepMotion, takeOver, drawClock, swingOf, drawAct, boltPull, pumpRack } from '../../src/render/gunmotion.js';
 import { WEAPONS } from '../../src/core/const.js';
 
 const STYLES = ['snap', 'lift', 'rack', 'heave', 'flick'], pose = (s, u, calm) => Array.from(raisePose(s, u, !!calm, new Float64Array(CH)));
@@ -99,4 +99,17 @@ test('the control of a draw runs from 0 to 1 once', () => {
   const m = makeMotion(); playDraw(m, 'rack', 0.65, true); const seen = [];
   while (m.kind) { stepMotion(m, 1 / 120, -1); const a = drawAct(m); if (a >= 0) seen.push(a); }
   assert.ok(seen.length > 10 && seen[0] < 0.15 && seen[seen.length - 1] > 0.85 && seen.every((v, i) => !i || v > seen[i - 1]));
+});
+
+test('switch: broken off in the very frame after the blasters changed places, the new one stays in reach', () => {
+  for (const style of STYLES) for (const fps of [20, 60]) for (const how of ['swap', 'grenade', 'shot']) {
+    const m = makeMotion(), dt = 1 / fps; playDraw(m, 'lift', 0.8); while (!stepMotion(m, dt, -1)); takeOver(m, style);
+    if (how === 'swap') playDraw(m, 'lift', 0.8); else if (how === 'grenade') stopMotion(m); else playInspect(m, 'roll');
+    let far = 0; for (let i = 0; i < fps; i++) { stepMotion(m, dt, -1); far = Math.max(far, Math.hypot(m.off[0], m.off[1], m.off[2])); }
+    assert.ok(far < 0.6, `${style}, ${how} at ${fps}: ${far.toFixed(2)} m away`);
+  }
+});
+test('draw: it runs on the clock of the rules, also when a pause has pushed that along frame by frame', () => {
+  assert.equal(drawClock(0.3, 0.8), 0.5); assert.equal(drawClock(0, 0.8), -1); assert.equal(drawClock(-1, 0.8), -1); assert.equal(drawClock(0.9, 0.8), -1, 'the countdown'); assert.equal(drawClock(0.02, 0.03), -1);
+  for (const dur of [0.4, 0.5, 0.65, 0.8, 1]) { let now = 731.23, until = now + dur; for (let i = 0; i < 400; i++) { const dt = 0.0166 + i * 1e-6; now += dt; until += dt; const at = drawClock(until - now, dur); assert.ok(at >= 0 && at < 1e-3, `${dur} s, ${i} frames into the pause: ${at}`); } }
 });
