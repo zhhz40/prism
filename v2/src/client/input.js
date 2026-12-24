@@ -46,6 +46,8 @@ const held = { fire: false, board: false, ads: false };
 const key = { KeyW: false, KeyA: false, KeyS: false, KeyD: false, ArrowUp: false, ArrowLeft: false, ArrowDown: false, ArrowRight: false, Tab: false, Space: false, ShiftLeft: false, ShiftRight: false };
 const mouse = { fire: false, ads: false, drag: false, x: 0, y: 0 };
 const pend = { lookX: 0, lookY: 0, fire: false, swing: false, reload: false, swap: false, slot: null, zoom: false, inspect: false, pause: false, gadgets: [] };
+const grip = { g: null, by: null };   // the grenade a button is holding: its gear id, and what holds it (a pointer, a key code, a pad button's number)
+const SLIDE_OFF = 28;      // client px past the edge of the grenade button before a thumb has slid off it
 const pad = { off: false, live: false, seeded: false, scan: 0, index: -1, was: [], mx: 0, mz: 0, yaw: 0, pitch: 0, fire: false, ads: false, board: false };
 const gyro = { on: false, yaw: 0, age: 0 };
 
@@ -72,15 +74,19 @@ const me = () => G.self || NO_CFG;
 const gun = () => WEAPONS[me().weapon] || NO_CFG;
 /** The place in hand: 0 | 1 a blaster, 2 the blade. */
 const inHand = () => (gun().melee ? 2 : Math.max(0, (me().slots || []).indexOf(me().weapon)));
-/** One-shot actions: reload | swap | zoom | inspect | slot:<0|1|2> | g:<gadgetId>. */
-function tap(act) {
+/** One-shot actions: reload | swap | zoom | inspect | slot:<0|1|2> | g:<gadgetId>. by: who presses it, for gear that is held
+ *  in the hand until the button is let go (G.input.gadgetHold). */
+function tap(act, by) {
   if (act === 'reload') pend.reload = true;
   else if (act === 'swap') pend.swap = true;
   else if (act === 'zoom') { if (gun().zooms && G.input.ads) { pend.zoom = true; if (adsToggle) tapLv = 3 - tapLv; } }
   else if (act === 'inspect') pend.inspect = true;
   else if (act.startsWith('slot:')) { const n = +act.slice(5); if (n === 0 || n === 1 || n === 2) pend.slot = n; }
-  else if (act.startsWith('g:') && (proControls() || simpleGear(act.slice(2))) && GADGETS[act.slice(2)] && pend.gadgets.length < GADGET_IDS.length) pend.gadgets.push(act.slice(2));
+  else if (act.startsWith('g:') && (proControls() || simpleGear(act.slice(2))) && GADGETS[act.slice(2)] && pend.gadgets.length < GADGET_IDS.length) {
+    pend.gadgets.push(act.slice(2)); grip.g = act.slice(2); grip.by = by;
+  }
 }
+function ungrip(by) { if (grip.by === by) grip.g = grip.by = null; }
 /** A pointer (finger, or the mouse on a HUD control) lands on a [data-act] element other than pause. */
 function press(p, el) {
   const act = el.dataset.act;
@@ -91,7 +97,10 @@ function press(p, el) {
     p.was = adsToggle; p.ay = View.point(p.x, p.y).y; p.lv = 0;
     if (gun().melee) pend.swing = true;         // the blade: Scope is the heavy swing, also for a tap shorter than a frame
   } else if (act === 'slot:' + inHand()) p.role = 'hand';   // the one in hand: resting on it inspects it (update)
-  else if (act !== 'board') tap(act);
+  else if (act !== 'board') {
+    tap(act, p);
+    if (grip.by === p) p.box = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+  }
   el.setAttribute('data-held', '');
 }
 
@@ -149,6 +158,7 @@ function onPointerDown(e) {
 function movePointer(p, cx, cy) {
   const dx = cx - p.x, dy = cy - p.y;
   p.x = cx; p.y = cy;
+  if (p.box && grip.by === p && (cx < p.box.left - SLIDE_OFF || cx > p.box.right + SLIDE_OFF || cy < p.box.top - SLIDE_OFF || cy > p.box.bottom + SLIDE_OFF)) ungrip(p);
   if (p.role === 'ads' && !p.mouse) slideZoom(p);
   else if (!p.mouse) return;                    // a finger never aims: on a phone the phone itself is the aim (SPEC 6.5)
   else if (p.drag) addLook(dx, dy, DRAG_DEG);
@@ -157,7 +167,7 @@ function movePointer(p, cx, cy) {
 function endPointer(id) {
   const p = pointers.get(id);
   if (!p) return;
-  pointers.delete(id);
+  pointers.delete(id); ungrip(p);
   // Scope: it is up while the thumb is down and comes down with it (SPEC 13.18). Only with "Tap to scope" does a quick
   // tap switch it (on stays on); a hold was the scope itself there too and ends with the thumb.
   if (p.role === 'ads') letScope(p);
@@ -293,12 +303,12 @@ function onKeyDown(e) {
   if (!act && !(c in key)) return;
   e.preventDefault();
   touch = false;
-  if (act) { if (!e.repeat) tap(act); return; }
+  if (act) { if (!e.repeat) tap(act, c); return; }
   if (c === 'Space' && !e.repeat) pullFire();
   if (c.startsWith('Shift') && !e.repeat && gun().melee) pend.swing = true;
   key[c] = true;
 }
-function onKeyUp(e) { if (key[e.code]) key[e.code] = false; }
+function onKeyUp(e) { if (key[e.code]) key[e.code] = false; ungrip(e.code); }
 
 // ---------- gamepad ----------
 const padDown = (b) => !!b && (b.pressed || b.value > 0.5);
@@ -330,7 +340,8 @@ function readPad(g) {
   for (let i = 0; i < b.length; i++) {
     const down = padDown(b[i]);
     if (down) busy = true;
-    if (down && !was[i] && pad.seeded) { if (i === PAD.start) togglePause(); else if (live()) { const act = (!proControls() && PAD_SIMPLE[i]) || PAD_TAPS[i]; if (act) tap(act); } }
+    if (down && !was[i] && pad.seeded) { if (i === PAD.start) togglePause(); else if (live()) { const act = (!proControls() && PAD_SIMPLE[i]) || PAD_TAPS[i]; if (act) tap(act, i); } }
+    if (!down && was[i]) ungrip(i);
     was[i] = down;
   }
   pad.seeded = true;                            // buttons already held when we first look are not presses
@@ -355,6 +366,7 @@ function releaseHeld() {
   for (const c in key) key[c] = false;
   mouse.fire = mouse.ads = mouse.drag = false;
   pad.seeded = false; restPad();
+  grip.g = grip.by = null;
   gyro.on = false;
   pend.lookX = pend.lookY = 0; clearTaps(); refire = false; pend.gadgets.length = 0;
 }
@@ -381,6 +393,7 @@ function onChance(ev) {
 }
 function onAway() {
   releaseHeld();
+  ctx.bus.emit('away');                         // letting go throws: a grenade in the hand is put away instead (Client)
   if (G.role === 'solo' && live()) togglePause();   // nobody is at the controls: hold the practice match
 }
 function onHide() { if (document.hidden) onAway(); }
@@ -466,6 +479,7 @@ function publish(dt) {
   inp.ads = mode === 'play' && (adsToggle || held.ads || mouse.ads || key.ShiftLeft || key.ShiftRight || pad.ads || pend.swing);
   inp.reload = on && pend.reload; inp.swap = on && pend.swap; inp.slot = on ? pend.slot : null; inp.zoom = on && pend.zoom; inp.inspect = on && pend.inspect; inp.pause = pend.pause;
   inp.gadget = on && pend.gadgets.length ? pend.gadgets.shift() : null;
+  inp.gadgetHold = on ? grip.g : null;
   inp.board = on && (held.board || key.Tab || pad.board);
   inp.touch = touch; inp.locked = locked;
   const again = gap && on;                      // the second pull comes out one frame later

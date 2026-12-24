@@ -213,7 +213,7 @@ export const LINES = {
   nade_near: 'Grenade! Move!', nade_out: 'Grenade out!', flash_out: 'Flash out!',
   behind: 'Behind you!', side_l: 'On your left!', side_r: 'On your right!', low_hp: 'Health low. Take cover.', low_hp_solo: 'Health low.',
   out: "You're out.", last_alive: "You're the last one left.", duel: 'One left. Finish it.', mate_down: 'Teammate down.', foe_down: 'Enemy down.',
-  clutch: 'Clutch!', flawless: 'Flawless!', level_up: 'Level up!',
+  clutch: 'Clutch!', flawless: 'Flawless!', level_up: 'Level up!', new_best: 'New personal best!',
   boss_anvil: 'Anvil incoming.', boss_mauler: 'Mauler incoming.', boss_lancer: 'Lancer incoming.', boss_tempest: 'Tempest incoming.',
   boss_colossus: 'Colossus incoming.', boss_half: 'Boss at half health.', boss_next: 'Boss wave next.',
   perk_medic: 'Medic online.', perk_overclock: 'Overclock online.', perk_plating: 'Plating online.', perk_siphon: 'Siphon online.',

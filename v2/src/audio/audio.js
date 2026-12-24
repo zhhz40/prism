@@ -538,6 +538,13 @@ def('shield_break', [-8, 0.358, 0.62, 0.1, 3, 2], {}, (k, t, o) => {
   tone(k, o, t, { w: 'sawtooth', f: 880, to: 90, glide: 0.38, d: 0.55, v: 0.35, lp: 2600, lpTo: 400 });
   fm(k, o, t, { f: 420, to: 140, ratio: 1.41, idx: 4, idxTo: 0.5, glide: 0.3, d: 0.4, v: 0.25 });
 });
+// a grenade by hand: the ring and its pin drawn out, then the lever that springs away
+def('pin', [-15, 0.442, 0.22, 0.08, 1, 3], { wet: 0.03 }, (k, t, o) => {
+  slide(k, o, t, 0.09, 2600, 4200, 0.22); click(k, o, t + 0.1, 3900, 0.5); tone(k, o, t + 0.1, { f: 4100, d: 0.09, v: 0.12, a: 0.001 });
+});
+def('lever', [-14, 0.576, 0.28, 0.08, 1, 3], { wet: 0.05 }, (k, t, o) => {
+  click(k, o, t, 3000, 0.6); tone(k, o, t + 0.004, { f: 2700, to: 2300, d: 0.2, v: 0.16, a: 0.001 }); tone(k, o, t + 0.004, { f: 4350, d: 0.12, v: 0.07, a: 0.001 });
+});
 def('throw', [-13, 1.038, 0.34, 0.1, 2, 2], {}, (k, t, o) => {
   hiss(k, o, t, { f: 500, to: 1900, glide: 0.11, q: 1.4, d: 0.3, v: 0.5, a: 0.07 });
   hiss(k, o, t + 0.02, { ft: 'lowpass', f: 900, d: 0.2, v: 0.2, a: 0.05 });
@@ -972,7 +979,7 @@ function spatial(lx, lz, lyaw, sx, sz, ref, out) {
 
 // ---------- announcer queue (pure logic) ----------
 const VO_STALE = 2.5, VO_GAP = 0.12, VO_REPEAT = 1.5, VO_MAX = 6;
-const VO_PRIO = { win: 3, lose: 3, draw: 3, nade_near: 3, clutch: 3, flawless: 3, behind: 2, side_l: 2, side_r: 2, double: 2, triple: 2, rampage: 2, unstoppable: 2, legendary: 2, first: 2, three: 2, two: 2, one: 2, go: 2 };
+const VO_PRIO = { win: 3, lose: 3, draw: 3, nade_near: 3, clutch: 3, flawless: 3, new_best: 3, behind: 2, side_l: 2, side_r: 2, double: 2, triple: 2, rampage: 2, unstoppable: 2, legendary: 2, first: 2, three: 2, two: 2, one: 2, go: 2 };
 // countdown lines, warnings and calls about this very moment are worthless late
 const VO_AGE = { three: 0.6, two: 0.6, one: 0.6, go: 0.8, nade_near: 0.7, behind: 1, side_l: 1, side_r: 1, nade_out: 1, flash_out: 1 };
 /** One voice at a time; streak, countdown, warning and result lines jump the queue; lines that waited too long are dropped. */
@@ -1017,7 +1024,7 @@ const S = {
   musicWant: 'none', musicOn: null,
   pend: [], spare: [],                        // sounds waiting for their moment: {at, id, o}, and used records
   keys: new Map(),                            // rate-limit and group names per player, made once
-  sight: 0, sightOf: '', lookEnd: 0, soakTo: null, soak: 0, soakAt: -9,
+  sight: 0, sightOf: '', lookEnd: 0, threwAt: -9, soakTo: null, soak: 0, soakAt: -9,
   packAsked: false, sfxAsked: false, tailAt: -9, sfx: null, decoders: null, packSeen: {}, decodeQ: [], decoding: false,
   trk: new Map(), turrets: new Map(),         // per-player stride / shield memory; last known turret positions
   stride: 0, foot: 1, beatAt: 0, shield: 0, shieldHit: -9, hp: 100, healing: false,
@@ -1493,10 +1500,17 @@ const ON = {
     S.lookEnd = 0; S.sight = 0; S.sightOf = w.id; handsOff(); const D = e.draw > 0 ? e.draw : w.draw; if (!steps(drawPlan(w.id, D))) hands(HANDS[w.fam].draw, D);
   },
   dry() { const w = G.self && WEAPONS[G.self.weapon]; busy(); emit('dry', opt(1, w ? HANDS[w.fam].dry : 1)); },
+  /** My own grenade by hand (SPEC 14.14): heard as the hands do it. The host's `gadget` follows with the flight. */
+  prime(e) {
+    if (!e || !e.mine) return;
+    if (e.op === 'start') { S.lookEnd = 0; handsOff(); steps([{ id: 'cloth', at: 0, vol: 0.8, rate: 1 }]); }
+    else if (e.op === 'pin' || e.op === 'lever') emit(e.op, NONE);
+    else if (e.op === 'throw') { S.threwAt = S.now; emit('throw', NONE); }
+  },
   gadget(e) {
     const g = e.g;
     if (g === 'shield') actor(e, 'shield_on', null, NONE);
-    else if (g === 'flash' || g === 'nade' || g === 'smoke') { actor(e, 'throw', e.from, NONE); if (e.to) bounces(e); }
+    else if (g === 'flash' || g === 'nade' || g === 'smoke') { if (!(e.mine && S.now - S.threwAt < 1)) actor(e, 'throw', e.from, NONE); if (e.to) bounces(e); }
     else if (g === 'rocket') actor(e, 'rocket', e.from, NONE);
     else if (g === 'turret' && e.to) emit('turret_place', { x: e.to[0], z: e.to[2] });
     else if (g === 'strike') strike(e);
@@ -1547,7 +1561,7 @@ const ON = {
   },
   say(e) {
     const line = e && e.line; if (!line) return;
-    if (S.verdictAt && (line === 'win' || line === 'lose' || line === 'draw')) { S.verdict = line; S.verdictAt = S.now; S.vo.wait(S.now + STING); }
+    if (S.verdictAt && (line === 'win' || line === 'lose' || line === 'draw' || line === 'new_best')) { S.verdict = line === 'new_best' ? 'win' : line; S.verdictAt = S.now; S.vo.wait(S.now + STING); }
     Sound.say(line);
   },
   energy() { emit('pickup', { vol: 0.28, rate: 1.5, key: 'energy' }); },

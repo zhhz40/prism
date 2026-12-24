@@ -52,7 +52,7 @@ G.worker = async (b, site) => {
   const k = await kept(), own = Object.keys(k).find((n) => n !== 'prism-libs-1' && n !== 'prism-packs');
   check('kept: the game\'s own files, and libraries by name, nothing else', k[own].length === 6 + fs.readdirSync(DIST).filter((f) => /^(audio|sfx|stage|trooper|pics)-pack\.js$/.test(f)).length && k[own].every((u) => u.startsWith(site.url)) && (k['prism-libs-1'] || []).every((u) => /^https:\/\/(cdnjs\.cloudflare|fonts\.g|cdn\.jsdelivr|storage\.googleapis)/.test(u)), k);
   const packs = (k['prism-packs'] || []).map((u) => /gun-(\w+)\.js\?sum=/.exec(u)).map((m) => m && m[1]).sort();
-  check('kept: the weapons a new player carries, not all of them', packs.includes('hands') && packs.includes('pulse') && packs.length <= 4 && packs.every(Boolean), packs);
+  check('kept: the weapons a new player carries and the grenade, not all of them', ['hands', 'pulse', 'nade'].every((x) => packs.includes(x)) && packs.length <= 5 && packs.every(Boolean), packs);
   // the yard: never fetched ahead, kept from its first use on, by its content
   check('the menus do not ask for the yard, and the worker did not fetch it ahead', !site.got.includes('range-pack.js') && !(k['prism-packs'] || []).some((u) => /range-pack/.test(u)), site.got.filter((n) => /range/.test(n)));
   const yard = () => page.evaluate(() => fetch('range-pack.js').then((r) => r.arrayBuffer()).then((x) => x.byteLength, () => 0));

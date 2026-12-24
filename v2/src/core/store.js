@@ -33,7 +33,7 @@ export const DEFAULT_CFG = {
 };
 
 const bareProfile = () => ({ pid: uid(10), name: '', xp: 0, skin: 'stock', slots: DEFAULT_SLOTS.slice(), cfg: { ...DEFAULT_CFG },
-  stats: { matches: 0, wins: 0, tags: 0, downs: 0, assists: 0, heads: 0, bestStreak: 0, shots: 0, hits: 0, waves: 0 } });
+  stats: { matches: 0, wins: 0, tags: 0, downs: 0, assists: 0, heads: 0, bestStreak: 0, shots: 0, hits: 0, waves: 0, bestWave: 0 } });
 /** A new player: the bare profile plus the economy fields (cash, owned items, daily reward, tasks: SPEC 12.2). */
 export function newProfile() { return upgradeProfile(bareProfile()); }
 export function loadProfile() {

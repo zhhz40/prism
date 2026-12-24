@@ -8,6 +8,7 @@ import { bus } from '../../src/core/bus.js';
 import { G, resetSelf, resetMatch, setPhase } from '../../src/core/state.js';
 import { DEFAULT_CFG, newProfile, Store } from '../../src/core/store.js';
 import * as Econ from '../../src/core/economy.js';
+import { THROW } from '../../src/core/throwing.js';
 import { Client, raySphere, rayCylinder, rayBody, spreadDir, pelletDir, resolveVictim, matchOutcome, matchXp, sprayAt, boltAction } from '../../src/client/client.js';
 
 const { EYE, WEAPONS, GADGETS, RULES, BOOSTS, gunAt } = C;
@@ -15,7 +16,7 @@ const near = (a, b, eps = 1e-6, msg = '') => assert.ok(Math.abs(a - b) <= eps, `
 
 // ------------------------------------------------------------------------------------------------ harness
 const EVENT_NAMES = ['econ', 'phase', 'shot', 'hitconfirm', 'damage', 'kill', 'streak', 'spawn', 'reload', 'swap', 'dry', 'gadget', 'boom',
-  'blind', 'turret', 'drop', 'zone', 'wave', 'perk', 'say', 'energy', 'result', 'toast', 'need', 'chance', 'swing', 'tryout'];
+  'blind', 'turret', 'drop', 'zone', 'wave', 'perk', 'say', 'energy', 'result', 'toast', 'need', 'chance', 'swing', 'tryout', 'prime'];
 const log = [];
 for (const name of EVENT_NAMES) bus.on(name, (data) => log.push({ name, data }));
 const got = (name) => log.filter((e) => e.name === name).map((e) => e.data);
@@ -98,7 +99,7 @@ function boot(o = {}) {
   // a test that equips blasters owns them, unless it says what the profile owns (o.profile.own)
   if (!(o.profile && o.profile.own)) { G.profile.own = { ...G.profile.own }; for (const w of G.profile.slots || []) if (typeof w === 'string' && Object.hasOwn(WEAPONS, w)) G.profile.own['b:' + w] = true; }
   ctx.Arena = o.wall === true ? WALLED : o.wall || Arena;       // wall: true = the test wall; or any geometry made with walled()
-  G.input = { mx: 0, mz: 0, lookX: 0, lookY: 0, fire: false, ads: false, reload: false, swap: false, gadget: null, board: false, pause: false, touch: false, locked: false };
+  G.input = { mx: 0, mz: 0, lookX: 0, lookY: 0, fire: false, ads: false, reload: false, swap: false, gadget: null, gadgetHold: null, board: false, pause: false, touch: false, locked: false };
   G.pose = { ok: false, yaw: 0, pitch: 0, roll: 0, heading: null, fix: null, acc: 999, camera: false, seen: null, anchor: true, err: '' };
   resetSelf();
   T = 100; G.now = T; G.dt = 0;
@@ -1176,6 +1177,153 @@ test('gadgets: not while down, paused or before GO', () => {
   assert.equal(Client.useGadget('shield'), false, 'down'); assert.equal(out('use').length, 0); assert.equal(G.self.energy, 10);
 });
 
+// ------------------------------------------------------------------------------------------------ the throw by hand
+/** Press the grenade button for `sec` and let go (0 = a tap inside one frame), the way Input publishes it. */
+function press(g = 'nade', sec = 0) { G.input.gadget = g; G.input.gadgetHold = sec ? g : null; step(sec || 1 / 60); G.input.gadgetHold = null; }
+const ops = () => got('prime').map((e) => e.op);
+const S_READY = THROW.ready, S_AWAY = THROW.ready + THROW.away, S_OVER = S_AWAY + THROW.after;
+
+test('the grenade button: nothing is thrown at the press; it leaves the hand at the end of the throw, then the blaster comes up', () => {
+  play({ energy: 5 });
+  const s = G.self, w = gunAt(s.weapon, 1);
+  press();
+  assert.equal(s.prime.on, true); assert.equal(s.prime.g, 'nade'); assert.equal(out('use').length, 0); assert.equal(s.energy, 5, 'nothing spent yet');
+  step(S_AWAY - 0.05); assert.equal(out('use').length, 0);
+  step(0.07); assert.equal(out('use').length, 1); assert.equal(out('use')[0].g, 'nade'); assert.equal(s.energy, 2);
+  assert.deepEqual(ops(), ['start', 'pin', 'lever', 'throw']); assert.ok(got('prime').every((e) => e.g === 'nade' && e.mine === true));
+  G.input.fire = true; step(THROW.after - 0.04); assert.equal(got('shot').length, 0, 'the hand is still empty');
+  step(0.08); assert.equal(s.prime.on, false); near(s.drawUntil - T, w.draw, 0.06, 'its own draw'); assert.equal(s.drawDur, w.draw); assert.equal(ops().pop(), 'over');
+  step(w.draw - 0.1); assert.equal(got('shot').length, 0); step(0.15); assert.ok(got('shot').length > 0, 'and it fires'); G.input.fire = false;
+  assert.equal(out('swap').length, 0, 'the host hears of no swap'); assert.equal(got('swap').length, 0);
+});
+
+test('held: it waits, I can walk and look, and Scope, Fire, Reload and Inspect do nothing', () => {
+  play({ energy: 5, x: -10, z: 0 });
+  const s = G.self; s.ammo[s.weapon] = 5;
+  G.input.gadget = 'nade'; G.input.gadgetHold = 'nade'; step(1);
+  const x = s.x, z = s.z, yaw = s.yaw;
+  Object.assign(G.input, { mz: 1, fire: true, ads: true }); step(1, 1 / 60, () => { G.input.lookX = 0.5; G.input.reload = true; });
+  assert.ok(Math.hypot(s.x - x, s.z - z) > 1, 'walks'); assert.ok(Math.abs(U.angDiff(s.yaw, yaw)) > 10, 'looks');
+  assert.equal(got('shot').length, 0); assert.equal(got('dry').length, 0); assert.equal(s.ads, 0); assert.equal(s.reloadUntil, 0); assert.equal(out('reload').length, 0);
+  assert.equal(Client.fire(), false); assert.equal(Client.reload(), false);
+  assert.equal(out('use').length, 0, 'still in the hand'); assert.equal(s.energy, 5);
+  Object.assign(G.input, { mz: 0, fire: false, ads: false, gadgetHold: null }); s.pitch = -Math.atan2(EYE, 12) / U.DEG;
+  step(THROW.away + 0.03); assert.equal(out('use').length, 1); near(Math.hypot(out('use')[0].x - s.x, out('use')[0].z - s.z), 12, 0.6, 'where I aim as it leaves, not where I aimed at the press');
+});
+
+test('none ready: today\'s hint and nothing else, the blaster stays up', () => {
+  play({ energy: 2 });
+  press('nade', 0.5);
+  assert.deepEqual(got('need'), [{ g: 'nade' }]); assert.equal(G.self.prime.on, false); assert.deepEqual(ops(), []); assert.equal(got('toast').length, 0);
+  G.cfg.controls = 'pro'; step(1.5); press('flash', 0.1);
+  assert.deepEqual(got('toast').map((t) => t.text), ['Flash needs 3 energy.']); assert.equal(G.self.prime.on, false);
+  G.input.fire = true; step(0.1); G.input.fire = false; assert.ok(got('shot').length > 0, 'the blaster never left the hand');
+});
+
+test('tagged out, match over, paused, page left with a grenade in the hand: not thrown, not spent, hands as before', () => {
+  const kill = () => host.ev({ k: 'kill', by: 'b1', to: 'me', src: 'pulse', head: false, streak: 1, assists: [], first: false });
+  const cases = {
+    out: () => { kill(); },
+    over: () => { setPhase('end'); G.endAt = T; },
+    paused: () => { G.paused = true; },
+    away: () => { G.input.gadgetHold = null; bus.emit('away'); },
+  };
+  for (const role of ['solo', 'guest']) for (const [name, act] of Object.entries(cases)) for (const at of [0.1, 0.4, 2, 'arm']) {
+    play({ role, energy: 5 });
+    const s = G.self, tag = `${role} ${name} ${at}`;
+    G.input.gadget = 'nade'; G.input.gadgetHold = 'nade'; step(at === 'arm' ? 1 : at);
+    if (at === 'arm') { G.input.gadgetHold = null; step(0.1); }
+    assert.equal(s.prime.on, true, tag);
+    act(); G.input.gadgetHold = null;
+    step(3); G.paused = false; step(0.5);
+    assert.equal(out('use').length, 0, tag + ': nothing thrown'); assert.equal(s.energy, 5, tag + ': nothing spent'); assert.equal(s.prime.on, false, tag);
+    assert.deepEqual(ops().filter((o) => o === 'cancel' || o === 'throw'), ['cancel'], tag);
+    if (name === 'paused' || name === 'away') { step(1); G.input.fire = true; step(0.2); G.input.fire = false; assert.ok(got('shot').length > 0, tag + ': the blaster is up again'); }
+  }
+});
+
+test('nothing is left over after a respawn or in the next match', () => {
+  play({ energy: 5 });
+  const s = G.self;
+  G.input.gadget = 'nade'; G.input.gadgetHold = 'nade'; step(0.6);
+  host.ev({ k: 'kill', by: 'b1', to: 'me', src: 'pulse', head: false, streak: 1, assists: [], first: false }); step(1);
+  host.ev({ k: 'spawn', id: 'me', x: -20, z: 21.3, yaw: 90 }); step(0.5);
+  assert.equal(s.prime.on, false, 'a button held all the while primes nothing by itself'); assert.equal(out('use').length, 0);
+  G.input.gadgetHold = null; s.energy = 5; press(); step(S_OVER + 0.1); assert.equal(out('use').length, 1, 'the next press works as ever');
+  press('nade', 0.4); host.phase('countdown', { countdown: 4, n: 2 }); step(0.1); assert.equal(G.self.prime.on, false);
+});
+
+test('a reload that is running stops, as a swap stops it, and the magazine stays as it was', () => {
+  play({ energy: 5 });
+  const s = G.self; s.ammo[s.weapon] = 5;
+  assert.equal(Client.reload(), true); step(0.2); assert.ok(s.reloadUntil > 0);
+  press(); assert.equal(s.reloadUntil, 0); assert.equal(s.reloadDur, 0);
+  step(S_OVER + 0.5); assert.equal(s.ammo[s.weapon], 5);
+  s.ammo[s.weapon] = 0; s.energy = 5; step(0.02); s.reloadUntil = 0; press(); step(0.6); assert.equal(s.reloadUntil, 0, 'an empty magazine does not reload under the grenade');
+  step(3); assert.ok(s.ammo[s.weapon] > 0 || s.reloadUntil > 0, 'but once the blaster is up');
+});
+
+test('another weapon asked for with the button held: the grenade is put away and that weapon comes up', () => {
+  play({ energy: 5 });
+  const s = G.self;
+  G.input.gadget = 'nade'; G.input.gadgetHold = 'nade'; step(0.9);
+  G.input.slot = 1; step(1 / 60); G.input.slot = null;
+  assert.equal(s.prime.on, false); assert.equal(s.weapon, s.slots[1]); assert.equal(out('swap').length, 1); assert.equal(ops().pop(), 'cancel');
+  G.input.gadgetHold = null; step(2); assert.equal(out('use').length, 0); assert.equal(s.energy, 5);
+  // the one that was in hand before: just put the grenade away
+  G.input.gadget = 'nade'; G.input.gadgetHold = 'nade'; step(0.9);
+  G.input.slot = 1; step(1 / 60); G.input.slot = null; G.input.gadgetHold = null;
+  assert.equal(s.prime.on, false); assert.equal(s.weapon, s.slots[1]); assert.equal(out('swap').length, 1, 'no second swap'); near(s.drawUntil, T + s.drawDur, 0.02); step(2); assert.equal(out('use').length, 0);
+});
+
+test('another weapon asked for once the button is up: the throw goes through and that weapon comes up after it', () => {
+  play({ energy: 5 });
+  const s = G.self, first = s.weapon;
+  press(); G.input.swap = true; step(1 / 60);
+  assert.equal(s.weapon, first); assert.equal(s.prime.on, true);
+  step(S_AWAY + 0.05); assert.equal(out('use').length, 1); assert.equal(s.weapon, s.slots[1]); assert.equal(s.prime.on, false);
+  // and with the grenade already gone the empty hand makes way at once
+  play({ energy: 5 }); press(); step(S_AWAY + 0.05); assert.equal(G.self.prime.out, true);
+  G.input.slot = 2; step(1 / 60); G.input.slot = null; assert.equal(G.self.weapon, G.self.blade); assert.equal(G.self.prime.on, false);
+});
+
+test('two quick taps are one grenade; pressed again once it is away, the next one follows', () => {
+  play({ energy: 10 });
+  press(); step(0.1); press(); step(S_AWAY - 0.05); assert.equal(out('use').length, 1);
+  assert.equal(G.self.prime.out, true); press(); assert.equal(G.self.prime.out, false); assert.equal(G.self.prime.on, true);
+  step(S_OVER + 0.2); assert.equal(out('use').length, 2);
+});
+
+test('the blade in hand: its heavy swing stays down while a grenade is up, and a swing on its way is dropped', () => {
+  play({ energy: 5, x: 0, z: 0, others: [P('b1', { bot: 1, x: 1, z: 0 })] });
+  Client.swap(2); step(1);
+  G.input.ads = true; step(0.05); assert.equal(got('swing').length, 1); G.input.ads = false;
+  press('nade', 1); assert.equal(out('swing').length, 0, 'the heavy swing never lands');
+  G.input.gadgetHold = 'nade'; G.input.ads = true; G.input.fire = true; step(0.5); G.input.ads = false; G.input.fire = false; step(0.2); assert.equal(got('swing').length, 1);
+  assert.equal(G.self.prime.on, true); G.input.gadgetHold = null; step(3); assert.equal(out('use').length, 1);
+  G.input.fire = true; step(0.1); G.input.fire = false; assert.ok(got('swing').length > 1, 'the blade cuts again');
+});
+
+test('a flash goes by the same hands; gear that is placed or called is there at the press, as before', () => {
+  play({ energy: 10, cfg: { controls: 'pro' } });
+  press('flash'); assert.equal(out('use').length, 0); assert.equal(G.self.prime.g, 'flash');
+  G.input.gadget = 'shield'; step(1 / 60); assert.equal(out('use').length, 0, 'both hands are busy');
+  step(S_AWAY + 0.05); assert.deepEqual(out('use').map((m) => m.g), ['flash']); step(2);
+  press('shield'); assert.equal(out('use').length, 2); assert.equal(G.self.prime.on, false);
+});
+
+test('the grenade in the world starts at the hand it left, when somebody draws that hand; everyone else\'s as the host says', () => {
+  const ev = (by) => ({ k: 'gadget', by, g: 'nade', from: [-20, 1.4, 21.3], to: [-8, 0, 21.3], dur: 0.8 });
+  play({ energy: 10, others: [P('b1', { bot: 1, x: 10, z: 0 })] });
+  press(); step(S_AWAY + 0.05); host.ev(ev('me')); assert.deepEqual(got('gadget')[0].from, [-20, 1.4, 21.3], 'nobody draws it: as the host says');
+  ctx.mods.Viewmodel = { thrownFrom: (o) => { o[0] = -19.5; o[1] = 1.9; o[2] = 21.0; return true; } };
+  try {
+    step(2); log.length = 0; press(); step(S_AWAY + 0.05); host.ev(ev('b1'), ev('me'));
+    assert.deepEqual(got('gadget').map((e) => e.from), [[-20, 1.4, 21.3], [-19.5, 1.9, 21.0]]); assert.deepEqual(got('gadget')[1].to, [-8, 0, 21.3]);
+    step(2); log.length = 0; Client.useGadget('nade'); host.ev(ev('me')); assert.deepEqual(got('gadget')[0].from, [-20, 1.4, 21.3], 'one that no hand threw');
+  } finally { delete ctx.mods.Viewmodel; }
+});
+
 // ------------------------------------------------------------------------------------------------ host events -> bus
 test('damage: vitals, direction, hit marker for my shots', () => {
   play({ x: 0, z: 0, yaw: 0, others: [P('b1', { bot: 2, name: 'Viper', x: 3, z: 0 }), P('b2', { bot: 1, x: 0, z: 3, hp: 40, shield: 20 })] });
@@ -1439,7 +1587,7 @@ test('match end: XP, cash, level, unlocks, profile stats, announcer, result even
   assert.deepEqual(G.result.pay.levels, [{ level: 2, cash: 250 }, { level: 3, cash: 300 }, { level: 4, cash: 350 }], 'a reward for every level gained');
   assert.deepEqual([saved.xp, saved.cash, saved.tasks, saved.log[0]], [2175, cash0 + G.result.pay.cash.gained, twin.tasks, twin.log[0]], 'XP, cash, daily tasks and the log moved on the profile');
   assert.ok(G.result.pay.cash.gained >= 387 + 900 && G.result.pay.cash.after === saved.cash);
-  assert.deepEqual(saved.stats, { matches: 1, wins: 1, tags: 12, downs: 5, assists: 4, heads: 3, bestStreak: 5, shots: 180, hits: 71, waves: 0 });
+  assert.deepEqual(saved.stats, { matches: 1, wins: 1, tags: 12, downs: 5, assists: 4, heads: 3, bestStreak: 5, shots: 180, hits: 71, waves: 0, bestWave: 0 });
   assert.deepEqual([Store.get('profile', null).xp, Store.get('profile', null).cash], [2175, saved.cash], 'saved');
   assert.deepEqual(log.map((e) => e.name), ['econ', 'phase', 'result', 'say'], 'the profile is paid and saved (econ), then the result is set before the screen changes');
   assert.deepEqual(got('econ'), [{ why: 'match', cash: saved.cash }]);
@@ -1451,6 +1599,25 @@ test('match end: XP, cash, level, unlocks, profile stats, announcer, result even
   assert.ok(fired >= 3); G.input.fire = true; step(0.5); assert.equal(out('fire').length, fired, 'no firing on the results screen');
 });
 
+test('Last Stand keeps a personal best: the most waves cleared in one run', () => {
+  const run = (waves, prof, row = {}, more = {}) => {
+    play({ mode: 'horde', ...(prof ? { profile: { ...prof, stats: { ...prof.stats } } } : {}) });
+    host.end({ mode: 'horde', reason: 'wiped', winner: { team: 0, id: null, draw: false }, teamScore: { 1: 0, 2: 0 }, waves, board: BOARD({ k: 4, a: 0, heads: 0, best: 2, ...row }), ...more });
+    return G.profile;
+  };
+  let p = run(4); assert.equal(p.stats.bestWave, 4); assert.deepEqual(G.result.best, { waves: 4, before: 0, fresh: false }, 'the first run sets the mark, it does not beat one');
+  assert.deepEqual(got('say').map((x) => x.line), ['lose']);
+  p = run(6, p); assert.equal(p.stats.bestWave, 6); assert.deepEqual(G.result.best, { waves: 6, before: 4, fresh: true });
+  assert.deepEqual(got('say').map((x) => x.line), ['new_best'], 'a record is not announced as a defeat');
+  p = run(6, p); assert.deepEqual(G.result.best, { waves: 6, before: 6, fresh: false }, 'the same again is no record');
+  p = run(3, p); assert.equal(p.stats.bestWave, 6, 'it only goes up'); assert.deepEqual(G.result.best, { waves: 6, before: 6, fresh: false });
+  p = run(6, p, {}, {}); p = run(7, { ...p, stats: { ...p.stats, bestWave: 5 } }, {}, { reason: 'time' }); assert.deepEqual(got('say').map((x) => x.line), ['new_best', 'win'], 'held to the end with a record: both');
+  p = run(1, { ...p, stats: { ...p.stats, bestWave: 6 } });
+  p = run(9, p, { waves: 2 }); assert.equal(p.stats.bestWave, 6, 'who joined late has the waves they were there for');
+  play({ mode: 'ffa', profile: { ...p, stats: { ...p.stats } } });
+  host.end({ mode: 'ffa', reason: 'time', winner: { team: 0, id: null, draw: true }, teamScore: { 1: 0, 2: 0 }, waves: 0, board: BOARD({ k: 0, a: 0, heads: 0 }) });
+  assert.equal(G.result.best, undefined, 'other modes have none'); assert.equal(G.profile.stats.bestWave, 6);
+});
 test('match end: defeat, draw, team and horde results add up over several matches', () => {
   play({ mode: 'team', team: 1, profile: { xp: 5000 } });
   const prof = G.profile; prof.stats.bestStreak = 9; prof.stats.matches = 10;

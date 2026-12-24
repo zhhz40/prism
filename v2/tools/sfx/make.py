@@ -105,6 +105,9 @@ takes('belt', -14, lambda: [[(C(mw + ':keys_01', 0, .40, .8, lo=600), 0, -2), (C
 takes('dry', -13, lambda: [[(C(E3, 5.095, .06), 0, 0), (C(R, 1.105, .05, .8), .001, -9)], [(C(E3, 4.33, .06, 1.05), 0, 0)]], end=.075)
 takes('cloth', -17, lambda: [
     [(C('cloth202:Cloth_04', .08, .34, lo=700), 0, 0)], [(C('cloth202:Cloth_05', .02, .32, .95, lo=700), 0, 0)], [(C('cloth202:Cloth_07', .06, .34, lo=700), 0, 0)]], end=.34, soft=1)
+# a grenade by hand: the ring catches, the pin scrapes out and is free; the lever springs off and rings for a moment
+takes('pin', -9, lambda: [[(C(mw + ':keys_04', .02, .07, 1.15, lo=1800), 0, -13), (C('cloth202:Velcro_02', .08, .07, 1.5, lo=2200, hi=9000), .03, -16), (C('clasp:small_metal_clasp', .125, .06, .95, lo=900), .10, 0), (C(mw + ':keys_02', .02, .10, 1.3, lo=2500), .125, -12)]], end=.26)
+takes('lever', -14, lambda: [[(C('clasp:small_metal_clasp', .125, .05, .8, lo=600), 0, -2), (C(mw + ':metal_spring_02', .0, .24, 1.25, lo=700), .012, -3)]], end=.26)
 takes('grip', -15, lambda: [[(C(E3, 8.63, .12, .9), 0, 0), (C('gun-reloads-2:gun_reload.2', .19, .12, 1, lo=160), .004, -4)], [(C(E3, 3.71, .16, .92), 0, 0)]], end=.16)
 takes('heave', -10, lambda: [[(C('metal-impact:thud3', .015, .25, .7), 0, 0), (C('mech:clank1', .17, .22, .75), .01, -4), (C(mw + ':keys_01', .02, .3, .75, lo=700), .03, -13)]], end=.34)
 takes('draw_blade', -14, lambda: [[(C('cloth202:Velcro_03', .06, .12, lo=700), 0, -7), (C(mw + ':metal_hit_02', .008, .3, .8, lo=1500), .10, -8), (rush(.24, 6200, 3400, .11, 2.2), .02, 0)]], end=.40, soft=1)

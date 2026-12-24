@@ -66,17 +66,17 @@ function shadeOf(P) {
   const out = {}; for (const k of ['R', 'hold', 'cell', 'pull']) if (P.shade[k]) out[k] = openBytes(P.shade[k], P.shade.n); return out;
 }
 /** Both hands in the poses this blaster asks for. Each stands in its own hand space; the left is the right one mirrored.
- *  openD / openN: the way to a second pose - the open hand (left), the pulled trigger (right); cellD / cellN: the way from
+ *  openD / openN: the way to a second pose - the open hand (left), the pulled trigger (right; def.free: that hand open instead); cellD / cellN: the way from
  *  the handguard to the magazine (left); pullD / pullN: to the bolt handle, for weapons that have that pose fitted.
  *  gone: the light each of these poses takes from the gloves close to the weapon: closed (right: on the grip), cell, pull. */
 function* handSteps(def, right, left, two, shade) {
   const H = pack('hands'), m = H.mesh, n = m.n, N = two ? n * 2 : n, g = new THREE.BufferGeometry(); RIG = RIG || handRig(H.joints, H.tback);
   const pos = new Float32Array(N * 3), uv = new Uint16Array(N * 2), nrm = new Int8Array(N * 4), tan = new Int8Array(N * 4), part = new Uint8Array(N * 4), od = new Int16Array(N * 4), on = new Int8Array(N * 4), cd = new Int16Array(N * 4), cn = new Int8Array(N * 4), pd = two && def.fitPull ? new Int16Array(N * 4) : null, pn = pd && new Int8Array(N * 4), gone = new Uint8Array(N * 4), index = new Uint16Array(m.t * (two ? 6 : 3)), P = def.poses;
-  const pull = { ...P.grip, curl: P.grip.curl.map((c, i) => (i ? c : [c[0] + 2, c[1] + 11, c[2] + 7])) }, arm = (b, y) => moved(b[16], [0, y, 0]), mir = (v) => [-v[0], v[1], v[2]];
+  const pull = def.free || { ...P.grip, curl: P.grip.curl.map((c, i) => (i ? c : [c[0] + 2, c[1] + 11, c[2] + 7])) }, arm = (b, y) => moved(b[16], [0, y, 0]), mir = (v) => [-v[0], v[1], v[2]];
   const far = (v) => Math.max(-32767, Math.min(32767, Math.round(v / OPEN_R * 32767)));
   const lost = (s, i) => (s ? Math.round((15 - s[i]) * 17) : 0);
   // a blade is swung across the picture: its sleeve is drawn out so that its end never comes into view
-  const longer = (s, b) => { if (two) return s; const p = arm(b, -0.16), q = arm(b, -0.30), d = [0, 1, 2].map((c) => (q[c] - p[c]) / 0.14); for (let i = 0; i < n; i++) { const j = i * 3, t = (s.pos[j] - p[0]) * d[0] + (s.pos[j + 1] - p[1]) * d[1] + (s.pos[j + 2] - p[2]) * d[2]; if (t > 0) for (let c = 0; c < 3; c++) s.pos[j + c] += d[c] * t * 3.5; } return s; };
+  const longer = (s, b) => { if (two && !def.long) return s; const p = arm(b, -0.16), q = arm(b, -0.30), d = [0, 1, 2].map((c) => (q[c] - p[c]) / 0.14); for (let i = 0; i < n; i++) { const j = i * 3, t = (s.pos[j] - p[0]) * d[0] + (s.pos[j + 1] - p[1]) * d[1] + (s.pos[j + 2] - p[2]) * d[2]; if (t > 0) for (let c = 0; c < 3; c++) s.pos[j + c] += d[c] * t * (def.long || 3.5); } return s; };
   const side = function* (o, a, b, e, at, sx, f) {
     const A = longer(handSkin(m, a), a); yield; const B = longer(handSkin(m, b), b); yield; const C = e ? handSkin(m, e) : A; yield; const F = pd && f ? handSkin(m, f) : A; yield;
     for (let i = 0; i < n; i++) {

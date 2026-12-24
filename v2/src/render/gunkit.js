@@ -469,7 +469,7 @@ function plate(k, a, b, lift, wide, along, thick, surf, band) {
 }
 const HANDS = {};                    // finished hands by pose: the same few serve every blaster, so they are shaped once
 /** Build one gloved hand with forearm into kit group `group` (right hand; `left` mirrors it). */
-function buildHand(k, group, poseName, left, lod, armBend) {
+export function buildHand(k, group, poseName, left, lod, armBend) {
   const key = [poseName, left, lod, k.lite, armBend || ''].join(), first = k.stack.length === 1 && !k.out[group];
   if (first && HANDS[key]) { k.out[group] = { pbr: HANDS[key].list.slice() }; k.tris += HANDS[key].tris; return { fore: HANDS[key].arm.fore.slice(), end: HANDS[key].arm.end.slice() }; }
   const t0 = k.tris, arm = shapeHand(k, group, poseName, left, lod, armBend);

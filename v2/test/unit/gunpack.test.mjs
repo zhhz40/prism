@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { PACKED, openMesh, openSteps, inflate, nextPacks } from '../../src/render/gunpack.js';
+import { PACKED, IN_HAND, openMesh, openSteps, inflate, nextPacks } from '../../src/render/gunpack.js';
 import { handRig, handBones, handSkin } from '../../src/render/handpose.js';
 import { deflateRawSync } from 'node:zlib';
 
@@ -38,3 +38,12 @@ test('the hand bends without tearing: every vertex stays near the hand in every 
   const { data } = read('hands'), m = openMesh(data.mesh), rig = handRig(data.joints, data.tback);
   for (const p of [...Object.values(data.poses), ...Object.values(read('pulse').data.def.poses)]) { const s = handSkin(m, handBones(rig, { ...data.poses.hold, ...p })); assert.ok(s.pos.every((v) => Number.isFinite(v) && Math.abs(v) < 0.45)); }
 });
+for (const id of Object.keys(IN_HAND)) {
+  test(`pack ${id}: what is thrown by hand, both hands on it, lever and ring apart`, () => {
+    const { data, size } = read(id), m = openMesh(data.mesh), d = data.def;
+    assert.ok(size < 250 * 1024, `${size} bytes`); assert.ok(m.index.every((i) => i < m.n)); assert.ok(m.t < 2600, `${m.t} triangles`);
+    for (const k of ['col', 'orm', 'nrm']) assert.match(data[k].slice(0, 30), /^data:image\/webp;base64,/);
+    assert.deepEqual([...m.names].sort(), ['body', 'lever', 'ring']); assert.equal(d.tie.length, 3);
+    for (const k of ['R', 'hold']) assert.ok(d.hands[k], k); for (const k of ['grip', 'hold']) assert.equal(d.poses[k].curl.length, 4, k);
+  });
+}

@@ -42,7 +42,7 @@ function wav(freq, seconds, amp, lead = 0, sr = 22050) {
 }
 const PACK = {
   hit: wav(1000, 0.15, 0.5), custom_ding: wav(700, 0.2, 0.2), mus_menu: wav(220, 2.0, 0.3),
-  vo_first: wav(400, 0.3, 0.9, 0.05), vo_double: wav(500, 0.4, 0.3), vo_win: wav(600, 0.4, 0.3), vo_zone_ours: wav(450, 0.4, 0.3),
+  vo_first: wav(400, 0.3, 0.9, 0.05), vo_double: wav(500, 0.4, 0.3), vo_win: wav(600, 0.4, 0.3), vo_new_best: wav(620, 0.4, 0.3), vo_zone_ours: wav(450, 0.4, 0.3),
   vo_drop: wav(550, 0.4, 0.3), vo_wave_clear: wav(350, 3.2, 0.3), vo_go: 'data:audio/wav;base64,' + wav(800, 0.25, 0.3),
   silent: wav(440, 0.2, 0), broken: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAA', not_a_string: 42,
   vo_triple: MP3.tone, mus_match: MP3.noise,
@@ -530,7 +530,7 @@ async function pack(browser, srv) {
   await page.waitForFunction(() => { const s = window.__audio.Sound.lab.state(); return s.baked && !s.decoding && s.bank.mus_menu; }, null, { timeout: 30000 });
   await sleep(300);
   const st = await rig.state(), peaks = await page.evaluate(() => window.__audioLab.bankPeaks());
-  const takes = ['hit', 'custom_ding', 'mus_menu', 'vo_first', 'vo_double', 'vo_win', 'vo_zone_ours', 'vo_drop', 'vo_wave_clear', 'vo_go', 'vo_triple', 'mus_match'];
+  const takes = ['hit', 'custom_ding', 'mus_menu', 'vo_first', 'vo_double', 'vo_win', 'vo_new_best', 'vo_zone_ours', 'vo_drop', 'vo_wave_clear', 'vo_go', 'vo_triple', 'mus_match'];
   check('every valid take is decoded from base64 (atob + decodeAudioData) into the bank', takes.every((id) => st.bank[id] && st.bank[id].rec), takes.filter((id) => !st.bank[id] || !st.bank[id].rec));
   check('a take already in window.PT_AUDIO before the unlock is used as well', st.bank.early_take && st.bank.early_take.rec, st.bank.early_take);
   check('a silent take, undecodable bytes and a non-string are skipped without an error', !st.bank.silent && !st.bank.broken && !st.bank.not_a_string && rig.errors.length === 0, rig.errors);
@@ -605,10 +605,14 @@ async function pack(browser, srv) {
   await ending;
   check('match end: the horn leads, the verdict line lands with the fanfare 0.45 s later', same((await spoken()).slice(-1), ['win']) && heard >= 400 && heard < 800 && (await rig.by()).win === 1, [heard, await spoken()]);
   note('match end', `"win" line started ${heard} ms after the result`);
+  await rig.run(3.0);
+  const losses = (await rig.by()).lose || 0, wins = (await rig.by()).win || 0;
+  await page.evaluate(() => { const { bus } = window.__audio; bus.emit('result', { result: { mode: 'horde', reason: 'wiped', winner: {}, waves: 6 } }); bus.emit('say', { line: 'new_best', text: 'New personal best!' }); }); await rig.run(1.6);
+  check('a wiped-out run that set a record ends on the fanfare and the record, not on the sound of a defeat', same((await spoken()).slice(-1), ['new_best']) && ((await rig.by()).lose || 0) === losses && (await rig.by()).win === wins + 1, [await spoken(), await rig.by()]);
   await rig.run(1.0);
   await page.evaluate(() => { const { G, bus } = window.__audio; G.cfg.voice = 0; bus.emit('cfg', { key: 'voice', value: 0 }); window.__audio.Sound.say('double'); }); await rig.run(0.4);
   await page.evaluate(() => { const { G, bus } = window.__audio; G.cfg.voice = 1; bus.emit('cfg', { key: 'voice', value: 1 }); });
-  check('voice volume 0: the announcer stays silent', same((await spoken()).slice(-1), ['win']) && (await rig.state()).queue.length === 0, await spoken());
+  check('voice volume 0: the announcer stays silent', same((await spoken()).slice(-1), ['new_best']) && (await rig.state()).queue.length === 0, await spoken());
   await rig.run(1.6);
   await page.evaluate(() => { const { G, setPhase } = window.__audio; G.phase = 'lobby'; G.clock.countdown = 3.99; setPhase('countdown'); }); await rig.run(4.1, { countdown: 3.99 });
   await page.evaluate(() => window.__audio.setPhase('play')); await rig.run(0.4);
@@ -674,6 +678,9 @@ async function sfx(browser, srv) {
   is('a round past my head: it whizzes and cracks', await emit('shot', theirs('forge', 10, { o: [10, 1.6, -0.5], d: [-1, 0, 0] })), { shot_forge: 1, tail_mid: 1, whiz: 1, snap: 1 });
   is('a slow one only whizzes', await emit('shot', theirs('spark', 10, { o: [10, 1.6, -0.5], d: [-1, 0, 0] })), { shot_spark: 1, tail_light: 1, whiz: 1 });
   is('a bot goes down: gear and weapon on the ground', await emit('kill', { by: 'x', to: 'b1', src: 'pulse', mine: false, me: false }), { fall: 1 });
+  is('a grenade by hand: the pin, then the lever and the throw as the arm lets go; the host\'s word a moment later adds only the bounces',
+    [await emit('prime', { op: 'pin', g: 'nade', mine: true }, 0.4), await emit('prime', { op: 'lever', g: 'nade', mine: true }, 0.05), await emit('prime', { op: 'throw', g: 'nade', mine: true }, 0.1),
+      await emit('gadget', { by: 'me', g: 'nade', from: [0, 1.5, 0], to: [4, 0, -4], dur: 0.6, mine: true }, 1.3)], [{ pin: 1 }, { lever: 1 }, { throw: 1 }, { bounce: 3 }]);
   is('a grenade: thrown, it lands and skips', await emit('gadget', { by: 'me', g: 'nade', from: [0, 1.5, 0], to: [4, 0, -4], dur: 0.6, mine: true }, 1.3), { throw: 1, bounce: 3 });
   const near = await rig.delta(() => window.__audio.bus.emit('boom', { p: [1.5, 0, 1], r: 4, kind: 'nade', by: 'b1' }), null, 0.2), rings = (await st()).ring; await rig.run(2); const still = (await st()).ring;
   check('a blast two metres away leaves the ears ringing for a moment, then it is over', near.boom === 1 && rings && !still, [near, rings, still]);

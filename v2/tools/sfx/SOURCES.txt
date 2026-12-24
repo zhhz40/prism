@@ -18,13 +18,13 @@ Everything else: https://opengameart.org/content/<id>, all CC0
   metal-impact-sounds                  BMacZero               cases, plates, thuds
   100-cc0-sfx                          rubberduck             slams, thuds
   100-cc0-sfx-2                        rubberduck             stones, wood
-  100-cc0-metal-and-wood-sfx           rubberduck             knocks, plates
+  100-cc0-metal-and-wood-sfx           rubberduck             knocks, plates, keys and springs (grenade pin, lever)
   75-cc0-breaking-falling-hit-sfx      rubberduck             falls, breaks
   25-cc0-bang-firework-sfx             rubberduck             thumps
   202-more-sound-effects               OwlishMedia            cloth, velcro
   87-clickety-clips                    OwlishMedia            interface clicks
   zippo-click-sound                    dawith / qubodup       interface click
-  small-metal-clasp-open-close-switching  sinny               clasps, belt
+  small-metal-clasp-open-close-switching  sinny               clasps, belt, grenade pin and lever
   coin-drop                            Vinrax                 cash, cases
   fantozzis-footsteps-grasssand-stone  Fantozzi / qubodup     boots on stone
   metal-footsteps-on-concrete          Thimras                boots on stone

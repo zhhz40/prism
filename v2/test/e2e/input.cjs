@@ -402,10 +402,10 @@ async function touchSuite(r, label) {
   for (const act of ['reload', 'slot:1', 'g:rocket', 'ads', 'board']) { const p = await r.at(`[data-act="${act}"]`); await r.down(4, p.x, p.y); seen.push(await r.now()); await r.up(4); }
   await r.lift(); await r.tap(4, pz.x, pz.y); seen.push(...await r.tick(2)); await r.tap(4, pz.x, pz.y); seen.push(...await r.tick(2));
   const FIELDS = { mx: 'number', mz: 'number', lookX: 'number', lookY: 'number', aimX: 'number', fire: 'boolean', ads: 'boolean', reload: 'boolean', swap: 'boolean', pause: 'boolean', board: 'boolean', zoom: 'boolean', inspect: 'boolean', touch: 'boolean', locked: 'boolean' };
-  check('G.input holds exactly the seventeen fields of SPEC 4.5 and 14.4', (await r.eval(() => Object.keys(window.__pt.G.input).sort().join())) === Object.keys(FIELDS).concat('gadget', 'slot').sort().join());
-  check('every frame publishes strict types (numbers, booleans, gadget id or null)', seen.length === 11 && seen.every((x) => Object.keys(FIELDS).every((k) => typeof x[k] === FIELDS[k] && (FIELDS[k] !== 'number' || Number.isFinite(x[k]))) && (x.gadget === null || GADGETS.includes(x.gadget)) && [null, 0, 1, 2].includes(x.slot)), seen);
+  check('G.input holds exactly the eighteen fields of SPEC 4.5 and 14.4 and of the throw', (await r.eval(() => Object.keys(window.__pt.G.input).sort().join())) === Object.keys(FIELDS).concat('gadget', 'gadgetHold', 'slot').sort().join());
+  check('every frame publishes strict types (numbers, booleans, gadget id or null)', seen.length === 11 && seen.every((x) => Object.keys(FIELDS).every((k) => typeof x[k] === FIELDS[k] && (FIELDS[k] !== 'number' || Number.isFinite(x[k]))) && (x.gadget === null || GADGETS.includes(x.gadget)) && (x.gadgetHold === null || GADGETS.includes(x.gadgetHold)) && [null, 0, 1, 2].includes(x.slot)), seen);
   check('mx / mz never leave [-1, 1]', seen.every((x) => Math.hypot(x.mx, x.mz) <= 1 + 1e-9));
-  check('that sequence exercised every field a thumb can set (never the look, never walking)', ['fire', 'ads', 'reload', 'slot', 'pause', 'board', 'gadget'].every((k) => seen.some((x) => x[k])) && seen.every((x) => x.mx === 0 && x.mz === 0 && x.lookX === 0 && x.lookY === 0), seen);
+  check('that sequence exercised every field a thumb can set (never the look, never walking)', ['fire', 'ads', 'reload', 'slot', 'pause', 'board', 'gadget', 'gadgetHold'].every((k) => seen.some((x) => x[k])) && seen.every((x) => x.mx === 0 && x.mz === 0 && x.lookX === 0 && x.lookY === 0), seen);
   const stray = await r.eval(() => ({ writes: window.__writes, keys: Object.keys(window.__pt.G).sort().join(), was: window.__demo.gKeys }));
   check('Input writes G.input and no other part of G', stray.writes.length === 0 && stray.keys === stray.was && stray.was.includes('input'), stray);
 }
@@ -429,6 +429,11 @@ async function simpleSuite(r) {
   const tapAct = async (act) => { const p = await r.at(`[data-act="${act}"]`); await r.down(1, p.x, p.y); const f = await r.tick(2); await r.up(1); return f.map((x) => x.gadget); };
   let f = await tapAct('g:nade');
   check('the grenade button throws, for exactly one frame', f[0] === 'nade' && f[1] === null, f);
+  { const p = await r.at('[data-act="g:nade"]'), h = async () => (await r.tick(1))[0].gadgetHold, seen = [];
+    await r.down(1, p.x, p.y); seen.push(await h(), await h()); await r.move(1, p.x + 6, p.y - 6); seen.push(await h()); await r.up(1); seen.push(await h());
+    check('it is held for as long as the thumb is on it, a small slip included', seen.join() === 'nade,nade,nade,', seen);
+    await r.down(1, p.x, p.y); const on = await h(); await r.move(1, p.x + 120, p.y - 40); const slid = await h(); await r.up(1);
+    check('a thumb that slides well off the button lets go', on === 'nade' && slid === null, [on, slid]); }
   for (const id of ['shield', 'flash', 'rocket', 'turret', 'strike']) { f = await tapAct('g:' + id); check(`${id} stays with the pro controls`, f[0] === null && f[1] === null, f); }
   for (const code of ['KeyG', 'Digit6', 'Numpad6']) { await kb.press(code); f = (await r.tick(2)).map((x) => x.gadget); check(`${code} throws the grenade`, f[0] === 'nade' && f[1] === null, f); }
   await kb.press('Digit4'); f = (await r.tick(2)).map((x) => x.gadget);

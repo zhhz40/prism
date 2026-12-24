@@ -10,6 +10,7 @@ import * as U from '../core/util.js';
 import { bus } from '../core/bus.js';
 import { G, resetSelf, resetMatch, isFoe, setPhase, gunOf, unplaced } from '../core/state.js';
 import { commit, DEFAULT_CFG } from '../core/store.js';
+import { BY_HAND, M_PIN, M_LEVER, M_AWAY, M_OVER, beginPrime, stepPrime, endPrime } from '../core/throwing.js';
 import { ITEMS, MAX_ARMED, MAX_COUNT, CHANCE_COST, owns, markOf, stock, takeBoosts, applyMatch, payChance, tally, matchXp as econXp } from '../core/economy.js';
 
 const { DEG, clamp, lerp } = U;
@@ -219,6 +220,7 @@ function resetGun() {
     windAt: 0, heavyAt: -9, adsWas: null,   // when a heavy swing lands (0 = none on its way), when one was asked for; Scope as it was last frame (null = not known)
     step: 1, mag: 0,              // scope step asked for while Scope is held, and the magnification on its way there (0 = start at the step)
     pendUp: 0, pendSide: 0, keepUp: 0, keepSide: 0, turnUp: 0, turnSide: 0, slow: 1,
+    nextUp: null, thrownAt: -9,   // the weapon asked for while a grenade was on its way out of the hand (-1 = the last one); when a hand last threw one
     ready: {},                    // blaster id -> when its own gap since its last shot is over (a swap does not reset it)
   });
 }
@@ -312,6 +314,62 @@ function place(x, z, yaw) {
 }
 
 /** Nothing is aimed: the scope is down and the picture is as wide as it gets, at once. */
+// ---------------------------------------------------------------------------------------------------------------
+// The throw by hand (core/throwing.js): the button pressed takes the blaster down and the grenade up, the button let go
+// throws it. It is used (and paid for) the moment it leaves the hand, so whatever comes between costs nothing.
+// ---------------------------------------------------------------------------------------------------------------
+
+/** What is in my hand. Bus `prime` {op, g, mine}: start, pin (the ring is off), lever (it springs), throw (it is away), then
+ *  over (the blaster comes up), or cancel (put away, nothing thrown). */
+const sayPrime = (op, g) => bus.emit('prime', { op, g, mine: true });
+/** The blaster comes up with its own draw. */
+function raise(s, now) {
+  const w = gunOf(s);
+  s.drawDur = w.draw; s.drawUntil = now + w.draw; s.nextFire = Math.max(s.drawUntil, L.ready[w.id] || 0);
+}
+/** Hands off the grenade: nothing is thrown, nothing is spent. */
+function dropPrime(s) {
+  const p = s.prime, g = p.g;
+  if (!p.on) return;
+  const out = p.out;
+  endPrime(p); L.nextUp = null;
+  if (s.alive) raise(s, G.now);
+  sayPrime(out ? 'over' : 'cancel', g);
+}
+/** Is there energy for it? If not, the player is told. */
+function affords(g, s) {
+  if (s.energy >= g.cost) return true;                               // the simple screen's grenade: the HUD says none is ready (SPEC 13.14)
+  if (g.id === SIMPLE_GADGET && !(G.cfg && G.cfg.controls === 'pro')) bus.emit('need', { g: g.id }); else note(g.name + ' needs ' + g.cost + ' energy.');
+  return false;
+}
+function startPrime(id, now) {
+  const s = G.self, p = s.prime;
+  if (!canAct() || (p.on && !p.out) || !affords(GADGETS[id], s)) return false;
+  beginPrime(p, id, now);
+  hipFire(s);
+  s.reloadUntil = 0; s.reloadDur = 0;                              // a reload that is running stops, as a swap stops it
+  L.bloom = 0; L.spray = 0; L.steady = false; L.burst = 0; L.windAt = 0; L.heavyAt = -9; L.pressAt = -9; L.nextUp = null;
+  sayPrime('start', id);
+  return true;
+}
+function stepThrow(now, s, inp) {
+  const p = s.prime, g = p.g;
+  if (!p.on) return;
+  if (!canAct()) return dropPrime(s);
+  const m = stepPrime(p, now, inp.gadgetHold === g);
+  if (m & M_PIN) { sayPrime('pin', g); rumble(10); }
+  if (m & M_LEVER) sayPrime('lever', g);
+  if (m & M_AWAY) {
+    const next = L.nextUp;
+    if (Client.useGadget(g)) L.thrownAt = now;
+    sayPrime('throw', g); rumble(25);
+    L.nextUp = null;
+    if (next !== null) Client.swap(next < 0 ? undefined : next);
+  }
+  if (m & M_OVER) { raise(s, now); sayPrime('over', g); }
+}
+const FROM = [0, 0, 0];
+
 function hipFire(s) { s.ads = 0; s.adsOn = false; s.zoomLv = 0; s.zoom = 1; L.step = 1; L.mag = 0; }
 
 function revive() {
@@ -319,7 +377,7 @@ function revive() {
   s.alive = true; s.hp = RULES.hp; s.respawnAt = 0; s.killedBy = null; s.guard = true; s.blindUntil = 0; L.lowSaid = false;
   for (const id of s.slots) s.ammo[id] = myGun(id).mag;
   s.reloadUntil = 0; s.reloadDur = 0; s.nextFire = 0; s.drawUntil = 0; s.drawDur = 0; s.kickPitch = 0; s.kickYaw = 0;
-  hipFire(s);
+  hipFire(s); endPrime(s.prime);
   L.healAt = -9;
   resetGun();
 }
@@ -333,6 +391,7 @@ function die(now, byName) {
   if (livesOf(G.set)) { s.lives = Math.max(0, s.lives - 1); s.respawnAt = s.lives > 0 ? now + RULES.respawn : 0; }
   else s.respawnAt = now + RULES.respawn;
   L.pressAt = -9; L.healAt = -9; L.burst = 0; L.windAt = 0;
+  dropPrime(s);
   rumble(220);
 }
 
@@ -667,7 +726,7 @@ function pullTrigger(now, held) {
   if (held && !L.held) L.pressAt = now;
   if (!held) L.steady = false;
   L.held = held;
-  if (!canAct()) { L.pressAt = -9; return false; }
+  if (!canAct() || s.prime.on) { L.pressAt = -9; return false; }     // with a grenade in hand Fire does nothing
   const w = gunOf(s), pressed = now - L.pressAt <= FIRE_BUFFER;
   if (w.melee) return pressed || held ? swing(now, s, w, false) : false;
   if (!pressed && !(w.auto && held)) return false;
@@ -695,7 +754,7 @@ function runBurst(now) {
 /** Aiming (SPEC 14.6): how far Scope is up (s.ads), its step and what the picture is magnified by. A bolt-action drops the
  *  scope while the bolt is worked and raises it again, at the step it was on, in time for the next shot. */
 function scope(dt, now, s, w, inp) {
-  const rise = w.scope ? ADS_TIME * 1.25 : ADS_TIME, want = !!inp.ads && s.alive && !w.melee;
+  const rise = w.scope ? ADS_TIME * 1.25 : ADS_TIME, want = !!inp.ads && s.alive && !w.melee && !s.prime.on;
   if (!want) L.step = 1; else if (inp.zoom && w.zooms) L.step = L.step === 2 ? 1 : 2;
   const bolt = boltAction(w) && now > s.lastShot + BOLT_SEE && now < (L.ready[w.id] || 0) - rise;
   s.adsOn = want && !s.reloadUntil && now >= s.drawUntil && !bolt;
@@ -712,7 +771,7 @@ function scope(dt, now, s, w, inp) {
 function blade(now, s, inp) {
   const w = gunOf(s), on = !!inp.ads, was = L.adsWas;
   L.adsWas = on;
-  if (!w.melee) return;
+  if (!w.melee || s.prime.on) return;
   if (L.windAt && now >= L.windAt) { if (canAct()) landSwing(s, w, true, reachFor(w)); else L.windAt = 0; }
   if (was !== null && on !== was && (on || (inp.touch && (G.cfg || DEFAULT_CFG).scopeTap)) && canAct()) L.heavyAt = now;
   if (now - L.heavyAt <= FIRE_BUFFER && canAct() && swing(now, s, w, true)) L.heavyAt = -9;
@@ -732,12 +791,13 @@ function simulate(dt, now) {
   probe(now);
   if (inp.slot === 0 || inp.slot === 1 || inp.slot === 2) Client.swap(inp.slot); else if (inp.swap) Client.swap();
   if (inp.reload) Client.reload();
-  if (inp.gadget) Client.useGadget(inp.gadget);
+  if (inp.gadget) { if (own(BY_HAND, inp.gadget)) startPrime(inp.gadget, now); else if (!s.prime.on || s.prime.out) Client.useGadget(inp.gadget); }
+  stepThrow(now, s, inp);
   blade(now, s, inp);
   runBurst(now);
   pullTrigger(now, !!inp.fire);
   w = gunOf(s);
-  if (!w.melee && canAct() && s.ammo[w.id] <= 0 && now - s.lastShot > 0.25) startReload(now);
+  if (!w.melee && canAct() && !s.prime.on && s.ammo[w.id] <= 0 && now - s.lastShot > 0.25) startReload(now);
 }
 
 /** Paused: hands off. Nothing moves, and a trigger held through the menu does not fire the moment play resumes. */
@@ -746,6 +806,7 @@ function idle() {
   s.vx = 0; s.vz = 0; s.speed = 0; s.adsOn = false;
   L.adsWas = null;                                                 // Scope held through the menu is no heavy swing either
   L.held = false; L.steady = false; L.pressAt = -9; L.cold = true;
+  dropPrime(s);
 }
 
 /** A paused practice match stands still: push every running timer along so nothing expires meanwhile. */
@@ -1203,7 +1264,13 @@ function onSwing(e) {
 function onGadget(e) {
   if (!own(GADGETS, e.g)) return;
   const at = (a) => (vec3(a) ? a : null), n = (v) => (Number.isFinite(v) ? v : null);     // each gadget fills in its own fields
-  bus.emit('gadget', { by: e.by, g: e.g, from: at(e.from), to: at(e.to), dur: n(e.dur), d: at(e.d), speed: n(e.speed), maxT: n(e.maxT), mine: e.by === G.meId });
+  let from = at(e.from);
+  if (e.by === G.meId && BY_HAND[e.g] && G.now - L.thrownAt < 2) {      // it flies from the hand that is seen throwing it
+    const vm = ctx && ctx.mods && ctx.mods.Viewmodel;
+    if (vm && vm.thrownFrom && vm.thrownFrom(FROM)) from = FROM.slice();
+    L.thrownAt = -9;
+  }
+  bus.emit('gadget', { by: e.by, g: e.g, from, to: at(e.to), dur: n(e.dur), d: at(e.d), speed: n(e.speed), maxT: n(e.maxT), mine: e.by === G.meId });
   // SPEC 13.17: my own grenade or flash is called as it leaves my hand; a grenade that is not mine or a friend's and
   // will land on me is shouted (the HUD shows it too). Real world, the thrower a person and we are not both placed
   // (13.14): the host counts it on me only when it lands on my own spot, so only then is anyone told to move.
@@ -1364,13 +1431,17 @@ function settle(result, key, live) {
   const outcome = matchOutcome(result, G.meId, row ? row.team : myTeam()), prof = G.profile;
   const clean = { ...result, board, bosses: count(result.bosses, MAX_COUNT) };       // my copy: the host's message stays as it came
   if (Number.isFinite(result.secs)) clean.secs = Math.max(0, Math.floor(result.secs)); else delete clean.secs;   // not said = full length
-  let pay = null, xp = { gained: 0, before: prof ? num(prof.xp) : 0, after: prof ? num(prof.xp) : 0 };
+  let pay = null, best = null, xp = { gained: 0, before: prof ? num(prof.xp) : 0, after: prof ? num(prof.xp) : 0 };
   if (prof && row && !(key && prof.paidFor === key)) {
     const st = prof.stats || (prof.stats = {});
     const add = (key, n) => { st[key] = num(st[key]) + num(n); };
     add('matches', 1); add('wins', outcome === 'win' ? 1 : 0); add('tags', row.k); add('downs', row.d); add('assists', row.a);
     add('heads', row.heads); add('shots', row.shots); add('hits', row.hits); add('waves', tally(clean, row).waves);
     st.bestStreak = Math.max(num(st.bestStreak), num(row.best));
+    if (clean.mode === 'horde') {                                  // the most waves cleared in one run (SPEC 13.23)
+      const waves = tally(clean, row).waves, before = num(st.bestWave);
+      st.bestWave = Math.max(before, waves); best = { waves: st.bestWave, before, fresh: before > 0 && waves > before };
+    }
     // XP (doubled by the Double XP boost), cash, level rewards and daily tasks, all in one place: core/economy.js
     pay = applyMatch(prof, { xp: matchXp(clean, row, outcome), result: clean, row, outcome, humans: board.filter((r) => !r.bot).length,
       used: live ? G.self.boosts.slice() : [], now: wall() });
@@ -1379,7 +1450,7 @@ function settle(result, key, live) {
     commit(G, 'match');
   }
   const levelBefore = levelForXp(xp.before), levelAfter = levelForXp(xp.after);
-  G.result = { ...clean, outcome, xp: { gained: xp.gained, before: xp.before, after: xp.after, levelBefore, levelAfter, unlocked: unlockedBy(levelBefore, levelAfter) }, pay };
+  G.result = { ...clean, outcome, xp: { gained: xp.gained, before: xp.before, after: xp.after, levelBefore, levelAfter, unlocked: unlockedBy(levelBefore, levelAfter) }, pay, ...(best ? { best } : {}) };
   if (result.teamScore) G.teamScore = { 1: num(+result.teamScore[1]), 2: num(+result.teamScore[2]) };
   L.sendAt = 0; G.self.healing = false;
   G.endAt = live ? G.now : 0;                                      // the end moment is timed from here (SPEC 13.1)
@@ -1392,7 +1463,9 @@ function settle(result, key, live) {
     if (outcome === 'win' && oneLife(G.set) && L.rIn && G.self.alive) {      // a win worth a word of its own (SPEC 13.17)
       if (L.rLast) say('clutch'); else if (!L.rHurt && L.rFaced) say('flawless');
     }
-    say(outcome);
+    const record = !!best && best.fresh;
+    if (record) say('new_best');
+    if (!record || outcome === 'win') say(outcome);                // a run that beat the best is no defeat
   }
 }
 
@@ -1457,7 +1530,7 @@ export const Client = {
     L.rng = U.makeRng(seed != null && seed !== '' ? Number(seed) || 1 : G.test ? 20260 : (Date.now() ^ (Math.random() * 0x7fffffff)) >>> 0);
     L.said = {}; L.slots = null; L.mk = null; L.mark = 0;
     Arena = (c && c.Arena) || RealArena;
-    if (!hooked) { hooked = true; bus.on('econ', onEcon); bus.on('phase', ({ to }) => { if (to === 'home') endTry(); }); }
+    if (!hooked) { hooked = true; bus.on('econ', onEcon); bus.on('phase', ({ to }) => { if (to === 'home') endTry(); }); bus.on('away', () => { if (G.self && !G.self.prime.out) dropPrime(G.self); }); }
     resetRound();
   },
 
@@ -1482,6 +1555,7 @@ export const Client = {
   update(dt, now) {
     const s = G.self, live = inMatch();
     if (!s) return;
+    if (!live) dropPrime(s);
     if (live) {
       if (L.list.length !== G.players.size) relist();
       const held = G.paused && G.role === 'solo';                  // a paused practice match: the host stands still too
@@ -1513,19 +1587,24 @@ export const Client = {
     return pullTrigger(G.now, L.held);
   },
 
-  reload() { return canAct() && startReload(G.now); },
+  reload() { return canAct() && !G.self.prime.on && startReload(G.now); },
 
   /** Draw something else (SPEC 14.3). to: 0 | 1 = the blaster in that slot, 2 = the blade, left out = what I had before.
    *  False when nothing changes. It can fire after its draw time, and never before the gap it still owes since its own
-   *  last shot (the host holds it to that). A shot in the middle of a draw, a reload or a burst does not happen. */
+   *  last shot (the host holds it to that). A shot in the middle of a draw, a reload or a burst does not happen. With a
+   *  grenade in hand it is put away first; one the arm is already throwing leaves first, and then the weapon comes up. */
   swap(to) {
     const s = G.self, now = G.now;
     if (!s || !s.alive || G.paused || !inMatch()) return false;
+    if (s.prime.on && s.prime.go >= 0 && !s.prime.out) { L.nextUp = to === 0 || to === 1 || to === 2 ? to : -1; return true; }
     const from = s.weapon, place = to === 0 || to === 1 ? s.slots[to] : to === 2 ? s.blade : undefined;
     if (to !== undefined && to !== null && !place) return false;
     if (!place && now < L.swapAt + SWAP_LOCK) return false;
     const has = (id) => id === s.blade || s.slots.includes(id), next = place || (has(s.lastGun) && s.lastGun !== from ? s.lastGun : s.slots[s.slots[0] === from ? 1 : 0]);
-    if (!own(WEAPONS, next) || next === from) return false;
+    if (!own(WEAPONS, next)) return false;
+    const busy = s.prime.on;
+    dropPrime(s);
+    if (next === from) return busy;
     const w = myGun(next);
     s.lastGun = from; s.weapon = next; s.reloadUntil = 0; s.reloadDur = 0; s.drawDur = w.draw; s.drawUntil = now + w.draw;
     s.nextFire = Math.max(s.drawUntil, L.ready[next] || 0);
@@ -1553,15 +1632,12 @@ export const Client = {
     } catch (e) { endTry(); return false; }
   },
 
+  /** Use a piece of gear this instant. A grenade asked for by its button comes here when it leaves the hand (stepThrow). */
   useGadget(id) {
     const g = own(GADGETS, id), s = G.self, now = G.now;
-    if (!g || !canAct() || now - L.gadgetAt < 0.4) return false;
-    if (s.energy < g.cost) {                                            // the simple screen's grenade: the HUD says none is ready (SPEC 13.14)
-      if (g.id === SIMPLE_GADGET && !(G.cfg && G.cfg.controls === 'pro')) bus.emit('need', { g: g.id }); else note(g.name + ' needs ' + g.cost + ' energy.');
-      return false;
-    }
+    if (!g || !canAct() || now - L.gadgetAt < 0.4 || !affords(g, s)) return false;
     const spot = g.aim === 'spot' ? gadgetSpot(g, s) : s;
-    L.gadgetAt = now; L.energyHold = now + 0.5; s.energy -= g.cost;     // the host confirms; snapshots older than the spend are ignored
+    L.thrownAt = -9; L.gadgetAt = now; L.energyHold = now + 0.5; s.energy -= g.cost;     // the host confirms; snapshots older than the spend are ignored
     send({ t: 'use', g: g.id, x: r2(spot.x), z: r2(spot.z), yaw: r1(s.yaw), pitch: r1(s.pitch) });
     return true;
   },

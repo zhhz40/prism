@@ -3,6 +3,7 @@
 import { BLADE, RULES, DEFAULT_SLOTS, WEAPONS, gunAt } from './const.js';
 import { markOf } from './economy.js';
 import { bus } from './bus.js';
+import { newPrime } from './throwing.js';
 import { located } from './util.js';
 
 export const G = {
@@ -24,7 +25,7 @@ export const G = {
   teamScore: { 1: 0, 2: 0 },
   lobby: { players: [], canStart: false, why: '' },
   result: null,
-  input: { mx: 0, mz: 0, lookX: 0, lookY: 0, aimX: 0, fire: false, ads: false, reload: false, swap: false, slot: null, zoom: false, inspect: false, gadget: null, board: false, pause: false, touch: false, locked: false },
+  input: { mx: 0, mz: 0, lookX: 0, lookY: 0, aimX: 0, fire: false, ads: false, reload: false, swap: false, slot: null, zoom: false, inspect: false, gadget: null, gadgetHold: null, board: false, pause: false, touch: false, locked: false },
   // The phone as a window (written by Sensors). yaw/pitch/roll: degrees, the pose of the camera picture ON SCREEN
   // (lag seconds old, so holograms stay glued to the video). heading: yaw when a compass vouches for it, else null.
   // camAspect: width / height of the camera picture as the player sees it. vision: 'off' | 'loading' | 'on' | 'failed'
@@ -64,6 +65,7 @@ export function resetSelf(slots, marks) {
     sprayX: 0, sprayY: 0,                       // where the phone aims: how far off the dot the next shot of a held trigger goes (degrees right / up)
     ads: 0, adsOn: false, spread: WEAPONS[s[0]].spreadHip, kickPitch: 0, kickYaw: 0,
     energy: RULES.energyStart, blindUntil: 0,
+    prime: newPrime(),                          // the grenade in my hand, from the press until the empty hand is gone (core/throwing.js)
     lastDamageAt: -9, lastDamageYaw: 0, killedBy: null, lives: 0,
     aim: { ok: false, x: 0, z: 0, dist: 0 },   // ground point under the crosshair (for gadgets)
     target: null,                               // {id, dist, zone} foe under the crosshair, or null

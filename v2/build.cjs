@@ -12,8 +12,8 @@ const fontCss = () => '/* Prism UI and Prism Title are subsets of Archivo, (c) T
 // beside the page: music and voices, recorded effects, menu stage, the opponents, the pictures of the weapons for the shop, the training range (3 MB). What
 // is in KEEP is stored with the installed app at once; the rest, and every packed weapon, when it was first used (app/sw.js).
 const PACKS = ['audio-pack.js', 'sfx-pack.js', 'stage-pack.js', 'trooper-pack.js', 'pics-pack.js', 'range-pack.js'], KEEP = new Set(['audio-pack.js', 'sfx-pack.js', 'stage-pack.js', 'trooper-pack.js', 'pics-pack.js']);
-/** What a new player carries: stored at once too, so the first match works without a network. */
-const starters = () => { const s = fs.readFileSync(path.join(ROOT, 'src/core/const.js'), 'utf8'), ids = [...(/DEFAULT_SLOTS = \[([^\]]*)\]/.exec(s) || ['', ''])[1].matchAll(/\w+/g)].map((m) => m[0]); return ['hands', ...ids, (/BLADE = '(\w+)'/.exec(s) || [])[1]].map((id) => 'gun-' + id + '.js'); };
+/** What a new player carries, the grenade in the hand included: stored at once too, so the first match works without a network. */
+const starters = () => { const s = fs.readFileSync(path.join(ROOT, 'src/core/const.js'), 'utf8'), ids = [...(/DEFAULT_SLOTS = \[([^\]]*)\]/.exec(s) || ['', ''])[1].matchAll(/\w+/g)].map((m) => m[0]); return ['hands', 'nade', ...ids, (/BLADE = '(\w+)'/.exec(s) || [])[1]].map((id) => 'gun-' + id + '.js'); };
 const copyPack = (dir, f) => { const from = path.join(ROOT, 'assets', f); if (fs.existsSync(from)) fs.copyFileSync(from, path.join(dir, f)); };
 
 async function buildPage(entry, outFile) {

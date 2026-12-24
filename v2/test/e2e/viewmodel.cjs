@@ -1,5 +1,5 @@
 // E2E for src/render/viewmodel.js (SPEC 13.19): the blaster held in two gloved hands.
-//   node test/e2e/viewmodel.cjs [--only stage,held,scope,fire,reload,switch,moves,picture,light,cost,game]
+//   node test/e2e/viewmodel.cjs [--only stage,held,scope,fire,reload,switch,moves,picture,light,cost,game,throw]
 // Part one drives demo/viewmodel-engine.demo.js (the real Engine and Viewmodel on a manual clock, fake G state and bus
 // events) and measures what is drawn: where the blaster and both hands sit, how it trails a turn, where the sight
 // lands, what a shot and a reload do, how it takes the room's light, and what it costs.
@@ -450,12 +450,59 @@ async function gamePart(browser, srv) {
   await p.ctx.close();
 }
 
+/** The built game again: a grenade thrown with the button under a thumb, held, tapped and thought better of. */
+async function throwPart(browser, srv) {
+  if (!fs.existsSync(path.join(ROOT, 'dist', 'index.html'))) { check('throw: dist/index.html is built', false); return; }
+  const p = await newPage(browser, { w: 844, h: 390, touch: true }), page = p.page, dir = path.join(ROOT, 'shots', 'throw'); fs.mkdirSync(dir, { recursive: true });
+  await page.addInitScript(fakePhone, { abs: true, gps: false, hold: 90 });
+  await page.goto(srv.url + '/dist/index.html?test=1&seed=16');
+  await page.waitForFunction(() => window.__pt && window.__pt.ready, null, { timeout: 30000 });
+  await page.evaluate(() => window.__pt.mods.Flow.practice({ mode: 'ffa', world: 'sim', botCount: 1, botLevel: 1, mins: 5 }));
+  await page.waitForFunction(() => window.__pt.G.phase === 'play', null, { timeout: 40000 });
+  await page.waitForFunction(() => { const pr = window.__pt.mods.Viewmodel._dbg.probe(); return pr && pr.hands.made.includes('nade+'); }, null, { timeout: 40000 }).catch(() => {});
+  await sleep(800);
+  const cdp = await p.ctx.newCDPSession(page), spot = await page.evaluate(() => { const r = document.querySelector('[data-act="g:nade"]').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+  const down = () => cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: spot.x, y: spot.y, id: 1 }] }), up = () => cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  const now = () => page.evaluate(() => { const pt = window.__pt, s = pt.G.self, pr = pt.mods.Viewmodel._dbg.probe(); return { t: pt.G.now, on: s.prime.on, out: s.prime.out, energy: s.energy, w: s.weapon, stow: pr.stow, visible: pr.visible, hands: pr.hands, kind: pr.move.kind, ammo: s.ammo[s.weapon], alive: s.alive }; });
+  const ready = () => page.evaluate(() => { const pt = window.__pt, G = pt.G; pt.mods.Bots.tick = () => {}; const me = [...pt.mods.Host.H.players.values()].find((q) => !q.bot); me.hp = 100; me.energy = G.self.energy = 9; window.__seen = []; window.__ops = [];
+    if (!window.__heard) { window.__heard = true; pt.bus.on('gadget', (e) => { if (!e.mine) return; const c = pt.mods.Engine.R ? pt.mods.Engine.R.camera : pt.ctx && pt.ctx.R && pt.ctx.R.camera; let at = null; if (c && e.from) { const v = new window.THREE.Vector3().fromArray(e.from).applyMatrix4(c.matrixWorldInverse); const z = -v.z; v.applyMatrix4(c.projectionMatrix); at = [v.x, v.y, z]; } window.__seen.push({ g: e.g, at, t: G.now, out: G.self.prime.out }); }); pt.bus.on('prime', (e) => window.__ops.push([e.op, +G.now.toFixed(3)])); } });
+  const said = () => page.evaluate(() => ({ seen: window.__seen, ops: window.__ops })), until = (f, ms = 9000) => page.waitForFunction(f, null, { timeout: ms }).catch(() => {});
+  const over = async () => { await until(() => !window.__pt.G.self.prime.on); await until(() => { const s = window.__pt.G.self; return !(s.drawUntil > window.__pt.G.now); }); await sleep(250); return now(); };
+  // held under the thumb
+  await ready(); await down(); await until(() => window.__pt.G.self.prime.on && window.__pt.G.self.prime.t > 1.1);
+  const held = await now(); await page.screenshot({ path: path.join(dir, 'held.png') });
+  await page.evaluate(() => window.__pt.mods.Client.fire()); await sleep(200); const tried = await now();
+  await sleep(700); const later = await now();
+  check('throw: while the button is down the grenade is in the hands, its ring off, and the weapon out of the picture', held.on && held.hands.on && held.hands.real && held.hands.ring && held.hands.body && held.hands.go === -1 && held.stow === 1 && !held.visible, held);
+  check('throw: it is held for as long as the thumb stays; Fire does nothing and nothing is spent', later.on && !later.out && later.hands.on && later.energy >= held.energy && tried.ammo === held.ammo, { held: held.energy, later: later.energy, ammo: [held.ammo, tried.ammo] });
+  await up(); await until(() => window.__seen.length > 0); const thrown = await now(); await page.screenshot({ path: path.join(dir, 'thrown.png') });
+  const s1 = await said(), e1 = await over();
+  check('throw: let go, it leaves the hand in the upper half of the picture near the middle, a metre or more out, once', s1.seen.length === 1 && s1.seen[0].g === 'nade' && s1.seen[0].at && Math.abs(s1.seen[0].at[0]) < 0.4 && s1.seen[0].at[1] > 0 && s1.seen[0].at[1] < 0.5 && s1.seen[0].at[2] > 0.9, s1.seen);
+  check('throw: never two grenades: the hand is empty when the real one flies', !thrown.hands.body, thrown.hands);
+  check('throw: start, pin, lever, throw, over, in that order', s1.ops.map((o) => o[0]).join() === 'start,pin,lever,throw' || (await said()).ops.map((o) => o[0]).join() === 'start,pin,lever,throw,over', (await said()).ops);
+  check('throw: then the weapon is up again, the hands are gone and the energy is spent', e1.visible && e1.stow === 0 && !e1.hands.on && e1.energy < held.energy && e1.w === held.w, e1);
+  // a short tap runs through all of it
+  await sleep(500); await ready(); await down(); await sleep(60); await up(); await until(() => window.__ops.some((o) => o[0] === 'over'), 9000);
+  const s2 = await said(), T = Object.fromEntries(s2.ops);
+  check('throw: a short tap runs through every step without waiting', s2.seen.length === 1 && s2.ops.length === 5 && T.pin - T.start < 0.75 && T.throw - T.start < 1.2 && T.over - T.throw < 0.6, s2.ops); await over();
+  // thought better of it: the weapon button puts it away
+  await sleep(500); await ready(); await down(); await until(() => window.__pt.G.self.prime.on && window.__pt.G.self.prime.t > 0.8); const b = await now(); await page.evaluate(() => window.__pt.mods.Client.swap()); await sleep(80); await up(); const c = await over(), s3 = await said();
+  check('throw: a weapon switch puts it away: the other weapon comes up, nothing is thrown or spent', s3.seen.length === 0 && c.w !== b.w && c.visible && c.stow === 0 && !c.hands.on && c.energy >= b.energy && s3.ops.map((o) => o[0]).join() === 'start,pin,cancel', { ops: s3.ops, c });
+  // tagged out with it in the hand: nothing is left over
+  await ready(); await down(); await until(() => window.__pt.G.self.prime.on && window.__pt.G.self.prime.t > 0.8);
+  await page.evaluate(() => { const pt = window.__pt, H = pt.mods.Host, me = [...H.H.players.values()].find((q) => !q.bot); pt.bus.emit('phase', { from: 'play', to: 'countdown' }); void me; }); await sleep(150); await up(); const d = await over();
+  check('throw: a new round starts with the weapon, whatever was in the hands', d.visible && d.stow === 0, d);
+  check('throw: no page errors', p.errors.length === 0, p.errors);
+  await p.ctx.close();
+}
+
 (async () => {
   const srv = await startServer(0);
   const browser = await chromium.launch({ args: GL });
   try {
-    if (!only || only.some((x) => x !== 'game')) await demoPart(browser, srv);
+    if (!only || only.some((x) => x !== 'game' && x !== 'throw')) await demoPart(browser, srv);
     if (want('game')) await gamePart(browser, srv);
+    if (want('throw')) await throwPart(browser, srv);
   } catch (err) { check('suite ran to the end', false, String(err && err.stack || err).slice(0, 600)); }
   await browser.close(); await srv.close();
   const bad = results.filter((r) => !r.ok);

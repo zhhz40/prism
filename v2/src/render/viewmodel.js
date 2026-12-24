@@ -11,6 +11,7 @@ import { BUILDERS, HIP, FEEL } from './guns/index.js';
 import { PACKED, NOW, CARRIED, SHOWN, askPack, packState, packsReady, packAniso, packSide, stepPacks, keepPacks, packsHeld, repaintPacks } from './gunpack.js';
 import { makeCases, caseOf } from './cases.js';
 import { realReady, realDef, realBounds, realSteps, realLook, roomEnv, markLeft, LEFT } from './realgun.js';
+import { initHands, stepHands, stepMake, dropHands, handThrew, handPoint, handLook, handGuns, handGear, handProbe } from './nadehand.js';
 
 export { HIP, FEEL };
 
@@ -121,7 +122,7 @@ export function stylesOf(W, def = {}) {
 /** The aim mark of each kind of sight: which picture, its size as a part of the distance to the sight, how bright at the hip. */
 const AIM = { dot: ['aimdot', 0.040, 0.55], ring: ['aimring', 0.105, 0.35], iron: ['aimdot', 0.032, 0.0] };
 
-const aimOf = (w) => (WEAPONS[w].melee ? null : AIM[WEAPONS[w].sight] || null);
+const aimOf = (w) => (!WEAPONS[w] || WEAPONS[w].melee ? null : AIM[WEAPONS[w].sight] || null);
 
 const S = { broken: {}, ctx: null, R: null, G: null, ok: false, tex: {}, skin: null, root: null, rig: null, light: null, trail: null, guns: {}, looks: {}, cur: null, lineup: null, env: undefined, fade: 1, lefty: false, lit: false, warmed: {}, queue: [], frame: 0, previews: {}, room: [1, 1, 1], roomSet: false, flashDiv: 1, rm: null, fill: null, warmRt: null, pics: { jobs: [], done: new Map(), rt: null, cam: null, last: '' }, next: null };
 const spring = () => ({ x: 0, v: 0 });
@@ -130,7 +131,7 @@ const A = {
   rng: null, look: false, calm: false, yaw: 0, pitch: 0, lagX: spring(), lagY: spring(), bobT: 0, bobAmt: 0, strafe: 0, fwd: 0, ads: 0, adsRaw: 0, sway: 0,
   climb: 0, kz: spring(), kp: spring(), kr: spring(), ky: spring(), jx: spring(), jy: spring(), jr: spring(), kw: 28, kzeta: 0.55,
   shotAt: -9, shotW: '', hue: 0, flash: 0, glare: 0, flashRoll: 0, flashSize: 1, flashLong: 1, star: 0, heat: 0, wispAt: 0, boltT: 9, pumpAt: -1, pumpT: 9, pumpX: 0, boltX: 0, strip: 0, spin: 0, spinTo: 0,
-  raise: 0, fresh: true, to: '',
+  raise: 0, fresh: true, to: '', stow: 0,        // stow: how far the blaster is put away for a grenade in the hands
   rl: { on: false, w: '', dur: 1, t: 0, pt: 0, synced: false, w8: 0, g: null, empty: true },
   gd: { on: false, t: 0, dur: 0.5, amp: 1 },
   swing: { on: false, heavy: false, def: null, landed: false, next: 0, last: -9, back: false, held: false, n: 0 },
@@ -243,8 +244,8 @@ const envFor = (real, room) => (!S.R.env ? null : real && (room || S.G.world ===
 function wantReal(w, pri) { if (!PACKED[w] || Viewmodel._dbg.built) return false; if (realReady(w)) return true; askPack(w, pri); return false; }
 const onItsWay = (w) => !!PACKED[w] && !Viewmodel._dbg.built && packState(w) !== 'gone' && packState('hands') !== 'gone';
 function lookFor(w, real) {
-  const key = real ? w + '+' : w, look = S.looks[key] || (S.looks[key] = (real ? realLook.bind(null, w) : gunLook)(S.tex, S.skin, S.roomU, envFor(real, false), S.R.quality > 0));
-  tintLook(look, WEAPONS[w].tint); return look;
+  const key = real ? w + '+' : w, own = !!WEAPONS[w], look = S.looks[key] || (S.looks[key] = (real ? realLook.bind(null, w) : gunLook)(S.tex, own ? S.skin : S.plain, S.roomU, envFor(real, false), S.R.quality > 0));       // a finish is for blasters
+  tintLook(look, own ? WEAPONS[w].tint : 0xffffff); return look;
 }
 /** A pack has arrived while its stand-in is out. A little each frame: the model is put together, then drawn once where
  *  nobody sees it, and takes the stand-in's place at a moment that hides it (not in the middle of a move). */
@@ -289,7 +290,7 @@ function freeGuns() {
   freePacks();
 }
 /** Packs stay for what is carried and for what a menu is showing or about to. */
-function freePacks() { const P = S.pics; keepPacks([...Object.keys(S.guns), ...S.queue, ...P.jobs.map((j) => j.id), ...(P.last ? [P.last] : []), ...(S.next ? [S.next.w] : []), ...Viewmodel._dbg.keep]); }
+function freePacks() { const P = S.pics; keepPacks([...Object.keys(S.guns), ...S.queue, ...P.jobs.map((j) => j.id), ...(P.last ? [P.last] : []), ...(S.next ? [S.next.w] : []), ...handGear(S.G), ...Viewmodel._dbg.keep]); }
 function freeModel(model) { for (const g of Object.keys(model.geo)) model.geo[g].dispose(); }
 /** What is carried, in the order it should be ready; the packs are asked for in the same order. */
 function queueLoadout() {
@@ -339,6 +340,8 @@ function spend(gun, side) {
   for (let c = 0; c < 3; c++) { v[c] = e[c] * vx + e[4 + c] * vy + e[8 + c] * vz + (c === 1 ? 0 : (c ? s.vz : s.vx) || 0); d[c] = -e[8 + c]; }
   S.cases.throw(kind, _t.port, v, d, r, m);
 }
+/** A grenade is in the hands (core/throwing.js). */
+const armed = () => { const s = S.G.self; return !!(s && s.prime && s.prime.on); };
 function startReload(e) {
   const r = A.rl, s = S.G.self;
   r.on = true; r.w = e.w; r.dur = Math.max(0.5, e.dur || WEAPONS[e.w].reload); r.t = 0; r.pt = 0; r.synced = false; r.empty = !(s && s.ammo && (s.ammo[e.w] | 0) > 0); A.hn++;
@@ -350,13 +353,14 @@ function startSwap(e) {
   playDraw(M, S.cur.def.style.draw, (S.G.self && S.G.self.drawDur) || e.draw || WEAPONS[e.w].draw || 0.5, false);
 }
 function startGadget(g) {
+  if (handThrew() || armed()) return;                                // seen leaving the hand: nothing to add
   if (A.rl.on || M.kind === 'down' || M.kind === 'up') return;
   if (M.kind) stopMotion(M);
   const thrown = g === 'nade' || g === 'flash' || g === 'turret';
   A.hn++; A.gd.on = true; A.gd.t = 0; A.gd.dur = thrown ? 0.55 : 0.42; A.gd.amp = thrown ? 1 : 0.55;
 }
 function startInspect() {
-  const s = S.G.self; if (!S.cur || M.kind || A.rl.on || A.gd.on || !s || s.alive === false || (s.ads || 0) > 0.02) return;
+  const s = S.G.self; if (!S.cur || armed() || M.kind || A.rl.on || A.gd.on || !s || s.alive === false || (s.ads || 0) > 0.02) return;
   playInspect(M, S.cur.def.style.inspect);
 }
 /** The blade. A quick swing starts with the event. The heavy one lands some time after the press: it is drawn back from
@@ -377,10 +381,10 @@ function onSwing(e) {
 /** The heavy swing begins to be drawn back the moment Scope is pressed with the blade out. */
 function heldHeavy(now, self) {
   const held = !!(S.G.input && S.G.input.ads), was = A.swing.held; A.swing.held = held;
-  if (held && !was && S.cur.def.swings && now >= A.swing.next && self.alive !== false && !(self.drawUntil > now) && M.kind !== 'up' && !S.G.paused) startSwing(true, true);
+  if (held && !was && S.cur.def.swings && !armed() && now >= A.swing.next && self.alive !== false && !(self.drawUntil > now) && M.kind !== 'up' && !S.G.paused) startSwing(true, true);
 }
 function respawn() {
-  A.look = false; A.rl.on = false; A.gd.on = false; A.heat = 0; A.flash = 0; A.glare = 0; A.climb = 0; A.src = ''; A.fresh = true; A.swing.on = false;
+  A.look = false; A.rl.on = false; A.gd.on = false; A.heat = 0; A.flash = 0; A.glare = 0; A.climb = 0; A.src = ''; A.fresh = true; A.swing.on = false; A.stow = 0; dropHands();
   resetMotion(M);
   for (const s of [A.kz, A.kp, A.kr, A.ky, A.jx, A.jy, A.jr, A.lagX, A.lagY]) { s.x = 0; s.v = 0; }
 }
@@ -455,7 +459,7 @@ function stepRoom(dt) {
   const k = S.roomSet ? 1 - Math.exp(-4 * dt) : 1; S.roomSet = true;
   for (let i = 0; i < 3; i++) { r[i] += (t[i] - r[i]) * k; if (Math.abs(t[i] - r[i]) < 0.002) r[i] = t[i]; }
   const lum = 0.3 * r[0] + 0.6 * r[1] + 0.1 * r[2], own = E && typeof E.lampShare === 'function' ? E.lampShare(lum) : lum;
-  lightLook(S.cur.look, own, own);
+  lightLook(S.cur.look, own, own); const inHand = handLook(); if (inHand) lightLook(inHand, own, own);
   if (S.fill) { S.fill[0].intensity = S.fill[1] * own; S.fill[2].intensity = S.fill[3] * own; }
   return lum / own;
 }
@@ -471,7 +475,7 @@ function warm(every, menu) {
   S.queue.splice(i, 1); S.warmed[w] = true; drawOnce(S.guns[w]);
 }
 function drawOnce(gun) {
-  if (S.cases && !WEAPONS[gun.w].melee) S.cases.ready(caseOf(gun.w, WEAPONS[gun.w]));
+  if (S.cases && WEAPONS[gun.w] && !WEAPONS[gun.w].melee) S.cases.ready(caseOf(gun.w, WEAPONS[gun.w]));
   const r = S.R.renderer; if (!r.setRenderTarget) return;
   if (!S.warmRt) { S.warmRt = new THREE.WebGLRenderTarget(8, 8); S.warmRt.texture.encoding = r.outputEncoding; }
   offstage(gun.group, () => { for (const n of ['flash', 'aim']) if (gun.parts[n]) gun.parts[n].visible = true; const was = r.getRenderTarget(); r.setRenderTarget(S.warmRt); r.render(S.R.viewScene, S.R.viewCam); r.setRenderTarget(was); if (gun.parts.flash) gun.parts.flash.visible = false; });
@@ -550,20 +554,21 @@ function syncScene(dt, now) {
   const skin = (G.profile && G.profile.skin) || 'stock';
   if (skin !== S.skin.id) applySkin(S.skin, SKINS.find((k) => k.id === skin) || SKINS[0]);
   const busy = G.phase === 'play' && !!self && self.alive !== false;
-  if (stepPacks(busy ? 2.5 : 9, R.renderer)) { /* that was this frame's share */ } else if (S.arrived || S.next) swapIn(busy ? 2.5 : 9);
+  if (stepPacks(busy ? 2.5 : 9, R.renderer)) { /* that was this frame's share */ } else if (stepMake(busy ? 2.5 : 9, G, armed(), Viewmodel._dbg.built, R.quality === 0)) { /* so was this */ } else if (S.arrived || S.next) swapIn(busy ? 2.5 : 9);
   if (R.env !== S.env || G.world !== S.envWorld) { S.env = R.env; S.envWorld = G.world; for (const w of Object.keys(S.looks)) envLook(S.looks[w], envFor(S.looks[w].real, false)); }
   if (!((G.phase === 'countdown' || G.phase === 'play' || moment) && self)) {
-    S.root.visible = false; A.raise = 0; A.fresh = true; A.rl.on = false; A.look = false; S.roomSet = false; resetMotion(M);
+    S.root.visible = false; A.raise = 0; A.fresh = true; A.rl.on = false; A.look = false; S.roomSet = false; resetMotion(M); A.stow = 0; dropHands();
     const slots = (G.self && G.self.slots) || (G.profile && G.profile.slots); if (slots !== S.slotsOf || (slots && slots.join() !== S.slotKey)) { S.slotsOf = slots; S.slotKey = slots ? slots.join() : ''; freeGuns(); queueLoadout(); }
     warm(8, true); stepPictures(); return false;
   }
   if (S.pics.rt) { S.pics.rt.dispose(); S.pics.rt = null; }
   const lefty = !!(G.cfg && G.cfg.lefty);
-  if (lefty !== S.lefty) { S.lefty = lefty; S.root.scale.x = lefty ? -1 : 1; LEFT.value = lefty ? 1 : 0; for (const w of Object.keys(S.guns)) setSide(S.guns[w]); }
+  if (lefty !== S.lefty) { S.lefty = lefty; S.root.scale.x = lefty ? -1 : 1; LEFT.value = lefty ? 1 : 0; for (const w of Object.keys(S.guns)) setSide(S.guns[w]); for (const g of handGuns()) setSide(g); }
   if (G.phase === 'countdown') warm(8);
 
   const want = BUILDERS[self.weapon] ? self.weapon : 'pulse', left = (self.drawUntil || 0) - now, dur = self.drawDur || 0;
   M.calm = A.calm;
+  if (armed()) { if (M.kind) stopMotion(M); A.rl.on = false; A.gd.on = false; } else if (A.stow > 0 && self.alive !== false) { A.fresh = true; A.stow = 0; }      // it comes up again the way it is drawn
   if (A.fresh || !S.cur || (S.cur.w !== want && M.kind !== 'down')) {     // first in hand: only the coming up is seen
     A.fresh = false; show(want); A.raise = self.alive === false ? 0 : 1; resetMotion(M);
     playDraw(M, S.cur.def.style.draw, WEAPONS[want].draw || 0.5, true);
@@ -691,6 +696,7 @@ function poseRig(gun, self, now, gdT) {
   // lowered when down
   const low = 1 - easeOut(A.raise);
   py -= low * 0.27; px += low * 0.05; pz += low * 0.03; rx -= low * 44; rz += low * 16;
+  if (A.stow > 0) { const k = A.stow; px += 0.045 * k; py -= 0.25 * k; pz += 0.05 * k; rx -= 40 * k; ry -= 7 * k; rz += 20 * k; }         // out of the way of a grenade
   // on top: the draw, the look over, the swing (gunmotion.js)
   B[0] = px; B[1] = py; B[2] = pz; B[3] = rx; B[4] = ry; B[5] = rz;
   S.rig.position.set(px + o[0], py + o[1], pz + o[2]); S.rig.rotation.set((rx + o[3]) * DEG, (ry + o[4]) * DEG, (rz + o[5]) * DEG);
@@ -700,6 +706,14 @@ function poseRig(gun, self, now, gdT) {
   } else gun.turn = null;
 }
 
+/** How the breath, the walk and a turn of the view move what the hands hold when it is no blaster. */
+function handFeel(now) {
+  const f = _t.feel, b = A.bobAmt, br = A.calm ? 0.4 : 1, sb = Math.sin(A.bobT), cb = Math.cos(A.bobT * 2), low = 1 - easeOut(A.raise);
+  f.x = sb * 0.0075 * b - A.strafe * 0.005 - A.lagX.x * 0.0016; f.z = A.fwd * 0.006 + low * 0.03;
+  f.y = (Math.sin(now * 1.7) * 0.0026 + Math.sin(now * 0.93 + 1.3) * 0.0013) * br + (cb * 0.0050 - 0.004) * b - A.lagY.x * 0.0014 - low * 0.30;
+  f.rx = Math.sin(now * 1.31 + 0.5) * 0.9 * br + cb * 0.8 * b - A.lagY.x; f.ry = Math.sin(now * 0.83) * 0.6 * br + sb * 0.6 * b + A.lagX.x; f.rz = Math.sin(now * 1.7 - 0.6) * 0.5 * br + sb * 1.4 * b - A.strafe * 2.4 + A.lagX.x * 0.5;
+  return f;
+}
 /** Named hand keys, resolved into gun space. 'low', 'wind' and 'throw' live in view space, so they look the same with
  *  every blaster; the rest are places on the blaster, wherever its parts are at the moment. */
 function handKey(gun, name, p, q) {
@@ -890,7 +904,7 @@ export const Viewmodel = {
         flash: !!(P.flash && P.flash.visible), star: A.star, light: r3(S.light.intensity), lightAt: at(S.rig, S.light.position.toArray()),
         glow: r3(c.r + c.g + c.b), heat: r3(g.look.shine.value[LIGHT.heat].r), ads: r3(A.ads), morph: r3(A.hm),
         kick: { rise: r3(A.kp.x + A.climb), back: Math.round(A.kz.x * 1e5) / 1e5 }, lag: { yaw: r3(A.lagX.x), pitch: r3(A.lagY.x) }, calm: A.calm,
-        move: { kind: M.kind, style: M.kind === 'inspect' ? d.style.inspect : d.style.draw, u: r3(M.u), t: r3(M.t), dur: r3(M.dur), off: Array.from(M.off, r3) }, trail: S.trail.visible, swings: A.swing.n,
+        move: { kind: M.kind, style: M.kind === 'inspect' ? d.style.inspect : d.style.draw, u: r3(M.u), t: r3(M.t), dur: r3(M.dur), off: Array.from(M.off, r3) }, hands: handProbe(), stow: r3(A.stow), trail: S.trail.visible, swings: A.swing.n,
         open: d.moving.map((m) => r3(2 * Math.acos(Math.min(1, Math.abs(P[m.group].quaternion.w))) / DEG)),
       };
     },
@@ -936,11 +950,15 @@ export const Viewmodel = {
     return cv;
   },
 
+  /** Where a grenade leaves my hand, as a point in the world ([x, y, z] into out); false when no hand is throwing one. */
+  thrownFrom: (out) => S.ok && handPoint(S.R, S.lefty, out),
+
   init(ctx, R) {
     S.ctx = ctx; S.R = R; S.G = ctx.G;
     if (!R || !R.viewScene || !R.renderer || typeof THREE === 'undefined') return;
     const v = () => new THREE.Vector3(), q = () => new THREE.Quaternion();
     A.rng = makeRng(20260); A.hp = v(); A.hq = q(); A.rp = v(); A.rq = q(); A.rl.g = new THREE.Vector3(0, -1, 0); A.act = -1; A.hn = 0; A.out = 0; _m[0] = new THREE.Matrix4();
+    _t.feel = { x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0 };
     Object.assign(_t, { a: v(), b: v(), c: v(), d: v(), port: v(), one: new THREE.Vector3(1, 1, 1), q: q(), q2: q(), q3: q(), m: new THREE.Matrix4(), turn: new THREE.Matrix4(), pose: new THREE.Matrix4(), e: new THREE.Euler(), base: new Float64Array(6), key: new Float64Array(CH), root: [0, 0, 0], spent: [0, 0, 0], barrel: [0, 0, 0] });
     _t.low = { p: new THREE.Vector3(-0.09, -0.40, -0.26), q: null };
     _t.wind = { p: new THREE.Vector3(-0.07, -0.25, -0.20), q: handQuat([0.25, 0.75, -0.6], [-0.6, 0.45, 0.65]) };
@@ -952,12 +970,13 @@ export const Viewmodel = {
     S.roomU = { value: new THREE.Vector3(1, 1, 1) }; S.roomOne = { value: new THREE.Vector3(1, 1, 1) }; _t.room = [1, 1, 1];
     S.rm = typeof window !== 'undefined' && window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
     S.skin = skinUniforms((S.G.profile && S.G.profile.skin) || 'stock');
+    S.plain = skinUniforms('stock');
     S.env = R.env;
     S.root = new THREE.Group(); S.root.name = 'vm-root'; S.root.visible = false;
     S.rig = new THREE.Group(); S.rig.name = 'vm-rig'; S.rig.rotation.order = 'YXZ';
     S.light = new THREE.PointLight(0xffffff, 0, 2.0, 2);
     S.trail = makeTrail(); if (R.scene) S.cases = makeCases({ scene: R.scene, env: () => R.env });
-    S.rig.add(S.light); S.root.add(S.rig); S.root.add(S.trail); R.viewScene.add(S.root);
+    S.rig.add(S.light); S.root.add(S.rig); S.root.add(S.trail); initHands({ assemble: (m, look) => { const g = assemble(m, look); setSide(g); return g; }, look: lookFor, draw: drawOnce, free: (g) => freeModel(g.model) }, S.root); R.viewScene.add(S.root);
     packAniso(aniso); packSide(R.quality === 0 || (navigator.deviceMemory && navigator.deviceMemory <= 2) ? 512 : 1024); packsReady(() => { S.arrived = true; });
     if (R.renderer.domElement && R.renderer.domElement.addEventListener) R.renderer.domElement.addEventListener('webglcontextrestored', repaintPacks);
     listen(ctx.bus);
@@ -981,12 +1000,12 @@ export const Viewmodel = {
     if (M.kind !== 'swing') A.swing.on = false;
     stepLook(dt, self); stepMove(dt, self); stepRecoil(dt, now, gun, self);
     A.out = W.scope ? boltOut(gun, self) : 0;
-    const rlT = stepReload(dt, now, gun, self), gdT = stepGadget(dt);
+    const rlT = stepReload(dt, now, gun, self), gdT = stepGadget(dt), away = stepHands(dt, self.prime, handFeel(now), A.calm, this._dbg.built); if (armed()) A.stow = away;
     poseRig(gun, self, now, gdT);
     S.rig.updateMatrix();
     poseParts(gun, self, rlT); poseHand(gun, dt, rlT, gdT); poseCell(gun, rlT);
     const seen = W.scope ? 1 - smooth(seg(A.adsRaw, 0.85, 0.97)) * (1 - A.out) : 1;
-    setFade(seen); gun.group.visible = seen > 0.02;
+    setFade(seen); gun.group.visible = seen > 0.02 && A.stow < 0.999;
     S.root.updateMatrixWorld(true);
     drawGlow(gun, self, now, rlT); drawFlash(gun, dt, now, room); stepTrail(gun, _t.base);
   },

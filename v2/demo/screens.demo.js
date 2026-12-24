@@ -469,6 +469,7 @@ function reseed(o = {}) {
     equip(p, 'f:range'); setSlot(p, 1, 'longshot'); arm(p, 'armor', true);
     claimDaily(p, now - 2 * DAY); claimDaily(p, now - DAY);
     if (o.claimed) claimDaily(p, now);
+    p.tasks = { day: Econ.dayKey(now), bonus: false, list: [['tags', 1], ['heads', 2], ['matches', 2]].map(([id, tier]) => ({ id, tier, have: 0, done: false })) };      // the same three on any date
     applyMatch(p, { xp: 0, result: { mode: 'ffa' }, row: { k: 9, a: 3, heads: 2 }, outcome: 'win', humans: 2, used: [], now });
   }
   saveProfile(p);

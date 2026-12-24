@@ -179,7 +179,7 @@ function installHelpers() {
       // 3.4 s at least; where the machine stalls (a frame can take seconds while a screenshot is made on a busy one)
       // until the results have been seen, 12 s at most: the game's clock is the frame's, so a stalled frame opens them late
       if (w.seen < 0 && w.frames[w.frames.length - 1].results) w.seen = t;
-      if (t < 3.4 || (w.seen < 0 ? t < 12 : t < w.seen + 0.3)) window.setTimeout(tick, 40); else w.done = true;
+      if (t < 3.4 || (w.seen < 0 ? t < 12 : t < w.seen + 0.3 || (t < 14 && w.frames.filter((q) => q.results).length < 6))) window.setTimeout(tick, 40); else w.done = true;
     };
     bus.on('phase', (e) => { if (e && e.to === 'end' && w.t0 < 0) { w.t0 = performance.now(); window.setTimeout(tick, 40); window.requestAnimationFrame(draw); } });
     window.__t.end = w;
@@ -295,6 +295,7 @@ const SC = {
     // a player who runs and turns the whole time can come through 25 s untouched (drones lead a moving target badly):
     // the fight goes on, standing, until one of them lands a shot
     if (!(await info(p.page)).mine.hurt) await until(p.page, () => window.__t.info().mine.hurt > 0, null, 30000);
+    if (!(await info(p.page)).mine.kills) await until(p.page, () => window.__t.info().mine.kills > 0, null, 30000);      // so few frames on a busy machine that the hits have not added up yet
     const i = await info(p.page);
     await s.shot(p.page, 'late');
     s.check('I fired', i.mine.shots > 5, i.mine.shots);

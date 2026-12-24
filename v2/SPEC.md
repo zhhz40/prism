@@ -1470,6 +1470,18 @@ What had to be settled where the play screen, the blaster, the light and the dro
   an escort first seen at exactly two thirds (one third) of the boss's health as called at that mark: the host calls
   under the mark and tells health rounded up.
 
+### 13.23 Personal best (Last Stand)
+
+- `profile.stats.bestWave`: the most waves cleared in one run, counted by the run's own row (who joined late has the
+  waves they were there for). Kept however the run ended; it only goes up; other modes never touch it.
+- `G.result.best = { waves, before, fresh }` (Last Stand only, when the run was paid): `fresh` = it beat an earlier
+  best. The first run sets the mark and beats nothing.
+- Results: one line after the reason (`#endBest`): "New personal best, up from wave N." / "That is the mark to beat." /
+  "Level with your best." / "Your best is wave N."; nothing while no wave was ever cleared. The practice sheet's Last
+  Stand note ends with "Your best: wave N."
+- Announcer: `new_best` first; the verdict follows only when the run was held to the end. A record run ends on the
+  winning fanfare, never on the sound of a defeat.
+
 ## 14. The armoury and the phones (owner direction) — overrides anything above that disagrees
 The owner asked for "all CS2 type weapons and the switch animations and the crosshairs and weapons and their damages and
 scopes" and "optimize for Android and iOS to get the best possible experience". We take the roles, the structure of the
@@ -1669,3 +1681,39 @@ jump. A match alone pauses while the page is hidden. 3D context lost: everything
 `index.html`; all of `dist/` is uploaded together. The worker asks the network first and falls back to its copy after 3 s;
 it is off with `?test`, in a frame and on `file://`. `client/app.js` shows its one hint once, on the first page after a match.
 **Measuring.** `node tools/phones.cjs [--dir tree] [--only 4x|6x]`.
+
+### 14.14 The throw by hand (`src/core/throwing.js`, `src/render/nadehand.js`)
+
+**Rules clock: `src/core/throwing.js`** (pure, no DOM). `G.self.prime = { on, g, at, t, go, out, last }`; `t` counts from the press,
+`go` is the `t` at which the arm starts (-1 while the button is down). Seconds: weapon down 0.20, pin clear 0.52, ready 0.65; from `go`:
+wind 0.13, lever 0.21, away 0.25; over 0.35 after away. A short tap runs through everything: the grenade leaves the hand 0.90 s after
+the press, the weapon starts up at 1.25 s and is ready after its own draw. `BY_HAND = { nade, flash }`; all other gear is used at once.
+
+**Input.** `G.input.gadget` is the one-frame press as before. New: `G.input.gadgetHold` = the gear id for as long as the finger, key or
+pad button that pressed it is down, else null. A finger that slides 28 px off, a cancelled touch, a lost window: let go. Page hidden,
+pause or focus lost: bus `away` (new, no payload) puts the grenade away.
+
+**Client.** The press starts `prime` if there is energy for it (else `need` / note, as before). `Client.useGadget(g)` runs when it leaves the
+hand; protocol, host, bots and friends are unchanged. While `prime.on`: Fire, Scope, blade, reload and auto-reload do nothing; walking and
+aiming go on; a running reload stops at the press. A weapon switch puts the grenade away (nothing spent); once the arm is moving the switch
+waits for the throw. Tagged out, match end, pause, page hidden: put away, nothing spent. Calling `Client.useGadget('nade')` directly is
+still immediate (tests and tools do) and plays the old short flick.
+
+**Bus `prime` { op, g, mine: true }**: `start`, `pin` (0.52 s), `lever`, `throw`, `over`, or `cancel`. audio.js: `start` quiets the hands
+and rustles, `pin` = the ring and pin come out, `lever` = it springs off, `throw` = the arm lets go. The host's `gadget` follows with the
+flight; within a second of my own `throw` it adds only the bounces, so a slow line never delays or doubles the sound.
+
+**Hands: `src/render/nadehand.js`.** `throwHands(t, go, calm, P)` gives the pose at any moment (tested in Node); key rows are view space, metres
+and degrees, through `keyPose` of gunmotion.js. `stepHands` moves a model of its own in `vm-nade` beside `vm-rig`; viewmodel.js lowers and
+hides the weapon (`A.stow`), feeds breath, walk and lag (`handFeel`) and plays only the coming-up half of the draw afterwards. Never both.
+`Viewmodel.thrownFrom(out)`: the world point where the hand lets go, on the same pixel, pushed out 2.3 times along the ray because
+grenades are drawn 1.5 times life size out there; the client puts it into the `from` of its own `gadget` event. `_dbg.probe().hands` tells all.
+Reduced motion: same steps and times, half the turning.
+
+**Models.** `assets/guns/gun-nade.js`, `gun-flash.js`: packs of the forge (groups body, lever, ring; both hands fitted: right hand round the
+body, left forefinger through the ring). `IN_HAND` in gunpack.js lists them; they are asked for with the loadout: nade always (unless
+switched off), flash with the professional controls. Where a pack cannot be had, plain shapes stand in.
+Rebuild: w-nade/forge/nade.py and flash.py with the forge of the weapons, hands from nade.def.json / flash.def.json.
+
+**Trying it out**: demo/viewmodel-engine.demo.js steps `throw-nade-<f>`, `prime-`, `over-`, `hold-nade_scatter-2`, e.g.
+`node tools/vm-try.cjs x --film 12 --clip 0,0,1,1 --query "q=2&bg=room&world=ar" throw-nade`. Browser checks: `test/e2e/viewmodel.cjs --only throw`.

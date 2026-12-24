@@ -9,7 +9,7 @@ import { GADGET_IDS } from '../../src/core/const.js';
 import { DEFAULT_CFG } from '../../src/core/store.js';
 import { Input } from '../../src/client/input.js';
 
-const NEUTRAL = { mx: 0, mz: 0, lookX: 0, lookY: 0, aimX: 0, fire: false, ads: false, reload: false, swap: false, slot: null, zoom: false, inspect: false, pause: false, gadget: null, board: false, touch: false, locked: false };
+const NEUTRAL = { mx: 0, mz: 0, lookX: 0, lookY: 0, aimX: 0, fire: false, ads: false, reload: false, swap: false, slot: null, zoom: false, inspect: false, pause: false, gadget: null, gadgetHold: null, board: false, touch: false, locked: false };
 const ctx = { G, bus, View, Flow: { pause(on) { G.paused = !!on; bus.emit('pause', { on: G.paused }); } }, dom: {}, mods: {} };
 
 test('before init every method is a safe no-op', () => {
@@ -126,7 +126,7 @@ function fakeBrowser() {
   globalThis.window = hear(); globalThis.document = doc;
   Object.defineProperty(globalThis, 'navigator', { value: { userActivation: { isActive: true } }, configurable: true, writable: true });
   const stage = Object.assign(hear(), { contains: () => false });
-  return { asked, gl, stage, send: (type, ev) => fire(globalThis.window, type, ev), wheel: (ev) => fire(stage, 'wheel', ev),
+  return { asked, gl, stage, send: (type, ev) => fire(globalThis.window, type, ev), wheel: (ev) => fire(stage, 'wheel', ev), touch: (type, ev) => fire(stage, type, ev),
     /** The browser grants (or takes away) the capture. */
     capture(on) { doc.pointerLockElement = on ? gl : null; fire(doc, 'pointerlockchange'); },
     restore() { globalThis.window = old.window; globalThis.document = old.document; if (old.navigator) Object.defineProperty(globalThis, 'navigator', old.navigator); else delete globalThis.navigator; } };
@@ -196,6 +196,54 @@ test('keys and the wheel pick places, the last blaster, the scope step and a loo
     } finally { performance.now = real; }
     Input.setMode('menu');
   } finally { G.cfg = null; G.self = was; Input.init(ctx); b.restore(); }
+});
+
+/** A finger on a HUD button with this data-act, 40 px square with its middle at 100, 100. */
+function thumb(b, act) {
+  const el = { nodeType: 1, dataset: { act }, closest: () => el, setAttribute() {}, removeAttribute() {}, getBoundingClientRect: () => ({ left: 80, top: 80, right: 120, bottom: 120, width: 40, height: 40 }) };
+  const ev = (type, x, y) => ({ type, pointerId: 5, pointerType: 'touch', width: 30, height: 30, clientX: x, clientY: y, target: el, preventDefault() {} });
+  return { down: (x = 100, y = 100) => b.touch('pointerdown', ev('pointerdown', x, y)), move: (x, y) => b.send('pointermove', ev('pointermove', x, y)),
+    up: (x = 100, y = 100) => b.send('pointerup', ev('pointerup', x, y)), cancel: () => b.send('pointercancel', ev('pointercancel', 100, 100)) };
+}
+
+test('a grenade is held as long as its button is: thumb, key and pad; sliding off or losing the touch lets go', () => {
+  const b = fakeBrowser(), was = G.self;
+  b.stage.contains = () => true;
+  const next = () => { Input.update(1 / 60, 0); return [G.input.gadget, G.input.gadgetHold]; };
+  try {
+    G.cfg = { ...DEFAULT_CFG }; G.paused = false; resetSelf();
+    Input.init({ ...ctx, dom: { stage: b.stage, gl: b.gl } });
+    Input.setMode('play');
+    const t = thumb(b, 'g:nade');
+    t.down(); assert.deepEqual(next(), ['nade', 'nade']); assert.deepEqual(next(), [null, 'nade'], 'pressed once, held on');
+    t.move(112, 108); assert.deepEqual(next(), [null, 'nade'], 'a thumb that rolls stays on it');
+    t.up(); assert.deepEqual(next(), [null, null]);
+    t.down(); t.up(); assert.deepEqual(next(), ['nade', null], 'a tap shorter than a frame is still a press');
+    t.down(); next(); t.move(100, 10); assert.deepEqual(next(), [null, null], 'slid off the button'); t.move(100, 100); assert.deepEqual(next(), [null, null], 'and back on is no new press'); t.up();
+    t.down(); next(); t.cancel(); assert.deepEqual(next(), [null, null], 'the phone took the touch away');
+    b.send('keydown', { code: 'KeyG', preventDefault() {} }); assert.deepEqual(next(), ['nade', 'nade']);
+    b.send('keydown', { code: 'KeyG', repeat: true, preventDefault() {} }); assert.deepEqual(next(), [null, 'nade'], 'the key repeats, the press does not');
+    b.send('keyup', { code: 'KeyG' }); assert.deepEqual(next(), [null, null]);
+    G.cfg.controls = 'pro';
+    b.send('keydown', { code: 'Digit8', preventDefault() {} }); const id = GADGET_IDS[4]; assert.deepEqual(next(), [id, id], 'the pro keys too'); b.send('keyup', { code: 'Digit8' }); assert.deepEqual(next(), [null, null]);
+    G.cfg.controls = 'simple'; G.cfg.nade = false;
+    b.send('keydown', { code: 'KeyG', preventDefault() {} }); assert.deepEqual(next(), [null, null], 'grenades switched off'); b.send('keyup', { code: 'KeyG' });
+    Input.setMode('menu');
+  } finally { G.cfg = null; G.self = was; Input.init(ctx); b.restore(); }
+});
+
+test('the page hidden or the window left is said out loud, so a grenade in the hand is put away and not thrown', () => {
+  const b = fakeBrowser(), was = G.self, heard = [];
+  const off = bus.on('away', () => heard.push(G.input.gadgetHold));
+  try {
+    G.cfg = { ...DEFAULT_CFG }; G.paused = false; G.role = 'guest'; resetSelf();
+    Input.init({ ...ctx, dom: { stage: b.stage, gl: b.gl } });
+    Input.setMode('play');
+    b.send('keydown', { code: 'KeyG', preventDefault() {} }); Input.update(1 / 60, 0);
+    b.send('blur'); assert.equal(heard.length, 1);
+    Input.update(1 / 60, 0); assert.equal(G.input.gadgetHold, null);
+    Input.setMode('menu'); b.send('blur'); assert.equal(heard.length, 1, 'not from a menu');
+  } finally { off(); G.role = null; G.cfg = null; G.self = was; Input.init(ctx); b.restore(); }
 });
 
 test('the scope is held, not switched: "Tap to scope" is a setting and it is off for a new player (SPEC 13.18)', () => {

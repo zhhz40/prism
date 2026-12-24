@@ -13,6 +13,7 @@ import { Engine } from '../src/render/engine.js';
 import { Arena3D } from '../src/render/arena3d.js';
 import { Fx } from '../src/render/fx.js';
 import { Viewmodel } from '../src/render/viewmodel.js';
+import { THROW, newPrime, beginPrime, stepPrime, M_AWAY, M_OVER } from '../src/core/throwing.js';
 
 const $ = (id) => document.getElementById(id);
 const query = new URLSearchParams(window.location.search);
@@ -20,6 +21,7 @@ const dom = { stage: $('stage'), gl: $('gl'), hud: $('hud'), screens: $('screens
 G.test = true; G.cfg = { ...DEFAULT_CFG, ...(query.get('lefty') ? { lefty: true } : {}) }; G.profile = { cfg: G.cfg, slots: C.DEFAULT_SLOTS.slice(), skin: query.get('skin') || 'stock' };
 resetSelf(); G.meId = 'host'; G.phase = 'play'; G.world = 'sim';
 if (query.get('arm')) Viewmodel._dbg.holdArm = query.get('arm').split('_').map(Number);
+if (query.get('calm')) Viewmodel._dbg.calm = true;
 const mods = { Engine, Arena3D, Fx, Viewmodel };
 const ctx = { G, bus, View, Store, C, Arena, U, Flow: null, dom, mods, query, R: null };
 View.init(dom.stage);
@@ -87,6 +89,14 @@ function sheet(list, back) {
   for (const make of list) make((cv) => { if (!cv) return; const c = document.createElement('canvas'); c.width = cv.width; c.height = cv.height; c.getContext('2d').drawImage(cv, 0, 0); c.style.margin = '4px'; box.appendChild(c); });
   run(1.5);
 }
+function toss(what, until, held) {
+  const [g, w] = what.split('_'); reset(w || 'pulse', query.get('spot'), query.get('world')); const p = G.self.prime = newPrime(), t0 = clock; beginPrime(p, g, clock);
+  run(until, () => {
+    if (!p.on) return; const m = stepPrime(p, clock + 1 / 60, clock - t0 < held);
+    if (m & M_AWAY) { const at = [0, 0, 0], ok = Viewmodel.thrownFrom(at), d = U.dirFrom(G.self.yaw, G.self.pitch); toss.at = at; bus.emit('gadget', { by: 'host', g, from: ok ? at : null, to: [G.self.x + d[0] * 14, 0, G.self.z + d[2] * 14], dur: 0.9, mine: true }); }
+    if (m & M_OVER) { const d = C.WEAPONS[G.self.weapon].draw; G.self.drawDur = d; G.self.drawUntil = clock + d; }
+  });
+}
 const POSES = {
   hip(w) { reset(w, query.get('spot'), query.get('world')); tryPose(); },
   pool(w) { reset(w, 'pool'); },
@@ -122,6 +132,12 @@ const POSES = {
     if (kind === 'back') { run(W.gap); bus.emit('swing', { by: 'host', heavy, hit: null, mine: true }); }
     run(at, (t) => { if (heavy && !hit && t >= W.heavy.wind) { hit = true; bus.emit('swing', { by: 'host', heavy, hit: null, mine: true }); } }); G.input.ads = false;
   },
+  /** A grenade thrown by hand (core/throwing.js), as the client runs it: throw-<nade|flash>[_weapon]-<f>: a short tap, `f` of the
+   *  way from the press to the weapon back in hand (1.6 s). prime-...: the first 0.7 s of it. hold-<gear>: held for 2 s. */
+  throw(what, f) { toss(what, 1.6 * +(f || 0.5), 0); },
+  prime(what, f) { toss(what, 0.7 * +(f || 0.5), 9); },
+  over(what, f) { toss(what, THROW.ready + (THROW.away + THROW.after) * +(f || 0.5), 0); },
+  hold(what, s) { toss(what, +(s || 2), 99); },
   /** A reload with shots left. */
   topup(w, f) { reset(w, query.get('spot'), query.get('world')); G.self.ammo[w] = 3; startReload(w); run(C.WEAPONS[w].reload * +(f || 0.5)); },
   /** Blaster `w` in finish `id`, looked at from its side. */

@@ -475,11 +475,12 @@ function openPractice(opener) {
     const start = button('Start practice', { id: 'btnPracticeStart', cls: 'sc-primary', tail: 'arrow', on: go });
     start.setAttribute('data-autofocus', '');
 
+    const top = Math.floor(+(G.profile.stats || {}).bestWave) || 0;
     function sync() {
       const m = MODES[st.mode], horde = st.mode === 'horde';
       dronesF.hidden = horde; skillF.hidden = horde; hordeNote.hidden = !horde; modeLine.textContent = modeDesc(st);
       livesF.hidden = !livesMatter(st.mode); livesHint.textContent = livesWhy(st);
-      hordeNote.textContent = 'The waves get harder. Every ' + (NTH[BOSS_EVERY] || BOSS_EVERY + 'th') + ' one brings a boss: beat it, then tag an upgrade to take it.';
+      hordeNote.textContent = 'The waves get harder. Every ' + (NTH[BOSS_EVERY] || BOSS_EVERY + 'th') + ' one brings a boss: beat it, then tag an upgrade to take it.' + (top > 0 ? ' Your best: wave ' + top + '.' : '');
       dronesHint.textContent = m.teams ? 'You play for Ember. Bots fill both teams.' : '';
       const sp = SPACES[st.space];
       worldHint.textContent = st.world === 'ar' ? sp.hint + '. Bots come as close as ' + sp.near + ' m.'
@@ -1152,6 +1153,12 @@ function boardTable(r, mine, pod) {
   }
   return table;
 }
+/** How a Last Stand run stands against my best one (Client's result.best), or nothing to say. */
+function bestLine(r) {
+  const b = r.mode === 'horde' && r.best; if (!b || !(b.waves > 0)) return null;
+  const text = b.fresh ? 'New personal best, up from wave ' + b.before + '.' : !b.before ? 'That is the mark to beat.' : r.waves === b.waves ? 'Level with your best.' : 'Your best is wave ' + b.waves + '.';
+  return h('b', { id: 'endBest', class: b.fresh ? 'sc-best' : null, text: ' ' + text });
+}
 function buildEnd() {
   const r = G.result || { mode: G.set.mode, reason: 'time', winner: {}, board: [], teamScore: {}, waves: 0 };
   const mine = (r.board || []).find((b) => b.id === G.meId) || null, out = outcome(r, mine), E = { r, out, xp: null, n: 0, t: 0, hold: 0.2, done: false, lvl: 0, tick: 0, still: stillNumbers() };
@@ -1160,7 +1167,7 @@ function buildEnd() {
   const head = h('div', { class: 'sc-end-head sc-' + out.kind },
     h('span', { class: 'sc-label', text: (MODES[r.mode] || MODES.ffa).name + ' · match over' }),
     E.title = h('h1', { id: 'endTitle', class: 'sc-end-title', text: out.title }),
-    h('p', { class: 'sc-end-why' }, reasonLine(r, mine, out), bosses));
+    h('p', { class: 'sc-end-why' }, reasonLine(r, mine, out), bosses, bestLine(r)));
   // the awards line: under the headline on a tall stage, under the cash on a phone held sideways (CSS order), so the cash shows without scrolling
   const awards = myAwards.length ? h('p', { class: 'sc-end-awards' }, h('span', { text: 'You earned' }), myAwards.map((a) => h('span', { class: 'sc-award', text: AWARDS[a][0] + ' · ' + AWARDS[a][1] }))) : null;
 

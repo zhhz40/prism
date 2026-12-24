@@ -11,7 +11,7 @@ const lab = Sound.lab;
 const GUN_IDS = WEAPON_IDS.filter((id) => !WEAPONS[id].melee);
 const SPEC_IDS = ('shot_pulse shot_scatter shot_longshot shot_volt shot_forge shot_trident shot_meridian shot_wasp shot_cyclone shot_spark shot_hush shot_buzz '
   + 'shot_brute shot_skylark shot_cadence shot_torrent shot_monsoon blade_quick blade_heavy blade_hit blade_miss dry reload bolt swap draw_side draw_sniper '
-  + 'draw_shotgun draw_heavy draw_blade scope_in scope_step scope_out inspect hit hit_head hit_shield hit_break kill hurt shield_on shield_break throw flash boom '
+  + 'draw_shotgun draw_heavy draw_blade scope_in scope_step scope_out inspect hit hit_head hit_shield hit_break kill hurt shield_on shield_break pin lever throw flash boom '
   + 'rocket turret_place turret_fire strike_siren strike_fall drop pickup zone_cap zone_lost beep go ui_tap ui_back ui_buy ui_cash ui_deny ui_claim level_up step whiz heartbeat '
   + 'respawn win lose').split(' ');
 const EVENTS = {
@@ -21,7 +21,7 @@ const EVENTS = {
   damage: { to: 'me', by: 'b1', amt: 12, src: 'pulse', zone: 'body', hp: 70, absorbed: 0, me: true, mine: false, fromYaw: 90 },
   kill: { by: 'me', to: 'b1', src: 'pulse', head: false, streak: 2, assists: [], first: true, mine: true, me: false },
   streak: { n: 2, label: 'Double', line: 'double' }, spawn: { id: 'me', x: 0, z: 0, yaw: 0, me: true },
-  reload: { by: 'me', w: 'pulse', dur: 1.7, mine: true }, swap: { by: 'me', w: 'volt', from: 'pulse', draw: 0.5, mine: true }, dry: {},
+  prime: { op: 'pin', g: 'nade', mine: true }, reload: { by: 'me', w: 'pulse', dur: 1.7, mine: true }, swap: { by: 'me', w: 'volt', from: 'pulse', draw: 0.5, mine: true }, dry: {},
   swing: { by: 'me', heavy: true, hit: { kind: 'player', id: 'b1', zone: 'body', p: [0, 1, -2] }, wind: 0.22, mine: true }, inspect: { by: 'me', w: 'pulse', mine: true },
   gadget: { by: 'me', g: 'strike', from: [0, 1, 0], to: [5, 0, 5], dur: 3, mine: true }, boom: { kind: 'nade', p: [4, 0, 4], r: 5 },
   blind: { id: 'me', dur: 2.8, me: true }, turret: { op: 'fire', id: 't1', to: [1, 1, 1], hit: null },
@@ -192,6 +192,8 @@ test('announcer: "clutch" comes before the verdict it belongs to; a flank call i
   const b = lab.announcer();
   assert.ok(b.push('wave', 0)); assert.equal(b.next(0), 'wave'); b.hold(0, 1.5);
   assert.ok(b.push('behind', 0.2)); assert.equal(b.next(1.63), null);
+  const d = lab.announcer(); assert.ok(LINES.new_best, 'the line exists');
+  assert.ok(d.push('wave_clear', 0)); assert.ok(d.push('new_best', 0.01)); assert.ok(d.push('win', 0.02)); assert.equal(d.next(0.05), 'new_best', 'a record is said first, too');
   const c = lab.announcer();
   assert.ok(c.push('flawless', 0)); assert.ok(c.push('win', 0.01)); assert.equal(c.next(0.05), 'flawless');
 });

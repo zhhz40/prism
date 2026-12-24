@@ -95,6 +95,7 @@ async function practiceSuite(browser, srv) {
   const picked = () => t.ev(() => [...document.querySelectorAll('.sc-m-practice [aria-checked="true"]')].filter((b) => b.getClientRects().length).map((b) => b.dataset.v));
   check('nothing saved: a new player starts on Last Stand', (await picked())[0] === 'horde' && /^Last Stand · Waves of bots · 5 min · /.test(await t.text('.sc-summary')), [await picked(), await t.text('.sc-summary')]);
   check('its note says a boss comes every fifth wave and that tagging an upgrade takes it', (await t.shown('.sc-note')) && /Every fifth one brings a boss/.test(await t.text('.sc-note')) && /tag an upgrade to take it/.test(await t.text('.sc-note')) && /three lives each/i.test(await t.text('.sc-m-practice')), await t.text('.sc-note'));
+  check('a new player is told of no best yet', !/best/i.test(await t.text('.sc-note')), await t.text('.sc-note'));
   check('Last Stand has no Lives choice (it always has three)', (await t.count('#scLives')) === 1 && !(await t.shown('#scLives')));
   await p.click('.sc-m-practice [data-v="ffa"]');
   check('Free For All has a Lives choice, Respawn | One life, on Respawn', (await t.shown('#scLives')) && same(await t.ev(() => [...document.querySelectorAll('#scLives [data-v]')].map((b) => b.dataset.v + ':' + b.textContent.trim() + ':' + b.getAttribute('aria-checked'))), ['0:Respawn:true', '1:One life:false']) && /back after 4 seconds/.test(await t.text('.sc-m-practice')), await t.text('#scLives'));
@@ -1104,6 +1105,9 @@ async function endSuite(browser, srv) {
   await t.ev(() => window.__demo.goEnd('horde', { old: true }));
   await t.frames();
   check('no boss line when none fell (or the host sent none)', (await t.text('#endTitle')) === 'Wave 7 reached' && (await t.count('#endBosses')) === 0 && !/boss/i.test(await t.text('.sc-end-sum')), await t.text('.sc-end-why'));
+  const endBest = async (best) => { await t.ev((b) => { const D = window.__demo; D.G.result = { ...D.G.result, best: b }; D.reEnd(); }, best); await t.frames(); return (await t.count('#endBest')) ? t.text('#endBest') : null; };
+  const bests = [await endBest(undefined), await endBest({ waves: 7, before: 0, fresh: false }), await endBest({ waves: 7, before: 4, fresh: true }), await endBest({ waves: 9, before: 9, fresh: false }), await endBest({ waves: 7, before: 7, fresh: false }), await endBest({ waves: 0, before: 0, fresh: false })];
+  check('Last Stand says how the run stands against your best', same(bests, [null, ' That is the mark to beat.', ' New personal best, up from wave 4.', ' Your best is wave 9.', ' Level with your best.', null]), bests);
   await t.step('end-horde');
   check('the horde board lists the squad, not the drones', (await t.count('.sc-board tbody tr:not(.sc-board-team)')) === 3 && (await t.count('.sc-board tr.sc-drone')) === 0);
   check('several levels at once: the last one is announced with what opened in the shop', /Level 6/.test(await t.text('.sc-levelup')) && (await t.count('.sc-unlock')) === 2 && /New in the shop/.test(await t.text('.sc-unlocks')) && /Mk II upgrades/.test(await t.text('.sc-unlocks')) && /Longshot/.test(await t.text('.sc-unlocks')), await t.text('.sc-unlocks'));

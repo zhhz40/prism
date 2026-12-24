@@ -171,7 +171,7 @@ function paint(now) {
 }
 
 // ---------- frame loop + test hooks ----------
-const FIELDS = ['mx', 'mz', 'lookX', 'lookY', 'aimX', 'fire', 'ads', 'reload', 'swap', 'slot', 'zoom', 'inspect', 'gadget', 'board', 'pause', 'touch', 'locked'];
+const FIELDS = ['mx', 'mz', 'lookX', 'lookY', 'aimX', 'fire', 'ads', 'reload', 'swap', 'slot', 'zoom', 'inspect', 'gadget', 'gadgetHold', 'board', 'pause', 'touch', 'locked'];
 function step(dt, now) {
   G.now = now; G.dt = dt;
   Input.update(dt, now);
