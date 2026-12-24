@@ -1027,7 +1027,8 @@ Leaving a run must never throw away what the player did in it.
 
 ### 13.12 Before you play (`safetyFirst` in `src/ui/screens.js`) — orchestrator
 - Once per phone (`cfg.arSafety`), before the camera is first asked for in the real world (the practice sheet's start
-  with a real place picked, and the lobby's "Enable camera and location" in a real-world match): a sheet "Before you
+  with a real place picked, the lobby's "Enable camera and location" in a real-world match, and the phone check in
+  Settings): a sheet "Before you
   play" with three safety lines (look around, clear the floor, keep away from stairs, roads, water and roofs; stop
   walking before looking at the screen; mind people who are not playing) and what the camera and the position are
   used for: the camera picture stays on the phone and is never sent or saved; with friends, the position goes only to
@@ -1035,6 +1036,12 @@ Leaving a run must never throw away what the player did in it.
   permissions need). Closing the sheet any other way starts nothing.
 - This is true and must stay true: no camera frame leaves the page (the person detector runs in the page), and nothing
   about a match is stored anywhere but the player's own profile on the phone.
+
+**Phone check** (`src/client/check.js`, `src/ui/check.js`; Settings, only from the home screen): 20 seconds of looking with the
+game's own parts, then twelve rows in plain words and a code of 24 letters with the numbers (`node tools/phone-code.mjs CODE`).
+Nothing is sent. The button says that the camera is used and that about 9 MB (the finder of people) load the first time.
+"Not allowed" and "No sensor" are never mixed up. Closing it lets the camera go at that moment, not later. It does not say how
+a match runs (the home screen draws no 3D) nor whether the network lets friends through (both ends are on this phone).
 
 ### 13.13 Low light (`src/client/vision.js`) — orchestrator
 - The person detector cannot see people in a dark room, and then every shot at a friend is refused as "nobody in the
@@ -1691,8 +1698,8 @@ them: `blade_quick | blade_heavy | blade_hit | blade_miss`, `bolt`, `scope_in | 
 `draw_sniper`, `draw_shotgun`, `draw_heavy`, `draw_blade`. `reload` and the draws are built to the length of the action
 (`dur`), with their clicks at the moments of `RL` and `RL_COVER` (viewmodel.js) and `DRAW` (gunmotion.js): change those and change them here.
 Driven by `shot {w}`, `swap {w, draw}`, `swing {heavy, hit, wind}` (mine is told at the press, the hit is heard `wind` later),
-`reload {w, dur}`, `damage {mine, absorbed}` followed by `hitconfirm`, `G.self.zoomLv`, and `G.input.inspect` or a bus event
-`inspect`. My hands have one voice: a swap, a reload or a shot silences what they were doing.
+`reload {w, dur}`, `damage {mine, absorbed}` followed by `hitconfirm`, `G.self.zoomLv`, and `inspect {by, w, mine}`, which
+the client tells when I ask for it with both hands free and the weapon up: the model and the sound both follow that one event. My hands have one voice: a swap, a reload or a shot silences what they were doing.
 Loudness: at most 20 voices; the more is sounding, the lower the next sound of the world comes in. The tail follows
 `set.space` (room, yard, field). A new sound is calibrated so that its peak meets its design level (the lab's `suggest`).
 Phones: `navigator.audioSession.type = 'playback'` (the ringer switch); a context stopped by a call is resumed once a second

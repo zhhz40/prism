@@ -129,3 +129,24 @@ test('an old "nobody there" stays good while the next look is on its way, so cov
   assert.equal(fresh(true, 2.4, true), true);
   assert.equal(fresh(true, 2.6, true), false, 'a sighting that old says nothing about now');
 });
+
+/** A phone whose person finder comes over a slow line: `arrive()` is the moment the worker says that it is ready. */
+function slowLine() {
+  const keep = {}; for (const k of ['document', 'window', 'Worker', 'OffscreenCanvas', 'createImageBitmap']) keep[k] = Object.getOwnPropertyDescriptor(globalThis, k);
+  const make = URL.createObjectURL, off = URL.revokeObjectURL, L = { workers: [], asked: 0 }; URL.createObjectURL = () => 'blob:x'; URL.revokeObjectURL = () => {};
+  const set = (k, value) => Object.defineProperty(globalThis, k, { configurable: true, writable: true, value });
+  set('document', { hidden: false, createElement: () => ({ getContext: () => ({ setTransform() {}, drawImage() {}, getImageData: () => ({ data: px(90, 90, 90) }) }) }) });
+  set('Worker', class { constructor() { L.workers.push(this); } postMessage(m) { if (m.lib) return; L.asked++; } terminate() {} }); set('OffscreenCanvas', class { getContext() { return {}; } }); set('window', { innerWidth: 844, innerHeight: 390 }); set('createImageBitmap', async () => ({ close() {} }));
+  L.arrive = async () => { for (const w of L.workers) w.onmessage({ data: { up: 'GPU' } }); await new Promise((r) => setTimeout(r, 5)); };
+  L.end = () => { Vision.stop(); URL.createObjectURL = make; URL.revokeObjectURL = off; for (const k in keep) if (keep[k]) Object.defineProperty(globalThis, k, keep[k]); else delete globalThis[k]; };
+  return L;
+}
+test('left while the person finder is still loading: it does not come up blind, and the next match gets it', async () => {
+  const L = slowLine(), look = async () => { for (let i = 0; i < 5; i++) { Vision.update(performance.now() / 1000 + 100 + i, 1); await new Promise((r) => setTimeout(r, 2)); } return L.asked; };
+  try {
+    Vision.start(video); assert.equal(Vision.state, 'loading'); Vision.stop(); assert.equal(Vision.state, 'off', 'whoever asks next may start it');
+    const again = Vision.start(video); assert.equal(Vision.state, 'loading'); assert.equal(L.workers.length, 1, 'not loaded twice'); Vision.stop();
+    await L.arrive(); assert.equal(Vision.state, 'off', 'loaded, but nobody is looking'); assert.equal(await again, 'off'); assert.equal(await look(), 0);
+    assert.equal(await Vision.start(video), 'on'); assert.ok(await look() > 0, 'and now it looks'); assert.equal(L.workers.length, 1, 'kept from before');
+  } finally { L.end(); }
+});

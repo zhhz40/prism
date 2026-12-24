@@ -704,6 +704,8 @@ export function createSensors(opts = {}) {
   function report(ask, errors) {
     const out = { camera: camLive(), motion: M.live, gps: P.watch != null, errors };
     const add = (text) => { if (!errors.includes(text)) errors.push(text); };
+    const no = { camera: !!ask.camera && !out.camera && C.err === denied('camera'), motion: !!ask.motion && !out.motion && M.err === denied('motion') };
+    if (no.camera || no.motion) out.refused = no;                      // "you said no" and "there is none" are not the same news (the phone check)
     if (ask.camera && !out.camera) add(C.err || ERR.camBusy);
     if (ask.motion && !out.motion) add(M.err || ERR.motionNone);
     if (ask.gps && !out.gps) add(P.err || ERR.gpsNone);
@@ -731,7 +733,17 @@ export function createSensors(opts = {}) {
     publish(now, looking);
   }
 
-  return { init, support, prep, stop, update, get opening() { return !!C.opening; }, vision: Vision };      // vision: for tests and diagnostics (slowMs, state, why)
+  /** Where the camera looked at time t (seconds of performance.now(), at most about a second ago): for whoever works on a camera picture that is
+   *  older than this frame (src/room). Angles as in G.pose, but yaw and turn go on counting past 360, so two of them can be compared. -> false: no pose. */
+  function poseAt(t, out) {
+    if (!M.live || !trail.at(t, T)) return false;
+    out.yaw = T.yaw + (M.off || 0); out.turn = T.yaw + M.shift; out.pitch = T.pitch; out.roll = angDiff(T.roll, 0); return true;
+  }
+  /** The camera's delay in seconds as the pose uses it. s: measured from the picture itself (src/room/delay.js: from taken to shown); it counts where the
+   *  browser does not tell (iPhones). On top of it: the frame until the glass, and half a camera picture that the last one is old by then. */
+  function cameraDelay(s) { if (s >= 0 && !C.lagKnown) C.lag = clamp(s + FRAME * 2, LAG_MIN, LAG_MAX); return C.lag; }
+
+  return { init, support, prep, stop, update, poseAt, cameraDelay, get opening() { return !!C.opening; }, vision: Vision };      // vision: for tests and diagnostics (slowMs, state, why)
 }
 
 export const Sensors = createSensors();

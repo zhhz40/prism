@@ -40,6 +40,7 @@ async function open(browser, srv, profile) {
   return g;
 }
 const play = async (g, set) => {
+  await g.page.touchscreen.tap(W / 2, 6);                          // a player has touched the menu: from then on the recordings load
   await g.ev((set) => window.__pt.mods.Flow.practice(set), { mode: 'ffa', world: 'ar', botCount: 1, botLevel: 1, mins: 5, space: 'room', ...set });
   await g.until(() => window.__pt.G.phase === 'play', null, 40000); await sleep(1500);
   await g.ev(() => { setInterval(() => { const pt = window.__pt, h = pt.mods.Host && pt.mods.Host.H, me = h && h.players && h.players.get(pt.G.self.id); if (me) me.hp = 100; }, 100); });   // nothing here is about being tagged
@@ -98,21 +99,22 @@ const parts = {
   async switch(browser, srv) {
     for (const layout of ['simple', 'pro']) {
       const g = await open(browser, srv, { own: ['pulse', 'hush', 'monsoon'], slots: ['pulse', 'hush'] }), t = layout + ': ';
-      await g.ev((l) => { window.__pt.G.cfg.controls = l; window.__pt.bus.emit('cfg', { key: 'controls' }); }, layout); await play(g); await g.log(); await g.heard();
+      await g.ev((l) => { window.__pt.G.cfg.controls = l; window.__pt.bus.emit('cfg', { key: 'controls' }); }, layout); await play(g);
+      check(t + 'the recordings of what the hands do are there soon', await g.until((ids) => { const E = window.__pt.mods.Sound.lab.engine(); return !!E && ids.every((id) => E.bank[id] && E.bank[id][0].rec); }, ['cloth', 'grip', 'slide_fwd', 'mag_out', 'mag_in', 'draw_blade'], 30000)); await g.log(); await g.heard();
       const icons = await g.ev(() => [0, 1, 2].map((i) => { const b = document.querySelector(`[data-act="slot:${i}"]`), u = b.querySelector('use'), r = b.getBoundingClientRect(); return { u: u && (u.getAttribute('href') || u.getAttribute('xlink:href')), w: Math.round(r.width), h: Math.round(r.height), r: Math.round(innerWidth - r.right) }; }));
       check(t + 'three places with the picture of what is carried, big enough for a thumb, off the edge', icons.map((i) => i.u).join() === '#hi-pulse,#hi-hush,#hi-edge' && icons.every((i) => i.w >= 34 && i.h >= 34 && i.r >= (layout === 'pro' ? 8 : 20)), icons);
       const names = {};
-      for (const [i, w, snd] of [[1, 'hush', 'draw_side'], [2, 'edge', 'draw_blade'], [0, 'pulse', 'swap']]) {
+      for (const [i, w, snd] of [[1, 'hush', 'slide_fwd'], [2, 'edge', 'draw_blade'], [0, 'pulse', 'grip']]) {
         await g.tap(`[data-act="slot:${i}"]`); const up = await g.until((w) => window.__pt.G.self.weapon === w, w, 3000);
         await g.until(() => { const s = window.__pt.G.self; return window.__pt.G.now >= s.drawUntil - s.drawDur * 0.5; }, null, 3000); if (layout === 'simple') await g.shot('switch-to-' + w);
         await sleep(700); const lg = (await g.log()).filter((x) => x.e === 'swap'), h = await g.heard();
         const vm = await g.ev(() => { const p = window.__pt.mods.Viewmodel._dbg.probe(); return p && p.w; }); names[w] = h;
         check(t + `a tap on place ${i + 1} takes ${w}: once, drawn on the model, heard`, up && lg.length === 1 && lg[0].w === w && vm === w && h.includes(snd), { up, lg, vm, h });
       }
-      const [x, y] = await g.at('[data-act="slot:0"]'); await g.touch('touchStart', [[x, y]]); await g.until(() => (window.__pt.mods.Sound.lab.state().stats.by.inspect || 0) > ((window.__by || {}).inspect || 0), null, 12000); await sleep(500); const ins = await g.ev(() => { const p = window.__pt.mods.Viewmodel._dbg.probe(); return p && (p.inspect || p.move || null); }); if (layout === 'simple') await g.shot('inspect-pulse'); await g.touch('touchEnd', []); await sleep(200);
-      const h = await g.heard(); check(t + 'holding the one in hand looks at it, with its sound, and does not switch', h.includes('inspect') && (await g.self()).w === 'pulse', { h, ins });
+      const [x, y] = await g.at('[data-act="slot:0"]'); await g.touch('touchStart', [[x, y]]); await g.until(() => (window.__pt.mods.Sound.lab.state().stats.by.grip || 0) > ((window.__by || {}).grip || 0), null, 12000); await sleep(500); const ins = await g.ev(() => { const p = window.__pt.mods.Viewmodel._dbg.probe(); return p && (p.inspect || p.move || null); }); if (layout === 'simple') await g.shot('inspect-pulse'); await g.touch('touchEnd', []); await sleep(200);
+      const h = await g.heard(); check(t + 'holding the one in hand looks at it, with its sound, and does not switch', h.includes('grip') && ins && ins.kind === 'inspect' && (await g.self()).w === 'pulse', { h, ins });
       await g.tap('[data-act="fire"]'); await sleep(500); let hh = await g.heard(); check(t + 'Fire fires it with its own report', hh.includes('shot_pulse'), hh);
-      await g.tap('[data-act="reload"]'); await sleep(400); hh = await g.heard(); check(t + 'Reload reloads', hh.includes('reload') && await g.ev(() => window.__pt.G.self.reloadUntil > window.__pt.G.now), hh);
+      await g.tap('[data-act="reload"]'); await sleep(400); hh = await g.heard(); check(t + 'Reload reloads', hh.includes('mag_out') && await g.ev(() => window.__pt.G.self.reloadUntil > window.__pt.G.now), hh);
       await g.tap('[data-act="slot:1"]'); await sleep(700); check(t + 'a switch stops the reload', await g.ev(() => !(window.__pt.G.self.reloadUntil > window.__pt.G.now)) && (await g.self()).w === 'hush');
       await g.heard(); await g.tap('[data-act="fire"]'); await sleep(400); hh = await g.heard(); check(t + 'the quiet one has its quiet report', hh.includes('shot_hush'), hh);
       check(t + 'no page errors', !g.errors.length, g.errors); await g.ctx.close();
@@ -130,8 +132,13 @@ const parts = {
         check(`${w}: holding Scope raises its picture at ${zs[0]}x, with its sound`, s.lv === 1 && Math.abs(s.zoom - zs[0]) < 0.05 && h.includes('scope_in') && label.includes(zs[0].toFixed(1) + 'x'), { s, h, label }); await g.shot('scope-' + w + '-step-1');
         await g.touch('touchMove', [[x, y - 20]]); await g.touch('touchMove', [[x, y - 40]]); await sleep(700); s = await g.self(); h = await g.heard();
         if (zs[2]) { check(`${w}: the thumb slid up steps to ${zs[1]}x`, s.lv === 2 && Math.abs(s.zoom - zs[1]) < 0.05 && h.includes('scope_step'), { s, h }); await g.shot('scope-' + w + '-step-2'); } else check(`${w}: one step only`, s.lv === 1 && !h.includes('scope_step'), { s, h });
-        const f = await g.at('[data-act="fire"]'); await g.touch('touchStart', [[x, y - 40], f]); await sleep(60); await g.touch('touchMove', [[x, y - 40]]);
-        const bolt = w === 'longshot' || w === 'skylark'; const down = await g.until(() => window.__pt.G.self.ads < 0.5, null, 1200); const back = await g.until(() => window.__pt.G.self.ads >= 1, null, 6000); await sleep(700); s = await g.self(); h = await g.heard();
+        const f = await g.at('[data-act="fire"]'), bolt = w === 'longshot' || w === 'skylark'; let down, back;
+        // The software graphics of a crowded test machine can stand still for a second when something is drawn for the first time, and a step of the hands more than half a second late is left out on purpose: then one more shot.
+        for (let shot = 0, hung = 999; shot < 3 && hung > 400; shot++) {
+        await g.heard(); await g.ev(() => { window.__hang = 0; const id = window.__hid = (window.__hid || 0) + 1; let l = performance.now(); const k = () => { if (id !== window.__hid) return; const n = performance.now(); window.__hang = Math.max(window.__hang, n - l); l = n; window.requestAnimationFrame(k); }; window.requestAnimationFrame(k); });
+        await g.touch('touchStart', [[x, y - 40], f]); await sleep(60); await g.touch('touchMove', [[x, y - 40]]);
+        down = await g.until(() => window.__pt.G.self.ads < 0.5, null, 1200); back = await g.until(() => window.__pt.G.self.ads >= 1, null, 6000); await sleep(700); s = await g.self(); h = await g.heard(); hung = await g.ev(() => window.__hang);
+        }
         check(`${w}: a shot ${bolt ? 'drops the picture for the bolt and raises it again at the same step' : 'keeps the picture up'}`, down === bolt && back && s.lv === (zs[2] ? 2 : 1) && h.includes('shot_' + w) && h.includes('bolt') === bolt, { down, back, s, h });
         await g.touch('touchEnd', []); await g.until(() => window.__pt.G.self.ads === 0, null, 3000); await sleep(200); s = await g.self(); h = await g.heard(); check(`${w}: letting go lowers it`, s.ads === 0 && s.zoom === 1 && s.lv === 0, { s, h });
         const cam = await g.ev(() => { const R = window.__pt.ctx.R; return [R.camZoom, window.__pt.G.pose.lens]; }); check(`${w}: the picture of the room is back to 1x`, Math.abs(cam[0] - 1) < 0.01 && (!cam[1] || cam[1] === 1), cam);

@@ -1,0 +1,86 @@
+// Real cover: from one camera picture and the network's answer to what the page gets (src/room/see.js), and the known picture (known.js).
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { toInput, makeEyes, sameWay, swapMemory } from '../../src/room/see.js';
+import { Memory } from '../../src/room/memory.js';
+import { ROOM, SOFA, sweep, cast } from './roomscene.mjs';
+import { lens, upOf, floorInv, toWorld } from '../../src/room/fit.js';
+import { picture, judge, patches } from '../../src/room/known.js';
+
+const W = 322, H = 182, VIEW = { hfov: 66, ratio: 16 / 9, yaw: 0, pitch: -14, roll: 0, eye: 1.5 };
+/** The floor, and a crate in front of a wall: true 1/z, and what a network would say about it (another scale, another zero). */
+function room(a = 0.35, b = -0.02) {
+  const L = lens(66, 16 / 9), up = upOf(-14, 0), inv = new Float32Array(W * H), d = new Float32Array(W * H), px = new Uint8ClampedArray(W * H * 4);
+  for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
+    const x = (2 * (i + 0.5) / W - 1) * L.tx, y = (1 - 2 * (j + 0.5) / H) * L.ty, k = j * W + i, crate = i > 180 && i < 240 && j > 60 && j < 130;
+    inv[k] = Math.max(1 / 6, floorInv(x, y, up, 1.5)); if (crate) inv[k] = 1 / 2; d[k] = (inv[k] - b) / a; px.set(crate ? [180, 90, 40, 255] : [90, 120, 140, 255], k * 4);
+  }
+  return { inv, d, px };
+}
+
+test('the picture goes in as the network was taught: three planes, their mean and spread taken off', () => {
+  const o = toInput(new Uint8ClampedArray([255, 0, 128, 255, 0, 255, 0, 255]), 2, new Float32Array(6));
+  assert.ok(Math.abs(o[0] - (1 - 0.485) / 0.229) < 1e-5 && Math.abs(o[1] - (0 - 0.485) / 0.229) < 1e-5 && Math.abs(o[3] - (1 - 0.456) / 0.224) < 1e-5 && Math.abs(o[4] - (128 / 255 - 0.406) / 0.225) < 1e-5);
+});
+test('a look becomes metres: the crate, the wall, the floor', () => {
+  const { d, px, inv } = room(), eyes = makeEyes(), out = eyes.look(d, px, W, H, VIEW, 1, null);
+  assert.ok(out.fit && out.fit.good); const at = (i, j) => 1 / out.d[j * W + i];
+  assert.ok(Math.abs(at(210, 90) - 2) < 0.1, 'crate ' + at(210, 90)); assert.ok(Math.abs(at(60, 20) - 6) < 0.8, 'wall ' + at(60, 20)); assert.ok(Math.abs(at(60, 170) - 1 / inv[170 * W + 60]) < 0.1);
+  assert.equal(out.rgba.length, W * H * 4); assert.equal(out.rgba[(90 * W + 210) * 4], 180, 'the colours the network saw'); assert.ok(out.rgba[(90 * W + 210) * 4 + 3] > out.rgba[(20 * W + 60) * 4 + 3], 'its answer in the fourth byte: larger = nearer');
+});
+test('a soft edge of the network is cut along the edge of the picture: near or far, nothing between', () => {
+  const { d, px, inv } = room(), soft = d.slice(); for (let j = 60; j < 131; j++) for (let e = -3; e <= 3; e++) for (const c of [180.5, 240]) { const i = Math.round(c + e), t = (e + 3.5) / 7, n = d[90 * W + 210], f = d[j * W + (c < 200 ? 170 : 250)]; soft[j * W + i] = c < 200 ? f + (n - f) * t : n + (f - n) * t; }
+  const eyes = makeEyes(), o = eyes.look(soft, px, W, H, VIEW, 1, null); let between = 0, wrong = 0, n = 0;
+  for (let j = 70; j < 100; j++) for (let i = 172; i < 190; i++) { const z = 1 / o.d[j * W + i], t = 1 / inv[j * W + i]; n++; if (z > 2.4 && z < 3.4) between++; if (Math.abs(z - t) / t > 0.2) wrong++; }
+  assert.ok(between / n < 0.02, 'between: ' + between / n); assert.ok(wrong / n < 0.08, 'on the wrong side: ' + wrong / n);
+});
+test('nothing to hold on to (a wall fills the picture): no metres, and the soldier is shown', () => {
+  const px = new Uint8ClampedArray(W * H * 4).fill(120), d = new Float32Array(W * H).fill(3), o = makeEyes().look(d, px, W, H, { ...VIEW, pitch: 5 }, 1, null); assert.equal(o.fit, null); assert.equal(o.d, null); assert.equal(makeEyes().look(new Float32Array(W * H).fill(NaN), px, W, H, VIEW, 1, null).d, null);
+});
+/** What the page makes of the memory it was given. */
+const known = (m) => { const M = new Memory({ W: m.W, low: m.low, high: m.high }); assert.equal(swapMemory(M, m), true); return M; };
+test('the memory comes as plain arrays that change places with those of the page: nothing is copied there; nothing seen is nothing', () => {
+  const { d, px } = room(), eyes = makeEyes(); eyes.look(d, px, W, H, VIEW, 1, null); const m = eyes.memory(null), M = known(m);
+  const wall = { ...M.at(-10, -2) }; assert.ok(wall.trust > 0.25 && Math.abs(wall.m - 6) < 1, JSON.stringify(wall)); assert.equal(M.at(180, 0).trust, 0);
+  assert.ok(M.hides(Math.sin(13 * Math.PI / 180) * 4, 1, -Math.cos(13 * Math.PI / 180) * 4, 1.5) > 0.5, 'somebody 4 m away behind the crate at 2 m'); assert.ok(M.hides(-0.5, 1, -3, 1.5) < 0.5, 'and nobody before the wall');
+  const mine = M.inv, next = eyes.memory(null), theirs = next.inv; assert.equal(swapMemory(M, next), true); assert.equal(M.inv, theirs); assert.equal(next.inv, mine, 'the old one goes back'); const again = eyes.memory(next); assert.equal(again.inv, mine, 'and is used again');
+  assert.equal(swapMemory(new Memory({ W: 360 }), again), false, 'another size: refused');
+});
+test('the memory on the page answers exactly like the one in the worker', () => {
+  const { d, px } = room(), eyes = makeEyes(), own = new Memory(); own.tick(1); eyes.look(d, px, W, H, VIEW, 1, null); eyes.look(d, px, W, H, { ...VIEW, yaw: 20 }, 9, null); const m = eyes.memory(null), M = known(m), P = new Memory(); eyes.peek((w) => assert.equal(P.load(w.pack()), true)); M.tick(14); P.tick(14); let n = 0;
+  eyes.peek((w) => { w.tick(14); for (let yaw = -60; yaw < 80; yaw += 3) for (let pit = -30; pit < 20; pit += 5) { const a = { ...w.at(yaw, pit) }, b = M.at(yaw, pit); assert.deepEqual({ ...b }, a); if (a.trust) n++; const x = Math.sin(yaw * Math.PI / 180) * 5, z = -Math.cos(yaw * Math.PI / 180) * 5; assert.equal(M.hides(x, 1, z, 1.5), w.hides(x, 1, z, 1.5)); assert.equal(M.ray(0, 1.5, 0, x, -1, z, 20, 1.5), w.ray(0, 1.5, 0, x, -1, z, 20, 1.5)); } }); assert.ok(n > 100, String(n));
+});
+test('the player walks: the memory goes with him', () => {
+  const { d, px } = room(), eyes = makeEyes(); eyes.look(d, px, W, H, { ...VIEW, x: 0, z: 0 }, 1, null); eyes.look(new Float32Array(W * H).fill(3), px, W, H, { ...VIEW, x: 0, z: -1 }, 2, null);
+  const wall = known(eyes.memory(null)).at(-10, -2); assert.ok(Math.abs(wall.m - 5) < 0.8, 'a metre nearer: ' + wall.m);
+});
+test('the floor look: several looks in a turn, then the lean, the metres and the memory of all of them at once', () => {
+  const eyes = makeEyes(), S = sweep([...ROOM, SOFA]); const px = (l) => new Uint8ClampedArray(l.w * l.h * 4).fill(120); eyes.floor(true);
+  S.forEach((l, i) => { const o = eyes.look(l.d, px(l), l.w, l.h, l.view, i * 0.4, null); assert.equal(o.fit === null || o.fit.good, true); }); const f = eyes.floor(false, 4);
+  assert.ok(f.ok, f.why); assert.equal(f.looks, S.length); assert.ok(f.sure > 0.5); assert.ok(Math.abs(f.tilt.x) < 1 && Math.abs(f.tilt.z) < 1);
+  const M = known(eyes.memory(null)), sofa = M.at(0, -22); assert.ok(sofa.trust > 0.25 && Math.abs(sofa.m - 2.9) < 0.5, JSON.stringify(sofa));
+  assert.equal(makeEyes().floor(false, 1).ok, false, 'never begun'); const none = makeEyes(); none.floor(true); assert.equal(none.floor(false, 1).ok, false, 'no looks');
+});
+test('the camera sees wider than the game thought: found out in the floor look, and used from then on', () => {
+  const eyes = makeEyes(), S = sweep([...ROOM, SOFA]), X = [0, 0, 0], told = (l) => ({ ...l.view, hfov: 58 }), c = lens(66, 16 / 9); eyes.floor(true);                // true: 66
+  const paint = (l) => { const p = new Uint8ClampedArray(l.w * l.h * 4); for (let j = 0, k = 0; j < l.h; j++) for (let i = 0; i < l.w; i++, k += 4) { toWorld(((i + 0.5) / l.w * 2 - 1) * c.tx, (1 - (j + 0.5) / l.h * 2) * c.ty, l.view.yaw, l.view.pitch, l.view.roll, X); const n = Math.hypot(...X), v = 128 + 60 * Math.sin(X[0] / n * 23) + 50 * Math.sin(X[1] / n * 17 + X[2] / n * 11); p[k] = p[k + 1] = p[k + 2] = v; } return p; };
+  S.forEach((l, i) => eyes.look(l.d, paint(l), l.w, l.h, told(l), i * 0.4, null)); const f = eyes.floor(false, 4); assert.ok(f.ok); assert.ok(f.lensSure > 0.5 && Math.abs(f.hfov - 66) < 1.5, JSON.stringify(f));
+  const off = () => { const M = known(eyes.memory(null)), e = []; for (let yaw = -60; yaw <= 60; yaw += 4) for (let pit = -34; pit <= -14; pit += 4) { const m = M.at(yaw, pit), a = yaw * Math.PI / 180, p = pit * Math.PI / 180; if (m.trust > 0.2) e.push(Math.abs(Math.log(m.m / cast([...ROOM, SOFA], 0, 1.62, 0, Math.sin(a) * Math.cos(p), Math.sin(p), -Math.cos(a) * Math.cos(p))))); } e.sort((x, y) => x - y); return e[Math.floor(e.length * 0.8)]; };
+  assert.ok(off() < 0.05, 'four of five directions within 5 %: ' + off()); eyes.clear(); S.forEach((l, i) => eyes.look(l.d, paint(l), l.w, l.h, told(l), 5 + i, null)); assert.ok(off() < 0.08, 'and so in another room: ' + off());
+});
+test('looks that go against the memory again and again: the room changed, it starts anew', () => {
+  const eyes = makeEyes(), { d, px } = room(); for (let i = 0; i < 4; i++) eyes.look(d, px, W, H, VIEW, i, null); const L = lens(66, 16 / 9), up = upOf(-14, 0), e = new Float32Array(W * H);
+  for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) { const x = (2 * (i + 0.5) / W - 1) * L.tx, y = (1 - 2 * (j + 0.5) / H) * L.ty; e[j * W + i] = (Math.max(1 / 3, floorInv(x, y, up, 1.5)) + 0.02) / 0.35; }          // now a wall at 3 m
+  for (let i = 0; i < 12; i++) eyes.look(e, px, W, H, VIEW, 5 + i * 0.5, null); const wall = known(eyes.memory(null)).at(-10, -2); assert.ok(Math.abs(wall.m - 3) < 0.4, JSON.stringify(wall));
+});
+test('buffers that came back are used again', () => {
+  const { d, px } = room(), eyes = makeEyes(), a = eyes.look(d, px, W, H, VIEW, 1, null), b = eyes.look(d, px, W, H, VIEW, 2, { d: a.d.buffer, rgba: a.rgba.buffer }); assert.equal(b.d.buffer, a.d.buffer); assert.equal(b.rgba.buffer, a.rgba.buffer);
+});
+test('the known picture: always the same, and nonsense is told from an answer', () => {
+  const a = picture(322, 182), b = picture(322, 182); assert.deepEqual(a, b); assert.equal(a.length, 322 * 182 * 4); let sum = 0; for (let i = 0; i < a.length; i += 4) sum += a[i]; assert.ok(sum / (322 * 182) > 60 && sum / (322 * 182) < 200);
+  const ramp = new Float32Array(W * H).map((_, i) => Math.floor(i / W)); assert.equal(judge(ramp, W, H).ok, false, 'lower = nearer is not enough'); assert.equal(judge(new Float32Array(W * H).fill(NaN), W, H).ok, false); assert.equal(judge(new Float32Array(W * H), W, H).ok, false); assert.equal(patches(ramp, W, H).length, 23 * 13);
+});
+test('do two small pictures show the same, the same way up? A flat one says nothing', () => {
+  const n = 64 * 36, a = new Uint8ClampedArray(n * 4), b = new Uint8ClampedArray(n * 4), flat = new Uint8ClampedArray(n * 4).fill(30); for (let i = 0; i < n; i++) for (let c = 0; c < 3; c++) { const v = 60 + 120 * ((i % 64) > 40) + (i >> 6) * 2; a[i * 4 + c] = v; b[(n - 1 - i) * 4 + c] = v; }
+  assert.equal(sameWay(a, a.map((v) => v + 4), n), true); assert.equal(sameWay(a, b, n), false, 'upside down'); assert.equal(sameWay(flat, flat, n), undefined); assert.equal(sameWay(a, flat, n), false, 'a frame that comes out black');
+});

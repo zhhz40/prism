@@ -18,6 +18,7 @@
 //
 //   Vision.calm                0 | 1 | 2: the phone is getting warm (set by the Engine): look less often
 //   Vision.light()             brightness of the picture, 0..255, or -1 while it is not known
+//   Vision.cutAt               `now` of the update() that last cut a picture out: other work on the camera picture waits a frame (src/room)
 //
 // Where it runs: in a worker, so a pass never holds up a frame; the page only cuts out the square. A browser that will not
 // have that (an old one, a strict embedding page) runs it on the page, as rarely as its cost asks for.
@@ -130,6 +131,7 @@ const V = {
   passes: 0,          // passes run since start()
   delegate: '',       // 'GPU' | 'CPU'
   where: '',          // 'worker' | 'page'
+  cutAt: -9,
   calm: 0,            // 0 | 1 | 2 (the Engine's governor): a warm phone looks less often
   light() { return tone.n > 0 ? tone.luma : -1; },
   slowMs: SLOW_MS,    // tests may raise this on a machine without a real GPU
@@ -140,13 +142,13 @@ const V = {
     video = el || video;
     if (V.state === 'on') return 'on';
     if (V.state === 'failed' && V.why === 'slow') return 'failed';   // this phone cannot afford it: do not try again
-    if (loading) return loading;
     V.state = 'loading'; V.why = '';
-    loading = boot().then(() => { V.state = 'on'; reset(); return 'on'; }, () => fail('load'));
+    if (loading) return loading;                                     // stopped and wanted again before it was there: the same load answers both
+    loading = boot().then(() => { V.state = video ? 'on' : 'off'; reset(); return V.state; }, () => fail('load'));   // nobody wants it any more: 'off', and the next start() finds it loaded
     const out = await loading; loading = null; return out;
   },
 
-  stop() { video = null; V.seen = null; V.box = null; unlit(); if (V.state === 'on') V.state = 'off'; },
+  stop() { video = null; V.seen = null; V.box = null; unlit(); if (V.state === 'on' || V.state === 'loading') V.state = 'off'; },
 
   /** The room's light (SPEC 13.20). While the detector is looking, its own once-a-second sample is the answer; when it
    *  is not (practice against drones never loads it), the picture itself is drawn into the same 8 x 8 px, as rarely.
@@ -173,7 +175,7 @@ const V = {
     // pass. After a miss take the scales in turn, so `false` always means every scale has had its look.
     const sticky = V.seen === true && sinceHit === 0 && list.includes(lastScale) && turn++ % 3 !== 2;
     const scale = sticky ? lastScale : list[cycle++ % list.length], t0 = performance.now();
-    let geo = null;
+    let geo = null; V.cutAt = now;
     try { geo = cutOut(scale); } catch (e) { if (++errors > 12) fail('error'); return; }
     if (worker) { post({ id: ++sentN, at: t0, scale, list, geo }); return; }
     let found = null;

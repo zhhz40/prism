@@ -27,6 +27,7 @@ import { Sound } from './audio/audio.js';
 import { Pay } from './client/pay.js';
 import { Ads } from './client/ads.js';
 import { App } from './client/app.js';
+import { depthHere } from './room/depth.js';
 
 const errors = [];
 function report(where, err) {
@@ -41,7 +42,7 @@ function boot() {
   G.test = query.has('test');
   G.profile = loadProfile(); G.cfg = G.profile.cfg; resetSelf(G.profile.slots);
   const dom = { stage: $('stage'), gl: $('gl'), hud: $('hud'), screens: $('screens'), cam: $('cam'), toasts: $('toasts') };
-  const mods = { Net, Host, Bots, Client, Input, Sensors, Engine, Arena3D, Actors, Viewmodel, Fx, Props, Hud, Pointers, Lock, Screens, Sound, Flow, Pay, Ads, App };
+  const mods = { Net, Host, Bots, Client, Input, Sensors, Engine, Arena3D, Actors, Viewmodel, Fx, Props, Hud, Pointers, Lock, Screens, Sound, Flow, Pay, Ads, App, Depth: depthHere(Store) };
   const ctx = { G, bus, View, Store, C, Arena, U, Flow, dom, mods, query, R: null };
   window.__pt = { G, bus, ctx, mods, C, Arena, View, errors, frames: 0 };
 

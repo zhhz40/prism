@@ -25,7 +25,7 @@ const TEXT = {
   gpsDenied: 'Location access was refused. Tap the icon beside the address, then Permissions, and allow Location.',
   coarse: 'Location is too coarse (±1500 m). Turn on Precise Location.',
 };
-const POSE_KEYS = ['acc', 'anchor', 'box', 'camAspect', 'camera', 'dark', 'err', 'fix', 'heading', 'lag', 'lens', 'moving', 'ok', 'pitch', 'roll', 'seen', 'turn', 'vision', 'yaw'];   // SPEC 4.6
+const POSE_KEYS = ['acc', 'anchor', 'box', 'camAspect', 'camera', 'dark', 'err', 'fix', 'heading', 'lag', 'lens', 'moving', 'ok', 'pitch', 'roll', 'seen', 'steps', 'turn', 'vision', 'yaw'];   // SPEC 4.6
 const HOME = { latitude: 24.86, longitude: 67.01, accuracy: 6 };
 const M_LAT = 1 / 110540;
 
@@ -307,7 +307,7 @@ G.ios = async (srv) => {
 
     const no = await open(browser, srv, { init: [motionQuestion, () => { window.__motionAnswer = 'denied'; }], name: 'ios-denied' });
     const t0 = Date.now(), rn = await tap(no.page, 'labSolo'), took = Date.now() - t0;
-    check('question refused: motion off with its own line, the camera still starts', same(rn, { camera: true, motion: false, gps: false, errors: [TEXT.motionDenied] }), rn);
+    check('question refused: motion off with its own line, the camera still starts', same(rn, { camera: true, motion: false, gps: false, errors: [TEXT.motionDenied], refused: { camera: false, motion: true } }), rn);
     const pn = await pose(no.page);
     check('... G.pose: not ok, camera live, the same words in pose.err', pn.ok === false && pn.camera === true && pn.err === TEXT.motionDenied, pn);
     check('... answered within 3 s', took < 3000, took);
@@ -402,7 +402,7 @@ G.refused = async (srv) => {
       init: [() => { navigator.mediaDevices.getUserMedia = (c) => { window.__calls.push({ what: 'camera', detail: c }); return Promise.reject(new DOMException('Permission denied', 'NotAllowedError')); }; }] });
     await phone(no.page, 'abs');
     const rn = await tap(no.page, 'labAll'), pn = await pose(no.page);
-    check('camera refused (played NotAllowedError): its own line, asked once, the rest still on', same(rn, { camera: false, motion: true, gps: true, errors: [TEXT.camDenied] }) && pn.err === TEXT.camDenied && (await no.page.evaluate(() => window.__calls.filter((x) => x.what === 'camera').length)) === 1, [rn, pn]);
+    check('camera refused (played NotAllowedError): its own line, asked once, the rest still on', same(rn, { camera: false, motion: true, gps: true, errors: [TEXT.camDenied], refused: { camera: true, motion: false } }) && pn.err === TEXT.camDenied && (await no.page.evaluate(() => window.__calls.filter((x) => x.what === 'camera').length)) === 1, [rn, pn]);
     check('no page errors', !no.errors.length, no.errors);
   } finally { await browser.close(); }
 

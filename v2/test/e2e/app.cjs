@@ -58,15 +58,19 @@ G.worker = async (b, site) => {
   const yard = () => page.evaluate(() => fetch('range-pack.js').then((r) => r.arrayBuffer()).then((x) => x.byteLength, () => 0));
   const y1 = await yard(); await sleep(400); const y2 = await yard(), n1 = site.got.filter((n) => n.split('?')[0] === 'range-pack.js').length;
   check('the yard is kept after its first use and not fetched again', y1 > 1e6 && y2 === y1 && n1 === 1, [y1, y2, n1]);
+  // real cover (src/room): never part of the installed app, and the player's download is not thrown away by a new version
+  check('the worker did not fetch the network of real cover', !site.got.some((n) => /^room-/.test(n)), site.got.filter((n) => /^room-/.test(n)));
+  await page.evaluate(async () => { const c = await caches.open('prismroom-1'); await c.put('room-gpu-net-1.bin?v=abc', new Response('model')); });
   // a new version is on the site although the browser may keep the old page for ten minutes
   site.over['index.html'] = Buffer.from(fs.readFileSync(path.join(DIST, 'index.html'), 'utf8').replace('<title>Prism Tag</title>', '<title>Prism Tag 2</title>'));
   await page.goto(site.url); check('a new version arrives on the very next visit', (await page.title()) === 'Prism Tag 2', await page.title());
   const asked = site.got.length;
   site.over['sw.js'] = Buffer.from(fs.readFileSync(path.join(DIST, 'sw.js'), 'utf8').replace(own.slice(6), 'nextversion1'));
   await page.goto(site.url);
-  check('a new worker takes over and clears the old copy away', await until(page, async () => { const n = await caches.keys(); return n.includes('prism-nextversion1') && n.filter((x) => x !== 'prism-libs-1' && x !== 'prism-packs').length === 1; }, null, 20000), await kept());
+  check('a new worker takes over and clears the old copy away', await until(page, async () => { const n = await caches.keys(); return n.includes('prism-nextversion1') && n.filter((x) => x !== 'prism-libs-1' && x !== 'prism-packs' && x !== 'prismroom-1').length === 1; }, null, 20000), await kept());
 const after = (await kept())['prism-packs'].map((u) => /gun-(\w+)\.js\?sum=/.exec(u)).filter(Boolean).map((m) => m[1]).sort(), again = site.got.slice(asked).filter((n) => /gun-/.test(n));
   check('a new version keeps the weapons and does not fetch them again', String(after) === String(packs) && !again.length, { after, again });
+  check('... and keeps the network of real cover', (await page.evaluate(async () => { const r = await (await caches.open('prismroom-1')).match('room-gpu-net-1.bin?v=abc'); return r ? r.text() : ''; })) === 'model');
   site.slow = 9000; let t0 = Date.now(); await page.goto(site.url, { waitUntil: 'commit' }); const slow = Date.now() - t0;
   check('a crawling network: the stored copy after 3 s', slow > 2500 && slow < 6500, slow); site.slow = 0;
   site.down = true; t0 = Date.now(); await page.goto(site.url); const up = await until(page, () => window.__pt && window.__pt.frames > 0 && document.querySelector('#screens button'), null, 20000);

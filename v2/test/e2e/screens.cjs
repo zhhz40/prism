@@ -1,7 +1,7 @@
 // E2E for src/ui/screens.js and src/ui/shop.js, driven through demo/shop.demo.js, which starts the bench in
 // demo/screens.demo.js (fake G, a Flow stub that records its calls, Sensors/Sound/Pay/Ads stubs) and adds the money
 // steps. Clicks and keys go through Playwright, so buttons have to be real and reachable.
-//   node test/e2e/screens.cjs [--only ids,practice,join,name,settings,cross,shop,daily,lobby,flow,end,moment,podium,live,pause,noaim,chance,review,toasts,modals,layout]
+//   node test/e2e/screens.cjs [--only ids,practice,join,name,settings,cross,check,shop,daily,lobby,flow,end,moment,podium,live,pause,noaim,chance,review,toasts,modals,layout] [--shots dir]
 const path = require('path'), fs = require('fs');
 const qrcode = require('qrcode-generator');
 const { buildPage, ROOT } = require('../../build.cjs');
@@ -11,6 +11,7 @@ const { launch, newPage, sleep } = require('../../tools/browser.cjs');
 const args = process.argv.slice(2);
 const only = args.includes('--only') ? args[args.indexOf('--only') + 1].split(',') : null;
 const some = args.includes('--steps') ? args[args.indexOf('--steps') + 1].split(',') : null;      // of the layout suite: these steps only
+const SHOTS = args.includes('--shots') ? path.resolve(args[args.indexOf('--shots') + 1]) : null;      // the check suite leaves its pictures there
 const results = [];
 let group = '';
 function check(name, cond, detail) {
@@ -27,7 +28,7 @@ const SIZES = [
 // every demo step that shows a different layout (toast steps run last: toasts linger for a few seconds)
 const LAYOUT_STEPS = ['home', 'home-invite', 'home-no3d', 'home-error', 'practice', 'practice-ffa', 'practice-one', 'practice-one-2', 'practice-horde', 'practice-ar', 'practice-ar-2', 'settings', 'settings-2', 'howto', 'howto-2', 'howto-cover', 'howto-boss',
   'home-claimed', 'home-new', 'blasters', 'blasters-2', 'finishes', 'finishes-2', 'beams', 'boosts', 'cash', 'cash-claimed', 'cash-store', 'cash-store-2', 'locked', 'locked-cash',
-  'confirm', 'bought', 'confirm-upgrade', 'slot', 'fam-sniper', 'fam-blade', 'pick-slot', 'gun', 'gun-buy', 'gun-locked', 'gun-equip', 'gun-blade', 'end-shop', 'pause-try', 'cross', 'cross-2', 'cross-bad', 'confirm-pack', 'end', 'end-ad', 'end-ad-done', 'end-levels', 'end-levels-2', 'end-2', 'end-nopay', 'end-watch', 'lobby-fair', 'lobby-fair-2', 'lobby-fair-guest',
+  'confirm', 'bought', 'confirm-upgrade', 'slot', 'fam-sniper', 'fam-blade', 'pick-slot', 'gun', 'gun-buy', 'gun-locked', 'gun-equip', 'gun-blade', 'end-shop', 'pause-try', 'cross', 'cross-2', 'cross-bad', 'check', 'check-done', 'check-long', 'check-old', 'confirm-pack', 'end', 'end-ad', 'end-ad-done', 'end-levels', 'end-levels-2', 'end-2', 'end-nopay', 'end-watch', 'lobby-fair', 'lobby-fair-2', 'lobby-fair-guest',
   'lobby-host', 'lobby-host-2', 'lobby-ffa', 'lobby-one', 'lobby-one-2', 'lobby-one-team', 'lobby-one-guest', 'lobby-one-guest-2', 'lobby-alone', 'lobby-guest', 'lobby-ar', 'lobby-ar-ask', 'lobby-ar-guest', 'lobby-ar-2', 'qr', 'copy-fallback',
   'end-win', 'end-lose', 'end-horde', 'end-ffa', 'end-draw', 'end-guest', 'end-one', 'end-one-out', 'end-one-time', 'end-one-draw', 'end-one-team', 'end-one-team-lose', 'end-two', 'end-eight', 'end-eight-2', 'end-old', 'end-alone', 'pause', 'pause-online', 'pause-settings', 'lobby-reconnect', 'toasts-lobby', 'toasts-play', 'toasts'];
 
@@ -333,6 +334,29 @@ async function crossSuite(browser, srv) {
   await p.click('#btnCross'); await p.keyboard.press('Escape');
   check('Escape does the same', await t.shown('.sc-m-settings'));
   await t.done('cross');
+}
+
+// the phone check (SPEC, The room: phone check): reached from Settings, one screen, a code, nothing sent
+async function checkSuite(browser, srv) {
+  group = 'check';
+  for (const size of [{ w: 640, h: 360 }, { w: 667, h: 375 }, { w: 844, h: 390 }, { w: 932, h: 430 }, { w: 1280, h: 720, touch: false }]) for (const step of ['check-done', 'check-long', 'check-old', 'check-no']) {
+    const t = await open(browser, srv, size), name = `${size.w}x${size.h} ${step}`; await t.step(step); await t.frames();
+    const v = await t.ev(() => { const b = document.querySelector('.sc-m-check .sc-modal-body'), R = [...document.querySelectorAll('.ck-row')].map((r) => { const c = r.getBoundingClientRect(), w = r.querySelector('.ck-v'); return { t: c.top, b: c.bottom, l: c.left, r: c.right, text: w.textContent, px: parseFloat(getComputedStyle(w).fontSize), over: w.scrollWidth > w.clientWidth + 1 }; }), c = document.getElementById('ckCode').getBoundingClientRect(); return { n: R.length, scroll: b.scrollHeight - b.clientHeight, all: R.every((r) => r.t >= 0 && r.b <= innerHeight && r.l >= 0 && r.r <= innerWidth && !r.over && r.text), small: Math.min(...R.map((r) => r.px)), code: document.getElementById('ckCode').textContent, codeIn: c.top > 0 && c.bottom <= innerHeight && c.height < 24, say: document.getElementById('ckSay').textContent, tight: window.__small() }; });
+    check(name + ': twelve lines and the code on one screen, nothing cut, nothing to scroll', v.n === 12 && v.scroll <= 0 && v.all && v.small >= 14 && v.codeIn && /^PC(-[2-9A-Z]{4}){6}$/.test(v.code), v); check(name + ': it says that nothing was sent, and every button is big enough', /Nothing was sent/.test(v.say) && !v.tight.length, v);
+    if (SHOTS) await t.page.screenshot({ path: path.join(SHOTS, `phonecheck-${size.w}x${size.h}-${step}.png`) });
+    await t.done('check');
+  }
+  const t = await open(browser, srv, { w: 844, h: 390 }), p = t.page; await t.step('check'); await t.frames();
+  check('while it runs: no code yet, the lines that are known are there, and no button to press twice', (await t.text('#ckCode')) === '' && /Turn slowly/.test(await t.text('#ckSay')) && !(await t.shown('#ckAgain')) && /Pixel 8/.test(await t.text('#ck-phone')));
+  await p.click('#ckBack'); check('Back returns to Settings, on its row, and stops the run', (await t.shown('.sc-m-settings')) && (await t.ev(() => document.activeElement.id)) === 'btnCheck' && (await t.ev(() => window.__demo.demo.stop.now && window.__demo.demo.ended)) === 1);
+  await t.ev(() => { window.__demo.demo.half = false; }); await p.click('#btnCheck'); await t.frames(); const code = await t.text('#ckCode'); await t.ev(() => { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (x) => { window.__clip = x; } } }); }); await p.click('#ckCopy'); await t.frames(2);
+  check('Copy takes the code', (await t.ev(() => window.__clip)) === code && /Copied/.test(await t.text('#ckSay'))); const n = await t.ev(() => window.__demo.demo.checks); await t.ev(() => { window.__demo.demo.half = true; }); await p.focus('#ckAgain'); await p.keyboard.press('Enter'); check('Check again runs it again, and the place on the page is kept', (await t.ev(() => window.__demo.demo.checks)) === n + 1 && await t.ev(() => !!document.activeElement.closest('.sc-m-check'))); await p.keyboard.press('Escape'); check('Escape goes back to Settings too', await t.shown('.sc-m-settings'));
+  await p.keyboard.press('Escape'); await t.step('pause'); const inMatch = await t.ev(() => { const b = [...document.querySelectorAll('button')].find((x) => /Settings/.test(x.textContent) && x.getClientRects().length); if (b) b.click(); return [!!document.querySelector('.sc-m-settings'), !!document.getElementById('btnCheck')]; }); check('not offered in the middle of a match', inMatch[0] && !inMatch[1], inMatch);
+  await t.done('check');
+  const f = await open(browser, srv, { w: 844, h: 390 }); await f.step('check'); await f.page.keyboard.press('Escape'); await f.page.keyboard.press('Escape'); await f.ev(() => { window.__demo.G.cfg.arSafety = false; window.__demo.demo.checks = 0; document.getElementById('btnSettings').click(); });
+  check('Settings says what the check uses and how much it loads', /camera/.test(await f.text('#btnCheck')) && /9 MB the first time/.test(await f.text('#btnCheck')) && /Nothing is sent/.test(await f.text('#btnCheck')), await f.text('#btnCheck'));
+  await f.page.click('#btnCheck'); check('the first time, "Before you play" comes before the camera is asked for', (await f.shown('.sc-m-safety')) && (await f.ev(() => window.__demo.demo.checks)) === 0);
+  await f.page.click('#btnSafetyOk'); await f.frames(); check('... and "Got it" starts the check in the same tap', (await f.shown('.sc-m-check')) && (await f.ev(() => window.__demo.demo.checks)) === 1 && /stays on this phone/.test(await f.text('#ckSay'))); await f.done('check');
 }
 
 async function shopSuite(browser, srv) {
@@ -1785,7 +1809,7 @@ async function layoutSuite(browser, srv) {
   await buildPage('demo/shop.demo.js', path.join(ROOT, '.tmp', 'screens-e2e.html'));
   fs.writeFileSync(path.join(ROOT, '.tmp', 'pics-pack.js'), '// no studio pictures: the pictures are asked of the (pretended) engine\n');
   const srv = await startServer(0), browser = await launch();
-  const suites = { ids: idsSuite, practice: practiceSuite, join: joinSuite, name: nameSuite, settings: settingsSuite, cross: crossSuite, shop: shopSuite, daily: dailySuite, lobby: lobbySuite, flow: flowSuite, end: endSuite, moment: momentSuite, podium: podiumSuite, live: liveSuite, pause: pauseSuite, noaim: noaimSuite, chance: chanceSuite, review: reviewSuite, toasts: toastSuite, modals: modalSuite, layout: layoutSuite };
+  const suites = { ids: idsSuite, practice: practiceSuite, join: joinSuite, name: nameSuite, settings: settingsSuite, cross: crossSuite, check: checkSuite, shop: shopSuite, daily: dailySuite, lobby: lobbySuite, flow: flowSuite, end: endSuite, moment: momentSuite, podium: podiumSuite, live: liveSuite, pause: pauseSuite, noaim: noaimSuite, chance: chanceSuite, review: reviewSuite, toasts: toastSuite, modals: modalSuite, layout: layoutSuite };
   for (const name of Object.keys(suites)) {
     if (!want(name)) continue;
     try { await suites[name](browser, srv); } catch (err) { group = name; check('suite ran to the end', false, String(err && err.stack || err).split('\n').slice(0, 4).join(' | ')); }

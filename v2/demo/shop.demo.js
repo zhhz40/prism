@@ -48,6 +48,18 @@ const gun = (id) => { tap('#shopFams [data-v="' + C.WEAPONS[id].fam + '"]'); tap
 function cross(c) { start(); if (c) D.setCfg(G, 'cross', c); tap('#btnSettings'); tap('#btnCross'); }
 function shop(tab, o) { start(o); tap('#btnShop'); if (tab) tap('#shopTab-' + tab); }
 
+const PHONES = {
+  good: { os: 'Android', osv: 16, model: 'Pixel 8', browser: 'Chrome', bv: 143, chip: 'Mali-G715', fps: 58, slow: 24, cam: { w: 1920, h: 1080, fps: 30, delay: 96 }, turn: 60, north: true, step: 60, find: { state: 'on', ms: 40, where: 'worker', gpu: true },
+    cover: { route: 'gpu', why: '', here: true, ms: 120, state: 'on', step: 0 }, line: 2, sound: 2, mem: 8, cores: 9 },
+  long: { os: 'Android', osv: 16, model: 'motorola edge 60 neo 5G', browser: 'Samsung', bv: 129, chip: 'Immortalis-G925', fps: 118, slow: 124, cam: { w: 1920, h: 1080, fps: 60, delay: 96 }, turn: 118, north: false, step: 118, find: { state: 'loading', ms: 0, where: 'page', gpu: false },
+    cover: { route: 'cpu', why: '', here: false, ms: 0, state: 'absent', step: 0, wire: 25.6e6 }, line: 1, sound: 1, mem: 8, cores: 9 },
+  old: { os: 'iOS', osv: 17, model: 'iPhone', browser: 'In an app', bv: 0, chip: '', fps: 0, slow: 0, cam: { w: 0, h: 0, fps: 0, delay: 0 }, turn: 0, north: false, step: 0, find: { state: 'failed', ms: 0, where: 'worker', gpu: false }, cover: { route: '', why: 'old', here: false, ms: 0, state: 'off', step: 0 }, line: 0, sound: 0, mem: 0, cores: 0 },
+  no: { os: 'iOS', osv: 0, model: 'iPhone', browser: 'Safari', bv: 0, chip: 'Apple GPU', fps: 60, slow: 18, cam: { w: 0, h: 0, fps: 0, delay: 0 }, no: { camera: true, motion: true }, help: 'Motion sensor access was refused. Close this app, open it again and tap Allow when the phone asks for motion and orientation.', turn: 0, north: false, step: 0,
+    find: { state: 'off', ms: 0, where: 'worker', gpu: false }, cover: { route: '', why: 'old', here: false, ms: 0, state: 'off', step: 0 }, line: 0, sound: 2, mem: 0, cores: 6 },
+};
+ctx.mods.Check = async (env, say) => { demo.checks = (demo.checks || 0) + 1; demo.stop = env.stop; demo.ended = 0; env.stop.end = () => { demo.ended++; }; const r = { no: {}, ...demo.found }; say(r, 0.4); if (demo.half) { await new Promise(() => {}); } say(r, 1); return r; };
+function checked(r) { demo.found = r; G.cfg.arSafety = true; tap('#btnSettings'); tap('#btnCheck'); }
+
 Object.assign(STEPS, {
   // home
   home: () => start(),
@@ -71,6 +83,12 @@ Object.assign(STEPS, {
   cross: () => cross(),
   'cross-2': () => { cross({ style: 'crossdot', color: 1, size: 8, gap: 5, thick: 2, outline: true, alpha: 10, move: true }); down('#crParts'); },
   'cross-bad': () => { cross(); const f = $('#crCode'); f.focus(); f.value = 'PX-000000'; f.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); },
+  // the phone check with a phone that is not there: demo.found = what it finds, demo.half = it stays in the middle of the run
+  check: () => { start(); demo.half = true; checked(PHONES.good); },
+  'check-done': async () => { start(); demo.half = false; checked(PHONES.good); await frames(3); },
+  'check-long': async () => { start(); demo.half = false; checked(PHONES.long); await frames(3); },
+  'check-old': async () => { start(); demo.half = false; checked(PHONES.old); await frames(3); },
+  'check-no': async () => { start(); demo.half = false; checked(PHONES.no); await frames(3); },
   finishes: () => shop('finishes'),
   'finishes-2': () => { shop('finishes'); down('.sh-body'); },
   beams: () => shop('beams'),
@@ -104,7 +122,7 @@ Object.assign(STEPS, {
 /** Controls of the money screens that are smaller than a thumb (44 px). */
 window.__small = () => {
   const out = [];
-  for (const el of document.querySelectorAll('.sc-m-shop button, .sc-m-shop input, .sc-m-cross input, .sc-m-cross button:not(.sc-seg-b), #btnCross, #btnEndShop, #dailyClaim, #btnShop, #btnAdCash, #lbFair')) {
+  for (const el of document.querySelectorAll('.sc-m-shop button, .sc-m-shop input, .sc-m-cross input, .sc-m-cross button:not(.sc-seg-b), .sc-m-check button, #btnCross, #btnCheck, #btnEndShop, #dailyClaim, #btnShop, #btnAdCash, #lbFair')) {
     if (!el.getClientRects().length || el.closest('[inert]')) continue;
     const r = el.getBoundingClientRect();
     if (Math.min(r.width, r.height) < (el.classList.contains('cr-preset') ? 40 : 43.5)) out.push((el.id || el.getAttribute('data-k') || el.className) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height));

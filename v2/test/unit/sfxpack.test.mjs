@@ -102,3 +102,10 @@ test('decoding starts with what I carry and the interface', () => {
   assert.deepEqual(o.slice(0, 2).sort(), ['shot_forge', 'shot_spark']); assert.equal(o[2], 'ui_tap'); assert.equal(o.length, Object.keys(PACK).length);
   assert.ok(o.indexOf('shot_volt') < o.indexOf('boom'));
 });
+
+test('what the hands do with the weapons I carry is decoded before the shots of the others', () => {
+  const mine = ['pulse', 'hush', 'scatter'], o = T.decodeOrder(Object.keys(PACK), mine), at = (id) => o.indexOf(id);
+  const others = Math.min(...o.filter((id) => id.startsWith('shot_') && !mine.includes(id.slice(5))).map(at));
+  for (const id of ['slide_fwd', 'slide_back', 'pmag_out', 'pmag_in', 'shell_in', 'pump', 'bolt_back']) assert.ok(at(id) >= 0 && at(id) < others, id + ' comes at ' + at(id) + ', the first shot of another weapon at ' + others);
+  assert.ok(at('cover_open') > others, 'what only a belt-fed weapon needs can wait');
+});

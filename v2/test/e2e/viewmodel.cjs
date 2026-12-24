@@ -267,6 +267,7 @@ async function demoPart(browser, srv) {
       for (const [what, f] of [['fire', () => d.shoot('pulse')], ['aim', () => { G.self.adsOn = true; G.self.ads = 0.3; }], ['reload', () => d.startReload('pulse')], ['switch', () => d.swapTo('scatter')]]) {
         go('pulse'); d.bus.emit('inspect', { mine: true }); d.run(0.8); const was = d.probe().move.kind; f(); d.run(0.05); out.cut[what] = was === 'inspect' && d.probe().move.kind !== 'inspect';
       }
+      const free = () => d.Viewmodel.handsFree(); go('pulse'); out.free = [free()]; d.bus.emit('phase', { to: 'countdown', from: 'lobby' }); d.run(0.1); out.free.push(free()); d.run(2.2); out.free.push(free()); d.startReload('pulse'); d.run(0.1); out.free.push(free());
       const rest = go('edge'); out.oneHand = rest.handL === null;
       for (const heavy of [false, true]) {
         go('edge'); d.clock = heavy ? 300 : 200; d.tick(1 / 60); let trail = 0, x0 = 9, x1 = -9, t0 = -1; const W = d.C.WEAPONS.edge, lands = heavy ? W.heavy.wind : 0;
@@ -280,6 +281,7 @@ async function demoPart(browser, srv) {
     });
     check('inspect: two and a half seconds, three ways, and back to rest', Object.values(r.look).every((o) => o.secs > 2.2 && o.secs < 2.8 && o.far > 0.15 && o.back) && new Set(Object.values(r.look).map((o) => o.style)).size === 3, r.look);
     check('inspect: firing, aiming, reloading and switching all end it', Object.values(r.cut).every(Boolean), r.cut);
+    check('hands free to look it over: at rest; not in the long draw of a countdown, not in a reload', String(r.free) === 'true,false,true,false', r.free);
     check('blade: one hand, a quick swing at once and a heavy one that lands when the rules say, each with a trail', r.oneHand && r.swing.quick.trail >= 3 && r.swing.heavy.trail >= 3 && r.swing.quick.wide > 0.3 && r.swing.heavy.wide > 0.3 && r.swing.quick.t0 < 0.15 && r.swing.heavy.t0 >= 0.08 && r.swing.heavy.t0 <= 0.24 && r.swing.quick.home && r.swing.heavy.home, r.swing);
     check('reload: an empty blaster is charged at the end, one with shots left is not', r.empty.bolt > 0.02 && r.part.bolt < 0.002 && r.empty.seated && r.part.seated && !r.empty.on && !r.part.on, { empty: r.empty, part: r.part });
     check('reload: the top cover opens and is shut again', r.cover.open > 40 && r.cover.seated && !r.cover.on, r.cover);

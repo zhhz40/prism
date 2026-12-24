@@ -792,6 +792,13 @@ function blade(now, s, inp) {
   if (now - L.heavyAt <= FIRE_BUFFER && canAct() && swing(now, s, w, true)) L.heavyAt = -9;
 }
 
+/** Looking the weapon over: the model and the sound both wait for this one event. Only with both hands free and the weapon up. */
+function lookOver(now, s) {
+  if (!s.alive || G.paused || !inMatch() || s.prime.on || now < s.reloadUntil || now < s.drawUntil || s.ads > 0.02) return;
+  const vm = ctx && ctx.mods && ctx.mods.Viewmodel; if (vm && vm.handsFree && !vm.handsFree()) return;      // the model draws longer than the rules ask, at the start of a match for one
+  bus.emit('inspect', { by: G.meId, w: s.weapon, mine: true });
+}
+
 function simulate(dt, now) {
   const s = G.self, inp = G.input, play = G.phase === 'play';
   let w = gunOf(s);
@@ -806,6 +813,7 @@ function simulate(dt, now) {
   probe(now);
   if (inp.slot === 0 || inp.slot === 1 || inp.slot === 2) Client.swap(inp.slot); else if (inp.swap) Client.swap();
   if (inp.reload) Client.reload();
+  if (inp.inspect) lookOver(now, s);
   if (inp.gadget) { if (own(BY_HAND, inp.gadget)) startPrime(inp.gadget, now); else if (!s.prime.on || s.prime.out) Client.useGadget(inp.gadget); }
   stepThrow(now, s, inp);
   blade(now, s, inp);

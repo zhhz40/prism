@@ -11,6 +11,8 @@ import {
 import { ITEMS, bandOf, CHANCE_COST, grant, lengthMul, tally } from '../core/economy.js';
 import { Shop, cashAmount, counter, dailyInfo, claimDailyNow, gunArt } from './shop.js';
 import { openCross, putCross } from './cross.js';
+import { openCheck } from './check.js';
+import { runCheck } from '../client/check.js';
 import { makeStage, askStill } from './stage.js';
 
 let ctx = null, G = null, bus = null, View = null, Store = null, Flow = null;
@@ -584,12 +586,23 @@ function crossPage(fromSettings) {
   openCross({ h, button, seg, slider, toggle, openModal, sfx }, { get: () => G.cfg.cross, set: (c) => setCfg(G, 'cross', c), scale: () => Math.max(0.6, View.h / 390), still: stillNumbers(),
     back: fromSettings ? () => { openSettings(opener); const b = document.getElementById('btnCross'); if (b) b.focus({ preventScroll: true }); } : null, opener });
 }
+/** The phone check (check.js), in place of Settings like the crosshair page; only from the home screen, where nothing else uses the camera. */
+function checkPage(opener) {
+  const mods = ctx.mods || {};
+  const run = (say, stop) => (mods.Check || runCheck)({ mods, video: ctx.dom && ctx.dom.cam, win: window, nav: navigator, now: () => performance.now() / 1000, RTC: window.RTCPeerConnection, on: !!(G.pose && G.pose.camera), show: (on) => document.body.classList.toggle('ck-on', on), stop }, say);
+  openCheck({ h, button, openModal }, { run, opener, back: () => { openSettings(opener); const b = document.getElementById('btnCheck'); if (b) b.focus({ preventScroll: true }); } });
+}
+function checkRow() {
+  const el = h('button', { type: 'button', class: 'sc-toggle cr-open', id: 'btnCheck' }, h('span', { class: 'sc-toggle-t' }, h('b', { text: 'Phone check' }), h('small', { text: 'Uses the camera for 20 seconds. Loads about 9 MB the first time. Nothing is sent.' })), icon('arrow'));
+  el.addEventListener('click', () => { sfx('ui_tap'); const opener = S.modal && S.modal.opener; safetyFirst(() => checkPage(opener), opener); }); return el;
+}
 function openSettings(opener) {
   openModal('settings', 'Settings', (body, foot, m) => {
     const controls = [];
     for (const g of cfgGroups()) {
       const box = h('section', { class: 'sc-group' }, h('h3', { class: 'sc-h', text: g.title }), g.note ? hintEl(g.note) : null);
       for (const it of g.items) { const c = cfgControl(it); controls.push(c); box.append(c.el); }
+      if (g.title === 'Real world' && G.phase === 'home') box.append(checkRow());
       body.append(box);
     }
     m.sync = () => { for (const c of controls) c.set(G.cfg[c.k]); };

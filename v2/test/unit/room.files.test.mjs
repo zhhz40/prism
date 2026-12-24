@@ -1,0 +1,78 @@
+// Real cover: its files, in pieces, in a cache of their own (src/room/files.js). A fake server and a fake cache with faults.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { gzipSync } from 'node:zlib';
+import { createHash, webcrypto } from 'node:crypto';
+import { makeFiles, CACHE } from '../../src/room/files.js';
+
+const sha = (b) => createHash('sha256').update(b).digest('hex'), rnd = (n, s) => { const o = Buffer.alloc(n); for (let i = 0; i < n; i++) { s = (s * 16807) % 2147483647; o[i] = s & 255; } return o; };
+/** Three files cut into pieces, as build.cjs does it. */
+function site(size = 5000) {
+  const raw = { run: Buffer.from('/* worker */'), ort: rnd(900, 3), net: rnd(size, 5) }, web = {}, t = {};
+  for (const k in raw) { const z = gzipSync(raw[k]), parts = []; for (let i = 0; i * 2000 < z.length; i++) { const p = z.subarray(i * 2000, (i + 1) * 2000); web[`room-gpu-${k}-${i + 1}.bin`] = p; parts.push([p.length, sha(p)]); } t[k] = { len: raw[k].length, parts }; }
+  return { raw, web, table: { gpu: t } };
+}
+function fakeCaches(web, fault = () => null) {
+  const all = new Map(), log = [];
+  const open = async (n) => {
+    if (!all.has(n)) all.set(n, new Map()); const m = all.get(n), key = (r) => (typeof r === 'string' ? r : r.url);
+    return {
+      async add(r) {
+        const url = key(r), name = url.split('/').pop().split('?')[0], n1 = log.filter((l) => l.name === name).length; log.push({ name, url, mode: r.cache || '' });
+        const f = fault(name, n1); if (f === 'net') throw new TypeError('Failed to fetch'); if (f === 'space') throw Object.assign(new Error('full'), { name: 'QuotaExceededError' });
+        let b = web[name]; if (!b) throw new TypeError('404'); if (f === 'cut') b = b.subarray(0, 700); if (f === 'wrong') { b = Buffer.from(b); b[9] ^= 1; }
+        m.set(url, Buffer.from(b));
+      },
+      async match(r) { const b = m.get(key(r)); return b && { arrayBuffer: async () => b.buffer.slice(b.byteOffset, b.byteOffset + b.length) }; },
+      async delete(r) { return m.delete(key(r)); }, async keys() { return [...m.keys()].map((url) => ({ url })); }, m,
+    };
+  };
+  return { open, async has(n) { return all.has(n); }, async delete(n) { return all.delete(n); }, all, log };
+}
+const make = (s, c, over) => makeFiles({ table: s.table, caches: c, subtle: webcrypto.subtle, base: 'https://x/prism/', wait: () => Promise.resolve(), ...over });
+
+test('nothing is loaded until it is asked for; then every piece, checked, with progress that only grows', async () => {
+  const s = site(), c = fakeCaches(s.web), f = make(s, c);
+  assert.equal(await f.has('gpu'), false); assert.equal(c.log.length, 0);
+  const total = Object.values(s.web).reduce((n, b) => n + b.length, 0); assert.equal(f.size('gpu').wire, total); assert.equal(f.size('gpu').disk, total);
+  const seen = []; assert.deepEqual(await f.get('gpu', (p) => seen.push(p.done)), { ok: true, why: '' });
+  assert.ok(seen.every((v, i) => !i || v >= seen[i - 1]) && seen.at(-1) === total, seen.join());
+  assert.equal(await f.has('gpu'), true); assert.equal(c.log.length, Object.keys(s.web).length); assert.ok(c.all.has(CACHE) && c.all.size === 1);
+  for (const k in s.raw) assert.equal(Buffer.compare(Buffer.from(await f.take('gpu', k)), s.raw[k]), 0, k);
+});
+test('the cache is not one the service worker cleans up with a new version of the game', () => { assert.ok(!CACHE.startsWith('prism-')); });
+test('asked twice at once: one download', async () => { const s = site(), c = fakeCaches(s.web), f = make(s, c); await Promise.all([f.get('gpu'), f.get('gpu')]); assert.equal(c.log.length, Object.keys(s.web).length); });
+test('a cut piece, a wrong piece and a dropped line are noticed and fetched again, past the browser\'s own cache', async () => {
+  for (const kind of ['cut', 'wrong', 'net']) {
+    const s = site(), c = fakeCaches(s.web, (n, i) => (n === 'room-gpu-net-2.bin' && i < 2 ? kind : null)), f = make(s, c);
+    assert.deepEqual(await f.get('gpu'), { ok: true, why: '' }, kind); const l = c.log.filter((x) => x.name === 'room-gpu-net-2.bin');
+    assert.equal(l.length, 3); assert.equal(l[1].mode, 'reload'); assert.equal(Buffer.compare(Buffer.from(await f.take('gpu', 'net')), s.raw.net), 0);
+  }
+});
+test('what cannot be had is said, and what did arrive is kept for the next try', async () => {
+  let broken = true; const s = site(9000), c = fakeCaches(s.web, (n) => (broken && n === 'room-gpu-net-4.bin' ? 'net' : null)), f = make(s, c);
+  assert.deepEqual(await f.get('gpu'), { ok: false, why: 'net' }); assert.equal(await f.has('gpu'), false);
+  broken = false; const n = c.log.length; assert.equal((await f.get('gpu')).ok, true); assert.ok(c.log.length - n <= 2, 'only what was missing: ' + (c.log.length - n));
+  const full = fakeCaches(s.web, () => 'space'); assert.deepEqual(await make(s, full).get('gpu'), { ok: false, why: 'space' }); assert.ok(full.log.length <= 3, 'a full phone is not asked again and again');
+  const bad = fakeCaches(s.web, (x) => (x === 'room-gpu-ort-1.bin' ? 'wrong' : null)); assert.deepEqual(await make(s, bad).get('gpu'), { ok: false, why: 'files' });
+});
+test('stopping: no more pieces are asked for', async () => {
+  const s = site(30000), c = fakeCaches(s.web), f = make(s, c), r = f.get('gpu', (p) => { if (p.done > 0) f.stop(); });
+  assert.deepEqual(await r, { ok: false, why: 'stopped' }); assert.ok(c.log.length < Object.keys(s.web).length);
+});
+test('damage found later: the piece goes, take() says so, get() brings only that one', async () => {
+  const s = site(), c = fakeCaches(s.web), f = make(s, c); await f.get('gpu'); const m = c.all.get(CACHE), k = [...m.keys()].find((u) => /net-1/.test(u)); m.set(k, m.get(k).subarray(0, 50));
+  await assert.rejects(f.take('gpu', 'net'), (e) => e.why === 'files'); assert.equal(await f.has('gpu'), false);
+  const n = c.log.length; assert.equal((await f.get('gpu')).ok, true); assert.equal(c.log.length, n + 1);
+});
+test('a new version of the game: the same model is not loaded again, only the small worker; what is no longer used goes', async () => {
+  const a = site(), c = fakeCaches(a.web), f = make(a, c); await f.get('gpu');
+  const b = { ...a, table: JSON.parse(JSON.stringify(a.table)), web: { ...a.web } }, z = gzipSync(Buffer.from('/* new worker */')); b.web['room-gpu-run-1.bin'] = z; b.table.gpu.run = { len: 16, parts: [[z.length, sha(z)]] };
+  const d = fakeCaches(b.web); d.all.set(CACHE, c.all.get(CACHE)); const g = make(b, d);
+  assert.equal(await g.has('gpu'), true, 'the player is not asked again'); assert.equal(await g.has('gpu', true), false);
+  assert.equal((await g.get('gpu')).ok, true); assert.deepEqual(d.log.map((l) => l.name), ['room-gpu-run-1.bin']); assert.equal(d.all.get(CACHE).size, Object.keys(b.web).length);
+});
+test('forget: all of it goes', async () => { const s = site(), c = fakeCaches(s.web), f = make(s, c); await f.get('gpu'); await f.forget(); assert.equal(await f.has('gpu'), false); assert.equal(c.all.has(CACHE) && c.all.get(CACHE).size > 0, false); });
+test('a game built without the files, or a browser without a cache, says no and never throws', async () => {
+  const f = makeFiles({ table: null, caches: null, subtle: null, base: '' }); assert.equal(await f.has('gpu'), false); assert.deepEqual(f.size('gpu'), { wire: 0, disk: 0 }); assert.deepEqual(await f.get('gpu'), { ok: false, why: 'files' }); await f.forget();
+});

@@ -430,9 +430,13 @@ async function events(rig) {
   await scope('longshot', 0);
   await is('scope up', scope('longshot', 1), { scope_in: 1 }); await is('second step', scope('longshot', 2), { scope_step: 1 }); await is('back to the first', scope('longshot', 1), { scope_step: 1 });
   await is('scope down', scope('longshot', 0), { scope_out: 1 }); await scope('pulse', 0); await is('a dot sight has no glass to hear', scope('pulse', 1), {}); await scope('pulse', 0);
-  await is('inspect (held down for some frames): once', rig.delta(async () => { window.__audio.G.input.inspect = true; await window.__audioLab.run(0.1); window.__audio.G.input.inspect = false; }), { inspect: 1 });
+  await is('inspect (told twice): once', rig.delta(async () => { const e = { by: 'me', w: 'pulse', mine: true }; window.__audio.bus.emit('inspect', e); await window.__audioLab.run(0.1); window.__audio.bus.emit('inspect', e); }), { inspect: 1 });
   await is('a shot ends looking it over', rig.delta((e) => { const { bus, Sound } = window.__audio; bus.emit('shot', e); window.__on = Sound.lab.engine().strips.filter((q) => q.grp === 'hands' && !q.fading && q.t1 > Sound.lab.engine().ac.currentTime).length; }, mine('pulse')), { shot_pulse: 1 });
   check('and it is silent at once', await page.evaluate(() => window.__on) === 0);
+  await rig.delta(() => { window.__audio.bus.emit('inspect', { by: 'me', w: 'pulse', mine: true }); }, null, 0.2);
+  await rig.delta(() => { window.__audio.G.self.ads = 0.3; }, null, 0.1);
+  const aimed = await page.evaluate(() => { const { Sound } = window.__audio, E = Sound.lab.engine(); return E.strips.filter((q) => q.grp === 'hands' && !q.fading && q.t1 > E.ac.currentTime).length; });
+  await rig.delta(() => { window.__audio.G.self.ads = 0; }, null, 0.05); check('raising the sight ends looking it over too, also where there is no glass to hear', aimed === 0, aimed);
   await is('swap (other) is silent', emit('swap', { by: 'b1', w: 'volt', mine: false }), {});
   await is('dry', emit('dry', {}), { dry: 1 });
   await is('gadget shield', emit('gadget', { by: 'me', g: 'shield', dur: 6, mine: true }), { shield_on: 1 });

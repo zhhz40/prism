@@ -1588,13 +1588,13 @@ function clocks() {
  *  looked over. Only a real scope has glass to hear. */
 function sights(now) {
   const s = G.self; if (!s) return;
+  if ((s.ads || 0) > 0.02) busy();                                     // the model stops looking the weapon over there, whatever its sight is
   const w = WEAPONS[s.weapon], lv = s.alive && w && w.scope ? s.zoomLv | 0 : 0;
   if (s.weapon !== S.sightOf) { S.sightOf = s.weapon; S.sight = lv; }
   if (lv !== S.sight) {
     if (lv && !S.sight) busy();
     emit(!lv ? 'scope_out' : S.sight ? 'scope_step' : 'scope_in', opt(1, S.sight > lv && lv ? 0.88 : 1)); S.sight = lv;
   }
-  if (G.input && G.input.inspect) lookOver(now);
 }
 /** Boots on stone, or on a floor (and softer on grass) where the match is played indoors or on a field. */
 function stepId() { return S.E && ground(G.world, S.E.place) !== 'stone' && ready(S.E, 'step_in') ? 'step_in' : 'step'; }

@@ -1,0 +1,222 @@
+// Real cover: the page's side of the depth network (Depth Anything V2 Small, run by onnxruntime-web in a worker). room.js talks to this.
+//
+//   await Depth.can()            { route: 'gpu' | 'cpu' | '', why }: asked of the browser, nothing is loaded
+//   await Depth.has()            are the files on this phone?            Depth.size()  { wire, disk } in bytes (after can())
+//   await Depth.get(onProgress)  bring them and try them out; onProgress({ part: 0..1, done, total }) -> { ok, why }. Only after the player said yes.
+//   Depth.halt()                 stop that download                       await Depth.forget()  all of it goes
+//   await Depth.start({ video, poseAt(t, out), onAnswer, onMemory, onState, onLag, turned }) -> true when it is looking
+//   Depth.update(now, { moving, calm, cut })   once a frame while a match runs (now = seconds of performance.now()); no call, no look
+//   Depth.floor(true)            the floor look begins: the player turns for about 3 s with the phone at the bare floor (looks come fast). -> false: not looking
+//   await Depth.floor(false)     and ends -> { ok, sure 0..1, why, looks, tilt: { x, z }, hfov (the camera's real angle, 0 = not found out), lensSure }.
+//                                Takes about a second in the worker. With lensSure over 0.5 the worker reckons with that angle from then on, whatever poseAt says
+//   Depth.stop()                 the match is over
+//   Depth.state  'none' | 'absent' (files not here) | 'rest' | 'start' | 'on' | 'off' (not on this phone, or given up for this match), Depth.why, Depth.words()
+//
+//   poseAt(t, out): fills out with { yaw, pitch, roll (degrees, as Engine.poseAR), hfov (whole camera picture), eye (m over the floor), x, z (optional: where the
+//   player stands, metres east and south of anywhere, so that the memory can go with him) }
+//   at time t (s) and returns true, or false while there is no pose. The yaw must not jump from 360 to 0, and must not wander: Sensors.poseAt gives `turn` for
+//   that (its `yaw` follows the compass, over a degree in a minute). The memory's directions are then those of G.pose.turn.
+//   onAnswer({ d, rgba, w, h, view, fit, ms, all, at }): view = the pose when the picture was TAKEN (at), d = 1/metres along the viewing axis with sharp edges
+//   (null: no metres this time, hide nobody), rgba = the picture the network saw, its raw answer in the fourth byte.
+//   onMemory(m): all that is known by direction. swapMemory(M, m) of see.js makes it the content of M, a new Memory() of memory.js, by changing arrays: no copy, no
+//   loop on the page. What stands in m afterwards goes back to the worker when the next one comes, and so do the arrays of an older answer: nothing piles up.
+//   onState(state, why): 'on', 'off'. onLag(s): the camera's delay was measured.
+//
+// The camera picture leaves the page as a VideoFrame: that hands over a reference and costs the page next to nothing, where drawing a 1080p picture small
+// costs it tens of milliseconds on a slow processor. Some browsers may give such a frame lying on its side or black, so the first look goes both ways and
+// the worker compares; again after the phone was turned round. Where they differ, or there are no frames, the page draws.
+//
+// What can go wrong never reaches the match: a wrong answer to the known picture, slow passes, a full memory, a dead or silent worker, a page that died
+// while the network came up. Each phone keeps one small note about itself ('room' in the store): the verdict, the time of a pass, the camera's delay.
+import { askRoute, envHere, WHY, PASS_MAX } from './route.js';
+import { makeFiles } from './files.js';
+import { makePace, STEPS } from './pace.js';
+import { COLS, LAGS, LAG_STEP } from './delay.js';
+import { arraysOf } from './see.js';
+
+const TINY = 24, TINY_GAP = 0.06, TINY_MAX = 120, TURN = 15;                // rows of the tiny picture; s between two; at most so many a match; degrees a second worth measuring at
+const LAG_SHOWN = 0.08, LAG_TOLD = 0.01, LAG_MAX = 0.25;                    // the camera's delay until it was measured: after the picture was shown; after the moment the browser names
+const LOST = 8, UP = 90, REST = 45, HEAP = 1000, TRIES = 2, PASSES = 10;   // s: an answer that never comes, the start; s the worker is kept after a match; MB; starts that killed the page; passes timed
+
+export function makeDepth(o) {
+  const { files, store, now, later } = o, table = o.table || {};
+  let route = '', asked = null, worker = null, up = false, wait = null, raising = null, gen = 0, user = null, pace = null, tries = 0, learned = false;
+  let out = null, ids = 0, last = null, back = null, mem = null, prev = 0, prevYaw = NaN, sweep = false, swept = null, spin = 0, tinyAt = -9, tinyN = 0, shown = 0, taken = 0, film = 0;
+  const P = {}, T = {}, ways = new Map();                                    // screen angle and picture size -> true: its frames show what the page would draw, false: they do not
+  const D = {
+    state: 'none', why: '', ms: 0, heap: 0, looks: 0, lag: undefined, words: () => WHY[D.why] || '',
+    get route() { return route; }, get step() { return pace ? pace.step : 0; }, get w() { return pace ? pace.w : 0; }, get h() { return pace ? pace.h : 0; },
+    ways,                          // for tests and the phone check
+    force: '', slowMs: 0,          // tests: this route without asking the browser; another limit for a pass
+    can, has, size: () => files.size(route), get, halt: () => files.stop(), forget, start, update, floor, stop,
+  };
+
+  /* ---------- the note this phone keeps ---------- */
+  const version = () => { const t = table[route]; return t ? route + ' ' + t.net.parts[0][1].slice(0, 8) + ' ' + o.agent : ''; };
+  const all = () => store.get('room', null) || {};
+  const note = () => { const r = all(); return r.v === version() ? r : { v: version(), lag: r.lag, nogpu: r.nogpu }; };
+  const write = (part) => store.set('room', { ...note(), ...part });
+
+  /* ---------- what this phone can do, and the files ---------- */
+  async function can() {
+    if (!table.gpu) return { route: '', why: 'old' };
+    if (D.force) { route = D.force; return { route, why: '' }; }
+    if (!asked) asked = (async () => {
+      let r = await o.ask(false); route = r.route;
+      if (route === 'gpu' && all().nogpu === version()) { const why = all().why || 'error'; r = await o.ask(true); if (r.route !== 'cpu') r = { route: '', why }; route = r.route; }     // this chip gets it wrong: the processor may do
+      return r;
+    })();
+    const r = await asked; return { route: r.route, why: r.why };
+  }
+  async function has() { return (await can()).route ? files.has(route) : false; }
+  async function get(say) {
+    const c = await can(); if (!c.route) return { ok: false, why: c.why };
+    const n = note(); if (n.ok === false) return { ok: false, why: n.why };
+    const tell = (part, p) => { if (say) say({ part, done: p.done, total: p.total }); }; let seen = { done: 0, total: 1 };
+    const r = await files.get(route, (p) => { seen = p; tell(p.done / p.total * 0.9, p); }); if (!r.ok) return r;
+    if (o.persist) o.persist();
+    if (!(await raise())) return { ok: false, why: D.why };
+    tell(1, seen); if (D.state !== 'on') { D.state = 'rest'; D.why = ''; release(); } return { ok: true, why: '' };
+  }
+  async function forget() { gen++; user = null; kill(); await files.forget(); const { lag } = all(); store.set('room', { lag }); D.state = 'absent'; D.why = ''; asked = null; }
+
+  /* ---------- the worker ---------- */
+  function kill() { unswept(); if (worker) { worker.onmessage = worker.onerror = null; try { worker.terminate(); } catch (e) { /* gone */ } } worker = null; up = false; out = null; back = null; last = null; mem = null; if (wait) { const w = wait; wait = null; w({ t: 'down', why: 'error' }); } }
+  function hire(run) {
+    const w = o.spawn(run); worker = w;
+    w.onmessage = (e) => { if (worker === w) heard(e.data); };
+    w.onerror = (e) => { if (e && e.preventDefault) e.preventDefault(); if (worker !== w) return; if (wait) { const f = wait; wait = null; f({ t: 'down', why: 'error', text: e && e.message }); } else lost(); };
+  }
+  /** Send one of the slow questions and wait for its answer. */
+  const askWorker = (m) => new Promise((ok) => { const f = (a) => { if (wait === f) wait = null; ok(a); }; wait = f; worker.postMessage(m); later(() => { if (wait === f) f({ t: 'down', why: 'error', text: 'silent' }); }, UP * 1000); });
+  const fail = (why) => { kill(); D.state = 'off'; D.why = why; return false; };
+  /** The network is up and was tried on this phone. -> true, or false with D.why. */
+  function raise() { if (worker && up) return Promise.resolve(true); if (!raising) raising = lift().catch(() => fail('error')).then((r) => { raising = null; return r; }); return raising; }
+  async function lift() {
+    let n = note(); if (n.ok === false) return fail(n.why);
+    if ((n.tries || 0) >= TRIES) { write({ ok: false, why: n.died || 'memory' }); return fail(n.died || 'memory'); }          // twice the page was gone, or the start failed, before it was up
+    if (!(await files.has(route, true))) { const g = await files.get(route); if (!g.ok) return fail(g.why); }
+    write({ tries: (n.tries || 0) + 1, died: 'memory' });
+    for (let mend = 0; ; mend++) {
+      let why = '', m = null;
+      try { hire(await files.take(route, 'run')); m = await askWorker({ t: 'load', route, table: table[route], base: o.base }); if (m.t !== 'up') why = m.why || 'error'; } catch (e) { why = e && e.why === 'files' ? 'files' : 'error'; }
+      if (!why) { up = true; D.heap = m.heap; break; }
+      kill(); if (why === 'files' && !mend) { const g = await files.get(route); if (g.ok) continue; why = g.why; }
+      write(why === 'files' || why === 'net' ? { tries: 0 } : { died: 'error' }); return fail(why);
+    }
+    n = note(); if (n.ok === true) { write({ tries: 0 }); D.ms = n.ms; return true; }
+    for (const step of [0, STEPS.length - 1]) {                                                                                 // the full picture, else the smaller one
+      const m = await askWorker({ t: 'try', w: STEPS[step].w, h: STEPS[step].h, n: PASSES }); if (m.t !== 'tried') { write({ died: 'error' }); return fail('error'); }
+      if (!m.ok) { write({ ok: false, why: 'wrong', like: m.like, tries: 0, ...(route === 'gpu' ? { nogpu: version() } : null) }); asked = null; return fail('wrong'); }
+      D.heap = m.heap; D.ms = m.ms; if (m.ms <= (D.slowMs || PASS_MAX[route])) { write({ ok: true, why: '', ms: m.ms, like: m.like, step, tries: 0 }); return true; }
+    }
+    write({ ok: false, why: 'slow', ms: D.ms, tries: 0 }); return fail('slow');
+  }
+  /** The worker is dead or says nothing: once more, then it is over for this match. */
+  function lost() {
+    kill(); if (!user) return; if (pace) pace.out = false;
+    if (++tries > 1) { off('error'); return; }
+    const my = gen; raise().then((ok) => { if (my === gen && !ok) off(D.why); });
+  }
+  function off(why) { const u = user; gen++; user = null; kill(); D.state = 'off'; D.why = why; if (u && u.onState) u.onState('off', why); }
+  function release() { const my = gen; later(() => { if (my === gen && D.state === 'rest') kill(); }, REST * 1000); }
+
+  /* ---------- a match ---------- */
+  async function start(u) {
+    stop(); const my = ++gen; user = u; tries = 0; tinyN = 0; learned = false; D.state = 'start'; D.why = '';
+    const no = (state, why) => { user = null; D.state = state; D.why = why; if (u.onState) u.onState(state, why); return false; };
+    const c = await can(); if (my !== gen) return false; if (!c.route) return no('off', c.why);
+    const here = await files.has(route); if (my !== gen) return false; if (!here) return no('absent', '');
+    const ok = await raise(); if (my !== gen) return false; if (!ok) return no('off', D.why);
+    const n = note(); pace = makePace(route, D.slowMs); if (n.step) { pace.step = n.step; pace.w = STEPS[n.step].w; pace.h = STEPS[n.step].h; } pace.ms = n.ms || 0; if (D.lag === undefined && n.lag !== undefined) D.lag = n.lag;
+    worker.postMessage({ t: 'clear' }); prev = 0; prevYaw = NaN; spin = 0; watch(u.video); sweep = false; D.state = 'on'; if (u.onState) u.onState('on', ''); return true;
+  }
+  const NOFLOOR = (why) => ({ ok: false, sure: 0, why, looks: 0, tilt: { x: 0, z: 0 }, hfov: 0, lensSure: 0 });
+  function floor(on) {
+    const can = D.state === 'on' && up; if (on) { sweep = can; if (can) worker.postMessage({ t: 'floor', on: true, now: now() }); return can; }
+    if (!can || !sweep) { sweep = false; return Promise.resolve(NOFLOOR(D.why || 'not looking')); }
+    sweep = false; worker.postMessage({ t: 'floor', on: false, now: now() }); return new Promise((ok) => { swept = (f) => { swept = null; ok(f); }; });
+  }
+  const unswept = () => { sweep = false; if (swept) swept(NOFLOOR('stopped')); };
+  function stop() { unswept(); gen++; user = null; film++; shown = taken = 0; out = null; if (D.state === 'on' || D.state === 'start') { D.state = 'rest'; release(); } }
+  /** When was the picture that is on now shown, and, where the browser says so, taken? */
+  function watch(video) {
+    const id = ++film; if (typeof video.requestVideoFrameCallback !== 'function') return;
+    const tick = (at, meta) => { if (id !== film) return; shown = at / 1000; taken = meta && meta.captureTime > 0 ? meta.captureTime / 1000 : 0; try { video.requestVideoFrameCallback(tick); } catch (e) { /* the element is gone */ } };
+    try { video.requestVideoFrameCallback(tick); } catch (e) { /* not for this source */ }
+  }
+  const base = (t) => (taken && t - taken < 1 ? taken : shown && t - shown < 1 ? shown : t);
+  const delay = () => (D.lag !== undefined ? D.lag : taken ? LAG_TOLD : LAG_SHOWN);
+
+  function update(t, s) {
+    if (D.state !== 'on' || !user) return;
+    pace.frame((t - prev) * 1000); prev = t;
+    if (!up) return; if (out && t - out.sent > LOST) { lost(); return; }
+    const v = user.video; if (!v || v.readyState < 2 || !v.videoWidth || !user.poseAt(t, P)) return;
+    const turn = Math.abs(P.yaw - prevYaw) * 60; if (turn === turn) spin += (Math.min(turn, 400) - spin) * 0.2; prevYaw = P.yaw;       // about degrees a second; only "is it turning"
+    P.moving = !!s.moving; P.sweep = sweep; P.calm = s.calm | 0; P.cut = !!s.cut;
+    const side = !!(user.turned && user.turned());
+    if (pace.due(t, P)) look(t, v, side);
+    else if (!learned) tinyLook(t, v, side, s);
+    if (pace.off) off(pace.why);
+  }
+  const wayOf = (v) => v.videoWidth + 'x' + v.videoHeight + '@' + (o.angle ? o.angle() : 0);
+  function frameOf(v, key) { if (!o.frame || ways.get(key) === false) return null; try { return o.frame(v); } catch (e) { ways.set(key, false); return null; } }
+  function look(t, v, side) {
+    const at = base(t) - delay(); if (!user.poseAt(at, T)) return;
+    const wide = side ? v.videoHeight / v.videoWidth : v.videoWidth / v.videoHeight, [w, h] = shape(wide, pace.w, pace.h); let g = null;
+    pace.sent(t, P); const key = wayOf(v), frame = frameOf(v, key);
+    if (!frame || ways.get(key) !== true) { try { g = o.grab(v, side ? h : w, side ? w : h); } catch (e) { if (frame) frame.close(); pace.failed(t); return; } }
+    out = { id: ++ids, sent: t, at, view: { hfov: T.hfov, ratio: wide, yaw: T.yaw, pitch: T.pitch, roll: T.roll || 0, eye: T.eye, x: T.x, z: T.z } };
+    const m = { t: 'look', id: out.id, pic: g ? g.pic : null, frame, key, turn: side, w, h, view: out.view, now: t, back }, move = []; if (frame) move.push(frame); if (g && typeof g.pic === 'object') move.push(g.pic); if (back) { if (back.d) move.push(back.d); if (back.rgba) move.push(back.rgba); } back = null;
+    worker.postMessage(m, move); D.looks++;
+  }
+  /** While the phone turns and its camera's delay is not known: a tiny picture and where the phone looked in the quarter of a second before. */
+  function tinyLook(t, v, side, s) {
+    if (spin < TURN || s.cut || out || t - tinyAt < TINY_GAP || tinyN >= TINY_MAX) return;
+    const at = base(t), yaws = new Float32Array(LAGS); for (let k = 0; k < LAGS; k++) { if (!user.poseAt(at - k * LAG_STEP, T)) return; yaws[k] = T.yaw; }
+    tinyAt = t; tinyN++; const key = wayOf(v); let pic = ways.get(key) === true ? frameOf(v, key) : null;
+    if (!pic) { try { pic = o.grab(v, side ? TINY : COLS, side ? COLS : TINY).pic; } catch (e) { tinyN = TINY_MAX; return; } }
+    worker.postMessage({ t: 'turn', pic, turn: side, at, yaws }, typeof pic === 'object' ? [pic] : []);
+  }
+  function heard(m) {
+    if (wait && (m.t === 'up' || m.t === 'down' || m.t === 'tried')) { const f = wait; wait = null; f(m); return; }
+    if (m.t === 'look') {
+      D.heap = m.heap; const mine = out && out.id === m.id ? out : null; if (!mine || !user) { back = { d: m.d && m.d.buffer, rgba: m.rgba.buffer }; return; }
+      out = null; D.ms = m.ms; pace.done(now(), m.ms); if (m.heap > HEAP) { off('memory'); return; }
+      if (last) back = { d: last.d && last.d.buffer, rgba: last.rgba.buffer };
+      last = { d: m.d, rgba: m.rgba, w: m.w, h: m.h, view: mine.view, fit: m.fit, ms: m.ms, all: m.all, at: mine.at };
+      if (user.onAnswer) user.onAnswer(last);
+    } else if (m.t === 'mem') {
+      const old = mem; mem = m; if (old) worker.postMessage(old, arraysOf(old));
+      if (user && user.onMemory) user.onMemory(m);
+    } else if (m.t === 'way') ways.set(m.key, m.ok); else if (m.t === 'floor') { if (swept) swept(m); } else if (m.t === 'bad') { if (out && out.id === m.id) out = null; if (user) { pace.failed(now()); if (pace.off) off(pace.why); } } else if (m.t === 'lag') {
+      D.lag = Math.min(LAG_MAX, Math.max(0, m.lag)); learned = true; write({ lag: D.lag }); if (user && user.onLag) user.onLag(D.lag);
+    }
+  }
+  return D;
+}
+/** w x h for a camera picture of another shape than 16:9: about as many patches of 14 x 14, in that shape. */
+export function shape(ratio, w, h) {
+  if (Math.abs(ratio - 16 / 9) < 0.06) return [w, h]; const n = (w / 14) * (h / 14), a = Math.max(8, Math.round(Math.sqrt(n * ratio))), b = Math.max(8, Math.round(a / ratio)); return [a * 14, b * 14];
+}
+
+/* ---------- the real page ---------- */
+let small = null, ctx = null;
+/** The whole camera picture, small, as something a worker can be given. The chip draws it; the page reads nothing back. */
+function grab(video, w, h) {
+  if (!small) { small = new OffscreenCanvas(w, h); ctx = null; } if (small.width !== w || small.height !== h) { small.width = w; small.height = h; ctx = null; }
+  if (!ctx) { ctx = small.getContext('2d', { alpha: false }); ctx.imageSmoothingQuality = 'high'; }
+  ctx.drawImage(video, 0, 0, w, h); return { pic: small.transferToImageBitmap() };
+}
+export function depthHere(Store) {
+  const table = typeof __ROOM__ === 'undefined' ? null : __ROOM__, page = typeof location !== 'undefined' ? new URL('.', location.href.split(/[?#]/)[0]).href : '', has = (n) => typeof self !== 'undefined' && n in self;
+  return makeDepth({
+    table, base: page, store: Store, now: () => performance.now() / 1000, later: (f, ms) => setTimeout(f, ms), agent: /(?:Chrome|Version|Firefox)\/(\d+)/.exec(typeof navigator !== 'undefined' ? navigator.userAgent : '')?.[0] || '',
+    files: makeFiles({ table, caches: has('caches') ? self.caches : null, subtle: has('crypto') ? self.crypto.subtle : null, base: page }),
+    ask: (noChip) => askRoute(noChip ? { ...envHere(), gpu: null } : undefined), grab,
+    frame: has('VideoFrame') ? (v) => new VideoFrame(v, { timestamp: 0 }) : null, angle: () => (typeof screen !== 'undefined' && screen.orientation ? screen.orientation.angle : +self.orientation || 0),
+    spawn: (run) => { const url = URL.createObjectURL(new Blob([run], { type: 'text/javascript' })), w = new Worker(url); URL.revokeObjectURL(url); return w; },
+    persist: () => { try { if (navigator.storage && navigator.storage.persist && !/Firefox/.test(navigator.userAgent)) navigator.storage.persist().catch(() => {}); } catch (e) { /* it may be cleaned up some day: then it is asked for again */ } },
+  });
+}

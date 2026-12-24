@@ -14,7 +14,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focu
 input { -webkit-user-select: text; user-select: text; }
 
 #cam { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: cover; display: none; background: #000; }
-body.ar #cam { display: block; }
+body.ar #cam, body.ck-on #cam { display: block; }              /* ck-on: the phone check measures it behind the page; a hidden one may stop */
 #stage {
   position: fixed; left: 0; top: 0; width: 100%; height: 100%; transform-origin: 0 0; overflow: hidden;
   --vw: 1vw; --vh: 1vh;

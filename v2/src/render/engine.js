@@ -131,7 +131,7 @@ const S = {            // private engine state
   ctx: null, lost: false, world: 'sim', gov: null, last: 0, camStamp: -1,
   flightT: 0, flightFixed: false, trauma: 0, wasAlive: true, downAt: 0, downYaw: 0, downMax: 2.8,
   matchAt: -9, wasMatch: false, hemi: null, key: null, envRoom: null, envSim: null, roomPic: null, range: null, floor: null, soft: null, finish: null,
-  viewSun: 1, shadowMode: '', shadowOff: false, hurry: false, restTo: 0, mobile: false, cls: 'high', ladder: null, warm: null, first: 0, wait: false, scanAt: 0, lostAt: 0, pose: [0, 0, 0, 0, 0, 0],
+  viewSun: 1, shadowMode: '', shadowOff: false, hurry: false, restTo: 0, mobile: false, cls: 'high', chip: '', ladder: null, warm: null, first: 0, wait: false, scanAt: 0, lostAt: 0, pose: [0, 0, 0, 0, 0, 0],
   vHemi: null, vKey: null, tints: null, camHave: false, camN: -1, camPin: false, room: null, side: [0, 0, 0], turning: false, lit: [0, 0, 0, 0], pageZoom: 1,
 };
 let R = null, T = null, V3 = null;
@@ -456,7 +456,8 @@ export const Engine = {
     renderer.shadowMap.enabled = true; renderer.shadowMap.type = T.PCFSoftShadowMap;
     renderer.setClearColor(SKY_CLEAR, 1);
     renderer.debug.checkShaderErrors = !!G.test;                       // asking after each shader makes the page wait for it
-    S.cls = S.mobile ? gpuClass(chipName(renderer.getContext()), navigator.hardwareConcurrency || 4, navigator.deviceMemory || 4) : 'high';
+    S.chip = chipName(renderer.getContext());
+    S.cls = S.mobile ? gpuClass(S.chip, navigator.hardwareConcurrency || 4, navigator.deviceMemory || 4) : 'high';
     S.warm = makeWarmer(T, renderer);
 
     const scene = new T.Scene(), world = new T.Group(), viewScene = new T.Scene();
@@ -586,6 +587,8 @@ export const Engine = {
     S.camPin = luma !== undefined && luma !== null; S.camHave = false; S.camN = -1;
     if (S.camPin) lightFor(+luma, r === undefined ? +luma : +r, g === undefined ? +luma : +g, b === undefined ? +luma : +b, CAM_TO);
   },
+  /** What WebGL calls the graphics chip, '' when it does not say (the phone check shows it). */
+  chip() { return S.chip || ''; },
   stats() {
     if (!R) return null;
     const i = R.renderer.info;

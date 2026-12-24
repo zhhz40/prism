@@ -383,8 +383,9 @@ function startGadget(g) {
   const thrown = g === 'nade' || g === 'flash' || g === 'turret';
   A.hn++; A.gd.on = true; A.gd.t = 0; A.gd.dur = thrown ? 0.55 : 0.42; A.gd.amp = thrown ? 1 : 0.55;
 }
+const handsFree = () => !!S.cur && !armed() && !M.kind && !A.rl.on && !A.gd.on;
 function startInspect() {
-  const s = S.G.self; if (!S.cur || armed() || M.kind || A.rl.on || A.gd.on || !s || s.alive === false || (s.ads || 0) > 0.02) return;
+  const s = S.G.self; if (!handsFree() || !s || s.alive === false || (s.ads || 0) > 0.02) return;
   playInspect(M, S.cur.def.style.inspect);
 }
 /** The blade. A quick swing starts with the event. The heavy one lands some time after the press: it is drawn back from
@@ -1010,6 +1011,8 @@ export const Viewmodel = {
     return cv;
   },
 
+  /** Nothing in the hands but the weapon at rest: they can look it over (client.js asks before it says so to the picture and the sound). */
+  handsFree,
   /** Where a grenade leaves my hand, as a point in the world ([x, y, z] into out) and how it is tilted there (a quaternion into turn); false when no hand is throwing one. Asked
    *  by the Client before the frame's camera is set, so that is done first: a phone being turned is a hand being turned. */
   thrownFrom(out, turn) {

@@ -700,6 +700,34 @@ button.sc-prow:active { background: rgba(222, 230, 236, .2); }
 .sc-aimask .sc-btn { pointer-events: auto; min-height: 48px; padding: 0 20px; }
 .sc-aimask small { font: 600 14px/1.2 var(--ui); color: var(--ink); background: rgba(13, 16, 18, .85); padding: 4px 9px; border-radius: var(--r); }
 
+/* ---------------------------------------------------------------- phone check (ui/check.js): twelve lines on one screen, made to be photographed */
+.sc-m-check .sc-modal-head { justify-content: flex-start; gap: 8px; }
+.sc-m-check .sc-modal-head h2 { margin-right: auto; }
+.sc-m-check .sc-modal-head .sc-x { min-height: 44px; }
+.sc-m-check .sc-modal-head .sh-back { background: none; border-color: transparent; }
+.sc-m-check .sc-modal-head .sh-back + h2 { margin-left: -4px; }
+.sc-m-check .sc-modal-body { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(6, minmax(28px, auto)); grid-auto-flow: column; gap: 0 28px; padding: 6px 16px; }
+.ck-row { position: relative; display: grid; grid-template-columns: 112px minmax(0, 1fr); align-items: center; gap: 8px; min-height: 28px; padding: 3px 0 3px 10px; border-bottom: 1px solid var(--line); border-left: 3px solid var(--soft); }
+.ck-row[data-mark="ok"] { border-left-color: var(--ok); }
+.ck-row[data-mark="meh"] { border-left-color: var(--warn); }
+.ck-row[data-mark="bad"] { border-left-color: var(--bad); }
+.ck-row[data-mark="meh"] .ck-v::before, .ck-row[data-mark="bad"] .ck-v::before { display: inline-block; min-width: 13px; }
+.ck-row[data-mark="meh"] .ck-v::before { content: "!"; color: var(--warn); }
+.ck-row[data-mark="bad"] .ck-v::before { content: "\00d7"; color: var(--bad); }
+.ck-w { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.ck-k { font: 500 14px/1.15 var(--ui); color: var(--dim); }
+.ck-v { font: 600 15px/1.15 var(--ui); min-width: 0; overflow-wrap: anywhere; }
+.sc-m-check .sc-modal-foot { position: relative; min-height: 60px; }
+.ck-bar { position: absolute; left: 0; right: 0; top: -1px; height: 2px; background: var(--accent); transform: scaleX(0); transform-origin: 0 50%; transition: transform .5s linear; }
+.sc-m-check:not([data-busy]) .ck-bar { visibility: hidden; }
+.ck-foot { flex: 1 1 auto; min-width: 0; display: grid; gap: 4px; }
+.ck-code { font: 650 17px/1.1 var(--mono); letter-spacing: .02em; -webkit-user-select: text; user-select: text; }
+.ck-code:empty { display: none; }
+.ck-say { font-size: 13px; line-height: 1.2; }
+.sc-m-check .sc-modal-foot .sc-btn { flex: none; min-height: 44px; }
+.sc-stack .sc-m-check .sc-modal-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; grid-auto-flow: row; }
+.sc-stack .sc-m-check .ck-foot { flex-basis: 100%; }
+
 /* ---------------------------------------------------------------- crosshair page (ui/cross.js): the preview stands still, the parts scroll beside it */
 .sc-m-cross { height: 100%; max-height: 520px; }
 .sc-m-cross .sc-modal-head h2 { margin-right: auto; }

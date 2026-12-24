@@ -1,6 +1,6 @@
 // node build.cjs            -> dist/index.html (one self-contained page: css + bundled js inline; three.js from cdnjs)
 // require('./build.cjs').buildPage(entry, outFile) is also used by tools/shot.cjs for module demos.
-const esbuild = require('esbuild'), fs = require('fs'), crypto = require('crypto'), path = require('path');
+const esbuild = require('esbuild'), fs = require('fs'), crypto = require('crypto'), path = require('path'), zlib = require('zlib');
 const ROOT = __dirname;
 const CSS = ['tokens.css', 'base.css', 'screens.css', 'hud.css', 'pointers.css', 'shop.css', 'app.css'].filter((f) => fs.existsSync(path.join(ROOT, 'src/style', f)));
 
@@ -16,11 +16,32 @@ const PACKS = ['audio-pack.js', 'sfx-pack.js', 'stage-pack.js', 'trooper-pack.js
 const starters = () => { const s = fs.readFileSync(path.join(ROOT, 'src/core/const.js'), 'utf8'), ids = [...(/DEFAULT_SLOTS = \[([^\]]*)\]/.exec(s) || ['', ''])[1].matchAll(/\w+/g)].map((m) => m[0]); return ['hands', 'nade', ...ids, (/BLADE = '(\w+)'/.exec(s) || [])[1]].map((id) => 'gun-' + id + '.js'); };
 const copyPack = (dir, f) => { const from = path.join(ROOT, 'assets', f); if (fs.existsSync(from)) fs.copyFileSync(from, path.join(dir, f)); };
 
+/** Real cover (src/room): the network, the runtime and the worker of both routes, packed with gzip and cut into pieces of 2 MB beside the page.
+ *  -> the table src/room/files.js works with: { gpu: { run, ort, net }, cpu: { ... } }, each { len, parts: [[bytes, sha-256], ...] }; null without assets/room. */
+const PIECE = 2 * 1024 * 1024;
+async function buildRoom(dir) {
+  const from = path.join(ROOT, 'assets/room'), table = {}; if (!fs.existsSync(path.join(from, 'net-gpu.onnx.gz'))) return null;
+  fs.mkdirSync(dir, { recursive: true }); for (const f of fs.readdirSync(dir)) if (/^room-[\w-]+\.bin$/.test(f)) fs.unlinkSync(path.join(dir, f));
+  for (const route of ['gpu', 'cpu']) {
+    const r = await esbuild.build({ entryPoints: [path.join(ROOT, 'src/room/worker.js')], bundle: true, format: 'iife', write: false, target: ['es2020'], charset: 'utf8', legalComments: 'inline', logLevel: 'silent', minify: true,
+      alias: { 'room-ort': path.join(from, 'ort-' + route + '.mjs') }, define: { 'import.meta.url': 'self.location.href' } });
+    const run = Buffer.from(r.outputFiles[0].contents), file = (f) => { const z = fs.readFileSync(path.join(from, f)); return [z.readUInt32LE(z.length - 4), z]; };      // gzip ends with the length of what is in it
+    const parts = { run: [run.length, zlib.gzipSync(run, { level: 9 })], ort: file('ort-' + route + '.wasm.gz'), net: file('net-' + route + '.onnx.gz') }; table[route] = {};
+    for (const [kind, [len, z]] of Object.entries(parts)) {
+      const list = []; for (let at = 0; at < z.length; at += PIECE) { const b = z.subarray(at, at + PIECE); fs.writeFileSync(path.join(dir, `room-${route}-${kind}-${list.length + 1}.bin`), b); list.push([b.length, crypto.createHash('sha256').update(b).digest('hex')]); }
+      table[route][kind] = { len, parts: list };
+    }
+  }
+  fs.writeFileSync(path.join(dir, 'room-notice.txt'), fs.readFileSync(path.join(from, 'NOTICE.txt'), 'utf8') + '\n\n' + fs.readFileSync(path.join(from, 'LICENSE-Apache-2.0.txt'), 'utf8'));
+  return table;
+}
+
 async function buildPage(entry, outFile) {
   const game = path.resolve(ROOT, entry) === path.join(ROOT, 'src/main.js');   // demos stay readable and are not an app
+  const room = game ? await buildRoom(path.dirname(outFile)) : null;
   const res = await esbuild.build({
     entryPoints: [path.resolve(ROOT, entry)], bundle: true, format: 'iife', write: false,
-    target: ['es2019'], charset: 'utf8', legalComments: 'none', logLevel: 'silent', minify: game,
+    target: ['es2019'], charset: 'utf8', legalComments: 'none', logLevel: 'silent', minify: game, define: { __ROOM__: JSON.stringify(room) },
   });
   const js = res.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
   const css = CSS.map((f) => fs.readFileSync(path.join(ROOT, 'src/style', f), 'utf8')).join('\n').replace('/*__FONTS__*/', fontCss);
@@ -70,7 +91,8 @@ async function main() {
   for (const f of fs.readdirSync(path.join(ROOT, 'dist'))) if (/^gun-\w+\.js$/.test(f)) fs.unlinkSync(path.join(ROOT, 'dist', f));
   if (fs.existsSync(guns)) for (const f of fs.readdirSync(guns)) if (/^gun-\w+\.js$/.test(f)) fs.copyFileSync(path.join(guns, f), path.join(ROOT, 'dist', f));
   const files = buildApp(path.join(ROOT, 'dist'));
-  console.log('built dist/index.html', Math.round(r.bytes / 1024) + ' KB, with ' + files.slice(1).join(', '));
+  const room = fs.readdirSync(path.join(ROOT, 'dist')).filter((f) => /^room-/.test(f)), mb = room.reduce((n, f) => n + fs.statSync(path.join(ROOT, 'dist', f)).size, 0) / 1e6;
+  console.log('built dist/index.html', Math.round(r.bytes / 1024) + ' KB, with ' + files.slice(1).join(', ') + (room.length ? `, and for real cover ${room.length} files room-* (${mb.toFixed(1)} MB; a phone loads one route of them)` : ''));
 }
-module.exports = { buildPage, buildApp, ROOT };
+module.exports = { buildPage, buildApp, buildRoom, ROOT };
 if (require.main === module) main().catch((e) => { console.error(e.errors ? e.errors.map((x) => `${x.location ? x.location.file + ':' + x.location.line + ' ' : ''}${x.text}`).join('\n') : e); process.exit(1); });

@@ -15,7 +15,7 @@ const { EYE, WEAPONS, GADGETS, RULES, BOOSTS, gunAt } = C;
 const near = (a, b, eps = 1e-6, msg = '') => assert.ok(Math.abs(a - b) <= eps, `${msg} expected ${b} +/- ${eps}, got ${a}`);
 
 // ------------------------------------------------------------------------------------------------ harness
-const EVENT_NAMES = ['econ', 'phase', 'shot', 'hitconfirm', 'damage', 'kill', 'streak', 'spawn', 'reload', 'swap', 'dry', 'gadget', 'boom',
+const EVENT_NAMES = ['econ', 'phase', 'shot', 'hitconfirm', 'damage', 'kill', 'streak', 'spawn', 'reload', 'swap', 'inspect', 'dry', 'gadget', 'boom',
   'blind', 'turret', 'drop', 'zone', 'wave', 'perk', 'say', 'energy', 'result', 'toast', 'need', 'chance', 'swing', 'tryout', 'prime'];
 const log = [];
 for (const name of EVENT_NAMES) bus.on(name, (data) => log.push({ name, data }));
@@ -848,6 +848,18 @@ test('manual reload and weapon swap', () => {
   step(0.65); assert.equal(Client.reload(), true); step(WEAPONS.pulse.reload + 0.02); assert.equal(s.ammo.pulse, 30); assert.equal(s.ammo.scatter, 5);
   // swapping to an empty blaster reloads it once it is up
   s.ammo.scatter = 0; Client.swap(); step(draw - 0.05); assert.equal(s.reloadUntil, 0); step(0.4); assert.ok(s.reloadUntil > 0); assert.equal(got('reload').pop().w, 'scatter');
+});
+
+test('looking the weapon over: told once, to the picture and the sound alike, and only when the hands are free', () => {
+  play(); const s = G.self, look = () => { log.length = 0; G.input.inspect = true; step(1 / 60); G.input.inspect = false; step(1 / 60); return got('inspect'); };
+  step(1); assert.deepEqual(look(), [{ by: 'me', w: 'pulse', mine: true }]);
+  Client.swap(1); assert.deepEqual(look(), [], 'not while a weapon is coming up'); step(1.5); assert.equal(look()[0].w, s.weapon);
+  Client.swap(0); step(1.5); hold(0.3); step(0.5); assert.equal(Client.reload(), true); assert.deepEqual(look(), [], 'not while reloading'); step(4);
+  scoped(); assert.deepEqual(look(), [], 'not while aiming'); G.input.ads = false; step(0.5); assert.equal(look().length, 1);
+  let free = false; ctx.mods.Viewmodel = { handsFree: () => free };
+  try { assert.deepEqual(look(), [], 'not while the model still draws it, at the start of a match for one: the sound would play to a weapon that does not turn'); free = true; assert.equal(look().length, 1); } finally { delete ctx.mods.Viewmodel; }
+  G.paused = true; assert.deepEqual(look(), []); G.paused = false;
+  s.alive = false; assert.deepEqual(look(), []);
 });
 
 test('recoil: the view climbs per shot, settles back part of the way, and the offsets are exposed', () => {

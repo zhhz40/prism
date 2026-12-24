@@ -97,10 +97,11 @@ export const ground = (world, place) => (world !== 'ar' ? 'stone' : place === 'r
 export function shedId(id, on) { const g = GUNS[id]; return !g || on === 'grass' ? '' : g.shed === 'hull' ? 'case_hull' : on === 'floor' ? 'case_floor' : 'case_stone'; }
 /** Share of the distant report in what is heard at d metres: 0 close by, 1 from 55 m on. */
 export const farShare = (d) => Math.max(0, Math.min(1, (d - 16) / 39));
-/** Order of decoding: the interface and the hands, then the weapons I carry, then the rest. */
+/** Order of decoding: my own shots, the interface and the hands, what the hands do with the weapons I carry, then the rest. */
 const EARLY = ['ui_tap', 'ui_back', 'beep', 'go', 'hit', 'hit_head', 'hit_shield', 'kill', 'hurt', 'step', 'cloth', 'grip', 'mag_out', 'mag_in', 'bolt_back', 'bolt_fwd'];
 export function decodeOrder(ids, mine) {
-  const rank = (id) => { const g = id.startsWith('shot_') ? id.slice(5) : ''; if (g && mine.includes(g)) return 0; const e = EARLY.indexOf(id); return e >= 0 ? 1 + e : g ? 50 : 80; };
+  const hands = new Set(mine.flatMap((g) => [drawPlan(g, 1), ...(GUNS[g] ? [reloadPlan(g, 1, 0), reloadPlan(g, 1, 1)] : [])].flat().map((p) => p.id)));
+  const rank = (id) => { const g = id.startsWith('shot_') ? id.slice(5) : ''; if (g && mine.includes(g)) return 0; const e = EARLY.indexOf(id); return e >= 0 ? 1 + e : hands.has(id) ? 40 : g ? 50 : 80; };
   return ids.slice().sort((a, b) => rank(a) - rank(b));
 }
 export const FIRING = WEAPON_IDS.filter((id) => !WEAPONS[id].melee);
