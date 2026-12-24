@@ -189,7 +189,9 @@ Loopback: for host/solo, `send` delivers to `onHost(this.id, msg)` and `toAll`/`
 through a FIFO queue flushed asynchronously in order (never re-entrant). Guests: messages from the host go to
 `onClient`. Statuses: `idle, connecting, open, reconnecting, lost, hostbye, closed`. Guest watchdog as v1: after 4 s
 of host silence resend hello (status `reconnecting`), after 30 s report `lost`; forgive own sleep (if the tab was
-frozen, do not count that time). Host: `onPeer(id,'close')` when a guest drops; a `{t:'hostbye'}` from the host makes
+frozen, do not count that time). The same goes for hosting and joining: the 15 s
+(local 3 s) count only time awake (`patience`), and a guest whose line to the broker drops while it joins dials again
+until that wait is over. Host: `onPeer(id,'close')` when a guest drops; a `{t:'hostbye'}` from the host makes
 guests report `hostbye`. PeerJS is loaded lazily with the same URL + SRI as v1; if it cannot load or WebRTC is
 blocked, reject with "Online play is not available in this viewer. Open the game in a browser.".
 
@@ -306,7 +308,7 @@ flinch on `damage`, lights out, tumble and sparks on `kill`, arrive from above o
 (1-3 chevrons). Remote humans in `sim`: an operator figure in team colours who walks (procedural gait from `speed`,
 torso and arms following `rpitch`).
 Real humans in `ar`: NO body (the camera shows them) — only a floating marker at their GPS position: name, hp bar,
-distance, team colour, softened by `acc`. Actor attachments: shield bubble (`shield > 0`), spawn-guard shimmer,
+distance, team colour, softened by `acc`. Actor attachments: armour (`shield > 0`: a steel bar under the health on the plate, a steel outline, sparks where it stops a round; never a glowing ball), spawn-guard shimmer,
 overcharge glow, blob shadow. Nameplates as sprites: friends always; foes only while they are my `self.target` or
 were hurt by me in the last 2 s. Share geometries/materials; <= 14 meshes per actor; 12 actors on screen.
 
@@ -919,7 +921,7 @@ lines `final_min`, `boss`, `boss_down`, `perk`). Use them; do not re-derive them
 
 
 ### 13.10 Lock-on (`src/render/lock.js`, `src/client/vision.js`) — orchestrator
-The person the camera sees in my sights is where my friend is: their plate, health bar, shield bubble and the hit
+The person the camera sees in my sights is where my friend is: their plate, health bar, armour bar and the hit
 numbers hang over the person in the picture, not over the spot their GPS reports.
 - `Lock.update(dt, now)` runs before `Actors.update`. The lock is live while: real world, phase `play`, I am in, my
   target (`G.self.target`) is a real person who is in, and `G.pose.seen === true` with a `G.pose.box`. It outlives a
@@ -933,7 +935,7 @@ numbers hang over the person in the picture, not over the spot their GPS reports
   is not where it says. The detector then looks at the whole height again; the lock ignores a cut-off box while it has
   a sighting of the whole person no older than 1.5 s, and uses it when there is nothing better.
 - `Lock.anchor(id, x, y, z, known, out)` blends from the GPS spot to the lock by `Lock.k` (or jumps to the lock when
-  the GPS spot is unknown). Actors draw the plate and the bubble there and fade the ground ring and the glow out;
+  the GPS spot is unknown). Actors draw the plate with its bars there and fade the ground ring and the glow out;
   Fx anchors hit numbers there. A friend with no usable position gets a plate only while locked.
 - HUD: while the lock holds, the target tag under the crosshair is hidden (the plate says it) and the scope shows the
   lock's distance. Three trigger pulls in a row, no more than 3 s apart, at nobody the camera sees (`pose.seen ===

@@ -1,7 +1,7 @@
 // Spent cases: rigid bodies over a floor (src/render/cases.js).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CASES, caseOf, newCase, stepCase } from '../../src/render/cases.js';
+import { CASES, caseOf, newCase, stepCase, fit } from '../../src/render/cases.js';
 import { WEAPONS, WEAPON_IDS } from '../../src/core/const.js';
 
 const thrown = (kind, seed) => { let s = seed * 7919 + 1; const r = () => ((s = (s * 48271) % 2147483647) / 2147483647), K = CASES[kind]; return Object.assign(newCase(), { on: true, kind, r: K.r, h: K.len / 2, x: 0, y: 1.4, z: 0, vx: 0.6 + r(), vy: 1 + r() * 0.5, vz: r() - 0.5, ax: 0, ay: 0, az: 1, wx: (r() - 0.5) * 12, wy: 10 + r() * 15, wz: (r() - 0.5) * 20 }); };
@@ -26,4 +26,11 @@ for (const kind of Object.keys(CASES)) test(`a ${kind} case tumbles, hops, never
 test('it flies the same at 20 frames a second as at 120', () => {
   const a = thrown('rifle', 3), b = thrown('rifle', 3); for (let i = 0; i < 10; i++) stepCase(a, 0.05); for (let i = 0; i < 60; i++) stepCase(b, 1 / 120);
   assert.ok(Math.abs(a.x - b.x) < 0.02 && Math.abs(a.y - b.y) < 0.03, `${a.y} ${b.y}`);
+});
+
+test('a case that passes close to the eye, or is seen through a scope, never fills the picture', () => {
+  const tan = Math.tan(70 / 2 * Math.PI / 180), scoped = Math.tan(28 / 2 * Math.PI / 180), part = (len, d, t) => len * fit(len, d, t) / (2 * d * t);
+  for (const K of Object.values(CASES)) for (const t of [tan, scoped]) for (let d = 0.05; d < 3; d += 0.05) assert.ok(part(K.len, d, t) <= 0.101, `${K.len} at ${d}`);
+  assert.equal(fit(CASES.rifle.len, 1.6, tan), 1, 'on the floor it has its real size');
+  assert.equal(fit(CASES.rifle.len, 0, tan), 0);
 });

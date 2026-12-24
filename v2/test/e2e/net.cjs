@@ -263,6 +263,14 @@ async function errors(browser, srv) {
   broker.mute = false;
   r = await call(G, 'join', code);
   check('and the same guest gets in once the host answers', r.ok, r);
+
+  // a phone that is locked while it joins loses its line to the broker; the join carries on by itself
+  const L = await open(browser, srv, broker, { name: 'locked' });
+  broker.mute = true; const joining = timed(call(L, 'join', code)); await sleep(1500);
+  const mine = [...broker.clients.keys()].filter((k) => k.startsWith(PREFIX + code + '-')).pop();
+  broker.down = true; broker.kick(mine); await sleep(1500); broker.down = false; broker.mute = false;          // two seconds without any network
+  r = await joining;
+  check('the line drops while joining: it dials again by itself and gets in', r.ok && broker.count('open ' + mine) >= 2, { r, log: broker.log.slice(-8) });
 }
 
 async function reconnect(browser, srv) {

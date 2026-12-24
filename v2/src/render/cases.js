@@ -59,6 +59,10 @@ export function stepCase(c, dt, floor = 0) {
 }
 
 // ---------------------------------------------------------------- what is drawn
+/** How much of its real size a case is drawn at: one that passes close to the eye, or is seen through a scope, would cover
+ *  the picture, so it never takes more than a tenth of its height. len, dist: metres; tan: of half the angle of view. */
+const PART = 0.1;
+export function fit(len, dist, tan) { return Math.min(1, PART * 2 * dist * tan / len); }
 const TINT = { b: [0.86, 0.61, 0.25], s: [0.34, 0.33, 0.31], d: [0.10, 0.075, 0.045], p: [0.30, 0.045, 0.030] };
 function caseGeo(k, turns) {
   const pos = [], col = [], met = [], ix = [], S = k.shape;
@@ -89,13 +93,13 @@ export function makeCases(o) {
       const w = (11 + 15 * r()) * turn; c.wx = w * (r() - 0.5) * 0.7; c.wy = w * (r() < 0.8 ? 1 : -0.6); c.wz = w * (r() - 0.3);
       return c;
     },
-    /** now and then a strike: hit(case, metres a second) */
-    step(dt, hit) {
-      const n = {}; live = 0;
+    /** eye: the camera; now and then a strike: hit(case, metres a second) */
+    step(dt, eye, hit) {
+      const n = {}, E = eye && eye.matrixWorld.elements, tan = eye ? 1 / eye.projectionMatrix.elements[5] : 0; live = 0;
       for (const c of all) if (c.on) {
         const h = stepCase(c, dt); if (h > 0.6 && hit) hit(c, h);
         if (c.age > LIFE) { c.on = false; continue; }
-        live++; const m = mesh[c.kind], i = n[c.kind] = (n[c.kind] || 0) + 1, k = Math.min(1, (LIFE - c.age) / FADE);
+        live++; const m = mesh[c.kind], i = n[c.kind] = (n[c.kind] || 0) + 1, k = Math.min(1, (LIFE - c.age) / FADE) * (E ? fit(c.h * 2, Math.hypot(c.x - E[12], c.y - E[13], c.z - E[14]), tan) : 1);
         q.setFromUnitVectors(z, a.set(c.ax, c.ay, c.az)); m.setMatrixAt(i - 1, m4.compose(p.set(c.x, c.y, c.z), q, s.setScalar(k)));
       }
       for (const k of Object.keys(mesh)) { const m = mesh[k], c = n[k] || 0; m.visible = c > 0; m.count = c; if (c) m.instanceMatrix.needsUpdate = true; }

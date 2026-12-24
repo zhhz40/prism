@@ -73,11 +73,27 @@ test('figures: the muzzle the tracers start from is where the drawn barrel ends'
 test('figures over the camera picture: light with a direction, not an even haze; the fill from the front comes back only in the dark', async () => {
   const { figureMix } = await import('../../src/render/actors.js'), yard = figureMix(false, 1);
   assert.deepEqual(yard, { env: 1.4, fill: 0.34, lamps: 1, key: 1 });                      // the yard is lit by its own sun and sky: untouched
-  for (const level of [0.9, 1.2, 1.6]) { const m = figureMix(true, level); assert.ok(m.env <= 0.8 && m.fill <= 0.1 && m.lamps < 0.8 && m.key >= 1, JSON.stringify(m)); }
+  for (const level of [0.9, 1.2, 1.6]) { const m = figureMix(true, level); assert.ok(m.env <= 0.8 && m.fill <= 0.1 && m.lamps < 0.8, JSON.stringify(m)); assert.ok(m.env * level < 0.52, 'the light from all round does not bleach the cloth: ' + m.env * level); assert.ok(m.key > m.env * 1.4, 'the lamp gives him his shape'); assert.ok(m.key * level < 0.95, 'a bright picture does not make him glow: ' + m.key * level); }
   assert.ok(figureMix(true, 0.3).fill >= 0.33); assert.ok(figureMix(true, 0.6).fill > figureMix(true, 0.9).fill && figureMix(true, 0.6).fill < figureMix(true, 0.3).fill);
 });
 test('figures: their file is fetched while the player is still on the home screen, so no stand-in is seen in the first match; not on a phone that saves data', async () => {
   const { figuresDue } = await import('../../src/render/actors.js');
   assert.equal(figuresDue('home', 0.5, false), false); assert.equal(figuresDue('home', 3, false), true); assert.equal(figuresDue('home', 60, true), false);
   for (const p of ['lobby', 'countdown', 'play']) assert.equal(figuresDue(p, 0, true), true); assert.equal(figuresDue('', 9, false), false);
+});
+
+test('figures: boots and gloves are dark leather on every uniform, never the colour of skin', () => {
+  const luma = (c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+  for (const l of [...LOOKS, ...Object.values(BOSS_LOOKS)]) { assert.ok(luma(l.skin) <= 0.05 && luma(l.skin) < 0.5 * luma(l.a) + 0.012, (l.id || 'leader') + ' ' + luma(l.skin).toFixed(3)); assert.ok(l.skin[0] / l.skin[2] < 1.9, 'too red'); }
+});
+test('armour (the shield gear): no glowing ball round a soldier; a steel bar on the name plate says how much is left, down to the last point', async () => {
+  const { armourBits } = await import('../../src/render/actors.js'), { GADGETS } = await import('../../src/core/const.js'), full = GADGETS.shield.absorb;
+  const read = (e) => ({ thin: e % 2, share: Math.floor(e / 2) / 20 });                 // what the plate's shader makes of it
+  for (const thin of [0, 1]) {
+    assert.deepEqual(read(armourBits(thin, 0)), { thin, share: 0 }, 'none: no bar'); assert.deepEqual(read(armourBits(thin, full)), { thin, share: 1 });
+    assert.equal(read(armourBits(thin, full / 2)).share, 0.5); assert.ok(read(armourBits(thin, 0.6)).share > 0, 'a last point still shows'); assert.equal(read(armourBits(thin, 300)).share, 1);
+    for (const bad of [undefined, null, NaN, -4, 'x']) assert.deepEqual(read(armourBits(thin, bad)), { thin, share: 0 }, String(bad));
+  }
+  const src = (await import('node:fs')).readFileSync(new URL('../../src/render/actors.js', import.meta.url), 'utf8');
+  assert.ok(!/hexLine|SphereGeometry\( ?1, 20, 12/.test(src), 'the ball is gone');
 });

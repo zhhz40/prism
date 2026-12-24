@@ -43,12 +43,24 @@ const SILENCE = 4, HELLO_EVERY = 1.5, LOST_AFTER = 30, SLEEP_GAP = 3, PING_EVERY
 // Milliseconds.
 const OPEN_TIMEOUT = 15000, LOCAL_JOIN_TIMEOUT = 3000, LOCAL_JOIN_RETRY = 400, LOCAL_PROBE = 120;
 const SCRIPT_SLOW = 5000, SCRIPT_DEADLINE = 25000, STALE_DIAL = 10000, LINGER = 250, OLD_WIRE = 2000;
+const REJOIN = 700, LINE = ['network', 'server-error', 'socket-error', 'socket-closed', 'unavailable-id'];   // a dropped line, or our own old line still registered
 const HOST_TRIES = 5, DRAIN_MAX = 5000;
 
 const defer = typeof queueMicrotask === 'function' ? queueMicrotask : (fn) => Promise.resolve().then(fn);
 const pickFrom = (chars, n) => { let s = ''; for (let i = 0; i < n; i++) s += chars[Math.floor(Math.random() * chars.length) % chars.length]; return s; };
 const makeId = () => 'p' + pickFrom(ID_CHARS, 6);
 const shut = (c) => { try { c.close(); } catch (e) { /* already closed */ } };
+/** Like setTimeout, but it counts only the time this page is awake: a phone that is locked or shows another app while it
+ *  joins must not come back to "could not connect". Returns the function that stops it. */
+export function patience(ms, fn) {
+  const beat = Math.max(20, Math.min(500, ms / 5));
+  let left = ms, last = Date.now();
+  const iv = setInterval(() => {
+    const t = Date.now(); left -= Math.min(Math.max(0, t - last), beat * 2.5); last = t;       // a longer gap was sleep (a background tab beats once a second)
+    if (left <= 0) { clearInterval(iv); fn(); }
+  }, beat);
+  return () => clearInterval(iv);
+}
 const taken = () => Object.assign(new Error(MSG.codes), { taken: true });
 function parse(frame) {
   try { const m = JSON.parse(frame); return m && typeof m === 'object' ? m : null; } catch (e) { return null; }
@@ -81,7 +93,7 @@ function fetchPeer() {
     let next = 0, live = 0, over = false, slow = null;
     const finish = (ok) => {
       if (over) return;
-      over = true; clearTimeout(slow); clearTimeout(deadline);
+      over = true; clearTimeout(slow); if (enough) enough();
       if (ok) resolve(window.Peer); else reject(unavailable());
     };
     const start = () => {
@@ -94,7 +106,7 @@ function fetchPeer() {
       live++; document.head.appendChild(s);
       clearTimeout(slow); slow = setTimeout(start, SCRIPT_SLOW);
     };
-    const deadline = setTimeout(() => finish(false), SCRIPT_DEADLINE);
+    const enough = patience(SCRIPT_DEADLINE, () => finish(false));
     start();
   });
 }
@@ -157,7 +169,7 @@ function localGuest(code, id, hooks) {
   const post = (d) => { try { bc.postMessage({ from: id, to: 'host', d }); } catch (e) { /* channel closed */ } };
   const settle = (err) => {
     if (!pending) return;
-    const p = pending; pending = null; clearInterval(retry); clearTimeout(timer);
+    const p = pending; pending = null; clearInterval(retry); if (timer) timer();
     if (err) { bc.onmessage = null; bc.close(); p.reject(err); } else p.resolve();
   };
   bc.onmessage = (e) => {
@@ -169,7 +181,7 @@ function localGuest(code, id, hooks) {
   return {
     open: () => new Promise((resolve, reject) => {
       pending = { resolve, reject };
-      timer = setTimeout(() => settle(new Error(MSG.none)), LOCAL_JOIN_TIMEOUT);   // nobody answers: no such match here
+      timer = patience(LOCAL_JOIN_TIMEOUT, () => settle(new Error(MSG.none)));   // nobody answers: no such match here
       retry = setInterval(() => post('#join'), LOCAL_JOIN_RETRY);
       post('#join');
     }),
@@ -199,7 +211,7 @@ function peerHost(Peer, code, hooks) {
   const blocked = () => settle(new Error(MSG.viewer));
   function settle(err) {
     if (!pending) return;
-    const p = pending; pending = null; clearTimeout(timer); cspWaiters.delete(blocked);
+    const p = pending; pending = null; if (timer) timer(); cspWaiters.delete(blocked);
     if (err) { dead = true; destroyLater(peer); peer = null; p.reject(err); } else p.resolve();
   }
   /** The broker link dropped: guests already connected are fine, new ones cannot find us. Retry, but not in a tight loop. */
@@ -225,7 +237,7 @@ function peerHost(Peer, code, hooks) {
   return {
     open: () => new Promise((resolve, reject) => {
       pending = { resolve, reject };
-      timer = setTimeout(() => settle(new Error(MSG.server)), OPEN_TIMEOUT);
+      timer = patience(OPEN_TIMEOUT, () => settle(new Error(MSG.server)));
       cspWaiters.add(blocked);
       try { peer = new Peer(NET_PREFIX + code); } catch (e) { settle(new Error(MSG.viewer)); return; }
       peer.on('open', () => { opened = true; settle(null); });
@@ -246,16 +258,16 @@ function peerHost(Peer, code, hooks) {
 }
 function peerGuest(Peer, code, id, hooks) {
   const hostId = NET_PREFIX + code;
-  let peer = null, conn = null, dial = null, dialAt = 0, brokerSeen = false, rtcTrouble = false, dead = false, pending = null, timer = null;
+  let peer = null, conn = null, dial = null, dialAt = 0, brokerSeen = false, rtcTrouble = false, dead = false, pending = null, timer = null, wasIn = false, again = 1;
   const blocked = () => settle(new Error(MSG.viewer));
   function settle(err) {
     if (!pending) return;
-    const p = pending; pending = null; clearTimeout(timer); cspWaiters.delete(blocked);
+    const p = pending; pending = null; if (timer) timer(); cspWaiters.delete(blocked);
     if (err) { dead = true; destroyLater(peer); peer = null; p.reject(err); } else p.resolve();
   }
   function wire(c) {
     const gone = () => {
-      if (c === dial) { dial = null; if (pending) settle(new Error(MSG.unreachable)); return; }
+      if (c === dial) { dial = null; if (pending) { if (again-- > 0) startDial(); else settle(new Error(MSG.unreachable)); } return; }
       if (c === conn) { conn = null; hooks.down(); }
     };
     c.on('open', () => {
@@ -281,12 +293,20 @@ function peerGuest(Peer, code, id, hooks) {
   return {
     open: () => new Promise((resolve, reject) => {
       pending = { resolve, reject };
-      timer = setTimeout(() => settle(new Error(rtcTrouble ? MSG.viewer : brokerSeen ? MSG.unreachable : MSG.server)), OPEN_TIMEOUT);
+      timer = patience(OPEN_TIMEOUT, () => settle(new Error(rtcTrouble ? MSG.viewer : brokerSeen ? MSG.unreachable : MSG.server)));
       cspWaiters.add(blocked);
       try { peer = new Peer(hostId + '-' + id); } catch (e) { settle(new Error(MSG.viewer)); return; }
-      peer.on('open', () => { brokerSeen = true; if (!conn && !dial) startDial(); });
+      peer.on('open', () => { brokerSeen = wasIn = true; if (!conn && !dial) startDial(); });
+      // The line to the broker dropped while we were still joining (a locked phone, a change of network): dial again until
+      // the wait is over. Once we are in, the watchdog's redial does this.
+      peer.on('disconnected', () => {
+        if (dead || !pending) return;
+        const stale = dial; dial = null; brokerSeen = false; if (stale) shut(stale);
+        setTimeout(() => { if (pending && !dial) startDial(); }, REJOIN);
+      });
       peer.on('error', (e) => {
         const type = e && e.type;
+        if (pending && wasIn && LINE.includes(type)) return;           // 'disconnected' follows and dials again
         if (type === 'webrtc') { rtcTrouble = true; return; }          // one bad candidate is not the end; the timeout decides
         if (pending) { settle(type === 'unavailable-id' ? taken() : friendly(e)); return; }
         if (type === 'peer-unavailable' && dial) { const d = dial; dial = null; shut(d); }   // host not registered right now; keep trying

@@ -1,7 +1,7 @@
 // Prism Tag v2 — actors: combat drones, remote operators, AR markers, nameplates. Contract: SPEC.md 6.8, 13.21
 // One skinned mesh per body (rigid single-bone skinning, 1 draw call), per-actor colour through a small material
 // instance that shares one program, and three instanced batches for every attachment of every actor
-// (ground: blob shadows + rings; overlay: glows, sparks, nameplates, markers; bubbles: shields).
+// (ground: blob shadows + rings; overlay: glows, sparks, nameplates, markers).
 // Two detail levels per rig (chamfered / plain), picked by distance and R.quality; rigs are pooled; poses are
 // solved procedurally every frame. Operators (people on the range) walk: gait from distance travelled, two-bone IK
 // for arms and legs. Drones (SPEC 13.21) are hovering machines in both worlds: an armoured hull on a gimballed thruster
@@ -9,7 +9,7 @@
 // Last Stand (SPEC 13.7): a boss is the drone at its size in its tint with its own accent and a wide plate; an upgrade
 // target is a pooled hex canister with a two-line plate.
 /* global THREE */
-import { TEAM, HOSTILE, FRIENDLY, WEAPONS, RULES, SKINS, PERKS, BOSSES, bossOf } from '../core/const.js';
+import { TEAM, HOSTILE, FRIENDLY, WEAPONS, GADGETS, RULES, SKINS, PERKS, BOSSES, bossOf } from '../core/const.js';
 import { DEG, clamp, lerp, damp, angDiff, located } from '../core/util.js';
 import { Lock } from './lock.js';
 import { Trooper, LOOKS, BOSS_LOOKS } from './trooper.js';
@@ -835,9 +835,9 @@ const STRIDE = 20;
 const QUAD_VERT = `
 attribute vec3 iPos; attribute vec3 iSize; attribute vec4 iCol; attribute vec4 iUv; attribute vec4 iMisc; attribute vec2 iExt;
 uniform vec2 uRes;
-varying vec2 vUv; varying vec4 vCol; varying vec4 vRect; varying vec4 vMisc; varying vec3 vSize; varying float vThin;
+varying vec2 vUv; varying vec4 vCol; varying vec4 vRect; varying vec4 vMisc; varying vec3 vSize; varying float vThin; varying float vArm;
 void main() {
-  vUv = uv; vCol = iCol; vRect = iUv; vMisc = iMisc; vSize = iSize; vThin = iExt.y;
+  vUv = uv; vCol = iCol; vRect = iUv; vMisc = iMisc; vSize = iSize; vThin = mod( iExt.y, 2.0 ); vArm = floor( iExt.y * 0.5 ) / 20.0;
   float mode = iSize.z;
   if ( mode < 0.5 || ( mode > 2.5 && mode < 3.5 ) ) {
     float c = cos( iMisc.w ), s = sin( iMisc.w );
@@ -862,7 +862,7 @@ void main() {
 }`;
 const QUAD_FRAG = `
 uniform sampler2D uAtlas; uniform float uSolid; uniform vec2 uAtlasPx;
-varying vec2 vUv; varying vec4 vCol; varying vec4 vRect; varying vec4 vMisc; varying vec3 vSize; varying float vThin;
+varying vec2 vUv; varying vec4 vCol; varying vec4 vRect; varying vec4 vMisc; varying vec3 vSize; varying float vThin; varying float vArm;
 float seg( vec2 p, vec2 a, vec2 b ) { vec2 pa = p - a, ba = b - a; return length( pa - ba * clamp( dot( pa, ba ) / dot( ba, ba ), 0.0, 1.0 ) ); }
 void main() {
   float mode = vSize.z;
@@ -913,7 +913,10 @@ void main() {
     }
     vec3 col = mix( vec3( 0.035, 0.045, 0.04 ), mix( vCol.rgb, vec3( 0.95, 0.96, 0.93 ), 0.45 * vThin ), max( m.g, max( fill, rest ) ) );
     col = mix( col, vec3( 0.93, 0.95, 0.91 ), ink );
-    float a = max( max( m.b * 0.8, max( m.g, max( fill, rest ) ) ), ink ) * vCol.a;
+    float a = max( max( m.b * 0.8, max( m.g, max( fill, rest ) ) ), ink );
+    float arm = step( 0.01, vArm ) * step( abs( bx ), 1.02 ) * step( 0.1, vUv.y ) * step( vUv.y, 0.25 );      // steel on a dark strip: it reads in front of a window too
+    float left = arm * step( abs( bx ), 1.0 ) * step( ( bx + 1.0 ) * 0.5, vArm ) * step( 0.14, vUv.y ) * step( vUv.y, 0.21 );
+    col = mix( col, mix( vec3( 0.035, 0.045, 0.04 ), vec3( 0.86, 0.90, 0.95 ), left ), arm ); a = max( a, arm * mix( 0.62, 1.0, left ) ) * vCol.a;
     gl_FragColor = vec4( col * a, a );
   }
 }`;
@@ -952,55 +955,12 @@ const ring = (x, z, r, c, alpha, w, fill) => put(S.ground, x, 0.03, z, r * 2, r 
 /** Additive glow. core 0 = soft halo, 1 = hot dot; body = how much it also covers what is behind it (AR). */
 const glow = (x, y, z, w, h, c, alpha, core, minPx, bias, body) => put(S.over, x, y, z, w, h, 1, c.r, c.g, c.b, alpha, 0, 0, 0, 0, core, body, minPx, bias, 0);
 
-// ---------------------------------------------------------------------------------------------- shield bubbles
-const BUB_VERT = `
-attribute vec3 iPos; attribute vec3 iScale; attribute vec4 iCol; attribute vec4 iFx;
-varying vec3 vN; varying vec3 vV; varying vec3 vO; varying vec4 vCol; varying vec4 vFx;
-void main() {
-  vO = position; vCol = iCol; vFx = iFx;
-  vec4 mv = modelViewMatrix * vec4( iPos + position * iScale, 1.0 );
-  vN = normalize( normalMatrix * ( position / iScale ) ); vV = -mv.xyz;
-  gl_Position = projectionMatrix * mv;
-}`;
-const BUB_FRAG = `
-uniform float uTime; uniform float uSolid;
-varying vec3 vN; varying vec3 vV; varying vec3 vO; varying vec4 vCol; varying vec4 vFx;
-float hexLine( vec2 p ) {
-  p.x *= 1.1547; p.y += mod( floor( p.x ), 2.0 ) * 0.5;
-  p = abs( fract( p ) - 0.5 );
-  return abs( max( p.x * 1.5 + p.y, p.y * 2.0 ) - 1.0 );
-}
-void main() {
-  float ndv = abs( dot( normalize( vN ), normalize( vV ) ) );
-  float fres = pow( 1.0 - ndv, 2.4 );
-  vec2 sp = vec2( atan( vO.z, vO.x ) * 3.2, vO.y * 5.0 );
-  float hx = smoothstep( 0.12, 0.0, hexLine( sp ) ) * ( 1.0 - abs( vO.y ) * 0.7 );
-  float scan = smoothstep( 0.8, 1.0, sin( vO.y * 7.0 - uTime * 2.6 + vFx.y * 6.0 ) );
-  float flick = vFx.x * ( 0.55 + 0.45 * step( 0.5, fract( sin( floor( uTime * 38.0 ) * 12.9898 + vFx.y * 78.2 ) * 43758.5 ) ) );
-  float a = ( fres * 1.05 + hx * ( 0.1 + 0.55 * flick ) + scan * 0.1 + flick * ( 0.25 + 0.5 * fres ) + 0.03 ) * vCol.a;
-  vec3 col = mix( vCol.rgb, vec3( 1.0 ), clamp( fres * 0.35 + flick * 0.6, 0.0, 0.85 ) );
-  gl_FragColor = vec4( col * a, a * uSolid * 0.8 );
-}`;
-function makeBubbles(max, uniforms) {
-  const src = new THREE.SphereGeometry(1, 20, 12), geo = new THREE.InstancedBufferGeometry();
-  geo.setIndex(src.index); geo.setAttribute('position', src.attributes.position);
-  const arr = new Float32Array(max * 14), buf = new THREE.InstancedInterleavedBuffer(arr, 14, 1);
-  buf.setUsage(THREE.DynamicDrawUsage);
-  const add = (name, size, off) => geo.setAttribute(name, new THREE.InterleavedBufferAttribute(buf, size, off));
-  add('iPos', 3, 0); add('iScale', 3, 3); add('iCol', 4, 6); add('iFx', 4, 10);
-  const mat = new THREE.ShaderMaterial({ uniforms, vertexShader: BUB_VERT, fragmentShader: BUB_FRAG, transparent: true, depthWrite: false,
-    side: THREE.DoubleSide, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor });
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.frustumCulled = false; mesh.renderOrder = 12; mesh.visible = false;
-  return { arr, geo, buf, mesh, n: 0, max };
-}
-function bubble(x, y, z, rx, ry, c, alpha, hit, seed) {
-  const b = S.bub;
-  if (b.n >= b.max) return;
-  const A = b.arr, o = b.n++ * 14;
-  A[o] = x; A[o + 1] = y; A[o + 2] = z; A[o + 3] = rx; A[o + 4] = ry; A[o + 5] = rx;
-  A[o + 6] = c.r; A[o + 7] = c.g; A[o + 8] = c.b; A[o + 9] = alpha; A[o + 10] = hit; A[o + 11] = seed; A[o + 12] = 0; A[o + 13] = 0;
-}
+// ---------------------------------------------------------------------------------------------- armour
+// The shield gear is body armour (SPEC 13.21): nothing glows round a soldier. A steel bar under the health on the name plate
+// says how much is left, the outline takes the colour of steel while it lasts, and a round that it stops throws sparks.
+const STEEL = { white: { r: 1, g: 0.97, b: 0.9 }, pale: { r: 1, g: 0.84, b: 0.58 }, s: { r: 0.95, g: 0.55, b: 0.24 } }, ARM_STEPS = 20;       // a spark cools: white, straw, orange
+/** iExt.y of a plate: thin (0 or 1) + 2 x the armour left in steps of a twentieth; anything left shows at least one step. */
+export const armourBits = (thin, shield) => thin + 2 * (shield > 0 ? Math.min(ARM_STEPS, Math.ceil(shield / GADGETS.shield.absorb * ARM_STEPS)) : 0);
 
 // ---------------------------------------------------------------------------------------------- nameplate atlas
 // 1024 x 512 canvas: 28 plate slots of 256 x 64 (R = ink, G = team tint, B = dark backing) and one row of digits.
@@ -1140,7 +1100,7 @@ const cleanName = (n) => String(n == null ? '' : n).replace(/[\u0000-\u001f]/g, 
 const S = { homeAt: -1,
   ok: false, ctx: null, G: null, R: null, View: null, time: 0, tick: 0, ar: false, quality: 2, env: null,
   list: [], byId: new Map(), pools: [[], [], null, null, []], geo: [null, null, null, null, null, null], rigs: 0, canPool: [], canGeo: null, cans: 0, ui: 1, perkBw: 0, perkNw: 0, pxTan: 422,
-  uTime: { value: 0 }, uSolid: { value: 0 }, uRes: null, ground: null, over: null, bub: null, atlas: null,
+  uTime: { value: 0 }, uSolid: { value: 0 }, uRes: null, ground: null, over: null, atlas: null,
   sparks: [], smoke: [], smokeAt: 0, camX: 0, camY: 1.6, camZ: 0, cols: new Map(), boneInv: [null, null], late: null, buildMs: 0,
   // the camera's light as the engine reports it (Engine.camLight), eased; neutral on the range and when it is not there
   lit: { level: 1, r: 1, g: 1, b: 1, env: 1, glow: 1, rim: 1, shade: 1 },
@@ -1568,7 +1528,7 @@ function makeActor(p) {
     ads: 0, alert: 0, weapon: 'pulse', kick: 0, kickSide: 1, rec: 0, recAmp: 1, flare: 0, shotAt: -9,
     flinch: 0, flinchK: 0, pushX: 0, pushZ: 1, hitHead: false, hitZone: 'body', downWay: 0, look: null, gunX: 0, gunY: 1.4, gunZ: 0, gunQ: null, handP: null, handQ: null, flash: 0, hurtByMe: -9,
     state: 0, downAt: -9, downHead: false, sparked: 0, spawnAt: -9, wasAlive: false,
-    shield: 0, shieldHit: 0, shieldPop: 0, hadShield: false, guard: 0, over: 0, plate: 0, hp: 1,
+    shield: 0, shieldHit: 0, hadShield: false, guard: 0, over: 0, plate: 0, hp: 1,
     reach: 0, legReach: 0, tint: -1, col: null, foe: true, dist: 10, mx: 0, my: 2.15, mz: 0, pt: new Float32Array(21),
     hullYaw: 0, yawRate: 0, antP: 0, antR: 0, hurt: 0, sput: 0, smokeT: 0, accent: 0,
     size: 1, hover: false, bossId: undefined, boss: null, perkId: undefined, perk: null, can: null, spin: 0,
@@ -1693,9 +1653,9 @@ function stepActor(a, dt, now) {
   a.guard = damp(a.guard, p.guard && a.state === ALIVE ? 1 : 0, 8, dt);
   a.over = damp(a.over, p.over && a.state === ALIVE ? 1 : 0, 6, dt);
   const sh = p.shield > 0 && a.state === ALIVE;
-  if (a.hadShield && !sh && a.state === ALIVE) a.shieldPop = 1;
+  if (a.hadShield && !sh && a.state === ALIVE) { if (a.rig && a.shieldHit > 0.05) burst(a.pt[6], a.pt[7], a.pt[8], 9, 2.6, STEEL, 0.7, 0.32); }      // shot away, not just timed out
   a.hadShield = sh;
-  a.shield = damp(a.shield, sh ? 1 : 0, sh ? 14 : 20, dt); a.shieldHit = damp(a.shieldHit, 0, 7, dt); a.shieldPop = damp(a.shieldPop, 0, 9, dt);
+  a.shield = damp(a.shield, sh ? 1 : 0, sh ? 14 : 20, dt); a.shieldHit = damp(a.shieldHit, 0, 7, dt);
 
   if (kind === K_TROOP) { drawTrooper(a, p, rig, boss, slow, now, dt, tgt); a.fresh = false; return; }
 
@@ -1776,10 +1736,6 @@ function stepActor(a, dt, now) {
     ring(a.x, a.z, (0.7 + 0.08 * pu) * sc, c.s, 0.5 * a.over * pu, 0.3, 0.3);
     if (Math.random() < dt * 14 * a.over) spark(a.pt[3], a.pt[4], a.pt[5], (Math.random() - 0.5) * 1.4, Math.random() * 1.2, (Math.random() - 0.5) * 1.4, 0.3, 0.03, c, 3);
   }
-  if (a.shield > 0.01 || a.shieldPop > 0.02) {
-    const pop = a.shieldPop, grow = 0.72 + 0.28 * ease(a.shield) + (1 - a.shield) * pop * 0.5;
-    bubble(a.pt[6], lerp(0.98 * sc, a.pt[7] - 0.2 * sc, 0.5), a.pt[8], 0.84 * grow * sc, 1.08 * grow * sc, c.s, Math.max(a.shield, pop * 0.9) * (0.55 + 0.45 * Math.min(1, a.shieldHit + pop)), Math.min(1, a.shieldHit + pop), a.seed);
-  }
   if (a.guard > 0.02) ring(a.x, a.z, (0.62 + 0.05 * Math.sin(now * 5 + a.seed * 6)) * sc, c.s, 0.55 * a.guard * fade, 0.16, 0.12);
   if (a.plate > 0.02) { if (boss) drawBossPlate(a, p); else if (tgt) S.late = a; else drawPlateFor(a, p, a.pt[6], 2.0, a.pt[8], false); }
   a.fresh = false;
@@ -1823,8 +1779,9 @@ function drawTrooper(a, p, rig, boss, slow, now, dt, tgt) {
   u.uFade.value = fade; mesh.material = fade < 0.999 ? rig.soft : rig.mat;
   // a thin edge in the team colour: enough to say "part of the game", never a glow, and calm when it stands right in front of you
   const near = lerp(S.ar ? 0.12 : 0.28, 1, ease((a.dist / sc - 1.2) / (S.ar ? 5 : 3.2))), wide = R_.getPixelRatio ? R_.getPixelRatio() : 1;
-  u.uRim.value.set(lerp(c.l.r, 1, 0.12) * L.r, lerp(c.l.g, 1, 0.12) * L.g, lerp(c.l.b, 1, 0.12) * L.b, (0.27 * near * (0.35 + 0.65 * live) + 1.5 * a.over + (ts < 0.7 ? 0.9 * (1 - ts / 0.7) : 0)) * L.rim);
-  u.uFx.value.set(a.flash * 0.45, a.guard + 0.5 * a.shieldHit, live * (0.9 + 2.5 * a.flare) * L.glow, 1.1 + 0.6 * wide);
+  const st = 0.6 * a.shield, kr = lerp(0.12, 1, st);                         // armour on: the outline goes from the team's colour to steel
+  u.uRim.value.set(lerp(c.l.r, 0.9, kr) * L.r, lerp(c.l.g, 0.95, kr) * L.g, lerp(c.l.b, 1, kr) * L.b, (0.27 * (1 + 0.5 * a.shield + 1.5 * a.shieldHit) * near * (0.35 + 0.65 * live) + 1.5 * a.over + (ts < 0.7 ? 0.9 * (1 - ts / 0.7) : 0)) * L.rim);
+  u.uFx.value.set(a.flash * 0.45, a.guard, live * (0.9 + 2.5 * a.flare) * L.glow, 1.1 + 0.6 * wide);
   // contact shadows: one under each foot, a wide soft one under the body; lying down only the wide one
   const lying = down ? ease((td - 0.4) / 0.5) : 0, al = (S.ar ? 0.8 : 0.65) * fade * (casts && !S.ar ? 0.7 : 1) * L.shade, legs = -(a.bodyYaw * DEG + a.tw);
   const hx = (a.pt[6] + a.pt[18]) / 2, hz = (a.pt[8] + a.pt[20]) / 2;
@@ -1834,10 +1791,6 @@ function drawTrooper(a, p, rig, boss, slow, now, dt, tgt) {
   }
   if (down && a.sparked === 0) { a.sparked = 1; const h = a.downHead ? 0 : 6; burst(a.pt[h], a.pt[h + 1], a.pt[h + 2], boss ? 18 : 5, boss ? 3 : 1.8, c, 0.8, 0.3); }
   if (boss && down && a.sparked === 1 && td > 0.95) { a.sparked = 2; for (let i = 0; i < 6; i++) puff(a.pt[6] + (Math.random() - 0.5) * sc, 0.12, a.pt[8] + (Math.random() - 0.5) * sc, sc); }       // it comes down hard
-  if (a.shield > 0.01 || a.shieldPop > 0.02) {
-    const pop = a.shieldPop, grow = 0.72 + 0.28 * ease(a.shield) + (1 - a.shield) * pop * 0.5;
-    bubble(a.pt[6], 0.98 * sc, a.pt[8], 0.84 * grow * sc, 1.08 * grow * sc, c.s, Math.max(a.shield, pop * 0.9) * (0.55 + 0.45 * Math.min(1, a.shieldHit + pop)), Math.min(1, a.shieldHit + pop), a.seed);
-  }
   if (a.plate > 0.02) { if (boss) drawBossPlate(a, p); else if (tgt) S.late = a; else drawPlateFor(a, p, a.pt[6], 2.0, a.pt[8], false); }
 }
 /** Bones of a figure nobody looks at, only because its shot starts at its muzzle. */
@@ -1945,7 +1898,7 @@ function drawPlateFor(a, p, x, y, z, ar) {
   const thin = bot > 0 && !ar ? 1 : 0;            // a drone's plate is thin and light (SPEC 13.21)
   put(S.over, x, y, z, cw, chh, 5, c.s.r, c.s.g, c.s.b, al, 0, 0, 0, 0, (ar ? 2.3 : thin ? 1.0 : 1.5) * sc, poor, 0, 0, chh * 0.5 + 2 + bob, thin);
   const low = a.hp < 0.3 ? 0.6 + 0.4 * Math.sin(S.time * 12) : 1;
-  put(S.over, x, y, z, w, h, top, c.s.r * low, c.s.g * low, c.s.b * low, al, s.x / AT_W, 1 - (s.y + SLOT_H) / AT_H, SLOT_W / AT_W, SLOT_H / AT_H, a.hp, gd, s.hw, ar ? s.dx : -1, chh + 2 + bob + h * 0.5 - h * 0.2, thin);
+  put(S.over, x, y, z, w, h, top, c.s.r * low, c.s.g * low, c.s.b * low, al, s.x / AT_W, 1 - (s.y + SLOT_H) / AT_H, SLOT_W / AT_W, SLOT_H / AT_H, a.hp, gd, s.hw, ar ? s.dx : -1, chh + 2 + bob + h * (p.shield > 0 ? 0.42 : 0.3), armourBits(thin, p.shield));
 }
 /** Real person in AR: no body, a floating marker at their GPS position, softer and wider when the fix is poor.
  *  While the camera has them in my sights (SPEC 13.10) the plate hangs over the person in the picture instead, and the
@@ -1964,7 +1917,6 @@ function drawMarker(a, p, now) {
     ring(a.x, a.z, pad, c.s, al * gps * (0.6 - 0.25 * poor), lerp(0.2, 0.5, poor), 0.16 + 0.12 * pulse * poor);
     glow(a.x, 2.15, a.z, (0.7 + 1.5 * poor) * (1 + 0.2 * pulse * poor), 0.55 + 0.5 * poor, c.s, al * gps * (0.2 + 0.16 * poor * pulse), 0, 30, 0, 0.5);
   }
-  if (p.shield > 0) bubble(a.mx, a.my - 1.15, a.mz, 0.84, 1.08, c.s, 0.7 * a.plate, a.shieldHit, a.seed);
 }
 const MK = [0, 0, 0];
 
@@ -1991,7 +1943,7 @@ function onDamage(e) {
   const l = Math.hypot(dx, dz), yr = a.bodyYaw * DEG, cy = Math.cos(yr), sy = Math.sin(yr);
   if (l > 0.05) { dx /= l; dz /= l; a.pushX = dx * cy + dz * sy; a.pushZ = -dx * sy + dz * cy; } else { a.pushX = 0; a.pushZ = 1; }
   const soaked = e.absorbed > 0 && !(e.amt > 0);
-  if (e.absorbed > 0) a.shieldHit = 1;
+  if (e.absorbed > 0) { a.shieldHit = 1; if (a.rig && !a.away) burst(a.pt[6] - dx * 0.2, a.hitHead || e.zone === 'head' ? a.pt[1] : a.pt[7] + (Math.random() - 0.5) * 0.2, a.pt[8] - dz * 0.2, 4, 2.4, STEEL, 0.5, 0.22); }
   const amp = clamp(num(e.amt, 12) / 34, 0.35, 1) * (soaked ? 0.25 : 1) * (a.boss ? 0.4 : 1), k = a.size;      // a boss barely flinches
   a.flinch = Math.max(a.flinch, amp); a.flinchK = Math.max(a.flinchK, amp); a.hitHead = e.zone === 'head'; a.hitZone = e.zone || 'body';
   if (a.mo && !soaked && num(e.amt, 0) >= 28 && !a.boss) Trooper.shove(a.mo, a.pushX * 0.17 * amp, a.pushZ * 0.17 * amp);      // a heavy hit: it has to catch itself
@@ -2034,8 +1986,7 @@ export const Actors = {
     S.atlas = makeAtlas();
     const uni = { uRes: S.uRes, uAtlas: { value: S.atlas.tex }, uSolid: S.uSolid, uAtlasPx: { value: new THREE.Vector2(AT_W, AT_H) } };
     S.ground = makeBatch(48, -6, uni); S.over = makeBatch(288, 30, uni);
-    S.bub = makeBubbles(16, { uTime: S.uTime, uSolid: S.uSolid });
-    R.world.add(S.ground.mesh, S.over.mesh, S.bub.mesh);
+    R.world.add(S.ground.mesh, S.over.mesh);
     for (let i = 0; i < 96; i++) S.sparks.push({ x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, life: 0, max: 1, size: 0.04, c: null, grav: 9.8 });
     for (let i = 0; i < 40; i++) S.smoke.push({ x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, life: 0, max: 1, size: 0.1 });
     const bus = ctx.bus;
@@ -2072,7 +2023,7 @@ export const Actors = {
     }
     readLight(dt);
     if (Trooper.ready()) figureLight(R);
-    S.ground.n = 0; S.over.n = 0; S.bub.n = 0;
+    S.ground.n = 0; S.over.n = 0;
     if (G.phase === 'countdown' || G.phase === 'play' || G.phase === 'end') G.players.forEach(syncPlayer);
     for (let i = S.list.length - 1; i >= 0; i--) {
       const a = S.list[i];
@@ -2086,9 +2037,6 @@ export const Actors = {
     stepSmoke(dt);
     stepSparks(dt);
     flushBatch(S.ground); flushBatch(S.over);
-    const b = S.bub;
-    b.mesh.visible = b.n > 0;
-    if (b.n) { b.geo.instanceCount = b.n; b.buf.updateRange.offset = 0; b.buf.updateRange.count = b.n * 14; b.buf.needsUpdate = true; }
   },
 
   /** World (arena-space) muzzle position of a drawn drone / operator, for tracers. Returns false when unknown. */
@@ -2103,7 +2051,7 @@ export const Actors = {
   debug() { return S; },
   /** Counters for tests and demos. */
   stats() {
-    return { trooper: Trooper.info(), actors: S.list.length, rigs: S.rigs, cans: S.cans, ground: S.ground ? S.ground.n : 0, overlay: S.over ? S.over.n : 0, bubbles: S.bub ? S.bub.n : 0,
+    return { trooper: Trooper.info(), actors: S.list.length, rigs: S.rigs, cans: S.cans, ground: S.ground ? S.ground.n : 0, overlay: S.over ? S.over.n : 0,
       tris: S.geo.map((g) => (g ? g.userData.tris : 0)), buildMs: Math.round(S.buildMs), reach: S.list.reduce((m, a) => Math.max(m, a.reach), 0),
       legReach: S.list.reduce((m, a) => Math.max(m, a.legReach), 0) };
   },
@@ -2131,7 +2079,10 @@ function readLight(dt) {
  *  and folds and pouches go dark. In a dark room the soft light from where you stand comes back: it must stay readable. */
 export function figureMix(ar, level) {
   if (!ar) return { env: 1.4, fill: 0.34, lamps: 1, key: 1 };
-  return { env: 0.75, fill: lerp(0.34, 0.09, ease((level - 0.4) / 0.5)), lamps: 0.7, key: 1.05 };
+  // the light from all round flattens cloth and bleaches it, so most of the shape comes from the lamp; and a bright picture
+  // (level above 1) must not make a man glow against the wall behind him
+  const calm = level > 1 ? (1 + 0.25 * (level - 1)) / level : 1;
+  return { env: 0.42 * calm, fill: lerp(0.34, 0.09, ease((level - 0.4) / 0.5)), lamps: 0.7 * calm, key: 0.8 * calm };
 }
 /** What the light material of the figures needs: the scene's lamps as numbers, and where the picture ends. */
 function figureLight(R) {

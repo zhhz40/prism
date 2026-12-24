@@ -81,7 +81,8 @@ function wired() {     // raw: the test divides by the same values in a neutral 
         check(`${name}: the blaster and gloves are lit at the room's level, once (lamps x exposure x its own shader = ${level})`, w.level === level && near(lit, level, 0.02), JSON.stringify({ lit, ...w }));
         check(`${name}: what the blaster mirrors comes out at the room's level too, and its scope glass`, near(refl, level, 0.03) && near(w.vm.glass * w.expo, level, 0.03), JSON.stringify({ refl, glass: w.vm && w.vm.glass * w.expo }));
         check(`${name}: the shot flash on the blaster and gloves is as strong as in a neutral room`, near(w.vm.flash * w.expo * w.vm.shader[1], 1, 0.03), JSON.stringify({ flash: w.vm && w.vm.flash }));
-        check(`${name}: what a drone mirrors comes out at the room's level (reflections x exposure = ${level})`, w.droneEnv !== null && near(drone, level, 0.03), JSON.stringify({ drone, env: w.droneEnv }));
+        const calm = level > 1 ? 1 + 0.25 * (level - 1) : level;                 // cloth in a very bright room rises a quarter as much, or it bleaches
+        check(`${name}: what a figure takes from its surroundings comes out at ${calm.toFixed(2)} (reflections x exposure)`, w.droneEnv !== null && near(drone, calm, 0.03), JSON.stringify({ drone, env: w.droneEnv }));
       }
       const back = await at('room-tag');
       check('back on the range: neutral again at once, colours as they were', back.light.level === 1 && back.light.r === 1 && near(back.exposure, 1) && near(back.key, 1.86) && back.keyHex === range.keyHex && back.hemiHex === range.hemiHex && back.fxLit.join() === '1,1,1', JSON.stringify(back));
@@ -107,19 +108,18 @@ function wired() {     // raw: the test divides by the same values in a neutral 
       await page.goto(`${srv.url}/.tmp/fx.real.html?test=1&q=2&cam=1`);
       await page.waitForFunction(() => window.__ready === true, null, { timeout: 40000 });
       /** Draw frames for `secs` of real time, about 25 a second; returns the light after each frame. */
-      const play = (secs) => page.evaluate(async (s) => {
+      const play = (secs, off = -1) => page.evaluate(async ([s, off]) => {          // off: the lamp goes out after so many seconds (measured from frames already seen)
         const { Engine, tick, draw } = window.__demo, out = [], t0 = performance.now();
-        while (performance.now() - t0 < s * 1000) { tick(1 / 60); draw(); out.push([+((performance.now() - t0) / 1000).toFixed(2), +Engine.camLight.level.toFixed(3)]); await new Promise((r) => setTimeout(r, 40)); }
+        while (performance.now() - t0 < s * 1000) { tick(1 / 60); draw(); out.push([+((performance.now() - t0) / 1000).toFixed(2), +Engine.camLight.level.toFixed(3)]); if (off >= 0 && out.length > 2 && performance.now() - t0 > off * 1000) window.__spy.dark = true; await new Promise((r) => setTimeout(r, 40)); }
         return out;
-      }, secs);
+      }, [secs, off]);
       await page.evaluate(() => { window.__step('ar-room-tag'); window.__spy.reads.length = 0; window.__spy.other = 0; });
       const lit = await play(3.2), spy1 = await page.evaluate(() => ({ reads: window.__spy.reads.map((r) => r.slice(0, 4).join('x')), n: window.__spy.reads.length, other: window.__spy.other }));
       const level = lit[lit.length - 1][1], first = await page.evaluate(lamps);
       check('a bright room in the camera: the light settles a little above neutral', level > 1.1 && level < 1.4 && first.light.r > first.light.b, JSON.stringify(first.light));
       check('the picture is read 8 x 8 px, from an 8 x 8 px canvas, about once a second (3.2 s: 3 or 4 reads)', spy1.n >= 3 && spy1.n <= 4 && spy1.reads.every((r) => r === '8x8x8x8'), JSON.stringify(spy1.reads));
       check('nothing else reads a picture back: no toDataURL, toBlob, captureStream or readPixels', spy1.other === 0, String(spy1.other));
-      await page.evaluate(() => { window.__spy.dark = true; });
-      const fall = await play(4.5);
+      const fall = await play(4.5, 0.2);
       const turn = fall.findIndex((f) => f[1] < level - 0.005), after = fall.slice(Math.max(0, turn));
       let maxStep = 0, rises = 0;
       for (let i = 1; i < fall.length; i++) { maxStep = Math.max(maxStep, fall[i - 1][1] - fall[i][1]); if (fall[i][1] > fall[i - 1][1] + 1e-6) rises++; }

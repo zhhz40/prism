@@ -973,7 +973,7 @@ export const Viewmodel = {
     if (S.lineup && !this._dbg.pose) { S.root.remove(S.lineup); S.lineup = null; }
     if (!S.lit) ensureLights();
     A.calm = calmer();
-    if (S.cases) { S.cases.step(dt); if (S.G.phase === 'home' || S.G.phase === 'lobby') S.cases.clear(); }
+    if (S.cases) { S.cases.step(dt, S.R.camera); if (S.G.phase === 'home' || S.G.phase === 'lobby') S.cases.clear(); }
     if (!syncScene(dt, now)) return;
     const gun = S.cur, self = S.G.self, room = stepRoom(dt), W = WEAPONS[gun.w]; if (S.cases) S.cases.light(envFor(true, false), 1);
     if (M.kind === 'inspect' && ((self.ads || 0) > 0.02 || self.alive === false)) stopMotion(M);

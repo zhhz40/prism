@@ -2,7 +2,7 @@
 // Net in Node: loopback (solo / host), the BroadcastChannel transport (?local) and the guest watchdog on a fake clock.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createNet, Net } from '../../src/net/net.js';
+import { createNet, Net, patience } from '../../src/net/net.js';
 import { NET_PREFIX } from '../../src/core/const.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -217,6 +217,15 @@ test('local transport: joining a code nobody hosts fails after a few seconds', a
   assert.equal(g.net.status, 'open');
 });
 
+test('patience: a wait counts only the time this page was awake', async (t) => {
+  const stand = (ms) => { const t0 = Date.now(); while (Date.now() - t0 < ms); };             // the page stands still: locked phone, other app
+  const fired = [], run = (ms) => { const t0 = Date.now(); let awake = 0; const stop = patience(ms, () => fired.push([ms, Date.now() - t0, awake])); t.after(stop); return { stop, sleep(n) { stand(n); awake -= n; } }; };
+  const a = run(300); await sleep(60); a.sleep(700); await sleep(20);
+  assert.equal(fired.length, 0, 'a freeze of 0.7 s does not use up a wait of 0.3 s'); await until(() => fired.length === 1, 'the wait to end after its own time awake', 1500);
+  assert.ok(fired[0][1] > 850, 'and it still waits for the rest: ' + fired[0][1]);
+  const b = run(200); await until(() => fired.length === 2, 'a plain wait', 1500); assert.ok(fired[1][1] >= 180 && fired[1][1] < 700, 'awake all the time it is an ordinary wait: ' + fired[1][1]);
+  const c = run(120); c.stop(); await sleep(300); assert.equal(fired.length, 2, 'stopped is stopped'); b.stop();
+});
 test('local transport: a guest that closes is reported to the host and stops receiving', async (t) => {
   const h = make(t, 'host'), a = make(t, 'ann'), b = make(t, 'bob');
   const code = await h.net.host();
