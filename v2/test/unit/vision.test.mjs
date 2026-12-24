@@ -1,7 +1,7 @@
 // Low light (SPEC 13.13): when is the camera picture too dark for the person detector?
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { darkStep, meanLuma, meanColor, Vision } from '../../src/client/vision.js';
+import { darkStep, meanLuma, meanColor, Vision, fresh } from '../../src/client/vision.js';
 
 const run = (samples, st = { dark: false, run: 0 }) => samples.map((l) => darkStep(st, l).dark);
 
@@ -108,4 +108,24 @@ test('Vision.tone: a hidden page and a picture that cannot be read back teach no
     log.data = () => px(90, 90, 90);
     assert.equal(Vision.tone(video, 202.1).r, 90, 'readable again: light again');
   } finally { Vision.stop(); delete globalThis.document; }
+});
+
+test('Vision.sides: out of the same 64 pixels, how bright the picture is from left to right; nothing of a detector cut', () => {
+  const d = new Uint8ClampedArray(256).fill(255); for (let i = 0; i < 64; i++) { const v = i % 8 < 2 ? 255 : 40; d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = v; }
+  const log = fakePage(() => d);
+  try {
+    Vision.stop(); assert.equal(Vision.sides(), null, 'no sample yet');
+    Vision.tone(video, 300); const c = Vision.sides();
+    assert.equal(c.length, 8); assert.ok(c[0] > 0.99 && c[1] > 0.99 && c[4] < 0.03); assert.equal(log.reads.length, 1, 'no second read-back');
+    Vision.stop(); assert.equal(Vision.sides(), null);
+  } finally { Vision.stop(); delete globalThis.document; }
+});
+
+test('an old "nobody there" stays good while the next look is on its way, so cover holds on a slow phone', () => {
+  assert.equal(fresh(false, 2.4, false), true);
+  assert.equal(fresh(false, 2.6, false), false, 'nobody is looking any more: unknown');
+  assert.equal(fresh(false, 2.6, true), true, 'a slow look is still a look');
+  assert.equal(fresh(false, 8, true), false, 'but not for ever: the camera or the worker has stalled');
+  assert.equal(fresh(true, 2.4, true), true);
+  assert.equal(fresh(true, 2.6, true), false, 'a sighting that old says nothing about now');
 });

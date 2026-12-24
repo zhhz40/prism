@@ -320,6 +320,18 @@ function roomShot(world, w, at, t) {
   if (n) confirm(f.id, C.WEAPONS[w].dmg * n, false, false, w);
   run(t);
 }
+/** Somebody else's round crossing the picture, 6 m away, from left to right: t seconds after the pull. */
+function cross(world, w, t) {
+  const foes = room(world, 'pulse'), f = foes[0], a = ahead(6, -20), b = ahead(17, 24); for (const o of foes.slice(1)) o.alive = false;
+  f.x = f.rx = a[0]; f.z = f.rz = a[1]; f.w = w; face(f, b[0], b[1]); f.ryaw = f.yaw; run(0.4);
+  Fx._debug.S.shots = 5039; fire(f.id, w, b[0], 1.2, b[1]); run(t);
+}
+/** A turret of mine firing across the picture. */
+function turretShot(world, t) {
+  const foes = room(world, 'pulse'), a = ahead(4, -14), b = ahead(13, 16); for (const o of foes) o.alive = false;
+  G.ents.turrets = [{ id: 't1', owner: 'host', team: 1, x: a[0], z: a[1], yaw: U.bearing(a[0], a[1], b[0], b[1]), hp: 90 }]; run(1.2);
+  bus.emit('turret', { op: 'fire', id: 't1', to: [b[0], 1.15, b[1]], hit: false }); run(t);
+}
 function roomTag(world, t) {
   const foes = room(world, 'pulse'), f = foes[0];
   fire('host', 'pulse', f.x, 1.25, f.z); run(0.03);
@@ -374,9 +386,18 @@ const log = {};
 window.__step = (raw) => {
   const name = String(raw).split('@')[0];                    // a suffix after '@' keeps shots of several sizes apart
   const ar = name.startsWith('ar-'), key = ar ? name.slice(3) : name, my = /^my-([a-z]+)(?:-([a-z]+))?$/.exec(key);
+  const bm = /^boom-(nade|rocket|flash|strike|turret)-(\d+)$/.exec(key);      // boom-<kind>-<ms after it>: 6 m ahead
+  const cr = /^cross-([a-z]+)-(\d+)$/.exec(key);                                // cross-<weapon or turret>-<ms>: a round seen from the side
   const rs = /^shot-([a-z]+)-(hit|miss|floor)(?:-(\d+))?$/.exec(key);      // shot-<blaster>-<hit|miss|floor>[-<ms after the pull>]
-  if (!STEPS[key] && !my && !rs) throw new Error('unknown step ' + name);
-  if (rs) roomShot(ar ? 'ar' : 'sim', C.WEAPONS[rs[1]] ? rs[1] : 'pulse', rs[2], rs[3] ? +rs[3] / 1000 : 0.034);
+  if (!STEPS[key] && !my && !rs && !bm && !cr && key !== 'shade' && key !== 'scorch') throw new Error('unknown step ' + name);
+  if (key === 'shade') {                       // three opponents seen from a little above: what lies under their feet
+    stand(ar ? 'ar' : 'sim', -20, 14, 40, -9, "pulse"); let i = 0; for (const [d, o, b] of [[4.6, -16, 2], [5.6, 6, 3], [9, -5, 1]]) { const p = ahead(d, o), f = actor({ x: p[0], z: p[1], team: 2, bot: b, w: 'pulse' }); face(f, G.self.x, G.self.z); f.yaw = f.ryaw = f.yaw + [0, 40, -60][i++]; }
+    run(0.6);
+  } else if (key === 'scorch') {                              // what a grenade leaves on the ground, seen from above, four seconds after it
+    stand(ar ? 'ar' : 'sim', -20, 14, 40, -24, 'pulse'); const p = ahead(4.2, -14); bus.emit('boom', { kind: 'nade', p: [p[0], 0.1, p[1]], r: 6.5 }); run(4);
+  } else if (bm) { room(ar ? 'ar' : 'sim', 'pulse'); const p = ahead(6.5, 8); bus.emit('boom', { kind: bm[1], p: [p[0], 0.1, p[1]], r: (C.GADGETS[bm[1]] || C.GADGETS.nade).radius || 5 }); run(+bm[2] / 1000); }
+  else if (cr) (cr[1] === 'turret' ? turretShot(ar ? 'ar' : 'sim', +cr[2] / 1000) : cross(ar ? 'ar' : 'sim', cr[1], +cr[2] / 1000));
+  else if (rs) roomShot(ar ? 'ar' : 'sim', C.WEAPONS[rs[1]] ? rs[1] : 'pulse', rs[2], rs[3] ? +rs[3] / 1000 : 0.034);
   else if (my) mine(ar ? 'ar' : 'sim', my[1], my[2]); else STEPS[key](ar ? 'ar' : 'sim');
   draw();
   const all = Engine.stats(), fx = R.world.children.filter((o) => /^fx-/.test(o.name)), vis = fx.map((o) => o.visible);
@@ -384,7 +405,7 @@ window.__step = (raw) => {
   log[raw] = { frameCalls: all.calls, frameTris: all.triangles, fxCalls: all.calls - rest.calls, fxTris: all.triangles - rest.triangles, fx: Fx.stats(), quality: all.quality, pixelRatio: all.pixelRatio };
 };
 window.__info = () => ({ size: [View.w, View.h], errors, steps: log, muzzle: R && typeof R.muzzle, order: R ? R.world.children.map((o) => [o.name, o.renderOrder]) : null });
-window.__demo = { G, bus, R, Fx, Engine, Actors, Viewmodel, C, tick, run, draw, fire, confirm };
+window.__demo = { G, bus, R, Fx, Engine, Arena3D, Actors, Viewmodel, C, tick, run, draw, fire, confirm };
 bus.on('resize', () => draw());
 safe('first frame', () => { STEPS.fight('sim'); draw(); });
 if (query.get('cam')) startCam().then(() => { window.__ready = true; });

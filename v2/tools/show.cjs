@@ -242,7 +242,7 @@ function driver() {
     else {
       await sleep(600); await snap(page, '18-real-world-start');
       await page.evaluate(() => window.__a.hunt(true));
-      const noted = await until(page, () => { const t = document.getElementById('hudToast'), b = t && t.querySelector('b'); return !!b && /^\+\d+/.test(b.textContent) && +getComputedStyle(t).opacity > 0.6; }, null, 90000);
+      const noted = await until(page, () => { const t = document.getElementById('hudConfirm'), b = t && t.querySelector('em'); return !!b && /^\+\d+/.test(b.textContent) && +getComputedStyle(t).opacity > 0.6; }, null, 90000);
       if (!noted) errors.push('real: no cash note showed');
       await snap(page, '19-real-world-cash-note');
     }

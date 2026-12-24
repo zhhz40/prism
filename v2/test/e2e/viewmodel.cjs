@@ -21,7 +21,7 @@ function check(name, cond, detail) {
 }
 const argGuns = argv.includes('--guns') ? argv[argv.indexOf('--guns') + 1].split(',') : null;
 const GUNS = argGuns || ['pulse', 'forge', 'trident', 'meridian', 'volt', 'wasp', 'cyclone', 'spark', 'hush', 'buzz', 'brute', 'longshot', 'skylark', 'cadence', 'scatter', 'torrent', 'monsoon'];   // all but the blade
-const SMALL = ['spark', 'hush', 'buzz', 'brute'], CUPPED = ['spark', 'hush', 'brute'], COVER = ['monsoon'], QUIET = ['wasp', 'hush'];      // short sidearms; the support hand round the other one; a top cover to open first; no flash and a third of the light
+const SMALL = ['spark', 'hush', 'buzz', 'brute'], CUPPED = ['spark', 'hush', 'buzz', 'brute'], COVER = ['monsoon'], QUIET = ['wasp', 'hush'];      // short sidearms; the support hand round the other one; a top cover to open first; no flash and a third of the light
 const SIZES = [[844, 390], [640, 360]];
 const GL = ['--use-gl=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--js-flags=--expose-gc', '--enable-precise-memory-info', '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required'];
 
@@ -251,7 +251,7 @@ async function demoPart(browser, srv) {
     const r = await run(() => {
       const d = window.__demo, G = d.G, out = { look: {}, cut: {}, swing: {} };
       const go = (w) => { d.reset(w, 'open', 'ar'); d.clock = 100; d.run(0.6); return d.probe(); };
-      for (const w of ['pulse', 'scatter', 'buzz']) {
+      for (const w of ['pulse', 'scatter', 'buzz', 'edge']) {
         const rest = go(w); d.bus.emit('inspect', { mine: true }); let far = 0, on = 0;
         for (let i = 0; i < 200; i++) { d.tick(1 / 60); const p = d.probe(); if (p.move.kind === 'inspect') { on = i / 60; out.look[w] = { style: p.move.style }; } far = Math.max(far, Math.hypot(p.muzzle[0] - rest.muzzle[0], p.muzzle[1] - rest.muzzle[1])); }
         const end = d.probe(); out.look[w] = { ...out.look[w], secs: +on.toFixed(2), far: +far.toFixed(2), back: Math.abs(end.muzzle[1] - rest.muzzle[1]) < 0.05 };                    // the breath alone moves it a little
@@ -342,7 +342,7 @@ async function demoPart(browser, srv) {
       // soak: a long match of turns, shots, reloads and swaps; time per update and what it leaves behind
       d.reset('pulse', 'open', 'ar'); d.run(0.5);
       if (window.gc) window.gc();
-      const heap0 = performance.memory ? performance.memory.usedJSHeapSize : 0, t0 = performance.now(), ids = d.C.GUN_IDS;
+      const heap0 = performance.memory ? performance.memory.usedJSHeapSize : 0, t0 = performance.now(), ids = ['pulse', 'scatter', 'longshot', 'volt'];   // about what a match has in hand; the rest are freed in the menus
       let bad = 0, seed = 7; const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
       const rig = R.viewScene.getObjectByName('vm-rig');
       for (let f = 0; f < 6000; f++) {
@@ -384,6 +384,8 @@ async function gamePart(browser, srv) {
   await page.evaluate(() => window.__pt.mods.Flow.practice({ mode: 'ffa', world: 'sim', botCount: 1, botLevel: 1, mins: 5 }));
   await page.waitForFunction(() => window.__pt.G.phase === 'play', null, { timeout: 40000 });
   await sleep(1200);
+  // the shaders of the first seconds are the business of app.cjs (warm): here the picture must run, or a whole reload falls between two frames
+  await page.evaluate(() => new Promise((res) => { let last = performance.now(), good = 0; const end = last + 25000, f = (t) => { good = t - last < 200 ? good + 1 : 0; last = t; if (good > 12 || t > end) res(); else window.requestAnimationFrame(f); }; window.requestAnimationFrame(f); }));
   const watch = (how) => page.evaluate((how) => new Promise((resolve) => {
     const pt = window.__pt, G = pt.G, s = G.self, V = pt.mods.Viewmodel, out = { how, started: false, dur: 0, worst: 0, outAt: -1, inAt: -1, hand: 0 };
     const mag = pt.C.gunAt(s.weapon, 1).mag;

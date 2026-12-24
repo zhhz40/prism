@@ -1018,7 +1018,7 @@ const S = {
   pend: [], spare: [],                        // sounds waiting for their moment: {at, id, o}, and used records
   keys: new Map(),                            // rate-limit and group names per player, made once
   sight: 0, sightOf: '', lookEnd: 0, soakTo: null, soak: 0, soakAt: -9,
-  packAsked: false, sfxAsked: false, sfx: null, decoders: null, packSeen: {}, decodeQ: [], decoding: false,
+  packAsked: false, sfxAsked: false, tailAt: -9, sfx: null, decoders: null, packSeen: {}, decodeQ: [], decoding: false,
   trk: new Map(), turrets: new Map(),         // per-player stride / shield memory; last known turret positions
   stride: 0, foot: 1, beatAt: 0, shield: 0, shieldHit: -9, hp: 100, healing: false,
   ring: null, ringUntil: 0, ringFor: 2.8,
@@ -1310,7 +1310,7 @@ function steps(plan, o) {
 function aftermath(id, x, z) {
   const E = live(), g = GUNS[id], tail = g && 'tail_' + g.cls; if (!E || !g) return;
   const mine = x == null;
-  if (g.air && E.place !== 'room' && ready(E, tail)) { const o = opt(g.air * (E.place === 'field' ? 1.25 : 1) * (mine ? 1 : 0.7), 0.96 + S.rnd() * 0.08, x, z); o.grp = mine ? 'tail' : 'tail@'; o.poly = mine ? 2 : 1; o.key = mine ? 'tail' : 'tail@'; emit(tail, o); }
+  if (g.air && E.place !== 'room' && ready(E, tail)) { const o = opt(g.air * (E.place === 'field' ? 1.25 : 1) * (mine ? (S.now - S.tailAt < 0.2 ? 0.55 : 1) : 0.7), 0.96 + S.rnd() * 0.08, x, z); o.grp = mine ? 'tail' : 'tail@'; o.poly = mine ? 2 : 1; o.key = mine ? 'tail' : 'tail@'; emit(tail, o); if (mine) S.tailAt = S.now; }   // under full auto it steps back
   if (!mine) return;
   const shed = shedId(id, ground(G.world, E.place)); if (!shed || !ready(E, shed)) return;
   const o = opt((g.air ? 0.8 : 1) * (0.75 + S.rnd() * 0.35), (g.cls === 'heavy' ? 0.82 : g.cls === 'mid' ? 0.94 : 1.1) + S.rnd() * 0.12); o.pan = 0.3 + S.rnd() * 0.35; o.key = 'case'; o.grp = 'case';
@@ -1684,7 +1684,8 @@ export const Sound = {
     for (const type of ['pointerup', 'touchend', 'click']) window.addEventListener(type, Sound.unlock, { passive: true, capture: true });
     document.addEventListener('visibilitychange', onVisibility);
     for (const type of ['pagehide', 'pageshow', 'focus']) window.addEventListener(type, onVisibility);
-    setTimeout(() => { if (ctor()) loadSfx(); }, 1200);      // after the first picture, before the first tap
+    const soon = () => setTimeout(() => { if (ctor()) loadSfx(); }, 800);        // once the page stands, and usually before the first tap
+    if (document.readyState === 'complete') soon(); else window.addEventListener('load', soon, { once: true });
     try { navigator.audioSession.addEventListener('statechange', () => { S.nudgeAt = 0; }); } catch (e) { /* not an iPhone */ }
   },
   /** Create or resume the audio context. Must run inside a user gesture; safe to call on every one. */

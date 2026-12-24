@@ -33,7 +33,25 @@ def patch(cx,cy,n,flower):
         a=random.random()*6.283; q=.47*random.random()**.62*(0.84+.09*math.sin(a*3+cx*2)+.07*math.sin(a*7+cy+cx)); x=cx+math.cos(a)*q; y=cy+math.sin(a)*q; z=.25*(1-(q/.5)**2)*random.random()+.02
         isf=random.random()<flower and math.sin(x*11)+math.cos(y*13+1)>-.35
         o=bpy.data.objects.new('l',random.choice(FM if isf else LM)); o.location=(x,y,z+(.06 if isf else 0)); o.rotation_euler=(random.uniform(-.8,.9),random.uniform(-.7,.7),random.uniform(-2.2,2.2)+math.pi); o.scale=(random.uniform(.7,1.25),)*3; bpy.context.collection.objects.link(o)
-patch(2.5,-.5,2600,0); patch(3.5,-.5,3000,.55)
+def vine(cx,cy,flower,seed):                                                     # a climber hanging over a wall: a thick ragged band and strands of different length, clear gaps between them
+    r=random.Random(seed); at=[]
+    for i in range(1500):
+        x=r.uniform(-.47,.47); lim=.27+.09*math.sin(x*9+seed)+.05*math.sin(x*23+seed*2); y=.47-.05*r.random()-(lim*r.random()**1.25)+.02*math.sin(x*14); at.append((x,y,.16*r.random()))
+    for k in range(13):
+        x=-.43+.86*(k+r.uniform(-.25,.25))/12; L=r.uniform(.34,.93); ph=r.random()*6; y=.42; pts=[]
+        while y>.44-L: pts.append((x+.028*math.sin(y*9+ph)+.012*math.sin(y*27+ph),y)); y-=.0085
+        for (a,b),(c,d) in zip(pts[::5],pts[5::5]): cube(cx+min(a,c)-.0025,cy+d,.03,cx+max(a,c)+.0025,cy+b,.035,st,0)
+        for j,(a,b) in enumerate(pts):
+            k_=1-.55*(.42-b)/L
+            for q in range(2): at.append((a+r.uniform(-.045,.045)*k_,b+r.uniform(-.01,.01),.03+.10*r.random()))
+    spots=[r.choice(at) for _ in range(34)] if flower else []
+    for x,y,z in at:
+        o=bpy.data.objects.new('l',r.choice(LM)); o.location=(cx+max(-.485,min(.485,x)),cy+max(-.485,min(.475,y)),z); o.rotation_euler=(r.uniform(-.8,.9),r.uniform(-.7,.7),r.uniform(-1.1,1.1)+math.pi); o.scale=(r.uniform(.55,1.1),)*3; bpy.context.collection.objects.link(o)
+    for x,y,z in spots:
+        R_=r.uniform(.03,.075)
+        for _ in range(int(9+R_*420)):
+            a=r.random()*6.283; q=R_*r.random()**.6; o=bpy.data.objects.new('f',FM[0]); o.location=(cx+max(-.485,min(.485,x+q*math.cos(a))),cy+max(-.485,min(.475,y+q*math.sin(a)*1.3)),.17+.05*r.random()); o.rotation_euler=(r.uniform(-.9,.9),r.uniform(-.9,.9),r.random()*6.283); o.scale=(r.uniform(.6,1.05),)*3; bpy.context.collection.objects.link(o)
+vine(2.5,-.5,False,3); vine(3.5,-.5,True,8)
 # weeds: blades and small leaves from the bottom edge
 gm=leafmat('grass',(.17,.18,.05),(.30,.26,.11)); GM=leafmesh(gm,.26,.006,'g')
 for i in range(420):

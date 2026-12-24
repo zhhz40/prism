@@ -26,7 +26,7 @@
 .sc-hint:empty, .sc-err:empty { display: none; }
 .sc-err { font: 600 15px/1.25 var(--ui); color: var(--bad); }
 .sc-h { font: 680 var(--t4)/1 var(--ui); color: var(--ink); }
-.sc-hazard { height: 2px; width: 40px; background: var(--warn); }      /* a warning: one short line, no stripes */
+.sc-hazard { height: 2px; width: 40px; background: var(--line-2); }
 .sc-ic { flex: none; width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: square; stroke-linejoin: miter; }
 .sc-row { display: flex; gap: 8px; }
 .sc-row > * { flex: 1 1 0; min-width: 0; }
@@ -126,16 +126,15 @@
   grid-template-areas: "head side" "actions ." "actions nav";
   padding: max(22px, var(--sa-t)) max(28px, var(--sa-r)) max(22px, var(--sa-b)) max(28px, var(--sa-l));
 }
-/* the stage: a box of the still's shape that always covers the screen, held at the bottom right, so the blaster stays on its shadow */
+/* the stage: a box of the still's shape that always covers the screen, held at the bottom right, so the weapon stays on its table */
 .st-stage { position: absolute; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; }
 .st-box { position: absolute; right: 0; bottom: 0; --w: max(calc(var(--vw) * 100), calc(var(--vh) * 220)); width: var(--w); height: calc(var(--w) / 2.2); }
 .st-still, .st-still img { position: absolute; inset: 0; width: 100%; height: 100%; }
 .st-still { opacity: 0; transition: opacity var(--m3) linear; }
 .st-still.is-in { opacity: 1; }
-.st-gun { position: absolute; left: 33%; top: 30%; width: 53%; height: 44.5%; opacity: 0; }      /* BOX in ui/stage.js */
+.st-gun { position: absolute; left: 33%; top: 30%; width: 57%; height: 46%; opacity: 0; }      /* BOX in ui/stage.js */
 .st-gun.is-in { opacity: 1; animation: st-gun var(--m3) var(--ease) both; }
-.st-gun::before { content: ""; position: absolute; left: 6%; right: 6%; bottom: -5%; height: 9%; background: radial-gradient(closest-side, rgba(0, 0, 0, .5), transparent); }      /* it meets the bench */
-.st-gun canvas, .st-gun img { position: relative; display: block; width: 100%; height: 100%; object-fit: contain; object-position: 50% 100%; }
+.st-gun canvas { position: relative; display: block; width: 100%; height: 100%; object-fit: contain; object-position: 50% 100%; }
 @keyframes st-gun { from { opacity: 0; transform: translateX(18px); } to { opacity: 1; transform: none; } }
 .sc-scrim { position: absolute; inset: 0; pointer-events: none; background: linear-gradient(90deg, rgba(8, 10, 12, .9) 0%, rgba(8, 10, 12, .74) 24%, rgba(8, 10, 12, .16) 46%, rgba(8, 10, 12, 0) 58%), linear-gradient(180deg, rgba(8, 10, 12, .6) 0%, rgba(8, 10, 12, 0) 30%, rgba(8, 10, 12, 0) 66%, rgba(8, 10, 12, .5) 100%); }
 .st-plate { position: absolute; left: calc(max(28px, var(--sa-l)) + clamp(248px, calc(var(--vw) * 31), 400px) + 32px); bottom: max(26px, calc(var(--sa-b) + 4px)); width: max-content; min-width: 108px; }
@@ -183,7 +182,7 @@
 .sc-daily-c { grid-column: 2; grid-row: 1 / span 2; }
 .sc-daily-c .sh-cash-n { font-size: 15px; }
 .sc-daily:active { transform: scale(.98); }
-.sc-daily[aria-disabled="true"] { background: none; border-color: var(--line); cursor: default; }
+.sc-daily[aria-disabled="true"] { border-color: var(--line); cursor: default; }
 .sc-daily[aria-disabled="true"] b, .sc-daily[aria-disabled="true"] small { color: var(--dim); }
 .sc-daily[aria-disabled="true"]:active { transform: none; }
 .sc-dot { flex: none; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
@@ -215,8 +214,9 @@
 .compact.narrow .sc-home-nav { gap: 6px; }
 .compact.narrow .sc-home-nav .sc-btn { padding: 0 13px; }
 .compact.narrow .st-gun { left: calc(100% - var(--vw) * 58.5); width: calc(var(--vw) * 56); top: 36%; height: 38.5%; }
-.compact.narrow .st-plate { left: calc(max(18px, var(--sa-l)) + 234px + 14px); min-width: 0; width: calc(var(--vw) * 100 - 234px - 32px - max(18px, var(--sa-l)) - max(18px, var(--sa-r)) - 236px); }
-.compact.narrow .st-plate b { font-size: 17px; overflow: hidden; text-overflow: ellipsis; }
+.compact.narrow .st-plate { left: calc(max(18px, var(--sa-l)) + 234px + 14px); min-width: 0; width: calc(var(--vw) * 100 - 234px - 32px - max(18px, var(--sa-l)) - max(18px, var(--sa-r)) - 252px); }
+.compact.narrow .st-plate b { font-size: 16px; white-space: normal; text-wrap: balance; margin-bottom: 6px; }
+.compact.narrow .st-plate span { display: none; }
 
 /* held upright: the blaster in the middle, who I am under the title, the choices at the thumb */
 .sc-stack .sc-home {
@@ -264,23 +264,26 @@
 
 /* practice */
 .sc-m-safety .sc-note { margin-top: 12px; }
+.sc-m-safety .sc-modal-foot { justify-content: flex-end; }
 .sc-m-practice .sc-modal-body { display: grid; grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr); gap: 14px 20px; align-items: start; }
 .sc-pr-modes, .sc-pr-opts { display: grid; gap: 12px; min-width: 0; }
 .sc-pr-modeline { display: none; }
 .sc-note { padding: 9px 12px; font: 500 15px/1.3 var(--ui); color: var(--ink); background: rgba(222, 230, 236, .07); border-left: 3px solid var(--ink); }
-.compact .sc-m-practice .sc-modal-body { gap: 10px 16px; }
-.compact .sc-pr-modes, .compact .sc-pr-opts { gap: 9px; }
-.compact .sc-cards { gap: 6px; }
-.compact .sc-cards .sc-seg-b { min-height: 0; padding: 8px 10px 7px; gap: 4px; }
-.compact .sc-cards .sc-seg-l { font-size: 19px; }
-.compact .sc-cards small { display: none; }
-.compact .sc-cards em { font-size: 12px; }
-.compact .sc-pr-modeline { display: block; }
+.sc-squat .sc-m-practice .sc-modal-body { gap: 10px 16px; }
+.sc-squat .sc-pr-modes, .sc-squat .sc-pr-opts { gap: 9px; }
+.sc-squat .sc-cards { gap: 6px; }
+.sc-squat .sc-cards .sc-seg-b { min-height: 0; padding: 8px 10px 7px; gap: 4px; }
+.sc-squat .sc-cards .sc-seg-l { font-size: 19px; }
+.sc-squat .sc-cards small { display: none; }
+.sc-squat .sc-cards em { font-size: 12px; }
+.sc-squat .sc-pr-modeline { display: block; }
 .sc-stack .sc-m-practice .sc-modal-body { grid-template-columns: minmax(0, 1fr); }
 
 /* settings and how to play flow into two columns when there is room */
-.sc-m-settings .sc-modal-body, .sc-m-howto .sc-modal-body { column-count: 2; column-gap: 30px; column-rule: 1px solid var(--line); }
-.sc-stack .sc-m-settings .sc-modal-body, .sc-stack .sc-m-howto .sc-modal-body { column-count: 1; }
+.sc-m-settings .sc-modal-body, .sc-m-howto .sc-modal-body { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px 32px; align-items: start; align-content: start; }
+.sc-m-settings .sc-group, .sc-m-howto .sc-group { margin: 0; }
+.sc-m-howto .sc-group > .sc-h, .sc-m-settings .sc-group > .sc-h { padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+.sc-stack .sc-m-settings .sc-modal-body, .sc-stack .sc-m-howto .sc-modal-body { grid-template-columns: minmax(0, 1fr); }
 .sc-m-settings .sc-slider { padding-top: 4px; }
 .sc-p { font: 500 16px/1.35 var(--ui); }
 .sc-list { list-style: none; display: grid; gap: 6px; }
@@ -300,18 +303,21 @@
 .sc-diagram { position: relative; width: 320px; max-width: 100%; height: 150px; margin: 2px 0 6px; background: var(--well); border: 2px solid var(--ink); border-radius: 12px; }
 .sc-dz { position: absolute; display: grid; place-items: center; text-align: center; font: 600 12px/1.1 var(--ui); color: var(--ink); }
 .sc-dz-move { left: 6%; bottom: 16px; width: 58px; height: 58px; border: 2px solid var(--ink); border-radius: 50%; }
-.sc-dz-look { left: 30%; right: 42%; top: 14px; height: 40px; border: 1px dashed var(--dim); border-radius: 3px; color: var(--dim); }
+.sc-dz-look { left: 34%; right: 34%; top: 40px; height: 34px; color: var(--dim); }
+.sc-dz-look::before { content: ""; width: 7px; height: 7px; margin-bottom: 5px; border-radius: 50%; background: var(--ink); box-shadow: 0 0 0 1.5px rgba(0, 0, 0, .6); }
 .sc-dz-fire { right: 6%; bottom: 16px; width: 62px; height: 62px; border-radius: 50%; background: var(--ink); color: var(--night); font-weight: 700; }
-.sc-dz-aim, .sc-dz-reload, .sc-dz-swap, .sc-dz-nade { width: 48px; height: 30px; border: 1px solid var(--ink); border-radius: 3px; font-size: 9.5px; }
-.sc-dz-aim { right: calc(6% + 70px); bottom: 18px; }
-.sc-dz-reload { right: calc(6% + 64px); bottom: 58px; }
-.sc-dz-swap { right: calc(6% + 8px); bottom: 90px; }
-.sc-dz-nade { right: calc(6% + 64px); bottom: 94px; border-radius: 15px; font-size: 8.5px; }
+.sc-dz-reload, .sc-dz-nade { width: 50px; height: 50px; border: 1px solid var(--ink); border-radius: 50%; font-size: 11.5px; }
+.sc-dz-reload { right: calc(6% + 72px); bottom: 22px; }
+.sc-dz-nade { left: calc(6% + 4px); bottom: 82px; }
 .sc-diagram.sc-lefty { transform: scaleX(-1); }
 .sc-diagram.sc-lefty .sc-dz b { transform: scaleX(-1); }
 
 /* ---------------------------------------------------------------- lobby and end share the frame: body that scrolls + action bar */
 .sc-lobby, .sc-end { display: flex; flex-direction: column; pointer-events: auto; background: rgba(7, 9, 11, .5); }
+/* the lobby stands in the same place as the home screen, far enough back to read a code against it in the sun */
+.sc-lobby { background: linear-gradient(rgba(9, 11, 13, .74), rgba(9, 11, 13, .86)), #14171a var(--still, none) 60% 30% / cover no-repeat; }
+.sc-lobby .sc-plate, .sc-end .sc-plate, .sc-end .sc-xp { background: rgba(15, 18, 21, .9); }
+.sc-end-awards { text-shadow: 0 1px 2px rgba(0, 0, 0, .7); }
 .sc-lb-body, .sc-end-body {
   flex: 1 1 auto; min-height: 0; overflow: hidden auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain;
   padding: max(12px, var(--sa-t)) max(14px, var(--sa-r)) 12px max(14px, var(--sa-l));
@@ -329,6 +335,7 @@
 .sc-lb-body { display: grid; gap: 10px; align-items: start; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-areas: "a b" "c b"; grid-template-rows: auto 1fr; }
 .sc-lb-col { display: grid; gap: 10px; min-width: 0; }
 .sc-lb-a { grid-area: a; } .sc-lb-b { grid-area: b; position: sticky; top: 0; } .sc-lb-c { grid-area: c; }
+.sc-lb-ar.is-done { order: 1; }
 .sc-lb-col > .sc-plate { padding: 10px 12px 12px; display: grid; gap: 10px; min-width: 0; }
 .sc-wide .sc-lb-body { grid-template-columns: minmax(0, 290px) minmax(0, 1fr) minmax(0, 350px); grid-template-areas: "a b c"; grid-template-rows: auto; }
 .sc-stack .sc-lb-body { grid-template-columns: minmax(0, 1fr); grid-template-areas: "a" "b" "c"; grid-template-rows: none; }
@@ -422,6 +429,8 @@ button.sc-prow:active { background: rgba(222, 230, 236, .2); }
 .compact .sc-lb-setupbody { gap: 8px; }
 .compact .sc-lb-setupbody .sc-field { display: grid; grid-template-columns: 84px minmax(0, 1fr); align-items: center; gap: 4px 8px; }
 .compact .sc-lb-setupbody .sc-field > .sc-hint { grid-column: 2; }
+.compact.narrow .sc-lb-setupbody .sc-field { grid-template-columns: minmax(0, 1fr); }
+.compact.narrow .sc-lb-setupbody .sc-field > .sc-hint { grid-column: 1; }
 .compact .sc-lobby .sc-rows .sc-seg-b { padding: 6px 10px; }
 .compact .sc-prow { min-height: 40px; }
 .sc-stack .sc-lb-foot { flex-wrap: wrap; gap: 8px; }
@@ -433,7 +442,7 @@ button.sc-prow:active { background: rgba(222, 230, 236, .2); }
 .sc-end-body { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 12px 20px; align-items: start; }
 .sc-end-sum { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; padding-top: 4px; }
 .sc-end-head { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; }
-.sc-end-title { font: 720 clamp(38px, min(calc(var(--vh) * 12.6), calc(var(--vw) * 6)), 84px)/.95 var(--title); letter-spacing: -.012em; text-transform: uppercase; white-space: nowrap;  animation: sc-stamp .26s var(--ease) both; }
+.sc-end-title { font: 720 clamp(38px, min(calc(var(--vh) * 12.6), calc(var(--vw) * 6)), 84px)/.95 var(--title); letter-spacing: -.012em; white-space: nowrap;  animation: sc-stamp .26s var(--ease) both; }
 .sc-end-why { font: 500 17px/1.3 var(--ui);  }
 .sc-end-awards { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: -6px; font: 600 15px/1 var(--ui); }
 .sc-end-awards .sc-award { margin-left: 0; padding: 4px 7px; font-size: 13px; background: none; border-color: var(--line-2); color: var(--ink); }
@@ -561,8 +570,16 @@ button.sc-prow:active { background: rgba(222, 230, 236, .2); }
 .sc-squat .sc-cash-extra, .sc-squat .sc-cash-have { padding-top: 5px; }
 /* ...and the wallet climbs while the reward counts (SPEC 13.15), so it has to be in view then: it stands right under
    the "Cash earned" headline, not under a breakdown that a long reward pushes below the action bar */
-.sc-squat .sc-cash > .sc-xp-top { order: -2; }
-.sc-squat .sc-cash > .sc-cash-have { order: -1; padding-top: 0; border-top: 0; }
+.sc-squat .sc-cash { grid-template-columns: auto minmax(0, 1fr) auto; align-items: end; column-gap: 10px; }      /* earned, what I have now and the sum share one row */
+.sc-squat .sc-cash > * { grid-column: 1 / -1; }
+.sc-squat .sc-cash > .sc-xp-top { display: contents; }
+.sc-squat .sc-cash > .sc-xp-top > * { grid-row: 1; }
+.sc-squat .sc-unlock { display: flex; align-items: baseline; gap: 6px; padding: 5px 8px; }
+.sc-squat .sc-unlock b { font-size: 14.5px; }
+.sc-squat .sc-cash > .sc-cash-have { grid-row: 1; grid-column: 2; justify-content: flex-end; gap: 7px; padding: 0; border-top: 0; }
+.sc-squat .sc-cash-have .sh-cash-n { min-width: 5ch; font-size: 15px; }
+.sc-squat .sc-cash-have .sc-label { white-space: nowrap; }
+.narrow .sc-squat .sc-cash-have .sc-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 /* the reason sits beside the title while there is room for it, and drops under a long title */
 .sc-squat .sc-end-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
 .sc-squat .sc-end-head > .sc-label { display: none; }
@@ -600,6 +617,7 @@ button.sc-prow:active { background: rgba(222, 230, 236, .2); }
 .sc-chance-box .sc-btn { min-height: 48px; }
 .sc-chance-box .sc-btn[hidden] { display: none; }
 .sc-chance-cost { margin-left: auto; }
+.sc-chance-cost .sh-cash-n { color: inherit; }
 .sc-chance-cost .sh-coin { stroke: currentColor; }
 /* too little cash: the button is off, but what it would do still has to be read (the stock label is dark on dark) */
 .sc-chance-box .sc-primary:disabled { color: #c4a48d; }
@@ -639,8 +657,18 @@ button.sc-prow:active { background: rgba(222, 230, 236, .2); }
 .sc-toasts { position: absolute; left: 0; right: 0; top: max(10px, var(--sa-t)); display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 0 max(12px, var(--sa-r)) 0 max(12px, var(--sa-l)); pointer-events: none; }
 /* home held upright: the window between the profile and the buttons */
 .sc-toasts.sc-stack { top: 44%; }
-/* lobby and results: just above the action bar (its height comes from the module as --foot) */
-#stage[data-phase="lobby"] .sc-toasts, #stage[data-phase="end"] .sc-toasts { top: auto; bottom: calc(var(--foot, 64px) + 10px); }
+/* home: under the line that says who I am, over the empty sky of the still */
+#stage[data-phase="home"] .sc-toasts:not(.sc-stack) { top: calc(max(16px, var(--sa-t)) + 56px); align-items: flex-end; padding-right: max(24px, var(--sa-r)); }
+#stage.compact.narrow[data-phase="home"] .sc-toasts:not(.sc-stack) { top: calc(max(10px, var(--sa-t)) + 98px); padding-left: calc(max(18px, var(--sa-l)) + 246px); padding-right: max(18px, var(--sa-r)); }
+/* a sheet is open: along its lower edge, where no number, button or tab is being read */
+#stage:not([data-phase="play"]):not([data-phase="countdown"]):has(.sc-modal) .sc-toasts:not(.sc-stack) { top: auto; bottom: max(12px, var(--sa-b)); height: auto; align-items: center; padding: 0 12px; }
+/* lobby and results: inside the action bar (its height comes from the module as --foot), between Leave and the big button, one at a
+   time: nothing of the players or of the rules is covered */
+#stage[data-phase="lobby"] .sc-toasts:not(.sc-stack), #stage[data-phase="end"]:not([data-moment]) .sc-toasts:not(.sc-stack) { top: auto; bottom: 0; height: calc(var(--foot, 64px) - 1px); padding-bottom: max(0px, var(--sa-b)); justify-content: center; align-items: flex-end; padding-right: var(--foot-r, 226px); }
+#stage[data-phase="lobby"] .sc-toasts:not(.sc-stack) .sc-toast:not(:last-child), #stage[data-phase="end"]:not([data-moment]) .sc-toasts:not(.sc-stack) .sc-toast:not(:last-child) { display: none; }
+#stage[data-phase="lobby"] .sc-toasts:not(.sc-stack) .sc-toast, #stage[data-phase="end"]:not([data-moment]) .sc-toasts:not(.sc-stack) .sc-toast { max-width: min(100%, 400px); font-size: 14.5px; line-height: 1.2; padding: 7px 12px 7px 8px; border-color: var(--line-2); }
+#stage:is([data-phase="lobby"], [data-phase="end"]):has(.sc-toasts:not(.sc-stack) .sc-toast) .sc-lb-foot > :is(.sc-hint, .sc-why) { opacity: 0; }      /* one line at a time */
+#stage[data-phase="lobby"] .sc-toasts.sc-stack, #stage[data-phase="end"] .sc-toasts.sc-stack { top: auto; bottom: calc(var(--foot, 64px) + 10px); }
 /* in a match they sit under the radar on the move-thumb side, clear of the crosshair, the score and the kill feed; they
    stay there through the win or lose moment (Flow marks the stage with data-moment while the results wait) */
 #stage[data-phase="countdown"] .sc-toasts, #stage[data-phase="play"] .sc-toasts, #stage[data-moment="end"] .sc-toasts {
@@ -665,6 +693,7 @@ button.sc-prow:active { background: rgba(222, 230, 236, .2); }
 .sc-still .sc-starting-t { animation: none; }
 .sc-aimask { position: absolute; left: 50%; top: 22%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 6px; pointer-events: none; font-family: var(--ui); }
 .sc-aimask[hidden] { display: none; }
+#stage[data-phase="countdown"] .sc-aimask { top: auto; bottom: max(18px, var(--sa-b)); }      /* the card of the mode and the numbers have the middle */
 /* a boss wave on the simple play screen: the HUD drops its announcer line under the boss bar (hud.css: --drop, the
    line then ends at --pt + 81 * --f), and the offer starts under that line instead of lying on it */
 #hud.simple.boss ~ #toasts .sc-aimask { top: max(22%, calc(max(8px, var(--sa-t)) + 86 * clamp(1px, calc(var(--vh) * .2564), 1.22px))); }
@@ -683,7 +712,7 @@ button.sc-prow:active { background: rgba(222, 230, 236, .2); }
 .cr-r { min-width: 0; min-height: 0; overflow: hidden auto; padding: 10px 14px 12px 0; display: grid; align-content: start; gap: 6px; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
 .cr-view { display: block; flex: 1 1 0; min-height: 0; width: 100%; border: 1px solid var(--line); border-radius: var(--r); }
 .cr-presets { flex: none; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 5px; }
-.cr-preset { display: grid; place-items: center; height: 44px; background: #4b534c; border: 1px solid var(--line); border-radius: var(--r); }
+.cr-preset { display: grid; place-items: center; height: 44px; background: #3a4046; border: 1px solid var(--line); border-radius: var(--r); }
 .cr-preset[aria-pressed="true"] { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }
 .cr-ic { display: block; pointer-events: none; }
 .cr-share { flex: none; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 6px; }
@@ -694,8 +723,8 @@ button.sc-prow:active { background: rgba(222, 230, 236, .2); }
 .cr-row { display: grid; gap: 5px; }
 .cr-k { font: 600 15px/1 var(--ui); }
 .cr-styles .sc-seg-b, .cr-colors .sc-seg-b { min-height: 44px; padding: 0; }
-.cr-styles .sc-seg-b { background: #4b534c; }
-.cr-styles .sc-seg-b[aria-checked="true"] { background: #1a201b; box-shadow: inset 0 0 0 2px var(--ink); }
+.cr-styles .sc-seg-b { background: #3a4046; }
+.cr-styles .sc-seg-b[aria-checked="true"] { background: #14181c; box-shadow: inset 0 0 0 2px var(--ink); }
 .cr-styles .sc-seg-l, .cr-colors .sc-seg-l { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 .cr-colors .sc-seg-b[aria-checked="true"] { background: rgba(222, 230, 236, .16); }
 .cr-sw { display: block; width: 24px; height: 24px; border-radius: 50%; border: 1px solid rgba(222, 230, 236, .55); }

@@ -20,7 +20,7 @@ const load = (r) => import(pathToFileURL(path.join(GAME, r)).href);
   await page.goto(srv.url + '/dist/index.html?test=1' + (process.env.Q || ''));
   await page.waitForFunction(() => window.__pt && window.__pt.ready, null, { timeout: 40000 });
   const snap = async (n) => { const f = path.join(OUT, `${n}-${W}x${H}.png`); await page.screenshot({ path: f }); console.log(f); };
-  const tap = async (s) => { await page.click(s, { timeout: 8000 }); await sleep(400); };
+  const tap = async (s) => { await page.click(s, { timeout: 30000 }); await sleep(400); };
   const ev = (f, a) => page.evaluate(f, a);
   const home = async () => { await ev(() => { const F = window.__pt.mods.Flow; if (window.__pt.G.phase !== 'home') (F.leave || F.quit).call(F); }); await sleep(600); };
   await sleep(1500);

@@ -27,6 +27,7 @@ const ctx = { G, bus, View, Store, C, Arena, U, Flow: null, dom, mods, query, R:
 View.init(dom.stage);
 const errors = [];
 let R = null;
+const want = Trooper.want; if (query.get('robots')) Trooper.want = () => {};        // ?robots=1: only the stand-ins, until window.__demo.want()
 try { R = ctx.R = Engine.init(ctx); Arena3D.init(ctx, R); Actors.init(ctx, R); } catch (err) { errors.push(String(err && err.stack || err)); console.error(err); }
 
 // the camera picture: the page's own #cam element, as in the game
@@ -127,7 +128,7 @@ const STEPS = {
   walk() { const s = Math.sin(yaw0 * U.DEG), c = Math.cos(yaw0 * U.DEG); begin('ffa', look(4.5)); [[-90, 1.6], [180, 1.6], [90, 3], [0, 4.6]].forEach(([dir, sp], i) => { const d = (yaw0 + dir) * U.DEG, vx = Math.sin(d) * sp, vz = -Math.cos(d) * sp, g = at(4.6, (i - 1.5) * 15); add({ name: 'W' + i, bot: 2, yaw: dir === 180 || dir === 0 ? face(-12) : face(dir > 0 ? -80 : 15), vx, vz, x: g.x - vx * 1.5, z: g.z - vz * 1.5 }); }); run(1.5); },
   cycle() { begin('ffa', look(4.6)); for (let i = 0; i < 5; i++) { const g = at(4.8, (i - 2) * 13), d = (yaw0 + 90) * U.DEG, sp = 1.7, vx = Math.sin(d) * sp, vz = -Math.cos(d) * sp; add({ name: 'C' + i, bot: 2, yaw: yaw0 + 90, vx, vz, x: g.x - vx * 1.5, z: g.z - vz * 1.5 }); } run(0.2); Actors.debug().list.forEach((a, i) => { a.phase = i / 5; }); run(1.3); },
   fire() { const p = one(4, { yaw: face(-12) }); run(1.5, [{ t: 0.8, fn: () => emit.shot(p) }, { t: 1.35, fn: () => emit.shot(p) }, { t: 1.465, fn: () => emit.shot(p) }]); },
-  downs(way) { begin('ffa', look(5, 0.8)); const T0 = [0.18, 0.4, 0.65, 0.95, 1.5]; const ps = T0.map((t, i) => add(Object.assign({ name: 'T' + t, bot: 2, yaw: face(-30) }, at(5, (i - 2) * 14)))); run(2.6, ps.map((p, i) => ({ t: 2.6 - T0[i], fn: () => { emit.down(p, way === 2); const a = Actors.debug().byId.get(p.id); if (way < 2) a.downWay = way; } }))); },
+  downs(way) { begin('ffa', look(5, 0.8)); const T0 = [0.18, 0.4, 0.65, 0.95, 1.5]; const ps = T0.map((t, i) => add(Object.assign({ name: 'T' + t, bot: 2, yaw: face(-30) }, at(5, (i - 2) * 14)))); run(2.6, ps.map((p, i) => ({ t: 2.6 - T0[i], fn: () => { emit.down(p, way === 2); const a = Actors.debug().byId.get(p.id); if (way !== 2) a.downWay = way; } }))); },
   down0() { STEPS.downs(0); }, down1() { STEPS.downs(1); }, down2() { STEPS.downs(2); },
   lie(yaw) { begin('ffa', look(3.2, 0.3)); const ps = [0, 1, 2].map((w) => add(Object.assign({ name: 'way' + w, bot: 2, yaw: face(yaw === undefined ? 90 : yaw) }, at(3.4, (w - 1) * 28)))); run(2.6, ps.map((p, i) => ({ t: 1, fn: () => { emit.down(p, i === 2); Actors.debug().byId.get(p.id).downWay = i; } }))); },
   near(way, yaw, d) { begin('ffa', look(d || 2, 0.2)); const p = add(Object.assign({ name: 'n', bot: 2, yaw: face(yaw) }, at(d || 2, 0))); run(2.6, [{ t: 1, fn: () => { emit.down(p, false); const a = Actors.debug().byId.get(p.id); a.downWay = way; a.seed = 0.7; } }]); },
@@ -154,7 +155,16 @@ const STEPS = {
     run(1.5, [{ t: 1.42, fn: () => emit.shot(a) }]);
   },
   levels() { begin('ffa', look(3.6)); [1, 2, 3].forEach((bot, i) => add(Object.assign({ name: ['Recruit', 'Veteran', 'Elite'][i], bot, yaw: face(-28) }, at(3.6, (i - 1) * 17)))); run(1.4); },
-  guns() { begin('ffa', look(3.6)); C.WEAPON_IDS.slice(0, 4).forEach((w, i) => add(Object.assign({ name: w, bot: 2, w, yaw: face(-62) }, at(3.6, (i - 1.5) * 13)))); run(1.4); },
+  guns() { begin('ffa', look(3.6)); const one = ['pulse', ...['smg', 'shotgun', 'sniper', 'sidearm', 'heavy', 'blade'].map((f) => C.WEAPON_IDS.find((w) => C.WEAPONS[w].fam === f))].filter(Boolean); one.forEach((w, i) => add(Object.assign({ name: w, bot: 2, w, yaw: face(-62) }, at(4.2, (i - (one.length - 1) / 2) * 11)))); run(1.4); },
+  gunsf() { STEPS.guns(); G.players.forEach((p) => { if (!p.isMe) p.yaw = face(-18); }); run(1); },
+  // friends and strangers on the range: people, in their team's colour, with the finish they chose
+  friends() { begin('team', look(4.4)); [[1, 'pulse', 'stock', 150], [1, 'longshot', C.SKINS ? (C.SKINS[3] || C.SKINS[0]).id || C.SKINS[3] : 'stock', -25], [2, 'scatter', 'stock', -10], [2, 'pulse', C.SKINS ? (C.SKINS[5] || C.SKINS[0]).id || C.SKINS[5] : 'stock', 20]].forEach(([team, w, skin, y], i) => add(Object.assign({ name: ['Mara', 'Iven', 'Sol', 'Teo'][i], bot: 0, team, w, skin, yaw: face(y) }, at(4.4, (i - 1.5) * 14)))); run(1.5); },
+  reload() { begin('ffa', look(3.4)); const ps = ['pulse', 'pulse', 'pulse', 'pulse'].map((w, i) => add(Object.assign({ name: 'R' + i, bot: 2, w, yaw: face(-40) }, at(3.6, (i - 1.5) * 15)))); run(2.6, ps.map((p, i) => ({ t: 2.6 - [0.3, 0.75, 1.1, 1.5][i], fn: () => bus.emit('reload', { by: p.id, w: p.w, dur: 1.9 }) }))); },
+  start() { begin('ffa', look(4.6)); const s = 0.05; [0.1, 0.25, 0.45].forEach((t, i) => { const g = at(4.8, (i - 1.7) * 15), p = add({ name: 'go ' + t, bot: 2, yaw: yaw0 + 90, x: g.x, z: g.z }); p.t0 = t; }); [0.1, 0.3].forEach((t, i) => { const g = at(4.8, (i + 1.4) * 15), d = (yaw0 + 90) * U.DEG; add({ name: 'stop ' + t, bot: 2, yaw: yaw0 + 90, x: g.x - Math.sin(d) * 3.6 * (1.6 - t), z: g.z + Math.cos(d) * 3.6 * (1.6 - t), vx: Math.sin(d) * 3.6, vz: -Math.cos(d) * 3.6 }).t1 = t; }); const d = (yaw0 + 90) * U.DEG; run(1.6 + s, [...G.players.values()].filter((p) => !p.isMe).map((p) => ({ t: 1.6 - (p.t0 || p.t1), fn: () => { p.vx = p.t0 ? Math.sin(d) * 3.8 : 0; p.vz = p.t0 ? -Math.cos(d) * 3.8 : 0; } }))); },
+  turn() { begin('ffa', look(4.6)); [0.12, 0.25, 0.4, 0.7].forEach((t, i) => { const p = add(Object.assign({ name: 'turn ' + t, bot: 2, yaw: face(60) }, at(4.8, (i - 1.5) * 15))); p.t0 = t; }); run(1.8, [...G.players.values()].filter((p) => !p.isMe).map((p) => ({ t: 1.8 - p.t0, fn: () => { p.yaw = face(-40); } }))); },
+  down3() { STEPS.downs(3); }, down4() { STEPS.downs(4); },
+  bossdown() { begin('horde', 3); C.BOSSES.forEach((b, i) => bossRec(b.id, Object.assign({ yaw: face((i - 2) * 9) }, at(15, (i - 2) * 13)))); const ps = [...G.players.values()].filter((p) => p.boss); run(2.6, ps.map((p) => ({ t: 1.2, fn: () => emit.down(p, false) }))); },
+  boss8() { begin('horde', 5); C.BOSSES.forEach((b, i) => bossRec(b.id, Object.assign({ hp: b.hp, yaw: face(-20) }, at(9.5, (i - 2) * 17)))); run(1.4); },
   team() {
     begin('team', look(5));
     add(Object.assign({ name: 'Brick', bot: 2, team: 1, yaw: face(150) }, at(3.6, -15))); add(Object.assign({ name: 'Viper', bot: 3, team: 2, yaw: face(-10) }, at(5.5, 6)));
@@ -230,7 +240,7 @@ window.__info = () => {
     stats: Actors.stats(),
   };
 };
-window.__demo = { G, R, Engine, Arena3D, Actors, Trooper, ctx, frame, run, add, begin, at, face, emit, C };
+window.__demo = { want, G, R, Engine, Arena3D, Actors, Trooper, ctx, frame, run, add, begin, at, face, emit, C };
 // the androids: wait for their pack so every step shows them (?robots=1 keeps the stand-in)
 (async () => {
   if (!query.get('robots')) {

@@ -8,7 +8,7 @@ import { selfZoom } from '../client/zoom.js';
 import { makeGovernor, ladderFor, gpuClass, LADDER } from './governor.js';
 import { makeWarmer } from './warm.js';
 import { ROOM_ENV } from './roomenv.js';
-import { makeFloor } from './floor.js';
+import { makeFloor, makeSoftShadows } from './floor.js';
 import { makeFinish } from './finish.js';
 import { FILM } from './film.js';
 
@@ -33,7 +33,8 @@ const CAM_TINT = 0.5;                  // how much of the picture's colour cast 
 const CAM_EXPO = 0.4;                  // share of `level` (as an exponent) applied as exposure; the rest goes to the lamps
 const BASES = {
   ar: { exposure: 1, hemi: 0.42, key: 1.25, vHemi: 0.38, vKey: 1.35, env: 0.5, sky: 0xe6ebf2, ground: 0x6b6258, lamp: 0xfff1de },
-  sim: { exposure: 1, hemi: 0.34, key: 1.86, vHemi: 0.34, vKey: 1.86, env: 1, sky: 0xb9cdf0, ground: 0x8a7455, lamp: 0xffeccf },
+  sim: { exposure: 1, hemi: 0.34, key: 1.86, vHemi: 0.34, vKey: 1.86, env: 1, sky: 0xb9cdf0, ground: 0x8a7455, lamp: 0xffeccf,
+    vGround: 0xe6cda2 },                 // the weapon hangs over sunlit stone: facing the sun it is lit from below, not black
 };
 let BASE = BASES.ar;
 /** The light everything over the camera picture is lit with. One object for good: read it, never replace it.
@@ -67,22 +68,51 @@ function lightStep(cur, target, dt) {
   return cur;
 }
 
+// ---------------------------------------------------------------- the side the room's light comes from ----
+// The same sample (Vision.sides: eight column brightnesses) and the compass, put together while the player looks round:
+// twelve slices of 30 degrees of how bright it is out there. A window or lamp stands out; an even room says nothing, and
+// then the light stays where it was. No picture is read for it and nothing leaves the page.
+const SLICES = 12, SIDE_KEEP = 0.45, SIDE_MIN = 5;      // share of an old look kept by a new one; slices that must be known (150 degrees)
+function makeRoom() { return { v: new Float32Array(SLICES), n: new Uint8Array(SLICES) }; }
+/** One look: cols = brightness left to right, yaw = where the camera points (compass degrees), hfov = its width. */
+function roomLook(m, cols, yaw, hfov) {
+  if (!cols || !(yaw === yaw) || !(hfov > 0)) return m;
+  for (let c = 0; c < cols.length; c++) {
+    if (!(cols[c] >= 0)) continue;
+    const at = yaw + ((c + 0.5) / cols.length - 0.5) * hfov, i = Math.floor((((at % 360) + 360) % 360) / 360 * SLICES) % SLICES;
+    m.v[i] = m.n[i] ? m.v[i] + (cols[c] - m.v[i]) * (1 - SIDE_KEEP) : cols[c]; if (m.n[i] < 200) m.n[i]++;
+  }
+  return m;
+}
+/** Where the light comes from -> out = [x, z (unit, towards it), how sure 0..1]. */
+function roomSide(m, out) {
+  let known = 0, mean = 0, x = 0, z = 0, sum = 0; out[0] = out[1] = out[2] = 0;
+  for (let i = 0; i < SLICES; i++) if (m.n[i]) { known++; mean += m.v[i]; }
+  if (known < SIDE_MIN) return out;
+  mean /= known;
+  for (let i = 0; i < SLICES; i++) if (m.n[i] && m.v[i] > mean) { const a = (i + 0.5) / SLICES * 2 * Math.PI, w = m.v[i] - mean; x += Math.sin(a) * w; z -= Math.cos(a) * w; sum += w; }
+  const l = Math.hypot(x, z); if (l < 1e-6 || sum < 1e-6) return out;
+  const one = l / sum, stands = sum / (mean * known);   // all from one side? does it stand out from the rest?
+  out[0] = x / l; out[1] = z / l; out[2] = clamp((one - 0.35) / 0.35, 0, 1) * clamp((stands - 0.12) / 0.15, 0, 1);
+  return out;
+}
+
 // ---------------------------------------------------------------- menu flight ----
 // Closed loop of [camera x, y, z, look x, y, z]. One key every FLIGHT_STEP seconds (uniform Catmull-Rom, so key
 // spacing is pacing): a slow walk round the yard at about eye height, the sunlit side first.
 const FLIGHT_STEP = 7;
 const FLIGHT = [
-  [-14, 1.75, 6, 6, 2.6, -14],
-  [-6, 1.7, 1, 14, 2.4, -14],
-  [4, 1.8, -2.5, 24, 2.6, -20],
-  [13, 2.1, -6, 30, 2.4, -19],
-  [20, 2.6, -8, 32, 3.0, 2],
-  [23.5, 3.0, -2, 26, 3.4, 14],
-  [22, 3.2, 7, 6, 3.6, 16],
-  [14, 3.0, 12, -8, 3.2, 0],
-  [3, 2.6, 13, -18, 3.4, -10],
-  [-9, 2.2, 13, -27, 4.2, -14],
-  [-17, 1.9, 11, -14, 3.0, -20],
+  [-15, 2.0, 7, 6, 2.6, -14],
+  [-6, 2.0, 0.6, 14, 2.4, -14],
+  [3.4, 1.9, -3.4, 24, 2.4, -18],
+  [13, 2.2, -5.6, 30, 2.4, -17],
+  [22, 2.6, -6.5, 32, 3.0, 4],
+  [26, 3.0, -0.5, 24, 3.2, 14],
+  [23.5, 3.1, 6.6, 6, 3.0, 14],
+  [15, 3.0, 7.2, -8, 2.8, 0],
+  [4, 2.7, 7.6, -18, 3.2, -10],
+  [-7.5, 2.4, 8.2, -24, 3.6, -14],
+  [-16, 2.1, 9, -18, 2.8, -16],
 ];
 function spline(a, b, c, d, t) {
   const t2 = t * t, t3 = t2 * t;
@@ -100,9 +130,9 @@ const FLIGHT_SECONDS = FLIGHT.length * FLIGHT_STEP;
 const S = {            // private engine state
   ctx: null, lost: false, world: 'sim', gov: null, last: 0, camStamp: -1,
   flightT: 0, flightFixed: false, trauma: 0, wasAlive: true, downAt: 0, downYaw: 0, downMax: 2.8,
-  matchAt: -9, wasMatch: false, hemi: null, key: null, envRoom: null, envSim: null, roomPic: null, range: null, floor: null, finish: null,
+  matchAt: -9, wasMatch: false, hemi: null, key: null, envRoom: null, envSim: null, roomPic: null, range: null, floor: null, soft: null, finish: null,
   viewSun: 1, shadowMode: '', shadowOff: false, hurry: false, restTo: 0, mobile: false, cls: 'high', ladder: null, warm: null, first: 0, wait: false, scanAt: 0, lostAt: 0, pose: [0, 0, 0, 0, 0, 0],
-  vHemi: null, vKey: null, tints: null, camHave: false, camN: -1, camPin: false, lit: [0, 0, 0, 0], pageZoom: 1,
+  vHemi: null, vKey: null, tints: null, camHave: false, camN: -1, camPin: false, room: null, side: [0, 0, 0], turning: false, lit: [0, 0, 0, 0], pageZoom: 1,
 };
 let R = null, T = null, V3 = null;
 
@@ -323,13 +353,29 @@ function updateCamLight(dt) {
     if (S.camHave || CAM.level !== 1) { S.camHave = false; S.camN = -1; lightFor(NaN, 0, 0, 0, CAM_TO); lightFor(NaN, 0, 0, 0, CAM); }
   } else {
     const t = S.camPin ? null : Vision.tone(S.ctx.dom && S.ctx.dom.cam);
-    if (t && t.n !== S.camN) { S.camN = t.n; lightFor(t.luma, t.r, t.g, t.b, CAM_TO); }
+    if (t && t.n !== S.camN) {
+      const c = Vision.sides(), e = R.camera.matrixWorld.elements;
+      if (c && !(S.ctx.G.self && S.ctx.G.self.ads > 0.2)) { roomLook(S.room, c, Math.atan2(-e[8], e[10]) / DEG, 2 * Math.atan(Math.tan(R.camera.fov * DEG / 2) * R.camera.aspect) / DEG); roomSide(S.room, S.side); }
+      S.camN = t.n; lightFor(t.luma, t.r, t.g, t.b, CAM_TO);
+    }
+    turnKey(dt);
     if (t || S.camPin) {
       if (S.camHave) lightStep(CAM, CAM_TO, dt);
       else { S.camHave = true; CAM.level = CAM_TO.level; CAM.r = CAM_TO.r; CAM.g = CAM_TO.g; CAM.b = CAM_TO.b; }   // the first look at a room is not faded in
     }
   }
   applyCamLight();
+}
+/** The key light of the real world walks round to the side the room's light comes from, slowly, once that is clear.
+ *  KEYS.ar is changed in place: shadows, the weapon's light and the effects all read it from there. */
+function turnKey(dt) {
+  if (S.side[2] < 0.5) return;
+  const K = KEYS.ar, have = Math.atan2(K[0], -K[2]), want = Math.atan2(S.side[0], -S.side[1]); let d = want - have; d = Math.atan2(Math.sin(d), Math.cos(d));
+  if (Math.abs(d) < 0.09 && !S.turning) return;                       // near enough: a shadow that keeps creeping is worse than one that is five degrees out
+  S.turning = Math.abs(d) > 0.01;
+  const a = have + clamp(d, -0.35 * dt, 0.35 * dt), h = Math.hypot(K[0], K[2]);
+  K[0] = Math.sin(a) * h; K[2] = -Math.cos(a) * h; S.shadowMode = '';
+  if (!S.key.castShadow) S.key.position.set(K[0] * 100, K[1] * 100, K[2] * 100);
 }
 /** Put CAM on the lamps of both layers and on the exposure. Lit colour = lamps x exposure = level; whatever glows by
  *  itself or mirrors the environment map only sees the exposure share, so visors and strips stay readable in the dark. */
@@ -454,6 +500,7 @@ export const Engine = {
     useEnv();
     { const im = new Image(); im.onload = () => { S.roomPic = im; try { S.envRoom = buildRoomEnv(); useEnv(); } catch (err) { console.error('[Engine] reflections', err); } }; im.src = ROOM_ENV; }
     S.floor = makeFloor(T, renderer); scene.add(S.floor.mesh);
+    S.soft = makeSoftShadows(T); R.world.add(S.soft.mesh); S.room = makeRoom();
     S.finish = makeFinish(T, renderer, S.mobile);
 
     S.last = performance.now();
@@ -483,8 +530,8 @@ export const Engine = {
     R.isAR = S.world === 'ar';
     if (!R.isAR) setCamZoom(1);
     BASE = BASES[S.world]; S.shadowMode = ''; useEnv();
-    const t = S.tints, sky = [BASE.sky, BASE.ground, BASE.lamp];
-    for (let i = 0; i < 6; i++) t[i * 2 + 1].setHex(sky[i % 3]).convertSRGBToLinear();
+    const t = S.tints, sky = [BASE.sky, BASE.ground, BASE.lamp, BASE.sky, BASE.vGround || BASE.ground, BASE.lamp];
+    for (let i = 0; i < 6; i++) t[i * 2 + 1].setHex(sky[i]).convertSRGBToLinear();
     S.lit[0] = -1; applyCamLight();
     R.renderer.setClearColor(SKY_CLEAR, R.isAR ? 0 : 1);
     S.fovNow = -1;
@@ -518,7 +565,7 @@ export const Engine = {
     const r = R.renderer;
     r.info.reset();
     r.clear(true, true, false);
-    S.floor.update(R, S.key, CAM.level);
+    S.floor.update(R, S.key, CAM.level); S.soft.update(R, S.ctx, KEYS[R.isAR ? 'ar' : 'sim'], CAM.level);
     r.render(R.scene, R.camera);
     r.clearDepth();
     r.render(R.viewScene, R.viewCam);
@@ -531,6 +578,8 @@ export const Engine = {
   flightPose, FLIGHT_SECONDS, makeGovernor, KEY_DIR, KEYS, LADDER,
   /** The room's light (SPEC 13.20): { level, r, g, b }, smoothed, neutral on the range. Also R.camLight. Read only. */
   camLight: CAM, lightFor, lightStep, lampShare,
+  /** Which side the room's light comes from (pure parts, for tests): see roomLook above. */
+  makeRoom, roomLook, roomSide,
   /** Demos and tests without a camera: light the real world as a picture of this mean brightness and colour (0..255)
    *  would; pass nothing to follow the camera again. Takes effect with the next frame, at once. */
   pinCamLight(luma, r, g, b) {

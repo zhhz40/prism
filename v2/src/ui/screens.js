@@ -11,7 +11,7 @@ import {
 import { ITEMS, bandOf, CHANCE_COST, grant, lengthMul, tally } from '../core/economy.js';
 import { Shop, cashAmount, counter, dailyInfo, claimDailyNow, gunArt } from './shop.js';
 import { openCross, putCross } from './cross.js';
-import { makeStage } from './stage.js';
+import { makeStage, askStill } from './stage.js';
 
 let ctx = null, G = null, bus = null, View = null, Store = null, Flow = null;
 let root = null, layerEl = null, pauseHost = null, modalHost = null, toastBox = null;
@@ -317,10 +317,10 @@ function buildHome() {
   const title = h('h1', { class: 'sc-title' }, h('span', { class: 'sc-title-t', text: 'Prism Tag' }));
   const stage = makeStage({ h, G, vm: () => (ctx.mods && ctx.mods.Viewmodel) || null, line: (id) => 'q-' + bandOf('b:' + id) });
   const head = h('div', { class: 'sc-home-head' },
-    h('div', { class: 'sc-kicker' }, h('span', { text: 'Real-world laser tag' })), title,
-    h('p', { class: 'sc-promise', text: 'Your phone is the blaster. The real world is the arena.' }));
+    h('div', { class: 'sc-kicker' }, h('span', { text: 'Real-world tag shooter' })), title,
+    h('p', { class: 'sc-promise', text: 'Your phone is the weapon. The real world is the arena.' }));
 
-  const practice = button('Solo practice', { id: 'btnPractice', cls: 'sc-big', sub: 'Against drones', on: () => openPractice(practice) });
+  const practice = button('Solo practice', { id: 'btnPractice', cls: 'sc-big', sub: 'Against bots', on: () => openPractice(practice) });
   const host = button('Create game', { id: 'btnHost', cls: 'sc-big' + (invite ? '' : ' sc-primary'), sub: 'Friends join with a code', tail: 'arrow', on: doHost });
   const code = h('input', {
     id: 'joinCode', class: 'sc-in sc-code-in', type: 'text', maxlength: '4', inputmode: 'text', autocomplete: 'off', autocapitalize: 'characters',
@@ -454,14 +454,14 @@ function openPractice(opener) {
   // A new player starts in a room: drones a few steps away fill the picture and nobody has to walk.
   const first = saved.world === 'ar' || saved.world === 'sim' ? saved.world : (typeof Flow.defaultWorld === 'function' ? Flow.defaultWorld() : 'sim');
   if (first === 'ar' && canAR) st.world = 'ar';
-  openModal('practice', 'Practice', (body, foot) => {
+  openModal('practice', 'Solo practice', (body, foot) => {
     const summary = h('p', { class: 'sc-summary' }), err = h('p', { class: 'sc-err', role: 'alert' });
     const dronesHint = hintEl(''), worldHint = hintEl(''), hordeNote = h('p', { class: 'sc-note' }), modeLine = h('p', { class: 'sc-hint sc-pr-modeline' });
     const modes = seg({ label: 'Mode', k: 'mode', cls: 'sc-cards', value: st.mode, onpick: (v) => { st.mode = v; sync(); },
       options: MODE_IDS.map((id) => ({ v: id, label: MODES[id].name, tag: modeFacts(MODES[id]), sub: MODES[id].desc })) });
-    const drones = seg({ label: 'Drones', k: 'drones', cls: 'sc-digits', id: 'scDrones', value: st.botCount, onpick: (v) => { st.botCount = v; sync(); },
+    const drones = seg({ label: 'Bots', k: 'drones', cls: 'sc-digits', id: 'scDrones', value: st.botCount, onpick: (v) => { st.botCount = v; sync(); },
       options: [1, 2, 3, 4, 5, 6, 7].map((n) => ({ v: n, label: String(n) })) });
-    const skill = seg({ label: 'Drone skill', k: 'skill', id: 'scSkill', value: st.botLevel, onpick: (v) => { st.botLevel = v; sync(); },
+    const skill = seg({ label: 'Bot skill', k: 'skill', id: 'scSkill', value: st.botLevel, onpick: (v) => { st.botLevel = v; sync(); },
       options: [1, 2, 3].map((n) => ({ v: n, label: BOT_LEVELS[n].name })) });
     const mins = seg({ label: 'Match length', k: 'mins', cls: 'sc-digits', id: 'scMins', value: st.mins, onpick: (v) => { st.mins = v; sync(); },
       options: MINUTES.map((n) => ({ v: n, label: n + ' min' })) });
@@ -471,7 +471,7 @@ function openPractice(opener) {
       options: SPACE_IDS.map((id) => ({ v: id, label: SPACES[id].name })).concat([{ v: 'sim', label: 'Range' }]) }) : null;
     const lives = seg({ label: 'Lives', k: 'lives', id: 'scLives', value: st.lives, onpick: (v) => { st.lives = v; sync(); }, options: LIVES });
     const livesHint = hintEl(''), livesF = field('Lives', lives.el, livesHint);
-    const dronesF = field('Drones', drones.el, dronesHint), skillF = field('Drone skill', skill.el);
+    const dronesF = field('Bots', drones.el, dronesHint), skillF = field('Bot skill', skill.el);
     const start = button('Start practice', { id: 'btnPracticeStart', cls: 'sc-primary', tail: 'arrow', on: go });
     start.setAttribute('data-autofocus', '');
 
@@ -479,13 +479,12 @@ function openPractice(opener) {
       const m = MODES[st.mode], horde = st.mode === 'horde';
       dronesF.hidden = horde; skillF.hidden = horde; hordeNote.hidden = !horde; modeLine.textContent = modeDesc(st);
       livesF.hidden = !livesMatter(st.mode); livesHint.textContent = livesWhy(st);
-      hordeNote.textContent = 'Drones arrive in waves and get sharper each wave. Every ' + (NTH[BOSS_EVERY] || BOSS_EVERY + 'th') + ' wave brings a boss: bring it down, then tag an upgrade to take it. You have '
-        + plural(m.lives || 3, 'life', 'lives') + '.';
-      dronesHint.textContent = m.teams ? 'You play for Ember. Drones fill both teams.' : 'Every drone is against you.';
+      hordeNote.textContent = 'The waves get harder. Every ' + (NTH[BOSS_EVERY] || BOSS_EVERY + 'th') + ' one brings a boss: beat it, then tag an upgrade to take it.';
+      dronesHint.textContent = m.teams ? 'You play for Ember. Bots fill both teams.' : '';
       const sp = SPACES[st.space];
-      worldHint.textContent = st.world === 'ar' ? sp.hint + '. Drones fly into your camera view, as close as ' + sp.near + ' m. Turn to aim.'
-        : motionAimHere() ? 'Training range: a 3D range on your screen. Move your phone to aim, step on the spot to walk.' : 'Training range: a 3D range you move through with the keys.';
-      const who = horde ? 'Waves of drones' : plural(st.botCount, BOT_LEVELS[st.botLevel].name + ' drone');
+      worldHint.textContent = st.world === 'ar' ? sp.hint + '. Bots come as close as ' + sp.near + ' m.'
+        : motionAimHere() ? 'A 3D range. Move your phone to aim, step on the spot to walk.' : 'A 3D range you move through with the keys.';
+      const who = horde ? 'Waves of bots' : plural(st.botCount, BOT_LEVELS[st.botLevel].name + ' bot');
       summary.textContent = [m.name, oneLife(st) ? 'One life' : null, who, st.mins + ' min', st.world === 'ar' ? 'Real world, ' + sp.name.toLowerCase() : 'Training range'].filter(Boolean).join(' · ');
     }
     async function go() {
@@ -507,8 +506,8 @@ function openPractice(opener) {
       start.disabled = false; setBusy(start, null);
     }
     add(body, [
-      h('div', { class: 'sc-pr-modes' }, field('Mode', modes.el, modeLine), world ? field('Where are you?', world.el, worldHint) : null),
-      h('div', { class: 'sc-pr-opts' }, dronesF, skillF, hordeNote, livesF, field('Match length', mins.el)),
+      h('div', { class: 'sc-pr-modes' }, field('Mode', modes.el, modeLine), hordeNote, dronesF),
+      h('div', { class: 'sc-pr-opts' }, world ? field('Where are you?', world.el, worldHint) : null, field('Match length', mins.el), skillF, livesF),
     ]);
     add(foot, [h('div', { class: 'sc-foot-text' }, summary, err), start]);
     sync();
@@ -520,11 +519,11 @@ const pct = (v) => Math.round(v * 100) + '%', mult = (v) => v.toFixed(2) + '×';
 const CFG_GROUPS = [
   { title: 'Aiming', items: [
     { k: 'cross', type: 'cross', label: 'Crosshair', hint: 'Style, colour and size. Swap codes with friends.' },
-    { k: 'scopeTap', type: 'toggle', label: 'Tap to scope', hint: 'Off: hold Scope and lift your thumb to lower it. On: tap to scope in, tap again for the second step of a sniper scope, tap once more to lower it.' },
-    { k: 'flick', type: 'toggle', label: 'Flick to reload', hint: 'Snap the phone down to reload. Works where you aim by moving the phone.' },
+    { k: 'scopeTap', type: 'toggle', label: 'Tap to scope', hint: 'Off: scoped for as long as you hold. On: tap to scope in, tap again to step on or lower it.' },
+    { k: 'flick', type: 'toggle', label: 'Flick to reload', hint: 'Snap the phone down to reload.' },
     { k: 'aimAssist', type: 'toggle', label: 'Aim assist', hint: 'Touch only. Never used on real people.' },
   ] },
-  { title: 'Controls', note: 'Switch: tap a blaster icon under the ammo count. Inspect: hold the one in your hand.', items: [
+  { title: 'Controls', note: 'Switch: tap a weapon icon under the ammo count. Inspect: hold the one in your hand.', items: [
     { k: 'controls', type: 'seg', label: 'Controls', options: [{ v: 'simple', label: 'Simple' }, { v: 'pro', label: 'Pro' }], hint: 'Simple: Scope, Fire, Reload and a grenade. Pro adds all the gear buttons.' },
     { k: 'nade', type: 'toggle', label: 'Grenade button', hint: 'Simple controls: a grenade ring above Scope, with how many are ready.' },
     { k: 'radar', type: 'toggle', label: 'Radar', hint: 'A small map of the players around you.' },
@@ -546,7 +545,7 @@ const CFG_GROUPS = [
     { k: 'quality', type: 'seg', label: 'Quality', options: [{ v: 'auto', label: 'Auto' }, { v: 'low', label: 'Low' }, { v: 'high', label: 'High' }], hint: 'Auto lowers detail when the frame rate drops.' },
   ] },
   { title: 'Real world', items: [
-    { k: 'arSpace', type: 'seg', label: 'Play space', options: SPACE_IDS.map((id) => ({ v: id, label: SPACES[id].name })), hint: 'How far away drones and zones appear. Room is a few steps, Field is a park.' },
+    { k: 'arSpace', type: 'seg', label: 'Play space', options: SPACE_IDS.map((id) => ({ v: id, label: SPACES[id].name })), hint: 'How far away bots and zones appear. Room is a few steps, Field is a park.' },
     { k: 'arFov', type: 'range', label: 'Camera field of view', min: 45, max: 90, step: 1, fmt: (v) => Math.round(v) + '°', hint: 'If markers slide off real players as you turn, change this to match your phone camera.' },
   ] },
 ];
@@ -623,27 +622,32 @@ function openHowTo(opener) {
     const rows = (list) => h('dl', { class: 'sc-keys' }, list.map(([k, v]) => [h('dt', { text: k }), h('dd', { text: v })]));
     const bullets = (list) => h('ul', { class: 'sc-list' }, list.map((t) => h('li', { text: t })));
     const sec = (title, ...kids) => h('section', { class: 'sc-group' }, h('h3', { class: 'sc-h', text: title }), kids);
+    // the sections stand in pairs, the first match first: what a phone needs is on the first screen, keys come last
     add(body, [
-      sec('The idea', h('p', { class: 'sc-p', text: 'Tag the other side before they tag you. A tag that takes someone to zero puts them down for ' + RULES.respawn + ' seconds. Tags and time alive earn you grenades.' })),
-      sec('Touch controls', controlsDiagram(), bullets([
-        'Hold the phone sideways and move it to aim. The crosshair is where your shot goes. Change it in Settings.',
+      sec('The idea', h('p', { class: 'sc-p', text: 'Your phone is the weapon. Turn it until the dot is on someone and fire. A player who runs out of health is down for ' + RULES.respawn + ' seconds.' }), controlsDiagram()),
+      sec('Touch controls', bullets([
+        'Hold the phone sideways and move it to aim. Your shot goes where the dot is.',
         'Left thumb scopes in for as long as you hold it. Right thumb fires: hold it to keep firing.',
         'Snap the phone down to reload, or tap Reload beside Fire.',
-        'Tap a blaster icon under the ammo count to switch. Hold the one in your hand to look it over.',
-        'Sniper scopes have two steps: slide your thumb up on Scope for the second one.',
-        'Your blade is always in the third place. Fire swings fast, Scope swings hard. In the real world it only hits drones.',
+        'Tap a weapon icon under the ammo count to switch. Hold the one in your hand to look it over.',
         'The grenade above Scope lands where you aim. Its number is how many you have ready.',
-        'Turn your whole body to look behind you. Arrows at the edges point to drones you cannot see.',
+        'Turn your whole body to look behind you. Arrows at the edges point to bots you cannot see.',
         'On the training range, step on the spot to walk the way you look. There is no joystick.',
         'Want more buttons? Settings, Controls, Pro adds five more gadgets, paid for with energy.',
+      ])),
+      sec('Playing in the real world', bullets([
+        'Pick an open space such as a park or a field, well away from roads.',
+        'Watch for traffic, bikes and people who are not playing. Stop walking before you look at the screen.',
+        'Play in daylight. The camera and GPS both work best under open sky.',
+        'GPS is only good to a few metres. Spread out, and tags get more reliable.',
       ])),
       sec('Real cover', bullets([
         'Real walls, cars and trees are your cover.',
         'Out of fire for ' + RULES.regenDelay + ' seconds, your health grows back. Step behind a real wall and you are back in the fight.',
         'In the final minute nobody heals. Last Stand is the exception.',
         'A tag on a person counts when your camera sees them in your sights.',
-        'Drones are holograms. Nothing real blocks them, so keep moving.',
       ])),
+      sec('Modes', h('div', { class: 'sc-modes' }, MODE_IDS.map((id) => h('div', { class: 'sc-mode' }, h('b', { text: MODES[id].name }), h('em', { class: 'sc-mono', text: modeFacts(MODES[id]) }), h('span', { text: MODES[id].desc }))))),
       sec('One-life rounds', bullets([
         'The host can give everyone one life. Tagged out means out until the round ends.',
         'Shots do half damage, so cover and patience win.',
@@ -651,28 +655,22 @@ function openHowTo(opener) {
       ])),
       sec('Bosses and upgrades', bullets([
         'In Last Stand every ' + (NTH[BOSS_EVERY] || BOSS_EVERY + 'th') + ' wave brings a boss. Aim for the head.',
-        'Bring it down and three upgrades appear. Tag one to take it for the whole squad.',
+        'Beat it and three upgrades appear. Tag one to take it for the whole squad.',
         'Playing alone and out of lives? Once a run you can carry on for ' + num(CHANCE_COST) + ' cash.',
       ]), rows(PERK_IDS.map((id) => [PERKS[id].name, PERKS[id].text]))),
-      sec('Keyboard and mouse', rows([
-        ['Move', 'W A S D or the arrow keys'], ['Look', 'Mouse. Click the view to capture it.'], ['Fire', 'Left mouse button'], ['Aim', 'Hold the right mouse button'],
-        ['Scope steps', 'Mouse wheel while you aim'], ['Reload', 'R'], ['Blaster 1, 2, blade', '1, 2, 3'], ['Last one used', 'Q'], ['Next one', 'Mouse wheel'], ['Inspect', 'F'], ['Grenade', 'G'], ['Gadgets (Pro controls)', '4 to 9'], ['Scoreboard', 'Hold Tab'], ['Pause', 'Esc or P'],
-      ]), h('p', { class: 'sc-hint', text: 'A gamepad works too: sticks to move and look, right trigger to fire, left trigger to aim, Y to switch.' })),
-      sec('Modes', h('div', { class: 'sc-modes' }, MODE_IDS.map((id) => h('div', { class: 'sc-mode' }, h('b', { text: MODES[id].name }), h('em', { class: 'sc-mono', text: modeFacts(MODES[id]) }), h('span', { text: MODES[id].desc }))))),
-      sec('Gadgets', h('p', { class: 'sc-hint', text: 'Simple controls carry the grenade; Pro controls carry all six. Gadgets cost energy: you start with ' + RULES.energyStart + ' and hold up to ' + RULES.energyMax + '. You gain 1 every ' + RULES.energyEvery + ' seconds alive, ' + RULES.energyPerTag + ' for a tag and ' + RULES.energyPerAssist + ' for an assist.' }),
-        h('div', { class: 'sc-gadgets' }, GADGET_IDS.map((id) => h('div', { class: 'sc-gadget' }, h('em', { class: 'sc-cost sc-mono', 'aria-label': GADGETS[id].cost + ' energy', text: String(GADGETS[id].cost) }), h('b', { text: GADGETS[id].name }), h('span', { text: gadgetLine(GADGETS[id]) }))))),
-      sec('Cash and the shop', bullets([
+      sec('Weapons, cash and the shop', bullets([
         'Every match pays cash. Wins, tags and playing with friends pay more.',
-        'Spend it in the Shop on blasters, upgrades, finishes, beams and boosts. Try any blaster on the range before you buy it.',
+        'Spend it in the Shop on weapons, upgrades, finishes, tracers and boosts. Try any weapon on the range before you buy it.',
+        'Sniper scopes have two steps: slide your thumb up on Scope for the second one.',
+        'Your blade is always in the third place. Fire swings fast, Scope swings hard. In the real world it only hits bots.',
         'Come back every day for a free reward and three tasks.',
       ])),
-      sec('Playing in the real world', bullets([
-        'Pick an open space such as a park or a field, well away from roads.',
-        'Play in daylight. The camera and GPS both work best outdoors under open sky.',
-        'Your phone is the blaster. Turn your whole body to aim, and stop walking before you look at the screen.',
-        'GPS is only good to a few metres. Spread out, and tags get more reliable.',
-        'Watch for traffic, bikes and people who are not playing.',
-      ])),
+      sec('Gadgets', h('p', { class: 'sc-hint', text: 'Simple controls carry the grenade; Pro controls carry all six (Settings, Controls). Gadgets cost energy: you start with ' + RULES.energyStart + ' and hold up to ' + RULES.energyMax + '. You gain 1 every ' + RULES.energyEvery + ' seconds alive, ' + RULES.energyPerTag + ' for a tag and ' + RULES.energyPerAssist + ' for an assist.' }),
+        h('div', { class: 'sc-gadgets' }, GADGET_IDS.map((id) => h('div', { class: 'sc-gadget' }, h('em', { class: 'sc-cost sc-mono', 'aria-label': GADGETS[id].cost + ' energy', text: String(GADGETS[id].cost) }), h('b', { text: GADGETS[id].name }), h('span', { text: gadgetLine(GADGETS[id]) }))))),
+      sec('Keyboard and mouse', rows([
+        ['Move', 'W A S D or the arrow keys'], ['Look', 'Mouse. Click the view to capture it.'], ['Fire', 'Left mouse button'], ['Aim', 'Hold the right mouse button'],
+        ['Scope steps', 'Mouse wheel while you aim'], ['Reload', 'R'], ['Weapon 1, 2, blade', '1, 2, 3'], ['Last one used', 'Q'], ['Next one', 'Mouse wheel'], ['Inspect', 'F'], ['Grenade', 'G'], ['Gadgets (Pro controls)', '4 to 9'], ['Scoreboard', 'Hold Tab'], ['Pause', 'Esc or P'],
+      ]), h('p', { class: 'sc-hint', text: 'A gamepad works too: sticks to move and look, right trigger to fire, left trigger to aim, Y to switch.' })),
     ]);
   }, opener);
 }
@@ -687,7 +685,7 @@ const WORLD_WHY = {
   sim: 'Everyone moves through the open 3D range: step on the spot to walk, or use the keys on a computer. Play from anywhere.',
   ar: 'Your phone camera is the view and you move on foot. Everyone needs to be in the same place, outdoors.',
 };
-const FAIR_WHY = ['Upgrades and boosts count.', 'Stock blasters, no boosts.'];
+const FAIR_WHY = ['Upgrades and boosts count.', 'Stock weapons, no boosts.'];
 const NET_TEXT = { connecting: 'Connecting…', open: 'Connected', reconnecting: 'Reconnecting…', lost: 'Connection lost', hostbye: 'Host left', closed: 'Offline', idle: '' };
 const isHost = () => G.role !== 'guest';
 
@@ -706,6 +704,7 @@ function drawQr(canvas, text, cssPx) {
 }
 
 function buildLobby() {
+  askStill();
   const host = isHost(), P = {};
   P.code = h('div', { id: 'lobbyCode', class: 'sc-code sc-mono' });
   P.qrCanvas = h('canvas', { class: 'sc-qr-c' });
@@ -751,7 +750,7 @@ function buildLobby() {
     h('div', { class: 'sc-lb-body' },
       h('div', { class: 'sc-lb-col sc-lb-a' }, codeBox, host ? null : P.ar),      // a guest's own phone checks come first
       h('div', { class: 'sc-lb-col sc-lb-b' }, playersBox),
-      h('div', { class: 'sc-lb-col sc-lb-c' }, setupBox, host ? P.ar : null)), foot);
+      h('div', { class: 'sc-lb-col sc-lb-c' }, host ? P.ar : null, setupBox)), foot);      // what this phone still needs comes before the rules; once it is ready it steps back (.is-done)
 }
 /** What this host picked is the start of their next lobby; what they never touched keeps Flow's start values. */
 function rememberHostSet(key) { Store.set('hostSet', { ...(Store.get('hostSet', null) || {}), [key]: G.set[key] }); }
@@ -768,8 +767,8 @@ function buildHostSetup(P) {
   P.worldHint = hintEl('');
   P.hit = seg({ label: 'How a tag is confirmed', k: 'lhit', id: 'lbHit', cls: 'sc-rows', value: G.set.hit, onpick: set('hit'), options: HITS.map((x) => ({ v: x.v, label: x.label, sub: x.why })) });
   P.hitF = field('Tag check', P.hit.el);
-  P.skill = seg({ label: 'Drone skill', k: 'lskill', id: 'lbSkill', value: S.botSkill, onpick: (v) => { S.botSkill = v; Flow.setOption('botLevel', v); }, options: [1, 2, 3].map((n) => ({ v: n, label: BOT_LEVELS[n].name })) });
-  P.addBot = button('Add drone', { id: 'btnAddBot', k: 'addbot', icon: 'plus', on: () => Flow.addBot(S.botSkill) });
+  P.skill = seg({ label: 'Bot skill', k: 'lskill', id: 'lbSkill', value: S.botSkill, onpick: (v) => { S.botSkill = v; Flow.setOption('botLevel', v); }, options: [1, 2, 3].map((n) => ({ v: n, label: BOT_LEVELS[n].name })) });
+  P.addBot = button('Add bot', { id: 'btnAddBot', k: 'addbot', icon: 'plus', on: () => Flow.addBot(S.botSkill) });
   P.botHint = hintEl('');
   P.bots = h('div', { class: 'sc-lb-bots' }, h('div', { class: 'sc-botrow' }, P.skill.el, P.addBot), P.botHint);
   P.fair = toggle({ id: 'lbFair', label: 'Fair play', hint: FAIR_WHY[1], value: !!G.set.fair, onchange: set('fair') });
@@ -792,7 +791,7 @@ function playerRow(p, o) {
   const mine = p.id === G.meId, bits = [];
   if (mine) bits.push('You');
   if (p.host && !(mine && o.ar && !p.fix)) bits.push('Host');      // my own row is short on room: the warning matters more
-  if (p.bot) bits.push(typeof p.bot === 'number' && BOT_LEVELS[p.bot] ? 'Drone · ' + BOT_LEVELS[p.bot].name : 'Drone');
+  if (p.bot) bits.push(typeof p.bot === 'number' && BOT_LEVELS[p.bot] ? 'Bot · ' + BOT_LEVELS[p.bot].name : 'Bot');
   else if (p.level && !(mine && (p.host || o.ar))) bits.push('Level ' + p.level);
   // real world: "Ready" needs the location, and not a camera this phone has told the host is off (p.cam false; null = not said)
   const noCam = o.ar && !p.bot && p.cam === false;
@@ -807,7 +806,7 @@ function playerRow(p, o) {
     row.append(h('span', { class: 'sc-prow-act' }, icon('swap'), h('span', { text: TEAM[to].name })));
     row.addEventListener('click', () => Flow.setTeam(to));
   } else if (p.bot && o.host) {
-    const x = h('button', { type: 'button', class: 'sc-prow-x', 'data-k': 'rm:' + p.id, 'data-snd': 'ui_back', 'aria-label': 'Remove ' + (p.name || 'drone') }, icon('close'));
+    const x = h('button', { type: 'button', class: 'sc-prow-x', 'data-k': 'rm:' + p.id, 'data-snd': 'ui_back', 'aria-label': 'Remove ' + (p.name || 'bot') }, icon('close'));
     x.addEventListener('click', () => Flow.removeBot(p.id));
     row.append(x);
   }
@@ -854,10 +853,10 @@ function paintSetup() {
   P.worldHint.textContent = !canAR && !ar ? 'Real world needs a phone with a camera, motion sensors and GPS, opened over https.' : WORLD_WHY[ar ? 'ar' : 'sim'];
   P.hitF.hidden = !ar;
   const sp = SPACES[set.space] || SPACES.yard;
-  P.space.set(sp.id); P.spaceF.hidden = !spaceMatters(); P.spaceHint.textContent = sp.hint + '. Drones come as close as ' + sp.near + ' m.';
+  P.space.set(sp.id); P.spaceF.hidden = !spaceMatters(); P.spaceHint.textContent = sp.hint + '. Bots come as close as ' + sp.near + ' m.';
   const horde = set.mode === 'horde', full = n >= RULES.maxPlayers;
   P.skill.el.hidden = horde; P.addBot.hidden = horde; P.addBot.disabled = full;
-  P.botHint.textContent = horde ? 'Drones arrive in waves in this mode.' : full ? 'The lobby is full.' : m.teams ? 'A new drone joins the smaller team.' : 'Drones fill empty places. They play against everyone.';
+  P.botHint.textContent = horde ? 'Bots come in waves in this mode.' : full ? 'The lobby is full.' : m.teams ? 'A new bot joins the smaller team.' : 'Bots fill empty places. They play against everyone.';
 }
 function arChecks() {
   const p = G.pose || {}, sup = support();
@@ -877,8 +876,9 @@ function paintAR() {
   P.ar.hidden = !(ar || aim); if (P.ar.hidden) return;
   const safety = P.ar.querySelector('.sc-safety'); if (safety) safety.hidden = aim;
   setLabel(P.arBtn, aim ? 'Switch on motion aim' : 'Enable camera and location');
+  P.arBtn.classList.toggle('sc-primary', ar || !isHost());
   if (aim) {                                                           // the training range on a phone: only the motion sensors
-    const on = !!(G.pose && G.pose.ok);
+    const on = !!(G.pose && G.pose.ok); P.ar.classList.toggle('is-done', on);
     swapKids(P.arList, [h('li', { class: 'sc-check sc-' + (on ? 'ok' : 'wait') }, h('i', { 'aria-hidden': 'true' }), h('b', { text: 'Motion sensors' }), h('span', { text: on ? 'On' : 'Off' }))]);
     P.arBtn.hidden = on; P.arBtn.disabled = S.arBusy; setBusy(P.arBtn, S.arBusy ? 'Asking your phone…' : null);
     const errs = on ? [] : S.arErrors.slice();
@@ -886,6 +886,7 @@ function paintAR() {
     return;
   }
   const c = arChecks();
+  P.ar.classList.toggle('is-done', c.ready);
   swapKids(P.arList, c.rows.map(([k, [state, text]]) => h('li', { class: 'sc-check sc-' + state }, h('i', { 'aria-hidden': 'true' }), h('b', { text: k }), h('span', { text }))));
   P.arBtn.hidden = c.ready; P.arBtn.disabled = S.arBusy; setBusy(P.arBtn, S.arBusy ? 'Asking your phone…' : null);
   const errs = S.arErrors.slice();
@@ -1021,11 +1022,11 @@ function reasonLine(r, mine, out) {
   if (r.reason === 'lost' && r.mode !== 'horde') return 'The host is gone, so the match ended here. You keep what you earned; nobody gets the win bonus.';
   if (r.mode === 'horde') {
     const squad = board.filter((b) => !b.bot), tags = squad.reduce((s, b) => s + (b.k || 0), 0);
-    if (r.reason === 'quit') return 'Run ended from the menu. ' + plural(tags, 'drone') + ' tagged, and you keep what you earned.';
-    if (r.reason === 'lost') return 'The host is gone, so the run ended here. ' + plural(tags, 'drone') + ' tagged, and you keep what you earned.';
-    if (r.reason === 'time' && !(r.waves >= 1)) return 'Time is up, and no wave was cleared. ' + plural(tags, 'drone') + ' tagged.';    // sitting the clock out is no win
+    if (r.reason === 'quit') return 'Run ended from the menu. ' + plural(tags, 'bot') + ' tagged, and you keep what you earned.';
+    if (r.reason === 'lost') return 'The host is gone, so the run ended here. ' + plural(tags, 'bot') + ' tagged, and you keep what you earned.';
+    if (r.reason === 'time' && !(r.waves >= 1)) return 'Time is up, and no wave was cleared. ' + plural(tags, 'bot') + ' tagged.';    // sitting the clock out is no win
     const how = r.reason === 'time' ? 'You held out to the final whistle. ' : squad.length > 1 ? 'The whole squad is down. ' : 'You are out of lives. ';
-    return how + plural(tags, 'drone') + ' tagged.';
+    return how + plural(tags, 'bot') + ' tagged.';
   }
   if (oneLifeResult(r)) return lastLine(r, mine, out);
   const unit = r.mode === 'zone' ? 'points' : 'tags';
@@ -1125,7 +1126,7 @@ function boardTable(r, mine, pod) {
     const me = !!mine && b.id === mine.id;
     const tr = h('tr', { class: (me ? 'sc-me' : '') + (b.bot ? ' sc-drone' : '') + (one && b.out ? ' sc-out' : ''), 'data-pod': pod && i < 3 },
       h('td', { class: 'sc-mono sc-rk', text: String(i + 1) }),
-      h('th', { scope: 'row', class: 'sc-who' }, h('b', { text: b.name || 'Player' }), me ? h('em', { text: 'You' }) : b.bot ? h('em', { text: 'Drone' }) : null, one && b.out ? h('em', { class: 'sc-out-m', text: 'Out' }) : null,
+      h('th', { scope: 'row', class: 'sc-who' }, h('b', { text: b.name || 'Player' }), me ? h('em', { text: 'You' }) : b.bot ? h('em', { text: 'Bot' }) : null, one && b.out ? h('em', { class: 'sc-out-m', text: 'Out' }) : null,
         (b.awards || []).filter((a) => AWARDS[a]).map((a) => h('span', { class: 'sc-award', title: AWARDS[a][1], text: AWARDS[a][0] }))),
       td(b.k || 0), td(b.d || 0), td(b.a || 0), td(b.heads || 0, 'sc-n sc-opt'), td(accOf(b)), td(num(b.score), 'sc-n sc-opt2'));
     if (b.team) tr.style.setProperty('--tc', TEAM[b.team] ? TEAM[b.team].hex : 'transparent');
@@ -1349,7 +1350,7 @@ function buildPause() {
     h('div', { class: 'sc-plate sc-pause-box' },
       h('div', { class: 'sc-hazard', 'aria-hidden': 'true' }),
       h('h2', { id: 'scPauseTitle', class: 'sc-pause-title', text: online ? 'Menu' : 'Paused' }),
-      h('p', { class: 'sc-hint', text: online ? 'The match keeps running while this is open.' : tryOut ? 'You are trying out the ' + ((WEAPONS[G.tryOut] || {}).name || 'blaster') + '. Nothing here is counted.' : mine() ? 'The match is on hold. End the run and you keep what you earned.' : 'The match is on hold.' }),
+      h('p', { class: 'sc-hint', text: online ? 'The match keeps running while this is open.' : tryOut ? 'You are trying out the ' + ((WEAPONS[G.tryOut] || {}).name || 'weapon') + '. Nothing here is counted.' : mine() ? 'The match is on hold. End the run and you keep what you earned.' : 'The match is on hold.' }),
       resume, h('div', { class: 'sc-pause-quick' }, sens.el, vol.el), h('div', { class: 'sc-row' }, settings, leave)));
   return { el, resume, sync() { sens.set(G.cfg.sens); vol.set(G.cfg.vol); } };
 }
@@ -1448,6 +1449,8 @@ function showScreen(name, force) {
 function placeToasts() {
   const foot = S.el && S.el.querySelector('.sc-lb-foot');
   toastBox.style.setProperty('--foot', (foot ? foot.offsetHeight : 0) + 'px');
+  const go = foot && [...foot.querySelectorAll('.sc-btn')].filter((b) => b.offsetWidth).pop();       // the button at the right end stays free; words there may be covered for a moment
+  toastBox.style.setProperty('--foot-r', (go && go.offsetLeft > foot.offsetWidth / 2 ? foot.offsetWidth - go.offsetLeft + 12 : 14) + 'px');
 }
 /** Connection trouble stays on screen as a toast, except in the lobby, which shows it in two places already. */
 function netToast() {
@@ -1526,6 +1529,7 @@ function onPhase(e) {
   S.endHold = to === 'end' && inMatch(was);
   showScreen(to === 'home' || to === 'lobby' || (to === 'end' && !S.endHold) ? to : null);
   netToast();
+  if (inMatch(to) && !inMatch(was) && (View.rot || View.h > View.w)) toast('Turn your phone sideways to play.', 'info');      // the match is drawn for a phone on its side, whatever way it is held
   syncPause(); syncChance();
   if (to === 'home' && S.tried) { const gun = S.tried; S.tried = ''; Shop.open('blasters', document.getElementById('btnShop'), gun); }      // tried a blaster out: back to its page (SPEC 14.9)
 }

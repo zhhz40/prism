@@ -245,7 +245,9 @@ const SC = {
     s.check('home controls exist', !ids.length, ids);
     const i = await info(p.page);
     s.check('phase is home', i.phase === 'home', i.phase);
-    s.check('frames advance', i.frames > 10, i.frames);
+    // the first pictures are slow on a busy computer (shaders): the clock must run on, not be fast
+    await until(p.page, () => window.__pt.frames > 10, null, 15000);
+    s.check('frames advance', (await info(p.page)).frames > 10, i.frames);
     s.check('3D renderer is up', !!i.gl, i.gl);
     await s.shot(p.page, 'home');
     // The real button path: Practice must lead into a match (through a setup screen if there is one).
@@ -259,7 +261,7 @@ const SC = {
       });
       s.notes.push('practice setup start button: ' + clicked);
       // a phone that plays in the real world for the first time is shown "Before you play" first (SPEC 13.12)
-      if (await until(p.page, () => !!document.querySelector('#btnSafetyOk'), null, 1200)) { await s.shot(p.page, 'before-you-play'); s.notes.push('the safety note came first'); await p.page.click('#btnSafetyOk'); }
+      if (await until(p.page, () => !!document.querySelector('#btnSafetyOk') || ['countdown', 'play'].includes(window.__pt.G.phase), null, 8000) && await p.page.$('#btnSafetyOk')) { await s.shot(p.page, 'before-you-play'); s.notes.push('the safety note came first'); await p.page.click('#btnSafetyOk'); }
       inMatch = await until(p.page, () => ['countdown', 'play'].includes(window.__pt.G.phase), null, 12000);
     }
     s.check('Practice button starts a match', inMatch, (await info(p.page)).phase);
@@ -952,11 +954,9 @@ const SC = {
     const b1 = await buyHere('x:armor'), first = (await prof()).use.join();
     s.check('the first boost bought is on for the next match, without another tap', b1 && first === 'armor', first);
     await tap('#shopItem-x-armor .sh-act'); const askAgain = await has('#shopBuy');
-    await tap('#shopItem-x-armor .sh-act');
-    await tap('#shopUse-armor'); const off = (await prof()).use.join(); await tap('#shopUse-armor');
-    s.check('its switch turns it off, and on again', off === '' && (await prof()).use.join() === 'armor', [off, (await prof()).use]);
+    await tap('#shopItem-x-armor .sh-act');          // the first one of a kind is on for the next match by itself
     const p8 = await prof(), hello2 = await page.evaluate(() => window.__pt.mods.Client.hello());
-    s.check('three Armor boosts are bought and Armor is switched on', b1 && !askAgain && p8.boosts.armor === 3 && p8.use.join() === 'armor' && p8.cash === p7.cash - 3 * K.BOOSTS.armor.price && hello2.use.join() === 'armor' && hello2.mk.join() === '2,1', [p8.boosts, p8.use, p8.cash, hello2]);
+    s.check('three Armor boosts are bought and one is on for the next match', b1 && !askAgain && p8.boosts.armor === 3 && p8.use.join() === 'armor' && p8.cash === p7.cash - 3 * K.BOOSTS.armor.price && hello2.use.join() === 'armor' && hello2.mk.join() === '2,1', [p8.boosts, p8.use, p8.cash, hello2]);
     await s.shot(page, 'shop-boosts');
     await closeShop();
     s.check('practice starts with the boost', await practice(page, { mode: 'ffa', botCount: 1, botLevel: 1, mins: 3 }), (await info(page)).phase);
@@ -1140,7 +1140,7 @@ const SC = {
     await sleep(300);
     const fin = await page.evaluate(() => { const e = document.getElementById('hudNoHeal'), c = document.getElementById('hudClock').getBoundingClientRect(), r = e.getBoundingClientRect(); return { noHeal: window.__pt.G.noHeal, cls: document.getElementById('hud').classList.contains('noheal'), shown: window.__t.shown('#hudNoHeal'), text: e.textContent.trim(), upper: getComputedStyle(e).textTransform, under: Math.round(r.top - c.bottom), dx: Math.round(r.left - c.left), h: Math.round(r.height), says: window.__t.says.map((q) => q.line) }; });
     s.check('the final minute: G.noHeal is true', last && fin.noHeal === true, fin.noHeal);
-    s.check('"NO HEALING" stands under the clock and the score, in line with the clock', fin.cls && fin.shown && /^no healing$/i.test(fin.text) && fin.upper === 'uppercase' && fin.under > 4 && fin.under < 34 && Math.abs(fin.dx) < 4, fin);
+    s.check('"NO HEALING" stands under the clock and the score, in line with the clock', fin.cls && fin.shown && /^no healing$/i.test(fin.text) && fin.upper === 'none' && fin.under > 4 && fin.under < 34 && Math.abs(fin.dx) < 4, fin);
     s.check('the announcer said final_min and not one_min', fin.says.includes('final_min') && !fin.says.includes('one_min'), fin.says);
     await s.shot(page, 'final-minute');
     await page.evaluate(() => { window.__t.rec.stop('heal'); window.__t.rec.start('late', window.__t.healSample); });
@@ -1228,7 +1228,7 @@ const SC = {
     const says = (q, word) => q.drawn < 1 || (q.ending && q.hud && (q.wordShown || q.drawn < 5) && new RegExp('^' + word + '$', 'i').test(q.word || ''));
     s.check('the HUD says VICTORY for the win moment', during.length >= 2 && during.some((q) => q.drawn >= 1) && during.every((q) => says(q, 'victory')), { frames: during.length, bad: during.filter((q) => !says(q, 'victory')).slice(0, 2) });
     const lined = during.filter((q) => q.drawn >= 1);
-    s.check('with one line under it: the mode and who played', lined.length > 0 && lined.every((q) => /^Free For All · 1 player · 2 drones$/.test(q.line || '')), lined[0] && lined[0].line);
+    s.check('with one line under it: the mode and who played', lined.length > 0 && lined.every((q) => /^Free For All · 1 player · 2 bots$/.test(q.line || '')), lined[0] && lined[0].line);
     s.check('the controls are hidden during the moment', lined.length > 0 && lined.every((q) => q.controls === 0), lined.filter((q) => q.controls).slice(0, 2));
     s.check('the results do not open earlier than END_MOMENT', !!open1 && open1.t > M - 0.1 && onTime(f, open1, M) && during.every((q) => !q.results && q.moment), open1 && [+open1.t.toFixed(2), open1.drawn]);
     s.check('once the results are open the HUD is gone', afterR.length > 2 && afterR.slice(2).every((q) => !q.hud), afterR.slice(2).filter((q) => q.hud).length);
@@ -1236,7 +1236,7 @@ const SC = {
       const t = document.getElementById('endTitle'), pods = [...document.querySelectorAll('#scPodium .sc-pod')].map((e) => { const r = e.getBoundingClientRect(); return { place: e.dataset.place, me: e.classList.contains('sc-me'), who: (e.querySelector('.sc-pod-who') || {}).textContent, gun: (e.querySelector('.sc-pod-w') || {}).textContent, tags: (e.querySelector('.sc-pod-k') || {}).textContent, x: Math.round(r.left + r.width / 2), top: Math.round(r.top), h: Math.round(r.height), on: r.width > 20 && r.bottom <= window.innerHeight + 1 && r.top >= -1 }; });
       return { title: t.textContent.trim(), upper: getComputedStyle(t).textTransform, why: window.__t.text('.sc-end-why'), pods, outMarks: document.querySelectorAll('.sc-end .sc-out, .sc-end [data-out="1"]').length };
     });
-    s.check('the results say LAST ONE STANDING', /^last one standing$/i.test(end1.title) && end1.upper === 'uppercase', [end1.title, end1.upper, end1.why]);
+    s.check('the results say LAST ONE STANDING', /^last one standing$/i.test(end1.title) && end1.upper === 'none', [end1.title, end1.upper, end1.why]);
     const p1 = end1.pods.find((q) => q.place === '1'), p2 = end1.pods.find((q) => q.place === '2'), p3 = end1.pods.find((q) => q.place === '3');
     s.check('the podium shows places 1 to 3, the winner tallest and in the middle', end1.pods.length === 3 && p1 && p2 && p3 && end1.pods.every((q) => q.on) && p1.me && p1.h > p2.h && p2.h >= p3.h && p1.x > Math.min(p2.x, p3.x) && p1.x < Math.max(p2.x, p3.x), end1.pods);
     s.check('each podium block names the player, the blaster and the tags', end1.pods.every((q) => q.who && q.gun && /tag/.test(q.tags || '')) && p1 && /2 tags/.test(p1.tags), end1.pods.map((q) => [q.who, q.gun, q.tags]));
@@ -1279,7 +1279,7 @@ const SC = {
     s.check('the friend tags me out', out, (await info(me)).self);
     await me.bringToFront(); await sleep(900);
     const card = await me.evaluate(() => { const g = window.__pt.G, hud = document.getElementById('hud'), c = document.getElementById('hudRespawn'), o = c.querySelector('.h-out'); return { dead: hud.classList.contains('dead'), card: window.__t.shown('#hudRespawn'), head: o.textContent.trim(), headShown: getComputedStyle(o).display !== 'none', upper: getComputedStyle(o).textTransform, by: window.__t.text('#hudRsBy'), how: window.__t.text('#hudRsHow'), n: window.__t.text('#hudRsN'), lab: window.__t.text('#hudRsInLab'), inN: window.__t.text('#hudInN'), bar: getComputedStyle(c.querySelector('.h-bar')).display, respawnAt: g.self.respawnAt, lives: g.self.lives, grey: getComputedStyle(document.getElementById('gl')).filter }; });
-    s.check('the card says OUT THIS ROUND', card.card && card.headShown && /^out this round$/i.test(card.head) && card.upper === 'uppercase', card);
+    s.check('the card says OUT THIS ROUND', card.card && card.headShown && /^out this round$/i.test(card.head) && card.upper === 'none', card);
     s.check('it keeps who tagged me and with what', card.by === 'ALPHA' && /pulse/i.test(card.how || ''), [card.by, card.how]);
     s.check('it shows the number still in where the countdown was, and no "back in"', card.n === '2' && /^still in$/i.test(card.lab || '') && card.inN === '2' && card.bar === 'none', [card.n, card.lab, card.inN, card.bar]);
     s.check('#hud has "dead" and the view is grey', card.dead && /grayscale/.test(card.grey), [card.dead, card.grey]);

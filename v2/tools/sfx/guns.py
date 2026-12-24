@@ -51,14 +51,14 @@ def low(f0, f1, tau, n=0.4):
 # eq: [[Hz, dB, q]]; dr: saturation; dur: seconds; pk: design peak in the game.
 GUNS = {
     # rifles, small calibre: hard, dry, forward
-    'pulse':    dict(m=-17.8, src=['D_32P'], sp=1.0, crack=-3, body=0, thump=-7, air=-13, hold=.018, fall=.050, th=[150, 62, .045], airs=['D_24P', .075, 7000], act=[['bolt_near', .046, -23, 1.0]], eq=[[1500, 3.5, .9], [320, -2, 1]], dr=2.1, dur=.40, pk=-4.5),
-    'trident':  dict(m=-20, src=['D_32P', 'T_27P'], sp=1.14, crack=-1, body=-1, thump=-11, air=-16, hold=.012, fall=.032, th=[190, 85, .030], airs=['D_24P', .050, 8000], act=[['bolt_near', .036, -22, 1.2]], eq=[[2300, 5, .9], [250, -3, 1]], dr=2.0, dur=.30, pk=-5),
-    'meridian': dict(m=-17.3, src=['D_32P'], sp=.90, crack=-6, body=0, thump=-7, air=-7, hold=.012, fall=.095, th=[140, 60, .055], airs=['U_19P', .115, 5200], act=[['bolt_near', .052, -24, .92]], eq=[[1350, 6, 1.3], [480, -4, .9], [3200, -2, 1]], dr=2.0, dur=.50, pk=-4.5),
+    'pulse':    dict(m=-20, src=['D_32P'], sp=1.0, crack=-3, body=0, thump=-7, air=-19, hold=.013, fall=.034, th=[150, 62, .035], airs=['D_24P', .075, 7000], act=[['bolt_near', .046, -23, 1.0]], eq=[[1500, 3.5, .9], [320, -2, 1]], dr=2.1, dur=.34, pk=-4.5),
+    'trident':  dict(m=-21, src=['D_32P', 'T_27P'], sp=1.14, crack=-1, body=-1, thump=-11, air=-16, hold=.012, fall=.032, th=[190, 85, .030], airs=['D_24P', .050, 8000], act=[['bolt_near', .036, -22, 1.2]], eq=[[2300, 5, .9], [250, -3, 1]], dr=2.0, dur=.30, pk=-5),
+    'meridian': dict(m=-18.6, src=['D_32P'], sp=.90, crack=-6, body=0, thump=-7, air=-12, hold=.012, fall=.095, th=[140, 60, .045], airs=['U_19P', .115, 5200], act=[['bolt_near', .052, -24, .92]], eq=[[1350, 6, 1.3], [480, -4, .9], [3200, -2, 1]], dr=2.0, dur=.50, pk=-4.5),
     # rifles, big calibre: a bark, lower and longer
-    'forge':    dict(m=-16.2, src=['C_28P'], sp=.93, crack=-7, body=0, thump=-4, air=-11, hold=.030, fall=.075, th=[125, 50, .065], airs=['C_31P', .095, 4800], act=[['bolt_near', .055, -21, .82]], eq=[[820, 5.5, .9], [2600, -3, 1], [300, -2, 1]], dr=2.6, dur=.48, pk=-4),
+    'forge':    dict(m=-17.8, src=['C_28P'], sp=.93, crack=-7, body=0, thump=-4, air=-16, hold=.020, fall=.044, th=[125, 50, .050], airs=['C_31P', .095, 4800], act=[['bolt_near', .055, -21, .82]], eq=[[820, 5.5, .9], [2600, -3, 1], [300, -2, 1]], dr=2.6, dur=.40, pk=-4),
     # submachine guns: short, light, fast
-    'volt':     dict(m=-22.3, src=['P_30P'], sp=1.06, crack=-3, body=0, thump=-13, air=-17, hold=.009, fall=.024, th=[210, 95, .022], airs=['P_16P', .036, 9000], act=[['bolt_near', .030, -20, 1.35]], eq=[[2700, 3.5, .9], [300, -4, .8]], dr=1.7, dur=.22, pk=-6.5),
-    'cyclone':  dict(m=-20, src=['G_31P'], sp=1.0, crack=-7, body=0, thump=-9, air=-15, hold=.013, fall=.034, th=[170, 80, .028], airs=['G_20P', .050, 5200], act=[['bolt_near', .034, -16, 1.0], ['rattle', .010, -23, 1.1]], eq=[[1100, 4.5, .9], [4200, -2, 1]], dr=2.0, dur=.27, pk=-6),
+    'volt':     dict(m=-24, src=['P_30P'], sp=1.06, crack=-3, body=0, thump=-13, air=-22, hold=.009, fall=.024, th=[210, 95, .018], airs=['P_16P', .036, 9000], act=[['bolt_near', .030, -20, 1.35]], eq=[[2700, 3.5, .9], [300, -4, .8]], dr=1.7, dur=.22, pk=-6.5),
+    'cyclone':  dict(m=-22, src=['G_31P'], sp=1.0, crack=-7, body=0, thump=-9, air=-17, hold=.013, fall=.034, th=[170, 80, .022], airs=['G_20P', .050, 5200], act=[['bolt_near', .034, -16, 1.0], ['rattle', .010, -23, 1.1]], eq=[[1100, 4.5, .9], [4200, -2, 1]], dr=2.0, dur=.27, pk=-6),
     # sidearms
     'spark':    dict(m=-19.8, src=['X_39P'], sp=1.04, crack=-3, body=0, thump=-10, air=-15, hold=.011, fall=.036, th=[185, 85, .030], airs=['X_31P', .060, 7500], act=[['slide', .040, -19, 1.15]], eq=[[1900, 3.5, .9]], dr=1.8, dur=.32, pk=-6),
     'buzz':     dict(m=-20.5, src=['F_47P'], sp=1.10, crack=-5, body=0, thump=-11, air=-16, hold=.010, fall=.026, th=[200, 95, .024], airs=['F_41P', .040, 6000], act=[['slide', .030, -17, 1.35]], eq=[[1300, 3, .9], [3600, 3, 1.2]], dr=2.0, dur=.25, pk=-6),
@@ -71,7 +71,7 @@ GUNS = {
     'scatter':  dict(m=-14, src=['K_22P', 'H_21P'], sp=.86, crack=-9, body=0, thump=0, air=-6, hold=.040, fall=.110, th=[108, 40, .115], airs=['K_17P', .150, 3800], act=[], eq=[[400, 6, .9], [1500, -3, .8]], dr=3.2, dur=.80, pk=-2.5),
     'torrent':  dict(m=-15.4, src=['O_21P', 'N_30P'], sp=1.02, crack=-6, body=0, thump=-5, air=-8, hold=.028, fall=.070, th=[128, 50, .075], airs=['O_17P', .095, 5600], act=[['bolt_near', .075, -17, .8]], eq=[[430, 5, .9], [1300, -4, .9], [3000, 4, 1]], dr=2.9, dur=.52, pk=-3),
     # the belt-fed one: a chug, with the belt running
-    'monsoon':  dict(m=-16.3, src=['M_21P'], sp=.90, crack=-8, body=0, thump=-5, air=-15, hold=.018, fall=.040, th=[118, 46, .070], airs=['C_31P', .070, 4200], act=[['bolt_near', .040, -9, .72], ['belt', .016, -14, 1.0]], eq=[[360, 4.5, .9], [850, -4, 1], [2300, 3.5, .9]], dr=2.8, dur=.36, pk=-4.5),
+    'monsoon':  dict(m=-18.8, src=['M_21P'], sp=.90, crack=-8, body=0, thump=-9, air=-23, hold=.012, fall=.024, th=[118, 46, .042], airs=['C_31P', .070, 4200], act=[['bolt_near', .040, -9, .72], ['belt', .016, -14, 1.0]], eq=[[360, 4.5, .9], [850, -4, 1], [2300, 3.5, .9]], dr=2.8, dur=.26, pk=-4.5),
 }
 CLIPS = {}
 
@@ -131,7 +131,7 @@ def quiet(name, take):
 
 # how many dB the first 20 ms get above 4.5 kHz: a big gun close by is bright for a moment, then dark
 CRISP = {'meridian': 6, 'forge': 7, 'brute': 6, 'longshot': 9, 'cadence': 7, 'scatter': 4, 'monsoon': 7}
-GUNS_Q = {'wasp': dict(pk=-13, dur=.26), 'hush': dict(pk=-13, dur=.36)}
+GUNS_Q = {'wasp': dict(pk=-15, dur=.26), 'hush': dict(pk=-15, dur=.36)}
 ALL = list(GUNS) + list(GUNS_Q)
 
 

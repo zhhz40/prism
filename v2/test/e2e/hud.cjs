@@ -143,8 +143,8 @@ async function layoutAt(browser, url, w, h) {
     const low = a.blocks.filter((b) => { const r = b.split(' ')[1].split(',').map(Number); return r[0] < a.w * 0.68 && r[0] + r[2] > a.w * 0.32 && r[1] + r[3] > a.h * 0.78; });
     check(g, 'the bottom centre (the lowest fifth and more, between the thumbs) is free for the blaster and the hands', low.length === 0, low.join(' | '));
     const plates = await page.evaluate(() => Array.from(document.querySelectorAll('#hud .h-btn, #hud .h-sbtn, #hudVitals, #hudAmmo, #hudScore, #hudFeed, #hudChips')).filter((n) => window.__demo.shown(n))
-      .filter((n) => { const m = /rgba?\(([^)]+)\)/.exec(getComputedStyle(n).backgroundColor), v = m ? m[1].split(',').map(Number) : [0, 0, 0, 0]; return (v.length < 4 ? 1 : v[3]) > 0.05; }).map((n) => n.id || n.dataset.act || n.className));
-    check(g, 'nothing opaque on the picture: no control or read-out has a filled plate', plates.length === 0, plates.join(','));
+      .filter((n) => { const m = /rgba?\(([^)]+)\)/.exec(getComputedStyle(n).backgroundColor), v = m ? m[1].split(',').map(Number) : [0, 0, 0, 0]; return (v.length < 4 ? 1 : v[3]) > (n.matches('.h-btn, .h-sbtn') ? 0.3 : 0.05); }).map((n) => n.id || n.dataset.act || n.className));
+    check(g, 'nothing opaque on the picture: a ring carries no more than a light smoke, a read-out no plate', plates.length === 0, plates.join(','));
   }
   await step(page, 'ar+sa', 340);
   {
@@ -418,7 +418,7 @@ async function behaviour(browser, url, w, h) {
   check(g, 'zone: contested state', /is-con/.test((await q('#hudZone')).cls));
   await step(page, 'horde'); await sleep(300);
   r = await ev(() => ({ wave: document.getElementById('hudWave').textContent, left: document.getElementById('hudLeft').textContent, lab: document.getElementById('hudLeftLab').textContent, lives: document.querySelectorAll('#hudLives i.is-on').length, banner: document.querySelector('#hudBanner b').textContent }));
-  check(g, 'horde: wave, drones left, my lives, wave banner', r.wave === '4' && r.left === '9' && r.lab === 'Drones' && r.lives === 2 && r.banner === 'Wave 4', JSON.stringify(r));
+  check(g, 'horde: wave, drones left, my lives, wave banner', r.wave === '4' && r.left === '9' && r.lab === 'Bots' && r.lives === 2 && r.banner === 'Wave 4', JSON.stringify(r));
   // centre column
   await step(page, 'stress2');
   r = await q('#hudTarget'); check(g, 'target name, hp pip and distance under the crosshair', /is-on/.test(r.cls) && /RookTheUnbreakable/.test(r.text) && /128 m/.test(r.text), r.cls + ' ' + r.text);
@@ -429,7 +429,10 @@ async function behaviour(browser, url, w, h) {
     banner: document.querySelector('#hudBanner b').textContent + '/' + document.querySelector('#hudBanner i').textContent, bannerOn: document.getElementById('hudBanner').getAnimations().length,
     say: document.getElementById('hudSay').textContent, toast: document.getElementById('hudToast').textContent.trim(), toastOn: document.getElementById('hudToast').getAnimations().length }));
   check(g, 'grenade landing near me: alert with distance and direction', /is-on/.test(r.alert) && r.txt === 'Grenade' && r.m === '4 m' && r.arc > 0.9, JSON.stringify(r));
-  check(g, 'streak banner, announcer line, cash note', r.banner === 'Triple Tag/3 in a row' && r.bannerOn === 1 && r.say === 'You have the lead' && /\+15\s*Tag/.test(r.toast) && r.toastOn === 1, JSON.stringify(r));
+  r.cash = await ev(() => document.querySelector('#hudConfirm em').textContent);
+  check(g, 'streak banner; the cash of a tag stands in its own line', r.banner === 'Triple Tag/3 in a row' && r.bannerOn === 1 && /^\+(15|20)$/.test(r.cash) && r.toastOn === 0, JSON.stringify(r));
+  const waited = await page.waitForFunction(() => { const n = document.getElementById('hudSay'); return n.textContent === 'You have the lead' && n.getAnimations().length === 1 && !document.getElementById('hudBanner').getAnimations().length; }, null, { timeout: 6000 }).then(() => true, () => false);
+  check(g, 'one line of news at a time: the announcer waits until the banner has been read', waited, await ev(() => document.getElementById('hudSay').textContent));
   // SPEC 13.14: in the real world, between two people who are not both placed, a grenade counts only when it is thrown
   // at my own spot (within 1 m): only that one raises the alert. Each case starts from a clean scene.
   const arNade = async (o) => {
@@ -522,7 +525,7 @@ async function behaviour(browser, url, w, h) {
   r = await chips(); check(g, 'status chips: a lost link still shows', /No link|Reconnecting/.test(r), r);
   await step(page, 'play+pro'); await sleep(280);
   r = await chips();
-  check(g, 'pro: status chips: drones and aim assist', /Drones/.test(r) && /assist/i.test(r), r);
+  check(g, 'pro: status chips: drones and aim assist', /Bots/.test(r) && /assist/i.test(r), r);
   await step(page, 'ar'); await sleep(280);
   r = await chips();
   check(g, 'status chips in AR: quiet while the fix is good', r === '', r);
@@ -602,7 +605,7 @@ async function behaviour(browser, url, w, h) {
     bar: d.shown(c.querySelector('.h-bar')), text: c.textContent, dim: +getComputedStyle(document.querySelector('#hud .h-dim')).opacity }; });
   await step(page, 'outone'); await sleep(450); await frames(page);
   r = await card();
-  check(g, 'out card: OUT THIS ROUND, who tagged me and with what, n still in, no countdown', has(r.cls, 'dead') && !has(r.cls, 'watch') && r.shown && /is-one/.test(r.card) && r.out === 'Out this round' && r.who && r.lab === 'Tagged by' && r.by === 'Kestrel'
+  check(g, 'out card: OUT THIS ROUND, who tagged me and with what, n still in, no countdown', has(r.cls, 'dead') && !has(r.cls, 'watch') && r.shown && /is-one/.test(r.card) && r.out === 'Out this round' && r.who && r.lab === 'Caught by' && r.by === 'Kestrel'
     && r.how === 'Longshot' && /is-head/.test(r.card) && r.inLab === 'still in' && r.n === '4' && !r.bar && !/back in/i.test(r.text) && r.dim === 1, JSON.stringify(r));
   await D(() => { const p = window.__demo.G.players.get('p3'); p.alive = false; p.lives = 0; }); await sleep(350); await frames(page);
   r = await card(); check(g, 'out card: the count follows the round', r.n === '3', r.n);
@@ -689,7 +692,7 @@ async function behaviour(browser, url, w, h) {
   await step(page, 'endwin', 450);
   r = await end();
   check(g, 'end moment: the HUD stays on screen in phase end, controls hidden', r.phase === 'end' && has(r.cls, 'ending') && r.hud === 'block' && r.shown && r.controls.length === 0 && !r.dash && !r.cross && r.score, JSON.stringify(r));
-  check(g, 'end moment: VICTORY and one line (mode and players)', r.word === 'Victory' && /is-win/.test(r.end) && /^free for all · 3 players · 5 drones$/i.test(r.line), JSON.stringify(r));
+  check(g, 'end moment: VICTORY and one line (mode and players)', r.word === 'Victory' && /is-win/.test(r.end) && /^free for all · 3 players · 5 bots$/i.test(r.line), JSON.stringify(r));
   check(g, 'END_MOMENT is 1.6 s', r.moment === 1.6, String(r.moment));
   await sleep(1500); await frames(page, 2);
   r = await end();
@@ -701,7 +704,7 @@ async function behaviour(browser, url, w, h) {
   await step(page, 'endteam', 300); r = await end();
   check(g, 'end moment: my team wins a one-life round', has(r.cls, 'ending') && r.word === 'Victory' && /^team battle · 8 players$/i.test(r.line), JSON.stringify(r));
   await step(page, 'endwave', 300); r = await end();
-  check(g, 'end moment: Last Stand shows WAVE n', has(r.cls, 'ending') && r.word === 'Wave 12' && !/is-win|is-lose/.test(r.end) && /^Last stand · \d+ players?( · \d+ drones?)? · 2 bosses down$/i.test(r.line), JSON.stringify(r));
+  check(g, 'end moment: Last Stand shows WAVE n', has(r.cls, 'ending') && r.word === 'Wave 12' && !/is-win|is-lose/.test(r.end) && /^Last stand · \d+ players?( · \d+ bots?)? · 2 bosses down$/i.test(r.line), JSON.stringify(r));
   await D(() => { window.__demo.setPhase('results'); document.getElementById('stage').dataset.phase = 'results'; }); await frames(page, 2);
   r = await end(); check(g, 'leaving phase end ends the moment at once', !has(r.cls, 'ending') && r.hud === 'none', JSON.stringify(r));
   // the result can arrive without G.endAt (an older host): the moment starts at the phase change; a hostile result does no harm
@@ -709,7 +712,7 @@ async function behaviour(browser, url, w, h) {
   await D(() => { const d = window.__demo; d.G.result = { mode: '<img src=x onerror=alert(1)>', reason: 'time', winner: { team: 0, id: 'me', draw: false }, board: [{ id: 'me', name: '<b>x</b>', team: 0, bot: 0 }, null, { id: 'p0', team: 0, bot: 1 }], waves: 'x', bosses: {} };
     d.G.endAt = 0; d.setPhase('end'); document.getElementById('stage').dataset.phase = 'end'; }); await frames(page, 3); await sleep(300);
   r = await end();
-  check(g, 'end moment without G.endAt; the grey of being down is cleared', has(r.cls, 'ending') && !has(r.cls, 'dead') && r.word === 'Victory' && /^free for all · 1 player · 1 drone$/i.test(r.line) && (await D(() => document.querySelectorAll('#hudEnd img, #hudEnd b b').length)) === 0, JSON.stringify(r));
+  check(g, 'end moment without G.endAt; the grey of being down is cleared', has(r.cls, 'ending') && !has(r.cls, 'dead') && r.word === 'Victory' && /^free for all · 1 player · 1 bot$/i.test(r.line) && (await D(() => document.querySelectorAll('#hudEnd img, #hudEnd b b').length)) === 0, JSON.stringify(r));
   await step(page, 'play');
   await D(() => { const d = window.__demo; d.G.result = { mode: 'ffa', outcome: 'lose', winner: { team: 0, id: 'me', draw: false }, board: [] }; d.G.endAt = d.G.now; d.setPhase('end'); document.getElementById('stage').dataset.phase = 'end'; }); await frames(page, 3);
   r = await end(); check(g, "end moment: Client's outcome is the word shown", has(r.cls, 'ending') && r.word === 'Defeat' && /is-lose/.test(r.end), JSON.stringify(r));
@@ -789,7 +792,7 @@ async function withInput(browser, base) {
   c = await centre('[data-act="fire"]'); const yaw0 = await ev(() => window.__demo.G.self.yaw);
   await touch('touchStart', [c]); await frames(page, 2); await sleep(140);
   const disc = () => ev(() => { const b = document.querySelector('[data-act="fire"]'), t = b.querySelector('.h-tp'), br = b.getBoundingClientRect(), tr = t.getBoundingClientRect(), bg = /rgba?\(([^)]+)\)/.exec(getComputedStyle(b).backgroundColor)[1].split(',').map(Number);
-    return { op: +getComputedStyle(t).opacity, dx: Math.round(tr.left + tr.width / 2 - br.left - br.width / 2), dy: Math.round(tr.top + tr.height / 2 - br.top - br.height / 2), w: tr.width, ring: br.width, fill: bg.length < 4 ? 1 : bg[3] }; });
+    return { op: +getComputedStyle(t).opacity, dx: Math.round(tr.left + tr.width / 2 - br.left - br.width / 2), dy: Math.round(tr.top + tr.height / 2 - br.top - br.height / 2), w: tr.width, ring: br.width, fill: (bg.length < 4 ? 1 : bg[3]) * (bg[0] > 200 ? 1 : 0) }; });       // the white of a held ring, not the smoke of a resting one
   const d0 = await disc();
   r = await ev(() => ({ fire: window.__demo.G.input.fire, held: document.querySelector('[data-act="fire"]').hasAttribute('data-held') }));
   await touch('touchMove', [[c[0] - 12, c[1] + 9]]); await frames(page, 3); await sleep(120);
@@ -822,7 +825,7 @@ async function withInput(browser, base) {
     const s2 = await sc();
     await touch('touchEnd', []); await frames(page, 3); await sleep(160);
     const s3 = await sc();
-    check(g, 'Scope: up while the thumb holds it (word hidden, ring in the accent colour), down when the thumb lifts', !s0.on && s0.word === 1 && /^scope$/i.test(s0.text) && s0.ring.indexOf('rgba(255, 255, 255') === 0 && s1.on && s1.inp === true && s1.word === 0
+    check(g, 'Scope: up while the thumb holds it (its word stays, ring in the accent colour), down when the thumb lifts', !s0.on && s0.word === 1 && /^scope$/i.test(s0.text) && s0.ring.indexOf('rgba(255, 255, 255') === 0 && s1.on && s1.inp === true && s1.word === 1
       && s1.ring.indexOf('rgb(233, 213, 164)') === 0 && s2.on && !s3.on && s3.inp === false && s3.word === 1, JSON.stringify({ s0, s1, s2, s3 }));
     await touch('touchStart', [pc]); await touch('touchEnd', []); await frames(page, 3);
     const s4 = await sc();

@@ -97,7 +97,7 @@ async function main() {
   const srv = await startServer(), browser = await launch(), lines = [];
   try {
     const { page, errors } = await newPage(browser, { w: 640, h: 360, touch: false });
-    await page.goto(`${srv.url}/.tmp/gunicons.html`);
+    await page.goto(`${srv.url}/.tmp/gunicons.html`, { waitUntil: 'domcontentloaded', timeout: 90000 });
     await page.waitForFunction(() => window.__g || document.readyState === 'complete');
     for (const f of fs.readdirSync(path.join(ROOT, 'assets/guns'))) await page.addScriptTag({ path: path.join(ROOT, 'assets/guns', f) });
     const ids = await page.evaluate(() => window.__g && window.__g.ids);

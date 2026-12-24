@@ -13,7 +13,7 @@ import { Engine } from '../src/render/engine.js';
 import { Arena3D } from '../src/render/arena3d.js';
 import { Viewmodel } from '../src/render/viewmodel.js';
 import { Fx } from '../src/render/fx.js';
-import { Props } from '../src/render/props.js';
+import { Props, makeGrenade } from '../src/render/props.js';
 
 const $ = (id) => document.getElementById(id);
 const query = new URLSearchParams(window.location.search);
@@ -70,7 +70,19 @@ function field(world) {
   bus.emit('turret', { op: 'fire', id: 't1', to: [-29, 1.1, -2], hit: true }); run(0.33);
   bus.emit('turret', { op: 'fire', id: 't1', to: [-29, 1.1, -2], hit: true }); run(0.03);
 }
+/** A grenade as the hands will hold it, thirty centimetres from the eye: whole, from the other side, and as it flies. */
+function hold(w, kind) {
+  stand(w, 0.4, -10.0, -0.4, -12, -24); run(0.1); if (held) R.world.remove(held); held = new THREE.Group(); R.world.add(held);
+  const d = eyeDir(), e = new THREE.Vector3(G.self.x, C.EYE, G.self.z), f = new THREE.Vector3(d[0], d[1], d[2]), side = new THREE.Vector3(-d[2], 0, d[0]).normalize();
+  [[-0.13, 0.5, 3], [0, 3.4, 3], [0.12, 0.5, 1]].forEach(([x, turn, parts]) => { const g = makeGrenade(kind); g.children[1].visible = g.children[2].visible = parts > 1; g.position.copy(e).addScaledVector(f, 0.34).addScaledVector(side, x - 0.02); g.rotation.set(0.25, turn, 0.2); g.traverse((o) => { if (o.material) o.material.envMap = R.env || null; }); held.add(g); });
+}
+let held = null;
 const STEPS = {
+  'close-turret'(w) { stand(w, 1.7, -10.2, 0, -12, -22); G.self.w = 'pulse'; G.ents.turrets = [turret('t1', 'b1', 2, 0, -12.2, 60)]; run(1.6); },
+  'close-drop'(w) { stand(w, 0.4, -10.0, -0.4, -12, -30); G.ents.drops = [drop('d1', 'health', -1.0, -12, 'ground'), drop('d2', 'overcharge', 0.35, -12.1, 'ground')]; run(3); },
+  'close-nade'(w) { stand(w, 0.4, -10.0, -0.4, -12, -42); bus.emit('gadget', { by: 'b1', g: 'nade', from: [-6, 1.4, -13], to: [-0.5, 0, -11.1], dur: 0.8 }); bus.emit('gadget', { by: 'b1', g: 'flash', from: [-6, 1.4, -12], to: [-0.1, 0, -11.2], dur: 0.9, fuse: 0.9 }); run(1.7); },
+  'hold-nade'(w) { hold(w, 'nade'); }, 'hold-flash'(w) { hold(w, 'flash'); },
+  'strike-late'(w) { stand(w, -27, 16.5, -25, 3, -3); bus.emit('gadget', { by: 'b1', g: 'strike', to: [-25, 0, 3], dur: 3 }); run(2.9); },
   turret(w) { stand(w, 3.7, -9.4, 0, -12, -9); G.ents.turrets = [turret('t1', 'b1', 2, 0, -12, 100)]; run(1.6); },
   'turret-fire'(w) {
     stand(w, 3.7, -9.4, 0, -12, -9); G.ents.turrets = [turret('t1', 'host', 1, 0, -12, 250)]; run(1.5);

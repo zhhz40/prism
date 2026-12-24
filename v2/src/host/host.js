@@ -304,7 +304,7 @@ function needFix() {
 function startState() {
   if (H.phase !== 'lobby') return { ok: false, why: 'Waiting for the host to open the lobby.' };
   if (isSolo()) return { ok: true, why: '' };
-  if (H.set.mode !== 'horde' && seats() < 2) return { ok: false, why: 'Add a drone or invite a friend to start.' };
+  if (H.set.mode !== 'horde' && seats() < 2) return { ok: false, why: 'Add a bot or invite a friend to start.' };
   if (H.set.world === 'ar') {
     const miss = needFix();
     if (miss.length) return { ok: false, why: 'Waiting for a location fix from ' + miss.join(', ') + '.' };
@@ -1327,9 +1327,9 @@ function offerPerks(w) {
   const pool = shuffled(PERK_IDS.filter((id) => w.perks[id] < PERKS[id].max)).slice(0, 3), ids = [];
   const h = humans().find((q) => q.alive && !q.away) || humans()[0], r = H.world === 'sim' ? PERK_SIM_R : spaceOf(H.set).near + 1;
   if (!pool.length || !h) return false;
+  const spots = H.world === 'sim' ? Arena.fan(h.x, h.z, h.yaw, r, pool.length, PERK_FAN) : pool.map((id, i) => { const b = (h.yaw + (i - (pool.length - 1) / 2) * PERK_FAN) * U.DEG; return { x: h.x + Math.sin(b) * r, z: h.z - Math.cos(b) * r }; });
   pool.forEach((id, i) => {
-    const b = (h.yaw + (i - (pool.length - 1) / 2) * PERK_FAN) * U.DEG, x = h.x + Math.sin(b) * r, z = h.z - Math.cos(b) * r;
-    const at = H.world === 'sim' ? Arena.collide('sim', x, z) : { x, z };
+    const at = spots[i];
     const t = newPlayer('b' + (++botSeq), { name: PERKS[id].name.toUpperCase(), bot: 1, wave: true, perk: id, hp: 1, hpMax: 1, x: at.x, z: at.z,
       yaw: U.bearing(at.x, at.z, h.x, h.z), guardUntil: H.now + PERK_ARM });
     H.players.set(t.id, t); ids.push(t.id);

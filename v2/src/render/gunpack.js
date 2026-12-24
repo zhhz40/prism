@@ -5,7 +5,7 @@
 /* global THREE */
 
 /** Blasters that have a pack. Everything else keeps its built model. */
-export const PACKED = { pulse: 1, forge: 1, trident: 1, volt: 1, wasp: 1, cyclone: 1, spark: 1, hush: 1, buzz: 1, brute: 1, longshot: 1, skylark: 1, cadence: 1, scatter: 1, torrent: 1, monsoon: 1, edge: 1 };
+export const PACKED = { pulse: 1, forge: 1, trident: 1, meridian: 1, volt: 1, wasp: 1, cyclone: 1, spark: 1, hush: 1, buzz: 1, brute: 1, longshot: 1, skylark: 1, cadence: 1, scatter: 1, torrent: 1, monsoon: 1, edge: 1 };
 // How they come: the hands and the blaster in hand first, then what is carried, then what a menu shows; two at a time, and
 // one that is slow or missing holds up nobody. A pack is opened a few milliseconds a frame and its pictures are decoded
 // off the main thread and sent to the graphics chip one a frame, so one that arrives in the middle of a fight costs no

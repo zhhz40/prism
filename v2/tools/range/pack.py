@@ -3,11 +3,35 @@ import sys,io,json,base64,os; sys.path.insert(0,os.path.dirname(os.path.abspath(
 import numpy as np
 from PIL import Image, ImageFilter
 from layout import fit,arrays
-D=os.environ['PT_WORK'].rstrip('/')+'/'; T=D+'build/tex/'; B=D+'build/'; rs=np.random.default_rng(9)
+D=os.environ['PT_WORK'].rstrip('/')+'/'; OUT=os.environ.get('PT_OUT') or os.path.join(os.path.dirname(os.path.abspath(__file__)),'../../assets/range-pack.js'); T=D+'build/tex/'; B=D+'build/'; rs=np.random.default_rng(9)
 SUN=np.array([-.42,.743,.52]); SUN/=np.linalg.norm(SUN); SK=3.6/np.pi; IM=1.0        # IM: brightest sky + bounce light the picture holds
 K,pos=fit(2048); arr=arrays(K,2048)
 sun=np.load(B+'sun.npy').astype(np.float32); ind=np.load(B+'ind.npy').astype(np.float32); S=sun.shape[0]; H=ind.shape[0]; print('sun',S,'ind',H,'ind 99%',np.percentile(ind,99),flush=True)
 HN=1024
+# --- faces only a texel or two wide (chamfers, thin rings): the bake covers them in part, so take the best texel across
+def mend(a,q,lim):
+    for c in K.charts:
+        x,y,w,h,lo,hi=c.r; x0,y0=int(x*q),int(y*q); w1,h1=max(1,int(np.ceil(w*q))),max(1,int(np.ceil(h*q)))
+        if min(w1,h1)>lim: continue
+        g=a[y0:y0+h1,x0:x0+w1]; ax=0 if h1<=w1 else 1; m=np.repeat(g.max(ax,keepdims=True),g.shape[ax],ax)
+        if max(w1,h1)<=lim: m[...]=g.reshape(-1,g.shape[-1]).max(0)
+        a[y0:y0+h1,x0:x0+w1]=m
+WHOLE=bool(np.load(B+'cov.npy').all())                                               # light.py lights every texel a face touches; bake.py leaves thin faces half empty
+if not WHOLE: mend(ind,ind.shape[0]/2048,3); mend(sun,sun.shape[0]/2048,4)
+def spot(c,q): x,y,w,h,lo,hi=c.r; return slice(int(y*q),int(y*q)+max(1,int(np.ceil(h*q)))),slice(int(x*q),int(x*q)+max(1,int(np.ceil(w*q))))
+# the light reaches a little over the edge of its chart, or the filter mixes black in as a dark seam
+def spill(a,which,far=4):
+    q=a.shape[0]/2048; full=np.zeros(a.shape[:2],bool); src=full.copy()
+    for c in K.charts: full[spot(c,q)]=True
+    for c in which: src[spot(c,q)]=True
+    for _ in range(far):
+        n=np.zeros(a.shape[:2],np.float32); t=np.zeros_like(a)
+        for dy in (-1,0,1):
+            for dx in (-1,0,1):
+                m=np.roll(src,(dy,dx),(0,1)); n+=m; t+=np.roll(a,(dy,dx),(0,1))*m[...,None]
+        new=(n>0)&~src&~full; a[new]=t[new]/n[new][:,None]; src|=new
+thin=lambda q,lim:[c for c in K.charts if min(np.ceil(c.r[2]*q),np.ceil(c.r[3]*q))<=lim]
+spill(ind,K.charts if WHOLE else thin(ind.shape[0]/2048,3)); spill(sun,K.charts if WHOLE else thin(sun.shape[0]/2048,4))
 def up(a,n): return np.stack([np.asarray(Image.fromarray(a[...,k]).resize((n,n),Image.BILINEAR)) for k in range(a.shape[2])],2) if a.shape[0]!=n else a
 ind=up(ind,HN); q=HN/2048
 # --- where every texel of the small light map is in the yard
@@ -50,14 +74,6 @@ for c in K.charts:                                                              
         X,Y,w_,h_,lo,hi=c.r; ind[int(Y*q):int((Y+h_)*q)+1,int(X*q):int((X+w_)*q)+1]+=.32*SK*max(0,-float(np.dot(c.n,SUN)))*np.array([1,.86,.66])
     if c.tag=='leaf':
         X,Y,w_,h_,lo,hi=c.r; ind[int(Y*q):int((Y+h_)*q)+1,int(X*q):int((X+w_)*q)+1]+=.10*SK*np.array([1,1.0,.55])
-for up_ in ('sail','sail_u'):                                                        # a shade cloth: one even light over all its small faces
-    groups={}
-    for c in K.charts:
-        if c.tag==up_: groups.setdefault(int(c.o[0]>0),[]).append(c)
-    for g_ in groups.values():
-        n_=np.mean([c.n for c in g_],0); n_/=np.linalg.norm(n_); s_=max(0,float(np.dot(n_,SUN))); v=np.mean([ind[int(c.r[1]*q):int(c.r[1]*q)+2,int(c.r[0]*q):int(c.r[0]*q)+2].mean((0,1)) for c in g_],0)
-        for c in g_:
-            X,Y,w_,h_,lo,hi=c.r; k=S/2048; ind[int(Y*q):int((Y+h_)*q)+1,int(X*q):int((X+w_)*q)+1]=v+(0 if up_=='sail' else .30*SK*max(0,-float(np.dot(n_,SUN))))*np.array([1,.88,.70]); sun[int(Y*k):int((Y+h_)*k)+1,int(X*k):int((X+w_)*k)+1]=SK*s_*.91
 ml=up(mul@np.array([.3,.6,.1],np.float32)[...,None],S)[...,0]; g=np.clip(sun[...,1]/(SK*.91),0,1.2)*ml
 enc=lambda a:(np.clip(a,0,1)**.5*255+.5).astype(np.uint8)
 sunI=Image.fromarray(enc(g*.85)[::-1]); indI=Image.fromarray(np.concatenate([enc(ind*mul/IM),(np.clip(alpha,0,1)*255).astype(np.uint8)[...,None]],2)[::-1],'RGBA')
@@ -95,4 +111,4 @@ for e in K.occl:
 c=next(c for c in K.charts if c.key=='floor'); X,Y,w_,h_,lo,hi=c.r; k=S/2048; fl=np.clip(sun[int(Y*k):int((Y+h_)*k),int(X*k):int((X+w_)*k),1]/(SK*.91*SUN[1]),0,1); sh=np.asarray(Image.fromarray((fl[::-1]*255).astype(np.uint8)).resize((128,88),Image.BOX)); meta['shade']=blob(sh)      # row 0 = north
 meta.update(pr=PR,sk=SK,im=IM,occ=occ,sun=[round(float(v),4) for v in SUN],tris=sum(v['ni'] for v in meta['mesh'].values())//3)
 b64=lambda b:base64.b64encode(b).decode(); bn=b''.join(BIN); print('shape %d KB'%(len(bn)//1024),'pictures %d KB'%(sum(map(len,IMG.values()))//1024))
-OUT=D+'game/assets/range-pack.js'; open(OUT,'w').write('window.PT_RANGE='+json.dumps({'v':1,'m':meta,'b':b64(bn),'i':{k:b64(v) for k,v in IMG.items()}},separators=(',',':'))+';\n'); print('pack %d KB'%(os.path.getsize(OUT)//1024),meta['tris'],'triangles')
+open(OUT,'w').write('window.PT_RANGE='+json.dumps({'v':1,'m':meta,'b':b64(bn),'i':{k:b64(v) for k,v in IMG.items()}},separators=(',',':'))+';\n'); print('pack %d KB'%(os.path.getsize(OUT)//1024),meta['tris'],'triangles')

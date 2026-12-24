@@ -1,6 +1,7 @@
 # place.py - the place: "Salt Quay", a walled yard at an old harbour. Our own drawing. All of it stands on the exact collision
 # rectangle of src/core/arena.js (inside faces x = -32 / 32, z = -22 / 22, wall 4 m, floor y = 0); what comes into the yard is
-# above 2.4 m, or thinner than the 0.38 m a player keeps from the wall.
+# above 2.2 m, flat on the floor, or thinner than the 0.38 m a player keeps from the wall. Nothing stands in the yard: there is
+# nothing to hide behind and nothing drawn that is not solid (test/unit/yard.test.mjs reads the finished pack and checks it).
 from kit import *
 W,H_,X0,Z0=64,44,-32,-22
 def build():
@@ -102,10 +103,19 @@ def build():
             x=b
     def door(F,s,w,h,rise,name='gate',leaves=2,tint=O,frame=stone,depth=.2,fw=.24,mat='ashlar'):
         q=(s,0,s+w,h,rise); reveal(F,q,depth,mat,frame,sill=False); filler(F,q,depth-.02,name,leaves,tint,dens=16); surround(F,q,fw,.07,mat,frame); return q
-    def ivy(F,s0,s1,t0,t1,n,bloom=.5,size=(.9,1.5),hang=False):
+    def ivy(F,s0,s1,t0,t1,n,bloom=.5,size=(.9,1.5),hang=False,d=.10):
+        if not hang:
+            for i in range(n):
+                s=R.uniform(s0,s1); t=R.uniform(t0,t1); z=R.uniform(*size); a=R.uniform(-.4,.4); r=F.su*math.cos(a)+F.y*math.sin(a); card(K,F.p(s,t,d+.16*R.random()),r,F.y+F.n*R.uniform(0,.3),z,z,'bloom' if R.random()<bloom else 'ivy',(R.uniform(.8,1.1),)*3,bend=R.uniform(.15,.45),dens=6)
+            return
+        # grown over the top of the wall: one long mass, thick in the middle and thin at its ends, the strands falling where they like
+        step=(s1-s0)/n; run=R.random()<bloom
         for i in range(n):
-            s=s0+(s1-s0)*R.random(); y=R.random(); y=(1-y*y) if hang else y; t=t0+(t1-t0)*y; z=R.uniform(*size); a=R.uniform(-.6,.6); r=F.su*math.cos(a)+F.y*math.sin(a); up=F.y*math.cos(a)-F.su*math.sin(a)+F.n*R.uniform(.0,.35)
-            card(K,F.p(s,t,.10+.16*R.random()),r,up,z,z,'bloom' if R.random()<bloom else 'ivy',(R.uniform(.8,1.1),)*3,bend=R.uniform(.15,.45),dens=6)
+            q=(i+.5)/n; fat=math.sin(math.pi*min(1,max(0,q)))**.5; s=s0+(i+.5+R.uniform(-.35,.35))*step; z=R.uniform(.95,1.5)*(.55+.55*fat); w=z*R.uniform(.9,1.25)
+            if R.random()<.35: run=R.random()<bloom
+            top=t1+.10*fat+R.uniform(-.10,.10); a=R.uniform(-.16,.16); r=F.su*math.cos(a)+F.y*math.sin(a)
+            card(K,F.p(s,top-z*.5,d+.05+.20*R.random()),r*(1 if R.random()<.5 else -1),F.y+F.n*R.uniform(-.05,.22),w,z,'bloom' if run else 'ivy',(R.uniform(.78,1.12),)*3,bend=R.uniform(.1,.4),dens=6)
+            if i%2==0: card(K,F.p(s+R.uniform(-.2,.2),top-.02,-.12),F.su,F.y*.5-F.n*.7,w*1.05,.62,'crown',(R.uniform(.8,1.1),)*3,bend=.25,dens=6)
     def pot(F,s,d=.19,h=.36,r=.17,plant='ivy',tint=(.80,.44,.28)):
         P=[(r*.68,0),(r*.92,h*.75),(r,h*.78),(r*1.04,h),(r*.9,h)]; n=10
         for a,b in zip(P,P[1:]):
@@ -115,7 +125,7 @@ def build():
                 if fl: u=-u; o=q[1]
                 c=K.chart(o,u,v,'atlas','pot',10); L2=np.linalg.norm(q[2]-q[3]); e=(L-L2)/2
                 rn=[F.su*math.cos(w)+F.n*math.sin(w) for w in ((w1,w0) if fl else (w0,w1))]; poly(c,[(0,0),(L,0),(L-e,hh),(e,hh)],tint,[auv('canvas',.1,.1),auv('canvas',.3,.1),auv('canvas',.3,.4),auv('canvas',.1,.4)],norms=[rn[0],rn[1],rn[1],rn[0]])
-        for k in range(4): a=k*math.pi/4+R.random()*.3; card(K,F.p(s,h+.24,d),F.su*math.cos(a)+F.n*math.sin(a)*.7,F.y,.62,.62,plant,bend=.2,dens=6)
+        for k in range(4): a=(-.22,.22,1.2,1.94)[k]+R.uniform(-.08,.08); q=k>1; card(K,F.p(s,h+.19,d-(0 if q else .02)),F.su*math.cos(a)+F.n*math.sin(a),F.y,.34 if q else .66,.46 if q else .52,'crown' if plant=='ivy' or k%2 else plant,bend=.0 if q else .15,dens=6)
     def weeds(F,s0,s1,n):
         for i in range(n):
             s=R.uniform(s0,s1); w=R.uniform(.5,1.1); u0=R.random()*.6; h=R.uniform(.12,.26); r=F.su*(1 if R.random()<.5 else -1); C=F.p(s,h/2-.01,R.uniform(.06,.14)); c=K.chart(C-r*w/2-F.y*h/2,r,F.y+F.n*.25,'leaves','leaf',6,True); poly(c,[(0,0),(w,0),(w,h),(0,h)],(.95,.95,.9),[auv('weed',u0,0),auv('weed',u0+.35*w,0),auv('weed',u0+.35*w,1),auv('weed',u0,1)])
@@ -136,19 +146,14 @@ def build():
             m=(d0+d1)/2 if ridge else d0; roof(F,s0-.2,s1+.2,h-.02,d1+.45,h+roofh,m,eave=False); 
             if ridge: roof(Frame(K,F.p(s1,0,d0),-F.su,-F.n),-.2,s1-s0+.2,h-.02,.45,h+roofh,-(d1-d0)/2,eave=False)
         K.occl.append((F.p(s0,0,d0),F.p(s1,h+roofh*.6,d1)))
-    def gable(F,s,f,h,rise,run,mat,tint):
-        c=F.plane(s,0,0,f,mat,'wall',8); sg=1 if np.dot(c.u,F.n)>0 else -1; a=-run*sg; q=[(0,h),(0,h+.02),(a,h+rise),(a,h)]; ar=sum(q[k][0]*q[(k+1)%4][1]-q[(k+1)%4][0]*q[k][1] for k in range(4)); poly(c,q if ar>0 else q[::-1],tint); c2=F.plane(s,0,0,f,mat,'wall',8); a0,a1=sorted((0,a)); rect(c2,a0,0,a1,h,tint)
+    def gable(F,s,f,h,rise,run,mat,tint):                               # the whole end wall of a house with a pitched roof, its ridge `run` behind the front
+        c=F.plane(s,0,0,f,mat,'wall',8); sg=1 if np.dot(c.u,F.n)>0 else -1; a0,a1=sorted((0,-2*run*sg)); rect(c,a0,0,a1,h,tint); poly(c,[(a0,h),(a1,h),((a0+a1)/2,h+rise)],tint)
+    def back(F,s0,s1,h,rise,run,over=.3):                               # the far side of that roof
+        roof(Frame(K,F.p(s1,0,-2*run),-F.su,-F.n),-over,s1-s0+over,h+.02,.4,h+rise,-run,eave=False)
     def bench(F,s,w=1.7):
         for a in (s+.12,s+w-.2): box(F,a,0,.03,a+.08,.42,.34,'planks',(1.3,1.2,1.1),'flrt',.008); box(F,a,.42,.03,a+.08,.88,.08,'planks',(1.3,1.2,1.1),'flrt',.008)
         for d in (.06,.16,.26): box(F,s,.42,d,s+w,.455,d+.085,'planks',(1.9,1.7,1.45),'flrtu',.006,rot=True)
         for y in (.58,.74): box(F,s,y,.08,s+w,y+.11,.11,'planks',(1.9,1.7,1.45),'flrtu',.006,rot=True)
-    def crates(F,s,k,tint=(2.0,1.8,1.5)):                             # stacked fish boxes, 0.34 m deep
-        y=0
-        for i in range(k):
-            o=R.uniform(-.03,.03); h=.21
-            for a,b in ((.0,.09),(.11,.20)): box(F,s+o,y+a,.33,s+o+.58,y+b,.35,'planks',tint,'flrtu',.004,rot=True); 
-            for e in (s+o,s+o+.55): box(F,e,y,.03,e+.03,y+.20,.33,'planks',tint,'flrt',.004)
-            box(F,s+o+.03,y+.01,.03,s+o+.55,y+.03,.33,'planks',(1.2,1.1,1.0),'t'); y+=h
     def meter(F,s,t,w=.42,h=.56): box(F,s,t,0,s+w,t+h,.17,'atlas',(.85,.86,.80),'flrtu',.012,('white',.1,.1,.9,.9)); box(F,s+w-.07,t+h*.45,.17,s+w-.04,t+h*.6,.19,'atlas',O,'flrtu',0,('iron',.2,.2,.4,.6)); tube(K,[F.p(s+w/2,t+h,.06),F.p(s+w/2,3.75,.06)],.014,n=4,dens=5)
     def oars(F,s):
         for i in range(3):
@@ -160,8 +165,8 @@ def build():
     for s in (1.2,4.1,8.2,11.1,15.2,18.1,22.0,24.4): up.append(window(N,s,4.7,.8,.8,(.75,.72,.66),frame=sand,kind='bars'))
     wall(N,0,26,0,H1,hs+up,'plaster',ochre); plinth(N,0,26,.95,gaps=[(h[0]-.24,h[2]+.24) for h in hs[:3]]+[(22.7,24.85)])
     profile(N,0,26,[(0,4.0),(.05,4.05),(.05,4.16),(0,4.2)],'ashlar',stone,caps=False); profile(N,0,26,[(0,6.45),(.06,6.5),(.09,6.62),(.16,6.7),(.16,6.8),(0,6.8)],'ashlar',stone)
-    roof(N,-.3,26.0,H1+.02,.62,H1+2.4,-5.4); gutter(N,-.3,26,H1-.02,.70); pipe(N,8.9,0,H1-.1); pipe(N,21.6,0,H1-.1)
-    gable(N,-.0,'l',H1,2.38,5,'plaster',ochre); gable(N,26.0,'r',H1,2.38,5,'plaster',ochre); crates(N,6.35,4); crates(N,7.0,2); crates(N,14.0,3); bench(N,19.95,1.5); meter(N,7.4,1.3); oars(N,21.0)
+    roof(N,-.3,26.0,H1+.02,.62,H1+2.4,-5); back(N,0,26,H1,2.4,5); gutter(N,-.3,26,H1-.02,.70); pipe(N,8.9,0,H1-.1); pipe(N,21.6,0,H1-.1)
+    gable(N,-.0,'l',H1,2.38,5,'plaster',ochre); gable(N,26.0,'r',H1,2.38,5,'plaster',ochre); bench(N,19.95,1.5); meter(N,7.4,1.3); oars(N,21.0)
     for s in (2.6,14.9,): lantern(N,s,3.0)
     lantern(N,22.35,2.55); K.occl.append((N.p(0,0,-5),N.p(26,H1+1,0)))
     facing_rect(N,16.0,3.68,16.0+.001,3.69,.0,'ashlar'); box(N,20.35,2.5,0,21.25,2.88,.02,'atlas',O,'flrtu',0,'sign')
@@ -174,10 +179,10 @@ def build():
             else: w2.append(window(N,s,t,1.05,1.55,wht,teal if i!=3 or r else None,(R.uniform(4,24),R.uniform(4,40)),wht))
     wall(N,26,42,0,H2,g0+w2,'plaster',cream); balcony(N,30.5,36.5,3.5); plinth(N,26,42,.6,'ashlar',.05,[(27.4,29.3),(36.4,39.6)],wht)
     quoins(N,26,.0,H2-.5); quoins(N,42,.0,H2-.5,both=0); profile(N,26,42,[(0,8.5),(.05,8.55),(.09,8.7),(.20,8.8),(.22,8.95),(0,8.95)],'ashlar',wht)
-    roof(N,25.7,42.3,H2+.02,.66,H2+2.0,-5); gutter(N,25.7,42.3,H2-.02,.74); pipe(N,41.2,0,H2-.1); K.occl.append((N.p(26,0,-5),N.p(42,H2+1,0)))
+    roof(N,25.7,42.3,H2+.02,.66,H2+2.0,-5); back(N,26,42,H2,2.0,5); gutter(N,25.7,42.3,H2-.02,.74); pipe(N,41.2,0,H2-.1); K.occl.append((N.p(26,0,-5),N.p(42,H2+1,0)))
     for s0,s1,f in ((25.98,26,'l'),(42,42.02,'r')): facing_rect(N,0,0,0,0,0,'plaster')
     for s,f in ((26,'l'),(42,'r')):
-        c=N.plane(s,0,0,f,'plaster','wall',8); sg=1 if np.dot(c.u,N.n)>0 else -1; a0,a1=sorted((0,-5*sg)); rect(c,a0,0,a1,H2,cream); poly(c,[(a0,H2),(a1,H2),((a1 if sg<0 else a0),H2+2)] if sg>0 else [(a0,H2),(a1,H2),(a0,H2+2)],cream)
+        gable(N,s,f,H2,2.0,5,'plaster',cream)
     awning(N,30.4,34.2,3.05,.55,1.35,(.86,.74,.52),(.50,.30,.22)); awning(N,35.9,40.1,3.1,.55,1.35,(.88,.84,.74),(.36,.46,.46))
     lantern(N,29.75,2.75); box(N,31.0,.55,.0,33.6,.80,.32,'planks',(1.6,1.4,1.2),'flrtu',.01,rot=True); 
     for s in (31.3,31.75,32.2,32.65,33.1): card(K,N.p(s,1.0,.18),N.su,N.y+N.n*.3,.62,.62,'bloom' if s>32 else 'ivy',bend=.3)
@@ -189,7 +194,7 @@ def build():
     for x,d,z in ((46.5,-3.6,7.6),(56.5,-4.2,8.6),(62.0,-3.0,6.6)):
         for a in (0,1.25): card(K,N.p(x,z/2-.2,d),N.su*math.cos(a)+N.n*math.sin(a),N.y,z,z,'tree',dens=5)
     block(N,44,56,-9,-16,8.4,rose,1.6,5); block(N,57,66,-7,-14,6.4,cream,1.3,4)
-    bench(N,52.4); bench(N,57.2,1.5); crates(N,62.3,3); meter(N,48.4,1.25); oars(N,44.2)
+    bench(N,52.4); bench(N,57.2,1.5); meter(N,48.4,1.25); oars(N,44.2)
     # ---------------------------------------------------------------- east: sea wall with the harbour gate
     q=(20.0,0,24.0,4.9,1.6); reveal(E,q,.24,'ashlar',stone,sill=False); filler(E,q,.22,'gate',2,(1.1,1.0,.95),dens=16); surround(E,q,.36,.10,'ashlar',stone,14)
     wall(E,0,17.5,0,4.0,(),'plaster',cream); wall(E,26.5,44,0,4.0,(),'plaster',cream); wall(E,17.5,26.5,0,6.9,[q],'ashlar',stone,d=.0)
@@ -198,7 +203,7 @@ def build():
     profile(E,17.3,26.7,[(0,6.1),(.10,6.16),(.12,6.34),(.26,6.46),(.28,6.62),(0,6.7)],'ashlar',stone); coping(E,17.3,26.7,6.9)
     for f,s in (('l',17.5),('r',26.5)): facing_rect(E,0,0,0,0,0,'ashlar'); c=E.plane(s,0,0,f,'ashlar','wall',8); sg=1 if np.dot(c.u,E.n)>0 else -1; a0,a1=sorted((0,-.5*sg)); rect(c,a0,3.9,a1,6.9,stone)
     for s in (4.2,8.8,13.2,30.6,35.2,39.8): box(E,s,0,0,s+.7,3.9,.18,'plaster',cream,'flr',.02); box(E,s-.05,3.55,0,s+.75,3.72,.24,'ashlar',stone,'flrtu',.02)
-    bench(E,5.6); crates(E,9.6,2); crates(E,14.1,4); crates(E,14.75,3); bench(E,31.6,1.8); oars(E,28.0); crates(E,36.2,3)
+    bench(E,5.6); bench(E,31.6,1.8); oars(E,28.0)
     lantern(E,18.9,3.2); lantern(E,25.1,3.2); box(E,21.2,5.35,0,22.8,6.0,.05,'ashlar',(.8,.76,.70),'flrtu',.02)
     ivy(E,.2,5.6,2.4,4.3,14,.5,hang=True); K.occl.append((E.p(17.5,0,-.6),E.p(26.5,7,0)))
     block(E,30,40,-6,-13,7.2,sand,1.4,4); block(E,2,12,-10,-17,6.8,grey,1.3,4)
@@ -206,18 +211,16 @@ def build():
     d1=[door(S,4.2,1.7,2.7,.0,'gate',1,(.9,1.0,1.05),wht,fw=.16),(8.8,.9,10.6,2.7,0),door(S,14.6,2.7,3.3,.7,'gate',2,(1.1,.85,.7))]
     reveal(S,d1[1],.18,'plaster',wht); filler(S,d1[1],.15,'win',2,wht); surround(S,d1[1],.13,.04,'ashlar',wht,sill=.08); u1=[window(S,s,4.7,1.05,1.6,wht,blue,(R.uniform(5,30),R.uniform(5,30)),wht) for s in (2.2,6.4,10.6,14.8,19.0)]
     wall(S,0,22.5,0,8.2,d1+u1,'plaster',rose); plinth(S,0,22.5,.8,gaps=[(4.0,6.1),(14.3,17.6)]); quoins(S,22.5,0,7.8,both=0); profile(S,0,22.5,[(0,7.7),(.07,7.78),(.16,7.9),(.16,8.0),(0,8.0)],'ashlar',stone)
-    roof(S,-.3,22.7,8.22,.62,10.2,-5); gutter(S,-.3,22.7,8.18,.70); pipe(S,12.7,0,8.1); awning(S,8.2,11.2,3.1,.5,1.2,(.80,.72,.56),(.42,.50,.42)); K.occl.append((S.p(0,0,-5),S.p(22.5,8.2,0))); lantern(S,7.2,2.7); lantern(S,18.4,3.0)
-    gable(S,22.5,'r',8.2,1.98,5,'plaster',rose); bench(S,12.95,1.4); crates(S,19.6,4); crates(S,20.3,2); meter(S,18.9,1.3); bench(S,33,1.8); crates(S,39.6,3)
+    roof(S,-.3,22.8,8.22,.62,10.2,-5); back(S,0,22.5,8.2,2.0,5); gutter(S,-.3,22.7,8.18,.70); pipe(S,12.7,0,8.1); awning(S,8.2,11.2,3.1,.5,1.2,(.80,.72,.56),(.42,.50,.42)); K.occl.append((S.p(0,0,-5),S.p(22.5,8.2,0))); lantern(S,7.2,2.7); lantern(S,18.4,3.0)
+    gable(S,22.5,'r',8.2,1.98,5,'plaster',rose); bench(S,12.95,1.4); meter(S,18.9,1.3); bench(S,33,1.8)
     wall(S,22.5,42,0,3.86,(),'rubble',(1.05,1.0,.92)); coping(S,22.5,42,3.86); 
     for s in (26.8,31.8,36.8): box(S,s,0,0,s+.7,3.86,.18,'ashlar',stone,'flrt',.03)
     ivy(S,28,35,2.6,4.3,14,.1,hang=True); K.occl.append((S.p(22.5,0,-.5),S.p(42,4,0)))
-    for x,d,z in ((29,-4.6,9.0),(37.5,-4.0,8.0)):
-        for a in (.2,1.5): card(K,S.p(x,z/2-.2,d),S.su*math.cos(a)+S.n*math.sin(a),S.y,z,z,'tree',dens=5)
     block(S,24,33,-12,-19,8.6,cream,1.5,4); block(S,34,44,-9,-16,7.0,ochre,1.4,4)
     ar=[(44.0+i*4.35,0,46.9+i*4.35,3.7,1.45) for i in range(4)]; u3=[window(S,s,5.0,1.0,1.45,wht,(.62,.46,.34),(R.uniform(5,30),R.uniform(5,30)),wht) for s in (45,49.35,53.7,58.05)]
     for i,h in enumerate(ar): reveal(S,h,.20,'plaster',wht,sill=False); surround(S,h,.22,.06,'ashlar',stone); filler(S,h,.18,'gate' if i in (0,2) else 'win',2 if i in (0,2) else 3,(.8,.95,.95) if i in (0,2) else (.6,.62,.58))
     wall(S,42,64,0,7.8,ar+u3,'plaster',sand); quoins(S,42,0,7.4); profile(S,42,64,[(0,4.25),(.06,4.3),(.06,4.45),(0,4.5)],'ashlar',stone); profile(S,42,64,[(0,7.3),(.07,7.38),(.16,7.5),(.16,7.6),(0,7.6)],'ashlar',stone)
-    roof(S,41.8,64.3,7.82,.62,9.8,-5); gutter(S,41.8,64.3,7.78,.70); pipe(S,47.5,0,7.7); K.occl.append((S.p(42,0,-5),S.p(64,8.8,0)))
+    roof(S,41.7,64.3,7.82,.62,9.8,-5); back(S,42,64,7.8,2.0,5); gutter(S,41.8,64.3,7.78,.70); pipe(S,47.5,0,7.7); K.occl.append((S.p(42,0,-5),S.p(64,8.8,0)))
     gable(S,42,'l',7.8,1.98,5,'plaster',sand); gable(S,64,'r',7.8,1.98,5,'plaster',sand)
     # ---------------------------------------------------------------- west: wall and the harbour master's tower
     T0,T1,TH=29.5,37.5,13.5; q=[door(Wt,32.4,2.2,3.4,1.1,'door',1,(1.1,1.05,1.0),fw=.28)]; tw=[]
@@ -237,29 +240,9 @@ def build():
     tube(K,[ap-V(0,.1,0),ap+V(0,1.6,0)],.04); K.occl.append((Wt.p(T0,0,-8),Wt.p(T1,TH+1,0)))
     wall(Wt,0,T0,0,3.86,(),'plaster',sand); wall(Wt,T1,44,0,3.86,(),'plaster',sand); coping(Wt,0,T0,3.86); coping(Wt,T1,44,3.86); plinth(Wt,0,T0,.7,'rubble',.06); plinth(Wt,T1,44,.7,'rubble',.06)
     for s in (4.6,10.2,15.8,21.4,27.0): box(Wt,s,0,0,s+.62,3.86,.16,'ashlar',stone,'flrt',.03)
-    bench(Wt,6.4); crates(Wt,13.4,3); bench(Wt,17.9,1.6); oars(Wt,24.6); crates(Wt,40.2,4); crates(Wt,40.9,3)
+    bench(Wt,6.4); bench(Wt,17.9,1.6); oars(Wt,24.6)
     ivy(Wt,16.5,27,2.5,4.3,18,.3,hang=True); K.occl.append((Wt.p(0,0,-.5),Wt.p(29.5,4,0))); block(Wt,3,14,-7,-14,7.6,rose,1.4,4); block(Wt,17,26,-10,-17,6.6,cream,1.3,3)
-    for x,d,z in ((15.5,-3.8,8.0),):
-        for a in (.4,1.7): card(K,Wt.p(x,z/2-.2,d),Wt.su*math.cos(a)+Wt.n*math.sin(a),Wt.y,z,z,'tree',dens=5)
     # ---------------------------------------------------------------- overhead, pots, weeds
-    def sail(P,tint,dip=.5,n=8):                                    # a shade cloth between three points, edges drawn in
-        P=[np.array(q,float) for q in P]; cen=sum(P)/3; grid={}
-        for i in range(n+1):
-            for j in range(n+1-i):
-                a,b=i/n,j/n; c_=1-a-b; q=P[0]*a+P[1]*b+P[2]*c_; pull=.42*(a*b*(1-c_)**3+b*c_*(1-a)**3+c_*a*(1-b)**3); q=q+(cen-q)*pull-V(0,1,0)*dip*2.2*(a*b+b*c_+c_*a); grid[i,j]=q
-        for i in range(n):
-            for j in range(n-i):
-                for T in ([(i,j),(i+1,j),(i,j+1)],[(i+1,j),(i+1,j+1),(i,j+1)] if i+j<n-1 else None):
-                    if T is None: continue
-                    q=[grid[x] for x in T]
-                    for m in (0,1):
-                        w=q if m==0 else q[::-1]; u=w[1]-w[0]; L=np.linalg.norm(u); u/=L; nn=np.cross(u,w[2]-w[0]); nn/=np.linalg.norm(nn); v=np.cross(nn,u); o=w[0]
-                        c=K.chart(o,u,v,'atlas','sail' if nn[1]>0 else 'sail_u',3); c.key=None; pts=[(np.dot(x-o,u),np.dot(x-o,v)) for x in w]; poly(c,pts,tint,[auv('canvas',.05+.9*((x[0]*.23)%1 if False else (T2[0]/n)),.05+.9*T2[1]/n) for x,T2 in zip(w,(T if m==0 else T[::-1]))])
-        for q in P: d=q-cen; d/=np.linalg.norm(d); tube(K,[q-d*.05,q+d*.7],.012,n=4)
-        K.occl.append(('tri',P))
-    for F,s,h in ((N,54.91,6.6),(E,9.15,6.4),(Wt,10.5,6.4),(S,54.6,6.9)): 
-        if F is not S: tube(K,[F.p(s,3.8,.24),F.p(s,h,.24)],.055,uv='galv',tint=(.8,.75,.7),n=7,dens=9)
-    sail((N.p(54.91,6.35,.75),E.p(9.15,6.15,.75),N.p(63.2,4.75,.8)),(1.0,.95,.84),.55); sail((Wt.p(10.5,6.15,.75),S.p(55.4,6.6,.7),S.p(62.6,5.2,1.2)),(.93,.72,.50),.5)
     # a ring of slabs with setts laid in circles: the old turning place
     rc=K.chart((-5,.005,5),(1,0,0),(0,0,-1),'setts','floor',19); r2=K.chart((-5,.006,5),(1,0,0),(0,0,-1),'ashlar','floor',12); nseg=48
     for k in range(nseg):
@@ -268,11 +251,42 @@ def build():
             q=[(5+r*math.cos(a),5+r*math.sin(a)) for r,a in ((ra,a0),(rb,a0),(rb,a1),(ra,a1))]; f=um/nseg; v0,v1=(ra/2,rb/2) if ch is rc else (.015,.24); uv=[(k*f,v0),(k*f,v1),((k+1)*f,v1),((k+1)*f,v0)]
             if ra==0: q,uv=q[1:3]+[q[0]],uv[1:3]+[uv[0]]
             poly(ch,q,(1,1,1) if ch is rc else (.72,.74,.74),uv)
+    # a compass star let into the middle of the ring, flat as everything on this floor
+    st=K.chart((-2.6,.009,2.6),(1,0,0),(0,0,-1),'ashlar','flat',12); pt=lambda r,a:(2.6+r*math.sin(a),2.6+r*math.cos(a))
+    for k in range(8):
+        a=k*math.pi/4+math.pi/8*0; L,b=(2.2,.50) if k%2==0 else (1.35,.62); e=math.pi/8
+        for sd,t in ((-1,(1.10,1.02,.88)),(1,(.62,.34,.27))): q=[pt(0,0),pt(b,a+sd*e),pt(L,a)]; poly(st,q if sd>0 else [q[0],q[2],q[1]],t)
+    for k in range(48):
+        a0,a1=(math.pi*2*k/48,math.pi*2*(k+1)/48); poly(st,[pt(2.36,a0),pt(2.36,a1),pt(2.50,a1),pt(2.50,a0)],(.44,.42,.41))
+    # ---------------------------------------------------------------- green, all of it flat against the walls or behind them
+    def foot(F,s0,s1):                                                  # a strip of earth at the foot of the wall, planted: nothing comes out further than 0.36 m
+        c=facing_rect(F,s0,0,s1,.33,0,'plaster',(.30,.21,.14),'t',tag='soil',dens=10); c.o=c.o+F.y*.010
+        for i in range(int((s1-s0)*2.3)):
+            s=s0+.35+(s1-s0-.7)*(i+R.random())/int((s1-s0)*2.3); a=R.uniform(-.14,.14); r=F.su*math.cos(a)+F.n*math.sin(a); r=r*(1 if R.random()<.5 else -1); k=R.random(); d=R.uniform(.10,.22)
+            if k<.55: z=R.uniform(.6,.95); card(K,F.p(s,z*.30,d),r,F.y,z,z*.75,'crown',(R.uniform(.75,1.08),)*3,bend=.12,dens=6)
+            elif k<.75: z=R.uniform(.5,.75); card(K,F.p(s,z*.36,d),r,-F.y,z,z*.8,'bloom',(R.uniform(.85,1.1),)*3,bend=.12,dens=6)
+            else:
+                u0=R.random()*.6; w_=R.uniform(.5,.8); h_=R.uniform(.35,.6); c=K.chart(F.p(s,0,d)-r*w_/2,r,F.y,'leaves','leaf',6,True); poly(c,[(0,0),(w_,0),(w_,h_),(0,h_)],(.8,.95,.8),[auv('weed',u0,0),auv('weed',u0+.22,0),auv('weed',u0+.22,1),auv('weed',u0,1)])
+    def climber(F,s,h,w,bloom):                                         # trained up the wall from its foot: two stems and flat sprays, wider and thicker towards the top
+        for sd in (-1,1): tube(K,[F.p(s+sd*.04,0,.09),F.p(s+sd*.10,h*.35,.07),F.p(s+sd*w*.45,h*.8,.07)],.022,'leaves',(1.1,1.05,1.0),4,'bark',dens=6)
+        n=int(w*h*3.4)
+        for i in range(n):
+            t=(.14+.86*((i+R.random())/n)**.75)*h; q=s+R.gauss(0,.36)*w*(.35+.65*t/h); z=R.uniform(.65,1.05); a=R.uniform(-.5,.5); r=F.su*math.cos(a)+F.y*math.sin(a); f=R.random()<bloom
+            card(K,F.p(q,t,.09+.12*R.random()),r,F.y*math.cos(a)-F.su*math.sin(a)+F.n*R.uniform(0,.12),z,z*(1.0 if f else .78),'bloom' if f else 'crown',(R.uniform(.78,1.1),)*3,bend=R.uniform(.05,.2),dens=6)
+    def street(F,s,d,h,crown,n=58):                                     # a tree in the lane behind the wall: a crown over it and moving light under it
+        C=F.p(s,0,d); top=C+V(0,h,0); tube(K,[C+V(0,2.6,0),C+V(.05,h*.72,.03),top],.17,'leaves',(1.15,1.1,1.05),7,'bark',dens=6)
+        for k in range(5): a=k*1.257+R.uniform(-.3,.3); tube(K,[top-V(0,.5,0),top+V(math.cos(a)*crown*.5,crown*(.25+.2*R.random()),math.sin(a)*crown*.5)],.06,'leaves',(1.1,1.05,1.0),4,'bark',dens=5)
+        for k in range(n):
+            a=k*2.4; el=math.asin(-.55+1.5*(k+.5)/n); q=crown*(.62+.16*R.random() if k%3 else .30+.2*R.random()); c_=top+V(0,crown*.30,0)+V(math.cos(a)*math.cos(el)*q,math.sin(el)*q*.88,math.sin(a)*math.cos(el)*q); b=a+R.uniform(1.1,2.0); z=crown*R.uniform(.46,.70); g=R.uniform(.80,1.12)
+            card(K,c_,V(math.cos(b),R.uniform(-.25,.25),math.sin(b)),V(R.uniform(-.35,.35),1,R.uniform(-.35,.35)),z,z*.78,'crown',(g*.80,g*.98,g*.84),bend=R.uniform(.2,.5),dens=5)
+    for F,a,b in ((N,53.9,57.0),(N,59.1,63.4),(Wt,8.7,13.0),(Wt,20.0,26.8),(Wt,38.3,43.5),(E,.4,5.2),(E,9.8,12.9),(E,34.3,39.5),(S,23.3,32.6),(S,35.2,41.4)): foot(F,a,b)
+    climber(N,61.0,3.6,1.5,.40); climber(Wt,23.6,3.5,1.6,.10); climber(Wt,12.0,3.3,1.1,.45); climber(E,2.2,3.6,1.5,.40); climber(E,37.6,3.4,1.2,.05); climber(S,29.8,3.5,1.6,.08); climber(S,39.6,3.3,1.1,.0)
+    street(S,25.2,-1.9,6.6,2.3); street(S,31.6,-2.2,7.4,2.6); street(S,38.2,-1.9,6.4,2.2); street(Wt,6.3,-2.0,6.8,2.4); street(Wt,25.4,-2.1,7.2,2.5)
     for i in range(420):                                            # petals and dry leaves under the wall plants
-        j=R.random(); x,z=(R.uniform(20,31.7),-22+abs(R.gauss(0,1.1))+.05) if j<.6 else (32-abs(R.gauss(0,.9))-.05,R.uniform(-21.8,-15)) if j<.8 else (-32+abs(R.gauss(0,.8))+.05,R.uniform(-5,6))
+        j=R.random(); x,z=(R.uniform(20,31.7),-22+abs(R.gauss(0,1.1))+.05) if j<.45 else (32-abs(R.gauss(0,.9))-.05,R.uniform(-21.8,-15)) if j<.6 else (-32+abs(R.gauss(0,.8))+.05,R.uniform(-5,16)) if j<.8 else (R.uniform(-9.5,8.5),22-abs(R.gauss(0,1.6))-.05)
         a=R.random()*6.28; w=R.uniform(.03,.055); fl=R.random()<.6; e=V(math.cos(a),0,math.sin(a)); c=K.chart(V(x,.008+R.random()*.006,z),e,np.cross(V(0,1,0),e),'leaves','flat',4); U=(3.52,.55) if fl else (2.5,.55); poly(c,[(0,0),(w,0),(w,w),(0,w)],(1,1,1) if fl else (1.5,1.1,.7),[((U[0]+p)/4,1-(U[1]-q)/2) for p,q in ((0,0),(.05,0),(.05,.05),(0,.05))])
-    wires=[(N.p(14.2,6.2,.1),S.p(49.4,6.6,.1),.9),(N.p(14.8,6.0,.1),S.p(48.6,6.3,.1),1.0),(N.p(41.6,8.2,.1),S.p(22.0,6.4,.1),1.1),(N.p(26.2,8.0,.1),Wt.p(37.3,8.4,.1),.7),(N.p(41.7,7.6,.1),E.p(17.7,6.0,.1),.8),(E.p(26.3,6.0,.1),S.p(1.2,6.2,.1),.6)]
-    for a,b,d in wires: tube(K,sag(a,b,d,14),.016,n=3,dens=3,tag='wire')
+    wires=[(N.p(14.2,6.2,.1),S.p(49.4,6.6,.1),.9),(N.p(41.6,8.2,.1),S.p(22.0,6.4,.1),1.1),(E.p(26.3,6.0,.1),S.p(1.2,6.2,.1),.6)]
+    for a,b,d in wires: tube(K,sag(a,b,d,14),.026,n=4,dens=3,tag='wire')
     for s0 in (27.0,): 
         P=[N.p(s,4.55 if False else 6.3,.03) for s in (26.4,30,34.5,39,41.7)]; tube(K,P,.018,n=4,dens=5)
     for F,s in ((N,30.2),(N,34.7),(N,40.6),(N,2.4),(N,26.7),(S,3.5),(S,7.6),(S,13.6),(E,16.9),(E,27.0),(Wt,31.0),(Wt,36.0)): pot(F,s,plant='bloom' if R.random()<.5 else 'ivy',h=R.uniform(.32,.42),tint=R.choice([(.80,.44,.28),(.72,.40,.27),(.62,.56,.48)]))

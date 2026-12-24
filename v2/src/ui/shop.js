@@ -17,7 +17,7 @@ let ctx = null, G = null, K = null;
 const S = { tab: 'blasters', m: null, body: null, note: null, noteT: 0, sheet: null, tabs: null, wallet: null, dot: null, counters: new Set(), asked: {}, econ: 0, busy: false, uid: 0, code: '',
   fam: '', slot: -1, page: '', at: 0, pics: null, pressed: null };      // slot: the place waiting for a blaster; page: the blaster whose page is open; at: how far its list was scrolled; pressed: the last control used
 
-const TABS = [['blasters', 'Blasters'], ['finishes', 'Finishes'], ['beams', 'Beams'], ['boosts', 'Boosts'], ['cash', 'Cash']];
+const TABS = [['blasters', 'Weapons'], ['finishes', 'Finishes'], ['beams', 'Tracers'], ['boosts', 'Boosts'], ['cash', 'Cash']];
 const NS = 'http://www.w3.org/2000/svg';
 const hex = (n) => '#' + ((n >>> 0) & 0xffffff).toString(16).padStart(6, '0');
 const mod = (name) => (ctx && ctx.mods && ctx.mods[name]) || null;
@@ -135,20 +135,20 @@ const BOOST_ICON = {
 };
 const boostIcon = (id) => sv('svg', { viewBox: '0 0 24 24', class: 'sc-ic sh-bicon', 'aria-hidden': 'true', focusable: 'false' }, [sv('path', { d: BOOST_ICON[id] || BOOST_ICON.armor })]);
 
-const gunName = (id, mk) => (WEAPONS[id] ? WEAPONS[id].name : 'Blaster') + ' ' + MARKS[mk === 2 || mk === 3 ? mk : 1].name;
+const gunName = (id, mk) => (WEAPONS[id] ? WEAPONS[id].name : 'Weapon') + ' ' + MARKS[mk === 2 || mk === 3 ? mk : 1].name;
 const theName = (name) => (/^the /i.test(name) ? name : 'the ' + name);
 
 // ---------------------------------------------------------------- words
 function label(it) {
   if (it.kind === 'finish') return theName(it.name) + ' finish';
-  if (it.kind === 'beam') return theName(it.name) + ' beam';
+  if (it.kind === 'beam') return theName(it.name) + ' tracer';
   return it.name;
 }
 /** Exactly what is missing, short enough for a button: "Level 4", "240 more cash", "Buy the Volt first". */
 function lockText(c) {
   if (c.why === 'level') return 'Level ' + c.lvl;
   if (c.why === 'cash') return num(c.short) + ' more cash';
-  if (c.why === 'need') { const need = item(c.need); return need && need.kind === 'mark' ? 'Get ' + MARKS[need.mk].name + ' first' : 'Buy ' + theName(need ? need.name : 'blaster') + ' first'; }
+  if (c.why === 'need') { const need = item(c.need); return need && need.kind === 'mark' ? 'Get ' + MARKS[need.mk].name + ' first' : 'Buy ' + theName(need ? need.name : 'weapon') + ' first'; }
   if (c.why === 'full') return 'Full (' + MAX_STOCK + ')';
   if (c.why === 'owned') return 'Owned';
   return 'Not for sale';
@@ -265,14 +265,14 @@ function wear(it) {
   const r = equip(prof(), it.id);
   if (!r.ok) { deny(null, 'Buy it first.'); return; }
   K.sfx('ui_tap'); commit(G, 'equip');
-  note(it.name + (it.kind === 'beam' ? ' beam' : ' finish') + ' equipped.', 'good');
+  note(it.name + (it.kind === 'beam' ? ' tracer' : ' finish') + ' equipped.', 'good');
 }
 function carry(id, i) {
   const p = prof(), r = setSlot(p, i, id);
   if (!r.ok) { deny(null, 'Buy it first.'); return; }
   K.sfx('ui_tap'); commit(G, 'slot');
   if (r.same) note(WEAPONS[id].name + ' is already in slot ' + (i + 1) + '.');
-  else note(r.swapped ? 'The two blasters swapped slots.' : WEAPONS[id].name + ' is in slot ' + (i + 1) + '.', 'good');
+  else note(r.swapped ? 'The two weapons swapped slots.' : WEAPONS[id].name + ' is in slot ' + (i + 1) + '.', 'good');
 }
 // ---------------------------------------------------------------- card parts
 /** The one button of a card. o: { k, on, lock (reason: the item cannot be bought yet), done (already in use) }. */
@@ -305,7 +305,7 @@ function loadout() {
   return h('div', { class: 'sh-lo', role: 'group', 'aria-label': 'Your loadout' }, [p.slots[0], p.slots[1], BLADE].map((id, i) => {
     const wait = S.slot === i, b = h('button', { type: 'button', class: 'sh-lo-b' + (wait ? ' sh-wait' : ''), id: 'shopLo' + (i + 1), 'data-k': 'lo:' + i, 'data-snd': 'off', 'aria-pressed': i < 2 ? (wait ? 'true' : 'false') : null },
       h('em', { class: 'sh-slot sc-mono', text: String(i + 1) }), S.pics.el(id, p.skin, { mk: markOf(p, id), cls: 'sh-lo-pic' }),
-      h('span', { class: 'sh-lo-t' }, h('b', { text: WEAPONS[id].name }), h('small', { text: wait ? 'Pick a blaster' : LO_WORD[i] })));
+      h('span', { class: 'sh-lo-t' }, h('b', { text: WEAPONS[id].name }), h('small', { text: wait ? 'Pick a weapon' : LO_WORD[i] })));
     b.addEventListener('click', () => { K.sfx('ui_tap'); if (i === 2) { openPage(id); return; } S.slot = wait ? -1 : i; paintTab(); });
     return b;
   }));
@@ -326,7 +326,7 @@ function gunCard(id) {
 function tabBlasters() {
   if (S.page && WEAPONS[S.page]) return gunPage(S.page);
   if (!FAMS.some((f) => f[0] === S.fam)) S.fam = WEAPONS[prof().slots[0]].fam;
-  const fam = K.seg({ label: 'Kinds of blaster', k: 'fam', id: 'shopFams', cls: 'sh-fams', value: S.fam, options: FAMS.map(([v, label]) => ({ v, label })), onpick: (v) => { S.fam = v; S.body.scrollTop = 0; paintTab(); } });
+  const fam = K.seg({ label: 'Kinds of weapon', k: 'fam', id: 'shopFams', cls: 'sh-fams', value: S.fam, options: FAMS.map(([v, label]) => ({ v, label })), onpick: (v) => { S.fam = v; S.body.scrollTop = 0; paintTab(); } });
   const list = WEAPON_IDS.filter((id) => WEAPONS[id].fam === S.fam).map((id) => item('b:' + id)).sort((a, b) => a.price - b.price || a.lvl - b.lvl);
   return [loadout(), fam.el, h('div', { class: 'sh-guns' }, list.map((it) => gunCard(it.ref)))];
 }
@@ -342,7 +342,7 @@ const mark = (d) => sv('svg', { viewBox: '0 0 10 10', class: 'sh-cmp sh-cmp-' + 
 function gunPage(id) {
   const p = prof(), it = item('b:' + id), mk = markOf(p, id), w = gunAt(id, mk), mine = owns(p, it.id), blade = id === BLADE, at = mine && !blade ? p.slots.indexOf(id) : -1;
   const hand = p.slots[0], ref = hand !== id ? gunAt(hand, markOf(p, hand)) : null, cmp = ref ? compare(w, ref) : [];
-  const back = h('button', { type: 'button', class: 'sc-btn sh-back', id: 'shopBack', 'data-k': 'back', 'data-snd': 'off', 'aria-label': 'Back to all blasters' }, K.icon('back'));
+  const back = h('button', { type: 'button', class: 'sc-btn sh-back', id: 'shopBack', 'data-k': 'back', 'data-snd': 'off', 'aria-label': 'Back to all weapons' }, K.icon('back'));
   back.addEventListener('click', () => { K.sfx('ui_back'); closePage(); });
   const buttons = [];
   if (blade) buttons.push(act('Always carried', { k: 'have', done: true }));
@@ -361,7 +361,7 @@ function gunPage(id) {
 
   const t = downsTable(w), next = !blade && mk + 1 < MARKS.length ? mk + 1 : 0;
   const right = h('div', { class: 'sh-pg-r' },
-    h('p', { class: 'sh-pg-cap', id: 'shopCmp', text: ref ? 'Compared with the ' + gunName(hand, ref.mk) + ' in your hand' : 'This is the blaster in your hand' }),
+    h('p', { class: 'sh-pg-cap', id: 'shopCmp', text: ref ? 'Compared with the ' + gunName(hand, ref.mk) + ' in your hand' : 'This is the weapon in your hand' }),
     h('div', { class: 'sh-facts' }, facts(w).map((f) => {
       const c = cmp.find((x) => x.k === f.k), fill = h('i'), bar = h('span', { class: 'sc-bar-t' }, fill); fill.style.width = (f.v * 100).toFixed(0) + '%';
       if (c) { const m = h('u'); m.style.left = (c.v * 100).toFixed(0) + '%'; bar.append(m); }
@@ -395,7 +395,7 @@ function tabFinishes() {
 }
 function tabBeams() {
   const tint = (WEAPONS[prof().slots[0]] || WEAPONS.pulse).tint;
-  return [h('div', { class: 'sh-tiles' }, itemsOf('beam').map((it) => { const b = BEAMS.find((x) => x.id === it.ref); return tile(it, beamArt(b, tint), b.tint === 'cycle' ? 'Every colour' : b.tint == null ? 'Blaster colour' : 'Shot colour'); }))];
+  return [h('div', { class: 'sh-tiles' }, itemsOf('beam').map((it) => { const b = BEAMS.find((x) => x.id === it.ref); return tile(it, beamArt(b, tint), b.tint === 'cycle' ? 'Every colour' : b.tint == null ? 'Weapon colour' : 'Shot colour'); }))];
 }
 function boostCard(it) {
   const p = prof(), b = BOOSTS[it.ref], n = stock(p, it.ref), on = equipped(p, it.id);
@@ -421,7 +421,7 @@ function giveText(pr) {
   if (pr.text) return pr.text;
   const g = pr.give || {}, out = [];
   if (g.cash) out.push(num(g.cash) + ' cash');
-  for (const id of g.items || []) { const it = item(id); if (it) out.push(it.name + (it.kind === 'finish' ? ' finish' : it.kind === 'beam' ? ' beam' : '')); }
+  for (const id of g.items || []) { const it = item(id); if (it) out.push(it.name + (it.kind === 'finish' ? ' finish' : it.kind === 'beam' ? ' tracer' : '')); }
   for (const id of Object.keys(g.boosts || {})) if (BOOSTS[id]) out.push(g.boosts[id] + ' × ' + BOOSTS[id].name);
   return out.join(' + ');
 }

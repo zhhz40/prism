@@ -258,3 +258,23 @@ test('lightStep: one odd sample (a hand over the lens for a second) dims the lig
   assert.ok(cur.level > 0.99, 'back at ' + cur.level);
   assert.ok(maxStep < 0.02, 'no frame changes the light by more than 2 % of neutral: ' + maxStep);
 });
+
+// ---- which side the room's light comes from (engine.js roomLook / roomSide): eight column means a second, by compass
+const looks = (sun, turns) => { const m = Engine.makeRoom(); for (let i = 0; i < turns.length; i++) { const cols = new Float32Array(8); for (let c = 0; c < 8; c++) { const az = turns[i] + (c + 0.5) / 8 * 62 - 31, d = Math.abs(((az - sun + 540) % 360) - 180); cols[c] = 0.12 + (d < 25 ? 0.75 : 0.25 * Math.max(0, 1 - d / 120)); } Engine.roomLook(m, cols, turns[i], 62); } return m; };
+test('light side: after looking round, the bright window tells where the light comes from', () => {
+  for (const sun of [0, 80, 170, 300]) {
+    const o = Engine.roomSide(looks(sun, [0, 50, 100, 150, 200, 250, 300, 350]), [0, 0, 0]);
+    assert.ok(o[2] > 0.5, 'sure of it: ' + o[2]);
+    const got = Math.atan2(o[0], -o[1]) * 180 / Math.PI, off = Math.abs(((got - sun + 540) % 360) - 180); assert.ok(off < 20, sun + ' -> ' + got);
+  }
+});
+test('light side: an even room, or one single look, says nothing', () => {
+  const m = Engine.makeRoom(); for (let a = 0; a < 360; a += 45) Engine.roomLook(m, new Float32Array(8).fill(0.3), a, 62);
+  assert.equal(Engine.roomSide(m, [0, 0, 0])[2], 0);
+  assert.equal(Engine.roomSide(looks(10, [0]), [0, 0, 0])[2], 0);
+  assert.equal(Engine.roomSide(Engine.makeRoom(), [0, 0, 0])[2], 0);
+});
+test('light side: junk columns are left out', () => {
+  const m = looks(90, [0, 60, 120, 180, 240, 300]), a = Engine.roomSide(m, [0, 0, 0]).slice(); Engine.roomLook(m, null, 90, 62); Engine.roomLook(m, new Float32Array(8).fill(NaN), 270, 62); Engine.roomLook(m, new Float32Array(8), NaN, 62);
+  assert.deepEqual(Engine.roomSide(m, [0, 0, 0]), a);
+});

@@ -3,13 +3,13 @@
 //
 // Everything is drawn in immediate mode through a few instanced batches that are refilled every frame:
 //   solids    one InstancedMesh per part, one shared PBR material (per-instance tint, light level, dissolve)
-//   sprites   camera-facing quads and axial beams (glows, icons, smoke, sparks, tracers, light columns)
-//   decals    procedural ground markings (zone, pick-up ring, strike designator, aim reticle, blob shadows)
-//   curtains  open cylinders of light (zone column, strike fence)
+//   sprites   camera-facing quads and axial beams (icons, signal smoke, sparks, tracers)
+//   decals    procedural ground markings (painted zone ring, pick-up ring, strike marking, aim ring, blob shadows)
 // A busy scene costs about a dozen draw calls; no objects, arrays or vectors are created after init.
 import { GADGETS, GADGET_IDS, MODES, TEAM, HOSTILE, FRIENDLY } from '../core/const.js';
 import { isFoe } from '../core/state.js';
 import { DEG, clamp, lerp, angDiff, bearing, makeRng } from '../core/util.js';
+import { makePhysics, planThrow, sampleThrow, PLAN_N } from './physics.js';
 
 const EMPTY = [], TAU = Math.PI * 2;
 const sat = (x) => (x < 0 ? 0 : x > 1 ? 1 : x);
@@ -23,20 +23,21 @@ const TZ = 1.25;                                          // whole turret, appli
 const LEG_L = 0.5, LEG_R0 = 0.095 * TS, PAD_H = 0.014, A_OPEN = 36 * DEG, A_FOLD = 86 * DEG, TRUN = 0.33 * TS;
 const LEG_AZ = [60 * DEG, 180 * DEG, 300 * DEG];
 const FOLD_PITCH = -38 * DEG, MANTLET_Z = -0.262 * TS, MUZZLE_Z = -0.575 * TS, BARREL_X = 0.054 * TS, BARREL_Y = -0.008 * TS;
-const EYE_P = [0, 0.124 * TS, -0.137 * TS], MAST_P = [-0.078 * TS, 0.335 * TS, 0.15 * TS], REAR_P = [0, 0.04 * TS, 0.215 * TS];
+const EYE_P = [0, 0.124 * TS, -0.137 * TS], MAST_P = [-0.078 * TS, 0.335 * TS, 0.15 * TS];
 const HEAD_Y = (LEG_L * Math.sin(A_OPEN) + PAD_H + TRUN) * TZ;   // trunnion height of a standing turret (about 0.92 m)
-const ROCKET_S = 1.5, HAND_S = 1.5;
-const DROP_H = 35, CHUTE_Y = 0.72, CHUTE_PIVOT = 3.9, PICK_R = 2, ZONE_H = 14;
+const ROCKET_S = 1.35, HAND_S = 1.55, HAND_R = 0.031 * HAND_S, POSTS = 8;
+const DROP_H = 35, CHUTE_Y = 0.52, CHUTE_PIVOT = 3.7, PICK_R = 2;
 const STRIKE_TAIL = GADGETS.strike.spreadT + 0.7;
 const SPOT_COST = Math.min(...GADGET_IDS.map((id) => GADGETS[id]).filter((g) => g.aim === 'spot').map((g) => g.cost));
 const DEPLOY = 0, LIVE = 1, DYING = 2, EXPIRING = 3;          // turret states
 const FALL = 0, GROUND = 1, PICKED = 2;                        // drop states
-const CELL = { glow: 0, flare: 1, smoke: 2, beam: 3, energy: 4, health: 5, overcharge: 6, muzzle: 7 };
+const CELL = { glow: 0, nade: 1, smoke: 2, beam: 3, energy: 4, health: 5, overcharge: 6, muzzle: 7 };
 const DEC = { shadow: 0, zone: 1, supply: 2, landing: 3, strike: 4, aim: 5, shock: 6, tag: 7 };
-const KIND = { energy: 0x8fd2ff, health: 0x6fe36b, overcharge: 0xff9d2e };
-const C = { white: TEAM[0].int, hazard: 0xf2c200, danger: HOSTILE.int, nade: 0xff3a2a, flash: 0xf2f7ff, hot: 0xffc98a, fire: 0xff8a3a, smoke: 0x8d8f96, soot: 0x4a4947, black: 0x000000 };
+const KIND = { energy: 0x86a9bf, health: 0x6fa362, overcharge: 0xcf9a3c };      // paint and signal smoke, not light
+const SIGNAL = { energy: 2, health: 3, overcharge: 4 };
+const C = { white: TEAM[0].int, hazard: 0xe0b23a, danger: HOSTILE.int, warn: 0xffc9bd, paint: 0xe9e5d8, hot: 0xffd9a6, fire: 0xffa75e, red: 0xb8402f, smoke: 0x8d8f96, soot: 0x4a4947, black: 0x000000 };
 // Paint (sRGB). Mid values on purpose: the yard is dark and these must separate from wet asphalt.
-const PAL = { armour: 0x929b80, armour2: 0x5c6553, gun: 0x8a8e96, steel: 0xd4d7da, rubber: 0x26282a, crate: 0x66705a, lid: 0x818a73, strap: 0xc9a55c, canopy: 0xeeeadd, nade: 0x57633f, alu: 0xb9bdc2, rocket: 0x5d664f, nose: 0xd7dacd, dark: 0x16181a, black: 0x050505 };
+const PAL = { armour: 0x7d806c, armour2: 0x55594b, gun: 0x6f7278, steel: 0xd4d7da, rubber: 0x26282a, crate: 0x5a604d, lid: 0x676d59, med: 0xa89c80, medlid: 0xb4a88b, plate: 0xe6e3d8, green: 0x3f8a4a, strap: 0xc9a55c, canopy: 0xeeeadd, nade: 0x57633f, alu: 0xb9bdc2, rocket: 0x5d664f, nose: 0xd7dacd, dark: 0x16181a, black: 0x050505 };
 
 let G = null, R = null, View = null, root = null, ready = false;
 let T = 0, warm = 3, stamp = 0, quality = 1, softShadow = 0.55;
@@ -150,7 +151,7 @@ function paintSolidAtlas() {
     A.strokeRect(22, 34, S - 44, S - 68);
     A.font = '900 74px "Arial Narrow", "Helvetica Neue", Arial, sans-serif'; A.textAlign = 'center'; A.textBaseline = 'middle';
     A.fillText('PT·04', S / 2, S / 2 - 22);
-    A.font = '700 30px "Arial Narrow", "Helvetica Neue", Arial, sans-serif'; A.fillText('RANGE SUPPLY', S / 2, S / 2 + 38);
+    A.font = '700 30px "Arial Narrow", "Helvetica Neue", Arial, sans-serif'; A.fillText('FIELD SUPPLY', S / 2, S / 2 + 38);
     A.fillStyle = '#69735c'; for (let x = 40; x < S - 30; x += 23) A.fillRect(x, 60, 3, 150);      // stencil bridges
     A.fillStyle = '#e3e6da'; A.beginPath(); A.moveTo(46, 196); A.lineTo(58, 176); A.lineTo(70, 196); A.fill();
     A.beginPath(); A.moveTo(S - 46, 196); A.lineTo(S - 58, 176); A.lineTo(S - 70, 196); A.fill();
@@ -173,7 +174,11 @@ function paintSpriteAtlas() {
   const radial = (cx, cy, r, stops) => { const g = x.createRadialGradient(cx, cy, 0, cx, cy, r); for (const s of stops) g.addColorStop(s[0], 'rgba(255,255,255,' + s[1] + ')'); x.fillStyle = g; x.fillRect(cx - r, cy - r, r * 2, r * 2); };
   const streak = (ang, len, thick, a) => { x.save(); x.translate(H, H); x.rotate(ang); x.scale(1, thick); radial(0, 0, 120 * len, [[0, a], [0.25, a * 0.45], [1, 0]]); x.restore(); };
   cell(CELL.glow, () => radial(H, H, 122, [[0, 1], [0.08, 0.86], [0.22, 0.44], [0.42, 0.17], [0.68, 0.045], [1, 0]]));
-  cell(CELL.flare, () => { radial(H, H, 74, [[0, 1], [0.2, 0.82], [0.5, 0.2], [1, 0]]); streak(0, 1, 0.05, 0.95); streak(Math.PI / 2, 1, 0.05, 0.95); streak(Math.PI / 4, 0.5, 0.045, 0.5); streak(-Math.PI / 4, 0.5, 0.045, 0.5); });
+  cell(CELL.nade, () => {                               // a live grenade close by: dark disc, white outline of one
+    x.beginPath(); x.arc(H, H, 108, 0, TAU); x.fillStyle = 'rgba(8,10,10,0.72)'; x.fill(); x.lineWidth = 7; x.strokeStyle = 'rgba(255,255,255,0.9)'; x.stroke();
+    x.fillStyle = '#fff'; x.beginPath(); x.ellipse(H - 6, H + 18, 40, 48, 0, 0, TAU); x.fill(); x.fillRect(H - 24, H - 52, 36, 22); x.lineWidth = 11; x.strokeStyle = '#fff';
+    x.beginPath(); x.moveTo(H + 8, H - 46); x.lineTo(H + 44, H - 30); x.lineTo(H + 50, H + 16); x.stroke();
+  });
   cell(CELL.smoke, () => {                              // a billow of overlapping blobs, lit from above
     for (let i = 0; i < 44; i++) {
       const a = rng() * TAU, d = Math.sqrt(rng()) * 76, bx = H + Math.cos(a) * d, by = H + Math.sin(a) * d * 0.94, rad = 26 + rng() * 22;
@@ -183,9 +188,8 @@ function paintSpriteAtlas() {
     }
   });
   cell(CELL.beam, () => { const g = x.createLinearGradient(0, 0, S, 0); for (const s of [[0.02, 0], [0.18, 0.05], [0.32, 0.22], [0.42, 0.7], [0.47, 0.96], [0.5, 1], [0.53, 0.96], [0.58, 0.7], [0.68, 0.22], [0.82, 0.05], [0.98, 0]]) g.addColorStop(s[0], 'rgba(255,255,255,' + s[1] + ')'); x.fillStyle = g; x.fillRect(0, 0, S, S); });
-  const badge = (glyph) => () => {                      // dark plate + pointer: readable on asphalt and on a bright camera image
-    x.beginPath(); x.moveTo(52, 30); x.lineTo(204, 30); x.lineTo(214, 40); x.lineTo(214, 176); x.lineTo(204, 186); x.lineTo(150, 186); x.lineTo(128, 220); x.lineTo(106, 186); x.lineTo(52, 186); x.lineTo(42, 176); x.lineTo(42, 40); x.closePath();
-    x.fillStyle = 'rgba(8,11,9,0.9)'; x.fill(); x.lineJoin = 'miter'; x.lineWidth = 9; x.strokeStyle = '#fff'; x.stroke();
+  const badge = (glyph) => () => {                      // dark disc, thin rim: readable on pale stone and on a bright camera image
+    x.beginPath(); x.arc(H, 110, 92, 0, TAU); x.fillStyle = 'rgba(8,10,10,0.72)'; x.fill(); x.lineWidth = 6; x.strokeStyle = 'rgba(255,255,255,0.85)'; x.stroke();
     x.fillStyle = '#fff'; x.strokeStyle = '#fff'; glyph();
   };
   cell(CELL.energy, badge(() => { x.beginPath(); for (const p of [[146, 48], [92, 114], [123, 114], [108, 170], [166, 98], [133, 98], [156, 48]]) x.lineTo(p[0], p[1]); x.closePath(); x.fill(); }));
@@ -318,7 +322,7 @@ function geoBody() {                                     // origin at the leg pi
   const b = builder(), HP = Math.PI / 2;
   b.add(lathe([[0, -0.04], [0.086, -0.04], [0.086, -0.04], [0.114, -0.02], [0.114, -0.02], [0.114, 0.02], [0.114, 0.02], [0.086, 0.04], [0.086, 0.04], [0, 0.04]], 12), { c: PAL.gun, cell: 1 });
   b.add(cyl(0.058, 0.05, 0.13, 10), { p: [0, -0.105, 0], c: PAL.rubber, cell: 2 });
-  b.add(cyl(0.0605, 0.0605, 0.018, 10, true), { p: [0, -0.062, 0], cell: 6, tint: 1, glow: 0.9 });
+  b.add(cyl(0.0605, 0.0605, 0.018, 10, true), { p: [0, -0.062, 0], cell: 0, tint: 1, glow: 0.08 });
   b.add(cyl(0.044, 0.048, 0.012, 10), { p: [0, -0.176, 0], c: PAL.steel, cell: 7 });
   b.add(cyl(0.05, 0.058, 0.07, 10), { p: [0, 0.074, 0], c: PAL.gun, cell: 1 });
   b.add(lathe([[0.05, 0.106], [0.138, 0.106], [0.138, 0.106], [0.15, 0.116], [0.15, 0.116], [0.15, 0.14], [0.15, 0.14], [0.138, 0.15], [0.138, 0.15], [0.05, 0.15]], 16), { c: PAL.steel, cell: 7 });
@@ -337,21 +341,21 @@ function geoGun() {                                      // origin on the trunni
   b.add(profile([[-0.118, 0.09], [-0.118, 0.152], [-0.07, 0.172], [0.03, 0.172], [0.064, 0.09]], 0.104, 0.008), { c: PAL.armour2, cell: 0 });   // sensor pod
   b.add(bevelBox(0.094, 0.012, 0.05, 0.004), { p: [0, 0.166, -0.128], c: PAL.dark, cell: 2 });                        // visor brow
   b.add(cyl(0.04, 0.04, 0.012, 12), { p: [0, 0.124, -0.117], r: [HP, 0, 0], c: PAL.gun, cell: 1 });                   // bezel
-  b.add(cyl(0.031, 0.031, 0.014, 12), { p: [0, 0.124, -0.12], r: [HP, 0, 0], cell: 6, tint: 1, glow: 1 });            // eye
+  b.add(cyl(0.031, 0.031, 0.014, 12), { p: [0, 0.124, -0.12], r: [HP, 0, 0], cell: 6, tint: 1, glow: 0.7 });            // eye
   for (const s of [-1, 1]) {
     b.add(bevelBox(0.014, 0.104, 0.27, 0.005), { p: [s * 0.121, 0.002, -0.04], c: PAL.armour2, cell: 0 });            // cheek armour
-    b.add(new THREE.BoxGeometry(0.006, 0.018, 0.13), { p: [s * 0.1295, 0.03, -0.092], cell: 6, tint: 1, glow: 0.85 }); // flank light
+    b.add(new THREE.BoxGeometry(0.006, 0.018, 0.13), { p: [s * 0.1295, 0.03, -0.092], cell: 0, tint: 1, glow: 0.08 });  // owner's paint band
   }
   b.add(new THREE.BoxGeometry(0.15, 0.064, 0.008), { p: [0, -0.004, 0.197], c: PAL.dark, cell: 2 });                  // rear grille
-  b.add(new THREE.BoxGeometry(0.12, 0.014, 0.008), { p: [0, 0.04, 0.2], cell: 6, tint: 1, glow: 0.9 });               // rear light bar
+  b.add(new THREE.BoxGeometry(0.12, 0.014, 0.008), { p: [0, 0.04, 0.2], cell: 0, tint: 1, glow: 0.08 });              // owner's paint band
   b.add(bevelBox(0.086, 0.12, 0.15, 0.01), { p: [0.166, -0.02, 0.135], c: PAL.armour2, cell: 0 });                    // ammo box
-  b.add(bevelBox(0.09, 0.024, 0.154, 0.006), { p: [0.166, 0.05, 0.135], cell: 4 });                                   // hazard lid
+  b.add(bevelBox(0.09, 0.024, 0.154, 0.006), { p: [0.166, 0.05, 0.135], c: PAL.armour2, cell: 0 });                                   // lid
   b.add(new THREE.BoxGeometry(0.03, 0.05, 0.06), { p: [0.124, -0.01, 0.09], c: PAL.gun, cell: 1 });                   // feed
   b.add(bevelBox(0.032, 0.076, 0.12, 0.006), { p: [-0.138, -0.022, 0.135], c: PAL.gun, cell: 1 });                    // actuator
   b.add(bevelBox(0.13, 0.012, 0.1, 0.004), { p: [0.03, 0.098, 0.11], c: PAL.armour2, cell: 0 });                      // top hatch
   b.add(cyl(0.012, 0.014, 0.022, 6), { p: [-0.078, 0.103, 0.15], c: PAL.gun, cell: 1 });
   b.add(cyl(0.004, 0.005, 0.22, 5), { p: [-0.078, 0.22, 0.15], c: PAL.gun, cell: 1 });                                // antenna
-  b.add(new THREE.SphereGeometry(0.013, 6, 5), { p: [-0.078, 0.335, 0.15], cell: 6, tint: 1, glow: 1 });
+  b.add(new THREE.SphereGeometry(0.010, 6, 5), { p: [-0.078, 0.335, 0.15], cell: 6, tint: 1, glow: 0.8 });
   const g = b.build(); g.scale(TS, TS, TS);
   return g;
 }
@@ -363,25 +367,51 @@ function geoBarrel() {                                   // origin at the mantle
   const g = b.build(); g.applyMatrix4(new THREE.Matrix4().makeRotationX(-Math.PI / 2)); g.scale(TS, TS, TS);
   return g;
 }
-function geoCrate() {                                    // origin at the centre of the base; 0.86 x 0.66 x 0.86
-  const b = builder(), HP = Math.PI / 2;
-  for (const s of [-1, 1]) b.add(bevelBox(0.74, 0.05, 0.1, 0.012), { p: [0, 0.025, s * 0.26], c: PAL.rubber, cell: 2 });      // skids
-  b.add(bevelBox(0.8, 0.5, 0.8, 0.03), { p: [0, 0.3, 0], c: PAL.crate, cell: 0 });
-  for (let k = 0; k < 4; k++) {
-    const a = k * HP, sx = Math.sin(a), cz = Math.cos(a);
-    b.add(bevelBox(0.54, 0.3, 0.016, 0.005), { p: [sx * 0.404, 0.27, cz * 0.404], r: [0, a, 0], cell: 5 });                   // stencilled panel
-    b.add(new THREE.BoxGeometry(0.52, 0.034, 0.012), { p: [sx * 0.404, 0.476, cz * 0.404], r: [0, a, 0], cell: 6, tint: 1, glow: 1 });  // kind light
-    b.add(bevelBox(0.07, 0.1, 0.022, 0.005), { p: [sx * 0.432 + cz * 0.21, 0.53, cz * 0.432 - sx * 0.21], r: [0, a, 0], c: PAL.steel, cell: 7 });  // latch
-    const dx = k & 1 ? 1 : -1, dz = k & 2 ? 1 : -1;
-    b.add(bevelBox(0.1, 0.57, 0.1, 0.016), { p: [dx * 0.384, 0.3, dz * 0.384], c: PAL.rubber, cell: 2 });                     // corner guards
-    b.add(cyl(0.02, 0.02, 0.04, 6), { p: [dx * 0.35, 0.64, dz * 0.35], c: PAL.steel, cell: 7 });                               // lifting eyes
+/** A hard field case, 0.80 x 0.42 x 0.52 m, origin at the centre of its base. med: sand coloured, white plate and a green
+ *  cross; else olive with three painted bars. The band round it carries the colour of what is inside. */
+function geoCase(med) {
+  const b = builder(), HP = Math.PI / 2, body = med ? PAL.med : PAL.crate, lid = med ? PAL.medlid : PAL.lid;
+  b.add(bevelBox(0.78, 0.25, 0.50, 0.03), { p: [0, 0.145, 0], c: body, cell: 0 });
+  b.add(bevelBox(0.80, 0.022, 0.52, 0.006), { p: [0, 0.272, 0], c: PAL.rubber, cell: 2 });                                    // seal
+  b.add(bevelBox(0.78, 0.12, 0.50, 0.03), { p: [0, 0.345, 0], c: lid, cell: 0 });
+  for (const x of [-0.25, 0, 0.25]) {                                                                                         // ribs front and back
+    if (x) for (const s of [-1, 1]) b.add(new THREE.BoxGeometry(0.05, 0.20, 0.026), { p: [x * 1.28, 0.14, s * 0.252], c: body, cell: 0 });
   }
-  b.add(bevelBox(0.86, 0.076, 0.86, 0.02), { p: [0, 0.586, 0], c: PAL.lid, cell: 0 });
-  b.add(new THREE.BoxGeometry(0.4, 0.008, 0.4), { p: [0, 0.626, 0], cell: 6, tint: 1, glow: 0.7 });                            // lid light: reads from above
   for (const s of [-1, 1]) {
-    b.add(new THREE.BoxGeometry(0.07, 0.01, 0.9), { p: [s * 0.27, 0.628, 0], c: PAL.strap, cell: 3 });                        // straps
-    for (const t of [-1, 1]) b.add(new THREE.BoxGeometry(0.07, 0.6, 0.01), { p: [s * 0.27, 0.33, t * 0.445], c: PAL.strap, cell: 3 });
+    b.add(bevelBox(0.36, 0.15, 0.010, 0.004), { p: [0, 0.135, s * 0.253], r: [0, s < 0 ? Math.PI : 0, 0], c: med ? PAL.plate : 0xffffff, cell: med ? 0 : 5 });       // label
+    if (med) { b.add(new THREE.BoxGeometry(0.036, 0.11, 0.006), { p: [0, 0.135, s * 0.259], c: PAL.green, cell: 2 }); b.add(new THREE.BoxGeometry(0.11, 0.036, 0.006), { p: [0, 0.135, s * 0.259], c: PAL.green, cell: 2 }); }
+    b.add(new THREE.BoxGeometry(0.786, 0.028, 0.004), { p: [0, 0.228, s * 0.2515], cell: 0, tint: 1, glow: 0.06 });            // painted band
+    b.add(new THREE.BoxGeometry(0.004, 0.028, 0.505), { p: [s * 0.3915, 0.228, 0], cell: 0, tint: 1, glow: 0.06 });
+    for (const x of [-0.22, 0.22]) {
+      b.add(bevelBox(0.075, 0.095, 0.018, 0.005), { p: [x, 0.292, s * 0.262], c: PAL.gun, cell: 1 });                          // latch
+      b.add(new THREE.BoxGeometry(0.055, 0.030, 0.012), { p: [x, 0.262, s * 0.274], c: PAL.steel, cell: 7 });
+    }
+    b.add(bevelBox(0.030, 0.030, 0.20, 0.008), { p: [s * 0.425, 0.20, 0], c: PAL.rubber, cell: 2 });                          // carrying handle
+    for (const z of [-0.10, 0.10]) b.add(new THREE.BoxGeometry(0.045, 0.026, 0.026), { p: [s * 0.405, 0.20, z], c: PAL.gun, cell: 1 });
+    for (const z of [-1, 1]) {
+      b.add(bevelBox(0.075, 0.10, 0.075, 0.014), { p: [s * 0.362, 0.055, z * 0.222], c: PAL.rubber, cell: 2 });               // corner guards
+      b.add(bevelBox(0.075, 0.075, 0.075, 0.014), { p: [s * 0.362, 0.372, z * 0.222], c: PAL.rubber, cell: 2 });
+    }
+    b.add(new THREE.BoxGeometry(0.045, 0.006, 0.53), { p: [s * 0.13, 0.408, 0], c: PAL.strap, cell: 3 });                     // webbing over the lid
   }
+  if (med) {
+    b.add(bevelBox(0.19, 0.008, 0.19, 0.003), { p: [0, 0.410, 0], c: PAL.plate, cell: 0 });
+    b.add(new THREE.BoxGeometry(0.046, 0.006, 0.145), { p: [0, 0.415, 0], c: PAL.green, cell: 2 }); b.add(new THREE.BoxGeometry(0.145, 0.006, 0.046), { p: [0, 0.4155, 0], c: PAL.green, cell: 2 });
+  } else for (const x of [-0.055, 0, 0.055]) {                                                                                // three rounds, painted
+    b.add(new THREE.BoxGeometry(0.030, 0.004, 0.10), { p: [x, 0.408, 0.03], cell: 0, tint: 1, glow: 0.08 });
+    b.add(cyl(0.015, 0.015, 0.004, 10), { p: [x, 0.408, -0.02], cell: 0, tint: 1, glow: 0.08 });
+  }
+  b.add(cyl(0.028, 0.032, 0.05, 8), { p: [0.30, 0.43, 0.16], c: PAL.gun, cell: 1 });                                          // the smoke cartridge that marks it
+  return b.build();
+}
+/** Range pennant: a thin steel rod with a small cloth flag in the holder's colour; origin at the ground. */
+function geoPost() {
+  const b = builder(), f = new THREE.BufferGeometry();
+  b.add(cyl(0.006, 0.008, 0.92, 5), { p: [0, 0.46, 0], c: PAL.steel, cell: 7 });
+  b.add(cyl(0.030, 0.045, 0.02, 8), { p: [0, 0.01, 0], c: PAL.rubber, cell: 2 });
+  f.setAttribute('position', new THREE.Float32BufferAttribute([0, 0.91, 0, 0, 0.72, 0, 0.13, 0.835, 0.02, 0.13, 0.835, 0.02, 0, 0.72, 0, 0.13, 0.775, 0.02, 0.13, 0.835, 0.02, 0.13, 0.775, 0.02, 0.27, 0.800, -0.01], 3)); f.computeVertexNormals();
+  b.add(f, { cell: 3, tint: 1, glow: -0.25 }); const back = f.clone(); { const a = back.attributes.position.array; for (let i = 0; i < a.length; i += 9) for (let k = 0; k < 3; k++) { const t = a[i + 3 + k]; a[i + 3 + k] = a[i + 6 + k]; a[i + 6 + k] = t; } } back.computeVertexNormals();
+  b.add(back, { cell: 3, tint: 1, glow: -0.25 });
   return b.build();
 }
 function geoChute() {                                    // origin where the lines meet, canopy skirt 2.7 m above
@@ -408,38 +438,76 @@ function geoChute() {                                    // origin where the lin
   b.add(cyl(0.022, 0.03, 0.16, 6), { p: [0, -0.07, 0], c: PAL.strap, cell: 3 });                                               // riser
   return b.build();
 }
-function addFuse(b, y) {                                    // cap, safety lever and pin ring shared by both hand gadgets
-  b.add(cyl(0.03, 0.03, 0.026, 8), { p: [0, y + 0.012, 0], c: PAL.steel, cell: 7 });
-  b.add(new THREE.BoxGeometry(0.012, 0.12, 0.024), { p: [0.052, y - 0.036, 0], r: [0, 0, 0.36], c: PAL.steel, cell: 7 });
-  b.add(new THREE.TorusGeometry(0.02, 0.0045, 4, 8), { p: [-0.045, y + 0.016, 0], c: PAL.steel, cell: 7 });
-}
-function geoNade() {
-  const b = builder();
-  b.add(lathe([[0, -0.085], [0.034, -0.082], [0.052, -0.062], [0.06, -0.03], [0.06, -0.015], [0.06, -0.015], [0.06, 0.015], [0.06, 0.015], [0.06, 0.03], [0.052, 0.058], [0.036, 0.076], [0.024, 0.084], [0.024, 0.084], [0.024, 0.1], [0, 0.1]], 10), { c: PAL.nade, cell: 0 });
-  b.add(cyl(0.0615, 0.0615, 0.028, 10, true), { cell: 6, tint: 1, glow: 1 });
-  addFuse(b, 0.1);
-  const g = b.build(); g.scale(HAND_S, HAND_S, HAND_S);  // thrown things are drawn large: a real grenade is two pixels at 10 m
-  return g;
-}
-function geoFlash() {
-  const b = builder();
-  b.add(cyl(0.043, 0.043, 0.15, 8), { c: PAL.alu, cell: 0 });
-  for (const s of [-1, 1]) {
-    b.add(cyl(0.0445, 0.0445, 0.034, 8, true), { p: [0, s * 0.042, 0], c: PAL.dark, cell: 2 });
-    b.add(cyl(0.05, 0.05, 0.018, 6), { p: [0, s * 0.084, 0], c: PAL.gun, cell: 1 });
+/** The hand grenades, our own: what the world throws and what the hands hold. Life size in metres, the middle of the body at
+ *  the origin, +y to the fuse, the lever on +x, the ring of the pin on -x. lod 0 for the hands (about 2500 triangles), 1 for
+ *  the world close by (about 450), 2 for the world from a few metres on (about 150: the outline and the colours).
+ *  Returns geometries { body, lever, pin }: a pulled pin and a released lever are simply left out or moved. */
+export function grenadeParts(kind, lod = 0) {
+  const fine = lod === 0, far = lod > 1, seg = fine ? 40 : far ? 8 : 10, b = builder(), lever = builder(), pin = builder(), flash = kind === 'flash', y = flash ? 0.0445 : 0.0345;      // y: where the fuse sits
+  if (far) {
+    b.add(lathe(flash ? [[0, -0.0445], [0.0205, -0.0435], [0.0205, -0.0325], [0.0186, -0.0315], [0.0186, 0.0315], [0.0205, 0.0325], [0.0205, 0.0435], [0, 0.0445]] : [[0, -0.037], [0.0205, -0.0342], [0.0300, -0.0218], [0.0310, 0], [0.0296, 0.0190], [0.0200, 0.0314], [0, 0.0372]], seg), { c: flash ? PAL.gun : PAL.nade, cell: flash ? 1 : 0 });
+    b.add(cyl(flash ? 0.0190 : 0.0313, flash ? 0.0190 : 0.0313, flash ? 0.010 : 0.0034, seg, true), { p: [0, flash ? 0.0245 : 0, 0], c: flash ? 0xb7c4c6 : 0xa8893c, cell: 0 });
+  } else if (flash) {                                       // a straight can: aluminium body, dark capped ends, two rows of vents, a pale band
+    b.add(lathe([[0, -0.0445], [0.0185, -0.0445], [0.0205, -0.0425], [0.0205, -0.0425], [0.0205, -0.033], [0.0205, -0.033], [0.0186, -0.032], [0.0186, -0.032], [0.0186, 0.032], [0.0186, 0.032], [0.0205, 0.033], [0.0205, 0.033], [0.0205, 0.0425], [0.0205, 0.0425], [0.0185, 0.0445], [0, 0.0445]], seg), { c: PAL.gun, cell: 1 });
+    b.add(cyl(0.0190, 0.0190, 0.010, seg, true), { p: [0, 0.0245, 0], c: 0xb7c4c6, cell: 0 });
+    for (let k = 0; k < 12; k += fine ? 1 : 2) { const t = k * TAU / 12 + 0.13; b.add(cyl(0.0032, 0.0032, 0.0012, fine ? 10 : 5), { p: [Math.cos(t) * 0.0186, -0.017 + (fine ? k & 1 : (k >> 1) & 1) * 0.022, Math.sin(t) * 0.0186], r: [0, -t, Math.PI / 2], c: PAL.black, cell: 2 }); }
+  } else {                                                  // a steel egg pressed from two shells: a seam round the middle, shallow flutes for grip below it
+    const skin = lathe([[0, -0.037], [0.0115, -0.0366], [0.0205, -0.0342], [0.0268, -0.0292], [0.0300, -0.0218], [0.0310, -0.0130], [0.0310, -0.0030], [0.0310, -0.0030], [0.0294, -0.0018], [0.0294, 0.0018], [0.0310, 0.0030], [0.0310, 0.0030], [0.0309, 0.0110], [0.0296, 0.0190], [0.0262, 0.0262], [0.0200, 0.0314], [0.0135, 0.0336], [0.0135, 0.0336], [0.0135, 0.0372], [0, 0.0372]], seg);
+    if (fine) {
+      const p = skin.attributes.position;
+      for (let i = 0; i < p.count; i++) { const x = p.getX(i), z = p.getZ(i), h = p.getY(i), at = sat((-0.005 - h) / 0.004) * sat((h + 0.031) / 0.005), k = 1 - 0.075 * at * Math.pow(0.5 + 0.5 * Math.cos(Math.atan2(z, x) * 10), 3); p.setX(i, x * k); p.setZ(i, z * k); }
+      skin.computeVertexNormals();
+    }
+    b.add(skin, { c: PAL.nade, cell: 0 });
+    b.add(cyl(0.0298, 0.0298, 0.0034, seg, true), { c: 0xa8893c, cell: 0 });                // the painted seam
   }
-  b.add(cyl(0.0448, 0.0448, 0.018, 8, true), { cell: 6, tint: 1, glow: 1 });
-  addFuse(b, 0.093);
-  const g = b.build(); g.scale(HAND_S, HAND_S, HAND_S);
+  // the fuse: a hexagonal nut, a neck, a head with the hinge of the lever
+  if (!far) b.add(cyl(0.0118, 0.0118, 0.006, 6), { p: [0, y + 0.005, 0], c: PAL.gun, cell: 1 });
+  b.add(cyl(0.0086, far ? 0.0110 : 0.0096, 0.016, fine ? 20 : far ? 6 : 8, far), { p: [0, y + 0.015, 0], c: PAL.steel, cell: 1 });
+  b.add(fine ? bevelBox(0.019, 0.007, 0.0135, 0.0016) : new THREE.BoxGeometry(0.019, 0.007, 0.0135), { p: [0.001, y + 0.0255, 0], c: PAL.gun, cell: 1 });
+  if (fine) b.add(cyl(0.0019, 0.0019, 0.0162, 8), { p: [-0.0062, y + 0.0262, 0], r: [Math.PI / 2, 0, 0], c: PAL.steel, cell: 1 });
+  // the lever: a pressed strip from the hinge over the shoulder and down along the body, narrower to its end
+  const wide = flash ? 0.0228 : 0.0338, path = [[-0.005, y + 0.0302], [0.010, y + 0.0302], [0.0165, y + 0.0282], [wide - 0.0045, y + 0.016], [wide, y - 0.004], [wide + 0.0004, -0.006], [wide - 0.0022, flash ? -0.026 : -0.0215]];
+  for (let i = 0; i + 1 < path.length; i++) {
+    const [x0, y0] = path[i], [x1, y1] = path[i + 1], l = Math.hypot(x1 - x0, y1 - y0) + 0.0012, w = 0.0125 - 0.0006 * i;
+    lever.add(new THREE.BoxGeometry(l, 0.0013, w), { p: [(x0 + x1) / 2, (y0 + y1) / 2, 0], r: [0, 0, Math.atan2(y1 - y0, x1 - x0)], c: flash ? PAL.steel : 0x8b9079, cell: 1 });
+    lever.add(new THREE.BoxGeometry(l, 0.0026, 0.0011), { p: [(x0 + x1) / 2, (y0 + y1) / 2 - 0.0006, w / 2], r: [0, 0, Math.atan2(y1 - y0, x1 - x0)], c: flash ? PAL.steel : 0x8b9079, cell: 1 });
+    lever.add(new THREE.BoxGeometry(l, 0.0026, 0.0011), { p: [(x0 + x1) / 2, (y0 + y1) / 2 - 0.0006, -w / 2], r: [0, 0, Math.atan2(y1 - y0, x1 - x0)], c: flash ? PAL.steel : 0x8b9079, cell: 1 });
+  }
+  // the pin through the head, its ring hanging behind it
+  pin.add(cyl(0.0011, 0.0011, 0.026, 8), { p: [-0.0035, y + 0.0205, 0], r: [0, 0, Math.PI / 2], c: PAL.steel, cell: 1 });
+  pin.add(new THREE.TorusGeometry(0.0112, 0.00105, 6, fine ? 22 : 10), { p: [-0.0172, y + 0.0098, 0], r: [0, Math.PI / 2, 0.16], c: PAL.steel, cell: 1 });
+  return { body: b.build(), lever: lever.build(), pin: pin.build() };
+}
+let solidArt = null;                                        // the painted sheet of all solid things here, made once
+const solidMaps = () => { if (!solidArt) { const a = paintSolidAtlas(); solidArt = { map: texture(a.map, true), rm: texture(a.rm, false) }; } return solidArt; };
+let handMat = null;
+/** A grenade to hold: a THREE.Group with the children 'body', 'lever' and 'pin' (see grenadeParts), in a plain standard
+ *  material of its own (vertex colours, map, roughness and metal; give it your scene's envMap). kind: 'nade' | 'flash'. */
+export function makeGrenade(kind) {
+  if (!handMat) { const m = solidMaps(); handMat = new THREE.MeshStandardMaterial({ map: m.map, roughnessMap: m.rm, metalnessMap: m.rm, roughness: 1, metalness: 1, vertexColors: true }); }
+  const g = new THREE.Group(), parts = grenadeParts(kind); g.name = 'grenade-' + kind;
+  for (const n of ['body', 'lever', 'pin']) { const m = new THREE.Mesh(parts[n], handMat); m.name = n; g.add(m); }
   return g;
 }
+/** One geometry of a grenade: part 'body' | 'lever' | 'pin', or all of it. */
+const geoPart = (kind, part, lod) => {
+  const p = grenadeParts(kind, lod); if (part) return p[part];
+  const all = [p.body, p.lever, p.pin], g = new THREE.BufferGeometry();
+  for (const n of Object.keys(p.body.attributes)) { const w = p.body.attributes[n].itemSize, a = new Float32Array(all.reduce((k, q) => k + q.attributes[n].array.length, 0)); let o = 0; for (const q of all) { a.set(q.attributes[n].array, o); o += q.attributes[n].array.length; } g.setAttribute(n, new THREE.BufferAttribute(a, w)); }
+  return g;
+};
+export const geoNade = (part, lod) => geoPart('nade', part, lod), geoFlash = (part, lod) => geoPart('flash', part, lod);
+/** The one that flies: the pin is out and the lever has sprung off. A little over life size, or it is lost at ten metres. */
+const geoThrown = (kind, lod) => geoPart(kind, 'body', lod).scale(HAND_S, HAND_S, HAND_S);
+const NADE_NEAR = 3.5;                                      // metres from the eye: closer than this the thrown ones are drawn in full
 function geoRocket() {                                   // 0.56 m, nose on -z
   const b = builder(), fin = new THREE.Shape();
   b.add(lathe([[0, -0.2], [0.016, -0.2], [0.03, -0.25], [0.03, -0.25], [0.035, -0.25], [0.035, -0.25], [0.046, -0.17], [0.046, 0.09]], 10), { c: PAL.rocket, cell: 0 });
   b.add(cyl(0.0475, 0.0475, 0.05, 10, true), { p: [0, 0.115, 0], cell: 4 });
   b.add(lathe([[0.046, 0.14], [0.046, 0.14], [0.044, 0.2], [0.034, 0.255], [0.018, 0.295], [0, 0.31]], 10), { c: PAL.nose, cell: 0 });
   b.add(cyl(0.046, 0.046, 0.05, 10, true), { p: [0, 0.115, 0], c: PAL.rocket, cell: 0 });
-  b.add(cyl(0.0475, 0.0475, 0.014, 10, true), { p: [0, -0.1, 0], cell: 6, tint: 1, glow: 1 });
+  b.add(cyl(0.0475, 0.0475, 0.014, 10, true), { p: [0, -0.1, 0], cell: 0, tint: 1, glow: 0.1 });
   fin.moveTo(0.04, -0.245); fin.lineTo(0.118, -0.275); fin.lineTo(0.118, -0.205); fin.lineTo(0.04, -0.1);
   const fg = new THREE.ExtrudeGeometry(fin, { depth: 0.007, bevelEnabled: false, steps: 1 }); fg.translate(0, 0, -0.0035); fg.deleteAttribute('uv');
   for (let k = 0; k < 4; k++) b.add(fg, { r: [0, k * Math.PI / 2 + Math.PI / 4, 0], c: PAL.armour2, cell: 0 });
@@ -449,7 +517,7 @@ function geoRocket() {                                   // 0.56 m, nose on -z
 
 // ============================================================ batches
 const B = {}, solids = [];                               // solid batches by part name
-let sprites = null, decals = null, curtains = null, solidMat = null, depthMat = null;
+let sprites = null, decals = null, solidMat = null, depthMat = null;
 const DITHER = 'fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( 0.06711056, 0.00583715 ) ) ) )';
 
 function makeSolidMaterial(map, rm) {
@@ -489,6 +557,8 @@ function solidBatch(name, geo, cap, shadow) {
   root.add(mesh);
   solids.push(B[name] = { mesh, cap, n: 0, tint, fx });
 }
+/** A second, lighter shape for a batch: used while none of it is close (b.near). */
+function lighter(name, geo) { const b = B[name]; geo.setAttribute('iTint', b.tint); geo.setAttribute('iFx', b.fx); b.full = b.mesh.geometry; b.light = geo; b.near = false; }
 /** One instance: matrix, colour (cached rgb object), fade 1..0 (dissolve), light level, char 0..1. */
 function put(b, m, c, fade, glow, dark) {
   if (b.n >= b.cap) return;
@@ -500,13 +570,14 @@ function put(b, m, c, fade, glow, dark) {
 function flushSolid(b) {
   if (warm > 0 && b.n === 0) put(b, _zero, rgb(0), 1, 0, 0);            // compile the program before the first match
   b.mesh.count = b.n; b.mesh.visible = b.n > 0;
+  if (b.light) { b.mesh.geometry = (warm > 0 ? warm & 1 : b.near) ? b.full : b.light; b.near = false; }      // both reach the graphics chip while warming up
   if (!b.n) return;
   b.mesh.instanceMatrix.needsUpdate = true; b.tint.needsUpdate = true; b.fx.needsUpdate = true;
   b.n = 0;
 }
 
 const PREMULT = { transparent: true, depthWrite: false, blending: 0, fog: false, toneMapped: false };   // blending filled in at init
-/** A quad drawn `cap` times with four vec4 instance attributes iA..iD (the whole language of sprites / decals / curtains). */
+/** A quad drawn `cap` times with four vec4 instance attributes iA..iD (the whole language of sprites and decals). */
 function quadBatch(name, cap, geo, material, order) {
   const g = new THREE.InstancedBufferGeometry();
   g.setAttribute('position', geo.attributes.position); g.setIndex(geo.index);
@@ -586,6 +657,8 @@ const DECAL_FS = `
 uniform float uTime, uAR;
 varying vec2 vP; varying vec4 vA; varying vec4 vB; varying vec4 vD; varying float vInv;
 float aa(float d, float w) { return 1.0 - smoothstep(-w, w, d); }
+float h2(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float noise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(h2(i), h2(i + vec2(1.0, 0.0)), f.x), mix(h2(i + vec2(0.0, 1.0)), h2(i + vec2(1.0, 1.0)), f.x), f.y); }
 float ring(float r, float rc, float hw, float w) { float h = max(hw, w * 0.75); return 1.0 - smoothstep(h - w, h + w, abs(r - rc)); }
 void main() {
   float r = length(vP);
@@ -596,54 +669,30 @@ void main() {
   vec3 c = vA.rgb; float a = 0.0, under = 0.0; float solid = clamp(vB.a + uAR * 0.72, 0.0, 1.0);
   if (ty == 0) {                                   // blob shadow
     c = vec3(0.0); a = exp(-r * r * 3.4) * (1.0 - smoothstep(0.85, 1.2, r)); solid = 1.0;
-  } else if (ty == 1) {                            // zone: p0 capture progress, p1 reveal sweep, p2 contested
-    float inside = aa(r - 1.0, w);
-    float fill = inside * (0.05 + 0.3 * pow(r, 3.5));
-    float rim = ring(r, 1.0 - 0.07 * m, 0.07 * m, w);
-    float in2 = ring(r, 1.0 - 0.66 * m, 0.02 * m, w) * 0.6;
-    float band = aa(abs(r - (1.0 - 0.37 * m)) - 0.17 * m, w);
-    float ticks = band * step(fract(a01 * 48.0 + uTime * 0.012), 0.24) * 0.55;
-    float flick = step(0.5, fract(a01 * 6.0 + uTime * 1.2));   // contested: both colours chase each other round the ring
-    float on = step(0.002, vD.y) * (1.0 - vD.w);
-    float took = step(a01, vD.y) * on;             // the wedge the capturing team already holds
-    float head = clamp(band + rim, 0.0, 1.0) * exp(-pow((a01 - vD.y) * 70.0, 2.0)) * on * step(vD.y, 0.998);
-    c = mix(mix(vA.rgb, mix(vA.rgb, vB.rgb, flick), vD.w), vB.rgb, took);
-    c = mix(c, vec3(1.0), head * 0.75);
-    a = max(max(fill + took * inside * 0.1, rim), max(max(in2, ticks), max(band * took * 0.85, head)));
-    a *= 1.0 + vD.w * 0.3 * sin(uTime * 34.0);
-    float shown = aa(a01 - vD.z, 0.004) + step(0.999, vD.z);
-    a *= shown; under = max(inside * 0.7, ring(r, 1.0 - 0.07 * m, 0.24 * m, w)) * shown;
+  } else if (ty == 1) {                            // zone: a ring painted on the ground. p0 capture progress, p1 reveal sweep, p2 contested
+    vec2 g = vP / m;                               // metres
+    float worn = 0.62 + 0.38 * smoothstep(0.18, 0.62, noise(g * 5.0) * 0.6 + noise(g * 21.0) * 0.4);
+    float rim = ring(r, 1.0 - 0.06 * m, 0.06 * m, w);
+    float ticks = aa(abs(r - (1.0 - 0.25 * m)) - 0.10 * m, w) * step(abs(fract(a01 * 36.0 + 0.5) - 0.5), 0.05);
+    float lane = aa(abs(r - (1.0 - 0.52 * m)) - 0.10 * m, w), on = step(0.002, vD.y) * (1.0 - vD.w), took = aa(a01 - vD.y, 0.002) * on;
+    float flick = step(0.5, fract(a01 * 6.0 + uTime * 0.25));    // contested: both colours in turn
+    c = mix(vA.rgb, vB.rgb, lane * took); c = mix(c, mix(vA.rgb, vB.rgb, flick), vD.w);
+    float shown = clamp(aa(a01 - vD.z, 0.004) + step(0.999, vD.z), 0.0, 1.0);
+    a = max(max(rim * 0.92, ticks * 0.75), lane * max(took * 0.92, max(vD.w * 0.8, 0.10))) * worn * shown;
+    solid = 1.0; under = 0.0;
   } else if (ty == 2) {                            // supply pick-up ring: p0 clock, p1 reveal
-    float seg = step(0.07, abs(fract(a01 * 4.0 + uTime * 0.02) - 0.5));
-    float rim = ring(r, 1.0 - 0.03 * m, 0.03 * m, w) * seg;
-    float fill = aa(r - 1.0, w) * (0.03 + 0.17 * pow(r, 5.0));
-    float ph = fract(vD.y * 0.6);
-    float ping = ring(r, 1.0 - ph * 0.85, 0.02 * m, w) * (1.0 - ph) * aa(r - 1.0, w);
-    a = max(max(rim, fill), ping * 0.8) * vD.z; under = max(aa(r - 1.0, w) * 0.7, ring(r, 1.0 - 0.03 * m, 0.15 * m, w)) * vD.z;
+    float seg = step(0.12, abs(fract(a01 * 4.0) - 0.5));
+    a = ring(r, 1.0 - 0.02 * m, 0.02 * m, w) * seg * vD.z; under = ring(r, 1.0 - 0.02 * m, 0.07 * m, w) * seg * vD.z;
   } else if (ty == 3) {                            // landing marker: p0 descent progress
-    float dash = step(0.5, fract(a01 * 12.0 + uTime * 0.25));
-    float rim = ring(r, 1.0 - 0.04 * m, 0.04 * m, w) * dash;
-    float cd = ring(r, max(1.0 - vD.y, 0.05), 0.03 * m, w);
-    float cx = min(abs(vP.x), abs(vP.y)) / m;
-    float cross = aa(cx - 0.025, wm) * aa(r - 0.5, w) * (1.0 - aa(r - 0.14, w));
-    a = max(max(rim, cd), max(cross * 0.8, aa(r - 0.06, w))) * (0.75 + 0.25 * sin(uTime * 7.0)); under = aa(r - 1.0, w) * 0.7;
+    float dash = step(0.5, fract(a01 * 12.0));
+    a = max(ring(r, 1.0 - 0.025 * m, 0.025 * m, w) * dash, ring(r, max(1.0 - vD.y, 0.05), 0.02 * m, w) * 0.7); under = a * 0.7;
   } else if (ty == 4) {                            // airstrike designator: p0 warning progress, p1 danger to me
     float p = vD.y;
-    float pulse = 0.72 + 0.28 * sin(uTime * (7.0 + 17.0 * p));
-    float inside = aa(r - 1.0, w);
-    float fill = inside * (0.06 + 0.17 * pow(r, 2.5));
-    float rim = ring(r, 1.0 - 0.07 * m, 0.07 * m, w);
-    float rim2 = ring(r, 1.0 - 1.0 * m, 0.025 * m, w) * 0.7;
-    float band = aa(abs(r - (1.0 - 0.54 * m)) - 0.3 * m, w);
-    float dashes = band * step(0.5, fract(a01 * 36.0 - uTime * 0.1));
-    float ad = abs(fract(a01 * 8.0 + uTime * 0.03) - 0.5) * 6.2832 * r / (8.0 * m);
-    float ticks = aa(ad - 0.08, wm) * aa(abs(r - 0.68) - 0.1, w);
-    float cd = ring(r, 1.0 - p, 0.12 * m, w) * step(p, 0.999);
+    float rim = ring(r, 1.0 - 0.06 * m, 0.05 * m, w) * step(0.3, fract(a01 * 40.0));
+    float cd = ring(r, 1.0 - p, 0.05 * m, w) * step(p, 0.999);
     float cx = min(abs(vP.x), abs(vP.y)) / m;
-    float cross = aa(cx - 0.05, wm) * aa(r - 1.7 * m, w) * (1.0 - aa(r - 0.5 * m, w));
-    float hot = max(max(cd, cross), ring(r, 0.95 * m, 0.05 * m, w));
-    a = max(max(fill, rim), max(max(rim2, dashes * 0.9), ticks * 0.8));
-    c = mix(vA.rgb, vB.rgb, hot); a = max(a, hot) * pulse * mix(0.45, 1.0, vD.z); under = max(inside * 0.75, ring(r, 1.0 - 0.07 * m, 0.26 * m, w));
+    float cross = aa(cx - 0.05, wm) * aa(r - 1.2 * m, w) * (1.0 - aa(r - 0.4 * m, w));
+    a = max(max(rim, cross), cd * 0.8); c = mix(vA.rgb, vB.rgb, max(cross, cd)); a *= mix(0.5, 0.95, vD.z); under = ring(r, 1.0 - 0.06 * m, 0.16 * m, w);
   } else if (ty == 5) {                            // my aim reticle
     float seg = step(0.09, abs(fract(a01 * 4.0) - 0.5));
     a = max(ring(r, 0.84, 0.04, w) * seg, aa(r - 0.09, w) * 0.9); under = ring(r, 0.84, 0.12, w);
@@ -657,45 +706,6 @@ void main() {
   a *= vA.a;
   float cover = a * solid;                         // over a camera image a faint dark disc keeps bright markings readable
   gl_FragColor = vec4(c * a, cover + uAR * 0.36 * under * vA.a * (1.0 - cover));
-}`;
-
-const CURTAIN_VS = `
-attribute vec4 iA;   // x, y0, z, radius
-attribute vec4 iB;   // colour, alpha
-attribute vec4 iC;   // height, style, p0, solidity
-attribute vec4 iD;   // second colour, share of the circle it holds (clockwise from north; negative = alternate both)
-uniform float uAR;
-varying vec2 vQ; varying vec4 vCol; varying vec4 vPar; varying vec3 vW; varying vec4 vTwo;
-void main() {
-  vec4 wp = modelMatrix * vec4(iA.x + position.x * iA.w, iA.y + position.y * iC.x, iA.z + position.z * iA.w, 1.0);
-  vQ = vec2(fract(atan(position.x, -position.z) / 6.2831853 + 1.0), position.y);
-  float ink = 1.0 - 0.3 * uAR;
-  float within = 1.0 - smoothstep(0.85, 1.35, distance(cameraPosition.xz, iA.xz) / max(iA.w, 0.01));
-  float thin = iC.y < 0.5 ? mix(1.0, mix(0.75, 0.3, uAR), within) : 1.0;   // standing in a zone: the column must not veil the people around me
-  vCol = vec4(iB.rgb * ink, iB.a * (1.0 + 0.7 * uAR) * thin); vTwo = vec4(iD.rgb * ink, iD.w);
-  vPar = vec4(iC.xyz, clamp(iC.w + uAR * 0.5, 0.0, 1.0)); vW = wp.xyz;
-  gl_Position = projectionMatrix * viewMatrix * wp;
-}`;
-const CURTAIN_FS = `
-uniform float uTime;
-varying vec2 vQ; varying vec4 vCol; varying vec4 vPar; varying vec3 vW; varying vec4 vTwo;
-void main() {
-  float v = vQ.y, a01 = vQ.x, H = vPar.x, a;
-  int st = int(vPar.y + 0.5);
-  vec3 c = mix(vCol.rgb, vTwo.rgb, vTwo.w < 0.0 ? step(0.5, fract(a01 * 6.0 + uTime * 1.2)) : step(a01, vTwo.w) * step(0.002, vTwo.w));
-  if (st == 0) {                                   // zone column: p0 reveal sweep
-    float streak = 0.7 + 0.3 * sin(a01 * 150.796 + 2.0 * sin(a01 * 37.699 + uTime * 0.5));
-    float rise = 0.82 + 0.18 * sin(v * H * 1.3 - uTime * 2.0 + a01 * 12.566);
-    float h = v * H, above = mix(0.55, 1.0, smoothstep(0.8, 3.2, h));   // thin at body height: the fight inside stays readable
-    a = pow(1.0 - v, 1.6) * 0.62 * streak * rise * above + exp(-h * 2.2) * 0.26;
-    a *= 1.0 - smoothstep(vPar.z - 0.015, vPar.z, a01) * step(vPar.z, 0.999);
-  } else if (st == 1) {                            // strike fence: marching hazard blocks
-    a = pow(1.0 - v, 1.4) * (0.3 + 0.7 * step(0.5, fract(a01 * 30.0 - uTime * 0.3)));
-  } else {
-    a = pow(1.0 - v, 2.0);
-  }
-  a *= vCol.a * smoothstep(0.3, 2.2, distance(vW, cameraPosition));
-  gl_FragColor = vec4(c * a, a * vPar.w);
 }`;
 
 /** Sprite: x,y,z, half size (m), colour object, alpha, cell, solidity, min css px, rotation, pull towards the eye. */
@@ -724,29 +734,17 @@ function decal(type, x, z, radius, rot, c, a, c2, solid, p0, p1, p2) {
   q.c[o] = c2.r; q.c[o + 1] = c2.g; q.c[o + 2] = c2.b; q.c[o + 3] = solid;
   q.d[o] = type; q.d[o + 1] = p0 || 0; q.d[o + 2] = p1 || 0; q.d[o + 3] = p2 || 0;
 }
-/** Wall of light: colour c, and colour c2 over the first `share` of the circle. */
-function curtain(x, z, radius, height, c, a, style, p0, solid, c2, share) {
-  const q = curtains; if (q.n >= q.cap || a <= 0.003) return;
-  const o = q.n++ * 4;
-  q.a[o] = x; q.a[o + 1] = 0.02; q.a[o + 2] = z; q.a[o + 3] = radius;
-  q.b[o] = c.r; q.b[o + 1] = c.g; q.b[o + 2] = c.b; q.b[o + 3] = a;
-  q.c[o] = height; q.c[o + 1] = style; q.c[o + 2] = p0; q.c[o + 3] = solid;
-  q.d[o] = c2.r; q.d[o + 1] = c2.g; q.d[o + 2] = c2.b; q.d[o + 3] = share;
-}
-
 function buildBatches() {
-  const atlas = paintSolidAtlas();
-  solidMat = makeSolidMaterial(texture(atlas.map, true), texture(atlas.rm, false)); depthMat = makeDepthMaterial();
+  const art = solidMaps(); solidMat = makeSolidMaterial(art.map, art.rm); depthMat = makeDepthMaterial();
   solidBatch('leg', geoLeg(), 36, true); solidBatch('body', geoBody(), 12, true); solidBatch('gun', geoGun(), 12, true); solidBatch('barrel', geoBarrel(), 24, true);
-  solidBatch('crate', geoCrate(), 6, true); solidBatch('chute', geoChute(), 6, true);
-  solidBatch('nade', geoNade(), 12, false); solidBatch('flash', geoFlash(), 12, false); solidBatch('rocket', geoRocket(), 6, false);
+  solidBatch('crate', geoCase(false), 6, true); solidBatch('med', geoCase(true), 6, true); solidBatch('chute', geoChute(), 6, true); solidBatch('post', geoPost(), POSTS * 2, false);
+  solidBatch('nade', geoThrown('nade', 1), 12, true); solidBatch('flash', geoThrown('flash', 1), 12, true); lighter('nade', geoThrown('nade', 2)); lighter('flash', geoThrown('flash', 2)); solidBatch('rocket', geoRocket(), 6, false);
 
   PREMULT.blending = THREE.CustomBlending; PREMULT.blendEquation = THREE.AddEquation; PREMULT.blendSrc = THREE.OneFactor; PREMULT.blendDst = THREE.OneMinusSrcAlphaFactor;
-  const quad = new THREE.PlaneGeometry(2, 2), tube = cyl(1, 1, 1, 48, true); tube.translate(0, 0.5, 0);
+  const quad = new THREE.PlaneGeometry(2, 2);
   const smap = texture(paintSpriteAtlas(), false);
   decals = quadBatch('decals', 64, quad, shader(DECAL_VS, DECAL_FS, { uTime: { value: 0 }, uAR: { value: 0 }, uY: { value: 0.03 } },
     { extensions: { derivatives: true }, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, side: THREE.DoubleSide }), -1);
-  curtains = quadBatch('curtains', 12, tube, shader(CURTAIN_VS, CURTAIN_FS, { uTime: { value: 0 }, uAR: { value: 0 } }, { side: THREE.DoubleSide }), 2);
   sprites = quadBatch('sprites', 720, quad, shader(SPRITE_VS, SPRITE_FS, { uMap: { value: smap }, uPx: { value: 400 }, uAR: { value: 0 } }, { side: THREE.DoubleSide }), 3);
 }
 
@@ -765,17 +763,20 @@ const mS = (m, x, y, z) => m.multiply(_s.makeScale(x, y, z));
 // ============================================================ particles (smoke puffs and sparks)
 const PN = 320;
 const pKind = new Uint8Array(PN), pX = new Float32Array(PN), pY = new Float32Array(PN), pZ = new Float32Array(PN), pVX = new Float32Array(PN), pVY = new Float32Array(PN), pVZ = new Float32Array(PN);
-const pAge = new Float32Array(PN), pLife = new Float32Array(PN), pS0 = new Float32Array(PN), pS1 = new Float32Array(PN), pRot = new Float32Array(PN), pHeat = new Float32Array(PN), pTone = new Float32Array(PN), pA = new Float32Array(PN);
+const pAge = new Float32Array(PN), pLife = new Float32Array(PN), pS0 = new Float32Array(PN), pS1 = new Float32Array(PN), pRot = new Float32Array(PN), pHeat = new Float32Array(PN), pTone = new Float32Array(PN), pA = new Float32Array(PN), pHue = new Uint8Array(PN);
+const HUES = [null, 'red', KIND.energy, KIND.health, KIND.overcharge];                       // 0: plain smoke; else marking smoke of that colour
 let pNext = 0;
-function particle(kind, x, y, z, vx, vy, vz, life, s0, s1, heat, tone, a) {
+function particle(kind, x, y, z, vx, vy, vz, life, s0, s1, heat, tone, a, hue) {
   let i = pNext;
   for (let k = 0; k < PN && pKind[i]; k++) i = (i + 1) % PN;             // oldest slot is recycled when the pool is full
   pNext = (i + 1) % PN;
   pKind[i] = kind; pX[i] = x; pY[i] = y; pZ[i] = z; pVX[i] = vx; pVY[i] = vy; pVZ[i] = vz;
-  pAge[i] = 0; pLife[i] = life; pS0[i] = s0; pS1[i] = s1; pRot[i] = rr(-0.7, 0.7); pHeat[i] = heat; pTone[i] = tone; pA[i] = a;
+  pAge[i] = 0; pLife[i] = life; pS0[i] = s0; pS1[i] = s1; pRot[i] = rr(-0.7, 0.7); pHeat[i] = heat; pTone[i] = tone; pA[i] = a; pHue[i] = hue || 0;
 }
 /** Soft smoke puff. heat > 0 starts it as glowing exhaust; tone 0 dark soot .. 1 pale; a = opacity. */
-const smoke = (x, y, z, vx, vy, vz, life, s0, s1, heat, tone, a) => particle(1, x, y, z, vx, vy, vz, life, s0, s1, heat, tone, a === undefined ? 1 : a);
+const smoke = (x, y, z, vx, vy, vz, life, s0, s1, heat, tone, a, hue) => particle(1, x, y, z, vx, vy, vz, life, s0, s1, heat, tone, a === undefined ? 1 : a, hue);
+/** Dust knocked up in a low ring. */
+function dust(n, x, z, r, v, a) { for (let i = 0; i < n; i++) { const t = (i + rnd()) / n * TAU, c = Math.cos(t), s = Math.sin(t); smoke(x + c * r, 0.08, z + s * r, c * v, rr(0.15, 0.4), s * v, rr(0.6, 1.1), 0.12, rr(0.35, 0.6), 0, 0.95, a); } }
 function sparks(n, x, y, z, speed, up) {
   for (let i = 0; i < n; i++) {
     const a = rnd() * TAU, e = rr(-0.2, 1), h = Math.sqrt(1 - Math.min(1, e * e)), v = speed * rr(0.45, 1);
@@ -795,12 +796,13 @@ function drawParticles(dt) {
       pX[i] += pVX[i] * dt; pY[i] += pVY[i] * dt; pZ[i] += pVZ[i] * dt;
       const h = Math.max(0, 1 - age / 0.08) * pHeat[i], tn = pTone[i], k = 1 - (1 - u) * (1 - u);
       _pc.r = lerp(lerp(soot.r, pale.r, tn), hot.r * 1.25, h); _pc.g = lerp(lerp(soot.g, pale.g, tn), hot.g, h); _pc.b = lerp(lerp(soot.b, pale.b, tn), hot.b * 0.8, h);
+      const hue = pHue[i]; if (hue) { const c = rgb(hue === 1 ? C.red : HUES[hue]), l = 0.75 + 0.35 * u; _pc.r = c.r * l + 0.1; _pc.g = c.g * l + 0.1; _pc.b = c.b * l + 0.1; }
       spr(pX[i], pY[i], pZ[i], lerp(pS0[i], pS1[i], k), _pc, pA[i] * (0.7 + 0.3 * h) * sat(age * 28) * (1 - u) * (1 - 0.5 * u), CELL.smoke, 1 - 0.75 * h, 0, pRot[i] * (1 + age * 0.35), 0);
     } else {
       pVY[i] -= 9.8 * dt;
       pX[i] += pVX[i] * dt; pY[i] += pVY[i] * dt; pZ[i] += pVZ[i] * dt;
       if (pY[i] < 0.03 && pVY[i] < 0) { pY[i] = 0.03; pVY[i] *= -0.35; pVX[i] *= 0.6; pVZ[i] *= 0.6; }
-      beam(pX[i], pY[i], pZ[i], -pVX[i] * 0.04, -pVY[i] * 0.04, -pVZ[i] * 0.04, 0.03, hot, 1.5 * (1 - u * u), 0, 0.6, 2.2);
+      beam(pX[i], pY[i], pZ[i], -pVX[i] * 0.04, -pVY[i] * 0.04, -pVZ[i] * 0.03, 0.012, hot, 1.3 * (1 - u * u), 0, 0.6, 1.3);
     }
   }
 }
@@ -922,48 +924,43 @@ function drawTurret(t, dt) {
   }
   const live = fade * glow, e = mB.elements;
   decal(DEC.shadow, t.x, t.z, (0.3 + 0.75 * Math.cos(splay)) * TZ, 0, rgb(0), softShadow * fade * (1 - lift), rgb(0), 1, 0, 0, 0);
-  if (t.st !== DYING) decal(DEC.tag, t.x, t.z, 0.84 * TZ, 0, col, 0.6 * live, col, 0.15, t.seed + T * 0.03, 0, 0);
-  if (t.st === DEPLOY && age > 0.14 && age < 0.7) decal(DEC.shock, t.x, t.z, 1.7, 0, white, 0.5, white, 0.1, sat((age - 0.14) / 0.56), 0.05, 0);
+  if (t.st === DEPLOY && age >= 0.16 && age - dt < 0.16) dust(4 + quality * 2, t.x, t.z, 0.3, 0.9, 0.35);
   if (ember > 0.02) {                                    // something is burning inside
     _v.set(0.02, 0.03, 0.02).applyMatrix4(mB);
-    spr(_v.x, _v.y, _v.z, 0.25 + 0.17 * ember, rgb(C.fire), 0.85 * ember * fade, CELL.glow, 0, 3, 0, 0.36);
-    spr(_v.x, _v.y + 0.05, _v.z, 0.09, rgb(C.hot), 0.9 * ember * fade, CELL.glow, 0, 1.4, 0, 0.38);
+    spr(_v.x, _v.y, _v.z, 0.12 + 0.08 * ember, rgb(C.fire), 0.7 * ember * fade, CELL.glow, 0, 2, 0, 0.36);
+    spr(_v.x, _v.y + 0.05, _v.z, 0.05, rgb(C.hot), 0.9 * ember * fade, CELL.glow, 0, 1.4, 0, 0.38);
   }
   if (live <= 0.01) return;
-  // lights: the eye looks where the gun looks; the mast light and the rear bar keep the owner readable from any side
+  // lights: the eye looks where the gun looks; the mast light and the painted bands keep the owner readable from any side
   _v.set(EYE_P[0], EYE_P[1], EYE_P[2]).applyMatrix4(mB);
   const dx = cam.x - _v.x, dy = cam.y - _v.y, dz = cam.z - _v.z, dl = len3(dx, dy, dz) || 1, facing = (-e[8] * dx - e[9] * dy - e[10] * dz) / (dl * TZ);
   const look = sat((facing + 0.15) / 0.75), boost = Math.max(0, 1 - (T - t.flashAt) / 0.12);
-  spr(_v.x, _v.y, _v.z, 0.24 + 0.14 * boost, col, 0.95 * live * look, CELL.flare, 0.12, 5, 0, 0.3);
-  spr(_v.x, _v.y, _v.z, 0.07, white, 0.9 * live * look, CELL.glow, 0, 1.4, 0, 0.32);
+  spr(_v.x, _v.y, _v.z, 0.065 + 0.02 * boost, col, 0.8 * live * look, CELL.glow, 0.1, 2.2, 0, 0.3);
   _v.set(MAST_P[0], MAST_P[1], MAST_P[2]).applyMatrix4(mB);
   const blink = (T * 0.7 + t.seed) % 1 < 0.14 ? 1 : 0.55;
-  spr(_v.x, _v.y, _v.z, 0.07 + 0.07 * blink, col, live * blink, CELL.glow, 0.1, 4, 0, 0.1);
-  if (look < 0.6) { _v.set(REAR_P[0], REAR_P[1], REAR_P[2]).applyMatrix4(mB); spr(_v.x, _v.y, _v.z, 0.17, col, 0.6 * live * (1 - look / 0.6), CELL.glow, 0.1, 2.6, 0, 0.22); }
-  drawTurretFire(t, col);
+  spr(_v.x, _v.y, _v.z, 0.03, col, live * blink, CELL.glow, 0.1, 1.8, 0, 0.1);
+  drawTurretFire(t);
 }
-function drawTurretFire(t, col) {
-  const k = t.flashK, x = t.mx[k], y = t.my[k], z = t.mz[k], white = rgb(C.white), fa = T - t.flashAt, ta = T - t.trAt;
-  if (fa < 0.07) {
-    const u = fa / 0.07;
-    spr(x, y, z, 0.5 * (1 - 0.35 * u), white, 1 - u, CELL.muzzle, 0.25, 6, t.flashRot, 0.16);
-    spr(x, y, z, 1.25, col, 0.8 * (1 - u), CELL.glow, 0, 8, 0, 0.1);
+function drawTurretFire(t) {
+  const k = t.flashK, x = t.mx[k], y = t.my[k], z = t.mz[k], fa = T - t.flashAt, ta = T - t.trAt;
+  if (fa < 0.05) {
+    const u = fa / 0.05;
+    spr(x, y, z, 0.26 * (1 - 0.35 * u), rgb(C.hot), 1 - u, CELL.muzzle, 0.2, 4, t.flashRot, 0.16);
+    spr(x, y, z, 0.42, rgb(C.fire), 0.4 * (1 - u), CELL.glow, 0, 4, 0, 0.1);
   }
   if (ta > 0.3) return;
-  let dx, dy, dz;                                        // bolt: from the muzzle to the target, or 14 m down the barrel
+  let dx, dy, dz;                                        // its round: a short hot streak from the muzzle to the target, or 14 m down the barrel
   if (t.trOn) { dx = t.tx - x; dy = t.ty - y; dz = t.tz - z; } else { const e = mB.elements, k = 14 / TZ; dx = -e[8] * k; dy = -e[9] * k; dz = -e[10] * k; }
-  const len = len3(dx, dy, dz) || 1, head = ta * 170, tail = Math.max(0, head - 7);
-  if (ta < 0.16) { const g = 1 - ta / 0.16; beam(x, y, z, dx, dy, dz, 0.09, col, 0.5 * g * g, 0.1, 0, 1.6); }       // afterglow along the whole line
-  if (head >= len && ta - len / 170 < 0.09) spr(x + dx, y + dy, z + dz, 0.34, col, 0.9 * (1 - (ta - len / 170) / 0.09), CELL.flare, 0.1, 4, 0, 0.3);
+  const len = len3(dx, dy, dz) || 1, head = Math.max(ta * 300, Math.min(len * 0.6, 3)), tail = Math.max(0, head - 1.8);      // seen for one frame at least
   if (tail >= len) return;
   const a0 = tail / len, a1 = Math.min(1, head / len), sx = dx * (a1 - a0), sy = dy * (a1 - a0), sz = dz * (a1 - a0);
-  beam(x + dx * a1, y + dy * a1, z + dz * a1, -sx, -sy, -sz, 0.26, col, 1, 0.15, 1.1, 4.5);
-  beam(x + dx * a1, y + dy * a1, z + dz * a1, -sx, -sy, -sz, 0.1, white, 1, 0.3, 0.7, 2.2);
+  beam(x + dx * a1, y + dy * a1, z + dz * a1, -sx, -sy, -sz, 0.03, rgb(C.fire), 0.5, 0.1, 1.1, 1.8);
+  beam(x + dx * a1, y + dy * a1, z + dz * a1, -sx, -sy, -sz, 0.011, rgb(C.hot), 0.95, 0.2, 0.7, 1);
 }
 
 // ============================================================ supply drops
 const drops = [];
-const newDrop = () => ({ on: false, id: '', kind: 'energy', st: FALL, t0: 0, born: 0, eta: 6, h0: DROP_H, h: DROP_H, x: 0, z: 0, chute: true, wind: 0, spin: 0, seed: 0, seen: 0, ever: false, lostAt: -1, quiet: false });
+const newDrop = () => ({ on: false, id: '', kind: 'energy', st: FALL, t0: 0, born: 0, eta: 6, h0: DROP_H, h: DROP_H, x: 0, z: 0, chute: true, wind: 0, spin: 0, seed: 0, seen: 0, ever: false, lostAt: -1, quiet: false, smokeAt: 0 });
 function findDrop(id) { for (let i = 0; i < drops.length; i++) if (drops[i].on && drops[i].id === id) return drops[i]; return null; }
 function spawnDrop(id, kind, x, z) {
   let d = null; for (let i = 0; i < drops.length && !d; i++) if (!drops[i].on) d = drops[i];
@@ -1007,77 +1004,71 @@ function syncDrops() {
     if (d.lostAt < 0) d.lostAt = T; else if (T - d.lostAt > 0.6) { d.st = PICKED; d.t0 = T; d.quiet = true; }   // timed out, nobody took it
   }
 }
+/** The case itself, whichever it is. */
+const putCase = (d, m, c, fade) => put(d.kind === 'health' ? B.med : B.crate, m, c, fade, 1, 0);
+/** What is in it, floating small above it; far away it stands a little higher, clear of whoever is in front. */
+function dropIcon(d, y, a) {
+  const l = len2(d.x - cam.x, d.z - cam.z), far = smooth(sat((l - 12) / 14));
+  spr(d.x, y + 0.42 + 1.0 * far, d.z, 0.14 + 0.05 * far, rgb(C.white), 0.92 * a * sat((l - 0.8) / 1.2), CELL[d.kind], 1, 9, 0, 0.3);
+}
+/** Marking smoke out of the cartridge on the lid: thick while it is new, then a thread that still shows the way. */
+function signal(d, age) {
+  if (T < d.smokeAt) return;
+  const k = age < 14 ? 1 : 0.55, near = len2(d.x - cam.x, d.z - cam.z) < 3.5 ? 0.35 : 1;                   // never a curtain in front of whoever picks it up
+  d.smokeAt = T + (quality ? 0.17 : 0.34) / k;
+  smoke(d.x + 0.3 * Math.cos(d.spin) + rr(-0.02, 0.02), 0.5, d.z - 0.3 * Math.sin(d.spin) + rr(-0.02, 0.02), Math.cos(d.wind) * 0.35 + rr(-0.1, 0.1), rr(1.5, 2.6), Math.sin(d.wind) * 0.35 + rr(-0.1, 0.1), rr(2.2, 3.2), 0.08, rr(0.65, 1.0), 0, 0.9, 0.62 * k * near, SIGNAL[d.kind]);
+}
 function drawDrop(d, dt) {
-  const kc = rgb(KIND[d.kind]), age = T - d.t0, black = rgb(0);
+  const kc = rgb(KIND[d.kind]), age = T - d.t0, black = rgb(0), paint = rgb(C.paint);
   if (d.st === FALL) {
     const p = sat(age / d.eta);
     d.h = d.h0 * Math.pow(1 - p, 1.12);
-    if (p >= 1) { settleDrop(d, false); drawDrop(d, 0); return; }
+    if (p >= 1) { settleDrop(d, false); dust(6 + quality * 3, d.x, d.z, 0.35, 1.5, 0.45); drawDrop(d, 0); return; }
     const k = sat(d.h / 6), ph = T * 2.3 + d.seed, br = 1 + 0.03 * Math.sin(T * 3.1 + d.seed);
     mA.makeTranslation(d.x, d.h, d.z); mT(mA, 0, CHUTE_PIVOT, 0); mRZ(mA, Math.sin(ph) * 0.11 * k); mRX(mA, Math.cos(ph * 0.83) * 0.08 * k); mT(mA, 0, -CHUTE_PIVOT, 0); mRY(mA, d.spin + T * 0.25);
-    put(B.crate, mA, kc, 1, 1.3, 0);
+    putCase(d, mA, kc, 1);
     mB.copy(mA); mT(mB, 0, CHUTE_Y, 0); mS(mB, br, 1, br);
     put(B.chute, mB, kc, 1, 0, 0);
-    _v.set(0, 0.33, 0).applyMatrix4(mA);
     decal(DEC.shadow, d.x, d.z, 0.5 + d.h * 0.05, 0, black, softShadow * (1 - sat(d.h / 14)), black, 1, 0, 0, 0);
-    decal(DEC.landing, d.x, d.z, 1.5, 0, kc, 0.95, kc, 0.12, p, 0, 0);
-    beam(d.x, 0.04, d.z, _v.x - d.x, _v.y, _v.z - d.z, 0.1, kc, 0.7, 0.12, 0, 2.6);       // guide line to the landing spot
-    beam(d.x, 0.04, d.z, _v.x - d.x, _v.y, _v.z - d.z, 0.7, kc, 0.1, 0, 0, 0);
-    spr(_v.x, _v.y, _v.z, 0.8, kc, 0.32, CELL.glow, 0, 4, 0, 0);
-    spr(_v.x, _v.y + 1.25, _v.z, 0.3, kc, 1, CELL[d.kind], 1, 9, 0, 0.5);
+    decal(DEC.landing, d.x, d.z, 0.9, 0, paint, 0.6, paint, 0.6, p, 0, 0);
     return;
   }
   if (d.st === GROUND) {
-    const rise = smooth(sat((age - 0.12) / 0.5)), sq = age < 0.36 ? Math.sin(sat(age / 0.36) * Math.PI) * 0.12 * (1 - age / 0.36) : 0;
-    const pulse = 0.82 + 0.18 * Math.sin(T * 3.2 + d.seed), Hb = 16 * rise, bob = 0.07 * Math.sin(T * 2 + d.seed), seen = sat((T - d.born) / 0.4);
-    mA.makeTranslation(d.x, 0, d.z); mRY(mA, d.spin); mS(mA, 1 + sq * 0.5, 1 - sq, 1 + sq * 0.5);
-    put(B.crate, mA, kc, seen, 1.2 + 0.7 * pulse, 0);
-    if (d.chute && age < 1.5) {                          // canopy tips over down-wind and deflates
-      const c = smooth(sat(age / 1.1));
+    const sq = age < 0.3 ? Math.sin(sat(age / 0.3) * Math.PI) * 0.05 * (1 - age / 0.3) : 0, seen = sat((T - d.born) / 0.4);
+    mA.makeTranslation(d.x, 0, d.z); mRY(mA, d.spin); mS(mA, 1, 1 - sq, 1);
+    putCase(d, mA, kc, seen);
+    if (d.chute && age < 1.9) {                          // canopy tips over down-wind and deflates
+      const c = smooth(sat(age / 1.3));
       mB.makeTranslation(d.x, CHUTE_Y, d.z); mB.multiply(_s.makeRotationAxis(_ax.set(Math.cos(d.wind), 0, Math.sin(d.wind)), c * 1.42)); mRY(mB, d.spin); mS(mB, 1 + 0.3 * c, 1 - 0.7 * c, 1 + 0.3 * c);
-      put(B.chute, mB, kc, 1 - sat((age - 0.6) / 0.85), 0, 0);
+      put(B.chute, mB, kc, 1 - sat((age - 0.9) / 0.95), 0, 0);
     }
-    if (age > 0.02 && age < 0.6) decal(DEC.shock, d.x, d.z, 2.4, 0, rgb(C.white), 0.6, kc, 0.1, age / 0.6, 0.07, 0);
-    decal(DEC.shadow, d.x, d.z, 0.85, 0, black, softShadow * seen, black, 1, 0, 0, 0);
-    decal(DEC.supply, d.x, d.z, PICK_R, 0, kc, 0.9 * seen, kc, 0.15, T + d.seed, rise, 0);
-    beam(d.x, 0.62, d.z, 0, Hb, 0, 1.0, kc, 0.36 * pulse, 0.05, 1.9, 0);                    // beacon: soft column and a hard core
-    beam(d.x, 0.62, d.z, 0, Hb, 0, 0.22, kc, 0.95 * pulse, 0.25, 1.2, 5.5);
-    for (let i = 0; i < 2; i++) { const y = ((T * 3.4 + i * 8 + d.seed) % 16); if (y < Hb) spr(d.x, 0.7 + y, d.z, 0.2, kc, 0.8 * (1 - y / 16), CELL.glow, 0, 2, 0, 0); }
-    spr(d.x, 0.5, d.z, 1.1, kc, 0.26 * pulse * seen, CELL.glow, 0, 0, 0, 0.3);
-    const far = smooth(sat((len2(d.x - cam.x, d.z - cam.z) - 12) / 10));                     // from afar the badge rides up the beacon, clear of the stacks
-    spr(d.x, 1.72 + 4.9 * far + bob, d.z, 0.34 + 0.16 * far, kc, rise * seen, CELL[d.kind], 1, 12.5, 0, 0.6 * (1 - far));
+    decal(DEC.shadow, d.x, d.z, 0.62, 0, black, softShadow * seen, black, 1, 0, 0, 0);
+    decal(DEC.supply, d.x, d.z, PICK_R, 0, paint, 0.5 * seen * (1 - smooth(sat((len2(d.x - cam.x, d.z - cam.z) - 9) / 9))), kc, 0.6, 0, 1, 0);
+    signal(d, age); dropIcon(d, 0.44, seen * sat((age - 0.2) / 0.4));
     return;
   }
-  const u = age / (d.quiet ? 0.9 : 0.5);
+  const u = age / (d.quiet ? 0.9 : 0.32);
   if (u >= 1) { bury(d); return; }
-  if (d.quiet) {                                         // timed out: the beacon goes dark and the crate dissolves
-    const k = 1 - u, f = 1 - smooth(sat((u - 0.25) / 0.75));
-    mA.makeTranslation(d.x, d.h, d.z); mRY(mA, d.spin);
-    put(B.crate, mA, kc, f, 1.2 * k * k, 0);
-    if (d.h > 0.5) { mB.copy(mA); mT(mB, 0, CHUTE_Y, 0); put(B.chute, mB, kc, f, 0, 0); }
-    decal(DEC.shadow, d.x, d.z, 0.85, 0, black, softShadow * f * (1 - sat(d.h / 14)), black, 1, 0, 0, 0);
-    decal(DEC.supply, d.x, d.z, PICK_R, 0, kc, 0.9 * k * k, kc, 0.15, T + d.seed, 1, 0);
-    beam(d.x, d.h + 0.62, d.z, 0, 16 * k, 0, 0.2, kc, 0.95 * k * k, 0.1, 1.2, 3.4);
-    spr(d.x, d.h + 1.72, d.z, 0.34, kc, k * k, CELL[d.kind], 1, 12.5, 0, 0.6);
-    return;
-  }
-  // picked: pop, flash, ring bursts outward
-  const pop = age < 0.07 ? 1 + 2.6 * age : 1.18 * Math.max(0, 1 - (age - 0.07) / 0.12);   // swells, then is gone inside the flash
-  if (pop > 0.02) { mA.makeTranslation(d.x, 0.33 * (1 - pop), d.z); mRY(mA, d.spin); mS(mA, pop, pop, pop); put(B.crate, mA, kc, 1, 3, 0); }
-  decal(DEC.shock, d.x, d.z, PICK_R * 1.6, 0, kc, 0.9, kc, 0.15, u, 0.12, 0);
-  beam(d.x, 0.62, d.z, 0, 16 * (1 - u), 0, 0.3 + 0.8 * u, kc, 0.9 * (1 - u), 0.1, 1.2, 3.4);
-  spr(d.x, 0.6, d.z, 1.6 * (1 - u * 0.5), kc, 0.8 * (1 - u), CELL.flare, 0, 0, 0, 0.3);
-  spr(d.x, 1.72 + u * 0.9, d.z, 0.34 * (1 + u * 0.3), kc, 1 - u, CELL[d.kind], 1, 12.5, 0, 0.6);
+  const f = d.quiet ? 1 - smooth(sat((u - 0.25) / 0.75)) : 1 - smooth(u);      // timed out, or taken: gone, no fireworks
+  mA.makeTranslation(d.x, d.h + (d.quiet ? 0 : 0.25 * u), d.z); mRY(mA, d.spin);
+  putCase(d, mA, kc, f);
+  if (d.quiet && d.h > 0.5) { mB.copy(mA); mT(mB, 0, CHUTE_Y, 0); put(B.chute, mB, kc, f, 0, 0); }
+  decal(DEC.shadow, d.x, d.z, 0.62, 0, black, softShadow * f * (1 - sat(d.h / 14)), black, 1, 0, 0, 0);
+  if (d.quiet) decal(DEC.supply, d.x, d.z, PICK_R, 0, paint, 0.5 * f, kc, 0.6, 0, 1, 0);
+  dropIcon(d, d.h + 0.44, f);
 }
 
 // ============================================================ zone
 const newZone = () => ({ on: false, x: 0, z: 0, r: 5, t0: 0, dying: false, t1: 0, owner: 0, cap: 0, prog: 0, progT: 0, contested: false, col: { r: 1, g: 1, b: 1 }, pulseAt: -9, pulseC: C.white });
 const zones = [newZone(), newZone()];                    // [current, previous (fading)]
-function zoneColour(team) { return team === 1 || team === 2 ? TEAM[team].int : C.white; }
+/** Ground paint and pennants, not light: a team's colour as it would look out of a tin. */
+const PAINT = [C.paint, 0, 0];
+for (const t of [1, 2]) { const c = TEAM[t].int; let o = 0; for (const sh of [16, 8, 0]) o |= Math.round(((c >> sh) & 255) * 0.72 + 34) << sh; PAINT[t] = o; }
+function zoneColour(team) { return team === 1 || team === 2 ? PAINT[team] : C.paint; }
 function startZone(x, z, r) {
   const o = zones[0];
   o.on = true; o.x = x; o.z = z; o.r = r || o.r || MODES.zone.zoneR; o.t0 = T; o.dying = false; o.owner = 0; o.cap = 0; o.prog = o.progT = 0; o.contested = false;
-  const c = rgb(C.white); o.col.r = c.r; o.col.g = c.g; o.col.b = c.b;
+  const c = rgb(C.paint); o.col.r = c.r; o.col.g = c.g; o.col.b = c.b;
 }
 function retireZone() {
   const o = zones[0]; if (!o.on || o.dying) return;
@@ -1097,7 +1088,7 @@ function onZone(e) {
   if (!ready || !e) return;
   const cur = zones[0];
   if (e.op === 'move') { if (e.x != null && e.z != null && !(cur.on && len2(e.x - cur.x, e.z - cur.z) < 0.75)) { const r = cur.r; retireZone(); startZone(e.x, e.z, r); } }
-  else if (e.op === 'cap' && cur.on) { cur.pulseAt = T; cur.pulseC = zoneColour(e.team); }   // ('lost' always comes with a 'cap')
+  else if (e.op === 'cap' && cur.on) { cur.pulseAt = T; cur.pulseC = e.team === 1 || e.team === 2 ? TEAM[e.team].int : C.white; }   // ('lost' always comes with a 'cap')
 }
 function drawZone(o, dt) {
   const out = o.dying ? sat((T - o.t1) / 0.8) : 0, sweep = smooth(sat((T - o.t0) / 0.9));
@@ -1106,20 +1097,24 @@ function drawZone(o, dt) {
   c.r += (target.r - c.r) * k; c.g += (target.g - c.g) * k; c.b += (target.b - c.b) * k;
   o.prog = o.progT < o.prog - 0.3 ? o.progT : o.prog + (o.progT - o.prog) * (1 - Math.exp(-10 * dt));
   const pu = (T - o.pulseAt) / 0.7, flash = pu < 1 ? (1 - pu) * (1 - pu) : 0, r = o.r * (1 - 0.12 * out);
-  const a = o.contested ? rgb(TEAM[1].int) : c, b = o.contested ? rgb(TEAM[2].int) : rgb(zoneColour(o.cap || o.owner));
-  const share = o.cap && !o.contested ? o.prog : 0;      // the capturing team's colour sweeps round ring and column
-  const tone = 1 - 0.3 * sat(((a.r + a.g + a.b) / 3 - 0.62) / 0.3);   // white light needs less to read as strongly as colour
-  decal(DEC.zone, o.x, o.z, r, 0, a, vis, b, 0.1, share, sweep, o.contested ? 1 : 0);
-  const jitter = o.contested ? 1 + 0.22 * Math.sin(T * 34) : 1;
-  curtain(o.x, o.z, r, ZONE_H * sweep * (1 - out * 0.5), a, (0.8 * tone * jitter + 0.4 * flash) * vis, 0, sweep, 0.15, b, o.contested ? -1 : share);
-  if (flash > 0) decal(DEC.shock, o.x, o.z, r * 1.7, 0, rgb(o.pulseC), 0.9, rgb(o.pulseC), 0.1, sat(pu), 0.16, 0);
+  const a = o.contested ? rgb(PAINT[1]) : c, b = o.contested ? rgb(PAINT[2]) : rgb(zoneColour(o.cap || o.owner));
+  const share = o.cap && !o.contested ? o.prog : 0;      // the capturing team's colour is laid round the inner lane
+  decal(DEC.zone, o.x, o.z, r, 0, a, 0.9 * vis, b, 1, share, sweep, o.contested ? 1 : 0);
+  if (flash > 0) decal(DEC.shock, o.x, o.z, r, 0, rgb(o.pulseC), 0.55, rgb(o.pulseC), 0.3, 0.9 + 0.1 * sat(pu), 0.05, 0);
+  for (let i = 0; i < POSTS; i++) {                      // pennants round the ring: seen edge-on from across the yard when paint is not
+    const t = (i + 0.5) / POSTS * TAU, up = smooth(sat((T - o.t0 - i * 0.05) / 0.5)) * (1 - out); if (up < 0.02) continue;
+    const k2 = o.contested ? (i & 1 ? 2 : 1) : share > (i + 0.5) / POSTS ? o.cap : o.owner;
+    mA.makeTranslation(o.x + Math.sin(t) * r, (up - 1) * 0.9, o.z - Math.cos(t) * r); mRY(mA, 0.7 + 0.22 * Math.sin(T * 2.1 + i * 1.7) + 0.1 * Math.sin(T * 5.3 + i));
+    put(B.post, mA, rgb(zoneColour(k2)), 1, 1, 0);
+  }
 }
 
 // ============================================================ thrown gadgets, rockets, airstrikes
 const thrown = [], rockets = [], strikes = [], streaks = [];
-const newThrown = () => ({ on: false, g: 0, t0: 0, dur: 0.8, fuse: 1, fx: 0, fy: 0, fz: 0, ex: 0, ey: 0, ez: 0, tx: 0, tz: 0, arc: 1, head: 0, spin: 12, spinEnd: 0, ph: 0, landed: false, danger: true });
+const newThrown = () => ({ on: false, g: 0, t0: 0, dur: 0.8, fuse: 1, tx: 0, tz: 0, plan: new Float32Array(PLAN_N * 3), q: new THREE.Quaternion(), px: 0, py: 0, pz: 0, vy: 0, sx: 1, sz: 0, w: 12, puff: 0, danger: true, near: 0 });
+let roomPhys = null, yardPhys = null; const _at = new Float32Array(3);
 const newRocket = () => ({ on: false, t0: 0, fx: 0, fy: 0, fz: 0, dx: 0, dy: 0, dz: -1, speed: 30, maxT: 2.4, acc: 0, col: C.fire, mine: false, ox: 0, oy: 0, oz: 0 });
-const newStrike = () => ({ on: false, t0: 0, dur: 3, x: 0, z: 0, r: 9, danger: 1, booms: 0, endAt: 0, az: 0 });
+const newStrike = () => ({ on: false, t0: 0, dur: 3, x: 0, z: 0, r: 9, danger: 1, booms: 0, endAt: 0, az: 0, smokeAt: 0 });
 const newStreak = () => ({ on: false, t0: 0, x: 0, y: 0, z: 0, ax: 0, ay: 60, az: 0 });
 function claim(pool) { for (let i = 0; i < pool.length; i++) if (!pool[i].on) return pool[i]; let o = pool[0]; for (let i = 1; i < pool.length; i++) if (pool[i].t0 < o.t0) o = pool[i]; return o; }
 
@@ -1135,11 +1130,10 @@ function throwGadget(e, def) {
   const o = claim(thrown), tx = _pt.x, ty = _pt.y, tz = _pt.z;
   if (!readPoint(e.from)) { _pt.x = tx; _pt.y = ty + 1.4; _pt.z = tz; }
   o.on = true; o.g = e.g === 'flash' ? 1 : 0; o.t0 = T; o.dur = e.dur > 0.05 ? e.dur : def.flight; o.fuse = e.fuse > 0 ? +e.fuse : def.fuse; o.danger = threat(e.by);
-  o.fx = _pt.x; o.fy = _pt.y; o.fz = _pt.z; o.tx = tx; o.tz = tz;
-  const dx = tx - o.fx, dz = tz - o.fz, d = len2(dx, dz), roll = Math.min(0.3, d * 0.2);
-  o.ex = tx - (d > 0.01 ? dx / d : 0) * roll; o.ez = tz - (d > 0.01 ? dz / d : 0) * roll; o.ey = ty + 0.062 * HAND_S;   // lands just short, rolls onto the spot
-  o.arc = clamp(d * 0.16, 0.5, 3.4); o.head = Math.atan2(-dx, -dz); o.spin = rr(11, 15) * (rnd() < 0.5 ? 1 : -1);
-  o.spinEnd = (Math.round((o.dur * Math.abs(o.spin)) / Math.PI) + 0.5) * Math.PI * Math.sign(o.spin); o.ph = 0; o.landed = false;
+  const fx = _pt.x, fy = Math.max(HAND_R, _pt.y - ty), fz = _pt.z, dx = tx - fx, dz = tz - fz, d = len2(dx, dz);
+  o.tx = tx; o.tz = tz; o.px = fx; o.py = fy; o.pz = fz; o.vy = 0; o.puff = 0;
+  planThrow(o.plan, G.world === 'sim' && !R.isAR ? yardPhys : roomPhys, fx, fy, fz, tx, tz, o.dur, o.fuse, HAND_R);
+  o.sx = d > 0.01 ? dz / d : 1; o.sz = d > 0.01 ? -dx / d : 0; o.w = rr(9, 14); o.q.setFromAxisAngle(_ax.set(0, 1, 0), rnd() * TAU);
 }
 function launchRocket(e, def) {
   if (!readPoint(e.from)) return;
@@ -1197,34 +1191,38 @@ function onBoom(e) {
 }
 
 function drawThrown(o, dt) {
-  const t = T - o.t0, col = rgb(o.g ? C.flash : C.nade), white = rgb(C.white);
-  if (t > o.dur + o.fuse + 1) { o.on = false; return; }
-  let x, y, z, spin, fusing = 0;
-  if (t < o.dur) {
-    const u = t / o.dur;
-    x = lerp(o.fx, o.ex, u); z = lerp(o.fz, o.ez, u); y = lerp(o.fy, o.ey, u) + 4 * o.arc * u * (1 - u); spin = o.spinEnd - (o.dur - t) * o.spin;
-    const v = Math.max(0, u - 0.11);                     // a short streak of light makes the arc easy to follow
-    beam(x, y, z, lerp(o.fx, o.ex, v) - x, lerp(o.fy, o.ey, v) + 4 * o.arc * v * (1 - v) - y, lerp(o.fz, o.ez, v) - z, 0.12, col, 0.6, 0.05, 1.2, 2.6);
-  } else {
-    const tb = t - o.dur, k = 1 - Math.exp(-tb * 7);
-    o.landed = true;
-    x = lerp(o.ex, o.tx, k); z = lerp(o.ez, o.tz, k); y = o.ey + Math.abs(Math.sin(Math.min(tb, 0.44) * Math.PI / 0.22)) * 0.17 * Math.exp(-tb * 6); spin = o.spinEnd + (1 - Math.exp(-tb * 5)) * Math.PI * Math.sign(o.spin);
-    fusing = sat(tb / o.fuse);
-    if (tb < 0.4) decal(DEC.shock, o.ex, o.ez, 0.8, 0, white, 0.4, white, 0.1, tb / 0.4, 0.025, 0);
+  const t = T - o.t0, total = o.dur + o.fuse;
+  if (t > total + 1) { o.on = false; return; }
+  sampleThrow(o.plan, t, total, _at);
+  const x = _at[0], y = _at[1], z = _at[2], mx = x - o.px, mz = z - o.pz, my = y - o.py, run = len2(mx, mz);
+  // it tumbles in the air and rolls on what it touches: a ball of its size turns run / radius
+  const low = y < HAND_R * 1.35; let turn = o.w * dt;
+  if (run > 1e-5) { o.sx = mz / run; o.sz = -mx / run; }
+  if (low) { turn = run / HAND_R; o.w *= Math.exp(-3 * dt); }
+  if (dt > 0 && turn > 1e-5) { _q.setFromAxisAngle(_ax.set(o.sx, 0, o.sz), turn); o.q.premultiply(_q); }
+  if (low && dt > 0) {                                     // on the ground it falls onto its side and rolls about its long axis
+    _v.set(0, 1, 0).applyQuaternion(o.q); const side = _v.x * o.sx + _v.z * o.sz < 0 ? -1 : 1;
+    _q.setFromUnitVectors(_v, _ax.set(o.sx * side, 0, o.sz * side)); _q2.identity().slerp(_q, 1 - Math.exp(-14 * dt)); o.q.premultiply(_q2);
   }
-  o.ph += dt * lerp(3.2, 15, fusing * fusing);
-  const on = o.ph % 1 < 0.42 ? 1 : 0;
-  mA.makeTranslation(x, y, z); mRY(mA, o.head); mRX(mA, spin);
-  put(o.g ? B.flash : B.nade, mA, col, 1, on ? 2.6 : 0.3, 0);
-  spr(x, y + 0.02, z, on ? 0.34 : 0.12, col, on ? 0.95 : 0.6, CELL.flare, 0.1, on ? 5.5 : 3, 0, 0.15);
-  if (on) spr(x, y + 0.02, z, 0.07, white, 0.9, CELL.glow, 0, 1.6, 0, 0.17);
-  if (o.landed) {
-    decal(DEC.shadow, x, z, 0.24, 0, rgb(0), softShadow, rgb(0), 1, 0, 0, 0);
-    if (o.danger) decal(DEC.tag, o.tx, o.tz, 0.5 + 0.08 * on, 0, col, 0.4 + 0.4 * on, col, 0.15, T * 0.4, 0, 0);
+  if (dt > 0) {
+    const vy = my / dt;
+    if (vy > 0.3 && o.vy < -1.2) { smoke(x, 0.05, z, rr(-0.3, 0.3), 0.25, rr(-0.3, 0.3), 0.7, 0.06, 0.28, 0, 0.95, 0.35); o.w = rr(5, 12); }     // knocked off the ground: a little dust, a new tumble
+    o.vy = vy;
+    if (quality && T >= o.puff && t < total) { o.puff = T + 0.06; smoke(x, y + 0.05, z, 0, 0.25, 0, 0.55, 0.018, 0.09, 0, 0.9, 0.28); }              // the fuse
+  }
+  o.px = x; o.py = y; o.pz = z;
+  const big = 1 / HAND_S + (1 - 1 / HAND_S) * smooth(sat(t / 0.3));                // it leaves the hand at the size it had there
+  mA.compose(_v.set(x, y, z), o.q, _v2.set(big, big, big));
+  const lot = o.g ? B.flash : B.nade; if (Math.hypot(x - cam.x, y - cam.y, z - cam.z) < NADE_NEAR) lot.near = true;
+  put(lot, mA, rgb(C.white), 1, 0, 0);
+  decal(DEC.shadow, x, z, 0.085 + y * 0.12, 0, rgb(0), softShadow * 1.2 * (1 - sat(y / 1.5)), rgb(0), 1, 0, 0, 0);
+  if (o.danger && t > o.dur * 0.7) {                      // one that can hurt me: a small sign over it, stronger the closer it is
+    const l = len2(x - cam.x, z - cam.z), a = sat((t - o.dur * 0.7) / 0.15) * (1 - smooth(sat((l - 7) / 8)));
+    spr(x, y + 0.34, z, 0.11, rgb(C.warn), 0.9 * a, CELL.nade, 1, 11, 0, 0.3);
   }
 }
 function drawRocket(o, dt) {
-  const t = T - o.t0, fire = rgb(C.fire), hot = rgb(C.hot), white = rgb(C.white);
+  const t = T - o.t0, fire = rgb(C.fire), hot = rgb(C.hot);
   if (t > o.maxT + 0.05) { o.on = false; return; }
   const s = o.speed * t, j = o.mine ? 1 - smooth(sat(s / 12)) : 0, fl = 0.85 + 0.3 * rnd();
   const x = o.fx + o.dx * s + o.ox * j, y = o.fy + o.dy * s + o.oy * j, z = o.fz + o.dz * s + o.oz * j;
@@ -1232,10 +1230,9 @@ function drawRocket(o, dt) {
   mA.compose(_v.set(x, y, z), _q, _v2.set(1, 1, 1));
   put(B.rocket, mA, rgb(o.col), 1, 2, 0);
   const B0 = 0.27 * ROCKET_S, tx = x - o.dx * B0, ty = y - o.dy * B0, tz = z - o.dz * B0;
-  beam(tx, ty, tz, -o.dx * 1.7 * fl, -o.dy * 1.7 * fl, -o.dz * 1.7 * fl, 0.36, fire, 0.95, 0.05, 1.2, 4);
-  spr(tx, ty, tz, 1.1 * fl, fire, 0.5, CELL.glow, 0, 9, 0, 0);
-  spr(tx, ty, tz, 0.44 * fl, hot, 1, CELL.flare, 0.15, 6, t * 7, 0.1);
-  spr(tx, ty, tz, 0.13, white, 1, CELL.glow, 0.2, 2.2, 0, 0.12);
+  beam(tx, ty, tz, -o.dx * 0.9 * fl, -o.dy * 0.9 * fl, -o.dz * 0.9 * fl, 0.10, fire, 0.9, 0.05, 1.2, 2);
+  spr(tx, ty, tz, 0.42 * fl, fire, 0.45, CELL.glow, 0, 4, 0, 0);
+  spr(tx, ty, tz, 0.12 * fl, hot, 1, CELL.glow, 0.2, 2.2, 0, 0.12);
   // a trail that hangs in the air: one puff every `gap` metres. Mine is seen end-on, down my own sight line, so it
   // starts further out and stays thin: I must be able to watch the rocket arrive.
   const gap = (quality ? 0.55 : 1.1) * (o.mine ? 1.6 : 1), thin = o.mine ? 0.4 : 1, grow = o.mine ? 0.6 : 1;
@@ -1249,22 +1246,17 @@ function drawRocket(o, dt) {
 function drawStrike(o) {
   const t = T - o.t0, end = o.endAt || o.t0 + o.dur + STRIKE_TAIL;
   if (T > end + 0.45) { o.on = false; return; }
-  const p = sat(t / o.dur), vis = sat(t / 0.25) * (1 - sat((T - end) / 0.45)), haz = rgb(C.hazard), red = rgb(C.danger), k = 0.45 + 0.55 * o.danger;
-  const pulse = 0.7 + 0.3 * Math.sin(T * (7 + 17 * p));
-  decal(DEC.strike, o.x, o.z, o.r, 0, haz, vis, red, 0.18, p, o.danger, 0);
-  curtain(o.x, o.z, o.r, 2.3, haz, 0.62 * vis * k * pulse, 1, 0, 0.1, red, 0);
-  beam(o.x, 0.05, o.z, 0, 70, 0, 0.16, red, 0.9 * vis * k * pulse, 0.15, 0.6, 3.2);         // designator: a line from the sky
-  beam(o.x, 0.05, o.z, 0, 26, 0, 1.3, red, 0.14 * vis * k, 0, 1.6, 0);
-  spr(o.x, 0.15, o.z, 1.0, red, 0.6 * vis * k * pulse, CELL.flare, 0, 6, T * 0.8, 0);
+  const p = sat(t / o.dur), vis = sat(t / 0.25) * (1 - sat((T - end) / 0.45)), haz = rgb(C.hazard), red = rgb(C.red);
+  decal(DEC.strike, o.x, o.z, o.r, 0, haz, 0.85 * vis, red, 0.8, p, o.danger, 0);
+  if (T >= o.smokeAt && !o.booms && t < o.dur + 0.6) {    // the spot is marked the way it is done: red smoke
+    o.smokeAt = T + (quality ? 0.05 : 0.11);
+    smoke(o.x + rr(-0.08, 0.08), 0.12, o.z + rr(-0.08, 0.08), Math.cos(o.az) * 1.1 + rr(-0.6, 0.6), rr(2.2, 5.4), Math.sin(o.az) * 1.1 + rr(-0.6, 0.6), rr(2.2, 3.4), 0.22, rr(1.3, 2.1), 0, 0.9, 0.8, 1);
+  }
 }
 function drawStreak(s) {
-  const t = T - s.t0, u = t / 0.45;
+  const u = (T - s.t0) / 0.15;                             // the shell itself is too fast to see: torn air over the last metres, gone in a blink
   if (u >= 1) { s.on = false; return; }
-  const hot = rgb(C.hot), fire = rgb(C.fire), white = rgb(C.white), a = (1 - u) * (1 - u);
-  beam(s.x, s.y, s.z, s.ax, s.ay, s.az, 3.0 * (1 - 0.5 * u), fire, 0.7 * a, 0, 0.7, 0);
-  beam(s.x, s.y, s.z, s.ax, s.ay, s.az, 1.0 * (1 - 0.6 * u), hot, a, 0.2, 0.5, 6);
-  beam(s.x, s.y, s.z, s.ax, s.ay, s.az, 0.32, white, a, 0.4, 0.4, 2.5);
-  spr(s.x, s.y + 0.3, s.z, 3.2 * (1 - 0.6 * u), hot, 0.9 * a, CELL.flare, 0, 10, 0, 0.5);
+  beam(s.x, s.y, s.z, s.ax * 0.1, s.ay * 0.1, s.az * 0.1, 0.04 + 0.12 * u, rgb(C.smoke), 0.35 * (1 - u) * (1 - u), 0.8, 0.8, 1);
 }
 
 // ============================================================ my aim marker
@@ -1276,8 +1268,8 @@ function drawAim(dt) {
   aim.a += (want - aim.a) * (1 - Math.exp(-12 * dt));
   if (aim.a < 0.01) return;
   const dist = len2(aim.x - cam.x, aim.z - cam.z), white = rgb(C.white);
-  decal(DEC.aim, aim.x, aim.z, 0.36 + dist * 0.02, T * 0.25, white, 0.5 * aim.a, white, 0.12, 0, 0, 0);
-  beam(aim.x, 0.03, aim.z, 0, 0.4 + dist * 0.02, 0, 0.05, white, 0.3 * aim.a, 0.1, 1.2, 2.2);   // a short pin: finds the spot when the ring is edge-on
+  decal(DEC.aim, aim.x, aim.z, 0.26 + dist * 0.018, 0, white, 0.6 * aim.a, white, 0.5, 0, 0, 0);
+  beam(aim.x, 0.03, aim.z, 0, 0.16 + dist * 0.012, 0, 0.012, white, 0.35 * aim.a, 0.4, 0.4, 1);   // a short pin: finds the spot when the ring is edge-on
 }
 
 // ============================================================ module
@@ -1294,8 +1286,8 @@ function frameSetup() {
   if (solidMat.envMap !== env) { solidMat.envMap = env; solidMat.needsUpdate = true; }
   const h = (View && View.h) || (r && r.domElement ? r.domElement.height / r.getPixelRatio() : 0) || 400;   // css px, without a layout read
   sprites.mesh.material.uniforms.uPx.value = 0.5 * h * R.camera.projectionMatrix.elements[5];
-  const du = decals.mesh.material.uniforms, cu = curtains.mesh.material.uniforms;
-  sprites.mesh.material.uniforms.uAR.value = du.uAR.value = cu.uAR.value = ar; du.uTime.value = cu.uTime.value = T % 3600;
+  const du = decals.mesh.material.uniforms;
+  sprites.mesh.material.uniforms.uAR.value = du.uAR.value = ar; du.uTime.value = T % 3600;
 }
 
 export const Props = {
@@ -1304,6 +1296,7 @@ export const Props = {
     if (!R || !R.world || !R.camera || typeof THREE === 'undefined') return;
     root = new THREE.Group(); root.name = 'props'; R.world.add(root);
     scratch(); buildBatches();
+    const yard = ctx.Arena && ctx.Arena.ARENA; roomPhys = makePhysics([], null); yardPhys = yard ? makePhysics(yard.boxes, yard) : roomPhys;
     if (!turrets.length) {
       for (let i = 0; i < 12; i++) { turrets.push(newTurret()); thrown.push(newThrown()); streaks.push(newStreak()); }
       for (let i = 0; i < 6; i++) { drops.push(newDrop()); rockets.push(newRocket()); }
@@ -1333,7 +1326,7 @@ export const Props = {
     for (let i = 0; i < drops.length; i++) if (drops[i].on) drawDrop(drops[i], d);
     drawAim(d);
     for (let i = 0; i < solids.length; i++) flushSolid(solids[i]);
-    flushQuads(decals); flushQuads(curtains); flushQuads(sprites);
+    flushQuads(decals); flushQuads(sprites);
     if (warm > 0) warm--;
   },
 };

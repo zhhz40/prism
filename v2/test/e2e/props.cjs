@@ -27,7 +27,7 @@ function check(name, cond, detail) {
 
     // ---- structure and warm-up
     const boot = await run(() => { const d = window.__demo; d.freeze(true); d.baseState('team'); d.tick(0.016); return { kids: d.world.getObjectByName('props').children.map((m) => m.name), counts: d.counts(), programs: d.renderer.info.programs.length, cost: d.cost() }; });
-    check('one root group with 9 solid batches and 3 quad batches', boot.kids.length === 12, boot.kids);
+    check('one root group with 11 solid batches and 2 quad batches', boot.kids.length === 13, boot.kids);
     check('nothing is drawn when nothing is in play', boot.cost.propsCalls === 0 && Object.values(boot.counts).every((n) => n === 0), boot.cost);
 
     // ---- budget: SPEC scene (2 turrets, 2 drops, zone, 3 projectiles, strike)
@@ -35,7 +35,7 @@ function check(name, cond, detail) {
     check('busy scene: props draw calls <= 30', busy.cost.propsCalls <= 30, busy.cost);
     check('busy scene: props triangles <= 40k', busy.cost.propsTris <= 40000, busy.cost.propsTris);
     check('shader programs were compiled during warm-up (none added by the first match)', busy.programs === boot.programs, [boot.programs, busy.programs]);
-    check('busy scene draws 2 turrets (6 legs, 2 heads, 4 barrels), 2 crates, 1 chute', busy.counts.leg === 6 && busy.counts.gun === 2 && busy.counts.barrel === 4 && busy.counts.crate === 2 && busy.counts.chute === 1, busy.counts);
+    check('busy scene draws 2 turrets (6 legs, 2 heads, 4 barrels), 2 crates, 1 chute', busy.counts.leg === 6 && busy.counts.gun === 2 && busy.counts.barrel === 4 && busy.counts.crate + busy.counts.med === 2 && busy.counts.chute === 1, busy.counts);
 
     // ---- reset on a new match
     const cleared = await run(() => { const d = window.__demo; d.bus.emit('phase', { from: 'play', to: 'home' }); d.G.ents = { turrets: [], drops: [], zone: null, wave: null }; d.tick(0.016); return { cost: d.cost(), counts: d.counts() }; });
@@ -70,16 +70,16 @@ function check(name, cond, detail) {
       G.ents.drops = [d.drop('late', 'health', 3, 3, 'ground'), d.drop('air', 'overcharge', -3, 3, 'falling')]; d.ff(0.5); out.late = d.counts();     // late joiner: no events at all
       G.ents.drops = [d.drop('late', 'health', 3, 3, 'ground'), d.drop('air', 'overcharge', -3, 3, 'ground')]; d.ff(1); out.settled = d.counts();
       G.ents.drops = []; d.ff(1.6); out.vanished = d.counts();          // 0.6 s grace + 0.9 s fade
-      d.bus.emit('drop', { op: 'pick', id: 'ghost' }); d.bus.emit('drop', { op: 'land', id: 'ghost2', kind: 'banana', x: 1, z: 1 }); d.bus.emit('drop', {}); d.bus.emit('drop', null); d.ff(0.2); out.odd = d.counts().crate;
-      d.bus.emit('drop', { op: 'call', id: 'lost', kind: 'health', x: 5, z: 5, eta: 1 }); d.ff(6); out.unconfirmed = d.counts().crate;
+      d.bus.emit('drop', { op: 'pick', id: 'ghost' }); d.bus.emit('drop', { op: 'land', id: 'ghost2', kind: 'banana', x: 1, z: 1 }); d.bus.emit('drop', {}); d.bus.emit('drop', null); d.ff(0.2); out.odd = d.counts().crate + d.counts().med;
+      d.bus.emit('drop', { op: 'call', id: 'lost', kind: 'health', x: 5, z: 5, eta: 1 }); d.ff(6); out.unconfirmed = d.counts().crate + d.counts().med;
       G.ents.drops = [d.drop('old', 'energy', 0, 0, 'ground')]; d.ff(1); G.ents.drops = []; d.ff(0.8); out.expiring = d.counts(); d.ff(1); out.expired = d.counts().crate;   // DROP_LIFE ran out: no event
       G.ents.drops = [d.drop('old', 'energy', 0, 0, 'ground')]; d.ff(0.3); out.staleDrop = d.counts().crate; d.ff(3.2); out.reusedId = d.counts().crate;
       return out;
     });
     check('drop: crate and parachute while falling', dr.announced.crate === 1 && dr.announced.chute === 1, dr.announced);
     check('drop: crate without parachute once landed, nothing after the pick', dr.landed.crate === 1 && dr.landed.chute === 0 && dr.picked.crate === 0 && dr.picked.decals === 0, [dr.landed, dr.picked]);
-    check('drop: a late joiner sees landed and falling drops from the snapshot alone', dr.late.crate === 2 && dr.late.chute === 1 && dr.settled.crate === 2, [dr.late, dr.settled]);
-    check('drop: drops that leave the snapshot disappear', dr.vanished.crate === 0, dr.vanished);
+    check('drop: a late joiner sees landed and falling drops from the snapshot alone', dr.late.crate === 1 && dr.late.med === 1 && dr.late.chute === 1 && dr.settled.crate + dr.settled.med === 2, [dr.late, dr.settled]);
+    check('drop: drops that leave the snapshot disappear', dr.vanished.crate === 0 && dr.vanished.med === 0, dr.vanished);
     check('drop: unknown ids and kinds are harmless; unconfirmed drops time out', dr.odd === 1 && dr.unconfirmed === 0, [dr.odd, dr.unconfirmed]);
     check('drop: one that times out fades (crate still drawn, no shock ring) and is gone', dr.expiring.crate === 1 && dr.expiring.decals === 2 && dr.expired === 0, [dr.expiring, dr.expired]);
     check('drop: a stale snapshot does not bring it back, a re-used id shows after 3 s', dr.staleDrop === 0 && dr.reusedId === 1, [dr.staleDrop, dr.reusedId]);
@@ -97,11 +97,11 @@ function check(name, cond, detail) {
       G.ents.zone = null; d.ff(0.2); out.fading = d.counts(); d.ff(1); out.none = d.counts();
       return out;
     });
-    check('zone: one ring and one column', zn.one.decals === 1 && zn.one.curtains === 1, zn.one);
-    check('zone: on a move the old one fades while the new one sweeps in', zn.staleKept.curtains === 2 && zn.moving.curtains === 2 && zn.moved.curtains === 1, [zn.staleKept, zn.moving, zn.moved]);
-    check('zone: a move seen only in the snapshot behaves the same', zn.silentMove.curtains === 2, zn.silentMove);
+    check('zone: one painted ring and eight pennants', zn.one.decals === 1 && zn.one.post === 8, zn.one);
+    check('zone: on a move the old one fades while the new one sweeps in', zn.staleKept.post > 8 && zn.moving.post === 16 && zn.moved.post === 8, [zn.staleKept, zn.moving, zn.moved]);
+    check('zone: a move seen only in the snapshot behaves the same', zn.silentMove.post > 8, zn.silentMove);
     check('zone: the capture pulse is in the capturing team\'s colour even when "lost" follows (Frost 3c c8 ff)', zn.pulse.decals === 2 && String(zn.pulseRgb) === '60,200,255', zn.pulseRgb);
-    check('zone: fades out when the mode has no zone', zn.fading.curtains === 1 && zn.none.curtains === 0 && zn.none.decals === 0, [zn.fading, zn.none]);
+    check('zone: fades out when the mode has no zone', zn.fading.post === 8 && zn.none.post === 0 && zn.none.decals === 0, [zn.fading, zn.none]);
 
     // ---- thrown gadgets, rockets, strikes
     const gd = await run(() => {
@@ -116,8 +116,8 @@ function check(name, cond, detail) {
       d.bus.emit('gadget', { by: 'b1', g: 'rocket', from: [-20, 1.5, 0], d: [0, 0, 2], speed: 30, maxT: 0.5 }); d.ff(0.6); out.rocketSpent = d.counts().rocket;
       d.ff(2.2); out.smokeGone = d.counts().sprites;
       d.bus.emit('gadget', { by: 'b1', g: 'strike', to: [0, 0, 0], dur: 3 }); d.ff(1); out.marked = d.counts();
-      d.ff(2.05); for (let i = 0; i < 3; i++) { d.bus.emit('boom', { kind: 'strike', p: [i * 2 - 2, 0, 1], r: 9 }); d.ff(0.4); } out.afterBlasts = d.counts(); d.ff(1); out.cleared = d.counts();
-      d.bus.emit('gadget', { by: 'p2', g: 'strike', to: [0, 0, 0], dur: 1 }); d.ff(1 + 1.2 + 0.7 + 0.6); out.neverBoomed = d.counts().curtains;
+      d.ff(2.05); for (let i = 0; i < 3; i++) { d.bus.emit('boom', { kind: 'strike', p: [i * 2 - 2, 0, 1], r: 9 }); d.ff(0.4); } out.afterBlasts = d.counts(); d.ff(5); out.cleared = d.counts();
+      d.bus.emit('gadget', { by: 'p2', g: 'strike', to: [0, 0, 0], dur: 1 }); d.ff(1 + 1.2 + 0.7 + 0.6); out.neverBoomed = d.counts().decals;
       for (const e of [null, {}, { g: 'nade' }, { g: 'nade', to: 'x' }, { g: 'rocket', from: [0, 1, 0] }, { g: 'rocket', from: [0, 1, 0], d: [0, 0, 0] }, { g: 'strike' }, { g: 'shield', dur: 3 }, { g: 'turret', to: [1, 0, 1] }, { g: 'warp' }]) d.bus.emit('gadget', e);
       for (const e of [null, {}, { kind: 'nade' }, { kind: 'strike', p: [0, 0] }, { kind: 'mystery', p: [0, 0, 0] }, { kind: 'rocket', p: { x: 1, y: 1, z: 1 } }]) d.bus.emit('boom', e);
       d.ff(0.6); out.odd = d.counts();
@@ -127,9 +127,9 @@ function check(name, cond, detail) {
     check('gadgets: a boom removes the nearest of its kind only', gd.flashGone.flash === 0 && gd.flashGone.nade === 1 && gd.farBoom === 1, [gd.flashGone, gd.farBoom]);
     check('gadgets: a grenade whose boom never arrives expires after fuse + 1 s', gd.expired === 0, gd.expired);
     check('rocket: flies, ends at a boom near its path, or at maxT', gd.rocket === 1 && gd.rocketHit === 0 && gd.rocketSpent === 0 && gd.smokeGone === 0, gd);
-    check('strike: designator (ring, fence) during the warning, gone after the last blast', gd.marked.decals === 1 && gd.marked.curtains === 1 && gd.afterBlasts.curtains === 0 || gd.cleared.curtains === 0, [gd.marked, gd.afterBlasts, gd.cleared]);
+    check('strike: painted ring and marking smoke during the warning, gone after the last blast', gd.marked.decals === 1 && gd.marked.sprites > 2 && gd.cleared.decals === 0 && gd.cleared.sprites === 0, [gd.marked, gd.afterBlasts, gd.cleared]);
     check('strike: one that never booms times out', gd.neverBoomed === 0, gd.neverBoomed);
-    check('malformed gadget and boom events are ignored', gd.odd.nade === 0 && gd.odd.rocket === 0 && gd.odd.curtains === 0, gd.odd);
+    check('malformed gadget and boom events are ignored', gd.odd.nade === 0 && gd.odd.rocket === 0 && gd.odd.decals === 0, gd.odd);
 
     // ---- the world stands still: a run played alone that is paused, or whose second chance is on offer (SPEC 13.16)
     const hold = await run(() => {
@@ -182,7 +182,7 @@ function check(name, cond, detail) {
       d.baseState('team'); d.tick(0.016);
       return r;
     });
-    check('flood: pools cap what is drawn (12 turrets, 6 drops, 12 thrown, 6 rockets, 4 strikes)', flood.counts.leg <= 36 && flood.counts.gun <= 12 && flood.counts.crate <= 6 && flood.counts.nade + flood.counts.flash <= 12 && flood.counts.rocket <= 6 && flood.counts.curtains <= 12 && flood.counts.sprites <= 720 && flood.counts.decals <= 64, flood.counts);
+    check('flood: pools cap what is drawn (12 turrets, 6 drops, 12 thrown, 6 rockets, 4 strikes)', flood.counts.leg <= 36 && flood.counts.gun <= 12 && flood.counts.crate + flood.counts.med <= 6 && flood.counts.nade + flood.counts.flash <= 12 && flood.counts.rocket <= 6 && flood.counts.post <= 16 && flood.counts.sprites <= 720 && flood.counts.decals <= 64, flood.counts);
     check('flood: still <= 30 draw calls', flood.maxCalls <= 30, [flood.maxCalls, flood.maxTris]);
     check('flood: triangles stay far below the scene budget (250k)', flood.maxTris <= 60000, flood.maxTris);
     check('flood: no geometry, texture or program was created after init', flood.mem.geometries === (await run(() => window.__demo.renderer.info.memory.geometries)) && flood.programs === boot.programs, [flood.mem, flood.programs]);

@@ -15,6 +15,7 @@ import { drawCross, OPEN_MAX } from './cross.js';
 import { drawScope } from './scopes.js';
 
 const TAU = Math.PI * 2;
+const plural = (n, w) => n + ' ' + w + (n === 1 ? '' : 's');
 const ARCS = 6, FEED = 4, ALERTS = 4, ROWS = 8, CHIPS = 6, QUEUE = 4;
 const SIM_RANGE = 34, AR_RANGE = 48;          // radar radius in metres
 const FEED_LIFE = 7, SEEN_RANGE = 30, SHOT_PING = 2;
@@ -32,7 +33,7 @@ const ORD = ['', '1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th', '9th', 
 const CARD = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
 const STREAK_LINES = {}; STREAKS.forEach((s) => { STREAK_LINES[s.line] = 1; });
 // Announcer lines that are only heard (SPEC 13.17): the screen already shows them - the count, a banner (streak, boss,
-// upgrade, pick), the grenade alert, the hit arc, the feed, the "tagged by" card, the drop note, the health bar.
+// upgrade, pick), the grenade alert, the hit arc, the feed, the "caught by" card, the drop note, the health bar.
 const SPOKEN_ONLY = { ...STREAK_LINES };
 ['three', 'two', 'one', 'go', 'perk', 'nade_near', 'nade_out', 'flash_out', 'out', 'behind', 'side_l', 'side_r', 'low_hp_solo', 'mate_down',
   'foe_down', 'overcharge', 'clutch', 'flawless'].forEach((l) => { SPOKEN_ONLY[l] = 1; });
@@ -88,7 +89,7 @@ function tplMid() {
     + '<svg class="h-rl" viewBox="0 0 60 60" aria-hidden="true"><circle class="h-rl-bg" cx="30" cy="30" r="27"/><circle class="h-rl-fg" id="hudReload" cx="30" cy="30" r="27" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/></svg></div>'
     + '<div class="h-hit" id="hudHit"><i></i><i></i><i></i><i></i><b></b></div>'
     + '<div class="h-target" id="hudTarget" data-block="target"><span class="h-nm"></span><span class="h-bar"><i></i></span><span class="h-m"></span></div>'
-    + '<div class="h-confirm" id="hudConfirm" data-block="confirm"><span></span><b></b></div>'
+    + '<div class="h-confirm" id="hudConfirm" data-block="confirm"><span></span><b></b><em></em></div>'
     + `<div class="h-alert" id="hudAlert" data-block="alert"><i class="h-stripe"></i>${ic('nade', 'h-gl')}<span class="h-t"></span><b class="h-m"></b>${ic('nav', 'h-dir')}<i class="h-tm"></i></div>`
     + '<div class="h-prompt" id="hudPrompt" data-block="prompt"><kbd></kbd><span></span></div>'
     + '<div class="h-say" id="hudSay" data-block="say"></div>'
@@ -111,7 +112,7 @@ function tplTop() {
     + `<div class="h-side h-sr h-m-ffa">${col('<span id="hudFfaLab">Leader</span>', '<span class="h-riv"><span id="hudFfaRival"></span><b class="h-val" id="hudFfaRivalTags"></b></span>')}</div>`
     + `<div class="h-side h-sr h-m-one" id="hudIn">${col('In', '<b class="h-val" id="hudInN">0</b>')}</div>`
     + `<div class="h-side h-sr h-m-team"><b class="h-big" id="hudT2">0</b>${team(2)}</div>`
-    + `<div class="h-side h-sr h-m-horde">${col('<span id="hudLeftLab">Drones</span>', '<b class="h-val" id="hudLeft">0</b>')}</div>`
+    + `<div class="h-side h-sr h-m-horde">${col('<span id="hudLeftLab">Bots</span>', '<b class="h-val" id="hudLeft">0</b>')}</div>`
     + '</div><span class="h-noheal" id="hudNoHeal" data-block="noheal">No healing</span>'
     + '<div class="h-compass" data-block="compass"><canvas id="hudTape"></canvas><i class="h-caret"></i></div></div>';
 }
@@ -156,7 +157,7 @@ function tplOverlays() {
   const row = '<div class="h-bd-row"><i class="h-rk"></i><span class="h-nm"><span></span><em></em></span><b></b><b></b><b></b><b class="h-sc"></b></div>';
   const tab = `<div class="h-bd-tab">${th}${row.repeat(ROWS)}</div>`;
   return '<div class="h-respawn" id="hudRespawn" data-block="respawn"><b class="h-out">Out this round</b>'
-    + '<span class="h-who"><span class="h-lab" id="hudRsLab">Tagged by</span><b class="h-by" id="hudRsBy"></b></span>'
+    + '<span class="h-who"><span class="h-lab" id="hudRsLab">Caught by</span><b class="h-by" id="hudRsBy"></b></span>'
     + `<span class="h-how">${ic(gunSym('pulse'), 'h-gl')}<span id="hudRsHow"></span><em>Headshot</em></span>`
     + '<span class="h-in"><span id="hudRsInLab">Back in</span><b id="hudRsN">0</b></span><span class="h-bar"><i id="hudRsBar"></i></span></div>'
     + '<div class="h-count" id="hudCount"><b></b></div>'
@@ -190,7 +191,7 @@ function freshState() {
     promptKind: '', needUntil: 0, needTxt: '', sightN: 0, sightAt: -9, sightUntil: 0, sightQuiet: 0,
     alertIdx: -1, alertM: -1, alertTm: -1, alertRot: 999, warnRot: 999, warnOn: false,
     clock: -1, respawnN: -1, respawnBar: -1, cdN: -99, goUntil: 0, killer: null, offer: false,
-    b1: -1, b2: -1, boardOn: false, qHead: 0, qLen: 0, toastUntil: 0, toastAt: 0,
+    b1: -1, b2: -1, boardOn: false, qHead: 0, qLen: 0, toastUntil: 0, toastAt: 0, newsAt: -9, sayNext: '',
     one: false, inN: 0, in1: 0, in2: 0, sz1: 0, sz2: 0, downAt: 0, watch: false, endAt: 0,
     bossId: null, bossHp: -1, bossSeen: false, tipUntil: 0, pickN: -1, pickBar: -1, perkN: 0, chipMax: CHIPS,
   });
@@ -238,7 +239,7 @@ function collect() {
     scope: $('hudScope'), scopeM: $('hudScopeM'), scopeX: $('hudScopeX'), steps: q('.h-steps'), frame: q('.h-frame'), lines: $('hudLines'), tube: $('hudTube'), marks: $('hudMarks'), low: $('hudLow'), hurt: $('hudHurt'), blind: $('hudBlind'), warnArc: $('hudWarnArc'),
     cross: $('hudCross'), reload: $('hudReload'), hit: $('hudHit'), hitRing: q('#hudHit b'),
     target: $('hudTarget'), tgtName: q('#hudTarget .h-nm'), tgtBar: q('#hudTarget .h-bar i'), tgtM: q('#hudTarget .h-m'),
-    confirm: $('hudConfirm'), confirmLab: q('#hudConfirm span'), confirmName: q('#hudConfirm b'),
+    confirm: $('hudConfirm'), confirmLab: q('#hudConfirm span'), confirmCash: q('.h-confirm em'), confirmName: q('#hudConfirm b'),
     alert: $('hudAlert'), alertUse: useOf(q('#hudAlert .h-gl')), alertTxt: q('#hudAlert .h-t'), alertM: q('#hudAlert .h-m'), alertDir: q('#hudAlert .h-dir'), alertTm: q('#hudAlert .h-tm'),
     prompt: $('hudPrompt'), promptKey: q('#hudPrompt kbd'), promptTxt: q('#hudPrompt span'),
     say: $('hudSay'), banner: $('hudBanner'), bannerB: q('#hudBanner b'), bannerI: q('#hudBanner i'),
@@ -382,28 +383,32 @@ function onKill(e) {
   const by = G.players.get(e.by), to = G.players.get(e.to);
   const f = feed.length >= FEED ? feed.shift() : {};
   const self = e.by === e.to;
-  f.by = self ? '' : e.byName || (by && by.name) || (e.src === 'turret' ? 'Turret' : 'Drone');
-  f.to = e.toName || (to && to.name) || 'Drone';
+  f.by = self ? '' : e.byName || (by && by.name) || (e.src === 'turret' ? 'Turret' : 'Bot');
+  f.to = e.toName || (to && to.name) || 'Bot';
   f.byRel = e.mine ? 'me' : rel(by); f.toRel = e.me ? 'me' : rel(to);
   f.icon = srcIcon(e.src); f.sq = !WEAPONS[e.src]; f.head = !!e.head; f.mine = !!(e.mine || e.me); f.t = G.now;
   feed.push(f); renderFeed(G.now);
   if (e.me) S.killer = { name: self ? '' : f.by, src: e.src, head: !!e.head };
-  else if (e.mine) { confirm('Tagged', f.to); if (!self) { cashNote(CASH.tag, 'Tag'); if (e.head) cashNote(CASH.head, 'Headshot'); } }
-  else if (e.assists && e.assists.indexOf && e.assists.indexOf(G.meId) >= 0) { confirm('Assist', f.to); cashNote(CASH.assist, 'Assist'); }
+  else if (e.mine) confirm(e.head ? 'Headshot' : 'Tagged', f.to, self ? 0 : CASH.tag + (e.head ? CASH.head : 0));
+  else if (e.assists && e.assists.indexOf && e.assists.indexOf(G.meId) >= 0) confirm('Assist', f.to, CASH.assist);
 }
-/** Simple screen: what the tag is worth in cash ("+15 Tag"), in the strip the energy note takes on the pro screen. */
-function cashNote(amt, label) {
-  if (!(amt > 0) || (G.cfg && G.cfg.controls === 'pro')) return;
-  toast('cash', '+' + amt, label, '');
+/** The news line, high in the middle: one thing at a time, the newest. On the pro screen the pick-ups keep their own place. */
+function news(node, ms) {
+  for (const n of [el.say, el.banner, el.confirm, el.toast]) if (n !== node && (n !== el.toast || !pro())) { const r = running.get(n); if (r) r.cancel(); }
+  if (node !== el.say) S.sayNext = S.sayNext && node === el.banner ? S.sayNext : '';
+  S.newsAt = G.now; play(node, KF.line, ms, 'linear');
 }
-function confirm(label, name) {
-  put(el.confirmLab, label); put(el.confirmName, name);
-  S.confirmUntil = G.now + 1.5; play(el.confirm, KF.line, 1500, 'linear');
+const pro = () => !!G.cfg && G.cfg.controls === 'pro';
+const reading = (node) => { const r = running.get(node); return !!r && r.playState === 'running'; };
+/** Who I tagged, and on the simple screen what that paid. A run of tags said in the same breath goes first. */
+function confirm(label, name, cash) {
+  put(el.confirmLab, label); put(el.confirmName, name); put(el.confirmCash, cash > 0 && !pro() ? '+' + cash : '');
+  S.confirmUntil = G.now + 1.5; if (!(reading(el.banner) && G.now - S.newsAt < 0.3)) news(el.confirm, 1500);
 }
 function onStreak(e) { if (live() && e) banner(e.label || 'Streak', e.n ? e.n + ' in a row' : ''); }
 function onWave(e) {
   if (!live() || !e) return;
-  if (!e.boss) { banner('Wave ' + (e.n | 0), e.count ? e.count + ' drones' : ''); return; }
+  if (!e.boss) { banner('Wave ' + (e.n | 0), e.count ? plural(e.count, 'bot') : ''); return; }
   const p = G.players.get(e.boss), b = bossOf(e.boss) || bossOf(p && p.boss);        // the boss's kind or its player id
   banner(b ? b.name : 'Boss', 'Boss wave ' + (e.n | 0));
 }
@@ -412,17 +417,20 @@ function onPerk(e) {
   if (!live() || !e) return;
   const p = e.op === 'take' ? own(PERKS, e.id) : null;
   if (p) banner(p.name, p.text);
-  else if (e.op === 'gone') { put(el.say, 'No upgrade taken'); play(el.say, KF.line, 2400, 'linear'); }
+  else if (e.op === 'gone') { put(el.say, 'No upgrade taken'); news(el.say, 2400); }
 }
 /** Second chance (SPEC 13.16): the card itself is a sheet of the menus; the HUD only greets the player back. */
 function onChance(e) { if (live() && e && e.op === 'take') banner('Second chance', 'Full health. One life.'); }
-function banner(text, sub) { put(el.bannerB, text); put(el.bannerI, sub); play(el.banner, KF.banner, 1900, 'linear'); }
+function banner(text, sub) { put(el.bannerB, text); put(el.bannerI, sub); news(el.banner, 1700); }
 function onSay(e) {
   if (!live() || !e) return;
   const line = e.line;
   if (SPOKEN_ONLY[line]) return;
   const text = e.text || LINES[line]; if (!text) return;
-  put(el.say, text.replace(/[.!]+$/, '')); play(el.say, KF.line, 2400, 'linear');
+  const words = text.replace(/[.!]+$/, '');
+  if (reading(el.banner) && el.bannerB.textContent.toLowerCase() === words.toLowerCase()) return;      // the line says it already
+  if (reading(el.banner) && G.now - S.newsAt < 1.2) { S.sayNext = words; return; }                      // a run of tags or a wave is being read: the line comes after it
+  put(el.say, words); news(el.say, 2400);
 }
 function onGadget(e) {
   if (!live() || !e) return;
@@ -501,7 +509,7 @@ function rel(p) {
   return (p.foe != null ? p.foe : isFoe(G.players.get(G.meId), p)) ? 'fo' : 'fr';
 }
 function srcIcon(src) { return GADGETS[src] ? src : gunSym(src); }
-function srcName(src) { return (WEAPONS[src] && WEAPONS[src].name) || SRC_NAME[src] || 'Blaster'; }
+function srcName(src) { return (WEAPONS[src] && WEAPONS[src].name) || SRC_NAME[src] || 'Weapon'; }
 function sideColours() {
   const m = G.players.get(G.meId), team = m ? m.team | 0 : 0, mode = MODES[G.set.mode];
   const friend = team && TEAM[team] ? TEAM[team].hex : FRIENDLY.hex;
@@ -820,11 +828,12 @@ function tickPrompt(s, now) {
   if (kind === 'sight') { put(el.promptKey, ''); put(el.promptTxt, G.pose && G.pose.dark ? 'Too dark to see players' : 'No player in your sights'); }
 }
 function tickToast(now) {
-  if (!S.qLen || now < S.toastAt + 0.9) return;
+  if (S.sayNext && now >= S.newsAt + 1.2) { put(el.say, S.sayNext); S.sayNext = ''; news(el.say, 2000); }
+  if (!S.qLen || now < S.toastAt + 0.9 || (!pro() && now < S.newsAt + 0.9)) return;
   if ((S.alertIdx >= 0 || S.promptKind || (S.downAt && !S.watch)) && root.classList.contains('tight')) return;      // short stage: the warning line or the card owns that strip
   const t = queue[S.qHead]; S.qHead = (S.qHead + 1) % QUEUE; S.qLen--;
-  use(el.toastUse, t.icon); put(el.toastVal, t.val); put(el.toastTxt, t.text); put(el.toastMore, t.more); flag(el.toast, 'is-cash', t.icon === 'cash');
-  S.toastAt = now; play(el.toast, KF.line, 2100, 'linear');
+  use(el.toastUse, t.icon); put(el.toastVal, t.val); put(el.toastTxt, t.text); put(el.toastMore, t.more);
+  S.toastAt = now; if (pro()) play(el.toast, KF.line, 2100, 'linear'); else news(el.toast, 2100);
 }
 
 // ---------------------------------------------------------------- respawn, countdown, clock
@@ -837,8 +846,8 @@ function tickRespawn(s, now) {
   flag(el.respawn, 'is-out', out); flag(el.respawn, 'is-one', one);
   if (out) { put(el.rsLab, 'Out of lives'); put(el.rsBy, 'Stand by'); put(el.rsHow, 'Your squad fights on'); flag(el.respawn, 'is-head', false); flag(el.respawn, 'is-plain', true); return; }
   const src = k ? k.src : null, name = k ? k.name : s.killedBy, late = one && !name && !src;      // came in while the round was running
-  put(el.rsLab, late ? '' : name ? 'Tagged by' : 'Down'); put(el.rsBy, late ? '' : name || (src ? 'Your own ' + srcName(src).toLowerCase() : 'Tagged'));
-  put(el.rsHow, late ? 'You join the next round' : src ? srcName(src) : 'Blaster'); use(el.rsUse, srcIcon(src)); flag(el.rsGl, 'is-sq', !!src && !WEAPONS[src]);
+  put(el.rsLab, late ? '' : name ? 'Caught by' : 'Down'); put(el.rsBy, late ? '' : name || (src ? 'Your own ' + srcName(src).toLowerCase() : 'Tagged'));
+  put(el.rsHow, late ? 'You join the next round' : src ? srcName(src) : 'Weapon'); use(el.rsUse, srcIcon(src)); flag(el.rsGl, 'is-sq', !!src && !WEAPONS[src]);
   flag(el.respawn, 'is-head', !!(k && k.head)); flag(el.respawn, 'is-plain', late);
   put(el.rsInLab, one ? 'still in' : 'Back in');
   if (one) {                                                 // out for the round: who is left, and after a moment the card makes room to watch
@@ -889,7 +898,7 @@ function showEnd(r) {
   const kind = m.coop ? 'wave' : said || (w.draw ? 'draw' : (m.teams ? !!w.team && w.team === team : w.id != null && w.id === G.meId) ? 'win' : 'lose');
   put(el.endT, kind === 'wave' ? (r.waves > 0 ? 'Wave ' + (r.waves | 0) : 'Over') : kind === 'win' ? 'Victory' : kind === 'lose' ? 'Defeat' : r.reason === 'quit' || r.reason === 'lost' || r.reason === 'left' ? 'Match ended' : 'Draw');
   let line = m.name + ' · ' + humans + (humans === 1 ? ' player' : ' players');
-  if (drones) line += ' · ' + drones + (drones === 1 ? ' drone' : ' drones');
+  if (drones) line += ' · ' + plural(drones, 'bot');
   if (m.coop && r.bosses > 0) line += ' · ' + (r.bosses | 0) + (r.bosses === 1 ? ' boss down' : ' bosses down');
   put(el.endS, line);
   flag(el.end, 'is-win', kind === 'win'); flag(el.end, 'is-lose', kind === 'lose');
@@ -912,7 +921,7 @@ function boostLine(s) {
   let text = '', n = 0;
   for (let i = 0; i < list.length; i++) { const b = BOOSTS[list[i]]; if (b) { text += (n ? ' + ' : '') + b.name; n++; } }
   if (!n) return;
-  put(el.say, (n > 1 ? 'Boosts on: ' : 'Boost on: ') + text); play(el.say, KF.line, 3400, 'linear');
+  put(el.say, (n > 1 ? 'Boosts on: ' : 'Boost on: ') + text); news(el.say, 3400);
 }
 function brief() {
   const m = MODES[G.set.mode] || MODES.ffa, p = G.players.get(G.meId), team = p && m.teams ? p.team | 0 : 0;
@@ -993,7 +1002,7 @@ function scoreTeam(m, zone) {
 function scoreHorde(s) {
   const w = G.ents && G.ents.wave, rest = !!w && w.next > 0, lives = s.lives | 0;
   put(el.wave, w ? w.n | 0 : 1);
-  put(el.leftLab, rest ? (G.cfg && G.cfg.controls === 'pro' ? 'Next wave' : 'Next') : 'Drones'); put(el.left, w ? (rest ? Math.ceil(w.next) + ' s' : w.left | 0) : 0);
+  put(el.leftLab, rest ? (G.cfg && G.cfg.controls === 'pro' ? 'Next wave' : 'Next') : 'Bots'); put(el.left, w ? (rest ? Math.ceil(w.next) + ' s' : w.left | 0) : 0);
   for (let i = 0; i < el.lives.length; i++) flag(el.lives[i], 'is-on', i < lives);
   put(el.cap, 'Last stand');
 }
@@ -1017,7 +1026,7 @@ function tickChips(s) {
     else if (people && pose.acc > 12) chip(n++, 'GPS ±' + Math.round(pose.acc || 0) + ' m', 'warn');
     else if (pro && people) chip(n++, 'GPS ±' + Math.round(pose.acc || 0) + ' m', 'ok');
   }
-  if (pro && S.drones) chip(n++, level && !sh ? 'Drones · ' + level.name : 'Drones', '');
+  if (pro && S.drones) chip(n++, level && !sh ? 'Bots · ' + level.name : 'Bots', '');
   if (pro && cfg.aimAssist && inp.touch && (!ar || S.drones)) chip(n++, sh ? 'Assist' : 'Aim assist', 'ok');
   for (let i = Math.min(n, S.chipMax); i < CHIPS; i++) flag(el.chips[i].node, 'is-on', false);
   if (!simple) { S.feedMax = S.feedCap; return; }
@@ -1059,7 +1068,7 @@ function fillBoard() {
   bufA.sort(byScore); bufB.sort(byScore);
   fillTab(el.tabs[0], bufA, m.teams ? 1 : 0, true); fillTab(el.tabs[1], bufB, m.teams ? 2 : 0, m.teams);
   put(el.bdTitle, m.name); put(el.bdSub, mode === 'horde' ? 'Wave ' + (w ? w.n | 0 : 1) : S.one ? 'One life' : 'First to ' + m.limit); put(el.bdClock, fmtClock(G.clock.left || 0));
-  put(el.bdFoot, mode === 'horde' && w ? (w.left | 0) + ' drones left' : G.net && G.net.code && G.role !== 'solo' ? 'Match code ' + G.net.code : '');
+  put(el.bdFoot, mode === 'horde' && w ? plural(w.left | 0, 'bot') + ' left' : G.net && G.net.code && G.role !== 'solo' ? 'Match code ' + G.net.code : '');
 }
 function fillTab(tab, list, team, show) {
   flag(tab.node, 'is-on', show); flag(tab.node, 'is-t1', team === 1); flag(tab.node, 'is-t2', team === 2);
@@ -1068,7 +1077,7 @@ function fillTab(tab, list, team, show) {
   for (let i = 0; i < ROWS; i++) {
     const r = tab.rows[i], p = list[i];
     flag(r.node, 'is-on', !!p); if (!p) continue;
-    put(r.rk, i + 1); put(r.nm, p.name); put(r.tag, p.away ? 'Away' : S.one && !p.alive ? 'Out' : p.bot ? 'Drone' : '');
+    put(r.rk, i + 1); put(r.nm, p.name); put(r.tag, p.away ? 'Away' : S.one && !p.alive ? 'Out' : p.bot ? 'Bot' : '');
     put(r.t, p.k | 0); put(r.d, p.d | 0); put(r.a, p.a | 0); put(r.sc, p.score | 0);
     flag(r.node, 'is-me', rel(p) === 'me'); flag(r.node, 'is-away', !!p.away); flag(r.node, 'is-down', !p.alive);
   }

@@ -6,7 +6,7 @@ TILE=dict(paving=2.1,setts=2.0,plaster=3.0,rubble=2.2,ashlar=2.4,roof=2.5,planks
 A_={  # atlas rectangles in metres of the 4 x 4 m sheet: x0,y0,x1,y1 (y down)
  'door':(0.0,.02,2.01,2.98),'gate':(2.05,.0,3.25,2.4),'shut':(3.3,.0,3.92,1.48),'win':(2.05,2.45,3.15,3.95),'bars':(3.3,1.55,3.95,2.2),
  'man':(3.225,2.50,3.925,3.20),'canvas':(.05,3.07,.95,3.95),'iron':(1.08,3.08,1.44,3.44),'galv':(1.58,3.08,1.94,3.44),'white':(1.08,3.58,1.44,3.94),'lamp':(1.58,3.58,1.94,3.94),'grate':(3.2,3.25,3.95,3.6),'sign':(3.2,3.66,3.95,3.98)}
-B_={'tree':(0,0,2,2),'ivy':(2,0,3,1),'bloom':(3,0,4,1),'rail':(2,1.045,4,1.5),'weed':(2,1.55,4,2)}
+B_={'tree':(0,0,2,2),'crown':(.08,.03,1.88,1.38),'bark':(.845,1.60,.965,1.92),'ivy':(2,0,3,1),'bloom':(3,0,4,1),'rail':(2,1.045,4,1.5),'weed':(2,1.55,4,2)}
 def auv(name,u,v):          # u,v 0..1 (v up) inside a named rectangle -> picture coordinates (v up)
     if name in B_: x0,y0,x1,y1=B_[name]; return (x0+(x1-x0)*u)/4,1-(y1-(y1-y0)*v)/2
     x0,y0,x1,y1=A_[name]; return (x0+(x1-x0)*u)/4,1-(y1-(y1-y0)*v)/4

@@ -48,7 +48,7 @@ export function compare(a, b) {
 
 /** One to three short facts the bars do not show. */
 export function traits(w) {
-  if (w.melee) return ['Fire swings fast, Scope swings hard', 'Only for drones in the real world'];
+  if (w.melee) return ['Fire swings fast, Scope swings hard', 'Only for bots in the real world'];
   const out = [w.burst ? 'Three-shot burst' : w.auto ? 'Hold to keep firing' : w.pellets > 1 ? 'One wide blast a pull' : 'One shot a pull'];
   if (w.zooms) out.push('Scope with two steps'); else if (w.scope) out.push('Full scope');
   if (w.quiet) out.push('Quiet');

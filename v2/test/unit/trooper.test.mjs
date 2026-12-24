@@ -1,23 +1,83 @@
-// The androids' pack: small enough, whole, and read back by the game's own inflate exactly as it was written.
+// The figures' pack: small enough, whole, read back by the game's own inflate exactly as it was written; and the bodies it
+// holds stand inside the volumes the host shoots at (const.js), with every weapon, at every level, for the men and the five.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import vm from 'node:vm';
 import zlib from 'node:zlib';
-import { Trooper, LOOKS } from '../../src/render/trooper.js';
-
+import * as C from '../../src/core/const.js';
+globalThis.self = globalThis; vm.runInThisContext(fs.readFileSync(new URL('../../vendor/three.min.js', import.meta.url), 'utf8'));
+const { Trooper: T, LOOKS, BOSS_LOOKS, LEVELS, geometry } = await import('../../src/render/trooper.js');
 const text = fs.readFileSync(new URL('../../assets/trooper-pack.js', import.meta.url), 'utf8');
 const D = JSON.parse(text.slice('window.PT_TROOPER='.length, text.lastIndexOf(';')));
+const GUNS = ['rifle', 'smg', 'shotgun', 'sniper', 'pistol', 'heavy', 'blade'], BOSSES = C.BOSSES.map((b) => b.id), B = T._b;
+const tris = (l, g, b) => geometry(l, g || 'rifle', b).index.count / 3;
+T._load(D);
 
-test('androids: the pack is under 700 KB, two WebP pictures, three levels inside the triangle budget', () => {
-  assert.ok(text.length < 700e3, String(text.length));
+test('figures: the pack is at most 850 KB, two WebP pictures, one set of vertices, lists for every weapon and leader at four levels', () => {
+  assert.ok(text.length <= 850e3, String(text.length)); assert.equal(D.v, 2); assert.ok(D.verts < 32768);
   assert.match(D.a, /^data:image\/webp;base64,/); assert.match(D.b, /^data:image\/webp;base64,/);
-  assert.deepEqual(D.lods.map((l, i) => l.plain / 3 <= [7200, 3200, 1300][i]), [true, true, true]);
-  assert.equal(D.bones.length, 24); assert.ok(LOOKS.length >= 3);
+  for (const k of ['base', 'std', 'hv', ...GUNS.map((g) => 'g:' + g), ...BOSSES.map((b) => 'b:' + b)]) { assert.equal(D.sets[k].length, LEVELS, k); assert.ok(D.sets[k].every(([at, n], l) => n % 3 === 0 && (n > 0 || l > 1) && at + n <= D.idx), k); }
+  assert.deepEqual(D.bones, Object.keys(B).slice(0, D.bones.length)); assert.ok(Math.max(...geometry(0, 'heavy', 'anvil').attributes.aJoint.array.filter((v, i) => i % 4 < 3)) < T._count()); assert.ok(LOOKS.length >= 3); assert.deepEqual(Object.keys(BOSS_LOOKS).sort(), BOSSES.slice().sort());
 });
-test('androids: the small inflate reads what zlib wrote (this pack, stored and fixed blocks)', () => {
+test('figures: triangles for each distance, whoever it is and whatever it carries', () => {
+  const most = [15500, 6900, 2900, 1200], leader = [17500, 8000, 3600, 1550];
+  for (let l = 0; l < LEVELS; l++) { for (const g of GUNS) assert.ok(tris(l, g) <= most[l] && tris(l, g) > most[l] * 0.4, `${g} level ${l}: ${tris(l, g)}`); for (const b of BOSSES) assert.ok(tris(l, 'heavy', b) <= leader[l], `${b} level ${l}: ${tris(l, 'heavy', b)}`); }
+});
+test('figures: near ones are drawn fine, far ones light; a scope brings them near again; nothing flickers on a border', () => {
+  for (const tier of [0, 1, 2]) { const l = [1.2, 4, 8, 18, 40].map((d) => T.levelFor(d, 1, tier, -1)); assert.ok(l.every((v, i) => !i || v >= l[i - 1]), l.join()); assert.equal(l[0], 0); assert.equal(l[4], 3); }
+  assert.ok(T.levelFor(18, 4, 1, -1) < T.levelFor(18, 1, 1, -1)); assert.ok(T.levelFor(8, 1, 0, -1) >= T.levelFor(8, 1, 2, -1));
+  let l = T.levelFor(10.3, 1, 1, -1), turns = 0; for (let i = 0; i < 60; i++) { const n = T.levelFor(10.5 + Math.sin(i) * 0.4, 1, 1, l); if (n !== l) turns++; l = n; } assert.ok(turns <= 1);
+});
+test('figures: the small inflate reads what zlib wrote (this pack, stored and fixed blocks)', () => {
   const geo = Buffer.from(D.geo, 'base64'), want = zlib.inflateRawSync(geo);
-  assert.equal(want.length, D.raw);
-  assert.ok(Buffer.from(Trooper._inflate(geo, D.raw)).equals(want));
+  assert.equal(want.length, D.raw); assert.ok(Buffer.from(T._inflate(geo, D.raw)).equals(want));
   const some = want.subarray(0, 70000);
-  for (const opt of [{ level: 0 }, { strategy: zlib.constants.Z_FIXED }]) assert.ok(Buffer.from(Trooper._inflate(zlib.deflateRawSync(some, opt), some.length)).equals(some));
+  for (const opt of [{ level: 0 }, { strategy: zlib.constants.Z_FIXED }]) assert.ok(Buffer.from(T._inflate(zlib.deflateRawSync(some, opt), some.length)).equals(some));
+});
+
+const NAMES = Object.keys(B), DEG = Math.PI / 180, ROWS = new Float32Array(T._count() * 12);
+function actor(o) { return { x: 0, z: 0, size: 1, bodyYaw: 0, legYaw: 20, tw: 20 * DEG, pitch: 0, spd: 0, dirX: 0, dirZ: -1, moveW: 0, phase: 0, ads: 1, alert: 1, hurt: 0, flinch: 0, flinchK: 0, pushX: 0, pushZ: 1, hitZone: 'body', kickSide: 1, yawRate: 0, accX: 0, accZ: 0, crouch: 0, brace: 0, seed: 0.37, boss: null, bossId: undefined, downWay: 0, downAt: 1, pt: new Float32Array(21), mo: T.memory(), ...o }; }
+function settle(a, sp, sec) { for (let i = 0; i < sec * 60; i++) { a.spd = sp; a.moveW = sp > 0.3 ? 1 : 0; a.phase = (a.phase + sp / 60 / T.stride(sp)) % 1; a.x += a.dirX * sp / 60; a.z += a.dirZ * sp / 60; T.move(a, ROWS, 1 / 60, 1 + i / 60, 9, false, 0); } return a; }
+/** Every corner of the figure as the graphics chip puts it, in the figure's own metres; `main` = the bone that moves it most. */
+function skin(g) {
+  const p = g.attributes.position.array, j = g.attributes.aJoint.array, w = g.attributes.aWeight.array, out = [];
+  for (const i of new Set(g.index.array)) {
+    const q = [0, 0, 0]; let best = 0; for (let k = 0; k < 3; k++) { const we = w[i * 4 + k] / 255; if (!we) continue; if (w[i * 4 + k] > w[i * 4 + best]) best = k; for (let r = 0; r < 3; r++) { const o = j[i * 4 + k] * 12 + r * 4; q[r] += we * (ROWS[o] * p[i * 3] + ROWS[o + 1] * p[i * 3 + 1] + ROWS[o + 2] * p[i * 3 + 2] + ROWS[o + 3]); } }
+    out.push({ x: q[0], y: q[1], z: q[2], main: NAMES[j[i * 4 + best]], slot: j[i * 4 + 3] });
+  }
+  return out;
+}
+const HEAD = (v) => v.main === 'head', TORSO = (v) => /^(hips|spine|chest)$/.test(v.main), LEG = (v) => /^(shin|foot|toe)/.test(v.main), ARMS = (v) => /arm|hand|ftw|elb|gun|mag|pl|cape|clav/.test(v.main);
+const share = (list, f) => list.filter(f).length / list.length;
+test('figures: helmet and mask fill the head volume; chest, belly and legs lie in their bands: standing, shooting, on the run, at every level', () => {
+  for (const [name, o, sp] of [['stand', {}, 0], ['watch', { ads: 0, alert: 0 }, 0], ['walk', {}, 1.8], ['run', {}, 4.2], ['aim up', { pitch: 25 * DEG }, 0], ['hurt', { hurt: 1 }, 1]]) for (let l = 0; l < LEVELS; l++) {
+    const a = actor(o); settle(a, sp, 1.4); const v = skin(geometry(l, 'rifle', '')), head = v.filter(HEAD), torso = v.filter(TORSO), leg = v.filter(LEG), id = `${name}, level ${l}`;
+    const r = (q) => Math.hypot(q.x, q.y - C.HEAD_Y, q.z); assert.ok(share(head, (q) => r(q) < C.HEAD_R + 0.03) > 0.86, `${id}: ${(share(head, (q) => r(q) < C.HEAD_R + 0.03) * 100).toFixed(0)} % of the head in the head volume`);
+    assert.ok(Math.max(...head.map((q) => q.y)) > C.HEAD_Y + (o.hurt ? 0 : 0.06), id); assert.ok(share(torso, (q) => Math.hypot(q.x, q.z) < C.BODY_R && q.y < C.BODY_H + 0.09 && q.y > C.LEGS_Y) > 0.95, `${id}: torso ${share(torso, (q) => Math.hypot(q.x, q.z) < C.BODY_R && q.y < C.BODY_H + 0.09 && q.y > C.LEGS_Y).toFixed(3)}`);
+    assert.ok(share(leg, (q) => q.y < C.LEGS_Y + 0.08) > 0.95, `${id}: legs`); if (!sp) assert.ok(Math.min(...leg.map((q) => q.y)) > -0.035 && Math.min(...leg.map((q) => q.y)) < 0.03, `${id}: soles at ${Math.min(...leg.map((q) => q.y)).toFixed(3)}`);
+  }
+});
+test('figures: the five stand in the same volumes at their own size, and differ from each other in outline', () => {
+  const box = {}; for (const b of BOSSES) {
+    const a = actor({ boss: {}, bossId: b, size: C.bossOf(b).size }); settle(a, 0, 1.2); const v = skin(geometry(1, 'rifle', b)), head = v.filter((q) => HEAD(q)), torso = v.filter(TORSO);
+    assert.ok(share(head, (q) => Math.hypot(q.x, q.y - C.HEAD_Y, q.z) < C.HEAD_R + 0.10) > 0.75, `${b}: head ${share(head, (q) => Math.hypot(q.x, q.y - C.HEAD_Y, q.z) < C.HEAD_R + 0.10).toFixed(2)}`); assert.ok(share(torso, (q) => Math.hypot(q.x, q.z) < C.BODY_R + 0.06) > 0.86, `${b}: torso ${share(torso, (q) => Math.hypot(q.x, q.z) < C.BODY_R + 0.06).toFixed(2)}`);
+    const grid = new Set(v.filter((q) => q.main !== 'gun' && q.main !== 'mag').map((q) => Math.round(q.x / 0.06) + ':' + Math.round(q.y / 0.06))); box[b] = grid;
+  }
+  for (const a of BOSSES) for (const b of BOSSES) if (a < b) { let same = 0; box[a].forEach((k) => { if (box[b].has(k)) same++; }); const like = same / (box[a].size + box[b].size - same); assert.ok(like < 0.90, `${a} and ${b} are ${(like * 100).toFixed(0)} % the same shape`); }
+});
+test('figures: the muzzle the tracers start from is where the drawn barrel ends', () => {
+  for (const g of GUNS) { if (g === 'blade') continue; const a = actor({}); a.mo.want = g; settle(a, 0, 1); const v = skin(geometry(0, g, '')).filter((q) => q.main === 'gun'), end = v.reduce((m, q) => (q.z < m.z ? q : m)), d = Math.hypot(a.pt[3] - end.x, a.pt[4] - end.y, a.pt[5] - end.z); assert.ok(d < 0.06, `${g}: ${d.toFixed(3)} m`); }
+});
+
+test('figures over the camera picture: light with a direction, not an even haze; the fill from the front comes back only in the dark', async () => {
+  const { figureMix } = await import('../../src/render/actors.js'), yard = figureMix(false, 1);
+  assert.deepEqual(yard, { env: 1.4, fill: 0.34, lamps: 1, key: 1 });                      // the yard is lit by its own sun and sky: untouched
+  for (const level of [0.9, 1.2, 1.6]) { const m = figureMix(true, level); assert.ok(m.env <= 0.8 && m.fill <= 0.1 && m.lamps < 0.8 && m.key >= 1, JSON.stringify(m)); }
+  assert.ok(figureMix(true, 0.3).fill >= 0.33); assert.ok(figureMix(true, 0.6).fill > figureMix(true, 0.9).fill && figureMix(true, 0.6).fill < figureMix(true, 0.3).fill);
+});
+test('figures: their file is fetched while the player is still on the home screen, so no stand-in is seen in the first match; not on a phone that saves data', async () => {
+  const { figuresDue } = await import('../../src/render/actors.js');
+  assert.equal(figuresDue('home', 0.5, false), false); assert.equal(figuresDue('home', 3, false), true); assert.equal(figuresDue('home', 60, true), false);
+  for (const p of ['lobby', 'countdown', 'play']) assert.equal(figuresDue(p, 0, true), true); assert.equal(figuresDue('', 9, false), false);
 });

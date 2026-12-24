@@ -53,7 +53,7 @@ void main() {
   vec4 a4 = texture2D(map, vUv, -0.6);
   float cut = (a4.a - 0.42) / max(fwidth(a4.a), 0.001) + 0.5;
   if (cut < 0.35) discard;
-  vec3 a = lin(a4.rgb);
+  vec3 a = lin(a4.rgb) * vec3(1.42, 1.36, 1.2);
   #else
   vec3 a = lin(texture2D(map, vUv, -0.35).rgb);
   #endif
@@ -105,6 +105,13 @@ void main() {
   sun *= sh; ind *= 0.86 + 0.14 * sh;
   #endif
   vec3 col = a * (ind + uSunC * sun);
+  #if NUM_POINT_LIGHTS > 0
+  // the one live lamp (Fx): a muzzle flash or a blast on the stones round it
+  if (pointLights[0].color.r > 0.002) {
+    vec3 pd = pointLights[0].position - (viewMatrix * vec4(vW, 1.0)).xyz; float pl = length(pd), pf = clamp(1.0 - pl / pointLights[0].distance, 0.0, 1.0);
+    col += a * pointLights[0].color * (0.25 + 0.75 * max(dot((viewMatrix * vec4(N, 0.0)).xyz, pd / pl), 0.0)) * pf * pf * 0.55;
+  }
+  #endif
   vec3 V = uEye - vW; float dist = length(V); V /= dist;
   #ifdef NORMAL
   float nv = clamp(dot(N, V), 0.0, 1.0), fr = pow(1.0 - nv, 5.0);
@@ -263,9 +270,9 @@ export const Arena3D = {
     if (!R || !R.THREE) return;
     T = R.THREE;
     A.group = buildPlain(); A.group.name = 'yard'; A.group.visible = !R.isAR; R.world.add(A.group);
-    if (!ctx.lazyRange) askPack();
   },
-  /** Ask for the range's pack now (it is asked for by itself as soon as the range is on show). */
+  /** Ask for the range's pack now. By itself it is asked for once a match there is coming (lobby or later), never by the
+   *  menus: they have a still of their own, and most matches are played in the real world. */
   load() { askPack(); },
   update(dt, now) {
     const E = CTX && CTX.mods && CTX.mods.Engine;
@@ -273,7 +280,7 @@ export const Arena3D = {
     if (!A.group) return;
     const show = !R.isAR;
     if (A.group.visible !== show) A.group.visible = show;
-    if (show && A.state === 'none') askPack();
+    if (show && A.state === 'none' && CTX.G.phase !== 'home') askPack();
     if (A.state !== 'ready') return;
     if (R.quality !== A.quality) applyQuality(R.quality);
     if (show) { A.U.uEye.value.copy(R.camera.position); A.proxy.visible = R.quality > 1; }

@@ -11,13 +11,28 @@ HAZE=(.34,.44,.60)
 def haze(m,k=520):
     nt=m.node_tree; n=nt.nodes; o=next(x for x in n if x.type=='OUTPUT_MATERIAL'); src=o.inputs[0].links[0].from_socket; cd=n.new('ShaderNodeCameraData'); a=n.new('ShaderNodeMath'); a.operation='DIVIDE'; a.inputs[1].default_value=-k; nt.links.new(cd.outputs['View Distance'],a.inputs[0]); b=n.new('ShaderNodeMath'); b.operation='EXPONENT'; nt.links.new(a.outputs[0],b.inputs[0])
     em=n.new('ShaderNodeEmission'); em.inputs[0].default_value=(*HAZE,1); mx=n.new('ShaderNodeMixShader'); nt.links.new(b.outputs[0],mx.inputs[0]); nt.links.new(em.outputs[0],mx.inputs[1]); nt.links.new(src,mx.inputs[2]); nt.links.new(mx.outputs[0],o.inputs[0]); return m
-walls=[haze(mat_plain('w%d'%i,c,1,noise=.18,scale=.6)) for i,c in enumerate([(.62,.52,.38),(.68,.62,.52),(.55,.36,.26),(.60,.44,.24),(.52,.50,.46)])]; roofm=haze(mat_plain('rf',(.34,.15,.08),1,noise=.4,scale=2)); dark=haze(mat_plain('dk',(.05,.055,.06),.4)); shm=haze(mat_plain('shm',(.12,.18,.18),.8))
+walls=[haze(mat_box('w%d'%i,T+'plaster.png',7.3,c,rough=.95)) for i,c in enumerate([(1.0,.80,.52),(1.02,.96,.84),(.92,.60,.42),(.98,.70,.36),(.80,.79,.74),(1.0,.88,.70)])]; roofm=haze(mat_plain('rf',(.34,.15,.08),1,noise=.4,scale=2)); dark=haze(mat_plain('dk',(.05,.055,.06),.4)); shm=haze(mat_plain('shm',(.12,.18,.18),.8))
+def mat_uv(name,tex,tint=(1,1,1),alpha=False):
+    m=bpy.data.materials.new(name); m.use_nodes=True; nt=m.node_tree; n=nt.nodes; b=n['Principled BSDF']; t=n.new('ShaderNodeTexImage'); t.image=bpy.data.images.load(tex); mx=n.new('ShaderNodeMix'); mx.data_type='RGBA'; mx.blend_type='MULTIPLY'; mx.inputs[0].default_value=1; mx.inputs[7].default_value=(*tint,1)
+    nt.links.new(t.outputs[0],mx.inputs[6]); nt.links.new(mx.outputs[2],b.inputs['Base Color']); b.inputs['Roughness'].default_value=.95
+    haze(m)
+    if alpha:
+        o=next(x for x in n if x.type=='OUTPUT_MATERIAL'); src=o.inputs[0].links[0].from_socket; tr=n.new('ShaderNodeBsdfTransparent'); q=n.new('ShaderNodeMixShader'); nt.links.new(t.outputs[1],q.inputs[0]); nt.links.new(tr.outputs[0],q.inputs[1]); nt.links.new(src,q.inputs[2]); nt.links.new(q.outputs[0],o.inputs[0])
+    return m
+tiles=[mat_uv('ti%d'%i,T+'roof.png',c) for i,c in enumerate(((1,1,1),(.82,.86,.9),(1.05,.92,.82)))]; tree=mat_uv('tree',T+'leaves.png',(.9,.95,.8),True); cyp=haze(mat_plain('cyp',(.028,.045,.018),1,noise=.8,scale=3))
+def quads(name,v,f,uv,m):
+    me=bpy.data.meshes.new(name); me.from_pydata(v,[],f); me.materials.append(m); u=me.uv_layers.new()
+    for a,b in enumerate(uv): u.data[a].uv=b
+    o=bpy.data.objects.new(name,me); bpy.context.collection.objects.link(o)
 def mesh(name,v,f,m): me=bpy.data.meshes.new(name); me.from_pydata(v,[],f); me.materials.append(m); o=bpy.data.objects.new(name,me); bpy.context.collection.objects.link(o); return o
 G=lambda x,y,z:(x,-z,y)
 def house(x,z,y0,bw,bd,bh,a,m,rf=1.6):
     ca,sa=math.cos(a),math.sin(a); P=lambda u,y,v:G(x+u*ca-v*sa,y0+y,z+u*sa+v*ca); w,d=bw/2,bd/2
     mesh('h',[P(-w,-8,-d),P(w,-8,-d),P(w,-8,d),P(-w,-8,d),P(-w,bh,-d),P(w,bh,-d),P(w,bh,d),P(-w,bh,d),P(-w,bh+rf,0),P(w,bh+rf,0)],[(0,1,5,4),(1,2,6,5),(2,3,7,6),(3,0,4,7),(4,8,7),(5,6,9)],m)
-    e=.4; mesh('r',[P(-w-e,bh-.1,-d-e),P(w+e,bh-.1,-d-e),P(w+e,bh+rf+.1,0),P(-w-e,bh+rf+.1,0),P(-w-e,bh-.1,d+e),P(w+e,bh-.1,d+e)],[(0,1,2,3),(3,2,5,4)],roofm)
+    e=.4; L_=(bw+2*e)/2.4; H_=math.hypot(d+e,rf+.2)/2.4; sq=random.random(); quads('r',[P(-w-e,bh-.1,-d-e),P(w+e,bh-.1,-d-e),P(w+e,bh+rf+.1,0),P(-w-e,bh+rf+.1,0),P(-w-e,bh-.1,d+e),P(w+e,bh-.1,d+e)],[(0,1,2,3),(5,4,3,2)],[(sq,0),(sq+L_,0),(sq+L_,H_),(sq,H_)]*2,random.choice(tiles))
+    for _ in range(random.randint(1,3)):                                         # chimneys
+        cu=random.uniform(-w*.8,w*.8); cv=random.uniform(-d*.5,d*.5); q=random.uniform(.28,.42); c0,c1=bh+.2,bh+rf+random.uniform(.5,1.1); mesh('c',[P(cu+a_*q,y_,cv+b_*q) for y_ in (c0,c1) for a_,b_ in ((-1,-1),(1,-1),(1,1),(-1,1))],[(0,1,5,4),(1,2,6,5),(2,3,7,6),(3,0,4,7),(4,5,6,7)],m)
+        mesh('c',[P(cu+a_*(q+.1),y_,cv+b_*(q+.1)) for y_ in (c1,c1+.12) for a_,b_ in ((-1,-1),(1,-1),(1,1),(-1,1))],[(0,1,5,4),(1,2,6,5),(2,3,7,6),(3,0,4,7),(4,5,6,7)],stone)
     v=[];f=[]; vs=[];fs=[]
     for side in (-1,1):
         n=max(2,int(bw/2.6))
@@ -27,6 +42,7 @@ def house(x,z,y0,bw,bd,bh,a,m,rf=1.6):
                 q=len(vs); D_=side*(d+.05)
                 for k in (-1,1): q=len(vs); c=u+k*.72; vs+=[P(c-.25,y,D_),P(c+.25,y,D_),P(c+.25,y+1.4,D_),P(c-.25,y+1.4,D_)]; fs.append((q,q+1,q+2,q+3))
     mesh('win',v,f,dark); mesh('sh',vs,fs,shm)
+stone=haze(mat_plain('st',(.42,.36,.27),1,noise=.3,scale=2))
 def ground_y(x,z):                                                             # land rises to the north, west and south; the sea is east
     if x>40: return -4
     r=math.hypot(x,z); return max(0,(r-60)*.075)*(1 if x<20 else (40-x)/20)
@@ -37,6 +53,24 @@ for i in range(900):
     if any((x-p)**2+(z-q)**2<(9+r*.012)**2 for p,q in placed): continue
     placed.append((x,z)); house(x,z,ground_y(x,z),random.uniform(8,15),random.uniform(7,10),random.uniform(5.5,9.5)+(2 if r>90 else 0),random.choice([0,0,1.57,.2,-.25])+random.uniform(-.06,.06),random.choice(walls))
 print(len(placed),'houses')
+# green between the houses: olives (the scan's picture on cards) and cypresses
+trees=0
+for i in range(1500):
+    a=random.uniform(math.radians(32),math.radians(328)); r=random.uniform(47,170); x,z=math.cos(a)*r,math.sin(a)*r
+    if (abs(x)<43 and abs(z)<33) or any((x-p)**2+(z-q)**2<(6.2 if r>60 else 5.5)**2 for p,q in placed): continue
+    if trees>150: break
+    trees+=1; placed.append((x,z)); y=ground_y(x,z)-1; b_=a+math.pi/2; dx,dz=math.cos(b_),math.sin(b_)
+    if random.random()<.36:
+        h_=random.uniform(9,14); vs=[]; fs=[]; n=22; R_=h_*.085
+        for k in range(26):
+            t=k/25; rr=R_*(math.sin(min(1,t*3.2)*1.57))*(1-t)**.62
+            for q in range(n): j_=rr*(1+random.uniform(-.28,.28)); an=q/n*6.283; vs.append(G(x+math.cos(an)*j_,y+t*h_+random.uniform(-.2,.2),z+math.sin(an)*j_))
+        for k in range(25):
+            for q in range(n): fs.append((k*n+q,k*n+(q+1)%n,(k+1)*n+(q+1)%n,(k+1)*n+q))
+        mesh('cy',vs,fs,cyp)
+    else:
+        h_=random.uniform(7,11); sg=random.choice((-1,1)); w_=h_/2; quads('tr',[G(x-dx*w_*sg,y-h_*.1,z-dz*w_*sg),G(x+dx*w_*sg,y-h_*.1,z+dz*w_*sg),G(x+dx*w_*sg,y+h_*.9,z+dz*w_*sg),G(x-dx*w_*sg,y+h_*.9,z-dz*w_*sg)],[(0,1,2,3)],[(.0,.0),(.498,.0),(.498,1),(.0,1)],tree)
+print(trees,'trees')
 # campanile and dome of the town, own design
 def cyl(x,y0,z,r,h,m,r2=None,n=24): bpy.ops.mesh.primitive_cone_add(vertices=n,radius1=r,radius2=r if r2 is None else r2,depth=h,location=(x,-z,y0+h/2)); o=bpy.context.object; o.data.materials.append(m); return o
 house(-60,-95,4,6,6,24,.1,walls[1],3); house(-72,-98,4,22,12,11,.1,walls[1],4)

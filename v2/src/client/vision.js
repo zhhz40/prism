@@ -91,7 +91,12 @@ let worker = null, sent = null, sentN = 0, pageZoom = 1;     // sent: the pass t
 let meter = null, meterCtx = null, lumaAt = -9, toneAt = -9;
 const costs = [], light = { dark: false, run: 0 };
 const tone = { luma: NaN, r: 0, g: 0, b: 0, n: 0 };       // the last sample; n = 0: none yet
+const cols = new Float32Array(8); let colsOn = false;     // the same sample, left to right: eight brightnesses (0..1, linear), of the whole picture only
 const clockS = () => performance.now() / 1000;
+
+/** Is the last answer still good? After STALE seconds without a pass it is not, with one exception: "nobody in the sights"
+ *  holds while the next look is on its way (a slow or warm phone), or a tag would go through real cover by GPS alone. */
+export function fresh(seen, age, looking) { return age <= STALE || (seen === false && looking && age <= STALE + LOST_MS / 1000); }
 
 /** "Too dark" from one brightness sample to the next (st = { dark, run }): dark after two samples in a row under DARK,
  *  light again with the first one over LIGHT. In between it stays what it was, so it does not flicker. */
@@ -152,10 +157,14 @@ const V = {
     return tone.n > 0 ? tone : null;
   },
 
+  /** Which side is bright? The last sample's eight columns, left to right (linear, 0..1), or null: none, or it was a
+   *  detector's cut. The Engine makes the side the room's light comes from out of it. */
+  sides() { return tone.n > 0 && colsOn ? cols : null; },
+
   update(now, zoom) {
     if (V.force !== null) { V.seen = V.force; return; }
     if (V.state !== 'on' || !(detector || worker) || !video) { if (V.seen !== null) { V.seen = null; V.box = null; } return; }
-    if (V.seen !== null && now - passAt > STALE) { V.seen = null; V.box = null; sinceHit = 0; }   // no fresh look: unknown
+    if (V.seen !== null && !fresh(V.seen, now - passAt, !!sent)) { V.seen = null; V.box = null; sinceHit = 0; }   // no fresh look: unknown
     pageZoom = zoom > 1 ? zoom : 1;
     if (sent && performance.now() - sent.at > LOST_MS) { sent = null; if (++errors > 3) { fail('error'); return; } }
     if (sent || now < nextAt || document.hidden || video.readyState < 2 || !video.videoWidth) return;
@@ -208,12 +217,13 @@ function reset() { nextAt = 0; passAt = -9; turn = 0; cycle = 0; hitAt = -9; sin
 function unlit() { lumaAt = -9; toneAt = -9; light.dark = false; light.run = 0; V.dark = false; V.luma = null; tone.n = 0; tone.luma = NaN; }
 /** How bright, and what colour, is the picture? A tiny copy is read back, about once a second: of the cut the detector
  *  has just looked at (`cut`: that is also the too-dark check), or of the camera picture when no detector is looking.
- *  Only the four means are kept; the 64 pixels are overwritten by the next sample and never leave this function. */
+ *  Only the four means and eight column brightnesses are kept; the 64 pixels are overwritten by the next sample and never leave this function. */
 function gauge(src, cut) {
   try {
     if (!meter) { meter = document.createElement('canvas'); meter.width = meter.height = LUMA_N; meterCtx = meter.getContext('2d', { alpha: false, willReadFrequently: true }); }
     meterCtx.drawImage(src, 0, 0, LUMA_N, LUMA_N);
-    const n = tone.n, luma = meanColor(meterCtx.getImageData(0, 0, LUMA_N, LUMA_N).data, tone).luma;
+    const n = tone.n, px = meterCtx.getImageData(0, 0, LUMA_N, LUMA_N).data, luma = meanColor(px, tone).luma;
+    colsOn = !cut; if (colsOn) for (let x = 0; x < 8; x++) { let v = 0; for (let y = 0; y < 6; y++) { const i = (y * 8 + x) * 4; v += Math.pow((0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2]) / 255, 2.2); } cols[x] = v / 6; }      // not the lowest rows: the floor
     if (luma >= 0) { tone.n = n + 1; if (cut) { V.luma = luma; V.dark = darkStep(light, luma).dark; } }
     else tone.n = 0;
   } catch (e) { tone.n = 0; tone.luma = NaN; /* a picture that cannot be read back: brightness stays unknown */ }

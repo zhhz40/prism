@@ -108,7 +108,7 @@ export const MODES = {
   ffa:   { id: 'ffa',   name: 'Free For All',  teams: false, coop: false, limit: 20,  desc: 'Everyone for themselves. Most tags wins.' },
   team:  { id: 'team',  name: 'Team Battle',   teams: true,  coop: false, limit: 40,  desc: 'Ember against Frost. Most team tags wins.' },
   zone:  { id: 'zone',  name: 'Hold The Zone', teams: true,  coop: false, limit: 100, desc: 'Stand in the marked zone to score. First team to 100.', zoneR: 5, zoneMove: 60 },
-  horde: { id: 'horde', name: 'Last Stand',    teams: false, coop: true,  limit: 0,   desc: 'Team up against waves of drones. Three lives each.', lives: 3 },
+  horde: { id: 'horde', name: 'Last Stand',    teams: false, coop: true,  limit: 0,   desc: 'Team up against waves of bots. Three lives each.', lives: 3 },
 };
 export const MODE_IDS = ['ffa', 'team', 'zone', 'horde'];
 /** Lives each player has under these match settings: 0 = respawn for ever (SPEC 13.2). Never work it out elsewhere. */
@@ -169,7 +169,7 @@ export const PERKS = {
   medic:     { id: 'medic',     name: 'Medic',     text: 'Full health and a life back', max: 99, tint: 0x7be36b },
   overclock: { id: 'overclock', name: 'Overclock', text: '+15% damage',                 max: 3,  tint: 0xff6b1a, dmg: 0.15 },
   plating:   { id: 'plating',   name: 'Plating',   text: '+30 armor every wave',        max: 3,  tint: 0x3cc8ff, armor: 30 },
-  siphon:    { id: 'siphon',    name: 'Siphon',    text: 'Each drone you tag heals 8',  max: 3,  tint: 0xc77dff, heal: 8 },
+  siphon:    { id: 'siphon',    name: 'Siphon',    text: 'Each bot you tag heals 8',  max: 3,  tint: 0xc77dff, heal: 8 },
 };
 export const PERK_IDS = ['medic', 'overclock', 'plating', 'siphon'];
 export const PICK_S = 12;             // seconds the squad has to tag an upgrade

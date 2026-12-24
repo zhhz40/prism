@@ -53,6 +53,11 @@ G.worker = async (b, site) => {
   check('kept: the game\'s own files, and libraries by name, nothing else', k[own].length === 6 + fs.readdirSync(DIST).filter((f) => /^(audio|sfx|stage|trooper|pics)-pack\.js$/.test(f)).length && k[own].every((u) => u.startsWith(site.url)) && (k['prism-libs-1'] || []).every((u) => /^https:\/\/(cdnjs\.cloudflare|fonts\.g|cdn\.jsdelivr|storage\.googleapis)/.test(u)), k);
   const packs = (k['prism-packs'] || []).map((u) => /gun-(\w+)\.js\?sum=/.exec(u)).map((m) => m && m[1]).sort();
   check('kept: the weapons a new player carries, not all of them', packs.includes('hands') && packs.includes('pulse') && packs.length <= 4 && packs.every(Boolean), packs);
+  // the yard: never fetched ahead, kept from its first use on, by its content
+  check('the menus do not ask for the yard, and the worker did not fetch it ahead', !site.got.includes('range-pack.js') && !(k['prism-packs'] || []).some((u) => /range-pack/.test(u)), site.got.filter((n) => /range/.test(n)));
+  const yard = () => page.evaluate(() => fetch('range-pack.js').then((r) => r.arrayBuffer()).then((x) => x.byteLength, () => 0));
+  const y1 = await yard(); await sleep(400); const y2 = await yard(), n1 = site.got.filter((n) => n.split('?')[0] === 'range-pack.js').length;
+  check('the yard is kept after its first use and not fetched again', y1 > 1e6 && y2 === y1 && n1 === 1, [y1, y2, n1]);
   // a new version is on the site although the browser may keep the old page for ten minutes
   site.over['index.html'] = Buffer.from(fs.readFileSync(path.join(DIST, 'index.html'), 'utf8').replace('<title>Prism Tag</title>', '<title>Prism Tag 2</title>'));
   await page.goto(site.url); check('a new version arrives on the very next visit', (await page.title()) === 'Prism Tag 2', await page.title());
@@ -66,6 +71,7 @@ const after = (await kept())['prism-packs'].map((u) => /gun-(\w+)\.js\?sum=/.exe
   check('a crawling network: the stored copy after 3 s', slow > 2500 && slow < 6500, slow); site.slow = 0;
   site.down = true; t0 = Date.now(); await page.goto(site.url); const up = await until(page, () => window.__pt && window.__pt.frames > 0 && document.querySelector('#screens button'), null, 20000);
   check('no network at all: the game still opens', up && (await page.title()) === 'Prism Tag 2', Date.now() - t0);
+  check('... and the yard with it', (await yard()) === y1);
   const c = await page.evaluate(() => fetch('someone.json').then(() => 'answered', () => 'left alone')); check('anything else is not answered for', c === 'left alone', c);
   site.down = false; site.over = {};
   check('no page errors', !errors.length, errors);
@@ -101,7 +107,7 @@ G.warm = async (b, site) => {
   const n0 = await count();
   await page.evaluate(() => { window.__pt.mods.Flow.practice({ mode: 'ffa', world: 'ar', botCount: 3, botLevel: 1, mins: 5 }); });
   await until(page, () => window.__pt.G.phase === 'play', null, 40000); await sleep(300); const n1 = await count();
-  check('a match starts with at most three new shaders', n0 > 30 && n1 - n0 <= 3, [n0, n1]);
+  check('a match brings at most eight new shaders, all built during the countdown (its opponents are loaded with the first match)', n0 > 20 && n1 - n0 <= 8, [n0, n1]);
   await page.mouse.move(717, 281); await page.mouse.down(); await sleep(1500); await page.mouse.up(); await sleep(500);
   const n2 = await count(); check('the first shots build none', n2 === n1, [n1, n2]);
   check('no page errors', !errors.length, errors);
@@ -127,6 +133,7 @@ G.back = async (b, site) => {
   const lost = await st(); check('3D context lost: the game runs on', lost.phase === 'play' && lost.frames > f0 && !lost.err, lost);
   await page.evaluate(() => window.__lose.restoreContext()); await sleep(2500);
   const r = await st(); check('... and draws again once it is back', r.calls > 3 && !r.err, r);
+  await until(page, () => window.__pt.mods.Engine.stats().warming === 0, null, 30000);       // nothing is drawn while the shaders are built again
   const lit = await page.evaluate(() => new Promise((ok) => requestAnimationFrame(() => { window.__pt.mods.Engine.render(0.016, window.__pt.G.now); const gl = document.getElementById('gl'), g = gl.getContext('webgl2') || gl.getContext('webgl'), w = gl.width, h = gl.height, px = new Uint8Array(w * h * 4); g.readPixels(0, 0, w, h, g.RGBA, g.UNSIGNED_BYTE, px); let n = 0; for (let i = 3; i < px.length; i += 4) if (px[i] > 200) n++; ok(n / (w * h)); })));
   check('... the blaster is in the picture', lit > 0.03, lit);
   await page.screenshot({ path: path.join(SHOTS, 'back-restored.png') });

@@ -1,9 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ARENA, AR_RADIUS, blocked, collide, ray, los, canSee, findPath, pickSpawn, randomOpen, findCover, clearWalk, arrival } from '../../src/core/arena.js';
+import { ARENA, AR_RADIUS, blocked, collide, ray, los, canSee, findPath, pickSpawn, randomOpen, findCover, clearWalk, arrival, fan, makeArena } from '../../src/core/arena.js';
 import { SPACES } from '../../src/core/const.js';
 import { makeRng, dirFrom, anglesFrom, bearing, angDiff } from '../../src/core/util.js';
 
+test('the live yard has no solids besides its four outer walls', () => {
+  assert.deepEqual(ARENA.boxes, [], 'real things are the cover: nothing may be added here');
+  const r = 0.38, { minX, maxX, minZ, maxZ } = ARENA;
+  for (let x = minX + r + 0.01; x < maxX - r; x += 0.5) for (let z = minZ + r + 0.01; z < maxZ - r; z += 0.5) {
+    if (blocked('sim', x, z)) assert.fail(`something stands at ${x}, ${z}`);
+    const c = collide('sim', x, z); if (c.x !== x || c.z !== z) assert.fail(`pushed away at ${x}, ${z}`);
+  }
+  const rng = makeRng(23);                                    // at every height a shot flies on to the wall behind, or to the ground
+  for (let n = 0; n < 4000; n++) {
+    const x = minX + 0.1 + rng() * (ARENA.w - 0.2), z = minZ + 0.1 + rng() * (ARENA.d - 0.2), y = 0.05 + rng() * 3.5, a = rng() * Math.PI * 2, dx = Math.sin(a), dz = -Math.cos(a);
+    const h = ray('sim', x, y, z, dx, 0, dz, 200), t = Math.min(dx > 0 ? (maxX - x) / dx : dx < 0 ? (minX - x) / dx : 1e9, dz > 0 ? (maxZ - z) / dz : dz < 0 ? (minZ - z) / dz : 1e9);
+    assert.equal(h.box.kind, 'perimeter'); assert.ok(Math.abs(h.t - t) < 1e-6, `stopped at ${h.t.toFixed(2)} m, the wall is ${t.toFixed(2)} m away`);
+  }
+});
 test('there is no virtual cover: the range is open and every spawn, zone and drop is free', () => {
   assert.equal(ARENA.boxes.length, 0, 'real things are the cover');
   for (const t of [0, 1, 2]) for (const s of ARENA.spawns[t]) assert.equal(blocked('sim', s.x, s.z, 0.5), false, `spawn ${t} ${s.x},${s.z}`);
@@ -94,3 +108,50 @@ test('real world: a drone arrives on the ring of the play space, mostly in front
   }
 });
 
+
+// ---- the maths still knows solids (tests stand their own walls and pillars): a place made only for these tests
+const post = { kind: 'post', x: 0, z: 0, r: 1.75, h: 0.6 }, low = { kind: 'low', x: -9.5, z: 3, w: 0.5, d: 3, h: 1.2 }, beam = { kind: 'beam', x: 9, z: -9, w: 8, d: 0.2, h: 2.86, y: 2.62 };
+const Own = makeArena([post, low, beam]);
+test('an arena made for a test holds what it was given and leaves the live yard alone', () => {
+  assert.deepEqual(Own.ARENA.boxes.map((b) => [b.id, b.kind, b.y]), [[0, 'post', 0], [1, 'low', 0], [2, 'beam', 2.62]]);
+  assert.equal(ARENA.boxes.length, 0); assert.equal(Own.blocked('sim', 0, 0), true); assert.equal(Own.blocked('ar', 0, 0), false); assert.equal(blocked('sim', 0, 0), false);
+});
+test('round things are round: walking and shots meet the circle, not a square around it', () => {
+  const q = post.r * 0.7071 + 0.3;                                     // the corner of the square would be solid
+  assert.equal(Own.blocked('sim', q + 0.02, q + 0.02, 0.38), false); assert.equal(Own.blocked('sim', post.r + 0.3, 0, 0.38), true);
+  for (let a = 0; a < 360; a += 15) {
+    const x = Math.sin(a / 57.29578), z = -Math.cos(a / 57.29578), c = Own.collide('sim', x * 0.8, z * 0.8);
+    assert.ok(Math.abs(Math.hypot(c.x, c.z) - post.r - 0.38) < 1e-6, 'pushed out along the radius');
+    const h = Own.ray('sim', x * 6, 0.3, z * 6, -x, 0, -z, 30);
+    assert.equal(h.box.kind, 'post'); assert.ok(Math.abs(h.t - (6 - post.r)) < 1e-6);
+    assert.ok(Math.abs(h.nx - x) < 1e-6 && Math.abs(h.nz - z) < 1e-6 && h.ny === 0, 'the face looks at the shooter');
+  }
+  const in0 = Own.collide('sim', 0, 0); assert.ok(Math.hypot(in0.x, in0.z) >= post.r + 0.38 - 1e-6, 'even from the very middle');
+  const down = Own.ray('sim', 1, 3, 0, 0, -1, 0, 9); assert.equal(down.box.kind, 'post'); assert.equal(down.ny, 1); assert.ok(Math.abs(down.t - (3 - post.h)) < 1e-6);
+  assert.equal(Own.ray('sim', 5, post.h + 0.05, 1, -1, 0, 0, 9).kind, 'none', 'over the rim');
+});
+test('what hangs overhead stops a shot and nobody walks into it; a low wall hides the legs, not the eyes', () => {
+  assert.equal(Own.blocked('sim', beam.x, beam.z), false);
+  const up = Own.ray('sim', beam.x, 1.6, beam.z, 0, 1, 0, 9); assert.equal(up.box.kind, 'beam'); assert.equal(up.ny, -1); assert.ok(Math.abs(up.t - (beam.y - 1.6)) < 1e-6);
+  assert.equal(Own.los('sim', -10.3, 0.7, 3, -8.4, 0.7, 3), false); assert.equal(Own.los('sim', -10.3, 1.62, 3, -8.4, 1.62, 3), true); assert.equal(Own.canSee('sim', -10.3, 3, -8.4, 3), true);
+});
+test('paths go round what stands in the way, by short straight legs', () => {
+  const p = Own.findPath('sim', -6, 0, 6, 0); assert.ok(p.length > 1 && p.length < 7, p.length + ' legs');
+  let x = -6, z = 0; for (const q of p) { assert.ok(Own.clearWalk('sim', x, z, q.x, q.z), 'a clear leg'); x = q.x; z = q.z; }
+  assert.ok(Math.hypot(x - 6, z) < 1e-9); assert.deepEqual(findPath('sim', -6, 0, 6, 0), [{ x: 6, z: 0 }], 'the live yard: straight on');
+});
+
+test('a fan of three stands free and evenly spread wherever I stand and look, turned no further than it must be', () => {
+  let turned = 0, most = 0, n = 0;
+  for (let x = -40; x <= 40; x += 4) for (let z = -40; z <= 40; z += 4) for (let yaw = 0; yaw < 360; yaw += 45) {
+    if (blocked('sim', x, z)) continue;
+    const f = fan(x, z, yaw, 6, 3, 24); n++;
+    assert.equal(f.length, 3);
+    for (const p of f) { assert.ok(!blocked('sim', p.x, p.z), `${x},${z},${yaw}`); assert.ok(Math.abs(Math.hypot(p.x - x, p.z - z) - f[0].r) < 0.05 && f[0].r >= 3); }
+    const c = (i, j) => Math.hypot(f[i].x - f[j].x, f[i].z - f[j].z), k = 2 * f[0].r * Math.sin(12 * Math.PI / 180);
+    assert.ok(Math.abs(c(0, 1) - k) < 0.05 && Math.abs(c(1, 2) - k) < 0.05, `${x},${z},${yaw}`);
+    if (f[0].turn) { turned++; most = Math.max(most, Math.abs(f[0].turn)); }
+  }
+  assert.ok(n > 500 && turned > 0 && turned < n * 0.5 && most <= 180, JSON.stringify({ n, turned, most }));
+  assert.equal(fan(0, 9, 0, 6, 3, 24)[0].turn, 0);
+});

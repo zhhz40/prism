@@ -16,12 +16,13 @@ if (require.main === module) (async () => {
   const OUT = path.join(ROOT, 'shots', 'look');
   fs.mkdirSync(OUT, { recursive: true });
   await buildPage('demo/actors-room.demo.js', path.join(ROOT, '.tmp', 'actors-room.html'));
+  for (const f of ['trooper-pack.js', 'range-pack.js']) if (fs.existsSync(path.join(ROOT, 'assets', f))) fs.copyFileSync(path.join(ROOT, 'assets', f), path.join(ROOT, '.tmp', f));
   const srv = await startServer(0);
   const browser = await chromium.launch({ args: [...ARGS, '--use-file-for-fake-video-capture=' + clipFile(SCENE)] });
   const { ctx, page, errors, logs } = await newPage(browser, { w: 844, h: 390, touch: true, scale: SCALE });
   const out = { label: LABEL, scene: SCENE, steps: {}, time: {}, errors, logs };
   try {
-    await page.goto(srv.url + '/.tmp/actors-room.html?test=1', { timeout: 90000 });
+    await page.goto(srv.url + '/.tmp/actors-room.html?test=1' + (a.includes('--robots') ? '&robots=1' : ''), { timeout: 90000 });
     await page.waitForFunction(() => window.__ready === true, null, { timeout: 90000 });
     for (const s of STEPS) {
       await page.evaluate((x) => window.__step(x), s);

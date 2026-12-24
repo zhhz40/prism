@@ -2,7 +2,7 @@
 // demo/screens.demo.js (fake G, a Flow stub that records its calls, Sensors/Sound/Pay/Ads stubs) and adds the money
 // steps. Clicks and keys go through Playwright, so buttons have to be real and reachable.
 //   node test/e2e/screens.cjs [--only ids,practice,join,name,settings,cross,shop,daily,lobby,flow,end,moment,podium,live,pause,noaim,chance,review,toasts,modals,layout]
-const path = require('path');
+const path = require('path'), fs = require('fs');
 const qrcode = require('qrcode-generator');
 const { buildPage, ROOT } = require('../../build.cjs');
 const { startServer } = require('../../tools/serve.cjs');
@@ -90,24 +90,24 @@ async function practiceSuite(browser, srv) {
   const t = await open(browser, srv);
   const p = t.page;
   await p.click('#btnPractice');
-  check('Practice opens a dialog', (await t.shown('.sc-m-practice[role="dialog"]')) && (await t.text('#scModalTitle')) === 'Practice');
+  check('Practice opens a dialog', (await t.shown('.sc-m-practice[role="dialog"]')) && (await t.text('#scModalTitle')) === 'Solo practice');
   check('four mode cards with their descriptions', (await t.count('.sc-m-practice .sc-cards .sc-seg-b')) === 4 && /Most tags wins/.test(await t.text('.sc-m-practice .sc-cards')));
   const picked = () => t.ev(() => [...document.querySelectorAll('.sc-m-practice [aria-checked="true"]')].filter((b) => b.getClientRects().length).map((b) => b.dataset.v));
-  check('nothing saved: a new player starts on Last Stand', (await picked())[0] === 'horde' && /^Last Stand · Waves of drones · 5 min · /.test(await t.text('.sc-summary')), [await picked(), await t.text('.sc-summary')]);
-  check('its note says a boss comes every fifth wave and that tagging an upgrade takes it', (await t.shown('.sc-note')) && /Every fifth wave brings a boss/.test(await t.text('.sc-note')) && /tag an upgrade to take it/.test(await t.text('.sc-note')) && /3 lives/.test(await t.text('.sc-note')), await t.text('.sc-note'));
+  check('nothing saved: a new player starts on Last Stand', (await picked())[0] === 'horde' && /^Last Stand · Waves of bots · 5 min · /.test(await t.text('.sc-summary')), [await picked(), await t.text('.sc-summary')]);
+  check('its note says a boss comes every fifth wave and that tagging an upgrade takes it', (await t.shown('.sc-note')) && /Every fifth one brings a boss/.test(await t.text('.sc-note')) && /tag an upgrade to take it/.test(await t.text('.sc-note')) && /three lives each/i.test(await t.text('.sc-m-practice')), await t.text('.sc-note'));
   check('Last Stand has no Lives choice (it always has three)', (await t.count('#scLives')) === 1 && !(await t.shown('#scLives')));
   await p.click('.sc-m-practice [data-v="ffa"]');
   check('Free For All has a Lives choice, Respawn | One life, on Respawn', (await t.shown('#scLives')) && same(await t.ev(() => [...document.querySelectorAll('#scLives [data-v]')].map((b) => b.dataset.v + ':' + b.textContent.trim() + ':' + b.getAttribute('aria-checked'))), ['0:Respawn:true', '1:One life:false']) && /back after 4 seconds/.test(await t.text('.sc-m-practice')), await t.text('#scLives'));
   await p.click('#scLives [data-v="1"]');
   check('One life says what changes: out for the round, half damage, last one standing', /Tagged out means out for the round\. Shots do half damage\./.test(await t.text('.sc-m-practice')) && /Last one standing wins/.test(await t.text('.sc-pr-modeline')) && /^Free For All · One life · /.test(await t.text('.sc-summary')), await t.text('.sc-summary'));
   await p.click('.sc-m-practice [data-v="zone"]');
-  check('Hold The Zone has no Lives choice and the summary drops it', !(await t.shown('#scLives')) && /^Hold The Zone · 3 Veteran drones/.test(await t.text('.sc-summary')), await t.text('.sc-summary'));
+  check('Hold The Zone has no Lives choice and the summary drops it', !(await t.shown('#scLives')) && /^Hold The Zone · 3 Veteran bots/.test(await t.text('.sc-summary')), await t.text('.sc-summary'));
   check('"Where are you?" is asked when the phone has a camera and motion sensors: three real places and the range',
     (await t.shown('#scWorld')) && same(await t.ev(() => [...document.querySelectorAll('#scWorld [data-v]')].map((b) => b.dataset.v + ':' + b.textContent.trim())), ['room:Room', 'yard:Yard', 'field:Field', 'sim:Range']));
   await p.click('#scWorld [data-v="room"]');
-  check('a real place is the real world: the hint says how close the drones come', /Drones fly into your camera view, as close as 2\.5 m/.test(await t.text('.sc-m-practice')) && / · Real world, room$/.test(await t.text('.sc-summary')), await t.text('.sc-summary'));
+  check('a real place is the real world: the hint says how close the drones come', /Bots come as close as 2\.5 m/.test(await t.text('.sc-m-practice')) && / · Real world, room$/.test(await t.text('.sc-summary')), await t.text('.sc-summary'));
   await p.click('#scWorld [data-v="sim"]');
-  check('the range is the training range', / · Training range$/.test(await t.text('.sc-summary')) && /Training range: a 3D range/.test(await t.text('.sc-m-practice')));
+  check('the range is the training range', / · Training range$/.test(await t.text('.sc-summary')) && /A 3D range/.test(await t.text('.sc-m-practice')));
   await p.click('.sc-m-practice [data-v="horde"]');
   check('Last Stand hides the drone count, the skill and the lives, and explains why', (await t.ev(() => ['#scDrones', '#scSkill', '#scLives'].map((q) => document.querySelector(q).closest('.sc-field').hidden))).every(Boolean) && /waves/.test(await t.text('.sc-note')));
   await p.click('.sc-m-practice [data-v="team"]');
@@ -116,7 +116,7 @@ async function practiceSuite(browser, srv) {
   await p.click('#scMins [data-v="8"]');
   await p.click('#scWorld [data-v="yard"]');
   check('the Lives choice is kept across modes; in Team Battle the last team wins', same(await t.ev(() => document.querySelector('#scLives [aria-checked="true"]').dataset.v), '1') && /Last team standing wins/.test(await t.text('.sc-pr-modeline')), await t.text('.sc-pr-modeline'));
-  check('the summary line follows the choices', (await t.text('.sc-summary')) === 'Team Battle · One life · 5 Elite drones · 8 min · Real world, yard', await t.text('.sc-summary'));
+  check('the summary line follows the choices', (await t.text('.sc-summary')) === 'Team Battle · One life · 5 Elite bots · 8 min · Real world, yard', await t.text('.sc-summary'));
   await t.clearCalls();
   await p.click('#btnPracticeStart');
   await t.frames();
@@ -138,7 +138,7 @@ async function practiceSuite(browser, srv) {
   await t.ev(() => window.__demo.Flow.leave());
   await t.frames();
   await p.click('#btnPractice');
-  check('the last choices are remembered, lives with them', same(await picked(), ['team', 'yard', '5', '3', '1', '8']), await picked());
+  check('the last choices are remembered, lives with them', same(await picked(), ['team', '5', 'yard', '8', '3', '1']), await picked());
   await p.click('#scLives [data-v="0"]');
   await t.clearCalls();
   await p.click('#btnPracticeStart');
@@ -253,12 +253,12 @@ async function settingsSuite(browser, srv) {
   check('controls is a Simple / Pro choice and radar a labelled switch, both under Controls; there is no "More" group', same(await t.ev(() => [...document.querySelectorAll('#cfg-controls .sc-seg-b')].map((b) => b.dataset.v + ':' + b.textContent.trim())), ['simple:Simple', 'pro:Pro']) && /^Radar/.test((await t.text('#cfg-radar')).trim()) && same(await t.ev(() => ['cfg-controls', 'cfg-radar'].map((id) => document.getElementById(id).closest('.sc-group').querySelector('h3').textContent)), ['Controls', 'Controls']) && same(await t.ev(() => [...document.querySelectorAll('.sc-m-settings .sc-group > h3')].map((n) => n.textContent)), ['Aiming', 'Controls', 'Mouse and gamepad', 'Sound', 'Graphics', 'Real world']), await t.ev(() => [...document.querySelectorAll('.sc-m-settings .sc-group > h3')].map((n) => n.textContent)));
   // 13.18: the scope is held; "Tap to scope" is the setting for people who would rather switch it
   const tap0 = await t.ev(() => { const el = document.getElementById('cfg-scopeTap'); return el ? { on: el.getAttribute('aria-checked'), text: el.textContent.replace(/\s+/g, ' ').trim(), group: el.closest('.sc-group').querySelector('h3').textContent, cfg: window.__demo.G.cfg.scopeTap } : null; });
-  check('"Tap to scope" is a labelled switch under Aiming, off for a new player, and explains its two steps', tap0 && tap0.on === 'false' && tap0.cfg === false && tap0.group === 'Aiming' && /^Tap to scope/.test(tap0.text) && /hold/i.test(tap0.text) && /tap again for the second step/.test(tap0.text), tap0);
+  check('"Tap to scope" is a labelled switch under Aiming, off for a new player, and explains its two steps', tap0 && tap0.on === 'false' && tap0.cfg === false && tap0.group === 'Aiming' && /^Tap to scope/.test(tap0.text) && /hold/i.test(tap0.text) && /tap again to step on/.test(tap0.text), tap0);
   if (tap0) await p.click('#cfg-scopeTap');
   check('...switching it on goes through setCfg and is saved', (await t.ev(() => window.__demo.G.cfg.scopeTap)) === true && ((await t.profile()) || { cfg: {} }).cfg.scopeTap === true && (await t.ev(() => window.__cfg.some((e) => e && e.key === 'scopeTap' || e && e.k === 'scopeTap' || e && e.scopeTap === true))), await t.ev(() => window.__cfg));
   check('the grenade setting says where the ring is now: above Scope', /above Scope/.test(await t.text('#cfg-nade')) && !/above Reload/.test(await t.text('.sc-m-settings')));
   if (tap0) await p.click('#cfg-scopeTap');
-  check('the scope has its own sensitivity, and Settings says how to switch and inspect', /Scope sensitivity/.test(await t.ev(() => document.getElementById('cfg-adsSens').closest('.sc-slider').textContent)) && /tap a blaster icon under the ammo count/.test(await t.text('.sc-m-settings')) && /Inspect: hold the one in your hand/.test(await t.text('.sc-m-settings')));
+  check('the scope has its own sensitivity, and Settings says how to switch and inspect', /Scope sensitivity/.test(await t.ev(() => document.getElementById('cfg-adsSens').closest('.sc-slider').textContent)) && /tap a weapon icon under the ammo count/.test(await t.text('.sc-m-settings')) && /Inspect: hold the one in your hand/.test(await t.text('.sc-m-settings')));
   await p.click('#cfg-controls [data-v="pro"]');
   await p.click('#cfg-radar');
   check('both go through setCfg and are saved', (await t.ev(() => window.__demo.G.cfg.controls)) === 'pro' && (await t.ev(() => window.__demo.G.cfg.radar)) === true && ((await t.profile()) || { cfg: {} }).cfg.controls === 'pro' && ((await t.profile()) || { cfg: {} }).cfg.radar === true);
@@ -355,7 +355,7 @@ async function shopSuite(browser, srv) {
   const start = await cash();
   await p.click('#btnShop');
   check('Shop opens a dialog on the Blasters tab', (await t.shown('.sc-m-shop[role="dialog"]')) && (await t.ev(() => document.querySelector('#shopTab-blasters').getAttribute('aria-checked'))) === 'true');
-  check('five tabs with their ids: Blasters, Finishes, Beams, Boosts, Cash', same(await t.ev(() => ['blasters', 'finishes', 'beams', 'boosts', 'cash'].map((v) => { const el = document.getElementById('shopTab-' + v); return el ? el.tagName + ':' + el.textContent.replace(/\s*\(.*\)\s*$/, '').trim() : null; })), ['BUTTON:Blasters', 'BUTTON:Finishes', 'BUTTON:Beams', 'BUTTON:Boosts', 'BUTTON:Cash']));
+  check('five tabs with their ids: Weapons, Finishes, Tracers, Boosts, Cash', same(await t.ev(() => ['blasters', 'finishes', 'beams', 'boosts', 'cash'].map((v) => { const el = document.getElementById('shopTab-' + v); return el ? el.tagName + ':' + el.textContent.replace(/\s*\(.*\)\s*$/, '').trim() : null; })), ['BUTTON:Weapons', 'BUTTON:Finishes', 'BUTTON:Tracers', 'BUTTON:Boosts', 'BUTTON:Cash']));
   check('the shop shows the same balance as the home screen', (await t.text('#shopCash')) === start.toLocaleString('en-US') && (await t.text('#walletCash')) === start.toLocaleString('en-US'));
 
   // blasters: the loadout on top, one kind at a time, a page for each
@@ -419,7 +419,7 @@ async function shopSuite(browser, srv) {
   await p.click('#shopBack');
   check('the card and the strip on top say so', /Slot 2/.test(await t.text('#shopItem-b-volt')) && /Volt/.test(await t.text('#shopLo2')));
   await p.click('#shopLo1');
-  check('a place first: it waits for a blaster', (await t.ev(() => document.getElementById('shopLo1').getAttribute('aria-pressed'))) === 'true' && /Pick a blaster/.test(await t.text('#shopLo1')));
+  check('a place first: it waits for a blaster', (await t.ev(() => document.getElementById('shopLo1').getAttribute('aria-pressed'))) === 'true' && /Pick a weapon/.test(await t.text('#shopLo1')));
   await t.ev(() => document.querySelector('#shopFams [data-v="smg"]').click());
   await p.click('#shopItem-b-volt');
   check('...then the blaster: a carried one swaps the two places, never duplicates', same(await slots(), ['volt', 'pulse']) && !(await t.shown('#shopGun')) && (await t.ev(() => document.getElementById('shopLo1').getAttribute('aria-pressed'))) === 'false', await slots());
@@ -442,7 +442,7 @@ async function shopSuite(browser, srv) {
   await p.click('#shopTab-beams');
   check('eight beams, each a glowing streak', (await t.count('.sh-tile')) === 8 && (await t.count('.sh-tile .sh-beam')) === 8 && (await t.count('.sh-beam-cycle')) === 1);
   await p.click(act('t:ice'));
-  check('an owned beam is equipped with one tap', (await worn('t:ice')) && /Ice beam equipped/.test(await note()), await note());
+  check('an owned beam is equipped with one tap', (await worn('t:ice')) && /Ice tracer equipped/.test(await note()), await note());
 
   // boosts
   await p.click('#shopTab-boosts');
@@ -512,6 +512,11 @@ async function shopSuite(browser, srv) {
     check('closing gives the memory back', (await cv.evaluate((l) => l.length > 0 && l.every((c) => c.width === 0))) && (await g.ev(() => window.__demo.demo.dropped)) === 1);
     await g.ev(() => { window.__demo.demo.pics = 'none'; }); await g.page.click('#btnShop'); await g.frames(4);
     check('without 3D the flat drawings stand in', (await g.count('.sh-gcard .sh-pic svg')) === 4 && (await g.count('.sc-m-shop .is-real')) === 0);
+    // with the studio pictures there (dist), the shop shows every weapon at once and asks the engine for none of them
+    await g.page.click('.sc-m-shop .sc-x'); await g.page.addScriptTag({ path: path.join(ROOT, 'assets', 'pics-pack.js') });
+    const n3 = await g.ev(() => { window.__demo.demo.pics = 'on'; return window.__demo.demo.asked.length; }); await g.page.click('#btnShop');
+    const filled = await g.until(() => document.querySelectorAll('.sh-gcard .is-real canvas[data-pic="studio"]').length >= 3), late = await g.ev((n) => window.__demo.demo.asked.slice(n).filter((a) => a.h > 60 && a.h < 200).map((a) => a.id), n3);
+    check('with the studio pictures the cards fill in, and only the weapon at hand with a finish or an upgrade is drawn anew', filled && late.every((id) => id === 'pulse'), late);
     // try it: the range with a blaster not owned, and back to its page
     await g.ev(() => { document.querySelector('#shopFams [data-v="smg"]').click(); }); await g.page.click('#shopItem-b-volt'); await g.page.click('#shopTry');
     await g.until(() => window.__demo.G.phase === 'play');
@@ -653,7 +658,7 @@ async function lobbySuite(browser, srv) {
   await p.click('#btnAddBot');
   await settle();
   check('Add drone calls Flow.addBot with the chosen skill', same((await t.calls('addBot')).map((c) => c.args), [[3]]) && same((await t.calls('setOption')).map((c) => c.args), [['botLevel', 3]]));
-  check('the new drone shows up, Start becomes available', (await t.count('.sc-prow')) === 2 && /Drone · Elite/.test(await t.text('.sc-prow.sc-drone')) && (await t.ev(() => document.querySelector('#btnStart').disabled)) === false && /2 players ready/.test(await t.text('#startWhy')));
+  check('the new drone shows up, Start becomes available', (await t.count('.sc-prow')) === 2 && /Bot · Elite/.test(await t.text('.sc-prow.sc-drone')) && (await t.ev(() => document.querySelector('#btnStart').disabled)) === false && /2 players ready/.test(await t.text('#startWhy')));
   check('team mode shows two team columns', (await t.count('.sc-tcol.sc-t1, .sc-tcol.sc-t2')) === 2 && /Ember/.test(await t.text('.sc-t1 .sc-tcol-h')) && /Frost/.test(await t.text('.sc-t2 .sc-tcol-h')));
   await p.click('.sc-prow.sc-me');
   await settle();
@@ -777,7 +782,7 @@ async function lobbySuite(browser, srv) {
   check('a guest sees the settings read-only', /Team Battle/.test(await t.text('.sc-facts')) && /5 minutes/.test(await t.text('.sc-facts')) && /Training range/.test(await t.text('.sc-facts')));
   check('a guest sees that Fair play is off', /Fair play/.test(await t.text('.sc-facts')) && /Off/.test(await t.text('#lbFairNote')) && /Upgrades and boosts count/.test(await t.text('#lbFairNote')), await t.text('#lbFairNote'));
   await t.step('lobby-fair-guest');
-  check('a guest sees that Fair play is on, in words, and cannot change it', /On/.test(await t.text('#lbFairNote')) && /Stock blasters, no boosts/.test(await t.text('#lbFairNote')) && (await t.count('#lbFair')) === 0, await t.text('#lbFairNote'));
+  check('a guest sees that Fair play is on, in words, and cannot change it', /On/.test(await t.text('#lbFairNote')) && /Stock weapons, no boosts/.test(await t.text('#lbFairNote')) && (await t.count('#lbFair')) === 0, await t.text('#lbFairNote'));
   await t.step('lobby-guest');
   check('a guest reads the lives as a row: Respawn, in words', (await t.count('#lbLives')) === 0 && /Respawn/.test(await t.text('#lbLivesNote')) && /back after 4 seconds/.test(await t.text('#lbLivesNote')), await t.text('#lbLivesNote'));
   await t.step('lobby-one-guest');
@@ -1091,7 +1096,7 @@ async function endSuite(browser, srv) {
   check('defeat headline, own team listed first', (await t.text('#endTitle')) === 'Defeat' && /Frost reached 100 points/.test(await t.text('.sc-end-why')) && (await t.text('.sc-board-team b')) === 'Ember');
   check('no level-up when no level was crossed', !(await t.shown('.sc-levelup')) && (await t.text('.sc-xp-gain')) === '+1,043');
   await t.step('end-horde');
-  check('horde headline is the wave reached', (await t.text('#endTitle')) === 'Wave 7 reached' && /74 drones tagged/.test(await t.text('.sc-end-why')));
+  check('horde headline is the wave reached', (await t.text('#endTitle')) === 'Wave 7 reached' && /74 bots tagged/.test(await t.text('.sc-end-why')));
   check('Last Stand adds the bosses brought down, and their XP', (await t.text('#endBosses')) === ' 1 boss brought down.' && (await t.shown('#endBosses')) && /1 boss \+150/.test(await t.text('.sc-xp-parts')) && (await t.text('.sc-xp-gain')) === '+4,715' && (await t.ev(() => [...document.querySelectorAll('.sc-xp:not(.sc-cash) .sc-xp-parts b')].reduce((n, b) => n + Number(b.textContent.replace(/[^0-9]/g, '')), 0))) === 4715, [await t.text('.sc-end-why'), await t.text('.sc-xp-parts')]);
   await t.ev(() => { const D = window.__demo; const r = D.G.result; D.G.result = { ...r, bosses: 3, xp: { ...r.xp, gained: r.xp.gained + 300, after: r.xp.after + 300 } }; D.reEnd(); });
   await t.frames();
@@ -1122,7 +1127,7 @@ async function endSuite(browser, srv) {
   const head = async () => [await t.text('#endTitle'), await t.text('.sc-end-why')];
   const outs = () => t.ev(() => [...document.querySelectorAll('.sc-board tbody tr:not(.sc-board-team)')].map((tr) => tr.querySelector('.sc-who b').textContent + (tr.classList.contains('sc-out') ? ':out' : '') + (tr.querySelector('.sc-out-m') ? ':' + tr.querySelector('.sc-out-m').textContent : '')));
   await t.step('end-one');
-  check('one life, the winner: LAST ONE STANDING', same(await head(), ['Last one standing', 'Everyone else is out.']) && (await t.ev(() => window.getComputedStyle(document.querySelector('#endTitle')).textTransform)) === 'uppercase' && (await t.count('.sc-end-head.sc-win')) === 1, await head());
+  check('one life, the winner: LAST ONE STANDING', same(await head(), ['Last one standing', 'Everyone else is out.']) && (await t.ev(() => window.getComputedStyle(document.querySelector('#endTitle')).textTransform)) === 'none' && (await t.count('.sc-end-head.sc-win')) === 1, await head());
   check('the board marks who was out, in the order the host sent', same(await outs(), ['Nadia', 'Viper:out:Out', 'Mika:out:Out', 'Mako:out:Out', 'Onyx:out:Out']), await outs());
   check('a short round pays part of "played" and "win" (84 of 90 seconds), and the breakdown adds up', /Match played \+93/.test(await t.text('.sc-xp-parts')) && /Win \+280/.test(await t.text('.sc-xp-parts')) && (await t.text('.sc-xp-gain')) === '+723' && (await t.ev(() => [...document.querySelectorAll('.sc-xp:not(.sc-cash) .sc-xp-parts b')].reduce((n, b) => n + Number(b.textContent.replace(/[^0-9]/g, '')), 0))) === 723, await t.text('.sc-xp-parts'));
   for (const secs of [50, 1, 0, 89]) {                     // Client rounds "played" and "win" together: the lines must still add up
@@ -1169,7 +1174,7 @@ async function endSuite(browser, srv) {
   check('a host whose phone slept until the others were gone is not shown a win', same(hd, ['Match ended', 'This phone was away for a while and the other players lost the connection. Nobody wins this one.']), hd);
   await t.step('end-horde');
   hd = await reEnd(() => { const D = window.__demo, r = D.G.result; r.reason = 'time'; r.waves = 0; r.bosses = 0; r.xp = 100; r.board.forEach((b) => { b.k = 0; b.a = 0; b.heads = 0; }); });
-  check('Last Stand, the clock ran out with no wave cleared: no "held out", and no win line in the XP', same(hd, ['Run over', 'Time is up, and no wave was cleared. 0 drones tagged.']) && same(await t.ev(() => [...document.querySelectorAll('.sc-xp:not(.sc-cash) .sc-xp-parts span')].map((x) => x.textContent)), ['Match played +100']), [hd, await t.text('.sc-xp-parts')]);
+  check('Last Stand, the clock ran out with no wave cleared: no "held out", and no win line in the XP', same(hd, ['Run over', 'Time is up, and no wave was cleared. 0 bots tagged.']) && same(await t.ev(() => [...document.querySelectorAll('.sc-xp:not(.sc-cash) .sc-xp-parts span')].map((x) => x.textContent)), ['Match played +100']), [hd, await t.text('.sc-xp-parts')]);
   hd = await reEnd(() => { const D = window.__demo, r = D.G.result, X = D.C.XP; r.reason = 'time'; r.waves = 7; r.bosses = 1; const mine = r.board.find((b) => b.id === D.G.meId); mine.waves = 2; mine.bosses = 0; mine.secs = 45; r.secs = 600; r.xp = Math.round((X.played + X.win) * 0.5) + 2 * X.wave; });
   check('Last Stand, joined late: the XP lines count my own waves and my own time, and add up', /^You held out/.test(hd[1]) && same(await t.ev(() => [...document.querySelectorAll('.sc-xp:not(.sc-cash) .sc-xp-parts span')].map((x) => x.textContent.replace(/\s+/g, ' '))), ['Match played +50', 'Held to the end +150', '2 waves +' + (await t.ev(() => 2 * window.__demo.C.XP.wave))]), [hd, await t.text('.sc-xp-parts')]);
   await t.step('end-ffa');
@@ -1605,10 +1610,10 @@ async function modalSuite(browser, srv) {
   await p.keyboard.press('Escape');
   await p.click('#btnHowTo');
   const how = await t.text('.sc-m-howto');
-  check('How to play covers touch, keys, the four modes, six gadgets with costs and real-world tips', /move it to aim/.test(how) && !/Drag anywhere|swipe/i.test(how) && /W A S D/.test(how) && /Scope/.test(how) && /Reload/.test(how) && /Cash and the shop/.test(how) && !/yard|Camera AR|loadout/i.test(how) && ['Free For All', 'Team Battle', 'Hold The Zone', 'Last Stand', 'Shield', 'Flash', 'Grenade', 'Rocket', 'Turret', 'Airstrike', 'traffic'].every((w) => how.includes(w)) && same(await t.ev(() => [...document.querySelectorAll('.sc-cost')].map((c) => c.textContent)), ['2', '3', '3', '4', '5', '7']));
+  check('How to play covers touch, keys, the four modes, six gadgets with costs and real-world tips', /move it to aim/.test(how) && !/Drag anywhere|swipe/i.test(how) && /W A S D/.test(how) && /Scope/.test(how) && /Reload/.test(how) && /Weapons, cash and the shop/.test(how) && !/yard|Camera AR|loadout/i.test(how) && ['Free For All', 'Team Battle', 'Hold The Zone', 'Last Stand', 'Shield', 'Flash', 'Grenade', 'Rocket', 'Turret', 'Airstrike', 'traffic'].every((w) => how.includes(w)) && same(await t.ev(() => [...document.querySelectorAll('.sc-cost')].map((c) => c.textContent)), ['2', '3', '3', '4', '5', '7']));
   const lines = await t.ev(() => { const out = {}; document.querySelectorAll('.sc-m-howto .sc-h').forEach((hd) => { out[hd.textContent] = hd.parentNode.textContent; }); return out; });
   check('How to play: the grenade is on the simple screen, in the text and in the diagram', /The grenade above Scope lands where you aim/.test(how) && !/above Reload/.test(how) && /scopes in for as long as you hold it/.test(how) && !/tap to keep the scope up/.test(how) && /Simple controls carry the grenade; Pro controls carry all six/.test(how) && (await t.ev(() => { const d = document.querySelector('.sc-m-howto .sc-dz-nade'), r = document.querySelector('.sc-m-howto .sc-dz-move'); if (!d || !r) return false; const a = d.getBoundingClientRect(), b = r.getBoundingClientRect(), box = d.parentNode.getBoundingClientRect(); return a.bottom <= b.top && a.top >= box.top && Math.abs((a.left + a.right) - (b.left + b.right)) < 2; })), how.slice(0, 0));
-  check('How to play: switching, inspecting, the two scope steps, the blade and the keys for them', /Tap a blaster icon under the ammo count to switch\. Hold the one in your hand to look it over/.test(how) && /two steps/.test(how) && /Scope swings hard/.test(how) && /only hits drones/.test(how) && /Inspect/.test(how) && /Last one used/.test(how) && !/Tap the ammo count to swap/.test(how));
+  check('How to play: switching, inspecting, the two scope steps, the blade and the keys for them', /Tap a weapon icon under the ammo count to switch\. Hold the one in your hand to look it over/.test(how) && /two steps/.test(how) && /Scope swings hard/.test(how) && /only hits bots/.test(how) && /Inspect/.test(how) && /Last one used/.test(how) && !/Tap the ammo count to swap/.test(how));
   check('How to play: healing behind real cover', /Out of fire for 5 seconds, your health grows back/.test(lines['Real cover'] || '') && /behind a real wall/.test(lines['Real cover'] || '') && /final minute nobody heals/.test(lines['Real cover'] || ''), lines['Real cover']);
   check('How to play: one-life rounds', /one life/.test(lines['One-life rounds'] || '') && /out until the round ends/.test(lines['One-life rounds'] || '') && /half damage/.test(lines['One-life rounds'] || '') && /last one standing wins/i.test(lines['One-life rounds'] || '') && /last team/.test(lines['One-life rounds'] || ''), lines['One-life rounds']);
   check('How to play: bosses and the four upgrades, by name', /every fifth wave brings a boss/.test(lines['Bosses and upgrades'] || '') && /Tag one to take it/.test(lines['Bosses and upgrades'] || '') && (await t.ev(() => Object.values(window.__demo.C.PERKS).every((k) => document.querySelector('.sc-m-howto').textContent.includes(k.name) && document.querySelector('.sc-m-howto').textContent.includes(k.text)))) && Object.keys(lines).length >= 8, lines['Bosses and upgrades']);
@@ -1774,6 +1779,7 @@ async function layoutSuite(browser, srv) {
 (async () => {
   const t0 = Date.now();
   await buildPage('demo/shop.demo.js', path.join(ROOT, '.tmp', 'screens-e2e.html'));
+  fs.writeFileSync(path.join(ROOT, '.tmp', 'pics-pack.js'), '// no studio pictures: the pictures are asked of the (pretended) engine\n');
   const srv = await startServer(0), browser = await launch();
   const suites = { ids: idsSuite, practice: practiceSuite, join: joinSuite, name: nameSuite, settings: settingsSuite, cross: crossSuite, shop: shopSuite, daily: dailySuite, lobby: lobbySuite, flow: flowSuite, end: endSuite, moment: momentSuite, podium: podiumSuite, live: liveSuite, pause: pauseSuite, noaim: noaimSuite, chance: chanceSuite, review: reviewSuite, toasts: toastSuite, modals: modalSuite, layout: layoutSuite };
   for (const name of Object.keys(suites)) {

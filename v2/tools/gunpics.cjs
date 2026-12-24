@@ -29,7 +29,7 @@ window.__p = { ids: WEAPON_IDS, packed: Object.keys(PACKED), async take(id, W, H
   const srv = await startServer(0), browser = await launch(), pics = {}; let bad = 0;
   try {
     const { page, errors } = await newPage(browser, { w: 844, h: 390, touch: true });
-    await page.goto(`${srv.url}/.tmp/gunpics.html?test=1&world=ar&q=2`); await page.waitForFunction(() => window.__p && window.__ready, null, { timeout: 120000 });
+    await page.goto(`${srv.url}/.tmp/gunpics.html?test=1&world=ar&q=2`, { waitUntil: 'domcontentloaded', timeout: 90000 }); await page.waitForFunction(() => window.__p && window.__ready, null, { timeout: 120000 });
     const V = await page.evaluate(() => Object.keys(window).filter((k) => window[k] && window[k].Viewmodel && window[k].tick)[0]), ids = await page.evaluate(() => window.__p.ids);
     for (const id of ids) {
       if (only && !only.includes(id) && old[id]) { pics[id] = old[id]; continue; }

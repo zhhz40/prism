@@ -18,7 +18,7 @@
 .sh-tabs, .sh-fams { background: none; border: 0; }
 .sh-tabs .sc-seg-b, .sh-fams .sc-seg-b { border-right: 0; background: none; }
 .sh-fams { border-bottom: 1px solid var(--line); border-radius: 0; }
-.sh-tabs .sc-dot { position: absolute; right: 5px; top: 5px; }
+.sh-tabs .sc-dot { position: absolute; left: calc(50% + 1.35em); top: calc(50% - 11px); }
 .sh-wallet { margin-left: auto; min-height: 44px; padding: 0 4px; }
 .sh-wallet .sh-cash-n { min-width: 6ch; text-align: right; font-size: 17px; }
 .sh-wallet .sh-coin { width: 17px; height: 17px; }
@@ -204,12 +204,15 @@
 .sh-t-finishes .sh-art { padding: 0; height: 74px; }
 .sh-art-pic { width: 100%; height: 100%; }
 .sh-t-beams .sh-art { padding: 0; background: #070908; }
-.sh-beam { position: relative; display: block; width: 100%; height: 100%; }
-.sh-beam i { position: absolute; left: 7%; right: 7%; top: 50%; border-radius: 99px; }
-.sh-beam i:first-child { height: 14px; margin-top: -7px; background: linear-gradient(90deg, transparent, var(--c) 22%, var(--c) 90%, transparent); filter: blur(5px); }
-.sh-beam i:last-child { height: 3px; margin-top: -1.5px; background: linear-gradient(90deg, transparent, #fff 16%, #fff 94%, transparent); box-shadow: 0 0 7px 1px var(--c); }
-.sh-beam-cycle i:first-child { background: linear-gradient(90deg, transparent, #ff4a4a 12%, #ffb13a 26%, #f6ff5a 40%, #5aff8a 54%, #5ad8ff 68%, #8a6bff 82%, #ff5ad0 92%, transparent); }
-.sh-beam-cycle i:last-child { box-shadow: none; }
+.sh-beam { position: relative; display: block; width: 100%; height: 100%; overflow: hidden; border-radius: 1px; }
+/* the yard in the shade behind it, so a colour is judged against a wall and not against black */
+.sh-beam::before { content: ''; position: absolute; inset: 0; background: linear-gradient(rgba(12, 14, 16, .62), rgba(12, 14, 16, .62)), var(--still, none) 72% 34% / 420% auto; }
+/* a tracer: a thin burning streak, thickest and white where the round is, with the colour in its tail */
+.sh-beam i { position: absolute; left: 12%; right: 16%; top: 50%; transform: rotate(-7deg); transform-origin: 50% 50%; border-radius: 40% 2px 2px 40%; }
+.sh-beam i:first-child { height: 5px; margin-top: -2.5px; background: linear-gradient(90deg, transparent, var(--c) 70%, var(--c)); filter: blur(2px); opacity: .75; }
+.sh-beam i:last-child { height: 2px; margin-top: -1px; background: linear-gradient(90deg, transparent, var(--c) 34%, var(--c) 66%, #fff 88%, #fff); clip-path: polygon(0 45%, 100% 0, 100% 100%, 0 55%); }
+.sh-beam-cycle i:first-child { background: linear-gradient(90deg, transparent, #e8564f 20%, #e8b04a 36%, #b9d65a 52%, #5ab8d8 68%, #9a7be0 84%, #d873b4); }
+.sh-beam-cycle i:last-child { background: linear-gradient(90deg, transparent, #ff7a70 20%, #ffc86a 36%, #d4f07a 52%, #86dcff 68%, #b79cff 84%, #fff 96%); }
 .sc-tight .sh-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .sc-stack .sh-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .compact .sh-art { height: 50px; }
@@ -251,7 +254,10 @@
 .sh-task-done > b { color: var(--dim); }
 .sh-packs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .sh-pack .sh-card-p { min-height: 2.6em; color: var(--ink); }
-.sh-pack .sh-slot { background: var(--ok); color: #0b1a08; }
+.sh-pack .sh-slot { padding: 3px 6px; background: none; border: 1px solid rgba(134, 207, 138, .5); color: var(--ok); }
+.sh-pack { display: flex; flex-direction: column; }
+.sh-pack > .sc-btn { margin-top: auto; }
+.sh-act:not(.sh-done):not(.sh-locked) .sh-coin { --ok: #1f7a3d; }
 .sh-pack .sh-gtop { flex-wrap: wrap; gap: 4px 6px; }
 .sh-pack .sh-card-n { flex: 0 1 auto; }
 .sh-redeem { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; max-width: 460px; }

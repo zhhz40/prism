@@ -20,6 +20,7 @@ const PIN = opt('pin', null);          // --pin <0..255>: light the real scenes 
 (async () => {
   const OUT = path.join(ROOT, 'shots', 'look'); fs.mkdirSync(OUT, { recursive: true });
   await buildPage('demo/fx.real.demo.js', path.join(ROOT, '.tmp', 'fx.real.html'));
+  for (const d of ['assets', 'assets/guns']) for (const f of fs.readdirSync(path.join(ROOT, d))) if (/^(gun-\w+|\w+-pack)\.js$/.test(f)) fs.copyFileSync(path.join(ROOT, d, f), path.join(ROOT, '.tmp', f));
   const srv = await startServer(0); let bad = 0;
   for (const scene of SCENES) {
     const real = scene !== 'range';
@@ -28,6 +29,7 @@ const PIN = opt('pin', null);          // --pin <0..255>: light the real scenes 
     try {
       await page.goto(`${srv.url}/.tmp/fx.real.html?test=1&q=${Q}${real ? '&cam=1' : ''}`);
       await page.waitForFunction(() => window.__ready === true, null, { timeout: 40000 });
+      await page.waitForFunction(() => { window.__step('fight'); const k = window.__demo.Arena3D && window.__demo.Arena3D.state; return k === 'ready' || k === 'missing'; }, null, { timeout: 60000, polling: 400 }); await sleep(1500);
       for (const s of STEPS) {
         const name = (real ? 'ar-' : '') + s;
         if (real && PIN !== null) await page.evaluate((v) => { window.__demo.Engine.pinCamLight(v); }, +PIN);

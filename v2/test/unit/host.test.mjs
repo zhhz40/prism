@@ -430,7 +430,7 @@ test('rejoin by pid: a new connection takes over the old record, but never one t
 test('canStart and why: alone online needs a drone or a friend; the lobby refreshes every 1.5 s', () => {
   const T = boot({ set: { mode: 'ffa' } });
   let l = T.last('lobby');
-  assert.deepEqual([l.canStart, l.why], [false, 'Add a drone or invite a friend to start.']);
+  assert.deepEqual([l.canStart, l.why], [false, 'Add a bot or invite a friend to start.']);
   assert.equal(Host.start(), false);
   assert.equal(H.phase, 'lobby');
   Host.addBot(1);
