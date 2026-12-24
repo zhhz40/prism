@@ -8,6 +8,7 @@ import { View } from '../../src/core/view.js';
 import { GADGET_IDS } from '../../src/core/const.js';
 import { DEFAULT_CFG } from '../../src/core/store.js';
 import { Input } from '../../src/client/input.js';
+import { beginPrime, endPrime } from '../../src/core/throwing.js';
 
 const NEUTRAL = { mx: 0, mz: 0, lookX: 0, lookY: 0, aimX: 0, fire: false, ads: false, reload: false, swap: false, slot: null, zoom: false, inspect: false, pause: false, gadget: null, gadgetHold: null, board: false, touch: false, locked: false };
 const ctx = { G, bus, View, Flow: { pause(on) { G.paused = !!on; bus.emit('pause', { on: G.paused }); } }, dom: {}, mods: {} };
@@ -199,14 +200,15 @@ test('keys and the wheel pick places, the last blaster, the scope step and a loo
 });
 
 /** A finger on a HUD button with this data-act, 40 px square with its middle at 100, 100. */
-function thumb(b, act) {
+function thumb(b, act, id = 5) {
   const el = { nodeType: 1, dataset: { act }, closest: () => el, setAttribute() {}, removeAttribute() {}, getBoundingClientRect: () => ({ left: 80, top: 80, right: 120, bottom: 120, width: 40, height: 40 }) };
-  const ev = (type, x, y) => ({ type, pointerId: 5, pointerType: 'touch', width: 30, height: 30, clientX: x, clientY: y, target: el, preventDefault() {} });
+  const ev = (type, x, y) => ({ type, pointerId: id, pointerType: 'touch', width: 30, height: 30, clientX: x, clientY: y, target: el, preventDefault() {} });
   return { down: (x = 100, y = 100) => b.touch('pointerdown', ev('pointerdown', x, y)), move: (x, y) => b.send('pointermove', ev('pointermove', x, y)),
-    up: (x = 100, y = 100) => b.send('pointerup', ev('pointerup', x, y)), cancel: () => b.send('pointercancel', ev('pointercancel', 100, 100)) };
+    up: (x = 100, y = 100) => b.send('pointerup', ev('pointerup', x, y)), cancel: () => b.send('pointercancel', ev('pointercancel', 100, 100)),
+    lost: () => b.touch('lostpointercapture', { ...ev('lostpointercapture', 100, 100), target: b.stage }) };
 }
 
-test('a grenade is held as long as its button is: thumb, key and pad; sliding off or losing the touch lets go', () => {
+test('a grenade is held as long as its button is: thumb, key and pad; sliding off lets go', () => {
   const b = fakeBrowser(), was = G.self;
   b.stage.contains = () => true;
   const next = () => { Input.update(1 / 60, 0); return [G.input.gadget, G.input.gadgetHold]; };
@@ -220,7 +222,6 @@ test('a grenade is held as long as its button is: thumb, key and pad; sliding of
     t.up(); assert.deepEqual(next(), [null, null]);
     t.down(); t.up(); assert.deepEqual(next(), ['nade', null], 'a tap shorter than a frame is still a press');
     t.down(); next(); t.move(100, 10); assert.deepEqual(next(), [null, null], 'slid off the button'); t.move(100, 100); assert.deepEqual(next(), [null, null], 'and back on is no new press'); t.up();
-    t.down(); next(); t.cancel(); assert.deepEqual(next(), [null, null], 'the phone took the touch away');
     b.send('keydown', { code: 'KeyG', preventDefault() {} }); assert.deepEqual(next(), ['nade', 'nade']);
     b.send('keydown', { code: 'KeyG', repeat: true, preventDefault() {} }); assert.deepEqual(next(), [null, 'nade'], 'the key repeats, the press does not');
     b.send('keyup', { code: 'KeyG' }); assert.deepEqual(next(), [null, null]);
@@ -228,6 +229,51 @@ test('a grenade is held as long as its button is: thumb, key and pad; sliding of
     b.send('keydown', { code: 'Digit8', preventDefault() {} }); const id = GADGET_IDS[4]; assert.deepEqual(next(), [id, id], 'the pro keys too'); b.send('keyup', { code: 'Digit8' }); assert.deepEqual(next(), [null, null]);
     G.cfg.controls = 'simple'; G.cfg.nade = false;
     b.send('keydown', { code: 'KeyG', preventDefault() {} }); assert.deepEqual(next(), [null, null], 'grenades switched off'); b.send('keyup', { code: 'KeyG' });
+    Input.setMode('menu');
+  } finally { G.cfg = null; G.self = was; Input.init(ctx); b.restore(); }
+});
+
+test('the phone takes the touch away: that is no letting go, the grenade is put away', () => {
+  const b = fakeBrowser(), was = G.self, heard = [];
+  const off = bus.on('away', () => heard.push(1));
+  b.stage.contains = () => true;
+  const next = () => { Input.update(1 / 60, 0); return [G.input.gadget, G.input.gadgetHold]; };
+  try {
+    G.cfg = { ...DEFAULT_CFG }; G.paused = false; resetSelf();
+    Input.init({ ...ctx, dom: { stage: b.stage, gl: b.gl } });
+    Input.setMode('play');
+    const t = thumb(b, 'g:nade');
+    t.down(); next(); t.cancel(); t.lost(); assert.equal(heard.length, 1, 'said once'); assert.deepEqual(next(), [null, null]);
+    t.down(); next(); t.lost(); assert.equal(heard.length, 2, 'only the capture is lost: nobody let go either');
+    t.down(); next(); b.send('touchcancel', { type: 'touchcancel', touches: [] }); assert.equal(heard.length, 3); assert.deepEqual(next(), [null, null]);
+    t.down(); t.cancel(); assert.deepEqual(next(), [null, null], 'taken away before the frame saw it: never pressed');
+    heard.length = 0;
+    t.down(); next(); t.up(); t.lost(); t.down(); next(); t.move(100, 10); t.cancel(); assert.equal(heard.length, 0, 'let go, or slid off, before'); next();
+    thumb(b, 'reload').down(); thumb(b, 'reload').cancel(); assert.equal(heard.length, 0, 'any other button'); next();
+    const u = thumb(b, 'g:nade', 6); t.down(); u.down(); next(); next(); t.cancel(); assert.equal(heard.length, 0, 'another finger still holds it'); assert.deepEqual(next(), [null, 'nade']); u.up();
+    Input.setMode('menu');
+  } finally { off(); G.cfg = null; G.self = was; Input.init(ctx); b.restore(); }
+});
+
+test('other gear pressed with a grenade in the hand lets go of nothing, nor does a second finger on the same button', () => {
+  const b = fakeBrowser(), was = G.self;
+  b.stage.contains = () => true;
+  const next = () => { Input.update(1 / 60, 0); return [G.input.gadget, G.input.gadgetHold]; };
+  try {
+    G.cfg = { ...DEFAULT_CFG, controls: 'pro' }; G.paused = false; resetSelf();
+    Input.init({ ...ctx, dom: { stage: b.stage, gl: b.gl } });
+    Input.setMode('play');
+    const nade = thumb(b, 'g:nade', 1), again = thumb(b, 'g:nade', 2), flash = thumb(b, 'g:flash', 3), shield = thumb(b, 'g:shield', 4), prime = G.self.prime;
+    nade.down(); assert.deepEqual(next(), ['nade', 'nade']); beginPrime(prime, 'nade', 0);
+    for (const o of [shield, flash]) { o.down(); assert.equal(next()[1], 'nade'); assert.equal(next()[1], 'nade'); o.up(); assert.equal(next()[1], 'nade'); }
+    const heard = [], off = bus.on('away', () => heard.push(1)); shield.down(); next(); shield.cancel(); assert.equal(next()[1], 'nade'); assert.equal(heard.length, 0, 'the touch on other gear is taken away: the grenade stays'); off();
+    again.down(); next(); again.up(); assert.equal(next()[1], 'nade', 'the first finger still has it');
+    b.send('keydown', { code: 'KeyG', preventDefault() {} }); next(); nade.up(); assert.equal(next()[1], 'nade', 'a key holds it as well'); b.send('keyup', { code: 'KeyG' }); assert.equal(next()[1], null);
+    endPrime(prime);
+    // a thumb left on one button from before does not let go of the next one
+    nade.down(); next(); flash.down(); assert.deepEqual(next(), ['flash', 'flash']); beginPrime(prime, 'flash', 0); assert.equal(next()[1], 'flash'); flash.up(); assert.notEqual(next()[1], 'flash'); nade.up(); endPrime(prime);
+    // both inside one frame: they are reported one after the other, each held when it comes
+    nade.down(); flash.down(); assert.deepEqual(next(), ['nade', 'nade']); assert.equal(next()[0], 'flash'); nade.up(); flash.up(); next();
     Input.setMode('menu');
   } finally { G.cfg = null; G.self = was; Input.init(ctx); b.restore(); }
 });

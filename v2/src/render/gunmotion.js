@@ -94,7 +94,7 @@ export function makeMotion() {
 }
 function begin(m, kind, dur) { m.kind = kind; m.t = 0; m.u = 0; m.dur = dur; m.cut = true; }
 /** Draw a blaster in `style`, `dur` seconds from the press until it is ready. skip: nothing in hand yet, so nothing goes down first. */
-export function playDraw(m, style, dur, skip) { m.style = DRAW[style] ? style : 'lift'; begin(m, skip ? 'up' : 'down', dur); m.down = skip ? 0 : downTime(dur); }
+export function playDraw(m, style, dur, skip) { m.style = DRAW[style] ? style : 'lift'; begin(m, skip ? 'up' : 'down', dur); m.down = skip ? 0 : downTime(dur); if (skip) { m.cut = false; m.rx.fill(0); m.rv.fill(0); } }
 export function playInspect(m, style) { m.style = INSPECT[style] ? style : 'roll'; m.rows = INSPECT[m.style]; begin(m, 'inspect', INSPECT_T); }
 export function playSwing(m, sw) { m.rows = sw.rows; begin(m, 'swing', sw.rows[sw.rows.length - 1][0]); }
 /** Let go of the move: back to where the blaster is held. */

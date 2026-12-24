@@ -1,7 +1,8 @@
 // How smooth is it on a phone? Plays a real-world practice match with the CPU slowed down and touch emulation, and prints
 // what it cost. The GL here is software, so frame times say "better or worse than before", not what a phone shows; the
 // script time a frame (work) and the long tasks are the honest part. Run through withslot.sh, one tree at a time.
-//   node tools/phones.cjs [--dir <tree with dist/index.html>] [--secs 30] [--only 4x|6x] [--world ar|sim] [--shot] [--json]
+//   node tools/phones.cjs [--dir <tree with dist/index.html>] [--secs 30] [--only 4x|6x] [--world ar|sim] [--throw] [--shot] [--json]
+//   --throw: a grenade is thrown by hand every four seconds; `throw*` below are the frames with it in the hands
 const path = require('path'), fs = require('fs'), http = require('http'), zlib = require('zlib');
 const { launch, newPage, sleep } = require('./browser.cjs');
 const a = process.argv.slice(2), opt = (k, d) => { const i = a.indexOf('--' + k); return i >= 0 ? a[i + 1] : d; };
@@ -17,13 +18,14 @@ const serve = () => new Promise((ok) => {
 });
 /** In the page before its scripts: a clock on every frame, a list of long tasks, and a phone that is being moved. */
 function rig() {
-  const P = window.__perf = { on: false, dt: [], work: [], last: 0, long: [], calls: [], tris: [] };
+  const P = window.__perf = { on: false, dt: [], work: [], last: 0, long: [], calls: [], tris: [], hand: [] };
   const raf = window.requestAnimationFrame.bind(window);
   window.requestAnimationFrame = (fn) => raf((t) => {
     const s = performance.now(), n = window.__pt ? window.__pt.frames : 0; fn(t);
     if (!P.on || window.__pt.frames === n) return;          // not the game's own frame, or one it skipped itself
     if (P.last) P.dt.push(t - P.last); P.last = t; P.work.push(performance.now() - s);
     const st = window.__pt.mods.Engine.stats(); if (st) { P.calls.push(st.calls); P.tris.push(st.triangles); P.st = st; }
+    P.hand.push(!!(window.__pt.G.self && window.__pt.G.self.prime && window.__pt.G.self.prime.on));
   });
   try { new PerformanceObserver((l) => { for (const e of l.getEntries()) P.long.push([Math.round(e.startTime), Math.round(e.duration)]); }).observe({ type: 'longtask', buffered: true }); } catch (e) { /* none */ }
   let on = 0; const start = performance.now();
@@ -55,23 +57,27 @@ const r1 = (v) => Math.round(v * 10) / 10;
     const toPlay = Date.now() - t1, lobby = await page.evaluate((n) => { const P = window.__perf; P.goAt = performance.now(); P.on = true; return P.long.slice(n); }, idle);
     const stop = Date.now() + SECS * 1000; let first = null, k = 0;
     while (Date.now() < stop) {                                // hold Fire for a while, aim down sights now and then, swap, reload
-      await page.evaluate((n) => {
+      await page.evaluate(([n, throws]) => {
         const b = (act) => document.querySelector('[data-act="' + act + '"]'), send = (el, type) => { if (!el) return; const r = el.getBoundingClientRect(); el.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: act0(el), pointerType: 'touch', isPrimary: true, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2, button: 0, buttons: 1 })); };
         const act0 = (el) => (el.dataset.act === 'fire' ? 11 : 12);
         if (n % 4 === 0) send(b('fire'), 'pointerdown'); if (n % 4 === 2) send(b('fire'), 'pointerup');
         if (n % 8 === 4) send(b('ads'), 'pointerdown'); if (n % 8 === 6) send(b('ads'), 'pointerup');
         if (n % 8 === 7) window.__pt.mods.Client.swap();
-      }, k++);
+        if (throws && n % 8 === 0) for (const q of window.__pt.mods.Host.H.players.values()) if (!q.bot) { q.hp = 100; q.energy = window.__pt.G.self.energy = 10; }
+        if (throws && n % 8 === 1) { send(b('fire'), 'pointerup'); send(b('g:nade'), 'pointerdown'); } if (throws && n % 8 === 3) send(b('g:nade'), 'pointerup');
+      }, [k++, a.includes('--throw')]);
       if (!first && k === 10) first = await page.evaluate(() => window.__perf.dt.slice());
       await sleep(500);
     }
     if (a.includes('--shot')) { fs.mkdirSync(path.join(__dirname, '..', 'shots'), { recursive: true }); await page.screenshot({ path: path.join(__dirname, '..', 'shots', 'phones-' + p.name + '.png') }); }
     const P = await page.evaluate(() => { const q = window.__perf; q.on = false; return { ...q, heap: performance.memory ? performance.memory.usedJSHeapSize : 0, errs: window.__pt.errors, phase: window.__pt.G.phase }; });
+    const hand = P.work.filter((w, i) => P.hand[i]), hTris = P.tris.filter((w, i) => P.hand[i]), hDt = P.dt.filter((w, i) => P.hand[i + 1]);
     const played = P.long.filter((l) => l[0] >= P.goAt);
     out.push({ phone: p.name, size: p.w + 'x' + p.h, homeMs: home, readyMs: ready, bootLongMs: bootTasks.reduce((s, l) => s + l[1], 0), bootWorstMs: Math.max(0, ...bootTasks.map((l) => l[1])),
       tapToPlayMs: toPlay, lobbyLong: lobby.length, lobbyWorstMs: Math.max(0, ...lobby.map((l) => l[1])),
       frames: P.dt.length, medianMs: r1(pct(P.dt, 0.5)), p95Ms: r1(pct(P.dt, 0.95)), worstMs: r1(Math.max(0, ...P.dt)), first5sWorstMs: r1(Math.max(0, ...(first || [0]))),
       workMedianMs: r1(pct(P.work, 0.5)), workP95Ms: r1(pct(P.work, 0.95)), workWorstMs: r1(Math.max(0, ...P.work)),
+      ...(a.includes('--throw') ? { throwFrames: hand.length, throwMedianMs: r1(pct(hDt, 0.5)), throwWorkMs: r1(pct(hand, 0.5)), throwWorkP95: r1(pct(hand, 0.95)), throwWorkWorst: r1(Math.max(0, ...hand)), throwTris: pct(hTris, 0.5) } : {}),
       longTasks: played.length, longTotalMs: played.reduce((s, l) => s + l[1], 0), longWorstMs: Math.max(0, ...played.map((l) => l[1])),
       calls: pct(P.calls, 0.5), callsMax: Math.max(0, ...P.calls), tris: pct(P.tris, 0.5), trisMax: Math.max(0, ...P.tris), end: P.st, heapMB: r1(P.heap / 1048576), loadedKB: Math.round(bytes / 1024), phase: P.phase, errors: errors.concat(P.errs) });
     await ctx.close();

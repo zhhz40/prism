@@ -1690,30 +1690,77 @@ wind 0.13, lever 0.21, away 0.25; over 0.35 after away. A short tap runs through
 the press, the weapon starts up at 1.25 s and is ready after its own draw. `BY_HAND = { nade, flash }`; all other gear is used at once.
 
 **Input.** `G.input.gadget` is the one-frame press as before. New: `G.input.gadgetHold` = the gear id for as long as the finger, key or
-pad button that pressed it is down, else null. A finger that slides 28 px off, a cancelled touch, a lost window: let go. Page hidden,
-pause or focus lost: bus `away` (new, no payload) puts the grenade away.
+pad button that pressed it is down, else null. Every button that is down counts: with a grenade in the hand it stays its id while any
+of its buttons is held, whatever other gear is pressed meanwhile. Only a lifted finger, key or pad button, or a finger that slides 28 px
+off, lets go. What nobody let go of puts the grenade away, by bus `away` (new, no payload): a touch the phone takes (pointercancel, touchcancel,
+capture lost), the pad unplugged, page hidden, pause, focus lost.
 
 **Client.** The press starts `prime` if there is energy for it (else `need` / note, as before). `Client.useGadget(g)` runs when it leaves the
-hand; protocol, host, bots and friends are unchanged. While `prime.on`: Fire, Scope, blade, reload and auto-reload do nothing; walking and
-aiming go on; a running reload stops at the press. A weapon switch puts the grenade away (nothing spent); once the arm is moving the switch
-waits for the throw. Tagged out, match end, pause, page hidden: put away, nothing spent. Calling `Client.useGadget('nade')` directly is
+hand; protocol, host, bots and friends are unchanged. **My own grenade is in the air at once**: in the same frame the client emits its `gadget`
+event itself (`fly`), from the hand (`Viewmodel.thrownFrom`, or the thrower's eye) to the spot it has just sent, and swallows the host's
+`gadget` for it when that comes, however late. So everybody who listens to `gadget` with `mine` (props, HUD, sound) is on the clock of the release;
+only the blast (`boom`) waits for the line. The host clamps the spot by the same rules as the client, so the target is not moved afterwards.
+A throw the host refuses lies there and goes out without a blast.
+**Energy** of any gear used stays spent until the host has answered it (its `gadget` event), at most `ANSWER_S` 3 s; a snapshot cannot give it
+back before. If the energy is gone when the arm is to set off, or at the release, the grenade is put away: `cancel`, never `throw`. While `prime.on`: Fire, Scope, blade, reload and auto-reload do nothing; walking and
+aiming go on; a running reload stops at the press. A weapon switch puts the grenade away (nothing spent), also after a short tap, until the arm is moving
+(`stageOf` = 'arm'); from then on it waits for the throw. Tagged out, match end, pause, page hidden: put away, nothing spent. Calling `Client.useGadget('nade')` directly is
 still immediate (tests and tools do) and plays the old short flick.
 
-**Bus `prime` { op, g, mine: true }**: `start`, `pin` (0.52 s), `lever`, `throw`, `over`, or `cancel`. audio.js: `start` quiets the hands
-and rustles, `pin` = the ring and pin come out, `lever` = it springs off, `throw` = the arm lets go. The host's `gadget` follows with the
-flight; within a second of my own `throw` it adds only the bounces, so a slow line never delays or doubles the sound.
+**Bus `prime` { op, g, mine: true }**: `start`, `pin` (0.52 s), `lever`, `throw`, `over`, or `cancel`. For the sound: pin = the ring and pin
+come out, lever = it springs off, throw = the arm lets go. `gadget` follows at once from the client itself.
+audio.js hears `prime`; `throw` is always said before the client's own `gadget`, so the throw is not heard twice.
 
 **Hands: `src/render/nadehand.js`.** `throwHands(t, go, calm, P)` gives the pose at any moment (tested in Node); key rows are view space, metres
 and degrees, through `keyPose` of gunmotion.js. `stepHands` moves a model of its own in `vm-nade` beside `vm-rig`; viewmodel.js lowers and
 hides the weapon (`A.stow`), feeds breath, walk and lag (`handFeel`) and plays only the coming-up half of the draw afterwards. Never both.
-`Viewmodel.thrownFrom(out)`: the world point where the hand lets go, on the same pixel, pushed out 2.3 times along the ray because
-grenades are drawn 1.5 times life size out there; the client puts it into the `from` of its own `gadget` event. `_dbg.probe().hands` tells all.
+`Viewmodel.thrownFrom(out, turn)`: the world point where the hand lets go, on the same pixel and as large there, and how the grenade is tilted
+(`turn`, a quaternion; it goes into the `gadget` event, and props.js lets it tumble on from there): the depth is worked out from the two
+cameras and `THERE`, the size against life at which props.js draws a grenade as it leaves a hand (1). Change that first size in props.js and change
+`THERE` with it. The hand's own grenade is gone from the release on. It sets the camera of this frame first, so a turning phone moves nothing. `_dbg.probe().hands` tells all.
 Reduced motion: same steps and times, half the turning.
 
 **Models.** `assets/guns/gun-nade.js`, `gun-flash.js`: packs of the forge (groups body, lever, ring; both hands fitted: right hand round the
 body, left forefinger through the ring). `IN_HAND` in gunpack.js lists them; they are asked for with the loadout: nade always (unless
 switched off), flash with the professional controls. Where a pack cannot be had, plain shapes stand in.
-Rebuild: w-nade/forge/nade.py and flash.py with the forge of the weapons, hands from nade.def.json / flash.def.json.
+Rebuild: w-nade/forge/nade.py and flash.py (outside the game folder) with the forge of the weapons, hands from nade.def.json / flash.def.json.
 
 **Trying it out**: demo/viewmodel-engine.demo.js steps `throw-nade-<f>`, `prime-`, `over-`, `hold-nade_scatter-2`, e.g.
-`node tools/vm-try.cjs x --film 12 --clip 0,0,1,1 --query "q=2&bg=room&world=ar" throw-nade`. Browser checks: `test/e2e/viewmodel.cjs --only throw`.
+`node tools/vm-try.cjs x --film 12 --clip 0,0,1,1 --query "q=2&bg=room&world=ar" throw-nade`. Browser checks: `test/e2e/viewmodel.cjs --only throw`; it steps the page's
+clock itself (`ownClock`) and compares place, size and tilt in the frames around the release, with the answer at once and 0.6 s late.
+
+### 14.15 The other hand animations (`src/render/handmove.js`)
+
+
+**`src/render/handmove.js`** (pure, tested in Node: `test/unit/handmove.test.mjs`) holds what the hands' work does to the weapon. Rows as in
+gunmotion.js: `[t, right, up, back, pitch, yaw, roll]`, zero at both ends. viewmodel.js adds them to where the weapon is held.
+- `reloadBody(R, charge, lean, seats, light)`: the weapon through a reload, over its reload stance: dragged down with the old magazine, springs up when
+  it is out, drifts, tilts its well to the eyes, bumped up when the new one is home, rolled level and hauled back for a bolt, knocked for a slap. Built once
+  per weapon (`def.bodies.full / part`), only per reload for a tube. `light`: pistols are held up instead of being dragged down.
+- `shellSeats / shellCell / shellTrack`: a weapon with `reload.shells` (Scatter) is loaded shell by shell, nothing is taken out of it. The moments come from
+  `RL` and `shellsIn` of **audio/takes.js**: picture and sound share one source. Change the sound's moments and the hand follows; a test holds both together.
+- `boltTrack / boltBody`: bolt actions (`def.bolt.auto === 2` with a fitted `hands.pull`: Longshot, Skylark). The support hand leaves the handguard, rides the
+  handle (key `onBolt`), is home 0.24 s after it is shut; always inside `gap`. `PUMP_BODY`: the same for the pump, on `A.pumpT`.
+- `CARRY`, `carryWant(speed, fast, idle)`: above about 2.1 m/s for 0.35 s, with nothing done for 0.9 s, the weapon is carried lower, muzzle aside (`A.carry`).
+  It comes up at a rate of 16/s for a shot, a reload, the scope or a switch. AR tops out at 3.5 m/s, so it is reached there too.
+- `firstDraw(draw)`: seconds of the draw during the countdown (1.9 times, 0.9 to 1.7 s). Drawing in play keeps `WEAPONS[w].draw`. const.js is untouched.
+- `bendArm`: the wrist. See below.
+
+**Arms.** Two more parts per modelled weapon, `armR` and `armL` (20 parts is still the limit). In the hand mesh `part.z` is how far a point goes with the
+forearm (0..255, the weight of bone 16) and `part.w` the row of its arm; the shader (`HAND_MOVE` in realgun.js, program key `real3`) mixes the two.
+`poseArms` turns each forearm towards an elbow that stays with the body (0.42 m behind the wrist of the hip pose, going along by a third), at most 62 degrees.
+At the hip the turn is nought, so rest pictures are as before. No draw call, triangle or attribute more. The hands of nadehand.js have no elbow and stay stiff.
+The left sleeve is drawn out 1.4 times behind the cuff (`SUPPORT`) so that its end is never in the picture.
+
+**Nothing in hand yet** (match start, respawn, after a throw): `playDraw(..., skip = true)` starts below the picture. Before, the weapon was seen at rest for
+some frames, sank, and came up.
+
+**Held fire.** `PRESS`, `pressRun`, `pressWant` and `A.press`: from the second shot without a pause (weapons with a `gap` under 0.25 s) the weapon is pressed back
+and leaned over, full after five; let go it swings past rest once and is still in 0.75 s. Nothing of it in the scope. Aim and spread know nothing of it.
+
+**Other.** Modelled pistols and small guns are turned over in the hand (`roll`) instead of
+spinning through it; `spin` is left to the blade and coded shapes. The heavy swing's trail is half as strong on modelled blades.
+`_dbg.probe().handL.end` and `.arm` follow the wrist now; `.shown` says whether that hand is there.
+
+**Trying it out**: `tools/vm-try.cjs <name> --film-at 0.05,0.1,0.2 <step>` films any step at given times, and waits for the modelled weapons first. Steps with
+seconds: `single-`, `burst-`, `last-`, `first-`, `scope-`, `walk-<w>`, `swingt-<quick|back|heavy>`. Checks: `test/e2e/viewmodel.cjs --only reload,arms`.

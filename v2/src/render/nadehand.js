@@ -3,7 +3,7 @@
 // core/throwing.js (tested in Node), then what draws them: a model of its own that viewmodel.js shows in the blaster's place.
 // View space: metres, +x right, +y up, -z forward, the eye at 0. The grenade stands upright on y, its middle at 0, the
 // lever at +x under the palm, the ring at -x.
-import { THROW } from '../core/throwing.js';
+import { THROW, M_OVER } from '../core/throwing.js';
 import { clamp, DEG } from '../core/util.js';
 import { keyPose, CH } from './gunmotion.js';
 import { Kit, buildHand, anchor, sat, smooth, seg } from './gunkit.js';
@@ -49,13 +49,11 @@ export function throwHands(t, go, calm, P) {
 
 // ---------------------------------------------------------------- what draws them
 const IDS = ['nade', 'flash'];
-/** Metres a second: what the lever is flung with (and its spin), and what the grenade leaves the hand with; it flies on
- *  from there until the host's word puts the real one into the world. */
-const FLING = [0.75, 1.15, 0.55, 900], LEAVE = [-0.35, 0.55, -9.5, -520];
-/** The way from the hand to the world: things thrown are drawn larger there (HAND_S in props.js), so the flight starts
- *  further along the same line of sight, where the two are the same size on the screen. */
-const REACH = 2.3;
-const N = { kit: null, group: null, at: 0, P: newHands(), made: {}, job: null, broken: {}, cur: null, g: '', t: 0, go: -1, sink: 1, from: false, gone: false, calm: false };
+/** Metres a second: what the lever is flung with, and its spin. */
+const FLING = [0.75, 1.15, 0.55, 900];
+/** How large, against life, props.js draws a grenade in the moment it leaves a hand (`big` in drawThrown). */
+const THERE = 1;
+const N = { kit: null, group: null, at: 0, P: newHands(), made: {}, job: null, broken: {}, cur: null, g: '', t: 0, go: -1, sink: 1, from: false, calm: false, sway: [0, 0, 0] };
 const T = {};
 /** Kit: { assemble, look, draw } of viewmodel.js. The hands stand in `root` beside the blaster. */
 export function initHands(kit, root) {
@@ -133,7 +131,7 @@ function take(id, builtOnly) {
 export const handLook = () => (N.cur && N.group.visible ? N.cur.look : null);
 export const handGuns = () => Object.values(N.made);
 /** The grenade was seen leaving the hand, so the host's word for it needs no other move; true once a throw. */
-export function handThrew() { const f = N.from; N.from = false; N.gone = true; if (N.cur && N.P.body >= 0) N.cur.parts.body.visible = false; return f; }
+export function handThrew() { const f = N.from; N.from = false; return f; }
 /** Gone at once: a new round. */
 export function dropHands() { N.sink = 1; N.g = ''; N.from = false; if (N.group) N.group.visible = false; if (N.cur) N.cur.group.visible = false; N.cur = null; }
 
@@ -150,13 +148,14 @@ function fly(m, a0, f, s, calm) {
 export function stepHands(dt, p, feel, calm, builtOnly) {
   const P = N.P;
   if (p && p.on) {
-    if (N.g !== p.g || p.at !== N.at) { if (N.cur) N.cur.group.visible = false; N.g = p.g; N.at = p.at; N.cur = take(p.g, builtOnly); N.gone = false; N.from = false; }
+    if (N.g !== p.g || p.at !== N.at) { if (N.cur) N.cur.group.visible = false; N.g = p.g; N.at = p.at; N.cur = take(p.g, builtOnly); N.from = false; }
     N.t = p.t; N.go = p.go; N.sink = 0;
-  } else if (N.sink < 1) N.sink = N.go >= 0 && N.t > N.go ? 1 : Math.min(1, N.sink + dt / 0.16);      // put away: whatever they were at, they sink; a throw is simply over (a hitch may have skipped its end)
+  } else if (N.sink < 1) N.sink = p && p.last & M_OVER ? 1 : Math.min(1, N.sink + dt / 0.16);      // put away: whatever they were at, they sink; a throw is simply over (a hitch may have skipped its end)
   if (N.sink >= 1 || !N.cur) { if (N.group.visible) dropHands(); return p && p.on ? throwHands(p.t, p.go, calm, P).low : 0; }
   throwHands(N.t, N.go, calm, P); N.calm = calm;
   const g = N.cur, q = g.parts, r = P.rig, l = P.left, s = N.sink * N.sink, k = P.body >= 0 ? 0.4 : 1;
   N.group.visible = g.group.visible = P.shown; if (!P.shown) return P.low;
+  N.sway[0] = feel.x; N.sway[1] = feel.y; N.sway[2] = feel.z;
   r[0] += feel.x * k; r[1] += feel.y * k - 0.34 * s; r[2] += feel.z * k + 0.05 * s; r[3] += feel.rx * k - 30 * s; r[4] += feel.ry * k; r[5] += feel.rz * k;
   N.group.position.set(r[0], r[1], r[2]); N.group.rotation.set(r[3] * DEG, r[4] * DEG, r[5] * DEG);
   pose(T.rig, r); T.inv.copy(T.rig).invert();
@@ -170,17 +169,22 @@ export function stepHands(dt, p, feel, calm, builtOnly) {
   if (P.ring) q.ring.matrix.multiplyMatrices(q.handL.matrix, g.unhook); else q.ring.matrix.identity();
   if (P.lever >= 0) fly(q.lever.matrix, THROW.lever, FLING, P.lever, calm); else q.lever.matrix.identity();
   q.lever.visible = P.lever < 0.5;
-  if (P.body >= 0) fly(q.body.matrix, THROW.away, LEAVE, P.body, calm); else q.body.matrix.identity();
-  q.body.visible = P.body < 0 || (!N.gone && P.body < 0.25);
+  q.body.visible = P.body < 0;                             // from then on it is the one in the world (Client, props.js)
   g.look.open.value = P.openL; if (g.look.pull) g.look.pull.value = P.openR;
   if (q.handRopen) { q.handRopen.visible = P.openR > 0.5; q.handR.visible = !q.handRopen.visible; }
   return P.low;
 }
-/** The world point the thrown grenade starts from: where the hand lets go of it, on the same line of sight. viewCam and the
- *  main camera share the eye but not the field of view. left: the picture is mirrored. */
-export function handPoint(R, left, out) {
+/** The world point the thrown grenade starts from: where the hand lets go of it, on the same spot of the screen and as large
+ *  there. viewCam and the main camera share the eye but not the field of view, so it is nearer or further along the same line
+ *  of sight. left: the picture is mirrored. turn: how the grenade is tilted there, a quaternion in the world. */
+export function handPoint(R, left, out, turn) {
   if (!N.kit || !N.cur) return false;
-  armAt(THROW.away, N.calm, T.m); const v = T.a.setFromMatrixPosition(T.m), a = R.viewCam.projectionMatrix.elements, b = R.camera.projectionMatrix.elements, k = REACH;
+  armAt(THROW.away, N.calm, T.m); const v = T.a.setFromMatrixPosition(T.m), a = R.viewCam.projectionMatrix.elements, b = R.camera.projectionMatrix.elements, k = THERE * b[5] / a[5], w = N.sway;
+  if (turn) {
+    T.q.setFromRotationMatrix(T.m); if (left) { T.q.y = -T.q.y; T.q.z = -T.q.z; }
+    T.q.premultiply(T.q2.setFromRotationMatrix(T.n.extractRotation(R.camera.matrixWorld))).toArray(turn);
+  }
+  v.x += w[0]; v.y += w[1]; v.z += w[2];
   if (left) v.x = -v.x;
   v.set(v.x * a[0] / b[0] * k, v.y * a[5] / b[5] * k, v.z * k).applyMatrix4(R.camera.matrixWorld);
   out[0] = v.x; out[1] = v.y; out[2] = v.z; N.from = true; return true;

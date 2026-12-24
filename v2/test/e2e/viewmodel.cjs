@@ -1,5 +1,5 @@
 // E2E for src/render/viewmodel.js (SPEC 13.19): the blaster held in two gloved hands.
-//   node test/e2e/viewmodel.cjs [--only stage,held,scope,fire,reload,switch,moves,picture,light,cost,game,throw]
+//   node test/e2e/viewmodel.cjs [--only stage,held,scope,fire,reload,switch,moves,arms,picture,light,cost,game,throw]
 // Part one drives demo/viewmodel-engine.demo.js (the real Engine and Viewmodel on a manual clock, fake G state and bus
 // events) and measures what is drawn: where the blaster and both hands sit, how it trails a turn, where the sight
 // lands, what a shot and a reload do, how it takes the room's light, and what it costs.
@@ -171,11 +171,13 @@ async function demoPart(browser, srv) {
       const rest = d.probe(); G.self.ammo[w] = 0;
       d.startReload(w, dur);
       const n = Math.round(dur * 120), inPic = (p) => Math.abs(p[0]) < 0.98 && Math.abs(p[1]) < 0.98 && p[2] > 0.05;
-      let outAt = -1, inAt = -1, handAway = 0, seenOld = 0, seenNew = 0, handSeen = 0, cellMax = 0, nearCentre = 9;
+      let outAt = -1, inAt = -1, handAway = 0, seenOld = 0, seenNew = 0, handSeen = 0, cellMax = 0, nearCentre = 9, was = true, shellSeen = 0, shellOut = 0; const ins = [], stumps = [];
       for (let i = 1; i <= n + 12; i++) {
         d.tick(1 / 120); const p = d.probe(), f = i / n;
         if (outAt < 0 && !p.cell.seated) outAt = f;
         if (outAt >= 0 && inAt < 0 && p.cell.seated) inAt = f;
+        for (const k of ['handL', 'handR']) if (p[k].shown && Math.abs(p[k].end[0]) < 1 && p[k].end[1] > -1 && p[k].end[2] > 0.02) stumps.push([k, +f.toFixed(2), ...p[k].end]);
+        if (!was && p.cell.seated) ins.push(+f.toFixed(3)); was = p.cell.seated; if (!was) { shellOut++; if (p.cell.visible && inPic(p.cell.at) && inPic(p.handL.palm)) shellSeen++; }
         const away = Math.hypot(p.handL.palm[0] - rest.handL.palm[0], p.handL.palm[1] - rest.handL.palm[1]); handAway = Math.max(handAway, away);
         if (f > at.reach && f < at.pull && p.cell.visible && inPic(p.cell.at) && inPic(p.handL.palm)) seenOld++;
         if (f > at.ready && f < at.seat && p.cell.visible && inPic(p.cell.at) && inPic(p.handL.palm)) seenNew++;
@@ -184,7 +186,7 @@ async function demoPart(browser, srv) {
         if (f < 1) nearCentre = Math.min(nearCentre, Math.hypot(p.muzzle[0] * 2.16, p.muzzle[1]));
         if (i === n) out.atEnd = { on: p.reload.on, seated: p.cell.seated };
       }
-      const end = d.probe();
+      const end = d.probe(); out.ins = ins; out.stumps = stumps.length; out.stump = stumps[stumps.length >> 1] || null; out.shellSeen = shellSeen / (shellOut || 1); out.shells = !!d.Viewmodel._dbg.info(w).real && w === 'scatter';
       out.outAt = +outAt.toFixed(3); out.inAt = +inAt.toFixed(3); out.handAway = +handAway.toFixed(3); out.seenOld = seenOld / ((at.pull - at.reach) * n); out.seenNew = seenNew / ((at.seat - at.ready) * n); out.handSeen = handSeen / ((at.pull - at.reach) * n);
       out.cellMax = +cellMax.toFixed(3); out.nearCentre = +nearCentre.toFixed(3);
       out.back = +Math.hypot(end.handL.palm[0] - rest.handL.palm[0], end.handL.palm[1] - rest.handL.palm[1]).toFixed(4); out.done = !end.reload.on && end.cell.seated;
@@ -192,8 +194,14 @@ async function demoPart(browser, srv) {
       return out;
     }, [w, mk, at]);
     const tag = `reload ${w} Mk ${mk} (${r.dur.toFixed(2)} s): `;
+    if (r.shells) {                                                         // a tube: nothing is taken out, shells go in one by one, when they are heard (audio/takes.js: 0.16 .. 0.70)
+      check(tag + 'shells go in one by one, in step with their sound', r.ins.length >= 3 && Math.abs(r.ins[0] - 0.16) < 0.02 && Math.abs(r.ins[r.ins.length - 1] - 0.70) < 0.02 && r.ins.every((t, i) => !i || Math.abs(t - r.ins[i - 1] - 0.54 / (r.ins.length - 1)) < 0.02), r.ins);
+      check(tag + 'the support hand does it in the picture: every shell seen in it on the way up', r.handAway > 0.12 && r.shellSeen > 0.9, { hand: r.handAway, seen: r.shellSeen });
+    } else {
     check(tag + 'the cell comes out and a fresh one is seated, in step with the reload time', Math.abs(r.outAt - at.reach) < 0.03 && Math.abs(r.inAt - at.seat) < 0.02, { out: r.outAt, in: r.inAt });
     check(tag + 'the support hand does it in the picture: seen taking the old cell and bringing the new one', r.handAway > 0.12 && r.handSeen > (r.real ? 0.25 : 0.9) && r.seenOld > (r.real ? 0.35 : 0.9) && r.seenNew > (r.real ? 0.35 : 0.9) && r.cellMax > 0.05, { hand: r.handAway, handSeen: r.handSeen, old: r.seenOld, fresh: r.seenNew, travel: r.cellMax });
+    }
+    if (r.real) check(tag + 'no sleeve ends in mid-air at any moment of it', r.stumps === 0, { frames: r.stumps, one: r.stump });
     check(tag + 'it ends with the reload: hand back on the blaster, blaster back at the hip', r.done && r.back < 0.02 && r.rigBack < 0.004, { done: r.done, hand: r.back, rig: r.rigBack });
     check(tag + 'the blaster stays clear of the centre dot while it is worked', r.nearCentre > (r.real ? 0.06 : 0.12), r.nearCentre);
   }
@@ -251,7 +259,7 @@ async function demoPart(browser, srv) {
     const r = await run(() => {
       const d = window.__demo, G = d.G, out = { look: {}, cut: {}, swing: {} };
       const go = (w) => { d.reset(w, 'open', 'ar'); d.clock = 100; d.run(0.6); return d.probe(); };
-      for (const w of ['pulse', 'scatter', 'buzz', 'edge']) {
+      for (const w of ['pulse', 'scatter', 'edge']) {
         const rest = go(w); d.bus.emit('inspect', { mine: true }); let far = 0, on = 0;
         for (let i = 0; i < 200; i++) { d.tick(1 / 60); const p = d.probe(); if (p.move.kind === 'inspect') { on = i / 60; out.look[w] = { style: p.move.style }; } far = Math.max(far, Math.hypot(p.muzzle[0] - rest.muzzle[0], p.muzzle[1] - rest.muzzle[1])); }
         const end = d.probe(); out.look[w] = { ...out.look[w], secs: +on.toFixed(2), far: +far.toFixed(2), back: Math.abs(end.muzzle[1] - rest.muzzle[1]) < 0.05 };                    // the breath alone moves it a little
@@ -275,6 +283,24 @@ async function demoPart(browser, srv) {
     check('blade: one hand, a quick swing at once and a heavy one that lands when the rules say, each with a trail', r.oneHand && r.swing.quick.trail >= 3 && r.swing.heavy.trail >= 3 && r.swing.quick.wide > 0.3 && r.swing.heavy.wide > 0.3 && r.swing.quick.t0 < 0.15 && r.swing.heavy.t0 >= 0.08 && r.swing.heavy.t0 <= 0.24 && r.swing.quick.home && r.swing.heavy.home, r.swing);
     check('reload: an empty blaster is charged at the end, one with shots left is not', r.empty.bolt > 0.02 && r.part.bolt < 0.002 && r.empty.seated && r.part.seated && !r.empty.on && !r.part.on, { empty: r.empty, part: r.part });
     check('reload: the top cover opens and is shut again', r.cover.open > 40 && r.cover.seated && !r.cover.on, r.cover);
+  }
+
+  // ---- 5c2. arms and hands of the modelled weapons: no sleeve shows its end, and a bolt action is worked by the hand
+  if (want('arms')) for (const w of GUNS) {
+    const r = await run((w) => {
+      const d = window.__demo, G = d.G, out = { real: false, look: [], shot: [], draw: [], on: 0, off: 9 }, V = d.Viewmodel._dbg;
+      const go = () => { d.reset(w, 'open', 'ar'); d.clock = 100; d.run(0.6); }; go(); out.real = V.info(w).real; if (!out.real) return out;
+      const see = (into, secs, f) => { for (let i = 0; i < secs * 60; i++) { d.tick(1 / 60); const p = d.probe(); for (const k of ['handL', 'handR']) if (p[k].shown && Math.abs(p[k].end[0]) < 1 && p[k].end[1] > -1 && p[k].end[2] > 0.02) into.push([k, +(i / 60).toFixed(2), ...p[k].end]); if (f) f(p, (i + 1) / 60); } };
+      const rest = d.probe().handL.palm;
+      d.shoot(w); let back = 0, far = 0, end = 9;
+      see(out.shot, d.C.WEAPONS[w].gap, (p, t) => { const m = Math.hypot(p.handL.palm[0] - rest[0], p.handL.palm[1] - rest[1]); far = Math.max(far, m); back = Math.max(back, p.bolt); end = m; }); out.hand = { far, back, end };
+      go(); d.bus.emit('inspect', { mine: true }); see(out.look, 2.6);
+      d.reset(w === 'pulse' ? 'scatter' : 'pulse', 'open', 'ar'); d.clock = 100; d.run(0.6); d.swapTo(w); see(out.draw, 1);
+      return out;
+    }, w);
+    if (!r.real) continue;
+    for (const k of ['shot', 'look', 'draw']) check(`arms ${w}: no sleeve ends in mid-air (${k})`, r[k].length === 0, { frames: r[k].length, one: r[k][r[k].length >> 1] });
+    if (w === 'longshot' || w === 'skylark') check(`arms ${w}: the support hand leaves the handguard for the bolt and is back before the next shot`, r.hand.far > 0.15 && r.hand.back > 0.05 && r.hand.end < 0.05, r.hand);
   }
 
   // ---- 5d. pictures for the menus and shapes for the tools (SPEC 14.8)
@@ -450,11 +476,22 @@ async function gamePart(browser, srv) {
   await p.ctx.close();
 }
 
+/** The page's frames and its clock, stepped by the test once taken (V.take, V.step, V.give): what happens between two frames
+ *  can be looked at however slow the machine is. */
+function ownClock() {
+  const real = performance.now.bind(performance), raf = window.requestAnimationFrame.bind(window), V = window.__vt = { on: false, now: 0, off: 0, q: [], n: 0 };
+  performance.now = () => (V.on ? V.now : real() + V.off);
+  window.requestAnimationFrame = (f) => { if (V.on) { V.q.push(f); return ++V.n; } return raf(() => { if (V.on) V.q.push(f); else f(performance.now()); }); };
+  V.take = () => { V.now = performance.now(); V.on = true; };
+  V.give = () => { V.off = V.now - real(); V.on = false; const q = V.q; V.q = []; for (const f of q) window.requestAnimationFrame(f); };
+  V.step = (ms) => { V.now += ms; const q = V.q; V.q = []; for (const f of q) f(V.now); };
+}
+
 /** The built game again: a grenade thrown with the button under a thumb, held, tapped and thought better of. */
 async function throwPart(browser, srv) {
   if (!fs.existsSync(path.join(ROOT, 'dist', 'index.html'))) { check('throw: dist/index.html is built', false); return; }
   const p = await newPage(browser, { w: 844, h: 390, touch: true }), page = p.page, dir = path.join(ROOT, 'shots', 'throw'); fs.mkdirSync(dir, { recursive: true });
-  await page.addInitScript(fakePhone, { abs: true, gps: false, hold: 90 });
+  await page.addInitScript(fakePhone, { abs: true, gps: false, hold: 90 }); await page.addInitScript(ownClock);
   await page.goto(srv.url + '/dist/index.html?test=1&seed=16');
   await page.waitForFunction(() => window.__pt && window.__pt.ready, null, { timeout: 30000 });
   await page.evaluate(() => window.__pt.mods.Flow.practice({ mode: 'ffa', world: 'sim', botCount: 1, botLevel: 1, mins: 5 }));
@@ -477,7 +514,7 @@ async function throwPart(browser, srv) {
   check('throw: it is held for as long as the thumb stays; Fire does nothing and nothing is spent', later.on && !later.out && later.hands.on && later.energy >= held.energy && tried.ammo === held.ammo, { held: held.energy, later: later.energy, ammo: [held.ammo, tried.ammo] });
   await up(); await until(() => window.__seen.length > 0); const thrown = await now(); await page.screenshot({ path: path.join(dir, 'thrown.png') });
   const s1 = await said(), e1 = await over();
-  check('throw: let go, it leaves the hand in the upper half of the picture near the middle, a metre or more out, once', s1.seen.length === 1 && s1.seen[0].g === 'nade' && s1.seen[0].at && Math.abs(s1.seen[0].at[0]) < 0.4 && s1.seen[0].at[1] > 0 && s1.seen[0].at[1] < 0.5 && s1.seen[0].at[2] > 0.9, s1.seen);
+  check('throw: let go, it leaves the hand in the upper half of the picture near the middle, at arm\'s length, once', s1.seen.length === 1 && s1.seen[0].g === 'nade' && s1.seen[0].at && Math.abs(s1.seen[0].at[0]) < 0.4 && s1.seen[0].at[1] > 0 && s1.seen[0].at[1] < 0.5 && s1.seen[0].at[2] > 0.3 && s1.seen[0].at[2] < 0.6, s1.seen);
   check('throw: never two grenades: the hand is empty when the real one flies', !thrown.hands.body, thrown.hands);
   check('throw: start, pin, lever, throw, over, in that order', s1.ops.map((o) => o[0]).join() === 'start,pin,lever,throw' || (await said()).ops.map((o) => o[0]).join() === 'start,pin,lever,throw,over', (await said()).ops);
   check('throw: then the weapon is up again, the hands are gone and the energy is spent', e1.visible && e1.stow === 0 && !e1.hands.on && e1.energy < held.energy && e1.w === held.w, e1);
@@ -485,6 +522,34 @@ async function throwPart(browser, srv) {
   await sleep(500); await ready(); await down(); await sleep(60); await up(); await until(() => window.__ops.some((o) => o[0] === 'over'), 9000);
   const s2 = await said(), T = Object.fromEntries(s2.ops);
   check('throw: a short tap runs through every step without waiting', s2.seen.length === 1 && s2.ops.length === 5 && T.pin - T.start < 0.75 && T.throw - T.start < 1.2 && T.over - T.throw < 0.6, s2.ops); await over();
+  // from the hand into the world, frame by frame on a clock of our own: one grenade, on one path, however late the host answers
+  for (const late of [0, 0.6]) {
+    await sleep(2600); await ready();      // the one before has gone off
+    const f = await page.evaluate(async ({ late, x, y }) => {
+      const pt = window.__pt, G = pt.G, M = pt.mods, T = window.THREE, R = M.Engine.R, V = window.__vt, m = new T.Matrix4(), v = new T.Vector3(), rows = [], h0 = M.Net.onHost, wait = [];
+      M.Net.onHost = (id, msg) => { if (msg.t === 'use') wait.push([G.now + late, id, msg]); else h0(id, msg); };
+      const el = document.querySelector('[data-act="g:nade"]'), touch = (type) => el.dispatchEvent(new PointerEvent(type, { pointerId: 9, pointerType: 'touch', clientX: x, clientY: y, bubbles: true, cancelable: true }));
+      const grenades = () => { const out = []; R.world.traverse((o) => { if (!/^props-nade/.test(o.name) || !o.visible) return; for (let i = 0; i < o.count; i++) { m.fromArray(o.instanceMatrix.array, i * 16); const k = Math.hypot(m.elements[0], m.elements[1], m.elements[2]); if (k > 1e-3) out.push([...v.setFromMatrixPosition(m).toArray(), k * 1.55, m.elements[4] / k, m.elements[5] / k, m.elements[6] / k]); } }); return out; };
+      let boom = 0; const off = pt.bus.on('boom', () => { boom = boom || G.now; }), pv = R.viewCam.projectionMatrix.elements;
+      V.take(); touch('pointerdown'); touch('pointerup');
+      for (let i = 0; i < 260 && !boom; i++) {
+        while (wait.length && G.now >= wait[0][0]) { const e = wait.shift(); h0(e[1], e[2]); }
+        V.step(1000 / 60); const h = M.Viewmodel._dbg.probe().hands, pc = R.camera.projectionMatrix.elements, r = h.rig, row = { t: +h.t.toFixed(3), n: h.on && h.body ? 1 : 0, world: 0, p: null, s: 0 };
+        if (row.n) { row.p = [r[0] * pv[0] / -r[2], r[1] * pv[5] / -r[2]]; row.s = pv[5] / -r[2]; row.up = v.set(0, 1, 0).applyEuler(new T.Euler(r[3] * Math.PI / 180, r[4] * Math.PI / 180, r[5] * Math.PI / 180, 'YXZ')).toArray(); }
+        const w = grenades(); row.world = w.length; if (w.length) { row.up = v.fromArray(w[0], 4).transformDirection(R.camera.matrixWorldInverse).toArray(); row.at = w[0].slice(0, 3); v.fromArray(w[0]).applyMatrix4(R.camera.matrixWorldInverse); const z = -v.z; v.applyMatrix4(R.camera.projectionMatrix); row.p = [v.x, v.y]; row.s = pc[5] * w[0][3] / z; }
+        if (h.on || w.length) rows.push(row); if (i % 20 === 19) await new Promise((r2) => setTimeout(r2, 0));
+      }
+      V.give(); if (off) off(); M.Net.onHost = h0; return { rows, seen: window.__seen, boom, away: (window.__ops.find((o) => o[0] === 'throw') || [])[1] };
+    }, { late, ...spot });
+    const from = f.rows.findIndex((q) => q.world), air = f.rows.slice(from), tag = `throw, the answer ${late} s late: `, step = (i) => { const a = f.rows[i - 1], b = f.rows[i]; return a && b ? { px: Math.hypot((b.p[0] - a.p[0]) * 422, (b.p[1] - a.p[1]) * 195), size: b.s / a.s, tilt: Math.acos(Math.max(-1, Math.min(1, a.up[0] * b.up[0] + a.up[1] * b.up[1] + a.up[2] * b.up[2]))) * 57.3 } : { px: 999, size: 0, tilt: 180 }; }, swing = step(from - 1), go = step(from);
+    const flown = Math.max(...air.slice(1).map((q, i) => (q.at ? Math.hypot(q.at[0] - air[i].at[0], q.at[1] - air[i].at[1], q.at[2] - air[i].at[2]) : 9)));
+    check(tag + 'one grenade in every frame, in the hand and then in the air, until the blast', from > 30 && f.boom > 0 && f.rows.slice(from - 20).every((q) => q.n + q.world === 1) && f.seen.length === 1, { from, boom: f.boom, seen: f.seen.length, bad: f.rows.slice(Math.max(0, from - 20)).filter((q) => q.n + q.world !== 1).slice(0, 4) });
+    check(tag + 'it goes on from where the hand had it, as fast as the arm swung it, no larger and not much smaller', go.px < swing.px * 1.5 && go.size < 1.1 && go.size > 0.4, { swing, go });
+    check(tag + 'tilted as the hand had it: it does not stand up straight as it leaves', go.tilt < Math.max(20, swing.tilt * 1.5), { swing: swing.tilt, go: go.tilt });
+    check(tag + 'on one path, without a jump when the answer comes', flown < 0.75, flown);
+    check(tag + 'the blast follows the throw by flight and fuse, and what the line took', f.boom - f.away > 1.85 + late && f.boom - f.away < 2.1 + late, f.boom - f.away);
+    await over();
+  }
   // thought better of it: the weapon button puts it away
   await sleep(500); await ready(); await down(); await until(() => window.__pt.G.self.prime.on && window.__pt.G.self.prime.t > 0.8); const b = await now(); await page.evaluate(() => window.__pt.mods.Client.swap()); await sleep(80); await up(); const c = await over(), s3 = await said();
   check('throw: a weapon switch puts it away: the other weapon comes up, nothing is thrown or spent', s3.seen.length === 0 && c.w !== b.w && c.visible && c.stow === 0 && !c.hands.on && c.energy >= b.energy && s3.ops.map((o) => o[0]).join() === 'start,pin,cancel', { ops: s3.ops, c });

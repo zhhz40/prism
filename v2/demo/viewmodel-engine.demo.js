@@ -116,6 +116,19 @@ const POSES = {
     bus.emit('reload', { by: 'host', w, dur, mine: true });
     run(dur * +(f || query.get('f') || 0.52));
   },
+  // Film steps with the time in seconds as the last part (vm-try.cjs --film-at 0.02,0.05,...).
+  /** One pull of the trigger, `t` seconds ago. */
+  single(w, t) { reset(w, query.get('spot') || 'open', query.get('world')); shoot(w); run(+(t || 0.05)); },
+  /** Held fire at the weapon's own pace: six shots, `t` seconds after the first. */
+  burst(w, t) { reset(w, query.get('spot') || 'open', query.get('world')); const gap = C.WEAPONS[w].gap; let n = 0; run(+(t || 0.3), (x) => { if (n < 6 && x >= n * gap - 1e-6) { n++; shoot(w); } }); },
+  /** The last cartridge: the weapon is empty after it. */
+  last(w, t) { reset(w, query.get('spot') || 'open', query.get('world')); G.self.ammo[w] = 1; shoot(w); run(+(t || 0.2)); },
+  /** The first time in hand at the start of a match. */
+  first(w, t) { reset(w, query.get('spot'), query.get('world')); G.phase = 'home'; run(0.1); G.phase = 'countdown'; bus.emit('phase', { from: 'home', to: 'countdown' }); run(+(t || 0.4)); },
+  /** Scope up at 0, down again at 0.6 s; the client's own clock (0.2 s up, 0.15 s down). */
+  scope(w, t) { reset(w, query.get('spot'), query.get('world')); const up = query.get('up') ? +query.get('up') : 0.2; run(+(t || 0.1), (x) => { G.self.ads = x < 0.6 ? Math.min(1, (x + 1 / 60) / up) : Math.max(0, 1 - (x - 0.6 + 1 / 60) / (up * 0.75)); }); G.self.ads = 0; },
+  /** Walking fast (pace in m/s as ?pace=), `t` seconds of it. */
+  walk(w, t) { reset(w, query.get('spot') || 'open', query.get('world')); const v = +(query.get('pace') || 5), a = G.self.yaw * Math.PI / 180; run(+(t || 1), () => { G.self.speed = v; G.self.vx = Math.sin(a) * v; G.self.vz = -Math.cos(a) * v; }); },
   /** The frame of the shot itself. */
   shot(w) { reset(w, query.get('spot') || 'open', query.get('world')); shoot(w); tick(1 / 60); },
   /** The top of the kick. */
@@ -132,6 +145,8 @@ const POSES = {
     if (kind === 'back') { run(W.gap); bus.emit('swing', { by: 'host', heavy, hit: null, mine: true }); }
     run(at, (t) => { if (heavy && !hit && t >= W.heavy.wind) { hit = true; bus.emit('swing', { by: 'host', heavy, hit: null, mine: true }); } }); G.input.ads = false;
   },
+  /** The same with the time in seconds. */
+  swingt(kind, t) { POSES.swing(kind, t / (kind === 'heavy' ? 0.8 : 0.42)); },
   /** A grenade thrown by hand (core/throwing.js), as the client runs it: throw-<nade|flash>[_weapon]-<f>: a short tap, `f` of the
    *  way from the press to the weapon back in hand (1.6 s). prime-...: the first 0.7 s of it. hold-<gear>: held for 2 s. */
   throw(what, f) { toss(what, 1.6 * +(f || 0.5), 0); },
@@ -172,6 +187,12 @@ window.__step = (name) => {
   const [pose, w, x, y] = name.split('-');
   (POSES[pose] || POSES.hip)(w || 'pulse', x, y);
   draw();
+};
+/** Tick until the packed models of `list` are in hand (they stay: a film goes back and forth between them). True when all are. */
+window.__packs = async (list) => {
+  const ids = [...new Set(list)].filter((w) => C.WEAPONS[w]); Viewmodel._dbg.keep.push(...ids); let ok = true;
+  for (const w of ids) { reset(w); let n = 0; while (!Viewmodel._dbg.info(w).real && n++ < 1200) { tick(1 / 60); await new Promise((r) => setTimeout(r, 30)); } ok = ok && Viewmodel._dbg.info(w).real; }
+  return ok;
 };
 window.__info = () => {
   const out = { size: [View.w, View.h], errors, quality: R ? R.quality : null, warm };

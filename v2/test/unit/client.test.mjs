@@ -1122,7 +1122,8 @@ test('gadgets: energy, aim kind, range clamp, cooldown, optimistic energy', () =
   assert.deepEqual(out('use'), [{ t: 'use', g: 'shield', x: 0, z: 0, yaw: 77.8, pitch: -3.3 }]); assert.equal(s.energy, 1, 'spent at once');
   assert.equal(Client.useGadget('shield'), false, 'not twice in the same breath'); assert.equal(s.energy, 1);
   host.snap([P('me', { x: 0, z: 0, energy: 3 })]); assert.equal(s.energy, 1, 'a snapshot from before the spend does not give it back');
-  step(0.6); host.snap([P('me', { x: 0, z: 0, energy: 1 })]); host.snap([P('me', { x: 0, z: 0, energy: 2 })]); assert.equal(s.energy, 2, 'later the host is believed');
+  step(0.6); host.snap([P('me', { x: 0, z: 0, energy: 3 })]); assert.equal(s.energy, 1, 'nor half a second later on a slow line');
+  host.ev({ k: 'gadget', by: 'me', g: 'shield', dur: 6 }); step(0.3); host.snap([P('me', { x: 0, z: 0, energy: 1 })]); host.snap([P('me', { x: 0, z: 0, energy: 2 })]); assert.equal(s.energy, 2, 'once it has answered the host is believed');
 });
 
 test('simple screen: a grenade asked for with none ready tells the HUD, with no note about energy (SPEC 13.14)', () => {
@@ -1145,7 +1146,8 @@ test('gadgets: spots follow the aim and stop at the gadget range', () => {
   assert.equal(s.energy, 10 - 3 - 3);
   step(0.5); s.pitch = -Math.atan2(EYE, 40) / U.DEG; G.input.gadget = 'turret'; step(1 / 60);
   assert.equal(out('use').length, 2, 'a turret costs 5 and I have 4'); assert.equal(got('toast').pop().text, 'Turret needs 5 energy.');
-  host.snap([P('me', { x: -20, z: 21.3, energy: 9 })]); step(0.5); G.input.gadget = 'turret'; step(1 / 60);
+  for (const g of ['nade', 'flash']) host.ev({ k: 'gadget', by: 'me', g, from: [-20, 1.4, 21.3], to: [-8, 0, 21.3], dur: 0.8 });
+  step(0.3); host.snap([P('me', { x: -20, z: 21.3, energy: 9 })]); step(0.2); G.input.gadget = 'turret'; step(1 / 60);
   u = out('use').pop(); assert.equal(u.g, 'turret'); near(u.x, -20 + GADGETS.turret.range, 0.011, 'driven from G.input.gadget');
   assert.equal(s.energy, 4);
   // the sky is not a spot: throw straight ahead to full range
@@ -1276,12 +1278,15 @@ test('another weapon asked for with the button held: the grenade is put away and
   assert.equal(s.prime.on, false); assert.equal(s.weapon, s.slots[1]); assert.equal(out('swap').length, 1, 'no second swap'); near(s.drawUntil, T + s.drawDur, 0.02); step(2); assert.equal(out('use').length, 0);
 });
 
-test('another weapon asked for once the button is up: the throw goes through and that weapon comes up after it', () => {
+test('another weapon asked for after a short tap: put away until the arm sets off; from then on the throw goes through first', () => {
   play({ energy: 5 });
-  const s = G.self, first = s.weapon;
-  press(); G.input.swap = true; step(1 / 60);
+  let s = G.self, first = s.weapon;
+  press(); step(0.2); G.input.swap = true; step(1 / 60); G.input.swap = false;                       // the ring is still on
+  assert.equal(s.prime.on, false); assert.equal(s.weapon, s.slots[1]); assert.equal(ops().pop(), 'cancel'); step(2); assert.equal(out('use').length, 0); assert.equal(s.energy, 5);
+  play({ energy: 5 }); s = G.self; first = s.weapon;
+  press(); step(S_READY + 0.05); G.input.swap = true; step(1 / 60); G.input.swap = false;
   assert.equal(s.weapon, first); assert.equal(s.prime.on, true);
-  step(S_AWAY + 0.05); assert.equal(out('use').length, 1); assert.equal(s.weapon, s.slots[1]); assert.equal(s.prime.on, false);
+  step(THROW.away); assert.equal(out('use').length, 1); assert.equal(s.weapon, s.slots[1]); assert.equal(s.prime.on, false);
   // and with the grenade already gone the empty hand makes way at once
   play({ energy: 5 }); press(); step(S_AWAY + 0.05); assert.equal(G.self.prime.out, true);
   G.input.slot = 2; step(1 / 60); G.input.slot = null; assert.equal(G.self.weapon, G.self.blade); assert.equal(G.self.prime.on, false);
@@ -1312,16 +1317,44 @@ test('a flash goes by the same hands; gear that is placed or called is there at 
   press('shield'); assert.equal(out('use').length, 2); assert.equal(G.self.prime.on, false);
 });
 
-test('the grenade in the world starts at the hand it left, when somebody draws that hand; everyone else\'s as the host says', () => {
+test('my own grenade is in the air the moment it leaves the hand, and the host\'s word for it starts no second one', () => {
   const ev = (by) => ({ k: 'gadget', by, g: 'nade', from: [-20, 1.4, 21.3], to: [-8, 0, 21.3], dur: 0.8 });
-  play({ energy: 10, others: [P('b1', { bot: 1, x: 10, z: 0 })] });
-  press(); step(S_AWAY + 0.05); host.ev(ev('me')); assert.deepEqual(got('gadget')[0].from, [-20, 1.4, 21.3], 'nobody draws it: as the host says');
-  ctx.mods.Viewmodel = { thrownFrom: (o) => { o[0] = -19.5; o[1] = 1.9; o[2] = 21.0; return true; } };
+  play({ role: 'guest', energy: 10, others: [P('b1', { bot: 1, x: 10, z: 0 })] });
+  press(); step(S_AWAY + 0.01); let u = out('use')[0], g = got('gadget');
+  assert.equal(g.length, 1, 'nobody was asked first'); assert.equal(g[0].mine, true); assert.equal(g[0].by, 'me'); assert.equal(g[0].g, 'nade'); assert.equal(g[0].dur, GADGETS.nade.flight);
+  assert.deepEqual(g[0].to, [u.x, 0, u.z], 'where I aimed, as it was sent'); near(g[0].from[1], EYE - 0.2, 0.01, 'nobody draws the hand: from the thrower'); near(g[0].from[0], G.self.x, 1e-6);
+  assert.deepEqual(got('say').map((e) => e.line).filter((l) => l === 'nade_out').length, 1);
+  step(0.6); host.ev(ev('me')); assert.equal(got('gadget').length, 1, 'late or not, it is the same grenade'); assert.equal(got('say').filter((e) => e.line === 'nade_out').length, 1);
+  host.ev(ev('me')); assert.equal(got('gadget').length, 2, 'one I did not see leave my hand is drawn as the host says'); assert.deepEqual(got('gadget')[1].from, [-20, 1.4, 21.3]);
+  // the hand is drawn: it starts there
+  let asked = 0; ctx.mods.Viewmodel = { thrownFrom: (o, turn) => { asked++; o[0] = -19.5; o[1] = 1.9; o[2] = 21.0; turn[0] = 0.6; turn[3] = 0.8; return true; } };
   try {
     step(2); log.length = 0; press(); step(S_AWAY + 0.05); host.ev(ev('b1'), ev('me'));
-    assert.deepEqual(got('gadget').map((e) => e.from), [[-20, 1.4, 21.3], [-19.5, 1.9, 21.0]]); assert.deepEqual(got('gadget')[1].to, [-8, 0, 21.3]);
-    step(2); log.length = 0; Client.useGadget('nade'); host.ev(ev('me')); assert.deepEqual(got('gadget')[0].from, [-20, 1.4, 21.3], 'one that no hand threw');
+    assert.deepEqual(got('gadget').map((e) => e.from), [[-19.5, 1.9, 21.0], [-20, 1.4, 21.3]]); assert.equal(asked, 1, 'asked once, as it leaves');
+    assert.deepEqual(got('gadget').map((e) => e.turn), [[0.6, 0, 0, 0.8], undefined], 'tilted as the hand had it');
+    step(2); log.length = 0; Client.useGadget('nade'); assert.equal(got('gadget').length, 0); host.ev(ev('me')); assert.deepEqual(got('gadget')[0].from, [-20, 1.4, 21.3], 'one that no hand threw'); assert.equal(asked, 1);
   } finally { delete ctx.mods.Viewmodel; }
+});
+
+test('a slow line: what a throw cost stays spent until the host has answered, so no hand throws a grenade there is not', () => {
+  const ev = { k: 'gadget', by: 'me', g: 'nade', from: [-20, 1.4, 21.3], to: [-8, 0, 21.3], dur: 0.8 }, old = () => host.snap([P('me', { x: -20, z: 21.3, energy: 3 })]);
+  play({ role: 'guest', energy: 3 });
+  const s = G.self;
+  press(); step(S_AWAY + 0.02); assert.equal(s.energy, 0);
+  step(1.6, 1 / 60, old); assert.equal(s.energy, 0, 'the host has not heard of it yet');
+  press(); step(S_OVER); assert.equal(out('use').length, 1); assert.equal(ops().filter((o) => o === 'start').length, 1, 'no second one is taken up'); assert.deepEqual(got('need').pop(), { g: 'nade' });
+  host.ev(ev); step(0.4); host.snap([P('me', { x: -20, z: 21.3, energy: 1 })]); assert.equal(s.energy, 1, 'answered: the host counts again');
+  // refused, or lost: it comes back by itself
+  s.energy = 3; press(); step(S_AWAY + 0.02); assert.equal(out('use').length, 2); step(3.2); old(); assert.equal(s.energy, 3);
+});
+
+test('the energy is gone by the time the button is let go: the grenade is put away, nothing leaves the hand', () => {
+  play({ energy: 3 });
+  const s = G.self;
+  G.input.gadget = 'nade'; G.input.gadgetHold = 'nade'; step(1); s.energy = 1; G.input.gadgetHold = null; step(1);
+  assert.deepEqual(ops(), ['start', 'pin', 'cancel']); assert.equal(out('use').length, 0); assert.equal(got('gadget').length, 0); assert.equal(s.prime.on, false); assert.equal(s.energy, 1);
+  play({ energy: 3 }); press(); step(S_AWAY - 0.05); G.self.energy = 1; step(0.1);              // in the last moment
+  assert.equal(ops().pop(), 'cancel'); assert.equal(ops().includes('throw'), false); assert.equal(got('gadget').length, 0);
 });
 
 // ------------------------------------------------------------------------------------------------ host events -> bus

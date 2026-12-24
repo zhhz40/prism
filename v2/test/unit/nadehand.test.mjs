@@ -108,15 +108,24 @@ test('drawn: the ring stays where the finger has it, before and after it is off'
 });
 
 test('drawn: the lever flies, the grenade goes, the real one starts where the hand let go, mirrored for the left-handed', () => {
-  dropHands(); const p = beginPrime(newPrime(), 'nade', 0), g = play(p, THROW.ready + THROW.away + 0.02, 0);
-  assert.equal(g.parts.body.visible, true); assert.ok(g.parts.lever.matrix.elements[13] !== 0);
+  dropHands(); const p = beginPrime(newPrime(), 'nade', 0), g = play(p, THROW.ready + THROW.away - 0.005, 0);
+  assert.equal(g.parts.body.visible, true, 'in the hand to the last'); play(p, THROW.ready + THROW.away + 0.004, 0); assert.equal(g.parts.body.visible, false, 'the real one is in the air: never two of them'); assert.ok(g.parts.lever.matrix.elements[13] !== 0);
   const cam = (f) => { const c = new THREE.PerspectiveCamera(f, 2.16, 0.01, 100); c.updateMatrixWorld(); return c; }, R = { viewCam: cam(50), camera: cam(62) }, out = [0, 0, 0], flip = [0, 0, 0];
   assert.equal(handPoint(R, false, out), true); handPoint(R, true, flip);
   assert.ok(Math.abs(out[0] + flip[0]) < 1e-9 && out[1] === flip[1]);
   const see = (c, v) => v.applyMatrix4(c.matrixWorldInverse).applyMatrix4(c.projectionMatrix), a = see(R.camera, new THREE.Vector3().fromArray(out)), b = stagePoint({ p: at(1 + THROW.away, 1).rig.slice(0, 3), r: [0, 0, 0] }, [0, 0, 0], 2.16);
   assert.ok(Math.abs(a.x - b[0]) < 1e-3 && Math.abs(a.y - b[1]) < 1e-6, 'on the same spot of the screen');
+  const inHand = R.viewCam.projectionMatrix.elements[5] / -at(1 + THROW.away, 1).rig[2], outThere = R.camera.projectionMatrix.elements[5] / -new THREE.Vector3().fromArray(out).applyMatrix4(R.camera.matrixWorldInverse).z;
+  assert.ok(Math.abs(outThere / inHand - 1) < 0.02, 'and as large as it was in the hand: ' + outThere / inHand);
+  // and tilted as it was in the hand, whichever way I look
+  const up = (q) => new THREE.Vector3(0, 1, 0).applyQuaternion(new THREE.Quaternion().fromArray(q)), rig = at(1 + THROW.away, 1).rig, d = Math.PI / 180, held = new THREE.Vector3(0, 1, 0).applyEuler(new THREE.Euler(rig[3] * d, rig[4] * d, rig[5] * d, 'YXZ')), turn = [0, 0, 0, 1], mirrored = [0, 0, 0, 1];
+  handPoint(R, false, out, turn); assert.ok(held.y < 0.9, 'it is not upright in a throwing hand'); assert.ok(up(turn).distanceTo(held) < 1e-6);
+  handPoint(R, true, flip, mirrored); const m = up(mirrored); assert.ok(Math.abs(m.x + held.x) < 1e-6 && Math.abs(m.y - held.y) < 1e-6 && Math.abs(m.z - held.z) < 1e-6);
+  R.camera.rotation.y = 1.3; R.camera.updateMatrixWorld(); handPoint(R, false, out, turn); assert.ok(up(turn).distanceTo(held.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), 1.3)) < 1e-6);
   assert.equal(handThrew(), true); assert.equal(handThrew(), false);
-  play(p, THROW.ready + THROW.away + 0.04, 0); assert.equal(g.parts.body.visible, false, 'never two of them');
+  // the hand is swayed by a walk or a turn: it starts from where it was seen
+  dropHands(); beginPrime(p, 'nade', 0); const o2 = [0, 0, 0]; play(p, THROW.ready + THROW.away - 0.005, 0, { ...still, x: 0.02 }); handPoint(R, false, o2);
+  assert.ok(o2[0] > out[0] + 0.005 && Math.abs(o2[1] - out[1]) < 1e-6);
 });
 
 test('a long hitch over the end of the throw: the weapon comes up alone, no hand with a grenade beside it', () => {
@@ -133,6 +142,9 @@ test('drawn: put away in the middle, the hands sink and are gone; the next press
   dropHands(); const p = beginPrime(newPrime(), 'nade', 0); play(p, 0.8, 99); assert.equal(handProbe().on, true);
   endPrime(p); for (let i = 0; i < 10; i++) stepHands(1 / 120, p, still, false, true); assert.equal(handProbe().on, true);
   for (let i = 0; i < 14; i++) stepHands(1 / 120, p, still, false, true); assert.equal(handProbe().on, false);
+  // and with the arm already on its way: it goes down in the hand, it does not just disappear
+  beginPrime(p, 'nade', 20); play(p, THROW.ready + 0.15, 0); endPrime(p); stepHands(1 / 120, p, still, false, true); assert.equal(handProbe().on, true); assert.equal(handProbe().body, true);
+  for (let i = 0; i < 24; i++) stepHands(1 / 120, p, still, false, true); assert.equal(handProbe().on, false);
   beginPrime(p, 'nade', 40); play(p, 0.02, 99); assert.equal(handProbe().on, false); play(p, 0.3, 99); assert.equal(handProbe().on, true); assert.equal(handProbe().ring, false);
 });
 

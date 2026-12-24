@@ -7,6 +7,7 @@ import { clamp, lerp, damp, DEG, angDiff, makeRng } from '../core/util.js';
 import { Kit, KIT_DBG, buildMarks, flashCards, handQuat, PALM, FX_CELLS, MAX_PARTS, sat, smooth, seg, easeOut, easeIn, pulse01 } from './gunkit.js';
 import { VM_TIME, LIGHT, additive, makeTextures, skinUniforms, applySkin, gunLook, fadeLook, lightLook, lookLevels, envLook, bumpLook, disposeLook } from './gunskin.js';
 import { DRAW, SWING, makeMotion, resetMotion, stepMotion, stopMotion, playDraw, playInspect, playSwing, drawAct, boltPull, pumpRack, swingOf, keyPose, CH } from './gunmotion.js';
+import { reloadBody, shellSeats, shellCell, shellTrack, boltTrack, boltBody, PUMP_BODY, CARRY, carryWant, firstDraw, bendArm, PRESS, pressRun, pressWant } from './handmove.js';
 import { BUILDERS, HIP, FEEL } from './guns/index.js';
 import { PACKED, NOW, CARRIED, SHOWN, askPack, packState, packsReady, packAniso, packSide, stepPacks, keepPacks, packsHeld, repaintPacks } from './gunpack.js';
 import { makeCases, caseOf } from './cases.js';
@@ -132,7 +133,9 @@ const A = {
   climb: 0, kz: spring(), kp: spring(), kr: spring(), ky: spring(), jx: spring(), jy: spring(), jr: spring(), kw: 28, kzeta: 0.55,
   shotAt: -9, shotW: '', hue: 0, flash: 0, glare: 0, flashRoll: 0, flashSize: 1, flashLong: 1, star: 0, heat: 0, wispAt: 0, boltT: 9, pumpAt: -1, pumpT: 9, pumpX: 0, boltX: 0, strip: 0, spin: 0, spinTo: 0,
   raise: 0, fresh: true, to: '', stow: 0,        // stow: how far the blaster is put away for a grenade in the hands
-  rl: { on: false, w: '', dur: 1, t: 0, pt: 0, synced: false, w8: 0, g: null, empty: true },
+  rl: { on: false, w: '', dur: 1, t: 0, pt: 0, synced: false, w8: 0, g: null, empty: true, body: null, track: null, seats: null },
+  press: spring(), run: 0,                       // held fire: how far it is leaned into, and shots without a pause
+  carry: 0, fast: 0,                             // how far it is lowered at a fast walk, and how long that walk has lasted
   gd: { on: false, t: 0, dur: 0.5, amp: 1 },
   swing: { on: false, heavy: false, def: null, landed: false, next: 0, last: -9, back: false, held: false, n: 0 },
   // the support hand: where it is, and what is left of the last place when it is sent somewhere else in the middle of a move
@@ -165,6 +168,17 @@ export function recoilTrace(w, shots = 1, dt = 1 / 240) {
   }
   return out;
 }
+/** Held fire, leaned into (handmove.js): a slower spring that goes to where it is wanted and swings past rest once. */
+function stepPress(s, want, dt) { s.x -= want; stepSpring(s, dt, 14.5, 0.54); s.x += want; if (!want && Math.abs(s.x) < 1e-5 && Math.abs(s.v) < 1e-4) s.x = s.v = 0; }
+/** `shots` at the blaster's own pace: how far it is leaned into, how far past rest it comes back, seconds until it is still. */
+export function pressTrace(w, shots, dt = 1 / 240) {
+  const gap = WEAPONS[w].gap, s = spring(), out = { peak: 0, dip: 0, still: 0 }, end = (shots - 1) * gap; let n = 0, run = 0, last = -9;
+  for (let t = 0; t < end + 2; t += dt) {
+    if (n < shots && t >= n * gap - 1e-9) { run = pressRun(run, t - last, gap); last = t; n++; }
+    stepPress(s, pressWant(run, t - last, gap), dt); out.peak = Math.max(out.peak, s.x); out.dip = Math.min(out.dip, s.x); if (Math.abs(s.x) > 0.02) out.still = t - end;
+  }
+  return out;
+}
 /** The straight-back and climb part of one shot (a: how much of it is left when scoped). */
 function kickRecoil(kz, kp, f, a) { kick(kz, f.back * a, f.w, f.z); kick(kp, f.rise * a, f.w, f.z); }
 
@@ -172,7 +186,7 @@ function kickRecoil(kz, kp, f, a) { kick(kz, f.back * a, f.w, f.z); kick(kp, f.r
 function buildWeapon(w, lite, real) { const g = weaponSteps(w, lite, real); for (;;) { const r = g.next(); if (r.done) return r.value; } }
 function* weaponSteps(w, lite, real) {
   const t0 = performance.now(), W = WEAPONS[w], k = new Kit(WEAPON_IDS.indexOf(w) * 101 + 7, lite), def = real ? realDef(w) : (BUILDERS[w] || BUILDERS.pulse)(k), h = def.hands || (def.hands = {}), sizes = real ? realBounds(w) : null;
-  const st = def.style = stylesOf(W, def), has = (g) => !!(real ? sizes[g] : k.out[g]), skip = h.hold ? null : ['handL', 'handLopen'];
+  const st = def.style = stylesOf(W, real && !W.melee && def.inspectStyle === 'spin' ? { ...def, inspectStyle: 'roll' } : def), has = (g) => !!(real ? sizes[g] : k.out[g]), skip = h.hold ? null : ['handL', 'handLopen'];
   def.hip = def.hip || HIP[w] || HIP.pulse; def.feel = def.feel || FEEL[w] || FEEL.pulse; def.muzzle = def.muzzle || [0, 0, -0.3]; def.sight = def.sight || [0, 0.05, 0]; def.relief = def.relief || 0.2;
   if (real) k.flash = def.flash; else buildMarks(k, def.mark);
   flashCards(k, st.muzzle);
@@ -192,9 +206,11 @@ function* weaponSteps(w, lite, real) {
     const lid = def.moving.find((m) => m.when === 'reload' && m.group === 'cover');
     def.rl = lid ? RL_COVER : RL;
     if (lid) { const a = gmin.cover, b = gmax.cover; def.lid = { part: 'cover', p: new THREE.Vector3((a[0] + b[0]) / 2, b[1], Math.abs(a[2] - lid.at.z) > Math.abs(b[2] - lid.at.z) ? a[2] * 0.8 + b[2] * 0.2 : b[2] * 0.8 + a[2] * 0.2) }; }
+    const light = d.charge === 'slide'; def.bodies = { full: reloadBody(def.rl, d.charge, d.pose.r[2], null, light), part: reloadBody(def.rl, null, d.pose.r[2], null, light) };
     if (h.hold) { def.tracks = { full: reloadTrack(def.rl, d.charge, d.grab), part: reloadTrack(def.rl, null, d.grab), draw: drawTrack(st.draw, d.charge, !!h.cell) }; }
   }
   if (h.hold && !def.tracks) def.tracks = { full: null, part: null, draw: drawTrack(st.draw, null, false) };
+  if (def.fitPull && def.bolt && def.bolt.auto === 2) { def.cycle = boltTrack(def.bolt); def.cycleBody = boltBody(def.bolt); }      // a bolt action: worked by hand after every shot
   def.swings = W.melee ? { quick: swingOf(def, 'quick'), back: swingOf(def, 'back'), heavy: swingOf(def, 'heavy') } : null;
   def.pivot = def.grip || (h.R ? new THREE.Vector3().fromArray(PALM).applyQuaternion(h.R.q).add(h.R.p).setX(0).toArray() : [0, -0.06, 0.04]);
   const model = k.fuse(skip); if (real) { yield; yield* realSteps(model, w, def, true); }
@@ -216,6 +232,7 @@ function assemble(model, look, bare) {
   }
   if (parts.handR && h.R) { parts.handR.position.copy(h.R.p); parts.handR.quaternion.copy(h.R.q); }
   if (parts.handL) { parts.handL.position.copy(h.hold.p); parts.handL.quaternion.copy(h.hold.q); }
+  for (const [arm, hand, side] of [['armR', 'handR', 'R'], ['armL', 'handL', 'L']]) if (parts[arm] && parts[hand]) { const n = parts[arm]; n.userData.hand = true; n.userData.of = parts[hand]; n.matrixAutoUpdate = false; const f = def.arms && def.arms[side] && def.arms[side].fore; if (f) n.userData.arm = { fore: new THREE.Vector3().fromArray(f).normalize().toArray(), on: false, at: new THREE.Vector3(), elbow: new THREE.Vector3() }; }
   if (parts.flash) { parts.flash.position.set(mz[0], mz[1], mz[2]); parts.flash.visible = false; }
   const aim = aimOf(model.w);
   if (parts.aim) { parts.aim.position.fromArray(def.sight); parts.aim.scale.setScalar(def.relief * aim[1]); look.cell.value.z = (FX_CELLS[aim[0]] - FX_CELLS.aimdot) / 4; }
@@ -230,6 +247,7 @@ function writeParts(gun) {
   for (let i = 0; i < gun.nodes.length; i++) {
     const n = gun.nodes[i], o = i * 12;
     if (!n.visible) { for (let c = 0; c < 12; c++) f[o + c] = 0; continue; }
+    const of = n.userData.of; if (of) { if (!of.visible) { for (let c = 0; c < 12; c++) f[o + c] = 0; continue; } n.matrix.multiplyMatrices(of.matrix, _m[1].makeRotationFromQuaternion(n.quaternion)); } else
     if (n.matrixAutoUpdate) n.updateMatrix();
     const e = gun.turn && !n.userData.hand ? m.multiplyMatrices(gun.turn, n.matrix).elements : n.matrix.elements;
     f[o] = e[0]; f[o + 1] = e[4]; f[o + 2] = e[8]; f[o + 3] = e[12]; f[o + 4] = e[1]; f[o + 5] = e[5]; f[o + 6] = e[9]; f[o + 7] = e[13]; f[o + 8] = e[2]; f[o + 9] = e[6]; f[o + 10] = e[10]; f[o + 11] = e[14];
@@ -318,7 +336,7 @@ function setFade(f) { if (Math.abs(f - S.fade) < 0.002) return; S.fade = f; if (
 function onShot(e) {
   const now = S.G.now || 0;
   if (e.w === A.shotW && now - A.shotAt < 0.03) return;      // pellets of one trigger pull share one kick
-  A.shotAt = now; A.shotW = e.w;
+  if (WEAPONS[e.w]) A.run = pressRun(e.w === A.shotW ? A.run : 0, now - A.shotAt, WEAPONS[e.w].gap); A.shotAt = now; A.shotW = e.w;
   const gun = S.cur; if (!gun || (gun.w !== e.w && BUILDERS[e.w]) || M.kind === 'down') return;
   if (M.kind) stopMotion(M);
   syncBeam();
@@ -345,6 +363,12 @@ const armed = () => { const s = S.G.self; return !!(s && s.prime && s.prime.on);
 function startReload(e) {
   const r = A.rl, s = S.G.self;
   r.on = true; r.w = e.w; r.dur = Math.max(0.5, e.dur || WEAPONS[e.w].reload); r.t = 0; r.pt = 0; r.synced = false; r.empty = !(s && s.ammo && (s.ammo[e.w] | 0) > 0); A.hn++;
+  r.body = r.track = r.seats = null;
+  const d = (S.cur && S.cur.w === e.w ? S.cur : S.guns[e.w] || {}).def;
+  if (d && d.reload && d.reload.shells && d.tracks) {                       // shells go in one by one, as they are heard
+    r.seats = shellSeats(WEAPONS[e.w].mag, r.empty ? 0 : s.ammo[e.w] | 0, r.dur); const last = r.empty ? d.reload.charge : null;
+    r.body = reloadBody(d.rl, last, d.reload.pose.r[2], r.seats); r.track = shellTrack(r.seats, last);
+  }
   A.gd.on = false; A.pumpAt = -1; if (M.kind === 'inspect' || (M.kind === 'up' && M.u > 0.55)) stopMotion(M);
 }
 function startSwap(e) {
@@ -384,9 +408,9 @@ function heldHeavy(now, self) {
   if (held && !was && S.cur.def.swings && !armed() && now >= A.swing.next && self.alive !== false && !(self.drawUntil > now) && M.kind !== 'up' && !S.G.paused) startSwing(true, true);
 }
 function respawn() {
-  A.look = false; A.rl.on = false; A.gd.on = false; A.heat = 0; A.flash = 0; A.glare = 0; A.climb = 0; A.src = ''; A.fresh = true; A.swing.on = false; A.stow = 0; dropHands();
+  A.look = false; A.rl.on = false; A.gd.on = false; A.heat = 0; A.flash = 0; A.glare = 0; A.climb = 0; A.src = ''; A.fresh = true; A.swing.on = false; A.stow = 0; A.work.fill(0); A.carry = A.fast = 0; dropHands();
   resetMotion(M);
-  for (const s of [A.kz, A.kp, A.kr, A.ky, A.jx, A.jy, A.jr, A.lagX, A.lagY]) { s.x = 0; s.v = 0; }
+  A.run = 0; for (const s of [A.press, A.kz, A.kp, A.kr, A.ky, A.jx, A.jy, A.jr, A.lagX, A.lagY]) { s.x = 0; s.v = 0; }
 }
 function listen(bus) {
   bus.on('shot', (e) => {
@@ -424,7 +448,7 @@ function stepTrail(gun, base) {
   const from = s.def.at * 0.55, to = s.def.at + 0.09, e = gun.def.edge, tip = (e && e[1]) || gun.def.muzzle, root = (e && e[0]) || _t.root; let any = 0;
   if (!e) for (let k = 0; k < 3; k++) _t.root[k] = tip[k] * (k === 2 ? 0.74 : 1);
   for (let i = 0; i < TRAIL; i++) {
-    const at = Math.min(M.t, to + 0.02) - TRAIL_T * i / (TRAIL - 1), live = sat((at - from) / 0.04) * (1 - i / (TRAIL - 1)), a = live * live * sat((to + 0.07 - M.t) / 0.07) * (s.heavy ? 0.5 : 0.36) * dim;
+    const at = Math.min(M.t, to + 0.02) - TRAIL_T * i / (TRAIL - 1), live = sat((at - from) / 0.04) * (1 - i / (TRAIL - 1)), a = live * live * sat((to + 0.07 - M.t) / 0.07) * (s.heavy ? (gun.model.real ? 0.24 : 0.5) : 0.36) * dim;
     keyPose(s.def.rows, Math.max(from, at), _t.key); place(_t.pose, base, _t.key);
     for (let v = 0; v < 2; v++) {
       const p = v ? tip : root, o = (i * 2 + v) * 3, b = a * (v ? 1 : 0.12);
@@ -571,7 +595,7 @@ function syncScene(dt, now) {
   if (armed()) { if (M.kind) stopMotion(M); A.rl.on = false; A.gd.on = false; } else if (A.stow > 0 && self.alive !== false) { A.fresh = true; A.stow = 0; }      // it comes up again the way it is drawn
   if (A.fresh || !S.cur || (S.cur.w !== want && M.kind !== 'down')) {     // first in hand: only the coming up is seen
     A.fresh = false; show(want); A.raise = self.alive === false ? 0 : 1; resetMotion(M);
-    playDraw(M, S.cur.def.style.draw, WEAPONS[want].draw || 0.5, true);
+    const own = WEAPONS[want].draw || 0.5; playDraw(M, S.cur.def.style.draw, G.phase === 'countdown' ? firstDraw(own) : own, true);        // at the start of a match there is time to do it properly
   }
   const clocked = left > 0 && dur > 0.05 && left <= dur;
   if (clocked && (M.kind === 'down' || M.kind === 'up') && Math.abs(M.dur - dur) > 1e-3) { M.dur = dur; if (M.down) M.down = Math.min(0.15, dur * 0.3); }
@@ -597,6 +621,9 @@ function stepMove(dt, self) {
   A.bobAmt = damp(A.bobAmt, sp, 7, dt);
   if (A.bobAmt > 0.03) A.bobT += dt * (2.4 + 7.4 * Math.min(1, sp));
   const right = ((self.vx || 0) * Math.cos(yr) + (self.vz || 0) * Math.sin(yr)) / RULES.walk, fwd = ((self.vx || 0) * Math.sin(yr) - (self.vz || 0) * Math.cos(yr)) / RULES.walk;
+  stepPress(A.press, A.run > 1 && !A.rl.on ? pressWant(A.run, (S.G.now || 0) - A.shotAt, WEAPONS[A.shotW].gap) : 0, dt);
+  A.fast = sp > 0 && (self.speed || 0) > 2.1 ? A.fast + dt : 0; const idle = M.kind || A.rl.on || A.gd.on || (self.ads || 0) > 0 || S.cur.def.swings ? 0 : (S.G.now || 0) - A.shotAt, want = carryWant(self.speed || 0, A.fast, idle);
+  A.carry = damp(A.carry, want, want < A.carry ? 16 : 6, dt);
   A.strafe = damp(A.strafe, clamp(right, -1, 1) * m * k, 6, dt); A.fwd = damp(A.fwd, clamp(fwd, -1, 1) * k, 6, dt);
 }
 function stepRecoil(dt, now, gun, self) {
@@ -621,6 +648,9 @@ function stepRecoil(dt, now, gun, self) {
     else if (cross(0.5, a0, a)) { kick(A.jy, 0.005, 26, 0.5); kick(A.jr, 1.2, 22, 0.5); A.strip = 1; }
   }
 }
+/** The stretch in which the reload stance is left: with the hand that comes home, after whatever is worked last. */
+const LATE = [0.87, 1], MID = [0.80, 0.97], SOON = [0.76, 0.94];
+const stanceEnd = (r, R, d) => (R.lid ? LATE : !r.empty ? SOON : d.charge === 'slide' ? MID : LATE);
 /** Reload progress 0..1 (and the smooth weight of the reload stance in A.rl.w8). */
 function stepReload(dt, now, gun, self) {
   const r = A.rl, d = gun.def.reload, R = gun.def.rl;
@@ -633,11 +663,12 @@ function stepReload(dt, now, gun, self) {
     else if (!S.G.paused) r.t = r.synced ? 1 : r.t + dt / r.dur;                    // the rules' clock has run out: done, however slow the frames
     if (r.t >= 1) r.on = false;
   }
-  const target = r.on ? smooth(seg(r.t, 0, 0.10)) * (1 - smooth(seg(r.t, r.empty || R.lid ? 0.87 : 0.76, r.empty || R.lid ? 1 : 0.94))) : 0;
+  const target = r.on ? smooth(seg(r.t, 0, 0.10)) * (1 - smooth(seg(r.t, ...stanceEnd(r, R, d)))) : 0;
   r.w8 = r.on ? target : damp(r.w8, 0, 14, dt);
+  if (r.on) keyPose(r.body || (r.empty ? gun.def.bodies.full : gun.def.bodies.part), r.t, A.work); else { const k = Math.exp(-14 * dt); for (let i = 0; i < 6; i++) A.work[i] *= k; }
   if (!r.on) return -1;
-  if (cross(R.pull, r.pt, r.t)) { kick(A.jy, 0.004, 24, 0.5); r.g.set(0, -1, 0).applyQuaternion(_t.q.copy(S.rig.quaternion).invert()); }
-  if (cross(R.seat, r.pt, r.t)) { kick(A.jy, 0.006, 26, 0.5); kick(A.jr, 1.6, 22, 0.5); A.strip = 1; }
+  if (r.seats) { for (const s of r.seats) if (cross(s, r.pt, r.t)) { kick(A.jr, 0.7, 26, 0.5); A.strip = 1; } } else if (cross(R.pull, r.pt, r.t)) { kick(A.jy, 0.004, 24, 0.5); r.g.set(0, -1, 0).applyQuaternion(_t.q.copy(S.rig.quaternion).invert()); }
+  if (!r.seats && cross(R.seat, r.pt, r.t)) { kick(A.jy, 0.006, 26, 0.5); kick(A.jr, 1.6, 22, 0.5); A.strip = 1; }
   if (R.lid && (cross(R.lidUp, r.pt, r.t) || cross(R.shut, r.pt, r.t))) { kick(A.jy, r.t > 0.5 ? -0.006 : 0.004, 24, 0.5); kick(A.kp, r.t > 0.5 ? -0.9 : 0.6, 20, 0.6); }
   if (!r.empty) return r.t;
   const c0 = seg(r.pt, R.toCharge, R.charge), c1 = seg(r.t, R.toCharge, R.charge);
@@ -693,6 +724,11 @@ function poseRig(gun, self, now, gdT) {
   pz += A.kz.x; py += A.kz.x * 0.12 + A.kp.x * 0.0006 + A.jy.x; px += A.jx.x; rx += A.kp.x + A.climb; rz += A.kr.x + A.jr.x; ry += A.ky.x;
   // the gun sags while the support hand is away throwing
   if (gdT >= 0) { const k = pulse01(gdT, 0, 0.25, 0.6, 1) * A.gd.amp; py -= 0.010 * k; rx -= 2.2 * k; rz -= 3 * k; px += 0.006 * k; }
+  // what the hands' work does to it (handmove.js): a reload, the bolt or the pump after a shot; and a fast walk carries it low
+  const soft2 = A.calm ? 0.4 : 1, y = A.work, z = _t.body; z.fill(0);
+  if (d.cycleBody) keyPose(d.cycleBody, A.boltT, z); else if (d.pump && A.pumpT < 0.5) keyPose(PUMP_BODY, A.pumpT, z);
+  const c = A.carry * free * soft2, k = A.press.x * free * soft2; for (let i = 0; i < 6; i++) z[i] = z[i] * free * soft2 + y[i] * soft2 + CARRY[i] * c + PRESS[i] * k;
+  px += z[0]; py += z[1]; pz += z[2]; rx += z[3]; ry += z[4]; rz += z[5];
   // lowered when down
   const low = 1 - easeOut(A.raise);
   py -= low * 0.27; px += low * 0.05; pz += low * 0.03; rx -= low * 44; rz += low * 16;
@@ -718,6 +754,8 @@ function handFeel(now) {
  *  every blaster; the rest are places on the blaster, wherever its parts are at the moment. */
 function handKey(gun, name, p, q) {
   const h = gun.def.hands, d = gun.def.reload;
+  if (name === 'onBolt') { p.copy(h.charge.p); q.copy(h.charge.q); p.z += A.boltX; return; }
+  if (name === 'near') { handKey(gun, 'away', p, q); p.lerp(h.cell.p, 0.77); q.slerp(h.cell.q, 0.7); return; }
   if (d && h.cell && (name === 'cell' || name === 'cellOut' || name === 'cellNear')) { p.copy(h.cell.p); q.copy(h.cell.q); if (name !== 'cell') p.addScaledVector(gun.def.out, name === 'cellOut' ? d.pull : 0.035); return; }
   if (name === 'away' && h.away) { p.copy(h.away.p); q.copy(h.away.q); return; }
   if (name === 'lid' && gun.def.lid) {
@@ -736,7 +774,7 @@ function handKey(gun, name, p, q) {
   if (k.q) q.slerp(_t.q3.copy(S.rig.quaternion).invert().multiply(k.q), amp);
 }
 /** Where the support hand holds something narrower than the handguard (packed models close the fingers further there). */
-const CELL_KEYS = { cell: 1, cellOut: 1, cellNear: 1, away: 1, lid: 0.5, pre: 0.9, post: 0.9 }, PULL_KEYS = { pre: 1, post: 1 };
+const CELL_KEYS = { near: 1, onBolt: 0.9, cell: 1, cellOut: 1, cellNear: 1, away: 1, lid: 0.5, pre: 0.9, post: 0.9 }, PULL_KEYS = { pre: 1, post: 1, onBolt: 1 };
 /** Evaluate a hand track at t. Writes position and orientation, returns how open the hand is. */
 function track(gun, rows, t, p, q) {
   let i = 0; while (i < rows.length - 2 && t >= rows[i + 1][0]) i++;
@@ -754,8 +792,9 @@ function poseHand(gun, dt, rlT, gdT) {
   const node = gun.parts.handL, T = gun.def.tracks; if (!node) return;
   let open = 0, src = 1; A.onCell = 0; A.onPull = 0;
   if (Viewmodel._dbg.pose) handKey(gun, 'hold', _t.a, _t.q);
-  else if (rlT >= 0 && T.full) { open = track(gun, A.rl.empty ? T.full : T.part, rlT, _t.a, _t.q); src = 2 + 8 * A.hn; }
+  else if (rlT >= 0 && T.full) { open = track(gun, A.rl.track || (A.rl.empty ? T.full : T.part), rlT, _t.a, _t.q); src = 2 + 8 * A.hn; }
   else if (gdT >= 0) { open = Math.max(track(gun, GD_KEYS, gdT, _t.a, _t.q), pulse01(gdT, 0.3, 0.5, 0.7, 0.95) * 0.95); src = 3 + 8 * A.hn; }
+  else if (gun.def.cycle && !M.kind && A.boltT < gun.def.cycle[gun.def.cycle.length - 1][0] && gun.def.hands.charge) { open = track(gun, gun.def.cycle, A.boltT, _t.a, _t.q); src = 6; }
   else if (M.kind === 'up' && T.draw) { open = track(gun, T.draw, M.u, _t.a, _t.q); src = 4; }
   else {
     handKey(gun, 'hold', _t.a, _t.q);
@@ -772,6 +811,26 @@ function poseHand(gun, dt, rlT, gdT) {
   node.position.copy(A.hp); node.quaternion.copy(A.hq); gun.look.open.value = A.hm;
   if (gun.look.cellK) { A.cellK += (A.onCell - A.cellK) * (1 - Math.exp(-30 * dt)); gun.look.cellK.value = A.cellK; A.pullK += (A.onPull - A.pullK) * (1 - Math.exp(-30 * dt)); gun.look.pullK.value = A.pullK; }
   if (gun.look.pull) gun.look.pull.value = A.boltT < 0.09 ? 1 : 1 - smooth(seg(A.boltT, 0.09, 0.20));
+}
+/** The arms: each forearm keeps pointing at an elbow that stays with the body while the hand goes about its work, so no
+ *  sleeve swings across the picture with the weapon. At the hip it is exactly as it was made. */
+const ELBOW = 0.42, GOES_ALONG = 0.32, WRIST = 62, ARMS = ['armR', 'armL'];
+function poseArms(gun) {
+  for (const name of ARMS) {
+    const n = gun.parts[name], a = n && n.userData.arm; if (!a) continue;
+    const hand = n.userData.of, h = gun.def.hands;
+    if (!a.on || a.aspect !== S.R.viewCam.aspect) {                        // where the elbow is: behind the wrist in the hip pose
+      const hip = gun.def.hip, own = name === 'armR' ? h.R : h.hold; a.on = true; a.aspect = S.R.viewCam.aspect;
+      _t.e.set(hip.r[0] * DEG, hip.r[1] * DEG, hip.r[2] * DEG, 'YXZ'); _t.q3.setFromEuler(_t.e);
+      a.at.copy(own.p).applyQuaternion(_t.q3); a.at.x += hip.p[0] * edgeFor(a.aspect); a.at.y += hip.p[1]; a.at.z += hip.p[2];
+      a.elbow.fromArray(a.fore).applyQuaternion(own.q).applyQuaternion(_t.q3).multiplyScalar(ELBOW).add(a.at);
+    }
+    if (Viewmodel._dbg.pose) { n.quaternion.set(0, 0, 0, 1); continue; }
+    _t.a.copy(hand.position).applyMatrix4(S.rig.matrix);                                      // the wrist, seen from the eye
+    _t.b.copy(_t.a).sub(a.at).multiplyScalar(GOES_ALONG).add(a.elbow).sub(_t.a).normalize();   // from it to the elbow
+    _t.b.applyQuaternion(_t.q3.copy(S.rig.quaternion).multiply(hand.quaternion).invert());
+    bendArm(a.fore, _t.b.toArray(_t.want), WRIST, _t.bend); n.quaternion.fromArray(_t.bend);
+  }
 }
 function poseParts(gun, self, rlT) {
   const d = gun.def, R = d.rl, ch = d.reload && d.reload.charge, c = rlT >= 0 && A.rl.empty ? seg(rlT, R.toCharge, R.charge) : -1, P = gun.parts, act = A.act;
@@ -804,7 +863,7 @@ function poseParts(gun, self, rlT) {
 /** Energy cell: seated, in the hand, or falling away. Runs after the hand is posed so it never trails it. */
 function poseCell(gun, rlT) {
   const d = gun.def, cell = gun.parts.cell; if (!cell || !d.reload || !d.hands.cell) return;
-  const st = rlT >= 0 ? reloadCell(rlT, d.rl) : 'seated';
+  const st = rlT < 0 ? 'seated' : A.rl.seats ? shellCell(rlT, A.rl.seats) : reloadCell(rlT, d.rl);
   if (st === 'old in hand' || st === 'new in hand') {
     cell.quaternion.copy(A.hq).multiply(_t.q2.copy(d.hands.cell.q).invert());
     cell.position.copy(d.hands.cell.p).applyQuaternion(cell.quaternion).negate().add(A.hp);
@@ -892,13 +951,14 @@ export const Viewmodel = {
       S.root.updateMatrixWorld(true);
       const cam = S.R.viewCam, v = new THREE.Vector3(), d = g.def, P = g.parts, r3 = (n) => Math.round(n * 1000) / 1000, arms = d.arms || {};
       const at = (node, pt) => { v.set(pt[0], pt[1], pt[2]).applyMatrix4(node.matrixWorld).applyMatrix4(cam.matrixWorldInverse); const z = -v.z; v.applyMatrix4(cam.projectionMatrix); return [r3(v.x), r3(v.y), r3(z)]; };
-      const hand = (node, arm) => (node && arm ? { palm: at(node, PALM), back: at(node, [0, 0.05, 0.016]), wrist: at(node, [0, 0, 0]), arm: at(node, arm.fore), end: at(node, arm.end) } : null);
+      const bent = (pt, n) => (n ? _t.a.fromArray(pt).applyQuaternion(n.quaternion).toArray() : pt);      // the forearm where the wrist leaves it
+      const hand = (node, arm, n) => (node && arm ? { palm: at(node, PALM), back: at(node, [0, 0.05, 0.016]), wrist: at(node, [0, 0, 0]), arm: at(node, bent(arm.fore, n)), end: at(node, bent(arm.end, n)), shown: node.visible } : null);
       const rot = S.rig.rotation, c = g.look.glow.value;
       return {
         w: g.w, visible: !!(S.root.visible && g.group.visible), fade: S.fade,
         rig: { p: S.rig.position.toArray().map(r3), r: [rot.x / DEG, rot.y / DEG, rot.z / DEG].map(r3) },
         muzzle: at(g.group, d.muzzle), sight: at(g.group, d.sight), grip: at(g.group, [0, -0.07, 0.03]),
-        handL: hand(P.handL, arms.L), handR: hand(P.handR, arms.R),
+        handL: hand(P.handL, arms.L, P.armL), handR: hand(P.handR, arms.R, P.armR),
         cell: P.cell ? { p: P.cell.position.toArray().map(r3), seated: P.cell.position.lengthSq() < 1e-10 && P.cell.visible, visible: P.cell.visible, at: at(P.cell, (d.hands && d.hands.cellAt) || [0, 0, 0]) } : null,
         bolt: r3(A.boltX), pump: r3(A.pumpX), reload: { on: A.rl.on, t: r3(A.rl.t), dur: A.rl.dur, empty: A.rl.empty },
         flash: !!(P.flash && P.flash.visible), star: A.star, light: r3(S.light.intensity), lightAt: at(S.rig, S.light.position.toArray()),
@@ -950,16 +1010,21 @@ export const Viewmodel = {
     return cv;
   },
 
-  /** Where a grenade leaves my hand, as a point in the world ([x, y, z] into out); false when no hand is throwing one. */
-  thrownFrom: (out) => S.ok && handPoint(S.R, S.lefty, out),
+  /** Where a grenade leaves my hand, as a point in the world ([x, y, z] into out) and how it is tilted there (a quaternion into turn); false when no hand is throwing one. Asked
+   *  by the Client before the frame's camera is set, so that is done first: a phone being turned is a hand being turned. */
+  thrownFrom(out, turn) {
+    if (!S.ok) return false;
+    const E = S.ctx.mods && S.ctx.mods.Engine; if (E && E.updateCamera) E.updateCamera(0, S.G.now);
+    return handPoint(S.R, S.lefty, out, turn);
+  },
 
   init(ctx, R) {
     S.ctx = ctx; S.R = R; S.G = ctx.G;
     if (!R || !R.viewScene || !R.renderer || typeof THREE === 'undefined') return;
     const v = () => new THREE.Vector3(), q = () => new THREE.Quaternion();
-    A.rng = makeRng(20260); A.hp = v(); A.hq = q(); A.rp = v(); A.rq = q(); A.rl.g = new THREE.Vector3(0, -1, 0); A.act = -1; A.hn = 0; A.out = 0; _m[0] = new THREE.Matrix4();
+    A.rng = makeRng(20260); A.hp = v(); A.hq = q(); A.rp = v(); A.rq = q(); A.rl.g = new THREE.Vector3(0, -1, 0); A.act = -1; A.hn = 0; A.out = 0; _m[0] = new THREE.Matrix4(); _m[1] = new THREE.Matrix4(); A.work = new Float64Array(CH);
     _t.feel = { x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0 };
-    Object.assign(_t, { a: v(), b: v(), c: v(), d: v(), port: v(), one: new THREE.Vector3(1, 1, 1), q: q(), q2: q(), q3: q(), m: new THREE.Matrix4(), turn: new THREE.Matrix4(), pose: new THREE.Matrix4(), e: new THREE.Euler(), base: new Float64Array(6), key: new Float64Array(CH), root: [0, 0, 0], spent: [0, 0, 0], barrel: [0, 0, 0] });
+    Object.assign(_t, { a: v(), b: v(), c: v(), d: v(), port: v(), one: new THREE.Vector3(1, 1, 1), q: q(), q2: q(), q3: q(), m: new THREE.Matrix4(), turn: new THREE.Matrix4(), pose: new THREE.Matrix4(), e: new THREE.Euler(), base: new Float64Array(6), key: new Float64Array(CH), root: [0, 0, 0], body: new Float64Array(CH), want: [0, 0, 0], bend: [0, 0, 0, 1], spent: [0, 0, 0], barrel: [0, 0, 0] });
     _t.low = { p: new THREE.Vector3(-0.09, -0.40, -0.26), q: null };
     _t.wind = { p: new THREE.Vector3(-0.07, -0.25, -0.20), q: handQuat([0.25, 0.75, -0.6], [-0.6, 0.45, 0.65]) };
     _t.throw = { p: new THREE.Vector3(-0.115, -0.085, -0.43), q: handQuat([0.1, 0.35, -0.93], [-0.5, 0.8, 0.3]) };
@@ -1003,7 +1068,7 @@ export const Viewmodel = {
     const rlT = stepReload(dt, now, gun, self), gdT = stepGadget(dt), away = stepHands(dt, self.prime, handFeel(now), A.calm, this._dbg.built); if (armed()) A.stow = away;
     poseRig(gun, self, now, gdT);
     S.rig.updateMatrix();
-    poseParts(gun, self, rlT); poseHand(gun, dt, rlT, gdT); poseCell(gun, rlT);
+    poseParts(gun, self, rlT); poseHand(gun, dt, rlT, gdT); poseArms(gun); poseCell(gun, rlT);
     const seen = W.scope ? 1 - smooth(seg(A.adsRaw, 0.85, 0.97)) * (1 - A.out) : 1;
     setFade(seen); gun.group.visible = seen > 0.02 && A.stow < 0.999;
     S.root.updateMatrixWorld(true);

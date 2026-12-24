@@ -7,8 +7,9 @@
 export const THROW = { down: 0.20, pin: 0.52, ready: 0.65, wind: 0.13, lever: 0.21, away: 0.25, after: 0.35 };
 /** The gear a hand throws. Everything else is placed, called or fired, with a short move of the hand on the blaster. */
 export const BY_HAND = { nade: true, flash: true };
-/** What stepPrime reports: the blaster is out of sight, the ring is off, the lever springs, the grenade is away, it is over. */
-export const M_DOWN = 1, M_PIN = 2, M_LEVER = 4, M_AWAY = 8, M_OVER = 16;
+/** What stepPrime reports: the blaster is out of sight, the ring is off, the arm sets off, the lever springs, the grenade is
+ *  away, it is over. */
+export const M_DOWN = 1, M_PIN = 2, M_LEVER = 4, M_AWAY = 8, M_OVER = 16, M_ARM = 32;
 
 /** on: running. g: the gear in the hand. at: G.now at the press. t: seconds since. go: t at which the arm starts (-1 = the
  *  button is still down). out: it has left the hand. */
@@ -29,6 +30,7 @@ export function stepPrime(p, now, held) {
   if (p.t >= THROW.pin) m |= M_PIN;
   if (p.go >= 0) {
     const a = p.t - p.go;
+    if (a >= 0) m |= M_ARM;
     if (a >= THROW.lever) m |= M_LEVER;
     if (a >= THROW.away) { m |= M_AWAY; p.out = true; }
     if (a >= THROW.away + THROW.after) m |= M_OVER;

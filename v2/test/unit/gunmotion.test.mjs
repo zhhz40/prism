@@ -1,7 +1,7 @@
 // How a blaster is drawn, looked over and swung, as plain numbers (SPEC 14.3, 14.10).   node --test test/unit/gunmotion.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CH, DRAW, INSPECT, INSPECT_T, SWING, downTime, raisePose, keyPose, makeMotion, playDraw, playInspect, playSwing, stopMotion, stepMotion, swingOf, drawAct, boltPull, pumpRack } from '../../src/render/gunmotion.js';
+import { CH, DRAW, INSPECT, INSPECT_T, SWING, downTime, raisePose, keyPose, makeMotion, playDraw, playInspect, playSwing, stopMotion, resetMotion, stepMotion, swingOf, drawAct, boltPull, pumpRack } from '../../src/render/gunmotion.js';
 import { WEAPONS } from '../../src/core/const.js';
 
 const STYLES = ['snap', 'lift', 'rack', 'heave', 'flick'], pose = (s, u, calm) => Array.from(raisePose(s, u, !!calm, new Float64Array(CH)));
@@ -67,6 +67,12 @@ test('switch: broken into at any moment by anything, it never jumps', () => {
   }
 });
 
+test('draw with nothing in hand: comes up from below, never seen at rest first', () => {
+  for (const style of Object.keys(DRAW)) for (const D of [0.3, 0.65, 1.7]) {
+    const m = makeMotion(), want = new Float64Array(CH); resetMotion(m); playDraw(m, style, D, true); stepMotion(m, 1 / 60, -1);
+    raisePose(style, m.u, false, want); for (let i = 0; i < CH; i++) assert.ok(Math.abs(m.off[i] - want[i]) < 1e-6, `${style} ${D}: ${i} ${m.off[i]} ${want[i]}`);
+  }
+});
 test('inspect: about two and a half seconds, three ways, back to rest', () => {
   assert.ok(INSPECT_T >= 2.2 && INSPECT_T <= 2.8); assert.deepEqual(Object.keys(INSPECT), ['roll', 'tilt', 'spin']);
   for (const s of Object.keys(INSPECT)) {

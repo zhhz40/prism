@@ -1133,7 +1133,8 @@ function throwGadget(e, def) {
   const fx = _pt.x, fy = Math.max(HAND_R, _pt.y - ty), fz = _pt.z, dx = tx - fx, dz = tz - fz, d = len2(dx, dz);
   o.tx = tx; o.tz = tz; o.px = fx; o.py = fy; o.pz = fz; o.vy = 0; o.puff = 0;
   planThrow(o.plan, G.world === 'sim' && !R.isAR ? yardPhys : roomPhys, fx, fy, fz, tx, tz, o.dur, o.fuse, HAND_R);
-  o.sx = d > 0.01 ? dz / d : 1; o.sz = d > 0.01 ? -dx / d : 0; o.w = rr(9, 14); o.q.setFromAxisAngle(_ax.set(0, 1, 0), rnd() * TAU);
+  o.sx = d > 0.01 ? dz / d : 1; o.sz = d > 0.01 ? -dx / d : 0; o.w = rr(9, 14);
+  if (Array.isArray(e.turn)) o.q.fromArray(e.turn).normalize(); else o.q.setFromAxisAngle(_ax.set(0, 1, 0), rnd() * TAU);     // out of my own hand: tilted as it was held
 }
 function launchRocket(e, def) {
   if (!readPoint(e.from)) return;

@@ -39,11 +39,11 @@ export function realGeo(model, w, def, hands) { const g = realSteps(model, w, de
 /** The same in small steps, for a pack that arrives while a match is being played. */
 export function* realSteps(model, w, def, hands) {
   const m = pack(w).mesh, at = m.names.map((n) => model.names.push(n) - 1), geo = {}, two = hands && !!def.hands.hold;
-  const right = hands ? model.names.push('handR') - 1 : 0, left = two ? model.names.push('handL') - 1 : 0;
+  const right = hands ? model.names.push('handR') - 1 : 0, left = two ? model.names.push('handL') - 1 : 0, armR = hands ? model.names.push('armR') - 1 : 0, armL = two ? model.names.push('armL') - 1 : 0;
   if (model.names.length > MAX_PARTS) throw new Error('too many moving parts: ' + w);
   geo.solid = weaponGeo(m, at); yield;
   if (def.glass) geo.glass = glassGeo(def.glass, at[Math.max(0, m.names.indexOf('body'))]);
-  if (hands) geo.hand = yield* handSteps(def, right, left, two, shadeOf(pack(w)));
+  if (hands) geo.hand = yield* handSteps(def, right, left, two, armR, armL, shadeOf(pack(w)));
   model.geo = { ...geo, ...model.geo }; model.tris += m.t + (hands ? pack('hands').mesh.t * (two ? 2 : 1) : 0);
   for (let i = 0; i < m.t; i++) { const n = m.names[m.part[m.index[i * 3]]]; model.parts[n] = (model.parts[n] || 0) + 1; }
   model.real = true; return model;
@@ -69,16 +69,21 @@ function shadeOf(P) {
  *  openD / openN: the way to a second pose - the open hand (left), the pulled trigger (right; def.free: that hand open instead); cellD / cellN: the way from
  *  the handguard to the magazine (left); pullD / pullN: to the bolt handle, for weapons that have that pose fitted.
  *  gone: the light each of these poses takes from the gloves close to the weapon: closed (right: on the grip), cell, pull. */
-function* handSteps(def, right, left, two, shade) {
+const SUPPORT = 1.4;
+function* handSteps(def, right, left, two, armR, armL, shade) {
   const H = pack('hands'), m = H.mesh, n = m.n, N = two ? n * 2 : n, g = new THREE.BufferGeometry(); RIG = RIG || handRig(H.joints, H.tback);
   const pos = new Float32Array(N * 3), uv = new Uint16Array(N * 2), nrm = new Int8Array(N * 4), tan = new Int8Array(N * 4), part = new Uint8Array(N * 4), od = new Int16Array(N * 4), on = new Int8Array(N * 4), cd = new Int16Array(N * 4), cn = new Int8Array(N * 4), pd = two && def.fitPull ? new Int16Array(N * 4) : null, pn = pd && new Int8Array(N * 4), gone = new Uint8Array(N * 4), index = new Uint16Array(m.t * (two ? 6 : 3)), P = def.poses;
   const pull = def.free || { ...P.grip, curl: P.grip.curl.map((c, i) => (i ? c : [c[0] + 2, c[1] + 11, c[2] + 7])) }, arm = (b, y) => moved(b[16], [0, y, 0]), mir = (v) => [-v[0], v[1], v[2]];
   const far = (v) => Math.max(-32767, Math.min(32767, Math.round(v / OPEN_R * 32767)));
   const lost = (s, i) => (s ? Math.round((15 - s[i]) * 17) : 0);
   // a blade is swung across the picture: its sleeve is drawn out so that its end never comes into view
-  const longer = (s, b) => { if (two && !def.long) return s; const p = arm(b, -0.16), q = arm(b, -0.30), d = [0, 1, 2].map((c) => (q[c] - p[c]) / 0.14); for (let i = 0; i < n; i++) { const j = i * 3, t = (s.pos[j] - p[0]) * d[0] + (s.pos[j + 1] - p[1]) * d[1] + (s.pos[j + 2] - p[2]) * d[2]; if (t > 0) for (let c = 0; c < 3; c++) s.pos[j + c] += d[c] * t * (def.long || 3.5); } return s; };
+  // (a support arm that reaches for the bolt or the pump shows more of itself than one at rest: SUPPORT)
+  const longer = (s, b, k = two ? def.long || 0 : def.long || 3.5) => { if (!k) return s; const p = arm(b, -0.16), q = arm(b, -0.30), d = [0, 1, 2].map((c) => (q[c] - p[c]) / 0.14); for (let i = 0; i < n; i++) { const j = i * 3, t = (s.pos[j] - p[0]) * d[0] + (s.pos[j + 1] - p[1]) * d[1] + (s.pos[j + 2] - p[2]) * d[2]; if (t > 0) for (let c = 0; c < 3; c++) s.pos[j + c] += d[c] * t * k; } return s; };
+  // how far each point goes with the forearm when the wrist bends (part.z of 255)
+  const bend = new Uint8Array(n); for (let i = 0; i < n; i++) { let a = 0, all = 0; for (let c = 0; c < 4; c++) { const w = m.weights[i * 4 + c]; all += w; if (m.bones[i * 4 + c] === 16) a += w; } bend[i] = Math.round(255 * a / (all || 1)); }
   const side = function* (o, a, b, e, at, sx, f) {
-    const A = longer(handSkin(m, a), a); yield; const B = longer(handSkin(m, b), b); yield; const C = e ? handSkin(m, e) : A; yield; const F = pd && f ? handSkin(m, f) : A; yield;
+    const k = two && !def.long && sx < 0 ? SUPPORT : undefined, more = (x) => (k ? longer(handSkin(m, x), x, k) : handSkin(m, x));
+    const A = longer(handSkin(m, a), a, k); yield; const B = longer(handSkin(m, b), b, k); yield; const C = e ? more(e) : A; yield; const F = pd && f ? more(f) : A; yield;
     for (let i = 0; i < n; i++) {
       const v = o + i;
       for (let c = 0; c < 3; c++) {
@@ -87,13 +92,13 @@ function* handSteps(def, right, left, two, shade) {
         cd[v * 4 + c] = far((C.pos[j] - A.pos[j]) * s); cn[v * 4 + c] = q8((C.nrm[j] - A.nrm[j]) * s / 2);
         if (pd) { pd[v * 4 + c] = far((F.pos[j] - A.pos[j]) * s); pn[v * 4 + c] = q8((F.nrm[j] - A.nrm[j]) * s / 2); }
       }
-      tan[v * 4 + 3] = m.sign[i] * sx * 127; uv[v * 2] = m.uv[i * 2]; uv[v * 2 + 1] = m.uv[i * 2 + 1]; part[v * 4] = at; part[v * 4 + 1] = sx > 0 ? 1 : 0;
+      tan[v * 4 + 3] = m.sign[i] * sx * 127; uv[v * 2] = m.uv[i * 2]; uv[v * 2 + 1] = m.uv[i * 2 + 1]; part[v * 4] = at; part[v * 4 + 1] = sx > 0 ? 1 : 0; part[v * 4 + 2] = bend[i]; part[v * 4 + 3] = sx > 0 ? armR : armL;
       gone[v * 4] = lost(sx > 0 ? shade.R : shade.hold, i); if (sx < 0) { gone[v * 4 + 1] = lost(shade.cell, i); gone[v * 4 + 2] = lost(shade.pull || shade.cell, i); }
     }
     for (let i = 0; i < m.t; i++) { const k = (o ? m.t : 0) * 3 + i * 3; index[k] = m.index[i * 3] + o; index[k + 1] = m.index[i * 3 + (sx > 0 ? 1 : 2)] + o; index[k + 2] = m.index[i * 3 + (sx > 0 ? 2 : 1)] + o; }
   };
   const bR = handBones(RIG, P.grip); yield* side(0, bR, handBones(RIG, pull), null, right, 1); def.arms = { R: { fore: arm(bR, -0.12), end: arm(bR, two ? -0.30 : -0.79) } };
-  if (two) { yield; const bL = handBones(RIG, P.hold); yield* side(n, bL, handBones(RIG, { ...P.open, arm: P.hold.arm }), handBones(RIG, P.cell), left, -1, pd && handBones(RIG, P.pull)); def.arms.L = { fore: mir(arm(bL, -0.12)), end: mir(arm(bL, -0.30)) }; }
+  if (two) { yield; const bL = handBones(RIG, P.hold); yield* side(n, bL, handBones(RIG, { ...P.open, arm: P.hold.arm }), handBones(RIG, P.cell), left, -1, pd && handBones(RIG, P.pull)); def.arms.L = { fore: mir(arm(bL, -0.12)), end: mir(arm(bL, -0.30 - (def.long ? 0 : 0.14 * SUPPORT))) }; }
   put(g, 'position', pos, 3); put(g, 'uv', uv, 2, true); put(g, 'normal', nrm, 4, true); put(g, 'tang', tan, 4, true); put(g, 'part', part, 4); put(g, 'openD', od, 4, true); put(g, 'openN', on, 4, true); put(g, 'cellD', cd, 4, true); put(g, 'cellN', cn, 4, true); put(g, 'gone', gone, 4, true);
   if (pd) { put(g, 'pullD', pd, 4, true); put(g, 'pullN', pn, 4, true); }
   g.setIndex(new THREE.BufferAttribute(index, 1)); g.computeBoundingSphere(); return g;
@@ -133,15 +138,20 @@ vec2 rgFlip( vec2 uv ) {
 `;
 /** Get a look ready for left-handed play: only then does its shader look for the marks. */
 export function markLeft(look) { const m = look.solid; if (!m || !m.defines || m.defines.REAL_LEFT || !m.userData.marks) return; m.defines.REAL_LEFT = 1; m.needsUpdate = true; }
+/** The sleeve goes with the forearm, the glove with the hand, the cuff between them with both. */
+const HAND_MOVE = `
+vec3 rgMove( vec3 p, float w ) { vec3 a = vmMove( p, w ); if ( part.z < 0.5 ) return a; int i = int( part.w + 0.5 ) * 3; vec4 h = vec4( p, w ); return mix( a, vec3( dot( uPart[ i ], h ), dot( uPart[ i + 1 ], h ), dot( uPart[ i + 2 ], h ) ), part.z / 255.0 ); }
+`;
 function realMaterial(set, room, tex, opts, hand, bump, info) {
   const plain = !opts.envMap, m = new THREE.MeshStandardMaterial({ map: tex.col, roughness: 1, metalness: 1, envMapIntensity: REAL_ENV, ...opts });
   m.extensions = { derivatives: true }; m.defines = { ...m.defines, ...(hand ? { REAL_HAND: 1 } : {}), ...(bump ? { REAL_BUMP: 1 } : {}), ...(info.pull ? { REAL_PULL: 1 } : {}), ...(info.mask === 2 ? { REAL_MARKS: 1 } : {}) };
   const lum = info.lum || [PAINT, SECOND], flip = hand ? [] : info.flip || []; m.userData.marks = flip.length;
   if (plain) m.defines.REAL_PLAIN = 1;
-  m.customProgramCacheKey = () => 'real2' + (hand ? 'h' : 'w') + (bump ? 'b' : '') + (m.defines.REAL_PLAIN ? 'p' : '') + (info.pull ? 'c' : '') + (info.mask === 2 ? 'm' : '') + (m.defines.REAL_LEFT ? 'l' + flip.length : '');
+  m.customProgramCacheKey = () => 'real3' + (hand ? 'h' : 'w') + (bump ? 'b' : '') + (m.defines.REAL_PLAIN ? 'p' : '') + (info.pull ? 'c' : '') + (info.mask === 2 ? 'm' : '') + (m.defines.REAL_LEFT ? 'l' + flip.length : '');
+  const move = hand ? 'rgMove' : 'vmMove';
   m.onBeforeCompile = (sh) => {
     const s = set.skin; Object.assign(sh.uniforms, { uBody: s.uBody, uAccent: s.uAccent, uAlt: s.uAlt, uInk: s.uInk, uStyle: s.uStyle, uBare: s.uBare, uStock: s.uStock, uTime: VM_TIME, uRoom: room, uPart: set.part, uOpen: set.open, uPull: set.pull, uCellK: set.cellK, uPullK: set.pullK, uLum: { value: new THREE.Vector2(lum[0], lum[1]) }, uSpan: set.span, uGauge: set.gauge, uGlow: set.glow, uLamp: set.lamp, tOrm: { value: tex.orm }, tNrm: { value: tex.nrm }, uPlain: set.plain });
-    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute vec4 tang; varying vec3 vTan; varying vec3 vBit; varying vec2 vKind; varying vec3 vObj; varying vec3 vObjN;\n#ifdef REAL_HAND\nattribute vec4 openD; attribute vec4 openN; attribute vec4 cellD; attribute vec4 cellN; attribute vec4 gone; uniform float uOpen; uniform float uPull; uniform float uCellK; uniform float uPullK;\n#ifdef REAL_PULL\nattribute vec4 pullD; attribute vec4 pullN;\n#endif\n#endif' + PART_PARS)
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute vec4 tang; varying vec3 vTan; varying vec3 vBit; varying vec2 vKind; varying vec3 vObj; varying vec3 vObjN;\n#ifdef REAL_HAND\nattribute vec4 openD; attribute vec4 openN; attribute vec4 cellD; attribute vec4 cellN; attribute vec4 gone; uniform float uOpen; uniform float uPull; uniform float uCellK; uniform float uPullK;\n#ifdef REAL_PULL\nattribute vec4 pullD; attribute vec4 pullN;\n#endif\n#endif' + PART_PARS + (hand ? HAND_MOVE : ''))
       .replace('#include <beginnormal_vertex>', `vec3 rgP = position, rgN = normal; float rgGone = 0.0;
 #ifdef REAL_HAND
 float rgO = part.y > 0.5 ? uPull : uOpen; float rgC = uCellK * ( 1.0 - rgO );
@@ -153,8 +163,8 @@ float rgH = 0.0;
 rgGone = part.y > 0.5 ? gone.x : ( 1.0 - rgO ) * mix( gone.x, 0.0, clamp( uCellK + uPullK, 0.0, 1.0 ) ) + gone.y * rgC + gone.z * rgH;
 rgP += ( openD.xyz * rgO + cellD.xyz * rgC ) * ${OPEN_R.toFixed(4)}; rgN += ( openN.xyz * rgO + cellN.xyz * rgC ) * 2.0;
 #endif
-vec3 objectNormal = vmMove( rgN, 0.0 ); vec3 rgT = vmMove( tang.xyz, 0.0 ); vTan = normalMatrix * rgT; vBit = normalMatrix * ( cross( objectNormal, rgT ) * tang.w );`)
-      .replace('#include <begin_vertex>', 'vec3 transformed = vmMove( rgP, 1.0 ); vKind = vec2( part.y, rgGone ); vObj = position; vObjN = normal;');
+vec3 objectNormal = ${move}( rgN, 0.0 ); vec3 rgT = ${move}( tang.xyz, 0.0 ); vTan = normalMatrix * rgT; vBit = normalMatrix * ( cross( objectNormal, rgT ) * tang.w );`)
+      .replace('#include <begin_vertex>', 'vec3 transformed = ' + move + '( rgP, 1.0 ); vKind = vec2( part.y, rgGone ); vObj = position; vObjN = normal;');
     if (m.defines.REAL_LEFT) {
       Object.assign(sh.uniforms, { uLeft: LEFT, uMarkA: { value: flip.map((f) => new THREE.Vector4(f[1], f[2], f[3], f[4])) }, uMarkB: { value: flip.map((f) => new THREE.Vector4(f[0], f[5], f[6], 0)) } });
       sh.fragmentShader = sh.fragmentShader.replace('#include <map_fragment>', 'vec2 rgDx = dFdx( vUv ), rgDy = dFdy( vUv ), rgUv = rgFlip( vUv ); diffuseColor *= mapTexelToLinear( rgTex( map ) );\n#include <map_fragment>').replace('#include <clipping_planes_pars_fragment>', '#include <clipping_planes_pars_fragment>\n' + flipPars(flip.length));

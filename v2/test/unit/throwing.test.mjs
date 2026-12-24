@@ -1,7 +1,7 @@
 // The throw by hand as a plain clock: down, ring, hold, arm, away, empty hand.   node --test test/unit/throwing.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { THROW, M_DOWN, M_PIN, M_LEVER, M_AWAY, M_OVER, BY_HAND, newPrime, beginPrime, letGo, stepPrime, endPrime, stageOf } from '../../src/core/throwing.js';
+import { THROW, M_DOWN, M_PIN, M_ARM, M_LEVER, M_AWAY, M_OVER, BY_HAND, newPrime, beginPrime, letGo, stepPrime, endPrime, stageOf } from '../../src/core/throwing.js';
 
 const near = (a, b, eps, msg) => assert.ok(Math.abs(a - b) <= eps, `${msg || ''} expected ${b}, got ${a}`);
 /** Runs a throw at a frame rate; held(t) says whether the button is down. Returns when each moment came. */
@@ -10,7 +10,7 @@ function run(held, dt = 1 / 60, most = 20) {
   beginPrime(p, 'nade', 10);
   for (let t = dt; t < most && p.on; t += dt) {
     const m = stepPrime(p, 10 + t, held(t));
-    for (const [k, bit] of [['down', M_DOWN], ['pin', M_PIN], ['lever', M_LEVER], ['away', M_AWAY], ['over', M_OVER]]) if (m & bit) { at[k] = t; count[k] = (count[k] || 0) + 1; }
+    for (const [k, bit] of [['down', M_DOWN], ['pin', M_PIN], ['arm', M_ARM], ['lever', M_LEVER], ['away', M_AWAY], ['over', M_OVER]]) if (m & bit) { at[k] = t; count[k] = (count[k] || 0) + 1; }
   }
   for (const k in count) assert.equal(count[k], 1, k + ' comes once');
   return at;
@@ -26,7 +26,7 @@ test('the owner\'s times: 0.2 s down, 0.45 s for the ring, 0.35 s of empty hand'
 test('a tap runs through every step without waiting', () => {
   const at = run(() => false);
   near(at.pin, THROW.pin, 0.02); near(at.away, THROW.ready + THROW.away, 0.02); near(at.over, at.away + THROW.after, 0.03);
-  assert.ok(at.down < at.pin && at.pin < at.lever && at.lever <= at.away && at.away < at.over);
+  near(at.arm, THROW.ready, 0.02, 'the arm sets off'); assert.ok(at.down < at.pin && at.pin < at.arm && at.arm < at.lever && at.lever <= at.away && at.away < at.over);
 });
 
 test('a held button waits, however long, and the throw starts when it is let go', () => {
@@ -54,7 +54,7 @@ test('one long frame loses no moment, and never throws while the button is held'
   const p = newPrime();
   beginPrime(p, 'nade', 0);
   assert.equal(stepPrime(p, 3, true), M_DOWN | M_PIN);
-  assert.equal(stepPrime(p, 9, false), 0, 'let go is counted from the frame that saw it');
+  assert.equal(stepPrime(p, 9, false), M_ARM, 'let go is counted from the frame that saw it');
   assert.equal(stepPrime(p, 12, false), M_LEVER | M_AWAY | M_OVER);
 });
 

@@ -619,12 +619,12 @@ const SC = {
     await sleep(2000);
     const w0 = (await info(p.page)).self.weapon; await p.page.keyboard.press('q'); await sleep(700);
     s.check('Q swaps', (await info(p.page)).self.weapon !== w0, (await info(p.page)).self.weapon);
-    // Gear belongs to the pro controls (SPEC 12.1): with the simple scheme the key does nothing, with pro it works.
-    const g0 = (await info(p.page)).ev.gadget || 0; await p.page.keyboard.press('1'); await sleep(400);
+    // Gear belongs to the pro controls (SPEC 12.1): with the simple scheme the key does nothing, with pro it works (1 to 3 are the weapons, 4 to 9 the gear).
+    const g0 = (await info(p.page)).ev.gadget || 0; await p.page.keyboard.press('4'); await sleep(400);
     s.check('simple controls: the gear key does nothing', ((await info(p.page)).ev.gadget || 0) === g0, (await info(p.page)).ev.gadget);
     await p.page.evaluate(() => { window.__pt.G.cfg.controls = 'pro'; }); await sleep(300);
-    await p.page.keyboard.press('1'); await sleep(400);
-    s.check('pro controls: 1 uses the shield', ((await info(p.page)).ev.gadget || 0) > g0, (await info(p.page)).self.energy);
+    await p.page.keyboard.press('4'); await sleep(400);
+    s.check('pro controls: 4 uses the shield', ((await info(p.page)).ev.gadget || 0) > g0, (await info(p.page)).self.energy);
     await p.page.keyboard.down('Tab'); await sleep(350); await s.shot(p.page, 'board'); await p.page.keyboard.up('Tab');
     await s.shot(p.page, 'play');
     await p.page.keyboard.press('p'); await sleep(400);

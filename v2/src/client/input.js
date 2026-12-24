@@ -46,7 +46,7 @@ const held = { fire: false, board: false, ads: false };
 const key = { KeyW: false, KeyA: false, KeyS: false, KeyD: false, ArrowUp: false, ArrowLeft: false, ArrowDown: false, ArrowRight: false, Tab: false, Space: false, ShiftLeft: false, ShiftRight: false };
 const mouse = { fire: false, ads: false, drag: false, x: 0, y: 0 };
 const pend = { lookX: 0, lookY: 0, fire: false, swing: false, reload: false, swap: false, slot: null, zoom: false, inspect: false, pause: false, gadgets: [] };
-const grip = { g: null, by: null };   // the grenade a button is holding: its gear id, and what holds it (a pointer, a key code, a pad button's number)
+const grips = new Map();      // the gear buttons that are down: what holds each (a pointer, a key code, a pad button's number) -> its gear id
 const SLIDE_OFF = 28;      // client px past the edge of the grenade button before a thumb has slid off it
 const pad = { off: false, live: false, seeded: false, scan: 0, index: -1, was: [], mx: 0, mz: 0, yaw: 0, pitch: 0, fire: false, ads: false, board: false };
 const gyro = { on: false, yaw: 0, age: 0 };
@@ -83,10 +83,33 @@ function tap(act, by) {
   else if (act === 'inspect') pend.inspect = true;
   else if (act.startsWith('slot:')) { const n = +act.slice(5); if (n === 0 || n === 1 || n === 2) pend.slot = n; }
   else if (act.startsWith('g:') && (proControls() || simpleGear(act.slice(2))) && GADGETS[act.slice(2)] && pend.gadgets.length < GADGET_IDS.length) {
-    pend.gadgets.push(act.slice(2)); grip.g = act.slice(2); grip.by = by;
+    pend.gadgets.push(act.slice(2)); grips.set(by, act.slice(2));
   }
 }
-function ungrip(by) { if (grip.by === by) grip.g = grip.by = null; }
+function ungrip(by) { grips.delete(by); }
+/** The grenade that is up in the hand, or null. */
+const inHandNow = () => { const p = me().prime; return p && p.on && !p.out ? p.g : null; };
+const grasped = (g) => { for (const v of grips.values()) if (v === g) return true; return false; };
+/** The button is no longer held, but nobody let go of it: the phone took the touch away, the pad is gone. Letting go throws,
+ *  so a grenade that nothing else holds is put away (Client, bus `away`). */
+function losegrip(by) {
+  const g = grips.get(by), up = inHandNow();
+  grips.delete(by);
+  if (!g || grasped(g) || (up && up !== g)) return;
+  const i = pend.gadgets.indexOf(g);
+  if (i >= 0) pend.gadgets.splice(i, 1);          // the frame has not even seen the press
+  ctx.bus.emit('away');
+}
+/** The gear held now (G.input.gadgetHold). A grenade in the hand counts for as long as any of its buttons is down, whatever
+ *  else is pressed meanwhile; otherwise it is what was pressed in this frame, or last. */
+function gripped(fresh) {
+  const up = inHandNow();
+  if (up && grasped(up)) return up;
+  if (fresh && grasped(fresh)) return fresh;
+  let last = null;
+  for (const g of grips.values()) last = g;
+  return last;
+}
 /** A pointer (finger, or the mouse on a HUD control) lands on a [data-act] element other than pause. */
 function press(p, el) {
   const act = el.dataset.act;
@@ -99,7 +122,7 @@ function press(p, el) {
   } else if (act === 'slot:' + inHand()) p.role = 'hand';   // the one in hand: resting on it inspects it (update)
   else if (act !== 'board') {
     tap(act, p);
-    if (grip.by === p) p.box = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+    if (grips.has(p)) p.box = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
   }
   el.setAttribute('data-held', '');
 }
@@ -158,16 +181,17 @@ function onPointerDown(e) {
 function movePointer(p, cx, cy) {
   const dx = cx - p.x, dy = cy - p.y;
   p.x = cx; p.y = cy;
-  if (p.box && grip.by === p && (cx < p.box.left - SLIDE_OFF || cx > p.box.right + SLIDE_OFF || cy < p.box.top - SLIDE_OFF || cy > p.box.bottom + SLIDE_OFF)) ungrip(p);
+  if (p.box && grips.has(p) && (cx < p.box.left - SLIDE_OFF || cx > p.box.right + SLIDE_OFF || cy < p.box.top - SLIDE_OFF || cy > p.box.bottom + SLIDE_OFF)) ungrip(p);
   if (p.role === 'ads' && !p.mouse) slideZoom(p);
   else if (!p.mouse) return;                    // a finger never aims: on a phone the phone itself is the aim (SPEC 6.5)
   else if (p.drag) addLook(dx, dy, DRAG_DEG);
   else if (p.role === 'ads' && Math.hypot(cx - p.sx, cy - p.sy) >= ADS_SLOP) p.drag = true;   // a deliberate drag aims; a click never nudges
 }
-function endPointer(id) {
+/** lost: the touch is over without the finger having been lifted. */
+function endPointer(id, lost) {
   const p = pointers.get(id);
   if (!p) return;
-  pointers.delete(id); ungrip(p);
+  pointers.delete(id); if (lost) losegrip(p); else ungrip(p);
   // Scope: it is up while the thumb is down and comes down with it (SPEC 13.18). Only with "Tap to scope" does a quick
   // tap switch it (on stays on); a hold was the scope itself there too and ends with the thumb.
   if (p.role === 'ads') letScope(p);
@@ -184,11 +208,12 @@ function letScope(p) {
 }
 function onPointerMove(e) { const p = pointers.get(e.pointerId); if (p) movePointer(p, e.clientX, e.clientY); }
 function onPointerEnd(e) { endPointer(e.pointerId); }
-function onLostCapture(e) { if (e.target === dom.stage) endPointer(e.pointerId); }
+function onPointerCancel(e) { endPointer(e.pointerId, true); }
+function onLostCapture(e) { if (e.target === dom.stage) endPointer(e.pointerId, true); }      // after a pointerup there is nothing left to end
 /** The last finger has left the glass: whatever became of its pointerup, no touch can still be holding anything. */
 function onTouchEnd(e) {
   if (e.touches.length) return;
-  for (const [id, p] of pointers) { if (p.finger) endPointer(id); }
+  for (const [id, p] of pointers) { if (p.finger) endPointer(id, e.type === 'touchcancel'); }
 }
 /** Keeps a held thumb from becoming a selection, callout, zoom or click: the first three would cancel the touch, and the
  *  click of the tap that paused must not land on the overlay that opens under it. */
@@ -332,7 +357,9 @@ function pollPad(dt) {
   }
   if (g && g.index !== pad.index) { pad.index = g.index; pad.seeded = false; }
   pad.live = !!g;
-  if (g) readPad(g); else restPad();
+  if (g) return readPad(g);
+  restPad();
+  for (const by of Array.from(grips.keys())) { if (typeof by === 'number') losegrip(by); }      // the pad is gone, nobody let go
 }
 function readPad(g) {
   const b = g.buttons, a = g.axes, was = pad.was;
@@ -366,7 +393,7 @@ function releaseHeld() {
   for (const c in key) key[c] = false;
   mouse.fire = mouse.ads = mouse.drag = false;
   pad.seeded = false; restPad();
-  grip.g = grip.by = null;
+  grips.clear();
   gyro.on = false;
   pend.lookX = pend.lookY = 0; clearTaps(); refire = false; pend.gadgets.length = 0;
 }
@@ -410,7 +437,7 @@ function wire(on) {
   set(s, 'touchstart', onTouchGuard, hard); set(s, 'touchmove', onTouchGuard, hard);
   set(window, 'touchend', onTouchEnd); set(window, 'touchcancel', onTouchEnd);
   set(s, 'mousedown', onMouseDown); set(s, 'wheel', onWheel, hard);
-  set(window, 'pointermove', onPointerMove); set(window, 'pointerup', onPointerEnd); set(window, 'pointercancel', onPointerEnd);
+  set(window, 'pointermove', onPointerMove); set(window, 'pointerup', onPointerEnd); set(window, 'pointercancel', onPointerCancel);
   set(window, 'mousemove', onMouseMove); set(window, 'mouseup', onMouseUp); set(window, 'contextmenu', onContextMenu);
   set(document, 'gesturestart', onNative, hard); set(document, 'selectstart', onNative); set(document, 'dragstart', onNative);
   set(window, 'keydown', onKeyDown); set(window, 'keyup', onKeyUp);
@@ -479,7 +506,7 @@ function publish(dt) {
   inp.ads = mode === 'play' && (adsToggle || held.ads || mouse.ads || key.ShiftLeft || key.ShiftRight || pad.ads || pend.swing);
   inp.reload = on && pend.reload; inp.swap = on && pend.swap; inp.slot = on ? pend.slot : null; inp.zoom = on && pend.zoom; inp.inspect = on && pend.inspect; inp.pause = pend.pause;
   inp.gadget = on && pend.gadgets.length ? pend.gadgets.shift() : null;
-  inp.gadgetHold = on ? grip.g : null;
+  inp.gadgetHold = on ? gripped(inp.gadget) : null;
   inp.board = on && (held.board || key.Tab || pad.board);
   inp.touch = touch; inp.locked = locked;
   const again = gap && on;                      // the second pull comes out one frame later

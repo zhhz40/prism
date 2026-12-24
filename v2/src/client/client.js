@@ -10,7 +10,7 @@ import * as U from '../core/util.js';
 import { bus } from '../core/bus.js';
 import { G, resetSelf, resetMatch, isFoe, setPhase, gunOf, unplaced } from '../core/state.js';
 import { commit, DEFAULT_CFG } from '../core/store.js';
-import { BY_HAND, M_PIN, M_LEVER, M_AWAY, M_OVER, beginPrime, stepPrime, endPrime } from '../core/throwing.js';
+import { BY_HAND, M_PIN, M_ARM, M_LEVER, M_AWAY, M_OVER, beginPrime, stepPrime, endPrime, stageOf } from '../core/throwing.js';
 import { ITEMS, MAX_ARMED, MAX_COUNT, CHANCE_COST, owns, markOf, stock, takeBoosts, applyMatch, payChance, tally, matchXp as econXp } from '../core/economy.js';
 
 const { DEG, clamp, lerp } = U;
@@ -21,6 +21,7 @@ const SAMPLES = 6;                // snapshots kept per remote player
 const FIRE_BUFFER = 0.12;         // a trigger press this early still fires the moment the weapon is ready
 const SWAP_LOCK = 0.2;            // a plain swap this soon after another is a wheel fluttering, not a wish
 const ADS_TIME = 0.16;
+const ANSWER_S = 3;               // s: gear the host has not answered by then was not used
 const AIM_MAX = 90;               // the gadget aim point counts up to this distance (m)
 const AIM_CLEAR = 0.35;           // ... and keeps this far from the fence and anything solid, so nothing lands inside it
 const TURRET_CLEAR = 0.6;         // room a turret needs around its spot
@@ -220,7 +221,7 @@ function resetGun() {
     windAt: 0, heavyAt: -9, adsWas: null,   // when a heavy swing lands (0 = none on its way), when one was asked for; Scope as it was last frame (null = not known)
     step: 1, mag: 0,              // scope step asked for while Scope is held, and the magnification on its way there (0 = start at the step)
     pendUp: 0, pendSide: 0, keepUp: 0, keepSide: 0, turnUp: 0, turnSide: 0, slow: 1,
-    nextUp: null, thrownAt: -9,   // the weapon asked for while a grenade was on its way out of the hand (-1 = the last one); when a hand last threw one
+    nextUp: null, flew: [], sentTo: null, open: 0,   // the weapon asked for while a grenade was on its way out of the hand (-1 = the last one); when my grenades left it that the host has not answered; where the last gear was sent; uses without an answer
     ready: {},                    // blaster id -> when its own gap since its last shot is over (a swap does not reset it)
   });
 }
@@ -358,17 +359,26 @@ function stepThrow(now, s, inp) {
   if (!canAct()) return dropPrime(s);
   const m = stepPrime(p, now, inp.gadgetHold === g);
   if (m & M_PIN) { sayPrime('pin', g); rumble(10); }
+  if (m & M_ARM && !affords(GADGETS[g], s)) return dropPrime(s);      // spent meanwhile, by the host's count: nothing leaves the hand
   if (m & M_LEVER) sayPrime('lever', g);
   if (m & M_AWAY) {
     const next = L.nextUp;
-    if (Client.useGadget(g)) L.thrownAt = now;
-    sayPrime('throw', g); rumble(25);
     L.nextUp = null;
+    if (Client.useGadget(g)) { sayPrime('throw', g); rumble(25); fly(g, s, now); } else { p.out = false; dropPrime(s); }       // refused: it never left the hand
     if (next !== null) Client.swap(next < 0 ? undefined : next);
   }
   if (m & M_OVER) { raise(s, now); sayPrime('over', g); }
 }
-const FROM = [0, 0, 0];
+/** My grenade is in the air from the moment it leaves the hand (SPEC 14.14): it starts where the hand is drawn, flies to
+ *  where I aimed, and the host's word for it, however late, starts no second one. The blast is the host's. */
+function fly(g, s, now) {
+  const vm = ctx && ctx.mods && ctx.mods.Viewmodel, from = [s.x, EYE - 0.2, s.z], turn = [0, 0, 0, 1], seen = !!(vm && vm.thrownFrom && vm.thrownFrom(from, turn));
+  L.flew.push(now);
+  bus.emit('gadget', { by: G.meId, g, from, to: L.sentTo.slice(), dur: GADGETS[g].flight, d: null, speed: null, maxT: null, turn: seen ? turn : null, mine: true });
+  outLine(g);
+}
+/** SPEC 13.17: my own grenade or flash is called as it leaves my hand. */
+function outLine(g) { if (g === 'nade') say('nade_out'); else if (g === 'flash') say('flash_out'); }
 
 function hipFire(s) { s.ads = 0; s.adsOn = false; s.zoomLv = 0; s.zoom = 1; L.step = 1; L.mag = 0; }
 
@@ -377,6 +387,7 @@ function revive() {
   s.alive = true; s.hp = RULES.hp; s.respawnAt = 0; s.killedBy = null; s.guard = true; s.blindUntil = 0; L.lowSaid = false;
   for (const id of s.slots) s.ammo[id] = myGun(id).mag;
   s.reloadUntil = 0; s.reloadDur = 0; s.nextFire = 0; s.drawUntil = 0; s.drawDur = 0; s.kickPitch = 0; s.kickYaw = 0;
+  L.energyHold = 0; L.open = 0;
   hipFire(s); endPrime(s.prime);
   L.healAt = -9;
   resetGun();
@@ -1264,17 +1275,16 @@ function onSwing(e) {
 function onGadget(e) {
   if (!own(GADGETS, e.g)) return;
   const at = (a) => (vec3(a) ? a : null), n = (v) => (Number.isFinite(v) ? v : null);     // each gadget fills in its own fields
-  let from = at(e.from);
-  if (e.by === G.meId && BY_HAND[e.g] && G.now - L.thrownAt < 2) {      // it flies from the hand that is seen throwing it
-    const vm = ctx && ctx.mods && ctx.mods.Viewmodel;
-    if (vm && vm.thrownFrom && vm.thrownFrom(FROM)) from = FROM.slice();
-    L.thrownAt = -9;
+  if (e.by === G.meId) {
+    if (L.open > 0 && --L.open === 0) L.energyHold = Math.min(L.energyHold, G.now + 0.2);      // the host has counted it: its number is good again
+    while (L.flew.length && G.now - L.flew[0] > ANSWER_S) L.flew.shift();
+    if (BY_HAND[e.g] && L.flew.length) { L.flew.shift(); return; }       // it has been in the air since it left my hand (fly)
   }
-  bus.emit('gadget', { by: e.by, g: e.g, from, to: at(e.to), dur: n(e.dur), d: at(e.d), speed: n(e.speed), maxT: n(e.maxT), mine: e.by === G.meId });
+  bus.emit('gadget', { by: e.by, g: e.g, from: at(e.from), to: at(e.to), dur: n(e.dur), d: at(e.d), speed: n(e.speed), maxT: n(e.maxT), mine: e.by === G.meId });
   // SPEC 13.17: my own grenade or flash is called as it leaves my hand; a grenade that is not mine or a friend's and
   // will land on me is shouted (the HUD shows it too). Real world, the thrower a person and we are not both placed
   // (13.14): the host counts it on me only when it lands on my own spot, so only then is anyone told to move.
-  if (e.by === G.meId) { if (e.g === 'nade') say('nade_out'); else if (e.g === 'flash') say('flash_out'); return; }
+  if (e.by === G.meId) return outLine(e.g);
   if (e.g !== 'nade' || !vec3(e.to) || G.phase !== 'play' || !G.self.alive) return;
   const by = G.players.get(e.by);
   if (by && !by.foe) return;
@@ -1596,7 +1606,7 @@ export const Client = {
   swap(to) {
     const s = G.self, now = G.now;
     if (!s || !s.alive || G.paused || !inMatch()) return false;
-    if (s.prime.on && s.prime.go >= 0 && !s.prime.out) { L.nextUp = to === 0 || to === 1 || to === 2 ? to : -1; return true; }
+    if (stageOf(s.prime) === 'arm') { L.nextUp = to === 0 || to === 1 || to === 2 ? to : -1; return true; }
     const from = s.weapon, place = to === 0 || to === 1 ? s.slots[to] : to === 2 ? s.blade : undefined;
     if (to !== undefined && to !== null && !place) return false;
     if (!place && now < L.swapAt + SWAP_LOCK) return false;
@@ -1637,8 +1647,10 @@ export const Client = {
     const g = own(GADGETS, id), s = G.self, now = G.now;
     if (!g || !canAct() || now - L.gadgetAt < 0.4 || !affords(g, s)) return false;
     const spot = g.aim === 'spot' ? gadgetSpot(g, s) : s;
-    L.thrownAt = -9; L.gadgetAt = now; L.energyHold = now + 0.5; s.energy -= g.cost;     // the host confirms; snapshots older than the spend are ignored
-    send({ t: 'use', g: g.id, x: r2(spot.x), z: r2(spot.z), yaw: r1(s.yaw), pitch: r1(s.pitch) });
+    if (now >= L.energyHold) L.open = 0;
+    L.open++; L.gadgetAt = now; L.energyHold = now + ANSWER_S; s.energy -= g.cost;     // spent until the host has answered: snapshots older than its answer are ignored
+    L.sentTo = [r2(spot.x), 0, r2(spot.z)];
+    send({ t: 'use', g: g.id, x: L.sentTo[0], z: L.sentTo[2], yaw: r1(s.yaw), pitch: r1(s.pitch) });
     return true;
   },
 
