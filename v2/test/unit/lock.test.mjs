@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Lock, headPoint, rayOf, distOf } from '../../src/render/lock.js';
+import { Who } from '../../src/client/stands.js';
 import { G } from '../../src/core/state.js';
 import { View } from '../../src/core/view.js';
 import { WEAPONS, REACH } from '../../src/core/const.js';
@@ -27,10 +28,15 @@ function world({ acc = 5, fix = { acc: 5 }, at = [0, -6] } = {}) {
   G.phase = 'play'; G.world = 'ar';
   G.self = { alive: true, x: 0, z: 0, target: { id: 'b', dist: 6, zone: 'body' } };
   G.players = new Map([['b', { id: 'b', bot: 0, alive: true, x: at[0], z: at[1], rx: at[0], rz: at[1], acc }], ['d', { id: 'd', bot: 2, alive: true, x: 2, z: -4, rx: 2, rz: -4, acc: 0 }]]);
-  G.pose = { seen: true, box: { x: 380, y: 120, w: 84, h: 200, score: 0.8 }, fix, anchor: !fix };
+  G.pose = { seen: true, box: { x: 380, y: 120, w: 84, h: 200, score: 0.8 }, found: null, fix, anchor: !fix };
   Lock.init({ R });
-  Lock.id = null; Lock.k = 0; Object.assign(Lock.state(), { box: null, has: false, rough: false, wholeAt: -9, liveAt: -9 });
+  fresh();
   return R;
+}
+/** The lock as at the start of a match. */
+function fresh() {
+  Lock.id = null; Lock.k = 0; Lock.out = null; Lock.maybe = null; Who.clear();
+  Object.assign(Lock.state(), { seenBox: null, box: null, has: false, rough: false, wholeAt: -9, liveAt: -9 });
 }
 const run = (secs, from = 0) => { let t = from; for (let i = 0; i < Math.round(secs * 60); i++) { t += 1 / 60; Lock.update(1 / 60, t); } return t; };
 
@@ -139,9 +145,9 @@ test('the lock lets go: nobody in the sights, another target, a drone, out of pl
   assert.equal(Lock.id, null);
   world(); t = run(0.5); G.phase = 'end'; run(1.2, t);
   assert.equal(Lock.id, null);
-  // the person is tagged out
-  world(); t = run(0.5); G.players.get('b').alive = false; run(1.2, t);
-  assert.equal(Lock.id, null);
+  // the person is tagged out and walks out of my sights
+  world(); t = run(0.5); G.players.get('b').alive = false; G.self.target = null; G.pose.seen = false; G.pose.box = null; run(1.2, t);
+  assert.equal(Lock.id, null); assert.equal(Lock.out, null);
   // not the real world, or no camera yet: nothing happens and nothing throws
   world(); Lock.init({ R: { isAR: false, camera: camera() } }); run(0.3);
   assert.equal(Lock.id, null);
@@ -184,4 +190,220 @@ test('a box that is cut off does not move a lock that has the whole person; with
   world(); G.pose.box = { x: 334, y: 107, w: 176, h: 176, score: 0.6, cut: true };
   run(0.5);
   assert.equal(Lock.id, 'b'); assert.ok(Lock.k > 0.99);
+});
+
+// ---- somebody who is out (SPEC 13.10): no rule makes them a target any more, but they still stand there, and the mark must be on them
+const seenAt = (x, w = 84) => { G.pose.box = { x, y: 120, w, h: 200, score: 0.8 }; };
+/** ... for `secs`, with a look every 0.12 s, as the detector does. */
+const looks = (x, secs, t) => { for (let i = 0; i < Math.round(secs / 0.12); i++) { seenAt(x + (i % 3 - 1)); t = run(0.12, t); } return t; };
+
+test('the person I tagged stays marked for as long as the camera has them', () => {
+  const R = world({ acc: null, fix: null });
+  let t = run(0.5);
+  G.players.get('b').alive = false; G.self.target = null;            // the host says: out
+  t = run(1 / 60, t);
+  assert.equal(Lock.id, 'b'); assert.equal(Lock.out, 'b'); assert.ok(Lock.k > 0.99, 'no gap: ' + Lock.k);
+  seenAt(396); t = run(1.5, t); seenAt(410); t = run(1.5, t);          // they walk off, a step every look
+  assert.equal(Lock.out, 'b'); near(project(R.camera, Lock.x, Lock.y, Lock.z).x, 452, 0.5, 'the mark goes with them');
+  G.players.get('b').alive = true; t = run(1 / 60, t);
+  assert.equal(Lock.out, null, 'back in: not out any more'); assert.equal(Lock.id, 'b', 'and the "back in" sign still has its place');
+});
+
+test('nobody else in the match is taken for the one who is out', () => {
+  // three friends indoors, no GPS: with b out the rules offer the only one left, c, for whoever stands there
+  world({ acc: null, fix: null });
+  G.players.set('c', { id: 'c', bot: 0, alive: true, x: 5, z: -5, rx: 5, rz: -5, acc: null });
+  let t = run(0.5);
+  G.players.get('b').alive = false; G.self.target = { id: 'c', dist: 7, zone: 'body' };
+  t = looks(380, 1, t);
+  assert.equal(Lock.id, 'b', 'the same person in the same place'); assert.equal(Lock.out, 'b');
+  seenAt(690); t = run(0.4, t);                                        // the next look finds somebody at the other end of the picture
+  assert.equal(Lock.id, 'c'); assert.equal(Lock.out, null);
+});
+
+test('my shot hit somebody else: that takes no mark off the one who is out', () => {
+  // the host only repeats whom my own phone named: a shot on its way when they went out, or a wrong name, says nothing about who stands there
+  world({ acc: 4, fix: { acc: 4 }, at: [0, -4] }); G.pose.heading = 0; G.pose.yaw = 0;
+  G.players.set('c', { id: 'c', bot: 0, alive: true, x: 21.6, z: 12.5, rx: 21.6, rz: 12.5, acc: 4 });      // c: 25 m away, 120 degrees to the side
+  let t = run(0.5);
+  G.players.get('b').alive = false; G.players.get('b').diedAt = t; G.self.target = { id: 'c', dist: 25, zone: 'body' }; t = run(0.3, t);
+  assert.equal(Lock.out, 'b');
+  Lock.landed('c', t); t = looks(384, 3, t);
+  assert.equal(Lock.out, 'b'); assert.equal(Lock.id, 'b');
+});
+
+test('coming back to somebody who is out: known by GPS, or because there is nobody else', () => {
+  world({ acc: null, fix: null });                                     // a duel: whoever I see is b
+  G.players.get('b').alive = false; G.self.target = null;
+  run(0.3);
+  assert.equal(Lock.out, 'b');
+  const R = world({ acc: 4, fix: { acc: 4 }, at: [0, -20] }); G.pose.heading = 0; G.pose.yaw = 0;      // out in the field, b straight ahead, c to the right
+  G.players.set('c', { id: 'c', bot: 0, alive: true, x: 20, z: 0, rx: 20, rz: 0, acc: 4 });
+  G.players.get('b').alive = false; G.self.target = null;
+  const far = (x) => { const h = 1.7 * PX_TAN / 20; G.pose.box = { x, y: H / 2 - h * 0.1, w: h * 0.34, h, score: 0.8 }; };      // as large as somebody is 20 m away
+  far(418); run(0.3);
+  assert.equal(Lock.out, 'b');
+  G.pose.yaw = 90; R.camera = camera(90); far(419); run(1, 5);                             // now I look at c, a team-mate who is in
+  assert.equal(Lock.out, null);
+});
+
+/** I stand in the middle, b is `d` metres north of me and out, c stands `gap` metres beside b and is in. at(who): the phone points at them and the camera shows them. */
+function pair(d, gap, { acc = 4, fix = { acc: 4 }, target = 'c', space } = {}) {
+  const R = world({ acc, fix, at: [0, -d] }), h = 1.7 * PX_TAN / d, side = Math.atan(gap / d) * 180 / Math.PI;
+  G.set = { space }; G.pose.heading = fix ? 0 : null;
+  G.players.set('c', { id: 'c', bot: 0, alive: true, x: gap, z: -d, rx: gap, rz: -d, acc });
+  const at = (who, more = 0) => { const yaw = (who === 'c' ? side : 0) + more; R.camera = camera(yaw); G.pose.yaw = yaw; G.pose.seen = true; G.pose.box = { x: W / 2 - h * 0.17, y: H / 2 - h * 0.1, w: h * 0.34, h, m: d, score: 0.8 }; };
+  const away = () => { G.pose.seen = false; G.pose.box = null; };
+  const out = (t) => { const b = G.players.get('b'); b.alive = false; b.diedAt = t; G.self.target = target ? { id: target, dist: d, zone: 'body' } : null; };
+  /** looks at them for `secs`, a look every 0.12 s, the hand trembling a little */
+  const look = (who, secs, t) => { for (let i = 0; i < Math.round(secs / 0.12); i++) { at(who, (i % 3 - 1) * 0.15); t = run(0.12, t); } return t; };
+  return { R, at, away, out, look };
+}
+
+test('two friends side by side: the one who is out keeps the mark, the one who is in never gets it', () => {
+  for (const d of [3, 5, 7, 12, 20]) for (const target of ['c', null]) {              // null: c is my team-mate, no rule offers them
+    const P = pair(d, 1, { target }); let t = P.look('b', 0.5, 0);
+    P.out(t); t = P.look('b', 0.4, t);
+    assert.equal(Lock.out, 'b', d + ' m: on the one who is out');
+    P.at('c'); t = run(0.05, t);
+    assert.equal(Lock.out, null, d + ' m: the first look at the one who is in takes the mark off them');
+    for (let i = 0; i < 25; i++) { t = P.look('c', 0.12, t); assert.equal(Lock.out, null, d + ' m, ' + i); }
+    if (target) { assert.equal(Lock.id, 'c'); assert.ok(Lock.k > 0.99, d + ' m: their own plate stands over them'); }
+    t = P.look('b', 0.4, t);
+    assert.equal(Lock.out, 'b', d + ' m: back on the one who is out');
+  }
+});
+
+test('the detector says itself that it is another person, or the same one (box.id)', () => {
+  const P = pair(5, 0.5, { acc: null, fix: null }); let t = 0;                 // shoulder to shoulder: the place alone does not tell
+  const at = (who, id) => { P.at(who); G.pose.box.id = id; };
+  for (let i = 0; i < 4; i++) { at('b', 7); t = run(0.12, t); } P.out(t); at('b', 7); t = run(0.12, t); assert.equal(Lock.out, 'b');
+  at('c', 8); t = run(0.12, t); assert.equal(Lock.out, null, 'another number, another person');
+  fresh();
+  G.players.get('b').alive = true; G.self.target = { id: 'b' }; for (let i = 0; i < 4; i++) { at('b', 7); t = run(0.12, t); } P.out(t); at('b', 7); t = run(0.12, t);
+  P.R.camera = camera(25); G.pose.box = { ...G.pose.box }; t = run(0.12, t);       // they ran: two metres from one look to the next, never lost
+  assert.equal(Lock.out, 'b', 'the same number, the same person');
+});
+
+// ---- whoever is out walks away from the dot (SPEC 13.20): the camera still has them, beside it
+/** No one is under the dot; the finder has somebody `deg` beside it, as number `id`: G.pose.found. The body on the glass is one object that moves every frame. */
+function besides(P, d = 5) {
+  const body = { x: 0, y: 0, w: 0, h: 0 }, h = 1.7 * PX_TAN / d;
+  return (deg, id, t, miss = 0) => {
+    G.pose.seen = false; G.pose.box = null; Object.assign(body, { x: W / 2 + Math.tan(deg * Math.PI / 180) * PX_TAN - h * 0.17, y: H / 2 - h * 0.1, w: h * 0.34, h });
+    G.pose.found = { yaw: deg, pitch: 0, hw: 2, hh: 9, at: t - 0.05, m: d, part: 0, away: d, id, miss, body };
+  };
+}
+test('whoever is out and walks away from the dot keeps the mark for as long as the camera has them', () => {
+  const P = pair(5, 4, { acc: null, fix: null }), beside = besides(P); let t = 0;
+  for (let i = 0; i < 5; i++) { P.at('b'); G.pose.box.id = 7; t = run(0.12, t); } P.out(t); P.at('b'); G.pose.box.id = 7; t = run(0.12, t); assert.equal(Lock.out, 'b');
+  for (let i = 1; i <= 14; i++) {
+    const deg = 8 + i * 1.5; beside(deg, 7, t); t = run(0.12, t); assert.equal(Lock.out, 'b', deg + ' degrees beside the dot'); assert.ok(Lock.k > 0.98 && Lock.body.k > 0.98, 'the mark and the cover: ' + [Lock.k, Lock.body.k]);
+    near(project(P.R.camera, Lock.body.x, Lock.body.y, Lock.body.z).x, W / 2 + Math.tan(deg * Math.PI / 180) * PX_TAN, 6, 'on them');
+  }
+  t = run(0.3, t); assert.equal(Lock.out, 'b'); beside(29, 7, t, 2); G.pose.found.at = t - 0.4; t = run(1 / 60, t); assert.equal(Lock.out, null, 'two looks had their place in the picture, and nobody there');
+  t = run(0.6, t); assert.equal(Lock.id, null);
+  P.at('b', 25); G.pose.box.id = 9; G.pose.box.yaw = 27; t = run(0.4, t); assert.equal(Lock.out, 'b', 'I come back to them where the camera last had them');
+});
+
+test('whoever is out does not lend the mark to somebody, or something, five times as far away beside the dot', () => {
+  for (const [d, stays] of [[5, true], [6.5, true], [3.8, true], [25, false], [1.4, false]]) {
+    const P = pair(5, 4, { acc: null, fix: null }); let t = d * 10; G.players.delete('c');        // only the two of us: nobody else it could be
+    for (let i = 0; i < 5; i++) { P.at('b'); G.pose.box.id = 7; t = run(0.12, t); } P.out(t); P.at('b'); G.pose.box.id = 7; t = run(0.4, t); assert.equal(Lock.out, 'b');
+    besides(P, d)(11, 8, t); t = run(0.12, t); assert.equal(Lock.out, stays ? 'b' : null, d + ' m');
+  }
+});
+
+test('nobody under the dot any more: the cover goes at once, and nothing is left of it where nobody stands', () => {
+  for (const other of [false, true]) {                                       // other: beside the dot stands somebody who is in
+    const P = pair(5, 4, { acc: null, fix: null }), beside = besides(P); let t = 0;
+    for (let i = 0; i < 5; i++) { P.at('c'); G.pose.box.id = 5; G.self.target = { id: 'c' }; t = run(0.12, t); } P.away(); t = run(1, t);
+    for (let i = 0; i < 5; i++) { P.at('b'); G.pose.box.id = 7; G.self.target = { id: 'b' }; t = run(0.12, t); } P.out(t); P.at('b'); G.pose.box.id = 7; t = run(0.12, t); assert.equal(Lock.out, 'b'); assert.equal(Lock.going, false);
+    if (other) beside(38, 8, t); else { P.away(); G.pose.found = null; }
+    t = run(1 / 60, t); assert.equal(Lock.out, null); assert.equal(Lock.going, true, 'the sign goes where it stands (hud.js)'); t = run(0.14, t); assert.ok(Lock.body.k < 0.05, 'the cover: ' + Lock.body.k); t = run(0.6, t); assert.equal(Lock.id, null);
+  }
+  // the finder says nothing for a moment (nothing is known): that is a flicker, as ever
+  const P = pair(5, 4, { acc: null, fix: null }); let t = P.look('b', 0.5, 0); P.out(t); t = P.look('b', 0.3, t); G.pose.seen = null; G.pose.box = null; t = run(0.2, t); assert.equal(Lock.out, 'b'); assert.ok(Lock.body.k > 0.98);
+});
+
+test('compass and GPS clearly say that it is somebody who is in: then it is them', () => {
+  const P = pair(25, 60); let t = P.look('b', 0.5, 0);                         // c is 60 m to the side of b by GPS
+  P.out(t); t = P.look('b', 0.3, t); assert.equal(Lock.out, 'b');
+  const c = G.players.get('c'), b = G.players.get('b'); c.x = c.rx = 0; c.z = c.rz = -25; b.x = b.rx = 60; b.z = b.rz = -25;      // the phones report: they have changed places
+  t = P.look('b', 0.4, t);
+  assert.equal(Lock.out, null); assert.equal(Lock.id, 'c');
+});
+
+test('I look away and back: whoever is out still has the mark, in a room without GPS too', () => {
+  for (const fix of [null, { acc: 15 }]) for (const secs of [0.6, 1.3, 2.5]) {
+    const P = pair(4, 4, { acc: fix ? 15 : null, fix, space: 'room' }); let t = P.look('b', 0.5, 0);
+    P.out(t); t = P.look('b', 0.4, t);
+    P.away(); t = run(secs, t); assert.equal(Lock.out, null);
+    P.at('b', 1.5); t = run(0.3, t);
+    assert.equal(Lock.out, 'b', secs + ' s, ' + JSON.stringify(fix)); assert.equal(Lock.maybe, null);
+  }
+});
+
+test('nobody knows who it is: no name on the person and no OUT, only that it may be them', () => {
+  const P = pair(5, 4, { acc: null, fix: null }); P.out(0);                    // tagged by somebody else, and I have seen neither of them
+  let t = P.look('b', 0.5, 0);
+  assert.equal(Lock.out, null); assert.equal(Lock.maybe, 'b'); assert.equal(Lock.id, null, 'the only one left is not written over whoever stands there');
+  Lock.landed('c', t); t = P.look('b', 0.3, t); assert.equal(Lock.id, null, 'my shot counts for the one who is left; that does not say who stands there');
+  t = P.look('b', 9, t); Lock.landed('c', t); t = P.look('b', 0.4, t);            // one life, long after: the game goes on with them
+  assert.equal(Lock.id, 'c'); assert.equal(Lock.maybe, null);
+  G.players.get('b').alive = true; t = P.look('b', 0.3, t); assert.equal(Lock.maybe, null);
+  // the camera had c the whole time: they are c, whoever goes out elsewhere
+  const Q = pair(5, 4, { acc: null, fix: null }); G.self.target = { id: 'c' }; t = Q.look('c', 0.5, 0); Q.out(t); t = Q.look('c', 1, t);
+  assert.equal(Lock.id, 'c'); assert.equal(Lock.maybe, null);
+});
+
+test('nothing but the camera says that it is the one who is out: whoever shoots at them a while after the tag means somebody who is in', () => {
+  const P = pair(4, 4, { acc: null, fix: null }); let t = P.look('b', 0.5, 0); P.out(t); t = P.look('b', 0.4, t);
+  const shoot = (secs) => { for (let i = 0; i < secs * 8; i++) { if (Lock.out !== null) Lock.refused(t); t = P.look('b', 0.12, t); } };
+  shoot(1.2); assert.equal(Lock.out, 'b', 'the trigger still down after the tag changes nothing');
+  t = P.look('b', 1, t); assert.equal(Lock.out, 'b', 'nobody shoots at them: the sign stays'); shoot(0.12); assert.equal(Lock.out, null); assert.equal(Lock.maybe, 'b', 'from here on the rules decide again');
+  // nobody shoots, and nobody comes back (one life): after four seconds it is not said any more
+  const Q = pair(4, 4, { acc: null, fix: null }); t = Q.look('b', 0.5, 0); Q.out(t); t = Q.look('b', 3.8, t); assert.equal(Lock.out, 'b'); t = Q.look('b', 0.6, t); assert.equal(Lock.out, null);
+  // a match of two: it can be nobody else
+  const D = pair(4, 4, { acc: null, fix: null, target: null }); G.players.delete('c'); t = D.look('b', 0.5, 0); D.out(t); t = D.look('b', 9, t); assert.equal(Lock.out, 'b');
+});
+
+test('while I am out myself I still see who else is out', () => {
+  world({ acc: null, fix: null });
+  G.players.get('b').alive = false; G.self.target = null; G.self.alive = false;
+  run(0.3);
+  assert.equal(Lock.out, 'b');
+});
+
+test('where the person themself is in the picture: their whole height, the body in the middle of it, held in the world', () => {
+  const R = world();
+  let t = run(0.5);
+  const b = Lock.body, at = () => project(R.camera, b.x, b.y, b.z);
+  near(at().x, 422, 0.1); near(at().y, 220, 0.1); near(b.h, 200, 0.1); assert.ok(b.w > 60 && b.w < 100, 'as wide as a person: ' + b.w);
+  // arms spread: the box is as wide as the arms reach, the body is not; and the detector may say where the body is
+  G.pose.box = { x: 280, y: 120, w: 220, h: 200, score: 0.8, body: { x: 300, y: 150, w: 60, h: 150 } }; t = run(1, t);
+  near(at().x, 330, 0.5, 'the middle of the body, not of the arms'); assert.ok(b.w < 105, 'no wider than a person: ' + b.w);
+  // head and shoulders over a hedge: they are taller than what is seen
+  G.pose.box = { x: 380, y: 200, w: 75, h: 100, score: 0.8, part: 1 }; t = run(1, t);
+  assert.ok(b.h > 180, 'the rest of them is behind the hedge: ' + b.h); near(at().y - b.h / 2, 200, 1, 'the top is the top of the head');
+  // through a scope that magnifies twice they are twice as large
+  G.pose.box = { x: 380, y: 120, w: 84, h: 200, score: 0.8 }; t = run(1, t);
+  R.camera.projectionMatrix.elements[0] *= 2; R.camera.projectionMatrix.elements[5] *= 2; run(1 / 60, t);
+  near(b.h, 400, 0.5);
+});
+
+test('between two looks the light and the sign go with the body the finder moves (box.body), also where the picture cuts it off, by day and in the dark', () => {
+  const R = world({ acc: null, fix: null }), body = { x: 380, y: 120, w: 70, h: 200 }, at = () => project(R.camera, Lock.body.x, Lock.body.y, Lock.body.z), sign = () => project(R.camera, Lock.x, Lock.y, Lock.z);
+  G.pose.box = { x: 380, y: 120, w: 70, h: 200, m: 3, away: 3, part: 0, id: 1, yaw: 0, score: 0.8, body };
+  let t = run(0.5), last = at().x;
+  for (let i = 0; i < 60; i++) {                                        // they walk for a second; the finder looks twice a second, as an old phone in the dark does
+    body.x += 2; if (i % 30 === 29) G.pose.box = { ...G.pose.box, x: body.x - 6 };
+    t += 1 / 60; Lock.update(1 / 60, t); const x = at().x;
+    if (i > 5) { near(x - last, 2, 0.6, 'frame ' + i + ': as smooth as they walk'); near(sign().x, x, 1, 'the sign over them goes with them'); }
+    last = x;
+  }
+  near(at().x, body.x + 35, 6, 'and hardly behind'); near(at().y, 220, 0.5); near(Lock.body.h, 200, 0.5);
+  // so near that only their middle is in the picture: the finder's box is what it sees, the body is the whole of them
+  Object.assign(body, { x: 330, y: -60, w: 180, h: 620 }); G.pose.box = { x: 330, y: 20, w: 180, h: 350, m: 0, away: 1.2, part: 0, cut: true, id: 1, yaw: 0, score: 0.8, body }; run(0.6, t);
+  near(Lock.body.h, 620, 3); near(at().y, 250, 2, 'the middle of all of them'); near(sign().y, H * 0.27, 1, 'the sign stays on the stage');
 });

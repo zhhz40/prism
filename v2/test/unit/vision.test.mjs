@@ -1,6 +1,7 @@
 // Low light (SPEC 13.13): when is the camera picture too dark for the person detector?
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { darkStep, meanLuma, meanColor, Vision, fresh } from '../../src/client/vision.js';
 
 const run = (samples, st = { dark: false, run: 0 }) => samples.map((l) => darkStep(st, l).dark);
@@ -149,4 +150,30 @@ test('left while the person finder is still loading: it does not come up blind, 
     await L.arrive(); assert.equal(Vision.state, 'off', 'loaded, but nobody is looking'); assert.equal(await again, 'off'); assert.equal(await look(), 0);
     assert.equal(await Vision.start(video), 'on'); assert.ok(await look() > 0, 'and now it looks'); assert.equal(L.workers.length, 1, 'kept from before');
   } finally { L.end(); }
+});
+
+test('while the finder comes up it says so: the page stands still for moments, and the night picture must not be judged by them (13.13)', async () => {
+  const L = slowLine(), was = Vision.passes;
+  try {
+    Vision.passes = 0; assert.equal(Vision.warming, false, 'not wanted: nothing comes up');
+    Vision.start(video); assert.equal(Vision.warming, true); await L.arrive(); assert.equal(Vision.state, 'on'); assert.equal(Vision.warming, true, 'its first looks make its shaders');
+    Vision.passes = 3; assert.equal(Vision.warming, false);
+    assert.match(readFileSync(new URL('../../src/render/engine.js', import.meta.url), 'utf8'), /o\.ms = [^;]*Vision\.warming[^;]*\? 0 : ms;/, 'the Engine asks');
+  } finally { Vision.passes = was; L.end(); }
+});
+
+test('coming up ends by itself: where nobody is looked for (Last Stand with friends, friends against bots) the night picture is judged all the same', async () => {
+  const L = slowLine(), was = Vision.passes, real = performance.now.bind(performance); let skip = 0; Object.defineProperty(performance, 'now', { configurable: true, writable: true, value: () => real() + skip });
+  try {
+    Vision.passes = 0; Vision.start(video); await L.arrive(); assert.equal(Vision.state, 'on'); assert.equal(Vision.warming, true);
+    skip += 4000; assert.equal(Vision.warming, true, 'somebody may still be looked for'); skip += 2000; assert.equal(Vision.warming, false, 'on for six seconds, and nobody has asked for a look');
+    skip += 60000; Vision.update(performance.now() / 1000, 1); assert.equal(Vision.warming, true, 'the match starts a minute later: these are its first looks'); skip += 6000; assert.equal(Vision.warming, false, 'never for longer than some seconds');
+  } finally { Vision.passes = was; L.end(); delete performance.now; }
+});
+test('a line so slow that the finder does not come for a quarter of a minute: the night picture is not waiting for it any longer', async () => {
+  const L = slowLine(), was = Vision.passes, real = performance.now.bind(performance); let skip = 0; Object.defineProperty(performance, 'now', { configurable: true, writable: true, value: () => real() + skip });
+  try {
+    Vision.start(video); assert.equal(Vision.state, 'loading'); skip += 12000; assert.equal(Vision.warming, true); skip += 8000; assert.equal(Vision.state, 'loading'); assert.equal(Vision.warming, false);
+    Vision.passes = 0; await L.arrive(); assert.equal(Vision.warming, true, 'it is there: now its first looks make its shaders');
+  } finally { Vision.passes = was; L.end(); delete performance.now; }
 });

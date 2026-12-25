@@ -1,6 +1,6 @@
 // Prism Tag v2 — renderer, cameras, lights, reflections, the film (tone curve and grade), adaptive quality, the camera rig.
 // Contract: SPEC.md 6.7. The training range itself, with its sky, is drawn by arena3d.js.
-import { EYE, END_MOMENT } from '../core/const.js';
+import { EYE, END_MOMENT, WEAPONS } from '../core/const.js';
 import { clamp, lerp, damp, DEG } from '../core/util.js';
 import { ray as castRay } from '../core/arena.js';
 import { Vision } from '../client/vision.js';
@@ -12,6 +12,8 @@ import { makeFloor, makeSoftShadows } from './floor.js';
 import { makeFinish } from './finish.js';
 import { FILM } from './film.js';
 import { reflect } from './reflect.js';
+import { makeNight, makeGlow, makeDusk, shown } from './night.js';
+import { calmer } from '../core/calm.js';
 
 const FOV_HIP = 62, FOV_VIEW = 50, FOV_MENU = 46, NEAR = 0.12, FAR = 1500;
 const SKY_CLEAR = 0x9fb3c6;                    // behind the range until its sky is there
@@ -133,7 +135,7 @@ const S = {            // private engine state
   flightT: 0, flightFixed: false, trauma: 0, wasAlive: true, downAt: 0, downYaw: 0, downMax: 2.8,
   matchAt: -9, wasMatch: false, hemi: null, key: null, envRoom: null, envSim: null, roomPic: null, range: null, floor: null, soft: null, finish: null,
   viewSun: 1, shadowMode: '', shadowOff: false, hurry: false, restTo: 0, mobile: false, cls: 'high', chip: '', ladder: null, warm: null, first: 0, wait: false, scanAt: 0, lostAt: 0, pose: [0, 0, 0, 0, 0, 0],
-  vHemi: null, vKey: null, tints: null, camHave: false, camN: -1, camPin: false, room: null, side: [0, 0, 0], turning: false, lit: [0, 0, 0, 0], pageZoom: 1,
+  vHemi: null, vKey: null, tints: null, camHave: false, camN: -1, camPin: false, camLift: 0, night: null, glow: null, dusk: makeDusk(), nightOn: false, unlit: 0, unlitN: -1, nightCalm: 0, room: null, side: [0, 0, 0], turning: false, lit: [0, 0, 0, 0], pageZoom: 1,
 };
 let R = null, T = null, V3 = null;
 
@@ -303,7 +305,9 @@ function setCamZoom(zoom, lens = 1) {
   if (Math.abs(page - S.pageZoom) < 0.0005) return;
   S.pageZoom = page;
   const video = S.ctx.dom && S.ctx.dom.cam;
-  if (video) video.style.transform = page > 1 ? 'scale(' + page.toFixed(4) + ')' : '';
+  const how = page > 1 ? 'scale(' + page.toFixed(4) + ')' : '';
+  if (video) video.style.transform = how;
+  if (S.night) S.night.zoom(how);
 }
 function applyShake(dt, now) {
   if (S.trauma <= 0) return;
@@ -341,6 +345,53 @@ function updateViewLight(dt) {
   S.vKey.position.copy(V3).multiplyScalar(3);
 }
 
+// ---------------------------------------------------------------- the picture at night (SPEC 13.13, night.js) ----
+const UNLIT = 38;                      // a picture darker than this on average: a street without lamps (0..255)
+const NO_TONE = { luma: -1, r: 0, g: 0, b: 0, n: 0 }, SPOT = { x: 0, y: 0, behind: false };
+const NIGHT = { lag: 0, tanX: 0.65, rot: 0, lens: 1, ms: 0, rate: 60, heat: 0, wide: 2, glow: { u: 0.5, v: 0.6, k: 0, was: false } };
+/** Once a frame, before anything is drawn: the camera picture is lifted when it is dark. Costs nothing by day. */
+function updateNight(dt, now, ms) {
+  const N = S.night, G = S.ctx.G, p = G.phase; if (!N) return;
+  if (!R.isAR || !(p === 'countdown' || p === 'play' || p === 'end')) { nightOff(); return; }
+  const o = NIGHT, View = S.ctx.View, pose = G.pose || {}, video = S.ctx.dom.cam, t = Vision.tone(video) || NO_TONE, glow = o.glow;
+  glow.was = glow.k > 0; glow.k = S.glow.on ? S.glow.step(now, dt) : 0;
+  if (pose.camera) {
+    const W = View.rot ? View.h : View.w, H = View.rot ? View.w : View.h, cut = Math.max(1, (video.videoWidth / video.videoHeight || 1) / (W / H));   // a screen narrower than the picture shows only its middle
+    const lens = pose.lens > 1 ? pose.lens : 1;
+    o.lag = pose.lag || 0.1; o.rot = View.rot; o.lens = lens; o.wide = video.videoWidth / video.videoHeight || 1.78;
+    o.tanX = Math.tan(clamp((G.cfg && G.cfg.arFov) || 66, 30, 120) * DEG / 2) * (View.rot ? H && W / H : 1) * cut / lens;
+    o.ms = S.gov.frozen || S.warm.left || Vision.warming || now < S.nightCalm ? 0 : ms;     // while things are made ready, the person finder too, a late frame is not the night picture's fault
+    o.rate = S.gov.rate; o.heat = S.gov.heat;
+    N.step(now, dt, t.luma, o); if (S.unlit < 2 && p !== 'end') careful(t);
+  } else N.off();
+  R.camLate = N.late; calmScreen(S.dusk.step(now, N.how === 'off' ? 0 : N.lift));
+}
+function calmScreen(on) { if (on !== S.nightOn) { S.nightOn = on; document.body.classList.toggle('night', on); } }
+/** Out of the match (also from its middle, where a page covers everything and no frame is drawn any more): nothing of it stays. */
+function nightOff() { const N = S.night; if (!N) return; if (N.how !== 'off' || N.lift) N.stop(); R.camLate = 0; S.dusk.stop(); calmScreen(false); }
+/** Once a match, when the place is really dark (two looks in a row): a line about the ground. */
+function careful(t) {
+  if (t.n === S.unlitN || !(t.luma >= 0)) return;
+  S.unlitN = t.n; S.unlit = t.luma < UNLIT ? S.unlit + 1 : 0;
+  if (S.unlit === 2) S.ctx.bus.emit('toast', { text: 'It is dark here. Play only where you can see the ground.', kind: 'info', ground: true });
+}
+/** Where on the camera picture a place in the world is (0..1, v down), for the light of a shot. */
+function glowAt(x, y, z) {
+  const View = S.ctx.View, v = S.ctx.dom.cam, g = NIGHT.glow; R.toScreen(x, y, z, SPOT);
+  if (SPOT.behind) { g.u = 0.5; g.v = 1.1; return false; }
+  const px = View.rot ? View.h - SPOT.y : SPOT.x, py = View.rot ? SPOT.x : SPOT.y, W = View.rot ? View.h : View.w, H = View.rot ? View.w : View.h, k = Math.max(W / (v.videoWidth || W), H / (v.videoHeight || H)) * S.pageZoom;
+  g.u = clamp(0.5 + (px - W / 2) / ((v.videoWidth || W) * k), -0.5, 1.5); g.v = clamp(0.5 + (py - H / 2) / ((v.videoHeight || H) * k), -0.5, 1.5); return true;
+}
+function onShotLight(e) {
+  if (!R.isAR || !S.night || !S.night.dark || !e.mine || e.pellet || !R.muzzle) return;
+  const w = WEAPONS[e.w]; if (!w || w.quiet || w.melee) return;
+  R.muzzle(V3); glowAt(V3.x, V3.y, V3.z); S.glow.shot(S.ctx.G.now, 0.7, calmer());
+}
+function onBoomLight(e) {
+  if (!R.isAR || !S.night || !S.night.dark || !e.p || /smoke|scan|heal/.test(e.kind || '')) return;
+  S.glow.shot(S.ctx.G.now, glowAt(e.p[0], e.p[1], e.p[2]) ? 1.2 : 0.5, calmer());
+}
+
 /** Follow the camera picture (real world) or go back to neutral (range). dt = real seconds since the last frame. */
 function updateCamLight(dt) {
   if (!R.isAR) {
@@ -350,8 +401,10 @@ function updateCamLight(dt) {
     if (t && t.n !== S.camN) {
       const c = Vision.sides(), e = R.camera.matrixWorld.elements;
       if (c && !(S.ctx.G.self && S.ctx.G.self.ads > 0.2)) { roomLook(S.room, c, Math.atan2(-e[8], e[10]) / DEG, 2 * Math.atan(Math.tan(R.camera.fov * DEG / 2) * R.camera.aspect) / DEG); roomSide(S.room, S.side); }
-      S.camN = t.n; lightFor(t.luma, t.r, t.g, t.b, CAM_TO);
+      S.camN = t.n; S.camLift = -1;
     }
+    const lift = S.night ? S.night.lift : 0;                          // what is drawn stands in the light the player sees: that of the lifted picture
+    if (t && Math.abs(lift - S.camLift) > 0.01) { const y = shown(t.luma, lift), k = t.luma > 0 ? y / t.luma : 1; S.camLift = lift; lightFor(y, t.r * k, t.g * k, t.b * k, CAM_TO); }
     turnKey(dt);
     if (t || S.camPin) {
       if (S.camHave) lightStep(CAM, CAM_TO, dt);
@@ -400,6 +453,7 @@ function onRestored() {
     S.warm.reset(); S.scanAt = 0; S.shadowOff = false; setShadows();
     resize();
     S.gov.settle(performance.now() / 1000, 3); S.last = performance.now();
+    S.nightCalm = performance.now() / 1000 + 3; if (S.night) S.night.back();
     S.ctx.bus.emit('quality', { level: R.quality });                  // lets other modules refresh anything GPU-side
   } catch (err) { console.error('[Engine] restore', err); }
 }
@@ -477,6 +531,7 @@ export const Engine = {
     R = this.R = {
       chip: S.cls,                                                      // 'high' | 'mid' | 'low': what this phone's graphics can carry
       camZoom: 1,                                                       // real world: how far the scope magnifies the camera picture
+      camLate: 0,                                                       // at night: seconds the lifted picture reaches the glass later than the video would (Sensors adds them to the camera's delay)
       camLight: CAM,                                                    // the room's light, as Engine.camLight (SPEC 13.20)
       THREE: T, renderer, scene, camera, world, viewScene, viewCam, quality: 1, isAR: false, env: null,
       shake(amount) { S.trauma = Math.min(1, S.trauma + Math.max(0, +amount || 0)); },
@@ -497,6 +552,8 @@ export const Engine = {
     S.floor = makeFloor(T, renderer); scene.add(S.floor.mesh);
     S.soft = makeSoftShadows(T); R.world.add(S.soft.mesh); S.room = makeRoom();
     S.finish = makeFinish(T, renderer, S.mobile);
+    S.glow = makeGlow();
+    if (dom.cam) S.night = makeNight({ video: dom.cam, pose: (t, out) => { const eyes = ctx.mods && ctx.mods.Sensors; return !!(eyes && eyes.poseAt && eyes.poseAt(t, out)); }, log: (why) => { S.nightWhy = why; } });
 
     S.last = performance.now();
     setupGovernor(S.last / 1000);
@@ -507,13 +564,17 @@ export const Engine = {
     bus.on('resize', () => { if (R) { resize(); S.gov.settle(performance.now() / 1000, 1.5); } });
     bus.on('phase', (e) => {
       if (!S.gov) return;
-      S.gov.settle(performance.now() / 1000, 2); S.scanAt = 0;
-      const on = e && e.to !== 'home' && e.to !== 'lobby'; holdEffects(on); if (!on) setShadows();
+      S.nightCalm = performance.now() / 1000 + 2; S.gov.settle(performance.now() / 1000, 2); S.scanAt = 0;
+      const on = e && e.to !== 'home' && e.to !== 'lobby'; holdEffects(on); if (!on) { setShadows(); nightOff(); }
+      if (e && (e.to === 'countdown' || (e.to === 'play' && e.from !== 'countdown'))) {      // a new match for this phone, or one that was running when it joined
+        S.unlit = 0; if (S.night) S.night.start(S.cls === 'low' || S.gov.heat > 1 || (G.cfg && G.cfg.quality === 'low') ? 1 : 2);
+      }
     });
     bus.on('cfg', (e) => {
       if (!e || e.key !== 'quality') return;
       setupGovernor(performance.now() / 1000); holdEffects(playing()); applyTier(true);
     });
+    bus.on('shot', onShotLight); bus.on('boom', onBoomLight);
     canvas.addEventListener('webglcontextlost', onLost, false);
     canvas.addEventListener('webglcontextrestored', onRestored, false);
     return R;
@@ -548,12 +609,13 @@ export const Engine = {
 
   render(dt, now) {
     if (R && S.lost && S.lostAt && !document.hidden && performance.now() - S.lostAt > GONE_MS) { S.lostAt = 0; S.ctx.bus.emit('toast', { text: 'The 3D picture stopped. Reload the page.', kind: 'warn' }); }
-    if (!R || S.lost) return;
+    if (!R || S.lost || R.renderer.getContext().isContextLost()) return;      // taken away since the last frame: the page is told a moment later, and three.js would stumble over it
     const t = performance.now(), ms = t - S.last; S.last = t;
     if (S.gov.sample(ms, t / 1000, S.work)) applyTier(true);
     if (!warmUp(t)) return;
     if (S.ctx.G.still) { R.renderer.info.reset(); return; }             // a menu that covers the whole screen (ui/stage.js): nothing to draw, the phone stays cool
     if (S.camStamp !== now) updateCamera(dt, now);
+    updateNight(ms > 0 ? Math.min(ms, 250) / 1000 : 0, now, ms);
     updateCamLight(ms > 0 ? Math.min(ms, 250) / 1000 : 0);
     updateViewLight(dt);
     aimShadow();
@@ -581,6 +643,13 @@ export const Engine = {
     S.camPin = luma !== undefined && luma !== null; S.camHave = false; S.camN = -1;
     if (S.camPin) lightFor(+luma, r === undefined ? +luma : +r, g === undefined ? +luma : +g, b === undefined ? +luma : +b, CAM_TO);
   },
+  /** How the camera picture is drawn at night: how ('off' | 'full' | 'half' | 'filter'), lift (0 = as it is), why it stepped down. */
+  night() { return S.night ? { how: S.night.how, lift: +S.night.lift.toFixed(2), late: S.night.late, why: S.nightWhy || '' } : null; },
+  /** Tests and picture tools: 2 the whole night picture, 1 the simple one, 0 the plain filter. */
+  nightLevel(n) { if (S.night) S.night.start(n); },
+  /** The calmed and lifted camera picture as a canvas, or null: by day, on a phone that only has the filter, and until it is up. Its
+   *  buffer is not kept: copy from it in the same task as Engine.render, or it is blank. */
+  get nightPicture() { return S.night ? S.night.canvas : null; },
   /** What WebGL calls the graphics chip, '' when it does not say (the phone check shows it). */
   chip() { return S.chip || ''; },
   stats() {

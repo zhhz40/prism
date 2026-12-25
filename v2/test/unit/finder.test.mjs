@@ -9,11 +9,11 @@ import { Vision } from '../../src/client/vision.js';
 import { rayIn } from '../../src/client/sights.js';
 
 const W = 844, H = 390, VW = 1920, VH = 1080, TAN = Math.tan(33 * DEG), COVER = Math.max(W / VW, H / VH), GLASS = W / 2 / TAN;
-const world = { t: 100, people: [], draws: [], laid: [], looks: 0, ms: 40, aim: null, asked: [], wall: false, blind: () => false };
+const world = { t: 100, people: [], draws: [], laid: [], looks: 0, ms: 40, aim: null, asked: [], wall: false, late: 0, past: [], blind: () => false };
 let line = null, small = null;                                                 // the page's end of the worker
 globalThis.window = { innerWidth: W, innerHeight: H };
 globalThis.document = { hidden: false, createElement: () => ({ width: 0, height: 0, getContext: () => ({ setTransform() {}, globalAlpha: 1, fillRect() { world.laid = []; },
-  drawImage(...a) { if (a.length > 5) { world.draws.push({ side: a[3], pose: { ...world.aim }, people: world.people.map((p) => ({ ...p })) }); } else if (a.length === 3) world.laid.push({ pic: a[0], x: a[1], y: a[2], a: this.globalAlpha }); else small = a[0]; }, getImageData: () => { const data = new Uint8ClampedArray(256).fill(world.luma); if (world.lamp) data.fill(250, 0, world.lamp * 4); if (small === video && world.sides !== null) for (let i = 0; i < 64; i++) { const k = View.rot ? i >> 3 : i % 8; if (k < 2 || k > 5) data.fill(world.sides, i * 4, i * 4 + 4); } return { data }; } }) }) };
+  drawImage(...a) { if (a.length > 5) { const old = world.late > 0 ? world.past.find((h) => h.t >= world.t - world.late - 1e-6) : null; world.draws.push({ side: a[3], pose: { ...world.aim, ...(old ? old.aim : {}) }, people: old ? old.people : world.people.map((p) => ({ ...p })) }); } else if (a.length === 3) world.laid.push({ pic: a[0], x: a[1], y: a[2], a: this.globalAlpha }); else small = a[0]; }, getImageData: () => { const data = new Uint8ClampedArray(256).fill(world.luma); if (world.lamp) data.fill(250, 0, world.lamp * 4); if (small === video && world.sides !== null) for (let i = 0; i < 64; i++) { const k = View.rot ? i >> 3 : i % 8; if (k < 2 || k > 5) data.fill(world.sides, i * 4, i * 4 + 4); } return { data }; } }) }) };
 globalThis.OffscreenCanvas = class { getContext() { return {}; } };
 globalThis.createImageBitmap = async () => ({ close() {} });
 globalThis.Worker = class { constructor() { line = this; } postMessage(m) { if (m.lib) queueMicrotask(() => this.onmessage({ data: { up: 'GPU' } })); else { world.looks++; world.asked.push({ id: m.id, at: world.t, ...world.draws[world.draws.length - 1] }); } } terminate() {} };
@@ -46,13 +46,15 @@ async function play(s, zoom = 1, on = null) {
     world.t += 1 / 60;
     while (world.asked.length && world.t - world.asked[0].at >= world.ms / 1000) { const a = world.asked.shift(); line.onmessage({ data: { id: a.id, list: world.hedge && a.side < 600 && (world.hedge === true || world.hedge(a)) ? [...see(a), HEDGE] : see(a), ms: world.ms } }); }
     if (on) on();
-    Vision.update(world.t, zoom, world.aim); await flush();
+    if (world.late) { world.past.push({ t: world.t, aim: { yaw: world.aim.yaw, pitch: world.aim.pitch }, people: world.people.map((p) => ({ ...p })) }); if (world.past.length > 30) world.past.shift(); }      // late: the camera's picture is so many seconds older than what the phone says about its own turn
+    const told = world.late < 0 ? world.past.find((h) => h.t >= world.t + world.late - 1e-6) : null;      // below 0: what the phone says about its turn is the older one
+    Vision.update(world.t, zoom, told ? { ...world.aim, ...told.aim } : world.aim); await flush();
     if (on && on(true)) return true;
   }
   return false;
 }
 async function fresh(o = {}) {
-  Vision.stop(); Vision.calm = 0; document.hidden = false; Object.assign(world, { people: [], film: false, luma: 120, lamp: 0, sides: null, draws: [], looks: 0, ms: 40, asked: [], wall: false, hedge: false, blind: () => false, aim: { yaw: 0, pitch: 0, roll: 0, tan: TAN, near: 0, far: 0 } }, o);
+  Vision.stop(); Vision.calm = 0; document.hidden = false; Object.assign(world, { people: [], film: false, luma: 120, lamp: 0, sides: null, draws: [], looks: 0, ms: 40, asked: [], wall: false, hedge: false, late: 0, past: [], blind: () => false, aim: { yaw: 0, pitch: 0, roll: 0, tan: TAN, near: 0, far: 0 } }, o);
   View.w = W; View.h = H; View.rot = 0; await Vision.start(video);
 }
 const until = async (want, s, zoom = 1) => { const t = world.t; await play(s, zoom, (after) => after && Vision.seen === want); return Vision.seen === want ? world.t - t : Infinity; };
@@ -428,6 +430,70 @@ test('a swing from one friend to the one beside them is another person; somebody
     await play(3, 1, (after) => { const t = world.t - t0; if (after) { if (Vision.seen === true && Vision.box) ids.add(Vision.box.id); return; } const x = v * Math.max(0, t - 1), lag = v * Math.max(0, t - 1.12); world.people[0].yaw = Math.atan(x / 5) / DEG; world.people[0].d = Math.hypot(5, x); world.aim.yaw = Math.atan(lag / 5) / DEG; });
     assert.equal(ids.size, 1, `${ms} ms a look, ${v} m a second: one person, ${ids.size} numbers`);
   }
+});
+
+/** Where the body on the glass stands, in degrees of the world. */
+const bodyYaw = (body) => world.aim.yaw + Math.atan((body.x + body.w / 2 - W / 2) / GLASS) / DEG;
+test('a swing of the phone away from somebody who stands makes them no walker: the camera is a little behind, and what stands on them does not run on', async () => {
+  for (const [late, most] of [[0, 5], [0.05, 7], [0.1, 10.5]]) for (const ms of [40, 120, 250]) {
+    let worst = 0, runs = 0;
+    for (let k = 0; k < 24; k++) for (const secs of [0.25, 0.45]) {
+      await fresh({ people: [{ yaw: 0, d: 5 }], ms, film: true, late }); await until(true, 4); const body = Vision.box.body, t0 = world.t, at = 1 + k * 0.03; runs++;
+      await play(at + 2, 1, (after) => { const t = world.t - t0; if (!after) world.aim.yaw = t < at ? 0 : 20 * Math.min(1, (t - at) / secs); else if (t > at) worst = Math.max(worst, Math.abs(bodyYaw(body))); });
+    }
+    assert.ok(runs === 48 && worst < most, `a camera ${late} s behind, looks of ${ms} ms: ${worst.toFixed(1)} degrees beside them`);
+  }
+  // somebody who does walk past, the phone after them: as well as before
+  for (const late of [0, 0.05]) for (const v of [1.4, 3]) {
+    let far = 0; for (let k = 0; k < 8; k++) { await fresh({ people: [{ yaw: 0, d: 5 }], film: true, late }); await until(true, 4); const body = Vision.box.body; await play(1 + k * 0.05); const t0 = world.t;
+      await play(3, 1, (after) => { const p = world.people[0]; if (!after) { p.yaw += v / 5 / DEG / 60; world.aim.yaw += (p.yaw - world.aim.yaw) * 0.12; } else if (world.t - t0 > 0.6) far = Math.max(far, Math.abs(bodyYaw(body) - p.yaw) * DEG * 5); }); }
+    assert.ok(far < 0.3, `${v} m a second, a camera ${late} s behind: ${far.toFixed(2)} m beside them`);
+  }
+});
+
+test('a swing from one friend to the other: what stands on the first one never goes over to the second, at any pace, nor for a moment', async () => {
+  const ease = (t) => t * t * (3 - 2 * t); let runs = 0; const wrong = [];
+  for (const late of [0, 0.05, 0.1]) for (const ms of [50, 120, 300]) for (const [d, gap] of [[3, 24], [5, 20], [6, 34]]) for (let k = 0; k < 8; k++) for (const secs of [0.25, 0.5]) {
+    await fresh({ people: [{ yaw: 0, d }, { yaw: gap, d }], ms, film: true, late }); await until(true, 4); await play(0.6); const id = Vision.box.id, t0 = world.t, at = 0.5 + k * 0.055; let over = false;
+    await play(at + secs + 2.2, 1, (after) => { const t = world.t - t0; if (!after) world.aim.yaw = t < at ? 0 : gap * ease(Math.min(1, (t - at) / secs)); else if (t > at + secs + 0.05 && Vision.box && Vision.box.id === id && bodyYaw(Vision.box.body) > gap * 0.6) over = true; });
+    runs++; if (over) wrong.push([late, ms, d, secs].join('/')); assert.ok(Vision.seen === true && Math.abs(bodyYaw(Vision.box.body) - gap) < 8, 'and the second one is found');
+  }
+  assert.ok(runs === 432 && wrong.length <= 1, wrong.length + ' of ' + runs + ': ' + wrong.slice(0, 12).join(' '));
+});
+
+test('a swing from one friend to the other with a slow phone, and a finder that misses whoever the edge of the picture cuts: the second one still gets a number of their own', async () => {
+  const ease = (t) => t * t * (3 - 2 * t), cut = (look, p) => { const q = [0, 0, 0]; rayIn(look.pose, [Math.sin(p.yaw * DEG), 0, -Math.cos(p.yaw * DEG)], q); return Math.abs(q[0]) + 0.25 / p.d > look.side * COVER / 2 / GLASS; };
+  for (const [misses, most] of [[() => false, 0.01], [cut, 0.02]]) {
+    let runs = 0, wrong = 0;
+    for (const late of [0.05, 0.1]) for (const ms of [120, 250, 400]) for (const [d, gap] of [[3, 20], [3, 24], [5, 16], [5, 28], [6, 32]]) for (let k = 0; k < 8; k++) for (const secs of [0.25, 0.5]) {
+      await fresh({ people: [{ yaw: 0, d }, { yaw: gap, d }], ms, film: true, late, blind: misses }); await until(true, 4); await play(0.6); const id = Vision.box.id, t0 = world.t, at = 0.5 + k * 0.111; let over = false;
+      await play(at + secs + 0.9, 1, (after) => { const t = world.t - t0; if (!after) world.aim.yaw = t < at ? 0 : gap * ease(Math.min(1, (t - at) / secs)); else if (t > at + secs + 0.05 && Vision.box && Vision.box.id === id && bodyYaw(Vision.box.body) > gap * 0.6) over = true; });
+      runs++; if (over) wrong++;
+    }
+    assert.ok(runs === 480 && wrong <= most * runs, wrong + ' of ' + runs);
+  }
+  for (const v of [1.4, 3]) for (let k = 0; k < 12; k++) {        // whoever runs past, the phone after them, stays the same one
+    await fresh({ people: [{ yaw: 0, d: 5 }], ms: 120, film: true, late: 0.05, blind: cut }); await until(true, 4); await play(0.6 + k * 0.03); const id = Vision.box.id; let x = 0;
+    await play(2, 1, (after) => { const p = world.people[0]; if (!after) { x += v / 60; p.yaw = Math.atan(x / 5) / DEG; p.d = Math.hypot(5, x); world.aim.yaw += (p.yaw - world.aim.yaw) * 0.15; } }); assert.ok(Vision.seen === true && Vision.box.id === id, v + ' m/s');
+  }
+});
+
+test('a swing of the phone onto somebody who stands: seen in the middle of it, and they do not run off either, whichever comes later, the picture or the direction', async () => {
+  for (const late of [-0.035, 0, 0.05, 0.1]) for (const ms of [50, 120, 250]) {
+    const off = [];
+    for (let k = 0; k < 24; k++) for (const secs of [0.25, 0.45]) {
+      await fresh({ people: [{ yaw: 0, d: 5 }, { yaw: 30, d: 5 }], ms, film: true, late }); await until(true, 4); const t0 = world.t, at = 1 + k * 0.03; let worst = 0, on = false;      // on: what stands on people has come to this one
+      await play(at + 2.5, 1, (after) => { const t = world.t - t0; if (!after) world.aim.yaw = t < at ? 0 : 30 * Math.min(1, (t - at) / secs); else if (t > at + secs + 0.1 && Vision.box) { const d = Math.abs(bodyYaw(Vision.box.body) - 30); if (d < 4) on = true; if (on) worst = Math.max(worst, d); } });
+      off.push(on ? worst : 99);
+    }
+    off.sort((a, b) => a - b); assert.ok(off.length === 48 && off[43] < 6 && off[47] < 12, `picture ${late} s behind, looks of ${ms} ms: nine in ten ${off[43].toFixed(1)}, the worst ${off[47].toFixed(1)} degrees beside them`);
+  }
+});
+
+test('somebody beside the crosshair: where their body is now is told every frame, and how many looks have not shown them since', async () => {
+  await fresh({ people: [{ yaw: 9, d: 4 }], film: true }); await play(1.5); const f = Vision.found; assert.ok(Vision.seen !== true && f && f.body); assert.equal(f.miss, 0);
+  assert.ok(Math.abs(bodyYaw(f.body) - 9) < 1 && f.body.h > 100); const was = f.body.x; world.aim.yaw = 2; await play(1 / 60); assert.ok(f.body.x < was - 10, 'the phone turns, they stay where they are');
+  world.people[0].yaw = 12; await play(1); assert.ok(Math.abs(bodyYaw(f.body) - 12) < 1.5, 'and it goes with them'); world.people = []; await play(1); assert.ok(f.miss >= 2 && world.t - f.at > 0.5, f.miss + ' looks without them');
 });
 
 test('what a look showed is told with its own time and place, also somebody beside the crosshair', async () => {

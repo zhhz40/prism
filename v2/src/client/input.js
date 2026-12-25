@@ -380,6 +380,8 @@ function readPad(g) {
   if (busy || move || look) { touch = false; padAt = performance.now(); }
 }
 function onPadChange() { pad.scan = 0; }
+const KNOCK = 100;                             // ms: what is shorter is one knock
+let buzzUntil = 0;                             // when the pattern that plays now is over
 function buzzPad(ms) {
   try {
     const g = navigator.getGamepads()[pad.index], act = g && g.vibrationActuator;
@@ -548,10 +550,12 @@ export const Input = {
     if (a && a !== document.body && a.blur) a.blur();   // a menu button left focused would be pressed by Space
   },
 
-  /** Vibrate for ms (or a pattern array) when cfg.haptics is on. Safe everywhere; returns whether the phone took it. */
+  /** Vibrate for ms (or a pattern array) when cfg.haptics is on. Safe everywhere; returns whether the phone took it. A new call ends the one that
+   *  runs, so while a pattern plays (I tagged somebody, I am out, back in) the short knocks of shots, hits and buttons are left out. */
   rumble(ms) {
     if (!G || !G.cfg || !G.cfg.haptics || typeof navigator === 'undefined') return false;
-    const pattern = Array.isArray(ms) ? ms : clamp(Math.round(+ms) || 0, 0, 2000);
+    const pattern = Array.isArray(ms) ? ms : clamp(Math.round(+ms) || 0, 0, 2000), now = performance.now();
+    if (Array.isArray(pattern)) buzzUntil = now + pattern.reduce((sum, v) => sum + v, 0); else if (!pattern) buzzUntil = 0; else if (pattern < KNOCK && now < buzzUntil) return false;
     if (pad.live && performance.now() - padAt < PAD_RECENT_MS) buzzPad(Array.isArray(pattern) ? pattern.reduce((sum, v) => sum + v, 0) : pattern);
     try { return !!(navigator.vibrate && navigator.vibrate(pattern)); } catch (err) { return false; }
   },

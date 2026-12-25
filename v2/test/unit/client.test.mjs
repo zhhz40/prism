@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import * as C from '../../src/core/const.js';
 import * as Arena from '../../src/core/arena.js';
 import * as U from '../../src/core/util.js';
+import { View } from '../../src/core/view.js';
 import { bus } from '../../src/core/bus.js';
 import { G, resetSelf, resetMatch, setPhase } from '../../src/core/state.js';
 import { DEFAULT_CFG, newProfile, Store } from '../../src/core/store.js';
@@ -355,6 +356,15 @@ test('resolveVictim: camera rules, hit modes, point blank, missing fixes', () =>
   assert.equal(resolveVictim(Q({ mode: 'gps', heading: null, foes: one })), null, 'no compass');
   assert.equal(resolveVictim(Q({ mode: 'gps', foes: [F('a', 0, -20, { acc: null })] })), null, 'opponent without a position');
   assert.equal(resolveVictim(Q({ mode: 'gps', foes: [F('a', 0, -20, { acc: 999 })] })), null, 'opponent with a useless fix');
+  // the only one left is not that way, somebody who is out is: the camera shows them, and nobody is hit
+  const gone = F('x', 0, -7), left = [F('a', 21.6, 12.5)];
+  assert.equal(resolveVictim(Q({ mode: 'both', seen: true, foes: left, mates: [gone] })), null);
+  assert.equal(resolveVictim(Q({ mode: 'both', seen: true, foes: left, mates: [gone], heading: 180 })).id, 'a', 'nor is the one who is out that way: the rule stands');
+  assert.equal(resolveVictim(Q({ mode: 'both', seen: true, foes: [F('a', 3, -20)], mates: [gone] })).id, 'a', 'both could be: the one who is in');
+  assert.equal(resolveVictim(Q({ mode: 'both', seen: true, foes: [F('a', null, null)], mates: [gone] })).id, 'a', 'they have no fix: nothing speaks against them');
+  assert.equal(resolveVictim(Q({ mode: 'both', seen: true, foes: left, mates: [gone], me: null })).id, 'a', 'no fix of my own');
+  assert.equal(resolveVictim(Q({ mode: 'both', seen: true, foes: left, mates: [gone], heading: null })).id, 'a', 'no compass');
+  assert.equal(resolveVictim(Q({ mode: 'cam', seen: true, foes: left, mates: [gone] })).id, 'a', 'camera only');
   // point blank: 3 m away, bearings are noise, the camera decides when exactly one player is that close
   const close = F('c', 3, 0), other = F('d', 0, -30);
   assert.equal(resolveVictim(Q({ mode: 'both', seen: true, heading: 180, foes: [close, other] })).id, 'c');
@@ -435,15 +445,6 @@ test('resolveVictim: a team-mate in the sights is not my opponent on the other s
   assert.equal(resolveVictim(cam({ foes: [foe], mates: [mate], heading: 112, size: 27 })).id, 'foe');
   assert.equal(resolveVictim(cam({ foes: [F('foe', 1, -8)], mates: [mate] })).id, 'foe', 'side by side: I pull the trigger at opponents');
   assert.equal(resolveVictim(cam({ foes: [foe] })).id, 'foe', 'a duel: whoever is seen is them, whatever GPS says');
-});
-test('resolveVictim: teams, one opponent left: a look at my team-mate a moment ago takes no shot from that opponent', () => {
-  // held < 0: "I have swung to somebody else than a moment ago". The look before was at the team-mate, taken for this opponent
-  const none = { x: null, z: null, acc: null }, foe = F('foe', 0, 0, { ...none, held: -2 }), mate = F('mate', 0, 0, none), cam = (o) => Q({ mode: 'both', seen: true, me: null, heading: null, range: 90, size: 4, part: 0, ...o });
-  assert.equal(resolveVictim(cam({ foes: [foe], mates: [mate] }))?.id, 'foe', 'nobody has a position');
-  const me = { x: 0, z: 0, acc: 15 }, at = (id, x, z, o) => F(id, x, z, { acc: 15, ...o });
-  assert.equal(resolveVictim(cam({ me, heading: 0, foes: [at('foe', 1, -4, { held: -2 })], mates: [at('mate', -1, -4)] }))?.id, 'foe', 'side by side, 15 m wrong');
-  assert.equal(resolveVictim(cam({ me: { x: 0, z: 0, acc: 5 }, heading: 0, size: 8, foes: [F('foe', 25, 10, { held: -2 })], mates: [F('mate', 0, -8)] })), null, 'my team-mate, and the opponent elsewhere: still nobody');
-  assert.equal(resolveVictim(cam({ foes: [foe, F('b', 0, 0, { ...none, held: 0 })] }))?.id, 'b', 'between opponents it still decides');
 });
 test('resolveVictim: a walker far behind the wall is not the friend who stands behind it', () => {
   // two opponents, neither in the picture: one eight metres away, one seventy metres away and well to the side
@@ -2266,6 +2267,30 @@ test('AR: hit modes use the camera as v1 did', () => {
   assert.deepEqual(out('fire')[0].hits, [], 'nor are team mates');
 });
 
+test('AR: a shot at somebody who is out counts for nobody, and for nobody somewhere else either (SPEC 13.20)', () => {
+  const others = [P('p2', { x: 0, z: -7, acc: 6, alive: false }), P('p3', { x: 21.6, z: 12.5, acc: 6 })];           // p2 is out 7 m ahead, p3 is in, 25 m away and 120 degrees to the side
+  playAR({ hit: 'both', others, pose: { seen: true } }); tap();
+  assert.deepEqual(out('fire')[0].hits, [], 'GPS says that the one who is out stands there, and the last one left does not');
+  assert.equal(G.self.target, null, 'nor does their name stand under the dot');
+  step(0.3); sent.length = 0; G.pose.yaw = 120; step(0.2); tap();
+  assert.deepEqual(out('fire')[0].hits.map((h) => h.id), ['p3'], 'turned to the one who is in: they are hit');
+  // no GPS: the lock has kept the one I tagged (render/lock.js)
+  const Lock = ctx.mods.Lock = { out: null, refused: (t) => vain.push(t) }, vain = [];
+  try {
+    for (const hit of ['both', 'cam']) {
+      playAR({ hit, others: others.map((p) => ({ ...p, x: null, z: null, acc: null })), pose: { seen: true, fix: null, heading: null } }); step(0.3); sent.length = 0; vain.length = 0;
+      assert.equal(G.self.target.id, 'p3', 'nobody knows better: the last one left');
+      Lock.out = 'p2'; step(0.2); assert.equal(G.self.target, null); assert.equal(vain.length, 0, 'looking alone is no shot');
+      tap(); assert.deepEqual(out('fire')[0].hits, [], hit); assert.equal(vain.length, 1, 'the lock hears that a shot was refused');
+      step(0.3); sent.length = 0; Lock.out = null; step(0.2); tap();
+      assert.deepEqual(out('fire')[0].hits.map((h) => h.id), ['p3']);
+    }
+    // the lock stays on somebody who is out and stands beside the dot: that says nothing about where the dot is
+    playAR({ hit: 'gps', others, pose: { seen: false } }); step(0.3); G.pose.yaw = 120; Lock.out = 'p2'; step(0.2); sent.length = 0; vain.length = 0; tap();
+    assert.deepEqual(out('fire')[0].hits.map((h) => h.id), ['p3'], 'GPS decides here, and the one it points at is in'); assert.equal(vain.length, 0);
+  } finally { delete ctx.mods.Lock; }
+});
+
 test('AR: the weapon cone and range apply; a blast claims pellets by distance', () => {
   const at = (deg, dist) => [P('p2', { x: dist * Math.sin(deg * U.DEG), z: -dist * Math.cos(deg * U.DEG), acc: 5 })];
   const pull = (slots, others) => { playAR({ hit: 'gps', others, profile: { slots } }); tap(); return out('fire')[0].hits; };
@@ -2296,6 +2321,15 @@ test('AR: nobody was seen when the trigger was pulled, but the picture of that m
   lateAR({ pose: { yaw: 7, heading: 7 } }); tap(); G.pose.yaw = 60; G.pose.heading = 60; step(0.1); G.pose.found = found({ yaw: 7, at: T - 0.09 }); step(1 / 60); assert.equal(out('late').length, 1, 'the direction of the shot counts, not where I look by now');
   lateAR({ pose: { seen: true, box: { x: 1, y: 1, w: 9, h: 90, m: 4, part: 0, away: 4, id: 1, cut: false } } }); tap(); assert.equal(out('fire')[0].hits.length, 1); assert.equal(out('fire')[0].n, undefined, 'somebody was hit: nothing is left open');
   lateAR({ others: [] }); tap(); assert.equal(out('fire')[0].n, undefined, 'nobody to tag');
+});
+test('AR: swung from somebody who is out to the friend beside them before the next look: the shots stay open, and count when it shows who stands there', () => {
+  const others = [P('p2', { x: 0, z: -4, acc: 5, alive: false }), P('p3', { x: 10.4, z: -6, acc: 5 })], body = { x: 384, y: 100, w: 76, h: 220 }, box = { x: 390, y: 110, w: 60, h: 180, m: 4, part: 0, away: 4, id: 7, yaw: 0, cut: false, body }; View.w = 844;
+  try { for (const beside of [true, false]) {
+    lateAR({ others, pose: { seen: true, box: { ...box, body: { ...body } }, found: found() } }); step(0.1); tap(); assert.deepEqual(out('fire')[0].hits, []); assert.equal(out('fire')[0].n, undefined, 'the dot is on them: nobody is hit, and that is final');
+    step(0.3); sent.length = 0; if (beside) { G.pose.yaw = G.pose.heading = 60; G.pose.box.body.x = -700; } step(0.05); tap(); const f = out('fire')[0]; assert.deepEqual(f.hits, []); assert.equal(f.n > 0, beside, 'beside them by now: who knows who that is');
+    step(0.15); if (beside) G.pose.box = { ...box, m: 12, away: 12, id: 8, yaw: G.pose.yaw, body }; G.pose.found = beside ? found({ yaw: 60, at: T - 0.12, id: 8, m: 12, away: 12 }) : found({ at: T - 0.12 }); step(1 / 60);
+    assert.deepEqual(out('late').map((m) => m.hits[0].id), beside ? ['p3'] : []);
+  } } finally { View.w = 0; }
 });
 test('AR: every open shot of a burst and every pellet of a blast counts, and only those that were on them', () => {
   lateAR({ profile: { slots: ['scatter', 'pulse'] } }); tap(); step(0.1); G.pose.found = found({ away: 2, m: 2, at: T - 0.05 }); G.players.get('p2').rz = -2; step(1 / 60);

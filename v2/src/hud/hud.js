@@ -11,6 +11,8 @@ import { ARENA, canSee } from '../core/arena.js';
 import { DEG, clamp, angDiff, bearing, fmtClock, located } from '../core/util.js';
 import { calmer, newCover, coverMore, coverStep } from '../core/calm.js';
 import { Lock } from '../render/lock.js';
+import { Who } from '../client/stands.js';
+import { passed } from '../client/sights.js';
 import { GUN_ICON } from './gunicons.js';
 import { drawCross, OPEN_MAX } from './cross.js';
 import { drawScope } from './scopes.js';
@@ -23,6 +25,8 @@ const SIM_RANGE = 34, AR_RANGE = 48;          // radar radius in metres; out the
 export const radarReach = (far) => clamp(far * 1.12, AR_RANGE, REACH);
 /** ... from one drawing (thirty a second) to the next: it opens at once and closes over many seconds, or a friend beside me would slide in and out with every shot from afar. */
 export const radarStep = (reach, far) => { const to = radarReach(far); return reach + (to - reach) * (to > reach ? 0.15 : 0.005); };
+const MARKS_OUT = 4, OUT_SAID = 1.5, BACK_SAID = 1.2, PULSE_GAP = 0.5;     // marks over people who are out; seconds the message of a tag and of somebody back in stands; no two hit flashes closer than this
+const GPS_OFF = 20;                           // degrees: over somebody the camera does not see now the mark stands only where GPS points better than this
 const FEED_LIFE = 7, SEEN_RANGE = 30, SHOT_PING = 2;
 const PIPS = RULES.maxPlayers, OUT_CARD = 3.5, BOSS_TIP = 6;      // one-life pips a side; seconds the out card and the boss hint stay up
 const TICKS = 30, NOTE_ROWS = 3, GEAR_KEY = 4;             // ammo gauge: a tick a round up to here, bigger magazines share them; lines the simple screen's notes corner holds
@@ -82,20 +86,23 @@ const ring = (r) => `<svg class="h-rg" viewBox="0 0 50 50" aria-hidden="true"><c
 const word = (t) => `<span class="h-wd">${t}</span>`;
 
 function tplFx() {
-  const arc = '<svg viewBox="0 0 120 34" aria-hidden="true"><path d="M8 30Q60-4 112 30Q60 4 8 30z"/></svg>';
+  const arc = '<svg viewBox="0 0 120 34" aria-hidden="true"><path d="M4 33Q60-16 116 33Q60 9 4 33z"/></svg>';
   return '<div class="h-fx" aria-hidden="true"><div class="h-dim"></div>'
     + '<div class="h-scope" id="hudScope"><i class="h-frame"></i><div class="h-glass"><canvas id="hudLines"></canvas></div><div class="h-glass"><canvas id="hudTube"></canvas></div>'
     + '<div class="h-scope-rd"><b id="hudScopeX"></b><span class="h-steps"><i></i><i></i></span><span id="hudScopeM"></span></div></div>'
-    + '<div class="h-low" id="hudLow"></div><div class="h-hurt" id="hudHurt"></div><div class="h-blind" id="hudBlind"></div>'
+    + '<div class="h-low" id="hudLow"></div><div class="h-hurt" id="hudHurt"></div><div class="h-off"></div><div class="h-wink" id="hudWink"></div><div class="h-in-l" id="hudInL"></div><div class="h-blind" id="hudBlind"></div>'
     + `<div class="h-arcs" id="hudArcs">${('<i class="h-arc">' + arc + '</i>').repeat(ARCS)}<i class="h-arc is-warn" id="hudWarnArc">${arc}</i></div></div>`;
 }
 function tplMid() {
-  return '<div class="h-cross" id="hudCross"><canvas id="hudMarks"></canvas>'
+  const mark = '<div class="h-om"><span class="h-om-in"><span class="h-om-n"></span><span class="h-om-b"><b></b><i></i></span><svg viewBox="0 0 16 8" aria-hidden="true"><path d="M0 0h16L8 8z"/></svg></span></div>';
+  return `<div class="h-oms" id="hudOuts" aria-hidden="true">${mark.repeat(MARKS_OUT)}</div>`
+    + '<div class="h-cross" id="hudCross"><canvas id="hudMarks"></canvas>'
     + '<svg class="h-rl" viewBox="0 0 60 60" aria-hidden="true"><circle class="h-rl-bg" cx="30" cy="30" r="27"/><circle class="h-rl-fg" id="hudReload" cx="30" cy="30" r="27" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/></svg></div>'
     + '<div class="h-hit" id="hudHit"><i></i><i></i><i></i><i></i><b></b></div>'
     + '<div class="h-target" id="hudTarget" data-block="target"><span class="h-nm"></span><span class="h-bar"><i></i></span><span class="h-m"></span></div>'
-    + '<div class="h-confirm" id="hudConfirm" data-block="confirm"><span></span><b></b><em></em></div>'
     + `<div class="h-alert" id="hudAlert" data-block="alert"><i class="h-stripe"></i>${ic('nade', 'h-gl')}<span class="h-t"></span><b class="h-m"></b>${ic('nav', 'h-dir')}<i class="h-tm"></i></div>`
+    + '<div class="h-confirm" id="hudConfirm" data-block="confirm"><b></b><i>OUT</i><span></span><em></em></div>'
+    + '<div class="h-back" id="hudBack" data-block="back"><b>Back in</b></div>'
     + '<div class="h-prompt" id="hudPrompt" data-block="prompt"><kbd></kbd><span></span></div>'
     + '<div class="h-say" id="hudSay" data-block="say"></div>'
     + '<div class="h-banner" id="hudBanner" data-block="banner"><b></b><i></i></div>'
@@ -161,10 +168,10 @@ function tplOverlays() {
   const th = '<div class="h-bd-th"><span class="h-tn"><span></span><b></b></span><em>Tags</em><em>Downs</em><em>Assists</em><em>Score</em></div>';
   const row = '<div class="h-bd-row"><i class="h-rk"></i><span class="h-nm"><span></span><em></em></span><b></b><b></b><b></b><b class="h-sc"></b></div>';
   const tab = `<div class="h-bd-tab">${th}${row.repeat(ROWS)}</div>`;
-  return '<div class="h-respawn" id="hudRespawn" data-block="respawn"><b class="h-out">Out this round</b>'
+  return '<div class="h-respawn" id="hudRespawn" data-block="respawn"><b class="h-out" id="hudRsOut">You are out</b>'
     + '<span class="h-who"><span class="h-lab" id="hudRsLab">Caught by</span><b class="h-by" id="hudRsBy"></b></span>'
     + `<span class="h-how">${ic(gunSym('pulse'), 'h-gl')}<span id="hudRsHow"></span><em>Headshot</em></span>`
-    + '<span class="h-in"><span id="hudRsInLab">Back in</span><b id="hudRsN">0</b></span><span class="h-bar"><i id="hudRsBar"></i></span></div>'
+    + '<span class="h-in"><span id="hudRsInLab">Back in</span><b id="hudRsN">0</b></span><span class="h-bar"><i id="hudRsBar"></i></span><span class="h-too" id="hudRsToo"></span></div>'
     + '<div class="h-count" id="hudCount"><b></b></div>'
     + '<div class="h-brief" id="hudBrief" data-block="brief"><b></b><span></span><em></em></div>'
     + '<div class="h-end" id="hudEnd" data-block="end"><b id="hudEndT"></b><span id="hudEndS"></span></div>'
@@ -178,6 +185,7 @@ const gad = [], gadById = {};      // {id, cost, btn, arc, state, prog, from, un
 const arcs = [];                   // damage direction: {node, on, yaw, t0, dur, k, rot, op}
 const alerts = [];                 // incoming explosives: {on, g, x, z, r, total, until}
 const feed = [];                   // oldest first: {by, to, byRel, toRel, icon, sq, head, mine, t}
+const outs = [];                   // marks over real people who are out: {node, in, nm, w, sec, id, back, until, n, x, y, far (m), on}
 const queue = [];                  // pending toasts (ring): {icon, val, text}
 const seenAt = new Map();          // foe id -> last time it stood in my view cone
 const plist = [], bufA = [], bufB = [];
@@ -193,8 +201,8 @@ function freshState() {
     hp: -1, trail: 0, trailQ: -1, trailHold: 0, shield: -1, energy: -1,
     weapon: '', gun: null, melee: false, boostAt: 0, alt: '', mag: -1, altMag: -1, reload: -2, low: false, tkN: 0, hpLv: -1, rows: -1, feedCap: FEED,
     cover: newCover(), blind: -1,
-    tgtId: null, tgtHp: -1, tgtM: -1, confirmUntil: 0,
-    promptKind: '', needUntil: 0, needTxt: '', sightN: 0, sightAt: -9, sightUntil: 0, sightQuiet: 0,
+    tgtId: null, tgtHp: -1, tgtM: -1, confirmUntil: 0, backUntil: 0, tagName: '', tagCash: 0, mayAt: 0, mayQuiet: 0, buzz: null, hurtAt: -9, myK: -1, sumT: -1, lockOut: null, late: '', lateUntil: 0, lateAt: -9, outSaid: false, chanceAt: -9, too: '',
+    promptKind: '', needUntil: 0, needTxt: '', sightN: 0, pullAt: -9, sightUntil: 0, sightQuiet: 0, foundAt: -99,
     alertIdx: -1, alertM: -1, alertTm: -1, alertRot: 999, warnRot: 999, warnOn: false,
     clock: -1, respawnN: -1, respawnBar: -1, cdN: -99, goUntil: 0, killer: null, offer: false,
     b1: -1, b2: -1, boardOn: false, qHead: 0, qLen: 0, toastUntil: 0, toastAt: 0, newsAt: -9, sayNext: '',
@@ -222,11 +230,17 @@ function play(node, frames, ms, easing) {
 const KF = {
   hit: [{ opacity: 1, transform: 'scale(1.18)' }, { opacity: 1, transform: 'scale(1)', offset: 0.4 }, { opacity: 0, transform: 'scale(.95)' }],
   head: [{ opacity: 1, transform: 'scale(1.28)' }, { opacity: 1, transform: 'scale(1.05)', offset: 0.35 }, { opacity: 0, transform: 'scale(1)' }],
-  kill: [{ opacity: 1, transform: 'scale(1.36)' }, { opacity: 1, transform: 'scale(1.1)', offset: 0.28 }, { opacity: 1, transform: 'scale(1.1)', offset: 0.72 }, { opacity: 0, transform: 'scale(1.25)' }],
-  ring: [{ opacity: 0.95, transform: 'scale(.5)' }, { opacity: 0, transform: 'scale(2.3)' }],
+  kill: [{ opacity: 1, transform: 'scale(1.5)' }, { opacity: 1, transform: 'scale(1)', offset: 0.18 }, { opacity: 1, transform: 'scale(1)', offset: 0.75 }, { opacity: 0, transform: 'scale(1.12)' }],
+  ring: [{ opacity: 1, transform: 'scale(.55)' }, { opacity: 0, transform: 'scale(2.6)' }],
   flash: [{ opacity: 0.95 }, { opacity: 0 }],
-  hurt: [{ opacity: 1 }, { opacity: 0 }],
-  graze: [{ opacity: 0.5 }, { opacity: 0 }],
+  hurt: [{ opacity: 1 }, { opacity: 1, offset: 0.4 }, { opacity: 0 }],
+  hurt2: [{ opacity: 0.76 }, { opacity: 0.76, offset: 0.4 }, { opacity: 0 }],
+  graze: [{ opacity: 0.45 }, { opacity: 0.45, offset: 0.3 }, { opacity: 0 }],
+  wink: [{ opacity: 0.78 }, { opacity: 0 }],
+  tag: [{ opacity: 1, transform: 'scale(1.15)' }, { opacity: 1, transform: 'scale(1)', offset: 0.08 }, { opacity: 1, transform: 'scale(1)', offset: 0.88 }, { opacity: 0, transform: 'scale(1)' }],
+  drop: [{ opacity: 1, transform: 'scale(1.25)' }, { opacity: 1, transform: 'scale(1)' }],
+  jump: [{ transform: 'scale(1)' }, { transform: 'scale(2.1)', offset: 0.18 }, { transform: 'scale(2.1)', offset: 0.45 }, { transform: 'scale(1)' }],
+  pop: [{ transform: 'scale(1.45)' }, { transform: 'scale(1)' }],
   gain: [{ transform: 'scale(1.35)', backgroundColor: '#fff' }, { transform: 'scale(1)', backgroundColor: HOT }],
   nudge: [{ transform: 'translateX(0)' }, { transform: 'translateX(-4px)' }, { transform: 'translateX(4px)' }, { transform: 'translateX(-2px)' }, { transform: 'translateX(0)' }],
   swap: [{ opacity: 0.2, transform: 'translateY(-4px)' }, { opacity: 1, transform: 'translateY(0)' }],
@@ -244,6 +258,7 @@ function collect() {
     scope: $('hudScope'), scopeM: $('hudScopeM'), scopeX: $('hudScopeX'), steps: q('.h-steps'), frame: q('.h-frame'), lines: $('hudLines'), tube: $('hudTube'), marks: $('hudMarks'), low: $('hudLow'), hurt: $('hudHurt'), blind: $('hudBlind'), warnArc: $('hudWarnArc'),
     cross: $('hudCross'), reload: $('hudReload'), hit: $('hudHit'), hitRing: q('#hudHit b'),
     target: $('hudTarget'), tgtName: q('#hudTarget .h-nm'), tgtBar: q('#hudTarget .h-bar i'), tgtM: q('#hudTarget .h-m'),
+    back: $('hudBack'), wink: $('hudWink'), inL: $('hudInL'), rsOut: $('hudRsOut'), rsToo: $('hudRsToo'),
     confirm: $('hudConfirm'), confirmLab: q('#hudConfirm span'), confirmCash: q('.h-confirm em'), confirmName: q('#hudConfirm b'),
     alert: $('hudAlert'), alertUse: useOf(q('#hudAlert .h-gl')), alertTxt: q('#hudAlert .h-t'), alertM: q('#hudAlert .h-m'), alertDir: q('#hudAlert .h-dir'), alertTm: q('#hudAlert .h-tm'),
     prompt: $('hudPrompt'), promptKey: q('#hudPrompt kbd'), promptTxt: q('#hudPrompt span'),
@@ -279,6 +294,7 @@ function collect() {
     const b = q(`[data-act="g:${id}"]`), rec = { id, cost: GADGETS[id].cost, btn: b, arc: b.querySelector('.h-pg'), badge: b.querySelector('.h-cost'), state: '', prog: -1, from: -9, until: 0, total: 1, n: -1 };
     gad.push(rec); gadById[id] = rec;
   });
+  all('.h-om').forEach((node) => outs.push({ node, in: node.firstChild, nm: q('.h-om-n', node), w: q('b', node), sec: q('i', node), id: null, back: false, until: 0, n: -1, x: -1, y: -1, to: 0, far: 0, on: false }));
   for (let i = 0; i < ALERTS; i++) alerts.push({ on: false, g: 'nade', x: 0, z: 0, r: 1, total: 1, until: 0 });
   for (let i = 0; i < QUEUE; i++) queue.push({ icon: 'bolt', val: '', text: '', more: '' });
 }
@@ -307,8 +323,15 @@ function bindPress() {
   window.addEventListener('pointerup', up, { passive: true });
   window.addEventListener('pointercancel', up, { passive: true });
 }
-function tapSound() {
-  try { const snd = ctx && ctx.mods && ctx.mods.Sound; if (snd && typeof snd.play === 'function') snd.play('ui_tap'); } catch (err) { /* sound is optional */ }
+function sound(id) {
+  try { const snd = ctx && ctx.mods && ctx.mods.Sound; if (snd && typeof snd.play === 'function') snd.play(id); } catch (err) { /* sound is optional */ }
+}
+const tapSound = () => sound('ui_tap');
+/** Client buzzes for the event itself; what a tag means comes a moment later in the same frame and takes its place. */
+function tickBuzz() {
+  if (!S.buzz) return;
+  const p = S.buzz, inp = ctx && ctx.mods && ctx.mods.Input; S.buzz = null;
+  if (inp && typeof inp.rumble === 'function') inp.rumble(p);
 }
 function pressGadget(rec) {
   if (!rec || rec.state !== 'no' || !G.self || !G.self.alive || G.phase !== 'play') return;
@@ -325,7 +348,7 @@ function bindBus() {
   bus.on('gadget', onGadget); bus.on('boom', onBoom); bus.on('blind', onBlind);
   bus.on('drop', onDrop); bus.on('energy', onEnergy); bus.on('dry', onDry); bus.on('need', onNeed); bus.on('spawn', onSpawn); bus.on('perk', onPerk);
   bus.on('chance', onChance);
-  bus.on('shot', onShot);
+  bus.on('shot', onShot); bus.on('toast', onNote);
 }
 
 // ---------------------------------------------------------------- bus events (feedback starts in the same frame)
@@ -335,6 +358,7 @@ function onPhase(e) {
   if (!root || !e) return;
   if (e.to === 'countdown' || (e.to === 'play' && e.from !== 'countdown')) resetMatchView();
   if (e.to !== 'countdown' && e.to !== 'play') leaveMatch(e);
+  if (e.to === 'play') S.foundAt = G.now;                    // "too dark" needs its seconds of play first
   if (e.to === 'play') S.boostAt = G.now + 0.6;              // a moment after "Go": the match has set G.self.boosts by then
   if (e.to === 'play' && e.from === 'countdown') {
     S.goUntil = G.now + 0.9; flag(el.count, 'is-go', true); flag(el.count, 'is-wait', false);
@@ -343,8 +367,9 @@ function onPhase(e) {
 }
 /** The match is over or left: nothing of the fight may stay on the picture (a grey view, the scope, a held scoreboard). */
 function leaveMatch(e) {
-  for (const name of ['dead', 'watch', 'aiming', 'scoped', 'boarding', 'reloading', 'paused', 'boss', 'picking', 'noheal', 'offer']) flag(root, name, false);
+  for (const name of ['dead', 'said', 'watch', 'aiming', 'scoped', 'boarding', 'reloading', 'paused', 'boss', 'picking', 'noheal', 'offer']) flag(root, name, false);
   S.aiming = false; S.scope = -1; S.reload = -2; S.bossId = null; S.pickN = -1; el.scope.style.opacity = 0;
+  for (const m of outs) dropMark(m);
   S.offer = false;                                            // a run that ended at the second-chance card: the card is gone, the end word must show (SPEC 13.16)
   S.endAt = e.to === 'end' ? G.now : 0;                       // for a client that does not stamp G.endAt
 }
@@ -353,27 +378,35 @@ function resetMatchView() {
   feed.length = 0; seenAt.clear();
   for (const a of arcs) { a.on = false; a.op = 0; a.node.style.opacity = 0; }
   for (const a of alerts) a.on = false;
+  for (const m of outs) dropMark(m);
   for (const g of gad) { g.until = 0; g.from = -9; }
   el.blind.style.opacity = 0; el.warnArc.style.opacity = 0;
-  for (const node of [el.say, el.banner, el.toast, el.confirm, el.hit, el.hitRing, el.hurt, el.end]) { const r = running.get(node); if (r) r.cancel(); }
+  for (const node of [el.say, el.banner, el.toast, el.confirm, el.back, el.hit, el.hitRing, el.hurt, el.wink, el.inL, el.end]) { const r = running.get(node); if (r) r.cancel(); }
   flag(el.count, 'is-go', false); flag(el.alert, 'is-on', false); flag(el.prompt, 'is-on', false); flag(el.target, 'is-on', false);
   renderFeed(G.now);
 }
 
 function onHit(e) {
   if (!live() || !e) return;
-  S.sightN = 0; S.sightUntil = 0;                                 // it counted, perhaps a moment after the pull: nothing to explain
+  S.sightN = 0; S.sightUntil = 0; S.lateUntil = 0;                // it counted, perhaps a moment after the pull: nothing to explain, and no word about somebody else
   const kind = e.kill ? 'kill' : e.head || e.zone === 'head' ? 'head' : 'hit';
   flag(el.hit, 'is-head', kind === 'head'); flag(el.hit, 'is-kill', kind === 'kill');
-  play(el.hit, KF[kind], kind === 'kill' ? 420 : kind === 'head' ? 260 : 180);
-  if (kind === 'kill') play(el.hitRing, KF.ring, 420); else { const r = running.get(el.hitRing); if (r) r.cancel(); }
+  play(el.hit, KF[kind], kind === 'kill' ? 620 : kind === 'head' ? 280 : 200);
+  if (kind === 'kill') play(el.hitRing, KF.ring, 520); else { const r = running.get(el.hitRing); if (r) r.cancel(); }
 }
 function onDamage(e) {
   if (!live() || !e || !e.me) return;
   const s = G.self, yaw = e.fromYaw != null ? e.fromYaw : s ? s.lastDamageYaw : null;
   const own = e.by === G.meId;
-  if (yaw != null && !own) addArc(yaw, e.amt || 10);
-  play(el.hurt, (e.amt || 0) >= 22 && !calmer() ? KF.hurt : KF.graze, 340);
+  const amt = e.amt || 0;
+  if (yaw != null && !own) addArc(yaw, amt || 10);
+  // the edge on the side it came from glows, in three strengths; in a burst it is one light, not a flicker
+  if (G.now - S.hurtAt >= PULSE_GAP || amt >= 35) {
+    const a = yaw != null && !own && s ? angDiff(yaw, s.yaw || 0) * DEG : null;
+    el.hurt.style.setProperty('--hx', a == null ? '50%' : Math.round(50 - Math.sin(a) * 24) + '%'); el.hurt.style.setProperty('--hy', a == null ? '50%' : Math.round(50 + Math.cos(a) * 24) + '%');
+    if (G.now - S.hurtAt >= PULSE_GAP * 0.7) { S.hurtAt = G.now; play(el.hurt, calmer() || amt < 14 ? KF.graze : amt < 30 ? KF.hurt2 : KF.hurt, amt < 14 ? 360 : amt < 30 ? 540 : 700, 'linear'); }
+  }
+  if (amt > 0) play(el.hp, KF.pop, 260);
   if (e.absorbed && !(e.amt > e.absorbed)) play(el.shield.parentNode, KF.flash, 200);
 }
 function addArc(yaw, amt) {
@@ -382,7 +415,8 @@ function addArc(yaw, amt) {
     if (a.on && Math.abs(angDiff(a.yaw, yaw)) < 16) { slot = a; break; }
     if (!a.on) { if (slot.on) slot = a; } else if (slot.on && a.t0 < slot.t0) slot = a;
   }
-  slot.on = true; slot.yaw = yaw; slot.t0 = G.now; slot.dur = 1.5; slot.k = clamp(0.6 + amt / 60, 0.6, 1); slot.op = -1; slot.rot = 999;
+  slot.on = true; slot.yaw = yaw; slot.t0 = G.now; slot.dur = 1.5; slot.k = clamp(0.7 + amt / 60, 0.7, 1); slot.op = -1; slot.rot = 999;
+  slot.node.style.setProperty('--s', clamp(0.8 + amt / 70, 0.85, 1.4).toFixed(2));
 }
 function onKill(e) {
   if (!live() || !e) return;
@@ -394,22 +428,38 @@ function onKill(e) {
   f.byRel = e.mine ? 'me' : rel(by); f.toRel = e.me ? 'me' : rel(to);
   f.icon = srcIcon(e.src); f.sq = !WEAPONS[e.src]; f.head = !!e.head; f.mine = !!(e.mine || e.me); f.t = G.now;
   feed.push(f); renderFeed(G.now);
-  if (e.me) S.killer = { name: self ? '' : f.by, src: e.src, head: !!e.head };
-  else if (e.mine) confirm(e.head ? 'Headshot' : 'Tagged', f.to, self ? 0 : CASH.tag + (e.head ? CASH.head : 0));
-  else if (e.assists && e.assists.indexOf && e.assists.indexOf(G.meId) >= 0) confirm('Assist', f.to, CASH.assist);
+  S.slowAt = 0;                                              // the count and the marks over people follow in this frame
+  if (e.me) { S.killer = { name: self ? '' : f.by, src: e.src, head: !!e.head }; outNow(); }
+  else if (e.mine) confirm(e.head ? 'Headshot' : '', f.to, self ? 0 : CASH.tag + (e.head ? CASH.head : 0));
+  else if (e.assists && e.assists.indexOf && e.assists.indexOf(G.meId) >= 0 && !(reading(el.banner) && G.now - S.newsAt < 0.3)) banner('Assist', f.to + (pro() ? '' : '  +' + CASH.assist));
 }
+/** I am out: one light over the whole picture, the long buzz, and then the screen of tickRespawn until I am back. */
+function outNow() {
+  if (S.outSaid) return;
+  S.outSaid = true; S.buzz = BUZZ.out;
+  for (const n of [el.hurt, el.back, el.inL]) { const r = running.get(n); if (r) r.cancel(); }
+  if (!calmer()) play(el.wink, KF.wink, 420);
+  play(el.respawn, KF.drop, 180, 'cubic-bezier(.2,.75,.2,1)');
+  if (G.now < S.confirmUntil && S.tagName) S.too = S.tagName;      // we tagged each other: my tag is not lost
+}
+const BUZZ = { tag: [45, 45, 170], out: [300, 90, 300, 90, 520], back: [70, 60, 70] };      // ms on, off, on ...: a hit is one short knock (client.js), a tag two, out three long ones
 /** The news line, high in the middle: one thing at a time, the newest. On the pro screen the pick-ups keep their own place. */
 function news(node, ms) {
-  for (const n of [el.say, el.banner, el.confirm, el.toast]) if (n !== node && (n !== el.toast || !pro())) { const r = running.get(n); if (r) r.cancel(); }
+  for (const n of [el.say, el.banner, el.toast]) if (n !== node && (n !== el.toast || !pro())) { const r = running.get(n); if (r) r.cancel(); }
   if (node !== el.say) S.sayNext = S.sayNext && node === el.banner ? S.sayNext : '';
   S.newsAt = G.now; play(node, KF.line, ms, 'linear');
 }
 const pro = () => !!G.cfg && G.cfg.controls === 'pro';
 const reading = (node) => { const r = running.get(node); return !!r && r.playState === 'running'; };
-/** Who I tagged, and on the simple screen what that paid. A run of tags said in the same breath goes first. */
+/** Who I tagged: under the dot, in letters that are read at arm's length, and on the simple screen what it paid. Two in one breath share the line, and it says what both paid. */
 function confirm(label, name, cash) {
-  put(el.confirmLab, label); put(el.confirmName, name); put(el.confirmCash, cash > 0 && !pro() ? '+' + cash : '');
-  S.confirmUntil = G.now + 1.5; if (!(reading(el.banner) && G.now - S.newsAt < 0.3)) news(el.confirm, 1500);
+  const both = G.now < S.confirmUntil - 0.3 && S.tagName && S.tagName !== name;
+  put(el.confirmLab, label); put(el.confirmName, both ? S.tagName + ' + ' + name : name); const sum = cash + (both ? S.tagCash : 0); put(el.confirmCash, sum > 0 && !pro() ? '+' + sum : '');
+  S.tagName = name; S.tagCash = cash; S.confirmUntil = G.now + OUT_SAID; S.promptKind = '?';
+  if (S.buzz !== BUZZ.out) S.buzz = BUZZ.tag;
+  if (G.self && !G.self.alive) S.too = name;                 // my grenade got them after I was out
+  const r = running.get(el.back); if (r) r.cancel(); S.backUntil = 0;
+  play(el.confirm, KF.tag, OUT_SAID * 1000, 'linear');
 }
 function onStreak(e) { if (live() && e) banner(e.label || 'Streak', e.n ? e.n + ' in a row' : ''); }
 function onWave(e) {
@@ -426,7 +476,7 @@ function onPerk(e) {
   else if (e.op === 'gone') { put(el.say, 'No upgrade taken'); news(el.say, 2400); }
 }
 /** Second chance (SPEC 13.16): the card itself is a sheet of the menus; the HUD only greets the player back. */
-function onChance(e) { if (live() && e && e.op === 'take') banner('Second chance', 'Full health. One life.'); }
+function onChance(e) { if (live() && e && e.op === 'take') { S.chanceAt = G.now; const r = running.get(el.back); if (r) r.cancel(); banner('Second chance', 'Full health. One life.'); } }
 function banner(text, sub) { put(el.bannerB, text); put(el.bannerI, sub); news(el.banner, 1700); }
 function onSay(e) {
   if (!live() || !e) return;
@@ -486,16 +536,36 @@ function onDry() { if (live()) play(el.ammo, KF.nudge, 200); }
 /** Real world, tags confirmed by the camera: three pulls in a row at nobody while there are people to tag, and the
  *  prompt says why nothing happens (SPEC 13.10). Hitting a drone or a turret is not a miss. */
 function onShot(e) {
-  if (!e || !e.mine || e.pellet || !live() || G.world !== 'ar' || G.set.hit === 'gps') return;       // one count per pull
+  if (!e || !e.mine || e.pellet || !live() || G.world !== 'ar') return;       // one count per pull
+  const past = !!G.pose && passed(G.pose.box, View.w); if (past) S.lateUntil = 0;      // on to the next one: the words about the last one go
+  if (Lock.out !== null && !past && !(G.pose && G.pose.seen === false) && !(e.hit && (e.hit.kind === 'player' || e.hit.kind === 'turret')) && lateShot()) return;
+  if (G.set.hit === 'gps') return;
   const now = G.now, struck = !!e.hit && (e.hit.kind === 'player' || e.hit.kind === 'turret');
-  if (struck || !G.pose || G.pose.seen !== false || !someoneToTag() || droneInView(G.self)) { S.sightN = 0; return; }
-  if (now - S.sightAt > SIGHT_GAP) S.sightN = 0;
-  S.sightAt = now;
-  if (++S.sightN >= SIGHT_PULLS && now >= S.sightQuiet) { S.sightUntil = now + SIGHT_SHOW; S.sightQuiet = now + SIGHT_QUIET; S.sightN = 0; }
+  if (struck || !G.pose || !(G.pose.seen === false || G.pose.blind) || !someoneToTag() || droneInView(G.self)) { S.sightN = 0; return; }
+  if (now - S.pullAt > SIGHT_GAP) S.sightN = 0;
+  S.pullAt = now;
+  if (++S.sightN < SIGHT_PULLS || now < S.sightQuiet) return;
+  S.sightQuiet = now + SIGHT_QUIET; S.sightN = 0;
+  const f = G.pose.found, gone = f && justSeen(now) && Number.isFinite(f.yaw) && Who.ask(f, f.yaw, f.away, now, true) > 1 ? G.players.get(Who.out) : null;
+  if (gone) { S.late = gone.name; S.lateUntil = now + 1.4; } else S.sightUntil = now + SIGHT_SHOW;                                  // it is somebody who is out: "keep the dot on them" would be wrong
 }
+/** The line about the ground in the dark (engine.js, once a match) stands in the corner of the notes: until it has gone nothing here speaks about the dark, or about why a pull did nothing. */
+function onNote(e) { if (e && e.ground && live()) { S.sightUntil = 0; S.sightQuiet = Math.max(S.sightQuiet, G.now + GROUND_READ); } }
+/** Too dark to see players: only when it is so. The finder sees people in the dark too, some metres away: while it does, a pull at nobody is just that. */
+const tooDark = (now) => !!G.pose && (G.pose.blind === true || (G.pose.dark === true && now - S.foundAt > DARK_NOBODY));
 /** The camera has shown somebody a moment ago, in the sights or beside them: "no player" would not be true. */
 const justSeen = (now) => !!(G.pose && G.pose.found) && now - G.pose.found.at < 3;
+/** The person in my sights is out: the shot says so at once instead of doing nothing. */
+function lateShot() {
+  const p = G.players.get(Lock.out), now = G.now; if (!p || p.alive !== false) return false;
+  S.sightN = 0; S.late = p.name; S.lateUntil = now + 1.4;
+  if (now - p.diedAt < 0.6 || now - S.lateAt < 0.8) return true;           // the last shots of the burst that got them; and once a moment is enough
+  S.lateAt = now; sound('ui_deny');
+  for (const m of outs) if (m.id === p.id && m.on) play(m.in.children[1], KF.nudge, 220);
+  return true;
+}
 const SIGHT_PULLS = 3, SIGHT_GAP = 3, SIGHT_SHOW = 2.4, SIGHT_QUIET = 8;      // pulls, seconds between them, seconds shown, seconds until it may show again
+const DARK_NOBODY = 20, GROUND_READ = 4;      // seconds nobody has been found in the dark before it is called too dark; seconds the line about the ground is read
 function someoneToTag() {
   for (const p of G.players.values()) if (!p.bot && !p.isMe && p.alive && !p.away && p.foe) return true;
   return false;
@@ -508,7 +578,17 @@ function droneInView(s) {
   }
   return false;
 }
-function onSpawn(e) { if (e && (e.me || e.id === G.meId)) { S.killer = null; S.cover = newCover(); } }
+function onSpawn(e) {
+  if (!e) return;
+  S.slowAt = 0;
+  if (!(e.me || e.id === G.meId)) return;
+  S.killer = null; S.cover = newCover(); S.too = '';
+  if (!S.outSaid) return;                                    // the first time in, at the start: there is nothing to come back from
+  S.outSaid = false;
+  if (!live() || G.now - S.chanceAt < 1.5) return;           // a second chance has words of its own
+  const c = running.get(el.confirm); if (c) c.cancel(); S.confirmUntil = 0;      // one place, one message: that I am back goes first (the out screen has named whom I got)
+  S.backUntil = G.now + BACK_SAID * 1.4; S.buzz = BUZZ.back; play(el.back, KF.tag, BACK_SAID * 1400, 'linear'); if (!calmer()) play(el.inL, KF.wink, 700);
+}
 
 // ---------------------------------------------------------------- relations and colours
 function rel(p) {
@@ -552,14 +632,21 @@ function update(dt, now) {
   if (aiming !== S.aiming) { S.aiming = aiming; flag(root, 'aiming', aiming); }
   tickVitals(s, dt, now); tickAmmo(s, w); tickReload(s, w, now); tickSlots(s, w); tickGadgets(s, now);
   tickBlind(s, now); tickArcs(s, now);
-  tickTarget(s, now); tickAlert(s, now); tickPrompt(s, now); tickToast(now);
+  tickTarget(s, now); tickAlert(s, now); tickPrompt(s, now); tickMaybe(s, now); tickToast(now);
   tickRespawn(s, now); tickCountdown(now); tickClock(); tickBoss(now); tickPick();
+  tickCounts(); tickBuzz();
   if (S.boostAt && now >= S.boostAt) { S.boostAt = 0; boostLine(s); }
   if (now >= S.slowAt) { S.slowAt = now + 0.25; tickSlow(s, now); }
+  tickOuts(s, now);
   if (now >= S.sightAt) { S.sightAt = now + 0.1; tickSight(s, now); }
   if (now >= S.radarAt) { const cf = G.cfg || {}; S.radarAt = now + 1 / 30; if (cf.radar) drawRadar(s, now); if (cf.controls === 'pro') drawCompass(s); }
 }
 
+/** The running count jumps in the frame it changes in, not at the next slow pass. */
+function tickCounts() {
+  const me = G.players.get(G.meId), k = me ? me.k | 0 : 0, sum = (G.teamScore[1] | 0) + (G.teamScore[2] | 0);
+  if (k !== S.myK || sum !== S.sumT || Lock.out !== S.lockOut) { S.myK = k; S.sumT = sum; S.lockOut = Lock.out; S.slowAt = 0; }
+}
 function syncFlags(s, now) {
   const cfg = G.cfg || {}, inp = G.input || {}, playing = G.phase === 'play';
   let re = flag(root, 'lefty', cfg.lefty && !inp.locked);
@@ -569,7 +656,7 @@ function syncFlags(s, now) {
   re = flag(root, 'nonade', cfg.nade === false) || re;
   flag(root, 'noradar', !cfg.radar);
   if (re) S.layout = true;
-  flag(root, 'dead', !s.alive && playing); flag(root, 'cd', !playing); flag(root, 'paused', G.paused); flag(root, 'ending', false);
+  flag(root, 'dead', !s.alive && playing); flag(root, 'said', G.now < S.confirmUntil || G.now < S.backUntil); flag(root, 'cd', !playing); flag(root, 'paused', G.paused); flag(root, 'ending', false);
   S.one = oneLife(G.set); flag(root, 'one', S.one); flag(root, 'noheal', !!G.noHeal && playing);
   if (G.set.mode !== S.mode) { S.mode = G.set.mode; root.dataset.mode = S.mode; S.slowAt = 0; S.layout = true; }
   flag(el.fire, 'is-held', inp.fire && s.alive && playing);
@@ -595,6 +682,7 @@ function layout() {
   flag(root, 'short', S.short); flag(cb, 'is-off', avail < 56 * f);
   if (avail !== S.chipW) { S.chipW = avail; cb.style.maxWidth = Math.max(0, avail) + 'px'; }
   flag(root, 'tight', !locked && el.toast.offsetTop < el.alert.offsetTop + el.alert.offsetHeight + 2);
+  sayRoom(W, View.h, f);
   const sg = gadById[SIMPLE_GADGET].btn, sk = sg.querySelector('.h-key');   // its key: G on the simple screen, its number among the pro gear
   put(sk, simple ? 'G' : String(GADGET_IDS.indexOf(SIMPLE_GADGET) + GEAR_KEY));
   // the feed ends above the highest button on its side; on the simple screen it shares the notes corner with the chips (tickChips)
@@ -608,6 +696,17 @@ function layout() {
   S.tapeFont = '700 ' + Math.round(11.5 * dpr * tapeScale()) + 'px "Prism UI","Arial Narrow",sans-serif';
   S.rimFont = '700 ' + Math.round(9.5 * dpr) + 'px "Prism UI","Arial Narrow",sans-serif';
   S.radarAt = 0; S.tapeYaw = 999;
+}
+/** Who I tagged stands right under the dot: as wide as the buttons on both sides leave it, never on one of them. */
+function sayRoom(W, H, f) {
+  const y0 = H / 2 + 26, y1 = H / 2 + 42 + 72 * f; let d = W / 2 - 12;
+  for (const b of root.querySelectorAll('[data-act]')) {
+    if (!b.offsetWidth) continue;
+    let x = 0, y = 0; for (let n = b; n && n !== root; n = n.offsetParent) { x += n.offsetLeft; y += n.offsetTop; }
+    if (y < y1 && y + b.offsetHeight > y0) d = Math.min(d, x > W / 2 ? x - W / 2 : W / 2 - x - b.offsetWidth);
+  }
+  const w = Math.max(120, Math.floor((2 * d - 8) / 1.15));      // it lands a little larger (KF.tag)
+  el.confirm.style.maxWidth = w + 'px'; flag(el.confirm, 'is-narrow', w < 300 * f);
 }
 const tapeScale = () => clamp(View.h / 390, 1, 1.22);
 function fit(cv, dpr) {
@@ -793,7 +892,18 @@ function tickTarget(s, now) {
     if (hq !== S.tgtHp) { S.tgtHp = hq; el.tgtBar.style.transform = 'scaleX(' + hq / 40 + ')'; }
     if (m !== S.tgtM) { S.tgtM = m; put(el.tgtM, m + ' m'); }
   }
-  flag(el.target, 'is-on', !!t && !Lock.on(t.id));          // a friend whose plate hangs over them in the picture needs no second label (SPEC 13.10)
+  // a friend whose plate hangs over them in the picture needs no second label (SPEC 13.10), and no friend's name stands on somebody who is out, or may be
+  flag(el.target, 'is-on', !!t && !Lock.on(t.id) && !((Lock.out !== null || Lock.maybe !== null) && isReal(t.id)));
+}
+const isReal = (id) => { const p = G.players.get(id); return !!p && !(p.bot > 0) && G.world === 'ar'; };
+/** Somebody is out and nothing tells whether it is them in my sights (Lock.maybe): no name stands on that person, and the news line says who is out. */
+function tickMaybe(s, now) {
+  const p = s.alive && G.phase === 'play' && Lock.maybe !== null ? G.players.get(Lock.maybe) : null;
+  if (!p || p.alive !== false) { S.mayAt = 0; return; }
+  if (!S.mayAt) S.mayAt = now;
+  if (now - S.mayAt < 0.25 || now < S.mayQuiet || now < S.confirmUntil || now < S.newsAt + 1.2) return;
+  S.mayQuiet = now + (now - p.diedAt > 10 ? 30 : 5);
+  put(el.say, p.name + ' is out'); news(el.say, 2000);
 }
 function findTurret(id) { const list = (G.ents && G.ents.turrets) || []; for (let i = 0; i < list.length; i++) if (list[i].id === id) return list[i]; return null; }
 
@@ -822,15 +932,16 @@ function tickAlert(s, now) {
   if (tq !== S.alertTm) { S.alertTm = tq; el.alertTm.style.transform = 'scaleX(' + tq / 40 + ')'; }
 }
 function tickPrompt(s, now) {
-  let kind = '';
+  let kind = ''; const f = G.pose && G.pose.found; if (f && f.at > S.foundAt) S.foundAt = f.at;
   // under the centre dot, one word at a time: the empty magazine in red, then why a pull did nothing, then the low magazine in white
-  if (S.alertIdx < 0 && s.alive && G.phase === 'play') kind = now < S.needUntil ? 'energy' : S.mag === 0 && !S.melee && S.reload < 0 ? 'reload' : now < S.sightUntil ? 'sight' : S.low && S.reload < 0 ? 'low' : '';
+  if (S.alertIdx < 0 && s.alive && G.phase === 'play') kind = now < S.needUntil ? 'energy' : now < S.confirmUntil || reading(el.back) ? '' : now < S.lateUntil ? 'late' : S.mag === 0 && !S.melee && S.reload < 0 ? 'reload' : now < S.sightUntil ? 'sight' : S.low && S.reload < 0 ? 'low' : '';
   if (kind === S.promptKind) return;
   S.promptKind = kind; flag(el.prompt, 'is-on', !!kind); attr(el.prompt, 'data-k', kind);
   if (kind === 'reload') { put(el.promptKey, 'R'); put(el.promptTxt, 'Reload'); }
+  if (kind === 'late') { put(el.promptKey, ''); put(el.promptTxt, S.late + ' is out'); }
   if (kind === 'low') { put(el.promptKey, ''); put(el.promptTxt, 'Low ammo'); }
   if (kind === 'energy') { put(el.promptKey, ''); put(el.promptTxt, S.needTxt); }
-  if (kind === 'sight') { put(el.promptKey, ''); put(el.promptTxt, justSeen(now) ? 'Keep the dot on them' : G.pose && G.pose.dark ? 'Too dark to see players' : 'No player in your sights'); }
+  if (kind === 'sight') { put(el.promptKey, ''); put(el.promptTxt, justSeen(now) ? 'Keep the dot on them' : tooDark(now) ? 'Too dark to see players. Play near a lamp.' : 'No player in your sights'); }
 }
 function tickToast(now) {
   if (S.sayNext && now >= S.newsAt + 1.2) { put(el.say, S.sayNext); S.sayNext = ''; news(el.say, 2000); }
@@ -845,12 +956,15 @@ function tickToast(now) {
 function tickRespawn(s, now) {
   const offer = !!G.chance && G.phase === 'play';                 // the second chance card is up (SPEC 13.16): the HUD's own card makes room
   if (offer !== S.offer) { S.offer = offer; flag(root, 'offer', offer); }
+  if (s.alive && S.outSaid && G.phase === 'play') onSpawn({ me: true });      // the players' list said it before (or without) the event
   if (s.alive || G.phase !== 'play') { S.respawnN = -1; S.downAt = 0; watching(false); return; }
   if (!S.downAt) S.downAt = now;
+  put(el.rsToo, S.too ? 'You also got ' + S.too : '');
   const k = S.killer, one = S.one, out = G.set.mode === 'horde' && (s.lives | 0) <= 0;
-  flag(el.respawn, 'is-out', out); flag(el.respawn, 'is-one', one);
+  flag(el.respawn, 'is-out', out); flag(el.respawn, 'is-one', one); put(el.rsOut, one ? 'Out this round' : 'You are out');
   if (out) { put(el.rsLab, 'Out of lives'); put(el.rsBy, 'Stand by'); put(el.rsHow, 'Your squad fights on'); flag(el.respawn, 'is-head', false); flag(el.respawn, 'is-plain', true); return; }
   const src = k ? k.src : null, name = k ? k.name : s.killedBy, late = one && !name && !src;      // came in while the round was running
+  if (!late) outNow();                                     // the players' list said it before (or without) the event
   put(el.rsLab, late ? '' : name ? 'Caught by' : 'Down'); put(el.rsBy, late ? '' : name || (src ? 'Your own ' + srcName(src).toLowerCase() : 'Tagged'));
   put(el.rsHow, late ? 'You join the next round' : src ? srcName(src) : 'Weapon'); use(el.rsUse, srcIcon(src)); flag(el.rsGl, 'is-sq', !!src && !WEAPONS[src]);
   flag(el.respawn, 'is-head', !!(k && k.head)); flag(el.respawn, 'is-plain', late);
@@ -860,10 +974,75 @@ function tickRespawn(s, now) {
     watching(now - S.downAt > OUT_CARD); return;
   }
   const left = Math.max(0, (s.respawnAt || 0) - now), n = Math.ceil(left);
-  if (n !== S.respawnN) { S.respawnN = n; el.rsN.textContent = n; }
+  if (n !== S.respawnN) { S.respawnN = n; el.rsN.textContent = n; play(el.rsN, KF.pop, 200); }
   const q = Math.round(clamp(1 - left / RULES.respawn, 0, 1) * 60);
   if (q !== S.respawnBar) { S.respawnBar = q; el.rsBar.style.transform = 'scaleX(' + q / 60 + ')'; }
 }
+// ---------------------------------------------------------------- the marks over real people who are out (SPEC 13.20)
+/** Whoever is out carries OUT and the seconds until they are back, on every phone that sees them, and BACK IN for a moment after it. */
+function pickOuts(s, now) {
+  for (const m of outs) {
+    if (m.id === null) continue;
+    const p = G.players.get(m.id);
+    if (!p || p.away) dropMark(m);
+    else if (p.alive !== false) { if (m.back) { if (now >= m.until) dropMark(m); } else if (m.on) { m.back = true; m.until = now + BACK_SAID; dressMark(m, p); } else dropMark(m); }
+    else if (m.back) { m.back = false; dressMark(m, p); }
+    else if (!standsOut(p, s)) dropMark(m);
+  }
+  const lk = Lock.out !== null ? G.players.get(Lock.out) : null;
+  if (lk) giveMark(lk);
+  for (let i = 0; i < plist.length; i++) if (plist[i] !== lk && standsOut(plist[i], s)) giveMark(plist[i]);
+}
+/** Out, a real person, and I know where they stand: the camera has them, or GPS points at them and at nobody who is still in. */
+function standsOut(p, s) {
+  if (p.alive !== false || p.bot > 0 || p.isMe || p.away || G.world !== 'ar') return false;
+  if (Lock.on(p.id)) return !Lock.going;
+  if (!located(p) || unplaced(p)) return false;
+  const x = p.rx != null ? p.rx : p.x, z = p.rz != null ? p.rz : p.z, off = Math.atan(((p.acc || 0) + 5) / Math.max(1, Math.hypot(x - s.x, z - s.z))) / DEG;
+  if (off > GPS_OFF) return false;
+  const at = bearing(s.x, s.z, x, z);
+  if (Lock.id !== null && Math.abs(angDiff(at, bearing(s.x, s.z, Lock.x, Lock.z))) < off) return false;      // the camera says who stands there
+  if (Lock.maybe !== null && Math.abs(angDiff(at, s.yaw)) < off + 8) return false;                            // ... or shows somebody there, and it may be another
+  for (let i = 0; i < plist.length; i++) {
+    const q = plist[i]; if (q === p || q.bot > 0 || q.isMe || q.alive === false) continue;
+    if (!located(q) || Math.abs(angDiff(at, bearing(s.x, s.z, q.x, q.z))) < off + 8) return false;
+  }
+  return true;
+}
+function giveMark(p) {
+  let m = null;
+  for (const q of outs) { if (q.id === p.id) return; if (q.id === null && !m) m = q; }
+  if (!m) return;
+  m.id = p.id; m.back = false; m.x = m.y = -1; m.n = -1; dressMark(m, p);
+}
+function dressMark(m, p) { put(m.nm, p.name); put(m.w, m.back ? 'BACK IN' : 'OUT'); flag(m.node, 'is-back', m.back); m.n = -1; play(m.in, KF.drop, 160); }
+function dropMark(m) { m.id = null; m.back = false; if (m.on) { m.on = false; flag(m.node, 'is-on', false); } }
+/** Every frame: over the head of the person in the picture, on the stage, and never on the dot. Two that would lie on each other: the further one goes
+ *  above the nearer one, and where there is no room for that it waits. */
+function tickOuts(s, now) {
+  const R = ctx && ctx.R; if (!R || !R.toScreen) return;
+  const f = clamp(View.h * 0.002564, 1, 1.22), high = Math.round(58 * f);
+  for (let i = 0; i < outs.length; i++) {
+    const m = outs[i]; if (m.id === null) continue;
+    const p = G.players.get(m.id); if (!p) { dropMark(m); continue; }
+    Lock.anchor(m.id, p.rx != null ? p.rx : p.x, 2.15, p.rz != null ? p.rz : p.z, located(p) && !unplaced(p), AT);
+    R.toScreen(AT[0], AT[1], AT[2], ON);
+    const W = View.w, H = View.h, half = 52, x = Math.round(clamp(ON.x, W * 0.17 + half, W * 0.83 - half)); let y = Math.round(clamp(ON.y, H * 0.27, H * 0.86));
+    let on = !ON.behind && ON.x > -20 && ON.x < W + 20 && ON.y > -40 && ON.y < H * 1.1 && (Lock.on(m.id) ? !Lock.going : m.back || located(p));      // the lock lets go: the mark fades where it stands
+    if (Math.abs(x - W / 2) < half + 16 && y > H / 2 - 18 && y < H / 2 + 84) y = Math.round(H / 2 - 18);
+    m.far = Lock.on(m.id) ? Lock.dist : Math.hypot((p.rx != null ? p.rx : p.x) - s.x, (p.rz != null ? p.rz : p.z) - s.z);
+    for (let k = 0; k < outs.length; k++) { const o = outs[k]; if (o !== m && o.id !== null && o.on && (o.far < m.far || (o.far === m.far && k < i)) && Math.abs(o.x - x) < 112 * f && Math.abs(o.y - y) < high) y = o.y - high; }
+    if (y < high) on = false;
+    if (on !== m.on) { m.on = on; flag(m.node, 'is-on', on); }
+    if (!on) continue;
+    if (x !== m.x || y !== m.y) { m.x = x; m.y = y; m.node.style.transform = 'translate(' + x + 'px,' + y + 'px)'; }
+    const to = ON.x < x - 24 ? -1 : ON.x > x + 24 ? 1 : 0; if (to !== m.to) { m.to = to; flag(m.node, 'is-l', to < 0); flag(m.node, 'is-r', to > 0); }      // held in: they stand further out than the mark can go
+    const n = m.back || S.one || (G.set.mode === 'horde' && (p.lives | 0) <= 0) ? 0 : Math.ceil(p.diedAt + RULES.respawn - now), k = n > 0 && n <= RULES.respawn ? n : 0;
+    if (k !== m.n) { m.n = k; put(m.sec, k > 0 ? k : ''); }
+  }
+}
+const ON = { x: 0, y: 0, behind: false };
+
 function watching(on) { if (on !== S.watch) { S.watch = on; flag(root, 'watch', on); flag(el.respawn, 'is-dock', on); } }
 
 // ---------------------------------------------------------------- boss bar, upgrade pick, the end moment
@@ -948,6 +1127,7 @@ function tickSlow(s, now) {
   S.drones = bots;
   const tur = (G.ents && G.ents.turrets) || []; S.myTurret = false;
   for (let i = 0; i < tur.length; i++) if (tur[i].owner === G.meId) S.myTurret = true;
+  pickOuts(s, now);
   sideColours(); tickScore(s); tickPerks(); tickChips(s);
   if (feed.length && now - feed[0].t > FEED_LIFE) feed.shift();
   renderFeed(now);
@@ -971,6 +1151,8 @@ function countIn() {
   S.inN = n; S.in1 = a; S.in2 = b; S.sz1 = sa; S.sz2 = sb;
 }
 function inPips(list, size, n) { for (let i = 0; i < list.length; i++) { flag(list[i], 'is-on', i < size); flag(list[i], 'is-in', i < n); } }
+/** A count that jumps when it goes up. */
+function tally(node, v) { if (node._t !== v) { const up = typeof node._t === 'number' && v > node._t; put(node, v); if (up) play(node, KF.jump, 700); } }
 function scoreFfa(m) {
   const meP = G.players.get(G.meId), mine = meP ? meP.k | 0 : 0;
   let rank = 1, best = null;
@@ -980,7 +1162,7 @@ function scoreFfa(m) {
     if (!best || (p.k | 0) > (best.k | 0)) best = p;
   }
   put(el.ffaRank, ORD[rank] || rank + 'th'); flag(el.ffaRank, 'is-top', rank === 1 && !!best);
-  put(el.ffaTags, mine);
+  tally(el.ffaTags, mine);
   put(el.ffaLab, rank === 1 ? 'Runner-up' : 'Leader');
   put(el.ffaRival, best ? best.name : 'No rivals'); put(el.ffaRivalTags, best ? best.k | 0 : '');
   put(el.cap, S.one ? 'One life' : 'First to ' + m.limit);
@@ -993,7 +1175,7 @@ function scoreTeam(m, zone) {
     put(el.t1, S.in1); put(el.t2, S.in2); inPips(el.ins[1], S.sz1, S.in1); inPips(el.ins[2], S.sz2, S.in2);
     put(el.cap, 'One life'); return;
   }
-  put(el.t1, a); put(el.t2, b);
+  tally(el.t1, a); tally(el.t2, b);
   const fa = Math.round(clamp(a / lim, 0, 1) * 100), fb = Math.round(clamp(b / lim, 0, 1) * 100);
   if (fa !== S.b1) { S.b1 = fa; el.b1.style.transform = 'scaleX(' + fa / 100 + ')'; }
   if (fb !== S.b2) { S.b2 = fb; el.b2.style.transform = 'scaleX(' + fb / 100 + ')'; }
@@ -1224,4 +1406,6 @@ export const Hud = {
     if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { S.tapeYaw = 999; S.radarAt = 0; }).catch(() => {});
   },
   update,
+  /** Stands my mark (OUT, BACK IN) over this person now? Then their plate makes way for it (actors.js). */
+  marked(id) { for (const m of outs) if (m.on && m.id === id) return true; return false; },
 };

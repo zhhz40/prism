@@ -81,9 +81,12 @@ const WALK_ON = 1.1;      // somebody who walks goes on walking for this long (s
 const GLIDE = 14;         // how fast the body on the glass comes to where a new look shows it, a second
 const SLOW_OFF = 420;     // a worker's pass may take this long: older than that, a sighting says little
 const LOST_MS = 5000;     // a worker that says nothing for this long is gone
+const BEHIND = 0.12, AHEAD = 0.06;      // seconds: a camera's picture is up to this much older than what the phone says about its own turn at the same moment, or so much newer (sensors that speak 30 times a second)
+const LOAD_MS = 15000, FIRST_MS = 5000;     // V.warming: at most this long while it loads, and once it is there or asked for its first look
 const SLOW_MS = 170;      // a phone whose passes cost more than this cannot keep the game smooth: give up
 const SCORE = FAINT;      // finds under this never leave the detector; what counts in which cut: sights.js
 const WIDE = 0.5;         // metres: how wide somebody is who holds a phone up in front of them
+const DASH = 4;           // metres per second: faster than this past me is believed when a second look shows it too
 const WALK_MIN = 0.5;     // metres per second: slower than this nobody walks, the box only breathes
 const EDGE = 0.02;        // a box this close to the edge of the cut (share of its side) is cut off there
 const LUMA_GAP = 1;       // seconds between two looks at how bright the picture is
@@ -134,10 +137,12 @@ let worker = null, sent = null, sentN = 0, pageZoom = 1;     // sent: the pass t
 const HERE = { yaw: 0, pitch: 0, roll: 0, tan: Math.tan(33 * Math.PI / 180), near: 0, far: 0 };
 let aim = HERE, renew = false;                               // renew: a look has come in between two frames: its box is laid on the picture of the next one
 /** The last person a look showed: when, in which cut (i), in which direction of the world, half their width and height (tangents). */
-const K = { on: false, at: -9, d: [0, 0, -1], hw: 0, hh: 0, score: 0, cut: false, next: 0, i: 0, tan: 0, up: 0, down: 0, side: 0, away: 0, v: 0, w: 0, yaw: 0, pitch: 0, id: 0, track: 0, sure: false };      // up, down, side: from the middle of the box to the ends of the whole body (tangents); away: metres; v: how fast they walk round me, radians a second (w: by the last two looks alone); sure: they were in the sights
+const K = { on: false, at: -9, d: [0, 0, -1], hw: 0, hh: 0, score: 0, cut: false, next: 0, i: 0, tan: 0, up: 0, down: 0, side: 0, away: 0, v: 0, w: 0, id: 0, track: 0, sure: false, leap: false, lag: [0, 0, 0, 0, 0] };      // up, down, side: from the middle of the box to the ends of the whole body (tangents); away: metres; v: how fast they walk round me, radians a second (w: by the last two looks alone); sure: they were in the sights; leap: whoever that look showed was somewhere else than expected; lag: spun() at that look
 /** The body as it is drawn: what a new look changes (o) goes in a glide. */
-const S = { id: -1, at: -9, d: [0, 0, -1], o: [0, 0, 0], up: 0, down: 0, side: 0 }, BODY = { x: 0, y: 0, w: 0, h: 0 }, FOUND = { yaw: 0, pitch: 0, hw: 0, hh: 0, at: -9, m: 0, part: 0, away: 0, id: 0 }, NOW = [0, 0, -1];
-let ids = 0, tracks = 0, frameAt = 0, wholeAt = -9, clock = 0;                        // wholeAt: when a look last showed all of the person in K, from which their distance is known
+const S = { id: -1, at: -9, d: [0, 0, -1], o: [0, 0, 0], up: 0, down: 0, side: 0 }, BODY = { x: 0, y: 0, w: 0, h: 0 }, FOUND = { yaw: 0, pitch: 0, hw: 0, hh: 0, at: -9, m: 0, part: 0, away: 0, id: 0, miss: 0, body: BODY }, NOW = [0, 0, -1];
+let warmAt = 0, first = true;                                  // V.warming: when it began to load, was there, was first asked for a look (ms); first: nobody has asked yet
+let calmer = false, ids = 0, tracks = 0, frameAt = 0, wholeAt = -9, clock = 0;      // calmer: K has the place of the look before the last one; wholeAt: when a look last showed all of the person in K, from which their distance is known
+const YAWS = new Float64Array(64), YAW_AT = new Float64Array(64).fill(-9); let yawN = 0;      // the directions of the last frames, and when
 /** Faint finds of the last looks, waiting for a second one: which look, when, in which direction, half their height (tangent). */
 const HINTS = Array.from({ length: 12 }, () => ({ look: 0, at: -9, d: [0, 0, -1], hh: 0 })); let hintN = 0;
 let wanted = false, vainAt = -9;                             // wanted: `ask` is for somebody who stands in the tight cut and is too tall for it (A: where); vainAt: when such a look last showed nobody
@@ -190,6 +195,9 @@ const V = {
   cutAt: -9,
   calm: 0,            // 0 | 1 | 2 (the Engine's governor): a warm phone looks less often
   light() { return tone.n > 0 ? tone.luma : -1; },
+  /** It is being loaded, or its first looks still make its shaders: frames are lost meanwhile, and that is nobody else's fault. Never for long: the line may be
+   *  slow, and where nobody of the other side is a person no look is ever asked for. */
+  get warming() { const t = performance.now() - warmAt; return V.state === 'loading' ? t < LOAD_MS : V.state === 'on' && V.passes < 3 && t < FIRST_MS; },
   slowMs: SLOW_MS,    // tests may raise this on a machine without a real GPU
   force: null,        // tests: true / false overrides `seen`
   last: [],           // tests: detections of the last pass, cut-relative 0..1 {x, y, w, h, score}
@@ -199,6 +207,7 @@ const V = {
     if (V.state === 'on') return 'on';
     if (V.state === 'failed' && V.why === 'slow') return 'failed';   // this phone cannot afford it: do not try again
     V.state = 'loading'; V.why = '';
+    warmAt = performance.now();
     if (loading) return loading;                                     // stopped and wanted again before it was there: the same load answers both
     loading = boot().then(() => { V.state = video ? 'on' : 'off'; reset(); return V.state; }, () => fail('load'));   // nobody wants it any more: 'off', and the next start() finds it loaded
     const out = await loading; loading = null; return out;
@@ -223,7 +232,7 @@ const V = {
     if (V.force !== null) { V.seen = V.force; return; }
     if (V.state !== 'on' || !(detector || worker) || !video) { if (V.seen !== null) { V.seen = null; V.box = null; V.found = null; } return; }
     if (V.seen !== null && !fresh(V.seen, now - passAt, !!sent)) { V.seen = null; V.box = null; V.found = null; sinceHit = 0; looked = 0; }   // no fresh look: unknown
-    pageZoom = zoom > 1 ? zoom : 1; aim = where || HERE; clock = now;
+    pageZoom = zoom > 1 ? zoom : 1; aim = where || HERE; clock = now; YAWS[yawN & 63] = aim.yaw; YAW_AT[yawN++ & 63] = now;
     if (renew) { renew = false; if (V.seen === true) V.box = boxNow(); }
     follow(now); if (K.on) bodyNow(now, now - frameAt); frameAt = now;
     if (sent && performance.now() - sent.at > LOST_MS) { sent = null; if (++errors > 3) { fail('error'); return; } }
@@ -232,7 +241,7 @@ const V = {
     const dim = shade < DIM && V.luma >= VOID ? (shade < NIGHT ? RING.length : RING.length / 2) : 0;
     if (dim && now >= nextAt - dim * FRAME) try { gather(now); } catch (e) { if (++errors > 12) fail('error'); return; }
     if (sent || now < nextAt || (dim && plan && laid(now) < dim && now - plan.t < dim * 1.3 * FRAME)) return;
-    const job = plan || { t: now, i: 0, geo: 0, tan: aim.tan }; job.id = ++sentN; job.at = performance.now();
+    const job = plan || { t: now, i: 0, geo: 0, tan: aim.tan, lag: [0, 0, 0, 0, 0] }; job.id = ++sentN; job.at = performance.now(); if (first) { first = false; warmAt = job.at; }
     V.cutAt = now;
     try { if (plan) { plan = null; layOver(job); } else { point(job); cutOut(job); draw(ctx2d, job); raw = canvas; } } catch (e) { if (++errors > 12) fail('error'); return; }
     if (worker) { post(job); return; }
@@ -266,7 +275,7 @@ function judge(list, job, ms, now, duty, slow) {
   nextAt = now + Math.min(MAX_GAP, Math.max(MIN_GAP, (ms / 1000) / duty) * (EASE[V.calm] || 1));
   // A look that only asks, and the answer that sends us back, are half a look each: the next one follows at once where that costs no frame,
   // but not again and again along a hedge (`lately`: a wider look has shown nobody a moment ago).
-  const lately = now - vainAt < 2, soon = worker && !lately ? now + MIN_GAP * (EASE[V.calm] || 1) : nextAt, was = K.track, found = pick(list, job);
+  const lately = now - vainAt < 2, soon = worker && !lately ? now + MIN_GAP * (EASE[V.calm] || 1) : nextAt, found = pick(list, job);
   if (found === null) { nextAt = soon; return; }                      // this look says nothing: the wider cut is asked, next
   if (found) { hitAt = now; sinceHit = 0; looked = 0; leftAt = -1; V.seen = true; V.box = boxNow(); renew = !!worker; return; }
   if (job.wanted) { vainAt = now; ask = job.i + 1; nextAt = soon; }                  // the wider one does not show them either: back to the tight one, which decides now, there
@@ -274,12 +283,12 @@ function judge(list, job, ms, now, duty, slow) {
   missAt[job.i] = now; looked |= 1 << job.i; if (!job.wanted || lately || K.i === job.i) sinceHit++;      // an asked look counts when it is the second one of its kind, or a hedge I search along would hold them for ever, and when it is the cut that showed them
   // Nobody. After a sighting two looks must say so, half a second after it, or one that is certain (gone); at once when the phone has
   // turned away from them. Before one, every cut has to have had its look.
-  if (V.seen === true ? (sinceHit >= 2 && now - hitAt >= HOLD) || (leftAt < 0 && gone(list, job, was, now)) || (leftAt >= 0 && job.t >= leftAt && now - leftAt >= LEFT) : looked === (1 << CUTS.length) - 1 || (sinceHit >= 2 && shade < NIGHT)) { V.seen = V.blind ? null : false; V.box = null; }
+  if (K.on && K.at !== job.t) { rayIn(job, K.d, Q); if (Q[2] > 0 && Math.abs(Q[0]) < job.geo * job.tan / View.w) FOUND.miss++; }      // this look had their place in it, and they are not there
+  if (V.seen === true ? (sinceHit >= 2 && now - hitAt >= HOLD) || K.at === job.t || (leftAt < 0 && gone(list, job, now)) || (leftAt >= 0 && job.t >= leftAt && now - leftAt >= LEFT) : looked === (1 << CUTS.length) - 1 || (sinceHit >= 2 && shade < NIGHT)) { V.seen = V.blind ? null : false; V.box = null; }
 }
-/** One look that shows it is enough: the person I was on (track `was`) stands beside the crosshair now, or half a second has passed and nothing at all is left
- *  in the place where this very cut showed them clearly. A slow phone looks every 0.8 s: the second look is a long time for who has stepped behind a wall. */
-function gone(list, job, was, now) {
-  if (K.at === job.t) return K.track === was;
+/** One look that shows it is enough: half a second has passed and nothing at all is left in the place where this very cut showed them clearly. (Or, in judge, it
+ *  shows them beside the crosshair, or somebody else there and nobody where they were: what stands on whoever I was on must not go over to that one.) A slow phone looks every 0.8 s: the second look is a long time for who has stepped behind a wall. */
+function gone(list, job, now) {
   if (now - hitAt < HOLD || K.i !== job.i || K.tan !== job.tan || K.score < CLEAR) return false;
   rayIn(job, kNow(job.t, NOW), Q); const g = job.geo * 2 * job.tan / View.w; if (!(Q[2] > 0) || Math.abs(Q[0]) >= g / 2) return false;
   for (const b of list) if (b.score >= NOTHING && Math.abs((b.x + b.w / 2 - 0.5) * g - Q[0]) < K.side + b.w * g / 2) return false;
@@ -337,7 +346,7 @@ function boxNow() {
 }
 
 function fail(why) { V.state = 'failed'; V.why = why; V.seen = null; V.box = null; V.found = null; unlit(); return 'failed'; }
-function reset() { plan = null; for (const r of RING) r.t = -9; nextAt = 0; hurryAt = -9; passAt = -9; turn = 0; cycle = 0; hitAt = -9; sinceHit = 0; errors = 0; sent = null; looked = 0; leftAt = -1; ask = -1; K.on = false; S.id = -1; missAt.fill(-9); wanted = false; vainAt = -9; for (const h of HINTS) h.at = -9; costs.length = 0; V.seen = null; V.box = null; V.found = null; V.passes = 0; unlit(); }
+function reset() { yawN = 0; YAW_AT.fill(-9); warmAt = performance.now(); first = true; plan = null; for (const r of RING) r.t = -9; nextAt = 0; hurryAt = -9; passAt = -9; turn = 0; cycle = 0; hitAt = -9; sinceHit = 0; errors = 0; sent = null; looked = 0; leftAt = -1; ask = -1; K.on = false; S.id = -1; missAt.fill(-9); wanted = false; vainAt = -9; for (const h of HINTS) h.at = -9; costs.length = 0; V.seen = null; V.box = null; V.found = null; V.passes = 0; unlit(); }
 function unlit() { lumaAt = -9; toneAt = -9; darkAt = -9; closeAt = -9; close = NaN; light.dark = false; light.run = 0; litAt = clockS(); shade = Infinity; V.dark = V.blind = false; V.luma = null; tone.n = 0; tone.luma = NaN; }
 /** A tiny copy of a picture, read back: 64 pixels, overwritten by the next one. */
 function sample(src) {
@@ -421,7 +430,18 @@ function cutOut(job) {
   job.side = CUTS[job.i] * whole; job.geo = job.side * cover;
 }
 /** The direction the phone points in belongs to the picture that is cut out now. */
-function point(job) { job.yaw = aim.yaw; job.pitch = aim.pitch; job.roll = aim.roll; job.tan = aim.tan; }
+function point(job) { job.yaw = aim.yaw; job.pitch = aim.pitch; job.roll = aim.roll; job.tan = aim.tan; for (let i = 0; i < 3; i++) job.lag[i] = spun(clock, clock - (i + 1) * BEHIND / 3); }
+/** Two speeds in the same direction, and neither much more than the other. */
+const alike = (a, b) => a * b > 0 && Math.abs(a) < 1.6 * Math.abs(b) && Math.abs(b) < 1.6 * Math.abs(a);
+const ahead = (o, t) => { o.lag[3] = spun(t, t + AHEAD / 2); o.lag[4] = spun(t, t + AHEAD); };
+/** By how much the phone turned (degrees) from the moment `t` to the moment `now`: at most the last 64 frames are known. */
+function spun(now, t) { return angDiff(yawAt(now), yawAt(t)); }
+function yawAt(t) {
+  if (!yawN) return aim.yaw;
+  let i = yawN - 1; while (i > 0 && i > yawN - 64 && YAW_AT[i & 63] > t) i--;
+  const j = Math.min(yawN - 1, i + 1), a = YAW_AT[i & 63], b = YAW_AT[j & 63], k = b > a ? Math.max(0, Math.min(1, (t - a) / (b - a))) : 0;
+  return YAWS[i & 63] + angDiff(YAWS[j & 63], YAWS[i & 63]) * k;
+}
 function draw(ctx, job) {
   const side = job.side, sx = (video.videoWidth - side) / 2, sy = (video.videoHeight - side) / 2;
   if (View.rot) ctx.setTransform(0, -1, 1, 0, 0, N); else ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -431,13 +451,13 @@ function draw(ctx, job) {
  * moved by what the phone has turned since, and by what the person walks who is in the sights: what is there stays, the noise is another one each time. Laid
  * over each other they add up, which is also what makes them bright. The page's canvas does it: nothing is read back, nothing is kept. */
 const DIM = 50, NIGHT = 22, FRAME = 1 / 30, BRIGHT = 85;       // under DIM (mean brightness) four are laid over each other, under NIGHT eight; BRIGHT: how bright the detector's picture is then
-const RING = Array.from({ length: 8 }, () => ({ pic: null, ctx: null, t: -9, i: -1, yaw: 0, pitch: 0, roll: 0, tan: 1, side: 0 }));
+const RING = Array.from({ length: 8 }, () => ({ pic: null, ctx: null, t: -9, i: -1, yaw: 0, pitch: 0, roll: 0, tan: 1, side: 0, lag: [0, 0, 0, 0, 0] }));
 let plan = null, raw = null, ringN = 0, filmAt = -1;         // plan: the look the pictures are gathered for; raw: a picture as it came, for how bright it is; filmAt: the camera's own time of the last one
 /** The picture the camera has now, if it is a new one, into the ring. */
 function gather(now) {
   const film = video.currentTime, last = RING[(ringN + RING.length - 1) % RING.length];
   if (film > 0 ? film === filmAt : now - last.t < 0.8 * FRAME) return;
-  filmAt = film; if (!plan) { plan = { t: now, i: 0, geo: 0, tan: aim.tan }; cutOut(plan); }
+  filmAt = film; if (!plan) { plan = { t: now, i: 0, geo: 0, tan: aim.tan, lag: [0, 0, 0, 0, 0] }; cutOut(plan); }
   const r = RING[ringN++ % RING.length];
   if (!r.pic) { r.pic = document.createElement('canvas'); r.pic.width = r.pic.height = N; r.ctx = r.pic.getContext('2d', { alpha: false }); r.ctx.imageSmoothingQuality = 'medium'; }
   r.t = now; r.i = plan.i; r.side = plan.side; point(r); draw(r.ctx, r); V.cutAt = now;
@@ -448,7 +468,7 @@ function laid(now) { let n = 0; for (const r of RING) if (fitsIn(r, now, plan)) 
 /** The ring's pictures for this look into one, the newest as it is and the others moved onto it. */
 function layOver(job) {
   const top = RING[(ringN + RING.length - 1) % RING.length], g = job.geo * 2 * top.tan / View.w, walks = V.seen === true && K.on && K.v !== 0;
-  job.t = top.t; job.yaw = top.yaw; job.pitch = top.pitch; job.roll = top.roll; job.tan = top.tan; raw = top.pic;
+  job.t = top.t; job.yaw = top.yaw; job.pitch = top.pitch; job.roll = top.roll; job.tan = top.tan; for (let i = 0; i < 3; i++) job.lag[i] = top.lag[i]; raw = top.pic;
   // a phone that turns steadily while nobody is found may keep pace with somebody who walks: every other look is for them, whom the crosshair is on in every picture
   let old = null, n = 0; for (const r of RING) if (fitsIn(r, top.t, job) && (!old || r.t < old.t)) old = r;
   const turn = old && old !== top ? Math.hypot(angDiff(top.yaw, old.yaw), top.pitch - old.pitch) / (top.t - old.t) : 0, pace = !walks && turn > 5 && turn < 70 && job.id % 2 === 0;
@@ -493,43 +513,56 @@ const stands = (b, m) => fills(b) && b.w < 0.75 * b.h && b.x >= EDGE && b.y >= E
 /** Is the crosshair of this look on p { d, hw, hh }? */
 const under = (job, p) => { rayIn(job, p.d, Q); return Q[2] > 0 && offOf(Q[0], Q[1], p.hw, p.hh) === 0; };
 /** The place Q where whoever K is about should be in this look (side g), now that b was found at u: 0 = somebody else is nearer to it than b, who is another
- *  person then (a swing from one friend to the one beside them); 1 = it is not in this cut, nobody knows; 2 = it is, and empty: they are b. */
-function place(b, u, g) {
+ *  person then (a swing from one friend to the one beside them); 1 = it is not in this cut, nobody knows; 1.5 = only half of them would be in it; 2 = it is, and empty: they are b. */
+function place(b, u, g, job) {
   if (!(Q[2] > 0)) return 0;
+  let blur = 0; for (const e of job.lag) blur = Math.max(blur, Math.abs(e) * DEG);      // in a swing the picture is a little beside its direction: so far off they may be shown
   const mine = Math.abs(u - Q[0]);
   for (const o of V.last) {
     if (o === b || o.h < b.h / 2) continue;
     const v = (o.x + o.w / 2 - 0.5) * g, hw = o.w * g / 2, off = Math.abs(v - Q[0]), more = (Q[0] < v ? o.x < EDGE : o.x + o.w > 1 - EDGE) ? K.side : 0;      // more: the edge cuts them off, they go on behind it
-    if (off < hw + more && off < mine - hw / 2) return 0;
+    if (off < hw + more + blur && off < mine - hw / 2) return 0;
   }
-  return Math.abs(Q[0]) < g / 2 ? 2 : 1;
+  const off = Math.abs(Q[0]); return off + K.side < g / 2 ? 2 : off < g / 2 ? 1.5 : 1;
 }
 /** The look `job` (side of its cut: g, a tangent) has shown the person b, whose middle is at (u, v): K is about them now. The box ends where the picture
  *  ends, the person does not: how far they go on beyond the edge follows from their width, or from how far away they were when all of them was to be
  *  seen, and when neither their head nor their feet are in the picture from the horizon, which is as high as the phone that looks. */
 function keep(b, u, v, g, job, sure) {
   const hw = b.w * g / 2, hh = b.h * g / 2, dt = job.t - K.at; rayOut(job, u, v, NEW);
-  rayIn(job, kNow(job.t, NOW), Q); const one = hh / 0.85, old = place(b, u, g), most = (sure && K.sure && V.seen === true ? RUN : RUN / 3) * one * Math.max(0, dt);      // one: a metre where they stand; in the sights both times: I have followed them
+  if (!calmer) ahead(K, K.at); ahead(job, job.t);      // known only now
+  rayIn(job, kNow(job.t, NOW), Q); const one = hh / 0.85, old = place(b, u, g, job), most = (sure && K.sure && V.seen === true ? RUN : RUN / 3) * one * Math.max(0, dt);      // one: a metre where they stand; in the sights both times: I have followed them
   const same = K.on && dt < 2 && old > 0 && Math.abs(Q[0] - u) < K.side + hw + most && Math.abs(Q[1] + (K.up - K.down) / 2 - v) < (K.up + K.down) / 2 + hh && hh < 3 * (K.up + K.down) / 2;
   const l = b.x < EDGE, r = b.x + b.w > 1 - EDGE, t = b.y < EDGE, f = b.y + b.h > 1 - EDGE, part = partOf(b.w / b.h);
   // Their old place is not in this picture any more: the phone has turned by more than anybody walks in that time. They may have run, so it follows them; it may as well be
   // the friend beside them, so whoever got the tag does not simply keep it (client.js whoIs).
-  let turned = old < 2 && Math.abs(Q[0] - u) > Math.max(K.side, hw) + one * dt; if (turned && K.v) { rayIn(job, K.d, Q); turned = Math.abs(Q[0] - u) > Math.max(K.side, hw) + one * dt; }      // or they stopped
+  // A slow phone looks once a second: more than a metre or so is not walked by somebody whom the crosshair then stands on. Half of them in the picture (1.5): nobody was found there,
+  // which says little, the finder misses many whom the edge cuts; then it takes a run to be somebody else.
+  const far = Math.max(K.side, hw) + one * (old === 1 ? Math.min(dt, 0.6) : Math.min(3.5 * dt, 1.05));
+  let turned = old < 2 && Math.abs(Q[0] - u) > far; if (turned && K.v) { rayIn(job, K.d, Q); turned = Math.abs(Q[0] - u) > far; }      // or they stopped
+  if (!same && !sure && V.seen === true && under(job, K)) return false;      // somebody else beside the one I am on, who has not come out in this look: that is a miss, and K stays with them
+  calmer = false;
   if (!same) K.track = ++tracks; if (!same || turned) K.id = ++ids;
-  if (!same) { K.v = K.w = 0; wholeAt = -9; }
+  if (!same) { K.v = K.w = 0; K.leap = false; wholeAt = -9; }
   else if (dt > 0.03 && !(l || r) && !K.cut) {      // only sideways, only somebody who really walks: a box that breathes is no walk
-    // a picture is a hair older than its direction: while the phone turns that looks like a walk too, and two looks have to agree
-    const w = angDiff(Math.atan2(NEW[0], -NEW[2]) / DEG, Math.atan2(K.d[0], -K.d[2]) / DEG) * DEG / dt, doubt = Math.hypot(angDiff(job.yaw, K.yaw), job.pitch - K.pitch) * DEG * 0.05 / dt / dt;
-    const agree = w * K.w > 0, v = agree ? w + (K.w - w) * Math.max(0, 0.5 - dt) : w; K.w = w;
-    K.v = !(agree || Math.abs(v) > 2 * doubt) || Math.abs(v) < WALK_MIN * one ? 0 : Math.max(-RUN * one, Math.min(RUN * one, v));
+    // A picture is a little older than the direction the phone says it points in, nobody knows how much: while the phone turns, and just after it, somebody who
+    // stands seems to have walked by what it turned in that time, more or less of it than at the look before (lo to hi). As long as that explains it they stand.
+    const w = angDiff(Math.atan2(NEW[0], -NEW[2]) / DEG, Math.atan2(K.d[0], -K.d[2]) / DEG) * DEG / dt; let lo = 0, hi = 0;
+    for (let i = 0; i < 5; i++) { const e = angDiff(job.lag[i], K.lag[i]) * DEG / dt; if (e < lo) lo = e; if (e > hi) hi = e; }
+    // And what lies between two people is no walk either: the phone has turned from one place to the other (`turned`), so either the phone is still turning after
+    // them just as fast, or it takes a second look that shows them going on like that.
+    const like = alike(w, K.w), after = alike(w, job.lag[2] * DEG / BEHIND) && alike(w, spun(clock, clock - 0.1) * DEG / 0.1), v = w * K.w > 0 && (like || !K.leap) ? w + (K.w - w) * Math.max(0, 0.5 - dt) : w;
+    const walks = (v > 1.5 * hi || v < 1.5 * lo) && (like ? Math.abs(w) < RUN * one || !turned : Math.abs(w) < DASH * one && (!turned || after)); K.leap = !walks && (turned || Math.abs(w) >= DASH * one); K.w = walks || K.leap ? w : 0;
+    if (!walks && K.v === 0 && w >= lo && w <= hi && Math.abs(job.lag[2]) + Math.abs(job.lag[4]) > Math.abs(K.lag[2]) + Math.abs(K.lag[4])) { NEW[0] = K.d[0]; NEW[2] = K.d[2]; for (let i = 0; i < 5; i++) job.lag[i] = K.lag[i]; calmer = true; }      // where the calmer look had them
+    K.v = !walks || Math.abs(v) < WALK_MIN * one ? 0 : Math.max(-RUN * one, Math.min(RUN * one, v));
   }
   if (!(l || r || t || f) && part < 0.3) { K.away = 0.86 / hh; wholeAt = job.t; }
   else if (!(same && job.t - wholeAt < 3)) K.away = part >= 0.3 || t || f ? Math.max(0.4, Math.min(0.86 / hh, WIDE / 2 / hw)) : 0.86 / hh;
   const tall = 1.72 / K.away, sky = -Math.tan(job.pitch * DEG) - v;                // sky: the horizon, seen from the middle of the box
   K.up = t ? Math.max(hh, f ? sky + 0.25 / K.away : tall - hh) : hh; K.down = f ? Math.max(hh, t ? 1.47 / K.away - sky : tall - hh) : hh; K.side = l || r ? Math.max(hw, WIDE / 2 / K.away) : hw;
-  K.on = true; K.at = job.t; K.yaw = job.yaw; K.pitch = job.pitch; K.hw = hw; K.hh = hh; K.d[0] = NEW[0]; K.d[1] = NEW[1]; K.d[2] = NEW[2];
+  K.on = true; K.at = job.t; for (let i = 0; i < 5; i++) K.lag[i] = job.lag[i]; K.hw = hw; K.hh = hh; K.d[0] = NEW[0]; K.d[1] = NEW[1]; K.d[2] = NEW[2];
   rayOut(job, u, v + (K.up - K.down) / 2, NOW); FOUND.yaw = Math.atan2(NOW[0], -NOW[2]) / DEG; FOUND.pitch = Math.atan2(NOW[1], Math.hypot(NOW[0], NOW[2])) / DEG;
-  FOUND.hw = Math.atan(K.side) / DEG; FOUND.hh = Math.atan((K.up + K.down) / 2) / DEG; FOUND.at = job.t; FOUND.away = K.away; FOUND.part = part; FOUND.m = l || r || t ? 0 : 0.85 / hh; FOUND.id = K.id; V.found = FOUND;
+  FOUND.hw = Math.atan(K.side) / DEG; FOUND.hh = Math.atan((K.up + K.down) / 2) / DEG; FOUND.at = job.t; FOUND.away = K.away; FOUND.part = part; FOUND.m = l || r || t ? 0 : 0.85 / hh; FOUND.id = K.id; FOUND.miss = 0; V.found = FOUND; return true;
 }
 /** Is one of them in the sights: under the crosshair in the picture that was looked at, or now? null: this cut cannot tell. The person is remembered
  *  in K; whoever the crosshair is on comes before somebody it is only close to; when nobody is, the one nearest to it. */
@@ -559,7 +592,8 @@ function pick(list, job) {
   if (!best) return false;
   // Only somebody beside the crosshair: the one I am on may be too small for this cut. The cut that showed them comes next, or they blink.
   if (!sure && V.seen === true && leftAt < 0 && K.i !== job.i) ask = K.i;
-  keep(best, bu, bv, g, job, sure); K.sure = sure;
+  if (!keep(best, bu, bv, g, job, sure)) return false;
+  K.sure = sure;
   K.i = job.i; K.tan = job.tan; K.score = best.score; K.cut = best.y < EDGE || best.x < EDGE || best.x + best.w > 1 - EDGE;
   // The next look takes the cut that shows all of them, which is what a plate over their head needs, unless that one has
   // just failed to find them (a person half behind cover).

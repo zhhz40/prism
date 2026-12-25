@@ -396,7 +396,7 @@ async function events(rig) {
 
   await is('hitconfirm body', emit('hitconfirm', { to: 'b1', zone: 'body', dmg: 12, kill: false, head: false }), { hit: 1 });
   await is('hitconfirm head', emit('hitconfirm', { to: 'b1', zone: 'head', dmg: 30, kill: false, head: true }), { hit_head: 1 });
-  await is('hitconfirm with a kill adds the two-note confirm', emit('hitconfirm', { to: 'b1', zone: 'body', dmg: 12, kill: true, head: false }), { hit: 1, kill: 1 });
+  await is('hitconfirm with a kill adds the climbing confirm of a tag', emit('hitconfirm', { to: 'b1', zone: 'body', dmg: 12, kill: true, head: false }), { hit: 1, tagged: 1 });
   const soaked = (left) => rig.delta((shield) => {
     const { G, bus } = window.__audio; G.players.get('b1').shield = shield;
     bus.emit('damage', { to: 'b1', by: 'me', amt: 5, src: 'pulse', hp: 90, absorbed: 9, me: false, mine: true }); bus.emit('hitconfirm', { to: 'b1', zone: 'body', dmg: 9, kill: false, head: false });
@@ -406,10 +406,10 @@ async function events(rig) {
   await is('hitconfirm on a turret does not tick twice', emit('hitconfirm', { to: 't1', zone: 'body', dmg: 12, kill: false, head: false }), {});
   await is('damage to me', emit('damage', { to: 'me', by: 'b1', amt: 14, src: 'pulse', hp: 86, absorbed: 0, me: true, fromYaw: 90 }), { hurt: 1 });
   await is('damage to someone else is silent', emit('damage', { to: 'b1', by: 'me', amt: 14, src: 'pulse', hp: 86, absorbed: 0, me: false, mine: true }), {});
-  await is('kill (mine): confirm plus the victim going down over there', emit('kill', { by: 'me', to: 'b1', src: 'pulse', mine: true, me: false }), { kill: 1, shield_break: 1 });
-  await is('kill (me)', emit('kill', { by: 'b1', to: 'me', src: 'pulse', mine: false, me: true }), { hurt: 1, shield_break: 1 });
+  await is('kill (mine): confirm plus the victim going down over there', emit('kill', { by: 'me', to: 'b1', src: 'pulse', mine: true, me: false }), { tagged: 1, shield_break: 1 });
+  await is('kill (me): the call that I am out, and nothing over it', emit('kill', { by: 'b1', to: 'me', src: 'pulse', mine: false, me: true }), { out: 1 });
   await is('streak', emit('streak', { n: 3, label: 'Triple Tag', line: 'triple' }, 0.5), { kill: 1 });
-  await is('spawn (me)', emit('spawn', { id: 'me', x: 0, z: 0, yaw: 0, me: true }), { respawn: 1 });
+  await is('spawn (me)', emit('spawn', { id: 'me', x: 0, z: 0, yaw: 0, me: true }), { back: 1 });
   await is('spawn (other)', emit('spawn', { id: 'b1', x: 5, z: 5, yaw: 0, me: false }), { respawn: 1 });
   await is('reload (mine)', emit('reload', { by: 'me', w: 'pulse', dur: 1.7, mine: true }), { reload: 1 });
   await is('reload (other)', emit('reload', { by: 'b1', w: 'volt', dur: 1.4, mine: false }), { reload: 1 });
@@ -510,7 +510,7 @@ async function events(rig) {
     const { bus, setPhase } = window.__audio, result = { mode: 'ffa', reason: 'limit', winner: { team: 0, id: 'me', draw: false } };
     bus.emit('hitconfirm', { to: 'b1', zone: 'body', dmg: 12, kill: true, head: false }); bus.emit('kill', { by: 'me', to: 'b1', src: 'pulse', mine: true, me: false });
     setPhase('end'); bus.emit('result', { result }); bus.emit('say', { line: 'win', text: 'Victory!' });
-  }, null, 1.2), { hit: 1, kill: 1, shield_break: 1, go: 1, win: 1 });
+  }, null, 1.2), { hit: 1, tagged: 1, shield_break: 1, go: 1, win: 1 });
   check('phase end brings the menu music back', (await rig.state()).musicWant === 'menu');
   await page.evaluate(() => { window.__audio.Sound.music('none'); window.__audio.G.role = 'solo'; window.__audio.G.paused = true; window.__audio.bus.emit('pause', { on: true }); }); await rig.run(0.3);
   const paused = (await rig.gains()).world;

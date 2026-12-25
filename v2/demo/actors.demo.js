@@ -6,6 +6,7 @@
 // ignored (keeps shots of several sizes apart). Time is simulated: every step replays its own little scene.
 import { Actors } from '../src/render/actors.js';
 import { Trooper } from '../src/render/trooper.js';
+import { Lock } from '../src/render/lock.js';
 import { G, resetSelf, isFoe } from '../src/core/state.js';
 import { bus } from '../src/core/bus.js';
 import { View } from '../src/core/view.js';
@@ -200,7 +201,7 @@ function setWorld(ar) {
 }
 
 // ------------------------------------------------------------------------------------------------ fake match
-const mods = { Actors };
+const mods = { Actors, Lock };
 const ctx = { G, bus, View, Store, C, Arena, U, Flow: null, dom, mods, query, R };
 Trooper.want = () => {};                       // this page is about the stand-ins, which are drawn until the figures' pack arrives (demo/actors-room.demo.js shows those)
 try { Actors.init(ctx, R); } catch (err) { errors.push('init: ' + (err && err.stack || err)); console.error(err); }

@@ -287,7 +287,7 @@ ray-tested: port v1 `resolveVictim` (compass cone + GPS distance + camera `G.pos
 
 ### 6.5 `Input` (src/client/input.js)
 `init(ctx)`, `update(dt, now)` (publishes `G.input` for this frame: pulses and look deltas collected since the last
-frame, then clears its private buffers), `setMode('menu'|'play')`, `rumble(ms)` (vibrate when `cfg.haptics`).
+frame, then clears its private buffers), `setMode('menu'|'play')`, `rumble(ms)` (vibrate when `cfg.haptics`; 0 stops it).
 Touch: HUD elements carry `data-act` = `fire | ads | reload | swap | pause | board | g:<gadgetId>`; use event
 delegation on `#stage` (`closest('[data-act]')`). `fire` is held and its pointer also looks while dragging; `ads`
 is held (the scope is up while the thumb is down and comes down when it lifts; only with `cfg.scopeTap`, "Tap to
@@ -436,6 +436,10 @@ Guest/own client -> host:
   shot has found nobody yet and stays open, its running number.
 - `{t:'late', n, hits: [{id, zone, dist}]}` — whom the open shot `n` has hit after all (11.2.1). Judged as the shot itself would have been, once, no
   more pellets than it had left, at most 1.2 s after it. Not loose (`net/lane.js`): it must not overtake its own shot.
+  **An older page at the other end** (somebody has the game of before open; `VERSION` is the same, both ways were played: hit, tagged, back in, the end of the round).
+  A new guest with an older host: `n`, `late` and `dark` mean nothing there and are skipped, so a shot that was fired before the camera had looked does not count after
+  all; everything else does. An older guest with a new host plays as it did before. In the short form of a pose `dark` stands where the older page keeps "the rest" and is
+  a plain number there, which it skips (`lean.test.mjs`): a next field needs the same thought.
 - `{t:'reload', w}` · `{t:'swap', w}` · `{t:'use', g, x, z, yaw, pitch}` · `{t:'team', team}` · `{t:'bye'}`
 Host -> guests:
 - `{t:'welcome', id, ver, set, phase}` · `{t:'kick', why}` · `{t:'hostbye'}`
@@ -658,7 +662,19 @@ of the camera's own numbers, and they look like people (a cat and a dog scored 0
 
 **The body between two looks** (`K`, `keep`, `bodyNow`). One sighting of any part gives the whole standing or crouching body as directions of the world:
 where the picture or the cut ends the body goes on as it was a moment ago, or as wide and tall as somebody at that distance is. It walks on between looks (at most
-1.1 s), and glides to where the next look shows it. The crosshair is on them when it is on that body. By day it is never larger than what a look has shown whole, so it
+1.1 s), and glides to where the next look shows it. A camera's picture is a little older than the direction the phone says it points in (`BEHIND`: up to 0.12 s, nobody knows how much), or a hair newer (`AHEAD`: 0.06 s, where the sensors speak 30 times a second), so
+while I swing away somebody who stands seems to run with me: as long as what the phone has turned in that time explains it (`spun`, `lag`) they stand, and stay where the calmer
+look had them. Before, the plate, the light and the OUT sign ran on past them (played with made-up people 5 m away, swings of 20 degrees, a camera 0.05 / 0.1 s behind: up to 44 / 78 degrees
+beside them; now at most 5 / 8, half of the time 0). Somebody who walks or runs is followed as before. And what lies
+between two friends is no walk: when the look after a swing shows somebody where nobody was expected (`leap`), they go on from there only if the phone goes on turning after them just as
+fast, or a second look says the same, and faster than 4 m a second (`DASH`) only then. Before, everything that stands on a friend ran up to 50 degrees past the second one until the next look.
+What stands on the first friend never goes over to the second: their old place is looked for where a picture taken in a swing may show it (`blur` in `place`); a look that shows only somebody
+else, while the place of the one I am on is under the crosshair, is a miss and changes nothing; when it is not under it any more, the sighting ends with that look (`judge`). Of 1,728 made-up
+swings from one friend to another (3 to 6 m, 20 to 35 degrees apart, looks of 50 to 300 ms) the second carried the number of the first in 214 at some moment, now in none.
+A slow phone looks once a second, and the finder misses many a person whom the edge of the picture cuts. So whoever is under the crosshair after a turn gets a number of their own when they are
+more than a stride (0.6 m, or a slow walk since the last look) beside a place that is not in the picture any more, or about a metre (or a run) beside one that is half in it, where nobody was found.
+Of 8,640 swings (3 to 9 m, 16 to 40 degrees, looks of 50 to 500 ms, people at the edge never found) 1,027 went wrong before, now 143, nearly all of them where the sensors lag behind the picture.
+The crosshair is on them when it is on that body. By day it is never larger than what a look has shown whole, so it
 does not reach behind the edge of a wall.
 
 **A shot is judged by the picture of its own moment** (`leaveOpen`, `judgeOpen` in client.js). The detector's answer comes 40 to 250 ms after its picture and a slow phone
@@ -682,7 +698,8 @@ the compasses decide: they point at me while I point at them (within 45 degrees)
 sights is by their size in the picture (`G.pose.box.m`, 0 = cannot tell; then `box.away`, a good guess), and `part`: how much of a piece of them the box shows
 (`G.pose.box.part`). An opponent who is nearer than somebody of that size can be (`looksTo`, for each opponent by their own
 distance and GPS error) cannot be them, not even at point blank: one opponent 70 m away and off to the side must not let a walker open the wall
-another one stands behind. `seen === false` is still the first question asked and still means nobody. The host believes the distance the camera saw as far as
+another one stands behind. `seen === false` is still the first question asked and still means nobody. A shot at somebody who is out is nobody's, however few are left, and one that is judged late as well: `Who` in
+stands.js says whether it is them, with these same sums (13.20). The host believes the distance the camera saw as far as
 both phones' GPS errors allow it (`claimDist`): a blast across the room is a whole blast.
 
 **Plates, lock, radar.** `REACH` (const.js) is the longest range any weapon has, 160 m. The lock works to there (it
@@ -1125,7 +1142,7 @@ lines `final_min`, `boss`, `boss_down`, `perk`). Use them; do not re-derive them
   While `G.noHeal`: `#hud.noheal`, and a small "NO HEALING" tag hangs under the clock (pro) or stands as a line under
   the clock and the score (simple, 13.18).
 - One-life rounds: the score block shows who is still in instead of the tag target — ffa `#hudIn` ("IN" + number of
-  players still in); team: each team's players still in. Tagged out: the card reads "OUT THIS ROUND", keeps who tagged
+  players still in); team: each team's players still in. Tagged out: the screen reads "OUT THIS ROUND", keeps who tagged
   me and with what, and shows "n still in" where the countdown was. No "BACK IN".
 - Boss: `#hudBoss` at the top centre (pro: under the score block; simple: at the very top, 13.18) — the boss's name and a health bar (`hp / hpMax`) while
   `G.ents.wave.boss` is alive; the first time in a match a hint "Aim for the head".
@@ -1220,16 +1237,17 @@ lines `final_min`, `boss`, `boss_down`, `perk`). Use them; do not re-derive them
 The person the camera sees in my sights is where my friend is: their plate, health bar, armour bar and the hit
 numbers hang over the person in the picture, not over the spot their GPS reports.
 - `Lock.update(dt, now)` runs before `Actors.update`. The lock is live while: real world, phase `play`, I am in, my
-  target (`G.self.target`) is a real person who is in, and `G.pose.seen === true` with a `G.pose.box`. It outlives a
+  target (`G.self.target`) is a real person who is in, and `G.pose.seen === true` with a `G.pose.box`. A person who goes out
+  keeps it for as long as the camera has them (13.20: who it is that the camera shows), also when they walk away from the dot and stand beside it
+  (`G.pose.found` with its live `body`; until two looks with their place in the picture have not shown them, or 1.2 s without a look), never over to somebody at quite another
+  distance (`Who.near`: a passer-by, a lamp far down the street). It outlives a
   blink of the detector by 0.3 s, then lets go (eases out; in 18/s, out 7/s). A different person starts a new lock.
-- One sighting per detector pass (`pose.box` is a new object each pass): a point 5 % of the box height above the box,
-  in the middle of it, clamped to 27–80 % of the screen height and 10–90 % of its width, becomes a direction in the
-  world with the camera as it is in that frame; the distance comes from the height of the box (a 1.7 m person), kept
-  within the GPS distance ± both phones' error when there is a live fix. The anchor stays put in the world between
-  passes (it does not swim with the phone) and glides to a new sighting.
-- A box that lies on the edge of what the pass looked at is cut off (`box.cut`): the head or the middle of the person
-  is not where it says. The detector then looks at the whole height again; the lock ignores a cut-off box while it has
-  a sighting of the whole person no older than 1.5 s, and uses it when there is nothing better.
+- The lock hangs on `box.body`, the whole body, which the finder moves every frame: a point 5 % of its height above it, in the middle,
+  clamped to 27–80 % of the screen height and 10–90 % of its width, becomes a direction in the world with the camera as it is in that frame, and the plate, the OUT
+  sign and the light on the person follow it at 45/s, by day and in the dark. The distance is `box.away`, kept within the GPS distance ± both phones' error when there is a
+  live fix. When nobody is seen for a moment it stays put in the world (it does not swim with the phone).
+- A sighting without a body (a test, an older finder) does as before: one a pass, a box on the edge of the cut (`box.cut`) counts only when there was none of the whole
+  person in the last 1.5 s.
 - `Lock.anchor(id, x, y, z, known, out)` blends from the GPS spot to the lock by `Lock.k` (or jumps to the lock when
   the GPS spot is unknown). Actors draw the plate with its bars there and fade the ground ring and the glow out;
   Fx anchors hit numbers there. A friend with no usable position gets a plate only while locked.
@@ -1237,12 +1255,17 @@ numbers hang over the person in the picture, not over the spot their GPS reports
   reaches beyond the glass). One object, moved every frame, smooth between looks; `box` itself is still a new object every pass. `box.away`: how far away
   they are, metres, always a number. `box.id`: the same number as long as it is the same person without a break; a new one as well when the phone
   has turned away from where they were by more than they can have walked, or when somebody else in the picture is nearer to that place (`place`). `box.yaw`: the direction they were seen in. `G.pose.found`: the last person a look showed, in the
-  sights or beside them, as directions {yaw, pitch, hw, hh, at, m, part, away, id}.
+  sights or beside them, as directions {yaw, pitch, hw, hh, at, m, part, away, id}, with `body` as above (every frame, also beside the crosshair) and `miss`: how many
+  looks have had their place in the picture since, and nobody there.
 - HUD: while the lock holds, the target tag under the crosshair is hidden (the plate says it) and the scope shows the
   lock's distance. Three trigger pulls in a row, no more than 3 s apart, at nobody the camera sees (`pose.seen ===
   false`, not hitting a drone or a turret, no hostile drone in the picture) while a real opponent is in the match:
-  the prompt line says "No player in your sights" for 2.4 s, at most once every 8 s; when the camera has shown somebody in the last 3 s (`G.pose.found`) it says
-  "Keep the dot on them" instead, and a hit confirmed in the meantime (11.2.1) takes the words back. Never in GPS-only matches or
+  the prompt line says why, for 2.4 s, at most once every 8 s. One line, the first that is true:
+  1. the camera has shown somebody in the last 3 s (`G.pose.found`) and they are out (13.20): "NAME is out";
+  2. it has shown somebody who is in: "Keep the dot on them";
+  3. the picture is black (`pose.blind`), or it is dark (`pose.dark`) and the camera has found nobody for 20 s of play: "Too dark to see players. Play near a lamp.";
+  4. else "No player in your sights". Friends found and tagged in the dark never make it say that it is too dark.
+  A hit confirmed in the meantime (11.2.1) takes the words back, all four. The ground line of 13.13 goes first: for 4 s no hint comes beside it. Never in GPS-only matches or
   while the camera check is off.
 
 ### 13.11 Ending early keeps what you earned (`Host.endNow`, `Flow.endMatch`) — orchestrator
@@ -1299,8 +1322,8 @@ a match runs (the home screen draws no 3D) nor whether the network lets friends 
   sights". About once a second the detector's cut is copied down to 8 x 8 px and its mean brightness (0..255) read:
   `Vision.luma`. `Vision.dark` (in the game state: `G.pose.dark`) turns true after two samples in a row under 38 and
   false again with the first one over 52 (`darkStep`); it is false whenever the detector is not running.
-- While it is true, the hint of 13.10 reads "Too dark to see players" in place of "No player in your sights". The brightness never leaves the phone; that it
-  is too dark does (`dark`), so that the other phones can tell a night from a hand over one lens.
+- "Too dark to see players. Play near a lamp." is said only when it is so: 13.10 has the order of the hints. The brightness never leaves the phone; that it
+  is dark does (`dark`), so that the other phones can tell a night from a hand over one lens.
 - In the dark the detector is shown several pictures laid over each other, with rules of their own (11.2.1). That reaches about 6 m, for people who stand or walk: 95 % of the
   shots on them count there (60 made-up scenes). At 10 to 14 m and at friends who crouch four shots of ten are still
   lost (62 and 59 % count; 9 and 26 % before; 16 scenes): do not promise the dark further out.
@@ -1308,6 +1331,61 @@ a match runs (the home screen draws no 3D) nor whether the network lets friends 
   "nobody" is not said: whoever is seen counts, else compass and GPS decide, at once, as without a detector (also through a wall), but only about a friend whose own
   phone says that it is dark too. A hand over the lens for a moment opens nothing, in a dark street neither (the 20 s start again with every picture that is
   not black). By day it opens nothing however long it stays there. What is left: in the dark, with a friend in the dark, 20 s of a covered lens still open a wall.
+
+**The picture at night (`src/render/night.js`, called from `Engine.render`).** Under a mean of 78 the camera picture is lifted the
+way a phone's night mode does it, the more the darker (a mean of 30 is shown as about 67, one of 14 as about 46), easing in and
+out over a second or two. By day and on the range nothing of it exists: no canvas, no context, no filter. At dusk it must not come and
+go at every turn: the canvas and its textures stay for 10 s after the last look that needed them. Out of the match, also from its
+middle, everything is off at once (`nightOff` in the Engine).
+- `#night` is a canvas exactly over `#cam` (same `object-fit`, same scope scale) and under everything drawn. It is redrawn once a
+  camera picture, not once a frame. (1) The new picture goes to the chip, always with `texImage2D`, the whole of it: Safari copies a
+  video on the chip only for that call (read in WebKit's `WebGLRenderingContextBase.cpp`; `texSubImage2D` paints it into memory first), and
+  Chrome's shortest way hangs on it too. The last ones, kept as one, are turned to where the phone
+  looks now (`Sensors.poseAt`, `turnMat`) and stay for 86 % where nothing moved. What moved is told from copies eight pixels coarser,
+  in which noise is averaged out; there only the new picture counts, so a running friend has no ghost;
+  and the old one may show nothing that the new one does not have within two pixels, so walking past things leaves no double edges. (2) The curve
+  `y = t (1 + g) / (1 + g t)` after a toe that keeps a camera's noise floor black; gentler round lamps; colour a little paler and
+  taken from a coarser copy in the shadows, where it is noise.
+- Steps: `full` (1280 px), `half` (800 px, simpler; weak chips start here), `filter` (CSS `brightness` on the video: no WebGL 2, a
+  lost context, black pictures, frames lost in the first 12 s after it came on, or a phone
+  where the page itself needs more than 5 ms to hand a picture over). Only downwards; a new match starts afresh, also one that was
+  running when the phone joined it. When the chip was taken away (a visit to another app) and the game's 3D view has come back, the
+  night picture is tried once more in the same match. The filter's strength is `--lift` on `#cam` with the class `lifted`, never an
+  inline filter: whoever is tagged out must see the street lose its colour too (`#hud.dead` in hud.css).
+  `Engine.night()` says which. `Engine.nightPicture` is the calmed and lifted picture as a canvas or null; copy from it in the
+  same task as `Engine.render`, its buffer is not kept. Nobody reads it: the finder lays its own pictures over each other (11.2.1), in the size and cut the
+  detector needs, whether or not this canvas runs. What a camera picture costs with both on is under "Both at once" below. For the finder this one would be worth it only calmed: with the phone and the
+  friend standing still, people in the very dark (0.02 lux) are found in 79 % of the looks with it, 38 % in the plain picture, 4 % in the
+  plain picture lifted.
+- The picture is one frame later on the glass than the video: `R.camLate`, which Sensors adds to the camera's delay, so what is drawn
+  stays glued. `Engine.camLight` (13.20) is taken from the lifted picture: weapon, hands and bots stand in the light the player sees.
+- A shot (not of a quiet weapon) and a blast light up the place for a moment, from the muzzle or the blast outwards; black stays
+  black. `makeGlow`: at most one rise in 0.36 s, automatic fire is one steady glow; with "reduce motion" a quarter of it, slowly.
+- `body.night` (really dark, not a lamp-lit room): `style/night.css` takes strokes, meters and letters back from white to a warm grey.
+  Only what is white: low health stays amber, orange and red, the edge I was hit from and RELOAD red, what a tag paid amber. The lights of 13.20 that cover the
+  picture (I go out, I am back) are grey at night and the tape is dimmer: the player looks at a dark street and has to see it again a second later. Out at night the view is as
+  grey as by day, but under a much thinner veil (`.h-dim`: 0.1 in the middle instead of 0.5), or the lifted street would be black while the player walks in it. It comes under a mean of about 39 and goes after 4 s over about 56
+  (`makeDusk`), so turning round under street lamps does not flip the colours.
+  Once a match, after two dark looks: "It is dark here. Play only where you can see the ground." It stands with the notes in the corner; the hint under the dot
+  waits until it has been read (13.10).
+- **The phone's own lamp is not offered, on purpose.** It shines from beside my lens straight into my friend's. Worked out with the
+  real detector on pictures of people at 0.3 and 1 lux, a lamp of 35 cd and two strengths of lens glare: with only his lamp on I find
+  him in 0 to 76 % of the looks at 2 m and 0 to 75 % at 5 and 10 m, where it is 85 to 96 % without any lamp; with both on it is no better
+  than none at 2 and 5 m (55 and 65 % at 5 m through a greasy lens) and worse at 10 m (10 to 85 %). Mine alone gains 4 to 10 points at
+  0.3 lux and between -5 and 4 at 1 lux, at his cost. It would be an arms race that blinds both.
+- **Both at once.** The person finder (11.2.1) and this picture read the same video, each its own way: the chip gets it whole with one `texImage2D` a camera picture; in the
+  dark the finder draws its cut of each new picture once into 320 x 320 (by day once a look), and the 8 x 8 px sample stays one a second. Neither can use the other's copy:
+  one lies on the chip and may not be read back, the other is a small cut at the camera's own size. Only Sensors sets the camera (size, pictures a second,
+  exposure); the finder's `luma` is what the camera then delivers, and the light level it is set by is worked out without the exposure that was added. While the finder comes up
+  (`Vision.warming`) lost frames are not blamed on the night picture, or a match that starts in the dark would begin with the plain filter. That ends by itself: 15 s after the
+  load began, and 5 s after the finder is there or is first asked for a look (in Last Stand with friends, and with all friends in one team against bots, it is never asked). The
+  12 s in which the night picture is judged begin with the first frame that is judged, so a slow line does not use them up.
+  Measured with `tools/phones.cjs --finder` beside the version before at the same moment, in Chromium with software GL on a shared machine, never on a real phone. A dark
+  street, the night picture held on (`--page 'test=1&q=2'`): per camera picture one `texImage2D` (1.5 ms there, on a phone a copy on the chip) and 0.6 finder cuts (1.3 ms
+  each; before 0.16), 6.8 ms of script a frame against 2.5. With the processor four times slower about 11 ms each, and 48 against 30 ms of script. Left to itself that machine goes to the plain filter: 8 to 21 %
+  fewer frames than before (462 : 505, 143 : 167, 212 : 269). By day nothing changed: with the finder 722 : 734 frames and 1.6 : 1.5 ms, four times slower without it 237 : 259, 344 : 324, 486 : 460, 531 : 470.
+- Tests: `test/unit/night.test.mjs`, `test/e2e/night.cjs` (a drawn place, a camera that turns), `test/e2e/nightmatch.cjs` (the built
+  game: chip lost and given back, tagged out, leaving, joining late); pictures: `tools/nightlook.cjs`.
 
 ### 13.14 The grenade on the simple screen (`src/hud/hud.js`, `src/client/input.js`) — orchestrator
 - The simple play screen has one piece of gear: the grenade (`SIMPLE_GADGET`), a small ring directly above Scope
@@ -1483,7 +1561,7 @@ screen (`cfg.controls: 'simple'`, the default) unless it says "pro".
   - **Top centre**, one under the other: a boss's bar (name over a thin bar), the announcer's line (a pill), then a
     banner (streak, wave, boss wave, upgrade pick, "out this round" dock) as a short pill. `--drop` moves the lower
     ones down while a boss's bar is up.
-  - **Under the centre dot**: the lock plate / tag line, then one word — RELOAD in red (empty magazine, no reload
+  - **Under the centre dot**: the lock plate, who I tagged (13.20), then one word — RELOAD in red (empty magazine, no reload
     running; the Reload ring turns red too), else why a pull did nothing, else LOW AMMO in white — or the amber
     grenade / airstrike warning; under that the pill for what was picked up or earned. The blaster's name is not on
     screen all the time: it shows as such a pill when the blaster in hand changes. The lock plate (name, thin health
@@ -1632,7 +1710,8 @@ The art, colours and names are ours; nothing here is taken from another game.
   the next sample. Nothing is stored and nothing leaves the phone. `Vision.luma` and `Vision.dark` are unchanged.
 - Mapping (`Engine.lightFor(luma, r, g, b, out)`, pure): `level = clamp(cbrt((luma / 255)^2.2 / 0.18), 0.35, 1.6)`; the
   tint takes half of the picture's colour cast, clamped, renormalised to unit brightness, and fades out below a mean
-  brightness of 45 (a black picture has only colour noise). A sample that is not a number is neutral light.
+  brightness of 45 (a black picture has only colour noise). A sample that is not a number is neutral light. At night `luma`
+  is that of the lifted picture (13.13), so a dark street comes out at about 0.65 and not at 0.36.
 - Smoothing (`Engine.lightStep(cur, target, dt)`, pure): exponential with a time constant of 0.6 s of real time, so a new
   sample is four fifths reached after one second and never overshot. The first sample after entering the real world,
   and the return to the range, are not faded.
@@ -1662,10 +1741,10 @@ The art, colours and names are ours; nothing here is taken from another game.
   Longshot's beam was already a line; it starts at the muzzle now and hangs 0.6 s.
 - A hit on a rig, a boss, or a body drawn on the range: the energy splash as before, plus one ring that opens where
   the shot lands (the pellets of one blast share a ring).
-- **A real person in the real world: nothing is drawn where the shot lands, and nothing when they are tagged out.** The
-  line from the muzzle is drawn; the Hud's X and the number that counts up (13.10) are the only marks on a person. This
-  holds for my shots, other players' shots and turrets (a turret's event names a place: a real person within 1.5 m
-  of it counts). My own tag, seen from inside, is unchanged.
+- **A real person in the real world: nothing is drawn where the shot lands: no spark, no hole, nothing like a wound.** The
+  line from the muzzle is drawn, the Hud's marks at the dot, the number that counts up (13.10), and light in the shape of the
+  whole person ("Who is hit, who is out" below). This holds for my shots, other players' shots and turrets (a turret's event
+  names a place: a real person within 1.5 m of it counts).
 - A shot that lands on nothing ends in a small puff where it runs out (a glow and a wisp), when the bolt gets there;
   it is larger the further away it is, so it can be seen.
 - A rig going down: the rings and sparks as before with a white-hot heart, 10 chips of casing that leave glowing, tumble,
@@ -1689,6 +1768,65 @@ The art, colours and names are ours; nothing here is taken from another game.
 a drone mirrors come out at the room's level once, the shot flash keeps its strength; 8 x 8 px once a second and
 nothing else; a room going dark), `test/e2e/fx.e2e.cjs` (the line, the ring, no mark on a real person, the puff, debris and smoke, boss
 arrival, budgets). Pictures: `tools/fxlook.cjs` writes `shots/look/<label>-<scene>-<step>.png`.
+
+#### Who is hit, who is out (`src/client/stands.js`, `src/render/bodylight.js`, `lock.js`, `actors.js`, `src/hud/hud.js`, `src/audio/audio.js`)
+Said to everybody, in the noise of a real game, at arm's length: by shape and word, never by colour alone.
+- **I hit them**: the person themselves lights up: white light in the shape of somebody standing, where the camera has them
+  (`Lock.body`, from the whole `G.pose.box.body`, every frame). In a burst it is one
+  light that stays, never more than three pulses a second. The health bar on their plate is 7 px high; what the hit took
+  stays white for 0.35 s, then runs out. Other players' hits show the same, weaker.
+- **I got them**: a second shape at the dot (long white ticks with a black edge and a ring), "NAME [OUT]" right under the dot for
+  1.5 s (two in one breath share the line and it says what both paid; a grenade alert goes first), the sound `tagged` (three notes that
+  climb), a buzz of two knocks and a long one, and my count jumps in the same frame. While a pattern of the buzz plays, short knocks
+  (under 100 ms: shots, hits, buttons) are left out: a new one would end it (`Input.rumble`).
+- **They are out, for everybody whose phone can tell that it is them**: one light runs down them from head to foot, then a dark cover with light
+  stripes from the shoulders down for as long as they are out, and over the head their name, OUT and the seconds until they are
+  back (one life: no seconds). Then BACK IN for 1.2 s. The mark never covers the dot. Two marks that would lie on each other:
+  the further one goes above the nearer one. The lock stays on a person who is out while the camera has them (`Lock.out` = their id), in the sights or beside them (13.10).
+  When a look says that nobody stands there any more the cover goes at once (`Lock.body.k`, 24/s: no stripes on an empty path) and the mark fades where it is
+  (`Lock.going`); it does not slide to where GPS puts them. At the edge of the picture the mark is held in and its arrow points out to them (`is-l`, `is-r`).
+  Somebody the camera does not have gets a mark by GPS only where it points better than 20 degrees and at nobody who is still in. A bot that is hit lights up itself (the same light, `uFx.x`) and falls as
+  before; the line under the dot, the mark at the dot and the sound are the same for bots.
+- **Is it them?** The camera shows a person, not a name. One place answers for all: `Who.ask(sighting, yaw, away)` in `src/client/stands.js`. The OUT sign and the
+  plate (`lock.js`), the name under the dot and the tag, also of a shot that is judged late (`resolveVictim`, `judgeOpen`), go by it, so they cannot name different
+  people. While somebody is out it is asked anew at every look (`box.id`, `box.yaw`, `box.away`), for everybody else in the match, team-mates too: how well do GPS and my
+  compass put them there (`matchOf` and `FLOOR` in sights.js, the sums that also choose between two who are in), and how far is it from where the camera last had them, and
+  how long ago (0.4 m beside it 0.1 s later: them; 1 m: somebody else; with `box.id` the detector says it itself; worth something for about 10 s after I looked away).
+  The host's word that my shot has put somebody out settles it: they are whoever that shot went at, the place and number of that shot (`Lock.landed`, client.js `shotAt`),
+  not whoever is in the sights by the time the word arrives. So the sign never stays on the friend I tagged before them.
+  - 2, `Who.out`: whoever is out fits five times better (`SURE`) than everybody who is in. Then the sign stands on them, and the shot is nobody's. OUT on somebody who is still
+    playing is worse than no mark. Whom GPS puts badly beside the place (`ASTRAY`) carries it only where the camera remembers them: a passer-by is not "out".
+  - 1: more likely the one who is out than anybody who is in, but not for sure: no sign, and the shot counts for nobody either, unless the player means it (a second of shots
+    at the same person, `meant`).
+  - 0: the tag goes to whoever is in and fits best (11.2.1). In between nobody knows (`Who.maybe`: in a room, or without GPS, somebody I have not seen since they were in):
+    nobody gets a name or a mark, and the news line, away from them, says "NAME is out", at most every 5 s and every 30 s in a one-life round.
+  - **The first name may be the wrong one** (three phones or more; in a match of two there is nobody else): in a room, without GPS, or where it is 15 m wrong, nothing tells two
+    friends apart, so whom my first shot at somebody counts for is a guess (`Who.guess`: GPS, compass and size say `SURE` for nobody). If it was wrong, the host puts the other one out
+    and the one in front of me plays on under their OUT. A name that was a guess therefore settles nothing for long: 1.8 s after the tag (`GUESS`; 0.9 s where it could have been two
+    others or more, for then it more likely was one of them) the first shot at them counts, and the sign goes with it; after 4 s (`KEPT`) it goes by itself. From then on the hits stay with that person, also when the other one is back. The price: whoever
+    really is out, by a name that was a guess, carries the sign no longer either once I shoot at them again after that time, and that shot counts for somebody else who is in.
+  - Measured with made-up people who shoot at whom they mean (77 scenes of 40 matches, two to five others in the match, the real rules and host, no real phone): 3.4 tags a match on the friend who was meant
+    and 0.9 on another one (2.5 and 1.0 before the rule above; 3.0 and 1.1 with no memory of who is out at all). OUT over somebody who is in does happen: for 21 % of the time the dot is on them (39 % before),
+    four fifths of it right after a wrong first name. With five others in one room, where GPS says nothing, a wrong first name is the rule: there fewer shots count than with no memory at all, and fewer tags go to the wrong one.
+- **A shot at somebody who is out** says so: "NAME is out" under the dot, one soft sound a burst. It is given to nobody, and nobody else's
+  name stands there. When the dot has left their body since the last look (`passed` in sights.js: a swing to the friend beside them, before the next look is back) it says nothing,
+  takes back what it was still saying about them, and the shot stays open (11.2.1): the look that shows who stands there decides. The phones can be wrong as well, and in a one-life round
+  that would last: four shots within 1.5 s or more at "somebody who is out", 3 s or later after they went out, and this person (`box.id`) is not them any more (`Who.refused`); the last of these shots counts already.
+- **A shot on the way from one friend to the next**: with looks of 200 to 350 ms the dot is on the second one before the camera has shown them. As soon as it has left the body of the last look (`passed`), a shot goes where
+  the phone points by now (`aimOf`), under nobody's number (`idOf`), so it is not one more hit on the friend I have left, and a tag by it does not put OUT on them; the plate stays with the friend it stands over.
+- **I am hit**: the edge on the side it came from turns dark red, in three strengths, at most every 0.5 s; the arc is thicker
+  for a harder hit; the number of my health jumps.
+- **I am out**: one white light (not with "reduce motion"), then until I am back: the picture without colour and dark to its
+  edges, black and white tape round the screen, the weapon down, YOU ARE OUT, "Caught by NAME", with what, and the seconds as
+  large as they fit, clear of the buttons ("Out this round" and who is still in, in a one-life round). The sound `out` is made for the garden, not for my ears:
+  1 to 4 kHz, where a phone's speaker is strongest, over a second long. The buzz is three long ones. If we tagged each
+  other the last line says "You also got NAME". **Back in**: the words under the dot, light at the edges, a sound that climbs,
+  a buzz; not at the start of a match and not over "Second chance".
+- Everything comes from the host's word (`kill`, `spawn`; the players' list when an event is lost), once. One place, one message:
+  the line under the dot is as wide as the buttons leave it (`sayRoom`), and while it stands (`#hud.said`) small notes, the
+  name plate and the key hints wait. A plate makes way for the mark over its person (`Hud.marked(id)`).
+- Tests: `test/unit/who.test.mjs` (who the shot, the name and the sign mean), `stands.test.mjs`, `lock.test.mjs`, `bodylight.test.mjs`; `test/e2e/hud.cjs --only tagged`
+  (also the colours in the calmer night screen) and `--only behaviour` (one hint at a time, only true ones). All with drawn or photographed people, not with real phones outside.
 
 ### 13.21 The drones: hovering machines of our own design (`src/render/actors.js`)
 The drone is redrawn and re-animated. The host's rules and hit volumes do not change; only what the player sees does.
@@ -1890,7 +2028,7 @@ stage changes; later only the tube moves (a transform, at most 5 % of the glass)
 share code. HUD draws it, Settings edits it with a live preview over a bright and a dark picture. All free. Scope hides it.
 `src/hud/cross.js` draws it on whole device pixels on the exact middle, again only when it changes or opens. A scope hides it,
 and so does aiming over a 'dot' or 'ring' sight (the lit mark on the model stands there); over iron sights it stays. Hit
-marks: body white, head amber with a bar across each tick, knock-out red and heavier with a ring.
+marks: body white, head amber with a bar across each tick, a tag white in black, twice as long and heavy, with a ring.
 
 ### 14.8 Pictures of the blasters
 `Viewmodel.picture(id, skinId, cb, { w, h, mk })` calls back with a canvas of the real 3D model side-on (transparent
@@ -1987,7 +2125,9 @@ lamp more or less in the scene during play is a shader built in the middle of a 
 effects; quick down, slow up, and a step that failed is not tried again for a while. Frame work that creeps up over a minute is
 heat: `Engine.stats().heat` 1 or 2 also slows the detector (`Vision.calm`) and the camera. `?q=high|mid|low` pins it.
 **Camera.** `client/camera.js` (pure): the main lens on the back, 1920x1080 or 1280x720, 60 pictures a second only on a strong, cool
-phone in good light. `client/zoom.js`: from 1.5x the lens itself does as much of `G.self.zoom` as it can. `G.pose.lens` is what it has
+phone in good light. `lightLevel` (bright, dim, dark, with room between them) decides from the picture's brightness: in the dark an
+iPhone, which holds exactly the rate it is given, is asked for 24 a second, so each may take a quarter longer; an Android phone
+stretches its exposure by itself and gets one step of `exposureCompensation` more where it offers that. `client/zoom.js`: from 1.5x the lens itself does as much of `G.self.zoom` as it can. `G.pose.lens` is what it has
 done in the picture on the glass; `R.camZoom` stays the whole zoom, `#cam` is scaled by `camZoom / lens` and the 3D view by
 `camZoom`, so drones stay glued. The stream is not reopened for a scope (that shows a black picture).
 **Detector.** In a worker, made from text in the page; the picture stays on the phone. On the page where that is impossible.

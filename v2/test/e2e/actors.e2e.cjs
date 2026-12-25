@@ -402,6 +402,22 @@ const check = (name, ok, detail) => { results.push({ name, ok: !!ok, detail }); 
       check('light: a warm picture warms the rim light; on the range the camera light is ignored', !light.missing && light.warm.warm > light.none.warm * 1.15 && Math.abs(light.range.env - light.none.env) < 0.02 && Math.abs(light.range.rim - light.none.rim) < 0.02, { none: light.none, warm: light.warm, range: light.range });
     }
 
+    // 20. the light round a real person ends before the square it is drawn on does: on a black street every last step of it shows
+    const rim = await page.evaluate(() => {
+      const { Actors, sim, render, reset, add, eye, mods, R, bus } = window.__demo, L = mods.Lock, gl = R.renderer.getContext(), k = gl.drawingBufferWidth / innerWidth, o = {};
+      for (const [name, w, h] of [['near', 100, 300], ['far', 24, 70]]) {
+        reset('ffa', 0); window.__demo.setWorld(true); eye(0, 1.6, 0, 0, 0);
+        const p = add({ name: 'Mara', bot: 0, x: 0, z: -5, yaw: 180 }); sim(0.3);
+        Object.assign(L, { id: p.id, k: 1, x: 0, y: 3.4, z: -5, dist: 5 }); Object.assign(L.body, { x: 0, y: 1.6, z: -5, w, h, k: 1 });
+        bus.emit('damage', { to: p.id, by: 'me', mine: true, amt: 60, absorbed: 0 }); sim(1 / 60); render();
+        const at = (x, y) => { const q = new Uint8Array(4); gl.readPixels(Math.round((innerWidth / 2 + x) * k), Math.round((innerHeight / 2 + y) * k), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, q); return Math.max(q[0], q[1], q[2]); };
+        const X = w * 0.75 + 12, Y = h * 0.6 + 12;
+        o[name] = { inside: at(0, 0), beside: at(w * 0.5 + 6, 0), edges: [at(X - 1.5, 0), at(1.5 - X, 0), at(0, Y - 1.5), at(0, 1.5 - Y)], out: at(X + 4, 0) };
+      }
+      L.id = null; L.k = 0; return o;
+    });
+    check('the light round a person fades out before the edge of its square', ['near', 'far'].every((k) => rim[k].inside > 60 && rim[k].beside > 8 && rim[k].out === 0 && Math.max(...rim[k].edges) <= 2), rim);
+
     check('no page errors or console noise', errors.length === 0 && logs.length === 0, { errors, logs: logs.slice(0, 5) });
   } catch (e) { check('run', false, String(e && e.stack || e)); }
   await browser.close(); await srv.close();

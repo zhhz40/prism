@@ -1,0 +1,51 @@
+// The light round a real person (SPEC 13.20): a hit, out, back in. Never a strobe, never a wound.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { newLight, struck, wentOut, cameBack, lightNow } from '../../src/render/bodylight.js';
+
+const F = 1 / 60, out = { hit: 0, grow: 0, veil: 0, sweep: 0 };
+/** Plays `secs` seconds: `at(t, L)` may set things off. Returns a row per frame. */
+function play(secs, at, calm = false) {
+  const L = newLight(), rows = [];
+  for (let i = 0; i < secs / F; i++) { const t = i * F; at(t, L, i); lightNow(L, t, calm, out); rows.push({ t, ...out }); }
+  return rows;
+}
+/** Flashes as the accessibility rules count them: how often the light climbs by more than a tenth of full after it fell by as much. */
+function flashes(rows, k = 'hit') {
+  let n = 0, low = 0, up = false, high = 0;
+  for (const r of rows) { const v = r[k]; if (!up) { low = Math.min(low, v); if (v > low + 0.1) { up = true; n++; high = v; } } else { high = Math.max(high, v); if (v < high - 0.1) { up = false; low = v; } } }
+  return n;
+}
+
+test('one hit: bright in the same frame, gone in a third of a second', () => {
+  const r = play(1, (t, L, i) => { if (i === 0) struck(L, t, 1); });
+  assert.ok(r[0].hit > 0.95, 'the frame it happens in: ' + r[0].hit); assert.ok(r[12].hit < 0.4); assert.ok(r[24].hit < 0.05, 'after 0.4 s: ' + r[24].hit);
+  assert.ok(r[12].grow > r[0].grow, 'it opens outwards'); assert.equal(r[30].veil, 0);
+  const soft = play(0.1, (t, L, i) => { if (i === 0) struck(L, t, 0.6); }); assert.ok(Math.abs(soft[0].hit - 0.6) < 0.05, 'a small hit is a weaker one');
+});
+
+test('a whole magazine on somebody is a light that stays on, not a strobe: at most three flashes in any second', () => {
+  for (const gap of [0.075, 0.1, 0.15, 0.2, 0.3]) {
+    let next = 0; const r = play(3, (t, L) => { if (t >= next) { struck(L, t, 1); next += gap; } });
+    for (let from = 0; from < 120; from += 6) { const n = flashes(r.slice(from, from + 60)); assert.ok(n <= 3, gap + ' s between hits: ' + n + ' flashes in a second'); }
+    if (gap < 0.16) assert.ok(Math.min(...r.slice(6, 170).map((q) => q.hit)) > 0.2, 'it does not go dark in between');
+  }
+});
+
+test('out: one strong light that runs down from head to foot, then the quiet cover for as long as they are out', () => {
+  const r = play(6, (t, L, i) => { if (i === 0) { struck(L, t, 1); wentOut(L, t); } });
+  assert.ok(r[0].hit > 0.95); assert.equal(r[0].sweep, 1, 'all of them is lit at first'); assert.ok(r[18].sweep > 0.1 && r[18].sweep < 0.9); assert.equal(r[40].sweep, 0);
+  assert.equal(flashes(r), 1, 'one flash'); for (const q of r.slice(40)) assert.ok(q.veil === 1 && q.hit < 0.05, 'and then nothing blinks');
+});
+
+test('back in: the light runs up again and the cover is gone within half a second', () => {
+  const r = play(3, (t, L, i) => { if (i === 0) wentOut(L, t); if (i === 60) cameBack(L, t); });
+  assert.equal(r[59].veil, 1); assert.ok(r[75].sweep > 0.1 && r[75].sweep < 1); assert.equal(r[95].veil, 0); assert.equal(r[170].hit, 0);
+});
+
+test('with "reduce motion" on: nothing bright, nothing sudden, the same things said', () => {
+  const r = play(3, (t, L, i) => { if (i === 0) struck(L, t, 1); if (i === 30) { struck(L, t, 1); wentOut(L, t); } if (i === 120) cameBack(L, t); }, true);
+  assert.ok(Math.max(...r.map((q) => q.hit)) <= 0.35, 'weak: ' + Math.max(...r.map((q) => q.hit)));
+  for (let i = 1; i < r.length; i++) assert.ok(Math.abs(r[i].hit - r[i - 1].hit) < 0.08 && Math.abs(r[i].veil - r[i - 1].veil) < 0.12, 'slow');
+  assert.ok(r[3].hit > 0 && r[110].veil === 1 && r[170].veil === 0); for (const q of r) assert.ok(q.sweep === 0 && q.grow === 0, 'nothing runs up or down');
+});

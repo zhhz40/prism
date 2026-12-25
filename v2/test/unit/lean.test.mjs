@@ -93,3 +93,10 @@ test('a pose is short and exact, with or without a place', () => {
   assert.ok(size(packPose({ t: 'in', x: 1.25, z: -3.5, yaw: 270.1, pitch: -12.3, w: 'pulse', ads: true, fix: true, acc: 0, seen: null })) < 50);
   for (const bad of [null, 4, [], [1], [1, 2, 3], ['a']]) assert.equal(openPose(bad), null);
 });
+
+test('a page that is a version older at the other end: what a pose has gained since stands where the older one keeps "the rest", as a plain number, and is skipped', () => {
+  // an older page reads 12 fields and then one cell of others, which it only takes when it is a list. Do not move `dark`, and a next field needs the same thought
+  assert.deepEqual(wire(packPose({ t: 'in', x: 1, z: 1, dark: true })), [1 | 2 | 1 << 12, 100, 100, 1]);
+  assert.deepEqual(wire(packPose({ t: 'in', x: 1, z: 1 })), [3, 100, 100], 'by day nothing is sent');
+  assert.notEqual(openPose([3 | 1 << 12, 100, 100, [{ wish: 1 }]]).dark, true, 'and what an older one packs there is no night');
+});

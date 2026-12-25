@@ -8,11 +8,13 @@ import {
 import * as RealArena from '../core/arena.js';
 import * as U from '../core/util.js';
 import { bus } from '../core/bus.js';
+import { View } from '../core/view.js';
 import { G, resetSelf, resetMatch, isFoe, setPhase, gunOf, unplaced } from '../core/state.js';
 import { commit, DEFAULT_CFG } from '../core/store.js';
 import { BY_HAND, M_PIN, M_ARM, M_LEVER, M_AWAY, M_OVER, beginPrime, stepPrime, endPrime, stageOf } from '../core/throwing.js';
 import { Playback } from './playback.js';
-import { looksTo, matchOf, holds, MISFIT } from './sights.js';
+import { looksTo, matchOf, holds, passed, MISFIT, FLOOR } from './sights.js';
+import { Who } from './stands.js';
 import { ITEMS, MAX_ARMED, MAX_COUNT, CHANCE_COST, owns, markOf, stock, takeBoosts, applyMatch, payChance, tally, matchXp as econXp } from '../core/economy.js';
 
 const { DEG, clamp, lerp } = U;
@@ -182,6 +184,18 @@ function faces(o, q) {
   const me = q.me, near = !me || !located(o) || U.dist2(me.x, me.z, o.x, o.z) < (me.acc || 20) + (o.acc || 20);
   return near && Number.isFinite(o.yaw) && Math.abs(U.angDiff(o.yaw, q.heading + 180)) <= FACE;
 }
+/** How far (degrees) an opponent d metres away may be off the compass and still be meant, with what both phones' GPS cannot tell (slack). */
+const coneOf = (d, slack, cone) => clamp(clamp(Math.atan2(slack * 0.6 + 2, Math.max(1, d)) / DEG, 20, 55) * cone, 10, 70);
+/** The only opponent left is not that way, says GPS, and somebody who is out is: then it is them the camera shows, and nobody gets the shot. */
+function elsewhere(foe, q) {
+  const me = q.me;
+  if (q.mode === 'cam' || !me || q.heading == null || !located(foe) || !q.mates) return false;
+  return q.mates.some((o) => {
+    if (!located(o)) return false;
+    const d = U.dist2(me.x, me.z, o.x, o.z), slack = (me.acc || 20) + (o.acc || 20);
+    return Math.abs(U.angDiff(U.bearing(me.x, me.z, o.x, o.z), q.heading)) < coneOf(d, slack, q.cone) && couldBe(q, d, slack);
+  });
+}
 /** Real-world victim: which opponent is the phone pointing at? Port of v1 resolveVictim to arena metres.
  *  q = { me: {x, z, acc} | null (no GPS fix), heading: compass degrees | null, foes: [{id, x, z, acc, hp}],
  *        range (m), cone (weapon multiplier), mode: 'both'|'cam'|'gps', seen: true|false|null (camera),
@@ -207,8 +221,7 @@ export function resolveVictim(q) {
       if (!located(o)) continue;
       const d = U.dist2(me.x, me.z, o.x, o.z), slack = (me.acc || 20) + (o.acc || 20);
       if (d > q.range + slack || !couldBe(q, d, slack)) continue;
-      const off = Math.abs(U.angDiff(U.bearing(me.x, me.z, o.x, o.z), q.heading));
-      const tol = clamp(clamp(Math.atan2(slack * 0.6 + 2, Math.max(1, d)) / DEG, 20, 55) * q.cone, 10, 70);
+      const off = Math.abs(U.angDiff(U.bearing(me.x, me.z, o.x, o.z), q.heading)), tol = coneOf(d, slack, q.cone);
       // prefer the nearer of two players on one line, unless the person in the sights is much too large to be them
       const wrong = seen === true && q.size > 0 && d > slack ? Math.max(0, Math.log((d - slack) / SIZE_ERR / q.size)) : 0;
       const score = off / tol + d / (q.range * 2) + 2 * wrong;
@@ -221,7 +234,7 @@ export function resolveVictim(q) {
     if (best) return best;
   }
   if (seen === null && q.mode !== 'cam' && q.heading != null && foes.length === 1 && faces(foes[0], q)) return foes[0];
-  if (seen === true && foes.length === 1) return foes[0];         // duel: the person in the sights can only be one player
+  if (seen === true && foes.length === 1) return elsewhere(foes[0], q) ? null : foes[0];         // duel: the person in the sights can only be one player
   if (q.mode === 'cam' && seen === true) return foes.reduce((a, b) => (b.hp < a.hp ? b : a));
   return null;
 }
@@ -595,37 +608,54 @@ function missAngle(ox, oz, px, pz, k) {
 
 /** The real opponent the phone points at (AR), cached briefly for the HUD; `fresh` forces a new look. */
 function realVictim(now, fresh) {
-  const w = gunOf(G.self), pose = G.pose, box = pose.box;
-  if (!fresh && now - L.victimAt < 0.12 && L.victimW === w.id) return L.victim && L.victim.alive && G.players.has(L.victim.id) ? L.victim : null;
+  const w = gunOf(G.self), pose = G.pose, box = pose.seen === true ? pose.box || null : null, lock = ctx && ctx.mods && ctx.mods.Lock;
+  // The person in the sights is out: nobody is hit, and nobody somewhere else either (SPEC 13.20). With no look to go by the lock (render/lock.js) still knows for a moment; what it holds on to beside the dot is not in the sights.
+  const gone = box ? isOut(box, now, false) : pose.seen !== false && !!lock && lock.out !== null && lock.out !== undefined;
+  L.past = gone && passed(box, View.w);                                        // I have swung past them, and the next look has not come: the shot stays open for it
+  if (gone && !(fresh && box && !L.past && Who.refused(Who.gone, box, now))) {      // refused says true: it is somebody else after all, and this shot counts for them
+    if (fresh && !box && lock.refused) lock.refused(now);
+    L.victim = null; L.victimAt = -9; return null;
+  }
+  if (!fresh && now - L.victimAt < 0.12 && L.victimW === w.id && L.victimBox === box) return L.victim && L.victim.alive && G.players.has(L.victim.id) ? L.victim : null;
+  L.victimBox = box;
   L.victim = whoIs(w, pose.seen === undefined ? null : pose.seen, pose.yaw, box); L.victimAt = now; L.victimW = w.id;
   return L.victim;
 }
-/* Many a phone says "5 m" and is 15 m wrong. In a room whoever the camera shows is most likely one of us, so no phone is believed there to be more exact than the room is
- * wide; behind a house a little less than it says. And whoever shoots at the same person for a second and is refused every time means it: then a place twice as far off as
- * the phones say will do. */
-const FLOOR = { room: 25, yard: 8 };        // metres (q.floor)
+/* Whoever shoots at the same person for a second and is refused every time means it: then a place twice as far off as the phones say will do. */
 const MEANT = 1, MEANT_N = 2, MEANT_FIT = 12;      // seconds since the first refused shot at this person (box.id), how many of them, and what they may miss by after that (misfit)
 const meant = (box) => !!box && box.id > 0 && box.id === L.vainId && L.vainN >= MEANT_N && G.now - L.vainAt >= MEANT;
 /** A shot at somebody the camera shows, and nobody of us fits them. */
 function refused(box) { if (box.id !== L.vainId) { L.vainId = box.id; L.vainAt = G.now; L.vainN = 0; } L.vainN++; }
+/** Is the person in this sighting (G.pose.box, or G.pose.found for a shot that is judged late) somebody who is out? The lock asks the same (stands.js): the OUT sign,
+ *  the name under the dot and the tag never tell different stories. More likely them than anybody who is in, but not for sure: only whoever means it gets the shot counted. */
+function isOut(sight, now, late) {
+  const lead = Who.ask(sight, dirOf(sight), num(sight.away) || num(sight.m) || 5, now, late);
+  return lead > (meant(sight) ? 1 : 0);
+}
+/** Where the person in a sighting stands (degrees): the crosshair may be leaving them already. */
+const dirOf = (sight) => (sight && Number.isFinite(sight.yaw) ? sight.yaw : num(G.pose.yaw));
+/** The crosshair has left the person of the last look altogether (passed), and the next look has not come: a shot goes where the phone points by now, not at them, and their number says nothing. */
+const swungOff = (sight) => sight === G.pose.box && passed(sight, View.w);
+const aimOf = (sight) => (swungOff(sight) ? num(G.pose.yaw) : dirOf(sight)), idOf = (sight) => (sight.id > 0 && !swungOff(sight) ? sight.id : 0);
 /** Which opponent is it, when the camera says `seen` and shows `box` {m, part, away, id} in this direction? Remembers when, where and as which number they were hit. */
 function whoIs(w, seen, yaw, box) {
-  const s = G.self, pose = G.pose, foes = [], mates = [], blind = seen === null && pose.blind === true, there = box && Number.isFinite(box.yaw) ? box.yaw : yaw;      // there: where they stand; the crosshair may be leaving them already
+  const s = G.self, pose = G.pose, foes = [], mates = [], blind = seen === null && pose.blind === true, there = box ? aimOf(box) : yaw, no = box ? idOf(box) : 0;
   for (let i = 0; i < L.list.length; i++) {
     const v = L.list[i];
     if (blind && !v.dark) continue;                                 // my picture is black and theirs is not: that is a hand over my lens, and walls stay walls
-    if (!v.bot && !v.away && !v.isMe) (v.foe && v.alive ? foes : mates).push({ id: v.id, x: v.rx, z: v.rz, acc: v.acc, yaw: v.ryaw, hp: v.hp, view: v, held: box ? holds(box.id > 0 && box.id === v._tagId, G.now - v._tagAt, Math.abs(U.angDiff(there, v._tagYaw)) * DEG * (num(box.away) || 2)) : 0 });
+    if (box && !v.alive) continue;                                  // it is not them: isOut
+    if (!v.bot && !v.away && !v.isMe) (v.foe && v.alive ? foes : mates).push({ id: v.id, x: v.rx, z: v.rz, acc: v.acc, yaw: v.ryaw, hp: v.hp, view: v, held: box ? holds(no > 0 && no === v._tagId, G.now - v._tagAt, Math.abs(U.angDiff(there, v._tagYaw)) * DEG * (num(box.away) || 2)) : 0 });
   }
   const fix = !pose.anchor && pose.fix ? pose.fix : null;
   const hit = resolveVictim({
     me: fix ? { x: s.x, z: s.z, acc: num(fix.acc) || num(pose.acc) || 20 } : null,
-    heading: pose.heading != null && pose.ok ? num(yaw) : null,
+    heading: pose.heading != null && pose.ok ? num(there) : null,
     foes, mates, range: w.range, cone: w.cone, mode: G.set.hit, seen,
     size: box ? num(box.m) : 0, part: box ? num(box.part) : 0, near: box ? num(box.away) : 0, floor: FLOOR[spaceOf(G.set).id] || 0, limit: meant(box) ? MEANT_FIT : MISFIT,
   });
   if (hit && box) {
-    const v = hit.view; for (let i = 0; i < L.list.length; i++) if (L.list[i]._tagId === box.id) { L.list[i]._tagId = -1; L.list[i]._tagAt = -99; }      // it was somebody else all the time
-    v._tagAt = G.now; v._tagYaw = there; v._tagId = box.id > 0 ? box.id : -1;
+    const v = hit.view; for (let i = 0; i < L.list.length; i++) if (no > 0 && L.list[i]._tagId === no) { L.list[i]._tagId = -1; L.list[i]._tagAt = -99; }      // it was somebody else all the time
+    v._tagAt = G.now; v._tagYaw = there; v._tagId = no > 0 ? no : -1;
   }
   return hit ? hit.view : null;
 }
@@ -640,7 +670,7 @@ const awaiting = () => G.pose.vision === 'on' && G.pose.seen === null && !G.pose
 /** May this shot, which has found nobody, turn out to be one that has? */
 function leaveOpen(now, w, left, hit) {
   const p = G.pose;
-  if (G.set.hit === 'gps' || p.vision !== 'on' || p.seen === true || !L.list.some((v) => v.foe && v.alive && !v.bot && !v.away && !v.isMe)) return 0;
+  if (G.set.hit === 'gps' || p.vision !== 'on' || (p.seen === true && !L.past) || !L.list.some((v) => v.foe && v.alive && !v.bot && !v.away && !v.isMe)) return 0;
   if (OPEN.length >= 8) OPEN.shift();
   OPEN.push({ n: ++L.shotN, t: now, yaw: num(p.yaw), pitch: num(p.pitch), w, left, blank: awaiting(), slack: 0.8 / Math.max(1, num(G.self.zoom)), hit }); return L.shotN;
 }
@@ -653,8 +683,8 @@ function judgeOpen(now) {
     const o = OPEN[i], old = now - o.t > LATE_WAIT; let v = null, d = 0;
     if (f && Math.abs(f.at - o.t) <= LATE_OFF) {
       const slack = o.slack + Math.atan(LATE_WALK * Math.abs(f.at - o.t) / Math.max(0.5, f.away)) / DEG;
-      if (Math.abs(U.angDiff(f.yaw, o.yaw)) <= f.hw + slack && Math.abs(f.pitch - o.pitch) <= f.hh + o.slack) v = whoIs(o.w, true, o.yaw, f);
-      if (v) d = distTo(v, num(f.m) || num(f.away));
+      if (Math.abs(U.angDiff(f.yaw, o.yaw)) <= f.hw + slack && Math.abs(f.pitch - o.pitch) <= f.hh + o.slack && !isOut(f, now, true)) v = whoIs(o.w, true, o.yaw, f);
+      if (v) { d = distTo(v, num(f.m) || num(f.away)); shotAt(v, f); }
     }
     if (!v && old && o.blank) { v = whoIs(o.w, null, o.yaw, null); if (v) d = distTo(v, 0); }
     if (v) { const claim = { id: v.id, zone: 'body', dist: r2(d) }; send({ t: 'late', n: o.n, hits: Array.from({ length: Math.min(o.left, realPellets(o.w, d)) }, () => claim) }); if (!o.hit) G.self.stats.hits++; }
@@ -762,6 +792,8 @@ function landSwing(s, w, heavy, b) {
   rumble(b ? (heavy ? 60 : 35) : 12);
 }
 
+/** My shot is at them, and this is where the camera had them: once the host says that it was the tag, this is who stands there (Lock.landed). */
+function shotAt(v, box) { v._shotAt = G.now; v._shotYaw = aimOf(box); v._shotAway = num(box.away) || num(box.m) || 2; v._shotId = idOf(box); v._shotGuess = Who.guess(v.id, box, v._shotYaw, v._shotAway); }
 /** How far away is the real person in the sights? By their size in the picture, as far as both phones can be wrong: in a room GPS says anything. */
 function personDist(v) { const pose = G.pose, box = pose.seen === true && G.set.hit !== 'gps' ? pose.box : null; return distTo(v, box ? num(box.m) || num(box.away) : 0); }
 /** ... cam: what the picture says, metres (0 = nothing). */
@@ -783,7 +815,7 @@ function shoot(now, s, w, follow = false) {
   const ar = G.world === 'ar', ox = s.x, oz = s.z, yaw = U.wrap360(s.yaw + s.sprayX), pitch = s.pitch + s.sprayY, me = G.meId, assist = assistOn();
   const turrets = G.ents.turrets, hits = [];
   const person = ar && !awaiting() ? realVictim(now, true) : null, personT = person ? personDist(person) : Infinity;
-  if (ar && !person && G.pose.seen === true && G.pose.box && G.pose.box.id > 0) refused(G.pose.box);
+  if (ar && G.pose.seen === true && G.pose.box) { if (person) shotAt(person, G.pose.box); else if (G.pose.box.id > 0 && !L.past) refused(G.pose.box); }
   let personLeft = person ? realPellets(w, personT) : 0, head = false;
   s.ammo[w.id]--; s.lastShot = now; s.guard = false;
   if (!follow) {
@@ -974,7 +1006,7 @@ function makeView(id) {
     hp: RULES.hp, alive: true, guard: false, shield: 0, over: false, energy: 0, k: 0, d: 0, a: 0, score: 0, streak: 0,
     lives: 0, away: false, dark: false, acc: 0, boss: null, hpMax: RULES.hp, perk: null,
     rx: 0, rz: 0, ryaw: 0, rpitch: 0, speed: 0, isMe: false, foe: false, lastShot: -9, lastHurt: -9, diedAt: -9, spawnedAt: -9,
-    _buf: [], _play: new Playback(), _mark: 0, _size: 1, _tagAt: -99, _tagYaw: 0, _tagId: -1,
+    _buf: [], _play: new Playback(), _mark: 0, _size: 1, _tagAt: -99, _tagYaw: 0, _tagId: -1, _shotAt: -99, _shotYaw: 0, _shotAway: 0, _shotId: 0, _shotGuess: 0,
   };
 }
 

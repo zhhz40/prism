@@ -15,6 +15,9 @@ input { -webkit-user-select: text; user-select: text; }
 
 #cam { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: cover; display: none; background: #000; }
 body.ar #cam, body.ck-on #cam { display: block; }              /* ck-on: the phone check measures it behind the page; a hidden one may stop */
+#cam.lifted { filter: brightness(var(--lift)); }              /* in the dark on a phone without the canvas below: render/night.js sets --lift */
+#night { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: cover; pointer-events: none; opacity: 0; transition: opacity .1s linear; }   /* the camera picture lifted in the dark (render/night.js), exactly over it */
+#night.on { opacity: 1; transition: opacity .5s linear; }
 #stage {
   position: fixed; left: 0; top: 0; width: 100%; height: 100%; transform-origin: 0 0; overflow: hidden;
   --vw: 1vw; --vh: 1vh;

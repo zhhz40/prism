@@ -2,7 +2,7 @@
 // follows the bus, lefty mirroring, the desktop variant, and the control contract with the real Input module.
 // The simple screen (12.1) is the default and what every check looks at unless it switches cfg.controls to "pro"
 // (the "+pro" step modifier, or pro() below): the pro layout keeps its own checks.
-//   node test/e2e/hud.cjs [--sizes 844x390,640x360] [--only layout|behaviour|input] [--verbose]
+//   node test/e2e/hud.cjs [--sizes 844x390,640x360] [--only layout|behaviour|tagged|input] [--verbose]
 // Drives demo/hud.demo.js (the real Hud over fake match state) through window.__demo. Exit code 1 on any failure.
 const path = require('path');
 const { buildPage, ROOT } = require('../../build.cjs');
@@ -13,16 +13,17 @@ const argv = process.argv.slice(2), opt = (k, d) => { const i = argv.indexOf('--
 const VERBOSE = argv.includes('--verbose'), ONLY = opt('only', '');
 // The five sizes of SPEC 6.12, the same stage rotated in a portrait viewport, and two notch / punch-hole phones.
 const SIZES = String(opt('sizes', '640x360,667x375,844x390,932x430,1280x720,390x844,740x360,812x375')).split(',').map((s) => s.split('x').map(Number));
+const PLAY = [[844, 390], [640, 360]].filter(([w, h]) => !opt('sizes', '') || SIZES.some((q) => q[0] === w && q[1] === h));      // behaviour and tagged: at these two, or the ones of them that --sizes names
 const REQUIRED_IDS = ['hudHp', 'hudAmmo', 'hudClock', 'hudEnergy', 'hudScore', 'hudFeed', 'hudBoard', 'hudNoHeal', 'hudIn', 'hudBoss', 'hudPick', 'hudPerks', 'hudEnd'];
 const ACTS = ['fire', 'ads', 'reload', 'slot:0', 'slot:1', 'slot:2', 'pause', 'board', 'g:shield', 'g:flash', 'g:nade', 'g:rocket', 'g:turret', 'g:strike'];
 const SIMPLE_ACTS = ['fire', 'ads', 'reload', 'slot:0', 'slot:1', 'slot:2', 'pause', 'g:nade'];     // Scope, Fire, Reload, the three places (14.4), pause and the grenade
 const ARMS = ['longshot', 'skylark', 'skylark2', 'cadence', 'cadence2', 'sight', 'auto100', 'burst', 'cross-open', 'hitkill'];      // armoury round (SPEC 14)
 const FEEL = ['heal', 'noheal', 'one', 'oneteam', 'outone', 'outdock', 'outteam', 'outjoin', 'boss', 'bossaim', 'pick', 'perktake', 'perks', 'stress3', 'stress4', 'endwin', 'endlose', 'enddraw', 'endteam', 'endwave'];   // 13.5
-const SCENES = ['play', 'team', 'zone', 'horde', 'lowhp', 'scope', 'blind', 'respawn', 'out', 'countdown', 'board', 'boardffa', 'ar', 'lefty', 'desk', 'alert', 'empty', 'reload', 'stress', 'stress2', 'deadwave'].concat(FEEL, ARMS);
-const MODDED = ['play', 'team', 'zone', 'horde', 'stress', 'stress2', 'respawn', 'deadwave', 'board', 'alert', 'countdown', 'scope', 'noheal', 'one', 'oneteam', 'outone', 'outdock', 'boss', 'pick', 'perks', 'stress3', 'stress4', 'endwin', 'endwave', 'places', 'blade', 'longshot2', 'meridian'];
+const SCENES = ['play', 'team', 'zone', 'horde', 'lowhp', 'scope', 'blind', 'respawn', 'out', 'countdown', 'board', 'boardffa', 'ar', 'lefty', 'desk', 'alert', 'empty', 'reload', 'stress', 'stress2', 'deadwave', 'tagged', 'outmark'].concat(FEEL, ARMS);
+const MODDED = ['tagged', 'outmark', 'play', 'team', 'zone', 'horde', 'stress', 'stress2', 'respawn', 'deadwave', 'board', 'alert', 'countdown', 'scope', 'noheal', 'one', 'oneteam', 'outone', 'outdock', 'boss', 'pick', 'perks', 'stress3', 'stress4', 'endwin', 'endwave', 'places', 'blade', 'longshot2', 'meridian'];
 const MODS = ['lefty', 'sa', 'lefty+sa', 'ar', 'ar+sa', 'ar+lefty+sa', 'radar+sa', 'ar+radar+lefty'];      // radar: the simple screen with cfg.radar on (13.18)
 const PRO_MODS = ['pro', 'pro+lefty+sa', 'pro+ar+sa'];             // the pro layout: every modded scene again with cfg.controls "pro"
-const DESK = ['team', 'horde', 'stress', 'stress2', 'deadwave', 'board', 'respawn', 'countdown', 'outone', 'boss', 'pick', 'stress3', 'stress4', 'endwin'];
+const DESK = ['tagged', 'team', 'horde', 'stress', 'stress2', 'deadwave', 'board', 'respawn', 'countdown', 'outone', 'boss', 'pick', 'stress3', 'stress4', 'endwin'];
 const BUSY = /^(alert|stress|stress2|stress3|stress4|deadwave)(\+sa|\+pro)?$/;       // queued toasts and banners: audited at three moments
 
 const results = [];
@@ -170,6 +171,7 @@ async function layoutAt(browser, url, w, h) {
     };
   });
   await step(page, 'desk+lefty');
+  await page.evaluate(() => { window.__demo.G.now += 3; }); await frames(page, 2);          // the tag of this scene has been read: its line stands where the hints are
   let desk = await deskState();
   check(g, 'pointer lock: touch controls hidden, key hints shown, the grenade with its key G', /\blocked\b/.test(desk.cls) && !/\blefty\b/.test(desk.cls) && desk.touchOnly.length === 0
     && desk.keys.length === 2 && /WASD/.test(desk.keys.join(' ')) && /LMB/.test(desk.keys.join(' ')) && desk.gadKeys === '?n?nGn?n?n?n' && desk.required.join() === 'hudEnergy', JSON.stringify(desk));
@@ -192,6 +194,7 @@ async function layoutAt(browser, url, w, h) {
   const arR = rects(a).radar;
   check(g, 'pro in ar: radar larger and at the bottom', arR && right.radar && arR[2] > right.radar[2] * 1.25 && arR[1] > a.h * 0.4 && ACTS.every((x) => c[x] === 1), JSON.stringify(arR));
   await step(page, 'desk+pro+lefty');
+  await page.evaluate(() => { window.__demo.G.now += 3; }); await frames(page, 2);
   desk = await deskState();
   check(g, 'pro with pointer lock: touch controls hidden, key hints and gear keys shown', /\blocked\b/.test(desk.cls) && !/\blefty\b/.test(desk.cls) && desk.touchOnly.length === 0
     && desk.keys.length === 2 && /WASD/.test(desk.keys.join(' ')) && /LMB/.test(desk.keys.join(' ')) && desk.gadKeys === '4n5n6n7n8n9n' && desk.required.length === 0, JSON.stringify(desk));
@@ -236,6 +239,124 @@ async function layoutAt(browser, url, w, h) {
   const pressable = ACTS.filter((x) => c[x] > 0);
   check(g, 'end moment: the word across the middle, every control gone', b && Math.abs(b.x + b.w / 2 - a.w / 2) < 2 && Math.abs(b.y + b.h / 2 - a.h / 2) < a.h * 0.12 && b.x >= 0 && b.x + b.w <= a.w && pressable.length === 0, JSON.stringify({ b, pressable }));
 
+  check(g, 'no page errors', errors.length === 0 && logs.length === 0, errors.concat(logs).join(' | '));
+  await ctx.close();
+}
+
+// ---------------------------------------------------------------- who is out (SPEC 13.20): I got them, they are out, I am out, back in
+async function tagged(browser, url, w, h) {
+  const g = 'tagged ' + w + 'x' + h; let r;
+  const { ctx, page, errors, logs } = await open(browser, url, w, h);
+  const ev = (fn, arg) => page.evaluate(fn, arg), cls = () => ev(() => document.getElementById('hud').className);
+  const q = (sel) => ev((s) => { const n = document.querySelector(s); return { text: n.textContent, cls: n.className, op: +getComputedStyle(n).opacity }; }, sel);
+  const buzz = () => ev(() => { const D = window.__demo, l = []; D.buzz = l; D.ctx.mods.Input = { rumble: (q) => { l.push(q); return true; } }; });
+  const buzzes = () => ev(() => window.__demo.buzz.splice(0));
+  const conf = () => ev(() => { const d = window.__demo, n = document.getElementById('hudConfirm'), t = d.rectOf(n); return { op: +getComputedStyle(n).opacity, text: Array.from(n.children).filter(d.shown).map((c) => c.textContent).join(' ').trim(), top: t.y - d.View.h / 2, bottom: t.y + t.h - d.View.h / 2, mid: t.x + t.w / 2 - d.View.w / 2, px: parseFloat(getComputedStyle(n.querySelector('b')).fontSize), on: n.getAnimations().length }; });
+  await buzz(); await step(page, 'play'); await ev(() => { const d = window.__demo; d.state.tickers.length = 0; d.G.self.target = null; }); await buzzes();
+  await ev(() => { const d = window.__demo, p = d.G.players.get('me'); p.k = 3; d.Hud.update(0.01, d.G.now); d.kill('me', 'p1', 'pulse', false, { first: true }); d.say('first'); p.k = 4; }); await frames(page, 2); await sleep(180);
+  r = await conf(); r.say = await ev(() => document.getElementById('hudSay').getAnimations().length); r.jump = await ev(() => [document.getElementById('hudFfaTags').textContent, document.getElementById('hudFfaTags').getAnimations().length].join()); r.buzz = await buzzes();
+  check(g, 'I tagged somebody: their name and OUT stand under the dot, in large letters, and the first-tag line does not take their place', r.op === 1 && r.text === 'Viper OUT +15' && r.top >= 22 && r.bottom < 110 && Math.abs(r.mid) < 2 && r.px >= 20 && r.say === 1, JSON.stringify(r));
+  check(g, 'my count jumps in the same frame, and the phone buzzes longer than for a hit', r.jump === '4,1' && r.buzz.length === 1 && Array.isArray(r.buzz[0]) && r.buzz[0].reduce((x, y) => x + y, 0) >= 200, JSON.stringify(r));
+  await sleep(500); await ev(() => window.__demo.kill('me', 'p3', 'pulse')); await frames(page, 2); await sleep(180);
+  r = await conf(); check(g, 'two tags in one breath: both names, one line, and what both paid', r.text === 'Viper + Onyx OUT +30' && r.op === 1, JSON.stringify(r));
+  await ev(() => { const d = window.__demo, s = d.G.self; d.bus.emit('gadget', { by: 'p4', g: 'nade', from: [10, 1.4, -4], to: [s.x + 1, 0, s.z - 2], dur: 0.8, mine: false }); }); await frames(page, 3); await sleep(160);
+  r = await conf(); r.al = await ev(() => { const d = window.__demo, q = d.rectOf(document.getElementById('hudAlert')); return [d.shown(document.getElementById('hudAlert')), q.y + q.h - d.View.h / 2]; });
+  check(g, 'a grenade near me goes first: the tag line makes room and stays', r.al[0] && r.top >= r.al[1] && r.op === 1, JSON.stringify(r));
+  await sleep(1700); r = await conf(); check(g, 'the tag line is gone after a moment', r.op === 0 && r.on === 0, JSON.stringify(r));
+
+  const mark = () => ev(() => { const d = window.__demo, on = Array.from(document.querySelectorAll('#hudOuts .h-om.is-on')); return { n: on.length, all: on.map((n) => { const q = d.rectOf(n.firstChild); return { name: n.querySelector('.h-om-n').textContent, word: n.querySelector('b').textContent, sec: n.querySelector('i').textContent, x: q.x + q.w / 2, bottom: q.y + q.h, top: q.y, px: parseFloat(getComputedStyle(n.querySelector('b')).fontSize) }; }), W: d.View.w, H: d.View.h }; });
+  await buzz(); await step(page, 'outmark', 260);
+  r = await mark(); let mk = r.all[0] || {};
+  check(g, 'a friend tagged by somebody else: OUT and the seconds over them, with their name', r.n === 1 && mk.name === 'Rook' && mk.word === 'OUT' && mk.sec === '4' && Math.abs(mk.x - r.W * 0.42) < 2 && Math.abs(mk.bottom - r.H * 0.42) < 3 && mk.px >= 24, JSON.stringify(r));
+  // held in at the edge of the picture: its arrow points out to them, not down at the ground beside them
+  const arrow = () => ev(() => { const d = window.__demo, n = document.querySelector('#hudOuts .h-om.is-on'); if (!n) return null; const v = n.querySelector('svg'), m = new DOMMatrix(getComputedStyle(v).transform), q = d.rectOf(v), t = d.rectOf(n.firstChild); return { deg: Math.round(Math.atan2(m.b, m.a) * 180 / Math.PI), x: q.x + q.w / 2, left: t.x + 100 - d.rectOf(n.querySelector('.h-om-b')).w / 2, right: t.x + 100 + d.rectOf(n.querySelector('.h-om-b')).w / 2, W: d.View.w }; });
+  const side = []; for (const share of [0.02, 0.5, 0.98]) { await ev((k) => { const d = window.__demo; d.Lock.x = d.View.w * k; d.Lock.y = d.View.h * 0.45; }, share); await frames(page, 2); side.push(await arrow()); }
+  check(g, 'a friend at the edge of the picture, their mark held in: its arrow points out to them, and down at whoever stands under it', side.every(Boolean) && side.map((q) => q.deg).join() === '90,0,-90' && side[0].x < side[0].left + 14 && side[2].x > side[2].right - 14 && Math.abs(side[1].x - side[1].W / 2) < 2, JSON.stringify(side));
+  await ev(() => { const d = window.__demo; d.Lock.x = d.View.w / 2; d.Lock.y = d.View.h / 2 + 6; }); await frames(page, 2);
+  r = await mark(); mk = r.all[0] || {}; check(g, 'the mark follows them and never covers the dot', r.n === 1 && Math.abs(mk.x - r.W / 2) < 2 && mk.bottom <= r.H / 2 - 16, JSON.stringify(r));
+  // the pause menu, a sheet over the match (Settings) or the second-chance card: the mark steps aside with the rest of the screen, and is there again after it
+  const lies = () => ev(() => { const n = document.querySelector('#hudOuts .h-om.is-on'); return !!n && [n, ...n.querySelectorAll('*')].some((k) => getComputedStyle(k).visibility === 'visible'); }), over = { before: await lies() };
+  for (const [name, put] of [['the pause menu', (on) => { window.__demo.G.paused = on; }], ['a sheet', (on) => { document.getElementById('hud').parentElement.classList.toggle('sheet', on); }], ['the second chance', (on) => { window.__demo.G.chance = on ? { secs: 8, cost: 150, how: null, adUsed: false } : null; }]]) {
+    await ev(put, true); await frames(page, 3); const on = await lies(); await ev(put, false); await frames(page, 3); over[name] = [on, await lies()];
+  }
+  check(g, 'a menu over the match while somebody is out: OUT does not lie on it, and is there again after it', over.before === true && Object.values(over).slice(1).every((v) => v[0] === false && v[1] === true), JSON.stringify(over));
+  await ev(() => { window.__demo.G.now += 2; }); await frames(page, 2); r = await mark(); check(g, 'the seconds run down', r.n === 1 && r.all[0].sec === '2', JSON.stringify(r));
+  await ev(() => { const d = window.__demo; d.taps.length = 0; for (let i = 0; i < 9; i++) d.bus.emit('shot', { by: 'me', mine: true, w: 'pulse', hit: null }); }); await frames(page, 2);
+  r = { p: await q('#hudPrompt'), t: await ev(() => window.__demo.taps.join()), px: await ev(() => parseFloat(getComputedStyle(document.getElementById('hudPrompt')).fontSize)) };
+  check(g, 'shots at somebody who is out say so at once, with one soft sound for the burst', /is-on/.test(r.p.cls) && r.p.text === 'Rook is out' && r.px >= 18 && r.t === 'ui_deny', JSON.stringify(r));
+  // nobody stands there any more: the mark goes where it is and does not slide away to wherever GPS has them
+  await step(page, 'outmark', 260); r = await ev(async () => { const d = window.__demo, p = d.G.players.get('p4'), n = document.querySelector('#hudOuts .h-om.is-on'), was = n.style.transform, seen = []; p.acc = 3; p.x = p.rx = 700; p.z = p.rz = -60; d.Lock.out = null; d.Lock.going = true;
+    for (let i = 0; i < 24; i++) { d.Lock.k *= 0.8; await new Promise((q) => requestAnimationFrame(q)); seen.push([n.style.transform === was, +getComputedStyle(n).opacity]); } d.Lock.id = null; d.Lock.k = 0; d.Lock.going = false; return { stays: seen.every((q) => q[0]), on: n.classList.contains('is-on'), last: seen[seen.length - 1][1], seen: seen.map((q) => q[1].toFixed(1)).join(' ') }; });
+  check(g, 'nobody stands there any more: the mark fades where it is, it does not slide away', r.stays && !r.on && r.last < 0.05, JSON.stringify(r));
+  await step(page, 'outmark', 260); await ev(() => { window.__demo.G.now += 2; }); await frames(page, 2);
+  await ev(() => { const d = window.__demo, p = d.G.players.get('p4'); p.alive = true; p.hp = 100; p.spawnedAt = d.G.now; d.Lock.out = null; d.bus.emit('spawn', { id: 'p4', x: 0, z: 0, yaw: 0, me: false }); }); await frames(page, 2);
+  r = await mark(); check(g, 'back in: the mark says so for a moment', r.n === 1 && r.all[0].word === 'BACK IN' && r.all[0].sec === '', JSON.stringify(r));
+  r = await ev(() => [window.__demo.Hud.marked('p4'), window.__demo.Hud.marked('p5')]); check(g, 'their plate knows that the mark stands there', r[0] === true && r[1] === false, JSON.stringify(r));
+  await sleep(1600); await frames(page, 2); r = await mark(); check(g, '... and goes', r.n === 0, JSON.stringify(r));
+  // the name under the dot: somebody who is still in, while whoever stands there is out, or may be
+  await step(page, 'outmark', 60); await ev(() => { window.__demo.G.now += 2; });
+  const readout = (o) => ev((o) => { const d = window.__demo; d.state.tickers.length = 0; d.G.self.target = { id: 'p2', dist: 9, zone: 'body' }; d.Lock.id = d.Lock.out = o.out; d.Lock.maybe = o.maybe; d.Lock.k = o.out ? 1 : 0; }, o).then(() => frames(page, 2)).then(() => ev(() => document.getElementById('hudTarget').classList.contains('is-on')));
+  r = { out: await readout({ out: 'p4', maybe: null }), clear: await readout({ out: null, maybe: null }), maybe: await readout({ out: null, maybe: 'p4' }) };
+  check(g, 'nobody else\'s name stands under the dot while the person there is out, or may be', r.clear === true && r.out === false && r.maybe === false, JSON.stringify(r));
+  await ev(() => { window.__demo.G.now += 2; }); await sleep(350); await frames(page, 2); await ev(() => { window.__demo.G.now += 0.4; }); await frames(page, 2); await sleep(160);
+  r = await mark(); r.say = await ev(() => { const d = window.__demo, n = document.getElementById('hudSay'), q = d.rectOf(n); return { on: n.getAnimations().length, text: n.textContent, bottom: q.y + q.h, h: d.View.h }; });
+  check(g, 'nobody knows who stands there: no OUT on them; the news line, away from them, says who is out', r.n === 0 && r.say.on === 1 && r.say.text === 'Rook is out' && r.say.bottom < r.say.h * 0.42, JSON.stringify(r));
+  await ev(() => { const n = document.getElementById('hudSay'); n.getAnimations().forEach((a) => a.cancel()); window.__demo.G.now += 2; }); await frames(page, 3); r = await ev(() => document.getElementById('hudSay').getAnimations().length);
+  check(g, '... once, not all the time', r === 0, String(r));
+  await step(page, 'outmarkone', 60); r = await mark(); check(g, 'one life: OUT without seconds', r.n === 1 && r.all[0].word === 'OUT' && r.all[0].sec === '', JSON.stringify(r));
+  // not in the camera's hold: only where GPS points at them alone
+  await step(page, 'outmark', 30);
+  await ev(() => { const d = window.__demo, G = d.G; d.Lock.id = d.Lock.out = null; d.Lock.k = 0; G.self.x = G.self.z = 0; for (const p of G.players.values()) if (!p.isMe) { p.acc = 3; p.x = p.rx = 60; p.z = p.rz = 60; } const p = G.players.get('p4'); p.x = p.rx = 0; p.z = p.rz = -40; }); await sleep(350); await frames(page, 2);
+  r = await mark(); const alone = r.n;
+  await ev(() => { const p = window.__demo.G.players.get('p5'); p.x = p.rx = 3; p.z = p.rz = -44; }); await sleep(350); await frames(page, 2);
+  r = await mark(); check(g, 'without the camera: a mark by GPS only when nobody who is still in stands that way', alone === 1 && r.n === 0, JSON.stringify([alone, r]));
+
+  // two of them, both out, nearly in one line
+  await ev(() => { const d = window.__demo, G = d.G; for (const id of ['p4', 'p5']) { const p = G.players.get(id); p.alive = false; p.hp = 0; p.diedAt = G.now; } const p = G.players.get('p5'); p.x = p.rx = 45; p.z = p.rz = -44; d.ctx.R.toScreen = (x, y, z, o) => { o.x = d.View.w * 0.4 + x; o.y = d.View.h * 0.5; o.behind = false; return o; }; }); await sleep(350); await frames(page, 2);
+  r = await mark(); { const [a, b] = r.all, near = r.all.find((m) => m.name === 'Rook'), far = r.all.find((m) => m.name !== 'Rook'); check(g, 'two who are out, nearly in one line: their marks do not lie on each other, the nearer one stands where it belongs', r.n === 2 && (a.bottom <= b.top + 1 || b.bottom <= a.top + 1) && far.bottom <= near.top + 1 && Math.abs(near.bottom - r.H * 0.5) < 22, JSON.stringify(r)); }
+
+  // me
+  const me = (o) => ev((o) => { const d = window.__demo, G = d.G, s = G.self, p = G.players.get('me'); if (o.out) { s.alive = false; s.hp = 0; s.respawnAt = G.now + 4; s.killedBy = 'Kestrel'; p.alive = false; d.kill('p0', 'me', 'longshot', true); } else { s.alive = true; s.hp = 100; s.respawnAt = 0; p.alive = true; d.bus.emit('spawn', { id: 'me', x: 0, z: 0, yaw: 0, me: true }); } }, o);
+  const back = () => ev(() => { const n = document.getElementById('hudBack'), a = n.getAnimations().length; return { on: a, text: n.textContent, op: +getComputedStyle(n).opacity }; });
+  await buzz(); await step(page, 'play'); await ev(() => { window.__demo.state.tickers.length = 0; }); await buzzes(); await me({ out: false }); await frames(page, 2);
+  r = { ...(await back()), buzz: await buzzes() }; check(g, 'set down at the start: no "Back in"', r.on === 0 && r.buzz.length === 0, JSON.stringify(r));
+  await me({ out: true });
+  r = await ev(() => ({ wink: document.getElementById('hudWink').getAnimations().length })); await frames(page, 2); r.buzz = await buzzes(); r.off = await ev(() => getComputedStyle(document.querySelector('.h-off')).display); r.cam = await ev(() => getComputedStyle(document.getElementById('cam')).filter);
+  await sleep(400); r.gap = await ev(() => { const d = window.__demo, b = d.rectOf(document.querySelector('.h-respawn .h-bar')), l = d.rectOf(document.querySelector('[data-act="reload"]')); return { bar: b.w, gap: l.x - b.x - b.w }; });
+  check(g, 'the bar of the seconds I wait keeps clear of the reload ring', r.gap.bar > 150 && r.gap.gap >= 12, JSON.stringify(r.gap));
+  check(g, 'I am out: one light, tape round the screen, the picture grey and dark, three long buzzes', r.wink === 1 && r.off === 'block' && /grayscale\(1\) brightness\(0\.6/.test(r.cam) && r.buzz.length === 1 && r.buzz[0].length === 5 && r.buzz[0].reduce((x, y) => x + y, 0) > 1000, JSON.stringify(r));
+  await me({ out: false }); await frames(page, 2);
+  r = { ...(await back()), buzz: await buzzes(), dead: /\bdead\b/.test(await cls()) }; check(g, 'back in: the words, a buzz of its own, the picture is itself again', r.on === 1 && r.text === 'Back in' && !r.dead && r.buzz.length === 1 && r.buzz[0].length === 3, JSON.stringify(r));
+  await me({ out: true }); await frames(page, 2); await ev(() => { const s = window.__demo.G.self; s.alive = true; s.hp = 100; window.__demo.G.players.get('me').alive = true; }); await frames(page, 2); r = await back(); r.buzz = (await buzzes()).length;
+  await me({ out: false }); await frames(page, 2); r.again = (await buzzes()).length; check(g, 'the event got lost: the players\' list says "back in", and once', r.on === 1 && r.buzz === 2 && r.again === 0, JSON.stringify(r));
+  await me({ out: true }); await ev(() => window.__demo.bus.emit('chance', { op: 'take', how: 'cash' })); await me({ out: false }); await frames(page, 2);
+  r = await back(); check(g, 'a second chance has words of its own', r.on === 0 && (await q('#hudBanner')).text.startsWith('Second chance'), JSON.stringify(r));
+  await ev(() => { const d = window.__demo; d.kill('me', 'p2', 'pulse'); }); await me({ out: true }); await frames(page, 2);
+  r = await q('#hudRsToo'); check(g, 'we tagged each other: my tag is not lost', r.text === 'You also got Mako', JSON.stringify(r));
+  // 2 s later: past the second chance above
+  await ev(() => { window.__demo.G.now += 2; }); await frames(page, 2); await ev(() => window.__demo.kill('me', 'p1', 'nade')); await me({ out: false }); await frames(page, 2); r = { back: (await back()).on, tag: (await conf()).on };
+  check(g, 'my grenade gets somebody in the moment I am back: one message under the dot, not two', r.back === 1 && r.tag === 0, JSON.stringify(r));
+  await page.emulateMedia({ reducedMotion: 'reduce' }); await step(page, 'play'); await ev(() => { window.__demo.state.tickers.length = 0; }); await me({ out: true });
+  r = await ev(() => document.getElementById('hudWink').getAnimations().length); check(g, 'reduce motion: no light over the picture', r === 0, String(r));
+  await page.emulateMedia({ reducedMotion: null });
+  // hits in a burst
+  await step(page, 'play');
+  r = await ev(() => new Promise((res) => { const D = window.__demo, n = document.getElementById('hudHurt'), was = n.animate.bind(n), at = []; let i = 0; D.state.tickers.length = 0; n.animate = (...a) => { at.push(Math.round(performance.now())); return was(...a); };
+    const t = setInterval(() => { D.bus.emit('damage', { to: 'me', by: 'p0', amt: 9, src: 'pulse', zone: 'body', hp: 80, absorbed: 0, me: true, mine: false, fromYaw: D.G.self.yaw + 90 }); if (++i >= 16) { clearInterval(t); delete n.animate; res({ n: at.length, hx: n.style.getPropertyValue('--hx'), hy: n.style.getPropertyValue('--hy') }); } }, 60); }));
+  check(g, 'hits in a burst: the edge on that side glows, at most three times a second', r.n >= 1 && r.n <= 3 && parseFloat(r.hx) < 40 && Math.abs(parseFloat(r.hy) - 50) < 3, JSON.stringify(r));
+  // at night (body.night): every state keeps its own colour, what is white steps back to a calm grey, and nothing that fills the view is white
+  const tints = () => ev(() => {
+    const sel = { ink: '.h-prompt', reload: '.h-prompt', energy: '.h-prompt', late: '.h-prompt', word: '.h-confirm i', cash: '.h-confirm em', name: '.h-confirm b', out: '.h-om-b b', secs: '.h-om-b i', back: '.h-back', wink: '.h-wink', edge: '.h-in-l', tape: '.h-off', hurt: '.h-hurt' }, r = {}, hud = document.getElementById('hud'), p = hud.querySelector('.h-prompt'), k0 = p.dataset.k;
+    for (const k in sel) { const n = hud.querySelector(sel[k]); if (n === p) p.dataset.k = k; const c = getComputedStyle(n); r[k] = [c.color, c.backgroundColor, c.backgroundImage + c.borderImageSource]; } p.dataset.k = k0 || ''; return r;
+  });
+  const byDay = await tints(); await ev(() => document.body.classList.add('night')); await sleep(400); const dusk = await tints(); await ev(() => document.body.classList.remove('night'));
+  const lum = (c) => { const m = String(c).match(/[\d.]+/g).map(Number); return (0.2126 * m[0] + 0.7152 * m[1] + 0.0722 * m[2]) / 255 * (m[3] === undefined ? 1 : m[3]); }, whites = (t) => (t.match(/rgba?\([^)]*\)/g) || []).map(lum);
+  check(g, 'at night: reload red, "no grenade" and what a tag paid amber, the edge I was hit from red, as by day', ['reload', 'energy', 'cash'].every((k) => dusk[k][0] === byDay[k][0]) && dusk.hurt[2] === byDay.hurt[2] && dusk.reload[0] !== dusk.ink[0], JSON.stringify([byDay.reload, dusk.reload, byDay.energy, dusk.energy]));
+  check(g, 'at night: OUT, the names and the seconds are a calm white, still 10:1 on black', ['ink', 'late', 'name', 'secs', 'back'].every((k) => lum(dusk[k][0]) < 0.9 && lum(dusk[k][0]) > 0.75) && ['word', 'out'].every((k) => lum(dusk[k][1]) < 0.9 && lum(dusk[k][1]) > 0.75 && lum(dusk[k][0]) < 0.1), JSON.stringify([dusk.late, dusk.word, dusk.name, dusk.out, dusk.secs, dusk.back]));
+  const veil = (night) => ev((v) => { const h = document.getElementById('hud'), c = h.className; document.body.classList.toggle('night', v); h.classList.add('dead'); const t = getComputedStyle(h.querySelector('.h-dim')).backgroundImage; h.className = c; document.body.classList.remove('night'); return (t.match(/rgba?\([^)]*\)/g) || []).map((x) => +(x.match(/[\d.]+/g)[3] || 1)); }, night);
+  const veils = [await veil(false), await veil(true)];
+  check(g, 'out at night: the street is grey, and I still see where I walk (the veil that is right for a sunny street would make it black)', veils[0][0] >= 0.45 && veils[1][0] <= 0.15 && veils[1][1] <= 0.8 && veils[1][1] > veils[1][0] + 0.3, JSON.stringify(veils));
+  check(g, 'at night: the light when I go out and when I am back, and the tape, do not blind', lum(dusk.wink[1]) < 0.62 && Math.max(...whites(dusk.edge[2])) < 0.62 && Math.max(...whites(dusk.tape[2])) < 0.8 && lum(byDay.wink[1]) > 0.95, JSON.stringify([dusk.wink, dusk.edge, dusk.tape]));
   check(g, 'no page errors', errors.length === 0 && logs.length === 0, errors.concat(logs).join(' | '));
   await ctx.close();
 }
@@ -371,21 +492,37 @@ async function behaviour(browser, url, w, h) {
   check(g, 'aiming over iron sights: the crosshair stays', cr.vis === 'visible' && !/is-off|is-bare/.test(cr.cls), JSON.stringify([cr.cls, cr.vis]));
   await ev(() => { const s = window.__demo.G.self; s.weapon = 'pulse'; s.adsOn = false; }); await sleep(300); await frames(page);
   // hit marker: same frame as the event
-  const hit = (e) => ev((evt) => { const D = window.__demo, n = document.querySelector('#hudHit'); D.bus.emit('hitconfirm', evt); return { anims: n.getAnimations().length, op: +getComputedStyle(n).opacity, cls: n.className, ring: document.querySelector('#hudHit b').getAnimations().length, c: getComputedStyle(n).getPropertyValue('--c').trim() }; }, e);
+  const hit = (e) => ev((evt) => { const D = window.__demo, n = document.querySelector('#hudHit'); D.bus.emit('hitconfirm', evt); return { anims: n.getAnimations().length, op: +getComputedStyle(n).opacity, cls: n.className, ring: document.querySelector('#hudHit b').getAnimations().length, len: document.querySelector('#hudHit i').offsetHeight, thick: document.querySelector('#hudHit i').offsetWidth, c: getComputedStyle(n).getPropertyValue('--c').trim() }; }, e);
   const h1 = await hit({ to: 'p2', zone: 'body', dmg: 10, kill: false, head: false });
   const h2 = await hit({ to: 'p2', zone: 'head', dmg: 20, kill: false, head: true });
   const h3 = await hit({ to: 'p2', zone: 'body', dmg: 30, kill: true, head: false });
   check(g, 'hit marker starts in the same frame as hitconfirm', h1.anims === 1 && h1.op === 1 && !/is-head|is-kill/.test(h1.cls), JSON.stringify(h1));
-  check(g, 'head: yellow; tag: red with a burst ring', /is-head/.test(h2.cls) && h2.c !== h1.c && /is-kill/.test(h3.cls) && h3.ring === 1 && h3.c !== h2.c, JSON.stringify([h2, h3]));
-  // the real world: three pulls at nobody say why; right after the camera has shown somebody it is not "nobody", and a hit that is confirmed a moment later takes the words back
-  const pulls = (found, dark, late) => ev(async ([ago, dim, hitLate]) => {
-    const D = window.__demo, G = D.G, was = [G.world, G.set.hit, G.pose], foes = [...G.players.values()].map((p) => [p, p.bot, p.foe]), tick = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-    G.world = 'ar'; G.set.hit = 'both'; G.pose = { ...G.pose, seen: false, dark: dim, found: ago === null ? null : { at: G.now - ago } }; for (const p of G.players.values()) if (!p.isMe && p.id !== G.meId) { p.bot = 0; p.foe = true; }
-    for (let i = 0; i < 3; i++) D.bus.emit('shot', { mine: true, by: 'me', pellet: 0, hit: null }); if (hitLate) { await tick(); D.bus.emit('hitconfirm', { to: 'p2', zone: 'body', dmg: 10, kill: false, head: false }); } await tick();
-    const n = document.querySelector('#hud .h-prompt'), out = n.classList.contains('is-on') ? n.textContent.trim() : ''; [G.world, G.set.hit, G.pose] = was; for (const [p, b, f] of foes) { p.bot = b; p.foe = f; } G.now += 9; await tick(); return out;
-  }, [found, dark, late]);
-  const said = [await pulls(null, false, false), await pulls(9, false, false), await pulls(1, false, false), await pulls(1, true, false), await pulls(null, true, false), await pulls(null, false, true)];
-  check(g, 'three pulls at nobody say why nothing happens, and what to do when somebody was there a moment ago', said[0] === 'No player in your sights' && said[1] === said[0] && said[2] === 'Keep the dot on them' && said[3] === said[2] && /^Too dark to see players/.test(said[4]) && said[5] === '', JSON.stringify(said));
+  check(g, 'head: yellow; tag: longer, heavier, with a ring - another shape, not only another colour', /is-head/.test(h2.cls) && h2.c !== h1.c && /is-kill/.test(h3.cls) && h3.ring === 1 && h3.c !== h2.c && h3.len >= h1.len * 1.8 && h3.thick >= h1.thick * 2, JSON.stringify([h2, h3]));
+  // the real world: three pulls at nobody say why. Right after the camera has shown somebody it is not "nobody"; when that one is out it says so; a hit that is confirmed a moment later takes the words
+  // back. "Too dark" only when it is true: nobody has been found in the dark for a while, or the picture is black (pose.blind). While friends are found in the dark, a pull at nobody is just that.
+  const pulls = (o = {}) => ev(async ({ ago = null, dark = false, blind = false, late = false, out = false, ground = false }) => {
+    const D = window.__demo, G = D.G, was = [G.world, G.set.hit, G.pose], foes = [...G.players.values()].map((p) => [p, p.bot, p.foe, p.alive, p.diedAt, p.away]), tick = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const p2 = G.players.get('p2'), found = ago === null ? null : { at: G.now - ago, yaw: 0, pitch: 0, hw: 4, hh: 20, m: 5, part: 0, away: 5, id: 3 };
+    G.world = 'ar'; G.set.hit = 'both'; G.pose = { ...G.pose, seen: blind ? null : false, dark, blind, found }; for (const p of G.players.values()) if (!p.isMe && p.id !== G.meId) { p.bot = 0; p.foe = true; }
+    if (out) for (const p of G.players.values()) { if (p !== p2 && !p.isMe && p.id !== G.meId) p.away = true; } if (out) { p2.alive = false; p2.diedAt = G.now - 2; const o = [...G.players.values()].find((p) => p !== p2 && !p.isMe && p.id !== G.meId); o.bot = 0; o.away = false; o.alive = true; o.x = o.rx = G.self.x + 60; o.z = o.rz = G.self.z; p2.x = p2.rx = G.self.x; p2.z = p2.rz = G.self.z - 5; p2.acc = o.acc = 4; G.pose.fix = { acc: 4 }; G.pose.anchor = false; G.pose.heading = 0; G.pose.ok = true; }
+    if (ground) D.bus.emit('toast', { text: 'It is dark here.', kind: 'info', ground: true });
+    await tick(); for (let i = 0; i < 3; i++) D.bus.emit('shot', { mine: true, by: 'me', pellet: 0, hit: null }); if (late) { await tick(); D.bus.emit('hitconfirm', { to: 'p2', zone: 'body', dmg: 10, kill: false, head: false }); } await tick();
+    const n = document.querySelector('#hud .h-prompt'), said = n.classList.contains('is-on') ? n.textContent.trim() : ''; [G.world, G.set.hit, G.pose] = was; for (const [p, b, f, a, d, w] of foes) { p.bot = b; p.foe = f; p.alive = a; p.diedAt = d; p.away = w; } G.now += 40; await tick(); return said;
+  }, o);
+  const NOBODY = 'No player in your sights', KEEP = 'Keep the dot on them', DARK = 'Too dark to see players. Play near a lamp.';
+  const start = async () => { await step(page, 'countdown'); await step(page, 'play'); await ev(() => { const d = window.__demo; d.state.tickers.length = 0; d.G.now += 4; }); await frames(page, 2); };
+  await start(); const early = await pulls({ dark: true }); await start(); const black = await pulls({ dark: true, blind: true });
+  check(g, 'the first seconds of a dark match: "nobody", not "too dark", unless the picture is black', early === NOBODY && black === DARK, JSON.stringify([early, black]));
+  const said = [await pulls(), await pulls({ ago: 9 }), await pulls({ ago: 1 }), await pulls({ ago: 1, dark: true }), await pulls({ late: true })], dim = [await pulls({ dark: true }), await pulls({ ago: 9, dark: true }), await pulls({ dark: true, blind: true }), await pulls({ ago: 30, dark: true })];
+  check(g, 'three pulls at nobody say why nothing happens, and what to do when somebody was there a moment ago', JSON.stringify(said) === JSON.stringify([NOBODY, NOBODY, KEEP, KEEP, '']), JSON.stringify(said));
+  check(g, 'too dark is said when nobody can be found, not while friends are being found in the dark', JSON.stringify(dim) === JSON.stringify([DARK, NOBODY, DARK, DARK]), JSON.stringify(dim));
+  const gone = await pulls({ ago: 1, out: true }), wait = await pulls({ dark: true, ground: true });
+  check(g, 'beside the dot stands somebody who is out: it says so, not "keep the dot on them"', / is out$/.test(gone), gone);
+  const by = await ev(() => { const d = window.__demo, { G, bus, Lock, View } = d, p2 = G.players.get('p2'), el = document.getElementById('hudPrompt'), was = [G.world, G.set.hit, G.pose], say = (x, wait = 40, pulls = 4) => { G.now += wait; G.world = 'ar'; G.set.hit = 'both'; const body = { x, y: 100, w: 70, h: 200 }; G.pose = { ...G.pose, seen: true, box: { x, y: 110, w: 60, h: 180, m: 5, part: 0, away: 5, id: 7, yaw: 0, body } }; p2.alive = false; p2.hp = 0; p2.diedAt = G.now - 3; Lock.id = Lock.out = 'p2'; Lock.k = 1; for (let i = 0; i < pulls; i++) { G.now += 0.3; bus.emit('shot', { by: G.meId, mine: true, pellet: 0, w: 'pulse', hit: null }); } G.now += 0.05; d.Hud.update(0.016, G.now); return el.classList.contains('is-on') ? el.textContent.trim() : ''; };
+    const r = [say(View.w / 2 - 35), say(20), say(View.w / 2 - 35), say(20, 0.1, 1)]; Lock.id = Lock.out = null; Lock.k = 0; G.now += 5; p2.alive = true; p2.hp = 100; [G.world, G.set.hit, G.pose] = was; return r; });
+  check(g, 'the camera still has somebody who is out, and I have swung past them: nobody under the dot is called out', / is out$/.test(by[0]) && by[1] === '' && by[2] === by[0] && by[3] === '', JSON.stringify(by));
+  const next = await pulls({ ago: 1, out: true, late: true }); check(g, '... and a hit on somebody else a moment later takes that back', next === '', next);
+  check(g, 'the line about the ground goes first: no second line about the dark beside it', wait === '', wait);
   // damage direction arcs
   await ev(() => { const D = window.__demo, s = D.G.self; D.bus.emit('damage', { to: 'me', by: 'p0', amt: 30, src: 'pulse', zone: 'body', hp: 60, absorbed: 0, me: true, mine: false, fromYaw: s.yaw + 90 }); });
   await frames(page);
@@ -515,9 +652,9 @@ async function behaviour(browser, url, w, h) {
   await step(page, 'respawn');
   r = await ev(() => ({ shown: window.__demo.shown(document.getElementById('hudRespawn')), by: document.getElementById('hudRsBy').textContent, how: document.getElementById('hudRsHow').textContent, n: +document.getElementById('hudRsN').textContent,
     head: document.getElementById('hudRespawn').className, hp: document.getElementById('hudHp').textContent, cross: document.getElementById('hudCross').className,
-    lab: document.getElementById('hudRsInLab').textContent, out: window.__demo.shown(document.querySelector('#hudRespawn .h-out')), bar: window.__demo.shown(document.querySelector('#hudRespawn .h-bar')) }));
-  check(g, 'respawn panel: who, with what, countdown', r.shown && r.by === 'Kestrel' && r.how === 'Longshot' && r.n >= 1 && r.n <= 4 && /is-head/.test(r.head) && r.hp === '0' && /is-off/.test(r.cross)
-    && r.lab === 'Back in' && !r.out && r.bar && !/is-one|is-dock/.test(r.head), JSON.stringify(r));
+    lab: document.getElementById('hudRsInLab').textContent, out: window.__demo.shown(document.querySelector('#hudRespawn .h-out')), title: document.getElementById('hudRsOut').textContent, words: ['hudRsLab', 'hudRsBy', 'hudRsHow'].map((id) => parseFloat(getComputedStyle(document.getElementById(id)).fontSize)), big: parseFloat(getComputedStyle(document.getElementById('hudRsOut')).fontSize), digit: parseFloat(getComputedStyle(document.getElementById('hudRsN')).fontSize), bar: window.__demo.shown(document.querySelector('#hudRespawn .h-bar')) }));
+  check(g, 'out: the words, who, with what, countdown', r.shown && r.by === 'Kestrel' && r.how === 'Longshot' && r.n >= 1 && r.n <= 4 && /is-head/.test(r.head) && r.hp === '0' && /is-off/.test(r.cross)
+    && r.lab === 'Back in' && r.out && r.title === 'You are out' && r.big >= 38 && r.digit >= 60 && r.words.every((n) => n >= 16) && r.bar && !/is-one|is-dock/.test(r.head), JSON.stringify(r));
   await step(page, 'countdown');
   r = await ev(() => ({ n: document.querySelector('#hudCount b').textContent, brief: document.getElementById('hudBrief').textContent, cd: document.getElementById('hud').className }));
   check(g, 'countdown: 3-2-1 digit and the mode card', r.n === '3' && /Team battle/i.test(r.brief) && /You are Ember/.test(r.brief) && /\bcd\b/.test(r.cd), JSON.stringify(r));
@@ -915,7 +1052,8 @@ async function withInput(browser, base) {
       for (let i = 0; i < Math.min(4, queue.length); i++) workers.push((async () => { for (;;) { const s = queue.shift(); if (!s) return; await layoutAt(browser, url, s[0], s[1]); } })());
       await Promise.all(workers);
     }
-    if (!ONLY || ONLY === 'behaviour') { await behaviour(browser, url, 844, 390); await behaviour(browser, url, 640, 360); }
+    for (const [w, h] of PLAY) if (!ONLY || ONLY === 'behaviour') await behaviour(browser, url, w, h);
+    for (const [w, h] of PLAY) if (!ONLY || ONLY === 'tagged') await tagged(browser, url, w, h);
     if (!ONLY || ONLY === 'input') inputRan = await withInput(browser, srv.url);
   } finally { await browser.close(); await srv.close(); }
   const failed = results.filter((r) => !r.ok), groups = {};

@@ -1118,6 +1118,7 @@ function anchorOf(id, out) {
   if (p) {
     const mark = S.ar && !(p.bot > 0);                      // a real person in AR is a floating marker
     out[0] = p.rx !== undefined ? p.rx : p.x; out[1] = mark ? MARK_Y : PLATE_Y; out[2] = p.rz !== undefined ? p.rz : p.z;
+    if (mark && !located(p) && !Lock.on(id)) return N_NONE;                                 // nobody knows where they stand: where my shot went
     if (mark && Lock.on(id)) Lock.anchor(id, out[0], MARK_Y, out[2], located(p), out);      // the camera has them: beside the plate over the person (SPEC 13.10)
     if (p.bot > 0 && own(BOSS_K, p.boss)) { NK[0] = BOSS_K[p.boss]; out[1] = BOSS_NUM_Y * NK[0]; return N_BOSS; }
     return mark ? N_MARK : N_PLATE;

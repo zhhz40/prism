@@ -14,7 +14,7 @@ import { Store } from '../core/store.js';
 import { Vision } from './vision.js';
 import { expect } from './sights.js';
 import { selfZoom, lensRange, makeLens, thumb, growth, THUMB } from './zoom.js';
-import { isApple, pickRear, rearUnsure, cameraSize, refusedText } from './camera.js';
+import { isApple, pickRear, rearUnsure, cameraSize, refusedText, lightLevel, evFor } from './camera.js';
 
 const STEEP_FROM = Math.cos(70 * DEG);    // camera this close to straight up/down: its compass direction fades out ...
 const STEEP_TO = Math.cos(80 * DEG);      // ... and from here on the top of the screen gives the direction
@@ -41,7 +41,6 @@ const CALM = 14, EAGER = 9;               // ease(): 1/s for a value at rest, pl
 const CAM_RETRY = 3;                      // s between attempts to get a lost camera back
 const CAM_STUCK = 3.5;                    // s without a new picture (page in front) before the camera is opened again
 const SIZE_GAP = 8;                       // s between two changes of the camera's size or rate
-const DIM = 70, BRIGHT = 95;              // mean brightness under which 60 pictures a second would be too dark, and over which it is fine
 const QUIET = 1.2, RELISTEN = 2;          // s without a motion reading before the listeners are put up again, and between two tries
 const FLICK_DROP = 26, FLICK_S = 0.14;    // the reload gesture: the view dips this many degrees within this long (far sharper than aiming) ...
 const STEP_UP = 0.8, STEP_DOWN = 0.4, STEP_CALM = 0.05;   // m/s2 a step swings up and then down at least; s of smoothing
@@ -236,7 +235,7 @@ export function createSensors(opts = {}) {
   const S = { ctx: null, gen: 0, camera: false, motion: false, gps: false, vision: false, mute: false };   // what prep() was asked for; mute: the sensors were allowed and stayed silent (there are none)
   const M = noMotion(), motionWait = [], trail = makeTrail(), T = { yaw: 0, pitch: 0, roll: 0 };
   const C = { video: null, stream: null, track: null, err: '', opening: null, openGen: -1, retryAt: 0, lag: LAG_GUESS, lagKnown: false, watch: 0,
-    size: null, sizeAt: 0, dim: false, movedAt: 0, movedTo: -1, moved: false, range: null, fails: 0, had: false, frames: 0, lookAt: 0 };
+    size: null, sizeAt: 0, light: 0, ev: 0, movedAt: 0, movedTo: -1, moved: false, range: null, fails: 0, had: false, frames: 0, lookAt: 0 };
   const lens = makeLens(); let eye = null, eyeA = new Float32Array(THUMB * THUMB), eyeB = new Float32Array(THUMB * THUMB), eyeHas = false;
   const P = { watch: null, refused: false, track: null, fix: null, err: '', wait: [] };
   const flick = makeFlick(), feet = makeSteps(), down = { x: 0, y: 0, z: 0 };
@@ -302,7 +301,7 @@ export function createSensors(opts = {}) {
   const northKnown = (now) => M.off != null && !(now - M.refAt > HEADING_AGE && Math.abs(angDiff(M.relYaw, M.refYaw)) > HEADING_TURN);
   /** The pose of the camera picture that will be on the glass with the frame being drawn now. */
   function stepPose(now) {
-    if (!M.live || !trail.at(now + FRAME - (camLive() ? C.lag : 0), T)) return;
+    if (!M.live || !trail.at(now + FRAME - (camLive() ? C.lag + ((S.ctx.R && S.ctx.R.camLate) || 0) : 0), T)) return;   // camLate: at night the lifted picture is a frame later than the video
     M.yaw = wrap360(T.yaw + (M.off || 0)); M.pitch = T.pitch; M.roll = angDiff(T.roll, 0); M.turn = wrap360(T.yaw + M.shift);
   }
   /** iPhones now and then stop sending after a call or a visit to another app: put the listeners up again. */
@@ -405,7 +404,7 @@ export function createSensors(opts = {}) {
   /** The main camera on the back of the phone. The first question may hand out another one of its lenses: names and
    *  numbers are only known once the camera was allowed, so the right one is opened then, and remembered. */
   async function rearCamera(media) {
-    const size = C.size = cameraSize(chip(), Vision.calm, C.dim), known = Store.get('cam', '');
+    const size = C.size = cameraSize(chip(), Vision.calm, C.light, apple()), known = Store.get('cam', '');
     const want = { facingMode: { ideal: 'environment' }, width: { ideal: size.width }, height: { ideal: size.height }, frameRate: { ideal: size.fps } };
     const sup = media.getSupportedConstraints ? media.getSupportedConstraints() : {};
     if (sup.zoom && !apple() && navigator.maxTouchPoints > 0) want.zoom = true;                  // Chrome: may this page move the lens, in the same question
@@ -454,7 +453,7 @@ export function createSensors(opts = {}) {
     video.muted = true; video.playsInline = true; video.setAttribute('muted', ''); video.setAttribute('playsinline', '');   // iOS: or it opens full screen
     if (C.track && 'muted' in C.track) C.track.addEventListener('unmute', () => { if (C.video) play(C.video); });
     video.srcObject = stream;
-    C.movedAt = clock(); C.movedTo = -1; C.moved = false; C.frames = 0; C.sizeAt = clock();
+    C.movedAt = clock(); C.movedTo = -1; C.moved = false; C.frames = 0; C.sizeAt = clock(); C.ev = 0;
     if (C.track) settle(C.track);
     play(video);
     watchLag(video);
@@ -506,13 +505,16 @@ export function createSensors(opts = {}) {
       else { lens.refused(); if (++C.fails >= 3) { C.range = null; lens.reset(); } }                // it says it can and it cannot
     });
   }
-  /** A hot phone or a dim room: a smaller or slower camera picture. Rarely, never while scoped. */
+  /** A hot phone, a dim room or the dark (camera.js lightLevel): a smaller, slower or brighter camera picture. Rarely, never while scoped. */
   function stepSize(now) {
     if (!camLive() || !C.size || now - C.sizeAt < SIZE_GAP || lens.busy || lens.on > 1 || (S.ctx.R && S.ctx.R.camZoom > 1)) return;
-    const t = Vision.light(); if (t >= 0) C.dim = t < (C.dim ? BRIGHT : DIM);
-    const n = cameraSize(chip(), Vision.calm, C.dim);
-    if (n.width === C.size.width && n.fps === C.size.fps) return;
-    C.size = n; C.sizeAt = now; tune(null);
+    const t = Vision.light(); if (t >= 0) C.light = lightLevel(C.light, t, C.ev);
+    const n = cameraSize(chip(), Vision.calm, C.light, apple()), ev = evFor(C.light, caps(C.track).exposureCompensation);
+    const other = n.width !== C.size.width || n.fps !== C.size.fps, lit = Math.abs(ev - C.ev) > 0.01;
+    if (!other && !lit) return;
+    C.sizeAt = now;
+    if (other) { C.size = n; tune(null); }
+    if (lit) { C.ev = ev; tune([{ exposureCompensation: ev }]); }
   }
   /** The picture stands still although the page is in front: a call or another app holds the camera, and on some iPhones
    *  nobody ever says that it is free again. Open it afresh. */

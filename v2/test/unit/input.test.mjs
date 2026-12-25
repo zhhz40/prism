@@ -297,3 +297,21 @@ test('the scope is held, not switched: "Tap to scope" is a setting and it is off
   assert.equal(DEFAULT_CFG.controls, 'simple');
   assert.equal(DEFAULT_CFG.nade, true);
 });
+
+test('a shot does not cut off what the phone says about a tag: a pattern plays to its end, short knocks wait (SPEC 13.20)', () => {
+  const b = fakeBrowser(), was = performance.now, took = []; let t = 1e6;
+  Object.defineProperty(globalThis.navigator, 'vibrate', { value: (v) => { took.push(v); return true; }, configurable: true, writable: true });
+  performance.now = () => t;
+  try {
+    G.cfg = { ...DEFAULT_CFG, haptics: true };
+    assert.equal(Input.rumble(13), true);
+    assert.equal(Input.rumble([45, 45, 170]), true, 'the tag');
+    for (let i = 0; i < 3; i++) { t += 80; assert.equal(Input.rumble(13), false, 'a shot ' + 80 * (i + 1) + ' ms after it'); }
+    t += 30; assert.equal(Input.rumble(13), true, '270 ms: it is over');
+    Input.rumble([45, 45, 170]); assert.equal(Input.rumble([300, 90, 300, 90, 520]), true, 'I am out: that is more, and it is said at once');
+    t += 1250; assert.equal(Input.rumble(45), false); assert.equal(Input.rumble(120), true, 'a long one is not a knock');
+    assert.deepEqual(took, [13, [45, 45, 170], 13, [45, 45, 170], [300, 90, 300, 90, 520], 120]);
+    t += 3000; took.length = 0; Input.rumble([300, 90, 300]); assert.equal(Input.rumble(0), true, '0 is no knock, it means stop'); assert.equal(Input.rumble(13), true, 'and nothing plays any more');
+    assert.deepEqual(took, [[300, 90, 300], 0, 13]);
+  } finally { performance.now = was; delete globalThis.navigator.vibrate; G.cfg = null; b.restore(); }
+});

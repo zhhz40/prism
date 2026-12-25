@@ -11,7 +11,7 @@ const lab = Sound.lab;
 const GUN_IDS = WEAPON_IDS.filter((id) => !WEAPONS[id].melee);
 const SPEC_IDS = ('shot_pulse shot_scatter shot_longshot shot_volt shot_forge shot_trident shot_meridian shot_wasp shot_cyclone shot_spark shot_hush shot_buzz '
   + 'shot_brute shot_skylark shot_cadence shot_torrent shot_monsoon blade_quick blade_heavy blade_hit blade_miss dry reload bolt swap draw_side draw_sniper '
-  + 'draw_shotgun draw_heavy draw_blade scope_in scope_step scope_out inspect hit hit_head hit_shield hit_break kill hurt shield_on shield_break pin lever throw flash boom '
+  + 'draw_shotgun draw_heavy draw_blade scope_in scope_step scope_out inspect hit hit_head hit_shield hit_break kill tagged out back hurt shield_on shield_break pin lever throw flash boom '
   + 'rocket turret_place turret_fire strike_siren strike_fall drop pickup zone_cap zone_lost beep go ui_tap ui_back ui_buy ui_cash ui_deny ui_claim level_up step whiz heartbeat '
   + 'respawn win lose').split(' ');
 const EVENTS = {

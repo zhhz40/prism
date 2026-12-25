@@ -470,6 +470,7 @@ async function visionDuel(s, base, clip, hit, metres = 12) {
     const play = await until(a.page, () => window.__pt.G.phase === 'play', null, 20000) && await until(page, () => window.__pt.G.phase === 'play', null, 20000);
     s.check(tag + ': both phones reach play', play, [(await st(a.page)).phase, (await st(page)).phase]);
     if (!play) return;
+    const playAt = await a.page.evaluate(() => window.__pt.G.now);
     await look(a.page, 0, 0); await look(page, 180, 0);
     // The detector downloads ~8 MB on first use and then looks at the camera a few times a second.
     const want = clip === 'person' || clip === 'far';
@@ -505,20 +506,22 @@ async function visionDuel(s, base, clip, hit, metres = 12) {
       await page.evaluate(() => { window.__night = true; });
       s.check(tag + ': the friend\'s phone says that it is dark there too', await until(a.page, () => [...window.__pt.G.players.values()].some((p) => p.name === 'BRAVO' && p.dark), null, 5000), null);
     }
-    const said = new Set();                                  // what the prompt line said while the trigger was pulled
-    for (let i = 0; i < 24 && (await st(page)).mine.deaths === 0; i++) {
-      const line = await a.page.evaluate(() => {
+    let early = 0;                                           // how often it called the place too dark in the first 19 s of play
+    const pulls = async () => { const said = new Set(); for (let i = 0; i < 24 && (await st(page)).mine.deaths === 0; i++) {
+      const [line, at] = await a.page.evaluate(() => {
         const g = window.__pt.G.self; if (g.ammo[g.weapon] <= 0) window.__pt.mods.Client.reload(); else window.__pt.mods.Client.fire();
-        const e = document.querySelector('#hud .h-prompt'); return e && e.classList.contains('is-on') ? e.textContent.trim() : '';
+        const e = document.querySelector('#hud .h-prompt'); return [e && e.classList.contains('is-on') ? e.textContent.trim() : '', window.__pt.G.now];
       });
-      if (line) said.add(line);
+      if (line) said.add(line); if (/too dark/i.test(line) && at - playAt < 19) early++;
       await sleep(170);
-    }
+    } return said; };
+    const said = await pulls();                              // what the prompt line said while the trigger was pulled
     const hint = [...said].some((t) => /no player in your sights/i.test(t)), dim = [...said].some((t) => /too dark to see players/i.test(t));
     if (black) s.check(tag + ': the phone knows the picture is too dark, and nobody says "no player in your sights"', lit.dark === true && lit.luma < 6 && !hint, [lit, [...said]]);
-    else if (clip === 'dim') {                              // SPEC 13.13: a dark room is named as the reason
+    else if (clip === 'dim') {                              // SPEC 13.10, 13.13: a dark room is named as the reason, once nobody has been found in it for 20 s of play; the finder sees people in the dark too, some metres away
       s.check(tag + ': the phone knows the picture is too dark', lit.dark === true && lit.luma < 38, lit);
-      s.check(tag + ': pulling in the dark says it is too dark, not that nobody is there', dim && !hint, [...said]);
+      await sleep(20500); const later = await pulls(), has = (re) => [...later].some((t) => re.test(t));
+      s.check(tag + ': pulling in the dark says it is too dark, not that nobody is there, but not in the first seconds', !early && has(/too dark to see players/i) && !has(/no player in your sights/i), [early, [...said], [...later]]);
     } else {
       s.check(tag + ': a lit picture is not called dark', lit.dark === false && lit.luma > 52 && !dim, lit);
       if (!want && hit !== 'gps') s.check(tag + ': pulling at nobody says why nothing happens', hint, [...said]);

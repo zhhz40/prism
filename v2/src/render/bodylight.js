@@ -1,0 +1,52 @@
+// Prism Tag - the light round a real person in the camera picture (SPEC 13.20): a hit, out, back in.
+// Nothing is ever drawn on the person that could be taken for a wound: it is light in the shape of somebody standing, and a quiet
+// striped cover while they are out. Actors draws it (quad mode 7) where Lock.body says they are. Here are the sums and the shader's shape.
+// No strobe: hits that come faster than PULSE keep the light on instead of starting it again (at most three flashes a second).
+import { CALM } from '../core/calm.js';
+
+const PULSE = 0.36;                 // seconds from one flash to the next at the least
+const FADE = 8, HOLD = 0.2;         // how fast a flash goes (per second); for how long after another hit it waits instead
+const FALL = 0.5, RISE = 0.4;       // seconds: the light runs down them when they go out, and up again when they are back
+const SLOW = 0.3, WEAK = CALM.light * 1.2;      // reduce motion: everything comes and goes in this time, and this much of it
+
+export const newLight = () => ({ hitAt: -9, lastAt: -9, k: 0, fresh: false, v: 0, veil: 0, at: -9, outAt: -9, backAt: -9, out: false });
+
+/** They were hit. k: how strong, 0..1. */
+export function struck(L, now, k) {
+  if (now - L.hitAt >= PULSE) { L.hitAt = now; L.k = k; L.fresh = true; }
+  L.lastAt = now;
+}
+export function wentOut(L, now) { L.out = true; L.outAt = now; }
+export function cameBack(L, now) { if (L.out) { L.out = false; L.backAt = now; } }
+
+const ease = (v, to, step) => (v < to ? Math.min(to, v + step) : Math.max(to, v - step));
+/** The light now, once a frame -> out: hit 0..1, grow 0..1 (how far the ring has opened), veil 0..1 (the cover of somebody who is out),
+ *  sweep 1..0 (what of them, from the feet up, the running light has not left yet). */
+export function lightNow(L, now, calm, out) {
+  const dt = Math.min(0.1, Math.max(0, now - L.at)), t = now - L.hitAt, u = now - L.lastAt, d = now - L.outAt, b = now - L.backAt;
+  L.at = now; out.sweep = out.grow = 0;
+  if (calm) {
+    L.v = ease(Math.min(L.v, WEAK), u < 0.5 ? WEAK * L.k : 0, dt / SLOW * WEAK); L.fresh = false;
+    L.veil = ease(L.veil, L.out ? 1 : 0, dt / SLOW);
+    out.hit = L.v; out.veil = L.veil;
+    return out;
+  }
+  if (L.fresh) { L.fresh = false; L.v = Math.max(L.v, L.k); } else L.v *= Math.exp(-(L.lastAt > L.hitAt && u < HOLD ? 0.1 : 1) * FADE * dt);
+  if (L.v < 0.004) L.v = 0; else out.grow = 1 - Math.exp(-9 * Math.max(0, t));
+  out.hit = L.v; out.veil = 0;
+  if (L.out) { out.veil = Math.min(1, d / 0.12); out.sweep = d < 0.06 ? 1 : Math.max(0, 1 - (d - 0.06) / FALL); }
+  else if (b < RISE) { out.veil = 1; out.sweep = Math.min(1, b / RISE); }
+  L.veil = out.veil;
+  return out;
+}
+
+/** GLSL: how far p is outside somebody who stands there (their height = 1, feet at 0; below 0 = inside). A head and one plain rounded body:
+ *  no arms, no legs. Nobody stands exactly like a drawn figure, and a drawn outline of a person lying over a friend says the wrong thing. */
+export const PERSON_GLSL = `
+float smin( float a, float b, float k ) { float h = clamp( 0.5 + 0.5 * ( b - a ) / k, 0.0, 1.0 ); return mix( b, a, h ) - k * h * ( 1.0 - h ); }
+float person( vec2 p ) {
+  p.x = abs( p.x );
+  vec2 q = vec2( p.x - mix( 0.075, 0.125, smoothstep( 0.0, 0.7, p.y ) ), abs( p.y - 0.42 ) - 0.345 );
+  float body = length( max( q, 0.0 ) ) + min( max( q.x, q.y ), 0.0 ) - 0.05;
+  return smin( length( ( p - vec2( 0.0, 0.925 ) ) * vec2( 1.15, 1.0 ) ) - 0.072, body, 0.06 );
+}`;

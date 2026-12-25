@@ -515,6 +515,35 @@ def('kill', [-6, 0.519, 0.45, 0.25, 2, 3], { ui: 1 }, (k, t, o) => {
   tone(k, o, t + 0.085, { f: 2637, d: 0.26, v: 0.2 });
   tone(k, o, t + 0.085, { f: 3955, d: 0.12, v: 0.07 });
 });
+// I tagged somebody: a punch, then three notes that climb and stay. Nothing like the tick of a hit, and more than twice as long as the longest of them.
+def('tagged', [-5, 0.524, 0.95, 0.25, 2, 3], { ui: 1 }, (k, t, o) => {
+  tone(k, o, t, { f: 190, to: 62, glide: 0.09, d: 0.22, v: 0.6 });
+  hiss(k, o, t, { ft: 'highpass', f: 5200, d: 0.03, v: 0.3, a: 0.0005 });
+  notes(k, o, t, [[784, 0, 0.16], [1175, 0.075, 0.18], [1568, 0.15, 0.74]], { w: 'triangle', v: 0.5, h: 0.03 });
+  tone(k, o, t + 0.15, { f: 2352, d: 0.6, v: 0.22 });
+  tone(k, o, t + 0.15, { f: 3136, d: 0.42, v: 0.16 });
+  tone(k, o, t + 0.15, { w: 'square', f: 784, d: 0.3, v: 0.07, lp: 3200 });
+});
+// I am out: the loudest thing a phone's small speaker can do, between 1 and 3.5 kHz where it is strongest, so that the friend across the garden hears
+// that the tag landed. Three falling calls, then everything runs down. Not in the ears only: it is meant for the room.
+def('out', [-3, 0.706, 1.55, 0.5, 1, 3], { ui: 1, duck: 0.2 }, (k, t, o) => {
+  const d = drive(k, o, 0.9);
+  tone(k, d, t, { f: 170, to: 55, glide: 0.12, d: 0.3, v: 0.5 });
+  for (let i = 0; i < 3; i++) {
+    const f = 3100 - i * 420, at = t + i * 0.165;
+    tone(k, d, at, { w: 'square', f, to: f * 0.68, glide: 0.14, d: 0.165, h: 0.1, v: 0.6, a: 0.004 });
+    tone(k, d, at, { w: 'sawtooth', f: f / 2, to: f * 0.34, glide: 0.14, d: 0.165, h: 0.1, v: 0.4, a: 0.004 });
+  }
+  tone(k, d, t + 0.5, { w: 'sawtooth', f: 2100, to: 190, glide: 0.85, d: 1.0, h: 0.42, v: 0.55, a: 0.01, lp: 6500, lpTo: 900 });
+  tone(k, d, t + 0.5, { w: 'square', f: 1062, to: 96, glide: 0.85, d: 1.0, h: 0.42, v: 0.3, a: 0.01, lp: 6500, lpTo: 900 });
+});
+// Back in: the same three steps upwards, bright and short.
+def('back', [-5, 0.561, 0.95, 0.5, 1, 3], { ui: 1 }, (k, t, o) => {
+  tone(k, o, t, { w: 'sawtooth', f: 260, to: 1560, glide: 0.24, d: 0.3, h: 0.16, v: 0.22, a: 0.03, lp: 5000 });
+  notes(k, o, t, [[1047, 0.12, 0.16], [1397, 0.22, 0.16], [2093, 0.32, 0.6]], { w: 'triangle', v: 0.5, h: 0.03 });
+  tone(k, o, t + 0.32, { f: 3140, d: 0.4, v: 0.2 });
+  tone(k, o, t + 0.32, { f: 150, to: 70, glide: 0.08, d: 0.22, v: 0.4 });
+});
 def('hurt', [-6, 0.486, 0.32, 0.07, 3, 3], { ui: 1 }, (k, t, o) => {
   tone(k, o, t, { f: 150, to: 52, glide: 0.1, d: 0.3, v: 1 });
   tone(k, o, t, { w: 'triangle', f: 300, to: 110, glide: 0.08, d: 0.16, v: 0.3 });
@@ -1464,7 +1493,7 @@ const ON = {
     const soak = S.soakTo === e.to && S.now - S.soakAt < 0.05 ? S.soak : 0; S.soakTo = null;
     emit(e.head ? 'hit_head' : soak === 1 ? 'hit_shield' : 'hit', opt(1, e.zone === 'legs' ? 0.88 : 1));
     if (soak === 2) emit('hit_break', NONE);
-    if (e.kill) later(0.07, 'kill', NONE);
+    if (e.kill) later(0.07, 'tagged', NONE);
   },
   damage(e) {
     if (!e.me) {
@@ -1481,14 +1510,14 @@ const ON = {
       pan: s && e.fromYaw != null ? Math.sin(angDiff(e.fromYaw, s.yaw) * DEG) * 0.7 : 0 });
   },
   kill(e) {
-    if (e.me) { S.ringUntil = 0; handsOff(); emit('hurt', { vol: 1.25, rate: 0.62, key: 'down' }); if (!emit('fall', { vol: 0.9, rate: 0.95, key: 'down2' })) emit('shield_break', { vol: 0.7, rate: 0.7, key: 'down2' }); return; }
-    if (e.mine) later(0.07, 'kill', NONE);
+    if (e.me) { S.ringUntil = 0; handsOff(); emit('out', NONE); return; }
+    if (e.mine) later(0.07, 'tagged', NONE);
     const p = G.players.get(e.to);
     if (p && p.boss) { emit('boom', { x: posX(p), z: posZ(p), vol: 1.15, rate: 0.72 }); later(0.35, 'level_up', { vol: 0.8, key: 'bossdown' }); return; }   // a boss goes down with a blast and a fanfare
     if (p && !emit('fall', { x: posX(p), z: posZ(p), rate: 0.94 + S.rnd() * 0.12, prio: 2 })) emit('shield_break', { x: posX(p), z: posZ(p), vol: 0.5, rate: 1.25, prio: 1 });   // gear and weapon hit the ground
   },
   streak(e) { later(0.22, 'kill', { rate: 1.12 + Math.min(e.n || 2, 10) * 0.04, key: 'streak' }); if (e.line) Sound.say(e.line); },
-  spawn(e) { if (G.phase !== 'play') return; if (e.me) emit('respawn', NONE); else emit('respawn', { x: e.x, z: e.z, vol: 0.6, prio: 1 }); },
+  spawn(e) { if (G.phase !== 'play') return; if (e.me) emit('back', NONE); else emit('respawn', { x: e.x, z: e.z, vol: 0.6, prio: 1 }); },
   reload(e) {
     const w = WEAPONS[e.w], dur = e.dur || (w ? w.reload : 2), kind = w ? HANDS[w.fam].load : 'cell';
     const left = e.mine && G.self && G.self.ammo ? G.self.ammo[e.w] || 0 : 0, plan = GUNS[e.w] ? reloadPlan(e.w, dur, left) : null, p = e.mine ? null : G.players.get(e.by);

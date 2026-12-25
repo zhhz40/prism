@@ -1,4 +1,4 @@
-// The room's light (SPEC 13.20) end to end, in headless Chromium: node test/e2e/light.cjs
+// The room's light (SPEC 13.20) end to end, in headless Chromium: node test/e2e/light.cjs [plain | camera]   (on a busy machine one part at a time)
 // Uses the Fx integration demo (real Engine, Actors, Viewmodel, Props, Fx). First without a camera: the mapping reaches
 // the lamps, the exposure and Fx, and the range stays neutral. Then with a camera clip: the light is read from the
 // picture, 8 x 8 px about once a second and nothing else, and follows a change over about a second.
@@ -10,7 +10,7 @@ const { startServer } = require('../../tools/serve.cjs');
 const { newPage, sleep } = require('../../tools/browser.cjs');
 const { clipFile, ARGS } = require('../../tools/artest.cjs');
 
-const results = [];
+const PART = process.argv[2] || '', results = [];
 const check = (name, ok, detail = '') => { results.push({ name, ok: !!ok, detail }); console.log(`${ok ? 'ok  ' : 'FAIL'}  ${name}${detail ? '  — ' + detail : ''}`); };
 const near = (a, b, tol = 0.004) => Math.abs(a - b) <= tol;
 
@@ -38,7 +38,7 @@ function wired() {     // raw: the test divides by the same values in a neutral 
   const srv = await startServer(0);
   let errs = [];
   // --- 1. no camera: the mapping reaches everything the Engine lights ------------------------------------------------
-  {
+  if (PART !== 'camera') {
     const browser = await chromium.launch({ args: ARGS });
     const { page, errors, logs } = await newPage(browser, { w: 844, h: 390, touch: true });
     try {
@@ -92,7 +92,7 @@ function wired() {     // raw: the test divides by the same values in a neutral 
     await browser.close();
   }
   // --- 2. a camera picture: read 8 x 8 px about once a second, followed over about a second -----------------------------
-  {
+  if (PART !== 'plain') {
     const browser = await chromium.launch({ args: [...ARGS, '--use-file-for-fake-video-capture=' + clipFile('room')] });
     const { page, errors, logs } = await newPage(browser, { w: 844, h: 390, touch: true });
     try {

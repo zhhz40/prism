@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { lensRange, makeLens, growth, thumb, THUMB } from '../../src/client/zoom.js';
-import { isApple, pickRear, rearUnsure, cameraSize, refusedText } from '../../src/client/camera.js';
+import { isApple, pickRear, rearUnsure, cameraSize, refusedText, lightLevel, evFor } from '../../src/client/camera.js';
 import { hintKind } from '../../src/client/app.js';
 import { deviceMatrix, cameraPose, topEdgeHeading, ease, trackFix, makeFlick, makeSteps } from '../../src/client/sensors.js';
 
@@ -273,6 +273,24 @@ test('cameraSize: by what the phone carries; heat and dim light take the picture
   assert.deepEqual(cameraSize('high', 0, false), { width: 1920, height: 1080, fps: 60 });
   assert.equal(cameraSize('high', 0, true).fps, 30); assert.equal(cameraSize('high', 1, false).fps, 30);
   assert.equal(cameraSize('mid', 2, false).width, 1280); assert.deepEqual(cameraSize('low', 0, false), { width: 1280, height: 720, fps: 30 });
+});
+test('at night an iPhone, which holds its rate, takes 24 longer pictures a second; other phones stretch them by themselves', () => {
+  assert.equal(cameraSize('high', 0, 2, true).fps, 24); assert.equal(cameraSize('mid', 0, 2, true).fps, 24);
+  assert.equal(cameraSize('high', 0, 2, false).fps, 30); assert.equal(cameraSize('high', 0, 1, true).fps, 30); assert.equal(cameraSize('high', 0, 0, true).fps, 60);
+  assert.equal(cameraSize('high', 0, 2, true).width, 1920, 'no smaller picture for it');
+});
+test('lightLevel: bright, dim, dark, and never back and forth', () => {
+  assert.equal(lightLevel(0, 120, 0), 0); assert.equal(lightLevel(0, 60, 0), 1); assert.equal(lightLevel(0, 20, 0), 2);
+  assert.equal(lightLevel(1, 80, 0), 1); assert.equal(lightLevel(1, 100, 0), 0); assert.equal(lightLevel(2, 45, 0), 2); assert.equal(lightLevel(2, 66, 0), 1); assert.equal(lightLevel(2, 130, 0), 0);
+  for (let place = 2; place < 200; place += 0.5) {                         // what the camera itself then adds (24 instead of 30, one step of exposure) must not send it back
+    let l = 0, ev = 0, seen = []; for (let i = 0; i < 12; i++) { const y = Math.min(250, place * (l > 1 ? 1.11 : l < 1 && place > 40 ? 0.8 : 1) * Math.pow(2, ev / 2.2)); l = lightLevel(l, y, ev); ev = l > 1 ? 1 : 0; seen.push(l); }
+    assert.ok(new Set(seen.slice(4)).size === 1, place + ': ' + seen);
+  }
+});
+test('evFor: one step more light in the dark, within what the phone allows', () => {
+  assert.equal(evFor(2, { min: -4, max: 4, step: 0.1666 }).toFixed(2), '1.00'); assert.equal(evFor(2, { min: -2, max: 0.5, step: 0.5 }), 0.5);
+  for (const c of [undefined, null, {}, { min: 0, max: 0, step: 0 }, { min: NaN, max: NaN }]) assert.equal(evFor(2, c), 0);
+  for (const l of [0, 1]) assert.equal(evFor(l, { min: -4, max: 4, step: 1 / 6 }), 0, 'a dim room: longer pictures would only smear whoever runs');
 });
 test('refusedText: says which one, and where to switch it on, on iPhone and on Android', () => {
   for (const what of ['camera', 'motion', 'location']) for (const apple of [true, false]) for (const app of [true, false]) {

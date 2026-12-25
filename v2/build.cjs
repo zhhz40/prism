@@ -2,7 +2,7 @@
 // require('./build.cjs').buildPage(entry, outFile) is also used by tools/shot.cjs for module demos.
 const esbuild = require('esbuild'), fs = require('fs'), crypto = require('crypto'), path = require('path'), zlib = require('zlib');
 const ROOT = __dirname;
-const CSS = ['tokens.css', 'base.css', 'screens.css', 'hud.css', 'pointers.css', 'shop.css', 'app.css'].filter((f) => fs.existsSync(path.join(ROOT, 'src/style', f)));
+const CSS = ['tokens.css', 'base.css', 'screens.css', 'hud.css', 'night.css', 'pointers.css', 'shop.css', 'app.css'].filter((f) => fs.existsSync(path.join(ROOT, 'src/style', f)));
 
 /** The type is part of the page: two small subsets of Archivo (OFL, vendor/fonts/prism-OFL.txt), cut by tools/fonts.py. */
 const FONTS = [['Prism UI', 'prism-ui.woff2', '400 800'], ['Prism Title', 'prism-title.woff2', '400 900']];

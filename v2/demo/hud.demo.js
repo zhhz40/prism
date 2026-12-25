@@ -9,6 +9,7 @@
 //           feel round: heal noheal · one oneteam outone outdock outjoin (one-life rounds) · boss bossaim pick perktake
 //           armoury round: longshot longshot2 skylark skylark2 cadence cadence2 meridian (scopes, 2 = second step) sight blade
 //           places auto100 burst · hitbody hithead hitkill · cross-<style> cross-black cross-open
+//           tagged outmark outmarkone (who is out)
 //           perks (Last Stand) · endwin endlose enddraw endteam endwave (the end moment) · stress3 stress4
 // By hand: open the page (?scene=team+lefty), drag to look, use the buttons; [ and ] change scene.
 // test/e2e/hud.cjs drives the same page through window.__demo.
@@ -21,6 +22,7 @@ import { CROSS_DEFAULT } from '../src/core/crosshair.js';
 import * as U from '../src/core/util.js';
 import * as Arena from '../src/core/arena.js';
 import { Hud } from '../src/hud/hud.js';
+import { Lock } from '../src/render/lock.js';
 
 const $ = (id) => document.getElementById(id);
 const query = new URLSearchParams(window.location.search);
@@ -107,7 +109,7 @@ function roster(mode, opts) {
 }
 function base(mode, opts) {
   const o = opts || {};
-  state.tickers.length = 0;
+  state.tickers.length = 0; ctx.R = null; Lock.id = Lock.out = Lock.maybe = null; Lock.k = 0;
   G.world = 'sim'; G.role = 'solo'; G.paused = false; G.noHeal = false; G.endAt = 0; G.result = null; state.jump = 0; state.ending = null;
   G.set = { mode, mins: 5, world: 'sim', botCount: 7, botLevel: 2, hit: 'both', lives: o.lives ? 1 : 0 };
   G.cfg = { ...DEFAULT_CFG };
@@ -144,6 +146,12 @@ function tapOn(act) {
   b.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 91, pointerType: 'touch' }));
   window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 91, pointerType: 'touch' }));
   state.synthetic = false;
+}
+/** Player `id` is out and the camera has them: the point over their head is at x, y on the stage. */
+function outInView(id, x, y) {
+  const p = G.players.get(id); p.alive = false; p.hp = 0; p.diedAt = G.now; G.self.target = null;
+  Lock.id = Lock.out = id; Lock.k = 1; Lock.x = x; Lock.y = y; Lock.z = -5; Lock.dist = 5;
+  ctx.R = { toScreen(px, py, pz, o) { o.x = px; o.y = py; o.behind = pz > 0; return o; } };
 }
 /** One-life rounds: these players are out (snap: alive false, lives 0). */
 function outNow(ids) { for (const id of ids) { const p = G.players.get(id); p.alive = false; p.lives = 0; p.hp = 0; } }
@@ -273,6 +281,11 @@ const SCENES = {
     phase('play'); kill('p4', 'p0', 'pulse'); kill('me', 'p3', 'pulse', true);
     G.self.energy = 5; G.self.target = { id: 'p4', dist: 12.6, zone: 'body' };
   },
+  /** I have just tagged somebody (SPEC 13.20): the name and OUT under the dot. */
+  tagged() { base('ffa'); phase('play'); G.self.target = null; kill('me', 'p1', 'pulse', true, { first: true }); say('first'); every(1.6, () => kill('me', 'p1', 'pulse', true)); },
+  /** A friend in the picture is out: OUT and the seconds over them, for everybody who sees them. */
+  outmark() { SCENES.ar(); outInView('p4', View.w * 0.42, View.h * 0.42); kill('p5', 'p4', 'pulse'); },
+  outmarkone() { SCENES.outmark(); G.set.lives = 1; },
   // ---- armoury round (SPEC 14)
   longshot() { aimWith('longshot', 1); }, longshot2() { aimWith('longshot', 2); }, skylark() { aimWith('skylark', 1); }, skylark2() { aimWith('skylark', 2); },
   cadence() { aimWith('cadence', 1); }, cadence2() { aimWith('cadence', 2); }, meridian() { aimWith('meridian', 1); },
@@ -608,7 +621,7 @@ function frame(t) {
   Hud.update(dt, G.now);
   requestAnimationFrame(frame);
 }
-window.__demo = { G, bus, Hud, View, C, ctx, state, step, audit, taps, rectOf, shown, tapOn, useGadget, kill, say, setPhase, useInput };
+window.__demo = { G, bus, Hud, Lock, View, C, ctx, state, step, audit, taps, rectOf, shown, tapOn, useGadget, kill, say, setPhase, useInput };
 window.__step = (name) => step(name);
 window.__info = () => { const a = audit(); return { size: a.w + 'x' + a.h, rot: a.rot, cls: a.cls, mode: a.mode, overlaps: a.overlaps, small: a.small, unsafe: a.unsafe, outside: a.outside, centre: a.centre, board: a.board, blocks: a.blocks.length }; };
 step(query.get('scene') || 'play');

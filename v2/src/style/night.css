@@ -1,0 +1,26 @@
+/* The play screen in the dark (SPEC 13.13). body.night is set by the Engine while the camera picture is lifted a lot (a street, a garden; not a room by lamplight). The strokes, the meters
+   and the letters step back from white to a warm grey: at arm's length they read as before (12:1 on black), and the brightest
+   thing on the screen is the place itself. What covers the view (a flash grenade) covers as much, without the white. */
+body.night #hud { --ln: rgba(236, 236, 226, .74); --night-ink: #dddcd2; color: var(--night-ink); }
+body.night :is(.h-btn, .h-sbtn, .h-slot, .h-prompt, .h-kl .is-me, .h-target .h-m, .h-alert .h-m) { color: var(--night-ink); }
+body.night .h-prompt[data-k="reload"] { color: var(--bad); }
+body.night :is(.h-prompt[data-k="energy"], .h-gad[data-s="on"]) { color: var(--hot); }
+body.night .h-reload.is-need { color: var(--bad); }
+body.night .h-gad[data-s="no"] { color: rgba(236, 236, 226, .45); }
+body.night .h-vitals:not([data-lv="1"], [data-lv="2"], [data-lv="3"]) { --hc: var(--night-ink); }      /* only while healthy: amber, orange and red stay what they are */
+body.night .h-cost { background: #c9c8be; }
+body.night .h-blind:not(.is-calm) { background: #a3a49c; }
+body.night .h-ammo:not(.is-low) .h-tks i.is-on { background: #cfcfc6; }
+/* Who is hit, who is out, who is back (SPEC 13.20): the same shapes and words as by day, in the calm white. The lights that cover the picture for a moment, when I go out and when I
+   am back, are grey: the player looks at a dark street and has to see it a second later. Reload, the price of a tag and the red edge keep their colours. */
+body.night :is(.h-confirm, .h-back, .h-om, .h-respawn), body.night #hud .h-respawn .h-who .h-lab { color: var(--night-ink); }
+body.night :is(.h-confirm i, .h-om-b b) { background: var(--night-ink); color: #0b0d0f; }
+body.night .h-om-b i { color: var(--night-ink); }
+body.night .h-om svg { fill: var(--night-ink); }
+body.night .h-om.is-back .h-om-b b { background: #0b0d0f; color: var(--night-ink); box-shadow: inset 0 0 0 2px var(--night-ink); }
+body.night .h-respawn .h-bar i { background: var(--night-ink); }
+body.night .h-wink { background: #8a8b84; }
+body.night .h-in-l { background: radial-gradient(ellipse 72% 82% at 50% 50%, rgba(222, 220, 210, 0) 52%, rgba(222, 220, 210, .5) 104%); }
+body.night .h-off { border-image-source: repeating-linear-gradient(-45deg, #b9b8ae 0 calc(9 * var(--f)), #101214 calc(9 * var(--f)) calc(18 * var(--f))); }
+/* Out at night: grey as by day, but the veil that is right for a sunny street would make a lifted one black, and the player still walks in it. */
+body.night #hud.dead .h-dim { background: radial-gradient(ellipse 74% 84% at 50% 50%, rgba(5, 6, 8, .1) 30%, rgba(5, 6, 8, .72) 100%); }

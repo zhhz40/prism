@@ -25,10 +25,26 @@ export function pickRear(list, cur, canZoom) {
 }
 
 /** The picture to ask for: { width, height, fps }. chip: what the phone can carry ('high' | 'mid' | 'low'); heat 0..2;
- *  dim: too little light for 60 pictures a second (each would be half as bright). */
-export function cameraSize(chip, heat, dim) {
+ *  light: see lightLevel (1: too little for 60 pictures a second, each would be half as bright). In the dark an iPhone is
+ *  asked for 24: Safari holds exactly the rate it is given, so each picture may take a quarter longer (a third of a step
+ *  more light; a friend who runs past at 5 m smears over 14 instead of 11 pixels). Chrome on Android asks the camera for
+ *  "up to 30" as it is and the exposure stretches by itself: fewer would only be less smooth. */
+export function cameraSize(chip, heat, light, apple) {
   const big = chip !== 'low' && !(heat > 1);
-  return { width: big ? 1920 : 1280, height: big ? 1080 : 720, fps: chip === 'high' && !heat && !dim ? 60 : 30 };
+  return { width: big ? 1920 : 1280, height: big ? 1080 : 720, fps: light > 1 && apple ? 24 : chip === 'high' && !heat && !light ? 60 : 30 };
+}
+const DIM = 70, BRIGHT = 95, DARK = 34, DUSK = 58;       // mean brightness of the camera's picture, 0..255
+/** How much light there is: 0 bright, 1 dim, 2 dark. was: the last answer, luma: how bright the picture is, ev: the
+ *  exposure compensation it was taken with, which is taken out again, or the camera would argue with itself. */
+export function lightLevel(was, luma, ev) {
+  const y = luma / Math.pow(2, (ev || 0) / 2.2);
+  if (y < DARK || (was > 1 && y < DUSK)) return 2;
+  return y < DIM || (was > 0 && y < BRIGHT) ? 1 : 0;
+}
+/** Exposure compensation in the dark, in steps of light (EV): one, or what the phone allows; 0 where it has none. */
+export function evFor(light, cap) {
+  if (!(light > 1) || !cap || !(cap.max > 0)) return 0;
+  const step = cap.step > 0 ? cap.step : 1 / 3; return Math.min(cap.max, Math.round(1 / step) * step || step);
 }
 
 /** What was refused and how to switch it on again, on this phone. app: opened from the home screen. */

@@ -36,6 +36,9 @@ const FULL = 0.5;            // ... which is where they are this share of the ti
 /** How far beside a person the crosshair may be, as a share of the width of the glass: the same angle in the hand at every
  *  distance (12 px on a phone 844 px wide, about a degree), and less out there the more a scope magnifies. */
 export const SLACK = 12 / 844;
+/** G.pose.box is the last look's; its body moves with the phone. Has the crosshair (in the middle of a stage `w` wide) left that body by more than half of it? Then who is under it now
+ *  is for the next look to say. */
+export function passed(box, w) { const b = box && box.body; return !!b && Math.abs(b.x + b.w / 2 - w / 2) > b.w + 2 * SLACK * w; }
 
 /** How far away (m) a cut with a side of `px` camera pixels still shows a person large enough. f: focal length, camera px. */
 export const reachOf = (px, f) => (TALL * f) / (SMALL * px);
@@ -127,6 +130,9 @@ const SIZE_K = 0.25;         // the distance a size in the picture tells, is wro
 const NORTH_K = 0.36;        // a phone's compass is wrong by about this much (radians: 20 degrees; it can be 40)
 const SOMEWHERE = Math.log(Math.PI * 40 * 40);     // somebody without a position: anywhere within 40 m
 const FACING = 0.3;          // whoever points their phone at me is a little more likely to be the one I see than who looks away
+/** Metres: no phone is believed to be more exact than this (matchOf's floor), by the size of the place. Many a phone says "5 m" and is 15 m wrong. In a room
+ *  whoever the camera shows is most likely one of us, so GPS says next to nothing there about who it is; behind a house it says a little less than it claims. */
+export const FLOOR = { room: 25, yard: 8 };
 /** From this misfit on (see matchOf) nobody's phone puts them where the camera shows somebody: that is no player. */
 export const MISFIT = 3;
 const SAME = 1, OTHER = -2, BACK = 0.5, LATELY = 4;      // logarithms, and seconds: tried on whole matches of 3 to 6 friends played in numbers
