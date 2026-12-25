@@ -426,7 +426,8 @@ const fit = (w, h) => `scale=${w}:${h}:force_original_aspect_ratio=increase,crop
 const CLIPS = {
   person: { url: 'https://storage.googleapis.com/mediapipe-assets/pose.jpg', vf: fit(640, 360), t: '2', r: '10' },
   nobody: { url: 'https://storage.googleapis.com/mediapipe-tasks/object_detector/cat_and_dog.jpg', vf: fit(640, 360), t: '2', r: '10' },
-  dark: { from: 'nobody', vf: fit(640, 360) + ',eq=contrast=0.12:brightness=-0.46', t: '2', r: '10' },      // a room with the lights off (SPEC 13.13)
+  dim: { from: 'nobody', vf: fit(640, 360) + ",format=yuv420p,lutyuv=y='16+(val-16)*0.12':u='128+(val-128)*0.3':v='128+(val-128)*0.3'", t: '2', r: '10' },      // a room with the lights off: mean brightness 16 of 255 (SPEC 13.13)
+  dark: { from: 'nobody', vf: fit(640, 360) + ',eq=contrast=0.12:brightness=-0.46', t: '2', r: '10' },      // as good as black: mean 0.4
   far: { from: 'person', vf: 'scale=-2:70,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=0x8a8f88', t: '1', r: '5' },   // the same person sixty metres away (SPEC 11.2.1)
   room: { url: 'https://commons.wikimedia.org/wiki/Special:FilePath/Living_room.jpg?width=1280', vf: fit(1280, 720), t: '1', r: '5' },
   street: { url: 'https://commons.wikimedia.org/wiki/Special:FilePath/Abbey_Road_Zebra_crossing_2004-01.jpg?width=1280', vf: fit(1280, 720), t: '1', r: '5' },
@@ -472,12 +473,14 @@ async function visionDuel(s, base, clip, hit, metres = 12) {
     await look(a.page, 0, 0); await look(page, 180, 0);
     // The detector downloads ~8 MB on first use and then looks at the camera a few times a second.
     const want = clip === 'person' || clip === 'far';
-    const ready = await until(a.page, () => window.__pt.G.pose.seen === true || window.__pt.G.pose.seen === false, null, 90000);
+    const ready = await until(a.page, () => window.__pt.G.pose.seen === true || window.__pt.G.pose.seen === false || window.__pt.G.pose.blind, null, 90000);
     let A = await st(a.page);
     s.check(tag + ': the person detector is running on the host phone', ready, [A.pose, await a.page.evaluate(() => window.__pt.G.pose.vision)]);
-    const settled = await until(a.page, (w) => window.__pt.G.pose.seen === w, want, 20000);
+    // as good as black: nobody is ever "seen" in it, and after twenty seconds that says nothing any more: compass and GPS decide (SPEC 13.13)
+    const black = clip === 'dark', ghosts = black && await until(a.page, () => window.__pt.G.pose.seen === true, null, 6000);
+    const settled = black ? !ghosts && await until(a.page, () => window.__pt.G.pose.blind === true && window.__pt.G.pose.seen === null, null, 40000) : await until(a.page, (w) => window.__pt.G.pose.seen === w, want, 20000);
     A = await st(a.page);
-    s.check(tag + (want ? ': the camera sees a person in the sights' : ': the camera sees nobody in the sights'), settled, A.pose.seen);
+    s.check(tag + (want ? ': the camera sees a person in the sights' : black ? ': the camera sees nobody in the black, and after a while knows that it cannot tell' : ': the camera sees nobody in the sights'), settled, A.pose.seen);
     if (want) {                                            // SPEC 13.10: the friend's plate hangs over the person in the picture
       const held = await until(a.page, () => { const L = window.__pt.mods.Lock; return !!L.id && L.k > 0.9; }, null, 8000);
       const lock = await a.page.evaluate(() => {
@@ -491,8 +494,17 @@ async function visionDuel(s, base, clip, hit, metres = 12) {
     }
     await s.shot(a.page, clip + '-' + hit);
     // the light is read from the looks at the whole view, once a second; it takes two dark ones to call a place dark
-    await until(a.page, (d) => { const v = window.__pt.mods.Sensors.vision; return d ? v.dark === true : v.luma !== null; }, clip === 'dark', 20000);
+    await until(a.page, (d) => { const v = window.__pt.mods.Sensors.vision; return d ? v.dark === true : v.luma !== null; }, clip === 'dark' || clip === 'dim', 20000);
     const lit = await a.page.evaluate(() => ({ dark: window.__pt.G.pose.dark, luma: Math.round(window.__pt.mods.Sensors.vision.luma) }));
+    if (black) {                                             // the friend's phone sees daylight: then this black is a hand over one lens, and a wall stays a wall (SPEC 13.13)
+      const theirs = () => a.page.evaluate(() => [...window.__pt.G.players.values()].find((p) => p.name === 'BRAVO').dark), was = await theirs();
+      await page.evaluate(() => { window.__night = false; Object.defineProperty(window.__pt.G.pose, 'dark', { get: () => window.__night, set() {}, configurable: true }); });      // both pages look at the same black picture
+      await until(a.page, () => ![...window.__pt.G.players.values()].some((p) => p.name === 'BRAVO' && p.dark), null, 5000);
+      for (let i = 0; i < 6; i++) { await a.page.evaluate(() => window.__pt.mods.Client.fire()); await sleep(170); }
+      await sleep(1000); s.check(tag + ': black here and light at the friend\'s: the trigger does nothing', (await st(page)).mine.hurt === 0 && (await st(a.page)).mine.hits === 0, [(await st(page)).mine, (await st(a.page)).mine, was, await theirs()]);
+      await page.evaluate(() => { window.__night = true; });
+      s.check(tag + ': the friend\'s phone says that it is dark there too', await until(a.page, () => [...window.__pt.G.players.values()].some((p) => p.name === 'BRAVO' && p.dark), null, 5000), null);
+    }
     const said = new Set();                                  // what the prompt line said while the trigger was pulled
     for (let i = 0; i < 24 && (await st(page)).mine.deaths === 0; i++) {
       const line = await a.page.evaluate(() => {
@@ -503,7 +515,8 @@ async function visionDuel(s, base, clip, hit, metres = 12) {
       await sleep(170);
     }
     const hint = [...said].some((t) => /no player in your sights/i.test(t)), dim = [...said].some((t) => /too dark to see players/i.test(t));
-    if (clip === 'dark') {                                  // SPEC 13.13: a dark room is named as the reason
+    if (black) s.check(tag + ': the phone knows the picture is too dark, and nobody says "no player in your sights"', lit.dark === true && lit.luma < 6 && !hint, [lit, [...said]]);
+    else if (clip === 'dim') {                              // SPEC 13.13: a dark room is named as the reason
       s.check(tag + ': the phone knows the picture is too dark', lit.dark === true && lit.luma < 38, lit);
       s.check(tag + ': pulling in the dark says it is too dark, not that nobody is there', dim && !hint, [...said]);
     } else {
@@ -513,7 +526,7 @@ async function visionDuel(s, base, clip, hit, metres = 12) {
     }
     await sleep(250); await s.shot(a.page, clip + '-' + hit + '-fired'); await sleep(250);
     A = await st(a.page); const B = await st(page);
-    const counts = want || hit === 'gps';
+    const counts = want || hit === 'gps' || black;
     if (counts) s.check(tag + ': pulling the trigger on the friend tags them', B.mine.hurt > 0 && A.mine.hits > 0, [A.mine, B.mine]);
     else s.check(tag + ': the friend is behind something real, so the trigger does nothing', B.mine.hurt === 0 && B.self.hp === 100 && A.mine.hits === 0, [A.mine, B.mine, B.self.hp]);
     s.check(tag + ': no errors', !A.errors.length && !a.errors.length && !B.errors.length && !berr.length, [A.errors, a.errors, B.errors, berr]);
@@ -521,8 +534,8 @@ async function visionDuel(s, base, clip, hit, metres = 12) {
 }
 SC.vision = async (browser, base) => {
   const s = scenario('vision');
-  const only = process.env.PT_VISION || '';                // e.g. PT_VISION=dark/both runs that one case
-  for (const [clip, hit, metres] of [['person', 'both'], ['nobody', 'both'], ['person', 'cam'], ['nobody', 'gps'], ['dark', 'both'], ['far', 'both', 60]]) {
+  const only = process.env.PT_VISION || '';                // e.g. PT_VISION=dim/both runs that one case
+  for (const [clip, hit, metres] of [['person', 'both'], ['nobody', 'both'], ['person', 'cam'], ['nobody', 'gps'], ['dim', 'both'], ['dark', 'both'], ['far', 'both', 60]]) {
     if (only && only !== clip + '/' + hit) continue;
     try { await visionDuel(s, base, clip, hit, metres); } catch (e) { s.check(clip + '/' + hit + ': ran to the end', false, String(e && e.message || e).split('\n')[0]); }
   }

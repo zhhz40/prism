@@ -9,10 +9,11 @@ import { Vision } from '../../src/client/vision.js';
 import { rayIn } from '../../src/client/sights.js';
 
 const W = 844, H = 390, VW = 1920, VH = 1080, TAN = Math.tan(33 * DEG), COVER = Math.max(W / VW, H / VH), GLASS = W / 2 / TAN;
-const world = { t: 100, people: [], draws: [], looks: 0, ms: 40, aim: null, asked: [], wall: false, blind: () => false };
+const world = { t: 100, people: [], draws: [], laid: [], looks: 0, ms: 40, aim: null, asked: [], wall: false, blind: () => false };
 let line = null, small = null;                                                 // the page's end of the worker
 globalThis.window = { innerWidth: W, innerHeight: H };
-globalThis.document = { hidden: false, createElement: () => ({ width: 0, height: 0, getContext: () => ({ setTransform() {}, drawImage(...a) { if (a.length > 5) { world.draws.push({ side: a[3], pose: { ...world.aim } }); } else small = a[0]; }, getImageData: () => { const data = new Uint8ClampedArray(256).fill(world.luma); if (small === video && world.sides !== null) for (let i = 0; i < 64; i++) { const k = View.rot ? i >> 3 : i % 8; if (k < 2 || k > 5) data.fill(world.sides, i * 4, i * 4 + 4); } return { data }; } }) }) };
+globalThis.document = { hidden: false, createElement: () => ({ width: 0, height: 0, getContext: () => ({ setTransform() {}, globalAlpha: 1, fillRect() { world.laid = []; },
+  drawImage(...a) { if (a.length > 5) { world.draws.push({ side: a[3], pose: { ...world.aim }, people: world.people.map((p) => ({ ...p })) }); } else if (a.length === 3) world.laid.push({ pic: a[0], x: a[1], y: a[2], a: this.globalAlpha }); else small = a[0]; }, getImageData: () => { const data = new Uint8ClampedArray(256).fill(world.luma); if (world.lamp) data.fill(250, 0, world.lamp * 4); if (small === video && world.sides !== null) for (let i = 0; i < 64; i++) { const k = View.rot ? i >> 3 : i % 8; if (k < 2 || k > 5) data.fill(world.sides, i * 4, i * 4 + 4); } return { data }; } }) }) };
 globalThis.OffscreenCanvas = class { getContext() { return {}; } };
 globalThis.createImageBitmap = async () => ({ close() {} });
 globalThis.Worker = class { constructor() { line = this; } postMessage(m) { if (m.lib) queueMicrotask(() => this.onmessage({ data: { up: 'GPU' } })); else { world.looks++; world.asked.push({ id: m.id, at: world.t, ...world.draws[world.draws.length - 1] }); } } terminate() {} };
@@ -25,7 +26,7 @@ const video = { readyState: 4, videoWidth: VW, videoHeight: VH };
  *  tight: how sure it is of them there (0: it shows nobody, as in one photo of four at 3 to 5 m). */
 function see(look) {
   const q = [0, 0, 0], half = look.side * COVER / 2 / GLASS * (look.pose.tan / TAN), out = [];
-  if (!world.wall) for (const p of world.people) {
+  if (!world.wall) for (const p of world.film ? look.people : world.people) {        // film: where they stood when the picture was taken
     const dy = p.y || 0, d = [Math.sin(p.yaw * DEG), dy / p.d, -Math.cos(p.yaw * DEG)]; rayIn(look.pose, d, q); if (!(q[2] > 0)) continue;
     const hh = (p.shown || 1.7) / 2 / p.d, hw = (p.across || 0.5) / 2 / p.d, size = hh / half; if (size < 0.12 || size > (look.side > 600 ? 7 : 40) || world.blind(look, p)) continue;
     const x0 = Math.max(-half, q[0] - hw), x1 = Math.min(half, q[0] + hw), y0 = Math.max(-half, q[1] - hh), y1 = Math.min(half, q[1] + hh);
@@ -51,7 +52,7 @@ async function play(s, zoom = 1, on = null) {
   return false;
 }
 async function fresh(o = {}) {
-  Vision.stop(); Vision.calm = 0; document.hidden = false; Object.assign(world, { people: [], luma: 120, sides: null, draws: [], looks: 0, ms: 40, asked: [], wall: false, hedge: false, blind: () => false, aim: { yaw: 0, pitch: 0, roll: 0, tan: TAN, near: 0, far: 0 } }, o);
+  Vision.stop(); Vision.calm = 0; document.hidden = false; Object.assign(world, { people: [], film: false, luma: 120, lamp: 0, sides: null, draws: [], looks: 0, ms: 40, asked: [], wall: false, hedge: false, blind: () => false, aim: { yaw: 0, pitch: 0, roll: 0, tan: TAN, near: 0, far: 0 } }, o);
   View.w = W; View.h = H; View.rot = 0; await Vision.start(video);
 }
 const until = async (want, s, zoom = 1) => { const t = world.t; await play(s, zoom, (after) => after && Vision.seen === want); return Vision.seen === want ? world.t - t : Infinity; };
@@ -92,12 +93,52 @@ test('something faint that is elsewhere, or of another size, each time is nobody
   await play(6, 1, (after) => { if (after && Vision.seen === true) ever = true; }); assert.ok(!ever);
 });
 
-test('in the dark the same faint something in every look is noise: only a sure find counts there', async () => {
-  for (const [d, score] of [[100, 0.2], [2, 0.29]]) {
-    await fresh({ people: [{ yaw: 0, d, score }], luma: 12 }); world.aim.near = Math.max(0, d - 15); world.aim.far = d + 15; assert.equal(await until(true, 4), Infinity, d + ' m, dark');
-    await fresh({ people: [{ yaw: 0, d, score }], luma: 60 }); world.aim.near = Math.max(0, d - 15); world.aim.far = d + 15; assert.ok(await until(true, 4) < 1, d + ' m, lit');
+test('in the dark the pictures of a quarter of a second are laid over each other, each where the phone pointed: what is there stays', async () => {
+  for (const [luma, least, turn] of [[30, 4, 0], [14, 8, 0], [14, 8, 4.5]]) {
+    await fresh({ people: [{ yaw: 0, d: 3 }], luma }); await until(true, 3); await play(1);
+    await play(0.6, 1, (after) => { if (!after) world.aim.yaw += turn / 60; });
+    const pics = new Map(); for (const l of world.laid) { const p = pics.get(l.pic) || { a: 0, x: l.x }; p.a += l.a; pics.set(l.pic, p); }
+    assert.ok(pics.size >= least && pics.size <= 8, `${luma}: ${pics.size} pictures`);
+    const sum = [...pics.values()].reduce((q, p) => q + p.a, 0); assert.ok(sum * luma > 75 && sum * luma < 100, 'as bright as an evening: ' + sum * luma);
+    // the phone turned to the right: what an older picture shows belongs further left, a degree is 1 / 57.3 / (2 * 0.3) of the cut; the camera brings a picture every other frame
+    const x = [...pics.values()].map((p) => p.x).sort((q, r) => q - r), step = x[1] - x[0], one = turn / 30 * DEG / (2 * TAN * H / W) * 320 * (step > 3 ? 5 : 1);      // five times that in the tight cut
+    if (turn) assert.ok(Math.abs(x[x.length - 1]) < 0.01 && x[0] < -(least - 1.5) * one && Math.abs(step - one) < 0.2 * one, x.map((v) => v.toFixed(1)).join(' ')); else assert.ok(x.every((v) => Math.abs(v) < 0.01));
   }
-  await fresh({ people: [{ yaw: 0, d: 3, score: 0.6 }], luma: 12 }); assert.ok(await until(true, 4) < 1, 'somebody it is sure of is somebody in the dark too');
+  await fresh({ people: [{ yaw: 0, d: 3 }], luma: 90 }); world.laid = []; await until(true, 3); await play(1); assert.equal(world.laid.length, 0, 'by day a picture is a picture');
+});
+
+test("a friend's lamp shines into the lens: how dark the rest is decides, not the lamp", async () => {
+  const bright = (o) => world.laid.reduce((q, l) => q + l.a, 0) * o;
+  await fresh({ people: [{ yaw: 0, d: 3 }], luma: 12, lamp: 9 }); await until(true, 3); await play(1);
+  assert.ok(Vision.luma > 40, 'the mean says it is half as bright as a room: ' + Vision.luma); assert.equal(new Set(world.laid.map((l) => l.pic)).size, 8, 'eight pictures'); assert.ok(bright(12) > 75 && bright(12) < 122, 'the body beside the lamp is lifted: ' + bright(12));
+  await fresh({ people: [{ yaw: 0, d: 3 }], luma: 45, lamp: 25 }); world.laid = []; await until(true, 3); await play(1); assert.equal(world.laid.length, 0, 'a coat before a bright sky is no night');
+});
+test('black for a long while: nothing can be seen, so "nobody" means nothing; a hand over the lens is no night', async () => {
+  await fresh({ luma: 4 }); assert.ok(await until(false, 6) < 6, 'it has only just got black: that may be a hand over the lens'); assert.equal(Vision.blind, false);
+  await play(22); assert.equal(Vision.blind, true); assert.equal(Vision.seen, null, 'neither somebody nor nobody');
+  world.people = [{ yaw: 0, d: 3, score: 0.6 }]; assert.ok(await until(true, 4) < 4, 'whoever is seen all the same is seen'); world.people = []; await play(4); assert.equal(Vision.seen, null);
+  world.luma = 60; await play(3); assert.equal(Vision.blind, false); assert.equal(Vision.seen, false, 'a lamp goes on: it can see again'); world.luma = 4; await play(10); assert.equal(Vision.blind, false, 'covered with a hand for ten seconds'); assert.equal(Vision.seen, false);
+  await fresh({ luma: 14 }); await play(26); assert.equal(Vision.blind, false, 'a dark street: there it sees'); assert.equal(Vision.seen, false);
+  Vision.stop(); assert.equal(Vision.blind, false);
+});
+test('a hand over the lens takes as long to open a wall in a dark street as in the sun', async () => {
+  for (const luma of [120, 45, 30, 14, 8]) {
+    await fresh({ luma }); await play(40); assert.equal(Vision.seen, false, luma + ': nobody is there'); assert.equal(Vision.blind, false); world.luma = 3; const t = world.t;
+    await play(18, 1, (after) => { if (after) assert.ok(Vision.seen === false && !Vision.blind, `${luma}: ${(world.t - t).toFixed(1)} s after the hand`); }); await play(6); assert.equal(Vision.blind, true, luma + ': black for 24 s');
+    world.luma = luma; await play(2.5); assert.equal(Vision.blind, false, 'the hand is gone');
+  }
+});
+test('next to black a find has to be surer still, and of a picture with nothing left in it no brighter one is made: what is in that are its own steps', async () => {
+  const near = async (score, luma) => { await fresh({ people: [{ yaw: 0, d: 2, score }], luma }); return until(true, 4); };
+  assert.ok(await near(0.34, 12) < 1); assert.equal(await near(0.3, 4), Infinity, 'a chair in the black'); assert.ok(await near(0.45, 4) < 2, 'somebody in the black');
+  assert.equal(await near(0.35, 1), Infinity, 'a shape in a picture with next to nothing in it'); assert.ok(await near(0.45, 1) < 2, 'a face in the light of its phone');
+  await fresh({ luma: 1 }); world.laid = []; await play(4); assert.equal(world.laid.length, 0, 'nothing is laid over nothing'); assert.equal(Vision.seen, false); assert.ok(world.looks > 4, 'it goes on looking');
+});
+test('in the dark a find that would do by day has to be a little surer, and a faint one in every look stays noise', async () => {
+  const near = async (d, score, luma) => { await fresh({ people: [{ yaw: 0, d, score }], luma }); world.aim.near = Math.max(0, d - 15); world.aim.far = d + 15; return until(true, 4); };
+  assert.ok(await near(2, 0.34, 12) < 1, 'found at once'); assert.ok(await near(2, 0.24, 12) < 1.6, 'found by the second look that shows the same');
+  assert.equal(await near(2, 0.2, 12), Infinity, 'noise'); assert.ok(await near(2, 0.16, 60) < 1, 'somebody by lamplight');
+  assert.equal(await near(100, 0.1, 12), Infinity, 'far away, dark'); assert.ok(await near(100, 0.1, 60) < 1.2, 'far away, lit');
 });
 
 test('a strong scope pointed at somebody right in front of me: a picture full of cloth is not "nobody"', async () => {
@@ -344,5 +385,77 @@ test('a hedge that fills the tight cut is nobody, and does not hide the friend i
   for (const far of [0, 110]) {
     await fresh({ hedge: true }); world.aim.near = far ? 80 : 0; world.aim.far = far; let ever = false; await play(4, 1, (after) => { if (after && Vision.seen) ever = true; });
     assert.ok(!ever && Vision.seen === false, 'nobody there'); world.people = [{ yaw: 0, d: 95 }]; assert.ok(await until(true, 3) < 1);
+  }
+});
+
+test('the whole body: hair to shoes, also where the picture cuts it off, and it goes with them between two looks', async () => {
+  // somebody a metre in front of me: the picture shows a piece of them. The phone is held at the height of the eyes, so their middle is 60 cm lower
+  const px = (m, d) => m / d * GLASS;
+  for (const [d, pitch] of [[0.8, -25], [1, 0], [1, -30], [2, -10], [6, 0]]) {
+    await fresh({ people: [{ yaw: 0, d, y: -0.6 }] }); world.aim.pitch = pitch; assert.ok(await until(true, 2) < 1, d + ' m'); await play(1);
+    const b = Vision.box.body, q = [0, 0, 0]; rayIn(world.aim, [0, 0.25 / d, -1], q); const top = H / 2 - q[1] * GLASS; rayIn(world.aim, [0, -1.45 / d, -1], q); const foot = q[2] > 0.1 ? H / 2 - q[1] * GLASS : 9999;
+    assert.ok(b.y < top + px(0.2, d) && b.y > top - px(0.6, d), `${d} m, ${pitch}: hair at ${top.toFixed(0)}, said ${b.y.toFixed(0)}`);
+    assert.ok(b.y + b.h > Math.min(H, foot) - px(0.2, d), `shoes at ${foot.toFixed(0)}, said ${(b.y + b.h).toFixed(0)}`); assert.ok(b.x < W / 2 && b.x + b.w > W / 2);
+    assert.ok(Vision.box.away > d * 0.6 && Vision.box.away < d * 1.7, `${d} m away: ${Vision.box.away.toFixed(2)}`);
+  }
+  // one object, and smooth: a friend who walks past at 3 m/s and 5 m, looks of a slow phone, which come twice a second
+  await fresh({ people: [{ yaw: -20, d: 5 }], ms: 250, film: true }); world.aim.yaw = -20; await until(true, 3); let worst = 0, jump = 0, was = null; const body = Vision.box.body, t0 = world.t;
+  await play(3.6, 1, (after) => {
+    const p = world.people[0]; if (!after) { p.yaw += 3 / 5 / DEG / 60; world.aim.yaw = p.yaw; return; }
+    if (!Vision.box) return; assert.equal(Vision.box.body, body, 'the same object'); const x = body.x + body.w / 2; if (world.t - t0 > 1.9) worst = Math.max(worst, Math.abs(x - W / 2) / GLASS * 5); if (was !== null) jump = Math.max(jump, Math.abs(x - was) / GLASS * 5); was = x;
+  });
+  assert.ok(worst < 0.45, 'never more than an arm beside them: ' + worst.toFixed(2) + ' m'); assert.ok(jump < 0.5, 'no jump, although they were two metres further than thought: ' + jump.toFixed(2) + ' m in a frame');
+});
+
+test('the same person keeps their number, another one gets a new one', async () => {
+  await fresh({ people: [{ yaw: 0, d: 4 }] }); await until(true, 2); const id = Vision.box.id; assert.ok(id > 0);
+  await play(2, 1, (after) => { if (after && Vision.box) assert.equal(Vision.box.id, id); else if (!after) { world.people[0].yaw += 0.2; world.aim.yaw = world.people[0].yaw; } });
+  world.people = [{ yaw: world.aim.yaw + 60, d: 4 }]; await play(1); world.aim.yaw += 60; await until(true, 2); assert.notEqual(Vision.box.id, id);
+});
+
+test('a swing from one friend to the one beside them is another person; somebody who runs, and the phone after them, stays the same one', async () => {
+  for (const ms of [40, 120, 250]) for (const [d, gap] of [[3, 1], [3, 1.5], [6, 1.5], [6, 2.5]]) {
+    const by = Math.atan(gap / d) / DEG; let kept = 0;
+    for (let k = 0; k < 6; k++) {
+      await fresh({ people: [{ yaw: 0, d }, { yaw: by, d: Math.hypot(d, gap) }], ms, film: true }); const t0 = world.t, at = 2 + k * 0.05; let a = 0, b = 0;
+      await play(at + 1.5, 1, (after) => { const t = world.t - t0; world.aim.yaw = t < at ? 0 : by * Math.min(1, (t - at) / 0.25); if (after && Vision.seen === true && Vision.box) { if (t < at) a = Vision.box.id; else if (t > at + 0.9) b = Vision.box.id; } });
+      assert.ok(a && b, 'both were found'); if (a === b) kept++;
+    }
+    assert.ok(kept <= 1, `${ms} ms a look, ${d} m away, ${gap} m apart: "the same person" ${kept} times of 6`);
+  }
+  for (const ms of [40, 120]) for (const v of [2, 4]) {
+    await fresh({ people: [{ yaw: 0, d: 5 }], ms, film: true }); const ids = new Set(); const t0 = world.t;
+    await play(3, 1, (after) => { const t = world.t - t0; if (after) { if (Vision.seen === true && Vision.box) ids.add(Vision.box.id); return; } const x = v * Math.max(0, t - 1), lag = v * Math.max(0, t - 1.12); world.people[0].yaw = Math.atan(x / 5) / DEG; world.people[0].d = Math.hypot(5, x); world.aim.yaw = Math.atan(lag / 5) / DEG; });
+    assert.equal(ids.size, 1, `${ms} ms a look, ${v} m a second: one person, ${ids.size} numbers`);
+  }
+});
+
+test('what a look showed is told with its own time and place, also somebody beside the crosshair', async () => {
+  await fresh({ people: [{ yaw: 6, d: 4, y: -0.6 }], ms: 200 }); await play(1.5); const f = Vision.found; assert.ok(f && Vision.seen !== true);
+  assert.ok(Math.abs(f.yaw - 6) < 1 && f.hw > 2 && f.hw < 6, `${f.yaw.toFixed(1)} +- ${f.hw.toFixed(1)}`); assert.ok(f.pitch < -4 && f.pitch > -13 && f.hh > 8 && f.hh < 16, `${f.pitch.toFixed(1)} +- ${f.hh.toFixed(1)}`);
+  assert.ok(world.t - f.at >= 0.2 && world.t - f.at < 1, 'when the picture was taken'); assert.ok(f.away > 3 && f.away < 5.5);
+  Vision.stop(); assert.equal(Vision.found, null);
+});
+
+test('a trigger pulled at nobody makes a slow phone look at once, but not again and again', async () => {
+  await fresh({ people: [], ms: 250 }); await until(false, 3); await play(0.4); const gaps = [];
+  for (let k = 0; k < 8; k++) {
+    await play(0.35 + 0.05 * k); const n = world.looks, busy = world.asked.length > 0; world.aim.shot = world.t; let t = Infinity; await play(0.5, 1, (after) => { if (after && world.looks > n && t === Infinity) t = world.t - world.aim.shot; });
+    gaps.push(t - (busy ? 0.25 : 0));
+  }
+  assert.ok(gaps.filter((t) => t < 0.12).length >= 5, gaps.map((t) => t.toFixed(2)).join(' '));
+  const n = world.looks; await play(10, 1, (after) => { if (!after) world.aim.shot = world.t; }); assert.ok((world.looks - n) / 10 <= 3, 'a held trigger: ' + (world.looks - n) / 10 + ' looks a second');
+});
+
+test('slow looks: one that clearly shows them gone is enough once half a second has passed, one that shows them faintly is not', async () => {
+  for (const ms of [120, 160, 250]) for (const d of [2, 5, 8]) for (const how of ['wall', 'aside']) { let worst = 0;
+    for (let k = 0; k < 8; k++) {
+      await fresh({ people: [{ yaw: 0, d }], ms, film: true }); await until(true, 4); await play(1 + 0.11 * k); if (how === 'wall') world.people = []; else world.people = [{ yaw: 12, d }]; worst = Math.max(worst, await until(false, 5));
+    }
+    assert.ok(worst <= (ms < 250 ? 1.3 : 1.1), `${how}, ${d} m, looks of ${ms} ms: ${worst.toFixed(2)} s`);
+  }
+  for (const [ms, d] of [[40, 3], [40, 8], [120, 3], [250, 3]]) for (let k = 0; k < 8; k++) {      // they stand there all the time, and now and then a look half sees them
+    await fresh({ people: [{ yaw: 0, d }], ms, film: true }); await until(true, 4); let n = -1, off = 0;
+    await play(8, 1, (after) => { if (after) { if (Vision.seen !== true) off++; } else if (world.looks !== n) { n = world.looks; world.people[0].score = (n + k) % 4 ? 0.7 : 0.15; } }); assert.equal(off, 0, `${d} m, looks of ${ms} ms, ${k}: frames without them`);
   }
 });

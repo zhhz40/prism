@@ -2,7 +2,7 @@
 // forgives, and where a person seen a moment ago is in the picture now.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CUTS, reachOf, fits, better, rayOut, rayIn, offOf, expect, counts, looksTo, partOf, SLACK, FAINT } from '../../src/client/sights.js';
+import { CUTS, reachOf, fits, better, rayOut, rayIn, offOf, expect, counts, looksTo, partOf, holds, SLACK, FAINT } from '../../src/client/sights.js';
 import { DEG, dirFrom } from '../../src/core/util.js';
 
 const F = 960 / Math.tan(33 * DEG), WHOLE = 887;               // a 1080p camera, 66 degrees across, on a wide phone
@@ -46,7 +46,9 @@ test('counts: 2 = a person, 1 = only if a second look shows the same, 0 = nobody
   for (const [x, y, name] of [[0, 0.4, 'left'], [0.72, 0.4, 'right'], [0.4, 0.62, 'bottom'], [0.4, 0, 'top']]) assert.equal(c(far, b(x, y, 0.28, 0.38, 0.6)), 0, 'cut off at the ' + name + ': whoever belongs in the tight cut is wholly in it');
   assert.equal(c(far, b(0.4, 0.1, 0.25, 0.8, 0.6)), 0, 'so tall: the wider cut shows them better');
   assert.equal(c(far, b(0.02, 0.1, 0.95, 0.88, 0.6)), 0, 'a wall'); assert.equal(c(far, b(0.3, 0, 0.4, 0.9, 0.6)), 0, 'legs only: for the wider cut'); assert.equal(c(far, b(0.1, 0.5, 0.45, 0.2, 0.6)), 0, 'a roof, a car');
-  for (const i of [0, far]) { const x = b(0.4, 0.2, 0.2, i ? 0.4 : 0.7, 0.3); assert.equal(counts(i, x, 100, 85, 110, false), 2); assert.equal(counts(i, x, 100, 85, 110, true), 0, 'in the dark noise scores that'); x.score = 0.33; assert.equal(counts(i, x, 100, 85, 110, true), 2); }
+  const tall = b(0.4, 0.2, 0.2, 0.7, 0.3); assert.equal(counts(0, tall, 100, 85, 110, 0), 2); assert.equal(counts(0, tall, 100, 85, 110, 1), 0, 'in the dark noise scores that'); tall.score = 0.33; assert.equal(counts(0, tall, 100, 85, 110, 1), 2);
+  // the tight cut: a wall in the dark shows next to nothing there, so it takes only a little more than by day
+  for (const dark of [1, 2]) { const t = (score, m = 100, near = 85, far_ = 110, w = 0.1) => counts(far, b(0.45, 0.35, w, 0.25, score), m, near, far_, dark); assert.deepEqual([t(0.17), t(0.14), t(0.12)], [2, 1, 0], 'as large as GPS says'); assert.deepEqual([t(0.21, 100, 0, 0), t(0.14, 100, 0, 0), t(0.12, 100, 0, 0)], [2, 1, 0], 'nothing known'); assert.equal(t(0.3, 25, 50, 70), 0, 'GPS knows better'); assert.equal(t(0.14, 100, 85, 110, 0.2), 0, 'as wide as it is tall'); }
   // GPS knows where they are: a faint one of just that size may be them, one of another size is not
   const faint = b(0.45, 0.4, 0.06, 0.15, 0.07);
   assert.equal(c(far, faint, 100), 0, 'not known'); assert.equal(c(far, faint, 100, 85, 110), 1); assert.equal(c(far, b(0.45, 0.4, 0.06, 0.15, 0.045), 100, 85, 110), 0, 'too faint even there: bushes score that'); assert.equal(c(far, faint, 100, 20, 40), 0); assert.equal(c(far, faint, 30, 85, 110), 0); assert.equal(c(far, b(0.45, 0.4, 0.15, 0.15, 0.07), 100, 85, 110), 0, 'nor one as wide as it is tall');
@@ -63,6 +65,16 @@ test('counts: 2 = a person, 1 = only if a second look shows the same, 0 = nobody
   for (let i = 0; i < CUTS.length; i++) for (let v = 0; v <= 1; v += 0.01) assert.ok(v >= FAINT || c(i, b(0.4, 0.3, 0.3, 0.5, v), 100, 85, 110) === 0, 'FAINT is where the detector itself stops');
 });
 
+test('counts: in the dark, in a picture made of several, whatever is wide and as tall as the picture must be surer: a dark wall looks like that', () => {
+  const c = (w, h, score) => counts(0, { x: 0.5 - w / 2, y: 0.5 - h / 2, w, h, score }, 2, 0, 0, 2);
+  for (const [w, h] of [[0.3, 0.7], [0.3, 0.95], [0.5, 0.95], [0.7, 0.6]]) assert.deepEqual([c(w, h, 0.33), c(w, h, 0.24), c(w, h, 0.2)], [2, 1, 0], w + ' x ' + h);
+  for (const [w, h] of [[0.6, 0.9], [0.75, 0.95], [0.97, 0.98]]) assert.deepEqual([c(w, h, 0.42), c(w, h, 0.36), c(w, h, 0.3)], [2, 1, 0], w + ' x ' + h);
+});
+test('counts: next to black (3), where the lifted picture is a few shades of grey, any shape must be that sure', () => {
+  const c = (w, h, score, dark) => counts(0, { x: 0.5 - w / 2, y: 0.5 - h / 2, w, h, score }, 2, 0, 0, dark);
+  for (const [w, h] of [[0.3, 0.7], [0.5, 0.5], [0.97, 0.98]]) assert.deepEqual([c(w, h, 0.42, 3), c(w, h, 0.36, 3), c(w, h, 0.3, 3)], [2, 1, 0], w + ' x ' + h);
+  assert.equal(counts(1, { x: 0.45, y: 0.35, w: 0.1, h: 0.25, score: 0.17 }, 10, 5, 15, 3), counts(1, { x: 0.45, y: 0.35, w: 0.1, h: 0.25, score: 0.17 }, 10, 5, 15, 2), 'the tight cut as in the dark');
+});
 test('looksTo: how far away somebody can look who is at most so many metres away', () => {
   near(looksTo(30, 0), 48, 1e-9); near(looksTo(30, partOf(0.4)), 48, 1e-9, 'a whole person'); near(looksTo(30, partOf(0.75)), 120, 1e-9, 'head and shoulders');
   assert.ok(looksTo(20, partOf(1.07)) > 125, 'a head over a sofa, fourteen metres away, looks eighty to a hundred'); assert.equal(looksTo(20, partOf(3)), looksTo(20, partOf(1.1)), 'and no further than that');
@@ -108,4 +120,10 @@ test('expect: how far away is whoever the phone points at, as far as GPS can tel
   assert.deepEqual(at(0, [foe('a', 0, -100), foe('b', 0, 0, { acc: null })]), [0, 0], 'one nobody can place: not known');
   assert.deepEqual(at(0, [foe('a', 0, -100)], 0), [0, 0], 'I have no position: not known'); assert.deepEqual(at(0, []), [0, 0]);
   assert.deepEqual(at(0, [foe('a', 0, -100), foe('c', 0, -10, { bot: 2 }), foe('d', 0, -10, { alive: false }), foe('e', 0, -10, { foe: false }), foe('f', 0, -10, { rx: 0, rz: -90 })]), [79, 111], 'bots, friends and people who are out do not count; the smoothed place does');
+});
+
+test('who was hit a moment ago is them again while the camera stays on them, or when they come back to about the same place; a step beside them stands somebody else', () => {
+  assert.ok(holds(true, 0.1, 0) > 0 && holds(true, 9, 5) > 0, 'never lost: however long'); assert.ok(holds(false, 0.3, 0.2) > 0 && holds(false, 2, 1.8) > 0, 'an arm; a slow walk behind a tree');
+  for (const [secs, moved] of [[0.3, 1], [0.6, 1.5], [1, 2], [3, 6]]) assert.ok(holds(false, secs, moved) < -1, `${moved} m in ${secs} s`);
+  assert.equal(holds(false, 4, 0), 0); assert.equal(holds(false, 60, 9), 0); assert.equal(holds(false, Infinity, 0), 0, 'never hit');
 });

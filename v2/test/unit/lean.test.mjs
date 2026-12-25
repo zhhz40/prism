@@ -89,7 +89,7 @@ test('events of a fight: the frequent ones are short, all of them come back exac
 
 test('a pose is short and exact, with or without a place', () => {
   for (const m of [{ t: 'in', x: 1.25, z: -3.5, yaw: 270.1, pitch: -12.3, w: 'pulse', ads: true, fix: true, acc: 0, seen: null }, { t: 'in', lat: 52.123456, lon: 13.1, acc: 12.3, fix: true, cam: false },
-    { t: 'in', lat: null, lon: null, acc: null, fix: false, cam: true }, { t: 'in', x: 0.123, z: 1, wish: [1] }, { t: 'in' }]) assert.deepEqual(openPose(wire(packPose(m))), m);
+    { t: 'in', lat: null, lon: null, acc: null, fix: false, cam: true }, { t: 'in', x: 0.123, z: 1, wish: [1] }, { t: 'in', x: 1, z: 1, dark: true }, { t: 'in' }]) assert.deepEqual(openPose(wire(packPose(m))), m);
   assert.ok(size(packPose({ t: 'in', x: 1.25, z: -3.5, yaw: 270.1, pitch: -12.3, w: 'pulse', ads: true, fix: true, acc: 0, seen: null })) < 50);
   for (const bad of [null, 4, [], [1], [1, 2, 3], ['a']]) assert.equal(openPose(bad), null);
 });

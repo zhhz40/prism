@@ -21,7 +21,7 @@ const ZONE = [['prog', 100], ['contested', 'b'], ['owner', 1], ['cap', 1], ['x',
 const WAVE = [['next', 10], ['left', 1], ['pick', 10], ['chance', 10], ['n', 1], ['boss', 's'], ['perks', 's']];
 const HEAD = [['at', 1], ['left', 10], ['score', 's']];
 /** The pose a guest sends, in the same cells (packPose). */
-const POSE = [['x', 100], ['z', 100], ['yaw', 10], ['pitch', 10], ['w', 's'], ['ads', 'b'], ['fix', 'b'], ['acc', 10], ['seen', 's'], ['lat', 's'], ['lon', 's'], ['cam', 'b']];
+const POSE = [['x', 100], ['z', 100], ['yaw', 10], ['pitch', 10], ['w', 's'], ['ads', 'b'], ['fix', 'b'], ['acc', 10], ['seen', 's'], ['lat', 's'], ['lon', 's'], ['cam', 'b'], ['dark', 'b']];
 const LISTS = [PLAYER, TURRET, DROP, ZONE, WAVE];
 for (const t of [...LISTS, HEAD, POSE]) t.keys = new Set([t === HEAD || t === POSE ? 't' : 'id', ...t.map((f) => f[0])]);
 

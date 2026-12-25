@@ -13,7 +13,7 @@ const near = (a, b, eps = 0.011) => Math.abs(a - b) <= eps;
 const SNAP_FIELDS = ['id', 'name', 'team', 'bot', 'skin', 'beam', 'mk', 'w', 'x', 'z', 'yaw', 'pitch', 'ads', 'hp', 'alive', 'guard', 'shield', 'over', 'energy',
   'k', 'd', 'a', 'score', 'streak', 'lives', 'away', 'acc', 'at'];
 /** SPEC 13.3 / 13.4: only a boss carries boss, only a record whose full health is not RULES.hp carries hpMax, only an upgrade target carries perk. */
-const SNAP_MAY = ['boss', 'hpMax', 'perk'];
+const SNAP_MAY = ['boss', 'hpMax', 'perk', 'dark'];
 const WAVE_FIELDS = ['n', 'left', 'next', 'boss', 'perks', 'pick', 'chance'];
 
 // SPEC section 7, checked on every message the host sends in every test below.
@@ -2471,6 +2471,35 @@ test('real world: origin at the centroid of the fixes, people placed from GPS, d
   assert.deepEqual(T.ev('gadget')[0].to, [0, 0, Arena.AR_RADIUS]);
 });
 
+test('real world: a shot that was left open is claimed a moment later, once, for as many pellets as it had left', () => {
+  const T = boot({ set: { mode: 'ffa', world: 'ar', hit: 'both', mins: 5 } }); T.join('g1', 'Bo', { slots: ['scatter', 'pulse'] }); fix('host', 52.52, 13.405, 5); fix('g1', 52.52, 13.405, 5); T.begin();
+  const v = T.p('host'), bo = T.p('g1'), hits = (n) => Array.from({ length: n }, () => ({ id: 'host', zone: 'body', dist: 3 })), one = gunAt('pulse', 1).dmg;
+  const stand = () => { v.guardUntil = 0; v.hp = 100; bo.tok = {}; bo.tokAt = {}; live('host', 0, -3, 5); live('g1', 0, 0, 5); }, fire = (o) => Host.onMessage('g1', { t: 'fire', w: 'pulse', yaw: 0, pitch: 0, hits: [], ...o }), late = (o) => Host.onMessage('g1', { t: 'late', n: 1, hits: hits(1), ...o });
+  stand(); fire({ n: 1 }); assert.equal(v.hp, 100); late(); assert.ok(near(100 - v.hp, one, 1e-6), 'it counts'); assert.equal(bo.hits, 1); assert.equal(bo.shots, 1);
+  late(); assert.ok(near(100 - v.hp, one, 1e-6), 'once'); stand(); fire({}); late({ n: undefined }); late({ n: 2 }); assert.equal(v.hp, 100, 'a shot nobody left open, a number nobody gave');
+  stand(); fire({ n: 3 }); for (let i = 0; i < 1.3 * TICK_HZ; i++) T.tick(); v.hp = 100; late({ n: 3 }); assert.equal(v.hp, 100, 'too late');
+  stand(); fire({ n: 4, w: 'scatter' }); late({ n: 4, hits: hits(40) }); const blast = 100 - v.hp, w = gunAt('scatter', 1); assert.ok(blast <= w.dmg * w.pellets + 1e-6 && blast > w.dmg * w.pellets * 0.7, 'no more than the pattern: ' + blast);
+  stand(); fire({ n: 5, hits: hits(1) }); const was = v.hp; late({ n: 5 }); assert.equal(v.hp, was, 'one pellet, and it has hit already');
+  stand(); for (let k = 0; k < 40; k++) fire({ n: 100 + k }); let sum = 0; for (let k = 0; k < 40; k++) { v.hp = 100; late({ n: 100 + k }); sum += 100 - v.hp; } assert.ok(sum <= one * 8 + 1e-6, 'a cheat gets no more shots than the weapon has: ' + sum / one);
+  for (const m of [{ hits: 'x' }, { hits: null }, { n: 'a' }, { n: NaN }, { n: {} }]) late(m);
+});
+test('real world: one trigger pull is one hit, also when a pellet lands at once and the others count a moment later', () => {
+  const T = boot({ set: { mode: 'ffa', world: 'ar', hit: 'both', mins: 5 } }); T.join('g1', 'Bo', { slots: ['scatter', 'pulse'] }); T.join('g2', 'Cy'); for (const id of ['host', 'g1', 'g2']) fix(id, 52.52, 13.405, 5); T.begin();
+  const bo = T.p('g1'), go = (now, then) => { for (const p of H.players.values()) { p.guardUntil = 0; p.hp = 100; } live('g1', 0, 0, 5); live('g2', 0, -3, 5); live('host', 1, -3, 5); bo.tok = {}; bo.tokAt = {}; const h = bo.hits, s = bo.shots, n = 100 + s;
+    Host.onMessage('g1', { t: 'fire', w: 'scatter', yaw: 0, pitch: 0, n, hits: now }); Host.onMessage('g1', { t: 'late', n, hits: then }); return [bo.shots - s, bo.hits - h]; };
+  const a = { id: 'g2', zone: 'body', dist: 3 }, b = { id: 'host', zone: 'body', dist: 3 };
+  assert.deepEqual(go([a], [b]), [1, 1]); assert.deepEqual(go([], [b]), [1, 1]); assert.deepEqual(go([a], []), [1, 1]); assert.deepEqual(go([], []), [1, 0]);
+});
+test('real world: a hit is as strong as the distance the camera saw, as far as both phones can be wrong; without a word about it GPS counts', () => {
+  const T = boot({ set: { mode: 'ffa', world: 'ar', hit: 'both', mins: 5 } });
+  T.join('g1', 'Bo', { slots: ['scatter', 'pulse'] }); T.join('g2', 'Cy'); fix('host', 52.52, 13.405, 15); fix('g1', 52.52, 13.405, 15); fix('g2', 52.52015, 13.405, 15); T.begin();
+  const w = gunAt('scatter', 1), bo = T.p('g1'), cy = T.p('g2'), mul = (d) => w.dmg * U.falloffMul(d, w.falloff, w.range), gap = () => U.dist2(bo.x, bo.z, cy.x, cy.z);
+  const one = (claim, acc = 15) => { live('g1', 0, 0, acc); live('g2', 0, -17, acc); bo.tok = {}; bo.tokAt = {}; cy.hp = 100; Host.onMessage('g1', { t: 'fire', w: 'scatter', yaw: 0, pitch: 0, hits: [{ id: 'g2', zone: 'body', ...claim }] }); return 100 - cy.hp; };
+  for (let i = 0; i < 80; i++) { live('g1', 0, 0, 15); live('g2', 0, -17, 15); T.tick(); }
+  assert.ok(near(one({ dist: 2 }), mul(2), 1e-6), 'the camera: 2 m, the phones 17 m apart and 15 m wrong each'); assert.ok(gap() > 12, 'GPS: ' + gap());
+  assert.ok(near(one({ dist: 2 }, 3), mul(gap() - 6), 1e-6), 'two good fixes: not nearer than they can be'); assert.ok(near(one({}), mul(gap()), 1e-6), 'no distance told: GPS');
+});
+
 test('real world: the play space decides where drones arrive, and at "Go" the ones nobody faces come round to the front (SPEC 11.4)', () => {
   const RING = { room: [6, 8], yard: [13, 18], field: [24, 45] };
   for (const space of ['room', 'yard', 'field']) {
@@ -4391,6 +4420,13 @@ test('lobby: the row says whose camera is off once the phone has told the host',
   assert.deepEqual(cam(), [null, true]);
   Host.onMessage('g1', { t: 'in', cam: 'yes' });
   assert.equal(T.p('g1').cam, true, 'anything but a flag is ignored');
+});
+
+test('a player whose own phone says its picture is dark: the others hear it, while it is so', () => {
+  const T = boot({ set: { mode: 'ffa', mins: 3, world: 'ar', hit: 'both' } }); T.join('g1', 'Bo'); fix('host', 52.52, 13.405, 5); fix('g1', 52.52, 13.405, 5); T.begin();
+  const row = () => { T.clock += STEP; Host.update(T.clock); return T.last('snap').players.find((p) => p.id === 'g1'); };
+  assert.ok(!('dark' in row())); Host.onMessage('g1', { t: 'in', x: 1, z: 1, yaw: 0, pitch: 0, dark: true }); assert.equal(row().dark, true);
+  Host.onMessage('g1', { t: 'in', x: 1, z: 1, yaw: 0, pitch: 0, dark: 'yes' }); assert.ok(!('dark' in row()), 'anything but true is no'); Host.onMessage('g1', { t: 'in', x: 1, z: 1, yaw: 0, pitch: 0 }); assert.ok(!('dark' in row()));
 });
 
 test('drones carry blasters from the whole table: easy ones from the simple half, distance decides, never the blade', () => {

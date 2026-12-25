@@ -10,15 +10,19 @@
 //
 // Tangents: a point of the picture is (u, v) = right and up from the crosshair, as the tangent of the angle. Nothing in
 // here allocates.
-import { DEG, angDiff, bearing, located } from '../core/util.js';
+import { DEG, angDiff, bearing, clamp, located } from '../core/util.js';
 
 /** The cuts, as shares of the visible height of the camera picture (measured: SPEC 11.2.1). */
 export const CUTS = [1, 0.2];
 /** From which score on a find counts [at once, when a second look shows the same in the same place] (measured: SPEC 11.2.1):
  *  in the whole height; there, for something tall, who may be somebody right in front of me; in the tight cut, where a
  *  person is a few pixels tall and scores low; there, for somebody just as large as GPS says they must be; and only what
- *  is sure: when GPS says they are somewhere else, and in the dark, where noise scores as high as somebody faint. */
-const WHOLE = [0.32, 0.2], TALLISH = [0.25, 0.15], TIGHT = [0.2, 0.1], EXPECTED = [0.13, 0.05], SURE = [0.32, 1];
+ *  is sure: when GPS says they are somewhere else, and in the dark, where noise scores as high as somebody faint; there, in
+ *  a picture made of several laid over each other (Vision), in which the noise has gone; and there somebody wide who is as tall as the
+ *  picture, as nearly everything is that the detector sees in a dark place with nobody in it, or anybody next to black, where the lifted
+ *  picture has a few shades left, and (SHAPE) one picture with next to nothing in it; and in the tight cut in the dark, as large as GPS says or
+ *  with nothing known: a dark wall shows next to nothing there. */
+const WHOLE = [0.32, 0.2], TALLISH = [0.25, 0.15], TIGHT = [0.2, 0.1], EXPECTED = [0.13, 0.05], SURE = [0.32, 1], LAID = [0.32, 0.22], FILLS = [0.4, 0.32], SHAPE = [0.4, 1], DUSKY = [0.16, 0.13], FOG = [0.2, 0.13];
 const TALL_H = 0.6;          // what "tall" is, a share of the cut's side: somebody nearer than five metres
 /** The lowest of these: the detector need not report anything fainter. */
 export const FAINT = 0.05;
@@ -56,7 +60,7 @@ export const looksTo = (far, part) => Math.max(far, CLOSE) * (ABOUT + (PIECE - A
 
 /** Does a find `b` {x, y, w, h: shares of the cut's side, score} in cut `i` count? 2 = yes; 1 = if another look shows the
  *  same in the same place; 0 = no. m: how far away it would be (metres); near, far: where GPS puts the people to tag,
- *  far 0 = not known; dark: the picture is too dark to trust. A walker much further away than any of them is nobody
+ *  far 0 = not known; dark: 1 = the picture is too dark to trust, 2 = it is, but made of several, 3 = the same next to black, 4 = next to nothing in it. A walker much further away than any of them is nobody
  *  (looksTo): a tag would go through the wall a friend stands behind. The tight cut is for people who are wholly in it: a find that is
  *  wide, tall or cut off at an edge is a piece of a wall, a car or a bush (nearly every false one is), or somebody so near that the wider cut shows them better. */
 export function counts(i, b, m, near, far, dark) {
@@ -65,7 +69,7 @@ export function counts(i, b, m, near, far, dark) {
   if (i > 0 && (b.h > FULL || b.w > 1.4 * b.h || b.x < EDGE || b.y < EDGE || b.x + b.w > 1 - EDGE || b.y + b.h > 1 - EDGE)) return 0;
   const fit = far > 0 && m > near / ABOUT && m < far * ABOUT;
   const other = far > 0 && !(part >= 1 && m > far);                   // GPS knows better, but a head looks far away wherever it is
-  const lim = dark ? SURE : i === 0 ? (b.h >= TALL_H ? TALLISH : WHOLE) : fit ? EXPECTED : other ? SURE : TIGHT;
+  const lim = i > 0 ? (other && !fit ? SURE : dark ? (fit ? DUSKY : FOG) : fit ? EXPECTED : TIGHT) : dark > 1 ? (dark > 3 ? SHAPE : dark > 2 || (b.w > 0.55 && b.h > 0.8) ? FILLS : LAID) : dark ? SURE : b.h >= TALL_H ? TALLISH : WHOLE;
   if (b.score >= lim[0]) return 2;
   return b.score >= lim[1] && !(fit && i > 0 && b.w > 0.75 * b.h) ? 1 : 0;
 }
@@ -116,4 +120,31 @@ export function expect(me, acc, heading, players, out) {
   }
   if (f1 > 0) { out.near = Math.max(0, n1); out.far = f1; } else if (f0 > 0) { out.near = Math.max(0, n0); out.far = f0; }
   return out;
+}
+
+const GPS_K = 1.51;          // a phone that says "15 m" means: two of three times nearer than that. So its error east or north is that much smaller
+const SIZE_K = 0.25;         // the distance a size in the picture tells, is wrong by about this share
+const NORTH_K = 0.36;        // a phone's compass is wrong by about this much (radians: 20 degrees; it can be 40)
+const SOMEWHERE = Math.log(Math.PI * 40 * 40);     // somebody without a position: anywhere within 40 m
+const FACING = 0.3;          // whoever points their phone at me is a little more likely to be the one I see than who looks away
+/** From this misfit on (see matchOf) nobody's phone puts them where the camera shows somebody: that is no player. */
+export const MISFIT = 3;
+const SAME = 1, OTHER = -2, BACK = 0.5, LATELY = 4;      // logarithms, and seconds: tried on whole matches of 3 to 6 friends played in numbers
+/** Somebody got the tag `secs` ago: how much more likely (logarithm) is it them again? same: the camera has not lost them since. Else whoever is in the sights now stands
+ *  `moved` metres beside the place they were hit: an arm's length and a slow walk further and it is them again, more than that and I have swung to somebody else. */
+export function holds(same, secs, moved) { return same ? SAME : !(secs < LATELY) ? 0 : moved > 0.6 + 0.8 * secs ? OTHER : BACK; }
+/** How well does `o` {x, z, acc, yaw} fit the person the camera shows `size` metres away (part: partOf) in the direction `heading` (degrees), seen
+ *  from me {x, z, acc}? -> out = [likelihood (logarithm, larger is better), misfit (squared, in errors: 0 = exactly there)]. Both phones' GPS errors,
+ *  the error of the size and that of the compass count for what they are, so across a room, where GPS says nothing, everybody fits a little and the best
+ *  one is taken, and across a field only who stands there. My fix, theirs or north missing: they may be anywhere. floor: no phone is believed to be more exact. */
+export function matchOf(me, heading, o, size, part, out, floor = 0) {
+  let l = -SOMEWHERE, miss = 0;
+  if (me && heading !== null && located(o)) {
+    const h = heading * DEG, dx = o.x - me.x, dz = o.z - me.z, away = dx * Math.sin(h) - dz * Math.cos(h), side = dx * Math.cos(h) + dz * Math.sin(h);
+    const at = clamp(away, size / (1 + 2.6 * part), size);          // a piece of somebody looks further away than they are, by up to that much
+    const g = (Math.max(floor, me.acc || 20) ** 2 + Math.max(floor, o.acc || 20) ** 2) / (GPS_K * GPS_K) + 0.5, along = g + (SIZE_K * at) ** 2, across = g + (NORTH_K * at) ** 2;
+    miss = (away - at) ** 2 / along + side * side / across; l = -0.5 * (miss + Math.log(along * across)) - 1.84;
+  }
+  if (heading !== null && Number.isFinite(o.yaw)) l += Math.abs(angDiff(o.yaw, heading + 180)) < 45 ? FACING : -FACING;
+  out[0] = l; out[1] = miss; return out;
 }

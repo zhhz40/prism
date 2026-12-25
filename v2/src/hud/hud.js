@@ -362,6 +362,7 @@ function resetMatchView() {
 
 function onHit(e) {
   if (!live() || !e) return;
+  S.sightN = 0; S.sightUntil = 0;                                 // it counted, perhaps a moment after the pull: nothing to explain
   const kind = e.kill ? 'kill' : e.head || e.zone === 'head' ? 'head' : 'hit';
   flag(el.hit, 'is-head', kind === 'head'); flag(el.hit, 'is-kill', kind === 'kill');
   play(el.hit, KF[kind], kind === 'kill' ? 420 : kind === 'head' ? 260 : 180);
@@ -492,6 +493,8 @@ function onShot(e) {
   S.sightAt = now;
   if (++S.sightN >= SIGHT_PULLS && now >= S.sightQuiet) { S.sightUntil = now + SIGHT_SHOW; S.sightQuiet = now + SIGHT_QUIET; S.sightN = 0; }
 }
+/** The camera has shown somebody a moment ago, in the sights or beside them: "no player" would not be true. */
+const justSeen = (now) => !!(G.pose && G.pose.found) && now - G.pose.found.at < 3;
 const SIGHT_PULLS = 3, SIGHT_GAP = 3, SIGHT_SHOW = 2.4, SIGHT_QUIET = 8;      // pulls, seconds between them, seconds shown, seconds until it may show again
 function someoneToTag() {
   for (const p of G.players.values()) if (!p.bot && !p.isMe && p.alive && !p.away && p.foe) return true;
@@ -827,7 +830,7 @@ function tickPrompt(s, now) {
   if (kind === 'reload') { put(el.promptKey, 'R'); put(el.promptTxt, 'Reload'); }
   if (kind === 'low') { put(el.promptKey, ''); put(el.promptTxt, 'Low ammo'); }
   if (kind === 'energy') { put(el.promptKey, ''); put(el.promptTxt, S.needTxt); }
-  if (kind === 'sight') { put(el.promptKey, ''); put(el.promptTxt, G.pose && G.pose.dark ? 'Too dark to see players' : 'No player in your sights'); }
+  if (kind === 'sight') { put(el.promptKey, ''); put(el.promptTxt, justSeen(now) ? 'Keep the dot on them' : G.pose && G.pose.dark ? 'Too dark to see players' : 'No player in your sights'); }
 }
 function tickToast(now) {
   if (S.sayNext && now >= S.newsAt + 1.2) { put(el.say, S.sayNext); S.sayNext = ''; news(el.say, 2000); }

@@ -631,6 +631,7 @@ export function createSensors(opts = {}) {
     const G = S.ctx.G, fix = P.fix && now - P.fix.t <= FIX_AGE ? P.fix : null;
     aim.yaw = M.yaw; aim.pitch = M.pitch; aim.roll = M.roll;
     aim.tan = Math.tan(clamp((G.cfg && G.cfg.arFov) || 66, 30, 120) * DEG / 2) / lens.on;
+    aim.shot = G.self ? G.self.lastShot : -9;                        // a trigger pulled at nobody asks for a look
     if (now - aim.at >= 0.25 || now < aim.at) { aim.at = now; expect(G.self, fix ? fix.acc : 0, M.live && northKnown(now) ? M.yaw : null, G.players, aim); }
     return aim;
   }
@@ -658,7 +659,7 @@ export function createSensors(opts = {}) {
       p.camAspect = S.ctx.View && S.ctx.View.rot ? 1 / r : r;          // as the player sees it on the stage
     }
     const seeing = cam && looking && (Vision.state === 'on' || Vision.force !== null);
-    p.vision = Vision.state; p.seen = seeing ? Vision.seen : null; p.box = seeing ? Vision.box : null; p.dark = seeing && Vision.dark === true;
+    p.vision = Vision.state; p.seen = seeing ? Vision.seen : null; p.box = seeing ? Vision.box : null; p.found = seeing ? Vision.found : null; p.dark = seeing && Vision.dark === true; p.blind = seeing && Vision.blind === true;
     p.err = trouble();
   }
   const touchDevice = () => navigator.maxTouchPoints > 0 || 'ontouchstart' in window;   // desktops have the motion event, not the sensor

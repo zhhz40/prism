@@ -10,6 +10,7 @@ import { DEFAULT_CFG, newProfile, Store } from '../../src/core/store.js';
 import * as Econ from '../../src/core/economy.js';
 import { THROW } from '../../src/core/throwing.js';
 import { Client, raySphere, rayCylinder, rayBody, spreadDir, pelletDir, resolveVictim, matchOutcome, matchXp, sprayAt, boltAction } from '../../src/client/client.js';
+import { holds } from '../../src/client/sights.js';
 
 const { EYE, WEAPONS, GADGETS, RULES, BOOSTS, gunAt } = C;
 const near = (a, b, eps = 1e-6, msg = '') => assert.ok(Math.abs(a - b) <= eps, `${msg} expected ${b} +/- ${eps}, got ${a}`);
@@ -396,6 +397,45 @@ test('resolveVictim: a friend who shows only head and shoulders is meant, not th
   assert.equal(resolveVictim(Q({ mode: 'both', seen: true, range: 160, me, foes: [F('near', 3, -20, { acc: 5 }), F('far', 0, -100, { acc: 5 })], size: 20 })).id, 'near');
 });
 
+test('resolveVictim: three friends in one room, GPS says nothing about who is where: somebody I see is tagged, and it is the one who fits best', () => {
+  // two phones that are 15 m wrong put a friend three metres away anywhere; before, "none of them that way" lost every third shot
+  const me = { x: 0, z: 0, acc: 15 }, at = (id, deg, d, o) => F(id, d * Math.sin(deg * U.DEG), -d * Math.cos(deg * U.DEG), { acc: 15, ...o });
+  const cam = (o) => Q({ mode: 'both', seen: true, me, range: 90, size: 3, part: 0, ...o });
+  for (const off of [70, 100, 140, 180]) assert.ok(resolveVictim(cam({ foes: [at('a', off, 6), at('b', -off, 9)] })), off + ' degrees off: still one of the two');
+  assert.equal(resolveVictim(cam({ foes: [at('a', 100, 8), at('b', 20, 5)] })).id, 'b', 'the one whose phone is nearer to the place');
+  assert.equal(resolveVictim(cam({ foes: [at('a', 0, 40), at('b', 0, 12)] })).id, 'b', 'as large as somebody 3 m away: the nearer one');
+  assert.equal(resolveVictim(cam({ size: 30, foes: [at('a', 0, 40), at('b', 0, 4)] })).id, 'a', 'as small as somebody 30 m away: the further one');
+  assert.equal(resolveVictim(cam({ foes: [at('a', 90, 5, { yaw: 20 }), at('b', -90, 5, { yaw: 185 })] })).id, 'b', 'all the same: the one who points a phone at me');
+  assert.equal(resolveVictim(cam({ size: 0, near: 1.4, foes: [at('a', 150, 6), at('b', -100, 9)] })).id, 'a', 'cut off by the edge of the picture: they are right in front of me');
+});
+test('resolveVictim: one phone has no position: the others are still told apart, and the one without is taken when nobody else fits', () => {
+  const me = { x: 0, z: 0, acc: 5 }, cam = (o) => Q({ mode: 'both', seen: true, me, range: 90, size: 20, part: 0, ...o });
+  const lost = F('lost', 0, 0, { acc: null }), near20 = F('here', 0, -20), aside = F('aside', 40, 0);
+  assert.equal(resolveVictim(cam({ foes: [lost, near20] })).id, 'here'); assert.equal(resolveVictim(cam({ foes: [lost, aside] })).id, 'lost');
+  assert.ok(resolveVictim(cam({ me: null, foes: [near20, aside] })), 'mine is missing: one of the two all the same');
+});
+test('resolveVictim: whoever got the tag a moment ago keeps it while the camera stays on them', () => {
+  const me = { x: 0, z: 0, acc: 15 }, q = (o) => Q({ mode: 'both', seen: true, me, range: 90, size: 4, part: 0, foes: [F('a', 2, -5, { acc: 15 }), F('b', -2.2, -5, { acc: 15 })], ...o });
+  const held = holds(true, 0.2, 0), other = holds(false, 0.4, 1.2);
+  assert.equal(resolveVictim(q({})).id, 'a'); assert.equal(resolveVictim(q({ foes: [F('a', 2, -5, { acc: 15 }), F('b', -2.2, -5, { acc: 15, held })] })).id, 'b', 'a step of GPS does not hand the tag on');
+  assert.equal(resolveVictim(q({ foes: [F('a', 0, -4, { acc: 3 }), F('b', 30, 0, { acc: 3, held })] })).id, 'a', 'but not against all reason');
+  assert.equal(resolveVictim(q({ foes: [F('a', 2, -5, { acc: 15, held: other }), F('b', -2.2, -5, { acc: 15 })] })).id, 'b', 'I swung to the one beside them'); assert.equal(resolveVictim(q({ foes: [F('a', 0, -4, { acc: 3, held: other }), F('b', 30, 0, { acc: 3 })] })).id, 'a', 'unless GPS knows better');
+});
+test('resolveVictim: no detector, a duel nearer than GPS can tell: who points at me while I point at them is hit', () => {
+  const me = { x: 0, z: 0, acc: 15 }, q = (o) => Q({ mode: 'both', seen: null, me, range: 90, heading: 0, ...o }), foe = (yaw, o) => F('a', 3, 5, { acc: 15, yaw, ...o });      // GPS has them behind me
+  assert.equal(resolveVictim(q({ foes: [foe(180)] })).id, 'a'); assert.equal(resolveVictim(q({ foes: [foe(215)] })).id, 'a', 'two compasses, each a little wrong');
+  assert.equal(resolveVictim(q({ foes: [foe(20)] })), null, 'they look where I look: nothing says that they are in front of me'); assert.equal(resolveVictim(q({ foes: [F('a', 0, 60, { acc: 15, yaw: 180 })] })), null, '60 m behind me GPS knows');
+  assert.equal(resolveVictim(q({ me: null, foes: [foe(180)] })).id, 'a', 'no position'); assert.equal(resolveVictim(q({ seen: false, foes: [foe(180)] })), null, 'the camera works and shows nobody: a wall');
+  assert.equal(resolveVictim(q({ heading: null, foes: [foe(180)] })), null, 'no compass'); assert.equal(resolveVictim(q({ foes: [foe(180), foe(180, { id: 'b' })] })), null, 'two of them: undecidable');
+  assert.equal(resolveVictim(q({ foes: [foe(undefined)] })), null);
+});
+test('resolveVictim: a team-mate in the sights is not my opponent on the other side of the yard', () => {
+  const me = { x: 0, z: 0, acc: 5 }, mate = F('mate', 0, -8), foe = F('foe', 25, 10), cam = (o) => Q({ mode: 'both', seen: true, me, range: 90, size: 8, part: 0, ...o });
+  assert.equal(resolveVictim(cam({ foes: [foe], mates: [mate] })), null, 'one opponent only: before, every team-mate I looked at tagged them');
+  assert.equal(resolveVictim(cam({ foes: [foe], mates: [mate], heading: 112, size: 27 })).id, 'foe');
+  assert.equal(resolveVictim(cam({ foes: [F('foe', 1, -8)], mates: [mate] })).id, 'foe', 'side by side: I pull the trigger at opponents');
+  assert.equal(resolveVictim(cam({ foes: [foe] })).id, 'foe', 'a duel: whoever is seen is them, whatever GPS says');
+});
 test('resolveVictim: a walker far behind the wall is not the friend who stands behind it', () => {
   // two opponents, neither in the picture: one eight metres away, one seventy metres away and well to the side
   const me = { x: 0, z: 0, acc: 5 }, at = (off) => F('side', 70 * Math.sin(off * U.DEG), -70 * Math.cos(off * U.DEG), { acc: 5 }), wall = F('wall', 0, -8, { acc: 5 });
@@ -2231,6 +2271,88 @@ test('AR: the weapon cone and range apply; a blast claims pellets by distance', 
   const close = pull(['scatter', 'pulse'], at(0, 3)), mid = pull(['scatter', 'pulse'], at(0, 10)), far = pull(['scatter', 'pulse'], at(0, 18));
   assert.equal(close.length, 8); assert.equal(mid.length, 5); assert.equal(far.length, 1);
   for (const h of close) assert.deepEqual(h, { id: 'p2', zone: 'body', dist: 3 });
+});
+
+// ---- a shot is judged by the picture of its own moment (SPEC 11.2.1): the detector's answer comes a little later
+const lateAR = (o = {}) => { playAR({ hit: 'both', others: [P('p2', { x: 0, z: -4 }), P('p3', { x: 9, z: 9 })], ...o, pose: { seen: false, vision: 'on', found: null, box: null, ...o.pose } }); };
+const found = (o = {}) => ({ yaw: 0, pitch: -5, hw: 4, hh: 11, at: T, m: 4, part: 0, away: 4, id: 7, ...o });
+test('AR: nobody was seen when the trigger was pulled, but the picture of that moment shows them: the shot counts after all, once', () => {
+  lateAR(); tap(); const f = out('fire')[0]; assert.deepEqual(f.hits, []); assert.ok(f.n > 0, 'the shot stays open'); assert.equal(G.self.stats.hits, 0);
+  step(0.1); assert.equal(out('late').length, 0); G.pose.found = found({ at: T - 0.09 }); step(1 / 60);
+  assert.deepEqual(out('late'), [{ t: 'late', n: f.n, hits: [{ id: 'p2', zone: 'body', dist: 4 }] }]); assert.equal(G.self.stats.hits, 1);
+  G.pose.found = found(); step(0.5); assert.equal(out('late').length, 1, 'once');
+  for (const [name, x, wait] of [['beside the shot', { yaw: 7 }, 0.1], ['over their head', { pitch: -13.5 }, 0.1], ['a picture from long before', { at: -9 }, 0.1], ['too late', {}, 0.9]]) {
+    lateAR(); tap(); step(wait); G.pose.found = found({ at: T - 0.05, ...x }); step(0.3); assert.equal(out('late').length, 0, name);
+  }
+  lateAR({ pose: { yaw: 7, heading: 7 } }); tap(); G.pose.yaw = 60; G.pose.heading = 60; step(0.1); G.pose.found = found({ yaw: 7, at: T - 0.09 }); step(1 / 60); assert.equal(out('late').length, 1, 'the direction of the shot counts, not where I look by now');
+  lateAR({ pose: { seen: true, box: { x: 1, y: 1, w: 9, h: 90, m: 4, part: 0, away: 4, id: 1, cut: false } } }); tap(); assert.equal(out('fire')[0].hits.length, 1); assert.equal(out('fire')[0].n, undefined, 'somebody was hit: nothing is left open');
+  lateAR({ others: [] }); tap(); assert.equal(out('fire')[0].n, undefined, 'nobody to tag');
+});
+test('AR: every open shot of a burst and every pellet of a blast counts, and only those that were on them', () => {
+  lateAR({ profile: { slots: ['scatter', 'pulse'] } }); tap(); step(0.1); G.pose.found = found({ away: 2, m: 2, at: T - 0.05 }); G.players.get('p2').rz = -2; step(1 / 60);
+  const n = out('late')[0].hits.length; assert.ok(n >= 7, 'a blast from 2 m: ' + n);
+  lateAR(); G.input.fire = true; step(0.35); G.input.fire = false; const shots = out('fire'); assert.ok(shots.length >= 3); assert.equal(new Set(shots.map((m) => m.n)).size, shots.length);
+  G.pose.found = found({ at: T - 0.15 }); step(1 / 60); assert.equal(out('late').length, shots.length);
+});
+test('AR: before the first look is back a shot waits for it: GPS decides only when no answer comes', () => {
+  lateAR({ pose: { seen: null } }); tap(); assert.deepEqual(out('fire')[0].hits, [], 'it may be a wall'); step(0.2); G.pose.seen = false; step(0.8); assert.equal(out('late').length, 0, 'a wall it was');
+  lateAR({ pose: { seen: null } }); tap(); step(1); assert.deepEqual(out('late').map((m) => m.hits[0].id), ['p2'], 'no answer: compass and GPS');
+  for (const vision of ['off', 'loading', 'failed', undefined]) { lateAR({ pose: { seen: null, vision } }); tap(); assert.equal(out('fire')[0].hits.length, 1, vision + ': no detector, no waiting'); assert.equal(out('fire')[0].n, undefined); }
+});
+
+test('AR: too black to see anybody for a long while: compass and GPS decide, and at once, about those whose own phone says that it is dark', () => {
+  const dark = (o) => ({ others: [P('p2', { x: 0, z: -4, dark: true }), P('p3', { x: 9, z: 9, dark: true })], ...o });
+  lateAR(dark({ pose: { seen: null, blind: true } })); tap(); assert.equal(out('fire')[0].hits[0].id, 'p2'); assert.equal(G.self.stats.hits, 1); step(1); assert.equal(out('late').length, 0);
+  lateAR(dark({ pose: { seen: null, blind: true, yaw: 240, heading: 240 } })); tap(); step(1); assert.equal(out('fire')[0].hits.length + out('late').length, 0, 'nobody is there');
+  lateAR(dark({ hit: 'cam', pose: { seen: null, blind: true } })); tap(); step(1); assert.equal(out('fire')[0].hits.length + out('late').length, 0, 'the host said: only what the camera sees');
+  lateAR({ pose: { seen: null, blind: true } }); tap(); step(1); assert.equal(out('fire')[0].hits.length + out('late').length, 0, 'their cameras see daylight: it is my hand that is black, and a wall stays a wall');
+  lateAR({ others: [P('p2', { x: 0, z: -4 })], pose: { seen: null, blind: true } }); tap(); step(1); assert.equal(out('fire')[0].hits.length + out('late').length, 0, 'in a duel as well');
+  lateAR({ pose: { seen: null, vision: 'failed' } }); tap(); assert.equal(out('fire')[0].hits.length, 1, 'no detector at all: as ever');
+});
+test('AR: my phone tells the others when its picture is dark', () => {
+  lateAR({ pose: { dark: true } }); step(0.2); assert.equal(out('in').pop().dark, true); G.pose.dark = false; step(0.2); assert.equal(out('in').pop().dark, undefined);
+  host.snap([P('me'), P('p2', { dark: true })]); assert.equal(G.players.get('p2').dark, true); host.snap([P('me'), P('p2')]); assert.equal(G.players.get('p2').dark, false, 'not said: it is not');
+});
+
+test('AR: after a swing from the friend I hit to the one beside them the next shot is not theirs again; one who comes back after a while may be anybody', () => {
+  // three metres away, a metre apart, and both phones say "15 m": GPS has them somewhere, a little nearer to p2
+  const box = (id) => ({ x: 380, y: 100, w: 80, h: 250, score: 0.8, cut: false, m: 3, part: 0, away: 3, id });
+  const start = () => { playAR({ hit: 'both', others: [P('p2', { x: 1, z: -4, acc: 15 }), P('p3', { x: -3, z: -5, acc: 15 })], pose: { seen: true, box: box(1), fix: fixAt(0, 0, 15), acc: 15 } }); tap(); return out('fire').pop().hits[0].id; };
+  const next = (yaw, id) => { G.pose.yaw = yaw; G.pose.heading = yaw; G.pose.box = box(id); step(0.3); tap(); const h = out('fire').pop().hits; return h.length ? h[0].id : null; };
+  assert.equal(start(), 'p2'); assert.equal(next(0, 1), 'p2', 'still the same one'); assert.equal(next(18, 2), 'p3', 'the phone swung to the one beside them'); assert.equal(next(18, 2), 'p3', 'and stays there'); assert.equal(next(0, 3), 'p2', 'and back');
+  start(); G.pose.seen = false; G.pose.box = null; step(6); G.pose.seen = true; assert.equal(next(10, 2), 'p2', 'long after it whoever fits best');
+});
+
+test('AR: phones that are more wrong than they say: in a room whoever the camera shows is one of us; outside a second of shots at the same person is enough', () => {
+  // three metres away, both phones say "10 m" (a room) or "5 m" (a yard), and GPS has everybody somewhere else
+  const box = (id, m = 3) => ({ x: 380, y: 100, w: 80, h: 250, score: 0.8, cut: false, m, part: 0, away: m, id, yaw: 0 });
+  const start = (space, others, acc, m, id = 1) => { playAR({ hit: 'both', set: { space }, others, pose: { seen: true, box: box(id, m), fix: fixAt(0, 0, acc), acc } }); };
+  const pull = () => { step(0.15); sent.length = 0; tap(); const h = out('fire').pop().hits; return h.length ? h[0].id : null; };
+  const room = [P('p2', { x: 38, z: -4, acc: 10 }), P('p3', { x: -52, z: 9, acc: 10 })];
+  start('room', room, 10); assert.equal(pull(), 'p2', 'in a room the first shot counts');
+  start('field', room, 10); assert.equal(pull(), null, 'in a field nobody of us stands there');
+  // a yard: 13 m wrong and "5 m" on both phones
+  const yard = [P('p2', { x: 19, z: -8, acc: 5 }), P('p3', { x: -26, z: 9, acc: 5 })];
+  start('field', yard, 5, 8); assert.equal(pull(), null, 'not at once'); step(0.4); assert.equal(pull(), null); step(0.4); assert.equal(pull(), 'p2', 'the third shot, a second later, at the same person'); assert.equal(pull(), 'p2', 'and from then on');
+  G.pose.box = box(2, 8); assert.equal(pull(), null, 'somebody else: from the start again');
+  start('field', yard, 5, 8); step(3); assert.equal(pull(), null, 'only looking at them says nothing');
+  const wrong = [P('p2', { x: 5, z: 60, acc: 5 }), P('p3', { x: 60, z: 30, acc: 5 })]; start('field', wrong, 5, 60); for (let i = 0; i < 8; i++) { assert.equal(pull(), null, 'a walker, and everybody is behind me'); step(0.4); }
+  const near = [P('p2', { x: 0, z: -6, acc: 5 }), P('p3', { x: 9, z: 9, acc: 5 })]; start('field', near, 5, 70); for (let i = 0; i < 8; i++) { assert.equal(pull(), null, 'a walker far behind the wall they stand behind'); step(0.4); }
+});
+test('AR: a shot that hits a drone and, a moment later, a friend is one hit of one shot', () => {
+  lateAR({ profile: { slots: ['scatter', 'pulse'] }, others: [P('p2', { x: 0, z: -4 }), P('p3', { x: 9, z: 9 }), P('b1', { bot: 2, x: 0, z: -7 })] }); tap();
+  assert.ok(out('fire')[0].hits.length > 0 && out('fire')[0].hits.length < 8, 'some pellets reach the drone'); const f = out('fire')[0]; assert.ok(f.n > 0); assert.equal(G.self.stats.hits, 1);
+  step(0.1); G.pose.found = found({ at: T - 0.09 }); step(1 / 60); assert.equal(out('late').length, 1); assert.equal(G.self.stats.shots, 1); assert.equal(G.self.stats.hits, 1, 'no more hits than shots');
+});
+
+test('AR: how far away somebody is, the camera knows better than two phones that are 15 m wrong: a blast across the room is a whole blast', () => {
+  const box = (m, o) => ({ x: 300, y: 40, w: 200, h: 300, score: 0.8, cut: false, m, part: 0, id: 1, ...o });
+  const pull = (b, others = [P('p2', { x: 0, z: -17, acc: 15 })], pose = {}) => { playAR({ hit: 'both', others, profile: { slots: ['scatter', 'pulse'] }, pose: { seen: true, box: b, fix: fixAt(0, 0, 15), acc: 15, ...pose } }); tap(); return out('fire')[0].hits; };
+  const near2 = pull(box(2.2)); assert.equal(near2.length, 8, 'the phones say 17 m, the picture 2.2 m'); for (const h of near2) assert.deepEqual(h, { id: 'p2', zone: 'body', dist: 2.2 });
+  assert.equal(pull(box(0, { cut: true, away: 1.3 })).length, 8, 'cut off by the edge of the picture: right in front of me');
+  assert.equal(pull(box(17)).length, 2, 'as far as the phones say');
+  assert.equal(pull(box(2.2), [P('p2', { x: 0, z: -17, acc: 4 })], { fix: fixAt(0, 0, 4), acc: 4 })[0].dist, 9, 'never further off than both phones can be wrong');
+  assert.equal(pull(box(2.2), undefined, { fix: null, anchor: true }).length, 8, 'no position of mine: the camera alone');
 });
 
 test('AR: drones are ray-tested like on the range, and the nearer target wins', () => {

@@ -146,7 +146,7 @@ on the training range: applied 1:1 by the Client, never scaled by a sensitivity,
 4.6 `G.pose` (written by Sensors): `ok, yaw, pitch, roll (degrees, camera pose), turn (the same yaw with no compass
 correction in it: arbitrary zero, never nudged; what the training range aims by), heading (raw compass or null),
 fix {lat, lon, acc, t}|null, acc, camera (stream live), seen (true/false = person in the sights, null = unknown),
-anchor (true = no usable GPS, player is pinned at the arena origin), err (readable)`.
+box and found (that person on the stage, and as directions: 13.10), dark, blind (13.13), anchor (true = no usable GPS, player is pinned at the arena origin), err (readable)`.
 
 ## 5. Bus events
 Emitted by Client unless noted. `mine` = I did it, `me` = it happened to me. Positions are `[x, y, z]` arrays.
@@ -429,9 +429,13 @@ Guest/own client -> host:
 - `{t:'boost', use: [boost ids]}` — the receipt for the boosts the client used up, sent when play begins (an empty
   list too) and again on a repeated play message. The host takes one per player per match, only in countdown or
   play, only ids armed in that player's hello, and only `fair` boosts when `set.fair`.
-- `{t:'in', x, z, yaw, pitch, w, ads, fix (bool), acc, seen}` — my pose. In AR `x,z` come from GPS via `G.origin`;
+- `{t:'in', x, z, yaw, pitch, w, ads, fix (bool), acc, seen, dark?}` — my pose. In AR `x,z` come from GPS via `G.origin`;
+  `dark: true` is said only while this phone's camera picture is too dark (13.13);
   before an origin exists (lobby) send `{t:'in', lat, lon, acc, fix}` instead.
-- `{t:'fire', w, yaw, pitch, hits: [{id, zone, dist} | {turret: id, dist}]}` — one trigger pull (all pellets).
+- `{t:'fire', w, yaw, pitch, hits: [{id, zone, dist} | {turret: id, dist}], n?}` — one trigger pull (all pellets). `n` (real world only): this
+  shot has found nobody yet and stays open, its running number.
+- `{t:'late', n, hits: [{id, zone, dist}]}` — whom the open shot `n` has hit after all (11.2.1). Judged as the shot itself would have been, once, no
+  more pellets than it had left, at most 1.2 s after it. Not loose (`net/lane.js`): it must not overtake its own shot.
 - `{t:'reload', w}` · `{t:'swap', w}` · `{t:'use', g, x, z, yaw, pitch}` · `{t:'team', team}` · `{t:'bye'}`
 Host -> guests:
 - `{t:'welcome', id, ver, set, phase}` · `{t:'kick', why}` · `{t:'hostbye'}`
@@ -441,7 +445,8 @@ Host -> guests:
   every start. Only the copy that answers a hello may also carry `boosts: [ids]`: the receipt the host already holds
   for that player, so a reloaded page does not use its boosts up again.
 - `{t:'snap', left, players: [4.2 fields without the derived ones], ents (4.4), score: {1, 2}}` every tick. Players
-  carry `beam` and `mk` (the mark of the blaster in hand; 1 for drones and in fair matches).
+  carry `beam` and `mk` (the mark of the blaster in hand; 1 for drones and in fair matches), and `dark: true` while their own
+  phone says that its picture is too dark (13.13).
 - `{t:'ev', e: [...]}` batched per tick, in order. Event kinds (`k`):
   `shot {by, w, o, d, len, n (pellets), hits: [{id | turret, zone, p}]}` (client ignores its own),
   `dmg {to, by, amt, src, zone, hp, absorbed}`, `kill {by, to, src, head, streak, assists, first}`,
@@ -578,7 +583,11 @@ person in its own input, so what it is shown decides everything.
 | tight cut, as large as GPS says they must be (within a factor 1.6) | 0.13 | 0.05 |
 | tight cut, nothing known about the distance | 0.20 | 0.10 |
 | tight cut, but GPS says everybody is at another distance (head and shoulders look further away than they are: for them the line above) | 0.32 | never |
-| any cut, in the dark (mean brightness of the cut under `DARK` = 38, 13.13) | 0.32 | never |
+| whole height in the dark (brightness under `DARK` = 38, 13.13), one picture | 0.32 | never |
+| whole height in the dark, three to eight pictures laid over each other (`LAID`) | 0.32 | 0.22 |
+| ... and there somebody wide who is as tall as the picture, as a dark wall looks, and anybody next to black (under `BLACK` = 6) (`FILLS`) | 0.40 | 0.32 |
+| whole height of a picture with next to nothing in it (under `VOID` = 2; one picture) (`SHAPE`) | 0.40 | never |
+| tight cut in the dark, as large as GPS says / nothing known (`DUSKY`, `FOG`) | 0.16 / 0.20 | 0.13 |
 
 - In the tight cut a find counts only if it is wholly inside, at most half as tall as the cut and not wider than 1.4
   times its height (0.75 for a faint one). Nearly every false find there is a piece of a wall, a car or a bush that
@@ -617,7 +626,8 @@ person in its own input, so what it is shown decides everything.
 - The second look (`again`): one of the two looks before showed a box of about the same size (factor 1.6) in the same
   direction of the world (within 0.7 of half its height), at most 3 s ago. By looks, not by the clock, so a slow or
   warm phone has it as well. Twelve finds are remembered (directions and sizes, no picture).
-- In the dark the same noise lies in every look and would confirm itself; there only what the game always believed counts.
+- In the dark a single picture is noise, and nearly all of what the detector sees in it by mistake fills the whole height; the tight cut shows next to
+  nothing there (0 to 1 % of its looks at empty places reach 0.16), so it may believe small finds.
   The light of the place is read from the whole height only, or from the whole picture (the renderer's sample) when the last such look is 2.5 s old: a tight cut on a hedge or a dark coat would switch the camera's speed and
   say "too dark" by day. Of the whole picture only the middle half counts (`middle`), which is what the whole height shows, and a sample counts only when
   about a second has gone since the last one, whoever took it: one black picture after coming back is no evening. The tight cut's own brightness counts where the place itself is dim (`DUSK` = 70: a street lamp in a black street).
@@ -626,6 +636,8 @@ person in its own input, so what it is shown decides everything.
 screen. The box is laid on the picture as the phone points now, although the answer is a few frames old; somebody seen
 beside the crosshair counts the moment it comes to them (for 0.4 s); once the phone has been off them for 0.25 s the next
 look that finds nobody ends it. Otherwise it takes two looks without them, half a second after the last find.
+One look is enough (`gone`) when it shows that same person beside the crosshair, or when half a second has passed and nothing at all is left where the same cut
+showed them clearly (score 0.5): a slow phone looks every 0.8 s, and who had stepped behind a wall was tagged there for up to 1.8 s.
 - Somebody who was tall in the scope is small when it comes down (a bolt rifle does that after every shot): after one look at the whole height
   without them the tight cut has its turn before anybody says "nobody", if they would fit it.
 - A strong scope at arm's length shows nothing but cloth, in which the detector finds nobody. While the person was seen
@@ -636,15 +648,40 @@ look that finds nobody ends it. Otherwise it takes two looks without them, half 
 the same on the glass at 1 m and at 100 m, for both sides alike. A scope magnifies the person, not the slack, so out
 there it forgives less the more it magnifies. (Before, the slack was a share of the cut that happened to be looked at.)
 
-**Who gets the tag** (`Client.resolveVictim`): compass and GPS as before. New: `size`, how far away the person in the
-sights is by their size in the picture (`G.pose.box.m`, 0 = cannot tell), and `part`, how much of a piece of them the box shows
+**Pictures laid over each other** (`gather`, `layOver` in vision.js). Under `DIM` = 50 the page keeps the last four pictures of the cut (30 a second),
+under `NIGHT` = 22 eight, in small canvases that never leave the page; a look lays them over each other, each moved by what the phone has
+turned since and by what the person in the sights has walked. What is there stays, the noise is another one each time, and the sum is as bright as an
+evening (`BRIGHT` = 85). Under a street lamp a phone that turns gets one picture instead, or whoever walks would be smeared. Very dark, somebody 1.5 to 7 m away is found
+in 91 looks of 100 instead of 58, at under a quarter of the false finds. A lamp that shines into the lens does not count as light (`unlamped`: the median,
+when a few bright pixels make the mean), or whoever holds it stays black. Under `VOID` = 2 nothing is laid: what a lifted picture shows then are the steps
+of the camera's own numbers, and they look like people (a cat and a dog scored 0.6 there, and at most 0.13 between 6 and 30).
+
+**The body between two looks** (`K`, `keep`, `bodyNow`). One sighting of any part gives the whole standing or crouching body as directions of the world:
+where the picture or the cut ends the body goes on as it was a moment ago, or as wide and tall as somebody at that distance is. It walks on between looks (at most
+1.1 s), and glides to where the next look shows it. The crosshair is on them when it is on that body. By day it is never larger than what a look has shown whole, so it
+does not reach behind the edge of a wall.
+
+**A shot is judged by the picture of its own moment** (`leaveOpen`, `judgeOpen` in client.js). The detector's answer comes 40 to 250 ms after its picture and a slow phone
+looks less than twice a second. A shot that finds nobody while the detector is on therefore stays open for 0.6 s, and it asks for a look at once (`aim.shot`). When a picture taken within
+0.3 s of it shows somebody where the shot went (`G.pose.found`, plus a step they may have walked), it counts after all, once, for the pellets it had left: hit
+sound, number and damage come that little later (`{t:'late'}`); in the count of shots and hits it stays one shot and at most one hit. If the looks show nobody it was a wall. As long as nothing is known (`seen === null`, detector on) a shot no longer
+goes by GPS at once: it did, for the first half a second after every quick turn, and that was most of the tags of somebody who was not there. GPS decides
+only when no answer comes within 0.6 s, when the detector does not run, or when it has been pitch black for 20 s (13.13).
+
+**Who gets the tag** (`Client.resolveVictim`). When the camera shows somebody, the best match does (`whoIsIt`, `matchOf` in sights.js): how well do distance by size, compass and
+GPS put each opponent there, all errors counted for what they are; whoever got the tag while the camera stayed on the same person (`box.id`) keeps it; a team-mate
+gets the shot to themselves only when they fit much better. When the camera is on another person than a moment ago, whoever was just hit is less likely
+to be them, unless they stand where they were hit, an arm and a slow walk to either side (`holds` in sights.js; it is forgotten after 4 s): I swung from one friend to
+the one beside them. Among friends who stand together the phones still cannot say which of the two is which, but the two get their own shots. Somebody nobody's phone puts there (`MISFIT`) is a passer-by. In a room GPS says nothing about who is where, and
+refusing whoever is not "that way" lost every fifth shot among three players and more. Many a phone says "5 m" and is 15 m wrong: in the Room no phone is believed to be
+more exact than 25 m, in the Yard than 8 m (`FLOOR`), and whoever goes on shooting at the same person for a second after a refusal (`meant`: at least the third shot)
+gets the best match who is no more than twice as far off as the phones say. Shots at somebody whom everybody's phone puts behind me stay refused. Without the detector, in a duel nearer than GPS can tell,
+the compasses decide: they point at me while I point at them (within 45 degrees). `size`: how far away the person in the
+sights is by their size in the picture (`G.pose.box.m`, 0 = cannot tell; then `box.away`, a good guess), and `part`: how much of a piece of them the box shows
 (`G.pose.box.part`). An opponent who is nearer than somebody of that size can be (`looksTo`, for each opponent by their own
 distance and GPS error) cannot be them, not even at point blank: one opponent 70 m away and off to the side must not let a walker open the wall
-another one stands behind. Between two friends on one line the nearer one is meant, unless the person in the sights is more than
-1.6 times too large to be them: nobody looks larger than they are. Somebody in the sights who fits no opponent's direction is nobody's tag: a
-rule that gave it to the only opponent within 45 degrees was tried, and taken out again because every passer-by and
-team-mate then tagged an opponent who was not in the picture. `seen === false` is still
-the first question asked and still means nobody.
+another one stands behind. `seen === false` is still the first question asked and still means nobody. The host believes the distance the camera saw as far as
+both phones' GPS errors allow it (`claimDist`): a blast across the room is a whole blast.
 
 **Plates, lock, radar.** `REACH` (const.js) is the longest range any weapon has, 160 m. The lock works to there (it
 stopped at 40 m); `markScale(d)` draws the plate at full size to 40 m and never under 0.72 of it, so that name, health and
@@ -662,8 +699,55 @@ far as the lens is sharper than 1080 lines.
 **Main thread.** A frame without a look: a few sums and no new objects (0.12 to 0.16 microseconds before, 0.21 to 0.25 now, on
 this machine). A look: the same single 320 x 320 draw as before; judging the finds took 2 microseconds and takes 7 to 8, in the
 browser with the processor slowed four times 0.2 ms before and 1.2 ms now (median; 95 %: 2.4 and 5 ms, on a busy machine).
+In the dark the page draws up to nine small pictures a look, one a frame and the last together: 2.5 ms a look in all with the processor slowed four times, as much as by day (3.0),
+95 % of the frames under 2 ms.
 
-#### Measured
+#### Shots that count (the whole chain: picture, `vision.js`, `client.js`, `host.js`; before -> now, % of the shots fired with the crosshair on the person)
+| Two players | | | Two players | |
+|---|---|---|---|---|
+| 0.8 to 8 m, all light | 75 -> 90 | | a friend's lamp in the lens; in the dark | 65 -> 75; 19 -> 39 |
+| day / room by lamp light | 87 -> 97 / 95 -> 97 | | photographs of people at night (200) | 93 -> 96 |
+| street lamp / very dark | 78 -> 83 / 45 -> 81 | | the friend holds the phone before the face | 86 -> 96 |
+| a look takes 40 / 120 / 250 ms | 81 -> 93 / 72 -> 91 / 74 -> 85 | | no detector (compass and GPS) | 44 -> 83 |
+| stands / walks 1 to 2 m/s / runs 3 to 4 | 79 -> 92 / 70 -> 85 / 75 -> 92 | | day 15 / 30 / 60 / 100 m | 84 -> 100 / 88 -> 96 / 38 -> 72 / 38 -> 34 |
+| crosshair on head / chest / belly / hip | 75 -> 92 / 84 -> 95 / 82 -> 89 / 74 -> 89 | | street lamp 15 / 30 / 60 / 100 m | 47 -> 70 / 31 -> 72 / 2 -> 27 / 12 -> 0 |
+| ... arm / thigh / shin | 66 -> 85 / 75 -> 92 / 75 -> 85 | | | |
+
+| Shots that tag somebody who is not there, % of all shots, before -> now | day and lamp | street lamp | very dark |
+|---|---|---|---|
+| a friend stands behind a wall, or below its edge | 18 -> 13 | 12 -> 10 | 15 -> 22 |
+| nobody in the picture | 15 -> 5 | 15 -> 7 | 15 -> 17 |
+| nobody, real pictures of places at night | | 14 -> 8 | |
+
+At 100 m the camera shows as much as before (day: 34 % both times); what counted beyond that were guesses by GPS before the first look, which tagged people behind walls as well.
+In the very dark the price is that more dark walls look like somebody. Asking for a second look that agrees before anybody counts there was tried: dark walls 18 -> 16 %, but friends in the sights 80 -> 66 %
+in the dark and 87 -> 55 % under a street lamp. So one look goes on being enough.
+
+A friend who walks behind a wall while the trigger is held (216 scenes) is tagged there for another 0.65 s in the middle, before and now: by day 0.66 -> 0.34 s, street lamp 0.74 -> 0.72, very dark 0.55 -> 0.94,
+where the shots before the wall count far more often (67 -> 92 %). Of the shots a second and more after they have gone 19 -> 22 % tag them: those are mostly walls that look like somebody themselves.
+
+Several players, a perfect picture, GPS 5 to 30 m and compass 0 to 40 degrees wrong (made-up places):
+
+| % of shots, before -> now | 3 players | 5 | 8 |
+|---|---|---|---|
+| the one in the sights gets the tag | 69 -> 75 | 33 -> 53 | 23 -> 38 |
+| another one does | 13 -> 15 | 38 -> 40 | 55 -> 57 |
+| nobody does | 18 -> 10 | 30 -> 7 | 22 -> 5 |
+| a team-mate is in the sights, an opponent gets it | 100 -> 60 | 69 -> 66 | 68 -> 75 |
+| a passer-by 1.5 to 60 m away is in the sights, an opponent gets it | 72 -> 77 | 52 -> 76 | 66 -> 84 |
+| a walker 60 / 80 / 100 m off, everybody within 28 m, both phones +-15 m | 62 / 34 / 16 -> 27 / 8 / 2 | 73 / 44 / 20 -> 34 / 11 / 2 | 82 / 53 / 24 -> 41 / 14 / 3 |
+
+Those are Yard rules. In the Room the one in the sights gets 79 / 56 / 40 %, and a passer-by costs an opponent 83 / 84 / 91 %.
+Among five and more who stand close together nothing in the phones says who is who: the picture shows a person, GPS is as wrong as the group is wide.
+**This is not safe for passers-by.** With several opponents and ordinary GPS, shots at a stranger in the sights tag an opponent about four times in five, more often than before, and shots at a
+team-mate two times in three: that is what it costs that friends in the sights get their tags. Shooting on at the stranger for a second makes it 82 / 85 / 91 %. A stranger is only refused when nobody's phone puts an opponent
+there, as with a walker much further off than everybody who plays (last row). Leaving the shot unanswered when two opponents fit about as well was tried: among five friends it lost half of the right tags (35 -> 16 %).
+
+How: 1,300 scenes of 1.5 s, the trigger held, the same ones for both trees. A photo of a person cut out along their outline, or a night photograph, or a place without people, at the
+size of the distance, with the blur, noise and compression of a phone in that light (mean brightness 60, 30, 14), a trembling and in part of the scenes a swinging phone, looks of 40 to 250 ms,
+GPS 5 to 30 m and compass 0 to 40 degrees wrong; the detector file is the real one, on this machine's processor. No real phone was in it.
+
+#### Measured: how soon a friend is found
 | Found within 1.6 s, % of scenes, before -> now | 1 m | 3 m | 10 m | 30 m | 60 m | 100 m | nobody there |
 |---|---|---|---|---|---|---|---|
 | no scope | 100 -> 100 | 100 -> 100 | 100 -> 100 | 97 -> 100 | 73 -> 100 | 33 -> 93 | 2 -> 2 |
@@ -1147,10 +1231,16 @@ numbers hang over the person in the picture, not over the spot their GPS reports
 - `Lock.anchor(id, x, y, z, known, out)` blends from the GPS spot to the lock by `Lock.k` (or jumps to the lock when
   the GPS spot is unknown). Actors draw the plate with its bars there and fade the ground ring and the glow out;
   Fx anchors hit numbers there. A friend with no usable position gets a plate only while locked.
+- For whoever draws on the person: `box.body` {x, y, w, h} is the whole body on the stage at this moment, hair to shoes, also where the picture cuts it off (then it
+  reaches beyond the glass). One object, moved every frame, smooth between looks; `box` itself is still a new object every pass. `box.away`: how far away
+  they are, metres, always a number. `box.id`: the same number as long as it is the same person without a break; a new one as well when the phone
+  has turned away from where they were by more than they can have walked, or when somebody else in the picture is nearer to that place (`place`). `box.yaw`: the direction they were seen in. `G.pose.found`: the last person a look showed, in the
+  sights or beside them, as directions {yaw, pitch, hw, hh, at, m, part, away, id}.
 - HUD: while the lock holds, the target tag under the crosshair is hidden (the plate says it) and the scope shows the
   lock's distance. Three trigger pulls in a row, no more than 3 s apart, at nobody the camera sees (`pose.seen ===
   false`, not hitting a drone or a turret, no hostile drone in the picture) while a real opponent is in the match:
-  the prompt line says "No player in your sights" for 2.4 s, at most once every 8 s. Never in GPS-only matches or
+  the prompt line says "No player in your sights" for 2.4 s, at most once every 8 s; when the camera has shown somebody in the last 3 s (`G.pose.found`) it says
+  "Keep the dot on them" instead, and a hit confirmed in the meantime (11.2.1) takes the words back. Never in GPS-only matches or
   while the camera check is off.
 
 ### 13.11 Ending early keeps what you earned (`Host.endNow`, `Flow.endMatch`) — orchestrator
@@ -1207,8 +1297,15 @@ a match runs (the home screen draws no 3D) nor whether the network lets friends 
   sights". About once a second the detector's cut is copied down to 8 x 8 px and its mean brightness (0..255) read:
   `Vision.luma`. `Vision.dark` (in the game state: `G.pose.dark`) turns true after two samples in a row under 38 and
   false again with the first one over 52 (`darkStep`); it is false whenever the detector is not running.
-- While it is true, the hint of 13.10 reads "Too dark to see players" in place of "No player in your sights". Nothing
-  else changes: who is hit is decided as before. The brightness never leaves the phone.
+- While it is true, the hint of 13.10 reads "Too dark to see players" in place of "No player in your sights". The brightness never leaves the phone; that it
+  is too dark does (`dark`), so that the other phones can tell a night from a hand over one lens.
+- In the dark the detector is shown several pictures laid over each other, with rules of their own (11.2.1). That reaches about 6 m, for people who stand or walk: 95 % of the
+  shots on them count there (60 made-up scenes). At 10 to 14 m and at friends who crouch four shots of ten are still
+  lost (62 and 59 % count; 9 and 26 % before; 16 scenes): do not promise the dark further out.
+- `Vision.blind` (`G.pose.blind`): the picture has been under 6 for more than 20 s without a break. There eight pictures show one near person in three (mean 3 to 5), so
+  "nobody" is not said: whoever is seen counts, else compass and GPS decide, at once, as without a detector (also through a wall), but only about a friend whose own
+  phone says that it is dark too. A hand over the lens for a moment opens nothing, in a dark street neither (the 20 s start again with every picture that is
+  not black). By day it opens nothing however long it stays there. What is left: in the dark, with a friend in the dark, 20 s of a covered lens still open a wall.
 
 ### 13.14 The grenade on the simple screen (`src/hud/hud.js`, `src/client/input.js`) — orchestrator
 - The simple play screen has one piece of gear: the grenade (`SIMPLE_GADGET`), a small ring directly above Scope

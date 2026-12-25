@@ -16,6 +16,7 @@ const FIX_LIVE = 12;                      // a fix this recent is trusted for ra
 const LEFT_GRACE = 20;                    // an empty side has this long to reconnect before the match ends ('left')
 const HOST_STALL = 28, STALL_BLAME = 90;  // this page stood still that long (guests give the host up after 30 s): whoever goes in the next 90 s went because of it
 const SEEN_SLACK = 0.15, LAST_WORD = 0.1;    // s: a picture may be older than a shooter's line and playback explain by · a last shot may be later than its line is long by
+const LATE = 1.2;                          // s: an open shot may be claimed for this long (the picture it is judged by, and the way here)
 const FIRE_SLACK = 0.35, SLOW_SLACK = 0.2; // s of bunched packets the fire-rate bucket forgives: fast blasters / a gap of FIRE_SLACK s and more
 const HOLD_S = 1.5, HOLD_R = 3;           // after the host places a player, poses from before the teleport are ignored
 const TWIN_S = 1.2;                       // a record heard from this recently is not taken over by another connection
@@ -113,7 +114,7 @@ const foesOf = (p) => everyone().filter((q) => q.alive && !q.away && isFoe(p, q)
 function matchFields() {
   return { hp: RULES.hp, alive: true, respawnAt: 0, guardUntil: 0, shield: 0, shieldUntil: 0, overUntil: 0, blindUntil: 0,
     energy: RULES.energyStart, energyT: 0, k: 0, d: 0, a: 0, score: 0, obj: 0, streak: 0, best: 0, lives: 0, out: false, outAt: 0, hurtAt: -99,
-    heads: 0, shots: 0, hits: 0, dmg: 0, tok: {}, tokAt: {}, swingAt: 0, ammo: {}, reloadUntil: 0, reloadW: null,
+    heads: 0, shots: 0, hits: 0, dmg: 0, tok: {}, tokAt: {}, open: [], swingAt: 0, ammo: {}, reloadUntil: 0, reloadW: null,
     swapUntil: 0, gadgetAt: 0, toldAt: { reload: -9, swap: -9 }, hurtBy: new Map(), lastKiller: null, removeAt: 0, hold: null,
     hist: [], trail: [], poseAt: H.now, placedAt: -99, downAt: -99, ads: false, pitch: 0, boosts: [], paid: false, armor: 0, inAt: 0, goneAt: 0, w0: 0, b0: 0 };
 }
@@ -272,6 +273,7 @@ function pubPlayer(p) {
   if (p.boss) o.boss = p.boss;
   if (p.hpMax && p.hpMax !== RULES.hp) o.hpMax = p.hpMax;
   if (p.perk) o.perk = p.perk;
+  if (p.dark && !p.bot) o.dark = true;
   return o;
 }
 function pubEnts() {
@@ -489,7 +491,7 @@ function onIn(p, m) {
   if (!inMatch()) return;
   if (m.fix === true) { p.fixAt = H.now; p.acc = U.clamp(num(m.acc, 30), 3, 150); }
   if (carries(p, m.w)) p.w = m.w;
-  p.ads = !!m.ads && p.alive;
+  p.ads = !!m.ads && p.alive; p.dark = m.dark === true;
   if (Number.isFinite(m.yaw)) p.yaw = U.wrap360(m.yaw);
   if (Number.isFinite(m.pitch)) p.pitch = U.clamp(m.pitch, -80, 80);
   if (Number.isFinite(m.x) && Number.isFinite(m.z)) movePlayer(p, m.x, m.z);
@@ -912,7 +914,12 @@ function claimDist(p, w, v, c, yaw, ft = null, tv = null) {
     if (v.bot) return dist <= w.range * 1.15 + 2 * s + gpsSlack(p, 15) ? dist : -1;
     // two real people (v1): camera and compass picked the victim; GPS may only veto while both fixes are live
     const strict = H.set.hit === 'gps' || (H.set.hit === 'both' && foesOf(p).length > 1);
-    return strict && liveFix(p) && liveFix(v) && dist > w.range + p.acc + v.acc + 10 ? -1 : dist;
+    const live = liveFix(p) && liveFix(v), slack = p.acc + v.acc;
+    if (strict && live && dist > w.range + slack + 10) return -1;
+    // how far away they stood, the camera saw better than two phones that are fifteen metres wrong each: a blast across the room is a whole
+    // blast. It is believed as far as both phones can be wrong
+    const told = num(c.dist, dist);
+    return U.clamp(told, live ? Math.max(0, dist - slack) : 0, live ? dist + slack : Math.max(dist, w.range));
   }
   if (dist > w.range * 1.15 + 2 * s) return -1;
   if (Math.abs(num(c.dist, dist) - dist) > 4 * s + dist * 0.15) return -1;
@@ -964,7 +971,23 @@ function onFire(p, m) {
   p.w = w.id; p.guardUntil = 0; p.shots++;
   const yaw = U.wrap360(num(m.yaw, p.yaw)), pitch = U.clamp(num(m.pitch, p.pitch), -89, 89);
   const over = (H.now < p.overUntil ? OVER_MUL : 1) * (1 + PERKS.overclock.dmg * perkN('overclock'));
-  const claims = Array.isArray(m.hits) ? m.hits.slice(0, w.pellets) : [], hits = [], tally = new Map(), from = whereAt(p, ft);
+  const claims = Array.isArray(m.hits) ? m.hits.slice(0, w.pellets) : [];
+  if (H.world !== 'sim' && Number.isSafeInteger(m.n) && claims.length < w.pellets) { p.open = p.open.filter((q) => H.now - q.at <= LATE).slice(-7); p.open.push({ n: m.n, m, w, yaw, over, ft: ft === null ? H.now : ft, left: w.pellets - claims.length, at: H.now, hit: false }); }
+  if (!land(p, w, claims, m, ft, yaw, over, (hits, reach) => shotEvent(p, w, U.dirFrom(yaw, pitch), hits, w.pellets === 1 ? reach : Infinity))) return;
+  p.hits++; const o = p.open.length && p.open[p.open.length - 1]; if (o && o.m === m) o.hit = true;
+}
+/** {t:'late', n, hits} - what the open shot n has hit after all: the shooter's camera was still looking when it was fired
+ *  (SPEC 11.2.1). Judged as the shot itself would have been, once, for the pellets it had left. */
+function onLate(p, m) {
+  const i = p.open.findIndex((q) => q.n === m.n), o = p.open[i];
+  if (!o) return;
+  p.open.splice(i, 1);
+  if (H.phase !== 'play' || M.ending || H.now - o.at > LATE) return;
+  if (land(p, o.w, Array.isArray(m.hits) ? m.hits.slice(0, o.left) : [], o.m, o.ft, o.yaw, o.over) && !o.hit) p.hits++;      // one trigger pull is one hit
+}
+/** Check these claims of one trigger pull, add them up per target and let them hurt. tell(hits, reach): before anybody is. -> has it hurt anybody? */
+function land(p, w, claims, m, ft, yaw, over, tell = null) {
+  const hits = [], tally = new Map(), from = whereAt(p, ft);
   let reach = Infinity, pick = null;
   for (const c of claims) {
     if (!c || typeof c !== 'object') continue;
@@ -980,11 +1003,11 @@ function onFire(p, m) {
     if (sum.zone !== 'head' && (zone === 'head' || amt > sum.top)) { sum.zone = zone; sum.top = amt; }      // a pattern is told by its head hit, else by its best one
     tally.set(u || v, sum);
   }
-  shotEvent(p, w, U.dirFrom(yaw, pitch), hits, w.pellets === 1 ? reach : Infinity);
+  if (tell) tell(hits, reach);
   let landed = !!pick;
   if (pick) takePerk(p, pick);
   for (const [t, sum] of tally) landed = (sum.turret ? hurtTurret(t, sum.amt, p) : damage(p, t, sum.amt, w.id, sum.zone, w.pen) > 0) || landed;
-  if (landed) p.hits++;
+  return landed;
 }
 /** Reloads and swaps are the client's business (it owns its ammunition); the host only tells the others, at most
  *  once per quarter second each so that a broken client cannot flood everyone's event stream. */
@@ -1566,6 +1589,7 @@ export const Host = {
     p.seen = H.now; p.away = false;
     if (msg.t === 'in') onIn(p, msg);
     else if (msg.t === 'fire') onFire(p, msg);
+    else if (msg.t === 'late') onLate(p, msg);
     else if (msg.t === 'swing') onSwing(p, msg);
     else if (msg.t === 'use') useGadget(p, msg);
     else if (msg.t === 'reload') onReload(p, msg);

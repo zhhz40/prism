@@ -377,6 +377,15 @@ async function behaviour(browser, url, w, h) {
   const h3 = await hit({ to: 'p2', zone: 'body', dmg: 30, kill: true, head: false });
   check(g, 'hit marker starts in the same frame as hitconfirm', h1.anims === 1 && h1.op === 1 && !/is-head|is-kill/.test(h1.cls), JSON.stringify(h1));
   check(g, 'head: yellow; tag: red with a burst ring', /is-head/.test(h2.cls) && h2.c !== h1.c && /is-kill/.test(h3.cls) && h3.ring === 1 && h3.c !== h2.c, JSON.stringify([h2, h3]));
+  // the real world: three pulls at nobody say why; right after the camera has shown somebody it is not "nobody", and a hit that is confirmed a moment later takes the words back
+  const pulls = (found, dark, late) => ev(async ([ago, dim, hitLate]) => {
+    const D = window.__demo, G = D.G, was = [G.world, G.set.hit, G.pose], foes = [...G.players.values()].map((p) => [p, p.bot, p.foe]), tick = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    G.world = 'ar'; G.set.hit = 'both'; G.pose = { ...G.pose, seen: false, dark: dim, found: ago === null ? null : { at: G.now - ago } }; for (const p of G.players.values()) if (!p.isMe && p.id !== G.meId) { p.bot = 0; p.foe = true; }
+    for (let i = 0; i < 3; i++) D.bus.emit('shot', { mine: true, by: 'me', pellet: 0, hit: null }); if (hitLate) { await tick(); D.bus.emit('hitconfirm', { to: 'p2', zone: 'body', dmg: 10, kill: false, head: false }); } await tick();
+    const n = document.querySelector('#hud .h-prompt'), out = n.classList.contains('is-on') ? n.textContent.trim() : ''; [G.world, G.set.hit, G.pose] = was; for (const [p, b, f] of foes) { p.bot = b; p.foe = f; } G.now += 9; await tick(); return out;
+  }, [found, dark, late]);
+  const said = [await pulls(null, false, false), await pulls(9, false, false), await pulls(1, false, false), await pulls(1, true, false), await pulls(null, true, false), await pulls(null, false, true)];
+  check(g, 'three pulls at nobody say why nothing happens, and what to do when somebody was there a moment ago', said[0] === 'No player in your sights' && said[1] === said[0] && said[2] === 'Keep the dot on them' && said[3] === said[2] && /^Too dark to see players/.test(said[4]) && said[5] === '', JSON.stringify(said));
   // damage direction arcs
   await ev(() => { const D = window.__demo, s = D.G.self; D.bus.emit('damage', { to: 'me', by: 'p0', amt: 30, src: 'pulse', zone: 'body', hp: 60, absorbed: 0, me: true, mine: false, fromYaw: s.yaw + 90 }); });
   await frames(page);

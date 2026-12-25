@@ -25,7 +25,7 @@ const TEXT = {
   gpsDenied: 'Location access was refused. Tap the icon beside the address, then Permissions, and allow Location.',
   coarse: 'Location is too coarse (±1500 m). Turn on Precise Location.',
 };
-const POSE_KEYS = ['acc', 'anchor', 'box', 'camAspect', 'camera', 'dark', 'err', 'fix', 'heading', 'lag', 'lens', 'moving', 'ok', 'pitch', 'roll', 'seen', 'steps', 'turn', 'vision', 'yaw'];   // SPEC 4.6
+const POSE_KEYS = ['acc', 'anchor', 'blind', 'box', 'camAspect', 'camera', 'dark', 'err', 'fix', 'found', 'heading', 'lag', 'lens', 'moving', 'ok', 'pitch', 'roll', 'seen', 'steps', 'turn', 'vision', 'yaw'];   // SPEC 4.6
 const HOME = { latitude: 24.86, longitude: 67.01, accuracy: 6 };
 const M_LAT = 1 / 110540;
 
