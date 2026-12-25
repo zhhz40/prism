@@ -32,6 +32,9 @@ test('the floor look lasts three seconds: then it may work all the time, or a sl
   const p = makePace('cpu'); assert.ok(run(p, 3, 500, { sweep: true, calm: 1 }).length >= 5); assert.ok(rate(run(p, 9, 500, {}, 3), 5, 12) < 0.9, 'afterwards 40 % again: 0.8 a second');
   assert.ok(run(makePace('gpu'), 3, 60, { sweep: true }).length <= 13, 'and never more than four a second');
 });
+test('a place that is too dark to see anything: a look every few seconds, only to find out that there is light again', () => {
+  for (const how of [{}, { moving: true }, (t) => ({ yaw: t * 60 })]) { const l = run(makePace('gpu'), 30, 60, (t) => ({ ...(typeof how === 'function' ? how(t) : how), calm: 3 })); assert.ok(l.length >= 4 && l.length <= 11, l.length + ' looks in 30 s'); }
+});
 test('a warm phone looks less, a hot one still less', () => {
   const n = [0, 1, 2].map((calm) => run(makePace('gpu'), 20, 60, { calm }).length); assert.ok(n[1] < n[0] * 0.6 && n[2] < n[1] * 0.6, n.join());
 });
@@ -54,6 +57,12 @@ test('a game that stutters while the network works gets fewer looks', () => {
   for (let t = 0, back = 0; t < 40; t += out ? 0.034 : 0.0167) { if (out && t >= back) { p.done(t, 120); out = false; } p.frame(out ? 34 : 16.7); if (p.due(t, { yaw: 0, pitch: 0 })) { p.sent(t, { yaw: 0, pitch: 0 }); out = true; back = t + 0.12; at.push(t); } }
   assert.ok(p.step >= 1, 'step ' + p.step);
   const q = makePace('gpu'); run(q, 30, 120, { dt: 34 }); assert.equal(q.step, 0, 'a game that is slow all the time is not the network\'s fault');
+});
+test('on a faster screen a stutter is a stutter too: 90 and 120 pictures a second', () => {
+  /** Every second frame is late while the network works. ok: may the game go to half the rate instead? */
+  const play = (hz, slower) => { const p = makePace('gpu'), v = 1000 / hz; let back = 0, out = false, k = 0; for (let t = 0; t < 40 && !p.off; ) { const ms = out && k++ % 2 ? 2 * v : v; t += ms / 1000; if (out && t >= back) { p.done(t, 180); out = false; } p.frame(ms, hz, slower); if (p.due(t, { yaw: 0, pitch: 0 })) { p.sent(t, { yaw: 0, pitch: 0 }); out = true; back = t + 0.18; } } return p; };
+  for (const hz of [60, 90, 120]) assert.ok(play(hz).step >= 1, hz + ' Hz: step ' + play(hz).step); const asked = [], p = play(120, () => { asked.push(1); return asked.length < 2; }); assert.ok(asked.length > 1 && p.step >= 1, 'only when the game cannot go slower');
+  const q = makePace('gpu'); let n = 0; for (let i = 0; i < 3000; i++) { q.out = i % 40 < 20; q.frame(1000 / 120, 120, () => { n++; return true; }); } assert.equal(n + q.step, 0, 'frames that come in time are none');
 });
 test('with a limit of its own (tests on a slow computer) a stutter counts for nothing', () => {
   const p = makePace('cpu', 60000); run(p, 60, 3000, () => ({ dt: p.out ? 120 : 30 })); assert.equal(p.step, 0);

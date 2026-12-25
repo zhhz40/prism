@@ -380,11 +380,17 @@ async function sampleAllocations(page, run) {
       const bright = () => { const d = P.glow.d; let n = 0, w = 0, blue = 0; for (let i = 0; i < P.glow.n; i++) { const o = i * F.STRIDE; if (d[o + F.AGE] < 0 || d[o + F.SPRITE] === SPR.streak) continue; n++; w = Math.max(w, d[o + F.S0], d[o + F.S1]); if (d[o + F.TBL] > d[o + F.TR] * 1.02) blue++; } return { n, w: +w.toFixed(1), blue }; };
       const boom = (kind, rad) => { reset({ ar: true }); place(0, 0, 0, 0); bus.emit('boom', { kind, p: [0, 0.15, -5], r: rad }); tick(1 / 60); const a = bright(), ring = live(P.smoke, null, [0, 0.1, -5], 1.6); let ms = 17; while (bright().n && ms < 900) { tick(1 / 60); ms += 17; } const far = P.smoke.n ? Math.max(...Array.from({ length: P.smoke.n }, (_, i) => Math.hypot(P.smoke.d[i * F.STRIDE + F.PX], P.smoke.d[i * F.STRIDE + F.PZ] + 5))) : 0; return { ...a, ms, ring, far: +far.toFixed(1), marks: Fx.stats().decals }; };
       out.blast = boom('nade', 6.5); out.white = boom('flash', 8);
+      // ...and one that lies on a real thing blackens no floor: the camera shows that floor in front of the sofa. The host tells a blast half a metre above where it lies; a rocket at a wall marks the floor below as ever
+      const at = (kind, y, how = { ar: true }) => { reset(how); place(0, 0, 0, 0); bus.emit('boom', { kind, p: [0, y, -5], r: 6.5 }); tick(0.1); return { marks: Fx.stats().decals, smoke: Fx.stats().smoke, light: Fx.stats().glow }; };
+      out.lies = { floor: at('nade', 0.5), sofa: at('nade', 0.5 + 0.85), low: at('nade', 0.5 + 0.35), rocket: at('rocket', 1.1), flash: at('flash', 0.5), flashSofa: at('flash', 1.35), range: at('nade', 1.35, {}) };
       // 8. what is not light takes the room's light (smoke, dust, debris); glow does not
       const lit = () => { tick(1 / 60); const u = S.mat.uniforms.uLit.value; return [u.x, u.y, u.z].map((v) => +v.toFixed(3)); };
       reset({ ar: true }); R.camLight = { level: 0.35, r: 1, g: 1, b: 1 }; out.litDark = lit();
       R.camLight = { level: 1.6, r: 1.1, g: 1, b: 0.9 }; out.litSun = lit();
       reset(); out.litRange = lit();                                  // the range has its own light
+      // a mark on a real wall is a part of that wall: it takes all of the light, not the root of it, or it would shine in a dim room
+      const hole = (level) => { reset({ ar: true }); if (level) R.camLight = { level, r: 1, g: 1, b: 1 }; else delete R.camLight; place(0, 0, 0, 0); tick(1 / 60); bus.emit('shot', { by: 'me', w: 'pulse', o: [0, 1.62, 0], d: [0, 0, -1], len: 4, pellet: 0, mine: true, hit: { kind: 'world', id: null, zone: null, p: [0, 1.62, -4], n: [0, 0, 1], real: true, soft: false } }); tick(0.2); const o = P.decal.last; return P.decal.n ? +(P.decal.d[o + F.TR] * S.mat.uniforms.uLit.value.x).toFixed(4) : 0; };
+      out.hole = [hole(0), hole(0.36), hole(1.4)];
       delete R.camLight; reset({ ar: true }); out.litNone = lit();     // an Engine without the value: as before
       return out;
     });
@@ -399,8 +405,10 @@ async function sampleAllocations(page, run) {
     check('...at quality 0 less of it', sh.down.q0.total < sh.down.q2.total && sh.down.q0.total >= 4 && sh.down.q0.left === 0, JSON.stringify(sh.down.q0));
     check('a boss arrives with more dust than a bot, neither with a beam of light', sh.bossIn.dust > sh.droneIn.dust * 1.5 && sh.bossIn.light === 0 && sh.droneIn.light === 0 && sh.bossIn.left === 0, JSON.stringify([sh.droneIn, sh.bossIn]));
     check('a grenade: smoke at once, still hanging a second and a half on, thinned out to nothing after three and a half', sh.nade.smoke >= 6 && sh.nade.hang >= 3 && sh.nade.left === 0, JSON.stringify(sh.nade));
+    check('a grenade that goes off on a real sofa or a low table leaves no black mark on the floor under it and throws up no floor; on the floor it does, and so does a rocket at a wall', [sh.lies.sofa, sh.lies.low].every((l) => l.marks === 0 && l.smoke > 4 && l.light > 0 && l.smoke < sh.lies.floor.smoke) && sh.lies.floor.marks === 1 && sh.lies.rocket.marks === 1 && sh.lies.flashSofa.smoke < sh.lies.flash.smoke && sh.lies.range.marks === 1, JSON.stringify(sh.lies));
     check('its light is a flash of at most 80 ms and 7 m, dust runs out along the ground at once, a scorch is left', sh.blast.n > 0 && sh.blast.ms <= 84 && sh.blast.w <= 7 && sh.blast.far > 2.5 && sh.blast.marks === 1, JSON.stringify(sh.blast));
     check('a flash grenade is white, not blue, and fades within half a second', sh.white.n > 0 && sh.white.blue === 0 && sh.white.ms > 80 && sh.white.ms <= 500, JSON.stringify(sh.white));
+    check('a mark on a real wall is as dim as the wall in a dim room', sh.hole[0] > 0 && Math.abs(sh.hole[1] / sh.hole[0] - 0.36) < 0.03 && sh.hole[2] >= sh.hole[0], JSON.stringify(sh.hole));
     check('smoke and dust take the room\'s light in the real world (dimmer in a dark room, brighter and tinted in sunlight), never on the range',
       sh.litDark[0] < 0.7 && sh.litDark[0] > 0.5 && sh.litSun[0] > 1.15 && sh.litSun[0] > sh.litSun[2] && sh.litRange.join() === '1,1,1' && sh.litNone.join() === '1,1,1', JSON.stringify([sh.litDark, sh.litSun, sh.litRange, sh.litNone]));
     const shSteps = [];

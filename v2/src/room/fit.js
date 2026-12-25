@@ -32,30 +32,33 @@ export const invOf = (g, d) => g.a * d + g.b;
 
 /* ---- one look, thinned out ---- */
 const B_LOW = -0.04, B_HIGH = 0.3, NEAR = 0.075, UNDER = -0.12, Q_MIN = 0.07;                  // b is about 1/z of the farthest thing in the picture: 0 where that is the sky, 0.10 to 0.17 in a room, up to 0.28 for a look down in a small one; a floor point agrees within 7.5 %, lies under the floor from 12 % on
-const SOFT = 0.35, HIGH = 0.5;                                  // the same limits for b (soft, hard) where the memory backs the look: right before a wall all is near
+const BEFORE = 1.3, SOFT = 0.35, HIGH = 0.5;                                  // the same limits for b (soft, hard) where the memory backs the look: right before a wall all is near
 /** About 900 points of a look: d, the direction (x, y), 1/z the floor would have there, the world direction, and what the memory knows (1/z and trust). null: no picture in it. */
 function thin(L, memory, step) {
   const { d, w, h, view } = L, c = lens(view.hfov, view.ratio), S = step || Math.max(1, Math.round(w / 40)), nx = Math.floor((w - (S >> 1) - 1) / S) + 1, ny = Math.floor((h - (S >> 1) - 1) / S) + 1, N = nx * ny;
-  const T = { n: N, nx, ny, d: new Float32Array(N), x: new Float32Array(N), y: new Float32Array(N), q: new Float32Array(N), X: new Float32Array(N), Y: new Float32Array(N), Z: new Float32Array(N), len: new Float32Array(N), m: new Float32Array(N), mw: new Float32Array(N), lo: Infinity, hi: -Infinity, soft: 0.2, high: B_HIGH, look: L, lens: c }, W = [0, 0, 0], known = { m: 0, trust: 0, hold: 0 };
+  const T = { n: N, nx, ny, d: new Float32Array(N), x: new Float32Array(N), y: new Float32Array(N), q: new Float32Array(N), X: new Float32Array(N), Y: new Float32Array(N), Z: new Float32Array(N), len: new Float32Array(N), m: new Float32Array(N), mw: new Float32Array(N), lo: Infinity, hi: -Infinity, soft: 0.2, high: B_HIGH, look: L, lens: c }, W = [0, 0, 0], known = { m: 0, trust: 0, grip: 0, back: 0, hold: 0 };
   let k = 0, all = 0, tr = 0;
   for (let j = S >> 1; j < h; j += S) for (let i = S >> 1; i < w; i += S, k++) {
     const x = (2 * (i + 0.5) / w - 1) * c.tx, y = (1 - 2 * (j + 0.5) / h) * c.ty, v = d[j * w + i]; if (!(v > -1e6 && v < 1e6)) return null;
     toWorld(x, y, view.yaw, view.pitch, view.roll, W); T.d[k] = v; T.x[k] = x; T.y[k] = y; T.X[k] = W[0]; T.Y[k] = W[1]; T.Z[k] = W[2]; T.len[k] = Math.hypot(x, y, 1); if (v < T.lo) T.lo = v; if (v > T.hi) T.hi = v;
-    if (memory) { memory.know(W[0], W[1], W[2], known); if (known.trust > 0.05) { T.m[k] = T.len[k] / known.m; all += T.mw[k] = known.trust * known.hold; tr += known.trust; } }
+    if (memory) { memory.know(W[0], W[1], W[2], known); if (known.grip > 0.05) { T.m[k] = T.len[k] / known.m; all += T.mw[k] = known.grip * known.hold * (known.back > 0 && 1 / known.m < known.back * 0.9 ? 0.25 : 1); tr += known.grip; } }
   }
-  if (!(T.hi - T.lo > 1e-4)) return null; T.known = all / N; T.trusted = tr / N; if (T.known > 0.2) { T.soft = SOFT; T.high = HIGH; } if (all) for (let i = 0, f = 1 / Math.max(T.known, 0.35); i < N; i++) T.mw[i] *= f; lean(T, view.tilt, view.eye); return T;                        // all the memory says weighs as one, however much of the picture it covers
+  if (!(T.hi - T.lo > 1e-4)) return null; T.known = all / N; T.trusted = tr / N; if (T.known > 0.2) { T.soft = SOFT; T.high = HIGH; } if (all) for (let i = 0, f = 1 / Math.max(T.known, 0.35); i < N; i++) T.mw[i] *= f; lean(T, view.tilt, view.eye);
+  if (tr) for (let i = 0; i < N; i++) if (T.mw[i] > 0.3 && T.q[i] > Q_MIN && T.m[i] > T.q[i] * BEFORE) T.q[i] = -1;        // the memory knows something that stands well before the floor there: what looks like floor behind it is a wall
+  return T;
 }
 /** Where the floor is in this look, with the floor's normal leaning by tilt.x to the right and tilt.z to the back (degrees). */
 function lean(T, tilt, eye) { const tx = tilt ? tilt.x * DEG : 0, tz = tilt ? tilt.z * DEG : 0, n = eye * Math.hypot(1, tx, tz); for (let k = 0; k < T.n; k++) T.q[k] = -(T.X[k] * tx + T.Y[k] + T.Z[k] * tz) / n; }
 
 /** How well a, b explain a look: floor points for it, points under the floor hard against it (nothing in a room lies there), the memory for or against. Per point of the look. */
 function worth(T, a, b, gain, out) {
-  let s = 0, nin = 0, nunder = 0, nm = 0, mAll = 0, mBad = 0, nq = 0; const { n, d, q, m, mw } = T;
+  let s = 0, nin = 0, nunder = 0, nm = 0, mAll = 0, mBad = 0, nq = 0, fs = 0, f1 = 0, f2 = 0; const { n, d, q, m, mw } = T;
   for (let k = 0; k < n; k++) {
     const v = a * d[k] + b, f = q[k];
-    if (f > Q_MIN) { nq++; const e = (v - f) / (f + 0.02); if (e < UNDER) { s -= e < 2 * UNDER ? 1.8 : 1; nunder++; } else if (e < NEAR && e > -NEAR) { s += 1 - 0.5 * Math.abs(e) / NEAR; nin++; } } else if (v < -0.015) { s -= 0.5; nunder++; }
+    if (f > Q_MIN) { nq++; const e = (v - f) / (f + 0.02); if (e < UNDER) { s -= e < 2 * UNDER ? 1.8 : 1; nunder++; } else if (e < NEAR && e > -NEAR) { fs += 1 - 0.5 * Math.abs(e) / NEAR; nin++; f1 += f; f2 += f * f; } } else if (v < -0.015) { s -= 0.5; nunder++; }
     if (gain && mw[k] > 0) { const e = Math.abs(v - m[k]) / (m[k] + 0.03), w = mw[k]; mAll += w; if (e < 0.16) { s += gain * w * (1 - e / 0.16); nm += w; } else if (e > 0.3) { s -= gain * 0.4 * w; mBad += w; } }
   }
+  if (nin) { const c = ramp(Math.sqrt(Math.max(0, f2 * nin / (f1 * f1) - 1)), 0.05, 0.1); s += fs * c; nin *= c; }           // a flat answer agrees with the floor along one line of the picture, whatever is there: only a floor that runs from near to far counts
   const o = b < 0 ? b / 0.03 : b > T.soft ? (b - T.soft) / 0.06 : 0; s = s / n - 0.03 * o * o;
   if (out) { out.floor = nin / n; out.under = nunder / n; out.below = nq ? nunder / nq : 0; out.mem = nm / n; out.memAll = mAll / n; out.memBad = mBad / n; out.worth = s; } return s;
 }
@@ -93,14 +96,26 @@ function reachOf(T, g, gain) { const Q = []; for (let k = 0; k < T.n; k++) { con
  *  is sure of (against: true: do not put it in; a few of those in a row mean that the player walked or the room changed). */
 export function fitLook(d, w, h, view, memory, last) {
   if (memory && memory.settle) memory.settle(); const T = thin({ d, w, h, view }, memory); if (!T) return null;
-  const g = held(T, memory ? 0.08 : 0, last); if (!memory || !g || (!g.against && g.agree > 0.75)) return g;
+  const g = held(T, memory ? 0.08 : 0, last); if (!memory || !g || (!g.against && g.agree > 0.75)) return curved(T, g, memory);
   // a table that looks like the floor: what the memory says decides, if one a, b suits it well and leaves nothing under the floor that was not there before. A memory that has crept away does leave something there
-  const m = held(T, 0.6, last); return m && !m.against && m.agree > Math.max(0.65, g.agree + 0.15) && (g.against || m.under < g.under + 0.01) ? m : g;
+  const m = held(T, 0.6, last); return m && !m.against && m.agree > Math.max(0.65, g.agree + 0.15) && (g.against || m.under < g.under + 0.01) ? curved(T, m, memory) : curved(T, g, memory);
 }
+/** The network's answer is not quite a straight line of 1/z: in one room everything nearer than the wall read up to 1.6 times too far. Where the memory knows the same things from looks with the
+ *  floor in them, the line is bent to it: for each part of the range of answers the middle of what the memory says there. g.curve: 1/z for BENDS + 1 answers from g.lo to g.hi, never falling. */
+const PARTS = 10, BENDS = 40, OTHER = 0.45, FEW = 6, STILL = 0.01, OFF = new Float32Array(PARTS);
+function curved(T, g, memory) {
+  if (!memory || !g || !g.good) return g; const { n, d, q, m, mw } = T, S = Array.from({ length: PARTS }, () => []), w = PARTS / (g.hi - g.lo);
+  for (let k = 0; k < n; k++) { const v = Math.max(0.01, g.a * d[k] + g.b), t = mw[k] > 0.3 ? m[k] : q[k] > Q_MIN && Math.abs(v - q[k]) < NEAR * (q[k] + 0.02) ? q[k] : 0; if (!(t > 0)) continue; const e = Math.log(t / v); if (e < OTHER && e > -OTHER) S[Math.min(PARTS - 1, Math.floor((d[k] - g.lo) * w))].push(e); }    // farther apart: something else stands there now
+  for (let i = 0; i < PARTS; i++) { const s = S[i].sort((a, b) => a - b); const c = s.length ? s[s.length >> 1] * s.length / (s.length + FEW) : 0; OFF[i] = c > STILL ? c - STILL : c < -STILL ? c + STILL : 0; }
+  const C = g.curve = new Float32Array(BENDS + 1); let top = 0; for (let i = 0; i <= BENDS; i++) { const x = i / BENDS * PARTS - 0.5, j = clamp(Math.floor(x), 0, PARTS - 2), f = clamp(x - j, 0, 1), v = Math.max(0.01, g.a * (g.lo + (g.hi - g.lo) * i / BENDS) + g.b) * Math.exp(OFF[j] * (1 - f) + OFF[j + 1] * f); C[i] = top = Math.max(top, v); }
+  return g;
+}
+/** The answers of a look, changed so that a * d + b is what the curve says. */
+export function straighten(d, n, g) { const C = g.curve; if (!C) return; const s = BENDS / (g.hi - g.lo), k = 1 / g.a; for (let i = 0; i < n; i++) { let x = (d[i] - g.lo) * s; x = x > 0 ? (x < BENDS ? x : BENDS - 1e-3) : 0; const j = x | 0; d[i] = (C[j] + (C[j + 1] - C[j]) * (x - j) - g.b) * k; } }
 function held(T, gain, last) {
   const C = guesses(T, gain, last, 5); if (!C.length) return null; const o = {}; let best = null, top = -Infinity;
   for (const c of C.slice(0, 3)) { worth(T, c.a, c.b, 0, o); const p = polish(T, c, gain * 2 * (1 - 0.9 * ramp(o.floor, 0.02, 0.08)), 5, null, last && last.base), s = worth(T, p.a, p.b, gain); if (s > top) { top = s; best = p; } }
-  worth(T, best.a, best.b, gain, o); const g = { a: best.a, b: best.b, lo: T.lo, hi: T.hi, floor: o.floor, under: o.under, mem: o.mem, agree: o.memAll > 0 ? o.mem / o.memAll : 0, reach: reachOf(T, best, gain), sure: 0, good: false, against: false, base: last && last.base !== undefined ? last.base : 0.07, hold: 1 };
+  worth(T, best.a, best.b, gain, o); const g = { a: best.a, b: best.b, lo: T.lo, hi: T.hi, floor: o.floor, under: o.under, mem: o.mem, agree: o.memAll > 0 ? o.mem / o.memAll : 0, reach: reachOf(T, best, gain), sure: 0, good: false, against: false, known: T.known, base: last && last.base !== undefined ? last.base : 0.07, hold: 1 };
   const bad = o.memAll > 0 ? o.memBad / o.memAll : 0, byFloor = ramp(o.floor, 0.02, 0.10) * ramp(-o.below, -0.12, -0.02) * ramp(g.reach, 1.6, 3), byMemory = ramp(o.mem * Math.max(T.known, 0.35), 0.03, 0.15) * ramp(g.agree, 0.4, 0.7);
   if (!gain) { g.sure = 0.6 * byFloor; g.good = g.sure > 0.3; return g; }
   // a look that the memory knows nothing of is not taken: a worktop alone in the picture is a floor like any other. Turning on from what is known links one look to the next

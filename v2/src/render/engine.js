@@ -6,6 +6,7 @@ import { ray as castRay } from '../core/arena.js';
 import { Vision } from '../client/vision.js';
 import { selfZoom } from '../client/zoom.js';
 import { makeGovernor, ladderFor, gpuClass, LADDER } from './governor.js';
+import { makeOrder } from './order.js';
 import { makeWarmer } from './warm.js';
 import { ROOM_ENV } from './roomenv.js';
 import { makeFloor, makeSoftShadows } from './floor.js';
@@ -131,7 +132,7 @@ function flightPose(t, out) {
 const FLIGHT_SECONDS = FLIGHT.length * FLIGHT_STEP;
 
 const S = {            // private engine state
-  ctx: null, lost: false, world: 'sim', gov: null, last: 0, camStamp: -1,
+  ctx: null, lost: false, world: 'sim', gov: null, order: makeOrder(), last: 0, camStamp: -1,
   flightT: 0, flightFixed: false, trauma: 0, wasAlive: true, downAt: 0, downYaw: 0, downMax: 2.8,
   matchAt: -9, wasMatch: false, hemi: null, key: null, envRoom: null, envSim: null, roomPic: null, range: null, floor: null, soft: null, finish: null,
   viewSun: 1, shadowMode: '', shadowOff: false, hurry: false, restTo: 0, mobile: false, cls: 'high', chip: '', ladder: null, warm: null, first: 0, wait: false, scanAt: 0, lostAt: 0, pose: [0, 0, 0, 0, 0, 0],
@@ -166,7 +167,7 @@ function useEnv() {
 // ---------------------------------------------------------------- quality ----
 function pixelRatio() {
   const View = S.ctx.View;
-  let pr = S.ladder[S.gov.tier][0] * (1 - 0.1 * S.gov.heat);
+  let pr = S.ladder[S.gov.tier][0] * (1 - 0.1 * S.order.picture);
   const px = View.w * View.h * pr * pr, max = 3.4e6;                 // never shade more than ~3.4 MP
   if (px > max) pr *= Math.sqrt(max / px);
   return Math.max(0.5, pr);
@@ -197,7 +198,7 @@ function applyTier(announce) {
   R.quality = q;
   setShadows();
   resize();
-  Vision.calm = S.gov.heat;
+  Vision.calm = S.order.finder;
   if (changed && announce) S.ctx.bus.emit('quality', { level: q });
 }
 function chipName(gl) {
@@ -348,7 +349,7 @@ function updateViewLight(dt) {
 // ---------------------------------------------------------------- the picture at night (SPEC 13.13, night.js) ----
 const UNLIT = 38;                      // a picture darker than this on average: a street without lamps (0..255)
 const NO_TONE = { luma: -1, r: 0, g: 0, b: 0, n: 0 }, SPOT = { x: 0, y: 0, behind: false };
-const NIGHT = { lag: 0, tanX: 0.65, rot: 0, lens: 1, ms: 0, rate: 60, heat: 0, wide: 2, glow: { u: 0.5, v: 0.6, k: 0, was: false } };
+const NIGHT = { lag: 0, tanX: 0.65, rot: 0, lens: 1, ms: 0, rate: 60, heat: 0, spare: null, wide: 2, glow: { u: 0.5, v: 0.6, k: 0, was: false } };
 /** Once a frame, before anything is drawn: the camera picture is lifted when it is dark. Costs nothing by day. */
 function updateNight(dt, now, ms) {
   const N = S.night, G = S.ctx.G, p = G.phase; if (!N) return;
@@ -360,9 +361,9 @@ function updateNight(dt, now, ms) {
     const lens = pose.lens > 1 ? pose.lens : 1;
     o.lag = pose.lag || 0.1; o.rot = View.rot; o.lens = lens; o.wide = video.videoWidth / video.videoHeight || 1.78;
     o.tanX = Math.tan(clamp((G.cfg && G.cfg.arFov) || 66, 30, 120) * DEG / 2) * (View.rot ? H && W / H : 1) * cut / lens;
-    o.ms = S.gov.frozen || S.warm.left || Vision.warming || now < S.nightCalm ? 0 : ms;     // while things are made ready, the person finder too, a late frame is not the night picture's fault
-    o.rate = S.gov.rate; o.heat = S.gov.heat;
-    N.step(now, dt, t.luma, o); if (S.unlit < 2 && p !== 'end') careful(t);
+    o.ms = S.gov.frozen || S.warm.left || Vision.warming || now < S.nightCalm || !S.order.own ? 0 : ms;     // while things are made ready, the person finder too, or the depth network works, a late frame is not the night picture's fault
+    o.rate = S.gov.rate; o.heat = S.order.picture > 0 ? 2 : 0; o.spare = S.order.canvas; const how = N.how;
+    N.step(now, dt, t.luma, o); if (N.how !== how && how !== 'off' && N.how !== 'off') S.order.stepped(S.gov, S.ctx.mods.Room || null, performance.now() / 1000); if (S.unlit < 2 && p !== 'end') careful(t);
   } else N.off();
   R.camLate = N.late; calmScreen(S.dusk.step(now, N.how === 'off' ? 0 : N.lift));
 }
@@ -371,7 +372,7 @@ function calmScreen(on) { if (on !== S.nightOn) { S.nightOn = on; document.body.
 function nightOff() { const N = S.night; if (!N) return; if (N.how !== 'off' || N.lift) N.stop(); R.camLate = 0; S.dusk.stop(); calmScreen(false); }
 /** Once a match, when the place is really dark (two looks in a row): a line about the ground. */
 function careful(t) {
-  if (t.n === S.unlitN || !(t.luma >= 0)) return;
+  if (t.n === S.unlitN || !(t.luma >= 0) || (S.ctx.G.phase === 'countdown' && S.ctx.mods.Room && S.ctx.mods.Room.ask)) return;      // one line at a time: while the 3-2-1 waits for the look at the floor, this one comes right after it
   S.unlitN = t.n; S.unlit = t.luma < UNLIT ? S.unlit + 1 : 0;
   if (S.unlit === 2) S.ctx.bus.emit('toast', { text: 'It is dark here. Play only where you can see the ground.', kind: 'info', ground: true });
 }
@@ -567,7 +568,7 @@ export const Engine = {
       S.nightCalm = performance.now() / 1000 + 2; S.gov.settle(performance.now() / 1000, 2); S.scanAt = 0;
       const on = e && e.to !== 'home' && e.to !== 'lobby'; holdEffects(on); if (!on) { setShadows(); nightOff(); }
       if (e && (e.to === 'countdown' || (e.to === 'play' && e.from !== 'countdown'))) {      // a new match for this phone, or one that was running when it joined
-        S.unlit = 0; if (S.night) S.night.start(S.cls === 'low' || S.gov.heat > 1 || (G.cfg && G.cfg.quality === 'low') ? 1 : 2);
+        S.order.start(); S.unlit = 0; if (S.night) S.night.start(S.cls === 'low' || S.order.picture > 0 || (G.cfg && G.cfg.quality === 'low') ? 1 : 2);
       }
     });
     bus.on('cfg', (e) => {
@@ -611,7 +612,7 @@ export const Engine = {
     if (R && S.lost && S.lostAt && !document.hidden && performance.now() - S.lostAt > GONE_MS) { S.lostAt = 0; S.ctx.bus.emit('toast', { text: 'The 3D picture stopped. Reload the page.', kind: 'warn' }); }
     if (!R || S.lost || R.renderer.getContext().isContextLost()) return;      // taken away since the last frame: the page is told a moment later, and three.js would stumble over it
     const t = performance.now(), ms = t - S.last; S.last = t;
-    if (S.gov.sample(ms, t / 1000, S.work)) applyTier(true);
+    if (S.order.frame(S.gov, S.ctx.mods.Room || null, ms, t / 1000, S.work)) applyTier(true);
     if (!warmUp(t)) return;
     if (S.ctx.G.still) { R.renderer.info.reset(); return; }             // a menu that covers the whole screen (ui/stage.js): nothing to draw, the phone stays cool
     if (S.camStamp !== now) updateCamera(dt, now);

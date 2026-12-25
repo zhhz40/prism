@@ -44,7 +44,10 @@ const mid = (l) => (l.length ? sorted(l)[l.length >> 1] : 0);
  *  pass(t)               every animation frame, t in ms: false = leave this one out (that is how 30 stays an even 30)
  *  sample(ms, now, work) every drawn frame: its length, the clock in seconds, the script's share of it (ms, optional).
  *                        Returns '' or what changed: 'tier' | 'rate' | 'heat'
- *  settle(now, secs)     something else happened (a phase, a resize): look again after so many seconds */
+ *  most, spare           set by who gives way (order.js): how far heat may count; spare() is asked before the last effects or half the
+ *                        frames go, and true means: something else went instead ('spare')
+ *  settle(now, secs)     something else happened (a phase, a resize): look again after so many seconds
+ *  halve(now)            half the frames, evenly, where that is still 60 a second or more: true = done. top: not above this rate until order.js takes it back */
 export function makeGovernor(opts = {}) {
   const Q = opts.qualities || LADDER.map((l) => l[1]), last = (opts.hi === undefined ? Q.length - 1 : opts.hi);
   const raw = new Float64Array(48), tries = opts.tries || 1;
@@ -55,7 +58,7 @@ export function makeGovernor(opts = {}) {
   const fails = new Map();
   const G = {
     tier: clamp(opts.start || 0, opts.lo || 0, last), lo: opts.lo || 0, hi: last, frozen: !!opts.frozen,
-    hz: 60, known: false, rate: 60, heat: 0, capped: false,
+    hz: 60, known: false, rate: 60, heat: 0, capped: false, most: 2, spare: null, top: Infinity,
     pass(t) {
       const d = t - rawAt; rawAt = t;
       if (d > 0 && d < 250) { raw[rawN++ % raw.length] = d; if (rawN % 24 === 0) this.look(); }
@@ -88,6 +91,7 @@ export function makeGovernor(opts = {}) {
       if (good >= upWait && this.climb(now, w)) return this.why;
       return '';
     },
+    halve(now) { if (this.frozen || this.rate < this.hz || this.hz < 115) return false; this.top = this.rate = this.hz / 2; return this.moved('rate', now, 1.5); },
     moved(why, now, secs) { this.why = why; changedAt = now; this.settle(now, secs); return true; },
     down(now, med, w) {
       // A browser that never goes above 30 (an iPhone in low power mode) is not a slow phone: fewer pixels change nothing.
@@ -105,16 +109,18 @@ export function makeGovernor(opts = {}) {
         this.rate = this.hz / 2; this.tier = Math.min(this.tier, Math.max(this.lo, opts.start || 0)); return this.moved('rate', now, 1.5);
       }
       if (this.tier < this.hi) {
-        const q = Q[this.tier]; this.tier++;
-        if (cpu) while (this.tier < this.hi && Q[this.tier] === q) this.tier++;
-        return this.moved('tier', now, 1.2);
+        const q = Q[this.tier]; let to = this.tier + 1;
+        if (cpu) while (to < this.hi && Q[to] === q) to++;
+        if (q > 0 && Q[to] === 0 && this.spare && this.spare()) return this.moved('spare', now, 1.5);
+        this.tier = to; return this.moved('tier', now, 1.2);
       }
+      if (this.rate > 30 && this.spare && this.spare()) return this.moved('spare', now, 1.5);
       if (this.rate > 30) { this.rate = 30; return this.moved('rate', now, 1.5); }
       bad = 0; return false;
     },
     climb(now, w) {
       const may = (k) => !(now < (no.get(k) || 0));
-      if (this.rate < this.hz) {                                        // back to a faster rate first, but only with plenty in hand
+      if (this.rate < Math.min(this.hz, this.top)) {                    // back to a faster rate first, but only with plenty in hand
         const next = this.rate === 30 && this.hz > 75 ? this.hz / 2 : this.hz, k = 'rate' + next;
         if (good >= 2 * upWait && w < 550 / next && may(k) && (next === this.hz / 2 || this.tier <= Math.max(this.lo, opts.start || 0) || this.rate === 30)) { this.rate = next; up = k; return this.moved('rate', now, 1.5); }
       }
@@ -128,7 +134,7 @@ export function makeGovernor(opts = {}) {
       if (blockSpan < BLOCK) return false;
       blocks.push(mid(block)); block = []; blockSpan = 0; if (blocks.length > 60) blocks.shift();
       const n = blocks.length, best = Math.min(...blocks), low = Math.min(blocks[n - 1], blocks[n - 2] || 0);
-      if (n > BLOCKS && best > 2 && low > HOT * best && blocks[n - 1] >= blocks[n - 3] && this.heat < 2) { this.heat++; heatAt = now; return this.moved('heat', now, 1.5); }
+      if (n > BLOCKS && best > 2 && low > HOT * best && blocks[n - 1] >= blocks[n - 3] && this.heat < this.most) { this.heat++; heatAt = now; return this.moved('heat', now, 1.5); }
       if (this.heat > 0 && now - heatAt > 120 && n > BLOCKS && Math.max(blocks[n - 1], blocks[n - 2]) < COOL * best) { this.heat--; heatAt = now; return this.moved('heat', now, 1.5); }
       return false;
     },

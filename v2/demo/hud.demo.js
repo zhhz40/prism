@@ -309,6 +309,8 @@ const SCENES = {
       say('lead_taken'); bus.emit('energy', { amt: 2, why: 'tag' });
     });
   },
+  /** The real room asks for a look at the floor: the last of all lines (room.js, hud.js floorLine). */
+  floor() { base('ffa'); phase('play'); kill('p0', 'p2', 'pulse'); kill('p3', 'p4', 'nade'); G.self.target = null; ctx.mods.Room = { ask: { part: 0.4 }, on: null, read(v) { this.on = v; } }; state.jump = 8; },
   empty() { base('ffa'); phase('play'); feedSome(); G.self.ammo.pulse = 0; G.self.energy = 1; G.self.target = null; },
   reload() {
     base('ffa'); phase('play'); feedSome();
@@ -459,6 +461,7 @@ function step(spec) {
   const parts = String(spec || 'play').split('.')[0].split('+'), scene = SCENES[parts[0]] ? parts[0] : 'play';
   const mods = {}; parts.slice(1).forEach((m) => { mods[m] = true; });
   state.scene = scene; state.mods = mods;
+  ctx.mods.Room = null;
   sheet(false);
   safeAreas(mods.sa ? 'sa' : mods.cut ? 'cut' : '');
   SCENES[scene]();

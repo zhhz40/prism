@@ -1,7 +1,7 @@
 // Metres by direction: what the phone remembers of the room, and the questions the game asks it (src/room/memory.js).   node --test test/unit/roommemory.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Memory } from '../../src/room/memory.js';
+import { Memory, angle } from '../../src/room/memory.js';
 import { toWorld, fitLook } from '../../src/room/fit.js';
 import { ROOM, SOFA, VIEW, look, sweep, cast, DEG } from './roomscene.mjs';
 
@@ -30,6 +30,13 @@ test('an edge that flips from look to look does not flicker a soldier, a real ch
   const M = new Memory(), near = look([[-9, 9, 0, 3, -2.1, -2]], { ...VIEW, pitch: -5 }, { bend: 0, noise: 0 }), far = look([[-9, 9, 0, 3, -5.1, -5]], { ...VIEW, pitch: -5 }, { bend: 0, noise: 0 }); let t = 0; const put = (l) => M.put(l.d, l.w, l.h, l.view, fitOf(l), t += .3), hid = () => M.hides(0, 1.2, -4, EYE) > .5;
   for (let i = 0; i < 3; i++) put(near); assert.ok(hid()); let flips = 0, was = hid(); for (let i = 0; i < 10; i++) { put(i % 2 ? near : far); if (hid() !== was) { flips++; was = hid(); } } assert.ok(flips <= 1, 'flips ' + flips);
   for (let i = 0; i < 3; i++) put(near); assert.ok(hid(), 'near for three looks: cover'); for (let i = 0; i < 3; i++) put(far); assert.ok(!hid(), 'gone for three looks: no cover');
+});
+test('one picture that reads a known wall too near is no proof, however often the still phone sends it; from another direction it is, and a person who steps in is believed at once', () => {
+  for (const [gap, away] of [[.3, 0], [4, 16]]) {                          // s between two looks, and how long the phone looked elsewhere: a fast phone, a very slow one that comes back
+    const M = new Memory(), at = (z, yaw) => look([[-9, 9, 0, 3, -z - .1, -z]], { ...VIEW, pitch: -5, yaw }, { bend: 0, noise: 0 }); let t = 0; const put = (z, yaw) => { const l = at(z, yaw); M.put(l.d, l.w, l.h, l.view, fitOf(l), t += gap); }, hid = (d) => M.hides(0, 1.2, -d, EYE) > .5;
+  for (const y of [-12, -4, 4, 12]) put(4.1, y); assert.ok(!hid(3.7) && hid(4.8)); t += away; for (let i = 0; i < 6; i++) { put(3.1, 8 + .2 * i); assert.ok(!hid(3.7), 'look ' + i + ' reads ' + M.at(0, -5).m); }
+  put(3.1, 3); put(3.1, -2); assert.ok(hid(3.7), 'said from three directions'); for (const y of [-12, -4, 4, 12, 8, 2]) put(4.1, y); assert.ok(!hid(3.7), 'farther is believed as ever'); put(1.8, 2); put(1.8, 2); assert.ok(hid(3), 'somebody stands there now');
+  }
 });
 test('walk: things come nearer, turn aside, and what comes into view is not made up', () => {
   const M = filled([...ROOM, SOFA], 3); for (let i = 0; i < 10; i++) M.walk(0, -.1); const g = M.at(0, -20), t = cast([...ROOM, SOFA], 0, EYE, -1, ...dir(0, -20)); assert.ok(g.trust > .2 && Math.abs(g.m - t) < .1 * t, `${g.m} for ${t}, trust ${g.trust}`);
@@ -61,4 +68,27 @@ test('out of doors, and far away anywhere, cover whose foot is not seen has to r
   put(4.5, false, true); assert.equal(M.open, 0); assert.ok(man(5.4) > .5, 'in a room, 4.5 m, the man at 5.4'); put(4.5, true, true); assert.ok(M.open > .9, 'open ' + M.open); assert.ok(man(5.4) < .2, 'open and no foot in sight: ' + man(5.4)); assert.ok(man(7) > .5, 'the man at 7 m');
   put(4.5, true, false); assert.ok(man(5.4) > .5, 'its foot is seen on the ground'); assert.equal(man(4.7), 0);
   put(8, false, true); assert.equal(man(10), 0, 'a room 8 m long'); assert.ok(man(13.5) > .5); put(8, false, false); assert.ok(man(10) > .5, 'with its foot in sight');
+});
+test('which way a surface looks is right up to its edge: the top of the sofa is not taken for the wall behind it, nor its front for the floor', () => {
+  const M = filled([...ROOM, SOFA]), o = { x: 0, y: 0, z: 0 }, top = Math.atan((1.62 - 0.85) / 3.6) / DEG, front = Math.atan((1.62 - 0.85) / 2.7) / DEG; let n = 0; const off = [];
+  for (let yaw = -14; yaw <= 4; yaw += 1) { const c = Math.cos(yaw * DEG), t = Math.atan(Math.tan(top * DEG) * c) / DEG, f = Math.atan(Math.tan(front * DEG) * c) / DEG;
+    for (let p = t + 0.8; p <= f - 0.8; p += 0.5) { n++; M.normal(yaw, -p, o); if (o.y < 0.85) off.push(`top ${yaw} -${p.toFixed(1)}: ${o.y.toFixed(2)}`); }
+    for (let p = f + 0.8; p <= f + 6; p += 0.5) { n++; M.normal(yaw, -p, o); if (o.z < 0.85) off.push(`front ${yaw} -${p.toFixed(1)}: ${o.z.toFixed(2)}`); }
+    for (let p = t - 0.8; p >= t - 5; p -= 0.5) { n++; M.normal(yaw, -p, o); if (o.z < 0.85) off.push(`wall ${yaw} -${p.toFixed(1)}: ${o.z.toFixed(2)}`); } }
+  assert.ok(n > 300); assert.ok(off.length <= n * 0.03, `${off.length} of ${n}: ${off.slice(0, 6).join(' | ')}`);
+});
+
+test('the quick angle is Math.atan2, a millionth of a radian or less off, round the whole circle and on the axes', () => {
+  let most = 0; for (let i = 0; i < 200000; i++) { const a = i / 200000 * 2 * Math.PI - Math.PI, r = 0.01 + i % 97, y = Math.sin(a) * r, x = Math.cos(a) * r; most = Math.max(most, Math.abs(angle(y, x) - Math.atan2(y, x))); }
+  assert.ok(most < 1e-6, 'off by ' + most); for (const [y, x] of [[0, 0], [0, 1], [0, -1], [1, 0], [-1, 0], [1, 1], [-1, -1]]) assert.ok(Math.abs(angle(y, x) - Math.atan2(y, x)) < 1e-6, `${y}, ${x}`);
+});
+test('out of doors: one look into the sky that reads the hedge twice as far is not believed; one that sees the ground is, at once', () => {
+  const HEDGE = [[-9, 9, 0, 1.1, -3.4, -2.6]], M = new Memory(), put = (pitch, floor, scale) => { const l = look(HEDGE, { ...VIEW, pitch }, { bend: 0, noise: 0, b: 0 }), f = fitOf(l); M.put(l.d, l.w, l.h, l.view, { ...f, floor, a: f.a * scale, b: f.b * scale }, t += 0.35); }; let t = 0;
+  for (let i = 0; i < 6; i++) put(-8, 0.35, 1); assert.ok(M.open > 0.5, 'a yard: ' + M.open); const m = () => M.at(0, -20).m, was = m(); assert.ok(Math.abs(was - 2.8) < 0.3, 'the hedge at ' + was);
+  put(-5, 0.01, 0.5); assert.ok(Math.abs(m() - was) < 0.05, 'after a look up: ' + m()); put(-8, 0.35, 1); put(-8, 0.35, 0.5); assert.ok(m() > was * 1.6, 'read farther with the ground in the picture: shown at once, ' + m());
+});
+test('the floor hides nobody\'s feet, also when the network saw it a good deal nearer than it is; the table before them does', () => {
+  const M = new Memory(), put = (inv) => { M.tick(1); for (let k = 0; k < M.n; k++) { const dy = Math.sin((M.high - (Math.floor(k / M.W) + 0.5) * (M.high - M.low) / M.H) * DEG); M.inv[k] = dy < -0.05 ? inv(EYE / -dy) : 1 / 9; M.sure[k] = 1; M.seen[k] = 1; M.back[k] = 0.1; } };
+  put((r) => 1 / (r * 0.96)); assert.equal(M.hides(0, 0.02, -3, EYE), 0); assert.equal(M.hides(0, 0.1, -5, EYE), 0, 'four per cent too near'); put((r) => 1 / (r * 0.91)); for (const z of [-1.5, -2.5, -4]) assert.ok(M.hides(0, 0.02, z, EYE) < 0.3, 'nine per cent, at ' + z + ': ' + M.hides(0, 0.02, z, EYE));
+  put((r) => 1 / (r * 0.6)); assert.ok(M.hides(0, 0.05, -3, EYE) > 0.9, 'something that stands well over the floor');
 });

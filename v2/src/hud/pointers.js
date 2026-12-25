@@ -75,7 +75,7 @@ function refresh() {
   const R = S.ctx && S.ctx.R, s = G.self; if (!R || !R.toScreen) return;
   let n = 0;
   for (const v of G.players.values()) {
-    if (v.isMe || !v.alive || !v.bot || !v.foe || v.away) continue;
+    if (v.isMe || !v.alive || !v.bot || !v.foe || v.away || v.outside) continue;
     const x = v.rx != null ? v.rx : v.x, z = v.rz != null ? v.rz : v.z;
     if (!Number.isFinite(x) || !Number.isFinite(z)) continue;
     R.toScreen(x, AIM_Y, z, S.T);

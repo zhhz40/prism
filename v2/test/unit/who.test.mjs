@@ -12,6 +12,7 @@ import { DEFAULT_CFG, newProfile } from '../../src/core/store.js';
 import { View } from '../../src/core/view.js';
 import { Client } from '../../src/client/client.js';
 import { Lock } from '../../src/render/lock.js';
+import { Who } from '../../src/client/stands.js';
 import { passed } from '../../src/client/sights.js';
 
 const ORIGIN = { lat: 52, lon: 13 }, W = 844, H = 390, F = 1 / Math.tan(30 * U.DEG), P0 = F / (W / H), PX = 0.5 * H * F;
@@ -199,6 +200,27 @@ test('friends who move, swing and shoot for a while: never two answers to who it
       if (leg === 1) goesOut('b'); if (leg === 4 && round % 3 !== 2) { who('b').alive = true; snap(); }
     }
   }
+});
+
+test('what the looks see beside the dot changes no answer about whoever is under it', () => {
+  // the same evening twice: with nobody followed beside the dot, and with everybody followed there and asked about. The one I aim at is judged by what I have seen under the dot, or a mistake beside it would take my shots and the sign with it
+  for (const [space, acc, far] of [['room', null, 4], ['room', 15, 4], ['yard', 5, 11], ['field', 4, 25]]) { let marks = 0; for (let round = 0; round < 15; round++) {
+    const told = [];
+    for (const more of [false, true]) {
+      let seed = 77 + round; const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+      const others = ['b', 'c', 'e'].slice(0, 2 + round % 2).map((id, i) => ({ id, at: -20 + 20 * i, d: far * (0.7 + 0.6 * rnd()) })); for (const p of others) if (acc) { p.x = Math.sin(p.at * U.DEG) * p.d + (rnd() - 0.5) * acc; p.z = -Math.cos(p.at * U.DEG) * p.d + (rnd() - 0.5) * acc; }
+      match({ acc, space, others }); Who.clear(); const t0 = G.now, said = [], num = others.map((p, i) => i + 1), list = others.map((p, i) => ({ on: true, id: i + 1, yaw: p.at, away: p.d, m: p.d, part: 0, at: t0, who: null })); let top = others.length, aim = 0;
+      for (let k = 1; k < 120; k++) {
+        const now = t0 + k * 0.12; G.now = now; for (const [i, p] of others.entries()) { p.at += (rnd() - 0.5) * 3; if (rnd() < 0.05) num[i] = ++top; const q = list[i]; q.id = rnd() < 0.04 ? 500 + k : num[i]; q.yaw = p.at; q.at = now; }
+        if (rnd() < 0.12) aim = Math.floor(rnd() * others.length); const r = rnd(), gone = G.players.get(others[Math.floor(rnd() * others.length)].id); if (r < 0.05 && gone.alive !== false) { gone.alive = false; gone.diedAt = now; } else if (r > 0.96) gone.alive = true;
+        G.pose.others = more ? list : []; if (more) for (const o of list) if (o.id !== num[aim]) { o.who = Who.beside(o); if (o.who !== null) marks++; }
+        const s = { ...list[aim], id: num[aim] }; said.push([k, Who.ask(s, s.yaw, s.away, now), Who.out, Who.maybe, Who.gone].join());
+        if (k % 9 === 0) { const p = G.players.get(others[aim].id); if (p.alive !== false) Who.remember(p.id, s, s.yaw, s.away, now); }
+      }
+      told.push(said);
+    }
+    assert.deepEqual(told[1], told[0], `${space}, GPS ${acc}, round ${round}`);
+  } assert.ok(marks > 0, `${space}, GPS ${acc}: somebody beside the dot was named`); }
 });
 
 test('Actors hands every hit of mine on a friend to the lock, and says whether it was the tag', () => {

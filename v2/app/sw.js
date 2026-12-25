@@ -2,7 +2,7 @@
 // stored copy is only for a dead or very slow network. Kept: the game's own files and the few libraries it names. Nothing
 // else is ever answered or stored: no camera picture, nothing of another player, no other site.
 // The files of real cover (room-*.bin, 22 MB and more) are none of this worker's business: src/room/files.js keeps them in a cache of
-// its own, "prismroom-1", once the player asked for them. Only caches that start with "prism-" are cleaned up here, so they outlive a new version.
+// its own, "prismroom-1", once the player asked for them, and there also the page with their licences, which opens from there when there is no network. Only caches that start with "prism-" are cleaned up here, so they outlive a new version.
 const VERSION = '/*__VERSION__*/', FILES = JSON.parse('/*__FILES__*/'), LIBS = JSON.parse('/*__LIBS__*/');
 // Heavy files, by name: a short sum of what is in them. Fetched when the game first wants one and kept from then on, also
 // across versions, until its own sum changes. FIRST: those every player needs at once.
@@ -66,6 +66,7 @@ self.addEventListener('fetch', (e) => {
     const name = u.pathname.slice(new URL(HOME).pathname.length);
     if (name === '' || name === 'index.html') { if (q.mode === 'navigate' || q.destination === 'document') e.respondWith(fresh(e, HOME)); }
     else if (LATER[name]) e.respondWith(heavy(name));
+    else if (name === 'room-notice.txt') e.respondWith(fetch(q).catch(async () => (await caches.match(HOME + name)) || Response.error()));
     else if (FILES.includes('./' + name)) e.respondWith(fresh(e, HOME + name));
   } else if (LIB.test(u.href)) e.respondWith(fixed(e));
 });

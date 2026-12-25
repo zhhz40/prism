@@ -12,6 +12,7 @@ import { ITEMS, bandOf, CHANCE_COST, grant, lengthMul, tally } from '../core/eco
 import { Shop, cashAmount, counter, dailyInfo, claimDailyNow, gunArt } from './shop.js';
 import { openCross, putCross } from './cross.js';
 import { openCheck } from './check.js';
+import { coverFirst, makeCoverRow, makeFloorAsk, makeLoadLine } from './realcover.js';
 import { runCheck } from '../client/check.js';
 import { makeStage, askStill } from './stage.js';
 
@@ -263,6 +264,20 @@ function safetyFirst(then, opener) {
     foot.append(ok);
   }, opener);
 }
+const room = () => (ctx && ctx.mods && ctx.mods.Room) || null;
+/** The notes before the first match in the real world: how to play safely, then the one question about real cover (SPEC, the real room). then() runs inside a tap. */
+function readyFirst(then, opener) { safetyFirst(() => coverFirst({ h, button, openModal, closeModal, room: room() }, then, opener), opener); }
+/** The floor look's line, the download's line and the one word to a phone that cannot. */
+function syncRoom(now) {
+  const R = room(); if (!R) return; const fight = G.phase === 'countdown' || G.phase === 'play', ask = R.ask;
+  if (!S.rcAsk && (ask || R.load)) { S.rcAsk = makeFloorAsk(h); S.rcLoad = makeLoadLine(h); ctx.dom.toasts.append(S.rcAsk.el, S.rcLoad.el); }
+  if (S.rcAsk) { const on = !!ask && G.phase === 'countdown' && !G.paused;      /* in the match it is one of the HUD's lines, the last of them */ S.rcAsk.set(on ? ask.part : null); if (on !== S.rcOn) { S.rcOn = on; ctx.dom.stage.classList.toggle('asking', on); } S.rcLoad.set(R.load && !S.modal ? R.load : null); }
+  if (S.screen === 'lobby' && S.parts && S.parts.floor) S.parts.floor.set(ask ? ask.part : null);
+  if (now - (S.rcAt || 0) < 0.5 && now >= (S.rcAt || 0)) return; S.rcAt = now;
+  if (S.modal && S.modal.cover) S.modal.cover.set();
+  if (S.screen === 'lobby' && G.set.world === 'ar') { R.learn(true); if (G.pose && G.pose.camera) R.warm(); }
+  if (fight && G.world === 'ar') { const t = R.cannot(); if (t) toast(t, 'info'); }
+}
 /** A cover over the menu while a match that was just asked for is starting. Returns the function that takes it away. */
 function starting() {
   const veil = h('div', { class: 'sc-veil sc-starting', id: 'scStarting', role: 'status' }, h('p', { class: 'sc-starting-t', text: 'Starting…' }));
@@ -274,8 +289,8 @@ const SAFETY = [
   'Stop walking before you look at the screen.',
   'Mind people who are not playing.',
 ];
-const PRIVACY = 'Your camera picture stays on this phone. It shows the game over your surroundings and tells the game who is in your sights; it is never sent or saved. '
-  + 'With friends, your position goes only to the phones in your match, while it runs.';
+const PRIVACY = 'Your camera picture stays on this phone. It shows the game over your surroundings, tells the game who is in your sights and finds real walls and furniture; it is never sent or saved. '
+  + 'With friends, your position and which bots you can see go only to the phones in your match, while it runs.';
 /** The stage says when a sheet is open (class "sheet"): a sheet can open over a running match (the note before the
  *  camera is first asked for), and the HUD's buttons must not lie on top of it then (hud.css). */
 const markSheet = () => { const st = ctx && ctx.dom && ctx.dom.stage; if (st) st.classList.toggle('sheet', !!S.modal); };
@@ -456,6 +471,7 @@ function openPractice(opener) {
   // A new player starts in a room: drones a few steps away fill the picture and nobody has to walk.
   const first = saved.world === 'ar' || saved.world === 'sim' ? saved.world : (typeof Flow.defaultWorld === 'function' ? Flow.defaultWorld() : 'sim');
   if (first === 'ar' && canAR) st.world = 'ar';
+  if (canAR && room()) { room().learn(true); if (st.world === 'ar') room().warm(); }                  // what this phone can do is known by the time Start is tapped
   openModal('practice', 'Solo practice', (body, foot) => {
     const summary = h('p', { class: 'sc-summary' }), err = h('p', { class: 'sc-err', role: 'alert' });
     const dronesHint = hintEl(''), worldHint = hintEl(''), hordeNote = h('p', { class: 'sc-note' }), modeLine = h('p', { class: 'sc-hint sc-pr-modeline' });
@@ -485,7 +501,7 @@ function openPractice(opener) {
       hordeNote.textContent = 'The waves get harder. Every ' + (NTH[BOSS_EVERY] || BOSS_EVERY + 'th') + ' one brings a boss: beat it, then tag an upgrade to take it.' + (top > 0 ? ' Your best: wave ' + top + '.' : '');
       dronesHint.textContent = m.teams ? 'You play for Ember. Bots fill both teams.' : '';
       const sp = SPACES[st.space];
-      worldHint.textContent = st.world === 'ar' ? sp.hint + '. Bots come as close as ' + sp.near + ' m.'
+      worldHint.textContent = st.world === 'ar' ? sp.hint + '. Bots come as close as ' + sp.near + (room() && room().about().on ? ' m, closer in a small room.' : ' m.')      // real walls leave them no more than there is
         : motionAimHere() ? 'A 3D range. Move your phone to aim, step on the spot to walk.' : 'A 3D range you move through with the keys.';
       const who = horde ? 'Waves of bots' : plural(st.botCount, BOT_LEVELS[st.botLevel].name + ' bot');
       summary.textContent = [m.name, oneLife(st) ? 'One life' : null, who, st.mins + ' min', st.world === 'ar' ? 'Real world, ' + sp.name.toLowerCase() : 'Training range'].filter(Boolean).join(' · ');
@@ -493,10 +509,10 @@ function openPractice(opener) {
     async function go() {
       const opts = { mode: st.mode, world: st.world, botCount: st.botCount, botLevel: st.botLevel, mins: st.mins, space: st.space, lives: st.lives };
       Store.set('practice', opts);
-      if (opts.world === 'ar' && !G.cfg.arSafety) {              // the first real-world match on this phone: the note first, then straight in
-        // After "Got it" the sheet is gone and the phone may take seconds over the camera: a cover says the match is
+      if (opts.world === 'ar' && (!G.cfg.arSafety || (room() && room().offer()))) {              // the first real-world match on this phone: the notes first, then straight in
+        // After the last note the sheet is gone and the phone may take seconds over the camera: a cover says the match is
         // on its way and keeps the home screen under it from being tapped meanwhile.
-        safetyFirst(() => {
+        readyFirst(() => {
           goFull();
           const done = starting();
           Promise.resolve().then(() => Flow.practice(opts)).catch((e) => toast(errText(e, 'Could not start the match. Try again.'), 'warn')).then(done);
@@ -549,6 +565,7 @@ const CFG_GROUPS = [
   ] },
   { title: 'Real world', items: [
     { k: 'arSpace', type: 'seg', label: 'Play space', options: SPACE_IDS.map((id) => ({ v: id, label: SPACES[id].name })), hint: 'How far away bots and zones appear. Room is a few steps, Field is a park.' },
+    { k: 'cover', type: 'cover', label: 'Real cover' },
     { k: 'arFov', type: 'range', label: 'Camera field of view', min: 45, max: 90, step: 1, fmt: (v) => Math.round(v) + '°', hint: 'If markers slide off real players as you turn, change this to match your phone camera.' },
   ] },
 ];
@@ -571,6 +588,7 @@ function cfgControl(it) {
     el.addEventListener('click', () => crossPage(true)); set(v);
     return { k: it.k, el, set };
   }
+  if (it.type === 'cover') return makeCoverRow({ toggle, room: room(), label: it.label });
   if (it.type === 'toggle') { const c = toggle({ label: it.label, hint: it.hint, value: v, id: 'cfg-' + it.k, onchange: apply }); return { k: it.k, el: c.el, set: c.set }; }
   if (it.type === 'seg') {
     const c = seg({ label: it.label, k: 'cfg-' + it.k, id: 'cfg-' + it.k, options: it.options, value: v, onpick: apply });
@@ -601,7 +619,7 @@ function openSettings(opener) {
     const controls = [];
     for (const g of cfgGroups()) {
       const box = h('section', { class: 'sc-group' }, h('h3', { class: 'sc-h', text: g.title }), g.note ? hintEl(g.note) : null);
-      for (const it of g.items) { const c = cfgControl(it); controls.push(c); box.append(c.el); }
+      for (const it of g.items) { const c = cfgControl(it); controls.push(c); box.append(c.el); if (it.k === 'cover') m.cover = c; }
       if (g.title === 'Real world' && G.phase === 'home') box.append(checkRow());
       body.append(box);
     }
@@ -652,15 +670,17 @@ function openHowTo(opener) {
       sec('Playing in the real world', bullets([
         'Pick an open space such as a park or a field, well away from roads.',
         'Watch for traffic, bikes and people who are not playing. Stop walking before you look at the screen.',
-        'Play in daylight. The camera and GPS both work best under open sky.',
+        'Daylight and open sky are best for the camera and GPS. At night, play near a lamp.',
         'GPS is only good to a few metres. Spread out, and tags get more reliable.',
       ])),
       sec('Real cover', bullets([
-        'Real walls, cars and trees are your cover.',
+        'Real walls, sofas and trees are your cover. With Real cover switched on in Settings, bots hide behind them too.',
+        'At the start, point the phone at the floor and turn slowly. That is how it learns your room.',
+        'When it is too dark for the camera to be sure, real things hide nobody.',
         'Out of fire for ' + RULES.regenDelay + ' seconds, your health grows back. Step behind a real wall and you are back in the fight.',
         'In the final minute nobody heals. Last Stand is the exception.',
         'A tag on a person counts when your camera sees them in your sights.',
-      ])),
+      ]), room() && room().notice ? h('p', { class: 'sc-hint' }, h('a', { id: 'lnkNotice', href: room().notice, target: '_blank', rel: 'noopener noreferrer', text: 'Open-source licences' })) : null),
       sec('Modes', h('div', { class: 'sc-modes' }, MODE_IDS.map((id) => h('div', { class: 'sc-mode' }, h('b', { text: MODES[id].name }), h('em', { class: 'sc-mono', text: modeFacts(MODES[id]) }), h('span', { text: MODES[id].desc }))))),
       sec('One-life rounds', bullets([
         'The host can give everyone one life. Tagged out means out until the round ends.',
@@ -745,12 +765,12 @@ function buildLobby() {
   const playersBox = h('section', { class: 'sc-plate sc-lb-players', 'aria-label': 'Players' }, h('div', { class: 'sc-lb-head' }, h('h2', { class: 'sc-h', text: 'Players' }), P.count), P.list, host ? P.bots : null);
 
   P.arList = h('ul', { class: 'sc-checks' });
-  P.arBtn = button('Enable camera and location', { id: 'btnPrepAR', k: 'prep', on: () => (G.set.world === 'ar' ? safetyFirst(prepAR) : prepAR()) });
-  P.arErr = h('div', { class: 'sc-ar-errs', role: 'alert' });
+  P.arBtn = button('Enable camera and location', { id: 'btnPrepAR', k: 'prep', on: () => (G.set.world === 'ar' ? readyFirst(prepAR) : prepAR()) });
+  P.arErr = h('div', { class: 'sc-ar-errs', role: 'alert' }); P.floor = makeFloorAsk(h);
   P.ar = h('section', { class: 'sc-plate sc-lb-ar', 'aria-label': 'Real world checks', hidden: true },
-    h('div', { class: 'sc-lb-head' }, h('h2', { class: 'sc-h', text: 'Your phone' })), P.arList, P.arBtn, P.arErr,
+    h('div', { class: 'sc-lb-head' }, h('h2', { class: 'sc-h', text: 'Your phone' })), P.arList, P.arBtn, P.floor.el, P.arErr,
     h('div', { class: 'sc-safety' }, h('div', { class: 'sc-hazard', 'aria-hidden': 'true' }), h('b', { text: 'Stay safe out there' }),
-      h('p', { text: 'Play in an open space, in daylight. Watch for traffic and for people who are not playing. Stop walking before you look at the screen.' })));
+      h('p', { text: 'Play in an open space with enough light to see where you walk. Watch for traffic and for people who are not playing. Stop walking before you look at the screen.' })));
 
   P.leave = button('Leave', { id: 'btnLeave', cls: 'sc-danger', k: 'leave', snd: 'ui_back' });
   twoTap(P.leave, { idle: () => 'Leave', armed: () => (isHost() ? 'Tap again to close the lobby' : 'Tap again to leave'), go: () => Flow.leave() });
@@ -1505,7 +1525,7 @@ function syncAimAsk(now) {
   }
   if (!want) { if (S.aimAsk && !S.aimAsk.hidden) S.aimAsk.hidden = true; return; }
   if (!S.aimAsk) {
-    const b = button('Switch on motion aim', { id: 'btnAimAsk', cls: 'sc-primary', k: 'aimask', on: () => (S.aimAsk.ar ? safetyFirst(askAim) : askAim()) });
+    const b = button('Switch on motion aim', { id: 'btnAimAsk', cls: 'sc-primary', k: 'aimask', on: () => (S.aimAsk.ar ? readyFirst(askAim) : askAim()) });
     S.aimAsk = h('div', { class: 'sc-aimask', hidden: true }, b, h('small'));
     ctx.dom.toasts.append(S.aimAsk);
   }
@@ -1631,7 +1651,7 @@ export const Screens = {
       if (Math.abs(now - S.dayAt) > 5) { S.dayAt = now; if (new Date().toDateString() !== S.dayShown) paintWallet(); }   // midnight: the daily reward is back
     }
     Shop.update(dt, now);
-    syncAimAsk(now);
+    syncAimAsk(now); syncRoom(now);
   },
   toast(text, kind) { toast(text, kind); },
 };

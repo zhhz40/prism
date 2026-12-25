@@ -38,6 +38,9 @@ src/render/actors.js       drones, remote players, nameplates          (actors a
 src/render/viewmodel.js    first-person blasters                       (viewmodel agent)
 src/render/fx.js           tracers, impacts, explosions, particles     (fx agent)
 src/render/props.js        turrets, drops, zone, thrown gadgets        (props agent)
+src/room/*.js              real cover: the depth network, its worker, the metres, the questions the game asks (16 to 19)
+src/render/cover.js, src/ui/realcover.js   real cover: the cut on the screen; the question, the line and the ring
+assets/room/               the network, its runtime, their licences (16.4)
 src/hud/hud.js, src/style/hud.css            in-match HUD + touch controls (hud agent)
 src/ui/screens.js, src/style/screens.css     menus, lobby, end, settings   (screens agent)
 src/audio/audio.js         sound engine                                (audio agent)
@@ -146,7 +149,8 @@ on the training range: applied 1:1 by the Client, never scaled by a sensitivity,
 4.6 `G.pose` (written by Sensors): `ok, yaw, pitch, roll (degrees, camera pose), turn (the same yaw with no compass
 correction in it: arbitrary zero, never nudged; what the training range aims by), heading (raw compass or null),
 fix {lat, lon, acc, t}|null, acc, camera (stream live), seen (true/false = person in the sights, null = unknown),
-box and found (that person on the stage, and as directions: 13.10), dark, blind (13.13), anchor (true = no usable GPS, player is pinned at the arena origin), err (readable)`.
+box and found (that person on the stage, and as directions: 13.10), others (everybody the looks show, the person in the
+sights too: the list of 11.2.1; null while the camera check does not look), dark, blind (13.13), anchor (true = no usable GPS, player is pinned at the arena origin), err (readable)`.
 
 ## 5. Bus events
 Emitted by Client unless noted. `mine` = I did it, `me` = it happened to me. Positions are `[x, y, z]` arrays.
@@ -254,7 +258,8 @@ Full rules in section 8 and protocol in section 7. Port lobby/reconnect/away/GPS
 (`hostHandle, hostDrop, hostStart, needFix, pub, hostTick`).
 
 ### 6.3 `Bots` (src/host/bots.js) — drone AI, host side. Pure logic, runs in Node.
-`init(ctx, api)`, `create(p)` (attach AI state to a bot player record), `remove(p)`, `tick(dt, now)`, `reset()`.
+`init(ctx, api)`, `create(p)` (attach AI state to a bot player record), `remove(p)`, `tick(dt, now)`, `reset()`, `seat(p, at)` (17.5: a bot arrives at `at`; true: `at` is
+his place in the real room; false: the room is full, he waits outside).
 Host player record `p` (shared with Host): `id, name, team, bot, w, slots, x, z, yaw, pitch, ads, hp, alive, guardUntil,
 shield, energy, k, d, ...` and `p.ai` (yours). Bots move by writing `p.x, p.z, p.yaw, p.pitch` (always through
 `Arena.collide`), and act only through `api`:
@@ -263,6 +268,7 @@ shield, energy, k, d, ...` and `p.ai` (yours). Bots move by writing `p.x, p.z, p
 - `api.fire(bot, { w, yaw, pitch, hit: null | { id, zone: 'head'|'body' } })` — one trigger pull (host applies
   fire-rate, damage, events). You decide hit or miss (see BOT_LEVELS: reaction, aim error, distance, target motion).
 - `api.use(bot, g, { x, z, yaw, pitch })` -> bool (same validation as humans) · `api.reload(bot)` · `api.swap(bot, w)`
+- `api.set(bot, x, z)` — he stands there from now on, whole and at once (event `spawn`; it carries `hp` for a bot who is hurt)
 Behaviour: sim — navigate with `findPath`, hold angles, strafe, use cover (`findCover`) when hurt, push objectives
 (zone, drops), never walk through boxes, never jitter in place; ar — no geometry: orbit and approach real players at
 6-25 m around `H.centre`, keep moving so they are fun to track with a phone. Three clearly different skill levels;
@@ -415,7 +421,7 @@ takes arrive as `window.PT_AUDIO = { id: base64 mp3 }` from `audio-pack.js` (loa
 unlock; ignore failure); when present they replace the synth for that id. Ids: `shot_pulse, shot_scatter,
 shot_longshot, shot_volt, dry, reload, swap, hit, hit_head, kill, hurt, shield_on, shield_break, throw, flash, boom,
 rocket, turret_place, turret_fire, strike_siren, strike_fall, drop, pickup, zone_cap, zone_lost, beep, go, ui_tap,
-ui_back, level_up, step, whiz, heartbeat, respawn, win, lose`, voice `vo_<line>` for each `LINES` key, music
+ui_back, level_up, step, whiz, heartbeat, respawn, win, lose, wall_hard, wall_soft` (the last two: 18.1), voice `vo_<line>` for each `LINES` key, music
 `mus_menu, mus_match`; the armoury's own ids are in 14.11. Mixer: master/sfx/voice/music from `cfg`, limiter, distance + pan for world sounds relative to
 `G.self`, music ducks under the announcer. Subscribes to bus events itself; `opts = {x, z, vol, rate}`.
 
@@ -430,7 +436,7 @@ Guest/own client -> host:
   list too) and again on a repeated play message. The host takes one per player per match, only in countdown or
   play, only ids armed in that player's hello, and only `fair` boosts when `set.fair`.
 - `{t:'in', x, z, yaw, pitch, w, ads, fix (bool), acc, seen, dark?}` — my pose. In AR `x,z` come from GPS via `G.origin`;
-  `dark: true` is said only while this phone's camera picture is too dark (13.13);
+  `dark: true` is said only while this phone's camera picture is too dark (13.13); with real cover also `hid` (18.6);
   before an origin exists (lobby) send `{t:'in', lat, lon, acc, fix}` instead.
 - `{t:'fire', w, yaw, pitch, hits: [{id, zone, dist} | {turret: id, dist}], n?}` — one trigger pull (all pellets). `n` (real world only): this
   shot has found nobody yet and stays open, its running number.
@@ -442,7 +448,7 @@ Guest/own client -> host:
   a plain number there, which it skips (`lean.test.mjs`): a next field needs the same thought.
 - `{t:'reload', w}` · `{t:'swap', w}` · `{t:'use', g, x, z, yaw, pitch}` · `{t:'team', team}` · `{t:'bye'}`
 Host -> guests:
-- `{t:'welcome', id, ver, set, phase}` · `{t:'kick', why}` · `{t:'hostbye'}`
+- `{t:'welcome', id, ver, set, phase, hid: 1}` (`hid`: this host understands the `hid` of 18.6) · `{t:'kick', why}` · `{t:'hostbye'}`
 - `{t:'lobby', set, players: [{id, name, team, bot, host, fix, level, skin, beam, mk}], canStart, why}`; `set` also
   carries `space` and `fair`.
 - `{t:'phase', phase: 'countdown'|'play'|'lobby', n, set, countdown, origin}` — `n` is the match number, counted up at
@@ -545,15 +551,19 @@ and real walls, cars and trees are the cover. Everything virtual that looked lik
 - The words "Foundry Yard", "yard" (as the arena), "container" and virtual "cover" leave the UI and the comments.
 
 ### 11.2 Real cover
-- People: the default hit mode `both` = compass + GPS choose which player, and the camera must see a person in the
+The real things around the players are the only cover. Nothing virtual ever stands in for it (11.1).
+- **People** (unchanged): the default hit mode `both` = compass + GPS choose which player, and the camera must see a person in the
   sights (`G.pose.seen === true`). `seen === false` = no tag: that is how a real wall protects you. The person
   detector starts automatically (in the lobby, so it is ready at "Go") for every real-world match with more than one
   human. Its state is `G.pose.vision`: 'off' | 'loading' | 'on' | 'failed'. When it cannot run, the lobby and the HUD
-  say plainly that tags fall back to compass + GPS and real cover will not block.
-- The detector looks where the player aims, at two cuts of the picture: 11.2.1.
-- Drones are holograms. A camera overlay has no depth, so real things cannot block them. How to play says so in
-  one line. You beat drones by moving, shielding and out-shooting them, not by hiding.
-
+  say plainly that tags fall back to compass + GPS and real cover will not block. It looks where the player aims, at two cuts of the picture: 11.2.1.
+- **Bots, with "Real cover" on**: a small network on the phone (Depth Anything V2 Small) reads from the camera picture how far the walls, doors and
+  sofas are. What the game draws behind them is hidden by them, shots and grenades end on them, a bot behind them sees nobody and is seen by nobody, and a bot who is
+  hurt steps behind one when he plays against one person alone. Chapters: 16 how the network runs, 17 the picture, 18 the rules, 19 the metres.
+- **Bots, without it** (switched off, not downloaded, a phone that cannot, a host with an older page): the game as it always was. Bots are drawn over the picture, real things do not
+  stop them. You beat them by moving, healing and shooting first.
+- It is off until the player says yes to the question before the first match, because it is a download of 22 or 26 MB (17.4). Nothing of it runs before.
+- When unsure the soldier is shown. No picture and no map of the room leaves the phone or is stored; the three small things that go to the others in the match are in 18.6.
 
 ### 11.2.1 Finding a friend from 1 m to 100 m (`src/client/sights.js`, `src/client/vision.js`, `src/client/sensors.js`, `src/render/lock.js`)
 
@@ -648,6 +658,23 @@ showed them clearly (score 0.5): a slow phone looks every 0.8 s, and who had ste
   a moment ago, the phone has not turned away and they must be 2.5 times as tall as the picture, "nobody" does not count
   for 1.2 s.
 
+**Everybody else in the picture** (`src/client/crowd.js`, `Vision.others`, `G.pose.others`). vision.js follows one person, the one in the sights. Whoever else the looks show is followed too, up to six, each as a
+direction in the world with a number of their own (the same numbers as `box.id`), a live `body`, `away`, `at` and `miss`; no name: that is stands.js (13.20). Nothing about shots is decided here.
+- The nearest box belongs to the nearest track (0.45 m and 2.2 m/s beside the old place, at most 1.45 times larger or smaller). Where another answer is nearly as good (`DOUBT`, 0.4 m) nobody keeps a number: after
+  two people have crossed, neither has the number of the other. Two looks with their place in them and nobody there, or 2.5 s, end a track.
+- Whoever is under the dot has the number vision.js gives them, and nothing that is followed beside the dot changes it: whoever comes under it gets a new one, also somebody the looks have followed all the time (a first name may have
+  been a guess, and shots do not go by an old one), and when somebody walks past, it stays with whom my dot goes on following. The track is the same one, so a mark stays on them. Only when somebody else who is seen in the same look, a good step
+  away (`APART`, 1.5 m), has that number already, they are two and it is another one. (Both other ways were tried and played: giving them back the old number, up to 4 points fewer shots on the right friend where a passer-by stood in the place of the
+  one who is out; a new one whenever two had crossed, and somebody who is out lost OUT to the red plate of the friend they walked past.)
+- The finder shows only the nearer one of two who stand in line. So when a track has just left the place where somebody stood (`HOME`, 0.45 m, not longer than 2 s ago) and somebody new is seen there, the track has gone off with whoever
+  walked past: the number and the mark stay with the one who stands there.
+- `late`: no look has confirmed the place for 0.5 s, or on a slow phone for 1.8 times as long as a look takes to come round there, at most 1.8 s for somebody who stood and 1 s for somebody who walked. After a look that has their
+  place and does not show them it is 0.5 s everywhere.
+- Whoever carries a mark walks on between two looks for 0.5 s at most (`BRIEF`; anybody else 1.1 s), and on a phone whose looks take more than 150 ms and that is not warm, the pause after a look is as long as the look, not twice as long.
+- **A look at the whole picture** (`wide`): the square of a look at the whole height shows 390 of 844 px. When somebody with a mark on them is beside it, the pause between two looks at the crosshair is used for one of the
+  whole width (letterboxed, at most four a second, only on the worker, not on a hot phone, not in the dark), which decides nothing about who is in the sights. It finds people up to about 11 m away.
+  A look at the crosshair waits no longer for it.
+
 **The aim.** The crosshair may be `SLACK` = 12 px of an 844 px wide screen beside a person: about one degree in the hand,
 the same on the glass at 1 m and at 100 m, for both sides alike. A scope magnifies the person, not the slack, so out
 there it forgives less the more it magnifies. (Before, the slack was a share of the cut that happened to be looked at.)
@@ -661,7 +688,13 @@ when a few bright pixels make the mean), or whoever holds it stays black. Under 
 of the camera's own numbers, and they look like people (a cat and a dog scored 0.6 there, and at most 0.13 between 6 and 30).
 
 **The body between two looks** (`K`, `keep`, `bodyNow`). One sighting of any part gives the whole standing or crouching body as directions of the world:
-where the picture or the cut ends the body goes on as it was a moment ago, or as wide and tall as somebody at that distance is. It walks on between looks (at most
+where the picture or the cut ends the body goes on (`bodyOf` in crowd.js, one formula for the one in the sights and for everybody else). Once all of somebody was to be seen, how wide they are and how far their hair is
+above the phone that looks is known and tells the distance when they come near. Of somebody whom no look has shown whole it is what people measure as a rule (0.57 m wide, hair 0.25 m above the phone), each answer
+counted for as much as it can be trusted, together with where they were at the look before. Before, the width alone said it, for 0.5 m of width: a friend in stride (0.6 to 0.9 m wide) 3 m away with their feet below the picture was
+taken for one at 2 m, and stripes and outline lay 0.4 m too low. With 20,000 made-up people of 1.55 to 1.9 m each, sensors a degree and the phone's height 8 cm wrong, the distance is right within a metre in stride at 2 to 3 m
+in 98 of 100 (before 77), at 3 to 3.5 m in 82 (42); standing in 99 or more (before 97 or more); the middle of the body is 0.25 m off half of the time in stride (0.43), 0.07 m standing (0.10). A child's hair is below the phone, and a phone that has the
+horizon six degrees wrong sees it there too: hair on the other side of the horizon than it should be says nothing, and nobody is nearer than their width allows. (Without that a child 2 m away was taken for one at 0.4 m, and
+OUT was seen on them for 77 % of the time it should be there, with it for 97 %, as before.) It walks on between looks (at most
 1.1 s), and glides to where the next look shows it. A camera's picture is a little older than the direction the phone says it points in (`BEHIND`: up to 0.12 s, nobody knows how much), or a hair newer (`AHEAD`: 0.06 s, where the sensors speak 30 times a second), so
 while I swing away somebody who stands seems to run with me: as long as what the phone has turned in that time explains it (`spun`, `lag`) they stand, and stay where the calmer
 look had them. Before, the plate, the light and the OUT sign ran on past them (played with made-up people 5 m away, swings of 20 degrees, a camera 0.05 / 0.1 s behind: up to 44 / 78 degrees
@@ -690,7 +723,7 @@ gets the shot to themselves only when they fit much better. When the camera is o
 to be them, unless they stand where they were hit, an arm and a slow walk to either side (`holds` in sights.js; it is forgotten after 4 s): I swung from one friend to
 the one beside them. That chooses between opponents only and speaks for no team-mate: without positions a look at my team-mate takes them for the last opponent, and for some seconds the real one,
 beside them, got no shot (teams, one opponent left, half a second on my team-mate before, simulated: 0 % of the shots of the next second counted in a room without GPS and 25 % with 15 m, now 100 and 97 %; straight at
-them 100 and 96 %). The price: whoever swings from the last opponent to a team-mate and goes on shooting tags that opponent, as before anything was remembered. Among friends who stand together the phones still cannot say which of the two is which, but the two get their own shots. Somebody nobody's phone puts there (`MISFIT`) is a passer-by. In a room GPS says nothing about who is where, and
+them 100 and 96 %). The price: whoever swings from the last opponent to a team-mate and goes on shooting tags that opponent, as before anything was remembered. In a room the phones still cannot say which of two friends who stand together is which, but the two get their own shots. Somebody nobody's phone puts there (`MISFIT`) is a passer-by. In a room GPS says nothing about who is where, and
 refusing whoever is not "that way" lost every fifth shot among three players and more. Many a phone says "5 m" and is 15 m wrong: in the Room no phone is believed to be
 more exact than 25 m, in the Yard than 8 m (`FLOOR`), and whoever goes on shooting at the same person for a second after a refusal (`meant`: at least the third shot)
 gets the best match who is no more than twice as far off as the phones say. Shots at somebody whom everybody's phone puts behind me stay refused. Without the detector, in a duel nearer than GPS can tell,
@@ -701,6 +734,15 @@ distance and GPS error) cannot be them, not even at point blank: one opponent 70
 another one stands behind. `seen === false` is still the first question asked and still means nobody. A shot at somebody who is out is nobody's, however few are left, and one that is judged late as well: `Who` in
 stands.js says whether it is them, with these same sums (13.20). The host believes the distance the camera saw as far as
 both phones' GPS errors allow it (`claimDist`): a blast across the room is a whole blast.
+
+**Two people or more in the picture: named together** (`together` in sights.js, `besideOf` in client.js). My own GPS and my compass are wrong by the same for everybody I see, so who stands left of whom, and who is nearer, says
+more about the names than where each phone puts one of them alone. The look that shows whoever is under the dot shows others too (`G.pose.others`, 11.2.1: the two nearest to them, seen within 0.4 s, not missed since). Every way to give
+out the names is weighed as a whole: direction by compass, distance by size, everybody's GPS; the error I share (metres east and south, degrees of the compass) is taken out of the sum. Whoever is out still stands there and can be one
+of the others, never the one who is hit; so can a team-mate; and one of them may be nobody we know. What is left is how likely it is each opponent under the dot, and from there on all goes as above (`holds`, `MATE`, `MISFIT`). With
+nobody beside them, without a position or a compass, it is the same number as before. Up to three people, eight players: 0.06 ms on a desk machine, asked for at most eight times a second and at a shot.
+Measured with made-up people in a row, 1.3 to 8 m apart (119 scenes of 100 matches; the real rules, finder errors, no real phone), live against this: shots at somebody who is in that count for them 59 > 63 %, for another one 14.2 > 13.9 %;
+in teams 65 > 74 % and 7.7 > 7.0 %; everybody 1.3 m apart, outside, 54 > 60 % (two friends and no teams 55 > 58 %); 8 m apart nothing changes, in a room little. In no scene fewer right shots beyond chance (the ones that looked worse were played 300 to 1200 times more).
+What it does not do: with the dot on my team-mate the opponent right beside them is still tagged as often as before (about two shots in five at 1.3 m, outside): I pull the trigger at opponents (`MATE`).
 
 **Plates, lock, radar.** `REACH` (const.js) is the longest range any weapon has, 160 m. The lock works to there (it
 stopped at 40 m); `markScale(d)` draws the plate at full size to 40 m and never under 0.72 of it, so that name, health and
@@ -812,6 +854,7 @@ one in seven of the 1 m scenes is a drawing, a painting or a statue. Of the 100 
 person than the one meant (somebody nearer, on the same line).
 
 ### 11.3 The real-world view is the main view — quality bar
+(With real cover on, what the game draws is hidden behind real things instead of lying over everything: 17.)
 - Registration: drones, markers, tracers and effects stay glued to the world while the phone pans, tilts and rolls.
   The camera picture is late (roughly 50-120 ms), sensors are not: `Sensors` keeps a short pose history and publishes
   the pose **the displayed video frame was captured with** (`requestVideoFrameCallback` capture time where the
@@ -1246,6 +1289,7 @@ numbers hang over the person in the picture, not over the spot their GPS reports
   clamped to 27–80 % of the screen height and 10–90 % of its width, becomes a direction in the world with the camera as it is in that frame, and the plate, the OUT
   sign and the light on the person follow it at 45/s, by day and in the dark. The distance is `box.away`, kept within the GPS distance ± both phones' error when there is a
   live fix. When nobody is seen for a moment it stays put in the world (it does not swim with the phone).
+- `Lock.of(id)`: the lock on this player, or their mark beside the dot (`Lock.marks`, 13.20), with the same fields (x, y, z, dist, k, going, body). Light, sign, plate and radar read it, so there is one way to draw both.
 - A sighting without a body (a test, an older finder) does as before: one a pass, a box on the edge of the cut (`box.cut`) counts only when there was none of the whole
   person in the last 1.5 s.
 - `Lock.anchor(id, x, y, z, known, out)` blends from the GPS spot to the lock by `Lock.k` (or jumps to the lock when
@@ -1267,6 +1311,10 @@ numbers hang over the person in the picture, not over the spot their GPS reports
   4. else "No player in your sights". Friends found and tagged in the dark never make it say that it is too dark.
   A hit confirmed in the meantime (11.2.1) takes the words back, all four. The ground line of 13.13 goes first: for 4 s no hint comes beside it. Never in GPS-only matches or
   while the camera check is off.
+- **One place, one message.** Everything that is said while a match runs stands under the dot (`.h-prompt`), one line at a time. In this order (`promptKind`): a grenade beside me, a gadget without energy, who I got and "back in",
+  "NAME is out", RELOAD, the hints above, low ammo, and last of all advice about the room: "Point at the floor and turn slowly" with its ring (17.3; `floorLine` in hud.js, kind `floor`). That one gives way to every other line, for 3 s to somebody in the sights, to every shot of mine and every hit on me (with 1.5 s it came for a blink again and again while somebody fought), for 4 s to a note in the corner, and comes
+  back when the place is free; it is not there while I am out and not in a picture too dark for the network. The HUD tells the room in every frame whether its line is on the screen (`Room.read`), so its 7 s only run while somebody can read it.
+  Before the match there is no fight: in the 3-2-1 the line stands under the number and nobody's name stands in the sights before "Go", in the lobby in the box with the camera and GPS checks, and "It is dark here ..." waits until it is gone (`careful` in engine.js).
 
 ### 13.11 Ending early keeps what you earned (`Host.endNow`, `Flow.endMatch`) — orchestrator
 Leaving a run must never throw away what the player did in it.
@@ -1305,10 +1353,12 @@ Leaving a run must never throw away what the player did in it.
   Settings): a sheet "Before you
   play" with three safety lines (look around, clear the floor, keep away from stairs, roads, water and roofs; stop
   walking before looking at the screen; mind people who are not playing) and what the camera and the position are
-  used for: the camera picture stays on the phone and is never sent or saved; with friends, the position goes only to
-  the phones in the match, while it runs. "Got it" remembers it and carries straight on (the tap is the gesture the
+  used for: the camera picture stays on the phone and is never sent or saved (it shows the game, tells who is in the sights and finds real
+  walls and furniture); with friends, the position and which bots this phone can see go only to the phones in the match, while it runs. "Got it" remembers it and carries straight on (the tap is the gesture the
   permissions need). Closing the sheet any other way starts nothing.
-- This is true and must stay true: no camera frame leaves the page (the person detector runs in the page), and nothing
+- The lobby of a real-world match has a note of its own: "Play in an open space with enough light to see where you walk. Watch for traffic and for people who are not playing. Stop walking before you
+  look at the screen." It does not ask for daylight: the game has a picture for the night.
+- This is true and must stay true: no camera frame leaves the page (the person detector runs in the page, the depth network in its worker: 16.7), and nothing
   about a match is stored anywhere but the player's own profile on the phone.
 
 **Phone check** (`src/client/check.js`, `src/ui/check.js`; Settings, only from the home screen): 20 seconds of looking with the
@@ -1358,7 +1408,7 @@ middle, everything is off at once (`nightOff` in the Engine).
   friend standing still, people in the very dark (0.02 lux) are found in 79 % of the looks with it, 38 % in the plain picture, 4 % in the
   plain picture lifted.
 - The picture is one frame later on the glass than the video: `R.camLate`, which Sensors adds to the camera's delay, so what is drawn
-  stays glued. `Engine.camLight` (13.20) is taken from the lifted picture: weapon, hands and bots stand in the light the player sees.
+  stays glued. The cut edge of real cover is drawn with the same pose, so it stands on the edge of the real thing in this picture too (18.8). `Engine.camLight` (13.20) is taken from the lifted picture: weapon, hands and bots stand in the light the player sees.
 - A shot (not of a quiet weapon) and a blast light up the place for a moment, from the muzzle or the blast outwards; black stays
   black. `makeGlow`: at most one rise in 0.36 s, automatic fire is one steady glow; with "reduce motion" a quarter of it, slowly.
 - `body.night` (really dark, not a lamp-lit room): `style/night.css` takes strokes, meters and letters back from white to a warm grey.
@@ -1373,7 +1423,7 @@ middle, everything is off at once (`nightOff` in the Engine).
   him in 0 to 76 % of the looks at 2 m and 0 to 75 % at 5 and 10 m, where it is 85 to 96 % without any lamp; with both on it is no better
   than none at 2 and 5 m (55 and 65 % at 5 m through a greasy lens) and worse at 10 m (10 to 85 %). Mine alone gains 4 to 10 points at
   0.3 lux and between -5 and 4 at 1 lux, at his cost. It would be an arms race that blinds both.
-- **Both at once.** The person finder (11.2.1) and this picture read the same video, each its own way: the chip gets it whole with one `texImage2D` a camera picture; in the
+- **All at once.** The person finder (11.2.1), this picture and, with Real cover on, the depth network (16.5) read the same video, each its own way (the network gets a `VideoFrame`: a reference, no copy on the page, and never in the frame of the finder's cut): the chip gets it whole with one `texImage2D` a camera picture; in the
   dark the finder draws its cut of each new picture once into 320 x 320 (by day once a look), and the 8 x 8 px sample stays one a second. Neither can use the other's copy:
   one lies on the chip and may not be read back, the other is a small cut at the camera's own size. Only Sensors sets the camera (size, pictures a second,
   exposure); the finder's `luma` is what the camera then delivers, and the light level it is set by is worked out without the exposure that was added. While the finder comes up
@@ -1787,6 +1837,22 @@ Said to everybody, in the noise of a real game, at arm's length: by shape and wo
   (`Lock.going`); it does not slide to where GPS puts them. At the edge of the picture the mark is held in and its arrow points out to them (`is-l`, `is-r`).
   Somebody the camera does not have gets a mark by GPS only where it points better than 20 degrees and at nobody who is still in. A bot that is hit lights up itself (the same light, `uFx.x`) and falls as
   before; the line under the dot, the mark at the dot and the sound are the same for bots.
+- **Everybody who is out carries it, not only the one under the dot** (`beside` in lock.js): when I aim at the next friend the first one keeps light, stripes and sign, up to three at once with the lock. The looks follow them by number
+  (`crowd.js`, 11.2.1), `Who.beside` says who it is, once a look: more strictly than under the dot, where a shot would show the mistake. It has a memory of its own (`side` in stands.js): what the looks see
+  beside the dot changes no answer about whoever is under it. And no phone is believed to be more exact there than 20 m (`ASIDE`), for many a phone says 5 m and is 15 to 20 m wrong. A name that was a guess is worth nothing there as long as somebody it could be is still in. When
+  everybody else is out as well it may still be a passer-by: the camera has to know them from before, with nobody else about as near to where it had them (`rival`), or the phones really have to tell (together wrong by less than
+  half of the distance). If the place is lost (`miss`), nobody knows any more (`late`), or it may be somebody else, the mark goes: none is better than one on somebody who plays on.
+  Measured with made-up people (670 scenes of 30 matches, two to five friends in rooms, yards and fields; finder and sensors as wrong as we think they are; no real phone), live against this: whoever is out carries the mark 20 > 32 % of
+  the time beside the dot (harder scenes 9 > 23 %) and 73 > 76 % (51 > 56 %) under it. A mark beside the dot lies on somebody who plays on for 2.2 % of its time, 0.02 s a match: 1 to 2 % in a room, 1.5 to 3 % outside, and where a phone
+  says 5 m and is 20 m wrong 5 to 16 % (0.04 s a match; before `ASIDE` 37 %, 0.3 s). OUT on somebody who plays, all marks together, is no longer than before (1.05 > 1.04 s a match, 2.11 > 2.05 s); only when somebody walks close past the
+  one who is out, it is (2.30 > 2.55 s): the sign stays with the one who is out, and they stand in one place for a moment.
+  Back in: it says so there for 1.2 s. All lights are one draw call.
+- **Where the signs may lie**: over the red name of the one my lock holds, never on it (above it, or past its end where there is no room above), and on no button: towards the sides of the glass a sign goes no lower than 48 % of the
+  height, in the middle 86 % (`tickOuts` in hud.js). When I turn away, the mark of whoever has left the picture leaves the glass with them, on the side they left it on (`inView` in lock.js), and does not wait for a look.
+- **No mark on empty air**: when no look has confirmed the place for a while (`late`, 11.2.1: about half a second, longer on a phone with slow looks) light and stripes go 0.15 s later and the sign 0.3 s later, under the dot and beside it: the next look is often only a little
+  late, and stripes that blink look broken (`HOLD`, `SIGN` in lock.js).
+  `Lock.out` stays: a shot there still says "NAME is out". The next look that shows them brings the mark back. Measured with made-up people who are tagged, walk off at 1.4 m/s for 1.8 s and stop, live against this: of the time the person is out and in
+  the picture, a mark stands more than 0.7 m beside them 3.8 > 1.9 % (looks of 110 ms), 20 > 9 % (250 ms), 33 > 20 % (400 ms), 37 > 29 % (500 ms in the dark), and it is on them 60 > 70 % of the time (250 ms), 39 > 45 % (400 ms), but 34 > 32 % (500 ms).
 - **Is it them?** The camera shows a person, not a name. One place answers for all: `Who.ask(sighting, yaw, away)` in `src/client/stands.js`. The OUT sign and the
   plate (`lock.js`), the name under the dot and the tag, also of a shot that is judged late (`resolveVictim`, `judgeOpen`), go by it, so they cannot name different
   people. While somebody is out it is asked anew at every look (`box.id`, `box.yaw`, `box.away`), for everybody else in the match, team-mates too: how well do GPS and my
@@ -1825,7 +1891,7 @@ Said to everybody, in the noise of a real game, at arm's length: by shape and wo
 - Everything comes from the host's word (`kill`, `spawn`; the players' list when an event is lost), once. One place, one message:
   the line under the dot is as wide as the buttons leave it (`sayRoom`), and while it stands (`#hud.said`) small notes, the
   name plate and the key hints wait. A plate makes way for the mark over its person (`Hud.marked(id)`).
-- Tests: `test/unit/who.test.mjs` (who the shot, the name and the sign mean), `stands.test.mjs`, `lock.test.mjs`, `bodylight.test.mjs`; `test/e2e/hud.cjs --only tagged`
+- Tests: `test/unit/who.test.mjs` (who the shot, the name and the sign mean), `stands.test.mjs`, `lock.test.mjs`, `crowd.test.mjs` (everybody in the picture, by number), `bodylight.test.mjs`; `test/e2e/hud.cjs --only tagged`
   (also the colours in the calmer night screen) and `--only behaviour` (one hint at a time, only true ones). All with drawn or photographed people, not with real phones outside.
 
 ### 13.21 The drones: hovering machines of our own design (`src/render/actors.js`)
@@ -2123,7 +2189,16 @@ driver a few at a time and draws each thing once into one pixel, about 6 ms a fr
 lamp more or less in the scene during play is a shader built in the middle of a fight.
 **Frame rate.** `render/governor.js` (pure): the screen's own rate, else 60, else a steady 30; sharpness goes first, then
 effects; quick down, slow up, and a step that failed is not tried again for a while. Frame work that creeps up over a minute is
-heat: `Engine.stats().heat` 1 or 2 also slows the detector (`Vision.calm`) and the camera. `?q=high|mid|low` pins it.
+heat (`Engine.stats().heat`). `?q=high|mid|low` pins it.
+**Who gives way** is decided in one place, `render/order.js`: finding friends matters most, then the picture, then real cover. The governor, the night picture (13.13) and the network's pace (16.5) each know how to need less; none of them watches the others.
+- *Hot*, one thing for each step of the heat: real cover looks a quarter as often; it rests for this match ("The phone is warm. Real cover rests for now."; in Settings its switch stays on and says that it is back with the next match); the picture loses a tenth of
+  its pixels and the night picture goes to `half`; another tenth, and the finder looks half as often (`Vision.calm` 1; the camera then gives 30 pictures a second, not 60); the finder a quarter. Without real cover: the picture, both, the finder a quarter (the version before did the first two at once). The night picture never goes to its plain filter for heat.
+- *Slow*: who makes the frames late gives way. A frame in which the network worked (and the one after it) is judged by the network's own pace alone, every other one by the governor and the night picture. Before those take what one sees at once
+  (30 frames a second, the last effects, the night picture's canvas) real cover goes, whoever is at fault (`spare`). After a step of the governor real cover measures anew, after a step of the night picture both do (only while real cover is at work).
+  On a screen of 120 pictures a second a network that makes it stutter costs the game half its rate first, an even 60, for as long as it is at work (`slower`, `gov.halve`); a late frame is one longer than the rate the game aims for, not a fixed 19 ms.
+  The night picture's canvas does not come back in a match: it also waits while the governor's first two steps, fewer pixels that hardly show, are being tried (`canvas`).
+- "At work" means begun: with the switch on but the camera off nothing waits for real cover to give way.
+- Cooler again: back in the other order, but real cover only with the next match, or when the player switches it on again himself after a slow stretch. All on made-up phones in `test/unit/order.test.mjs`; on no real phone.
 **Camera.** `client/camera.js` (pure): the main lens on the back, 1920x1080 or 1280x720, 60 pictures a second only on a strong, cool
 phone in good light. `lightLevel` (bright, dim, dark, with room between them) decides from the picture's brightness: in the dark an
 iPhone, which holds exactly the rate it is given, is asked for 24 a second, so each may take a quarter longer; an Android phone
@@ -2272,3 +2347,726 @@ seconds: `single-`, `burst-`, `last-`, `first-`, `scope-`, `walk-<w>`, `swingt-<
 - Zone = worn painted ring, inner lane = progress, 8 pennants in the holder's colour (16 while it moves). Drops and strikes are marked with coloured smoke.
 - A live grenade that can hurt you gets a small sign over it; nothing glows.
 - Grenades: `makeGrenade('nade'|'flash')` (export of props.js) gives a THREE.Group for the hands with the meshes 'body', 'lever', 'pin': life size (6 and 4 cm across), metres, origin in the middle of the body, +y to the fuse, lever on +x, ring of the pin on -x. Standard material, needs your envMap. The one that flies is the same body without lever and pin, 1.55 times as large. `geoNade(part, lod)` / `geoFlash(part, lod)` give the bare geometries ('body' | 'lever' | 'pin', nothing = all; lod 0 hands, 1 near, 2 far).
+
+## 16. The room: running the depth network, and the phone check (`src/room/`, `src/client/check.js`)
+
+`fit.js` and `memory.js` are chapter 19, what the game does with it all is 17 and 18. Here is everything that carries a camera picture to them and their answer to the game.
+(15, the look of the menus, is named in the code; its text is not in this file.)
+
+### 16.1 The parts
+
+| file | what it does | runs in |
+|---|---|---|
+| `route.js` | which way can this phone run the network; the words for every reason why not | page |
+| `files.js` | the files: brought in pieces, checked, mended, kept, forgotten | page and worker |
+| `depth.js` | the page's side: **the only file `room.js` has to import, with `swapMemory` of see.js** | page |
+| `pace.js` | when to look, when to look less, when to step down | page |
+| `worker.js` | runs the network, reads the small picture, calls see.js | worker |
+| `see.js` | picture in, metres with sharp edges out; the floor look; the memory's arrays | worker (`swapMemory`: page) |
+| `delay.js` | how old the camera's pictures are, from how far they move while the phone turns | worker |
+| `known.js` | the picture the phone is tried out with, and the answer it has to give | worker |
+
+### 16.2 The interface
+
+`mods.Depth` (made in main.js by `depthHere(Store)`):
+
+```
+await Depth.can()            { route: 'gpu' | 'cpu' | '', why }   asked of the browser; nothing is loaded. About 12 ms once, only where the processor is in question
+await Depth.has()            are the files on this phone
+      Depth.size()           { wire, disk } bytes for this phone's route (after can()): 22 MB (gpu) or 25.6 MB (cpu) over the wire
+await Depth.get(say)         only after the player said yes. say({ part: 0..1, done, total }) -> { ok, why }. Loads, checks, tries the phone out
+      Depth.halt()           stop the download (what has come stays; get() goes on from there)
+      Depth.away(v)          the page goes out of sight (true) or is back (false): depthHere() calls it on visibilitychange, pagehide, pageshow
+      Depth.notice           address of the licences beside the game, or ''
+await Depth.forget()         files and the note about this phone go
+await Depth.start({ video, poseAt, onAnswer, onMemory, onState, onLag, turned }) -> true when it looks
+      Depth.update(now, { moving, calm, cut, rate, slower })     once a frame while a match runs. No call, no look: menus and pauses cost nothing
+      Depth.floor(true) -> bool,  await Depth.floor(false) -> { ok, sure, why, looks, tilt: { x, z }, hfov, lensSure }
+      Depth.stop()           the worker stays 45 s for the next round, then it goes
+      Depth.state            'none' | 'absent' | 'rest' | 'start' | 'on' | 'off';  Depth.why, Depth.words() (one short line for the player, or '')
+      Depth.ms, .heap, .looks, .lag, .route, .step, .w, .h, .ways        for the phone check and tests;  .force = 'cpu', .slowMs: tests only
+```
+
+- `now` = `performance.now() / 1000`. `calm` = `Room.calm`. `cut` = `Vision.cutAt === now`: the person finder cuts out its picture in this frame. `moving`:
+  the player walks (turning is seen from the pose).
+- `poseAt(t, out)` -> true, or false while there is no pose. `out = { yaw, pitch, roll, hfov, eye, x?, z? }`: degrees as `Engine.poseAR` uses them, the angle
+  across the WHOLE camera picture, metres over the floor, and where the player stands (x east, z south, in the same axes as that yaw). `Sensors.poseAt(t, out)` gives `turn`, `yaw`, `pitch` and `roll` for any moment of the
+  last second, counting on past 360. **Give Depth `out.yaw = out.turn`**: `yaw` follows the compass and wanders by a degree or more, `turn` does not. The memory's directions are
+  then those of `G.pose.turn`: turn a point of the game by `pose.turn - pose.yaw` about the phone before asking. With x and z the memory walks along with the player; leave them out and it stays where it is.
+- `onAnswer({ d, cut, rgba, w, h, view, fit, light, against, floor, ms, all, at })`. `view`: the pose at the moment `at`, when the picture was TAKEN. `d`: Float32, 1/metres along the
+  viewing axis, edges sharpened along the edges of the picture; **null = no metres this time: hide nobody**. `rgba`: the picture the network saw, its raw
+  answer (0 far, 255 near) in the fourth byte. `w` x `h` is 322 x 182, one step down 280 x 154. `cut`: from where on somebody is hidden, for the chip (17.2). `light`: how bright the picture is, 0..255.
+  `against`: it contradicts what is remembered. `floor`: nothing is known yet and this look saw too little of the floor to begin with (19.1).
+- `onMemory(m)`: `if (swapMemory(M, m)) ...` with one `M = new Memory()` on the page. Arrays change places, nothing is copied or looped over (`Memory.pack()` and
+  `load()` of memory.js do the same with a loop: 0.7 ms on the page at full speed, 3 ms four times slower; Depth does not use them). Call `M.tick(now)` so that it forgets.
+- `floor(true)` when the player is asked to turn with the phone at the bare floor: looks come at the quick rate. `floor(false)` about 3 s later. The answer
+  takes about a second. Afterwards every look knows the lean of the floor, and the memory holds all looks of the turn. `hfov` with `lensSure` over 0.5 is the
+  camera's real angle: the worker uses it from then on by itself; the page should take it over for what it draws (`Engine`), and may keep it.
+- Without a floor look everything works too, only the first metres wait for a look that shows enough floor: a quarter of the picture, the phone tilted some 25 degrees down. Until then every
+  answer has `d: null` and `floor: true`, nobody is hidden, and the game asks for that look (17.3).
+- Every answer and every memory belongs to the game until the next one of its kind has come. Do not keep them longer: their arrays go back to the worker.
+
+### 16.3 Which way a phone takes
+
+Asked before anything is downloaded, from what the browser says about itself:
+
+1. **'gpu'**: WebGPU with `shader-f16`, and JSPI. onnxruntime-web 1.31.1, its jspi build, `model_q4f16.onnx`. Not on a software chip.
+2. **'cpu'**: WebAssembly SIMD, one thread, `model_quantized.onnx` (int8), only with 4 cores and 4 GB (where it says so), and only where a 12 ms try of the
+   processor (`predict()`, 95 bytes of WebAssembly) guesses under 900 ms a pass. After the download the real pass decides: the middle of ten over 600 ms = no.
+3. **''**: nothing. The game plays as it always did; `words()` says why in one line.
+
+Where the graphics route comes up but gives the known picture WRONG distances, the note says `nogpu`, and `can()` answers with the processor route from then on (another
+download, so the player is asked again by whoever asks). Too slow or an error on the chip is the end of it for this version: the processor would be slower still.
+
+Who has what (read at the source on 24 December 2026):
+
+| | WebGPU + shader-f16 | JSPI | route |
+|---|---|---|---|
+| Chrome on Android 137 and later, on a chip that has half floats | 121 | 137 | gpu |
+| Safari on iPhone with iOS 27 | 26 | 27 | gpu |
+| Safari on iPhone with iOS 26 | 26 | no | cpu, if the phone is quick enough |
+| Firefox on Android, older phones | no | 153 | cpu, if quick enough, else none |
+
+- JSPI in Safari 27: https://developer.apple.com/documentation/safari-release-notes/safari-27-release-notes, https://webkit.org/?p=17967; all browsers:
+  https://raw.githubusercontent.com/mdn/browser-compat-data/main/webassembly/jspi.json
+- WebGPU and shader-f16: api/GPU.json and api/GPUSupportedFeatures.json in the same collection.
+- Why the third build ("asyncify", which needs no JSPI) is not offered to iOS 26: https://github.com/microsoft/onnxruntime/issues/26827 (memory up to about
+  5 GB on iPadOS 26, then the page dies; the plain WebAssembly build is stable), https://bugs.webkit.org/show_bug.cgi?id=304810, https://bugs.webkit.org/show_bug.cgi?id=311598.
+
+**Is the processor route worth it?** Measured (node, wasm, one thread) on one core of a 2.3 GHz server: 482 ms a pass (int8, 322 x 182), 264 ms at 252 x 140. A new iPhone or a top
+Android core is quicker than that core; how much, only the phones say. One look every 1.2 to 1.5 s (40 % of the time) is enough for a room that stands still,
+because the memory holds what was seen; it is not enough for a player who runs. So it is offered, but only where the phone itself proves it, and it steps down like
+the other. 252 x 140 is never used: it hid 64 to 109 of 1254 open soldiers, 322 x 182 hid 6 or 7.
+
+### 16.4 The files
+
+- `assets/room/`: `net-gpu.onnx.gz` 17.5 MB, `net-cpu.onnx.gz` 21.8 MB, `ort-gpu.wasm.gz` 4.4 MB, `ort-cpu.wasm.gz` 3.8 MB, `ort-*.mjs`, `NOTICE.txt` (page, commit,
+  sums, both licences), `LICENSE-Apache-2.0.txt`. Largest file 21.8 MB, all together 47.5 MB in the repository.
+- `build.cjs` (`buildRoom`) bundles the worker twice (once with each runtime), packs it, and cuts everything into pieces of half a MB:
+  `dist/room-<route>-<run|ort|net>-<n>.bin`, already gzipped. The table of pieces (length, SHA-256) goes into the game as `__ROOM__`. The page only learns that a piece has come (it may not use `fetch`), so the pieces are
+  what the progress is made of: on a slow line 2 MB pieces stood at 0 % for a minute.
+- On the phone they lie in a cache of their own, `prismroom-1`. `app/sw.js` clears only what starts with `prism-`, so a new version of the game leaves them.
+  A piece is asked for as `...bin?v=<its sum>`: the same model is never loaded twice, and a changed worker costs 41 to 55 KB. They are not part of what installing the game stores,
+  and the service worker does not touch their requests.
+- **A download that was cut short goes on.** The switch stays on (`cfg.cover`), and at the start of the next match in the real world `room.js` brings the pieces that are missing, once a visit, quietly behind the
+  game; pieces that are here are not loaded again. A line that broke for good says so, turns the switch off and lets the card ask once more.
+- **Licences.** `dist/room-notice.txt` (352 KB, loaded only when somebody opens it: How to play, Real cover, "Open-source licences"; it is kept in `prismroom-1` with the pieces, and `app/sw.js` answers with it when there is no network) = `NOTICE.txt`, the Apache licence of the network, and
+  `ORT-NOTICES.txt`: ThirdPartyNotices.txt of onnxruntime v1.31.1, word for word, for what is built into the runtime (protobuf, Eigen, FlatBuffers, Abseil and more). A unit test holds the names.
+- **Asked for past the browser's own cache** (`cache: 'no-store'`), or the same 22 MB would lie on the phone twice (Chromium, files on disk after 21 MB: 21 MB in its own cache before, 1 MB now).
+- **Switched off while it comes** (`stop()`): the requests are cut off at once, what has come stays; switched on again it waits for that and goes on.
+- **What can go wrong has its own words** (`WHY` in route.js): `space` (a full phone: what did fit is deleted again, but never a network that was here before), `store` (a browser window that keeps nothing),
+  `stale` (the page was left open over a new version of the game: only the small worker, straight from the server, is another one than this page wants: "Reload the page to get the new version."), `net`, `files`.
+- Every piece is checked when it comes and again when it is read. A cut or damaged one is thrown out and brought again (4 tries: 0.6, 1.8, 4.5 s apart), three at a time.
+- The worker is started from the kept bytes, the runtime gets its `.wasm` as bytes: after `get()` nothing is loaded from anywhere, and it works without a network.
+
+### 16.5 Looks
+
+- 2 a second standing, 4 while walking or turning to a side not seen for 8 s. `Room.calm` 1: half, 2: a quarter; only `render/order.js` sets it (14.13). Too dark to see anything (17.3): one every 3 to 6 s, only to find out that there is light again, and at once when the game's own measure of the picture (`Vision.tone`) says so. The network works at most 40 % of the time.
+  In the floor look (about 3 s) it may work without a break, up to 4 a second, so that a phone with passes of half a second still brings six looks of it.
+  One look at a time, never in the frame of the person finder's cut.
+- The whole camera picture, upright (when the page is locked upright `turned()` says so). It leaves the page as a `VideoFrame`: a reference, no drawing. Because
+  a browser might give such a frame black or on its side, the first look goes both ways, drawn by the page and as a frame, and the worker compares them
+  (`sameWay`); again after the phone was turned round or the camera changed. Where they differ the page draws as before.
+- **The age of a picture.** `requestVideoFrameCallback` says when it was shown, sometimes when it was taken. The rest is measured: while the phone turns, up to 120
+  pictures of 24 rows go to the worker with the yaw of the 250 ms before; `delay.js` finds the delay at which picture shift and turn fit best. Until then 80 ms.
+  The result is kept (`note.lag`), reported (`onLag`), and `Sensors.cameraDelay(s)` takes it over for the picture under the game as well.
+- **Steps**, never up again in the same match: 322 x 182; the same half as often; 280 x 154 half as often; off. A step comes when the middle of five passes is over
+  400 ms (gpu) or 600 ms (cpu), or when the game's own frames are a quarter longer, and over 1.14 times what the game's rate allows (19 ms at 60 a second, 9.5 at 120), while the network works than while it rests; at 120 a second the game goes to an even 60 first (14.13) (it measures anew after a step of the governor or the night picture: `Depth.settle`). Three failures in a
+  row, more than 1000 MB, or no answer for 8 s twice: off for this match. The match itself never waits for any of it.
+
+- **What it costs the page.** Measured with a stand-in for the network that answers after 90 ms (on a phone the network runs on the graphics chip), by the thread's own clock.
+  Processor slowed four times, 1920 x 1080 camera: 1.5 to 1.8 ms of script a look, 2.7 while the age of the picture is measured (quiet machine; 2.3 to 4.4 on a full one).
+  In a match, blocks with and without looks in turns, slowed four times: frames of 50.0 ms in the middle and 99.9 at the 95th of 100 both ways, script 9.6 ms a frame without and 9.2 with
+  (1150 frames each, 156 looks): no difference to be seen. At full speed 4.39 and 4.58 ms of main thread a frame. Drawing the picture small on the page instead cost 77 to
+  126 ms a look here (software graphics; a phone's chip does it much faster, not measured). Without the files nothing runs: `tools/phones.cjs` before and after, side by side, the same within noise.
+
+### 16.6 What is kept about a phone
+
+`Store` key `room`: `{ v, ok, why, ms, like, step, tries, died, live, lag, nogpu }`. `v` = route, model and browser version: another one is tried out again. `ok`, `why`: the verdict.
+`ms`: the middle of ten passes. `like`: how much the answer to the known picture was like the right one (0.97 is asked for; 0.997 is normal). `step`: 0, or 2 where only
+the smaller picture is quick enough. `tries` counts starts that never came up: after two (the page died, or it threw) this phone is left alone. A page the player closed or left while the network
+came up is not one of them (`Depth.away`). `live` is the same for the match itself: a mark that stands while the network runs and is taken away when the match ends, whatever the end, and when the page is hidden
+or closed. A page the phone killed leaves it there. Two such matches (one that ends well halves the number) and it rests: "The page closed twice while it ran."; the switch in Settings is the new try. No real phone that does this is known. `lag`: the camera's delay in seconds.
+No picture, no distance.
+
+### 16.7 Privacy
+
+`getImageData` in `worker.js` is the one place where the camera picture becomes numbers for the network; the test that watches the source knows it by name. The picture stays in the
+worker's memory until the next look. Nothing about the room leaves the phone, nothing is stored.
+
+### 16.8 The phone check (Settings, Real world, Phone check; only from the home screen)
+
+`src/client/check.js` measures, `src/ui/check.js` shows, 12 rows on one landscape screen: phone, browser, graphics chip, frame rate and worst frame, sound, line to
+friends, camera size and rate, turning, compass, steps, finding people, real cover. About 20 s. "Turn slowly from left to right." The line to friends is opened between two
+ends on the same phone (the quick second line too): it says that this browser can, not that two networks can. Real cover runs only if its files are here; else it says "Can do it, not downloaded yet" or why not.
+Below: 24 letters, `PC-22B6-PKE7-...`: the same facts packed. `node tools/phone-code.mjs <code>` prints them. Any single wrong letter, and two letters that
+changed places, are noticed. "Nothing was sent. A picture of this screen is enough to show it to somebody."
+
+Fields in order: `FIELDS` in check.js. A new field goes at the end and needs a new `V`.
+
+### 16.9 Threads (cross-origin isolation): looked into, not switched on
+
+A service worker could add the two headers that allow threads; the processor route would get two to three times quicker. What it would meet:
+- the person finder: script and wasm from jsDelivr answer with `cross-origin-resource-policy: cross-origin`, the model from storage.googleapis.com allows CORS: could go on.
+- PeerJS: WebSocket and WebRTC are not covered by these headers. Reasoned, not tried.
+- **rewarded ads (`src/client/ads.js`, Google Publisher Tag) do not support such pages**: https://developers.google.com/publisher-tag/guides/cross-origin-embedder-policy.
+- `credentialless`, the mild form, exists in Chrome only, not in Safari and not in Firefox on Android.
+
+So: not while ads are planned.
+
+### 16.10 The whole chain, measured
+
+`test/e2e/room-real.cjs`: Chromium, the game's own sensors, camera practice running, the real network on the processor (int8, 322 x 182, 0.8 to 4 s a pass here, so the player turns
+slowly), told a camera angle of 60 degrees where 66 is true. Rendered rooms with known distances. A soldier's points at 0.5, 1 and 1.5 m height, 2 to 5.5 m away:
+
+| room | angle found | metres off (middle / 90 of 100) | behind something: found | in the open: wrongly gone |
+|---|---|---|---|---|
+| living | 66 | 5.4 % / 17 % | 127 of 137 | 4 of 142 |
+| kitchen | 66 | 5.2 % / 11 % | 192 of 195 | 1 of 99 |
+| yard | 66 | 2.5 % / 11 % | 21 of 23 | 0 of 282 |
+
+Measured again after the reviews (17.9). After the floor look every look had metres, in the kitchen and the living room none before it (19.1).
+
+The age of the camera picture came out as 83 and 61 ms in two runs where the test room drew pictures 80 ms old; on the other runs too few pictures came between passes of seconds, and it
+stayed at the 80 ms a phone starts with. The test phone's clock itself shakes by some 10 ms on a full machine. In pure tests (60 made-up turns) the middle error is 1.3 ms, the worst 7.6.
+One flaw seen in the living room: the far strip of the table top was read as floor behind it, so it does not cover there; a soldier is shown, as decided.
+
+### 16.11 Tests
+
+- `node --test test/unit/room*.test.mjs test/unit/check.test.mjs`
+- `node test/e2e/room.cjs`: real download, damage and repair, the REAL network on the processor against the Python answer, the phone check (it asks first), a visit without a network.
+- `node test/e2e/room-real.cjs [living|kitchen|yard] [--only look|age]`: the whole chain in a rendered room (`tools/realroom.cjs`), judged by true distances. Skips where the rooms are missing.
+  Looks with metres are counted after the floor look: before it no look has to have them (19.1), and it says which have none.
+- `node test/e2e/screens.cjs --only check`: the screen on five sizes. `test/e2e/app.cjs`: the installed game leaves `prismroom-1` alone and never stores it by itself.
+- `tools/room-known.py`, `tools/room-known.mjs`: how the known answer and the Python answer were made.
+
+## 17. Real cover in the game (`src/room/room.js`, `src/render/cover.js`, `src/room/cut.js`, `src/ui/realcover.js`)
+
+Real walls, doors, sofas, people and hedges that the camera sees hide what the game draws behind them: a bot behind the sofa shows its head and
+chest, a bot behind the door frame shows half of itself, a bot behind a wall is not there to be seen. How the network runs is in 16, how its answer
+becomes metres is in 19. This chapter is about what the game does with it, 18 about the rules. Comments in the code call it "SPEC, the real room".
+
+Said earlier and no longer true with Real cover on: in 11.3 "drones, markers, tracers and effects" lie over everything. With Real cover off, or on a phone that cannot do it, it still
+holds, word for word: bots are drawn over the picture and real things do not stop them.
+
+Rules that stand above everything here:
+- When unsure the soldier is SHOWN. A soldier wrongly cut in the open is a new fault; a soldier wrongly shown is the game as it was.
+- Each phone judges its own view of its own room. No picture, no depth and no memory of the room leaves the phone or is stored. What goes over the wire is in 18.6: the names of the bots a
+  phone cannot see, one height, one distance.
+- Off costs nothing: in the training yard, in menus, with the switch off, `Room.update` returns after a few comparisons and no worker runs.
+- No cover of any kind is built by the game. Real things are the only cover.
+
+### 17.1 The one door: `Room` (`ctx.mods.Room`)
+
+Everything else in the game asks here and nowhere else. Points and directions are the game's own (as `G.players`, `G.self`).
+
+| | |
+|---|---|
+| `state` | `'off'`, `'wait'` (coming up), `'look'` (floor look), `'on'`, `'lost'` (`why`: `'dark'`, `'moved'`, `'blind'`) |
+| `ready`, `sure` | do real things hide now; how firmly, 0..1, fades in 0.33 s both ways |
+| `hides(x, y, z)` | is something real before this point, seen from this phone? The same numbers the chip cuts with, so picture and rules agree |
+| `share(p, size)` | 0..1 of a figure at `p.x, p.z` that can be seen (nine points of a 1.8 m man) |
+| `ray(from, dir, max)` | metres to the first real thing, or `null` when nothing is known there |
+| `normal(dir, out)`, `floor` | which way a real surface looks; `{ ok, sure, tilt }` of the floor look |
+| `stand(x, z, out)` | where a bot meant for `(x, z)` can stand; `false`: nothing known there, spot unchanged |
+| `free(x, z)`, `way(ax, az, bx, bz)` | may a bot stand there; may it walk there in a straight line |
+| `wall`, `meets`, `between`, `touch`, `along`, `beyond`, `plan`, `hideFrom` | for the rules: chapter 18 |
+| `notice` | address of the licences, for How to play |
+| `onChange(f)`, `forget()` | state changes; everything seen and the files go |
+| `calm`, `works`, `busy`, `give(why)`, `settle()`, `wish`, `rate`, `slower` | for `render/order.js` (14.13): look less, is it at work, does the network work right now, rest for this match, measure anew, the player asked for it again |
+| `read(on)` | the HUD: the line of `ask` is on the screen, or another one is (13.10) |
+| `ask`, `hold`, `load`, `offer()`, `answered()`, `turnOn()`, `turnOff()`, `about()`, `cannot()` | for the screens and for the 3-2-1 |
+
+Without an answer each question says what the game was like before: `hides` false, `share` 1, `ray` null, `stand` false, `way` true.
+
+A guest whose host runs an older page (its `welcome` has no `hid`, 18.6) plays without: that host would not know whom he cannot see, and bots would shoot him through his walls.
+
+The looks and the memory turn with `G.pose.turn` (sensors only, no compass, no jumps). The game's directions follow `G.pose.yaw`, which the compass and
+re-centring move. Their difference is taken every frame; when it jumps nothing in the room moves.
+
+### 17.2 Hiding (`cut.js` in the worker, `cover.js` on the chip)
+
+- The worker makes two small pictures once per look: `cutLook` (322 x 182, for the last camera picture, with edges sharpened along the picture's own edges)
+  and `cutMemory` (720 x 200, by direction, for everything outside it). Each point holds "from this distance on somebody is hidden", 0 = nobody. All care is
+  in these numbers: a thing hides only what stands clearly behind it (`Memory.needs`: 5 % where the metres are good, 35 % far away, up to 6 % more in a dim picture), the floor hides
+  nobody, edges come from the picture and metres from the memory, and what one look says against the memory counts only when the next one says it too.
+- On the screen one triangle over the whole picture is drawn first and writes DEPTH only. Everything drawn later into the world, bots, their weapons, plates,
+  health bars, turrets, drops, grenades, smoke, flashes, tracers, spent cases, shadows and contact spots, is cut by the chip's own depth test without any
+  change to it. The own weapon and hands are drawn after the depth is cleared; the HUD is not on this canvas.
+- What real things never hide: the marker over a real friend (he is a real thing himself) and the upgrades on offer. They are drawn into the nearest sliver
+  of the depth range (`onTop` in actors.js).
+- The mask is glued to the VIDEO: sensors' turn, pitch and roll without the kick of a shot, and the angle the picture has now, so the scope
+  (`R.camZoom`) and the phone's own lens are followed exactly.
+- A soft edge of about two pixels comes from the samples of the canvas (`SAMPLE_COVERAGE`, four draws moved by a quarter pixel, the three extra ones only
+  where figures are). Without samples (quality "low"): one draw and a 2 x 2 pattern. The same four parts take turns when a new look comes in (0.12 s) and when
+  cover fades, so nothing blinks. WebGL 2 is needed; without it the phone counts as one that cannot.
+- A bot of which less than a fifth can be seen has no plate, no name, no red dot in the sights and no damage number.
+- After lost graphics (`webglcontextrestored`) the two pictures are sent to the chip again with the next look.
+
+### 17.3 The floor look
+
+During the 3-2-1 (alone) or in the lobby (friends, as soon as the player turns the phone at the floor) one line and a small ring: "Point at the floor and
+turn slowly". It wants 5 looks with floor in them and 50 degrees of turning, about 3 s on a phone with a graphics route. Alone the 3-2-1 waits for it 5 s at
+most (`Room.hold`). Not done: the match starts all the same, and ordinary looks with floor in them do the work later. Done: a wave of fine dots runs once
+over the real things for half a second, then nothing more. If the motion sensors slept or the player walked in the middle of it, what was seen is gone and
+the floor look begins again by itself.
+
+**In the match.** Nobody is hidden before one look has seen enough of the floor (19.1). Many players hold the phone up all through the 3-2-1, so the game asks once more when it is needed: from the 4th second of play on,
+when for a second no look could say what a metre is, the same line and ring come right under the dot (where the name of somebody in the sights stands otherwise), as the last of the HUD's lines (13.10), for 7 s at most (`late` in room.js, step `ask`). One look down is enough; the ring is full after four.
+Nothing waits for it, nothing is lost by ignoring it: soldiers are drawn whole as before. Again after 40 s at the earliest, three times a match at most, not while the player is out, not in the dark, and never with cover known.
+
+When the metres are lost (too dark: mean brightness under 34 of 255, back at 42: in a rendered room at 29 whole heads were cut wrongly; two looks in a row that contradict the memory; sensors that slept; steady
+steps without good GPS; no answer for 6 s) it fades out in a third of a second and the game looks as it did before; it comes back by itself. That holds for up to three minutes of dark or of
+the phone in a pocket (19.3, two ages); after longer the floor is asked for again.
+
+### 17.4 The question and the switch
+
+Once, before the first match in the real world on a phone that can: a card "Real cover", "Bots can hide behind your real sofa, walls and doors.", the size
+of the download (22 or 26 MB), "Get it" and "Not now". Never asked again, but for one case: a line that broke for good. The download never starts by itself; it runs behind the game with a thin
+line, and goes on where it stopped when the page was closed in the middle of it (16.4). A phone that cannot says so once in one short line, in the first quiet moment: not over the 3-2-1 and not over the
+name of the match (from 2 s into play). What the phone can do is a question to its graphics chip (`Room.learn`): asked when the practice sheet or a real-world lobby is open, never for the training yard, and
+after a "Not now" or a phone that cannot only by the Settings. Settings has one switch "Real cover" with one line: what it does, how far the download is, or why
+this phone cannot. A phone that was judged too slow (at the try, by the pace, or by `order.js`), one that is out of memory and one whose page died twice (16.6): the switch goes off with it (`cfg.cover` false, the reason in the note), no later match begins it again,
+the line under the switch says why, and turning it on again is the new try; one that was too warm keeps its switch on and has real cover back with the next match. The night picture has no switch and no row in the
+phone check: it needs no download and comes and goes by itself. Kept on the phone: `cover` in the settings and a small
+note (asked, told why, why it is off, the camera's angle found by the floor look).
+
+### 17.5 Bots do not stand inside things
+
+Alone, the host asks the room (`api.room()` in `src/host`, null in all other cases) where a bot, a drop, a turret or an upgrade can stand:
+- before a wall: at 0.85 of the way to it or nearer, by the memory's own ray in that direction, never at metres of our own;
+- before or behind low things: 0.45 m before the front, or behind the back edge: 0.4 m past the last of it that is seen over its top (`depth()`: up the picture the metres grow evenly along a seat and jump
+  behind the edge), 1.15 m behind the front at least, better 1.5. When the wall leaves no room there he stays in front;
+- a low thing above which nobody has looked yet counts as a wall: a first look at a wall often knows only its lower half, and somebody behind it was a chest without legs;
+- behind a person or a pillar with free room on both sides: as behind a sofa;
+- never nearer to the player than 1 m, in any direction, known or not.
+
+**Nobody comes through a wall.** Bots are set down before the camera has seen the room, so some stand where a wall turns out to be. Such a bot (his place is more than 0.6 m wrong) is not pushed out through
+it: he is out of the game that moment (`p.away`: not drawn, not shot at, does not shoot, holds no zone, still counts as standing in a one-life round) and is set down whole at a place of the room
+near where he was (`api.set`, faded in like every arrival), at once when there is one. The same at "Go" for all of them. When the room becomes known only after "Go" (a slow phone), the floor plan is made whole in that moment, before anybody is set down; and nobody is set down on the player's side of a bed or a table at his feet: a bot without a place there asks a quarter turn round the player the next time. A step that would be thrown back by more than a hand's width is not taken: he stops as
+at a wall. At the edge of a thing, where it is open straight in front of or behind him as far as that step would have ended, he goes that way first, at his own pace, and so gets round the corner
+(`round()` in `src/host/bots.js`; `test/unit/room.bots.test.mjs`: the real `Room` and real bots). The other phones never see any of it (with friends the room places nobody); the client keeps such a bot as `v.outside`.
+
+**How near.** Where the room lets them, bots keep the metres the sheet names (`SPACES.near`: 2.5 m in Room, never more than 3.5 asked here), and every way of the plan goes round the player.
+`plan.seats(near)`: when at least ten of the sixty directions are known and hardly any of them (under 40 %, and under fifteen) leaves so much room, the room is small. Then one or two bots are in it at a time (two when eight
+directions have 1.8 m), down to 1 m from the player; the others wait outside, and one comes in 0.8 to 1.6 s after a place gets free: the boss first, then somebody against the player when nobody there is, then who
+waited longest. More in it than it holds: one the player does not look at goes. With real cover on, the practice sheet says "Bots come as close as 2.5 m, closer in a small room."; the lobby keeps the plain line, because with friends the room places nobody.
+Measured with `homes.mjs` of the builder (real host, bots and Room, made-up looks at five homes, 90 s each, before -> after): nearest 0.22 -> 1.00 m in a kitchen of 2.9 by 4.7 m, bots in sight there 3.3 -> 1.6;
+cut in pieces at a closed wall 4.4 -> 0.0 s (kitchen), 2.2 -> 0.1 s (living room); nearer than 2.4 m in a room with a door 83 -> 37 % of the time (the corridor behind the door leaves less).
+
+Shots, sight, hiding, grenades and the way round a sofa: chapter 18.
+
+### 17.6 Changes to the metres (`fit.js`, `memory.js`, `see.js`) made while it ran in the game
+
+- The network's answer is not a straight line of 1/distance: near things read up to 1.36 times too far. `curved()` bends the line in ten parts by what memory
+  and floor know, `straighten()` applies it before edges and memory.
+- What looks like floor behind a thing the memory knows to stand well before it is no floor (`BEFORE`).
+- A flat answer agrees with the floor along one line of the picture, whatever is there: only floor that runs from near to far counts.
+- What the memory holds beyond the reach of the floor counts a quarter when a look is fitted.
+- With slow passes a look counts longer (`old()`: 3 passes), or a slow phone would never have one.
+- A look without an answer is a dead worker after 8 s or ten passes, whichever is longer, and seconds in which the page itself stood still (a call, a locked
+  phone) do not count (`AWAY` in depth.js). Before, one long call in the middle of a look could switch Real cover off for the match.
+- A known surface that all at once reads somewhat nearer (up to 1.5 times) has to do so from two directions at least 2 degrees apart (`TURNED`, `NUDGE` in
+  memory.js). A phone held still sends one picture and its one mistake again and again: a wall at 4.9 m was moved to 3.1 m that way. Somebody who steps in
+  reads far nearer and is believed after two looks as before.
+
+### 17.7 Measured
+
+These are the numbers of this chapter's builder; 17.9 has what was measured after the reviews.
+
+Machine: 4 shared cores, no graphics chip, the network on the processor (0.4 to 2 s a pass). No real phone and no
+graphics chip was measured. "Wrongly cut": points of a soldier that are gone though nothing real is before them. "Wrongly shown": drawn though something is.
+
+**The running game in the rendered rooms** (real network, the phone turning 8 degrees a second for 90 s, points within 6 m):
+
+| | soldiers | bots where the game puts them (`stand`): cut / shown | whole heads, chests cut | bots at fixed metres (as before): cut / shown | heads, chests |
+|---|---|---|---|---|---|
+| living room | 11865 | 0.3 % / 47.0 % | 0, 0 | 3.2 % / 22.2 % | 82, 27 |
+| living room, other place | 11830 | 0.1 % / 35.3 % | 0, 0 | 0.3 % / 35.7 % | 3, 1 |
+| kitchen | 11655 | 0.0 % / 70.7 % | 0, 0 | 8.0 % / 12.8 % | 128, 16 |
+| yard | 12075 | 0.2 % / 3.1 % | 0, 0 | 1.0 % / 3.2 % | 0, 0 |
+
+Counting only spots a real person could stand on, the shown share is 30, 27, 61 and 4 %. On a machine so full that a pass took 4 s one run cut 0.6 % and one
+head in 9730, at such an impossible spot.
+The right half is why bots are never placed at metres of our own.
+
+Wrongly shown has two halves: small gaps (a soldier less than about a metre behind a thing is drawn whole, by the margin) and low tables just before the
+phone that read as floor. Both are the game as it was before. The share looks large in the kitchen because there `stand` puts nearly everybody before the
+furniture, so few points are really hidden.
+
+**The same with recorded looks** (`living`, `kitchen`, `yard`, to 6 m): turning 0.8 % cut, 11.0 % shown; standing 0.4 % cut, 17.6 % shown.
+
+**Darkness** (living room, noise of 8 steps): mean brightness 29: 0.9 % cut, 22 whole heads, so it is off there; at 52: 0.2 % cut, no head, no chest.
+
+**Stillness.** Phone held still, 12 looks: 0 to 0.6 % of a soldier's points change from look to look at a sofa's or hedge's edge, 0 % in the open.
+
+**Main thread, one look and one memory** (80 of them, processor slowed 4 times): 4.0 ms the sum of the means, 0.7 ms the sum of the medians; not slowed 2.3
+and 0.5 ms. Of it grabbing the picture 1.1, sending the two pictures to the chip 0.7. The worker's own part after the network takes 17 to 38 ms (Node, this machine).
+
+**With Real cover off** (`tools/phones.cjs`, 4 times slowed, both trees at the same time, three rounds, without / with this chapter): median frame 117, 150, 100
+/ 100, 150, 117 ms; work in a frame 16.9, 27.4, 18.3 / 17.1, 27.1, 17.6 ms; draws 12, 14, 12 / 11, 12, 12. No difference beyond the noise of the machine.
+
+**A real photograph** (a street with a row of people and cars): bots behind the people and behind a car are cut along shoulders and roof. A photograph of a
+living room without any floor in it: no metres, the bot is drawn as before.
+
+### 17.8 Tests
+
+- `test/unit/order.test.mjs` (who gives way, 14.13), `node test/e2e/glass.cjs [day|night]` (18.9), `node tools/artest.cjs friend` and `ages` (18.9). Parts of the long ones run alone: `PT_PART=a|b` with `node test/e2e/hud.cjs --only layout --sizes WxH`, `PT_PART=figures|edges|back|new` with `cover`, `shots|nades|bot` with `rules`,
+  `ffa|team|zone|horde` with `modes`, `PT_FRIEND=day|dim` (with `PT_PART=looks|shots` for half of it), and in `tools/playtest.cjs` `PT_PART=android|iphone|boss` with `aim`, `1/3`… with `sizes`, `short` with `boss` (the fight skips the health where nothing is checked), `PT_AGES=host|guest`.
+- `test/unit/room.bots.test.mjs` (a real host and real bots in the real `Room`), `test/unit/room.room.test.mjs` (the door: a whole match in numbers), `room.cut.test.mjs` (the two pictures against the truth of a made-up room), additions in
+  `room.see.test.mjs`, `room.depth.test.mjs`, `host.test.mjs`, `bots.test.mjs`.
+- `node tools/artest.cjs cover`: the built game with a made-up room (`tools/coverscene.cjs`) whose true distances are known: every point of a figure on the
+  screen is compared with the truth, in the open, behind the sofa, behind and half behind a wardrobe, after turning without a new look, in the scope, too dark,
+  after lost graphics, switched off, the question, a phone that cannot. No network runs there.
+- `node test/e2e/room-real.cjs`: the real network in a rendered room. In the open 4 of 142 points are wrongly gone (7 before this chapter, limit 7), behind
+  real things 73 to 129 of 137 are found, by how many passes the machine finished.
+- `test/unit/realcover.test.mjs`: the rules of chapter 18 in whole matches; each rule was taken out once to see that a test notices.
+- Expectations changed on purpose: the list of the host's functions has `room`; the settings screen has the switch `cover`; a bot in the real world may be moved
+  out of real things.
+
+### 17.9 After the two reviews
+
+What two reviewers found with the whole feature running, and what became of it. Numbers of the network's part are in 19.4.
+- Soldiers in the open were cut in a match without a floor look: the first look has to see the floor now (19.1), and the match asks for it (17.3).
+- Real cover never came back after half a minute without a look: 19.3, two ages.
+- A download that was cut short, or a page closed while the network came up, ended real cover for good on that phone: 16.4, 16.6.
+- A hedge was gone after looking up at the sky: 19.3. A dim room cut a little too much: 19.3 (`dim`).
+- The line "This phone cannot ..." stood over the 3-2-1 and the name of the match: 17.4.
+- A guest whose host has an older page: 17.1. A long rolling grenade and a rocket's fuse: 18.4. Licences: 16.4.
+- Tried and taken out again: letting the top edge of a thing rise by one line of the picture after a quick tilt, so that no strip of a soldier shows over the back of a sofa. It made grenades fall off the sofa and called places on
+  it a wall. The strip (about one line of the network's picture, for one look) stays.
+
+**A soldier close behind a thing.** Less than about half a metre behind a sofa's back he is drawn partly before it: the margins of 17.2 ask for more than that. With the rule "when unsure, show" that is chosen, not solved.
+The game's own bots are seldom there: of all looks at a bot in 24 simulated matches with real brains (made-up rooms, two minutes each) he stood nearer than 0.5 m to the back of what hid him in 2.7 % (living room), 1.8 % (full room),
+0.4 % (yard) and 0.0 % (shelf).
+
+**Films of the running game** (built page, 844 x 390, rendered rooms, the real int8 network on the processor; the page runs on a clock of its own on which a pass takes 120 ms, so the pictures show what a phone of that
+speed shows, however slow the machine is). Every point of the soldier compared with the truth, all pictures of a film together. The soldier is put at fixed metres, not where `Room.stand` would put him.
+
+| film | open points cut, % | hidden points drawn, % |
+|---|---|---|
+| five places in the open and behind: living room / kitchen / yard / loft | 0.0 / 0.5 / 0.1 / 0.7 | 70 (few are hidden) / 31 / 1.7 / 6.4 |
+| he walks along behind the sofa | 0.1 | 13 |
+| the player turns past him slowly, he stands 0.2 m behind the sofa's back | 0.0 | 50 |
+| the phone tilted down, up over the horizon and back in 2.8 s: living room / yard | 0.4 / 3.7 | 24 / 19 |
+| the player steps half a metre aside | 0.2 | 8.5 |
+| grenade over the sofa, onto the sofa | 0.0 | 40 |
+| the scope over the hedge, in and out | 0.8 | 2.7 |
+| a slow phone (550 ms a pass) in the yard: turning past him / he walks behind the hedge and past a person | 1.4 / 0.9 | 2.2 / 8.1 |
+| no floor look, the line in the match, one look down: living room / kitchen | 0.0 / 2.3 | 79 / 77 (nothing is known in the first half) |
+
+No soldier in the open was gone in any picture. The 3.7 % are a strip over the hedge while the phone turns 48 degrees in 0.9 s; the 2.3 % a strip while
+the player turns back from the floor (worst single picture 38 % of what was open). Kitchen and loft: the
+rifle against the wall behind it, less than the margin away.
+
+**What a phone does in the middle of a match** (the same clock): the graphics chip taken away and given back, the worker dead, silent, or answering nonsense, the sensors asleep for 4 s while the phone is turned, the screen
+turned: no point of a soldier in the open was cut in any of them, and at most one line said that real cover is off.
+
+**Speed.** `tools/phones.cjs`, 4 times slowed, the newest game without this and this tree side by side at the same time, three rounds, without / with (real cover not switched on): middle frame 67, 100, 133 / 67, 100, 133 ms;
+work in a frame 11.9, 14.7, 22.6 / 11.4, 17.1, 23.0 ms; loaded 2977 / 3004 KB. First picture of the page, eight starts each in turns: 3.0 / 2.8 s. From the page's first byte to ready, and
+from the tap on Start to the first second of play (eight pairs in turns, 4 times slowed, on a quiet machine): 3.06 / 3.08 s and 5.97 / 5.90 s; work of the main thread for the second 4.90 / 5.08 s. Real cover running (the network on the processor, 0.5 s a pass) against
+switched off, in turns in the same match: work in a frame 7.5 against 6.8 ms in the middle, 20.1 against 18.3 at the 95th of 100; taking in an answer 0.4 ms in the middle, 4.3 at worst; `Room.update` 0.1, 10.5 once.
+
+## 18. Real things in the rules (`src/room/plan.js`, `Room.wall/meets/touch/between/stand/along`, `src/host/bots.js`, `src/render/physics.js`)
+
+Chapter 17 cuts the picture. This chapter is about what the game does with the same knowledge: where shots end, whom bots see, where they hide, where a grenade
+comes to rest and whom it reaches. Comments in the code call it "SPEC, real things in the rules".
+
+Rules that stand above everything here:
+- **One mask decides both.** What the picture hides cannot be hit, what it shows can be. Every question goes through `Room`, and `Room` answers from the same memory.
+- **Not known is open.** Where the camera has not looked, or is not sure, nothing stands: the game is as it was.
+- **Nothing virtual.** `ARENA.boxes` stays empty in both worlds. The yard is open ground and never asks (`theRoom()`, `host room()`, `realRoom()` are null there).
+- **Each phone knows its own room only.** Over the wire go: names of hidden bots, one height, one distance. No picture, no depth, no plan of the room.
+
+Said earlier and true only with Real cover off: 11.3 "lie over everything".
+
+### 18.1 Shots
+`client.js` asks `Room.wall(dir, max, out)` for the way of every pellet: metres, the normal, hard or soft. A target farther than what hides it (`veiled`) is no target:
+no tag, no name, no red dot, no help with aiming, no blade through a wall. It is left out before anything is compared, so a bot hidden behind a friend takes neither name nor red dot from them. The shot ends on the real thing: `hit { kind: 'world', real: true, soft }`, with a puff, chips and
+a mark at its distance and with its normal (`fx.js impactWorld`). Sounds `wall_hard` and `wall_soft` (add both to the list in 6.14). Soft: low and wide, a sofa or a bed.
+Somebody else's shot that misses ends on my wall in my picture. A friend is a real thing too, and a shot that ends on him leaves nothing: 18.2. A turret can be hidden like a bot; an upgrade never is.
+
+The normal (`Memory.normal`) takes its points from the side that goes on evenly, or the top of a sofa 1.5 degrees before its back edge reads as the wall behind it.
+
+### 18.2 Who sees whom (host)
+`apart(a, b)` in `host.js`, asked by `canSee` and by every bot's shot:
+- this phone's own player and a bot: `Room.meets` (head, shoulders or chest not hidden). Both ways alike: a bot behind something neither sees nor hits him;
+- a guest and a bot: the guest's own word, `hid` in his pose (18.6);
+- bot and bot, alone only: `Room.between` at chest and at eye height;
+- person and person: never. The person finder decides, as before.
+
+**A real friend is no cover for himself.** The network sees his body like any other real thing. So:
+- What is drawn on him (the light, the stripes, the OUT sign, the plate, the outline) is never cut (`onTop`, 17.2), and a shot at a friend whom the finder sees counts, however near the network says something stands.
+- A bot behind a friend is hidden by him, as by a door.
+- **A friend behind a real wall.** Whom the finder does not see is not hit: it says "nobody" and that is that (11.2.1). Where it has no word (still loading, failed, switched off, or black for 20 s: 13.13) GPS and compass decide, as in the version without real cover, also through a wall.
+  Real cover adds nothing there on purpose: at 5 m of GPS error nobody can tell the wall before him from his own body, and a friend who cannot be tagged in the open would be worse.
+- A shot that meets nobody and ends on a real thing where a friend may stand draws no hole, no dust and no chips; the tracer still ends there (`towardsFriend` in client.js: within 4 degrees of where the camera last had somebody, for 2 s; or within 12 degrees, and up to 25 more as GPS and
+  compass know it, of where his phone says he is; with one friend only, whom the camera had in the last 5 s, the camera's place alone). Nothing on a person ever looks like a hit in a wall. The price: near friends some walls get no marks.
+
+### 18.3 Bots (hiding, coming round and walking by the furniture: only when one plays alone)
+With friends the host gives his bots no room (`room()` in `host.js` asks `isSolo()`): real things still stop sight and shots, for the host by his own room and for a guest by his `hid`, but no bot hides behind them or walks round them.
+
+`Room.plan` is a floor plan round the player: 60 directions, 18 steps, refreshed six directions a tick (all of it in 0.7 s). `Room.stand` has the last word at every step:
+nobody walks into a sofa or stands in a wall. What stands in a direction (a dozen rays through the memory) is found out once for each half degree and kept (`toward` in `room.js`) until a look has shown that part again, the player has moved 3 cm or
+4 s are over; every bot asks for it at every step and the plan all the time. A host step in the living room of the simulator went from 0.57 to 0.32 ms on this machine (99th of 100: 1.94 to 0.86), in the kitchen from 0.35 to 0.21; what bots do stayed as it was. A tall thing with an edge can be stood behind: beside it the room is all at once much farther off than a flat wall would be (`edge` in `room.js`, which looks at how
+1/metres changes from one 1.5 degree step to the next). A wall that runs away from us changes evenly and has no edge: nobody is put beyond the wall of a corridor.
+What one sees right beside an edge goes on behind the thing as evenly as it begins (`behind` in `room.js`: how 1/metres grows over the first two degrees past the edge). So where a corridor begins at a door frame there is no place beside the frame: its side wall is there.
+Where the side wall itself is out of sight (a corridor much wider than its door) nobody can know, and a bot may stand in it, unseen by the player.
+- **A way he can walk.** The plan knows 60 directions and the room has more: a door frame may stand between two of them. So every way is gone through once in thought with `Room.stand` (every 10 cm);
+  where it would put him back toward the player by more than half a metre, that spot is barred and another way is looked for. Bots ask for one try at a time (`one`): `null` with `plan.more` set means ask again on the next tick, so no tick searches more than one way for a question. What was barred stays for all bots until the plan has gone round once (0.7 s), eight tries at most. If the camera sees a wall there only once he is on his way, he is thrown back (`THROWN`, 0.8 m nearer to the player), gives the walk up at once and fights on. Being moved on, farther behind a thing, is no throwing back.
+- **Lost him:** he looks where he last saw the player and comes round the thing. Two seconds without sight and he comes nearer (`RC.alone`).
+- **Hurt** (below 50, 65, 80 health by level, not in the first 6 s): he steps behind a real thing 0.6 to 8 m away, waits 0.9 to 1.8 s, leans out, shoots 1 to 1.7 s, goes back, 2 or 3 times, then rests from it 7 to 12 s. For each walk he has 5 s and one more for every metre; if he is not there by then he gives up and fights on. Behind something low (a sofa) up to two thirds of him still show: he waits there 1.6 to 2.4 s and then fights on. He goes behind the sofa when nothing taller is within 3 m more of walking.
+  A place counts only if the camera has seen what stands above and behind it (`Room.beyond`): the foot of a wall alone looks like a low thing with open ground behind it.
+- **Fair:** at most half of the living bots hide at a time (the last one may). Bosses and all of Last Stand never hide: the waves keep coming.
+- **Friends in different rooms** (`visits` in `bots.js`): with friends no room places the bots, and all of them may be after one person, behind the other one's walls. Whoever has not seen
+  one living bot for 2 s is visited: the nearest free bot walks straight to him (he has 6 s and one more for every metre), and stays 5 s after he is seen. Free is who visits nobody, or visits somebody who has another bot to look at; those
+  who hold the zone come last. Nobody is sent in a match where every phone sees everybody, so without real things all bots walk to the tick as before.
+- Bots stand upright. A sofa hides the lower half, a wardrobe all of him.
+
+Cost, one tick of the host with 5 bots (Node, not slowed, made-up room): 0.33 to 0.53 ms with the room, 0.07 to 0.13 ms without; the floor plan is about 0.16 ms of it. Fifteen ticks a second.
+In the browser at a processor slowed four times: about 1.5 to 2.5 ms more per tick with the room than without (software graphics, few frames, so only roughly).
+A question for a way (processor time in Node, real network's memory, 5 bots hurt all the time): half of them under 0.35 ms, one in ten over 1.2 to 4.8 ms, the worst 7 to 18 ms (the first calls, before the code is warm, are the slow ones); two to five ticks in a hundred ask one at all, 0.04 ms a tick on average.
+
+### 18.4 Grenades
+The thrower's phone flies the grenade once, when it leaves the hand (`flyReal`, `throwAt` in `physics.js`): off the wall, onto the sofa, over it and down behind it. It sends the place where
+it came to rest: `x`, `z` and `y` (only above 5 cm). The host holds it to its own rules (range as ever, `y` 0 to 2.2 m, only in the real world, only from persons), and the blast goes off there. Every phone gets the
+same place and height. On the thrower's phone the picture is that very flight (`gadget` event, bus only: `plan`, `knocks`); other phones draw an ordinary way to the same place.
+14.14 holds: one grenade from the hand to the ground.
+- **At a friend in the sights** the room is not asked (`aimsAtPerson`): the grenade or flash flies to their place in the rules, as without real cover (13.14), in the picture and on the wire. That place is GPS's and lies 5 to 20 m from where the camera
+  shows them; the host measures the blast to it. Flown through the room the grenade stopped at the wall behind them, metres from it, and missed: in a made-up living room, 400 throws a case, GPS 15 m off hit 65 of 100 instead of 91.
+- One that rolls on past the reach of the throw (26 m) or the edge of the field stops there on the thrower's phone too: every point of the flight is held to the host's limits before it is drawn and sent. Before, the
+  picture could show it lying at 37 m while the blast went off at 26.
+- Aimed at the top of a thing it is thrown so that it stays there. When the first tries come off the edge, twelve more places and heights are looked at. Whether something can lie at the point is asked of the room (`Room.wall`, `flat`): the surface looks up, or 20 cm above the point one sees past it; a wall goes on upwards. In the made-up room, from the crosshair to where it lies, 1,132 of 1,152 throws at a sofa's top stay there. At a wall inside the play space it meets the wall where one aims; past the play space it lands on the far ring, on the floor.
+- `Memory.touch` is the contact of a small ball. A wall goes on straight down behind the sofa that hides its foot (`behind`; what stops a ball behind a cell is kept until the memory changes, for a second at most: brass that lies there asks in every frame), and behind a wardrobe as the wall beside it. Where the camera has seen
+  the floor itself nothing is guessed: a ball rolls under a table and past a car.
+- What goes off on a sofa or a table (the host tells it higher than 0.7 m) leaves no black mark on the floor under it and throws up no floor (`onThing` in `fx.js`).
+- The blast, the flash and a turret's sight are stopped by a real thing between it and a bot, or this phone's own player, when the doer is a bot or this phone's own player (`shelter`). A guest's grenade goes off as it always did: the host does not know his room.
+- A rocket sends `far`, the metres to the real wall: it can only shorten the flight. It goes off beside a bot only when nothing real stands between them (`shelter`, as for the blast itself); it used to go off, without harm, beside
+  one behind a wall. A turret is set before a thing, never in it.
+
+### 18.5 Small things
+Spent cases, the grenade's lever and the old magazine land on what the camera saw (`cases.js moveCase`, kinds `mag` and `lever`). `magOut` decides when the magazine is let go; it also does when one picture takes long.
+Smoke and dust need no rule: the picture of chapter 17 cuts them by depth. A mark on a wall is as dim as the wall: it takes the whole of the room's light (13.20), not the root of it as smoke does (`impactWorld`), or it would shine in a dim room.
+
+### 18.6 The wire (VERSION stays 2.1; an older build ignores all of it)
+| where | field | what |
+|---|---|---|
+| pose, guest to host | `hid: 'b1 b4'` | bots my phone cannot see. At most 16 names, 4 times a second, `''` once when it is over; nothing without the room |
+| `use`, thrower to host | `y` | metres above the floor where the grenade lies. Left out at 5 cm and below |
+| `use`, thrower to host | `far` | rocket: metres to the wall |
+| `gadget` event | `to[1]` | may be above 0 |
+| `welcome`, host to guest | `hid: 1` | this host understands `hid`. `G.hostHid` on the guest; without it the guest's phone leaves real cover off for that match (17.1) |
+
+`dark` (13.13) and `hid` go in the same message and know nothing of each other. Tried in the browser with the version before (`tools/artest.cjs ages`, PT_OLD = the older page's folder), as host and as guest: both play, each tags the other, a grenade that came back from the new page's wall goes off in the old one, no errors.
+The host keeps `hid` for one second, for that guest only. A bot he hit in the last 2 s, or one within 1.5 m, sees him whatever he says.
+**Known hole:** a changed game could name every bot and be left alone by those he does not shoot. It gains nothing against people.
+
+### 18.7 What is known to be rough
+- Only what the camera has seen counts, and not for long: what it knew loses weight from the 6th second on, and about 24 s after a thing was last in the picture the rules leave it out (they ask for a quarter of the full trust; after 30 s nothing is left). Then it stops no shot and no blast until the player looks there again (one look is enough: 19.3).
+- No answer from the network for 6 s (a very busy phone), or the phone turned while the page stood still for more than 1.2 s: the room is off, as chapter 17 says. Then the rules are those of before: nothing real stops a shot, nobody hides, until the player has looked round again.
+- With friends bots do not use real cover, and no room places them: one can stand in a sofa or behind a wall, or walk through one, until he has come near. Friends in rooms of their own share the bots: two of them, 8 m apart, wait at most 7 s for one to be seen with three bots and 12 s with a single one (simulated); three friends with two or three bots up to 21 s. One slow bot between two rooms 16 m apart: up to 31 s.
+- In a furnished room hiding places are rare. A hurt bot only looks where the camera has looked; in the rendered living room (sofa at the wall, table before the player, who turned 40 degrees to each side) he found one in 15 of 173 tries, always behind something low. In the kitchen (a doorway into a corridor as wide as the door) there was none in the simulated matches, 0 of 196 tries; in the running game a hurt bot found one in one of four runs of the final code (18.8).
+- A bot who walks or steps aside while he fights can still be moved back from a table or a wall the plan did not foresee, by more than 0.8 m, two to three times a minute in those two rooms. He is moved at the speed he runs with, so it looks like walking to and fro.
+- The network's own faults stay: far walls out of doors read too near, low tables read as floor, people and chairs too far. A table and chairs right before the player are the worst of it (18.8): then a shot goes through them.
+
+### 18.8 Measured with the real network
+Two rendered rooms of `tools/realroom.cjs` (they stay on the test machine), the network on the processor, judged by the true distance in every direction. The first table is the memory the network left after one look round, asked in Node; the second is the running game.
+| from one look round | living room | kitchen |
+|---|---|---|
+| shots: off by, middle / nine of ten | 5 % / 19 % | 5 % / 17 % |
+| ends more than a quarter too early / too late | 15 / 79 of 1,490 | 5 / 98 of 1,489 |
+| a man wholly in the open is wrongly gone | 1 of 35 | 5 of 58 |
+| a man wholly behind something is still shown | 0 of 84 | 0 of 128 |
+| grenades at a truly level top 0.6 to 1 m high that stay there | 153 of 169 | 11 of 11 |
+| grenades aimed at the front of a thing that end beyond the room | 2 of 895 | 33 of 1,061 |
+
+In the game (`node test/e2e/rules-real.cjs living|kitchen [--only room|hurt]`, needs `dist/`; says SKIP where the rooms are missing): shots off by 6 to 11 % in the middle; nine of ten directions within 12 to 19 % in the kitchen (seven runs, 12, 14, 15, 16, 17, 18 and 19), in the living room within 18, 23, 87, 89, 107 and 107 % (six runs, several builds of the same day). The far ones there are the dining table and its chairs right before the player, 1.3 to 2.7 m away: in the two runs where the directions were listed (`--worst`) the network put them at 2.5 to 4 m, sure of it in most (trust 0.7 to 1), so shots went through them. Looked at more directly the same chairs do hide a bot's legs. Three bots in each room shown as the truth says, to 0.22; a hurt bot rarely hides here: in the kitchen in one of four runs of the final code. He walked 6.5 m in 7 s to a place behind something low, where at the end of the wait the game still showed two thirds of him, stood there 1.9 s and fought on. In the living room none did in the five runs whose log was kept; with an older build one did.
+
+### 18.9 Together with whole-body hits, the night picture and the OUT signs
+- **The cut in the night picture.** `node test/e2e/glass.cjs` films the glass itself: a camera picture whose colour says where it was taken, the game's own directions beside it, while the phone turns 40 degrees a second. How far the game's world runs ahead of the picture: by day 20 ms, 0.4 degrees off; with the
+  night picture (17 ms later on the glass, `camLate`) -12 to 13 ms, 1.5 degrees off, where one frame of this slow machine turns 0.8 and 1.8. So by night it stands as well as by day; on no real phone measured. With the real network in the rendered living room at a mean of 50 to 55 (night picture on, `half`) a bot behind the sofa is cut
+  along its back as by day (looked at, three places).
+- **Too dark for the network** (mean under 34, back at 42): real things hide nobody, stop no shot, and no floor line is shown. The finder and the night picture go on; they reach much further down (13.13). So in a lamp-lit room there is real cover, in a dark street there is none: that is chosen (17, "when unsure").
+- **A friend.** `node tools/artest.cjs friend`: a filmed person under a depth picture that has his body in it. By day and in a dim picture: the hit counts, the plate, the light, the stripes and the OUT sign are whole, a bot behind him is hidden by him, no mark lands on him, and nobody is hit when the finder says "nobody".
+- **I am out**: camera, night picture and the game's own canvas lose their colour together, so a bot behind a sofa is as grey and as cut as before.
+
+## 19. The real room: metres (`src/room/fit.js`, `src/room/memory.js`) and the test room (`tools/realroom.cjs`)
+
+Comments in the code call this chapter "The room".
+
+The network (Depth Anything V2 Small, q4f16) says for every point of a camera picture how near it is, but in a measure that is new
+with every picture: `1/z = a * d + b`, a and b unknown. `fit.js` finds a and b from the one thing that is known in every room, the floor.
+`memory.js` keeps the metres by direction and answers the game. Both are pure: no page, no picture, no import, nothing sent or stored.
+They run in the worker, on the page and in Node. **Not sure = no**: a soldier wrongly shown is the game as it always was.
+
+**Scale.** All metres are the game's: the eye is `C.EYE` (1.62) above the floor. Somebody whose phone is really 1.45 m up sees a
+room that is 12 % larger in game metres; the soldiers in it are too, so cover stays right.
+
+### 19.1 What the caller has to do
+
+`see.js` (chapter 16) is that caller.
+
+1. **Floor look.** Collect about 9 looks in 3 s while the player turns (some 90 degrees) with the phone pointed at bare floor, 25 to 35 degrees
+   down. `floorLook(looks)` -> `{ ok, sure, fits, tilt, why }`. `ok` is `sure >= 0.35`. Not ok: say one short line ("Point at the floor and
+   turn slowly") and look again; after a few tries play as today. Three looks are not enough where a table is near.
+   A floor look that failed is not thrown away: each of its looks that is good enough by itself (the next point) is remembered.
+2. Put **only the good ones** in: `fits[i].good && M.put(d, w, h, view, fits[i], now)`; `last` = the last good fit. Give every later view `view.tilt = Q.tilt`.
+3. **The first look of all has to see the floor.** A look that nothing is known for says by itself what a metre is, and it may do so only when a quarter of its
+   picture is floor and the fit is sure of it: `good && floor >= 0.25 && sure >= 0.5` (`enough` in see.js). The same goes for a look that shares nothing with what is known (memory in less
+   than 4 % of the picture). Before this rule a phone held level all through the 3-2-1, which sees a strip of floor at most, read a small room up to 1.7 times too near and cut soldiers
+   in the open away (19.4). A look that is refused for this says `floor: true`, and the game asks for one look down (17.3).
+4. **Every later look**: `g = fitLook(d, w, h, view, M, last)`; `if (g && g.good) { M.put(...); last = g; }`. `view` is where the phone pointed
+   **when the picture was taken**, not when the answer came. Take its yaw from **`pose.turn`, never from `pose.yaw`**: `pose.yaw` carries the compass correction, which wandered up to 1.2 degrees with perfect sensors in the test room while `pose.turn` stayed exact. The memory's
+   directions are then those of `turn`: a point of the world is turned by `pose.turn - pose.yaw` about the phone before it is asked for. When the sensors were asleep (`woke()` in sensors.js) `turn` goes on where it was though the phone may have moved: `M.clear()`. The looks have to hang together: a look that shares nothing with what is known is
+   refused (`good: false`), because a worktop alone in a picture cannot be told from a floor. So the ring closes while the player turns; nobody has to be sent round.
+5. `g.against` says that a look contradicts the memory. One or two: people move, ignore it. Several in a row (6 is a guess, not measured): the memory is wrong (the player
+   has been carried elsewhere): `M.clear()`, a new floor look.
+6. `M.walk(dx, dz)` when the game moves the player. Small steps are only noted; from 0.12 m on all cells move, about 10 ms: in the worker.
+7. For the page: `M.pack()` in the worker (two arrays, 288000 and 288000 bytes, transferable), `M.load(p)` on the page. Ask there with `hides`, `ray`, `normal`.
+8. **Place bots and grenades by the room's own metres.** Far walls read up to a tenth too near (below). A bot put at true or fixed metres close to
+   a wall can stand "behind" it. Ask `M.ray` from the phone and keep the bot at 0.85 of the answer or nearer; only then the wall cannot swallow it.
+
+### 19.2 fit.js
+
+| export | |
+|---|---|
+| `lens(hfov, ratio)`, `upOf(pitch, roll)`, `floorInv(x, y, up, eye)`, `toWorld(x, y, yaw, pitch, roll, out)` | what a camera looks at; yaw clockwise, pitch up, roll as `Engine.poseAR`; `hfov` is across the WHOLE picture (`cfg.arFov`) |
+| `floorLook(looks, opt)` | all looks of the sweep together: one a, b each, one floor for all |
+| `fitLook(d, w, h, view, memory, last)` | a later look: the floor in it and what the memory knows |
+| `invOf(fit, d)` | 1/z of one answer |
+| `cameraAngle(looks)` | the camera's real angle; the looks need `grey` (Uint8Array gw x gh, about 196 x 112) -> `{ hfov, sure, match, arm, look }` or null; `look` is the floorLook with that angle |
+| `lensOfTurn(looks, fits, arm)` | the part of it that compares the pictures |
+
+*A table is not the floor.* For a fixed b every floor point asks for the same a. Things over the floor ask for a smaller one, so the floor is the
+LAST heap of answers and a table top a heap before it. A fit that leaves much under its floor is wrong (`under`). Over several looks the a, b of a table do not
+agree about one floor; looks that read farther than their neighbours (a table filled the picture) are left out. `sure` falls with what lies
+under the floor, with a second heap just before it (`lead`), with looks that disagree and with a short view of the floor. In 240 made-up rooms 237 right floors were
+accepted, 1 wrong one (sure 0.36), 2 wrong ones refused. On the network's answers: with the check's table 0.75 m high filling three looks, sure 0.22, refused; the same table from
+1 m farther back 0.69 and right; all others 0.61 to 1.00, but for one refusal of a good floor (living room, arm 40 cm, 78 degrees).
+
+*b.* b is about 1/z of the farthest thing: 0 to 0.05 outdoors, 0.09 to 0.17 in rooms, 0.17 to 0.30 looking down in small ones. The tighter limit the check
+proposed (0.10) would be wrong in every room; it stays at 0.30 with a price above 0.2, and up to 0.50 for a look that the memory already backs.
+
+*Tilt.* A sensor error in pitch is almost swallowed by b; what can be seen from the sweep is the lean across. `tilt` (degrees) holds what several directions agree on, otherwise 0.
+
+*Later looks* hold on to the memory only loosely (weight 0.08): held tightly, small errors crept round the circle until the room behind the player was 1.6 times too
+large. Where the loose fit contradicts the memory a tight one (0.6) is tried and taken only when the memory then agrees.
+
+*Camera angle.* From how far the picture shifts for the turn the sensors tell, with the length of the arm (the phone goes round the player) found at the same time. 54 cases (three
+rooms, 56, 66 and 78 degrees, arm 0 and 0.4 m): clean sensors within 0.8 degree; 0.4 degree of noise within 3.7; 1 degree of noise up to 11.5 off, but within 5
+wherever `sure` is 0.5 or more. **Use it from sure 0.5 on, else keep cfg.arFov.** The other way, the angle at which the floor fits best, is off by 10 degrees in the middle and is not used. It
+costs 0.3 to 1.4 s once: in the worker, after the floor look. What it is worth: soldiers in front wrongly cut 2.1 -> 1.0 % (living room, phone of 56 degrees), points behind things wrongly shown 59 -> 22 % (yard, 78 degrees).
+
+*Left out:* correcting standing things by where they touch the floor. On all scenes together it changed nothing or made it worse (mean error of ln z:
+nearer than 3 m 0.154 as read, 0.165 corrected; to 4.5 m 0.077 and 0.075; to 7 m 0.070 and 0.069). The foot is used for one thing only, see `stands` below.
+
+### 19.3 memory.js
+
+`new Memory({ W: 720, low: -60, high: 40 })`: half a degree a cell, 144000 cells, about 6.5 MB with the spare copy for walking.
+
+| | |
+|---|---|
+| `put(d, w, h, view, fit, now)` | one look; now in seconds |
+| `at(yaw, pitch)` -> `{ m, trust }` | straight metres to the first real thing; one object, used again |
+| `hides(x, y, z, eye)` -> 0..1 | is something real before this point? x east, z south from the phone, y above the floor. **0.5 and more = yes** |
+| `ray(x, y, z, dx, dy, dz, max, eye)` | metres to the first real thing, not the floor, or Infinity |
+| `normal(yaw, pitch, out)` | which way the surface looks |
+| `walk(dx, dz)`, `settle()`, `tick(now)`, `clear()`, `pack()`, `load(p)` | |
+| `open` | 0 a room, 1 out of doors (many far things at eye height) |
+
+*Steady.* The same answer again is averaged in; a different one must come twice before it is believed, so an edge that jumps from look to look
+stands still. Out of doors a FARTHER answer counts at once, if the look sees the ground (a tenth of its picture): one into the trees and the sky holds on to a few near things alone and
+reads them up to twice too far; the hedge was gone after the phone had been tilted up and back.
+
+*Two ages.* Not seen for 30 s (`FORGET`): it hides nobody any more, somebody may have moved it. But rooms stay as they are, and what was seen up to 180 s ago (`HELD`) still says what a metre is:
+new looks may hold on to it (`grip`, beside `trust`, in `know`). Before, both were 30 s: after 40 s of darkness or of the phone at the ceiling nothing could be held on to and nothing was
+clean enough to begin anew, so real cover never came back in that match. After 180 s without one good look everything is forgotten and the first look rule holds again.
+
+*Trust by distance.* A thing hides a point only if it reads nearer by a margin: 6 to 12 % where numbers are good; growing to 30 to 40 % out of
+doors from 3.5 to 6 m, anywhere from 5 to 8 m, and beyond what the floor backs. Where the surface is seen to go down to the floor and the floor begins there at the same distance
+(`stands`) only a quarter of that is asked: a car, a wall with its foot in sight. The wall over a hedge gets the full margin. Why: outdoors nine tenths of what
+reads under 4.5 m is within 1.18 of the truth, but what reads 6 to 8 m can be 1.2 to 2.3 times as far.
+The picture is cut with narrower margins (`needs`, 17.2): 5 % where the numbers are good, 35 % far away. In a dim picture they grow by up to 6 % more (`dim`, set by see.js: from mean brightness 56 down to 36
+of 255; under 34 real cover is off, 17.3), because there the network sees less.
+
+### 19.4 Measured
+
+**By the builder of these files**, before chapters 17 and 18 existed (the last part of this section has the whole chain as it is now).
+
+The shipped weights (q4f16) on the processor, 392 x 224 and 322 x 182, answers of the network on rendered rooms with true distances: living room, kitchen with hallway and yard (three standing
+points each), the check's door, table and hedge scenes, the lab's 48 pictures. A 1.80 m soldier is stood at every place where one can stand. *cut* = points in the open wrongly cut away,
+*shown* = points behind something real wrongly shown. *Before* = the lab's geo.js. Rules were tuned on these same rooms, and the lab's pictures led to two late changes: no scene here is unseen.
+
+| standing | before cut | before shown | after cut | after shown |
+|---|---|---|---|---|
+| 1.5 m | 0.2 | - | 0.6 | - |
+| 2 m | 0.2 | (few) | 0.1 | (few) |
+| 3 m | 0.2 | 28.6 | 0.2 | 21.9 |
+| 4 m | 0.6 | 25.3 | 0.3 | 23.0 |
+| 6 m | 6.7 | 6.8 | 2.5 | 10.3 |
+| 8 m | 11.8 | 7.3 | 1.1 | 14.6 |
+| 11 m | 60.9 | 1.4 | 12.0 | 16.8 |
+| all | 4.0 | 9.9 | **1.0** | 14.7 |
+| lab's 48 pictures, all | 6.0 | 5.9 | 3.4 | 17.0 |
+
+| turning 70 degrees in 3 s (322 x 182) | before cut | shown | after cut | shown |
+|---|---|---|---|---|
+| a look each 0.4 s, answer 0.25 s late | 4.1 | 13.1 | 2.3 | 19.1 |
+| 60 ms wrong time stamp | 5.4 | 15.8 | 3.3 | 22.3 |
+| 1 degree of sensor noise | 5.1 | 17.5 | 2.9 | 24.3 |
+| a look each 0.6 s, answer 0.4 s late | 3.8 | 16.3 | 1.9 | 23.4 |
+
+By distance while turning, after: 4 m 0.6 % cut, 6 m 3.6, 8 m 8.5, 11 m 22.2.
+
+| walked about 1 m to the next standing point | before cut | shown | after cut | shown |
+|---|---|---|---|---|
+| nothing new seen yet | 1.6 | 93.1 (it forgets) | 1.2 | 18.9 |
+| with new looks there | 3.7 | 17.9 | **0.5** | 17.5 |
+| the game does NOT know of the step, nothing new seen | - | - | 4.0 | 35.3 |
+| the same, with new looks | - | - | 1.5 | 26.1 |
+
+A look each 10 cm along 1 m, judged one look behind (six paths, pictures warped from the all-round ones): before 2.9 cut, 13.0 shown; after 0.7 and 18.4; the game not knowing of the steps 0.8 and 25.5.
+
+A phone that does not notice a step costs mostly cover, not trust, except in a kitchen with 1 m of room round the player (21 % cut there until a new floor look).
+
+Sensor's pitch 3 degrees wrong upwards: 0.4 % cut, 32.9 shown (before 0.8, 26.6); downwards: 4.1 cut, 9.3 shown (before 10.6, 5.3).
+Standing still, points that change from look to look: 0.25 to 0.47 % (before 0.67 to 1.86); with 1 degree of noise 0.45 to 2.5 % (before 1.0 to 6.2).
+Metres read against true, middle: 0.89 to 1.16 up to 6 m, 0.77 to 0.96 beyond (far things read too near). Surface direction: middle 12 to 19 degrees off, one in ten more than 45.
+Speed in Node on the busy build machine, processor time: floorLook of 9 looks 86 ms, fitLook 5, put 0.9, 10000 `hides` 3.0, 1000 `ray` 3.3, 1000 `normal` 1.4, pack 2.1, load 1.5, a walk step 9. Phones were not measured.
+
+**Known limits.** A soldier close before a wall in a small room can lose a part (kitchen point B: 10.3 % cut, before 4.4: the only standing scene that got worse by much, the floor
+is right there but the network puts everything on that dark stone floor 10 to 25 % too near, which the floor alone cannot tell; a margin of 0.10 instead of 0.06 brings it to 6.3 and shows 3 % more elsewhere). People and thin things read into what is behind them, so a soldier behind a real person often shows. Glass and mirrors are walls or holes as the network
+sees them. The far side of cover is unknown: `ray` stops at what the phone can see. Nothing here was tried on a real room with a real phone.
+
+**The whole chain as it is now** (see.js, cut.js, memory.js after both reviews), offline: the real network's recorded answers (int8, and q4f16 where the second number stands) for four rendered rooms with true distances,
+three of the test room's and a loft made by a reviewer that nobody tuned on. A floor look of eight pictures, then 25 looks round, the phone held 4 to 20 degrees down. Soldiers of 1.8 x 0.45 m at 13 distances from 1.3 to 10 m.
+*Cut*: soldiers wholly in the open who lose more than a tenth. *Shown*: points of soldiers wholly behind something that are drawn all the same; *close*: the same for those less than 0.6 m behind it.
+
+| | cut, % | shown, % | close, % |
+|---|---|---|---|
+| a good phone | 0.1 / 0.1 | 1.0 / 1.0 | 5 / 5 |
+| camera of 58 degrees, told 66 | 0.1 | 1.9 | 12 |
+| camera of 76 degrees, told 66 | 0.1 | 0.6 | 5 |
+| pitch 3 degrees wrong, upwards | 0.0 | 6.2 | 27 |
+| pitch 3 degrees wrong, downwards | 1.0 | 0.7 | 1 |
+| lean 3 degrees wrong | 0.2 | 1.8 | 7 |
+| a table fills the floor look | 0.1 | 2.9 | 12 |
+| a third of the light, grain | 0.4 | 2.6 | 18 |
+| phone tilted up to the sky or ceiling and back | 0.0 / 0.1 | 2.3 / 1.7 | 5 / 3 |
+| **no floor look at all**: before the rule of the first look | 1.1 / 8.6 | 18 / 7.5 | |
+| the same, now | 0.0 / 0.0 | 41 / 16 | |
+| the same, pitch 3 degrees wrong downwards: before / now | 6.1 / 0.9 | 2.1 / 8.7 | |
+
+Without a floor look 112 of 250 looks have metres now (237 before) and 7 of 100 with the other file (97 before): the rest hides nobody, that is what the line in the match is for (17.3).
+Soldiers half behind something: 17 to 27 % of their hidden points are drawn, 1 % of their open ones are gone. By how far a hidden point is behind the thing before it, drawn all the same: 0.3 to 0.5 m 25 %, 0.5 to 0.8 m 12 %,
+0.8 to 1.2 m 6 %, to 2 m 3 %, farther 1 %.
+After a blind time of 40 s (dark, the phone at a wall or a ceiling, no answers) hiding was back in 96 to 99 % of the next 20 s with the phone at the floor (before: never again in that match).
+
+### 19.5 The test room: `tools/realroom.cjs`
+
+`roomPage(browser, url, { room, point })` is `phonePage` of `tools/artest.cjs` in a rendered room: `getUserMedia` gives a canvas stream cut from an all-round picture for the yaw, pitch, roll and
+camera angle of that moment, and `deviceorientation` events go with it. `p.room.look / turn / stand / set`, `p.room.dist(yaw, pitch)` = TRUE metres. Options: camera delay, sensor
+delay, noise, constant errors, camera angle, light, grain. The rooms (living, kitchen, yard; A, B, C; all CC0) are not in this folder:
+`PT_ROOMS`, default `depth/rig/out` on the build machine, with a README there; without them `test/e2e/realroom.cjs` says so and passes. Never measure speed with it: the picture is drawn by software.
+
+**Tests.** `test/unit/roomfit.test.mjs`, `roommemory.test.mjs` (on made-up rooms of `roomscene.mjs`), `test/e2e/realroom.cjs` (the camera picture lies within half a degree of where the game says it is).

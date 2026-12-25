@@ -9,7 +9,7 @@
 //        { t: 'turn', pic, turn, at, yaws }        a tiny one while the phone turns: how old are the camera's pictures (delay.js)
 //        { t: 'floor', on, now }                   the floor look begins, and ends (see.js)
 //        { t: 'mem', .. }  the arrays of a memory come back  ·  { t: 'clear' }  a new room: forget what was seen
-//   out  { t: 'way', key, ok }: do frames show what the page draws? · { t: 'up', ms, heap } · { t: 'down', why, text } · { t: 'tried', ok, like, ms, heap } · { t: 'look', id, d, rgba, w, h, fit, ms, all, heap }
+//   out  { t: 'way', key, ok }: do frames show what the page draws? · { t: 'up', ms, heap } · { t: 'down', why, text } · { t: 'tried', ok, like, ms, heap } · { t: 'look', id, d, cut, rgba, w, h, fit, light, against, floor, ms, all, heap }
 //        { t: 'floor', ok, sure, why, looks, tilt, hfov, lensSure } · { t: 'mem', .. } all that is known by direction, for swapMemory() of see.js · { t: 'bad', id, text } · { t: 'lag', lag, fit, perDeg }
 //
 // Reading the camera picture: getImageData below is the one place in the game where a picture of the room is turned into numbers for the
@@ -71,12 +71,12 @@ async function look(m) {
     else try { px = shrink(m.frame, m.turn, w, h); } catch (e) { say({ t: 'way', key: m.key, ok: false }); throw e; }                                  // from the next look on the page draws
   } finally { if (m.frame) m.frame.close(); if (m.pic) m.pic.close(); }                        // at once: a camera has only a few frames to give
   const t1 = nowMs(), d = await pass(px, w, h), ms = nowMs() - t1, a = eyes.look(d, px, w, h, m.view, m.now, m.back);
-  const move = [a.rgba.buffer]; if (a.d) move.push(a.d.buffer);
-  say({ t: 'look', id: m.id, d: a.d, rgba: a.rgba, w, h, fit: a.fit, ms: Math.round(ms), all: Math.round(nowMs() - t0), heap: heapMB() }, move);
+  const move = [a.rgba.buffer]; if (a.d) move.push(a.d.buffer, a.cut.buffer);
+  say({ t: 'look', id: m.id, d: a.d, cut: a.cut, rgba: a.rgba, w, h, fit: a.fit, light: a.light, against: a.against, floor: a.floor, ms: Math.round(ms), all: Math.round(nowMs() - t0), heap: heapMB() }, move);
   if (a.fit && !sweeping) remember();
 }
 function remember() { const b = eyes.memory(memBuf); memBuf = null; say({ t: 'mem', ...b }, arraysOf(b)); }
-function floor(m) { sweeping = m.on; const f = eyes.floor(m.on, m.now); if (f) { say({ t: 'floor', ...f }); if (f.ok) remember(); } }
+function floor(m) { sweeping = m.on; const f = eyes.floor(m.on, m.now); if (f) { say({ t: 'floor', ...f }); if (f.ok || f.known) remember(); } }
 async function tryOut(m) {
   const px = picture(m.w, m.h), ms = []; let like = 0;
   const first = await pass(px, m.w, m.h); const j = judge(first, m.w, m.h); like = j.like;                // the first pass also gets the chip ready: it is not timed

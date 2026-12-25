@@ -63,8 +63,9 @@ export function figureOf(box, out) {
   return out;
 }
 
-const S = { ctx: null, gone: null, seenBox: null, box: null, has: false, rough: false, smooth: false, wholeAt: -9, liveAt: -9, foundAt: -9, beside: false, d: 0, td: 0, dir: [0, 0, -1], to: [0, 0, -1],
-  mid: [0, 0, -1], midTo: [0, 0, -1], w: 0, h: 0, tw: 0, th: 0 };
+/** Where somebody is, as directions from me: seen (to, midTo, td, tw, th) and drawn (dir, mid, d, w, h), which glides there. */
+const place = () => ({ has: false, rough: false, smooth: false, wholeAt: -9, d: 0, td: 0, dir: [0, 0, -1], to: [0, 0, -1], mid: [0, 0, -1], midTo: [0, 0, -1], w: 0, h: 0, tw: 0, th: 0 });
+const S = { ctx: null, gone: null, seenBox: null, box: null, liveAt: -9, foundAt: -9, beside: false, no: 0, lost: 0, was: null, wasK: 0, wasB: 0, ...place() };      // no: the number of whom the lock speaks about; lost: since when no look has confirmed that they still stand there (0: one has); was, wasK, wasB: whom it has just left, who is out, how firm it was and its light
 const P2 = [0, 0], RAY = [0, 0, -1], F4 = [0, 0, 0, 0], AT = [0, 0, -1];
 
 /** A stage point as a direction in the arena (length 1), with the camera as it is now. */
@@ -83,10 +84,10 @@ function whereIs(cam, box) {
   W2.yaw = Number.isFinite(box.yaw) ? box.yaw : Math.atan2(AT[0], -AT[2]) / DEG;
   W2.away = box.away > 0 ? box.away : distOf(F4[3], 0.5 * View.h * cam.projectionMatrix.elements[5]);
 }
-/** Aim S.to (arena direction), S.midTo and S.td (metres) at the person in the box, with the camera as it is now: every frame at their body, which the finder moves
+/** Aim S.to (S: a place(); an arena direction), S.midTo and S.td (metres) at the person in the box, with the camera as it is now: every frame at their body, which the finder moves
  *  between its looks, or once a look at the box when it says nothing about the body. A box that is cut off (the detector looked at a part of the picture too small
  *  for them) then says less than a sighting of the whole person: it is only used while there is no fresh one of those. */
-function sight(cam, box, p, me, now) {
+function sight(S, cam, box, p, me, now) {
   const body = box.body && box.body.h > 0 ? box.body : null, rough = !body && !!box.cut;
   if (rough && S.has && !S.rough && now - S.wholeAt < WHOLE) return;
   S.rough = rough; if (!rough) S.wholeAt = now; S.smooth = !!body;
@@ -108,13 +109,59 @@ function turn(a, b, e) {
   a[0] /= l; a[1] /= l; a[2] /= l;
 }
 
+/** Is any of this body in the picture? */
+const inView = (b) => b.x < View.w && b.x + b.w > 0 && b.y < View.h && b.y + b.h > 0;
 /** Nobody is under the dot. Does the finder have somebody beside it, in the picture, who is out? One answer a look -> S.gone. They may have walked: whoever
  *  answers later who stands there (stands.js) remembers them where they are now. */
 function goneBeside(cam, f, now) {
-  if (!f || !f.body || now - f.at > BESIDE || f.miss >= LOOKS) return false;
+  if (!f || !f.body || !inView(f.body) || now - f.at > BESIDE || f.miss >= LOOKS) return false;
   if (f.at !== S.foundAt) { S.foundAt = f.at; S.gone = Who.ask(f, f.yaw, f.away, now, true) > 1 && Who.near(Who.out, f.away, f.at) ? Who.out : null; if (S.gone !== null) Who.remember(S.gone, f, f.yaw, f.away, f.at); }
   const p = S.gone !== null ? G.players.get(S.gone) : null, M = cam.matrixWorld.elements;
   return !!p && p.alive === false && M[10] * Math.cos(f.yaw * DEG) - M[8] * Math.sin(f.yaw * DEG) > 0.6;
+}
+
+/** One frame on: the place S glides, and L (the lock, or a mark) is there. */
+function settle(S, L, cam, dt) {
+  const e = 1 - Math.exp(-(S.smooth ? FOLLOW : TURN) * dt), M = cam.matrixWorld.elements, B = L.body, pxTan = 0.5 * View.h * cam.projectionMatrix.elements[5];
+  turn(S.dir, S.to, e); turn(S.mid, S.midTo, e);
+  S.d += (S.td - S.d) * e; S.w += (S.tw - S.w) * e; S.h += (S.th - S.h) * e;
+  L.x = M[12] + S.dir[0] * S.d; L.y = M[13] + S.dir[1] * S.d; L.z = M[14] + S.dir[2] * S.d; L.dist = S.d;
+  B.x = M[12] + S.mid[0] * S.d; B.y = M[13] + S.mid[1] * S.d; B.z = M[14] + S.mid[2] * S.d; B.w = S.w * pxTan; B.h = S.h * pxTan;
+}
+
+/* Whoever is out keeps their mark when I aim at the next one (SPEC 13.20): the looks follow them beside the dot too (G.pose.others, crowd.js), and stands.js says who it is, for sure or not at
+ * all. A mark has the fields of the lock that the light, the sign and the radar read (Lock.of). */
+const MOST = 3, STAYS = 1.4;             // so many at once, the lock is one of them; seconds a mark stays once they are back in, which is said there (hud.js)
+const HOLD = 0.15, SIGN = 0.3;           // seconds: when no look has confirmed the place for a while (`late`, crowd.js) the light goes this much later, for the next look is often only a little late and stripes that blink look broken; then the sign: stripes on an empty path are the worse mistake
+const MARKS = Array.from({ length: MOST }, () => ({ id: null, k: 0, x: 0, y: 0, z: 0, dist: 0, body: { x: 0, y: 0, z: 0, w: 0, h: 0, k: 0 }, going: false, lost: 0, at: place(), track: null, back: 0 })), NONE = [];
+/** The lock takes this one: their mark goes over into it. */
+function drop(id) { Lock.k = Lock.body.k = 0; for (const m of MARKS) if (m.id === id) { if (!m.going) { Lock.k = m.k; Lock.body.k = m.body.k; } m.id = null; m.k = 0; m.track = null; } }
+/** How firm the light on them is: it comes with the mark, and goes at once. */
+const light = (L, off, dt) => { L.body.k = off ? damp(L.body.k, 0, GONE, dt) : Math.min(L.k, damp(L.body.k, 1, IN, dt)); };
+/** Every frame, after the lock. */
+function beside(dt, now) {
+  const R = S.ctx && S.ctx.R, cam = R && R.camera, me = G.self, list = (cam && R.isAR && G.phase === 'play' && me && G.pose && G.pose.others) || NONE, sum = list.length ? Who.roll() : 0;
+  const most = Lock.out !== null ? MOST - 1 : MOST; for (const m of MARKS) m.going = true;
+  for (const o of list) {
+    if (o.id === S.no) { if (Lock.out !== null) o.keep = now; o.asked = -9; continue; }                 // the lock says who that one is
+    let p = o.who !== null ? G.players.get(o.who) : null;
+    if (o.asked !== o.at || o.sum !== sum) { o.asked = o.at; o.sum = sum; if (!(p && p.alive !== false && Lock.of(p.id))) { o.who = Who.beside(o); p = o.who !== null ? G.players.get(o.who) : null; } }
+    if (!p || (Lock.id === p.id && S.liveAt === now)) continue;
+    let m = null; for (let i = most - 1; i >= 0; i--) { const q = MARKS[i]; if (q.id === p.id) { m = q; break; } if (q.id === null) m = q; }
+    if (!m || (m.id !== null && m.track !== o && m.track.on && m.track.who === p.id)) continue;         // no room; or two may be them: whoever was it first
+    if (m.id === null) {
+      if (p.alive !== false) continue; o.keep = now; if (o.late || !inView(o.body)) continue;
+      m.id = p.id; m.at.has = false; m.lost = 0; m.k = p.id === S.was ? S.wasK : 0; m.body.k = p.id === S.was ? S.wasB : 0;
+      if (Lock.id === p.id) { m.k = Lock.k; m.body.k = S.lost ? Lock.body.k : Lock.k; Lock.id = Lock.out = null; Lock.k = 0; Lock.going = false; S.has = false; S.box = null; }      // the lock has just left them
+    }
+    if (p.alive === false) m.back = 0; else { if (!m.back) m.back = now + STAYS; if (now >= m.back) { o.who = null; continue; } }
+    o.keep = now; m.lost = o.late ? m.lost || now : 0; if ((m.lost && now - m.lost > SIGN) || !inView(o.body)) continue;      // nobody knows whether they still stand there; or I have turned away from them
+    m.track = o; m.going = false; sight(m.at, cam, o, p, me, now);
+  }
+  for (const m of MARKS) if (m.id !== null) {
+    m.k = damp(m.k, m.going ? 0 : 1, m.going ? OUT : IN, dt); light(m, m.going || (m.lost && now - m.lost > HOLD), dt);
+    if (m.going && m.k < 0.02) { m.id = null; m.k = 0; m.track = null; } else if (cam && m.at.has) settle(m.at, m, cam, dt);
+  }
 }
 
 export const Lock = {
@@ -131,8 +178,14 @@ export const Lock = {
 
   init(ctx) { S.ctx = ctx; },
 
+  /** The lock on this player, or the mark beside the dot, with the same fields: id, k, x, y, z, dist, going, body; null: neither. */
+  of(id) { if (Lock.id === id) return Lock; for (const m of MARKS) if (m.id === id) return m; return null; },
+  marks: MARKS,
+
   /** Every frame, before Actors and Fx. */
-  update(dt, now) {
+  update(dt, now) { S.was = null; Lock.one(dt, now); beside(dt, now); },
+  /** The lock itself. */
+  one(dt, now) {
     const R = S.ctx && S.ctx.R, cam = R && R.camera, me = G.self, pose = G.pose, t = me && me.target, box = pose && pose.seen === true ? pose.box : null;
     const see = !!(cam && R.isAR && G.phase === 'play' && me && box), was = Lock.id !== null ? G.players.get(Lock.id) : null;
     let p = null, look = box; Lock.maybe = null; S.beside = false;
@@ -145,25 +198,22 @@ export const Lock = {
       S.seenBox = null; if (G.phase !== 'play') Who.clear();
       else if (cam && R.isAR && me && pose && pose.seen === false && goneBeside(cam, pose.found, now)) { S.beside = true; look = pose.found; p = G.players.get(S.gone); }
     }
-    const live = !!p;
+    const live = !!p; S.no = look && look.id > 0 ? look.id : 0;
+    let late = false, at = look; if (live && p.alive === false && S.no && pose.others) for (const o of pose.others) if (o.id === S.no) { late = o.late; if (pose.found && o.at > pose.found.at + 0.05) at = o; }      // a look at the whole picture has shown them since
     if (live) {
-      if (Lock.id !== p.id) { Lock.id = p.id; Lock.k = 0; S.has = false; S.box = null; }     // somebody else: start over
-      if (look !== S.box || look.body) sight(cam, look, p, me, now);
+      if (Lock.id !== p.id) { S.was = Lock.out; S.wasK = Lock.k; S.wasB = Lock.body.k; Lock.id = p.id; drop(p.id); S.has = false; S.box = null; }     // somebody else: start over, or go on from the mark they have
+      if (look !== S.box || look.body) sight(S, cam, at, p, me, now);
       if (look !== S.box) { S.box = look; if (!S.beside) Who.remember(p.id, look, W2.yaw, W2.away, now); }      // one sighting per detector pass
       S.liveAt = now;
     }
     // the rules mean somebody else: no plate stays for a flicker; and when a look says that nobody is there, nothing stays that says who is out
-    const hold = live || (Lock.id !== null && now - S.liveAt < GRACE && !(see && t && t.id !== Lock.id) && !(was && was.alive === false && pose && pose.seen === false));
+    S.lost = late ? S.lost || now : 0;                                                                       // whoever is out may have walked on: no mark where nobody has seen them for a while
+    const hold = live ? !(late && now - S.lost > SIGN) : (Lock.id !== null && now - S.liveAt < GRACE && !(see && t && t.id !== Lock.id) && !(was && was.alive === false && pose && pose.seen === false));
     Lock.k = S.has && cam ? damp(Lock.k, hold ? 1 : 0, hold ? IN : OUT, dt) : 0;
     Lock.out = p ? (p.alive === false ? p.id : null) : !see && hold && was && was.alive === false ? Lock.id : null;      // the camera shows somebody and it is not them: at once
-    Lock.going = !hold && Lock.id !== null; Lock.body.k = Lock.going ? damp(Lock.body.k, 0, GONE, dt) : Lock.k;
+    Lock.going = !hold && Lock.id !== null; light(Lock, Lock.going || (late && now - S.lost > HOLD), dt);
     if (!hold && Lock.k < 0.02) { Lock.id = null; Lock.k = 0; Lock.going = false; S.has = false; S.box = null; return; }
-    if (!S.has || !cam) return;
-    const e = 1 - Math.exp(-(S.smooth ? FOLLOW : TURN) * dt), M = cam.matrixWorld.elements, B = Lock.body, pxTan = 0.5 * View.h * cam.projectionMatrix.elements[5];
-    turn(S.dir, S.to, e); turn(S.mid, S.midTo, e);
-    S.d += (S.td - S.d) * e; S.w += (S.tw - S.w) * e; S.h += (S.th - S.h) * e;
-    Lock.x = M[12] + S.dir[0] * S.d; Lock.y = M[13] + S.dir[1] * S.d; Lock.z = M[14] + S.dir[2] * S.d; Lock.dist = S.d;
-    B.x = M[12] + S.mid[0] * S.d; B.y = M[13] + S.mid[1] * S.d; B.z = M[14] + S.mid[2] * S.d; B.w = S.w * pxTan; B.h = S.h * pxTan;
+    if (S.has && cam) settle(S, Lock, cam, dt);
   },
 
   /** A shot at the one who is out was given to nobody (stands.js). */
@@ -179,15 +229,15 @@ export const Lock = {
   },
 
   /** Is the lock on this player? (Its anchor is then valid.) */
-  on(id) { return Lock.id === id && Lock.k > 0.02; },
+  on(id) { const m = Lock.of(id); return m !== null && m.k > 0.02; },
 
   /** Where this person's plate hangs -> out = [x, y, z]: over their GPS position (x, y0, z), over the person in the
    *  picture while the lock is on them, in between while it takes hold. known false = no GPS position: only the lock
    *  can place them. Returns how much of the answer is the lock (0..1). */
   anchor(id, x, y0, z, known, out) {
-    const k = Lock.id === id ? Lock.k : 0;
-    if (!known && k > 0) { out[0] = Lock.x; out[1] = Lock.y; out[2] = Lock.z; return k; }
-    out[0] = x + (Lock.x - x) * k; out[1] = y0 + (Lock.y - y0) * k; out[2] = z + (Lock.z - z) * k;
+    const m = Lock.of(id) || Lock, k = m.id === id ? m.k : 0;
+    if (!known && k > 0) { out[0] = m.x; out[1] = m.y; out[2] = m.z; return k; }
+    out[0] = x + (m.x - x) * k; out[1] = y0 + (m.y - y0) * k; out[2] = z + (m.z - z) * k;
     return k;
   },
 

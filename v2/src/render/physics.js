@@ -1,15 +1,18 @@
 // Prism Tag - the physics of small things you can see: spent cases, chips, thrown grenades. Pictures only: the host
 // decides where a grenade goes off, this decides how it gets there. A thing is a small ball; the world is the floor and,
-// in the yard, the shapes of src/core/arena.js (boxes and upright round stones) as one flat array.
+// in the yard, the shapes of src/core/arena.js (boxes and upright round stones) as one flat array. In a real room the camera
+// has seen, the sofa and the walls too (Room.touch): there the phone of the thrower flies the throw once (throwAt) and tells
+// the host where it came to rest; every other phone draws its own way to that place (planThrow).
 // No allocation after makePhysics / planThrow's scratch: step() may run for every case on every frame.
 const G = 9.81, STEP = 1 / 120, REST = 0.35;
 const N = 7;                                             // per solid: x, z, half width (or radius), half depth (0 = round), bottom, top, spare
 
-/** What things bounce on: `boxes` as in arena.js, `yard` = {minX, maxX, minZ, maxZ} of the outer walls or null (open floor). */
-export function makePhysics(boxes, yard) {
+/** What things bounce on: `boxes` as in arena.js, `yard` = {minX, maxX, minZ, maxZ} of the outer walls or null (open floor).
+ *  real(): what else is there, asked at every contact - an object with touch(p, i, n) (src/room/room.js) - or null. */
+export function makePhysics(boxes, yard, real = null) {
   const S = new Float64Array(boxes.length * N), count = boxes.length;
   boxes.forEach((b, i) => S.set([b.x, b.z, b.r || b.w / 2, b.r ? 0 : b.d / 2, b.y || 0, b.h, 0], i * N));
-  const n = new Float64Array(4);                         // the last contact: normal and depth
+  const n = new Float64Array(5);                         // the last contact: normal and depth; the ball's radius for real.touch
   // Numbers go in and out by this array: a number with a fraction handed to a function is boxed, and that is garbage
   // for every chip on every frame. [seconds, radius, bounce, friction, hardest knock]
   const io = new Float64Array(5), at = new Float64Array(3);
@@ -43,6 +46,7 @@ export function makePhysics(boxes, yard) {
       if (k === 0) { n[0] = sx; n[1] = 0; n[2] = sz; } else { n[0] = 0; n[1] = k === 1 ? 1 : -1; n[2] = 0; }
       n[3] = d;
     }
+    if (real !== null) { const R = real(); if (R) { n[4] = r; R.touch(b, i0, n); } }
     return n[3] > 0;
   }
   /** One bounce of velocity b[i+3..5] at the contact in n: io[2] = how much speed comes back, io[3] = friction. */
@@ -76,14 +80,19 @@ export function makePhysics(boxes, yard) {
 
 // ---------- thrown grenades: the way from the hand to the spot the host has already chosen ----------
 export const PLAN_N = 97;                                // samples of a planned throw (x, y, z each)
+export const NADE_S = 1.55, NADE_R = 0.031 * NADE_S;     // how much over life size a grenade is drawn in the air, and its radius then
 const E_NADE = 0.34, MU_NADE = 0.42, B = new Float64Array(6);
 /** Fly it once: first arc to (lx, lz) in t1 seconds, then free. Writes the samples to `out` when given; ends in B. */
 function fly(ph, out, x, y, z, lx, lz, t1, T, r) {
   B[0] = x; B[1] = y; B[2] = z; B[3] = (lx - x) / t1; B[4] = (r - y) / t1 + 0.5 * G * t1; B[5] = (lz - z) / t1;
-  const steps = Math.ceil(T / STEP), h = T / steps; let k = 0;
+  arc(ph, out, T, r, STEP);
+}
+/** From B on, freely, for T seconds. */
+function arc(ph, out, T, r, each, hits = null) {
+  const steps = Math.ceil(T / each), h = T / steps; let k = 0;
   for (let s = 0; s <= steps; s++) {
     if (out) while (k < PLAN_N && k * T / (PLAN_N - 1) <= s * h + 1e-6) { out[k * 3] = B[0]; out[k * 3 + 1] = B[1]; out[k * 3 + 2] = B[2]; k++; }
-    if (s < steps) ph.step(B, h, r, E_NADE, MU_NADE);
+    if (s < steps) { const v = ph.step(B, h, r, E_NADE, MU_NADE); if (hits && v > 0.7 && hits.length < 4 && (!hits.length || (s + 1) * h - hits[hits.length - 1].t > 0.06)) hits.push({ t: (s + 1) * h, v, x: B[0], z: B[2] }); }
   }
   if (out) for (; k < PLAN_N; k++) { out[k * 3] = B[0]; out[k * 3 + 1] = B[1]; out[k * 3 + 2] = B[2]; }
 }
@@ -109,6 +118,30 @@ export function planThrow(out, ph, x, y, z, tx, tz, dur, fuse, r) {
   const ex = tx - B[0], ez = tz - B[2];
   for (let k = 0; k < PLAN_N; k++) { const f = k / (PLAN_N - 1); out[k * 3] += ex * f; out[k * 3 + 2] += ez * f; }
   return best;
+}
+/** A throw in a real room, by the one phone that knows it: from the hand (x, y, z) at the point (tx, ty, tz) the thrower aims at, on the floor, on a table or
+ *  on a wall. flat: one can lie there; then he throws so that it stays there if that can be done, over the sofa if need be. Whatever comes of it is what
+ *  happens: rest = [x, y, z] is where it lies after dur + fuse seconds (y: over the floor), and the way there is in `out`; hits (an empty list, when
+ *  wanted) gets its first knocks: { t: seconds, v: metres a second, x, z }. */
+export function throwAt(out, ph, x, y, z, tx, ty, tz, dur, fuse, r, rest, flat = ty < 0.05, hits = null) {
+  const T = dur + fuse, dist = Math.sqrt((tx - x) * (tx - x) + (tz - z) * (tz - z)), base = Math.min(0.42 + 0.032 * dist, 0.7 * T);
+  const go = (lx, lz, t1, to, heard) => { B[0] = x; B[1] = y; B[2] = z; B[3] = (lx - x) / t1; B[4] = (ty + r - y) / t1 + 0.5 * G * t1; B[5] = (lz - z) / t1; arc(ph, to, T, r, 2 * STEP, heard); };
+  let best = 1e9, bx = tx, bz = tz, bt = base;
+  for (let pass = 0; flat && pass < 3 && best > 0.15; pass++) {
+    const t1 = Math.min(base * (1 + 0.32 * pass), 0.84 * T); let lx = x + (tx - x) * 0.85, lz = z + (tz - z) * 0.85;
+    for (let it = 0; it < 4; it++) {
+      go(lx, lz, t1, null); const ex = tx - B[0], ez = tz - B[2], err = Math.sqrt(ex * ex + ez * ez) + 2 * Math.abs(B[1] - r - ty);
+      if (err < best) { best = err; bx = lx; bz = lz; bt = t1; }
+      if (err < 0.08) break;
+      lx += ex * 0.8; lz += ez * 0.8;
+    }
+  }
+  // it does not stay there (it came off the edge or went over): look at more places before and behind the point, from flat throws to high ones
+  for (let k = 0; flat && k < 12 && best > 0.4; k++) {
+    const t1 = Math.min(base * (1 + 0.32 * (k % 3)), 0.84 * T), f = 1 + (k % 6 < 3 ? -1 : 1) * 0.04 * (1 + (k / 6 | 0)) - 0.08, lx = x + (tx - x) * f, lz = z + (tz - z) * f;
+    go(lx, lz, t1, null); const ex = tx - B[0], ez = tz - B[2], err = Math.sqrt(ex * ex + ez * ez) + 2 * Math.abs(B[1] - r - ty); if (err < best) { best = err; bx = lx; bz = lz; bt = t1; }
+  }
+  go(bx, bz, bt, out, hits); rest[0] = B[0]; rest[1] = Math.max(0, B[1] - r); rest[2] = B[2]; return rest;
 }
 /** Where it is t seconds after leaving the hand (T = dur + fuse) -> o[0..2]. */
 export function sampleThrow(p, t, T, o) {

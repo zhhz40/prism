@@ -108,6 +108,10 @@ async function practiceSuite(browser, srv) {
     (await t.shown('#scWorld')) && same(await t.ev(() => [...document.querySelectorAll('#scWorld [data-v]')].map((b) => b.dataset.v + ':' + b.textContent.trim())), ['room:Room', 'yard:Yard', 'field:Field', 'sim:Range']));
   await p.click('#scWorld [data-v="room"]');
   check('a real place is the real world: the hint says how close the drones come', /Bots come as close as 2\.5 m/.test(await t.text('.sc-m-practice')) && / · Real world, room$/.test(await t.text('.sc-summary')), await t.text('.sc-summary'));
+  await t.ev(() => { const M = window.__demo.ctx.mods; window.__was = M.Room; M.Room = { ...(M.Room || {}), about: () => ({ can: true, on: true, hint: '' }), learn: async () => {}, warm() {}, offer: () => null }; });
+  await p.click('#scWorld [data-v="yard"]'); await p.click('#scWorld [data-v="room"]');
+  check('with real cover on the hint says that they come closer in a small room', /Bots come as close as 2\.5 m, closer in a small room\./.test(await t.text('.sc-m-practice')), await t.text('.sc-m-practice'));
+  await t.ev(() => { window.__demo.ctx.mods.Room = window.__was; });
   await p.click('#scWorld [data-v="sim"]');
   check('the range is the training range', / · Training range$/.test(await t.text('.sc-summary')) && /A 3D range/.test(await t.text('.sc-m-practice')));
   await p.click('.sc-m-practice [data-v="horde"]');
@@ -251,7 +255,7 @@ async function settingsSuite(browser, srv) {
   await p.click('#btnSettings');
   check('Settings opens a dialog', await t.shown('.sc-m-settings[role="dialog"]'));
   const kinds = await t.ev(() => { const o = {}; for (const k of Object.keys(window.__demo.G.cfg)) { const el = document.getElementById('cfg-' + k); o[k] = !el ? null : el.type === 'range' ? 'range' : el.getAttribute('role'); } return o; });
-  check('every setting has the right kind of control', same(kinds, { sens: 'range', adsSens: 'range', invertY: 'switch', vol: 'range', sfx: 'range', voice: 'range', music: 'range', haptics: 'switch', flick: 'switch', lefty: 'switch', quality: 'radiogroup', aimAssist: 'switch', arFov: 'range', arSpace: 'radiogroup', arSafety: null, controls: 'radiogroup', nade: 'switch', scopeTap: 'switch', radar: 'switch', cross: null }), kinds);
+  check('every setting has the right kind of control', same(kinds, { sens: 'range', adsSens: 'range', invertY: 'switch', vol: 'range', sfx: 'range', voice: 'range', music: 'range', haptics: 'switch', flick: 'switch', lefty: 'switch', quality: 'radiogroup', aimAssist: 'switch', arFov: 'range', arSpace: 'radiogroup', cover: 'switch', arSafety: null, controls: 'radiogroup', nade: 'switch', scopeTap: 'switch', radar: 'switch', cross: null }), kinds);
   check('controls is a Simple / Pro choice and radar a labelled switch, both under Controls; there is no "More" group', same(await t.ev(() => [...document.querySelectorAll('#cfg-controls .sc-seg-b')].map((b) => b.dataset.v + ':' + b.textContent.trim())), ['simple:Simple', 'pro:Pro']) && /^Radar/.test((await t.text('#cfg-radar')).trim()) && same(await t.ev(() => ['cfg-controls', 'cfg-radar'].map((id) => document.getElementById(id).closest('.sc-group').querySelector('h3').textContent)), ['Controls', 'Controls']) && same(await t.ev(() => [...document.querySelectorAll('.sc-m-settings .sc-group > h3')].map((n) => n.textContent)), ['Aiming', 'Controls', 'Mouse and gamepad', 'Sound', 'Graphics', 'Real world']), await t.ev(() => [...document.querySelectorAll('.sc-m-settings .sc-group > h3')].map((n) => n.textContent)));
   // 13.18: the scope is held; "Tap to scope" is the setting for people who would rather switch it
   const tap0 = await t.ev(() => { const el = document.getElementById('cfg-scopeTap'); return el ? { on: el.getAttribute('aria-checked'), text: el.textContent.replace(/\s+/g, ' ').trim(), group: el.closest('.sc-group').querySelector('h3').textContent, cfg: window.__demo.G.cfg.scopeTap } : null; });
@@ -754,7 +758,7 @@ async function lobbySuite(browser, srv) {
   await settle();
   check('Real world shows the tag check choices with explanations', (await t.shown('#lbHit')) && (await t.count('#lbHit .sc-seg-b small')) === 3 && /GPS position/.test(await t.text('#lbHit')));
   check('Real world shows the readiness checklist: camera, motion, location', (await t.shown('.sc-lb-ar')) && same(await t.ev(() => [...document.querySelectorAll('.sc-check b')].map((b) => b.textContent)), ['Camera', 'Motion sensors', 'Location']));
-  check('Real world shows the safety note', /open space/.test(await t.text('.sc-safety')) && /traffic/.test(await t.text('.sc-safety')) && /daylight/.test(await t.text('.sc-safety')));
+  check('Real world shows the safety note', /open space with enough light to see where you walk/.test(await t.text('.sc-safety')) && /traffic/.test(await t.text('.sc-safety')) && !/daylight/.test(await t.text('.sc-safety')));
   await p.click('#lbHit [data-v="cam"]');
   await settle();
   check('the tag check goes through Flow.setOption', same((await t.calls('setOption')).pop().args, ['hit', 'cam']));
@@ -1777,8 +1781,12 @@ async function reviewSuite(browser, srv) {
   }
 }
 
+/** On a busy machine the whole takes over 110 s: PT_PART=2/5 is the second of five parts, all of them together are the whole. */
+const mine = ([part, of]) => (k) => !of || k % of === part - 1;
 async function layoutSuite(browser, srv) {
-  for (const size of SIZES) {
+  const here = mine((process.env.PT_PART || '').split('/').map(Number));
+  for (const [k, size] of SIZES.entries()) {
+    if (!here(k)) continue;
     group = 'layout ' + size.name;
     const t = await open(browser, srv, size);
     for (const step of LAYOUT_STEPS.filter((x) => !some || some.includes(x))) {
@@ -1790,7 +1798,8 @@ async function layoutSuite(browser, srv) {
     }
     await t.done('layout ' + size.name);
   }
-  for (const size of [SIZES[0], SIZES[2], SIZES[4]]) {      // fallback fonts are wider: the layout must hold without the web fonts
+  for (const [k, size] of [SIZES[0], SIZES[2], SIZES[4]].entries()) {      // fallback fonts are wider: the layout must hold without the web fonts
+    if (!here(SIZES.length + k)) continue;
     group = 'layout ' + size.name + ' (no web fonts)';
     const t = await open(browser, srv, { ...size, noFonts: true });
     for (const step of LAYOUT_STEPS.filter((x) => !some || some.includes(x))) {

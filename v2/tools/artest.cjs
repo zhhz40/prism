@@ -1,6 +1,6 @@
 // Real-world (camera) mode, tested without a phone: a fake phone feeds the page exact W3C orientation angles, a fake
 // GPS and Chromium's fake camera, and the test checks the whole chain — sensors -> aim -> 3D overlay -> hits.
-//   node tools/artest.cjs [pose] [solo] [duo] [onelife] [boss] [vision] [--no-build] [--scene room|street|person|nobody]
+//   node tools/artest.cjs [pose] [solo] [duo] [onelife] [boss] [cover] [rules] [modes] [mixed] [vision] [--no-build] [--scene room|street|person|nobody]
 // --scene puts a real photo in the fake camera, so the screenshots show how the game looks over a real place.
 // pose: holding angles become the right yaw / pitch / roll, and a point in the world lands on the right screen pixel.
 // solo: camera practice against drones — aim the phone at a drone, pull the trigger, the hit counts.
@@ -9,6 +9,11 @@
 //   the host tags the drone, the round ends ("last"): VICTORY and DEFEAT over the camera, then the results.
 // boss: a boss wave in a room (test hook) — the boss and later the three upgrades are drawn inside the camera view
 //   at room distances; one upgrade is taken by turning the phone to it and firing.
+// cover: real things hide bots (SPEC, the real room), with the true distances of a made-up room in place of the depth
+//   network (tools/coverscene.cjs): the floor look, a bot in the open, behind a sofa, behind a wardrobe, the picture
+//   against the truth pixel by pixel, turning, scope, dark, the question, the switch, a phone that cannot, the yard.
+// rules, modes, mixed: what real things do to shots, grenades and bots; a whole match alone of each mode with them; two phones,
+//   one with them and one without (tools/coverrules.cjs).
 // vision (needs the network; not in the default run): the real person detector on a fake camera picture. With a
 //   person in the sights the tag counts; with nobody in the picture (the friend is behind something real) it does not.
 const path = require('path'), fs = require('fs'), { execFileSync } = require('child_process'), { pathToFileURL } = require('url');
@@ -163,6 +168,8 @@ function helpers() {
   return true;
 }
 
+/** Another build of the game than the one in dist/ for this page: files under dist/ come from that folder. */
+const otherBuild = (page, dir) => page.route(/\/dist\//, (r) => { const f = path.join(dir, decodeURIComponent(new URL(r.request().url()).pathname).split('/dist/')[1]); return fs.existsSync(f) ? r.fulfill({ path: f }) : r.fulfill({ status: 404, body: '' }); });
 async function phonePage(browser, url, o = {}) {
   const p = await newPage(browser, { w: o.w || 844, h: o.h || 390, touch: true, vision: !!o.vision, scale: SCALE });
   await p.page.addInitScript(fakePhone, { abs: o.abs, gps: o.gps, lat: o.lat, lon: o.lon, acc: o.acc, hold: 90 });
@@ -170,6 +177,7 @@ async function phonePage(browser, url, o = {}) {
     const cdp = await p.ctx.newCDPSession(p.page);
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: o.w || 844, height: o.h || 390, deviceScaleFactor: SCALE, mobile: true, screenOrientation: { type: 'landscapePrimary', angle: 90 } });
   }
+  if (o.dist) await otherBuild(p.page, o.dist);
   await p.page.goto(url);
   await p.page.waitForFunction(() => window.__pt && window.__pt.ready, null, { timeout: 25000 });
   await p.page.evaluate(helpers);
@@ -428,6 +436,7 @@ const CLIPS = {
   nobody: { url: 'https://storage.googleapis.com/mediapipe-tasks/object_detector/cat_and_dog.jpg', vf: fit(640, 360), t: '2', r: '10' },
   dim: { from: 'nobody', vf: fit(640, 360) + ",format=yuv420p,lutyuv=y='16+(val-16)*0.12':u='128+(val-128)*0.3':v='128+(val-128)*0.3'", t: '2', r: '10' },      // a room with the lights off: mean brightness 16 of 255 (SPEC 13.13)
   dark: { from: 'nobody', vf: fit(640, 360) + ',eq=contrast=0.12:brightness=-0.46', t: '2', r: '10' },      // as good as black: mean 0.4
+  dusk: { from: 'person', vf: fit(640, 360) + ",format=yuv420p,lutyuv=y='16+(val-16)*0.28':u='128+(val-128)*0.4':v='128+(val-128)*0.4'", t: '2', r: '10' },      // that person in a dim room: mean brightness about 50
   far: { from: 'person', vf: 'scale=-2:70,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=0x8a8f88', t: '1', r: '5' },   // the same person sixty metres away (SPEC 11.2.1)
   room: { url: 'https://commons.wikimedia.org/wiki/Special:FilePath/Living_room.jpg?width=1280', vf: fit(1280, 720), t: '1', r: '5' },
   street: { url: 'https://commons.wikimedia.org/wiki/Special:FilePath/Abbey_Road_Zebra_crossing_2004-01.jpg?width=1280', vf: fit(1280, 720), t: '1', r: '5' },
@@ -545,21 +554,22 @@ SC.vision = async (browser, base) => {
   return s;
 };
 
-/** Two phones 12 m apart in one real-world lobby (fake GPS), both ready to start. Returns { a, page, code, berr }:
+/** Two phones 12 m (o.metres, o.bearing) apart in one real-world lobby (fake GPS; o.host makes the host's page some other way; o.hostDist, o.guestDist: a folder with another build for one of them), both ready to start. Returns { a, page, code, berr }:
  *  a = the host's { ctx, page, errors }, page = the friend's page (same context, so the local transport joins them). */
 async function duoLobby(browser, base, set, o = {}) {
-  const LAT = 24.86, LON = 67.01, north = 12 / 110540;
-  const a = await phonePage(browser, base + '&local=1' + (o.q || ''), { abs: true, gps: true, lat: LAT, lon: LON, acc: 4 });
-  await a.page.evaluate(() => { window.__pt.G.profile.name = 'ALPHA'; });
+  const LAT = 24.86, LON = 67.01, far = o.metres || 12, way = (o.bearing || 0) * Math.PI / 180, north = far * Math.cos(way) / 110540, east = far * Math.sin(way) / (111320 * Math.cos(LAT * Math.PI / 180)), place = { abs: true, gps: true, lat: LAT, lon: LON, acc: 4, vision: !!o.vision, dist: o.hostDist };
+  const a = await (o.host || phonePage)(browser, base + '&local=1' + (o.q || ''), place);
+  await a.page.evaluate(() => { window.__pt.G.profile.name = 'ALPHA'; }); if (o.first) await o.first(a.page);
   const code = await a.page.evaluate((st) => window.__pt.mods.Flow.host(st), set);
   const page = await a.ctx.newPage(), berr = [];
   page.on('pageerror', (e) => berr.push(String(e.message || e)));
   await page.addInitScript(() => { try { window.localStorage.removeItem('prismtag2:profile'); } catch (e) { /* none */ } });
-  await page.addInitScript(fakePhone, { abs: true, gps: true, lat: LAT + north, lon: LON, acc: 4, hold: 90 });
+  await page.addInitScript(fakePhone, { abs: true, gps: true, lat: LAT + north, lon: LON + east, acc: 4, hold: 90 });
   const cdp = await a.ctx.newCDPSession(page);
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: 844, height: 390, deviceScaleFactor: SCALE, mobile: true, screenOrientation: { type: 'landscapePrimary', angle: 90 } });
+  if (o.guestDist) await otherBuild(page, o.guestDist);
   await page.goto(base + '&local=1'); await page.waitForFunction(() => window.__pt && window.__pt.ready, null, { timeout: 25000 }); await page.evaluate(helpers);
-  await page.evaluate(() => { window.__pt.G.profile.name = 'BRAVO'; });
+  await page.evaluate(() => { window.__pt.G.profile.name = 'BRAVO'; }); if (o.before) await o.before(page);
   await page.evaluate((c) => window.__pt.mods.Flow.join(c), code);
   await until(a.page, () => window.__pt.G.lobby.players.length === 2, null, 15000);
   if (o.drone) await a.page.evaluate((lv) => window.__pt.mods.Flow.addBot(lv), o.drone);
@@ -739,15 +749,122 @@ SC.boss = async (browser, base) => {
   await p.ctx.close(); return s;
 };
 
+SC.cover = async (browser, base) => {
+  const s = scenario('cover'), { makeEyesIn } = require('./coverscene.cjs'), E = await makeEyesIn(), p = await phonePage(browser, base + '&seed=5', { gps: false }), { page } = p;
+  const cov = () => page.evaluate(() => { const R = window.__pt.mods.Room, d = R.debug(); return { state: R.state, ready: R.ready, sure: +R.sure.toFixed(2), why: R.why, ask: !!R.ask, step: d.floor.step, chip: d.cover, looks: window.__cover.looks, toasts: window.__a.state().toasts }; });
+  const bot = (x, z) => page.evaluate(([x, z]) => { const pt = window.__pt, H = pt.mods.Host.H, b = [...H.players.values()].find((q) => q.bot), n = (pt.G.pose.yaw - window.__phone.yaw) * Math.PI / 180; b.x = x * Math.cos(n) - z * Math.sin(n); b.z = z * Math.cos(n) + x * Math.sin(n); b.yaw = (Math.atan2(-b.x, b.z) * 180 / Math.PI + 360) % 360; b.hp = 100; b.alive = true; return b.id; }, [x, z]).then(async (id) => { await sleep(900); if (await level()) await looks(1); return id; });
+  // this machine stalls now and then and the made-up sensors miss a turn: the made-up room then stands 0.3 to 30 degrees beside the truth it is judged by. It is set
+  // straight again, and the looks after that one count (a real camera shows the room where it is, whatever the sensors missed)
+  const level = () => page.evaluate(() => { const C = window.__cover, now = window.__pt.G.pose.turn - window.__phone.yaw; if (!C || C.off === undefined || Math.abs(window.__a.wrap(now - C.off)) < 0.05) return false; C.off = now; C.levelled = (C.levelled || 0) + 1; return true; });
+  const looks = async (n = 2) => { if (await level()) n += 6; const k = await page.evaluate(() => window.__cover.looks); await until(page, (m) => window.__cover.looks >= m, k + n, 20000); await sleep(250); };
+  const seen = (id) => page.evaluate((id) => { const pt = window.__pt, v = pt.G.players.get(id), A = pt.mods.Actors, t = pt.G.self.target; return { share: +pt.mods.Room.share(v).toFixed(2), plates: A.stats().overlay, target: t && t.id === id }; }, id);
+  // the phone is turned, 70 degrees a second at most: a jump from one direction to another is what sensors do that slept, and what was seen counts for nothing after it
+  const glide = async (pg, yaw, pitch, roll = 0, settle = 700) => { await pg.evaluate(([y, p, r]) => new Promise((done) => { const F = window.__phone, a = [F.yaw, F.pitch, F.roll], t0 = performance.now(), T = Math.max(1, Math.abs(y - a[0]) / 70, Math.abs(p - a[1]) / 70, Math.abs(r - a[2]) / 70) * 1000; const f = () => { const k = Math.min(1, (performance.now() - t0) / T), e = k * k * (3 - 2 * k); F.look(a[0] + (y - a[0]) * e, a[1] + (p - a[1]) * e, a[2] + (r - a[2]) * e); if (k < 1) setTimeout(f, 16); else done(); }; f(); }), [yaw, pitch, roll]); await sleep(settle); };
+  const thumb = (type) => page.evaluate((t) => { const e = document.querySelector('#hud [data-act="ads"]'), r = e.getBoundingClientRect(); e.dispatchEvent(new PointerEvent(t, { bubbles: true, cancelable: true, pointerId: 77, pointerType: 'touch', isPrimary: false, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 })); }, type);
+  const pc = (a, b) => +(100 * a / Math.max(1, b)).toFixed(2), rates = (r) => ({ ...r, cutPc: pc(r.cut, r.open), shownPc: pc(r.shown, r.hid) });
+  // PT_PART=figures, edges, back or new runs that part alone: together they take four minutes
+  const only = process.env.PT_PART || '', part = (n) => !only || only === n; let a, id, r, q; first: { if (only === 'new') { await p.ctx.close(); break first; }
+  await E.put(page); await page.evaluate(() => { const pt = window.__pt; pt.G.cfg.arSafety = true; pt.mods.Bots.tick = () => {}; pt.mods.Actors.stats || (pt.mods.Actors.stats = pt.mods.Actors.info); });
+
+  // ---- the floor look in the 3-2-1
+  await page.evaluate(() => { const C = window.__pt.mods.Room; C.turnOn(); return window.__pt.mods.Flow.practice({ mode: 'ffa', world: 'ar', botCount: 1, botLevel: 1, mins: 30, space: 'room' }); });
+  // this machine draws a few frames a second: the 3-2-1 waits here until the floor look is through (on a phone it waits 5 s at most, see the last checks)
+  await page.evaluate(() => { const t = setInterval(() => { const H = window.__pt.mods.Host.H, R = window.__pt.mods.Room; if (H.phase === 'countdown' && R.state !== 'on') { H.playAt = H.now + 3.4; window.__pt.G.clock.countdown = 3.4; } else if (H.phase === 'play') clearInterval(t); }, 60); });
+  s.check('it asks for the floor while the 3-2-1 runs', await until(page, () => window.__pt.mods.Room.ask && window.__pt.G.phase === 'countdown', null, 20000), await cov());
+  await glide(page, -30, -32, 0, 500); await page.evaluate(() => { window.__cover.off = window.__pt.G.pose.turn - window.__phone.yaw; window.__sweeps = 0; window.__sures = []; let was = false; const f = () => { requestAnimationFrame(f); const R = window.__pt.mods.Room, c = R.cover; if (c && c.sweeping && !was) window.__sweeps++; was = !!(c && c.sweeping); window.__sures.push([performance.now(), R.sure]); }; f(); });
+  const askText = await page.evaluate(() => { const e = document.querySelector('.rc-ask'); return e && e.getClientRects().length ? e.innerText.replace(/\s+/g, ' ').trim() : ''; });
+  s.check('one line says what to do', /^Point at the floor and turn slowly/.test(askText), askText); await s.shot(page, 'floor');
+  // he turns for as long as the line is there: a page that froze for a second has lost what it saw and begins again
+  for (let i = 0; i <= 24 && (i <= 5 || await page.evaluate(() => !!window.__pt.mods.Room.ask)); i++) await glide(page, 5 - 35 * Math.cos(i * 0.6), -31 + 3 * Math.sin(i), 0, 60);
+  await until(page, () => window.__pt.mods.Room.state === 'on', null, 15000); let c = await cov();
+  s.check('the floor is found and real things count', c.state === 'on' && c.ready, c);
+  const f0 = await page.evaluate(() => window.__cover.floors.slice(-1)[0]); s.check('the floor look is sure', f0 && f0.ok && f0.sure > 0.5, f0);
+  s.check('the wave of dots ran once', await until(page, () => window.__sweeps === 1 && !window.__pt.mods.Room.cover.sweeping, null, 8000), await page.evaluate(() => window.__sweeps));
+  s.check('then the line is gone and the match starts', await until(page, () => window.__pt.G.phase === 'play' && !document.querySelector('.rc-ask:not([hidden])'), null, 15000), await st(page).then((a) => a.phase));
+
+  // ---- figures against the truth
+  await page.evaluate(() => { setInterval(() => { window.__pt.mods.Host.H.ents.drops.length = 0; }, 100); });       // a supply drop would be counted as a part of the figure
+  await glide(page, 0, -10); await looks(3);
+  if (part('figures')) {
+  id = await bot(-0.6, -2.2); r = rates(await E.judge(page, id)); q = await seen(id);
+  s.check('in the open before the sofa: nothing of it is cut', r.all > 2000 && r.cutPc < 0.5 && r.edgeCut < r.all * 0.01, r); s.check('and all of it counts as seen', q.share === 1, q); await s.shot(page, 'open');
+  await glide(page, -15.3, -5); s.check('aimed at in the open it has its plate and its name', await until(page, (id) => { const t = window.__pt.G.self.target; return t && t.id === id && window.__pt.mods.Actors.stats().overlay > 0; }, id, 10000), await seen(id)); const plate = (await seen(id)).plates; await glide(page, 0, -10);
+  id = await bot(-0.6, -4.9); r = rates(await E.judge(page, id)); q = await seen(id);
+  s.check('behind the sofa: the legs are hidden, head and chest are not', r.hid > 250 && r.shownPc < 3 && r.cutPc < 1 && q.share > 0.4 && q.share < 1, { r, q }); await s.shot(page, 'sofa');
+  id = await bot(2.55, -4.05); await glide(page, 32, -8); await looks(3); q = await seen(id); r = rates(await E.judge(page, id));
+  s.check('behind the wardrobe: nothing of it is left on the screen', r.hid > 1000 && r.open < r.all * 0.02 && r.shownPc < 1, r); s.check('no plate, no name in the sights, no share', q.share === 0 && q.plates < plate && !q.target, { q, plate }); await s.shot(page, 'wardrobe');
+  await page.evaluate((id) => { const v = window.__pt.G.players.get(id); return [window.__a.wrap(Math.atan2(v.rx - window.__pt.G.self.x, -(v.rz - window.__pt.G.self.z)) * 180 / Math.PI - (window.__pt.G.pose.yaw - window.__phone.yaw)), -5]; }, id).then((a) => glide(page, a[0], a[1])); s.check('aimed straight at it: still no name and no red dot', !(await seen(id)).target, await seen(id));
+  await glide(page, 20, -8); await looks(3); id = await bot(1.78, -4.05); r = rates(await E.judge(page, id)); q = await seen(id);
+  s.check('half behind the wardrobe: cut along its side', r.hid > r.all * 0.15 && r.open > r.all * 0.15 && r.cutPc < 2 && r.shownPc < 3, { r, q }); await s.shot(page, 'half');
+
+  }
+  if (part('edges')) {
+  // ---- between two looks: the answer turns with the phone, the memory fills what the picture did not have
+  id = await bot(-0.6, -4.9); await glide(page, 0, -10); await looks(3); E.how.silent = true;
+  for (const [y, t, ro] of [[12, -6, 0], [-14, -16, 8], [-22, -4, -12]]) { await glide(page, y, t, ro, 350); await page.evaluate(() => { window.__pt.mods.Depth.ms = 5000; }); r = rates(await E.judge(page, id, { edge: 5 })); s.check(`turned to ${y}, ${t}, roll ${ro} without a new look: the edge stays on the sofa`, r.state === 'on' && r.all > 1500 && r.hid > r.all * 0.15 && r.cutPc < 2 && r.shownPc < 4, r); }
+  E.how.silent = false; await page.evaluate(() => { window.__pt.mods.Depth.ms = 100; });
+
+  // ---- the scope
+  await glide(page, -7, -14); await looks(3); await thumb('pointerdown'); await until(page, () => (window.__pt.ctx.R.camZoom || 1) > 1.2, null, 8000); await sleep(600); const zoom = await page.evaluate(() => window.__pt.ctx.R.camZoom || 1); r = rates(await E.judge(page, id, { edge: 6 }));
+  s.check('in the scope the edge is where the picture has it', zoom > 1.2 && r.hid > r.all * 0.1 && r.cutPc < 2 && r.shownPc < 4, { zoom, r }); await s.shot(page, 'scope'); await thumb('pointerup'); await until(page, () => (window.__pt.ctx.R.camZoom || 1) === 1, null, 8000);
+
+  // ---- my own hands and weapon are never cut
+  E.how.wall = 0.5; await looks(4); const own = await page.evaluate(require('./coverscene.cjs').twoPictures, { hands: true, bare: true }), un = require('./coverscene.cjs').un, A = un(own.bare), B = un(own.cut); let there = 0, lost = 0; for (let i = 0; i < A.length; i++) if (i % own.w > own.w * 0.5 && Math.floor(i / own.w) > own.h * 0.6 && A[i] > 200) { there++; if (B[i] < 128) lost++; }
+  s.check('something right before the phone never cuts the weapon in my hands', there > 3000 && lost < there * 0.01, { there, lost }); E.how.wall = 0;
+
+  }
+  if (part('back')) {
+  // ---- it goes, and comes back, without a blink
+  id = await bot(-0.6, -4.9);
+  await page.evaluate(() => { window.__pt.mods.Depth.clear(); }); await glide(page, 0, -25); await looks(4); await glide(page, 0, -10); await until(page, () => window.__pt.mods.Room.state === 'on', null, 15000); c = await cov();
+  await page.evaluate(() => { window.__sures.length = 0; }); E.how.light = 4; const dark = await until(page, () => window.__pt.mods.Room.why === 'dark' && window.__pt.mods.Room.sure === 0, null, 15000), fall = await page.evaluate(() => window.__sures.slice()); c = await cov(); let up = 0; for (let i = 1; i < fall.length; i++) if (fall[i][1] > fall[i - 1][1] + 1e-6) up++; const mid = fall.filter((v) => v[1] > 0.02 && v[1] < 0.98).length;
+  s.check('too dark: it fades out once, nobody is hidden any more', dark && c.state === 'lost' && !c.chip.on && up === 0 && mid >= 2, { c, up, mid }); r = await E.judge(page, id); s.check('and the bot is whole again', r.all > 1500 && r.cut + r.shown + r.edgeCut + r.edgeShown >= r.hid && r.hid > 0, r);
+  E.how.light = 120; s.check('light again: it comes back by itself', await until(page, () => window.__pt.mods.Room.state === 'on', null, 15000), await cov());
+
+  // ---- the browser takes the graphics away for a moment (another app, low memory) and gives them back
+  await glide(page, -7, -10); await looks(3); await page.evaluate(() => { const g = window.__pt.ctx.R.renderer.getContext(); window.__lose = g.getExtension('WEBGL_lose_context'); window.__lose.loseContext(); }); await sleep(700); await page.evaluate(() => window.__lose.restoreContext()); await sleep(1500); await looks(4); r = rates(await E.judge(page, id));
+  s.check('after the graphics were lost and came back real things hide again', r.state === 'on' && r.hid > r.all * 0.15 && r.cutPc < 2 && r.shownPc < 4, r);
+
+  }
+  const drift = await page.evaluate(() => window.__a.wrap(window.__pt.G.pose.turn - window.__phone.yaw - window.__cover.off)); if (Math.abs(drift) >= 1.5) console.log(`   note: this machine was too busy for a while and the made-up sensors slept: the room is turned by ${drift.toFixed(1)} degrees since`);      // says why, should one of the checks here fail; not a fault of the game
+
+  // ---- the switch
+  await page.evaluate(() => window.__pt.mods.Room.turnOff()); await sleep(500); c = await cov(); s.check('switched off: nothing is looked at, nothing is drawn', c.state === 'off' && !c.chip.on && (await page.evaluate(() => window.__cover.stops)) === 1, c);
+  a = await st(page); s.check('no errors', !a.errors.length && !p.errors.length, [a.errors, p.errors]); await p.ctx.close(); }
+  if (!part('new')) return s;
+
+  // ---- a phone that is new to it: the question, the download behind the game, the yard
+  { const e = await phonePage(browser, base + '&seed=6', { gps: false }), g = e.page, card = () => g.evaluate(() => { const c = document.querySelector('.sc-m-cover'); return c && c.getClientRects().length ? c.innerText.replace(/\s+/g, ' ') : ''; }); await (await makeEyesIn()).put(g); await g.evaluate(() => { window.__cover.have = false; window.__pt.G.cfg.arSafety = true; });
+    const start = async () => { await g.click('#btnPractice'); await sleep(500); await g.click('#btnPracticeStart'); await sleep(700); };
+    await start(); let t = await card(); s.check('the first start in the real world asks once, with the size of the download', /26 MB/.test(t) && /Get it/.test(t) && /Not now/.test(t) && (await g.evaluate(() => window.__cover.gets)) === 0, t); await s.shot(g, 'question');
+    await g.click('#btnCoverNo'); s.check('Not now: the game starts all the same, nothing is loaded', await until(g, () => window.__pt.G.phase === 'play', null, 20000) && (await g.evaluate(() => window.__cover.gets === 0 && window.__pt.mods.Room.state === 'off')), await g.evaluate(() => [window.__pt.G.phase, window.__cover.gets]));
+    await g.evaluate(() => window.__pt.mods.Flow.leave()); await sleep(900); await start(); t = await card(); s.check('it is never asked again', t === '', t); await until(g, () => window.__pt.G.phase === 'play', null, 20000); await g.evaluate(() => window.__pt.mods.Flow.leave()); await sleep(900);
+    await g.click('#btnSettings'); await sleep(500); const row = () => g.evaluate(() => { const r = document.getElementById('cfg-cover'); return r ? r.innerText.replace(/\s+/g, ' ') : ''; }); t = await row(); s.check('Settings has the switch with one line', /Real cover/.test(t) && /26 MB/.test(t), t);
+    await g.evaluate(() => { window.__cover.slow = 150; const e = document.getElementById('cfg-cover'); (e.matches('button,input') ? e : e.querySelector('button,input') || e).click(); }); await sleep(600); s.check('switched on there: it is brought, once', (await g.evaluate(() => window.__cover.gets)) === 1, await g.evaluate(() => window.__cover.gets)); await until(g, () => window.__pt.mods.Room.have, null, 10000); t = await row(); s.check('and the line says what it does', /hide/.test(t) && !/MB/.test(t), t);
+    await g.evaluate(() => { window.__pt.mods.Flow.go ? window.__pt.mods.Flow.go('home') : 0; return window.__pt.mods.Flow.practice({ mode: 'ffa', world: 'sim', botCount: 2, botLevel: 1, mins: 5 }); }); await until(g, () => window.__pt.G.phase === 'play', null, 25000); await sleep(500); const y = await g.evaluate(() => ({ state: window.__pt.mods.Room.state, looks: window.__cover.looks, cover: !!window.__pt.ctx.R.scene.getObjectByName('cover'), world: window.__pt.G.world })); s.check('in the training yard it is off and costs nothing', y.world === 'sim' && y.state === 'off' && y.looks === 0 && !y.cover, y); await g.evaluate(() => window.__pt.mods.Flow.leave()); await sleep(900);
+    // nobody has to do the floor look
+    await g.evaluate(() => window.__pt.mods.Flow.practice({ mode: 'ffa', world: 'ar', botCount: 1, botLevel: 1, mins: 5 })); const t0 = Date.now(); await until(g, () => window.__pt.G.phase === 'countdown', null, 15000); await glide(g, 0, 10, 0, 100); const went = await until(g, () => window.__pt.G.phase === 'play', null, 20000); s.check('a player who does not look at the floor plays all the same, soon', went && Date.now() - t0 < 16000, (Date.now() - t0) / 1000); s.check('and nobody is hidden from him', (await g.evaluate(() => window.__pt.mods.Room.ready)) === false, await g.evaluate(() => window.__pt.mods.Room.state));
+    a = await st(g); s.check('no errors on the new phone', !a.errors.length && !e.errors.length, [a.errors, e.errors]); await e.ctx.close(); }
+  { const e = await phonePage(browser, base + '&seed=7', { gps: false }), g = e.page; await (await makeEyesIn()).put(g); await g.evaluate(() => { window.__cover.have = false; window.__cover.can = { route: '', why: 'old' }; window.__pt.G.cfg.arSafety = true; });
+    const lines = () => g.evaluate(() => window.__told); await g.evaluate(() => { const T = window.__told = []; new MutationObserver((L) => { for (const m of L) for (const n of m.addedNodes) { const t = (n.innerText || n.textContent || '').trim(); if (/cover/i.test(t)) T.push(t); } }).observe(document.getElementById('toasts'), { childList: true, subtree: true }); });
+    let early = null; for (let i = 0; i < 2; i++) { await g.evaluate(() => window.__pt.mods.Flow.practice({ mode: 'ffa', world: 'ar', botCount: 1, botLevel: 1, mins: 5 })); await until(g, () => window.__pt.G.phase === 'play', null, 25000); early = early || await lines(); await sleep(3600); await g.evaluate(() => window.__pt.mods.Flow.leave()); await sleep(900); }
+    s.check('the line does not stand over the 3-2-1 and the name of the match', early.length === 0, early); const t = await lines(); s.check('a phone that cannot is told so once, in one short line', t.length === 1 && t[0].length < 80, t); s.check('and was never asked', !(await g.evaluate(() => !!document.querySelector('.sc-m-cover'))), 0); a = await st(g); s.check('no errors on that phone', !a.errors.length && !e.errors.length, [a.errors, e.errors]); await e.ctx.close(); }
+  return s;
+};
+
+// rules, modes, mixed, friend, ages: real things in the rules (tools/coverrules.cjs)
+const withClip = (clip) => { const launch = { args: [...ARGS, '--use-file-for-fake-video-capture=' + clipFile(clip)] }; if (process.env.HTTPS_PROXY) launch.proxy = { server: process.env.HTTPS_PROXY, bypass: '127.0.0.1,localhost' }; return chromium.launch(launch); };
+const { rules, modes, mixed, friend, ages } = require('./coverrules.cjs')({ scenario, phonePage, duoLobby, st, until, sleep, withClip }); Object.assign(SC, { rules, modes, mixed, friend, ages });
+
 // tools/show.cjs borrows the fake phone, the two-phone lobby and the scene clips for its pictures.
-module.exports = { fakePhone, helpers, clipFile, duoLobby, ARGS };
+module.exports = { fakePhone, helpers, clipFile, duoLobby, phonePage, scenario, st, until, withClip, ARGS };
 if (require.main === module) (async () => {
   if (!argv.includes('--no-build')) execFileSync('node', [path.join(ROOT, 'build.cjs')], { stdio: 'inherit' });
   fs.mkdirSync(SHOTS, { recursive: true });
   const srv = await startServer(0), base = srv.url + '/dist/index.html?test=1';
   const browser = await chromium.launch({ args: SCENE ? [...ARGS, '--use-file-for-fake-video-capture=' + clipFile(SCENE)] : ARGS });
   const out = [];
-  for (const name of (wanted.length ? wanted : ['pose', 'solo', 'duo', 'onelife', 'boss'])) {
+  for (const name of (wanted.length ? wanted : ['pose', 'solo', 'duo', 'onelife', 'boss', 'cover', 'rules', 'modes', 'mixed'])) {
     const t0 = Date.now(); let r;
     try { r = SC[name] ? await SC[name](browser, base) : { name, ok: false, checks: [{ what: 'known scenario', ok: false, got: name }], shots: [], notes: [] }; }
     catch (e) { r = { name, ok: false, checks: [{ what: 'scenario ran to the end', ok: false, got: String(e && e.message || e).split('\n')[0] }], shots: [], notes: [] }; }

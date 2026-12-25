@@ -154,3 +154,36 @@ export function matchOf(me, heading, o, size, part, out, floor = 0) {
   if (heading !== null && Number.isFinite(o.yaw)) l += Math.abs(angDiff(o.yaw, heading + 180)) < 45 ? FACING : -FACING;
   out[0] = l; out[1] = miss; return out;
 }
+
+/* Two people or more in one picture. My own GPS and my compass are wrong by the same for all of them, so who stands left of whom, and who is nearer, says more about the names than where each phone puts
+ * one of them alone. Every way to give out the names is weighed as a whole, the shared error (metres east, metres south, radians) taken out of it. Nothing in here allocates. */
+const NOBODY = 1, MORE = 2;  // logarithm: whoever stands beside them is no player; so many beside them are asked for
+const SUM = Array.from({ length: MORE + 2 }, () => new Float64Array(9)), NAMED = [null, null, null];      // what the names given out so far say about the shared error: a symmetric matrix (6 numbers) and a vector (3)
+const T = { me: null, beside: null, lists: null, floor: 0, base: 0, top: 0, sum: 0 };
+function tell(S, x, z, t, y, v) { S[0] += x * x / v; S[1] += x * z / v; S[2] += x * t / v; S[3] += z * z / v; S[4] += z * t / v; S[5] += t * t / v; S[6] += x * y / v; S[7] += z * y / v; S[8] += t * y / v; }
+/** The person in the direction yaw, who looks `size` metres away, is o -> how likely (logarithm), and SUM[n + 1]. */
+function name(n, yaw, size, part, o) {
+  const S = SUM[n + 1], l = Number.isFinite(o.yaw) ? (Math.abs(angDiff(o.yaw, yaw + 180)) < 45 ? FACING : -FACING) : 0; S.set(SUM[n]); NAMED[n] = o;
+  if (!located(o)) return l - SOMEWHERE;
+  const h = yaw * DEG, s = Math.sin(h), c = Math.cos(h), dx = o.x - T.me.x, dz = o.z - T.me.z, away = dx * s - dz * c, side = dx * c + dz * s, at = clamp(away, size / (1 + 2.6 * part), size);
+  const v = (Math.max(T.floor, o.acc || 20) / GPS_K) ** 2 + 0.5, w = v + (SIZE_K * at) ** 2; tell(S, s, -c, 0, away - at, w); tell(S, c, s, at, side, v);
+  return l - 0.5 * ((away - at) ** 2 / w + side * side / v + Math.log(w * v)) - 1.84;
+}
+/** Everybody who is asked for has a name: the shared error goes out of the sum. */
+function shared(S) {
+  const a = S[0], b = S[1], c = S[2], d = S[3], e = S[4], f = S[5], x = S[6], y = S[7], z = S[8], A = d * f - e * e, B = c * e - b * f, C = b * e - c * d, D = a * f - c * c, E = b * c - a * e, F = a * d - b * b, det = a * A + b * B + c * C;
+  return -0.5 * (T.base + Math.log(det) - (x * (A * x + 2 * (B * y + C * z)) + y * (D * y + 2 * E * z) + F * z * z) / det);
+}
+function ways(n, l) {
+  if (n > T.beside.length || n > MORE) { l += shared(SUM[n]); if (l > T.top) { T.sum = T.sum * Math.exp(T.top - l) + 1; T.top = l; } else T.sum += Math.exp(l - T.top); return; }
+  const b = T.beside[n - 1], size = b.m > 0 ? b.m : b.away, part = b.m > 0 ? b.part || 0 : 0;
+  for (const list of T.lists) if (list) for (const o of list) if (o !== NAMED[0] && (n < 2 || o !== NAMED[1])) ways(n + 1, l + name(n, b.yaw, size, part, o));
+  NAMED[n] = null; SUM[n + 1].set(SUM[n]); ways(n + 1, l - SOMEWHERE - NOBODY);
+}
+/** Who is the person `size` metres away in the direction `heading`, while `beside` [{yaw, m, part, away}] stand beside them? -> `all` of everybody in `lists` (players as in matchOf, in one or more lists): how likely
+ *  it is them (logarithm), whoever the others are. With nobody beside them that is matchOf's likelihood. */
+export function together(me, heading, size, part, beside, lists, floor = 0) {
+  const g = (Math.max(floor, me.acc || 20) / GPS_K) ** 2, S = SUM[0]; T.me = me; T.beside = beside; T.lists = lists; T.floor = floor; T.base = Math.log((g * NORTH_K) ** 2);
+  S.fill(0); S[0] = S[3] = 1 / g; S[5] = 1 / (NORTH_K * NORTH_K);
+  for (const list of lists) if (list) for (const o of list) { T.top = -Infinity; T.sum = 0; NAMED[1] = NAMED[2] = null; ways(1, name(0, heading, size, part, o)); o.all = T.top + Math.log(T.sum); }
+}

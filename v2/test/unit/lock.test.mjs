@@ -407,3 +407,104 @@ test('between two looks the light and the sign go with the body the finder moves
   Object.assign(body, { x: 330, y: -60, w: 180, h: 620 }); G.pose.box = { x: 330, y: 20, w: 180, h: 350, m: 0, away: 1.2, part: 0, cut: true, id: 1, yaw: 0, score: 0.8, body }; run(0.6, t);
   near(Lock.body.h, 620, 3); near(at().y, 250, 2, 'the middle of all of them'); near(sign().y, H * 0.27, 1, 'the sign stays on the stage');
 });
+
+// ---- everybody who is out is marked, not only the one I aim at (SPEC 13.20): G.pose.others, whom the looks follow beside the dot (crowd.js)
+/** A track of crowd.js: somebody `deg` beside the dot, `d` metres away, as number `id`. */
+const other = (id, deg, d, at = 0) => { const h = 1.7 * PX_TAN / d, x = W / 2 + Math.tan(deg * Math.PI / 180) * PX_TAN; return { on: true, id, yaw: deg, pitch: -4, hw: 0.2 / d, hh: 0.85 / d, m: d, away: d, part: 0, at, miss: 0, keep: -9, who: null, asked: -9, body: { x: x - h * 0.17, y: H / 2 - h * 0.4, w: h * 0.34, h } }; };
+/** I aim at the first of them, the others stand beside; each look shows all of them. list: [[id, number, degrees, metres, alive]]. `space`, `acc`: what the phones know. */
+function group(list, { acc = null, at = 0 } = {}) {
+  const R = world({ acc: acc || 5, fix: acc ? { acc } : null, at: [0, -5] }); G.set = { mode: 'ffa', space: acc ? 'field' : 'room' }; G.now = 0; G.self.target = null; G.pose.heading = acc ? 0 : null; G.pose.yaw = 0; G.pose.seen = false; G.pose.box = null;
+  G.players = new Map(list.map(([id, , deg, d, alive = true]) => { const x = d * Math.sin(deg * Math.PI / 180), z = -d * Math.cos(deg * Math.PI / 180); return [id, { id, name: id, bot: 0, alive, diedAt: alive ? undefined : at - 1, x: acc ? x : null, z: acc ? z : null, rx: acc ? x : null, rz: acc ? z : null, acc: acc || null }]; }));
+  G.pose.others = list.map(([, no, deg, d]) => other(no, deg, d));
+  return R;
+}
+const tick = (secs, t, each) => { for (let i = 0; i < Math.round(secs * 60); i++) { t += 1 / 60; if (i % 12 === 0) { for (const o of G.pose.others) if (!o.gone) o.at = t; if (G.pose.box) G.pose.box = { ...G.pose.box }; } if (each) each(t); Lock.update(1 / 60, t); } return t; };
+/** The dot is on the i-th of them (or, i < 0, on nobody). */
+const dot = (i, t) => { const o = G.pose.others[i]; G.pose.seen = !!o; G.pose.box = o ? { ...o, x: o.body.x, y: o.body.y, w: o.body.w, h: o.body.h, score: 0.8, cut: false, body: o.body } : null; if (o) G.pose.box.yaw = o.yaw; };
+const markOf = (id) => { const m = Lock.of(id); return m && !m.going && m.k > 0.5 ? m : null; };
+
+test('two friends are out at once: both are marked, each where they stand, whoever I aim at', () => {
+  const R = group([['b', 1, 0, 5], ['c', 2, 14, 4]]); let t = 0; const [b, c] = ['b', 'c'].map((id) => G.players.get(id)), go = (p) => { p.alive = false; p.diedAt = t; };
+  G.self.target = { id: 'b', dist: 5, zone: 'body' }; dot(0); t = tick(0.5, t); assert.equal(Lock.id, 'b'); go(b); G.self.target = null; t = tick(0.3, t); assert.equal(Lock.out, 'b');      // b is tagged
+  G.self.target = { id: 'c', dist: 4, zone: 'body' }; dot(1); t = tick(0.4, t); go(c); G.self.target = null; t = tick(0.4, t); assert.equal(Lock.out, 'c');                              // then c: nobody else is in, so both names are sure
+  const m = markOf('b'); assert.ok(m && m !== Lock, 'b keeps the mark'); assert.ok(Lock.on('b') && Lock.on('c')); assert.ok(m.k > 0.95 && m.body.k > 0.95);
+  let q = project(R.camera, m.body.x, m.body.y, m.body.z); near(q.x, W / 2, 3, 'the cover stands on b'); near(m.dist, 5, 0.3); near(m.body.h, 1.7 * PX_TAN / 5, 6); const at = [0, 0, 0]; assert.ok(Lock.anchor('b', 9, 2, 9, false, at) > 0.9); q = project(R.camera, ...at); near(q.x, W / 2, 3, 'and the sign over their head');
+  // they walk, each look and each frame: the mark goes with them, and somebody nearer to the dot takes nothing from it
+  const o = G.pose.others[0], x0 = o.body.x; t = tick(1, t, () => { o.body.x -= 1; o.yaw = Math.atan((o.body.x + o.body.w / 2 - W / 2) / PX_TAN) * 180 / Math.PI; }); q = project(R.camera, m.body.x, m.body.y, m.body.z); near(q.x, W / 2 + (o.body.x - x0), 5, 'it goes with them');
+  assert.equal(markOf('b'), m); assert.ok(o.keep > t - 0.05 && G.pose.others[1].keep > t - 0.05, 'the finder is told whom to follow');
+});
+
+test('one is out beside one who plays: marked where the phones tell who is who; a name that was a guess carries no mark once I aim past them', () => {
+  for (const [acc, far, sure] of [[3, 60, true], [3, 26, false], [null, 26, false]]) {                  // 7 m and 26 m: many a phone says 3 m and is 20 m wrong, so that tells nothing
+    group([['b', 1, 0, 7], ['c', 2, 14, far]], { acc }); let t = 0; const b = G.players.get('b'); G.self.target = { id: 'b', dist: 7, zone: 'body' }; dot(0); t = tick(0.5, t); b.alive = false; b.diedAt = t; G.self.target = null; t = tick(0.4, t); assert.equal(Lock.out, 'b');
+    G.self.target = { id: 'c', dist: far, zone: 'body' }; dot(1); t = tick(0.6, t); assert.equal(Lock.out, null); assert.equal(!!markOf('b'), sure, sure ? 'GPS tells them apart' : 'nobody knows who of the two it was'); assert.ok(!markOf('c') || Lock.id === 'c');
+    for (const m of Lock.marks) assert.ok(m.id === null || m.going || m.id === 'b' && sure);
+  }
+});
+
+test('somebody else has tagged them: marked beside the dot only where the phones say that they stand there', () => {
+  for (const [acc, far, want] of [[3, 60, true], [3, 26, false], [null, 26, false]]) { group([['b', 1, 0, 7], ['c', 2, 14, far]], { acc }); let t = 0; const c = G.players.get('c'); c.alive = false; c.diedAt = 0; G.self.target = { id: 'b', dist: 7, zone: 'body' }; dot(0); t = tick(0.8, t); assert.equal(Lock.id, acc ? 'b' : null); assert.equal(!!markOf('c'), want); }
+});
+
+test('everybody I play with is out: somebody else in the picture is a passer-by and gets no mark, also with GPS that is wrong by more than half of the distance', () => {
+  for (const acc of [null, 5, 15]) {
+    const R = group([['b', 1, 0, 5]], { acc }); let t = 0; const b = G.players.get('b'); G.self.target = { id: 'b', dist: 5, zone: 'body' }; dot(0); t = tick(0.5, t); b.alive = false; b.diedAt = t; G.self.target = null; t = tick(0.3, t); assert.equal(Lock.out, 'b');
+    G.pose.others.push(other(9, 16, 4, t), other(10, -13, 6, t)); dot(-1); t = tick(1, t); const m = markOf('b'); assert.ok(m, 'GPS ' + acc); near(project(R.camera, m.body.x, m.body.y, m.body.z).x, W / 2, 4, 'on them');
+    for (const o of G.pose.others) assert.equal(o.who, o.id === 1 ? 'b' : null, `GPS ${acc}, number ${o.id}`);
+    // the looks have lost them: a passer-by is not them after all
+    G.pose.others.shift(); t = tick(1.5, t); for (const o of G.pose.others) assert.equal(o.who, null, `GPS ${acc}: they are out of the picture, and number ${o.id} is not them`); assert.equal(markOf('b'), null);
+  }
+});
+test('two people stand where the one who is out stood, and the looks have lost who is who: neither carries the mark', () => {
+  for (const [gap, want] of [[4, false], [25, true]]) {
+    group([['b', 1, 0, 5]]); let t = 0; const b = G.players.get('b'); G.self.target = { id: 'b', dist: 5, zone: 'body' }; dot(0); t = tick(0.5, t); b.alive = false; b.diedAt = t; G.self.target = null; dot(-1); t = tick(0.4, t); assert.ok(markOf('b'));
+    G.pose.others = []; t = tick(0.7, t); G.pose.others = [other(8, gap, 5, t), other(7, -1, 5, t)]; t = tick(0.8, t); assert.equal(!!markOf('b'), want, `${gap} degrees apart`);
+  }
+});
+test('I turn away: whoever has left the picture leaves the glass with their mark, on the side they left it on; whoever is still partly in it keeps it', () => {
+  for (const lock of [false, true]) for (const [x, there] of [[-30, true], [W - 12, true], [-60, false], [W + 20, false], [-400, false], [1e5 + 90, false]]) {      // 1e5 and more: they are behind me now (vision.js, crowd.js)
+    group([['b', 1, 0, 5], ['c', 2, 14, 4]]); let t = 0; for (const [i, id] of [[0, 'b'], [1, 'c']]) { const p = G.players.get(id); G.self.target = { id, dist: 5, zone: 'body' }; dot(i); t = tick(0.4, t); p.alive = false; p.diedAt = t; G.self.target = null; t = tick(0.3, t); }
+    const o = G.pose.others[lock ? 1 : 0], id = lock ? 'c' : 'b', say = `${lock ? 'the last one I aimed at' : 'the one beside them'}, at ${x}`; dot(-1); G.pose.found = lock ? { ...o, at: t } : null; t = tick(0.1, t, () => { if (lock) G.pose.found.at = t; }); const m = Lock.of(id); assert.ok(m && !m.going && Lock.on(id), say); assert.equal(m === Lock, lock);
+    const was = [m.x, m.y, m.z]; o.body.x = x; t = tick(1 / 60, t); assert.equal(!m.going && Lock.on(id), there, say);
+    if (!there) { assert.ok(Math.hypot(m.x - was[0], m.y - was[1], m.z - was[2]) < 0.02, say + ': the mark goes where it stood, it does not run along the edge'); t = tick(0.7, t); assert.equal(Lock.of(id), null, say); }
+    if (!there) { o.body.x = W / 2; t = tick(0.2, t); assert.ok(markOf(id), say + ': back in the picture, marked again'); }
+  }
+});
+
+test('up to three at once', () => {
+  group([['b', 1, 0, 5, false], ['c', 2, 20, 5, false], ['d', 3, -20, 5, false], ['e', 4, 40, 5, false]], { acc: 3 }); let t = 0; for (let i = 0; i < 4; i++) { dot(i); t = tick(0.4, t); }
+  assert.equal(['b', 'c', 'd', 'e'].filter((id) => markOf(id)).length, 3); assert.ok(markOf('e'), 'whoever is under the dot is one of them');
+});
+
+test('the mark goes when nobody is followed there any more, or nobody knows any more who it is', () => {
+  for (const how of ['lost', 'renamed']) {
+    group([['b', 1, 0, 5], ['c', 2, 14, 4]]); let t = 0; for (const [i, id] of [[0, 'b'], [1, 'c']]) { const p = G.players.get(id); G.self.target = { id, dist: 5, zone: 'body' }; dot(i); t = tick(0.4, t); p.alive = false; p.diedAt = t; G.self.target = null; t = tick(0.3, t); } assert.ok(markOf('b'));
+    const m = markOf('b'), o = G.pose.others[0]; if (how === 'lost') { G.pose.others.splice(0, 1); o.on = false; } else { o.id = 9; G.players.set('e', { id: 'e', name: 'e', bot: 0, alive: true, x: null, z: null, rx: null, rz: null, acc: null }); G.players.get('b').alive = false; }
+    t = tick(0.25, t); assert.ok(!markOf('b')); assert.ok(m.going || m.id === null); assert.ok(m.body.k < 0.05, 'the cover is gone: ' + m.body.k); t = tick(0.6, t); assert.equal(Lock.of('b'), null);
+  }
+});
+
+test('from the dot to beside it and back: the mark stays where it is, it does not blink', () => {
+  const R = group([['b', 1, 0, 5], ['c', 2, 14, 4]]); let t = 0; for (const [i, id] of [[0, 'b'], [1, 'c']]) { const p = G.players.get(id); G.self.target = { id, dist: 5, zone: 'body' }; dot(i); t = tick(0.4, t); p.alive = false; p.diedAt = t; G.self.target = null; t = tick(0.3, t); }
+  for (const [i, id, was] of [[0, 'b', 'c'], [1, 'c', 'b'], [-1, 'b', 'c'], [0, 'b', 'c']]) { dot(i); let low = 1, off = 0; t = tick(0.5, t, () => { for (const [n, deg] of [['b', 0], ['c', 14]]) { const m = Lock.of(n); if (t < 2) continue; low = Math.min(low, m ? m.k : 0, m ? m.body.k : 0); if (m) off = Math.max(off, Math.abs(project(R.camera, m.body.x, m.body.y, m.body.z).x - (W / 2 + Math.tan(deg * Math.PI / 180) * PX_TAN))); } }); assert.ok(low > 0.9 && off < 4, `${was} to ${id}: ${low.toFixed(2)}, ${off.toFixed(1)} px`); }
+});
+
+test('back in: the mark beside the dot stays for the moment in which BACK IN is said, then it is gone', () => {
+  group([['b', 1, 0, 5], ['c', 2, 14, 4]]); let t = 0; for (const [i, id] of [[0, 'b'], [1, 'c']]) { const p = G.players.get(id); G.self.target = { id, dist: 5, zone: 'body' }; dot(i); t = tick(0.4, t); p.alive = false; p.diedAt = t; G.self.target = null; t = tick(0.3, t); }
+  G.players.get('b').alive = true; t = tick(1.1, t); assert.ok(markOf('b') && Lock.on('b')); t = tick(1, t); assert.equal(Lock.of('b'), null); assert.equal(Lock.out, 'c');
+});
+
+// ---- no mark on empty air: `late` says that no look has confirmed the place for about half a second (crowd.js)
+test('no look has confirmed for a while that whoever is out still stands there: the stripes go first, the sign shortly after; the next look that shows them brings both back', () => {
+  for (const i of [0, -1]) {                                                             // under the dot, and beside it
+    group([['b', 1, 0, 5], ['c', 2, 14, 4]]); let t = 0; for (const [n, id] of [[0, 'b'], [1, 'c']]) { const p = G.players.get(id); G.self.target = { id, dist: 5, zone: 'body' }; dot(n); t = tick(0.4, t); p.alive = false; p.diedAt = t; G.self.target = null; t = tick(0.3, t); }
+    dot(i < 0 ? 1 : 0); t = tick(0.4, t); const o = G.pose.others[0], where = i < 0 ? 'beside the dot' : 'under the dot'; assert.equal(Lock.out, i < 0 ? 'c' : 'b'); let m = markOf('b'); assert.ok(m && m.body.k > 0.95, where); assert.equal(m === Lock, i === 0);
+    o.late = true; t = tick(0.12, t); assert.ok(m.body.k > 0.95, `${where}: the next look is only a little late, no blink, ${m.body.k}`); t = tick(0.18, t); assert.ok(m.body.k < 0.05, `${where}: the stripes are gone, ${m.body.k}`); assert.ok(!m.going && Lock.on('b'), where + ': the sign is still there'); t = tick(0.35, t); assert.equal(markOf('b'), null, where + ': and the sign goes');
+    t = tick(0.6, t); assert.ok(!Lock.on('b')); assert.equal(Lock.out, i < 0 ? 'c' : 'b', 'who is out is still known: a shot there says so'); assert.ok(o.keep > t - 0.05, where + ': the finder goes on looking for them');
+    o.late = false; t = tick(0.25, t); m = markOf('b'); assert.ok(m && m.body.k > 0.9, where + ': seen again, marked again'); assert.ok(!markOf('c') || markOf('c').body.k > 0.9);
+  }
+});
+
+test('late is only for marks: the lock on somebody who plays stays as it was', () => {
+  group([['b', 1, 0, 5], ['c', 2, 14, 4]]); G.self.target = { id: 'b', dist: 5, zone: 'body' }; dot(0); let t = tick(0.4, 0); G.pose.others[0].late = true; t = tick(1.5, t); assert.equal(Lock.id, 'b'); assert.ok(Lock.k > 0.95 && !Lock.going && Lock.body.k > 0.95);
+});

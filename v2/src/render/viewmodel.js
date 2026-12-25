@@ -12,9 +12,9 @@ import { DRAW, SWING, makeMotion, resetMotion, stepMotion, takeOver, drawClock, 
 import { reloadBody, shellSeats, shellCell, shellTrack, boltTrack, boltBody, PUMP_BODY, CARRY, carryWant, firstDraw, bendArm, PRESS, pressRun, pressWant, HAND_GO, HAND_SHOT, handLeft } from './handmove.js';
 import { BUILDERS, HIP, FEEL } from './guns/index.js';
 import { PACKED, NOW, CARRIED, SHOWN, askPack, packState, packsReady, packAniso, packSide, stepPacks, keepPacks, packsHeld, repaintPacks, repainting } from './gunpack.js';
-import { makeCases, caseOf } from './cases.js';
+import { makeCases, caseOf, magOut } from './cases.js';
 import { realReady, realDef, realBounds, realSteps, realLook, roomEnv, forgetRoom, markLeft, LEFT } from './realgun.js';
-import { initHands, stepHands, stepMake, dropHands, handThrew, handPoint, handLook, handGuns, handGear, handProbe } from './nadehand.js';
+import { initHands, stepHands, stepMake, dropHands, handThrew, handPoint, handLook, handGuns, handGear, handProbe, leverPoint } from './nadehand.js';
 
 export { HIP, FEEL };
 
@@ -361,11 +361,25 @@ function spend(gun, side) {
   for (let c = 0; c < 3; c++) { v[c] = e[c] * vx + e[4 + c] * vy + e[8 + c] * vz + (c === 1 ? 0 : (c ? s.vz : s.vx) || 0); d[c] = -e[8 + c]; }
   S.cases.throw(kind, _t.port, v, d, r, m);
 }
+/** What the camera has seen of the real room, once it knows any (src/room/room.js). */
+function realRoom() { const m = S.G.world === 'ar' && S.ctx.mods && S.ctx.mods.Room; return m && m.ready && m.touch ? m : null; }
+/** There the old magazine and the lever of a grenade fall on, out of the hand's picture and into the room: on the table, on the floor. */
+const DOWN = [0, 0, 0];
+function letFall(gun, rlT) {
+  if (!S.cases || !realRoom()) return; const e = S.R.camera.matrixWorld.elements, d = _t.barrel; d[0] = -e[8]; d[1] = -e[9]; d[2] = -e[10];
+  if (leverPoint(S.R, S.lefty, _t.port, DOWN)) S.cases.throw('lever', _t.port, DOWN, d, A.rng, 0.8);
+  const D = gun.def, cell = gun.parts.cell, tau = !cell || !D.reload || !D.hands.cell || A.rl.seats || S.fade < 0.5 ? 0 : magOut(rlT, D.rl, A.rl.dur, A.rl.fell);
+  if (!tau) return; A.rl.fell = true; _t.wasP.copy(cell.position); _t.wasQ.copy(cell.quaternion); loose(cell, D, tau);
+  const at = _t.a.fromArray((D.hands && D.hands.cellAt) || DOWN0).applyQuaternion(cell.quaternion).add(cell.position); portWorld([at.x, at.y, at.z], _t.port);
+  DOWN[0] = 0; DOWN[1] = -9.81 * tau; DOWN[2] = 0; d[0] = e[4]; d[1] = e[5]; d[2] = e[6]; S.cases.throw('mag', _t.port, DOWN, d, A.rng, 0.35);
+  cell.position.copy(_t.wasP); cell.quaternion.copy(_t.wasQ); if (rlT < D.rl.back) cell.visible = false;      // after a slow picture it is the new one that is in the hand by now: that stays where it is
+}
+const DOWN0 = [0, 0, 0];
 /** A grenade is in the hands (core/throwing.js). */
 const armed = () => { const s = S.G.self; return !!(s && s.prime && s.prime.on); };
 function startReload(e) {
   const r = A.rl, s = S.G.self;
-  r.on = true; r.w = e.w; r.dur = Math.max(0.5, e.dur || WEAPONS[e.w].reload); r.t = 0; r.pt = 0; r.synced = false; r.empty = !(s && s.ammo && (s.ammo[e.w] | 0) > 0); A.hn++;
+  r.on = true; r.w = e.w; r.dur = Math.max(0.5, e.dur || WEAPONS[e.w].reload); r.t = 0; r.pt = 0; r.synced = false; r.fell = false; r.empty = !(s && s.ammo && (s.ammo[e.w] | 0) > 0); A.hn++;
   r.body = r.track = r.seats = null;
   const d = (S.cur && S.cur.w === e.w ? S.cur : S.guns[e.w] || {}).def;
   if (d && d.reload && d.reload.shells && d.tracks) {                       // shells go in one by one, as they are heard
@@ -863,6 +877,8 @@ function poseParts(gun, self, rlT) {
     n.quaternion.setFromAxisAngle(m.axis, m.when === 'spin' ? A.spin : m.open * k); n.position.copy(m.at).applyQuaternion(n.quaternion).negate().add(m.at);
   }
 }
+/** The old magazine tau seconds after it came out of the weapon. */
+function loose(cell, d, tau) { cell.position.copy(d.out).multiplyScalar(d.reload.pull + 0.7 * tau).addScaledVector(A.rl.g, 4.9 * tau * tau); cell.rotation.set(tau * 5.5, 0, tau * 2.2); }
 /** Energy cell: seated, in the hand, or falling away. Runs after the hand is posed so it never trails it. */
 function poseCell(gun, rlT) {
   const d = gun.def, cell = gun.parts.cell; if (!cell || !d.reload || !d.hands.cell) return;
@@ -872,9 +888,7 @@ function poseCell(gun, rlT) {
     cell.position.copy(d.hands.cell.p).applyQuaternion(cell.quaternion).negate().add(A.hp);
     cell.visible = true;
   } else if (st === 'falling' || st === 'fetching') {
-    const tau = (rlT - d.rl.pull) * A.rl.dur;
-    cell.position.copy(d.out).multiplyScalar(d.reload.pull + 0.7 * tau).addScaledVector(A.rl.g, 4.9 * tau * tau);
-    cell.rotation.set(tau * 5.5, 0, tau * 2.2); cell.visible = tau < 0.5;
+    const tau = (rlT - d.rl.pull) * A.rl.dur; loose(cell, d, tau); cell.visible = tau < 0.5 && !A.rl.fell;
   } else { if (!d.moving.some((m) => m.group === 'cell')) { cell.position.set(0, 0, 0); cell.quaternion.set(0, 0, 0, 1); } cell.visible = true; }
 }
 function drawGlow(gun, self, now, rlT) {
@@ -1045,7 +1059,7 @@ export const Viewmodel = {
     const v = () => new THREE.Vector3(), q = () => new THREE.Quaternion();
     A.rng = makeRng(20260); A.hp = v(); A.hq = q(); A.rp = v(); A.rq = q(); A.rl.g = new THREE.Vector3(0, -1, 0); A.act = -1; A.hn = 0; A.out = 0; _m[0] = new THREE.Matrix4(); _m[1] = new THREE.Matrix4(); A.work = new Float64Array(CH);
     _t.feel = { x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0 };
-    Object.assign(_t, { a: v(), b: v(), c: v(), d: v(), port: v(), one: new THREE.Vector3(1, 1, 1), q: q(), q2: q(), q3: q(), m: new THREE.Matrix4(), turn: new THREE.Matrix4(), pose: new THREE.Matrix4(), e: new THREE.Euler(), base: new Float64Array(6), key: new Float64Array(CH), root: [0, 0, 0], body: new Float64Array(CH), want: [0, 0, 0], bend: [0, 0, 0, 1], spent: [0, 0, 0], barrel: [0, 0, 0] });
+    Object.assign(_t, { a: v(), b: v(), c: v(), d: v(), port: v(), wasP: v(), wasQ: q(), one: new THREE.Vector3(1, 1, 1), q: q(), q2: q(), q3: q(), m: new THREE.Matrix4(), turn: new THREE.Matrix4(), pose: new THREE.Matrix4(), e: new THREE.Euler(), base: new Float64Array(6), key: new Float64Array(CH), root: [0, 0, 0], body: new Float64Array(CH), want: [0, 0, 0], bend: [0, 0, 0, 1], spent: [0, 0, 0], barrel: [0, 0, 0] });
     _t.low = { p: new THREE.Vector3(-0.09, -0.40, -0.26), q: null };
     _t.wind = { p: new THREE.Vector3(-0.07, -0.25, -0.20), q: handQuat([0.25, 0.75, -0.6], [-0.6, 0.45, 0.65]) };
     _t.throw = { p: new THREE.Vector3(-0.115, -0.085, -0.43), q: handQuat([0.1, 0.35, -0.93], [-0.5, 0.8, 0.3]) };
@@ -1060,7 +1074,7 @@ export const Viewmodel = {
     S.root = new THREE.Group(); S.root.name = 'vm-root'; S.root.visible = false;
     S.rig = new THREE.Group(); S.rig.name = 'vm-rig'; S.rig.rotation.order = 'YXZ';
     S.light = new THREE.PointLight(0xffffff, 0, 2.0, 2);
-    S.trail = makeTrail(); if (R.scene) S.cases = makeCases({ scene: R.scene, env: () => R.env });
+    S.trail = makeTrail(); if (R.scene) S.cases = makeCases({ scene: R.scene, env: () => R.env, real: realRoom });
     S.rig.add(S.light); S.root.add(S.rig); S.root.add(S.trail); initHands({ assemble: (m, look) => { const g = assemble(m, look); setSide(g); return g; }, look: lookFor, draw: drawOnce, free: (g) => freeModel(g.model) }, S.root); R.viewScene.add(S.root);
     packAniso(aniso); packSide(R.quality === 0 || (navigator.deviceMemory && navigator.deviceMemory <= 2) ? 512 : 1024); packsReady(() => { S.arrived = true; });
     if (R.renderer.domElement && R.renderer.domElement.addEventListener) R.renderer.domElement.addEventListener('webglcontextrestored', () => { forgetRoom(); repaintPacks(); });
@@ -1088,7 +1102,7 @@ export const Viewmodel = {
     const rlT = stepReload(dt, now, gun, self), gdT = stepGadget(dt), away = stepHands(dt, self.prime, handFeel(now), A.calm, this._dbg.built); if (armed()) A.stow = away;
     poseRig(gun, self, now, gdT);
     S.rig.updateMatrix();
-    poseParts(gun, self, rlT); poseHand(gun, dt, rlT, gdT); poseArms(gun); poseCell(gun, rlT);
+    poseParts(gun, self, rlT); poseHand(gun, dt, rlT, gdT); poseArms(gun); poseCell(gun, rlT); letFall(gun, rlT);
     const seen = W.scope ? 1 - smooth(seg(A.adsRaw, 0.85, 0.97)) * (1 - A.out) : 1;
     setFade(seen); gun.group.visible = seen > 0.02 && A.stow < 0.999;
     S.root.updateMatrixWorld(true);

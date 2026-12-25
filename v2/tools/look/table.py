@@ -6,7 +6,8 @@
 # Table top: weathered_planks (polyhaven.com/a/weathered_planks), light: kloofendal_48d_partly_cloudy_puresky (polyhaven.com), both CC0.
 import bpy, sys, math
 a=sys.argv[1:]; out,W,H,SP=a[0],int(a[1]),int(a[2]),int(a[3])
-R='/tmp/claude-0/s/452565519893/scratchpad/real/world/dl/'
+import os
+R=os.environ.get('PT_LOOK_DL','.tmp/look-dl')+'/'      # where the two downloads lie: tex/ and hdri/
 bpy.ops.wm.read_factory_settings(use_empty=True); sc=bpy.context.scene
 sc.render.engine='CYCLES'; sc.cycles.device='CPU'; sc.render.threads_mode='FIXED'; sc.render.threads=2
 sc.cycles.samples=SP; sc.cycles.use_denoising=True; sc.cycles.max_bounces=5; sc.render.film_transparent=True

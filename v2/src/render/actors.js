@@ -820,7 +820,7 @@ function makeCan() {
   mat.userData.u = { uAccent: { value: new THREE.Color() }, uGlow: { value: new THREE.Color() }, uRim: { value: new THREE.Vector4() }, uCan: { value: new THREE.Vector4(0, 2, 0, 0) } };
   mat.onBeforeCompile = canCompile;
   if (S.env) mat.envMap = S.env;
-  const mesh = new THREE.Mesh(S.canGeo, mat);
+  const mesh = onTop(new THREE.Mesh(S.canGeo, mat));
   mesh.visible = false;
   S.R.world.add(mesh);
   S.cans++;
@@ -960,6 +960,11 @@ function makeBatch(max, order, uniforms) {
   mesh.frustumCulled = false; mesh.renderOrder = order; mesh.visible = false;
   return { arr, geo, buf, mesh, n: 0, max };
 }
+/** What real things never hide (SPEC, the real room): the marker over a real person, who is a real thing himself, and the upgrades on offer. It is drawn into
+ *  the nearest sliver of the depth range: in front of everything, and still in the right order among itself. */
+function onTop(mesh) { mesh.onBeforeRender = (r) => { if (S.ar) r.getContext().depthRange(0, 0.01); }; mesh.onAfterRender = (r) => r.getContext().depthRange(0, 1); return mesh; }
+/** f draws its quads into the batch that nothing hides. */
+function unhidden(f, a, b, c, d, e, g) { const keep = S.over; if (S.ar) S.over = S.free; f(a, b, c, d, e, g); S.over = keep; }
 function put(b, x, y, z, w, h, mode, r, g, bl, al, u0, v0, uw, vh, m0, m1, m2, m3, e0, e1) {
   if (b.n >= b.max) return;
   const A = b.arr, o = b.n++ * STRIDE;
@@ -1573,7 +1578,7 @@ function dropActor(i) {
   S.byId.delete(a.id); S.list.splice(i, 1);
 }
 function syncPlayer(p) {
-  if (p.isMe || p.id === S.G.meId) return;
+  if (p.isMe || p.id === S.G.meId || p.outside) return;      // outside: a bot who waits until there is room for him (Bots.seat)
   const a = S.byId.get(p.id) || addActor(p);
   a.p = p; a.seen = S.tick;
 }
@@ -1608,7 +1613,7 @@ function stepActor(a, dt, now) {
   if (hpNow < a.hp - 0.01) { a.was = Math.max(a.was, a.hp); if (S.time - a.wasAt > WAS_S) a.wasAt = S.time; }      // what the hit took stays white for a moment
   a.hp = hpNow < a.hp ? hpNow : damp(a.hp, hpNow, 14, dt);
   if (a.was > 0 && now - a.wasAt > WAS_S) { a.was -= 1.6 * dt; if (a.was <= a.hp) a.was = 0; }
-  if (kind === K_PERK) { stepPerk(a, p, px, pz, dt, now); return; }
+  if (kind === K_PERK) { unhidden(stepPerk, a, p, px, pz, dt, now); return; }
 
   // life cycle (events drive it; the player view is the fallback)
   const alive = p.alive !== false;
@@ -1624,10 +1629,12 @@ function stepActor(a, dt, now) {
 
   // plates and markers (friends and bosses always; foes while targeted or freshly hurt by me)
   const tgt = G.self && G.self.target && G.self.target.id === p.id;
-  const showPlate = a.state === ALIVE && (!a.foe || tgt || !!boss || now - Math.max(a.hurtByMe, 0) < 2 && a.hurtByMe > 0);
+  let showPlate = a.state === ALIVE && (!a.foe || tgt || !!boss || now - Math.max(a.hurtByMe, 0) < 2 && a.hurtByMe > 0);
+  // behind a real sofa or wall: the picture cuts the figure itself, and a plate over it would say who is there
+  if (S.ar && kind !== K_MARK && showPlate && S.ctx.mods.Room && S.ctx.mods.Room.ready && S.ctx.mods.Room.share(p, sc) < SEEN) showPlate = false;
   a.plate = damp(a.plate, showPlate ? 1 : 0, showPlate ? 16 : 7, dt);
 
-  if (kind === K_MARK) { a.x = px; a.z = pz; a.fresh = false; drawMarker(a, p, now); return; }
+  if (kind === K_MARK) { a.x = px; a.z = pz; a.fresh = false; unhidden(drawMarker, a, p, now); return; }
   const rig = a.rig, mesh = rig.mesh;
   if (a.state === GONE) { mesh.visible = false; a.x = px; a.z = pz; a.fresh = false; return; }
 
@@ -1835,6 +1842,7 @@ function downSparks(a, td) {
   }
   if (td < 0.5 && Math.random() < 0.3) glow(a.pt[6], a.pt[7] + 0.1, a.pt[8], 0.5 * a.size, 0.5 * a.size, c.pale, 0.5 * Math.random(), 0.3, 4, 0.25, 0.5);
 }
+const SEEN = 0.2;                                             // share of a figure real things must leave in sight for its plate to be shown
 const BOSS_ANY = { size: 1.8, tint: HOSTILE.int }, PERK_ANY = { id: '', name: '', text: '', tint: 0xe9eee4 };
 const PERK_Y = 1.1, PERK_GAP = Math.tan(24 * DEG);          // canister centre (m); upgrade targets stand 24 degrees apart (SPEC 13.4)
 /** Upgrade target (SPEC 13.4): a hex canister that turns and bobs, with its card above it. Never a drone, never a body. */
@@ -1922,7 +1930,7 @@ function drawPlateFor(a, p, x, y, z, ar) {
   if (!s) return;
   const G = S.G, me = G.self, gd = me ? Math.hypot(x - me.x, z - me.z) : a.dist, d = a.dist, c = a.col;
   const sc = ar ? markScale(d, !a.foe) : clamp(1.12 - d / 70, 0.66, 1.12) * (d < 4 ? Math.min(1.3, 4 / Math.max(2, d)) : 1);
-  const lk = ar && Lock.on(p.id) ? Lock.k : 0;                 // the camera has them: the plate is sure of its place (SPEC 13.10)
+  const lk = ar && Lock.on(p.id) ? Lock.of(p.id).k : 0;                 // the camera has them: the plate is sure of its place (SPEC 13.10)
   const w = 138 * sc, h = 34.5 * sc, top = a.foe && !ar ? 2 : 4, al = a.plate * (ar ? lerp(clamp(1.15 - num(p.acc, 5) / 60, 0.55, 1), 1, lk) * (located(p) ? 1 : lk) : 1);
   const poor = ar ? clamp((num(p.acc, 6) - 6) / 24, 0, 1) * (1 - lk) : 0, wob = poor * (0.5 + 0.5 * Math.sin(S.time * 4 + a.seed * 6));
   const cw = (ar ? 24 + 14 * poor + 8 * wob : 13) * sc + 8 * poor, chh = (ar ? 14 + 4 * poor : 8) * sc + 8 * poor, bob = ar ? Math.sin(S.time * 3.2 + a.seed * 6) * 2.5 * sc : 0;
@@ -1940,7 +1948,7 @@ function drawMarker(a, p, now) {
   const here = located(p), lk = Lock.anchor(p.id, a.x, 2.15, a.z, here, MK), gps = here ? 1 - lk : 0;
   a.mx = MK[0]; a.my = MK[1]; a.mz = MK[2];
   if (!here && lk < 0.02) return;
-  if (lk > 0) a.dist = here ? lerp(a.dist, Lock.dist, lk) : Lock.dist;
+  if (lk > 0) { const d = Lock.of(p.id).dist; a.dist = here ? lerp(a.dist, d, lk) : d; }
   const acc = clamp(num(p.acc, 6), 1, 60), poor = clamp((acc - 6) / 24, 0, 1), c = a.col, pulse = 0.5 + 0.5 * Math.sin(now * (2.2 + 2.5 * poor) + a.seed * 6);
   const al = a.plate * (1 - 0.35 * poor), tgt = S.G.self && S.G.self.target && S.G.self.target.id === p.id;
   if (tgt) S.late = a; else drawPlateFor(a, p, a.mx, a.my, a.mz, true);
@@ -1958,7 +1966,7 @@ function drawLight(a, p, now) {
   if (p.alive === false) { if (!L.out) wentOut(L, now - (now - num(p.diedAt, -9) < 0.5 ? 0 : 9)); } else if (L.out) cameBack(L, now);      // the events say it first; a player who joined late has only the players' list
   lightNow(L, now, calmer(), LIT);
   if (!(LIT.hit > 0 || LIT.veil > 0) || !Lock.on(p.id)) return;
-  const B = Lock.body;
+  const B = Lock.of(p.id).body;                               // the lock's, or that of a mark beside the dot: one draw call for all
   put(S.over, B.x, B.y, B.z, B.w * 1.5 + 24, B.h * 1.2 + 24, 7, 1, 1, 1, B.k, B.w, B.h, LIT.hit, LIT.grow, LIT.veil, LIT.sweep, clamp(B.h * 0.06, 7, 18), 0, 0, 0);
 }
 
@@ -2031,8 +2039,8 @@ export const Actors = {
     S.uRes = { value: new THREE.Vector2(844, 390) };
     S.atlas = makeAtlas();
     const uni = { uRes: S.uRes, uAtlas: { value: S.atlas.tex }, uSolid: S.uSolid, uAtlasPx: { value: new THREE.Vector2(AT_W, AT_H) } };
-    S.ground = makeBatch(48, -6, uni); S.over = makeBatch(288, 30, uni);
-    R.world.add(S.ground.mesh, S.over.mesh);
+    S.ground = makeBatch(48, -6, uni); S.over = makeBatch(288, 30, uni); S.free = makeBatch(64, 31, uni); onTop(S.free.mesh);
+    R.world.add(S.ground.mesh, S.over.mesh, S.free.mesh);
     for (let i = 0; i < 96; i++) S.sparks.push({ x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, life: 0, max: 1, size: 0.04, c: null, grav: 9.8 });
     for (let i = 0; i < 40; i++) S.smoke.push({ x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, life: 0, max: 1, size: 0.1 });
     const bus = ctx.bus;
@@ -2069,7 +2077,7 @@ export const Actors = {
     }
     readLight(dt);
     if (Trooper.ready()) figureLight(R);
-    S.ground.n = 0; S.over.n = 0;
+    S.ground.n = 0; S.over.n = 0; S.free.n = 0;
     if (G.phase === 'countdown' || G.phase === 'play' || G.phase === 'end') G.players.forEach(syncPlayer);
     for (let i = S.list.length - 1; i >= 0; i--) {
       const a = S.list[i];
@@ -2079,10 +2087,10 @@ export const Actors = {
     }
     S.late = null;
     for (let i = 0; i < S.list.length; i++) stepActor(S.list[i], dt, now);
-    if (S.late) { const a = S.late, mk = a.kind === K_MARK; drawPlateFor(a, a.p, mk ? a.mx : a.pt[6], mk ? a.my : 2.0, mk ? a.mz : a.pt[8], mk); }
+    if (S.late) { const a = S.late, mk = a.kind === K_MARK; if (mk) unhidden(drawPlateFor, a, a.p, a.mx, a.my, a.mz, true); else drawPlateFor(a, a.p, a.pt[6], 2.0, a.pt[8], false); }
     stepSmoke(dt);
     stepSparks(dt);
-    flushBatch(S.ground); flushBatch(S.over);
+    flushBatch(S.ground); flushBatch(S.over); flushBatch(S.free);
   },
 
   /** World (arena-space) muzzle position of a drawn drone / operator, for tracers. Returns false when unknown. */
@@ -2097,7 +2105,7 @@ export const Actors = {
   debug() { return S; },
   /** Counters for tests and demos. */
   stats() {
-    return { trooper: Trooper.info(), actors: S.list.length, rigs: S.rigs, cans: S.cans, ground: S.ground ? S.ground.n : 0, overlay: S.over ? S.over.n : 0,
+    return { trooper: Trooper.info(), actors: S.list.length, rigs: S.rigs, cans: S.cans, ground: S.ground ? S.ground.n : 0, overlay: S.over ? S.over.n + S.free.n : 0,
       tris: S.geo.map((g) => (g ? g.userData.tris : 0)), buildMs: Math.round(S.buildMs), reach: S.list.reduce((m, a) => Math.max(m, a.reach), 0),
       legReach: S.list.reduce((m, a) => Math.max(m, a.legReach), 0) };
   },

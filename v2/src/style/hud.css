@@ -55,7 +55,7 @@
 
 /* the scope: two canvases (src/hud/scopes.js) in a dark frame; its read-outs stand inside the glass, up and right of the middle, where no ring of a tablet reaches */
 .h-scope { opacity: 0; visibility: hidden; transform-origin: 50% 50%; --r: calc(var(--vh) * 46); }
-#hud.scoped .h-scope { visibility: visible; }
+#hud.scoped .h-scope { visibility: inherit; }      /* inherit, as the marks do: where the screen steps aside for a menu, a sheet or a card, so does the scope */
 .h-frame { position: absolute; inset: 0; border: 0 solid #050706; }
 .h-glass { position: absolute; left: 50%; top: 50%; width: 0; height: 0; }
 .h-glass canvas, .h-cross canvas { position: absolute; display: block; }
@@ -171,7 +171,11 @@
 .h-prompt[data-k="energy"] { color: var(--hot); }
 .h-prompt[data-k="late"] { top: calc(50% + 30px); height: calc(30 * var(--f)); padding: 0 calc(11 * var(--f)); background: rgba(8, 10, 12, .74); border-radius: var(--cut); font: 700 calc(19 * var(--f)) / 1 var(--ui); }      /* I shot at somebody who is out: as large as the line that said it */
 .h-prompt kbd, .h-keys kbd, .h-key { font: 620 calc(10 * var(--f)) / 1 var(--ui); letter-spacing: 0; color: #fff; padding: calc(3 * var(--f)) calc(5 * var(--f)); border-radius: 3px; background: rgba(0, 0, 0, .25); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .5); }
-.h-prompt kbd { display: none; }
+.h-prompt kbd, .h-prompt .rc-ring { display: none; }
+.h-prompt[data-k="floor"] { top: calc(50% + 32px); font-size: calc(15 * var(--f)); }      /* advice: only when nothing else is to be said and nobody is in the sights, so it has the place of the target's name, above the buttons on both sides */
+.h-prompt[data-k="floor"] .rc-ring { display: block; width: calc(20 * var(--f)); height: calc(20 * var(--f)); }
+#hud:not(.simple) .h-prompt[data-k="floor"] { font-size: calc(13 * var(--f)); }      /* Pro: between Shield and Rocket */
+#hud:not(.simple) .h-prompt[data-k="floor"] .rc-ring { width: calc(16 * var(--f)); height: calc(16 * var(--f)); }
 #hud.locked .h-prompt kbd:not(:empty) { display: block; }
 
 .h-say { top: calc(var(--pt) + 72 * var(--f) + var(--drop, 0px)); max-width: calc(224 * var(--f)); height: calc(20 * var(--f)); padding: 0 calc(12 * var(--f)); background: var(--pill); border-radius: var(--cut); box-shadow: var(--pill-ln); font: 600 calc(12 * var(--f)) / calc(20 * var(--f)) var(--ui); letter-spacing: .008em; overflow: hidden; text-overflow: ellipsis; opacity: 0; }
@@ -443,7 +447,7 @@ body:has(#hud.watch) #cam.lifted { filter: brightness(var(--lift)) grayscale(1) 
 
 /* ---------------- respawn, countdown, scoreboard ---------------- */
 /* tagged out: no card, the whole middle of the screen. YOU ARE OUT, who it was and with what, the seconds as large as they fit */
-.h-respawn { top: 0; bottom: 0; margin-top: auto; margin-bottom: auto; height: max-content; z-index: 6; width: calc(268 * var(--f)); display: none; flex-direction: column; align-items: center; gap: calc(7 * var(--f)); text-align: center; }
+.h-respawn { top: 0; bottom: 0; margin-top: auto; margin-bottom: auto; height: max-content; z-index: 6; --bw: calc(268 * var(--f)); max-width: var(--bw); display: none; flex-direction: column; align-items: center; gap: calc(7 * var(--f)); text-align: center; }
 #hud.dead .h-respawn { display: flex; }
 #hud.slim .h-respawn { bottom: calc(10 * var(--f)); gap: calc(5 * var(--f)); }      /* the pro screen of a small phone: clear of the read-out at the bottom */
 .h-out { font: 800 calc(40 * var(--f)) / .92 var(--ui); letter-spacing: 0; white-space: nowrap; text-shadow: 0 2px 6px rgba(0, 0, 0, .8); }
@@ -459,7 +463,7 @@ body:has(#hud.watch) #cam.lifted { filter: brightness(var(--lift)) grayscale(1) 
 .h-respawn.is-plain .h-how .h-gl { display: none; }
 .h-in { display: flex; align-items: center; gap: calc(10 * var(--f)); font: 700 calc(19 * var(--f)) / 1 var(--ui); }
 .h-in b { font: 800 calc(70 * var(--f)) / .84 var(--ui); min-width: 1ch; text-align: left; }
-.h-respawn .h-bar { width: min(100%, calc(36 * var(--vw))); height: calc(5 * var(--f)); background: rgba(255, 255, 255, .28); }
+.h-respawn .h-bar { width: min(var(--bw), calc(34 * var(--vw))); height: calc(5 * var(--f)); background: rgba(255, 255, 255, .28); }
 .h-respawn .h-bar i { display: block; height: 100%; background: #fff; transform-origin: 0 50%; }
 .h-too { font: 600 calc(14 * var(--f)) / 1.1 var(--ui); }
 .h-too:empty { display: none; }
@@ -675,13 +679,13 @@ body:has(#hud.watch) #cam.lifted { filter: brightness(var(--lift)) grayscale(1) 
 #hud.one .h-m-team .h-tbar { display: none; }
 #hud.one .h-m-team .h-ins { display: flex; }
 
-#hud.slim:not(.simple) .h-respawn:not(.is-dock) { width: calc(190 * var(--f)); }      /* pro on a narrow stage: between the gear columns */
+#hud.slim:not(.simple) .h-respawn:not(.is-dock) { --bw: calc(190 * var(--f)); }      /* pro on a narrow stage: between the gear columns */
 #hud.slim:not(.simple) .h-respawn:not(.is-dock) .h-out { font-size: calc(26 * var(--f)); }
 /* tagged out in a one-life round: the words name the round, then make room to watch the rest of it */
 .h-respawn.is-one .h-out { font-size: calc(38 * var(--f)); }
 .h-respawn.is-one .h-in b { order: -1; font-size: calc(34 * var(--f)); min-width: 0; }
 .h-respawn.is-one .h-bar { display: none; }
-.h-respawn.is-dock { bottom: auto; margin-top: 0; margin-bottom: 0; top: calc(var(--pt) + 97 * var(--f) + var(--drop, 0px)); width: max-content; flex-direction: row; align-items: baseline; gap: calc(10 * var(--f)); padding: calc(6 * var(--f)) calc(14 * var(--f)); border-radius: var(--cut); background: var(--pill); }
+.h-respawn.is-dock { bottom: auto; margin-top: 0; margin-bottom: 0; top: calc(var(--pt) + 97 * var(--f) + var(--drop, 0px)); max-width: none; flex-direction: row; align-items: baseline; gap: calc(10 * var(--f)); padding: calc(6 * var(--f)) calc(14 * var(--f)); border-radius: var(--cut); background: var(--pill); }
 #hud.simple .h-respawn.is-dock { top: calc(var(--pt) + 54 * var(--f) + var(--drop, 0px)); }
 .h-respawn.is-dock .h-who, .h-respawn.is-dock .h-how, .h-respawn.is-dock .h-too { display: none; }
 .h-respawn.is-dock .h-out { font-size: calc(14 * var(--f)); }

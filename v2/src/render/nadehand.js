@@ -53,7 +53,7 @@ const IDS = ['nade', 'flash'];
 const FLING = [0.75, 1.15, 0.55, 900];
 /** How large, against life, props.js draws a grenade in the moment it leaves a hand (`big` in drawThrown). */
 const THERE = 1;
-const N = { kit: null, group: null, at: 0, P: newHands(), made: {}, job: null, broken: {}, cur: null, g: '', t: 0, go: -1, sink: 1, from: false, calm: false, sway: [0, 0, 0] };
+const N = { kit: null, group: null, at: 0, P: newHands(), made: {}, job: null, broken: {}, cur: null, g: '', off: null, t: 0, go: -1, sink: 1, from: false, calm: false, sway: [0, 0, 0] };
 const T = {};
 /** Kit: { assemble, look, draw } of viewmodel.js. The hands stand in `root` beside the blaster. */
 export function initHands(kit, root) {
@@ -168,7 +168,7 @@ export function stepHands(dt, p, feel, calm, builtOnly) {
   q.handL.matrix.copy(L).premultiply(T.inv);
   if (P.ring) q.ring.matrix.multiplyMatrices(q.handL.matrix, g.unhook); else q.ring.matrix.identity();
   if (P.lever >= 0) fly(q.lever.matrix, THROW.lever, FLING, P.lever, calm); else q.lever.matrix.identity();
-  q.lever.visible = P.lever < 0.5;
+  q.lever.visible = P.lever < 0.5 && N.off !== N.at;
   q.body.visible = P.body < 0;                             // from then on it is the one in the world (Client, props.js)
   g.look.open.value = P.openL; if (g.look.pull) g.look.pull.value = P.openR;
   if (q.handRopen) { q.handRopen.visible = P.openR > 0.5; q.handR.visible = !q.handRopen.visible; }
@@ -188,6 +188,16 @@ export function handPoint(R, left, out, turn) {
   if (left) v.x = -v.x;
   v.set(v.x * a[0] / b[0] * k, v.y * a[5] / b[5] * k, v.z * k).applyMatrix4(R.camera.matrixWorld);
   out[0] = v.x; out[1] = v.y; out[2] = v.z; N.from = true; return true;
+}
+/** In a real room the lever does not end in the air: LEFT seconds after it came off it is handed to the world (cases.js), once a throw. Where it is then, in the
+ *  world, and how fast, into out and v; true in that one frame. */
+const LEFT = 0.16;
+export function leverPoint(R, left, out, v) {
+  const P = N.P; if (!N.group || !N.group.visible || !N.cur || P.lever < LEFT || P.lever > LEFT + 0.2 || N.off === N.at) return false; N.off = N.at;
+  armAt(THROW.lever, N.calm, T.m); const p = T.a.setFromMatrixPosition(T.m), s = P.lever, a = R.viewCam.projectionMatrix.elements, b = R.camera.projectionMatrix.elements, m = left ? -1 : 1;
+  p.set((p.x + FLING[0] * s) * m * a[0] / b[0], (p.y + FLING[1] * s - 4.9 * s * s) * a[5] / b[5], p.z + FLING[2] * s); if (p.z > -0.12) p.z = -0.12; p.applyMatrix4(R.camera.matrixWorld);
+  T.b.set(FLING[0] * m, FLING[1], FLING[2]).transformDirection(R.camera.matrixWorld).multiplyScalar(Math.hypot(FLING[0], FLING[1], FLING[2]));
+  out.copy(p); v[0] = T.b.x; v[1] = T.b.y - 9.81 * s; v[2] = T.b.z; N.cur.parts.lever.visible = false; return true;
 }
 /** For tests and tools: what the hands are at. */
 export function handProbe() {

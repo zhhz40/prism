@@ -13,8 +13,9 @@ import { G, resetSelf, resetMatch, isFoe, setPhase, gunOf, unplaced } from '../c
 import { commit, DEFAULT_CFG } from '../core/store.js';
 import { BY_HAND, M_PIN, M_ARM, M_LEVER, M_AWAY, M_OVER, beginPrime, stepPrime, endPrime, stageOf } from '../core/throwing.js';
 import { Playback } from './playback.js';
-import { looksTo, matchOf, holds, passed, MISFIT, FLOOR } from './sights.js';
+import { looksTo, matchOf, together, holds, passed, MISFIT, FLOOR } from './sights.js';
 import { Who } from './stands.js';
+import { makePhysics, throwAt, PLAN_N, NADE_R } from '../render/physics.js';
 import { ITEMS, MAX_ARMED, MAX_COUNT, CHANCE_COST, owns, markOf, stock, takeBoosts, applyMatch, payChance, tally, matchXp as econXp } from '../core/economy.js';
 
 const { DEG, clamp, lerp } = U;
@@ -167,15 +168,16 @@ const FIT = [0, 0];
 /** The camera shows a person and how far away they are: who is it? */
 function whoIsIt(q) {
   const limit = q.limit || MISFIT, size = q.size > 0 ? q.size : q.near, part = q.size > 0 ? q.part || 0 : 0, me = q.me, heading = q.heading == null ? null : q.heading, only = q.foes.length === 1;
-  let best = null, top = -Infinity, foe = -Infinity, mate = -Infinity;
+  let best = null, top = -Infinity, foe = -Infinity, mate = -Infinity; const all = !!me && heading !== null && !!q.beside && q.beside.length > 0;
+  if (all) together(me, heading, size, part, q.beside, [q.foes, q.mates, q.gone], q.floor);      // more than one person in the picture: the names have to fit all of them
   for (const o of q.foes) {
     if (me && located(o)) { const d = U.dist2(me.x, me.z, o.x, o.z), slack = (me.acc || 20) + (o.acc || 20); if (!only && (d > q.range + slack || !couldBe(q, d, slack))) continue; }
     matchOf(me, heading, o, size, part, FIT, q.floor);
     if (!only && FIT[1] > limit) continue;
-    const held = o.held || 0; if (FIT[0] + held > top) { top = FIT[0] + held; best = o; }
+    if (all) FIT[0] = o.all; const held = o.held || 0; if (FIT[0] + held > top) { top = FIT[0] + held; best = o; }
     foe = Math.max(foe, FIT[0] + Math.max(0, held));                  // "I have swung to somebody else" chooses between opponents. It speaks for no team-mate: where I took them for one, the real one would get no shot
   }
-  if (q.mates) for (const o of q.mates) { matchOf(me, heading, o, size, part, FIT, q.floor); if (FIT[1] <= limit) mate = Math.max(mate, FIT[0]); }
+  if (q.mates) for (const o of q.mates) { matchOf(me, heading, o, size, part, FIT, q.floor); if (FIT[1] <= limit) mate = Math.max(mate, all ? o.all : FIT[0]); }
   return mate > foe + MATE ? null : best;
 }
 
@@ -204,7 +206,8 @@ function elsewhere(foe, q) {
  *        part: 0 = the picture shows all of them .. 1 = head and shoulders .. 2.2 = a head (sights.js partOf),
  *        mates: [{id, x, z, acc}] who else could be standing there (team-mates, and opponents who are out); a foe's `held`: how much more likely (logarithm) it
  *        is them, or less, because of who got the tags of the last seconds (sights.js holds); floor: metres, no phone is believed to be more exact
- *        than that when the camera asks who it sees; limit: how badly somebody may fit and still be them (MISFIT) }.
+ *        than that when the camera asks who it sees; limit: how badly somebody may fit and still be them (MISFIT);
+ *        beside: who else the same look shows [{yaw, m, part, away}], gone: [{x, z, acc}] who is out and may be one of those (sights.js together) }.
  *  Returns one of q.foes or null. A foe with acc null (or >= 500) has no known position.
  *  When the camera shows somebody and how large they are, the best match gets the tag (sights.js matchOf): in a room GPS says nothing about who is
  *  where, and refusing whoever is not "that way" lost every third shot among three friends. Nobody fits at all: no player, a passer-by. */
@@ -262,7 +265,8 @@ export const matchXp = (result, row, outcome) => econXp(result, row, outcome);
 let ctx = null, hooked = false;
 /** The geometry in use: core/arena.js, or ctx.Arena when the caller hands one in (tests stand blockers on the open range). */
 let Arena = RealArena;
-const L = { rng: Math.random, list: [], said: {}, slots: null, mk: null, sendAt: 0, mark: 0, snapT: 0, shotN: 0 };
+const FOOT = [0, 0];                                    // where a turret can stand
+const L = { rng: Math.random, toss: null, list: [], said: {}, slots: null, mk: null, sendAt: 0, mark: 0, snapT: 0, shotN: 0, hid: '', hidAt: 0 };
 const D = [0, 0, -1];                                   // scratch ray direction
 const TARGET = { id: null, dist: 0, zone: 'body' };     // reused for G.self.target
 const STRUCK = new Map();                               // turret id -> {dmg, kill}: my hits in the host batch being read
@@ -288,7 +292,7 @@ function resetRound() {
     victim: null, victimAt: -9, victimW: '', vainId: 0, vainAt: -9, vainN: 0, boomAt: -9, boomX: 0, boomZ: 0, confirmTo: null, confirmAt: -9, confirmKill: false,
     headshot: false, spoke: false, settled: false, matchN: null, healAt: -9,
     rIn: false, rMost: 0, rMates: 0, rFoes: 0, rOut: false, rLast: false, rDuel: false, rHurt: false, rFaced: false,
-    lowSaid: false, flankAt: -99, flankLine: null, waveN: 0, bossKind: null, bossAt: -9, halfFor: null,
+    lowSaid: false, flankAt: -99, flankLine: null, waveN: 0, bossKind: null, bossAt: -9, halfFor: null, hid: '', hidAt: 0,
     heads: 0, best: 0, bosses: 0,                                  // what the events said of this match so far (endLocal)
   });
   L.list.length = 0;
@@ -428,11 +432,30 @@ function stepThrow(now, s, inp) {
 /** My grenade is in the air from the moment it leaves the hand (SPEC 14.14): it starts where the hand is drawn, flies to
  *  where I aimed, and the host's word for it, however late, starts no second one. The blast is the host's. */
 function fly(g, s, now) {
-  const vm = ctx && ctx.mods && ctx.mods.Viewmodel, from = [s.x, EYE - 0.2, s.z], turn = [0, 0, 0, 1], seen = !!(vm && vm.thrownFrom && vm.thrownFrom(from, turn));
+  const h = L.toss || letGo(s);
   L.flew.push(now);
-  bus.emit('gadget', { by: G.meId, g, from, to: L.sentTo.slice(), dur: GADGETS[g].flight, d: null, speed: null, maxT: null, turn: seen ? turn : null, mine: true });
+  const e = { by: G.meId, g, from: h.from, to: L.sentTo.slice(), dur: GADGETS[g].flight, d: null, speed: null, maxT: null, turn: h.turn, mine: true };
+  if (L.toss) { e.plan = PLAN; e.knocks = h.knocks; }                // the whole way, as it was flown (whoever draws it copies it), and when it knocks
+  L.toss = null; bus.emit('gadget', e);
   outLine(g);
 }
+/** Where the hand lets go of it, as it is drawn. */
+function letGo(s) {
+  const vm = ctx && ctx.mods && ctx.mods.Viewmodel, from = [s.x, EYE - 0.2, s.z], turn = [0, 0, 0, 1];
+  return { from, turn: vm && vm.thrownFrom && vm.thrownFrom(from, turn) ? turn : null };
+}
+/** In a real room this phone alone knows what a throw meets on its way: it flies it here, once, and tells the host the place where it came to rest (SPEC, real
+ *  things in the rules). spot: what I aim at -> where it lies, and how high. */
+const PLAN = new Float32Array(PLAN_N * 3), REST = [0, 0, 0], AIR = makePhysics([], null, () => theRoom());
+function flyReal(g, s, spot) {
+  const h = L.toss = letGo(s), f = h.from; throwAt(PLAN, AIR, f[0], f[1], f[2], spot.x, spot.y, spot.z, g.flight, g.fuse, NADE_R, REST, spot.flat, h.knocks = []);
+  // one that rolls on past the reach of the throw or the edge of the field stops there, as the host has it
+  const most = Arena.AR_RADIUS - 1; for (let i = 0; i < PLAN.length; i += 3) { const k = Math.min(1, g.range / Math.max(1, Math.hypot(PLAN[i] - s.x, PLAN[i + 2] - s.z))); PLAN[i] = s.x + (PLAN[i] - s.x) * k; PLAN[i + 2] = s.z + (PLAN[i + 2] - s.z) * k; const e = Math.min(1, most / Math.max(1, Math.hypot(PLAN[i], PLAN[i + 2]))); PLAN[i] *= e; PLAN[i + 2] *= e; }
+  const end = PLAN.length - 3; spot.x = PLAN[end]; spot.y = Math.min(REST[1], 2.2); spot.z = PLAN[end + 2];
+}
+/** A friend in the sights: the rules know them by GPS, and the host measures the blast to that place. My room would stop the grenade at the wall behind them, metres from it (SPEC 18.4): it goes to
+ *  their place as it does without real cover, in the picture too. */
+const aimsAtPerson = (s) => { const v = s.target && G.players.get(s.target.id); return !!v && !(v.bot > 0) && !v.perk; };
 /** SPEC 13.17: my own grenade or flash is called as it leaves my hand. */
 function outLine(g) { if (g === 'nade') say('nade_out'); else if (g === 'flash') say('flash_out'); }
 
@@ -583,7 +606,7 @@ function startReload(now) {
 
 /** Players my rays can hit: living foes where I see them. Real people in AR are located by GPS, never ray-tested.
  *  Drones of every kind are: a boss with its own size (v._size), an upgrade target as the normal body it is. */
-const rayTarget = (v, ar) => v.foe && v.alive && !v.isMe && (!ar || v.bot > 0);
+const rayTarget = (v, ar) => v.foe && v.alive && !v.isMe && !v.outside && (!ar || v.bot > 0);
 const sizeOf = (v) => v._size || 1;
 
 function foeTurret(t) {
@@ -637,20 +660,31 @@ const dirOf = (sight) => (sight && Number.isFinite(sight.yaw) ? sight.yaw : num(
 /** The crosshair has left the person of the last look altogether (passed), and the next look has not come: a shot goes where the phone points by now, not at them, and their number says nothing. */
 const swungOff = (sight) => sight === G.pose.box && passed(sight, View.w);
 const aimOf = (sight) => (swungOff(sight) ? num(G.pose.yaw) : dirOf(sight)), idOf = (sight) => (sight.id > 0 && !swungOff(sight) ? sight.id : 0);
+/** Who else does the look show that shows this person? The two nearest to them. */
+const NEXT = [];
+function besideOf(box) {
+  const at = num(box.at) || G.now, off = (o) => Math.abs(U.angDiff(o.yaw, num(box.yaw))); NEXT.length = 0;
+  if (G.pose.others) for (const o of G.pose.others) if (o.id !== box.id && o.miss === 0 && Math.abs(at - o.at) < 0.4 && o.away > 0) NEXT.push(o);
+  if (NEXT.length > 2) { NEXT.sort((a, b) => off(a) - off(b)); NEXT.length = 2; }
+  return NEXT;
+}
 /** Which opponent is it, when the camera says `seen` and shows `box` {m, part, away, id} in this direction? Remembers when, where and as which number they were hit. */
 function whoIs(w, seen, yaw, box) {
-  const s = G.self, pose = G.pose, foes = [], mates = [], blind = seen === null && pose.blind === true, there = box ? aimOf(box) : yaw, no = box ? idOf(box) : 0;
+  const s = G.self, pose = G.pose, foes = [], mates = [], gone = [], blind = seen === null && pose.blind === true, there = box ? aimOf(box) : yaw, no = box ? idOf(box) : 0;
   for (let i = 0; i < L.list.length; i++) {
     const v = L.list[i];
     if (blind && !v.dark) continue;                                 // my picture is black and theirs is not: that is a hand over my lens, and walls stay walls
-    if (box && !v.alive) continue;                                  // it is not them: isOut
+    if (box && !v.alive) {                                          // it is not them: isOut. But they still stand there, maybe beside whoever it is
+      if (!v.bot && !v.away && !v.isMe) gone.push({ x: v.rx, z: v.rz, acc: v.acc, yaw: v.ryaw });
+      continue;
+    }
     if (!v.bot && !v.away && !v.isMe) (v.foe && v.alive ? foes : mates).push({ id: v.id, x: v.rx, z: v.rz, acc: v.acc, yaw: v.ryaw, hp: v.hp, view: v, held: box ? holds(no > 0 && no === v._tagId, G.now - v._tagAt, Math.abs(U.angDiff(there, v._tagYaw)) * DEG * (num(box.away) || 2)) : 0 });
   }
   const fix = !pose.anchor && pose.fix ? pose.fix : null;
   const hit = resolveVictim({
     me: fix ? { x: s.x, z: s.z, acc: num(fix.acc) || num(pose.acc) || 20 } : null,
     heading: pose.heading != null && pose.ok ? num(there) : null,
-    foes, mates, range: w.range, cone: w.cone, mode: G.set.hit, seen,
+    foes, mates, gone, beside: box ? besideOf(box) : null, range: w.range, cone: w.cone, mode: G.set.hit, seen,
     size: box ? num(box.m) : 0, part: box ? num(box.part) : 0, near: box ? num(box.away) : 0, floor: FLOOR[spaceOf(G.set).id] || 0, limit: meant(box) ? MEANT_FIT : MISFIT,
   });
   if (hit && box) {
@@ -696,13 +730,13 @@ function judgeOpen(now) {
 function probe(now) {
   const s = G.self, ar = G.world === 'ar', ox = s.x, oz = s.z, sighted = s.alive && now >= s.blindUntil;
   setDir(s.yaw, s.pitch);
-  const wall = Arena.ray(G.world, ox, EYE, oz, D[0], D[1], D[2], 200);
+  const wall = Arena.ray(G.world, ox, EYE, oz, D[0], D[1], D[2], 200), Room = ar ? theRoom() : null, hide = Room ? Room.hideFrom(D) : Infinity, real = Room ? Room.wall(D, Math.min(200, wall.t), REAL) : Infinity;
   let on = null, onT = wall.t, onZone = 'body', near = null, nearAng = ASSIST.cone, nearT = 0;
   if (sighted) for (let i = 0; i < L.list.length; i++) {
     const v = L.list[i];
     if (!rayTarget(v, ar)) continue;
     const t = bodyT(ox, EYE, oz, D[0], D[1], D[2], v.rx, v.rz, 0, sizeOf(v));
-    if (t < onT) { on = v; onT = t; onZone = v.perk ? 'body' : zoneOut; continue; }      // an upgrade target has no head to go for
+    if (t < onT && (t < hide || v.perk)) { on = v; onT = t; onZone = v.perk ? 'body' : zoneOut; continue; }      // an upgrade target has no head to go for
     const ang = missAngle(ox, oz, v.rx, v.rz, sizeOf(v));
     if (ang < nearAng) { near = v; nearAng = ang; nearT = missT; }
   }
@@ -715,6 +749,7 @@ function probe(now) {
   }
   const close = on ? onT : near ? nearT : Infinity;
   L.slow = close <= gunOf(s).range * 1.2 && assistOn() ? (on ? ASSIST.slow : lerp(ASSIST.slow, 1, nearAng / ASSIST.cone)) : 1;
+  if (target && ar && target.bot && !target.perk && veiled(target, target === on ? dist : 0)) { target = null; L.slow = 1; }      // no name, no red dot for somebody behind a real wall. First of all: a bot nobody sees takes nothing from the friend before him
   if (ar && sighted && !gunOf(s).melee) {
     const person = realVictim(now, false), far = person ? personDist(person) : 0;
     if (person && (!target || far < dist)) { target = person; dist = far; zone = 'body'; }
@@ -722,8 +757,9 @@ function probe(now) {
   if (target) { TARGET.id = target.id; TARGET.dist = dist; TARGET.zone = zone; s.target = TARGET; } else s.target = null;
 
   const aim = s.aim;
-  let ok = true;
+  let ok = true; aim.y = 0; aim.flat = !(real < Infinity) || !!target || REAL.flat;
   if (target) { aim.x = target.rx; aim.z = target.rz; }            // a gadget thrown at a foe lands at their feet
+  else if (real < Infinity) { aim.x = ox + D[0] * real; aim.z = oz + D[2] * real; aim.y = Math.max(0, EYE + D[1] * real); }      // on the real thing under the crosshair, as high as it is there
   else if (wall.kind !== 'none') {
     aim.x = ox + D[0] * wall.t; aim.z = oz + D[2] * wall.t;
     if (wall.kind === 'box') { const c = Arena.collide(G.world, aim.x, aim.z, AIM_CLEAR); aim.x = c.x; aim.z = c.z; }   // in front of anything solid, not inside it
@@ -732,6 +768,29 @@ function probe(now) {
   aim.ok = ok && s.alive && aim.dist <= AIM_MAX;
 }
 
+/** The real room, while its things hide what stands behind them (src/room/room.js); null: nothing is known, the game is as it always was. */
+const theRoom = () => { const Room = ctx && ctx.mods && ctx.mods.Room; return Room && Room.ready ? Room : null; };
+const REAL = { t: Infinity, n: [0, 1, 0], soft: false, flat: true };
+/** May a friend stand that way? Their body is a thing like any other for the depth network. A shot that meets nobody and ends there leaves no mark and no dust: nothing is ever drawn on a real person (SPEC 18.2).
+ *  Known: the last person the camera showed, and where the phones of the others say they are, as well as they and my compass know it. With one friend only, who was in the picture a moment ago, that picture knows better. */
+const SEEN_FOR = 2, THERE = 5, BESIDE = 4, COMPASS = 12, ASTRAY = 25;         // s; s; degrees round the person of that look; degrees a compass may be off, and what GPS adds to it at most: near by it says next to nothing
+function towardsFriend(dx, dy, dz) {
+  const yaw = Math.atan2(dx, -dz) / DEG, f = G.pose.found, s = G.self;
+  if (f && G.now - f.at < SEEN_FOR && Math.abs(U.angDiff(f.yaw, yaw)) < f.hw + BESIDE && Math.abs(f.pitch - Math.atan2(dy, Math.hypot(dx, dz)) / DEG) < f.hh + BESIDE) return true;
+  let n = 0; for (let i = 0; i < L.list.length; i++) { const v = L.list[i]; if (!(v.bot > 0 || v.isMe || v.away)) n++; } if (n === 1 && f && G.now - f.at < THERE) return false;
+  for (let i = 0; i < L.list.length; i++) {
+    const v = L.list[i]; if (v.bot > 0 || v.isMe || v.away || unplaced(v)) continue;
+    const x = v.rx - s.x, z = v.rz - s.z, d = Math.hypot(x, z), off = 1 + num(v.acc) * 0.5 + (G.pose.fix ? num(G.pose.fix.acc) * 0.5 : 0);
+    if (Math.abs(U.angDiff(Math.atan2(x, -z) / DEG, yaw)) < COMPASS + Math.min(ASTRAY, Math.atan(off / Math.max(0.1, d)) / DEG)) return true;
+  }
+  return false;
+}
+/** Does something real stand between me and this bot (SPEC, the real room)? t: metres along my aim to where it meets the bot, 0 = the aim only passes near. */
+function veiled(v, t) {
+  const Room = theRoom(), s = G.self; if (!Room) return false;
+  return t > 0 ? Room.hides(s.x + D[0] * t, EYE + D[1] * t, s.z + D[2] * t) : Room.share(v, sizeOf(v)) < 0.2;
+}
+const B = [0, 0, 0];
 /** Touch aim assist: a pellet that just misses a foe bends into the body. Rewrites D and bentT; returns the view. */
 function magnetise(ox, oz, limit, ar) {
   let best = null, bestT = limit;
@@ -747,7 +806,8 @@ function magnetise(ox, oz, limit, ar) {
   if (len < 0.3) return null;
   const t = bodyT(ox, EYE, oz, bx / len, by / len, bz / len, best.rx, best.rz, 0, k);
   if (t === Infinity || Arena.ray(G.world, ox, EYE, oz, bx / len, by / len, bz / len, t).kind !== 'none') return null;   // behind cover
-  D[0] = bx / len; D[1] = by / len; D[2] = bz / len; bentT = t;
+  B[0] = bx / len; B[1] = by / len; B[2] = bz / len; const Room = ar && !best.perk ? theRoom() : null; if (Room && t > Room.hideFrom(B)) return null;      // nor through a real thing: the help never reaches what the eye does not see
+  D[0] = B[0]; D[1] = B[1]; D[2] = B[2]; bentT = t;
   if (zoneOut === 'head') zoneOut = 'body';                        // help finds the body, never the head
   return best;
 }
@@ -766,7 +826,7 @@ function reachFor(w) {
     if (d - BODY_R * k > w.range) continue;
     const t = bodyT(ox, EYE, oz, D[0], D[1], D[2], v.rx, v.rz, 0, k), zone = v.perk ? 'body' : t === Infinity ? 'body' : zoneOut;
     const off = t < Infinity || d < BODY_R * k ? 0 : Math.abs(U.angDiff(U.bearing(ox, oz, v.rx, v.rz), s.yaw));
-    if (off > BLADE_CONE || off + d >= low || !Arena.canSee(G.world, ox, oz, v.rx, v.rz)) continue;
+    if (off > BLADE_CONE || off + d >= low || !Arena.canSee(G.world, ox, oz, v.rx, v.rz) || (ar && !v.perk && veiled(v, t < Infinity ? t : 0))) continue;
     low = off + d; best = BLOW; BLOW.v = v; BLOW.d = d; BLOW.zone = zone;
     BLOW.y = t < Infinity ? clamp(EYE + D[1] * t, 0.2, (HEAD_Y + HEAD_R) * k) : CHEST * k;
   }
@@ -816,7 +876,7 @@ function shoot(now, s, w, follow = false) {
   const turrets = G.ents.turrets, hits = [];
   const person = ar && !awaiting() ? realVictim(now, true) : null, personT = person ? personDist(person) : Infinity;
   if (ar && G.pose.seen === true && G.pose.box) { if (person) shotAt(person, G.pose.box); else if (G.pose.box.id > 0 && !L.past) refused(G.pose.box); }
-  let personLeft = person ? realPellets(w, personT) : 0, head = false;
+  let personLeft = person ? realPellets(w, personT) : 0, head = false; const Room = ar ? theRoom() : null, waits = !!Room && awaiting() && L.list.some((v) => !v.bot && !v.isMe && !v.away);      // waits: the camera has not said yet who is there
   s.ammo[w.id]--; s.lastShot = now; s.guard = false;
   if (!follow) {
     s.nextFire = (L.steady && now - s.nextFire <= 0.05 ? s.nextFire : now) + w.gap;     // held triggers keep exact cadence
@@ -828,18 +888,19 @@ function shoot(now, s, w, follow = false) {
   for (let i = 0; i < w.pellets; i++) {
     pelletDir(yaw, pitch, s.spread, i, w.pellets, L.rng, D);
     const wall = Arena.ray(G.world, ox, EYE, oz, D[0], D[1], D[2], w.range);
-    let t = wall.t, kind = wall.kind === 'none' ? null : 'world', id = null, zone = null;
+    let t = wall.t, kind = wall.kind === 'none' ? null : 'world', id = null, zone = null, real = false;
+    const hide = Room ? Room.hideFrom(D) : Infinity;                // from here on a real thing is before everything, in the picture and for the shot: one number
     for (let j = 0; j < L.list.length; j++) {
       const v = L.list[j];
       if (!rayTarget(v, ar)) continue;
       const tb = bodyT(ox, EYE, oz, D[0], D[1], D[2], v.rx, v.rz, 0, sizeOf(v));
-      if (tb < t) { t = tb; kind = 'player'; id = v.id; zone = v.perk ? 'body' : zoneOut; }
+      if (tb < t && (tb < hide || v.perk)) { t = tb; kind = 'player'; id = v.id; zone = v.perk ? 'body' : zoneOut; }
     }
     for (let j = 0; j < turrets.length; j++) {
       const u = turrets[j];
       if (!foeTurret(u)) continue;
       const tt = raySphere(ox, EYE, oz, D[0], D[1], D[2], u.x, TURRET_Y, u.z, TURRET_R);
-      if (tt < t) { t = tt; kind = 'turret'; id = u.id; zone = null; }
+      if (tt < t && tt < hide) { t = tt; kind = 'turret'; id = u.id; zone = null; }
     }
     if (assist && kind !== 'player' && kind !== 'turret') {
       const v = magnetise(ox, oz, t, ar);
@@ -847,9 +908,11 @@ function shoot(now, s, w, follow = false) {
     }
     // a real person is found by compass and GPS: only a drone or a turret in front of them takes the pellet instead
     if (personLeft > 0 && (personT < t || (kind !== 'player' && kind !== 'turret'))) { personLeft--; t = personT; kind = 'player'; id = person.id; zone = 'body'; }
+    if (hide < Infinity && kind !== 'player' && kind !== 'turret') { const r = Room.wall(D, t, REAL); if (r < t) { t = r; kind = 'world'; real = true; } }      // it met nobody: it ends on the wall or in the sofa
     let hit = null;
-    if (kind) {
-      hit = { kind, id, zone, p: [ox + D[0] * t, EYE + D[1] * t, oz + D[2] * t], n: kind === 'world' ? [wall.nx, wall.ny, wall.nz] : [-D[0], -D[1], -D[2]] };
+    if (kind && !(real && (waits || towardsFriend(D[0], D[1], D[2])))) {
+      hit = { kind, id, zone, p: [ox + D[0] * t, EYE + D[1] * t, oz + D[2] * t], n: real ? [REAL.n[0], REAL.n[1], REAL.n[2]] : kind === 'world' ? [wall.nx, wall.ny, wall.nz] : [-D[0], -D[1], -D[2]] };
+      if (real) { hit.real = true; hit.soft = REAL.soft; }
       if (kind === 'player') {                                      // a real person in the camera is seen as they stand, not as they are drawn
         const claim = { id, zone, dist: r2(t) };
         hits.push(person && id === person.id ? claim : drawnAt(G.players.get(id), claim)); if (zone === 'head') head = true;
@@ -991,7 +1054,7 @@ function tickClock(dt, now) {
   // a quarter second of it at most) the numbers skip ahead, instead of GO cutting the last one short. Alone, the
   // host waits for this page (Host.update), and frame time is the right measure.
   const real = G.role !== 'solo' && L.cdAt !== null ? Math.max(dt, now - L.cdAt) : dt; L.cdAt = now;
-  c.countdown = Math.max(0, c.countdown - real);
+  c.countdown = Math.max(0, c.countdown - real); if (G.role === 'solo' && ctx && ctx.mods.Room && ctx.mods.Room.hold) c.countdown = Math.max(c.countdown, RULES.countdown - 0.5);   // as the host does
   const n = Math.ceil(c.countdown);
   if (n >= 1 && n <= 3 && n !== L.counted) { L.counted = n; say(n === 3 ? 'three' : n === 2 ? 'two' : 'one'); }
 }
@@ -1004,7 +1067,7 @@ function makeView(id) {
   return {
     id, name: '', team: 0, bot: 0, skin: 'stock', beam: 'stock', mk: 1, w: DEFAULT_SLOTS[0], x: 0, z: 0, yaw: 0, pitch: 0, ads: false,
     hp: RULES.hp, alive: true, guard: false, shield: 0, over: false, energy: 0, k: 0, d: 0, a: 0, score: 0, streak: 0,
-    lives: 0, away: false, dark: false, acc: 0, boss: null, hpMax: RULES.hp, perk: null,
+    lives: 0, away: false, outside: false, dark: false, acc: 0, boss: null, hpMax: RULES.hp, perk: null,
     rx: 0, rz: 0, ryaw: 0, rpitch: 0, speed: 0, isMe: false, foe: false, lastShot: -9, lastHurt: -9, diedAt: -9, spawnedAt: -9,
     _buf: [], _play: new Playback(), _mark: 0, _size: 1, _tagAt: -99, _tagYaw: 0, _tagId: -1, _shotAt: -99, _shotYaw: 0, _shotAway: 0, _shotId: 0, _shotGuess: 0,
   };
@@ -1090,7 +1153,7 @@ function beginMatch(m) {
 }
 
 function onWelcome(m) {
-  G.meId = m.id;
+  G.meId = m.id; G.hostHid = m.hid === 1;
   applySet(m.set);
   if (m.ver && m.ver !== VERSION) bus.emit('toast', { text: 'The host runs game version ' + String(m.ver).slice(0, 8) + '. Reload the page if the match misbehaves.', kind: 'warn' });
 }
@@ -1287,7 +1350,7 @@ function readRoster(players) {
     v.boss = boss ? boss.id : null; v._size = boss ? boss.size : 1;
     v.hpMax = Number.isFinite(p.hpMax) && p.hpMax > 0 ? p.hpMax : RULES.hp;
     v.perk = own(PERKS, p.perk) ? p.perk : null;
-    v._mark = mark; v.isMe = p.id === G.meId;
+    v._mark = mark; v.isMe = p.id === G.meId; v.outside = v.bot > 0 && v.away; if (v.outside) v.away = false;      // a bot who waits outside a real room that is full: he is nowhere to be seen, and nobody's phone went quiet
     if (v.isMe) { mine = p; continue; }
     if (fresh || (v.alive && !wasAlive) || U.dist2(px, pz, v.x, v.z) > 8) snapTo(v, v.x, v.z, v.yaw, v.pitch);
     hearPose(v, p.at);
@@ -1359,7 +1422,9 @@ function onShot(e) {
       const reach = n === 1 && Number.isFinite(e.len) ? e.len : w.range;
       const wall = Arena.ray(G.world, o[0], o[1], o[2], d[0], d[1], d[2], reach + 0.5);
       len = Math.min(wall.t, reach);
-      if (wall.kind !== 'none') hit = { kind: 'world', id: null, zone: null, p: [o[0] + d[0] * wall.t, o[1] + d[1] * wall.t, o[2] + d[2] * wall.t], n: [wall.nx, wall.ny, wall.nz] };
+      const Room = G.world === 'ar' ? theRoom() : null, r = Room ? Room.ray(o, d, len) : null;      // my room, as far as my phone knows it
+      if (r !== null && r > 0.3) { len = r; const p = [o[0] + d[0] * r, o[1] + d[1] * r, o[2] + d[2] * r]; if (!towardsFriend(p[0] - G.self.x, p[1] - EYE, p[2] - G.self.z)) hit = { kind: 'world', id: null, zone: null, p, n: Room.normal([p[0] - G.self.x, p[1] - EYE, p[2] - G.self.z], [0, 0, 0]), real: true, soft: false }; }
+      else if (wall.kind !== 'none') hit = { kind: 'world', id: null, zone: null, p: [o[0] + d[0] * wall.t, o[1] + d[1] * wall.t, o[2] + d[2] * wall.t], n: [wall.nx, wall.ny, wall.nz] };
     }
     bus.emit('shot', { by: e.by, w: w.id, o: [o[0], o[1], o[2]], d, len, pellet: i, mine: false, hit });
   }
@@ -1410,7 +1475,7 @@ function onSpawn(e, old) {
   const v = G.players.get(e.id), isMe = e.id === G.meId, x = num(+e.x), z = num(+e.z), yaw = num(+e.yaw);
   if (v) v.spawnedAt = G.now;
   if (v && !old) {
-    v.alive = true; v.hp = v.hpMax || RULES.hp; v.x = x; v.z = z; v.yaw = yaw; v.pitch = 0;       // a boss arrives with its own health
+    v.alive = true; v.outside = false; v.hp = Number.isFinite(e.hp) ? e.hp : v.hpMax || RULES.hp; v.x = x; v.z = z; v.yaw = yaw; v.pitch = 0;       // a boss arrives with its own health
     if (!isMe) { snapTo(v, x, z, yaw, 0); if (L.at) v._play.push(L.at / 1000, x, z, yaw, 0, G.now); else pushSample(v, Math.min(G.now, L.snapT || G.now), x, z, yaw, 0); }
   }
   if (isMe && !(old && L.placed)) { revive(); if (G.world === 'sim') place(x, z, yaw); L.placed = true; L.drift = 0; mirrorSelf(); }
@@ -1674,11 +1739,21 @@ function report(now) {
     send({ t: 'in', lat: fix ? fix.lat : null, lon: fix ? fix.lon : null, acc: fix ? r1(num(fix.acc)) : null, fix: !!fix, cam: !!pose.camera });
     return;
   }
-  send({
+  const m = {
     t: 'in', x: r2(s.x), z: r2(s.z), yaw: r1(s.yaw), pitch: r1(s.pitch), w: s.weapon, ads: s.ads > 0.5,
     fix: ar ? !!fix : true, acc: ar ? (fix ? r1(num(fix.acc)) : null) : 0, seen: ar && pose.seen !== undefined ? pose.seen : null,
     dark: ar && pose.dark === true ? true : undefined,               // is it night, or a hand over one lens? The others' phones know (whoIs)
-  });
+  };
+  const hid = ar && G.role === 'guest' ? behindThings(now) : null; if (hid !== null) m.hid = hid;
+  send(m);
+}
+/** With friends every phone knows only its own room: a guest's names the bots something real hides from it ('b1 b4'), so that they do not see him either (SPEC, real things in the rules).
+ *  Names of bots and no more: nothing about the room goes out. null: nothing to say now. */
+const HID_GAP = 0.25, HID_MOST = 16;
+function behindThings(now) {
+  const Room = theRoom(); if (!Room || G.phase !== 'play') { L.hid = ''; return null; } if (now < L.hidAt) return null;
+  let s = '', n = 0; for (let i = 0; i < L.list.length && n < HID_MOST; i++) { const v = L.list[i]; if (v.bot > 0 && v.alive && !v.perk && !Room.meets(v.rx, v.rz, sizeOf(v))) { s += (n ? ' ' : '') + v.id; n++; } }
+  const was = L.hid; L.hid = s; if (!s && !was) return null; L.hidAt = now + HID_GAP - 0.01; return s;
 }
 
 /** Where a spot gadget lands: the aim point, pulled in to the gadget's range and into the play area. */
@@ -1686,7 +1761,8 @@ function gadgetSpot(g, s) {
   const a = s.aim, y = s.yaw * DEG;
   // Real world: a phone held level looks at the horizon. A throw at nobody stays inside the play space (SPEC 13.14);
   // a throw at someone in the sights goes all the way to them.
-  const reach = G.world === 'ar' && !s.target ? Math.min(g.range, spaceOf(G.set).far) : g.range;
+  // At a real wall (aim.flat: no) it goes that far, as long as the wall belongs to the play space.
+  const sp = G.world === 'ar' && !s.target ? spaceOf(G.set) : null, reach = sp ? Math.min(g.range, !a.flat && a.ok && a.dist <= sp.radius ? sp.radius : sp.far) : g.range;
   let dx = Math.sin(y), dz = -Math.cos(y), far = g.id === 'turret' ? Math.min(g.range, 4) : reach;   // nothing under the crosshair: straight ahead
   if (a.ok && a.dist > 0.05) { dx = (a.x - s.x) / a.dist; dz = (a.z - s.z) / a.dist; far = Math.min(a.dist, reach); }
   else if (a.ok) far = 0;
@@ -1696,7 +1772,7 @@ function gadgetSpot(g, s) {
     const out = Math.hypot(x, z), most = Arena.AR_RADIUS - 1;
     if (out > most) { x *= most / out; z *= most / out; }
   }
-  return { x, z };
+  const there = far > 0 && far === a.dist; return { x, y: there ? a.y : 0, z, flat: !there || a.flat };      // pulled in: a place on the floor
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1820,8 +1896,12 @@ export const Client = {
     const spot = g.aim === 'spot' ? gadgetSpot(g, s) : s;
     if (now >= L.energyHold) L.open = 0;
     L.open++; L.gadgetAt = now; L.energyHold = now + ANSWER_S; s.energy -= g.cost;     // spent until the host has answered: snapshots older than its answer are ignored
-    L.sentTo = [r2(spot.x), 0, r2(spot.z)];
-    send({ t: 'use', g: g.id, x: L.sentTo[0], z: L.sentTo[2], yaw: r1(s.yaw), pitch: r1(s.pitch) });
+    const Room = theRoom(), m = { t: 'use', g: g.id, x: 0, z: 0, yaw: r1(s.yaw), pitch: r1(s.pitch) }; let up = 0; L.toss = null;
+    if (Room && BY_HAND[g.id] && !aimsAtPerson(s)) { flyReal(g, s, spot); up = spot.y > 0.05 ? r2(spot.y) : 0; if (up) m.y = up; }
+    else if (Room && g.id === 'turret') { if (Room.stand(spot.x, spot.z, FOOT)) { spot.x = FOOT[0]; spot.z = FOOT[1]; } }      // before the wall, not in it
+    else if (Room && g.id === 'rocket') { setDir(s.yaw, s.pitch); const t = Room.wall(D, g.range, REAL); if (t < Infinity) m.far = r2(t); }
+    m.x = r2(spot.x); m.z = r2(spot.z); L.sentTo = [m.x, up, m.z];
+    send(m);
     return true;
   },
 

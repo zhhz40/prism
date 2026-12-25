@@ -262,6 +262,8 @@ const SC = {
       s.notes.push('practice setup start button: ' + clicked);
       // a phone that plays in the real world for the first time is shown "Before you play" first (SPEC 13.12)
       if (await until(p.page, () => !!document.querySelector('#btnSafetyOk') || ['countdown', 'play'].includes(window.__pt.G.phase), null, 8000) && await p.page.$('#btnSafetyOk')) { await s.shot(p.page, 'before-you-play'); s.notes.push('the safety note came first'); await p.page.click('#btnSafetyOk'); }
+      // then a phone that can do it is asked once about real cover: this phone says "Not now" and plays (the answers themselves are tested in artest, group cover)
+      if (await until(p.page, () => !!document.querySelector('#btnCoverNo') || ['countdown', 'play'].includes(window.__pt.G.phase), null, 8000) && await p.page.$('#btnCoverNo')) { await s.shot(p.page, 'real-cover'); s.notes.push('real cover was offered'); await p.page.click('#btnCoverNo'); }
       inMatch = await until(p.page, () => ['countdown', 'play'].includes(window.__pt.G.phase), null, 12000);
     }
     s.check('Practice button starts a match', inMatch, (await info(p.page)).phase);
@@ -319,7 +321,7 @@ const SC = {
   /** Phone: the phone itself is the aim, on the training range too. A drag on the glass never aims, not even before
    *  the phone's motion is live. An iPhone answers the motion question only inside a tap: the play screen offers it. */
   async aim(browser, base) {
-    const s = scenario('aim');
+    const s = scenario('aim'), part = (k) => !process.env.PT_PART || process.env.PT_PART === k;      // PT_PART=android, iphone or boss: a third of it, for a busy machine
     const wrap = (d) => ((d % 360) + 540) % 360 - 180;
     const openPhone = async (ios, size = { w: 844, h: 390 }) => {
       const p = await newPage(browser, { ...size, touch: true });
@@ -357,11 +359,13 @@ const SC = {
     };
 
     // ---- a phone that needs no question (Android): the match opens and the phone is the aim
+    let c;
+    if (part('android')) {
     const p = await openPhone(false), page = p.page;
     s.check('reaches play', await practice(page, { mode: 'ffa', botCount: 1, botLevel: 1, mins: 3 }), (await info(page)).phase);
     s.check('the phone is the aim on the training range, without a tap', await until(page, () => window.__pt.G.pose.ok && window.__pt.G.world === 'sim', null, 6000), await state(page));
     await phone(page, 0, 0); await sleep(900);
-    let c = await change(page, () => phone(page, 30, 0));
+    c = await change(page, () => phone(page, 30, 0));
     s.check('turning the phone 30° turns the view 30°', c && Math.abs(c.turn - 30) < 2, c && c.turn);
     c = await change(page, () => phone(page, 30, 14));
     s.check('tilting the phone up 14° tilts the view 14°, and turns nothing', c && Math.abs(c.pitch - 14) < 2 && Math.abs(c.turn) < 1.5, c && [c.pitch, c.turn]);
@@ -408,8 +412,10 @@ const SC = {
     await s.shot(page, 'range');
     s.clean(p, await info(page));
     await p.ctx.close();
+    }
 
     // ---- an iPhone whose match opens without a tap: one tap on the play screen switches the aim on
+    if (part('iphone')) {
     const q = await openPhone(true), qp = q.page;
     s.check('iPhone: reaches play', await practice(qp, { mode: 'ffa', botCount: 1, botLevel: 1, mins: 3 }), (await info(qp)).phase);
     s.check('iPhone: asked outside a tap, the sensors stay off and the play screen offers the tap', await until(qp, () => { const b = document.getElementById('btnAimAsk'); return !!(b && b.offsetParent !== null) && !window.__pt.G.pose.ok; }, null, 9000), await state(qp));
@@ -431,10 +437,11 @@ const SC = {
     s.check('iPhone: turning the phone 40° turns the view 40°', c && Math.abs(c.turn - 40) < 2.5 && Math.abs(c.pitch - 6) < 2, c && [c.turn, c.pitch]);
     s.clean(q, await info(qp));
     await q.ctx.close();
+    }
 
     // ---- a phone that cannot sense its own motion at all (the sensors are allowed and stay silent): it has no aim, and
     // the play screen says so in one standing line. Never to somebody who plays with a mouse (SPEC 13.18).
-    {
+    if (part('iphone')) {
       const n = await newPage(browser, { w: 844, h: 390, touch: true }), np = n.page;
       await n.ctx.addInitScript(fakePhone, { gps: false });
       await n.ctx.addInitScript(() => {
@@ -468,7 +475,7 @@ const SC = {
     // ---- the same offer in a boss wave of Last Stand: the simple screen drops its announcer line under the boss bar,
     // and the plate must not lie on that line (SPEC 13.17: these lines are written, not only heard)
     const K = await import(pathToFileURL(path.join(ROOT, 'src/core/const.js')).href);
-    for (const size of [{ w: 667, h: 375 }, { w: 640, h: 360 }]) {
+    if (part('boss')) for (const size of [{ w: 667, h: 375 }, { w: 640, h: 360 }]) {
       const b = await openPhone(true, size), bp = b.page, tag = size.w + 'x' + size.h;
       await bp.evaluate(() => { const pt = window.__pt; pt.mods.Flow.practice({ world: 'sim', mode: 'horde', mins: 10 });
         const skip = setInterval(() => { if (pt.mods.Host.skipToWave(5)) clearInterval(skip); }, 20);        // the host opens a moment after the call
@@ -665,7 +672,8 @@ const SC = {
   /** Every supported screen size: home + play screenshots, touch layout check, portrait rotation. */
   async sizes(browser, base) {
     const s = scenario('sizes');
-    for (const [w, h] of [[640, 360], [667, 375], [844, 390], [932, 430], [1280, 720], [390, 844]]) {
+    const [nth, of] = (process.env.PT_PART || '1/1').split('/').map(Number);      // PT_PART=2/3: the second third of the sizes
+    for (const [w, h] of [[640, 360], [667, 375], [844, 390], [932, 430], [1280, 720], [390, 844]].filter((_, i) => i % of === nth - 1)) {
       const p = await open(browser, base + '&seed=2', { w, h, touch: w < 1000 }), tag = w + 'x' + h;
       await sleep(700); await s.shot(p.page, 'home-' + tag);
       s.check('play at ' + tag, await practice(p.page, { mode: 'team', botCount: 5, botLevel: 2, mins: 3 }), (await info(p.page)).phase);
@@ -978,6 +986,7 @@ const SC = {
     s.check('the next match uses up one more, not two', (await prof()).boosts.armor === 1 && await page.evaluate(() => window.__pt.G.self.boosts.join() === 'armor'), (await prof()).boosts);
     await home();
 
+    if (process.env.PT_PART !== 'up') {
     // ---- 5. the sandbox store (window.__ptPayTest set before boot) sells a pack and the cash arrives
     await page.addInitScript(() => { window.__ptPayTest = true; });
     await boot(page);
@@ -1014,6 +1023,7 @@ const SC = {
     await s.shot(page, 'shop-code-used');
     await closeShop();
 
+    }
     // ---- 7. two tabs: Fair play makes the Mk II Volt deal stock damage; without it the upgrade counts
     await boot(page, '&local=1');
     await page.evaluate(() => { window.__pt.G.profile.name = 'ALPHA'; });
@@ -1050,6 +1060,8 @@ const SC = {
     };
     const near = (a, b) => Math.abs(a - b) < 1e-6;
 
+    // PT_PART=up leaves out the store, the codes and the first of the two matches (this scenario takes about 110 s on a busy machine)
+    if (process.env.PT_PART !== 'up') {
     // Fair play on, through the host's switch
     await tap('#lbFair');
     const fairOn = await until(guest, () => window.__pt.G.set.fair === true, null, 8000);
@@ -1077,6 +1089,7 @@ const SC = {
     await sleep(600);
     await tap('#lbFair');
     s.check('Fair play goes off for both', await until(guest, () => window.__pt.G.set.fair === false, null, 8000) && /Off/.test((await text('#lbFairNote', guest)) || ''), await text('#lbFairNote', guest));
+    }
     await page.evaluate(() => window.__pt.mods.Flow.start());
     s.check('both reach play (upgrades on)', await until(page, () => window.__pt.G.phase === 'play', null, 20000) && await until(guest, () => window.__pt.G.phase === 'play', null, 20000), null);
     await until(page, () => window.__pt.G.self.shield === 30, null, 4000);
@@ -1329,7 +1342,7 @@ const SC = {
     s.check('reaches play', await until(page, () => window.__pt.G.phase === 'play', null, 20000), (await info(page)).phase);
     const up = await until(page, () => { const w = window.__pt.G.ents.wave, v = w && w.boss != null ? window.__pt.G.players.get(w.boss) : null; return !!v && v.alive; }, null, 15000);
     // every 100 ms: the boss's health and every other wave drone seen so far, with the boss health it first showed at
-    await page.evaluate(() => {
+    await page.evaluate(([short, escorts]) => {
       // at the few frames a second of this machine the robot hits little and dodges nothing: it may go down as often as it likes
       setInterval(() => { const h = window.__pt.mods.Host.H.players.get(window.__pt.G.meId); if (h && h.lives < 3 && !h.out) h.lives = 3; }, 200);
       const G = window.__pt.G, W = window.__t.bossWatch = { boss: G.ents.wave.boss, seen: {}, hp: [], bar: [], trace: [], n: 0, t0: G.now, f: 0 };
@@ -1337,10 +1350,12 @@ const SC = {
       W.t = setInterval(() => {
         const b = G.players.get(W.boss), frac = b ? b.hp / b.hpMax : 0;
         for (const v of G.players.values()) if (v.bot && !v.isMe && !v.boss && !v.perk && !(v.id in W.seen)) W.seen[v.id] = b && b.alive ? frac : -1;
+        // PT_PART=short, for a busy machine: the boss loses the health between the points where something is checked at once. It is still shot past two thirds and one third, and down.
+        if (short && b && b.alive) { const h = window.__pt.mods.Host.H.players.get(W.boss), n = Object.keys(W.seen).length, to = n < escorts ? 1 : n < escorts + 2 ? 0.7 : n < escorts + 4 ? 0.37 : 0.12; if (h && h.hp > h.hpMax * to) h.hp = h.hpMax * to; }
         if (++W.n % 20 === 0) W.trace.push([Math.round(G.now - W.t0), Math.round(G.self.hp), G.self.lives, +frac.toFixed(2), [...G.players.values()].filter((v) => v.bot && v.alive && !v.boss && !v.perk).length, window.__t.mine.shots, window.__t.mine.hits, Math.round(b ? Math.hypot(b.rx - G.self.x, b.rz - G.self.z) : -1), G.self.energy, W.f].join('/'));
         if (b && b.alive) { const m = /scaleX\(([\d.]+)\)/.exec(document.getElementById('hudBossFill').style.transform || ''); W.bar.push([frac, m ? +m[1] : -1, document.getElementById('hud').classList.contains('boss')]); }
       }, 100);
-    });
+    }, [process.env.PT_PART === 'short', B.escorts]);
     const w0 = await page.evaluate(() => { const G = window.__pt.G, v = G.players.get(G.ents.wave.boss); return { wave: window.__t.waves[0], says: window.__t.says.map((q) => q.line), boss: v ? { id: v.id, boss: v.boss, hp: v.hp, hpMax: v.hpMax, name: v.name, bot: v.bot } : null, ents: G.ents.wave }; });
     s.check('wave 5 is a boss wave: the event names the boss and its escorts', up && w0.wave && w0.wave.n === 5 && w0.wave.boss === B.id && w0.wave.count === 1 + B.escorts, w0.wave);
     // SPEC 13.17: the boss wave is called by the name of its boss, once, and not as an ordinary wave

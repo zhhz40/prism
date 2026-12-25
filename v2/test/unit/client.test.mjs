@@ -10,8 +10,9 @@ import { G, resetSelf, resetMatch, setPhase } from '../../src/core/state.js';
 import { DEFAULT_CFG, newProfile, Store } from '../../src/core/store.js';
 import * as Econ from '../../src/core/economy.js';
 import { THROW } from '../../src/core/throwing.js';
+import { fakeRoom, SOFA, ROBE, WALLS } from './fakeroom.mjs';
 import { Client, raySphere, rayCylinder, rayBody, spreadDir, pelletDir, resolveVictim, matchOutcome, matchXp, sprayAt, boltAction } from '../../src/client/client.js';
-import { holds } from '../../src/client/sights.js';
+import { holds, matchOf, together } from '../../src/client/sights.js';
 
 const { EYE, WEAPONS, GADGETS, RULES, BOOSTS, gunAt } = C;
 const near = (a, b, eps = 1e-6, msg = '') => assert.ok(Math.abs(a - b) <= eps, `${msg} expected ${b} +/- ${eps}, got ${a}`);
@@ -126,7 +127,7 @@ const P = (id, o = {}) => ({
 });
 const NO_ENTS = () => ({ turrets: [], drops: [], zone: null, wave: null });
 const host = {
-  welcome(set = {}, phase = 'lobby') { Client.onMessage({ t: 'welcome', id: 'me', ver: C.VERSION, set: { ...G.set, ...set }, phase }); },
+  welcome(set = {}, phase = 'lobby') { Client.onMessage({ t: 'welcome', id: 'me', ver: C.VERSION, set: { ...G.set, ...set }, phase, hid: 1 }); },
   lobby(players = [{ id: 'me', name: 'Ada', team: 1, bot: 0, host: false, fix: true, level: 1, skin: 'stock' }], o = {}) {
     Client.onMessage({ t: 'lobby', set: { ...G.set, ...o.set }, players, canStart: !!o.canStart, why: o.why || '' });
   },
@@ -445,6 +446,30 @@ test('resolveVictim: a team-mate in the sights is not my opponent on the other s
   assert.equal(resolveVictim(cam({ foes: [foe], mates: [mate], heading: 112, size: 27 })).id, 'foe');
   assert.equal(resolveVictim(cam({ foes: [F('foe', 1, -8)], mates: [mate] })).id, 'foe', 'side by side: I pull the trigger at opponents');
   assert.equal(resolveVictim(cam({ foes: [foe] })).id, 'foe', 'a duel: whoever is seen is them, whatever GPS says');
+});
+test('resolveVictim: two people in the picture: the names go to them together, as they fit best as a whole', () => {
+  // my compass is 20 degrees off and all phones a few metres: alone, whoever stands left looks like the one who stands right. Both of them in the picture tell who is left and who is right
+  const me = { x: 0, z: 0, acc: 5 }, at = (id, deg, d, o) => F(id, d * Math.sin(deg * U.DEG), -d * Math.cos(deg * U.DEG), o), left = at('left', -10, 20), right = at('right', 10, 20);
+  const cam = (deg, next, o) => Q({ mode: 'both', seen: true, me, range: 90, heading: deg, size: 20, part: 0, foes: [left, right], ...(next ? { beside: next } : {}), ...o }), body = (yaw, m = 20) => ({ yaw, m, part: 0, away: m });
+  assert.equal(resolveVictim(cam(10)).id, 'right', 'alone: the one whose phone is nearer to the place');
+  assert.equal(resolveVictim(cam(10, [body(30)])).id, 'left', 'somebody stands to the right of them'); assert.equal(resolveVictim(cam(-10, [body(-30)])).id, 'right', 'somebody stands to the left of them');
+  assert.equal(resolveVictim(cam(30, [body(10)])).id, 'right'); assert.equal(resolveVictim(cam(10, [])).id, 'right', 'nobody else: as before');
+  // near and far: behind each other, both phones a little to one side
+  const near = at('near', 6, 9), far = at('far', 0, 24); assert.equal(resolveVictim(cam(3, null, { foes: [near, far], size: 15 })).id, 'near'); assert.equal(resolveVictim(cam(3, [body(6, 8)], { foes: [near, far], size: 15 })).id, 'far', 'the nearer one stands beside them');
+  // the one beside is a team-mate: they take their own place, and leave the other one to me
+  const foe = at('foe', -15, 20), mate = at('mate', 15, 20); assert.equal(resolveVictim(cam(16, null, { foes: [foe], mates: [mate] })), null, 'alone: my team-mate, so nobody is hit');
+  assert.equal(resolveVictim(cam(16, [body(46)], { foes: [foe], mates: [mate] })).id, 'foe', 'my team-mate is the other one'); assert.equal(resolveVictim(cam(46, [body(16)], { foes: [foe], mates: [mate] })), null, '... and when I aim at my team-mate nobody is hit');
+  const c = at('c', 15, 22); assert.equal(resolveVictim(cam(16, [body(46)], { foes: [foe, c] })).id, 'foe'); assert.equal(resolveVictim(cam(16, null, { foes: [foe, at('c', 40, 40)] })).id, 'foe');
+  // somebody who is out still stands there: else the names of those who play move over by one
+  const here = at('here', 10, 20), next = at('next', 40, 20), out = at('out', -10, 20); assert.equal(resolveVictim(cam(10, [body(-10)], { foes: [here, next], gone: [out] })).id, 'here', 'who is out stands beside them'); assert.notEqual(resolveVictim(cam(-10, [body(10)], { foes: [here, next], gone: [out] }))?.id, 'out', 'and is nobody I can hit');
+  // a passer-by beside my friend takes nothing away
+  assert.equal(resolveVictim(cam(0, [body(9)], { foes: [at('a', 1, 20), at('b', 80, 40)] })).id, 'a'); assert.equal(resolveVictim(cam(0, [body(9), body(-12)], { foes: [at('a', 1, 20), at('b', 80, 40)] })).id, 'a');
+  // no position, no compass: nothing to go by
+  assert.equal(resolveVictim(cam(10, [body(30)], { me: null })).id, resolveVictim(cam(10, null, { me: null })).id); assert.ok(resolveVictim(cam(null, [body(30)]))); assert.equal(resolveVictim(cam(10, [body(30)], { foes: [F('x', 0, 0, { acc: null }), right] })).id, 'right');
+});
+test('... and somebody alone in the picture is judged exactly as before', () => {
+  const me = { x: 0, z: 0, acc: 7 }, F2 = [0, 0]; let n = 0; const r = () => ((n = (n * 1103515245 + 12345) % 2147483648) / 2147483648);
+  for (let i = 0; i < 200; i++) { const list = [0, 1, 2].map((k) => F('p' + k, 40 * r() - 20, 40 * r() - 20, { acc: 3 + 12 * r(), yaw: 360 * r() })), h = 360 * r(), size = 3 + 20 * r(), part = r() < 0.7 ? 0 : r(); together(me, h, size, part, [], [list], 4); for (const o of list) { matchOf(me, h, o, size, part, F2, 4); near(o.all, F2[0], 1e-9); } }
 });
 test('resolveVictim: a walker far behind the wall is not the friend who stands behind it', () => {
   // two opponents, neither in the picture: one eight metres away, one seventy metres away and well to the side
@@ -2366,6 +2391,16 @@ test('AR: after a swing from the friend I hit to the one beside them the next sh
   start(); G.pose.seen = false; G.pose.box = null; step(6); G.pose.seen = true; assert.equal(next(10, 2), 'p2', 'long after it whoever fits best');
 });
 
+test('AR: two friends in the picture: whoever stands beside the one in my sights helps to tell who that is', () => {
+  // twenty metres away, twenty degrees apart, my compass twenty degrees off: the left one stands where the phones have the right one
+  const at = (deg) => ({ x: 20 * Math.sin(deg * U.DEG), z: -20 * Math.cos(deg * U.DEG), acc: 5 }), box = (id, yaw) => ({ x: 400, y: 150, w: 25, h: 70, score: 0.8, cut: false, m: 20, part: 0, away: 20, id, yaw });
+  const pull = (yaw, others) => { playAR({ hit: 'both', set: { space: 'field' }, others: [P('p2', at(-10)), P('p3', at(10))], pose: { seen: true, yaw, heading: yaw, box: box(1, yaw), others, fix: fixAt(0, 0, 5), acc: 5 } }); tap(); const h = out('fire').pop().hits; return h.length ? h[0].id : null; };
+  const body = (id, yaw, o = {}) => ({ id, yaw, m: 20, away: 20, part: 0, miss: 0, at: T, ...o });
+  assert.equal(pull(10, [body(1, 10)]), 'p3', 'alone in the picture'); assert.equal(pull(10, [body(1, 10), body(2, 30)]), 'p2', 'the other one stands to the right'); assert.equal(pull(30, [body(2, 10), body(1, 30)]), 'p3');
+  assert.equal(pull(10, [body(1, 10), body(2, 30, { at: T - 2 })]), 'p3', 'seen two seconds ago: they may be anywhere'); assert.equal(pull(10, [body(1, 10), body(2, 30, { miss: 1 })]), 'p3', 'the last look no longer shows them'); assert.equal(pull(10, null), 'p3', 'no detector that tells');
+  // p4 is out and stands to the left of p2: they are still one of the people in the picture
+  playAR({ hit: 'both', set: { space: 'field' }, others: [P('p2', at(10)), P('p3', at(40)), P('p4', { ...at(-10), alive: false })], pose: { seen: true, yaw: 10, heading: 10, box: box(1, 10), others: [body(1, 10), body(2, -10)], fix: fixAt(0, 0, 5), acc: 5 } }); tap(); assert.equal(out('fire').pop().hits[0]?.id, 'p2', 'the one who is out stands beside them');
+});
 test('AR: phones that are more wrong than they say: in a room whoever the camera shows is one of us; outside a second of shots at the same person is enough', () => {
   // three metres away, both phones say "10 m" (a room) or "5 m" (a yard), and GPS has everybody somewhere else
   const box = (id, m = 3) => ({ x: 380, y: 100, w: 80, h: 250, score: 0.8, cut: false, m, part: 0, away: m, id, yaw: 0 });
@@ -3341,4 +3376,117 @@ test('trying a blaster: it is in my hand at Mk I, nothing is used up, paid or sa
     assert.equal(await Client.tryOut('edge'), false); assert.equal(G.tryOut, null);
   } finally { delete ctx.Flow.practice; G.tryOut = null; }
   play(); assert.equal(G.self.weapon, 'pulse', 'the next match is played with my own');
+});
+
+// ------------------------------------------------------------------------------------------------ real things (src/room)
+/** A match in the real world, alone, in a room that is really there. The bots stand where `others` says. */
+function indoors(others, o = {}) {
+  play({ world: 'ar', role: 'solo', x: 0, z: 0, yaw: 0, others, ...o }); const R = ctx.mods.Room = fakeRoom(o.boxes || [SOFA, ROBE, ...WALLS], () => G.self); G.pose.ok = true; step(0.1); log.length = 0; sent.length = 0; return R;
+}
+/** The phone aims: point it at (x, y, z). */
+function point(x, y, z) { const s = G.self, a = U.anglesFrom(x - s.x, y - EYE, z - s.z); G.pose.yaw = a.yaw; G.pose.pitch = a.pitch; step(1 / 60); }
+const BOT = (id, x, z, o = {}) => P(id, { bot: 2, x, z, ...o });
+const fired = () => out('fire').at(-1), shots = () => got('shot').filter((e) => e.mine);
+test('real things: what I see I can hit, what is behind the sofa takes the shot', () => {
+  indoors([BOT('b', -0.4, -4.6)]);
+  point(-0.4, 0.5, -2.7); tap(); assert.deepEqual(fired().hits, [], 'his legs are behind the sofa'); let h = shots().at(-1);
+  assert.equal(h.hit.kind, 'world'); assert.equal(h.hit.real, true); assert.equal(h.hit.soft, true); assert.ok(Math.abs(h.hit.p[2] + 2.7) < 0.02, 'on the front of the sofa: ' + h.hit.p); assert.deepEqual(h.hit.n, [0, 0, 1]); near(h.len, Math.hypot(h.hit.p[0], h.hit.p[1] - EYE, h.hit.p[2]), 1e-6);
+  step(0.5); point(-0.4, 1.6, -4.6); tap(); assert.equal(fired().hits.length, 1, 'his head looks over it'); assert.equal(fired().hits[0].id, 'b'); assert.equal(shots().at(-1).hit.kind, 'player');
+  step(0.5); point(2.2, 1.8, -7); tap(); h = shots().at(-1); assert.equal(h.hit.real, true); assert.equal(h.hit.soft, false); near(h.hit.p[2], -7, 0.01, 'the wall'); assert.equal(fired().hits.length, 0);
+  step(0.5); point(1.5, 0, -1.8); tap(); h = shots().at(-1); assert.equal(h.hit.kind, 'world'); assert.ok(!h.hit.real, 'the floor before it is the floor'); assert.deepEqual(h.hit.n.map(Math.abs), [0, 1, 0]);
+});
+test('real things: a bot who waits outside a small room is not there: no name, no hit; when he comes in he has the health he had', () => {
+  indoors([BOT('b', 0, -2.4, { away: true, hp: 40 })], { cfg: { aimAssist: true } }); const v = G.players.get('b'); assert.equal(v.outside, true); assert.equal(v.away, false, 'not somebody whose phone went quiet');
+  point(0, 1.2, -2.4); step(0.1); assert.equal(G.self.target, null); tap(); assert.deepEqual(fired().hits, []); assert.notEqual(shots().at(-1).hit.kind, 'player');
+  host.ev({ k: 'spawn', id: 'b', x: 0, z: -2.4, yaw: 180, hp: 40 }); assert.equal(v.outside, false); assert.equal(v.hp, 40); step(0.6); point(0, 1.2, -2.4); step(0.1); assert.equal(G.self.target.id, 'b');
+  host.ev({ k: 'spawn', id: 'b', x: 0, z: -2.4, yaw: 180 }); assert.equal(v.hp, RULES.hp, 'a new life');
+});
+test('real things: every pellet for itself, and the help with aiming never reaches through a thing', () => {
+  indoors([BOT('b', -0.4, -4.6)], { profile: { slots: ['scatter', 'pulse'] }, me: { w: 'scatter' } });
+  point(-0.4, 0.66, -4.6); let into = 0, on = 0; for (let i = 0; i < 6; i++) { tap(); step(1.4); } for (const e of shots()) if (e.hit && e.hit.kind === 'player') { on++; assert.equal(ctx.mods.Room.hides(...e.hit.p.map((v, k) => v - e.d[k] * 0.001)), false); } else if (e.hit && e.hit.real) into++; assert.ok(into > 3 && on > 3, into + ' into the room, ' + on + ' on him');
+  indoors([BOT('b', 2.4, -4.4)], { cfg: { aimAssist: true } }); point(2.1, 1.2, -4.4); step(0.1); assert.equal(G.self.target, null, 'no red dot for somebody behind the wardrobe'); tap(); assert.deepEqual(fired().hits, []); assert.equal(shots().at(-1).hit.real, true);
+  ctx.mods.Room.ready = false; step(0.5); tap(); assert.equal(fired().hits.length, 1, 'nothing known: the game as it was');
+});
+test('real things: beside the edge of the wardrobe the help does not bend a shot into who stands behind it', () => {
+  const at = (ready) => { const R = indoors([BOT('b', 2.42, -4.4)], { cfg: { aimAssist: true } }); G.input.touch = true; R.ready = ready; let n = 0; for (const x of [1.88, 1.92, 1.96]) { point(x, 1.2, -4.4); step(0.5); tap(); n += fired().hits.length; } return n; };
+  assert.ok(at(false) >= 2, 'nothing known: the help reaches him'); assert.equal(at(true), 0, 'he is behind it');
+});
+test('real things: a turret behind the wardrobe is not hit, an upgrade is drawn over everything and always is; the blade does not reach through a wall', () => {
+  indoors([BOT('foe', 4, -6.5), P('u', { bot: 1, x: 1.8, z: -4.6, perk: 'medic', hpMax: 1, hp: 1 })], { ents: { ...NO_ENTS(), turrets: [{ id: 't', owner: 'foe', team: 0, x: -0.4, z: -4.4, yaw: 0, hp: 60 }] } });
+  point(-0.4, 0.62, -4.4); tap(); assert.deepEqual(fired().hits, []); assert.equal(shots().at(-1).hit.real, true); step(0.5); point(1.8, 1.1, -4.6); tap(); assert.equal(fired().hits[0].id, 'u');
+  indoors([BOT('b', 0, -1.7)], { boxes: [[-1, 1, 0, 2.2, -1.2, -1.1]], profile: { slots: ['edge', 'pulse'] }, me: { w: 'edge' } }); G.self.weapon = 'edge'; point(0, 1.2, -1.7); step(0.3); assert.equal(G.self.target, null); G.input.fire = true; step(0.1); G.input.fire = false; assert.deepEqual((out('swing').at(-1) || { hits: [] }).hits, []);
+});
+test('real things: somebody else\'s shot that misses ends on the wall it flies into', () => {
+  indoors([BOT('b', 0, -2)]); host.ev({ k: 'shot', by: 'b', w: 'pulse', o: [0, 1.45, -2], d: [0.6, 0, 0.8], len: 40, n: 1, hits: [] }); const e = got('shot').at(-1); assert.equal(e.hit.real, true); near(e.len, 5 / 0.6, 0.02); near(e.hit.p[0], 5, 0.02);
+  ctx.mods.Room.ready = false; host.ev({ k: 'shot', by: 'b', w: 'pulse', o: [0, 1.45, -2], d: [0.6, 0, 0.8], len: 40, n: 1, hits: [] }); assert.ok(!got('shot').at(-1).hit, 'nothing known: into the air, as before');
+});
+/** A friend 4 m ahead of the wall. The depth network sees their body as it sees a sofa: it is one more thing of the room. */
+const BODY = [-0.28, 0.28, 0, 1.78, -4.15, -3.85], withFriend = (pose = {}, o = {}) => { playAR({ hit: 'both', others: [P('p2', { x: 0, z: -4, acc: 4 }), ...(o.others || [])], role: o.role || 'guest', pose: { vision: 'on', found: null, box: null, ...pose } }); ctx.mods.Room = fakeRoom([BODY, ...WALLS], () => G.self); step(0.1); log.length = 0; sent.length = 0; };
+const IN = { seen: true, box: { x: 380, y: 60, w: 80, h: 250, score: 0.8, m: 4, part: 0, away: 4, id: 1, cut: false } };
+test('real things, friends: nobody is cover for themselves: a friend whom the camera has in the sights is hit through their own body, near and far', () => {
+  for (const m of [4, 9]) { withFriend(IN); G.pose.box = { ...IN.box, m, away: m }; point(0, 1.2, -4); assert.equal(G.self.target && G.self.target.id, 'p2', 'their name is in the sights'); tap(); assert.equal(fired().hits.length, 1, m + ' m'); assert.equal(fired().hits[0].id, 'p2'); const h = shots().at(-1).hit; assert.equal(h.kind, 'player'); assert.ok(!h.real); }
+  withFriend(IN, { others: [BOT('b', 0, -5.2)] }); point(0, 1.2, -4); tap(); assert.equal(fired().hits[0].id, 'p2', 'the friend, not the bot behind them'); G.pose.seen = false; G.pose.box = null; point(0, 1.2, -5.2); step(1); tap(); assert.deepEqual(fired().hits, [], 'the bot is hidden by the friend');
+  withFriend({ seen: null, vision: 'off' }); ctx.mods.Room = fakeRoom([[-2, 2, 0, 2.4, -2.2, -2], ...WALLS], () => G.self); point(0, 1.2, -4); tap(); assert.equal(fired().hits.length, 1, 'without a word from the camera compass and GPS decide, as ever: a real thing keeps out of what is between people');
+  withFriend({ seen: false }); ctx.mods.Room = fakeRoom([[-2, 2, 0, 2.4, -2.2, -2], ...WALLS], () => G.self); point(0, 1.2, -4); tap(); assert.deepEqual(fired().hits, [], 'the camera has nobody there: they are behind the wall'); ctx.mods.Room = undefined;
+});
+test('real things, friends: nothing is drawn on a person: a shot that ends on a body the depth network sees leaves no mark, one beside it does', () => {
+  const bare = (why) => { const e = shots().at(-1); assert.equal(e.hit, null, why); assert.ok(e.len > 3.5 && e.len < 4.2, 'but it ends there: ' + e.len); }, mark = (why) => { const h = shots().at(-1).hit; assert.ok(h && h.real, why); };
+  withFriend({ seen: false }); point(0, 1.2, -4); tap(); assert.deepEqual(fired().hits, []); bare('the next look may show them there'); withFriend({ seen: null }); point(0, 1.2, -4); tap(); bare('the camera has not said anything yet');
+  withFriend({ seen: false }); point(6, 1.2, -4); tap(); mark('the wall far beside them'); withFriend({ seen: false, found: found({ yaw: 40, at: T, m: 4 }) }); ctx.mods.Room = fakeRoom([[2.2, 2.9, 0, 1.78, -3.2, -2.9], ...WALLS], () => G.self); point(2.57, 1.2, -3.06); G.pose.found.at = T; tap(); assert.equal(shots().at(-1).hit, null, 'where the camera had somebody a moment ago, whatever GPS says');
+  withFriend({ seen: false, found: found({ yaw: -60, at: T, m: 4 }) }); point(2.2, 1.2, -7); G.pose.found.at = T - 1; tap(); mark('17 degrees beside where GPS has them: the camera had the only friend over there a second ago'); G.pose.found.at = T - 9; step(1); tap(); assert.equal(shots().at(-1).hit, null, 'that is long ago');
+  withFriend({ seen: false }); host.ev({ k: 'shot', by: 'p2', w: 'pulse', o: [3, 1.2, -4], d: [-1, 0, 0], len: 40, n: 1, hits: [] }); const e = got('shot').at(-1); assert.equal(e.hit, null, 'nor by the shot of somebody else'); assert.ok(e.len < 3.2);
+  withFriend({ seen: false }); G.players.get('p2').away = true; point(0, 1.2, -4); tap(); mark('a phone that is gone is nobody'); ctx.mods.Room = undefined;
+});
+test('real things, friends: a grenade or a flash at a friend in the sights goes to their place in the rules, not to where it would roll in my room: the host measures the blast to that place', () => {
+  for (const id of ['nade', 'flash']) for (const far of [4, 9, 14]) {        // the wall is 7 m away, the friend 4 m away in the picture and `far` by GPS
+    withFriend(IN); host.snap([P('me', { name: 'Ada' }), P('p2', { x: 0, z: -far, acc: 8 })]); G.self.energy = 9; point(0, 1.2, -4); step(1); assert.equal(G.self.target && G.self.target.id, 'p2'); press(id); let n = 0; while (!out('use').length && n++ < 120) step(1 / 60);
+    const u = out('use').at(-1), v = G.players.get('p2'), e = got('gadget').at(-1); assert.ok(u, 'thrown'); assert.equal(u.g, id); near(u.x, v.rx, 0.05); near(u.z, v.rz, 0.05); assert.equal(u.y, undefined, 'at their feet'); assert.equal(e.plan, undefined, 'the picture flies to the same place, as on the other phones'); assert.deepEqual([e.to[0], e.to[2]], [u.x, u.z]);
+  }
+  withFriend({ seen: false }); G.self.energy = 9; point(-3, 1.6, -7); step(1 / 60); press('nade'); let n = 0; while (!out('use').length && n++ < 120) step(1 / 60); assert.ok(got('gadget').at(-1).plan, 'at nobody it flies through my room as before'); ctx.mods.Room = undefined;
+});
+test('real things, friends: a bot who is hidden behind a friend takes nothing from them: their name and the red dot stay, wherever GPS has them', () => {
+  for (const gps of [3, 9, 20]) { withFriend(IN, { others: [BOT('b', 0, -5.2)] }); host.snap([P('me', { name: 'Ada' }), P('p2', { x: 0, z: -gps, acc: 8 }), BOT('b', 0, -5.2)]); point(0, 1.2, -4); step(1); assert.equal(G.self.target && G.self.target.id, 'p2', 'GPS ' + gps + ' m'); tap(); assert.equal(fired().hits[0].id, 'p2'); }
+  withFriend({ seen: false }, { others: [BOT('b', 0, -5.2)] }); point(0, 1.2, -5.2); step(1); assert.equal(G.self.target, null, 'nobody the camera sees: no name for the hidden bot'); ctx.mods.Room = undefined;
+});
+test('real things: nothing in the yard, and nobody asks there', () => {
+  play({ x: 0, z: 10, yaw: 0, others: [BOT('b', 0, 4)] }); const R = ctx.mods.Room = fakeRoom([[-3, 3, 0, 2, 7, 7.4]], () => G.self); aimAt(0, 1.2, 4); step(0.1); tap(); assert.equal(fired().hits.length, 1); assert.equal(R.asked, 0); ctx.mods.Room = undefined;
+});
+test('real things, friends: my phone tells the host which bots it cannot see, four times a second at most, and nothing else about the room', () => {
+  indoors([BOT('b', 2.4, -4.4), BOT('c', -0.4, -2), P('ann', { x: 1.7, z: -5 })], { role: 'guest' }); step(1); const ins = out('in'), told = ins.filter((m) => m.hid !== undefined);
+  assert.ok(told.length >= 3 && told.length <= 5, told.length + ' of ' + ins.length); assert.ok(told.every((m) => m.hid === 'b'), 'the bot behind the wardrobe; never a person: ' + told[0].hid);
+  const plain = Object.keys(ins.find((m) => m.hid === undefined)); assert.deepEqual(Object.keys(told[0]).filter((k) => !plain.includes(k)), ['hid']);
+  sent.length = 0; host.snap([P('me', { name: 'Ada' }), BOT('b', -2.5, -2), BOT('c', -0.4, -2)]); step(1); const after = out('in').filter((m) => m.hid !== undefined); assert.ok(after.length >= 1 && after.at(-1).hid === ''); assert.ok(after.filter((m) => m.hid === '').length <= 2, 'said, and then no more');
+  sent.length = 0; ctx.mods.Room.ready = false; step(1); assert.ok(out('in').length > 5 && out('in').every((m) => m.hid === undefined), 'nothing known, nothing said'); ctx.mods.Room = undefined;
+});
+test('a host that does not say that it understands what my phone cannot see (an older page): said on G, so that my room keeps out of it', () => {
+  const say = (o) => { Client.onMessage({ t: 'welcome', id: 'me', ver: C.VERSION, set: { ...G.set }, phase: 'lobby', ...o }); return G.hostHid; }; assert.equal(say({ hid: 1 }), true); assert.equal(say({}), false); assert.equal(say({ hid: 'x' }), false); assert.equal(say({ hid: 1 }), true);
+});
+test('real things: alone, or as the host, nothing about it goes out', () => {
+  for (const role of ['solo', 'host']) { indoors([BOT('b', 2.4, -4.4)], { role }); step(1); assert.ok(out('in').every((m) => m.hid === undefined), role); } ctx.mods.Room = undefined;
+});
+test('real things: a grenade goes where the room lets it: off the wall, on the wardrobe, behind the sofa; the host is told the place where it came to rest, and the picture ends there', () => {
+  const toss = (aim) => { indoors([], { slots: ['pulse', 'scatter'] }); G.self.energy = 9; point(...aim); step(1 / 60); press('nade'); let n = 0; while (!out('use').length && n++ < 120) step(1 / 60); const u = out('use').at(-1), e = got('gadget').at(-1); assert.ok(u && e, 'thrown'); assert.equal(e.plan.length, 97 * 3); assert.ok(Math.abs(e.plan[288] - u.x) < 0.02 && Math.abs(e.plan[290] - u.z) < 0.02, `the picture ends at ${e.plan[288]}, ${e.plan[290]}, the place is ${u.x}, ${u.z}`); assert.deepEqual([e.to[0], e.to[1], e.to[2]], [u.x, u.y || 0, u.z]); return u; };
+  const wall = toss([-3, 1.6, -7]); assert.ok(wall.z > -6.95 && wall.z < -3.5 && wall.y === undefined, 'it came back off the wall: ' + JSON.stringify(wall)); const top = toss([-0.4, 0.85, -3.2]); assert.ok(Math.abs(top.y - 0.85) < 0.05 && Math.abs(top.z + 3.2) < 0.4, 'it lies on it: ' + JSON.stringify(top));
+  const back = toss([-0.4, 1.3, -5]); assert.ok(back.z < -3.65, 'over it: ' + JSON.stringify(back)); assert.ok(back.y === undefined);
+});
+test('real things: a throw at a wall of the room meets it where I aim, also a little past the far ring; a wall far outside the play space changes nothing', () => {
+  const toss = (boxes, aim) => { indoors([], { boxes, slots: ['pulse', 'scatter'], set: { space: 'room', lives: 1 } }); G.self.energy = 9; point(...aim); step(1 / 60); press('nade'); let n = 0; while (!out('use').length && n++ < 120) step(1 / 60); return { e: got('gadget').at(-1), u: out('use').at(-1) }; };
+  const a = toss(WALLS, [-1.5, 1.6, -7]); let hit = null; for (let i = 0; i < 97; i++) if (a.e.plan[i * 3 + 2] < -6.75) { hit = a.e.plan[i * 3 + 1]; break; } assert.ok(hit > 1 && hit < 2.4, 'it meets the wall at ' + hit); assert.ok(a.u.z > -6.95, JSON.stringify(a.u));
+  const b = toss([[-30, 30, 0, 6, -40, -20]], [0, 1.6, -20]); assert.ok(Math.hypot(b.u.x, b.u.z) < 6.8, 'a level phone out of doors: ' + JSON.stringify(b.u)); ctx.mods.Room = undefined;
+});
+test('real things: a rocket knows its wall, a turret stands before it, not in it', () => {
+  indoors([]); G.self.energy = 9; point(0, 1.6, -7); step(1 / 60); assert.equal(Client.useGadget('rocket'), true); const r = out('use').at(-1); assert.ok(Math.abs(r.far - 7) < 0.05, JSON.stringify(r)); step(0.5); G.self.energy = 9; point(1.8, 1.2, -2.6); step(1 / 60); assert.equal(Client.useGadget('turret'), true); const t = out('use').at(-1); assert.ok(!ctx.mods.Room.inside(t.x, t.z, 0.2) && t.z > -2.6, JSON.stringify(t)); assert.equal(t.y, undefined); ctx.mods.Room = undefined;
+});
+test('real things: a long throw that would roll on ends where the host lets it end, in the picture too', () => {
+  let far = 0;
+  for (const [x, z] of [[0, 0], [0, -19], [8, 5]]) for (const [d, tall] of [[20, 0.3], [23, 0.4], [24, 0.3], [25, 0.2], [25.3, 0.15], [25.5, 0.5], [25.8, 0.8], [25.9, 0.1]]) {        // something low out there: aimed at its top edge it goes over and rolls on
+    indoors([], { boxes: [[-40, 40, 0, tall, z - d - 0.1, z - d]], slots: ['pulse', 'scatter'], set: { space: 'field' } }); G.self.x = x; G.self.z = z; G.self.energy = 9; point(x, tall * 0.98, z - d); step(1 / 60); press('nade'); let n = 0; while (!out('use').length && n++ < 120) step(1 / 60);
+    const u = out('use').at(-1), e = got('gadget').at(-1), who = `from ${x},${z} at ${d} m, ${tall} m tall`, way = Math.hypot(u.x - x, u.z - z); assert.ok(u && e.plan, who); if (way > GADGETS.nade.range - 0.05) far++;
+    assert.ok(way <= GADGETS.nade.range + 0.01, `${who}: ${way.toFixed(2)} m`); assert.ok(Math.hypot(u.x, u.z) <= Arena.AR_RADIUS, `${who}: ${Math.hypot(u.x, u.z).toFixed(2)} m from the middle`); assert.ok(!(u.y > 2.2));
+    assert.ok(Math.hypot(e.plan[288] - u.x, e.plan[290] - u.z) < 0.02, `${who}: the picture ends at ${e.plan[288]}, ${e.plan[290]}, the place is ${u.x}, ${u.z}`); assert.ok(Math.hypot(e.plan[0] - x, e.plan[2] - z) < 1, `and begins in the hand: ${e.plan[0]}, ${e.plan[2]} ${who}`);
+  }
+  assert.ok(far > 9, far + ' of 24 come to the limit');
+});
+test('real things: without the room a throw is what it was, to the letter', () => {
+  indoors([]); ctx.mods.Room.ready = false; G.self.energy = 9; point(-3, 0, -7); step(1 / 60); press('nade'); let n = 0; while (!out('use').length && n++ < 120) step(1 / 60); assert.deepEqual(Object.keys(out('use')[0]), ['t', 'g', 'x', 'z', 'yaw', 'pitch']); assert.equal(got('gadget')[0].plan, undefined); step(0.6); G.self.energy = 9; Client.useGadget('rocket'); assert.deepEqual(Object.keys(out('use').at(-1)), ['t', 'g', 'x', 'z', 'yaw', 'pitch']); ctx.mods.Room = undefined;
 });

@@ -399,7 +399,7 @@ const S = {
   ready: false, ctx: null, R: null, G: null, View: null, Arena: null,
   q: 2, ar: false, time: 0.5, dt: 0.5, frame: 0, cam: [0, EYE, 0], count: 0, digits: 0,
   mesh: null, numMesh: null, inst: null, numInst: null, buf: null, numBuf: null, mat: null, numMat: null,
-  light: null, lightPeak: 0, lightAge: 9, lightDur: 0.4,
+  light: null, lightPeak: 0, lightAge: 9, lightDur: 0.4, lit: 1,
 };
 // Own mulberry32 with its state in a typed array. core makeRng() keeps its state in a closure variable, which V8 boxes
 // as a heap number on almost every call: measured at ~3.5 KB of garbage per frame with a few hundred flickering sparks.
@@ -588,7 +588,11 @@ const vec3of = (v, out) => {
   if (typeof v.length === 'number') { out[0] = +v[0]; out[1] = +v[1]; out[2] = +v[2]; } else { out[0] = +v.x; out[1] = +v.y; out[2] = +v.z; }
   return out[0] === out[0] && out[1] === out[1] && out[2] === out[2];
 };
+/** What the camera has seen of the real room (src/room/room.js), once it knows any: chips, sparks and cases land on it. */
+function realRoom() { const R = S.ar ? S.ctx.mods.Room : null; return R && R.ready && R.touch ? R : null; }
 /** Height of the surface under a point (ground or a box top), or -1 when it is more than `reach` below. */
+/** In a real room a grenade that goes off higher than the host tells it on the floor (BLAST_Y, half a metre) lies on the sofa or on a table: it throws up no floor and blackens none. */
+const onThing = (kind, y) => S.ar && (kind === 'nade' || kind === 'flash') && y > 0.7;
 function floorUnder(x, y, z, reach) {
   if (S.ar || S.G.world !== 'sim') return y <= reach ? 0 : -1;
   const h = S.Arena.ray('sim', x, y + 0.25, z, 0, -1, 0, reach + 0.25);
@@ -745,7 +749,8 @@ function wallScorch(x, y, z, fb) {
   if (best < reach) decal(SOOTED, x + bx * best, y, z + bz * best, nx, 0, nz, fb * 1.9 * (1 - 0.5 * best / reach), 26, 0.8, 0.03);
 }
 
-function impactWorld(x, y, z, nx, ny, nz, ix, iy, iz, c, k, delay) {
+/** real: the camera saw this thing (SPEC, the real room), its mark is small and lies on it; soft: a sofa or a bed, which gives: no sparks, no chips, a breath of fluff. */
+function impactWorld(x, y, z, nx, ny, nz, ix, iy, iz, c, k, delay, real = false, soft = false) {
   // a hole with the face broken off round it, a spit of dust along the surface normal, chips that fall; hardly any light
   const g = P.glow, d = g.d, s = P.smoke, sd = s.d, ground = ny > 0.7, sim = !S.ar && S.G.world === 'sim';
   const px = x + nx * 0.03, py = y + ny * 0.03, pz = z + nz * 0.03, sh = shadeAt(px, py, pz);
@@ -754,10 +759,11 @@ function impactWorld(x, y, z, nx, ny, nz, ix, iy, iz, c, k, delay) {
   const dn = ix * nx + iy * ny + iz * nz;
   let rx = ix - 2 * dn * nx + nx * 0.9, ry = iy - 2 * dn * ny + ny * 0.9, rz = iz - 2 * dn * nz + nz * 0.9;
   const rl = Math.hypot(rx, ry, rz) || 1; rx /= rl; ry /= rl; rz /= rl;
-  sparks(g, many(3 * k), RAMP.spark, px, py, pz, rx, ry, rz, 0.8, 3, 9, 0.08, 0.22, 0.012, HOT, 0.9, delay, 9.8, 0);
-  if (!S.ar || ground) { decal((sim && !ground && y > 0.95 ? HOLE : STONE) + (rng() * 4 | 0), x, y, z, nx, ny, nz, rnd(0.22, 0.32) * Math.sqrt(k), 24 + rng() * 4, 1, delay); tint(P.decal.d, P.decal.last, stuff, sh * 1.12); }
+  if (!soft) sparks(g, many(3 * k), RAMP.spark, px, py, pz, rx, ry, rz, 0.8, 3, 9, 0.08, 0.22, 0.012, HOT, 0.9, delay, 9.8, 0);
+  if (real) { decal(HOLE + (rng() * 4 | 0), x, y, z, nx, ny, nz, (soft ? rnd(0.07, 0.1) : rnd(0.13, 0.19)) * Math.sqrt(k), 24 + rng() * 4, soft ? 0.8 : 1, delay); tint(P.decal.d, P.decal.last, soft ? DENT : stuff, Math.min(1, S.lit)); }      // a part of that wall: with the shader's root of the room's light it takes all of it
+  else if (!S.ar || ground) { decal((sim && !ground && y > 0.95 ? HOLE : STONE) + (rng() * 4 | 0), x, y, z, nx, ny, nz, rnd(0.22, 0.32) * Math.sqrt(k), 24 + rng() * 4, 1, delay); tint(P.decal.d, P.decal.last, stuff, sh * 1.12); }
   basis(nx, ny, nz);
-  const chips = S.q > 0 ? many(5 * k) : 2;
+  const chips = soft ? 0 : S.q > 0 ? many(5 * k) : 2;
   for (let i = 0; i < chips; i++) {
     coneDir(nx, ny, nz, 0.95, D); const v = rnd(1.2, 4.2), sz = rnd(0.012, 0.034) * Math.sqrt(k);
     o = emit(s, CHIPS + (rng() * 4 | 0), RAMP.stone, px, py, pz, rnd(0.6, 1.1), sz, sz); vel(sd, o, D[0] * v, D[1] * v + 0.8, D[2] * v);
@@ -773,7 +779,7 @@ function impactWorld(x, y, z, nx, ny, nz, ix, iy, iz, c, k, delay) {
 }
 /** How bright a thing made of plain matter stands there: full in the sun of the range, about a third in its shade. */
 function shadeAt(x, y, z) { const m = S.ctx.mods && S.ctx.mods.Arena3D; return S.ar || !m || !m.sunAt ? 1 : 0.42 + 0.58 * m.sunAt(x, z, Math.max(0.05, y)); }
-const PLASTER = [1.12, 1.02, 0.88], STONEDUST = [0.92, 0.80, 0.63], ROOMDUST = [0.92, 0.9, 0.87];
+const DENT = [0.42, 0.4, 0.38], PLASTER = [1.12, 1.02, 0.88], STONEDUST = [0.92, 0.80, 0.63], ROOMDUST = [0.92, 0.9, 0.87];
 const lerp3 = (a, b, t) => a + (b - a) * t;
 const DUST = [0.95, 0.83, 0.66], WISP = [0.7, 0.69, 0.68];
 
@@ -992,7 +998,7 @@ function explode(kind, x, y, z, r) {
   const b = BOOM[kind] || BOOM.nade, g = P.glow, d = g.d, s = P.smoke, sd = s.d;
   if (kind === 'turret') r = clamp(r || 2.6, 2.2, 3.4);
   else if (!(r > 0)) r = 4;                                 // event without a radius
-  const fb = Math.max(0.6, r * b.fb), floor = floorUnder(x, y, z, 1.6), grounded = floor >= 0;
+  const fb = Math.max(0.6, r * b.fb), floor = onThing(kind, y) ? -1 : floorUnder(x, y, z, 1.6), grounded = floor >= 0;
   const cy = grounded ? Math.max(y, floor + fb * 0.5) : y, sh = shadeAt(x, cy, z);
   pushSmoke(x, cy, z, fb * 4, 9);
   // 1. the flash: sixty milliseconds of white light with a ragged heart
@@ -1059,7 +1065,7 @@ function flashBang(x, y, z, r) {
     o = emit(s, i & 1 ? PUFF : PUFF2, RAMP.smoke, x + D[0] * 0.3, cy + D[1] * 0.25, z + D[2] * 0.3, rnd(1.8, 3.2), 0.5, rnd(1.6, 2.4));
     vel(sd, o, D[0] * 1.6 + 0.2, rnd(0.3, 0.8), D[2] * 1.6); sd[o + DRAG] = 1.6; sd[o + GROW] = 2; sd[o + ROT] = rnd(-1, 1); sd[o + SPIN] = rnd(-0.2, 0.2); sd[o + ALPHA] = 0.55; sd[o + SOFTG] = 0.4; tint(sd, o, WISP, shadeAt(x, cy, z));
   }
-  if (cy < 2) dustRing(x, z, S.q > 0 ? 6 : 3, 3, 0.7, 0.4);
+  if (cy < 2 && !onThing('flash', y)) dustRing(x, z, S.q > 0 ? 6 : 3, 3, 0.7, 0.4);
   pulseLight(x, cy + 0.5, z, WHITE, 2.6, r * 3 + 6, 0.3);
   shake(0.25, x, cy, z, r);
 }
@@ -1181,8 +1187,11 @@ function placeNumber(m) {
   if (m.kind === N_PLATE || m.kind === N_MARK) { plateBox(m.kind, dist); m.side = PL[0] + 7; m.rise = PL[1] + drift; }
   else if (m.kind === N_BOSS) { m.side = BOSS_NUM_X * m.k / Math.max(1, dist) * NF[2] + 6; m.rise = drift; }
   else { m.side = -1; m.rise = h0 * 0.6 + drift; }
-  m.top = m.rise + h0 * 0.75;
+  m.top = m.rise + h0 * 0.75; m.hid = (m.kind === N_PLATE || m.kind === N_BOSS) && behind(m);
 }
+/** A bot behind a real wall or sofa has no plate (SPEC, the real room): its number would say where it is all the same. */
+const MAN = { x: 0, z: 0 };
+function behind(m) { const R = S.ar && S.ctx.mods.Room; if (!R || !R.ready) return false; MAN.x = m.x; MAN.z = m.z; return R.share(MAN, m.kind === N_BOSS ? m.k : 1) < 0.2; }
 function writeNumbers() {
   const out = S.numBuf.array;
   NF[0] = clamp(S.View.h * 0.036, 13, 26);               // digit height in CSS px before distance / emphasis
@@ -1195,6 +1204,7 @@ function writeNumbers() {
     if (!m.on) continue;
     let top = m.top;                                        // top of this target's whole stack
     for (let k = 0; k < NUM_MAX; k++) { const q = NUMS[k]; if (q.on && q.id === m.id && q.top > top) top = q.top; }
+    if (m.hid) continue;
     const h = m.h, adv = h * 0.6, c = m.kill ? NUM_KILL : m.head ? NUM_HEAD : NUM_BODY, alpha = sat((m.life - m.age) / 0.28);
     let v = m.val, nd = 0;
     do { DIG[nd++] = v % 10; v = (v / 10) | 0; } while (v > 0 && nd < 4);
@@ -1335,7 +1345,7 @@ function onShot(e) {
   } else if (kind === 'turret') {
     metalSparks(ex, ey, ez, dx, dy, dz, c, k, delay);
     if (e.mine && hit.id != null) rememberHit(hit.id, ex, ey, ez);
-  } else if (kind === 'world') impactWorld(ex, ey, ez, nx, ny, nz, dx, dy, dz, c, k, delay);
+  } else if (kind === 'world') impactWorld(ex, ey, ez, nx, ny, nz, dx, dy, dz, c, k, delay, !!(hit && hit.real), !!(hit && hit.soft));
   else if (L > 1.2 && (e.mine || S.q > 0)) fizzle(ex, ey, ez, L, c, k, delay);
 }
 /** Is whoever was hit something this game draws (a rig, a body on the range)? In the real world a real person is the
@@ -1528,7 +1538,7 @@ function syncEnv() {
   S.mat.uniforms.uView.value.set(Math.max(1, View.w), Math.max(1, View.h));
   // The room's light (Engine.camLight, real world only): what is not light itself takes its tint and the root of its
   // level (smoke in a dark room is dim, not black); light covers more of a bright picture and less of a dark one.
-  const cl = S.ar ? R.camLight : null, lv = cl && cl.level > 0 ? +cl.level : 1, lk = Math.sqrt(lv);
+  const cl = S.ar ? R.camLight : null, lv = cl && cl.level > 0 ? +cl.level : 1, lk = S.lit = Math.sqrt(lv);
   S.mat.uniforms.uLit.value.set(lk * (cl && cl.r > 0 ? +cl.r : 1), lk * (cl && cl.g > 0 ? +cl.g : 1), lk * (cl && cl.b > 0 ? +cl.b : 1));
   S.mat.uniforms.uOcc.value.set(S.ar ? clamp(0.45 + 0.3 * lv, 0.5, 0.95) : 0, S.ar ? 0.5 : 0.3);
   // what lights smoke, dust, marks and chips: the sun of the range (as bright as where I stand), or the room
@@ -1555,7 +1565,7 @@ export const Fx = {
     for (let i = 0; i < MOTE.length; i++) MOTE[i] = mr();
     S.q = clamp(R.quality == null ? 2 : R.quality | 0, 0, 2);
     buildMeshes(THREE, R);
-    const yard = S.Arena.ARENA; S.roomPhys = makePhysics([], null); S.yardPhys = yard ? makePhysics(yard.boxes, yard) : S.roomPhys; S.phys = S.roomPhys;
+    const yard = S.Arena.ARENA; S.roomPhys = makePhysics([], null, realRoom); S.yardPhys = yard ? makePhysics(yard.boxes, yard) : S.roomPhys; S.phys = S.roomPhys;
     S.cases = makeWorldCases(THREE, R.world);
     const bus = ctx.bus;
     bus.on('shot', onShot); bus.on('swing', onSwing); bus.on('hitconfirm', onHitConfirm); bus.on('damage', onDamage); bus.on('kill', onKill);

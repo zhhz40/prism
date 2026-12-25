@@ -24,6 +24,7 @@ export const DEFAULT_CFG = {
   aimAssist: true,    // touch only
   arFov: 66,          // horizontal field of view of the phone camera, degrees (AR overlay calibration)
   arSpace: 'room',    // play space a new real-world match starts with: room | yard | field (Settings; the lobby and practice can change it per match)
+  cover: false,       // real cover: real things the camera sees hide the bots behind them (src/room; the switch in Settings brings the files)
   arSafety: false,    // the one-time "look where you walk" note has been read
   controls: 'simple', // simple = scope, fire, reload and the grenade on the play screen | pro = also swap and all the gear buttons
   nade: true,         // simple controls: show the grenade button (SPEC 13.14)

@@ -18,16 +18,17 @@ test('every file is the one the notice names, byte for byte, and under GitHub\'s
   for (const [, name, bytes, sum] of rows) { const z = readFileSync(join(ROOM, name)), raw = gunzipSync(z); assert.equal(raw.length, +bytes, name); assert.equal(sha(raw), sum, name); assert.ok(z.length < 30e6); }
   assert.match(note, /Apache License 2\.0/); assert.match(note, /MIT License/);
 });
-test('the pieces of dist/: right length and sum, about 2 MB each, and together the file again; the same input gives the same pieces', async () => {
+test('the pieces of dist/: right length and sum, half a MB each at most, so that a slow line shows how far it is, and together the file again; the same input gives the same pieces', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'room-'));
   try {
     const t = await buildRoom(dir), names = readdirSync(dir), again = await buildRoom(dir); assert.deepEqual(again, t); let n = 0;
     for (const route of ['gpu', 'cpu']) for (const kind of ['run', 'ort', 'net']) {
-      const parts = t[route][kind].parts.map(([len, sum], i) => { const b = readFileSync(join(dir, `room-${route}-${kind}-${i + 1}.bin`)); assert.equal(b.length, len); assert.equal(sha(b), sum); assert.ok(len <= 2.1e6); n++; return b; });
+      const parts = t[route][kind].parts.map(([len, sum], i) => { const b = readFileSync(join(dir, `room-${route}-${kind}-${i + 1}.bin`)); assert.equal(b.length, len); assert.equal(sha(b), sum); assert.ok(len <= 0.53e6); n++; return b; });
       const raw = gunzipSync(Buffer.concat(parts)); assert.equal(raw.length, t[route][kind].len);
       if (kind === 'run') { const js = raw.toString(); assert.ok(raw.length < 200e3, 'worker ' + raw.length); assert.match(js, /ONNX Runtime Web v1\.31\.1/); }
     }
-    assert.equal(names.filter((f) => /\.bin$/.test(f)).length, n); assert.ok(names.includes('room-notice.txt'));
+    assert.equal(names.filter((f) => /\.bin$/.test(f)).length, n); const said = readFileSync(join(dir, 'room-notice.txt'), 'utf8'); assert.match(said, /Depth Anything V2 Small/); assert.match(said, /Apache License/);
+    for (const [who, words] of [['protocolbuffers/protobuf', 'Google Inc'], ['Eigen', 'MPL'], ['google/flatbuffers', 'Apache License'], ['abseil-cpp', 'Apache License'], ['nlohmann/json', 'Niels Lohmann'], ['dawn', 'Dawn']]) { const at = said.indexOf('\n' + who + '\n'); assert.ok(at > 0, 'the parts inside ONNX Runtime are named, with their licences: ' + who); assert.ok(said.indexOf(words, at) > at, who + ': ' + words); }
     const mb = (r) => ['run', 'ort', 'net'].reduce((s, k) => s + t[r][k].parts.reduce((q, p) => q + p[0], 0), 0) / 1e6; assert.ok(mb('gpu') < 23 && mb('cpu') < 27, mb('gpu') + ' ' + mb('cpu'));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

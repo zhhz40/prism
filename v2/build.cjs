@@ -16,9 +16,9 @@ const PACKS = ['audio-pack.js', 'sfx-pack.js', 'stage-pack.js', 'trooper-pack.js
 const starters = () => { const s = fs.readFileSync(path.join(ROOT, 'src/core/const.js'), 'utf8'), ids = [...(/DEFAULT_SLOTS = \[([^\]]*)\]/.exec(s) || ['', ''])[1].matchAll(/\w+/g)].map((m) => m[0]); return ['hands', 'nade', ...ids, (/BLADE = '(\w+)'/.exec(s) || [])[1]].map((id) => 'gun-' + id + '.js'); };
 const copyPack = (dir, f) => { const from = path.join(ROOT, 'assets', f); if (fs.existsSync(from)) fs.copyFileSync(from, path.join(dir, f)); };
 
-/** Real cover (src/room): the network, the runtime and the worker of both routes, packed with gzip and cut into pieces of 2 MB beside the page.
+/** Real cover (src/room): the network, the runtime and the worker of both routes, packed with gzip and cut into pieces of half a MB beside the page (the page cannot see how far a piece is, only that it has come: SPEC 16.4).
  *  -> the table src/room/files.js works with: { gpu: { run, ort, net }, cpu: { ... } }, each { len, parts: [[bytes, sha-256], ...] }; null without assets/room. */
-const PIECE = 2 * 1024 * 1024;
+const PIECE = 512 * 1024;
 async function buildRoom(dir) {
   const from = path.join(ROOT, 'assets/room'), table = {}; if (!fs.existsSync(path.join(from, 'net-gpu.onnx.gz'))) return null;
   fs.mkdirSync(dir, { recursive: true }); for (const f of fs.readdirSync(dir)) if (/^room-[\w-]+\.bin$/.test(f)) fs.unlinkSync(path.join(dir, f));
@@ -32,7 +32,7 @@ async function buildRoom(dir) {
       table[route][kind] = { len, parts: list };
     }
   }
-  fs.writeFileSync(path.join(dir, 'room-notice.txt'), fs.readFileSync(path.join(from, 'NOTICE.txt'), 'utf8') + '\n\n' + fs.readFileSync(path.join(from, 'LICENSE-Apache-2.0.txt'), 'utf8'));
+  fs.writeFileSync(path.join(dir, 'room-notice.txt'), fs.readFileSync(path.join(from, 'NOTICE.txt'), 'utf8') + '\n\n' + fs.readFileSync(path.join(from, 'LICENSE-Apache-2.0.txt'), 'utf8') + '\n\n' + fs.readFileSync(path.join(from, 'ORT-NOTICES.txt'), 'utf8'));
   return table;
 }
 

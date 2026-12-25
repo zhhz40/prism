@@ -17,7 +17,7 @@ const SNAP_MAY = ['boss', 'hpMax', 'perk', 'dark'];
 const WAVE_FIELDS = ['n', 'left', 'next', 'boss', 'perks', 'pick', 'chance'];
 
 // SPEC section 7, checked on every message the host sends in every test below.
-const MSG = { welcome: ['id', 'ver', 'set', 'phase'], kick: ['why'], hostbye: [], lobby: ['set', 'players', 'canStart', 'why'],
+const MSG = { welcome: ['id', 'ver', 'set', 'phase', 'hid'], kick: ['why'], hostbye: [], lobby: ['set', 'players', 'canStart', 'why'],
   phase: ['phase', 'n', 'set', 'countdown', 'origin'], snap: ['at', 'left', 'players', 'ents', 'score'], ev: ['e'], end: ['n', 'result'] };
 /** Fields a message may carry on top: phase.boosts is only in the copy for a player whose boost receipt the host holds. */
 const MSG_MAY = { phase: ['boosts'] };
@@ -237,7 +237,7 @@ test('hello is answered with welcome then lobby; the row carries the public prof
   T.join('host', '  Ann\u0007   Lee  ', { skin: 'frost', level: 7, slots: ['longshot', 'volt'], mk: [3, 2], beam: 'ice', use: ['armor'] });
   assert.deepEqual(T.sent.map((s) => s.to + ':' + s.m.t), ['host:welcome', '*:lobby']);
   const w = T.sent[0].m, l = T.sent[1].m;
-  assert.deepEqual(w, { t: 'welcome', id: 'host', ver: VERSION, set: { mode: 'ffa', mins: 5, world: 'sim', botCount: 0, botLevel: 2, hit: 'both', space: 'yard', fair: false, lives: 0 }, phase: 'lobby' });
+  assert.deepEqual(w, { t: 'welcome', id: 'host', ver: VERSION, set: { mode: 'ffa', mins: 5, world: 'sim', botCount: 0, botLevel: 2, hit: 'both', space: 'yard', fair: false, lives: 0 }, phase: 'lobby', hid: 1 });
   assert.deepEqual(l.players, [{ id: 'host', name: 'Ann Lee', team: 0, bot: 0, host: true, fix: false, cam: null, level: 7, skin: 'frost', beam: 'ice', mk: 3 }]);
   assert.deepEqual(Object.keys(l).sort(), ['canStart', 'players', 'set', 't', 'why']);
   assert.deepEqual(T.p('host').slots, ['longshot', 'volt']);
@@ -1849,7 +1849,7 @@ wallTest('drone API: api.H is the live host state; foes and canSee answer for re
   const T = droneDuel();
   const api = T.api, bot = T.p('b1'), me = T.p('host');
   assert.equal(api.H, Host.H);
-  assert.deepEqual(Object.keys(api).sort(), ['H', 'canSee', 'fire', 'foes', 'reload', 'swap', 'use']);
+  assert.deepEqual(Object.keys(api).sort(), ['H', 'canSee', 'fire', 'foes', 'reload', 'room', 'set', 'swap', 'use']);
   for (const k of ['players', 'set', 'world', 'phase', 'now', 'centre', 'ents', 'rng']) assert.ok(k in api.H, 'api.H.' + k);
   assert.ok(api.H.players instanceof Map && api.H.players.get('b1') === bot);
   assert.deepEqual([api.H.phase, api.H.world, api.H.set.mode, api.H.centre], ['play', 'sim', 'team', { x: 0, z: 0 }]);
@@ -2500,6 +2500,19 @@ test('real world: a hit is as strong as the distance the camera saw, as far as b
   assert.ok(near(one({ dist: 2 }, 3), mul(gap() - 6), 1e-6), 'two good fixes: not nearer than they can be'); assert.ok(near(one({}), mul(gap()), 1e-6), 'no distance told: GPS');
 });
 
+test('real cover, alone: bots, upgrades and drops are set down where the room has space; with friends nobody\'s room decides (SPEC, the real room)', () => {
+  const asked = [], wall = (max) => ({ ready: true, stand(x, z, out) { asked.push(x); const d = Math.hypot(x, z), k = d > max ? max / d : 1; out[0] = x * k; out[1] = z * k; return true; } });
+  const T = boot({ role: 'solo', set: { mode: 'ffa', world: 'ar', botCount: 3, botLevel: 1, mins: 5, space: 'room' } }); T.ctx.mods.Room = wall(3.4); T.clear(); T.begin();
+  for (const b of H.players.values()) if (b.bot) assert.ok(Math.hypot(b.x, b.z) < 3.41, 'before the wall: ' + Math.hypot(b.x, b.z)); assert.equal(T.api.room(), T.ctx.mods.Room);
+  T.ctx.mods.Room.ready = false; assert.equal(T.api.room(), null, 'nothing known: as it was');
+  const F = boot({ set: { mode: 'ffa', world: 'ar', hit: 'both', mins: 5 } }); F.ctx.mods.Room = wall(3.4); asked.length = 0; assert.equal(F.api.room(), null, 'the host\'s sofa is no friend\'s sofa'); assert.equal(asked.length, 0);
+  const S = boot({ role: 'solo', set: { mode: 'ffa', world: 'sim', botCount: 1, botLevel: 1, mins: 5 } }); S.ctx.mods.Room = wall(3.4); assert.equal(S.api.room(), null, 'the training yard');
+});
+test('real cover, alone: the 3-2-1 waits while the player shows the phone his floor, and with friends it does not', () => {
+  const T = boot({ role: 'solo', set: { mode: 'ffa', world: 'ar', botCount: 1, botLevel: 1, mins: 5, space: 'room' } }), R = T.ctx.mods.Room = { hold: true, ready: false }; Host.start(); T.run(RULES.countdown + 0.5); assert.equal(H.phase, 'countdown');
+  R.hold = false; T.run(RULES.countdown - 0.2); assert.equal(H.phase, 'play', 'and then a whole 3-2-1');
+  const F = boot({ set: { mode: 'ffa', world: 'sim', mins: 5 } }); F.ctx.mods.Room = { hold: true }; F.join('g1', 'Bo'); Host.start(); F.run(RULES.countdown + 0.1); assert.equal(H.phase, 'play');
+});
 test('real world: the play space decides where drones arrive, and at "Go" the ones nobody faces come round to the front (SPEC 11.4)', () => {
   const RING = { room: [6, 8], yard: [13, 18], field: [24, 45] };
   for (const space of ['room', 'yard', 'field']) {
@@ -2685,7 +2698,7 @@ test('a guest who drops mid-match keeps score and health for a rejoin by pid on 
   T.clear();
   Host.onMessage('g1x', { t: 'hello', pid: 'pid-g1-x', name: 'Renamed', ver: VERSION, slots: ['volt', 'longshot'], skin: 'gold', level: 50 });
   assert.deepEqual(T.sent.map((s) => s.to + ':' + s.m.t), ['g1x:welcome', 'g1x:phase', 'g1x:snap'], 'straight back into the running match');
-  assert.deepEqual(T.sent[0].m, { t: 'welcome', id: 'g1x', ver: VERSION, set: T.sent[0].m.set, phase: 'play' });
+  assert.deepEqual(T.sent[0].m, { t: 'welcome', id: 'g1x', ver: VERSION, set: T.sent[0].m.set, phase: 'play', hid: 1 });
   assert.deepEqual([T.sent[1].m.phase, T.sent[1].m.countdown], ['play', 0]);
   assert.equal(T.p('g1x'), bo, 'the same record');
   assert.deepEqual([bo.id, bo.name, bo.k, bo.hp, bo.slots], ['g1x', 'Bo', 1, 40, ['pulse', 'scatter']], 'name and loadout are fixed for the match');

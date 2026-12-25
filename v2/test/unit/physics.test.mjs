@@ -1,7 +1,8 @@
 // Small thrown things (src/render/physics.js): they fall, bounce, lose speed and never end up inside the yard's stone.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { makePhysics, planThrow, sampleThrow, PLAN_N } from '../../src/render/physics.js';
+import { makePhysics, planThrow, throwAt, sampleThrow, PLAN_N } from '../../src/render/physics.js';
+import { fakeRoom, SOFA, WALLS } from './fakeroom.mjs';
 import { ARENA as LIVE, makeArena } from '../../src/core/arena.js';
 
 /** The live yard is empty; the stones these tests throw at stand in a yard of their own. */
@@ -77,4 +78,21 @@ test('its way never goes through stone, and it still ends at the spot', () => {
     assert.ok(Math.hypot(o[0] - c.x, o[2] - c.z) < 0.03);
   }
   assert.ok(bad <= 15, bad + ' of 300 pass through something');
+});
+
+// ---------- real things (src/room): what a ball meets that no box describes ----------
+const SELF = { x: 0, z: 0 }, room = (...boxes) => fakeRoom(boxes, () => SELF);
+const flown = (R, aim, flat, dur = 0.8, fuse = 1.1) => { const out = new Float32Array(PLAN_N * 3), rest = [0, 0, 0], ph = makePhysics([], null, () => R); throwAt(out, ph, 0.15, 1.42, -0.3, aim[0], aim[1], aim[2], dur, fuse, 0.033, rest, flat); return { out, rest, y: (i) => out[i * 3 + 1], z: (i) => out[i * 3 + 2] }; };
+test('a real room: a grenade against the wall comes back off it and lies on the floor before it', () => {
+  const R = room(...WALLS), f = flown(R, [0.4, 1.5, -7]); let far = 0; for (let i = 0; i < PLAN_N; i++) far = Math.min(far, f.z(i)); assert.ok(far < -6.8 && far > -7.01, 'it reaches the wall: ' + far); assert.ok(f.rest[2] > -6.9 && f.rest[2] < -4, 'and comes to rest before it: ' + f.rest); assert.ok(f.rest[1] < 0.05);
+  assert.ok(Math.abs(f.out[(PLAN_N - 1) * 3] - f.rest[0]) < 1e-4 && Math.abs(f.z(PLAN_N - 1) - f.rest[2]) < 1e-4, 'the picture ends where the place is');
+});
+test('a real room: over the sofa it falls behind it, onto the sofa it stays up there, against its front it lies before it', () => {
+  const R = room(SOFA, ...WALLS), over = flown(R, [-0.4, 0, -5.2]); assert.ok(over.rest[2] < -3.7 && over.rest[1] < 0.06, 'behind: ' + over.rest); for (let i = 0; i < PLAN_N; i++) { const z = over.z(i); if (z < -2.75 && z > -3.55) assert.ok(over.y(i) > 0.84, `never through it: ${over.y(i)} at ${z}`); }
+  const on = flown(R, [-0.4, 0.85, -3.2], true); assert.ok(Math.abs(on.rest[1] - 0.85) < 0.06 && on.rest[2] < -2.7 && on.rest[2] > -3.6, 'on it: ' + on.rest);
+  const before = flown(R, [-0.4, 0.4, -2.7]); assert.ok(before.rest[2] > -2.7 && before.rest[1] < 0.06, 'before it: ' + before.rest);
+});
+test('a real room: nothing known there is open floor, and the yard asks nobody', () => {
+  const a = new Float32Array(PLAN_N * 3), b = new Float32Array(PLAN_N * 3); let asked = 0; const R = room(); planThrow(a, makePhysics([], null), 0, 1.4, 0, 1, -8, 0.8, 1.1, 0.033); planThrow(b, makePhysics([], null, () => null), 0, 1.4, 0, 1, -8, 0.8, 1.1, 0.033); assert.deepEqual(a, b);
+  planThrow(b, makePhysics([], null, () => { asked++; return R; }), 0, 1.4, 0, 1, -8, 0.8, 1.1, 0.033); assert.ok(asked > 0); for (let i = 0; i < a.length; i++) assert.ok(Math.abs(a[i] - b[i]) < 1e-4);
 });

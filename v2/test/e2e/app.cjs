@@ -60,7 +60,7 @@ G.worker = async (b, site) => {
   check('the yard is kept after its first use and not fetched again', y1 > 1e6 && y2 === y1 && n1 === 1, [y1, y2, n1]);
   // real cover (src/room): never part of the installed app, and the player's download is not thrown away by a new version
   check('the worker did not fetch the network of real cover', !site.got.some((n) => /^room-/.test(n)), site.got.filter((n) => /^room-/.test(n)));
-  await page.evaluate(async () => { const c = await caches.open('prismroom-1'); await c.put('room-gpu-net-1.bin?v=abc', new Response('model')); });
+  await page.evaluate(async () => { const c = await caches.open('prismroom-1'); await c.put('room-gpu-net-1.bin?v=abc', new Response('model')); await c.put('room-notice.txt', new Response('licences')); });
   // a new version is on the site although the browser may keep the old page for ten minutes
   site.over['index.html'] = Buffer.from(fs.readFileSync(path.join(DIST, 'index.html'), 'utf8').replace('<title>Prism Tag</title>', '<title>Prism Tag 2</title>'));
   await page.goto(site.url); check('a new version arrives on the very next visit', (await page.title()) === 'Prism Tag 2', await page.title());
@@ -76,6 +76,7 @@ const after = (await kept())['prism-packs'].map((u) => /gun-(\w+)\.js\?sum=/.exe
   site.down = true; t0 = Date.now(); await page.goto(site.url); const up = await until(page, () => window.__pt && window.__pt.frames > 0 && document.querySelector('#screens button'), null, 20000);
   check('no network at all: the game still opens', up && (await page.title()) === 'Prism Tag 2', Date.now() - t0);
   check('... and the yard with it', (await yard()) === y1);
+  check('... and the page with the licences of what real cover brought', (await page.evaluate(() => fetch('room-notice.txt').then((r) => r.text(), () => ''))) === 'licences');
   const c = await page.evaluate(() => fetch('someone.json').then(() => 'answered', () => 'left alone')); check('anything else is not answered for', c === 'left alone', c);
   site.down = false; site.over = {};
   check('no page errors', !errors.length, errors);

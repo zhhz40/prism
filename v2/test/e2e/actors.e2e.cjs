@@ -161,8 +161,9 @@ const check = (name, ok, detail) => { results.push({ name, ok: !!ok, detail }); 
       for (const ar of [false, true]) {
         reset('horde', 0); window.__demo.setWorld(ar); eye(0, 1.62, 0, 0, -4);
         const ps = offer(['medic', 'overclock', 'plating'], 3.5); sim(1.0);
-        const A = S.over.arr; let widest = 0, cards = 0;
-        for (let i = 0; i < S.over.n; i++) if (A[i * 20 + 5] === 6) { cards++; widest = Math.max(widest, A[i * 20 + 3] * S.perkBw / 256); }
+        const B = S.ar ? S.free : S.over, A = B.arr;                          // in the real world nothing real hides the cards: they have a batch of their own
+        let widest = 0, cards = 0;
+        for (let i = 0; i < B.n; i++) if (A[i * 20 + 5] === 6) { cards++; widest = Math.max(widest, A[i * 20 + 3] * S.perkBw / 256); }
         o.gaps.push({ ar, cards, widest: Math.round(widest), gap: Math.round(S.pxTan * Math.tan(24 * Math.PI / 180)) });
         if (ar) continue;
         const a = S.byId.get(ps[0].id), m = { x: 0, y: 0, z: 0 };

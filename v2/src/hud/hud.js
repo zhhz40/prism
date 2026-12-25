@@ -10,9 +10,10 @@ import { View } from '../core/view.js';
 import { ARENA, canSee } from '../core/arena.js';
 import { DEG, clamp, angDiff, bearing, fmtClock, located } from '../core/util.js';
 import { calmer, newCover, coverMore, coverStep } from '../core/calm.js';
-import { Lock } from '../render/lock.js';
+import { Lock, markScale } from '../render/lock.js';
 import { Who } from '../client/stands.js';
 import { passed } from '../client/sights.js';
+import { FLOOR, ringSvg, ringAt } from '../ui/realcover.js';
 import { GUN_ICON } from './gunicons.js';
 import { drawCross, OPEN_MAX } from './cross.js';
 import { drawScope } from './scopes.js';
@@ -103,7 +104,7 @@ function tplMid() {
     + `<div class="h-alert" id="hudAlert" data-block="alert"><i class="h-stripe"></i>${ic('nade', 'h-gl')}<span class="h-t"></span><b class="h-m"></b>${ic('nav', 'h-dir')}<i class="h-tm"></i></div>`
     + '<div class="h-confirm" id="hudConfirm" data-block="confirm"><b></b><i>OUT</i><span></span><em></em></div>'
     + '<div class="h-back" id="hudBack" data-block="back"><b>Back in</b></div>'
-    + '<div class="h-prompt" id="hudPrompt" data-block="prompt"><kbd></kbd><span></span></div>'
+    + '<div class="h-prompt" id="hudPrompt" data-block="prompt"><kbd></kbd><i class="rc-ring">' + ringSvg() + '</i><span></span></div>'
     + '<div class="h-say" id="hudSay" data-block="say"></div>'
     + '<div class="h-banner" id="hudBanner" data-block="banner"><b></b><i></i></div>'
     + '<div class="h-pick" id="hudPick" data-block="pick"><b>Pick an upgrade</b><span class="h-sub">Tag one to take it<em id="hudPickN"></em></span><span class="h-bar"><i id="hudPickBar"></i></span></div>'
@@ -202,7 +203,7 @@ function freshState() {
     weapon: '', gun: null, melee: false, boostAt: 0, alt: '', mag: -1, altMag: -1, reload: -2, low: false, tkN: 0, hpLv: -1, rows: -1, feedCap: FEED,
     cover: newCover(), blind: -1,
     tgtId: null, tgtHp: -1, tgtM: -1, confirmUntil: 0, backUntil: 0, tagName: '', tagCash: 0, mayAt: 0, mayQuiet: 0, buzz: null, hurtAt: -9, myK: -1, sumT: -1, lockOut: null, late: '', lateUntil: 0, lateAt: -9, outSaid: false, chanceAt: -9, too: '',
-    promptKind: '', needUntil: 0, needTxt: '', sightN: 0, pullAt: -9, sightUntil: 0, sightQuiet: 0, foundAt: -99,
+    promptKind: '', needUntil: 0, needTxt: '', sightN: 0, pullAt: -9, sightUntil: 0, sightQuiet: 0, foundAt: -99, shotAt: -9, aimAt: -9, noteAt: -9, ring: -1,
     alertIdx: -1, alertM: -1, alertTm: -1, alertRot: 999, warnRot: 999, warnOn: false,
     clock: -1, respawnN: -1, respawnBar: -1, cdN: -99, goUntil: 0, killer: null, offer: false,
     b1: -1, b2: -1, boardOn: false, qHead: 0, qLen: 0, toastUntil: 0, toastAt: 0, newsAt: -9, sayNext: '',
@@ -261,7 +262,7 @@ function collect() {
     back: $('hudBack'), wink: $('hudWink'), inL: $('hudInL'), rsOut: $('hudRsOut'), rsToo: $('hudRsToo'),
     confirm: $('hudConfirm'), confirmLab: q('#hudConfirm span'), confirmCash: q('.h-confirm em'), confirmName: q('#hudConfirm b'),
     alert: $('hudAlert'), alertUse: useOf(q('#hudAlert .h-gl')), alertTxt: q('#hudAlert .h-t'), alertM: q('#hudAlert .h-m'), alertDir: q('#hudAlert .h-dir'), alertTm: q('#hudAlert .h-tm'),
-    prompt: $('hudPrompt'), promptKey: q('#hudPrompt kbd'), promptTxt: q('#hudPrompt span'),
+    prompt: $('hudPrompt'), promptRing: q('#hudPrompt svg'), promptKey: q('#hudPrompt kbd'), promptTxt: q('#hudPrompt span'),
     say: $('hudSay'), banner: $('hudBanner'), bannerB: q('#hudBanner b'), bannerI: q('#hudBanner i'),
     pick: $('hudPick'), pickN: $('hudPickN'), pickBar: $('hudPickBar'), boss: $('hudBoss'), bossName: $('hudBossName'), bossFill: $('hudBossFill'),
     inN: $('hudInN'), ins: [null, all('#hudIn1 i'), all('#hudIn2 i')], perks: all('.h-perk').map((node) => ({ node, n: node.querySelector('b') })),
@@ -537,6 +538,7 @@ function onDry() { if (live()) play(el.ammo, KF.nudge, 200); }
  *  prompt says why nothing happens (SPEC 13.10). Hitting a drone or a turret is not a miss. */
 function onShot(e) {
   if (!e || !e.mine || e.pellet || !live() || G.world !== 'ar') return;       // one count per pull
+  S.shotAt = G.now;                                                             // whatever it met, and with nobody to tag too: the line about the floor waits
   const past = !!G.pose && passed(G.pose.box, View.w); if (past) S.lateUntil = 0;      // on to the next one: the words about the last one go
   if (Lock.out !== null && !past && !(G.pose && G.pose.seen === false) && !(e.hit && (e.hit.kind === 'player' || e.hit.kind === 'turret')) && lateShot()) return;
   if (G.set.hit === 'gps') return;
@@ -550,7 +552,7 @@ function onShot(e) {
   if (gone) { S.late = gone.name; S.lateUntil = now + 1.4; } else S.sightUntil = now + SIGHT_SHOW;                                  // it is somebody who is out: "keep the dot on them" would be wrong
 }
 /** The line about the ground in the dark (engine.js, once a match) stands in the corner of the notes: until it has gone nothing here speaks about the dark, or about why a pull did nothing. */
-function onNote(e) { if (e && e.ground && live()) { S.sightUntil = 0; S.sightQuiet = Math.max(S.sightQuiet, G.now + GROUND_READ); } }
+function onNote(e) { if (e && live()) S.noteAt = G.now; if (e && e.ground && live()) { S.sightUntil = 0; S.sightQuiet = Math.max(S.sightQuiet, G.now + GROUND_READ); } }
 /** Too dark to see players: only when it is so. The finder sees people in the dark too, some metres away: while it does, a pull at nobody is just that. */
 const tooDark = (now) => !!G.pose && (G.pose.blind === true || (G.pose.dark === true && now - S.foundAt > DARK_NOBODY));
 /** The camera has shown somebody a moment ago, in the sights or beside them: "no player" would not be true. */
@@ -573,7 +575,7 @@ function someoneToTag() {
 /** A hostile drone in the picture: the pull was probably meant for it, not for a person. */
 function droneInView(s) {
   for (const p of G.players.values()) {
-    if (!(p.bot > 0) || !p.alive || !p.foe) continue;
+    if (!(p.bot > 0) || !p.alive || !p.foe || p.outside) continue;
     if (Math.abs(angDiff(bearing(s.x, s.z, p.x, p.z), s.yaw)) < (S.hfov || 30)) return true;
   }
   return false;
@@ -878,8 +880,9 @@ function tickArcs(s, now) {
 
 // ---------------------------------------------------------------- centre column
 function tickTarget(s, now) {
-  const t = s.alive && now >= S.confirmUntil ? s.target : null;
+  const t = s.alive && now >= S.confirmUntil && G.phase === 'play' ? s.target : null;      // nobody's name before "Go": the count stands there
   if (t) {
+    S.aimAt = now;
     const p = G.players.get(t.id);
     let hp = 0, name = 'Turret';
     if (p) { hp = clamp((p.hp || 0) / (p.hpMax || RULES.hp), 0, 1); name = p.name; } else { const tu = findTurret(t.id); hp = tu ? clamp(tu.hp / GADGETS.turret.hp, 0, 1) : 1; }
@@ -931,15 +934,27 @@ function tickAlert(s, now) {
   const tq = Math.round(clamp((a.until - now) / a.total, 0, 1) * 40);
   if (tq !== S.alertTm) { S.alertTm = tq; el.alertTm.style.transform = 'scaleX(' + tq / 40 + ')'; }
 }
+/** The real room asks for a look at the floor (Room.ask, SPEC 17.3): advice, so it has the last place of all. Not while anybody is in the sights, I shoot or am being hit, not beside a word of the match or
+ *  a note, not in a pause. The room hears in every frame whether the line is there: only those seconds count for it. */
+const FLOOR_REST = 3, NOTE_READ = 4;      // s of quiet, nobody in the sights, no shot, no hit, before it comes: a fighter would see it for a blink now and then and never read it
+function floorLine(now) {
+  const R = ctx && ctx.mods && ctx.mods.Room, ask = R && G.phase === 'play' ? R.ask : null; if (!ask) return null;
+  return !G.paused && !G.self.target && now - S.aimAt > FLOOR_REST && now - S.shotAt > FLOOR_REST && now - S.hurtAt > FLOOR_REST && now - S.noteAt > NOTE_READ && !S.sayNext && !S.qLen && !reading(el.say) && !reading(el.banner) && !reading(el.toast) ? ask : null;
+}
 function tickPrompt(s, now) {
+  const ask = floorLine(now); promptKind(s, now, ask); const on = !!ask && S.promptKind === 'floor'; if (on) { const n = Math.round(ask.part * 60); if (n !== S.ring) { S.ring = n; ringAt(el.promptRing, n / 60); } }
+  const R = ctx && ctx.mods && ctx.mods.Room; if (R && R.read) R.read(on);
+}
+function promptKind(s, now, ask) {
   let kind = ''; const f = G.pose && G.pose.found; if (f && f.at > S.foundAt) S.foundAt = f.at;
   // under the centre dot, one word at a time: the empty magazine in red, then why a pull did nothing, then the low magazine in white
-  if (S.alertIdx < 0 && s.alive && G.phase === 'play') kind = now < S.needUntil ? 'energy' : now < S.confirmUntil || reading(el.back) ? '' : now < S.lateUntil ? 'late' : S.mag === 0 && !S.melee && S.reload < 0 ? 'reload' : now < S.sightUntil ? 'sight' : S.low && S.reload < 0 ? 'low' : '';
+  if (S.alertIdx < 0 && s.alive && G.phase === 'play') kind = now < S.needUntil ? 'energy' : now < S.confirmUntil || reading(el.back) ? '' : now < S.lateUntil ? 'late' : S.mag === 0 && !S.melee && S.reload < 0 ? 'reload' : now < S.sightUntil ? 'sight' : S.low && S.reload < 0 ? 'low' : ask ? 'floor' : '';
   if (kind === S.promptKind) return;
   S.promptKind = kind; flag(el.prompt, 'is-on', !!kind); attr(el.prompt, 'data-k', kind);
   if (kind === 'reload') { put(el.promptKey, 'R'); put(el.promptTxt, 'Reload'); }
   if (kind === 'late') { put(el.promptKey, ''); put(el.promptTxt, S.late + ' is out'); }
   if (kind === 'low') { put(el.promptKey, ''); put(el.promptTxt, 'Low ammo'); }
+  if (kind === 'floor') { put(el.promptKey, ''); put(el.promptTxt, FLOOR); }
   if (kind === 'energy') { put(el.promptKey, ''); put(el.promptTxt, S.needTxt); }
   if (kind === 'sight') { put(el.promptKey, ''); put(el.promptTxt, justSeen(now) ? 'Keep the dot on them' : tooDark(now) ? 'Too dark to see players. Play near a lamp.' : 'No player in your sights'); }
 }
@@ -996,7 +1011,7 @@ function pickOuts(s, now) {
 /** Out, a real person, and I know where they stand: the camera has them, or GPS points at them and at nobody who is still in. */
 function standsOut(p, s) {
   if (p.alive !== false || p.bot > 0 || p.isMe || p.away || G.world !== 'ar') return false;
-  if (Lock.on(p.id)) return !Lock.going;
+  if (Lock.on(p.id)) return !Lock.of(p.id).going;
   if (!located(p) || unplaced(p)) return false;
   const x = p.rx != null ? p.rx : p.x, z = p.rz != null ? p.rz : p.z, off = Math.atan(((p.acc || 0) + 5) / Math.max(1, Math.hypot(x - s.x, z - s.z))) / DEG;
   if (off > GPS_OFF) return false;
@@ -1017,21 +1032,27 @@ function giveMark(p) {
 }
 function dressMark(m, p) { put(m.nm, p.name); put(m.w, m.back ? 'BACK IN' : 'OUT'); flag(m.node, 'is-back', m.back); m.n = -1; play(m.in, KF.drop, 160); }
 function dropMark(m) { m.id = null; m.back = false; if (m.on) { m.on = false; flag(m.node, 'is-on', false); } }
-/** Every frame: over the head of the person in the picture, on the stage, and never on the dot. Two that would lie on each other: the further one goes
+/** The name of somebody who plays, over the one I aim at (drawPlateFor, actors.js): RED.x, y: what it hangs from, half: half as wide, top: where it ends; on: it is there. */
+function redName(s, R) {
+  const t = s.target, p = t && !(t.bot > 0) ? G.players.get(t.id) : null; RED.on = !!p && !(p.bot > 0) && p.alive !== false && Lock.id === p.id && Lock.out === null; if (!RED.on) return;
+  Lock.anchor(p.id, p.x, 2.15, p.z, false, AT); R.toScreen(AT[0], AT[1], AT[2], ON); const sc = markScale(Lock.dist); RED.on = !ON.behind; RED.x = ON.x; RED.y = ON.y; RED.half = 62 * sc; RED.top = ON.y - 51 * sc - 3;
+}
+/** Every frame: over the head of the person in the picture, on the stage, and never on the dot, a button or the name of the one I aim at. Two that would lie on each other: the further one goes
  *  above the nearer one, and where there is no room for that it waits. */
 function tickOuts(s, now) {
   const R = ctx && ctx.R; if (!R || !R.toScreen) return;
-  const f = clamp(View.h * 0.002564, 1, 1.22), high = Math.round(58 * f);
+  const f = clamp(View.h * 0.002564, 1, 1.22), high = Math.round(58 * f); redName(s, R);
   for (let i = 0; i < outs.length; i++) {
     const m = outs[i]; if (m.id === null) continue;
     const p = G.players.get(m.id); if (!p) { dropMark(m); continue; }
     Lock.anchor(m.id, p.rx != null ? p.rx : p.x, 2.15, p.rz != null ? p.rz : p.z, located(p) && !unplaced(p), AT);
     R.toScreen(AT[0], AT[1], AT[2], ON);
-    const W = View.w, H = View.h, half = 52, x = Math.round(clamp(ON.x, W * 0.17 + half, W * 0.83 - half)); let y = Math.round(clamp(ON.y, H * 0.27, H * 0.86));
-    let on = !ON.behind && ON.x > -20 && ON.x < W + 20 && ON.y > -40 && ON.y < H * 1.1 && (Lock.on(m.id) ? !Lock.going : m.back || located(p));      // the lock lets go: the mark fades where it stands
+    const W = View.w, H = View.h, half = 52; let x = Math.round(clamp(ON.x, W * 0.17 + half, W * 0.83 - half)), y = Math.round(clamp(ON.y, H * 0.27, H * (0.86 - 0.38 * clamp((Math.abs(x / W - 0.5) - 0.1) / 0.05, 0, 1))));      // the buttons are low at the sides
+    let on = !ON.behind && ON.x > -20 && ON.x < W + 20 && ON.y > -40 && ON.y < H * 1.1 && (Lock.on(m.id) ? !Lock.of(m.id).going : m.back || located(p));      // the lock lets go: the mark fades where it stands
     if (Math.abs(x - W / 2) < half + 16 && y > H / 2 - 18 && y < H / 2 + 84) y = Math.round(H / 2 - 18);
-    m.far = Lock.on(m.id) ? Lock.dist : Math.hypot((p.rx != null ? p.rx : p.x) - s.x, (p.rz != null ? p.rz : p.z) - s.z);
+    m.far = Lock.on(m.id) ? Lock.of(m.id).dist : Math.hypot((p.rx != null ? p.rx : p.x) - s.x, (p.rz != null ? p.rz : p.z) - s.z);
     for (let k = 0; k < outs.length; k++) { const o = outs[k]; if (o !== m && o.id !== null && o.on && (o.far < m.far || (o.far === m.far && k < i)) && Math.abs(o.x - x) < 112 * f && Math.abs(o.y - y) < high) y = o.y - high; }
+    if (RED.on && Lock.id !== m.id && y > RED.top && y - high < RED.y && Math.abs(x - RED.x) < RED.half + half * f) { if (RED.top >= high) y = Math.round(RED.top); else x = Math.round(RED.x + (x < RED.x ? -1 : 1) * (RED.half + half * f)); }
     if (y < high) on = false;
     if (on !== m.on) { m.on = on; flag(m.node, 'is-on', on); }
     if (!on) continue;
@@ -1041,7 +1062,7 @@ function tickOuts(s, now) {
     if (k !== m.n) { m.n = k; put(m.sec, k > 0 ? k : ''); }
   }
 }
-const ON = { x: 0, y: 0, behind: false };
+const ON = { x: 0, y: 0, behind: false }, RED = { on: false, x: 0, y: 0, half: 0, top: 0 };
 
 function watching(on) { if (on !== S.watch) { S.watch = on; flag(root, 'watch', on); flag(el.respawn, 'is-dock', on); } }
 
@@ -1274,7 +1295,7 @@ function fillTab(tab, list, team, show) {
 function tickSight(s, now) {
   const sim = G.world === 'sim';
   for (let i = 0; i < plist.length; i++) {
-    const p = plist[i]; if (!p.alive || p.perk || rel(p) !== 'fo') continue;
+    const p = plist[i]; if (!p.alive || p.perk || p.outside || rel(p) !== 'fo') continue;
     const px = p.rx != null ? p.rx : p.x, pz = p.rz != null ? p.rz : p.z, dx = px - s.x, dz = pz - s.z;
     if (Lock.on(p.id)) { seenAt.set(p.id, now); continue; }                   // the camera has them in my sights, however far
     if (!(dx * dx + dz * dz <= SEEN_RANGE * SEEN_RANGE)) continue;
@@ -1357,7 +1378,7 @@ function radarEnts(s, now) {
 function radarPlayers(s, now, ar) {
   const g = rd.g, d = rd.d;
   for (let i = 0; i < plist.length; i++) {
-    const p = plist[i]; if (!p.alive || p.perk) continue;
+    const p = plist[i]; if (!p.alive || p.perk || p.outside) continue;
     const r = rel(p); if (r === 'me' || !r) continue;
     let px = p.rx != null ? p.rx : p.x, pz = p.rz != null ? p.rz : p.z; if (px == null || pz == null) continue;
     if (ar && Lock.on(p.id)) { Lock.anchor(p.id, px, 0, pz, located(p), AT); px = AT[0]; pz = AT[2]; }        // where the camera sees them, not where GPS puts them

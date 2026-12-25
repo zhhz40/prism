@@ -90,14 +90,16 @@ export function makeSteps(level) {
   let from = -1, span = 0, n = 0, late = 0, bad = 0, ups = 0, long = 0;
   const S = {
     level,
-    /** One drawn frame: its length in ms, the clock in seconds, the frames a second aimed for, skip: do not count it. -> true: stepped down */
-    frame(ms, now, rate, skip) {
+    /** One drawn frame: its length in ms, the clock in seconds, the frames a second aimed for, skip: do not count it; spare: asked before the canvas goes for the plain filter, true: something
+     *  else went instead (order.js). -> true: stepped down */
+    frame(ms, now, rate, skip, spare) {
       if (skip || !(ms > 0) || S.level < 1) return false;
       if (from < 0) from = now; if (now - from > TRIAL) return false;
       span += Math.min(ms, 250); n++; if (ms > 1450 / rate) late++;      // one long hitch is one late frame among many
       if (span < 700) return false;
       const slow = late / n > 0.25; span = n = late = 0; bad = slow ? bad + 1 : 0;
       if (bad < 2) return false;
+      if (S.level === 1 && spare && spare()) { bad = 0; from = now; return false; }
       return S.down(now);
     },
     down(now) { bad = 0; from = now === undefined ? from : now; if (S.level < 1) return false; S.level--; return true; },
@@ -264,14 +266,14 @@ export function makeNight({ video, doc = document, pose, log }) {
     zoom(css2) { zoom = css2; if (cv) cv.style.transform = css2; },
     stop() { goal = lift = 0; this.off(); },
     off() { if (!on) return; on = false; if (cv) cv.className = ''; filter(1); drop(); if (id && video.cancelVideoFrameCallback) video.cancelVideoFrameCallback(id); id = 0; },
-    /** Once a frame in the real world. luma: mean of the camera's picture or -1; o: { lag, tanX, rot, lens, ms, rate, heat, glow: {u, v, k}, wide }. */
+    /** Once a frame in the real world. luma: mean of the camera's picture or -1; o: { lag, tanX, rot, lens, ms, rate, heat, spare, glow: {u, v, k}, wide }. */
     step(now, dt, luma, o) {
       if (luma >= 0) goal = liftFor(luma);
       lift = easeLift(lift, goal, dt); if (lift < 0.002 && !goal) lift = 0;
       if (!on) { if (lift < ON || !video.videoWidth) return; on = true; dark = now; fresh = 1; laid = 0; if (hasRvfc && !id) id = video.requestVideoFrameCallback(tick); }
       else if (lift >= OFF) dark = now; else if (now - dark > STAY) { this.off(); return; }
       if (!steps) steps = makeSteps(2);
-      if (steps.hot(o.heat) || steps.frame(o.ms, now, o.rate, !ready)) { if (log) log('step ' + steps.level); if (steps.level < 1) fail('slow'); else laid = 0; }
+      if (steps.hot(o.heat) || steps.frame(o.ms, now, o.rate, !ready, o.spare)) { if (log) log('step ' + steps.level); if (steps.level < 1) fail('slow'); else laid = 0; }
       if (steps.level < 1 || dead) { filter(clamp(shown(luma > 0 ? luma : 40, lift) / Math.max(luma > 0 ? luma : 40, 8), 1, 1.9)); return; }
       if (cv && gl.isContextLost()) { fail('lost'); return; }          // the page is told of it only later
       if (!build()) return;

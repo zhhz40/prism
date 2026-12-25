@@ -40,7 +40,7 @@ test('what the player reads: twelve rows in plain words, each with a mark, none 
   const none = rowsOf(EMPTY, true); assert.ok(none.every((r) => r.value && !/undefined|NaN|null|0 a second/.test(r.value)), JSON.stringify(none)); assert.equal(none.find((r) => r.k === 'camera').mark, 'bad'); assert.ok(rowsOf(EMPTY, false).every((r) => r.value)); assert.equal(rowsOf({ ...FULL, find: { ...FULL.find, state: 'failed', why: 'load' } }, true).find((r) => r.k === 'find').value, 'Did not load');
   for (const why of ['old', 'slow', 'memory', 'net', 'space', 'files', 'error', 'hot', 'wrong']) { const r = rowsOf({ ...FULL, cover: { route: '', why, here: false, ms: 0, state: 'off', step: 0 } }, true).find((x) => x.k === 'cover'); assert.ok(r.value.length > 5 && r.value.length < 32, why + ': ' + r.value); }
   const scan = rowsOf({ ...FULL, cover: { route: 'gpu', why: '', here: false, ms: 0, state: 'absent', step: 0, wire: 22e6 } }, true).find((x) => x.k === 'cover');
-  assert.equal(scan.value, 'Can do it, coming soon', 'there is nothing to load yet, so nothing is offered'); assert.equal(scan.label, 'Room scan', 'not the name How to play gives to hiding behind real walls, which works on every phone');
+  assert.equal(scan.value, 'Can do it, not downloaded yet'); assert.equal(scan.label, 'Real cover', 'the name it has in Settings and on its card');
 });
 test('the game on the home screen of an iPhone is in the right place, and its version is not guessed', () => {
   const ua = (v) => `Mozilla/5.0 (iPhone; CPU iPhone OS ${v} like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148`, of = (v, home) => { const x = whatPhone(ua(v), null, 5, home); return [x.os, x.osv, x.browser, x.bv]; };

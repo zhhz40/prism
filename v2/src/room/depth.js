@@ -5,19 +5,24 @@
 //   await Depth.get(onProgress)  bring them and try them out; onProgress({ part: 0..1, done, total }) -> { ok, why }. Only after the player said yes.
 //   Depth.halt()                 stop that download                       await Depth.forget()  all of it goes
 //   await Depth.start({ video, poseAt(t, out), onAnswer, onMemory, onState, onLag, turned }) -> true when it is looking
-//   Depth.update(now, { moving, calm, cut })   once a frame while a match runs (now = seconds of performance.now()); no call, no look
+//   Depth.update(now, { moving, calm, cut, rate, slower })   once a frame while a match runs (now = seconds of performance.now()); no call, no look
 //   Depth.floor(true)            the floor look begins: the player turns for about 3 s with the phone at the bare floor (looks come fast). -> false: not looking
 //   await Depth.floor(false)     and ends -> { ok, sure 0..1, why, looks, tilt: { x, z }, hfov (the camera's real angle, 0 = not found out), lensSure }.
 //                                Takes about a second in the worker. With lensSure over 0.5 the worker reckons with that angle from then on, whatever poseAt says
+//   Depth.clear()                what was seen is not true any more (the sensors woke up somewhere else): the memory starts anew
+//   Depth.again()                the player asks for another try on a phone that was given up as too slow or the like: the verdict goes, the files stay
+//   await Depth.warm()           the network comes up now (the files are here), so that start() is quick; it goes again when no match follows
 //   Depth.stop()                 the match is over
+//   Depth.busy, rest(why), settle()   for render/order.js, which decides who gives way: is a picture being worked on; no more in this match; the frames have changed for another reason
+//   Depth.away(v)               the page goes out of sight (true) or is back: what was cut short then is not counted against the phone
 //   Depth.state  'none' | 'absent' (files not here) | 'rest' | 'start' | 'on' | 'off' (not on this phone, or given up for this match), Depth.why, Depth.words()
 //
-//   poseAt(t, out): fills out with { yaw, pitch, roll (degrees, as Engine.poseAR), hfov (whole camera picture), eye (m over the floor), x, z (optional: where the
+//   poseAt(t, out): fills out with { yaw, pitch, roll (degrees, as Engine.poseAR), hfov (whole camera picture), lens (optional: the zoom of the phone's own lens that is in this hfov), eye (m over the floor), x, z (optional: where the
 //   player stands, metres east and south of anywhere, so that the memory can go with him) }
 //   at time t (s) and returns true, or false while there is no pose. The yaw must not jump from 360 to 0, and must not wander: Sensors.poseAt gives `turn` for
 //   that (its `yaw` follows the compass, over a degree in a minute). The memory's directions are then those of G.pose.turn.
-//   onAnswer({ d, rgba, w, h, view, fit, ms, all, at }): view = the pose when the picture was TAKEN (at), d = 1/metres along the viewing axis with sharp edges
-//   (null: no metres this time, hide nobody), rgba = the picture the network saw, its raw answer in the fourth byte.
+//   onAnswer({ d, cut, rgba, w, h, view, fit, light, against, floor, ms, all, at }): view = the pose when the picture was TAKEN (at), d = 1/metres along the viewing axis with
+//   sharp edges (null: no metres this time, hide nobody), cut = from where on somebody is hidden (cut.js), light = how bright the picture is (0..255), against = it contradicts the memory, floor = nothing is known and this look saw too little floor to begin with, rgba = the picture the network saw, its raw answer in the fourth byte.
 //   onMemory(m): all that is known by direction. swapMemory(M, m) of see.js makes it the content of M, a new Memory() of memory.js, by changing arrays: no copy, no
 //   loop on the page. What stands in m afterwards goes back to the worker when the next one comes, and so do the arrays of an older answer: nothing piles up.
 //   onState(state, why): 'on', 'off'. onLag(s): the camera's delay was measured.
@@ -27,7 +32,8 @@
 // the worker compares; again after the phone was turned round. Where they differ, or there are no frames, the page draws.
 //
 // What can go wrong never reaches the match: a wrong answer to the known picture, slow passes, a full memory, a dead or silent worker, a page that died
-// while the network came up. Each phone keeps one small note about itself ('room' in the store): the verdict, the time of a pass, the camera's delay.
+// while the network came up, or in the middle of a match. Each phone keeps one small note about itself ('room' in the store): the verdict, the time of a pass, the camera's delay, and
+// how often the page was gone while the network ran (live): a mark that is taken away at the end of every match, whatever the end, and when the page is hidden.
 import { askRoute, envHere, WHY, PASS_MAX } from './route.js';
 import { makeFiles } from './files.js';
 import { makePace, STEPS } from './pace.js';
@@ -36,11 +42,11 @@ import { arraysOf } from './see.js';
 
 const TINY = 24, TINY_GAP = 0.06, TINY_MAX = 120, TURN = 15;                // rows of the tiny picture; s between two; at most so many a match; degrees a second worth measuring at
 const LAG_SHOWN = 0.08, LAG_TOLD = 0.01, LAG_MAX = 0.25;                    // the camera's delay until it was measured: after the picture was shown; after the moment the browser names
-const LOST = 8, UP = 90, REST = 45, HEAP = 1000, TRIES = 2, PASSES = 10;   // s: an answer that never comes, the start; s the worker is kept after a match; MB; starts that killed the page; passes timed
+const LOST = 8, AWAY = 1, UP = 90, REST = 45, HEAP = 1000, TRIES = 2, PASSES = 10, DIED = 1.5;   // s: an answer that never comes (or ten passes), a page that stood still, the start; s the worker is kept after a match; MB; starts that killed the page; passes timed; matches in which the page was gone (one that ends well halves the number): from here on it rests
 
 export function makeDepth(o) {
   const { files, store, now, later } = o, table = o.table || {};
-  let route = '', asked = null, worker = null, up = false, wait = null, raising = null, gen = 0, user = null, pace = null, tries = 0, learned = false;
+  let route = '', asked = null, worker = null, up = false, wait = null, raising = null, gen = 0, user = null, pace = null, tries = 0, learned = false, rising = false, left = false, marked = -1;
   let out = null, ids = 0, last = null, back = null, mem = null, prev = 0, prevYaw = NaN, sweep = false, swept = null, spin = 0, tinyAt = -9, tinyN = 0, shown = 0, taken = 0, film = 0;
   const P = {}, T = {}, ways = new Map();                                    // screen angle and picture size -> true: its frames show what the page would draw, false: they do not
   const D = {
@@ -48,7 +54,11 @@ export function makeDepth(o) {
     get route() { return route; }, get step() { return pace ? pace.step : 0; }, get w() { return pace ? pace.w : 0; }, get h() { return pace ? pace.h : 0; },
     ways,                          // for tests and the phone check
     force: '', slowMs: 0,          // tests: this route without asking the browser; another limit for a pass
-    can, has, size: () => files.size(route), get, halt: () => files.stop(), forget, start, update, floor, stop,
+    can, has, size: () => files.size(route), get, halt: () => files.stop(), forget, start, update, floor, stop, clear, again, warm, away,
+    /** The network is at work on a picture now. */
+    get busy() { return !!out; },
+    /** Told by who gives way (render/order.js): give it up for this match; and: something else changed the length of the frames, compare anew. */
+    rest: (why) => { if (user) off(why); }, settle: () => { if (pace) pace.settle(); },
   };
 
   /* ---------- the note this phone keeps ---------- */
@@ -78,7 +88,7 @@ export function makeDepth(o) {
     if (!(await raise())) return { ok: false, why: D.why };
     tell(1, seen); if (D.state !== 'on') { D.state = 'rest'; D.why = ''; release(); } return { ok: true, why: '' };
   }
-  async function forget() { gen++; user = null; kill(); await files.forget(); const { lag } = all(); store.set('room', { lag }); D.state = 'absent'; D.why = ''; asked = null; }
+  async function forget() { mark(false); gen++; user = null; kill(); await files.forget(); const { lag } = all(); store.set('room', { lag }); D.state = 'absent'; D.why = ''; asked = null; }
 
   /* ---------- the worker ---------- */
   function kill() { unswept(); if (worker) { worker.onmessage = worker.onerror = null; try { worker.terminate(); } catch (e) { /* gone */ } } worker = null; up = false; out = null; back = null; last = null; mem = null; if (wait) { const w = wait; wait = null; w({ t: 'down', why: 'error' }); } }
@@ -91,12 +101,17 @@ export function makeDepth(o) {
   const askWorker = (m) => new Promise((ok) => { const f = (a) => { if (wait === f) wait = null; ok(a); }; wait = f; worker.postMessage(m); later(() => { if (wait === f) f({ t: 'down', why: 'error', text: 'silent' }); }, UP * 1000); });
   const fail = (why) => { kill(); D.state = 'off'; D.why = why; return false; };
   /** The network is up and was tried on this phone. -> true, or false with D.why. */
-  function raise() { if (worker && up) return Promise.resolve(true); if (!raising) raising = lift().catch(() => fail('error')).then((r) => { raising = null; return r; }); return raising; }
+  function raise() { if (worker && up) return Promise.resolve(true); if (!raising) raising = lift().catch(() => fail('error')).then((r) => { raising = null; rising = false; return r; }); return raising; }
+  /** The player leaves the page, or comes back: a page that he closes while the network comes up was not closed for want of memory. */
+  function away(v) { if (v === left || !(rising || marked >= 0)) return; left = v; if (rising) write({ tries: Math.max(0, (note().tries || 0) + (v ? -1 : 1)) }); if (marked >= 0) write({ live: v ? marked : marked + 1 }); }
+  /** A match runs: the mark stands. It ends, in any way the page lives through: gone, and half of what stood there before. */
+  function mark(on) { if (on) { marked = note().live || 0; left = false; write({ live: marked + 1 }); } else if (marked >= 0) { const n = marked / 2; marked = -1; write({ live: n < 0.3 ? 0 : n }); } }
   async function lift() {
     let n = note(); if (n.ok === false) return fail(n.why);
+    if (marked < 0 && (n.live || 0) >= DIED) { write({ ok: false, why: 'died', live: 0 }); return fail('died'); }
     if ((n.tries || 0) >= TRIES) { write({ ok: false, why: n.died || 'memory' }); return fail(n.died || 'memory'); }          // twice the page was gone, or the start failed, before it was up
     if (!(await files.has(route, true))) { const g = await files.get(route); if (!g.ok) return fail(g.why); }
-    write({ tries: (n.tries || 0) + 1, died: 'memory' });
+    write({ tries: (n.tries || 0) + 1, died: 'memory' }); rising = true; left = false;
     for (let mend = 0; ; mend++) {
       let why = '', m = null;
       try { hire(await files.take(route, 'run')); m = await askWorker({ t: 'load', route, table: table[route], base: o.base }); if (m.t !== 'up') why = m.why || 'error'; } catch (e) { why = e && e.why === 'files' ? 'files' : 'error'; }
@@ -112,13 +127,16 @@ export function makeDepth(o) {
     }
     write({ ok: false, why: 'slow', ms: D.ms, tries: 0 }); return fail('slow');
   }
+  function again() { const { lag } = all(); store.set('room', { lag }); asked = null; if (D.state === 'off') { D.state = 'none'; D.why = ''; } }
+  async function warm() { if (D.state === 'on' || D.state === 'start') return true; if (!(await has()) || note().ok === false) return false; const ok = await raise(); if (ok && D.state !== 'on' && D.state !== 'start') { D.state = 'rest'; release(); } return ok; }
+  function clear() { if (worker && up) worker.postMessage({ t: 'clear' }); prev = 0; prevYaw = NaN; }
   /** The worker is dead or says nothing: once more, then it is over for this match. */
   function lost() {
     kill(); if (!user) return; if (pace) pace.out = false;
     if (++tries > 1) { off('error'); return; }
     const my = gen; raise().then((ok) => { if (my === gen && !ok) off(D.why); });
   }
-  function off(why) { const u = user; gen++; user = null; kill(); D.state = 'off'; D.why = why; if (u && u.onState) u.onState('off', why); }
+  function off(why) { const u = user; gen++; user = null; kill(); mark(false); D.state = 'off'; D.why = why; if (u && u.onState) u.onState('off', why); }
   function release() { const my = gen; later(() => { if (my === gen && D.state === 'rest') kill(); }, REST * 1000); }
 
   /* ---------- a match ---------- */
@@ -129,7 +147,7 @@ export function makeDepth(o) {
     const here = await files.has(route); if (my !== gen) return false; if (!here) return no('absent', '');
     const ok = await raise(); if (my !== gen) return false; if (!ok) return no('off', D.why);
     const n = note(); pace = makePace(route, D.slowMs); if (n.step) { pace.step = n.step; pace.w = STEPS[n.step].w; pace.h = STEPS[n.step].h; } pace.ms = n.ms || 0; if (D.lag === undefined && n.lag !== undefined) D.lag = n.lag;
-    worker.postMessage({ t: 'clear' }); prev = 0; prevYaw = NaN; spin = 0; watch(u.video); sweep = false; D.state = 'on'; if (u.onState) u.onState('on', ''); return true;
+    worker.postMessage({ t: 'clear' }); prev = 0; prevYaw = NaN; spin = 0; watch(u.video); sweep = false; D.state = 'on'; mark(true); if (u.onState) u.onState('on', ''); return true;
   }
   const NOFLOOR = (why) => ({ ok: false, sure: 0, why, looks: 0, tilt: { x: 0, z: 0 }, hfov: 0, lensSure: 0 });
   function floor(on) {
@@ -138,7 +156,7 @@ export function makeDepth(o) {
     sweep = false; worker.postMessage({ t: 'floor', on: false, now: now() }); return new Promise((ok) => { swept = (f) => { swept = null; ok(f); }; });
   }
   const unswept = () => { sweep = false; if (swept) swept(NOFLOOR('stopped')); };
-  function stop() { unswept(); gen++; user = null; film++; shown = taken = 0; out = null; if (D.state === 'on' || D.state === 'start') { D.state = 'rest'; release(); } }
+  function stop() { unswept(); mark(false); gen++; user = null; film++; shown = taken = 0; out = null; if (D.state === 'on' || D.state === 'start') { D.state = 'rest'; release(); } }
   /** When was the picture that is on now shown, and, where the browser says so, taken? */
   function watch(video) {
     const id = ++film; if (typeof video.requestVideoFrameCallback !== 'function') return;
@@ -150,8 +168,9 @@ export function makeDepth(o) {
 
   function update(t, s) {
     if (D.state !== 'on' || !user) return;
-    pace.frame((t - prev) * 1000); prev = t;
-    if (!up) return; if (out && t - out.sent > LOST) { lost(); return; }
+    if (out && prev && t - prev > AWAY) out.sent += t - prev;                          // the page stood still, a call or a locked phone: the worker had no time either
+    pace.frame((t - prev) * 1000, s.rate, s.slower); prev = t;
+    if (!up) return; if (out && t - out.sent > Math.max(LOST, 0.01 * (D.ms || 0))) { lost(); return; }
     const v = user.video; if (!v || v.readyState < 2 || !v.videoWidth || !user.poseAt(t, P)) return;
     const turn = Math.abs(P.yaw - prevYaw) * 60; if (turn === turn) spin += (Math.min(turn, 400) - spin) * 0.2; prevYaw = P.yaw;       // about degrees a second; only "is it turning"
     P.moving = !!s.moving; P.sweep = sweep; P.calm = s.calm | 0; P.cut = !!s.cut;
@@ -167,8 +186,8 @@ export function makeDepth(o) {
     const wide = side ? v.videoHeight / v.videoWidth : v.videoWidth / v.videoHeight, [w, h] = shape(wide, pace.w, pace.h); let g = null;
     pace.sent(t, P); const key = wayOf(v), frame = frameOf(v, key);
     if (!frame || ways.get(key) !== true) { try { g = o.grab(v, side ? h : w, side ? w : h); } catch (e) { if (frame) frame.close(); pace.failed(t); return; } }
-    out = { id: ++ids, sent: t, at, view: { hfov: T.hfov, ratio: wide, yaw: T.yaw, pitch: T.pitch, roll: T.roll || 0, eye: T.eye, x: T.x, z: T.z } };
-    const m = { t: 'look', id: out.id, pic: g ? g.pic : null, frame, key, turn: side, w, h, view: out.view, now: t, back }, move = []; if (frame) move.push(frame); if (g && typeof g.pic === 'object') move.push(g.pic); if (back) { if (back.d) move.push(back.d); if (back.rgba) move.push(back.rgba); } back = null;
+    out = { id: ++ids, sent: t, at, view: { hfov: T.hfov, ratio: wide, yaw: T.yaw, pitch: T.pitch, roll: T.roll || 0, eye: T.eye, lens: T.lens, x: T.x, z: T.z } };
+    const m = { t: 'look', id: out.id, pic: g ? g.pic : null, frame, key, turn: side, w, h, view: out.view, now: t, back }, move = []; if (frame) move.push(frame); if (g && typeof g.pic === 'object') move.push(g.pic); if (back) { if (back.d) move.push(back.d); if (back.cut) move.push(back.cut); if (back.rgba) move.push(back.rgba); } back = null;
     worker.postMessage(m, move); D.looks++;
   }
   /** While the phone turns and its camera's delay is not known: a tiny picture and where the phone looked in the quarter of a second before. */
@@ -179,13 +198,14 @@ export function makeDepth(o) {
     if (!pic) { try { pic = o.grab(v, side ? TINY : COLS, side ? COLS : TINY).pic; } catch (e) { tinyN = TINY_MAX; return; } }
     worker.postMessage({ t: 'turn', pic, turn: side, at, yaws }, typeof pic === 'object' ? [pic] : []);
   }
+  const buffersOf = (a) => ({ d: a.d && a.d.buffer, cut: a.cut && a.cut.buffer, rgba: a.rgba.buffer });
   function heard(m) {
     if (wait && (m.t === 'up' || m.t === 'down' || m.t === 'tried')) { const f = wait; wait = null; f(m); return; }
     if (m.t === 'look') {
-      D.heap = m.heap; const mine = out && out.id === m.id ? out : null; if (!mine || !user) { back = { d: m.d && m.d.buffer, rgba: m.rgba.buffer }; return; }
+      D.heap = m.heap; const mine = out && out.id === m.id ? out : null; if (!mine || !user) { back = buffersOf(m); return; }
       out = null; D.ms = m.ms; pace.done(now(), m.ms); if (m.heap > HEAP) { off('memory'); return; }
-      if (last) back = { d: last.d && last.d.buffer, rgba: last.rgba.buffer };
-      last = { d: m.d, rgba: m.rgba, w: m.w, h: m.h, view: mine.view, fit: m.fit, ms: m.ms, all: m.all, at: mine.at };
+      if (last) back = buffersOf(last);
+      last = { d: m.d, cut: m.cut, light: m.light, against: !!m.against, floor: !!m.floor, rgba: m.rgba, w: m.w, h: m.h, view: mine.view, fit: m.fit, ms: m.ms, all: m.all, at: mine.at };
       if (user.onAnswer) user.onAnswer(last);
     } else if (m.t === 'mem') {
       const old = mem; mem = m; if (old) worker.postMessage(old, arraysOf(old));
@@ -211,12 +231,15 @@ function grab(video, w, h) {
 }
 export function depthHere(Store) {
   const table = typeof __ROOM__ === 'undefined' ? null : __ROOM__, page = typeof location !== 'undefined' ? new URL('.', location.href.split(/[?#]/)[0]).href : '', has = (n) => typeof self !== 'undefined' && n in self;
-  return makeDepth({
+  const D = makeDepth({
     table, base: page, store: Store, now: () => performance.now() / 1000, later: (f, ms) => setTimeout(f, ms), agent: /(?:Chrome|Version|Firefox)\/(\d+)/.exec(typeof navigator !== 'undefined' ? navigator.userAgent : '')?.[0] || '',
-    files: makeFiles({ table, caches: has('caches') ? self.caches : null, subtle: has('crypto') ? self.crypto.subtle : null, base: page }),
+    files: makeFiles({ table, caches: has('caches') ? self.caches : null, subtle: has('crypto') ? self.crypto.subtle : null, base: page, notice: 'room-notice.txt' }),
     ask: (noChip) => askRoute(noChip ? { ...envHere(), gpu: null } : undefined), grab,
     frame: has('VideoFrame') ? (v) => new VideoFrame(v, { timestamp: 0 }) : null, angle: () => (typeof screen !== 'undefined' && screen.orientation ? screen.orientation.angle : +self.orientation || 0),
     spawn: (run) => { const url = URL.createObjectURL(new Blob([run], { type: 'text/javascript' })), w = new Worker(url); URL.revokeObjectURL(url); return w; },
     persist: () => { try { if (navigator.storage && navigator.storage.persist && !/Firefox/.test(navigator.userAgent)) navigator.storage.persist().catch(() => {}); } catch (e) { /* it may be cleaned up some day: then it is asked for again */ } },
   });
+  if (typeof document !== 'undefined' && document.addEventListener) { document.addEventListener('visibilitychange', () => D.away(!!document.hidden)); window.addEventListener('pagehide', () => D.away(true)); window.addEventListener('pageshow', () => D.away(!!document.hidden)); }
+  D.notice = table ? page + 'room-notice.txt' : '';      // who made the network and what runs it, and their licences: opened from How to play
+  return D;
 }

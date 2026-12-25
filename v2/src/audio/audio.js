@@ -722,6 +722,17 @@ def('whiz', [-10, 0.882, 0.26, 0.09, 2, 2], { vars: 3, ref: 12 }, (k, t, o) => {
   tone(k, o, t, { f: 2900, to: 850, glide: 0.16, d: 0.22, v: 0.12, a: 0.04 });
   hiss(k, o, t + 0.05, { ft: 'highpass', f: 6000, d: 0.02, v: 0.25, a: 0.0005 });
 });
+// A shot that ends on something real (SPEC, the real room): on a wall a dry crack, the knock of it and grit that falls; in a sofa a dull thump and a breath of cloth.
+def('wall_hard', [-11, 0.346, 0.34, 0.06, 2, 1], { vars: 3, ref: 7, wet: 0.09 }, (k, t, o) => {
+  hiss(k, o, t, { f: 3400, to: 1300, glide: 0.03, q: 0.8, d: 0.05, v: 1, a: 0.0005 });
+  tone(k, o, t, { f: 420, to: 170, glide: 0.03, d: 0.07, v: 0.5 });
+  hiss(k, o, t + 0.03, { buf: 'crackle', ft: 'highpass', f: 2600, d: 0.28, v: 0.5, a: 0.004 });
+});
+def('wall_soft', [-13, 0.256, 0.24, 0.06, 2, 1], { vars: 3, ref: 5, wet: 0.03 }, (k, t, o) => {
+  tone(k, o, t, { f: 190, to: 85, glide: 0.05, d: 0.16, v: 0.9 });
+  hiss(k, o, t, { ft: 'lowpass', f: 900, to: 380, glide: 0.08, d: 0.14, v: 0.7, a: 0.002 });
+  hiss(k, o, t + 0.02, { f: 1500, q: 0.6, d: 0.14, v: 0.1, a: 0.02 });
+});
 // Heartbeat: lub-dub. The sub carries it on headphones, the 300-500 Hz knock on a phone speaker.
 def('heartbeat', [-9, 0.283, 0.42, 0.3, 2, 2], { ui: 1 }, (k, t, o) => {
   const d = drive(k, o, 0.6);
@@ -1414,9 +1425,12 @@ function whiz(e) {
   if (miss < WHIZ_R) emit('whiz', opt(1.15 - 0.5 * miss / WHIZ_R, 0.9 + S.rnd() * 0.25, cx, cz));
   const g = GUNS[e.w]; if (g && g.air && g.cls !== 'light' && miss < SNAP_R) emit('snap', opt(1 - 0.75 * miss / SNAP_R, 0.92 + S.rnd() * 0.16, cx, cz));   // faster than sound: it cracks as it goes by
 }
+/** A shot ends on a real wall or in a real sofa: heard there, a moment after the report. */
+function meets(e, vol) { const p = e.hit.p, o = opt(vol * (e.pellet ? 0.6 : 1), 0.92 + S.rnd() * 0.16, p[0], p[2]); later(0.02 + Math.min(0.1, (e.len || 0) / 400), e.hit.soft ? 'wall_soft' : 'wall_hard', o); }
 /** A thrown thing lands and skips once more. Recordings only. */
 function bounces(e) {
   const at = e.dur > 0 ? e.dur : 0.8, hard = ground(G.world, S.E ? S.E.place : '') !== 'grass' ? 1 : 0.35, o = { x: e.to[0], z: e.to[2] };
+  if (e.knocks) { e.knocks.forEach((k, i) => later(k.t, 'bounce', { x: k.x, z: k.z, vol: hard * Math.min(1, k.v / 4), rate: 1 + 0.08 * i, key: 'bounce' + (i + 1) })); return; }      // in a real room: when and where it does knock
   later(at, 'bounce', { ...o, vol: hard, rate: 1, key: 'bounce1' }); later(at + 0.24, 'bounce', { ...o, vol: 0.45 * hard, rate: 1.12, key: 'bounce2' }); later(at + 0.38, 'bounce', { ...o, vol: 0.2 * hard, rate: 1.2, key: 'bounce3' });
 }
 function strike(e) {
@@ -1466,8 +1480,9 @@ const ON = {
         if (m > 0.1) { const o = opt(m, 0.94 + S.rnd() * 0.12, e.o[0], e.o[2]); o.key = n[2]; o.grp = 'far@'; o.poly = 3; o.prio = 1; emit(far, o); }
         else if (d > 2) aftermath(e.w, e.o[0], e.o[2]);
       }
-      whiz(e); return;
+      whiz(e); if (e.hit && e.hit.real) meets(e, 0.8); return;
     }
+    if (e.hit && e.hit.real) meets(e, 1);
     const r = opt(1, 0.97 + S.rnd() * 0.06); if (S.E && ready(S.E, id)) r.poly = 2;       // a recording rings on: the round after next cuts it
     if (!emit(id, r)) return;
     busy(); aftermath(e.w);

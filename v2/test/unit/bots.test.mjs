@@ -146,7 +146,7 @@ function makeWorld(opts = {}) {
   const api = {
     H,
     foes: (p) => (p ? foesOf(p) : []),
-    canSee: (a, b) => !!a && !!b && sees(a, b),
+    canSee: (a, b) => !!a && !!b && sees(a, b), room: () => opts.room || null,
     /** One trigger pull from a drone: true when the shot went out. */
     fire(bot, s) {
       const now = H.now;
@@ -542,7 +542,7 @@ const early = (() => {
 })();
 
 test('contract: the SPEC 6.3 surface; harmless before init, outside play and for records that are not its own', () => {
-  assert.deepEqual(Object.keys(Bots).filter((k) => k[0] !== '_').sort(), ['create', 'init', 'remove', 'reset', 'tick']);
+  assert.deepEqual(Object.keys(Bots).filter((k) => k[0] !== '_').sort(), ['create', 'init', 'remove', 'reset', 'seat', 'tick']);
   assert.equal(early.err, undefined, 'no entry point throws before init');
   assert.equal(early.p.ai, null, 'remove() lets go of the mind');
   assert.deepEqual([early.p.x, early.p.z], [1, 2], 'nothing moves before init');
@@ -790,6 +790,14 @@ test('flashed drones lose their target, reel about without firing, and need a ne
 // The real world
 // =====================================================================================================================
 
+test('real cover, alone in a room: bots stay before the wall that was seen and out of the sofa, are never thrown about, and go on moving', () => {
+  const LOW = 2.6, HIGH = 3.9, room = { free: (x, z) => { const o = [0, 0]; room.stand(x, z, o); return Math.hypot(o[0] - x, o[1] - z) < 0.06; }, way: () => true,        // a wall all round at 4.6 m, and from bearing 0 to 90 a sofa 2.6 to 3.2 m away
+    stand(x, z, out) { let d = Math.hypot(x, z) || 1e-6, to = Math.min(d, HIGH); if (x > 0 && z < 0 && to > LOW - 0.45 && to < LOW + 1.15) to = to - (LOW - 0.45) < LOW + 1.15 - to ? LOW - 0.45 : LOW + 1.15; out[0] = x / d * to; out[1] = z / d * to; return true; } };
+  const w = makeWorld({ seed: 77, mode: 'ffa', world: 'ar', space: 'room', room }); w.add({ id: 'host', x: 0, z: 0, immortal: true }); for (let i = 0; i < 3; i++) w.add({ id: 'b' + (i + 1), bot: 2, immortal: true });
+  const was = new Map(); let far = 0, inside = 0, step = 0, way = 0, n = 0; for (let i = 0; i < 60 * TICK_HZ; i++) { w.step(); if (i < 3 * TICK_HZ) continue; for (const b of w.H.players.values()) { if (!b.bot) continue; n++; const d = Math.hypot(b.x, b.z); far = Math.max(far, d);
+    if (b.x > 0.1 && b.z < -0.1 && d > LOW - 0.35 && d < LOW + 1.05) inside++; const q = was.get(b.id); if (q) { const s = Math.hypot(b.x - q[0], b.z - q[1]); step = Math.max(step, s); way += s; } was.set(b.id, [b.x, b.z]); } }
+  assert.ok(far <= HIGH + 0.05, 'before the wall: ' + far); assert.ok(inside < n * 0.05, `in the sofa ${inside} of ${n}`); assert.ok(step <= 2.61 / TICK_HZ, 'a step of ' + step); assert.ok(way / 57 / 3 > 0.25, 'they move: ' + (way / 57 / 3).toFixed(2) + ' m/s');
+});
 test('real world, a field: drones circle the people between near and far, always on the move, slower than on the range, inside the play circle', () => {
   const intake = [];
   for (const level of LEVELS) {

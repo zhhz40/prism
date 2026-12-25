@@ -28,6 +28,7 @@ import { Pay } from './client/pay.js';
 import { Ads } from './client/ads.js';
 import { App } from './client/app.js';
 import { depthHere } from './room/depth.js';
+import { Room } from './room/room.js';
 
 const errors = [];
 function report(where, err) {
@@ -42,7 +43,7 @@ function boot() {
   G.test = query.has('test');
   G.profile = loadProfile(); G.cfg = G.profile.cfg; resetSelf(G.profile.slots);
   const dom = { stage: $('stage'), gl: $('gl'), hud: $('hud'), screens: $('screens'), cam: $('cam'), toasts: $('toasts') };
-  const mods = { Net, Host, Bots, Client, Input, Sensors, Engine, Arena3D, Actors, Viewmodel, Fx, Props, Hud, Pointers, Lock, Screens, Sound, Flow, Pay, Ads, App, Depth: depthHere(Store) };
+  const mods = { Net, Host, Bots, Client, Input, Sensors, Engine, Arena3D, Actors, Viewmodel, Fx, Props, Hud, Pointers, Lock, Screens, Sound, Flow, Pay, Ads, App, Depth: depthHere(Store), Room };
   const ctx = { G, bus, View, Store, C, Arena, U, Flow, dom, mods, query, R: null };
   window.__pt = { G, bus, ctx, mods, C, Arena, View, errors, frames: 0 };
 
@@ -76,6 +77,7 @@ function boot() {
   safe('Screens.init', () => Screens.init(ctx));
   safe('Input.init', () => Input.init(ctx));
   safe('App.init', () => App.init(ctx));
+  safe('Room.init', () => Room.init(ctx));
 
   Net.onHost = (id, msg) => safe('Host.onMessage', () => Host.onMessage(id, msg));
   Net.onClient = (msg) => safe('Client.onMessage', () => Client.onMessage(msg));
@@ -118,7 +120,8 @@ function boot() {
     G.now = now; G.dt = dt;
     if (Host.active) step('Host.update', () => Host.update(now));
     if (ctx.R) {
-      if (up.has(Arena3D)) step('Arena3D.update', () => Arena3D.update(dt, now));
+      if (up.has(Arena3D)) step('Arena3D.update', () => Arena3D.update(dt, now));     // it moves the camera first: whatever follows sees where it looks in this frame
+      step('Room.update', () => Room.update(dt, now));
       if (up.has(Lock)) step('Lock.update', () => Lock.update(dt, now));
       if (up.has(Actors)) step('Actors.update', () => Actors.update(dt, now));
       if (up.has(Viewmodel)) step('Viewmodel.update', () => Viewmodel.update(dt, now));

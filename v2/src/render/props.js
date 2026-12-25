@@ -10,7 +10,7 @@ import { GADGETS, GADGET_IDS, MODES, TEAM, HOSTILE, FRIENDLY } from '../core/con
 import { isFoe } from '../core/state.js';
 import { DEG, clamp, lerp, angDiff, bearing, makeRng } from '../core/util.js';
 import { CALM, calmer } from '../core/calm.js';
-import { makePhysics, planThrow, sampleThrow, PLAN_N } from './physics.js';
+import { makePhysics, planThrow, sampleThrow, PLAN_N, NADE_S, NADE_R } from './physics.js';
 
 const EMPTY = [], TAU = Math.PI * 2;
 const sat = (x) => (x < 0 ? 0 : x > 1 ? 1 : x);
@@ -26,7 +26,7 @@ const LEG_AZ = [60 * DEG, 180 * DEG, 300 * DEG];
 const FOLD_PITCH = -38 * DEG, MANTLET_Z = -0.262 * TS, MUZZLE_Z = -0.575 * TS, BARREL_X = 0.054 * TS, BARREL_Y = -0.008 * TS;
 const EYE_P = [0, 0.124 * TS, -0.137 * TS], MAST_P = [-0.078 * TS, 0.335 * TS, 0.15 * TS];
 const HEAD_Y = (LEG_L * Math.sin(A_OPEN) + PAD_H + TRUN) * TZ;   // trunnion height of a standing turret (about 0.92 m)
-const ROCKET_S = 1.35, HAND_S = 1.55, HAND_R = 0.031 * HAND_S, POSTS = 8;
+const ROCKET_S = 1.35, HAND_S = NADE_S, HAND_R = NADE_R, POSTS = 8;
 const DROP_H = 35, CHUTE_Y = 0.52, CHUTE_PIVOT = 3.7, PICK_R = 2;
 const STRIKE_TAIL = GADGETS.strike.spreadT + 0.7;
 const SPOT_COST = Math.min(...GADGET_IDS.map((id) => GADGETS[id]).filter((g) => g.aim === 'spot').map((g) => g.cost));
@@ -644,7 +644,7 @@ const DECAL_VS = `
 attribute vec4 iA;   // x, z, radius, rotation
 attribute vec4 iB;   // colour A, alpha
 attribute vec4 iC;   // colour B, solidity
-attribute vec4 iD;   // type, p0, p1, p2
+attribute vec4 iD;   // type, p0, p1, p2 (shadow and aim ring: metres over the floor)
 uniform float uY;
 varying vec2 vP; varying vec4 vA; varying vec4 vB; varying vec4 vD; varying float vInv;
 void main() {
@@ -652,7 +652,8 @@ void main() {
   vec2 l = position.xy * 1.25;
   vec2 o = vec2(l.x * c - l.y * s, l.x * s + l.y * c) * iA.z;
   vP = l; vA = iB; vB = iC; vD = iD; vInv = 1.0 / max(iA.z, 1e-3);
-  gl_Position = projectionMatrix * modelViewMatrix * vec4(iA.x + o.x, uY, iA.y + o.y, 1.0);
+  float up = iD.x < 0.5 || abs(iD.x - 5.0) < 0.5 ? iD.w : 0.0;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(iA.x + o.x, uY + up, iA.y + o.y, 1.0);
 }`;
 // r = 1 on the nominal radius, m = one metre in local units, a01 = compass angle 0..1 (0 north, clockwise).
 const DECAL_FS = `
@@ -1114,7 +1115,7 @@ function drawZone(o, dt) {
 
 // ============================================================ thrown gadgets, rockets, airstrikes
 const thrown = [], rockets = [], strikes = [], streaks = [];
-const newThrown = () => ({ on: false, g: 0, t0: 0, dur: 0.8, fuse: 1, tx: 0, tz: 0, plan: new Float32Array(PLAN_N * 3), q: new THREE.Quaternion(), px: 0, py: 0, pz: 0, vy: 0, sx: 1, sz: 0, w: 12, puff: 0, danger: true, near: 0 });
+const newThrown = () => ({ on: false, g: 0, t0: 0, dur: 0.8, fuse: 1, tx: 0, ty: 0, tz: 0, plan: new Float32Array(PLAN_N * 3), q: new THREE.Quaternion(), px: 0, py: 0, pz: 0, vy: 0, sx: 1, sz: 0, w: 12, puff: 0, danger: true, near: 0 });
 let roomPhys = null, yardPhys = null; const _at = new Float32Array(3);
 const newRocket = () => ({ on: false, t0: 0, fx: 0, fy: 0, fz: 0, dx: 0, dy: 0, dz: -1, speed: 30, maxT: 2.4, acc: 0, col: C.fire, mine: false, ox: 0, oy: 0, oz: 0 });
 const newStrike = () => ({ on: false, t0: 0, dur: 3, x: 0, z: 0, r: 9, danger: 1, booms: 0, endAt: 0, az: 0, smokeAt: 0 });
@@ -1134,8 +1135,9 @@ function throwGadget(e, def) {
   if (!readPoint(e.from)) { _pt.x = tx; _pt.y = ty + 1.4; _pt.z = tz; }
   o.on = true; o.g = e.g === 'flash' ? 1 : 0; o.t0 = T; o.dur = e.dur > 0.05 ? e.dur : def.flight; o.fuse = e.fuse > 0 ? +e.fuse : def.fuse; o.danger = threat(e.by);
   const fx = _pt.x, fy = Math.max(HAND_R, _pt.y - ty), fz = _pt.z, dx = tx - fx, dz = tz - fz, d = len2(dx, dz);
-  o.tx = tx; o.tz = tz; o.px = fx; o.py = fy; o.pz = fz; o.vy = 0; o.puff = 0;
-  planThrow(o.plan, G.world === 'sim' && !R.isAR ? yardPhys : roomPhys, fx, fy, fz, tx, tz, o.dur, o.fuse, HAND_R);
+  o.tx = tx; o.ty = ty; o.tz = tz; o.px = fx; o.py = fy + ty; o.pz = fz; o.vy = 0; o.puff = 0;
+  if (e.plan && e.plan.length === o.plan.length) o.plan.set(e.plan);     // my own, in a real room: the way it was flown
+  else { planThrow(o.plan, G.world === 'sim' && !R.isAR ? yardPhys : roomPhys, fx, fy, fz, tx, tz, o.dur, o.fuse, HAND_R); if (ty) for (let i = 1; i < o.plan.length; i += 3) o.plan[i] += ty; }
   o.sx = d > 0.01 ? dz / d : 1; o.sz = d > 0.01 ? -dx / d : 0; o.w = rr(9, 14);
   if (Array.isArray(e.turn)) o.q.fromArray(e.turn).normalize(); else o.q.setFromAxisAngle(_ax.set(0, 1, 0), rnd() * TAU);     // out of my own hand: tilted as it was held
 }
@@ -1200,7 +1202,8 @@ function drawThrown(o, dt) {
   sampleThrow(o.plan, t, total, _at);
   const x = _at[0], y = _at[1], z = _at[2], mx = x - o.px, mz = z - o.pz, my = y - o.py, run = len2(mx, mz);
   // it tumbles in the air and rolls on what it touches: a ball of its size turns run / radius
-  const low = y < HAND_R * 1.35; let turn = o.w * dt;
+  const flat = y < HAND_R * 1.35 ? 0 : o.ty > 0 && Math.abs(y - o.ty - HAND_R) < HAND_R * 0.35 && Math.abs(my) < 1.2 * dt ? o.ty : -1;      // how high the thing is it lies on: the floor, a table; -1: in the air
+  const low = flat >= 0, under = o.ty > 0 && t > o.dur && y >= o.ty ? o.ty : 0; let turn = o.w * dt;
   if (run > 1e-5) { o.sx = mz / run; o.sz = -mx / run; }
   if (low) { turn = run / HAND_R; o.w *= Math.exp(-3 * dt); }
   if (dt > 0 && turn > 1e-5) { _q.setFromAxisAngle(_ax.set(o.sx, 0, o.sz), turn); o.q.premultiply(_q); }
@@ -1210,7 +1213,7 @@ function drawThrown(o, dt) {
   }
   if (dt > 0) {
     const vy = my / dt;
-    if (vy > 0.3 && o.vy < -1.2) { smoke(x, 0.05, z, rr(-0.3, 0.3), 0.25, rr(-0.3, 0.3), 0.7, 0.06, 0.28, 0, 0.95, 0.35); o.w = rr(5, 12); }     // knocked off the ground: a little dust, a new tumble
+    if (vy > 0.3 && o.vy < -1.2) { smoke(x, y - HAND_R + 0.05, z, rr(-0.3, 0.3), 0.25, rr(-0.3, 0.3), 0.7, 0.06, 0.28, 0, 0.95, 0.35); o.w = rr(5, 12); }     // knocked off the ground: a little dust, a new tumble
     o.vy = vy;
     if (quality && T >= o.puff && t < total) { o.puff = T + 0.06; smoke(x, y + 0.05, z, 0, 0.25, 0, 0.55, 0.018, 0.09, 0, 0.9, 0.28); }              // the fuse
   }
@@ -1219,7 +1222,7 @@ function drawThrown(o, dt) {
   mA.compose(_v.set(x, y, z), o.q, _v2.set(big, big, big));
   const lot = o.g ? B.flash : B.nade; if (Math.hypot(x - cam.x, y - cam.y, z - cam.z) < NADE_NEAR) lot.near = true;
   put(lot, mA, rgb(C.white), 1, 0, 0);
-  decal(DEC.shadow, x, z, 0.085 + y * 0.12, 0, rgb(0), softShadow * 1.2 * (1 - sat(y / 1.5)), rgb(0), 1, 0, 0, 0);
+  decal(DEC.shadow, x, z, 0.085 + (y - under) * 0.12, 0, rgb(0), softShadow * 1.2 * (1 - sat((y - under) / 1.5)), rgb(0), 1, 0, 0, under);
   if (o.danger && t > o.dur * 0.7) {                      // one that can hurt me: a small sign over it, stronger the closer it is
     const l = len2(x - cam.x, z - cam.z), a = sat((t - o.dur * 0.7) / 0.15) * (1 - smooth(sat((l - 7) / 8)));
     spr(x, y + 0.34, z, 0.11, rgb(C.warn), 0.9 * a, CELL.nade, 1, 11, 0, 0.3);
@@ -1264,16 +1267,16 @@ function drawStreak(s) {
 }
 
 // ============================================================ my aim marker
-const aim = { x: 0, z: 0, a: 0 };
+const aim = { x: 0, y: 0, z: 0, a: 0 };
 function drawAim(dt) {
   const s = G.self, show = s && G.phase === 'play' && s.alive && s.aim && s.aim.ok && s.energy >= SPOT_COST && !G.paused;
   const want = show ? (1 - sat((s.ads || 0) * 1.6)) * clamp(1.15 - s.aim.dist / 55, 0.3, 1) : 0;
-  if (show) { const k = aim.a < 0.02 ? 1 : 1 - Math.exp(-26 * dt); aim.x += (s.aim.x - aim.x) * k; aim.z += (s.aim.z - aim.z) * k; }
+  if (show) { const k = aim.a < 0.02 ? 1 : 1 - Math.exp(-26 * dt); aim.x += (s.aim.x - aim.x) * k; aim.z += (s.aim.z - aim.z) * k; aim.y += ((s.aim.flat ? s.aim.y : 0) - aim.y) * k; }
   aim.a += (want - aim.a) * (1 - Math.exp(-12 * dt));
   if (aim.a < 0.01) return;
   const dist = len2(aim.x - cam.x, aim.z - cam.z), white = rgb(C.white);
-  decal(DEC.aim, aim.x, aim.z, 0.26 + dist * 0.018, 0, white, 0.6 * aim.a, white, 0.5, 0, 0, 0);
-  beam(aim.x, 0.03, aim.z, 0, 0.16 + dist * 0.012, 0, 0.012, white, 0.35 * aim.a, 0.4, 0.4, 1);   // a short pin: finds the spot when the ring is edge-on
+  decal(DEC.aim, aim.x, aim.z, 0.26 + dist * 0.018, 0, white, 0.6 * aim.a, white, 0.5, 0, 0, aim.y);
+  beam(aim.x, aim.y + 0.03, aim.z, 0, 0.16 + dist * 0.012, 0, 0.012, white, 0.35 * aim.a, 0.4, 0.4, 1);   // a short pin: finds the spot when the ring is edge-on
 }
 
 // ============================================================ module

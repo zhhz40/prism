@@ -1,6 +1,8 @@
 // Prism Tag v2 - spent cases (SPEC 14.11): small solid cases thrown from the port of the weapon in hand. Each is a rigid
 // body: it tumbles freely, meets the floor with whichever end or edge is lowest, hops, rolls out and lies there for a
-// few seconds. One instanced mesh a calibre, drawn only while cases of it are about. viewmodel.js throws them.
+// few seconds. One instanced mesh a calibre, drawn only while cases of it are about. viewmodel.js throws them. In a real
+// room the camera has seen (src/room/room.js) they also land on the table and come back off the wall, and so do the old
+// magazine and the lever of a grenade.
 
 /* global THREE */
 
@@ -14,9 +16,18 @@ export const CASES = {
   sniper: { r: 0.0062, len: 0.0690, shape: [...BRASS.map((p) => [...p, 'b']), [0.80, 0.93, 'b'], [0.87, 0.67, 'b'], [0.99, 0.65, 'b'], [1, 0.62, 'b'], [1, 0.56, 'd'], [0.7, 0.55, 'd'], [0.7, 0, 'd']] },
   heavy: { r: 0.0060, len: 0.0510, shape: [...BRASS.map((p) => [...p, 's']), [0.78, 0.94, 's'], [0.86, 0.72, 's'], [0.99, 0.70, 's'], [1, 0.67, 's'], [1, 0.60, 'd'], [0.7, 0.58, 'd'], [0.7, 0, 'd']] },
   shell: { r: 0.0104, len: 0.0640, shape: [[0, 0, 'b'], [0, 0.95, 'b'], [0.012, 1, 'b'], [0.03, 1, 'b'], [0.035, 0.955, 'b'], [0.23, 0.95, 'b'], [0.232, 0.93, 'p'], [0.92, 0.92, 'p'], [1, 0.88, 'p'], [0.985, 0.82, 'd'], [0.5, 0.80, 'd'], [0.5, 0, 'd']] },
+  // not cases: a box, w x h across. Half the way between them is the radius they roll on
+  mag: { r: 0.013, len: 0.165, box: [0.024, 0.062], tint: [0.055, 0.056, 0.06] },
+  lever: { r: 0.0035, len: 0.066, box: [0.012, 0.004], tint: [0.20, 0.21, 0.17] },
 };
 /** What weapon W throws: by family, and the long guns of the sidearm family by their name. */
 export function caseOf(id, W) { return W.fam === 'shotgun' ? 'shell' : W.fam === 'sniper' ? 'sniper' : W.fam === 'heavy' ? 'heavy' : W.fam === 'rifle' ? 'rifle' : id === 'brute' ? 'magnum' : 'pistol'; }
+
+const MAG_S = 0.32, MAG_MOST = 0.5;
+/** A reload of dur seconds, rlT of it done (0..1); rl.pull: when the old magazine is pulled out. Seconds the old one has fallen beside the weapon, from which on it is a thing in the
+ *  room; 0: not yet, or it fell already. The first picture after its time lets it go, however late that picture comes; one later than MAG_MOST as if it were just now, or it would
+ *  start below the floor. */
+export function magOut(rlT, rl, dur, fell) { const tau = (rlT - rl.pull) * dur; return !fell && rlT >= 0 && tau >= MAG_S ? Math.min(tau, MAG_MOST) : 0; }
 
 const G = 9.81, HOP = 0.44, RUB = 0.42, SLICE = 1 / 180;
 export const LIFE = 5.0, FADE = 0.35, MOST = 18;                      // seconds on the floor, seconds to vanish, cases at once
@@ -34,7 +45,8 @@ export function stepCase(c, dt, floor = 0) {
     const side = Math.sqrt(Math.max(0, 1 - ay * ay)), low = c.h * Math.abs(ay) + c.r * side, deep = floor + low - c.y;
     if (deep <= 0) { c.still = 0; continue; }
     // the lowest point of the rim: along the axis to the lower end, then down across it
-    const e = ay > 0 ? -1 : 1, flat = Math.abs(ay) < 0.02, k = side > 1e-4 ? c.r / side : 0, s = flat ? 0 : c.h * e;
+    // (so steep that it would balance on its end: as if the end were a point, and it tips over)
+    const e = ay > 0 ? -1 : 1, flat = Math.abs(ay) < 0.02, k = side * c.h > c.r * Math.abs(ay) ? c.r / side : 0, s = flat ? 0 : c.h * e;
     const px = ax * s + ax * ay * k, py = -low, pz = az * s + az * ay * k;
     c.y += deep;
     const I = 1 / ((3 * c.r * c.r + 4 * c.h * c.h) / 12);   // a rod across its length; mass 1
@@ -58,6 +70,22 @@ export function stepCase(c, dt, floor = 0) {
   return hard;
 }
 
+const TOUCH = new Float64Array(5), SPOT = new Float64Array(3);
+/** The same in a real room R (null: open floor): on what is seen there. A wall or the side of a thing throws it back. */
+export function moveCase(c, dt, R) {
+  if (!R) return stepCase(c, dt); if (c.still > 0.25) { c.age += dt; return 0; } let hard = 0;
+  for (let left = Math.min(dt, 0.1); left > 1e-6; left -= 1 / 90) {
+    const reach = c.h * Math.abs(c.ay) + c.r * Math.sqrt(Math.max(0, 1 - c.ay * c.ay)), n = TOUCH; let floor = 0;
+    n[0] = n[1] = n[2] = n[3] = 0; n[4] = reach; SPOT[0] = c.x; SPOT[1] = c.y; SPOT[2] = c.z; R.touch(SPOT, 0, n);
+    if (n[3] > 0) {
+      if (n[1] > 0.6) floor = Math.max(0, c.y - reach + n[3]);
+      else { c.x += n[0] * n[3]; c.y += n[1] * n[3]; c.z += n[2] * n[3]; const v = c.vx * n[0] + c.vy * n[1] + c.vz * n[2]; if (v < 0) { c.vx -= 1.35 * v * n[0]; c.vy -= 1.35 * v * n[1]; c.vz -= 1.35 * v * n[2]; hard = Math.max(hard, -v); } }
+    }
+    hard = Math.max(hard, stepCase(c, Math.min(left, 1 / 90), floor));
+  }
+  return hard;
+}
+
 // ---------------------------------------------------------------- what is drawn
 /** How much of its real size a case is drawn at: one that passes close to the eye, or is seen through a scope, would cover
  *  the picture, so it never takes more than a tenth of its height. len, dist: metres; tan: of half the angle of view. */
@@ -65,6 +93,10 @@ const PART = 0.1;
 export function fit(len, dist, tan) { return Math.min(1, PART * 2 * dist * tan / len); }
 const TINT = { b: [0.86, 0.61, 0.25], s: [0.34, 0.33, 0.31], d: [0.10, 0.075, 0.045], p: [0.30, 0.045, 0.030] };
 function caseGeo(k, turns) {
+  if (k.box) {
+    const g = new THREE.BoxGeometry(k.box[0], k.box[1], k.len), c = []; for (let i = 0; i < 24; i++) c.push(...k.tint);
+    g.setAttribute('color', new THREE.Float32BufferAttribute(c, 3)); return g;
+  }
   const pos = [], col = [], met = [], ix = [], S = k.shape;
   for (let i = 0; i < S.length - 1; i++) {                               // each band has its own points: the edges stay crisp
     const a = S[i], b = S[i + 1], c = TINT[b[2]], base = pos.length / 3;
@@ -73,7 +105,7 @@ function caseGeo(k, turns) {
   }
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3)); g.setIndex(ix); g.computeVertexNormals(); return g;
 }
-/** o: { scene, env(): what they mirror, room: () => light of the place, 1 = neutral }. */
+/** o: { scene, env(): what they mirror, real(): the real room, or null }. */
 export function makeCases(o) {
   const all = Array.from({ length: MOST }, newCase), mesh = {}; let next = 0, live = 0;
   const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), z = new THREE.Vector3(0, 0, 1), a = new THREE.Vector3(), p = new THREE.Vector3(), s = new THREE.Vector3();
@@ -95,9 +127,9 @@ export function makeCases(o) {
     },
     /** eye: the camera; now and then a strike: hit(case, metres a second) */
     step(dt, eye, hit) {
-      const n = {}, E = eye && eye.matrixWorld.elements, tan = eye ? 1 / eye.projectionMatrix.elements[5] : 0; live = 0;
+      const n = {}, E = eye && eye.matrixWorld.elements, tan = eye ? 1 / eye.projectionMatrix.elements[5] : 0; const R = o.real ? o.real() : null; live = 0;
       for (const c of all) if (c.on) {
-        const h = stepCase(c, dt); if (h > 0.6 && hit) hit(c, h);
+        const h = moveCase(c, dt, R); if (h > 0.6 && hit) hit(c, h);
         if (c.age > LIFE) { c.on = false; continue; }
         live++; const m = mesh[c.kind], i = n[c.kind] = (n[c.kind] || 0) + 1, k = Math.min(1, (LIFE - c.age) / FADE) * (E ? fit(c.h * 2, Math.hypot(c.x - E[12], c.y - E[13], c.z - E[14]), tan) : 1);
         q.setFromUnitVectors(z, a.set(c.ax, c.ay, c.az)); m.setMatrixAt(i - 1, m4.compose(p.set(c.x, c.y, c.z), q, s.setScalar(k)));

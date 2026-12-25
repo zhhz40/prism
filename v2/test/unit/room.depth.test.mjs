@@ -13,7 +13,7 @@ function phone(how = {}) {
       if (m.t === 'load') say(h.down ? { t: 'down', why: h.down, text: 'x' } : { t: 'up', ms: 900, heap: 300 }, 5);
       if (m.t === 'try') say({ t: 'tried', ok: h.like, like: h.like ? 0.99 : 0.2, ms: typeof h.ms === 'function' ? h.ms(m.w) : h.ms, heap: 300 }, 5);
       if (m.t === 'turn' && this.busy) this.waited++; if (m.t === 'look') { this.busy = true; P.timers.push([P.t + (typeof h.ms === 'function' ? h.ms(m.w) : h.ms) / 1000 - 0.001, () => { this.busy = false; }]); if (m.pic && m.frame) say({ t: 'way', key: m.key, ok: !h.other }, 4); }
-      if (m.t === 'look') { const ms = typeof h.ms === 'function' ? h.ms(m.w) : h.ms; say(h.bad ? { t: 'bad', id: m.id, text: 'lost' } : { t: 'look', id: m.id, d: new Float32Array(4), rgba: new Uint8Array(16), w: m.w, h: m.h, fit: { good: true }, ms, all: ms + 10, heap: h.heap || 300 }, ms); if (!h.bad) say({ t: 'mem', W: 2, H: 2, low: -60, high: 40, now: P.t, inv: new Float32Array(4), sure: new Float32Array(4) }, ms + 3); }
+      if (m.t === 'look') { const ms = typeof h.ms === 'function' ? h.ms(m.w) : h.ms; say(h.bad ? { t: 'bad', id: m.id, text: 'lost' } : { t: 'look', id: m.id, d: new Float32Array(4), ...(h.cut ? { cut: new Float32Array(4), light: 77 } : null), rgba: new Uint8Array(16), w: m.w, h: m.h, fit: { good: true }, ms, all: ms + 10, heap: h.heap || 300 }, ms); if (!h.bad) say({ t: 'mem', W: 2, H: 2, low: -60, high: 40, now: P.t, inv: new Float32Array(4), sure: new Float32Array(4) }, ms + 3); }
       if (m.t === 'floor' && !m.on) say({ t: 'floor', ok: true, sure: 0.8, why: '', looks: 7, tilt: { x: 1, z: 0 }, hfov: 68, lensSure: 0.6 }, 40);
     }
     terminate() { this.dead = true; }
@@ -85,6 +85,12 @@ test('a worker that dies or falls silent: started once more, then off; update() 
   const p = phone({}); await p.settle(p.go()); await p.run(2); p.workers[0].onerror({ message: 'gone', preventDefault() {} }); await p.run(3); assert.equal(p.workers.length, 2); assert.equal(p.D.state, 'on'); const n = p.answers.length; await p.run(3); assert.ok(p.answers.length > n);
   p.h.silent = true; await p.run(30); assert.equal(p.D.state, 'off'); assert.equal(p.D.why, 'error'); await p.run(2);
 });
+test('the phone was locked for a while with a look under way: that is no silent worker', async () => {
+  const p = phone({}); await p.settle(p.go()); await p.run(2); p.h.ms = 200; for (let i = 0; i < 3; i++) {
+    for (let k = 0; k < 600 && p.workers[0].sent.filter(([m]) => m.t === 'look').length === p.answers.length; k++) await p.run(1 / 60); const late = p.timers.splice(0); p.t += 30; p.D.update(p.t, { moving: false, calm: 0, cut: false }); p.timers.push(...late.map(([, f]) => [p.t + 0.2, f])); await p.run(2);
+  }
+  assert.equal(p.workers.length, 1); assert.equal(p.D.state, 'on'); const n = p.answers.length; await p.run(3); assert.ok(p.answers.length > n);
+});
 test('looks that fail, a camera without a picture, a picture that cannot be taken: the game goes on', async () => {
   const p = phone({ bad: true }); await p.settle(p.go()); await p.run(20); assert.equal(p.D.state, 'off'); assert.equal(p.D.why, 'error');
   const q = phone({}); q.video.readyState = 0; await q.settle(q.go()); await q.run(3); assert.equal(q.grabs, 0); assert.equal(q.D.state, 'on'); q.video.readyState = 4; q.h.nograb = true; await q.run(30); assert.equal(q.D.state, 'off');
@@ -100,6 +106,10 @@ test('a page that died twice while the network was coming up does not try a thir
   const p = phone({ stored: s }); assert.equal(await p.settle(p.go()), false); assert.equal(p.D.why, 'memory'); assert.equal(p.workers.length, 0);
   const ok = phone({}); await ok.settle(ok.go()); assert.equal(ok.stored.room.tries || 0, 0, 'a good start clears the count');
 });
+test('the player closes the page twice while the network comes up: that says nothing about the phone\'s memory', async () => {
+  const s = {}; for (let i = 0; i < 3; i++) { const p = phone({ silent: true, stored: s }); p.go(); await p.run(1); p.D.away(true); Object.assign(s, p.stored); }
+  const p = phone({ stored: s }); assert.equal(await p.settle(p.go()), true, p.D.why); const q = phone({ silent: true }); q.go(); await q.run(1); q.D.away(true); q.D.away(true); assert.equal(q.stored.room.tries, 0); q.D.away(false); assert.equal(q.stored.room.tries, 1, 'he came back and it still comes up'); assert.doesNotThrow(() => phone().D.away(true));
+});
 test('too much memory: off', async () => { const p = phone({}); await p.settle(p.go()); await p.run(2); p.h.heap = 1500; await p.run(4); assert.equal(p.D.state, 'off'); assert.equal(p.D.why, 'memory'); });
 test('the delay of the camera is learned while turning, used, kept, and told', async () => {
   const p = phone({}); await p.settle(p.go()); await p.run(1); assert.equal(p.workers[0].sent.some(([m]) => m.t === 'turn'), false, 'turning slowly: nothing is measured');
@@ -107,3 +117,32 @@ test('the delay of the camera is learned while turning, used, kept, and told', a
   p.workers[0].onmessage({ data: { t: 'lag', lag: 0.123, fit: 0.99, perDeg: 1.4 } }); assert.equal(p.D.lag, 0.123); assert.deepEqual(told, [0.123]); assert.equal(p.stored.room.lag, 0.123); const n = p.workers[0].sent.filter(([x]) => x.t === 'turn').length; await p.run(4); assert.equal(p.workers[0].sent.filter(([x]) => x.t === 'turn').length, n, 'known: no more tiny pictures');
 });
 test('forget: the files and the worker go; the verdict stays out of the way of a new try', async () => { const p = phone({}); await p.settle(p.go()); await p.settle(p.D.forget()); assert.equal(await p.D.has(), false); assert.equal(p.workers[0].dead, true); assert.equal(p.D.state, 'absent'); });
+test('clear: the sensors woke up somewhere else, so what the worker remembers goes; nothing to clear is no error', async () => {
+  const p = phone(); p.D.clear(); await p.settle(p.go()); await p.run(1); const n = p.workers[0].sent.filter(([m]) => m.t === 'clear').length; p.D.clear(); assert.equal(p.workers[0].sent.filter(([m]) => m.t === 'clear').length, n + 1); assert.equal(p.D.state, 'on');
+});
+test('again: a phone given up as too slow gets another try when the player asks, without a new download', async () => {
+  const p = phone({ ms: 900 }); assert.equal(await p.settle(p.go()), false); assert.equal(p.D.state, 'off'); assert.equal(await p.settle(p.go()), false); assert.equal(p.workers.length, 1, 'not tried by itself');
+  p.h.ms = 90; p.stored.room.lag = 0.12; p.D.again(); assert.equal(p.D.state, 'none'); assert.equal(p.stored.room.lag, 0.12); assert.equal(await p.settle(p.go()), true); assert.equal(p.got, 0); assert.equal(p.stored.room.ok, true);
+});
+test('warm: the network comes up before the match, start() finds it ready, and it goes again when no match follows', async () => {
+  const p = phone(); assert.equal(await p.settle(p.D.warm()), true); assert.equal(p.workers.length, 1); assert.equal(p.D.state, 'rest'); assert.equal(await p.settle(p.go()), true); assert.equal(p.workers.length, 1); assert.equal(await p.settle(p.D.warm()), true); assert.equal(p.D.state, 'on');
+  const q = phone(); await q.settle(q.D.warm()); await q.run(60); assert.equal(q.workers[0].dead, true); const r = phone({ has: false }); assert.equal(await r.settle(r.D.warm()), false); assert.equal(r.got + r.workers.length, 0);
+});
+test('the answer carries what the chip cuts with, how bright it was and whether it fits; its buffers go back too', async () => {
+  const p = phone(); p.h.cut = true; await p.settle(p.go()); await p.run(4); const a = p.answers[2]; assert.ok(a.cut instanceof Float32Array); assert.equal(a.light, 77); assert.equal(a.against, false);
+  const later = p.workers[0].sent.filter(([x]) => x.t === 'look')[4]; assert.ok(later[0].back.cut instanceof ArrayBuffer && later[1].includes(later[0].back.cut));
+});
+test('a page that died twice while the network ran in a match: it rests, says why, and the switch is the new try', async () => {
+  const die = async (s) => { const p = phone({ stored: s }); assert.equal(await p.settle(p.go()), true, p.D.why); await p.run(5); return p.stored; };      // the page is gone in the middle of a match
+  const fine = async (s) => { const p = phone({ stored: s }); assert.equal(await p.settle(p.go()), true, p.D.why); await p.run(5); p.D.stop(); return p.stored; };
+  const s = await die(await die({})), p = phone({ stored: s }); assert.equal(await p.settle(p.go()), false); assert.equal(p.D.why, 'died'); assert.equal(p.workers.length, 0); assert.match(p.D.words(), /closed/); assert.deepEqual(p.said, ['off:died']); assert.equal(await p.settle(p.D.warm()), false); assert.equal(p.workers.length, 0);
+  p.D.again(); assert.equal(await p.settle(p.go()), true, 'the player asked for it');
+  const q = phone({ stored: await fine(await fine(await die({}))) }); assert.equal(await q.settle(q.go()), true); await q.run(2); q.D.stop(); await die(q.stored); const r = phone({ stored: q.stored }); assert.equal(await r.settle(r.go()), true, 'matches that end well count against it');
+  const each = await die(await fine(await die({}))), t = phone({ stored: each }); assert.equal(await t.settle(t.go()), false, 'every other match is too often');
+});
+test('a match that ends in any other way is no death: left, given up, the page hidden, closed or reloaded', async () => {
+  const mark = (p) => (p.stored.room && p.stored.room.live) || 0;
+  const p = phone(); await p.settle(p.go()); await p.run(1); assert.ok(mark(p) >= 1, 'while it runs the mark stands'); p.D.stop(); assert.equal(mark(p), 0); await p.settle(p.go()); p.D.rest('hot'); assert.equal(mark(p), 0);
+  await p.settle(p.go()); await p.run(1); p.D.away(true); assert.equal(mark(p), 0, 'the browser may do with a hidden page what it wants'); p.D.away(true); assert.equal(mark(p), 0); p.D.away(false); assert.equal(mark(p), 1); p.D.stop(); assert.equal(mark(p), 0); p.D.away(true); p.D.away(false); assert.equal(mark(p), 0, 'in a menu there is nothing to mark');
+  const w = phone(); await w.settle(w.D.warm()); assert.equal(mark(w), 0, 'coming up behind the lobby is no match'); await w.settle(w.D.forget()); assert.equal(mark(w), 0);
+});

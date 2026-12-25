@@ -1,0 +1,28 @@
+Files for "real cover" (SPEC chapter on src/room). build.cjs cuts them into pieces and lays them beside the game in dist/.
+All were packed with "gzip -9 -n" and not changed otherwise. The sums are SHA-256 of the unpacked files; test/unit/room.assets.test.mjs checks them.
+
+1. Depth Anything V2 Small (the network), Apache License 2.0
+   (c) the authors of Depth Anything V2: Lihe Yang, Bingyi Kang, Zilong Huang, Zhen Zhao, Xiaogang Xu, Jiashi Feng, Hengshuang Zhao
+   https://github.com/DepthAnything/Depth-Anything-V2 (the Small model is Apache-2.0; the larger ones are not and are not used)
+   as ONNX files: https://huggingface.co/onnx-community/depth-anything-v2-small, commit 4472b7362082ad9968fee890ca0f1e5aca36b93d
+   net-gpu.onnx.gz  onnx/model_q4f16.onnx      19126267 bytes  eca72971aea64216d767c70c534160de53b5435b588d362bac6dbd5a73f9bf1e
+   net-cpu.onnx.gz  onnx/model_quantized.onnx  27258801 bytes  fcf51f1b230362b28690bb9d1809bf0431f29cad20534e3f589bd7285547f20d
+   License text: https://www.apache.org/licenses/LICENSE-2.0
+
+2. ONNX Runtime Web 1.31.1 (runs the network), MIT License, Copyright (c) Microsoft Corporation
+   https://github.com/microsoft/onnxruntime, npm package onnxruntime-web 1.31.1, folder dist/
+   What is built into it (protobuf, Eigen, FlatBuffers, Abseil, nlohmann/json, Dawn and more) and the licences of those parts: ORT-NOTICES.txt,
+   which is ThirdPartyNotices.txt of the same release, unchanged; build.cjs puts all of this into room-notice.txt beside the game.
+   ort-gpu.mjs      ort.jspi.bundle.min.mjs
+   ort-cpu.mjs      ort.wasm.bundle.min.mjs
+   ort-gpu.wasm.gz  ort-wasm-simd-threaded.jspi.wasm  17920659 bytes  b89a3efceeb6df2ba29a66fef59f48fd7b7c22a62af54c3cfe05e63863a07fd5
+   ort-cpu.wasm.gz  ort-wasm-simd-threaded.wasm       14848852 bytes  4b884c203b0fa48d057be3332c65513ff85aa3c5bddd6946acc0fab7ecda001d
+
+   Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the
+   "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish,
+   distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to
+   the following conditions: The above copyright notice and this permission notice shall be included in all copies or substantial portions of
+   the Software. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+   WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+   LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+   CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

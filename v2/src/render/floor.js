@@ -109,7 +109,7 @@ export function makeSoftShadows(T) {
   const mesh = new T.Mesh(geo, mat); mesh.name = 'soft-shadows'; mesh.frustumCulled = false; mesh.matrixAutoUpdate = false; mesh.renderOrder = -39; mesh.visible = false;
   let n = 0, R = null, ctx = null, dark = 0; const A = at.array, B = to.array;
   const one = (p) => {
-    if (n >= FIGS || p.isMe || p.perk || p.alive === false || (R.isAR && !(p.bot > 0))) return;      // a real person throws a real shadow
+    if (n >= FIGS || p.isMe || p.perk || p.alive === false || p.outside || (R.isAR && !(p.bot > 0))) return;      // a real person throws a real shadow
     const x = p.rx !== undefined ? p.rx : p.x, z = p.rz !== undefined ? p.rz : p.z, c = R.camera.position, d = Math.sqrt((x - c.x) * (x - c.x) + (z - c.z) * (z - c.z)); if (!(d < 30)) return;
     let k = dark * (1 - Math.max(0, d - 18) / 12);
     if (!R.isAR) { const Y = ctx.mods.Arena3D; k *= Y && Y.sunAt ? Y.sunAt(x, z, 0.05) : 1; if (k < 0.02) return; }

@@ -74,7 +74,7 @@ const WHY = { old: 'Needs a newer browser', slow: 'This phone is too slow', memo
 export function rowsOf(r, done) {
   const c = r.cover, f = r.find, no = r.no || {}, per = (n) => Math.round(n) + ' a second', wait = ['…', 'wait'], or = (v) => (done ? v : wait), row = (k, label, [value, mark]) => ({ k, label, value, mark }), REFUSED = ['Not allowed', 'bad'];
   const works = (n) => (n < 25 ? ['Works, slowly', 'meh'] : ['Works', 'ok']);
-  const scan = c.state === 'off' && c.why ? [WHY[c.why] || 'Not on this phone', 'meh'] : !c.route ? or(['Not on this phone', 'meh']) : !c.here ? ['Can do it, coming soon', 'ok'] : c.ms ? (c.ms > 400 ? ['Works, slowly', 'meh'] : ['Works', 'ok']) : or(['Did not start here', 'meh']);
+  const scan = c.state === 'off' && c.why ? [WHY[c.why] || 'Not on this phone', 'meh'] : !c.route ? or(['Not on this phone', 'meh']) : !c.here ? ['Can do it, not downloaded yet', 'ok'] : c.ms ? (c.ms > 400 ? ['Works, slowly', 'meh'] : ['Works', 'ok']) : or(['Did not start here', 'meh']);
   return [
     row('phone', 'Phone', [r.os === 'Other' ? 'Computer' : (r.model || r.os + ' phone') + (r.osv ? ', ' + r.os + ' ' + r.osv : ''), 'ok']),
     row('browser', 'Browser', r.browser === 'In an app' ? ['Open it in ' + (r.os === 'iOS' ? 'Safari' : 'Chrome'), 'bad'] : r.browser === 'Safari' && !r.bv ? ['Home screen', 'ok'] : [r.browser === 'Other' ? 'Not known' : r.browser + ' ' + (r.bv || ''), r.browser === 'Other' ? 'meh' : 'ok']),
@@ -87,7 +87,7 @@ export function rowsOf(r, done) {
     row('north', 'Compass', no.motion ? REFUSED : r.north ? ['Yes', 'ok'] : or(['No', 'meh'])),
     row('step', 'Steps', no.motion ? REFUSED : r.step ? works(r.step) : or(['No sensor', 'meh'])),
     row('find', 'Finding people', f.state === 'on' && f.ms ? (f.ms > 180 ? ['Slow', 'meh'] : [f.ms > 70 ? 'Good' : 'Quick', 'ok']) : f.state === 'failed' ? [f.why === 'load' ? 'Did not load' : f.why === 'slow' ? 'This phone is too slow' : 'Not on this phone', 'bad'] : or([f.state === 'loading' ? 'Still loading' : no.camera || !r.cam.w ? 'Needs the camera' : 'Not tried', 'meh'])),
-    row('cover', 'Room scan', scan),
+    row('cover', 'Real cover', scan),
   ];
 }
 

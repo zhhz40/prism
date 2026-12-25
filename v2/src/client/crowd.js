@@ -1,0 +1,158 @@
+// Prism Tag - everybody a look shows (SPEC 11.2.1, 13.20). vision.js follows one person, whoever is in my sights; this follows the others too, from look to look, so that
+// a friend who is out goes on carrying their mark when I aim at the next one. A track is a place in the world and a number, never a name: who it is, stands.js says. It keeps
+// its number only as long as nothing else can be meant: when two people come so close that a look could have taken one for the other, both get new numbers, and what stood
+// on them by number is gone. Directions and sizes, no picture. Nothing in here allocates.
+import { View } from '../core/view.js';
+import { DEG, angDiff, clamp } from '../core/util.js';
+import { rayOut, rayIn, partOf } from './sights.js';
+
+const EDGE = 0.02;            // a box this close to the edge of the cut (share of its side) is cut off there
+const WIDE = 0.57, OVER = 0.25, UP = 1.47;      // metres: how wide somebody is (0.45 standing sideways to 0.9 in stride), how far their hair is above the phone that looks, and how far that is above the ground
+const STEP = 0.45, WALK = 2.2, FAR = 1.8;      // metres, metres a second, metres: how far from where they were somebody may be found again
+const DOUBT = 0.4;            // metres: the next best answer has to be this much worse
+const SIZE = 1.45;            // ... and they are no more than this much larger or smaller
+const LOST = 2, FORGET = 2.5; // looks with their place in the picture that do not show them; seconds without one that does
+const APART = 1.5;            // metres: two who are seen so far from each other are two
+const HOME = 0.45, AWAY = 2;  // metres, seconds: a track that has left the place where they stood no longer than this, and now somebody new is seen there: it has gone off with whoever walked past in front of them
+const NEW = 0.32;             // how sure a look must be of somebody it has not known
+const SMALL = 0.14;           // whoever is a smaller share of the cut than this may be missed by it
+const ON = 1.2, SLOW = 0.5, RUN = 5;        // seconds somebody goes on walking without a look; metres a second under which nobody walks, and over which nobody does
+export const BRIEF = 0.5;            // ... and somebody with a mark on them: they may just as well stop, and stripes that run on past them are worse than stripes that lag a step behind
+const GLIDE = 14;             // how fast the body on the glass comes to where a look shows it, a second
+const TURNS = 1.5;            // degrees in an eighth of a second: from here on the phone turns, and a place is only as good as its picture and its direction fit together
+const LATE = 0.5, STOOD = 1.8, WALKED = 1;   // seconds without a look that shows them, after which nobody knows; a slow phone needs longer, but not longer than this for somebody who stood there, or who walked
+const LOOK_AT = 0.2;          // seconds: somebody who is marked (keep) and has not been seen for so long is worth a look at the whole picture
+
+let ids = 0;
+/** A number nobody has had. */
+export const newId = () => ++ids;
+/** The whole body behind a box whose half sides are hw, hh and whose middle is v above the crosshair (tangents) -> k: away (metres), up, down, side (from the middle of the box). The box ends where the
+ *  picture ends (l, r, t, f: left, right, top, foot), the person does not. When all of them is to be seen their height says how far away they are, and how wide they are and how far above the phone their
+ *  hair is (k.wide, k.over, metres) is remembered. When the picture cuts them off, those two say it, or what people measure as a rule: somebody in stride is twice as wide as somebody who stands, so width
+ *  alone would have them half as far away. With the head cut off it is how far the shoes are below the horizon, which is as high as the phone that looks.
+ *  Hair on the other side of the horizon than it should be says nothing: a child, or a phone that has the horizon wrong; and nobody is nearer than their width allows (0.8 of `one`: 0.71 m wide). same: k was about them before. */
+export function bodyOf(k, hw, hh, v, l, r, t, f, part, job, same) {
+  const sky = -Math.tan(job.pitch * DEG) - v, side = l || r;                       // sky: the horizon, seen from the middle of the box
+  if (!same) { k.wide = WIDE; k.over = OVER; k.known = false; }
+  if (!(side || t || f) && part < 0.3) {
+    k.away = 0.86 / hh; const e = k.known ? 0.3 : 1; k.known = true;
+    k.wide += (clamp(2 * hw * k.away, 0.4, 0.95) - k.wide) * e; k.over += (clamp((hh - sky) * k.away, -0.5, 0.5) - k.over) * e;
+  } else if (part >= 0.3 || t || f) {
+    // each answer counts as much as it can be trusted: the width; hair and shoes, by a phone that knows the horizon to a degree; and where they were at the look before
+    const one = k.wide / 2 / hw, w = 1 / ((side ? 0.6 : k.known ? 0.2 : 0.3) * one) ** 2, top = t || (hh - sky) * k.over < 0 ? 0 : hh - sky, foot = f || part >= 0.3 ? 0 : hh + sky, s = 1 / ((k.known ? 0.07 : 0.12) ** 2 + (0.02 * one) ** 2);
+    const was = same && k.away > 0 ? 1 / (0.1 * k.away + 1.6 * Math.max(0, job.t - k.at)) ** 2 : 0;
+    k.away = clamp((w * one + s * (top * k.over + foot * UP) + was * k.away) / (w + s * (top ** 2 + foot ** 2) + was), side ? 0.4 : Math.max(0.4, 0.8 * one), 0.86 / hh);
+  } else k.away = 0.86 / hh;
+  const tall = (UP + k.over) / k.away;
+  k.up = t ? Math.max(hh, f ? sky + k.over / k.away : tall - hh) : hh; k.down = f ? Math.max(hh, t ? UP / k.away - sky : tall - hh) : hh; k.side = side ? Math.max(hw, k.wide / 2 / k.away) : hw;
+}
+
+/** What the game sees of a track, as G.pose.box and G.pose.found: id, yaw and pitch (degrees, the middle of the body), away, m, part, at, body {x, y, w, h} (stage px, every frame), miss; late: no look has confirmed the place for so long that a mark there may stand on nobody. keep: whoever draws
+ *  a mark on them says so every frame (`now`). who, asked: for the one who asks who it is. */
+const track = () => ({ on: false, id: 0, yaw: 0, pitch: 0, hw: 0, hh: 0, m: 0, away: 0, part: 0, at: -9, was: -9, miss: 0, late: false, body: { x: 0, y: 0, w: 0, h: 0 }, keep: -9, who: null, asked: -9,
+  d: [0, 0, -1], o: [0, 0, 0], w: 0, h: 0, up: 0, down: 0, side: 0, U: 0, D: 0, S: 0, v: 0, wide: 0, over: 0, known: false, home: [0, 0, -1], stood: -9, swap: false, turn: 0, cut: false, u: 0, seen: false, fresh: false });
+const box = () => ({ u: 0, v: 0, w: 0, h: 0, hw: 0, hh: 0, score: 0, part: 0, l: false, r: false, t: false, f: false, to: -1 });
+const T = Array.from({ length: 6 }, track), B = Array.from({ length: 8 }, box), COST = new Float64Array(T.length * B.length); let n = 0, beat = 0, clock = 0;       // beat: how old a place gets before the next look confirms it
+const Q = [0, 0, 0], NOW = [0, 0, -1], RAY = [0, 0, -1];
+
+/** Where the person of track t is at `now`: they go on walking between two looks. */
+function place(t, now, out, on = ON) {
+  const a = t.v ? t.v * Math.min(on, Math.max(-0.4, now - t.at)) : 0, c = Math.cos(a), i = Math.sin(a);
+  out[0] = t.d[0] * c - t.d[2] * i; out[1] = t.d[1]; out[2] = t.d[2] * c + t.d[0] * i; return out;
+}
+
+export const Crowd = {
+  /** Everybody who is followed, whoever is in my sights too (their number is G.pose.box.id). The same objects for as long as they are followed. */
+  list: [],
+  clear() { n = 0; beat = 0; for (const t of T) t.on = false; Crowd.list.length = 0; },
+  begin() { n = 0; },
+  /** This look shows somebody: a box `b` {x, y, w, h: shares of the cut's side, score}, its middle and half sides as tangents. bar: the share of the cut above the picture, and below it (a look at
+   *  the whole width). -> its place in the list of this look. */
+  add(b, u, v, hw, hh, bar = 0) {
+    let i = 0; for (; i < n; i++) if (Math.abs(B[i].u - u) < 0.6 * Math.min(B[i].hw, hw) && Math.abs(B[i].v - v) < Math.max(B[i].hh, hh)) break;      // twice the same person, or one behind the other: the surer one
+    if (i >= B.length) return -1; if (i < n) { if (b.score <= B[i].score) return i; } else n++;
+    const o = B[i]; o.u = u; o.v = v; o.hw = hw; o.hh = hh; o.score = b.score; o.part = partOf(b.w / b.h); o.l = b.x < EDGE; o.r = b.x + b.w > 1 - EDGE; o.t = b.y < bar + EDGE; o.f = b.y + b.h > 1 - bar - EDGE; o.to = -1; return i;
+  },
+  /** That was the look `job`, a square with the half side `half` (tangent; high: half of its height, where the picture ends before it does). */
+  end(job, half, high = half) {
+    const turn = Math.abs(job.lag[2]), M = B.length; let blur = 0; for (const e of job.lag) blur = Math.max(blur, Math.abs(e) * DEG);
+    for (let i = 0; i < T.length; i++) {
+      const t = T[i]; t.seen = false; t.fresh = false; t.swap = false; for (let j = 0; j < n; j++) COST[i * M + j] = Infinity;
+      if (!t.on || t.at > job.t) continue;
+      rayIn(job, place(t, job.t, NOW), Q); t.u = Q[2] > 0 ? Q[0] : 99; const dt = job.t - t.at, here = Math.abs(t.u) + t.side < half, reach = here ? Math.min(FAR, STEP + WALK * dt) : Math.min(dt, 0.6);
+      for (let j = 0; j < n; j++) {
+        const o = B[j], one = Math.max(o.hh, t.hh) / 0.85, off = Math.abs(o.u - t.u), k = o.hh / t.hh;
+        if (off < reach * one + (here ? blur : Math.max(t.side, o.hw)) + (here && (o.l || o.r) ? o.hw : 0) && (o.t || o.f || t.cut || (k < SIZE && k > 1 / SIZE))) COST[i * M + j] = off / one;
+      }
+    }
+    // the nearest two belong together, then the next two; but where another answer is nearly as good nobody keeps a number
+    for (;;) {
+      let low = Infinity, a = 0, b = 0; for (let i = 0; i < T.length; i++) if (T[i].on && !T[i].seen) for (let j = 0; j < n; j++) if (B[j].to < 0 && COST[i * M + j] < low) { low = COST[i * M + j]; a = i; b = j; }
+      if (low === Infinity) break;
+      let next = Infinity; for (let j = 0; j < n; j++) if (j !== b) next = Math.min(next, COST[a * M + j]); for (let i = 0; i < T.length; i++) if (i !== a && T[i].on) next = Math.min(next, COST[i * M + b]);
+      const t = T[a]; if (next < low + DOUBT) { t.id = newId(); t.fresh = true; } t.seen = true; B[b].to = a; const a0 = clock - t.at; if (!t.miss && a0 < 2) beat = a0 > beat ? a0 : beat + (a0 - beat) * 0.3; put(t, B[b], job, turn, true);
+    }
+    for (let j = 0; j < n; j++) if (B[j].to < 0 && B[j].score >= NEW) for (let i = 0; i < T.length; i++) if (!T[i].on) { const t = T[i]; t.on = t.seen = t.fresh = true; t.id = newId(); t.keep = -9; t.who = null; t.asked = -9; t.was = -9; B[j].to = i; put(t, B[j], job, turn, false); swapped(t, job); break; }
+    for (const t of T) if (t.on && !t.seen && t.at < job.t && Math.abs(t.u) + t.side < half && 2 * t.hh > SMALL * 2 * half && 2 * t.hh < 6 * high) t.miss++;
+    fill();
+  },
+  /** ... and whoever is in my sights is the box `i` of it. id: their number now in vision.js, which knows only them -> the number they have here and there: that one, so whoever has just come into my sights
+   *  has a new one (their name may have been a guess, and is asked for again; a mark stays, it goes by the track), and when two pass each other it stays with whom my dot goes on following: nothing that is
+   *  followed beside the dot changes who is under it. Only where the one who had it is seen a good step away from there it is another number: they are two. */
+  mine(i, id) {
+    const t = i >= 0 && B[i].to >= 0 ? T[B[i].to] : null; if (!t) return id;
+    for (const o of T) if (o !== t && o.on && o.id === id) { if (o.seen && !o.fresh && beside(t.d, o.d, Math.min(t.away, o.away)) > APART) id = newId(); else o.id = newId(); break; }
+    t.id = id; return id;
+  },
+  /** Does whoever has this number carry a mark? */
+  marked(id, now) { for (const t of T) if (t.on && t.id === id) return now - t.keep < 1; return false; },
+  /** Every frame: where they are on the glass now, and whether that is still known. */
+  move(now, dt, aim, zoom) {
+    clock = now; const most = Math.max(LATE, 1.8 * beat);
+    const g = View.w / 2 / aim.tan * zoom, e = 1 - Math.exp(-GLIDE * Math.max(0, dt)); let gone = false;
+    for (const t of T) {
+      if (!t.on) continue;
+      if (t.miss >= LOST || now - t.at > FORGET) { t.on = false; gone = true; continue; }
+      t.late = now - t.at > (t.miss ? LATE : Math.min(t.v ? WALKED : STOOD, most)); place(t, now, NOW, Crowd.marked(t.id, now) ? BRIEF : ON); for (let k = 0; k < 3; k++) t.o[k] *= 1 - e;
+      t.U += (t.up - t.U) * e; t.D += (t.down - t.D) * e; t.S += (t.side - t.S) * e;
+      RAY[0] = NOW[0] + t.o[0]; RAY[1] = NOW[1] + t.o[1]; RAY[2] = NOW[2] + t.o[2]; rayIn(aim, RAY, Q); const b = t.body, back = Q[2] > 0 ? 0 : 1e5;
+      b.w = 2 * t.S * g; b.h = (t.U + t.D) * g; b.x = View.w / 2 + Q[0] * g - b.w / 2 + back; b.y = View.h / 2 - (Q[1] + t.U) * g;
+    }
+    if (gone) fill();
+  },
+  /** Is there somebody with a mark on them on the glass? 1: only a look at the whole picture shows them, they are beside the square that the looks take (side: its half, stage px), or the looks have
+   *  been at somebody far away; 2: the next look at the crosshair does; 0: nobody. */
+  asks(now, side) {
+    let n = 0;
+    for (const t of T) if (t.on && now - t.keep < 0.1) { const b = t.body, x = Math.abs(b.x + b.w / 2 - View.w / 2), out = x > side - b.w / 4; if (x < View.w / 2 && now - t.at > (out ? LOOK_AT : 0.3)) return 1; if (!out) n = 2; }
+    return n;
+  },
+};
+function fill() { const L = Crowd.list; let k = 0; for (const t of T) if (t.on) L[k++] = t; L.length = k; }
+/** Metres between two directions at this distance, along the ground. */
+const beside = (a, b, away) => Math.abs(angDiff(Math.atan2(a[0], -a[2]) / DEG, Math.atan2(b[0], -b[2]) / DEG)) * DEG * away;
+/** Somebody new (n) is seen. Whose track has just gone from there? While two are in line the finder shows only the nearer one, so it may well have gone off with them: the number stays with the one who stands where they stood. */
+function swapped(n, job) {
+  for (const t of T) if (t !== n && t.on && !t.fresh && !t.swap && t.stood < t.at && job.t - t.stood < AWAY && beside(n.d, t.home, n.away) < HOME && beside(t.d, t.home, t.away) > HOME) {
+    n.id = t.id; n.keep = t.keep; n.who = t.who; n.fresh = false; t.id = newId(); t.keep = -9; t.who = null; t.asked = -9; t.swap = true; return;
+  }
+}
+/** Track t is about the person in the box o now. known: it was before. */
+function put(t, o, job, turn, known) {
+  const dt = job.t - t.at, was = t.on && known; place(t, job.t, NOW); const x = NOW[0], y = NOW[1], z = NOW[2];
+  bodyOf(t, o.hw, o.hh, o.v, o.l, o.r, o.t, o.f, o.part, job, known);
+  const u = o.l === o.r ? o.u : o.l ? o.u + o.hw - t.side : o.u - o.hw + t.side;                  // the edge of the look cuts them off: the side that is there says where they are
+  rayOut(job, u, o.v, RAY); const l = Math.hypot(RAY[0], RAY[1], RAY[2]), l0 = Math.hypot(t.d[0], t.d[1], t.d[2]);
+  // a picture is a little older or newer than the direction the phone says it points in: in a swing whoever stands seems to go with it. Where a calmer look had them is better then
+  const stay = known && turn > TURNS && turn > t.turn && dt < 1.5;
+  if (!stay) {
+    const one = o.hh / 0.85, a = known && dt > 0.05 && dt < 1.6 && turn <= TURNS && t.turn <= TURNS && !(o.l || o.r) ? angDiff(Math.atan2(RAY[0], -RAY[2]) / DEG, Math.atan2(t.d[0], -t.d[2]) / DEG) * DEG / dt : 0;
+    const v = a && t.v * a > 0 ? a + (t.v - a) * Math.max(0, 0.5 - dt) : a; t.v = Math.abs(v) > SLOW * one && Math.abs(v) < RUN * one ? v : 0;
+    t.d[0] = RAY[0]; t.d[1] = RAY[1]; t.d[2] = RAY[2]; t.turn = turn;
+  }
+  t.hw = o.hw; t.hh = o.hh; t.cut = o.t || o.f; t.part = o.part; t.m = o.l || o.r || o.t ? 0 : 0.85 / o.hh; t.was = known ? t.at : -9; t.at = job.t; t.miss = 0;
+  if (was) { place(t, job.t, NOW); t.o[0] += x - NOW[0]; t.o[1] += y - NOW[1]; t.o[2] += z - NOW[2]; if (Math.abs(l / l0 - 1) > 0.5) t.o[0] = t.o[1] = t.o[2] = 0; } else { t.o[0] = t.o[1] = t.o[2] = 0; t.U = t.up; t.D = t.down; t.S = t.side; if (!known) t.v = 0; }
+  rayOut(job, u, o.v + (t.up - t.down) / 2, RAY); t.yaw = Math.atan2(RAY[0], -RAY[2]) / DEG; t.pitch = Math.atan2(RAY[1], Math.hypot(RAY[0], RAY[2])) / DEG;
+  if (stay) t.yaw = Math.atan2(t.d[0], -t.d[2]) / DEG;
+  if (!known || job.t - t.stood > AWAY) { t.home[0] = t.d[0]; t.home[1] = t.d[1]; t.home[2] = t.d[2]; t.stood = job.t; } else if (beside(t.d, t.home, t.away) < HOME) t.stood = job.t;      // where they stand
+}

@@ -128,6 +128,7 @@ async function measure(rig) {
   check('zone_lost is darker than zone_cap', m.zone_lost.centroid < m.zone_cap.centroid * 0.7, [m.zone_lost.centroid, m.zone_cap.centroid]);
   check('lose is darker than win', m.lose.centroid < m.win.centroid * 0.6, [m.lose.centroid, m.win.centroid]);
   check('heartbeat and drop are the lowest sounds', Math.max(m.heartbeat.centroid, m.drop.centroid) < 150, [m.heartbeat.centroid, m.drop.centroid]);
+  check('a shot into a sofa is a dull thump, one into a wall cracks', m.wall_soft.centroid * 3 < m.wall_hard.centroid && m.wall_soft.pk < m.wall_hard.pk, [m.wall_soft.centroid, m.wall_hard.centroid]);
   check('whiz is airy', m.whiz.centroid > 2000, m.whiz.centroid);
   const fit = await rig.page.evaluate(async () => [await window.__audioLab.measure('reload', { dur: 2.6 }), await window.__audioLab.measure('strike_siren', { dur: 1.5 })]);
   check('reload fits the weapon reload time (Longshot 2.6 s)', Math.abs(fit[0].dur - 2.74) < 1e-6 && fit[0].t40 > 2.3 && fit[0].t40 <= 2.74 && fit[0].tailDb <= -90, fit[0]);
@@ -388,6 +389,12 @@ async function events(rig) {
   await is('shot (mine, volt burst of 6 at 80 ms)', rig.delta(async (e) => { for (let i = 0; i < 6; i++) { window.__audio.bus.emit('shot', e); await new Promise((r) => setTimeout(r, 80)); } }, mine('volt')), { shot_volt: 6 });
   await is('shot (mine) with the magazine nearly empty adds the low-ammo click', rig.delta((e) => { window.__audio.G.self.ammo.pulse = 3; window.__audio.bus.emit('shot', e); window.__audio.G.self.ammo.pulse = 24; }, mine('pulse')), { shot_pulse: 1, dry: 1 });
   await is('shot (mine) that hits a turret ticks', emit('shot', mine('pulse', { hit: { kind: 'turret', id: 't1', p: [5, 1, -3] } })), { shot_pulse: 1, hit: 1 });
+  const real = (soft, p = [0.5, 0.6, -2.7]) => ({ kind: 'world', id: null, zone: null, p, n: [0, 0, 1], real: true, soft });
+  await is('shot (mine) into the sofa: the thump of it', emit('shot', mine('pulse', { len: 2.8, hit: real(true) })), { shot_pulse: 1, wall_soft: 1 });
+  await is('shot (mine) into the wall', emit('shot', mine('pulse', { len: 5, hit: real(false, [0, 1.5, -5]) })), { shot_pulse: 1, wall_hard: 1 });
+  await is('eight pellets into the wall are one crack', rig.delta((e) => { for (let i = 0; i < 8; i++) window.__audio.bus.emit('shot', { ...e, pellet: i }); }, mine('scatter', { len: 5, hit: real(false, [0, 1.5, -5]) })), { shot_scatter: 1, wall_hard: 1 });
+  await is('shot (another player) into the wall beside me', emit('shot', theirs({ o: [6, 1.5, -5], d: [-1, 0, 0], len: 9, hit: real(false, [-3, 1.5, -5]) })), { shot_pulse: 1, wall_hard: 1 });
+  await is('shot (mine) into the ground: as before', emit('shot', mine('pulse', { hit: { kind: 'world', p: [0, 0, -4], n: [0, 1, 0] } })), { shot_pulse: 1 });
   await is('shot (another player, aimed away): their gun, at their position', emit('shot', theirs()), { shot_pulse: 1 });
   await is('shot (another player) passing my head: gun and whiz', emit('shot', theirs({ o: [10, 1.6, -0.5], d: [-1, 0, 0] })), { shot_pulse: 1, whiz: 1 });
   await is('shot (another player) that hits me: no whiz', emit('shot', theirs({ o: [10, 1.6, 0], d: [-1, 0, 0], len: 10, hit: { kind: 'player', id: 'me', zone: 'body' } })), { shot_pulse: 1 });

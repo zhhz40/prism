@@ -41,7 +41,7 @@ const CALM = 14, EAGER = 9;               // ease(): 1/s for a value at rest, pl
 const CAM_RETRY = 3;                      // s between attempts to get a lost camera back
 const CAM_STUCK = 3.5;                    // s without a new picture (page in front) before the camera is opened again
 const SIZE_GAP = 8;                       // s between two changes of the camera's size or rate
-const QUIET = 1.2, RELISTEN = 2;          // s without a motion reading before the listeners are put up again, and between two tries
+const QUIET = 1.2, RELISTEN = 2, STAYED = 3;          // s without a motion reading before the listeners are put up again, and between two tries
 const FLICK_DROP = 26, FLICK_S = 0.14;    // the reload gesture: the view dips this many degrees within this long (far sharper than aiming) ...
 const STEP_UP = 0.8, STEP_DOWN = 0.4, STEP_CALM = 0.05;   // m/s2 a step swings up and then down at least; s of smoothing
 const STEP_MIN = 0.26, STEP_MAX = 0.95, STEP_N = 3;       // s from one step to the next, and how many make a walk
@@ -238,7 +238,7 @@ export function createSensors(opts = {}) {
     size: null, sizeAt: 0, light: 0, ev: 0, movedAt: 0, movedTo: -1, moved: false, range: null, fails: 0, had: false, frames: 0, lookAt: 0 };
   const lens = makeLens(); let eye = null, eyeA = new Float32Array(THUMB * THUMB), eyeB = new Float32Array(THUMB * THUMB), eyeHas = false;
   const P = { watch: null, refused: false, track: null, fix: null, err: '', wait: [] };
-  const flick = makeFlick(), feet = makeSteps(), down = { x: 0, y: 0, z: 0 };
+  let gaps = 0; const flick = makeFlick(), feet = makeSteps(), down = { x: 0, y: 0, z: 0 };
 
   /* ---------- motion: where the camera looks ---------- */
 
@@ -291,7 +291,10 @@ export function createSensors(opts = {}) {
     M.learnAt = M.refAt = now; M.refYaw = M.relYaw;
   }
   function follow(pose, now) {
-    if (M.gap) { M.gap = false; M.shift = wrap360(M.turn - pose.yaw); }
+    if (M.gap) {
+      M.gap = false; if (Math.abs(angDiff(pose.yaw, M.turn - M.shift)) > STAYED || Math.abs(pose.pitch - M.pitch) > STAYED) gaps++;      // a phone on a table says nothing for a while too
+      M.shift = wrap360(M.turn - pose.yaw);
+    }
     trail.push(now, pose.yaw, pose.pitch, pose.roll);
     if (flick.step(pose.pitch, now) && S.ctx && S.ctx.bus) S.ctx.bus.emit('flick', {});
     if (M.live) return;
@@ -661,7 +664,7 @@ export function createSensors(opts = {}) {
       p.camAspect = S.ctx.View && S.ctx.View.rot ? 1 / r : r;          // as the player sees it on the stage
     }
     const seeing = cam && looking && (Vision.state === 'on' || Vision.force !== null);
-    p.vision = Vision.state; p.seen = seeing ? Vision.seen : null; p.box = seeing ? Vision.box : null; p.found = seeing ? Vision.found : null; p.dark = seeing && Vision.dark === true; p.blind = seeing && Vision.blind === true;
+    p.vision = Vision.state; p.seen = seeing ? Vision.seen : null; p.box = seeing ? Vision.box : null; p.found = seeing ? Vision.found : null; p.others = seeing ? Vision.others : null; p.dark = seeing && Vision.dark === true; p.blind = seeing && Vision.blind === true;
     p.err = trouble();
   }
   const touchDevice = () => navigator.maxTouchPoints > 0 || 'ontouchstart' in window;   // desktops have the motion event, not the sensor
@@ -758,7 +761,8 @@ export function createSensors(opts = {}) {
    *  browser does not tell (iPhones). On top of it: the frame until the glass, and half a camera picture that the last one is old by then. */
   function cameraDelay(s) { if (s >= 0 && !C.lagKnown) C.lag = clamp(s + FRAME * 2, LAG_MIN, LAG_MAX); return C.lag; }
 
-  return { init, support, prep, stop, update, poseAt, cameraDelay, get opening() { return !!C.opening; }, vision: Vision };      // vision: for tests and diagnostics (slowMs, state, why)
+  /** gaps: how often the motion sensors were away and came back: the phone may have been turned meanwhile, `turn` does not show it. */
+  return { init, support, prep, stop, update, poseAt, cameraDelay, get gaps() { return gaps; }, get opening() { return !!C.opening; }, vision: Vision };      // vision: for tests and diagnostics (slowMs, state, why)
 }
 
 export const Sensors = createSensors();

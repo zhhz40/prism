@@ -68,7 +68,7 @@ export function resetSelf(slots, marks) {
     energy: RULES.energyStart, blindUntil: 0,
     prime: newPrime(),                          // the grenade in my hand, from the press until the empty hand is gone (core/throwing.js)
     lastDamageAt: -9, lastDamageYaw: 0, killedBy: null, lives: 0,
-    aim: { ok: false, x: 0, z: 0, dist: 0 },   // ground point under the crosshair (for gadgets)
+    aim: { ok: false, x: 0, y: 0, z: 0, dist: 0, flat: true },   // the point under the crosshair (for gadgets): on the ground, or y metres up on a real thing; flat: a thing can lie there
     target: null,                               // {id, dist, zone} foe under the crosshair, or null
     stats: { shots: 0, hits: 0, heads: 0 },
   };

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import { THROW, newPrime, beginPrime, stepPrime, endPrime } from '../../src/core/throwing.js';
-import { newHands, throwHands, PULL, HOLD, initHands, stepHands, handGuns, handPoint, handThrew, handProbe, dropHands, handGear } from '../../src/render/nadehand.js';
+import { newHands, throwHands, PULL, HOLD, initHands, stepHands, handGuns, handPoint, handThrew, handProbe, dropHands, handGear, leverPoint } from '../../src/render/nadehand.js';
 import { stagePoint } from '../../src/render/viewmodel.js';
 
 vm.runInThisContext(fs.readFileSync(new URL('../../vendor/three.min.js', import.meta.url), 'utf8'));   // the global THREE of the page
@@ -150,4 +150,12 @@ test('drawn: put away in the middle, the hands sink and are gone; the next press
 
 test('what is kept ready: the grenade alone on the simple screen, the flash too with the professional controls', () => {
   assert.deepEqual(handGear({ cfg: {} }), ['nade']); assert.deepEqual(handGear({ cfg: { nade: false } }), []); assert.deepEqual(handGear({ cfg: { controls: 'pro' } }), ['nade', 'flash']);
+});
+
+test('in a real room the lever goes on into it: handed over once a throw, from where it was seen, and then no longer drawn at the hand', () => {
+  dropHands(); const p = beginPrime(newPrime(), 'nade', 60), g = play(p, THROW.ready + THROW.lever + 0.05, 0), cam = new THREE.PerspectiveCamera(60, 2.16, 0.01, 100); cam.position.set(1, 1.62, 2); cam.updateMatrixWorld(); const R = { viewCam: cam, camera: cam }, out = new THREE.Vector3(), v = [0, 0, 0];
+  assert.equal(leverPoint(R, false, out, v), false, 'not yet'); assert.equal(g.parts.lever.visible, true); play(p, THROW.ready + THROW.lever + 0.2, 0); const seen = new THREE.Vector3().setFromMatrixPosition(g.parts.lever.matrixWorld).applyMatrix4(cam.matrixWorld);
+  assert.equal(leverPoint(R, false, out, v), true); assert.equal(g.parts.lever.visible, false); assert.ok(out.distanceTo(seen) < 0.02, `${out.toArray()} seen at ${seen.toArray()}`); assert.ok(v[1] < 0 && v[0] > 0.5);
+  assert.equal(leverPoint(R, false, out, v), false, 'once'); play(p, THROW.ready + THROW.lever + 0.24, 0); assert.equal(g.parts.lever.visible, false);
+  dropHands(); beginPrime(p, 'nade', 80); play(p, 0.9, 99); assert.equal(g.parts.lever.visible, true, 'the next one has its own');
 });
