@@ -436,6 +436,15 @@ test('resolveVictim: a team-mate in the sights is not my opponent on the other s
   assert.equal(resolveVictim(cam({ foes: [F('foe', 1, -8)], mates: [mate] })).id, 'foe', 'side by side: I pull the trigger at opponents');
   assert.equal(resolveVictim(cam({ foes: [foe] })).id, 'foe', 'a duel: whoever is seen is them, whatever GPS says');
 });
+test('resolveVictim: teams, one opponent left: a look at my team-mate a moment ago takes no shot from that opponent', () => {
+  // held < 0: "I have swung to somebody else than a moment ago". The look before was at the team-mate, taken for this opponent
+  const none = { x: null, z: null, acc: null }, foe = F('foe', 0, 0, { ...none, held: -2 }), mate = F('mate', 0, 0, none), cam = (o) => Q({ mode: 'both', seen: true, me: null, heading: null, range: 90, size: 4, part: 0, ...o });
+  assert.equal(resolveVictim(cam({ foes: [foe], mates: [mate] }))?.id, 'foe', 'nobody has a position');
+  const me = { x: 0, z: 0, acc: 15 }, at = (id, x, z, o) => F(id, x, z, { acc: 15, ...o });
+  assert.equal(resolveVictim(cam({ me, heading: 0, foes: [at('foe', 1, -4, { held: -2 })], mates: [at('mate', -1, -4)] }))?.id, 'foe', 'side by side, 15 m wrong');
+  assert.equal(resolveVictim(cam({ me: { x: 0, z: 0, acc: 5 }, heading: 0, size: 8, foes: [F('foe', 25, 10, { held: -2 })], mates: [F('mate', 0, -8)] })), null, 'my team-mate, and the opponent elsewhere: still nobody');
+  assert.equal(resolveVictim(cam({ foes: [foe, F('b', 0, 0, { ...none, held: 0 })] }))?.id, 'b', 'between opponents it still decides');
+});
 test('resolveVictim: a walker far behind the wall is not the friend who stands behind it', () => {
   // two opponents, neither in the picture: one eight metres away, one seventy metres away and well to the side
   const me = { x: 0, z: 0, acc: 5 }, at = (off) => F('side', 70 * Math.sin(off * U.DEG), -70 * Math.cos(off * U.DEG), { acc: 5 }), wall = F('wall', 0, -8, { acc: 5 });

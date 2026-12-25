@@ -165,15 +165,16 @@ const FIT = [0, 0];
 /** The camera shows a person and how far away they are: who is it? */
 function whoIsIt(q) {
   const limit = q.limit || MISFIT, size = q.size > 0 ? q.size : q.near, part = q.size > 0 ? q.part || 0 : 0, me = q.me, heading = q.heading == null ? null : q.heading, only = q.foes.length === 1;
-  let best = null, top = -Infinity, mate = -Infinity;
+  let best = null, top = -Infinity, foe = -Infinity, mate = -Infinity;
   for (const o of q.foes) {
     if (me && located(o)) { const d = U.dist2(me.x, me.z, o.x, o.z), slack = (me.acc || 20) + (o.acc || 20); if (!only && (d > q.range + slack || !couldBe(q, d, slack))) continue; }
     matchOf(me, heading, o, size, part, FIT, q.floor);
-    const l = FIT[0] + (o.held || 0);
-    if ((only || FIT[1] <= limit) && l > top) { top = l; best = o; }
+    if (!only && FIT[1] > limit) continue;
+    const held = o.held || 0; if (FIT[0] + held > top) { top = FIT[0] + held; best = o; }
+    foe = Math.max(foe, FIT[0] + Math.max(0, held));                  // "I have swung to somebody else" chooses between opponents. It speaks for no team-mate: where I took them for one, the real one would get no shot
   }
   if (q.mates) for (const o of q.mates) { matchOf(me, heading, o, size, part, FIT, q.floor); if (FIT[1] <= limit) mate = Math.max(mate, FIT[0]); }
-  return mate > top + MATE ? null : best;
+  return mate > foe + MATE ? null : best;
 }
 
 /** No detector, and a duel so close that GPS cannot tell where they are: they point at me while I point at them, says the compass of both phones. */

@@ -672,7 +672,9 @@ only when no answer comes within 0.6 s, when the detector does not run, or when 
 GPS put each opponent there, all errors counted for what they are; whoever got the tag while the camera stayed on the same person (`box.id`) keeps it; a team-mate
 gets the shot to themselves only when they fit much better. When the camera is on another person than a moment ago, whoever was just hit is less likely
 to be them, unless they stand where they were hit, an arm and a slow walk to either side (`holds` in sights.js; it is forgotten after 4 s): I swung from one friend to
-the one beside them. Among friends who stand together the phones still cannot say which of the two is which, but the two get their own shots. Somebody nobody's phone puts there (`MISFIT`) is a passer-by. In a room GPS says nothing about who is where, and
+the one beside them. That chooses between opponents only and speaks for no team-mate: without positions a look at my team-mate takes them for the last opponent, and for some seconds the real one,
+beside them, got no shot (teams, one opponent left, half a second on my team-mate before, simulated: 0 % of the shots of the next second counted in a room without GPS and 25 % with 15 m, now 100 and 97 %; straight at
+them 100 and 96 %). The price: whoever swings from the last opponent to a team-mate and goes on shooting tags that opponent, as before anything was remembered. Among friends who stand together the phones still cannot say which of the two is which, but the two get their own shots. Somebody nobody's phone puts there (`MISFIT`) is a passer-by. In a room GPS says nothing about who is where, and
 refusing whoever is not "that way" lost every fifth shot among three players and more. Many a phone says "5 m" and is 15 m wrong: in the Room no phone is believed to be
 more exact than 25 m, in the Yard than 8 m (`FLOOR`), and whoever goes on shooting at the same person for a second after a refusal (`meant`: at least the third shot)
 gets the best match who is no more than twice as far off as the phones say. Shots at somebody whom everybody's phone puts behind me stay refused. Without the detector, in a duel nearer than GPS can tell,
