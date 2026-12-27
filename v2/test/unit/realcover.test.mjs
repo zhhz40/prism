@@ -52,6 +52,13 @@ test('what a guest says about it is taken for no more than that: junk is nothing
   T.pose.g1 = { hid: b.id }; T.run(0.1); assert.equal(T.api.canSee(b, g), false); Host.onMessage('g1', { t: 'fire', w: 'pulse', yaw: 0, pitch: 0, hits: [{ id: b.id, zone: 'body', dist: 5 }] }); assert.ok(b.hp < RULES.hp); T.run(0.5); assert.equal(T.api.canSee(b, g), true, 'he hit him, so he sees him'); T.run(2); assert.equal(T.api.canSee(b, g), false);
   T.put(b, 0.6, -0.9); assert.equal(T.api.canSee(b, g), true);
 });
+test('behind him stands a wall he has looked at, and the picture says nothing about that side now: who is behind it neither sees nor hits him; what the camera is looking at is judged by the picture', () => {
+  const T = match({ still: true }).start(), b = T.bots()[0], me = T.p('host'), shoot = () => { T.run(0.6); T.full(); T.api.fire(b, { w: 'pulse', yaw: b.yaw, pitch: 0, hit: { id: 'host', zone: 'body' } }); T.run(0.1); return T.ev('shot').at(-1).hits.length; };
+  T.room.meets = () => true; T.put(b, 2.4, -4.4); T.here = { yaw: 180 }; T.run(0.1); assert.equal(T.api.canSee(b, me), false); assert.equal(shoot(), 0);
+  T.put(b, -0.4, -2); T.run(0.1); assert.equal(T.api.canSee(b, me), true, 'nothing between them'); assert.equal(shoot(), 1);
+  T.put(b, 2.4, -4.4); T.here = { yaw: 20 }; T.run(0.1); assert.equal(T.api.canSee(b, me), true, 'he is in the picture, in the open: he plays'); assert.equal(shoot(), 1);
+  T.here = { yaw: 20 }; T.room.meets = () => false; T.run(0.1); assert.equal(T.api.canSee(b, me), false); const F = match({ role: 'host', guests: 1, still: true }).start(), c = F.bots()[0]; F.room.meets = () => true; F.put(c, 2.4, -4.4); F.run(0.1); assert.equal(F.api.canSee(c, F.p('host')), true, 'with friends as it was: the picture alone');
+});
 
 // ---------- how bots use it ----------
 /** What a match looked like from the player's eyes: for every bot how long he was hidden, the longest time in one go, and how long nobody could be seen at all. */
@@ -80,8 +87,9 @@ test('a hurt bot steps behind the wardrobe, leans out, shoots and goes back; not
   let went = 0, again = 0, shot = 0, early = 0, most = 0, share = []; const n = 24;
   for (let k = 0; k < n; k++) {
     const T = match({ level: 1 + k % 3, seed: 'h' + k, bots: 2 }).start(), [b, c] = T.bots(); T.put(b, 0.6, -2.1); T.put(c, -3, -2); const hurt = (hp) => { b.hp = hp; b.lastHurtBy = 'host'; };
-    hurt(45); const W0 = watch(T, 4.5, { each: () => { if (b.ai.rc && b.ai.rc.mode) early++; } }); T.put(b, 0.6, -2.1); T.run(2.5, () => T.full()); T.put(b, 0.7, -2.3); hurt(b.hp - 12 > 5 ? b.hp - 12 : 33); T.events.length = 0;
-    let hid = 0, runs = 0, was = false, out = 0, t = 0; T.run(22, () => { T.full(); if (!b.alive) return; t += STEP; b.hp = Math.min(b.hp, 40); const h = !T.room.meets(b.x, b.z); if (h) hid += STEP; if (h && !was) runs++; if (!h && was) out++; was = h; });
+    hurt(45); const W0 = watch(T, 4.5, { each: () => { b.hp = Math.max(b.hp, 45); if (b.ai.rc && b.ai.rc.mode) early++; } }); T.put(b, 0.6, -2.1); T.run(2.5, () => { T.full(); b.hp = Math.max(b.hp, 45); });      // the other bot shoots at him too
+    T.put(b, 0.7, -2.3); T.run(STEP); hurt(b.hp - 12 > 5 ? b.hp - 12 : 33); T.events.length = 0;
+    let hid = 0, runs = 0, was = false, out = 0, t = 0; T.run(22, () => { T.full(); if (!b.alive) return; t += STEP; b.hp = Math.max(20, Math.min(b.hp, 40)); const h = !T.room.meets(b.x, b.z); if (h) hid += STEP; if (h && !was) runs++; if (!h && was) out++; was = h; });
     if (runs) went++; if (runs > 1 && out) again++; if (T.ev('shot').some((e) => e.by === b.id)) shot++; share.push(hid / t); most = Math.max(most, hid / t);
   }
   assert.equal(early, 0, 'the first seconds are fair'); assert.ok(went >= n * 0.8, `${went} of ${n} went behind it`); assert.ok(again >= n * 0.45, `${again} of ${n} came out and went back`); assert.ok(shot >= n * 0.9, shot + ' of them fired'); assert.ok(most < 0.7, 'hidden at most ' + most.toFixed(2) + ' of the time'); 
@@ -115,6 +123,18 @@ test('on his way to a hiding place the room throws a hurt bot back (the camera s
     T.run(20, () => { T.full(); b.hp = b.hp > 45 ? 40 : b.hp; b.lastHurtBy = 'host'; if (b.ai.rc.mode === 'go') { if (!since) { since = H.now; walks++; thrown = 0; } if (thrown && H.now - thrown > 0.6) { long.push(`${k}: still on his way ${(H.now - thrown).toFixed(1)} s after`); thrown = Infinity; } } else since = 0; });
   }
   assert.ok(walks >= 10, walks + ' walks'); assert.deepEqual(long, []);
+});
+/** From some moment on nobody may stand farther out than `most` metres ahead of the player; the picture shows him there all the same. -> { step: m, the longest step anybody in view took, gone: s he was away, back: degrees beside the middle of the picture where he came back, far: metres from the player at the end } */
+function pushed(seed, x, z, most) {
+  const T = match({ level: 2, seed, bots: 1, boxes: [], space: 'yard' }).start(), b = T.bots()[0], stand = T.room.stand, me = T.p('host'); T.run(9, () => T.full()); T.put(b, x, z); T.room.meets = () => true; T.run(STEP, () => T.full()); const W = { step: 0, gone: 0, back: null, far: 0 }; let was = b.away ? null : { x: b.x, z: b.z };
+  T.room.stand = (u, v, o) => { const l = Math.hypot(u, v); if (l > most && Math.abs(Math.atan2(u, -v)) < 0.9) { o[0] = u * most / l; o[1] = v * most / l; return true; } return stand(u, v, o); }; T.room.plan.clear();
+  T.run(1.4, () => { T.full(); if (!b.alive) return; if (b.away) { W.gone += STEP; was = null; return; } if (!was && W.gone && W.back === null) W.back = Math.abs(U.angDiff(U.bearing(me.x, me.z, b.x, b.z), me.yaw)); if (was) W.step = Math.max(W.step, Math.hypot(b.x - was.x, b.z - was.z)); was = { x: b.x, z: b.z }; W.far = Math.hypot(b.x, b.z); }); return W;
+}
+test('the camera finds a wall two metres before the place of a soldier in plain view: he walks there, he is not gone in one step and somewhere else', () => {
+  for (const seed of ['3', 'a', 'b', 'c', 'd', 'e']) { const W = pushed(seed, 0.4, -6, 4), told = seed + ': ' + JSON.stringify(W); assert.equal(W.gone, 0, told); assert.ok(W.step < 0.5, told); assert.ok(W.far < 4.7, told); }
+});
+test('the right place is far from there: he goes, and comes back beside the picture, not before the eyes of the player', () => {
+  let back = 0; for (const seed of ['3', 'a', 'b', 'c', 'd', 'e']) { const W = pushed(seed, 0.4, -11, 4), told = seed + ': ' + JSON.stringify(W); assert.ok(W.gone > 0, told); if (W.back === null) continue; back++; assert.ok(W.back > 36, told); } assert.ok(back >= 3, back + ' came back within 1.4 s');
 });
 test('the sofa is the only thing in the room: a hurt bot goes behind it, half of him still shows there, and then he fights on', () => {
   let went = 0, shot = 0; const n = 18, wrong = [];

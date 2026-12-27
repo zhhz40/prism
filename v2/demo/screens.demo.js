@@ -15,6 +15,7 @@ import * as Econ from '../src/core/economy.js';
 const { PRODUCTS, packBonus, deliver, grant, equip, setSlot, arm, claimDaily, applyMatch } = Econ;
 import { G, setPhase, resetSelf } from '../src/core/state.js';
 import { Screens } from '../src/ui/screens.js';
+import { Move } from '../src/client/move.js';
 import { Flow as RealFlow } from '../src/flow.js';
 
 const $ = (id) => document.getElementById(id);
@@ -361,6 +362,9 @@ function goPlay(role) { goHome(); G.role = role || 'solo'; G.meId = ME; setPhase
 
 const STEPS = {
   home: () => goHome(),
+  // "Move my progress" (an iPhone, 14.13): somebody with progress, and a place where nobody has played
+  move: async () => { reseed(); await goHome(); bus.emit('move', {}); },
+  'move-new': async () => { reseed({ fresh: true }); await goHome(); bus.emit('move', {}); },
   'home-invite': () => goHome({ hash: 'KRWT' }),
   'home-no3d': () => goHome({ no3d: true }),
   'home-error': async () => { goHome(); demo.joinFails = true; document.querySelector('#joinCode').value = 'QQQQ'; tap('#btnJoin'); await new Promise((r) => setTimeout(r, 80)); demo.joinFails = false; },
@@ -429,16 +433,20 @@ function audit() {
   // rects are compared in stage space, so the turned stage (a match held upright) is checked the same way
   const turned = View.rot === 90, W = window.innerWidth, issues = [], seen = new Set();
   const box = (q) => (turned ? { left: q.top, right: q.bottom, top: W - q.right, bottom: W - q.left, width: q.height, height: q.width } : q);
-  const st = box(dom.stage.getBoundingClientRect());
+  const st = box(dom.stage.getBoundingClientRect()), px = document.createElement('i'), sizes = {};
+  const safe = (k) => { if (!(k in sizes)) { px.style.cssText = 'position:absolute;height:1px;width:var(--sa-' + k + ')'; dom.stage.append(px); sizes[k] = turned ? px.getBoundingClientRect().height : px.getBoundingClientRect().width; px.remove(); } return sizes[k]; };
   const name = (el) => (el.id ? '#' + el.id : el.tagName.toLowerCase() + (el.className && typeof el.className === 'string' ? '.' + el.className.trim().split(/\s+/).join('.') : ''));
   const note = (kind, el, extra) => { const key = kind + ' ' + name(el); if (seen.has(key)) return; seen.add(key); issues.push(key + (extra ? ' ' + extra : '')); };
   for (const el of document.querySelectorAll('#screens *, #toasts *')) {
     if (!el.getClientRects().length || el.closest('.sc-title, svg, .sc-range, .st-box') || el.classList.contains('st-stage') || el.classList.contains('sc-home-head')) continue;   // the still of the stage covers more than the screen on purpose
     const cs = window.getComputedStyle(el); if (cs.visibility === 'hidden' || cs.display === 'inline') continue;
     const r = box(el.getBoundingClientRect()); if (r.width <= 2 || r.height <= 2) continue;      // nothing to see, or a label for screen readers
+    const tap = el.matches('button, input'), says = tap || [...el.childNodes].some((n) => n.nodeType === 3 && n.data.trim());      // under the island or in the round corners nothing is read or tapped
+    if (says && (r.left < st.left + safe('l') - 0.6 || r.right > st.right - safe('r') + 0.6)) note('under-the-island', el, Math.round(r.left) + '..' + Math.round(r.right));
     let scrollY = false;
     for (let p = el.parentElement; p && p !== dom.stage; p = p.parentElement) { const o = window.getComputedStyle(p).overflowY; if (o === 'auto' || o === 'scroll') { scrollY = true; break; } }
     if (r.left < st.left - 0.6 || r.right > st.right + 0.6) note('off-stage-x', el, Math.round(r.left) + '..' + Math.round(r.right));
+    if (tap && !scrollY && r.bottom > st.bottom - safe('b') + 0.6) note('on-the-home-bar', el, Math.round(r.bottom) + '');
     if (!scrollY && (r.top < st.top - 0.6 || r.bottom > st.bottom + 0.6)) note('off-stage-y', el, Math.round(r.top) + '..' + Math.round(r.bottom));
     const scroller = cs.overflowY === 'auto' || cs.overflowY === 'scroll';
     if (el.scrollWidth > el.clientWidth + 1 && cs.textOverflow !== 'ellipsis' && el.clientWidth > 0 && (el.tagName !== 'INPUT' || el.readOnly)) note(scroller ? 'scrolls-x' : 'spills-x', el, el.scrollWidth + '>' + el.clientWidth);
@@ -516,7 +524,7 @@ mods.Screens = Screens;
 View.init(dom.stage);
 bus.on('resize', paintScene);
 paintScene();
-Screens.init(ctx);
+Screens.init(ctx); Move.init(ctx);
 
 let last = performance.now();
 function frame(t) {

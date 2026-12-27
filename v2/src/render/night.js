@@ -97,7 +97,8 @@ export function makeSteps(level) {
       if (from < 0) from = now; if (now - from > TRIAL) return false;
       span += Math.min(ms, 250); n++; if (ms > 1450 / rate) late++;      // one long hitch is one late frame among many
       if (span < 700) return false;
-      const slow = late / n > 0.25; span = n = late = 0; bad = slow ? bad + 1 : 0;
+      const slow = late / n > 0.25 && span / n > 1080 / rate; span = n = late = 0;      // the second: 17 and 50 ms in turn are an uneven 30, not a slow one
+      bad = slow ? bad + 1 : 0;
       if (bad < 2) return false;
       if (S.level === 1 && spare && spare()) { bad = 0; from = now; return false; }
       return S.down(now);

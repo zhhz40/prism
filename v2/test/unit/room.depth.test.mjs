@@ -1,7 +1,7 @@
 // Real cover: the page's side of the network (src/room/depth.js) with a worker, files, a camera and a store that are not real.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { makeDepth } from '../../src/room/depth.js';
+import { makeDepth, agentOf } from '../../src/room/depth.js';
 
 const VIEW = { hfov: 66, ratio: 16 / 9, yaw: 10, pitch: -8, roll: 0, eye: 1.5 };
 /** A whole phone. how: { route, has, down (the worker's answer to load), like, ms (a pass), silent } */
@@ -20,7 +20,7 @@ function phone(how = {}) {
   }
   const files = { async has(r, all) { return h.has && (!all || h.run !== false); }, size: (r) => ({ wire: r ? 22e6 : 0, disk: r ? 22e6 : 0 }), async get(r, say) { P.got++; if (h.net) return { ok: false, why: 'net' }; if (say) { say({ done: 5, total: 10 }); say({ done: 10, total: 10 }); } h.has = true; h.run = true; return { ok: true, why: '' }; }, stop() {}, async forget() { h.has = false; }, async take() { if (h.damaged) { h.damaged--; throw Object.assign(new Error('files'), { why: 'files' }); } return new ArrayBuffer(8); } };
   P.D = makeDepth({
-    now: () => P.t, files, ask: async () => { P.asked++; return typeof h.route === 'function' ? h.route() : { route: h.route, why: h.route ? '' : 'old', chip: 'x' }; }, spawn: () => new W(), grab: () => { P.grabs++; if (h.nograb) throw new Error('no'); return { pic: P.grabs }; }, frame: h.frames ? () => { if (h.frames === 'broken') throw new Error('no frames'); return { close() {}, n: ++P.frames }; } : null, angle: () => P.angle || 0,
+    now: () => P.t, files, ask: async (noChip) => { P.asked++; if (noChip && h.cpu) return { route: 'cpu', why: '', chip: '' }; return typeof h.route === 'function' ? h.route() : { route: h.route, why: h.route ? '' : 'old', chip: 'x' }; }, spawn: () => new W(), grab: () => { P.grabs++; if (h.nograb) throw new Error('no'); return { pic: P.grabs }; }, frame: h.frames ? () => { if (h.frames === 'broken') throw new Error('no frames'); return { close() {}, n: ++P.frames }; } : null, angle: () => P.angle || 0,
     store: { get: (k, d) => (k in P.stored ? JSON.parse(JSON.stringify(P.stored[k])) : d), set: (k, v) => { P.stored[k] = JSON.parse(JSON.stringify(v)); } }, table: { gpu: { net: { parts: [[1, 'aaa']] } }, cpu: { net: { parts: [[1, 'bbb']] } } }, agent: 'Browser 1', later: (f, ms) => { P.timers.push([P.t + ms / 1000, f]); },
   });
   P.video = { readyState: 4, videoWidth: 1280, videoHeight: 720 };
@@ -74,6 +74,17 @@ test('a wrong answer to the known picture: off for good on this phone and versio
   const p = phone({ like: false }); assert.equal(await p.settle(p.go()), false); assert.equal(p.D.state, 'off'); assert.equal(p.D.why, 'wrong'); assert.equal(p.workers[0].dead, true); assert.equal(p.stored.room.ok, false);
   const seen = []; const q = phone({ stored: p.stored, route: () => ({ route: 'gpu', why: '' }) }); q.D.askCpu = null; assert.equal(await q.settle(q.go()), false); assert.equal(q.workers.length, 0, 'not tried again'); assert.deepEqual(seen, []);
 });
+test('the chip gets it wrong: switched on again in the same browser it is not asked again, the processor does it', async () => {
+  const p = phone({ like: false }); assert.equal(await p.settle(p.go()), false); assert.equal(p.D.why, 'wrong');
+  p.D.again(); p.h.like = true; p.h.cpu = true; assert.deepEqual(await p.D.can(), { route: 'cpu', why: '' }); assert.equal(await p.settle(p.go()), true); assert.equal(p.workers.at(-1).sent.find(([m]) => m.t === 'load')[0].route, 'cpu');
+  const q = phone({ like: false, stored: p.stored }); q.h.cpu = true; assert.deepEqual(await q.D.can(), { route: 'cpu', why: '' }, 'and after a reload');
+});
+test('what a browser calls itself: a new version of it, or of iOS under it, is asked anew', () => {
+  const ios = (os, b) => `Mozilla/5.0 (iPhone; CPU iPhone OS ${os} like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) ${b} Mobile/15E148 Safari/604.1`;
+  assert.equal(agentOf(ios('18_7', 'CriOS/143.0.7499.108')), 'CriOS/143 OS 18_7'); assert.notEqual(agentOf(ios('26_2', 'CriOS/143.0.7499.108')), agentOf(ios('27_3', 'CriOS/143.0.7499.108')));
+  assert.equal(agentOf(ios('18_7', 'Version/26.1')), 'Version/26.1 OS 18_7'); assert.notEqual(agentOf(ios('18_7', 'Version/27.2')), agentOf(ios('18_7', 'Version/27.3')), 'the one that mended the chip\'s sums'); assert.equal(agentOf(ios('18_7', 'FxiOS/146.0')), 'FxiOS/146 OS 18_7'); assert.equal(agentOf(ios('18_7', 'EdgiOS/143.0.1 Version/18.0')), 'EdgiOS/143 OS 18_7');
+  assert.equal(agentOf('Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Mobile Safari/537.36'), 'Chrome/143'); assert.equal(agentOf(''), '');
+});
 test('a phone whose passes are too slow at the try: the smaller picture, and if that is too slow too, nothing', async () => {
   const p = phone({ ms: (w) => (w === 322 ? 480 : 340) }); assert.equal(await p.settle(p.go()), true); await p.run(3); assert.equal(p.workers[0].sent.find(([m]) => m.t === 'look')[0].w, 280);
   const q = phone({ ms: 900 }); assert.equal(await q.settle(q.go()), false); assert.equal(q.D.why, 'slow'); assert.equal(q.stored.room.ok, false);
@@ -119,6 +130,10 @@ test('the delay of the camera is learned while turning, used, kept, and told', a
 test('forget: the files and the worker go; the verdict stays out of the way of a new try', async () => { const p = phone({}); await p.settle(p.go()); await p.settle(p.D.forget()); assert.equal(await p.D.has(), false); assert.equal(p.workers[0].dead, true); assert.equal(p.D.state, 'absent'); });
 test('clear: the sensors woke up somewhere else, so what the worker remembers goes; nothing to clear is no error', async () => {
   const p = phone(); p.D.clear(); await p.settle(p.go()); await p.run(1); const n = p.workers[0].sent.filter(([m]) => m.t === 'clear').length; p.D.clear(); assert.equal(p.workers[0].sent.filter(([m]) => m.t === 'clear').length, n + 1); assert.equal(p.D.state, 'on');
+});
+test('clear in the middle of the floor look (he walked off as the match began): the quick looks of it are over too, or the phone would run warm all match', async () => {
+  const p = phone(); await p.settle(p.go()); p.D.floor(true); await p.run(2); p.D.clear(); await p.run(1); const n = p.answers.length; await p.run(6); assert.ok(p.answers.length - n <= 16, 'standing still: ' + (p.answers.length - n) + ' looks in 6 s');
+  assert.equal((await p.settle(p.D.floor(false))).ok, false, 'and there is nothing to end any more'); assert.equal(p.D.floor(true), true, 'it can begin again');
 });
 test('again: a phone given up as too slow gets another try when the player asks, without a new download', async () => {
   const p = phone({ ms: 900 }); assert.equal(await p.settle(p.go()), false); assert.equal(p.D.state, 'off'); assert.equal(await p.settle(p.go()), false); assert.equal(p.workers.length, 1, 'not tried by itself');

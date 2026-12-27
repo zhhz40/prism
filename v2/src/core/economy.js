@@ -248,6 +248,20 @@ export function lengthMul(result, row) {
   const of = (o) => { const secs = o && typeof o === 'object' ? o.secs : undefined; return typeof secs === 'number' && Number.isFinite(secs) ? Math.min(1, Math.max(0, secs / FULL_SECS)) : 1; };
   return Math.min(of(result), of(row));
 }
+/** What a tag of a bot is worth to somebody who is alone, by how good they were at that moment (q of form.js: 1 = Rookie .. 3 = Elite), how many were against him and with him, and where. Against better
+ *  ones an hour brings fewer tags; this way it brings the same (SPEC 13.2). Only what a tag pays grows: who idles or loses on purpose gains nothing.
+ *  Rows: with one, three and seven against him; measured with tools/solo.mjs. ONE: a round with one life each, where a better bot ends it sooner. */
+const WORTH = { room: [0.18, 0.5, 0.27], yard: [0.34, 0.65, 0.7], field: [0.27, 0.5, 0.68] }, WORTH_ONE = { room: [0, 0.14, 0.35], yard: [0.22, 0.4, 0.4], field: [0.12, 0.35, 0.28] }, WORTH_MOST = [2.7, 3.5];
+export function tagWorth(q, foes, mates, space, one) {
+  const T = one ? WORTH_ONE : WORTH, W = has(T, space) ? T[space] : T.yard, n = one ? foes : foes / Math.sqrt(1 + mates);
+  const k = (n <= 3 ? W[0] + (W[1] - W[0]) * Math.max(0, n - 1) / 2 : W[1] + (W[2] - W[1]) * Math.min(1, (n - 3) / 4)) * (one ? 1 + 0.25 * mates : 1);
+  return Math.min(WORTH_MOST[one ? 1 : 0], 1 + k * Math.pow(Math.max(0, q - 1), one ? 2.5 : 1.25));
+}
+/** The same for a finished match: what its host says a tag was worth on average (result.worth), and nothing more than 1 with another person on the board. */
+export function worthOf(result) {
+  const w = result && result.worth, B = result && Array.isArray(result.board) ? result.board : [];
+  return typeof w === 'number' && w > 1 && B.some((r) => r && r.bot) && B.filter((r) => r && !r.bot).length === 1 ? Math.min(WORTH_MOST[1], w) : 1;
+}
 /** What one board row is paid for, every count capped: tags, assists, headshots, and by mode waves, bosses, zone points.
  *  Waves and bosses are the row's own where the host says them (cleared while that player was in the squad: SPEC
  *  13.11), else the squad's. */
@@ -261,7 +275,7 @@ export function tally(result, row) {
 export function matchXp(result, row, outcome) {
   if (!row || typeof row !== 'object') return 0;
   const r = result && typeof result === 'object' ? result : {}, t = tally(r, row);
-  return Math.round((XP.played + (outcome === 'win' ? XP.win : 0)) * lengthMul(r, row) + XP.tag * t.k + XP.assist * t.a + XP.head * t.heads
+  return Math.round((XP.played + (outcome === 'win' ? XP.win : 0)) * lengthMul(r, row) + Math.round(XP.tag * t.k * worthOf(r)) + XP.assist * t.a + XP.head * t.heads
     + XP.wave * t.waves + XP.boss * t.bosses + XP.zone * t.zone);
 }
 /** Cash for one finished match. m: { result, row, outcome, humans }. Returns { total, parts: [{ label, cash, bonus? }] }.
@@ -269,12 +283,12 @@ export function matchXp(result, row, outcome) {
 export function matchCash(m, p) {
   const result = m && m.result && typeof m.result === 'object' ? m.result : {}, row = m && m.row, parts = [];
   if (!row || typeof row !== 'object') return { total: 0, parts };
-  const t = tally(result, row), mul = lengthMul(result, row), played = Math.round(CASH.played * mul), win = m.outcome === 'win' ? Math.round(CASH.win * mul) : 0;
+  const t = tally(result, row), mul = lengthMul(result, row), worth = worthOf(result), played = Math.round(CASH.played * mul), win = m.outcome === 'win' ? Math.round(CASH.win * mul) : 0;
   if (played) parts.push({ label: 'Match played', cash: played });
   if (win) parts.push({ label: 'Win', cash: win });
-  if (t.k) parts.push({ label: plural(t.k, 'tag'), cash: t.k * CASH.tag });
+  if (t.k) parts.push({ label: plural(t.k, 'tag'), cash: Math.round(t.k * CASH.tag * worth) });
   if (t.a) parts.push({ label: plural(t.a, 'assist'), cash: t.a * CASH.assist });
-  if (t.heads) parts.push({ label: plural(t.heads, 'headshot'), cash: t.heads * CASH.head });
+  if (t.heads) parts.push({ label: plural(t.heads, 'headshot'), cash: Math.round(t.heads * CASH.head * worth) });
   if (t.waves) parts.push({ label: plural(t.waves, 'wave'), cash: t.waves * CASH.wave });
   if (t.bosses) parts.push({ label: t.bosses + (t.bosses === 1 ? ' boss' : ' bosses'), cash: t.bosses * CASH.boss });
   if (t.zone) parts.push({ label: 'Zone points', cash: t.zone * CASH.zone });

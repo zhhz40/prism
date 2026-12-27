@@ -54,6 +54,8 @@ const PHONES = {
   long: { os: 'Android', osv: 16, model: 'motorola edge 60 neo 5G', browser: 'Samsung', bv: 129, chip: 'Immortalis-G925', fps: 118, slow: 124, cam: { w: 1920, h: 1080, fps: 60, delay: 96 }, turn: 118, north: false, step: 118, find: { state: 'loading', ms: 0, where: 'page', gpu: false },
     cover: { route: 'cpu', why: '', here: false, ms: 0, state: 'absent', step: 0, wire: 25.6e6 }, line: 1, sound: 1, mem: 8, cores: 9 },
   old: { os: 'iOS', osv: 17, model: 'iPhone', browser: 'In an app', bv: 0, chip: '', fps: 0, slow: 0, cam: { w: 0, h: 0, fps: 0, delay: 0 }, turn: 0, north: false, step: 0, find: { state: 'failed', ms: 0, where: 'worker', gpu: false }, cover: { route: '', why: 'old', here: false, ms: 0, state: 'off', step: 0 }, line: 0, sound: 0, mem: 0, cores: 0 },
+  held: { os: 'iOS', osv: 26, model: 'iPhone', browser: 'Safari', bv: 26, chip: 'Apple GPU', fps: 60, slow: 18, cam: { w: 1920, h: 1080, fps: 30, delay: 80 }, turn: 60, north: true, step: 60, find: { state: 'on', ms: 40, where: 'worker', gpu: true },
+    cover: { route: 'cpu', why: '', here: false, ms: 0, state: 'absent', step: 0, wire: 25.6e6 }, line: 2, sound: 2, mem: 0, cores: 4, held: true, last: { secs: 170, first: 60, end: 30, held: 2, tier: 0, heat: 1, w: 1920, h: 1080, cam: 30, cover: 160, find: 0 } },
   no: { os: 'iOS', osv: 0, model: 'iPhone', browser: 'Safari', bv: 0, chip: 'Apple GPU', fps: 60, slow: 18, cam: { w: 0, h: 0, fps: 0, delay: 0 }, no: { camera: true, motion: true }, help: 'Motion sensor access was refused. Close this app, open it again and tap Allow when the phone asks for motion and orientation.', turn: 0, north: false, step: 0,
     find: { state: 'off', ms: 0, where: 'worker', gpu: false }, cover: { route: '', why: 'old', here: false, ms: 0, state: 'off', step: 0 }, line: 0, sound: 2, mem: 0, cores: 6 },
 };
@@ -88,6 +90,7 @@ Object.assign(STEPS, {
   'check-done': async () => { start(); demo.half = false; checked(PHONES.good); await frames(3); },
   'check-long': async () => { start(); demo.half = false; checked(PHONES.long); await frames(3); },
   'check-old': async () => { start(); demo.half = false; checked(PHONES.old); await frames(3); },
+  'check-held': async () => { start(); demo.half = false; checked(PHONES.held); await frames(3); },
   'check-no': async () => { start(); demo.half = false; checked(PHONES.no); await frames(3); },
   finishes: () => shop('finishes'),
   'finishes-2': () => { shop('finishes'); down('.sh-body'); },

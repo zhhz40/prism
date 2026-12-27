@@ -144,7 +144,7 @@ function makeWorld(opts = {}) {
   }
 
   const api = {
-    H,
+    H, alone: () => [...H.players.values()].filter((p) => !p.bot).length === 1,
     foes: (p) => (p ? foesOf(p) : []),
     canSee: (a, b) => !!a && !!b && sees(a, b), room: () => opts.room || null,
     /** One trigger pull from a drone: true when the shot went out. */

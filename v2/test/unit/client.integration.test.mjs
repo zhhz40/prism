@@ -262,7 +262,7 @@ test('practice (last stand): lives run down with the host, the last one is calle
   near(seen[0].wait, RULES.respawn, 0.1); near(seen[2].wait, RULES.respawn, 0.1); assert.equal(seen[4].wait, 0, 'no respawn countdown once I am out');
   for (const i of [0, 2, 4]) assert.ok(typeof seen[i].by === 'string' && seen[i].by.length > 0, 'the drone that got me is named');
   const lines = got('say').map((e) => e.line);
-  assert.ok(lines.includes('wave') && lines.includes('last_life')); assert.equal(lines.pop(), 'lose');
+  assert.ok(!lines.includes('wave') && lines.includes('last_life'), 'no "next wave" over the first one'); assert.equal(lines.pop(), 'lose');
   assert.ok(got('wave').length >= 1 && got('wave')[0].n === 1 && got('wave')[0].count === 4);
   assert.equal(G.result.reason, 'wiped'); assert.equal(G.result.xp.gained, Math.round(basePay(G.result, 'lose') + XP.wave * G.result.waves + XP.boss * G.result.bosses));
   assert.equal(G.profile.stats.wins, 0); assert.equal(G.profile.stats.downs, 3); assert.equal(G.profile.stats.waves, G.result.waves);
@@ -824,6 +824,15 @@ test('real-world match with GPS: fixes in the lobby, the origin, compass tags on
   assert.ok(sent('in').length >= 2 && sent('in').every((q) => Object.keys(q).join() === 't,lat,lon,acc,fix,cam' && q.fix === true));
   Host.rematch(); Net.flush(); assert.equal(G.phase, 'lobby'); assert.equal(G.origin, null);
   assert.deepEqual(misshapen, []); assert.deepEqual(left, []);
+});
+
+test('against bots alone GPS may have rested the whole match: the next one still has an origin, for a friend who comes into it', async () => {
+  await hostLobby({ mode: 'ffa', mins: 1, world: 'ar', hit: 'both' }, { pose: { ...POSE, anchor: false, fix: gps(0, -10), acc: 17 } });
+  Host.addBot(2); run(1.1); Host.start(); Net.flush(); run(4); assert.equal(G.phase, 'play'); assert.ok(G.origin); const x = G.self.x, z = G.self.z;
+  G.pose.fix = null; G.pose.anchor = true; G.pose.last = { ...gps(0, -10), acc: 17 }; outbox.length = 0;       // sensors.js, restGps
+  run(5); near(G.self.x, x, 0.01); near(G.self.z, z, 0.01); assert.ok(sent('in').every((q) => q.fix === false && q.lat === undefined), 'in the match an old place is no fix');
+  run(70, () => G.phase !== 'end'); assert.equal(G.phase, 'end'); run(1.1); Host.rematch(); Net.flush(); run(0.6); Host.start(); Net.flush();
+  assert.equal(G.phase, 'countdown'); assert.ok(G.origin && Math.abs(G.origin.lat - gps(0, -10).lat) < 1e-6, 'laid out by the last place known');
 });
 
 test('trying a blaster on the real host: bursts and the blade land, a tag is no end, and nothing sticks to the profile', async () => {

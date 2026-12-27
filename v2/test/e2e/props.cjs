@@ -149,15 +149,17 @@ function check(name, cond, detail) {
     // ---- aim marker
     const am = await run(() => {
       const d = window.__demo, G = d.G, out = {}; d.baseState('team'); d.eye(0, 1.62, 9, 0, 0, 0);
-      G.self.aim = { ok: true, x: 0, z: 0, dist: 9 }; G.self.energy = 6; d.ff(0.6); out.shown = d.counts().decals;
+      G.self.aim = { ok: true, x: 0, z: 0, dist: 9 }; G.self.energy = 6; d.ff(0.6); out.simple = d.counts().decals;
+      G.cfg.controls = 'pro'; G.world = 'ar'; d.ff(0.6); out.real = d.counts().decals; G.world = 'sim'; d.ff(0.6); out.shown = d.counts().decals;
       G.self.energy = 2; d.ff(0.8); out.poor = d.counts().decals; G.self.energy = 6; d.ff(0.6);
       G.self.ads = 1; d.ff(0.8); out.ads = d.counts().decals; G.self.ads = 0; d.ff(0.6);
       G.self.alive = false; d.ff(0.8); out.downed = d.counts().decals; G.self.alive = true; d.ff(0.6);
       G.self.aim.ok = false; d.ff(0.8); out.noGround = d.counts().decals; G.self.aim.ok = true; d.ff(0.6); out.back = d.counts().decals;
-      G.phase = 'end'; d.ff(0.8); out.ended = d.counts().decals;
+      G.phase = 'end'; d.ff(0.8); out.ended = d.counts().decals; delete G.cfg.controls;
       return out;
     });
-    check('aim marker: shown only while a spot gadget is affordable, on valid ground, alive, not in ADS, in play', am.shown === 1 && am.poor === 0 && am.ads === 0 && am.downed === 0 && am.noGround === 0 && am.back === 1 && am.ended === 0, am);
+    check('the crosshair is a dot: no ring on the floor on the simple screen, nor anywhere in the real world', am.simple === 0 && am.real === 0, am);
+    check('aim marker (pro layout, range): shown only while a spot gadget is affordable, on valid ground, alive, not in ADS, in play', am.shown === 1 && am.poor === 0 && am.ads === 0 && am.downed === 0 && am.noGround === 0 && am.back === 1 && am.ended === 0, am);
 
     // ---- pool limits: far more of everything than a match can produce
     const flood = await run(() => {

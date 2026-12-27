@@ -1,6 +1,6 @@
 // The real page as a phone has it: the home-screen app (manifest, icons, service worker, hint) and coming back after a
 // call, another app, a lost 3D context, a turned phone. Needs dist/ (node build.cjs).
-//   node test/e2e/app.cjs [--only install,worker,hint,warm,back]
+//   node test/e2e/app.cjs [--only install,worker,hint,move,warm,grow,back]
 const http = require('http'), fs = require('fs'), path = require('path');
 const { launch, newPage, sleep } = require('../../tools/browser.cjs');
 const { ROOT } = require('../../tools/serve.cjs');
@@ -95,12 +95,92 @@ G.hint = async (b, site) => {
     await page.screenshot({ path: path.join(SHOTS, 'hint-' + kind + '.png') });
     const box = await page.evaluate(() => { const r = document.querySelector('.app-hint').getBoundingClientRect(); return { inside: r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight, small: [...document.querySelectorAll('.app-hint button')].filter((x) => x.offsetHeight < 44).length, text: document.querySelector('.app-hint p').textContent }; });
     check(kind + ': fits, its buttons are easy to hit', box.inside && !box.small, box);
+    if (kind === 'share') {
+      await page.reload(); await until(page, () => window.__pt && window.__pt.ready, null, 30000);
+      check('share: still there on the next visit, until it is closed for good', await until(page, () => document.querySelector('.app-hint'), null, 12000));
+    }
     await page.click(kind === 'prompt' ? '.app-yes' : '.app-no');
     check(kind + ': gone after the tap', (await page.evaluate(() => !document.querySelector('.app-hint'))) && (kind === 'share' || (await page.evaluate(() => window.__asked)) === 1));
     await page.reload(); await until(page, () => window.__pt && window.__pt.ready, null, 30000); await sleep(6800);
     check(kind + ': never again', await page.evaluate(() => !document.querySelector('.app-hint')));
     check(kind + ': no page errors', !errors.length, errors); await page.close();
   }
+};
+
+/** An iPhone, from a browser tab to the Home Screen: the icon's address carries the player's progress, once and only into an empty place. navigator.standalone and
+ *  the empty context stand in for the icon; that a real iPhone takes the address into the icon is for a real iPhone to show. */
+G.move = async (b, site) => {
+  const CHROME = IPHONE.replace('Version/26.0', 'CriOS/143.0.7499.92'), shape = (over) => ({ name: 'Nova', xp: 60000, cash: 9419, earned: 31000, spent: 21881, own: { 'b:forge': true }, slots: ['forge', 'spark'], perks: { starter: true }, codes: { 'made-up': true }, stats: { matches: 30 }, econ: 9, pid: 'browserpid', cfg: { arSafety: true, lefty: true }, ...over });
+  const open = async (o = {}) => {
+    const n = await newPage(b, o); if (o.sa) await (await n.ctx.newCDPSession(n.page)).send('Emulation.setSafeAreaInsetsOverride', { insets: o.sa });
+    await n.page.addInitScript(([ua, app, p]) => { Object.defineProperty(navigator, 'userAgent', { get: () => ua }); Object.defineProperty(navigator, 'standalone', { get: () => app }); window.__said = []; document.addEventListener('DOMContentLoaded', () => new MutationObserver((l) => { for (const m of l) for (const x of m.addedNodes) window.__said.push(x.textContent); }).observe(document.getElementById('toasts'), { childList: true, subtree: true })); if (p && !localStorage.getItem('prismtag2:profile')) localStorage.setItem('prismtag2:profile', JSON.stringify(p)); }, [o.ua || IPHONE, !!o.app, o.profile || null]);
+    await n.page.goto(o.url || site.url); await until(n.page, () => window.__pt && window.__pt.ready, null, 30000); return n;
+  };
+  const links = (page) => page.evaluate(() => [...document.querySelectorAll('link[rel=manifest]')].map((l) => l.getAttribute('href')));
+  const startOf = async (page) => { const l = await links(page); return l.length === 1 && l[0].startsWith('data:') ? JSON.parse(decodeURIComponent(l[0].split(',').slice(1).join(','))).start_url : ''; };
+  const have = (page) => page.evaluate(() => { const p = window.__pt.G.profile; return { xp: p.xp, cash: p.cash, own: !!p.own['b:forge'], paid: !!p.perks.starter, code: !!p.codes['made-up'], pid: p.pid, lefty: p.cfg.lefty, saved: JSON.parse(localStorage.getItem('prismtag2:profile')).cash, at: location.href, name: p.name }; });
+
+  const tab = await open({ profile: shape() }), start = await startOf(tab.page), m = await (await tab.ctx.newCDPSession(tab.page)).send('Page.getAppManifest'), j = JSON.parse(m.data || '{}');
+  check('one manifest, written by the game, read by the browser without a complaint', start.startsWith(site.url + '#my=') && !m.errors.length && j.scope === site.url && j.display === 'fullscreen' && j.icons.every((i) => i.src.startsWith(site.url)), [start.slice(0, 80), m.errors]);
+  check('the page itself keeps a clean address', tab.page.url() === site.url, tab.page.url());
+  check('a line on the first page without a match in this visit', await until(tab.page, () => document.querySelector('.app-hint[data-kind=share]'), null, 9000));
+
+  const app = await open({ app: true, url: start }), a = await have(app.page);
+  check('opened from the Home Screen: level, cash, weapons, what was paid for, redeemed codes and settings are there and saved', a.xp === 60000 && a.cash === 9419 && a.own && a.paid && a.code && a.lefty && a.saved === 9419 && a.name === 'Nova', a);
+  check('... under an id of its own, the address clean at once', a.pid !== 'browserpid' && a.pid.length > 5 && a.at === site.url, a);
+  check('... and the game says so', await until(app.page, () => /Your progress is here: level \d+ and 9,419 cash/.test(window.__said.join('|')), null, 6000), await app.page.evaluate(() => window.__said));
+  await sleep(3600); check('... without any line about the Home Screen', await app.page.evaluate(() => !document.querySelector('.app-hint')));
+  check('an app from the Home Screen has the file of the site as its manifest', (await links(app.page)).join() === 'manifest.webmanifest', await links(app.page));
+  await app.page.evaluate(() => { const { G, ctx } = window.__pt; G.profile.cash = 777; G.profile.xp += 500; ctx.Store.set('profile', G.profile); });
+  await app.page.goto('about:blank'); await app.page.goto(start); await until(app.page, () => window.__pt && window.__pt.ready, null, 30000); const a2 = await have(app.page);
+  check('every later start has the same address and changes nothing', a2.cash === 777 && a2.xp === 60500 && a2.at === site.url, a2); await app.ctx.close();
+
+  const other = await open({ url: start }), o = await have(other.page);
+  check('the same address in a browser tab: nothing is taken, the address is clean', o.xp === 0 && !o.paid && o.at === site.url, o); await other.ctx.close();
+
+  // the address did not make it: by hand
+  await tab.page.click('#btnSettings'); check('Settings close the line', await tab.page.evaluate(() => !document.querySelector('.app-hint'))); await tab.page.click('#btnMove');
+  const code = await tab.page.inputValue('#mvCode'); check('Settings: a code to copy', /^PT1[\w-]{300,}$/.test(code), code.length);
+  const says = (page) => page.evaluate(() => [...document.querySelectorAll('.sc-m-move .sc-p, .sc-m-move .sc-hint')].filter((n) => n.offsetWidth).map((n) => n.textContent)); let words = await says(tab.page);
+  check('... and beside it, before anything is copied, that it is for the player alone', words.some((t) => /^Keep this code to yourself/.test(t) && t.length < 70), words); check('... the icon brings everything along, and the page says so', words.some((t) => /Your progress goes along/.test(t)), words);
+  const empty = await open({ app: true, url: start.slice(0, -40) });
+  check('an address that was cut off: nothing is taken, the address is clean', (await have(empty.page)).xp === 0 && (await have(empty.page)).at === site.url);
+  check('... and one line offers the way by hand', await until(empty.page, () => document.querySelector('.app-hint[data-kind=bring]'), null, 9000)); await empty.page.click('.app-yes');
+  await empty.page.fill('#mvIn', code.slice(0, 500)); await empty.page.click('#mvUse'); check('a piece of a code is refused in words', /whole code/.test(await empty.page.textContent('#mvSay')) && (await have(empty.page)).xp === 0);
+  await empty.page.fill('#mvIn', 'My code: ' + code); await empty.page.click('#mvUse'); await until(empty.page, () => window.__pt && window.__pt.ready && window.__pt.G.profile.xp > 0, null, 30000);
+  const e = await have(empty.page); check('the whole code brings everything', e.xp === 60000 && e.cash === 9419 && e.paid && e.lefty && e.saved === 9419, e);
+  await empty.page.evaluate(() => { const { G, ctx } = window.__pt; G.profile.xp += 100; ctx.Store.set('profile', G.profile); }); await empty.page.click('#btnSettings'); await empty.page.click('#btnMove');
+  check('once there is progress here, there is no field for a code any more', await empty.page.evaluate(() => !document.querySelector('#mvIn') && !!document.querySelector('#mvCode'))); await empty.ctx.close();
+  const t = await have(tab.page); check('the browser has lost nothing', t.xp === 60000 && t.cash === 9419 && t.pid === 'browserpid', t); await tab.page.click('.sc-x');
+
+  // a player with more redeemed codes than an address holds: the icon carries nothing, and the page does not say that it does
+  const codes = {}; for (let i = 0; i < 700; i++) codes['made-up-serial-' + i] = true;
+  const rich = await open({ profile: shape({ codes }) }); check('too much for an address: the icon opens the plain game', (await startOf(rich.page)) === site.url, await startOf(rich.page));
+  await rich.page.click('#btnSettings'); await rich.page.click('#btnMove'); words = await says(rich.page);
+  check('... the page shows the way with the code and no other', words.some((t) => /Copy this code/.test(t)) && !words.some((t) => /goes along|tap Share|starts from nothing/.test(t)) && await rich.page.evaluate(() => !document.querySelector('#mvHow')), words);
+  const all = await rich.page.inputValue('#mvCode'); check('... and the code is whole', all.length > 16000, all.length); await rich.ctx.close();
+
+  // played on in this visit: the browser has read the manifest already, so a fresh page is needed
+  await tab.page.evaluate(() => { const { G, ctx, bus } = window.__pt; G.profile.xp += 4000; ctx.Store.set('profile', G.profile); const go = (to) => { const from = G.phase; G.phase = to; bus.emit('phase', { from, to }); }; go('end'); go('home'); });
+  check('played on: the line offers to show how', await until(tab.page, () => document.querySelector('.app-hint .app-yes'), null, 9000)); await tab.page.click('.app-hint .app-yes');
+  check('... on a fresh page it says what to tap', await until(tab.page, () => { const p = document.querySelector('.app-hint p'); return window.__pt && window.__pt.ready && p && /Add to Home Screen/.test(p.textContent); }, null, 30000));
+  const late = await open({ app: true, url: await startOf(tab.page) }); check('... and the icon has the newest state', (await have(late.page)).xp === 64000, await have(late.page)); await late.ctx.close();
+  await tab.page.click('.app-no'); await tab.page.reload(); await sleep(6000); check('closed for good', await tab.page.evaluate(() => !document.querySelector('.app-hint'))); await tab.ctx.close();
+
+  const day = await open({ profile: shape() }); await until(day.page, () => document.querySelector('.app-hint'), null, 9000); await day.page.click('#dailyClaim');
+  check('cash that came in on the first page counts too: the line changes over', await until(day.page, () => document.querySelector('.app-hint .app-yes'), null, 4000)); await day.ctx.close();
+  const guest = await open({ profile: shape(), url: site.url + '#ABCD' }); await sleep(4500); check('a player who came with an invitation is left alone, and keeps the invitation', await guest.page.evaluate(() => !document.querySelector('.app-hint') && location.hash === '#ABCD')); await guest.ctx.close();
+  const fresh = await open({ url: site.url + '#ABCD' }), clean = await startOf(fresh.page); check('somebody new with an invitation: an icon made here opens the game, not the old invitation, and carries nothing', clean === site.url && fresh.page.url() === site.url + '#ABCD', [clean, fresh.page.url()]); await fresh.ctx.close();
+  const gift = await open({ url: site.url + '?code=ABCD-EFGH' }), plain = await startOf(gift.page); check('somebody new with a gift link: an icon made here opens the game, not the gift again', plain === site.url, [plain, gift.page.url()]); await gift.ctx.close();
+  for (const [w, h, ua, sa, name] of [[806, 353, CHROME, null, 'Chrome'], [932, 430, IPHONE, { left: 59, right: 59, bottom: 21, top: 0 }, 'app size'], [667, 375, IPHONE, null, 'small'], [568, 320, IPHONE, null, 'tiny'], [430, 740, IPHONE, null, 'upright']]) {
+    const n = await open({ w, h, ua, sa, profile: shape() }); await until(n.page, () => document.querySelector('.app-hint'), null, 9000); await sleep(500);
+    await n.page.screenshot({ path: path.join(SHOTS, 'hint-' + w + 'x' + h + '.png') });
+    const r = await n.page.evaluate(() => { const c = document.querySelector('.app-hint'); if (!c) return null; const a = c.getBoundingClientRect(), hit = (e) => { const q = e.getBoundingClientRect(); return q.width && q.left < a.right - 1 && q.right > a.left + 1 && q.top < a.bottom - 1 && q.bottom > a.top + 1; };
+      return { in: a.left >= 0 && a.right <= innerWidth && a.top >= 0 && a.bottom <= innerHeight, over: [...document.querySelectorAll('.sc-home button, .sc-home input, .sc-title, .sc-promise, .st-plate')].filter(hit).map((e) => e.id || e.className), box: [a.left, a.top, a.width, a.height].map(Math.round), low: [...c.querySelectorAll('.app-no')].filter((x) => x.offsetHeight < 44).length, text: c.textContent }; });
+    check(name + ' ' + w + 'x' + h + ': inside, over nothing that is read or tapped', r && r.in && !r.over.length && !r.low, r);
+    check(name + ': the words for this browser', r && /next to the address/.test(r.text) === (ua === CHROME), r && r.text); await n.ctx.close();
+  }
+  check('no page errors', !tab.errors.length, tab.errors);
 };
 
 /** Shaders and pictures are on the chip before the match: a tap on play builds next to nothing, play itself nothing. */
@@ -147,6 +227,21 @@ G.regained = async (b, site) => {
   const skins = await page.evaluate(() => window.__pt.C.SKINS.map((s) => s.id).filter((s) => s !== 'stock').slice(0, 2)), away = pic(skins[0]); await sleep(500); await page.evaluate(() => window.__lose.restoreContext()); await sleep(200); const early = await pic(skins[1]), late = await away;
   check('menu: weapon pictures asked for while the 3D view is away, or just back, are whole', whole > 2000 && [late, early].every((n) => Math.abs(n / whole - 1) < 0.1), [whole, late, early]);
   check('menu: no page errors', !errors.length, errors); await page.close();
+};
+
+/** Alone, the bots start where the last match left them (SPEC 6.3.1): kept on this phone, per skill picked and world. */
+G.grow = async (b, site) => {
+  const { page, errors } = await newPage(b); await page.addInitScript(phone); await page.goto(site.url); await until(page, () => window.__pt && window.__pt.ready, null, 30000);
+  const play = async (level) => { await page.evaluate((botLevel) => { window.__pt.mods.Flow.practice({ mode: 'ffa', world: 'sim', botCount: 1, botLevel, mins: 5 }); }, level); await until(page, () => window.__pt.G.phase === 'play', null, 40000); return page.evaluate(() => window.__pt.mods.Host.H.form && window.__pt.mods.Host.H.form.q); };
+  const end = async (q) => { await page.evaluate((v) => { const H = window.__pt.mods.Host.H; if (v) H.form.q = v; H.endsAt = H.now; }, q); await until(page, () => window.__pt.G.phase === 'end', null, 20000); return page.evaluate(() => window.__pt.ctx.Store.get('form', null)); };
+  const near = (x, y) => Math.abs(x - y) < 0.02;
+  check('the first match starts at the skill picked', (await play(2)) === 2); let kept = await end(2.6); check('its end is kept', kept && near(kept.sim2, 0.6), kept);
+  const q = await play(2); check('the next one starts most of the way there', near(q, 2.48), q); await end(1.5); check('another skill starts afresh', near(await play(3), 3)); kept = await end(0); check('each skill for itself', near(kept.sim2, -0.5) && 'sim3' in kept, kept);
+  await page.evaluate(() => { const S = window.__pt.ctx.Store; S.set('form', 'junk'); }); check('junk is nothing', near(await play(2), 2));
+  // a match of his own nobody else is in is the same thing (alone(), SPEC 6.3.1)
+  await page.goto(site.url + (site.url.includes('?') ? '&' : '?') + 'local'); await until(page, () => window.__pt && window.__pt.ready, null, 30000);
+  const own = async (then) => { await page.evaluate(async () => { const { Flow, Host } = window.__pt.mods; await Flow.host({ mode: 'ffa', world: 'sim', mins: 5, lives: 0 }); Host.addBot(2); }); await sleep(300); await page.evaluate(() => window.__pt.mods.Flow.start()); await until(page, () => window.__pt.G.phase === 'play', null, 40000); return then ? page.evaluate(() => window.__pt.mods.Host.H.form.q) : null; };
+  check('a match of his own with bots alone follows him too', near(await own(true), 2)); kept = await end(2.6); check('and is kept in the same place', kept && near(kept.sim2, 0.6), kept); check('no page errors', !errors.length, errors); await page.close();
 };
 
 G.back = async (b, site) => {

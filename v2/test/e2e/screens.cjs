@@ -23,18 +23,20 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const SIZES = [
   { name: '844x390', w: 844, h: 390, touch: true }, { name: '667x375', w: 667, h: 375, touch: true }, { name: '390x844', w: 390, h: 844, touch: true },
   { name: '1280x720', w: 1280, h: 720, touch: false }, { name: '640x360', w: 640, h: 360, touch: true }, { name: '932x430', w: 932, h: 430, touch: true },
-  { name: '360x640', w: 360, h: 640, touch: true },
+  { name: '360x640', w: 360, h: 640, touch: true }, { name: '806x353', w: 806, h: 353, touch: true },
+  { name: '932x430 from the Home Screen', w: 932, h: 430, touch: true, sa: { left: 59, right: 59, bottom: 21, top: 0 } },      // the whole glass of a large iPhone, the island on either side
 ];
 // every demo step that shows a different layout (toast steps run last: toasts linger for a few seconds)
-const LAYOUT_STEPS = ['home', 'home-invite', 'home-no3d', 'home-error', 'practice', 'practice-ffa', 'practice-one', 'practice-one-2', 'practice-horde', 'practice-ar', 'practice-ar-2', 'settings', 'settings-2', 'howto', 'howto-2', 'howto-cover', 'howto-boss',
+const LAYOUT_STEPS = ['home', 'home-invite', 'home-no3d', 'home-error', 'move', 'move-new', 'practice', 'practice-ffa', 'practice-one', 'practice-one-2', 'practice-horde', 'practice-ar', 'practice-ar-2', 'settings', 'settings-2', 'howto', 'howto-2', 'howto-cover', 'howto-boss',
   'home-claimed', 'home-new', 'blasters', 'blasters-2', 'finishes', 'finishes-2', 'beams', 'boosts', 'cash', 'cash-claimed', 'cash-store', 'cash-store-2', 'locked', 'locked-cash',
-  'confirm', 'bought', 'confirm-upgrade', 'slot', 'fam-sniper', 'fam-blade', 'pick-slot', 'gun', 'gun-buy', 'gun-locked', 'gun-equip', 'gun-blade', 'end-shop', 'pause-try', 'cross', 'cross-2', 'cross-bad', 'check', 'check-done', 'check-long', 'check-old', 'confirm-pack', 'end', 'end-ad', 'end-ad-done', 'end-levels', 'end-levels-2', 'end-2', 'end-nopay', 'end-watch', 'lobby-fair', 'lobby-fair-2', 'lobby-fair-guest',
+  'confirm', 'bought', 'confirm-upgrade', 'slot', 'fam-sniper', 'fam-blade', 'pick-slot', 'gun', 'gun-buy', 'gun-locked', 'gun-equip', 'gun-blade', 'end-shop', 'pause-try', 'cross', 'cross-2', 'cross-bad', 'check', 'check-done', 'check-long', 'check-old', 'check-held', 'confirm-pack', 'end', 'end-ad', 'end-ad-done', 'end-levels', 'end-levels-2', 'end-2', 'end-nopay', 'end-watch', 'lobby-fair', 'lobby-fair-2', 'lobby-fair-guest',
   'lobby-host', 'lobby-host-2', 'lobby-ffa', 'lobby-one', 'lobby-one-2', 'lobby-one-team', 'lobby-one-guest', 'lobby-one-guest-2', 'lobby-alone', 'lobby-guest', 'lobby-ar', 'lobby-ar-ask', 'lobby-ar-guest', 'lobby-ar-2', 'qr', 'copy-fallback',
   'end-win', 'end-lose', 'end-horde', 'end-ffa', 'end-draw', 'end-guest', 'end-one', 'end-one-out', 'end-one-time', 'end-one-draw', 'end-one-team', 'end-one-team-lose', 'end-two', 'end-eight', 'end-eight-2', 'end-old', 'end-alone', 'pause', 'pause-online', 'pause-settings', 'lobby-reconnect', 'toasts-lobby', 'toasts-play', 'toasts'];
 
 async function open(browser, srv, o = {}) {
   const { page, errors, logs, ctx } = await newPage(browser, { w: o.w || 844, h: o.h || 390, touch: o.touch !== false });
   if (o.noFonts) await ctx.route(/fonts\.(googleapis|gstatic)\.com/, (r) => r.abort());
+  if (o.sa) await (await ctx.newCDPSession(page)).send('Emulation.setSafeAreaInsetsOverride', { insets: o.sa });
   await page.goto(`${srv.url}/.tmp/screens-e2e.html?test=1${o.query ? '&' + o.query : ''}${o.hash ? '#' + o.hash : ''}`);
   await page.waitForFunction(() => window.__ready === true, null, { timeout: 30000 });
   const t = { page, errors, logs, ctx };
@@ -114,6 +116,7 @@ async function practiceSuite(browser, srv) {
   await t.ev(() => { window.__demo.ctx.mods.Room = window.__was; });
   await p.click('#scWorld [data-v="sim"]');
   check('the range is the training range', / · Training range$/.test(await t.text('.sc-summary')) && /A 3D range/.test(await t.text('.sc-m-practice')));
+  check('the menu says that bots follow the player who is alone (SPEC 6.3.1)', /Alone, they get harder or easier as you play\./.test(await t.ev(() => { const f = document.querySelector('#scSkill').closest('.sc-field'); return f.getClientRects().length ? f.textContent : ''; })));
   await p.click('.sc-m-practice [data-v="horde"]');
   check('Last Stand hides the drone count, the skill and the lives, and explains why', (await t.ev(() => ['#scDrones', '#scSkill', '#scLives'].map((q) => document.querySelector(q).closest('.sc-field').hidden))).every(Boolean) && /waves/.test(await t.text('.sc-note')));
   await p.click('.sc-m-practice [data-v="team"]');
@@ -343,10 +346,10 @@ async function crossSuite(browser, srv) {
 // the phone check (SPEC, The room: phone check): reached from Settings, one screen, a code, nothing sent
 async function checkSuite(browser, srv) {
   group = 'check';
-  for (const size of [{ w: 640, h: 360 }, { w: 667, h: 375 }, { w: 844, h: 390 }, { w: 932, h: 430 }, { w: 1280, h: 720, touch: false }]) for (const step of ['check-done', 'check-long', 'check-old', 'check-no']) {
+  for (const size of [{ w: 640, h: 360 }, { w: 667, h: 375 }, { w: 844, h: 390 }, { w: 932, h: 430 }, { w: 1280, h: 720, touch: false }]) for (const step of ['check-done', 'check-long', 'check-old', 'check-no', 'check-held']) {
     const t = await open(browser, srv, size), name = `${size.w}x${size.h} ${step}`; await t.step(step); await t.frames();
-    const v = await t.ev(() => { const b = document.querySelector('.sc-m-check .sc-modal-body'), R = [...document.querySelectorAll('.ck-row')].map((r) => { const c = r.getBoundingClientRect(), w = r.querySelector('.ck-v'); return { t: c.top, b: c.bottom, l: c.left, r: c.right, text: w.textContent, px: parseFloat(getComputedStyle(w).fontSize), over: w.scrollWidth > w.clientWidth + 1 }; }), c = document.getElementById('ckCode').getBoundingClientRect(); return { n: R.length, scroll: b.scrollHeight - b.clientHeight, all: R.every((r) => r.t >= 0 && r.b <= innerHeight && r.l >= 0 && r.r <= innerWidth && !r.over && r.text), small: Math.min(...R.map((r) => r.px)), code: document.getElementById('ckCode').textContent, codeIn: c.top > 0 && c.bottom <= innerHeight && c.height < 24, say: document.getElementById('ckSay').textContent, tight: window.__small() }; });
-    check(name + ': twelve lines and the code on one screen, nothing cut, nothing to scroll', v.n === 12 && v.scroll <= 0 && v.all && v.small >= 14 && v.codeIn && /^PC(-[2-9A-Z]{4}){6}$/.test(v.code), v); check(name + ': it says that nothing was sent, and every button is big enough', /Nothing was sent/.test(v.say) && !v.tight.length, v);
+    const v = await t.ev(() => { const b = document.querySelector('.sc-m-check .sc-modal-body'), R = [...document.querySelectorAll('.ck-row')].filter((r) => r.offsetWidth).map((r) => { const c = r.getBoundingClientRect(), w = r.querySelector('.ck-v'); return { t: c.top, b: c.bottom, l: c.left, r: c.right, text: w.textContent, px: parseFloat(getComputedStyle(w).fontSize), over: w.scrollWidth > w.clientWidth + 1 }; }), c = document.getElementById('ckCode').getBoundingClientRect(); return { n: R.length, scroll: b.scrollHeight - b.clientHeight, all: R.every((r) => r.t >= 0 && r.b <= innerHeight && r.l >= 0 && r.r <= innerWidth && !r.over && r.text), small: Math.min(...R.map((r) => r.px)), code: document.getElementById('ckCode').textContent, codeIn: c.top > 0 && c.bottom <= innerHeight && c.height < 24, say: document.getElementById('ckSay').textContent, last: document.getElementById('ck-last').textContent, low: R.length < 13 || R.slice(0, 12).every((r) => r.b <= R[12].t + 1), tight: window.__small() }; });
+    const after = step === 'check-held'; check(name + `: ${after ? 'the last match below the' : ''} twelve lines and the code on one screen, nothing cut, nothing to scroll`, v.n === (after ? 13 : 12) && v.scroll <= 0 && v.all && v.small >= 14 && v.codeIn && (after ? /^PC(-[2-9A-Z]{4}){8}$/ : /^PC(-[2-9A-Z]{4}){6}$/).test(v.code), v); if (after) check(name + ': says that the browser held the game back, and what helps', /^Your browser held the game at 30 pictures a second\. What helps: Low Power Mode off, and let the phone cool down\./.test(v.say) && /60 a second at first, 30 at the end/.test(v.last) && v.low, v); check(name + ': it says that nothing was sent, and every button is big enough', /Nothing was sent/.test(v.say) && !v.tight.length, v);
     if (SHOTS) await t.page.screenshot({ path: path.join(SHOTS, `phonecheck-${size.w}x${size.h}-${step}.png`) });
     await t.done('check');
   }
@@ -666,6 +669,7 @@ async function lobbySuite(browser, srv) {
   check('the lobby shows the code from G.net', (await t.text('#lobbyCode')) === 'KRWT');
   check('Start is disabled with the reason from G.lobby.why', (await t.ev(() => document.querySelector('#btnStart').disabled)) === true && why.length > 0 && (await t.text('#startWhy')) === why, [why, await t.text('#startWhy')]);
   check('one player row, marked as you and host', (await t.count('.sc-prow')) === 1 && /You · Host/.test(await t.text('.sc-prow.sc-me')) && (await t.text('.sc-count')) === '1 / 8');
+  check('the row of the bots says that they follow the player while nobody else is here (SPEC 6.3.1)', /Alone, they get harder or easier as you play\.$/.test(await t.text('.sc-lb-bots .sc-hint')), await t.text('.sc-lb-bots .sc-hint'));
   // the QR must encode origin + pathname + '#' + code
   const url = await t.ev(() => window.location.origin + window.location.pathname + '#KRWT');
   const qr = qrcode(0, 'M'); qr.addData(url); qr.make();
@@ -785,6 +789,7 @@ async function lobbySuite(browser, srv) {
   check('the second tap calls Flow.leave and returns home', (await t.calls('leave')).length === 1 && (await t.shown('#btnPractice')));
 
   await t.step('lobby-host');
+  check('with friends in the list it says that the bots stay as picked', /With friends, they keep the skill you pick\.$/.test(await t.text('.sc-lb-bots .sc-hint')), await t.text('.sc-lb-bots .sc-hint'));
   check('six players including drones: three per team, drones marked', (await t.count('.sc-prow')) === 6 && (await t.count('.sc-t1 .sc-prow')) === 3 && (await t.count('.sc-prow.sc-drone')) === 2 && (await t.count('.sc-prow-x')) === 2);
   await t.clearCalls();
   await p.click('#btnStart');
@@ -841,6 +846,24 @@ async function lobbySuite(browser, srv) {
   check('a guest in a real-world match sees their own phone checks and the tag check in words', (await t.shown('.sc-lb-ar')) && /Tags confirmed by/.test(await t.text('.sc-facts')) && (await t.count('.sc-check.sc-warn')) === 1);
   check('players without a location fix are marked', /No location yet/.test(await t.text('.sc-prow.sc-nofix') || ''));
   await t.done('lobby (guest)');
+
+  // the files of real cover are on their way: the line stands in the action bar on every size, on no word and no button of the page (SPEC 17.4)
+  group = 'lobby';
+  for (const [w, h] of [[806, 353], [667, 375], [390, 844]]) {
+    t = await open(browser, srv, { w, h });
+    await t.ev(() => { window.__demo.G.cfg.arSafety = true; window.__demo.ctx.mods.Room = { load: { part: 0.8 }, ask: null, learn: async () => {}, warm() {}, about: () => ({ can: true, on: true, hint: '' }), cannot: () => '', offer: () => null, answered() {}, turnOn() {} }; });
+    for (const step of ['lobby-guest', 'lobby-ar-guest', 'lobby-host', 'lobby-alone']) {
+      await t.step(step); await sleep(260); await t.frames(3);
+      const r = await t.ev(() => {
+        const all = [...document.querySelectorAll('.rc-load')].filter((n) => n.getClientRects().length), l = all[0]; if (!l) return { n: 0 };
+        const a = l.getBoundingClientRect(), f = document.querySelector('.sc-lb-foot'), on = (q) => q.width > 0 && Math.min(a.right, q.right) - Math.max(a.left, q.left) > 0.5 && Math.min(a.bottom, q.bottom) - Math.max(a.top, q.top) > 0.5, g = document.createRange();
+        return { n: all.length, text: l.textContent, foot: f.contains(l), on: [...f.children].filter((c) => c !== l).filter((c) => { g.selectNodeContents(c); return on(c.matches('button') ? c.getBoundingClientRect() : g.getBoundingClientRect()); }).map((c) => c.id), issues: window.__audit() };
+      });
+      check(`${w} by ${h}, ${step}: the download of real cover stands in the action bar and on nothing there`, r.n === 1 && r.text === 'Real cover 80 %' && r.foot && r.on.length === 0 && r.issues.length === 0, r);
+    }
+    await t.step('home'); await t.frames(3); check(`${w} by ${h}: ...and at the lower edge on the start screen`, (await t.count('.rc-load')) === 1 && (await t.shown('#toasts .rc-load')), await t.count('.rc-load'));
+    await t.done('lobby (download)');
+  }
 }
 
 // The real src/flow.js on recording stand-ins (window.__demo.RealFlow, .bench): what it hands to Host.open.
@@ -1693,6 +1716,25 @@ async function reviewSuite(browser, srv) {
   check('...two of them: counted', (await t.text('#startWhy')) === '2 players have no camera on. You can still start.', await t.text('#startWhy'));
   await mark('h3', { cam: true }); await mark('h4', { cam: true }); await settle();
   check('...and Ready again once the camera is on', (await rows()).filter((x) => /Ready$/.test(x)).length === 4 && /4 players ready/.test(await t.text('#startWhy')), await rows());
+  // real cover (SPEC 17.4) is asked for once, also where the camera is on already and nobody taps "Enable camera" any more
+  const eyes = () => t.ev(() => { const M = window.__demo.ctx.mods, R = { n: 0, yes: 0, asked: false }; window.__eyes = R; window.__was = M.Room; window.__demo.G.cfg.arSafety = true; M.Room = { learn: async () => {}, warm() {}, about: () => ({ can: true, on: false, hint: '' }), cannot: () => '', offer: () => (R.asked ? null : { size: '26 MB' }), answered() { R.n++; R.asked = true; }, turnOn() { R.yes++; } }; });
+  await eyes(); await t.step('lobby-ar'); await mark('h3', { fix: true }); await sleep(900); await settle(); await t.clearCalls();
+  check('the host is not interrupted while friends come in', !(await t.shown('.sc-m-cover')));
+  await p.click('#btnStart'); await settle();
+  check('...but asked once before his match starts, with the size of the download', (await t.shown('.sc-m-cover')) && /26 MB/.test(await t.text('.sc-m-cover')) && (await t.calls('start')).length === 0, await t.calls());
+  await p.click('#btnCoverGet'); await settle();
+  check('"Get it": it is on its way and the match starts in the same tap', same((await t.calls()).map((c) => c.name), ['goFullscreen', 'start']) && same(await t.ev(() => [window.__eyes.n > 0, window.__eyes.yes]), [true, 1]), await t.calls());
+  await t.step('lobby-ar'); await mark('h3', { fix: true }); await settle(); await t.clearCalls(); await p.click('#btnStart'); await settle();
+  check('never a second time', !(await t.shown('.sc-m-cover')) && (await t.calls('start')).length === 1, await t.calls());
+  await eyes(); await t.step('lobby-ar-guest'); check('a guest whose phone is ready is asked in the lobby', await t.until(() => !!document.querySelector('.sc-m-cover'), null, 2500));
+  await t.ev(() => { window.__demo.G.lobby.canStart = true; window.__demo.Flow.start(); }); await settle();
+  check('...the match starts over the open question: the card goes, and that was no answer', !(await t.shown('.sc-m-cover')) && (await t.ev(() => window.__eyes.n)) === 0, await t.ev(() => window.__eyes));
+  await t.step('lobby-ar-guest'); await t.until(() => !!document.querySelector('.sc-m-cover'), null, 2500); await p.click('#btnCoverNo'); await sleep(900); await settle();
+  check('..."Not now" in the next lobby is one, and the card stays away', !(await t.shown('.sc-m-cover')) && same(await t.ev(() => [window.__eyes.n > 0, window.__eyes.yes]), [true, 0]), await t.ev(() => window.__eyes));
+  await eyes(); await t.ev(() => { window.__demo.ctx.mods.Room.offer = () => (window.__eyes.asked ? null : { size: '22 MB', again: true }); }); await t.step('lobby-ar'); await mark('h3', { fix: true }); await settle(); await t.clearCalls(); await p.click('#btnStart'); await settle();
+  check('he has the old files and the game has better ones: the same card says so, with the size', (await t.shown('.sc-m-cover')) && /Real cover got better\. It needs one new download of 22 MB\./.test(await t.text('.sc-m-cover')) && (await t.calls('start')).length === 0, await t.text('.sc-m-cover'));
+  await p.click('#btnCoverNo'); await settle(); check('...and "Not now" starts the match without them', (await t.calls('start')).length === 1 && same(await t.ev(() => [window.__eyes.n > 0, window.__eyes.yes]), [true, 0]), await t.ev(() => window.__eyes));
+  await t.ev(() => { window.__demo.ctx.mods.Room = window.__was; });
   const locRow = () => t.ev(() => { const li = [...document.querySelectorAll('.sc-check')].find((x) => x.querySelector('b').textContent === 'Location'); return li.className.replace('sc-check ', '') + ':' + li.querySelector('span').textContent; });
   await t.step('lobby-ar-ask');
   await t.ev(() => { const D = window.__demo; D.G.cfg.arSafety = true; D.demo.arResult = { camera: true, motion: true, gps: false, errors: [] }; });

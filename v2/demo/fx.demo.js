@@ -25,7 +25,7 @@ G.set.mode = 'ffa';
 resetSelf(['pulse', 'scatter']);
 
 const renderer = new THREE.WebGLRenderer({ canvas: dom.gl, antialias: true, alpha: true });
-renderer.setPixelRatio(1);
+renderer.setPixelRatio(Math.min(2, +new URLSearchParams(location.search).get("pr") || 1));
 renderer.setSize(View.w, View.h, false);
 renderer.outputEncoding = THREE.sRGBEncoding;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;

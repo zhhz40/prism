@@ -4,6 +4,7 @@
 import { HOSTILE, bossOf, PERKS } from '../core/const.js';
 import { G } from '../core/state.js';
 import { View } from '../core/view.js';
+import { inkOf } from './ink.js';
 
 export const SIDE = 3;                    // pointers a side
 const SLOTS = [38, 49, 60];               // where they sit, in % of the stage height: under the feed, over the buttons
@@ -35,7 +36,7 @@ export function pick(list, w, was, out) {
 }
 const byDist = (a, b) => a.d - b.d;
 
-const CHEV = '<svg class="p-ch" viewBox="0 0 10 16" aria-hidden="true"><path d="M8 1.5 2 8l6 6.5"/></svg>';
+const CHEV = '<svg class="p-ch" viewBox="0 0 10 16" aria-hidden="true"><path class="p-bk" d="M8 1.5 2 8l6 6.5"/><path d="M8 1.5 2 8l6 6.5"/></svg>';
 const S = { ctx: null, root: null, items: [[], []], show: false, at: -1, pool: [], n: 0, was: new Map(), picked: [[], []], T: { x: 0, y: 0, behind: false } };
 
 function build() {
@@ -59,7 +60,7 @@ function labelOf(v, d) {
 }
 function tintOf(v) {
   const t = v.boss ? bossOf(v.boss) : v.perk ? PERKS[v.perk] : null;
-  return t ? '#' + ('00000' + (t.tint >>> 0).toString(16)).slice(-6) : HOSTILE.hex;
+  return inkOf(t ? t.tint : HOSTILE.int);
 }
 
 function paint(slot, it) {

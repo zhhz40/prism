@@ -3,9 +3,9 @@
    thing on the screen is the place itself. What covers the view (a flash grenade) covers as much, without the white. */
 body.night #hud { --ln: rgba(236, 236, 226, .74); --night-ink: #dddcd2; color: var(--night-ink); }
 body.night :is(.h-btn, .h-sbtn, .h-slot, .h-prompt, .h-kl .is-me, .h-target .h-m, .h-alert .h-m) { color: var(--night-ink); }
-body.night .h-prompt[data-k="reload"] { color: var(--bad); }
+body.night .h-prompt[data-k="reload"] { color: var(--bad-ink); }
 body.night :is(.h-prompt[data-k="energy"], .h-gad[data-s="on"]) { color: var(--hot); }
-body.night .h-reload.is-need { color: var(--bad); }
+body.night .h-reload.is-need { color: var(--bad-ink); }
 body.night .h-gad[data-s="no"] { color: rgba(236, 236, 226, .45); }
 body.night .h-vitals:not([data-lv="1"], [data-lv="2"], [data-lv="3"]) { --hc: var(--night-ink); }      /* only while healthy: amber, orange and red stay what they are */
 body.night .h-cost { background: #c9c8be; }

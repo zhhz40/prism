@@ -27,21 +27,23 @@ function turnOf(yaw, pitch, roll) {
 /** Runs in the page: the game's Depth, with the answers from outside. */
 function standIn() {
   const D = window.__pt.mods.Depth, T = window.__cover = { looks: 0, stops: 0, clears: 0, floors: [], asked: 0, gets: 0, have: true, can: { route: 'cpu', why: '' }, slow: 0 }, bytes = (s) => { const b = atob(s), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; };
-  let user = null, busy = false, next = 0, sweep = false, halt = false, gen = 0; const view = {}, mem = (m) => { const o = { ...m }; for (const k in o) if (o[k] && o[k].b64) { const u = bytes(o[k].b64); o[k] = o[k].f ? new Float32Array(u.buffer) : u; } return o; };
+  let user = null, busy = false, next = 0, sweep = false, halt = false, gen = 0, still = { yaw: NaN, at: 0, n: 0, off: null }; const view = {}, mem = (m) => { const o = { ...m }; for (const k in o) if (o[k] && o[k].b64) { const u = bytes(o[k].b64); o[k] = o[k].f ? new Float32Array(u.buffer) : u; } return o; };
   Object.assign(D, {
-    can: async () => { T.asked++; return T.can; }, has: async () => T.have, size: () => ({ wire: 25.6e6, disk: 36e6 }), warm: async () => {}, words: () => '', halt: () => { halt = true; }, again: () => { D.state = 'rest'; }, forget: async () => { T.have = false; },
+    can: async () => { T.asked++; return T.can; }, has: async () => T.have, size: () => ({ wire: 25.6e6, disk: 36e6 }), left: async () => 25.6e6, warm: async () => {}, words: () => '', halt: () => { halt = true; }, again: () => { D.state = 'rest'; }, forget: async () => { T.have = false; },
     get: async (on) => { T.gets++; halt = false; for (let i = 1; i <= 20; i++) { await new Promise((r) => setTimeout(r, T.slow || 60)); if (halt) return { ok: false, why: 'stopped' }; on({ part: i / 20, done: i, total: 20 }); } T.have = true; return { ok: true, why: '' }; },
-    start: async (u) => { user = u; gen++; sweep = false; D.state = 'on'; D.why = ''; D.ms = 100; D.looks = 0; return true; }, stop: () => { if (user) T.stops++; user = null; gen++; D.state = 'rest'; }, clear: () => { T.clears++; window.__coverDo('clear'); },
+    start: async (u) => { user = u; gen++; sweep = false; D.state = 'on'; D.why = ''; D.ms = 100; D.looks = 0; return true; }, stop: () => { if (user) T.stops++; user = null; gen++; D.state = 'rest'; }, clear: () => { T.clears++; sweep = false; window.__coverDo('clear'); },
     update: (now) => {
-      if (!user || busy || now < next) return; const t = now - 0.05; if (!user.poseAt(t, view)) return; busy = true; const g = gen, v = { ...view, ratio: 322 / 182 }, off = T.off === undefined ? window.__pt.G.pose.turn - window.__phone.yaw : T.off;
+      // how far the page's turn is from the phone's: always the same, so it is taken while the phone is held still. In the middle of a turn, on a busy machine, the page is some degrees behind, and the picture would show the room turned by that much
+      const at = window.__phone.yaw; if (at !== still.yaw) { still.yaw = at; still.at = now; still.n = 0; } else if (++still.n > 5 && now - still.at > 0.4) still.off = window.__pt.G.pose.turn - at;
+      if (!user || busy || now < next) return; const t = now - 0.05; if (!user.poseAt(t, view)) return; busy = true; const g = gen, v = { ...view, ratio: 322 / 182 }, off = T.off !== undefined ? T.off : still.off !== null ? still.off : window.__pt.G.pose.turn - at;
       window.__coverDo('look', { view: v, now, off, sweep }).then((a) => {
         busy = false; next = performance.now() / 1000 + (a.wait || 0.2); if (g !== gen || !user || a.silent) return; T.looks++; D.looks++;
-        user.onAnswer({ d: null, cut: a.cut ? new Float32Array(bytes(a.cut).buffer) : null, w: a.w, h: a.h, view: v, fit: a.fit, light: a.light, against: a.against, ms: 100, all: 110, at: t }); if (a.mem && user.onMemory) user.onMemory(mem(a.mem));
+        user.onAnswer({ d: null, cut: a.cut ? new Float32Array(bytes(a.cut).buffer) : null, w: a.w, h: a.h, view: v, fit: a.fit, light: a.light, against: a.against, floor: a.floor, ms: 100, all: 110, at: t }); if (a.mem && user.onMemory) user.onMemory(mem(a.mem));
       });
     },
     floor: (on) => { if (on) { if (!user) return false; sweep = true; window.__coverDo('floor', { on: true, now: performance.now() / 1000 }); return true; } return window.__coverDo('floor', { on: false, now: performance.now() / 1000 }).then((f) => { sweep = false; T.floors.push(f && { ok: f.ok, sure: f.sure }); if (f && f.mem && user) user.onMemory(mem(f.mem)); return f; }); },
   });
-  D.state = 'rest'; return true;
+  Object.defineProperty(D, 'key', { get: () => 'made-up', configurable: true }); D.state = 'rest'; return true;
 }
 
 /** Runs in the page: one frame of the game with real things and one without, of one figure alone; what is drawn where in both: how much it covers, with `light` also how bright it is (a glow covers nothing). */
@@ -66,7 +68,7 @@ async function makeEyesIn(room = ROOM) {
     // the picture has its edges where the distances have them; the network smears its answer over a few points and speaks in a measure of its own
     for (let o = 0; o < n; o++) { const v = Math.min(255, how.light * (0.6 + 0.8 * d[o] / hi)); px[o * 4] = px[o * 4 + 1] = px[o * 4 + 2] = v; px[o * 4 + 3] = 255; } const s = new Float32Array(n), a = 0.8 + 0.4 * ((how.seed = how.seed * 16807 % 2147483647) / 2147483647);
     for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) { let v = 0, k = 0; for (let y = Math.max(0, j - 1); y <= Math.min(H - 1, j + 1); y++) for (let x = Math.max(0, i - 1); x <= Math.min(W - 1, i + 1); x++) { v += d[y * W + x]; k++; } s[j * W + i] = (v / k / hi - 0.05) * a; }
-    const r = eyes.look(s, px, W, H, view, now, null), m = r.fit && !sweep ? pack(eyes.memory(null)) : null; return { cut: r.cut ? b64(r.cut) : null, w: W, h: H, fit: r.fit, light: r.light, against: r.against, mem: m, wait: how.wait };
+    const r = eyes.look(s, px, W, H, view, now, null), m = r.fit && !sweep ? pack(eyes.memory(null)) : null; return { cut: r.cut ? b64(r.cut) : null, w: W, h: H, fit: r.fit, light: r.light, against: r.against, floor: r.floor, mem: m, wait: how.wait };
   }
   const E = { how, along: far, async put(page) {
     await page.exposeFunction('__coverDo', (what, a) => { if (what === 'look') return look(a); if (what === 'clear') { eyes.clear(); return null; } const f = eyes.floor(a.on, a.now); return f ? { ok: f.ok, sure: f.sure, why: f.why, tilt: f.tilt, hfov: f.hfov, lensSure: f.lensSure, mem: f.ok ? pack(eyes.memory(null)) : null } : null; });

@@ -9,8 +9,8 @@ import { ARENA } from '../../src/core/arena.js';
 /** A made-up phone on a screen of `hz`: cost(tier, now) = { gpu, cpu } ms a frame. Frames end on the screen's beat, as in a
  *  browser. Returns the governor, a log of [seconds, tier, rate, heat] and the frame times of the last ten seconds. */
 function run(cost, secs, opts = {}) {
-  const { hz = 60, noise = 0.04, ...o } = opts, g = makeGovernor({ start: 0, ...o }), log = [[0, g.tier, g.rate, g.heat]], v = 1000 / hz, tail = [];
-  let t = 0, busy = 0, last = 0, seed = 7;
+  const { hz = 60, noise = 0.04, from = 7, g = makeGovernor({ start: 0, ...opts }) } = opts, log = [[0, g.tier, g.rate, g.heat]], v = 1000 / hz, tail = [];
+  let t = 0, busy = 0, last = 0, seed = from;
   const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
   g.settle(0, 2);
   while (t < secs * 1000) {
@@ -109,6 +109,114 @@ test('low power mode ends (the phone is charging): the full rate is taken up aga
   go(16.67, 5); assert.equal(g.rate, 60);
 });
 
+/** A browser that hands out its own beats, whatever the game does: gap(i, t) = ms to the next one. It draws every beat the governor
+ *  lets it draw. -> the governor, its log, the drawn times (s), and the seconds at which it was known to be held at 30. */
+function beats(gap, secs, opts = {}) {
+  const { work = 6, g = makeGovernor({ start: 0, ...opts }), from = 0 } = opts, log = [], drawn = []; let t = from * 1000 + 1, i = 0, last = t, known = -1, lost = 0; if (!opts.g) g.settle(from, 2);
+  for (const end = (from + secs) * 1000; t < end; t += gap(i++, t / 1000)) {
+    if (!g.pass(t)) { lost++; continue; }
+    const why = g.sample(t - last, t / 1000, work); last = t; drawn.push(t / 1000); if (why) log.push([+(t / 1000).toFixed(1), why, g.tier, g.rate]);
+    if (known < 0 && g.capped) known = t / 1000;
+  }
+  const end = from + secs; return { g, log, drawn, known, lost, end, last: drawn.filter((x) => x > end - 20).length / 20 };
+}
+const B = 1000 / 60, turnBy = (a, b) => (i) => (i % 2 ? b : a) * B;
+/** One and three beats in turn, with stretches of twos and now and then a four: 30 a second, but never evenly. */
+const ragged = () => { let seed = 11, line = []; const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; }; return () => { if (!line.length) { const r = rnd(); line = r < 0.7 ? [1, 3, 1, 3] : r < 0.9 ? [2, 2, 2] : r < 0.97 ? [1, 2, 3] : [1, 1, 4]; } return line.shift() * B; }; };
+const HOLDS = { evenly: () => 2 * B, 'one and three beats in turn': turnBy(1, 3), 'in ones, twos and threes': ragged() };
+
+test('a browser that holds the page at 30: known within three seconds, not one step of the picture, and every frame it gives is drawn', () => {
+  for (const [how, gap] of Object.entries(HOLDS)) for (const work of [6, 16]) {
+    const say = how + ', script ' + work + ' ms: ', r = beats((i, t) => (t < 10 ? B : gap(i, t)), 90, { work });
+    assert.ok(r.known > 10 && r.known < 13.2, say + 'known at ' + r.known + ' ' + JSON.stringify(r.log)); assert.deepEqual([r.g.tier, r.g.rate, r.g.capped, r.g.heat], [0, 30, true, 0], say + JSON.stringify(r.log));
+    assert.ok(r.log.every((l) => l[2] === 0), say + 'the picture gave way: ' + JSON.stringify(r.log)); assert.ok(r.last > 28.5, say + r.last + ' a second drawn'); assert.ok(r.lost <= 12, say + r.lost + ' beats left out to find out, and three times later whether it is still so');
+  }
+  for (const [how, gap] of Object.entries(HOLDS)) { const r = beats(gap, 60); assert.ok(r.known > 0 && r.known < 4, 'from the first frame on, ' + how + ': ' + r.known); assert.equal(r.g.tier, 0); }
+});
+
+test('uneven beats are not taken for the end of the hold, and the real end is seen within two seconds', () => {
+  for (const [how, gap] of Object.entries(HOLDS)) {
+    const r = beats(gap, 600); assert.equal(r.log.length, 1, how + ': ' + JSON.stringify(r.log)); assert.equal(r.g.capped, true, how);
+    const free = beats(() => B, 2, { g: r.g, from: r.end }); assert.deepEqual([r.g.capped, r.g.rate, r.g.hz, r.g.tier], [false, 60, 60, 0], how + JSON.stringify(free.log));
+  }
+});
+
+/** A phone whose browser holds the page at 30 and whose chip has two pictures in hand: it needs gpu(tier) ms for one, so a chip that is a little too slow loses a beat now and then. other: the share of
+ *  beats lost to something fewer pixels do not help. -> the governor, its log, the pictures a second and the mean step of the last 40 s, and how unevenly they came (ms) */
+function heldPhone(gpu, secs, { noise = 0.08, from = 7, other = 0 } = {}) {
+  const g = makeGovernor({ start: 0, tries: 1 }), ends = [], log = [], late = []; let seed = from, t = 1, done = 0, last = 0, steps = 0; const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; }; g.settle(0, 3);
+  for (; t < secs * 1000; t += 2 * B) {
+    while (ends.length && ends[0] <= t) ends.shift(); if (ends.length > 1 || rnd() < other || !g.pass(t)) continue; const why = g.sample(t - last, t / 1000, 5); if (why) log.push([+(t / 1000).toFixed(1), why, g.tier, g.rate]);
+    if (t > (secs - 40) * 1000) { late.push(t - last); steps += g.tier; } last = t; done = Math.max(done, t + 5) + gpu(g.tier) * (1 - noise + 2 * noise * rnd()); ends.push(done);
+  }
+  const mean = late.reduce((a, b) => a + b, 0) / late.length; return { g, log, rate: 1000 / mean, step: steps / late.length, uneven: Math.sqrt(late.reduce((a, b) => a + (b - mean) ** 2, 0) / late.length) };
+}
+
+test('held at 30 and still losing frames: that is a slow phone, and it is helped as before', () => {
+  const r = heldPhone((k) => 60 * (0.3 + 0.7 * px[k]), 60); assert.equal(r.g.capped, true); assert.ok(r.g.tier > 1, JSON.stringify(r.log)); assert.ok(r.log.find((l) => l[2] > 0)[0] < 12, JSON.stringify(r.log));
+});
+
+test('held at 30 and a little too slow for it: it does not stay at 26 uneven pictures a second, a step or two bring the even 30', () => {
+  for (const ms of [34, 38, 42, 48, 55]) for (const from of [7, 991, 40503]) { const r = heldPhone((k) => ms * (0.3 + 0.7 * px[k]), 120, { from }), say = `${ms} ms, seed ${from}: ${r.rate.toFixed(1)} a second, uneven by ${r.uneven.toFixed(1)} ms ${JSON.stringify(r.log)}`; assert.equal(r.g.capped, true, say); assert.ok(r.rate > 28.5 && r.uneven < 7, say); assert.ok(r.g.tier <= 4, say); }
+  const r = heldPhone(() => 20, 120); assert.deepEqual([r.g.tier, r.log.length], [0, 1], JSON.stringify(r.log));
+});
+
+test('held at 30 and some beats are lost to something else: fewer pixels do not bring them back, so the picture keeps its pixels', () => {
+  for (const other of [0.05, 0.08, 0.12]) for (const from of [7, 991, 40503, 77]) { const r = heldPhone(() => 20, 300, { from, other }), say = `${other}, seed ${from}: step ${r.step.toFixed(2)} ${JSON.stringify(r.log)}`; assert.ok(r.log.every((l) => l[2] <= 1), say); assert.ok(r.step < 0.5, say); }
+});
+
+test('uneven beats, begun at any one of them, in the first match or after ten smooth seconds: known within six seconds, at most one step is lost, and that one is back at once', () => {
+  let seed = 5; const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; }, line = [];      // made up: after a short beat nearly always a long one, stretches of twos, of ones and twos, now and then two or three short ones together
+  while (line.length < 2600) { const r = rnd(); line.push(...(r < 0.5 ? [1, 3, 1, 3, 1, 3] : r < 0.66 ? [2, 2, 2] : r < 0.78 ? [1, 2, 3, 2] : r < 0.88 ? [1, 1, 3, 3] : r < 0.95 ? [1, 2, 1, 2, 1, 4] : [1, 1, 1, 4, 3])); }
+  let late = 0, soft = 0, most = 0, deep = 0, never = 0, n = 0; for (const smooth of [0, 600]) for (let s = 0; s < 900; s += 3) {
+    const g = makeGovernor({ start: 0, tries: 1 }); g.settle(0, 2); let t = 0, last = 0, known = -1, below = 0; for (let i = 0; i < smooth + 900; i++) { t += (i < smooth ? 1 : line[s + i - smooth]) * B; if (!g.pass(t)) continue; g.sample(t - last, t / 1000, 4); if (g.tier > 0) below += t - last; deep = Math.max(deep, g.tier); last = t; if (known < 0 && g.capped) known = (t - smooth * B) / 1000; }
+    n++; if (known < 0) never++; if (known > 6) late++; if (below) soft++; most = Math.max(most, below); assert.equal(g.tier, 0, 'from beat ' + s);
+  }
+  assert.deepEqual([never, late], [0, 0], 'of ' + n); assert.ok(deep <= 1 && soft < 0.1 * n && most < 2500, `${soft} of ${n} lost a step, the longest for ${Math.round(most)} ms, the deepest ${deep}`);
+});
+
+test('a chip that needs two beats for a frame looks the same and is not the same: with nothing to draw the next beat comes at once, and fewer pixels help', () => {
+  for (const noise of [0.02, 0.15]) {
+    const { g, log, tail } = run((t) => ({ gpu: 25 * px[t], cpu: 5 }), 120, { noise }); assert.equal(g.capped, false, JSON.stringify(log)); assert.ok(g.tier >= 1 && g.tier <= 3 && g.rate === 60, JSON.stringify(log)); assert.ok(even(tail, B) > 0.9, String(even(tail, B)));
+    assert.ok(log[1][0] < 6.5, 'the first step is hardly later for the question: ' + JSON.stringify(log));
+  }
+});
+
+test('however slow a phone is by itself, it is never taken for a held one, and it gets to 60 where fewer pixels bring it there', () => {
+  for (const noise of [0.04, 0.15, 0.25]) for (const gpu of [28, 30, 34, 40, 45, 50]) for (let k = 1; k <= 6; k++) {
+    const { g, log, tail } = run((t) => ({ gpu: gpu * px[t], cpu: 5 }), 60, { noise, from: k * 977 }), say = `${gpu} ms, noise ${noise}, seed ${k}: ${JSON.stringify(log)}`, mean = tail.reduce((a, b) => a + b, 0) / tail.length;
+    assert.equal(g.capped, false, say); assert.ok(log.every((l) => l[2] === 60), say); assert.ok(1000 / mean > 45, say);
+  }
+});
+
+test('a phone that no step helps is not left in the softest picture: with the even 30 the steps that did nothing are taken back', () => {
+  const { g, log, tail } = run(() => ({ gpu: 28, cpu: 5 }), 60); assert.equal(g.capped, false); const at = log.find((l) => l[2] === 30); assert.ok(at && at[0] < 20 && at[1] === 0, JSON.stringify(log)); assert.equal(g.tier, 0, JSON.stringify(log)); assert.ok(even(tail, 1000 / 30) > 0.97);
+});
+
+test('taken for held by mistake: a phone that is only slow is let go within five seconds, and the ladder takes it to 60', () => {
+  const g = makeGovernor({ start: 0 }); for (let t = B; t < 400; t += 2 * B) g.pass(t); g.answer(1, 0.4); assert.deepEqual([g.capped, g.rate], [true, 30]); let free = -1;
+  const { log, tail } = run((t, now) => { if (free < 0 && !g.capped) free = now; return { gpu: 34 * px[t], cpu: 5 }; }, 40, { g }); assert.ok(free > 0 && free < 5.5, 'let go at ' + free); assert.deepEqual([g.capped, g.rate], [false, 60], JSON.stringify(log)); assert.ok(even(tail, B) > 0.9, JSON.stringify(log));
+});
+
+test('something else fills the chip in a frame (the network of real cover): what comes after it answers nothing', () => {
+  const ask = (busy) => { const g = makeGovernor({ start: 0 }); let lost = 0; for (let i = 1; i < 60; i++) { g.busy = busy; if (!g.pass(i * 2 * B)) lost++; } return [g.capped, lost > 0]; }; assert.deepEqual([ask(false), ask(true)], [[true, true], [false, false]]);
+});
+
+test('the last step on a phone whose frames take about one beat, now less, now more: an even 30, not 17, 33 and 50 ms', () => {
+  for (const [gpu, noise] of [[14, 0.2], [16, 0.2], [18, 0.1], [16, 0.3]]) { const g = makeGovernor({ start: 6, lo: 6 }); g.rate = 30; const { tail } = run(() => ({ gpu, cpu: 4 }), 19, { g, noise }); let change = 0; for (let i = 1; i < tail.length; i++) change += Math.abs(tail[i] - tail[i - 1]); assert.ok(change / tail.length < 0.8, `${gpu} ms: ${(change / tail.length).toFixed(2)} ms from picture to picture`); }
+});
+
+test('the last step (30 a second) on a phone whose beats come unevenly at 30 anyway: none of them is left out', () => {
+  const g = makeGovernor({ start: 6, lo: 6 }); g.rate = 30; const r = beats(turnBy(1, 3), 30, { g }); assert.ok(r.last > 28.5, r.last + ' a second drawn');
+});
+
+test('while it is not known yet whose fault it is, nobody else is to judge by these frames; and hands that are off are left alone', () => {
+  const g = makeGovernor({ start: 0 }); let first = -1, t = 1; for (let i = 0; i < 600; i++) { t += i < 300 ? B : 2 * B; g.pass(t); if (first < 0 && g.unsure) first = t - 1 - 300 * B; } assert.ok(first > 0 && first < 700, 'after ' + first + ' ms');
+  const f = makeGovernor({ start: 2, frozen: true }), r = beats(() => 2 * B, 20, { g: f }); assert.equal(r.lost, 0, 'a picture that is pinned is never left out'); assert.equal(f.tier, 2); assert.ok(Math.abs(f.comes - 30) < 0.5);
+  const h = makeGovernor({ start: 0, frozen: true, asks: true }), q = beats(() => 2 * B, 20, { g: h }); assert.deepEqual([h.capped, h.tier, h.rate, q.log.length], [true, 0, 60, 0], 'quality High: nothing is changed, but the phone check may say it'); assert.ok(q.lost < 9);
+  const slow = makeGovernor({ start: 0, frozen: true, asks: true }); run(() => ({ gpu: 25, cpu: 5 }), 60, { g: slow }); assert.equal(slow.capped, false, 'and not of a phone that is only slow');
+});
+
 test('heat: the same work takes longer minute by minute; the resolution and the detector give way before a frame is lost', () => {
   let lateBefore = 0;
   const { g, log } = run((t, now) => { const c = 7 * (1 + Math.min(0.9, Math.max(0, now - 60) / 120)); if (c > 16.6) lateBefore++; return { gpu: c, cpu: c }; }, 240);
@@ -120,6 +228,15 @@ test('heat: the same work takes longer minute by minute; the resolution and the 
 test('no heat is seen in work that only goes up and down with the fight', () => {
   const { g } = run((t, now) => { const c = 6 + 1.2 * Math.sin(now * 0.7) + (Math.floor(now / 9) % 3 === 0 ? 1 : 0); return { gpu: c, cpu: c }; }, 300);
   assert.equal(g.heat, 0);
+});
+
+test('the clock of an iPhone ticks in whole milliseconds: steady work is no heat, and real heat is seen all the same', () => {
+  const read = (work, secs) => {
+    const g = makeGovernor({ start: 0 }); let seed = 5, t = 0, last = 0, first = 0; const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; }; g.settle(0, 2);
+    while (t < secs * 1000) { t += B; if (!g.pass(t)) continue; const w = work(t / 1000) * (0.9 + 0.2 * rnd()), a = t + rnd() * 3; g.sample(t - last, t / 1000, Math.floor(a + w) - Math.floor(a)); last = t; if (g.heat && !first) first = t / 1000; } return first;
+  };
+  for (const w of [2.2, 2.6, 3.3, 3.45, 3.5, 3.6, 4.5, 5.5]) assert.equal(read(() => w, 600), 0, 'steady ' + w + ' ms');
+  for (const w of [2.2, 3, 4]) { const at = read((t) => w * (1 + 0.4 * Math.min(1, Math.max(0, t - 90) / 60)), 400); assert.ok(at > 100 && at < 190, w + ' ms, 40 % more within a minute: seen at ' + at); }
 });
 
 test('cooled down again: the heat is taken back after two quiet minutes', () => {

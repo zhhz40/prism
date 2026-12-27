@@ -73,6 +73,17 @@ test('a new version of the game: the same model is not loaded again, only the sm
   assert.equal(await g.has('gpu'), true, 'the player is not asked again'); assert.equal(await g.has('gpu', true), false);
   assert.equal((await g.get('gpu')).ok, true); assert.deepEqual(d.log.map((l) => l.name), ['room-gpu-run-1.bin']); assert.equal(d.all.get(CACHE).size, Object.keys(b.web).length);
 });
+test('another network: what is still to come is counted without what is here already, and a yes to the old files is no yes to the new ones', async () => {
+  const a = site(), c = fakeCaches(a.web), f = make(a, c), all = f.size('gpu').wire; assert.equal(await f.left('gpu'), all); await f.get('gpu'); assert.equal(await f.left('gpu'), 0);
+  const b = { ...a, table: JSON.parse(JSON.stringify(a.table)), web: { ...a.web } }, z = Buffer.alloc(400, 7); b.web['room-gpu-net-1.bin'] = z; b.table.gpu.net.parts[0] = [z.length, sha(z)]; const d = fakeCaches(b.web); d.all.set(CACHE, c.all.get(CACHE)); const g = make(b, d);
+  assert.equal(await g.has('gpu'), false); assert.equal(await g.left('gpu'), 400, 'the runtime and the other pieces are here'); assert.notEqual(g.key('gpu'), f.key('gpu')); assert.equal(make(a, c).key('gpu'), f.key('gpu'));
+  const w = { ...a, table: JSON.parse(JSON.stringify(a.table)) }; w.table.gpu.run.parts[0][1] = 'ab' + w.table.gpu.run.parts[0][1].slice(2); assert.equal(make(w, c).key('gpu'), f.key('gpu'), 'another worker is no other network');
+});
+test('he does not want the new network: what only the old one needed goes from the phone at once, what both use stays', async () => {
+  const s = site(), c = fakeCaches(s.web); await make(s, c).get('gpu'); const z = rnd(1500, 11), next = { gpu: { ...s.table.gpu, net: { len: 1500, parts: [[z.length, sha(z)]] } } }; for (let i = 0; i < 2; i++) await make({ table: next }, c).tidy('gpu');
+  const left = [...c.all.get(CACHE).keys()]; assert.ok(left.length > 0 && left.every((u) => !/-net-/.test(u)), left.join()); assert.equal(left.length, s.table.gpu.run.parts.length + s.table.gpu.ort.parts.length); assert.equal(c.log.length, Object.keys(s.web).length, 'nothing was loaded for it');
+  const none = fakeCaches({}); await make(s, none).tidy('gpu'); assert.equal(none.all.size, 0, 'and it makes no cache where there is none'); await make(s, null).tidy('gpu');
+});
 test('forget: all of it goes', async () => { const s = site(), c = fakeCaches(s.web), f = make(s, c); await f.get('gpu'); await f.forget(); assert.equal(await f.has('gpu'), false); assert.equal(c.all.has(CACHE) && c.all.get(CACHE).size > 0, false); });
 test('a game built without the files, or a browser without a cache, says no and never throws', async () => {
   const f = makeFiles({ table: null, caches: null, subtle: null, base: '' }); assert.equal(await f.has('gpu'), false); assert.deepEqual(f.size('gpu'), { wire: 0, disk: 0 }); assert.deepEqual(await f.get('gpu'), { ok: false, why: 'files' }); await f.forget();

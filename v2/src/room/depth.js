@@ -1,15 +1,15 @@
 // Real cover: the page's side of the depth network (Depth Anything V2 Small, run by onnxruntime-web in a worker). room.js talks to this.
 //
 //   await Depth.can()            { route: 'gpu' | 'cpu' | '', why }: asked of the browser, nothing is loaded
-//   await Depth.has()            are the files on this phone?            Depth.size()  { wire, disk } in bytes (after can())
+//   await Depth.has()            are the files on this phone?            Depth.size()  { wire, disk } in bytes, .left() those still to come, .key which files (after can())
 //   await Depth.get(onProgress)  bring them and try them out; onProgress({ part: 0..1, done, total }) -> { ok, why }. Only after the player said yes.
-//   Depth.halt()                 stop that download                       await Depth.forget()  all of it goes
+//   Depth.halt()                 stop that download                       await Depth.forget()  all of it goes, .tidy() only what an older network left behind
 //   await Depth.start({ video, poseAt(t, out), onAnswer, onMemory, onState, onLag, turned }) -> true when it is looking
 //   Depth.update(now, { moving, calm, cut, rate, slower })   once a frame while a match runs (now = seconds of performance.now()); no call, no look
 //   Depth.floor(true)            the floor look begins: the player turns for about 3 s with the phone at the bare floor (looks come fast). -> false: not looking
 //   await Depth.floor(false)     and ends -> { ok, sure 0..1, why, looks, tilt: { x, z }, hfov (the camera's real angle, 0 = not found out), lensSure }.
 //                                Takes about a second in the worker. With lensSure over 0.5 the worker reckons with that angle from then on, whatever poseAt says
-//   Depth.clear()                what was seen is not true any more (the sensors woke up somewhere else): the memory starts anew
+//   Depth.clear()                what was seen is not true any more (the sensors woke up somewhere else): the memory starts anew, and a floor look that was going on is over
 //   Depth.again()                the player asks for another try on a phone that was given up as too slow or the like: the verdict goes, the files stay
 //   await Depth.warm()           the network comes up now (the files are here), so that start() is quick; it goes again when no match follows
 //   Depth.stop()                 the match is over
@@ -44,6 +44,13 @@ const TINY = 24, TINY_GAP = 0.06, TINY_MAX = 120, TURN = 15;                // r
 const LAG_SHOWN = 0.08, LAG_TOLD = 0.01, LAG_MAX = 0.25;                    // the camera's delay until it was measured: after the picture was shown; after the moment the browser names
 const LOST = 8, AWAY = 1, UP = 90, REST = 45, HEAP = 1000, TRIES = 2, PASSES = 10, DIED = 1.5;   // s: an answer that never comes (or ten passes), a page that stood still, the start; s the worker is kept after a match; MB; starts that killed the page; passes timed; matches in which the page was gone (one that ends well halves the number): from here on it rests
 
+/** What the browser calls itself, as short as a verdict needs it: the next version of it is asked anew. On an iPhone every browser draws and counts with what iOS brings, so a new
+ *  iOS counts as well; Safari's own number has the small step in it (27.3 mended what 27.2 got wrong), its iOS number stands still. */
+export function agentOf(ua) {
+  const b = /(?:CriOS|FxiOS|EdgiOS|EdgA)\/\d+/.exec(ua) || /(?:Chrome|Firefox)\/\d+/.exec(ua) || /Version\/\d+(?:\.\d+)?/.exec(ua), os = /\bOS (\d+(?:_\d+)?)[_\d]* like Mac/.exec(ua);
+  return (b ? b[0] : '') + (os ? ' OS ' + os[1] : '');
+}
+
 export function makeDepth(o) {
   const { files, store, now, later } = o, table = o.table || {};
   let route = '', asked = null, worker = null, up = false, wait = null, raising = null, gen = 0, user = null, pace = null, tries = 0, learned = false, rising = false, left = false, marked = -1;
@@ -54,7 +61,7 @@ export function makeDepth(o) {
     get route() { return route; }, get step() { return pace ? pace.step : 0; }, get w() { return pace ? pace.w : 0; }, get h() { return pace ? pace.h : 0; },
     ways,                          // for tests and the phone check
     force: '', slowMs: 0,          // tests: this route without asking the browser; another limit for a pass
-    can, has, size: () => files.size(route), get, halt: () => files.stop(), forget, start, update, floor, stop, clear, again, warm, away,
+    can, has, size: () => files.size(route), left: () => files.left(route), get key() { return files.key(route); }, get, halt: () => files.stop(), tidy: () => files.tidy(route), forget, start, update, floor, stop, clear, again, warm, away,
     /** The network is at work on a picture now. */
     get busy() { return !!out; },
     /** Told by who gives way (render/order.js): give it up for this match; and: something else changed the length of the frames, compare anew. */
@@ -73,7 +80,7 @@ export function makeDepth(o) {
     if (D.force) { route = D.force; return { route, why: '' }; }
     if (!asked) asked = (async () => {
       let r = await o.ask(false); route = r.route;
-      if (route === 'gpu' && all().nogpu === version()) { const why = all().why || 'error'; r = await o.ask(true); if (r.route !== 'cpu') r = { route: '', why }; route = r.route; }     // this chip gets it wrong: the processor may do
+      if (route === 'gpu' && all().nogpu === version()) { r = await o.ask(true); if (r.route !== 'cpu') r = { route: '', why: 'wrong' }; route = r.route; }   // this chip gets it wrong: the processor may do
       return r;
     })();
     const r = await asked; return { route: r.route, why: r.why };
@@ -127,9 +134,10 @@ export function makeDepth(o) {
     }
     write({ ok: false, why: 'slow', ms: D.ms, tries: 0 }); return fail('slow');
   }
-  function again() { const { lag } = all(); store.set('room', { lag }); asked = null; if (D.state === 'off') { D.state = 'none'; D.why = ''; } }
+  function again() { const { lag, nogpu } = all(); store.set('room', { lag, ...(nogpu ? { nogpu } : null) });   // a chip that got the known picture wrong gets it wrong again: the processor's turn
+    asked = null; if (D.state === 'off') { D.state = 'none'; D.why = ''; } }
   async function warm() { if (D.state === 'on' || D.state === 'start') return true; if (!(await has()) || note().ok === false) return false; const ok = await raise(); if (ok && D.state !== 'on' && D.state !== 'start') { D.state = 'rest'; release(); } return ok; }
-  function clear() { if (worker && up) worker.postMessage({ t: 'clear' }); prev = 0; prevYaw = NaN; }
+  function clear() { if (worker && up) worker.postMessage({ t: 'clear' }); prev = 0; prevYaw = NaN; sweep = false; }      // the worker ends a floor look with it too
   /** The worker is dead or says nothing: once more, then it is over for this match. */
   function lost() {
     kill(); if (!user) return; if (pace) pace.out = false;
@@ -232,7 +240,7 @@ function grab(video, w, h) {
 export function depthHere(Store) {
   const table = typeof __ROOM__ === 'undefined' ? null : __ROOM__, page = typeof location !== 'undefined' ? new URL('.', location.href.split(/[?#]/)[0]).href : '', has = (n) => typeof self !== 'undefined' && n in self;
   const D = makeDepth({
-    table, base: page, store: Store, now: () => performance.now() / 1000, later: (f, ms) => setTimeout(f, ms), agent: /(?:Chrome|Version|Firefox)\/(\d+)/.exec(typeof navigator !== 'undefined' ? navigator.userAgent : '')?.[0] || '',
+    table, base: page, store: Store, now: () => performance.now() / 1000, later: (f, ms) => setTimeout(f, ms), agent: agentOf(typeof navigator !== 'undefined' ? navigator.userAgent : ''),
     files: makeFiles({ table, caches: has('caches') ? self.caches : null, subtle: has('crypto') ? self.crypto.subtle : null, base: page, notice: 'room-notice.txt' }),
     ask: (noChip) => askRoute(noChip ? { ...envHere(), gpu: null } : undefined), grab,
     frame: has('VideoFrame') ? (v) => new VideoFrame(v, { timestamp: 0 }) : null, angle: () => (typeof screen !== 'undefined' && screen.orientation ? screen.orientation.angle : +self.orientation || 0),

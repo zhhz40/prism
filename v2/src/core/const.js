@@ -142,15 +142,23 @@ export const noHeal = (set, left) => !!set && set.mode !== 'horde' && set.mins *
 export const MINUTES = [3, 5, 8, 10];
 
 /** Real-world play space (set.space): how far from the players drones, zones and supply pods are placed.
- *  near/far = spawn ring (m), radius = roaming limit around the centre (m), fight = the distance drones like to fight at. */
+ *  near/far = spawn ring (m), radius = roaming limit around the centre (m), fight = the distance drones like to fight at.
+ *  open = so many metres of open ground the camera has to see before a place counts as one of these (spaceSeen). */
 export const SPACES = {
-  room:  { id: 'room',  name: 'Room',  hint: 'Indoors, a few steps each way',   near: 2.5, far: 6,  radius: 8,  fight: 4 },
-  yard:  { id: 'yard',  name: 'Yard',  hint: 'A garden, driveway or courtyard', near: 5,   far: 13, radius: 18, fight: 8 },
-  field: { id: 'field', name: 'Field', hint: 'A park or pitch with room to run', near: 9,  far: 24, radius: 45, fight: 14 },
+  room:  { id: 'room',  name: 'Room',  hint: 'Indoors, a few steps each way',   near: 2.5, far: 6,  radius: 8,  fight: 4, open: 0 },
+  yard:  { id: 'yard',  name: 'Yard',  hint: 'A garden, driveway or courtyard', near: 5,   far: 13, radius: 18, fight: 8, open: 8 },
+  field: { id: 'field', name: 'Field', hint: 'A park or pitch with room to run', near: 9,  far: 24, radius: 45, fight: 14, open: 19 },
 };
 export const SPACE_IDS = ['room', 'yard', 'field'];
 /** The space of a match settings object (unknown or missing -> yard). */
 export function spaceOf(set) { return SPACES[set && set.space] || SPACES.yard; }
+/** The same with real cover on, when the camera has seen how far the walls are (reach, metres; Infinity: open country, or not known): what was picked, and never bigger than the place is. was: the
+ *  space it counted as until now; it does not go to and fro between two. */
+export function spaceSeen(set, reach, was) {
+  let i = SPACE_IDS.indexOf(spaceOf(set).id); while (i > 0 && !(reach >= SPACES[SPACE_IDS[i]].open * (was && was.id === SPACE_IDS[i] ? 0.85 : 1))) i--; return SPACES[SPACE_IDS[i]];
+}
+/** How far the plan of the real room has to look to tell this space from the next bigger one. */
+export function spaceLook(space) { const n = SPACES[SPACE_IDS[SPACE_IDS.indexOf(space.id) + 1]]; return n ? n.open * 1.2 : space.radius; }
 
 /** Bot skill. react (s) before first shot, aimErr (deg), burst/rest ranges, move speed multiplier,
  *  gadgets = chance weight to use gadgets, hitBase = per-shot hit chance at 10 m on a still target. */
@@ -172,7 +180,7 @@ export const BOT_NAMES = ['Viper', 'Mako', 'Onyx', 'Rook', 'Kestrel', 'Jinx', 'T
 
 /** Last Stand bosses (SPEC 13.3): every BOSS_EVERY-th wave brings the next one. hp is for one human (+35% for each
  *  more); size scales the drone rig and its hit volumes; escorts arrive with it. */
-export const BOSS_EVERY = 5;
+export const BOSS_EVERY = 5, FIRST_WAVE = 3;      // and s of play until the first wave stands there
 export const BOSSES = [
   { id: 'anvil',  name: 'Anvil',  hp: 1500,  size: 1.8, level: 3, escorts: 2, tint: 0xff4a3d },
   { id: 'mauler',   name: 'Mauler',   hp: 2100,  size: 1.8, level: 3, escorts: 2, tint: 0xff9a2e },

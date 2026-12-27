@@ -210,13 +210,11 @@ const SC = {
       s.check(v.tag + ': sensors report a pose', a.pose.ok, a.pose);
       s.check(v.tag + ': sensor screen angle is 90', a.view.angle === 90, a.view);
       s.check(v.tag + ': no GPS means anchor mode', a.pose.anchor === true, a.pose.anchor);
-      await look(p.page, 0, 0); const n = await st(p.page);
-      await look(p.page, 90, 0); const e = await st(p.page);
-      await look(p.page, 200, 0); const sw = await st(p.page);
-      await look(p.page, 0, -30); const dn = await st(p.page);
-      await look(p.page, 0, 30); const up = await st(p.page);
-      await look(p.page, 0, 0, 20); const ro = await st(p.page);
-      await look(p.page, 0, 0); const back = await st(p.page);
+      // a page that stood still for a second has the turn a little later: it is given 5 s to be there, and then it has to be
+      const there = async (yaw, pitch, from, roll = 0) => { await look(p.page, yaw, pitch, roll); await until(p.page, ([y, t, f, r]) => { const q = window.__pt.G.pose; return (f === null || Math.abs(window.__a.wrap(q.yaw - f - y)) < 3) && Math.abs(q.pitch - t) < 2.5 && Math.abs(Math.abs(q.roll) - r) < 3; }, [yaw, pitch, from, roll], 5000); return st(p.page); };
+      const n = await there(0, 0, v.abs ? 0 : null), e = await there(90, 0, n.pose.yaw), sw = await there(200, 0, n.pose.yaw), dn = await there(0, -30, null), up = await there(0, 30, null);
+      const ro = await there(0, 0, n.pose.yaw, 20);
+      const back = await there(0, 0, n.pose.yaw);
       if (v.abs) s.check(v.tag + ': facing north reads ~0', Math.abs(wrap(n.pose.yaw)) < 4, n.pose.yaw);
       s.check(v.tag + ': turning right 90 adds 90 to yaw', Math.abs(wrap(e.pose.yaw - n.pose.yaw - 90)) < 4, [n.pose.yaw, e.pose.yaw]);
       s.check(v.tag + ': turning to 200 reads +200', Math.abs(wrap(sw.pose.yaw - n.pose.yaw - 200)) < 4, [n.pose.yaw, sw.pose.yaw]);
@@ -296,6 +294,10 @@ const SC = {
       s.check('drones fight back', hurt, a.mine.hurt);
       s.check('I stay at the anchor', Math.hypot(a.self.x, a.self.z) < 0.5, a.self);
       await s.shot(p.page, 'late');
+      const idle = await p.page.evaluate(() => { const V = window.__pt.mods.Sensors.vision; return [V.state, V.passes]; });
+      s.check('alone with drones nobody is looked for: the finder of people is not even loaded', idle[0] === 'off' && idle[1] === 0, idle);
+      const kept = await p.page.evaluate(async () => { const pt = window.__pt, was = pt.G.profile.last || null; pt.mods.Flow.leave(); for (let i = 0; i < 40 && !pt.G.profile.last; i++) await new Promise((r) => setTimeout(r, 50)); return { was, now: pt.G.profile.last, saved: JSON.parse(localStorage.getItem('prismtag2:profile')).last }; });
+      s.check('how the match ran is kept for the phone check when it is over', !kept.was && kept.now && kept.now.secs > 5 && kept.now.end > 0 && kept.now.w > 0 && kept.now.find === 0 && JSON.stringify(kept.now) === JSON.stringify(kept.saved), kept);
     }
     s.check('no errors', !a.errors.length && !p.errors.length, [a.errors, p.errors]);
     await p.ctx.close();
@@ -349,7 +351,7 @@ const SC = {
     const ready = await until(a.page, () => window.__pt.G.lobby.canStart === true, null, 15000);
     s.check('start unlocks once both have a fix', ready, (await st(a.page)).lobby);
     await until(a.page, () => window.__pt.G.lobby.players.every((q) => q.cam === true), null, 8000);
-    await sleep(400);
+    await until(a.page, () => [...document.querySelectorAll('.sc-prow')].some((r) => r.querySelector('b').textContent === 'BRAVO' && /Ready$/.test(r.querySelector('small').textContent)), null, 5000);      // the page writes the row anew a few frames after the list has come: on a full machine that is longer than a fixed wait
     s.check('with camera and location on, the friend\'s row reads Ready', /Ready$/.test((await rowOf(a.page, 'BRAVO')) || '') && (await st(a.page)).lobby.players.every((q) => q.cam === true), [await rowOf(a.page, 'BRAVO'), (await st(a.page)).lobby.players.map((q) => [q.name, q.cam])]);
     await s.shot(a.page, 'lobby-ready');
     await a.page.evaluate(() => window.__pt.mods.Flow.start());
@@ -821,6 +823,14 @@ SC.cover = async (browser, base) => {
   s.check('too dark: it fades out once, nobody is hidden any more', dark && c.state === 'lost' && !c.chip.on && up === 0 && mid >= 2, { c, up, mid }); r = await E.judge(page, id); s.check('and the bot is whole again', r.all > 1500 && r.cut + r.shown + r.edgeCut + r.edgeShown >= r.hid && r.hid > 0, r);
   E.how.light = 120; s.check('light again: it comes back by itself', await until(page, () => window.__pt.mods.Room.state === 'on', null, 15000), await cov());
 
+  // ---- a wall two steps ahead fills the picture and nothing is known: no metres, only what the floor proves (cutFloor of cut.js)
+  const bareNow = () => { const R = window.__pt.mods.Room; return R.ready && !R.mapped && !R.cover.state().memory; };
+  // nothing is known: the motion sensors slept and woke up somewhere else, so the page forgets, and the worker with it. Depth.clear() alone would leave the page what it knows, as long as he has not walked
+  E.how.wall = 1.6; await page.evaluate(() => { const S = window.__pt.mods.Sensors, real = Object.getOwnPropertyDescriptor(S, 'gaps').get; Object.defineProperty(S, 'gaps', { configurable: true, enumerable: true, get: () => real() + 1 }); }); await glide(page, 0, -6); id = await bot(0.4, -13); await looks(5);
+  const bare = await until(page, bareNow, null, 15000); r = rates(await E.judge(page, id)); q = await seen(id); s.check('a wall close by and nothing known: who is far behind it is hidden all the same', bare && r.hid > 40 && r.shownPc < 3 && q.share === 0, { bare, r, q });
+  id = await bot(0.2, -1.35); await looks(2); r = rates(await E.judge(page, id)); q = await seen(id); s.check('and who stands before it is whole', await page.evaluate(bareNow) && r.all > 2000 && r.cutPc < 0.5 && q.share === 1, { r, q });
+  E.how.wall = 0; await page.evaluate(() => { window.__pt.mods.Depth.clear(); }); await glide(page, 0, -25); await looks(4); await glide(page, 0, -10); id = await bot(-0.6, -4.9); s.check('one look down and everything has its metres again', await until(page, () => window.__pt.mods.Room.mapped, null, 15000), await cov());
+
   // ---- the browser takes the graphics away for a moment (another app, low memory) and gives them back
   await glide(page, -7, -10); await looks(3); await page.evaluate(() => { const g = window.__pt.ctx.R.renderer.getContext(); window.__lose = g.getExtension('WEBGL_lose_context'); window.__lose.loseContext(); }); await sleep(700); await page.evaluate(() => window.__lose.restoreContext()); await sleep(1500); await looks(4); r = rates(await E.judge(page, id));
   s.check('after the graphics were lost and came back real things hide again', r.state === 'on' && r.hid > r.all * 0.15 && r.cutPc < 2 && r.shownPc < 4, r);
@@ -844,6 +854,10 @@ SC.cover = async (browser, base) => {
     await g.evaluate(() => { window.__pt.mods.Flow.go ? window.__pt.mods.Flow.go('home') : 0; return window.__pt.mods.Flow.practice({ mode: 'ffa', world: 'sim', botCount: 2, botLevel: 1, mins: 5 }); }); await until(g, () => window.__pt.G.phase === 'play', null, 25000); await sleep(500); const y = await g.evaluate(() => ({ state: window.__pt.mods.Room.state, looks: window.__cover.looks, cover: !!window.__pt.ctx.R.scene.getObjectByName('cover'), world: window.__pt.G.world })); s.check('in the training yard it is off and costs nothing', y.world === 'sim' && y.state === 'off' && y.looks === 0 && !y.cover, y); await g.evaluate(() => window.__pt.mods.Flow.leave()); await sleep(900);
     // nobody has to do the floor look
     await g.evaluate(() => window.__pt.mods.Flow.practice({ mode: 'ffa', world: 'ar', botCount: 1, botLevel: 1, mins: 5 })); const t0 = Date.now(); await until(g, () => window.__pt.G.phase === 'countdown', null, 15000); await glide(g, 0, 10, 0, 100); const went = await until(g, () => window.__pt.G.phase === 'play', null, 20000); s.check('a player who does not look at the floor plays all the same, soon', went && Date.now() - t0 < 16000, (Date.now() - t0) / 1000); s.check('and nobody is hidden from him', (await g.evaluate(() => window.__pt.mods.Room.ready)) === false, await g.evaluate(() => window.__pt.mods.Room.state));
+    // held up all the while: nobody has told what a metre is, so the line comes in the match itself, once he has played a few seconds, and goes when he looks down (it could never be seen here: the stand-in left out the look's word for it)
+    const line = () => g.evaluate(() => { const e = document.getElementById('hudPrompt'); return window.__pt.G.phase === 'play' && /is-on/.test(e.className) && e.getClientRects().length ? e.innerText.replace(/\s+/g, ' ').trim() : ''; }); await g.evaluate(() => { window.__pt.mods.Bots.tick = () => {}; }); let said = ''; for (let i = 0; i < 60 && !said; i++) { await sleep(400); said = await line(); }
+    s.check('held up all through the 3-2-1: the line for the floor comes in the match', /^Point at the floor and turn slowly/.test(said), said || await g.evaluate(() => window.__pt.mods.Room.debug().floor)); await s.shot(g, 'floor-in-play');
+    await glide(g, 0, -34); s.check('one look down and the line goes, and real things count', await until(g, () => { return window.__pt.mods.Room.mapped && !window.__pt.mods.Room.ask; }, null, 20000), await g.evaluate(() => ({ state: window.__pt.mods.Room.state, floor: window.__pt.mods.Room.debug().floor })));
     a = await st(g); s.check('no errors on the new phone', !a.errors.length && !e.errors.length, [a.errors, e.errors]); await e.ctx.close(); }
   { const e = await phonePage(browser, base + '&seed=7', { gps: false }), g = e.page; await (await makeEyesIn()).put(g); await g.evaluate(() => { window.__cover.have = false; window.__cover.can = { route: '', why: 'old' }; window.__pt.G.cfg.arSafety = true; });
     const lines = () => g.evaluate(() => window.__told); await g.evaluate(() => { const T = window.__told = []; new MutationObserver((L) => { for (const m of L) for (const n of m.addedNodes) { const t = (n.innerText || n.textContent || '').trim(); if (/cover/i.test(t)) T.push(t); } }).observe(document.getElementById('toasts'), { childList: true, subtree: true }); });

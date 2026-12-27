@@ -14,7 +14,7 @@ import { Store } from '../core/store.js';
 import { Vision } from './vision.js';
 import { expect } from './sights.js';
 import { selfZoom, lensRange, makeLens, thumb, growth, THUMB } from './zoom.js';
-import { isApple, pickRear, rearUnsure, cameraSize, refusedText, lightLevel, evFor } from './camera.js';
+import { isApple, pickRear, rearUnsure, cameraSize, company, crew, refusedText, lightLevel, evFor } from './camera.js';
 
 const STEEP_FROM = Math.cos(70 * DEG);    // camera this close to straight up/down: its compass direction fades out ...
 const STEEP_TO = Math.cos(80 * DEG);      // ... and from here on the top of the screen gives the direction
@@ -33,6 +33,7 @@ const WALK_ON = 0.7, WALK_OFF = 0.4;      // m/s2 of shake: walking is well abov
 const COARSE = 100;                       // a fix worse than this many metres is not a position
 const FIX_AGE = 12;                       // s a fix stays "where I am"
 const ACC_MIN = 3, ACC_GUESS = 30;        // metres
+const ACC_WALK = 12, FIND_S = 20, ROUGH_S = 5;      // GPS that is wrong by more metres than this cannot tell how far I walk; s it is given to find itself; s it has to stay as bad as that (restGps)
 const WALK = 4;                           // m/s a player may be moving: how fast an old position loses its weight
 const ODD_SIGMA = 3, ODD_MAX = 2;         // a fix this far out is a glitch, unless the next ones agree with it
 const GPS_WAIT = 6000;                    // ms prep() waits for the answer to the location question ...
@@ -40,7 +41,7 @@ const GPS_SETTLE = 600;                   // ... and for an early refusal when t
 const CALM = 14, EAGER = 9;               // ease(): 1/s for a value at rest, plus 1/s per unit it is behind
 const CAM_RETRY = 3;                      // s between attempts to get a lost camera back
 const CAM_STUCK = 3.5;                    // s without a new picture (page in front) before the camera is opened again
-const SIZE_GAP = 8;                       // s between two changes of the camera's size or rate
+const SIZE_GAP = 8, CREW_GAP = 1;         // s between two changes of the camera's size or rate; when it is because friends came or nobody did
 const QUIET = 1.2, RELISTEN = 2, STAYED = 3;          // s without a motion reading before the listeners are put up again, and between two tries
 const FLICK_DROP = 26, FLICK_S = 0.14;    // the reload gesture: the view dips this many degrees within this long (far sharper than aiming) ...
 const STEP_UP = 0.8, STEP_DOWN = 0.4, STEP_CALM = 0.05;   // m/s2 a step swings up and then down at least; s of smoothing
@@ -237,7 +238,7 @@ export function createSensors(opts = {}) {
   const C = { video: null, stream: null, track: null, err: '', opening: null, openGen: -1, retryAt: 0, lag: LAG_GUESS, lagKnown: false, watch: 0,
     size: null, sizeAt: 0, light: 0, ev: 0, movedAt: 0, movedTo: -1, moved: false, range: null, fails: 0, had: false, frames: 0, lookAt: 0 };
   const lens = makeLens(); let eye = null, eyeA = new Float32Array(THUMB * THUMB), eyeB = new Float32Array(THUMB * THUMB), eyeHas = false;
-  const P = { watch: null, refused: false, track: null, fix: null, err: '', wait: [] };
+  const P = { watch: null, refused: false, track: null, fix: null, err: '', wait: [], since: 0, goodAt: 0, rest: false, last: null };
   let gaps = 0; const flick = makeFlick(), feet = makeSteps(), down = { x: 0, y: 0, z: 0 };
 
   /* ---------- motion: where the camera looks ---------- */
@@ -404,10 +405,12 @@ export function createSensors(opts = {}) {
   const chip = () => (S.ctx.R && S.ctx.R.chip) || 'mid';
   const caps = (track) => { try { return (track && track.getCapabilities && track.getCapabilities()) || {}; } catch (e) { return {}; } };
   const settings = (track) => { try { return (track && track.getSettings && track.getSettings()) || {}; } catch (e) { return {}; } };
+  /** Somebody may still come: a lobby is open, or the search for people was asked for. */
+  const expects = () => S.vision || S.ctx.G.role === 'host' || S.ctx.G.role === 'guest';
   /** The main camera on the back of the phone. The first question may hand out another one of its lenses: names and
    *  numbers are only known once the camera was allowed, so the right one is opened then, and remembered. */
   async function rearCamera(media) {
-    const size = C.size = cameraSize(chip(), Vision.calm, C.light, apple()), known = Store.get('cam', '');
+    C.alone = !company(S.ctx.G, expects()); const size = C.size = cameraSize(chip(), Vision.calm, C.light, apple(), C.alone), known = Store.get('cam', '');
     const want = { facingMode: { ideal: 'environment' }, width: { ideal: size.width }, height: { ideal: size.height }, frameRate: { ideal: size.fps } };
     const sup = media.getSupportedConstraints ? media.getSupportedConstraints() : {};
     if (sup.zoom && !apple() && navigator.maxTouchPoints > 0) want.zoom = true;                  // Chrome: may this page move the lens, in the same question
@@ -510,9 +513,11 @@ export function createSensors(opts = {}) {
   }
   /** A hot phone, a dim room or the dark (camera.js lightLevel): a smaller, slower or brighter camera picture. Rarely, never while scoped. */
   function stepSize(now) {
-    if (!camLive() || !C.size || now - C.sizeAt < SIZE_GAP || lens.busy || lens.on > 1 || (S.ctx.R && S.ctx.R.camZoom > 1)) return;
+    const G = S.ctx.G, who = crew(G, expects()), turn = who === (C.alone ? 'friends' : 'alone') && (C.alone || G.phase !== 'play');      // slower only before a match (the picture may stumble for a moment then), quicker as soon as a friend comes in
+    if (!camLive() || !C.size || now - C.sizeAt < (turn ? CREW_GAP : SIZE_GAP) || lens.busy || lens.on > 1 || (S.ctx.R && S.ctx.R.camZoom > 1)) return;
     const t = Vision.light(); if (t >= 0) C.light = lightLevel(C.light, t, C.ev);
-    const n = cameraSize(chip(), Vision.calm, C.light, apple()), ev = evFor(C.light, caps(C.track).exposureCompensation);
+    if (turn) C.alone = !C.alone;
+    const n = cameraSize(chip(), Vision.calm, C.light, apple(), C.alone), ev = evFor(C.light, caps(C.track).exposureCompensation);
     const other = n.width !== C.size.width || n.fps !== C.size.fps, lit = Math.abs(ev - C.ev) > 0.01;
     if (!other && !lit) return;
     C.sizeAt = now;
@@ -574,7 +579,7 @@ export function createSensors(opts = {}) {
     if (a > COARSE) P.err = ERR.gpsCoarse(Math.round(a));              // a neighbourhood is not a position
     else {
       P.track = trackFix(P.track, c.latitude, c.longitude, acc, t); P.err = '';
-      if (P.track.at === t) P.fix = { lat: P.track.lat, lon: P.track.lon, acc, t };
+      if (P.track.at === t) { P.fix = { lat: P.track.lat, lon: P.track.lon, acc, t }; P.last = null; }
     }
     wake(P.wait);
   }
@@ -589,7 +594,16 @@ export function createSensors(opts = {}) {
     if (P.watch != null) { try { navigator.geolocation.clearWatch(P.watch); } catch (e) { /* already gone */ } }
     P.watch = null;
   }
-  function stopGps() { unwatch(); P.track = null; P.fix = null; P.err = ''; wake(P.wait); }
+  function stopGps() { unwatch(); P.track = null; P.fix = null; P.err = ''; P.rest = false; P.last = null; wake(P.wait); }
+  /** In a match I host with nobody but bots GPS serves one thing: how far I walk among them. Where it is too rough for that it only pushes me about (and them, as I see it), so it rests:
+   *  I stand still, as in solo practice. It is back the moment a friend comes in, and at the end of the match, for the next one is laid out by it. Hold The Zone needs it always.
+   *  Where I was last (`last`, rougher now, for I may have walked) stays known until the first new fix: a next match that starts before that one still gets its origin. */
+  function restGps(now) {
+    const G = S.ctx.G, mine = S.gps && G.phase === 'play' && G.role === 'host' && !(G.set && G.set.mode === 'zone') && crew(G, true) === 'alone';
+    if (!mine || (P.fix && P.fix.acc <= ACC_WALK && now - P.fix.t <= FIX_AGE)) P.goodAt = now;
+    if (P.rest) { if (!mine) { P.rest = false; if (S.gps) startGps(); } return; }
+    if (mine && P.watch != null && now - P.since > FIND_S && now - P.goodAt > ROUGH_S) { const f = P.fix; stopGps(); P.rest = true; P.last = f && { lat: f.lat, lon: f.lon, acc: f.acc + ACC_GUESS }; }
+  }
   /** True when the phone will not ask about location (allowed before). Otherwise the answer to its question ends the wait. */
   async function locationGranted() {
     try {
@@ -604,7 +618,7 @@ export function createSensors(opts = {}) {
     if (!geo) { P.err = ERR.gpsNone; return; }
     if (!allowed('geolocation')) { P.err = ERR.viewer; return; }
     if (P.watch == null) {
-      P.refused = false; P.err = '';
+      P.refused = false; P.err = ''; P.since = clock();
       try {
         const id = geo.watchPosition(onFix, onFixError, { enableHighAccuracy: true, maximumAge: 1000, timeout: 15000 });
         if (P.refused) geo.clearWatch(id); else P.watch = id;
@@ -618,8 +632,7 @@ export function createSensors(opts = {}) {
   /** Tags by camera only exist between people: practice against drones never fetches the detector.
    *  It is fetched as soon as a lobby has the camera on, so it is ready when the match starts. */
   function wantVision() {
-    const role = S.ctx.G.role;
-    if (Vision.state === 'off' && camLive() && (S.vision || role === 'host' || role === 'guest')) Vision.start(C.video);
+    if (Vision.state === 'off' && camLive() && expects()) Vision.start(C.video);
   }
   /** Somebody I could tag is out there and a match is on. */
   function watching() {
@@ -656,7 +669,7 @@ export function createSensors(opts = {}) {
     p.heading = M.live && northKnown(now) ? M.yaw : null;
     p.moving = M.on && now - M.shakeAt < 1.5 ? M.moving : null;
     p.steps = M.on && now - M.shakeAt < 0.5 && M.steps;
-    p.fix = fix; p.acc = fix ? fix.acc : 999; p.anchor = !fix;
+    p.fix = fix; p.acc = fix ? fix.acc : 999; p.anchor = !fix; p.last = P.last;
     p.camera = cam; p.lag = cam ? C.lag : 0;
     p.lens = cam ? lens.on : 1;                                       // how much of the scope the lens does: the Engine scales the page by the rest
     if (cam && video && video.videoWidth > 0 && video.videoHeight > 0) {
@@ -708,7 +721,7 @@ export function createSensors(opts = {}) {
         if (ask.motion) await startMotion(answer, gen);
         if (ask.camera && gen === S.gen) await startCamera();
         if (ask.gps && gen === S.gen) await startGps();
-        if (gen === S.gen && camLive() && Vision.state === 'failed' && (S.vision || S.ctx.G.role === 'host' || S.ctx.G.role === 'guest')) Vision.start(C.video);   // another chance
+        if (gen === S.gen && camLive() && Vision.state === 'failed' && expects()) Vision.start(C.video);   // another chance
         if (gen === S.gen) wantVision();
       }
     } catch (e) { return report(ask, [ERR.failed]); }
@@ -740,10 +753,11 @@ export function createSensors(opts = {}) {
     publish(clock(), false);
   }
 
+  /** Once for every picture. now: its time. */
   function update(dt, now) {
     if (!S.ctx) return;
     const t = clock();
-    keepMotion(t); keepCamera(t); stepLens(t); stepSize(t);
+    keepMotion(t); keepCamera(t); stepLens(t); stepSize(t); restGps(t);
     stepPose(now);
     wantVision();
     const looking = watching();
@@ -761,8 +775,11 @@ export function createSensors(opts = {}) {
    *  browser does not tell (iPhones). On top of it: the frame until the glass, and half a camera picture that the last one is old by then. */
   function cameraDelay(s) { if (s >= 0 && !C.lagKnown) C.lag = clamp(s + FRAME * 2, LAG_MIN, LAG_MAX); return C.lag; }
 
+  /** The camera's picture: its size, and how many of them came so far (0 where the browser does not tell). */
+  const film = () => ({ w: (C.video && C.video.videoWidth) || 0, h: (C.video && C.video.videoHeight) || 0, n: C.frames });
+
   /** gaps: how often the motion sensors were away and came back: the phone may have been turned meanwhile, `turn` does not show it. */
-  return { init, support, prep, stop, update, poseAt, cameraDelay, get gaps() { return gaps; }, get opening() { return !!C.opening; }, vision: Vision };      // vision: for tests and diagnostics (slowMs, state, why)
+  return { init, support, prep, stop, update, poseAt, cameraDelay, film, get gaps() { return gaps; }, get opening() { return !!C.opening; }, vision: Vision };      // vision: for tests and diagnostics (slowMs, state, why)
 }
 
 export const Sensors = createSensors();

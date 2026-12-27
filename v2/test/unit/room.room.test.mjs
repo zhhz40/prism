@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRoom } from '../../src/room/room.js';
+import { turnOf, lay } from '../../src/render/cover.js';
 import { makeEyes } from '../../src/room/see.js';
 import { Memory } from '../../src/room/memory.js';
 import { WHY } from '../../src/room/route.js';
@@ -13,20 +14,20 @@ const HERE = [...ROOM, SOFA], EYE = 1.62, px = (l) => new Uint8Array(l.w * l.h *
 function phone(how = {}) {
   const on = {}, P = { t: 50, turn: 0, yaw: 0, pitch: -10, said: [], calls: [], stored: { ...(how.stored || {}) }, u: null, how, sets: [], cover: null };
   const D = P.D = { state: 'none', why: '', words: () => WHY[D.why] || WHY.slow, lag: 0,
-    can: async () => { P.cans = (P.cans || 0) + 1; return { route: how.route === undefined ? 'gpu' : how.route, why: how.route === '' ? 'old' : '' }; }, has: async () => how.have !== false, size: () => ({ wire: 22.4e6, disk: 25e6 }),
-    get: async (say) => { P.calls.push('get'); say({ part: 0.5, done: 11, total: 22 }); await null; if (how.net) return { ok: false, why: 'net' }; how.have = true; say({ part: 1, done: 22, total: 22 }); return { ok: true, why: '' }; }, halt() { P.calls.push('halt'); }, again() { P.calls.push('again'); how.start = undefined; if (D.state === 'off') { D.state = 'none'; D.why = ''; } }, warm: async () => { P.calls.push('warm'); return true; },
+    can: async () => { P.cans = (P.cans || 0) + 1; return { route: how.route === undefined ? 'gpu' : how.route, why: how.route === '' ? 'old' : '' }; }, has: async () => how.have !== false, size: () => ({ wire: 22.4e6, disk: 25e6 }), left: async () => (how.left === undefined ? 22.4e6 : how.left), get key() { return how.key || 'k1'; }, async tidy() { P.calls.push('tidy'); },
+    get: async (say) => { P.calls.push('get'); say({ part: 0.5, done: 11, total: 22 }); await null; if (how.net) return { ok: false, why: 'net' }; if (how.wrong) { how.wrong = false; how.route = 'cpu'; return { ok: false, why: 'wrong' }; } how.have = true; say({ part: 1, done: 22, total: 22 }); return { ok: true, why: '' }; }, halt() { P.calls.push('halt'); }, again() { P.calls.push('again'); how.start = undefined; if (D.state === 'off') { D.state = 'none'; D.why = ''; } }, warm: async () => { P.calls.push('warm'); return true; },
     async start(u) { P.calls.push('start'); P.u = u; D.state = 'start'; await null; if (how.start === false) { D.state = 'off'; D.why = 'slow'; u.onState('off', 'slow'); return false; } D.state = 'on'; u.onState('on', ''); return true; }, stop() { P.calls.push('stop'); if (D.state === 'on') D.state = 'rest'; }, update(t, s) { P.calls.n = (P.calls.n || 0) + 1; P.calm = s && s.calm; }, busy: false, rest(why) { P.calls.push('rest ' + why); D.state = 'off'; D.why = why; if (P.u) P.u.onState('off', why); }, settle() { P.calls.push('settle'); }, clear() { P.calls.push('clear'); },
     floor(v) { P.calls.push('floor ' + v); if (v) return D.state === 'on'; return Promise.resolve({ ok: how.floor !== false, sure: 0.8, why: how.floor === false ? 'turn' : '', looks: 6, tilt: { x: 0, z: 0 }, hfov: how.hfov || 0, lensSure: how.hfov ? 0.8 : 0 }); } };
   const G = P.G = { phase: 'home', world: 'ar', role: 'solo', now: P.t, test: false, players: new Map(), cfg: { cover: how.cover !== false, arFov: 66 }, self: { x: 0, z: 0, yaw: 0, pitch: -10, alive: true, kickYaw: 0 }, pose: { ok: true, camera: true, camAspect: 16 / 9, lens: 1, roll: 0, anchor: true, moving: false, steps: false, turn: 0, yaw: 0, pitch: -10 } };
-  const cover = P.cover = { log: [], sure: 0, now: null, look(a, t) { this.log.push('look'); this.a = a; }, memory(m) { this.log.push('memory'); this.m = m; }, blind() { this.log.push('blind'); this.a = null; }, frame(t, sure) { this.sure = sure; }, sweep() { this.log.push('sweep'); }, clear() { this.log.push('clear'); this.a = null; this.m = null; } };
+  const cover = P.cover = { log: [], sure: 0, now: null, look(a, t) { this.log.push('look'); this.a = a; const v = a.view, tx = Math.tan(v.hfov * DEG / 2); this.now = a.fit ? null : { cut: a.cut, w: a.w, h: a.h, tx, ty: tx / v.ratio, R: lay(turnOf(v.yaw, v.pitch, v.roll, new Float32Array(9)), new Float32Array(9)) }; }, memory(m) { this.log.push('memory'); this.m = m; }, blind() { this.log.push('blind'); this.a = this.now = null; }, frame(t, sure, ...a) { this.sure = sure; P.bare = a[4]; }, sweep() { this.log.push('sweep'); }, clear() { this.log.push('clear'); this.a = this.now = this.m = null; } };
   const ctx = { G, bus: { on: (k, f) => { (on[k] = on[k] || []).push(f); }, emit: (k, e) => { if (k === 'toast') P.said.push(e.text); for (const f of on[k] || []) f(e); } }, View: { w: 844, h: 475, rot: 0 }, dom: { cam: {} }, R: { isAR: true, camera: null }, Store: { get: (k, d) => (k in P.stored ? P.stored[k] : d), set: (k, v) => { P.stored[k] = JSON.parse(JSON.stringify(v)); } },
     mods: { Depth: D, Sensors: { gaps: 0, poseAt: (t, out) => { out.yaw = P.yaw; out.turn = P.turn; out.pitch = P.pitch; out.roll = 0; return true; }, cameraDelay() {} }, Vision: { calm: 0, cutAt: 0 } } };
   P.R = createRoom({ now: () => P.t, cover: () => cover, setCfg: (g, k, v) => { P.sets.push([k, v]); g.cfg[k] = v; } }); P.R.init(ctx); P.ctx = ctx; P.bus = ctx.bus;
   P.phase = (to) => { const from = G.phase; G.phase = to; ctx.bus.emit('phase', { from, to }); };
   P.run = async (secs, f) => { const end = P.t + secs; while (P.t < end - 1e-9) { P.t += 1 / 30; G.now = P.t; if (f) f(P.t); G.pose.turn = ((P.turn % 360) + 360) % 360; G.pose.yaw = ((P.yaw % 360) + 360) % 360; G.pose.pitch = P.pitch; G.self.yaw = G.pose.yaw; P.R.update(1 / 30, P.t); await null; await null; await null; await null; } };
   /** What the worker would say: it did the floor look, and then saw what is ahead. */
-  const E = makeEyes(); let t = 48; if (!how.fresh) { E.floor(true, t); for (const l of sweep(how.boxes || HERE, { w: 160, h: 90 })) E.look(l.d, px(l), l.w, l.h, l.view, t += 0.35, null); E.floor(false, t); } P.forgets = () => E.clear();
-  P.see = (o = {}) => { const l = look(o.boxes || how.boxes || HERE, { ...VIEW, yaw: P.turn, pitch: P.pitch }, { w: 160, h: 90 }), a = E.look(l.d, px(l), l.w, l.h, l.view, t = P.t - 0.2, null); P.u.onAnswer({ ...a, light: o.light === undefined ? 110 : o.light, view: { ...l.view }, at: P.t - 0.2, ms: 90, all: 100, ...(o.bad ? { d: null, cut: null, against: !!o.against } : null) }); if (a.d && !o.bad) P.u.onMemory(E.memory(null)); };
+  const E = makeEyes(); let t = 48; if (!how.fresh) { E.floor(true, t); for (const l of sweep(how.boxes || HERE, { w: 160, h: 90, b: how.b })) E.look(l.d, px(l), l.w, l.h, l.view, t += 0.35, null); E.floor(false, t); } P.forgets = () => E.clear();
+  P.see = (o = {}) => { const l = look(o.boxes || how.boxes || HERE, { ...VIEW, yaw: P.turn, pitch: P.pitch }, { w: 160, h: 90, b: how.b }), a = E.look(l.d, px(l), l.w, l.h, l.view, t = P.t - 0.2, null); P.u.onAnswer({ ...a, light: o.light === undefined ? 110 : o.light, view: { ...l.view }, at: P.t - 0.2, ms: 90, all: 100, ...(o.bad ? { d: null, cut: null, fit: null, against: !!o.against } : null) }); if (a.d && !o.bad) P.u.onMemory(E.memory(null)); };
   P.floorLook = (at) => { P.pitch = -30; P.turn = P.yaw = 40 * Math.sin((at - 50) * 1.2); if (Math.floor(at * 4) !== P.k) { P.k = Math.floor(at * 4); if (D.state === 'on') P.see(); } };
   P.start = async () => { await P.run(0.2); P.phase('countdown'); await P.run(3.4, P.floorLook); P.pitch = -10; P.turn = P.yaw = 0; P.phase('play'); await P.run(0.6); P.see(); await P.run(0.6); };
   return P;
@@ -66,6 +67,46 @@ test('lost: too dark, looks that contradict it, sensors that slept: it fades to 
   p.see({ bad: true, against: true }); await p.run(0.4, watch); assert.ok(p.R.sure > 0.99, 'one says nothing'); p.see({ bad: true, against: true }); await p.run(1, watch); assert.equal(p.R.sure, 0); p.see(); await p.run(1, watch); assert.ok(p.R.sure > 0.99);
   p.ctx.mods.Sensors.gaps = 1; await p.run(1, watch); assert.ok(p.calls.includes('clear')); assert.equal(p.R.sure, 0); assert.ok(jump < 0.15, 'steps of ' + jump);
 });
+const NEARBY = [[-4, 4, 0, 2.6, -1.9, -1.5]];
+test('he turns to a wall close by and the looks contradict all that is known: the wall goes on hiding who is far behind it, but nothing is said about places any more until a good look', async () => {
+  const p = phone(); await p.start(); assert.equal(p.R.mapped, true); p.pitch = -4; let least = 1; const watch = () => { least = Math.min(least, p.R.sure); }; for (let i = 0; i < 4; i++) { p.see({ boxes: NEARBY }); await p.run(0.4, watch); }
+  assert.ok(least > 0.99, 'it never goes off: ' + least); assert.equal(p.R.why, ''); assert.equal(p.R.ready, true); assert.equal(p.R.mapped, false); assert.equal(p.bare, true, 'the chip leaves the memory out too');
+  assert.ok(p.R.share({ x: 0.3, z: -13 }) < 0.1, 'far behind the wall'); assert.equal(p.R.share({ x: 0.3, z: -1.2 }), 1, 'before it'); assert.equal(p.R.meets(0.3, -13), false, 'so he does not shoot either'); assert.equal(p.R.hides(5, 1, 0.5), false, 'the memory is asked nothing');
+  assert.equal(p.R.ray([0, 1, 0], [0, 0, -1]), null); assert.equal(p.R.stand(0.3, -13, [0, 0]), false); assert.equal(p.R.between(0, 1, 0, 0.3, 1, -13), true, 'nor does a blast there reach him'); const out = { t: 0, n: [0, 0, 0] }, t = p.R.wall([0, 0, -1], 60, out); assert.ok(t > 1.5 && t < 13, 't ' + t); assert.ok(out.n[2] > 0.99, 'it looks back at him'); assert.equal(out.flat, false);
+  p.forgets(); p.how.boxes = HERE; p.pitch = -30; p.see(); await p.run(0.3); assert.equal(p.R.mapped, true); assert.equal(p.bare, false); assert.equal(p.R.ready, true);
+});
+test('he turns round fast to a wall that fills the picture: the first look at it already hides who is behind it, the look at the yard before does not hold it up', async () => {
+  const WALL = [[-6, 6, 0, 2.7, 1.6, 1.9]], p = phone(), R = p.R; await p.start(); p.see(); await p.run(0.3); assert.ok(p.cover.a.fit, 'a look with metres'); p.turn = p.yaw = 180; p.pitch = -2; await p.run(0.4); p.see({ boxes: WALL }); await p.run(0.05);
+  assert.ok(p.cover.now && p.cover.now.cut, 'it is taken at once'); assert.ok(R.hides(0.3, 1.2, 8), 'eight metres off, behind the wall'); assert.equal(R.hides(0.2, 1.2, 1.1), false, 'before it');
+});
+test('no metres, and he turns away from the wall that hid somebody: he is still behind it, so he counts as unseen and does not shoot; whoever was seen to stand free, or where nobody looked, does', async () => {
+  const YARD = [[-6, 6, 0, 2.7, -1.9, -1.6], [-6, 6, 0, 2.7, 1.6, 1.9]], p = phone({ fresh: true, boxes: YARD }), R = p.R; p.pitch = 0; await p.run(0.2); p.phase('countdown'); await p.run(3.4); p.phase('play'); await p.run(0.6);
+  for (let i = 0; i < 3; i++) { p.see(); await p.run(0.35); } assert.equal(R.mapped, false, 'no metres'); assert.ok(R.share({ x: 0.3, z: -8 }) < 0.1, 'behind it, he looks at it');
+  p.turn = p.yaw = 180; for (let i = 0; i < 3; i++) { p.see(); await p.run(0.35); } assert.equal(R.mapped, false); assert.ok(R.share({ x: 0.3, z: -8 }) < 0.1, 'he has turned round'); assert.equal(R.meets(0.3, -8), false); assert.equal(R.meets(0.3, -1.2), true, 'before that wall'); assert.equal(R.share({ x: 8, z: 0 }), 1, 'to the side he has not looked');
+  p.G.pose.steps = true; await p.run(2); p.G.pose.steps = false; assert.equal(R.share({ x: 0.3, z: -8 }), 1, 'and when he has walked nobody knows');
+});
+test('the same with metres on the other side: the wall at his back was only ever seen without any, and who is behind it stays unseen when he looks at the yard again', async () => {
+  const BACK = [[-6, 6, 0, 2.7, 1.6, 1.9], [-3, 3, 0, 2.6, -7.3, -7]], p = phone({ fresh: true, boxes: BACK }), R = p.R; p.pitch = 0; await p.run(0.2); p.phase('countdown'); await p.run(1); p.pitch = -30; for (let i = 0; i < 14; i++) { p.turn = p.yaw = (i % 7) * 10 - 30; p.see(); await p.run(0.25); }
+  p.phase('play'); p.pitch = 0; p.turn = p.yaw = 0; await p.run(0.6); assert.equal(R.mapped, true, 'the yard has metres');
+  p.turn = p.yaw = 180; await p.run(1.2); for (let i = 0; i < 4; i++) { p.see(); await p.run(0.35); } assert.equal(R.mapped, true); assert.ok(R.share({ x: 0.3, z: 8 }) < 0.1, 'behind it, he looks at it');
+  p.turn = p.yaw = 0; await p.run(0.3); p.see(); await p.run(0.4); assert.ok(R.share({ x: 0.3, z: 8 }) < 0.1, 'he looks at the yard again'); assert.equal(R.share({ x: 0.3, z: -4 }), 1, 'in the yard'); assert.equal(R.share({ x: 0.3, z: 1.2 }), 1, 'before that wall');
+});
+test('a hand before the camera is no wall: where the memory has metres it decides, as soon as a look has some again', async () => {
+  const p = phone(), R = p.R, him = { x: 1.6, z: -4.2 }; await p.start(); p.pitch = -20; for (const y of [0, 30, 0]) { p.turn = p.yaw = y; await p.run(0.4); p.see(); await p.run(0.2); } assert.equal(R.share(him), 1, 'he stands in the open'); assert.equal(R.mapped, true);
+  p.pitch = -14; for (let i = 0; i < 4; i++) { p.see({ boxes: [[-3, 3, -3, 6, -0.45, -0.4]] }); await p.run(0.3); } assert.ok(R.share(him) < 0.1, 'the hand fills the picture');
+  p.turn = p.yaw = 80; p.pitch = -20; await p.run(0.3); p.see(); await p.run(0.3); assert.equal(R.mapped, true, 'the hand is gone'); assert.equal(R.share(him), 1, 'and he stands in the open as before');
+});
+test('where bots go: a wall whose metres nobody has is no place for one, nor is what lies just beside the picture; the other side is; a minute later nobody knows any more', async () => {
+  const WALL = [[-6, 6, 0, 2.7, -1.9, -1.6]], p = phone({ fresh: true, boxes: WALL }), R = p.R; p.pitch = 0; await p.run(0.2); p.phase('countdown'); await p.run(3.4); p.phase('play'); await p.run(0.6); assert.equal(R.aside(0, -8), 0, 'nothing seen yet'); for (let i = 0; i < 4; i++) { p.see(); await p.run(0.35); }
+  const at = (deg, m) => R.aside(Math.sin(deg * DEG) * m, -Math.cos(deg * DEG) * m); assert.equal(R.mapped, false, 'no metres'); assert.notEqual(at(0, 9), 0); assert.ok(at(20, 9) > 0, 'to the right is the shorter way out'); assert.ok(at(-20, 9) < 0, 'and here to the left'); assert.notEqual(at(55, 9), 0, 'the wall goes on beside the picture');
+  assert.equal(at(180, 9), 0); assert.equal(at(120, 9), 0); assert.equal(at(0, 1.2), 0, 'one step before him'); assert.equal(R.hides(0, 1, -2.6), false, 'the picture itself goes on showing whom it is not sure of'); await p.run(62); assert.equal(at(0, 9), 0, 'a minute later nobody knows');
+});
+test('nobody has shown the phone the floor yet and a wall fills the picture: who is far behind it is hidden all the same, and the floor is still asked for', async () => {
+  const p = phone({ fresh: true, floor: false, boxes: NEARBY }); await p.run(0.2); p.pitch = -4; p.phase('countdown'); await p.run(3.4); p.phase('play'); for (let i = 0; i < 4; i++) { p.see(); await p.run(0.4); }
+  assert.equal(p.R.ready, true); assert.equal(p.R.mapped, false); assert.ok(p.R.share({ x: 0.3, z: -13 }) < 0.1); assert.equal(p.R.share({ x: 0.3, z: -1.2 }), 1); assert.ok(p.R.debug().floor.need > 0, 'a look down is still needed');
+  p.pitch = 40; for (let i = 0; i < 6; i++) { p.see(); await p.run(0.5); } assert.equal(p.R.ready, false, 'at the sky nothing says anything'); assert.equal(p.R.why, 'blind');
+  p.pitch = -4; p.see(); await p.run(0.4); assert.equal(p.R.ready, true); p.ctx.mods.Sensors.gaps = 1; await p.run(0.4); assert.equal(p.R.ready, false, 'the sensors slept: that wall is no more either'); p.see(); await p.run(0.4); assert.equal(p.R.ready, true, 'until the next look');
+});
 test('the sensors slept in the middle of the floor look: it begins again at once, because what was seen before is gone', async () => {
   const p = phone(); await p.run(0.2); p.phase('countdown'); await p.run(1, p.floorLook); assert.ok(p.R.ask && p.R.ask.part > 0.2); p.ctx.mods.Sensors.gaps = 1; await p.run(0.1, p.floorLook);
   const c = p.calls.filter((x) => /clear|floor/.test(x)); assert.deepEqual(c, ['floor true', 'clear', 'floor true']); assert.ok(p.R.ask.part < 0.2); await p.run(3.4, p.floorLook); p.phase('play'); await p.run(0.6); assert.ok(p.R.ready);
@@ -92,7 +133,7 @@ test('a person or a pillar in the room: a bot may stand behind it, where nobody 
   R.stand(0, -2.5, o); const d = -o[1]; assert.ok(d < 2.0 || d > 3.2, 'not in it: ' + o); R.stand(0, -7, o); assert.ok(-o[1] < 4.4 && -o[1] > 3.8, 'before the wall behind it: ' + o);
 });
 test('a bot does not stand in a wall or in the sofa: the spot moves in front of it or behind it, and unknown directions stay as they are', async () => {
-  const p = phone(); await p.start(); const R = p.R, o = [0, 0], far = R.stand(0.9, -9, o); assert.ok(far); assert.ok(Math.hypot(...o) < 5 / Math.cos(0.1) * 0.86, 'before the wall: ' + o); assert.ok(Math.hypot(...o) > 3.5);
+  const p = phone(); await p.start(); const R = p.R, o = [0, 0], far = R.stand(0.9, -9, o); assert.ok(far); assert.ok(Math.hypot(...o) < 5 / Math.cos(0.1) * 0.88, 'before the wall: ' + o); assert.ok(Math.hypot(...o) > 3.5);
   R.stand(-0.4, -3.1, o); const d = Math.hypot(...o); assert.ok(d < 2.45 || d > 3.6, 'not in the sofa: ' + o); assert.equal(R.free(-0.4, -3.1), false); assert.equal(R.free(-0.4, -1.6), true); assert.equal(R.free(-0.3, -4.1), true, 'behind the sofa is a fine place');
   R.stand(0, 9, o); assert.deepEqual([...o], [0, 9], 'nobody looked there'); assert.equal(R.way(-1, -1.5, 0.6, -1.5), true); assert.equal(R.way(-0.4, -1.5, -0.4, -4.3), false, 'through the sofa');
 });
@@ -112,8 +153,8 @@ test('behind the sofa is behind its back edge, not in its back: whoever stands t
   }
   const q = phone({ boxes: [[-3, 3, 0, 2.6, -4.1, 3], [-1.6, 0.6, 0, 0.85, -3.4, -2.4]] }), o = [0, 0]; await q.start(); q.R.stand(-0.4, -3.6, o); assert.ok(-o[1] < 2.1, 'no room behind it: ' + o);
 });
-test('the phone is held up all through the 3-2-1: everybody is shown, however long; the floor is asked for again in the match, and one look down brings the cover', async () => {
-  const p = phone({ floor: false, fresh: true }); await p.run(0.2); p.pitch = 2; p.phase('countdown'); await p.run(5.5); p.phase('play'); let asked = 0, seen = 0; const level = (t) => { if (p.R.ask) asked++; if (p.R.sure > 0) seen++; if (Math.floor(t * 3) !== p.k) { p.k = Math.floor(t * 3); p.see(); } };
+test('the phone is held up all through the 3-2-1: nothing has metres, so whoever is near is shown, however long; the floor is asked for again in the match, and one look down brings the cover', async () => {
+  const p = phone({ floor: false, fresh: true }); await p.run(0.2); p.pitch = 2; p.phase('countdown'); await p.run(5.5); p.phase('play'); let asked = 0, seen = 0; const level = (t) => { if (p.R.ask) asked++; if (p.R.mapped || p.R.share({ x: -0.4, z: -4.4 }) < 1) seen++; if (Math.floor(t * 3) !== p.k) { p.k = Math.floor(t * 3); p.see(); } };
   await p.run(2, level); assert.equal(asked, 0, 'not over the first words of the match'); await p.run(10, level); assert.ok(asked > 60, 'asked for ' + asked / 30 + ' s'); assert.ok(asked < 30 * 9, 'and not for ever'); assert.equal(seen, 0); assert.equal(p.R.share({ x: -0.4, z: -4.4 }), 1); assert.equal(p.R.ask, null);
   await p.run(110, level); assert.ok(asked > 30 * 14 && asked < 30 * 28, 'three times at most: ' + asked / 30 + ' s'); assert.equal(seen, 0);
   p.pitch = -30; await p.run(1, level); p.pitch = -10; await p.run(1.2, level); assert.equal(p.R.ready, true); assert.ok(p.R.share({ x: -0.4, z: -4.4 }) < 0.75);
@@ -122,8 +163,13 @@ test('asked in the match, he looks down: the ring fills with what the camera lea
   const p = phone({ floor: false, fresh: true }); await p.run(0.2); p.pitch = 2; p.phase('countdown'); await p.run(5.5); p.phase('play'); const go = (t) => { if (Math.floor(t * 4) !== p.k) { p.k = Math.floor(t * 4); p.see(); } }; let n = 0; while (!p.R.ask && n++ < 40) await p.run(0.25, go); assert.ok(p.R.ask); assert.equal(p.R.ask.part, 0); assert.equal(p.R.hold, false);
   p.pitch = -32; const parts = []; for (let i = 0; i < 30 && p.R.ask; i++) { await p.run(0.1, (t) => { p.turn = p.yaw = (t % 10) * 8; go(t); }); if (p.R.ask) parts.push(p.R.ask.part); } assert.equal(p.R.ask, null); assert.ok(parts.length >= 4 && parts.length < 28, parts.join(' ')); for (let i = 1; i < parts.length; i++) assert.ok(parts[i] >= parts[i - 1]); assert.ok(Math.max(...parts) > 0.5); p.pitch = -10; await p.run(0.6, go); assert.ok(p.R.ready);
 });
-test('walked without GPS: what was seen is gone, and the floor is asked for when a level look cannot say how far things are', async () => {
-  const p = phone(); await p.start(); assert.ok(p.R.ready); p.G.pose.steps = true; await p.run(1.4); p.G.pose.steps = false; assert.ok(p.calls.includes('clear')); p.forgets(); p.pitch = 2; let asked = false; await p.run(12, (t) => { asked = asked || !!p.R.ask; if (Math.floor(t * 3) !== p.k) { p.k = Math.floor(t * 3); p.see(); } }); assert.equal(p.R.ready, false); assert.ok(asked);
+test('walked without GPS: what was seen hides nobody any more, bots still go by it, and the floor is asked for when a level look cannot say how far things are', async () => {
+  const p = phone(); await p.start(); assert.ok(p.R.ready); p.G.pose.steps = true; await p.run(1.4); p.G.pose.steps = false; assert.ok(p.calls.includes('clear')); assert.equal(p.R.why, 'moved'); await p.run(0.6); assert.equal(p.R.ready, false, 'the picture does without it'); p.forgets(); p.pitch = 2; let asked = false; await p.run(12, (t) => { asked = asked || !!p.R.ask; if (Math.floor(t * 3) !== p.k) { p.k = Math.floor(t * 3); p.see(); } }); assert.equal(p.R.mapped, true); assert.ok(asked); assert.equal(p.R.debug().stale, true);
+  p.pitch = -30; await p.run(2, (t) => { if (Math.floor(t * 4) !== p.k) { p.k = Math.floor(t * 4); p.see(); } }); assert.equal(p.R.debug().stale, false, 'one good look at the floor: it is known anew'); assert.equal(p.R.mapped, true); assert.equal(p.R.ready, true);
+});
+test('walked with a rough GPS, as in a yard between houses: it cannot say how far, so what was seen hides nobody any more, as without GPS; a good one takes it along; rough and standing still changes nothing', async () => {
+  const go = async (acc, steps) => { const p = phone(); await p.start(); Object.assign(p.G.pose, { anchor: false, acc, steps, moving: steps }); let x = 0; await p.run(4, () => { if (steps) p.G.self.x = x += 0.03; }); assert.equal(p.R.mapped, true); return !p.R.debug().stale; };
+  assert.equal(await go(25, true), false, 'rough, walking'); assert.equal(await go(25, false), true, 'rough, standing'); assert.equal(await go(4, true), true, 'good, walking');
 });
 test('what a phone cannot do is said when the 3-2-1 and its banner are over, once', async () => {
   const p = phone({ start: false }); await p.run(0.2); p.phase('countdown'); await p.run(3); assert.equal(p.said.length, 0, 'not over the banner'); p.phase('play'); await p.run(0.5); assert.equal(p.said.length, 0); await p.run(2); assert.equal(p.said.length, 1); assert.match(p.said[0], /slow/);
@@ -135,12 +181,37 @@ test('what the phone can do is found out when somebody needs to know it, and no 
   assert.equal(await count({ go: match }), 1, 'a new player in the real world'); assert.equal(await count({ go: match, world: 'sim' }), 0, 'the training yard'); assert.equal(await count({ go: card, asked: true }), 0, 'he said no, or the phone cannot'); assert.equal(await count({ go: card }), 1);
   assert.equal(await count({ go: card, asked: true, cover: true }), 1, 'switched on'); assert.equal(await count({ go: (p) => p.R.learn(), asked: true }), 1, 'Settings ask always'); assert.equal(await count({ go: (p) => p.R.turnOn(), asked: true }), 1);
 });
+const YES = { cover: { asked: 1, files: 'k1' } };      // he said yes to these very files
 test('the page went away in the middle of the download: the next match in the real world quietly goes on with it', async () => {
-  const p = phone({ have: false }); await p.R.learn(); await p.run(0.3); assert.equal(p.calls.includes('get'), false, 'not at the start of the page'); p.phase('countdown'); await p.run(0.5); assert.equal(p.calls.filter((x) => x === 'get').length, 1); assert.equal(p.G.cfg.cover, true); assert.equal(p.said.length, 0); await p.run(0.5); assert.ok(p.calls.includes('start'), 'and the match has cover from then on');
-  const q = phone({ have: false }); q.G.set = { world: 'ar' }; q.phase('lobby'); await q.run(0.5); assert.equal(q.calls.filter((x) => x === 'get').length, 1, 'in a lobby too'); const no = phone({ have: false }); no.G.cfg.cover = false; no.phase('countdown'); await no.run(0.5); assert.equal(no.calls.includes('get'), false, 'never without his yes'); const yard = phone({ have: false }); yard.G.world = 'sim'; yard.phase('countdown'); await yard.run(0.5); assert.equal(yard.calls.includes('get'), false);
+  const p = phone({ have: false, stored: YES }); await p.R.learn(); await p.run(0.3); assert.equal(p.calls.includes('get'), false, 'not at the start of the page'); p.phase('countdown'); await p.run(0.5); assert.equal(p.calls.filter((x) => x === 'get').length, 1); assert.equal(p.G.cfg.cover, true); assert.equal(p.said.length, 0); await p.run(0.5); assert.ok(p.calls.includes('start'), 'and the match has cover from then on');
+  const q = phone({ have: false, stored: YES }); q.G.set = { world: 'ar' }; q.phase('lobby'); await q.run(0.5); assert.equal(q.calls.filter((x) => x === 'get').length, 1, 'in a lobby too'); assert.equal(q.R.offer(), null, 'no question: he has answered it'); const no = phone({ have: false }); no.G.cfg.cover = false; no.phase('countdown'); await no.run(0.5); assert.equal(no.calls.includes('get'), false, 'never without his yes'); const yard = phone({ have: false, stored: YES }); yard.G.world = 'sim'; yard.phase('countdown'); await yard.run(0.5); assert.equal(yard.calls.includes('get'), false);
+});
+test('the game has a better network and he has the old one: nothing is loaded before he said yes to it, he is asked once with what is missing, and "not now" is an answer', async () => {
+  for (const stored of [{ cover: { asked: 1 } }, { cover: { asked: 1, files: 'k0' } }]) {
+    const p = phone({ have: false, stored, left: 21.6e6 }), R = p.R; await p.run(0.2); await R.learn(); assert.deepEqual(R.offer(), { size: '22 MB', again: true }); p.G.set = { world: 'ar' }; p.phase('lobby'); await p.run(0.5); assert.equal(p.calls.includes('get'), false, 'not in the lobby'); p.phase('countdown'); await p.run(3); p.phase('play'); await p.run(1); assert.equal(p.calls.includes('get'), false, 'nor in a match that began without the question'); assert.equal(R.load, null);
+    p.phase('home'); await p.run(0.3); assert.ok(R.offer(), 'before the next one'); R.answered(true); R.answered(); await R.turnOn(); assert.equal(p.calls.includes('tidy'), false); assert.equal(p.calls.filter((x) => x === 'get').length, 1); assert.equal(p.G.cfg.cover, true); assert.equal(R.offer(), null); assert.equal(p.stored.cover.files, 'k1');
+    const no = phone({ have: false, stored }); await no.R.learn(); no.R.answered(); no.R.answered(); assert.equal(no.calls.filter((x) => x === 'tidy').length, 1, 'the old files are of no use any more'); assert.equal(no.R.offer(), null); assert.equal(no.G.cfg.cover, false, 'the switch in Settings tells the truth'); no.phase('countdown'); await no.run(1); assert.equal(no.calls.includes('get'), false); assert.match(no.R.about().hint, /22 MB/);
+  }
+  const all = phone({ stored: { cover: { asked: 1 } } }); await all.R.learn(); assert.equal(all.R.offer(), null, 'whoever has the files is asked nothing');
+});
+test('the question never comes while a match runs: not over the 3-2-1 and not over the fight', async () => {
+  const p = phone({ have: false, cover: false }), R = p.R; await R.learn(); assert.ok(R.offer()); p.phase('countdown'); assert.equal(R.offer(), null); p.phase('play'); await p.run(0.5); assert.equal(R.offer(), null); p.phase('end'); assert.ok(R.offer()); p.phase('lobby'); assert.ok(R.offer());
 });
 test('a download that broke is offered once more, with words that say where', async () => {
   const p = phone({ have: false, net: true }); p.G.cfg.cover = false; await p.R.learn(); p.R.answered(); await p.R.turnOn(); assert.equal(p.G.cfg.cover, false); assert.match(p.said[0], /download stopped/i); assert.match(p.said[0], /Settings/); assert.ok(p.R.offer(), 'the question comes again'); p.R.answered(); assert.equal(p.R.offer(), null);
+});
+test('the graphics chip gets the known picture wrong: the processor may do it, so the question comes once more, with its own size', async () => {
+  const p = phone({ have: false, wrong: true, cover: false }); await p.R.learn(); assert.ok(p.R.offer()); await p.R.turnOn(); await p.run(0.2); assert.equal(p.G.cfg.cover, false); assert.equal(p.said.length, 1); assert.match(p.said[0], /Another way/); assert.equal(p.R.about().can, true); assert.ok(p.R.offer(), 'asked again: it is another download'); assert.equal(await p.R.turnOn(), true); assert.equal(p.G.cfg.cover, true); assert.equal(p.R.offer(), null);
+  const q = phone({ have: false, wrong: true, cover: false }); await q.R.learn(); const can = q.D.can; q.D.can = async () => ({ ...(await can()), route: '', why: 'wrong' }); await q.R.turnOn(); await q.run(0.2); assert.equal(q.R.offer(), null, 'no other way: left in peace'); assert.match(q.said[0], /distances wrong/);
+});
+test('a friend who joins a match that runs has no lobby and no 3-2-1: what his phone can do is found out all the same', async () => {
+  const p = phone({ have: false, cover: false }); p.G.role = 'guest'; assert.equal(p.R.offer(), null); p.phase('play'); await p.run(0.3); assert.equal(p.cans, 1); assert.equal(p.R.offer(), null, 'not over the fight'); p.phase('lobby'); assert.ok(p.R.offer(), 'he is asked before the next one');
+});
+test('a blast while nobody knows a metre: what the picture says stands before one end and not before the other keeps it off; two behind the same wall, or nothing in the way, and it goes as ever', async () => {
+  const WALL = [[-6, 6, 0, 2.7, -1.9, -1.6]]; for (const boxes of [WALL, []]) {
+    const p = phone({ fresh: true, boxes }), R = p.R, wall = boxes === WALL; p.pitch = 0; await p.run(0.2); p.phase('countdown'); await p.run(3.4); p.phase('play'); await p.run(0.6); for (let i = 0; i < 4; i++) { p.see(); await p.run(0.35); } if (wall) assert.equal(R.mapped, false, 'no metres');
+    assert.equal(R.between(0.5, 0.9, -6, 0, 1.2, 0), wall, 'the player himself, six metres from it'); assert.equal(R.between(0, 1.2, -1.2, 0.5, 1.2, -7), wall, 'thrown before the wall, a bot behind it'); assert.equal(R.between(0.5, 0.9, -7, 1.5, 1.2, -9), false, 'both behind it'); assert.equal(R.between(0, 1, 6, 0, 1.2, 0), false, 'behind his back, where nobody has looked');
+  }
 });
 test('friends: the floor look is asked for in the lobby, and the network rests until the player turns', async () => {
   const p = phone(); p.G.set = { world: 'ar' }; p.G.role = 'host'; await p.run(0.2); p.phase('lobby'); p.pitch = -40; await p.run(3); assert.ok(p.R.ask, 'the line is there'); assert.equal(p.R.ask.part, 0); assert.equal(p.calls.n || 0, 0, 'no look'); assert.equal(p.R.hold, false);
@@ -261,7 +332,7 @@ test('where one can stand is found out once and kept until the camera looks ther
 });
 test('what lies still behind the sofa costs next to nothing: what stops it there is found out once', async () => {
   const p = phone({ boxes: HOME }); await p.start(); await roundLook(p, [[-28, -12], [0, -14], [28, -12], [0, -4], [40, -6], [0, -10]]); const n = new Float64Array(5), hit = (x, y, z) => { n.fill(0); n[4] = 0.048; p.R.touch([x, y, z], 0, n); return [...n]; };
-  const at = [-0.6, 0.2, -6.18], was = hit(...at); assert.ok(was[3] > 0 && was[2] > 0.9, 'the wall behind the sofa: ' + was); const c = counted('trust', () => { for (let i = 0; i < 100; i++) assert.deepEqual(hit(...at), was); }); assert.ok(c <= 300, c + ' cells asked for a hundred times the same');
+  let z = -5.9; while (z > -6.7 && !hit(-0.6, 0.2, z)[3]) z -= 0.02; const at = [-0.6, 0.2, z - 0.03], was = hit(...at); assert.ok(was[3] > 0 && was[2] > 0.9, 'the wall behind the sofa: ' + was); const c = counted('trust', () => { for (let i = 0; i < 100; i++) assert.deepEqual(hit(...at), was); }); assert.ok(c <= 300, c + ' cells asked for a hundred times the same');
 });
 test('under a table one sees the floor go on: a grenade rolls through there and is not stopped by the edge of its top', async () => {
   const p = phone({ boxes: [[-3.6, 3.6, 0, 2.6, -6.2, 2.5], [-0.9, 0.9, 0.7, 0.76, -3.6, -2.8]] }); await p.start(); await roundLook(p, [[-28, -12], [0, -20], [28, -12], [0, -10]]); const n = new Float64Array(5), hit = (x, y, z) => { n.fill(0); n[4] = 0.048; p.R.touch([x, y, z], 0, n); return n[3] > 0; };
@@ -322,4 +393,10 @@ test('the switch while the files come: off is off at once, and on again waits fo
   await p.R.learn(); const a = p.R.turnOn(); await new Promise((r) => setTimeout(r, 5)); assert.deepEqual([p.R.about().on, /30 %/.test(p.R.about().hint), !!p.R.load], [true, true, true]);
   p.R.turnOff(); assert.equal(p.G.cfg.cover, false); assert.equal(p.R.about().on, false); assert.doesNotMatch(p.R.about().hint, /Getting it/); assert.equal(p.R.load, null, 'no line that says it is coming'); const b = p.R.turnOn(); assert.equal(await a, false); await new Promise((r) => setTimeout(r, 40));
   assert.equal(p.calls.filter((c) => c === 'get').length, 2); assert.equal(p.G.cfg.cover, true); assert.equal(p.R.about().on, true); parts.shift()({ ok: true, why: '' }); assert.equal(await b, true); assert.equal(p.R.have, true); assert.equal(p.G.cfg.cover, true); assert.deepEqual(p.said, []);
+});
+test('a yard: the wall round it is a wall however far away it is, not a pillar with a field behind it; and past a real pillar the yard ends at that wall', async () => {
+  for (const far of [9, 13, 16, 19]) {
+    const p = phone({ b: 0.02, boxes: [[-0.9, -0.55, 0, 3, -1.8, -1.45], [-30, 30, 0, 2.3, -far - 0.3, -far]] }); await p.start(); const R = p.R, o = [0, 0], S = [0, 0, 0];
+    for (const a of [-26, -18, 2, 8, 14]) { const x = Math.sin(a / 57.3), z = -Math.cos(a / 57.3), wall = far / -z; for (const d of [wall + 2, 24, 44]) { assert.ok(R.stand(x * d, z * d, o), `${far} m, ${a} degrees`); const r = Math.hypot(...o); assert.ok(r < wall, `the wall ${a} degrees to the side stands ${wall.toFixed(1)} m away, the bot at ${r.toFixed(1)}`); assert.ok(r > wall * 0.6, `and before it, not at his feet: ${r.toFixed(1)}`); } R.along(x, z, 44, S); assert.ok(S[2] < wall, `the plan too: ${S}`); }
+  }
 });

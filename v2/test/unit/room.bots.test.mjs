@@ -31,9 +31,9 @@ async function match(boxes, { seed = '3', level = 4, bots = 1, secs = 10, late =
 const HOME = [[-7.6, -3.6, 0, 2.6, -10, 6.5], [3.6, 7.6, 0, 2.6, -10, 6.5], [-7, 7, 0, 2.6, -10, -6.2], [-7, 7, 0, 2.6, 2.5, 6.5], [-7, 7, 2.6, 2.9, -10, 6.5], [-1.7, 0.5, 0, 0.85, -3.8, -2.9], [1.5, 2.7, 0, 2.1, -3.3, -2.7]];
 test('a hurt bot on his way behind the wardrobe does not stop at its edge, where the next step is not quite free: he goes round the corner, hides, comes out again and shoots', async () => {
   for (const seed of ['3', '7', '13']) {
-    let b = null, hid = -1, out = -1, still = 0, most = 0, was = null, far = 0;
+    let b = null, hurt = false, hid = -1, out = -1, still = 0, most = 0, was = null, far = 0;
     await match(HOME, { seed, secs: 15, at: (t) => (t < 5 ? [[-28, -12], [0, -14], [28, -12]][Math.min(2, Math.floor(t / 1.7))] : [22, -7.5]), each: (t, H, R) => {
-      if (t < 6.5) return; if (!b) { b = [...H.players.values()].find((q) => q.bot); H.players.get('host').guardUntil = 0; b.x = 0.9; b.z = -2.4; b.alive = true; b.away = false; b.hp = 34; b.lastHurtBy = 'host'; was = null; } if (hid < 0) b.lastHurt = H.now; b.hp = Math.min(b.hp, 60);
+      if (t < 6.4) return; if (!b) { b = [...H.players.values()].find((q) => q.bot); H.players.get('host').guardUntil = 0; b.x = b.ai.px = 0.9; b.z = b.ai.pz = -2.4; b.alive = true; b.away = false; b.hp = 100; } if (t < 6.5) return; if (!hurt) { hurt = true; b.hp = 34; b.lastHurtBy = 'host'; was = null; } if (hid < 0) b.lastHurt = H.now; b.hp = Math.min(b.hp, 60);
       const c = b.ai.rc, d = was ? Math.hypot(b.x - was[0], b.z - was[1]) : 1; still = c.mode === 'go' && d < 0.003 ? still + 1 / 30 : 0; most = Math.max(most, still); if (was && !b.away) far = Math.max(far, d * TICK_HZ); was = [b.x, b.z];
       if (hid < 0 && c.mode === 'wait' && R.share(b) <= (c.half ? 0.67 : 0.25)) hid = t; if (hid > 0 && out < 0 && t > hid && R.meets(b.x, b.z) && (c.mode === 'shoot' || !c.mode)) out = t;
     } });

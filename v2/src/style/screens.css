@@ -319,6 +319,9 @@
 /* the lobby stands in the same place as the home screen, far enough back to read a code against it in the sun */
 .sc-lobby { background: linear-gradient(rgba(9, 11, 13, .74), rgba(9, 11, 13, .86)), #14171a var(--still, none) 60% 30% / cover no-repeat; }
 .sc-lobby .sc-plate, .sc-end .sc-plate, .sc-end .sc-xp { background: rgba(15, 18, 21, .9); }
+/* the heading, the line under it and the awards stand on the bare picture: under them it goes darker still, to be read over a sunlit wall */
+.sc-end { background: linear-gradient(90deg, rgba(7, 9, 11, .8) 42%, rgba(7, 9, 11, .5) 60%); }
+.sc-stack .sc-end { background: linear-gradient(rgba(7, 9, 11, .8) 34%, rgba(7, 9, 11, .5) 60%); }
 .sc-end-awards { text-shadow: 0 1px 2px rgba(0, 0, 0, .7); }
 .sc-lb-body, .sc-end-body {
   flex: 1 1 auto; min-height: 0; overflow: hidden auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain;
@@ -669,7 +672,7 @@ button.sc-prow:active { background: rgba(222, 230, 236, .2); }
 #stage[data-phase="lobby"] .sc-toasts:not(.sc-stack), #stage[data-phase="end"]:not([data-moment]) .sc-toasts:not(.sc-stack) { top: auto; bottom: 0; height: calc(var(--foot, 64px) - 1px); padding-bottom: max(0px, var(--sa-b)); justify-content: center; align-items: flex-end; padding-right: var(--foot-r, 226px); }
 #stage[data-phase="lobby"] .sc-toasts:not(.sc-stack) .sc-toast:not(:last-child), #stage[data-phase="end"]:not([data-moment]) .sc-toasts:not(.sc-stack) .sc-toast:not(:last-child) { display: none; }
 #stage[data-phase="lobby"] .sc-toasts:not(.sc-stack) .sc-toast, #stage[data-phase="end"]:not([data-moment]) .sc-toasts:not(.sc-stack) .sc-toast { max-width: min(100%, 400px); font-size: 14.5px; line-height: 1.2; padding: 7px 12px 7px 8px; border-color: var(--line-2); }
-#stage:is([data-phase="lobby"], [data-phase="end"]):has(.sc-toasts:not(.sc-stack) .sc-toast) .sc-lb-foot > :is(.sc-hint, .sc-why) { opacity: 0; }      /* one line at a time */
+#stage:is([data-phase="lobby"], [data-phase="end"]):has(.sc-toasts:not(.sc-stack) .sc-toast) .sc-lb-foot > :is(.sc-hint, .sc-why, .rc-load) { opacity: 0; }      /* one line at a time */
 #stage[data-phase="lobby"] .sc-toasts.sc-stack, #stage[data-phase="end"] .sc-toasts.sc-stack { top: auto; bottom: calc(var(--foot, 64px) + 10px); }
 /* in a match they sit under the radar on the move-thumb side, clear of the crosshair, the score and the kill feed; they
    stay there through the win or lose moment (Flow marks the stage with data-moment while the results wait) */
@@ -710,6 +713,7 @@ button.sc-prow:active { background: rgba(222, 230, 236, .2); }
 .sc-m-check .sc-modal-head .sh-back + h2 { margin-left: -4px; }
 .sc-m-check .sc-modal-body { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(6, minmax(28px, auto)); grid-auto-flow: column; gap: 0 28px; padding: 6px 16px; }
 .ck-row { position: relative; display: grid; grid-template-columns: 112px minmax(0, 1fr); align-items: center; gap: 8px; min-height: 28px; padding: 3px 0 3px 10px; border-bottom: 1px solid var(--line); border-left: 3px solid var(--soft); }
+.ck-last { grid-column: 1 / -1; grid-row: 7; }
 .ck-row[data-mark="ok"] { border-left-color: var(--ok); }
 .ck-row[data-mark="meh"] { border-left-color: var(--warn); }
 .ck-row[data-mark="bad"] { border-left-color: var(--bad); }
@@ -728,6 +732,7 @@ button.sc-prow:active { background: rgba(222, 230, 236, .2); }
 .ck-say { font-size: 13px; line-height: 1.2; }
 .sc-m-check .sc-modal-foot .sc-btn { flex: none; min-height: 44px; }
 .sc-stack .sc-m-check .sc-modal-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; grid-auto-flow: row; }
+.sc-stack .ck-last { grid-row: auto; }
 .sc-stack .sc-m-check .ck-foot { flex-basis: 100%; }
 
 /* ---------------------------------------------------------------- crosshair page (ui/cross.js): the preview stands still, the parts scroll beside it */
@@ -776,14 +781,20 @@ button.sc-prow:active { background: rgba(222, 230, 236, .2); }
 .rc-ask[hidden], .rc-load[hidden] { display: none; }
 .rc-ring { flex: none; display: block; width: 28px; height: 28px; }
 .rc-ring svg { display: block; width: 100%; height: 100%; transform: rotate(-90deg); fill: none; stroke: rgba(255, 255, 255, .28); stroke-width: 2.4; }
+.rc-ring .bk { stroke: rgba(6, 8, 10, .9); stroke-width: 5; }      /* its dark edge: it stands on the bare picture of a sunlit floor */
 .rc-ring .on { stroke: var(--accent); transition: stroke-dashoffset .25s linear; }
-#toasts .rc-ask { position: absolute; left: 50%; top: calc(50% + 65 * clamp(.9px, calc(var(--vh) * .2564), 1.3px)); transform: translateX(-50%); white-space: nowrap; pointer-events: none; text-shadow: 0 1px 2px rgba(0, 0, 0, .7), 0 0 10px rgba(0, 0, 0, .45); }
+#toasts .rc-ask { position: absolute; left: 50%; top: calc(50% + 65 * clamp(.9px, calc(var(--vh) * .2564), 1.3px)); transform: translateX(-50%); white-space: nowrap; pointer-events: none; }
+/* over the bare picture, a sunlit floor too: the tight dark edge of the HUD (hud.css, "the same edge as one stroke"; test/e2e/sun.cjs measures it) */
+#toasts :is(.rc-ask, .rc-load) { --rim: rgba(6, 8, 10, .94); color: #fff; text-shadow: 1.15px 0 .4px var(--rim), -1.15px 0 .4px var(--rim), 0 1.15px .4px var(--rim), 0 -1.15px .4px var(--rim), .8px .8px .4px var(--rim), -.8px .8px .4px var(--rim), .8px -.8px .4px var(--rim), -.8px -.8px .4px var(--rim), 0 0 3px rgba(6, 8, 10, .5); }
+@supports (color: light-dark(#000, #fff)) or (font: -apple-system-body) { #toasts :is(.rc-ask, .rc-load) { text-shadow: none; -webkit-text-stroke: 2.2px var(--rim); paint-order: stroke fill; stroke-linejoin: round; } }
 #stage.asking #hud .h-count.is-wait b { display: none; }
 .sc-lb-ar .rc-ask { justify-content: flex-start; padding: 6px 0 2px; font-size: 16px; }
-.rc-load { position: absolute; left: 50%; bottom: max(6px, var(--sa-b)); transform: translateX(-50%); display: flex; align-items: center; gap: 8px; pointer-events: none; font: 500 12.5px/1 var(--ui); color: var(--ink); text-shadow: 0 1px 2px rgba(0, 0, 0, .7); font-variant-numeric: tabular-nums; }
-.rc-load b { display: block; width: 72px; height: 2px; background: rgba(255, 255, 255, .28); overflow: hidden; }
+.rc-load { position: absolute; left: 50%; bottom: max(6px, var(--sa-b)); transform: translateX(-50%); display: flex; align-items: center; gap: 8px; pointer-events: none; font: 600 12.5px/1 var(--ui); color: var(--ink); font-variant-numeric: tabular-nums; }
+.rc-load b { display: block; width: 72px; height: 3px; background: rgba(10, 12, 14, .5); box-shadow: 0 0 0 1.25px rgba(6, 8, 10, .92); overflow: hidden; }
 .rc-load i { display: block; width: 100%; height: 100%; background: var(--ink); transform-origin: 0 50%; transform: scaleX(0); }
-#stage[data-phase="lobby"] .rc-load { bottom: 72px; }
+/* in the lobby it stands in the action bar, beside the reason for the wait: free over the page it lay across a line of the cards */
+.sc-lb-foot .rc-load { position: static; transform: none; flex: none; white-space: nowrap; }
+.sc-stack .sc-lb-foot .rc-load { flex: 0 0 100%; order: -1; }
 .sc-m-cover { max-width: 460px; }
 .sc-m-cover .sc-modal-foot { justify-content: flex-end; }
 .sc-m-cover .sc-modal-body > * + * { margin-top: 12px; }

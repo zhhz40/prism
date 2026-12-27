@@ -10,6 +10,8 @@
 //           armoury round: longshot longshot2 skylark skylark2 cadence cadence2 meridian (scopes, 2 = second step) sight blade
 //           places auto100 burst · hitbody hithead hitkill · cross-<style> cross-black cross-open
 //           tagged outmark outmarkone (who is out)
+//           sun sunlow sunempty sunreload sunnews sunteam sunhorde sunscope sunaim (a match against one bot in the real world: test/e2e/sun.cjs)
+//           load floorcd (the lines of real cover beside the HUD: its download, the floor look in the 3-2-1)
 //           perks (Last Stand) · endwin endlose enddraw endteam endwave (the end moment) · stress3 stress4
 // By hand: open the page (?scene=team+lefty), drag to look, use the buttons; [ and ] change scene.
 // test/e2e/hud.cjs drives the same page through window.__demo.
@@ -22,11 +24,14 @@ import { CROSS_DEFAULT } from '../src/core/crosshair.js';
 import * as U from '../src/core/util.js';
 import * as Arena from '../src/core/arena.js';
 import { Hud } from '../src/hud/hud.js';
+import { Pointers } from '../src/hud/pointers.js';
 import { Lock } from '../src/render/lock.js';
+import { makeFloorAsk, makeLoadLine } from '../src/ui/realcover.js';
 
 const $ = (id) => document.getElementById(id);
 const query = new URLSearchParams(window.location.search);
 const dom = { stage: $('stage'), gl: $('gl'), hud: $('hud'), screens: $('screens'), cam: $('cam'), toasts: $('toasts') };
+const tag = (name, o = {}, ...kids) => { const n = document.createElement(name); if (o.class) n.className = o.class; if (o.text) n.textContent = o.text; n.hidden = !!o.hidden; n.append(...kids); return n; };      // h() of the screens, as far as realcover.js needs it
 const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text) n.textContent = text; return n; };
 
 // ---------------------------------------------------------------- backdrops (demo only)
@@ -85,7 +90,7 @@ G.now = 100; G.test = query.has('test'); G.cfg = { ...DEFAULT_CFG }; G.meId = 'm
 resetSelf();
 View.init(dom.stage);
 View.setLock(true);
-Hud.init(ctx);
+Hud.init(ctx); Pointers.init(ctx);
 
 const NAMES = ['Kestrel', 'Viper', 'Mako', 'Onyx', 'Rook', 'Jinx', 'Talon'];
 const SPOTS = [[9, -14], [-11, -9], [16, 4], [-6, 13], [22, -20], [-19, 2], [4, -24]];
@@ -216,6 +221,24 @@ function crossScenes() {
   return out;
 }
 
+/** One match against one bot in the real world: 806 x 353 of glass, the radar on, the clock and the score of a good run. */
+const duelPose = () => ({ ok: true, yaw: 24, pitch: 0, fix: { lat: 1, lon: 1, acc: 17, t: 0 }, acc: 17, heading: 24, camera: true, seen: null, anchor: false, err: '' });
+function duel() {
+  base('ffa'); G.world = 'ar'; G.cfg.radar = true; G.pose = duelPose(); G.set.botCount = 1;
+  for (const id of [...G.players.keys()]) if (id !== 'me' && id !== 'p4') G.players.delete(id);
+  const p = G.players.get('p4'); p.bot = 2; p.k = 0; p.d = 7; G.ents.turrets = []; G.ents.drops = []; phase('play');
+  const s = G.self; s.hp = 84; s.ammo.pulse = 24;
+}
+function feedSun() { kill('me', 'p4', 'nade'); kill('me', 'p4', 'pulse', true); }
+/** Bots outside the view: id -> [x on the stage, metres, behind]. */
+function edges(at) {
+  const s = G.self;
+  for (const id in at) {
+    const p = G.players.get(id) || player(id, 'Onyx', 0, 1, 0, 0, 0, 0, 0); p.foe = true; p.x = p.rx = s.x + at[id][1]; p.z = p.rz = s.z; p.edge = at[id];
+  }
+  ctx.R = { toScreen(x, y, z, o) { for (const id in at) { const p = G.players.get(id); if (p && Math.abs(p.rx - x) < 1e-6) { o.x = at[id][0]; o.behind = at[id][2]; } } o.y = 0; return o; } };
+}
+
 const SCENES = {
   play() {
     base('ffa'); phase('play'); feedSome();
@@ -286,6 +309,24 @@ const SCENES = {
   /** A friend in the picture is out: OUT and the seconds over them, for everybody who sees them. */
   outmark() { SCENES.ar(); outInView('p4', View.w * 0.42, View.h * 0.42); kill('p5', 'p4', 'pulse'); },
   outmarkone() { SCENES.outmark(); G.set.lives = 1; },
+  // ---- a match in the real world against one bot, the way most players start: what test/e2e/sun.cjs lays over bright pictures
+  sun() {
+    duel(); feedSun(); const s = G.self; s.overcharge = 7; s.target = { id: 'p4', dist: 18.4, zone: 'body' }; G.players.get('p4').hp = 62;
+    edges({ p4: [420, 8, false], t1: [-200, 33, false], t2: [-90, 7, true], t3: [2000, 21, false] });
+  },
+  sunlow() { duel(); feedSun(); const s = G.self; s.hp = 22; s.ammo.pulse = 6; G.clock.left = 8; s.shield = 24; s.energy = 0.6; s.target = null; },
+  sunempty() { duel(); const s = G.self; s.hp = 47; s.ammo.pulse = 0; s.target = null; },
+  /** Reloading, held half way for a photograph: shots left, and none. */
+  sunreload() { duel(); const s = G.self; s.target = null; s.reloadDur = 600; s.reloadUntil = G.now + 300; },
+  sunreload0() { SCENES.sunreload(); G.self.ammo.pulse = 0; },
+  sunalert() { duel(); const s = G.self; s.hp = 58; s.target = null; every(1.5, () => bus.emit('gadget', { by: 'p4', g: 'nade', from: [10, 1.4, -4], to: [s.x + 2.2, 0, s.z - 3.4], dur: 0.8, mine: false })); },
+  sunnews() { duel(); feedSun(); G.self.target = null; state.jump = 1.2; kill('me', 'p4', 'pulse', true); every(1.6, () => bus.emit('streak', { n: 10, label: 'Legendary', line: 'legendary' })); },
+  sunsaid() { duel(); G.self.target = null; kill('p4', 'me', 'pulse'); },
+  sunteam() { SCENES.team(); G.world = 'ar'; G.cfg.radar = true; G.pose = duelPose(); G.self.target = { id: 'p3', dist: 31, zone: 'body' }; },
+  sunhorde() { SCENES.horde(); G.world = 'ar'; G.cfg.radar = true; G.pose = duelPose(); G.ents.wave.perks = { medic: 1, overclock: 2, plating: 0, siphon: 0 }; const b = bossWave('anvil', 0.64); G.self.target = { id: 'b1', dist: 14.2, zone: 'head' }; b.lastShot = G.now; },
+  sunscope() { duel(); feedSun(); const s = G.self; s.slots = ['longshot', 'volt']; s.weapon = 'longshot'; s.ammo = { longshot: 3, volt: 32 }; s.ads = 1; s.adsOn = true; s.zoomLv = 1; s.zoom = 4; s.spread = 0.03; G.input.ads = true; s.target = { id: 'p4', dist: 46.2, zone: 'head' }; },
+  /** The sight of a blaster without a glass is up: nothing dark lies behind what steps back. */
+  sunaim() { duel(); feedSun(); const s = G.self; s.ads = 1; s.adsOn = true; s.spread = 0.2; G.input.ads = true; s.target = { id: 'p4', dist: 12.4, zone: 'body' }; },
   // ---- armoury round (SPEC 14)
   longshot() { aimWith('longshot', 1); }, longshot2() { aimWith('longshot', 2); }, skylark() { aimWith('skylark', 1); }, skylark2() { aimWith('skylark', 2); },
   cadence() { aimWith('cadence', 1); }, cadence2() { aimWith('cadence', 2); }, meridian() { aimWith('meridian', 1); },
@@ -311,6 +352,9 @@ const SCENES = {
   },
   /** The real room asks for a look at the floor: the last of all lines (room.js, hud.js floorLine). */
   floor() { base('ffa'); phase('play'); kill('p0', 'p2', 'pulse'); kill('p3', 'p4', 'nade'); G.self.target = null; ctx.mods.Room = { ask: { part: 0.4 }, on: null, read(v) { this.on = v; } }; state.jump = 8; },
+  /** The two lines of src/ui/realcover.js that stand over the bare picture beside the HUD: the files of real cover on their way, and the floor look in the 3-2-1. */
+  load() { SCENES.sun(); const l = makeLoadLine(tag); l.set({ part: 0.8 }); dom.toasts.replaceChildren(l.el); },
+  floorcd() { SCENES.countdown(); const l = makeFloorAsk(tag); l.set(0.4); dom.toasts.replaceChildren(l.el); },
   empty() { base('ffa'); phase('play'); feedSome(); G.self.ammo.pulse = 0; G.self.energy = 1; G.self.target = null; },
   reload() {
     base('ffa'); phase('play'); feedSome();
@@ -621,10 +665,10 @@ function frame(t) {
   G.dt = dt; G.now += dt;
   if (state.hook) state.hook(dt);
   sim(dt);
-  Hud.update(dt, G.now);
+  Hud.update(dt, G.now); Pointers.update(dt, G.now);
   requestAnimationFrame(frame);
 }
-window.__demo = { G, bus, Hud, Lock, View, C, ctx, state, step, audit, taps, rectOf, shown, tapOn, useGadget, kill, say, setPhase, useInput };
+window.__demo = { G, bus, Hud, Pointers, Lock, View, C, ctx, state, step, audit, taps, rectOf, shown, tapOn, useGadget, kill, say, setPhase, useInput };
 window.__step = (name) => step(name);
 window.__info = () => { const a = audit(); return { size: a.w + 'x' + a.h, rot: a.rot, cls: a.cls, mode: a.mode, overlaps: a.overlaps, small: a.small, unsafe: a.unsafe, outside: a.outside, centre: a.centre, board: a.board, blocks: a.blocks.length }; };
 step(query.get('scene') || 'play');

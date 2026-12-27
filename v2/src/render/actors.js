@@ -10,7 +10,7 @@
 // target is a pooled hex canister with a two-line plate.
 /* global THREE */
 import { TEAM, HOSTILE, FRIENDLY, WEAPONS, GADGETS, RULES, SKINS, PERKS, BOSSES, bossOf } from '../core/const.js';
-import { DEG, clamp, lerp, damp, angDiff, located } from '../core/util.js';
+import { DEG, clamp, lerp, damp, angDiff, located, LONGEST } from '../core/util.js';
 import { CALM, calmer } from '../core/calm.js';
 import { PERSON_GLSL, newLight, struck, wentOut, cameBack, lightNow } from './bodylight.js';
 import { Lock, markScale } from './lock.js';
@@ -919,7 +919,7 @@ void main() {
     float hw = vSize.x * 0.5 - vMisc.x - 1.5 - sf, hh = vSize.y * 0.5 - vMisc.x - 1.5 - sf;
     float ds = min( seg( p, vec2( -hw, hh ), vec2( 0.0, -hh ) ), seg( p, vec2( hw, hh ), vec2( 0.0, -hh ) ) );
     float ink = smoothstep( vMisc.x + 0.6 + sf, vMisc.x - 0.6, ds ), rim = smoothstep( vMisc.x + 2.2 + sf, vMisc.x + 0.8, ds ) * ( 1.0 - vMisc.y );
-    float a = max( ink, rim * mix( 0.8, 0.34, vThin ) ) * vCol.a;
+    float a = max( ink, rim * mix( 0.8, 0.86, vThin ) ) * vCol.a;
     gl_FragColor = vec4( vCol.rgb * ink * vCol.a, a );
   } else {
     vec3 m = texture2D( uAtlas, vRect.xy + vUv * vRect.zw ).rgb;
@@ -938,7 +938,7 @@ void main() {
     }
     vec3 col = mix( vec3( 0.035, 0.045, 0.04 ), mix( vCol.rgb, vec3( 0.95, 0.96, 0.93 ), 0.45 * vThin ), max( m.g, max( fill, rest ) ) );
     col = mix( col, vec3( 0.93, 0.95, 0.91 ), max( ink, lost ) );
-    float a = max( max( m.b * 0.8, max( m.g, max( max( fill, lost ), rest ) ) ), ink ), ay = vUv.y + 0.1 * big;
+    float a = max( max( m.b * mix( 0.8, 0.9, vThin ), max( m.g, max( max( fill, lost ), rest ) ) ), ink ), ay = vUv.y + 0.1 * big;
     float arm = step( 0.01, vArm ) * step( abs( bx ), 1.02 ) * step( 0.1, ay ) * step( ay, 0.25 );      // steel on a dark strip: it reads in front of a window too
     float left = arm * step( abs( bx ), 1.0 ) * step( bt, vArm ) * step( 0.14, ay ) * step( ay, 0.21 );
     col = mix( col, mix( vec3( 0.035, 0.045, 0.04 ), vec3( 0.86, 0.90, 0.95 ), left ), arm ); a = max( a, arm * mix( 0.62, 1.0, left ) ) * vCol.a;
@@ -995,7 +995,7 @@ export const armourBits = (thin, shield) => thin + 2 * (shield > 0 ? Math.min(AR
 // ---------------------------------------------------------------------------------------------- nameplate atlas
 // 1024 x 512 canvas: 28 plate slots of 256 x 64 (R = ink, G = team tint, B = dark backing) and one row of digits.
 const AT_W = 1024, AT_H = 512, SLOT_W = 256, SLOT_H = 64, PLATE_FONT = '600 27px "Prism UI", "Arial Narrow", Arial, sans-serif';
-const THIN_FONT = '500 26px "Prism UI", "Arial Narrow", Arial, sans-serif';       // a drone's plate: lighter letters, no panel (SPEC 13.21)
+const THIN_FONT = '650 27px "Prism UI", "Arial Narrow", Arial, sans-serif';       // a drone's plate: letters with a tight dark edge, no panel (SPEC 13.21)
 function makeAtlas() {
   const cv = document.createElement('canvas');
   cv.width = AT_W; cv.height = AT_H;
@@ -1048,20 +1048,21 @@ function drawPlate(A, s) {
   s.hw = (bw / 2 - 2.5) / SLOT_W;
   s.dx = s.ar ? (bx - x + bw - 7 - 46) / SLOT_W : -1;
 }
-/** A drone's plate (SPEC 13.21): thin and light. The name in lighter letters with one fine chevron per level after it,
- *  nothing behind it but a soft shade (blue channel, never solid) that keeps it readable over a bright room; the shader
- *  draws the health as a fine line on the track underneath. */
+/** A drone's plate (SPEC 13.21): thin and light. The name with one fine chevron per level after it, no panel behind it:
+ *  a tight dark edge round every letter (blue channel) and a breath of shade keep it readable over a sky and a white
+ *  wall (measured by test/e2e/sun.cjs); the shader draws the health as a fine line on the track underneath. */
 function drawThinPlate(c, s, x, y) {
   c.font = THIN_FONT; c.textAlign = 'left';
-  const txt = s.name, tw = Math.min(c.measureText(txt).width, 150), pips = s.bot * 7 + 5, bw = Math.max(64, Math.min(236, tw + pips)), bx = x + (SLOT_W - bw) / 2;
+  const txt = s.name, tw = Math.min(c.measureText(txt).width, 150), pips = s.bot * 7 + 9, bw = Math.max(64, Math.min(236, tw + pips)), bx = x + (SLOT_W - bw) / 2;
   const tx = bx + (bw - tw - pips) / 2, marks = () => {
     c.beginPath();
-    for (let i = 0; i < s.bot; i++) { const px = tx + tw + 9 + i * 7; c.moveTo(px - 2.5, y + 14.5); c.lineTo(px + 2, y + 20.5); c.lineTo(px - 2.5, y + 26.5); }
+    for (let i = 0; i < s.bot; i++) { const px = tx + tw + 13 + i * 7; c.moveTo(px - 2.5, y + 14.5); c.lineTo(px + 2, y + 20.5); c.lineTo(px - 2.5, y + 26.5); }
     c.stroke();
   };
-  c.lineWidth = 1.5; c.lineJoin = 'miter';
+  // the edge: the letters once more, three slot pixels wider all round (1.5 on the stage)
+  c.fillStyle = c.strokeStyle = '#00f'; c.lineJoin = c.lineCap = 'round'; c.lineWidth = 7; c.strokeText(txt, tx, y + 20.5, 150); c.lineWidth = 7.5; marks(); c.lineCap = 'butt'; c.fillRect(bx - 3, y + 38.5, bw + 6, 9);
   // the shade alone: the letters are drawn off the slot (the clip drops them) and only their blurred shadow lands on it
-  c.fillStyle = c.strokeStyle = c.shadowColor = '#00f'; c.shadowBlur = 5; c.shadowOffsetX = 600; c.globalAlpha = 0.74;
+  c.shadowColor = '#00f'; c.shadowBlur = 5; c.shadowOffsetX = 600; c.globalAlpha = 0.6; c.lineWidth = 2.4; c.lineJoin = 'miter';
   c.translate(-600, 0);
   c.fillText(txt, tx, y + 20.5, 150); marks(); c.fillRect(bx, y + 41.5, bw, 3);
   c.translate(600, 0);
@@ -1929,13 +1930,13 @@ function drawPlateFor(a, p, x, y, z, ar) {
   const s = plateSlot(a.plateKey, a.plateText, bot, ar);
   if (!s) return;
   const G = S.G, me = G.self, gd = me ? Math.hypot(x - me.x, z - me.z) : a.dist, d = a.dist, c = a.col;
-  const sc = ar ? markScale(d, !a.foe) : clamp(1.12 - d / 70, 0.66, 1.12) * (d < 4 ? Math.min(1.3, 4 / Math.max(2, d)) : 1);
+  const sc = ar ? markScale(d, !a.foe) : clamp(1.12 - d / 70, 0.78, 1.12) * (d < 4 ? Math.min(1.3, 4 / Math.max(2, d)) : 1);
   const lk = ar && Lock.on(p.id) ? Lock.of(p.id).k : 0;                 // the camera has them: the plate is sure of its place (SPEC 13.10)
   const w = 138 * sc, h = 34.5 * sc, top = a.foe && !ar ? 2 : 4, al = a.plate * (ar ? lerp(clamp(1.15 - num(p.acc, 5) / 60, 0.55, 1), 1, lk) * (located(p) ? 1 : lk) : 1);
   const poor = ar ? clamp((num(p.acc, 6) - 6) / 24, 0, 1) * (1 - lk) : 0, wob = poor * (0.5 + 0.5 * Math.sin(S.time * 4 + a.seed * 6));
   const cw = (ar ? 24 + 14 * poor + 8 * wob : 13) * sc + 8 * poor, chh = (ar ? 14 + 4 * poor : 8) * sc + 8 * poor, bob = ar ? Math.sin(S.time * 3.2 + a.seed * 6) * 2.5 * sc : 0;
   const thin = bot > 0 && !ar ? 1 : 0;            // a drone's plate is thin and light (SPEC 13.21)
-  put(S.over, x, y, z, cw, chh, 5, c.s.r, c.s.g, c.s.b, al, 0, 0, 0, 0, (ar ? 2.3 : thin ? 1.0 : 1.5) * sc, poor, 0, 0, chh * 0.5 + 2 + bob, thin);
+  put(S.over, x, y, z, cw, chh, 5, c.s.r, c.s.g, c.s.b, al, 0, 0, 0, 0, (ar ? 2.3 : thin ? 1.2 : 1.5) * sc, poor, 0, 0, chh * 0.5 + 2 + bob, thin);
   const low = a.hp < 0.3 ? 0.6 + 0.4 * Math.sin(S.time * 12) : 1;
   put(S.over, x, y, z, w, h, top, c.s.r * low, c.s.g * low, c.s.b * low, al, s.x / AT_W, 1 - (s.y + SLOT_H) / AT_H, SLOT_W / AT_W, SLOT_H / AT_H, Math.min(0.999, a.hp) + Math.floor(a.was * 64), gd, s.hw, ar ? s.dx : -1, chh + 2 + bob + h * (p.shield > 0 ? 0.42 : 0.3), armourBits(thin, p.shield));
 }
@@ -2061,7 +2062,7 @@ export const Actors = {
     const G = S.G, R = S.R;
     if (S.homeAt < 0) S.homeAt = now;
     if (figuresDue(G.phase, now - S.homeAt, !!(navigator.connection && navigator.connection.saveData))) Trooper.want();
-    dt = clamp(num(dt, 0.016), 1e-4, 0.1);
+    dt = clamp(num(dt, 0.016), 1e-4, LONGEST);
     S.time = now; S.tick++;
     S.uTime.value = now % 600;
     S.ar = R.isAR !== undefined ? !!R.isAR : G.world === 'ar';

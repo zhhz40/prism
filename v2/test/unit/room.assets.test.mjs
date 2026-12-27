@@ -16,7 +16,7 @@ const files = (dir) => readdirSync(dir).flatMap((f) => { const p = join(dir, f);
 test('every file is the one the notice names, byte for byte, and under GitHub\'s 100 MB', () => {
   const note = readFileSync(join(ROOM, 'NOTICE.txt'), 'utf8'), rows = [...note.matchAll(/^\s*(\S+\.gz)\s+\S+\s+(\d+) bytes\s+([0-9a-f]{64})$/gm)]; assert.equal(rows.length, 4);
   for (const [, name, bytes, sum] of rows) { const z = readFileSync(join(ROOM, name)), raw = gunzipSync(z); assert.equal(raw.length, +bytes, name); assert.equal(sha(raw), sum, name); assert.ok(z.length < 30e6); }
-  assert.match(note, /Apache License 2\.0/); assert.match(note, /MIT License/);
+  assert.match(note, /Apache License 2\.0/); assert.match(note, /MIT License/); assert.match(note, /CHANGED for this game by tools\/room-net\.py/, 'the licence wants to be told');
 });
 test('the pieces of dist/: right length and sum, half a MB each at most, so that a slow line shows how far it is, and together the file again; the same input gives the same pieces', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'room-'));

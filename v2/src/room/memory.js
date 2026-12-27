@@ -34,7 +34,7 @@ export class Memory {
     this.inv = new Float32Array(n); this.sure = new Float32Array(n); this.seen = new Float32Array(n); this.back = new Float32Array(n); this.hold = new Float32Array(n);   // 1/metres, 0..1, when, how far the look it came from is backed (1/metres), how well that look itself held on to the floor
     this.inv2 = new Float32Array(n); this.new2 = new Uint8Array(n);                                  // what a look said against it, and from which view (from), 0: nothing
     this.from = 1; this.fromYaw = this.fromPitch = NaN;
-    this.now = 0; this.out = { m: 0, trust: 0, grip: 0, back: 0, hold: 0 }; this.know = this.know.bind(this); this.spare = null; this.looks = 0; this.px = 0; this.pz = 0; this.open = 0; this.dim = 0;                       // open: 0 a room, 1 out of doors (far things at eye height): there the numbers are worth less
+    this.now = 0; this.out = { m: 0, trust: 0, grip: 0, back: 0, hold: 0 }; this.know = this.know.bind(this); this.spare = null; this.looks = 0; this.px = 0; this.pz = 0; this.open = 0; this.dim = 0; this.lasts = FORGET;                       // lasts: s until it says nothing of a thing not seen again (the page asks for longer: room.js); open: 0 a room, 1 out of doors (far things at eye height): there the numbers are worth less
     this.rearOf = new Int32Array(KEEP).fill(-1); this.rearAt = new Int32Array(KEEP); this.rearFar = new Float64Array(KEEP); this.rearOwn = new Float64Array(KEEP); this.keptAt = 0;                       // see rear()
     this.sn = new Float32Array(this.W); this.cn = new Float32Array(this.W); for (let i = 0; i < this.W; i++) { this.sn[i] = Math.sin((i + 0.5) / this.W * 2 * Math.PI); this.cn[i] = Math.cos((i + 0.5) / this.W * 2 * Math.PI); }
   }
@@ -44,7 +44,7 @@ export class Memory {
   tick(now) { if (now > this.now) this.now = now; if (this.now - this.keptAt > FRESH) this.changed(); }
   /** World direction (any length) -> the cell's number, or -1 outside. */
   cell(X, Y, Z) { const p = angle(Y, Math.sqrt(X * X + Z * Z)) / DEG; if (!(p > this.low && p < this.high)) return -1; let i = Math.floor((angle(X, -Z) / (2 * Math.PI) + 1) * this.W); while (i >= this.W) i -= this.W; const j = Math.min(this.H - 1, Math.floor((this.high - p) / (this.high - this.low) * this.H)); return j * this.W + i; }
-  trust(k) { const s = this.sure[k]; return s > 0 ? s * clamp(1.25 * (1 - (this.now - this.seen[k]) / FORGET), 0, 1) : 0; }
+  trust(k) { const s = this.sure[k]; return s > 0 ? s * clamp(1.25 * (1 - (this.now - this.seen[k]) / this.lasts), 0, 1) : 0; }
   /** Is it still good to hold a new look on to? A sofa seen two minutes ago hides nobody (somebody may have moved it), but it says what a metre is. */
   grip(k) { const s = this.sure[k]; return s > 0 ? s * clamp(1.25 * (1 - (this.now - this.seen[k]) / HELD), 0, 1) : 0; }
   know(X, Y, Z, out) { const k = this.cell(X, Y, Z); if (k < 0 || !(this.sure[k] > 0)) { out.trust = 0; out.grip = 0; out.m = 0; return out; } out.m = 1 / this.inv[k]; out.trust = this.trust(k); out.grip = this.grip(k); out.back = this.back[k]; out.hold = this.hold[k]; return out; }

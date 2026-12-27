@@ -19,7 +19,7 @@
 //   Room.between(ax, ay, az, bx, by, bz)   does something real stand between these two points, as far as this phone can know? false: no, or not known
 //   Room.along(ux, uz, max, out)   the same for a whole way from the player: out: [a, b, c], he may stand up to a metres, and from b to c   Room.plan  the ways round the things (plan.js), for bots
 //   Room.onChange(f)          f(state) whenever the state changes          Room.forget()  all that was seen, and the files, go
-//   For the screens: ask { part } while the player should point at the floor and turn, read(on): is that line on the screen; hold: the solo host waits with the 3-2-1; load { part } while files
+//   For the screens: ask { part } while the player should point at the floor and turn, read(on): is that line on the screen; hold: a host who is alone waits with the 3-2-1; load { part } while files
 //   come; learn(), offer(), answered(), turnOn(), turnOff(), about(), cannot(): the question and the switch.
 //
 // The memory and the looks turn with G.pose.turn, which has no jumps and no compass in it; the game's directions follow G.pose.yaw. Their difference is taken
@@ -27,13 +27,14 @@
 import { EYE } from '../core/const.js';
 import { DEG, clamp } from '../core/util.js';
 import { setCfg } from '../core/store.js';
-import { Memory, angle as bearing } from './memory.js';
+import { Memory, HELD, angle as bearing } from './memory.js';
 import { swapMemory } from './see.js';
-import { hidden, hideFrom } from './cut.js';
+import { hidden, hideFrom, RIM } from './cut.js';
 import { makeCover } from '../render/cover.js';
 import { makePlan } from './plan.js';
 
-const FADE = 0.33, OLD = 1.5, GONE = 6;                         // s: fading; a look that no new one confirms is taken off the screen; without any answer nobody is hidden any more
+const FADE = 0.33, OLD = 1.5, GONE = 6, ASIDE = 30;             // s: fading; a look that no new one confirms is taken off the screen; without any answer nobody is hidden any more; degrees the phone has turned from the last look with metres until one without them counts at once
+const UN = 80, VAGUE = 60, DOUBT = 0.8, WIDER = 45, WALLED = 7;  // see vague(): directions; s; so much of the distance from which on it hides; degrees; metres
 const DARK = 34, BRIGHT = 42, AGAINST = 2;                       // mean brightness of the picture (0..255) below which it says nothing, and from which on it counts again; looks in a row that contradict what is known
 const LOOKS = 5, SPAN = 50, LOW = -14, TRIES = 3;                // the floor look: looks with the floor in them, degrees turned, how far down the phone has to point, tries in one 3-2-1
 const SPIN = 12, LONG = 8, AGAIN = 12;                           // in the lobby it starts when the player turns (degrees a second) and rests after so many s; s after which the 3-2-1 asks for it once more
@@ -43,7 +44,7 @@ const SLIVER = 0.026, CELL = SLIVER / 3, JUMP = 1.25;                           
 const NEED = 1, FIRST = 4, ASKING = 7, REST = 40, ASKS = 3, GOOD = 4;  // in the match: s without knowing what a metre is until the floor is asked for, not in its first s, for so many s, again after so many, so many times; looks that saw it until the ring is full
 const BANNER = 2;                                                // s of the match until a line may stand where its first words stood
 const HOLD = 5;                                                  // s the 3-2-1 of a player alone waits for the floor look at most
-const LENS_REST = 0.4, WALK_ACC = 12, STEPS = 1.2;               // s without looks after the lens moved; metres: GPS worse than this moves nothing; s of steady steps without GPS until what was seen counts for nothing
+const LENS_REST = 0.4, WALK_ACC = 12, STEPS = 1.2;               // s without looks after the lens moved; metres: GPS worse than this moves nothing; s of steady steps without GPS until what was seen hides nobody any more
 const LASTS = /^(slow|died|memory|wrong|old)$/;                    // given up for one of these it does not begin again with the next match, only when the player switches it on
 const FOV = 66;                                                  // the camera's angle nobody has measured or set
 const LEDGE = 0.2;                                                         // metres above a point: open there means that something can lie at the point
@@ -52,9 +53,9 @@ const MAN = [[0, 1.66], [-0.17, 1.38], [0.17, 1.38], [0, 1.12], [-0.13, 0.9], [0
 export function createRoom(opt = {}) {
   const clock = opt.now || (() => performance.now() / 1000), write = opt.setCfg || setCfg, make = opt.cover || makeCover;
   let ctx = null, G = null, D = null, sen = null, cover = null, noChip = false, M = null, memory = null, look = null;
-  const P = { run: false, sure: 0, ds: 1, dc: 1, goodAt: -99, lookAt: -99, dark: false, stale: false, against: 0, gaps: 0, steps: 0, lens: 1, lensAt: -9, now: 0, x: 0, z: 0, sx: 0, sz: 0, lx: 0, lz: 0, countAt: -99, swept: false, failed: false, words: '', gave: '', over: '', later: '', playAt: -99, went: false };
+  const P = { run: false, sure: 0, ds: 1, dc: 1, goodAt: -99, lookAt: -99, bareAt: -99, bare: false, dark: false, stale: false, strolled: false, against: 0, gaps: 0, steps: 0, lens: 1, lensAt: -9, now: 0, x: 0, z: 0, sx: 0, sz: 0, lx: 0, lz: 0, countAt: -99, swept: false, failed: false, words: '', gave: '', over: '', later: '', playAt: -99, went: false };
   const F = { step: 'none', looks: 0, lo: 0, hi: 0, tries: 0, part: 0, id: 0, at: 0, was: 0, spin: 0, since: 0, done: -99, need: 0, next: 0, asks: 0, good: 0, unread: false, seen: 0 }, AREA = [0, 0, 0, 0], NOW = { moving: false, calm: 0, cut: false, rate: 60, slower: null }, NONE = {}, hear = [];     // the floor look: 'none' | 'want' | 'do' | 'end' | 'done' | 'late' | 'ask' (in the match: one look down is enough)
-  let knows = null, have = false, was = 'off', loading = null;
+  let knows = null, have = false, more = 0, was = 'off', loading = null;      // more: bytes still to come
   const note = () => ctx.Store.get('cover', null) || {}, keep = (part) => ctx.Store.set('cover', { ...note(), ...part });
   const inMatch = () => G.phase === 'countdown' || G.phase === 'play' || G.phase === 'end', lobby = () => G.phase === 'lobby', here = () => (lobby() ? !!G.set && G.set.world === 'ar' : G.world === 'ar' && inMatch()) && !(G.role === 'guest' && G.hostHid === false);      // a host with an older page does not know whom I cannot see
 
@@ -66,10 +67,10 @@ export function createRoom(opt = {}) {
     const lens = G.pose.lens > 1 ? G.pose.lens : 1, w = wide(); out.yaw = out.turn; out.lens = lens; out.hfov = lens > 1 ? 2 * Math.atan(Math.tan(w * DEG / 2) / lens) / DEG : w; out.eye = EYE; out.x = P.x; out.z = P.z; return true;
   }
   function begin() {
-    P.run = true; P.failed = false; P.words = P.gave = ''; P.sure = 0; P.stale = P.dark = P.swept = false; P.goodAt = P.lookAt = -99; P.against = 0; P.gaps = sen.gaps || 0; P.steps = 0; P.x = P.z = P.lx = P.lz = 0; P.sx = num(G.self && G.self.x); P.sz = num(G.self && G.self.z); look = null; memory = null; M = new Memory(); K.at.fill(-99); K.seen.fill(0); K.looks = K.n = 0; F.step = 'want'; F.tries = F.asks = F.need = F.next = 0; F.id++;
+    P.run = true; P.failed = false; P.words = P.gave = ''; P.sure = 0; P.stale = P.strolled = P.dark = P.swept = false; P.goodAt = P.lookAt = P.bareAt = -99; P.bare = false; P.against = 0; P.gaps = sen.gaps || 0; P.steps = 0; P.x = P.z = P.lx = P.lz = 0; P.sx = num(G.self && G.self.x); P.sz = num(G.self && G.self.z); look = null; memory = null; M = new Memory(); M.lasts = HELD; K.at.fill(-99); K.seen.fill(0); K.looks = K.n = 0; unsaw(); room.plan.clear(); F.step = 'want'; F.tries = F.asks = F.need = F.next = 0; F.id++;
     if (!cover && !noChip) { cover = make(ctx.R); noChip = !cover; } if (cover) cover.clear(); const id = F.id;
     if (noChip) { P.failed = true; say('old', 'This phone cannot use real cover. The game plays as before.'); return; }
-    D.start({ video: ctx.dom.cam, poseAt, onAnswer, onMemory, onLag: (s) => { if (sen.cameraDelay) sen.cameraDelay(s); }, turned: () => !!ctx.View.rot, onState: (s, why) => { if (id !== F.id || s === 'on') return; P.failed = true; if (s === 'off') { say(why, D.words()); if (LASTS.test(why)) P.over = why; } } }).catch(() => { P.failed = true; });
+    D.start({ video: ctx.dom.cam, poseAt, onAnswer, onMemory, onLag: (s) => { if (sen.cameraDelay) sen.cameraDelay(s); }, turned: () => !!ctx.View.rot, onState: (s, why) => { if (id !== F.id || s === 'on') return; P.failed = true; if (s === 'off') { say(why, D.words()); if (LASTS.test(why)) P.over = why; if (why === 'wrong') other(); } } }).catch(() => { P.failed = true; });
   }
   function halt() { P.run = false; P.sure = 0; F.step = 'none'; F.id++; look = null; memory = null; M = null; D.stop(); if (cover) cover.clear(); over(); }
   /** It has faded out: from now on the switch is off, and the note says why. */
@@ -82,19 +83,24 @@ export function createRoom(opt = {}) {
   const quiet = (now) => G.phase !== 'countdown' && (G.phase !== 'play' || now - P.playAt > BANNER);
   function onAnswer(a) {
     if (!P.run) return; const t = P.now; P.lookAt = t; if (a.light >= 0) P.dark = a.light < (P.dark ? BRIGHT : DARK);
-    if (F.step === 'do' && a.view.pitch < LOW + 6) F.looks++; if (a.floor) F.need = F.need || t; else if (a.cut) { F.need = 0; F.good++; }
-    if (!a.cut) { if (a.against && ++P.against >= AGAINST) P.stale = true; if (look && t - look.at > old(OLD)) { look = null; cover.blind(t); } return; }
+    if (F.step === 'do' && a.view.pitch < LOW + 6) F.looks++; if (a.floor) F.need = F.need || t; else if (a.fit) { F.need = 0; F.good++; }
+    if (!a.fit) {      // no metres. The last look that had them counts on for a moment; then what the floor alone proves about this one (cutFloor of cut.js)
+      if (a.against && ++P.against >= AGAINST) P.stale = true; const gone = !look || t - look.at > old(OLD), off = !!look && !look.bare && elsewhere(look, a.view);
+      if (a.cut && (gone || off || look.bare || P.stale) && F.step !== 'do' && F.step !== 'end') { look = { at: t, bare: true }; P.bareAt = t; cover.look(a, t); vague(a.view, t, false); } else if (look && (gone || off)) { look = null; cover.blind(t); } return;
+    }
     if (F.step === 'do' || F.step === 'end') return;                    // the metres are only being found out
-    touched(a.view);
-    P.against = 0; P.stale = false; P.goodAt = t; look = { at: t }; cover.look(a, t); P.lx = num(a.view.x); P.lz = num(a.view.z);
+    touched(a.view); vague(a.view, t, true);
+    P.against = 0; P.stale = P.strolled = false; P.goodAt = t; look = { at: t, yaw: a.view.yaw, pitch: a.view.pitch }; cover.look(a, t); P.lx = num(a.view.x); P.lz = num(a.view.z);
   }
+  /** Half of this picture lies beside the last look that had metres: what that one says does not help here. */
+  const elsewhere = (l, v) => Math.abs((v.yaw - l.yaw + 540) % 360 - 180) > ASIDE || Math.abs(v.pitch - l.pitch) > ASIDE * 0.6;
   function onMemory(m) { if (!P.run || !M || !swapMemory(M, m)) return; memory = m; renew(m.looks); M.px = P.x - P.lx; M.pz = P.z - P.lz; if (cover && F.step !== 'do' && F.step !== 'end') { cover.memory(m); P.goodAt = Math.max(P.goodAt, P.now - 1); } }
-  /** What was seen is not true any more. */
-  function doubt() { P.stale = true; D.clear(); if (F.step === 'do') F.step = 'want'; }          // in the middle of the floor look: its looks are gone too, it begins again
+  /** What was seen is not true any more. After steps nobody measured (strolled) it is still the same room, a metre or two beside: the bots go by it until a look tells it anew. */
+  function doubt() { P.stale = true; P.strolled = false; P.bareAt = -99; unsaw(); D.clear(); if (F.step === 'do') F.step = 'want'; }          // in the middle of the floor look: its looks are gone too, it begins again
 
   function update(dt, now) {
     if (!ctx) return; P.now = now; if (P.later && quiet(now)) { ctx.bus.emit('toast', { text: P.later, kind: 'info' }); P.later = ''; }
-    if (!have && G.cfg.cover && !P.went && here()) { P.went = true; learn().then((c) => { if (c.route && !have && !loading && G.cfg.cover) get(); }); }      // the page went away before all pieces were here, or the browser threw them out: on with it, quietly
+    if (!have && G.cfg.cover && !P.went && here()) { P.went = true; learn().then((c) => { if (c.route && !have && !loading && G.cfg.cover && agreed()) get(); }); }      // the page went away before all pieces were here, or the browser threw them out: on with it, quietly
     if (!here() || !G.cfg.cover || !have) { if (P.run) halt(); tell(); return; }
     const p = G.pose; if (!P.run) { if (!p.ok || !p.camera) { tell(); return; } begin(); }
     if (P.failed) { fade(0, dt); draw(now, dt); if (!P.sure) over(); tell(); return; }
@@ -103,7 +109,8 @@ export function createRoom(opt = {}) {
     walked(dt, p); if (sen.gaps !== undefined && sen.gaps !== P.gaps) { P.gaps = sen.gaps; doubt(); }
     if (M) M.tick(now); const V = ctx.mods.Vision || NONE; floorStep(now, p, dt);
     if (!lobby() || F.step !== 'want') { NOW.moving = p.moving === true; NOW.calm = P.dark && !lit(V) ? 3 : lobby() && F.step !== 'do' ? 2 : room.calm; NOW.cut = V.cutAt === now; NOW.rate = room.rate; NOW.slower = room.slower; D.update(now, NOW); }      // waiting for friends costs nothing until he turns, and little after
-    P.why = P.dark ? 'dark' : P.stale ? 'moved' : now - P.goodAt > old(GONE) ? 'blind' : '';
+    const lost = P.stale ? 'moved' : now - P.goodAt > old(GONE) ? 'blind' : '', few = now - P.bareAt <= old(OLD);      // what is remembered is not true any more, or nothing is; but the picture itself still says what stands far behind something near
+    P.bare = !!lost && few && (P.stale || !place()); P.why = P.dark ? 'dark' : few ? '' : lost;
     fade(D.state === 'on' && !P.why && !lobby() && F.step !== 'do' && F.step !== 'end' ? 1 : 0, dt);
     if (P.sure > 0.3 && !P.swept && memory) { P.swept = true; cover.sweep(now); }
     draw(now); tell();
@@ -111,11 +118,11 @@ export function createRoom(opt = {}) {
   /** A phone whose passes take long has older looks: they count longer, or it would never have any. */
   const old = (s) => Math.max(s, 0.003 * (D.ms || 0));
   const fade = (to, dt) => { P.sure = to > P.sure ? Math.min(to, P.sure + dt / FADE) : Math.max(to, P.sure - dt / FADE); };
-  /** Did the player go somewhere? With a good GPS what is known goes with him; without one it is doubted as soon as he walks. */
+  /** Did the player go somewhere? With a good GPS what is known goes with him; without one, or with a rough one that cannot say how far, it is doubted as soon as he walks. */
   function walked(dt, p) {
     const s = G.self, x = num(s && s.x), z = num(s && s.z), dx = x - P.sx, dz = z - P.sz; P.sx = x; P.sz = z;
-    if (!p.anchor) { if (p.moving === true && p.acc <= WALK_ACC && Math.abs(dx) + Math.abs(dz) < 1) { const X = dx * P.dc - dz * P.ds, Z = dz * P.dc + dx * P.ds; P.x += X; P.z += Z; if (M) { M.px += X; M.pz += Z; } } P.steps = 0; return; }
-    P.steps = p.steps ? P.steps + dt : 0; if (P.steps > STEPS) { P.steps = 0; doubt(); }
+    if (!p.anchor && !(p.acc > WALK_ACC)) { if (p.moving === true && Math.abs(dx) + Math.abs(dz) < 1) { const X = dx * P.dc - dz * P.ds, Z = dz * P.dc + dx * P.ds; P.x += X; P.z += Z; if (M) { M.px += X; M.pz += Z; } } P.steps = 0; return; }
+    P.steps = p.steps ? P.steps + dt : 0; if (P.steps > STEPS) { P.steps = 0; doubt(); P.strolled = true; }
   }
   /** What holds all figures on the screen, in shares of it: only there edges are soft. */
   function area() {
@@ -129,7 +136,7 @@ export function createRoom(opt = {}) {
     const cx = ax * Q[0] / az, r = 1.1 * k * Q[0] / az, y0 = (ay - 0.3) * Q[5] / az, y1 = (ay + 2.6 * k) * Q[5] / az, tilt = 0.35 * (y1 - y0); if (cx + r < -1 || cx - r > 1 || y1 < -1 || y0 > 1) return; many++;
     AREA[0] = Math.min(AREA[0], cx - r - tilt * 0.3); AREA[2] = Math.max(AREA[2], cx + r + tilt * 0.3); AREA[1] = Math.min(AREA[1], y0); AREA[3] = Math.max(AREA[3], y1);
   }
-  function draw(now) { if (!cover) return; const p = G.pose; cover.frame(now, P.sure, num(p.turn), num(p.pitch), num(p.roll), P.sure > 0.1 ? area() : null); }
+  function draw(now) { if (!cover) return; const p = G.pose; cover.frame(now, P.sure, num(p.turn), num(p.pitch), num(p.roll), P.sure > 0.1 ? area() : null, P.bare); }
 
   /* ---------- the floor look ---------- */
   function floorStep(now, p, dt) {
@@ -164,10 +171,17 @@ export function createRoom(opt = {}) {
   }
 
   /* ---------- questions ---------- */
-  const num = (v, d = 0) => (Number.isFinite(v) ? v : d), asks = () => P.run && P.sure >= 0.5 && !!M;
+  const num = (v, d = 0) => (Number.isFinite(v) ? v : d), asks = () => P.run && P.sure >= 0.5 && !!M, held = () => (P.bare ? null : memory);      // is anything hidden at all
+  /** Is it known where things stand? As long as he is in the same place, a few steps more or less: he may look at a house wall or the sky for a minute, where no look has metres, and the yard behind him is as it was. Whether the picture hides anybody meanwhile (asks) is another question. */
+  const place = () => P.run && !P.failed && !!M && !!memory && M.looks > 0 && (!P.stale || P.strolled) && P.now - P.goodAt < HELD, maps = () => place() && !lobby() && F.step !== 'do' && F.step !== 'end';
   /** Game direction -> the memory's. */
   const X = (x, z) => x * P.dc - z * P.ds, Z = (x, z) => z * P.dc + x * P.ds;
-  function hides(x, y, z) { if (!asks()) return false; const a = x - num(G.self.x), b = z - num(G.self.z); return hidden(cover.now, memory, X(a, b), y - EYE, Z(a, b)); }
+  function hides(x, y, z) { if (!asks()) return false; const a = x - num(G.self.x), b = z - num(G.self.z), x1 = X(a, b), z1 = Z(a, b); return hidden(cover.now, held(), x1, y - EYE, z1) || turned(x1, z1); }
+  /** A side that has no metres and is not in the picture now: whoever was behind the wall there when he looked at it is behind it still. */
+  function turned(x, z) {
+    const L = cover.now, i = part(x, z); if (!(P.now - U.saw[i] < VAGUE && x * x + z * z > U.m[i] * U.m[i]) || (!P.bare && M.know(x, 0, z, M.out).trust > 0)) return false; if (!L) return true;      // a hand before the camera is no wall
+    const R = L.R, w = -(R[6] * x + R[8] * z); return w < 1e-6 || Math.abs((R[0] * x + R[2] * z) / w / L.tx) > RIM;
+  }
   function share(p, size = 1) {
     if (!asks()) return 1; const x = num(p.rx, num(p.x)), z = num(p.rz, num(p.z)), a = x - num(G.self.x), b = z - num(G.self.z), l = Math.sqrt(a * a + b * b) || 1; let n = 0;
     for (let i = 0; i < MAN.length; i++) { const s = MAN[i][0] * size; if (!hides(x - b / l * s, MAN[i][1] * size, z + a / l * s)) n++; } return n / MAN.length;
@@ -176,10 +190,27 @@ export function createRoom(opt = {}) {
     if (!asks()) return true; const a = x - num(G.self.x), b = z - num(G.self.z), l = Math.sqrt(a * a + b * b) || 1;
     for (let i = 0; i < 4; i++) { const s = MAN[i][0] * size; if (!hides(x - b / l * s, MAN[i][1] * size, z + a / l * s)) return true; } return false;
   }
-  const from = (dir) => (asks() ? hideFrom(cover.now, memory, X(dir[0], dir[2]), dir[1], Z(dir[0], dir[2])) : Infinity);
+  const from = (dir) => (asks() ? hideFrom(cover.now, held(), X(dir[0], dir[2]), dir[1], Z(dir[0], dir[2])) : Infinity);
+  /* Never for the picture. For where bots go (aside), and for who is seen on the sides he has turned away from (turned): something was seen there whose metres nobody has, and by what it says of the floor (cutFloor) it is nearer than (x, z). Whoever is there may still be shown, for the
+   * mask is careful; but it may well be a wall he is behind. By UN directions, for VAGUE seconds, until a look has the metres or he moves. What fills the picture this near goes on beside it: WIDER degrees more. */
+  const unsaw = () => { U.at.fill(-99); U.ok.fill(-99); U.saw.fill(-99); }, U = { m: new Float64Array(UN), at: new Float64Array(UN).fill(-99), ok: new Float64Array(UN).fill(-99), saw: new Float64Array(UN).fill(-99) }, part = (x, z) => Math.floor((Math.atan2(x, -z) / (2 * Math.PI) + 1) * UN) % UN;
+  function vague(v, t, good) {
+    const half = Math.atan(Math.tan(v.hfov * DEG / 2) * RIM) / DEG - 0.5, bin = 360 / UN;
+    for (let i = 0; i < UN; i++) {
+      const off = ((i + 0.5) * bin - v.yaw + 540) % 360 - 180, seen = Math.abs(off) < half + bin / 2; if (Math.abs(off) > half + WIDER) continue;
+      if (good) { if (seen) { U.at[i] = U.saw[i] = -99; U.ok[i] = t; } continue; } if (!seen && t - Math.max(U.ok[i], U.saw[i]) < VAGUE) continue;
+      const a = (v.yaw + Math.max(-half, Math.min(half, off))) * DEG, m = hideFrom(cover.now, null, Math.sin(a), 0, -Math.cos(a)); if (seen || m < WALLED) { U.m[i] = m; U.at[i] = t; if (seen) U.saw[i] = t; }
+    }
+  }
+  const dim = (i, d) => P.now - U.at[i] < VAGUE && d > U.m[i] * DOUBT;
+  /** -> 0: nothing speaks against somebody standing at (x, z). Else the shorter way round the player to where that is so is so many radians to the right (below 0: to the left); and 0 when it is like that all round him */
+  function aside(x, z) {
+    if (!P.run || P.failed) return 0; const a = x - num(G.self.x), b = z - num(G.self.z), i = part(X(a, b), Z(a, b)), d = Math.sqrt(a * a + b * b); if (!dim(i, d)) return 0;
+    for (let q = 1; q <= UN / 2; q++) { if (!dim((i + q) % UN, d)) return q * 2 * Math.PI / UN; if (!dim((i - q + UN) % UN, d)) return -q * 2 * Math.PI / UN; } return 0;
+  }
   /** What a shot ends on. The mask decides whether; the memory says how far exactly: the mask itself begins a little behind the thing (Memory.needs). */
   function wall(dir, max, out) {
-    const m = from(dir); out.t = Infinity; out.soft = false; if (m === Infinity) return Infinity;
+    const m = from(dir); out.t = Infinity; out.soft = false; if (m === Infinity) return Infinity; if (P.bare) { for (let i = 0; i < 3; i++) out.n[i] = -dir[i]; out.flat = false; return m * 0.93 < max ? out.t = m * 0.93 : Infinity; }
     const x = X(dir[0], dir[2]), z = Z(dir[0], dir[2]), c = M.know(x, dir[1], z, M.out), t = c.trust > 0 && c.m > m * 0.6 && c.m < m * 0.97 ? c.m : m * 0.93; if (!(t < max)) return Infinity;
     const n = normal(dir, out.n), d = -(n[0] * dir[0] + n[1] * dir[1] + n[2] * dir[2]); if (!(d > 0.2)) { n[0] = -dir[0]; n[1] = -dir[1]; n[2] = -dir[2]; }      // at an edge nobody can say which way it looks
     // low, and nothing above it at the height of a man's chest: what one sits or lies on. Out of doors it is a hedge as often as a car
@@ -189,25 +220,26 @@ export function createRoom(opt = {}) {
     return out.t = t;
   }
   function cast(ax, ay, az, dx, dy, dz, max) { const a = ax - num(G.self.x), b = az - num(G.self.z); return M.ray(X(a, b), ay, Z(a, b), X(dx, dz), dy, Z(dx, dz), max, EYE); }
-  function ray(from, dir, max = 60) { if (!asks()) return null; const t = cast(from[0], from[1], from[2], dir[0], dir[1], dir[2], max); return t < Infinity ? t : null; }
+  function ray(from, dir, max = 60) { if (!maps()) return null; const t = cast(from[0], from[1], from[2], dir[0], dir[1], dir[2], max); return t < Infinity ? t : null; }
   function touch(p, i, n) {
-    if (!asks()) return; const a = p[i] - G.self.x, b = p[i + 2] - G.self.z; if (!M.touch(X(a, b), p[i + 1], Z(a, b), n[4], EYE, n)) return;
+    if (!maps()) return; const a = p[i] - G.self.x, b = p[i + 2] - G.self.z; if (!M.touch(X(a, b), p[i + 1], Z(a, b), n[4], EYE, n)) return;
     const x = n[0], z = n[2]; n[0] = x * P.dc + z * P.ds; n[2] = z * P.dc - x * P.ds;
   }
-  /** Asked from both ends, because only the skin of a thing is known, and on this phone's side. What lies in the skin itself is not stopped by it. */
+  /** Asked from both ends, because only the skin of a thing is known, and on this phone's side. What lies in the skin itself is not stopped by it. No metres: then what the picture hides
+   *  at one end only (the player's own end it never hides) has something real before it. */
   function between(ax, ay, az, bx, by, bz) {
-    if (!asks()) return false; let dx = bx - ax, dy = by - ay, dz = bz - az; const l = Math.sqrt(dx * dx + dy * dy + dz * dz), e = 0.3, m = l - 2 * e; if (l < 1.2) return false; dx /= l; dy /= l; dz /= l;
+    let dx = bx - ax, dy = by - ay, dz = bz - az; const l = Math.sqrt(dx * dx + dy * dy + dz * dz), e = 0.3, m = l - 2 * e; if (l < 1.2) return false; if (!maps()) return hides(ax, ay, az) !== hides(bx, by, bz); dx /= l; dy /= l; dz /= l;
     const s = cast(ax + dx * e, ay + dy * e, az + dz * e, dx, dy, dz, m); if (s > 0.01 && s < m) return true; const t = cast(bx - dx * e, by - dy * e, bz - dz * e, -dx, -dy, -dz, m); return t > 0.01 && t < m;
   }
   const NRM = { x: 0, y: 1, z: 0 };
   function normal(dir, out) {
-    out[0] = 0; out[1] = 1; out[2] = 0; if (!asks()) return out; const x = X(dir[0], dir[2]), z = Z(dir[0], dir[2]); M.normal(Math.atan2(x, -z) / DEG, Math.atan2(dir[1], Math.sqrt(x * x + z * z)) / DEG, NRM);
+    out[0] = 0; out[1] = 1; out[2] = 0; if (!maps()) return out; const x = X(dir[0], dir[2]), z = Z(dir[0], dir[2]); M.normal(Math.atan2(x, -z) / DEG, Math.atan2(dir[1], Math.sqrt(x * x + z * z)) / DEG, NRM);
     out[0] = NRM.x * P.dc + NRM.z * P.ds; out[1] = NRM.y; out[2] = NRM.z * P.dc - NRM.x * P.ds; return out;
   }
   /** The nearest thing of these heights on the way from the player along (ux, uz), for something as wide as a man. */
   function ahead(ux, uz, y0, y1, max) { let t = Infinity; const x = G.self.x, z = G.self.z; for (let y = y0; y <= y1 + 1e-6; y += 0.3) for (let s = -1; s <= 1; s++) t = Math.min(t, cast(x - uz * 0.28 * s, y, z + ux * 0.28 * s, ux, 0, uz, max)); return t; }
-  /** The first tall thing a little to one side of what stands t metres ahead; 0: nobody has looked there. */
-  const beside = (ux, uz, t, s) => (M.know(X(ux * t - uz * s, uz * t + ux * s), 1.5 - EYE, Z(ux * t - uz * s, uz * t + ux * s), M.out).trust > 0.25 ? cast(num(G.self.x), 1.5, num(G.self.z), ux * t - uz * s, 0, uz * t + ux * s, 12) * t / Math.sqrt(t * t + s * s) : 0);
+  /** The first tall thing a little to one side of what stands t metres ahead, looked for as far as max; 0: nobody has looked there. */
+  const beside = (ux, uz, t, s, max) => (M.know(X(ux * t - uz * s, uz * t + ux * s), 1.5 - EYE, Z(ux * t - uz * s, uz * t + ux * s), M.out).trust > 0.25 ? cast(num(G.self.x), 1.5, num(G.self.z), ux * t - uz * s, 0, uz * t + ux * s, max) * t / Math.sqrt(t * t + s * s) : 0);
   /** 1/metres at 1.5 m height, a radians to the side of (ux, uz) (right is positive), for a thing about t metres off; 0: not known. */
   function off(ux, uz, a, t) { const c = Math.cos(a), n = Math.sin(a), x = ux * c - uz * n, z = uz * c + ux * n, k = M.know(X(x, z), (1.5 - EYE) / Math.max(1, t), Z(x, z), M.out); return k.trust > 0.25 ? 1 / k.m : 0; }
   /** How far one sees past the edge of the tall thing t metres ahead, if it has one within the width of a man to this side. 0: no edge, or nobody knows what is beside it.
@@ -229,7 +261,7 @@ export function createRoom(opt = {}) {
     const one = (k1 + k2) / 2, grows = k3 && k4 ? Math.max(0, one - (k3 + k4) / 2) / 2 : 0, m = Math.cos(e) / (one + grows * (e / CELL + 1.5)); return m > t + BEHIND * 1.3 ? m : 0;      // so much nearer with every half degree
   }
   /** What stands t metres ahead is tall: where it ends for somebody who steps behind it. */
-  function past(ux, uz, t) { const a = beside(ux, uz, t, -SLIM), b = beside(ux, uz, t, SLIM), m = Math.min(a, b); return m > t + BEHIND * 1.3 || t > 8 ? m : Math.max(edge(ux, uz, t, -1), edge(ux, uz, t, 1)); }
+  function past(ux, uz, t, max) { const a = beside(ux, uz, t, -SLIM, max), b = beside(ux, uz, t, SLIM, max), m = Math.min(a, b); return m > t + BEHIND * 1.3 || t > 8 ? m : Math.max(edge(ux, uz, t, -1), edge(ux, uz, t, 1)); }
   /** Something low stands there and nobody has seen yet what is above it: it is taken for a wall. Whoever stood behind it would be a chest on a bare wall (the first look at a wall often knows only its lower half). */
   const higher = (ux, uz, low) => (low < Infinity && !(M.know(X(ux, uz), (1.5 - EYE) / Math.max(1, low), Z(ux, uz), M.out).trust > 0) ? low : Infinity);
   /** How far behind its front edge, t metres ahead, a low thing is behind: past its back edge, seen over its top, so that it hides him from there down and he does not stand in its back. Up the
@@ -259,49 +291,53 @@ export function createRoom(opt = {}) {
     if (Math.abs(P.x - K.x) + Math.abs(P.z - K.z) > SHIFTED) { K.at.fill(-99); K.x = P.x; K.z = P.z; } const c = Math.floor((bearing(X(ux, uz), -Z(ux, uz)) / (2 * Math.PI) + 1) * RING) % RING, a = M.sn[c], b = -M.cn[c]; K.ux = a * P.dc + b * P.ds; K.uz = b * P.dc - a * P.ds;
     if (P.now - K.at[c] < KEPT && K.to[c] >= max) return c; const far = Math.max(max, OUT); K.at[c] = P.now; K.to[c] = far; K.by[c] = K.of[c] = -1; K.wall[c] = ahead(K.ux, K.uz, 1.5, 1.5, far / WALL + 0.6); K.low[c] = ahead(K.ux, K.uz, 0.35, 0.95, far + BEFORE + 0.1); return c;
   }
-  const within = (m, max) => (m < max ? m : Infinity), beyondIt = (c, wall) => { if (K.by[c] !== wall) { K.by[c] = wall; K.past[c] = past(K.ux, K.uz, wall); } return K.past[c]; }, deep = (c, low) => { if (K.of[c] !== low) { K.of[c] = low; K.rear[c] = low + depth(K.ux, K.uz, low); } return K.rear[c]; };
+  const within = (m, max) => (m < max ? m : Infinity), beyondIt = (c, wall) => { if (K.by[c] !== wall) { K.by[c] = wall; K.past[c] = past(K.ux, K.uz, wall, K.to[c] / WALL + 0.6); } return K.past[c]; }, deep = (c, low) => { if (K.of[c] !== low) { K.of[c] = low; K.rear[c] = low + depth(K.ux, K.uz, low); } return K.rear[c]; };
   function stand(x, z, out) {
-    out[0] = x; out[1] = z; if (!asks()) return false; const dx = x - num(G.self.x), dz = z - num(G.self.z), d = Math.sqrt(dx * dx + dz * dz); if (!(d > 0.01)) return false; const ux = dx / d, uz = dz / d;
+    out[0] = x; out[1] = z; if (!maps()) return false; const dx = x - num(G.self.x), dz = z - num(G.self.z), d = Math.sqrt(dx * dx + dz * dz); if (!(d > 0.01)) return false; const ux = dx / d, uz = dz / d;
     const c = toward(ux, uz, d); let wall = within(K.wall[c], d / WALL + 0.6), low = within(K.low[c], d + BEFORE + 0.1); if (wall === Infinity && low === Infinity) { if (d >= NEAREST) return false; out[0] = G.self.x + ux * NEAREST; out[1] = G.self.z + uz * NEAREST; return true; } if (wall === Infinity) wall = higher(ux, uz, low);
     if (wall < d / WALL) { const far = beyondIt(c, wall); if (far > wall + BEHIND * 1.3) { low = Math.min(low, wall); wall = far; } }      // a person, a pillar, a lamp, the edge of a wardrobe: one can stand behind it as behind a sofa
     let to = Math.min(d, wall * WALL); const rear = to > low - BEFORE ? deep(c, low) : Infinity; if (to > low - BEFORE && to < rear) { const back = Math.max(rear, Math.min(low + CLEAR, wall * WALL)), front = low - BEFORE; to = back <= wall * WALL && (back - to < to - front || front < NEAREST) ? back : front; }
     to = Math.max(NEAREST, to); if (to !== d) { out[0] = G.self.x + ux * to; out[1] = G.self.z + uz * to; } return true;
   }
   function along(ux, uz, max, out) {
-    out[0] = max; out[1] = out[2] = Infinity; if (!asks()) return out; const c = toward(ux, uz, max); let wall = within(K.wall[c], max / WALL), low = within(K.low[c], max + BEFORE); if (wall === Infinity) wall = higher(ux, uz, low); out[2] = Math.min(max, wall * WALL);
+    out[0] = max; out[1] = out[2] = Infinity; if (!maps()) return out; const c = toward(ux, uz, max); let wall = within(K.wall[c], max / WALL), low = within(K.low[c], max + BEFORE); if (wall === Infinity) wall = higher(ux, uz, low); out[2] = Math.min(max, wall * WALL);
     if (wall < max / WALL) { const far = beyondIt(c, wall); if (far > wall + BEHIND * 1.3) { low = Math.min(low, wall); wall = far; out[2] = Math.min(max, wall * WALL); } }
     out[0] = Math.min(out[2], low - BEFORE); out[1] = low < Infinity ? deep(c, low) : Infinity; return out;
   }
   /** Has the camera seen, not long ago, what is to be seen at chest height in the direction of (x, z)? */
-  function beyond(x, z) { if (!asks()) return false; const a = x - num(G.self.x), b = z - num(G.self.z), l = Math.sqrt(a * a + b * b) || 1; return M.know(X(a, b) / l, (1.5 - EYE) / l, Z(a, b) / l, M.out).trust > 0.25; }
+  function beyond(x, z) { if (!maps()) return false; const a = x - num(G.self.x), b = z - num(G.self.z), l = Math.sqrt(a * a + b * b) || 1; return M.know(X(a, b) / l, (1.5 - EYE) / l, Z(a, b) / l, M.out).trust > 0.25; }
   const SPOT = [0, 0];
   const free = (x, z) => !stand(x, z, SPOT) || Math.abs(SPOT[0] - x) + Math.abs(SPOT[1] - z) < 0.06;
   function way(ax, az, bx, bz) {
-    if (!asks()) return true; const dx = bx - ax, dz = bz - az, l = Math.sqrt(dx * dx + dz * dz); if (l < 0.05) return true;
+    if (!maps()) return true; const dx = bx - ax, dz = bz - az, l = Math.sqrt(dx * dx + dz * dz); if (l < 0.05) return true;
     for (const y of [0.45, 1.3]) if (cast(ax, y, az, dx, 0, dz, l) < l) return false; for (let t = 0.5; t < l; t += 0.5) if (!free(ax + dx * t / l, az + dz * t / l)) return false; return free(bx, bz);
   }
 
   /* ---------- the question, the files, the switch ---------- */
   /** What this phone can do, asked once, quietly. idle: only when somebody still needs to know. It wakes the graphics chip, so a player who said no and a phone that cannot are left in peace. */
-  function learn(idle) { if (idle && !knows && !G.cfg.cover && note().asked) return Promise.resolve(null); if (!knows) knows = D.can().then(async (c) => { have = c.route ? await D.has() : false; room.can = c; tell(); return c; }).catch(() => { room.can = { route: '', why: 'old' }; return room.can; }); return knows; }
+  function learn(idle) { if (idle && !knows && !G.cfg.cover && note().asked) return Promise.resolve(null); if (!knows) knows = D.can().then(async (c) => { have = c.route ? await D.has() : false; more = c.route && !have ? await D.left() : 0; room.can = c; tell(); return c; }).catch(() => { room.can = { route: '', why: 'old' }; return room.can; }); return knows; }
   const mb = (n) => (n >= 1e6 ? Math.round(n / 1e6) + ' MB' : '1 MB');
-  /** Ask the player now? -> null, or { size } for the card. */
-  const offer = () => (room.can && room.can.route && !have && !G.cfg.cover && !note().asked && !loading ? { size: mb(D.size().wire) } : null);
-  const answered = () => keep({ asked: 1 });
+  const size = () => mb(more || D.size().wire), agreed = () => note().files === D.key;
+  /** Ask the player now? Never over a match that runs: the next lobby or the next Start will do. -> null, or { size, again } for the card. again: he has real cover, but the game has a better network now. */
+  function offer() { if (G.phase === 'countdown' || G.phase === 'play' || !room.can || !room.can.route || have || loading) return null; const again = !!G.cfg.cover; return (again ? agreed() : note().asked) ? null : { size: size(), again }; }
+  /** He has seen the question, whatever he said. A yes is turnOn(), right after this; without it the switch is off, also for him who had the old files: they are of no use to anybody now. */
+  function answered(yes) { const q = offer(); keep({ asked: 1, ...(room.can && room.can.route ? { files: D.key } : null) }); if (!q || !q.again) return; write(G, 'cover', false); if (!yes) D.tidy(); }
   /** The one line for a phone that cannot, or ''. */
   function cannot() { if (!room.can || room.can.route || note().told || !quiet(clock())) return ''; keep({ told: room.can.why || 'old', asked: 1 }); return 'This phone cannot use real cover. The game plays as before.'; }
   /** Yes: bring the files if they are not here, or try again what was given up. Needs no more taps. -> did it work? */
   async function turnOn() {
-    answered(); const no = note().off; keep({ told: '', off: '' }); if (loading) { if (!loading.stop) return false; await loading.job; if (loading) return false; } const c = await learn(); if (!c.route) return false; if (P.failed || D.state === 'off') room.wish = true; if (no || D.state === 'off') D.again(); P.words = P.gave = P.over = ''; P.failed = false;
+    keep({ asked: 1 }); const no = note().off; keep({ told: '', off: '' }); if (loading) { if (!loading.stop) return false; await loading.job; if (loading) return false; } const c = await learn(); if (!c.route) return false; keep({ files: D.key }); if (P.failed || D.state === 'off') room.wish = true; if (no || D.state === 'off') D.again(); P.words = P.gave = P.over = ''; P.failed = false;
     write(G, 'cover', true); if (have && D.state !== 'off') { if (P.run) halt(); tell(); return true; }
     return get();
   }
   /** The files, or the rest of them: a piece that is here is not loaded again. A line that broke may be asked for once more by the card. */
   async function get() {
-    const l = loading = { part: 0, stop: false, job: null }; tell(); l.job = D.get((s) => { l.part = s.part; }).catch(() => ({ ok: false, why: 'error' })); const r = await l.job; loading = null; have = r.ok || have;
-    if (!r.ok) { write(G, 'cover', false); D.why = r.why; P.words = D.words(); if (r.why === 'net') keep({ asked: 0 }); if (r.why !== 'stopped') ctx.bus.emit('toast', { text: 'Real cover: ' + P.words + (r.why === 'net' ? ' Turn it on again in Settings.' : ''), kind: 'warn' }); }
+    const l = loading = { part: 0, stop: false, job: null }; tell(); l.job = D.get((s) => { l.part = s.part; }).catch(() => ({ ok: false, why: 'error' })); const r = await l.job; loading = null; have = r.ok || have; if (!r.ok) more = await D.left();
+    if (!r.ok) { write(G, 'cover', false); D.why = r.why; P.words = D.words(); if (r.why === 'net') keep({ asked: 0 }); if (r.why === 'wrong' && await other()) { ctx.bus.emit('toast', { text: P.words = 'Real cover did not work this way. Another way needs one more download.', kind: 'info' }); tell(); return false; } if (r.why !== 'stopped') ctx.bus.emit('toast', { text: 'Real cover: ' + P.words + (r.why === 'net' ? ' Turn it on again in Settings.' : ''), kind: 'warn' }); }
     tell(); return r.ok;
   }
+  /** The graphics chip got the known picture wrong. The processor may do it: other files, so the player is asked once more. -> is there another way? */
+  async function other() { knows = null; const c = await learn(); if (c.route && !have) keep({ asked: 0 }); return !!c.route; }
   function turnOff() { write(G, 'cover', false); if (loading) { loading.stop = true; D.halt(); } if (P.run) halt(); tell(); }
   /** For the switch in Settings: { can, on, hint }. */
   function about() {
@@ -309,10 +345,10 @@ export function createRoom(opt = {}) {
     if (loading && !loading.stop) return { can: true, on: true, hint: 'Getting it: ' + Math.round(loading.part * 100) + ' %. You can play meanwhile.' };
     if (P.gave === 'hot' && G.cfg.cover) return { can: true, on: true, hint: 'The phone is warm. Real cover is back with the next match.' };
     const no = P.words || (D.state === 'off' ? D.words() : note().off ? words(note().off) : ''); if (no) return { can: true, on: false, hint: no + (/again|reload|normal/i.test(no) ? '' : ' Switch it on to try again.') };
-    return { can: true, on: !!G.cfg.cover && have, hint: 'Real walls and furniture hide the bots behind them.' + (have ? '' : ' Downloads ' + mb(D.size().wire) + ' once.') };
+    return { can: true, on: !!G.cfg.cover && have, hint: 'Real walls and furniture hide the bots behind them.' + (have ? '' : ' Downloads ' + size() + ' once.') };
   }
   function words(why) { const w = D.why; D.why = why; const t = D.words(); D.why = w; return t; }
-  async function forget() { if (P.run) halt(); have = false; write(G, 'cover', false); await D.forget(); tell(); }
+  async function forget() { if (P.run) halt(); have = false; more = 0; write(G, 'cover', false); await D.forget(); tell(); }
 
   function tell() { const s = room.state; if (s === was) return; was = s; for (const f of hear) f(s); }
   const room = {
@@ -323,15 +359,15 @@ export function createRoom(opt = {}) {
     rate: 60, slower: null,
     init(c) {
       ctx = c; G = c.G; D = c.mods.Depth; sen = c.mods.Sensors;
-      ctx.bus.on('phase', (e) => { if (e && e.to === 'home') P.failed = P.went = false; if (e && e.to === 'play') P.playAt = clock(); if (e && e.to === 'countdown') { P.countAt = clock(); if (P.run && P.failed) halt(); else if (P.run && (F.step === 'late' || (F.step === 'done' && P.now - F.done > AGAIN))) { F.step = 'want'; F.tries = 0; } F.asks = F.next = 0; if (G.world === 'ar') learn(true); } });
+      ctx.bus.on('phase', (e) => { if (e && e.to === 'home') P.failed = P.went = false; if (e && e.to === 'play') { P.playAt = clock(); if (G.world === 'ar') learn(true); } if (e && e.to === 'countdown') { P.countAt = clock(); if (P.run && P.failed) halt(); else if (P.run && (F.step === 'late' || (F.step === 'done' && P.now - F.done > AGAIN))) { F.step = 'want'; F.tries = 0; } F.asks = F.next = 0; if (G.world === 'ar') learn(true); } });
       if (G.cfg.cover) learn();
     },
-    update, hides, share, hideFrom: from, wall, meets, ray, normal, touch, between, stand, free, beyond, way, along, learn, offer, answered, cannot, turnOn, turnOff, about, forget,
+    update, hides, share, hideFrom: from, wall, meets, aside, ray, normal, touch, between, stand, free, beyond, way, along, learn, offer, answered, cannot, turnOn, turnOff, about, forget,
     /** The network comes up behind the menu of a match in the real world, so that the 3-2-1 need not wait for it. */
     warm() { if (G.cfg.cover) learn().then(() => { if (have && !P.run) D.warm(); }); },
     onChange(f) { hear.push(f); },
     get state() { if (!P.run) return 'off'; if (P.failed) return 'off'; if (F.step === 'do' || F.step === 'end') return 'look'; if (D.state !== 'on') return 'wait'; return P.sure >= 0.5 ? 'on' : memory && P.why ? 'lost' : 'wait'; },
-    get ready() { return asks(); }, get sure() { return P.run ? P.sure : 0; }, get why() { return P.run ? P.why || '' : ''; },
+    get ready() { return asks(); }, /** and it is known where things stand: bots may be placed by it */ get mapped() { return maps(); }, get sure() { return P.run ? P.sure : 0; }, get why() { return P.run ? P.why || '' : ''; },
     get notice() { return D.notice || ''; },
     get ask() { if (F.step === 'ask' && P.run && !P.failed && G.phase === 'play') { ASK.part = F.part; return ASK; } if (!P.run || P.failed || P.dark || !(G.phase === 'countdown' || lobby()) || !(F.step === 'do' || F.step === 'end' || (F.step === 'want' && lobby() && D.state === 'on'))) return null; ASK.part = F.step === 'end' ? 1 : F.step === 'do' ? F.part : 0; return ASK; },
     get hold() { return P.run && !P.failed && !P.dark && G.phase === 'countdown' && P.now - P.countAt < HOLD && (D.state === 'start' || F.step === 'want' || F.step === 'do' || F.step === 'end'); },

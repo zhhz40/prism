@@ -75,7 +75,7 @@ export function makeCover(R) {
   const looks = [0, 1].map(() => ({ tex: sheet(), R: new Float32Array(9), tx: 1, ty: 1, on: false, cut: null, w: 1, h: 1 })), mem = sheet(); mem.wrapS = T.RepeatWrapping;
   const uMem = { value: new T.Vector3(0, 90, -90) }, uTurn = { value: new T.Matrix3() }, tMem = { value: mem }, group = new T.Group(), box = [0, 0, 0, 0], N = new Float32Array(9);
   const defs = `#define RIM ${RIM.toFixed(4)}\n#define STEP 1.35\nconst vec2 uDepth = vec2(${(0.5 * (far + near) / (far - near) + 0.5).toFixed(9)}, ${(far * near / (far - near)).toFixed(9)});\n`;
-  const meshes = []; let cur = 0, born = -9, shown = 0, wait = null, sweepAt = -9;
+  const meshes = []; let cur = 0, born = -9, shown = 0, wait = null, sweepAt = -9, have = false;
   const all = { depthTest: true, depthWrite: true, depthFunc: T.AlwaysDepth, colorWrite: false, transparent: false, toneMapped: false, fog: false, extensions: { fragDepth: true, derivatives: true } };
   for (let g = 0; g < parts; g++) {
     const mat = new T.ShaderMaterial({ ...all, uniforms: { tLook: { value: looks[0].tex }, tMem, uMem, uTurn, uLook: { value: new T.Matrix3() }, uTan: { value: new T.Vector4(1, 1, 1, 1) }, uJit: { value: new T.Vector2() }, uHow: { value: new T.Vector3(0, 1, many ? 0 : 1) } }, vertexShader: VS, fragmentShader: defs + FS });
@@ -104,10 +104,10 @@ export function makeCover(R) {
     memory(m) { wait = m; },
     /** Which look counts now, for whoever asks with numbers: the chip and they must agree. */
     get now() { const L = looks[cur]; return L.on ? L : null; },
-    /** Every frame. sure 0..1: how firmly real things hide; yaw, pitch, roll: where the picture on the screen was taken, in the room's turn; area: what holds all figures, [x0, y0, x1, y1] in shares of the screen (0, 0 = bottom left), or null */
-    frame(now, sure, yaw, pitch, roll, area) {
-      shown = sure; const on = sure > 0.01 && (looks[0].on || looks[1].on || uMem.value.x > 0);
-      if (wait && now > born + 0.001) { put(mem, wait.cut, wait.W, wait.H); uMem.value.set(1, wait.high, wait.low); wait = null; }
+    /** Every frame. sure 0..1: how firmly real things hide; yaw, pitch, roll: where the picture on the screen was taken, in the room's turn; area: what holds all figures, [x0, y0, x1, y1] in shares of the screen (0, 0 = bottom left), or null; bare: what is remembered is not true any more, only the look counts */
+    frame(now, sure, yaw, pitch, roll, area, bare) {
+      uMem.value.x = have && !bare ? 1 : 0; shown = sure; const on = sure > 0.01 && (looks[0].on || looks[1].on || uMem.value.x > 0);
+      if (wait && now > born + 0.001) { put(mem, wait.cut, wait.W, wait.H); uMem.value.set(bare ? 0 : 1, wait.high, wait.low); have = true; wait = null; }
       const t = (now - sweepAt) / SWEEP, wave = t >= 0 && t < 1 && uMem.value.x > 0; if (dots.visible !== wave) dots.visible = wave; if (!on) { show(false); if (!wave) return; }
       turnOf(yaw, pitch, roll, N); uTurn.value.set(N[0], N[1], N[2], N[3], N[4], N[5], N[6], N[7], N[8]);
       const e = R.camera.projectionMatrix.elements, tx = 1 / e[0], ty = 1 / e[5], W = gl.drawingBufferWidth, H = gl.drawingBufferHeight;
@@ -125,7 +125,7 @@ export function makeCover(R) {
     /** The wave of dots, once. */
     sweep(now) { sweepAt = now; }, get sweeping() { return dots.visible; },
     /** Everything seen is forgotten (another match, the picture was lost). */
-    clear() { looks[0].on = looks[1].on = false; uMem.value.x = 0; wait = null; born = -9; show(false); dots.visible = false; },
+    clear() { looks[0].on = looks[1].on = have = false; uMem.value.x = 0; wait = null; born = -9; show(false); dots.visible = false; },
     state: () => ({ parts, shown, on: meshes[0].visible, soft: parts > 1 && meshes[1].visible, look: looks[cur].on, memory: uMem.value.x > 0, box: box.slice() }),
   };
   // The browser took the graphics away and gave them back: the arrays of the old pictures may be in the worker by now, so both start empty and the next look fills them.

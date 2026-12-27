@@ -1,12 +1,16 @@
 Files for "real cover" (SPEC chapter on src/room). build.cjs cuts them into pieces and lays them beside the game in dist/.
-All were packed with "gzip -9 -n" and not changed otherwise. The sums are SHA-256 of the unpacked files; test/unit/room.assets.test.mjs checks them.
+All were packed with "gzip -9 -n". The two network files were changed as said below, the others were not. The sums are SHA-256 of the unpacked files;
+test/unit/room.assets.test.mjs checks them.
 
 1. Depth Anything V2 Small (the network), Apache License 2.0
    (c) the authors of Depth Anything V2: Lihe Yang, Bingyi Kang, Zilong Huang, Zhen Zhao, Xiaogang Xu, Jiashi Feng, Hengshuang Zhao
    https://github.com/DepthAnything/Depth-Anything-V2 (the Small model is Apache-2.0; the larger ones are not and are not used)
    as ONNX files: https://huggingface.co/onnx-community/depth-anything-v2-small, commit 4472b7362082ad9968fee890ca0f1e5aca36b93d
-   net-gpu.onnx.gz  onnx/model_q4f16.onnx      19126267 bytes  eca72971aea64216d767c70c534160de53b5435b588d362bac6dbd5a73f9bf1e
-   net-cpu.onnx.gz  onnx/model_quantized.onnx  27258801 bytes  fcf51f1b230362b28690bb9d1809bf0431f29cad20534e3f589bd7285547f20d
+   CHANGED for this game by tools/room-net.py: in both files the table of positions is smoothed, and in the first the 4-bit numbers are rounded anew from
+   onnx/model.onnx of the same commit. As published: model_q4f16.onnx eca72971aea64216d767c70c534160de53b5435b588d362bac6dbd5a73f9bf1e,
+   model_quantized.onnx fcf51f1b230362b28690bb9d1809bf0431f29cad20534e3f589bd7285547f20d. As they are here:
+   net-gpu.onnx.gz  onnx/model_q4f16.onnx      19126267 bytes  f723ad58f8bddb8bb560d5acfdf63c9adc67c9e5ef3c9881f1af70ee337cb8a7
+   net-cpu.onnx.gz  onnx/model_quantized.onnx  27258799 bytes  3b54a9c13b74ea292eb24e205aa3aa8ae22bf9de9d3b8bde420888f06a9c87e6
    License text: https://www.apache.org/licenses/LICENSE-2.0
 
 2. ONNX Runtime Web 1.31.1 (runs the network), MIT License, Copyright (c) Microsoft Corporation

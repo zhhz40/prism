@@ -618,6 +618,15 @@ test('a stalled frame in the countdown: with friends my clock keeps real time, a
   near(G.clock.countdown, 2.75, 1e-6, 'alone: a quarter second, as my own host counts it (Host.update)');
   step(0.5); near(G.clock.countdown, 2.25, 1e-6, 'alone: frame time from there on');
 });
+test('the numbers wait while the player shows the phone his floor, as the host does: in practice and in a match of his own nobody else is in', () => {
+  const mods = ctx.mods;
+  try {
+    for (const [role, alone, waits] of [['solo', true, true], ['host', true, true], ['host', false, false], ['guest', false, false]]) {
+      ctx.mods = { ...mods, Room: { hold: true }, ...(role === 'guest' ? {} : { Host: { active: true, alone: () => alone, H: { set: {} } } }) };
+      boot({ role }); host.welcome({ mode: 'ffa', mins: 3 }); host.phase('countdown', { countdown: RULES.countdown }); step(2); near(G.clock.countdown, waits ? RULES.countdown - 0.5 : RULES.countdown - 2, 0.06, role + (alone ? ' alone' : ' with friends'));
+    }
+  } finally { ctx.mods = mods; }
+});
 
 test('a late joiner goes straight into the running match', () => {
   boot({ role: 'guest' });
@@ -2916,6 +2925,11 @@ test('a boss wave is called by the name of its boss; other waves keep their line
   host.ev({ k: 'say', line: 'boss' });
   assert.deepEqual(says(), ['boss'], 'no wave news with it');
   for (const b of C.BOSSES) assert.ok(C.LINES['boss_' + b.id], 'a line for ' + b.id);
+});
+
+test('the first wave has its name on the screen: nobody says "Next wave incoming" over it', () => {
+  play({ mode: 'horde' }); host.ev({ k: 'wave', n: 1, count: 4 }, { k: 'say', line: 'wave' }); assert.deepEqual(says(), []); assert.deepEqual(got('wave').map((e) => e.n), [1]);
+  step(2); host.ev({ k: 'wave', n: 2, count: 5 }, { k: 'say', line: 'wave' }); assert.deepEqual(says(), ['wave']);
 });
 
 test('a cleared wave before a boss wave says that a boss is next', () => {

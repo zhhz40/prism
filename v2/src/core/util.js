@@ -4,6 +4,14 @@ export const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 export const lerp = (a, b, t) => a + (b - a) * t;
 /** Frame-rate independent smoothing: move a toward b with rate k (1/s). */
 export const damp = (a, b, k, dt) => a + (b - a) * (1 - Math.exp(-k * dt));
+/** The longest time between two pictures that what is only drawn still goes through in one step, s. (Three beats of a 60 Hz screen are 50 ms, four 67: a page held at 30 has both.) */
+export const LONGEST = 0.1;
+const CUT = { real: 0, slices: 1, step: 0, seen: 0 };
+/** `ms` since the last picture -> real: the seconds the game goes on by (a stall of more than a quarter second is not caught up); step: the same for the rules, in `slices` equal steps
+ *  of at most 50 ms (and a hair, for a clock that is a little off); seen: for everything that is only drawn, whole, up to LONGEST. One object, written anew every time. */
+export function cutFrame(ms) {
+  const real = clamp(ms / 1000, 0.001, 0.25); CUT.real = real; CUT.slices = Math.max(1, Math.ceil(real / 0.05 - 0.02)); CUT.step = real / CUT.slices; CUT.seen = Math.min(LONGEST, real); return CUT;
+}
 export const wrap360 = (d) => ((d % 360) + 360) % 360;
 /** Signed shortest difference a-b in degrees, in (-180, 180]. */
 export const angDiff = (a, b) => { let d = (a - b) % 360; if (d > 180) d -= 360; if (d <= -180) d += 360; return d; };

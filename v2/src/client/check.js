@@ -3,16 +3,20 @@
 // cover, both on the phone), and the line to friends is tried between two ends that are both on this phone, without asking any server.
 //
 //   runCheck(env, say) -> what was found (the shape of EMPTY), or null when it was closed. Call it from a tap: iPhones ask for the sensors only there.
-//        env: { mods, video, win, nav, now(), RTC, secs, on (the camera was on before), show(on) (the picture itself, behind the page), stop: { now } };
+//        env: { mods, video, win, nav, now(), RTC, secs, last (the last real-world match, from the profile), on (the camera was on before), show(on) (the picture itself, behind the page), stop: { now } };
 //        say(found so far, part 0..1) twice a second. Whoever closes it sets stop.now and calls stop.end(): everything is let go at that moment
 //        and not a second time later, when the camera may already belong to somebody else.
-//   rowsOf(found, done) -> twelve { k, label, value, mark: 'ok' | 'meh' | 'bad' | 'wait' }          the words on the screen (src/ui/check.js)
-//   checkCode(found) -> "PC-....": the same in 24 letters; checkFrom(code) -> found again, or null. tools/phone-code.mjs reads one on a computer.
-// What it does not say: whether two phones reach each other through their networks (that needs the friend: both ends of the line are on this phone), how
-// many frames a second a match gets (the home screen draws no 3D: this is what the screen and the page manage beside the finder), and how warm it gets.
+//   rowsOf(found, done) -> twelve { k, label, value, mark: 'ok' | 'meh' | 'bad' | 'wait' }          the words on the screen (src/ui/check.js); one more after a real-world match
+//   heldLine(found) -> the plain line for a phone whose browser held the game at 30 pictures a second, or ''
+//   checkCode(found) -> "PC-....": the same in 24 letters, 32 with a match in it; checkFrom(code) -> found again, or null. tools/phone-code.mjs reads one on a computer.
+// The home screen draws no 3D: `fps` is what the screen and the page manage beside the finder. How a match runs, and how warm it gets, is told by the last
+// one in the real world (`last`: lastmatch.js, from the profile, env.last). What it does not say: whether two phones reach each other through their networks
+// (that needs the friend: both ends of the line are on this phone).
+import { lastOf } from './lastmatch.js';
 
 export const EMPTY = { os: 'Other', osv: 0, model: '', browser: 'Other', bv: 0, chip: '', fps: 0, slow: 0, cam: { w: 0, h: 0, fps: 0, delay: 0 }, no: { camera: false, motion: false }, help: '', turn: 0, north: false, step: 0,
-  find: { state: 'off', why: '', ms: 0, where: 'worker', gpu: false }, cover: { route: '', why: '', here: false, ms: 0, state: 'off', step: 0 }, line: 0, sound: 0, mem: 0, cores: 0 };
+  find: { state: 'off', why: '', ms: 0, where: 'worker', gpu: false }, cover: { route: '', why: '', here: false, ms: 0, state: 'off', step: 0 }, line: 0, sound: 0, mem: 0, cores: 0,
+  held: false, last: null };                                           // held: here and now the browser hands out an even 30; last: the last real-world match (lastmatch.js)
 
 /* ---------------------------------------------------------------- names */
 /** ua: navigator.userAgent; hints: the answer of getHighEntropyValues, where there is one; touch: maxTouchPoints; home: navigator.standalone. */
@@ -36,14 +40,14 @@ export function chipName(name) {
 }
 
 /* ---------------------------------------------------------------- the code */
-const A = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ', LEN = 24, PRIME = 251, MARK = 97;         // no 0/O, 1/I. The number is a multiple of a prime plus 97: one wrong letter, or two that changed places, never is
+const A = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ', LENS = [24, 32], PRIME = 251, MARK = 97;         // no 0/O, 1/I. The number is a multiple of a prime plus 97: one wrong letter, or two that changed places, never is
 const OS = ['Other', 'iOS', 'Android', ''], BROWSER = ['Other', 'Safari', 'Chrome', 'Samsung', 'Firefox', 'Edge', 'Opera', 'In an app'], CHIP = ['', 'Apple GPU', 'Adreno ', 'Mali-G', 'Immortalis-G', 'Xclipse ', 'PowerVR', '?'];
 const SIZE = [[0, 0], [640, 480], [960, 540], [1280, 720], [1280, 960], [1920, 1080], [1920, 1440], [1, 1]], FIND_WHY = ['', 'load', 'slow', 'error'], FIND = ['off', 'loading', 'on', 'failed'], ROUTE = ['', 'gpu', 'cpu'], WHYS = ['', 'old', 'slow', 'memory', 'net', 'space', 'files', 'error', 'hot', 'wrong'];
 const STATE = ['off', 'absent', 'on', 'start'], MEM = [0, 1, 2, 3, 4, 6, 8, 16, 32], CORES = [0, 2, 4, 6, 8, 10, 12], at = (list, v) => Math.max(0, list.indexOf(v));
 const near = (list, v) => { let b = 0; for (let i = 0; i < list.length; i++) if (Math.abs(list[i] - v) < Math.abs(list[b] - v)) b = i; return b; };
 /** [how many values, value -> whole number, whole number -> value put into the result], in the order they are packed. */
 const FIELDS = [
-  [4, () => 0, () => {}],                                                                       // the version of the code itself
+  [4, (r) => version(r), () => {}],                                                             // the version of the code itself: 0 = 24 letters, up to here; 1 = 32, with LATER behind it
   [4, (r) => at(OS, r.os), (o, v) => { o.os = OS[v]; }], [64, (r) => r.osv, (o, v) => { o.osv = v; }],
   [8, (r) => at(BROWSER, r.browser), (o, v) => { o.browser = BROWSER[v]; }], [256, (r) => r.bv, (o, v) => { o.bv = v; }],
   [8, (r) => { const i = CHIP.findIndex((c, k) => k && r.chip.startsWith(c)); return i > 0 ? i : r.chip ? 7 : 0; }, (o, v) => { o.chip = CHIP[v]; }], [1024, (r) => parseInt((/(\d+)$/.exec(r.chip) || [])[1], 10), (o, v) => { if (v) o.chip += v; }],
@@ -55,21 +59,38 @@ const FIELDS = [
   [4, (r) => at(STATE, r.cover.state), (o, v) => { o.cover.state = STATE[v]; }], [3, (r) => r.cover.step, (o, v) => { o.cover.step = v; }],
   [3, (r) => r.line, (o, v) => { o.line = v; }], [3, (r) => r.sound, (o, v) => { o.sound = v; }], [9, (r) => near(MEM, r.mem), (o, v) => { o.mem = MEM[v]; }], [7, (r) => near(CORES, r.cores), (o, v) => { o.cores = CORES[v]; }],
 ];
+/** With version 1: what the last real-world match was like. Only there when there is something to say, so a phone that has not played has the code it always had. */
+const WIDE = [[0, 0], [1280, 720], [1920, 1080], [1, 1]], of = (r, k) => (r.last ? r.last[k] : 0), into = (k, by) => (o, v) => { if (o.last) o.last[k] = v * by; };
+const LATER = [
+  [2, (r) => +!!r.held, (o, v) => { o.held = !!v; }], [12, (r) => (r.last ? Math.max(1, of(r, 'secs') / 30) : 0), (o, v) => { o.last = v ? { secs: v * 30 } : null; }],
+  [43, (r) => of(r, 'first') / 3, into('first', 3)], [43, (r) => of(r, 'end') / 3, into('end', 3)], [3, (r) => of(r, 'held'), into('held', 1)], [7, (r) => of(r, 'tier'), into('tier', 1)], [6, (r) => of(r, 'heat'), into('heat', 1)],
+  [4, (r) => { const i = WIDE.findIndex((s) => s[0] === Math.max(of(r, 'w'), of(r, 'h')) && s[1] === Math.min(of(r, 'w'), of(r, 'h'))); return i < 0 ? 3 : i; }, (o, v) => { if (o.last) [o.last.w, o.last.h] = WIDE[v]; }],
+  [32, (r) => of(r, 'cam') / 2, into('cam', 2)], [24, (r) => of(r, 'find') / 12, into('find', 12)], [64, (r) => of(r, 'cover') / 16, into('cover', 16)],
+];
+const version = (r) => (r.last || r.held ? 1 : 0), fieldsOf = (v) => (v ? [...FIELDS, ...LATER] : [...FIELDS]);
 /** Both calls need whole numbers of any size. A browser without them (before 2018) has no code; the numbers are made in here, or its page would not load at all. */
 const big = () => (typeof BigInt === 'function' ? BigInt : null);
 export function checkCode(r) {
-  const B = big(); if (!B) return ''; let n = B(0); for (const [size, put] of FIELDS) { const v = Math.round(put(r)); n = n * B(size) + B(v > 0 ? Math.min(size - 1, v) : 0); }
-  let v = n * B(PRIME) + B(MARK), s = ''; const base = B(32); for (let i = 0; i < LEN; i++) { s = A[Number(v % base)] + s; v /= base; } return 'PC-' + s.match(/.{4}/g).join('-');
+  const B = big(), kind = version(r); if (!B) return ''; let n = B(0); for (const [size, put] of fieldsOf(kind)) { const v = Math.round(put(r)); n = n * B(size) + B(v > 0 ? Math.min(size - 1, v) : 0); }
+  let v = n * B(PRIME) + B(MARK), s = ''; const base = B(32); for (let i = 0; i < LENS[kind]; i++) { s = A[Number(v % base)] + s; v /= base; } return 'PC-' + s.match(/.{4}/g).join('-');
 }
 export function checkFrom(code) {
-  const s = String(code == null ? '' : code).toUpperCase().replace(/[\s-]/g, '').replace(/^PC(?=.{24}$)/, ''); const B = big(); if (s.length !== LEN || !B) return null;
+  const s = String(code == null ? '' : code).toUpperCase().replace(/[\s-]/g, '').replace(/^PC(?=(.{24}|.{32})$)/, ''); const B = big(), kind = LENS.indexOf(s.length); if (kind < 0 || !B) return null;
   let v = B(0); for (const ch of s) { const i = A.indexOf(ch); if (i < 0) return null; v = v * B(32) + B(i); } if (v % B(PRIME) !== B(MARK)) return null;
-  let n = v / B(PRIME); const o = JSON.parse(JSON.stringify(EMPTY)); for (const [size, , get] of [...FIELDS].reverse()) { const k = B(size); const val = Number(n % k); n /= k; o.$ = o.$ || []; o.$.push([get, val]); }
-  if (n !== B(0)) return null; for (const [get, val] of o.$.reverse()) get(o, val); delete o.$; return o;
+  let n = v / B(PRIME); const o = JSON.parse(JSON.stringify(EMPTY)); for (const [size, , get] of fieldsOf(kind).reverse()) { const k = B(size); const val = Number(n % k); n /= k; o.$ = o.$ || []; o.$.push([get, val]); }
+  if (n !== B(0)) return null; const all = o.$.reverse(); if (all[0][1] !== kind) return null; for (const [get, val] of all) get(o, val); delete o.$; return o;
 }
 
 /* ---------------------------------------------------------------- the words */
 const WHY = { old: 'Needs a newer browser', slow: 'This phone is too slow', memory: 'Not enough memory', net: 'The download stopped', space: 'No room on the phone', files: 'The files were damaged', error: 'Did not start here', hot: 'The phone was too warm', wrong: 'Not on this phone' };
+/** One plain line for a phone whose browser holds the game at 30 pictures a second, in the last match or now; '' for every other. No page can switch that off, only the player. */
+export function heldLine(r) {
+  return r.held || (r.last && r.last.held) ? 'Your browser held the game at 30 pictures a second. What helps: ' + (r.os === 'iOS' ? 'Low Power Mode off' : 'battery saving off') + ', and let the phone cool down.' : '';
+}
+/** How the last real-world match ran. */
+function lastRow(l) {
+  const same = Math.abs(l.first - l.end) <= 6; return [same ? l.end + ' a second' : l.first + ' a second at first, ' + l.end + ' at the end', l.end < 28 ? 'bad' : l.end < 50 || l.held ? 'meh' : 'ok'];
+}
 /** The numbers are for whoever reads the code; here stand words. "Not allowed" is a tap away from right, "No sensor" is not: never the one for the other. */
 export function rowsOf(r, done) {
   const c = r.cover, f = r.find, no = r.no || {}, per = (n) => Math.round(n) + ' a second', wait = ['…', 'wait'], or = (v) => (done ? v : wait), row = (k, label, [value, mark]) => ({ k, label, value, mark }), REFUSED = ['Not allowed', 'bad'];
@@ -87,7 +108,7 @@ export function rowsOf(r, done) {
     row('north', 'Compass', no.motion ? REFUSED : r.north ? ['Yes', 'ok'] : or(['No', 'meh'])),
     row('step', 'Steps', no.motion ? REFUSED : r.step ? works(r.step) : or(['No sensor', 'meh'])),
     row('find', 'Finding people', f.state === 'on' && f.ms ? (f.ms > 180 ? ['Slow', 'meh'] : [f.ms > 70 ? 'Good' : 'Quick', 'ok']) : f.state === 'failed' ? [f.why === 'load' ? 'Did not load' : f.why === 'slow' ? 'This phone is too slow' : 'Not on this phone', 'bad'] : or([f.state === 'loading' ? 'Still loading' : no.camera || !r.cam.w ? 'Needs the camera' : 'Not tried', 'meh'])),
-    row('cover', 'Real cover', scan),
+    row('cover', 'Real cover', scan), ...(r.last ? [row('last', 'Last match', lastRow(r.last))] : []),
   ];
 }
 
@@ -108,7 +129,7 @@ export async function runCheck(env, say) {
   const { mods, video, win, nav, now } = env, { Sensors, Depth, Sound, Engine } = mods, secs = env.secs || 20, stop = env.stop || { now: false }, show = env.show && !env.on ? env.show : () => {}, r = JSON.parse(JSON.stringify(EMPTY)), attempt = (f, d) => { try { const v = f(); return v === undefined ? d : v; } catch (e) { return d; } };
   show(true);
   const asked = Sensors ? Sensors.prep({ camera: true, motion: true, vision: true }) : Promise.resolve({});                                  // first and at once: the iPhone asks only inside the tap
-  Object.assign(r, whatPhone(nav.userAgent, null, nav.maxTouchPoints, nav.standalone), { chip: chipName(attempt(() => Engine.chip(), '')), mem: nav.deviceMemory || 0, cores: nav.hardwareConcurrency || 0 }); say(r, 0);
+  Object.assign(r, whatPhone(nav.userAgent, null, nav.maxTouchPoints, nav.standalone), { chip: chipName(attempt(() => Engine.chip(), '')), mem: nav.deviceMemory || 0, cores: nav.hardwareConcurrency || 0, last: lastOf(env.last) }); say(r, 0);
   const told = nav.userAgentData && nav.userAgentData.getHighEntropyValues ? nav.userAgentData.getHighEntropyValues(['model', 'platformVersion', 'fullVersionList']).then((h) => { Object.assign(r, whatPhone(nav.userAgent, h, nav.maxTouchPoints, nav.standalone)); }, () => {}) : null;
   const count = { turn: 0, north: 0, step: 0, film: 0 }, gaps = new Float32Array(8192); let n = 0, filming = true;
   const onTurn = (e) => { if (e.alpha !== null && e.alpha !== undefined) count.turn++; if (e.absolute === true || (Number.isFinite(e.webkitCompassHeading) && !(e.webkitCompassAccuracy < 0))) r.north = true; };      // the game's own rule (iosCompass in sensors.js)
@@ -143,7 +164,7 @@ export async function runCheck(env, say) {
     if (stop.now) return null; gather(); r.cover.state = r.cover.state === 'start' ? 'off' : r.cover.state; say(r, 1); return r;
 
     function gather() {
-      if (n > 20) { const g = gaps.slice(0, n).sort(); let sum = 0; for (let i = 0; i < n; i++) sum += g[i]; r.fps = Math.round(1000 * n / sum); r.slow = Math.round(g[Math.min(n - 1, Math.floor(n * 0.99))]); }
+      if (n > 20) { const g = gaps.slice(0, n).sort(); let sum = 0; for (let i = 0; i < n; i++) sum += g[i]; r.fps = Math.round(1000 * n / sum); r.slow = Math.round(g[Math.min(n - 1, Math.floor(n * 0.99))]); r.held = n > 60 && g[Math.floor(n * 0.05)] > 28 && g[Math.floor(n * 0.95)] < 39 && r.fps >= 28 && r.fps <= 32; }      // an even 30: the browser's doing. A slow phone is uneven
       if (video && video.videoWidth) { const s = attempt(() => video.srcObject.getVideoTracks()[0].getSettings(), null) || {}; Object.assign(r.cam, { w: video.videoWidth, h: video.videoHeight, fps: filmed ? Math.round(count.film / past) : Math.round(s.frameRate || 0), delay: Math.round(1000 * attempt(() => Sensors.cameraDelay(), 0)) }); }
       r.turn = Math.round(Math.max(count.turn, count.north) / past); r.step = Math.round(count.step / past); r.line = wire.got;
       const s = attempt(() => Sound.lab.state(), null); r.sound = !s ? 0 : s.state === 'running' ? 2 : 1;

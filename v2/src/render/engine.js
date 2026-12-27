@@ -211,7 +211,7 @@ function setupGovernor(now) {
   S.ladder = pin ? [[Math.min(dpr, [1, 1, 2][clamp(+forced | 0, 0, 2)]), clamp(+forced | 0, 0, 2)]] : ladderFor(dpr, S.cls, mode);
   // A phone that is not fast starts without shadows and earns them in the menus; there the change costs nothing.
   const start = pin || mode !== 'auto' ? 0 : !S.mobile || S.cls === 'high' ? 0 : S.cls === 'mid' ? 3 : 4;
-  S.gov = makeGovernor({ qualities: S.ladder.map((l) => l[1]), start, frozen: !!G.test || pin || mode === 'high', tries: S.mobile ? 1 : 2 });
+  S.gov = makeGovernor({ qualities: S.ladder.map((l) => l[1]), start, frozen: !!G.test || pin || mode === 'high', asks: mode === 'high' && !G.test && !pin, tries: S.mobile ? 1 : 2 });
   S.gov.settle(now, 3);
 }
 /** In a match the effects may be taken away but not added: new effects mean new shaders. */
@@ -627,7 +627,7 @@ export const Engine = {
     r.render(R.scene, R.camera);
     r.clearDepth();
     r.render(R.viewScene, R.viewCam);
-    S.finish.draw(R, now);
+    S.finish.on = !(R.isAR && S.order.plain); S.finish.draw(R, now);
   },
 
   // ---- helpers for the yard, demos and tests (not part of the SPEC contract) ----
@@ -656,6 +656,6 @@ export const Engine = {
   stats() {
     if (!R) return null;
     const i = R.renderer.info;
-    return { calls: i.render.calls, triangles: i.render.triangles, lines: i.render.lines, points: i.render.points, quality: R.quality, tier: S.gov.tier, rate: S.gov.rate, hz: S.gov.hz, heat: S.gov.heat, chip: S.cls, warming: S.warm.left, pixelRatio: +R.renderer.getPixelRatio().toFixed(2), textures: i.memory.textures, geometries: i.memory.geometries, programs: i.programs ? i.programs.length : 0 };
+    return { calls: i.render.calls, triangles: i.render.triangles, lines: i.render.lines, points: i.render.points, quality: R.quality, tier: S.gov.tier, rate: S.gov.rate, hz: S.gov.hz, heat: S.gov.heat, held: S.gov.capped, chip: S.cls, warming: S.warm.left, pixelRatio: +R.renderer.getPixelRatio().toFixed(2), textures: i.memory.textures, geometries: i.memory.geometries, programs: i.programs ? i.programs.length : 0 };
   },
 };

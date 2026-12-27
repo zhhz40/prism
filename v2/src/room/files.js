@@ -4,7 +4,7 @@
 // alone (app/sw.js cleans up only what starts with "prism-"). A piece is known by its content: the same model is never loaded twice.
 //   table = { gpu: { run, ort, net }, cpu: { ... } }, each { len: unpacked bytes, parts: [[bytes, sha-256], ...] }   (made by build.cjs)
 // They are asked for past the browser's own cache: it would keep the same 22 MB a second time. With them comes the page with the licences (notice).
-// Used by the page (get, has, size, forget) and by the worker (take). Nothing is loaded before get() is called.
+// Used by the page (get, has, size, left, key, tidy, forget) and by the worker (take). Nothing is loaded before get() is called.
 
 export const CACHE = 'prismroom-1';
 const AT_ONCE = 3, TRIES = 4, WAITS = [0, 600, 1800, 4500];                 // pieces at a time; tries a piece; ms before each
@@ -60,6 +60,10 @@ export function makeFiles(o) {
     },
     /** Bytes: over the wire, and on the phone afterwards. */
     size(route) { const n = list(route).reduce((s, p) => s + p.len, 0); return { wire: n, disk: n }; },
+    /** What is still to come of it, in bytes: with another network, nearly all of it; the runtime may be the same. */
+    async left(route) { const l = list(route); try { if (!caches || !(await caches.has(CACHE))) return this.size(route).wire; const have = await kept(await open()); return l.reduce((n, p) => n + (have.has(p.url) ? 0 : p.len), 0); } catch (e) { return this.size(route).wire; } },
+    /** Which files these are (the small worker does not count, as in has()): a yes to them is no yes to others. */
+    key(route) { let a = 0; for (const p of list(route)) if (p.kind !== 'run') for (const c of p.sum) a = (Math.imul(a, 31) + c.charCodeAt(0)) >>> 0; return route + a.toString(36); },
     /** Bring what is missing. onProgress({ done, total }) in bytes. -> { ok, why: '' | 'net' | 'space' | 'store' | 'files' | 'stale' | 'stopped' }. Never throws. Right after stop(): it waits for that and goes on. */
     get(route, onProgress) {
       if (job && halt) return job.then(() => this.get(route, onProgress));
@@ -68,6 +72,8 @@ export function makeFiles(o) {
     },
     /** No more pieces, and those under way are cut off. */
     stop() { halt = true; if (cut) cut.abort(); },
+    /** Pieces of an older network, or of the other route, that this one has no use for: they go. Nothing is loaded. */
+    async tidy(route) { try { if (job || !caches || !(await caches.has(CACHE))) return; const c = await open(), use = new Set(list(route).map((p) => p.url)); for (const url of await kept(c)) if (!use.has(url)) await c.delete(url); } catch (e) { /* they stay: no harm */ } },
     async forget() { this.stop(); if (job) await job; try { if (caches) await caches.delete(CACHE); } catch (e) { /* nothing to forget */ } },
     /** One whole file, checked and unpacked. Throws an Error with why = 'files' when a piece is missing or damaged (it is thrown out: get() brings it again). */
     async take(route, kind) {

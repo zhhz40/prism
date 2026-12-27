@@ -4,9 +4,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { lensRange, makeLens, growth, thumb, THUMB } from '../../src/client/zoom.js';
-import { isApple, pickRear, rearUnsure, cameraSize, refusedText, lightLevel, evFor } from '../../src/client/camera.js';
+import { isApple, pickRear, rearUnsure, cameraSize, company, crew, refusedText, lightLevel, evFor } from '../../src/client/camera.js';
 import { hintKind } from '../../src/client/app.js';
-import { deviceMatrix, cameraPose, topEdgeHeading, ease, trackFix, makeFlick, makeSteps } from '../../src/client/sensors.js';
+import { deviceMatrix, cameraPose, topEdgeHeading, ease, trackFix, makeFlick, makeSteps, createSensors } from '../../src/client/sensors.js';
 
 const D = Math.PI / 180;
 const wrap = (d) => ((d % 360) + 540) % 360 - 180;
@@ -279,6 +279,47 @@ test('at night an iPhone, which holds its rate, takes 24 longer pictures a secon
   assert.equal(cameraSize('high', 0, 2, false).fps, 30); assert.equal(cameraSize('high', 0, 1, true).fps, 30); assert.equal(cameraSize('high', 0, 0, true).fps, 60);
   assert.equal(cameraSize('high', 0, 2, true).width, 1920, 'no smaller picture for it');
 });
+test('against bots alone an iPhone\'s camera is asked for 30 pictures a second, sharp as ever; with friends, and on other phones, all is as it was', () => {
+  assert.deepEqual(cameraSize('high', 0, 0, true, true), { width: 1920, height: 1080, fps: 30 });
+  for (const heat of [0, 1, 2]) for (const light of [0, 1, 2]) for (const chip of ['high', 'mid', 'low']) {
+    assert.deepEqual(cameraSize(chip, heat, light, true, false), cameraSize(chip, heat, light, true), 'with friends'); assert.deepEqual(cameraSize(chip, heat, light, false, true), cameraSize(chip, heat, light, false), 'another phone');
+    const a = cameraSize(chip, heat, light, true, true), b = cameraSize(chip, heat, light, true, false); assert.deepEqual([a.width, a.fps], [b.width, Math.min(30, b.fps)], 'never a smaller picture for it');
+  }
+  const G = (phase, ...who) => ({ phase, players: new Map(who.map((q, i) => ['p' + i, q])) }), me = { isMe: true }, bot = { bot: 2, foe: true }, friend = { name: 'Sam' };
+  assert.equal(company(G('play', me, bot), false), false); assert.equal(company(G('play', me, bot), true), false, 'a lobby nobody came to: its match is against bots alone'); assert.equal(company(G('countdown', me, bot, friend), true), true); assert.equal(company(G('play', me, friend), false), true);
+  assert.equal(company(G('lobby', me), true), true, 'somebody may still come'); assert.equal(company(G('home'), true), true); assert.equal(company(G('home'), false), false, 'solo practice, before its match is there'); assert.equal(company({ phase: 'play' }, false), true, 'nobody knows');
+});
+test('alone is only who knows it: an empty list, one without me, and a guest\'s are company', () => {
+  const G = (role, phase, ...who) => ({ role, phase, players: new Map(who.map((q, i) => ['p' + i, q])) }), me = { isMe: true }, bot = { bot: 2, foe: true }, friend = { name: 'Sam', away: true };
+  for (const phase of ['countdown', 'play', 'end']) {
+    for (const may of [true, false]) { assert.equal(crew(G('host', phase), may), '', 'the first snapshot is not here yet'); assert.equal(company(G('host', phase), may), true); assert.equal(company(G('host', phase, bot), may), true, 'a list without me'); assert.equal(company(G('guest', phase), may), true); assert.equal(company(G('guest', phase, me, bot), may), true, 'a guest has a host'); }
+    assert.equal(crew(G('host', phase, me, bot, bot), true), 'alone'); assert.equal(crew(G('host', phase, me), true), 'alone'); assert.equal(crew(G('host', phase, me, bot, friend), true), 'friends', 'a friend who lost the line comes back');
+    assert.equal(crew(G('solo', phase), false), 'alone', 'practice: nobody can come'); assert.equal(crew(G('solo', phase, me, bot), false), 'alone');
+  }
+});
+
+/** A phone with a camera, without a page: what the camera is asked for is written down. */
+async function filming(role, run) {
+  const L = [], clock = { t: 100 }, was = [globalThis.window, globalThis.document, Object.getOwnPropertyDescriptor(globalThis, 'navigator')];
+  const track = { readyState: 'live', label: '', addEventListener() {}, removeEventListener() {}, stop() { this.readyState = 'ended'; }, getSettings: () => ({}), getCapabilities: () => ({}), applyConstraints(c) { L.push([Math.round((clock.t - 100) * 10) / 10, G.phase, c.frameRate.ideal]); return Promise.resolve(); } };
+  const stream = { getTracks: () => [track], getVideoTracks: () => [track] }, media = { getUserMedia: async (c) => { L.push([Math.round((clock.t - 100) * 10) / 10, G.phase, c.video.frameRate.ideal]); return stream; } };
+  const W = { isSecureContext: true, addEventListener() {}, removeEventListener() {}, setTimeout, clearTimeout }; W.self = W.top = W; let n = 0;
+  globalThis.window = W; globalThis.document = { hidden: false, addEventListener() {} }; Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { maxTouchPoints: 5, userAgent: 'iPhone', mediaDevices: media } });
+  const G = { pose: {}, self: { weapon: 'pulse' }, players: new Map(), phase: 'lobby', role, world: 'ar' }, S = createSensors({ now: () => clock.t }), V = S.vision, state = V.state; V.state = 'on';      // the finder is there: this is about the camera
+  const go = (secs) => { for (let i = 0; i < secs * 30; i++) { clock.t += 1 / 30; S.update(1 / 30, clock.t); } }, list = (...who) => { G.players = new Map(who.map((q) => ['p' + n++, q])); };
+  try { S.init({ G, View: { screenAngle: () => 90, rot: false }, dom: { cam: { setAttribute() {}, play() {}, offsetWidth: 9, get currentTime() { return clock.t; } } }, R: { chip: 'high' } }); await S.prep({ camera: true, vision: role !== 'solo' }); await run(G, go, list, L); }
+  finally { S.stop(); V.state = state; [globalThis.window, globalThis.document] = was; if (was[2]) Object.defineProperty(globalThis, 'navigator', was[2]); }
+}
+const ME = { isMe: true }, BOT = { bot: 2, foe: true }, SAM = { name: 'Sam', foe: true, bot: 0 };
+test('a match I host with nobody but bots: 30 pictures a second before it begins, also when it begins at once; 60 again, once, when a friend comes in', () => filming('host', (G, go, list, asked) => {
+  go(2); assert.deepEqual(asked, [[0, 'lobby', 60]], 'somebody may still come'); G.phase = 'countdown'; list(); go(0.5); assert.equal(asked.length, 1, 'no list yet: nothing is known and nothing changes');
+  list(ME, BOT); go(3); assert.deepEqual(asked.slice(1).map((a) => a.slice(1)), [['countdown', 30]]); G.phase = 'play'; go(20); assert.equal(asked.length, 2, 'nothing changes while they play');
+  list(ME, BOT, SAM); go(2); assert.deepEqual(asked.slice(2).map((a) => a.slice(1)), [['play', 60]]); list(ME, BOT); go(30); assert.equal(asked.length, 3, 'he goes: no change of the rate inside a match');
+  G.phase = 'end'; go(2); G.phase = 'countdown'; list(); go(0.5); list(ME, BOT); go(3); assert.equal(asked.length, 4); assert.equal(asked[3][2], 30); G.phase = 'play'; go(5); G.phase = 'end'; go(3); G.phase = 'countdown'; list(); go(0.5); list(ME, BOT); go(3); G.phase = 'play'; go(12); assert.equal(asked.length, 4, 'one match after the other against bots: it stays at 30');
+}));
+test('with a friend the rate never changes, however late the first list comes: not on his phone, not on mine', async () => {
+  for (const role of ['host', 'guest']) await filming(role, (G, go, list, asked) => { go(10); G.phase = 'countdown'; list(); go(role === 'guest' ? 3.9 : 1); if (role === 'guest') { G.phase = 'play'; go(2); } list(ME, BOT, SAM); go(3); G.phase = 'play'; go(20); assert.deepEqual(asked.map((a) => a[2]), [60], role); });
+});
 test('lightLevel: bright, dim, dark, and never back and forth', () => {
   assert.equal(lightLevel(0, 120, 0), 0); assert.equal(lightLevel(0, 60, 0), 1); assert.equal(lightLevel(0, 20, 0), 2);
   assert.equal(lightLevel(1, 80, 0), 1); assert.equal(lightLevel(1, 100, 0), 0); assert.equal(lightLevel(2, 45, 0), 2); assert.equal(lightLevel(2, 66, 0), 1); assert.equal(lightLevel(2, 130, 0), 0);
@@ -299,11 +340,17 @@ test('refusedText: says which one, and where to switch it on, on iPhone and on A
   }
   assert.ok(isApple('Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X)', 5)); assert.ok(isApple('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', 5)); assert.ok(!isApple('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', 0)); assert.ok(!isApple('Mozilla/5.0 (Linux; Android 15)', 5));
 });
-test('hintKind: once, on a phone, in a plain browser tab, and only what that browser can do', () => {
-  const env = { seen: false, installed: false, framed: false, test: false, touch: true, prompt: false, apple: true };
-  assert.equal(hintKind(env), 'share'); assert.equal(hintKind({ ...env, apple: false }), ''); assert.equal(hintKind({ ...env, apple: false, prompt: true }), 'prompt');
-  for (const k of ['seen', 'installed', 'framed', 'test']) assert.equal(hintKind({ ...env, [k]: true }), '');
-  assert.equal(hintKind({ ...env, touch: false }), '');
+test('hintKind: on a phone, in a plain browser tab, after some play, and only what that browser can do', () => {
+  const env = { seen: false, closed: false, installed: false, framed: false, test: false, touch: true, prompt: false, apple: true, add: true, played: true, empty: false, invited: false, asked: false };
+  assert.equal(hintKind(env), 'share'); assert.equal(hintKind({ ...env, seen: true }), 'share', 'an iPhone: every time, until it is closed for good');
+  for (const k of ['closed', 'installed', 'framed', 'test', 'invited']) assert.equal(hintKind({ ...env, [k]: true }), '', k);
+  for (const k of ['touch', 'played', 'add']) assert.equal(hintKind({ ...env, [k]: false }), '', k);
+  assert.equal(hintKind({ ...env, asked: true, closed: true, played: false }), 'share', 'the player asked for it'); assert.equal(hintKind({ ...env, asked: true, installed: true }), '');
+  const other = { ...env, apple: false, prompt: true };
+  assert.equal(hintKind(other), 'prompt'); assert.equal(hintKind({ ...other, prompt: false }), ''); for (const k of ['seen', 'installed', 'framed', 'test']) assert.equal(hintKind({ ...other, [k]: true }), '', k);
+  assert.equal(hintKind({ ...other, played: false }), '');
+  const app = { ...env, installed: true, empty: true, played: false };
+  assert.equal(hintKind(app), 'bring', 'opened from the Home Screen and nothing came along'); for (const k of ['closed', 'played', 'framed', 'test']) assert.equal(hintKind({ ...app, [k]: true }), '', k);
 });
 
 /* ---------- the lens of the phone does its share of a scope ---------- */
@@ -382,4 +429,21 @@ test('makeSteps: aiming, shooting, tapping and the reload snap never walk', () =
   never((t) => (t > 3 && t < 3.3 ? 14 * Math.sin((t - 3) * 21) : 0), 'one snap to reload');
   never((t) => 5 * Math.sin(2 * Math.PI * 6 * t), 'a phone that is shaken');
   never(() => NaN, 'a sensor that says nothing');
+});
+
+test('a match I host with nobody but bots: GPS too rough to walk by rests, and is back at once for a friend and for the next match', async () => {
+  const was = [globalThis.window, globalThis.document, Object.getOwnPropertyDescriptor(globalThis, 'navigator')], clock = { t: 100 }, watches = new Map(); let ids = 0, acc = 17;
+  const W = { isSecureContext: true, addEventListener() {}, removeEventListener() {}, setTimeout, clearTimeout }; W.self = W.top = W; globalThis.window = W; globalThis.document = { hidden: false, addEventListener() {} };
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { maxTouchPoints: 5, userAgent: 'iPhone', geolocation: { watchPosition(ok) { watches.set(++ids, ok); return ids; }, clearWatch(id) { watches.delete(id); } } } });
+  const G = { pose: {}, self: {}, players: new Map(), phase: 'lobby', role: 'host', world: 'ar', set: { mode: 'ffa' } }, S = createSensors({ now: () => clock.t }), fix = () => { for (const f of watches.values()) f({ coords: { latitude: 10, longitude: 10, accuracy: acc } }); };
+  const go = (secs) => { for (let i = 0; i < secs * 10; i++) { clock.t += 0.1; if (i % 10 === 0) fix(); S.update(0.1, clock.t); } }, list = (...who) => { G.players = new Map(who.map((q, i) => ['p' + i, q])); }, on = () => [watches.size, !!G.pose.fix, G.pose.err];
+  try {
+    S.init({ G, View: { screenAngle: () => 90, rot: false } }); const start = async () => { const p = S.prep({ gps: true }); await new Promise((r) => setTimeout(r, 5)); fix(); await p; }; await start(); go(30); assert.deepEqual(on(), [1, true, ''], 'the lobby needs it');
+    G.phase = 'countdown'; list(ME, BOT); go(4); assert.deepEqual(on(), [1, true, ''], 'the match is laid out by it'); G.phase = 'play'; go(10); assert.deepEqual(on(), [0, false, ''], 'it rests, and nobody is told of a fault'); go(60); assert.equal(ids, 1);
+    assert.deepEqual([G.pose.last.lat, G.pose.last.acc], [10, 47], 'where that was is kept, for the origin of the next match');
+    watches.clear(); list(ME, BOT, SAM); go(0.05); assert.ok(G.pose.last && !G.pose.fix); S.update(0.1, clock.t); fix(); go(0.1); assert.deepEqual(on(), [1, true, ''], 'a friend comes in'); assert.equal(G.pose.last, null, 'there is a new one'); go(60); assert.deepEqual(on(), [1, true, '']);
+    list(ME, BOT); go(10); assert.equal(watches.size, 0, 'he is gone'); G.phase = 'end'; go(0.2); assert.equal(watches.size, 1, 'the next match'); G.phase = 'countdown'; go(4); assert.deepEqual(on(), [1, true, '']);
+    acc = 5; G.phase = 'play'; go(40); assert.deepEqual(on(), [1, true, ''], 'good enough to walk among the bots by'); acc = 40; go(20); assert.equal(watches.size, 0); assert.ok(G.pose.last); S.stop(); assert.equal(watches.size, 0); S.update(0.1, clock.t); assert.equal(watches.size, 0);
+    for (const [role, mode, who] of [['guest', 'ffa', [ME, BOT]], ['host', 'zone', [ME, BOT]], ['host', 'ffa', [BOT]], ['host', 'team', [ME, BOT, { ...SAM, away: true }]]]) { G.phase = 'lobby'; G.role = role; G.set = { mode }; acc = 17; await start(); go(30); G.phase = 'play'; list(...who); go(40); assert.deepEqual(on(), [1, true, ''], role + ' ' + mode + ' ' + who.length); S.stop(); }
+  } finally { S.stop(); [globalThis.window, globalThis.document] = was; if (was[2]) Object.defineProperty(globalThis, 'navigator', was[2]); }
 });

@@ -542,6 +542,23 @@ test('takeBoosts: junk in the armed list uses nothing', () => {
 });
 
 // ------------------------------------------------------------------------------------------------ match cash
+// what a tag of a bot is worth to somebody alone (SPEC 13.2)
+test('tagWorth: a plain Rookie pays what every tag pays, a better bot more, never less for a better one, and never past the bound', () => {
+  for (const one of [false, true]) for (const space of ['room', 'yard', 'field']) for (const [foes, mates] of [[1, 0], [2, 1], [3, 0], [4, 3], [7, 0], [40, 0]]) {
+    assert.equal(E.tagWorth(1, foes, mates, space, one), 1); assert.equal(E.tagWorth(0.4, foes, mates, space, one), 1, 'a milder one is no less'); let was = 1;
+    for (let q = 1; q <= 3.6; q += 0.1) { const w = E.tagWorth(q, foes, mates, space, one); assert.ok(w >= was - 1e-9 && w <= (one ? 3.5 : 2.7), `${space} ${foes} ${q}: ${w}`); was = w; } assert.ok(was > (one ? 0.99 : 1.1));
+  }
+  for (const junk of ['moon', '__proto__', undefined]) assert.equal(E.tagWorth(2, 1, 0, junk, false), E.tagWorth(2, 1, 0, 'yard', false));
+});
+test('a match alone pays its tags by that, and nothing else; not a match with a friend, not junk', () => {
+  const me = row({ k: 10, a: 2, heads: 4 }), bot = { id: 'b1', bot: 3, k: 5 }, res = (o = {}) => ({ mode: 'ffa', secs: 200, board: [me, bot], worth: 1.6, ...o }), cash = (result, o = {}) => E.matchCash(match({ row: me, result, outcome: 'win', ...o }), fresh());
+  assert.deepEqual(cash(res()).parts, [{ label: 'Match played', cash: 60 }, { label: 'Win', cash: 100 }, { label: '10 tags', cash: 240 }, { label: '2 assists', cash: 16 }, { label: '4 headshots', cash: 32 }]);
+  assert.equal(E.matchXp(res(), me, 'win'), 100 + 300 + 1600 + 100 + 100); const plain = cash(res({ worth: undefined })).total;
+  for (const o of [{ board: [me, bot, { id: 'x', bot: 0 }] }, { board: [me] }, { board: undefined }, { worth: 1 }, { worth: 0.2 }, { worth: -3 }, { worth: '2' }, { worth: NaN }, { worth: null }]) { assert.equal(cash(res(o)).total, plain, JSON.stringify(o)); assert.equal(E.matchXp(res(o), me, 'win'), 1600); }
+  assert.equal(cash(res({ worth: 1e9 })).parts[2].cash, 525, 'never past the bound'); assert.equal(E.worthOf(res({ worth: Infinity })), 3.5);
+  const idle = row(); assert.equal(E.matchCash(match({ row: idle, result: res({ board: [idle, bot], worth: 2.7 }), outcome: 'lose' }), fresh()).total, CASH.played, 'nothing for somebody who tags nobody');
+});
+
 test('matchCash: nothing without a board row', () => {
   for (const m of [null, undefined, {}, { row: null, outcome: 'win', humans: 4, result: { mode: 'horde', waves: 9 } }, match({ row: undefined, outcome: 'win' })]) {
     assert.deepEqual(E.matchCash(m, rich()), { total: 0, parts: [] });

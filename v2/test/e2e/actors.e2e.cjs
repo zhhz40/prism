@@ -356,7 +356,7 @@ const check = (name, ok, detail) => { results.push({ name, ok: !!ok, detail }); 
       check('bosses: the accents live in the boss model only; a drone does not carry them', acc.droneGeoHasAccents === false && acc.bossTris <= 11000, { droneGeoHasAccents: acc.droneGeoHasAccents, bossTris: acc.bossTris });
     }
 
-    // 18. plates: a drone's plate is thin and light (no dark panel); a person's plate is as it was
+    // 18. plates: a drone's plate is thin and light (letters with a dark edge, no panel); a person's plate is as it was
     const thin = await page.evaluate(() => {
       const { Actors, sim, reset, add, eye } = window.__demo, S = Actors.debug(), o = {};
       reset('team', 1); window.__demo.setWorld(false); eye(0, 1.5, 0, 0, 0);
@@ -373,15 +373,18 @@ const check = (name, ok, detail) => { results.push({ name, ok: !!ok, detail }); 
         }
         if (slot) {
           const d = c2.getImageData(slot.x, slot.y, 256, 64).data; let panel = 0, ink = 0;
-          for (let i = 0; i < d.length; i += 4) { if (d[i + 2] > 200) panel++; if (d[i] > 128) ink++; }
-          r.panel = +(panel / (256 * 64)).toFixed(3); r.ink = +(ink / (256 * 64)).toFixed(3);
+          for (let i = 0; i < d.length; i += 4) { if ((i >> 2) >= 5 * 256 && (i >> 2) < 6 * 256 && d[i + 2] > 200) panel++; if (d[i] > 128) ink++; }
+          const lit = (x) => { for (let y = 13; y < 28; y++) if (d[(y * 256 + x) * 4] > 110) return true; return false; };            // from the right: the chevrons of the level (their tips touch: one block), then the free columns up to the name
+          let x = 255; while (x > 0 && !lit(x)) x--; r.marks = x; while (x > 0 && lit(x)) x--; r.marks -= x; r.gap = 0; while (x > 0 && !lit(x)) { x--; r.gap++; }
+          r.panel = +(panel / 256).toFixed(3); r.ink = +(ink / (256 * 64)).toFixed(3);                       // a row just above the letters: a panel is there, their dark edge is not
         }
         o[k] = r;
       }
       return o;
     });
-    check('drone plate: thin and light (flagged thin, no solid dark panel in its slot, a finer chevron); the name is still written', thin.drone.plate && thin.drone.plate.thin === 1 && thin.drone.panel < 0.03 && thin.drone.ink > 0.01 && thin.drone.chevron && thin.person.chevron && thin.drone.chevron.stroke < thin.person.chevron.stroke, thin.drone);
-    check('a person\'s plate is as it was (dark panel, not flagged thin)', thin.person.plate && thin.person.plate.thin === 0 && thin.person.panel > 0.15, thin.person);
+    check('drone plate: thin and light (flagged thin, no solid dark panel in its slot, a finer chevron); the name is still written', thin.drone.plate && thin.drone.plate.thin === 1 && thin.drone.panel === 0 && thin.drone.ink > 0.01 && thin.drone.chevron && thin.person.chevron && thin.drone.chevron.stroke < thin.person.chevron.stroke, thin.drone);
+    check('drone plate: the first chevron stands clear of the last letter: their dark edges (3 slot px each) do not touch', thin.drone.marks > 9 && thin.drone.marks < 15 && thin.drone.gap >= 9 && thin.drone.gap <= 12, thin.drone);
+    check('a person\'s plate is as it was (dark panel, not flagged thin)', thin.person.plate && thin.person.plate.thin === 0 && thin.person.panel > 0.25, thin.person);
 
     // 19. light: what the module lights itself follows Engine.camLight over the camera, and is neutral without it
     const light = await page.evaluate(() => {

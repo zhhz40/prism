@@ -1,5 +1,5 @@
 // E2E for src/client/sensors.js in headless Chromium against demo/sensors.demo.js (the real Sensors, wired like main.js).
-//   node test/e2e/sensors.cjs [--only pose,rel,ios,turned,refused,lens,back,insecure,vision,real] [--real]
+//   node test/e2e/sensors.cjs [--only pose,rel,ios,turned,refused,lens,alone,back,insecure,vision,real] [--real]
 // The camera is Chromium's fake capture device, the location comes from Playwright's geolocation override, and the
 // phone's motion sensors are played by the lab's simulated phone (real DeviceOrientationEvents on window).
 // `vision` runs the detector code against a stand-in for the MediaPipe module (nothing is downloaded).
@@ -25,7 +25,7 @@ const TEXT = {
   gpsDenied: 'Location access was refused. Tap the icon beside the address, then Permissions, and allow Location.',
   coarse: 'Location is too coarse (±1500 m). Turn on Precise Location.',
 };
-const POSE_KEYS = ['acc', 'anchor', 'blind', 'box', 'camAspect', 'camera', 'dark', 'err', 'fix', 'found', 'heading', 'lag', 'lens', 'moving', 'ok', 'others', 'pitch', 'roll', 'seen', 'steps', 'turn', 'vision', 'yaw'];   // SPEC 4.6
+const POSE_KEYS = ['acc', 'anchor', 'blind', 'box', 'camAspect', 'camera', 'dark', 'err', 'fix', 'found', 'heading', 'lag', 'last', 'lens', 'moving', 'ok', 'others', 'pitch', 'roll', 'seen', 'steps', 'turn', 'vision', 'yaw'];   // SPEC 4.6
 const HOME = { latitude: 24.86, longitude: 67.01, accuracy: 6 };
 const M_LAT = 1 / 110540;
 
@@ -286,12 +286,12 @@ G.ios = async (srv) => {
     await look(page, 30, 0, 0); await sleep(1500);
     const swing = await page.evaluate(() => new Promise((res) => {
       const ph = window.__lab.phone, G0 = window.__lab.G, w = (d) => ((d % 360) + 540) % 360 - 180, t0 = performance.now();
-      let heard = 30, last = t0, turning = 0, after = 0, behind = 0;
+      let heard = 30, last = t0, turning = 0, after = 0, behind = 0, was = 30;
       const tick = () => {
         const now = performance.now(), t = (now - t0) / 1000, yaw = 30 + Math.min(t, 1) * 150;
         heard += w(yaw - heard) * (1 - Math.exp(-(now - last) / 500)); last = now;
         ph.compassLag = w(heard - yaw); ph.look(yaw, 0, 0);
-        const off = Math.abs(w(G0.pose.yaw - yaw));
+        const off = Math.min(Math.abs(w(G0.pose.yaw - yaw)), Math.abs(w(G0.pose.yaw - was))); was = yaw;      // the aim follows the reading of the frame before: on a busy machine one frame alone is worth 8 degrees
         if (t < 1) { turning = Math.max(turning, off); behind = Math.max(behind, Math.abs(ph.compassLag)); } else after = Math.max(after, off);
         if (t < 3.5) requestAnimationFrame(tick); else res({ turning, after, behind });
       };
@@ -489,6 +489,31 @@ G.lens = async (srv) => {
     const no = await scope(3), n = await page.evaluate(() => window.__fake.asked.length);
     check('a lens that refuses: pose.lens stays 1, asked three times and never again', no.lens === 1 && n === 3, [no, n]);
     check('no page errors', !rig.errors.length, rig.errors);
+  } finally { await browser.close(); }
+};
+
+/** What an iPhone's camera is asked for: 30 pictures a second while only bots play, 60 as before as soon as there is a friend; never a smaller picture, never slower inside a match. */
+G.alone = async (srv) => {
+  const browser = await launch(), IPHONE = () => { Object.defineProperty(navigator, 'userAgent', { get: () => 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1' }); };
+  try {
+    for (const apple of [true, false]) {
+      const rig = await open(browser, srv, { init: apple ? [fakeCamera, IPHONE] : [fakeCamera], name: apple ? 'alone-iphone' : 'alone-other' }), { page } = rig, tag = apple ? 'iPhone' : 'another phone', few = apple ? 30 : 60;
+      await page.evaluate(() => { const c = window.__lab.ctx; c.R = Object.assign(c.R || {}, { chip: 'high' }); }); await phone(page, 'abs');
+      const last = () => page.evaluate(() => { const F = window.__fake, l = F.asked.filter((a) => a.frameRate); const a = l.length ? l[l.length - 1] : F.opened[F.opened.length - 1].video; return [a.width.ideal, a.height.ideal, a.frameRate.ideal]; });
+      const asks = (fps) => until(page, (f) => { const l = window.__fake.asked.filter((a) => a.frameRate); return l.length > 0 && l[l.length - 1].frameRate.ideal === f; }, fps, 12000);
+      const r = await tap(page, 'labSolo'); check(`${tag}: the camera runs`, r.camera === true, r);
+      check(`${tag}: against bots it is asked for 1920 x 1080 at ${few}`, same(await last(), [1920, 1080, few]), await last());
+      await match(page, { role: 'solo', phase: 'play', others: [{ foe: true, bot: 2 }] }); await sleep(9000);
+      check(`${tag}: nothing changes while they play`, await page.evaluate((f) => window.__fake.asked.every((a) => !a.frameRate || (a.frameRate.ideal === f && a.width.ideal === 1920)), few), await page.evaluate(() => window.__fake.asked));
+      if (!apple) continue;
+      await match(page, { role: 'host', phase: 'play', others: [{ foe: true, bot: 2 }, { foe: true, bot: 0 }] });
+      check(`${tag}: a friend comes in, 60 again at the same size`, await asks(60) && same(await last(), [1920, 1080, 60]), await last());
+      await match(page, { others: [{ foe: true, bot: 2 }] }); await sleep(9000);
+      check(`${tag}: he leaves in the middle: no stumble for it`, same(await last(), [1920, 1080, 60]), await last());
+      await match(page, { phase: 'lobby', others: [] }); await sleep(1000); check(`${tag}: an open lobby waits for friends at 60`, same(await last(), [1920, 1080, 60]), await last());
+      await match(page, { phase: 'countdown', others: [{ foe: true, bot: 2 }] }); check(`${tag}: nobody came, the match is against bots alone: 30 before it begins`, await asks(30) && same(await last(), [1920, 1080, 30]), await last());
+      check('no page errors', !rig.errors.length, rig.errors);
+    }
   } finally { await browser.close(); }
 };
 

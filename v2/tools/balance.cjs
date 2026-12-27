@@ -1,6 +1,6 @@
 // How the numbers play (SPEC 14.2): node tools/balance.cjs [--old <tree>] [--only table|down|wave|arms] [--quick]
 // The real Host, Bots and Client run in Node with a fake clock. --old: another checkout of the game to compare with; left
-// out, the numbers it gave before the armoury round (BEFORE) are used. Fails when a drone takes a standing person down, or a
+// out, the numbers it gave before the armoury round are used (BEFORE). Fails when a drone takes a standing person down, or a
 // typical player clears a wave with the starters, more than 15 % faster or slower than before.
 const path = require('path');
 const { pathToFileURL } = require('url');
@@ -18,7 +18,8 @@ async function game(tree) {
   const box = [];
   const Net = { id: 'host', role: 'solo', send: (m) => Host.onMessage('host', m), to: (id, m) => { if (id === 'host') box.push(m); }, toAll: (m) => { box.push(m); } };
   const Input = { rumble() {} };
-  function open(set, seed) {
+  function open(set, seed, role = 'solo') {
+    Net.role = role;
     if (Host.active) Host.close();
     if (G.phase !== 'home') S.setPhase('home');
     S.resetMatch();
@@ -36,16 +37,17 @@ async function game(tree) {
   const DT = 1 / 30;
   function frame(dt = DT) { T += dt; G.now = T; G.dt = dt; if (withClient) Client.update(dt, T); Host.update(T); drain(); G.input.swap = false; G.input.reload = false; }
 
-  /** Seconds one drone needs to down a standing person (healing left out), over many drones with whatever they carry. */
+  /** Seconds one drone needs to down a standing person (healing left out), over many drones with whatever they carry. A friend is in the match, but away: so the drone stays what was picked (alone it follows the player, SPEC 6.3.1: tools/solo.mjs). */
   function down(space, level) {
     withClient = false;
     let secs = 0, hurt = 0;
     for (let seed = 1; seed <= (quick ? 60 : 240); seed++) {
-      open({ mode: 'ffa', world: 'ar', space, botCount: 1, botLevel: level }, seed);
-      const me = Host.H.players.get('host');
-      while (Host.H.phase !== 'play') frame(1 / 15);
+      open({ mode: 'ffa', world: 'ar', space }, seed, 'host'); const pose = () => Host.onMessage('host', { t: 'in', x: 0, z: 0, yaw: 0, pitch: 0, w: 'pulse', fix: true, lat: 52, lon: 13, acc: 5 });
+      Host.onMessage('ann', { ...Client.hello(), pid: 'pid-ann-away', name: 'Ann' }); const ann = Host.H.players.get('ann'), gone = () => { ann.seen = Host.H.now - 20; ann.away = true; };
+      pose(); Host.onMessage('ann', { t: 'in', x: 0, z: 0, yaw: 0, pitch: 0, w: 'pulse', fix: true, lat: 52, lon: 13, acc: 5 }); Host.addBot(level); Host.start(); const me = Host.H.players.get('host');
+      while (Host.H.phase !== 'play') { gone(); pose(); frame(1 / 15); }
       me.guardUntil = 0;
-      for (let t = 0; t < 45; t += 1 / 15) { me.seen = Host.H.now; me.away = false; me.hp = 1e6; frame(1 / 15); hurt += 1e6 - me.hp; }
+      for (let t = 0; t < 45; t += 1 / 15) { me.seen = Host.H.now; me.away = false; me.hp = 1e6; gone(); frame(1 / 15); hurt += 1e6 - me.hp; }
       secs += 45;
     }
     return secs / hurt * 100;

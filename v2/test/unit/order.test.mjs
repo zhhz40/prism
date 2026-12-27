@@ -7,15 +7,15 @@ import { makeGovernor } from '../../src/render/governor.js';
 import { makeSteps } from '../../src/render/night.js';
 import { makePace } from '../../src/room/pace.js';
 
-/** A match on a made-up phone of 60 Hz. cost({ tier, night, net, t }) = ms a frame takes; net: the network is at work. work(t): the script's share. pass: ms of one look. calm: s in which the night picture counts nothing, as the engine has it at the start of a match.
+/** A match on a made-up phone of 60 Hz. cost({ tier, night, net, t }) = ms a frame takes; net: the network is at work. work(t): the script's share. pass: ms of one look. calm: s in which the night picture counts nothing, as the engine has it at the start of a match. beat(i, s): ms to the browser's next beat, where it is not one of an even 60 a second.
  *  -> what happened, in order: [seconds, 'cover 1' | 'cover off slow' | 'night 1' | 'tier 2' | 'rate 30' | 'finder 1' ...] */
 function play(cost, secs, how = {}) {
   const gov = how.gov || makeGovernor({ start: 0, tries: 1 }), steps = how.day ? null : makeSteps(2), order = how.order || makeOrder(), log = [], v = 1000 / 60, say = (t, w) => log.push([+t.toFixed(1), w]);
   let pace = how.none ? null : makePace('gpu'), back = -1, off = !pace; const room = { calm: 0, get works() { return !off; }, get busy() { return !off && pace.out; }, give(why) { off = true; say(clock, 'cover off ' + why); }, settle() { if (pace) pace.settle(); } };
-  let t = 0, busyTo = 0, last = 0, clock = 0; const was = { tier: gov.tier, rate: gov.rate, night: 2, pace: 0, cover: 0, picture: 0, finder: 0 }, see = { yaw: 0, pitch: -10, moving: true, calm: 0, cut: false }, note = (k, n) => { if (was[k] !== n) { was[k] = n; say(clock, k + ' ' + n); } };
+  let t = 0, busyTo = 0, last = 0, clock = 0, beats = 0; const was = { tier: gov.tier, rate: gov.rate, night: 2, pace: 0, cover: 0, picture: 0, finder: 0 }, see = { yaw: 0, pitch: -10, moving: true, calm: 0, cut: false }, note = (k, n) => { if (was[k] !== n) { was[k] = n; say(clock, k + ' ' + n); } };
   order.start(); gov.settle(0, 2);
   while (t < secs * 1000) {
-    t += v; if (t < busyTo) continue; if (!gov.pass(t)) continue; clock = t / 1000; if (back >= 0 && clock >= back) { pace.done(clock, how.pass || 120); back = -1; }
+    t += how.beat ? how.beat(beats++, t / 1000) : v; if (t < busyTo) continue; if (!gov.pass(t)) continue; clock = t / 1000; if (back >= 0 && clock >= back) { pace.done(clock, how.pass || 120); back = -1; }
     const c = cost({ tier: gov.tier, night: steps ? steps.level : 0, net: !off && pace.out, t: clock }); busyTo = t + c - 0.01; const ms = last ? t - last : v; last = t;
     order.frame(gov, room, ms, clock, how.work ? how.work(clock) : 4);
     if (steps) { if (steps.hot(order.picture > 0 ? 2 : 0) | steps.frame(order.own && clock >= (how.calm || 0) ? ms : 0, clock, gov.rate, false, order.canvas)) order.stepped(gov, room, clock); note('night', steps.level); }
@@ -85,4 +85,15 @@ test('without real cover the governor does not wait for the night picture: a pho
   const r = play(({ tier, night }) => 4 + 8 * px[tier] + [0, 8, 20][night], 60, { none: true, calm: 2 }); assert.equal(r.steps.level, 1, JSON.stringify(r.log));
   let lost = 0, kept = 0; for (let cpu = 4; cpu <= 14; cpu += 2) for (let gpu = 4; gpu <= 40; gpu += 4) for (const [half, full] of [[4, 12], [8, 20]]) { const q = play(({ tier, night }) => cpu + gpu * px[tier] + [0, half, full][night], 40, { none: true, calm: 2 }); if (cpu + gpu * px[2] + half < 15) { kept++; if (q.steps.level < 1) lost++; } } assert.ok(kept > 5); assert.equal(lost, 0, lost + ' of ' + kept + ' phones that could hold it lost the simple canvas');
   const o = makeOrder(), gov = { heat: 0, most: 0, tier: 1, sample: () => 'tier', settle() {} }; o.start(); o.frame(gov, null, 16, 9, 4); assert.equal(o.canvas(), true, 'a step has just been made: see first what it helps'); gov.sample = () => ''; gov.tier = 2; o.frame(gov, null, 16, 9.1, 4); assert.equal(o.canvas(), false, 'an even 60 matters more than the canvas: before the picture gets visibly worse it goes'); gov.tier = 1; o.frame(gov, null, 16, 13, 4); assert.equal(o.canvas(), false);
+});
+
+test('the last touch over the camera picture rests at the first sign of heat, before anything else gives way, and comes back when it is cool; never for a slow frame', () => {
+  const o = makeOrder(), gov = { heat: 0, most: 0, sample: () => '', settle() {} }, at = (heat) => { gov.heat = heat; o.frame(gov, null, 16, 1, 4); return [o.plain, o.cover, o.picture, o.finder]; };
+  assert.deepEqual([at(0), at(1), at(0)].map((l) => l[0]), [false, true, false]); assert.ok(at(3)[0]);
+});
+
+test('the browser gives 30 pictures a second and no more, evenly or 17 and 50 ms in turn: nobody gives way for it, not the picture, not the night picture, not real cover', () => {
+  for (const [how, beat] of [['evenly', (i, t) => (t < 12 ? 1000 / 60 : 1000 / 30)], ['in turn', (i, t) => (t < 12 || i % 2 ? 1000 / 60 : 50)], ['from the start', () => 1000 / 30], ['in turn from the start', (i) => (i % 2 ? 1000 / 60 : 50)]]) {
+    const r = play(() => 9, 90, { beat }); assert.deepEqual(r.words, ['rate 30'], how + ': ' + JSON.stringify(r.log)); assert.deepEqual([r.gov.tier, r.steps.level, r.pace.step, r.off, r.gov.capped], [0, 2, 0, false, true], how);
+  }
 });

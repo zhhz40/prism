@@ -8,8 +8,11 @@
 //   hide(x, z, out, one)        the nearest place he cannot see, 0.6 to 8 m to walk -> out (the way there), or null; out.half: only the lower half of a man is hidden there
 //   see(x, z, out, one)         the nearest place he does see, one step clear of the edge -> out, or null
 //   seats(min)                  how many bots this room holds: 1 or 2 where hardly anywhere one can stand min metres from the player, else Infinity
-//   spot(x, z, min, out, taken) the place nearest to (x, z) where somebody can stand, at least min metres from the player where the room has such a place, else as far as it lets him;
-//                               taken(x, z): is somebody there already? -> true, or false: none
+//   spot(x, z, min, out, taken, sure) the place nearest to (x, z) where somebody can stand, at least min metres from the player where the room has such a place, else as far as it lets him;
+//                               taken(x, z): is somebody there already? sure: where the camera has never looked only when there is nothing else -> true, or false: none
+//   reach                       metres one can stand from the player at most in this place, by the directions the camera has seen: a yard with a wall at 16 m says 13; Infinity: open country, or too little seen
+//   side(x, z)                  0: the camera has looked there. Else it never has, and the shorter way round to where it has is so many radians to the right (below 0: to the left)
+//   lost(x, z)                  is that farther than reach, where nobody has looked? Behind the player the yard ends as it does before him, whatever play space was picked
 // Behind something low is where the far side of along() begins: how much of him still shows there is asked at the place itself, and Room.beyond() whether the camera
 // has seen what stands behind it (the foot of a wall alone looks like a low thing with open ground behind).
 // The plan knows 60 directions and the room has more: a door frame may stand between two of them. So every way is walked through once in thought with the question
@@ -19,7 +22,7 @@
 // Nothing here is new knowledge: it asks Room.along() and Room.hideFrom() and keeps the numbers, so that a search costs no looks. The player walks: the
 // numbers are then up to a second old; whoever goes by them still asks Room.stand() at every step.
 const N = 60, M = 18, TURN = 2 * Math.PI / N, FAR = 1e6;
-const PART = 0.4, BACK = 0.55, QUARTER = 15, KNOWN = 10, TIGHT = 1.8, TWO = 8;      // seats: a share PART of what is known (BACK once it was called small), or so many directions, with min metres of room: a room for everyone; less than KNOWN directions say nothing; with TWO directions of TIGHT metres two bots have room
+const PART = 0.4, BACK = 0.55, QUARTER = 15, KNOWN = 10, TIGHT = 1.8, TWO = 8, MOSTLY = 0.75;      // seats: a share PART of what is known (BACK once it was called small), or so many directions, with min metres of room: a room for everyone; less than KNOWN directions say nothing; MOSTLY of the directions seen go no farther than reach; with TWO directions of TIGHT metres two bots have room
 const SLACK = 0.08, NEAR = 0.6, LONG = 8, WHOLE = 0.25, HALF = 0.67, DETOUR = 3, TRY = 6, WAYS = 5, MOST = 8, THROWN = 0.5, PACE = 0.1, ROUND = 0.9;      // metres kept from what a man just fits by; metres to walk to a hiding place; how much of him may still show there; so much farther he goes to be hidden wholly; places looked at closely; ways looked at for one whole question; tries of all bots together until the plan has gone round once; metres Room.stand() may put somebody back on his way; metres between two looks along it; the share of near that a way keeps from the player
 
 export function makePlan(R, self) {
@@ -101,25 +104,35 @@ export function makePlan(R, self) {
   const tried = new Uint8Array(N * M), fresh = (b, r) => !tried[b * M + Math.round((r - near) / step)];
   const show = (x, z) => { P.x = x; P.z = z; return R.share(P, 1); };
   /** How far from the player one can stand in direction b; has the camera seen anything there? */
-  const most = (b) => (e1[b] > b1[b] ? e1[b] : e0[b]), seen = (b) => tall[b] < Infinity || e0[b] < far - 0.01;
+  const most = (b) => (e1[b] > b1[b] ? e1[b] : e0[b]), seen = (b) => e0[b] < far - 0.01 || (tall[b] < Infinity && !(tall[b] < far));      // the picture alone may say that nobody far off can be seen there (a house wall, no metres): that is no place yet
   /** In direction b: the distance nearest to r where one can stand, not under min unless there is no other -> metres, 0: none */
   function fits(b, r, min) {
     const a = e0[b] - SLACK, c = b1[b] + SLACK, d = e1[b] - SLACK; let best = 0, off = Infinity; if (a >= min) { best = Math.max(min, Math.min(a, r)); off = Math.abs(best - r); }
     if (d > c && d >= min) { const q = Math.max(min, c, Math.min(d, r)); if (Math.abs(q - r) < off) best = q; } return best || Math.max(a, d > c ? d : 0, 0);
   }
 
+  const sizes = new Float32Array(N); let reachAt = -1, reachIs = Infinity;
+  function reach() {
+    if (known < N || reachAt === known) return reachIs;      // while it goes round anew: what it was
+    reachAt = known; let k = 0; for (let b = 0; b < N; b++) if (seen(b)) sizes[k++] = most(b);
+    if (k < KNOWN) return reachIs = Infinity; sizes.subarray(0, k).sort(); const m = sizes[Math.floor(k * MOSTLY)]; return reachIs = m > far * 0.9 ? Infinity : m;
+  }
+  function side(x, z) { if (known < N) return 0; const b = dirOf(x, z); for (let q = 0; q <= N / 2; q++) { if (seen((b + q) % N)) return q * TURN; if (seen((b - q + N) % N)) return -q * TURN; } return 0; }
+  const wall = (b, r) => !!R.aside && R.aside(self().x + Math.sin(b * TURN) * r, self().z - Math.cos(b * TURN) * r) !== 0;      // the picture showed something nearer there, and nobody has its metres
+  const lost = (x, z) => !seen(dirOf(x, z)) && farOf(x, z) > Math.max(reach(), near);
+
   return {
-    get ok() { return known >= N; },
+    get ok() { return known >= N; }, get reach() { return reach(); }, side, lost,
     get more() { return more; }, back,
-    clear() { known = 0; small = false; wipe(); },
+    clear() { known = 0; small = false; reachAt = -1; reachIs = Infinity; wipe(); },
     seats(min) {
       let k = 0, wide = 0, tight = 0; for (let b = 0; b < N; b++) { if (!seen(b)) continue; k++; const m = most(b); if (m >= min) wide++; if (m >= TIGHT) tight++; }
       small = k >= KNOWN && wide < QUARTER && wide < k * (small ? BACK : PART); return small ? (tight >= TWO ? 2 : 1) : Infinity;
     },
-    spot(x, z, min, out, taken) {
-      const r = farOf(x, z), a = Math.atan2(x - self().x, self().z - z); tried.fill(0);
+    spot(x, z, min, out, taken, sure) {
+      const r = farOf(x, z), a = Math.atan2(x - self().x, self().z - z), most = Math.max(min, reach()); tried.fill(0);
       for (let n = 0; n < TRY * 2; n++) {
-        let best = -1, least = Infinity, at = 0; for (let b = 0; b < N; b++) { if (tried[b * M]) continue; const m = fits(b, r, min); if (!(m > 0.9)) continue; const d = Math.abs(((b * TURN - a) % (2 * Math.PI) + 3 * Math.PI) % (2 * Math.PI) - Math.PI), c = Math.min(d, 1.2) * 2 + d + Math.max(0, min - m) * 6 + (seen(b) ? 0 : small ? 3 : 0.5); if (c < least) { least = c; best = b; at = m; } }
+        let best = -1, least = Infinity, at = 0; for (let b = 0; b < N; b++) { if (tried[b * M]) continue; const m = fits(b, seen(b) ? r : Math.min(r, most), min); if (!(m > 0.9)) continue; const d = Math.abs(((b * TURN - a) % (2 * Math.PI) + 3 * Math.PI) % (2 * Math.PI) - Math.PI), c = Math.min(d, 1.2) * 2 + d + Math.max(0, min - m) * 6 + (seen(b) ? 0 : sure || wall(b, m) ? 9 : small ? 3 : 0.5); if (c < least) { least = c; best = b; at = m; } }
         if (best < 0) return false; const u = self().x + Math.sin(best * TURN) * at, v = self().z - Math.cos(best * TURN) * at; if (!(R.stand(u, v, out) && Math.hypot(out[0] - u, out[1] - v) > 0.25)) { if (!(taken && taken(out[0], out[1]))) return true; }
         tried[best * M] = 1;
       }

@@ -33,9 +33,9 @@ export const G = {
   // in stage px {x, y, w, h, body: the whole of them now, away, id} or null; found: the last person a look showed, as directions (vision.js);
   // dark: the picture is too dark for the detector to see people (SPEC 13.13); blind: ... and has been black for long: GPS decides.
   // moving: the player is walking (true/false, null = not known).
-  // anchor: true = no usable GPS, the player is pinned at the arena origin.
+  // anchor: true = no usable GPS, the player is pinned at the arena origin. last: where GPS had me before it was let rest (sensors.js, restGps), or null.
   pose: { ok: false, yaw: 0, pitch: 0, roll: 0, turn: null, fix: null, acc: 999, heading: null, camera: false, camAspect: 16 / 9, lag: 0,
-    vision: 'off', seen: null, box: null, found: null, dark: false, blind: false, moving: null, steps: false, anchor: true, err: '' },
+    vision: 'off', seen: null, box: null, found: null, dark: false, blind: false, moving: null, steps: false, anchor: true, last: null, err: '' },
   net: { code: '', status: 'idle', ping: 0 },
   origin: null,           // {lat, lon} of the arena origin in AR matches
   cfg: null,              // settings (core/store DEFAULT_CFG)

@@ -73,30 +73,36 @@ function installHelpers() {
       if (o.gadgets && s.energy >= 3 && dist(t) > 7 && dist(t) < 22) M.Client.useGadget('nade');
     }, 60);
   }
-  let duel = null;
+  let duel = false, onGlass = null;
   /** A player who knows a boss wave (pro controls, so the gadgets are on the screen): a turret out in front, the
    *  escorts first (nearest), then the boss's head, and a shield whenever hurt. The strafing (keys,
-   *  from the test) keeps it moving. */
+   *  from the test) keeps it moving. It shoots like a person: at what the picture on the glass shows under the dot (Client.shown),
+   *  so it aims with the picture and fires once that picture is there, never at a turn nobody has seen yet. */
   function fight(on) {
-    if (duel) { clearInterval(duel); duel = null; }
-    if (!on) return;
-    duel = setInterval(() => {
-      if (G.phase !== 'play' || !G.self.alive || G.paused) return;
-      const s = G.self; let t = null, bd = 1e9, boss = null;
-      for (const p of foes()) {
-        if (p.guard || p.perk || !A.los(G.world, s.x, C.EYE, s.z, p.rx, 1.0, p.rz)) continue;
-        if (p.boss) { boss = p; continue; }
-        const d = dist(p); if (d < bd) { bd = d; t = p; }
-      }
-      t = t || boss;
-      if (s.ammo[s.weapon] <= 0 && !(s.reloadUntil > G.now)) { M.Client.reload(); return; }
-      if (!t) { s.yaw = (s.yaw + 6) % 360; return; }
-      const big = t.boss ? (C.bossOf(t.boss) || { size: 1 }).size : 1;
-      aimAt(t.rx, (t.boss ? C.HEAD_Y : 1.0) * big, t.rz);
-      if (s.hp < 85 && !(s.shield > 0) && s.energy >= C.GADGETS.shield.cost) { M.Client.useGadget('shield'); return; }
-      if (s.energy >= C.GADGETS.turret.cost + (s.hp < 85 ? C.GADGETS.shield.cost : 0) && !G.ents.turrets.some((u) => u.owner === G.meId)) { M.Client.useGadget('turret'); return; }
-      M.Client.fire();
-    }, 50);
+    duel = !!on;
+    if (!on || onGlass) return;
+    onGlass = M.Client.shown;
+    M.Client.shown = (now) => {
+      if (!duel || G.phase !== 'play' || !G.self.alive || G.paused) return onGlass(now);
+      const act = duelStep(); onGlass(now); if (act) act();
+    };
+  }
+  /** One picture of the fight: puts the dot where it belongs and says what to do once the picture is on the glass. */
+  function duelStep() {
+    const s = G.self; let t = null, bd = 1e9, boss = null;
+    for (const p of foes()) {
+      if (p.guard || p.perk || !A.los(G.world, s.x, C.EYE, s.z, p.rx, 1.0, p.rz)) continue;
+      if (p.boss) { boss = p; continue; }
+      const d = dist(p); if (d < bd) { bd = d; t = p; }
+    }
+    t = t || boss;
+    if (s.ammo[s.weapon] <= 0 && !(s.reloadUntil > G.now)) return () => M.Client.reload();
+    if (!t) { s.yaw = (s.yaw + 6) % 360; return null; }
+    const big = t.boss ? (C.bossOf(t.boss) || { size: 1 }).size : 1;
+    aimAt(t.rx, (t.boss ? C.HEAD_Y : 1.0) * big, t.rz);
+    if (s.hp < 85 && !(s.shield > 0) && s.energy >= C.GADGETS.shield.cost) return () => M.Client.useGadget('shield');
+    if (s.energy >= C.GADGETS.turret.cost + (s.hp < 85 ? C.GADGETS.shield.cost : 0) && !G.ents.turrets.some((u) => u.owner === G.meId)) return () => M.Client.useGadget('turret');
+    return () => M.Client.fire();
   }
   const rects = (sel) => [...document.querySelectorAll(sel)].map((el) => {
     const r = el.getBoundingClientRect(), cs = getComputedStyle(el);
@@ -1420,7 +1426,7 @@ const SC = {
       const pt = window.__pt, G = pt.G;
       for (let i = 0; i < 60 && !window.__t.perks.some((q) => q.op === 'take'); i++) {
         const v = G.players.get(id); if (!v) break;
-        window.__t.aimAt(v.rx, 1.1, v.rz);
+        window.__t.aimAt(v.rx, 1.1, v.rz); await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));      // a shot goes where the picture on the glass aims (Client.shown), not where the phone has turned since
         const g = G.self; if (g.ammo[g.weapon] <= 0 && !(g.reloadUntil > G.now)) pt.mods.Client.reload(); else if (!v.guard) pt.mods.Client.fire();
         await new Promise((r) => setTimeout(r, 120));
       }
@@ -1453,9 +1459,9 @@ const SC = {
         const pt = window.__pt, G = pt.G, H = pt.mods.Host.H, per = [];
         const turret = () => H.ents.turrets.some((t) => t.owner === G.meId);   // (a turret of mine would take health off them too)
         for (let i = 0; i < 80 && per.length < 4; i++) {
-          const v = window.__t.visibleFoe(); if (!v || window.__t.dist(v) > 28) { await new Promise((r) => setTimeout(r, 150)); continue; }
+          const v = window.__t.visibleFoe(); if (!v || window.__t.dist(v) > 25) { await new Promise((r) => setTimeout(r, 150)); continue; }
           const n0 = window.__t.mine.hits, was = [...H.players.values()].filter((q) => q.bot && q.alive && !q.perk).map((q) => [q, q.hp, q.shield]);
-          window.__t.aimAt(v.rx, 1.0, v.rz);
+          window.__t.aimAt(v.rx, 1.0, v.rz); await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
           const g = G.self; if (g.ammo[g.weapon] <= 0 && !(g.reloadUntil > G.now)) { pt.mods.Client.reload(); await new Promise((r) => setTimeout(r, 1900)); continue; }
           pt.mods.Client.fire(); await new Promise((r) => setTimeout(r, 260));
           // the drone my shot found is the one whose health fell: another can stand in the line to the one I aimed at

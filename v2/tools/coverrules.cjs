@@ -204,18 +204,20 @@ module.exports = (K) => {
     }
     return s;
   }
-  /** Somebody still has the page of last week open. Whoever is the host: both play, both are tagged, and the page with real things keeps them to itself where the host does not understand them. */
+  /** Somebody still has the page of last week open. Whoever is the host: both play, both are tagged, and the page with real things keeps them to itself where the host does not understand them (a page
+   *  from before real cover); a newer old page understands them, and they work. */
   async function ages(browser, base) {
     const s = scenario('ages'), dir = process.env.PT_OLD || ''; if (!dir) { s.notes.push('no older build: PT_OLD=folder'); return s; }
     for (const old of ['host', 'guest']) {
       if (process.env.PT_AGES && process.env.PT_AGES !== old) continue; const tag = 'old page as ' + old + ': ', E = await makeEyesIn(); let d;
       const mine = old === 'host' ? { before: (q) => E.put(q) } : { first: (q) => E.put(q) };
       try { d = await duoLobby(browser, base, { mode: 'ffa', world: 'ar', hit: 'gps', mins: 10, lives: 0 }, { drone: 1, metres: 6, ...mine, [old + 'Dist']: dir }); } catch (e) { s.check(tag + 'they meet in a lobby', false, String(e && e.message || e).split('\n')[0]); continue; }
-      const host = d.a.page, guest = d.page, me = old === 'host' ? guest : host, other = old === 'host' ? host : guest; s.check(tag + 'they meet in a lobby, one with real things in the game and one without', await other.evaluate(() => !window.__pt.mods.Room) && await me.evaluate(() => !!window.__pt.mods.Room), null);
+      const host = d.a.page, guest = d.page, me = old === 'host' ? guest : host, other = old === 'host' ? host : guest; const knows = await other.evaluate(() => !!window.__pt.mods.Room), alone = old === 'host' && !knows;      // older than real cover, or only older
+      s.check(tag + 'they meet in a lobby' + (knows ? '' : ', one with real things in the game and one without'), await me.evaluate(() => !!window.__pt.mods.Room), null); s.notes.push('the old page ' + (knows ? 'has' : 'has no') + ' real cover');
       await me.evaluate(() => { const pt = window.__pt; pt.mods.Room.turnOn(); pt.G.cfg.arSafety = true; Object.defineProperty(pt.G.pose, 'dark', { get: () => true, set() {}, configurable: true }); }); await host.evaluate(() => { const pt = window.__pt; pt.mods.Bots.tick = () => {}; setInterval(() => { pt.mods.Host.H.ents.drops.length = 0; }, 100); return pt.mods.Flow.start(); });
       const F = await phone(me), play = (q) => until(q, () => window.__pt.G.phase === 'play', null, 25000); await me.bringToFront(); if (old === 'guest') await F.floor(); s.check(tag + 'both play', await play(host) && await play(guest), [(await st(host)).phase, (await st(guest)).phase]);
-      for (let i = 0; i < 14 && old === 'host'; i++) await F.glide(5 - 35 * Math.cos(i * 0.6), -31 + 3 * Math.sin(i), 60); await sleep(800); const c = await F.cov();
-      if (old === 'host') s.check(tag + 'my real things stay out of a match whose host does not know them, and nobody asks me for the floor', !c.ready && c.state !== 'on' && !c.ask, c); else s.check(tag + 'my real things work', c.ready && c.state === 'on', c);
+      for (let i = 0; old === 'host' && (alone ? i < 14 : i <= 40 && (await F.cov()).state !== 'on'); i++) await F.glide(5 - 35 * Math.cos(i * 0.6), -31 + 3 * Math.sin(i), 60); await sleep(800); const c = await F.cov();
+      if (alone) s.check(tag + 'my real things stay out of a match whose host does not know them, and nobody asks me for the floor', !c.ready && c.state !== 'on' && !c.ask, c); else s.check(tag + 'my real things work', c.ready && c.state === 'on', c);
       await host.evaluate(() => { for (const q of window.__pt.mods.Host.H.players.values()) { q.guardUntil = 0; if (q.bot) { q.x = 9; q.z = 9; } } }); const by = old === 'host' ? [180, 0] : [0, 180];      // where each of them looks to see the other: the guest stands in the north
       const fight = async (from, to, yaw) => { await from.bringToFront(); await from.evaluate((y) => window.__phone.look(y, 0, 0), yaw); await sleep(900); for (let i = 0; i < 40 && (await st(to)).mine.deaths === 0; i++) { await from.evaluate(() => { const g = window.__pt.G.self; if (g.ammo[g.weapon] <= 0) window.__pt.mods.Client.reload(); else window.__pt.mods.Client.fire(); }); await sleep(150); } return [(await st(from)).mine, (await st(to)).mine]; };
       let r = await fight(me, other, by[0]); s.check(tag + 'the new page tags the old one', r[1].deaths === 1 && r[0].kills === 1, r); await sleep(500); r = await fight(other, me, by[1]); s.check(tag + 'and the old one tags the new one', r[1].deaths >= 1 && r[0].kills >= 1, r); await until(me, () => window.__pt.G.self.alive, null, 12000);

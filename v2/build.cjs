@@ -12,6 +12,8 @@ const fontCss = () => '/* Prism UI and Prism Title are subsets of Archivo, (c) T
 // beside the page: music and voices, recorded effects, menu stage, the opponents, the pictures of the weapons for the shop, the training range (3 MB). What
 // is in KEEP is stored with the installed app at once; the rest, and every packed weapon, when it was first used (app/sw.js).
 const PACKS = ['audio-pack.js', 'sfx-pack.js', 'stage-pack.js', 'trooper-pack.js', 'pics-pack.js', 'range-pack.js'], KEEP = new Set(['audio-pack.js', 'sfx-pack.js', 'stage-pack.js', 'trooper-pack.js', 'pics-pack.js']);
+/** The game as an app. The page has it built in too: on an iPhone the game writes a manifest of its own, with the player's progress in the start address (src/client/move.js). */
+const MANIFEST = JSON.parse(fs.readFileSync(path.join(ROOT, 'app/manifest.json'), 'utf8'));
 /** What a new player carries, the grenade in the hand included: stored at once too, so the first match works without a network. */
 const starters = () => { const s = fs.readFileSync(path.join(ROOT, 'src/core/const.js'), 'utf8'), ids = [...(/DEFAULT_SLOTS = \[([^\]]*)\]/.exec(s) || ['', ''])[1].matchAll(/\w+/g)].map((m) => m[0]); return ['hands', 'nade', ...ids, (/BLADE = '(\w+)'/.exec(s) || [])[1]].map((id) => 'gun-' + id + '.js'); };
 const copyPack = (dir, f) => { const from = path.join(ROOT, 'assets', f); if (fs.existsSync(from)) fs.copyFileSync(from, path.join(dir, f)); };
@@ -41,12 +43,12 @@ async function buildPage(entry, outFile) {
   const room = game ? await buildRoom(path.dirname(outFile)) : null;
   const res = await esbuild.build({
     entryPoints: [path.resolve(ROOT, entry)], bundle: true, format: 'iife', write: false,
-    target: ['es2019'], charset: 'utf8', legalComments: 'none', logLevel: 'silent', minify: game, define: { __ROOM__: JSON.stringify(room) },
+    target: ['es2019'], charset: 'utf8', legalComments: 'none', logLevel: 'silent', minify: game, define: { __ROOM__: JSON.stringify(room), __APP__: JSON.stringify(game ? MANIFEST : null) },
   });
   const js = res.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
   const css = CSS.map((f) => fs.readFileSync(path.join(ROOT, 'src/style', f), 'utf8')).join('\n').replace('/*__FONTS__*/', fontCss);
   let shell = fs.readFileSync(path.join(ROOT, 'src/index.html'), 'utf8');
-  if (!game) shell = shell.replace(/<link rel="(manifest|icon|apple-touch-icon)"[^>]*>\n/g, '');
+  if (!game) shell = shell.replace(/<link rel="(icon|apple-touch-icon)"[^>]*>\n/g, '').replace(/<script>\/\* manifest[^\n]*\n/, '');
   const html = shell
     .replace('/*__CSS__*/', () => css).replace('/*__JS__*/', () => js);
   fs.mkdirSync(path.dirname(outFile), { recursive: true });
@@ -58,15 +60,7 @@ async function buildPage(entry, outFile) {
  *  a sub-folder (/prism/). Everything in dist/ has to be uploaded together. */
 function buildApp(dir) {
   const { icons } = require('./app/icons.cjs'), out = icons();
-  out['manifest.webmanifest'] = Buffer.from(JSON.stringify({
-    name: 'Prism Tag', short_name: 'Prism Tag', description: 'Laser tag through your camera. Real walls are the cover.', lang: 'en',
-    start_url: './', scope: './', display: 'fullscreen', display_override: ['fullscreen', 'standalone'], orientation: 'landscape',
-    background_color: '#0b0d0f', theme_color: '#0b0d0f', categories: ['games'],
-    icons: [
-      { src: 'icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' }, { src: 'icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
-      { src: 'icon-mask-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
-    ],
-  }, null, 1));
+  out['manifest.webmanifest'] = Buffer.from(JSON.stringify(MANIFEST, null, 1));
   for (const [name, data] of Object.entries(out)) fs.writeFileSync(path.join(dir, name), data);
   const page = fs.readFileSync(path.join(dir, 'index.html'), 'utf8'), files = ['./', ...Object.keys(out).map((n) => './' + n)];
   for (const f of PACKS) if (KEEP.has(f) && fs.existsSync(path.join(dir, f))) files.push('./' + f);

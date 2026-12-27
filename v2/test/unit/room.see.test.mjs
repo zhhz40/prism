@@ -76,8 +76,8 @@ test('looks that go against the memory again and again: the room changed, it sta
 /** The made-up room of roomscene.mjs seen as somebody plays: the phone level, or pointed at the floor. t: s */
 const eye = (eyes, yaw, pitch, t, boxes = [...ROOM, SOFA]) => { const l = look(boxes, { ...LEVEL, yaw, pitch }, { w: 160, h: 90 }); return eyes.look(l.d, new Uint8ClampedArray(l.w * l.h * 4).fill(120), l.w, l.h, l.view, t, null); };
 const looksAt = (eyes, t, boxes) => { for (const [i, y] of [-30, -15, 0, 15, 30].entries()) eye(eyes, y, -30, t + i * 0.3, boxes); };
-test('a match without the floor look: a level phone sees too little floor to say how far things are, so nobody is hidden until it has once looked down', () => {
-  const eyes = makeEyes(); for (let i = 0; i < 12; i++) { const o = eye(eyes, i * 5 - 30, -8, i * 0.4); assert.equal(o.d, null, 'look ' + i); assert.equal(o.cut, null); assert.equal(o.floor, true, 'it says what it needs'); assert.equal(o.against, false); }
+test('a match without the floor look: a level phone sees too little floor to say how far things are, so nothing has metres and nothing is remembered until it has once looked down', () => {
+  const eyes = makeEyes(); for (let i = 0; i < 12; i++) { const o = eye(eyes, i * 5 - 30, -8, i * 0.4); assert.equal(o.d, null, 'look ' + i); assert.equal(o.fit, null); assert.equal(o.floor, true, 'it says what it needs'); assert.equal(o.against, false); }
   assert.equal(known(eyes.memory(null)).at(0, -10).trust, 0); const down = eye(eyes, 0, -30, 6); assert.ok(down.fit && down.fit.good); assert.equal(down.floor, false);
   const o = eye(eyes, 0, -10, 6.4); assert.ok(o.fit && o.fit.good, 'from then on level looks hold on to that one'); const sofa = known(eyes.memory(null)).at(0, -22); assert.ok(sofa.trust > 0.25 && Math.abs(sofa.m - 2.9) < 0.4, JSON.stringify(sofa));
 });
@@ -115,4 +115,35 @@ test('an answer that is not a straight line: near things keep the metres the flo
     for (let j = 3; j < l.h - 3; j += 2) for (let i = 3; i < l.w - 3; i += 2) { const x = ((i + 0.5) / l.w * 2 - 1) * c.tx, y = (1 - (j + 0.5) / l.h * 2) * c.ty; toWorld(x, y, l.view.yaw, l.view.pitch, 0, X); const T = cast(boxes, 0, 1.62, 0, X[0], X[1], X[2]), m = Math.hypot(x, y, 1) / r.d[j * l.w + i] / T; if (T < 2.75) near.push(m); else if (T > 4.8) wall.push(m); }
   }
   const mid = (a) => a.sort((p, q) => p - q)[a.length >> 1]; assert.ok(near.length > 150 && mid(near) < 1.12 && mid(near) > 0.92, 'near things: ' + mid(near)); assert.ok(Math.abs(mid(wall) - 1) < 0.06, 'the wall: ' + mid(wall));
+});
+/** A yard out of doors: a pillar and a parapet's end near the player, a wall 15 m off, nothing else. */
+const YARD = [[1.0, 1.35, 0, 3, -2.45, -2.1], [-2.6, -1.4, 0, 1.1, -3.2, -2.9], [-14, 14, 0, 2.2, -15.3, -15], [-14.3, -14, 0, 2.2, -15, 4], [14, 14.3, 0, 2.2, -15, 4], [-14, 14, 0, 3, 3, 3.3]];
+const level = (eyes, t, i, pitch = -6) => { const l = look(YARD, { ...LEVEL, yaw: -8 + 4 * (i % 5), pitch }, { w: 160, h: 90, b: 0.03 }); return { l, o: eyes.look(l.d, new Uint8ClampedArray(l.w * l.h * 4).fill(150), l.w, l.h, l.view, t, null) }; };
+const far = (eyes, yaw, pitch) => known(eyes.memory(null)).at(yaw, pitch);
+test('a yard remembered three metres deep does not stay so: the floor that every level look sees run out says otherwise, and nobody in the open is hidden meanwhile', () => {
+  const eyes = makeEyes(); eyes.peek((m) => { for (let i = 0; i < 8; i++) { const l = look(YARD, { ...LEVEL, yaw: -12 + 4 * (i % 7), pitch: -6 }, { w: 160, h: 90, b: 0.03 }); let lo = Infinity, hi = -Infinity; for (const v of l.d) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+    m.put(l.d, l.w, l.h, l.view, { a: 0.1 / (hi - lo), b: 0.3 - 0.1 / (hi - lo) * lo, good: true, sure: 1, reach: 3.2, floor: 0 }, i * 0.5); } });
+  assert.ok(far(eyes, 0, -2).m < 4, 'the start: everything at three metres'); let near = 0, right = 0, against = 0; for (let i = 0; i < 16; i++) { const { l, o } = level(eyes, 4 + i * 0.5, i); if (o.against) against++; if (!o.d) continue; const z = 1 / o.d[(l.h >> 1) * l.w + (l.w >> 1)]; if (z < 6) near++; else if (z > 11) right++; }
+  assert.equal(near, 0, `looks that read the yard as near as the memory: ${near}`); assert.ok(right >= 8, `looks with the right metres: ${right}, against ${against}`); const w = far(eyes, 0, 0); assert.ok(w.trust > 0.25 && w.m > 11 && w.m < 19, JSON.stringify(w));
+});
+test('a yard remembered nine metres deep instead of fifteen does not stay so either: some of the floor suits that line, but most of it would rise away from the eye', () => {
+  const eyes = makeEyes(); eyes.peek((m) => { for (let i = 0; i < 8; i++) { const l = look(YARD, { ...LEVEL, yaw: -12 + 4 * (i % 7), pitch: -6 }, { w: 160, h: 90, b: 0.03 }); m.put(l.d, l.w, l.h, l.view, { a: 0.55 * l.a, b: 0.55 * l.b + 0.07, good: true, sure: 1, reach: 9, floor: 0.15 }, i * 0.5); } });
+  const w0 = far(eyes, 0, 0).m; assert.ok(w0 > 8.5 && w0 < 10, 'the start: ' + w0); let taken = 0; for (let i = 0; i < 14; i++) if (level(eyes, 4 + i * 0.5, i).o.fit) taken++;
+  const w = far(eyes, 0, 0); assert.ok(taken >= 12, 'looks with metres: ' + taken); assert.ok(w.trust > 0.25 && w.m > 12 && w.m < 17, JSON.stringify(w));
+});
+test('a strip of floor between two cupboards is not enough to speak against a memory that is right, however crooked the network reads the room', () => {
+  const GAP = [[-3, 3, 0, 2.6, -6.5, 3], [-3, -0.4, 0, 0.9, -3.2, -2.3], [0.5, 3, 0, 0.9, -3.2, -2.3]]; let against = 0, all = 0;
+  for (const pitch of [-4, -7]) for (const bend of [-0.5, -0.65]) for (const yaw of [0, 25]) {
+    const eyes = makeEyes(); let t = 1; const see = (y, p, b) => { const l = look(GAP, { ...LEVEL, yaw: y, pitch: p }, { w: 160, h: 90, bend: b }); return eyes.look(l.d, new Uint8ClampedArray(l.w * l.h * 4).fill(150), l.w, l.h, l.view, t += 0.4, null); };
+    for (let y = -80; y <= 80; y += 16) see(y, -32, 0); for (let i = 0; i < 8; i++) { all++; if (see(yaw - 5 + 5 * (i % 3), pitch, bend).against) against++; }
+  }
+  assert.ok(against <= all * 0.1, `${against} of ${all} looks thrown away`);
+});
+test('out of doors a level phone is enough to begin with: a floor that runs out ten metres is no strip before a wall', () => {
+  const eyes = makeEyes(); let good = 0; for (let i = 0; i < 6; i++) if (level(eyes, i * 0.5, i, 6).o.fit) good++; assert.ok(good >= 5, 'looks with metres: ' + good); const w = far(eyes, 0, 0); assert.ok(w.trust > 0.25 && w.m > 11 && w.m < 19, JSON.stringify(w));
+});
+test('a worktop is no floor that speaks against the memory: level under its line too, so the memory keeps the last word', () => {
+  const T = [...ROOM, [-2, 2, 0.7, 0.75, -2.6, -0.6]], eyes = makeEyes(); let t = 1; for (const y of [180, 150, 120, 90, 70, 55, 40, 28, 16, -90, -70, -55, -40, -28, -16]) eye(eyes, y, -30, t += 0.3, T);
+  for (let i = 0; i < 10; i++) { const o = eye(eyes, -6 + 3 * (i % 5), -20, t += 0.5, T); assert.equal(o.against, false, 'look ' + i); assert.ok(o.fit && o.fit.floor < 0.04, 'look ' + i); }
+  const w = far(eyes, 0, -2); assert.ok(Math.abs(w.m - 5) < 0.5, JSON.stringify(w));
 });

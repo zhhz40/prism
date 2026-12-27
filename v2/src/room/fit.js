@@ -43,7 +43,7 @@ function thin(L, memory, step) {
     toWorld(x, y, view.yaw, view.pitch, view.roll, W); T.d[k] = v; T.x[k] = x; T.y[k] = y; T.X[k] = W[0]; T.Y[k] = W[1]; T.Z[k] = W[2]; T.len[k] = Math.hypot(x, y, 1); if (v < T.lo) T.lo = v; if (v > T.hi) T.hi = v;
     if (memory) { memory.know(W[0], W[1], W[2], known); if (known.grip > 0.05) { T.m[k] = T.len[k] / known.m; all += T.mw[k] = known.grip * known.hold * (known.back > 0 && 1 / known.m < known.back * 0.9 ? 0.25 : 1); tr += known.grip; } }
   }
-  if (!(T.hi - T.lo > 1e-4)) return null; T.known = all / N; T.trusted = tr / N; if (T.known > 0.2) { T.soft = SOFT; T.high = HIGH; } if (all) for (let i = 0, f = 1 / Math.max(T.known, 0.35); i < N; i++) T.mw[i] *= f; lean(T, view.tilt, view.eye);
+  if (!(T.hi - T.lo > 1e-4)) return null; T.known = all / N; T.trusted = tr / N; if (T.known > 0.2) { T.soft = SOFT; T.high = HIGH; } if (all) for (let i = 0, f = 1 / Math.max(T.known, 0.35); i < N; i++) T.mw[i] *= f; lean(T, view.tilt, view.eye); T.bare = tr ? Float32Array.from(T.q) : T.q;
   if (tr) for (let i = 0; i < N; i++) if (T.mw[i] > 0.3 && T.q[i] > Q_MIN && T.m[i] > T.q[i] * BEFORE) T.q[i] = -1;        // the memory knows something that stands well before the floor there: what looks like floor behind it is a wall
   return T;
 }
@@ -92,13 +92,27 @@ function polish(T, g, gain, rounds, also, base) {
 function reachOf(T, g, gain) { const Q = []; for (let k = 0; k < T.n; k++) { const v = g.a * T.d[k] + g.b; if (T.q[k] > Q_MIN && Math.abs(v - T.q[k]) < NEAR * (T.q[k] + 0.02)) Q.push(T.q[k]); else if (gain && T.mw[k] > 0.3 && Math.abs(v - T.m[k]) < 0.16 * (T.m[k] + 0.03)) Q.push(T.m[k]); } if (Q.length < 12) return 0; Q.sort((x, y) => x - y); return 1 / Math.max(0.03, Q[Math.floor(Q.length * 0.04)]); }
 
 /* ---- every later look ---- */
+const RUNS = 0.04, SLOPE = 0.4, OWN = 0.5;                                   // so much of the look has to be floor to speak against the memory; how fast that floor would have to rise under the memory's line (1: twice as far away, half as far from the eye); how sure of it the look has to be by itself: a strip between two things (7 % of a living room's picture) is not
 /** The floor in this look and the memory together. good: false where there is too little to hold on to, or where it goes against what the memory
  *  is sure of (against: true: do not put it in; a few of those in a row mean that the player walked or the room changed). */
 export function fitLook(d, w, h, view, memory, last) {
   if (memory && memory.settle) memory.settle(); const T = thin({ d, w, h, view }, memory); if (!T) return null;
-  const g = held(T, memory ? 0.08 : 0, last); if (!memory || !g || (!g.against && g.agree > 0.75)) return curved(T, g, memory);
+  const g = held(T, memory ? 0.08 : 0, last); if (!memory || !g || (!g.against && g.agree > 0.75)) return check(T, g, memory);
   // a table that looks like the floor: what the memory says decides, if one a, b suits it well and leaves nothing under the floor that was not there before. A memory that has crept away does leave something there
-  const m = held(T, 0.6, last); return m && !m.against && m.agree > Math.max(0.65, g.agree + 0.15) && (g.against || m.under < g.under + 0.01) ? curved(T, m, memory) : curved(T, g, memory);
+  const m = held(T, 0.6, last); return m && !m.against && m.agree > Math.max(0.65, g.agree + 0.15) && (g.against || m.under < g.under + 0.01) ? check(T, m, memory) : check(T, g, memory);
+}
+function check(T, g, memory) {
+  const f = memory && g && g.good ? denied(T, g) : null; if (!f) return curved(T, g, memory);
+  if (g.floor > RUNS) { f.known = T.known; f.base = g.base; return f; } g.against = true; g.good = false; g.sure = 0; return g;
+}
+/** The floor of this look by itself against the line that the memory gave it. What the floor alone takes for floor is either level under that line too (a table: everywhere the same share nearer than the floor) or a slope that rises
+ *  away from the eye. No such thing stands about: then it is the floor, and the memory has it wrong. That is how a yard once stayed 3.5 m deep for 20 s: a few near things were all that a look had in common with the memory,
+ *  a line that is nearly flat suits those as well as the right one, and with everything near remembered there was no floor left in any later look. Where the memory is less wrong (a wall 15 m off remembered at 10), some of
+ *  the floor still suits its line: then the look goes by its own floor, and the memory learns from it. -> the line of the look's own floor, or null */
+function denied(T, g) {
+  const q = T.q; T.q = T.bare; const f = held(T, 0, null); let n = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
+  if (f && f.sure >= OWN) for (let k = 0; k < T.n; k++) { const v = T.q[k]; if (!(v > Q_MIN) || Math.abs(f.a * T.d[k] + f.b - v) >= NEAR * (v + 0.02)) continue; const x = Math.log(v), y = Math.log(Math.max(0.01, g.a * T.d[k] + g.b) / v); n++; sx += x; sy += y; sxx += x * x; sxy += x * y; }
+  T.q = q; const v = sxx - sx * sx / n; return n > RUNS * T.n && v > n * 0.02 && (sxy - sx * sy / n) / v < -SLOPE ? f : null;
 }
 /** The network's answer is not quite a straight line of 1/z: in one room everything nearer than the wall read up to 1.6 times too far. Where the memory knows the same things from looks with the
  *  floor in them, the line is bent to it: for each part of the range of answers the middle of what the memory says there. g.curve: 1/z for BENDS + 1 answers from g.lo to g.hi, never falling. */

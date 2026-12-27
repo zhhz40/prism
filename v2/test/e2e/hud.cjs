@@ -13,9 +13,10 @@ const { launch, newPage, sleep } = require('../../tools/browser.cjs');
 const argv = process.argv.slice(2), opt = (k, d) => { const i = argv.indexOf('--' + k); return i >= 0 ? argv[i + 1] : d; };
 const VERBOSE = argv.includes('--verbose'), ONLY = opt('only', '');
 // The five sizes of SPEC 6.12, the same stage rotated in a portrait viewport, and two notch / punch-hole phones.
-const SIZES = String(opt('sizes', '640x360,667x375,844x390,932x430,1280x720,390x844,740x360,812x375')).split(',').map((s) => s.split('x').map(Number));
+const SIZES = String(opt('sizes', '640x360,667x375,844x390,932x430,1280x720,390x844,740x360,812x375,806x353')).split(',').map((s) => s.split('x').map(Number));
 const PLAY = [[844, 390], [640, 360]].filter(([w, h]) => !opt('sizes', '') || SIZES.some((q) => q[0] === w && q[1] === h));      // behaviour and tagged: at these two, or the ones of them that --sizes names
 const REQUIRED_IDS = ['hudHp', 'hudAmmo', 'hudClock', 'hudEnergy', 'hudScore', 'hudFeed', 'hudBoard', 'hudNoHeal', 'hudIn', 'hudBoss', 'hudPick', 'hudPerks', 'hudEnd'];
+const RED = /^rgb\(2\d\d, (\d\d|1[0-3]\d), (\d\d|1[0-3]\d)\)$/;      // the red of letters is lifted towards white until it can be read in the sun (hud/ink.js)
 const ACTS = ['fire', 'ads', 'reload', 'slot:0', 'slot:1', 'slot:2', 'pause', 'board', 'g:shield', 'g:flash', 'g:nade', 'g:rocket', 'g:turret', 'g:strike'];
 const SIMPLE_ACTS = ['fire', 'ads', 'reload', 'slot:0', 'slot:1', 'slot:2', 'pause', 'g:nade'];     // Scope, Fire, Reload, the three places (14.4), pause and the grenade
 const ARMS = ['longshot', 'skylark', 'skylark2', 'cadence', 'cadence2', 'sight', 'auto100', 'burst', 'cross-open', 'hitkill'];      // armoury round (SPEC 14)
@@ -214,7 +215,10 @@ async function layoutAt(browser, url, w, h) {
   check(g, 'pro: boss bar under the score block, in the compass slot', b && sc && Math.abs(b.x + b.w / 2 - a.w / 2) < 2 && b.y >= sc.y + sc.h - 1 && b.y + b.h < a.h * 0.28 && !(await vis('.h-compass')), JSON.stringify({ b, sc }));
   await step(page, 'pick');
   b = await box('#hudPick');
-  check(g, 'pick banner: centred in the top third, clear of the crosshair', b && Math.abs(b.x + b.w / 2 - a.w / 2) < 2 && b.y + b.h < a.h / 2 - 30 && !(await vis('#hudBanner')), JSON.stringify(b));
+  check(g, 'pick banner: centred on the top line, above the name of the upgrade straight ahead', b && Math.abs(b.x + b.w / 2 - a.w / 2) < 2 && b.y < a.h * 0.06 && b.y + b.h < a.h * 0.19 && !(await vis('#hudBanner')), JSON.stringify({ b, h: a.h }));
+  await page.evaluate(() => window.__demo.bus.emit('say', { line: 'wave_clear', text: 'Wave cleared.' })); await sleep(200); sc = await box('#hudSay');
+  check(g, 'while one picks, what the announcer says is only heard: his line would lie over that name', !sc, JSON.stringify({ b, sc })); sc = await page.evaluate(() => { const d = window.__demo, t = document.getElementById('hudToast'); return t ? d.rectOf(t) : null; });
+  check(g, 'and a note comes in under the pick banner', b && sc && sc.y >= b.y + b.h - 0.6, JSON.stringify({ b, sc }));
   await step(page, 'perks');
   b = await box('#hudPerks'); const adsBox = await box('[data-act="ads"]'), pause = await box('[data-act="pause"]');
   const ammoBox = await box('#hudAmmo'), chipsBox = await box('#hudChips');
@@ -471,7 +475,7 @@ async function behaviour(browser, url, w, h) {
   check(g, 'empty magazine: red numerals, reload button asks, prompt', /is-empty/.test(r.cls) && /is-need/.test(need.cls) && /is-on/.test(prompt.cls) && /Reload/.test(prompt.text), r.cls + ' | ' + need.cls + ' | ' + prompt.text);
   pr = await ev(() => { const n = document.getElementById('hudPrompt'), b = document.querySelector('[data-act="reload"]'), d = window.__demo, rr = d.rectOf(n);
     return { k: n.dataset.k, col: getComputedStyle(n).color, num: getComputedStyle(document.getElementById('hudMag')).color, ring: getComputedStyle(b).boxShadow, glyph: getComputedStyle(b).color, y: rr.y, cx: rr.x + rr.w / 2, w: d.View.w, h: d.View.h }; });
-  check(g, 'empty magazine, no reload running: the Reload ring turns red, the number is red and RELOAD stands in red under the centre dot', pr.k === 'reload' && pr.col === pr.num && pr.col === pr.glyph && /^rgb\(2\d\d, \d\d, \d\d\)$/.test(pr.col) && pr.ring.indexOf(pr.col) === 0
+  check(g, 'empty magazine, no reload running: the Reload ring turns red, the number is red and RELOAD stands in red under the centre dot', pr.k === 'reload' && pr.col === pr.num && pr.col === pr.glyph && RED.test(pr.col) && pr.ring.indexOf(pr.col) === 0
     && Math.abs(pr.cx - pr.w / 2) < 2 && pr.y > pr.h / 2 + 22 && pr.y < pr.h * 0.72, JSON.stringify(pr));
   await ev(() => { const s = window.__demo.G.self; s.ammo.pulse = 9; s.weapon = 'scatter'; }); await frames(page);
   r = await q('#hudAmmo'); check(g, 'weapon swap updates the count and the places', (await q('#hudMag')).text === '6' && (await places()).join() === 'pulse::9,scatter:in:,edge::', r.text + ' ' + (await places()).join());
@@ -624,6 +628,8 @@ async function behaviour(browser, url, w, h) {
   await step(page, 'horde'); await sleep(300);
   r = await ev(() => ({ wave: document.getElementById('hudWave').textContent, left: document.getElementById('hudLeft').textContent, lab: document.getElementById('hudLeftLab').textContent, lives: document.querySelectorAll('#hudLives i.is-on').length, banner: document.querySelector('#hudBanner b').textContent }));
   check(g, 'horde: wave, drones left, my lives, wave banner', r.wave === '4' && r.left === '9' && r.lab === 'Bots' && r.lives === 2 && r.banner === 'Wave 4', JSON.stringify(r));
+  r = []; for (const w of [null, { n: 0, left: 0, next: 2.4 }, { n: 1, left: 4, next: 0 }]) { await ev((v) => { const G = window.__demo.G, was = G.ents.wave; G.ents.wave = v && { ...was, ...v }; }, w); await sleep(250); r.push(await ev(() => ['hudWave', 'hudLeftLab', 'hudLeft'].map((k) => document.getElementById(k).textContent).join(' '))); }
+  check(g, 'horde: it is wave 1 from the 3-2-1 on, and says when it comes', JSON.stringify(r) === JSON.stringify(['1 Next 3 s', '1 Next 3 s', '1 Bots 4']), JSON.stringify(r));
   // centre column
   await step(page, 'stress2');
   r = await q('#hudTarget'); check(g, 'target name, hp pip and distance under the crosshair', /is-on/.test(r.cls) && /RookTheUnbreakable/.test(r.text) && /128 m/.test(r.text), r.cls + ' ' + r.text);
@@ -702,9 +708,9 @@ async function behaviour(browser, url, w, h) {
     await step(page, 'scope');
   }
   await sleep(400); await frames(page);
-  r = await ev(() => { const o = (s) => +(+getComputedStyle(document.querySelector(s)).opacity).toFixed(2); return { aiming: document.getElementById('hud').classList.contains('aiming'), top: o('#hud .h-top'), sys: o('#hud .h-sys'), vit: o('#hudVitals'), feed: o('#hudFeed'), chips: o('#hudChips'),
+  r = await ev(() => { const o = (s) => +(+getComputedStyle(document.querySelector(s)).opacity).toFixed(2); return { aiming: document.getElementById('hud').classList.contains('aiming'), clock: o('#hud .h-top') * o('#hud .h-mid'), news: Array.from(document.querySelectorAll('#hud .h-side')).map((n) => +getComputedStyle(n).opacity), radar: o('#hudRadar'), sys: o('#hud .h-sys'), vit: o('#hudVitals'), feed: o('#hudFeed'), chips: o('#hudChips'),
     fire: o('[data-act="fire"]'), reload: o('[data-act="reload"]'), nade: o('[data-act="g:nade"]'), ammo: o('#hudAmmo'), scope: o('[data-act="ads"]'), dash: o('#hudDash') }; });
-  check(g, 'scope up: the rest of the screen fades to about 30%, the ammo read-out and the Scope ring stay', r.aiming && ['top', 'sys', 'vit', 'feed', 'chips', 'fire', 'reload', 'nade'].every((k) => Math.abs(r[k] - 0.3) <= 0.05) && r.ammo === 1 && r.dash === 1 && r.scope === 1, JSON.stringify(r));
+  check(g, 'scope up: health, the clock, the ammo read-out and the Scope ring stay; score, kill lines, chips and radar step back to three quarters, the buttons to about 30%', r.aiming && ['vit', 'clock', 'ammo', 'dash', 'scope'].every((k) => r[k] === 1) && [...r.news, r.feed, r.chips, r.radar].every((v) => Math.abs(v - 0.75) <= 0.05) && ['sys', 'fire', 'reload', 'nade'].every((k) => Math.abs(r[k] - 0.3) <= 0.05), JSON.stringify(r));
   await step(page, 'respawn');
   r = await ev(() => ({ shown: window.__demo.shown(document.getElementById('hudRespawn')), by: document.getElementById('hudRsBy').textContent, how: document.getElementById('hudRsHow').textContent, n: +document.getElementById('hudRsN').textContent,
     head: document.getElementById('hudRespawn').className, hp: document.getElementById('hudHp').textContent, cross: document.getElementById('hudCross').className,
@@ -712,7 +718,8 @@ async function behaviour(browser, url, w, h) {
   check(g, 'out: the words, who, with what, countdown', r.shown && r.by === 'Kestrel' && r.how === 'Longshot' && r.n >= 1 && r.n <= 4 && /is-head/.test(r.head) && r.hp === '0' && /is-off/.test(r.cross)
     && r.lab === 'Back in' && r.out && r.title === 'You are out' && r.big >= 38 && r.digit >= 60 && r.words.every((n) => n >= 16) && r.bar && !/is-one|is-dock/.test(r.head), JSON.stringify(r));
   await step(page, 'countdown');
-  r = await ev(() => ({ n: document.querySelector('#hudCount b').textContent, brief: document.getElementById('hudBrief').textContent, cd: document.getElementById('hud').className }));
+  r = await ev(() => ({ n: document.querySelector('#hudCount b').textContent, brief: document.getElementById('hudBrief').textContent, solid: +(getComputedStyle(document.getElementById('hudBrief')).backgroundColor.split(',')[3] || '1)').slice(0, -1), cd: document.getElementById('hud').className }));
+  check(g, 'countdown: the mode card is nearly solid: no name plate of a friend standing there reads through it', r.solid >= 0.88, JSON.stringify(r));
   check(g, 'countdown: 3-2-1 digit and the mode card', r.n === '3' && /Team battle/i.test(r.brief) && /You are Ember/.test(r.brief) && /\bcd\b/.test(r.cd), JSON.stringify(r));
   // the line of the floor look (src/ui/realcover.js) stands in the 3-2-1 too: not on the number, not on a word of the HUD; and nobody's name before "Go"
   r = await ev(async () => {
@@ -752,6 +759,10 @@ async function behaviour(browser, url, w, h) {
   check(g, 'status chips in AR: quiet while the fix is good', r === '', r);
   await ev(() => { window.__demo.G.pose.acc = 20; }); await sleep(320);
   r = await chips(); check(g, 'status chips in AR: a poor GPS fix shows', /GPS ±20 m/.test(r), r);
+  await ev(() => { window.__demo.G.players.forEach((p) => { if (!p.isMe) p.bot = p.bot || 2; }); }); await sleep(320);
+  r = await chips(); check(g, 'status chips in AR: hosted, but only bots are here: where GPS puts me is nobody\'s business', r === '', r);
+  await ev(() => { window.__demo.G.pose.fix = null; }); await sleep(320);
+  r = await chips(); check(g, 'status chips in AR: only bots: nor is a missing fix', r === '', r);
   await step(page, 'ar+pro'); await sleep(280);
   r = await chips();
   check(g, 'pro: status chips in AR: real world and GPS accuracy', /Real world/.test(r) && /GPS ±6 m/.test(r), r);
@@ -870,8 +881,8 @@ async function behaviour(browser, url, w, h) {
   await D(() => { const d = window.__demo, p = d.G.players.get('b1'), b = d.C.bossOf('mauler'); Object.assign(p, { alive: true, boss: 'mauler', name: b.name.toUpperCase(), hp: p.hpMax }); }); await frames(page, 3);
   r = await boss(); check(g, 'the next boss: bar without the hint', r.shown && /^mauler$/i.test(r.name) && !r.tip && r.fill === 1, JSON.stringify(r));
   await step(page, 'bossaim'); await sleep(500); await frames(page);
-  r = await D(() => ({ cls: document.getElementById('hud').className, boss: +getComputedStyle(document.getElementById('hudBoss')).opacity, top: +getComputedStyle(document.querySelector('#hud .h-top')).opacity, vit: +getComputedStyle(document.getElementById('hudVitals')).opacity }));
-  check(g, 'scoped in: the boss bar stays, the rest steps back', has(r.cls, 'aiming') && r.boss === 1 && Math.abs(r.top - 0.3) <= 0.05 && Math.abs(r.vit - 0.3) <= 0.05, JSON.stringify(r));
+  r = await D(() => ({ cls: document.getElementById('hud').className, boss: +getComputedStyle(document.getElementById('hudBoss')).opacity, news: +getComputedStyle(document.querySelector('#hud .h-side')).opacity, vit: +getComputedStyle(document.getElementById('hudVitals')).opacity }));
+  check(g, 'scoped in: the boss bar and health stay, the score steps back', has(r.cls, 'aiming') && r.boss === 1 && r.vit === 1 && Math.abs(r.news - 0.75) <= 0.05, JSON.stringify(r));
 
   // upgrades
   const pick = () => D(() => { const d = window.__demo, id = (x) => document.getElementById(x), p = id('hudPick'), m = /scaleX\(([\d.]+)\)/.exec(id('hudPickBar').style.transform); return { cls: id('hud').className, shown: d.shown(p), text: p.textContent, n: id('hudPickN').textContent,
@@ -980,11 +991,11 @@ async function behaviour(browser, url, w, h) {
     return { heal: v.classList.contains('is-heal'), an: a.animationName, op: +a.opacity, fan: f.animationName, fop: +f.opacity, plus: window.__demo.shown(v.querySelector('.h-heal')) }; });
   check(g, 'reduced motion: healing still shows (the green glow and the plus stand), without the pulse', r.heal && r.an === 'none' && r.op >= 0.5 && r.fan === 'none' && r.fop >= 0.5 && r.plus, JSON.stringify(r));
   await step(page, 'empty'); await sleep(1700); await frames(page);
-  r = await ev(() => { const b = document.querySelector('[data-act="reload"]'), cs = getComputedStyle(b); return { need: b.classList.contains('is-need'), an: cs.animationName, ring: cs.boxShadow.slice(0, 18), prompt: document.getElementById('hudPrompt').dataset.k }; });
-  check(g, 'reduced motion: the empty magazine still turns the Reload ring red and says RELOAD, without the pulse', r.need && r.an === 'none' && r.ring.indexOf('rgb(255, 77, 85)') === 0 && r.prompt === 'reload', JSON.stringify(r));
+  r = await ev(() => { const b = document.querySelector('[data-act="reload"]'), cs = getComputedStyle(b); return { need: b.classList.contains('is-need'), an: cs.animationName, ring: cs.boxShadow.split(')')[0] + ')', prompt: document.getElementById('hudPrompt').dataset.k }; });
+  check(g, 'reduced motion: the empty magazine still turns the Reload ring red and says RELOAD, without the pulse', r.need && r.an === 'none' && RED.test(r.ring) && r.prompt === 'reload', JSON.stringify(r));
   await step(page, 'scope'); await sleep(300); await frames(page);
-  r = await ev(() => ({ vit: +(+getComputedStyle(document.getElementById('hudVitals')).opacity).toFixed(2), ammo: +getComputedStyle(document.getElementById('hudAmmo')).opacity }));
-  check(g, 'reduced motion: the scope still fades the rest to about 30% and keeps the ammo read-out', Math.abs(r.vit - 0.3) <= 0.05 && r.ammo === 1, JSON.stringify(r));
+  r = await ev(() => ({ fire: +(+getComputedStyle(document.querySelector('[data-act="fire"]')).opacity).toFixed(2), vit: +getComputedStyle(document.getElementById('hudVitals')).opacity, ammo: +getComputedStyle(document.getElementById('hudAmmo')).opacity }));
+  check(g, 'reduced motion: the scope still fades the buttons to about 30% and keeps health and the ammo read-out', Math.abs(r.fire - 0.3) <= 0.05 && r.vit === 1 && r.ammo === 1, JSON.stringify(r));
   { const bad = []; for (const sc of ['stress+ar', 'stress3', 'stress4+lefty+sa']) { await step(page, sc); await sleep(450); const p2 = problems(await audit(page)); if (p2) bad.push(sc + ' ' + p2); }
     check(g, 'reduced motion: the busiest scenes keep their places (no overlap, nothing cut)', bad.length === 0, bad.join(' | ')); }
   await page.emulateMedia({ reducedMotion: 'no-preference' });

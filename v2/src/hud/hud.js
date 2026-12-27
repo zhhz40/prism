@@ -2,7 +2,7 @@
 // The whole DOM is built once inside #hud; update() then writes only the values that changed.
 // Input reads the controls through [data-act] (fire | ads | reload | slot:0 | slot:1 | slot:2 | pause | board | g:<gadget>).
 import { WEAPONS, GADGETS, GADGET_IDS, MODES, MODE_IDS, RULES, TEAM, HOSTILE, FRIENDLY, DROPS, BOT_LEVELS, LINES, STREAKS, MARKS, BOOSTS, REACH,
-  END_MOMENT, oneLife, bossOf, BOSSES, PERKS, PERK_IDS, PICK_S, SIMPLE_GADGET, AT_SPOT } from '../core/const.js';
+  END_MOMENT, FIRST_WAVE, oneLife, bossOf, BOSSES, PERKS, PERK_IDS, PICK_S, SIMPLE_GADGET, AT_SPOT } from '../core/const.js';
 import { G, isFoe, gunOf, unplaced } from '../core/state.js';
 import { CASH } from '../core/economy.js';
 import { bus } from '../core/bus.js';
@@ -17,6 +17,7 @@ import { FLOOR, ringSvg, ringAt } from '../ui/realcover.js';
 import { GUN_ICON } from './gunicons.js';
 import { drawCross, OPEN_MAX } from './cross.js';
 import { drawScope } from './scopes.js';
+import { inkOf } from './ink.js';
 
 const TAU = Math.PI * 2;
 const plural = (n, w) => n + ' ' + w + (n === 1 ? '' : 's');
@@ -50,7 +51,6 @@ const SPOKEN_ONLY = { ...STREAK_LINES };
 BOSSES.forEach((b) => { SPOKEN_ONLY['boss_' + b.id] = 1; });
 PERK_IDS.forEach((id) => { SPOKEN_ONLY['perk_' + id] = 1; });
 const own = (o, k) => (typeof k === 'string' && Object.prototype.hasOwnProperty.call(o, k) ? o[k] : null);
-const hex = (int) => '#' + ('00000' + (int >>> 0).toString(16)).slice(-6);
 
 // ---------------------------------------------------------------- icons (original stencil glyphs, one sprite)
 const SYM = {
@@ -77,8 +77,9 @@ const SYM = {
 for (const id of Object.keys(GUN_ICON)) SYM[id] = [`0 0 ${GUN_ICON[id].w} ${GUN_ICON[id].h}`, `<path fill-rule="evenodd" d="${GUN_ICON[id].d}"/>`];
 const gunSym = (id) => (GUN_ICON[id] ? id : 'pulse');
 const sprite = () => '<svg class="h-sprite" aria-hidden="true"><defs>'
-  + Object.keys(SYM).map((k) => `<symbol id="hi-${k}" viewBox="${SYM[k][0]}">${SYM[k][1]}</symbol>`).join('') + '</defs></svg>';
-const ic = (id, cls) => `<svg class="h-ic${cls ? ' ' + cls : ''}" aria-hidden="true"><use href="#hi-${id}"/></svg>`;
+  + Object.keys(SYM).map((k) => `<symbol id="hi-${k}" viewBox="${SYM[k][0]}" overflow="visible">${SYM[k][1].replace(/stroke-width="([\d.]+)"/g, 'style="stroke-width:calc($1px + var(--e, 0px))"')}</symbol>`).join('') + '</defs></svg>';
+// a glyph is drawn twice: first as its own dark edge (.h-bk, a wider stroke), then itself. No filter: that would have to be worked out again at every redraw
+const ic = (id, cls) => `<svg class="h-ic${cls ? ' ' + cls : ''}" aria-hidden="true"><use class="h-bk" href="#hi-${id}"/><use href="#hi-${id}"/></svg>`;
 
 // ---------------------------------------------------------------- template (built once)
 const btn = (act, cls, label, inner) => `<button type="button" tabindex="-1" class="${cls}" data-act="${act}" aria-label="${label}">${inner}</button>`;
@@ -98,7 +99,7 @@ function tplMid() {
   const mark = '<div class="h-om"><span class="h-om-in"><span class="h-om-n"></span><span class="h-om-b"><b></b><i></i></span><svg viewBox="0 0 16 8" aria-hidden="true"><path d="M0 0h16L8 8z"/></svg></span></div>';
   return `<div class="h-oms" id="hudOuts" aria-hidden="true">${mark.repeat(MARKS_OUT)}</div>`
     + '<div class="h-cross" id="hudCross"><canvas id="hudMarks"></canvas>'
-    + '<svg class="h-rl" viewBox="0 0 60 60" aria-hidden="true"><circle class="h-rl-bg" cx="30" cy="30" r="27"/><circle class="h-rl-fg" id="hudReload" cx="30" cy="30" r="27" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/></svg></div>'
+    + '<svg class="h-rl" viewBox="0 0 60 60" aria-hidden="true"><circle class="h-rl-bk" cx="30" cy="30" r="27"/><circle class="h-rl-bg" cx="30" cy="30" r="27"/><circle class="h-rl-fg" id="hudReload" cx="30" cy="30" r="27" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/></svg></div>'
     + '<div class="h-hit" id="hudHit"><i></i><i></i><i></i><i></i><b></b></div>'
     + '<div class="h-target" id="hudTarget" data-block="target"><span class="h-nm"></span><span class="h-bar"><i></i></span><span class="h-m"></span></div>'
     + `<div class="h-alert" id="hudAlert" data-block="alert"><i class="h-stripe"></i>${ic('nade', 'h-gl')}<span class="h-t"></span><b class="h-m"></b>${ic('nav', 'h-dir')}<i class="h-tm"></i></div>`
@@ -134,7 +135,7 @@ function tplCorners() {
   const sys = (act, label) => btn(act, 'h-sbtn', label, ic(act));
   return '<div class="h-radar h-sm" id="hudRadar" data-block="radar"><canvas></canvas></div>'
     + `<div class="h-chips h-sm" id="hudChips" data-block="chips">${'<div class="h-chip"><i></i><span></span></div>'.repeat(CHIPS)}<div class="h-perks" id="hudPerks">`
-    + PERK_IDS.map((id) => `<span class="h-perk" data-perk="${id}" style="--tint:${hex(PERKS[id].tint)}"><span>${PERKS[id].name}</span><b></b></span>`).join('') + '</div></div>'
+    + PERK_IDS.map((id) => `<span class="h-perk" data-perk="${id}" style="--tint:${inkOf(PERKS[id].tint)}"><span>${PERKS[id].name}</span><b></b></span>`).join('') + '</div></div>'
     + `<div class="h-sys h-sa">${sys('board', 'Scores')}${sys('pause', 'Pause')}</div>`
     + `<div class="h-feed h-sa" id="hudFeed" data-block="feed">${line.repeat(FEED)}</div>`;
 }
@@ -220,7 +221,7 @@ function flag(node, name, on) {
   k[name] = on; node.classList.toggle(name, on); return true;
 }
 function attr(node, name, v) { const k = node._a || (node._a = {}); if (k[name] !== v) { k[name] = v; node.setAttribute(name, v); } }
-function use(node, id) { if (node._u !== id) { node._u = id; node.setAttribute('href', '#hi-' + id); } }
+function use(node, id) { if (node._u !== id) { node._u = id; node.setAttribute('href', '#hi-' + id); node.nextSibling.setAttribute('href', '#hi-' + id); } }      // the edge and the glyph
 const running = new WeakMap();
 function play(node, frames, ms, easing) {
   if (!node.animate) return;
@@ -431,7 +432,7 @@ function onKill(e) {
   feed.push(f); renderFeed(G.now);
   S.slowAt = 0;                                              // the count and the marks over people follow in this frame
   if (e.me) { S.killer = { name: self ? '' : f.by, src: e.src, head: !!e.head }; outNow(); }
-  else if (e.mine) confirm(e.head ? 'Headshot' : '', f.to, self ? 0 : CASH.tag + (e.head ? CASH.head : 0));
+  else if (e.mine) confirm(e.head ? 'Headshot' : '', f.to, self ? 0 : Math.round((CASH.tag + (e.head ? CASH.head : 0)) * (e.worth > 1 ? e.worth : 1)));   // a better bot is worth more (SPEC 13.2)
   else if (e.assists && e.assists.indexOf && e.assists.indexOf(G.meId) >= 0 && !(reading(el.banner) && G.now - S.newsAt < 0.3)) banner('Assist', f.to + (pro() ? '' : '  +' + CASH.assist));
 }
 /** I am out: one light over the whole picture, the long buzz, and then the screen of tickRespawn until I am back. */
@@ -600,10 +601,10 @@ function rel(p) {
 }
 function srcIcon(src) { return GADGETS[src] ? src : gunSym(src); }
 function srcName(src) { return (WEAPONS[src] && WEAPONS[src].name) || SRC_NAME[src] || 'Weapon'; }
-function sideColours() {
+function sideColours() {                       // for letters, see ink.js
   const m = G.players.get(G.meId), team = m ? m.team | 0 : 0, mode = MODES[G.set.mode];
-  const friend = team && TEAM[team] ? TEAM[team].hex : FRIENDLY.hex;
-  const foe = mode && mode.teams && team ? TEAM[team === 1 ? 2 : 1].hex : HOSTILE.hex;
+  const friend = team && TEAM[team] ? inkOf(TEAM[team].int) : inkOf(FRIENDLY.int);
+  const foe = mode && mode.teams && team ? inkOf(TEAM[team === 1 ? 2 : 1].int) : inkOf(HOSTILE.int);
   if (friend !== S.friend) { S.friend = friend; root.style.setProperty('--friend', friend); }
   if (foe !== S.foe) { S.foe = foe; root.style.setProperty('--foe', foe); }
 }
@@ -630,7 +631,7 @@ function update(dt, now) {
   syncFlags(s, now);
   if (S.layout) layout();
   tickCross(s, w, ads); tickScope(s, w, ads, dt);
-  const aiming = !!s.alive && ads > 0.5;                    // scoped in: the frame steps back, the sights and the ammo count stay
+  const aiming = !!s.alive && ads > 0.5;                    // scoped in: what is news steps back; health, the clock, the sights and the ammo count stay
   if (aiming !== S.aiming) { S.aiming = aiming; flag(root, 'aiming', aiming); }
   tickVitals(s, dt, now); tickAmmo(s, w); tickReload(s, w, now); tickSlots(s, w); tickGadgets(s, now);
   tickBlind(s, now); tickArcs(s, now);
@@ -769,7 +770,7 @@ function tickVitals(s, dt, now) {
     el.hpFill.style.setProperty('--k', share);              // the bar lies (pro) or stands (simple): the CSS picks the axis
     if (lv !== S.hpLv) { S.hpLv = lv; attr(el.vitals, 'data-lv', lv + ''); }       // white, amber, orange, red
     const low = hp > 0 && hp < 35;
-    flag(el.vitals, 'is-low', low);
+    flag(el.vitals, 'is-low', low); flag(el.low, 'is-on', low);
     el.low.style.opacity = low ? (0.5 + 0.5 * (35 - hp) / 35).toFixed(2) : 0;
     el.low.style.setProperty('--beat', hp < 15 ? '.55s' : '.95s');
   }
@@ -889,7 +890,7 @@ function tickTarget(s, now) {
     if (t.id !== S.tgtId) {
       const perk = p ? own(PERKS, p.perk) : null;             // an upgrade target: its name and what it does, no health bar
       S.tgtId = t.id; S.tgtM = -1; put(el.tgtName, perk ? perk.name : name); flag(el.target, 'is-perk', !!perk);
-      if (perk) { put(el.tgtM, perk.text); el.target.style.setProperty('--tint', hex(perk.tint)); S.tgtM = -2; }
+      if (perk) { put(el.tgtM, perk.text); el.target.style.setProperty('--tint', inkOf(perk.tint)); S.tgtM = -2; }
     }
     const hq = Math.round(hp * 40), m = S.tgtM === -2 ? -2 : Math.round(t.dist || 0);
     if (hq !== S.tgtHp) { S.tgtHp = hq; el.tgtBar.style.transform = 'scaleX(' + hq / 40 + ')'; }
@@ -1074,7 +1075,7 @@ function tickBoss(now) {
   if (p.id !== S.bossId) {
     const b = bossOf(p.boss);
     S.bossId = p.id; S.bossHp = -1; put(el.bossName, p.name || (b ? b.name : 'Boss'));
-    el.boss.style.setProperty('--tint', b ? hex(b.tint) : HOSTILE.hex);
+    el.boss.style.setProperty('--tint', inkOf(b ? b.tint : HOSTILE.int));
     if (!S.bossSeen) { S.bossSeen = true; S.tipUntil = now + BOSS_TIP; }
   }
   flag(el.boss, 'is-tip', now < S.tipUntil);
@@ -1208,9 +1209,9 @@ function scoreTeam(m, zone) {
   for (let i = 0; i < 4; i++) flag(el.zonePips[i], 'is-on', i < pips);
 }
 function scoreHorde(s) {
-  const w = G.ents && G.ents.wave, rest = !!w && w.next > 0, lives = s.lives | 0;
-  put(el.wave, w ? w.n | 0 : 1);
-  put(el.leftLab, rest ? (G.cfg && G.cfg.controls === 'pro' ? 'Next wave' : 'Next') : 'Bots'); put(el.left, w ? (rest ? Math.ceil(w.next) + ' s' : w.left | 0) : 0);
+  const w = G.ents && G.ents.wave, rest = !w || w.next > 0, lives = s.lives | 0;      // no wave yet, or before the first: it is wave 1 from the 3-2-1 on
+  put(el.wave, Math.max(1, w ? w.n | 0 : 1));
+  put(el.leftLab, rest ? (G.cfg && G.cfg.controls === 'pro' ? 'Next wave' : 'Next') : 'Bots'); put(el.left, rest ? Math.ceil(w ? w.next : FIRST_WAVE) + ' s' : w.left | 0);
   for (let i = 0; i < el.lives.length; i++) flag(el.lives[i], 'is-on', i < lives);
   put(el.cap, 'Last stand');
 }
@@ -1225,7 +1226,7 @@ function tickChips(s) {
   if (G.net && G.net.status === 'reconnecting') chip(n++, sh ? 'No link' : 'Reconnecting', 'warn');
   if (s.overcharge > 0 && s.alive) chip(n++, sh ? 'Charged' : 'Overcharge ' + Math.ceil(s.overcharge) + ' s', 'hot');
   if (s.guard && s.alive) chip(n++, sh ? 'Guard' : 'Spawn guard', 'ok');
-  const pro = cfg.controls === 'pro', people = G.role !== 'solo';
+  const pro = cfg.controls === 'pro', people = realOthers();
   if (ar) {
     if (pro) chip(n++, 'Real world', '');
     if (pose.camera === false) chip(n++, sh ? 'No camera' : 'Camera is off', 'warn');
@@ -1240,6 +1241,13 @@ function tickChips(s) {
   if (!simple) { S.feedMax = S.feedCap; return; }
   const rows = Math.min(n, S.chipMax) + perkRows;
   if (rows !== S.rows) { S.rows = rows; root.style.setProperty('--rows', rows); S.feedMax = Math.max(0, NOTE_ROWS - rows); }
+}
+/** Another real person plays: only then does a place on the map matter. Bots stand where the phone puts them, and a match
+ *  hosted for friends who have not come yet is no different from one alone. */
+function realOthers() {
+  if (G.role === 'solo') return false;
+  for (const p of G.players.values()) if (!p.isMe && !(p.bot > 0) && !p.away) return true;
+  return false;
 }
 /** Upgrades the squad owns (Last Stand): a chip each, with how often it was taken. */
 function tickPerks() {
@@ -1275,7 +1283,7 @@ function fillBoard() {
   for (let i = 0; i < plist.length; i++) { const p = plist[i]; if (mode === 'horde' && p.bot) continue; (m.teams && p.team === 2 ? bufB : bufA).push(p); }
   bufA.sort(byScore); bufB.sort(byScore);
   fillTab(el.tabs[0], bufA, m.teams ? 1 : 0, true); fillTab(el.tabs[1], bufB, m.teams ? 2 : 0, m.teams);
-  put(el.bdTitle, m.name); put(el.bdSub, mode === 'horde' ? 'Wave ' + (w ? w.n | 0 : 1) : S.one ? 'One life' : 'First to ' + m.limit); put(el.bdClock, fmtClock(G.clock.left || 0));
+  put(el.bdTitle, m.name); put(el.bdSub, mode === 'horde' ? 'Wave ' + Math.max(1, w ? w.n | 0 : 1) : S.one ? 'One life' : 'First to ' + m.limit); put(el.bdClock, fmtClock(G.clock.left || 0));
   put(el.bdFoot, mode === 'horde' && w ? plural(w.left | 0, 'bot') + ' left' : G.net && G.net.code && G.role !== 'solo' ? 'Match code ' + G.net.code : '');
 }
 function fillTab(tab, list, team, show) {
@@ -1327,7 +1335,7 @@ function drawRadar(s, now) {
   rd.g = g; rd.c = c; rd.R = R; rd.d = d; if (ar) S.reach = radarStep(S.reach, rd.far); rd.far = 0; rd.k = (R - 4 * d) / (ar ? S.reach : SIM_RANGE); rd.sn = Math.sin(yaw); rd.cs = Math.cos(yaw);
   g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, W, W);
   g.save(); g.beginPath(); g.arc(c, c, R, 0, TAU); g.clip();
-  g.fillStyle = 'rgba(6,8,7,.3)'; g.fillRect(0, 0, W, W);
+  g.fillStyle = 'rgba(10,12,14,.4)'; g.fillRect(0, 0, W, W);
   g.translate(c, c); g.rotate(-yaw); g.scale(rd.k, rd.k); g.translate(-s.x, -s.z);
   if (!ar) g.drawImage(yardMap(), ARENA.minX - 1, ARENA.minZ - 1, ARENA.w + 2, ARENA.d + 2);
   const z = G.ents && G.ents.zone, zc = z ? (z.contested ? WARN : z.owner && TEAM[z.owner] ? TEAM[z.owner].hex : INK) : INK;
@@ -1345,8 +1353,8 @@ function drawRadar(s, now) {
   radarRose(ar);                                     // under the dots: an opponent due east is not hidden by the E
   radarEnts(s, now); radarPlayers(s, now, ar);
   g.restore();
-  g.lineWidth = 3 * d; g.strokeStyle = 'rgba(0,0,0,.25)'; g.beginPath(); g.arc(c, c, R, 0, TAU); g.stroke();
-  g.lineWidth = 1.5 * d; g.strokeStyle = 'rgba(255,255,255,.85)'; g.beginPath(); g.arc(c, c, R, 0, TAU); g.stroke();
+  g.lineWidth = 3.5 * d; g.strokeStyle = 'rgba(6,8,10,.8)'; g.beginPath(); g.arc(c, c, R, 0, TAU); g.stroke();
+  g.lineWidth = 1.5 * d; g.strokeStyle = '#fff'; g.beginPath(); g.arc(c, c, R, 0, TAU); g.stroke();
   g.fillStyle = INK; g.strokeStyle = 'rgba(0,0,0,.75)'; g.lineWidth = d;
   g.beginPath(); g.moveTo(c, c - 6 * d); g.lineTo(c + 4.4 * d, c + 4.6 * d); g.lineTo(c, c + 2.2 * d); g.lineTo(c - 4.4 * d, c + 4.6 * d); g.closePath(); g.fill(); g.stroke();
 }
@@ -1357,8 +1365,8 @@ function radarRose(ar) {
     if (i && !ar) break;
     const sn = i === 0 ? rd.sn : i === 1 ? -rd.cs : i === 2 ? -rd.sn : rd.cs, cs = i === 0 ? rd.cs : i === 1 ? rd.sn : i === 2 ? -rd.cs : -rd.sn;
     const x = c - sn * r, y = c - cs * r;
-    g.fillStyle = 'rgba(6,8,7,.55)'; g.beginPath(); g.arc(x, y, 6 * d, 0, TAU); g.fill();
-    g.fillStyle = i ? 'rgba(233,238,228,.75)' : HOT; g.fillText(i === 0 ? 'N' : i === 1 ? 'E' : i === 2 ? 'S' : 'W', x, y + 0.5 * d);
+    g.fillStyle = 'rgba(6,8,10,.72)'; g.beginPath(); g.arc(x, y, 6.5 * d, 0, TAU); g.fill();
+    g.fillStyle = i ? '#fff' : HOT; g.fillText(i === 0 ? 'N' : i === 1 ? 'E' : i === 2 ? 'S' : 'W', x, y + 0.5 * d);
   }
 }
 function radarEnts(s, now) {

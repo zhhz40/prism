@@ -8,7 +8,7 @@
 // A busy scene costs about a dozen draw calls; no objects, arrays or vectors are created after init.
 import { GADGETS, GADGET_IDS, MODES, TEAM, HOSTILE, FRIENDLY } from '../core/const.js';
 import { isFoe } from '../core/state.js';
-import { DEG, clamp, lerp, angDiff, bearing, makeRng } from '../core/util.js';
+import { DEG, clamp, lerp, angDiff, bearing, makeRng, LONGEST } from '../core/util.js';
 import { CALM, calmer } from '../core/calm.js';
 import { makePhysics, planThrow, sampleThrow, PLAN_N, NADE_S, NADE_R } from './physics.js';
 
@@ -1267,9 +1267,13 @@ function drawStreak(s) {
 }
 
 // ============================================================ my aim marker
+// The crosshair is a white dot and nothing else (SPEC 6.11): no ring lies on a real floor, and none at all on the simple
+// screen, whose one grenade goes where the dot is. Only the pro layout on the range still marks where a turret or a drop
+// will come down.
 const aim = { x: 0, y: 0, z: 0, a: 0 };
+const marksFloor = () => G.world === 'sim' && !!G.cfg && G.cfg.controls === 'pro';
 function drawAim(dt) {
-  const s = G.self, show = s && G.phase === 'play' && s.alive && s.aim && s.aim.ok && s.energy >= SPOT_COST && !G.paused;
+  const s = G.self, show = s && marksFloor() && G.phase === 'play' && s.alive && s.aim && s.aim.ok && s.energy >= SPOT_COST && !G.paused;
   const want = show ? (1 - sat((s.ads || 0) * 1.6)) * clamp(1.15 - s.aim.dist / 55, 0.3, 1) : 0;
   if (show) { const k = aim.a < 0.02 ? 1 : 1 - Math.exp(-26 * dt); aim.x += (s.aim.x - aim.x) * k; aim.z += (s.aim.z - aim.z) * k; aim.y += ((s.aim.flat ? s.aim.y : 0) - aim.y) * k; }
   aim.a += (want - aim.a) * (1 - Math.exp(-12 * dt));
@@ -1319,7 +1323,7 @@ export const Props = {
     if (!ready) return;
     // Alone, a pause freezes the host, and so does a second chance on offer (SPEC 13.16): its props wait with it, or a
     // grenade's flight and a drop's fall would be over here while the host still has them in the air.
-    const d = (G.paused || G.chance) && G.role === 'solo' ? 0 : Math.min(dt, 0.1);
+    const d = (G.paused || G.chance) && G.role === 'solo' ? 0 : Math.min(dt, LONGEST);
     T += d; stamp++;
     frameSetup();
     syncTurrets(); syncDrops(); syncZone();

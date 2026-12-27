@@ -271,6 +271,9 @@ const D = [0, 0, -1];                                   // scratch ray direction
 const TARGET = { id: null, dist: 0, zone: 'body' };     // reused for G.self.target
 const STRUCK = new Map();                               // turret id -> {dmg, kill}: my hits in the host batch being read
 const anonPid = 'anon' + U.uid(8);
+const SHOWN = { at: -9, yaw: 0, pitch: 0, look: 0, tilt: 0 };    // the picture on the glass: when it was drawn, where its dot is, and where the phone looked (without the kick)
+/** Where the player aimed when they pulled: at the dot of the picture they saw. In the 17 to 67 ms until the next one the phone may turn by several degrees. null: no phone is the aim, or no picture yet. */
+const onGlass = (now) => (G.pose.ok && now >= SHOWN.at && now - SHOWN.at < 0.3 ? SHOWN : null);
 let missT = 0, bentT = 0;
 
 function resetGun() {
@@ -641,7 +644,7 @@ function realVictim(now, fresh) {
   }
   if (!fresh && now - L.victimAt < 0.12 && L.victimW === w.id && L.victimBox === box) return L.victim && L.victim.alive && G.players.has(L.victim.id) ? L.victim : null;
   L.victimBox = box;
-  L.victim = whoIs(w, pose.seen === undefined ? null : pose.seen, pose.yaw, box); L.victimAt = now; L.victimW = w.id;
+  const eye = fresh ? onGlass(now) : null; L.victim = whoIs(w, pose.seen === undefined ? null : pose.seen, eye ? eye.look : pose.yaw, box); L.victimAt = now; L.victimW = w.id;
   return L.victim;
 }
 /* Whoever shoots at the same person for a second and is refused every time means it: then a place twice as far off as the phones say will do. */
@@ -706,7 +709,7 @@ function leaveOpen(now, w, left, hit) {
   const p = G.pose;
   if (G.set.hit === 'gps' || p.vision !== 'on' || (p.seen === true && !L.past) || !L.list.some((v) => v.foe && v.alive && !v.bot && !v.away && !v.isMe)) return 0;
   if (OPEN.length >= 8) OPEN.shift();
-  OPEN.push({ n: ++L.shotN, t: now, yaw: num(p.yaw), pitch: num(p.pitch), w, left, blank: awaiting(), slack: 0.8 / Math.max(1, num(G.self.zoom)), hit }); return L.shotN;
+  const eye = onGlass(now); OPEN.push({ n: ++L.shotN, t: now, yaw: eye ? eye.look : num(p.yaw), pitch: eye ? eye.tilt : num(p.pitch), w, left, blank: awaiting(), slack: 0.8 / Math.max(1, num(G.self.zoom)), hit }); return L.shotN;
 }
 /** Every frame: has a look shown who was where the open shots went? */
 function judgeOpen(now) {
@@ -872,7 +875,7 @@ const realPellets = (w, dist) => (w.pellets === 1 ? 1 : Math.max(1, Math.round(w
 function shoot(now, s, w, follow = false) {
   if (now - s.lastShot > walkOver(w)) { L.spray = 0; L.sprayPhase = L.rng() * 2 * Math.PI; }
   setSpread(s, w);
-  const ar = G.world === 'ar', ox = s.x, oz = s.z, yaw = U.wrap360(s.yaw + s.sprayX), pitch = s.pitch + s.sprayY, me = G.meId, assist = assistOn();
+  const eye = onGlass(now) || s, ar = G.world === 'ar', ox = s.x, oz = s.z, yaw = U.wrap360(eye.yaw + s.sprayX), pitch = eye.pitch + s.sprayY, me = G.meId, assist = assistOn();
   const turrets = G.ents.turrets, hits = [];
   const person = ar && !awaiting() ? realVictim(now, true) : null, personT = person ? personDist(person) : Infinity;
   if (ar && G.pose.seen === true && G.pose.box) { if (person) shotAt(person, G.pose.box); else if (G.pose.box.id > 0 && !L.past) refused(G.pose.box); }
@@ -1054,7 +1057,7 @@ function tickClock(dt, now) {
   // a quarter second of it at most) the numbers skip ahead, instead of GO cutting the last one short. Alone, the
   // host waits for this page (Host.update), and frame time is the right measure.
   const real = G.role !== 'solo' && L.cdAt !== null ? Math.max(dt, now - L.cdAt) : dt; L.cdAt = now;
-  c.countdown = Math.max(0, c.countdown - real); if (G.role === 'solo' && ctx && ctx.mods.Room && ctx.mods.Room.hold) c.countdown = Math.max(c.countdown, RULES.countdown - 0.5);   // as the host does
+  c.countdown = Math.max(0, c.countdown - real); if (ctx && ctx.mods.Room && ctx.mods.Room.hold && (G.role === 'solo' || (ctx.mods.Host && ctx.mods.Host.active && ctx.mods.Host.alone()))) c.countdown = Math.max(c.countdown, RULES.countdown - 0.5);   // as the host does
   const n = Math.ceil(c.countdown);
   if (n >= 1 && n <= 3 && n !== L.counted) { L.counted = n; say(n === 3 ? 'three' : n === 2 ? 'two' : 'one'); }
 }
@@ -1461,7 +1464,7 @@ function onKill(e, old) {
   if (to) { if (!(old && to.alive)) { to.alive = false; to.hp = 0; to.diedAt = now; } if (to.boss) L.bosses++; }
   if (mine && !isMe) { if (head) L.heads++; L.best = Math.max(L.best, streak); }
   if (isMe && !(old && s.alive)) die(now, mine ? 'your own ' + (what || 'shot') : byName);
-  bus.emit('kill', { by: e.by == null ? null : e.by, to: e.to, src: e.src, head, streak, assists: Array.isArray(e.assists) ? e.assists : [], first, mine, me: isMe, byName, toName });
+  bus.emit('kill', { by: e.by == null ? null : e.by, to: e.to, src: e.src, head, streak, assists: Array.isArray(e.assists) ? e.assists : [], first, mine, me: isMe, byName, toName, ...(e.worth > 1 && { worth: e.worth }) });
   if (!isMe && to && oneLife(G.set) && G.phase === 'play' && L.rIn && G.self.alive) callOut(to, mine);
   if (!mine || isMe) return;
   if (!(L.confirmTo === e.to && L.confirmKill && now - L.confirmAt < 0.3)) confirmHit(e.to, head ? 'head' : 'body', 0, true);
@@ -1587,10 +1590,10 @@ function onChance(e) {
   bus.emit('chance', { op: e.op, how: e.op === 'take' ? c.how : null, paid });
 }
 const forMe = (to) => to == null || to === G.meId || to === 't' + myTeam();
-/** The host's lines. Two get more from what this client knows (SPEC 13.17): a boss wave is called by the name of its
+/** The host's lines (SPEC 13.17). "Next wave incoming" is not said over the first one. Two get more from what this client knows: a boss wave is called by the name of its
  *  boss when the wave news came with it, and a cleared wave before a boss wave says that a boss is next. */
 function onSay(e) {
-  if (!forMe(e.to)) return;
+  if (!forMe(e.to) || (e.line === 'wave' && L.waveN === 1)) return;
   const named = e.line === 'boss' && L.bossKind && G.now - L.bossAt < 1 ? 'boss_' + L.bossKind : null;
   say(named && own(LINES, named) ? named : e.line);
   if (e.line === 'wave_clear' && L.waveN > 0 && (L.waveN + 1) % BOSS_EVERY === 0) say('boss_next');
@@ -1736,11 +1739,11 @@ function report(now) {
   L.sendAt = L.sendAt + every < now ? now + every : L.sendAt + every;
   const fix = ar && !pose.anchor && pose.fix ? pose.fix : null;
   if (ar && !inMatch()) {                                          // between matches there is no arena frame: raw GPS for the next origin
-    send({ t: 'in', lat: fix ? fix.lat : null, lon: fix ? fix.lon : null, acc: fix ? r1(num(fix.acc)) : null, fix: !!fix, cam: !!pose.camera });
+    const at = fix || pose.last || null; send({ t: 'in', lat: at ? at.lat : null, lon: at ? at.lon : null, acc: at ? r1(num(at.acc)) : null, fix: !!at, cam: !!pose.camera });
     return;
   }
   const m = {
-    t: 'in', x: r2(s.x), z: r2(s.z), yaw: r1(s.yaw), pitch: r1(s.pitch), w: s.weapon, ads: s.ads > 0.5,
+    t: 'in', x: r2(s.x), z: r2(s.z), yaw: r1(s.yaw), pitch: r1(s.pitch), w: s.weapon, ads: s.ads > 0.5 && (s.zoomLv === 2 ? 2 : true),   // 2: a sniper scope at its second step
     fix: ar ? !!fix : true, acc: ar ? (fix ? r1(num(fix.acc)) : null) : 0, seen: ar && pose.seen !== undefined ? pose.seen : null,
     dark: ar && pose.dark === true ? true : undefined,               // is it night, or a hand over one lens? The others' phones know (whoIs)
   };
@@ -1827,6 +1830,9 @@ export const Client = {
     G.noHeal = G.phase === 'play' && noHeal(G.set, G.clock.left);
     report(now);
   },
+
+  /** The picture of this moment has been drawn: shots until the next one go where its dot is (main.js). */
+  shown(now) { const s = G.self, p = G.pose; SHOWN.at = s && p.ok ? now : -9; if (s) { SHOWN.yaw = s.yaw; SHOWN.pitch = s.pitch; SHOWN.look = num(p.yaw); SHOWN.tilt = num(p.pitch); } },
 
   /** The host is gone in the middle of play and I am a guest (SPEC 13.11): the match ends here, on this phone. The
    *  result is built from the last snapshot with reason 'lost' and no winner, and I am paid for what I did in it,

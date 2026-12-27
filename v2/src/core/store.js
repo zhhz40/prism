@@ -1,9 +1,9 @@
 // Safe persistence (localStorage may be missing or throw) + player profile and settings. READ-ONLY for module authors.
-import { CROSS_DEFAULT } from './crosshair.js';
+import { CROSS_DEFAULT, cleanCross } from './crosshair.js';
 import { DEFAULT_SLOTS, levelForXp } from './const.js';
 import { bus } from './bus.js';
 import { uid } from './util.js';
-import { upgradeProfile } from './economy.js';
+import { upgradeProfile, XP_CAP } from './economy.js';
 
 const KEY = 'prismtag2';
 const mem = {};
@@ -33,16 +33,32 @@ export const DEFAULT_CFG = {
   cross: { ...CROSS_DEFAULT },   // the crosshair (core/crosshair.js, SPEC 14.7)
 };
 
+/** What Settings can set at all: [lowest, highest] of a number, the choices of a word. A code from outside brings nothing else. */
+const CFG_RANGE = { sens: [0.3, 2.5], adsSens: [0.2, 1.2], vol: [0, 1], sfx: [0, 1], voice: [0, 1], music: [0, 1], arFov: [45, 90] };
+const CFG_CHOICE = { quality: ['auto', 'low', 'high'], arSpace: ['room', 'yard', 'field'], controls: ['simple', 'pro'] };
+const STAT_CAP = 1e9;
+export const NAME_MAX = 14;
+/** A name as the game writes it: one line, no control signs, at most NAME_MAX characters and no half of one at the end. */
+export const cleanName = (v) => String(v || '').replace(/[\u0000-\u001f\u007f]/g, '').replace(/\s+/g, ' ').trim().slice(0, NAME_MAX).replace(/[\ud800-\udbff]$/, '').trim();
+
 const bareProfile = () => ({ pid: uid(10), name: '', xp: 0, skin: 'stock', slots: DEFAULT_SLOTS.slice(), cfg: { ...DEFAULT_CFG },
   stats: { matches: 0, wins: 0, tags: 0, downs: 0, assists: 0, heads: 0, bestStreak: 0, shots: 0, hits: 0, waves: 0, bestWave: 0 } });
 /** A new player: the bare profile plus the economy fields (cash, owned items, daily reward, tasks: SPEC 12.2). */
 export function newProfile() { return upgradeProfile(bareProfile()); }
-export function loadProfile() {
-  const p = bareProfile(), saved = Store.get('profile', null);
+export function loadProfile() { return cleanProfile(Store.get('profile', null)); }
+const between = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+/** A value of another kind than the default is none: the default stands. */
+const kept = (def, v) => (typeof v === typeof def && v !== null && (typeof v !== 'number' || Number.isFinite(v)) && !Array.isArray(v) ? v : def);
+/** Whatever was saved, or came along from another place (client/move.js) -> a whole profile. Anything missing or broken is as for a new player. */
+export function cleanProfile(saved) {
+  const p = bareProfile(), bare = bareProfile();
   if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
     Object.assign(p, saved);
     p.cfg = { ...DEFAULT_CFG, ...(saved.cfg || {}) };
-    p.stats = { ...bareProfile().stats, ...(saved.stats || {}) };
+    for (const k of Object.keys(DEFAULT_CFG)) { const v = kept(DEFAULT_CFG[k], p.cfg[k]), r = CFG_RANGE[k], c = CFG_CHOICE[k]; p.cfg[k] = k === 'cross' ? cleanCross(v) : r ? between(v, r[0], r[1]) : c && !c.includes(v) ? DEFAULT_CFG[k] : v; }
+    p.stats = { ...bare.stats, ...(saved.stats || {}) };
+    for (const k of Object.keys(bare.stats)) p.stats[k] = between(Math.floor(kept(0, p.stats[k])), 0, STAT_CAP);
+    p.name = cleanName(kept('', p.name)); p.xp = between(Math.floor(kept(0, p.xp)), 0, XP_CAP);
     if (typeof p.pid !== 'string' || !p.pid) p.pid = uid(10);
     if (!Array.isArray(p.slots) || p.slots.length !== 2) p.slots = DEFAULT_SLOTS.slice();
   }

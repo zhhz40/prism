@@ -71,7 +71,7 @@ async function look(m) {
     else try { px = shrink(m.frame, m.turn, w, h); } catch (e) { say({ t: 'way', key: m.key, ok: false }); throw e; }                                  // from the next look on the page draws
   } finally { if (m.frame) m.frame.close(); if (m.pic) m.pic.close(); }                        // at once: a camera has only a few frames to give
   const t1 = nowMs(), d = await pass(px, w, h), ms = nowMs() - t1, a = eyes.look(d, px, w, h, m.view, m.now, m.back);
-  const move = [a.rgba.buffer]; if (a.d) move.push(a.d.buffer, a.cut.buffer);
+  const move = [a.rgba.buffer]; for (const b of [a.d, a.cut]) if (b) move.push(b.buffer);
   say({ t: 'look', id: m.id, d: a.d, cut: a.cut, rgba: a.rgba, w, h, fit: a.fit, light: a.light, against: a.against, floor: a.floor, ms: Math.round(ms), all: Math.round(nowMs() - t0), heap: heapMB() }, move);
   if (a.fit && !sweeping) remember();
 }

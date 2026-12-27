@@ -31,9 +31,12 @@
   --ember: #ff7a2e;
   --frost: #3cc8ff;
   --hostile: #ff5a4c;
+  --hostile-ink: #ff796f;                    /* the same red for letters on the picture (src/hud/ink.js) */
   /* states */
   --ok: #86cf8a;
+  --ok-ink: #9ade9d;
   --bad: #ff4d55;
+  --bad-ink: #ff787e;
   --warn: #f3c33c;
   /* quality by price band: one line under an item. The step is told twice, by colour and by length (see .q-line) */
   --q1: #98a2a9;                            /* field: free or carried from the start */

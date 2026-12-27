@@ -3,10 +3,11 @@
 // included, through the Net loopback) sends poses and hit claims; what they see comes back as one snap + one ev a tick.
 // Real things (src/room): the phone of the host answers for the host only (eyes, room), a guest's phone says which bots it cannot see (onHidden).
 import { VERSION, TICK_HZ, NET, EYE, HEAD_Y, RULES, WEAPONS, GUN_IDS, BLADE, ZONES, SHIELD_PEN, zoneMul, botDmg, botHead, WAVE_HP, BODY_R, DEFAULT_SLOTS, GADGETS, MODES, MODE_IDS, BOT_NAMES, STREAKS, DROPS, SKINS, BEAM_IDS,
-  BOOSTS, SPACE_IDS, gunAt, livesOf, oneLife, noHeal, spaceOf, BOSS_EVERY, BOSSES, bossOf, PERKS, PERK_IDS, PICK_S, CHANCE, AT_SPOT } from '../core/const.js';
-import { MAX_ARMED } from '../core/economy.js';
+  BOOSTS, SPACE_IDS, gunAt, livesOf, oneLife, noHeal, spaceOf, BOSS_EVERY, FIRST_WAVE, BOSSES, bossOf, PERKS, PERK_IDS, PICK_S, CHANCE, AT_SPOT } from '../core/const.js';
+import { MAX_ARMED, tagWorth } from '../core/economy.js';
 import * as RealArena from '../core/arena.js';
 import * as U from '../core/util.js';
+import { newForm, onTag, onDown, onRound, offOf, formKey } from '../core/form.js';
 
 const STEP = 1 / TICK_HZ;
 const SLEEP_GAP = 3;                      // a longer gap between updates means this device slept: forgive it (v1)
@@ -23,7 +24,7 @@ const HOLD_S = 1.5, HOLD_R = 3;           // after the host places a player, pos
 const TWIN_S = 1.2;                       // a record heard from this recently is not taken over by another connection
 const SPEED_SLACK = 1.3, STEP_SLACK = 1.5;
 const LOBBY_EVERY = 1.5;                  // lobby refresh / end-screen keepalive (guests resend hello after 4 s of silence)
-const CAPTURE_S = 4, WAVE_GAP = 8, FIRST_WAVE = 3;
+const CAPTURE_S = 4, WAVE_GAP = 8;
 const DROP_ETA = 6, DROP_REACH = 2, DROP_LIFE = 75, DROP_MAX = 3;
 const ROCKET_PROX = 1.4, SELF_BLAST = 0.5, STRIKE_BLAST = 0.7, STRIKE_SCATTER = 0.4;
 const TURRET_TURN = 240, TURRET_LOCK = 0.45, TURRET_ARM = 1, TURRET_R = 0.5, TURRET_Y = 0.7;
@@ -44,6 +45,7 @@ let Arena = RealArena;
 let ctx = null, gen = U.makeRng(1), events = [], M = freshMatch();
 let lastWall = null, acc = 0, stepN = 0, lobbyAt = 0, botSeq = 0, turretSeq = 0, dropSeq = 0, botErr = null;
 let matchN = 0;                           // matches started in this session: phase and end messages carry it
+let forms = {};                           // how far off the skill picked the bots start: what the last matches alone came to, by formKey (form.js)
 let skipTo = 0;                           // test hook (skipToWave): the number of the next wave that starts
 
 /** Host state. One object for the whole session (the drone AI keeps a live reference through api.H). */
@@ -53,22 +55,24 @@ const H = {
   centre: { x: 0, z: 0 },                 // real-world play centre in arena metres (the match origin)
   origin: null,                           // {lat, lon} of the arena origin in a real-world match
   ents: { turrets: [], drops: [], zone: null, wave: null },
+  space: null,                            // the play space as real cover sees it (Bots, readSpace); null: as it was picked
   rng: () => gen(),                       // stable function; reseeded on open()
   score: { 1: 0, 2: 0 },
   fx: [],                                 // grenades, rockets and strike blasts in flight
   gone: new Map(),                        // pid -> record of a player who dropped mid-match (results, rejoin)
   byPid: new Map(),                       // pid -> current connection id
   playAt: 0, endsAt: 0, result: null,
+  form: null,                             // alone against bots: how good they are right now (src/core/form.js), else null
 };
 
 function defaultSet() { return { mode: 'ffa', mins: 5, world: 'sim', botCount: 3, botLevel: 2, hit: 'both', space: 'yard', fair: false, lives: 0 }; }
 function freshMatch() {
   return { firstTag: false, leader: null, oneMin: false, tenSec: false, dropAt: 0, queue: [], spawnAt: 0, waves: 0, bosses: 0, ending: null, leftAt: 0,
-    t0: 0, contest: false, stallAt: -1e9 };
+    t0: 0, contest: false, stallAt: -1e9, smoke: [], worth: 0, tags: 0 };
 }
 
 const r1 = (v) => Math.round(v * 10) / 10 + 0;          // "+ 0": never -0 on the wire
-const r2 = (v) => Math.round(v * 100) / 100 + 0;
+const r2 = (v) => Math.round(v * 100) / 100 + 0, r3 = (v) => Math.round(v * 1000) / 1000;
 const r4 = (v) => Math.round(v * 10000) / 10000 + 0;
 const P3 = (x, y, z) => [r2(x), r2(y), r2(z)];
 const D3 = (d) => [r4(d[0]), r4(d[1]), r4(d[2])];
@@ -82,12 +86,17 @@ const net = () => ctx.mods.Net;
 const hostNow = () => H.now + acc;
 const hostTime = (t) => (Number.isFinite(t) && lastWall !== null ? Math.min(H.now + acc + t - lastWall, H.now + acc + STEP) : hostNow());
 /** The real room the player stands in (src/room/room.js), for matches alone: what this phone sees may decide where bots stand. With friends it may not. */
-const room = () => (H.world === 'ar' && isSolo() && ctx.mods.Room && ctx.mods.Room.ready ? ctx.mods.Room : null), SPOT = [0, 0];
+const room = () => (H.world === 'ar' && alone() && ctx.mods.Room && (ctx.mods.Room.mapped === undefined ? ctx.mods.Room.ready : ctx.mods.Room.mapped) ? ctx.mods.Room : null), SPOT = [0, 0];
 /** The same room as an eye: what stands between a bot and the player who holds this phone. With friends too, but only for himself: nobody else stands where he does. */
 const eyes = () => (H.world === 'ar' && ctx.mods.Room && ctx.mods.Room.ready ? ctx.mods.Room : null);
 /** Moves a spot out of real walls and furniture. */
 function inRoom(at) { const R = room(); if (R && Number.isFinite(at.x) && Number.isFinite(at.z) && R.stand(at.x, at.z, SPOT)) { at.x = SPOT[0]; at.z = SPOT[1]; } return at; }
+/** How big it is here: what was picked, or less, when real cover sees that the walls are nearer (Bots says it every tick). */
+const space = () => H.space || spaceOf(H.set);
 const isSolo = () => (net().role || (ctx.G && ctx.G.role)) === 'solo';
+/** Nobody here but the player of this phone: practice, or a match of his own no friend is in. A friend who is only away for a moment is here. Whatever the bots do for one player alone
+ *  (SPEC 6.3.1) goes by this: his real room, the skill that follows him, how they move and warn, smoke, the wait for the look round. With a friend in the list all of it is off. */
+function alone() { if (isSolo()) return true; let n = 0; for (const p of H.players.values()) if (!p.bot) n++; return n === 1; }
 const selfId = () => net().id || 'host';
 const mode = () => MODES[H.set.mode];
 const inMatch = () => H.phase === 'countdown' || H.phase === 'play';
@@ -123,7 +132,7 @@ function matchFields() {
     energy: RULES.energyStart, energyT: 0, k: 0, d: 0, a: 0, score: 0, obj: 0, streak: 0, best: 0, lives: 0, out: false, outAt: 0, hurtAt: -99,
     heads: 0, shots: 0, hits: 0, dmg: 0, tok: {}, tokAt: {}, open: [], swingAt: 0, ammo: {}, reloadUntil: 0, reloadW: null,
     swapUntil: 0, gadgetAt: 0, toldAt: { reload: -9, swap: -9 }, hurtBy: new Map(), lastKiller: null, removeAt: 0, hold: null,
-    veil: null, veilAt: -99, struck: new Map(), hist: [], trail: [], poseAt: H.now, placedAt: -99, downAt: -99, ads: false, pitch: 0, boosts: [], paid: false, armor: 0, inAt: 0, goneAt: 0, w0: 0, b0: 0 };
+    veil: null, veilAt: -99, struck: new Map(), hist: [], trail: [], poseAt: H.now, placedAt: -99, downAt: -99, ads: false, step: 1, pitch: 0, boosts: [], paid: false, armor: 0, inAt: 0, goneAt: 0, w0: 0, b0: 0 };
 }
 // ---------- loadout: upgrades and boosts (SPEC 12.4) ----------
 /** The upgrade mark a player's blaster counts as right now: drones are always Mk I, and so is everyone in a fair match. */
@@ -377,7 +386,7 @@ function onHello(id, m) {
   else if (!p.paid) p.use = cleanBoosts(m.use);          // back mid-match without a receipt: what is armed now is what may be used
   if (pid) H.byPid.set(pid, id);
   p.seen = H.now; p.away = false;
-  if (inMatch() && (fresh || back)) enterRunning(p, fresh);
+  if (inMatch() && (fresh || back)) { setForm(); enterRunning(p, fresh); }
   net().to(id, { t: 'welcome', id, ver: VERSION, set: { ...H.set }, phase: H.phase, hid: 1 });      // hid: this host understands onHidden()
   if (inMatch()) { net().to(id, phaseMsg(p)); net().to(id, snapMsg()); }
   else if (H.phase === 'lobby') pushLobby();
@@ -417,6 +426,7 @@ function dropPlayer(id) {
   if (p.pid) H.gone.set(p.pid, p);
   dropOwned(id);
   if (!inMatch()) return;
+  setForm();
   if (!p.out) p.outAt = H.now;              // a one-life board lists whoever walked away by when they went
   p.goneAt = H.now;
   emit('toast', { text: p.name + ' left the match.', to: null });
@@ -499,7 +509,7 @@ function onIn(p, m) {
   if (m.fix === true) { p.fixAt = H.now; p.acc = U.clamp(num(m.acc, 30), 3, 150); }
   if (carries(p, m.w)) p.w = m.w;
   if (m.hid !== undefined) onHidden(p, m.hid);
-  p.ads = !!m.ads && p.alive; p.dark = m.dark === true;
+  p.ads = !!m.ads && p.alive; p.step = m.ads === 2 ? 2 : 1; p.dark = m.dark === true;
   if (Number.isFinite(m.yaw)) p.yaw = U.wrap360(m.yaw);
   if (Number.isFinite(m.pitch)) p.pitch = U.clamp(m.pitch, -80, 80);
   if (Number.isFinite(m.x) && Number.isFinite(m.z)) movePlayer(p, m.x, m.z);
@@ -518,7 +528,7 @@ function onHidden(p, s) {
 /** Real world: does something real stand between these two? Known only between a bot and a person who sees that place through his own phone. */
 function apart(a, b) {
   if (H.world !== 'ar' || !a || !b) return false; if (a.bot && b.bot) { const R = room(); return !!R && !a.perk && !b.perk && R.between(a.x, CHEST_Y, a.z, b.x, CHEST_Y, b.z) && R.between(a.x, EYE, a.z, b.x, EYE, b.z); } if (!a.bot === !b.bot) return false; const bot = a.bot ? a : b, man = a.bot ? b : a; if (bot.perk) return false;
-  if (man.id === selfId()) { const R = eyes(); return !!R && !R.meets(bot.x, bot.z, sizeOf(bot)); }
+  if (man.id === selfId()) { const E = eyes(), R = room(); if (E && !E.meets(bot.x, bot.z, sizeOf(bot))) return true; if (!R || (E && Math.abs(U.angDiff(U.bearing(man.x, man.z, bot.x, bot.z), man.yaw)) < 25)) return false; return R.between(bot.x, CHEST_Y, bot.z, man.x, CHEST_Y, man.z) && R.between(bot.x, EYE, bot.z, man.x, EYE, man.z); }
   return !!man.veil && H.now - man.veilAt <= HID_S && man.veil.has(bot.id) && !(H.now - (man.struck.get(bot.id) || -99) < HIT_S) && U.dist2(man.x, man.z, bot.x, bot.z) > NOSE;
 }
 function onTeam(p, m) {
@@ -552,14 +562,24 @@ function spawnPoint(p) {
   for (let n = 0; n < 6; n++) { s = Arena.pickSpawn(H.world, p.team, threats, H.rng, H.centre); if (!crowded(p, s)) break; }
   return s;
 }
+const BOT_BACK = 3;                       // s: alone in the real world a bot is back a second sooner than a person, so a closer match is not a much longer one (his figure lies there for 2.9 s: src/render/actors.js)
+const UNSEEN = 180;                       // so many degrees less is a place worth where the camera has never looked: it may be the house behind the player
+const APART = 60;                         // deg round the player between where a bot fell, the others are and where he comes back
 /** The real world (drones only): a drone arrives just outside the distance it fights at - the play space decides how
- *  far that is (SPEC 11.4) - around one of the people playing, mostly in the arc they face (Arena.arrival). */
+ *  far that is (SPEC 11.4) - around one of the people playing, mostly in the arc they face (Arena.arrival), and not from where the last one fell. */
 function arSpawn(p) {
-  const sp = spaceOf(H.set), hs = humans().filter((h) => !h.away && Number.isFinite(h.x) && Number.isFinite(h.z));
+  const sp = space(), hs = humans().filter((h) => !h.away && Number.isFinite(h.x) && Number.isFinite(h.z));
   const up = hs.filter((h) => h.alive), pool = up.length ? up : hs, hub = pool.length ? pool[Math.floor(H.rng() * pool.length) % pool.length] : null;
-  let s = null;
-  for (let n = 0; n < 6; n++) { s = inRoom(Arena.arrival(sp, hs, hub, H.centre, H.rng)); if (!crowded(p, s)) break; }
-  return s;
+  let s = null, best = null, most = -Infinity;
+  const R = room(), E = alone() ? eyes() : null, wave = !alone() || H.set.mode === 'horde' || !hub, from = (q) => U.bearing(hub.x, hub.z, q.x, q.z), fell = !wave && H.phase === 'play' && p.d > 0 && Number.isFinite(p.x) ? from(p) : NaN;
+  for (let n = 0; n < 6; n++) {
+    s = inRoom(Arena.arrival(sp, hs, hub, H.centre, H.rng)); if (wave) { if (!crowded(p, s)) break; continue; }
+    // not where he fell and not beside another one, seen from the player: he has to look round for him
+    const at = from(s); let gap = fell === fell ? Math.abs(U.angDiff(at, fell)) : 180;
+    for (const q of everyone()) if (q !== p && q.bot && q.alive && !q.away) gap = Math.min(gap, Math.abs(U.angDiff(at, from(q))));
+    if ((R && R.plan && R.plan.side(s.x, s.z)) || (E && E.aside && E.aside(s.x, s.z))) gap -= UNSEEN; if (crowded(p, s)) gap -= 360; if (gap > most) { most = gap; best = s; } if (gap >= APART) break;
+  }
+  return best || s;
 }
 /** Where a wave drone walks in from: an edge of the range far from the humans and, when possible, out of their sight. */
 function edgeSpawn(p) {
@@ -657,7 +677,7 @@ function setOrigin() {
 }
 function clearMatch() {
   M = freshMatch(); events = []; H.fx.length = 0; H.result = null; H.score[1] = 0; H.score[2] = 0;
-  H.ents.turrets.length = 0; H.ents.drops.length = 0; H.ents.zone = null; H.ents.wave = null;
+  H.ents.turrets.length = 0; H.ents.drops.length = 0; H.ents.zone = null; H.ents.wave = null; H.space = null;
 }
 function startMatch() {
   if (isSolo()) fillSolo();
@@ -667,6 +687,7 @@ function startMatch() {
   H.world = H.set.world;
   setOrigin();
   H.phase = 'countdown'; H.playAt = H.now + RULES.countdown; matchN++;
+  H.form = null; setForm();
   for (const p of everyone()) { resetForMatch(p); p.guardUntil = H.playAt + RULES.spawnGuard; }
   // Two sides at the start make it a round somebody can be the last of, whoever is still here at "Go": an opponent
   // who drops in the countdown ends it there (practice alone on the range is no such round)
@@ -676,6 +697,21 @@ function startMatch() {
   sendTick();
   return true;
 }
+/** The bots of a match alone follow the player (form.js), all others are what was picked. Asked when a match starts and whenever somebody comes or goes in it. */
+function setForm() {
+  const on = alone() && H.set.mode !== 'horde' && !H.set.free; if (on === !!H.form) return;
+  if (!on) { keepForm(); H.form = null; M.smoke.length = 0; return; }
+  const L = lobbyBots(), level = L.length ? Math.round(L.reduce((n, p) => n + p.bot, 0) / L.length) : H.set.botLevel, me = H.players.get(selfId()), mine = (p) => !!me && !!p.team && p.team === me.team;
+  H.form = newForm(level, forms[formKey(H.set, level)], oneLife(H.set), L.filter((p) => !mine(p)).length, L.filter(mine).length);
+}
+/** One life: he was the last one in, or his side was and he with it: won. Tagged out: lost, unless his side won it without him. Whoever ends it himself settles nothing. */
+function countRound(r) {
+  const me = H.players.get(selfId()), w = r.winner; if (!me || (r.reason !== 'last' && r.reason !== 'time')) return;
+  const won = w.id === me.id || (w.team > 0 && w.team === me.team); if (won === !me.out) onRound(H.form, won);
+}
+/** What a tag is worth to somebody alone right now (economy.js). The range counts as ever: its bots only follow him, they do not fight any other way. */
+const worthNow = () => (H.world === 'ar' ? r3(tagWorth(H.form.q, H.form.foes, H.form.mates, H.set.space, H.form.one)) : 1);
+function keepForm() { if (H.form) forms[formKey(H.set, H.form.level)] = offOf(H.form); }
 function beginPlay() {
   H.phase = 'play'; H.endsAt = H.now + H.set.mins * 60; M.t0 = H.now;
   M.contest = M.contest || sidesIn().n > 1; // ... and so does somebody who joined in the countdown
@@ -713,6 +749,8 @@ function checkLimit() {
 }
 function finish() {
   H.result = buildResult(M.ending);
+  if (H.form && H.form.one) countRound(H.result);
+  keepForm();
   M.ending = null; events = []; H.fx.length = 0;
   H.phase = 'end'; lobbyAt = H.now;
   net().toAll({ t: 'end', n: matchN, result: H.result });
@@ -803,7 +841,7 @@ function buildResult(reason) {
     shots: p.shots, hits: p.hits, dmg: Math.round(p.dmg), best: p.best, obj: p.obj, out: one ? !inn(p) : p.out, w: p.w, secs: there(p),
     waves: horde ? Math.max(0, M.waves - p.w0) : 0, bosses: horde ? Math.max(0, M.bosses - p.b0) : 0, awards: [] }));
   giveAwards(board);
-  return { mode: H.set.mode, reason, winner: winnerOf(reason, present), teamScore: { 1: H.score[1], 2: H.score[2] }, waves: M.waves, bosses: M.bosses, secs, board };
+  return { mode: H.set.mode, reason, winner: winnerOf(reason, present), teamScore: { 1: H.score[1], 2: H.score[2] }, waves: M.waves, bosses: M.bosses, secs, board, ...(H.form && M.worth > M.tags && { worth: r3(M.worth / M.tags) }) };
 }
 
 // ---------- damage, tags, energy ----------
@@ -843,9 +881,9 @@ function announceTag(killer, v, first) {
   if (lead && lead !== killer.id) say('lead_taken', lead);
 }
 function down(v, by, src, head) {
-  const killer = by && by !== v ? by : null, assists = [];
+  const killer = by && by !== v ? by : null, assists = []; let worth = 1;
   v.alive = false; v.hp = 0; v.d++; v.streak = 0; v.shield = 0; v.armor = 0; v.shieldUntil = 0; v.overUntil = 0; v.blindUntil = 0; v.ads = false;
-  v.respawnAt = H.now + RULES.respawn; v.downAt = H.now;
+  v.respawnAt = H.now + (H.form && v.bot && H.world === 'ar' ? BOT_BACK : RULES.respawn); v.downAt = H.now;
   for (const [id, t] of v.hurtBy) {
     const q = H.players.get(id);
     if (!q || q === killer || H.now - t > RULES.assistWindow || !isFoe(q, v)) continue;
@@ -860,8 +898,9 @@ function down(v, by, src, head) {
     if (H.set.mode === 'team') H.score[killer.team]++;
     first = !M.firstTag; M.firstTag = true;
     v.lastKiller = killer.id;
+    if (H.form && !killer.bot && v.bot) { worth = worthNow(); M.worth += worth; M.tags++; onTag(H.form); } else if (H.form && killer.bot && !v.bot) onDown(H.form);
   }
-  emit('kill', { by: killer ? killer.id : v.id, to: v.id, src, head: !!head && !!killer, streak: killer ? killer.streak : 0, assists, first });
+  emit('kill', { by: killer ? killer.id : v.id, to: v.id, src, head: !!head && !!killer, streak: killer ? killer.streak : 0, assists, first, ...(worth > 1 && { worth }) });
   if (killer) announceTag(killer, v, first);
   if (v.wave) {
     v.respawnAt = Infinity; v.removeAt = H.now + CORPSE_S;
@@ -1060,6 +1099,8 @@ function botSwap(bot, id) {
   emit('swap', { by: bot.id, w: id });
   return true;
 }
+/** The most health one hit of a bot takes from a player who is alone (SPEC 6.3.1): nobody who is whole goes down before he knew of it. */
+const ONCE = 0.8 * RULES.hp;
 /** One trigger pull from a drone. The AI decides hit or miss; the host still owns cadence, ammunition (an empty
  *  magazine starts a reload), range, sight and spawn guard. Returns true when the shot went out. */
 function botFire(bot, a) {
@@ -1082,19 +1123,21 @@ function botFire(bot, a) {
   for (let i = 0; i < n; i++) hits.push({ id: v.id, zone: head ? 'head' : 'body', p: P3(v.x, y, v.z) });
   shotEvent(bot, w, [(v.x - bot.x) / len, (y - EYE) / len, (v.z - bot.z) / len], hits, w.pellets === 1 ? len : Infinity);
   // in a drone's hands every blaster of a family is worth the same a second (BOT_DMG), so what it carries sets its style, not how long a person lasts
-  const amt = n * botDmg(w) * U.falloffMul(dist, w.falloff, w.range) * (head ? botHead(w) : 1) * (H.now < bot.overUntil ? OVER_MUL : 1);
+  let amt = n * botDmg(w) * U.falloffMul(dist, w.falloff, w.range) * (head ? botHead(w) : 1) * (H.now < bot.overUntil ? OVER_MUL : 1);
+  if (!v.bot && !bot.boss && H.set.mode !== 'horde' && alone()) amt = Math.min(amt, ONCE / (oneLife(H.set) ? RULES.oneLifeDmg : 1));
   if (damage(bot, v, amt, w.id, head ? 'head' : 'body', w.pen) > 0) bot.hits++;
   return true;
 }
 const api = {
   H,
   foes: (p) => (p ? foesOf(p) : []),
-  canSee: (a, b) => !!a && !!b && Arena.canSee(H.world, a.x, a.z, b.x, b.z) && !apart(a, b),
+  alone,
+  canSee: (a, b) => !!a && !!b && Arena.canSee(H.world, a.x, a.z, b.x, b.z) && !(M.smoke.length && smoky(a, b)) && !apart(a, b),
   fire: botFire,
   use: (bot, g, at) => useGadget(bot, { ...(at || {}), g }),
   reload: botReload,
   swap: botSwap,
-  room,
+  room, eyes: () => (alone() ? eyes() : null),
   /** He stands there from now on, whole and at once: his figure appears there, nothing of it is seen on the way. */
   set(p, x, z) { const h = humans().find((q) => !q.away); p.away = false; place(p, x, z, h ? U.bearing(x, z, h.x, h.z) : p.yaw); },
 };
@@ -1179,10 +1222,22 @@ function callStrike(p, g, spot) {
   }
   if (!ownIn) say('strike_out', p.id);
 }
+/** What a blast leaves in the air hides, for bots as for people: a ball `share` of its reach across for `secs` (what the effect draws thick, src/render/fx.js). No bot sees through it.
+ *  Not in Last Stand: its waves are priced without (with it a squad gets as far as the second boss half as often). */
+const SMOKE = { share: 0.26, most: 2.2, secs: 1.4 };
+function smoky(a, b) {
+  for (const s of M.smoke) {
+    if (s.until <= H.now) continue;
+    const dx = b.x - a.x, dz = b.z - a.z, l = dx * dx + dz * dz, k = l > 1e-6 ? U.clamp(((s.x - a.x) * dx + (s.z - a.z) * dz) / l, 0, 1) : 0;
+    if (Math.hypot(a.x + dx * k - s.x, a.z + dz * k - s.z) < s.r) return true;
+  }
+  return false;
+}
 /** An explosion: foes take U.blastDmg, the owner half of it, friends nothing. Solid things give shelter on the range.
  *  aim: where it was thrown or called (an airstrike's mark; otherwise the blast itself) - all that counts between two
  *  people the rules cannot place (unplaced). */
 function blast(owner, src, x, y, z, radius, dmg, aim) {
+  if (alone() && H.set.mode !== 'horde') { M.smoke = M.smoke.filter((s) => s.until > H.now); M.smoke.push({ x, z, r: Math.min(SMOKE.most, radius * SMOKE.share), until: H.now + SMOKE.secs }); }
   const by = Math.max(y, BLAST_Y), open = (tx, ty, tz) => H.world !== 'sim' || Arena.los('sim', x, by, z, tx, ty, tz), to = aim || { x, z };
   for (const q of everyone()) {
     if (!q.alive || (q === owner ? H.world === 'ar' : !isFoe(owner, q))) continue;    // real world: nobody can step back from their own blast (SPEC 13.14)
@@ -1298,7 +1353,7 @@ function callDrop() {
   if (H.ents.drops.length >= DROP_MAX) return;
   const free = Arena.ARENA.drops.filter((s) => !H.ents.drops.some((d) => U.dist2(d.x, d.z, s.x, s.z) < 1));
   if (H.world === 'sim' && !free.length) return;
-  const at = H.world === 'sim' ? U.pick(H.rng, free) : Arena.randomOpen('ar', H.rng, H.centre, Math.min(14, spaceOf(H.set).radius * 0.7));
+  const at = H.world === 'sim' ? U.pick(H.rng, free) : Arena.randomOpen('ar', H.rng, H.centre, Math.min(14, space().radius * 0.7));
   const d = { id: 'd' + (++dropSeq), kind: U.pick(H.rng, Object.keys(DROPS)), x: at.x, z: at.z, state: 'falling', landAt: H.now + DROP_ETA, until: 0 };
   inRoom(d); H.ents.drops.push(d);
   emit('drop', { op: 'call', id: d.id, kind: d.kind, x: r2(d.x), z: r2(d.z), eta: DROP_ETA });
@@ -1337,12 +1392,12 @@ function tickDrops() {
 function newZone(prev) {
   let at = { x: 0, z: 0 };
   if (H.world !== 'sim') {
-    const reach = Math.min(12, spaceOf(H.set).radius * 0.6), apart = reach * 0.66;      // a zone stays within reach of the space
+    const reach = Math.min(12, space().radius * 0.6), apart = reach * 0.66;      // a zone stays within reach of the space
     at = Arena.randomOpen('ar', H.rng, H.centre, reach);
     for (let n = 0; prev && n < 8 && U.dist2(at.x, at.z, prev.x, prev.z) < apart; n++) at = Arena.randomOpen('ar', H.rng, H.centre, reach);
   } else if (prev) at = U.pick(H.rng, Arena.ARENA.zones.filter((s) => U.dist2(s.x, s.z, prev.x, prev.z) > 1));
   if (H.world !== 'sim') at = inRoom({ x: at.x, z: at.z });
-  H.ents.zone = { x: at.x, z: at.z, r: H.world === 'sim' ? MODES.zone.zoneR : Math.min(MODES.zone.zoneR, r1(spaceOf(H.set).radius * 0.3)), owner: 0, cap: 0, prog: 0, contested: false, moveAt: H.now + MODES.zone.zoneMove, bank: 0 };
+  H.ents.zone = { x: at.x, z: at.z, r: H.world === 'sim' ? MODES.zone.zoneR : Math.min(MODES.zone.zoneR, r1(space().radius * 0.3)), owner: 0, cap: 0, prog: 0, contested: false, moveAt: H.now + MODES.zone.zoneMove, bank: 0 };
   emit('zone', { op: 'move', team: 0, x: r2(at.x), z: r2(at.z) });
   if (prev) say('zone_move');
 }
@@ -1444,7 +1499,7 @@ function clearWave(w) {
  *  without a mind. They cannot be tagged for a moment, so the burst that felled the last drone does not choose. */
 function offerPerks(w) {
   const pool = shuffled(PERK_IDS.filter((id) => w.perks[id] < PERKS[id].max)).slice(0, 3), ids = [];
-  const h = humans().find((q) => q.alive && !q.away) || humans()[0], r = H.world === 'sim' ? PERK_SIM_R : spaceOf(H.set).near + 1;
+  const h = humans().find((q) => q.alive && !q.away) || humans()[0], r = H.world === 'sim' ? PERK_SIM_R : space().near + 1;
   if (!pool.length || !h) return false;
   const spots = H.world === 'sim' ? Arena.fan(h.x, h.z, h.yaw, r, pool.length, PERK_FAN) : pool.map((id, i) => { const b = (h.yaw + (i - (pool.length - 1) / 2) * PERK_FAN) * U.DEG; return inRoom({ x: h.x + Math.sin(b) * r, z: h.z - Math.cos(b) * r }); });
   pool.forEach((id, i) => {
@@ -1570,7 +1625,7 @@ function step() {
     if (H.now - lobbyAt >= LOBBY_EVERY - 1e-6) { lobbyAt = H.now; net().toAll({ t: 'ev', e: [] }); }
     return;
   }
-  if (H.phase === 'countdown' && H.world === 'ar' && isSolo() && ctx.mods.Room && ctx.mods.Room.hold) H.playAt = Math.max(H.playAt, H.now + RULES.countdown - 0.5);      // alone: the player still shows the phone his floor (src/room), some seconds at most
+  if (H.phase === 'countdown' && H.world === 'ar' && alone() && ctx.mods.Room && ctx.mods.Room.hold) H.playAt = Math.max(H.playAt, H.now + RULES.countdown - 0.5);      // alone: the player still shows the phone his floor (src/room), some seconds at most
   if (H.phase === 'countdown' && due(H.playAt)) beginPlay();
   if (H.phase === 'play') tickPlay();
   if (M.leftAt && sidesLeft() >= 2) M.leftAt = 0;
@@ -1609,13 +1664,17 @@ export const Host = {
     if (this.active) this.close();
     gen = U.makeRng(seedOf());
     wipe();
-    delete H.set.free;
+    delete H.set.free; H.form = null; forms = set && set.form && typeof set.form === 'object' && !Array.isArray(set.form) ? { ...set.form } : {};      // form: what flow.js kept of the last matches
     Object.assign(H.set, defaultSet());
     if (set && typeof set === 'object') for (const k of SET_KEYS) if (k in set) applyOption(H.set, k, set[k]);
     if (!isSolo()) H.set.botCount = 0;      // online, drones only come from addBot
     H.world = H.set.world;
     this.active = true;
   },
+  /** Is nobody here but the player of this phone (alone)? */
+  alone() { return this.active && alone(); },
+  /** What the matches alone came to, for the next ones (form.js). */
+  get forms() { return forms; },
   /** End the session. Guests are told the host left (the host's own client is not: it is the one leaving). */
   close() {
     if (!this.active) return;

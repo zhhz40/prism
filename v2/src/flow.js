@@ -3,6 +3,7 @@ import { G, setPhase, resetMatch, resetSelf } from './core/state.js';
 import { bus } from './core/bus.js';
 import { View } from './core/view.js';
 import { END_MOMENT } from './core/const.js';
+import { Store } from './core/store.js';
 
 let M = null, dom = null, lastPractice = null, wake = null, aimAsked = false;
 let endFrom = -1;                      // G.now when a match I was in ended (-1 = no end moment to wait for)
@@ -15,6 +16,10 @@ function wantAim() {
   aimAsked = true;
   M.Sensors.prep({ motion: true });
 }
+
+/** Alone, the bots start where the last match of this kind left them (SPEC 6.3.1): the host looks up its own part of it when the match starts. */
+const kept = () => Store.get('form', null);
+function keepForm() { if (M.Host.active) Store.set('form', M.Host.forms); }
 
 async function keepAwake(on) {
   try {
@@ -33,6 +38,7 @@ function endMoment() {
 function onPhase({ from, to }) {
   const inMatch = to === 'countdown' || to === 'play';
   endFrom = to === 'end' && (from === 'countdown' || from === 'play') ? G.now : -1;
+  if (endFrom >= 0) keepForm();
   dom.stage.dataset.phase = to;
   endMoment();
   document.body.classList.toggle('ar', G.world === 'ar' && to !== 'home');
@@ -100,7 +106,7 @@ export const Flow = {
     lastPractice = set;
     await M.Net.solo();
     G.role = 'solo';
-    M.Host.open(set);
+    M.Host.open({ ...set, form: kept() });
     M.Net.send(M.Client.hello());
     M.Net.flush();
     M.Host.start();
@@ -118,7 +124,7 @@ export const Flow = {
     G.role = 'host'; G.net.code = code;
     const world = set.world === 'sim' || set.world === 'ar' ? set.world : this.defaultWorld();
     const round = world === 'ar' ? { lives: 1, mins: 3 } : { lives: 0, mins: 5 };
-    M.Host.open({ mode: 'team', ...round, world, botCount: 0, botLevel: 2, hit: 'both', space: (G.cfg && G.cfg.arSpace) || 'room', ...set });
+    M.Host.open({ mode: 'team', ...round, world, botCount: 0, botLevel: 2, hit: 'both', space: (G.cfg && G.cfg.arSpace) || 'room', ...set, form: kept() });
     M.Net.send(M.Client.hello());
     M.Net.flush();
     return code;

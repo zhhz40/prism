@@ -1,6 +1,8 @@
 // Real cover: from metres to the two small pictures the graphics chip cuts with (src/render/cover.js), made in the worker once per look.
 //   cutLook()    for every point of the last camera picture: 1/metres along the viewing axis from which on a thing of the game is hidden there, 0 = nobody is
 //   cutMemory()  the same by direction for everything the phone remembers, 1/straight metres
+//   cutFloor()   the same as cutLook() for a picture nobody can say the metres of (a wall two steps ahead fills it): what the floor alone still proves
+//   makeNear()   what cutFloor() proved in the last seconds, laid on the next picture without metres: the wall he turns along, or steps close to, stays a wall
 //   hidden(), hideFrom()  the same question asked with numbers on the page, as the chip asks it: a soldier's plate and the rules must not say otherwise than the picture
 // So all the care is in these numbers and the chip only compares. The care: a thing hides what stands clearly behind it, never what stands about where it is
 // (Memory.needs: 5 % where the numbers are good, 35 % far away); the floor hides nobody; the EDGE comes from the last picture, the METRES from the memory,
@@ -22,6 +24,46 @@ export function cutLook(d, w, h, view, reach, mem, out) {
     out[o] = near(mem, k, c, r, inv, reach, eye) * l;
   } }
   return out;
+}
+const SHARE = 0.04, SURELY = 0.5, SPAN = 64, GRID = 40;           // so much of the picture has to say it; and then half of it counts: the ground may lie a step or two lower than the phone thinks, the network may be wrong; steps from the farthest to the nearest answer; points across that are asked
+const CLOSE = 0.9, NIGH = [4.8, 9], LIKE = 0.6;                  // where the floor itself is near, a step lower or a degree of tilt makes little of it: so much of it counts at NIGH[0] metres and nearer, half of it from NIGH[1] on; and so nearly as near as another thing is as good as as near
+const LASTS = 8;                                                  // s that what one look proved this way counts for the next ones (makeNear)
+const count = (q) => (q > 0 ? q * (SURELY + (CLOSE - SURELY) * Math.max(0, Math.min(1, (NIGH[1] - 1 / q) / (NIGH[1] - NIGH[0])))) : 0);
+/** Nothing lies under the floor: so whatever is seen in a direction that goes down is at least as near as the floor would be there. And of two things in one picture the network says which is nearer: all that is
+ *  as near as such a thing, or nearly, has that limit too. By how much something is farther it says as well, only not so surely: all the rest has its share of the limit, and never more than half of that counts.
+ *  No fit, no metres, no memory; it only ever says "nearer than this", so it hides late: before a wall at two metres a phone held level sees no floor, which would begin at 4.8 m, and whoever is behind that wall
+ *  is hidden from 5.4 m on; with the phone eight degrees lower from 3.7 m on. d: the network's answer, larger = nearer. -> out, or null when the picture proves nothing (the sky, a ceiling) */
+export function cutFloor(d, w, h, view, out) {
+  const tx = Math.tan(view.hfov * DEG / 2), ty = tx / view.ratio, cp = Math.cos(view.pitch * DEG), sp = Math.sin(view.pitch * DEG), cr = Math.cos((view.roll || 0) * DEG), sr = Math.sin((view.roll || 0) * DEG), step = Math.max(1, Math.round(w / GRID)), V = [], Q = []; let n = 0, lo = Infinity, hi = -Infinity;
+  for (let j = step >> 1; j < h; j += step) for (let i = step >> 1; i < w; i += step, n++) {
+    const x0 = ((i + 0.5) / w * 2 - 1) * tx, y0 = (1 - (j + 0.5) / h * 2) * ty, q = -((y0 * cr - x0 * sr) * cp + sp) / view.eye, v = d[j * w + i]; if (v < lo) lo = v; if (v > hi) hi = v; if (q > 0.02 && v > 0) { V.push(v); Q.push(q); }      // q: 1/metres of the floor there
+  }
+  const need = Math.max(3, Math.round(SHARE * n)), B = new Float32Array(SPAN), E = new Float32Array(V.length), wide = (hi - lo) / SPAN; if (V.length < need || !(wide > 0)) return null; const most = () => E.sort()[V.length - need];
+  for (let b = 0; b < SPAN; b++) {
+    const t = lo + wide * b; for (let k = 0; k < V.length; k++) E[k] = V[k] <= t ? Q[k] : t > V[k] * LIKE ? Q[k] * t / V[k] : 0; const order = most();
+    for (let k = 0; k < V.length; k++) E[k] = V[k] <= t ? Q[k] : t > 0 ? Q[k] * t / V[k] : 0; B[b] = Math.max(count(order), most() * SURELY);
+  }
+  if (!(B[SPAN - 1] > 0)) return null; for (let k = 0; k < w * h; k++) out[k] = B[Math.max(0, Math.min(SPAN - 1, Math.floor((d[k] - lo) / wide)))]; return out;
+}
+/** What cutFloor() proved about a direction counts on for LASTS seconds: a phone that was tipped a little lower a moment ago saw more of the wall that fills the picture now. Only where the new picture still
+ *  shows something about as near there as the nearest thing in it; whatever is seen farther than that wipes it out. By directions of two degrees, 1/straight metres. */
+export function makeNear() {
+  const W = 180, H = 60, q = new Float32Array(W * H), at = new Float32Array(W * H).fill(-99);
+  return {
+    clear() { at.fill(-99); },
+    /** cut: what cutFloor() has written into out, or null. -> out, or null when still nothing is proved */
+    add(d, w, h, view, now, cut, out) {
+      const tx = Math.tan(view.hfov * DEG / 2), ty = tx / view.ratio, a = view.yaw * DEG, cy = Math.cos(a), sy = Math.sin(a), cp = Math.cos(view.pitch * DEG), sp = Math.sin(view.pitch * DEG), cr = Math.cos((view.roll || 0) * DEG), sr = Math.sin((view.roll || 0) * DEG), step = Math.max(1, Math.round(w / GRID)), V = [];
+      if (!cut) out.fill(0); for (let j = step >> 1; j < h; j += step) for (let i = step >> 1; i < w; i += step) V.push(d[j * w + i]); const like = Float32Array.from(V).sort()[V.length - Math.max(3, Math.round(SHARE * V.length))] * LIKE; let any = false;
+      for (let j = 0; j < h; j += step) for (let i = 0; i < w; i += step) {
+        const u = Math.min(w - 1, i + (step >> 1)), v = Math.min(h - 1, j + (step >> 1)), x0 = ((u + 0.5) / w * 2 - 1) * tx, y0 = (1 - (v + 0.5) / h * 2) * ty, x = x0 * cr + y0 * sr, y = -x0 * sr + y0 * cr, Y = y * cp + sp, z = y * sp - cp, X = x * cy - z * sy, Z = x * sy + z * cy;
+        const r = Math.floor((60 - Math.atan2(Y, Math.sqrt(X * X + Z * Z)) / DEG) / 2); if (r < 0 || r >= H) continue; const k = r * W + Math.floor((Math.atan2(X, -Z) / (2 * Math.PI) + 1) % 1 * W), l = Math.sqrt(x0 * x0 + y0 * y0 + 1), o = v * w + u, s = out[o] / l;
+        if (!(d[o] > like)) { at[k] = -99; continue; } if (!(now - at[k] < LASTS && q[k] > s)) { if (s > 0) { q[k] = s; at[k] = now; } continue; }
+        any = true; for (let n = j; n < Math.min(h, j + step); n++) for (let m = i; m < Math.min(w, i + step); m++) { const e = n * w + m; if (d[e] > like && q[k] * l > out[e]) out[e] = q[k] * l; }
+      }
+      return cut || any ? out : null;
+    },
+  };
 }
 /** On the page, the question the chip asks. look: { cut, w, h, tx, ty, R } (R: rows of the turn from the room to that camera, x right, y up, z back) or null; mem: { cut, W, H, low, high } or null.
  *  (X, Y, Z): the point from the phone, metres, in the room's axes. -> true: something real stands before it */

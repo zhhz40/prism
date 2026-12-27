@@ -1,22 +1,22 @@
 // Real cover: the numbers the graphics chip cuts with (src/room/cut.js). A room of boxes seen by a made-up network, judged by what is really there.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { hidden, hideFrom, cutLook, cutMemory } from '../../src/room/cut.js';
+import { hidden, hideFrom, cutLook, cutFloor, cutMemory } from '../../src/room/cut.js';
 import { makeEyes } from '../../src/room/see.js';
 import { Memory } from '../../src/room/memory.js';
 import { ROOM, SOFA, VIEW, sweep, look, cast, rot, DEG } from './roomscene.mjs';
 
 const HERE = [...ROOM, SOFA], EYE = 1.62, px = (l) => new Uint8Array(l.w * l.h * 4).fill(120), lookAt = (yaw, pitch = -10, o = {}) => look(o.boxes || HERE, { ...VIEW, yaw, pitch, roll: o.roll || 0 }, { w: 160, h: 90, ...o });
-/** A phone that did the floor look and then looked at `views`; what it cuts with after that. */
-function phone(views, boxes = HERE) {
-  const E = makeEyes(); let t = 0; E.floor(true, t); for (const l of sweep(boxes, { w: 160, h: 90 })) E.look(l.d, px(l), l.w, l.h, l.view, t += 0.35, null); const f = E.floor(false, t); assert.ok(f.ok, f.why);
-  let L = null; const see = (yaw, pitch, o) => { const l = lookAt(yaw, pitch, { boxes, ...o }), a = E.look(l.d, px(l), l.w, l.h, l.view, t += 0.35, null); if (a.d) { const M = rot(l.view.yaw, l.view.pitch, l.view.roll), tx = Math.tan(l.view.hfov * DEG / 2); L = { cut: a.cut, w: a.w, h: a.h, tx, ty: tx / l.view.ratio, R: [0, 1, 2].flatMap((c) => [M[0][c], M[1][c], M[2][c]]) }; } return a; };
+/** A phone that did the floor look and then looked at `views`; what it cuts with after that. fresh: it did not, and knows nothing yet. */
+function phone(views, boxes = HERE, fresh = false) {
+  const E = makeEyes(); let t = 0; if (!fresh) { E.floor(true, t); for (const l of sweep(boxes, { w: 160, h: 90 })) E.look(l.d, px(l), l.w, l.h, l.view, t += 0.35, null); const f = E.floor(false, t); assert.ok(f.ok, f.why); }
+  let L = null; const see = (yaw, pitch, o) => { const l = lookAt(yaw, pitch, { boxes, ...o }), a = E.look(l.d, px(l), l.w, l.h, l.view, t += 0.35, null); if (a.cut) { const M = rot(l.view.yaw, l.view.pitch, l.view.roll), tx = Math.tan(l.view.hfov * DEG / 2); L = { cut: a.cut, w: a.w, h: a.h, tx, ty: tx / l.view.ratio, R: [0, 1, 2].flatMap((c) => [M[0][c], M[1][c], M[2][c]]) }; } return a; };
   for (const v of views) see(...v); return { E, see, get L() { return L; }, get M() { return E.memory(null); } };
 }
-/** Points of a man of 1.80 m on the spot (x, z): how many the picture cuts wrongly, by what is really before them. gap: share within which nobody can tell. */
+/** Points of a man of 1.80 m on the spot (x, z): how many the picture cuts wrongly, by what is really before them. gap: share within which nobody can tell. p.eye: how high the phone really is over that ground. */
 function man(p, x, z, how, gap = 0.12) {
   let cut = 0, open = 0, shown = 0, hid = 0; const l = Math.hypot(x, z), sx = -z / l, sz = x / l; for (let y = 0.1; y < 1.8; y += 0.1) for (const s of [-0.18, -0.06, 0.06, 0.18]) {
-    const X = x + sx * s, Z = z + sz * s, Y = y - EYE, D = Math.hypot(X, Y, Z), t = cast(p.boxes || HERE, 0, EYE, 0, X, Y, Z), is = hidden(how === 'memory' ? null : p.L, p.M, X, Y, Z);
+    const X = x + sx * s, Z = z + sz * s, Y = y - EYE, D = Math.hypot(X, Y, Z), t = cast(p.boxes || HERE, 0, p.eye || EYE, 0, X, Y, Z), is = hidden(how === 'memory' ? null : p.L, p.M, X, Y, Z);
     if (t < D * (1 - gap)) { hid++; if (!is) shown++; } else if (t > D * 0.99) { open++; if (is) cut++; }
   } return { cut, open, shown, hid };
 }
@@ -51,8 +51,33 @@ test('nothing known, old, or never backed: nobody is hidden, and the buffers are
 });
 test('how bright the picture is, and a look against everything known, are told', () => {
   const p = phone([[0, -10]]), a = p.see(0, -10); assert.ok(Math.abs(a.light - 120) < 1); assert.equal(a.against, false);
-  const wall = [[-3, 3, 0, 2.6, -1.4, 3]], b = p.see(0, -10, { boxes: wall }); assert.equal(b.against, true); assert.equal(b.cut, null);
+  const wall = [[-3, 3, 0, 2.6, -1.4, 3]], b = p.see(0, -10, { boxes: wall }); assert.equal(b.against, true); assert.equal(b.d, null); assert.equal(b.fit, null);
 });
+const NEARBY = [[-4, 4, 0, 2.6, -1.9, -1.5]];
+test('nothing known and no floor in the picture: a wall close by still hides him who stands far behind it, because nothing lies under the floor', () => {
+  for (const pitch of [-12, -6, 0, 4]) { const p = phone([], NEARBY, true), a = p.see(0, pitch); p.boxes = NEARBY; assert.equal(a.d, null, 'no metres'); assert.equal(a.fit, null); assert.equal(a.floor, true, 'it still needs the floor'); assert.ok(p.L, 'pitch ' + pitch);
+    const far = man(p, 0.3, -13), near = man(p, 0.3, -1.2); assert.ok(far.hid > 60); assert.equal(far.shown, 0, `pitch ${pitch}: shown ${far.shown} of ${far.hid}`); assert.equal(near.cut, 0, 'before the wall'); }
+  const p = phone([[0, -10]]); p.boxes = NEARBY; const a = p.see(0, -4, { boxes: NEARBY }); assert.equal(a.against, true); assert.equal(a.d, null); assert.equal(man(p, 0.3, -13).shown, 0, 'and when it contradicts all that is remembered');
+});
+test('a wall one or two steps before him fills the picture, no metres: who stands five to eight metres off, behind it, is hidden, and who is before the wall is not', () => {
+  for (const [far, pitch, from] of [[1.2, -4, 5.5], [1.9, 0, 5.8], [1.9, -8, 4.2]]) { const WALL = [[-5, 5, 0, 2.7, -far - 0.3, -far]], p = phone([], WALL, true), a = p.see(0, pitch); p.boxes = WALL; assert.equal(a.d, null, 'no metres'); assert.ok(p.L);
+    for (const z of [from, 7, 8]) { const m = man(p, 0.3, -z); assert.ok(m.hid > 60); assert.equal(m.shown, 0, `wall at ${far}, pitch ${pitch}, he at ${z}: shown ${m.shown} of ${m.hid}`); } assert.equal(man(p, 0.2, -far + 0.35).cut, 0, 'before the wall'); }
+});
+test('the phone was tipped a little lower a moment ago and saw more of that wall: that counts on for some seconds, not for ever, and not where one sees farther now', () => {
+  const WALL = [[-5, 5, 0, 2.7, -1.8, -1.5]], p = phone([], WALL, true); p.boxes = WALL; p.see(0, 2); const before = man(p, 0.3, -4.6); assert.ok(before.shown > 20, 'level alone it does not say so much: ' + before.shown);
+  p.see(0, -11); p.see(0, 2); assert.ok(man(p, 0.3, -4.6).shown <= 4, 'just after: all of him but his shoes, which are below the picture'); p.see(0, 2, { boxes: [] }); assert.equal(man({ ...p, L: p.L, M: null, boxes: [] }, 0.3, -4.6).cut, 0, 'the wall is gone from the picture');
+  p.see(0, -11); for (let i = 0; i < 26; i++) p.see(0, 2); assert.ok(man(p, 0.3, -4.6).shown > 20, 'nine seconds later');
+});
+test('what the floor proves never touches who stands in the open, also when the ground lies a metre lower than the phone thinks, before a fence, beside a post, in a room', () => {
+  const FENCE = [[-9, 9, 0, 1.9, -14.3, -14]], POST = [[-1.1, -0.8, 0, 2.4, -1.7, -1.4]], tx = Math.tan(33 * DEG); let some = 0;
+  for (const boxes of [[], FENCE, POST, HERE]) for (const pitch of [-14, -7, 0, 6]) for (const roll of [0, 8]) for (const low of [0, 1]) {
+    const l = lookAt(0, pitch, { boxes, roll, eye: EYE + low, b: boxes === HERE ? 0.06 : 0 }), M = rot(0, pitch, roll), cut = cutFloor(l.d, l.w, l.h, l.view, new Float32Array(l.w * l.h)); if (!cut) continue; some++;
+    const p = { boxes, eye: EYE + low, M: null, L: { cut, w: l.w, h: l.h, tx, ty: tx / l.view.ratio, R: [0, 1, 2].flatMap((c) => [M[0][c], M[1][c], M[2][c]]) } };
+    for (const [x, z] of [[0.4, -2.2], [0.5, -4.5], [0.3, -8], [0.6, -12.5]]) { const m = man(p, x, z); assert.equal(m.cut, 0, `boxes ${boxes.length} pitch ${pitch} low ${low} at ${z}: cut ${m.cut} of ${m.open}`); }
+  }
+  assert.ok(some > 40, 'looks that say anything: ' + some);
+});
+test('a look at the sky or the ceiling has nothing to hold on to: it hides nobody and says so', () => { const p = phone([], HERE, true); assert.equal(p.see(0, 40).cut, null); });
 test('a picture that is nearly too dark: a thing has to stand more clearly before somebody to hide him', () => {
   const far = (light) => { const E = makeEyes(); let a = null; for (let i = 0; i < 4; i++) { const l = lookAt(i * 4, -24), p = new Uint8Array(l.w * l.h * 4).fill(light); a = E.look(l.d, p, l.w, l.h, l.view, 1 + i * 0.4, null); } assert.ok(a.cut); const m = E.memory(null); return 1 / Math.max(hideFrom(null, m, ...dirTo(-0.3, 0.5, -2.7)) ** -1, 1e-6); }, dirTo = (x, y, z) => { const l = Math.hypot(x, y - EYE, z); return [x / l, (y - EYE) / l, z / l]; };
   const bright = far(120), dim = far(38), same = far(60); assert.ok(Math.abs(same / bright - 1) < 0.01); assert.ok(dim > bright * 1.03 && dim < bright * 1.12, `${dim} for ${bright}`);

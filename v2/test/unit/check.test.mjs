@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { whatPhone, chipName, checkCode, checkFrom, rowsOf, runCheck, EMPTY } from '../../src/client/check.js';
+import { whatPhone, chipName, checkCode, checkFrom, rowsOf, heldLine, runCheck, EMPTY } from '../../src/client/check.js';
 
 const IOS26 = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Mobile/15E148 Safari/604.1';
 const PIXEL = 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Mobile Safari/537.36';
@@ -66,7 +66,7 @@ function world(o = {}) {
     Depth: { state: 'absent', why: '', ms: 0, async can() { return o.old ? { route: '', why: 'old' } : { route: 'gpu', why: '' }; }, async has() { return !!o.files; }, size: () => ({ wire: 22e6 }), async start() { W.log.push('look'); this.state = 'on'; return true; }, update() { this.ms = 130; }, stop() { if (this.state === 'on') W.log.push('unlook'); this.state = 'rest'; }, step: 0 } };
   W.rtc = o.nortc ? undefined : class { constructor(c) { W.log.push('rtc ' + (c && c.iceServers ? c.iceServers.length : 0)); this.iceGatheringState = 'complete'; } createDataChannel(n, x) { const ch = { readyState: 'connecting', x }; setTimeout(() => { ch.readyState = 'open'; if (ch.onopen) ch.onopen(); }, 5); return ch; } async createOffer() { return {}; } async createAnswer() { return {}; } async setLocalDescription() {} async setRemoteDescription() {} async addIceCandidate() {} close() { W.log.push('hung up'); } };
   W.env = { mods: W.mods, video: W.video, win: W.win, nav: W.nav, now: () => W.t / 1000, RTC: W.rtc, secs: 20, on: !!o.on, frames: null };
-  W.play = async (p) => { let out = null, bad = null; p.then((r) => { out = r; }, (e) => { bad = e; }); for (let i = 0; i < 6000 && !out; i++) { W.t += 1000 / 60; if (W.jump && i === W.jump.at) W.t += W.jump.ms; if (!W.quiet) for (const f of L.deviceorientation || []) f({ alpha: 1, beta: 2, gamma: 3, ...W.heading }); if (!W.quiet) for (const f of L.devicemotion || []) f({ acceleration: { x: 0, y: 0, z: 0 } }); if (i % 60 === 0 && !W.quiet && !W.heading) for (const f of L.deviceorientationabsolute || []) f({ alpha: 1, beta: 2, gamma: 3, absolute: true }); if (i % 2) for (const f of vf.splice(0)) f(W.t, { captureTime: W.t - 60 }); const n = next; next = []; for (const f of n) f(W.t); if (i % 8 === 0) await new Promise((r) => setTimeout(r, 1)); else await null; if (bad) throw bad; } return out; };
+  W.play = async (p) => { let out = null, bad = null; p.then((r) => { out = r; }, (e) => { bad = e; }); for (let i = 0; i < 6000 && !out; i++) { W.t += W.beat ? W.beat(i) : 1000 / 60; if (W.jump && i === W.jump.at) W.t += W.jump.ms; if (!W.quiet) for (const f of L.deviceorientation || []) f({ alpha: 1, beta: 2, gamma: 3, ...W.heading }); if (!W.quiet) for (const f of L.devicemotion || []) f({ acceleration: { x: 0, y: 0, z: 0 } }); if (i % 60 === 0 && !W.quiet && !W.heading) for (const f of L.deviceorientationabsolute || []) f({ alpha: 1, beta: 2, gamma: 3, absolute: true }); if (i % 2) for (const f of vf.splice(0)) f(W.t, { captureTime: W.t - 60 }); const n = next; next = []; for (const f of n) f(W.t); if (i % 8 === 0) await new Promise((r) => setTimeout(r, 1)); else await null; if (bad) throw bad; } return out; };
   return W;
 }
 test('a run: about 20 seconds, everything measured, then all of it is put away', async () => {
@@ -103,6 +103,13 @@ test('an iPhone without a heading has no compass, as in the game', async () => {
 test('put away in the middle and taken up again: the time away is not counted, so the numbers stay right', async () => {
   const w = world(); w.jump = { at: 400, ms: 60000 }; const t0 = w.t, r = await w.play(runCheck(w.env, () => {})); assert.ok(w.t - t0 > 78000 && w.t - t0 < 84000, 'it goes on to its 20 seconds: ' + (w.t - t0));
   for (const [k, a, b] of [['screen', r.fps, 60], ['camera', r.cam.fps, 30], ['turn', r.turn, 60], ['step', r.step, 60]]) assert.ok(Math.abs(a - b) <= 3, k + ' ' + a);
+});
+test('an even 30 on the home screen is the browser\'s doing and is said; a phone that is only slow is not told so; the last match comes out of the profile', async () => {
+  const go = async (beat, last) => { const w = world(); w.beat = beat; w.env.last = last; return w.play(runCheck(w.env, () => {})); };
+  const even = await go((i) => 33.3 + (i % 3) * 0.4); assert.equal(even.held, true); assert.equal(even.last, null); assert.match(heldLine(even), /battery saving off/);
+  assert.equal((await go(() => 1000 / 60)).held, false); assert.equal((await go((i) => [16.7, 50, 33.3, 33.4, 16.7, 50][i % 6])).held, false); assert.equal((await go(() => 40)).held, false);
+  const r = await go(null, { secs: 90, first: 60, end: 30, held: 2, tier: 0, heat: 0, w: 1920, h: 1080, cam: 30, cover: 0, find: 0 }); assert.equal(r.last.end, 30); assert.equal(rowsOf(r, true).length, 13); assert.match(heldLine(r), /held the game at 30/);
+  assert.equal((await go(null, 'rubbish')).last, null);
 });
 test('the code of a phone held upright keeps the size of its camera, and why the finder of people failed', () => {
   const back = (o) => checkFrom(checkCode({ ...FULL, ...o })), up = back({ cam: { w: 1080, h: 1920, fps: 30, delay: 96 } }); assert.deepEqual([up.cam.w, up.cam.h], [1080, 1920]); const wide = back({}); assert.deepEqual([wide.cam.w, wide.cam.h], [1280, 720]);

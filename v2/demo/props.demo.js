@@ -209,9 +209,9 @@ const STEPS = {
     eye(-10, 1.62, 26, 0, 6, 0); bus.emit('gadget', { by: 'b1', g: 'strike', to: [0, 0, 0], dur: 3 }); ff(3);
     bus.emit('boom', { kind: 'strike', p: [2.5, 0, -1.5], r: 9 }); ff(0.4); bus.emit('boom', { kind: 'strike', p: [-3, 0, 2], r: 9 }); ff(0.06);
   },
-  // my aim marker
-  'aim'() { eye(0, 1.62, 9, 0.6, 0.2, 0); G.self.aim = { ok: true, x: 0.6, z: 0.5, dist: 8.6 }; G.self.energy = 5; ff(1); },
-  'aim-far'() { eye(0, 1.62, 26, 0.6, 1.2, 0); G.self.aim = { ok: true, x: 0.6, z: 0.5, dist: 25.5 }; G.self.energy = 5; ff(1); },
+  // my aim marker (only the pro layout on the range has one)
+  'aim'() { G.cfg.controls = 'pro'; eye(0, 1.62, 9, 0.6, 0.2, 0); G.self.aim = { ok: true, x: 0.6, z: 0.5, dist: 8.6 }; G.self.energy = 5; ff(1); },
+  'aim-far'() { G.cfg.controls = 'pro'; eye(0, 1.62, 26, 0.6, 1.2, 0); G.self.aim = { ok: true, x: 0.6, z: 0.5, dist: 25.5 }; G.self.energy = 5; ff(1); },
   // everything
   'far30'() {                                            // what can I read from 30 m?
     eye(0, 1.62, 30, 0, 1.5, 0);

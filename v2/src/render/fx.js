@@ -6,7 +6,7 @@
 // on nothing ends in a puff, a rig going down throws debris and smoke; smoke, dust and debris take the room's light
 // (R.camLight). On a real person in the real world nothing is drawn where the shot lands.
 import { WEAPONS, TEAM, HOSTILE, FRIENDLY, EYE, BEAMS, BOSSES, PERKS } from '../core/const.js';
-import { clamp, DEG, makeRng, located } from '../core/util.js';
+import { clamp, DEG, makeRng, located, LONGEST } from '../core/util.js';
 import { CALM, calmer } from '../core/calm.js';
 import { Lock, markScale } from './lock.js';
 import { makePhysics } from './physics.js';
@@ -194,7 +194,7 @@ function drawGlyphs(canvas) {
     g.shadowColor = '#00f'; g.shadowBlur = 6; g.shadowOffsetX = 600; g.shadowOffsetY = 3; g.fillStyle = '#00f';
     g.fillText(ch, x - 600, y);
     g.shadowColor = 'transparent'; g.shadowBlur = 0; g.shadowOffsetX = 0; g.shadowOffsetY = 0;
-    g.strokeStyle = '#0f0'; g.lineWidth = 6; g.strokeText(ch, x, y);
+    g.strokeStyle = '#0f0'; g.lineWidth = 10.5; g.strokeText(ch, x, y);        // 1.2 px and more on the stage: white numbers over a white wall (test/e2e/sun.cjs)
     g.fillStyle = '#0f0'; g.fillText(ch, x, y);
     g.fillStyle = '#f00'; g.fillText(ch, x, y);
     g.restore();
@@ -1114,7 +1114,7 @@ const PLATE_Y = 2.0, MARK_Y = 2.15, PL = new Float32Array(2), NK = new Float64Ar
 /** Nameplate of a target `dist` metres away -> PL = [half width, height of its centre line], px from the anchor. */
 function plateBox(kind, dist) {
   let sc;
-  if (kind === N_PLATE) { sc = clamp(1.12 - dist / 70, 0.66, 1.12) * (dist < 4 ? Math.min(1.3, 4 / Math.max(2, dist)) : 1); PL[1] = 18.4 * sc + 2; }
+  if (kind === N_PLATE) { sc = clamp(1.12 - dist / 70, 0.78, 1.12) * (dist < 4 ? Math.min(1.3, 4 / Math.max(2, dist)) : 1); PL[1] = 18.4 * sc + 2; }
   else { sc = markScale(dist); PL[1] = 24.4 * sc + 2; }
   PL[0] = 69 * sc;
 }
@@ -1205,7 +1205,7 @@ function writeNumbers() {
     let top = m.top;                                        // top of this target's whole stack
     for (let k = 0; k < NUM_MAX; k++) { const q = NUMS[k]; if (q.on && q.id === m.id && q.top > top) top = q.top; }
     if (m.hid) continue;
-    const h = m.h, adv = h * 0.6, c = m.kill ? NUM_KILL : m.head ? NUM_HEAD : NUM_BODY, alpha = sat((m.life - m.age) / 0.28);
+    const h = m.h, adv = h * 0.77, c = m.kill ? NUM_KILL : m.head ? NUM_HEAD : NUM_BODY, alpha = sat((m.life - m.age) / 0.28);
     let v = m.val, nd = 0;
     do { DIG[nd++] = v % 10; v = (v / 10) | 0; } while (v > 0 && nd < 4);
     const x0 = m.side >= 0 ? m.side + adv * 0.5 : m.jx * m.h0 - (nd - 1) * adv * 0.5;
@@ -1576,7 +1576,7 @@ export const Fx = {
 
   update(dt, now) {
     if (!S.ready) return;
-    const G = S.G, frozen = stopped(), sdt = frozen ? 0 : Math.min(dt, 0.1);
+    const G = S.G, frozen = stopped(), sdt = frozen ? 0 : Math.min(dt, LONGEST);
     syncEnv();
     if (seenH.size) seenH.clear();                            // Map.clear() allocates a fresh table even when empty
     if (seenD.size) seenD.clear();

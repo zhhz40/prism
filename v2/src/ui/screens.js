@@ -3,17 +3,20 @@
 // DOM lives in #screens (+ #toasts). Contract: SPEC.md 6.13 and 12.5.
 // Only the screen that is showing is attached, so #btnLeave always means "the leave button you can see".
 import qrcode from 'qrcode-generator';
-import { DEFAULT_CFG, setCfg, saveProfile, commit } from '../core/store.js';
+import { DEFAULT_CFG, NAME_MAX, cleanName, setCfg, saveProfile, commit } from '../core/store.js';
 import {
   VERSION, RULES, WEAPONS, GADGETS, GADGET_IDS, MODES, MODE_IDS, MINUTES, BOT_LEVELS, SPACES, SPACE_IDS,
   TEAM, XP, BOSS_EVERY, PERKS, PERK_IDS, oneLife, xpForLevel, levelForXp, rankForLevel,
 } from '../core/const.js';
-import { ITEMS, bandOf, CHANCE_COST, grant, lengthMul, tally } from '../core/economy.js';
+import { ITEMS, bandOf, CHANCE_COST, grant, lengthMul, tally, worthOf } from '../core/economy.js';
 import { Shop, cashAmount, counter, dailyInfo, claimDailyNow, gunArt } from './shop.js';
 import { openCross, putCross } from './cross.js';
 import { openCheck } from './check.js';
 import { coverFirst, makeCoverRow, makeFloorAsk, makeLoadLine } from './realcover.js';
 import { runCheck } from '../client/check.js';
+import { openMove } from './move.js';
+import { installed, again } from '../client/app.js';
+import { Move, blank } from '../client/move.js';
 import { makeStage, askStill } from './stage.js';
 
 let ctx = null, G = null, bus = null, View = null, Store = null, Flow = null;
@@ -27,8 +30,6 @@ const S = {
   matchAt: 0, tried: '', aimAsk: null, aimBusy: false, aimOff: false, aimHold: 0, endHold: false,
 };
 const adPaid = new WeakSet();          // results whose "double the match cash" was already granted
-
-const NAME_MAX = 14;
 
 // ---------------------------------------------------------------- DOM kit
 const NS = 'http://www.w3.org/2000/svg';
@@ -90,7 +91,6 @@ const num = (n) => Math.round(n || 0).toLocaleString('en-US');
 const plural = (n, one, many) => n + ' ' + (n === 1 ? one : (many || one + 's'));
 const errText = (e, fallback) => (e && typeof e.message === 'string' && e.message ? e.message : fallback);
 const cleanCode = (v) => String(v || '').toUpperCase().replace(/[^A-Z]/g, '').slice(0, 4);
-const cleanName = (v) => String(v || '').replace(/[\u0000-\u001f\u007f]/g, '').replace(/\s+/g, ' ').trim().slice(0, NAME_MAX).trim();
 const inMatch = (ph) => ph === 'countdown' || ph === 'play';
 const hasTeams = (mode) => !!(MODES[mode] && MODES[mode].teams);
 // Lives (SPEC 13.2): a choice in Free For All and Team Battle only. const.js decides what a set means (oneLife).
@@ -271,11 +271,14 @@ function readyFirst(then, opener) { safetyFirst(() => coverFirst({ h, button, op
 function syncRoom(now) {
   const R = room(); if (!R) return; const fight = G.phase === 'countdown' || G.phase === 'play', ask = R.ask;
   if (!S.rcAsk && (ask || R.load)) { S.rcAsk = makeFloorAsk(h); S.rcLoad = makeLoadLine(h); ctx.dom.toasts.append(S.rcAsk.el, S.rcLoad.el); }
-  if (S.rcAsk) { const on = !!ask && G.phase === 'countdown' && !G.paused;      /* in the match it is one of the HUD's lines, the last of them */ S.rcAsk.set(on ? ask.part : null); if (on !== S.rcOn) { S.rcOn = on; ctx.dom.stage.classList.toggle('asking', on); } S.rcLoad.set(R.load && !S.modal ? R.load : null); }
-  if (S.screen === 'lobby' && S.parts && S.parts.floor) S.parts.floor.set(ask ? ask.part : null);
+  if (S.rcAsk) { const on = !!ask && G.phase === 'countdown' && !G.paused;      /* in the match it is one of the HUD's lines, the last of them */ S.rcAsk.set(on ? ask.part : null); if (on !== S.rcOn) { S.rcOn = on; ctx.dom.stage.classList.toggle('asking', on); } S.rcLoad.set(R.load && !S.modal && S.screen !== 'lobby' ? R.load : null); }
+  if (S.screen === 'lobby' && S.parts && S.parts.floor) { S.parts.floor.set(ask ? ask.part : null); S.parts.load.set(R.load || null); }
   if (now - (S.rcAt || 0) < 0.5 && now >= (S.rcAt || 0)) return; S.rcAt = now;
   if (S.modal && S.modal.cover) S.modal.cover.set();
-  if (S.screen === 'lobby' && G.set.world === 'ar') { R.learn(true); if (G.pose && G.pose.camera) R.warm(); }
+  if (S.screen === 'lobby' && G.set.world === 'ar') {
+    R.learn(true); if (G.pose && G.pose.camera) R.warm();
+    if (!isHost() && !S.modal && R.offer() && arChecks().ready) readyFirst(() => {});      // a guest whose camera is on already has nothing left to tap: he is asked here (a host on Start)
+  }
   if (fight && G.world === 'ar') { const t = R.cannot(); if (t) toast(t, 'info'); }
 }
 /** A cover over the menu while a match that was just asked for is starting. Returns the function that takes it away. */
@@ -293,7 +296,7 @@ const PRIVACY = 'Your camera picture stays on this phone. It shows the game over
   + 'With friends, your position and which bots you can see go only to the phones in your match, while it runs.';
 /** The stage says when a sheet is open (class "sheet"): a sheet can open over a running match (the note before the
  *  camera is first asked for), and the HUD's buttons must not lie on top of it then (hud.css). */
-const markSheet = () => { const st = ctx && ctx.dom && ctx.dom.stage; if (st) st.classList.toggle('sheet', !!S.modal); };
+const markSheet = () => { const st = ctx && ctx.dom && ctx.dom.stage; if (st) st.classList.toggle('sheet', !!S.modal); if (bus) bus.emit('sheet', !!S.modal); };
 function openModal(name, title, build, opener) {
   closeModal();
   const body = h('div', { class: 'sc-modal-body' }), foot = h('div', { class: 'sc-modal-foot' });
@@ -489,7 +492,7 @@ function openPractice(opener) {
       options: SPACE_IDS.map((id) => ({ v: id, label: SPACES[id].name })).concat([{ v: 'sim', label: 'Range' }]) }) : null;
     const lives = seg({ label: 'Lives', k: 'lives', id: 'scLives', value: st.lives, onpick: (v) => { st.lives = v; sync(); }, options: LIVES });
     const livesHint = hintEl(''), livesF = field('Lives', lives.el, livesHint);
-    const dronesF = field('Bots', drones.el, dronesHint), skillF = field('Bot skill', skill.el);
+    const dronesF = field('Bots', drones.el, dronesHint), skillF = field('Bot skill', skill.el, hintEl('Where they start. Alone, they get harder or easier as you play.'));
     const start = button('Start practice', { id: 'btnPracticeStart', cls: 'sc-primary', tail: 'arrow', on: go });
     start.setAttribute('data-autofocus', '');
 
@@ -607,12 +610,21 @@ function crossPage(fromSettings) {
 /** The phone check (check.js), in place of Settings like the crosshair page; only from the home screen, where nothing else uses the camera. */
 function checkPage(opener) {
   const mods = ctx.mods || {};
-  const run = (say, stop) => (mods.Check || runCheck)({ mods, video: ctx.dom && ctx.dom.cam, win: window, nav: navigator, now: () => performance.now() / 1000, RTC: window.RTCPeerConnection, on: !!(G.pose && G.pose.camera), show: (on) => document.body.classList.toggle('ck-on', on), stop }, say);
+  const run = (say, stop) => (mods.Check || runCheck)({ mods, video: ctx.dom && ctx.dom.cam, win: window, nav: navigator, now: () => performance.now() / 1000, last: G.profile.last, RTC: window.RTCPeerConnection, on: !!(G.pose && G.pose.camera), show: (on) => document.body.classList.toggle('ck-on', on), stop }, say);
   openCheck({ h, button, openModal }, { run, opener, back: () => { openSettings(opener); const b = document.getElementById('btnCheck'); if (b) b.focus({ preventScroll: true }); } });
 }
 function checkRow() {
   const el = h('button', { type: 'button', class: 'sc-toggle cr-open', id: 'btnCheck' }, h('span', { class: 'sc-toggle-t' }, h('b', { text: 'Phone check' }), h('small', { text: 'Uses the camera for 20 seconds. Loads about 9 MB the first time. Nothing is sent.' })), icon('arrow'));
   el.addEventListener('click', () => { sfx('ui_tap'); const opener = S.modal && S.modal.opener; safetyFirst(() => checkPage(opener), opener); }); return el;
+}
+/** "Move my progress" (move.js), in place of Settings, on an iPhone or iPad: only there the Home Screen starts from nothing. */
+function movePage(opener, fromSettings) {
+  openMove({ h, button, openModal }, { installed: installed(), blank: blank(G.profile), stale: Move.stale(), again, opener, back: fromSettings ? () => { openSettings(opener); const b = document.getElementById('btnMove'); if (b) b.focus({ preventScroll: true }); } : null,
+    done: () => window.location.reload() });          // everything holds on to the old settings
+}
+function moveRow() {
+  const el = h('button', { type: 'button', class: 'sc-toggle cr-open', id: 'btnMove' }, h('span', { class: 'sc-toggle-t' }, h('b', { text: 'Move my progress' }), h('small', { text: 'To the Home Screen, for full screen, or to a new phone.' })), icon('arrow'));
+  el.addEventListener('click', () => { sfx('ui_tap'); movePage(S.modal && S.modal.opener, true); }); return el;
 }
 function openSettings(opener) {
   openModal('settings', 'Settings', (body, foot, m) => {
@@ -623,6 +635,7 @@ function openSettings(opener) {
       if (g.title === 'Real world' && G.phase === 'home') box.append(checkRow());
       body.append(box);
     }
+    if (G.phase === 'home' && Move.apple()) body.append(h('section', { class: 'sc-group' }, h('h3', { class: 'sc-h', text: 'Your progress' }), moveRow()));
     m.sync = () => { for (const c of controls) c.set(G.cfg[c.k]); };
     add(foot, [
       h('p', { class: 'sc-foot-text sc-hint', text: 'Changes apply straight away and are saved on this device.' }),
@@ -774,10 +787,10 @@ function buildLobby() {
 
   P.leave = button('Leave', { id: 'btnLeave', cls: 'sc-danger', k: 'leave', snd: 'ui_back' });
   twoTap(P.leave, { idle: () => 'Leave', armed: () => (isHost() ? 'Tap again to close the lobby' : 'Tap again to leave'), go: () => Flow.leave() });
-  P.why = h('p', { class: 'sc-why', id: 'startWhy', role: 'status' });
-  P.start = host ? button('Start match', { id: 'btnStart', cls: 'sc-primary', k: 'start', tail: 'arrow', on: () => { goFull(); Flow.start(); } }) : null;
+  P.why = h('p', { class: 'sc-why', id: 'startWhy', role: 'status' }); P.load = makeLoadLine(h);
+  P.start = host ? button('Start match', { id: 'btnStart', cls: 'sc-primary', k: 'start', tail: 'arrow', on: () => { const go = () => { goFull(); Flow.start(); }; if (G.set.world === 'ar') readyFirst(go, P.start); else go(); } }) : null;
   P.full = !host && fullscreenCan() ? button('Full screen', { id: 'btnFull', k: 'full', icon: 'expand', on: goFull }) : null;
-  const foot = h('footer', { class: 'sc-lb-foot' }, P.leave, P.why, P.full, P.start);
+  const foot = h('footer', { class: 'sc-lb-foot' }, P.leave, P.load.el, P.why, P.full, P.start);
 
   S.parts = P; S.sig = {}; S.arErrors = []; S.arAsked = false; S.arBusy = false;
   return h('section', { class: 'sc-screen sc-lobby' + (host ? ' sc-as-host' : ' sc-as-guest'), 'aria-label': 'Lobby' },
@@ -890,7 +903,8 @@ function paintSetup() {
   P.space.set(sp.id); P.spaceF.hidden = !spaceMatters(); P.spaceHint.textContent = sp.hint + '. Bots come as close as ' + sp.near + ' m.';
   const horde = set.mode === 'horde', full = n >= RULES.maxPlayers;
   P.skill.el.hidden = horde; P.addBot.hidden = horde; P.addBot.disabled = full;
-  P.botHint.textContent = horde ? 'Bots come in waves in this mode.' : full ? 'The lobby is full.' : m.teams ? 'A new bot joins the smaller team.' : 'Bots fill empty places. They play against everyone.';
+  const skill = ((G.lobby && G.lobby.players) || []).filter((p) => !p.bot).length < 2 ? ' Alone, they get harder or easier as you play.' : ' With friends, they keep the skill you pick.';
+  P.botHint.textContent = horde ? 'Bots come in waves in this mode.' : (full ? 'The lobby is full.' : m.teams ? 'A new bot joins the smaller team.' : 'Bots play against everyone.') + skill;
 }
 function arChecks() {
   const p = G.pose || {}, sup = support();
@@ -1119,7 +1133,7 @@ function xpParts(r, mine, out) {
   const short = lengthMul(r, mine), played = Math.round(XP.played * short), did = tally(r, mine);   // did: this row's own waves and bosses (a late joiner)
   const parts = [{ label: 'Match played', xp: played }];
   if (out.kind === 'win' || (out.kind === 'horde' && r.reason === 'time' && r.waves >= 1)) parts.push({ label: out.kind === 'win' ? 'Win' : 'Held to the end', xp: Math.round((XP.played + XP.win) * short) - played });
-  if (mine.k) parts.push({ label: plural(mine.k, 'tag'), xp: mine.k * XP.tag });
+  if (mine.k) parts.push({ label: plural(mine.k, 'tag'), xp: Math.round(mine.k * XP.tag * worthOf(r)) });
   if (mine.a) parts.push({ label: plural(mine.a, 'assist'), xp: mine.a * XP.assist });
   if (mine.heads) parts.push({ label: plural(mine.heads, 'headshot'), xp: mine.heads * XP.head });
   if (did.waves) parts.push({ label: plural(did.waves, 'wave'), xp: did.waves * XP.wave });
@@ -1474,7 +1488,7 @@ function onChance(e) {
 const BUILD = { home: buildHome, lobby: buildLobby, end: buildEnd };
 function showScreen(name, force) {
   if (name === S.screen && !force) return;
-  if (S.modal) closeModal();
+  if (S.modal) { if (S.modal.name === 'cover') S.modal.onclose = null; closeModal(); }          // the match starts over the open question: that is no answer
   if (S.screen === 'home' && S.parts && S.parts.stage) S.parts.stage.drop();
   if (S.el) S.el.remove();
   S.screen = name; S.el = null; S.parts = null; S.end = null; S.sig = {};
@@ -1622,6 +1636,7 @@ export const Screens = {
     bus.on('phase', onPhase);
     bus.on('pause', syncPause);
     bus.on('chance', onChance);
+    bus.on('move', () => { if (G.phase === 'home') movePage(null, false); });
     bus.on('toast', (e) => { if (e) toast(e.text, e.kind); });
     bus.on('net', onNet);
     const lefty = () => toastBox.classList.toggle('sc-lefty', !!G.cfg.lefty);

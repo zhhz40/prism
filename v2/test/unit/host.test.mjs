@@ -1849,7 +1849,7 @@ wallTest('drone API: api.H is the live host state; foes and canSee answer for re
   const T = droneDuel();
   const api = T.api, bot = T.p('b1'), me = T.p('host');
   assert.equal(api.H, Host.H);
-  assert.deepEqual(Object.keys(api).sort(), ['H', 'canSee', 'fire', 'foes', 'reload', 'room', 'set', 'swap', 'use']);
+  assert.deepEqual(Object.keys(api).sort(), ['H', 'alone', 'canSee', 'eyes', 'fire', 'foes', 'reload', 'room', 'set', 'swap', 'use']);
   for (const k of ['players', 'set', 'world', 'phase', 'now', 'centre', 'ents', 'rng']) assert.ok(k in api.H, 'api.H.' + k);
   assert.ok(api.H.players instanceof Map && api.H.players.get('b1') === bot);
   assert.deepEqual([api.H.phase, api.H.world, api.H.set.mode, api.H.centre], ['play', 'sim', 'team', { x: 0, z: 0 }]);
@@ -2505,7 +2505,7 @@ test('real cover, alone: bots, upgrades and drops are set down where the room ha
   const T = boot({ role: 'solo', set: { mode: 'ffa', world: 'ar', botCount: 3, botLevel: 1, mins: 5, space: 'room' } }); T.ctx.mods.Room = wall(3.4); T.clear(); T.begin();
   for (const b of H.players.values()) if (b.bot) assert.ok(Math.hypot(b.x, b.z) < 3.41, 'before the wall: ' + Math.hypot(b.x, b.z)); assert.equal(T.api.room(), T.ctx.mods.Room);
   T.ctx.mods.Room.ready = false; assert.equal(T.api.room(), null, 'nothing known: as it was');
-  const F = boot({ set: { mode: 'ffa', world: 'ar', hit: 'both', mins: 5 } }); F.ctx.mods.Room = wall(3.4); asked.length = 0; assert.equal(F.api.room(), null, 'the host\'s sofa is no friend\'s sofa'); assert.equal(asked.length, 0);
+  const F = boot({ set: { mode: 'ffa', world: 'ar', hit: 'both', mins: 5 } }); F.ctx.mods.Room = wall(3.4); assert.equal(F.api.room(), F.ctx.mods.Room, 'a match of his own nobody else is in yet'); F.join('g1', 'Bo'); asked.length = 0; assert.equal(F.api.room(), null, 'the host\'s sofa is no friend\'s sofa'); assert.equal(asked.length, 0);
   const S = boot({ role: 'solo', set: { mode: 'ffa', world: 'sim', botCount: 1, botLevel: 1, mins: 5 } }); S.ctx.mods.Room = wall(3.4); assert.equal(S.api.room(), null, 'the training yard');
 });
 test('real cover, alone: the 3-2-1 waits while the player shows the phone his floor, and with friends it does not', () => {
@@ -4283,14 +4283,14 @@ test('upgrade targets are immune to everything but a human shot: turrets, grenad
 test('host.js is pure logic: it imports core only and touches no DOM, network, timers or console', () => {
   const src = readFileSync(new URL('../../src/host/host.js', import.meta.url), 'utf8');
   const imports = [...src.matchAll(/^import [^;]* from '([^']+)';$/gm)].map((m) => m[1]);
-  assert.deepEqual(imports, ['../core/const.js', '../core/economy.js', '../core/arena.js', '../core/util.js'], 'rules tables, the economy tables, geometry and helpers');
+  assert.deepEqual(imports, ['../core/const.js', '../core/economy.js', '../core/arena.js', '../core/util.js', '../core/form.js'], 'rules tables, the economy tables, geometry, helpers and how good the bots of a match alone are');
   assert.equal(src.split(/^import /m).length - 1, imports.length, 'no other import');
   for (const word of ['window', 'document', 'navigator', 'localStorage', 'setTimeout', 'setInterval', 'requestAnimationFrame', 'fetch(', 'XMLHttpRequest',
     'WebSocket', 'performance', 'THREE', 'console.', 'alert(', 'TODO', 'FIXME', 'import(']) assert.equal(src.includes(word), false, 'no ' + word);
   assert.equal(src.split('Math.random').length - 1, 1, 'Math.random only seeds an unseeded session');
   assert.equal(src.split('Date.now').length - 1, 1);
-  assert.deepEqual(Object.keys(Host).sort(), ['H', '_place', 'active', 'addBot', 'close', 'endNow', 'init', 'onMessage', 'onPeer', 'open', 'rematch', 'removeBot', 'setOption', 'skipToWave', 'start', 'update'],
-    'the SPEC 6.2 interface, plus two hooks for the browser playtest: _place stands players where a scene needs them, skipToWave (SPEC 13.3) reaches a boss wave at once');
+  assert.deepEqual(Object.keys(Host).sort(), ['H', '_place', 'active', 'addBot', 'alone', 'close', 'endNow', 'forms', 'init', 'onMessage', 'onPeer', 'open', 'rematch', 'removeBot', 'setOption', 'skipToWave', 'start', 'update'],
+    'the SPEC 6.2 interface (alone, forms: 6.3.1), plus two hooks for the browser playtest: _place stands players where a scene needs them, skipToWave (SPEC 13.3) reaches a boss wave at once');
   for (const id of [...src.matchAll(/say\('([a-z_]+)'/g)].map((m) => m[1])) assert.ok(typeof LINES[id] === 'string', 'announcer line ' + id + ' exists in LINES');
 });
 

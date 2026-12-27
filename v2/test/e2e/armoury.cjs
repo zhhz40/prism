@@ -43,7 +43,7 @@ const play = async (g, set) => {
   await g.page.touchscreen.tap(W / 2, 6);                          // a player has touched the menu: from then on the recordings load
   await g.ev((set) => window.__pt.mods.Flow.practice(set), { mode: 'ffa', world: 'ar', botCount: 1, botLevel: 1, mins: 5, space: 'room', ...set });
   await g.until(() => window.__pt.G.phase === 'play', null, 40000); await sleep(1500);
-  await g.ev(() => { setInterval(() => { const pt = window.__pt, h = pt.mods.Host && pt.mods.Host.H, me = h && h.players && h.players.get(pt.G.self.id); if (me) me.hp = 100; }, 100); });   // nothing here is about being tagged
+  await g.ev(() => { const pt = window.__pt, h = pt.mods.Host.H, me = h.players.get(pt.G.meId); Object.defineProperty(me, 'hp', { get: () => 100, set() {}, configurable: true }); });   // nothing here is about being tagged, and a page that stands still for a second must not let a bot win
 };
 
 const parts = {

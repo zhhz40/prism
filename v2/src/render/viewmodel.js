@@ -3,7 +3,7 @@
 // gunmotion.js; this file holds the blaster in front of the eye: staging, recoil, reloads, switches, sights and light.
 // Gun space: metres, +x right, +y up, -z forward (muzzle), origin on the bore axis above the trigger.
 import { WEAPONS, WEAPON_IDS, SKINS, BEAMS, RULES, END_MOMENT, BLADE, gunAt } from '../core/const.js';
-import { clamp, lerp, damp, DEG, angDiff, makeRng } from '../core/util.js';
+import { clamp, lerp, damp, DEG, angDiff, makeRng, LONGEST } from '../core/util.js';
 import { Calm, calmer } from '../core/calm.js';
 import { newFlash, flashNow, setGas, fitGas, CALM, gapOf, GLARE_T, threadOf } from './muzzle.js';
 import { Kit, KIT_DBG, buildMarks, flashCards, handQuat, PALM, FX_CELLS, MAX_PARTS, sat, smooth, seg, easeOut, easeIn, pulse01 } from './gunkit.js';
@@ -1086,7 +1086,7 @@ export const Viewmodel = {
 
   update(dt, now) {
     if (!S.ok) return;
-    dt = clamp(dt || 0.016, 0.001, 0.05);
+    dt = clamp(dt || 0.016, 0.001, LONGEST);
     VM_TIME.value = (now || 0) % 3600;
     if (S.lineup && !this._dbg.pose) { S.root.remove(S.lineup); S.lineup = null; }
     if (!S.lit) ensureLights();
