@@ -18,10 +18,11 @@ const EASE = 0.75;                    // seconds
 const ON = 0.12, OFF = 0.04, STAY = 10;      // lift from which the canvas is there; under OFF for STAY seconds it goes: at dusk it must not be made anew at every turn
 const TOE = 0.011;                    // about 3 of 255: a camera's black in the dark is noise
 export const LIFT_MAX = 3.4;
-/** The mean brightness of the picture (0..255) -> how strongly to lift it, 0 = not at all. */
-export function liftFor(luma) {
-  if (!(luma > 0) || luma >= DAY) return 0;
-  const x = luma / 255, y = DAY / 255 * (1 - Math.exp(-GOAL * luma / DAY)) / (1 - Math.exp(-GOAL));
+/** The mean brightness of the picture (0..255) -> how strongly to lift it, 0 = not at all. thin: what each picture has of the light a longer one would have had (sensors.js), so that it is shown as bright as that one. */
+export function liftFor(luma, thin = 1) {
+  if (!(luma > 0)) return 0; const want = luma / (1 - (1 - thin) * clamp((DAY + 17 - luma) / 25, 0, 1));      // as bright as the longer one; towards daylight, where a camera shortens nothing, it fades out
+  if (luma >= DAY && want <= luma) return 0;
+  const x = luma / 255, y = want >= DAY ? want / 255 : DAY / 255 * (1 - Math.exp(-GOAL * want / DAY)) / (1 - Math.exp(-GOAL)); if (y <= x) return 0;
   return clamp((y - x) / (x * (1 - y)), 0, LIFT_MAX);
 }
 /** The curve every pixel goes through, brightness 0..1 as displayed. */
@@ -40,6 +41,11 @@ export function makeDusk() {
     step(now, lift) { if (lift > (on ? DAWN : DUSK)) { on = true; since = now; } else if (on && now - since > LINGER) on = false; return on; },
   };
 }
+
+/** How much of the pictures before stays under a new one. gap: s since the last one came. At 30 a second and below it is HOLD_30; a camera that gives 60 has half the light and so more noise in each, and what
+ *  is laid over each other has to reach as far back in time, or the picture would be calmer in the dark than in a dim room. */
+const HOLD_30 = 0.86;
+export const holdFor = (gap) => Math.pow(HOLD_30, clamp((gap || 1 / 30) * 30, 0.5, 1));
 
 // ---------------------------------------------------------------- the light of a shot ----
 const APART = 0.36, HOLD = 0.16, FALL = 0.09, KEEP = 0.55, SINK = 0.25;   // s between two rises; s a burst's glow waits for the next shot; how fast it goes; what is left of it in a burst, and how fast it gets there
@@ -90,7 +96,7 @@ export function makeSteps(level) {
   let from = -1, span = 0, n = 0, late = 0, bad = 0, ups = 0, long = 0;
   const S = {
     level,
-    /** One drawn frame: its length in ms, the clock in seconds, the frames a second aimed for, skip: do not count it; spare: asked before the canvas goes for the plain filter, true: something
+    /** One drawn frame: its length in ms, the clock in seconds, the pictures a second aimed for (governor.js), skip: do not count it; spare: asked before the canvas goes for the plain filter, true: something
      *  else went instead (order.js). -> true: stepped down */
     frame(ms, now, rate, skip, spare) {
       if (skip || !(ms > 0) || S.level < 1) return false;
@@ -104,6 +110,10 @@ export function makeSteps(level) {
       return S.down(now);
     },
     down(now) { bad = 0; from = now === undefined ? from : now; if (S.level < 1) return false; S.level--; return true; },
+    /** May it take a step for the sake of the frames? The canvas goes only in the first seconds. */
+    can(now) { return S.level > 1 || (S.level === 1 && (from < 0 || now - from <= TRIAL)); },
+    /** The governor has found out that this picture alone makes the frames late (governor.js, 'other'). -> true: stepped down */
+    asked(now, spare) { if (!S.can(now) || (S.level === 1 && spare && spare())) return false; return S.down(now); },
     /** The page's own time for handing one camera picture to the chip, ms. Most phones copy it on the chip (well under one); where the
      *  page has to do it, no smaller canvas helps: straight to the filter. -> true: stepped down */
     upload(ms) {
@@ -120,7 +130,7 @@ const VS = `#version 300 es
 uniform float up; out vec2 p; void main() { vec2 q = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0; p = q; gl_Position = vec4(q.x * 2.0 - 1.0, (q.y * 2.0 - 1.0) * up, 0.0, 1.0); }`;
 /** Lay the new picture over the old ones. Both are looked at 8 pixels coarser first, where noise is averaged out: what differs there has moved. */
 const LAY = `#version 300 es
-precision highp float; uniform sampler2D now, old; uniform mat3 turn; uniform vec2 px; uniform float keep; in vec2 p; out vec4 c;
+precision highp float; uniform sampler2D now, old; uniform mat3 turn; uniform vec2 px; uniform float keep, hold; in vec2 p; out vec4 c;
 const vec3 Y = vec3(0.299, 0.587, 0.114);
 void main() {
   vec3 n = texture(now, p).rgb;
@@ -144,7 +154,7 @@ void main() {
   float b = log2(float(textureSize(now, 0).x) * px.x) + 1.0; vec3 lo = textureLod(now, p, b).rgb, hi = lo;      // a thin bright edge is lost eight pixels coarser: the old picture may hold nothing here that the new one does not have close by
   for (int i = 0; i < 4; i++) { vec3 t = textureLod(now, p + vec2(i < 2 ? -2.2 : 2.2, (i & 1) == 0 ? -2.2 : 2.2) * px, b).rgb; lo = min(lo, t); hi = max(hi, t); }
   float room = 0.018 + 0.06 * dot(a1, Y); was = clamp(was, lo - room, hi + room);
-  c = vec4(mix(n, was, in1 * (1.0 - moved) * 0.86), 1.0);
+  c = vec4(mix(n, was, in1 * (1.0 - moved) * hold), 1.0);
 }`;
 /** The curve, colour that is calmer than the brightness where it is dark, and the light of a shot. */
 const SHOW = `#version 300 es
@@ -167,7 +177,7 @@ void main() {
 /** dom: { cam }. pose(t, out): where the camera looked at time t (seconds), false when nobody knows. */
 export function makeNight({ video, doc = document, pose, log }) {
   let cv = null, gl = null, ext = null, lay = null, show = null, tex = null, tgt = [], fb = [], W = 0, H = 0, cur = 0, laid = 0, steps = null, dead = false, checked = 0, id = 0, fresh = 0, takenAt = 0, seed = 0;
-  let lift = 0, goal = 0, on = false, dark = 0, gone = 0, css = 1, zoom = '', ready = false, lastT = -1, fine = false, building = 0;
+  let lift = 0, goal = 0, on = false, dark = 0, gone = 0, css = 1, zoom = '', ready = false, lastT = -1, lastNow = 0, laidAt = 0, fine = false, building = 0, plain = false;
   const pa = { yaw: 0, pitch: 0, roll: 0, turn: 0 }, pb = { yaw: 0, pitch: 0, roll: 0, turn: 0 }, M = new Float32Array(9), ONE = new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]); let had = false, lensWas = 1;
   const hasRvfc = typeof video.requestVideoFrameCallback === 'function';
   const tick = (now, meta) => { if (!on) { id = 0; return; } fresh++; takenAt = meta && meta.captureTime > 0 ? meta.captureTime / 1000 : 0; id = video.requestVideoFrameCallback(tick); };
@@ -191,7 +201,7 @@ export function makeNight({ video, doc = document, pose, log }) {
     if (!ready) {
       if (ext && building++ < 600 && !(gl.getProgramParameter(lay.p, ext.COMPLETION_STATUS_KHR) && gl.getProgramParameter(show.p, ext.COMPLETION_STATUS_KHR))) return false;
       if (!gl.getProgramParameter(lay.p, gl.LINK_STATUS) || !gl.getProgramParameter(show.p, gl.LINK_STATUS)) { fail('shader'); return false; }
-      uni(lay, ['now', 'old', 'turn', 'px', 'keep', 'up']); uni(show, ['pic', 'lift', 'toe', 'wide', 'seed', 'at', 'warm', 'up']); ready = true;
+      uni(lay, ['now', 'old', 'turn', 'px', 'keep', 'hold', 'up']); uni(show, ['pic', 'lift', 'toe', 'wide', 'seed', 'at', 'warm', 'up']); ready = true;
     }
     return true;
   }
@@ -224,10 +234,11 @@ export function makeNight({ video, doc = document, pose, log }) {
     const t0 = performance.now(); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, video); tex.w = video.videoWidth; tex.h = video.videoHeight; if (o.ms > 0) steps.upload(performance.now() - t0); gl.generateMipmap(gl.TEXTURE_2D);
     const ok = pose(takenAt || now - o.lag, pb), ty = o.tanX * video.videoHeight / video.videoWidth, keep = laid > 0 && (ok === had) && Math.abs(o.lens / lensWas - 1) < 0.01;
     if (keep && ok) turnMat(pa, pb, o.tanX, ty, o.rot, M); else M.set(ONE);
-    const from = tgt[cur]; cur = 1 - cur;
+    if (o.easy && laid) { plain = true; return; }                      // the governor is finding something out: for half a second the new picture is shown as it comes, only the curve on it
+    plain = false; const from = tgt[cur]; cur = 1 - cur;
     gl.bindFramebuffer(gl.FRAMEBUFFER, fb[cur]); gl.viewport(0, 0, W, H); gl.useProgram(lay.p);
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, from);
-    gl.uniform1i(lay.u.now, 0); gl.uniform1i(lay.u.old, 1); gl.uniformMatrix3fv(lay.u.turn, false, M); gl.uniform2f(lay.u.px, 1 / W, 1 / H); gl.uniform1f(lay.u.keep, keep ? Math.min(1, laid / 3 + 0.5) : 0); gl.uniform1f(lay.u.up, 1); draw3();
+    gl.uniform1i(lay.u.now, 0); gl.uniform1i(lay.u.old, 1); gl.uniformMatrix3fv(lay.u.turn, false, M); gl.uniform2f(lay.u.px, 1 / W, 1 / H); gl.uniform1f(lay.u.keep, keep ? Math.min(1, laid / 3 + 0.5) : 0); gl.uniform1f(lay.u.hold, holdFor(now - laidAt)); laidAt = now; gl.uniform1f(lay.u.up, 1); draw3();
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tgt[cur]); gl.generateMipmap(gl.TEXTURE_2D);
     laid = keep ? laid + 1 : 1; had = ok; lensWas = o.lens; pa.yaw = pb.yaw; pa.pitch = pb.pitch; pa.roll = pb.roll;
   }
@@ -240,7 +251,7 @@ export function makeNight({ video, doc = document, pose, log }) {
     return px[0] + px[1] + px[2] < 2;
   }
   function present(glow, wide) {
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H); gl.useProgram(show.p); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tgt[cur]);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H); gl.useProgram(show.p); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, plain ? tex : tgt[cur]);
     seed = (seed + 7.31) % 97; const u = show.u;
     gl.uniform1i(u.pic, 0); gl.uniform1f(u.lift, lift); gl.uniform1f(u.toe, TOE); gl.uniform1f(u.wide, wide); gl.uniform1f(u.seed, seed); gl.uniform3f(u.at, glow.u, glow.v, glow.k); gl.uniform3f(u.warm, 1.12, 0.97, 0.76); gl.uniform1f(u.up, -1); draw3();
   }
@@ -257,6 +268,8 @@ export function makeNight({ video, doc = document, pose, log }) {
     get dark() { return on && lift >= OFF; },
     /** How the picture is drawn now: 'off', 'full', 'half' or 'filter'. */
     get how() { return !on ? 'off' : !steps || steps.level < 1 || dead ? 'filter' : steps.level > 1 ? 'full' : 'half'; },
+    /** Could it do with less work, if that is what the frames need? */
+    get can() { return on && !dead && ready && !!steps && steps.can(lastNow); },
     /** Seconds by which the picture is later on the glass than the plain video would be. */
     get late() { return cv && cv.className === 'on' ? 1 / 60 : 0; },
     get canvas() { return cv && laid > 2 && cv.className === 'on' ? cv : null; },
@@ -267,14 +280,15 @@ export function makeNight({ video, doc = document, pose, log }) {
     zoom(css2) { zoom = css2; if (cv) cv.style.transform = css2; },
     stop() { goal = lift = 0; this.off(); },
     off() { if (!on) return; on = false; if (cv) cv.className = ''; filter(1); drop(); if (id && video.cancelVideoFrameCallback) video.cancelVideoFrameCallback(id); id = 0; },
-    /** Once a frame in the real world. luma: mean of the camera's picture or -1; o: { lag, tanX, rot, lens, ms, rate, heat, spare, glow: {u, v, k}, wide }. */
+    /** Once a frame in the real world. luma: mean of the camera's picture or -1; o: { lag, tanX, rot, lens, thin, ms, rate, heat, spare, easy (cheaply, for a moment), down (a step down, now), glow: {u, v, k}, wide }. */
     step(now, dt, luma, o) {
-      if (luma >= 0) goal = liftFor(luma);
+      lastNow = now;
+      if (luma >= 0) goal = liftFor(luma, o.thin);
       lift = easeLift(lift, goal, dt); if (lift < 0.002 && !goal) lift = 0;
       if (!on) { if (lift < ON || !video.videoWidth) return; on = true; dark = now; fresh = 1; laid = 0; if (hasRvfc && !id) id = video.requestVideoFrameCallback(tick); }
       else if (lift >= OFF) dark = now; else if (now - dark > STAY) { this.off(); return; }
       if (!steps) steps = makeSteps(2);
-      if (steps.hot(o.heat) || steps.frame(o.ms, now, o.rate, !ready, o.spare)) { if (log) log('step ' + steps.level); if (steps.level < 1) fail('slow'); else laid = 0; }
+      if (steps.hot(o.heat) || (o.down ? steps.asked(now, o.spare) : steps.frame(o.ms, now, o.rate, !ready, o.spare))) { if (log) log('step ' + steps.level); if (steps.level < 1) fail('slow'); else laid = 0; }
       if (steps.level < 1 || dead) { filter(clamp(shown(luma > 0 ? luma : 40, lift) / Math.max(luma > 0 ? luma : 40, 8), 1, 1.9)); return; }
       if (cv && gl.isContextLost()) { fail('lost'); return; }          // the page is told of it only later
       if (!build()) return;

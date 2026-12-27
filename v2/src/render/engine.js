@@ -5,11 +5,11 @@ import { clamp, lerp, damp, DEG } from '../core/util.js';
 import { ray as castRay } from '../core/arena.js';
 import { Vision } from '../client/vision.js';
 import { selfZoom } from '../client/zoom.js';
-import { makeGovernor, ladderFor, gpuClass, LADDER } from './governor.js';
+import { makeGovernor, ladderFor, gpuClass, LADDER, ratioOf } from './governor.js';
 import { makeOrder } from './order.js';
 import { makeWarmer } from './warm.js';
 import { ROOM_ENV } from './roomenv.js';
-import { makeFloor, makeSoftShadows } from './floor.js';
+import { makeFloor, makeSoftShadows, makeShadowRest } from './floor.js';
 import { makeFinish } from './finish.js';
 import { FILM } from './film.js';
 import { reflect } from './reflect.js';
@@ -135,7 +135,7 @@ const S = {            // private engine state
   ctx: null, lost: false, world: 'sim', gov: null, order: makeOrder(), last: 0, camStamp: -1,
   flightT: 0, flightFixed: false, trauma: 0, wasAlive: true, downAt: 0, downYaw: 0, downMax: 2.8,
   matchAt: -9, wasMatch: false, hemi: null, key: null, envRoom: null, envSim: null, roomPic: null, range: null, floor: null, soft: null, finish: null,
-  viewSun: 1, shadowMode: '', shadowOff: false, hurry: false, restTo: 0, mobile: false, cls: 'high', chip: '', ladder: null, warm: null, first: 0, wait: false, scanAt: 0, lostAt: 0, pose: [0, 0, 0, 0, 0, 0],
+  viewSun: 1, shadowMode: '', shadowOff: false, hurry: false, restTo: 0, mobile: false, cls: 'high', chip: '', ladder: null, warm: null, first: 0, wait: false, scanAt: 0, lostAt: 0, fightAt: -99, nightDown: false, pose: [0, 0, 0, 0, 0, 0],
   vHemi: null, vKey: null, tints: null, camHave: false, camN: -1, camPin: false, camLift: 0, night: null, glow: null, dusk: makeDusk(), nightOn: false, unlit: 0, unlitN: -1, nightCalm: 0, room: null, side: [0, 0, 0], turning: false, lit: [0, 0, 0, 0], pageZoom: 1,
 };
 let R = null, T = null, V3 = null;
@@ -165,13 +165,7 @@ function useEnv() {
 }
 
 // ---------------------------------------------------------------- quality ----
-function pixelRatio() {
-  const View = S.ctx.View;
-  let pr = S.ladder[S.gov.tier][0] * (1 - 0.1 * S.order.picture);
-  const px = View.w * View.h * pr * pr, max = 3.4e6;                 // never shade more than ~3.4 MP
-  if (px > max) pr *= Math.sqrt(max / px);
-  return Math.max(0.5, pr);
-}
+const pixelRatio = () => ratioOf(S.ladder, S.gov, S.ctx.View.w * S.ctx.View.h, S.order.picture);
 function resize() {
   const View = S.ctx.View, w = Math.max(1, View.w | 0), h = Math.max(1, View.h | 0);
   R.renderer.setPixelRatio(pixelRatio());
@@ -191,7 +185,7 @@ function setShadows() {
     const was = r.getRenderTarget(); r.setRenderTarget(S.key.shadow.map); r.setClearColor(0xffffff, 1); r.clear(); r.setRenderTarget(was);
     r.setClearColor(SKY_CLEAR, R.isAR ? 0 : 1);
   }
-  S.shadowOff = off; r.shadowMap.autoUpdate = !off;
+  S.shadowOff = off; S.rest.wake(!off);
 }
 function applyTier(announce) {
   const q = S.ladder[S.gov.tier][1], changed = q !== R.quality;
@@ -214,6 +208,9 @@ function setupGovernor(now) {
   S.gov = makeGovernor({ qualities: S.ladder.map((l) => l[1]), start, frozen: !!G.test || pin || mode === 'high', asks: mode === 'high' && !G.test && !pin, tries: S.mobile ? 1 : 2 });
   S.gov.settle(now, 3);
 }
+/** Is this a moment in which nobody would mind half a second of a softer picture? Not while he shoots or is hit, and not in the seconds after. */
+const FIGHT = 3;
+const quiet = (now) => { const G = S.ctx.G; return G.phase !== 'play' || !!G.paused || !(G.self && G.self.alive) || now - S.fightAt > FIGHT; };
 /** In a match the effects may be taken away but not added: new effects mean new shaders. */
 function holdEffects(on) {
   const q = S.ladder[S.gov.tier][1];
@@ -359,17 +356,17 @@ function updateNight(dt, now, ms) {
   if (pose.camera) {
     const W = View.rot ? View.h : View.w, H = View.rot ? View.w : View.h, cut = Math.max(1, (video.videoWidth / video.videoHeight || 1) / (W / H));   // a screen narrower than the picture shows only its middle
     const lens = pose.lens > 1 ? pose.lens : 1;
-    o.lag = pose.lag || 0.1; o.rot = View.rot; o.lens = lens; o.wide = video.videoWidth / video.videoHeight || 1.78;
+    o.lag = pose.lag || 0.1; o.rot = View.rot; o.lens = lens; o.thin = pose.thin || 1; o.wide = video.videoWidth / video.videoHeight || 1.78;
     o.tanX = Math.tan(clamp((G.cfg && G.cfg.arFov) || 66, 30, 120) * DEG / 2) * (View.rot ? H && W / H : 1) * cut / lens;
     o.ms = S.gov.frozen || S.warm.left || Vision.warming || now < S.nightCalm || !S.order.own ? 0 : ms;     // while things are made ready, the person finder too, or the depth network works, a late frame is not the night picture's fault
-    o.rate = S.gov.rate; o.heat = S.order.picture > 0 ? 2 : 0; o.spare = S.order.canvas; const how = N.how;
-    N.step(now, dt, t.luma, o); if (N.how !== how && how !== 'off' && N.how !== 'off') S.order.stepped(S.gov, S.ctx.mods.Room || null, performance.now() / 1000); if (S.unlit < 2 && p !== 'end') careful(t);
-  } else N.off();
+    o.rate = S.gov.aim; o.heat = S.order.picture > 0 ? 2 : 0; o.spare = S.order.canvas; o.easy = S.gov.easy; o.down = S.nightDown; S.nightDown = false; const how = N.how;
+    N.step(now, dt, t.luma, o); S.gov.other = N.can; if (N.how !== how && how !== 'off' && N.how !== 'off') S.order.stepped(S.gov, S.ctx.mods.Room || null, performance.now() / 1000); if (S.unlit < 2 && p !== 'end') careful(t);
+  } else { N.off(); S.gov.other = false; }
   R.camLate = N.late; calmScreen(S.dusk.step(now, N.how === 'off' ? 0 : N.lift));
 }
 function calmScreen(on) { if (on !== S.nightOn) { S.nightOn = on; document.body.classList.toggle('night', on); } }
 /** Out of the match (also from its middle, where a page covers everything and no frame is drawn any more): nothing of it stays. */
-function nightOff() { const N = S.night; if (!N) return; if (N.how !== 'off' || N.lift) N.stop(); R.camLate = 0; S.dusk.stop(); calmScreen(false); }
+function nightOff() { const N = S.night; if (!N) return; S.gov.other = false; if (N.how !== 'off' || N.lift) N.stop(); R.camLate = 0; S.dusk.stop(); calmScreen(false); }
 /** Once a match, when the place is really dark (two looks in a row): a line about the ground. */
 function careful(t) {
   if (t.n === S.unlitN || !(t.luma >= 0) || (S.ctx.G.phase === 'countdown' && S.ctx.mods.Room && S.ctx.mods.Room.ask)) return;      // one line at a time: while the 3-2-1 waits for the look at the floor, this one comes right after it
@@ -459,6 +456,8 @@ function onRestored() {
   } catch (err) { console.error('[Engine] restore', err); }
 }
 
+/** What is made ready is drawn with the lamp's shadow too: the shadow map holds it afterwards. */
+const warmStep = (ms) => { S.rest.wake(!S.shadowOff); S.warm.step(ms); };
 /** Once a frame before it is cleared: put what is new onto the graphics chip, a slice at a time. False: the very first
  *  picture is not ready to be drawn yet. In a test everything is done at once. */
 function warmUp(t) {
@@ -467,7 +466,7 @@ function warmUp(t) {
   if (S.wait) { R.renderer.clear(true, true, false); return false; }  // main.js is still bringing the modules up
   if (!S.first) { S.first = t; W.scan(R.scene, R.camera, true); }
   if (S.first > 0) {                                                  // first what is on show, before anything is drawn
-    if (G.test) { while (W.left && performance.now() - t < 20000) W.step(1000); } else W.step(WARM_MS);
+    if (G.test) { while (W.left && performance.now() - t < 20000) warmStep(1000); } else warmStep(WARM_MS);
     if (W.left && t - S.first < FIRST_MAX * 1000) { R.renderer.clear(true, true, false); return false; }
     S.first = -1; S.scanAt = t + 500; S.gov.settle(t / 1000, 2);
     return true;
@@ -477,7 +476,7 @@ function warmUp(t) {
   S.hurry = p === 'countdown';
   const eyes = S.ctx.mods && S.ctx.mods.Sensors;
   if (W.left && t >= S.restTo && !(eyes && eyes.opening)) {                                      // one step can take far longer than asked for (a slow driver): rest as long, so taps and the camera get their turn
-    W.step(S.hurry ? WARM_GO : WARM_MS);
+    warmStep(S.hurry ? WARM_GO : WARM_MS);
     const took = performance.now() - t; S.restTo = took > 24 ? t + took * (S.hurry ? 1.5 : 2.5) : 0;
   }
   return true;
@@ -507,7 +506,7 @@ export const Engine = {
     renderer.debug.checkShaderErrors = !!G.test;                       // asking after each shader makes the page wait for it
     S.chip = chipName(renderer.getContext());
     S.cls = S.mobile ? gpuClass(S.chip, navigator.hardwareConcurrency || 4, navigator.deviceMemory || 4) : 'high';
-    S.warm = makeWarmer(T, renderer);
+    S.warm = makeWarmer(T, renderer); S.rest = makeShadowRest(renderer);
 
     const scene = new T.Scene(), world = new T.Group(), viewScene = new T.Scene();
     world.name = 'world'; scene.add(world);
@@ -568,7 +567,7 @@ export const Engine = {
       S.nightCalm = performance.now() / 1000 + 2; S.gov.settle(performance.now() / 1000, 2); S.scanAt = 0;
       const on = e && e.to !== 'home' && e.to !== 'lobby'; holdEffects(on); if (!on) { setShadows(); nightOff(); }
       if (e && (e.to === 'countdown' || (e.to === 'play' && e.from !== 'countdown'))) {      // a new match for this phone, or one that was running when it joined
-        S.order.start(); S.unlit = 0; if (S.night) S.night.start(S.cls === 'low' || S.order.picture > 0 || (G.cfg && G.cfg.quality === 'low') ? 1 : 2);
+        S.order.start(); S.gov.begin(); S.fightAt = -99; S.unlit = 0; if (S.night) S.night.start(S.cls === 'low' || S.order.picture > 0 || (G.cfg && G.cfg.quality === 'low') ? 1 : 2);
       }
     });
     bus.on('cfg', (e) => {
@@ -576,6 +575,7 @@ export const Engine = {
       setupGovernor(performance.now() / 1000); holdEffects(playing()); applyTier(true);
     });
     bus.on('shot', onShotLight); bus.on('boom', onBoomLight);
+    const fight = (e) => { if (e && (e.mine || e.me)) S.fightAt = performance.now() / 1000; }; bus.on('shot', fight); bus.on('damage', fight);
     canvas.addEventListener('webglcontextlost', onLost, false);
     canvas.addEventListener('webglcontextrestored', onRestored, false);
     return R;
@@ -602,9 +602,8 @@ export const Engine = {
 
   /** Nothing is drawn while on is true (main.js: the modules are coming up one by one behind the home page). */
   wait(on) { S.wait = !!on; },
-  /** Every animation frame first (t = its time stamp, ms): false = leave this one out, so a phone that cannot hold its
-   *  screen's rate draws every second or fourth one evenly instead of whichever it manages. */
-  pass(t) { return !S.gov || S.lost || S.gov.pass(t); },
+  /** Every animation frame first (t = its time stamp, ms): the governor hears how they come. Every one of them is drawn: how many there are the phone and its browser decide, nobody else. */
+  beat(t) { if (S.gov && !S.lost) { S.gov.quiet = quiet(t / 1000); S.gov.beat(t); } },
   /** Tells how long the script worked on the frame just made (ms): what the governor sees heat and a slow phone by. */
   worked(ms) { S.work = ms; },
 
@@ -612,7 +611,7 @@ export const Engine = {
     if (R && S.lost && S.lostAt && !document.hidden && performance.now() - S.lostAt > GONE_MS) { S.lostAt = 0; S.ctx.bus.emit('toast', { text: 'The 3D picture stopped. Reload the page.', kind: 'warn' }); }
     if (!R || S.lost || R.renderer.getContext().isContextLost()) return;      // taken away since the last frame: the page is told a moment later, and three.js would stumble over it
     const t = performance.now(), ms = t - S.last; S.last = t;
-    if (S.order.frame(S.gov, S.ctx.mods.Room || null, ms, t / 1000, S.work)) applyTier(true);
+    const what = S.order.frame(S.gov, S.ctx.mods.Room || null, ms, t / 1000, S.work); if (what) applyTier(true); if (what === 'other') S.nightDown = true;      // the night picture alone makes the frames late
     if (!warmUp(t)) return;
     if (S.ctx.G.still) { R.renderer.info.reset(); return; }             // a menu that covers the whole screen (ui/stage.js): nothing to draw, the phone stays cool
     if (S.camStamp !== now) updateCamera(dt, now);
@@ -623,11 +622,11 @@ export const Engine = {
     const r = R.renderer;
     r.info.reset();
     r.clear(true, true, false);
-    S.floor.update(R, S.key, CAM.level); S.soft.update(R, S.ctx, KEYS[R.isAR ? 'ar' : 'sim'], CAM.level);
+    S.floor.update(R, S.key, CAM.level, S.rest.frame(R.scene, S.key.castShadow && !S.shadowOff, R.isAR)); S.soft.update(R, S.ctx, KEYS[R.isAR ? 'ar' : 'sim'], CAM.level);
     r.render(R.scene, R.camera);
     r.clearDepth();
     r.render(R.viewScene, R.viewCam);
-    S.finish.on = !(R.isAR && S.order.plain); S.finish.draw(R, now);
+    S.finish.on = !(R.isAR && S.order.plain) && !S.gov.trial; S.finish.draw(R, now);
   },
 
   // ---- helpers for the yard, demos and tests (not part of the SPEC contract) ----
@@ -656,6 +655,6 @@ export const Engine = {
   stats() {
     if (!R) return null;
     const i = R.renderer.info;
-    return { calls: i.render.calls, triangles: i.render.triangles, lines: i.render.lines, points: i.render.points, quality: R.quality, tier: S.gov.tier, rate: S.gov.rate, hz: S.gov.hz, heat: S.gov.heat, held: S.gov.capped, chip: S.cls, warming: S.warm.left, pixelRatio: +R.renderer.getPixelRatio().toFixed(2), textures: i.memory.textures, geometries: i.memory.geometries, programs: i.programs ? i.programs.length : 0 };
+    return { calls: i.render.calls, triangles: i.render.triangles, lines: i.render.lines, points: i.render.points, quality: R.quality, tier: S.gov.tier, comes: Math.round(S.gov.comes), screen: S.gov.screen, heat: S.gov.heat, held: S.gov.held, trial: S.gov.trial, chip: S.cls, warming: S.warm.left, pixelRatio: +R.renderer.getPixelRatio().toFixed(2), textures: i.memory.textures, geometries: i.memory.geometries, programs: i.programs ? i.programs.length : 0 };
   },
 };

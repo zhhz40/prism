@@ -385,8 +385,8 @@ test('the camera is off (the match starts without it): real cover is not at work
 test('too dark to see anything: a look every few seconds only, and at once again when the game itself measures light', async () => {
   const p = phone(); let luma = 20; p.ctx.mods.Vision.tone = () => ({ luma }); await p.start(); assert.equal(p.calm, 0); p.see({ light: 20 }); await p.run(0.1); assert.equal(p.R.why, 'dark'); assert.equal(p.calm, 3); luma = 80; await p.run(0.1); assert.equal(p.calm, 0, 'light again: look, and find out'); p.see({ light: 80 }); luma = 20; await p.run(0.5); assert.equal(p.R.why, ''); assert.equal(p.calm, 0);
 });
-test('how fast the game runs reaches the network, so that it knows a late frame when it sees one', async () => {
-  const p = phone(); let got = null; const f = p.D.update; p.D.update = (t, s) => { got = { ...s }; f(t, s); }; p.R.rate = 120; p.R.slower = () => true; await p.start(); assert.equal(got.rate, 120); assert.equal(got.slower(), true);
+test('what the game aims for reaches the network, so that it knows a late frame when it sees one, and that it is to be quiet for a moment', async () => {
+  const p = phone(); let got = null; const f = p.D.update; p.D.update = (t, s) => { got = { ...s }; f(t, s); }; p.R.rate = 30; await p.start(); assert.equal(got.rate, 30); assert.equal(got.hush, false); p.R.hush = true; await p.run(0.1); assert.equal(got.hush, true);
 });
 test('the switch while the files come: off is off at once, and on again waits for the stop and goes on', async () => {
   const p = phone({ have: false, cover: false }), parts = []; p.D.get = (say) => new Promise((ok) => { p.calls.push('get'); say({ part: 0.3, done: 3, total: 10 }); parts.push(ok); }); p.D.halt = () => { p.calls.push('halt'); setTimeout(() => parts.shift()({ ok: false, why: 'stopped' }), 20); };

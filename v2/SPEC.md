@@ -152,7 +152,8 @@ on the training range: applied 1:1 by the Client, never scaled by a sensitivity,
 correction in it: arbitrary zero, never nudged; what the training range aims by), heading (raw compass or null),
 fix {lat, lon, acc, t}|null, acc, camera (stream live), seen (true/false = person in the sights, null = unknown),
 box and found (that person on the stage, and as directions: 13.10), others (everybody the looks show, the person in the
-sights too: the list of 11.2.1; null while the camera check does not look), dark, blind (13.13), anchor (true = no usable GPS, player is pinned at the arena origin), last (where GPS had me before it was let rest, `{lat, lon, acc}`; null as soon as there is a new fix), err (readable)`.
+sights too: the list of 11.2.1; null while the camera check does not look), dark, blind (13.13), anchor (true = no usable GPS, player is pinned at the arena origin), last (where GPS had me before it was let rest, `{lat, lon, acc}`; null as soon as there is a new fix),
+thin (how bright each picture of the camera is beside one of the rate it was asked for before: 30 a second in dim light, 24 in the dark; by day 1, else 0.65 to 1, on every phone; the night picture makes up for it, 14.13), err (readable)`.
 
 ## 5. Bus events
 Emitted by Client unless noted. `mine` = I did it, `me` = it happened to me. Positions are `[x, y, z]` arrays.
@@ -742,7 +743,7 @@ direction in the world with a number of their own (the same numbers as `box.id`)
 the same on the glass at 1 m and at 100 m, for both sides alike. A scope magnifies the person, not the slack, so out
 there it forgives less the more it magnifies. (Before, the slack was a share of the cut that happened to be looked at.)
 
-**Pictures laid over each other** (`gather`, `layOver` in vision.js). Under `DIM` = 50 the page keeps the last four pictures of the cut (30 a second),
+**Pictures laid over each other** (`gather`, `layOver` in vision.js). Under `DIM` = 50 the page keeps the last four pictures of the cut (at 30 a second; eight where the camera gives 60, each with half the light),
 under `NIGHT` = 22 eight, in small canvases that never leave the page; a look lays them over each other, each moved by what the phone has
 turned since and by what the person in the sights has walked. What is there stays, the noise is another one each time, and the sum is as bright as an
 evening (`BRIGHT` = 85). Under a street lamp a phone that turns gets one picture instead, or whoever walks would be smeared. Very dark, somebody 1.5 to 7 m away is found
@@ -1465,7 +1466,7 @@ whether the network lets friends through (both ends are on this phone).
   phone says that it is dark too. A hand over the lens for a moment opens nothing, in a dark street neither (the 20 s start again with every picture that is
   not black). By day it opens nothing however long it stays there. What is left: in the dark, with a friend in the dark, 20 s of a covered lens still open a wall.
 
-**The picture at night (`src/render/night.js`, called from `Engine.render`).** Under a mean of 78 the camera picture is lifted the
+**The picture at night (`src/render/night.js`, called from `Engine.render`).** Under a mean of 78 (a camera that gives 60 in a dim room: under 95, for each of its pictures has half the light; `liftFor` gives back what `pose.thin` says it lacks, fading out towards daylight) the camera picture is lifted the
 way a phone's night mode does it, the more the darker (a mean of 30 is shown as about 67, one of 14 as about 46), easing in and
 out over a second or two. By day and on the range nothing of it exists: no canvas, no context, no filter. At dusk it must not come and
 go at every turn: the canvas and its textures stay for 10 s after the last look that needed them. Out of the match, also from its
@@ -1474,13 +1475,13 @@ middle, everything is off at once (`nightOff` in the Engine).
   camera picture, not once a frame. (1) The new picture goes to the chip, always with `texImage2D`, the whole of it: Safari copies a
   video on the chip only for that call (read in WebKit's `WebGLRenderingContextBase.cpp`; `texSubImage2D` paints it into memory first), and
   Chrome's shortest way hangs on it too. The last ones, kept as one, are turned to where the phone
-  looks now (`Sensors.poseAt`, `turnMat`) and stay for 86 % where nothing moved. What moved is told from copies eight pixels coarser,
+  looks now (`Sensors.poseAt`, `turnMat`) and stay for 86 % where nothing moved (at 30 a second; for longer where the camera gives more, `holdFor`: the same time). What moved is told from copies eight pixels coarser,
   in which noise is averaged out; there only the new picture counts, so a running friend has no ghost;
   and the old one may show nothing that the new one does not have within two pixels, so walking past things leaves no double edges. (2) The curve
   `y = t (1 + g) / (1 + g t)` after a toe that keeps a camera's noise floor black; gentler round lamps; colour a little paler and
   taken from a coarser copy in the shadows, where it is noise.
 - Steps: `full` (1280 px), `half` (800 px, simpler; weak chips start here), `filter` (CSS `brightness` on the video: no WebGL 2, a
-  lost context, black pictures, frames lost in the first 12 s after it came on, or a phone
+  lost context, black pictures, frames lost in the first 12 s after it came on, the governor's word that it alone makes them late (`other`, 14.13), or a phone
   where the page itself needs more than 5 ms to hand a picture over). Only downwards; a new match starts afresh, also one that was
   running when the phone joined it. When the chip was taken away (a visit to another app) and the game's 3D view has come back, the
   night picture is tried once more in the same match. The filter's strength is `--lift` on `#cam` with the class `lifted`, never an
@@ -2300,23 +2301,36 @@ frame behind it (all at once under `?test=1`, or as soon as a match starts). `re
 driver a few at a time and draws each thing once into one pixel, about 6 ms a frame: a module only has to put its meshes in
 `R.scene` or `R.viewScene` (hidden is fine) before the match to be made ready. A new material, a changed `needsUpdate` or a
 lamp more or less in the scene during play is a shader built in the middle of a fight.
-**Frame rate.** `render/governor.js` (pure): the screen's own rate, else 60, else a steady 30; sharpness goes first, then
-effects; quick down, slow up, and a step that failed is not tried again for a while. Frame work that creeps up over a minute is
+**Frame rate.** The owner's rule, word for word: "Don't and never limit the frames, it should be on the device". It stands above every other one in this file. The game draws in every animation frame the browser hands out, on every phone and in every moment: the menus, the 3-2-1,
+a match, hot, slow, dark, on a screen of 60, 90, 120, 144 or more. And it asks the camera for as many pictures as the phone gives (Camera, below). How many there are only the phone and its browser decide. Nothing leaves one out, halves the rate, waits for a turn, or draws a part of the picture every other time; no setting offers it.
+`test/unit/freeframes.test.mjs` holds that (random beats, every step, every heat, real cover on and off, a held page, 30 to 144 Hz, a sweep through the source); `test/unit/ladder.test.mjs` holds the ladder to phones that fewer pixels do not help; `test/e2e/app.cjs --only every,beats` counts the pictures of the built game against the browser's frames, in the menu, the whole 3-2-1 and a match, and on a clock of its own at 60, 90, 120 and 144 Hz.
+What still happens more rarely is no picture: the host's 15 snapshots a second (friends and bots are moved between them in every frame, `client/playback.js`), the looks of the finder and of the depth network (their boxes and edges are carried along in every frame), the sorting of the pointers, the texts of the HUD, the night picture's canvas
+(once a camera picture: in between there is nothing new), and the scene behind a menu that covers the whole glass (`G.still`).
+What gives way is the work a picture is. `render/governor.js` (pure) has a ladder: sharpness, then effects, then real cover (Who gives way); its last step is the smallest picture without effects, and from there the frames come as they come. It aims for 60 a second (`AIM`). On a faster screen they run free; there the first two steps (`FREE`), pixels
+that hardly show, are taken if a trial has shown that they bring more, and never effects, more sharpness or real cover for anything beyond 60. Quick down, slow up; a step that brought nothing is taken back, a step up that failed is not tried again for a while (No cure, below). Frame work that creeps up over a minute is
 heat (`Engine.stats().heat`). An iPhone's clock ticks in whole milliseconds, so the work of a second is the mean without its longest tenth: a middle
-value hops from 3 to 4 for nothing (a steady 3.5 ms was called hot after 133 s). `?q=high|mid|low` pins it.
+value hops from 3 to 4 for nothing (a steady 3.5 ms was called hot after 133 s). `?q=0|1|2` pins it to low, middle or high effects. `Engine.stats()`: `comes` the pictures a second there are, `screen` the screen's own rate as far as it has shown it, `held`, `trial`, `tier`, `heat`.
 **A browser that holds the page at 30** (Safari in Low Power Mode, and for a very hot phone where that is switched on) is no slow phone: fewer pixels change nothing there. Its beats have a mean of about 33 ms, even (33, 33, 33) or not (17, 50, 17, 50). A phone that is
-too slow can look the same, so it is asked (`suspect`, `probe`, `hear`, `answer`): from the 18th such beat on (0.6 s) a frame is left out of the drawing, at most one of three. If the next beat then comes at once (under 24 ms) it is the phone; if it takes as long as after a frame that was
-drawn, it is the browser. In uneven beats a short one says little by itself, so frames are left out where a long one is due, and each answer is weighed against how often a long one came at that place in the beats just before (`odds`); two or three answers are enough. While the question is
-open no step is taken (`unsure`), and frames beside the network of real cover answer nothing (`busy`).
-- *The browser*: `capped` (`Engine.stats().held`), the rate is 30, sharpness and effects stay; steps taken meanwhile for nothing are taken back. Asked again after 4 s, 12, 40 and every 120 (two frames each time): was it the phone after all, it is let go and the ladder goes on where it was.
-  60 again as soon as 48 beats in a row are 25 ms long or less on average. Held, a phone is judged by the pictures it loses, not by its long beats.
-  A chip that is a little too slow even for 30 loses a tenth of them: 26 uneven pictures a second, never a really bad second and never a good one. So while it is held the lost ones are also counted over 6 to 20 s (`losing`): over 6 % a step is taken, and it has to show that it helped (half of the sixth
-  that a slow chip gains with each step at least). If not, something else takes the time: the pixels come back, and the next try is 60 s off, then 120. Made-up phone, even 30, a chip that needs 34 to 55 ms for a picture at full sharpness, real cover on: 25.4 to 28.2 -> 29.8 to 30.0 a second (5cb72bf 29.7 to 30.0).
-- *The phone*: the ladder goes on as ever, nothing else can stop it (the rule "two steps changed nothing, so it is held" is gone: it kept phones at 30 that get to 60 two steps further down). Asked again after 2 s, 4, 8 ... 60 while it still looks like it, so a wrong answer costs one step for about a second.
-  When all steps are done and the phone goes to 30, steps that had changed nothing are taken back: it drew 30 a second before them too.
-- With Quality on High nothing is changed, but the question is asked all the same, for the phone check. Pinned (`?q=`, tests) nothing is ever left out.
-- Measured on made-up phones and the recorded beats of a real one, 5cb72bf -> now. Held evenly: known after 7.4 s and two steps -> 0.8 s, no step; 17 and 50 in turn: never, all six steps and 15 pictures a second -> 0.9 s, no step, 30. The recorded beats, begun at any of 4025 places, at once or after
-  10 s at 60: half are known after 0.9 s, 99 of 100 after 2.9, all after 5.7; 2.3 % lose a step (never three), half of those for 1.2 s, nine of ten for 4.4 (13 s where the first second really was slow, 45 ms a beat). 2640 phones that are slow by themselves: left at 30 for good 1229 -> 0; at the last step (30) nobody is less even.
+too slow can look the same. Before, a frame was left out to tell the two apart; now it is a **trial** (`suspect`, `ask`, `count`, `known`): from the 18th such beat on (0.6 s) the picture is much smaller for about half a second (16 to 26 beats; `ratioOf`), and every one is drawn.
+- *No cure*: the pixels have nothing to do with it. All of them are back with the next picture, `held` is known, sharpness and effects stay. Asked again after 45 s, 2 min, 5 and every 10, and then only while nobody shoots or is hit (`quiet`, 3 s), and never in the first two seconds of a phase.
+  60 again as soon as 48 beats in a row are 25 ms long or less on average.
+- *Faster*: it is the chip. The ladder goes down a step at a time, a third of a second each (`walk`), to the first one that keeps what the trial showed; if none does, the sharpest of those that helped most stays. At night the night picture is drawn in its simplest way during the trial too, and if that alone was the cure it takes a step
+  of its own (`other`) and the ladder none.
+- A chip that needs more than a sixtieth for the smallest picture as well has 30 a second and is not `held`; nor is a page that had 60 in the menu and 30 within 8 s of a match (`START`): a browser that saves would have done so before.
+- *Held, and beats are lost all the same*: a chip a little too slow even for 30 gives 26 uneven pictures, never a really bad second and never a good one. So held pages are judged by what is lost over 8 to 20 s (`loses`, over 3 %), and the same trial tells whether fewer pixels bring them back. Two steps that did not bring back a quarter are taken back.
+- With Quality on High nothing is changed for good, but the question is asked all the same where nobody plays, for the phone check. Pinned (`?q=`, tests) nothing is asked.
+- The same trial comes before the first step for a phone that is simply late, so that no sharpness goes for a script or a browser that is at fault. Only the first question of a match may be asked in a fight; every other one waits until nobody has shot or been hit for 3 s. Where none comes for 20 s of late beats, one step may be taken unasked, or two.
+**No cure.** Half a second can be chance, or the end of a fight. So steps have to prove themselves (`prove`, `pays`): over 8 s of play (4 for one that was not asked about) with not much more than half of the late beats that were there before, or 5 % more pictures, fights held against fights and calm against calm. What brought neither is taken back. A step that brought something and not enough gets the next one, once (`further`).
+  After a no the picture is left alone for a minute, then two, four, eight (`vainly`), unless the beats become quite other ones: longer or shorter, or far more of them late, which is a phone that warms up; and if the phone has only got slower meanwhile, the step that was taken back is taken again (`undone`). Where the script alone fills the frame, fewer pixels bring nothing, but whoever
+  throws a shadow is drawn a second time for it: once a match the effects go a step down, and stay only if that shows (`lighter`).
+- Measured on made-up phones, the version before -> now. No real phone has been tried. (a) 476 of them (chips of 6 to 55 ms a picture, scripts of 3 to 25 ms, 60, 90 and 120 Hz, real cover on and off, held evenly, in turns and raggedly, warming up by 60 and 120 %), six runs with other chance, 90 to 360 s each: 50.1 -> 57.0 pictures a second, late beats 34 -> 22 %, the mean step 1.8 -> 2.6.
+  (b) 3800 drawn by chance (scripts of 2 to 25 ms, now and then a long one, 60 to 144 Hz, one or two pictures waiting, fights, 958 that warm up, held from the start, for ten seconds, late): 41.8 -> 46.0 pictures a second; gaps over 55 ms 17.3 -> 8.2 a minute; sharpness (1 = the best step) 0.75 -> 0.71; 60 Hz 47.7 -> 50.5, 90 Hz 49.0 -> 57.5, 120 Hz 53.9 -> 62.1, 144 Hz 50.7 -> 61.7; scripts over 13 ms 30.1 -> 34.2 at the same sharpness.
+  Between the best rate any single step gives and the one there is lie 3.0 pictures a second (7.9 before). Four turns or more between sharper and softer in a match: 205 -> 173 phones, but among those that warm up 71 -> 122. A trial takes 0.6 s, the longest 0.8; no match had more than one in a fight.
+- *Who gets fewer than before* (308 of the 3800 by more than 0.7, 1918 get more): 151 on 90 to 144 Hz (67 -> 61 on 144 Hz, 78 -> 72 on 90 and 120), by the rule above: for more than 60 only two steps are paid, and real cover, which used to be switched off for it, stays; 119 with fewer than 40 a second (27.4 -> 25.7, sharper by 0.07), most of them where a step seemed to bring nothing; 24 that warm up, 14 others.
+  In (a) 57 of 2856 runs by more than 0.9, most of them phones that warm up and stop a step early at 55 to 58, and held pages with real cover on a chip of 42 to 50 ms (27 -> 26).
+- *What the phone check says*: of 831 pages held from the start 790 were called held (810 before). 54 of 1912 that nobody held are called it too: all chips too slow for 30 in a browser that keeps one picture waiting. Only the line in the phone check is wrong then; they keep the step that gives the most.
+**Less work a picture**, where nobody sees it: while in the real world nobody near the player throws a shadow, the shadow map is emptied once and rests, and the floor is not searched for shadows, 22 looks for each of its pixels (`makeShadowRest` in floor.js). The picture is the same to one of 255, which two drawings of the same frame differ by as well;
+with software GL at 844 x 390 it takes 48 instead of 62 ms. Radar, compass and far figures are drawn in every frame now, not 30 times a second and every other time; with the processor slowed four times the HUD with its radar takes 0.08 to 0.28 ms a frame and four soldiers at 45 m 0.03 to 0.2, before as after: less than two measurements of the same thing differ by (a shared machine).
 **Beats of uneven length** (`U.cutFrame`, `test/unit/beats.test.mjs`). The rules (my movement, reload, recoil) are stepped in equal slices of at most 50 ms; everything that is only drawn (weapon, figures, sparks, grenades) goes through the whole time
 between two pictures at once, up to `LONGEST` = 0.1 s. Before, a beat of 67 ms moved the weapon by 50 ms only.
 - *The view* turns exactly as far as the phone in every picture: `Sensors.update` comes first in a frame, once, with the time of the picture and not of its first slice (at 90 degrees a second a beat of 67 ms turned the view by 3.0 degrees instead of 6.0, and the next one by 6.0 instead of 3.0).
@@ -2325,18 +2339,21 @@ between two pictures at once, up to `LONGEST` = 0.1 s. Before, a beat of 67 ms m
   where that picture had them. With a mouse it is as before. A grenade flies where the arc in the new picture says.
 **Who gives way** is decided in one place, `render/order.js`: finding friends matters most, then the picture, then real cover. The governor, the night picture (13.13) and the network's pace (16.5) each know how to need less; none of them watches the others.
 - *Hot*, one thing for each step of the heat, and with the first one the last touch over the camera picture rests (`finish.js`: a copy of the whole picture and four passes in every frame, for a trace of softness, moving grain and the glow of lamps; it comes back when the phone is cool): real cover looks a quarter as often; it rests for this match ("The phone is warm. Real cover rests for now."; in Settings its switch stays on and says that it is back with the next match); the picture loses a tenth of
-  its pixels and the night picture goes to `half`; another tenth, and the finder looks half as often (`Vision.calm` 1; the camera then gives 30 pictures a second, not 60); the finder a quarter. Without real cover: the picture, both, the finder a quarter (the version before did the first two at once). The night picture never goes to its plain filter for heat.
+  its pixels and the night picture goes to `half`; another tenth, and the finder looks half as often (`Vision.calm` 1); the finder a quarter, and then the camera's picture is 1280x720, never rarer. Without real cover: the picture, both, the finder a quarter (the version before did the first two at once). The night picture never goes to its plain filter for heat.
 - *Slow*: who makes the frames late gives way. A frame in which the network worked (and the one after it) is judged by the network's own pace alone, every other one by the governor and the night picture. Before those take what one sees at once
-  (30 frames a second, the last effects, the night picture's canvas) real cover goes, whoever is at fault (`spare`). After a step of the governor real cover measures anew, after a step of the night picture both do (only while real cover is at work).
-  On a screen of 120 pictures a second a network that makes it stutter costs the game half its rate first, an even 60, for as long as it is at work (`slower`, `gov.halve`); a late frame is one longer than the rate the game aims for, not a fixed 19 ms.
+  (the last effects, the night picture's canvas) real cover goes, whoever is at fault (`spare`). After a step of the governor real cover measures anew, after a step of the night picture both do (only while real cover is at work).
+  Everybody is measured by 60 a second, on a faster screen too (30 on a page that gets no more): what a screen of 120 shows beyond that is never paid for with real cover.
+  Neither finds a fault and still over 4 % is missing over 8 s, frames beside the network among them (`over`): it is both together. First the network looks half as often (`less(1)`), which nobody sees. Then the picture gives way, a step and if need be a second one (`press`); if that does not bring back a quarter of what was missing the steps are taken back and real cover looks still less (`less`).
+  When it does, or rests for the match, the picture gets back what it gave way for it (`back`), unless the phone is hot or something else went since.
+  While the governor tries something out the network begins no look (`hush`), and the night picture judges nothing.
   The night picture's canvas does not come back in a match: it also waits while the governor's first two steps, fewer pixels that hardly show, are being tried (`canvas`).
 - "At work" means begun: with the switch on but the camera off nothing waits for real cover to give way.
 - Cooler again: back in the other order, but real cover only with the next match, or when the player switches it on again himself after a slow stretch. All on made-up phones in `test/unit/order.test.mjs`; on no real phone.
-**Camera.** `client/camera.js` (pure): the main lens on the back, 1920x1080 or 1280x720, 60 pictures a second only on a strong, cool
-phone in good light. **Against bots alone** (`crew`, `company`) an iPhone is asked for 30: nothing looks for people then, 60 costs heat, and the one that was filmed gave 30 although it was asked for 60. As sharp as before. That is solo practice, and a match I host ("Create game") whose list shows me and
-nobody but bots. An open lobby waits for friends at 60, a guest is never alone, and an empty list (until a match's first snapshot) says nothing: it changes nothing. It goes to 30 in the 3-2-1, also when the camera has only just been opened (`CREW_GAP`), never in a running match, because the picture may stumble when a camera changes its
-rate; it goes back to 60 once, when a friend comes into a running match, and stays there when he leaves. Other phones are asked as before. `lightLevel` (bright, dim, dark, with room between them) decides from the picture's brightness: in the dark an
-iPhone, which holds exactly the rate it is given, is asked for 24 a second, so each may take a quarter longer; an Android phone
+**Camera.** `client/camera.js` (pure): the main lens on the back, 1920x1080, or 1280x720 on a weak or hot phone, and 60 pictures a second asked for always: by day, in a dim room, on a warm phone, against bots alone as with friends. `lightLevel` (bright, dim, dark, with room between them) decides from the picture's brightness, with the camera's rate and the exposure compensation taken out of it, and
+only **in the dark** no number is asked for at all: a request for 60 would make every picture there half as bright, so the phone's own camera decides between bright and many. Before, an iPhone was asked for 30 against bots alone and for 24 in the dark, and everybody for 30 in dim light and on a warm phone.
+Safari holds a running camera at the rate it has when the next request names none (read in WebKit's `RealtimeMediaSource`), so on an iPhone the camera is opened anew for that (`afresh`): in a match not in the 3 s after a shot, and only while the night picture's canvas lies over the video, which keeps the last picture until the new one is here (the video itself may go black) (`mayFree`); not again for a minute, then four, sixteen. If the phone refuses the new one, the camera is
+opened as at the start, with 60, and stays so for this match (`stay`). A street has lamps: it is the night until 30 s of real light or 60 s of a dim room have gone by without the dark, twice as long each time it was the night after all (`C.night`). Without a number an iPhone gives 30, each picture a tenth darker than at 24, and one of 60 in a dim room a quarter darker than at 30: the night picture lifts by that much more
+(`pose.thin`, on every phone), so the room and the street are shown as bright as they were. A camera of 60 has half the light in each picture: in a dim room the finder lays eight over each other instead of four, and what the night picture keeps of the ones before reaches as far back in time (`holdFor`). An Android phone
 stretches its exposure by itself and gets one step of `exposureCompensation` more where it offers that. `client/zoom.js`: from 1.5x the lens itself does as much of `G.self.zoom` as it can. `G.pose.lens` is what it has
 done in the picture on the glass; `R.camZoom` stays the whole zoom, `#cam` is scaled by `camZoom / lens` and the 3D view by
 `camZoom`, so drones stay glued. The stream is not reopened for a scope (that shows a black picture).
@@ -2549,7 +2566,7 @@ await Depth.get(say)         only after the player said yes. say({ part: 0..1, d
       Depth.notice           address of the licences beside the game, or ''
 await Depth.forget()         files and the note about this phone go
 await Depth.start({ video, poseAt, onAnswer, onMemory, onState, onLag, turned }) -> true when it looks
-      Depth.update(now, { moving, calm, cut, rate, slower })     once a frame while a match runs. No call, no look: menus and pauses cost nothing
+      Depth.update(now, { moving, calm, cut, rate, hush })     once a frame while a match runs. No call, no look: menus and pauses cost nothing
       Depth.floor(true) -> bool,  await Depth.floor(false) -> { ok, sure, why, looks, tilt: { x, z }, hfov, lensSure }
       Depth.stop()           the worker stays 45 s for the next round, then it goes
       Depth.state            'none' | 'absent' | 'rest' | 'start' | 'on' | 'off';  Depth.why, Depth.words() (one short line for the player, or '')
@@ -2648,7 +2665,7 @@ the other. 252 x 140 is never used: it hid 64 to 109 of 1254 open soldiers, 322 
   pictures of 24 rows go to the worker with the yaw of the 250 ms before; `delay.js` finds the delay at which picture shift and turn fit best. Until then 80 ms.
   The result is kept (`note.lag`), reported (`onLag`), and `Sensors.cameraDelay(s)` takes it over for the picture under the game as well.
 - **Steps**, never up again in the same match: 322 x 182; the same half as often; 280 x 154 half as often; off. A step comes when the middle of five passes is over
-  400 ms (gpu) or 600 ms (cpu), or when the game's own frames are a quarter longer, and over 1.14 times what the game's rate allows (19 ms at 60 a second, 9.5 at 120), while the network works than while it rests; at 120 a second the game goes to an even 60 first (14.13) (it measures anew after a step of the governor or the night picture: `Depth.settle`). Three failures in a
+  400 ms (gpu) or 600 ms (cpu), or when the game's own frames are a quarter longer, and over 1.14 times what the game's rate allows (19 ms: 60 a second is what counts, on a faster screen too), while the network works than while it rests; or by a little, when too few pictures come and the network has a part in it (`less`, 14.13: the first one at once, the others only when a smaller picture was no cure) (it measures anew after a step of the governor or the night picture: `Depth.settle`). Three failures in a
   row, more than 1000 MB, or no answer for 8 s twice: off for this match. The match itself never waits for any of it.
 
 - **What it costs the page.** Measured with a stand-in for the network that answers after 90 ms (on a phone the network runs on the graphics chip), by the thread's own clock.
@@ -2676,7 +2693,7 @@ worker's memory until the next look. Nothing about the room leaves the phone, no
 `src/client/check.js` measures, `src/ui/check.js` shows, 12 rows on one landscape screen: phone, browser, graphics chip, frame rate and worst frame, sound, line to
 friends, camera size and rate, turning, compass, steps, finding people, real cover. About 20 s. "Turn slowly from left to right." The line to friends is opened between two
 ends on the same phone (the quick second line too): it says that this browser can, not that two networks can. Real cover runs only if its files are here; else it says "Can do it, not downloaded yet" or why not.
-**The last real-world match** (`src/client/lastmatch.js`, counted in `main.js`): pictures a second in its first ten seconds and in its last ten, held at 30 by the browser or not (0 never, 1 for a while, 2 at the end), the ladder's step and the warmth at the end,
+**The last real-world match** (`src/client/lastmatch.js`, counted in `main.js`): pictures a second in its first ten seconds and in its last ten, held at 30 by the browser or not (0 never, 1 for a while, 2 at the end; the governor's trial tells, 14.13), the ladder's step and the warmth at the end,
 the camera's size and how many pictures a second it really gave, milliseconds a look of real cover and of the finder took (0: it did not look), seconds played. Pauses and time away do not count; a match under 5 s is not kept. Written when the match ends or the page is
 hidden, into `profile.last` on this phone and nowhere else. It is the 13th row, "Last match: 60 a second at first, 30 at the end". If the browser held the page at 30, in that match or now on the home screen (`held`: nine of ten gaps
 between 28 and 39 ms), the line below says so: "Your browser held the game at 30 pictures a second. What helps: Low Power Mode off, and let the phone cool down." (other phones: "battery saving off"). No page can switch that off itself.
@@ -2756,7 +2773,7 @@ Everything else in the game asks here and nowhere else. Points and directions ar
 | `wall`, `meets`, `between`, `touch`, `along`, `beyond`, `plan`, `hideFrom` | for the rules: chapter 18 |
 | `notice` | address of the licences, for How to play |
 | `onChange(f)`, `forget()` | state changes; everything seen and the files go |
-| `calm`, `works`, `busy`, `give(why)`, `settle()`, `wish`, `rate`, `slower` | for `render/order.js` (14.13): look less, is it at work, does the network work right now, rest for this match, measure anew, the player asked for it again |
+| `calm`, `works`, `busy`, `give(why)`, `settle()`, `less(most)`, `alone`, `wish`, `rate`, `hush` | for `render/order.js` (14.13): look less, is it at work, does the network work right now, rest for this match, measure anew, the player asked for it again |
 | `read(on)` | the HUD: the line of `ask` is on the screen, or another one is (13.10) |
 | `ask`, `hold`, `load`, `offer()`, `answered(yes)`, `turnOn()`, `turnOff()`, `about()`, `cannot()` | for the screens and for the 3-2-1 |
 
@@ -2932,7 +2949,7 @@ living room without any floor in it: no metres, the bot is drawn as before.
 
 ### 17.8 Tests
 
-- `test/unit/order.test.mjs` (who gives way, 14.13), `node test/e2e/glass.cjs [day|night]` (18.9), `node tools/artest.cjs friend` and `ages` (18.9; the older page may have real cover or not, it looks). Parts of the long ones run alone: `PT_PART=a|b` with `node test/e2e/hud.cjs --only layout --sizes WxH`, `PT_PART=figures|edges|back|new` with `cover`, `shots|nades|bot` with `rules`,
+- `test/unit/order.test.mjs` (who gives way, 14.13), `test/unit/ladder.test.mjs` (no cure, 14.13), `node test/e2e/glass.cjs [day|night]` (18.9), `node tools/artest.cjs friend` and `ages` (18.9; the older page may have real cover or not, it looks). Parts of the long ones run alone: `PT_PART=a|b` with `node test/e2e/hud.cjs --only layout --sizes WxH`, `PT_PART=figures|edges|back|new` with `cover`, `shots|nades|bot` with `rules`,
   `ffa|team|zone|horde` with `modes`, `PT_FRIEND=day|dim` (with `PT_PART=looks|shots` for half of it), and in `tools/playtest.cjs` `PT_PART=android|iphone|boss` with `aim`, `1/3`… with `sizes`, `short` with `boss` (the fight skips the health where nothing is checked), `PT_AGES=host|guest`.
 - `test/unit/room.bots.test.mjs` (a real host and real bots in the real `Room`), `test/unit/room.room.test.mjs` (the door: a whole match in numbers), `room.cut.test.mjs` (the two pictures against the truth of a made-up room), additions in
   `room.see.test.mjs`, `room.depth.test.mjs`, `host.test.mjs`, `bots.test.mjs`.

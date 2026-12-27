@@ -21,7 +21,7 @@ function gate() {
 }
 /** Bots that stand still: one 4.5 m away right of the dot, one 9 m away left of it. */
 function stage() {
-  const pt = window.__pt, G = pt.G, M = pt.mods, H = M.Host.H; M.Bots.tick = () => {}; M.Engine.pass = () => true;
+  const pt = window.__pt, G = pt.G, M = pt.mods, H = M.Host.H; M.Bots.tick = () => {};
   setInterval(() => {
     const s = G.self, me = [...H.players.values()].find((p) => !p.bot); me.hp = me.hpMax || 100;
     [...H.players.values()].filter((p) => p.bot && p.alive).forEach((p, i) => { const b = (s.yaw + (i ? -17 : 11)) * Math.PI / 180, d = i ? 9 : 4.5; p.hp = p.hpMax || 100; p.x = me.x + Math.sin(b) * d; p.z = me.z - Math.cos(b) * d; p.yaw = (s.yaw + 165 + 360) % 360; p.pitch = 0; p.hist.length = 0; p.posAt = H.now; });

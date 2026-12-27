@@ -26,7 +26,7 @@ function phone(how = {}) {
   P.video = { readyState: 4, videoWidth: 1280, videoHeight: 720 };
   P.go = () => P.D.start({ video: P.video, poseAt: (t, out) => { Object.assign(out, VIEW, { yaw: P.spin * t }); return true; }, onAnswer: (a) => P.answers.push(a), onMemory: (m) => P.mems.push(m), onState: (s, why) => P.said.push(s + (why ? ':' + why : '')) });
   /** Let time pass, frame by frame. */
-  P.run = async (secs, s = {}) => { const end = P.t + secs; while (P.t < end) { P.t += 1 / 60; for (const x of P.timers.slice()) if (x[0] <= P.t) { P.timers.splice(P.timers.indexOf(x), 1); x[1](); } await null; await null; await null; await null; await null; await null; P.D.update(P.t, { moving: false, calm: 0, cut: false, ...s }); } };
+  P.run = async (secs, s = {}) => { const end = P.t + secs; while (P.t < end) { P.t += 1 / (h.hz || 60); for (const x of P.timers.slice()) if (x[0] <= P.t) { P.timers.splice(P.timers.indexOf(x), 1); x[1](); } await null; await null; await null; await null; await null; await null; P.D.update(P.t, { moving: false, calm: 0, cut: false, ...s }); } };
   P.settle = async (p) => { let out, done = false; p.then((v) => { out = v; done = true; }); for (let i = 0; i < 2000 && !done; i++) await P.run(0.02); assert.ok(done, 'it came to an end'); return out; };
   return P;
 }
@@ -126,6 +126,9 @@ test('the delay of the camera is learned while turning, used, kept, and told', a
   const p = phone({}); await p.settle(p.go()); await p.run(1); assert.equal(p.workers[0].sent.some(([m]) => m.t === 'turn'), false, 'turning slowly: nothing is measured');
   const yaw = (t) => 40 * Math.sin(t * 2); p.D.stop(); const told = []; p.D.start({ video: p.video, poseAt: (t, out) => { Object.assign(out, VIEW, { yaw: yaw(t) }); return true; }, onLag: (s) => told.push(s) }); await p.run(4); const tiny = p.workers[0].sent.filter(([m]) => m.t === 'turn'); assert.ok(tiny.length > 20 && tiny.length < 70, String(tiny.length)); const m = tiny[5][0]; assert.equal(m.yaws.length, 26); assert.ok(Math.abs(m.yaws[10] - yaw(m.at - 0.1)) < 1e-3);
   p.workers[0].onmessage({ data: { t: 'lag', lag: 0.123, fit: 0.99, perDeg: 1.4 } }); assert.equal(p.D.lag, 0.123); assert.deepEqual(told, [0.123]); assert.equal(p.stored.room.lag, 0.123); const n = p.workers[0].sent.filter(([x]) => x.t === 'turn').length; await p.run(4); assert.equal(p.workers[0].sent.filter(([x]) => x.t === 'turn').length, n, 'known: no more tiny pictures');
+});
+test('whether the phone turns is a matter of degrees a second, not of how many pictures there are', async () => {
+  for (const hz of [30, 60, 90, 120, 144]) { const n = []; for (const spin of [10, 21]) { const p = phone({ hz }); p.spin = spin; await p.settle(p.go()); await p.run(3); n.push(p.workers[0].sent.filter(([m]) => m.t === 'turn').length); } assert.ok(n[0] === 0 && n[1] > 10, `${hz} pictures a second: at 10 and 21 degrees a second ${n.join(' and ')} tiny pictures`); }
 });
 test('forget: the files and the worker go; the verdict stays out of the way of a new try', async () => { const p = phone({}); await p.settle(p.go()); await p.settle(p.D.forget()); assert.equal(await p.D.has(), false); assert.equal(p.workers[0].dead, true); assert.equal(p.D.state, 'absent'); });
 test('clear: the sensors woke up somewhere else, so what the worker remembers goes; nothing to clear is no error', async () => {

@@ -73,6 +73,14 @@ const check = (name, ok, detail) => { results.push(!!ok); console.log((ok ? 'ok 
         const near = add(Object.assign({ name: 'Near', bot: 2, yaw: face(0) }, at(5, 0))), back = add(Object.assign({ name: 'Back', bot: 2, yaw: face(0) }, at(6, 180))); run(0.8);
         const ab = S.byId.get(back.id), an = S.byId.get(near.id), row = Array.from(ab.rig.u.uB.value); run(0.5); return { back: ab.rig.mesh.visible, near: an.rig.mesh.visible, still: row.every((v, i) => v === ab.rig.u.uB.value[i]), muzzle: Actors.muzzle(back.id, { x: 0, y: 0, z: 0 }) };
       });
+      // far away too, and at 60 and 120 pictures a second: the bones of somebody who walks are new in each one (SPEC 14.13)
+      const w = await page.evaluate(async () => {
+        const { begin, add, at, face, run, Actors, G } = window.__demo, S = Actors.debug(), out = {}; begin('ffa', 0);
+        const l = [5, 30, 60].map((d) => add(Object.assign({ name: 'At' + d, bot: 2, yaw: face(90) }, at(d, 0)))); run(0.8);
+        for (const hz of [60, 120]) out[hz] = l.map((p) => { let still = 0; const a = S.byId.get(p.id); for (let i = 0; i < 40; i++) { const was = Array.from(a.rig.u.uB.value); p.x += 2 / hz; p.rx = p.x; G.now += 1 / hz; Actors.update(1 / hz, G.now); if (i > 4 && was.every((v, k) => v === a.rig.u.uB.value[k])) still++; } return [a.rig.lod, still]; });
+        return out;
+      });
+      check('somebody who walks is moved in every picture, 5, 30 and 60 m away, at 60 and at 120 a second', [60, 120].every((hz) => w[hz].every((x) => x[1] === 0)) && w[60][2][0] > w[60][0][0], w);
       check('a figure behind me is neither drawn nor moved, its muzzle is still known', h.near && !h.back && h.still && h.muzzle === true, h);
     }
     check('no page errors or console noise', errors.length === 0 && logs.length === 0, { errors, logs: logs.slice(0, 5), lost });

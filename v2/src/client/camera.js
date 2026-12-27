@@ -24,16 +24,12 @@ export function pickRear(list, cur, canZoom) {
   return main ? main.deviceId : '';
 }
 
-/** The picture to ask for: { width, height, fps }. chip: what the phone can carry ('high' | 'mid' | 'low'); heat 0..2;
- *  light: see lightLevel (1: too little for 60 pictures a second, each would be half as bright). In the dark an iPhone is
- *  asked for 24: Safari holds exactly the rate it is given, so each picture may take a quarter longer (a third of a step
- *  more light; a friend who runs past at 5 m smears over 14 instead of 11 pixels). Chrome on Android asks the camera for
- *  "up to 30" as it is and the exposure stretches by itself: fewer would only be less smooth.
- *  alone: nobody but bots plays (company below). Then nothing looks for people, and an iPhone is asked for 30: 60 is among what heats
- *  it most, and the one that was filmed gave 30 a second in the sun although it was asked for 60. The picture stays as sharp. */
-export function cameraSize(chip, heat, light, apple, alone) {
+/** The picture to ask for: { width, height, fps }. chip: what the phone can carry ('high' | 'mid' | 'low'); heat 0..2: a hot phone gets a smaller picture, never a rarer one; light: see lightLevel.
+ *  fps: 60 is asked for always, by day, in a dim room, on a hot phone, whoever plays: how many come of it is up to the phone. Only in the dark it is 0, and no number is named at all: a request for 60 would
+ *  make every picture there half as bright, so the phone's own camera decides between bright and many (sensors.js leaves the word out). */
+export function cameraSize(chip, heat, light) {
   const big = chip !== 'low' && !(heat > 1);
-  return { width: big ? 1920 : 1280, height: big ? 1080 : 720, fps: light > 1 && apple ? 24 : chip === 'high' && !heat && !light && !(apple && alone) ? 60 : 30 };
+  return { width: big ? 1920 : 1280, height: big ? 1080 : 720, fps: light > 1 ? 0 : 60 };
 }
 /** Who plays? 'friends': a real person is in this match, or, before it, one may still come (may: a lobby is open, or the search for people was asked for).
  *  'alone': nobody but me and bots, for certain. '': not known yet: from the word that a match begins until its first snapshot a host's list of players is empty.
@@ -44,14 +40,15 @@ export function crew(G, may) {
   if (G.players) for (const q of G.players.values()) if (q.isMe) me = true; else if (!q.bot) return 'friends';
   return G.role === 'guest' ? 'friends' : me ? 'alone' : '';
 }
-/** Is a real person here, or may one be? What is not known counts as yes. */
-export const company = (G, may) => crew(G, may) !== 'alone';
-const DIM = 70, BRIGHT = 95, DARK = 34, DUSK = 58;       // mean brightness of the camera's picture, 0..255
+const DIM = 70, BRIGHT = 95, DARK = 34, DUSK = 42;       // mean brightness of the camera's picture, 0..255; DUSK as it would be at 60 pictures a second (58 at 30)
+/** What a picture has of the brightness of one that was given `than` times the light: half the light is 0.73 as bright on the glass. */
+export const bright = (than) => Math.pow(than, 0.45);
 /** How much light there is: 0 bright, 1 dim, 2 dark. was: the last answer, luma: how bright the picture is, ev: the
- *  exposure compensation it was taken with, which is taken out again, or the camera would argue with itself. */
-export function lightLevel(was, luma, ev) {
+ *  exposure compensation it was taken with, gap: s from one picture to the next. Both are taken out again, or the camera would argue with itself: in the dark it chooses its own rate, and a picture it took
+ *  a fifteenth of a second for looks bright; at 60 it would be as dark as before. */
+export function lightLevel(was, luma, ev, gap = 1 / 30) {
   const y = luma / Math.pow(2, (ev || 0) / 2.2);
-  if (y < DARK || (was > 1 && y < DUSK)) return 2;
+  if (y < DARK || (was > 1 && y * bright(Math.min(1, 1 / 60 / gap)) < DUSK)) return 2;
   return y < DIM || (was > 0 && y < BRIGHT) ? 1 : 0;
 }
 /** Exposure compensation in the dark, in steps of light (EV): one, or what the phone allows; 0 where it has none. */

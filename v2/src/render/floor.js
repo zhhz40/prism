@@ -47,6 +47,23 @@ void main() {
   if (a < 0.004) discard;
   gl_FragColor = vec4(0.012, 0.011, 0.014, a);
 }`;
+/** Is anything drawn that throws a shadow? o: the scene, or a part of it. */
+export function throwsShadow(o) {
+  if (!o.visible) return false; if (o.isMesh && o.castShadow && !(o.isInstancedMesh && !o.count)) return true;
+  for (const c of o.children) if (throwsShadow(c)) return true;
+  return false;
+}
+/** In a real room most of the time nobody near the player throws a shadow. Then the shadow map is emptied once and left alone, and the floor is not searched for shadows, 22 looks for
+ *  each of its pixels: the picture is the same, the phone stays cooler (SPEC 14.13). */
+export function makeShadowRest(renderer) {
+  let empty = false;
+  return {
+    /** Something else was drawn with this lamp, or the shadows were switched: the map is drawn again. */
+    wake(on) { empty = false; renderer.shadowMap.autoUpdate = !!on; },
+    /** Once a frame before it is drawn. on: shadows are on; real: in the real world (the range has its fixed shade in the map). Returns true when there is no shadow to look for. */
+    frame(scene, on, real) { const none = on && real && !throwsShadow(scene); renderer.shadowMap.autoUpdate = !!on && !(none && empty); empty = none; return none; },
+  };
+}
 export function makeFloor(T, renderer) {
   const geo = new T.PlaneGeometry(26, 26); geo.rotateX(-Math.PI / 2);
   const u = T.UniformsUtils.merge([T.UniformsLib.lights, { uDark: { value: 0.6 }, uSpan: { value: 26 }, uEye: { value: new T.Vector3() } }]);
@@ -54,8 +71,9 @@ export function makeFloor(T, renderer) {
   const mesh = new T.Mesh(geo, mat); mesh.name = 'real-floor'; mesh.receiveShadow = true; mesh.frustumCulled = false; mesh.renderOrder = -40; mesh.visible = false;
   return {
     mesh,
-    update(R, key, level) {
-      const on = R.isAR && key.castShadow && R.quality > 1;
+    /** none: nobody throws a shadow in this frame (makeShadowRest). */
+    update(R, key, level, none) {
+      const on = R.isAR && key.castShadow && R.quality > 1 && !none;
       if (mesh.visible !== on) mesh.visible = on;
       if (!on) return;
       const p = R.camera.position, e = R.camera.matrixWorld.elements, l = Math.hypot(e[8], e[10]) || 1;

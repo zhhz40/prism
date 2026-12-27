@@ -25,7 +25,7 @@ function gate() {
 }
 /** In the page, once the match runs: the bots neither move nor fire; the first stands where the dot is, the rest far off. */
 function stage([tracer, far]) {
-  const pt = window.__pt, G = pt.G, M = pt.mods, H = M.Host.H; M.Bots.tick = () => {}; M.Engine.pass = () => true;
+  const pt = window.__pt, G = pt.G, M = pt.mods, H = M.Host.H; M.Bots.tick = () => {};
   setInterval(() => {
     const s = G.self, me = [...H.players.values()].find((p) => !p.bot); me.hp = me.hpMax || 100;
     [...H.players.values()].filter((p) => p.bot && p.alive).forEach((p, i) => { const b = (s.yaw + (i ? 180 : 0)) * Math.PI / 180, d = i ? 30 : far || (G.world === 'ar' ? 5 : 9); p.hp = p.hpMax || 100; p.x = me.x + Math.sin(b) * d; p.z = me.z - Math.cos(b) * d; p.yaw = (s.yaw + 150 + 360) % 360; p.pitch = 0; p.hist.length = 0; p.posAt = H.now; });

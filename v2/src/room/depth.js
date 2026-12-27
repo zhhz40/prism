@@ -5,7 +5,7 @@
 //   await Depth.get(onProgress)  bring them and try them out; onProgress({ part: 0..1, done, total }) -> { ok, why }. Only after the player said yes.
 //   Depth.halt()                 stop that download                       await Depth.forget()  all of it goes, .tidy() only what an older network left behind
 //   await Depth.start({ video, poseAt(t, out), onAnswer, onMemory, onState, onLag, turned }) -> true when it is looking
-//   Depth.update(now, { moving, calm, cut, rate, slower })   once a frame while a match runs (now = seconds of performance.now()); no call, no look
+//   Depth.update(now, { moving, calm, cut, rate, hush })   once a frame while a match runs (now = seconds of performance.now()); no call, no look
 //   Depth.floor(true)            the floor look begins: the player turns for about 3 s with the phone at the bare floor (looks come fast). -> false: not looking
 //   await Depth.floor(false)     and ends -> { ok, sure 0..1, why, looks, tilt: { x, z }, hfov (the camera's real angle, 0 = not found out), lensSure }.
 //                                Takes about a second in the worker. With lensSure over 0.5 the worker reckons with that angle from then on, whatever poseAt says
@@ -13,7 +13,7 @@
 //   Depth.again()                the player asks for another try on a phone that was given up as too slow or the like: the verdict goes, the files stay
 //   await Depth.warm()           the network comes up now (the files are here), so that start() is quick; it goes again when no match follows
 //   Depth.stop()                 the match is over
-//   Depth.busy, rest(why), settle()   for render/order.js, which decides who gives way: is a picture being worked on; no more in this match; the frames have changed for another reason
+//   Depth.busy, rest(why), settle(), less(), alone   for render/order.js, which decides who gives way: is a picture being worked on; no more in this match; the frames have changed for another reason; too few pictures come: look less if it is the network's doing; is it plainly the network alone
 //   Depth.away(v)               the page goes out of sight (true) or is back: what was cut short then is not counted against the phone
 //   Depth.state  'none' | 'absent' (files not here) | 'rest' | 'start' | 'on' | 'off' (not on this phone, or given up for this match), Depth.why, Depth.words()
 //
@@ -65,7 +65,7 @@ export function makeDepth(o) {
     /** The network is at work on a picture now. */
     get busy() { return !!out; },
     /** Told by who gives way (render/order.js): give it up for this match; and: something else changed the length of the frames, compare anew. */
-    rest: (why) => { if (user) off(why); }, settle: () => { if (pace) pace.settle(); },
+    rest: (why) => { if (user) off(why); }, settle: () => { if (pace) pace.settle(); }, less: (most) => !!(pace && user && pace.less(most)), get alone() { return !!pace && pace.alone; },
   };
 
   /* ---------- the note this phone keeps ---------- */
@@ -177,11 +177,11 @@ export function makeDepth(o) {
   function update(t, s) {
     if (D.state !== 'on' || !user) return;
     if (out && prev && t - prev > AWAY) out.sent += t - prev;                          // the page stood still, a call or a locked phone: the worker had no time either
-    pace.frame((t - prev) * 1000, s.rate, s.slower); prev = t;
+    const gap = t - prev; pace.frame(gap * 1000, s.rate); prev = t;
     if (!up) return; if (out && t - out.sent > Math.max(LOST, 0.01 * (D.ms || 0))) { lost(); return; }
     const v = user.video; if (!v || v.readyState < 2 || !v.videoWidth || !user.poseAt(t, P)) return;
-    const turn = Math.abs(P.yaw - prevYaw) * 60; if (turn === turn) spin += (Math.min(turn, 400) - spin) * 0.2; prevYaw = P.yaw;       // about degrees a second; only "is it turning"
-    P.moving = !!s.moving; P.sweep = sweep; P.calm = s.calm | 0; P.cut = !!s.cut;
+    const turn = Math.abs(P.yaw - prevYaw) / Math.min(Math.max(gap, 0.004), 0.1); if (turn === turn) spin += (Math.min(turn, 400) - spin) * (1 - Math.exp(-13 * Math.min(gap, 0.1))); prevYaw = P.yaw;       // about degrees a second, at any rate of pictures; only "is it turning"
+    P.moving = !!s.moving; P.sweep = sweep; P.calm = s.calm | 0; P.cut = !!s.cut; P.hush = !!s.hush;
     const side = !!(user.turned && user.turned());
     if (pace.due(t, P)) look(t, v, side);
     else if (!learned) tinyLook(t, v, side, s);

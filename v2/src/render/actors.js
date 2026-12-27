@@ -1554,7 +1554,7 @@ function stepSmoke(dt) {
 // ---------------------------------------------------------------------------------------------- actors
 function makeActor(p) {
   return {
-    id: p.id, p, kind: -1, rig: null, seen: 0, seed: Math.random(), odd: S.list.length & 1, fresh: true, accX: 0, accZ: 0, away: false, mo: null, owed: 0, crouch: 0, brace: 0,
+    id: p.id, p, kind: -1, rig: null, seen: 0, seed: Math.random(), fresh: true, accX: 0, accZ: 0, away: false, mo: null, crouch: 0, brace: 0,
     x: 0, z: 0, vx: 0, vz: 0, spd: 0, dirX: 0, dirZ: -1, accLean: 0, moveW: 0, phase: Math.random(), bodyYaw: 0, legYaw: 0, tw: 0, turn: 0, back: false, pitch: 0,
     ads: 0, alert: 0, weapon: 'pulse', kick: 0, kickSide: 1, rec: 0, recAmp: 1, flare: 0, shotAt: -9,
     flinch: 0, flinchK: 0, pushX: 0, pushZ: 1, hitHead: false, hitZone: 'body', downWay: 0, look: null, gunX: 0, gunY: 1.4, gunZ: 0, gunQ: null, handP: null, handQ: null, flash: 0, hurtByMe: -9,
@@ -1804,8 +1804,7 @@ function drawTrooper(a, p, rig, boss, slow, now, dt, tgt) {
   if (a.away) { a.away = false; Trooper.reset(m); }
   mesh.visible = true; mesh.position.set(a.x, 0, a.z); mesh.rotation.y = -a.bodyYaw * DEG; mesh.scale.setScalar(sc);
   const lod = Trooper.levelFor(a.dist / sc, S.pxTan / 422, S.quality, rig.lod), bid = boss ? a.bossId : '';
-  a.owed = (a.owed || 0) + dt;
-  if (lod < 3 || down || a.fresh || ts < 1 || (S.tick + a.odd) % 2 === 0) { Trooper.move(a, u.uB.value, Math.min(0.1, a.owed) / Math.sqrt(sc), now, ts, down, td); a.owed = 0; }        // far away every other frame is enough
+  Trooper.move(a, u.uB.value, Math.min(0.1, dt) / Math.sqrt(sc), now, ts, down, td);
   if (lod !== rig.lod || rig.boss !== bid || rig.gun !== m.gun) { rig.lod = lod; rig.boss = bid; rig.gun = m.gun; mesh.geometry = Trooper.geometry(lod, m.gun, bid); }
   if (!a.look || a.bossLook !== a.bossId) { a.bossLook = a.bossId; a.look = (boss && BOSS_LOOKS[a.bossId]) || LOOKS[Math.floor(a.seed * 977) % LOOKS.length]; }
   const skin = p.bot ? '' : p.skin || 'stock';                // people show the finish they wear

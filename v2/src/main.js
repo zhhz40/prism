@@ -107,7 +107,7 @@ function boot() {
   const step = (name, fn) => { try { fn(); } catch (err) { stepErr[name] = (stepErr[name] || 0) + 1; if (stepErr[name] <= 3) report(name, err); } };
   function frame(t) {
     window.requestAnimationFrame(frame);
-    if (ctx.R && !Engine.pass(t)) return;                              // a steady 30 or 60 on a faster screen
+    if (ctx.R) Engine.beat(t);                                         // it only listens: every frame the browser hands out is drawn
     const began = performance.now();
     if (later.length && window.__pt.frames > 1) bring();
     const now = t / 1000, cut = U.cutFrame(t - last), real = cut.real, slices = cut.slices, d = cut.step, dt = cut.seen; last = t;

@@ -242,10 +242,10 @@ const V = {
     if (sent && performance.now() - sent.at > LOST_MS) { sent = null; if (++errors > 3) { fail('error'); return; } }
     if (now < nextAt && worker && V.seen !== true && aim.shot > passAt && aim.shot > hurryAt && now - passAt >= MIN_GAP) { hurryAt = aim.shot + HURRY; nextAt = now; }
     if (document.hidden || video.readyState < 2 || !video.videoWidth) return;
-    const dim = shade < DIM && V.luma >= VOID ? (shade < NIGHT ? RING.length : RING.length / 2) : 0;
-    if (dim && now >= nextAt - dim * FRAME) try { gather(now); } catch (e) { if (++errors > 12) fail('error'); return; }
+    const film = Math.min(FRAME, Math.max(FRAME / 2, aim.gap || FRAME)), dim = shade < DIM && V.luma >= VOID ? (shade < NIGHT || film < 0.75 * FRAME ? RING.length : RING.length / 2) : 0;
+    if (dim && now >= nextAt - dim * film) try { gather(now, film); } catch (e) { if (++errors > 12) fail('error'); return; }
     if (worker && !sent && now < nextAt && wide(now, dim)) return;
-    if (sent || now < nextAt || (dim && plan && laid(now) < dim && now - plan.t < dim * 1.3 * FRAME)) return;
+    if (sent || now < nextAt || (dim && plan && laid(now) < dim && now - plan.t < dim * 1.3 * film)) return;
     const job = plan || { t: now, i: 0, geo: 0, tan: aim.tan, lag: [0, 0, 0, 0, 0] }; job.id = ++sentN; job.at = performance.now(); if (first) { first = false; warmAt = job.at; }
     V.cutAt = now;
     try { if (plan) { plan = null; layOver(job); } else { point(job); cutOut(job); draw(ctx2d, job); raw = canvas; } } catch (e) { if (++errors > 12) fail('error'); return; }
@@ -472,13 +472,13 @@ function draw(ctx, job) {
 /* In the dark (SPEC 13.13) one picture is mostly noise, and a brighter one is only brighter noise. So the last few pictures are laid over each other, each
  * moved by what the phone has turned since, and by what the person walks who is in the sights: what is there stays, the noise is another one each time. Laid
  * over each other they add up, which is also what makes them bright. The page's canvas does it: nothing is read back, nothing is kept. */
-const DIM = 50, NIGHT = 22, FRAME = 1 / 30, BRIGHT = 85;       // under DIM (mean brightness) four are laid over each other, under NIGHT eight; BRIGHT: how bright the detector's picture is then
+const DIM = 50, NIGHT = 22, FRAME = 1 / 30, BRIGHT = 85;       // under DIM (mean brightness) four are laid over each other, under NIGHT eight; a camera that gives 60 a second has half the light in each, so there it is eight as well (aim.gap: s between two of them); BRIGHT: how bright the detector's picture is then
 const RING = Array.from({ length: 8 }, () => ({ pic: null, ctx: null, t: -9, i: -1, yaw: 0, pitch: 0, roll: 0, tan: 1, side: 0, lag: [0, 0, 0, 0, 0] }));
 let plan = null, raw = null, ringN = 0, filmAt = -1;         // plan: the look the pictures are gathered for; raw: a picture as it came, for how bright it is; filmAt: the camera's own time of the last one
 /** The picture the camera has now, if it is a new one, into the ring. */
-function gather(now) {
+function gather(now, gap) {
   const film = video.currentTime, last = RING[(ringN + RING.length - 1) % RING.length];
-  if (film > 0 ? film === filmAt : now - last.t < 0.8 * FRAME) return;
+  if (film > 0 ? film === filmAt : now - last.t < 0.8 * gap) return;
   filmAt = film; if (!plan) { plan = { t: now, i: 0, geo: 0, tan: aim.tan, lag: [0, 0, 0, 0, 0] }; cutOut(plan); }
   const r = RING[ringN++ % RING.length];
   if (!r.pic) { r.pic = document.createElement('canvas'); r.pic.width = r.pic.height = N; r.ctx = r.pic.getContext('2d', { alpha: false }); r.ctx.imageSmoothingQuality = 'medium'; }

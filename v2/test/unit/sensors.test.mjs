@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { lensRange, makeLens, growth, thumb, THUMB } from '../../src/client/zoom.js';
-import { isApple, pickRear, rearUnsure, cameraSize, company, crew, refusedText, lightLevel, evFor } from '../../src/client/camera.js';
+import { isApple, pickRear, rearUnsure, cameraSize, crew, refusedText, lightLevel, evFor } from '../../src/client/camera.js';
 import { hintKind } from '../../src/client/app.js';
 import { deviceMatrix, cameraPose, topEdgeHeading, ease, trackFix, makeFlick, makeSteps, createSensors } from '../../src/client/sensors.js';
 
@@ -269,63 +269,94 @@ test('pickRear: iPhone swaps the ultra-wide and the tele for the main camera, an
 test('rearUnsure: the list is only asked for when another camera could be the right one', () => {
   for (const [l, z, want] of [['camera2 0, facing back', true, false], ['camera2 2, facing back', true, true], ['Back Triple Camera', false, true], ['Back Triple Camera', true, false], ['Back Camera', false, false], ['', false, false]]) assert.equal(rearUnsure(l, z), want, l);
 });
-test('cameraSize: by what the phone carries; heat and dim light take the pictures a second first', () => {
-  assert.deepEqual(cameraSize('high', 0, false), { width: 1920, height: 1080, fps: 60 });
-  assert.equal(cameraSize('high', 0, true).fps, 30); assert.equal(cameraSize('high', 1, false).fps, 30);
-  assert.equal(cameraSize('mid', 2, false).width, 1280); assert.deepEqual(cameraSize('low', 0, false), { width: 1280, height: 720, fps: 30 });
-});
-test('at night an iPhone, which holds its rate, takes 24 longer pictures a second; other phones stretch them by themselves', () => {
-  assert.equal(cameraSize('high', 0, 2, true).fps, 24); assert.equal(cameraSize('mid', 0, 2, true).fps, 24);
-  assert.equal(cameraSize('high', 0, 2, false).fps, 30); assert.equal(cameraSize('high', 0, 1, true).fps, 30); assert.equal(cameraSize('high', 0, 0, true).fps, 60);
-  assert.equal(cameraSize('high', 0, 2, true).width, 1920, 'no smaller picture for it');
-});
-test('against bots alone an iPhone\'s camera is asked for 30 pictures a second, sharp as ever; with friends, and on other phones, all is as it was', () => {
-  assert.deepEqual(cameraSize('high', 0, 0, true, true), { width: 1920, height: 1080, fps: 30 });
+test('cameraSize: by what the phone carries; heat makes the picture smaller, never rarer', () => {
   for (const heat of [0, 1, 2]) for (const light of [0, 1, 2]) for (const chip of ['high', 'mid', 'low']) {
-    assert.deepEqual(cameraSize(chip, heat, light, true, false), cameraSize(chip, heat, light, true), 'with friends'); assert.deepEqual(cameraSize(chip, heat, light, false, true), cameraSize(chip, heat, light, false), 'another phone');
-    const a = cameraSize(chip, heat, light, true, true), b = cameraSize(chip, heat, light, true, false); assert.deepEqual([a.width, a.fps], [b.width, Math.min(30, b.fps)], 'never a smaller picture for it');
+    const z = cameraSize(chip, heat, light), big = chip !== 'low' && heat < 2; assert.deepEqual([z.width, z.height], big ? [1920, 1080] : [1280, 720], [chip, heat, light].join()); assert.equal(z.fps, light > 1 ? 0 : 60, 'in the dark no number is named');
   }
-  const G = (phase, ...who) => ({ phase, players: new Map(who.map((q, i) => ['p' + i, q])) }), me = { isMe: true }, bot = { bot: 2, foe: true }, friend = { name: 'Sam' };
-  assert.equal(company(G('play', me, bot), false), false); assert.equal(company(G('play', me, bot), true), false, 'a lobby nobody came to: its match is against bots alone'); assert.equal(company(G('countdown', me, bot, friend), true), true); assert.equal(company(G('play', me, friend), false), true);
-  assert.equal(company(G('lobby', me), true), true, 'somebody may still come'); assert.equal(company(G('home'), true), true); assert.equal(company(G('home'), false), false, 'solo practice, before its match is there'); assert.equal(company({ phase: 'play' }, false), true, 'nobody knows');
 });
 test('alone is only who knows it: an empty list, one without me, and a guest\'s are company', () => {
   const G = (role, phase, ...who) => ({ role, phase, players: new Map(who.map((q, i) => ['p' + i, q])) }), me = { isMe: true }, bot = { bot: 2, foe: true }, friend = { name: 'Sam', away: true };
   for (const phase of ['countdown', 'play', 'end']) {
-    for (const may of [true, false]) { assert.equal(crew(G('host', phase), may), '', 'the first snapshot is not here yet'); assert.equal(company(G('host', phase), may), true); assert.equal(company(G('host', phase, bot), may), true, 'a list without me'); assert.equal(company(G('guest', phase), may), true); assert.equal(company(G('guest', phase, me, bot), may), true, 'a guest has a host'); }
+    for (const may of [true, false]) { assert.equal(crew(G('host', phase), may), '', 'the first snapshot is not here yet'); assert.equal(crew(G('host', phase, bot), may), '', 'a list without me'); assert.equal(crew(G('guest', phase), may), 'friends'); assert.equal(crew(G('guest', phase, me, bot), may), 'friends', 'a guest has a host'); }
     assert.equal(crew(G('host', phase, me, bot, bot), true), 'alone'); assert.equal(crew(G('host', phase, me), true), 'alone'); assert.equal(crew(G('host', phase, me, bot, friend), true), 'friends', 'a friend who lost the line comes back');
     assert.equal(crew(G('solo', phase), false), 'alone', 'practice: nobody can come'); assert.equal(crew(G('solo', phase, me, bot), false), 'alone');
   }
+  assert.equal(crew(G('host', 'lobby', me), true), 'friends', 'somebody may still come'); assert.equal(crew(G('', 'home'), true), 'friends'); assert.equal(crew(G('', 'home'), false), 'alone', 'solo practice, before its match is there'); assert.equal(crew({ phase: 'play' }, false), '', 'nobody knows');
 });
 
-/** A phone with a camera, without a page: what the camera is asked for is written down. */
-async function filming(role, run) {
-  const L = [], clock = { t: 100 }, was = [globalThis.window, globalThis.document, Object.getOwnPropertyDescriptor(globalThis, 'navigator')];
-  const track = { readyState: 'live', label: '', addEventListener() {}, removeEventListener() {}, stop() { this.readyState = 'ended'; }, getSettings: () => ({}), getCapabilities: () => ({}), applyConstraints(c) { L.push([Math.round((clock.t - 100) * 10) / 10, G.phase, c.frameRate.ideal]); return Promise.resolve(); } };
-  const stream = { getTracks: () => [track], getVideoTracks: () => [track] }, media = { getUserMedia: async (c) => { L.push([Math.round((clock.t - 100) * 10) / 10, G.phase, c.video.frameRate.ideal]); return stream; } };
+/** A phone with a camera, without a page: what the camera is asked for is written down, [s, phase, how, pictures a second (0: no number), width]. own: the pictures a second its camera takes when it may choose and has little light;
+ *  a camera that runs keeps its rate on an iPhone when the next request names none. film: the page is told of every camera picture (requestVideoFrameCallback), one of `each` animation frames. refuse(n, c): the n-th opening fails with that name. */
+async function filming({ role = 'solo', apple = true, own = 30, film = false, each: one = 1, refuse = () => '', ev = false, mods }, run) {
+  const L = [], clock = { t: 100 }, was = [globalThis.window, globalThis.document, Object.getOwnPropertyDescriptor(globalThis, 'navigator')], open = [], cam = { fps: 30, ev: 0, shot: 0 }; let calls = [], opens = 0;
+  const note = (how, c) => L.push([Math.round((clock.t - 100) * 10) / 10, G.phase, how, c.frameRate ? c.frameRate.ideal : 0, c.width.ideal]), rate = (c, fresh) => { if (c.frameRate) cam.fps = c.frameRate.ideal; else if (fresh || !apple) cam.fps = own; };
+  const lens = () => { const track = { readyState: 'live', label: '', addEventListener() {}, removeEventListener() {}, stop() { this.readyState = 'ended'; }, getSettings: () => ({}), getCapabilities: () => (ev ? { exposureCompensation: { min: -2, max: 2, step: 1 / 3 } } : {}), applyConstraints(c) { if (c.width) { note('tune', c); rate(c); } for (const a of c.advanced || []) if ('exposureCompensation' in a) cam.ev = a.exposureCompensation; return Promise.resolve(); } }; open.push(track); return { getTracks: () => [track], getVideoTracks: () => [track] }; };
+  const media = { getUserMedia: async (c) => { note('open', c.video); const no = refuse(++opens, c.video); if (no) { const e = new Error('no'); e.name = no; throw e; } rate(c.video, true); return lens(); } };
   const W = { isSecureContext: true, addEventListener() {}, removeEventListener() {}, setTimeout, clearTimeout }; W.self = W.top = W; let n = 0;
-  globalThis.window = W; globalThis.document = { hidden: false, addEventListener() {} }; Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { maxTouchPoints: 5, userAgent: 'iPhone', mediaDevices: media } });
-  const G = { pose: {}, self: { weapon: 'pulse' }, players: new Map(), phase: 'lobby', role, world: 'ar' }, S = createSensors({ now: () => clock.t }), V = S.vision, state = V.state; V.state = 'on';      // the finder is there: this is about the camera
-  const go = (secs) => { for (let i = 0; i < secs * 30; i++) { clock.t += 1 / 30; S.update(1 / 30, clock.t); } }, list = (...who) => { G.players = new Map(who.map((q) => ['p' + n++, q])); };
-  try { S.init({ G, View: { screenAngle: () => 90, rot: false }, dom: { cam: { setAttribute() {}, play() {}, offsetWidth: 9, get currentTime() { return clock.t; } } }, R: { chip: 'high' } }); await S.prep({ camera: true, vision: role !== 'solo' }); await run(G, go, list, L); }
-  finally { S.stop(); V.state = state; [globalThis.window, globalThis.document] = was; if (was[2]) Object.defineProperty(globalThis, 'navigator', was[2]); }
+  globalThis.window = W; globalThis.document = { hidden: false, addEventListener() {} }; Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { maxTouchPoints: 5, userAgent: apple ? 'iPhone' : 'Android', mediaDevices: media } });
+  const G = { pose: {}, self: { weapon: 'pulse', lastShot: -9 }, players: new Map(), phase: 'lobby', role, world: 'ar' }, S = createSensors({ now: () => clock.t }), V = S.vision, state = V.state, looks = V.light, calm = V.calm; V.state = 'on';      // the finder is there: this is about the camera
+  const go = async (secs, each) => { for (let i = 0; i < secs * 60; i++) { clock.t += 1 / 60; cam.shot += cam.fps / 60; if (film && i % one === 0 && calls.length && Math.floor(cam.shot) > (cam.seen || 0)) { cam.seen = Math.floor(cam.shot); const l = calls; calls = []; for (const f of l) f(clock.t * 1000, { mediaTime: cam.seen / cam.fps, presentedFrames: cam.seen }); } S.update(1 / 60, clock.t); if (each) each(clock.t); if (i % 5 === 0) await null; } }, list = (...who) => { G.players = new Map(who.map((q) => ['p' + n++, q])); };
+  const see = (luma) => { V.light = () => luma; }, place = (at30) => { V.light = () => Math.min(250, at30 * Math.pow(30 / cam.fps, 0.45) * Math.pow(2, cam.ev / 2.2)); };      // the picture stays the same | the light does, and a camera at its limit gives every picture what its rate leaves
+  const eye = { setAttribute() {}, play() {}, offsetWidth: 9, get currentTime() { return clock.t; }, ...(film ? { requestVideoFrameCallback(f) { calls.push(f); } } : {}) };
+  try { see(120); S.init({ G, View: { screenAngle: () => 90, rot: false }, dom: { cam: eye }, R: { chip: 'high' }, mods }); await S.prep({ camera: true, vision: role !== 'solo' }); await run({ G, S, go, list, asked: L, see, place, V, clock, open, cam }); }
+  finally { S.stop(); V.state = state; V.light = looks; V.calm = calm; [globalThis.window, globalThis.document] = was; if (was[2]) Object.defineProperty(globalThis, 'navigator', was[2]); }
 }
 const ME = { isMe: true }, BOT = { bot: 2, foe: true }, SAM = { name: 'Sam', foe: true, bot: 0 };
-test('a match I host with nobody but bots: 30 pictures a second before it begins, also when it begins at once; 60 again, once, when a friend comes in', () => filming('host', (G, go, list, asked) => {
-  go(2); assert.deepEqual(asked, [[0, 'lobby', 60]], 'somebody may still come'); G.phase = 'countdown'; list(); go(0.5); assert.equal(asked.length, 1, 'no list yet: nothing is known and nothing changes');
-  list(ME, BOT); go(3); assert.deepEqual(asked.slice(1).map((a) => a.slice(1)), [['countdown', 30]]); G.phase = 'play'; go(20); assert.equal(asked.length, 2, 'nothing changes while they play');
-  list(ME, BOT, SAM); go(2); assert.deepEqual(asked.slice(2).map((a) => a.slice(1)), [['play', 60]]); list(ME, BOT); go(30); assert.equal(asked.length, 3, 'he goes: no change of the rate inside a match');
-  G.phase = 'end'; go(2); G.phase = 'countdown'; list(); go(0.5); list(ME, BOT); go(3); assert.equal(asked.length, 4); assert.equal(asked[3][2], 30); G.phase = 'play'; go(5); G.phase = 'end'; go(3); G.phase = 'countdown'; list(); go(0.5); list(ME, BOT); go(3); G.phase = 'play'; go(12); assert.equal(asked.length, 4, 'one match after the other against bots: it stays at 30');
+test('the camera is asked for 60 pictures a second, whoever plays, whoever comes and goes, from the lobby to the end: nothing changes for it', async () => {
+  for (const apple of [true, false]) for (const role of ['solo', 'host', 'guest']) await filming({ role, apple }, async ({ G, go, list, asked }) => {
+    await go(10); G.phase = 'countdown'; list(); await go(1); list(ME, BOT); await go(3); G.phase = 'play'; await go(20); list(ME, BOT, SAM); await go(12); list(ME, BOT); await go(12); G.phase = 'end'; await go(3);
+    assert.deepEqual(asked, [[0, 'lobby', 'open', 60, 1920]], role);
+  });
+});
+test('a dim room and a warm phone: still 60; a hot one: a smaller picture, and 60 of them', () => filming({}, async ({ go, asked, see, V }) => {
+  see(50); await go(20); V.calm = 1; await go(20); assert.equal(asked.length, 1, JSON.stringify(asked)); V.calm = 2; await go(20); assert.deepEqual(asked.slice(1).map((a) => a.slice(2)), [['tune', 60, 1280]]);
 }));
-test('with a friend the rate never changes, however late the first list comes: not on his phone, not on mine', async () => {
-  for (const role of ['host', 'guest']) await filming(role, (G, go, list, asked) => { go(10); G.phase = 'countdown'; list(); go(role === 'guest' ? 3.9 : 1); if (role === 'guest') { G.phase = 'play'; go(2); } list(ME, BOT, SAM); go(3); G.phase = 'play'; go(20); assert.deepEqual(asked.map((a) => a[2]), [60], role); });
+test('in the dark no number is named, so that the camera chooses between bright and many: another phone is told so, an iPhone\'s camera is opened anew for it, once', async () => {
+  await filming({ apple: false }, async ({ go, asked, see }) => { see(20); await go(30); assert.deepEqual(asked.slice(1).map((a) => a.slice(2)), [['tune', 0, 1920]]); see(120); await go(40); assert.equal(asked.at(-1)[3], 60, 'day again, 60 again'); });
+  await filming({}, async ({ G, go, asked, see, open }) => {
+    see(20); G.phase = 'countdown'; let blink = 0; await go(6, () => { if (!G.pose.camera) blink++; }); assert.deepEqual(asked.slice(1).map((a) => a.slice(1)), [['countdown', 'open', 0, 1920]]); assert.ok(asked[1][0] < 4.5, 'at the first sight of the dark: ' + asked[1][0]);
+    assert.equal(open[0].readyState, 'ended'); assert.equal(blink, 0, 'the last picture stands until the new one is there'); G.phase = 'play'; await go(60); assert.equal(asked.length, 2, 'and not again');
+  });
+});
+test('a hand before the lens is not the night; and an iPhone\'s camera is not opened again in a fight, nor every time a lamp goes out', () => filming({}, async ({ G, go, asked, see, clock }) => {
+  G.phase = 'play'; await go(4); see(10); await go(0.6); see(120); await go(20); assert.equal(asked.length, 1, JSON.stringify(asked));
+  see(20); await go(12, (t) => { G.self.lastShot = t; }); assert.equal(asked.length, 1, 'he is shooting'); await go(5); assert.equal(asked.length, 2); assert.equal(asked[1][2], 'open');
+  const opened = () => asked.filter((a) => a[2] === 'open').map((a) => a[0]); for (let i = 0; i < 20; i++) { see(120); await go(40); see(20); await go(12); } const l = opened(); assert.ok(l.length >= 3 && l.length <= 4, 'in seventeen minutes of long light and dark: ' + JSON.stringify(l)); for (let i = 2; i < l.length; i++) assert.ok(l[i] - l[i - 1] >= 60 * Math.pow(4, i - 2), JSON.stringify(l)); assert.ok(clock.t > 1000);
+}));
+test('a street at night with lamps: a lamp is no day. The camera keeps the long, bright pictures it chose in the dark, and is not asked for 60 and opened anew at every one', async () => {
+  for (const apple of [true, false]) for (const [dark, lamp] of [[15, 10], [30, 15], [60, 20]]) for (const at of [75, 110]) await filming({ apple }, async ({ G, go, asked, place, cam }) => {
+    let thin = 0, all = 0, from = 0; place(25); G.phase = 'countdown'; await go(5); G.phase = 'play'; for (let i = 0; i < 600 / (dark + lamp); i++) { place(25); from = i ? 0 : 3; await go(dark, () => { all++; if (cam.fps > 30) thin++; }); place(at); await go(lamp); }
+    const say = [apple, dark, lamp, at, JSON.stringify(asked)].join(' '); assert.ok(thin / all < 0.05, (100 * thin / all).toFixed(0) + ' % of the dark at 60: ' + say); assert.ok(asked.length <= 3, say);
+  });
+  await filming({}, async ({ G, go, asked, place }) => { place(25); G.phase = 'countdown'; await go(5); G.phase = 'play'; place(75); await go(75); assert.equal(asked.at(-1)[3], 60, 'a dim room for good: 60 again ' + JSON.stringify(asked)); });
+  await filming({}, async ({ G, go, asked, place }) => { place(25); G.phase = 'countdown'; await go(5); G.phase = 'play'; place(160); await go(45); assert.equal(asked.at(-1)[3], 60, 'out into the light: 60 soon ' + JSON.stringify(asked)); });
+});
+test('an evening whose light does not change: the camera is not sent back and forth, however few and bright the pictures are that the phone takes by itself', async () => {
+  for (const ev of [false, true]) for (const own of [30, 24, 20, 15, 10]) { const bad = []; for (let at = 20; at <= 120; at += 3) await filming({ apple: false, own, ev, film: true }, async ({ G, go, asked, place }) => { place(at); G.phase = 'play'; await go(150); if (asked.length > 3) bad.push([at, asked.length]); }); assert.deepEqual(bad, [], own + ' a second, ' + ev); }
+});
+test('a hot phone in the dark gets its smaller picture at once, also while its camera waits to be opened anew', () => filming({}, async ({ G, go, asked, see, V }) => {
+  G.phase = 'play'; see(20); await go(6); assert.deepEqual(asked.at(-1).slice(2), ['open', 0, 1920]); see(160); await go(45); assert.equal(asked.at(-1)[3], 60); see(20); await go(9); assert.equal(asked.at(-1)[3], 60, 'not again so soon'); const at = asked.length; V.calm = 2; await go(6); assert.deepEqual(asked.slice(at).map((a) => a.slice(2)), [['tune', 60, 1280]], JSON.stringify(asked));
+}));
+test('the camera that was given away for the dark is refused or busy: it is back within a second or so as it was at the start, and stays so for this match', async () => {
+  for (const name of ['NotAllowedError', 'NotReadableError', 'AbortError']) for (const only of [true, false]) await filming({ refuse: (n, c) => (n === 2 || (only && n > 2 && !c.frameRate) ? name : '') }, async ({ G, go, asked, see }) => {
+    G.phase = 'play'; await go(3); see(20); let none = 0; await go(8, () => { if (!G.pose.camera) none++; }); assert.deepEqual(asked.slice(1).map((a) => a.slice(2)), [['open', 0, 1920], ['open', 60, 1920]], name + JSON.stringify(asked)); assert.ok(asked[2][0] - asked[1][0] < 1.1); assert.equal(none, 0, 'nobody noticed'); await go(300); assert.equal(asked.length, 3, 'and is not given away again');
+  });
+  await filming({ refuse: (n) => (n > 1 ? 'NotAllowedError' : '') }, async ({ G, go, asked, see }) => { G.phase = 'play'; await go(3); see(20); await go(60); assert.ok(asked.length <= 6 && asked.length > 3, 'and one who says no for good is not asked for ever: ' + JSON.stringify(asked)); });
+});
+test('in a match it is given away only while the night picture lies over the video: that one keeps the last picture, the video may go black', async () => {
+  for (const up of [true, false]) await filming({ mods: { Engine: { get nightPicture() { return up ? {} : null; } } } }, async ({ G, go, asked, see }) => { G.phase = 'play'; see(20); await go(20); assert.equal(asked.length, up ? 2 : 1); G.phase = 'countdown'; await go(3); assert.equal(asked.length, 2); });
+});
+test('how many pictures the camera gives is measured, on a page that draws only half as often too; and each is shown as bright as one of the version before', async () => {
+  for (const [own, one] of [[30, 1], [30, 2], [24, 1], [15, 1]]) for (const apple of [true, false]) await filming({ apple, own, film: true, each: one }, async ({ G, go, place, cam }) => {
+    G.phase = 'play'; place(110); await go(6); assert.equal(G.pose.thin, 1, 'by day nothing is made up for'); place(60); await go(12); assert.equal(cam.fps, 60); assert.ok(Math.abs(G.pose.thin - Math.pow(0.5, 0.45)) < 0.02, 'a dim room, half the light of one at 30: ' + G.pose.thin);
+    place(18); await go(12); assert.equal(cam.fps, own); assert.ok(Math.abs(G.pose.thin - Math.min(1, Math.pow(24 / own, 0.45))) < 0.02, `in the dark, against one at 24: ${own}, ${G.pose.thin}`);
+  });
 });
 test('lightLevel: bright, dim, dark, and never back and forth', () => {
   assert.equal(lightLevel(0, 120, 0), 0); assert.equal(lightLevel(0, 60, 0), 1); assert.equal(lightLevel(0, 20, 0), 2);
-  assert.equal(lightLevel(1, 80, 0), 1); assert.equal(lightLevel(1, 100, 0), 0); assert.equal(lightLevel(2, 45, 0), 2); assert.equal(lightLevel(2, 66, 0), 1); assert.equal(lightLevel(2, 130, 0), 0);
-  for (let place = 2; place < 200; place += 0.5) {                         // what the camera itself then adds (24 instead of 30, one step of exposure) must not send it back
-    let l = 0, ev = 0, seen = []; for (let i = 0; i < 12; i++) { const y = Math.min(250, place * (l > 1 ? 1.11 : l < 1 && place > 40 ? 0.8 : 1) * Math.pow(2, ev / 2.2)); l = lightLevel(l, y, ev); ev = l > 1 ? 1 : 0; seen.push(l); }
-    assert.ok(new Set(seen.slice(4)).size === 1, place + ': ' + seen);
+  assert.equal(lightLevel(1, 80, 0), 1); assert.equal(lightLevel(1, 100, 0), 0); assert.equal(lightLevel(2, 45, 0), 2); assert.equal(lightLevel(2, 66, 0), 1); assert.equal(lightLevel(2, 130, 0), 0); assert.equal(lightLevel(2, 66, 0, 1 / 15), 2, 'bright only because each picture took so long'); assert.equal(lightLevel(2, 45, 0, 1 / 60), 1);
+  for (const own of [30, 24, 20, 15, 10]) for (let place = 2; place < 200; place += 0.5) {      // place: the picture at 60 a second; what the camera adds when it may choose, and one step of exposure, must not send it back
+    let l = 0, ev = 0, seen = []; for (let i = 0; i < 12; i++) { const fps = l > 1 ? own : 60, y = Math.min(250, place * Math.pow(60 / fps, 0.45) * Math.pow(2, ev / 2.2)); l = lightLevel(l, y, ev, 1 / fps); ev = l > 1 ? 1 : 0; seen.push(l); }
+    assert.ok(new Set(seen.slice(4)).size === 1, own + ' ' + place + ': ' + seen);
   }
 });
 test('evFor: one step more light in the dark, within what the phone allows', () => {
@@ -446,4 +477,12 @@ test('a match I host with nobody but bots: GPS too rough to walk by rests, and i
     acc = 5; G.phase = 'play'; go(40); assert.deepEqual(on(), [1, true, ''], 'good enough to walk among the bots by'); acc = 40; go(20); assert.equal(watches.size, 0); assert.ok(G.pose.last); S.stop(); assert.equal(watches.size, 0); S.update(0.1, clock.t); assert.equal(watches.size, 0);
     for (const [role, mode, who] of [['guest', 'ffa', [ME, BOT]], ['host', 'zone', [ME, BOT]], ['host', 'ffa', [BOT]], ['host', 'team', [ME, BOT, { ...SAM, away: true }]]]) { G.phase = 'lobby'; G.role = role; G.set = { mode }; acc = 17; await start(); go(30); G.phase = 'play'; list(...who); go(40); assert.deepEqual(on(), [1, true, ''], role + ' ' + mode + ' ' + who.length); S.stop(); }
   } finally { S.stop(); [globalThis.window, globalThis.document] = was; if (was[2]) Object.defineProperty(globalThis, 'navigator', was[2]); }
+});
+test('how fast the camera\'s pictures really come is what the finder and the delay go by', async () => {
+  for (const own of [30, 60]) await filming({ role: 'host', film: true, own }, async ({ G, S, go, V, see, cam, list }) => {
+    const was = V.update, told = []; V.update = (t, zoom, aim) => { told.push(aim.gap); }; try {
+      G.phase = 'play'; list(ME, SAM); see(20); await go(8); assert.equal(cam.fps, own, 'in the dark the camera takes its own rate'); assert.ok(told.length > 100, String(told.length)); assert.ok(Math.abs(told.at(-1) - 1 / own) < 0.002, `${own} a second: the finder hears of a picture every ${(1000 * told.at(-1)).toFixed(1)} ms`);
+      const lag = S.cameraDelay(0.1), want = 0.1 + 1 / 60 + 0.5 / own; assert.ok(Math.abs(lag - want) < 0.002, `${own} a second: ${lag.toFixed(4)} s, not ${want.toFixed(4)}: half a picture of the camera is waited on average`);
+    } finally { V.update = was; }
+  });
 });

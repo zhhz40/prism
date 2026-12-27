@@ -14,7 +14,7 @@ import { Store } from '../core/store.js';
 import { Vision } from './vision.js';
 import { expect } from './sights.js';
 import { selfZoom, lensRange, makeLens, thumb, growth, THUMB } from './zoom.js';
-import { isApple, pickRear, rearUnsure, cameraSize, company, crew, refusedText, lightLevel, evFor } from './camera.js';
+import { isApple, pickRear, rearUnsure, cameraSize, crew, refusedText, lightLevel, evFor, bright } from './camera.js';
 
 const STEEP_FROM = Math.cos(70 * DEG);    // camera this close to straight up/down: its compass direction fades out ...
 const STEEP_TO = Math.cos(80 * DEG);      // ... and from here on the top of the screen gives the direction
@@ -41,7 +41,10 @@ const GPS_SETTLE = 600;                   // ... and for an early refusal when t
 const CALM = 14, EAGER = 9;               // ease(): 1/s for a value at rest, plus 1/s per unit it is behind
 const CAM_RETRY = 3;                      // s between attempts to get a lost camera back
 const CAM_STUCK = 3.5;                    // s without a new picture (page in front) before the camera is opened again
-const SIZE_GAP = 8, CREW_GAP = 1;         // s between two changes of the camera's size or rate; when it is because friends came or nobody did
+const SIZE_GAP = 8, LOOK_FIRST = 2, DARK_FOR = 1;     // s between two changes of the camera's picture; from its opening to the first look at the light; it has to be dark this long to count
+const DAY_FOR = 30, DIM_FOR = 60;         // s of real light, or of a dim room, after which it is no longer the night with its lamps; twice as long each time it was the night after all
+const ASKED = [0, 30, 24];                // pictures a second a camera was once asked for in a dim room and in the dark: what one at another rate has of that light is pose.thin
+const FREE_GAP = 60, FREE_HOLD = 2.5, FREE_REST = 3, FREE_TRIES = 3;  // afresh(): s until it may be opened anew again, four times as long each time; s the last picture counts as the camera's; s after a shot in which it waits; how often it is asked for again when the new one is refused
 const QUIET = 1.2, RELISTEN = 2, STAYED = 3;          // s without a motion reading before the listeners are put up again, and between two tries
 const FLICK_DROP = 26, FLICK_S = 0.14;    // the reload gesture: the view dips this many degrees within this long (far sharper than aiming) ...
 const STEP_UP = 0.8, STEP_DOWN = 0.4, STEP_CALM = 0.05;   // m/s2 a step swings up and then down at least; s of smoothing
@@ -236,7 +239,7 @@ export function createSensors(opts = {}) {
   const S = { ctx: null, gen: 0, camera: false, motion: false, gps: false, vision: false, mute: false };   // what prep() was asked for; mute: the sensors were allowed and stayed silent (there are none)
   const M = noMotion(), motionWait = [], trail = makeTrail(), T = { yaw: 0, pitch: 0, roll: 0 };
   const C = { video: null, stream: null, track: null, err: '', opening: null, openGen: -1, retryAt: 0, lag: LAG_GUESS, lagKnown: false, watch: 0,
-    size: null, sizeAt: 0, light: 0, ev: 0, movedAt: 0, movedTo: -1, moved: false, range: null, fails: 0, had: false, frames: 0, lookAt: 0 };
+    size: null, sizeAt: 0, light: 0, ev: 0, movedAt: 0, movedTo: -1, moved: false, range: null, fails: 0, had: false, frames: 0, lookAt: 0, looked: false, darkAt: 0, night: false, nights: 0, litAt: 0, brightAt: 0, freeAt: 0, freed: 0, stay: false, again: 0, inMatch: false, holdTo: -1, gap: 1 / 30, filmAt: 0, filmN: 0 };
   const lens = makeLens(); let eye = null, eyeA = new Float32Array(THUMB * THUMB), eyeB = new Float32Array(THUMB * THUMB), eyeHas = false;
   const P = { watch: null, refused: false, track: null, fix: null, err: '', wait: [], since: 0, goodAt: 0, rest: false, last: null };
   let gaps = 0; const flick = makeFlick(), feet = makeSteps(), down = { x: 0, y: 0, z: 0 };
@@ -399,7 +402,12 @@ export function createSensors(opts = {}) {
       const stream = await rearCamera(media);
       if (gen !== S.gen) { release(stream); return; }                 // stop() came while the phone was still asking
       attach(video, stream);
-    } catch (e) { if (gen === S.gen) { C.err = camError(e); if (e && e.name === 'NotAllowedError') C.had = false; } }
+    } catch (e) {
+      if (gen !== S.gen) return;
+      if (C.again > 0) { C.again--; C.stay = true; C.night = false; C.retryAt = 0; return; }      // it was given away for the dark and the new one is refused: back at once as it was at the start (keepCamera), and never again in this match
+      C.err = camError(e);
+      if (e && e.name === 'NotAllowedError') C.had = false;
+    }
   }
   const apple = () => isApple(navigator.userAgent || '', navigator.maxTouchPoints || 0);
   const chip = () => (S.ctx.R && S.ctx.R.chip) || 'mid';
@@ -407,11 +415,14 @@ export function createSensors(opts = {}) {
   const settings = (track) => { try { return (track && track.getSettings && track.getSettings()) || {}; } catch (e) { return {}; } };
   /** Somebody may still come: a lobby is open, or the search for people was asked for. */
   const expects = () => S.vision || S.ctx.G.role === 'host' || S.ctx.G.role === 'guest';
+  /** What is asked for: in the dark without a number of pictures (camera.js). C.night: it is the night, a lamp now and then is no day. */
+  const sized = () => cameraSize(chip(), Vision.calm, C.night ? 2 : 0);
+  const wish = (z) => ({ width: { ideal: z.width }, height: { ideal: z.height }, ...(z.fps ? { frameRate: { ideal: z.fps } } : {}) });
   /** The main camera on the back of the phone. The first question may hand out another one of its lenses: names and
    *  numbers are only known once the camera was allowed, so the right one is opened then, and remembered. */
   async function rearCamera(media) {
-    C.alone = !company(S.ctx.G, expects()); const size = C.size = cameraSize(chip(), Vision.calm, C.light, apple(), C.alone), known = Store.get('cam', '');
-    const want = { facingMode: { ideal: 'environment' }, width: { ideal: size.width }, height: { ideal: size.height }, frameRate: { ideal: size.fps } };
+    const known = Store.get('cam', ''); C.night = (C.night || C.light > 1) && !C.stay; C.size = sized();
+    const want = { facingMode: { ideal: 'environment' }, ...wish(C.size) };
     const sup = media.getSupportedConstraints ? media.getSupportedConstraints() : {};
     if (sup.zoom && !apple() && navigator.maxTouchPoints > 0) want.zoom = true;                  // Chrome: may this page move the lens, in the same question
     let stream;
@@ -435,7 +446,7 @@ export function createSensors(opts = {}) {
   async function tune(set) {
     const track = C.track, z = C.size;
     if (!track || !track.applyConstraints || !z) return false;
-    const size = { width: { ideal: z.width }, height: { ideal: z.height }, frameRate: { ideal: z.fps } };
+    const size = wish(z);
     try { await track.applyConstraints(!set ? size : apple() ? { ...size, advanced: set } : { advanced: set }); return track === C.track; } catch (e) { return false; }
   }
   /** Focus, exposure and white balance keep following the picture, and the lens starts at the main camera's own view. */
@@ -454,12 +465,12 @@ export function createSensors(opts = {}) {
   };
   function attach(video, stream) {
     dropCamera();
-    C.video = video; C.stream = stream; C.track = stream.getVideoTracks()[0] || null; C.err = ''; C.had = true;
+    C.video = video; C.stream = stream; C.track = stream.getVideoTracks()[0] || null; C.err = ''; C.had = true; C.again = 0;
     if (C.track) C.track.addEventListener('ended', onTrackEnd);
     video.muted = true; video.playsInline = true; video.setAttribute('muted', ''); video.setAttribute('playsinline', '');   // iOS: or it opens full screen
     if (C.track && 'muted' in C.track) C.track.addEventListener('unmute', () => { if (C.video) play(C.video); });
     video.srcObject = stream;
-    C.movedAt = clock(); C.movedTo = -1; C.moved = false; C.frames = 0; C.sizeAt = clock(); C.ev = 0;
+    C.movedAt = clock(); C.movedTo = -1; C.moved = false; C.frames = 0; C.sizeAt = clock(); C.looked = false; C.darkAt = 0; C.holdTo = -1; C.ev = 0; C.gap = 1 / 30; C.filmAt = C.filmN = 0;
     if (C.track) settle(C.track);
     play(video);
     watchLag(video);
@@ -475,6 +486,7 @@ export function createSensors(opts = {}) {
     const tick = (at, meta) => {
       if (id !== C.watch || C.video !== video) return;
       C.frames++;
+      const film = (meta && meta.mediaTime) || 0, count = (meta && meta.presentedFrames) || 0, g = (film - C.filmAt) / Math.max(1, C.filmN ? count - C.filmN : 1); C.filmAt = film; C.filmN = count; if (g > 0.005 && g < 0.15) C.gap += (g - C.gap) * 0.1;      // s from one of its pictures to the next, those the page was too busy to be told of among them
       const age = meta && meta.captureTime > 0 && meta.expectedDisplayTime > 0 ? (meta.expectedDisplayTime - meta.captureTime) / 1000 : 0;
       if (age > 0.01 && age < 0.5) { const to = clamp(age, LAG_MIN, LAG_MAX); C.lag = C.lagKnown ? C.lag + (to - C.lag) * 0.08 : to; C.lagKnown = true; }
       if (lens.busy) watchLens(video); else eyeHas = false;
@@ -511,18 +523,29 @@ export function createSensors(opts = {}) {
       else { lens.refused(); if (++C.fails >= 3) { C.range = null; lens.reset(); } }                // it says it can and it cannot
     });
   }
-  /** A hot phone, a dim room or the dark (camera.js lightLevel): a smaller, slower or brighter camera picture. Rarely, never while scoped. */
+  /** A hot phone or the dark (camera.js): a smaller picture, or one the phone's own camera takes as it likes. Rarely, never while scoped. */
   function stepSize(now) {
-    const G = S.ctx.G, who = crew(G, expects()), turn = who === (C.alone ? 'friends' : 'alone') && (C.alone || G.phase !== 'play');      // slower only before a match (the picture may stumble for a moment then), quicker as soon as a friend comes in
-    if (!camLive() || !C.size || now - C.sizeAt < (turn ? CREW_GAP : SIZE_GAP) || lens.busy || lens.on > 1 || (S.ctx.R && S.ctx.R.camZoom > 1)) return;
-    const t = Vision.light(); if (t >= 0) C.light = lightLevel(C.light, t, C.ev);
-    if (turn) C.alone = !C.alone;
-    const n = cameraSize(chip(), Vision.calm, C.light, apple(), C.alone), ev = evFor(C.light, caps(C.track).exposureCompensation);
-    const other = n.width !== C.size.width || n.fps !== C.size.fps, lit = Math.abs(ev - C.ev) > 0.01;
+    const G = S.ctx.G, match = G.phase === 'countdown' || G.phase === 'play' || G.phase === 'end'; if (match && !C.inMatch) { C.freed = C.nights = 0; C.freeAt = 0; C.stay = false; } C.inMatch = match;
+    if (!camLive() || !C.size || now - C.sizeAt < (C.looked && !C.darkAt ? SIZE_GAP : LOOK_FIRST) || lens.busy || lens.on > 1 || (S.ctx.R && S.ctx.R.camZoom > 1)) return;
+    const t = Vision.light(), was = C.light; if (t >= 0) { C.looked = true; C.light = lightLevel(was, t, C.ev, C.gap); }
+    if (C.light > 1 && was < 2) { if (!C.darkAt) C.darkAt = now; if (now - C.darkAt < DARK_FOR) C.light = was; } else C.darkAt = 0;      // a hand before the lens is not the night
+    if (C.light > 1 || !C.night) C.litAt = C.brightAt = now; else if (C.light) C.brightAt = now;
+    const size = C.size.fps, k = Math.pow(2, C.nights - 1);
+    if (C.night) C.night = now - C.brightAt <= DAY_FOR * k && now - C.litAt <= DIM_FOR * k; else if (C.light > 1 && !(apple() && (C.stay || !mayFree(now)))) { C.night = true; C.nights++; }
+    const n = sized(), ev = evFor(C.light, caps(C.track).exposureCompensation), other = n.width !== C.size.width || n.fps !== size, lit = Math.abs(ev - C.ev) > 0.01;
     if (!other && !lit) return;
     C.sizeAt = now;
-    if (other) { C.size = n; tune(null); }
+    if (other) { C.size = n; if (!n.fps && size && apple()) { afresh(now); return; } tune(null); }
     if (lit) { C.ev = ev; tune([{ exposureCompensation: ev }]); }
+  }
+  /** Not again and again, not in a fight, and in a match only while the night picture's canvas lies over the video: it keeps the last picture until the new one is here, the video itself may go black. */
+  const mayFree = (now) => { const G = S.ctx.G, E = S.ctx.mods && S.ctx.mods.Engine; return now >= C.freeAt && !C.opening && !(G.phase === 'play' && ((G.self && now - G.self.lastShot < FREE_REST) || (E && !E.nightPicture))); };
+  /** Safari holds a running camera at the rate it has when the next request names none: it would go on taking 60 pictures a second, each half as bright. Only one that is opened anew is free to choose.
+   *  So the camera is, once, at the first sight of the dark, mostly in the 3-2-1. The page allowed it a moment ago, nobody should be asked again; if the phone will not have it, it is opened as at the start (openCamera). */
+  function afresh(now) {
+    C.freeAt = now + FREE_GAP * Math.pow(4, C.freed++); C.holdTo = now + FREE_HOLD; C.again = FREE_TRIES;
+    C.watch++; release(C.stream); C.stream = C.track = null; C.range = null; lens.reset(); eyeHas = false;
+    C.retryAt = 0; reviveCamera();
   }
   /** The picture stands still although the page is in front: a call or another app holds the camera, and on some iPhones
    *  nobody ever says that it is free again. Open it afresh. */
@@ -644,12 +667,12 @@ export function createSensors(opts = {}) {
 
   /** What the detector is told every frame: where the camera frame on the screen points, how wide it is, and, four times a
    *  second, how far away GPS puts the people I may be pointing at (SPEC 11.2.1). */
-  const aim = { yaw: 0, pitch: 0, roll: 0, tan: 0, near: 0, far: 0, at: -9 };
+  const aim = { yaw: 0, pitch: 0, roll: 0, tan: 0, near: 0, far: 0, at: -9, gap: 1 / 30 };
   function takeAim(now) {
     const G = S.ctx.G, fix = P.fix && now - P.fix.t <= FIX_AGE ? P.fix : null;
     aim.yaw = M.yaw; aim.pitch = M.pitch; aim.roll = M.roll;
     aim.tan = Math.tan(clamp((G.cfg && G.cfg.arFov) || 66, 30, 120) * DEG / 2) / lens.on;
-    aim.shot = G.self ? G.self.lastShot : -9;                        // a trigger pulled at nobody asks for a look
+    aim.gap = C.gap; aim.shot = G.self ? G.self.lastShot : -9;                        // a trigger pulled at nobody asks for a look
     if (now - aim.at >= 0.25 || now < aim.at) { aim.at = now; expect(G.self, fix ? fix.acc : 0, M.live && northKnown(now) ? M.yaw : null, G.players, aim); }
     return aim;
   }
@@ -662,7 +685,7 @@ export function createSensors(opts = {}) {
     return S.gps ? P.err : '';
   }
   function publish(now, looking) {
-    const p = S.ctx.G.pose, fix = P.fix && now - P.fix.t <= FIX_AGE ? P.fix : null, cam = camLive(), video = C.video;
+    const p = S.ctx.G.pose, fix = P.fix && now - P.fix.t <= FIX_AGE ? P.fix : null, cam = camLive() || clock() < C.holdTo, video = C.video;
     p.ok = M.live;
     if (M.live) { p.yaw = M.yaw; p.pitch = M.pitch; p.turn = M.turn; }
     p.roll = M.live ? M.roll : 0;
@@ -671,6 +694,7 @@ export function createSensors(opts = {}) {
     p.steps = M.on && now - M.shakeAt < 0.5 && M.steps;
     p.fix = fix; p.acc = fix ? fix.acc : 999; p.anchor = !fix; p.last = P.last;
     p.camera = cam; p.lag = cam ? C.lag : 0;
+    p.thin = cam && C.light > 0 ? clamp(bright(C.gap * ASKED[C.light]), 0.65, 1) : 1;      // the night picture makes up for it (night.js liftFor)
     p.lens = cam ? lens.on : 1;                                       // how much of the scope the lens does: the Engine scales the page by the rest
     if (cam && video && video.videoWidth > 0 && video.videoHeight > 0) {
       const r = video.videoWidth / video.videoHeight;
@@ -748,7 +772,7 @@ export function createSensors(opts = {}) {
   function stop() {
     S.gen++; S.camera = S.motion = S.gps = S.vision = false;
     if (!S.ctx || !hasWindow()) return;
-    Vision.stop(); dropCamera(); C.err = ''; C.had = false; stopGps();
+    Vision.stop(); dropCamera(); C.err = ''; C.had = false; C.again = 0; stopGps();
     stopMotion();
     publish(clock(), false);
   }
@@ -773,7 +797,7 @@ export function createSensors(opts = {}) {
   }
   /** The camera's delay in seconds as the pose uses it. s: measured from the picture itself (src/room/delay.js: from taken to shown); it counts where the
    *  browser does not tell (iPhones). On top of it: the frame until the glass, and half a camera picture that the last one is old by then. */
-  function cameraDelay(s) { if (s >= 0 && !C.lagKnown) C.lag = clamp(s + FRAME * 2, LAG_MIN, LAG_MAX); return C.lag; }
+  function cameraDelay(s) { if (s >= 0 && !C.lagKnown) C.lag = clamp(s + FRAME + C.gap / 2, LAG_MIN, LAG_MAX); return C.lag; }
 
   /** The camera's picture: its size, and how many of them came so far (0 where the browser does not tell). */
   const film = () => ({ w: (C.video && C.video.videoWidth) || 0, h: (C.video && C.video.videoHeight) || 0, n: C.frames });

@@ -1,8 +1,23 @@
 // The night picture (SPEC 13.13): the parts that need no graphics chip. node --test test/unit/night.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { liftFor, shown, toneCurve, LIFT_MAX, makeGlow, turnMat, makeSteps, easeLift, makeDusk, makeNight } from '../../src/render/night.js';
+import { liftFor, shown, toneCurve, LIFT_MAX, makeGlow, turnMat, makeSteps, holdFor, easeLift, makeDusk, makeNight } from '../../src/render/night.js';
 
+test('the pictures laid over each other reach as far back in time from a camera of 60 a second as from one of 30', () => {
+  assert.ok(Math.abs(holdFor(1 / 60) ** 60 - holdFor(1 / 30) ** 30) < 1e-9); assert.equal(holdFor(1 / 30).toFixed(3), '0.860'); assert.equal(holdFor(1 / 15), holdFor(1 / 30), 'a stumble changes nothing'); assert.equal(holdFor(0), holdFor(1 / 30)); assert.ok(holdFor(1 / 500) < 0.94);
+});
+test('the governor has found the night picture alone at fault: it takes a step, the canvas only in the first seconds and after real cover', () => {
+  const s = makeSteps(2); assert.equal(s.can(5), true); assert.equal(s.asked(5, () => true), true, 'the simple way is no loss'); assert.equal(s.level, 1); assert.equal(s.asked(5.5, () => true), false, 'something else went instead'); assert.equal(s.level, 1); assert.equal(s.can(30), false); assert.equal(s.asked(30), false); assert.equal(s.level, 1); assert.equal(s.asked(6, () => false), true); assert.equal(s.level, 0); assert.equal(s.can(6), false);
+});
+test('a camera that takes more and thinner pictures in the dark: each is shown as bright as a longer one would be', () => {
+  const thin = Math.pow(24 / 30, 0.45); for (const l of [14, 22, 30, 40]) { const a = shown(l, liftFor(l)), b = shown(l * thin, liftFor(l * thin, thin)); assert.ok(Math.abs(b - a) < 0.02 * a, l + ': ' + a + ' ' + b); }
+  assert.equal(liftFor(30, 1), liftFor(30)); assert.equal(liftFor(95, 0.9), 0); assert.ok(liftFor(77, 0.9) >= 0 && liftFor(5, 0.85) <= LIFT_MAX);
+});
+test('a dim room taken at 60 instead of 30 a second looks as bright as it did, right up to where a picture is left alone', () => {
+  const thin = Math.pow(0.5, 0.45); for (const l of [47, 55, 62, 70, 77, 79, 85, 95]) { const a = shown(l, liftFor(l)), b = shown(l * thin, liftFor(l * thin, thin)); assert.ok(b > 0.95 * a && b < 1.06 * a, l + ': ' + a.toFixed(1) + ' ' + b.toFixed(1)); }
+  let was = null; for (let l = 5; l < 110; l += 0.5) { const y = shown(l, liftFor(l, thin)); if (was !== null) assert.ok(y >= was - 0.2 && y - was < 2.5, 'no jump at ' + l + ': ' + was + ' ' + y); was = y; assert.ok(liftFor(l, thin) >= liftFor(l) - 1e-9 && liftFor(l, thin) <= LIFT_MAX); }
+  for (const l of [95, 120, 200]) assert.equal(liftFor(l, thin), 0, 'daylight is left alone');
+});
 test('by day nothing is lifted; the darker, the more, and never past the limit', () => {
   for (const l of [78, 95, 128, 255, NaN, -1, undefined]) assert.equal(liftFor(l), 0, String(l));
   let was = 0; for (const l of [77, 70, 60, 45, 30, 20, 14]) { const g = liftFor(l); assert.ok(g > was, l + ': ' + g); was = g; }
@@ -103,4 +118,18 @@ test('where the last picture goes is worked out for every camera picture without
   const m = new Float32Array(9), a = { yaw: 40, pitch: 5, roll: 2 }, b = { yaw: 41, pitch: 4, roll: 1 }, used = () => process.memoryUsage().heapUsed; let least = Infinity;
   const round = (n) => { const was = used(); for (let i = 0; i < n; i++) turnMat(a, b, 0.65, 0.36, 0, m); return used() - was; };
   round(60000); for (let i = 0; i < 12; i++) { const d = round(5000); if (d >= 0) least = Math.min(least, d); } assert.ok(least < 5000 * 16, (least / 5000).toFixed(0) + ' bytes a picture');
+});
+/** A page and a graphics chip that only write down what they are asked: every camera picture handed over, and how much of the older ones is kept. A camera of `cam` pictures a second on a screen of `hz`. */
+function onChip(cam, hz, secs = 4) {
+  const said = { up: 0, hold: [] }, gl = new Proxy({}, { get: (o, k) => (k === 'texImage2D' ? () => { said.up++; } : k === 'uniform1f' ? (n, x) => { if (n === 'hold') said.hold.push(x); } : k === 'getUniformLocation' ? (p, n) => n : k === 'getExtension' ? () => null : k === 'isContextLost' ? () => false : k === 'readPixels' ? (...a) => { a.at(-1).fill(90); } : k === 'getError' ? () => 0 : /^[A-Z0-9_]+$/.test(k) ? k : () => ({})) });
+  const cv = { style: {}, className: '', setAttribute() {}, addEventListener() {}, remove() {}, getContext: () => gl }, v = plain(); let want = [], shot = 0; v.after = () => {}; v.requestVideoFrameCallback = (f) => { want.push(f); return 1; }; v.cancelVideoFrameCallback = () => {};
+  const N = makeNight({ video: v, doc: { createElement: () => cv }, pose: (t, o) => { Object.assign(o, { yaw: 0, pitch: 0, roll: 0, turn: 0 }); return true; } }); N.start(2);
+  for (let i = 1; i <= secs * hz; i++) { const t = i / hz; if (Math.floor(t * cam + 1e-6) > shot) { shot = Math.floor(t * cam + 1e-6); const l = want; want = []; for (const f of l) f(t * 1000, {}); } N.step(t, 1 / hz, 28, LOOK); }
+  return { ...said, shot, how: N.how };
+}
+test('each camera picture is handed to the chip once, whatever the screen does: none is left out, none is handed over twice', () => {
+  for (const [cam, hz] of [[30, 60], [60, 60], [30, 120], [60, 120], [24, 60], [60, 90]]) { const r = onChip(cam, hz); assert.equal(r.how, 'full'); assert.ok(Math.abs(r.up - r.shot) <= 3, `a camera of ${cam} on a screen of ${hz}: ${r.shot} pictures, ${r.up} handed over`); }
+});
+test('...and it is laid over the older ones by how much time has passed: at 60 a second as much light is gathered as at 30', () => {
+  const at = (cam, hz) => onChip(cam, hz).hold.slice(10), near = (l, w) => l.every((x) => Math.abs(x - w) < 0.004); assert.ok(near(at(30, 60), holdFor(1 / 30)), String(at(30, 60).slice(0, 4))); assert.ok(near(at(60, 60), holdFor(1 / 60)), String(at(60, 60).slice(0, 4))); assert.ok(near(at(60, 120), holdFor(1 / 60))); assert.ok(holdFor(1 / 60) - holdFor(1 / 30) > 0.05);
 });

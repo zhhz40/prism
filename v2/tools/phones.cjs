@@ -29,7 +29,7 @@ function rig() {
   const raf = window.requestAnimationFrame.bind(window);
   window.requestAnimationFrame = (fn) => raf((t) => {
     const s = performance.now(), n = window.__pt ? window.__pt.frames : 0; fn(t);
-    if (!P.on || window.__pt.frames === n) return;          // not the game's own frame, or one it skipped itself
+    if (!P.on || window.__pt.frames === n) return;          // not the game's own frame
     if (P.last) P.dt.push(t - P.last); P.last = t; P.work.push(performance.now() - s);
     const st = window.__pt.mods.Engine.stats(); if (st) { P.calls.push(st.calls); P.tris.push(st.triangles); P.st = st; }
     const E = window.__pt.mods.Engine, N = E.night && E.night(); if (N) { P.night = P.night || {}; P.night[N.how] = (P.night[N.how] || 0) + 1; P.night.why = N.why; }

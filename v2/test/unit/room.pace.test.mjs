@@ -58,11 +58,14 @@ test('a game that stutters while the network works gets fewer looks', () => {
   assert.ok(p.step >= 1, 'step ' + p.step);
   const q = makePace('gpu'); run(q, 30, 120, { dt: 34 }); assert.equal(q.step, 0, 'a game that is slow all the time is not the network\'s fault');
 });
-test('on a faster screen a stutter is a stutter too: 90 and 120 pictures a second', () => {
-  /** Every second frame is late while the network works. ok: may the game go to half the rate instead? */
-  const play = (hz, slower) => { const p = makePace('gpu'), v = 1000 / hz; let back = 0, out = false, k = 0; for (let t = 0; t < 40 && !p.off; ) { const ms = out && k++ % 2 ? 2 * v : v; t += ms / 1000; if (out && t >= back) { p.done(t, 180); out = false; } p.frame(ms, hz, slower); if (p.due(t, { yaw: 0, pitch: 0 })) { p.sent(t, { yaw: 0, pitch: 0 }); out = true; back = t + 0.18; } } return p; };
-  for (const hz of [60, 90, 120]) assert.ok(play(hz).step >= 1, hz + ' Hz: step ' + play(hz).step); const asked = [], p = play(120, () => { asked.push(1); return asked.length < 2; }); assert.ok(asked.length > 1 && p.step >= 1, 'only when the game cannot go slower');
-  const q = makePace('gpu'); let n = 0; for (let i = 0; i < 3000; i++) { q.out = i % 40 < 20; q.frame(1000 / 120, 120, () => { n++; return true; }); } assert.equal(n + q.step, 0, 'frames that come in time are none');
+test('a stutter is measured by what the game aims for: 60 a second, on a faster screen too, and 30 on a page that gets no more', () => {
+  /** Every second frame is late while the network works. */
+  const play = (hz, aim, late = 2) => { const p = makePace('gpu'), v = 1000 / hz; let back = 0, out = false, k = 0; for (let t = 0; t < 40 && !p.off; ) { const ms = out && k++ % 2 ? late * v : v; t += ms / 1000; if (out && t >= back) { p.done(t, 180); out = false; } p.frame(ms, aim); if (p.due(t, { yaw: 0, pitch: 0 })) { p.sent(t, { yaw: 0, pitch: 0 }); out = true; back = t + 0.18; } } return p; };
+  assert.ok(play(60, 60).step >= 1); for (const hz of [90, 120, 144]) { assert.equal(play(hz, 60).step, 0, hz + ' Hz: 60 and more beside it is none'); assert.ok(play(hz, 60, 5).step >= 1, hz + ' Hz, and below 60 it is'); }
+  assert.ok(play(30, 30).step >= 1); assert.equal(play(30, 30, 1).step, 0); const q = makePace('gpu'); for (let i = 0; i < 3000; i++) { q.out = i % 40 < 20; q.frame(1000 / 120, 60); } assert.equal(q.step, 0, 'frames that come in time are none');
+});
+test('while the governor tries out what makes the frames late no look is begun', () => {
+  const p = makePace('gpu'); assert.equal(p.due(9, { yaw: 0, pitch: 0, hush: true }), false); assert.equal(p.due(9, { yaw: 0, pitch: 0, sweep: true, hush: true }), false); assert.equal(p.due(9, { yaw: 0, pitch: 0, hush: false }), true);
 });
 test('with a limit of its own (tests on a slow computer) a stutter counts for nothing', () => {
   const p = makePace('cpu', 60000); run(p, 60, 3000, () => ({ dt: p.out ? 120 : 30 })); assert.equal(p.step, 0);
@@ -70,4 +73,12 @@ test('with a limit of its own (tests on a slow computer) a stutter counts for no
 test('three failures in a row end it; one does not', () => {
   const p = makePace('gpu'); p.sent(0, { yaw: 0, pitch: 0 }); p.failed(0.1); assert.equal(p.off, false); run(p, 3, 60, {}, 1); for (let i = 0; i < 3; i++) { p.sent(9 + i, { yaw: 0, pitch: 0 }); p.failed(9.1 + i); }
   assert.equal(p.off, true); assert.equal(p.why, 'error');
+});
+test('too few pictures and nothing stands out: it looks less only if the frames beside its looks are longer than the others, and only when it is asked', () => {
+  /** busy, idle: how long the frames beside a look and the others are, ms */
+  const after = (busy, idle, more) => { const p = makePace('gpu'); run(p, 6, 200, () => ({ dt: p.out ? busy : idle })); assert.equal(p.step, 0, busy + '/' + idle + ': by itself it finds nothing'); return [p.less(), p.step, p.alone]; };
+  assert.deepEqual(after(17.8, 16.7), [true, 1, false], 'a little longer: one step down');
+  assert.deepEqual(after(18, 18), [false, 0, false], 'as long as the others: it is not the network, and nothing of real cover is given for it');
+  const once = makePace('gpu'); run(once, 6, 200, () => ({ dt: once.out ? 17.8 : 16.7 })); assert.deepEqual([once.less(1), once.step], [true, 1]); run(once, 16, 200, () => ({ dt: once.out ? 17.8 : 16.7 })); assert.ok(once.part > 1.04); assert.deepEqual([once.less(1), once.step], [false, 1], 'only down to the step that is named'); assert.deepEqual([once.less(), once.step], [true, 2]);
+  const fresh = makePace('gpu'); assert.equal(fresh.part, 0, 'nothing measured yet'); assert.equal(fresh.less(), false);
 });

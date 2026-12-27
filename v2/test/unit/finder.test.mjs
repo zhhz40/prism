@@ -109,6 +109,11 @@ test('in the dark the pictures of a quarter of a second are laid over each other
   await fresh({ people: [{ yaw: 0, d: 3 }], luma: 90 }); world.laid = []; await until(true, 3); await play(1); assert.equal(world.laid.length, 0, 'by day a picture is a picture');
 });
 
+test('a camera that gives 60 pictures a second in a dim place: each has half the light, so eight are laid over each other instead of four, over the same time', async () => {
+  const count = async (gap) => { await fresh({ people: [{ yaw: 0, d: 3 }], luma: 30 }); world.aim.gap = gap; const t = await until(true, 3); await play(1); const n = new Set(world.laid.map((l) => l.pic)).size; return [n, t, world.laid.reduce((q, l) => q + l.a, 0)]; };
+  const slow = await count(1 / 30), quick = await count(1 / 60); assert.ok(slow[0] === 4 || slow[0] === 5, slow[0] + ' pictures'); assert.equal(quick[0], 8); assert.ok(Math.abs(quick[1] - slow[1]) < 0.12, 'found as soon: ' + slow[1] + ' ' + quick[1]); assert.ok(Math.abs(quick[2] / slow[2] - 1) < 0.25, 'and as bright: ' + slow[2] + ' ' + quick[2]);
+});
+
 test("a friend's lamp shines into the lens: how dark the rest is decides, not the lamp", async () => {
   const bright = (o) => world.laid.reduce((q, l) => q + l.a, 0) * o;
   await fresh({ people: [{ yaw: 0, d: 3 }], luma: 12, lamp: 9 }); await until(true, 3); await play(1);

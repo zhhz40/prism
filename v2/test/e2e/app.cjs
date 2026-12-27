@@ -1,6 +1,6 @@
 // The real page as a phone has it: the home-screen app (manifest, icons, service worker, hint) and coming back after a
 // call, another app, a lost 3D context, a turned phone. Needs dist/ (node build.cjs).
-//   node test/e2e/app.cjs [--only install,worker,hint,move,warm,grow,back]
+//   node test/e2e/app.cjs [--only install,worker,hint,move,warm,grow,beats,every,back]
 const http = require('http'), fs = require('fs'), path = require('path');
 const { launch, newPage, sleep } = require('../../tools/browser.cjs');
 const { ROOT } = require('../../tools/serve.cjs');
@@ -242,6 +242,59 @@ G.grow = async (b, site) => {
   await page.goto(site.url + (site.url.includes('?') ? '&' : '?') + 'local'); await until(page, () => window.__pt && window.__pt.ready, null, 30000);
   const own = async (then) => { await page.evaluate(async () => { const { Flow, Host } = window.__pt.mods; await Flow.host({ mode: 'ffa', world: 'sim', mins: 5, lives: 0 }); Host.addBot(2); }); await sleep(300); await page.evaluate(() => window.__pt.mods.Flow.start()); await until(page, () => window.__pt.G.phase === 'play', null, 40000); return then ? page.evaluate(() => window.__pt.mods.Host.H.form.q) : null; };
   check('a match of his own with bots alone follows him too', near(await own(true), 2)); kept = await end(2.6); check('and is kept in the same place', kept && near(kept.sim2, 0.6), kept); check('no page errors', !errors.length, errors); await page.close();
+};
+
+/** The built game on a clock of its own: the animation frames are handed out by the test, so a screen of 120 and a browser that holds the page at 30 are what they are, however slow this machine is. What three.js would draw is counted, not drawn; a look at the clock takes 2 us, or whoever waits for it waits for ever. */
+const ownClock = () => {
+  const now = performance.now.bind(performance), raf = window.requestAnimationFrame.bind(window); let T = 0, at = 0, own = false, q = [];
+  performance.now = () => (own ? (T += 0.002) : now()); window.requestAnimationFrame = (f) => (own ? q.push(f) : raf((t) => { if (own) q.push(f); else f(t); }));
+  window.__clock = { take() { T = at = now(); own = true; }, async run(ms, most, each) { for (let i = 0; i < most; i++) { at += ms; T = Math.max(T, at); const l = q; q = []; for (const f of l) f(at); if (each(i)) return i + 1; if (i % 40 === 0) await new Promise((k) => setTimeout(k, 0)); } return -1; } };
+};
+G.beats = async (b, site) => {
+  const { page, errors } = await newPage(b, { touch: false }); await page.addInitScript(phone); await page.addInitScript(ownClock); await page.goto(site.url); await until(page, () => window.__pt && window.__pt.ready, null, 30000); await until(page, () => window.__pt.mods.Engine.stats().warming === 0, null, 60000);
+  const r = await page.evaluate(async () => {
+    const { G, mods, bus } = window.__pt, { Engine, Flow } = mods, R = Engine.R, r = R.renderer, C = window.__clock, out = {}, B = 1000 / 60; let pics = 0, copies = 0, shots = false, last = 0, twice = 0, missed = 0, before = 0;
+    r.render = (scene) => { if (scene === R.scene) pics++; }; r.copyFramebufferToTexture = () => { copies++; }; R.chip = 'high'; C.take();
+    // one stretch of beats; every one of them has to be a picture, one and not two. -> what was seen while a trial ran and while none did
+    const go = async (ms, secs, stop) => { const o = { beats: 0, trials: 0, long: 0, inTrial: [0, 0], else: [0, 0], ratio: [9, 0], held: false }; let was = false, on = 0;
+      await C.run(ms, Math.round(secs * 1000 / ms), () => { const s = Engine.stats(), p = pics - before, c = copies; before = pics; copies = 0; o.beats++; if (G.phase !== 'home' && p !== 1) { if (p) twice++; else missed++; } if (G.self) { const me = mods.Host.H && mods.Host.H.players && mods.Host.H.players.get(G.meId); if (me) me.hp = 100; if (shots && G.now - last > 0.4) { last = G.now; bus.emit('shot', { by: G.meId, mine: true, w: 'pulse', o: [0, 1.4, 0], d: [0, 0, -1], len: 5, pellet: 0, hit: null }); } }
+        const k = s.trial ? o.inTrial : o.else; k[0]++; if (c) k[1]++; if (s.trial) { if (!was) { o.trials++; on = 0; o.at = [+(o.beats * ms / 1000).toFixed(1), !!(G.self && G.self.alive)]; } on += ms; o.long = Math.max(o.long, on); o.ratio[0] = Math.min(o.ratio[0], s.pixelRatio); } else o.ratio[1] = Math.max(o.ratio[1], s.pixelRatio); was = s.trial; o.held = s.held; return stop && stop(s, o); }); return o; };
+    const match = async () => { Flow.practice({ mode: 'ffa', world: 'ar', botCount: 1, botLevel: 0, mins: 9 }); await go(B, 8, () => G.phase === 'countdown'); const c = await go(B, 20, () => G.phase === 'play'); return [G.phase, c.beats]; };
+    out.first = await match(); out.free = await go(B, 3); shots = true; await go(B, 2); out.held = await go(2 * B, 12, (s, o) => o.trials && !s.trial && o.beats > 200); out.fight = await go(2 * B, 75);
+    shots = false; out.calm = await go(2 * B, 60, (s, o) => o.trials && !s.trial); out.fast = await go(1000 / 120, 4); await go(B, 3); Flow.leave(); await go(B, 2, () => G.phase === 'home'); await go(B, 1);
+    shots = true; out.second = await match(); await go(B, 3); out.again = await go(2 * B, 12, (s, o) => o.trials && !s.trial); return { ...out, twice, missed };
+  });
+  const say = JSON.stringify(r); check('the 3-2-1, a screen of 60, one of 120 and a page held at 30, in a fight and out of it, a match and the next one: every beat is one picture', r.missed === 0 && r.twice === 0 && r.first[0] === 'play' && r.first[1] > 60 && r.fast.beats === 480, say);
+  check('held at 30: a trial shorter than a second, with fewer pixels and without the last touch; then it is known, and all pixels are back', r.held.trials === 1 && r.held.long < 1000 && r.held.held && r.held.ratio[0] < 0.7 * r.held.ratio[1] && r.held.inTrial[1] === 0 && r.free.else[1] > 100, r.held);
+  check('while he shoots there is no other one, and as soon as he has been left alone for a while there is', r.fight.trials === 0 && r.calm.trials === 1, [r.fight, r.calm]);
+  check('the next match is a new one for the ladder: the first question may be asked in the middle of a fight again', r.second[0] === 'play' && r.again.trials === 1, [r.second, r.again]); check('no page errors', !errors.length, errors); await page.close();
+};
+
+/** The game never limits the frames (SPEC 14.13): the pictures the graphics chip is given are counted against the animation frames the browser hands out: in the menu
+ *  (its pages where a page covers the whole glass, and the scene behind it is not drawn), in the 3-2-1, in play, while the phone is worked hard. */
+G.every = async (b, site) => {
+  const { page, errors, ctx } = await newPage(b); await page.addInitScript(phone); await page.goto(site.url); await until(page, () => window.__pt && window.__pt.ready, null, 30000);
+  /** From now for ms, or until the phase is another one. */
+  const count = (ms, while_ = '') => page.evaluate(([time, ph]) => new Promise((ok) => {
+    const { G, mods } = window.__pt, R = mods.Engine.R, r = R.renderer, was = r.render, from = window.__pt.frames; let pics = 0, beats = 0; r.render = function (scene, cam) { if (scene === R.scene) pics++; return was.call(this, scene, cam); };
+    const end = performance.now() + time, go = () => { if (performance.now() > end || (ph && G.phase !== ph)) { delete r.render; if (r.render !== was) r.render = was; ok([beats, G.still ? window.__pt.frames - from : pics]); return; } beats++; requestAnimationFrame(go); }; requestAnimationFrame(go);
+  }), [ms, while_]);
+  const all = ([beats, pics]) => beats > 2 && Math.abs(beats - pics) <= 1;
+  await until(page, () => window.__pt.mods.Engine.stats().warming === 0, null, 30000); const menu = await count(2500); check('the menu: every frame is drawn', all(menu), menu);
+  // the whole 3-2-1; a machine that hands out fewer than eight beats in it has measured nothing: once more
+  let count3; for (let go = 0; go < 3; go++) { await page.evaluate(() => { window.__pt.mods.Flow.practice({ mode: 'ffa', world: 'ar', botCount: 3, botLevel: 1, mins: 5 }); }); await until(page, () => window.__pt.G.phase === 'countdown', null, 20000); count3 = await count(9000, 'countdown'); if (count3[0] >= 8 || go > 1) break; await page.evaluate(() => window.__pt.mods.Flow.leave()); await until(page, () => window.__pt.G.phase === 'home', null, 20000); }
+  check('the 3-2-1, from the first beat to the last: every frame is drawn', count3[0] >= 8 && all(count3), count3);
+  await until(page, () => window.__pt.G.phase === 'play', null, 40000); const play = await count(5000); check('in play: every frame is drawn', all(play), play);
+  const cdp = await ctx.newCDPSession(page); await cdp.send('Emulation.setCPUThrottlingRate', { rate: 3 }); const slow = await count(6000); await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 }); check('on a phone that cannot keep up: every frame is drawn', all(slow), slow);
+  // with nobody there who throws a shadow the shadow map rests: the same picture as with one far below the floor who does
+  await page.goto(site.url + '?q=2'); await until(page, () => window.__pt && window.__pt.ready, null, 30000); await page.evaluate(() => { window.__pt.mods.Flow.practice({ mode: 'ffa', world: 'ar', botCount: 1, botLevel: 0, mins: 5 }); }); await until(page, () => window.__pt.G.phase === 'play', null, 40000); await sleep(600);
+  const rest = await page.evaluate(() => {
+    const E = window.__pt.mods.Engine, R = E.R, T = R.THREE, g = R.renderer.getContext(), w = g.drawingBufferWidth, h = g.drawingBufferHeight, now = window.__pt.G.now, floor = R.scene.getObjectByName('real-floor');
+    const shot = () => { E.render(0, now); const p = new Uint8Array(w * h * 4); g.readPixels(0, 0, w, h, g.RGBA, g.UNSIGNED_BYTE, p); return p; }; R.scene.traverse((o) => { if (o.isMesh && o.castShadow) o.visible = false; }); shot(); shot();
+    const bare = shot(), off = [floor.visible, R.renderer.shadowMap.autoUpdate], far = new T.Mesh(new T.BoxGeometry(1, 1, 1), new T.MeshBasicMaterial()); far.castShadow = true; far.position.set(0, -900, 0); far.updateMatrixWorld(); R.scene.add(far); shot();
+    const full = shot(), on = [floor.visible, R.renderer.shadowMap.autoUpdate]; R.scene.remove(far); let most = 0; for (let i = 0; i < full.length; i++) most = Math.max(most, Math.abs(full[i] - bare[i])); return { off, on, most };
+  });
+  check('nobody throws a shadow: the shadow map rests, the picture is the same', String(rest.off) === 'false,false' && String(rest.on) === 'true,true' && rest.most <= 2, rest); check('no page errors', !errors.length, errors); await page.close();
 };
 
 G.back = async (b, site) => {

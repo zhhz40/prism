@@ -54,7 +54,7 @@ export function createRoom(opt = {}) {
   const clock = opt.now || (() => performance.now() / 1000), write = opt.setCfg || setCfg, make = opt.cover || makeCover;
   let ctx = null, G = null, D = null, sen = null, cover = null, noChip = false, M = null, memory = null, look = null;
   const P = { run: false, sure: 0, ds: 1, dc: 1, goodAt: -99, lookAt: -99, bareAt: -99, bare: false, dark: false, stale: false, strolled: false, against: 0, gaps: 0, steps: 0, lens: 1, lensAt: -9, now: 0, x: 0, z: 0, sx: 0, sz: 0, lx: 0, lz: 0, countAt: -99, swept: false, failed: false, words: '', gave: '', over: '', later: '', playAt: -99, went: false };
-  const F = { step: 'none', looks: 0, lo: 0, hi: 0, tries: 0, part: 0, id: 0, at: 0, was: 0, spin: 0, since: 0, done: -99, need: 0, next: 0, asks: 0, good: 0, unread: false, seen: 0 }, AREA = [0, 0, 0, 0], NOW = { moving: false, calm: 0, cut: false, rate: 60, slower: null }, NONE = {}, hear = [];     // the floor look: 'none' | 'want' | 'do' | 'end' | 'done' | 'late' | 'ask' (in the match: one look down is enough)
+  const F = { step: 'none', looks: 0, lo: 0, hi: 0, tries: 0, part: 0, id: 0, at: 0, was: 0, spin: 0, since: 0, done: -99, need: 0, next: 0, asks: 0, good: 0, unread: false, seen: 0 }, AREA = [0, 0, 0, 0], NOW = { moving: false, calm: 0, cut: false, rate: 60, hush: false }, NONE = {}, hear = [];     // the floor look: 'none' | 'want' | 'do' | 'end' | 'done' | 'late' | 'ask' (in the match: one look down is enough)
   let knows = null, have = false, more = 0, was = 'off', loading = null;      // more: bytes still to come
   const note = () => ctx.Store.get('cover', null) || {}, keep = (part) => ctx.Store.set('cover', { ...note(), ...part });
   const inMatch = () => G.phase === 'countdown' || G.phase === 'play' || G.phase === 'end', lobby = () => G.phase === 'lobby', here = () => (lobby() ? !!G.set && G.set.world === 'ar' : G.world === 'ar' && inMatch()) && !(G.role === 'guest' && G.hostHid === false);      // a host with an older page does not know whom I cannot see
@@ -108,7 +108,7 @@ export function createRoom(opt = {}) {
     if (p.lens !== P.lens) { P.lens = p.lens; P.lensAt = now; }
     walked(dt, p); if (sen.gaps !== undefined && sen.gaps !== P.gaps) { P.gaps = sen.gaps; doubt(); }
     if (M) M.tick(now); const V = ctx.mods.Vision || NONE; floorStep(now, p, dt);
-    if (!lobby() || F.step !== 'want') { NOW.moving = p.moving === true; NOW.calm = P.dark && !lit(V) ? 3 : lobby() && F.step !== 'do' ? 2 : room.calm; NOW.cut = V.cutAt === now; NOW.rate = room.rate; NOW.slower = room.slower; D.update(now, NOW); }      // waiting for friends costs nothing until he turns, and little after
+    if (!lobby() || F.step !== 'want') { NOW.moving = p.moving === true; NOW.calm = P.dark && !lit(V) ? 3 : lobby() && F.step !== 'do' ? 2 : room.calm; NOW.cut = V.cutAt === now; NOW.rate = room.rate; NOW.hush = room.hush; D.update(now, NOW); }      // waiting for friends costs nothing until he turns, and little after
     const lost = P.stale ? 'moved' : now - P.goodAt > old(GONE) ? 'blind' : '', few = now - P.bareAt <= old(OLD);      // what is remembered is not true any more, or nothing is; but the picture itself still says what stands far behind something near
     P.bare = !!lost && few && (P.stale || !place()); P.why = P.dark ? 'dark' : few ? '' : lost;
     fade(D.state === 'on' && !P.why && !lobby() && F.step !== 'do' && F.step !== 'end' ? 1 : 0, dt);
@@ -355,8 +355,8 @@ export function createRoom(opt = {}) {
     can: null, floor: null,
     /** How much less it looks: 0, 1 half, 2 a quarter. Told by render/order.js, which decides who gives way on a hot or slow phone. */
     calm: 0, wish: false,
-    /** Told by order.js too: the frames a second the game aims for, and what to ask before the network gives something up because the game stutters. */
-    rate: 60, slower: null,
+    /** Told by order.js too: the pictures a second the game aims for, and: no look just now, the governor is trying out what makes its frames late. */
+    rate: 60, hush: false,
     init(c) {
       ctx = c; G = c.G; D = c.mods.Depth; sen = c.mods.Sensors;
       ctx.bus.on('phase', (e) => { if (e && e.to === 'home') P.failed = P.went = false; if (e && e.to === 'play') { P.playAt = clock(); if (G.world === 'ar') learn(true); } if (e && e.to === 'countdown') { P.countAt = clock(); if (P.run && P.failed) halt(); else if (P.run && (F.step === 'late' || (F.step === 'done' && P.now - F.done > AGAIN))) { F.step = 'want'; F.tries = 0; } F.asks = F.next = 0; if (G.world === 'ar') learn(true); } });
@@ -373,7 +373,7 @@ export function createRoom(opt = {}) {
     get hold() { return P.run && !P.failed && !P.dark && G.phase === 'countdown' && P.now - P.countAt < HOLD && (D.state === 'start' || F.step === 'want' || F.step === 'do' || F.step === 'end'); },
     get load() { return loading && !loading.stop ? loading : null; }, get have() { return have; },
     /** For order.js: is real cover at work in this match; does the network work on a picture right now; give it up for this match ('hot', 'slow'); something else changed how long a frame takes. */
-    get works() { return P.run && !P.failed && have && !!G.cfg.cover && here() && inMatch(); }, get busy() { return !!D.busy; }, give(why) { if (P.run && !P.failed) { P.gave = why; D.rest(why); } }, settle() { D.settle(); },
+    get works() { return P.run && !P.failed && have && !!G.cfg.cover && here() && inMatch(); }, get busy() { return !!D.busy; }, give(why) { if (P.run && !P.failed) { P.gave = why; D.rest(why); } }, settle() { D.settle(); }, less(most) { return D.less(most); }, get alone() { return D.alone; },
     /** The HUD says in every frame of the match whether the line of `ask` is on the screen: every other line goes first. */
     read(on) { F.unread = !on; },
     /** For tests and the phone check. */

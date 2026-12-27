@@ -1,5 +1,5 @@
 // E2E for src/client/sensors.js in headless Chromium against demo/sensors.demo.js (the real Sensors, wired like main.js).
-//   node test/e2e/sensors.cjs [--only pose,rel,ios,turned,refused,lens,alone,back,insecure,vision,real] [--real]
+//   node test/e2e/sensors.cjs [--only pose,rel,ios,turned,refused,lens,rate,back,insecure,vision,real] [--real]
 // The camera is Chromium's fake capture device, the location comes from Playwright's geolocation override, and the
 // phone's motion sensors are played by the lab's simulated phone (real DeviceOrientationEvents on window).
 // `vision` runs the detector code against a stand-in for the MediaPipe module (nothing is downloaded).
@@ -25,7 +25,7 @@ const TEXT = {
   gpsDenied: 'Location access was refused. Tap the icon beside the address, then Permissions, and allow Location.',
   coarse: 'Location is too coarse (±1500 m). Turn on Precise Location.',
 };
-const POSE_KEYS = ['acc', 'anchor', 'blind', 'box', 'camAspect', 'camera', 'dark', 'err', 'fix', 'found', 'heading', 'lag', 'last', 'lens', 'moving', 'ok', 'others', 'pitch', 'roll', 'seen', 'steps', 'turn', 'vision', 'yaw'];   // SPEC 4.6
+const POSE_KEYS = ['acc', 'anchor', 'blind', 'box', 'camAspect', 'camera', 'dark', 'err', 'fix', 'found', 'heading', 'lag', 'last', 'lens', 'moving', 'ok', 'others', 'pitch', 'roll', 'seen', 'steps', 'thin', 'turn', 'vision', 'yaw'];   // SPEC 4.6
 const HOME = { latitude: 24.86, longitude: 67.01, accuracy: 6 };
 const M_LAT = 1 / 110540;
 
@@ -147,7 +147,7 @@ G.pose = async (srv) => {
     const r = await tap(page, 'labAll');
     check('prep({camera, motion, gps}) from a tap: all three on, no errors', same(r, { camera: true, motion: true, gps: true, errors: [] }), r);
     const calls = await page.evaluate(() => window.__calls);
-    check('the rear camera is asked for: big picture, and the lens in the same question', calls[0] && calls[0].what === 'camera' && same(calls[0].detail, { video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 }, zoom: true }, audio: false }), calls[0]);
+    check('the rear camera is asked for: big picture, and the lens in the same question', calls[0] && calls[0].what === 'camera' && same(calls[0].detail, { video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 60 }, zoom: true }, audio: false }), calls[0]);
     check('then the location watch, with high accuracy', calls.length === 2 && calls[1].what === 'watch' && same(calls[1].detail.opt, { enableHighAccuracy: true, maximumAge: 1000, timeout: 15000 }), calls);
     await until(page, () => !!window.__lab.G.pose.fix, null, 6000);
     const p0 = await look(page, 0, 0, 0);
@@ -492,26 +492,24 @@ G.lens = async (srv) => {
   } finally { await browser.close(); }
 };
 
-/** What an iPhone's camera is asked for: 30 pictures a second while only bots play, 60 as before as soon as there is a friend; never a smaller picture, never slower inside a match. */
-G.alone = async (srv) => {
+/** How many pictures the camera is asked for: 60, whoever plays, on every phone. In the dark no number at all; an iPhone's camera is opened anew for that, once, and the last picture stays until the new one is there. */
+G.rate = async (srv) => {
   const browser = await launch(), IPHONE = () => { Object.defineProperty(navigator, 'userAgent', { get: () => 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1' }); };
   try {
     for (const apple of [true, false]) {
-      const rig = await open(browser, srv, { init: apple ? [fakeCamera, IPHONE] : [fakeCamera], name: apple ? 'alone-iphone' : 'alone-other' }), { page } = rig, tag = apple ? 'iPhone' : 'another phone', few = apple ? 30 : 60;
+      const rig = await open(browser, srv, { init: apple ? [fakeCamera, IPHONE] : [fakeCamera], name: apple ? 'rate-iphone' : 'rate-other' }), { page } = rig, tag = apple ? 'iPhone' : 'another phone';
       await page.evaluate(() => { const c = window.__lab.ctx; c.R = Object.assign(c.R || {}, { chip: 'high' }); }); await phone(page, 'abs');
-      const last = () => page.evaluate(() => { const F = window.__fake, l = F.asked.filter((a) => a.frameRate); const a = l.length ? l[l.length - 1] : F.opened[F.opened.length - 1].video; return [a.width.ideal, a.height.ideal, a.frameRate.ideal]; });
-      const asks = (fps) => until(page, (f) => { const l = window.__fake.asked.filter((a) => a.frameRate); return l.length > 0 && l[l.length - 1].frameRate.ideal === f; }, fps, 12000);
-      const r = await tap(page, 'labSolo'); check(`${tag}: the camera runs`, r.camera === true, r);
-      check(`${tag}: against bots it is asked for 1920 x 1080 at ${few}`, same(await last(), [1920, 1080, few]), await last());
-      await match(page, { role: 'solo', phase: 'play', others: [{ foe: true, bot: 2 }] }); await sleep(9000);
-      check(`${tag}: nothing changes while they play`, await page.evaluate((f) => window.__fake.asked.every((a) => !a.frameRate || (a.frameRate.ideal === f && a.width.ideal === 1920)), few), await page.evaluate(() => window.__fake.asked));
-      if (!apple) continue;
-      await match(page, { role: 'host', phase: 'play', others: [{ foe: true, bot: 2 }, { foe: true, bot: 0 }] });
-      check(`${tag}: a friend comes in, 60 again at the same size`, await asks(60) && same(await last(), [1920, 1080, 60]), await last());
-      await match(page, { others: [{ foe: true, bot: 2 }] }); await sleep(9000);
-      check(`${tag}: he leaves in the middle: no stumble for it`, same(await last(), [1920, 1080, 60]), await last());
-      await match(page, { phase: 'lobby', others: [] }); await sleep(1000); check(`${tag}: an open lobby waits for friends at 60`, same(await last(), [1920, 1080, 60]), await last());
-      await match(page, { phase: 'countdown', others: [{ foe: true, bot: 2 }] }); check(`${tag}: nobody came, the match is against bots alone: 30 before it begins`, await asks(30) && same(await last(), [1920, 1080, 30]), await last());
+      const asks = () => page.evaluate(() => { const F = window.__fake, of = (v) => [v.width.ideal, v.height.ideal, v.frameRate ? v.frameRate.ideal : 0]; return { opened: F.opened.map((c) => of(c.video)), tuned: F.asked.filter((a) => a.width).map(of) }; });
+      const light = (l) => page.evaluate((x) => { window.__lab.Sensors.vision.light = () => x; }, l); await light(120);
+      const r = await tap(page, 'labSolo'); check(`${tag}: the camera runs`, r.camera === true, r); const first = await asks();
+      check(`${tag}: it is asked for 1920 x 1080 at 60`, first.opened.length > 0 && first.opened.every((x) => same(x, [1920, 1080, 60])), first);
+      await match(page, { role: 'solo', phase: 'play', others: [{ foe: true, bot: 2 }] }); await sleep(3000); await match(page, { role: 'host', phase: 'play', others: [{ foe: true, bot: 2 }, { foe: true, bot: 0 }] }); await sleep(3000);
+      await match(page, { phase: 'countdown', others: [{ foe: true, bot: 2 }] }); await sleep(3500);
+      const same60 = await asks(); check(`${tag}: bots, a friend, the next match: nothing is asked anew`, same60.opened.length === first.opened.length && same60.tuned.every((x) => x[2] === 60), same60);
+      await page.evaluate(() => { window.__blink = 0; const f = () => { if (!window.__lab.G.pose.camera) window.__blink++; requestAnimationFrame(f); }; f(); }); await light(18);
+      check(`${tag}: in the dark no number is named`, await until(page, () => { const F = window.__fake, v = [...F.opened.map((c) => c.video), ...F.asked.filter((a) => a.width)]; return v.some((x) => !x.frameRate); }, null, 8000), await asks()); await sleep(1500);
+      const dark = await asks(); check(`${tag}: ${apple ? 'its camera is opened anew for that, once' : 'it is told so while it runs'}`, apple ? dark.opened.length > first.opened.length && dark.opened.at(-1)[2] === 0 : dark.opened.length === first.opened.length && dark.tuned.at(-1)[2] === 0, dark);
+      const now = await page.evaluate(() => ({ camera: window.__lab.G.pose.camera, blink: window.__blink, w: document.getElementById('cam').videoWidth, live: window.__lab.Sensors.film().n })); check(`${tag}: the camera runs on, and never is the player without a picture`, now.camera && now.blink === 0 && now.w === 640, now);
       check('no page errors', !rig.errors.length, rig.errors);
     }
   } finally { await browser.close(); }

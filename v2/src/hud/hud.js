@@ -25,8 +25,8 @@ const ARCS = 6, FEED = 4, ALERTS = 4, ROWS = 8, CHIPS = 6, QUEUE = 4;
 const SIM_RANGE = 34, AR_RANGE = 48;          // radar radius in metres; out there it grows for an opponent it shows further away:
 /** How far the radar of the real world looks (m) when the furthest opponent on it stands `far` metres away. */
 export const radarReach = (far) => clamp(far * 1.12, AR_RANGE, REACH);
-/** ... from one drawing (thirty a second) to the next: it opens at once and closes over many seconds, or a friend beside me would slide in and out with every shot from afar. */
-export const radarStep = (reach, far) => { const to = radarReach(far); return reach + (to - reach) * (to > reach ? 0.15 : 0.005); };
+/** ... from one drawing to the next, dt seconds later: it opens at once and closes over many seconds, or a friend beside me would slide in and out with every shot from afar. */
+export const radarStep = (reach, far, dt = 1 / 30) => { const to = radarReach(far); return reach + (to - reach) * (1 - Math.exp(-dt * (to > reach ? 4.9 : 0.15))); };
 const MARKS_OUT = 4, OUT_SAID = 1.5, BACK_SAID = 1.2, PULSE_GAP = 0.5;     // marks over people who are out; seconds the message of a tag and of somebody back in stands; no two hit flashes closer than this
 const GPS_OFF = 20;                           // degrees: over somebody the camera does not see now the mark stands only where GPS points better than this
 const FEED_LIFE = 7, SEEN_RANGE = 30, SHOT_PING = 2;
@@ -198,7 +198,7 @@ const S = {};
 function freshState() {
   Object.assign(S, {
     layout: true, short: false, chipW: -1, feedMax: FEED, mode: '', friend: '', foe: '', hfov: 45, drones: 0, myTurret: false,
-    slowAt: 0, radarAt: 0, sightAt: 0, tapeYaw: 999, reach: AR_RANGE,
+    slowAt: 0, sightAt: 0, reach: AR_RANGE,
     cross: 0, open: -1, scope: -1, scopeM: -2, scopeX: '', scopeId: '', zoomStep: -1, swX: 0, swY: 0, qx: 0, qy: 0, lookX: 0, lookY: 0, step: 0, dpr: 1,
     hp: -1, trail: 0, trailQ: -1, trailHold: 0, shield: -1, energy: -1,
     weapon: '', gun: null, melee: false, boostAt: 0, alt: '', mag: -1, altMag: -1, reload: -2, low: false, tkN: 0, hpLv: -1, rows: -1, feedCap: FEED,
@@ -642,7 +642,7 @@ function update(dt, now) {
   if (now >= S.slowAt) { S.slowAt = now + 0.25; tickSlow(s, now); }
   tickOuts(s, now);
   if (now >= S.sightAt) { S.sightAt = now + 0.1; tickSight(s, now); }
-  if (now >= S.radarAt) { const cf = G.cfg || {}; S.radarAt = now + 1 / 30; if (cf.radar) drawRadar(s, now); if (cf.controls === 'pro') drawCompass(s); }
+  const cf = G.cfg || {}; if (cf.radar) drawRadar(s, now, dt); if (cf.controls === 'pro') drawCompass(s);
 }
 
 /** The running count jumps in the frame it changes in, not at the next slow pass. */
@@ -698,7 +698,6 @@ function layout() {
   if (g) { S.cone = g.createRadialGradient(c, c, 0, c, c, c); S.cone.addColorStop(0, 'rgba(233,238,228,.26)'); S.cone.addColorStop(1, 'rgba(233,238,228,.03)'); }
   S.tapeFont = '700 ' + Math.round(11.5 * dpr * tapeScale()) + 'px "Prism UI","Arial Narrow",sans-serif';
   S.rimFont = '700 ' + Math.round(9.5 * dpr) + 'px "Prism UI","Arial Narrow",sans-serif';
-  S.radarAt = 0; S.tapeYaw = 999;
 }
 /** Who I tagged stands right under the dot: as wide as the buttons on both sides leave it, never on one of them. */
 function sayRoom(W, H, f) {
@@ -1154,7 +1153,6 @@ function tickSlow(s, now) {
   if (feed.length && now - feed[0].t > FEED_LIFE) feed.shift();
   renderFeed(now);
   if (S.boardOn) fillBoard();
-  S.tapeYaw = 999;
 }
 function tickScore(s) {
   const mode = G.set.mode, m = MODES[mode] || MODES.ffa;
@@ -1299,7 +1297,7 @@ function fillTab(tab, list, team, show) {
   }
 }
 
-// ---------------------------------------------------------------- radar + compass (canvas, 30 Hz at most)
+// ---------------------------------------------------------------- radar + compass (canvas, drawn in every frame: they turn with the view)
 function tickSight(s, now) {
   const sim = G.world === 'sim';
   for (let i = 0; i < plist.length; i++) {
@@ -1329,10 +1327,10 @@ function place(dx, dz) {
 }
 function diamond(g, x, y, r) { g.beginPath(); g.moveTo(x, y - r); g.lineTo(x + r, y); g.lineTo(x, y + r); g.lineTo(x - r, y); g.closePath(); }
 
-function drawRadar(s, now) {
+function drawRadar(s, now, dt) {
   const cv = el.radarCv, g = el.radarG, W = cv.width; if (!g || W < 16) return;
   const d = cv._dpr || 1, c = W / 2, R = c - 2 * d, ar = G.world === 'ar', yaw = s.yaw * DEG;
-  rd.g = g; rd.c = c; rd.R = R; rd.d = d; if (ar) S.reach = radarStep(S.reach, rd.far); rd.far = 0; rd.k = (R - 4 * d) / (ar ? S.reach : SIM_RANGE); rd.sn = Math.sin(yaw); rd.cs = Math.cos(yaw);
+  rd.g = g; rd.c = c; rd.R = R; rd.d = d; if (ar) S.reach = radarStep(S.reach, rd.far, dt); rd.far = 0; rd.k = (R - 4 * d) / (ar ? S.reach : SIM_RANGE); rd.sn = Math.sin(yaw); rd.cs = Math.cos(yaw);
   g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, W, W);
   g.save(); g.beginPath(); g.arc(c, c, R, 0, TAU); g.clip();
   g.fillStyle = 'rgba(10,12,14,.4)'; g.fillRect(0, 0, W, W);
@@ -1406,8 +1404,6 @@ function radarPlayers(s, now, ar) {
   }
 }
 function drawCompass(s) {
-  const yq = Math.round(s.yaw * 4) / 4; if (yq === S.tapeYaw) return;
-  S.tapeYaw = yq;
   const cv = el.tapeCv, g = el.tapeG, W = cv.width, H = cv.height; if (!g || W < 16) return;
   const d = cv._dpr || 1, ppd = W / 116, mid = W / 2, yaw = s.yaw;
   g.clearRect(0, 0, W, H); g.fillStyle = 'rgba(6,8,7,.22)'; g.fillRect(0, 0, W, H);
@@ -1432,7 +1428,6 @@ export const Hud = {
     ctx = c; root = c && c.dom ? c.dom.hud : null; if (!root) return;
     root.innerHTML = sprite() + tplFx() + tplMid() + tplTop() + tplCorners() + tplDash() + tplControls() + tplOverlays();
     freshState(); collect(); bindPress(); bindBus();
-    if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { S.tapeYaw = 999; S.radarAt = 0; }).catch(() => {});
   },
   update,
   /** Stands my mark (OUT, BACK IN) over this person now? Then their plate makes way for it (actors.js). */
