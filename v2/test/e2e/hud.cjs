@@ -2,7 +2,7 @@
 // follows the bus, lefty mirroring, the desktop variant, and the control contract with the real Input module.
 // The simple screen (12.1) is the default and what every check looks at unless it switches cfg.controls to "pro"
 // (the "+pro" step modifier, or pro() below): the pro layout keeps its own checks.
-//   node test/e2e/hud.cjs [--sizes 844x390,640x360] [--only layout|behaviour|tagged|input] [--verbose]
+//   node test/e2e/hud.cjs [--sizes 844x390,640x360] [--only layout|behaviour|tagged|once|input] [--verbose]
 // The layout of one size takes about 110 s on a busy machine: PT_PART=a is the first half of its scenes, PT_PART=b the other half and all the rest. Both together are the whole.
 // Drives demo/hud.demo.js (the real Hud over fake match state) through window.__demo. Exit code 1 on any failure.
 const path = require('path');
@@ -138,13 +138,25 @@ async function layoutAt(browser, url, w, h) {
       Math.abs(nade[2] - DR) < 1 && nade[2] >= 43.95 && Math.abs(cx(nade) - cx(ads)) < 1.5 && nade[1] + nade[3] <= ads[1] && ads[1] - nade[1] - nade[3] < 20, JSON.stringify({ nade, ads }));
     check(g, 'pause: a small ring in the top left corner, the clock right beside it',
       pause[0] < a.w * 0.06 && pause[1] < a.h * 0.06 && pause[2] >= 43.95 && pause[2] < D && clock[0] >= pause[0] + pause[2] && clock[0] - pause[0] - pause[2] < 16 && clock[1] >= pause[1] && clock[1] + clock[3] <= pause[1] + pause[3], JSON.stringify({ pause, clock }));
-    check(g, 'health: on the left edge, in the upper half, under pause and above the grenade ring',
-      vit[0] < a.w * 0.05 && vit[1] >= pause[1] + pause[3] && vit[1] + vit[3] <= a.h * 0.5 && vit[3] > a.h * 0.2 && vit[3] > vit[2] * 2 && (vit[0] + vit[2] <= nade[0] || vit[1] + vit[3] <= nade[1]), JSON.stringify({ vit, pause, nade }));
-    check(g, 'ammo: on the right edge, in the upper half',
-      ammo[0] + ammo[2] > a.w * 0.95 && ammo[0] > a.w * 0.8 && ammo[1] < a.h * 0.3 && ammo[1] + ammo[3] <= a.h * 0.5 && ammo[3] > a.h * 0.2, JSON.stringify({ ammo }));
-    const pl = [0, 1, 2].map((i) => A['act:slot:' + i]);
-    check(g, 'the three places: a row right under the ammo read-out, over Fire and Reload, off the strip where the phone\'s own swipes start',
-      pl.every((r, i) => r && r[2] >= 43.95 && r[3] >= 43.95 && r[1] >= ammo[1] + ammo[3] && r[1] - ammo[1] - ammo[3] < Math.max(24, a.h * 0.09) && r[1] + r[3] <= Math.min(fire[1], rel[1]) + 0.6 && r[0] + r[2] <= a.w - 23.9 && r[0] > a.w * 0.6 && (!i || r[0] >= pl[i - 1][0] + pl[i - 1][2] - 0.6)), JSON.stringify({ pl, ammo, fire, rel }));
+    // until 27 December: two standing bars down to the middle of the picture. In the sun and at arm's length neither was read; now a large number over a short lying bar, the same on both sides
+    check(g, 'health: a number and a short bar on the left edge, right under pause, gone before the grenade ring',
+      vit[0] < a.w * 0.05 && vit[1] >= pause[1] + pause[3] && vit[1] + vit[3] <= a.h * 0.32 && vit[2] < a.w * 0.12 && vit[1] + vit[3] <= nade[1], JSON.stringify({ vit, pause, nade }));
+    check(g, 'ammo: the same picture on the right edge, at the same height',
+      ammo[0] + ammo[2] > a.w * 0.95 && Math.abs(ammo[1] - vit[1]) < 1 && Math.abs(ammo[2] - vit[2]) < 1 && Math.abs(ammo[3] - vit[3]) < 4, JSON.stringify({ ammo, vit }));
+    // until 27 December: three small pictures in a row, the one in hand among them. The weapon in hand is the one I look at: its place lies unseen on its number (holding it still shows it off)
+    const pl = [0, 1, 2].map((i) => A['act:slot:' + i]), [inn, next, third] = pl;
+    check(g, 'the place in hand lies on its number', inn && inn[0] <= ammo[0] + 1 && inn[0] + inn[2] >= ammo[0] + ammo[2] - 1 && inn[1] <= ammo[1] && inn[1] + inn[3] >= ammo[1] + ammo[3] - 1, JSON.stringify({ inn, ammo }));
+    check(g, 'the next weapon stands over Fire at the edge, much larger than the third place beside it, both clear of the rings', next && third && next[2] >= third[2] * 1.7 && next[0] + next[2] > a.w * 0.95 && third[0] + third[2] <= next[0] + 0.6
+      && pl.every((r) => r[2] >= 43.95 && r[3] >= 43.95) && [next, third].every((r) => r[1] >= ammo[1] + ammo[3] && r[1] + r[3] <= Math.min(fire[1], rel[1]) + 0.6), JSON.stringify({ pl, ammo, fire, rel }));
+    // a hot thumb lands a little above Fire or in the gap to Reload: that is Fire, never another weapon and never nothing
+    const hot = await page.evaluate(([f, r]) => {
+      const V = window.__demo.View, d = document.querySelector('[data-act="fire"]').getBoundingClientRect(), say = (x, y) => { const q = V.rot ? [d.left + d.width / 2 - (y - f[1] - f[3] / 2), d.top + d.height / 2 + (x - f[0] - f[2] / 2)] : [x + d.left - f[0], y + d.top - f[1]], n = document.elementFromPoint(q[0], q[1]), b = n && n.closest('[data-act]'); return b ? b.dataset.act : ''; };
+      const mid = f[0] + f[2] / 2, y = f[1] + f[3] / 2, gap = f[0] - r[0] - r[2], out = [];
+      for (const up of [3, 6, 10, 15]) for (const side of [-12, 0, 12]) out.push(['over ' + up + ' ' + side, say(mid + side, f[1] - up)]);
+      for (let x = 2; x < gap - 1; x += 2) out.push(['left ' + x, say(f[0] - x, y)]);
+      return out.filter((q) => q[1] !== 'fire').map((q) => q.join(': '));
+    }, [fire, rel]);
+    check(g, 'a thumb up to 15 px above Fire, or between Fire and Reload, fires', hot.length === 0, hot.join(' | '));
     const low = a.blocks.filter((b) => { const r = b.split(' ')[1].split(',').map(Number); return r[0] < a.w * 0.68 && r[0] + r[2] > a.w * 0.32 && r[1] + r[3] > a.h * 0.78; });
     check(g, 'the bottom centre (the lowest fifth and more, between the thumbs) is free for the blaster and the hands', low.length === 0, low.join(' | '));
     const plates = await page.evaluate(() => Array.from(document.querySelectorAll('#hud .h-btn, #hud .h-sbtn, #hudVitals, #hudAmmo, #hudScore, #hudFeed, #hudChips')).filter((n) => window.__demo.shown(n))
@@ -160,7 +172,7 @@ async function layoutAt(browser, url, w, h) {
   await step(page, 'ar+radar', 340);
   {
     const s3 = await audit(page), A = rects(s3), rd = A.radar, ammo = A.ammo;
-    check(g, 'radar on the simple screen (a setting): small, in the top corner on the fire side, the ammo read-out under it', !!rd && rd[0] + rd[2] > s3.w * 0.95 && rd[1] < s3.h * 0.06 && rd[2] <= Math.max(61, s3.h * 0.175) && ammo[1] >= rd[1] + rd[3] && ammo[1] + ammo[3] <= s3.h * 0.5, JSON.stringify({ rd, ammo }));
+    check(g, 'radar on the simple screen (a setting): small, in the top corner on the fire side, the ammo read-out under it', !!rd && rd[0] + rd[2] > s3.w * 0.95 && rd[1] < s3.h * 0.06 && rd[2] <= Math.max(61, s3.h * 0.175) && ammo[1] >= rd[1] + rd[3] && ammo[1] + ammo[3] <= s3.h * 0.45, JSON.stringify({ rd, ammo }));
   }
 
   // desktop with pointer lock: touch-only controls go away, key hints come in, lefty is ignored
@@ -206,6 +218,18 @@ async function layoutAt(browser, url, w, h) {
   // ---- feel round (13.5): where the new blocks sit
   const box = (sel) => page.evaluate((s) => { const d = window.__demo, n = document.querySelector(s); return n && d.shown(n) ? d.rectOf(n) : null; }, sel);
   const apart = (p, q) => !p || !q || p.x + p.w <= q.x + 0.6 || q.x + q.w <= p.x + 0.6 || p.y + p.h <= q.y + 0.6 || q.y + q.h <= p.y + 0.6;
+  // the news stands beside the clock and leaves the middle, where the name of the one I aim at hangs, free (a bot 3 m away has it at the very top)
+  {
+    const wrong = [];
+    for (const [scene, talk] of [['play', 0], ['team', 1], ['horde', 0], ['zone', 1], ['boss', 1], ['play+lefty', 0], ['play+sa', 1]]) {
+      await step(page, scene);
+      const put = await page.evaluate((k) => { const d = window.__demo; d.state.tickers.length = 0; const text = k ? "You're the last one left" : 'Assist'; const n = document.getElementById(k ? 'hudSay' : 'hudBanner'); for (const q of ['hudSay', 'hudBanner', 'hudToast']) document.getElementById(q).getAnimations().forEach((x) => x.cancel());
+        if (k) n.textContent = text; else { n.querySelector('b').textContent = text; n.querySelector('i').textContent = 'Maximilian +16'; } n.style.opacity = '1'; const r = d.rectOf(n), cut = n.scrollWidth > n.clientWidth + 1; n.style.opacity = ''; return { x: r.x, y: r.y, w: r.w, h: r.h, W: d.View.w, cut }; }, talk);
+      const sb = await box('#hudScore'), vt = await box('#hudVitals'), off = scene.includes('lefty') ? put.x - put.W / 2 : put.W / 2 - put.x - put.w;
+      if (off < 24 || put.cut || !apart(put, vt) || !apart(put, await box('#hudClock')) || !apart(put, await box('#hudBoss')) || !apart(put, scene === 'boss' ? sb : null)) wrong.push(scene + ' ' + JSON.stringify({ put, sb, vt }));
+    }
+    check(g, 'the news stands beside the clock, whole, and clear of the middle, where the name of the one I aim at hangs', wrong.length === 0, wrong.join(' | '));
+  }
   await step(page, 'boss');
   let b = await box('#hudBoss'), sc = await box('#hudScore');
   const say = await box('#hudSay');
@@ -218,7 +242,7 @@ async function layoutAt(browser, url, w, h) {
   check(g, 'pick banner: centred on the top line, above the name of the upgrade straight ahead', b && Math.abs(b.x + b.w / 2 - a.w / 2) < 2 && b.y < a.h * 0.06 && b.y + b.h < a.h * 0.19 && !(await vis('#hudBanner')), JSON.stringify({ b, h: a.h }));
   await page.evaluate(() => window.__demo.bus.emit('say', { line: 'wave_clear', text: 'Wave cleared.' })); await sleep(200); sc = await box('#hudSay');
   check(g, 'while one picks, what the announcer says is only heard: his line would lie over that name', !sc, JSON.stringify({ b, sc })); sc = await page.evaluate(() => { const d = window.__demo, t = document.getElementById('hudToast'); return t ? d.rectOf(t) : null; });
-  check(g, 'and a note comes in under the pick banner', b && sc && sc.y >= b.y + b.h - 0.6, JSON.stringify({ b, sc }));
+  check(g, 'and a note comes in beside the pick banner, not on it', b && sc && apart(b, sc), JSON.stringify({ b, sc }));
   await step(page, 'perks');
   b = await box('#hudPerks'); const adsBox = await box('[data-act="ads"]'), pause = await box('[data-act="pause"]');
   const ammoBox = await box('#hudAmmo'), chipsBox = await box('#hudChips');
@@ -265,18 +289,23 @@ async function tagged(browser, url, w, h) {
   const q = (sel) => ev((s) => { const n = document.querySelector(s); return { text: n.textContent, cls: n.className, op: +getComputedStyle(n).opacity }; }, sel);
   const buzz = () => ev(() => { const D = window.__demo, l = []; D.buzz = l; D.ctx.mods.Input = { rumble: (q) => { l.push(q); return true; } }; });
   const buzzes = () => ev(() => window.__demo.buzz.splice(0));
-  const conf = () => ev(() => { const d = window.__demo, n = document.getElementById('hudConfirm'), t = d.rectOf(n); return { op: +getComputedStyle(n).opacity, text: Array.from(n.children).filter(d.shown).map((c) => c.textContent).join(' ').trim(), top: t.y - d.View.h / 2, bottom: t.y + t.h - d.View.h / 2, mid: t.x + t.w / 2 - d.View.w / 2, px: parseFloat(getComputedStyle(n.querySelector('b')).fontSize), on: n.getAnimations().length }; });
-  await buzz(); await step(page, 'play'); await ev(() => { const d = window.__demo; d.state.tickers.length = 0; d.G.self.target = null; }); await buzzes();
+  const conf = () => ev(() => { const d = window.__demo, n = document.getElementById('hudConfirm'), t = d.rectOf(n); return { op: +getComputedStyle(n).opacity, text: Array.from(n.children).filter(d.shown).map((c) => c.textContent).join(' ').trim(), top: t.y - d.View.h / 2, bottom: t.y + t.h - d.View.h / 2, wide: t.w, mid: t.x + t.w / 2 - d.View.w / 2, px: parseFloat(getComputedStyle(n.querySelector('b')).fontSize), on: n.getAnimations().length }; });
+  await buzz(); await step(page, 'play', 1700); await ev(() => { const d = window.__demo; d.state.tickers.length = 0; d.G.self.target = null; for (const p of d.G.players.values()) p.bot = 0; document.querySelectorAll('#hudFeed .h-kl.is-on').forEach((n) => n.classList.remove('is-on')); }); await buzzes();
   await ev(() => { const d = window.__demo, p = d.G.players.get('me'); p.k = 3; d.Hud.update(0.01, d.G.now); d.kill('me', 'p1', 'pulse', false, { first: true }); d.say('first'); p.k = 4; }); await frames(page, 2); await sleep(180);
-  r = await conf(); r.say = await ev(() => document.getElementById('hudSay').getAnimations().length); r.jump = await ev(() => [document.getElementById('hudFfaTags').textContent, document.getElementById('hudFfaTags').getAnimations().length].join()); r.buzz = await buzzes();
-  check(g, 'I tagged somebody: their name and OUT stand under the dot, in large letters, and the first-tag line does not take their place', r.op === 1 && r.text === 'Viper OUT +15' && r.top >= 22 && r.bottom < 110 && Math.abs(r.mid) < 2 && r.px >= 20 && r.say === 1, JSON.stringify(r));
+  r = await conf(); r.say = await ev(() => document.getElementById('hudSay').getAnimations().length); r.feed = await ev(() => document.querySelectorAll('#hudFeed .h-kl.is-on').length); r.jump = await ev(() => [document.getElementById('hudFfaTags').textContent, document.getElementById('hudFfaTags').getAnimations().length].join()); r.buzz = await buzzes();
+  // until 27 December a tag was told five times (mark, plate, line in the feed, streak, announcer's line): now it is told once, short, close under the dot
+  check(g, 'I tagged somebody: their name, OUT and what it pays under the dot, and no other line says it', r.op === 1 && r.text === 'Viper OUT +15' && r.top >= 22 && r.bottom < 80 && Math.abs(r.mid) < 2 && r.px >= 17 && r.wide < 190 && r.say === 0 && r.feed === 0, JSON.stringify(r));
   check(g, 'my count jumps in the same frame, and the phone buzzes longer than for a hit', r.jump === '4,1' && r.buzz.length === 1 && Array.isArray(r.buzz[0]) && r.buzz[0].reduce((x, y) => x + y, 0) >= 200, JSON.stringify(r));
   await sleep(500); await ev(() => window.__demo.kill('me', 'p3', 'pulse')); await frames(page, 2); await sleep(180);
   r = await conf(); check(g, 'two tags in one breath: both names, one line, and what both paid', r.text === 'Viper + Onyx OUT +30' && r.op === 1, JSON.stringify(r));
   await ev(() => { const d = window.__demo, s = d.G.self; d.bus.emit('gadget', { by: 'p4', g: 'nade', from: [10, 1.4, -4], to: [s.x + 1, 0, s.z - 2], dur: 0.8, mine: false }); }); await frames(page, 3); await sleep(160);
   r = await conf(); r.al = await ev(() => { const d = window.__demo, q = d.rectOf(document.getElementById('hudAlert')); return [d.shown(document.getElementById('hudAlert')), q.y + q.h - d.View.h / 2]; });
   check(g, 'a grenade near me goes first: the tag line makes room and stays', r.al[0] && r.top >= r.al[1] && r.op === 1, JSON.stringify(r));
-  await sleep(1700); r = await conf(); check(g, 'the tag line is gone after a moment', r.op === 0 && r.on === 0, JSON.stringify(r));
+  await sleep(1300); r = await conf(); check(g, 'the tag line is gone after a moment', r.op === 0 && r.on === 0, JSON.stringify(r));
+  // a bot has no name to read: OUT and the cash, no more; the line in the feed is for what I did not see
+  await step(page, 'horde'); await ev(() => { const d = window.__demo; d.state.tickers.length = 0; for (const p of d.G.players.values()) if (!p.isMe) p.bot = 2; document.querySelectorAll('#hudFeed .h-kl.is-on').forEach((n) => n.classList.remove('is-on')); }); await sleep(900);
+  await ev(() => { const d = window.__demo, b = [...d.G.players.values()].filter((p) => p.bot && !p.isMe); d.kill('me', b[0].id, 'pulse', true); d.kill('me', b[1].id, 'pulse'); }); await frames(page, 2); await sleep(120); r = await conf(); r.feed = await ev(() => document.querySelectorAll('#hudFeed .h-kl.is-on').length);
+  check(g, 'alone against bots: OUT x2 and the cash, no name, no line in the feed', /^OUT x2 *\+\d+$/.test(r.text) && r.feed === 0, JSON.stringify(r));
 
   const mark = () => ev(() => { const d = window.__demo, on = Array.from(document.querySelectorAll('#hudOuts .h-om.is-on')); return { n: on.length, all: on.map((n) => { const q = d.rectOf(n.firstChild); return { name: n.querySelector('.h-om-n').textContent, word: n.querySelector('b').textContent, sec: n.querySelector('i').textContent, x: q.x + q.w / 2, bottom: q.y + q.h, top: q.y, px: parseFloat(getComputedStyle(n.querySelector('b')).fontSize) }; }), W: d.View.w, H: d.View.h }; });
   await buzz(); await step(page, 'outmark', 260);
@@ -348,25 +377,26 @@ async function tagged(browser, url, w, h) {
 
   // me
   const me = (o) => ev((o) => { const d = window.__demo, G = d.G, s = G.self, p = G.players.get('me'); if (o.out) { s.alive = false; s.hp = 0; s.respawnAt = G.now + 4; s.killedBy = 'Kestrel'; p.alive = false; d.kill('p0', 'me', 'longshot', true); } else { s.alive = true; s.hp = 100; s.respawnAt = 0; p.alive = true; d.bus.emit('spawn', { id: 'me', x: 0, z: 0, yaw: 0, me: true }); } }, o);
-  const back = () => ev(() => { const n = document.getElementById('hudBack'), a = n.getAnimations().length; return { on: a, text: n.textContent, op: +getComputedStyle(n).opacity }; });
+  // until 27 December "Back in" stood in the middle, over the first bot: now the colour, the light at the edges, the knock and the number of my health say it
+  const back = () => ev(() => { const d = window.__demo, mid = ['hudConfirm', 'hudBanner', 'hudSay', 'hudToast'].filter((id) => document.getElementById(id).getAnimations().length); return { on: document.getElementById('hudHp').getAnimations().length, light: document.querySelector('.h-in-l').getAnimations().length, mid: mid.join(), box: !!document.getElementById('hudBack') }; });
   await buzz(); await step(page, 'play'); await ev(() => { window.__demo.state.tickers.length = 0; }); await buzzes(); await me({ out: false }); await frames(page, 2);
-  r = { ...(await back()), buzz: await buzzes() }; check(g, 'set down at the start: no "Back in"', r.on === 0 && r.buzz.length === 0, JSON.stringify(r));
+  r = { ...(await back()), buzz: await buzzes() }; check(g, 'set down at the start: nothing to come back from', r.on === 0 && r.buzz.length === 0, JSON.stringify(r));
   await me({ out: true });
   r = await ev(() => ({ wink: document.getElementById('hudWink').getAnimations().length })); await frames(page, 2); r.buzz = await buzzes(); r.off = await ev(() => getComputedStyle(document.querySelector('.h-off')).display); r.cam = await ev(() => getComputedStyle(document.getElementById('cam')).filter);
   await sleep(400); r.gap = await ev(() => { const d = window.__demo, b = d.rectOf(document.querySelector('.h-respawn .h-bar')), l = d.rectOf(document.querySelector('[data-act="reload"]')); return { bar: b.w, gap: l.x - b.x - b.w }; });
   check(g, 'the bar of the seconds I wait keeps clear of the reload ring', r.gap.bar > 150 && r.gap.gap >= 12, JSON.stringify(r.gap));
   check(g, 'I am out: one light, tape round the screen, the picture grey and dark, three long buzzes', r.wink === 1 && r.off === 'block' && /grayscale\(1\) brightness\(0\.6/.test(r.cam) && r.buzz.length === 1 && r.buzz[0].length === 5 && r.buzz[0].reduce((x, y) => x + y, 0) > 1000, JSON.stringify(r));
   await me({ out: false }); await frames(page, 2);
-  r = { ...(await back()), buzz: await buzzes(), dead: /\bdead\b/.test(await cls()) }; check(g, 'back in: the words, a buzz of its own, the picture is itself again', r.on === 1 && r.text === 'Back in' && !r.dead && r.buzz.length === 1 && r.buzz[0].length === 3, JSON.stringify(r));
+  r = { ...(await back()), buzz: await buzzes(), dead: /\bdead\b/.test(await cls()) }; check(g, 'back in: my health lands, light at the edges, a buzz of its own, the picture is itself again, and nothing in the middle', r.on === 1 && r.light === 1 && r.mid === '' && !r.box && !r.dead && r.buzz.length === 1 && r.buzz[0].length === 3, JSON.stringify(r));
   await me({ out: true }); await frames(page, 2); await ev(() => { const s = window.__demo.G.self; s.alive = true; s.hp = 100; window.__demo.G.players.get('me').alive = true; }); await frames(page, 2); r = await back(); r.buzz = (await buzzes()).length;
   await me({ out: false }); await frames(page, 2); r.again = (await buzzes()).length; check(g, 'the event got lost: the players\' list says "back in", and once', r.on === 1 && r.buzz === 2 && r.again === 0, JSON.stringify(r));
-  await me({ out: true }); await ev(() => window.__demo.bus.emit('chance', { op: 'take', how: 'cash' })); await me({ out: false }); await frames(page, 2);
+  await me({ out: true }); await sleep(400); await ev(() => window.__demo.bus.emit('chance', { op: 'take', how: 'cash' })); await me({ out: false }); await frames(page, 2);
   r = await back(); check(g, 'a second chance has words of its own', r.on === 0 && (await q('#hudBanner')).text.startsWith('Second chance'), JSON.stringify(r));
   await ev(() => { const d = window.__demo; d.kill('me', 'p2', 'pulse'); }); await me({ out: true }); await frames(page, 2);
   r = await q('#hudRsToo'); check(g, 'we tagged each other: my tag is not lost', r.text === 'You also got Mako', JSON.stringify(r));
   // 2 s later: past the second chance above
   await ev(() => { window.__demo.G.now += 2; }); await frames(page, 2); await ev(() => window.__demo.kill('me', 'p1', 'nade')); await me({ out: false }); await frames(page, 2); r = { back: (await back()).on, tag: (await conf()).on };
-  check(g, 'my grenade gets somebody in the moment I am back: one message under the dot, not two', r.back === 1 && r.tag === 0, JSON.stringify(r));
+  check(g, 'the out screen has named whom I got: not said again when I am back', r.back === 1 && r.tag === 0, JSON.stringify(r));
   await page.emulateMedia({ reducedMotion: 'reduce' }); await step(page, 'play'); await ev(() => { window.__demo.state.tickers.length = 0; }); await me({ out: true });
   r = await ev(() => document.getElementById('hudWink').getAnimations().length); check(g, 'reduce motion: no light over the picture', r === 0, String(r));
   await page.emulateMedia({ reducedMotion: null });
@@ -377,13 +407,13 @@ async function tagged(browser, url, w, h) {
   check(g, 'hits in a burst: the edge on that side glows, at most three times a second', r.n >= 1 && r.n <= 3 && parseFloat(r.hx) < 40 && Math.abs(parseFloat(r.hy) - 50) < 3, JSON.stringify(r));
   // at night (body.night): every state keeps its own colour, what is white steps back to a calm grey, and nothing that fills the view is white
   const tints = () => ev(() => {
-    const sel = { ink: '.h-prompt', reload: '.h-prompt', energy: '.h-prompt', late: '.h-prompt', word: '.h-confirm i', cash: '.h-confirm em', name: '.h-confirm b', out: '.h-om-b b', secs: '.h-om-b i', back: '.h-back', wink: '.h-wink', edge: '.h-in-l', tape: '.h-off', hurt: '.h-hurt' }, r = {}, hud = document.getElementById('hud'), p = hud.querySelector('.h-prompt'), k0 = p.dataset.k;
+    const sel = { ink: '.h-prompt', reload: '.h-prompt', energy: '.h-prompt', late: '.h-prompt', word: '.h-confirm i', cash: '.h-confirm em', name: '.h-confirm b', out: '.h-om-b b', secs: '.h-om-b i', wink: '.h-wink', edge: '.h-in-l', tape: '.h-off', hurt: '.h-hurt' }, r = {}, hud = document.getElementById('hud'), p = hud.querySelector('.h-prompt'), k0 = p.dataset.k;
     for (const k in sel) { const n = hud.querySelector(sel[k]); if (n === p) p.dataset.k = k; const c = getComputedStyle(n); r[k] = [c.color, c.backgroundColor, c.backgroundImage + c.borderImageSource]; } p.dataset.k = k0 || ''; return r;
   });
   const byDay = await tints(); await ev(() => document.body.classList.add('night')); await sleep(400); const dusk = await tints(); await ev(() => document.body.classList.remove('night'));
   const lum = (c) => { const m = String(c).match(/[\d.]+/g).map(Number); return (0.2126 * m[0] + 0.7152 * m[1] + 0.0722 * m[2]) / 255 * (m[3] === undefined ? 1 : m[3]); }, whites = (t) => (t.match(/rgba?\([^)]*\)/g) || []).map(lum);
   check(g, 'at night: reload red, "no grenade" and what a tag paid amber, the edge I was hit from red, as by day', ['reload', 'energy', 'cash'].every((k) => dusk[k][0] === byDay[k][0]) && dusk.hurt[2] === byDay.hurt[2] && dusk.reload[0] !== dusk.ink[0], JSON.stringify([byDay.reload, dusk.reload, byDay.energy, dusk.energy]));
-  check(g, 'at night: OUT, the names and the seconds are a calm white, still 10:1 on black', ['ink', 'late', 'name', 'secs', 'back'].every((k) => lum(dusk[k][0]) < 0.9 && lum(dusk[k][0]) > 0.75) && ['word', 'out'].every((k) => lum(dusk[k][1]) < 0.9 && lum(dusk[k][1]) > 0.75 && lum(dusk[k][0]) < 0.1), JSON.stringify([dusk.late, dusk.word, dusk.name, dusk.out, dusk.secs, dusk.back]));
+  check(g, 'at night: OUT, the names and the seconds are a calm white, still 10:1 on black', ['ink', 'late', 'name', 'secs'].every((k) => lum(dusk[k][0]) < 0.9 && lum(dusk[k][0]) > 0.75) && ['word', 'out'].every((k) => lum(dusk[k][1]) < 0.9 && lum(dusk[k][1]) > 0.75 && lum(dusk[k][0]) < 0.1), JSON.stringify([dusk.late, dusk.word, dusk.name, dusk.out, dusk.secs]));
   const veil = (night) => ev((v) => { const h = document.getElementById('hud'), c = h.className; document.body.classList.toggle('night', v); h.classList.add('dead'); const t = getComputedStyle(h.querySelector('.h-dim')).backgroundImage; h.className = c; document.body.classList.remove('night'); return (t.match(/rgba?\([^)]*\)/g) || []).map((x) => +(x.match(/[\d.]+/g)[3] || 1)); }, night);
   const veils = [await veil(false), await veil(true)];
   check(g, 'out at night: the street is grey, and I still see where I walk (the veil that is right for a sunny street would make it black)', veils[0][0] >= 0.45 && veils[1][0] <= 0.15 && veils[1][1] <= 0.8 && veils[1][1] > veils[1][0] + 0.3, JSON.stringify(veils));
@@ -403,9 +433,9 @@ async function behaviour(browser, url, w, h) {
   // vitals
   await ev(() => { window.__demo.G.self.hp = 37; }); await frames(page);
   let r = await q('#hudHp'), fill = await q('#hudHpFill');
-  check(g, 'health: the number and the standing bar follow G.self.hp', r.text === '37' && /^matrix\(1, 0, 0, 0\.37,/.test(fill.tf), r.text + ' ' + fill.tf);
+  check(g, 'health: the number and the bar follow G.self.hp', r.text === '37' && /^matrix\(0\.37, 0, 0, 1,/.test(fill.tf), r.text + ' ' + fill.tf);
   {
-    // 13.18: the number above a slim standing bar; white while healthy, then amber, orange, red by the share of full health
+    // 13.18: a large number over a short lying bar (until 27 December a small one over a slim standing bar: not read in the sun); white while healthy, then amber, orange, red by the share of full health
     const look = async (hp) => { await ev((v) => { window.__demo.G.self.hp = v; }, hp); await frames(page); return ev(() => { const d = window.__demo, v = document.getElementById('hudVitals'), n = d.rectOf(document.getElementById('hudHp')), b = d.rectOf(document.querySelector('#hudVitals .h-hpb'));
       return { lv: v.dataset.lv, num: getComputedStyle(document.getElementById('hudHp')).color, bar: getComputedStyle(document.getElementById('hudHpFill')).backgroundColor, n, b }; }); };
     const steps = []; for (const hp of [100, 60, 59, 35, 34, 18, 17, 1]) steps.push(await look(hp));
@@ -413,7 +443,7 @@ async function behaviour(browser, url, w, h) {
     check(g, 'health colour by share of full health: white from 60%, amber from 35%, orange from 18%, red under it; number and bar agree', lv === '00112233' && cols[0] === 'rgb(255, 255, 255)' && cols[1] === 'rgb(255, 200, 60)' && cols[2] === 'rgb(255, 139, 43)'
       && new Set(cols).size === 4 && steps.every((x) => x.num === x.bar), lv + ' ' + cols.join(' | '));
     const x0 = steps[0];
-    check(g, 'health: the number stands above a slim standing bar', x0.b.y >= x0.n.y + x0.n.h - 1 && x0.b.h > x0.b.w * 8 && x0.b.w <= 8 && x0.b.w >= 4, JSON.stringify({ n: x0.n, b: x0.b }));
+    check(g, 'health: a large number over a short lying bar', x0.b.y >= x0.n.y + x0.n.h - 1 && x0.b.w > x0.b.h * 8 && x0.b.w < 110 && x0.b.h >= 4 && x0.n.h >= 24 && Math.abs(x0.b.x - x0.n.x) < 3, JSON.stringify({ n: x0.n, b: x0.b }));
     await ev(() => { window.__demo.G.self.hp = 37; }); await frames(page);
   }
   await ev(() => { window.__demo.G.self.hp = 20; }); await frames(page);
@@ -424,8 +454,8 @@ async function behaviour(browser, url, w, h) {
   await ev(() => { window.__demo.G.self.shield = 54; }); await frames(page);
   r = await q('#hudVitals');
   const arm = await ev(() => { const d = window.__demo; return { a: d.rectOf(document.querySelector('#hudVitals .h-shb')), b: d.rectOf(document.querySelector('#hudVitals .h-hpb')), shown: d.shown(document.querySelector('#hudVitals .h-shb')), tf: getComputedStyle(document.getElementById('hudShield')).transform }; });
-  check(g, 'armor: a thinner second bar beside the health bar, with its amount', /is-sh/.test(r.cls) && (await q('#hudShieldN')).text === '+54' && arm.shown && arm.a.w < arm.b.w && Math.abs(arm.a.h - arm.b.h) < 1 && arm.a.x >= arm.b.x + arm.b.w && arm.a.x - arm.b.x - arm.b.w < 8
-    && /^matrix\(1, 0, 0, 0\.[0-9]+,/.test(arm.tf), r.cls + ' ' + JSON.stringify(arm));
+  check(g, 'armor: a thinner second bar under the health bar, with its amount', /is-sh/.test(r.cls) && (await q('#hudShieldN')).text === '+54' && arm.shown && arm.a.h < arm.b.h && Math.abs(arm.a.w - arm.b.w) < 2 && arm.a.y >= arm.b.y + arm.b.h && arm.a.y - arm.b.y - arm.b.h < 8
+    && /^matrix\(0\.[0-9]+, 0, 0, 1,/.test(arm.tf), r.cls + ' ' + JSON.stringify(arm));
   // energy + gadget affordability: the pro layout's row and gear buttons
   await pro(page, true);
   await ev(() => { const s = window.__demo.G.self; s.shield = 0; s.energy = 3; }); await sleep(520); await frames(page, 2);     // the scene's own shield has run out
@@ -456,20 +486,23 @@ async function behaviour(browser, url, w, h) {
   await ev(() => { window.__demo.G.self.ammo.pulse = 12; }); await frames(page);
   r = await q('#hudAmmo');
   check(g, 'ammo: current / magazine, the shots of the other blaster small by its picture', (await q('#hudMag')).text === '12' && (await q('#hudMagMax')).text === '/30' && (await places()).join() === 'pulse:in:,scatter::6,edge::', r.text + ' ' + (await places()).join());
-  // 13.18: a slim gauge of ticks under the number, one tick per round up to 30; the blaster's name is not on screen all the time
+  // 13.18: ten parts under the number (until 27 December one hair-thin tick per round, and "/30" beside the number: neither can be counted at a glance); the weapon's name is not on screen all the time
   const gauge = () => ev(() => { const d = window.__demo, t = Array.from(document.querySelectorAll('#hudTicks i')), on = t.filter((n) => n.classList.contains('is-on'));
-    return { n: t.filter((n) => !n.classList.contains('is-off')).length, lit: on.length, col: on.length ? getComputedStyle(on[0]).backgroundColor : '', g: d.rectOf(document.getElementById('hudTicks')), m: d.rectOf(document.querySelector('#hudAmmo .h-mag')),
-      slots: d.rectOf(document.getElementById('hudSlots')), big: parseFloat(getComputedStyle(document.getElementById('hudMag')).fontSize) / parseFloat(getComputedStyle(document.getElementById('hudMagMax')).fontSize), name: d.shown(document.getElementById('hudWeapon')) || d.shown(document.querySelector('#hudAmmo .h-gun')), low: document.getElementById('hudAmmo').classList.contains('is-low') }; });
+    return { cap: d.shown(document.getElementById('hudMagMax')), n: t.filter((n) => !n.classList.contains('is-off')).length, lit: on.length, col: on.length ? getComputedStyle(on[0]).backgroundColor : '', g: d.rectOf(document.getElementById('hudTicks')), m: d.rectOf(document.querySelector('#hudAmmo .h-mag')),
+      slots: d.rectOf(document.getElementById('hudSlots')), big: parseFloat(getComputedStyle(document.getElementById('hudMag')).fontSize), name: d.shown(document.getElementById('hudWeapon')) || d.shown(document.querySelector('#hudAmmo .h-gun')), low: document.getElementById('hudAmmo').classList.contains('is-low') }; });
   let tk = await gauge();
-  check(g, 'ammo gauge: one tick per round (30), 12 lit in white, standing under the number, which is the big one; no blaster name on screen', tk.n === 30 && tk.big > 1.8 && tk.lit === 12 && tk.col === 'rgb(255, 255, 255)' && tk.g.y >= tk.m.y + tk.m.h - 1 && tk.g.h > tk.g.w * 4 && tk.slots.y >= tk.g.y + tk.g.h - 1 && !tk.name && !tk.low, JSON.stringify(tk));
+  check(g, 'ammo gauge: ten parts, 12 of 30 = 4 lit in white, lying under the large number; no "/30", no weapon name on screen', tk.n === 10 && tk.big >= 32 && !tk.cap && tk.lit === 4 && tk.col === 'rgb(255, 255, 255)' && tk.g.y >= tk.m.y + tk.m.h - 1 && tk.g.w > tk.g.h * 8 && !tk.name && !tk.low, JSON.stringify(tk));
   await ev(() => { const s = window.__demo.G.self; s.slots = ['volt', 'scatter']; s.weapon = 'volt'; s.ammo.volt = 32; }); await frames(page);
   const big = [await gauge()];
   for (const n of [16, 17, 1]) { await ev((v) => { window.__demo.G.self.ammo.volt = v; }, n); await frames(page); big.push(await gauge()); }
-  check(g, 'ammo gauge: a magazine of 32 shares 30 ticks (32 = all lit, 16 = half, 17 = 16 ticks, the last round still shows one)', big.map((x) => x.n + ':' + x.lit).join(' ') === '30:30 30:15 30:16 30:1', big.map((x) => x.n + ':' + x.lit).join(' '));
+  check(g, 'ammo gauge: a magazine of 32 shares ten parts (32 = all lit, 16 = half, 17 = 6, the last round still shows one)', big.map((x) => x.n + ':' + x.lit).join(' ') === '10:10 10:5 10:6 10:1', big.map((x) => x.n + ':' + x.lit).join(' '));
   await ev(() => { const s = window.__demo.G.self; s.slots = ['pulse', 'scatter']; s.weapon = 'pulse'; s.ammo.pulse = 5; s.target = null; }); await frames(page, 3); await sleep(1700); await frames(page);
   tk = await gauge(); let pr = await ev(() => { const n = document.getElementById('hudPrompt'), d = window.__demo, r = d.rectOf(n); return { on: n.classList.contains('is-on'), k: n.dataset.k, text: n.textContent.trim(), col: getComputedStyle(n).color, r, w: d.View.w, h: d.View.h, bg: getComputedStyle(n).backgroundColor }; });
-  check(g, 'low ammo: the ticks turn amber and LOW AMMO stands in white under the centre dot', tk.low && tk.lit === 5 && tk.col === 'rgb(255, 200, 60)' && pr.on && pr.k === 'low' && /^low ammo$/i.test(pr.text) && pr.col === 'rgb(255, 255, 255)'
-    && Math.abs(pr.r.x + pr.r.w / 2 - pr.w / 2) < 2 && pr.r.y > pr.h / 2 + 22 && pr.r.y < pr.h * 0.72, JSON.stringify({ tk: [tk.low, tk.lit, tk.col], pr }));
+  // until 27 December LOW AMMO stood under the dot for as long as it was true: on top of the bot I shoot at. Number, bar and the Reload ring say it now; the words come once a match, for a moment
+  const askNow = await ev(() => { const b = document.querySelector('[data-act="reload"]'); return { cls: b.className, col: getComputedStyle(b).color }; });
+  check(g, 'low ammo: number, bar and the Reload ring turn amber, and no words stay under the dot', tk.low && tk.lit === 2 && tk.col === 'rgb(255, 200, 60)' && /is-low/.test(askNow.cls) && askNow.col === tk.col && !pr.on, JSON.stringify({ tk: [tk.low, tk.lit, tk.col], askNow, pr }));
+  const words = await ev(() => new Promise((res) => { const D = window.__demo, s = D.G.self, n = document.getElementById('hudPrompt'), seen = []; let t = 0; const f = () => { if (++t === 4) s.ammo.pulse = 20; if (t === 8) s.ammo.pulse = 5; seen.push(n.classList.contains('is-on') ? n.textContent : ''); if (t < 14) requestAnimationFrame(f); else res(seen.filter(Boolean).length); }; f(); }));
+  check(g, '... and not a second time in the same match', words === 0, String(words));
   await ev(() => { const s = window.__demo.G.self; s.ammo.pulse = 0; s.target = null; }); await frames(page); await sleep(1700); await frames(page);
   r = await q('#hudAmmo'); const need = await q('[data-act="reload"]'), prompt = await q('#hudPrompt');
   check(g, 'empty magazine: red numerals, reload button asks, prompt', /is-empty/.test(r.cls) && /is-need/.test(need.cls) && /is-on/.test(prompt.cls) && /Reload/.test(prompt.text), r.cls + ' | ' + need.cls + ' | ' + prompt.text);
@@ -583,7 +616,10 @@ async function behaviour(browser, url, w, h) {
   await ev(() => { const D = window.__demo, s = D.G.self; for (let i = 0; i < 9; i++) D.bus.emit('damage', { to: 'me', by: 'p' + (i % 6), amt: 12, me: true, mine: false, fromYaw: s.yaw + i * 40 }); });
   await frames(page);
   r = await ev(() => Array.from(document.querySelectorAll('#hudArcs .h-arc:not(.is-warn)')).filter((n) => +n.style.opacity > 0).length);
-  check(g, 'arcs are pooled (9 hits, at most 6 arcs)', r >= 5 && r <= 6, String(r));
+  check(g, 'hits from everywhere at once: two arcs at most, the newest', r === 2, String(r));       // until 27 December six: a ring of red that points nowhere
+  await step(page, 'play'); await ev(() => { const D = window.__demo, s = D.G.self; D.state.tickers.length = 0; for (let i = 0; i < 5; i++) D.bus.emit('damage', { to: 'me', by: 'p1', amt: 12, me: true, mine: false, fromYaw: s.yaw + 80 + i * 9 }); }); await frames(page);
+  r = await ev(() => Array.from(document.querySelectorAll('#hudArcs .h-arc:not(.is-warn)')).filter((n) => +n.style.opacity > 0).map((n) => n.style.transform));
+  check(g, 'one shooter, five hits: one arc, and it follows them', r.length === 1 && r[0] === 'rotate(116deg)', r.join());
   // blind
   await ev(() => { const D = window.__demo; D.G.self.blindUntil = D.G.now + 2; D.bus.emit('blind', { id: 'me', dur: 2, me: true }); });
   const b0 = (await q('#hudBlind')).op; await sleep(1500); await frames(page); const b1 = (await q('#hudBlind')).op; await sleep(800); await frames(page); const b2 = (await q('#hudBlind')).op;
@@ -603,16 +639,21 @@ async function behaviour(browser, url, w, h) {
   await step(page, 'play');
   await ev(() => { window.__demo.kill('p3', 'me', 'longshot', true); }); await frames(page);
   r = await ev(() => Array.from(document.querySelectorAll('#hudFeed .h-kl.is-on')).map((n) => n.textContent.replace(/\s+/g, ' ').trim() + '|' + n.className.replace('h-kl is-on', '').trim() + '|' + n.querySelector('use').getAttribute('href')));
-  check(g, 'tag feed: the newest 3 lines, mine highlighted, headshot mark, weapon glyph', r.length === 3 && /Onyx.*Riley\|.*is-head.*\|#hi-longshot/.test(r[2]) && /is-mine/.test(r[2]) && /is-mine/.test(r[1]) && !/is-mine/.test(r[0]) && /#hi-nade/.test(r[0]), JSON.stringify(r));
-  await pro(page, true);
+  // until 27 December three lines, my own tags and "x caught me" among them: those stand at the dot and on the out screen. A line is for what happens among the others
+  check(g, 'tag feed: neither my own tag nor who caught me is in it', r.length >= 1 && r.length <= 2 && !r.some((x) => /You|Riley/.test(x)) && /#hi-nade$/.test(r[r.length - 1]), JSON.stringify(r));
+  await ev(() => { const D = window.__demo; D.G.role = 'solo'; D.kill('p0', 'p1', 'longshot'); }); await frames(page);
+  r = await ev(() => Array.from(document.querySelectorAll('#hudFeed .h-kl.is-on use')).map((n) => n.getAttribute('href')).join()); check(g, 'tag feed: alone against bots nothing is written in it', !/longshot/.test(r), r);
+  await ev(() => { const D = window.__demo; D.G.role = 'host'; for (const p of D.G.players.values()) p.bot = 0; for (let i = 0; i < 4; i++) D.kill('p' + i, 'p' + (i + 1), 'pulse'); }); await frames(page);
+  r = await ev(() => document.querySelectorAll('#hudFeed .h-kl.is-on').length); check(g, 'tag feed: two lines at most', r === 2, String(r));
+  await pro(page, true); await ev(() => { const D = window.__demo; for (let i = 0; i < 4; i++) D.kill('p' + i, 'p' + (i + 1), 'pulse'); }); await frames(page, 2);
   r = await ev(() => Array.from(document.querySelectorAll('#hudFeed .h-kl.is-on')).length);
   check(g, 'pro: the tag feed keeps 4 lines (3 on the lowest stage, where the places stand under it)', r === (h >= 380 ? 4 : 3), String(r));
   await pro(page, false);
-  // a default call sign is 11 characters ("Player 4821"): the feed shows it whole, on my own tags and on others'
-  await ev(() => { const D = window.__demo; D.G.players.get('me').name = 'Player 4821'; D.G.players.get('p3').name = 'Player 0000'; D.kill('me', 'p3', 'pulse', false); }); await frames(page);
+  // a default call sign is 11 characters ("Player 4821"): the feed shows it whole
+  await ev(() => { const D = window.__demo; D.G.players.get('me').name = 'Player 4821'; D.G.players.get('p2').name = 'Player 4822'; D.G.players.get('p3').name = 'Player 0000'; D.kill('p2', 'p3', 'pulse', false); }); await frames(page);
   r = await ev(() => { const n = Array.from(document.querySelectorAll('#hudFeed .h-kl.is-on')).pop(); return Array.from(n.querySelectorAll('.h-nm')).map((x) => x.textContent + ':' + (x.scrollWidth > x.clientWidth + 1 ? 'cut' : 'whole')); });
   check(g, 'tag feed: an 11-character name is not cut short', r.length === 2 && r.every((x) => /^Player \d{4}:whole$/.test(x)), JSON.stringify(r));
-  await ev(() => { const D = window.__demo; D.G.players.get('me').name = 'Riley'; D.G.players.get('p3').name = 'Onyx'; });
+  await ev(() => { const D = window.__demo; D.G.players.get('me').name = 'Riley'; D.G.players.get('p2').name = 'Mako'; D.G.players.get('p3').name = 'Onyx'; });
   // score blocks
   await ev(() => { window.__demo.G.players.get('me').k = 12; }); await sleep(350); await frames(page);
   r = await ev(() => ['hudFfaRank', 'hudFfaTags', 'hudFfaLab', 'hudFfaRival', 'hudFfaRivalTags', 'hudCap'].map((id) => document.getElementById(id).textContent));
@@ -641,7 +682,12 @@ async function behaviour(browser, url, w, h) {
     say: document.getElementById('hudSay').textContent, toast: document.getElementById('hudToast').textContent.trim(), toastOn: document.getElementById('hudToast').getAnimations().length }));
   check(g, 'grenade landing near me: alert with distance and direction', /is-on/.test(r.alert) && r.txt === 'Grenade' && r.m === '4 m' && r.arc > 0.9, JSON.stringify(r));
   r.cash = await ev(() => document.querySelector('#hudConfirm em').textContent);
-  check(g, 'streak banner; the cash of a tag stands in its own line', r.banner === 'Triple Tag/3 in a row' && r.bannerOn === 1 && /^\+(15|20)$/.test(r.cash) && r.toastOn === 0, JSON.stringify(r));
+  // a run of tags is said after the tag itself, never beside it (until 27 December both at once, one over the dot and one under it)
+  r.after = await page.waitForFunction(() => { const on = (id) => document.getElementById(id).getAnimations().length, b = document.getElementById('hudBanner'); return on('hudBanner') && b.querySelector('b').textContent === 'Triple Tag' ? [b.querySelector('i').textContent, +(+getComputedStyle(document.getElementById('hudConfirm')).opacity > 0.1), on('hudToast')].join('/') : 0; }, null, { timeout: 5000 }).then((v) => v.jsonValue(), () => 'never');
+  check(g, 'a run of tags: said when the tag has been read; the cash of a tag stands in its own line', r.after === '3 in a row/0/0' && /^\+(15|20)$/.test(r.cash), JSON.stringify(r));
+  await ev(() => { const d = window.__demo; d.state.tickers.length = 0; document.getElementById('hudBanner').getAnimations().forEach((a) => a.cancel()); d.bus.emit('streak', { n: 2, label: 'Double Tag' }); }); await sleep(1700); await frames(page, 2);
+  r.two = await ev(() => document.querySelector('#hudBanner b').textContent); check(g, 'two in a row is no news yet: the tag line has just said x2', r.two === 'Triple Tag', r.two);
+  await step(page, 'alert', 250);
   const waited = await page.waitForFunction(() => { const n = document.getElementById('hudSay'); return n.textContent === 'You have the lead' && n.getAnimations().length === 1 && !document.getElementById('hudBanner').getAnimations().length; }, null, { timeout: 6000 }).then(() => true, () => false);
   check(g, 'one line of news at a time: the announcer waits until the banner has been read', waited, await ev(() => document.getElementById('hudSay').textContent));
   // SPEC 13.14: in the real world, between two people who are not both placed, a grenade counts only when it is thrown
@@ -701,10 +747,10 @@ async function behaviour(browser, url, w, h) {
     const bl = await ev(() => { const o = (s) => +getComputedStyle(document.querySelector(s)).opacity, v = (s) => getComputedStyle(document.querySelector(s)).visibility; return { fire: document.querySelector('.h-fire .h-wd').textContent, ads: document.querySelector('.h-ads .h-wd').textContent, reload: o('.h-reload'), mag: v('.h-mag'), ticks: v('.h-tks'), prompt: document.getElementById('hudPrompt').classList.contains('is-on'), need: document.querySelector('.h-reload').classList.contains('is-need'), in: document.querySelector('[data-act="slot:2"]').classList.contains('is-in') }; });
     check(g, 'blade in hand: Fire says Swing, Scope says Heavy, no ammo number, Reload steps back, no "Reload" prompt', bl.fire === 'Swing' && bl.ads === 'Heavy' && bl.reload < 0.4 && bl.mag === 'hidden' && bl.ticks === 'hidden' && !bl.prompt && !bl.need && bl.in, JSON.stringify(bl));
     const mode = async (sc) => { await step(page, sc); return ev(() => { const m = document.querySelector('#hudAmmo .h-md'); return window.__demo.shown(m) ? m.querySelector('use').getAttribute('href') : ''; }); };
-    const md = [await mode('auto100'), await mode('burst'), await mode('longshot')];
-    check(g, 'a tiny mark says automatic or burst', md.join() === '#hi-auto,#hi-burst,', md.join());
+    const md = [await mode('auto100'), await mode('burst'), await mode('longshot'), await mode('auto100+pro')];
+    check(g, 'the simple screen counts, the pro screen says automatic or burst too', md.join() === ',,,#hi-auto', md.join());
     await step(page, 'burst');
-    check(g, 'low at a quarter of the magazine; an empty other blaster shows a red 0', /is-low/.test((await q('#hudAmmo')).cls) && await ev(() => { const n = document.querySelector('[data-act="slot:1"]'); return n.classList.contains('is-dry') && n.querySelector('span').textContent === '0'; }));
+    check(g, 'low at a fifth of the magazine; an empty other blaster shows a red 0', /is-low/.test((await q('#hudAmmo')).cls) && await ev(() => { const n = document.querySelector('[data-act="slot:1"]'); return n.classList.contains('is-dry') && n.querySelector('span').textContent === '0'; }));
     await step(page, 'scope');
   }
   await sleep(400); await frames(page);
@@ -757,6 +803,10 @@ async function behaviour(browser, url, w, h) {
   await step(page, 'ar'); await sleep(280);
   r = await chips();
   check(g, 'status chips in AR: quiet while the fix is good', r === '', r);
+  await ev(() => { const G = window.__demo.G; G.phase = 'countdown'; G.pose.vision = 'failed'; }); await sleep(320);
+  const told = [await chips()]; await ev(() => { window.__demo.G.phase = 'play'; }); await sleep(320); told.push(await chips()); await ev(() => { window.__demo.G.now += 7; }); await sleep(320); told.push(await chips());
+  check(g, 'status chips in AR: the camera does not look for players: said in the 3-2-1 and in the first seconds of play, then quiet', /check/i.test(told[0]) && /check/i.test(told[1]) && told[2] === '', JSON.stringify(told));
+  await ev(() => { window.__demo.G.pose.vision = ''; });
   await ev(() => { window.__demo.G.pose.acc = 20; }); await sleep(320);
   r = await chips(); check(g, 'status chips in AR: a poor GPS fix shows', /GPS ±20 m/.test(r), r);
   await ev(() => { window.__demo.G.players.forEach((p) => { if (!p.isMe) p.bot = p.bot || 2; }); }); await sleep(320);
@@ -927,7 +977,7 @@ async function behaviour(browser, url, w, h) {
   // SPEC 13.17: what the screen already shows (banner, arc, feed, button, bar) is not written out a second time
   await D(() => { const d = window.__demo; for (const l of ['nade_out', 'flash_out', 'behind', 'side_l', 'side_r', 'low_hp_solo', 'mate_down', 'foe_down', 'overcharge', 'boss_anvil', 'boss_colossus', 'perk_medic', 'perk_siphon', 'clutch', 'flawless']) d.bus.emit('say', { line: l, text: d.C.LINES[l] }); }); await frames(page, 2);
   r = await q('#hudSay'); check(g, 'calls the screen already shows are spoken only', r.text === 'No upgrade taken', r.text);
-  for (const [l, want] of [['low_hp', 'Health low. Take cover'], ['boss_half', 'Boss at half health'], ['boss_next', 'Boss wave next'], ['duel', 'One left. Finish it']]) {
+  for (const [l, want] of [['boss_half', 'Boss at half health'], ['boss_next', 'Boss wave next'], ['duel', 'One left. Finish it']]) {
     await D((line) => { const d = window.__demo; d.bus.emit('say', { line, text: d.C.LINES[line] }); }, l); await frames(page, 2);
     r = await q('#hudSay'); check(g, 'news the screen does not show is written too: ' + l, r.text === want, r.text);
   }
@@ -1021,6 +1071,81 @@ async function behaviour(browser, url, w, h) {
   await ctx.close();
 }
 
+// ---------------------------------------------------------------- a quiet screen (13.18): every fact in one place, and gone when it has been read
+async function once(browser, url, w, h) {
+  const g = 'once ' + w + 'x' + h; let r;
+  const { ctx, page, errors, logs } = await open(browser, url, w, h);
+  const ev = (fn, arg) => page.evaluate(fn, arg), shows = (sel) => ev((s) => window.__demo.shown(document.querySelector(s)), sel);
+  // the one in my sights: a line and the metres, a moment
+  await step(page, 'play', 1700); await ev(() => { const d = window.__demo; d.state.tickers.length = 0; d.G.players.get('p0').bot = 2; d.G.self.target = { id: 'p0', dist: 12.4, zone: 'body' }; }); await frames(page, 3); await sleep(80);
+  const aim = () => ev(() => { const d = window.__demo, n = document.getElementById('hudTarget'), q = d.rectOf(n), b = d.rectOf(n.querySelector('.h-bar')); return { on: n.classList.contains('is-on'), name: d.shown(n.querySelector('.h-nm')), m: n.querySelector('.h-m').textContent, top: Math.round(b.y - d.View.h / 2), w: b.w, mid: Math.round(b.x + b.w / 2 - d.View.w / 2), bg: getComputedStyle(n).backgroundColor }; });
+  r = await aim(); check(g, 'a bot in my sights: a thin line and the metres, 40 px under the dot, no name (that hangs over its head), no plate', r.on && !r.name && r.m === '12 m' && r.top >= 34 && r.top <= 54 && r.w < 60 && r.mid >= -9 && r.mid <= -7 && r.bg === 'rgba(0, 0, 0, 0)', JSON.stringify(r));      // a little to the scope side: at 640 px the muzzle stands 24 px beside the dot
+  await ev(() => { window.__demo.G.now += 0.7; }); await frames(page, 2); const gone = (await aim()).on;
+  await ev(() => { window.__demo.G.players.get('p0').hp = 60; }); await frames(page, 2); const back = (await aim()).on;
+  await ev(() => { const s = window.__demo.G.self; s.ads = 1; s.adsOn = true; window.__demo.G.input.ads = true; window.__demo.G.players.get('p0').hp = 40; }); await frames(page, 3); const scoped = (await aim()).on;
+  check(g, '... gone after half a second, there again when I hit it, never over the glass of a scope', !gone && back && !scoped, [gone, back, scoped].join());
+  await step(page, 'play', 1700); await ev(() => { const d = window.__demo; d.state.tickers.length = 0; d.G.players.get('p3').bot = 0; d.G.self.target = { id: 'p3', dist: 9, zone: 'body' }; }); await frames(page, 3); await sleep(80);
+  r = await aim(); await ev(() => { window.__demo.G.now += 1; }); await frames(page, 2); r.later = (await aim()).on; check(g, 'a person in my sights keeps the name under the dot', r.on && r.name && r.later, JSON.stringify(r));
+  // four hits, four pictures
+  const mark = (o) => ev((e) => { const D = window.__demo, n = document.getElementById('hudHit'), p = D.G.players.get('p0'); p.shield = e.shield || 0; D.bus.emit('hitconfirm', { to: 'p0', zone: e.head ? 'head' : 'body', dmg: 12, kill: !!e.kill, head: !!e.head }); const b = n.querySelector('b'); p.shield = 0;
+    return [getComputedStyle(n).getPropertyValue('--c').trim(), n.querySelector('i').offsetHeight, n.querySelector('i').offsetWidth, b.getAnimations().length].join('/'); }, o);
+  const kinds = [await mark({}), await mark({ head: true }), await mark({ shield: 40 }), await mark({ kill: true }), await mark({ kill: true, head: true })];
+  check(g, 'body, head, armor, tag and a tag by the head: five marks that differ', new Set(kinds).size === 5, kinds.join(' | '));
+  // my health on the edge the first time, and not again
+  await step(page, 'play'); await ev(() => { const s = window.__demo.G.self; window.__demo.state.tickers.length = 0; s.target = null; s.hp = 100; }); await sleep(1700); await frames(page, 2);
+  const low = () => ev(async () => { const D = window.__demo, s = D.G.self, n = document.getElementById('hudPrompt'); const f = () => new Promise((q) => requestAnimationFrame(q)); s.hp = 20; for (let i = 0; i < 4; i++) await f(); const t = n.classList.contains('is-on') ? n.textContent : ''; s.hp = 100; D.G.now += 4; for (let i = 0; i < 4; i++) await f(); return t; });
+  r = [await low(), await low()]; check(g, 'my health is low: "Take cover" the first time in a match, after that the colour and the edge say it', r[0] === 'Take cover' && r[1] === '', JSON.stringify(r));
+  // just back in: the health in the colour of armor, no words
+  const hue = () => ev(() => getComputedStyle(document.getElementById('hudHp')).color + '/' + getComputedStyle(document.getElementById('hudHpFill')).backgroundColor), h0 = await hue();
+  await ev(() => { window.__demo.G.self.guard = true; }); await frames(page, 2); r = { on: await hue(), chip: await ev(() => document.getElementById('hudChips').textContent) };
+  await ev(() => { window.__demo.G.self.guard = false; }); await frames(page, 2); r.off = await hue();
+  check(g, 'nobody can hurt me yet: number and bar in the colour of armor, no "Spawn guard", and white again with it', r.on === 'rgb(166, 228, 255)/rgb(166, 228, 255)' && !/guard/i.test(r.chip) && r.off === h0 && h0 !== r.on, JSON.stringify([h0, r]));
+  // a grenade beside me: only that, no line of a bot under the dot with it; and when I am out, no 0 and no rounds beside "You are out"
+  // (the bot is hit in every frame, so its line would stand all the time; read inside the page, for a busy machine draws a frame in half a second)
+  const line = () => ev(async () => { const d = window.__demo, p = d.G.players.get('p4'), n = document.getElementById('hudTarget'); d.G.self.hp = 100; d.G.self.target = { id: 'p4', dist: 9, zone: 'body' }; let on = false; for (let i = 0; i < 5; i++) { p.hp = p.hp === 60 ? 80 : 60; await new Promise((q) => requestAnimationFrame(q)); on = n.classList.contains('is-on'); } return on; });
+  r = { before: await line() }; await ev(() => { const d = window.__demo, s = d.G.self; d.bus.emit('gadget', { by: 'p4', g: 'nade', from: [10, 1.4, -4], to: [s.x + 2.2, 0, s.z - 3.4], dur: 0.8, mine: false }); }); await frames(page, 2);
+  r.during = await line(); r.alert = await shows('#hudAlert');
+  check(g, 'a grenade warning stands alone under the dot', r.before && r.alert && !r.during, JSON.stringify(r));
+  await step(page, 'respawn'); await frames(page, 2); r = { out: await shows('.h-respawn'), hp: await shows('#hudVitals'), ammo: await shows('#hudAmmo') }; await step(page, 'play'); await frames(page, 2); r.back = await shows('#hudVitals') && await shows('#hudAmmo');
+  check(g, 'out: no health and no rounds beside "You are out"; both are there again with me', r.out && !r.hp && !r.ammo && r.back, JSON.stringify(r));
+  // "You lost the lead", and a moment later I tag somebody: the line is old
+  await sleep(1500); await ev(() => window.__demo.bus.emit('say', { line: 'lead_lost' })); await sleep(300); r = [await shows('#hudSay')];
+  await ev(() => window.__demo.bus.emit('kill', { by: 'me', to: 'p4', src: 'pulse', head: false, streak: 1, assists: [], first: false, mine: true, me: false, byName: 'You', toName: 'Rook' })); await frames(page, 3); r.push(await shows('#hudSay'));
+  check(g, 'my own tag takes "You lost the lead" away', r[0] && !r[1], JSON.stringify(r));
+  // two sides: mine first, whichever team it is
+  const sides = () => ev(() => { const d = window.__demo, q = (id) => { const n = document.getElementById(id); return { t: n.textContent, x: d.rectOf(n).x }; }; return ['hudT1Name', 'hudT1', 'hudT2', 'hudT2Name'].map(q).sort((a, b) => a.x - b.x).map((o) => o.t).join(' '); });
+  await step(page, 'team', 400); const one = await sides();
+  await ev(() => { const G = window.__demo.G; for (const p of G.players.values()) if (p.isMe) p.team = 2; }); await sleep(400); await frames(page, 2); const two = await sides();
+  check(g, 'team score: You, my tags, theirs, Them - also for the second team', one === 'You 23 19 Them' && two === 'You 19 23 Them', one + ' | ' + two);
+  // a wave: said once at the top, and then in the score line
+  await step(page, 'horde', 60); await ev(() => { const d = window.__demo; d.state.tickers.length = 0; d.bus.emit('wave', { n: 5, count: 14 }); }); await sleep(450); await frames(page, 2);
+  const wave = () => ev(() => { const d = window.__demo, o = (n) => +getComputedStyle(n).opacity; return { banner: +(document.getElementById('hudBanner').getAnimations().length > 0 && o(document.getElementById('hudBanner')) > 0.5), line: o(document.getElementById('hudWave').closest('.h-col')) }; });
+  const w0 = await wave(); await sleep(2600); await frames(page, 2); const w1 = await wave();
+  check(g, 'a new wave: the news line says it, the score line holds it after that, never both', w0.banner === 1 && w0.line < 0.1 && w1.banner === 0 && w1.line === 1, JSON.stringify([w0, w1]));
+  // trying a weapon: no match, no clock
+  await step(page, 'play'); await ev(() => { window.__demo.G.tryOut = 'volt'; }); await sleep(300); await frames(page, 2); r = { clock: await shows('#hudClock'), score: await shows('#hudScore'), name: await ev(() => document.getElementById('hudTry').textContent), on: await shows('#hudTry') };
+  await ev(() => { window.__demo.G.tryOut = null; }); await sleep(300); await frames(page, 2); r.after = await shows('#hudClock');
+  check(g, 'trying a weapon: its name, no clock and no score', !r.clock && !r.score && r.on && r.name === (await ev(() => window.__demo.C.WEAPONS.volt.name)) && r.after, JSON.stringify(r));
+  // the arrows at the edge: two at most, one with metres; the first one of all says what it is for
+  // just back in: the number is blue and a small shield beside it says why; low health is said in white, the red is the number's
+  await step(page, 'play'); r = await ev(async () => { const d = window.__demo, s = d.G.self, g = document.querySelector('.h-guard'), two = () => new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok))); d.state.tickers.length = 0; s.guard = 0; await two(); const off = g ? d.shown(g) : null; s.guard = 1; await two(); const on = g ? d.shown(g) : null, q = g ? d.rectOf(g) : null, bar = d.rectOf(document.getElementById('hudVitals')); s.guard = 0; const p = document.getElementById('hudPrompt'); p.dataset.k = 'hp'; const ink = getComputedStyle(p).color; p.dataset.k = ''; d.G.now += 0; return { off, on, q, bar, ink }; });
+  check(g, 'just back in, a small shield stands beside the blue number, and only then', r.off === false && r.on === true && r.q.y < r.bar.y + r.bar.h && r.q.x >= r.bar.x, JSON.stringify(r));
+  check(g, '"Take cover" is white: orange on a dark sofa is not read', r.ink === 'rgb(255, 255, 255)', r.ink);
+  await page.evaluate(() => { try { localStorage.clear(); } catch (e) { /* none */ } }); await page.reload(); await page.waitForFunction(() => window.__ready === true, null, { timeout: 30000 });
+  await step(page, 'horde'); await ev(() => { const d = window.__demo, G = d.G, V = d.View; d.state.tickers.length = 0; G.players.forEach((p) => { if (!p.isMe) { p.bot = 2; p.foe = true; p.alive = true; p.lastShot = -9; } }); G.self.x = G.self.z = 0;
+    [...G.players.values()].filter((p) => !p.isMe).forEach((p, i) => { p.x = p.rx = (i % 2 ? 1 : -1) * (5 + i * 4); p.z = p.rz = 0; }); d.ctx.R = { toScreen(x, y, z, o) { o.x = V.w / 2 + (x > 0 ? 1 : -1) * V.w; o.y = V.h / 2; o.behind = false; return o; } }; }); await sleep(300); await frames(page, 3);
+  const arrows = () => ev(() => { const q = window.__demo.Pointers.state(), d = window.__demo; return { l: q.left.map((x) => x.label), r: q.right.map((x) => x.label), at: Array.from(document.querySelectorAll('#ptr .p-it.is-on')).map((n) => { const b = d.rectOf(n); return [b.x, b.y, b.x + b.w, b.y + b.h].map(Math.round); }), H: d.View.h, W: d.View.w }; });
+  const p0 = await arrows(); await ev(() => { window.__demo.G.now += 3.2; }); await sleep(250); await frames(page, 3); const p1 = await arrows();
+  check(g, 'the first arrow of all says "Turn", then it says how far; six bots out of view are one arrow', p0.l.concat(p0.r).join() === 'Turn' && p1.l.concat(p1.r).join() === '5 m', JSON.stringify([p0, p1]));
+  await ev(() => { const D = window.__demo, far = [...D.G.players.values()].filter((p) => !p.isMe && p.rx > 0).pop(); D.bus.emit('damage', { to: 'me', by: far.id, amt: 8, me: true, mine: false, fromYaw: 90 }); }); await sleep(250); await frames(page, 3); const p2 = await arrows();
+  const btn = await ev(() => Array.from(document.querySelectorAll('#hud [data-act], #hudVitals, #hudAmmo')).filter((n) => window.__demo.shown(n)).map((n) => { const b = window.__demo.rectOf(n); return [b.x, b.y, b.x + b.w, b.y + b.h]; }));
+  check(g, 'whoever hits me gets the second arrow, without metres; both stand at the edge, clear of every button and number', p2.l.join() === '5 m' && p2.r.length === 1 && p2.r[0] === '' && p2.at.every((a) => (a[0] < 60 || a[2] > p2.W - 60) && !btn.some((b) => a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1])), JSON.stringify([p2, btn.length]));
+  await page.reload(); await page.waitForFunction(() => window.__ready === true, null, { timeout: 30000 }); r = await ev(() => { try { return localStorage.length; } catch (e) { return -1; } });
+  check(g, 'and "Turn" is kept as said on this phone', r >= 1, String(r));
+  check(g, 'no page errors', errors.length === 0 && logs.length === 0, errors.concat(logs).join(' | '));
+  await ctx.close();
+}
+
 // ---------------------------------------------------------------- contract with the real Input module (real touches)
 async function withInput(browser, base) {
   const g = 'input contract';
@@ -1051,25 +1176,43 @@ async function withInput(browser, base) {
 
   c = await centre('[data-act="fire"]'); const yaw0 = await ev(() => window.__demo.G.self.yaw);
   await touch('touchStart', [c]); await frames(page, 2); await sleep(140);
-  const disc = () => ev(() => { const b = document.querySelector('[data-act="fire"]'), t = b.querySelector('.h-tp'), br = b.getBoundingClientRect(), tr = t.getBoundingClientRect(), bg = /rgba?\(([^)]+)\)/.exec(getComputedStyle(b).backgroundColor)[1].split(',').map(Number);
-    return { op: +getComputedStyle(t).opacity, dx: Math.round(tr.left + tr.width / 2 - br.left - br.width / 2), dy: Math.round(tr.top + tr.height / 2 - br.top - br.height / 2), w: tr.width, ring: br.width, fill: (bg.length < 4 ? 1 : bg[3]) * (bg[0] > 200 ? 1 : 0) }; });       // the white of a held ring, not the smoke of a resting one
-  const d0 = await disc();
+  // the whole ring answers. Until 27 December a white disc under the thumb did: it lay on the word "Fire" (seen on the walk photos)
+  const ring = (act = 'fire') => ev((a) => { const b = document.querySelector('[data-act="' + a + '"]'), num = (c) => /rgba?\(([^)]+)\)/.exec(c)[1].split(',').map(Number), bg = num(getComputedStyle(b).backgroundColor), w = b.querySelector('.h-wd') || b, ink = num(getComputedStyle(w).color); return { light: bg[0] > 180 ? (bg.length < 4 ? 1 : bg[3]) : 0, ink: ink[0], disc: !!b.querySelector('.h-tp') }; }, act);
+  const d0 = await ring();
   r = await ev(() => ({ fire: window.__demo.G.input.fire, held: document.querySelector('[data-act="fire"]').hasAttribute('data-held') }));
   await touch('touchMove', [[c[0] - 12, c[1] + 9]]); await frames(page, 3); await sleep(120);
-  const d1 = await disc();
   await touch('touchMove', [[c[0] - 40, c[1] - 10]]); await frames(page, 3); await sleep(120);
-  const d2 = await disc(), yaw1 = await ev(() => window.__demo.G.self.yaw);
-  await touch('touchEnd', []); await frames(page, 2); await sleep(160);
-  const fireOff = await ev(() => window.__demo.G.input.fire), d3 = await disc();
+  const d2 = await ring(), yaw1 = await ev(() => window.__demo.G.self.yaw);
+  await touch('touchEnd', []); await frames(page, 2); await sleep(320);
+  const fireOff = await ev(() => window.__demo.G.input.fire), d3 = await ring();
   check(g, 'fire: held while the thumb is down; a thumb sliding on it never aims', r.fire === true && r.held && yaw1 === yaw0 && fireOff === false, JSON.stringify(r) + ' yaw ' + yaw0.toFixed(1) + ' -> ' + yaw1.toFixed(1));
-  check(g, 'Fire under a thumb: a soft fill, and a small disc that follows the touch and stays inside the ring', d0.op === 1 && d0.fill > 0.1 && d0.fill < 0.4 && Math.abs(d0.dx) <= 1 && Math.abs(d0.dy) <= 1 && d1.dx === -12 && d1.dy === 9
-    && d2.dx < -15 && d2.dx > -40 && Math.hypot(d2.dx, d2.dy) + d2.w / 2 <= d2.ring / 2 + 1 && d2.w < d2.ring * 0.4 && d3.op === 0 && d3.fill === 0, JSON.stringify({ d0, d1, d2, d3 }));
-
+  check(g, 'Fire under a thumb: the whole ring is light and its word dark, also while the thumb slides; let go it is a clear ring again', d0.light > 0.5 && d0.ink < 40 && !d0.disc && d2.light > 0.5 && d2.ink < 40 && d3.light === 0 && d3.ink > 150, JSON.stringify({ d0, d2, d3 }));
+  // a press answers in the very frame: no fade in front of it
+  c = await centre('[data-act="fire"]');
+  r = await ev(([x, y]) => { const b = document.elementFromPoint(x, y).closest('[data-act]'), ev2 = (t) => b.dispatchEvent(new PointerEvent(t, { bubbles: true, cancelable: true, pointerId: 77, pointerType: 'touch', clientX: x, clientY: y, isPrimary: true })); ev2('pointerdown'); const bg = getComputedStyle(b).backgroundColor, an = b.getAnimations().length; ev2('pointerup'); return { bg, an }; }, c);
+  check(g, 'a press answers at once: the ring is light in the same frame, nothing fades in', r.an === 0 && /^rgba\(2\d\d/.test(r.bg), JSON.stringify(r)); await sleep(300);
+  // a thumb that does not look: past the line of a ring it still counts, and never as the neighbour
+  const at = (x, y) => ev(([px, py]) => { const n = document.elementFromPoint(px, py), b = n && n.closest('[data-act]'); return b ? b.dataset.act : ''; }, [x, y]);
+  const rects = await ev(() => Object.fromEntries(['fire', 'ads', 'reload', 'g:nade'].map((a) => { const q = document.querySelector('[data-act="' + a + '"]').getBoundingClientRect(); return [a, [q.left, q.top, q.right, q.bottom]]; })));
+  const F = rects.fire, A = rects.ads, L = rects.reload, N = rects['g:nade'], my = (q) => (q[1] + q[3]) / 2, mx = (q) => (q[0] + q[2]) / 2;
+  const near = { fireOver: await at(mx(F), F[1] - 15), fireOverLeft: await at(mx(F) - 14, F[1] - 12), fireRight: await at(F[2] + 20, my(F)), fireUnder: await at(mx(F), F[3] + 22), between: await at((L[2] + F[0]) / 2 - 1, my(F)), reloadUnder: await at(mx(L), L[3] + 22), reloadLeft: await at(L[0] - 12, my(L)), scopeRight: await at(A[2] + 16, my(A)), scopeUnder: await at(mx(A), A[3] + 22), scopeLeft: await at(A[0] - 16, my(A)), nadeRight: await at(N[2] + 11, my(N)), nadeOver: await at(mx(N), N[1] - 8), middle: await at(422, 300), dot: await at(422, 195) };
+  check(g, 'a thumb some way beside a ring still presses it, the middle of the picture presses nothing', ['fireOver', 'fireOverLeft', 'fireRight', 'fireUnder', 'between'].every((k) => near[k] === 'fire') && ['reloadUnder', 'reloadLeft'].every((k) => near[k] === 'reload') && ['scopeRight', 'scopeUnder', 'scopeLeft'].every((k) => near[k] === 'ads') && ['nadeRight', 'nadeOver'].every((k) => near[k] === 'g:nade') && !near.middle && !near.dot, JSON.stringify(near));
+  // two thumbs: Fire stays held while the other one works
+  {
+    const fc = await centre('[data-act="fire"]'), ac = await centre('[data-act="ads"]'), nc = await centre('[data-act="g:nade"]'), seen = [];
+    const st = () => ev(() => { const D = window.__demo, on = (a) => document.querySelector('[data-act="' + a + '"]').hasAttribute('data-held'); return [D.G.input.fire, D.G.input.ads, on('fire'), on('ads')].map(Number).join(''); });
+    await touch('touchStart', [[...fc, 1]]); await frames(page, 2);
+    for (let i = 0; i < 5; i++) { await touch('touchStart', [[...fc, 1], [...ac, 2]]); await frames(page, 2); seen.push(await st()); await touch('touchEnd', [[...ac, 2]]); await frames(page, 2); seen.push(await st()); }
+    await touch('touchStart', [[...fc, 1], [...nc, 3]]); await frames(page, 2); await touch('touchEnd', [[...fc, 1]]); await frames(page, 2); seen.push(await st()); await touch('touchEnd', [[...nc, 3]]); await frames(page, 2); seen.push(await st());
+    check(g, 'two thumbs: five times Scope while Fire is held, no press lost and none stuck; lifting Fire first leaves the other one', seen.join() === Array(5).fill('1111,1010').join() + ',0000,0000', seen.join());
+    await ev(() => { window.__demo.G.self.energy = 6; });
+  }
   await sleep(1900);                               // the reload from the first check finishes
   c = await centre('[data-act="slot:1"]'); const gun0 = await ev(() => window.__demo.G.self.weapon); n0 = await ev(() => window.__demo.taps.length);
   await touch('touchStart', [c]); await touch('touchEnd', []); await frames(page, 4);
   r = await ev(() => ({ gun: window.__demo.G.self.weapon, name: document.getElementById('hudAmmo').textContent, taps: window.__demo.taps.length }));
   check(g, 'a tap on another place takes it in hand', r.gun !== gun0 && r.gun === 'scatter' && r.taps === n0 + 1, gun0 + ' -> ' + JSON.stringify(r));
+  c = await centre('[data-act="slot:1"]');            // it lies on the ammo number now: the weapon in hand is the one I look at
   await touch('touchStart', [c]); await sleep(620); await frames(page, 3);
   const insp = await ev(() => ({ n: window.__demo.state.inspects || 0, gun: window.__demo.G.self.weapon }));
   await touch('touchEnd', []); await frames(page, 2);
@@ -1143,6 +1286,7 @@ async function withInput(browser, base) {
     }
     for (const [w, h] of PLAY) if (!ONLY || ONLY === 'behaviour') await behaviour(browser, url, w, h);
     for (const [w, h] of PLAY) if (!ONLY || ONLY === 'tagged') await tagged(browser, url, w, h);
+    for (const [w, h] of PLAY) if (!ONLY || ONLY === 'once') await once(browser, url, w, h);
     if (!ONLY || ONLY === 'input') inputRan = await withInput(browser, srv.url);
   } finally { await browser.close(); await srv.close(); }
   const failed = results.filter((r) => !r.ok), groups = {};

@@ -65,7 +65,7 @@ G.net = async (b, site) => {
 /** The phone check with everything real: the (fake) camera, two ends of a line, the network. Chromium here has no motion sensors (newer ones ask, and here nobody says yes), and the person finder's files are kept from it. */
 G.check = async (b, site) => {
   const { page, errors } = st, asked = []; page.on('request', (r) => asked.push(new URL(r.url()).host)); await page.evaluate(() => { window.__rtc = []; const R = window.RTCPeerConnection; window.RTCPeerConnection = class extends R { constructor(c) { super(c); window.__rtc.push(c); } }; });
-  await page.click('#btnSettings'); await page.evaluate(() => document.getElementById('btnCheck').scrollIntoView()); await page.click('#btnCheck'); await sleep(700);
+  await page.click('#btnSettings'); await page.click('#cfgTab-place'); await page.evaluate(() => document.getElementById('btnCheck').scrollIntoView()); await page.click('#btnCheck'); await sleep(700);
   const first = await page.evaluate(() => ({ note: !!document.getElementById('btnSafetyOk'), cam: !!document.getElementById('cam').srcObject, code: !!document.getElementById('ckCode') })); check('the first time the notes come first, and no camera before his yes', first.note && !first.cam && !first.code, first);
   const t0 = Date.now(); await page.click('#btnSafetyOk'); await sleep(6000); await page.screenshot({ path: path.join(SHOTS, 'phonecheck-run.png') });
   const code = await wait(page, () => /^PC-/.test((document.getElementById('ckCode') || {}).textContent || ''), null, 90000), secs = (Date.now() - t0) / 1000; await sleep(300); await page.screenshot({ path: path.join(SHOTS, 'phonecheck-real.png') });

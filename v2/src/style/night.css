@@ -1,7 +1,7 @@
 /* The play screen in the dark (SPEC 13.13). body.night is set by the Engine while the camera picture is lifted a lot (a street, a garden; not a room by lamplight). The strokes, the meters
    and the letters step back from white to a warm grey: at arm's length they read as before (12:1 on black), and the brightest
    thing on the screen is the place itself. What covers the view (a flash grenade) covers as much, without the white. */
-body.night #hud { --ln: rgba(236, 236, 226, .74); --night-ink: #dddcd2; color: var(--night-ink); }
+body.night #hud { --ln: rgba(236, 236, 226, .74); --hold: rgba(196, 195, 186, .5); --night-ink: #dddcd2; color: var(--night-ink); }
 body.night :is(.h-btn, .h-sbtn, .h-slot, .h-prompt, .h-kl .is-me, .h-target .h-m, .h-alert .h-m) { color: var(--night-ink); }
 body.night .h-prompt[data-k="reload"] { color: var(--bad-ink); }
 body.night :is(.h-prompt[data-k="energy"], .h-gad[data-s="on"]) { color: var(--hot); }
@@ -11,9 +11,11 @@ body.night .h-vitals:not([data-lv="1"], [data-lv="2"], [data-lv="3"]) { --hc: va
 body.night .h-cost { background: #c9c8be; }
 body.night .h-blind:not(.is-calm) { background: #a3a49c; }
 body.night .h-ammo:not(.is-low) .h-tks i.is-on { background: #cfcfc6; }
+body.night :is(.h-btn:not(.h-ads), .h-sbtn):is(.is-dn, [data-held]) { color: #0b0d0f; }
+body.night .h-reload.is-low { color: var(--amber); }
 /* Who is hit, who is out, who is back (SPEC 13.20): the same shapes and words as by day, in the calm white. The lights that cover the picture for a moment, when I go out and when I
    am back, are grey: the player looks at a dark street and has to see it a second later. Reload, the price of a tag and the red edge keep their colours. */
-body.night :is(.h-confirm, .h-back, .h-om, .h-respawn), body.night #hud .h-respawn .h-who .h-lab { color: var(--night-ink); }
+body.night :is(.h-confirm, .h-om, .h-respawn), body.night #hud .h-respawn .h-who .h-lab { color: var(--night-ink); }
 body.night :is(.h-confirm i, .h-om-b b) { background: var(--night-ink); color: #0b0d0f; }
 body.night .h-om-b i { color: var(--night-ink); }
 body.night .h-om svg { fill: var(--night-ink); }

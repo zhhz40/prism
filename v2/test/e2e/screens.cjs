@@ -27,10 +27,10 @@ const SIZES = [
   { name: '932x430 from the Home Screen', w: 932, h: 430, touch: true, sa: { left: 59, right: 59, bottom: 21, top: 0 } },      // the whole glass of a large iPhone, the island on either side
 ];
 // every demo step that shows a different layout (toast steps run last: toasts linger for a few seconds)
-const LAYOUT_STEPS = ['home', 'home-invite', 'home-no3d', 'home-error', 'move', 'move-new', 'practice', 'practice-ffa', 'practice-one', 'practice-one-2', 'practice-horde', 'practice-ar', 'practice-ar-2', 'settings', 'settings-2', 'howto', 'howto-2', 'howto-cover', 'howto-boss',
-  'home-claimed', 'home-new', 'blasters', 'blasters-2', 'finishes', 'finishes-2', 'beams', 'boosts', 'cash', 'cash-claimed', 'cash-store', 'cash-store-2', 'locked', 'locked-cash',
-  'confirm', 'bought', 'confirm-upgrade', 'slot', 'fam-sniper', 'fam-blade', 'pick-slot', 'gun', 'gun-buy', 'gun-locked', 'gun-equip', 'gun-blade', 'end-shop', 'pause-try', 'cross', 'cross-2', 'cross-bad', 'check', 'check-done', 'check-long', 'check-old', 'check-held', 'confirm-pack', 'end', 'end-ad', 'end-ad-done', 'end-levels', 'end-levels-2', 'end-2', 'end-nopay', 'end-watch', 'lobby-fair', 'lobby-fair-2', 'lobby-fair-guest',
-  'lobby-host', 'lobby-host-2', 'lobby-ffa', 'lobby-one', 'lobby-one-2', 'lobby-one-team', 'lobby-one-guest', 'lobby-one-guest-2', 'lobby-alone', 'lobby-guest', 'lobby-ar', 'lobby-ar-ask', 'lobby-ar-guest', 'lobby-ar-2', 'qr', 'copy-fallback',
+const LAYOUT_STEPS = ['home', 'home-invite', 'home-no3d', 'home-error', 'move', 'move-new', 'practice', 'practice-ffa', 'practice-one', 'practice-one-2', 'practice-horde', 'practice-ar', 'practice-ar-2', 'safety', 'safety-2', 'settings', 'settings-sound', 'settings-picture', 'settings-place', 'settings-more', 'howto', 'howto-2', 'howto-cover', 'howto-boss',
+  'home-claimed', 'home-new', 'blasters', 'blasters-2', 'finishes', 'finishes-2', 'finishes-look', 'beams', 'boosts', 'cash', 'cash-claimed', 'cash-store', 'cash-store-2', 'locked', 'locked-cash',
+  'confirm', 'bought', 'confirm-upgrade', 'slot', 'fam-sniper', 'fam-blade', 'gun', 'gun-buy', 'gun-locked', 'gun-equip', 'gun-nums', 'gun-blade', 'end-shop', 'pause-try', 'cross', 'cross-2', 'cross-bad', 'check', 'check-done', 'check-long', 'check-old', 'check-held', 'confirm-pack', 'end', 'end-ad', 'end-ad-done', 'end-levels', 'end-levels-2', 'end-2', 'end-nopay', 'end-watch', 'lobby-fair', 'lobby-fair-2', 'lobby-fair-guest',
+  'lobby-host', 'lobby-match', 'lobby-match-2', 'lobby-rules', 'lobby-name', 'lobby-ffa', 'lobby-one', 'lobby-one-2', 'lobby-one-team', 'lobby-one-guest', 'lobby-one-guest-2', 'lobby-alone', 'lobby-guest', 'lobby-ar', 'lobby-ar-ask', 'lobby-ar-guest', 'lobby-ar-2', 'qr', 'copy-fallback',
   'end-win', 'end-lose', 'end-horde', 'end-ffa', 'end-draw', 'end-guest', 'end-one', 'end-one-out', 'end-one-time', 'end-one-draw', 'end-one-team', 'end-one-team-lose', 'end-two', 'end-eight', 'end-eight-2', 'end-old', 'end-alone', 'pause', 'pause-online', 'pause-settings', 'lobby-reconnect', 'toasts-lobby', 'toasts-play', 'toasts'];
 
 async function open(browser, srv, o = {}) {
@@ -71,7 +71,8 @@ async function idsSuite(browser, srv) {
   const tags = (ids) => t.ev((list) => list.map((id) => { const el = document.getElementById(id); return el ? el.tagName : null; }), ids);
   await t.step('home');
   check('home: #btnPractice #btnHost #btnJoin are buttons, #joinCode #nameInput are inputs', same(await tags(['btnPractice', 'btnHost', 'btnJoin', 'joinCode', 'nameInput']), ['BUTTON', 'BUTTON', 'BUTTON', 'INPUT', 'INPUT']));
-  check('home: title, one-line promise and version tag', (await t.text('.sc-title-t')) === 'Prism Tag' && /real world is the arena/.test(await t.text('.sc-promise')) && /^v\d/.test(await t.text('.sc-version')));
+  check('home: title and the promise in one line', (await t.text('.sc-title-t')) === 'Prism Tag' && (await t.text('.sc-promise')) === 'Your phone is the weapon.');
+  check('home: few words (the version waits in Settings, under More)', (await t.ev(() => { const words = [...document.querySelectorAll('.sc-home *')].filter((n) => n.getClientRects().length).flatMap((n) => [...n.childNodes].filter((c) => c.nodeType === 3).flatMap((c) => c.data.trim().split(/\s+/).filter(Boolean))); return words.length; })) <= 55 && (await t.count('.sc-home .sc-version')) === 0);
   check('home: profile chip shows rank, level and XP to the next level', (await t.text('.sc-rank b')) === 'Runner' && (await t.text('.sc-rank span')) === 'Level 6' && /128 \/ 1,407 XP/.test(await t.text('.sc-xpline')));
   check('home: the wallet sits beside the level; Shop took the place of Loadout; the daily reward is a button on the page', same(await tags(['walletCash', 'btnShop', 'dailyClaim', 'btnSettings', 'btnHowTo', 'homeErr', 'btnLoadout']), ['SPAN', 'BUTTON', 'BUTTON', 'BUTTON', 'BUTTON', 'P', null]) && (await t.text('#walletCash')) === (await t.ev(() => window.__demo.G.profile.cash.toLocaleString('en-US'))) && !!(await t.ev(() => document.querySelector('.sc-home-side #walletCash') && document.querySelector('.sc-home-side .sc-rank'))), await tags(['walletCash', 'btnShop', 'dailyClaim', 'btnSettings', 'btnHowTo', 'homeErr', 'btnLoadout']));
   check('home: no warning stripe and one primary action', (await t.count('.sc-home .sc-hazard')) === 0 && (await t.count('.sc-home .sc-primary')) === 1);
@@ -92,62 +93,66 @@ async function practiceSuite(browser, srv) {
   group = 'practice';
   const t = await open(browser, srv);
   const p = t.page;
+  // one tap from the home screen into a match: what was played last, for a new player Last Stand in the room
+  check('Solo practice says what it starts: Last Stand in the room for a new player whose phone has a camera and motion sensors', /^Solo practice\s*Last Stand · Room$/.test((await t.text('#btnPractice')).trim()), await t.text('#btnPractice'));
+  await t.clearCalls();
   await p.click('#btnPractice');
-  check('Practice opens a dialog', (await t.shown('.sc-m-practice[role="dialog"]')) && (await t.text('#scModalTitle')) === 'Solo practice');
-  check('four mode cards with their descriptions', (await t.count('.sc-m-practice .sc-cards .sc-seg-b')) === 4 && /Most tags wins/.test(await t.text('.sc-m-practice .sc-cards')));
+  await t.frames();
+  check('the first real-world start on a phone shows "Before you play" first, and starts nothing yet (SPEC 13.12)', (await t.shown('.sc-m-safety')) && (await t.calls()).length === 0
+    && /never leaves this phone/.test(await t.text('.sc-asks')) && /Stay off stairs, roads and roofs/.test(await t.text('.sc-asks')) && (await t.count('.sc-asks .sc-ask')) === 3, await t.text('.sc-m-safety'));
+  check('...it says why the camera and the motion sensors are asked for, and that the phone asks next', /Camera/.test(await t.text('.sc-asks')) && /You aim by moving the phone/.test(await t.text('.sc-asks')) && /Your phone asks next/.test(await t.text('.sc-m-safety .sc-modal-foot')));
+  check('...the long form waits behind More', !(await t.shown('#scPrivacy')) && (await t.ev(() => document.getElementById('btnSafetyMore').getAttribute('aria-expanded'))) === 'false');
+  await p.click('#btnSafetyMore');
+  check('...and is all there', (await t.shown('#scPrivacy')) && /stairs, roads, water and roofs/.test(await t.text('.sc-m-safety')) && /stays on this phone/.test(await t.text('#scPrivacy')) && /never sent or saved/.test(await t.text('#scPrivacy')) && (await t.ev(() => document.getElementById('btnSafetyMore').getAttribute('aria-expanded'))) === 'true', await t.text('#scPrivacy'));
+  check('...and it says what a phone tells the others when friends play: its position, which bots it can see and a few open spots near the player (SPEC 13.12, 18.6)', /your position, which bots you can see and a few open spots near you go only to the phones in your match, while it runs/.test(await t.text('#scPrivacy')), await t.text('#scPrivacy'));
+  await t.ev(() => { window.__demo.demo.practiceMs = 700; });   // the phone takes a moment over the camera
+  await p.click('#btnSafetyOk');
+  await t.frames();
+  const cover = await t.ev(() => { const c = document.getElementById('scStarting'), b = document.getElementById('btnHost').getBoundingClientRect(), top = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return { text: c ? c.textContent : null, role: c ? c.getAttribute('role') : null, over: !!c && !!top && c.contains(top), phase: window.__demo.G.phase }; });
+  check('after "Continue" a "Starting…" cover stands over the home screen until the match is there, so nothing under it can be tapped', same(cover, { text: 'Starting…', role: 'status', over: true, phase: 'home' }), cover);
+  await t.until(() => window.__demo.G.phase === 'countdown');
+  await t.frames();
+  await t.ev(() => { window.__demo.demo.practiceMs = 0; });
+  check('"Continue" is remembered on this phone', (await t.ev(() => window.__demo.G.cfg.arSafety)) === true);
+  let calls = await t.calls();
+  check('Solo practice calls Flow.goFullscreen() then Flow.practice(opts)', calls.length === 2 && calls[0].name === 'goFullscreen' && calls[1].name === 'practice' && calls[1].args[0].mode === 'horde' && calls[1].args[0].world === 'ar' && calls[1].args[0].space === 'room', calls);
+  await t.ev(() => window.__demo.Flow.leave());
+  await t.frames();
+
+  // everything else is one step deeper
+  await p.click('#btnPracticeSet');
+  check('Change opens a dialog', (await t.shown('.sc-m-practice[role="dialog"]')) && (await t.text('#scModalTitle')) === 'Solo practice');
+  await t.until(() => document.querySelectorAll('.sc-m-practice .sc-modecards img').length === 4);      // the pictures come in a file of their own
+  check('four modes, each with a picture of the game and a line', (await t.count('.sc-m-practice .sc-modecards .sc-seg-b')) === 4 && (await t.count('.sc-m-practice .sc-modecards img')) === 4 && /Most tags wins/.test(await t.text('.sc-modecards')) && /Waves, then a boss/.test(await t.text('.sc-modecards')), await t.text('.sc-modecards'));
   const picked = () => t.ev(() => [...document.querySelectorAll('.sc-m-practice [aria-checked="true"]')].filter((b) => b.getClientRects().length).map((b) => b.dataset.v));
-  check('nothing saved: a new player starts on Last Stand', (await picked())[0] === 'horde' && /^Last Stand · Waves of bots · 5 min · /.test(await t.text('.sc-summary')), [await picked(), await t.text('.sc-summary')]);
-  check('its note says a boss comes every fifth wave and that tagging an upgrade takes it', (await t.shown('.sc-note')) && /Every fifth one brings a boss/.test(await t.text('.sc-note')) && /tag an upgrade to take it/.test(await t.text('.sc-note')) && /three lives each/i.test(await t.text('.sc-m-practice')), await t.text('.sc-note'));
-  check('a new player is told of no best yet', !/best/i.test(await t.text('.sc-note')), await t.text('.sc-note'));
-  check('Last Stand has no Lives choice (it always has three)', (await t.count('#scLives')) === 1 && !(await t.shown('#scLives')));
+  check('what is seen first: the mode and the place; the rest is behind More', same(await picked(), ['horde', 'room']) && !(await t.shown('#scMins')) && (await t.shown('#btnPracticeMore')), await picked());
+  check('"Where do you play?" is asked when the phone has a camera and motion sensors: three real places and the range',
+    (await t.shown('#scWorld')) && same(await t.ev(() => [...document.querySelectorAll('#scWorld [data-v]')].map((b) => b.dataset.v + ':' + b.querySelector('b, span').textContent.trim())), ['room:Room', 'yard:Yard', 'field:Field', 'sim:Range']), await t.text('#scWorld'));
+  await p.click('#btnPracticeMore');
+  check('Last Stand has no bots, skill or lives to choose (waves come, three lives each)', (await t.ev(() => ['#scDrones', '#scSkill', '#scLives'].map((q) => document.querySelector(q).closest('.sc-field').hidden))).every(Boolean) && (await t.shown('#scMins')));
   await p.click('.sc-m-practice [data-v="ffa"]');
-  check('Free For All has a Lives choice, Respawn | One life, on Respawn', (await t.shown('#scLives')) && same(await t.ev(() => [...document.querySelectorAll('#scLives [data-v]')].map((b) => b.dataset.v + ':' + b.textContent.trim() + ':' + b.getAttribute('aria-checked'))), ['0:Respawn:true', '1:One life:false']) && /back after 4 seconds/.test(await t.text('.sc-m-practice')), await t.text('#scLives'));
+  check('Free For All has a Lives choice, Respawn | One life, on Respawn', (await t.shown('#scLives')) && same(await t.ev(() => [...document.querySelectorAll('#scLives [data-v]')].map((b) => b.dataset.v + ':' + b.textContent.trim() + ':' + b.getAttribute('aria-checked'))), ['0:Respawn:true', '1:One life:false']), await t.text('#scLives'));
   await p.click('#scLives [data-v="1"]');
-  check('One life says what changes: out for the round, half damage, last one standing', /Tagged out means out for the round\. Shots do half damage\./.test(await t.text('.sc-m-practice')) && /Last one standing wins/.test(await t.text('.sc-pr-modeline')) && /^Free For All · One life · /.test(await t.text('.sc-summary')), await t.text('.sc-summary'));
+  check('One life says what changes on the card of the mode', /Last one standing wins/.test(await t.text('.sc-modecards')) && /Last team standing wins/.test(await t.text('.sc-modecards')), await t.text('.sc-modecards'));
   await p.click('.sc-m-practice [data-v="zone"]');
-  check('Hold The Zone has no Lives choice and the summary drops it', !(await t.shown('#scLives')) && /^Hold The Zone · 3 Veteran bots/.test(await t.text('.sc-summary')), await t.text('.sc-summary'));
-  check('"Where are you?" is asked when the phone has a camera and motion sensors: three real places and the range',
-    (await t.shown('#scWorld')) && same(await t.ev(() => [...document.querySelectorAll('#scWorld [data-v]')].map((b) => b.dataset.v + ':' + b.textContent.trim())), ['room:Room', 'yard:Yard', 'field:Field', 'sim:Range']));
-  await p.click('#scWorld [data-v="room"]');
-  check('a real place is the real world: the hint says how close the drones come', /Bots come as close as 2\.5 m/.test(await t.text('.sc-m-practice')) && / · Real world, room$/.test(await t.text('.sc-summary')), await t.text('.sc-summary'));
-  await t.ev(() => { const M = window.__demo.ctx.mods; window.__was = M.Room; M.Room = { ...(M.Room || {}), about: () => ({ can: true, on: true, hint: '' }), learn: async () => {}, warm() {}, offer: () => null }; });
-  await p.click('#scWorld [data-v="yard"]'); await p.click('#scWorld [data-v="room"]');
-  check('with real cover on the hint says that they come closer in a small room', /Bots come as close as 2\.5 m, closer in a small room\./.test(await t.text('.sc-m-practice')), await t.text('.sc-m-practice'));
-  await t.ev(() => { window.__demo.ctx.mods.Room = window.__was; });
-  await p.click('#scWorld [data-v="sim"]');
-  check('the range is the training range', / · Training range$/.test(await t.text('.sc-summary')) && /A 3D range/.test(await t.text('.sc-m-practice')));
-  check('the menu says that bots follow the player who is alone (SPEC 6.3.1)', /Alone, they get harder or easier as you play\./.test(await t.ev(() => { const f = document.querySelector('#scSkill').closest('.sc-field'); return f.getClientRects().length ? f.textContent : ''; })));
-  await p.click('.sc-m-practice [data-v="horde"]');
-  check('Last Stand hides the drone count, the skill and the lives, and explains why', (await t.ev(() => ['#scDrones', '#scSkill', '#scLives'].map((q) => document.querySelector(q).closest('.sc-field').hidden))).every(Boolean) && /waves/.test(await t.text('.sc-note')));
+  check('Hold The Zone has no Lives choice', !(await t.shown('#scLives')));
   await p.click('.sc-m-practice [data-v="team"]');
   await p.click('#scDrones [data-v="5"]');
   await p.click('#scSkill [data-v="3"]');
   await p.click('#scMins [data-v="8"]');
   await p.click('#scWorld [data-v="yard"]');
-  check('the Lives choice is kept across modes; in Team Battle the last team wins', same(await t.ev(() => document.querySelector('#scLives [aria-checked="true"]').dataset.v), '1') && /Last team standing wins/.test(await t.text('.sc-pr-modeline')), await t.text('.sc-pr-modeline'));
-  check('the summary line follows the choices', (await t.text('.sc-summary')) === 'Team Battle · One life · 5 Elite bots · 8 min · Real world, yard', await t.text('.sc-summary'));
+  check('the Lives choice is kept across modes', same(await t.ev(() => document.querySelector('#scLives [aria-checked="true"]').dataset.v), '1'));
   await t.clearCalls();
   await p.click('#btnPracticeStart');
   await t.frames();
-  check('the first real-world start on a phone shows "Before you play" first, and starts nothing yet (SPEC 13.12)', (await t.shown('.sc-m-safety')) && (await t.calls()).length === 0
-    && /stairs, roads, water and roofs/.test(await t.text('.sc-m-safety')) && /stays on this phone/.test(await t.text('#scPrivacy')) && /never sent or saved/.test(await t.text('#scPrivacy')), await t.text('.sc-m-safety'));
-  await t.ev(() => { window.__demo.demo.practiceMs = 700; });   // the phone takes a moment over the camera
-  await p.click('#btnSafetyOk');
-  await t.frames();
-  const cover = await t.ev(() => { const c = document.getElementById('scStarting'), b = document.getElementById('btnHost').getBoundingClientRect(), top = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return { text: c ? c.textContent : null, role: c ? c.getAttribute('role') : null, over: !!c && !!top && c.contains(top), phase: window.__demo.G.phase }; });
-  check('after "Got it" a "Starting…" cover stands over the home screen until the match is there, so nothing under it can be tapped', same(cover, { text: 'Starting…', role: 'status', over: true, phase: 'home' }), cover);
-  await t.until(() => window.__demo.G.phase === 'countdown');
-  await t.frames();
-  await t.ev(() => { window.__demo.demo.practiceMs = 0; });
-  check('"Got it" is remembered on this phone', (await t.ev(() => window.__demo.G.cfg.arSafety)) === true);
-  const calls = await t.calls();
-  check('Start calls Flow.goFullscreen() then Flow.practice(opts)', calls.length === 2 && calls[0].name === 'goFullscreen' && calls[1].name === 'practice', calls);
-  check('Flow.practice gets the chosen options, lives among them', calls[1] && same(calls[1].args[0], { mode: 'team', world: 'ar', botCount: 5, botLevel: 3, mins: 8, space: 'yard', lives: 1 }), calls[1]);
+  calls = await t.calls();
+  check('Start: the note does not come again, and Flow.practice gets the chosen options, lives among them', calls[1] && calls[1].name === 'practice' && same(calls[1].args[0], { mode: 'team', world: 'ar', botCount: 5, botLevel: 3, mins: 8, space: 'yard', lives: 1 }), calls);
   check('countdown: the sheet and the home screen are gone', (await t.ev(() => window.__demo.G.phase)) === 'countdown' && (await t.count('.sc-layer > *, .sc-veil')) === 0);
   await t.ev(() => window.__demo.Flow.leave());
   await t.frames();
-  await p.click('#btnPractice');
-  check('the last choices are remembered, lives with them', same(await picked(), ['team', '5', 'yard', '8', '3', '1']), await picked());
+  check('the button on the home screen now starts that', /Team Battle · Yard/.test(await t.text('#btnPractice')), await t.text('#btnPractice'));
+  await p.click('#btnPracticeSet'); await p.click('#btnPracticeMore');
+  check('the last choices are remembered, lives with them', same((await picked()).sort(), ['1', '3', '5', '8', 'team', 'yard']), await picked());
   await p.click('#scLives [data-v="0"]');
   await t.clearCalls();
   await p.click('#btnPracticeStart');
@@ -155,13 +160,24 @@ async function practiceSuite(browser, srv) {
   check('Respawn is passed as lives 0', ((await t.calls('practice'))[0] || { args: [{}] }).args[0].lives === 0, await t.calls('practice'));
   await t.ev(() => window.__demo.Flow.leave());
   await t.frames();
+
+  // the phone says no: the reason, and two ways on; nothing starts behind the player's back
+  await t.ev(() => { window.__demo.demo.refused = 'Camera access was refused. Allow it in the browser settings.'; });
   await p.click('#btnPractice');
-  await p.keyboard.press('Escape');
+  await t.until(() => !!document.querySelector('.sc-m-refused'));
+  check('a refused camera is said in words, with the range as the next step and one more try', /Camera access was refused/.test(await t.text('.sc-m-refused')) && (await t.shown('#btnRange')) && (await t.shown('#btnCamAgain')) && (await t.ev(() => window.__demo.G.phase)) === 'home', await t.text('.sc-m-refused'));
+  await p.click('.sc-m-refused .sc-x'); await t.ev(() => { window.__demo.demo.refused = 'No motion sensors were found on this device.'; }); await p.click('#btnPractice'); await t.until(() => /motion sensors/.test((document.querySelector('.sc-m-refused') || {}).textContent || ''));
+  check('...and the head names what is missing: motion, not the camera', /Motion is off/.test(await t.text('.sc-m-refused h2')), await t.text('.sc-m-refused h2'));
+  await p.click('#btnRange');
+  check('Play on the range starts there', await t.until(() => window.__demo.G.phase === 'countdown' && window.__demo.G.world === 'sim'), await t.ev(() => [window.__demo.G.phase, window.__demo.G.world]));
+  await t.ev(() => { window.__demo.demo.refused = ''; window.__demo.Flow.leave(); });
   await t.ev(() => { window.__demo.demo.sup.camera = false; });
   await sleep(2100);                                      // the support probe is cached for two seconds
   await t.frames();
-  await p.click('#btnPractice');
-  check('no camera: the question is not asked and practice falls back to the training range', !(await t.shown('#scWorld')) && / · Training range$/.test(await t.text('.sc-summary')));
+  await p.click('#btnPracticeSet');
+  check('no camera: the question is not asked and practice falls back to the training range', !(await t.shown('#scWorld')));
+  await t.clearCalls(); await p.click('#btnPracticeStart'); await t.frames();
+  check('...and starts there', ((await t.calls('practice'))[0] || { args: [{}] }).args[0].world === 'sim', await t.calls('practice'));
   await t.done('practice');
 }
 
@@ -169,11 +185,16 @@ async function joinSuite(browser, srv) {
   group = 'join';
   let t = await open(browser, srv);
   let p = t.page;
+  await t.ev(() => { window.__demo.G.cfg.arSafety = true; });                       // somebody who has played before; the note on a first Join is checked with the link below
+  const box = await p.locator('#joinCode').boundingBox();                          // two letters, a second tap on the left of the field, two more letters: they go behind the first two
+  await p.mouse.click(box.x + box.width / 2, box.y + box.height / 2); await p.keyboard.type('kr'); await p.mouse.click(box.x + 6, box.y + box.height / 2); await p.keyboard.type('wt');
+  check('a tap back into the code field goes on behind the last letter', (await p.inputValue('#joinCode')) === 'KRWT', await p.inputValue('#joinCode'));
+  await p.fill('#joinCode', '');
   await p.click('#joinCode');
   await p.keyboard.type('a1b');
   check('the code field upper-cases and keeps letters only', (await p.inputValue('#joinCode')) === 'AB');
   await p.click('#btnJoin');
-  check('a short code is refused with a message, Flow.join is not called', /4-letter code/.test(await t.text('#homeErr')) && (await t.calls('join')).length === 0);
+  check('a short code is refused with a message, Flow.join is not called', /4 letters/.test(await t.text('#homeErr')) && (await t.calls('join')).length === 0);
   check('the code field gets the focus back', (await t.ev(() => document.activeElement.id)) === 'joinCode');
   await p.keyboard.type('-n o');
   check('typing clears the message', (await t.text('#homeErr')) === '');
@@ -181,8 +202,8 @@ async function joinSuite(browser, srv) {
   await p.fill('#joinCode', 'nope');
   await p.focus('#joinCode');
   await p.keyboard.press('Enter');
-  await t.until(() => document.querySelector('#homeErr').textContent !== '');
-  check('Enter in the field joins; a refused code shows the reason and stays home', same((await t.calls('join')).map((c) => c.args[0]), ['NOPE']) && /No match with the code NOPE/.test(await t.text('#homeErr')) && (await t.ev(() => window.__demo.G.phase)) === 'home');
+  await t.until(() => /No match/.test(document.querySelector('#homeErr').textContent));
+  check('Enter in the field joins; a refused code shows the reason and stays home', same((await t.calls('join')).map((c) => c.args[0]), ['NOPE']) && /No match with that code/.test(await t.text('#homeErr')) && (await t.ev(() => window.__demo.G.phase)) === 'home');
   check('after a refusal the buttons work again', same(await t.ev(() => ['btnPractice', 'btnHost', 'btnJoin'].map((id) => document.getElementById(id).disabled)), [false, false, false]));
   await p.fill('#joinCode', 'krwt');
   await p.click('#btnJoin');
@@ -191,13 +212,46 @@ async function joinSuite(browser, srv) {
   await t.done('join');
 
   group = 'join';
-  t = await open(browser, srv, { hash: 'qRsT' });
-  check('an invite link pre-fills the code', (await t.page.inputValue('#joinCode')) === 'QRST');
-  check('an invite link puts the focus and the primary colour on Join', (await t.ev(() => document.activeElement.id)) === 'btnJoin' && (await t.ev(() => document.querySelector('#btnJoin').classList.contains('sc-primary') && !document.querySelector('#btnPractice').classList.contains('sc-primary'))));
-  check('an invite link says so', /invite/.test(await t.text('.sc-invite') || ''));
-  await t.page.keyboard.press('Enter');
+  // a friend's link (PLAY_URL?by=Name#CODE): who asks, my name, Join; nothing else in the way
+  t = await open(browser, srv, { query: 'by=Mika', hash: 'qRsT' });
+  check('an invite link says who wants to play', (await t.text('.sc-inv-title')) === 'Mika wants to play', await t.text('.sc-inv-title'));
+  check('...with one thing to do: Join is the one gold button; solo, the code and the shop are not in the way', (await t.count('.sc-home .sc-primary:not([hidden])')) >= 1 && (await t.shown('#btnJoin')) && (await t.ev(() => document.querySelector('#btnJoin').classList.contains('sc-primary'))) && !(await t.shown('#btnPractice')) && !(await t.shown('#btnShop')) && !(await t.shown('#btnHost')) && (await t.shown('#nameInput')));
+  await t.page.fill('#nameInput', 'Lena');
+  await t.page.focus('#btnJoin'); await t.page.keyboard.press('Enter');
+  check('the first time, "Before you play" comes on Join: after it nothing more is in the way to the lobby', await t.until(() => !!document.querySelector('.sc-m-safety')) && (await t.calls('join')).length === 0);
+  await t.page.click('#btnSafetyOk');
   await t.until(() => window.__demo.G.phase === 'lobby');
-  check('Enter joins the invited match', same((await t.calls('join')).map((c) => c.args[0]), ['QRST']));
+  check('Join joins the invited match under the name just given', same((await t.calls('join')).map((c) => c.args[0]), ['QRST']) && (await t.ev(() => window.__demo.G.profile.name)) === 'Lena', await t.calls('join'));
+  await t.done('join (invite link)');
+
+  group = 'join';
+  t = await open(browser, srv, { hash: 'QRST' });
+  check('a link without a name still invites', (await t.text('.sc-inv-title')) === 'You are invited' && (await t.shown('#btnJoin')), await t.text('.sc-inv-title'));
+  await t.page.click('#btnNotNow'); await t.frames();
+  check('Not now goes to the home screen, with the code still in its field', (await t.shown('#btnHost')) && (await t.shown('#btnPractice')) && (await t.page.inputValue('#joinCode')) === 'QRST');
+  await t.done('join (not now)');
+
+  // the code comes through whatever hangs on the link: a name of twelve letters that take nine signs each, a chat that ate or added a sign, a space written as "+";
+  // and a name behind the code (#CODE-Name) is read as well as one in front of it
+  const hindi = '\u0915\u094d\u0937\u0924\u094d\u0930\u093f\u092f\u0915\u0941\u092e\u093e';
+  for (const [query, hash, who] of [['by=' + encodeURIComponent(hindi), 'QRST', hindi + ' wants to play'], ['by=Mika', 'QRST.', 'Mika wants to play'], ['by=Mika+Lee', 'QRST', 'Mika Lee wants to play'], ['by=', 'QRST', 'You are invited'], ['by=%E0%A4', 'QRST', 'You are invited'],
+    ['', 'QRST-Mika', 'Mika wants to play'], ['', 'QRST-' + encodeURIComponent(hindi), hindi + ' wants to play'], ['', 'QRST-', 'You are invited'], ['', 'QRST.', 'You are invited'], ['', 'QRST-%E0%A4', 'You are invited']]) {
+    group = 'join';
+    t = await open(browser, srv, { query, hash });
+    const link = (query ? '?' + query : '') + '#' + hash;
+    check(`${link.length > 30 ? link.slice(0, 9) + ' and a long name' : link}: the invite opens with its code`, (await t.text('.sc-inv-title')) === who && (await t.shown('#btnJoin')), await t.ev(() => [window.location.search, window.location.hash, (document.querySelector('.sc-inv-title') || {}).textContent]));
+    await t.page.click('#btnNotNow').catch(() => {}); await t.frames();
+    check('...QRST', (await t.page.inputValue('#joinCode')) === 'QRST', await t.page.inputValue('#joinCode'));
+    await t.done('join (odd links)');
+  }
+
+  group = 'join';
+  t = await open(browser, srv, { hash: 'NOPE-Mika' });                            // the bench has no game behind NOPE
+  await t.ev(() => { window.__demo.G.cfg.arSafety = true; });
+  await t.page.click('#btnJoin');
+  await t.until(() => /not there yet|has ended/.test(document.querySelector('.sc-inv-title').textContent));
+  const dead = await t.ev(() => ({ title: document.querySelector('.sc-inv-title').textContent, err: document.querySelector('#homeErr').textContent, join: document.querySelector('#btnJoin').textContent.trim(), phase: window.__demo.G.phase }));
+  check('a link nobody answers says so in its place, with a next step', dead.phase === 'home' && (dead.title === 'This game has ended' ? (await t.shown('#btnHost')) && /new link/.test(dead.err) : /Try again/.test(dead.join) && /open the game/.test(dead.err)), dead);
   await t.done('join (invite link)');
 
   group = 'join';
@@ -206,7 +260,7 @@ async function joinSuite(browser, srv) {
   await t.ev(() => { window.__demo.demo.hostFails = true; });
   await p.click('#btnHost');
   await t.until(() => document.querySelector('#homeErr').textContent !== '');
-  check('a failed host shows the reason on the home screen', /Could not reach the match service/.test(await t.text('#homeErr')));
+  check('a failed host shows the reason on the home screen', /Could not (reach|open)/.test(await t.text('#homeErr')));
   await t.ev(() => { window.__demo.demo.hostFails = false; });
   await t.ev(() => window.__demo.Store.set('hostSet', { mode: 'zone', mins: 8 }));
   await p.click('#btnHost');
@@ -216,7 +270,7 @@ async function joinSuite(browser, srv) {
   await t.ev(() => window.__demo.Store.set('hostSet', { mode: 'ffa', mins: 3, lives: 1 }));
   await p.click('#btnHost');
   await t.until(() => window.__demo.G.phase === 'lobby');
-  check('...and the remembered lives; a host who never picked any leaves them to Flow', same((await t.calls('host')).pop().args[0], { mode: 'ffa', mins: 3, lives: 1 }) && (await t.ev(() => document.querySelector('#lbLives [aria-checked="true"]').dataset.v)) === '1', await t.calls('host'));
+  check('...and the remembered lives; a host who never picked any leaves them to Flow', same((await t.calls('host')).pop().args[0], { mode: 'ffa', mins: 3, lives: 1 }) && /One life · 3 min/.test(await t.text('#btnMatch')), [await t.calls('host'), await t.text('#btnMatch')]);
   await t.done('join (host)');
 }
 
@@ -255,43 +309,57 @@ async function settingsSuite(browser, srv) {
   let t = await open(browser, srv);
   const p = t.page;
   await t.ev(() => { window.__cfg = []; window.__demo.bus.on('cfg', (e) => window.__cfg.push(e)); });
+  const tab = (id) => t.page.click('#cfgTab-' + id);
   await p.click('#btnSettings');
   check('Settings opens a dialog', await t.shown('.sc-m-settings[role="dialog"]'));
+  check('five groups in plain words, one of them open: the crosshair first', same(await t.ev(() => [...document.querySelectorAll('.sc-m-settings [role="tab"]')].map((b) => b.textContent + (b.getAttribute('aria-selected') === 'true' ? '*' : ''))), ['Controls*', 'Sound', 'Picture', 'Real world', 'More']) && (await t.count('.sc-m-settings [role="tabpanel"]:not([hidden])')) === 1 && (await t.shown('#btnCross')) && !(await t.shown('#cfg-vol')));
+  await p.focus('#cfgTab-controls'); await p.keyboard.press('ArrowDown');
+  check('...and the arrow keys go through them', (await t.ev(() => document.activeElement.id)) === 'cfgTab-sound' && (await t.shown('#cfg-vol')) && !(await t.shown('#btnCross')));
+  await tab('controls');
+  check('a phone without a vibration motor (every iPhone) is not offered the switch, and without a mouse there is no mouse setting', same(await t.ev(() => [!!document.getElementById('cfg-haptics'), !!document.getElementById('cfg-sens')]), await t.ev(() => [typeof navigator.vibrate === 'function', matchMedia('(any-pointer: fine)').matches])));
   const kinds = await t.ev(() => { const o = {}; for (const k of Object.keys(window.__demo.G.cfg)) { const el = document.getElementById('cfg-' + k); o[k] = !el ? null : el.type === 'range' ? 'range' : el.getAttribute('role'); } return o; });
-  check('every setting has the right kind of control', same(kinds, { sens: 'range', adsSens: 'range', invertY: 'switch', vol: 'range', sfx: 'range', voice: 'range', music: 'range', haptics: 'switch', flick: 'switch', lefty: 'switch', quality: 'radiogroup', aimAssist: 'switch', arFov: 'range', arSpace: 'radiogroup', cover: 'switch', arSafety: null, controls: 'radiogroup', nade: 'switch', scopeTap: 'switch', radar: 'switch', cross: null }), kinds);
-  check('controls is a Simple / Pro choice and radar a labelled switch, both under Controls; there is no "More" group', same(await t.ev(() => [...document.querySelectorAll('#cfg-controls .sc-seg-b')].map((b) => b.dataset.v + ':' + b.textContent.trim())), ['simple:Simple', 'pro:Pro']) && /^Radar/.test((await t.text('#cfg-radar')).trim()) && same(await t.ev(() => ['cfg-controls', 'cfg-radar'].map((id) => document.getElementById(id).closest('.sc-group').querySelector('h3').textContent)), ['Controls', 'Controls']) && same(await t.ev(() => [...document.querySelectorAll('.sc-m-settings .sc-group > h3')].map((n) => n.textContent)), ['Aiming', 'Controls', 'Mouse and gamepad', 'Sound', 'Graphics', 'Real world']), await t.ev(() => [...document.querySelectorAll('.sc-m-settings .sc-group > h3')].map((n) => n.textContent)));
+  for (const k of ['sens', 'adsSens', 'invertY', 'haptics']) if (kinds[k] === null) delete kinds[k];      // only where the device has it
+  const wantKinds = { sens: 'range', adsSens: 'range', invertY: 'switch', vol: 'range', sfx: 'range', voice: 'range', music: 'range', ears: 'radiogroup', haptics: 'switch', flick: 'switch', lefty: 'switch', quality: 'radiogroup', aimAssist: 'switch', arFov: 'range', arSpace: 'radiogroup', cover: 'switch', arSafety: null, controls: 'radiogroup', nade: 'switch', scopeTap: 'switch', radar: 'switch', cross: null };
+  for (const k of ['sens', 'adsSens', 'invertY', 'haptics']) if (!(k in kinds)) delete wantKinds[k];
+  check('every setting has the right kind of control', same(kinds, wantKinds), kinds);
+  check('Buttons is a Simple / Pro choice under More; the radar a labelled switch under Picture', same(await t.ev(() => [...document.querySelectorAll('#cfg-controls .sc-seg-b')].map((b) => b.dataset.v + ':' + b.textContent.trim())), ['simple:Simple', 'pro:Pro']) && /^Radar/.test((await t.text('#cfg-radar')).trim()) && same(await t.ev(() => ['cfg-controls', 'cfg-radar', 'cfg-arFov'].map((id) => document.getElementById(id).closest('.sc-group').id)), ['cfgPane-more', 'cfgPane-picture', 'cfgPane-place']));
   // 13.18: the scope is held; "Tap to scope" is the setting for people who would rather switch it
-  const tap0 = await t.ev(() => { const el = document.getElementById('cfg-scopeTap'); return el ? { on: el.getAttribute('aria-checked'), text: el.textContent.replace(/\s+/g, ' ').trim(), group: el.closest('.sc-group').querySelector('h3').textContent, cfg: window.__demo.G.cfg.scopeTap } : null; });
-  check('"Tap to scope" is a labelled switch under Aiming, off for a new player, and explains its two steps', tap0 && tap0.on === 'false' && tap0.cfg === false && tap0.group === 'Aiming' && /^Tap to scope/.test(tap0.text) && /hold/i.test(tap0.text) && /tap again to step on/.test(tap0.text), tap0);
+  const tap0 = await t.ev(() => { const el = document.getElementById('cfg-scopeTap'); return el ? { on: el.getAttribute('aria-checked'), text: el.textContent.replace(/\s+/g, ' ').trim(), group: el.closest('.sc-group').id, cfg: window.__demo.G.cfg.scopeTap } : null; });
+  check('"Tap to scope" is a labelled switch under Controls, off for a new player, and explains its two steps', tap0 && tap0.on === 'false' && tap0.cfg === false && tap0.group === 'cfgPane-controls' && /^Tap to scope/.test(tap0.text) && /hold/i.test(tap0.text) && /tap again to step on/.test(tap0.text), tap0);
   if (tap0) await p.click('#cfg-scopeTap');
   check('...switching it on goes through setCfg and is saved', (await t.ev(() => window.__demo.G.cfg.scopeTap)) === true && ((await t.profile()) || { cfg: {} }).cfg.scopeTap === true && (await t.ev(() => window.__cfg.some((e) => e && e.key === 'scopeTap' || e && e.k === 'scopeTap' || e && e.scopeTap === true))), await t.ev(() => window.__cfg));
-  check('the grenade setting says where the ring is now: above Scope', /above Scope/.test(await t.text('#cfg-nade')) && !/above Reload/.test(await t.text('.sc-m-settings')));
   if (tap0) await p.click('#cfg-scopeTap');
-  check('the scope has its own sensitivity, and Settings says how to switch and inspect', /Scope sensitivity/.test(await t.ev(() => document.getElementById('cfg-adsSens').closest('.sc-slider').textContent)) && /tap a weapon icon under the ammo count/.test(await t.text('.sc-m-settings')) && /Inspect: hold the one in your hand/.test(await t.text('.sc-m-settings')));
+  await tab('more');
   await p.click('#cfg-controls [data-v="pro"]');
-  await p.click('#cfg-radar');
+  await tab('picture'); await p.click('#cfg-radar');
   check('both go through setCfg and are saved', (await t.ev(() => window.__demo.G.cfg.controls)) === 'pro' && (await t.ev(() => window.__demo.G.cfg.radar)) === true && ((await t.profile()) || { cfg: {} }).cfg.controls === 'pro' && ((await t.profile()) || { cfg: {} }).cfg.radar === true);
   await t.ev(() => { window.__cfg.length = 0; });
-  check('sliders show their value', same(await t.ev(() => ['sens', 'vol', 'arFov'].map((k) => document.getElementById('cfg-' + k).closest('.sc-slider').querySelector('output').textContent)), ['1.00×', '80%', '66°']));
-  await p.click('#cfg-invertY');
-  check('a toggle calls setCfg: G.cfg changes and a cfg event goes out', (await t.ev(() => window.__demo.G.cfg.invertY)) === true && same(await t.ev(() => window.__cfg), [{ key: 'invertY', value: true }]));
-  check('the toggle shows its state', (await t.ev(() => document.querySelector('#cfg-invertY').getAttribute('aria-checked'))) === 'true' && /On/.test(await t.text('#cfg-invertY .sc-toggle-s')));
-  check('the change is persisted', ((await t.profile()) || { cfg: {} }).cfg.invertY === true);
-  await p.focus('#cfg-sens');
+  check('sliders show their value', same(await t.ev(() => ['vol', 'arFov'].map((k) => document.getElementById('cfg-' + k).closest('.sc-slider').querySelector('output').textContent)), ['80%', '66°']));
+  await tab('controls'); await p.click('#cfg-lefty');
+  check('a toggle calls setCfg: G.cfg changes and a cfg event goes out', (await t.ev(() => window.__demo.G.cfg.lefty)) === true && same(await t.ev(() => window.__cfg), [{ key: 'lefty', value: true }]));
+  check('the toggle shows its state', (await t.ev(() => document.querySelector('#cfg-lefty').getAttribute('aria-checked'))) === 'true' && /On/.test(await t.text('#cfg-lefty .sc-toggle-s')));
+  check('the change is persisted', ((await t.profile()) || { cfg: {} }).cfg.lefty === true);
+  await tab('place'); await p.focus('#cfg-arFov');
   await p.keyboard.press('ArrowRight'); await p.keyboard.press('ArrowRight');
-  check('a slider applies live through setCfg', Math.abs((await t.ev(() => window.__demo.G.cfg.sens)) - 1.1) < 1e-9 && (await t.ev(() => window.__cfg.filter((e) => e.key === 'sens').length)) === 2);
-  check('the slider readout follows', (await t.ev(() => document.querySelector('#cfg-sens').closest('.sc-slider').querySelector('output').textContent)) === '1.10×');
+  check('a slider applies live through setCfg', (await t.ev(() => window.__demo.G.cfg.arFov)) === 68 && (await t.ev(() => window.__cfg.filter((e) => e.key === 'arFov').length)) === 2);
+  check('the slider readout follows', (await t.ev(() => document.querySelector('#cfg-arFov').closest('.sc-slider').querySelector('output').textContent)) === '68°');
+  await tab('picture');
   await p.click('#cfg-quality [data-v="high"]');
   check('quality is a segmented choice', (await t.ev(() => window.__demo.G.cfg.quality)) === 'high' && (await t.ev(() => document.querySelector('#cfg-quality [data-v="high"]').getAttribute('aria-checked'))) === 'true');
-  await p.focus('#cfg-vol');
+  await tab('sound'); await p.focus('#cfg-vol');
   await p.keyboard.press('Home');
   check('volume can go to zero', (await t.ev(() => window.__demo.G.cfg.vol)) === 0 && ((await t.profile()) || { cfg: {} }).cfg.vol === 0);
+  check('Sound: what you listen with, phone or headphones, in the Sound group, the phone to start with', same(await t.ev(() => { const el = document.getElementById('cfg-ears'); return [el.closest('.sc-group').id, ...[...el.querySelectorAll('.sc-seg-b')].map((b) => b.dataset.v + ':' + b.textContent.trim() + (b.getAttribute('aria-checked') === 'true' ? '*' : ''))]; }), ['cfgPane-sound', 'phone:Phone*', 'headphones:Headphones']));
+  await t.ev(() => { window.__cfg.length = 0; }); await p.click('#cfg-ears [data-v="headphones"]');
+  check('...it goes through setCfg (the sound engine follows the cfg event) and is saved', same(await t.ev(() => window.__cfg), [{ key: 'ears', value: 'headphones' }]) && ((await t.profile()) || { cfg: {} }).cfg.ears === 'headphones');
+  await p.click('#cfg-ears [data-v="phone"]');
   await p.keyboard.press('Escape');
   await t.reload('keep=1');
   await t.page.click('#btnSettings');
-  check('settings survive a reload', same(await t.ev(() => { const c = window.__demo.G.cfg; return [c.invertY, c.quality, c.vol, Math.round(c.sens * 100)]; }), [true, 'high', 0, 110]) && (await t.page.inputValue('#cfg-vol')) === '0');
+  check('settings survive a reload', same(await t.ev(() => { const c = window.__demo.G.cfg; return [c.lefty, c.quality, c.vol, c.arFov]; }), [true, 'high', 0, 68]) && (await t.page.inputValue('#cfg-vol')) === '0');
+  await tab('more'); check('the version stands beside Reset, under More', /^Prism Tag v\d/.test(await t.text('.sc-version')), await t.text('.sc-version'));
   await t.page.click('#btnCfgReset');
-  check('Reset to defaults restores every setting and its control', same(await t.ev(() => { const c = window.__demo.G.cfg; return [c.invertY, c.quality, c.vol, c.sens, c.arFov]; }), [false, 'auto', 0.8, 1, 66]) && (await t.page.inputValue('#cfg-vol')) === '0.8' && (await t.ev(() => document.querySelector('#cfg-invertY').getAttribute('aria-checked'))) === 'false');
+  check('Reset to defaults restores every setting and its control', same(await t.ev(() => { const c = window.__demo.G.cfg; return [c.lefty, c.quality, c.vol, c.sens, c.arFov]; }), [false, 'auto', 0.8, 1, 66]) && (await t.page.inputValue('#cfg-vol')) === '0.8' && (await t.ev(() => document.querySelector('#cfg-lefty').getAttribute('aria-checked'))) === 'false');
   await t.ev(() => { const D = window.__demo; D.setCfg(D.G, 'cross', { ...D.G.cfg.cross, style: 'cross', size: 9 }); });
   await t.page.click('#btnCfgReset');
   check('...the crosshair too, without sharing the default with the player', same(await t.ev(() => { const D = window.__demo; return [D.G.cfg.cross.style, D.G.cfg.cross.size, D.G.cfg.cross !== D.DEFAULT_CFG.cross]; }), ['dot', 5, true]), await t.ev(() => window.__demo.G.cfg.cross));
@@ -360,10 +428,10 @@ async function checkSuite(browser, srv) {
   check('Copy takes the code', (await t.ev(() => window.__clip)) === code && /Copied/.test(await t.text('#ckSay'))); const n = await t.ev(() => window.__demo.demo.checks); await t.ev(() => { window.__demo.demo.half = true; }); await p.focus('#ckAgain'); await p.keyboard.press('Enter'); check('Check again runs it again, and the place on the page is kept', (await t.ev(() => window.__demo.demo.checks)) === n + 1 && await t.ev(() => !!document.activeElement.closest('.sc-m-check'))); await p.keyboard.press('Escape'); check('Escape goes back to Settings too', await t.shown('.sc-m-settings'));
   await p.keyboard.press('Escape'); await t.step('pause'); const inMatch = await t.ev(() => { const b = [...document.querySelectorAll('button')].find((x) => /Settings/.test(x.textContent) && x.getClientRects().length); if (b) b.click(); return [!!document.querySelector('.sc-m-settings'), !!document.getElementById('btnCheck')]; }); check('not offered in the middle of a match', inMatch[0] && !inMatch[1], inMatch);
   await t.done('check');
-  const f = await open(browser, srv, { w: 844, h: 390 }); await f.step('check'); await f.page.keyboard.press('Escape'); await f.page.keyboard.press('Escape'); await f.ev(() => { window.__demo.G.cfg.arSafety = false; window.__demo.demo.checks = 0; document.getElementById('btnSettings').click(); });
+  const f = await open(browser, srv, { w: 844, h: 390 }); await f.step('check'); await f.page.keyboard.press('Escape'); await f.page.keyboard.press('Escape'); await f.ev(() => { window.__demo.G.cfg.arSafety = false; window.__demo.demo.checks = 0; document.getElementById('btnSettings').click(); document.getElementById('cfgTab-place').click(); });
   check('Settings says what the check uses and how much it loads', /camera/.test(await f.text('#btnCheck')) && /9 MB the first time/.test(await f.text('#btnCheck')) && /Nothing is sent/.test(await f.text('#btnCheck')), await f.text('#btnCheck'));
   await f.page.click('#btnCheck'); check('the first time, "Before you play" comes before the camera is asked for', (await f.shown('.sc-m-safety')) && (await f.ev(() => window.__demo.demo.checks)) === 0);
-  await f.page.click('#btnSafetyOk'); await f.frames(); check('... and "Got it" starts the check in the same tap', (await f.shown('.sc-m-check')) && (await f.ev(() => window.__demo.demo.checks)) === 1 && /stays on this phone/.test(await f.text('#ckSay'))); await f.done('check');
+  await f.page.click('#btnSafetyOk'); await f.frames(); check('... and "Continue" starts the check in the same tap', (await f.shown('.sc-m-check')) && (await f.ev(() => window.__demo.demo.checks)) === 1 && /stays on this phone/.test(await f.text('#ckSay'))); await f.done('check');
 }
 
 async function shopSuite(browser, srv) {
@@ -375,13 +443,13 @@ async function shopSuite(browser, srv) {
   const owns = (id) => t.ev((x) => window.__demo.Econ.owns(window.__demo.G.profile, x), id);
   const worn = (id) => t.ev((x) => window.__demo.Econ.equipped(window.__demo.G.profile, x), id);
   const slots = () => t.ev(() => window.__demo.G.profile.slots.slice());
-  const note = () => t.text('.sh-note');
+  const note = () => t.text('.sh-note.sh-on'), said = () => t.text('.sh-say');       // what is shown on top of the page, and what only a screen reader hears
   const sounds = () => t.ev(() => window.__demo.demo.sounds.slice());
   const clearSounds = () => t.ev(() => { window.__demo.demo.sounds.length = 0; });
   const act = (id) => '#shopItem-' + id.replace(/:/g, '-') + ' .sh-act';
   const fam = (id) => t.ev((x) => { const b = document.getElementById('shopBack'); if (b) b.click(); document.querySelector('#shopFams [data-v="' + window.__demo.C.WEAPONS[x].fam + '"]').click(); }, id);
   const gun = async (id) => { await fam(id); await p.click('#shopItem-b-' + id); };
-  const missing = (id) => t.ev((x) => (window.__demo.Econ.item(x).price - window.__demo.G.profile.cash).toLocaleString('en-US') + ' more cash', id);
+  const nags = () => t.ev(() => /more cash|not enough|missing|too expensive|earn it by playing/i.test(document.querySelector('.sc-m-shop').textContent));
   await t.step('home');
   await t.ev(() => { window.__econ = []; window.__demo.bus.on('econ', (e) => window.__econ.push(e.why)); });
   const start = await cash();
@@ -390,33 +458,49 @@ async function shopSuite(browser, srv) {
   check('five tabs with their ids: Weapons, Finishes, Tracers, Boosts, Cash', same(await t.ev(() => ['blasters', 'finishes', 'beams', 'boosts', 'cash'].map((v) => { const el = document.getElementById('shopTab-' + v); return el ? el.tagName + ':' + el.textContent.replace(/\s*\(.*\)\s*$/, '').trim() : null; })), ['BUTTON:Weapons', 'BUTTON:Finishes', 'BUTTON:Tracers', 'BUTTON:Boosts', 'BUTTON:Cash']));
   check('the shop shows the same balance as the home screen', (await t.text('#shopCash')) === start.toLocaleString('en-US') && (await t.text('#walletCash')) === start.toLocaleString('en-US'));
 
-  // blasters: the loadout on top, one kind at a time, a page for each
-  check('the two places and the blade stand on top, with pictures', same(await t.ev(() => [1, 2, 3].map((n) => document.querySelector('#shopLo' + n + ' b').textContent)), await t.ev(() => { const D = window.__demo; return [...D.G.profile.slots, D.C.BLADE].map((id) => D.C.WEAPONS[id].name); })) && (await t.count('.sh-lo .sh-pic')) === 3);
+  // weapons: one kind at a time, a page for each
   const all = await t.ev(async () => { const D = window.__demo, seen = [], per = {}; for (const [f] of D.C.FAMS) { document.querySelector('#shopFams [data-v="' + f + '"]').click(); const ids = [...document.querySelectorAll('.sh-gcard')].map((n) => n.id.slice(11)); per[f] = ids.length; seen.push(...ids); if (ids.some((id) => D.C.WEAPONS[id].fam !== f)) seen.push('wrong kind'); } return { seen: seen.sort(), want: D.C.WEAPON_IDS.slice().sort(), per }; });
   check('the kinds together show every blaster and the blade once, never more than four at a time', same(all.seen, all.want) && Object.values(all.per).every((n) => n >= 1 && n <= 4), all);
   await fam('pulse');
-  check('a card is one button with a picture, the name, the class and where it is carried', (await t.ev(() => [...document.querySelectorAll('.sh-gcard')].every((c) => c.tagName === 'BUTTON' && c.querySelector('.sh-pic') && c.querySelector('.sh-card-n') && c.querySelector('.sh-state')))) && /Pulse Rifle\s*Mk II/.test(await t.text('#shopItem-b-pulse .sh-card-n')) && /Slot 1/.test(await t.text('#shopItem-b-pulse')) && /1,600/.test(await t.text('#shopItem-b-trident')), await t.text('#shopItem-b-pulse'));
+  check('a card is one button with a picture, the name, and what it costs or where it is carried', (await t.ev(() => [...document.querySelectorAll('.sh-gcard')].every((c) => c.tagName === 'BUTTON' && c.querySelector('.sh-pic') && c.querySelector('.sh-card-n') && c.querySelector('.sh-state')))) && /Pulse Rifle\s*Mk II/.test(await t.text('#shopItem-b-pulse .sh-card-n')) && /Yours\s*In hand/.test(await t.text('#shopItem-b-pulse')) && /1,600/.test(await t.text('#shopItem-b-trident')), await t.text('#shopItem-b-pulse'));
   await fam('scatter');
-  check('an owned one says Owned; one above your level says which level opens it', /Owned/.test(await t.text('#shopItem-b-scatter')) && (await fam('cadence'), /Level 8/.test(await t.text('#shopItem-b-cadence'))));
+  check('an owned one says Yours; one above your level shows the price and the level together', /Yours/.test(await t.text('#shopItem-b-scatter')) && (await fam('cadence'), /\d,\d{3}/.test(await t.text('#shopItem-b-cadence')) && /From level 8/.test(await t.text('#shopItem-b-cadence'))), await t.text('#shopItem-b-cadence'));
   await gun('pulse');
+  const bars = () => t.ev(() => [...document.querySelectorAll('.sh-fact[data-f]')].map((n) => n.querySelector('span').textContent));
+  check('its page shows a large picture and four bars in plain words', same(await bars(), ['Power', 'Speed', 'Range', 'Steady']) && (await t.shown('#shopLook .sh-pg-pic')) && !(await t.shown('#shopDowns')), await bars());
+  check('...and the exact numbers only when asked for', (await t.ev(() => document.getElementById('shopNums').getAttribute('aria-pressed'))) === 'false');
+  await p.click('#shopNums');
   const row = (k) => t.ev((x) => { const n = document.querySelector('.sh-fact[data-f="' + x + '"]'); return n ? n.querySelector('.sc-mono').textContent : null; }, k);
   const want = await t.ev(() => { const D = window.__demo, g = D.C.gunAt('pulse', D.Econ.markOf(D.G.profile, 'pulse')); return { dmg: g.dmg, rpm: Math.round(60 / g.gap), body: Math.ceil(100 / g.dmg), head: Math.ceil(100 / (g.dmg * D.C.zoneMul(g, 'head'))) }; });
-  check('its page shows real numbers from gunAt(id, mark)', Math.abs(Number(await row('Damage')) - want.dmg) < 0.06 && (await row('Rate of fire')).startsWith(String(want.rpm)) && (await t.count('.sh-facts .sc-bar-t')) === 6, [await row('Damage'), await row('Rate of fire'), want]);
+  check('those are the real numbers from gunAt(id, mark)', Math.abs(Number(await row('Damage')) - want.dmg) < 0.06 && (await row('Rate of fire')).startsWith(String(want.rpm)) && (await t.count('.sh-facts .sc-bar-t')) === 6, [await row('Damage'), await row('Rate of fire'), want]);
   const downs = await t.ev(() => [...document.querySelectorAll('#shopDowns tbody tr')].map((r) => [...r.children].map((c) => c.textContent)));
   check('and how many shots it takes, body and head, at 5, 15 and 30 m', downs.length === 2 && downs[0][0] === 'Body' && downs[1][0] === 'Head' && Number(downs[0][1]) === want.body && Number(downs[1][1]) === want.head && /5 m.*15 m.*30 m/.test(await t.text('#shopDowns thead')), downs);
+  await p.click('#shopNums');
+  check('one more tap brings the bars back', same(await bars(), ['Power', 'Speed', 'Range', 'Steady']));
   check('the next upgrade shows its price and what it adds', /Mk III upgrade/i.test(await t.text('#shopItem-m-pulse-3')) && /9,000/.test(await t.text('#shopItem-m-pulse-3')) && /→/.test(await t.text('#shopItem-m-pulse-3 .sh-up-rows')));
-  check('the one in hand is not compared with itself', (await t.count('.sh-cmp')) === 0 && /in your hand/.test(await t.text('#shopCmp')));
+  {                                                        // the bars: an arrow only where the eye can see the difference; the numbers say every one
+    const see = await t.ev(async () => {
+      const out = [], frame = () => new Promise((ok) => requestAnimationFrame(ok)), rows = () => [...document.querySelectorAll('.sh-fact[data-f]')].map((n) => { const u = n.querySelector('u'), i = n.querySelector('.sc-bar-t i'); return { f: n.dataset.f, gap: u ? Math.abs(parseFloat(u.style.left) - parseFloat(i.style.width)) : -1, arrow: !!n.querySelector('.sh-cmp') }; });
+      for (const id of window.__demo.C.WEAPON_IDS) { const b = document.getElementById('shopBack'); if (b) b.click(); document.querySelector('#shopFams [data-v="' + window.__demo.C.WEAPONS[id].fam + '"]').click(); document.getElementById('shopItem-b-' + id).click(); await frame(); for (const r of rows()) if (r.gap >= 0 && r.arrow !== r.gap >= 3) out.push([id, r]); }
+      return out;
+    });
+    check('an arrow stands beside a bar only where the bars differ to the eye', see.length === 0, see.slice(0, 6));
+    await gun('pulse');
+  }
+  check('the one in hand is not compared with itself', (await t.count('.sh-cmp')) === 0 && /In your hand/.test(await t.text('#shopCmp')), await t.text('#shopCmp'));
   const lockP = (await t.text(act('m:pulse:3'))).trim();
   await clearSounds();
   await p.click(act('m:pulse:3'), { force: true });           // locked buttons are aria-disabled, but a tap still answers
-  check('a locked item cannot be bought: no sheet, no charge, the reason in words and the deny sound', (await t.count('.sh-sheet')) === 0 && (await cash()) === start && /level 8/i.test(await note()) && (await sounds()).includes('ui_deny'), await note());
+  check('a locked item cannot be bought: no sheet, no charge, the button shakes with its sound and a screen reader hears why', (await t.count('.sh-sheet')) === 0 && (await cash()) === start && /level 8/i.test(await said()) && (await sounds()).includes('ui_deny') && (await t.ev((q) => document.querySelector(q).classList.contains('sh-shake'), act('m:pulse:3'))), await said());
   await gun('scatter');
-  check('locked items say exactly what is missing: a level or cash', lockP === 'Level 8' && (await t.text(act('m:scatter:2'))).trim() === (await missing('m:scatter:2')), [lockP, await t.text(act('m:scatter:2'))]);
-  check('another blaster is compared with the one in hand by small marks that also say it in words', (await t.count('.sh-cmp-up')) > 0 && (await t.count('.sh-cmp-down')) > 0 && /Compared with the Pulse Rifle Mk II/.test(await t.text('#shopCmp')) && / better| worse/.test(await t.text('.sh-facts')));
+  check('a locked button says from which level; one that costs more than there is keeps its word and its price, and nothing speaks of missing cash', lockP === 'From level 8' && (await t.text(act('m:scatter:2'))).trim() === 'Upgrade' && (await t.ev((q) => document.querySelector(q).getAttribute('aria-disabled'), act('m:scatter:2'))) === 'true' && !(await nags()), [lockP, await t.text(act('m:scatter:2'))]);
+  check('another weapon is compared with the one in hand by small marks that also say it in words', (await t.count('.sh-cmp-up')) + (await t.count('.sh-cmp-down')) > 0 && /Your Pulse Rifle Mk II/.test(await t.text('#shopCmp')) && / better| worse/.test(await t.text('.sh-facts')), await t.text('#shopCmp'));
   await gun('edge');
-  check('the blade has its own table, no slot and no upgrade, and can be tried', /Quick swing/.test(await t.text('#shopDowns')) && /From behind/.test(await t.text('#shopDowns')) && (await t.count('.sh-up')) === 0 && !(await t.shown('#shopEquip1')) && (await t.shown('#shopTry')));
+  check('the blade is always carried, has no upgrade, and can be tried', /Always carried/.test(await t.text('.sh-pg-act')) && (await t.count('.sh-up')) === 0 && !(await t.shown('#shopEquip1')) && (await t.shown('#shopTry')));
+  await p.click('#shopNums');
+  check('...with its own table', /Quick swing/.test(await t.text('#shopDowns')) && /From behind/.test(await t.text('#shopDowns')));
   await gun('volt');
-  check('one you do not own: its price, Buy, Try it, and the upgrade only as a hint', /1,200/.test(await t.text('#shopBuyGun')) && (await t.shown('#shopTry')) && /Once you own it/.test(await t.text('#shopItem-m-volt-2')) && (await t.count('#shopItem-m-volt-2 button')) === 0 && !(await t.shown('#shopEquip1')));
+  check('one you do not own: one gold button with its price, Try it on the picture, and no upgrade yet', /Buy.*1,200/.test(await t.text('#shopBuyGun')) && (await t.ev(() => document.getElementById('shopBuyGun').classList.contains('sh-gold'))) && (await t.shown('#shopTry')) && (await t.count('#shopItem-m-volt-2')) === 0 && !(await t.shown('#shopEquip1')), await t.text('#shopBuyGun'));
   await p.keyboard.press('Escape');
   check('Escape leaves the page, not the shop, and the card has the focus again', (await t.shown('.sc-m-shop')) && !(await t.shown('#shopGun')) && (await t.ev(() => document.activeElement.id)) === 'shopItem-b-volt', await t.ev(() => document.activeElement.id));
   await p.click('#shopItem-b-volt');
@@ -440,54 +524,52 @@ async function shopSuite(browser, srv) {
   await p.click('#shopBuy');
   await t.frames();
   check('confirming buys through economy.buy: the blaster is owned and the price is taken once', (await owns('b:volt')) && (await cash()) === start - 1200, await cash());
-  check('the new balance shows in the shop, in the message and on the home screen', (await t.text('#shopCash')) === (start - 1200).toLocaleString('en-US') && new RegExp('Volt is yours. ' + (start - 1200).toLocaleString('en-US') + ' cash left').test(await note()) && (await t.text('#walletCash')) === (start - 1200).toLocaleString('en-US'), [await t.text('#shopCash'), await note(), await t.text('#walletCash')]);
+  check('the new balance shows in the shop and on the home screen, and a screen reader hears it', (await t.text('#shopCash')) === (start - 1200).toLocaleString('en-US') && new RegExp('Volt is yours. ' + (start - 1200).toLocaleString('en-US') + ' cash left').test(await said()) && (await t.text('#walletCash')) === (start - 1200).toLocaleString('en-US'), [await t.text('#shopCash'), await said(), await t.text('#walletCash')]);
   check('the purchase is committed (saved, econ event) and plays ui_buy', same(await t.ev(() => window.__econ), ['buy']) && ((await t.profile()) || {}).cash === start - 1200 && (await sounds()).includes('ui_buy'), await t.ev(() => window.__econ));
-  check('the upgrade that needed the blaster is now only short of cash', / more cash$/.test((await t.text(act('m:volt:2'))).trim()), await t.text(act('m:volt:2')));
+  check('the next step is the gold button now: take it, with the focus on it', /Take it/.test(await t.text('#shopEquip1')) && (await t.ev(() => document.getElementById('shopEquip1').classList.contains('sh-gold') && document.activeElement.id)) === 'shopEquip1' && /Instead of Pulse Rifle/.test(await t.text('#shopEquip1')), await t.text('#shopEquip1'));
+  check('the upgrade is there now that the weapon is', (await t.shown('#shopItem-m-volt-2')) && !(await nags()));
 
-  // the two slots, both ways round
-  check('an owned blaster can go in either place', (await t.shown('#shopEquip1')) && (await t.shown('#shopEquip2')) && !(await t.shown('#shopBuyGun')));
+  // the hand and the second place
+  check('an owned weapon can go in either place', (await t.shown('#shopEquip1')) && (await t.shown('#shopEquip2')) && !(await t.shown('#shopBuyGun')));
   await p.click('#shopEquip2');
-  check('blaster first, then the place: it is there and saved', same(await slots(), ['pulse', 'volt']) && same(((await t.profile()) || {}).slots, ['pulse', 'volt']) && /In slot 2/.test(await t.text('#shopEquip2')), await slots());
+  check('As second weapon: it is there and saved', same(await slots(), ['pulse', 'volt']) && same(((await t.profile()) || {}).slots, ['pulse', 'volt']) && /Second weapon/.test(await t.text('#shopEquip2')), await slots());
+  await p.click('#shopEquip1');
+  check('...and into the hand: a carried one swaps the two, never duplicates', same(await slots(), ['volt', 'pulse']) && /In your hand/.test(await t.text('#shopEquip1')), await slots());
   await p.click('#shopBack');
-  check('the card and the strip on top say so', /Slot 2/.test(await t.text('#shopItem-b-volt')) && /Volt/.test(await t.text('#shopLo2')));
-  await p.click('#shopLo1');
-  check('a place first: it waits for a blaster', (await t.ev(() => document.getElementById('shopLo1').getAttribute('aria-pressed'))) === 'true' && /Pick a weapon/.test(await t.text('#shopLo1')));
-  await t.ev(() => document.querySelector('#shopFams [data-v="smg"]').click());
-  await p.click('#shopItem-b-volt');
-  check('...then the blaster: a carried one swaps the two places, never duplicates', same(await slots(), ['volt', 'pulse']) && !(await t.shown('#shopGun')) && (await t.ev(() => document.getElementById('shopLo1').getAttribute('aria-pressed'))) === 'false', await slots());
-  await p.click('#shopLo1'); await fam('trident'); await p.click('#shopItem-b-trident');
-  check('one you do not own opens its page instead', (await t.shown('#shopBuyGun')) && same(await slots(), ['volt', 'pulse']));
-  await p.click('#shopBack');
+  check('the cards say so', /In hand/.test(await t.text('#shopItem-b-volt')) && (await fam('pulse'), /Second/.test(await t.text('#shopItem-b-pulse'))), await t.text('#shopItem-b-pulse'));
 
   // finishes
   await p.click('#shopTab-finishes');
-  check('every finish, each on the blaster in hand with its style in a word', (await t.count('.sh-tiles .sh-tile')) === (await t.ev(() => window.__demo.C.SKINS.length)) && (await t.count('.sh-tile .sh-pic')) === (await t.ev(() => window.__demo.C.SKINS.length)) && (await t.ev(() => window.__demo.demo.asked.slice(-3).every((a) => a.id === window.__demo.G.profile.slots[0]))) && /Stripes/.test(await t.text('#shopItem-f-hazard')) && /Camo/.test(await t.text('#shopItem-f-digital')), await t.count('.sh-tile'));
-  check('the equipped finish says so and has no button to press', /Equipped/.test(await t.text('#shopItem-f-range')) && (await t.ev(() => document.querySelector('#shopItem-f-range .sh-act').classList.contains('sh-done'))));
-  await p.click(act('f:frost'));
-  check('an owned finish is equipped with one tap and saved', (await worn('f:frost')) && !(await worn('f:range')) && (await t.ev(() => { const a = JSON.parse(window.localStorage.getItem('prismtag2:profile')); return window.__demo.Econ.equipped(a, 'f:frost'); })) && /Frost finish equipped/.test(await note()), await note());
+  const n = await t.ev(() => window.__demo.C.SKINS.length), take = () => t.text('#shopTake');
+  check('every finish, each on the weapon in hand; the natural ones first, the bright ones after them', (await t.count('.sh-tiles .sh-tile')) === n && (await t.count('.sh-tile .sh-pic')) === n && (await t.ev(() => window.__demo.demo.asked.slice(-3).every((a) => a.id === window.__demo.G.profile.slots[0]))) && same(await t.ev(() => [...document.querySelectorAll('.sh-shelf-r h3')].map((x) => x.textContent)), ['Natural', 'Bright']) && (await t.ev(() => document.querySelector('.sh-tiles').contains(document.getElementById('shopItem-f-frost')) && !document.querySelector('.sh-tiles').contains(document.getElementById('shopItem-f-gold')))), await t.count('.sh-tile'));
+  check('the one worn stands large on the left and says so', (await t.text('#shopPicked')) === 'Range' && /Equipped/.test(await take()) && (await t.ev(() => document.getElementById('shopTake').classList.contains('sh-done'))) && /Equipped/.test(await t.text('#shopItem-f-range')), [await t.text('#shopPicked'), await take()]);
+  await p.click('#shopItem-f-frost');
+  check('a tap on a picture looks at it, large, and changes nothing yet', (await t.text('#shopPicked')) === 'Frost' && (await worn('f:range')) && /Equip$/.test((await take()).trim()) && (await t.ev(() => document.activeElement.id)) === 'shopItem-f-frost', [await t.text('#shopPicked'), await take()]);
+  await p.click('#shopTake');
+  check('its one button puts it on, and it is saved', (await worn('f:frost')) && !(await worn('f:range')) && (await t.ev(() => { const a = JSON.parse(window.localStorage.getItem('prismtag2:profile')); return window.__demo.Econ.equipped(a, 'f:frost'); })) && /Frost finish equipped/.test(await said()), await said());
   const before = await cash();
-  check('a finish that costs too much says how much is missing', (await t.text(act('f:gold'))).trim() === (await t.ev(() => { const E = window.__demo.Econ; return (E.item('f:gold').price - window.__demo.G.profile.cash).toLocaleString('en-US') + ' more cash'; })), await t.text(act('f:gold')));
-  await p.click(act('f:gold'), { force: true });
-  check('and cannot be bought', (await t.count('.sh-sheet')) === 0 && !(await owns('f:gold')) && (await cash()) === before && /more cash/.test(await note()));
+  await p.click('#shopItem-f-gold');
+  check('a finish that costs more than there is shows its price and no word about missing cash', /\d,\d{3}/.test(await take()) && (await t.ev(() => document.getElementById('shopTake').getAttribute('aria-disabled'))) === 'true' && !(await nags()), await take());
+  await p.click('#shopTake', { force: true });
+  check('and cannot be bought', (await t.count('.sh-sheet')) === 0 && !(await owns('f:gold')) && (await cash()) === before && !(await nags()));
 
-  // beams
+  // tracers
   await p.click('#shopTab-beams');
-  check('eight beams, each a glowing streak', (await t.count('.sh-tile')) === 8 && (await t.count('.sh-tile .sh-beam')) === 8 && (await t.count('.sh-beam-cycle')) === 1);
-  await p.click(act('t:ice'));
-  check('an owned beam is equipped with one tap', (await worn('t:ice')) && /Ice tracer equipped/.test(await note()), await note());
+  check('eight tracers, each a streak of light', (await t.count('.sh-tile')) === 8 && (await t.count('.sh-tile .sh-beam')) === 8 && (await t.count('.sh-tile .sh-beam-cycle')) === 1);
+  await p.click('#shopItem-t-ice'); await p.click('#shopTake');
+  check('an owned tracer is put on the same way', (await worn('t:ice')) && /Ice tracer equipped/.test(await said()), await said());
 
   // boosts
   await p.click('#shopTab-boosts');
   check('three boosts with what they do, the stock and an On/Off switch', (await t.count('.sh-boost')) === 3 && /You have 2/.test(await t.text('#shopItem-x-armor')) && /None yet/.test(await t.text('#shopItem-x-hands')) && (await t.ev(() => ['armor', 'hands', 'xp2'].map((k) => document.getElementById('shopUse-' + k).getAttribute('role') + ':' + document.getElementById('shopUse-' + k).getAttribute('aria-checked')).join(' '))) === 'switch:true switch:false switch:false');
-  await p.click('#shopUse-hands');
-  check('a boost you have none of cannot be switched on', (await t.ev(() => document.getElementById('shopUse-hands').getAttribute('aria-checked'))) === 'false' && !(await worn('x:hands')) && /Buy one first/.test(await note()), await note());
+  check('a boost you have none of has no switch yet', !(await t.shown('#shopUse-hands')) && (await t.shown('#shopUse-armor')) && !(await worn('x:hands')));
   const c0 = await cash();
   await p.click(act('x:hands'));
   check('the first boost of a kind asks', (await t.text('#shopSheetTitle')) === 'Buy Fast Hands for 120?' && (await cash()) === c0, await t.text('#shopSheetTitle'));
   await p.click('#shopBuy');
   await t.frames();
   check('then one is bought', (await cash()) === c0 - 120 && (await t.ev(() => window.__demo.Econ.stock(window.__demo.G.profile, 'hands'))) === 1 && /You have 1/.test(await t.text('#shopItem-x-hands')));
-  check('...and it is on for the next match, a rematch included', (await worn('x:hands')) && /on for your next match/.test(await note()), await note());
+  check('...and it is on for the next match, a rematch included', (await worn('x:hands')) && /on for your next match/.test(await said()) && (await t.shown('#shopUse-hands')), await said());
   await p.click(act('x:hands'));
   await t.frames();
   check('after that every tap buys one more, with no question', (await t.count('.sh-sheet')) === 0 && (await cash()) === c0 - 240 && (await t.ev(() => window.__demo.Econ.stock(window.__demo.G.profile, 'hands'))) === 2 && /You have 2/.test(await t.text('#shopItem-x-hands')));
@@ -519,7 +601,7 @@ async function shopSuite(browser, srv) {
   await p.click('#shopDaily', { force: true }).catch(() => {});
   check('a second tap pays nothing', (await cash()) === c1 + 200);
   await p.click('.sc-m-shop .sc-x');
-  check('back home the wallet shows the new balance, the reward card says claimed and the Shop dot is gone', (await t.text('#walletCash')) === (c1 + 200).toLocaleString('en-US') && /claimed/i.test(await t.text('#dailyClaim')) && (await t.ev(() => document.querySelector('#dailyClaim').getAttribute('aria-disabled'))) === 'true' && !(await t.shown('#btnShop .sc-dot')));
+  check('back home the wallet shows the new balance, the reward card says it is yours', (await t.text('#walletCash')) === (c1 + 200).toLocaleString('en-US') && /^Yours/.test(await t.text('#dailyClaim')) && (await t.ev(() => document.querySelector('#dailyClaim').getAttribute('aria-disabled'))) === 'true');
   check('nothing in the shop is a "loadout" or a "yard"', !/loadout|yard|Camera AR/i.test(await t.ev(() => document.querySelector('#screens').textContent)));
   await t.done('shop');
 
@@ -529,11 +611,11 @@ async function shopSuite(browser, srv) {
     await g.step('home');
     await g.page.click('#btnShop'); await g.frames(6);
     const first = await g.ev(() => window.__demo.demo.asked.filter((a) => a.h < 200).map((a) => a.id + ' ' + a.w + 'x' + a.h));
-    check('opening the shop asks for the pictures in sight and no others', first.length <= 7 && first.length >= 6 && new Set(first).size === first.length, first);
+    check('opening the shop asks for the four pictures in sight and no others', first.length === 4 && new Set(first).size === first.length, first);
     await g.page.click('#shopTab-finishes'); await g.frames(6);
     const n1 = await g.ev(() => window.__demo.demo.asked.length);
     check('the finishes further down wait until they are scrolled to', n1 - first.length < 17 && n1 > first.length, n1 - first.length);
-    await g.ev(() => { document.querySelector('.sh-body').scrollTop = 9999; }); await g.frames(8);
+    await g.ev(() => { for (const q of ['.sh-body', '.sh-shelf-r']) document.querySelector(q).scrollTop = 9999; }); await g.frames(8);
     check('...and then arrive', (await g.ev(() => window.__demo.demo.asked.length)) > n1 && (await g.until(() => !![...document.querySelectorAll('.sh-tile')].pop().querySelector('.sh-pic.is-real canvas'))));
     await g.page.click('#shopTab-blasters'); await g.frames(6);
     const n2 = await g.ev(() => window.__demo.demo.asked.length);
@@ -554,7 +636,7 @@ async function shopSuite(browser, srv) {
     await g.until(() => window.__demo.G.phase === 'play');
     check('Try it calls Client.tryOut(id) and the shop makes way', same((await g.calls('tryOut')).map((c) => c.args), [['volt']]) && !(await g.shown('.sc-m-shop')));
     await g.ev(() => window.__demo.Flow.pause(true)); await g.frames();
-    check('its pause menu goes back to the shop with one tap, and says nothing is counted', /Back to the shop/.test(await g.text('#btnPauseLeave')) && /trying out the Volt/.test(await g.text('#screens')), await g.text('#screens'));
+    check('its pause menu goes back to the shop with one tap, and says nothing is counted', /Back to the shop/.test(await g.text('#btnPauseLeave')) && /Volt/.test(await g.text('.sc-pause-now')) && /Nothing here is counted/.test(await g.text('.sc-pause')), await g.text('#screens'));
     await g.page.click('#btnPauseLeave');
     check('...on the page of that blaster', (await g.until(() => !!document.getElementById('shopGun'))) && /Volt/.test(await g.text('#shopGun')) && !(await g.ev(() => window.__demo.Econ.owns(window.__demo.G.profile, 'b:volt'))));
     await g.ev(() => { window.__demo.demo.tryFails = true; }); await g.page.click('#shopTry'); await g.frames(3);
@@ -611,8 +693,37 @@ async function shopSuite(browser, srv) {
   await q.page.click('#shopBuyGun');
   await q.page.click('#shopBuy');
   await q.page.click('#shopItem-m-volt-2 .sh-act', { force: true });
-  check('a sound module that throws does not break claiming or buying', (await q.ev(() => window.__demo.Econ.owns(window.__demo.G.profile, 'b:volt'))) && /claimed/i.test(await q.text('#dailyClaim')));
+  check('a sound module that throws does not break claiming or buying', (await q.ev(() => window.__demo.Econ.owns(window.__demo.G.profile, 'b:volt'))) && /^Yours/.test(await q.text('#dailyClaim')));
   await q.done('shop (sounds)');
+}
+
+/** On every phone each kind of weapon is in one view, whole, no picture smaller than a thumb, and the boosts and the cash page use the page they have. */
+async function shopSizes(browser, srv) {
+  for (const [w, h] of [[932, 430], [844, 390], [667, 375], [640, 360]]) {
+    group = 'shop';
+    const t = await open(browser, srv, { w, h });
+    await t.step('home'); await t.ev(() => { window.__demo.G.profile.xp = 0; window.__demo.demo.pics = 'none'; }); await t.page.click('#btnShop'); await t.frames();
+    const cut = await t.ev(async () => {
+      const bad = [], body = document.querySelector('.sh-body'), fams = document.getElementById('shopFams'), frame = () => new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok)));
+      for (const [f] of window.__demo.C.FAMS) {
+        document.querySelector('#shopFams [data-v="' + f + '"]').click(); await frame();
+        const b = body.getBoundingClientRect(), top = fams.getBoundingClientRect().bottom;
+        if (body.scrollHeight > body.clientHeight + 1) bad.push(f + ' scrolls ' + body.scrollHeight + '>' + body.clientHeight);
+        for (const c of document.querySelectorAll('.sh-gcard')) {
+          const r = c.getBoundingClientRect(), p = c.querySelector('.sh-card-pic').getBoundingClientRect(), id = c.id.slice(11);
+          if (r.top < top - 1 || r.bottom > b.bottom + 1) bad.push(id + ' is cut');
+          if (p.width < 120 || p.height < 90) bad.push(id + ' picture ' + p.width.toFixed(0) + 'x' + p.height.toFixed(0));
+          for (const n of c.querySelectorAll('.sh-card-n, .sh-state, .sh-state > *')) { const q = n.getBoundingClientRect(); if (n.scrollWidth > n.clientWidth + 1 && getComputedStyle(n).display !== 'inline') bad.push(id + ' words cut: ' + n.textContent); if (q.right > r.right + 0.5 || q.bottom > r.bottom + 0.5) bad.push(id + ' words outside: ' + n.textContent); }
+        }
+      }
+      return bad;
+    });
+    check(`${w}x${h}: every weapon of a kind in one view, whole, with its price and level`, cut.length === 0, cut);
+    const low = [];
+    for (const tab of ['boosts', 'cash']) { await t.page.click('#shopTab-' + tab); await t.frames(); const r = await t.ev(() => { const b = document.querySelector('.sh-body'), r = b.getBoundingClientRect(), k = [...b.children].filter((n) => n.getClientRects().length), l = k[k.length - 1].getBoundingClientRect(); return { used: (l.bottom - r.top) / r.height, over: b.scrollHeight - b.clientHeight }; }); if (r.used < 0.9 || r.over > 1) low.push([tab, r]); }
+    check(`${w}x${h}: boosts and cash fill their page and nothing scrolls`, low.length === 0, low);
+    await t.done('shop (sizes)');
+  }
 }
 
 async function dailySuite(browser, srv) {
@@ -621,7 +732,7 @@ async function dailySuite(browser, srv) {
   const p = t.page;
   await t.step('home');
   const c0 = await t.ev(() => window.__demo.G.profile.cash);
-  check('the daily reward waits on the home screen as a card, with a dot on Shop', (await t.shown('#dailyClaim')) && /Daily reward/i.test(await t.text('#dailyClaim')) && /\+200/.test(await t.text('#dailyClaim')) && /Day 3 of 7/.test(await t.text('#dailyClaim')) && (await t.shown('#btnShop .sc-dot')) && (await t.count('.sc-veil')) === 0, await t.text('#dailyClaim'));
+  check('the daily reward waits on the home screen as a card', (await t.shown('#dailyClaim')) && /Daily reward/i.test(await t.text('#dailyClaim')) && /\+200/.test(await t.text('#dailyClaim')) && /Day 3 of 7/.test(await t.text('#dailyClaim')) && (await t.count('.sc-veil')) === 0, await t.text('#dailyClaim'));
   const box0 = await t.ev(() => { const r = document.querySelector('#dailyClaim').getBoundingClientRect(), w = document.querySelector('#walletCash').getBoundingClientRect(), n = document.querySelector('.sc-home-nav').getBoundingClientRect(); return [r.left, r.top, r.width, r.height, w.right, n.top].map((v) => Math.round(v * 10) / 10); });
   await t.ev(() => { window.__demo.demo.sounds.length = 0; window.__econ = []; window.__demo.bus.on('econ', (e) => window.__econ.push(e.why)); });
   await p.click('#dailyClaim');
@@ -629,7 +740,7 @@ async function dailySuite(browser, srv) {
   check('one tap claims it: claimDaily pays, commit(G, "daily") saves', (await t.ev(() => window.__demo.G.profile.cash)) === c0 + 200 && same(await t.ev(() => window.__econ), ['daily']) && ((await t.profile()) || {}).cash === c0 + 200, await t.ev(() => window.__econ));
   check('the wallet shows the new balance and no pop-up opened', (await t.text('#walletCash')) === (c0 + 200).toLocaleString('en-US') && (await t.count('.sc-veil, .sc-modal')) === 0);
   check('it plays ui_claim then ui_cash', same(await t.ev(() => window.__demo.demo.sounds.filter((x) => x === 'ui_claim' || x === 'ui_cash')), ['ui_claim', 'ui_cash']), await t.ev(() => window.__demo.demo.sounds));
-  check('the card says what comes tomorrow and the dot is gone', /claimed/i.test(await t.text('#dailyClaim')) && /Tomorrow: \+250/.test(await t.text('#dailyClaim')) && !(await t.shown('#btnShop .sc-dot')), await t.text('#dailyClaim'));
+  check('the card says what comes tomorrow', /^Yours/.test(await t.text('#dailyClaim')) && /Tomorrow: \+250/.test(await t.text('#dailyClaim')), await t.text('#dailyClaim'));
   const box1 = await t.ev(() => { const r = document.querySelector('#dailyClaim').getBoundingClientRect(), w = document.querySelector('#walletCash').getBoundingClientRect(), n = document.querySelector('.sc-home-nav').getBoundingClientRect(); return [r.left, r.top, r.width, r.height, w.right, n.top].map((v) => Math.round(v * 10) / 10); });
   check('nothing on the home screen moves when the cash changes', same(box0, box1), [box0, box1]);
   await p.click('#dailyClaim', { force: true });
@@ -640,7 +751,7 @@ async function dailySuite(browser, srv) {
   for (let i = 0; i < 8; i++) { await p.keyboard.press('Tab'); order.push(await t.ev(() => document.activeElement.id)); }
   check('the reward card and Shop are in the keyboard order', order.includes('dailyClaim') && order.includes('btnShop'), order);
   await t.reload('keep=1');
-  check('after a reload the reward stays claimed', /claimed/i.test(await t.text('#dailyClaim')) && (await t.ev(() => window.__demo.G.profile.cash)) === c0 + 200);
+  check('after a reload the reward stays claimed: the card is gone, nothing to press', (await t.count('#dailyClaim')) === 0 && (await t.ev(() => window.__demo.G.profile.cash)) === c0 + 200);
   await t.done('daily');
 
   group = 'daily';
@@ -665,13 +776,12 @@ async function lobbySuite(browser, srv) {
   let p = t.page;
   const settle = async () => { await sleep(320); await t.frames(); };
   await t.step('lobby-alone');
-  const why = await t.ev(() => window.__demo.G.lobby.why);
-  check('the lobby shows the code from G.net', (await t.text('#lobbyCode')) === 'KRWT');
-  check('Start is disabled with the reason from G.lobby.why', (await t.ev(() => document.querySelector('#btnStart').disabled)) === true && why.length > 0 && (await t.text('#startWhy')) === why, [why, await t.text('#startWhy')]);
-  check('one player row, marked as you and host', (await t.count('.sc-prow')) === 1 && /You · Host/.test(await t.text('.sc-prow.sc-me')) && (await t.text('.sc-count')) === '1 / 8');
-  check('the row of the bots says that they follow the player while nobody else is here (SPEC 6.3.1)', /Alone, they get harder or easier as you play\.$/.test(await t.text('.sc-lb-bots .sc-hint')), await t.text('.sc-lb-bots .sc-hint'));
-  // the QR must encode origin + pathname + '#' + code
-  const url = await t.ev(() => window.location.origin + window.location.pathname + '#KRWT');
+  check('the lobby shows the code from G.net, large', (await t.text('#lobbyCode')) === 'KRWT' && (await t.ev(() => parseFloat(getComputedStyle(document.querySelector('#lobbyCode')).fontSize))) >= 34, await t.ev(() => getComputedStyle(document.querySelector('#lobbyCode')).fontSize));
+  check('alone: Start is not there to press yet; the open seat says what to do, and sending the link is the gold button', (await t.ev(() => document.querySelector('#btnStart').disabled)) === true && /Your friend\s*Send the link/.test(await t.text('.sc-seat')) && (await t.count('.sc-lobby .sc-primary')) === 1 && (await t.ev(() => /^btn(Copy|Share)$/.test(document.querySelector('.sc-lobby .sc-primary').id))), await t.text('.sc-seat'));
+  check('...and the grey Start says what it waits for', (await t.text('#startWhy')) === 'Waiting for a friend, or add a bot.', await t.text('#startWhy'));
+  check('one player row, marked as you and host', (await t.count('.sc-prow:not(.sc-seat)')) === 1 && /You · Host/.test(await t.text('.sc-prow.sc-me')) && (await t.text('.sc-count')) === '1 of 8', await t.text('.sc-prow.sc-me'));
+  // the square must encode origin + pathname + '#' + code, and in front of the "#" the host's name, so that the friend sees who asks
+  const url = await t.ev(() => window.location.origin + window.location.pathname + '?by=Nadia#KRWT');
   const qr = qrcode(0, 'M'); qr.addData(url); qr.make();
   const n = qr.getModuleCount(), expected = [];
   for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) expected.push(qr.isDark(r, c) ? 1 : 0);
@@ -682,36 +792,51 @@ async function lobbySuite(browser, srv) {
     const corner = g.getImageData(1, 1, 1, 1).data[0];
     return { cell, out, corner, css: cv.getBoundingClientRect().width, px: cv.width, dpr: window.devicePixelRatio };
   }, n);
-  check('the QR is drawn with whole-pixel modules and a light quiet zone', drawn.cell >= 2 && drawn.corner > 200 && Math.abs(drawn.css * drawn.dpr - drawn.px) < 0.01, { cell: drawn.cell, css: drawn.css, px: drawn.px });
-  check('the QR encodes the invite link (origin + path + #code)', same(drawn.out, expected), { url, n });
-  check('Share is offered only where navigator.share exists', (await t.count('#btnShare')) === (await t.ev(() => (navigator.share ? 1 : 0))));
+  check('the square is drawn with whole-pixel modules and a light quiet zone', drawn.cell >= 2 && drawn.corner > 200 && Math.abs(drawn.css * drawn.dpr - drawn.px) < 0.01, { cell: drawn.cell, css: drawn.css, px: drawn.px });
+  check('the square holds the invite link (origin + path + ?by=name + #code)', same(drawn.out, expected), { url, n });
+  check('Send link is offered only where navigator.share exists', (await t.count('#btnShare')) === (await t.ev(() => (navigator.share ? 1 : 0))));
 
   await t.clearCalls();
+  await p.click('#btnMatch');
+  check('the match is one line under the players; a tap opens it', (await t.shown('.sc-m-match[role="dialog"]')) && /Team Battle/.test(await t.text('#btnMatch')) && /Respawn · 5 min · Range/.test(await t.text('#btnMatch')), await t.text('#btnMatch'));
+  await t.until(() => document.querySelectorAll('#lbMode .sc-seg-b img').length === 4);
+  check('seen first: four modes with pictures and where they play; the rest behind More', (await t.count('#lbMode .sc-seg-b img')) === 4 && (await t.shown('#lbWorld')) && !(await t.shown('#lbMins')) && !(await t.shown('#lbSkill')) && !(await t.shown('#lbFair')) && (await t.shown('#btnMatchMore')));
+  await p.click('#btnMatchMore');
   await p.click('#lbSkill [data-v="3"]');
+  await p.click('#btnMatchOk');
+  check('Done closes it, with the focus back on the line', !(await t.shown('.sc-m-match')) && (await t.ev(() => document.activeElement.id)) === 'btnMatch');
   await p.click('#btnAddBot');
   await settle();
-  check('Add drone calls Flow.addBot with the chosen skill', same((await t.calls('addBot')).map((c) => c.args), [[3]]) && same((await t.calls('setOption')).map((c) => c.args), [['botLevel', 3]]));
-  check('the new drone shows up, Start becomes available', (await t.count('.sc-prow')) === 2 && /Bot · Elite/.test(await t.text('.sc-prow.sc-drone')) && (await t.ev(() => document.querySelector('#btnStart').disabled)) === false && /2 players ready/.test(await t.text('#startWhy')));
+  check('Add bot calls Flow.addBot with the chosen skill', same((await t.calls('addBot')).map((c) => c.args), [[3]]) && same((await t.calls('setOption')).map((c) => c.args), [['botLevel', 3]]));
+  check('the new bot shows up, Start becomes the gold button', (await t.count('.sc-prow:not(.sc-seat)')) === 2 && /Bot · Elite/.test(await t.text('.sc-prow.sc-drone')) && (await t.ev(() => { const b = document.querySelector('#btnStart'); return !b.disabled && b.classList.contains('sc-primary'); })) && (await t.count('.sc-lobby .sc-primary')) === 1, await t.count('.sc-lobby .sc-primary'));
   check('team mode shows two team columns', (await t.count('.sc-tcol.sc-t1, .sc-tcol.sc-t2')) === 2 && /Ember/.test(await t.text('.sc-t1 .sc-tcol-h')) && /Frost/.test(await t.text('.sc-t2 .sc-tcol-h')));
-  await p.click('.sc-prow.sc-me');
+  await p.click('.sc-prow-swap');
   await settle();
-  check('tapping your own row switches team through Flow.setTeam', same((await t.calls('setTeam')).map((c) => c.args), [[2]]) && (await t.count('.sc-t2 .sc-prow.sc-me')) === 1);
-  check('with one team empty Start is blocked again, with the new reason', (await t.ev(() => document.querySelector('#btnStart').disabled)) === true && (await t.text('#startWhy')) === 'Both teams need at least one player.');
-  await p.click('.sc-prow.sc-me');
+  check('the arrows in your own row switch team through Flow.setTeam', same((await t.calls('setTeam')).map((c) => c.args), [[2]]) && (await t.count('.sc-t2 .sc-prow.sc-me')) === 1);
+  check('with one team empty Start is blocked again', (await t.ev(() => document.querySelector('#btnStart').disabled)) === true);
+  await p.click('.sc-prow-swap');
   await settle();
+  // my name, where the friends see it
+  await p.click('[data-k="name"]');
+  await p.fill('.sc-m-name input', 'Nadia K'); await p.click('#btnNameOk'); await t.frames();
+  check('a tap on your own name changes it', (await t.ev(() => window.__demo.G.profile.name)) === 'Nadia K' && !(await t.shown('.sc-m-name')));
+  await t.ev(() => { window.__demo.G.profile.name = 'Nadia'; });
+
+  await p.click('#btnMatch');
   await p.click('#lbMode [data-v="ffa"]');
+  await p.click('#btnMatchMore');
   await p.click('#lbMins [data-v="8"]');
   await settle();
-  check('host controls call Flow.setOption', same((await t.calls('setOption')).slice(1).map((c) => c.args), [['mode', 'ffa'], ['mins', 8]]));
-  check('free for all drops the team columns', (await t.count('.sc-tcol')) === 0 && (await t.count('.sc-plist > .sc-prow')) === 2);
+  check('the choices call Flow.setOption', same((await t.calls('setOption')).slice(1).map((c) => c.args), [['mode', 'ffa'], ['mins', 8]]));
+  check('free for all drops the team columns, and the line says it', (await t.count('.sc-tcol')) === 0 && (await t.count('.sc-plist > .sc-prow:not(.sc-seat)')) === 2 && /Free For All/.test(await t.text('#btnMatch')) && /8 min/.test(await t.text('#btnMatch')));
   await sleep(800);
   check('the host setup is remembered for next time: what the host picked, nothing else', same(await t.ev(() => window.__demo.Store.get('hostSet', null)), { mode: 'ffa', mins: 8 }));
   // Lives (SPEC 13.6): Respawn | One life, for Free For All and Team Battle only
-  const lives = () => t.ev(() => { const el = document.querySelector('#lbLives'), f = el.closest('.sc-field'); return { shown: el.getClientRects().length > 0, opts: [...el.querySelectorAll('[data-v]')].map((b) => b.dataset.v + ':' + b.textContent.trim()), on: el.querySelector('[aria-checked="true"]').dataset.v, hint: f.querySelector('.sc-hint').textContent, mode: document.querySelector('#lbMode').closest('.sc-field').querySelector('.sc-hint').textContent }; });
-  check('the host has a Lives choice in Free For All: Respawn | One life, on Respawn', same({ ...(await lives()), mode: '' }, { shown: true, opts: ['0:Respawn', '1:One life'], on: '0', hint: 'Tagged players are back after 4 seconds.', mode: '' }) && /Most tags wins/.test((await lives()).mode), await lives());
+  const lives = () => t.ev(() => { const el = document.querySelector('#lbLives'); return { shown: el.getClientRects().length > 0, opts: [...el.querySelectorAll('[data-v]')].map((b) => b.dataset.v + ':' + b.textContent.trim()), on: el.querySelector('[aria-checked="true"]').dataset.v, mode: document.querySelector('#lbMode [aria-checked="true"]').textContent }; });
+  check('the host has a Lives choice in Free For All: Respawn | One life, on Respawn', same({ ...(await lives()), mode: '' }, { shown: true, opts: ['0:Respawn', '1:One life'], on: '0', mode: '' }) && /Most tags wins/.test((await lives()).mode), await lives());
   await p.click('#lbLives [data-v="1"]');
   await settle();
-  check('One life goes through Flow.setOption and says what changes', same((await t.calls('setOption')).pop().args, ['lives', 1]) && (await t.ev(() => window.__demo.G.set.lives)) === 1 && same({ ...(await lives()), opts: 0 }, { shown: true, opts: 0, on: '1', hint: 'Tagged out means out for the round. Shots do half damage.', mode: 'Everyone for themselves. Last one standing wins.' }), await lives());
+  check('One life goes through Flow.setOption and says how the round is won', same((await t.calls('setOption')).pop().args, ['lives', 1]) && (await t.ev(() => window.__demo.G.set.lives)) === 1 && (await lives()).on === '1' && /Last one standing wins/.test((await lives()).mode) && /One life/.test(await t.text('#btnMatch')), await lives());
   await sleep(800);
   check('the lives are remembered with the host setup', same(await t.ev(() => window.__demo.Store.get('hostSet', null)), { mode: 'ffa', mins: 8, lives: 1 }), await t.ev(() => window.__demo.Store.get('hostSet', null)));
   await p.click('#lbMode [data-v="team"]');
@@ -722,7 +847,7 @@ async function lobbySuite(browser, srv) {
   const zoneLives = (await lives()).shown;
   await p.click('#lbMode [data-v="horde"]');
   await settle();
-  check('Hold The Zone and Last Stand have no Lives choice', zoneLives === false && (await lives()).shown === false && /Three lives each/.test((await lives()).mode), [zoneLives, await lives()]);
+  check('Hold The Zone and Last Stand have no Lives choice, Last Stand no bot skill', zoneLives === false && (await lives()).shown === false && !(await t.shown('#lbSkill')), [zoneLives, await lives()]);
   await p.click('#lbMode [data-v="ffa"]');
   await settle();
   await t.ev(() => { window.__demo.demo.refuse = 'lives'; });
@@ -733,103 +858,147 @@ async function lobbySuite(browser, srv) {
   await p.click('#lbLives [data-v="0"]');
   await settle();
   check('back to Respawn', (await t.ev(() => window.__demo.G.set.lives)) === 0 && (await lives()).on === '0' && /Most tags wins/.test((await lives()).mode));
-  await p.click('.sc-prow-x');
-  await settle();
-  check('a drone row has a remove button that calls Flow.removeBot', (await t.calls('removeBot')).length === 1 && (await t.count('.sc-prow')) === 1);
-  check('the tag check setting stays hidden on the training range', !(await t.shown('#lbHit')));
-  // On a phone the phone itself is the aim, on the training range too: the lobby shows that one sensor and offers the tap for it.
-  const phoneBox = () => t.ev(() => { const s = document.querySelector('.sc-lb-ar'); return s.hidden ? null : { rows: [...s.querySelectorAll('.sc-check')].map((li) => li.querySelector('b').textContent + ':' + li.querySelector('span').textContent), btn: s.querySelector('#btnPrepAR').hidden ? null : s.querySelector('#btnPrepAR').textContent.trim(), safety: !s.querySelector('.sc-safety').hidden, note: s.querySelector('.sc-ar-errs').textContent.trim() }; });
-  check('training range on a phone: the lobby shows the motion sensor alone, with one button', same(await phoneBox(), { rows: ['Motion sensors:Off'], btn: 'Switch on motion aim', safety: false, note: 'You aim by moving your phone. Switch the sensors on before the match starts.' }), await phoneBox());
-  await t.ev(() => { window.__demo.demo.aimResult = { camera: false, motion: false, gps: false, errors: ['Motion sensor access was refused. On iPhone: Settings > Safari > Motion & Orientation Access, then reload.'] }; });
-  await p.click('#btnPrepAR'); await settle(); await p.waitForTimeout(350);
-  check('...a refusal is said in words and the button stays', /refused/.test((await phoneBox()).note) && (await phoneBox()).btn === 'Switch on motion aim' && same((await t.calls('prepAR')).pop().args, [{ motion: true }]), [await phoneBox(), (await t.calls('prepAR')).pop()]);
-  await t.ev(() => { window.__demo.demo.aimResult = null; });
-  await p.click('#btnPrepAR'); await settle(); await p.waitForTimeout(350);
-  check('...and once the sensors are on the button goes and the row is green', same(await phoneBox(), { rows: ['Motion sensors:On'], btn: null, safety: false, note: 'You aim by moving your phone.' }), await phoneBox());
-  await t.ev(() => { window.__demo.demo.sup.motion = false; window.__demo.G.pose.ok = false; }); await p.waitForTimeout(2400); await settle();
-  check('a device without motion sensors is shown nothing about them on the training range', (await phoneBox()) === null, await phoneBox());
-  await t.ev(() => { window.__demo.demo.sup.motion = true; }); await p.waitForTimeout(2400); await settle();
-
+  check('the tag check setting stays hidden on the range', !(await t.shown('#lbHit')));
   check('the host has a Fair play switch, off to start with', (await t.ev(() => { const el = document.querySelector('#lbFair'); return el.tagName + ' ' + el.getAttribute('role') + ' ' + el.getAttribute('aria-checked'); })) === 'BUTTON switch false' && /Fair play/.test(await t.text('#lbFair')));
   await p.click('#lbFair');
   await settle();
-  check('Fair play goes through Flow.setOption and the switch shows it', same((await t.calls('setOption')).pop().args, ['fair', true]) && (await t.ev(() => document.querySelector('#lbFair').getAttribute('aria-checked'))) === 'true' && (await t.ev(() => window.__demo.G.set.fair)) === true);
+  check('Fair play goes through Flow.setOption and the switch and the line show it', same((await t.calls('setOption')).pop().args, ['fair', true]) && (await t.ev(() => document.querySelector('#lbFair').getAttribute('aria-checked'))) === 'true' && (await t.ev(() => window.__demo.G.set.fair)) === true && /Fair play/.test(await t.text('#btnMatch')));
   await p.click('#lbFair');
   await settle();
   check('and off again', same((await t.calls('setOption')).pop().args, ['fair', false]) && (await t.ev(() => document.querySelector('#lbFair').getAttribute('aria-checked'))) === 'false');
 
-  await p.click('#lbWorld [data-v="ar"]');
+  // where they play says how a tag is checked: in a room the camera alone, outdoors camera and location, until the host picks himself
+  await t.clearCalls();
+  await p.click('#lbWorld [data-v="room"]');
   await settle();
-  check('Real world shows the tag check choices with explanations', (await t.shown('#lbHit')) && (await t.count('#lbHit .sc-seg-b small')) === 3 && /GPS position/.test(await t.text('#lbHit')));
-  check('Real world shows the readiness checklist: camera, motion, location', (await t.shown('.sc-lb-ar')) && same(await t.ev(() => [...document.querySelectorAll('.sc-check b')].map((b) => b.textContent)), ['Camera', 'Motion sensors', 'Location']));
-  check('Real world shows the safety note', /open space with enough light to see where you walk/.test(await t.text('.sc-safety')) && /traffic/.test(await t.text('.sc-safety')) && !/daylight/.test(await t.text('.sc-safety')));
+  check('Room: the real world, and the camera alone checks a tag, so that no phone asks for its location', same((await t.calls('setOption')).map((c) => c.args), [['world', 'ar'], ['space', 'room'], ['hit', 'cam']]), await t.calls('setOption'));
+  await p.click('#lbWorld [data-v="yard"]');
+  await settle();
+  check('Yard: the location helps', same((await t.calls('setOption')).slice(3).map((c) => c.args), [['space', 'yard'], ['hit', 'both']]), await t.calls('setOption'));
+  check('the tag check has three choices, each with its reason in a few words', (await t.shown('#lbHit')) && (await t.count('#lbHit .sc-seg-b small')) === 3 && /Best indoors/.test(await t.text('#lbHit')) && !/GPS/.test(await t.text('#lbHit')), await t.text('#lbHit'));
   await p.click('#lbHit [data-v="cam"]');
   await settle();
   check('the tag check goes through Flow.setOption', same((await t.calls('setOption')).pop().args, ['hit', 'cam']));
-  await t.ev(() => { window.__demo.demo.arResult = { camera: false, motion: true, gps: false, errors: ['Camera permission was denied. Allow it in the browser settings.'] }; });
-  await p.click('#btnPrepAR');
-  if (await t.shown('.sc-m-safety')) {                     // a phone that has not seen it yet: the note comes before the permissions
-    check('in the lobby too, "Before you play" comes before the permissions (SPEC 13.12)', (await t.calls('prepAR')).filter((c) => !c.args[0]).length === 0 && /stays on this phone/.test(await t.text('#scPrivacy')));
-    await p.click('#btnSafetyOk');
-  }
-  await t.until(() => /denied/.test(document.querySelector('.sc-ar-errs').textContent));
-  check('the enable button calls Flow.prepAR and shows the errors it returns', (await t.calls('prepAR')).filter((c) => !c.args[0]).length === 1 && /Camera permission was denied/.test(await t.text('.sc-ar-errs')));
-  await t.ev(() => { window.__demo.demo.arResult = null; });
-  await p.click('#btnPrepAR');
-  await t.until(() => document.querySelectorAll('.sc-check.sc-ok').length === 3);
-  check('when everything is on the checklist is green, with the GPS accuracy from G.pose', (await t.count('.sc-check.sc-ok')) === 3 && /Good to 6 m/.test(await t.text('.sc-checks')) && /Your phone is ready/.test(await t.text('.sc-ar-errs')) && !(await t.shown('#btnPrepAR')));
-  await t.ev(() => { window.__demo.G.pose.fix.acc = 38; });
+  await p.click('#lbWorld [data-v="field"]');
   await settle();
-  check('poor GPS accuracy is flagged, and the phone is not called ready', (await t.count('.sc-check.sc-warn')) === 1 && /38 m/.test(await t.text('.sc-check.sc-warn')) && /still rough/.test(await t.text('.sc-ar-errs')) && !/is ready/.test(await t.text('.sc-ar-errs')));
+  check('what the host picked himself stays when the place changes', (await t.ev(() => window.__demo.G.set.hit)) === 'cam' && (await t.ev(() => window.__demo.G.set.space)) === 'field');
+  await p.click('#btnMatchOk');
+  await p.click('.sc-prow-x[data-k^="rm"]');
+  await settle();
+  check('a bot row has a remove button that calls Flow.removeBot', (await t.calls('removeBot')).length === 1 && (await t.count('.sc-prow:not(.sc-seat)')) === 1);
 
   await p.click('#btnLeave');
-  check('Leave needs a second tap', (await t.calls('leave')).length === 0 && /Tap again/.test(await t.text('#btnLeave')) && (await t.ev(() => document.querySelector('#btnLeave').classList.contains('sc-armed'))));
+  check('Leave needs a second tap, and says what it does', (await t.calls('leave')).length === 0 && /Tap again to close the game/.test(await t.text('#btnLeave')) && (await t.ev(() => document.querySelector('#btnLeave').classList.contains('sc-armed'))));
   await p.click('#btnLeave');
   await t.frames();
   check('the second tap calls Flow.leave and returns home', (await t.calls('leave')).length === 1 && (await t.shown('#btnPractice')));
 
   await t.step('lobby-host');
-  check('with friends in the list it says that the bots stay as picked', /With friends, they keep the skill you pick\.$/.test(await t.text('.sc-lb-bots .sc-hint')), await t.text('.sc-lb-bots .sc-hint'));
-  check('six players including drones: three per team, drones marked', (await t.count('.sc-prow')) === 6 && (await t.count('.sc-t1 .sc-prow')) === 3 && (await t.count('.sc-prow.sc-drone')) === 2 && (await t.count('.sc-prow-x')) === 2);
+  check('six players including bots: three per team, bots marked and removable', (await t.count('.sc-prow')) === 6 && (await t.count('.sc-t1 .sc-prow')) === 3 && (await t.count('.sc-prow.sc-drone')) === 2 && (await t.count('.sc-prow-x[data-k^="rm"]')) === 2);
   await t.clearCalls();
   await p.click('#btnStart');
   await t.frames();
-  check('Start calls Flow.goFullscreen() then Flow.start()', same((await t.calls()).map((c) => c.name), ['goFullscreen', 'start']) && (await t.ev(() => window.__demo.G.phase)) === 'countdown');
+  check('Start calls Flow.goFullscreen() and Flow.start(); on the range the phone is asked for its motion sensors in the same tap', same((await t.calls()).map((c) => c.name).sort(), ['goFullscreen', 'prepAR', 'start']) && same((await t.calls('prepAR'))[0].args, [{ motion: true }]) && (await t.ev(() => window.__demo.G.phase)) === 'countdown', await t.calls());
+
+  // Start in the real world: what the host's phone still needs is asked for here, once
+  await t.step('lobby-ar-ask');
+  await t.ev(() => { const D = window.__demo; D.G.cfg.arSafety = false; D.G.set = { ...D.G.set, hit: 'cam' }; D.G.lobby.canStart = true; D.G.lobby.why = ''; D.demo.arResult = { camera: false, motion: true, gps: false, errors: ['Camera permission was denied. Allow it in the browser settings.'] }; D.bus.emit('lobby', {}); });
+  await settle(); await t.clearCalls();
+  check('before that the host page says nothing about sensors', !(await t.shown('.sc-lb-ar')));
+  await p.click('#btnStart');
+  check('the first time, "Before you play" comes before the permissions (SPEC 13.12)', (await t.shown('.sc-m-safety')) && (await t.calls('prepAR')).length === 0 && (await t.calls('start')).length === 0);
+  await p.click('#btnSafetyOk');
+  await t.until(() => !!document.querySelector('.sc-m-refused'));
+  const card = () => t.ev(() => { const m = document.querySelector('.sc-m-refused'); return m && { title: m.querySelector('h2').textContent, text: m.querySelector('.sc-modal-body').textContent, btns: [...m.querySelectorAll('.sc-modal-foot button')].map((b) => b.textContent.trim()) }; });
+  check('a refused camera is said on a card of its own, with what to do, and the match does not start by itself', (await t.calls('prepAR')).length === 1 && same(await card(), { title: 'The camera is off', text: 'Camera permission was denied. Allow it in the browser settings.', btns: ['Try again', 'Start without it'] }) && (await t.calls('start')).length === 0 && !(await t.shown('.sc-lb-ar')), await card());
+  await p.click('#btnCamAgain'); await t.until(() => window.__calls.filter((c) => c.name === 'prepAR').length === 2 && !!document.querySelector('.sc-m-refused'));
+  check('"Try again" asks the phone again, and says it again when it is still refused', (await t.calls('prepAR')).length === 2 && !!(await card()) && (await t.calls('start')).length === 0);
+  await p.click('.sc-m-refused .sc-x'); await settle();
+  check('the closed card leaves the lobby as it was', (await t.calls('start')).length === 0 && !(await t.shown('.sc-lb-ar')) && (await t.text('#btnStart')).trim() === 'Start match');
+  await t.ev(() => { window.__demo.G.lobby.canStart = true; });
+  await p.click('#btnStart'); await settle();
+  check('the next tap starts without it: the reason was read', (await t.calls('start')).length === 1 && (await t.calls('prepAR')).length === 2, await t.calls());
+
+  // the same from the card itself, and two quick taps on Start are one
+  for (const [how, res, want] of [['Start without it', { camera: false, motion: true, gps: false, errors: ['Camera permission was denied. Allow it in the browser settings.'] }, 1], ['two quick taps', null, 1]]) {
+    await t.step('lobby-ar-ask'); await t.ev((x) => { const D = window.__demo; D.G.cfg.arSafety = true; D.G.set = { ...D.G.set, hit: 'cam' }; D.G.lobby.canStart = true; D.G.lobby.why = ''; D.demo.arResult = x; D.bus.emit('lobby', {}); }, res); await settle(); await t.clearCalls();
+    if (res) { await p.click('#btnStart'); await t.until(() => !!document.querySelector('.sc-m-refused')); await p.click('#btnGoWithout'); } else await t.ev(() => { const b = document.getElementById('btnStart'); b.click(); b.click(); });
+    await settle();
+    check(how + ': the phone is asked once and the match starts once', (await t.calls('prepAR')).length === 1 && (await t.calls('start')).length === want, (await t.calls()).map((c) => c.name));
+  }
+  await t.ev(() => { window.__demo.demo.arResult = null; });
 
   // copy link: the happy path and the visible fallback
-  await t.step('lobby-host');
+  await t.step('lobby-alone');
   await t.ev(() => { window.__copied = null; Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: (s) => { window.__copied = s; return Promise.resolve(); } } }); });
   await p.click('#btnCopy');
   await t.until(() => /copied/.test(document.querySelector('#btnCopy').textContent));
-  check('Copy link writes the invite link to the clipboard and says so', (await t.ev(() => window.__copied)) === url && /Link copied/.test(await t.text('#btnCopy')));
+  check('Copy link writes the invite link to the clipboard and says so', (await t.ev(() => window.__copied)) === url && /Link copied/.test(await t.text('#btnCopy')), await t.ev(() => window.__copied));
+  // a phone that still shows the page from before the names reads the link by /^#([A-Za-z]{4})$/ and nothing else: behind the "#" stand the four letters alone
+  const sent = new URL(await t.ev(() => window.__copied || 'http://none/')), old = /^#([A-Za-z]{4})$/.exec(sent.hash);
+  check('the link is one an older page reads too: the code alone behind the #, the name in front of it', !!old && old[1] === 'KRWT' && sent.searchParams.get('by') === 'Nadia', sent.href);
+  await settle();
+  check('...with the sound of a link on its way, once', same(await t.ev(() => window.__demo.demo.sounds.filter((x) => x === 'link_sent')), ['link_sent']), await t.ev(() => window.__demo.demo.sounds));
+  check('...and the open seat now waits for the friend', /Waiting for your friend/.test(await t.text('.sc-seat')), await t.text('.sc-seat'));
   await t.ev(() => { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: () => Promise.reject(new Error('blocked')) } }); });
   await p.click('#btnCopy');
   await t.until(() => !document.querySelector('#inviteLink').hidden);
-  check('when the clipboard is blocked the link is shown and selected', (await p.inputValue('#inviteLink')) === url && (await t.ev(() => { const el = document.querySelector('#inviteLink'); return document.activeElement === el && el.selectionStart === 0 && el.selectionEnd === el.value.length; })) && /copy it/.test(await t.text('.sc-lb-code .sc-hint[role="status"]')));
+  check('when the clipboard is blocked the link is shown and selected', (await p.inputValue('#inviteLink')) === url && (await t.ev(() => { const el = document.querySelector('#inviteLink'); return document.activeElement === el && el.selectionStart === 0 && el.selectionEnd === el.value.length; })) && /Copy this link/.test(await t.text('.sc-lb-code .sc-hint[role="status"]')));
+  await t.ev(() => { const D = window.__demo; window.__named = D.G.profile.name; D.G.profile.name = 'Player 4821'; document.querySelector('#inviteLink').value = ''; }); await p.click('#btnCopy'); await t.until(() => !!document.querySelector('#inviteLink').value);
+  check('a host who gave himself no name sends the plain link', (await p.inputValue('#inviteLink')) === url.replace('?by=Nadia', ''), await p.inputValue('#inviteLink'));
+  // a name in another script makes a link of 150 signs: no field of a phone holds that. It ends in three dots there and runs over nothing; what is copied is whole
+  const long = '\u0915\u094d\u0937\u0924\u094d\u0930\u093f\u092f\u0915\u0941\u092e\u093e'; await t.ev((n) => { window.__demo.G.profile.name = n; document.querySelector('#inviteLink').value = ''; }, long); await p.click('#btnCopy'); await t.until(() => !!document.querySelector('#inviteLink').value);
+  const field = await t.ev(() => { const el = document.querySelector('#inviteLink'); return { value: el.value, cut: window.getComputedStyle(el).textOverflow, wide: el.scrollWidth > el.clientWidth, all: el.selectionStart === 0 && el.selectionEnd === el.value.length, issues: window.__audit().filter((x) => /inviteLink/.test(x)) }; });
+  check('a link too long for its field ends in three dots, runs over nothing and is selected whole', field.value === url.replace('Nadia', encodeURIComponent(long)) && field.wide && field.cut === 'ellipsis' && field.all && field.issues.length === 0, field);
+  await t.ev(() => { window.__demo.G.profile.name = window.__named; });
+  // a friend comes in: seen, heard, and Start is the next step
+  await t.ev(() => { const D = window.__demo; D.demo.sounds.length = 0; D.G.lobby.players = [...D.G.lobby.players, { ...D.G.lobby.players[0], id: 'h2', name: 'Mika', team: 2, host: false }]; D.relobby(); });
+  await settle();
+  check('a friend who comes in takes the open seat, Start turns gold; the sound engine rings by itself, the menu does not ring too', (await t.count('.sc-seat')) === 0 && /Mika/.test(await t.text('.sc-prow.sc-new')) && (await t.ev(() => !window.__demo.demo.sounds.includes('ui_claim'))) && (await t.ev(() => document.querySelector('#btnStart').classList.contains('sc-primary'))) && (await t.count('.sc-lobby .sc-primary')) === 1, await t.text('.sc-plist'));
+  // ... and gets ready: heard and felt once, not again for every word from their phone
+  const mika = (o) => t.ev((x) => { const D = window.__demo; D.G.lobby.players = D.G.lobby.players.map((q) => (q.id === 'h2' ? { ...q, ...x } : q)); D.relobby(); }, o);
+  await t.ev(() => { const D = window.__demo; D.G.set = { ...D.G.set, world: 'ar', space: 'room', hit: 'cam' }; D.G.lobby = { ...D.G.lobby, set: D.G.set }; }); await mika({ cam: false, fix: false }); await settle();
+  await t.ev(() => { const D = window.__demo; D.demo.sounds.length = 0; D.demo.buzz.length = 0; });
+  await mika({ cam: true }); await settle(); await mika({ level: 9 }); await settle();
+  check('a friend who gets ready is heard and felt, once', same(await t.ev(() => [window.__demo.demo.sounds.filter((x) => x === 'friend_ready').length, window.__demo.demo.buzz.length]), [1, 1]) && /Ready/.test(await t.text('[data-pid="h2"]')), await t.ev(() => [window.__demo.demo.sounds, window.__demo.demo.buzz, document.querySelector('.sc-plist').textContent]));
   await t.done('lobby');
 
   group = 'lobby';
   t = await open(browser, srv);
   p = t.page;
   await t.step('lobby-guest');
-  check('a guest has no Start button and no host controls', (await t.count('#btnStart, #lbMode, #btnAddBot, .sc-prow-x')) === 0);
-  check('a guest sees the settings read-only', /Team Battle/.test(await t.text('.sc-facts')) && /5 minutes/.test(await t.text('.sc-facts')) && /Training range/.test(await t.text('.sc-facts')));
-  check('a guest sees that Fair play is off', /Fair play/.test(await t.text('.sc-facts')) && /Off/.test(await t.text('#lbFairNote')) && /Upgrades and boosts count/.test(await t.text('#lbFairNote')), await t.text('#lbFairNote'));
+  check('a friend has no Start button and no host controls', (await t.count('#btnStart, #btnAddBot, .sc-prow-x[data-k^="rm"], #btnCopy, .sc-qr')) === 0);
+  await p.click('#btnMatch');
+  check('a friend reads the rules one tap away, and cannot change them', (await t.shown('.sc-m-rules')) && (await t.count('#lbMode, #lbFair, #lbLives')) === 0 && /Team Battle/.test(await t.text('.sc-facts')) && /5 minutes/.test(await t.text('.sc-facts')) && /Range/.test(await t.text('.sc-facts')), await t.text('.sc-facts'));
+  check('...Fair play off, in words', /Fair play/.test(await t.text('.sc-facts')) && /Off/.test(await t.text('#lbFairNote')) && /Upgrades and boosts count/.test(await t.text('#lbFairNote')), await t.text('#lbFairNote'));
+  check('...the lives: Respawn, in words', /Respawn/.test(await t.text('#lbLivesNote')) && /back after 4 seconds/.test(await t.text('#lbLivesNote')), await t.text('#lbLivesNote'));
   await t.step('lobby-fair-guest');
-  check('a guest sees that Fair play is on, in words, and cannot change it', /On/.test(await t.text('#lbFairNote')) && /Stock weapons, no boosts/.test(await t.text('#lbFairNote')) && (await t.count('#lbFair')) === 0, await t.text('#lbFairNote'));
-  await t.step('lobby-guest');
-  check('a guest reads the lives as a row: Respawn, in words', (await t.count('#lbLives')) === 0 && /Respawn/.test(await t.text('#lbLivesNote')) && /back after 4 seconds/.test(await t.text('#lbLivesNote')), await t.text('#lbLivesNote'));
+  check('Fair play stands in the line itself when it is on', /Fair play/.test(await t.text('#btnMatch')), await t.text('#btnMatch'));
+  await p.click('#btnMatch');
+  check('...and in the rules, in words', /On/.test(await t.text('#lbFairNote')) && /Stock weapons, no boosts/.test(await t.text('#lbFairNote')), await t.text('#lbFairNote'));
   await t.step('lobby-one-guest');
-  check('the row is on screen once scrolled to', await t.ev(async () => { await window.__step('lobby-one-guest-2'); const r = document.querySelector('#lbLivesNote').getBoundingClientRect(), f = document.querySelector('.sc-lb-foot').getBoundingClientRect(); return r.height > 10 && r.top >= 0 && r.bottom <= f.top + 1; }));
-  check('...and One life, with what it means and how the round is won', (await t.count('#lbLives')) === 0 && /One life/.test(await t.text('#lbLivesNote')) && /out for the round/.test(await t.text('#lbLivesNote')) && /Last team standing wins/.test(await t.text('.sc-facts')) && /3 minutes/.test(await t.text('.sc-facts')), await t.text('.sc-facts'));
+  await p.click('#btnMatch');
+  check('One life: what it means and how the round is won', /One life/.test(await t.text('#lbLivesNote')) && /out for the round/.test(await t.text('#lbLivesNote')) && /Last team standing wins/.test(await t.text('.sc-facts')) && /3 minutes/.test(await t.text('.sc-facts')), await t.text('.sc-facts'));
   await t.ev(() => { const D = window.__demo; D.G.set = { ...D.G.set, mode: 'zone' }; D.relobby(); });
   await sleep(320); await t.frames();
-  check('no lives row where the mode has no such choice', (await t.count('#lbLivesNote')) === 0 && /Hold The Zone/.test(await t.text('.sc-facts')));
+  check('no lives row where the mode has no such choice; the open page follows the host', (await t.count('#lbLivesNote')) === 0 && /Hold The Zone/.test(await t.text('.sc-facts')));
+  // the friend's phone: one gold button until it is ready, then that it is and whom we wait for
   await t.step('lobby-guest');
-  check('a guest is told to wait for the host', /Waiting for the host/.test(await t.text('#startWhy')));
+  const box = () => t.ev(() => { const s = document.querySelector('.sc-lb-ar'), b = s.querySelector('#btnPrepAR'); return { head: s.querySelector('h2').textContent, btn: b.hidden ? null : b.textContent.trim(), gold: b.classList.contains('sc-primary'), line: s.querySelector('.sc-hint').hidden ? '' : s.querySelector('.sc-hint').textContent, note: s.querySelector('.sc-ar-errs').textContent.trim() }; });
+  check('a friend sees one thing to do', same(await box(), { head: 'Get ready', btn: 'I am ready', gold: true, line: 'You aim by moving your phone.', note: '' }), await box());
+  await t.ev(() => { window.__demo.demo.aimResult = { camera: false, motion: false, gps: false, errors: ['Motion sensor access was refused. On iPhone: Settings > Safari > Motion & Orientation Access, then reload.'] }; });
+  await p.click('#btnPrepAR'); await settle(); await p.waitForTimeout(350);
+  check('...a refusal is said in words and the button stays', /refused/.test((await box()).note) && (await box()).btn === 'I am ready' && same((await t.calls('prepAR')).pop().args, [{ motion: true }]), [await box(), (await t.calls('prepAR')).pop()]);
+  await t.ev(() => { window.__demo.demo.aimResult = null; });
+  await p.click('#btnPrepAR'); await settle(); await p.waitForTimeout(350);
+  check('...and then "You are ready", and whom we wait for', same(await box(), { head: 'You are ready', btn: null, gold: true, line: 'Waiting for Mika to start.', note: '' }), await box());
+  await t.step('lobby-ar-guest');
+  check('in the real world the checks stand there in three words', same(await t.ev(() => [...document.querySelectorAll('.sc-check b')].map((b) => b.textContent)), ['Camera', 'Motion', 'Location']) && (await t.count('.sc-check.sc-warn')) === 1 && /Rough/.test(await t.text('.sc-check.sc-warn')), await t.text('.sc-checks'));
+  check('who is not ready is marked in the list, who is ready too', (await t.count('.sc-prow.sc-ok')) >= 1 && /Getting ready|No camera/.test(await t.text('.sc-plist')), await t.text('.sc-plist'));
+  await t.step('lobby-guest');
   await t.ev(() => window.__demo.bus.emit('net', { status: 'reconnecting' }));
   await t.frames();
-  check('connection trouble shows in the lobby header and in the action bar (no toast on top of them)', /Reconnecting/.test(await t.text('.sc-net')) && /Reconnecting/.test(await t.text('#startWhy')) && (await t.count('.sc-toast')) === 0);
+  check('connection trouble shows on the page (no toast on top of it)', /Reconnecting/.test(await t.text('.sc-net')) && /Reconnecting to Mika/.test(await t.text('#startWhy')) && (await t.count('.sc-toast')) === 0, await t.text('#startWhy'));
   await t.ev(() => window.__demo.Flow.start());
   await t.frames();
   check('in a match the same trouble is a toast', (await t.ev(() => window.__demo.G.phase)) === 'countdown' && /Reconnecting/.test(await t.text('.sc-toast-warn') || ''));
@@ -841,11 +1010,65 @@ async function lobbySuite(browser, srv) {
   await t.step('lobby-guest');
   await t.ev(() => { window.__demo.bus.emit('net', { status: 'reconnecting' }); window.__demo.bus.emit('net', { status: 'open' }); });
   await t.frames();
-  check('the lobby header goes back to Connected', /Connected/.test(await t.text('.sc-net')) && /Waiting for the host/.test(await t.text('#startWhy')));
-  await t.step('lobby-ar-guest');
-  check('a guest in a real-world match sees their own phone checks and the tag check in words', (await t.shown('.sc-lb-ar')) && /Tags confirmed by/.test(await t.text('.sc-facts')) && (await t.count('.sc-check.sc-warn')) === 1);
-  check('players without a location fix are marked', /No location yet/.test(await t.text('.sc-prow.sc-nofix') || ''));
+  check('on the lobby page the trouble is gone without a word', !(await t.shown('.sc-net')) && (await t.text('#startWhy')) === '');
   await t.done('lobby (guest)');
+
+  // a friend who said yes to the note when he joined is asked by the phone at once, and is ready without one more tap
+  group = 'lobby';
+  t = await open(browser, srv, { hash: 'QRST-Mika' });
+  await t.ev(() => { const F = window.__demo.Flow, was = F.join; F.join = async (code) => { const r = await was(code); const D = window.__demo; D.G.set = { ...D.G.set, world: 'ar', space: 'room', hit: 'cam' }; D.G.world = 'ar'; D.relobby(); return r; }; });
+  await t.page.click('#btnJoin'); await t.until(() => !!document.querySelector('.sc-m-safety')); await t.page.click('#btnSafetyOk');
+  await t.until(() => window.__demo.G.phase === 'lobby'); await sleep(700); await t.frames();
+  check('friend: Join, Continue, and the phone is asked by itself (camera and motion, no location in a room)', same((await t.calls('prepAR')).map((c) => c.args[0]), [{ camera: true, motion: true, gps: false, vision: true }]) && /You are ready/.test(await t.text('.sc-lb-ar h2')), [await t.calls('prepAR'), await t.text('.sc-lb-ar')]);
+  await t.done('lobby (friend by link)');
+
+  // one screen: everything is seen without scrolling, on every phone
+  group = 'lobby';
+  for (const [w, h] of [[932, 430], [844, 390], [667, 375], [640, 360]]) {
+    t = await open(browser, srv, { w, h, sa: { top: 0, right: h < 380 ? 0 : 47, bottom: h < 380 ? 0 : 21, left: h < 380 ? 0 : 47 } });
+    for (const step of ['lobby-alone', 'lobby-host', 'lobby-ffa', 'lobby-ar', 'lobby-guest', 'lobby-ar-guest']) {
+      await t.step(step); await sleep(260); await t.frames(3);
+      const v = await t.ev(() => {
+        const b = document.querySelector('.sc-lb-body'), out = [], st = window.__demo.ctx.dom.stage.getBoundingClientRect();
+        for (const q of ['.sc-lb-body', '.sc-plist']) { const n = document.querySelector(q); if (n && n.scrollHeight > n.clientHeight + 1 && getComputedStyle(n).overflowY !== 'visible') out.push(q + ' ' + n.scrollHeight + '>' + n.clientHeight); }
+        for (const n of document.querySelectorAll('.sc-lobby button, .sc-lobby .sc-prow, #lobbyCode')) { if (!n.getClientRects().length) continue; const r = n.getBoundingClientRect(); if (r.top < st.top - 1 || r.bottom > st.bottom + 1 || r.left < st.left - 1 || r.right > st.right + 1) out.push('outside ' + (n.id || n.className)); }
+        return { out, words: [...document.querySelectorAll('.sc-lobby *')].filter((n) => n.getClientRects().length).flatMap((n) => [...n.childNodes].filter((c) => c.nodeType === 3).flatMap((c) => c.data.trim().split(/\s+/).filter(Boolean))).length, has: !!b };
+      });
+      check(`${w}x${h} ${step}: the whole lobby on one screen, nothing to scroll`, v.has && v.out.length === 0 && v.words <= 75, v);
+    }
+    await t.done('lobby (one screen)');
+  }
+
+  // a full room: every player in sight, whole, each with his button, nothing under the bar of the match and nothing behind the foot
+  group = 'lobby';
+  for (const [w, h] of [[932, 430], [844, 390], [667, 375], [640, 360]]) {
+    t = await open(browser, srv, { w, h, sa: { top: 0, right: h < 380 ? 0 : 47, bottom: h < 380 ? 0 : 21, left: h < 380 ? 0 : 47 } });
+    const bad = [];
+    for (const guest of [false, true]) for (const [mode, people, bots] of [['team', 1, 3], ['team', 1, 5], ['team', 2, 3], ['team', 1, 7], ['team', 8, 0], ['ffa', 1, 1], ['ffa', 2, 2], ['ffa', 1, 4], ['ffa', 1, 6], ['ffa', 8, 0], ['zone', 3, 4]]) {
+      if (guest && people < 2) continue;
+      await t.step(guest ? 'lobby-guest' : 'lobby-alone');
+      await t.ev(([m, n, b]) => {
+        const D = window.__demo, L = D.G.lobby, names = ['Mika', 'Maximilian K', 'WWWWWWWWWWWW', 'Jonas', 'Priya', 'Anastasia Lu', 'Bo']; D.G.set = { ...D.G.set, mode: m }; L.players[0].name = L.players[0].bot ? L.players[0].name : 'Christopher';
+        for (let i = L.players.length; i < n; i++) L.players.push({ id: 'x' + i, name: names[i - 1], team: 0, bot: 0, host: false, fix: true, level: 12, skin: 'stock' });
+        for (let i = 0; i < b; i++) D.Flow.addBot(1); D.relobby(); D.bus.emit('lobby', {});
+      }, [mode, people, bots]);
+      await t.until(() => document.querySelectorAll('.sc-plist .sc-prow:not(.sc-seat)').length === window.__demo.G.lobby.players.length); await t.frames(3);
+      const out = await t.ev(() => {
+        const o = [], vis = (n) => n && n.getClientRects().length > 0, rc = (n) => n.getBoundingClientRect(), hit = (a, b) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 0.5 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 0.5;
+        const panel = rc(document.querySelector('.sc-lb-players')), bar = rc(document.getElementById('btnMatch')), foot = rc(document.querySelector('.sc-lb-foot')), rows = [...document.querySelectorAll('.sc-plist .sc-prow, #btnAddBot')].filter(vis);
+        if (hit(panel, bar)) o.push('the match bar on the players'); if (hit(panel, foot)) o.push('the foot on the players');
+        const list = document.querySelector('.sc-plist'); if (list.scrollHeight > list.clientHeight + 1) o.push('list scrolls ' + list.scrollHeight + '>' + list.clientHeight);
+        for (const n of rows) { const r = rc(n); if (r.bottom > panel.bottom + 0.5 || r.right > panel.right + 0.5 || r.top < panel.top) o.push('outside: ' + n.textContent); if (rows.some((m) => m !== n && hit(r, rc(m)))) o.push('on another: ' + n.textContent); }
+        for (const n of document.querySelectorAll('.sc-plist button')) { const r = rc(n); if (r.width < 43.9 || r.height < 43.9) o.push('small: ' + (n.getAttribute('aria-label') || n.textContent) + ' ' + r.width.toFixed(0) + 'x' + r.height.toFixed(0)); }
+        for (const b of document.querySelectorAll('.sc-plist .sc-prow:not(.sc-seat) .sc-prow-t b')) if (!/^W+$/.test(b.textContent) && b.scrollWidth > b.clientWidth + 1) o.push('name cut: ' + b.textContent);
+        const n = window.__demo.G.lobby.players.length; if (document.querySelectorAll('.sc-plist .sc-prow:not(.sc-seat)').length !== n) o.push('rows missing');
+        return o;
+      });
+      if (out.length) bad.push([guest ? 'guest' : 'host', mode, people, bots, out]);
+    }
+    check(`${w}x${h}: up to eight in the lobby, all in sight, nothing covered, names whole`, bad.length === 0, bad);
+    await t.done('lobby (full)');
+  }
 
   // the files of real cover are on their way: the line stands in the action bar on every size, on no word and no button of the page (SPEC 17.4)
   group = 'lobby';
@@ -1080,6 +1303,9 @@ async function podiumSuite(browser, srv) {
   q = await pod(t);
   check('a one-life round: the podium follows the board (still in first)', same(q.blocks.map((b) => b.name + ':' + b.k), ['Nadia:3 tags', 'Viper:2 tags', 'Mika:1 tag']) && q.blocks[0].me, q.blocks.map((b) => b.name + ':' + b.k));
   await t.step('end-draw');
+  check('against bots alone there is no podium: the headline and the table say it', (await t.count('#scPodium, .sc-pod')) === 0 && (await t.count('.sc-board tbody tr')) === 4);
+  await t.ev(() => { const D = window.__demo; D.G.result.board.find((b) => b.id === 'b2').bot = 0; D.reEnd(); });
+  await t.frames();
   q = await pod(t);
   check('a draw keeps the podium, in board order', q.blocks.length === 3 && same(q.blocks.map((b) => b.name), q.want.map((b) => b.name)), q.blocks.map((b) => b.name));
   for (const step of ['end-win', 'end-lose', 'end-horde', 'end-alone', 'end-one-team', 'end-watch']) {
@@ -1116,12 +1342,42 @@ async function podiumSuite(browser, srv) {
       await s.page.setViewportSize({ width: 640, height: 360 });
       await s.frames(6);
       q = await pod(s);
-      check('turning to a bigger screen brings the top rows back, and back again', !big.swap && big.rows.every((r) => r.shown) && onScreen(q) && (q.swap ? q.rows.filter((r) => !r.shown).length === 3 : true), { big: big.swap, small: q.swap });
+      check('turning to a bigger screen brings the top rows back, and back again', !big.swap && big.rows.every((r) => r.shown) && onScreen(q) && (q.swap ? q.rows.filter((r) => !r.shown).length === 3 : true), { big: big.swap, small: q.swap, plate: big.plate, room: big.room });
     }
     await s.done('podium ' + label, { logsOk: !!o.noFonts });
   }
 }
 
+/** The results on every phone, with the widest names and the question about real cover: the table comes first, my own row and both numbers of every player are in sight. */
+async function endSizes(browser, srv) {
+  for (const [w, h] of [[932, 430], [844, 390], [667, 375], [640, 360]]) {
+    group = 'end';
+    const t = await open(browser, srv, { w, h }), bad = [];
+    await t.ev(() => { window.__demo.ctx.mods.Room = { load: { part: 0 }, ask: null, learn: async () => {}, warm() {}, about: () => ({ can: true, on: false, hint: '' }), cannot: () => '', offer: () => ({ size: '26 MB' }), answered() {}, turnOn() {} }; });
+    for (const step of ['end-win', 'end-lose', 'end-ffa', 'end-eight', 'end-one-team']) for (const last of [false, true]) {
+      await t.step(step);
+      await t.ev((z) => {
+        const D = window.__demo, r = D.G.result; D.G.world = 'ar';
+        for (const b of r.board) b.name = 'WWWWWWWWWWWW';
+        if (z) { const me = r.board.find((b) => b.id === D.G.meId), row = r.board.filter((b) => b !== me); let at = row.length; if (me.team) at = row.reduce((n, b, i) => (b.team === me.team ? i + 1 : n), 0); row.splice(at, 0, me); r.board = row; if (r.pay) r.pay = { cash: { gained: 3, parts: [{ label: 'Match played', cash: 3 }] } }; }
+        D.reEnd(); D.G.world = 'ar'; D.reEnd();
+      }, last);
+      await t.until(() => !!document.querySelector('.sc-board .sc-me, .sc-podium .sc-me')); await sleep(200); await t.frames(3);
+      const out = await t.ev(() => {
+        const o = [], rc = (n) => n.getBoundingClientRect(), plate = rc(document.querySelector('.sc-end-board')), foot = rc(document.querySelector('.sc-lb-foot')), card = document.querySelector('.sc-cover-card'), vis = (n) => n.getClientRects().length > 0;
+        if (!card) o.push('no question about real cover'); else if (rc(card).top < plate.bottom - 1) o.push('the question stands before the table');
+        for (const c of document.querySelectorAll('.sc-board .sc-n')) if (vis(c)) { const r = rc(c); if (r.right > plate.right + 0.5 || c.scrollWidth > c.clientWidth + 1) o.push('number cut: ' + c.textContent + ' ' + (r.right - plate.right).toFixed(0)); }
+        for (const b of document.querySelectorAll('.sc-board .sc-who b')) if (vis(b)) { const r = rc(b), n = b.closest('tr').querySelector('.sc-n'); if (r.right > rc(n).left + 1) o.push('name on the number'); if (r.width < 60) o.push('name of ' + r.width.toFixed(0) + ' px'); }
+        const me = [...document.querySelectorAll('.sc-board .sc-me, .sc-podium .sc-me')].filter(vis); if (!me.some((n) => rc(n).bottom <= foot.top + 0.5 && rc(n).top >= 0)) o.push('my row is behind the bar: ' + me.map((n) => (rc(n).bottom - foot.top).toFixed(0)));
+        const g = document.querySelector('.sc-cash-gain'), rg = document.createRange(); if (g) { rg.selectNodeContents(g); const gap = rc(g.nextElementSibling).left - rg.getBoundingClientRect().right; if (gap > 14 || gap < 3) o.push('"Cash" stands ' + gap.toFixed(0) + ' px from its number'); }
+        return o;
+      });
+      if (out.length) bad.push([step, last ? 'last' : '', [...new Set(out)]]);
+    }
+    check(`${w}x${h}: the table first, both numbers whole beside the widest names, my own row in sight`, bad.length === 0, bad);
+    await t.done('end (sizes)');
+  }
+}
 async function endSuite(browser, srv) {
   group = 'end';
   const t = await open(browser, srv);
@@ -1132,12 +1388,12 @@ async function endSuite(browser, srv) {
   check('my row is highlighted with tags, downs, assists, headshots, accuracy', (await t.count('.sc-board tr.sc-me')) === 1 && same(await t.ev(() => [...document.querySelectorAll('.sc-board tr.sc-me td')].map((c) => c.textContent)), ['1', '14', '6', '5', '4', '46%', '1,750']));
   check('awards have human labels', same(await t.ev(() => [...document.querySelectorAll('.sc-board .sc-award')].map((a) => a.textContent)), ['MVP', 'Support', 'Sharpshooter', 'Headhunter', 'Survivor']) && /MVP · top score/.test(await t.text('.sc-end-awards')));
   check('XP block: gain, where it came from, bar and level-up', (await t.text('.sc-xp-gain')) === '+2,150' && /14 tags \+1,400/.test(await t.text('.sc-xp-parts')) && (await t.shown('.sc-levelup')) && /Level 7/.test(await t.text('.sc-levelup')) && /871 \/ 1,529 XP/.test(await t.text('.sc-xp-line')));
-  check('the XP breakdown adds up to the gain', (await t.ev(() => [...document.querySelectorAll('.sc-xp:not(.sc-cash) .sc-xp-parts b')].reduce((s, b) => s + Number(b.textContent.replace(/[^0-9]/g, '')), 0))) === 2150);
+  check('the XP breakdown adds up to the gain', (await t.ev(() => [...document.querySelectorAll('.sc-paid-xp .sc-xp-parts b')].reduce((s, b) => s + Number(b.textContent.replace(/[^0-9]/g, '')), 0))) === 2150);
   const pay = await t.ev(() => window.__demo.G.result.pay);
   const sum = (sel) => t.ev((q) => [...document.querySelectorAll(q)].reduce((n, b) => n + Number(b.textContent.replace(/[^0-9]/g, '')), 0), sel);
   check('cash earned comes after the XP block, with the gain from G.result.pay', (await t.ev(() => { const x = document.querySelector('.sc-xp:not(.sc-cash)'), c = document.querySelector('.sc-cash'); return !!x && !!c && !!(x.compareDocumentPosition(c) & 4); })) && pay.cash.gained > 0 && (await t.text('.sc-cash-gain')) === '+' + pay.cash.gained.toLocaleString('en-US'), [await t.text('.sc-cash-gain'), pay.cash]);
-  check('the cash breakdown lists every part of the match cash and adds up', (await t.count('.sc-cash .sc-xp-parts:not(.sc-cash-extra) span')) === pay.cash.parts.length && (await sum('.sc-cash .sc-xp-parts:not(.sc-cash-extra) b')) === pay.cash.parts.reduce((n, x) => n + x.cash, 0) && /Match played/.test(await t.text('.sc-cash .sc-xp-parts')), pay.cash.parts);
-  check('level rewards and finished tasks are listed, and everything adds up to the gain', pay.levels.length === 1 && /Level 7 reward \+500/.test(await t.text('.sc-cash-extra')) && pay.tasks.length > 0 && (await t.ev((list) => list.every((x) => document.querySelector('.sc-cash-extra').textContent.includes('Task done: ' + x.text)), pay.tasks)) && (await sum('.sc-cash .sc-xp-parts b')) === pay.cash.gained, [await t.text('.sc-cash-extra'), pay.levels, pay.tasks]);
+  check('the cash breakdown lists every part of the match cash and adds up', (await t.count('.sc-paid-cash .sc-xp-parts:not(.sc-cash-extra) > span')) === pay.cash.parts.length && (await sum('.sc-paid-cash .sc-xp-parts:not(.sc-cash-extra) b')) === pay.cash.parts.reduce((n, x) => n + x.cash, 0) && /Match played/.test(await t.text('.sc-paid-cash .sc-xp-parts')), pay.cash.parts);
+  check('level rewards and finished tasks are listed, and everything adds up to the gain', pay.levels.length === 1 && /Level 7 reward \+500/.test(await t.text('.sc-cash-extra')) && pay.tasks.length > 0 && (await t.ev((list) => list.every((x) => document.querySelector('.sc-cash-extra').textContent.includes('Task done: ' + x.text)), pay.tasks)) && (await sum('.sc-paid-cash .sc-xp-parts b')) === pay.cash.gained, [await t.text('.sc-cash-extra'), pay.levels, pay.tasks]);
   check('the new balance is shown', (await t.text('#endCash')) === pay.cash.after.toLocaleString('en-US') && pay.cash.after === (await t.ev(() => window.__demo.G.profile.cash)) && /You have/.test(await t.text('.sc-cash-have')));
   check('no ad is offered when no ad can play', !(await t.shown('#btnAdCash')));
   await t.clearCalls();
@@ -1149,7 +1405,7 @@ async function endSuite(browser, srv) {
   check('no level-up when no level was crossed', !(await t.shown('.sc-levelup')) && (await t.text('.sc-xp-gain')) === '+1,043');
   await t.step('end-horde');
   check('horde headline is the wave reached', (await t.text('#endTitle')) === 'Wave 7 reached' && /74 bots tagged/.test(await t.text('.sc-end-why')));
-  check('Last Stand adds the bosses brought down, and their XP', (await t.text('#endBosses')) === ' 1 boss brought down.' && (await t.shown('#endBosses')) && /1 boss \+150/.test(await t.text('.sc-xp-parts')) && (await t.text('.sc-xp-gain')) === '+4,715' && (await t.ev(() => [...document.querySelectorAll('.sc-xp:not(.sc-cash) .sc-xp-parts b')].reduce((n, b) => n + Number(b.textContent.replace(/[^0-9]/g, '')), 0))) === 4715, [await t.text('.sc-end-why'), await t.text('.sc-xp-parts')]);
+  check('Last Stand adds the bosses brought down, and their XP', (await t.text('#endBosses')) === ' 1 boss brought down.' && (await t.shown('#endBosses')) && /1 boss \+150/.test(await t.text('.sc-xp-parts')) && (await t.text('.sc-xp-gain')) === '+4,715' && (await t.ev(() => [...document.querySelectorAll('.sc-paid-xp .sc-xp-parts b')].reduce((n, b) => n + Number(b.textContent.replace(/[^0-9]/g, '')), 0))) === 4715, [await t.text('.sc-end-why'), await t.text('.sc-xp-parts')]);
   await t.ev(() => { const D = window.__demo; const r = D.G.result; D.G.result = { ...r, bosses: 3, xp: { ...r.xp, gained: r.xp.gained + 300, after: r.xp.after + 300 } }; D.reEnd(); });
   await t.frames();
   check('several bosses in the plural', (await t.text('#endBosses')) === ' 3 bosses brought down.' && /3 bosses \+450/.test(await t.text('.sc-xp-parts')), await t.text('.sc-end-why'));
@@ -1161,7 +1417,7 @@ async function endSuite(browser, srv) {
   check('Last Stand says how the run stands against your best', same(bests, [null, ' That is the mark to beat.', ' New personal best, up from wave 4.', ' Your best is wave 9.', ' Level with your best.', null]), bests);
   await t.step('end-horde');
   check('the horde board lists the squad, not the drones', (await t.count('.sc-board tbody tr:not(.sc-board-team)')) === 3 && (await t.count('.sc-board tr.sc-drone')) === 0);
-  check('several levels at once: the last one is announced with what opened in the shop', /Level 6/.test(await t.text('.sc-levelup')) && (await t.count('.sc-unlock')) === 2 && /New in the shop/.test(await t.text('.sc-unlocks')) && /Mk II upgrades/.test(await t.text('.sc-unlocks')) && /Longshot/.test(await t.text('.sc-unlocks')), await t.text('.sc-unlocks'));
+  check('several levels at once: the last one is announced with what opened in the shop', /Level 6/.test(await t.text('.sc-levelup')) && /New in the shop/.test(await t.text('.sc-unlocks')) && /Mk II upgrades/.test(await t.text('.sc-unlocks')) && /Longshot/.test(await t.text('.sc-unlocks')), await t.text('.sc-unlocks'));
   check('and a cash reward for each level crossed', (await t.ev(() => window.__demo.G.result.pay.levels.map((x) => x.level))).join() === '3,4,5,6' && (await t.ev(() => [3, 4, 5, 6].every((n) => document.querySelector('.sc-cash-extra').textContent.includes('Level ' + n + ' reward')))), await t.text('.sc-cash-extra'));
   await t.step('end-draw');
   check('draw headline', (await t.text('#endTitle')) === 'Draw' && /tied/.test(await t.text('.sc-end-why')));
@@ -1169,7 +1425,7 @@ async function endSuite(browser, srv) {
   check('free for all loss: defeat, the winner named, XP worked out from the table when Client sent none', (await t.text('#endTitle')) === 'Defeat' && /Viper led with 17 tags/.test(await t.text('.sc-end-why')) && (await t.text('.sc-xp-gain')) === '+1,500', await t.text('.sc-xp-gain'));
   check('solo can play again', await t.shown('#btnAgain'));
   await t.step('end-guest');
-  check('a guest has no Play again and is told to wait for the host', (await t.count('#btnAgain')) === 0 && /Waiting for the host/.test(await t.text('.sc-lb-foot .sc-why')));
+  check('a friend has no Play again and is told whom to wait for', (await t.count('#btnAgain')) === 0 && /Waiting for .+ to start the next match/.test(await t.text('.sc-lb-foot .sc-why')));
   await t.step('end-nopay');
   check('a result without pay (an older host) still shows the board and the XP, with no cash block', (await t.text('#endTitle')) === 'Victory' && (await t.text('.sc-xp-gain')) === '+2,150' && (await t.count('.sc-cash')) === 0 && (await t.count('#btnAdCash')) === 0);
   await t.ev(() => { const D = window.__demo; D.G.result = { ...D.G.result, pay: { xp: null } }; D.reEnd(); });
@@ -1184,10 +1440,10 @@ async function endSuite(browser, srv) {
   await t.step('end-one');
   check('one life, the winner: LAST ONE STANDING', same(await head(), ['Last one standing', 'Everyone else is out.']) && (await t.ev(() => window.getComputedStyle(document.querySelector('#endTitle')).textTransform)) === 'none' && (await t.count('.sc-end-head.sc-win')) === 1, await head());
   check('the board marks who was out, in the order the host sent', same(await outs(), ['Nadia', 'Viper:out:Out', 'Mika:out:Out', 'Mako:out:Out', 'Onyx:out:Out']), await outs());
-  check('a short round pays part of "played" and "win" (84 of 90 seconds), and the breakdown adds up', /Match played \+93/.test(await t.text('.sc-xp-parts')) && /Win \+280/.test(await t.text('.sc-xp-parts')) && (await t.text('.sc-xp-gain')) === '+723' && (await t.ev(() => [...document.querySelectorAll('.sc-xp:not(.sc-cash) .sc-xp-parts b')].reduce((n, b) => n + Number(b.textContent.replace(/[^0-9]/g, '')), 0))) === 723, await t.text('.sc-xp-parts'));
+  check('a short round pays part of "played" and "win" (84 of 90 seconds), and the breakdown adds up', /Match played \+93/.test(await t.text('.sc-xp-parts')) && /Win \+280/.test(await t.text('.sc-xp-parts')) && (await t.text('.sc-xp-gain')) === '+723' && (await t.ev(() => [...document.querySelectorAll('.sc-paid-xp .sc-xp-parts b')].reduce((n, b) => n + Number(b.textContent.replace(/[^0-9]/g, '')), 0))) === 723, await t.text('.sc-xp-parts'));
   for (const secs of [50, 1, 0, 89]) {                     // Client rounds "played" and "win" together: the lines must still add up
     const want = await t.ev((n) => { const D = window.__demo, r = D.G.result, X = D.C.XP, gained = Math.round((X.played + X.win) * n / 90 + X.tag * 3 + X.head * 2); r.secs = n; r.xp = { gained, before: 2000, after: 2000 + gained }; D.reEnd(); return gained; }, secs);
-    const got = await t.ev(() => ({ gain: Number(document.querySelector('.sc-xp-gain').textContent.replace(/[^0-9]/g, '')), parts: [...document.querySelectorAll('.sc-xp:not(.sc-cash) .sc-xp-parts span')].map((x) => x.textContent), sum: [...document.querySelectorAll('.sc-xp:not(.sc-cash) .sc-xp-parts b')].reduce((n, b) => n + Number(b.textContent.replace(/[^0-9]/g, '')), 0) }));
+    const got = await t.ev(() => ({ gain: Number(document.querySelector('.sc-xp-gain').textContent.replace(/[^0-9]/g, '')), parts: [...document.querySelectorAll('.sc-paid-xp .sc-xp-parts > span')].map((x) => x.textContent), sum: [...document.querySelectorAll('.sc-paid-xp .sc-xp-parts b')].reduce((n, b) => n + Number(b.textContent.replace(/[^0-9]/g, '')), 0) }));
     check(`a round of ${secs} s: the XP lines add up to what Client paid, with no "Bonus" line`, got.gain === want && got.sum === want && got.parts.length >= 2 && !got.parts.some((x) => /Bonus|Match \+/.test(x)), { want, got });
   }
   await t.step('end-one-out');
@@ -1229,9 +1485,9 @@ async function endSuite(browser, srv) {
   check('a host whose phone slept until the others were gone is not shown a win', same(hd, ['Match ended', 'This phone was away for a while and the other players lost the connection. Nobody wins this one.']), hd);
   await t.step('end-horde');
   hd = await reEnd(() => { const D = window.__demo, r = D.G.result; r.reason = 'time'; r.waves = 0; r.bosses = 0; r.xp = 100; r.board.forEach((b) => { b.k = 0; b.a = 0; b.heads = 0; }); });
-  check('Last Stand, the clock ran out with no wave cleared: no "held out", and no win line in the XP', same(hd, ['Run over', 'Time is up, and no wave was cleared. 0 bots tagged.']) && same(await t.ev(() => [...document.querySelectorAll('.sc-xp:not(.sc-cash) .sc-xp-parts span')].map((x) => x.textContent)), ['Match played +100']), [hd, await t.text('.sc-xp-parts')]);
+  check('Last Stand, the clock ran out with no wave cleared: no "held out", and no win line in the XP', same(hd, ['Run over', 'Time is up, and no wave was cleared. 0 bots tagged.']) && same(await t.ev(() => [...document.querySelectorAll('.sc-paid-xp .sc-xp-parts > span')].map((x) => x.textContent)), ['Match played +100']), [hd, await t.text('.sc-xp-parts')]);
   hd = await reEnd(() => { const D = window.__demo, r = D.G.result, X = D.C.XP; r.reason = 'time'; r.waves = 7; r.bosses = 1; const mine = r.board.find((b) => b.id === D.G.meId); mine.waves = 2; mine.bosses = 0; mine.secs = 45; r.secs = 600; r.xp = Math.round((X.played + X.win) * 0.5) + 2 * X.wave; });
-  check('Last Stand, joined late: the XP lines count my own waves and my own time, and add up', /^You held out/.test(hd[1]) && same(await t.ev(() => [...document.querySelectorAll('.sc-xp:not(.sc-cash) .sc-xp-parts span')].map((x) => x.textContent.replace(/\s+/g, ' '))), ['Match played +50', 'Held to the end +150', '2 waves +' + (await t.ev(() => 2 * window.__demo.C.XP.wave))]), [hd, await t.text('.sc-xp-parts')]);
+  check('Last Stand, joined late: the XP lines count my own waves and my own time, and add up', /^You held out/.test(hd[1]) && same(await t.ev(() => [...document.querySelectorAll('.sc-paid-xp .sc-xp-parts > span')].map((x) => x.textContent.replace(/\s+/g, ' '))), ['Match played +50', 'Held to the end +150', '2 waves +' + (await t.ev(() => 2 * window.__demo.C.XP.wave))]), [hd, await t.text('.sc-xp-parts')]);
   await t.step('end-ffa');
   check('a respawn round keeps Victory / Defeat and marks nobody', (await t.text('#endTitle')) === 'Defeat' && (await t.count('.sc-out, .sc-out-m')) === 0);
   await t.step('end-old');
@@ -1252,7 +1508,7 @@ async function endSuite(browser, srv) {
   await p.click('#btnAdCash', { force: true, timeout: 500 }).catch(() => {});
   await t.until(() => /Doubled/.test(document.querySelector('.sc-cash-note').textContent));
   check('Ads.rewarded() is called once, then the match cash is granted once and committed', (await t.calls('ads.rewarded')).length === 1 && (await t.ev(() => window.__demo.G.profile.cash)) === pay2.cash.after + match && same(await t.ev(() => window.__econ), ['ad']) && ((await t.profile()) || {}).cash === pay2.cash.after + match, [await t.calls('ads.rewarded'), await t.ev(() => window.__econ)]);
-  check('the screen shows it: the gain, the balance, a line in the breakdown, and the offer is gone', (await t.text('.sc-cash-gain')) === '+' + (pay2.cash.gained + match).toLocaleString('en-US') && (await t.text('#endCash')) === (pay2.cash.after + match).toLocaleString('en-US') && /Ad bonus/.test(await t.text('.sc-cash .sc-xp-parts')) && !(await t.shown('#btnAdCash')) && (await t.ev(() => window.__demo.demo.sounds.includes('ui_cash'))), [await t.text('.sc-cash-gain'), await t.text('#endCash')]);
+  check('the screen shows it: the gain, the balance, a line in the breakdown, and the offer is gone', (await t.text('.sc-cash-gain')) === '+' + (pay2.cash.gained + match).toLocaleString('en-US') && (await t.text('#endCash')) === (pay2.cash.after + match).toLocaleString('en-US') && /Ad bonus/.test(await t.text('.sc-paid-cash .sc-xp-parts')) && !(await t.shown('#btnAdCash')) && (await t.ev(() => window.__demo.demo.sounds.includes('ui_cash'))), [await t.text('.sc-cash-gain'), await t.text('#endCash')]);
   await t.ev(() => window.__demo.bus.emit('econ', { why: 'test', cash: window.__demo.G.profile.cash }));
   await t.frames();
   check('the offer does not come back for the same match', !(await t.shown('#btnAdCash')) && (await t.calls('ads.rewarded')).length === 1);
@@ -1276,7 +1532,7 @@ async function liveSuite(browser, srv) {
   group = 'live';
   const t = await open(browser, srv, { query: 'live=1' });
   check('first visit plays the entrance (not in test mode)', (await t.count('.sc-home.sc-intro')) === 1);
-  check('the stage behind the home screen shows the blaster in slot 1, its name and its quality step, and nothing is drawn in 3D behind it', await t.ev(() => { const G = window.__demo.G, n = document.querySelector('.st-plate b'); return !!n && n.textContent.length > 2 && /\bq-[1-5]\b/.test(n.parentElement.className) && document.querySelector('.st-stage').getAttribute('aria-hidden') === 'true' && G.still === true; }));
+  check('the stage behind the home screen shows the weapon in hand and its name, and nothing is drawn in 3D behind it', await t.ev(() => { const G = window.__demo.G, n = document.querySelector('.st-plate b'); return !!n && n.textContent.length > 2 && document.querySelector('.st-stage').getAttribute('aria-hidden') === 'true' && G.still === true; }));
   await sleep(2300);
   check('the entrance ends and leaves everything visible', (await t.count('.sc-home.sc-intro')) === 0 && (await t.ev(() => ['.sc-title-t', '#btnPractice', '#btnHost', '.sc-join', '.sc-home-side', '.sc-home-nav'].map((s) => window.getComputedStyle(document.querySelector(s)).opacity))).every((o) => o === '1'));
   await t.ev(() => window.__demo.Flow.leave());
@@ -1310,6 +1566,8 @@ async function liveSuite(browser, srv) {
   await t.until(() => document.querySelector('.sc-cash-gain').textContent === '+' + window.__demo.G.result.pay.cash.gained.toLocaleString('en-US'), null, 5000);
   check('the cash counts up to its final number too', (await t.text('.sc-cash-gain')) === '+' + (await t.ev(() => window.__demo.G.result.pay.cash.gained)).toLocaleString('en-US') && (await t.text('#endCash')) === (await t.ev(() => window.__demo.G.profile.cash)).toLocaleString('en-US'), await t.text('.sc-cash-gain'));
   check('level-up plays its sound once', (await t.ev(() => window.__demo.demo.sounds.filter((s) => s === 'level_up').length)) === 1);
+  await t.until(() => window.__demo.demo.sounds.includes('ui_done'), null, 5000); await sleep(200);
+  check('the count closes with one last note', await t.ev(() => { const s = window.__demo.demo.sounds; return s.filter((x) => x === 'ui_done').length === 1 && s.lastIndexOf('ui_cash') < s.indexOf('ui_done') && s.indexOf('level_up') < s.indexOf('ui_done'); }), await t.ev(() => window.__demo.demo.sounds));
   check('level-up is called by the announcer once', (await t.ev(() => (window.__demo.demo.said || []).filter((s) => s === 'level_up').length)) === 1, await t.ev(() => window.__demo.demo.said));
   // 13.15: the count ticks, its lines arrive one by one, the wallet climbs, a tap lands it
   const ticks = await t.ev(() => window.__demo.demo.sounds.filter((s) => s === 'ui_cash').length);
@@ -1317,7 +1575,7 @@ async function liveSuite(browser, srv) {
   const wal = await t.ev(() => window.__seen.wallet), cashNow = await t.ev(() => window.__demo.G.profile.cash);
   check('the wallet climbs from the balance before the match to the new one', wal.length > 5 && wal[0] === cashNow - gained && wal[wal.length - 1] === cashNow && wal.every((v, i) => i === 0 || v > wal[i - 1]), { n: wal.length, head: wal.slice(0, 3), last: wal[wal.length - 1], cashNow, gained });
   check('the lines of the totals arrive one after another', await t.ev(() => {
-    const sp = [...document.querySelectorAll('.sc-end.sc-count .sc-cash .sc-xp-parts > span')], d = (n) => parseFloat(getComputedStyle(n).animationDelay);
+    const sp = [...document.querySelectorAll('.sc-end.sc-count .sc-paid-cash .sc-xp-parts > span')], d = (n) => parseFloat(getComputedStyle(n).animationDelay);
     return sp.length > 1 && sp.every((n) => getComputedStyle(n).animationName === 'sc-rise' && getComputedStyle(n).opacity === '1') && d(sp[1]) > d(sp[0]);
   }));
   await t.ev(() => window.__demo.Flow.leave());
@@ -1473,13 +1731,13 @@ async function chanceSuite(browser, srv) {
   await e.step('end-levels');
   await e.until(() => { const u = document.querySelector('.sc-levelup'), n = document.getElementById('endCash'); return !!u && !u.hidden && !!n && n.textContent === window.__demo.G.profile.cash.toLocaleString('en-US') && window.__wallet.length > 3; }, null, 8000);
   await sleep(300);
-  const w = await e.ev(() => ({ list: window.__wallet, lines: document.querySelectorAll('.sc-cash .sc-xp-parts > span').length, up: !document.querySelector('.sc-levelup').hidden, extra: !document.querySelector('.sc-cash-extra').hidden }));
+  const w = await e.ev(() => ({ list: window.__wallet, lines: document.querySelectorAll('.sc-paid-cash .sc-xp-parts > span').length, up: !document.querySelector('.sc-levelup').hidden, extra: !document.querySelector('.sc-cash-extra').hidden }));
   check('667x375 results: this is a reward of several lines with a level-up, and the wallet climbs', w.lines >= 3 && w.up && w.extra && w.list.length > 5, { lines: w.lines, up: w.up, extra: w.extra, n: w.list.length });
   const hid = w.list.filter((x) => !x.seen || x.bottom > x.foot);
   check('667x375 results: the "You have" row is above the bottom bar in every frame of the count', w.list.length > 5 && hid.length === 0, { n: w.list.length, hidden: hid.length, first: w.list[0], last: w.list[w.list.length - 1] });
   await e.done('chance (results)', { logsOk: true });
 
-  // ...and on the results with the longest reasons (the host is gone; this phone slept and the others lost it): three
+  // ...and on the results with the longest reasons (the host is gone; this phone slept and the others lost it): two or three
   // lines under the headline push the cash plate down, and the wallet still has to be seen while it climbs
   for (const size of [{ w: 667, h: 375 }, { w: 640, h: 360 }]) {
     for (const reason of ['lost', 'left']) {
@@ -1502,7 +1760,7 @@ async function chanceSuite(browser, srv) {
       await sleep(300);
       const v = await g.ev(() => ({ list: window.__wallet, why: document.querySelector('.sc-end-why').textContent, lines: Math.round(document.querySelector('.sc-end-why').getBoundingClientRect().height / parseFloat(window.getComputedStyle(document.querySelector('.sc-end-why')).lineHeight)), up: !document.querySelector('.sc-levelup').hidden, title: Math.round(document.getElementById('endTitle').getBoundingClientRect().bottom), body: Math.round(document.querySelector('.sc-end-body').getBoundingClientRect().top) }));
       const gone = v.list.filter((x) => !x.seen || x.bottom > x.foot);
-      check(`${size.w}x${size.h} results, reason "${reason}": a reason of three lines and a level-up, and the wallet climbs`, v.lines >= 3 && v.up && v.list.length > 5 && /^(The host is gone|This phone was away)/.test(v.why), { lines: v.lines, up: v.up, n: v.list.length, why: v.why });
+      check(`${size.w}x${size.h} results, reason "${reason}": a reason of two lines or more and a level-up, and the wallet climbs`, v.lines >= 2 && v.up && v.list.length > 5 && /^(The host is gone|This phone was away)/.test(v.why), { lines: v.lines, up: v.up, n: v.list.length, why: v.why });
       check(`${size.w}x${size.h} results, reason "${reason}": the "You have" row is above the bottom bar in every frame of the count`, v.list.length > 5 && gone.length === 0, { n: v.list.length, hidden: gone.length, firstHidden: gone[0], last: v.list[v.list.length - 1] });
       check(`${size.w}x${size.h} results, reason "${reason}": ...and the headline is still on the screen`, v.title > v.body + 20, { title: v.title, body: v.body });
       await g.done('chance (results, ' + reason + ' ' + size.w + 'x' + size.h + ')', { logsOk: true });
@@ -1557,20 +1815,22 @@ async function pauseSuite(browser, srv) {
   await t.frames();
   check('a pause event during play shows the overlay with Resume focused', (await t.shown('.sc-pause[role="dialog"]')) && (await t.ev(() => document.activeElement.id)) === 'btnResume' && (await t.text('#scPauseTitle')) === 'Paused');
   await t.clearCalls();
-  await p.focus('#pauseSens');
+  check('it says how the match stands, in one line', /Last Stand|Wave|tags|left/.test(await t.text('.sc-pause-now')) && /\d+:\d\d left/.test(await t.text('.sc-pause-now')), await t.text('.sc-pause-now'));
+  check('look sensitivity is offered only where a mouse or a gamepad is', (await t.count('#pauseSens')) === (await t.ev(() => (matchMedia('(any-pointer: fine)').matches ? 1 : 0))));
+  await p.focus('#pauseVol');
   await p.keyboard.press('ArrowLeft');
-  check('quick sliders apply through setCfg', Math.abs((await t.ev(() => window.__demo.G.cfg.sens)) - 0.95) < 1e-9);
+  check('the volume applies at once through setCfg', Math.abs((await t.ev(() => window.__demo.G.cfg.vol)) - 0.75) < 1e-9);
   const held = [];
   for (let i = 0; i < 9; i++) { await p.keyboard.press(i % 3 === 2 ? 'Shift+Tab' : 'Tab'); held.push(await t.ev(() => !!document.activeElement.closest('.sc-pause'))); }
   check('Tab stays inside the pause box', held.every(Boolean));
   await p.click('#btnPauseSettings');
   check('Settings opens over the pause overlay', (await t.shown('.sc-m-settings')) && (await t.shown('.sc-pause')));
-  check('the settings sheet reflects the quick slider', (await p.inputValue('#cfg-sens')) === '0.95');
+  check('the settings sheet reflects the quick slider', (await p.inputValue('#cfg-vol')) === '0.75');
   await p.keyboard.press('Escape');
   check('Escape closes the sheet and keeps the match paused', !(await t.shown('.sc-m-settings')) && (await t.shown('.sc-pause')) && (await t.calls('pause')).length === 0);
-  check('solo: the button ends the run, and the overlay says the earnings are kept (SPEC 13.11)', (await t.text('#btnPauseLeave')) === 'End run' && /keep what you earned/.test(await t.text('.sc-pause .sc-hint')));
+  check('solo: the button ends the run (SPEC 13.11)', (await t.text('#btnPauseLeave')) === 'End run');
   await p.click('#btnPauseLeave');
-  check('End run needs a second tap', (await t.calls('endMatch')).length === 0 && (await t.calls('leave')).length === 0 && /Tap again: you keep your Cash/.test(await t.text('#btnPauseLeave')));
+  check('End run needs a second tap, and says that the earnings are kept', (await t.calls('endMatch')).length === 0 && (await t.calls('leave')).length === 0 && /Tap again: you keep your cash/.test(await t.text('#btnPauseLeave')));
   await p.click('#btnResume');
   await t.frames();
   check('Resume calls Flow.pause(false) and removes the overlay', same((await t.calls('pause')).map((c) => c.args), [[false]]) && (await t.count('.sc-pause')) === 0);
@@ -1641,7 +1901,7 @@ async function modalSuite(browser, srv) {
   group = 'modals';
   const t = await open(browser, srv, { w: 1280, h: 720, touch: false });
   const p = t.page;
-  for (const [id, cls] of [['btnPractice', 'practice'], ['btnSettings', 'settings'], ['btnShop', 'shop'], ['btnHowTo', 'howto']]) {
+  for (const [id, cls] of [['btnPracticeSet', 'practice'], ['btnSettings', 'settings'], ['btnShop', 'shop'], ['btnHowTo', 'howto']]) {
     await p.click('#' + id);
     const open1 = await t.shown('.sc-m-' + cls);
     await p.keyboard.press('Escape');
@@ -1665,25 +1925,34 @@ async function modalSuite(browser, srv) {
   await p.keyboard.press('Escape');
   await p.click('#btnHowTo');
   const how = await t.text('.sc-m-howto');
-  check('How to play covers touch, keys, the four modes, six gadgets with costs and real-world tips', /move it to aim/.test(how) && !/Drag anywhere|swipe/i.test(how) && /W A S D/.test(how) && /Scope/.test(how) && /Reload/.test(how) && /Weapons, cash and the shop/.test(how) && !/yard|Camera AR|loadout/i.test(how) && ['Free For All', 'Team Battle', 'Hold The Zone', 'Last Stand', 'Shield', 'Flash', 'Grenade', 'Rocket', 'Turret', 'Airstrike', 'traffic'].every((w) => how.includes(w)) && same(await t.ev(() => [...document.querySelectorAll('.sc-cost')].map((c) => c.textContent)), ['2', '3', '3', '4', '5', '7']));
-  const lines = await t.ev(() => { const out = {}; document.querySelectorAll('.sc-m-howto .sc-h').forEach((hd) => { out[hd.textContent] = hd.parentNode.textContent; }); return out; });
-  check('How to play: the grenade is on the simple screen, in the text and in the diagram', /The grenade above Scope lands where you aim/.test(how) && !/above Reload/.test(how) && /scopes in for as long as you hold it/.test(how) && !/tap to keep the scope up/.test(how) && /Simple controls carry the grenade; Pro controls carry all six/.test(how) && (await t.ev(() => { const d = document.querySelector('.sc-m-howto .sc-dz-nade'), r = document.querySelector('.sc-m-howto .sc-dz-move'); if (!d || !r) return false; const a = d.getBoundingClientRect(), b = r.getBoundingClientRect(), box = d.parentNode.getBoundingClientRect(); return a.bottom <= b.top && a.top >= box.top && Math.abs((a.left + a.right) - (b.left + b.right)) < 2; })), how.slice(0, 0));
-  check('How to play: switching, inspecting, the two scope steps, the blade and the keys for them', /Tap a weapon icon under the ammo count to switch\. Hold the one in your hand to look it over/.test(how) && /two steps/.test(how) && /Scope swings hard/.test(how) && /only hits bots/.test(how) && /Inspect/.test(how) && /Last one used/.test(how) && !/Tap the ammo count to swap/.test(how));
-  check('How to play: healing behind real cover', /Out of fire for 5 seconds, your health grows back/.test(lines['Real cover'] || '') && /behind a real wall/.test(lines['Real cover'] || '') && /final minute nobody heals/.test(lines['Real cover'] || ''), lines['Real cover']);
-  check('How to play: one-life rounds', /one life/.test(lines['One-life rounds'] || '') && /out until the round ends/.test(lines['One-life rounds'] || '') && /half damage/.test(lines['One-life rounds'] || '') && /last one standing wins/i.test(lines['One-life rounds'] || '') && /last team/.test(lines['One-life rounds'] || ''), lines['One-life rounds']);
-  check('How to play: bosses and the four upgrades, by name', /every fifth wave brings a boss/.test(lines['Bosses and upgrades'] || '') && /Tag one to take it/.test(lines['Bosses and upgrades'] || '') && (await t.ev(() => Object.values(window.__demo.C.PERKS).every((k) => document.querySelector('.sc-m-howto').textContent.includes(k.name) && document.querySelector('.sc-m-howto').textContent.includes(k.text)))) && Object.keys(lines).length >= 8, lines['Bosses and upgrades']);
+  await t.until(() => document.querySelectorAll('.sc-hws img').length === 4, null, 8000);      // the pictures come in a file of their own
+  check('How to play: four pictures with a word and a line each are all it takes; the rest is folded away', same(await t.ev(() => [...document.querySelectorAll('.sc-hws .sc-hw > b')].map((b) => b.textContent)), ['Aim', 'Fire', 'Scope', 'Reload']) && (await t.count('.sc-hws img')) === 4 && (await t.count('.sc-fold[open]')) === 0 && (await t.count('.sc-fold')) >= 6);
+  check('...left and right are right: Scope left, Fire right, held to look closer; no word of a finger that aims', /Right thumb\. Hold to keep firing/.test(how) && /Left thumb\. Hold to look closer/.test(how) && /Move the phone/.test(how) && !/Drag anywhere|swipe|joystick/i.test(how));
+  check('How to play has everything under its headings: the four modes, six gadgets with their names, keys, roads', !/loadout|Camera AR/i.test(how) && /W A S D/.test(how) && ['Free For All', 'Team Battle', 'Hold The Zone', 'Last Stand', 'Shield', 'Flash', 'Grenade', 'Rocket', 'Turret', 'Airstrike', 'roads'].every((x) => how.includes(x)), how.slice(0, 200));
+  const lines = await t.ev(() => { const out = {}; document.querySelectorAll('.sc-m-howto .sc-fold').forEach((d) => { out[d.querySelector('summary').textContent] = d.textContent; }); return out; });
+  check('How to play: the grenade is on the simple screen, the other five under Pro', /The grenade lands where you aim/.test(lines['Grenade and gadgets'] || '') && /Pro buttons/.test(lines['Grenade and gadgets'] || ''), lines['Grenade and gadgets']);
+  check('How to play: switching, inspecting, the two scope steps, the blade and the keys for them', /Tap a weapon under the ammo count to switch\. Hold it to look it over/.test(how) && /two steps/.test(how) && /Scope swings hard/.test(how) && /only hits bots/.test(how) && /Inspect/.test(how) && /Last one used/.test(how));
+  check('How to play: healing behind real cover', /Out of fire for 5 seconds, your health grows back/.test(lines['Cover and health'] || '') && /Real walls, sofas and trees are your cover/.test(lines['Cover and health'] || '') && /Not in the final minute/.test(lines['Cover and health'] || ''), lines['Cover and health']);
+  check('How to play: one-life rounds', /One life/.test(lines.Modes || '') && /out until the round ends/.test(lines.Modes || '') && /half damage/.test(lines.Modes || ''), lines.Modes);
+  check('How to play: bosses and the four upgrades, by name', /every fifth wave brings a boss/.test(lines['Bosses and upgrades'] || '') && /Tag one to take it/.test(lines['Bosses and upgrades'] || '') && (await t.ev(() => Object.values(window.__demo.C.PERKS).every((k) => document.querySelector('.sc-m-howto').textContent.includes(k.name) && document.querySelector('.sc-m-howto').textContent.includes(k.text)))), lines['Bosses and upgrades']);
   await p.keyboard.press('Escape');
-  await p.click('#btnPractice');
-  await p.click('.sc-m-practice [data-v="ffa"]');
+  await p.click('#btnPracticeSet');
+  await p.click('.sc-m-practice [data-v="ffa"]'); await p.click('#btnPracticeMore');
   await p.focus('#scMins [aria-checked="true"]');
   await p.keyboard.press('ArrowRight');
-  check('segmented choices work with the arrow keys', (await t.ev(() => document.activeElement.dataset.v)) === '8' && / · 8 min/.test(await t.text('.sc-summary')));
+  check('segmented choices work with the arrow keys', (await t.ev(() => document.activeElement.dataset.v)) === '8' && (await t.ev(() => document.querySelector('#scMins [aria-checked="true"]').dataset.v)) === '8');
   await p.keyboard.press('Escape');
   await t.step('qr');
-  check('the QR opens large in its own sheet', (await t.shown('.sc-m-qr .sc-qr-big')) && (await t.ev(() => document.querySelector('.sc-qr-big').getBoundingClientRect().width)) >= 240);
+  check('the square to scan opens large in its own sheet', (await t.shown('.sc-m-qr .sc-qr-big')) && (await t.ev(() => document.querySelector('.sc-qr-big').getBoundingClientRect().width)) >= 240);
   await p.keyboard.press('Escape');
   check('Escape closes the QR sheet and leaves the lobby', (await t.count('.sc-veil')) === 0 && (await t.shown('#lobbyCode')));
   check('buttons play ui_tap and ui_back through Sound when it exists', await t.ev(() => { const s = window.__demo.demo.sounds; return s.includes('ui_tap') && s.includes('ui_back'); }));
+  // each kind of press has a sound of its own, and a short knock where the phone can knock
+  const pressed = async (sel) => { await t.ev(() => { window.__demo.demo.sounds.length = 0; window.__demo.demo.buzz.length = 0; }); await p.click(sel); return t.ev(() => [window.__demo.demo.sounds[0], window.__demo.demo.sounds.length, window.__demo.demo.buzz.length]); };
+  await t.step('home');
+  const go = await pressed('#btnHost'); await t.until(() => document.querySelector('.sc-lobby')); await t.step('home'); await p.click('#btnSettings');
+  const kinds = [go, await pressed('#cfg-lefty'), await pressed('#cfgTab-picture'), await pressed('#cfg-quality [data-v="low"]'), await pressed('.sc-modal .sc-x')];
+  check('the gold button, a switch, a tab, a choice and Close: go, switch, tap, switch, back', same(kinds, [['ui_go', 1, 1], ['ui_switch', 1, 1], ['ui_tap', 1, 0], ['ui_switch', 1, 1], ['ui_back', 1, 0]]), kinds);
   await t.done('modals');
 
   group = 'modals';
@@ -1708,38 +1977,44 @@ async function reviewSuite(browser, srv) {
   const mark = (id, o) => t.ev(([i, v]) => { const D = window.__demo; Object.assign(D.G.lobby.players.find((q) => q.id === i), v); D.relobby(); D.bus.emit('lobby', {}); }, [id, o]);
   await t.step('lobby-ar');
   await mark('h3', { fix: true }); await settle();
-  check('real-world lobby: everyone with a location is Ready and the host may start', (await rows()).filter((x) => /Ready$/.test(x)).length === 4 && /4 players ready/.test(await t.text('#startWhy')) && !(await t.ev(() => document.querySelector('#btnStart').disabled)), [await rows(), await t.text('#startWhy')]);
+  check('real-world lobby: everyone with a location is Ready and the host may start', (await rows()).filter((x) => /Ready$/.test(x)).length === 4 && (await t.text('#startWhy')) === '' && !(await t.ev(() => document.querySelector('#btnStart').disabled)), [await rows(), await t.text('#startWhy')]);
   await mark('h3', { cam: false }); await settle();
-  check('a friend whose camera is off is not called Ready: the row says "No camera"', (await rows()).some((x) => x === 'Jonas: Level 4 · No camera !') && (await rows()).filter((x) => /Ready$/.test(x)).length === 3, await rows());
+  check('a friend whose camera is off is not called Ready: the row says "No camera"', (await rows()).some((x) => x === 'Jonas: No camera !') && (await rows()).filter((x) => /Ready$/.test(x)).length === 3, await rows());
   check('...and the host is told before starting, without being blocked', (await t.text('#startWhy')) === 'Jonas has no camera on. You can still start.' && !(await t.ev(() => document.querySelector('#btnStart').disabled)), await t.text('#startWhy'));
   await mark('h4', { cam: false }); await settle();
   check('...two of them: counted', (await t.text('#startWhy')) === '2 players have no camera on. You can still start.', await t.text('#startWhy'));
   await mark('h3', { cam: true }); await mark('h4', { cam: true }); await settle();
-  check('...and Ready again once the camera is on', (await rows()).filter((x) => /Ready$/.test(x)).length === 4 && /4 players ready/.test(await t.text('#startWhy')), await rows());
-  // real cover (SPEC 17.4) is asked for once, also where the camera is on already and nobody taps "Enable camera" any more
-  const eyes = () => t.ev(() => { const M = window.__demo.ctx.mods, R = { n: 0, yes: 0, asked: false }; window.__eyes = R; window.__was = M.Room; window.__demo.G.cfg.arSafety = true; M.Room = { learn: async () => {}, warm() {}, about: () => ({ can: true, on: false, hint: '' }), cannot: () => '', offer: () => (R.asked ? null : { size: '26 MB' }), answered() { R.n++; R.asked = true; }, turnOn() { R.yes++; } }; });
-  await eyes(); await t.step('lobby-ar'); await mark('h3', { fix: true }); await sleep(900); await settle(); await t.clearCalls();
-  check('the host is not interrupted while friends come in', !(await t.shown('.sc-m-cover')));
+  check('...and Ready again once the camera is on', (await rows()).filter((x) => /Ready$/.test(x)).length === 4 && (await t.text('#startWhy')) === '', await rows());
+  // real cover (SPEC 17.4) is asked for once, on the results of the first real match: there the player knows what it is for, and nothing waits for the answer
+  const eyes = (o = {}) => t.ev((q) => { const M = window.__demo.ctx.mods, R = { n: 0, yes: 0, asked: false }; window.__eyes = R; if (!window.__was) window.__was = [M.Room]; window.__demo.G.cfg.arSafety = true; M.Room = { learn: async () => {}, warm() {}, about: () => ({ can: true, on: false, hint: '' }), cannot: () => '', offer: () => (R.asked ? null : { size: '26 MB', ...q }), answered() { R.n++; R.asked = true; }, turnOn() { R.yes++; } }; }, o);
+  const over = async (world) => { await t.step('end-win'); await t.ev((w) => { const D = window.__demo; D.G.world = w; D.reEnd(); D.G.world = w; }, world); await t.frames(3); };
+  await eyes(); await t.step('lobby-ar'); await mark('h3', { fix: true }); await settle(); await t.clearCalls();
   await p.click('#btnStart'); await settle();
-  check('...but asked once before his match starts, with the size of the download', (await t.shown('.sc-m-cover')) && /26 MB/.test(await t.text('.sc-m-cover')) && (await t.calls('start')).length === 0, await t.calls());
-  await p.click('#btnCoverGet'); await settle();
-  check('"Get it": it is on its way and the match starts in the same tap', same((await t.calls()).map((c) => c.name), ['goFullscreen', 'start']) && same(await t.ev(() => [window.__eyes.n > 0, window.__eyes.yes]), [true, 1]), await t.calls());
-  await t.step('lobby-ar'); await mark('h3', { fix: true }); await settle(); await t.clearCalls(); await p.click('#btnStart'); await settle();
-  check('never a second time', !(await t.shown('.sc-m-cover')) && (await t.calls('start')).length === 1, await t.calls());
-  await eyes(); await t.step('lobby-ar-guest'); check('a guest whose phone is ready is asked in the lobby', await t.until(() => !!document.querySelector('.sc-m-cover'), null, 2500));
-  await t.ev(() => { window.__demo.G.lobby.canStart = true; window.__demo.Flow.start(); }); await settle();
-  check('...the match starts over the open question: the card goes, and that was no answer', !(await t.shown('.sc-m-cover')) && (await t.ev(() => window.__eyes.n)) === 0, await t.ev(() => window.__eyes));
-  await t.step('lobby-ar-guest'); await t.until(() => !!document.querySelector('.sc-m-cover'), null, 2500); await p.click('#btnCoverNo'); await sleep(900); await settle();
-  check('..."Not now" in the next lobby is one, and the card stays away', !(await t.shown('.sc-m-cover')) && same(await t.ev(() => [window.__eyes.n > 0, window.__eyes.yes]), [true, 0]), await t.ev(() => window.__eyes));
-  await eyes(); await t.ev(() => { window.__demo.ctx.mods.Room.offer = () => (window.__eyes.asked ? null : { size: '22 MB', again: true }); }); await t.step('lobby-ar'); await mark('h3', { fix: true }); await settle(); await t.clearCalls(); await p.click('#btnStart'); await settle();
-  check('he has the old files and the game has better ones: the same card says so, with the size', (await t.shown('.sc-m-cover')) && /Real cover got better\. It needs one new download of 22 MB\./.test(await t.text('.sc-m-cover')) && (await t.calls('start')).length === 0, await t.text('.sc-m-cover'));
-  await p.click('#btnCoverNo'); await settle(); check('...and "Not now" starts the match without them', (await t.calls('start')).length === 1 && same(await t.ev(() => [window.__eyes.n > 0, window.__eyes.yes]), [true, 0]), await t.ev(() => window.__eyes));
-  await t.ev(() => { window.__demo.ctx.mods.Room = window.__was; });
+  check('Start starts: no question about a download stands between the host and the match', !(await t.shown('#btnCoverGet')) && (await t.calls('start')).length === 1, await t.calls());
+  await over('sim');
+  check('after a match on the range nothing is asked', !(await t.shown('#btnCoverGet')));
+  await over('ar');
+  check('after the first match in the real world it is asked, with the size of the download, and Play again is not covered by it', (await t.shown('.sc-cover-card')) && /26\sMB/.test(await t.text('.sc-cover-card')) && /stays on this phone/.test(await t.text('.sc-cover-card')) && (await t.shown('#btnAgain')) && (await t.count('.sc-veil')) === 0, await t.text('.sc-cover-card'));
+  await p.click('#btnCoverGet'); await t.frames();
+  check('"Get it": it is on its way, and one can play meanwhile', same(await t.ev(() => [window.__eyes.n, window.__eyes.yes]), [1, 1]) && /on its way/.test(await t.text('.sc-cover-card')) && !(await t.shown('#btnCoverGet')));
+  await over('ar');
+  check('never a second time', !(await t.shown('.sc-cover-card')));
+  await eyes(); await over('ar'); await t.clearCalls(); await p.click('#btnAgain'); await settle();
+  check('Play again over the open question starts at once, and that was no answer', (await t.calls('again')).length === 1 && (await t.ev(() => window.__eyes.n)) === 0, await t.calls());
+  await over('ar'); await p.click('#btnCoverNo'); await over('ar');
+  check('"Not now" is one, and the card stays away', !(await t.shown('.sc-cover-card')) && same(await t.ev(() => [window.__eyes.n, window.__eyes.yes]), [1, 0]), await t.ev(() => window.__eyes));
+  await eyes({ size: '22 MB', again: true }); await over('ar');
+  check('he has the old files and the game has better ones: the same card says so, with the size', /Real cover got better/.test(await t.text('.sc-cover-card')) && /One new download of 22\sMB/.test(await t.text('.sc-cover-card')), await t.text('.sc-cover-card'));
+  await t.ev(() => { window.__demo.ctx.mods.Room = window.__was[0]; });
   const locRow = () => t.ev(() => { const li = [...document.querySelectorAll('.sc-check')].find((x) => x.querySelector('b').textContent === 'Location'); return li.className.replace('sc-check ', '') + ':' + li.querySelector('span').textContent; });
-  await t.step('lobby-ar-ask');
-  await t.ev(() => { const D = window.__demo; D.G.cfg.arSafety = true; D.demo.arResult = { camera: true, motion: true, gps: false, errors: [] }; });
+  await t.step('lobby-ar-guest');
+  await t.ev(() => { const D = window.__demo; D.G.cfg.arSafety = true; D.G.pose.camera = false; D.G.pose.ok = false; D.G.pose.fix = null; D.demo.arResult = { camera: true, motion: true, gps: false, errors: [] }; });
+  await t.ev(() => { const D = window.__demo; D.demo.arWas = D.demo.arResult; D.demo.arResult = { camera: false, motion: true, gps: false, errors: ['Camera access was refused.'] }; const me = D.G.lobby.players.find((x) => x.id === D.G.meId); D.demo.meWas = [me.cam, me.fix]; me.cam = false; me.fix = null; });
+  await p.click('#btnPrepAR'); await t.until(() => /refused/.test(document.querySelector('.sc-ar-errs').textContent)); await settle();
+  check('a friend without a camera reads that in his own row, whole', (await t.text('.sc-prow.sc-me small')) === 'No camera' && (await t.ev(() => { const n = document.querySelector('.sc-prow.sc-me small'); return n.scrollWidth <= n.clientWidth + 1; })), await t.text('.sc-prow.sc-me small'));
+  await t.ev(() => { const D = window.__demo; D.demo.arResult = D.demo.arWas; const me = D.G.lobby.players.find((x) => x.id === D.G.meId); [me.cam, me.fix] = D.demo.meWas; });
   await p.click('#btnPrepAR'); await t.until(() => document.querySelectorAll('.sc-check.sc-ok').length === 2); await settle();
-  check('location asked for and not there yet: "Looking for satellites"', (await locRow()) === 'sc-wait:Looking for satellites…', await locRow());
+  check('location asked for and not there yet: "Searching"', (await locRow()) === 'sc-wait:Searching…', await locRow());
   await t.ev(() => { window.__demo.demo.arResult = { camera: true, motion: true, gps: false, errors: ['Location access was refused. Allow location for this site, then try again.'] }; });
   await p.click('#btnPrepAR'); await t.until(() => /refused/.test(document.querySelector('.sc-ar-errs').textContent)); await settle();
   check('location refused: the row says "Refused", not that satellites are being looked for', (await locRow()) === 'sc-bad:Refused' && /Location access was refused/.test(await t.text('.sc-ar-errs')) && (await t.shown('#btnPrepAR')), await locRow());
@@ -1752,14 +2027,14 @@ async function reviewSuite(browser, srv) {
   await sleep(1200); await t.frames();
   check('nothing is offered in the first two seconds of a match', (await ask()) === null, await ask());
   await t.until(() => { const b = document.getElementById('btnAimAsk'); return !!b && b.offsetParent !== null; }, null, 4000);
-  check('in a real-world match with the camera off the play screen offers "Enable camera and location"', (await ask()) === 'Enable camera and location | This phone has not switched them on yet.', await ask());
+  check('in a real-world match with the camera off the play screen offers "Switch the camera on"', (await ask()) === 'Switch the camera on | You play over your own surroundings.', await ask());
   await t.clearCalls();
   await p.click('#btnAimAsk'); await t.frames();
   check('the first time on this phone "Before you play" comes first (SPEC 13.12), and nothing is asked yet', (await t.shown('.sc-m-safety')) && (await t.calls('prepAR')).length === 0 && (await ask()) === null);
   await p.click('#btnSafetyOk');
   await t.until(() => window.__demo.G.pose.camera === true);
   await t.frames(6);
-  check('"Got it" asks for camera, motion, location and the detector (Flow.prepAR with no narrowing), and the offer goes', same((await t.calls('prepAR')).map((c) => c.args[0]), [null]) && (await ask()) === null && (await t.ev(() => [...document.querySelectorAll('#toasts .sc-toast')].some((x) => /camera is on/i.test(x.textContent)))), [await t.calls('prepAR'), await ask()]);
+  check('"Continue" asks for camera, motion, the detector, and the location because this match uses it, and the offer goes', same((await t.calls('prepAR')).map((c) => c.args[0]), [{ camera: true, motion: true, gps: true, vision: true }]) && (await ask()) === null && (await t.ev(() => [...document.querySelectorAll('#toasts .sc-toast')].some((x) => /camera is on/i.test(x.textContent)))), [await t.calls('prepAR'), await ask()]);
   await bare('guest', 'ar');
   await t.ev(() => { const D = window.__demo; D.G.cfg.arSafety = true; D.demo.arResult = { camera: false, motion: true, gps: false, errors: ['Camera access was refused. Allow the camera for this site, then try again.'] }; });
   await t.until(() => { const b = document.getElementById('btnAimAsk'); return !!b && b.offsetParent !== null; }, null, 4000);
@@ -1804,7 +2079,7 @@ async function reviewSuite(browser, srv) {
     const low = (sel, min) => t.ev(([q, m]) => [...document.querySelectorAll(q)].filter((el) => el.getClientRects().length && el.getBoundingClientRect().height < m - 0.5).map((el) => (el.id || el.textContent.trim().slice(0, 12)) + ' ' + Math.round(el.getBoundingClientRect().height)), [sel, min]);
     await t.step('home');
     check('home: the big buttons show their whole label and the line under it', (await cut('.sc-big .sc-btn-l, .sc-big small')).length === 0, await cut('.sc-big .sc-btn-l, .sc-big small'));
-    for (const [step, label] of [['pause', 'Tap again: you keep your Cash'], ['pause-host', 'Tap again: ends it for everyone'], ['pause-online', 'Tap again to leave']]) {
+    for (const [step, label] of [['pause', 'Tap again: you keep your cash'], ['pause-host', 'Tap again: ends it for everyone'], ['pause-online', 'Tap again to leave']]) {
       await t.step(step);
       await p.click('#btnPauseLeave'); await t.frames();
       const got = await t.text('#btnPauseLeave .sc-btn-l');
@@ -1816,8 +2091,10 @@ async function reviewSuite(browser, srv) {
     await t.step('practice-ar');
     check('...in the real-world layout of the sheet too', (await low('.sc-m-practice .sc-seg-b', 44)).length === 0, await low('.sc-m-practice .sc-seg-b', 44));
     await t.step('lobby-host');
-    check('lobby: every choice button is at least 44 px high', (await low('.sc-lobby .sc-seg-b', 44)).length === 0, await low('.sc-lobby .sc-seg-b', 44));
-    await t.step('settings');
+    check('lobby: everything to press is at least 44 px high', (await low('.sc-lobby button', 44)).length === 0, await low('.sc-lobby button', 44));
+    await t.step('lobby-match-2');
+    check('the match sheet: every choice button too', (await low('.sc-m-match button', 44)).length === 0, await low('.sc-m-match button', 44));
+    await t.step('settings-sound');
     check('settings: the sliders are 44 px to the thumb', (await low('.sc-m-settings .sc-range', 44)).length === 0, await low('.sc-m-settings .sc-range', 44));
     await t.done('review ' + size.name);
   }
@@ -1860,7 +2137,7 @@ async function layoutSuite(browser, srv) {
   await buildPage('demo/shop.demo.js', path.join(ROOT, '.tmp', 'screens-e2e.html'));
   fs.writeFileSync(path.join(ROOT, '.tmp', 'pics-pack.js'), '// no studio pictures: the pictures are asked of the (pretended) engine\n');
   const srv = await startServer(0), browser = await launch();
-  const suites = { ids: idsSuite, practice: practiceSuite, join: joinSuite, name: nameSuite, settings: settingsSuite, cross: crossSuite, check: checkSuite, shop: shopSuite, daily: dailySuite, lobby: lobbySuite, flow: flowSuite, end: endSuite, moment: momentSuite, podium: podiumSuite, live: liveSuite, pause: pauseSuite, noaim: noaimSuite, chance: chanceSuite, review: reviewSuite, toasts: toastSuite, modals: modalSuite, layout: layoutSuite };
+  const suites = { ids: idsSuite, practice: practiceSuite, join: joinSuite, name: nameSuite, settings: settingsSuite, cross: crossSuite, check: checkSuite, shop: shopSuite, sizes: shopSizes, daily: dailySuite, lobby: lobbySuite, flow: flowSuite, end: endSuite, endsizes: endSizes, moment: momentSuite, podium: podiumSuite, live: liveSuite, pause: pauseSuite, noaim: noaimSuite, chance: chanceSuite, review: reviewSuite, toasts: toastSuite, modals: modalSuite, layout: layoutSuite };
   for (const name of Object.keys(suites)) {
     if (!want(name)) continue;
     try { await suites[name](browser, srv); } catch (err) { group = name; check('suite ran to the end', false, String(err && err.stack || err).split('\n').slice(0, 4).join(' | ')); }

@@ -129,6 +129,20 @@ test('a friend across the street without real cover holds his phone towards my h
 test('two whose phones never had a fix are held at one spot, one in the garden and one indoors: both have bots', async () => {
   for (const seed of ['w1', 'w2']) { const T = await play({ space: 'yard', bots: 3, seed, people: [at(0, 0, YARD), at(0, 0, KITCHEN, { off: 11 })] }), W = await watch(T, 60, { shoot: 7 }); for (const i of [0, 1]) good(W, i, 0.3, 8, 'at one spot ' + seed); assert.equal(W.jumps, 0); }
 });
+// What the lobby opens by itself (SPEC 15.2): a Room, the camera as the tag check, so no phone is asked where it is and none says so. The host holds both friends at one spot of the frame, and
+// each sees the bots round himself. Bars of their own: in a Room nobody counts as the one with less room (every place is as near as a room allows), so each keeps his own places, and whoever
+// stands in the small room next door does without a bot more often than in a yard (18.3, the numbers).
+const ROOMS = { one: () => [at(0, 0, LIVING), at(0, 0, moved(LIVING, -1.5, 1), { off: 9 })], next: () => [at(0, 0, LIVING), at(0, 0, KITCHEN, { off: 11 })], small: () => [at(0, 0, KITCHEN), at(0, 0, LIVING, { off: 11 })] };
+test('a Room as the lobby opens it, the camera as the tag check and nobody says where he is: two friends at one spot both have bots, in one living room and with one of them in the kitchen next door', async () => {
+  // [who is where, mode, [share, longest] of the host and of the guest]
+  for (const [where, mode, host, guest] of [['one', 'team', [0.25, 7], [0.25, 7]], ['one', 'ffa', [0.25, 7], [0.25, 7]], ['next', 'team', [0.25, 8], [0.25, 8]], ['next', 'ffa', [0.1, 4], [0.6, 10]], ['small', 'team', [0.5, 15], [0.1, 4]]]) {
+    const T = await play({ space: 'room', hit: 'cam', nofix: true, mode, bots: 3, seed: 'd1', people: ROOMS[where]() }), words = `Room, ${where}, ${mode}`;
+    assert.equal(T.H.set.hit, 'cam'); for (const i of [0, 1]) { const q = T.who(i); assert.ok(!q.fix && q.x === 0 && q.z === 0, words + ': held at one spot, no place of his own'); }
+    const W = await watch(T, 60, { shoot: 7, nearest: () => LEAST.room }); good(W, 0, ...host, words); good(W, 1, ...guest, words);
+    assert.ok(T.sent.length > 30 && T.api.posts.any(), words + ': the guest says places, the host goes by them'); assert.equal(W.jumps, 0, words + ': nobody is seen to jump');
+    for (const i of [0, 1]) { assert.ok(W.who[i].near <= 5, `${words}: ${W.who[i].near} ticks too near`); assert.ok(W.who[i].blind <= 2, `${words}: ${W.who[i].blind} hits through what the phone knows`); assert.equal(T.who(i).fixAt, -99, words + ': no fix in the match either'); }
+  }
+});
 test('Last Stand with a friend, each at home: every wave reaches both, and nobody hides', async () => {
   const T = await play({ mode: 'horde', space: 'room', bots: 0, seed: 's2', people: HOMES() }), W = await watch(T, 80, { shoot: 2.5 }); assert.ok(T.H.ents.wave.n >= 3, 'wave ' + T.H.ents.wave.n); for (const i of [0, 1]) good(W, i, 0.25, 12, 'Last Stand'); for (const b of T.bots()) assert.equal(b.ai.rc.mode, '');
 });

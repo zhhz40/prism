@@ -51,7 +51,8 @@
   --display: var(--ui);                     /* headings and names: the same letters, heavier */
   --title: "Prism Title", "Helvetica Neue", Arial, sans-serif;
   --mono: var(--ui);                        /* older name for numbers */
-  --t1: 11.5px; --t2: 13px; --t3: 14.5px; --t4: 16px; --t5: 19px; --t6: 24px; --t7: 34px;
+  /* ten steps, and nothing between them: small print, notes, second lines, buttons and reading, names, heads, sheets, page heads. Weights: 500 read, 600 named, 700 heads. */
+  --t1: 13px; --t2: 14px; --t3: 15px; --t4: 16px; --t5: 17px; --t6: 19px; --t7: 23px; --t8: 27px; --t9: 35px; --t10: 44px;
 
   /* form */
   --r: 2px;                                 /* cut, not rounded */

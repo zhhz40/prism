@@ -4,21 +4,22 @@
 .app-hint {
   position: absolute; z-index: 40; top: 76px; right: max(24px, var(--sa-r)); max-width: 56%;      /* place() in app.js: under the cards, beside the buttons */
   display: flex; align-items: center; gap: 4px; padding: 0 4px 0 12px; min-height: 44px;
-  background: var(--panel-solid); border: 1px solid var(--line); border-radius: var(--r); color: var(--ink); font: 500 15px/1.2 var(--ui);
-  animation: app-in .25s ease-out;
+  background: var(--panel-solid); border: 1px solid var(--line); border-radius: var(--r); color: var(--ink); font: 500 var(--t3)/1.2 var(--ui);
+  animation: app-in .18s ease-out;
 }
 .app-hint[hidden] { display: none; }
 .app-hint p { flex: 1; text-wrap: balance; }
-.app-hint button { flex: none; min-height: 44px; padding: 4px 10px; border-radius: var(--r); font: 600 15px/1.1 var(--ui); }
-.app-hint .app-yes { background: var(--ink); color: #14100c; }
+.app-hint button { flex: none; min-height: 44px; padding: 4px 10px; border-radius: var(--r); font: 600 var(--t3)/1.1 var(--ui); }
+.app-hint .app-yes { background: var(--well-2); border: 1px solid var(--line-2); color: var(--ink); }
 .app-hint .app-no { color: var(--ink-2, var(--ink)); }
+#stage.compact.narrow:has(.app-hint:not([hidden])) .st-gun { top: 43%; }      /* the weapon steps down, its sight stays in view */
 @media (orientation: portrait) {
   .app-hint { top: auto !important; bottom: calc(var(--sa-b) + 274px); left: 16px; right: 16px !important; max-width: none !important; }
 }
 @keyframes app-in { from { opacity: 0; } to { opacity: 1; } }
 /* "Move my progress" (src/ui/move.js) */
 .mv-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
-.mv-code { min-width: 0; font-size: 16px; text-overflow: ellipsis; }
+.mv-code { min-width: 0; font-size: var(--t4); text-overflow: ellipsis; }
 .sc-m-move .sc-modal-head { justify-content: flex-start; gap: 8px; }
 .sc-m-move .sc-modal-head h2 { margin-right: auto; }
 .mv-say:empty { display: none; }

@@ -38,14 +38,15 @@ function phone(C, o, clock) {
   return T;
 }
 
-/** people: [{ x, z, boxes, cover, yaw, off, old (an older page: says whom it cannot see and no more) }, ...], the first one is the host. o: { mode, space, bots, level, seed, lag (ticks a message is on its way), src } */
+/** people: [{ x, z, boxes, cover, yaw, off, old (an older page: says whom it cannot see and no more) }, ...], the first one is the host. o: { mode, space, bots, level, seed, lag (ticks a message is on its way), src,
+ *  hit (the tag check, 'both' if none), nofix (nobody was asked where he is and no phone says so: what a Room is with the camera as its tag check; the host then holds everybody at one spot) } */
 export async function friendMatch(o) {
   const src = o.src || new URL('../../src/', import.meta.url).href, get = (f) => import(src + f), [{ Host }, { Bots }, { createRoom }, { makeEyes }, { turnOf, lay }, { VERSION, TICK_HZ, RULES, EYE, SPACES }] = await Promise.all(['host/host.js', 'host/bots.js', 'room/room.js', 'room/see.js', 'render/cover.js', 'core/const.js'].map(get));
   const STEP = 1 / TICK_HZ, H = Host.H, quiet = { role: 'host', id: 'host', toAll() {}, to() {} }, clock = { t: 100 }, C = { createRoom, makeEyes, turnOf, lay, EYE, rnd: chance(o.seed || '3') }, lag = o.lag === undefined ? 2 : o.lag;
   if (Host.active) { Host.init({ G: { paused: false }, mods: { Net: quiet, Bots }, query: new URLSearchParams('') }); Host.close(); }
   const T = { events: [], H, Host, clock, STEP, SPACES, api: null, sent: [] }, ids = o.people.map((p, i) => (i ? 'g' + i : 'host')); T.people = o.people.map((p, i) => phone(C, { space: o.space || 'yard', ...p, role: i ? 'guest' : 'host' }, clock));
   const B = { ...Bots, init(c, api) { T.api = api; Bots.init(c, api); } }, ctx = T.people[0].ctx; ctx.mods.Net = { role: 'host', id: 'host', toAll(m) { if (m.t === 'ev') T.events.push(...m.e.map((e) => ({ ...e, at: H.now }))); }, to() {} }; ctx.mods.Bots = B; ctx.query = new URLSearchParams('seed=' + (o.seed || '3'));
-  Host.init(ctx); Host.open({ mode: o.mode || 'ffa', world: 'ar', mins: 10, hit: 'both', space: o.space || 'yard', lives: o.lives || 0 });
+  Host.init(ctx); Host.open({ mode: o.mode || 'ffa', world: 'ar', mins: 10, hit: o.hit || 'both', space: o.space || 'yard', lives: o.lives || 0 });
   const hello = (id) => Host.onMessage(id, { t: 'hello', pid: 'pid-' + id + '-xx', name: id, ver: VERSION, slots: ['pulse', 'scatter'], skin: 'stock', level: 4 }); ids.forEach(hello); for (let i = 0; i < (o.bots === undefined ? 3 : o.bots); i++) Host.addBot(o.level || 2);
   T.who = (i) => H.players.get(ids[i]); T.bots = () => [...H.players.values()].filter((p) => p.bot && !p.perk); T.ids = ids;
   const wire = [], shots = [], hid = ids.map(() => ({ s: '', at: 0 }));
@@ -59,7 +60,7 @@ export async function friendMatch(o) {
     for (let n = 0; n < Math.round(secs * TICK_HZ); n++) {
       clock.t += STEP; const live = H.phase === 'play' ? T.bots().filter((b) => b.alive && !b.away).map((b) => ({ id: b.id, x: b.x, z: b.z })) : []; shots.push(live); if (shots.length > 20) shots.shift();
       T.people.forEach((P, i) => {
-        P.tick(STEP); const me = T.who(i), lobby = H.phase === 'lobby', m = lobby ? { t: 'in', lat: 52, lon: 13, acc: 5, fix: true, cam: true } : { t: 'in', x: P.x, z: P.z, yaw: P.self.yaw, pitch: P.self.pitch, w: 'pulse', fix: true, acc: 5, ...words(i, clock.t) };
+        P.tick(STEP); const me = T.who(i), lobby = H.phase === 'lobby', fix = !o.nofix, m = lobby ? { t: 'in', lat: fix ? 52 : null, lon: fix ? 13 : null, acc: fix ? 5 : null, fix, cam: true } : { t: 'in', x: P.x, z: P.z, yaw: P.self.yaw, pitch: P.self.pitch, w: 'pulse', fix, acc: fix ? 5 : null, ...words(i, clock.t) };
         P.self.alive = !me || me.alive; if (m.seats) T.sent.push({ at: H.now, i, s: m.seats }); wire.push({ at: i && !lobby ? lag : 0, id: ids[i], m });
       });
       for (let k = 0; k < wire.length; k++) { const w = wire[k]; if (w.at-- > 0) continue; Host.onMessage(w.id, w.m); wire.splice(k--, 1); }

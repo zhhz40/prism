@@ -1,5 +1,5 @@
 // E2E and measurement for src/audio/audio.js, against demo/audio.demo.js (the sound lab), in headless Chromium.
-//   node test/e2e/audio.cjs [--only measure,mix,music,live,events,pack,sfx,platform,gesture]
+//   node test/e2e/audio.cjs [--only measure,mix,music,live,events,pack,sfx,hands,fight,where,platform,old,gesture]
 // measure  every synthesized id rendered through its builder on an OfflineAudioContext; numbers asserted, table printed
 // mix      overlapping shots and a firefight through the whole mixer and limiter, offline
 // music    the two generated beds, offline
@@ -7,7 +7,11 @@
 // events   bus events and game state -> sounds, with the game clock driven by the test
 // pack     recorded takes through window.PT_AUDIO (base64 WAV made here, two real MP3s) and the announcer queue
 // sfx      the recordings of sfx-pack.js: decoding, stand-in, every weapon's sounds, distance, places, voices, levels
-// platform browsers without WebAudio, with a broken one, and with the old prefixed, callback-only, panner-less one
+// hands    drawing, loading, the last round: every step and its moment
+// fight    others near and far, blasts, indoors, everybody at once, ten rounds of each weapon
+// where    real walls, front and back, phone and headphones, a bot out of sight, the lobby, a weapon bought, letting go
+// platform browsers without WebAudio and with a broken one, a call that comes in, a context that is lost, the back-forward cache
+// old      the old prefixed, callback-only, panner-less WebKit; no OfflineAudioContext
 // gesture  the phone unlock flow in a browser that enforces the autoplay policy (the others run with it switched off)
 const path = require('path');
 const { chromium } = require('playwright');
@@ -68,8 +72,8 @@ async function open(browser, srv, pack, init, sfx) {
   rig.rec = async (ms, fn, arg) => { await page.evaluate(() => window.__audioLab.recStart()); if (fn) await page.evaluate(fn, arg); await sleep(ms); return page.evaluate(() => window.__audioLab.recStop()); };
   /** What started playing because of `fn(arg)`: { id: count }. The game clock runs `seconds` afterwards. */
   rig.delta = async (fn, arg, seconds = 0.3) => {
-    const a = await rig.by(); await page.evaluate(fn, arg); await rig.run(seconds); const b = await rig.by(), d = {};
-    for (const k of Object.keys(b)) if (b[k] !== (a[k] || 0)) d[k] = b[k] - (a[k] || 0);
+    const a = await rig.by(); await page.evaluate(() => { window.__audio.G.now = performance.now() / 1000; }); await page.evaluate(fn, arg); await rig.run(seconds); const b = await rig.by(), d = {};
+    for (const k of Object.keys(b)) if (k !== 'gear' && b[k] !== (a[k] || 0)) d[k] = b[k] - (a[k] || 0);       // what hangs on a bot rattles when it likes: it has a check of its own
     return d;
   };
   rig.emit = (name, data, seconds) => rig.delta(([n, d]) => window.__audio.bus.emit(n, d), [name, data], seconds);
@@ -139,7 +143,7 @@ async function measure(rig) {
 // ---------- mix ----------
 async function mix(rig) {
   group = 'mix';
-  const m = await rig.page.evaluate(() => window.__audioLab.mixTests());
+  const m = {}; for (let i = 0; i < 4; i++) Object.assign(m, await rig.page.evaluate((k) => window.__audioLab.mixTests(k), i));       // in four parts, so that a busy machine is not mistaken for a stuck one
   console.log('');
   for (const k of Object.keys(m)) {
     const r = m[k];
@@ -249,7 +253,7 @@ async function live(rig, offline) {
   check('pan follows my yaw: facing east, a sound to the north is on the left', turned.peakL - turned.peakR > 10, turned);
   await page.evaluate(() => { window.__audio.G.self.yaw = 0; });
   const near = await at('shield_break', { x: 0, z: -4 }), far = await at('shield_break', { x: 0, z: -45 }, 900);
-  check('distance: 45 m is much quieter and darker than 4 m', near.peakL - far.peakL > 12 && far.centroid < near.centroid * 0.75, [near.peakL, far.peakL, near.centroid, far.centroid]);
+  check('distance: 45 m is much quieter than 4 m and duller, most of all above 8 kHz where the air takes it', near.peakL - far.peakL > 12 && far.centroid < near.centroid * 0.9 && (far.shape[3] - far.rmsL) < (near.shape[3] - near.rmsL) - 8, [near, far]);
   check('distance: the far sound arrives late (speed of sound, capped)', far.onsetMs > near.onsetMs + 60, [near.onsetMs, far.onsetMs]);
   note('shield_break at 4 m / 45 m', `peak ${near.peakL} / ${far.peakL} dBFS, centroid ${near.centroid} / ${far.centroid} Hz, onset ${near.onsetMs} / ${far.onsetMs} ms`);
   const gone = await rig.delta(() => window.__audio.Sound.play('boom', { x: 0, z: -120 }));
@@ -403,7 +407,7 @@ async function events(rig) {
 
   await is('hitconfirm body', emit('hitconfirm', { to: 'b1', zone: 'body', dmg: 12, kill: false, head: false }), { hit: 1 });
   await is('hitconfirm head', emit('hitconfirm', { to: 'b1', zone: 'head', dmg: 30, kill: false, head: true }), { hit_head: 1 });
-  await is('hitconfirm with a kill adds the climbing confirm of a tag', emit('hitconfirm', { to: 'b1', zone: 'body', dmg: 12, kill: true, head: false }), { hit: 1, tagged: 1 });
+  await is('hitconfirm with a kill: the tag leads, no tick under it', emit('hitconfirm', { to: 'b1', zone: 'body', dmg: 12, kill: true, head: false }), { tagged: 1 });
   const soaked = (left) => rig.delta((shield) => {
     const { G, bus } = window.__audio; G.players.get('b1').shield = shield;
     bus.emit('damage', { to: 'b1', by: 'me', amt: 5, src: 'pulse', hp: 90, absorbed: 9, me: false, mine: true }); bus.emit('hitconfirm', { to: 'b1', zone: 'body', dmg: 9, kill: false, head: false });
@@ -415,7 +419,8 @@ async function events(rig) {
   await is('damage to someone else is silent', emit('damage', { to: 'b1', by: 'me', amt: 14, src: 'pulse', hp: 86, absorbed: 0, me: false, mine: true }), {});
   await is('kill (mine): confirm plus the victim going down over there', emit('kill', { by: 'me', to: 'b1', src: 'pulse', mine: true, me: false }), { tagged: 1, shield_break: 1 });
   await is('kill (me): the call that I am out, and nothing over it', emit('kill', { by: 'b1', to: 'me', src: 'pulse', mine: false, me: true }), { out: 1 });
-  await is('streak', emit('streak', { n: 3, label: 'Triple Tag', line: 'triple' }, 0.5), { kill: 1 });
+  await is('two in a row: the tag has told it', emit('streak', { n: 2, label: 'Double', line: 'double' }, 0.5), {});
+  await is('streak of three', emit('streak', { n: 3, label: 'Triple Tag', line: 'triple' }, 0.5), { kill: 1 });
   await is('spawn (me)', emit('spawn', { id: 'me', x: 0, z: 0, yaw: 0, me: true }), { back: 1 });
   await is('spawn (other)', emit('spawn', { id: 'b1', x: 5, z: 5, yaw: 0, me: false }), { respawn: 1 });
   await is('reload (mine)', emit('reload', { by: 'me', w: 'pulse', dur: 1.7, mine: true }), { reload: 1 });
@@ -430,8 +435,11 @@ async function events(rig) {
   const swing = (extra) => ({ by: 'me', heavy: false, hit: null, wind: 0, mine: true, ...extra }), cut = { kind: 'player', id: 'b1', zone: 'body', p: [1, 1, 0] };
   await is('blade: quick, missed', emit('swing', swing()), { blade_quick: 1, blade_miss: 1 });
   await is('blade: quick, landed', emit('swing', swing({ hit: cut })), { blade_quick: 1, blade_hit: 1 });
-  await is('blade: heavy, landing after the wind-up', rig.delta((e) => { window.__audio.bus.emit('swing', e); }, swing({ heavy: true, wind: 0.22, hit: cut }), 0.15), { blade_heavy: 1 });
-  await is('blade: ... now', rig.delta(() => {}, null, 0.3), { blade_hit: 1 });
+  await rig.quiet();
+  const heavy = rig.delta((e) => { const E = window.__audio.Sound.lab.engine(), from = E.ac.currentTime; window.__blow = {}; window.__look = setInterval(() => { for (const q of E.strips) if (/^blade_/.test(q.grp) && q.t0 >= from) window.__blow[q.grp] = q.t0; }, 5); window.__audio.bus.emit('swing', e); }, swing({ heavy: true, wind: 0.22, hit: cut }), 0.5);
+  await is('blade: heavy, and the blow', heavy, { blade_heavy: 1, blade_hit: 1 });
+  const wound = await page.evaluate(() => { clearInterval(window.__look); return Math.round((window.__blow.blade_hit - window.__blow.blade_heavy) * 1000); });
+  check('blade: heavy lands after the wind-up (0.28 s behind the swing)', Math.abs(wound - 280) <= 25, wound);
   await is('blade of another player', emit('swing', { by: 'b1', heavy: true, hit: { ...cut, id: 'me' }, wind: 0, mine: false }), { blade_quick: 1, blade_hit: 1 });
   const scope = (w, lv, secs) => rig.delta(([id, l]) => { Object.assign(window.__audio.G.self, { weapon: id, zoomLv: l }); }, [w, lv], secs || 0.12);
   await scope('longshot', 0);
@@ -517,7 +525,7 @@ async function events(rig) {
     const { bus, setPhase } = window.__audio, result = { mode: 'ffa', reason: 'limit', winner: { team: 0, id: 'me', draw: false } };
     bus.emit('hitconfirm', { to: 'b1', zone: 'body', dmg: 12, kill: true, head: false }); bus.emit('kill', { by: 'me', to: 'b1', src: 'pulse', mine: true, me: false });
     setPhase('end'); bus.emit('result', { result }); bus.emit('say', { line: 'win', text: 'Victory!' });
-  }, null, 1.2), { hit: 1, tagged: 1, shield_break: 1, go: 1, win: 1 });
+  }, null, 1.2), { tagged: 1, shield_break: 1, go: 1, win: 1 });
   check('phase end brings the menu music back', (await rig.state()).musicWant === 'menu');
   await page.evaluate(() => { window.__audio.Sound.music('none'); window.__audio.G.role = 'solo'; window.__audio.G.paused = true; window.__audio.bus.emit('pause', { on: true }); }); await rig.run(0.3);
   const paused = (await rig.gains()).world;
@@ -546,7 +554,8 @@ async function pack(browser, srv) {
   check('a take already in window.PT_AUDIO before the unlock is used as well', st.bank.early_take && st.bank.early_take.rec, st.bank.early_take);
   check('a silent take, undecodable bytes and a non-string are skipped without an error', !st.bank.silent && !st.bank.broken && !st.bank.not_a_string && rig.errors.length === 0, rig.errors);
   check('the take replaces the synth for its id and survives the startup bake', st.baked && st.bank.hit.rec && st.bank.hit.n === 1 && !st.bank.hurt.rec);
-  check('an sfx take is levelled to the design peak of the sound it replaces (-9 dBFS)', Math.abs(peaks.hit[0] + 9) < 0.3, peaks.hit);
+  const design = await page.evaluate(() => window.__audio.Sound.lab.defs.hit.pk);
+  check('an sfx take is levelled to the design peak of the sound it replaces', Math.abs(peaks.hit[0] - design) < 0.3, [peaks.hit, design]);
   check('a voice take is trimmed of silence and levelled (0.3 s of speech in a 0.4 s file)', st.bank.vo_first.len > 0.29 && st.bank.vo_first.len < 0.35 && st.bank.vo_first.gain < 0.35, st.bank.vo_first);
   check('a music loop keeps its full length', Math.abs(st.bank.mus_menu.len - 2) < 0.01, st.bank.mus_menu);
   check('a real MP3 voice take decodes; its encoder delay and padding are trimmed (0.3 s of tone)', st.bank.vo_triple && st.bank.vo_triple.len > 0.27 && st.bank.vo_triple.len < 0.4, st.bank.vo_triple);
@@ -592,12 +601,15 @@ async function pack(browser, srv) {
 
   await rig.run(1.2);
   const t0 = Date.now(), seen = []; let n = (await spoken()).length;
-  await page.evaluate(() => { const S = window.__audio.Sound; S.say('zone_ours'); S.say('drop'); S.say('double'); S.say('win'); });
-  const watch = page.evaluate(() => window.__audioLab.run(2.6));
+  const watch = page.evaluate(async () => {               // when each line starts, on the clock of the sound card
+    const E = window.__audio.Sound.lab.engine(), lines = new Set(Object.keys(E.bank).filter((id) => id.startsWith('vo_')).map((id) => E.bank[id][0].buf)), at = [], make = E.ac.createBufferSource.bind(E.ac);
+    E.ac.createBufferSource = () => { const n = make(), start = n.start.bind(n); n.start = (t, ...a) => { if (lines.has(n.buffer)) at.push(t); start(t, ...a); }; return n; };
+    const S = window.__audio.Sound; S.say('zone_ours'); S.say('drop'); S.say('double'); S.say('win');
+    await window.__audioLab.run(2.6); delete E.ac.createBufferSource; return at; });
   while (Date.now() - t0 < 2700) { const v = await spoken(); while (v.length > n) seen.push([v[n++], Date.now() - t0]); await sleep(15); }
-  await watch;
+  const starts = await watch;
   check('four lines at once: result first, then the streak, then the rest in order', same(seen.map((s) => s[0]), ['win', 'double', 'zone_ours', 'drop']), seen);
-  const gaps = seen.slice(1).map((s, i) => s[1] - seen[i][1]);
+  const gaps = starts.slice(1).map((s, i) => Math.round((s - starts[i]) * 1000));
   check('lines never overlap (each waits for the 0.4 s take before it plus a gap)', gaps.length === 3 && gaps.every((g) => g >= 470), gaps);
   note('four lines queued together', seen.map((e) => `${e[0]} @${e[1]} ms`).join(', '));
 
@@ -630,6 +642,80 @@ async function pack(browser, srv) {
   check('phase play after the countdown says "go" (data: URL take)', same((await spoken()).slice(-1), ['go']), await spoken());
   const bad = rig.logs.filter((l) => !/decod|EncodingError/i.test(l) && !NOT_FOUND.test(l));   // this page has no sfx-pack.js
   check('no page errors and no failed bus handler on the pack page', rig.errors.length === 0 && bad.length === 0, [rig.errors, bad]);
+  await page.close();
+}
+
+/** A page with the real packs, me in a yard with a bot six metres to my right, everything decoded. */
+async function range(browser, srv, T) {
+  const voice = require('fs').readFileSync(path.join(ROOT, 'assets/audio-pack.js'), 'utf8'), rig = await open(browser, srv, voice, null, true), { page } = rig;
+  await page.waitForFunction(() => !!window.PT_SFX, null, { timeout: 15000 });
+  await page.evaluate((guns) => {
+    const { G, Sound } = window.__audio; Sound.music('none'); G.meId = 'me'; G.world = 'ar'; G.phase = 'play'; G.role = 'host'; G.set = { ...G.set, space: 'yard' };
+    Object.assign(G.self, { x: 0, z: 0, yaw: 0, speed: 0, hp: 100, alive: true, shield: 0, blindUntil: 0, weapon: 'forge', slots: ['forge', 'spark', 'edge'] });
+    G.self.ammo = Object.fromEntries(guns.map((w) => [w, 99])); G.players.clear();
+    for (const [id, x] of [['me', 0], ['b1', 6]]) G.players.set(id, { id, isMe: id === 'me', team: id === 'me' ? 1 : 2, bot: id === 'me' ? 0 : 2, alive: true, x, z: 0, rx: x, rz: 0, speed: 0, shield: 0 });
+  }, T.FIRING);
+  await rig.tapTitle(); await page.waitForFunction(() => { const s = window.__audio.Sound.lab.state(); return s.baked && !s.decoding; }, null, { timeout: 90000 });
+  rig.go = async (space) => { await page.evaluate((x) => { const { G, setPhase } = window.__audio; G.set = { ...G.set, space: x }; G.clock.countdown = 0.2; G.phase = 'lobby'; setPhase('countdown'); setPhase('play'); }, space); await rig.run(1); await rig.quiet(); };
+  return rig;
+}
+
+// ---------- where ----------
+/** Where a sound comes from, who gives themselves away, who comes into the lobby. */
+async function where(browser, srv) {
+  group = 'where';
+  const T = await import('../../src/audio/takes.js'), { WEAPONS } = await import('../../src/core/const.js'), rig = await range(browser, srv, T), { page, go } = rig, st = () => rig.state();
+  const { makeGauge, gaugeStep, measured, WAYS, PLACES } = await import('../../src/audio/place.js');
+  const box = (hx, hz, up) => { const g = makeGauge(), Room = { ray: (f, d, m) => { const t = Math.min(d[0] ? hx / Math.abs(d[0]) : 1e9, d[2] ? hz / Math.abs(d[2]) : 1e9, d[1] > 0 ? up / d[1] : 1e9); return t < m ? t : null; } }; for (let i = 0; i < WAYS; i++) gaugeStep(g, Room, 0, 0); return g; };
+  const places = [['small', 'room', measured('room', box(1.6, 2, 0.95))], ['hall', 'room', measured('room', box(6, 9, 2.2))], ['walls', 'yard', measured('yard', box(5, 7, 99))], ['field', 'field', null], ['room', 'room', null], ['yard', 'yard', null], ['square', 'yard', PLACES.square]];
+  const count = (list) => list.reduce((o, id) => { o[id] = (o[id] || 0) + 1; return o; }, {}), is = (name, got, want) => check(name, same(got, want), [got, want]);
+  // where a sound comes from: behind a real wall, behind me, above me, on a phone and with headphones
+  // (nothing rattles on a bot until this is measured: it would be measured with it, and above 3 kHz it is the louder of the two)
+  const still = (on) => page.evaluate((q) => { window.__audio.G.players.forEach((p) => { if (q && p.bot) { p.bot = false; p.wasBot = true; } else if (!q && p.wasBot) { p.bot = true; delete p.wasBot; } }); }, on);
+  const put = async (o, id = 'shot_forge') => {
+    await rig.quiet(); await sleep(350);
+    return rig.rec(500, ([i, p]) => { const E = window.__audio.Sound.lab.engine(); E.turn[i] = []; const rnd = E.k.rnd; E.k.rnd = () => 0; window.__audio.Sound.play(i, p); E.k.rnd = rnd; }, [id, o]);
+  };
+  await still(true);
+  await page.evaluate(() => { window.__wall = false; window.__audio.Sound.init({ mods: { Room: { ready: true, mapped: false, between: (ax, ay, az, bx, by, bz) => window.__wall && Math.min(az, bz) < -3 && Math.max(az, bz) > -3 } } }); });
+  const clear = await put({ x: 0, y: 1.4, z: -8 }); await page.evaluate(() => { window.__wall = true; }); await sleep(200); await rig.run(0.3); const looks0 = (await st()).looks, walled = await put({ x: 0, y: 1.4, z: -8.2 }), looks1 = (await st()).looks;
+  check('a shot behind a real wall is softer and dull', clear.peakL - walled.peakL > 5 && walled.centroid < clear.centroid * 0.7 && walled.airDb < clear.airDb - 12, [clear.airDb, walled.airDb, clear.peakL, walled.peakL, clear.centroid, walled.centroid]); note('forge 8 m away, clear / behind a wall', `peak ${clear.peakL} / ${walled.peakL} dBFS, centroid ${clear.centroid} / ${walled.centroid} Hz`);
+  const many = await page.evaluate(async () => { const S = window.__audio.Sound, a = S.lab.state().looks; for (let i = 0; i < 20; i++) { S.play('step', { x: 3, y: 0.1, z: -6 - i * 0.02, key: 'w' + i }); } return S.lab.state().looks - a; });
+  check('and the wall is not asked about for every sound of one place', looks1 - looks0 <= 1 && many <= 2, [looks1 - looks0, many]); await page.evaluate(() => { window.__wall = false; }); await rig.run(0.3);
+  const front = await put({ x: 0, y: 1.6, z: -6 }), behind = await put({ x: 0, y: 1.6, z: 6 });
+  check('phone: what is behind me is softer and duller than what is before me', front.peakL - behind.peakL > 1 && behind.centroid < front.centroid * 0.95 && behind.airDb < front.airDb - 5, [front.airDb, behind.airDb, front.peakL, behind.peakL, front.centroid, behind.centroid]);
+  await page.evaluate(() => { const { G, bus } = window.__audio; G.cfg.ears = 'headphones'; bus.emit('cfg', { key: 'ears', value: 'headphones' }); }); check('headphones: chosen in the settings, at once', (await st()).ears === true, (await st()).ears);
+  // the browser loads its table of ears first, and lets a sound through as it is until then: seconds on a busy machine
+  const since = Date.now(); for (let i = 0; i < 12; i++) { const r = await put({ x: 6, y: 1.6, z: 0 }); if (r.peakR - r.peakL > 3) break; } note('headphones: the table of ears is there after', `${Date.now() - since} ms`);
+  // how far the tone of two sounds is apart, dB, their loudness taken out: a head tells above from before it by notches high up
+  const tone = (a, b) => { const d = a.shape.map((v, i) => v - b.shape[i]); return Math.round((Math.max(...d) - Math.min(...d)) * 10) / 10; };
+  const h = { front: await put({ x: 0, y: 1.6, z: -6 }), behind: await put({ x: 0, y: 1.6, z: 6 }), right: await put({ x: 6, y: 1.6, z: 0 }), left: await put({ x: -6, y: 1.6, z: 0 }), up: await put({ x: 0, y: 6, z: -4 }) };
+  note('headphones, forge 6 m away', Object.entries(h).map(([k, r]) => `${k} ${r.peakL}|${r.peakR} dBFS, above 3 kHz ${r.airDb}`).join(', ')); note('phone', `front ${front.peakL} dBFS, above 3 kHz ${front.airDb}, behind ${behind.peakL} dBFS, above 3 kHz ${behind.airDb}`); note('headphones, tone apart, dB', `front to behind ${tone(h.front, h.behind)}, front to above ${tone(h.front, h.up)}, behind to above ${tone(h.behind, h.up)}; loudness ${h.front.rmsL} ${h.behind.rmsL} ${h.up.rmsL}; bands front ${h.front.shape}, behind ${h.behind.shape}, above ${h.up.shape}`);
+  check('headphones: left and right by both ears, neither ear silent', h.right.peakR - h.right.peakL > 3 && h.left.peakL - h.left.peakR > 3 && h.right.rmsR - h.right.rmsL > 1.5 && h.left.rmsL - h.left.rmsR > 1.5 && h.right.peakL > -40, [h.right, h.left]);
+  check('headphones: as loud as the phone setting (within 4 dB)', Math.abs(Math.max(h.front.peakL, h.front.peakR) - front.peakL) < 4, [h.front.peakL, front.peakL]);
+  check('headphones: front, behind and above are three different sounds', tone(h.front, h.behind) > 2 && tone(h.front, h.up) > 2 && tone(h.behind, h.up) > 2, [tone(h.front, h.behind), tone(h.front, h.up), tone(h.behind, h.up), h.front.shape, h.behind.shape, h.up.shape]);
+  const mineNow = await rig.rec(400, () => window.__audio.bus.emit('shot', { by: 'me', w: 'forge', o: [0, 1.5, 0], d: [0, 0, -1], len: 40, pellet: 0, mine: true, hit: null })); check('headphones: my own weapon stays in the middle', Math.abs(mineNow.peakL - mineNow.peakR) < 1.5 && mineNow.peak > 0.2, mineNow);
+  await page.evaluate(() => { const { G, bus } = window.__audio; G.cfg.ears = 'phone'; bus.emit('cfg', { key: 'ears', value: 'phone' }); });
+
+  // how the place answers a shot of mine: near and hard walls loud and at once, a field faint and late
+  const { answers } = await page.evaluate(async (list) => { const answers = {}; for (const [n, k, a] of list) answers[n] = await window.__audioLab.answers(k, a); return { answers }; }, places);
+  note('the answer of the place to my shot', Object.entries(answers).map(([k, a]) => `${k} ${a.db} dB (first 50 ms ${a.early})`).join(', '));
+  check('a small room answers loudest and at once, a hall less, a walled yard less again, a field least and late', answers.small.db > answers.hall.db && answers.hall.db > answers.walls.db && answers.walls.db > answers.field.db && answers.small.early > -4 && answers.small.early > answers.hall.early && answers.field.early < -8, answers);
+  check('every answer is heard, and none covers the shot', Object.values(answers).every((a) => a.db < -5 && a.db > -24), answers);
+
+  // a bot out of sight gives itself away before it shoots
+  await still(false);
+  const gear = async (x, z) => { const a = (await rig.by()).gear || 0; await page.evaluate(([X, Z]) => { const G = window.__audio.G, b = G.players.get('b1'); Object.assign(b, { x: X, z: Z, rx: X, rz: Z, speed: 0, alive: true }); }, [x, z]); await rig.run(9); return ((await rig.by()).gear || 0) - a; };
+  const back = await gear(1, 7), ahead = await gear(0, -7); check('a bot that stands behind me is heard within some seconds, one before my eyes is not', back >= 1 && back <= 3 && ahead === 0, [back, ahead]);
+  await page.evaluate(() => { const G = window.__audio.G, b = G.players.get('b1'); Object.assign(b, { x: 6, z: 0, rx: 6, rz: 0 }); });
+
+  await page.evaluate(() => { window.__audio.G.profile = { own: {}, slots: ['pulse', 'scatter'] }; }); await rig.run(0.2);
+  is('a weapon bought: the hands take it', await rig.delta(() => { const { G, bus } = window.__audio; G.profile.own['b:brute'] = true; bus.emit('econ', { why: 'buy', cash: 0 }); }, null, WEAPONS.brute.draw + 0.6), count(T.drawPlan('brute', WEAPONS.brute.draw).map((x) => x.id)));
+  is('a weapon of mine taken in hand: drawn, with its own sounds; the second place is silent', [await rig.delta(() => { const { G, bus } = window.__audio; G.profile.slots = ['pulse', 'brute']; bus.emit('econ', { why: 'slot', cash: 0 }); }, null, 1.2), await rig.delta(() => { const { G, bus } = window.__audio; G.profile.slots = ['brute', 'pulse']; bus.emit('econ', { why: 'slot', cash: 0 }); }, null, WEAPONS.brute.draw + 0.4)], [{}, count(T.drawPlan('brute', WEAPONS.brute.draw).map((x) => x.id))]);
+  await page.evaluate(() => { window.__audio.G.phase = 'lobby'; }); await rig.run(0.2);
+  is('a friend comes into the lobby', await rig.delta(() => { window.__audio.G.players.set('f1', { id: 'f1', isMe: false, team: 1, bot: 0, alive: true, x: 0, z: 0, rx: 0, rz: 0, speed: 0, shield: 0 }); }), { friend_in: 1 }); await page.evaluate(() => { const G = window.__audio.G; G.players.delete('f1'); G.phase = 'play'; });
+  await go('yard'); await rig.quiet(); await sleep(400); check('every source lets go of the graph when its sound is over', (await st()).alive === 0, (await st()).alive);
+  check('no page errors and nothing in the console', rig.errors.length === 0 && rig.logs.length === 0, [rig.errors, rig.logs]);
   await page.close();
 }
 
@@ -675,19 +761,65 @@ async function sfx(browser, srv) {
     is(`shot (${w}): its own report, the yard answers${g.air ? '' : ' (not to a silenced one)'}, the case lands`, await emit('shot', shot(w), w === 'longshot' || w === 'skylark' ? 1.15 : 0.95), want);
   }
   check('recordings are what is played', (await st()).stats.rec.shot_monsoon === 1 && heard >= 0, '');
+  check('no page errors and nothing in the console', rig.errors.length === 0 && rig.logs.length === 0, [rig.errors, rig.logs]);
+  await page.close();
+}
+
+// ---------- hands ----------
+/** Drawing, loading, the last round: every step of the hands, and its moment. */
+async function hands(browser, srv) {
+  group = 'hands';
+  const T = await import('../../src/audio/takes.js'), { WEAPONS, WEAPON_IDS } = await import('../../src/core/const.js'), rig = await range(browser, srv, T), { page, emit } = rig;
+  const count = (list) => list.reduce((o, id) => { o[id] = (o[id] || 0) + 1; return o; }, {});
+  const shot = (w, extra) => ({ by: 'me', w, o: [0, 1.5, 0], d: [0, 0, -1], len: 40, pellet: 0, mine: true, hit: null, ...extra }), theirs = (w, d, extra) => shot(w, { by: 'b1', mine: false, o: [d, 1.5, 0], d: [1, 0, 0], ...extra });
+  const is = (name, got, want) => check(name, same(got, want), [got, want]);
   for (const w of WEAPON_IDS) is(`draw (${w})`, await emit('swap', { by: 'me', w, draw: WEAPONS[w].draw, mine: true }, WEAPONS[w].draw + 0.1), count(T.drawPlan(w, WEAPONS[w].draw).map((x) => x.id)));
   for (const [w, left] of [['forge', 0], ['spark', 0], ['spark', 3], ['scatter', 0], ['monsoon', 0]]) {
     await page.evaluate(([w, n]) => { window.__audio.G.self.ammo[w] = n; }, [w, left]); const D = WEAPONS[w].reload;
     is(`reload (${w}, ${left} left): step by step`, await emit('reload', { by: 'me', w, dur: D, mine: true }, D + 0.1), count(T.reloadPlan(w, D, left).map((x) => x.id)));
   }
+  await page.evaluate(() => { window.__audio.G.self.ammo.forge = 0; }); is('the last round: the action stays open, no other click with it', await emit('shot', shot('forge'), 0.95), { shot_forge: 1, tail_mid: 1, [T.shedId('forge', 'stone')]: 1, bolt_lock: 1 });
+  await page.evaluate(() => { window.__audio.G.self.ammo.forge = 3; }); is('the rounds before it: the click that says so', await emit('shot', shot('forge'), 0.95), { shot_forge: 1, tail_mid: 1, [T.shedId('forge', 'stone')]: 1, dry: 1 });
+  await page.evaluate(() => { window.__audio.G.self.ammo.forge = 99; });
+  const D0 = WEAPONS.forge.reload, plan = T.reloadPlan('forge', D0, 3), took = await page.evaluate(async ([D, n]) => {      // when each step of the hands starts, on the clock of the sound card
+    const { Sound, bus } = window.__audio, G = window.__audio.G, E = Sound.lab.engine(), seen = new Map();
+    // as in the game: a long frame ago the sound was brought up to date, a new frame has begun (G.now), and in it the reload starts
+    window.__manual = true; Sound.update(0.016, performance.now() / 1000); await new Promise((r) => setTimeout(r, 45)); G.now = performance.now() / 1000;
+    const t0 = E.ac.currentTime; G.self.ammo.forge = 3; bus.emit('reload', { by: 'me', w: 'forge', dur: D, mine: true });
+    const look = setInterval(() => { for (const q of E.strips) if (q.grp === 'hands' && q.t0 >= t0) seen.set(q.t0, 1); }, 4); await window.__audioLab.run(D + 0.1); clearInterval(look); window.__audio.G.self.ammo.forge = 99; return [...seen.keys()].sort((a, b) => a - b).map((t) => t - t0 + E.lag).slice(0, n);      // what the output is late by is taken off beforehand (E.lag), so it is added again
+  }, [D0, plan.length]);
+  const late = plan.map((x) => x.at).sort((a, b) => a - b).map((t, i) => Math.round((took[i] - t) * 1000)); note('reload (forge): each step against its moment in the picture, ms', late.join(' ') + `; the output is ${Math.round(await page.evaluate(() => (window.__audio.Sound.lab.engine().ac.outputLatency || 0) * 1000))} ms late, the lead for it ${Math.round(await page.evaluate(() => window.__audio.Sound.lab.engine().lag * 1000))} ms`);
+  check('the steps of a reload sound within 20 ms of their moment', took.length === plan.length && late.every((v) => Math.abs(v) <= 20), late);
+  const blows = await page.evaluate((H) => {              // the moments in each take that are within 9 dB of its loudest and rise out of what was before
+    const bank = window.__audio.Sound.lab.engine().bank, out = {};
+    for (const id of Object.keys(H)) out[id] = bank[id].map((e) => {
+      const x = e.buf.getChannelData(0), sr = e.buf.sampleRate, hop = Math.round(sr / 1000), from = Math.round((e.head || 0) * sr), L = []; let lo = 0;
+      for (let i = from; i + 4 * hop < x.length; i += hop) { let s = 0; for (let j = i; j < i + 4 * hop; j++) { lo += 0.04 * (x[j] - lo); const y = x[j] - lo; s += y * y; } L.push(10 * Math.log10(s / 4 / hop + 1e-12)); }
+      const top = Math.max(...L), on = []; for (let i = 0; i < L.length; i++) { let low = Infinity; for (let j = Math.max(0, i - 6); j < i - 1; j++) low = Math.min(low, L[j]); if (L[i] > top - 9 && (i < 3 || L[i] - low > 6 || L[i] === top)) on.push(i); } return on; });
+    return out;
+  }, T.HIT);
+  const off20 = Object.entries(T.HIT).flatMap(([id, h]) => blows[id].map((on, i) => [id + '.' + i, Math.round(Math.min(...on.map((m) => Math.abs(m - h * 1000))))])).filter((x) => x[1] > 20);
+  check('in every take of the hands the metal meets within 20 ms of where the plan has it', off20.length === 0, off20);
   is('a swap in the middle of a reload stops the hands', await rig.delta(() => { const { bus } = window.__audio; bus.emit('reload', { by: 'me', w: 'forge', dur: 2.4, mine: true }); bus.emit('swap', { by: 'me', w: 'spark', draw: 0.38, mine: true }); }, null, 2), count(T.drawPlan('spark', 0.38).map((x) => x.id)));
+  check('no page errors and nothing in the console', rig.errors.length === 0 && rig.logs.length === 0, [rig.errors, rig.logs]);
+  await page.close();
+}
 
+// ---------- fight ----------
+/** Others near and far, blasts, indoors, everybody at once; ten rounds of each weapon through the whole mixer. */
+async function fight(browser, srv) {
+  group = 'fight';
+  const T = await import('../../src/audio/takes.js'), rig = await range(browser, srv, T), { page, emit, go } = rig, st = () => rig.state();
+  const shot = (w, extra) => ({ by: 'me', w, o: [0, 1.5, 0], d: [0, 0, -1], len: 40, pellet: 0, mine: true, hit: null, ...extra }), theirs = (w, d, extra) => shot(w, { by: 'b1', mine: false, o: [d, 1.5, 0], d: [1, 0, 0], ...extra });
+  const is = (name, got, want) => check(name, same(got, want), [got, want]);
   is('another player close by: the report and the yard', await emit('shot', theirs('forge', 8)), { shot_forge: 1, tail_mid: 1 });
-  is('at 35 m the dull report of its calibre joins in', await emit('shot', theirs('forge', 35)), { shot_forge: 1, far_mid: 1 });
+  is('at 16 m the recording made further off joins in', await emit('shot', theirs('forge', 16)), { shot_forge: 1, mid_mid: 1, tail_mid: 1 });
+  is('at 30 m only that one', await emit('shot', theirs('forge', 30)), { mid_mid: 1 });
+  is('at 45 m the distant one with it', await emit('shot', theirs('forge', 45)), { mid_mid: 1, far_mid: 1 });
   is('at 70 m only that is left', await emit('shot', theirs('longshot', 70)), { far_heavy: 1 });
   is('a silenced one does not carry', await emit('shot', theirs('hush', 60)), { shot_hush: 1 });
-  is('a round past my head: it whizzes and cracks', await emit('shot', theirs('forge', 10, { o: [10, 1.6, -0.5], d: [-1, 0, 0] })), { shot_forge: 1, tail_mid: 1, whiz: 1, snap: 1 });
-  is('a slow one only whizzes', await emit('shot', theirs('spark', 10, { o: [10, 1.6, -0.5], d: [-1, 0, 0] })), { shot_spark: 1, tail_light: 1, whiz: 1 });
+  is('a round past my head: it whizzes and cracks', await emit('shot', theirs('forge', 8, { o: [8, 1.6, -0.5], d: [-1, 0, 0] })), { shot_forge: 1, tail_mid: 1, whiz: 1, snap: 1 });
+  is('a slow one only whizzes', await emit('shot', theirs('spark', 8, { o: [8, 1.6, -0.5], d: [-1, 0, 0] })), { shot_spark: 1, tail_light: 1, whiz: 1 });
   is('a bot goes down: gear and weapon on the ground', await emit('kill', { by: 'x', to: 'b1', src: 'pulse', mine: false, me: false }), { fall: 1 });
   is('a grenade by hand: the pin, then the lever and the throw as the arm lets go; the host\'s word a moment later adds only the bounces',
     [await emit('prime', { op: 'pin', g: 'nade', mine: true }, 0.4), await emit('prime', { op: 'lever', g: 'nade', mine: true }, 0.05), await emit('prime', { op: 'throw', g: 'nade', mine: true }, 0.1),
@@ -697,7 +829,6 @@ async function sfx(browser, srv) {
   check('a blast two metres away leaves the ears ringing for a moment, then it is over', near.boom === 1 && rings && !still, [near, rings, still]);
   await rig.delta(() => window.__audio.bus.emit('boom', { p: [12, 0, 1], r: 4, kind: 'nade', by: 'b1' }), null, 0.2); check('one 12 m away does not', !(await st()).ring, '');
 
-  const go = async (space) => { await page.evaluate((x) => { const { G, setPhase } = window.__audio; G.set = { ...G.set, space: x }; G.clock.countdown = 0.2; G.phase = 'lobby'; setPhase('countdown'); setPhase('play'); }, space); await rig.run(1); await rig.quiet(); };
   await go('room'); check('the countdown moves the sound indoors', (await st()).place === 'room', (await st()).place);
   is('indoors: no open-air tail (the room answers), the case is dull', await emit('shot', shot('pulse'), 0.9), { shot_pulse: 1, case_floor: 1 });
   const steps = await rig.delta(() => { window.__audio.G.players.get('b1').speed = 4; }, null, 1.8); await page.evaluate(() => { window.__audio.G.players.get('b1').speed = 0; });
@@ -787,7 +918,23 @@ async function platform(browser, srv) {
   check('no page errors around the interruptions', rig.errors.length === 0 && rig.logs.filter((l) => !NOT_FOUND.test(l)).length === 0, [rig.errors, rig.logs]);
   await rig.page.close();
 
-  rig = await open(browser, srv, PACK, () => {                // an old WebKit: prefixed names, callback-only decoding, no panner; plus the iOS audio session
+  // headphones chosen last week: on from the first sound of this visit, and still on when the context had to be built anew
+  rig = await open(browser, srv, null, () => { const real = AudioContext.prototype.resume; AudioContext.prototype.resume = function () { return this.__lost ? Promise.reject(new DOMException('interrupted', 'InvalidStateError')) : real.call(this); }; });
+  await rig.page.evaluate(() => { window.__audio.G.cfg.ears = 'headphones'; window.__audio.Sound.music('none'); });
+  await rig.tapTitle(); await rig.run(0.4);
+  const worn = (await rig.state()).ears;
+  await rig.page.evaluate(async () => { const ac = window.__audio.Sound.lab.engine().ac; ac.__lost = true; await ac.suspend(); });
+  await rig.run(1.4); for (let i = 0; i < 3; i++) { await rig.tapTitle(); await rig.run(0.5); }
+  const anew = await rig.state();
+  check('headphones saved in the settings count from the first sound on, and in a context built anew', worn === true && anew.rebuilt === 1 && anew.ears === true, [worn, anew.rebuilt, anew.ears]);
+  await rig.page.close();
+
+}
+
+/** Browsers that have only some of it. */
+async function old(browser, srv) {
+  group = 'old';
+  let rig = await open(browser, srv, PACK, () => {            // an old WebKit: prefixed names, callback-only decoding, no panner; plus the iOS audio session
     const decode = BaseAudioContext.prototype.decodeAudioData;
     BaseAudioContext.prototype.decodeAudioData = function (data, ok, fail) { decode.call(this, data, ok, fail).catch(() => {}); };
     delete BaseAudioContext.prototype.createStereoPanner;
@@ -798,10 +945,10 @@ async function platform(browser, srv) {
   await rig.page.evaluate(() => { window.__audio.G.world = 'ar'; window.__audio.Sound.music('none'); });
   await rig.tapTitle();
   await rig.page.waitForFunction(() => { const s = window.__audio.Sound.lab.state(); return s.baked && !s.decoding; }, null, { timeout: 30000 });
-  const old = await rig.state(), session = await rig.page.evaluate(() => navigator.audioSession.type);
+  const was = await rig.state(), session = await rig.page.evaluate(() => navigator.audioSession.type);
   const mid = await rig.rec(500, () => window.__audio.Sound.play('beep')), side = await rig.rec(500, () => window.__audio.Sound.play('beep', { x: 8, z: 0, key: 'side' }));
-  check('prefixed webkitAudioContext / webkitOfflineAudioContext: unlocked, running, bank baked', old.unlocked && old.state === 'running' && old.baked && Object.keys(old.bank).length >= 34, [old.state, old.baked]);
-  check('callback-only decodeAudioData: the takes are decoded (WAV and MP3)', old.bank.hit && old.bank.hit.rec && old.bank.vo_triple && old.bank.vo_triple.rec && old.bank.mus_match && old.bank.mus_match.rec && !old.bank.broken, Object.keys(old.bank).filter((id) => old.bank[id].rec));
+  check('prefixed webkitAudioContext / webkitOfflineAudioContext: unlocked, running, bank baked', was.unlocked && was.state === 'running' && was.baked && Object.keys(was.bank).length >= 34, [was.state, was.baked]);
+  check('callback-only decodeAudioData: the takes are decoded (WAV and MP3)', was.bank.hit && was.bank.hit.rec && was.bank.vo_triple && was.bank.vo_triple.rec && was.bank.mus_match && was.bank.mus_match.rec && !was.bank.broken, Object.keys(was.bank).filter((id) => was.bank[id].rec));
   check('navigator.audioSession is switched to "playback" (iOS: sound with the silent switch on)', session === 'playback', session);
   check('no StereoPanner: sounds play centred at their normal level, distance still applies', Math.abs(rel(mid.peak, 0.297)) < 0.6 && Math.abs(mid.peakL - mid.peakR) < 0.1 && Math.abs(side.peakL - side.peakR) < 0.1 && mid.peakL - side.peakL > 3, [mid.peak, mid.peakL, mid.peakR, side.peakL, side.peakR]);
   check('no page errors on the old-WebKit page', rig.errors.length === 0 && rig.logs.filter((l) => !/decod|EncodingError/i.test(l) && !NOT_FOUND.test(l)).length === 0, [rig.errors, rig.logs]);
@@ -816,7 +963,7 @@ async function platform(browser, srv) {
   const raw = await rig.rec(600, () => window.__audio.Sound.play('shot_pulse')), rawSt = await rig.state();
   check('no OfflineAudioContext and a refused audio session: no bake, the live synth plays at the designed level', rawSt.unlocked && !rawSt.baked && Object.keys(rawSt.bank).length === 0 && Math.abs(rel(raw.peak, 0.4614)) < 1.5 && rig.errors.length === 0, [rawSt.baked, raw.peak, rig.errors]);
   console.log('\ndegraded platforms:');
-  note('old WebKit page (prefixed, callback decode, no panner)', `beep centred ${mid.peak} (L|R ${mid.peakL}|${mid.peakR} dBFS), 8 m east ${side.peakL}|${side.peakR} dBFS; recorded takes ${Object.keys(old.bank).filter((id) => old.bank[id].rec).length}`);
+  note('old WebKit page (prefixed, callback decode, no panner)', `beep centred ${mid.peak} (L|R ${mid.peakL}|${mid.peakR} dBFS), 8 m east ${side.peakL}|${side.peakR} dBFS; recorded takes ${Object.keys(was.bank).filter((id) => was.bank[id].rec).length}`);
   note('no OfflineAudioContext', `baked ${rawSt.baked}, shot_pulse from the live synth peaks at ${raw.peak}`);
   await rig.page.close();
 }
@@ -883,7 +1030,11 @@ async function gesture(srv) {
     check('no page errors', rig.errors.length === 0, rig.errors);
     if (wanted('pack')) await pack(browser, srv);
     if (wanted('sfx')) await sfx(browser, srv);
+    if (wanted('hands')) await hands(browser, srv);
+    if (wanted('fight')) await fight(browser, srv);
+    if (wanted('where')) await where(browser, srv);
     if (wanted('platform')) await platform(browser, srv);
+    if (wanted('old')) await old(browser, srv);
     if (wanted('gesture')) await gesture(srv);
   } catch (e) { group = 'run'; check('test run completed', false, String(e && e.stack || e)); }
   await browser.close(); await srv.close();

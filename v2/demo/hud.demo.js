@@ -115,7 +115,7 @@ function roster(mode, opts) {
 function base(mode, opts) {
   const o = opts || {};
   state.tickers.length = 0; ctx.R = null; Lock.id = Lock.out = Lock.maybe = null; Lock.k = 0;
-  G.world = 'sim'; G.role = 'solo'; G.paused = false; G.noHeal = false; G.endAt = 0; G.result = null; state.jump = 0; state.ending = null;
+  G.world = 'sim'; G.role = mode === 'horde' ? 'solo' : 'host'; G.paused = false; G.noHeal = false; G.endAt = 0; G.result = null; state.jump = 0; state.ending = null;
   G.set = { mode, mins: 5, world: 'sim', botCount: 7, botLevel: 2, hit: 'both', lives: o.lives ? 1 : 0 };
   G.cfg = { ...DEFAULT_CFG };
   Object.assign(G.input, { mx: 0, mz: 0, lookX: 0, lookY: 0, fire: false, ads: false, reload: false, swap: false, slot: null, zoom: false, inspect: false, gadget: null, board: false, pause: false, touch: true, locked: false });
@@ -320,7 +320,7 @@ const SCENES = {
   sunreload() { duel(); const s = G.self; s.target = null; s.reloadDur = 600; s.reloadUntil = G.now + 300; },
   sunreload0() { SCENES.sunreload(); G.self.ammo.pulse = 0; },
   sunalert() { duel(); const s = G.self; s.hp = 58; s.target = null; every(1.5, () => bus.emit('gadget', { by: 'p4', g: 'nade', from: [10, 1.4, -4], to: [s.x + 2.2, 0, s.z - 3.4], dur: 0.8, mine: false })); },
-  sunnews() { duel(); feedSun(); G.self.target = null; state.jump = 1.2; kill('me', 'p4', 'pulse', true); every(1.6, () => bus.emit('streak', { n: 10, label: 'Legendary', line: 'legendary' })); },
+  sunnews() { duel(); feedSun(); G.self.target = null; state.jump = 1.2; every(1.6, () => bus.emit('streak', { n: 10, label: 'Legendary', line: 'legendary' })); },
   sunsaid() { duel(); G.self.target = null; kill('p4', 'me', 'pulse'); },
   sunteam() { SCENES.team(); G.world = 'ar'; G.cfg.radar = true; G.pose = duelPose(); G.self.target = { id: 'p3', dist: 31, zone: 'body' }; },
   sunhorde() { SCENES.horde(); G.world = 'ar'; G.cfg.radar = true; G.pose = duelPose(); G.ents.wave.perks = { medic: 1, overclock: 2, plating: 0, siphon: 0 }; const b = bossWave('anvil', 0.64); G.self.target = { id: 'b1', dist: 14.2, zone: 'head' }; b.lastShot = G.now; },
@@ -624,13 +624,17 @@ function shown(node) {
   const r = node.getBoundingClientRect(); return r.width > 1 && r.height > 1;
 }
 const r1 = (v) => Math.round(v * 10) / 10;
+// the simple screen: the place of the weapon in hand lies, unseen, on its number (SPEC 14.4)
+const inHand = (a, b) => a.name === 'ammo' && a.r.y < b.r.y + b.r.h && b.act.startsWith('slot:') && dom.hud.classList.contains('simple') && !!dom.hud.querySelector('[data-act="' + b.act + '"].is-in');
 function audit() {
   const W = View.w, H = View.h, sa = state.sa, out = { w: W, h: H, rot: View.rot, cls: dom.hud.className, mode: dom.hud.dataset.mode, blocks: [], overlaps: [], small: [], unsafe: [], outside: [], centre: [], board: null };
   const list = [];
   dom.hud.querySelectorAll('[data-block],[data-act]').forEach((n) => {
     if (!shown(n)) return;
     const name = n.dataset.act ? 'act:' + n.dataset.act : n.dataset.block, r = rectOf(n);
-    list.push({ name, r, act: n.dataset.act || '' });
+    // on the simple screen the score is two lines of their own width: the clock with the news beside it, and the score under them
+    const rs = name === 'score' && dom.hud.classList.contains('simple') ? Array.from(n.querySelectorAll('.h-clock, .h-zone, .h-side')).filter(shown).map(rectOf) : [r];
+    list.push({ name, r, rs, act: n.dataset.act || '' });
     out.blocks.push(name + ' ' + [r1(r.x), r1(r.y), r1(r.w), r1(r.h)].join(','));
     if (n.dataset.act && n.dataset.act !== '' && getComputedStyle(n).pointerEvents !== 'none') {
       if (r.w < 43.95 || r.h < 43.95) out.small.push(name + ' ' + r1(r.w) + 'x' + r1(r.h));
@@ -642,9 +646,11 @@ function audit() {
     if (!card && r.x < W / 2 + 22 && r.x + r.w > W / 2 - 22 && r.y < H / 2 + 22 && r.y + r.h > H / 2 - 22) out.centre.push(name);
   });
   for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
-    const a = list[i], b = list[j];
-    const ox = Math.min(a.r.x + a.r.w, b.r.x + b.r.w) - Math.max(a.r.x, b.r.x), oy = Math.min(a.r.y + a.r.h, b.r.y + b.r.h) - Math.max(a.r.y, b.r.y);
-    if (ox > 0.6 && oy > 0.6) out.overlaps.push(a.name + ' x ' + b.name + ' ' + r1(ox) + 'x' + r1(oy));
+    const a = list[i], b = list[j]; if (inHand(a, b) || inHand(b, a)) continue;
+    for (const q of a.rs) for (const k of b.rs) {
+      const ox = Math.min(q.x + q.w, k.x + k.w) - Math.max(q.x, k.x), oy = Math.min(q.y + q.h, k.y + k.h) - Math.max(q.y, k.y);
+      if (ox > 0.6 && oy > 0.6) out.overlaps.push(a.name + ' x ' + b.name + ' ' + r1(ox) + 'x' + r1(oy));
+    }
   }
   const board = $('hudBoard');
   if (board && shown(board)) {

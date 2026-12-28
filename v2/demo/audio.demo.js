@@ -3,6 +3,7 @@
 //   node tools/shot.cjs demo/audio.demo.js --w 1600 --h 1100 --steps all,weapons,armoury,hands,blasts,music,mix --touch 0
 // test/e2e/audio.cjs drives window.__audioLab (measurements) and window.__audio (the live module) from this page.
 import { GUNS as TAKES } from '../src/audio/takes.js';
+import { placeOf } from '../src/audio/place.js';
 import { Sound } from '../src/audio/audio.js';
 import { bus } from '../src/core/bus.js';
 import { G, resetSelf, setPhase } from '../src/core/state.js';
@@ -181,18 +182,22 @@ const burst = (w, vol) => mixRun(1.2 + 10 * Math.max(WEAPONS[w].gap, 0.05), (rig
 }, vol);
 /** The firefight of mixTests() with recordings: six people holding the trigger, and a grenade. */
 const packFight = (vol) => mixRun(4.8, (rig) => { rig.E.bank = lab.engine().bank; six('forge', ['monsoon', 'cyclone', 'cadence', 'scatter', 'skylark'])(rig); rig.play('boom', T0 + 1.5, {}, lab.spatial(0, 0, 0, 5, -3, 16, {})); }, vol);
-async function mixTests() {
-  const out = {}, bed = (rig) => { rig.music('match', 0); rig.tick(4.8); firefight(rig); };
-  for (const w of FIRST) {
+/** part: 0 the first two weapons, 1 the other two, 2 the crowds, 3 the first sounds of a mixer; none: all of them. */
+async function mixTests(part) {
+  const all = part == null, out = {}, bed = (rig) => { rig.music('match', 0); rig.tick(4.8); firefight(rig); };
+  for (const w of all ? FIRST : part < 2 ? FIRST.slice(part * 2, part * 2 + 2) : []) {
     out['single_' + w] = await mixRun(2.5, scenarios.single('shot_' + w));
     out['managed_' + w] = await mixRun(2.5, scenarios.managed('shot_' + w));
     out['raw_' + w] = await mixRun(2.5, scenarios.raw('shot_' + w));
     out['raw_' + w + '_max'] = await mixRun(2.5, scenarios.raw('shot_' + w), LOUD);
   }
+  if (all || part === 2) {
   out.raw_all4_plus_boom_max = await mixRun(3.3, (rig) => { let i = 0; for (const w of FIRST) for (let n = 0; n < 5; n++) rig.play('shot_' + w, T0 + (i++) * 0.004, { key: 'k' + i, grp: 'g' + i }); rig.play('boom', T0 + 0.01); }, LOUD);
   for (const [name, own, others] of SIX) { out['six_' + name] = await mixRun(4.8, six(own, others)); out['six_' + name + '_max'] = await mixRun(4.8, six(own, others), LOUD); }
   out.firefight = await mixRun(4.8, bed);
   out.firefight_max = await mixRun(4.8, bed, LOUD);
+  }
+  if (!all && part !== 3) return out;
   for (const id of ['ui_tap', 'beep', 'boom']) { out['first_' + id] = await mixRun(2.8, scenarios.first(id)); out['later_' + id] = await mixRun(2.8, scenarios.single(id)); }
   out.first_20_scatter_max = await mixRun(2.5, (rig) => { for (let i = 0; i < 20; i++) rig.play('shot_scatter', 0.002 + i * 0.005, { key: 'k' + i, grp: 'g' + i }); }, LOUD);
   return out;
@@ -256,7 +261,8 @@ function recStop(winMs = 100) {
   for (let i = tailFrom; i < L.length; i++) tail = Math.max(tail, Math.abs(L[i]), Math.abs(R[i]));
   for (let p = 0; p + win <= L.length; p += win) { let e = 0; for (let i = p; i < p + win; i++) e += mono[i] * mono[i]; quiet = Math.min(quiet, Math.sqrt(e / win)); }
   return { quietestDb: r1(dB(quiet === Infinity ? 0 : quiet)), seconds: Math.round(n / sr * 100) / 100, peak: Math.round(Math.max(pl, pr) * 1e4) / 1e4, peakL: r1(dB(pl)), peakR: r1(dB(pr)), rmsL: r1(dB(Math.sqrt(sl / n))), rmsR: r1(dB(Math.sqrt(sr2 / n))),
-    nan, onsetMs: first < 0 ? -1 : Math.round(first / sr * 1000), lastQuarterSecondPeakDb: r1(dB(tail)), centroid: Math.round(centroid(mono, sr, 0, mono.length, 2)) };
+    nan, onsetMs: first < 0 ? -1 : Math.round(first / sr * 1000), lastQuarterSecondPeakDb: r1(dB(tail)), centroid: Math.round(centroid(mono, sr, 0, mono.length, 2)), airDb: r1(dB(above(mono, sr, 3000).rms)),
+    shape: [1000, 2000, 4000, 8000, 12000].map((hz) => r1(dB(above(mono, sr, hz).rms))) };
 }
 /** Peak (dBFS) of every baked or recorded buffer in the live bank: { id: [variant peaks] }. */
 function bankPeaks() {
@@ -284,7 +290,16 @@ async function run(seconds, drive) {
   }
   window.__manual = false;
 }
+/** How a place answers a shot of mine: its answer beside the shot itself (dB), and how much of the answer comes in the first 50 ms (dB). */
+async function answers(place, answer, id = 'shot_spark') {
+  const quiet = { ...DEFAULT_CFG, vol: 0.35, sfx: 0.7, place }, base = answer || placeOf(place), take = lab.engine().bank;
+  const one = async (wet) => { const b = await lab.mix(2.4, (rig) => { rig.E.bank = take; rig.play(id, 0.1, { rate: 1 }); }, { ...quiet, answer: { ...base, wet } }, 48000); return [b.getChannelData(0), b.getChannelData(1)]; };
+  const dry = await one(0), wet = await one(base.wet), n = dry[0].length, cut = Math.round(0.15 * 48000); let d = 0, w = 0, early = 0;
+  for (let c = 0; c < 2; c++) for (let i = 0; i < n; i++) { const x = dry[c][i], y = wet[c][i] - x; d += x * x; w += y * y; if (i < cut) early += y * y; }
+  return { db: r1(10 * Math.log10(w / d + 1e-12)), early: r1(10 * Math.log10(early / (w + 1e-30) + 1e-12)) };
+}
 window.__audioLab = {
+  answers,
   run, warmup, measure: async (id, opts) => strip(await measure(id, opts)),
   measureAll: async () => { const out = []; for (const id of lab.ids) out.push(strip(await measure(id))); return out; },
   mixTests, apart, burst: (w, max) => burst(w, max ? LOUD : null), packFight: (max) => packFight(max ? LOUD : null), musicTest: async (name, seconds) => strip(await musicTest(name, seconds)), wav, recStart, recStop, bankPeaks,

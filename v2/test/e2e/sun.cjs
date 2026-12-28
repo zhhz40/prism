@@ -210,7 +210,8 @@ async function drawn(page, lab, list, name, judge) {
     const { ctx, page, errors } = await newPage(browser, { w, h, scale: SCALE });
     await page.goto(srv.url + '/.tmp/sun.html?test=1'); await page.waitForFunction(() => window.__ready === true, null, { timeout: 30000 });
     // the glass of a 14 Pro Max: in a browser tab the page starts right of the camera cut-out by itself; from the home screen it has all of it and the safe areas
-    await page.evaluate((s) => window.__step(s), step + (w === 932 ? '+sa' : '')); await sleep(step === 'sunnews' ? 700 : 420);
+    await page.evaluate((s) => window.__step(s), step + (w === 932 ? '+sa' : '')); await sleep(420);
+    if (step === 'sunnews') await page.waitForFunction(() => +getComputedStyle(document.getElementById('hudBanner')).opacity > 0.99, null, { timeout: 6000 }).catch(() => {});      // a run of tags is said when the word OUT has gone
     await page.evaluate((on) => document.getElementById('hud').classList.toggle('ring0', on), step.startsWith('sunreload0'));
     await page.evaluate(halt); await page.evaluate(ink, null);
     const shot = async () => (await page.screenshot({ animations: 'allow' })).toString('base64');

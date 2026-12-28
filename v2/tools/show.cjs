@@ -114,10 +114,10 @@ function driver() {
     await tap(page, '#btnShop');
     for (const [i, tab] of ['blasters', 'finishes', 'beams', 'boosts', 'cash'].entries()) { await tap(page, '#shopTab-' + tab); await snap(page, '0' + (3 + i) + '-shop-' + tab); }
     await tap(page, '#shopTab-finishes');
-    await tap(page, '#shopItem-f-carbon .sh-act');
+    await tap(page, '#shopItem-f-carbon'); await tap(page, '#shopTake');
     await snap(page, '08-shop-confirm');
     await tap(page, '#shopCancel');
-    await poke(page, '#shopItem-f-gold .sh-act');                  // too expensive: says what is missing
+    await tap(page, '#shopItem-f-gold'); await poke(page, '#shopTake');                  // more than there is: the price stays, the button is dim
     await snap(page, '09-shop-locked');
     await moduleErrors(page, 'shop'); await p.ctx.close();
   });
@@ -158,7 +158,7 @@ function driver() {
     await until(page, () => window.__pt.G.phase === 'lobby');
     await page.evaluate(() => { window.__pt.mods.Flow.addBot(2); window.__pt.mods.Flow.addBot(2); window.__pt.mods.Flow.addBot(1); });
     await sleep(900);
-    await page.evaluate(() => document.getElementById('lbFair').scrollIntoView({ block: 'center' }));
+    await tap(page, '#btnMatch'); await tap(page, '#btnMatchMore');
     await tap(page, '#lbFair'); await sleep(900);
     await snap(page, '14-lobby-fair-play');
     await moduleErrors(page, 'lobby'); await p.ctx.close();

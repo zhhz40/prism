@@ -14,14 +14,61 @@ const PACK = win.PT_SFX, lab = Sound.lab;
 /** RL-like tables of the view model, read from its source (it needs three.js to be imported). */
 const table = (name) => vm.runInNewContext('(' + read('src/render/viewmodel.js').match(new RegExp(`${name} = (\\{[^}]*\\})`))[1] + ')');
 
-test('every weapon that fires has its own recorded report with three takes', () => {
+test('every weapon that fires has its own recorded report with four takes or more', () => {
   assert.deepEqual(Object.keys(T.GUNS).sort(), T.FIRING.slice().sort()); assert.equal(T.FIRING.length, 17);
   const seen = new Set();
   for (const id of T.FIRING) {
-    const t = PACK['shot_' + id]; assert.ok(t, id); assert.equal(t[2].length, 3, id);
+    const t = PACK['shot_' + id]; assert.ok(t, id); assert.ok(t[2].length >= 4, id);
     for (const [, b64] of t[2]) { assert.ok(!seen.has(b64), id + ' shares a take'); seen.add(b64); }
   }
   for (const id of ['blade_quick', 'blade_hit', 'blade_miss', 'draw_blade']) assert.ok(PACK[id], 'the blade: ' + id);
+});
+
+test('takes come in turn: none returns before most of the others were heard, and a burst has no pattern', () => {
+  const rnd = (() => { let a = 7; return () => (a = a * 16807 % 2147483647) / 2147483647; })();
+  for (const n of [4, 5, 6]) {
+    const q = [], seen = []; for (let i = 0; i < 400; i++) seen.push(T.nextTake(q, n, rnd));
+    for (let i = 0; i < 400; i++) for (let k = 1; k < n - 1 && i + k < 400; k++) assert.notEqual(seen[i], seen[i + k], `take ${seen[i]} of ${n} again after ${k}`);
+    const times = seen.reduce((o, k) => { o[k]++; return o; }, new Array(n).fill(0)); assert.ok(times.every((t) => t > 400 / n * 0.7), times.join());
+    let same = 0; for (let i = n; i < 400; i++) if (seen[i] === seen[i - n]) same++; assert.ok(same < 400 * 0.8, `${n}: the round of takes is not the same each time`);
+  }
+  const q = []; assert.deepEqual([0, 1, 2, 3].map(() => T.nextTake(q, 1, rnd)), [0, 0, 0, 0]); T.nextTake(q, 4, rnd); assert.equal(q.length, 4, 'takes that are decoded later join in');
+});
+
+test('distance: the close, the middle and the distant recording hand over with the same power, never more than two at once', () => {
+  let was = null; const o = {};
+  for (let d = 0; d <= 90; d += 0.5) {
+    T.layers(d, o); const p = o.near ** 2 + o.mid ** 2 + o.far ** 2; assert.ok(Math.abs(p - 1) < 1e-9, d + ' m: ' + p);
+    assert.ok([o.near, o.mid, o.far].filter((v) => v > 1e-6).length <= 2, d + ' m');
+    if (was) assert.ok(o.near <= was.near + 1e-9 && o.far >= was.far - 1e-9, d + ' m'); was = { ...o };
+  }
+  T.layers(5, o); assert.deepEqual(o, { near: 1, mid: 0, far: 0 }); T.layers(29, o); assert.ok(o.near === 0 && o.mid === 1); T.layers(70, o); assert.ok(o.far === 1 && o.mid === 0);
+  for (const id of T.FIRING) for (const x of [T.midId(id), T.farId(id)]) { assert.ok(PACK[x] && PACK[x][2].length >= 3, x); assert.ok(T.EXTRA[x], x); }
+});
+
+test('a report is never louder from further away, whatever recording plays it', () => {
+  const o = {}, db = (v) => 20 * Math.log10(v), M = { near: -21, mid: -25, far: -25.5 };      // loudness of the takes as tools/sfx/look.py measures them (mid calibre)
+  let was = 0; for (let d = 2; d <= 80; d += 2) {
+    T.layers(d, o); const s = (ref, m, v) => (v ? (v * lab.spatial(0, 0, 0, 0, -d, ref, {}).gain * 10 ** (m / 20)) ** 2 : 0);
+    const l = db(Math.sqrt(s(9, M.near, o.near) + s(T.EXTRA.mid_mid.ref, M.mid, o.mid) + s(T.EXTRA.far_mid.ref, M.far, o.far))); if (was) assert.ok(l < was + 0.3, `${d} m: ${l.toFixed(1)} after ${was.toFixed(1)}`); was = l;
+  }
+});
+
+test('the last round out: the action stays open, except where a hand works it', () => {
+  for (const id of T.FIRING) { const l = T.lastRound(id); if (['scatter', 'longshot', 'skylark'].includes(id)) assert.equal(l, null, id); else assert.ok(PACK[l.id] && l.at > 0.02 && l.at < 0.09, id); }
+  assert.equal(T.lastRound('spark').id, 'slide_lock'); assert.equal(T.lastRound('forge').id, 'bolt_lock'); assert.equal(T.lastRound('edge'), null);
+});
+
+test('a shot sounds like what it meets: plaster indoors, render outside, a wooden top, cloth', () => {
+  const hit = (n, p, soft) => ({ n, p, soft }), wall = hit([0, 0, 1], [0, 1.4, -3], false), table = hit([0, 1, 0], [0, 0.75, -2], false), floor = hit([0, 1, 0], [0, 0, -2], false);
+  assert.equal(T.wallId(wall, 'floor'), 'wall_hard'); assert.equal(T.wallId(wall, 'stone'), 'wall_stone'); assert.equal(T.wallId(table, 'floor'), 'wall_wood'); assert.equal(T.wallId(floor, 'floor'), 'wall_wood');
+  assert.equal(T.wallId(floor, 'stone'), 'wall_stone'); assert.equal(T.wallId(floor, 'grass'), 'wall_soft'); assert.equal(T.wallId(hit([0, 1, 0], [0, 0.45, -2], true), 'floor'), 'wall_soft');
+  for (const id of ['wall_hard', 'wall_stone', 'wall_wood', 'wall_soft']) assert.ok(PACK[id][2].length >= 3, id + ' in a few versions');
+});
+
+test('what was made by the computer before is recorded now', () => {
+  for (const id of ['tagged', 'out', 'back', 'heartbeat', 'wall_hard', 'wall_soft', 'strike_siren', 'strike_fall', 'turret_fire', 'mus_menu']) assert.ok(PACK[id], id);
+  assert.deepEqual(lab.ids.filter((id) => !PACK[id]).sort(), ['bolt', 'draw_heavy', 'draw_shotgun', 'draw_side', 'draw_sniper', 'inspect', 'reload', 'respawn', 'swap'].filter((id) => !PACK[id]).sort(), 'only what is played step by step has no recording of its own');
 });
 
 test('silenced weapons are softer than every other by design, have no open-air tail and do not carry', () => {
@@ -33,10 +80,10 @@ test('silenced weapons are softer than every other by design, have no open-air t
 });
 
 test('every id a plan or an event can ask for is in the pack or has a synth', () => {
-  const ask = new Set(Object.keys(T.EXTRA));
+  const ask = new Set([...Object.keys(T.EXTRA), ...['stone', 'floor', 'grass'].map(T.stepOn)]);
   for (const id of WEAPON_IDS) {
     for (const s of [...T.drawPlan(id, WEAPONS[id].draw), ...T.inspectPlan(id)]) ask.add(s.id);
-    if (!WEAPONS[id].melee) { for (const left of [0, 1]) for (const s of T.reloadPlan(id, WEAPONS[id].reload, left)) ask.add(s.id); for (const g of ['stone', 'floor']) ask.add(T.shedId(id, g)); }
+    if (!WEAPONS[id].melee) { for (const left of [0, 1]) for (const s of T.reloadPlan(id, WEAPONS[id].reload, left)) ask.add(s.id); for (const g of ['stone', 'floor', 'grass', 'cloth']) ask.add(T.shedId(id, g)); ask.add(T.midId(id)); ask.add(T.farId(id)); if (T.lastRound(id)) ask.add(T.lastRound(id).id); }
   }
   for (const id of ask) assert.ok(PACK[id], id + ' is not in the pack');
   for (const id of Object.keys(PACK)) assert.ok(lab.defs[id] || T.EXTRA[id], id + ' has no voice settings');
@@ -78,23 +125,24 @@ test('a draw has cloth first and ends with the hand on the weapon, inside its ti
   assert.equal(new Set(seen.values()).size, seen.size);
 });
 
-test('cases ring on stone, are dull on a floor and are not heard on grass; a far report takes over with distance', () => {
+test('cases ring on stone, are dull on a floor and only just heard on grass, a carpet or a sofa; steps know the ground', () => {
   assert.equal(T.ground('sim', 'yard'), 'stone'); assert.equal(T.ground('ar', 'room'), 'floor'); assert.equal(T.ground('ar', 'field'), 'grass');
   assert.equal(T.shedId('pulse', 'stone'), 'case_stone'); assert.equal(T.shedId('pulse', 'floor'), 'case_floor'); assert.equal(T.shedId('scatter', 'stone'), 'case_hull');
-  assert.equal(T.shedId('pulse', 'grass'), ''); assert.equal(T.shedId('edge', 'stone'), '');
-  assert.equal(T.farShare(5), 0); assert.equal(T.farShare(80), 1); assert.ok(T.farShare(30) > 0.2 && T.farShare(30) < 0.6);
+  assert.equal(T.shedId('pulse', 'grass'), 'case_soft'); assert.equal(T.shedId('scatter', 'cloth'), 'case_soft'); assert.equal(T.shedId('edge', 'stone'), '');
+  assert.ok(PACK.case_soft[0] < PACK.case_floor[0] && PACK.case_floor[0] <= PACK.case_stone[0]);
+  assert.deepEqual(['stone', 'floor', 'grass'].map(T.stepOn), ['step', 'step_in', 'step_grass']);
 });
 
-test('the pack keeps its limits: under 1.2 MB, MP3, under 25 MB decoded together with the voice', () => {
-  assert.ok(src.length < 1.2e6, `${src.length} bytes`);
-  let sfx = 0; for (const [id, [pk, soft, takes]] of Object.entries(PACK)) {
-    assert.ok(pk <= -1 && pk >= -24 && (soft === 0 || soft === 1), id);
-    for (const [sec, b64] of takes) { assert.ok(sec > 0.04 && sec < 2, id); sfx += sec; const h = Buffer.from(b64.slice(0, 8), 'base64'); assert.ok(h[0] === 0xff && (h[1] & 0xe6) === 0xe2, id + ' is an MP3 frame, no tag before it'); }
+test('the pack keeps its limits: under 1.8 MB, MP3, under 25 MB decoded together with the voice', () => {
+  assert.ok(src.length < 1.8e6, `${src.length} bytes`);
+  let held = 0; for (const [id, [pk, soft, takes]] of Object.entries(PACK)) {
+    assert.ok(pk <= -1 && pk >= -30 && (soft === 0 || soft === 1), id);
+    for (const [sec, b64, head] of takes) { assert.ok(sec >= 0.04 && sec < (id.startsWith('mus_') ? 13 : 3), id); held += sec * T.rateOf(id); assert.ok(typeof head === 'number' && Math.abs(head) < 1000, id + ' knows where it starts'); const h = Buffer.from(b64.slice(0, 8), 'base64'); assert.ok(h[0] === 0xff && (h[1] & 0xe6) === 0xe2, id + ' is an MP3 frame, no tag before it'); }
   }
   const vo = {}; vm.runInNewContext(read('assets/audio-pack.js'), { window: vo });
   const voice = Object.values(vo.PT_AUDIO).reduce((n, b) => n + (b.length - b.indexOf(',') - 1) * 0.75 / 8000, 0);      // 64 kbit/s
-  const bytes = (sfx * lab.rates.sfx + voice * lab.rates.voice) * 4;
-  assert.ok(bytes < 25e6, `${(bytes / 1e6).toFixed(1)} MB: ${sfx.toFixed(1)} s of effects, ${voice.toFixed(1)} s of voice`);
+  const bytes = (held + voice * T.RATES.voice) * 4;
+  assert.ok(bytes < 25e6, `${(bytes / 1e6).toFixed(1)} MB: ${(held * 4 / 1e6).toFixed(1)} MB of effects, ${voice.toFixed(1)} s of voice`);
 });
 
 test('decoding starts with what I carry and the interface', () => {

@@ -2,8 +2,9 @@
 // code after the network. rules: shots over the sofa and into it, at the wardrobe with a bot behind it, grenades against the wall, over the sofa and onto it,
 // the old magazine on the floor, a bot that hides and comes back. modes: a whole match alone of each mode with real things on. mixed: two phones, one of them with real things
 // and one without. friend: a real person in the camera picture, whose body the depth network sees too (PT_FRIEND=day or dim: one of the two).
-// ages: this page and an older one in one match, each as the host once (PT_OLD=folder with the older build's files, PT_AGES=host or guest: which of them is the old one).
+// ages: this page and an older one in one match, each as the host once (PT_OLD=folder with the older build's files, PT_AGES=host or guest: which of them is the old one); and the link of each, opened on the other.
 // seats: a friend far off with real things of his own: his phone says where a bot is in reach, and the bots come there.
+// spot: the same in a Room as the lobby opens it: the camera is the tag check, no phone is asked where it is, and the host holds both friends at one spot.
 // K: what artest.cjs lends: { scenario, phonePage, duoLobby, st, until, sleep, withClip }.
 const { makeEyesIn, twoPictures, un } = require('./coverscene.cjs');
 
@@ -215,6 +216,11 @@ module.exports = (K) => {
       try { d = await duoLobby(browser, base, { mode: 'ffa', world: 'ar', hit: 'gps', mins: 10, lives: 0 }, { drone: 1, metres: 6, ...mine, [old + 'Dist']: dir }); } catch (e) { s.check(tag + 'they meet in a lobby', false, String(e && e.message || e).split('\n')[0]); continue; }
       const host = d.a.page, guest = d.page, me = old === 'host' ? guest : host, other = old === 'host' ? host : guest; const knows = await other.evaluate(() => !!window.__pt.mods.Room), alone = old === 'host' && !knows;      // older than real cover, or only older
       s.check(tag + 'they meet in a lobby' + (knows ? '' : ', one with real things in the game and one without'), await me.evaluate(() => !!window.__pt.mods.Room), null); s.notes.push('the old page ' + (knows ? 'has' : 'has no') + ' real cover');
+      { // the link the host sends, tapped on a third phone that has the other page: it must lead into this game there too (an old page reads "#CODE" behind the address and nothing else)
+        const link = await host.evaluate(async () => { let url = ''; Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (t) => { url = t; } } }); const b = document.getElementById('btnCopy'); if (b) b.click(); for (let i = 0; i < 60 && !url; i++) await new Promise((r) => setTimeout(r, 50)); return url; }).catch(() => ''), u = link ? new URL(link) : null;
+        const third = u ? await phonePage(browser, base + '&local=1' + (u.search.length > 1 ? '&' + u.search.slice(1) : '') + u.hash, { gps: false, dist: old === 'guest' ? dir : undefined }).catch(() => null) : null;
+        const got = third ? await third.page.evaluate(() => { const f = document.getElementById('joinCode'), t = document.querySelector('.sc-inv-title'); return { field: f ? f.value : null, invite: !!document.querySelector('.sc-invited'), title: t ? t.textContent : '' }; }) : null;
+        s.check(tag + (old === 'guest' ? 'the link the new page sends is read by the old one: the code stands in its Join field' : 'the link the old page sends opens the invitation on the new one'), !!got && (old === 'guest' ? got.field === d.code : got.invite && /invited|wants to play/.test(got.title)), { link, got }); if (third) await third.ctx.close(); }
       await me.evaluate(() => { const pt = window.__pt; pt.mods.Room.turnOn(); pt.G.cfg.arSafety = true; Object.defineProperty(pt.G.pose, 'dark', { get: () => true, set() {}, configurable: true }); }); await host.evaluate(() => { const pt = window.__pt; pt.mods.Bots.tick = () => {}; setInterval(() => { pt.mods.Host.H.ents.drops.length = 0; }, 100); return pt.mods.Flow.start(); });
       const F = await phone(me), play = (q) => until(q, () => window.__pt.G.phase === 'play', null, 25000); await me.bringToFront(); if (old === 'guest') await F.floor(); s.check(tag + 'both play', await play(host) && await play(guest), [(await st(host)).phase, (await st(guest)).phase]);
       for (let i = 0; old === 'host' && (alone ? i < 14 : i <= 40 && (await F.cov()).state !== 'on'); i++) await F.glide(5 - 35 * Math.cos(i * 0.6), -31 + 3 * Math.sin(i), 60); await sleep(800); const c = await F.cov();
@@ -227,11 +233,13 @@ module.exports = (K) => {
     }
     return s;
   }
-  /** The host has no real cover, his friend thirty metres off has (a guest's floor look waits for nobody in a match; here the 3-2-1 waits for it): his phone says places, the host knows them and nothing else, and the bots come where that phone sees them. */
-  async function seats(browser, base) {
-    const s = scenario('seats'), E = await makeEyesIn(), d = await duoLobby(browser, base, { mode: 'ffa', world: 'ar', hit: 'gps', mins: 10, lives: 0, space: 'room' }, { drone: 1, metres: 30, before: (q) => E.put(q) }), host = d.a.page, guest = d.page; await host.evaluate(() => window.__pt.mods.Flow.addBot(1));
+  /** The friend of d (a two-phone lobby) has real things of his own, the host has no real cover (a guest's floor look waits for nobody in a match; here the 3-2-1 waits for it): his phone says places, the host knows them and nothing else,
+   *  and the bots come where that phone sees them. o.tap: the host taps Start in the lobby, which asks his phone for what the game needs; o.share: of the looks, how many must find a bot in the friend's reach; o.also(host, guest): more to check while they play. */
+  async function reached(s, d, o = {}) {
+    const host = d.a.page, guest = d.page; await host.evaluate(() => window.__pt.mods.Flow.addBot(1));
     await guest.evaluate(() => { const pt = window.__pt, S = pt.mods.Room.seats, words = S.words; pt.mods.Room.turnOn(); Object.defineProperty(pt.G.pose, 'dark', { get: () => true, set() {}, configurable: true }); window.__said = []; S.words = (now) => { const v = words(now); if (v) window.__said.push([performance.now() / 1000, ...v]); return v; }; });
-    await host.evaluate(() => { const pt = window.__pt; pt.G.cfg.arSafety = true; setInterval(() => { const H = pt.mods.Host.H; if (H.phase === 'countdown' && !window.__go) H.playAt = H.now + 3.4; for (const q of H.players.values()) if (!q.bot) q.hp = 100; }, 100); return pt.mods.Flow.start(); });
+    await host.evaluate((tap) => { const pt = window.__pt; pt.G.cfg.arSafety = true; setInterval(() => { const H = pt.mods.Host.H; if (H.phase === 'countdown' && !window.__go) H.playAt = H.now + 3.4; for (const q of H.players.values()) if (!q.bot) q.hp = 100; }, 100); if (!tap) return pt.mods.Flow.start(); document.getElementById('btnStart').click(); return null; }, !!o.tap);
+    if (o.tap) s.check('the host taps Start, his phone is asked, and the 3-2-1 runs', await until(host, () => window.__pt.G.phase === 'countdown' || window.__pt.G.phase === 'play', null, 25000), await host.evaluate(() => [window.__pt.G.phase, !!window.__pt.G.pose.camera, !!window.__pt.G.pose.ok, (document.querySelector('.sc-modal') || {}).innerText || '']));
     const F = await phone(guest); await guest.bringToFront(); const go = until(guest, () => window.__pt.mods.Room.state === 'on', null, 60000).then(() => host.evaluate(() => { window.__go = true; })); const on = await F.floor(); await go;
     for (let i = 0; i < 12 && !(await guest.evaluate(() => window.__pt.mods.Room.mapped)); i++) await F.glide(5 - 35 * Math.cos(i * 0.6), -31 + 3 * Math.sin(i), 60); s.check('the guest showed the floor, his real things are known', on && await guest.evaluate(() => window.__pt.mods.Room.mapped), await F.cov());
     const G = [...await host.evaluate(() => [...window.__pt.mods.Host.H.players.values()].map((q) => [q.id, q.bot]))].find(([id, bot]) => !bot && id !== 'host'), id = G && G[0], rows = [], known = new Set(); let some = 0;
@@ -242,8 +250,26 @@ module.exports = (K) => {
     const said = await guest.evaluate(() => window.__said), words = said.filter((m) => m.length > 1), all = new Set(words.flatMap((m) => { const l = []; for (let i = 1; i < m.length; i += 2) l.push(m[i].toFixed(1) + ',' + m[i + 1].toFixed(1)); return l; })), secs = said.length > 1 ? said[said.length - 1][0] - said[0][0] : 0;
     s.check('his phone says places, three at a time and no more than once a second', words.length >= 4 && words.every((m) => m.length <= 7 && m.length % 2 === 1) && said.length <= secs + 2, { said: said.length, secs: +secs.toFixed(1), last: words[words.length - 1] });
     s.check('they are in the host\'s game as he said them, and the host, who has no real cover, has none of his own', some > 3 && known.size > 2 && [...known].every((p) => all.has(p)) && !rows.some((r) => r.own), { some, known: known.size, all: all.size, strange: [...known].filter((p) => !all.has(p)).slice(0, 4) });
-    const there = rows.filter((r) => r.in).length; s.check('a bot stands where the guest\'s own phone would see him, most of the time', there >= rows.length * 0.5, { there, of: rows.length, rows: rows.map((r) => r.in + '/' + r.bots).join(' ') });
+    const there = rows.filter((r) => r.in).length; s.check('a bot stands where the guest\'s own phone would see him, most of the time', there >= rows.length * (o.share || 0.5), { there, of: rows.length, rows: rows.map((r) => r.in + '/' + r.bots).join(' ') });
+    if (o.also) await o.also(host, guest);
     const a = await st(host), b = await st(guest); s.check('no errors on either, both still in it', !a.errors.length && !b.errors.length && !d.a.errors.length && !d.berr.length && a.phase === 'play' && b.phase === 'play', [a.errors, b.errors, d.a.errors, d.berr, a.phase, b.phase]); await d.a.ctx.close(); return s;
   }
-  return { rules, modes, mixed, friend, ages, seats, phone, place };
+  /** The host has no real cover, his friend thirty metres off has: where each of them is the phones say (the tag check is the location). */
+  async function seats(browser, base) {
+    const s = scenario('seats'), E = await makeEyesIn(), d = await duoLobby(browser, base, { mode: 'ffa', world: 'ar', hit: 'gps', mins: 10, lives: 0, space: 'room' }, { drone: 1, metres: 30, before: (q) => E.put(q) }); return reached(s, d);
+  }
+  /** A Room as the lobby opens it (SPEC 15.2; Flow.host picks the tag check for a room: the camera): no phone is asked where it is, and neither would say. The host holds both friends at one spot of the frame, and the friend,
+   *  who has real things of his own, still has bots where his phone sees them. The phones are made ready by the lobby's own buttons: "I am ready" on the friend's, Start on the host's. */
+  async function spot(browser, base) {
+    const s = scenario('spot'), E = await makeEyesIn(), asked = (q) => q.evaluate(() => { window.__place = 0; const g = navigator.geolocation; for (const k of ['watchPosition', 'getCurrentPosition']) { const was = g[k].bind(g); g[k] = (...a) => { window.__place++; return was(...a); }; } });
+    const d = await duoLobby(browser, base, { mode: 'ffa', world: 'ar', mins: 10, lives: 0, space: 'room' }, { drone: 1, gps: false, prep: 'lobby', first: asked, before: async (q) => { await asked(q); await E.put(q); } }), host = d.a.page, guest = d.page;
+    const lobby = await guest.evaluate(() => ({ set: window.__pt.G.set, rows: [...document.querySelectorAll('.sc-lb-ar .sc-check b')].map((b) => b.textContent), camera: !!window.__pt.G.pose.camera, motion: !!window.__pt.G.pose.ok, head: (document.querySelector('.sc-lb-ar h2') || {}).textContent }));
+    s.check('a Room opens with the camera as its tag check, and the friend\'s lobby asks for the camera and motion and for no location', (await host.evaluate(() => window.__pt.G.set.hit)) === 'cam' && lobby.set.hit === 'cam' && lobby.set.space === 'room' && lobby.rows.join() === 'Camera,Motion' && lobby.camera && lobby.motion, lobby);
+    return reached(s, d, { tap: true, share: 0.5, also: async () => {
+      const at = await host.evaluate(() => [...window.__pt.mods.Host.H.players.values()].filter((q) => !q.bot).map((q) => ({ x: q.x, z: q.z, fix: !!q.fix, live: window.__pt.mods.Host.H.now - q.fixAt < 12 })));
+      s.check('the host holds both friends at one spot: nobody has said where he is', at.length === 2 && Math.hypot(at[0].x - at[1].x, at[0].z - at[1].z) < 1 && at.every((q) => !q.fix && !q.live), at);
+      const n = [await host.evaluate(() => window.__place), await guest.evaluate(() => window.__place)]; s.check('neither phone was asked where it is, from the lobby to the match', n[0] === 0 && n[1] === 0, n);
+    } });
+  }
+  return { rules, modes, mixed, friend, ages, seats, spot, phone, place };
 };

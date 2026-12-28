@@ -291,7 +291,7 @@ async function errors(browser, srv) {
 
   const S = await open(browser, srv, broker, { name: 'blocked', cdn: 'none', expectLogs: true });
   r = await timed(call(S, 'host'));
-  check('PeerJS cannot load from any CDN: the viewer message', !r.ok && r.error === TEXT.viewer && same(S.scripts, URLS) && r.ms < 4000, { r, scripts: S.scripts });
+  check('PeerJS cannot load from any CDN: the match server is out of reach (no word of a viewer: this is a browser)', !r.ok && r.error === TEXT.server && same(S.scripts, URLS) && r.ms < 4000, { r, scripts: S.scripts });
   await S.ctx.setOffline(true);
   r = await call(S, 'join', code);
   check('and when the device is offline it says so', !r.ok && r.error === TEXT.offline, r);

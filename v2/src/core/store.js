@@ -17,6 +17,7 @@ export const DEFAULT_CFG = {
   adsSens: 0.6,       // extra multiplier while aiming down sights
   invertY: false,
   vol: 0.8, sfx: 1, voice: 1, music: 0.5,   // 0..1
+  ears: 'phone',      // phone | headphones: how a direction is told (sound; headphones hear all round and above, SPEC 6.14)
   haptics: true,
   flick: true,        // snap the phone down to reload (only where the phone itself aims)
   lefty: false,       // mirror the touch layout
@@ -35,7 +36,7 @@ export const DEFAULT_CFG = {
 
 /** What Settings can set at all: [lowest, highest] of a number, the choices of a word. A code from outside brings nothing else. */
 const CFG_RANGE = { sens: [0.3, 2.5], adsSens: [0.2, 1.2], vol: [0, 1], sfx: [0, 1], voice: [0, 1], music: [0, 1], arFov: [45, 90] };
-const CFG_CHOICE = { quality: ['auto', 'low', 'high'], arSpace: ['room', 'yard', 'field'], controls: ['simple', 'pro'] };
+const CFG_CHOICE = { quality: ['auto', 'low', 'high'], arSpace: ['room', 'yard', 'field'], controls: ['simple', 'pro'], ears: ['phone', 'headphones'] };
 const STAT_CAP = 1e9;
 export const NAME_MAX = 14;
 /** A name as the game writes it: one line, no control signs, at most NAME_MAX characters and no half of one at the end. */

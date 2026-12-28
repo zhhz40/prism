@@ -60,7 +60,7 @@ const PHONES = {
     find: { state: 'off', ms: 0, where: 'worker', gpu: false }, cover: { route: '', why: 'old', here: false, ms: 0, state: 'off', step: 0 }, line: 0, sound: 2, mem: 0, cores: 6 },
 };
 ctx.mods.Check = async (env, say) => { demo.checks = (demo.checks || 0) + 1; demo.stop = env.stop; demo.ended = 0; env.stop.end = () => { demo.ended++; }; const r = { no: {}, ...demo.found }; say(r, 0.4); if (demo.half) { await new Promise(() => {}); } say(r, 1); return r; };
-function checked(r) { demo.found = r; G.cfg.arSafety = true; tap('#btnSettings'); tap('#btnCheck'); }
+function checked(r) { demo.found = r; G.cfg.arSafety = true; tap('#btnSettings'); tap('#cfgTab-place'); tap('#btnCheck'); }
 
 Object.assign(STEPS, {
   // home
@@ -71,11 +71,11 @@ Object.assign(STEPS, {
   blasters: () => shop('blasters'),
   'blasters-2': () => { shop('blasters'); down('.sh-body'); },
   ...Object.fromEntries(C.FAMS.map(([f]) => ['fam-' + f, () => { shop('blasters'); tap('#shopFams [data-v="' + f + '"]'); }])),
-  'pick-slot': () => { shop('blasters'); tap('#shopLo2'); },
   gun: () => { shop('blasters'); tap(card('b:pulse')); },
   'gun-buy': () => { shop('blasters', { cash: 9000 }); gun('forge'); },
   'gun-locked': () => { shop('blasters'); gun('cadence'); },
   'gun-equip': () => { shop('blasters'); gun('spark'); },
+  'gun-nums': () => { shop('blasters'); gun('scatter'); tap('#shopNums'); },
   'gun-max': () => { shop('blasters'); D.Econ.grant(G.profile, { items: ['m:longshot:3'] }, Date.now(), 'demo'); gun('longshot'); },
   'gun-blade': () => { shop('blasters'); gun('edge'); },
   'gun-flat': () => { shop('blasters'); demo.pics = 'none'; gun('scatter'); },
@@ -93,6 +93,7 @@ Object.assign(STEPS, {
   'check-held': async () => { start(); demo.half = false; checked(PHONES.held); await frames(3); },
   'check-no': async () => { start(); demo.half = false; checked(PHONES.no); await frames(3); },
   finishes: () => shop('finishes'),
+  'finishes-look': () => { shop('finishes'); tap(card('f:frost')); },
   'finishes-2': () => { shop('finishes'); down('.sh-body'); },
   beams: () => shop('beams'),
   boosts: () => shop('boosts'),
@@ -102,12 +103,12 @@ Object.assign(STEPS, {
   'cash-store-2': () => { shop('cash', { store: true }); down('.sh-body'); },
   // locked items say what is missing
   locked: async () => { shop('blasters', { fresh: true }); gun('volt'); tap('#shopBuyGun'); await frames(2); },
-  'locked-cash': async () => { shop('finishes'); tap(card('f:gold') + ' .sh-act'); await frames(2); },
+  'locked-cash': async () => { shop('finishes'); tap(card('f:gold')); tap('#shopTake'); await frames(2); },
   // buying asks once, then shows the new balance
   confirm: () => { shop('blasters'); gun('volt'); tap('#shopBuyGun'); },
   bought: async () => { shop('blasters'); gun('volt'); tap('#shopBuyGun'); tap('#shopBuy'); await frames(2); },
   'confirm-upgrade': () => { shop('blasters', { cash: 4000 }); gun('scatter'); tap(card('m:scatter:2') + ' .sh-act'); },
-  slot: () => { shop('blasters'); tap('#shopLo2'); tap('#shopFams [data-v="shotgun"]'); tap(card('b:scatter')); },
+  slot: () => { shop('blasters'); gun('scatter'); tap('#shopEquip1'); },
   'confirm-pack': async () => { shop('cash', { store: true }); await frames(2); tap('#shopPack-cash2 .sh-act'); },
   // results with cash
   end: () => { start(); goEnd('win'); },
@@ -118,7 +119,7 @@ Object.assign(STEPS, {
   'end-2': async () => { start({ ads: true }); goEnd('win'); await frames(2); down('.sc-end-body'); },
   // lobby
   'lobby-fair': () => { start(); goLobby({ fair: true }); },
-  'lobby-fair-2': async () => { start(); goLobby({ fair: true }); await frames(3); down('.sc-lb-body'); },
+  'lobby-fair-2': async () => { start(); goLobby({ fair: true }); await frames(3); tap('#btnMatch'); tap('#btnMatchMore'); down('.sc-modal-body'); },
   'lobby-fair-guest': () => { start(); goLobby({ guest: true, fair: true }); },
 });
 

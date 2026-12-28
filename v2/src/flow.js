@@ -87,9 +87,10 @@ export const Flow = {
   },
 
   /** Solo match against drones. opts: {mode, world:'sim'|'ar', botCount, botLevel, mins, lives: 0 respawn | 1 one life}.
-   *  Call from a click handler. No world given = defaultWorld(). When the camera or motion sensors are refused the
-   *  match runs on the range. */
-  async practice(opts = {}) {
+   *  Call from a click handler. No world given = defaultWorld(). When the camera or motion sensors are refused, the menu
+   *  asks what now (opts.refused(why) -> true: the range); without that hook the match runs on the range and a toast says
+   *  so. Resolves false when nothing was started. */
+  async practice({ refused, ...opts } = {}) {
     const set = { mode: 'ffa', mins: 5, lives: 0, world: this.defaultWorld(), botCount: 3, botLevel: 2, hit: 'both', space: (G.cfg && G.cfg.arSpace) || 'room', ...opts };
     this.reset();
     if (set.world === 'ar') {
@@ -98,7 +99,8 @@ export const Flow = {
         // Why, in the sensors' own words when they gave a reason (the camera was refused, another app holds it): that
         // sentence says how to put it right. Only a device that has neither is sent to a phone.
         const why = Array.isArray(s.errors) && s.errors[0] ? String(s.errors[0]) : '';
-        M.Screens.toast(why ? why + ' Until then this match runs on the training range.'
+        if (refused) { if (!(await refused(why))) { M.Sensors.stop(); return false; } }
+        else M.Screens.toast(why ? why + ' Until then this match runs on the training range.'
           : 'No camera or motion sensors here, so this match runs on the training range. Open the game on your phone for the real thing.', 'warn');
         set.world = 'sim';
       }
@@ -114,17 +116,18 @@ export const Flow = {
     return true;
   },
 
-  /** Open an online lobby as host. Resolves with the 4-letter code. Throws with a readable message on failure.
+  /** Open an online lobby as host. Resolves with the 4-letter code. Throws with a readable message on failure. Nothing
+   *  is asked of the phone here: what this phone still needs is asked on Start (Screens). In a room the camera alone
+   *  checks a tag, so no phone there is ever asked for its location; outdoors the location helps.
    *  A game with friends in the real world starts as a short one-life round; on the range it starts with respawns
    *  (SPEC 13.2). `set` (what the host chose last time) goes on top. */
   async host(set = {}) {
     this.reset();
-    wantAim();                                                         // inside the tap, whichever world the match will use
     const code = await M.Net.host();
     G.role = 'host'; G.net.code = code;
     const world = set.world === 'sim' || set.world === 'ar' ? set.world : this.defaultWorld();
-    const round = world === 'ar' ? { lives: 1, mins: 3 } : { lives: 0, mins: 5 };
-    M.Host.open({ mode: 'team', ...round, world, botCount: 0, botLevel: 2, hit: 'both', space: (G.cfg && G.cfg.arSpace) || 'room', ...set, form: kept() });
+    const round = world === 'ar' ? { lives: 1, mins: 3 } : { lives: 0, mins: 5 }, space = set.space || (G.cfg && G.cfg.arSpace) || 'room';
+    M.Host.open({ mode: 'team', ...round, world, botCount: 0, botLevel: 2, hit: space === 'room' ? 'cam' : 'both', ...set, space, form: kept() });
     M.Net.send(M.Client.hello());
     M.Net.flush();
     return code;

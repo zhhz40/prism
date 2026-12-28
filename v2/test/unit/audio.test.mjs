@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { Sound } from '../../src/audio/audio.js';
 import { bus } from '../../src/core/bus.js';
 import { G, resetSelf } from '../../src/core/state.js';
-import { LINES, STREAKS, WEAPONS, WEAPON_IDS } from '../../src/core/const.js';
+import { EYE, LINES, STREAKS, WEAPONS, WEAPON_IDS } from '../../src/core/const.js';
 
 const lab = Sound.lab;
 const GUN_IDS = WEAPON_IDS.filter((id) => !WEAPONS[id].melee);
@@ -118,7 +118,7 @@ test('spatial: pan follows the bearing relative to my yaw', () => {
   assert.ok(sp(180, 8, 0).pan < -0.85, 'east of a south-facing listener is left');
   assert.equal(sp(0, 0, 0).pan, 0);
   assert.ok(Math.abs(sp(0, 0.3, 0).pan) < 0.2, 'a source on top of me is not thrown to one side');
-  for (let a = 0; a < 360; a += 15) { const p = sp(a, 20, -7).pan; assert.ok(p >= -0.92 && p <= 0.92, `pan range at yaw ${a}`); }
+  for (let a = 0; a < 360; a += 15) { const p = sp(a, 20, -7).pan; assert.ok(p >= -0.96 && p <= 0.96, `pan range at yaw ${a}`); }
 });
 
 test('spatial: distance attenuates, darkens and adds reverb; behind is duller than in front', () => {
@@ -133,9 +133,22 @@ test('spatial: distance attenuates, darkens and adds reverb; behind is duller th
   assert.ok(Math.abs(lab.spatial(0, 0, 0, 0, -9, 9, {}).gain - 0.5) < 1e-9, 'half level at the reference distance');
   assert.ok(lab.spatial(0, 0, 0, 0, -16, 16, {}).gain > lab.spatial(0, 0, 0, 0, -16, 9, {}).gain, 'a larger reference carries further');
   const front = lab.spatial(0, 0, 0, 0, -10, 9, {}), back = lab.spatial(0, 0, 0, 0, 10, 9, {});
-  assert.ok(Math.abs(back.gain / front.gain - 0.8) < 1e-9 && Math.abs(back.lp / front.lp - 0.6) < 1e-9);
+  assert.ok(Math.abs(back.gain / front.gain - 0.78) < 1e-9 && Math.abs(back.lp / front.lp - 0.11) < 1e-9 && back.wet > front.wet + 0.05, 'two speakers tell behind from in front by its tone and its room');
+  assert.equal(back.lpEar, front.lpEar, 'headphones: the panner does that part');
+  const side = lab.spatial(0, 0, 0, 10, 0, 9, {}); assert.ok(side.lp < front.lp && side.lp > back.lp, 'the side lies between');
   const far = lab.spatial(0, 0, 0, 0, 200, 9, {});
   assert.ok(far.lp === 900 && far.wet === 0.55 && far.gain > 0 && far.gain < 0.02);
+});
+
+test('spatial: above and below, and the way a sound comes from as headphones need it', () => {
+  const at = (sx, sy, sz) => lab.spatial(0, 0, 0, sx, sz, 9, {}, 0, sy), up = at(0, 8, -4), down = at(0, 0.1, -1.5), level = at(0, EYE, -4);
+  assert.ok(up.ey > 0.75 && down.ey < -0.5 && Math.abs(level.ey) < 1e-9); assert.ok(level.ez < -0.99 && at(0, EYE, 4).ez > 0.99 && at(4, EYE, 0).ex > 0.99);
+  assert.ok(down.lp < level.lp, 'from below a little duller'); for (const s of [up, down, level]) assert.ok(Math.hypot(s.ex, s.ey, s.ez) > 0.9 && Math.hypot(s.ex, s.ey, s.ez) < 1.01);
+});
+
+test('spatial: a recording made far off has its air in it already', () => {
+  const plain = lab.spatial(0, 0, 0, 0, -50, 9, {}, 0), mid = lab.spatial(0, 0, 0, 0, -50, 9, {}, 24), far = lab.spatial(0, 0, 0, 0, -50, 9, {}, 60);
+  assert.ok(plain.lp < mid.lp && mid.lp < far.lp && far.lp === 19000);
 });
 
 test('announcer: one line at a time, in order, with a gap', () => {

@@ -75,17 +75,21 @@ function cleanCode(code) {
 }
 
 // ---------- PeerJS, fetched on first use ----------
-let peerLoading = null, cspBlocked = false, cspWatched = false;
+let peerLoading = null, cspBlocked = false, cdnBlocked = false, cspWatched = false;
 const cspWaiters = new Set();
 
-const unavailable = () => new Error(typeof navigator !== 'undefined' && navigator.onLine === false ? MSG.offline : MSG.viewer);
+/** The page stands inside another one (an app's viewer): only there "open the game in a browser" is a way on. */
+const framed = () => { try { return typeof window === 'undefined' || window.self !== window.top; } catch (e) { return true; } };
+/** The library cannot be had. Without a line, or in a browser of its own, it is the line; else it is the page around the game. */
+const unavailable = () => new Error(typeof navigator !== 'undefined' && navigator.onLine === false ? MSG.offline : framed() || cdnBlocked ? MSG.viewer : MSG.server);
 /** A page policy that refuses the match server: the socket dies without the close event PeerJS waits for, so the
  *  attempt would hang until the timeout. The violation report is the only signal; a policy never loosens later. */
 function watchCsp() {
   if (cspWatched) return;
   cspWatched = true;
   document.addEventListener('securitypolicyviolation', (e) => {
-    if (!/peerjs\.com/i.test(String(e.blockedURI || ''))) return;
+    const what = String(e.blockedURI || ''); if (/\/peerjs/i.test(what)) cdnBlocked = true;
+    if (!/peerjs\.com/i.test(what)) return;
     cspBlocked = true;
     for (const tell of [...cspWaiters]) tell();
   });
@@ -114,7 +118,7 @@ function fetchPeer() {
   });
 }
 function loadPeer() {
-  if (typeof window === 'undefined' || typeof document === 'undefined' || typeof window.RTCPeerConnection !== 'function') return Promise.reject(unavailable());
+  if (typeof window === 'undefined' || typeof document === 'undefined' || typeof window.RTCPeerConnection !== 'function') return Promise.reject(new Error(typeof navigator !== 'undefined' && navigator.onLine === false ? MSG.offline : MSG.viewer));
   watchCsp();
   if (cspBlocked) return Promise.reject(new Error(MSG.viewer));
   if (window.Peer) return Promise.resolve(window.Peer);
@@ -323,7 +327,7 @@ function peerGuest(Peer, code, id, hooks) {
   return {
     open: () => new Promise((resolve, reject) => {
       pending = { resolve, reject };
-      timer = patience(OPEN_TIMEOUT, () => settle(new Error(rtcTrouble ? MSG.viewer : brokerSeen ? MSG.unreachable : MSG.server)));
+      timer = patience(OPEN_TIMEOUT, () => settle(new Error(rtcTrouble && framed() ? MSG.viewer : rtcTrouble || brokerSeen ? MSG.unreachable : MSG.server)));
       cspWaiters.add(blocked);
       try { peer = new Peer(hostId + '-' + id); } catch (e) { settle(new Error(MSG.viewer)); return; }
       peer.on('open', () => { brokerSeen = wasIn = true; if (!conn && !dial) startDial(); });

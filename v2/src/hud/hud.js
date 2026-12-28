@@ -21,17 +21,19 @@ import { inkOf } from './ink.js';
 
 const TAU = Math.PI * 2;
 const plural = (n, w) => n + ' ' + w + (n === 1 ? '' : 's');
-const ARCS = 6, FEED = 4, ALERTS = 4, ROWS = 8, CHIPS = 6, QUEUE = 4;
+const ARCS = 2, FRONT = 24, FEED = 4, ALERTS = 4, ROWS = 8, CHIPS = 6, QUEUE = 4;
 const SIM_RANGE = 34, AR_RANGE = 48;          // radar radius in metres; out there it grows for an opponent it shows further away:
 /** How far the radar of the real world looks (m) when the furthest opponent on it stands `far` metres away. */
 export const radarReach = (far) => clamp(far * 1.12, AR_RANGE, REACH);
 /** ... from one drawing to the next, dt seconds later: it opens at once and closes over many seconds, or a friend beside me would slide in and out with every shot from afar. */
 export const radarStep = (reach, far, dt = 1 / 30) => { const to = radarReach(far); return reach + (to - reach) * (1 - Math.exp(-dt * (to > reach ? 4.9 : 0.15))); };
-const MARKS_OUT = 4, OUT_SAID = 1.5, BACK_SAID = 1.2, PULSE_GAP = 0.5;     // marks over people who are out; seconds the message of a tag and of somebody back in stands; no two hit flashes closer than this
+const MARKS_OUT = 4, OUT_SAID = 0.8, NAME_SAID = 1.4, BACK_SAID = 1.2, GO_SAID = 0.4, PULSE_GAP = 0.5;     // marks over people who are out; seconds the word of a tag stands, of one with a person's name in it, of somebody back in, of "Go"; no two hit flashes closer than this
+const AIM_NEW = 0.6, AIM_HIT = 1.1;           // seconds the thin health line under the dot stands for somebody new in the sights, and after their health has changed
 const GPS_OFF = 20;                           // degrees: over somebody the camera does not see now the mark stands only where GPS points better than this
 const FEED_LIFE = 7, SEEN_RANGE = 30, SHOT_PING = 2;
 const PIPS = RULES.maxPlayers, OUT_CARD = 3.5, BOSS_TIP = 6;      // one-life pips a side; seconds the out card and the boss hint stay up
-const TICKS = 30, NOTE_ROWS = 3, GEAR_KEY = 4;             // ammo gauge: a tick a round up to here, bigger magazines share them; lines the simple screen's notes corner holds
+const TICKS = 10, NOTE_ROWS = 3, TAG_ROWS = 2, GEAR_KEY = 4;      // parts of the ammo bar; lines the simple screen's notes corner holds, and how many of them may be tags
+const LOW_AMMO = 0.2, LOW_SAID = 1.6, STATUS_READ = 6;     // share of a magazine that is low; seconds a word is read that comes once a match; seconds a status note stands in play
 const HP_STEPS = [0.6, 0.35, 0.18];           // share of full health under which the read-out turns amber, orange, red
 const INK = '#eef1f3', HOT = '#e9d5a4', WARN = '#f3c33c';
 const GAD_SIDE = { shield: 'm', flash: 'm', turret: 'm', nade: 'a', rocket: 'a', strike: 'a' };
@@ -46,7 +48,7 @@ const STREAK_LINES = {}; STREAKS.forEach((s) => { STREAK_LINES[s.line] = 1; });
 // Announcer lines that are only heard (SPEC 13.17): the screen already shows them - the count, a banner (streak, boss,
 // upgrade, pick), the grenade alert, the hit arc, the feed, the "caught by" card, the drop note, the health bar.
 const SPOKEN_ONLY = { ...STREAK_LINES };
-['three', 'two', 'one', 'go', 'perk', 'nade_near', 'nade_out', 'flash_out', 'out', 'behind', 'side_l', 'side_r', 'low_hp_solo', 'mate_down',
+['three', 'two', 'one', 'go', 'first', 'perk', 'nade_near', 'nade_out', 'flash_out', 'out', 'behind', 'side_l', 'side_r', 'low_hp', 'low_hp_solo', 'mate_down',
   'foe_down', 'overcharge', 'clutch', 'flawless'].forEach((l) => { SPOKEN_ONLY[l] = 1; });
 BOSSES.forEach((b) => { SPOKEN_ONLY['boss_' + b.id] = 1; });
 PERK_IDS.forEach((id) => { SPOKEN_ONLY['perk_' + id] = 1; });
@@ -60,7 +62,7 @@ const SYM = {
   rocket: ['0 0 24 24', '<g transform="rotate(-45 12 12)"><path d="M5.6 9.8h4v4.4h-4zM10.8 9.8h5v4.4h-5zM17 9.4l5.6 2.6-5.6 2.6zM5.6 8.8 2.4 5.4v3.2l1.9 1.2zM5.6 15.2l-3.2 3.4v-3.2l1.9-1.2zM1 11.1h3.4v1.8H1z"/></g>'],
   turret: ['0 0 24 24', '<path d="M5.4 5h8.3l2 2v3.8H5.4zM16.9 6.8h5.5v2.3h-5.5zM9.6 11.9h3v2.1h-3z"/><path d="M11.1 14.6 5.2 21.2M11.1 15v6.6M11.1 14.6l5.9 6.6" fill="none" stroke="currentColor" stroke-width="1.9"/>'],
   strike: ['0 0 24 24', '<path d="M5.4 2.2h2.2v5.9l1.7-.1-2.8 4.3-2.8-4.3 1.7.1zM10.9 4.4h2.2v7.1l1.7-.1-2.8 4.4-2.8-4.4 1.7.1zM16.4 2.2h2.2v5.9l1.7-.1-2.8 4.3-2.8-4.3 1.7.1z"/><ellipse cx="12" cy="19.4" rx="8.8" ry="2.6" fill="none" stroke="currentColor" stroke-width="1.6"/>'],
-  reload: ['0 0 24 24', '<path d="M19.4 12a7.4 7.4 0 11-2.9-5.9" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M20.1 8.9 18.2 3 14 8.5z"/>'],
+  reload: ['0 0 24 24', '<path d="M19.4 12a7.4 7.4 0 11-2.9-5.9" fill="none" stroke="currentColor" stroke-width="2.3"/><path d="M20.9 9.3 18.6 2.4 13.4 8.8z"/>'],
   swapar: ['0 0 24 24', '<path d="M3 8.5h15M14.2 4.6l4 3.9-4 3.9M21 15.5H6M9.8 11.6l-4 3.9 4 3.9" fill="none" stroke="currentColor" stroke-width="2"/>'],
   pause: ['0 0 24 24', '<path d="M6.5 4.5h4v15h-4zM13.5 4.5h4v15h-4z"/>'],
   board: ['0 0 24 24', '<path d="M3.5 12h5v8.5h-5zM9.5 4.5h5v16h-5zM15.5 14.5h5v6h-5z"/>'],
@@ -103,8 +105,7 @@ function tplMid() {
     + '<div class="h-hit" id="hudHit"><i></i><i></i><i></i><i></i><b></b></div>'
     + '<div class="h-target" id="hudTarget" data-block="target"><span class="h-nm"></span><span class="h-bar"><i></i></span><span class="h-m"></span></div>'
     + `<div class="h-alert" id="hudAlert" data-block="alert"><i class="h-stripe"></i>${ic('nade', 'h-gl')}<span class="h-t"></span><b class="h-m"></b>${ic('nav', 'h-dir')}<i class="h-tm"></i></div>`
-    + '<div class="h-confirm" id="hudConfirm" data-block="confirm"><b></b><i>OUT</i><span></span><em></em></div>'
-    + '<div class="h-back" id="hudBack" data-block="back"><b>Back in</b></div>'
+    + `<div class="h-confirm" id="hudConfirm" data-block="confirm"><b></b><i>OUT</i>${ic('head', 'h-hd')}<em></em></div>`
     + '<div class="h-prompt" id="hudPrompt" data-block="prompt"><kbd></kbd><i class="rc-ring">' + ringSvg() + '</i><span></span></div>'
     + '<div class="h-say" id="hudSay" data-block="say"></div>'
     + '<div class="h-banner" id="hudBanner" data-block="banner"><b></b><i></i></div>'
@@ -119,15 +120,15 @@ function tplTop() {
   const lives = '<i></i>'.repeat(MODES.horde.lives);
   return '<div class="h-top"><div class="h-score" id="hudScore" data-block="score">'
     + `<div class="h-side h-sl h-m-ffa">${col('Rank', '<b class="h-val h-rank" id="hudFfaRank">1st</b>')}${col('<span class="h-you">You</span><span class="h-full">Tags</span>', '<b class="h-val" id="hudFfaTags">0</b>')}</div>`
-    + `<div class="h-side h-sl h-m-team">${team(1)}<b class="h-big" id="hudT1">0</b></div>`
+    + `<div class="h-side h-sl h-m-team">${team(1)}<b class="h-big h-t1" id="hudT1">0</b></div>`
     + `<div class="h-side h-sl h-m-horde">${col('Lives', `<span class="h-lives" id="hudLives">${lives}</span>`)}${col('Wave', '<b class="h-val" id="hudWave">1</b>')}</div>`
     + '<div class="h-mid"><b class="h-clock" id="hudClock">0:00</b><span class="h-cap" id="hudCap"></span>'
     + '<span class="h-zone" id="hudZone"><i class="h-own"></i><i class="h-pip"></i><i class="h-pip"></i><i class="h-pip"></i><i class="h-pip"></i></span></div>'
     + `<div class="h-side h-sr h-m-ffa">${col('<span id="hudFfaLab">Leader</span>', '<span class="h-riv"><span id="hudFfaRival"></span><b class="h-val" id="hudFfaRivalTags"></b></span>')}</div>`
     + `<div class="h-side h-sr h-m-one" id="hudIn">${col('In', '<b class="h-val" id="hudInN">0</b>')}</div>`
-    + `<div class="h-side h-sr h-m-team"><b class="h-big" id="hudT2">0</b>${team(2)}</div>`
+    + `<div class="h-side h-sr h-m-team"><b class="h-big h-t2" id="hudT2">0</b>${team(2)}</div>`
     + `<div class="h-side h-sr h-m-horde">${col('<span id="hudLeftLab">Bots</span>', '<b class="h-val" id="hudLeft">0</b>')}</div>`
-    + '</div><span class="h-noheal" id="hudNoHeal" data-block="noheal">No healing</span>'
+    + '</div><b class="h-try" id="hudTry"></b><span class="h-noheal" id="hudNoHeal" data-block="noheal">No healing</span>'
     + '<div class="h-compass" data-block="compass"><canvas id="hudTape"></canvas><i class="h-caret"></i></div></div>';
 }
 function tplCorners() {
@@ -140,7 +141,7 @@ function tplCorners() {
     + `<div class="h-feed h-sa" id="hudFeed" data-block="feed">${line.repeat(FEED)}</div>`;
 }
 function tplDash() {
-  return '<div class="h-dash" id="hudDash"><div class="h-vitals" id="hudVitals" data-block="vitals"><b id="hudHp">100</b>'
+  return '<div class="h-dash" id="hudDash"><div class="h-vitals" id="hudVitals" data-block="vitals"><b id="hudHp">100</b>' + ic('shield', 'h-guard')
     + '<div class="h-hpw"><span class="h-shn" id="hudShieldN"></span><div class="h-shb"><i id="hudShield"></i></div>'
     + '<div class="h-hpb"><i class="h-trail" id="hudHpTrail"></i><i class="h-fill" id="hudHpFill"></i><i class="h-flash" id="hudHpFlash"></i>' + ic('plus', 'h-heal') + '</div></div>'
     + `<span class="h-en">${ic('bolt')}<span id="hudEnergyN">0</span></span><div class="h-cells" id="hudEnergy">${'<i></i>'.repeat(RULES.energyMax)}</div></div>`
@@ -158,7 +159,7 @@ function tplControls() {
   // the places: two blasters and the blade. A tap on another one switches, holding the one in hand shows it off (input.js)
   const slot = (i) => btn('slot:' + i, 'h-slot', '', `${ic(gunSym(i > 1 ? 'edge' : 'pulse'))}<span></span><kbd class="h-key">${i + 1}</kbd>`);
   const key = (k, t) => `<span><kbd>${k}</kbd>${t}</span>`;
-  return btn('fire', 'h-btn h-fire h-sa', 'Fire', `<i class="h-tp"></i>${word('Fire')}`)       // .h-tp: the small disc under the thumb
+  return btn('fire', 'h-btn h-fire h-sa', 'Fire', word('Fire'))
     + btn('ads', 'h-btn h-ads h-sa', 'Scope', word('Scope'))
     + btn('reload', 'h-btn h-reload h-sa', 'Reload', ring(24.2) + ic('reload'))
     + `<div class="h-slots h-sa" id="hudSlots">${slot(0)}${slot(1)}${slot(2)}</div><div class="h-name" id="hudName" data-block="name"><b></b><span></span></div>`
@@ -201,9 +202,10 @@ function freshState() {
     slowAt: 0, sightAt: 0, reach: AR_RANGE,
     cross: 0, open: -1, scope: -1, scopeM: -2, scopeX: '', scopeId: '', zoomStep: -1, swX: 0, swY: 0, qx: 0, qy: 0, lookX: 0, lookY: 0, step: 0, dpr: 1,
     hp: -1, trail: 0, trailQ: -1, trailHold: 0, shield: -1, energy: -1,
-    weapon: '', gun: null, melee: false, boostAt: 0, alt: '', mag: -1, altMag: -1, reload: -2, low: false, tkN: 0, hpLv: -1, rows: -1, feedCap: FEED,
+    weapon: '', gun: null, melee: false, boostAt: 0, alt: '', mag: -1, altMag: -1, reload: -2, low: false, tkN: 0, lit: -1, hpLv: -1, rows: -1, feedCap: FEED,
+    lowUntil: 0, lowSaid: false, hpUntil: 0, hpSaid: false, streak: null, waved: false, noteKey: '', noteUntil: 0,
     cover: newCover(), blind: -1,
-    tgtId: null, tgtHp: -1, tgtM: -1, confirmUntil: 0, backUntil: 0, tagName: '', tagCash: 0, mayAt: 0, mayQuiet: 0, buzz: null, hurtAt: -9, myK: -1, sumT: -1, lockOut: null, late: '', lateUntil: 0, lateAt: -9, outSaid: false, chanceAt: -9, too: '',
+    tgtId: null, tgtHp: -1, tgtM: -1, tgtKind: '', tgtUntil: 0, confirmUntil: 0, tagName: '', tagWho: '', tagN: 0, tagCash: 0, mayAt: 0, mayQuiet: 0, buzz: null, hurtAt: -9, myK: -1, sumT: -1, lockOut: null, late: '', lateUntil: 0, lateAt: -9, outSaid: false, chanceAt: -9, too: '',
     promptKind: '', needUntil: 0, needTxt: '', sightN: 0, pullAt: -9, sightUntil: 0, sightQuiet: 0, foundAt: -99, shotAt: -9, aimAt: -9, noteAt: -9, ring: -1,
     alertIdx: -1, alertM: -1, alertTm: -1, alertRot: 999, warnRot: 999, warnOn: false,
     clock: -1, respawnN: -1, respawnBar: -1, cdN: -99, goUntil: 0, killer: null, offer: false,
@@ -239,10 +241,11 @@ const KF = {
   hurt2: [{ opacity: 0.76 }, { opacity: 0.76, offset: 0.4 }, { opacity: 0 }],
   graze: [{ opacity: 0.45 }, { opacity: 0.45, offset: 0.3 }, { opacity: 0 }],
   wink: [{ opacity: 0.78 }, { opacity: 0 }],
+  shield: [{ opacity: 1, transform: 'scale(1)' }, { opacity: 1, transform: 'scale(1.06)', offset: 0.45 }, { opacity: 0, transform: 'scale(1.14)' }],
   tag: [{ opacity: 1, transform: 'scale(1.15)' }, { opacity: 1, transform: 'scale(1)', offset: 0.08 }, { opacity: 1, transform: 'scale(1)', offset: 0.88 }, { opacity: 0, transform: 'scale(1)' }],
   drop: [{ opacity: 1, transform: 'scale(1.25)' }, { opacity: 1, transform: 'scale(1)' }],
-  jump: [{ transform: 'scale(1)' }, { transform: 'scale(2.1)', offset: 0.18 }, { transform: 'scale(2.1)', offset: 0.45 }, { transform: 'scale(1)' }],
-  pop: [{ transform: 'scale(1.45)' }, { transform: 'scale(1)' }],
+  jump: [{ transform: 'scale(1)' }, { transform: 'scale(1.32)', offset: 0.25 }, { transform: 'scale(1)' }],
+  pop: [{ transform: 'scale(1.18)' }, { transform: 'scale(1)' }],
   gain: [{ transform: 'scale(1.35)', backgroundColor: '#fff' }, { transform: 'scale(1)', backgroundColor: HOT }],
   nudge: [{ transform: 'translateX(0)' }, { transform: 'translateX(-4px)' }, { transform: 'translateX(4px)' }, { transform: 'translateX(-2px)' }, { transform: 'translateX(0)' }],
   swap: [{ opacity: 0.2, transform: 'translateY(-4px)' }, { opacity: 1, transform: 'translateY(0)' }],
@@ -260,8 +263,8 @@ function collect() {
     scope: $('hudScope'), scopeM: $('hudScopeM'), scopeX: $('hudScopeX'), steps: q('.h-steps'), frame: q('.h-frame'), lines: $('hudLines'), tube: $('hudTube'), marks: $('hudMarks'), low: $('hudLow'), hurt: $('hudHurt'), blind: $('hudBlind'), warnArc: $('hudWarnArc'),
     cross: $('hudCross'), reload: $('hudReload'), hit: $('hudHit'), hitRing: q('#hudHit b'),
     target: $('hudTarget'), tgtName: q('#hudTarget .h-nm'), tgtBar: q('#hudTarget .h-bar i'), tgtM: q('#hudTarget .h-m'),
-    back: $('hudBack'), wink: $('hudWink'), inL: $('hudInL'), rsOut: $('hudRsOut'), rsToo: $('hudRsToo'),
-    confirm: $('hudConfirm'), confirmLab: q('#hudConfirm span'), confirmCash: q('.h-confirm em'), confirmName: q('#hudConfirm b'),
+    wink: $('hudWink'), inL: $('hudInL'), rsOut: $('hudRsOut'), rsToo: $('hudRsToo'),
+    confirm: $('hudConfirm'), confirmOut: q('#hudConfirm i'), confirmCash: q('.h-confirm em'), confirmName: q('#hudConfirm b'),
     alert: $('hudAlert'), alertUse: useOf(q('#hudAlert .h-gl')), alertTxt: q('#hudAlert .h-t'), alertM: q('#hudAlert .h-m'), alertDir: q('#hudAlert .h-dir'), alertTm: q('#hudAlert .h-tm'),
     prompt: $('hudPrompt'), promptRing: q('#hudPrompt svg'), promptKey: q('#hudPrompt kbd'), promptTxt: q('#hudPrompt span'),
     say: $('hudSay'), banner: $('hudBanner'), bannerB: q('#hudBanner b'), bannerI: q('#hudBanner i'),
@@ -269,7 +272,7 @@ function collect() {
     inN: $('hudInN'), ins: [null, all('#hudIn1 i'), all('#hudIn2 i')], perks: all('.h-perk').map((node) => ({ node, n: node.querySelector('b') })),
     rsInLab: $('hudRsInLab'), end: $('hudEnd'), endT: $('hudEndT'), endS: $('hudEndS'),
     toast: $('hudToast'), toastUse: useOf($('hudToast')), toastVal: q('#hudToast b'), toastTxt: q('#hudToast span'), toastMore: q('#hudToast em'),
-    score: $('hudScore'), clock: $('hudClock'), cap: $('hudCap'), zone: $('hudZone'), zonePips: all('#hudZone .h-pip'),
+    score: $('hudScore'), tryName: $('hudTry'), clock: $('hudClock'), cap: $('hudCap'), zone: $('hudZone'), zonePips: all('#hudZone .h-pip'),
     ffaRank: $('hudFfaRank'), ffaTags: $('hudFfaTags'), ffaLab: $('hudFfaLab'), ffaRival: $('hudFfaRival'), ffaRivalTags: $('hudFfaRivalTags'),
     t1: $('hudT1'), t2: $('hudT2'), b1: $('hudB1'), b2: $('hudB2'), t1Name: $('hudT1Name'), t2Name: $('hudT2Name'),
     wave: $('hudWave'), left: $('hudLeft'), leftLab: $('hudLeftLab'), lives: all('#hudLives i'),
@@ -278,7 +281,7 @@ function collect() {
     feed: all('.h-kl').map((node) => { const nm = node.querySelectorAll('.h-nm'), gl = node.querySelector('.h-gl'); return { node, a: nm[0], v: nm[1], gl, use: useOf(gl) }; }),
     boardBtn: q('.h-sys [data-act="board"]'), fire: q('[data-act="fire"]'), ads: q('[data-act="ads"]'), reloadBtn: q('[data-act="reload"]'),
     reloadArc: q('[data-act="reload"] .h-pg'), fireW: q('.h-fire .h-wd'), adsW: q('.h-ads .h-wd'),
-    slots: all('.h-slot').map((node) => ({ node, use: useOf(node), n: node.querySelector('span') })), slotBox: $('hudSlots'), name: $('hudName'), nameB: q('#hudName b'), nameF: q('#hudName span'), thumb: q('.h-fire .h-tp'),
+    slots: all('.h-slot').map((node) => ({ node, use: useOf(node), n: node.querySelector('span') })), slotBox: $('hudSlots'), name: $('hudName'), nameB: q('#hudName b'), nameF: q('#hudName span'),
     vitals: $('hudVitals'), hp: $('hudHp'), hpFill: $('hudHpFill'), hpTrail: $('hudHpTrail'), hpFlash: $('hudHpFlash'), shield: $('hudShield'), shieldN: $('hudShieldN'),
     energyN: $('hudEnergyN'), cells: all('#hudEnergy i'),
     ammo: $('hudAmmo'), gunUse: useOf(q('#hudAmmo .h-gun')), mag: $('hudMag'), magMax: $('hudMagMax'), weapon: $('hudWeapon'), mark: $('hudMark'), markTag: $('hudMarkTag'), modeUse: useOf(q('#hudAmmo .h-md')), mode: q('#hudAmmo .h-md'), altUse: useOf(q('#hudAmmo .h-alt')), altMag: $('hudAltMag'), ammoBar: $('hudAmmoBar'), ticks: all('#hudTicks i'),
@@ -291,7 +294,7 @@ function collect() {
     })),
   });
   el.radarG = el.radarCv.getContext('2d'); el.tapeG = el.tapeCv.getContext('2d');
-  all('#hudArcs .h-arc:not(.is-warn)').forEach((node) => arcs.push({ node, on: false, yaw: 0, t0: -9, dur: 1, k: 1, rot: 999, op: 0 }));
+  all('#hudArcs .h-arc:not(.is-warn)').forEach((node) => arcs.push({ node, on: false, by: null, yaw: 0, t0: -9, dur: 1, k: 1, rot: 999, op: 0 }));
   GADGET_IDS.forEach((id) => {
     const b = q(`[data-act="g:${id}"]`), rec = { id, cost: GADGETS[id].cost, btn: b, arc: b.querySelector('.h-pg'), badge: b.querySelector('.h-cost'), state: '', prog: -1, from: -9, until: 0, total: 1, n: -1 };
     gad.push(rec); gadById[id] = rec;
@@ -303,25 +306,14 @@ function collect() {
 
 function bindPress() {
   const held = new Map();
-  const th = { id: -1, cx: 0, cy: 0, r: 0, x: 0, y: 0 };       // the thumb on Fire: a small disc follows it inside the ring
-  const follow = (e) => {
-    const sx = View.rot ? e.clientY : e.clientX, sy = View.rot ? (window.innerWidth || 1) - e.clientX : e.clientY;      // stage px (View.point, without its object)
-    let dx = sx - th.cx, dy = sy - th.cy;
-    const d = Math.sqrt(dx * dx + dy * dy);
-    if (d > th.r) { dx *= th.r / d; dy *= th.r / d; }
-    dx = Math.round(dx); dy = Math.round(dy);
-    if (dx !== th.x || dy !== th.y) { th.x = dx; th.y = dy; el.thumb.style.transform = 'translate(' + dx + 'px,' + dy + 'px)'; }
-  };
   root.addEventListener('pointerdown', (e) => {
     const b = e.target && e.target.closest ? e.target.closest('[data-act]') : null; if (!b) return;
     held.set(e.pointerId, b); b.classList.add('is-dn');
     const act = b.dataset.act;
     if (act !== 'fire') tapSound();
-    else if (th.id < 0) { th.id = e.pointerId; th.cx = b.offsetLeft + b.offsetWidth / 2; th.cy = b.offsetTop + b.offsetHeight / 2; th.r = b.offsetWidth * 0.33; th.x = th.y = 1e4; follow(e); }
     if (act.charCodeAt(1) === 58) pressGadget(gadById[act.slice(2)]);
   }, { passive: true });
-  const up = (e) => { const b = held.get(e.pointerId); if (b) { b.classList.remove('is-dn'); held.delete(e.pointerId); } if (e.pointerId === th.id) th.id = -1; };
-  window.addEventListener('pointermove', (e) => { if (e.pointerId === th.id) follow(e); }, { passive: true });
+  const up = (e) => { const b = held.get(e.pointerId); if (b) { b.classList.remove('is-dn'); held.delete(e.pointerId); } };
   window.addEventListener('pointerup', up, { passive: true });
   window.addEventListener('pointercancel', up, { passive: true });
 }
@@ -363,7 +355,7 @@ function onPhase(e) {
   if (e.to === 'play') S.foundAt = G.now;                    // "too dark" needs its seconds of play first
   if (e.to === 'play') S.boostAt = G.now + 0.6;              // a moment after "Go": the match has set G.self.boosts by then
   if (e.to === 'play' && e.from === 'countdown') {
-    S.goUntil = G.now + 0.9; flag(el.count, 'is-go', true); flag(el.count, 'is-wait', false);
+    S.goUntil = G.now + GO_SAID; flag(el.count, 'is-go', true); flag(el.count, 'is-wait', false);
     put(el.countN, 'Go'); play(el.countN, KF.count, 200);
   }
 }
@@ -376,14 +368,14 @@ function leaveMatch(e) {
   S.endAt = e.to === 'end' ? G.now : 0;                       // for a client that does not stamp G.endAt
 }
 function resetMatchView() {
-  freshState(); flag(root, 'ending', false); flag(root, 'watch', false); flag(root, 'offer', false); flag(el.respawn, 'is-dock', false);
+  freshState(); flag(root, 'waved', false); flag(root, 'ending', false); flag(root, 'watch', false); flag(root, 'offer', false); flag(el.respawn, 'is-dock', false);
   feed.length = 0; seenAt.clear();
   for (const a of arcs) { a.on = false; a.op = 0; a.node.style.opacity = 0; }
   for (const a of alerts) a.on = false;
   for (const m of outs) dropMark(m);
   for (const g of gad) { g.until = 0; g.from = -9; }
   el.blind.style.opacity = 0; el.warnArc.style.opacity = 0;
-  for (const node of [el.say, el.banner, el.toast, el.confirm, el.back, el.hit, el.hitRing, el.hurt, el.wink, el.inL, el.end]) { const r = running.get(node); if (r) r.cancel(); }
+  for (const node of [el.say, el.banner, el.toast, el.confirm, el.hit, el.hitRing, el.hurt, el.wink, el.inL, el.end]) { const r = running.get(node); if (r) r.cancel(); }
   flag(el.count, 'is-go', false); flag(el.alert, 'is-on', false); flag(el.prompt, 'is-on', false); flag(el.target, 'is-on', false);
   renderFeed(G.now);
 }
@@ -391,17 +383,17 @@ function resetMatchView() {
 function onHit(e) {
   if (!live() || !e) return;
   S.sightN = 0; S.sightUntil = 0; S.lateUntil = 0;                // it counted, perhaps a moment after the pull: nothing to explain, and no word about somebody else
-  const kind = e.kill ? 'kill' : e.head || e.zone === 'head' ? 'head' : 'hit';
-  flag(el.hit, 'is-head', kind === 'head'); flag(el.hit, 'is-kill', kind === 'kill');
-  play(el.hit, KF[kind], kind === 'kill' ? 620 : kind === 'head' ? 280 : 200);
-  if (kind === 'kill') play(el.hitRing, KF.ring, 520); else { const r = running.get(el.hitRing); if (r) r.cancel(); }
+  const head = !!e.head || e.zone === 'head', to = G.players.get(e.to), kind = e.kill ? 'kill' : to && to.shield > 0 ? 'shield' : head ? 'head' : 'hit';
+  flag(el.hit, 'is-head', head); flag(el.hit, 'is-shield', kind === 'shield'); flag(el.hit, 'is-kill', kind === 'kill');
+  play(el.hit, KF[kind === 'shield' ? 'hit' : kind], kind === 'kill' ? 620 : kind === 'head' ? 280 : 200);
+  if (kind === 'kill') play(el.hitRing, KF.ring, 520); else if (kind === 'shield') play(el.hitRing, KF.shield, 220); else { const r = running.get(el.hitRing); if (r) r.cancel(); }
 }
 function onDamage(e) {
   if (!live() || !e || !e.me) return;
   const s = G.self, yaw = e.fromYaw != null ? e.fromYaw : s ? s.lastDamageYaw : null;
   const own = e.by === G.meId;
   const amt = e.amt || 0;
-  if (yaw != null && !own) addArc(yaw, amt || 10);
+  if (yaw != null && !own) addArc(yaw, amt || 10, e.by);
   // the edge on the side it came from glows, in three strengths; in a burst it is one light, not a flicker
   if (G.now - S.hurtAt >= PULSE_GAP || amt >= 35) {
     const a = yaw != null && !own && s ? angDiff(yaw, s.yaw || 0) * DEG : null;
@@ -411,41 +403,44 @@ function onDamage(e) {
   if (amt > 0) play(el.hp, KF.pop, 260);
   if (e.absorbed && !(e.amt > e.absorbed)) play(el.shield.parentNode, KF.flash, 200);
 }
-function addArc(yaw, amt) {
+/** One arc for each who hits me, two at most: the next hit of the same one, or from the same side, lights the same arc again. */
+function addArc(yaw, amt, by) {
   let slot = arcs[0];
   for (const a of arcs) {
-    if (a.on && Math.abs(angDiff(a.yaw, yaw)) < 16) { slot = a; break; }
+    if (a.on && ((by != null && a.by === by) || Math.abs(angDiff(a.yaw, yaw)) < 24)) { slot = a; break; }
     if (!a.on) { if (slot.on) slot = a; } else if (slot.on && a.t0 < slot.t0) slot = a;
   }
-  slot.on = true; slot.yaw = yaw; slot.t0 = G.now; slot.dur = 1.5; slot.k = clamp(0.7 + amt / 60, 0.7, 1); slot.op = -1; slot.rot = 999;
-  slot.node.style.setProperty('--s', clamp(0.8 + amt / 70, 0.85, 1.4).toFixed(2));
+  slot.on = true; slot.by = by; slot.yaw = yaw; slot.t0 = G.now; slot.dur = 1.5; slot.k = clamp(0.7 + amt / 60, 0.7, 1); slot.op = -1; slot.rot = 999;
+  slot.node.style.setProperty('--s', clamp(0.85 + amt / 90, 0.9, 1.25).toFixed(2));
 }
+const LEAD_GONE = LINES.lead_lost.replace('.', '');          // old as soon as I tag somebody
 function onKill(e) {
   if (!live() || !e) return;
   const by = G.players.get(e.by), to = G.players.get(e.to);
-  const f = feed.length >= FEED ? feed.shift() : {};
-  const self = e.by === e.to;
-  f.by = self ? '' : e.byName || (by && by.name) || (e.src === 'turret' ? 'Turret' : 'Bot');
-  f.to = e.toName || (to && to.name) || 'Bot';
-  f.byRel = e.mine ? 'me' : rel(by); f.toRel = e.me ? 'me' : rel(to);
-  f.icon = srcIcon(e.src); f.sq = !WEAPONS[e.src]; f.head = !!e.head; f.mine = !!(e.mine || e.me); f.t = G.now;
-  feed.push(f); renderFeed(G.now);
+  const self = e.by === e.to, byName = self ? '' : e.byName || (by && by.name) || (e.src === 'turret' ? 'Turret' : 'Bot'), toName = e.toName || (to && to.name) || 'Bot';
+  // the simple screen tells each thing once: my own tag stands at the dot, who caught me on the out screen. A line is for what happens among the others, when friends play
+  if (pro() || (!e.mine && !e.me && realOthers())) {
+    const f = feed.length >= FEED ? feed.shift() : {};
+    f.by = byName; f.to = toName; f.byRel = e.mine ? 'me' : rel(by); f.toRel = e.me ? 'me' : rel(to);
+    f.icon = srcIcon(e.src); f.sq = !WEAPONS[e.src]; f.head = !!e.head; f.mine = !!(e.mine || e.me); f.t = G.now;
+    feed.push(f); renderFeed(G.now);
+  }
   S.slowAt = 0;                                              // the count and the marks over people follow in this frame
-  if (e.me) { S.killer = { name: self ? '' : f.by, src: e.src, head: !!e.head }; outNow(); }
-  else if (e.mine) confirm(e.head ? 'Headshot' : '', f.to, self ? 0 : Math.round((CASH.tag + (e.head ? CASH.head : 0)) * (e.worth > 1 ? e.worth : 1)));   // a better bot is worth more (SPEC 13.2)
-  else if (e.assists && e.assists.indexOf && e.assists.indexOf(G.meId) >= 0 && !(reading(el.banner) && G.now - S.newsAt < 0.3)) banner('Assist', f.to + (pro() ? '' : '  +' + CASH.assist));
+  if (e.me) { S.killer = { name: byName, src: e.src, head: !!e.head }; outNow(); }
+  else if (e.mine) { if (reading(el.say) && el.say.textContent === LEAD_GONE) running.get(el.say).cancel(); confirm(!!e.head, toName, !!to && !(to.bot > 0), self ? 0 : Math.round((CASH.tag + (e.head ? CASH.head : 0)) * (e.worth > 1 ? e.worth : 1))); }   // a better bot is worth more (SPEC 13.2)
+  else if (e.assists && e.assists.indexOf && e.assists.indexOf(G.meId) >= 0 && !(reading(el.banner) && G.now - S.newsAt < 0.3)) banner('Assist', toName + (pro() ? '' : '  +' + CASH.assist));
 }
 /** I am out: one light over the whole picture, the long buzz, and then the screen of tickRespawn until I am back. */
 function outNow() {
   if (S.outSaid) return;
   S.outSaid = true; S.buzz = BUZZ.out;
-  for (const n of [el.hurt, el.back, el.inL]) { const r = running.get(n); if (r) r.cancel(); }
+  for (const n of [el.hurt, el.inL]) { const r = running.get(n); if (r) r.cancel(); }
   if (!calmer()) play(el.wink, KF.wink, 420);
   play(el.respawn, KF.drop, 180, 'cubic-bezier(.2,.75,.2,1)');
-  if (G.now < S.confirmUntil && S.tagName) S.too = S.tagName;      // we tagged each other: my tag is not lost
+  if (G.now < S.confirmUntil && S.tagWho) S.too = S.tagWho;      // we tagged each other: my tag is not lost
 }
 const BUZZ = { tag: [45, 45, 170], out: [300, 90, 300, 90, 520], back: [70, 60, 70] };      // ms on, off, on ...: a hit is one short knock (client.js), a tag two, out three long ones
-/** The news line, high in the middle: one thing at a time, the newest. On the pro screen the pick-ups keep their own place. */
+/** The news line, beside the clock: one thing at a time, the newest. On the pro screen the pick-ups keep their own place. */
 function news(node, ms) {
   for (const n of [el.say, el.banner, el.toast]) if (n !== node && (n !== el.toast || !pro())) { const r = running.get(n); if (r) r.cancel(); }
   if (node !== el.say) S.sayNext = S.sayNext && node === el.banner ? S.sayNext : '';
@@ -453,20 +448,23 @@ function news(node, ms) {
 }
 const pro = () => !!G.cfg && G.cfg.controls === 'pro';
 const reading = (node) => { const r = running.get(node); return !!r && r.playState === 'running'; };
-/** Who I tagged: under the dot, in letters that are read at arm's length, and on the simple screen what it paid. Two in one breath share the line, and it says what both paid. */
-function confirm(label, name, cash) {
-  const both = G.now < S.confirmUntil - 0.3 && S.tagName && S.tagName !== name;
-  put(el.confirmLab, label); put(el.confirmName, both ? S.tagName + ' + ' + name : name); const sum = cash + (both ? S.tagCash : 0); put(el.confirmCash, sum > 0 && !pro() ? '+' + sum : '');
-  S.tagName = name; S.tagCash = cash; S.confirmUntil = G.now + OUT_SAID; S.promptKind = '?';
+/** My tag, told once: OUT under the dot and on the simple screen what it paid. The name only of a person who plays: a bot's says nothing.
+ *  Tags in one breath share the line: it counts them and says what they paid together. */
+function confirm(head, name, person, cash) {
+  const more = G.now < S.confirmUntil && S.tagN > 0, was = more ? S.tagName : '';
+  S.tagN = more ? S.tagN + 1 : 1; S.tagCash = (more ? S.tagCash : 0) + cash; S.tagName = person ? name : was; S.tagWho = name;
+  const two = !!was && person && was !== name, said = S.tagName ? NAME_SAID : OUT_SAID;
+  put(el.confirmName, two ? was + ' + ' + name : S.tagName); put(el.confirmOut, S.tagN > (two ? 2 : 1) ? 'OUT x' + S.tagN : 'OUT'); put(el.confirmCash, S.tagCash > 0 && !pro() ? '+' + S.tagCash : '');
+  flag(el.confirm, 'is-head', head); S.confirmUntil = G.now + said; S.promptKind = '?';
   if (S.buzz !== BUZZ.out) S.buzz = BUZZ.tag;
   if (G.self && !G.self.alive) S.too = name;                 // my grenade got them after I was out
-  const r = running.get(el.back); if (r) r.cancel(); S.backUntil = 0;
-  play(el.confirm, KF.tag, OUT_SAID * 1000, 'linear');
+  play(el.confirm, KF.tag, said * 1000, 'linear');
 }
-function onStreak(e) { if (live() && e) banner(e.label || 'Streak', e.n ? e.n + ' in a row' : ''); }
+/** A run of tags from three up; it waits until the word at the dot has gone (tickToast). Two are told there: OUT x2. */
+function onStreak(e) { if (live() && e && !(e.n < 3)) S.streak = { label: e.label || 'Streak', sub: e.n ? e.n + ' in a row' : '' }; }
 function onWave(e) {
   if (!live() || !e) return;
-  if (!e.boss) { banner('Wave ' + (e.n | 0), e.count ? plural(e.count, 'bot') : ''); return; }
+  if (!e.boss) { banner('Wave ' + (e.n | 0), e.count ? plural(e.count, 'bot') : ''); S.waved = true; flag(root, 'waved', true); return; }      // read here once, the score line says it after that
   const p = G.players.get(e.boss), b = bossOf(e.boss) || bossOf(p && p.boss);        // the boss's kind or its player id
   banner(b ? b.name : 'Boss', 'Boss wave ' + (e.n | 0));
 }
@@ -478,8 +476,8 @@ function onPerk(e) {
   else if (e.op === 'gone') { put(el.say, 'No upgrade taken'); news(el.say, 2400); }
 }
 /** Second chance (SPEC 13.16): the card itself is a sheet of the menus; the HUD only greets the player back. */
-function onChance(e) { if (live() && e && e.op === 'take') { S.chanceAt = G.now; const r = running.get(el.back); if (r) r.cancel(); banner('Second chance', 'Full health. One life.'); } }
-function banner(text, sub) { put(el.bannerB, text); put(el.bannerI, sub); news(el.banner, 1700); }
+function onChance(e) { if (live() && e && e.op === 'take') { S.chanceAt = G.now; banner('Second chance', 'Full health. One life.'); } }
+function banner(text, sub) { put(el.bannerB, text); put(el.bannerI, sub); news(el.banner, 1700); S.waved = false; flag(root, 'waved', false); }
 function onSay(e) {
   if (!live() || !e) return;
   const line = e.line;
@@ -589,8 +587,9 @@ function onSpawn(e) {
   if (!S.outSaid) return;                                    // the first time in, at the start: there is nothing to come back from
   S.outSaid = false;
   if (!live() || G.now - S.chanceAt < 1.5) return;           // a second chance has words of its own
-  const c = running.get(el.confirm); if (c) c.cancel(); S.confirmUntil = 0;      // one place, one message: that I am back goes first (the out screen has named whom I got)
-  S.backUntil = G.now + BACK_SAID * 1.4; S.buzz = BUZZ.back; play(el.back, KF.tag, BACK_SAID * 1400, 'linear'); if (!calmer()) play(el.inL, KF.wink, 700);
+  const c = running.get(el.confirm); if (c) c.cancel(); S.confirmUntil = 0;      // the out screen has named whom I got
+  // nothing in the middle: the first bot stands there. The colour is back, light at the edges, the long knock, and the number of my health lands
+  S.buzz = BUZZ.back; play(el.hp, KF.drop, 320); if (!calmer()) play(el.inL, KF.wink, 700);
 }
 
 // ---------------------------------------------------------------- relations and colours
@@ -633,7 +632,7 @@ function update(dt, now) {
   tickCross(s, w, ads); tickScope(s, w, ads, dt);
   const aiming = !!s.alive && ads > 0.5;                    // scoped in: what is news steps back; health, the clock, the sights and the ammo count stay
   if (aiming !== S.aiming) { S.aiming = aiming; flag(root, 'aiming', aiming); }
-  tickVitals(s, dt, now); tickAmmo(s, w); tickReload(s, w, now); tickSlots(s, w); tickGadgets(s, now);
+  tickVitals(s, dt, now); tickAmmo(s, w, now); tickReload(s, w, now); tickSlots(s, w); tickGadgets(s, now);
   tickBlind(s, now); tickArcs(s, now);
   tickTarget(s, now); tickAlert(s, now); tickPrompt(s, now); tickMaybe(s, now); tickToast(now);
   tickRespawn(s, now); tickCountdown(now); tickClock(); tickBoss(now); tickPick();
@@ -659,7 +658,7 @@ function syncFlags(s, now) {
   re = flag(root, 'nonade', cfg.nade === false) || re;
   flag(root, 'noradar', !cfg.radar);
   if (re) S.layout = true;
-  flag(root, 'dead', !s.alive && playing); flag(root, 'said', G.now < S.confirmUntil || G.now < S.backUntil); flag(root, 'cd', !playing); flag(root, 'paused', G.paused); flag(root, 'ending', false);
+  flag(root, 'dead', !s.alive && playing); flag(root, 'said', G.now < S.confirmUntil); flag(root, 'cd', !playing); flag(root, 'paused', G.paused); flag(root, 'ending', false);
   S.one = oneLife(G.set); flag(root, 'one', S.one); flag(root, 'noheal', !!G.noHeal && playing);
   if (G.set.mode !== S.mode) { S.mode = G.set.mode; root.dataset.mode = S.mode; S.slowAt = 0; S.layout = true; }
   flag(el.fire, 'is-held', inp.fire && s.alive && playing);
@@ -690,7 +689,7 @@ function layout() {
   put(sk, simple ? 'G' : String(GADGET_IDS.indexOf(SIMPLE_GADGET) + GEAR_KEY));
   // the feed ends above the highest button on its side; on the simple screen it shares the notes corner with the chips (tickChips)
   const room = locked ? 1e4 : Math.min(gadById.strike.btn.offsetTop, el.slotBox.offsetTop) - el.feedBox.offsetTop - 4;
-  S.feedCap = simple ? NOTE_ROWS : clamp(Math.floor((room + 2) / (17 * f + 2)), 2, FEED); S.feedMax = S.feedCap; S.rows = -1;
+  S.feedCap = simple ? TAG_ROWS : clamp(Math.floor((room + 2) / (17 * f + 2)), 2, FEED); S.feedMax = S.feedCap; S.rows = -1;
   S.slowAt = 0; S.dpr = Math.min(4, window.devicePixelRatio || 1); S.cross = 0; S.scopeId = '';
   const dpr = Math.min(2, window.devicePixelRatio || 1);
   fit(el.radarCv, dpr); fit(el.tapeCv, dpr);
@@ -699,7 +698,7 @@ function layout() {
   S.tapeFont = '700 ' + Math.round(11.5 * dpr * tapeScale()) + 'px "Prism UI","Arial Narrow",sans-serif';
   S.rimFont = '700 ' + Math.round(9.5 * dpr) + 'px "Prism UI","Arial Narrow",sans-serif';
 }
-/** Who I tagged stands right under the dot: as wide as the buttons on both sides leave it, never on one of them. */
+/** My tag stands right under the dot: as wide as the buttons on both sides leave it, never on one of them. */
 function sayRoom(W, H, f) {
   const y0 = H / 2 + 26, y1 = H / 2 + 42 + 72 * f; let d = W / 2 - 12;
   for (const b of root.querySelectorAll('[data-act]')) {
@@ -708,7 +707,7 @@ function sayRoom(W, H, f) {
     if (y < y1 && y + b.offsetHeight > y0) d = Math.min(d, x > W / 2 ? x - W / 2 : W / 2 - x - b.offsetWidth);
   }
   const w = Math.max(120, Math.floor((2 * d - 8) / 1.15));      // it lands a little larger (KF.tag)
-  el.confirm.style.maxWidth = w + 'px'; flag(el.confirm, 'is-narrow', w < 300 * f);
+  el.confirm.style.maxWidth = w + 'px';
 }
 const tapeScale = () => clamp(View.h / 390, 1, 1.22);
 function fit(cv, dpr) {
@@ -770,13 +769,14 @@ function tickVitals(s, dt, now) {
     if (lv !== S.hpLv) { S.hpLv = lv; attr(el.vitals, 'data-lv', lv + ''); }       // white, amber, orange, red
     const low = hp > 0 && hp < 35;
     flag(el.vitals, 'is-low', low); flag(el.low, 'is-on', low);
+    if (low && !S.hpSaid && G.phase === 'play') { S.hpSaid = true; S.hpUntil = now + LOW_SAID; }      // in words once a match; after that the edge, the colour and the voice are enough
     el.low.style.opacity = low ? (0.5 + 0.5 * (35 - hp) / 35).toFixed(2) : 0;
     el.low.style.setProperty('--beat', hp < 15 ? '.55s' : '.95s');
   }
   if (S.trail > hp && now > S.trailHold) S.trail = Math.max(hp, S.trail - 75 * dt);
   const tq = Math.round(Math.min(RULES.hp, Math.max(S.trail, hp)) * 2);
   if (tq !== S.trailQ) { S.trailQ = tq; el.hpTrail.style.setProperty('--k', tq / (2 * RULES.hp)); }
-  flag(el.vitals, 'is-heal', !!s.healing && !!s.alive);
+  flag(el.vitals, 'is-heal', !!s.healing && !!s.alive); flag(el.vitals, 'is-guard', !!s.guard && !!s.alive && G.phase === 'play');      // just back in, nobody can hurt me: blue, with a small shield
   const sh = Math.max(0, Math.round(s.shield || 0));
   if (sh !== S.shield) {
     S.shield = sh; flag(el.vitals, 'is-sh', sh > 0);
@@ -788,7 +788,10 @@ function tickVitals(s, dt, now) {
     for (let i = 0; i < el.cells.length; i++) { flag(el.cells[i], 'is-on', i < en); if (from >= 0 && i >= from && i < en) play(el.cells[i], KF.gain, 420); }
   }
 }
-function tickAmmo(s, w) {
+/** The bar under the count: as many parts as the magazine has shots, ten at most. While I reload it fills with the reload. */
+function light(n) { if (n === S.lit) return; S.lit = n; for (let i = 0; i < S.tkN; i++) flag(el.ticks[i], 'is-on', i < n); }
+const litNow = () => Math.min(S.tkN, Math.ceil(S.mag * S.tkN / Math.max(1, S.gun.mag)));
+function tickAmmo(s, w, now) {
   if (w.id !== S.weapon) {
     const first = !S.weapon, g = gunOf(s); S.weapon = w.id; S.melee = !!w.melee; S.mag = -1;
     use(el.gunUse, gunSym(w.id));
@@ -806,16 +809,16 @@ function tickAmmo(s, w) {
     S.gun = gun; S.mag = -1;
     const mk = gun.mk > 1 ? MARKS[gun.mk].name : '';     // "Pulse Rifle Mk II": a tag by the glyph, or after the name on the slim plate
     put(el.weapon, w.name); put(el.mark, mk ? ' ' + mk : ''); put(el.markTag, mk); flag(el.ammo, 'is-mk', !!mk); put(el.magMax, '/' + gun.mag);
-    S.tkN = Math.min(TICKS, gun.mag);                     // the gauge: a tick a round, a bigger magazine shares the thirty
+    S.tkN = Math.min(TICKS, gun.mag); S.lit = -1;
     for (let i = 0; i < TICKS; i++) flag(el.ticks[i], 'is-off', i >= S.tkN);
   }
   const mag = Math.max(0, (s.ammo && s.ammo[w.id]) | 0);
   if (mag !== S.mag) {
     S.mag = mag; el.mag.textContent = mag;
-    S.low = mag > 0 && mag <= Math.ceil(gun.mag * 0.25);
+    S.low = !S.melee && mag > 0 && mag <= Math.ceil(gun.mag * LOW_AMMO);
+    if (S.low && !S.lowSaid && G.phase === 'play') { S.lowSaid = true; S.lowUntil = now + LOW_SAID; }
     flag(el.ammo, 'is-low', S.low); flag(el.ammo, 'is-empty', mag === 0 && !S.melee);
-    const lit = Math.min(S.tkN, Math.ceil(mag * S.tkN / Math.max(1, gun.mag)));
-    for (let i = 0; i < S.tkN; i++) flag(el.ticks[i], 'is-on', i < lit);      // a shot: one class changes, the rest are compares
+    light(litNow());
   }
   const slots = s.slots || [], alt = w.melee ? s.lastGun || slots[0] : slots[0] === w.id ? slots[1] : slots[0];
   if (alt !== S.alt) { S.alt = alt; S.altMag = -1; if (alt) use(el.altUse, gunSym(alt)); }
@@ -828,16 +831,20 @@ function tickReload(s, w, now) {
   const rq = busy ? Math.round(clamp(1 - (s.reloadUntil - now) / s.reloadDur, 0, 1) * 100) : -1;
   if (rq !== S.reload) {
     S.reload = rq; flag(root, 'reloading', rq >= 0);
+    light(rq >= 0 ? Math.floor(rq * S.tkN / 100) : litNow());
     if (rq >= 0) { el.reload.style.strokeDashoffset = 100 - rq; el.reloadArc.style.strokeDashoffset = 100 - rq; el.ammoBar.style.transform = 'scaleX(' + rq / 100 + ')'; }
   }
-  flag(el.reloadBtn, 'is-need', S.mag === 0 && !w.melee && rq < 0 && s.alive);
+  // the buttons say it themselves: Reload is red when there is nothing left, amber when it runs low, faint when the magazine is full; Fire is faint while nothing would come out
+  const idle = !w.melee && rq < 0 && s.alive;
+  flag(el.reloadBtn, 'is-need', idle && S.mag === 0); flag(el.reloadBtn, 'is-low', idle && S.low); flag(el.reloadBtn, 'is-full', idle && S.mag >= S.gun.mag); flag(el.fire, 'is-dry', !w.melee && s.alive && (S.mag === 0 || rq >= 0));
 }
-/** The switcher: the one in hand bright, the shots left in the other one beside its picture. */
+/** The switcher. Pro: all three places, the one in hand bright. Simple: what I could take, the blaster that comes next large with its shots; the place in hand lies unseen on the count, where a
+ *  resting thumb looks at the weapon (input.js). */
 function tickSlots(s, w) {
   for (let i = 0; i < 3; i++) {
     const c = el.slots[i], id = i < 2 ? s.slots && s.slots[i] : s.blade || 'edge', g = id && WEAPONS[id], mine = id === w.id, n = g && !g.melee && !mine ? (s.ammo && s.ammo[id]) | 0 : -1;
     flag(c.node, 'is-none', !g); if (!g) continue;
-    use(c.use, gunSym(id)); flag(c.node, 'is-in', mine); flag(c.node, 'is-dry', n === 0);
+    use(c.use, gunSym(id)); flag(c.node, 'is-in', mine); flag(c.node, 'is-next', !mine && id === S.alt); flag(c.node, 'is-dry', n === 0);
     if (n !== c.v || id !== c.id || mine !== c.mine) { c.v = n; c.id = id; c.mine = mine; put(c.n, n < 0 ? '' : String(n)); attr(c.node, 'aria-label', g.name + (mine ? ', in hand' : '')); }
   }
 }
@@ -871,9 +878,9 @@ function tickArcs(s, now) {
     const a = arcs[i]; if (!a.on) continue;
     const t = (now - a.t0) / a.dur;
     if (t >= 1 || !s.alive) { a.on = false; a.op = 0; a.node.style.opacity = 0; continue; }
-    const op = Math.round((t < 0.15 ? 1 : 1 - (t - 0.15) / 0.85) * a.k * 20) / 20;
+    const rot = Math.round(angDiff(a.yaw, s.yaw)), k = rot > -FRONT && rot < FRONT ? a.k * 0.5 : a.k;      // whoever shoots at me from the front I see: only a hint, it would lie on them
+    const op = Math.round((t < 0.15 ? 1 : 1 - (t - 0.15) / 0.85) * k * 20) / 20;
     if (op !== a.op) { a.op = op; a.node.style.opacity = op; }
-    const rot = Math.round(angDiff(a.yaw, s.yaw));
     if (rot !== a.rot) { a.rot = rot; a.node.style.transform = 'rotate(' + rot + 'deg)'; }
   }
 }
@@ -882,21 +889,22 @@ function tickArcs(s, now) {
 function tickTarget(s, now) {
   const t = s.alive && now >= S.confirmUntil && G.phase === 'play' ? s.target : null;      // nobody's name before "Go": the count stands there
   if (t) {
-    S.aimAt = now;
-    const p = G.players.get(t.id);
+    const p = G.players.get(t.id), again = now - S.aimAt > 1.2; S.aimAt = now;
     let hp = 0, name = 'Turret';
     if (p) { hp = clamp((p.hp || 0) / (p.hpMax || RULES.hp), 0, 1); name = p.name; } else { const tu = findTurret(t.id); hp = tu ? clamp(tu.hp / GADGETS.turret.hp, 0, 1) : 1; }
     if (t.id !== S.tgtId) {
       const perk = p ? own(PERKS, p.perk) : null;             // an upgrade target: its name and what it does, no health bar
-      S.tgtId = t.id; S.tgtM = -1; put(el.tgtName, perk ? perk.name : name); flag(el.target, 'is-perk', !!perk);
+      S.tgtId = t.id; S.tgtM = -1; S.tgtHp = -1; S.tgtKind = perk ? 'perk' : p && !(p.bot > 0) ? 'person' : 'bot'; put(el.tgtName, perk ? perk.name : name); flag(el.target, 'is-perk', !!perk); flag(el.target, 'is-thin', S.tgtKind === 'bot');
       if (perk) { put(el.tgtM, perk.text); el.target.style.setProperty('--tint', inkOf(perk.tint)); S.tgtM = -2; }
     }
     const hq = Math.round(hp * 40), m = S.tgtM === -2 ? -2 : Math.round(t.dist || 0);
+    if (S.tgtHp < 0 || again) S.tgtUntil = now + AIM_NEW; else if (hq !== S.tgtHp) S.tgtUntil = now + AIM_HIT;
     if (hq !== S.tgtHp) { S.tgtHp = hq; el.tgtBar.style.transform = 'scaleX(' + hq / 40 + ')'; }
     if (m !== S.tgtM) { S.tgtM = m; put(el.tgtM, m + ' m'); }
   }
   // a friend whose plate hangs over them in the picture needs no second label (SPEC 13.10), and no friend's name stands on somebody who is out, or may be
-  flag(el.target, 'is-on', !!t && !Lock.on(t.id) && !((Lock.out !== null || Lock.maybe !== null) && isReal(t.id)));
+  // a bot has its name over its head: here only a thin line and the metres, for a moment, when it is new in the sights and when its health changes
+  flag(el.target, 'is-on', !!t && (S.tgtKind !== 'bot' || (now < S.tgtUntil && !S.warnOn && !(s.ads > 0.5))) && !Lock.on(t.id) && !((Lock.out !== null || Lock.maybe !== null) && isReal(t.id)));
 }
 const isReal = (id) => { const p = G.players.get(id); return !!p && !(p.bot > 0) && G.world === 'ar'; };
 /** Somebody is out and nothing tells whether it is them in my sights (Lock.maybe): no name stands on that person, and the news line says who is out. */
@@ -947,18 +955,21 @@ function tickPrompt(s, now) {
 }
 function promptKind(s, now, ask) {
   let kind = ''; const f = G.pose && G.pose.found; if (f && f.at > S.foundAt) S.foundAt = f.at;
-  // under the centre dot, one word at a time: the empty magazine in red, then why a pull did nothing, then the low magazine in white
-  if (S.alertIdx < 0 && s.alive && G.phase === 'play') kind = now < S.needUntil ? 'energy' : now < S.confirmUntil || reading(el.back) ? '' : now < S.lateUntil ? 'late' : S.mag === 0 && !S.melee && S.reload < 0 ? 'reload' : now < S.sightUntil ? 'sight' : S.low && S.reload < 0 ? 'low' : ask ? 'floor' : '';
+  // under the centre dot, one word at a time, the most urgent one: the empty magazine in red, low health the first time, why a pull did nothing, the low magazine the first time
+  if (S.alertIdx < 0 && s.alive && G.phase === 'play') kind = now < S.needUntil ? 'energy' : now < S.confirmUntil ? '' : now < S.lateUntil ? 'late' : S.mag === 0 && !S.melee && S.reload < 0 ? 'reload' : now < S.hpUntil ? 'hp' : now < S.sightUntil ? 'sight' : S.low && now < S.lowUntil && S.reload < 0 ? 'low' : ask ? 'floor' : '';
   if (kind === S.promptKind) return;
   S.promptKind = kind; flag(el.prompt, 'is-on', !!kind); attr(el.prompt, 'data-k', kind);
   if (kind === 'reload') { put(el.promptKey, 'R'); put(el.promptTxt, 'Reload'); }
   if (kind === 'late') { put(el.promptKey, ''); put(el.promptTxt, S.late + ' is out'); }
+  if (kind === 'hp') { put(el.promptKey, ''); put(el.promptTxt, 'Take cover'); }
   if (kind === 'low') { put(el.promptKey, ''); put(el.promptTxt, 'Low ammo'); }
   if (kind === 'floor') { put(el.promptKey, ''); put(el.promptTxt, FLOOR); }
   if (kind === 'energy') { put(el.promptKey, ''); put(el.promptTxt, S.needTxt); }
   if (kind === 'sight') { put(el.promptKey, ''); put(el.promptTxt, justSeen(now) ? 'Keep the dot on them' : tooDark(now) ? 'Too dark to see players. Play near a lamp.' : 'No player in your sights'); }
 }
 function tickToast(now) {
+  if (S.streak && now >= S.confirmUntil && !reading(el.confirm)) { const k = S.streak; S.streak = null; banner(k.label, k.sub); }
+  if (S.waved && now >= S.newsAt + 1.55) { S.waved = false; flag(root, 'waved', false); }
   if (S.sayNext && now >= S.newsAt + 1.2) { put(el.say, S.sayNext); S.sayNext = ''; news(el.say, 2000); }
   if (!S.qLen || now < S.toastAt + 0.9 || (!pro() && now < S.newsAt + 0.9)) return;
   if ((S.alertIdx >= 0 || S.promptKind || (S.downAt && !S.watch)) && root.classList.contains('tight')) return;      // short stage: the warning line or the card owns that strip
@@ -1116,7 +1127,7 @@ function tickCountdown(now) {
     S.cdN = n;
     const wait = n > 3 || n <= 0;
     flag(el.count, 'is-wait', wait); flag(el.count, 'is-go', false);
-    put(el.countN, wait ? 'Get ready' : n); play(el.countN, KF.count, 200);
+    put(el.countN, wait ? (pro() ? 'Get ready' : '') : n); play(el.countN, KF.count, 200);
     brief();
   } else if (S.goUntil && now > S.goUntil) { S.goUntil = 0; flag(el.count, 'is-go', false); }
 }
@@ -1130,7 +1141,7 @@ function boostLine(s) {
 }
 function brief() {
   const m = MODES[G.set.mode] || MODES.ffa, p = G.players.get(G.meId), team = p && m.teams ? p.team | 0 : 0;
-  put(el.briefB, m.name); put(el.briefT, !oneLife(G.set) ? m.desc : m.teams ? 'One life each. Last team standing wins.' : 'One life each. Last one standing wins.');
+  put(el.briefB, m.name); put(el.briefT, m.coop && !realOthers() ? 'Hold out against the waves. You have ' + m.lives + ' lives.' : !oneLife(G.set) ? m.desc : m.teams ? 'One life each. Last team standing wins.' : 'One life each. Last one standing wins.');
   put(el.briefE, team ? 'You are ' + TEAM[team].name : '');
   flag(el.briefE, 'h-t1', team === 1); flag(el.briefE, 'h-t2', team === 2);
 }
@@ -1149,6 +1160,7 @@ function tickSlow(s, now) {
   const tur = (G.ents && G.ents.turrets) || []; S.myTurret = false;
   for (let i = 0; i < tur.length; i++) if (tur[i].owner === G.meId) S.myTurret = true;
   pickOuts(s, now);
+  flag(root, 'trying', !!G.tryOut); put(el.tryName, G.tryOut && WEAPONS[G.tryOut] ? WEAPONS[G.tryOut].name : '');      // trying a weapon: no clock and no score, its name
   sideColours(); tickScore(s); tickPerks(); tickChips(s);
   if (feed.length && now - feed[0].t > FEED_LIFE) feed.shift();
   renderFeed(now);
@@ -1190,6 +1202,8 @@ function scoreFfa(m) {
 }
 function scoreTeam(m, zone) {
   const a = G.teamScore[1] | 0, b = G.teamScore[2] | 0, lim = m.limit || 1, meP = G.players.get(G.meId), team = meP ? meP.team | 0 : 0;
+  // the simple screen: You and Them, my side first. The names of the teams are for the lobby and the results
+  const plain = team > 0 && !pro(); put(el.t1Name, plain ? (team === 1 ? 'You' : 'Them') : TEAM[1].name); put(el.t2Name, plain ? (team === 2 ? 'You' : 'Them') : TEAM[2].name); flag(root, 'mine2', plain && team === 2);
   flag(el.t1Name, 'is-me', team === 1); flag(el.t2Name, 'is-me', team === 2);
   if (S.one) {                                               // the big numbers are the players still in, a pip for everyone on the side
     put(el.t1, S.in1); put(el.t2, S.in2); inPips(el.ins[1], S.sz1, S.in1); inPips(el.ins[2], S.sz2, S.in2);
@@ -1223,14 +1237,17 @@ function tickChips(s) {
   let n = 0;
   if (G.net && G.net.status === 'reconnecting') chip(n++, sh ? 'No link' : 'Reconnecting', 'warn');
   if (s.overcharge > 0 && s.alive) chip(n++, sh ? 'Charged' : 'Overcharge ' + Math.ceil(s.overcharge) + ' s', 'hot');
-  if (s.guard && s.alive) chip(n++, sh ? 'Guard' : 'Spawn guard', 'ok');
   const pro = cfg.controls === 'pro', people = realOthers();
   if (ar) {
     if (pro) chip(n++, 'Real world', '');
     if (pose.camera === false) chip(n++, sh ? 'No camera' : 'Camera is off', 'warn');
-    if (people && pose.vision === 'failed') chip(n++, sh ? 'No check' : 'Camera check off', 'warn');
-    if (people && (pose.anchor || !pose.fix)) chip(n++, sh ? 'No GPS' : 'Waiting for GPS', 'warn');
-    else if (people && pose.acc > 12) chip(n++, 'GPS ±' + Math.round(pose.acc || 0) + ' m', 'warn');
+    // on the simple screen these are for the 3-2-1, or for a few seconds when they come up: in the fight nobody can do anything about them
+    const gps = !people || (G.set.hit === 'cam' && G.set.mode !== 'zone') ? '' : pose.anchor || !pose.fix ? 'none' : pose.acc > 12 ? 'poor' : '', wait = G.phase !== 'play'; if (gps !== S.noteKey) { S.noteKey = gps; S.noteUntil = G.now + STATUS_READ; }
+    const told = simple && !wait && G.now > S.noteUntil;
+    const blind = people && pose.vision === 'failed'; if (wait || blind !== S.blindKey) { S.blindKey = blind; S.blindUntil = G.now + STATUS_READ; }
+    if (blind && (!simple || G.now < S.blindUntil)) chip(n++, sh ? 'No check' : 'Camera check off', 'warn');
+    if (gps === 'none' && !told) chip(n++, sh ? 'No GPS' : 'Waiting for GPS', 'warn');
+    else if (gps === 'poor' && !told) chip(n++, 'GPS ±' + Math.round(pose.acc || 0) + ' m', 'warn');
     else if (pro && people) chip(n++, 'GPS ±' + Math.round(pose.acc || 0) + ' m', 'ok');
   }
   if (pro && S.drones) chip(n++, level && !sh ? 'Bots · ' + level.name : 'Bots', '');
@@ -1238,7 +1255,7 @@ function tickChips(s) {
   for (let i = Math.min(n, S.chipMax); i < CHIPS; i++) flag(el.chips[i].node, 'is-on', false);
   if (!simple) { S.feedMax = S.feedCap; return; }
   const rows = Math.min(n, S.chipMax) + perkRows;
-  if (rows !== S.rows) { S.rows = rows; root.style.setProperty('--rows', rows); S.feedMax = Math.max(0, NOTE_ROWS - rows); }
+  if (rows !== S.rows) { S.rows = rows; root.style.setProperty('--rows', rows); S.feedMax = clamp(NOTE_ROWS - rows, 0, TAG_ROWS); }
 }
 /** Another real person plays: only then does a place on the map matter. Bots stand where the phone puts them, and a match
  *  hosted for friends who have not come yet is no different from one alone. */
@@ -1267,7 +1284,7 @@ function renderFeed(now) {
   for (let i = 0; i < FEED; i++) {
     const row = el.feed[i], f = feed[i + skip];
     flag(row.node, 'is-on', !!f); if (!f) continue;
-    put(row.a, f.by); put(row.v, f.to); relClass(row.a, f.byRel); relClass(row.v, f.toRel);
+    put(row.a, f.byRel === 'me' ? 'You' : f.by); put(row.v, f.toRel === 'me' ? 'You' : f.to); relClass(row.a, f.byRel); relClass(row.v, f.toRel);
     use(row.use, f.icon); flag(row.gl, 'is-sq', f.sq);
     flag(row.node, 'is-head', f.head); flag(row.node, 'is-mine', f.mine); flag(row.node, 'is-old', now - f.t > FEED_LIFE - 2);
   }
@@ -1432,4 +1449,6 @@ export const Hud = {
   update,
   /** Stands my mark (OUT, BACK IN) over this person now? Then their plate makes way for it (actors.js). */
   marked(id) { for (const m of outs) if (m.on && m.id === id) return true; return false; },
+  /** Is this the one in my sights (or was it half a second ago)? Its health stands under the dot then: a bot needs no plate over its head meanwhile (actors.js). */
+  aims(id) { return S.tgtId === id && G.now - S.aimAt < 0.5; },
 };

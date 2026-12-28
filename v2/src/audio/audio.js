@@ -4,32 +4,36 @@
 // measurement lab. Recorded takes from window.PT_AUDIO replace the synth per id. Nothing here touches the DOM or an
 // AudioContext before unlock(); until then, without WebAudio, and under Node every call is a no-op.
 // The sounds of the game are recordings in sfx-pack.js (window.PT_SFX, made by tools/sfx). They are decoded one by one
-// after the first gesture; until a take is there, and wherever the pack is missing, the synth of the same id plays.
+// after the first gesture; until a take is there, and wherever the pack is missing, the synth of the same id plays: noise,
+// knocks and struck metal, no zap and no beam. What belongs together, and whose turn it is, is in takes.js; how the place
+// answers and what a wall takes away is in place.js.
 import { G } from '../core/state.js';
 import { bus } from '../core/bus.js';
 import { DEFAULT_CFG } from '../core/store.js';
 import { RULES, WEAPONS, GADGETS, MODES, LINES, EYE, spaceOf } from '../core/const.js';
 import { los } from '../core/arena.js';
-import { GUNS, EXTRA, reloadPlan, drawPlan, inspectPlan, ground, shedId, farShare, decodeOrder } from './takes.js';
+import { GUNS, EXTRA, INSTEAD, reloadPlan, drawPlan, inspectPlan, lastRound, ground, stepOn, shedId, wallId, midId, farId, layers, nextTake, rateOf, RATES, decodeOrder } from './takes.js';
+import { PLACES, placeOf, makeGauge, gaugeStep, measured, shade, muffle } from './place.js';
 import { clamp, lerp, DEG, dist2, bearing, angDiff, makeRng } from '../core/util.js';
 
 const MAX_VOICES = 20, STRIPS = 24;          // audible voices; the spare strips cover the fade of stolen ones
 const LOOKAHEAD = 0.4;                       // seconds of music scheduled ahead of the audio clock
 const REF = 9, HEAR = 85;                    // metres: half-volume distance, and where world sounds are dropped
 const SOUND_SPEED = 343, MAX_LAG = 0.18;     // distant events arrive late, like the real thing
-const VERB = 0.5;                            // yard reverb return level
+const VERB = 2;                              // return level of the place's answer: at a send of 0.12 a shot in a room comes back some 9 dB under itself
 const COMP_LAG = 0.006, COMP_GAIN = 1.646;   // the limiter's look-ahead, and its make-up gain below threshold (measured)
 const WARM = 0.16;                           // seconds a new limiter needs before its gain is usable
 const CLIP_KNEE = 0.7, CLIP_TOP = (1 + CLIP_KNEE) / 2;   // soft clipper after the limiter: where it bends, and its ceiling
 const VOICE_RMS = 0.14, MUSIC_RMS = 0.16;    // loudness targets for recorded voice and music takes (music then meets its slider)
-const HP_LOW = 30, STRIDE = 1.5, STEP_HEAR = 16, WHIZ_R = 1.8, SNAP_R = 4.5, RING = 0.05;
-const RATES = { sfx: 44100, voice: 32000 };   // decoded sample rates: what the recordings hold, not what the phone runs at
+const HP_LOW = 30, STRIDE = 1.5, STEP_HEAR = 18, WHIZ_R = 1.8, SNAP_R = 4.5, RING = 0.05;
+const GEAR_HEAR = 14, UNSEEN = 40;           // metres and degrees off my view from which a bot's gear is heard
 const BLAST_R = 4.5;                         // a blast closer than this (metres) leaves the ears ringing for a moment
 const STING = 0.45;                          // the verdict fanfare and its announcer line follow the end horn by this
 const RISE = 1.26;                           // pitch step of a two-note chirp (a major third)
 const EARLY_MAX = 3;                         // sounds that may be scheduled while a woken context is not running yet
+const EARS = 8, EAR_GAIN = 1.25;             // strips that can place a sound around the head, and what the panner takes away (measured)
 const BOOT_TRIES = 3, BOOT_GAP = 3000;       // a context that cannot be created is tried again on later gestures (ms apart)
-const NONE = Object.freeze({});
+const NONE = Object.freeze({}), NOTHING = Object.freeze([]);
 const NOTE = (midi) => 440 * Math.pow(2, (midi - 69) / 12);
 
 // ---------- shared material (context independent) ----------
@@ -56,27 +60,24 @@ function crackleNoise(ac) {
   }
   return buf;
 }
-/** How a place answers a loud sound. n: seconds of tail, tau: its decay, rise: how slowly it builds; slaps: echoes off
- *  walls, the first after `first` s and then `gap` (+ `jit`) s apart, each `fall` of the one before; wet: reverb send. */
-const TAILS = {
-  room: { n: 0.5, tau: 0.075, rise: 0.008, first: 0.006, gap: 0.011, jit: 0.008, slaps: 7, fall: 0.78, wet: 0.75 },
-  yard: { n: 1.2, tau: 0.2, rise: 0.04, first: 0.03, gap: 0.034, jit: 0.022, slaps: 7, fall: 0.7, wet: 1 },
-  field: { n: 1.9, tau: 0.42, rise: 0.12, first: 0.11, gap: 0.12, jit: 0.05, slaps: 5, fall: 0.62, wet: 1.5 },
-};
-const tailOf = (kind) => TAILS[kind] || TAILS.yard;
-/** A few slap-backs, then a tail that darkens as it decays. */
-function placeIR(ac, kind) {
-  const T = tailOf(kind), sr = ac.sampleRate, n = Math.round(sr * T.n), buf = ac.createBuffer(2, n, sr), rnd = makeRng(1701);
+/** The answer of a place (place.js): the echoes of its walls one by one, then a tail that darkens as it decays. Left and
+ *  right get their own noise and their own share of every echo, so that it stands around the head and not in it. Of one
+ *  energy whatever its length: the browser's own levelling gives a small hard room less than an open field. How loud it
+ *  answers is said by `wet` alone. */
+function placeIR(ac, P) {
+  const sr = ac.sampleRate, n = Math.round(sr * P.n), buf = ac.createBuffer(2, n, sr), rnd = makeRng(1701);
   for (let c = 0; c < 2; c++) {
     const d = buf.getChannelData(c); let lp = 0;
     for (let i = 0; i < n; i++) {
-      const t = i / sr, x = (rnd() * 2 - 1) * Math.exp(-t / T.tau) * Math.min(1, t / T.rise);
-      lp += (0.05 + 0.55 * Math.exp(-t / (T.tau * 1.5))) * (x - lp); d[i] = lp * 0.6;
+      const t = i / sr, x = (rnd() * 2 - 1) * Math.exp(-t / P.tau) * Math.min(1, t / P.rise);
+      lp += (0.05 + 0.55 * Math.exp(-t / (P.tau * 1.5))) * (x - lp); d[i] = lp * P.level;
     }
-    for (let e = 0; e < T.slaps; e++) {
-      const at = Math.round(sr * (T.first + T.gap * e + rnd() * T.jit)), amp = Math.pow(T.fall, e) * (rnd() < 0.5 ? -1 : 1);
-      for (let j = 0; j < 120 && at + j < n; j++) d[at + j] += amp * (rnd() * 2 - 1) * Math.exp(-j / 26);
+    for (const [t, v] of P.echoes) {                       // a wall gives back a short, slightly smeared blow; from far off a duller one
+      const at = Math.round(sr * t * (1 + 0.012 * (c ? 1 : -1) * rnd())), amp = v * (0.75 + 0.5 * rnd()) * (rnd() < 0.5 ? -1 : 1), soft = 1 / (1 + t * 9); let y = 0;
+      for (let j = 0; j < 160 && at + j < n; j++) { y += soft * ((rnd() * 2 - 1) - y); d[at + j] += amp * y / Math.sqrt(soft) * Math.exp(-j / 30); }
     }
+    let e = 0; for (let i = 0; i < n; i++) e += d[i] * d[i];
+    const g = e > 0 ? 1 / Math.sqrt(e) : 0; for (let i = 0; i < n; i++) d[i] *= g;
   }
   return buf;
 }
@@ -143,26 +144,17 @@ function hiss(k, out, t, s) {
   if (wide) wide.connect(f);
   chain(f, g, out);
 }
-/** Two-operator FM layer for electric and metallic colours. s: f -> to, ratio, idx -> idxTo, and the env fields. */
-function fm(k, out, t, s) {
-  const ac = k.ac, car = ac.createOscillator(), mod = ac.createOscillator(), dev = ac.createGain(), g = ac.createGain();
-  const r = k.rate, end = t + (s.glide || s.d), last = (s.to || s.f) * r;
-  from(car.frequency, s.f * r, t); from(mod.frequency, s.f * r * s.ratio, t);
-  if (s.to) { car.frequency.exponentialRampToValueAtTime(last, end); mod.frequency.exponentialRampToValueAtTime(last * s.ratio, end); }
-  from(dev.gain, s.idx * s.f * r, t); dev.gain.exponentialRampToValueAtTime(Math.max(1, s.idxTo * last), t + s.d);
-  env(g.gain, t, s); chain(mod, dev); dev.connect(car.frequency); chain(car, g, out);
-  car.start(t); mod.start(t); car.stop(t + s.d + 0.012); mod.stop(t + s.d + 0.012); k.src.push(car, mod);
-}
 /** Saturation stage: layers sent through it are glued together and their tails come up. Returns its input. */
 function drive(k, out, amount) {
   const pre = gainNode(k.ac, amount), sh = k.ac.createWaveShaper();
   sh.curve = k.sh.sat; chain(pre, sh, out); return pre;
 }
-/** Tremolo / flutter stage: gain swings by +-depth at hz for d seconds. Returns its input. */
-function wobble(k, out, t, hz, depth, d) {
-  const g = gainNode(k.ac, 1), l = k.ac.createOscillator(), a = gainNode(k.ac, depth);
-  l.frequency.value = hz; chain(l, a); a.connect(g.gain); g.connect(out);
-  l.start(t); l.stop(t + d + 0.02); k.src.push(l); return g;
+/** A struck thing: its partials (times hz; metal has them where no string does), each gone sooner the higher it is, and the
+ *  dry blow itself. ring: seconds of the lowest one. */
+const METAL = [1, 2.76, 5.4], WOOD = [1, 3.93];
+function struck(k, out, t, hz, v, ring, parts) {
+  (parts || METAL).forEach((m, i) => tone(k, out, t, { f: hz * m, d: ring / (1 + i * 0.9), v: v * 0.6 / (1 + i * 0.8), a: 0.0008 }));
+  hiss(k, out, t, { f: Math.min(9000, hz * 3), q: 0.7, d: 0.022, v: v * 0.8, a: 0.0005 });
 }
 /** A short melody or chord: notes = [[hz, offset, d]], shared layer fields in s. */
 function notes(k, out, t, list, s) {
@@ -178,198 +170,55 @@ function def(id, m, flags, build) {
   DEFS[id] = { id, pk: m[0], g: m[1], dur: m[2], cool: m[3], poly: m[4], prio: m[5], wet: 0.06, ...flags, build };
 }
 
-// Pulse Rifle: tight, punchy mid. Crack, a fast saw "pew", a chest thump, a short air tail.
-def('shot_pulse', [-5, 0.605, 0.42, 0.06, 3, 3], { wet: 0.1, vars: 3 }, (k, t, o) => {
-  const d = drive(k, o, 0.5);
-  hiss(k, d, t, { f: 2600, to: 1400, q: 0.8, d: 0.09, v: 0.7, a: 0.001 });
-  tone(k, d, t, { w: 'sawtooth', f: 720, to: 170, glide: 0.07, d: 0.2, v: 0.6, lp: 2600 });
-  tone(k, d, t, { w: 'square', f: 1440, to: 420, glide: 0.045, d: 0.09, v: 0.2 });
-  tone(k, d, t, { f: 190, to: 68, glide: 0.06, d: 0.17, v: 0.6 });
-  hiss(k, o, t + 0.01, { ft: 'lowpass', f: 2200, to: 500, d: 0.38, v: 0.1, a: 0.004 });
-});
-// Scatter: wide and heavy. Stereo blast, low body and sub, a spray of pellets, a long yard tail, the action cycling.
-def('shot_scatter', [-3, 0.719, 1.0, 0.3, 2, 3], { wet: 0.12, st: 1, vars: 2 }, (k, t, o) => {
-  const d = drive(k, o, 0.42);
-  hiss(k, d, t, { ft: 'lowpass', f: 5200, to: 500, glide: 0.16, d: 0.42, v: 0.95, a: 0.001, st: 1 });
-  tone(k, d, t, { w: 'sawtooth', f: 300, to: 62, glide: 0.12, d: 0.34, v: 0.55, lp: 1400 });
-  tone(k, d, t, { f: 120, to: 40, glide: 0.16, d: 0.46, v: 1, a: 0.003 });
-  hiss(k, d, t + 0.011, { buf: 'crackle', f: 3200, q: 0.7, d: 0.12, v: 0.5, a: 0.001 });
-  hiss(k, o, t + 0.02, { ft: 'lowpass', f: 1500, to: 280, d: 0.95, v: 0.16, a: 0.01, st: 1 });
-  hiss(k, o, t + 0.44, { f: 1900, q: 2.5, d: 0.05, v: 0.12, a: 0.001 });
-  hiss(k, o, t + 0.53, { f: 2600, q: 2.5, d: 0.05, v: 0.14, a: 0.001 });
-});
-// Longshot: a sharp crack that leads clean (the thump would swallow it in the saturation), a fast zip from high to
-// mid, a deep thump, then a long resonant ring and a rolling echo.
-def('shot_longshot', [-3, 0.445, 1.55, 0.4, 2, 3], { wet: 0.14, st: 1, vars: 2 }, (k, t, o) => {
-  const d = drive(k, o, 0.5);
-  hiss(k, o, t, { ft: 'highpass', f: 3800, d: 0.07, v: 0.7, a: 0.0005 });
-  hiss(k, d, t, { f: 2400, q: 0.7, d: 0.1, v: 0.5, a: 0.0005 });
-  tone(k, d, t, { w: 'sawtooth', f: 3200, to: 380, glide: 0.09, d: 0.26, v: 0.42, lp: 6000 });
-  tone(k, d, t + 0.004, { f: 150, to: 46, glide: 0.12, d: 0.4, v: 0.95, a: 0.004 });
-  tone(k, o, t + 0.005, { f: 486, d: 1.5, v: 0.2, a: 0.004 });
-  tone(k, o, t + 0.005, { f: 491, d: 1.4, v: 0.14, a: 0.004 });
-  tone(k, o, t + 0.005, { f: 733, d: 1.1, v: 0.1, a: 0.004 });
-  tone(k, o, t + 0.005, { f: 1212, d: 0.7, v: 0.06, a: 0.004 });
-  hiss(k, o, t + 0.03, { f: 1800, to: 500, q: 0.6, d: 1.3, v: 0.13, a: 0.02, st: 1 });
-});
-// Volt: thin, fast, electric. FM zap, a tick, a small body and a fizz of sparks.
-def('shot_volt', [-8, 0.39, 0.14, 0.045, 3, 3], { wet: 0.08, vars: 4 }, (k, t, o) => {
-  fm(k, o, t, { f: 1500, to: 620, ratio: 2.41, idx: 3.2, idxTo: 0.3, glide: 0.04, d: 0.09, v: 0.5, a: 0.001 });
-  hiss(k, o, t, { ft: 'highpass', f: 5200, d: 0.03, v: 0.4, a: 0.0005 });
-  tone(k, o, t, { w: 'triangle', f: 260, to: 120, glide: 0.03, d: 0.08, v: 0.4 });
-  hiss(k, o, t + 0.004, { buf: 'crackle', f: 4600, q: 1.2, d: 0.1, v: 0.2, a: 0.001 });
-});
-// The rest of the rack. Each report is a sharp transient, a body that says how heavy it is and a short tail; every one
-// has a colour of its own (test/e2e/audio.cjs measures how far apart they are). ref: metres at which it is half as loud.
-// Forge: the heavy rifle. A hoarse bark, low and slow to die, with a knock in the chest.
-def('shot_forge', [-4, 0.567, 0.5, 0.065, 3, 3], { wet: 0.12, vars: 3, ref: 10 }, (k, t, o) => {
-  const d = drive(k, o, 0.62);
-  hiss(k, o, t, { ft: 'highpass', f: 2600, d: 0.03, v: 0.26, a: 0.0005 });
-  hiss(k, d, t, { f: 980, to: 430, q: 0.8, d: 0.2, v: 0.85, a: 0.001 });
-  tone(k, d, t, { w: 'sawtooth', f: 400, to: 88, glide: 0.14, d: 0.34, v: 0.65, lp: 1300 });
-  tone(k, d, t, { w: 'sawtooth', f: 418, to: 95, glide: 0.14, d: 0.3, v: 0.35, lp: 1300 });
-  tone(k, d, t, { f: 150, to: 50, glide: 0.09, d: 0.26, v: 0.8, a: 0.002 });
-  hiss(k, o, t + 0.012, { f: 620, to: 380, q: 0.6, d: 0.48, v: 0.2, a: 0.004 });
-});
-// Trident: three quick dry cracks to a pull, so each is short, hard and bright on top of a small knock.
-def('shot_trident', [-6, 0.378, 0.24, 0.045, 4, 3], { wet: 0.1, vars: 4 }, (k, t, o) => {
-  const d = drive(k, o, 0.6);
-  hiss(k, o, t, { ft: 'highpass', f: 5400, d: 0.05, v: 0.5, a: 0.0005 });
-  hiss(k, d, t, { f: 4400, to: 2600, q: 1.1, d: 0.055, v: 0.7, a: 0.0005 });
-  tone(k, d, t, { w: 'square', f: 1180, to: 420, glide: 0.03, d: 0.07, v: 0.36, lp: 5000 });
-  tone(k, d, t, { f: 260, to: 105, glide: 0.035, d: 0.11, v: 0.5 });
-  hiss(k, o, t + 0.006, { f: 4200, to: 2200, q: 0.8, d: 0.2, v: 0.09, a: 0.002 });
-});
-// Meridian: a long clean barrel. The crack is followed by a singing tone and an even, airy tail.
-def('shot_meridian', [-5, 0.525, 0.62, 0.06, 3, 3], { wet: 0.13, vars: 3, ref: 10 }, (k, t, o) => {
-  const d = drive(k, o, 0.5);
-  hiss(k, o, t, { ft: 'highpass', f: 3400, d: 0.035, v: 0.4, a: 0.0005 });
-  hiss(k, d, t, { f: 2100, to: 1300, q: 0.9, d: 0.1, v: 0.5, a: 0.001 });
-  tone(k, d, t, { w: 'sawtooth', f: 1150, to: 300, glide: 0.06, d: 0.18, v: 0.45, lp: 3400 });
-  tone(k, d, t, { f: 175, to: 74, glide: 0.06, d: 0.18, v: 0.55 });
-  fm(k, o, t + 0.004, { f: 860, to: 790, ratio: 1.5, idx: 1.6, idxTo: 0.1, d: 0.5, v: 0.17, a: 0.003 });
-  hiss(k, o, t + 0.02, { f: 1500, to: 800, q: 0.6, d: 0.55, v: 0.1, a: 0.01 });
-});
-// Wasp: shrouded. No crack at all: a soft pat of air, the small thump under it and the bolt ticking over.
-def('shot_wasp', [-12, 0.275, 0.2, 0.05, 3, 3], { wet: 0.03, vars: 4, ref: 4 }, (k, t, o) => {
-  const d = drive(k, o, 0.75);
-  hiss(k, d, t, { ft: 'lowpass', f: 1700, to: 420, d: 0.12, v: 0.7, a: 0.003 });
-  tone(k, d, t, { f: 310, to: 120, glide: 0.04, d: 0.12, v: 0.6, a: 0.003 });
-  hiss(k, o, t + 0.026, { f: 3100, q: 2, d: 0.025, v: 0.4, a: 0.001 });
-  hiss(k, o, t + 0.01, { f: 700, q: 0.8, d: 0.18, v: 0.16, a: 0.006 });
-});
-// Cyclone: a fast, tinny rattle. Loose metal over a hollow midrange, hardly any low end.
-def('shot_cyclone', [-7, 0.411, 0.2, 0.045, 3, 3], { wet: 0.08, vars: 4 }, (k, t, o) => {
-  const d = drive(k, o, 0.55);
-  hiss(k, d, t, { f: 1700, q: 1.6, d: 0.07, v: 0.7, a: 0.0008 });
-  tone(k, d, t, { w: 'square', f: 610, to: 290, glide: 0.05, d: 0.12, v: 0.42, lp: 2200 });
-  fm(k, o, t + 0.002, { f: 1370, to: 1240, ratio: 1.76, idx: 1.2, idxTo: 0.2, d: 0.17, v: 0.32, a: 0.001 });
-  tone(k, d, t, { f: 220, to: 110, glide: 0.03, d: 0.09, v: 0.35 });
-  hiss(k, o, t + 0.03, { buf: 'crackle', f: 2600, q: 1.4, d: 0.15, v: 0.2, a: 0.001 });
-});
-// Spark: the first sidearm. A light clean snap with a small bright ping.
-def('shot_spark', [-7, 0.351, 0.26, 0.08, 3, 3], { wet: 0.09, vars: 3 }, (k, t, o) => {
-  hiss(k, o, t, { ft: 'highpass', f: 2900, d: 0.04, v: 0.65, a: 0.0005 });
-  tone(k, o, t, { w: 'triangle', f: 1250, to: 340, glide: 0.035, d: 0.12, v: 0.6 });
-  tone(k, o, t, { f: 230, to: 105, glide: 0.04, d: 0.12, v: 0.45 });
-  tone(k, o, t + 0.003, { f: 2380, d: 0.22, v: 0.1, a: 0.002 });
-  hiss(k, o, t + 0.01, { f: 2500, to: 1100, q: 0.8, d: 0.22, v: 0.09, a: 0.003 });
-});
-// Hush: the other quiet one, lower and slower than Wasp: one round thup and a breath of gas.
-def('shot_hush', [-11, 0.31, 0.34, 0.1, 3, 3], { wet: 0.03, vars: 3, ref: 4.5 }, (k, t, o) => {
-  tone(k, o, t, { f: 215, to: 74, glide: 0.06, d: 0.2, v: 0.85, a: 0.004 });
-  tone(k, o, t, { w: 'triangle', f: 430, to: 150, glide: 0.05, d: 0.1, v: 0.22, a: 0.004 });
-  hiss(k, o, t, { ft: 'lowpass', f: 760, to: 260, d: 0.16, v: 0.5, a: 0.005 });
-  hiss(k, o, t + 0.02, { f: 1150, to: 600, q: 0.7, d: 0.3, v: 0.13, a: 0.02 });
-});
-// Buzz: a pocket hornet. The report itself is ripped by a fast flutter, so a burst snarls.
-def('shot_buzz', [-7, 0.315, 0.24, 0.06, 3, 3], { wet: 0.08, vars: 4 }, (k, t, o) => {
-  const d = drive(k, o, 0.7), w = wobble(k, d, t, 92, 0.75, 0.2);
-  hiss(k, o, t, { ft: 'highpass', f: 4200, d: 0.02, v: 0.25, a: 0.0005 });
-  tone(k, w, t, { w: 'sawtooth', f: 830, to: 560, glide: 0.1, d: 0.2, v: 0.5, lp: 5200, lpTo: 2400 });
-  tone(k, w, t, { w: 'square', f: 1245, to: 850, glide: 0.1, d: 0.16, v: 0.28, lp: 5200 });
-  hiss(k, w, t, { f: 2700, q: 1, d: 0.12, v: 0.4, a: 0.001 });
-  tone(k, o, t, { f: 240, to: 120, glide: 0.03, d: 0.09, v: 0.4 });
-});
-// Brute: a hand cannon. One huge knock, a crack on top, and the frame ringing after it.
-def('shot_brute', [-3, 0.493, 0.8, 0.15, 2, 3], { wet: 0.15, vars: 2, ref: 12 }, (k, t, o) => {
-  const d = drive(k, o, 0.72);
-  hiss(k, o, t, { ft: 'highpass', f: 2400, d: 0.045, v: 0.5, a: 0.0005 });
-  hiss(k, d, t, { ft: 'lowpass', f: 3400, to: 380, glide: 0.12, d: 0.26, v: 0.8, a: 0.001 });
-  tone(k, d, t, { w: 'sawtooth', f: 360, to: 66, glide: 0.09, d: 0.3, v: 0.6, lp: 1500 });
-  tone(k, d, t, { f: 128, to: 40, glide: 0.13, d: 0.42, v: 1, a: 0.002 });
-  fm(k, o, t + 0.006, { f: 1310, ratio: 1.83, idx: 1.3, idxTo: 0.05, d: 0.62, v: 0.19, a: 0.002 });
-  tone(k, o, t + 0.006, { f: 1322, d: 0.7, v: 0.08, a: 0.002 });
-  hiss(k, o, t + 0.03, { ft: 'lowpass', f: 1300, to: 260, d: 0.74, v: 0.14, a: 0.015 });
-});
-// Skylark: the light long barrel. A whip: all crack and a thin falling zip, little weight, a short high ring.
-def('shot_skylark', [-4, 0.511, 0.95, 0.4, 2, 3], { wet: 0.15, st: 1, vars: 2, ref: 14 }, (k, t, o) => {
-  hiss(k, o, t, { ft: 'highpass', f: 4600, d: 0.05, v: 0.75, a: 0.0005 });
-  const d = drive(k, o, 0.5);
-  hiss(k, d, t, { f: 3300, to: 1700, q: 0.8, d: 0.09, v: 0.55, a: 0.0005 });
-  tone(k, d, t, { w: 'sawtooth', f: 4300, to: 820, glide: 0.07, d: 0.17, v: 0.4, lp: 7500 });
-  tone(k, d, t + 0.003, { f: 210, to: 82, glide: 0.07, d: 0.2, v: 0.55, a: 0.003 });
-  tone(k, o, t + 0.004, { f: 1046, d: 0.8, v: 0.1, a: 0.003 });
-  tone(k, o, t + 0.004, { f: 1055, d: 0.7, v: 0.08, a: 0.003 });
-  hiss(k, o, t + 0.02, { f: 2600, to: 1100, q: 0.6, d: 0.85, v: 0.1, a: 0.015, st: 1 });
-});
-// Cadence: the repeating long gun. A square, hard slam with a steel action closing right behind it.
-def('shot_cadence', [-3, 0.557, 0.85, 0.15, 3, 3], { wet: 0.14, st: 1, vars: 2, ref: 14 }, (k, t, o) => {
-  const d = drive(k, o, 0.7);
-  hiss(k, o, t, { ft: 'highpass', f: 3000, d: 0.04, v: 0.5, a: 0.0005 });
-  hiss(k, d, t, { f: 1700, to: 800, q: 0.7, d: 0.14, v: 0.7, a: 0.0008 });
-  tone(k, d, t, { w: 'square', f: 640, to: 130, glide: 0.07, d: 0.22, v: 0.5, lp: 2200 });
-  tone(k, d, t + 0.002, { f: 142, to: 48, glide: 0.1, d: 0.34, v: 0.9, a: 0.003 });
-  hiss(k, o, t + 0.085, { f: 2900, q: 2.6, d: 0.04, v: 0.2, a: 0.001 });
-  tone(k, o, t + 0.085, { w: 'triangle', f: 540, to: 460, d: 0.09, v: 0.12, a: 0.001 });
-  hiss(k, o, t + 0.03, { f: 1100, to: 420, q: 0.6, d: 0.75, v: 0.15, a: 0.015, st: 1 });
-});
-// Torrent: the fast shotgun. Tighter and brighter than Scatter, a slap in place of a rumble, no pump behind it.
-def('shot_torrent', [-4, 0.638, 0.55, 0.15, 3, 3], { wet: 0.12, st: 1, vars: 3, ref: 10 }, (k, t, o) => {
-  const d = drive(k, o, 0.5);
-  hiss(k, d, t, { ft: 'lowpass', f: 7000, to: 900, glide: 0.1, d: 0.22, v: 0.95, a: 0.0008, st: 1 });
-  tone(k, d, t, { w: 'sawtooth', f: 420, to: 105, glide: 0.07, d: 0.18, v: 0.5, lp: 2000 });
-  tone(k, d, t, { f: 165, to: 58, glide: 0.08, d: 0.24, v: 0.8, a: 0.002 });
-  hiss(k, d, t + 0.006, { buf: 'crackle', f: 4200, q: 0.7, d: 0.1, v: 0.55, a: 0.001 });
-  hiss(k, o, t + 0.015, { ft: 'lowpass', f: 2300, to: 500, d: 0.5, v: 0.13, a: 0.006, st: 1 });
-});
-// Monsoon: the big one. A deep chug with a belt clanking on top; at full tilt the thuds run into one another.
-def('shot_monsoon', [-6, 0.51, 0.36, 0.05, 3, 3], { wet: 0.12, vars: 4, ref: 13 }, (k, t, o) => {
-  const d = drive(k, o, 0.45);
-  hiss(k, d, t, { ft: 'lowpass', f: 2200, to: 420, glide: 0.05, d: 0.11, v: 0.7, a: 0.001 });
-  tone(k, d, t, { w: 'sawtooth', f: 250, to: 74, glide: 0.07, d: 0.2, v: 0.75, lp: 900 });
-  tone(k, d, t, { f: 112, to: 44, glide: 0.08, d: 0.24, v: 1, a: 0.002 });
-  fm(k, o, t + 0.034, { f: 1160, to: 1080, ratio: 2.31, idx: 1.5, idxTo: 0.1, d: 0.12, v: 0.36, a: 0.001 });
-  hiss(k, o, t + 0.034, { f: 3400, q: 2, d: 0.04, v: 0.3, a: 0.001 });
-  hiss(k, o, t + 0.02, { ft: 'lowpass', f: 1000, to: 260, d: 0.32, v: 0.14, a: 0.005 });
-});
+// A report without its recording: the crack of it, the blast (noise that closes), the push underneath, the action, the air.
+// crack, top, mid, low: Hz of its parts; fall: seconds of the blast; push: Hz of the pressure; act: when the action is
+// heard. test/e2e/audio.cjs measures how far apart the seventeen are. ref: metres at which it is half as loud.
+const report = (s) => (k, t, o) => {
+  const d = drive(k, o, s.hard || 0.55);
+  if (s.crack) hiss(k, o, t, { ft: 'highpass', f: s.crack, d: 0.03, v: s.cv, a: 0.0005 });
+  hiss(k, d, t, { ft: 'lowpass', f: s.top, to: s.low, glide: s.fall * 0.5, d: s.fall, v: s.mid ? 0.6 : 0.95, a: 0.0008, st: s.st });
+  if (s.mid) hiss(k, d, t, { f: s.mid, to: s.mid * 0.6, q: s.q || 0.8, d: s.fall * 0.7, v: 0.6, a: 0.0008 });
+  tone(k, d, t, { f: s.push, to: s.push * 0.36, glide: 0.07, d: Math.max(0.09, s.fall), v: s.pv, a: 0.002 });
+  if (s.act) hiss(k, o, t + s.act, { f: s.af, q: 2.2, d: 0.035, v: s.acv || 0.22, a: 0.001 });
+  if (s.air) hiss(k, o, t + 0.02, { ft: 'lowpass', f: s.low * 3.2, to: s.low, d: s.air, v: s.av || 0.13, a: 0.012, st: s.st });
+};
+def('shot_pulse', [-5, 0.462, 0.42, 0.06, 3, 3], { wet: 0.1, vars: 3 }, report({ crack: 2600, cv: 0.45, top: 3600, low: 800, fall: 0.13, mid: 1500, push: 190, pv: 0.7, act: 0.06, af: 2300, acv: 0.42, air: 0.34 }));
+def('shot_scatter', [-3, 0.67, 1.0, 0.3, 2, 3], { wet: 0.12, st: 1, vars: 2 }, report({ crack: 2200, cv: 0.2, top: 2600, low: 240, fall: 0.5, push: 120, pv: 1, air: 0.9, st: 1, hard: 0.42 }));
+def('shot_longshot', [-3, 0.417, 1.55, 0.4, 2, 3], { wet: 0.14, st: 1, vars: 2 }, report({ crack: 3800, cv: 0.85, top: 5200, low: 420, fall: 0.34, mid: 2400, push: 150, pv: 0.9, air: 1.45, av: 0.3, st: 1 }));
+def('shot_volt', [-8, 0.27, 0.14, 0.045, 3, 3], { wet: 0.08, vars: 4 }, report({ crack: 5600, cv: 0.9, top: 9000, low: 3000, fall: 0.07, mid: 5200, push: 420, pv: 0.12 }));
+def('shot_forge', [-4, 0.603, 0.5, 0.065, 3, 3], { wet: 0.12, vars: 3, ref: 10 }, report({ crack: 2400, cv: 0.2, top: 2100, low: 420, fall: 0.28, mid: 850, q: 1.3, push: 150, pv: 0.85, act: 0.085, af: 1500, acv: 0.6, air: 0.46 }));
+def('shot_trident', [-6, 0.418, 0.24, 0.045, 4, 3], { wet: 0.1, vars: 4 }, report({ crack: 5000, cv: 0.55, top: 6500, low: 1500, fall: 0.09, mid: 3600, push: 260, pv: 0.45, act: 0.05, af: 3900 }));
+def('shot_meridian', [-5, 0.468, 0.62, 0.06, 3, 3], { wet: 0.13, vars: 3, ref: 10 }, report({ crack: 3400, cv: 0.5, top: 4200, low: 900, fall: 0.13, mid: 1900, push: 175, pv: 0.55, air: 0.58, av: 0.32 }));
+def('shot_wasp', [-12, 0.277, 0.2, 0.05, 3, 3], { wet: 0.03, vars: 4, ref: 4 }, report({ top: 1500, low: 420, fall: 0.1, push: 290, pv: 0.6, act: 0.026, af: 3100, acv: 0.3, hard: 0.75 }));
+def('shot_cyclone', [-7, 0.537, 0.2, 0.045, 3, 3], { wet: 0.08, vars: 4 }, report({ crack: 3000, cv: 0.2, top: 2800, low: 1100, fall: 0.1, mid: 1700, q: 1.8, push: 230, pv: 0.35, act: 0.034, af: 2600, acv: 0.55 }));
+def('shot_spark', [-7, 0.312, 0.26, 0.08, 3, 3], { wet: 0.09, vars: 3 }, report({ crack: 2900, cv: 0.8, top: 5000, low: 800, fall: 0.11, mid: 2500, push: 240, pv: 0.5, air: 0.22, av: 0.08 }));
+def('shot_hush', [-11, 0.29, 0.34, 0.1, 3, 3], { wet: 0.03, vars: 3, ref: 4.5 }, report({ top: 700, low: 240, fall: 0.17, push: 205, pv: 0.9, air: 0.3, av: 0.16, act: 0.09, af: 1500, acv: 0.1, hard: 0.7 }));
+def('shot_buzz', [-7, 0.425, 0.24, 0.06, 3, 3], { wet: 0.08, vars: 4 }, report({ crack: 4200, cv: 0.35, top: 3200, low: 600, fall: 0.075, mid: 2900, q: 1.6, push: 330, pv: 0.45, act: 0.045, af: 5200, acv: 0.5, hard: 0.7 }));
+def('shot_brute', [-3, 0.496, 0.8, 0.15, 2, 3], { wet: 0.15, vars: 2, ref: 12 }, report({ crack: 2000, cv: 0.55, top: 1300, low: 260, fall: 0.2, mid: 560, push: 128, pv: 1, act: 0.13, af: 2600, acv: 0.4, air: 0.7, av: 0.3, hard: 0.72 }));
+def('shot_skylark', [-4, 0.382, 0.95, 0.4, 2, 3], { wet: 0.15, st: 1, vars: 2, ref: 14 }, report({ crack: 4600, cv: 1, top: 6800, low: 1200, fall: 0.12, mid: 3300, push: 210, pv: 0.4, air: 0.88, av: 0.2, st: 1 }));
+def('shot_cadence', [-3, 0.522, 0.85, 0.15, 3, 3], { wet: 0.14, st: 1, vars: 2, ref: 14 }, report({ crack: 3000, cv: 0.45, top: 3000, low: 520, fall: 0.2, mid: 1300, push: 142, pv: 0.9, act: 0.085, af: 2900, acv: 0.45, air: 0.8, av: 0.16, st: 1, hard: 0.7 }));
+def('shot_torrent', [-4, 0.524, 0.55, 0.15, 3, 3], { wet: 0.12, st: 1, vars: 3, ref: 10 }, report({ crack: 5200, cv: 0.35, top: 8000, low: 1500, fall: 0.24, push: 165, pv: 0.6, act: 0.05, af: 5200, acv: 0.4, air: 0.5, st: 1 }));
+def('shot_monsoon', [-6, 0.5, 0.36, 0.05, 3, 3], { wet: 0.12, vars: 4, ref: 13 }, report({ crack: 2200, cv: 0.1, top: 1100, low: 330, fall: 0.15, push: 115, pv: 1, act: 0.036, af: 3400, acv: 0.6, air: 0.3, av: 0.14, hard: 0.45 }));
 
-// The blade: light humming through air. quick is one cut; heavy winds up for 0.22 s and falls. hit sizzles, miss only
-// lets the hum swing past.
+// The blade: steel through air. quick is one cut; heavy winds up for 0.22 s and falls. hit lands, miss is only air.
 const WIND = WEAPONS.edge.heavy.wind;
-def('blade_quick', [-10, 0.695, 0.34, 0.12, 2, 3], { wet: 0.05, vars: 3, ref: 5 }, (k, t, o) => {
-  hiss(k, o, t, { f: 700, to: 3400, glide: 0.09, q: 1.3, d: 0.22, v: 0.6, a: 0.05 });
-  fm(k, o, t, { f: 210, to: 420, ratio: 1.01, idx: 2.4, idxTo: 0.6, glide: 0.1, d: 0.32, v: 0.22, a: 0.05 });
-  tone(k, o, t, { w: 'sawtooth', f: 330, to: 620, glide: 0.09, d: 0.24, v: 0.12, a: 0.05, lp: 2400 });
+def('blade_quick', [-10, 1.12, 0.34, 0.12, 2, 3], { wet: 0.05, vars: 3, ref: 5 }, (k, t, o) => {
+  hiss(k, o, t, { f: 900, to: 3400, glide: 0.09, q: 1.3, d: 0.22, v: 0.6, a: 0.05 });
+  hiss(k, o, t + 0.03, { f: 420, to: 1100, glide: 0.1, q: 0.9, d: 0.24, v: 0.3, a: 0.05 });
 });
-def('blade_heavy', [-8, 0.594, WIND + 0.46, 0.3, 2, 3], { wet: 0.07, vars: 2, ref: 6 }, (k, t, o) => {
-  tone(k, o, t, { w: 'sawtooth', f: 105, to: 330, glide: WIND, d: WIND + 0.1, v: 0.12, a: WIND * 0.9, lp: 1400 });
-  fm(k, o, t, { f: 120, to: 250, ratio: 1.01, idx: 1.5, idxTo: 2.5, glide: WIND, d: WIND + 0.12, v: 0.16, a: WIND * 0.9 });
-  const at = t + WIND - 0.05;
+def('blade_heavy', [-8, 0.764, WIND + 0.46, 0.3, 2, 3], { wet: 0.07, vars: 2, ref: 6 }, (k, t, o) => {
+  slide(k, o, t, WIND * 0.8, 500, 900, 0.1); const at = t + WIND - 0.05;
   hiss(k, o, at, { f: 420, to: 2300, glide: 0.1, q: 1, d: 0.34, v: 0.8, a: 0.05 });
-  tone(k, o, at, { w: 'sawtooth', f: 520, to: 150, glide: 0.2, d: 0.42, v: 0.2, a: 0.04, lp: 2000 });
-  tone(k, o, at, { f: 170, to: 62, glide: 0.18, d: 0.36, v: 0.45, a: 0.03 });
+  tone(k, o, at, { f: 170, to: 62, glide: 0.18, d: 0.36, v: 0.35, a: 0.03 });
 });
-def('blade_hit', [-6, 0.452, 0.42, 0.1, 2, 3], { wet: 0.06, vars: 2, ref: 6 }, (k, t, o) => {
+def('blade_hit', [-6, 0.523, 0.42, 0.1, 2, 3], { wet: 0.06, vars: 2, ref: 6 }, (k, t, o) => {
   const d = drive(k, o, 0.6);
-  hiss(k, d, t, { f: 2700, to: 900, q: 0.8, d: 0.09, v: 0.8, a: 0.0008 });
+  hiss(k, d, t, { f: 1500, to: 600, q: 0.8, d: 0.09, v: 0.8, a: 0.0008 });
   tone(k, d, t, { f: 180, to: 60, glide: 0.07, d: 0.2, v: 0.9 });
-  hiss(k, o, t + 0.01, { buf: 'crackle', f: 4200, q: 0.9, d: 0.36, v: 0.4, a: 0.001 });
-  fm(k, o, t, { f: 640, to: 300, ratio: 1.41, idx: 3.5, idxTo: 0.4, glide: 0.2, d: 0.34, v: 0.22 });
+  hiss(k, o, t + 0.012, { ft: 'lowpass', f: 1800, to: 500, d: 0.2, v: 0.3, a: 0.004 });
 });
-def('blade_miss', [-15, 0.403, 0.36, 0.12, 2, 1], { wet: 0.05, ref: 4 }, (k, t, o) => {
-  hiss(k, o, t, { f: 2600, to: 700, glide: 0.2, q: 1.1, d: 0.3, v: 0.5, a: 0.03 });
-  fm(k, o, t, { f: 400, to: 190, ratio: 1.01, idx: 1.6, idxTo: 0.3, glide: 0.25, d: 0.34, v: 0.2, a: 0.03 });
+def('blade_miss', [-15, 0.584, 0.36, 0.12, 2, 1], { wet: 0.05, ref: 4 }, (k, t, o) => {
+  hiss(k, o, t, { f: 3400, to: 1500, glide: 0.2, q: 1.1, d: 0.3, v: 0.5, a: 0.03 });
 });
 def('dry', [-13, 0.626, 0.1, 0.12, 2, 3], { wet: 0.03 }, (k, t, o) => {
   hiss(k, o, t, { f: 2400, q: 1.5, d: 0.03, v: 0.4, a: 0.0008 });
@@ -402,10 +251,8 @@ def('reload', [-11, 0.46, 2.14, 0.3, 2, 2], { wet: 0.04, live: 1, len: (o) => (o
   if (big) { click(k, o, at(0.08), 1700, 0.45); slide(k, o, at(0.085), D * 0.07, 500, 1300, 0.2); thud(k, o, at(0.17), 210, 0.35); }
   click(k, o, at(R.reach), 2900 * low, 0.45);
   slide(k, o, at(R.reach) + 0.02, D * (R.pull - R.reach), 1300 * low, 620 * low, 0.24);
-  tone(k, o, at(R.reach), { f: 900, to: 320, glide: 0.12, d: 0.18, v: 0.1 });
   slide(k, o, at(R.seat - 0.07), D * 0.06, 700 * low, 1500 * low, 0.2);
   thud(k, o, at(R.seat), 190 * low, big ? 0.75 : small ? 0.35 : 0.5); click(k, o, at(R.seat), 1900 * low, 0.5);
-  tone(k, o, at(R.seat), { w: 'sawtooth', f: 280 * low, to: 1250 * low, glide: D * 0.2, d: D * 0.22, v: 0.06, a: D * 0.17, lp: 2400 });
   if (big) { slide(k, o, at(0.77), D * 0.05, 1300, 500, 0.2); thud(k, o, at(0.83), 160, 0.7); click(k, o, at(0.83), 1500, 0.5); }
   const c0 = at(R.toCharge), c = D * (R.charge - R.toCharge);
   if (p.part) thud(k, o, at(0.86), 240 * low, 0.14);                                     // the hand back on the handguard
@@ -453,19 +300,18 @@ def('draw_shotgun', [-11, 0.413, 0.84, 0.05, 2, 2], drawn(0.7), (k, t, o, p) => 
   slide(k, o, t + b + 0.02, (c - b) * 0.8, 1300, 700, 0.35); click(k, o, t + c, 2000, 0.75); thud(k, o, t + c, 200, 0.5);
 });
 // Monsoon: hauled up, dropped into the arms, the handle thrown, everything on it still rattling.
-def('draw_heavy', [-9, 0.385, 1.24, 0.05, 2, 2], drawn(1.1), (k, t, o, p) => {
+def('draw_heavy', [-9, 0.414, 1.24, 0.05, 2, 2], drawn(1.1), (k, t, o, p) => {
   const D = p.dur || 1.1, land = drawAt(D, 0.5), pull = drawAt(D, 0.62), shut = drawAt(D, 0.78);
   slide(k, o, t, 0.15, 900, 400, 0.2); slide(k, o, t + drawAt(D, 0.05), land * 0.6, 260, 800, 0.35);
-  thud(k, o, t + land, 130, 0.7); fm(k, o, t + land, { f: 470, ratio: 1.73, idx: 1.6, idxTo: 0.1, d: 0.24, v: 0.24, a: 0.001 });
+  thud(k, o, t + land, 130, 0.7); struck(k, o, t + land, 470, 0.24, 0.2);
   hiss(k, o, t + land + 0.02, { buf: 'crackle', f: 1900, q: 1.2, d: 0.26, v: 0.3, a: 0.002 });
   click(k, o, t + pull, 1300, 0.5); slide(k, o, t + pull, (shut - pull) * 0.8, 600, 1100, 0.3); click(k, o, t + shut, 1500, 0.7); thud(k, o, t + shut, 150, 0.6);
 });
-// The blade: it lights with a rising hum that settles and fades.
-def('draw_blade', [-12, 0.459, 0.8, 0.05, 2, 2], { live: 1, wet: 0.05, len: (o) => (o.dur || 0.3) + 0.5 }, (k, t, o, p) => {
-  const D = p.dur || 0.3, d = D + 0.46;
-  hiss(k, o, t, { f: 1800, to: 5200, glide: D * 0.6, q: 1.4, d: D * 0.9, v: 0.35, a: D * 0.3 });
-  fm(k, o, t, { f: 74, to: 148, ratio: 2.01, idx: 5, idxTo: 1.6, glide: D * 0.7, d, v: 0.4, a: D * 0.5 });
-  tone(k, wobble(k, o, t, 11, 0.25, d), t, { w: 'sawtooth', f: 148, to: 296, glide: D * 0.7, d, v: 0.18, a: D * 0.5, lp: 1800, lpTo: 700 });
+// The blade: out of its sheath, steel along a hard edge.
+def('draw_blade', [-12, 0.753, 0.8, 0.05, 2, 2], { live: 1, wet: 0.05, len: (o) => (o.dur || 0.3) + 0.5 }, (k, t, o, p) => {
+  const D = p.dur || 0.3;
+  slide(k, o, t, D * 0.8, 1800, 5200, 0.4); slide(k, o, t, D * 0.5, 700, 1500, 0.2);
+  tone(k, o, t + D * 0.8, { f: 2600, d: 0.4, v: 0.16, a: 0.001 }); tone(k, o, t + D * 0.8, { f: 4150, d: 0.25, v: 0.1, a: 0.001 }); click(k, o, t + D * 0.8, 3600, 0.3);
 });
 // The scope: the glass coming up to the eye, a softer click for the second step, and down again.
 def('scope_in', [-14, 0.648, 0.17, 0.05, 2, 2], { wet: 0.02 }, (k, t, o) => {
@@ -482,67 +328,43 @@ def('inspect', [-16, 0.467, 2.45, 0.8, 1, 1], { wet: 0.03 }, (k, t, o) => {
   slide(k, o, t, 0.22, 600, 1500, 0.3); click(k, o, t + 0.36, 2700, 0.3); slide(k, o, t + 1.0, 0.3, 1400, 700, 0.28);
   click(k, o, t + 1.42, 2100, 0.34); click(k, o, t + 1.5, 3200, 0.2); slide(k, o, t + 2.0, 0.24, 700, 1300, 0.28); thud(k, o, t + 2.28, 260, 0.35);
 });
-// Hit marker: a crisp tick. The head version is brighter and rings; the tag confirm is two rising notes with weight.
-def('hit', [-9, 0.388, 0.1, 0.035, 3, 3], { ui: 1 }, (k, t, o) => {
-  tone(k, o, t, { f: 1850, d: 0.09, v: 0.6, a: 0.001 });
-  tone(k, o, t, { f: 2775, d: 0.06, v: 0.25, a: 0.001 });
-  hiss(k, o, t, { ft: 'highpass', f: 6500, d: 0.015, v: 0.3, a: 0.0005 });
+// A shot of mine that landed: a short dry slap. On a helmet it is steel.
+def('hit', [-6, 0.655, 0.1, 0.035, 3, 3], { ui: 1 }, (k, t, o) => {
+  hiss(k, o, t, { f: 1250, to: 800, glide: 0.03, q: 0.6, d: 0.07, v: 0.8, a: 0.001 }); hiss(k, o, t + 0.0005, { f: 1450, q: 0.5, d: 0.05, v: 0.8, a: 0.001 });
+  tone(k, o, t, { f: 520, to: 240, glide: 0.03, d: 0.06, v: 0.35 });
 });
-def('hit_head', [-8, 0.395, 0.22, 0.05, 2, 3], { ui: 1 }, (k, t, o) => {
-  tone(k, o, t, { f: 2960, d: 0.2, v: 0.55, a: 0.001 });
-  tone(k, o, t, { f: 4440, d: 0.14, v: 0.3, a: 0.001 });
-  tone(k, o, t, { w: 'triangle', f: 5920, d: 0.08, v: 0.12, a: 0.001 });
-  hiss(k, o, t, { ft: 'highpass', f: 7500, d: 0.02, v: 0.4, a: 0.0005 });
+def('hit_head', [-8, 0.353, 0.22, 0.05, 2, 3], { ui: 1 }, (k, t, o) => {
+  struck(k, o, t, 2350, 0.8, 0.17); hiss(k, o, t, { f: 4600, q: 0.8, d: 0.03, v: 0.6, a: 0.0005 }); tone(k, o, t, { f: 380, to: 200, glide: 0.03, d: 0.07, v: 0.15 });
 });
-// The shield took it: a glassy zap in place of the tick. The one that breaks it: a crack and a falling chord.
-def('hit_shield', [-10, 0.461, 0.16, 0.035, 3, 3], { ui: 1 }, (k, t, o) => {
-  fm(k, o, t, { f: 1180, to: 820, ratio: 1.68, idx: 1.8, idxTo: 0.2, glide: 0.08, d: 0.14, v: 0.5, a: 0.001 });
-  tone(k, o, t, { f: 3340, d: 0.07, v: 0.16, a: 0.001 });
-  hiss(k, o, t, { f: 5200, q: 1.5, d: 0.04, v: 0.3, a: 0.0008 });
+// The plate took it: a duller clack in place of the slap. The one that breaks it: a crack, and pieces falling.
+def('hit_shield', [-8, 0.466, 0.16, 0.035, 3, 3], { ui: 1 }, (k, t, o) => {
+  struck(k, o, t, 620, 0.8, 0.09); hiss(k, o, t, { f: 1500, q: 1, d: 0.04, v: 0.35, a: 0.0008 });
 });
 def('hit_break', [-7, 0.425, 0.42, 0.1, 2, 3], { ui: 1 }, (k, t, o) => {
-  hiss(k, o, t, { ft: 'highpass', f: 3800, d: 0.06, v: 0.5, a: 0.0005 });
-  hiss(k, o, t + 0.008, { buf: 'crackle', ft: 'highpass', f: 2800, d: 0.3, v: 0.45, a: 0.001 });
-  notes(k, o, t, [[2093, 0, 0.16], [1568, 0.045, 0.18], [1046.5, 0.09, 0.3]], { w: 'triangle', v: 0.42, a: 0.001 });
+  hiss(k, o, t, { ft: 'highpass', f: 2600, d: 0.06, v: 0.5, a: 0.0005 }); struck(k, o, t, 540, 0.5, 0.12);
+  hiss(k, o, t + 0.008, { buf: 'crackle', f: 2400, q: 0.6, d: 0.34, v: 0.6, a: 0.001 });
   tone(k, o, t, { f: 210, to: 90, glide: 0.08, d: 0.14, v: 0.4 });
 });
 def('kill', [-6, 0.519, 0.45, 0.25, 2, 3], { ui: 1 }, (k, t, o) => {
-  tone(k, o, t, { w: 'triangle', f: 880, d: 0.16, v: 0.55 });
-  tone(k, o, t, { f: 1760, d: 0.1, v: 0.15 });
-  tone(k, o, t, { f: 170, to: 80, glide: 0.07, d: 0.14, v: 0.5 });
-  hiss(k, o, t, { ft: 'highpass', f: 6000, d: 0.02, v: 0.25, a: 0.0005 });
-  tone(k, o, t + 0.085, { w: 'triangle', f: 1318.5, d: 0.34, v: 0.6 });
-  tone(k, o, t + 0.085, { f: 2637, d: 0.26, v: 0.2 });
-  tone(k, o, t + 0.085, { f: 3955, d: 0.12, v: 0.07 });
+  struck(k, o, t, 520, 0.7, 0.09, WOOD); tone(k, o, t, { f: 170, to: 80, glide: 0.07, d: 0.14, v: 0.4 });
+  struck(k, o, t + 0.095, 780, 0.9, 0.26, WOOD); hiss(k, o, t + 0.095, { f: 2400, q: 1.4, d: 0.04, v: 0.3, a: 0.0008 });
 });
-// I tagged somebody: a punch, then three notes that climb and stay. Nothing like the tick of a hit, and more than twice as long as the longest of them.
-def('tagged', [-5, 0.524, 0.95, 0.25, 2, 3], { ui: 1 }, (k, t, o) => {
-  tone(k, o, t, { f: 190, to: 62, glide: 0.09, d: 0.22, v: 0.6 });
-  hiss(k, o, t, { ft: 'highpass', f: 5200, d: 0.03, v: 0.3, a: 0.0005 });
-  notes(k, o, t, [[784, 0, 0.16], [1175, 0.075, 0.18], [1568, 0.15, 0.74]], { w: 'triangle', v: 0.5, h: 0.03 });
-  tone(k, o, t + 0.15, { f: 2352, d: 0.6, v: 0.22 });
-  tone(k, o, t + 0.15, { f: 3136, d: 0.42, v: 0.16 });
-  tone(k, o, t + 0.15, { w: 'square', f: 784, d: 0.3, v: 0.07, lp: 3200 });
+// I tagged somebody: one dry blow on a steel target and the latch behind it. It leads: nothing else of mine sounds with it.
+def('tagged', [-5, 0.396, 0.36, 0.25, 2, 3], { ui: 1 }, (k, t, o) => {
+  struck(k, o, t, 940, 1, 0.22); hiss(k, o, t, { f: 1700, q: 0.7, d: 0.05, v: 0.7, a: 0.0005 });
+  tone(k, o, t, { f: 260, to: 110, glide: 0.05, d: 0.12, v: 0.5 }); click(k, o, t + 0.085, 2600, 0.55);
 });
 // I am out: the loudest thing a phone's small speaker can do, between 1 and 3.5 kHz where it is strongest, so that the friend across the garden hears
-// that the tag landed. Three falling calls, then everything runs down. Not in the ears only: it is meant for the room.
-def('out', [-3, 0.706, 1.55, 0.5, 1, 3], { ui: 1, duck: 0.2 }, (k, t, o) => {
+// that the tag landed. Three blows on a steel plate, each lower, then the gear goes down. Not in the ears only: it is meant for the room.
+def('out', [-3, 0.706, 1.45, 0.5, 1, 3], { ui: 1, duck: 0.2 }, (k, t, o) => {
   const d = drive(k, o, 0.9);
-  tone(k, d, t, { f: 170, to: 55, glide: 0.12, d: 0.3, v: 0.5 });
-  for (let i = 0; i < 3; i++) {
-    const f = 3100 - i * 420, at = t + i * 0.165;
-    tone(k, d, at, { w: 'square', f, to: f * 0.68, glide: 0.14, d: 0.165, h: 0.1, v: 0.6, a: 0.004 });
-    tone(k, d, at, { w: 'sawtooth', f: f / 2, to: f * 0.34, glide: 0.14, d: 0.165, h: 0.1, v: 0.4, a: 0.004 });
-  }
-  tone(k, d, t + 0.5, { w: 'sawtooth', f: 2100, to: 190, glide: 0.85, d: 1.0, h: 0.42, v: 0.55, a: 0.01, lp: 6500, lpTo: 900 });
-  tone(k, d, t + 0.5, { w: 'square', f: 1062, to: 96, glide: 0.85, d: 1.0, h: 0.42, v: 0.3, a: 0.01, lp: 6500, lpTo: 900 });
+  for (let i = 0; i < 3; i++) { const at = t + i * 0.19, hz = 1240 * Math.pow(0.84, i); struck(k, d, at, hz, 1, 0.5); tone(k, d, at, { f: hz * 1.51, d: 0.36, v: 0.4, a: 0.001 }); hiss(k, d, at, { f: 2300, q: 0.8, d: 0.07, v: 0.8, a: 0.0005 }); }
+  thud(k, d, t + 0.7, 200, 0.7); hiss(k, d, t + 0.7, { buf: 'crackle', f: 2200, q: 0.9, d: 0.6, v: 0.8, a: 0.002 }); click(k, d, t + 0.98, 1500, 0.4);
 });
-// Back in: the same three steps upwards, bright and short.
+// Back in: the action worked once, and two bright strokes that climb.
 def('back', [-5, 0.561, 0.95, 0.5, 1, 3], { ui: 1 }, (k, t, o) => {
-  tone(k, o, t, { w: 'sawtooth', f: 260, to: 1560, glide: 0.24, d: 0.3, h: 0.16, v: 0.22, a: 0.03, lp: 5000 });
-  notes(k, o, t, [[1047, 0.12, 0.16], [1397, 0.22, 0.16], [2093, 0.32, 0.6]], { w: 'triangle', v: 0.5, h: 0.03 });
-  tone(k, o, t + 0.32, { f: 3140, d: 0.4, v: 0.2 });
-  tone(k, o, t + 0.32, { f: 150, to: 70, glide: 0.08, d: 0.22, v: 0.4 });
+  slide(k, o, t, 0.1, 1000, 2100, 0.3); click(k, o, t + 0.13, 2500, 0.6); thud(k, o, t + 0.13, 240, 0.4);
+  struck(k, o, t + 0.27, 1180, 0.7, 0.3); struck(k, o, t + 0.4, 1570, 0.8, 0.42);
 });
 def('hurt', [-6, 0.486, 0.32, 0.07, 3, 3], { ui: 1 }, (k, t, o) => {
   tone(k, o, t, { f: 150, to: 52, glide: 0.1, d: 0.3, v: 1 });
@@ -550,22 +372,15 @@ def('hurt', [-6, 0.486, 0.32, 0.07, 3, 3], { ui: 1 }, (k, t, o) => {
   hiss(k, o, t, { ft: 'lowpass', f: 700, to: 200, d: 0.18, v: 0.7, a: 0.001 });
   hiss(k, o, t, { f: 950, d: 0.05, v: 0.3, a: 0.001 });
 });
-// Shield: partials gliding up under a fast shimmer, air sweeping with them, and a soft lock ping.
-def('shield_on', [-10, 0.407, 0.85, 0.2, 2, 2], {}, (k, t, o) => {
-  const w = wobble(k, o, t, 15, 0.35, 0.8);
-  tone(k, w, t, { f: 330, to: 990, glide: 0.42, d: 0.8, v: 0.3, a: 0.28 });
-  tone(k, w, t, { w: 'triangle', f: 495, to: 1485, glide: 0.42, d: 0.75, v: 0.2, a: 0.3 });
-  tone(k, w, t, { f: 663, to: 1980, glide: 0.45, d: 0.7, v: 0.12, a: 0.32, det: 9 });
-  hiss(k, w, t, { f: 1800, to: 7500, glide: 0.45, q: 1.6, d: 0.7, v: 0.22, a: 0.3 });
-  tone(k, o, t + 0.42, { f: 1320, d: 0.4, v: 0.22, a: 0.006 });
-  tone(k, o, t + 0.42, { f: 1980, d: 0.3, v: 0.1, a: 0.006 });
+// Plates: the strap pulled, the plate home, the clasp.
+def('shield_on', [-10, 0.392, 0.62, 0.2, 2, 2], {}, (k, t, o) => {
+  hiss(k, o, t, { buf: 'crackle', f: 3200, q: 0.6, d: 0.24, v: 0.7, a: 0.04 }); slide(k, o, t, 0.2, 900, 2000, 0.25);
+  thud(k, o, t + 0.27, 230, 0.6); struck(k, o, t + 0.27, 480, 0.4, 0.08); click(k, o, t + 0.5, 3100, 0.45);
 });
-def('shield_break', [-8, 0.358, 0.62, 0.1, 3, 2], {}, (k, t, o) => {
+def('shield_break', [-8, 0.313, 0.62, 0.1, 3, 2], {}, (k, t, o) => {
   const d = drive(k, o, 0.7);                         // evens out the random spikes of the crackle
-  hiss(k, d, t, { buf: 'crackle', ft: 'highpass', f: 3000, d: 0.35, v: 0.9, a: 0.001 });
-  hiss(k, d, t, { f: 5200, to: 1800, q: 0.9, d: 0.16, v: 0.5, a: 0.001 });
-  tone(k, o, t, { w: 'sawtooth', f: 880, to: 90, glide: 0.38, d: 0.55, v: 0.35, lp: 2600, lpTo: 400 });
-  fm(k, o, t, { f: 420, to: 140, ratio: 1.41, idx: 4, idxTo: 0.5, glide: 0.3, d: 0.4, v: 0.25 });
+  hiss(k, d, t, { buf: 'crackle', f: 2600, q: 0.5, d: 0.42, v: 0.9, a: 0.001 }); struck(k, d, t, 390, 0.7, 0.16);
+  hiss(k, d, t, { f: 3000, to: 1200, q: 0.9, d: 0.12, v: 0.6, a: 0.001 }); tone(k, o, t, { f: 200, to: 90, glide: 0.08, d: 0.18, v: 0.5 });
 });
 // a grenade by hand: the ring and its pin drawn out, then the lever that springs away
 def('pin', [-15, 0.442, 0.22, 0.08, 1, 3], { wet: 0.03 }, (k, t, o) => {
@@ -583,7 +398,6 @@ def('flash', [-3, 0.723, 1.4, 0.05, 2, 3], { st: 1, duck: 0.5, ref: 14 }, (k, t,
   const d = drive(k, o, 0.5);
   hiss(k, d, t, { f: 4200, q: 0.45, d: 0.22, v: 1, a: 0.0005, st: 1 });
   tone(k, d, t, { f: 140, to: 50, glide: 0.08, d: 0.2, v: 0.6 });
-  tone(k, d, t, { w: 'square', f: 2400, to: 900, glide: 0.03, d: 0.06, v: 0.25, a: 0.001 });
   tone(k, o, t + 0.02, { f: 3620, d: 1.35, v: 0.1, a: 0.03 });
   tone(k, o, t + 0.02, { f: 3624, d: 1.2, v: 0.07, a: 0.03 });
 });
@@ -597,27 +411,18 @@ def('boom', [-2, 0.792, 2.3, 0.05, 4, 3], { st: 1, vars: 2, duck: 0.45, ref: 16,
   hiss(k, o, t + 0.12, { buf: 'crackle', f: 2400, q: 0.6, d: 1.2, v: 0.8, a: 0.05, h: 0.25 });
   hiss(k, o, t + 0.5, { buf: 'crackle', rate: 0.55, f: 1500, q: 0.7, d: 1.6, v: 0.5, a: 0.1, h: 0.3 });
 });
-// Rocket: ignition whoosh, a fluttering burn that recedes, the motor tone dropping away, a launch kick.
-def('rocket', [-6, 0.572, 1.25, 0.1, 2, 2], { wet: 0.1 }, (k, t, o) => {
-  const d = drive(k, o, 0.55), burn = wobble(k, d, t, 38, 0.4, 1.25);
+// Rocket: ignition whoosh, a burn that recedes, a launch kick.
+def('rocket', [-6, 0.64, 1.25, 0.1, 2, 2], { wet: 0.1 }, (k, t, o) => {
+  const d = drive(k, o, 0.55);
   hiss(k, d, t, { f: 600, to: 2400, glide: 0.18, q: 0.8, d: 0.5, v: 0.8, a: 0.012 });
-  hiss(k, burn, t + 0.03, { ft: 'lowpass', f: 900, to: 260, glide: 0.9, d: 1.2, v: 0.6, a: 0.05 });
-  tone(k, d, t, { w: 'sawtooth', f: 160, to: 70, glide: 0.8, d: 1, v: 0.3, lp: 600 });
+  hiss(k, d, t + 0.03, { ft: 'lowpass', f: 900, to: 260, glide: 0.9, d: 1.2, v: 0.6, a: 0.05 });
   tone(k, d, t, { f: 110, to: 50, glide: 0.1, d: 0.25, v: 0.6 });
 });
-def('turret_place', [-10, 0.604, 0.9, 0.2, 2, 2], {}, (k, t, o) => {
-  tone(k, o, t, { f: 130, to: 58, glide: 0.07, d: 0.22, v: 0.45 });
-  hiss(k, o, t, { ft: 'lowpass', f: 900, d: 0.1, v: 0.5, a: 0.001 });
-  tone(k, o, t + 0.1, { w: 'sawtooth', f: 170, to: 430, glide: 0.3, d: 0.42, v: 0.22, a: 0.05, lp: 1800 });
-  hiss(k, o, t + 0.42, { f: 2600, q: 2.5, d: 0.04, v: 0.45, a: 0.001 });
-  hiss(k, o, t + 0.51, { f: 3300, q: 2.5, d: 0.04, v: 0.5, a: 0.001 });
-  notes(k, o, t, [[880, 0.6, 0.12], [1174.7, 0.68, 0.2]], { w: 'triangle', v: 0.24 });
+def('turret_place', [-10, 0.47, 0.72, 0.2, 2, 2], {}, (k, t, o) => {
+  thud(k, o, t, 170, 0.7); hiss(k, o, t, { ft: 'lowpass', f: 900, d: 0.1, v: 0.5, a: 0.001 });
+  slide(k, o, t + 0.16, 0.12, 900, 1700, 0.2); click(k, o, t + 0.34, 1900, 0.5); click(k, o, t + 0.5, 2700, 0.55);
 });
-def('turret_fire', [-9, 0.359, 0.16, 0.08, 3, 1], { vars: 2 }, (k, t, o) => {
-  tone(k, o, t, { w: 'square', f: 560, to: 230, glide: 0.035, d: 0.1, v: 0.35, lp: 3000 });
-  hiss(k, o, t, { f: 3100, q: 1.2, d: 0.05, v: 0.5, a: 0.0008 });
-  tone(k, o, t, { f: 140, to: 70, glide: 0.04, d: 0.12, v: 0.55 });
-});
+def('turret_fire', [-9, 0.326, 0.16, 0.08, 3, 1], { vars: 2 }, report({ crack: 3200, cv: 0.4, top: 2600, low: 700, fall: 0.1, mid: 2000, push: 210, pv: 0.5, act: 0.04, af: 3000 }));
 // Airstrike warning: two detuned saws wailing up and down through a horn-like filter for opts.dur seconds.
 def('strike_siren', [-8, 0.343, 3.06, 0.5, 1, 2], { live: 1, ref: 30, len: (o) => (o.dur || 3) + 0.06 }, (k, t, o, p) => {
   const ac = k.ac, D = p.dur || 3, f = ac.createBiquadFilter(), g = ac.createGain();
@@ -711,15 +516,14 @@ def('level_up', [-8, 0.963, 1.25, 0.5, 1, 3], { ui: 1 }, (k, t, o) => {
   hiss(k, o, t + 0.32, { ft: 'highpass', f: 6500, d: 0.4, v: 0.1, a: 0.02 });
 });
 // Footstep on wet asphalt: a low heel thud, a scuff, a faint wet tick.
-def('step', [-17, 0.225, 0.12, 0.1, 4, 0], { vars: 4, ref: 6, wet: 0.05 }, (k, t, o) => {
+def('step', [-17, 0.225, 0.12, 0.1, 4, 0], { vars: 4, ref: 9, wet: 0.05 }, (k, t, o) => {
   tone(k, o, t, { f: 105, to: 58, glide: 0.035, d: 0.1, v: 0.45 });
   hiss(k, o, t, { f: 1300, q: 0.7, d: 0.09, v: 0.8, a: 0.004 });
   hiss(k, o, t + 0.012, { ft: 'highpass', f: 4200, d: 0.03, v: 0.18, a: 0.001 });
 });
 // Near miss: narrow noise and a faint tone dropping in pitch as the shot passes, with a snap at the closest point.
-def('whiz', [-10, 0.882, 0.26, 0.09, 2, 2], { vars: 3, ref: 12 }, (k, t, o) => {
+def('whiz', [-10, 0.955, 0.26, 0.09, 2, 2], { vars: 3, ref: 12 }, (k, t, o) => {
   hiss(k, o, t, { f: 3600, to: 1000, glide: 0.16, q: 5, d: 0.24, v: 0.9, a: 0.045 });
-  tone(k, o, t, { f: 2900, to: 850, glide: 0.16, d: 0.22, v: 0.12, a: 0.04 });
   hiss(k, o, t + 0.05, { ft: 'highpass', f: 6000, d: 0.02, v: 0.25, a: 0.0005 });
 });
 // A shot that ends on something real (SPEC, the real room): on a wall a dry crack, the knock of it and grit that falls; in a sofa a dull thump and a breath of cloth.
@@ -743,12 +547,8 @@ def('heartbeat', [-9, 0.283, 0.42, 0.3, 2, 2], { ui: 1 }, (k, t, o) => {
     hiss(k, o, t + dt, { f: 430, q: 1.2, d: 0.09, v: v * 0.8, a: 0.003 });
   }
 });
-def('respawn', [-10, 0.364, 1.0, 0.12, 2, 2], {}, (k, t, o) => {
-  tone(k, o, t, { f: 180, to: 1100, glide: 0.5, d: 0.75, v: 0.3, a: 0.4 });
-  tone(k, o, t, { w: 'triangle', f: 270, to: 1650, glide: 0.5, d: 0.7, v: 0.14, a: 0.42 });
-  hiss(k, o, t, { f: 1200, to: 6500, glide: 0.5, q: 1.4, d: 0.7, v: 0.3, a: 0.42 });
-  notes(k, o, t, [[880, 0.5, 0.45], [1318.5, 0.5, 0.45]], { w: 'triangle', v: 0.25 });
-  tone(k, o, t + 0.5, { f: 120, to: 60, glide: 0.08, d: 0.25, v: 0.5 });
+def('respawn', [-10, 0.485, 0.6, 0.12, 2, 2], {}, (k, t, o) => {
+  slide(k, o, t, 0.18, 600, 1400, 0.4); thud(k, o, t + 0.2, 210, 0.7); click(k, o, t + 0.33, 2200, 0.5); hiss(k, o, t + 0.2, { buf: 'crackle', f: 1800, q: 1, d: 0.3, v: 0.4, a: 0.002 });
 });
 // Victory: a rising D major call into a held chord with a drum and shimmer. Defeat: a slow fall in D minor.
 def('win', [-6, 0.532, 2.2, 2, 1, 3], { ui: 1, duck: 0.35 }, (k, t, o) => {
@@ -765,6 +565,7 @@ def('lose', [-7, 0.626, 2.2, 2, 1, 3], { ui: 1, duck: 0.35 }, (k, t, o) => {
   tone(k, o, t + 0.84, { f: 110, to: 52, glide: 1, d: 1.3, v: 0.5, a: 0.02 });
 });
 const SFX_IDS = Object.keys(DEFS);
+const SMALL = 0.08;                          // a sound with a send below this is a small one: a step wakes no echo from the house fronts
 const FALLBACK = { cool: 0.03, poly: 4, prio: 2, wet: 0.06 };   // voice settings for a take with an id outside DEFS
 
 // ---------- generated music beds ----------
@@ -828,19 +629,21 @@ function matchStep(E, tr, i, t) {
 // ---------- mixer ----------
 /** Slider value 0..1 to gain (squared, so half way is about -12 dB). */
 const vol2 = (v) => { const x = clamp(+v || 0, 0, 1); return x * x; };
-/** world -> muffle -> sfx; clean -> sfx; voice; music -> duck; all -> limiter -> soft clip -> master -> out. */
+/** world -> muffle -> calm -> sfx; clean -> sfx; voice -> under; music -> duck; all -> limiter -> soft clip -> master -> out.
+ *  calm: the world steps back a little while my health is low; under: the announcer while steps and shots are close. */
 function makeMix(ac, cfg) {
   const sh = shared(ac), m = {
-    world: gainNode(ac, 1), clean: gainNode(ac, 1), muffle: ac.createBiquadFilter(), sfx: gainNode(ac, vol2(cfg.sfx)),
+    world: gainNode(ac, 1), clean: gainNode(ac, 1), calm: gainNode(ac, 1), under: gainNode(ac, 1), muffle: ac.createBiquadFilter(), sfx: gainNode(ac, vol2(cfg.sfx)),
     voice: gainNode(ac, vol2(cfg.voice)), musicIn: gainNode(ac, 1), duck: gainNode(ac, 1), music: gainNode(ac, vol2(cfg.music)),
     verb: ac.createConvolver(), verbOut: gainNode(ac, VERB), pre: gainNode(ac, 1), comp: ac.createDynamicsCompressor(),
     limited: gainNode(ac, 0), clip: ac.createWaveShaper(), master: gainNode(ac, vol2(cfg.vol)), open: ac.sampleRate / 2,
   };
+  m.verb.normalize = false;                   // placeIR levels its answers itself
   m.muffle.type = 'lowpass'; m.muffle.Q.value = 0; m.muffle.frequency.value = m.open;
   m.clip.curve = sh.clip;
   const c = m.comp; c.threshold.value = -10; c.knee.value = 6; c.ratio.value = 12; c.attack.value = 0.003; c.release.value = 0.15;
-  chain(m.world, m.muffle, m.sfx, m.pre, m.comp, m.limited, m.clip, m.master, ac.destination);
-  chain(m.clean, m.sfx); chain(m.verb, m.verbOut, m.muffle); chain(m.voice, m.pre); chain(m.musicIn, m.duck, m.music, m.pre);
+  chain(m.world, m.muffle, m.calm, m.sfx, m.pre, m.comp, m.limited, m.clip, m.master, ac.destination);
+  chain(m.clean, m.sfx); chain(m.verb, m.verbOut, m.muffle); chain(m.voice, m.under, m.pre); chain(m.musicIn, m.duck, m.music, m.pre);
   warmStart(ac, m);
   return m;
 }
@@ -853,34 +656,85 @@ function warmStart(ac, m) {
   early.gain.setValueAtTime(COMP_GAIN, t); early.gain.linearRampToValueAtTime(0, t + 0.04);
   m.limited.gain.setValueAtTime(0, t); m.limited.gain.linearRampToValueAtTime(1, t + 0.04);
 }
-/** Give the reverb the tail of a place. An impulse response is the slowest part of starting up, so the live engine
- *  builds it a moment after the gesture that unlocked it and not inside it (until then world sounds are dry). */
-function reverbOn(E, kind) {
-  const ir = shared(E.ac).ir, k = TAILS[kind] ? kind : 'yard';
-  if (E.place === k) return;
-  if (!ir[k]) ir[k] = placeIR(E.ac, k);
-  E.mix.verb.buffer = ir[k]; E.place = k;
+/** Give the reverb the answer of a place. An impulse response is the slowest part of starting up, so the live engine
+ *  builds it a moment after the gesture that unlocked it and not inside it (until then world sounds are dry). `P`: as
+ *  measured; a kind of place is kept once built, a measured one only as long as it stands. */
+function reverbOn(E, kind, P) {
+  const ir = shared(E.ac).ir, k = PLACES[kind] ? kind : 'yard', A = P || PLACES[k], key = A.key || (A === PLACES.square ? 'square' : k);
+  if (E.place === k && E.heard === key) return;
+  E.mix.verb.buffer = A.key ? placeIR(E.ac, A) : ir[key] || (ir[key] = placeIR(E.ac, A));
+  E.place = k; E.heard = key; E.room = A;
 }
 const placeNow = () => (G.world === 'ar' ? spaceOf(G.set).id : 'yard');
-/** The place of this match (called while nothing rings: at the countdown). */
+/** ... and how it answers: the training yard as it is built, a real place as far as the phone has measured it. */
+const answerNow = () => (G.world === 'ar' ? measured(placeNow(), S.gauge) : PLACES.square);
+/** The place of this match (called while nothing rings: at the countdown, and while I am out). */
 function settle() {
   const E = S.E; if (!E || !E.place) return;
-  try { reverbOn(E, placeNow()); } catch (e) { /* the tail of the last place stays */ }
+  try { reverbOn(E, placeNow(), answerNow()); } catch (e) { /* the answer of the last place stays */ }
 }
-/** A channel strip: level -> distance low-pass -> pan -> world or clean bus, plus a reverb send. Reused by every voice. */
+/** The real room, if the phone knows one (SPEC 17, 18). */
+const roomNow = () => { const R = G.world === 'ar' && S.ctx && S.ctx.mods && S.ctx.mods.Room; return R && R.ready ? R : null; };
+/** One look round a frame until the place is known, then one now and then. */
+function lookRound(now) {
+  const R = roomNow(), s = G.self; if (!R || !R.mapped || typeof R.ray !== 'function' || !s || (S.gauge.full && now < S.lookAt)) return;
+  S.lookAt = now + 0.25; try { gaugeStep(S.gauge, R, s.x, s.z); } catch (e) { /* not known then */ }
+}
+const NEAR_WALL = 0.5, SHADE_T = 0.15;
+/** How much stands between me and (x, y, z), 0..1: the yard as it is built, or the real things the phone knows. A place is
+ *  asked about once in a while and not for every sound of it. */
+function between(x, y, z) {
+  const s = G.self, R = roomNow(), sim = G.world === 'sim'; if (!s || !(sim || (R && typeof R.between === 'function'))) return 0;
+  const M = S.shades; let old = M[0];
+  for (let i = 0; i < M.length; i++) { const m = M[i]; if (S.now - m.at < SHADE_T && Math.abs(m.x - x) < NEAR_WALL && Math.abs(m.z - z) < NEAR_WALL && Math.abs(m.y - y) < 1) return m.k; if (m.at < old.at) old = m; }
+  old.at = S.now; old.x = x; old.y = y; old.z = z;
+  try { old.k = shade(sim ? yardShut : (ax, ay, az, bx, by, bz) => R.between(ax, ay, az, bx, by, bz), s.x, EYE, s.z, x, y, z); } catch (e) { old.k = 0; }
+  S.looks++; return old.k;
+}
+const yardShut = (ax, ay, az, bx, by, bz) => !los('sim', ax, ay, az, bx, by, bz);
+/** A channel strip: level -> distance low-pass -> pan -> world or clean bus, plus a reverb send. Reused by every voice.
+ *  The first EARS strips can also place a sound around the head (HRTF): made when headphones are chosen, used by what
+ *  has a place in the world, and costing nothing while no such sound is on. */
 function makeStrip(ac, m) {
   const s = { in: gainNode(ac, 0), lp: ac.createBiquadFilter(), pan: ac.createStereoPanner ? ac.createStereoPanner() : null,
-    world: gainNode(ac, 0), clean: gainNode(ac, 0), send: gainNode(ac, 0), src: [], grp: '', prio: 0, ui: false, t0: -1, t1: -1, fading: false };
+    world: gainNode(ac, 0), clean: gainNode(ac, 0), send: gainNode(ac, 0), ear: null, flat: null, orb: null, inEar: false, src: [], grp: '', prio: 0, ui: false, t0: -1, t1: -1, fading: false, px: null, pz: 0, py: 0 };
   s.lp.type = 'lowpass'; s.lp.Q.value = 0; s.lp.frequency.value = m.open;
   const tail = s.pan || s.lp; s.in.connect(s.lp); if (s.pan) s.lp.connect(s.pan);
   chain(tail, s.world, m.world); chain(tail, s.clean, m.clean); chain(tail, s.send, m.verb);
   return s;
 }
+/** Headphones: the strip gets a way through a panner that knows how a head hears front, back, above and below. */
+function giveEar(ac, m, s) {
+  if (s.ear || !ac.createPanner) return;
+  s.flat = gainNode(ac, 1); s.orb = gainNode(ac, 0); const tail = s.pan || s.lp;
+  tail.disconnect(); s.lp.disconnect(); s.lp.connect(s.flat); s.lp.connect(s.orb); if (s.pan) s.flat.connect(s.pan);
+  const out = s.pan || s.flat; chain(out, s.world, m.world); chain(out, s.clean, m.clean); chain(s.lp, s.send, m.verb);
+  s.ear = newEar(ac); chain(s.orb, s.ear, s.world);
+}
+function newEar(ac) { const p = ac.createPanner(); p.panningModel = 'HRTF'; p.distanceModel = 'linear'; p.rolloffFactor = 0; p.refDistance = 1; return p; }
+/** Where the sound of a strip comes from. A new sound gets a new panner: one that has sounded glides from its last place
+ *  to the next over 40 ms, and the crack of a shot would be over before it arrives. */
+function aim(s, sp, fresh) {
+  if (fresh) { const p = newEar(fresh); s.orb.disconnect(); s.ear.disconnect(); chain(s.orb, p, s.world); s.ear = p; }
+  const p = s.ear; if (p.positionX) { p.positionX.value = sp.ex; p.positionY.value = sp.ey; p.positionZ.value = sp.ez; } else p.setPosition(sp.ex, sp.ey, sp.ez);
+}
 function makeEngine(ac, cfg) {
   const mix = makeMix(ac, cfg), strips = [];
   for (let i = 0; i < STRIPS; i++) strips.push(makeStrip(ac, mix));
-  return { ac, k: makeKit(ac, 11), mix, strips, scratch: [], bank: {}, last: new Map(), rr: {}, track: null, dying: [], active: 0,
-    place: '', duckEnd: 0, duckTo: 1, started: 0, stolen: 0, dropped: 0, baked: false };
+  const E = { ac, k: makeKit(ac, 11), mix, strips, scratch: [], bank: {}, last: new Map(), turn: {}, track: null, dying: [], active: 0,
+    place: '', heard: '', room: PLACES.yard, ears: false, duckEnd: 0, duckTo: 1, started: 0, stolen: 0, dropped: 0, alive: 0, baked: false, lag: 0 };
+  hearWith(E, cfg.ears); return E;
+}
+/** Phone speakers, or headphones (cfg.ears; Settings). */
+function hearWith(E, ears) {
+  E.ears = ears === 'headphones'; if (!E.ears) return;
+  try { for (let i = 0; i < EARS; i++) giveEar(E.ac, E.mix, E.strips[i]); } catch (e) { E.ears = false; }
+}
+/** A source lets go of the graph when its sound is over, and the last one of a voice takes the layers of the voice along:
+ *  nothing stays behind for the collector to find in the middle of a fight. */
+function watchOver(E, list, first, nodes) {
+  let left = list.length - first; E.alive += left;
+  for (let i = first; i < list.length; i++) list[i].onended = function () { this.onended = null; this.disconnect(); E.alive--; if (!--left) for (const n of nodes) n.disconnect(); };
 }
 
 // ---------- voices ----------
@@ -890,11 +744,11 @@ function steal(E, s, at) {
   s.t1 = at + 0.04; s.fading = true; E.stolen++;
 }
 /** A free strip for a new voice, stealing the oldest of its group past `poly` or the least important when full. */
-function claim(E, grp, poly, prio, at) {
-  let free = null, same = 0, oldest = null, active = 0, victim = null;
+function claim(E, grp, poly, prio, at, ear) {
+  let free = null, fit = false, same = 0, oldest = null, active = 0, victim = null;
   for (let i = 0; i < E.strips.length; i++) {
     const s = E.strips[i];
-    if (s.t1 <= at) { if (!free) free = s; continue; }
+    if (s.t1 <= at) { if (!free || (!fit && !!s.ear === ear)) { free = s; fit = !!s.ear === ear; } continue; }
     if (s.fading) continue;
     active++;
     if (s.grp === grp) { same++; if (!oldest || s.t0 < oldest.t0) oldest = s; }
@@ -909,14 +763,15 @@ function claim(E, grp, poly, prio, at) {
 /** The more is sounding, the lower the next sound of the world comes in, so a crowd is as loud as a duel and the
  *  limiter has little to do. What is mine keeps its level. */
 const crowd = (active) => (active > 3 ? Math.pow(3 / active, 0.8) : 1);
-function setStrip(s, at, g, lp, pan, ui, wet) {
+function setStrip(s, at, g, lp, pan, ui, wet, round) {
+  if (s.ear) { s.flat.gain.setValueAtTime(round ? 0 : 1, at); s.orb.gain.setValueAtTime(round ? EAR_GAIN : 0, at); }
   s.in.gain.cancelScheduledValues(at); s.in.gain.setValueAtTime(g, at);
   s.lp.frequency.setValueAtTime(lp, at); if (s.pan) s.pan.pan.setValueAtTime(pan, at);
   s.world.gain.setValueAtTime(ui ? 0 : 1, at); s.clean.gain.setValueAtTime(ui ? 1 : 0, at); s.send.gain.setValueAtTime(wet, at);
 }
 function playBuf(E, s, e, at, rate) {
   const n = E.ac.createBufferSource(); n.buffer = e.buf; n.playbackRate.value = rate;
-  n.connect(s.in); n.start(at, e.head, e.len); s.src.push(n);
+  n.connect(s.in); n.start(at, e.head, e.len); s.src.push(n); watchOver(E, s.src, 0, NOTHING);
   return e.len / rate;
 }
 /** Start one voice at audio time `at`. o: vol, rate, pan, dur, kind, key (rate-limit key), grp and poly (at most poly
@@ -925,18 +780,22 @@ function startVoice(E, id, o, sp, at) {
   const def = DEFS[id] || EXTRA[id] || FALLBACK, bank = E.bank[id];
   if (!bank && !def.build) return false;
   const key = o.key || id, last = E.last.get(key);
-  if (last !== undefined && at - last < def.cool) { E.dropped++; return false; }
-  const grp = o.grp || id, prio = o.prio != null ? o.prio : def.prio, s = claim(E, grp, o.poly || def.poly, prio, at);
+  if (last !== undefined && Math.abs(at - last) < def.cool) { E.dropped++; return false; }
+  const grp = o.grp || id, prio = o.prio != null ? o.prio : def.prio, round = !!sp && E.ears && prio > 0, s = claim(E, grp, o.poly || def.poly, prio, at, round);
   if (!s) { E.dropped++; return false; }
   E.last.set(key, at); E.started++;
-  const e = bank ? bank[E.rr[id] = ((E.rr[id] || 0) + 1 + (E.k.rnd() < 0.35 ? 1 : 0)) % bank.length] : null;
-  const stereo = e ? e.buf.numberOfChannels > 1 : !!def.st, ui = !!def.ui && !sp, rate = o.rate || 1;
-  const level = (o.vol != null ? o.vol : 1) * (sp ? sp.gain * crowd(E.active) : 1) * (e ? e.gain : def.g) * (stereo || !s.pan ? 1 : Math.SQRT2);
-  setStrip(s, at, level, sp ? sp.lp : E.mix.open, sp ? sp.pan : o.pan || 0, ui, ui ? 0 : Math.min(0.7, (sp ? sp.wet : def.wet) * tailOf(E.place).wet));
-  s.src.length = 0; s.grp = grp; s.prio = prio; s.ui = ui; s.t0 = at; s.fading = false;
+  const e = bank ? bank[bank.length > 1 ? nextTake(E.turn[id] || (E.turn[id] = []), bank.length, E.k.rnd) : 0] : null;
+  const stereo = e ? e.buf.numberOfChannels > 1 : !!def.st, ui = !!def.ui && !sp, rate = o.rate || 1, ear = round && !!s.ear;
+  const level = (o.vol != null ? o.vol : 1) * (sp ? sp.gain * crowd(E.active) : 1) * (e ? e.gain : def.g) * (stereo || !s.pan || ear ? 1 : Math.SQRT2);
+  setStrip(s, at, level, sp ? (ear ? sp.lpEar : sp.lp) : E.mix.open, sp ? sp.pan : o.pan || 0, ui, ui ? 0 : Math.min(1, (sp ? sp.wet * (def.wet < SMALL ? 0.5 : 1) : def.wet) * E.room.wet), ear);
+  if (ear) aim(s, sp, E.ac);
+  s.src = []; s.grp = grp; s.prio = prio; s.ui = ui; s.t0 = at; s.fading = false; s.px = sp && o.x != null ? o.x : null; s.pz = o.z || 0; s.py = o.y != null ? o.y : 1.3; s.inEar = ear;
   let dur;
   if (e) dur = playBuf(E, s, e, at, rate);
-  else { E.k.rate = rate; E.k.src = s.src; def.build(E.k, at, s.in, o); dur = def.len ? def.len(o) : def.dur; }
+  else {
+    const bus = gainNode(E.ac, 1); bus.connect(s.in); E.k.rate = rate; E.k.src = s.src; def.build(E.k, at, bus, o); watchOver(E, s.src, 0, [bus]);
+    dur = def.len ? def.len(o) : def.dur;
+  }
   s.t1 = at + dur + 0.02;
   if (def.duck) duck(E, lerp(1, def.duck, sp ? clamp(sp.gain * 2.5, 0, 1) : 1), dur * 0.45, at);
   return true;
@@ -966,7 +825,7 @@ const FADE_IN = new Float32Array(33).map((_, i) => Math.sin(i / 32 * Math.PI / 2
 /** One pass of a recorded loop, cross-faded (equal power) into the next so an imperfect loop point is never heard. */
 function takeStep(E, tr, i, t) {
   const n = E.ac.createBufferSource(), g = gainNode(E.ac, 1), e = tr.e, p = g.gain;
-  n.buffer = e.buf; chain(n, g, tr.bus);
+  n.buffer = e.buf; chain(n, g, tr.bus); watchOver(E, [n], 0, [g]);
   if (i) p.setValueCurveAtTime(FADE_IN, t, tr.xf);
   p.setValueCurveAtTime(FADE_OUT, t + e.len - tr.xf, tr.xf);
   n.start(t, e.head, e.len);
@@ -1002,19 +861,35 @@ function tickMusic(E, until, now) {
   }
   E.k.rate = 1; E.k.src = E.scratch;
   while (tr.next < until) { tr.fn(E, tr, tr.step, tr.next); tr.step++; tr.next += tr.dt; }
-  E.scratch.length = 0;
+  watchOver(E, E.scratch, 0, NOTHING); E.scratch.length = 0;
 }
 
 // ---------- world position ----------
-/** Where a world sound sits for a listener at (lx, lz) facing lyaw: gain, pan -1..1, low-pass Hz, reverb send, metres. */
-function spatial(lx, lz, lyaw, sx, sz, ref, out) {
-  const d = dist2(lx, lz, sx, sz), rel = d > 0.05 ? angDiff(bearing(lx, lz, sx, sz), lyaw) * DEG : 0;
-  const back = (1 - Math.cos(rel)) / 2;                 // 0 in front, 1 directly behind
-  out.dist = d; out.pan = Math.sin(rel) * Math.min(1, d / 1.5) * 0.92;
-  out.gain = (1 - 0.2 * back) / (1 + Math.pow(d / ref, 1.4));
-  out.lp = clamp(19000 * Math.exp(-d / 26) * (1 - 0.4 * back), 900, 19000);
-  out.wet = clamp(0.1 + d / 70, 0.1, 0.55);
+/** Where a world sound sits for a listener at (lx, lz) facing lyaw: gain, pan -1..1, low-pass Hz, reverb send, metres.
+ *  `dull`: metres of air its recording has been through already. sy: its height (default: the ear's). Two speakers in a
+ *  phone cannot tell front from back or up from down, so what is behind is softer, duller and more of the place than of
+ *  itself, and what comes from below loses a little brightness; for headphones ex, ey, ez point the way and lpEar leaves
+ *  that part to the panner. */
+function spatial(lx, lz, lyaw, sx, sz, ref, out, dull, sy) {
+  const d = dist2(lx, lz, sx, sz), rel = d > 0.05 ? angDiff(bearing(lx, lz, sx, sz), lyaw) * DEG : 0, dy = sy != null ? sy - EYE : 0;
+  const back = (1 - Math.cos(rel)) / 2, near = Math.min(1, d / 1.5);                 // 0 in front, 1 directly behind
+  const far = Math.sqrt(d * d + dy * dy), up = far > 0.3 ? dy / far : 0, air = clamp(19000 * Math.exp(-Math.max(0, d - (dull || 0)) / 26), 900, 19000);
+  out.dist = d; out.pan = Math.sin(rel) * near * 0.95;
+  out.gain = (1 - 0.22 * back) / (1 + Math.pow(d / ref, 1.4));
+  out.lp = clamp(air * (1 - 0.89 * back * near) * (up < 0 ? 1 + 0.45 * up : 1), 900, 19000); out.lpEar = air;
+  out.wet = clamp(0.1 + d / 70 + 0.1 * back * near, 0.1, 0.55);
+  const flat = Math.sqrt(1 - up * up); out.ex = Math.sin(rel) * flat * near; out.ey = up; out.ez = -Math.cos(rel) * flat;
   return out;
+}
+/** What is still sounding stays where it is in the world while I turn. */
+function follow(E) {
+  const s = G.self, t = E.ac.currentTime; if (!s || Math.abs(angDiff(s.yaw, S.faced)) < 2.5) return;
+  S.faced = s.yaw;
+  for (let i = 0; i < E.strips.length; i++) {
+    const q = E.strips[i]; if (q.px == null || q.fading || q.t1 < t + 0.1) continue;
+    const sp = spatial(s.x, s.z, s.yaw, q.px, q.pz, REF, SP2, 0, q.py);
+    if (q.inEar) aim(q, sp); else if (q.pan) q.pan.pan.setTargetAtTime(sp.pan, t, 0.02);
+  }
 }
 
 // ---------- announcer queue (pure logic) ----------
@@ -1058,21 +933,21 @@ function makeAnnouncer() {
 
 // ---------- runtime state ----------
 const S = {
-  E: null, dead: false, tries: 0, triedAt: -1e9, hidden: false, wokeAt: -1e9, early: 0, inited: false,
+  E: null, dead: false, tries: 0, triedAt: -1e9, hidden: false, wokeAt: -1e9, early: 0, inited: false, ctx: null, gauge: makeGauge(), lookAt: 0, lagAt: 0, looks: 0, faced: 0, shades: Array.from({ length: 6 }, () => ({ at: -9, x: 0, y: 0, z: 0, k: 0 })),
   ran: false, clock: -1, clockAt: 0, nudgeAt: 0, taps: 0, tapAt: 0, rebuilt: 0, bank: null, baked: false,   // see watch()
   now: 0, dt: 0, rnd: makeRng(90210), vo: makeAnnouncer(),
   musicWant: 'none', musicOn: null,
   pend: [], spare: [],                        // sounds waiting for their moment: {at, id, o}, and used records
   keys: new Map(),                            // rate-limit and group names per player, made once
   sight: 0, sightOf: '', lookEnd: 0, threwAt: -9, soakTo: null, soak: 0, soakAt: -9,
-  packAsked: false, sfxAsked: false, tailAt: -9, sfx: null, decoders: null, packSeen: {}, decodeQ: [], decoding: false,
+  packAsked: false, sfxAsked: false, tailAt: -9, saying: -9, saidLow: false, softAt: 0, soft: false, shotAt: -9, lobby: null, own: null, profile: null, sfx: null, decoders: null, packSeen: {}, decodeQ: [], decoding: false,
   trk: new Map(), turrets: new Map(),         // per-player stride / shield memory; last known turret positions
   stride: 0, foot: 1, beatAt: 0, shield: 0, shieldHit: -9, hp: 100, healing: false,
-  ring: null, ringUntil: 0, ringFor: 2.8,
+  low: false, ring: null, ringUntil: 0, ringFor: 2.8,
   cdN: 0, endN: 0, leftMax: 0, verdict: '', verdictAt: 0,
   stats: { by: {}, rec: {}, vo: [] },
 };
-const SP = { dist: 0, pan: 0, gain: 1, lp: 19000, wet: 0.1 };
+const SP = { dist: 0, pan: 0, gain: 1, lp: 19000, wet: 0.1 }, SP2 = {}, LAYERS = { near: 1, mid: 0, far: 0 };
 const CFG = { vol: 0, sfx: 0, voice: 0, music: 0 };
 const ms = () => (typeof performance !== 'undefined' ? performance.now() : 0);
 const ctor = () => (typeof window !== 'undefined' ? window.AudioContext || window.webkitAudioContext || null : null);
@@ -1109,7 +984,7 @@ function boot() {
   const AC = ctor(); let ac = null;
   S.triedAt = ms(); claimSession();
   try { ac = new AC({ latencyHint: 'interactive' }); } catch (e) { try { ac = new AC(); } catch (e2) { ac = null; } }
-  try { if (ac) S.E = makeEngine(ac, cfgNow()); } catch (e) { S.E = null; }
+  try { if (ac) S.E = makeEngine(ac, { ...cfgNow(), ears: (G.cfg || DEFAULT_CFG).ears }); } catch (e) { S.E = null; }
   if (!S.E) {                                 // no audio device right now (a call, another app): the game goes on silent
     if (++S.tries >= BOOT_TRIES) S.dead = true;
     if (ac) { try { ac.close(); } catch (e) { /* nothing to close */ } }
@@ -1233,7 +1108,7 @@ function ingest() {
     S.sfx = {}; const s = G.self, mine = [s && s.weapon].concat((s && s.slots) || []).filter((x) => typeof x === 'string');
     for (const id of decodeOrder(Object.keys(sfx), mine)) {
       const r = sfx[id]; if (!Array.isArray(r) || !Array.isArray(r[2]) || S.packSeen[id]) continue;
-      S.sfx[id] = r[2].length; for (const t of r[2]) S.decodeQ.push({ id, b64: t[1], sec: t[0], pk: r[0], soft: r[1] });
+      S.sfx[id] = r[2].length; for (const t of r[2]) S.decodeQ.push({ id, b64: t[1], sec: t[0], head: +t[2] || 0, bar: +t[3] || 0.5, pk: r[0], soft: r[1] });
     }
     window.PT_SFX = null;                     // the text is large: each piece is let go once it is decoded
   }
@@ -1260,21 +1135,23 @@ function decodeNext() {
   try {
     const b64 = job.b64, raw = atob(b64.slice(b64.indexOf(',') + 1)), bytes = new Uint8Array(raw.length);
     for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
-    const ac = decoderAt(E, job.sec ? RATES.sfx : id.startsWith('vo_') ? RATES.voice : 1e9);
+    const ac = decoderAt(E, job.sec || id.startsWith('vo_') ? rateOf(id) : 1e9);
     const p = ac.decodeAudioData(bytes.buffer, done, () => done(null)); if (p && p.catch) p.catch(() => done(null));
   } catch (e) { done(null); }
 }
-/** Store a take of sfx-pack.js. Decoders disagree about the silence an MP3 begins with, so the start is found by ear:
- *  the first sample that comes near the peak. Length and level come from the pack. */
+/** Store a take of sfx-pack.js. Every decoder puts its own silence before an MP3, and the coder smears a blow over the
+ *  milliseconds before it. The pack says how far the first sample within half of the peak (or another
+ *  share of it, where that is surer) lies behind the true start: so the start is found to the sample, and the smear is cut away. Only what is heard is kept in memory. */
 function addSfx(E, job, buf) {
   const d = buf.getChannelData(0), sr = buf.sampleRate, n = d.length; let peak = 0, i = 0;
   for (let j = 0; j < n; j++) { const a = d[j] < 0 ? -d[j] : d[j]; if (a > peak) peak = a; }
   if (peak < 0.002) return;
-  const near = peak * (job.soft ? 0.012 : 0.07); while (i < n && d[i] < near && d[i] > -near) i++;
-  const a = Math.max(0, i - Math.round(sr * (job.soft ? 0.004 : 0.0008))), m = Math.min(Math.ceil(job.sec * sr), n - a), cut = E.ac.createBuffer(1, m, sr);
-  cut.getChannelData(0).set(d.subarray(a, a + m));                        // only what is heard is kept in memory
+  const bar = peak * job.bar; while (i < n && d[i] < bar && d[i] > -bar) i++;
+  const a = clamp(i - Math.round(sr * job.head / 1000), 0, n - 1), m = Math.min(Math.ceil(job.sec * sr), n - a), cut = E.ac.createBuffer(1, m, sr), out = cut.getChannelData(0);
+  out.set(d.subarray(a, a + m)); const fade = Math.min(m, Math.round(sr * 0.0003)); for (let j = 0; j < fade; j++) out[j] *= j / fade;
   const e = { buf: cut, gain: Math.pow(10, job.pk / 20) / 0.92, head: 0, len: m / sr, rec: true };
   const have = E.bank[job.id]; if (have && have[0].rec) have.push(e); else E.bank[job.id] = [e];
+  if (job.id === 'mus_' + S.musicOn) S.musicOn = null;      // the recorded bed takes over from the made one
 }
 /** Store a decoded take: trimmed of silence, levelled to the synth it replaces (or the voice / music target). */
 function addTake(E, id, buf) {
@@ -1296,39 +1173,47 @@ function addTake(E, id, buf) {
 
 // ---------- playing ----------
 function count(table, id) { table[id] = (table[id] || 0) + 1; }
-/** Play a sound now. With o.x / o.z it is a world sound: attenuated, panned, filtered, occluded and (far away) late. */
-function emit(id, o, arrived) {
+const HIT_GAP = 0.02;
+const DUE = 0.002;                           // the soonest a sound can be asked for (seconds from now)
+/** Play a sound now, or `wait` seconds from now to the sample. With o.x / o.z it is a world sound: attenuated, panned,
+ *  filtered, dulled by what stands between, and (far away) late. o.y: its height. */
+function emit(id, o, arrived, wait) {
   const E = live(); if (!E) return false;
-  const def = DEFS[id] || EXTRA[id]; let sp = null;
   if (coming(id) && !ready(E, id)) hurry(id);
-  if (!(def && def.build) && !E.bank[id]) return false;
+  let def = DEFS[id] || EXTRA[id], sp = null;
+  if (!(def && def.build) && !E.bank[id]) { id = INSTEAD[id]; def = DEFS[id]; if (!def) return false; }       // no recording yet: the nearest thing that can be made
   if (o.x != null && o.z != null) {
-    const s = G.self, lx = s ? s.x : 0, lz = s ? s.z : 0;
-    sp = spatial(lx, lz, s ? s.yaw : 0, o.x, o.z, (def && def.ref) || REF, SP);
+    const s = G.self, lx = s ? s.x : 0, lz = s ? s.z : 0, y = o.y != null ? o.y : 1.3;
+    sp = spatial(lx, lz, s ? s.yaw : 0, o.x, o.z, (def && def.ref) || REF, SP, def && def.dull, y);
     if (sp.dist > HEAR) return false;
-    if (sp.dist > 2 && !los(G.world, lx, EYE, lz, o.x, 1.3, o.z)) { sp.gain *= 0.6; sp.lp = Math.max(700, sp.lp * 0.33); sp.wet = Math.min(0.6, sp.wet + 0.12); }
     if (!arrived && sp.dist > 12) { later(Math.min(sp.dist / SOUND_SPEED, MAX_LAG), id, o); return true; }
+    if (sp.dist > 1) { const k = between(o.x, y, o.z); if (k > 0) { muffle(sp, k); sp.lpEar = Math.min(sp.lpEar, sp.lp); } }
   }
-  if (sp && id.startsWith('far_')) sp.lp = Math.max(sp.lp, 3200);      // the take is dull already
-  if (!startVoice(E, id, o, sp, E.ac.currentTime + 0.002)) return false;
+  if (!startVoice(E, id, o, sp, E.ac.currentTime + DUE + (wait > 0 ? wait : 0))) return false;
   if (E.ac.state !== 'running') S.early++;
   count(S.stats.by, id); if (E.bank[id] && E.bank[id][0].rec) count(S.stats.rec, id);
   return true;
 }
-const FIELDS = ['x', 'z', 'vol', 'rate', 'pan', 'dur', 'kind', 'part', 'key', 'grp', 'poly', 'prio'];
+const FIELDS = ['x', 'y', 'z', 'vol', 'rate', 'pan', 'dur', 'kind', 'part', 'key', 'grp', 'poly', 'prio'];
 function fill(to, o) { for (let i = 0; i < FIELDS.length; i++) to[FIELDS[i]] = o[FIELDS[i]]; return to; }
 /** Options for a sound that is played at once: one record used again and again, so a firefight leaves no litter. */
 const ONE = fill({}, NONE);
 function opt(vol, rate, x, z) { fill(ONE, NONE); ONE.vol = vol; ONE.rate = rate; ONE.x = x; ONE.z = z; return ONE; }
+/** ... `delay` seconds after the frame that asks for it: G.now, the clock of the picture. S.now is set last in a frame,
+ *  so what happens in one would be timed from the frame before. */
 function later(delay, id, o) {
   if (!live()) return;
-  const p = S.spare.pop() || { at: 0, id: '', o: {} }; p.at = S.now + delay; p.id = id; fill(p.o, o); S.pend.push(p);
+  const p = S.spare.pop() || { at: 0, id: '', o: {} }; p.at = Math.max(S.now, G.now || 0) + delay; p.id = id; fill(p.o, o); S.pend.push(p);
 }
 function unpend(i) { const p = S.pend[i], top = S.pend.pop(); if (i < S.pend.length) S.pend[i] = top; S.spare.push(p); return p; }
+const AHEAD = 0.12;
+/** What falls due in the next AHEAD seconds is handed to the audio clock now, for its own moment: a step of the hands sits
+ *  where the picture has it, and one long frame does not make it late. E.lag: what the phone's output is behind the picture. */
 function firePending(now) {
+  const lag = S.E ? S.E.lag : 0;
   for (let i = S.pend.length - 1; i >= 0; i--) {
-    if (now < S.pend[i].at) continue;
-    const p = unpend(i); if (now - p.at < 0.5) emit(p.id, p.o, true);
+    const wait = S.pend[i].at - now - lag; if (wait > AHEAD) continue;
+    const p = unpend(i); if (wait > -0.5) emit(p.id, p.o, true, wait);
   }
 }
 /** My hands do one thing at a time: what they were doing falls silent, and so does what they were about to do. */
@@ -1347,28 +1232,40 @@ function steps(plan, o) {
   for (let i = 0; i < plan.length; i++) if (!ready(E, plan[i].id)) { hurry(plan[i].id); all = false; }
   if (!all) return false;
   for (let i = 0; i < plan.length; i++) {
-    const p = plan[i]; opt((o ? o.vol : 1) * p.vol, p.rate, o ? o.x : null, o ? o.z : null); ONE.grp = o ? 'hands@' + o.key : 'hands'; ONE.poly = 3; if (o) { ONE.prio = 1; ONE.key = p.id + o.key; }
+    const p = plan[i]; opt((o ? o.vol : 1) * p.vol * (0.91 + S.rnd() * 0.18), p.rate * (0.98 + S.rnd() * 0.04), o ? o.x : null, o ? o.z : null); ONE.grp = o ? 'hands@' + o.key : 'hands'; ONE.poly = 3; if (o) { ONE.y = 1.2; ONE.prio = 2; ONE.key = p.id + o.key; }
     if (p.at < 0.012) emit(p.id, ONE); else later(p.at, p.id, ONE);
   }
   return true;
 }
-/** What a shot leaves behind once it is out: the open air answering, and the case landing. Only with recordings, and
- *  each kind in a group of its own, so that full auto holds two tails and not twenty. */
+/** What a shot leaves behind once it is out: the open air answering, and the case landing on what is there. Only with
+ *  recordings, and each kind in a group of its own, so that full auto holds two tails and not twenty. */
 function aftermath(id, x, z) {
   const E = live(), g = GUNS[id], tail = g && 'tail_' + g.cls; if (!E || !g) return;
   const mine = x == null;
   if (g.air && E.place !== 'room' && ready(E, tail)) { const o = opt(g.air * (E.place === 'field' ? 1.25 : 1) * (mine ? (S.now - S.tailAt < 0.2 ? 0.55 : 1) : 0.7), 0.96 + S.rnd() * 0.08, x, z); o.grp = mine ? 'tail' : 'tail@'; o.poly = mine ? 2 : 1; o.key = mine ? 'tail' : 'tail@'; emit(tail, o); if (mine) S.tailAt = S.now; }   // under full auto it steps back
   if (!mine) return;
-  const shed = shedId(id, ground(G.world, E.place)); if (!shed || !ready(E, shed)) return;
-  const o = opt((g.air ? 0.8 : 1) * (0.75 + S.rnd() * 0.35), (g.cls === 'heavy' ? 0.82 : g.cls === 'mid' ? 0.94 : 1.1) + S.rnd() * 0.12); o.pan = 0.3 + S.rnd() * 0.35; o.key = 'case'; o.grp = 'case';
+  const shed = shedId(id, softBy() ? 'cloth' : ground(G.world, E.place)); if (!shed || !ready(E, shed)) return;
+  const o = opt((g.air ? 0.8 : 1) * (0.7 + S.rnd() * 0.4), (g.cls === 'heavy' ? 0.82 : g.cls === 'mid' ? 0.94 : 1.1) + S.rnd() * 0.12); o.pan = 0.25 + S.rnd() * 0.45; o.key = 'case'; o.grp = 'case';
   later((BOLT[id] ? BOLT[id][0] + 0.55 : id === 'scatter' ? 0.75 : 0.44) + S.rnd() * 0.09, shed, o);
+}
+/** Is there a sofa or a bed close on my right, where the cases fall? Asked now and then of the real room. */
+const RIGHT = [0, 0, 0], THERE = { t: Infinity, n: [0, 1, 0], soft: false, flat: true };
+function softBy() {
+  const R = roomNow(), s = G.self; if (!R || !R.mapped || typeof R.wall !== 'function' || !s) return false; if (S.now < S.softAt) return S.soft;
+  S.softAt = S.now + 1; const a = (s.yaw + 70) * DEG; RIGHT[0] = Math.sin(a) * 0.8; RIGHT[1] = -0.6; RIGHT[2] = -Math.cos(a) * 0.8;
+  try { S.soft = R.wall(RIGHT, 2.2, THERE) < 2.2 && !!THERE.soft; } catch (e) { S.soft = false; } return S.soft;
+}
+/** Somebody's step, magazine or shot close by while the announcer speaks: the voice goes 3 dB under it for a moment. */
+function giveWay(E) {
+  if (S.now > S.saying) return; const p = E.mix.under.gain, t = E.ac.currentTime;
+  p.cancelScheduledValues(t); p.setTargetAtTime(0.7, t, 0.012); p.setTargetAtTime(1, t + 0.35, 0.12);
 }
 /** Start the next announcer line when the voice is free. */
 function announce(E, now) {
   const line = S.vo.next(now); if (!line) return;
   const take = E.bank['vo_' + line]; if (!take || cfgNow().voice <= 0) return;
   const e = take[0], at = E.ac.currentTime + 0.01, n = E.ac.createBufferSource();
-  n.buffer = e.buf; chain(n, gainNode(E.ac, e.gain), E.mix.voice); n.start(at, e.head, e.len);
+  const g = gainNode(E.ac, e.gain); n.buffer = e.buf; chain(n, g, E.mix.voice); n.start(at, e.head, e.len); watchOver(E, [n], 0, [g]); S.saying = now + e.len;
   duck(E, 0.4, e.len + 0.25, at); S.vo.hold(now, e.len);
   S.stats.vo.push(line); if (S.stats.vo.length > 32) S.stats.vo.shift();
 }
@@ -1378,7 +1275,7 @@ function resetMatch() {
   for (let i = S.pend.length - 1; i >= 0; i--) unpend(i);
   S.trk.clear(); S.turrets.clear(); S.vo.clear();
   S.stride = 0; S.beatAt = 0; S.shield = 0; S.ringUntil = 0; S.cdN = 0; S.endN = 0; S.leftMax = 0; S.verdictAt = 0;
-  S.keys.clear(); S.sight = 0; S.lookEnd = 0; S.soakTo = null;
+  S.saidLow = false; S.saying = -9; S.keys.clear(); S.sight = 0; S.lookEnd = 0; S.soakTo = null;
   if (S.E) S.E.last.clear();
 }
 const posX = (p) => (p.rx != null ? p.rx : p.x), posZ = (p) => (p.rz != null ? p.rz : p.z);
@@ -1390,7 +1287,7 @@ function atPlayer(id, sound, o) {
 /** Names for the reports of one other player's blaster: [rate-limit key, group]. */
 function shotNames(by, id) {
   let k = S.keys.get(by); if (!k) S.keys.set(by, k = {});
-  return k[id] || (k[id] = [id + by, id + '@', 'far' + by]);
+  return k[id] || (k[id] = [id + by, id + '@', 'far' + by, 'mid' + by]);
 }
 /** Sounds of the hands per weapon family: how it is drawn, which reload it has, and the pitch of its empty click. */
 const HANDS = {
@@ -1425,8 +1322,11 @@ function whiz(e) {
   if (miss < WHIZ_R) emit('whiz', opt(1.15 - 0.5 * miss / WHIZ_R, 0.9 + S.rnd() * 0.25, cx, cz));
   const g = GUNS[e.w]; if (g && g.air && g.cls !== 'light' && miss < SNAP_R) emit('snap', opt(1 - 0.75 * miss / SNAP_R, 0.92 + S.rnd() * 0.16, cx, cz));   // faster than sound: it cracks as it goes by
 }
-/** A shot ends on a real wall or in a real sofa: heard there, a moment after the report. */
-function meets(e, vol) { const p = e.hit.p, o = opt(vol * (e.pellet ? 0.6 : 1), 0.92 + S.rnd() * 0.16, p[0], p[2]); later(0.02 + Math.min(0.1, (e.len || 0) / 400), e.hit.soft ? 'wall_soft' : 'wall_hard', o); }
+/** A shot ends on something real: heard there, as what it is, a moment after the report. */
+function meets(e, vol) {
+  const p = e.hit.p, o = opt(vol * (e.pellet ? 0.6 : 1) * (0.85 + S.rnd() * 0.25), 0.93 + S.rnd() * 0.14, p[0], p[2]); o.y = p[1];
+  o.key = o.grp = 'wall'; o.poly = 3; later(0.02 + Math.min(0.1, (e.len || 0) / 400), wallId(e.hit, ground(G.world, S.E ? S.E.place : '')), o);
+}
 /** A thrown thing lands and skips once more. Recordings only. */
 function bounces(e) {
   const at = e.dur > 0 ? e.dur : 0.8, hard = ground(G.world, S.E ? S.E.place : '') !== 'grass' ? 1 : 0.35, o = { x: e.to[0], z: e.to[2] };
@@ -1437,7 +1337,7 @@ function strike(e) {
   const to = e.to; if (!to) return;
   const warn = e.dur || GADGETS.strike.warn, n = GADGETS.strike.blasts, gap = GADGETS.strike.spreadT / n;
   emit('strike_siren', { x: to[0], z: to[2], dur: warn });
-  for (let i = 0; i < n; i++) later(Math.max(0, warn + i * gap - 0.8), 'strike_fall', { x: to[0], z: to[2], rate: 0.92 + 0.08 * i, key: 'fall' + i });
+  for (let i = 0; i < n; i++) later(Math.max(0, warn + i * gap - 0.8), 'strike_fall', { x: to[0], y: 12, z: to[2], rate: 0.92 + 0.08 * i, key: 'fall' + i });
 }
 function findTurret(id) {
   const list = G.ents.turrets || [];
@@ -1459,35 +1359,44 @@ function stinger() {
 const SHOT_ID = {}; for (const id of Object.keys(WEAPONS)) SHOT_ID[id] = 'shot_' + id;
 const BOOMS = { nade: [1, 1], rocket: [0.95, 1.12], strike: [1.15, 0.86], turret: [0.6, 1.5] };   // [volume, pitch]
 
+const STREAK_NEWS = 3;
+/** Lines that are not said: the tag has told them already. */
+const TOLD = new Set(['first', 'double', 'headshot', 'payback']);
 const ON = {
   phase({ from, to }) {
-    if (to === 'countdown') { resetMatch(); setTimeout(settle, 0); S.musicWant = 'none'; return; }
-    if (to === 'play') { S.musicWant = 'match'; if (from === 'countdown') { emit('go', NONE); Sound.say('go'); } return; }
+    if (to !== 'play') stepBack(false);
+    if (to === 'countdown') { resetMatch(); setTimeout(settle, 0); S.musicWant = 'none'; S.lobby = null; return; }
+    if (to === 'play') { S.musicWant = 'match'; if (from === 'countdown' && !Sound.say('go')) emit('go', NONE); return; }
     S.musicWant = 'menu';
     if (to === 'end') return;                 // the last tag still gets its confirm; the world rings out
     for (let i = S.pend.length - 1; i >= 0; i--) unpend(i);
     if (S.E) hush(S.E, S.E.ac.currentTime);
   },
-  cfg() { applyCfg(); },
+  cfg(e) { applyCfg(); if (e && e.key === 'ears' && S.E) hearWith(S.E, (G.cfg || DEFAULT_CFG).ears); },
   pause({ on }) { const E = S.E; if (E) E.mix.world.gain.setTargetAtTime(on && G.role === 'solo' ? 0 : 1, E.ac.currentTime, 0.03); },
   shot(e) {
     const w = WEAPONS[e.w]; if (!w || w.melee) return;
     const id = SHOT_ID[e.w];
     if (!e.mine) {
-      if (e.o) {                                // near: its own report; far: more and more the dull one of its calibre
-        const s = G.self, E = live(), g = GUNS[e.w] || GUNS.pulse, far = 'far_' + g.cls, d = s ? dist2(s.x, s.z, e.o[0], e.o[2]) : 0, m = g.air && E && ready(E, far) ? farShare(d) : 0, n = shotNames(e.by, id);
-        if (m < 0.9) { const o = opt(1 - m, 0.95 + S.rnd() * 0.1, e.o[0], e.o[2]); o.key = n[0]; o.grp = n[1]; o.prio = 2; emit(id, o); }
-        if (m > 0.1) { const o = opt(m, 0.94 + S.rnd() * 0.12, e.o[0], e.o[2]); o.key = n[2]; o.grp = 'far@'; o.poly = 3; o.prio = 1; emit(far, o); }
-        else if (d > 2) aftermath(e.w, e.o[0], e.o[2]);
+      if (e.o) {                                // near: its own report; further off the one recorded there, of its calibre
+        const s = G.self, E = live(), g = GUNS[e.w] || GUNS.pulse, d = s ? dist2(s.x, s.z, e.o[0], e.o[2]) : 0, n = shotNames(e.by, id), L = layers(d, LAYERS);
+        const mid = midId(e.w), far = farId(e.w); if (!g.air || !E || !ready(E, far) || !ready(E, mid)) { L.near = 1; L.mid = L.far = 0; }
+        if (E && d < 16) giveWay(E);
+        const rate = 0.97 + S.rnd() * 0.06, put = (what, v, key, grp, poly, prio) => { if (v < 0.08) return; const o = opt(v, rate, e.o[0], e.o[2]); o.y = e.o[1]; o.key = key; o.grp = grp; o.poly = poly; o.prio = prio; emit(what, o); };
+        put(id, L.near, n[0], n[1], undefined, 2); put(mid, L.mid, n[3], 'mid@', 3, 2); put(far, L.far, n[2], 'far@', 3, 1);
+        if (L.near > 0.3 && d > 2) aftermath(e.w, e.o[0], e.o[2]);
       }
+      const t = S.trk.get(e.by); if (t) t.heard = S.now;
       whiz(e); if (e.hit && e.hit.real) meets(e, 0.8); return;
     }
     if (e.hit && e.hit.real) meets(e, 1);
-    const r = opt(1, 0.97 + S.rnd() * 0.06); if (S.E && ready(S.E, id)) r.poly = 2;       // a recording rings on: the round after next cuts it
+    // no two shots are the same: a take of its own, a hair of pitch, a hair of level, and the first after a rest a little fuller
+    const r = opt((0.93 + S.rnd() * 0.11) * (S.now - S.shotAt > 0.6 ? 1.04 : 1), 0.982 + S.rnd() * 0.036); if (S.E && ready(S.E, id)) r.poly = 2;       // a recording rings on: the round after next cuts it
     if (!emit(id, r)) return;
-    busy(); aftermath(e.w);
-    const left = G.self && G.self.ammo ? G.self.ammo[e.w] : null, fam = HANDS[w.fam], bolt = BOLT[e.w];
-    if (left != null && left <= Math.max(1, w.mag * 0.2)) { const o = opt(0.5, 1.25 * fam.dry); o.key = 'low'; emit('dry', o); }   // the magazine is running out
+    S.shotAt = S.now; busy(); aftermath(e.w);
+    const left = G.self && G.self.ammo ? G.self.ammo[e.w] : null, fam = HANDS[w.fam], bolt = BOLT[e.w], last = left === 0 ? lastRound(e.w) : null;
+    if (last && ready(S.E, last.id)) { const o = opt(1, last.rate); o.grp = 'hands'; o.poly = 2; later(last.at, last.id, o); }      // the last one: the action stays open, and it is heard
+    else if (left != null && left <= Math.max(1, w.mag * 0.2)) { const o = opt(0.75, 1.25 * fam.dry); o.key = 'low'; later(0.045, 'dry', o); }   // the magazine is running out: after the blow, where a phone still plays it
     if (GUNS[e.w] && GUNS[e.w].load === 'shell' && left !== 0) { const o = opt(1, 1); o.grp = 'hands'; o.poly = 2; later(0.2, 'pump', o); }      // the recorded blast has no action in it
     if (bolt && left !== 0) { const o = opt(1, bolt[1]); o.grp = 'hands'; o.poly = 1; later(bolt[0], 'bolt', o); }
     if (e.hit && e.hit.kind === 'turret') emit('hit', opt(0.7, 0.7));
@@ -1502,13 +1411,14 @@ const ON = {
     if (h) emit('blade_hit', opt(vol, rate, posX(p), posZ(p)));
   },
   inspect(e) { if (e && e.mine !== false) lookOver(S.now); },
-  /** Body, head, a shield that held, a shield I just broke: four different answers to a hit. */
+  /** Body, head, a shield that held, a shield I just broke, a tag: five different answers, one at a time, and each a
+   *  moment behind the crack of the shot that would swallow it. */
   hitconfirm(e) {
     if (e.to != null && !G.players.has(e.to) && findTurret(e.to)) return;      // a turret: the shot already ticked
     const soak = S.soakTo === e.to && S.now - S.soakAt < 0.05 ? S.soak : 0; S.soakTo = null;
-    emit(e.head ? 'hit_head' : soak === 1 ? 'hit_shield' : 'hit', opt(1, e.zone === 'legs' ? 0.88 : 1));
-    if (soak === 2) emit('hit_break', NONE);
-    if (e.kill) later(0.07, 'tagged', NONE);
+    if (e.kill) { emit('tagged', opt(1, e.head ? 1.1 : 1), false, HIT_GAP); return; }            // the tag leads: one dry blow, and no tick under it
+    emit(e.head ? 'hit_head' : soak === 1 ? 'hit_shield' : 'hit', opt(1, (e.zone === 'legs' ? 0.88 : 1) * (0.97 + S.rnd() * 0.06)), false, HIT_GAP);
+    if (soak === 2) emit('hit_break', NONE, false, HIT_GAP);
   },
   damage(e) {
     if (!e.me) {
@@ -1525,19 +1435,20 @@ const ON = {
       pan: s && e.fromYaw != null ? Math.sin(angDiff(e.fromYaw, s.yaw) * DEG) * 0.7 : 0 });
   },
   kill(e) {
-    if (e.me) { S.ringUntil = 0; handsOff(); emit('out', NONE); return; }
-    if (e.mine) later(0.07, 'tagged', NONE);
+    if (e.me) { S.ringUntil = 0; handsOff(); emit('out', NONE); setTimeout(settle, 1700); return; }
+    if (e.mine) emit('tagged', opt(1, e.head ? 1.1 : 1));
     const p = G.players.get(e.to);
     if (p && p.boss) { emit('boom', { x: posX(p), z: posZ(p), vol: 1.15, rate: 0.72 }); later(0.35, 'level_up', { vol: 0.8, key: 'bossdown' }); return; }   // a boss goes down with a blast and a fanfare
     if (p && !emit('fall', { x: posX(p), z: posZ(p), rate: 0.94 + S.rnd() * 0.12, prio: 2 })) emit('shield_break', { x: posX(p), z: posZ(p), vol: 0.5, rate: 1.25, prio: 1 });   // gear and weapon hit the ground
   },
-  streak(e) { later(0.22, 'kill', { rate: 1.12 + Math.min(e.n || 2, 10) * 0.04, key: 'streak' }); if (e.line) Sound.say(e.line); },
+  /** Three in a row and more is news: a second blow and the voice. Two are told by the tag itself. */
+  streak(e) { if (!((e.n || 0) >= STREAK_NEWS)) return; later(0.26, 'kill', { vol: 0.8, rate: 1.05 + Math.min(e.n, 10) * 0.03, key: 'streak' }); if (e.line) Sound.say(e.line); },
   spawn(e) { if (G.phase !== 'play') return; if (e.me) emit('back', NONE); else emit('respawn', { x: e.x, z: e.z, vol: 0.6, prio: 1 }); },
   reload(e) {
     const w = WEAPONS[e.w], dur = e.dur || (w ? w.reload : 2), kind = w ? HANDS[w.fam].load : 'cell';
     const left = e.mine && G.self && G.self.ammo ? G.self.ammo[e.w] || 0 : 0, plan = GUNS[e.w] ? reloadPlan(e.w, dur, left) : null, p = e.mine ? null : G.players.get(e.by);
     if (e.mine) { S.lookEnd = 0; handsOff(); if (!plan || !steps(plan)) hands('reload', dur, kind, 0, left > 0); }
-    else if (!plan || !p || !steps(plan.filter((s) => s.id !== 'cloth'), { x: posX(p), z: posZ(p), vol: 0.8, key: e.by })) atPlayer(e.by, 'reload', { dur, kind, vol: 0.7, prio: 1, key: 'reload' + e.by });
+    else if (!plan || !p || !steps(plan.filter((s) => s.id !== 'cloth' && s.id !== 'sling'), { x: posX(p), z: posZ(p), vol: 1.25, key: e.by })) atPlayer(e.by, 'reload', { dur, kind, vol: 0.7, prio: 1, key: 'reload' + e.by });
   },
   swap(e) {
     const w = WEAPONS[e.w]; if (!e.mine || !w) return;
@@ -1604,20 +1515,36 @@ const ON = {
     else if (op === 'take') emit('ui_claim', { key: 'chance' });
   },
   say(e) {
-    const line = e && e.line; if (!line) return;
+    const line = e && e.line; if (!line || TOLD.has(line)) return;
+    if (line === 'low_hp' || line === 'low_hp_solo') { if (S.saidLow) return; S.saidLow = true; }      // the heart says it every time, the voice once
     if (S.verdictAt && (line === 'win' || line === 'lose' || line === 'draw' || line === 'new_best')) { S.verdict = line === 'new_best' ? 'win' : line; S.verdictAt = S.now; S.vo.wait(S.now + STING); }
     Sound.say(line);
+  },
+  /** A weapon was bought (after the till), or taken in hand: it is drawn, with its own sounds. */
+  econ(e) {
+    const was = S.own, held = S.held; S.own = owned(); S.held = inHand(); if (!e || !was || S.profile !== G.profile) return;
+    const id = e.why === 'buy' ? S.own.find((x) => !was.includes(x)) : e.why === 'slot' && S.held !== held ? S.held : ''; if (id && WEAPONS[id]) steps(drawPlan(id, WEAPONS[id].draw).map((p) => ({ ...p, at: p.at + (e.why === 'buy' ? 0.32 : 0.12) })));
   },
   energy() { emit('pickup', { vol: 0.28, rate: 1.5, key: 'energy' }); },
   result(e) { S.verdict = verdict((e && e.result) || G.result); S.verdictAt = S.now + 0.3; },
 };
 
-/** 3-2-1 beeps from the countdown clock; in a timed match a falling chirp at one minute and at ten seconds (the
+const inHand = () => (G.profile && G.profile.slots && G.profile.slots[0]) || '';
+/** The weapons in the profile, as the shop writes them. */
+const owned = () => { const o = (G.profile && G.profile.own) || {}; return Object.keys(o).filter((k) => k.startsWith('b:') && o[k] === true && GUNS[k.slice(2)]).map((k) => k.slice(2)); };
+/** The lobby: somebody comes in. Known from the list of players, so that it is heard whichever way they came. */
+function lobby() {
+  if (G.phase !== 'lobby') { S.lobby = null; return; }
+  const was = S.lobby, now = S.lobby = new Set(); let came = 0;
+  G.players.forEach((p) => { if (p.isMe || p.id === G.meId || p.bot) return; now.add(p.id); if (was && !was.has(p.id)) came++; });
+  if (came) emit('friend_in', NONE);
+}
+/** 3-2-1 from the countdown clock, by the voice or (without one) by a knock, never both; in a timed match a falling chirp at one minute and at ten seconds (the
  *  moments the host announces, heard even without recorded voice) and a quiet tick on each of the last five seconds. */
 function clocks() {
   if (G.phase === 'countdown') {
     const n = Math.ceil(G.clock.countdown);
-    if (n !== S.cdN) { S.cdN = n; if (n >= 1 && n <= 3) { emit('beep', NONE); Sound.say(n === 3 ? 'three' : n === 2 ? 'two' : 'one'); } }
+    if (n !== S.cdN) { S.cdN = n; if (n === 1) settle(); if (n >= 1 && n <= 3 && !Sound.say(n === 3 ? 'three' : n === 2 ? 'two' : 'one')) emit('beep', NONE); }
   } else if (G.phase === 'play') {
     const left = G.clock.left, n = Math.ceil(left);
     if (left > S.leftMax) S.leftMax = left;
@@ -1640,16 +1567,18 @@ function sights(now) {
     emit(!lv ? 'scope_out' : S.sight ? 'scope_step' : 'scope_in', opt(1, S.sight > lv && lv ? 0.88 : 1)); S.sight = lv;
   }
 }
-/** Boots on stone, or on a floor (and softer on grass) where the match is played indoors or on a field. */
-function stepId() { return S.E && ground(G.world, S.E.place) !== 'stone' && ready(S.E, 'step_in') ? 'step_in' : 'step'; }
+/** Boots on what the match is played on. */
+const stepId = () => stepOn(ground(G.world, S.E ? S.E.place : ''));
 /** My footsteps follow the distance I cover; slower while aiming. Only in the yard: in AR my real feet do it. */
 function footsteps(dt) {
   const s = G.self; if (!s || !s.alive || G.world !== 'sim') return;
   const v = s.speed || 0; if (v < 0.7) { S.stride = Math.min(S.stride, STRIDE * 0.6); return; }
   S.stride += v * dt; if (S.stride < STRIDE) return;
   S.stride -= STRIDE; S.foot = -S.foot;
-  emit(stepId(), { vol: clamp(0.45 + 0.55 * v / RULES.walk, 0.45, 1.05), rate: 0.94 + S.rnd() * 0.12, pan: S.foot * 0.12 });
+  emit(stepId(), { vol: 0.3 * clamp(0.45 + 0.55 * v / RULES.walk, 0.45, 1.05), rate: 0.94 + S.rnd() * 0.12, pan: S.foot * 0.12 });
 }
+/** Little health: the world steps back a little and leaves room for the heart. */
+function stepBack(low) { if (low === S.low || !S.E) return; S.low = low; S.E.mix.calm.gain.setTargetAtTime(low ? 0.8 : 1, S.E.ac.currentTime, 0.3); }
 /** Heartbeat under 30 hp (faster and louder as it drops), my shield giving out, and health starting to grow back. */
 function vitals(now) {
   const s = G.self; if (!s) return;
@@ -1657,23 +1586,31 @@ function vitals(now) {
     const x = s.hp / HP_LOW;
     if (now >= S.beatAt) { emit('heartbeat', { vol: lerp(1, 0.55, x) }); S.beatAt = now + lerp(0.6, 0.95, x); }
   } else S.beatAt = 0;
+  stepBack(s.alive && s.hp > 0 && s.hp < HP_LOW);
   const sh = s.shield || 0, hit = now - S.shieldHit < 0.5;
   if (S.shield > 0 && sh <= 0 && s.alive) emit('shield_break', { vol: hit ? 1 : 0.45, rate: hit ? 1 : 0.8 });
   const healing = !!s.healing && !!s.alive;
   if (healing && !S.healing && !(S.E && ready(S.E, 'cloth') && emit('cloth', { vol: 0.8, key: 'heal' }))) emit('shield_on', { vol: 0.3, rate: 1.7, key: 'heal' });   // health starts to grow back: a soft rising tone
   S.shield = sh; S.hp = s.hp; S.healing = healing;
 }
-/** Other players: footsteps I can hear close by (drones always, people only in the yard) and their shields breaking. */
+/** Other players: footsteps I can hear close by (bots always, people only in the yard), their shields breaking, and what
+ *  hangs on a bot that stands where I do not look: now and then it gives itself away, on its side, before it shoots. */
 function eachPlayer(p) {
   if (p.isMe || p.id === G.meId) return;
-  let t = S.trk.get(p.id); if (!t) { t = { acc: 0, shield: 0 }; S.trk.set(p.id, t); }
+  let t = S.trk.get(p.id); if (!t) { t = { acc: 0, shield: 0, heard: S.now, gear: S.now + 0.8 + S.rnd() * 1.2 }; S.trk.set(p.id, t); }
   const sh = p.shield || 0, x = posX(p), z = posZ(p), s = G.self;
   if (t.shield > 0 && sh <= 0 && p.alive) emit('shield_break', { x, z, vol: 0.6, prio: 1 });
   t.shield = sh;
-  if (!p.alive || !(p.speed > 1.2) || (G.world !== 'sim' && !p.bot)) return;
+  if (!p.alive || !s || (G.world !== 'sim' && !p.bot)) return;
+  const d = dist2(s.x, s.z, x, z);
+  if (p.bot && S.now >= t.gear) {
+    t.gear = S.now + 3.5 + S.rnd() * 3;
+    if (d < GEAR_HEAR && d > 1 && S.now - t.heard > 1.5 && Math.abs(angDiff(bearing(s.x, s.z, x, z), s.yaw)) > UNSEEN && emit('gear', { x, y: 1, z, rate: 0.94 + S.rnd() * 0.12, key: 'gear' + p.id })) t.heard = S.now;
+  }
+  if (!(p.speed > 1.2)) return;
   t.acc += p.speed * S.dt; if (t.acc < STRIDE) return;
   t.acc = 0;
-  if (s && dist2(s.x, s.z, x, z) < STEP_HEAR) emit(stepId(), { x, z, vol: 1.5, rate: 0.9 + S.rnd() * 0.16, key: 'step' + p.id });
+  if (d < STEP_HEAR) { t.heard = S.now; if (S.E && d < 12) giveWay(S.E); emit(stepId(), { x, y: 0.1, z, vol: 1.2 * clamp(p.speed / 3.5, 0.7, 1.15), rate: 0.9 + S.rnd() * 0.16, key: 'step' + p.id, grp: 'step@' }); }
 }
 function rememberTurrets() {
   const list = G.ents.turrets || [];
@@ -1692,7 +1629,7 @@ function ringing(E, now) {
     m.muffle.frequency.setTargetAtTime(m.open, t, 0.15); S.ring = null; return;
   }
   if (!S.ring) {
-    const g = gainNode(E.ac, 0), osc = [3620, 3624].map((f) => { const o = E.ac.createOscillator(); o.frequency.value = f; o.connect(g); o.start(t); return o; });
+    const g = gainNode(E.ac, 0), osc = [3620, 3624].map((f) => { const o = E.ac.createOscillator(); o.frequency.value = f; o.connect(g); o.start(t); return o; }); watchOver(E, osc, 0, [g]);
     g.connect(m.clean); S.ring = { gain: g.gain, osc };
   }
   const x = clamp(left / Math.max(0.5, S.ringFor), 0, 1);
@@ -1711,12 +1648,12 @@ function renderDef(id, opts, seed, sampleRate) {
   return render(off);
 }
 /** Render `seconds` of the whole engine (strips, buses, limiter). fn(rig) schedules with rig.play(id, at, opts, sp).
- *  `tap` names a mixer node to record in place of the master output (e.g. 'musicIn', 'pre'). */
+ *  `tap` names a mixer node to record in place of the master output (e.g. 'musicIn', 'pre'). cfg.place, cfg.answer: where (place.js). */
 function renderMix(seconds, fn, cfg, sampleRate, tap) {
   const OAC = offlineCtor(), sr = sampleRate || 48000;
   if (!OAC) return Promise.reject(new Error('no OfflineAudioContext'));
   const off = new OAC(2, Math.ceil(seconds * sr), sr), E = makeEngine(off, { ...DEFAULT_CFG, ...cfg });
-  reverbOn(E);
+  reverbOn(E, (cfg && cfg.place) || 'yard', cfg && cfg.answer);
   if (tap) { E.mix.master.disconnect(); E.mix[tap].connect(off.destination); }
   fn({ E, play: (id, at, o, sp) => startVoice(E, id, o || NONE, sp || null, at), music: (name, at) => setMusic(E, name, at || 0),
     tick: (until) => tickMusic(E, until, 0) });
@@ -1729,13 +1666,13 @@ function labState() {
   return { unlocked: !!E, state: E ? E.ac.state : 'none', hidden: S.hidden, rebuilt: S.rebuilt, baked: !!(E && E.baked), bank, voices,
     started: E ? E.started : 0, stolen: E ? E.stolen : 0, dropped: E ? E.dropped : 0, decoding: S.decoding || S.decodeQ.length > 0,
     sfx: S.sfx ? Object.keys(S.sfx).length : 0, waiting: S.decodeQ.length, music: E && E.track ? { name: E.track.name, rec: E.track.rec, step: E.track.step } : null, musicWant: S.musicWant,
-    place: E ? E.place : '', queue: S.vo.q.map((e) => e.line), pending: S.pend.length, ring: !!S.ring, stats: S.stats };
+    place: E ? E.place : '', heard: E ? E.heard : '', ears: !!(E && E.ears), alive: E ? E.alive : 0, looks: S.looks, queue: S.vo.q.map((e) => e.line), pending: S.pend.length, ring: !!S.ring, stats: S.stats };
 }
 
 export const Sound = {
   /** Subscribe to the bus. Audio itself starts in unlock(), which main.js calls from the first user gestures. */
-  init() {
-    if (S.inited) return; S.inited = true;
+  init(ctx) {
+    if (ctx) S.ctx = ctx; if (S.inited) return; S.inited = true; S.own = owned(); S.held = inHand();
     for (const name of Object.keys(ON)) bus.on(name, ON[name]);
     S.musicWant = G.phase === 'play' ? 'match' : G.phase === 'countdown' ? 'none' : 'menu';
     if (typeof window === 'undefined' || typeof document === 'undefined') return;
@@ -1753,24 +1690,25 @@ export const Sound = {
     unstick(); wake();
   },
   update(dt, now) {
-    S.now = now; S.dt = dt; watch();
+    S.now = now; S.dt = dt; watch(); if (S.profile !== G.profile) { S.profile = G.profile; S.own = owned(); S.held = inHand(); }
     const E = live(); if (!E) return;
     const t = E.ac.currentTime;
     if (S.musicOn !== S.musicWant) { S.musicOn = S.musicWant; setMusic(E, S.musicWant, t + 0.02); }
     tickMusic(E, t + LOOKAHEAD, t);
-    firePending(now); announce(E, now); clocks();
+    if (now >= S.lagAt) { S.lagAt = now + 2; E.lag = clamp((E.ac.outputLatency || 0) - 0.03, 0, 0.06); }      // the picture is a frame or two late itself
+    lookRound(now); firePending(now); announce(E, now); clocks(); lobby(); follow(E);
     if (S.verdictAt && now >= S.verdictAt) stinger();
     if (G.phase === 'play' && !(G.paused && G.role === 'solo')) { sights(now); footsteps(dt); vitals(now); G.players.forEach(eachPlayer); rememberTurrets(); }
     ringing(E, now);
   },
   /** Play a sound id. opts: {x, z} world position in metres (omit for a centred sound), vol (1 = designed level), rate (pitch). */
   play(id, opts) { emit(id, opts || NONE); },
-  /** Queue an announcer line (a LINES key). Silent when no recorded take vo_<line> is loaded. */
+  /** Queue an announcer line (a LINES key). False, and silent, when no recorded take vo_<line> is loaded or the voice is off. */
   say(line) {
-    const E = live(); if (!E || !LINES[line] || !E.bank['vo_' + line]) return;
-    S.vo.push(line, S.now);
+    const E = live(); if (!E || !LINES[line] || !E.bank['vo_' + line] || cfgNow().voice <= 0) return false;
+    return S.vo.push(line, S.now);
   },
   /** 'menu' | 'match' | 'none'. Cross-fades; a recorded mus_<name> take replaces the generated bed. */
   music(name) { S.musicWant = MUSIC[name] ? name : 'none'; },
-  lab: { ids: SFX_IDS, defs: DEFS, rates: RATES, music: MUSIC, ceiling: CLIP_TOP, ref: REF, hands: HANDS, tail: (kind) => tailOf(kind).tau * tailOf(kind).wet, render: renderDef, mix: renderMix, spatial, announcer: makeAnnouncer, state: labState, engine: () => S.E },
+  lab: { ids: SFX_IDS, defs: DEFS, rates: RATES, music: MUSIC, ceiling: CLIP_TOP, ref: REF, hands: HANDS, tail: (kind) => placeOf(kind).tau * placeOf(kind).wet, render: renderDef, mix: renderMix, spatial, announcer: makeAnnouncer, state: labState, engine: () => S.E, between, ears: hearWith },
 };

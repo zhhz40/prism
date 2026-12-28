@@ -236,7 +236,7 @@ const joinMatch = async (page, code, s) => {
 let running = null;      // the scenario at work: what it had already checked is reported too when it breaks off half way
 function scenario(name) {
   const s = running = { name, ok: true, checks: [], shots: [], notes: [] };
-  s.check = (what, ok, got) => { s.checks.push({ what, ok: !!ok, got }); if (!ok) s.ok = false; return !!ok; };
+  s.check = (what, ok, got) => { s.checks.push({ what, ok: !!ok, got }); if (process.env.PT_SAY) console.log(`  ${process.uptime().toFixed(0)} s ${ok ? 'ok' : 'FAIL'} ${what}`); if (!ok) s.ok = false; return !!ok; };      // PT_SAY=1: said as it goes, for a run that is cut off
   s.shot = async (page, label) => { const f = path.join(SHOTS, `pt-${name}-${label}.png`); await page.screenshot({ path: f }); s.shots.push(f); };
   s.clean = (p, i) => { s.check('no page errors', !p.errors.length, p.errors.slice(0, 5)); s.check('no module errors', !i.errors.length, i.errors.slice(0, 5)); };
   return s;
@@ -256,11 +256,10 @@ const SC = {
     s.check('frames advance', (await info(p.page)).frames > 10, i.frames);
     s.check('3D renderer is up', !!i.gl, i.gl);
     await s.shot(p.page, 'home');
-    // The real button path: Practice must lead into a match (through a setup screen if there is one).
+    // The real button path: Play alone starts at once; the first time "Before you play" comes first where the camera is used.
     await p.page.click('#btnPractice').catch(() => {});
     let inMatch = await until(p.page, () => ['countdown', 'play'].includes(window.__pt.G.phase), null, 1500);
     if (!inMatch) {
-      await s.shot(p.page, 'practice-setup');
       const clicked = await p.page.evaluate(() => {
         const b = [...document.querySelectorAll('#screens button')].filter((x) => x.offsetParent && !x.disabled && /^(start|play|deploy|begin|go)\b/i.test(x.textContent.trim()));
         if (!b.length) return null; b[b.length - 1].click(); return b[b.length - 1].textContent.trim();
@@ -268,9 +267,9 @@ const SC = {
       s.notes.push('practice setup start button: ' + clicked);
       // a phone that plays in the real world for the first time is shown "Before you play" first (SPEC 13.12)
       if (await until(p.page, () => !!document.querySelector('#btnSafetyOk') || ['countdown', 'play'].includes(window.__pt.G.phase), null, 8000) && await p.page.$('#btnSafetyOk')) { await s.shot(p.page, 'before-you-play'); s.notes.push('the safety note came first'); await p.page.click('#btnSafetyOk'); }
-      // then a phone that can do it is asked once about real cover: this phone says "Not now" and plays (the answers themselves are tested in artest, group cover)
-      if (await until(p.page, () => !!document.querySelector('#btnCoverNo') || ['countdown', 'play'].includes(window.__pt.G.phase), null, 8000) && await p.page.$('#btnCoverNo')) { await s.shot(p.page, 'real-cover'); s.notes.push('real cover was offered'); await p.page.click('#btnCoverNo'); }
-      inMatch = await until(p.page, () => ['countdown', 'play'].includes(window.__pt.G.phase), null, 12000);
+      // a browser that says no to the camera or the motion sensors is told so and offered the range
+      if (await until(p.page, () => !!document.querySelector('#btnRange') || ['countdown', 'play'].includes(window.__pt.G.phase), null, 12000) && await p.page.$('#btnRange')) { await s.shot(p.page, 'refused'); s.notes.push('refused: the range was offered'); await p.page.click('#btnRange'); }
+      inMatch = await until(p.page, () => ['countdown', 'play'].includes(window.__pt.G.phase), null, 30000);
     }
     s.check('Practice button starts a match', inMatch, (await info(p.page)).phase);
     s.notes.push('practice from the button started in world: ' + (await info(p.page)).world);
@@ -488,7 +487,7 @@ const SC = {
         setInterval(() => { const h = pt.mods.Host.H.players.get(pt.G.meId); if (h && h.alive) { h.hp = 100; h.lives = 3; } }, 200); });          // test-only: the look at the screen must not end with a tag
       const up = await until(bp, () => document.getElementById('hud').className.split(' ').includes('boss') && (() => { const e = document.getElementById('btnAimAsk'); return !!e && e.offsetParent !== null; })(), null, 40000);
       s.check(`boss wave ${tag}: the boss bar is up on the simple screen and the tap for motion aim is offered`, up && await bp.evaluate(() => document.getElementById('hud').classList.contains('simple')), await bp.evaluate(() => document.getElementById('hud').className));
-      for (const line of ['boss_half', 'low_hp', 'boss_next']) {
+      for (const line of ['boss_half', 'last_life', 'boss_next']) {
         const r = await bp.evaluate((l) => new Promise((res) => {
           const pt = window.__pt; pt.bus.emit('say', { line: l, text: pt.C.LINES[l] });
           const t0 = performance.now(), look = () => {
@@ -862,7 +861,7 @@ const SC = {
     s.check('a new player starts with 300 cash', p0.cash === 300 && econ.START_CASH === 300, p0.cash);
     s.check('home shows the wallet', (await text('#walletCash')) === '300', await text('#walletCash'));
     s.check('no real-money store and no code field by default', await page.evaluate(() => { const P = window.__pt.mods.Pay; return !P.enabled && !P.canRedeem && P.products().length === 0; }), null);
-    s.check('the daily reward waits: card ready, dot on Shop', await page.evaluate(() => document.getElementById('dailyClaim').getAttribute('aria-disabled') === 'false' && !document.querySelector('#btnShop .sc-dot').hidden), await text('#dailyClaim'));
+    s.check('the daily reward waits: its card is there and ready', await page.evaluate(() => document.getElementById('dailyClaim').getAttribute('aria-disabled') === 'false'), await text('#dailyClaim'));
     await s.shot(page, 'home');
     await tap('#dailyClaim');
     const p1 = await prof();
@@ -870,7 +869,7 @@ const SC = {
     await page.click('#dailyClaim', { timeout: 3000, force: true }).catch(() => {}); await sleep(300);
     const p1b = await prof();
     s.check('a second tap pays nothing', p1b.cash === p1.cash && (await text('#walletCash')) === fmt(p1.cash), [p1b.cash, await text('#walletCash')]);
-    s.check('the card says it is claimed and the dot is gone', await page.evaluate(() => document.getElementById('dailyClaim').getAttribute('aria-disabled') === 'true' && document.querySelector('#btnShop .sc-dot').hidden) && /claimed/i.test(await text('#dailyClaim')), await text('#dailyClaim'));
+    s.check('the card says that it is his, and what comes tomorrow', await page.evaluate(() => document.getElementById('dailyClaim').getAttribute('aria-disabled') === 'true') && /Yours.*Tomorrow/.test(await text('#dailyClaim')), await text('#dailyClaim'));
     await s.shot(page, 'home-claimed');
 
     // ---- 2. a practice match pays cash and XP: exactly what G.result.pay says, and the end screen shows it
@@ -890,7 +889,7 @@ const SC = {
       s.check('cash rose by exactly what the pay record says', p2.cash - p1.cash === pay.cash.gained && pay.cash.before === p1.cash && pay.cash.after === p2.cash && sum === pay.cash.gained, { before: p1.cash, after: p2.cash, pay: pay.cash, sum });
       s.check('XP rose by exactly what the pay record says', p2.xp - p1.xp === pay.xp.gained && pay.xp.after === p2.xp, { before: p1.xp, after: p2.xp, pay: pay.xp });
       await until(page, () => !!document.querySelector('.sc-end .sc-cash'), null, 8000);          // the results come after the win moment
-      const cashBox = await text('.sc-end .sc-cash'), gain = await text('.sc-end .sc-cash .sc-cash-gain');
+      const cashBox = await text('.sc-end .sc-paid-cash'), gain = await text('.sc-end .sc-cash .sc-cash-gain');
       s.check('end screen shows the cash earned and the new balance', gain === '+' + fmt(pay.cash.gained) && (await text('#endCash')) === fmt(p2.cash), [gain, await text('#endCash')]);
       s.check('end screen lists where the cash came from', pay.cash.parts.every((x) => (cashBox || '').includes(x.label + ' +' + fmt(x.cash))) && pay.levels.every((l) => (cashBox || '').includes('Level ' + l.level + ' reward +' + fmt(l.cash))), cashBox);
       s.check('end screen shows the XP earned', (await text('.sc-end .sc-xp:not(.sc-cash) .sc-xp-gain')) === '+' + fmt(pay.xp.gained), await text('.sc-end .sc-xp:not(.sc-cash) .sc-xp-gain'));
@@ -910,32 +909,32 @@ const SC = {
     await openGun('longshot');
     const lockL = await text('#shopBuyGun');
     await poke('#shopBuyGun');
-    const noteL = await text('.sh-note'), p3 = await prof();
-    s.check('a level-locked weapon says the level and cannot be bought', lockL === 'Level 4' && /opens at level 4/.test(noteL || '') && !(await has('#shopBuy')) && !p3.own['b:longshot'] && p3.cash === p2.cash, [lockL, noteL]);
+    const noteL = await text('.sh-say'), p3 = await prof();
+    s.check('a level-locked weapon says the level beside its price and cannot be bought', /^From level 4/.test(lockL || '') && /level 4/i.test(noteL || '') && !(await has('#shopBuy')) && !p3.own['b:longshot'] && p3.cash === p2.cash, [lockL, noteL]);
     await s.shot(page, 'shop-locked-level');
     await tap('#shopTab-finishes');
-    const short = econ.item('f:prism').price - p2.cash, lockC = await text('#shopItem-f-prism .sh-act');
-    await poke('#shopItem-f-prism .sh-act');
-    const noteC = await text('.sh-note'), p3b = await prof();
-    s.check('an item that costs too much says how much is missing and cannot be bought', lockC === fmt(short) + ' more cash' && (noteC || '').includes(fmt(short) + ' more cash') && !(await has('#shopBuy')) && !p3b.own['f:prism'] && p3b.cash === p2.cash, [lockC, noteC]);
+    await tap('#shopItem-f-prism'); const lockC = await text('#shopTake');
+    await poke('#shopTake');
+    const p3b = await prof(), nag = await page.evaluate(() => /more cash|missing|not enough/i.test(document.querySelector('.sc-m-shop').textContent));
+    s.check('an item that costs too much keeps its price and cannot be bought; nothing speaks of missing cash (SPEC 14.12)', (lockC || '').includes(fmt(econ.item('f:prism').price)) && !nag && !(await has('#shopBuy')) && !p3b.own['f:prism'] && p3b.cash === p2.cash, [lockC, nag]);
     await s.shot(page, 'shop-locked-cash');
 
     // ---- 4. cash and XP for the rest of the walk go into the save before boot (economy.grant; XP of level 3)
     await editSave((q) => { econ.grant(q, { cash: 6000 }, Date.now(), 'test'); q.xp = Math.max(q.xp, K.xpForLevel(3)); });
     const p4 = await prof();
-    s.check('the save survives a reload: cash, level 3, and the daily reward stays claimed', p4.cash === p2.cash + 6000 && level(p4) === 3 && await page.evaluate(() => document.getElementById('dailyClaim').getAttribute('aria-disabled') === 'true'), [p4.cash, level(p4)]);
+    s.check('the save survives a reload: cash, level 3, and the daily reward stays claimed', p4.cash === p2.cash + 6000 && level(p4) === 3 && await page.evaluate(() => { const b = document.getElementById('dailyClaim'); return !b || b.hidden || b.offsetParent === null; }), [p4.cash, level(p4)]);
 
     // a finish: bought (asks once), then worn, and the hello carries it
     await openShop('finishes');
-    await tap('#shopItem-f-frost .sh-act');
+    await tap('#shopItem-f-frost'); await tap('#shopTake');
     const ask = await text('#shopSheetTitle');
     await s.shot(page, 'shop-confirm');
     await tap('#shopBuy');
     const p5 = await prof();
     s.check('buying a finish asks once and charges its price', /^Buy the Frost finish for 800\?$/.test(ask || '') && p5.own['f:frost'] === true && p5.cash === p4.cash - 800 && p5.skin === 'stock' && (await text('#shopCash')) === fmt(p5.cash), [ask, p5.cash, p5.skin]);
-    await tap('#shopItem-f-frost .sh-act');
+    await tap('#shopTake');
     const p5b = await prof(), hello1 = await page.evaluate(() => window.__pt.mods.Client.hello());
-    s.check('the finish is worn and the next hello carries it', p5b.skin === 'frost' && hello1.skin === 'frost' && (await text('#shopItem-f-frost .sh-act')) === 'Equipped', [p5b.skin, hello1.skin]);
+    s.check('the finish is worn and the next hello carries it', p5b.skin === 'frost' && hello1.skin === 'frost' && (await text('#shopTake')) === 'Equipped' && /Equipped/.test(await text('#shopItem-f-frost') || ''), [p5b.skin, hello1.skin]);
     const helloBad = await page.evaluate(() => { const q = JSON.parse(JSON.stringify(window.__pt.G.profile)); return q.own['f:prism'] === true; });
     s.check('the hello only names what the profile owns', !helloBad && hello1.slots.join() === 'pulse,scatter' && hello1.mk.join() === '1,1' && hello1.beam === 'stock', hello1);
 
@@ -959,11 +958,11 @@ const SC = {
     await openShop('blasters');
     const stats = () => page.evaluate(() => [...document.querySelectorAll('.sh-fact-2 b')].map((e) => e.textContent.trim()));         // magazine, reload
     await openGun('volt');
-    const st1 = await stats(), name1 = (await text('#shopGun') || '').trim();
+    await tap('#shopNums'); const st1 = await stats(), name1 = (await text('#shopGun') || '').trim(); await tap('#shopNums');      // the exact numbers wait behind "All numbers"
     await tap('#shopItem-m-volt-2 .sh-act');
     const askUp = await text('#shopSheetTitle');
     await tap('#shopBuy');
-    const p7 = await prof(), st2 = await stats(), name2 = (await text('#shopGun') || '').trim(), g1 = K.gunAt('volt', 1), g2 = K.gunAt('volt', 2);
+    const p7 = await prof(); await tap('#shopNums'); const st2 = await stats(), name2 = (await text('#shopGun') || '').trim(), g1 = K.gunAt('volt', 1), g2 = K.gunAt('volt', 2);
     s.check('the Mk II upgrade is bought for 2,500', /^Upgrade to Volt Mk II for 2,500\?$/.test(askUp || '') && p7.marks.volt === 2 && p7.cash === p6.cash - K.MARKS[2].price, [askUp, p7.marks, p7.cash]);
     s.check('the page shows the Mk II name and numbers', name1 === 'Volt' && name2 === 'Volt Mk II' && st1[0] === String(g1.mag) && st2[0] === String(g2.mag) && st1[1] === g1.reload + ' s' && st2[1] === g2.reload + ' s' && g2.mag > g1.mag && g2.dmg > g1.dmg, [name1, st1, name2, st2]);
     await s.shot(page, 'shop-upgraded');
@@ -1073,11 +1072,11 @@ const SC = {
     // PT_PART=up leaves out the store, the codes and the first of the two matches (this scenario takes about 110 s on a busy machine)
     if (process.env.PT_PART !== 'up') {
     // Fair play on, through the host's switch
-    await tap('#lbFair');
+    await tap('#btnMatch'); await tap('#btnMatchMore'); await tap('#lbFair'); await guest.evaluate(() => document.getElementById('btnMatch').click());
     const fairOn = await until(guest, () => window.__pt.G.set.fair === true, null, 8000);
     s.check('the host switches Fair play on and the guest sees it', fairOn && await page.evaluate(() => document.getElementById('lbFair').getAttribute('aria-checked') === 'true') && /On/.test((await text('#lbFairNote', guest)) || ''), await text('#lbFairNote', guest));
     await s.shot(page, 'lobby-fair-host');
-    await guest.bringToFront(); await sleep(300); await s.shot(guest, 'lobby-fair-guest'); await page.bringToFront();
+    await guest.bringToFront(); await sleep(300); await s.shot(guest, 'lobby-fair-guest'); await page.bringToFront(); await tap('#btnMatchOk');
     await page.evaluate(() => window.__pt.mods.Flow.start());
     s.check('both reach play (fair)', await until(page, () => window.__pt.G.phase === 'play', null, 20000) && await until(guest, () => window.__pt.G.phase === 'play', null, 20000), null);
     await sleep(700);
@@ -1097,7 +1096,7 @@ const SC = {
     await tap('#btnAgain');
     s.check('Play again returns both to the lobby', await until(page, () => window.__pt.G.phase === 'lobby', null, 10000) && await until(guest, () => window.__pt.G.phase === 'lobby', null, 10000), null);
     await sleep(600);
-    await tap('#lbFair');
+    await tap('#btnMatch'); await tap('#btnMatchMore'); await tap('#lbFair'); await guest.evaluate(() => document.getElementById('btnMatch').click());
     s.check('Fair play goes off for both', await until(guest, () => window.__pt.G.set.fair === false, null, 8000) && /Off/.test((await text('#lbFairNote', guest)) || ''), await text('#lbFairNote', guest));
     }
     await page.evaluate(() => window.__pt.mods.Flow.start());
@@ -1215,6 +1214,9 @@ const SC = {
   async onelife(browser, base) {
     const s = scenario('onelife');
     const K = await import(pathToFileURL(path.join(ROOT, 'src/core/const.js')).href), E = await import(pathToFileURL(path.join(ROOT, 'src/core/economy.js')).href), R = K.RULES;
+    const M = K.END_MOMENT, part = process.env.PT_PART || '';      // PT_PART=alone or friend: one of the two rounds, for a busy machine
+    const says = (q, word) => q.drawn < 1 || (q.ending && q.hud && (q.wordShown || q.drawn < 5) && new RegExp('^' + word + '$', 'i').test(q.word || ''));
+    if (part !== 'friend') {
     const p = await open(browser, base + '&seed=6', { w: 844, h: 390, touch: true, phone: true }), page = p.page;
     s.check('reaches play', await practice(page, { mode: 'ffa', lives: 1, botCount: 2, botLevel: 1, mins: 3 }), (await info(page)).phase);
     await page.evaluate(() => window.__t.watchEnd());
@@ -1246,10 +1248,9 @@ const SC = {
     }
     s.check('the results open', await results(page), null);
     await until(page, () => window.__t.end.done, null, 16000);
-    const f = await page.evaluate(() => window.__t.end.frames.slice()), M = K.END_MOMENT;
+    const f = await page.evaluate(() => window.__t.end.frames.slice());
     const during = f.filter((q) => q.t > 0.05 && q.t < M - 0.2), open1 = f.find((q) => q.results), afterR = f.filter((q) => q.results);
     // the HUD changes with the first frame drawn after the result, and the word flies in: it is there by the fifth
-    const says = (q, word) => q.drawn < 1 || (q.ending && q.hud && (q.wordShown || q.drawn < 5) && new RegExp('^' + word + '$', 'i').test(q.word || ''));
     s.check('the HUD says VICTORY for the win moment', during.length >= 2 && during.some((q) => q.drawn >= 1) && during.every((q) => says(q, 'victory')), { frames: during.length, bad: during.filter((q) => !says(q, 'victory')).slice(0, 2) });
     const lined = during.filter((q) => q.drawn >= 1);
     s.check('with one line under it: the mode and who played', lined.length > 0 && lined.every((q) => /^Free For All · 1 player · 2 bots$/.test(q.line || '')), lined[0] && lined[0].line);
@@ -1257,16 +1258,16 @@ const SC = {
     s.check('the results do not open earlier than END_MOMENT', !!open1 && open1.t > M - 0.1 && onTime(f, open1, M) && during.every((q) => !q.results && q.moment), open1 && [+open1.t.toFixed(2), open1.drawn]);
     s.check('once the results are open the HUD is gone', afterR.length > 2 && afterR.slice(2).every((q) => !q.hud), afterR.slice(2).filter((q) => q.hud).length);
     const end1 = await page.evaluate(() => {
-      const t = document.getElementById('endTitle'), pods = [...document.querySelectorAll('#scPodium .sc-pod')].map((e) => { const r = e.getBoundingClientRect(); return { place: e.dataset.place, me: e.classList.contains('sc-me'), who: (e.querySelector('.sc-pod-who') || {}).textContent, gun: (e.querySelector('.sc-pod-w') || {}).textContent, tags: (e.querySelector('.sc-pod-k') || {}).textContent, x: Math.round(r.left + r.width / 2), top: Math.round(r.top), h: Math.round(r.height), on: r.width > 20 && r.bottom <= window.innerHeight + 1 && r.top >= -1 }; });
+      const t = document.getElementById('endTitle'), pods = document.querySelectorAll('#scPodium .sc-pod').length;
       return { title: t.textContent.trim(), upper: getComputedStyle(t).textTransform, why: window.__t.text('.sc-end-why'), pods, outMarks: document.querySelectorAll('.sc-end .sc-out, .sc-end [data-out="1"]').length };
     });
     s.check('the results say LAST ONE STANDING', /^last one standing$/i.test(end1.title) && end1.upper === 'none', [end1.title, end1.upper, end1.why]);
-    const p1 = end1.pods.find((q) => q.place === '1'), p2 = end1.pods.find((q) => q.place === '2'), p3 = end1.pods.find((q) => q.place === '3');
-    s.check('the podium shows places 1 to 3, the winner tallest and in the middle', end1.pods.length === 3 && p1 && p2 && p3 && end1.pods.every((q) => q.on) && p1.me && p1.h > p2.h && p2.h >= p3.h && p1.x > Math.min(p2.x, p3.x) && p1.x < Math.max(p2.x, p3.x), end1.pods);
-    s.check('each podium block names the player, the blaster and the tags', end1.pods.every((q) => q.who && q.gun && /tag/.test(q.tags || '')) && p1 && /2 tags/.test(p1.tags), end1.pods.map((q) => [q.who, q.gun, q.tags]));
+    s.check('against bots alone there is no podium: the headline and the table say it', end1.pods === 0, end1.pods);
     await s.shot(page, 'results');
     s.clean(p, await info(page));
     await p.ctx.close();
+    }
+    if (part === 'alone') return s;
 
     // ---- run 2: two players and a drone; the friend tags me out and the round goes on
     const a = await open(browser, base + '&local=1&seed=6', { w: 844, h: 390, touch: true, phone: true, quick: true });
@@ -1284,7 +1285,7 @@ const SC = {
     s.check('I join', await until(a.page, () => window.__pt.G.lobby.players.length === 2, null, 30000) && await until(me, () => window.__pt.G.phase === 'lobby', null, 15000), null);
     const droneId = await a.page.evaluate(() => window.__pt.mods.Flow.addBot(1) || window.__pt.mods.Host.H && [...window.__pt.mods.Host.H.players.values()].filter((q) => q.bot).map((q) => q.id)[0]);
     await sleep(600);
-    const lobby = await me.evaluate(() => ({ lives: window.__pt.G.set.lives, note: window.__t.text('#lbLivesNote'), n: window.__pt.G.lobby.players.length }));
+    const lobby = await me.evaluate(async () => { document.getElementById('btnMatch').click(); await new Promise((r) => setTimeout(r, 200)); return { lives: window.__pt.G.set.lives, note: window.__t.text('#lbLivesNote'), n: window.__pt.G.lobby.players.length }; });      // the friend reads the rules one tap deeper
     s.check('the lobby tells me it is a one-life round', lobby.lives === 1 && /one life/i.test(lobby.note || '') && lobby.n === 3, lobby);
     await me.bringToFront(); await sleep(300); await s.shot(me, 'lobby-guest');
     await a.page.evaluate(() => window.__pt.mods.Flow.start());
@@ -1327,7 +1328,10 @@ const SC = {
     const mMe = mom(f2), mA = mom(await a.page.evaluate(() => window.__t.end.frames.slice()));
     s.check('my HUD said DEFEAT for the moment, controls hidden, no results yet', mMe.some((q) => q.drawn >= 1) && mMe.every((q) => says(q, 'defeat') && (q.drawn < 1 || q.controls === 0) && !q.results), { frames: mMe.length, bad: mMe.filter((q) => !(says(q, 'defeat') && (q.drawn < 1 || q.controls === 0) && !q.results)).slice(0, 2) });
     s.check('the friend\'s HUD said VICTORY', mA.some((q) => q.drawn >= 1) && mA.every((q) => says(q, 'victory') && !q.results), { frames: mA.length, bad: mA.filter((q) => !(says(q, 'victory') && !q.results)).slice(0, 2) });
-    const t2 = await me.evaluate(() => ({ title: window.__t.text('#endTitle'), why: window.__t.text('.sc-end-why'), pods: document.querySelectorAll('#scPodium .sc-pod').length })), tA = await a.page.evaluate(() => window.__t.text('#endTitle'));
+    const t2 = await me.evaluate(() => ({ title: window.__t.text('#endTitle'), why: window.__t.text('.sc-end-why'), pods: [...document.querySelectorAll('#scPodium .sc-pod')].map((e) => { const r = e.getBoundingClientRect(); return { place: e.dataset.place, me: e.classList.contains('sc-me'), who: (e.querySelector('.sc-pod-who') || {}).textContent, gun: (e.querySelector('.sc-pod-w') || {}).textContent, tags: (e.querySelector('.sc-pod-k') || {}).textContent, x: Math.round(r.left + r.width / 2), top: Math.round(r.top), h: Math.round(r.height), on: r.width > 20 && r.bottom <= window.innerHeight + 1 && r.top >= -1 }; }) })), tA = await a.page.evaluate(() => window.__t.text('#endTitle'));
+    const p1 = t2.pods.find((q) => q.place === '1'), p2 = t2.pods.find((q) => q.place === '2'), p3 = t2.pods.find((q) => q.place === '3');
+    s.check('with a friend in the round the podium shows places 1 to 3, the winner tallest and in the middle', t2.pods.length === 3 && p1 && p2 && p3 && t2.pods.every((q) => q.on) && p1.who === 'ALPHA' && t2.pods.filter((q) => q.me).length === 1 && p1.h > p2.h && p2.h >= p3.h && p1.x > Math.min(p2.x, p3.x) && p1.x < Math.max(p2.x, p3.x), t2.pods);
+    s.check('each podium block names the player, the weapon and the tags', t2.pods.every((q) => q.who && q.gun && /tag/.test(q.tags || '')), t2.pods.map((q) => [q.who, q.gun, q.tags]));
     s.check('my results say TAGGED OUT', /^tagged out$/i.test(t2.title || ''), t2);
     s.check('the friend\'s results say LAST ONE STANDING', /^last one standing$/i.test(tA || ''), tA);
     await sleep(300); await s.shot(me, 'results-out');
@@ -1494,7 +1498,7 @@ const SC = {
     }
     s.check('the results open', await results(page), null);
     await sleep(300);
-    const end = await page.evaluate(() => ({ title: window.__t.text('#endTitle'), bosses: window.__t.text('#endBosses'), xpParts: window.__t.text('.sc-end .sc-xp:not(.sc-cash) .sc-xp-parts'), cashParts: window.__t.text('.sc-end .sc-cash .sc-xp-parts') }));
+    const end = await page.evaluate(() => ({ title: window.__t.text('#endTitle'), bosses: window.__t.text('#endBosses'), xpParts: window.__t.text('.sc-paid-xp .sc-xp-parts'), cashParts: window.__t.text('.sc-paid-cash .sc-xp-parts') }));
     s.check('the results add the boss brought down', /1 boss brought down/.test(end.bosses || '') && /1 boss \+150/.test(end.xpParts || '') && /1 boss \+100/.test(end.cashParts || ''), end);
     await s.shot(page, 'results');
     s.clean(p, await info(page));

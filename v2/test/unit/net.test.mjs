@@ -439,3 +439,16 @@ test('without ?local and without a browser, online play fails with the viewer me
   await n.net.solo();                                         // practice still works
   assert.equal(n.net.status, 'open');
 });
+
+test('the library for playing together cannot be fetched: only a page inside another one speaks of "this viewer"', async (t) => {
+  const page = (framed) => {
+    const w = { RTCPeerConnection: function () {} }; w.self = w; w.top = framed ? {} : w;
+    globalThis.window = w;
+    globalThis.document = { addEventListener() {}, createElement: () => ({ remove() {} }), head: { appendChild(s) { setTimeout(() => s.onerror(), 0); } } };
+  };
+  t.after(() => { delete globalThis.window; delete globalThis.document; });
+  page(false);
+  await assert.rejects(make(t, 'plain', { online: true }).net.host(), { message: 'Could not reach the match server. Check your internet and try again.' });
+  page(true);
+  await assert.rejects(make(t, 'framed', { online: true }).net.join('ABCD'), { message: 'Online play is not available in this viewer. Open the game in a browser.' });
+});

@@ -45,6 +45,7 @@ const RING = 720, KEPT = 4, SHIFTED = 0.03, AROUND = 22, OUT = 6;               
 const SLIVER = 0.026, CELL = SLIVER / 3, JUMP = 1.25;                                // radians (1.5 degrees) from one look past an edge to the next, and how much farther the room has to be there than a flat wall would be
 const NEED = 1, FIRST = 4, ASKING = 7, REST = 40, ASKS = 3, GOOD = 4;  // in the match: s without knowing what a metre is until the floor is asked for, not in its first s, for so many s, again after so many, so many times; looks that saw it until the ring is full
 const BANNER = 2;                                                // s of the match until a line may stand where its first words stood
+const CANNOT = 'This phone cannot use real cover. The game plays as before.';      // never over a match: nobody can do anything about it there
 const HOLD = 5;                                                  // s the 3-2-1 of a player alone waits for the floor look at most
 const LENS_REST = 0.4, WALK_ACC = 12, STEPS = 1.2;               // s without looks after the lens moved; metres: GPS worse than this moves nothing; s of steady steps without GPS until what was seen hides nobody any more
 const LASTS = /^(slow|died|memory|wrong|old)$/;                    // given up for one of these it does not begin again with the next match, only when the player switches it on
@@ -71,7 +72,7 @@ export function createRoom(opt = {}) {
   function begin() {
     P.run = true; P.failed = false; P.words = P.gave = ''; P.sure = 0; P.stale = P.strolled = P.dark = P.swept = false; P.goodAt = P.lookAt = P.bareAt = -99; P.bare = false; P.against = 0; P.gaps = sen.gaps || 0; P.steps = 0; P.x = P.z = P.lx = P.lz = 0; P.sx = num(G.self && G.self.x); P.sz = num(G.self && G.self.z); look = null; memory = null; M = new Memory(); M.lasts = HELD; K.at.fill(-99); K.seen.fill(0); K.looks = K.n = 0; unsaw(); room.plan.clear(); F.step = 'want'; F.tries = F.asks = F.need = F.next = 0; F.id++;
     if (!cover && !noChip) { cover = make(ctx.R); noChip = !cover; } if (cover) cover.clear(); const id = F.id;
-    if (noChip) { P.failed = true; say('old', 'This phone cannot use real cover. The game plays as before.'); return; }
+    if (noChip) { P.failed = true; say('old', CANNOT); return; }
     D.start({ video: ctx.dom.cam, poseAt, onAnswer, onMemory, onLag: (s) => { if (sen.cameraDelay) sen.cameraDelay(s); }, turned: () => !!ctx.View.rot, onState: (s, why) => { if (id !== F.id || s === 'on') return; P.failed = true; if (s === 'off') { say(why, D.words()); if (LASTS.test(why)) P.over = why; if (why === 'wrong') other(); } } }).catch(() => { P.failed = true; });
   }
   function halt() { P.run = false; P.sure = 0; F.step = 'none'; F.id++; look = null; memory = null; M = null; D.stop(); if (cover) cover.clear(); over(); }
@@ -101,7 +102,7 @@ export function createRoom(opt = {}) {
   function doubt() { P.stale = true; P.strolled = false; P.bareAt = -99; unsaw(); D.clear(); if (F.step === 'do') F.step = 'want'; }          // in the middle of the floor look: its looks are gone too, it begins again
 
   function update(dt, now) {
-    if (!ctx) return; P.now = now; if (P.later && quiet(now)) { ctx.bus.emit('toast', { text: P.later, kind: 'info' }); P.later = ''; }
+    if (!ctx) return; P.now = now; if (P.later && quiet(now) && !(P.later === CANNOT && (G.phase === 'play' || G.phase === 'countdown'))) { ctx.bus.emit('toast', { text: P.later, kind: 'info' }); P.later = ''; }
     if (!have && G.cfg.cover && !P.went && here()) { P.went = true; learn().then((c) => { if (c.route && !have && !loading && G.cfg.cover && agreed()) get(); }); }      // the page went away before all pieces were here, or the browser threw them out: on with it, quietly
     if (!here() || !G.cfg.cover || !have) { if (P.run) halt(); tell(); return; }
     const p = G.pose; if (!P.run) { if (!p.ok || !p.camera) { tell(); return; } begin(); }
@@ -325,7 +326,7 @@ export function createRoom(opt = {}) {
   /** He has seen the question, whatever he said. A yes is turnOn(), right after this; without it the switch is off, also for him who had the old files: they are of no use to anybody now. */
   function answered(yes) { const q = offer(); keep({ asked: 1, ...(room.can && room.can.route ? { files: D.key } : null) }); if (!q || !q.again) return; write(G, 'cover', false); if (!yes) D.tidy(); }
   /** The one line for a phone that cannot, or ''. */
-  function cannot() { if (!room.can || room.can.route || note().told || !quiet(clock())) return ''; keep({ told: room.can.why || 'old', asked: 1 }); return 'This phone cannot use real cover. The game plays as before.'; }
+  function cannot() { if (!room.can || room.can.route || note().told || !quiet(clock())) return ''; keep({ told: room.can.why || 'old', asked: 1 }); return CANNOT; }
   /** Yes: bring the files if they are not here, or try again what was given up. Needs no more taps. -> did it work? */
   async function turnOn() {
     keep({ asked: 1 }); const no = note().off; keep({ told: '', off: '' }); if (loading) { if (!loading.stop) return false; await loading.job; if (loading) return false; } const c = await learn(); if (!c.route) return false; keep({ files: D.key }); if (P.failed || D.state === 'off') room.wish = true; if (no || D.state === 'off') D.again(); P.words = P.gave = P.over = ''; P.failed = false;

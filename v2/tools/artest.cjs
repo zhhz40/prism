@@ -14,6 +14,7 @@
 //   against the truth pixel by pixel, turning, scope, dark, the question, the switch, a phone that cannot, the yard.
 // rules, modes, mixed: what real things do to shots, grenades and bots; a whole match alone of each mode with them; two phones,
 //   one with them and one without (tools/coverrules.cjs). seats: a friend far off says where a bot is in his reach, and they come there.
+//   spot: the same in a Room as the lobby opens it (the camera as the tag check, no phone is asked where it is): the host holds both friends at one spot.
 // vision (needs the network; not in the default run): the real person detector on a fake camera picture. With a
 //   person in the sights the tag counts; with nobody in the picture (the friend is behind something real) it does not.
 const path = require('path'), fs = require('fs'), { execFileSync } = require('child_process'), { pathToFileURL } = require('url');
@@ -190,7 +191,7 @@ const look = async (page, yaw, pitch, roll = 0, settle = 700) => { await page.ev
 
 function scenario(name) {
   const s = { name, ok: true, checks: [], shots: [], notes: [] };
-  s.check = (what, ok, got) => { s.checks.push({ what, ok: !!ok, got }); if (!ok) s.ok = false; return !!ok; };
+  s.check = (what, ok, got) => { s.checks.push({ what, ok: !!ok, got }); if (process.env.PT_SAY) console.log(`  ${process.uptime().toFixed(0)} s ${ok ? 'ok' : 'FAIL'} ${what}`); if (!ok) s.ok = false; return !!ok; };      // PT_SAY=1: said as it goes, for a run that is cut off
   s.shot = async (page, label) => { const f = path.join(SHOTS, `ar-${name}-${label}${SCENE ? '@' + SCENE : ''}.png`); await page.screenshot({ path: f }); s.shots.push(f); };
   return s;
 }
@@ -403,16 +404,16 @@ const SC = {
     const back = await until(page, () => window.__pt.G.phase === 'play', null, 20000);
     B = await st(page);
     s.check('the friend is back in the running match, with camera and location still off', !rerr && back && B.world === 'ar' && B.pose.camera === false && !B.pose.fix, [rerr, B.phase, B.world, B.pose.camera, B.pose.fix, await a.page.evaluate(() => [window.__pt.G.phase, window.__pt.G.result && window.__pt.G.result.reason, window.__pt.G.clock.left])]);
-    const offer = await until(page, () => { const b = document.getElementById('btnAimAsk'); return !!b && b.offsetParent !== null && /Enable camera and location/.test(b.textContent); }, null, 12000);
+    const offer = await until(page, () => { const b = document.getElementById('btnAimAsk'); return !!b && b.offsetParent !== null && /Switch the camera on/.test(b.textContent); }, null, 12000);
     await sleep(300); await s.shot(page, 'friend-back-offer');
-    s.check('the play screen offers "Enable camera and location"', offer, await page.evaluate(() => { const b = document.getElementById('btnAimAsk'); return b ? [b.textContent, b.offsetParent !== null] : null; }));
+    s.check('the play screen offers "Switch the camera on"', offer, await page.evaluate(() => { const b = document.getElementById('btnAimAsk'); return b ? [b.textContent, b.offsetParent !== null] : null; }));
     if (offer) {
       const tapOn = async (sel) => { const c = await page.evaluate((q2) => { const r = document.querySelector(q2).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; }, sel); await page.touchscreen.tap(c.x, c.y); };
       await tapOn('#btnAimAsk'); await sleep(500);
       if (await page.evaluate(() => !!document.getElementById('btnSafetyOk'))) {
         s.notes.push('the note "Before you play" came first on the reloaded phone');
         const top = await page.evaluate(() => { const b = document.getElementById('btnSafetyOk'), r = b.getBoundingClientRect(), t = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return { ok: !!t && b.contains(t), top: t ? t.tagName + '.' + t.className : null, hud: [...document.querySelectorAll('#hud [data-act]')].filter((e) => getComputedStyle(e).visibility !== 'hidden').length }; });
-        s.check('the note lies on top of the match: no HUD button covers "Got it"', top.ok && top.hud === 0, top);
+        s.check('the note lies on top of the match: no HUD button covers "Continue"', top.ok && top.hud === 0, top);
         await s.shot(page, 'friend-back-note');
         await tapOn('#btnSafetyOk');
       }
@@ -557,16 +558,18 @@ SC.vision = async (browser, base) => {
 };
 
 /** Two phones 12 m (o.metres, o.bearing) apart in one real-world lobby (fake GPS; o.host makes the host's page some other way; o.hostDist, o.guestDist: a folder with another build for one of them), both ready to start. Returns { a, page, code, berr }:
- *  a = the host's { ctx, page, errors }, page = the friend's page (same context, so the local transport joins them). */
+ *  a = the host's { ctx, page, errors }, page = the friend's page (same context, so the local transport joins them).
+ *  o.gps false: phones that refuse to say where they are. o.prep 'lobby': nobody's phone is made ready behind the page's back: the friend taps the lobby's own button, which asks his phone for what this game needs
+ *  and no more, and the host's phone is asked when he taps Start (the scenario does that). */
 async function duoLobby(browser, base, set, o = {}) {
-  const LAT = 24.86, LON = 67.01, far = o.metres || 12, way = (o.bearing || 0) * Math.PI / 180, north = far * Math.cos(way) / 110540, east = far * Math.sin(way) / (111320 * Math.cos(LAT * Math.PI / 180)), place = { abs: true, gps: true, lat: LAT, lon: LON, acc: 4, vision: !!o.vision, dist: o.hostDist };
+  const LAT = 24.86, LON = 67.01, far = o.metres || 12, way = (o.bearing || 0) * Math.PI / 180, north = far * Math.cos(way) / 110540, east = far * Math.sin(way) / (111320 * Math.cos(LAT * Math.PI / 180)), gps = o.gps !== false, place = { abs: true, gps, lat: LAT, lon: LON, acc: 4, vision: !!o.vision, dist: o.hostDist };
   const a = await (o.host || phonePage)(browser, base + '&local=1' + (o.q || ''), place);
   await a.page.evaluate(() => { window.__pt.G.profile.name = 'ALPHA'; }); if (o.first) await o.first(a.page);
   const code = await a.page.evaluate((st) => window.__pt.mods.Flow.host(st), set);
   const page = await a.ctx.newPage(), berr = [];
   page.on('pageerror', (e) => berr.push(String(e.message || e)));
   await page.addInitScript(() => { try { window.localStorage.removeItem('prismtag2:profile'); } catch (e) { /* none */ } });
-  await page.addInitScript(fakePhone, { abs: true, gps: true, lat: LAT + north, lon: LON + east, acc: 4, hold: 90 });
+  await page.addInitScript(fakePhone, { abs: true, gps, lat: LAT + north, lon: LON + east, acc: 4, hold: 90 });
   const cdp = await a.ctx.newCDPSession(page);
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: 844, height: 390, deviceScaleFactor: SCALE, mobile: true, screenOrientation: { type: 'landscapePrimary', angle: 90 } });
   if (o.guestDist) await otherBuild(page, o.guestDist);
@@ -575,7 +578,8 @@ async function duoLobby(browser, base, set, o = {}) {
   await page.evaluate((c) => window.__pt.mods.Flow.join(c), code);
   await until(a.page, () => window.__pt.G.lobby.players.length === 2, null, 15000);
   if (o.drone) await a.page.evaluate((lv) => window.__pt.mods.Flow.addBot(lv), o.drone);
-  await a.page.evaluate(() => window.__pt.mods.Flow.prepAR()); await page.evaluate(() => window.__pt.mods.Flow.prepAR());
+  if (o.prep === 'lobby') { await until(page, () => !!document.getElementById('btnPrepAR'), null, 15000); await page.evaluate(() => { window.__pt.G.cfg.arSafety = true; document.getElementById('btnPrepAR').click(); }); await until(page, () => window.__pt.G.pose.camera && window.__pt.G.pose.ok, null, 15000); }
+  else { await a.page.evaluate(() => window.__pt.mods.Flow.prepAR()); await page.evaluate(() => window.__pt.mods.Flow.prepAR()); }
   await until(a.page, () => window.__pt.G.lobby.canStart === true, null, 15000);
   return { a, page, code, berr };
 }
@@ -606,7 +610,7 @@ SC.onelife = async (browser, base) => {
   let d = null;
   try { d = await duoLobby(browser, base, { mode: 'ffa', world: 'ar', hit: 'gps' }, { drone: 1 }); } catch (e) { s.check('the lobby opens', false, String(e && e.message || e).split('\n')[0]); return s; }
   const { a, page, berr } = d;
-  const set = await page.evaluate(() => ({ lives: window.__pt.G.set.lives, mins: window.__pt.G.set.mins, world: window.__pt.G.set.world, n: window.__pt.G.lobby.players.length, note: window.__a.text('#lbLivesNote') }));
+  const set = await page.evaluate(() => ({ lives: window.__pt.G.set.lives, mins: window.__pt.G.set.mins, world: window.__pt.G.set.world, n: window.__pt.G.lobby.players.length, note: (document.getElementById('btnMatch').click(), window.__a.text('#lbLivesNote')) }));
   s.check('a real-world lobby starts as a one-life round of 3 minutes', set.lives === 1 && set.mins === 3 && set.world === 'ar' && set.n === 3 && /one life/i.test(set.note || ''), set);
   await a.page.evaluate(() => window.__pt.mods.Flow.start());
   const pa = await until(a.page, () => window.__pt.G.phase === 'play', null, 20000), pb = await until(page, () => window.__pt.G.phase === 'play', null, 20000);
@@ -764,8 +768,8 @@ SC.cover = async (browser, base) => {
   const glide = async (pg, yaw, pitch, roll = 0, settle = 700) => { await pg.evaluate(([y, p, r]) => new Promise((done) => { const F = window.__phone, a = [F.yaw, F.pitch, F.roll], t0 = performance.now(), T = Math.max(1, Math.abs(y - a[0]) / 70, Math.abs(p - a[1]) / 70, Math.abs(r - a[2]) / 70) * 1000; const f = () => { const k = Math.min(1, (performance.now() - t0) / T), e = k * k * (3 - 2 * k); F.look(a[0] + (y - a[0]) * e, a[1] + (p - a[1]) * e, a[2] + (r - a[2]) * e); if (k < 1) setTimeout(f, 16); else done(); }; f(); }), [yaw, pitch, roll]); await sleep(settle); };
   const thumb = (type) => page.evaluate((t) => { const e = document.querySelector('#hud [data-act="ads"]'), r = e.getBoundingClientRect(); e.dispatchEvent(new PointerEvent(t, { bubbles: true, cancelable: true, pointerId: 77, pointerType: 'touch', isPrimary: false, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 })); }, type);
   const pc = (a, b) => +(100 * a / Math.max(1, b)).toFixed(2), rates = (r) => ({ ...r, cutPc: pc(r.cut, r.open), shownPc: pc(r.shown, r.hid) });
-  // PT_PART=figures, edges, back or new runs that part alone: together they take four minutes
-  const only = process.env.PT_PART || '', part = (n) => !only || only === n; let a, id, r, q; first: { if (only === 'new') { await p.ctx.close(); break first; }
+  // PT_PART=figures, edges, back, new or cannot runs that part alone: together they take four minutes. PT_PART=ask: the first half of new
+  const only = process.env.PT_PART || '', part = (n) => !only || only === n; let a, id, r, q; first: { if (['new', 'ask', 'cannot'].includes(only)) { await p.ctx.close(); break first; }
   await E.put(page); await page.evaluate(() => { const pt = window.__pt; pt.G.cfg.arSafety = true; pt.mods.Bots.tick = () => {}; pt.mods.Actors.stats || (pt.mods.Actors.stats = pt.mods.Actors.info); });
 
   // ---- the floor look in the 3-2-1
@@ -841,15 +845,15 @@ SC.cover = async (browser, base) => {
   // ---- the switch
   await page.evaluate(() => window.__pt.mods.Room.turnOff()); await sleep(500); c = await cov(); s.check('switched off: nothing is looked at, nothing is drawn', c.state === 'off' && !c.chip.on && (await page.evaluate(() => window.__cover.stops)) === 1, c);
   a = await st(page); s.check('no errors', !a.errors.length && !p.errors.length, [a.errors, p.errors]); await p.ctx.close(); }
-  if (!part('new')) return s;
 
   // ---- a phone that is new to it: the question, the download behind the game, the yard
-  { const e = await phonePage(browser, base + '&seed=6', { gps: false }), g = e.page, card = () => g.evaluate(() => { const c = document.querySelector('.sc-m-cover'); return c && c.getClientRects().length ? c.innerText.replace(/\s+/g, ' ') : ''; }); await (await makeEyesIn()).put(g); await g.evaluate(() => { window.__cover.have = false; window.__pt.G.cfg.arSafety = true; });
-    const start = async () => { await g.click('#btnPractice'); await sleep(500); await g.click('#btnPracticeStart'); await sleep(700); };
-    await start(); let t = await card(); s.check('the first start in the real world asks once, with the size of the download', /26 MB/.test(t) && /Get it/.test(t) && /Not now/.test(t) && (await g.evaluate(() => window.__cover.gets)) === 0, t); await s.shot(g, 'question');
-    await g.click('#btnCoverNo'); s.check('Not now: the game starts all the same, nothing is loaded', await until(g, () => window.__pt.G.phase === 'play', null, 20000) && (await g.evaluate(() => window.__cover.gets === 0 && window.__pt.mods.Room.state === 'off')), await g.evaluate(() => [window.__pt.G.phase, window.__cover.gets]));
-    await g.evaluate(() => window.__pt.mods.Flow.leave()); await sleep(900); await start(); t = await card(); s.check('it is never asked again', t === '', t); await until(g, () => window.__pt.G.phase === 'play', null, 20000); await g.evaluate(() => window.__pt.mods.Flow.leave()); await sleep(900);
-    await g.click('#btnSettings'); await sleep(500); const row = () => g.evaluate(() => { const r = document.getElementById('cfg-cover'); return r ? r.innerText.replace(/\s+/g, ' ') : ''; }); t = await row(); s.check('Settings has the switch with one line', /Real cover/.test(t) && /26 MB/.test(t), t);
+  if (part('new') || only === 'ask') { const e = await phonePage(browser, base + '&seed=6', { gps: false }), g = e.page, card = () => g.evaluate(() => { const c = document.querySelector('.sc-cover-card'); return c && c.getClientRects().length ? c.innerText.replace(/\s+/g, ' ') : ''; }); await (await makeEyesIn()).put(g); await g.evaluate(() => { window.__cover.have = false; window.__pt.G.cfg.arSafety = true; });
+    // play alone starts at once; the question comes with the results of the first real match, beside Play again
+    const round = async () => { await g.evaluate(() => { return window.__pt.mods.Flow.practice({ mode: 'ffa', world: 'ar', botCount: 1, botLevel: 1, mins: 5 }); }); await until(g, () => window.__pt.G.phase === 'play', null, 25000); const asked = await card(); await g.evaluate(() => { const H = window.__pt.mods.Host.H; H.endsAt = H.now + 0.5; }); await until(g, () => { const e = document.getElementById('endTitle'); return !!e && e.getClientRects().length > 0; }, null, 25000); await sleep(400); return asked; };
+    const before = await round(); let t = await card(); s.check('before the first match nothing is asked; with its results it asks once, with the size of the download', before === '' && /26\sMB/.test(t) && /Get it/.test(t) && /Not now/.test(t) && (await g.evaluate(() => window.__cover.gets)) === 0, [before, t]); await s.shot(g, 'question');
+    await g.click('#btnCoverNo'); await sleep(200); s.check('Not now: nothing is loaded, and it says where the switch is', /Settings/.test(await card()) && (await g.evaluate(() => window.__cover.gets === 0 && window.__pt.mods.Room.state === 'off')), await card());
+    await g.evaluate(() => window.__pt.mods.Flow.leave()); await sleep(900); await round(); t = await card(); s.check('it is never asked again', t === '', t); await g.evaluate(() => window.__pt.mods.Flow.leave()); await sleep(900);
+    await g.click('#btnSettings'); await sleep(300); await g.click('#cfgTab-place'); await sleep(300); const row = () => g.evaluate(() => { const r = document.getElementById('cfg-cover'); return r ? r.innerText.replace(/\s+/g, ' ') : ''; }); t = await row(); s.check('Settings has the switch with one line', /Real cover/.test(t) && /26 MB/.test(t), t); if (only === 'ask') { await e.ctx.close(); return s; }
     await g.evaluate(() => { window.__cover.slow = 150; const e = document.getElementById('cfg-cover'); (e.matches('button,input') ? e : e.querySelector('button,input') || e).click(); }); await sleep(600); s.check('switched on there: it is brought, once', (await g.evaluate(() => window.__cover.gets)) === 1, await g.evaluate(() => window.__cover.gets)); await until(g, () => window.__pt.mods.Room.have, null, 10000); t = await row(); s.check('and the line says what it does', /hide/.test(t) && !/MB/.test(t), t);
     await g.evaluate(() => { window.__pt.mods.Flow.go ? window.__pt.mods.Flow.go('home') : 0; return window.__pt.mods.Flow.practice({ mode: 'ffa', world: 'sim', botCount: 2, botLevel: 1, mins: 5 }); }); await until(g, () => window.__pt.G.phase === 'play', null, 25000); await sleep(500); const y = await g.evaluate(() => ({ state: window.__pt.mods.Room.state, looks: window.__cover.looks, cover: !!window.__pt.ctx.R.scene.getObjectByName('cover'), world: window.__pt.G.world })); s.check('in the training yard it is off and costs nothing', y.world === 'sim' && y.state === 'off' && y.looks === 0 && !y.cover, y); await g.evaluate(() => window.__pt.mods.Flow.leave()); await sleep(900);
     // nobody has to do the floor look
@@ -859,16 +863,17 @@ SC.cover = async (browser, base) => {
     s.check('held up all through the 3-2-1: the line for the floor comes in the match', /^Point at the floor and turn slowly/.test(said), said || await g.evaluate(() => window.__pt.mods.Room.debug().floor)); await s.shot(g, 'floor-in-play');
     await glide(g, 0, -34); s.check('one look down and the line goes, and real things count', await until(g, () => { return window.__pt.mods.Room.mapped && !window.__pt.mods.Room.ask; }, null, 20000), await g.evaluate(() => ({ state: window.__pt.mods.Room.state, floor: window.__pt.mods.Room.debug().floor })));
     a = await st(g); s.check('no errors on the new phone', !a.errors.length && !e.errors.length, [a.errors, e.errors]); await e.ctx.close(); }
-  { const e = await phonePage(browser, base + '&seed=7', { gps: false }), g = e.page; await (await makeEyesIn()).put(g); await g.evaluate(() => { window.__cover.have = false; window.__cover.can = { route: '', why: 'old' }; window.__pt.G.cfg.arSafety = true; });
+  if (part('cannot')) { const e = await phonePage(browser, base + '&seed=7', { gps: false }), g = e.page; await (await makeEyesIn()).put(g); await g.evaluate(async () => { window.__cover.have = false; window.__cover.can = { route: '', why: 'old' }; const R = window.__pt.mods.Room; await R.learn(); R.can = window.__cover.can; window.__pt.G.cfg.arSafety = true; });      // the first page has asked this browser already
+   
     const lines = () => g.evaluate(() => window.__told); await g.evaluate(() => { const T = window.__told = []; new MutationObserver((L) => { for (const m of L) for (const n of m.addedNodes) { const t = (n.innerText || n.textContent || '').trim(); if (/cover/i.test(t)) T.push(t); } }).observe(document.getElementById('toasts'), { childList: true, subtree: true }); });
     let early = null; for (let i = 0; i < 2; i++) { await g.evaluate(() => window.__pt.mods.Flow.practice({ mode: 'ffa', world: 'ar', botCount: 1, botLevel: 1, mins: 5 })); await until(g, () => window.__pt.G.phase === 'play', null, 25000); early = early || await lines(); await sleep(3600); await g.evaluate(() => window.__pt.mods.Flow.leave()); await sleep(900); }
-    s.check('the line does not stand over the 3-2-1 and the name of the match', early.length === 0, early); const t = await lines(); s.check('a phone that cannot is told so once, in one short line', t.length === 1 && t[0].length < 80, t); s.check('and was never asked', !(await g.evaluate(() => !!document.querySelector('.sc-m-cover'))), 0); a = await st(g); s.check('no errors on that phone', !a.errors.length && !e.errors.length, [a.errors, e.errors]); await e.ctx.close(); }
+    s.check('the line does not stand over the 3-2-1 and the name of the match', early.length === 0, early); const t = await lines(); s.check('a phone that cannot is told so once, in one short line', t.length === 1 && t[0].length < 80, t); s.check('and was never asked', !(await g.evaluate(() => !!document.querySelector('.sc-cover-card'))), 0); a = await st(g); s.check('no errors on that phone', !a.errors.length && !e.errors.length, [a.errors, e.errors]); await e.ctx.close(); }
   return s;
 };
 
-// rules, modes, mixed, friend, ages, seats: real things in the rules (tools/coverrules.cjs)
+// rules, modes, mixed, friend, ages, seats, spot: real things in the rules (tools/coverrules.cjs)
 const withClip = (clip) => { const launch = { args: [...ARGS, '--use-file-for-fake-video-capture=' + clipFile(clip)] }; if (process.env.HTTPS_PROXY) launch.proxy = { server: process.env.HTTPS_PROXY, bypass: '127.0.0.1,localhost' }; return chromium.launch(launch); };
-const { rules, modes, mixed, friend, ages, seats } = require('./coverrules.cjs')({ scenario, phonePage, duoLobby, st, until, sleep, withClip }); Object.assign(SC, { rules, modes, mixed, friend, ages, seats });
+const { rules, modes, mixed, friend, ages, seats, spot } = require('./coverrules.cjs')({ scenario, phonePage, duoLobby, st, until, sleep, withClip }); Object.assign(SC, { rules, modes, mixed, friend, ages, seats, spot });
 
 // tools/show.cjs borrows the fake phone, the two-phone lobby and the scene clips for its pictures.
 module.exports = { fakePhone, helpers, clipFile, duoLobby, phonePage, scenario, st, until, withClip, ARGS };

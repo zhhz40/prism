@@ -23,7 +23,7 @@ const query = new URLSearchParams(window.location.search);
 const dom = { stage: $('stage'), gl: $('gl'), hud: $('hud'), screens: $('screens'), cam: $('cam'), toasts: $('toasts') };
 const calls = [];
 const rec = (name, ...args) => { calls.push({ name, args: JSON.parse(JSON.stringify(args)) }); };
-const demo = { sup: { secure: true, camera: true, motion: true, gps: true }, arResult: null, aimResult: null, joinFails: false, hostFails: false, sounds: [], said: [], scene: 'dusk' };
+const demo = { sup: { secure: true, camera: true, motion: true, gps: true }, arResult: null, aimResult: null, joinFails: false, hostFails: false, sounds: [], buzz: [], said: [], scene: 'dusk' };
 
 // ------------------------------------------------------------------ fake match flow
 const ME = 'me';
@@ -46,8 +46,10 @@ function relobby() {
 }
 const Flow = {
   goFullscreen() { rec('goFullscreen'); },
-  async practice(opts = {}) {
+  defaultWorld() { return demo.sup.secure && demo.sup.camera && demo.sup.motion ? 'ar' : 'sim'; },        // as in flow.js
+  async practice({ refused, ...opts } = {}) {
     rec('practice', opts);
+    if (demo.refused && opts.world === 'ar') { if (!(refused && await refused(demo.refused))) return false; opts.world = 'sim'; }     // the phone said no to the camera (Flow asks the menu what now)
     if (demo.practiceMs) await new Promise((r) => setTimeout(r, demo.practiceMs));     // a phone taking its time over the camera
     G.role = 'solo'; G.meId = ME; G.set = { mode: 'ffa', mins: 5, lives: 0, world: 'sim', botCount: 3, botLevel: 2, hit: 'both', space: 'yard', fair: false, ...opts }; G.world = G.set.world;
     setPhase('countdown');
@@ -66,7 +68,7 @@ const Flow = {
   async join(code) {
     rec('join', code);
     await new Promise((r) => setTimeout(r, 30));
-    if (demo.joinFails || code === 'NOPE') throw new Error('No match with the code ' + code + '. Check it with the host.');
+    if (demo.joinFails || code === 'NOPE') throw new Error('No match with that code.');      // net.js, in its own words
     G.role = 'guest'; G.meId = ME; G.net.code = code; G.net.status = 'open';
     G.set = { mode: 'team', mins: 8, lives: 0, world: 'sim', botCount: 0, botLevel: 2, hit: 'both', space: 'yard', fair: false }; G.world = 'sim';
     G.lobby = { players: [human('h1', 'Mika', 1, 9, { host: true }), human(ME, G.profile.name, 2, C.levelForXp(G.profile.xp))], canStart: true, why: '' };
@@ -360,6 +362,9 @@ function goEnd(kind, o = {}) {
 }
 function goPlay(role) { goHome(); G.role = role || 'solo'; G.meId = ME; setPhase('countdown'); setPhase('play'); }
 
+/** How to play with one heading open and in sight. */
+function howto(title) { goHome(); tap('#btnHowTo'); const d = [...document.querySelectorAll('.sc-m-howto .sc-fold')].find((x) => x.querySelector('summary').textContent === title); d.open = true; d.scrollIntoView(); }
+
 const STEPS = {
   home: () => goHome(),
   // "Move my progress" (an iPhone, 14.13): somebody with progress, and a place where nobody has played
@@ -368,33 +373,38 @@ const STEPS = {
   'home-invite': () => goHome({ hash: 'KRWT' }),
   'home-no3d': () => goHome({ no3d: true }),
   'home-error': async () => { goHome(); demo.joinFails = true; document.querySelector('#joinCode').value = 'QQQQ'; tap('#btnJoin'); await new Promise((r) => setTimeout(r, 80)); demo.joinFails = false; },
-  practice: () => { goHome(); tap('#btnPractice'); },                 // nothing saved: a new player starts on Last Stand
-  'practice-ffa': () => { goHome(); tap('#btnPractice'); tap('.sc-m-practice [data-v="ffa"]'); },
-  'practice-one': () => { goHome(); tap('#btnPractice'); tap('.sc-m-practice [data-v="team"]'); tap('#scLives [data-v="1"]'); },
-  'practice-one-2': () => { goHome(); tap('#btnPractice'); tap('.sc-m-practice [data-v="ffa"]'); tap('#scLives [data-v="1"]'); const b = document.querySelector('.sc-modal-body'); b.scrollTop = b.scrollHeight; },
-  'practice-horde': () => { goHome(); tap('#btnPractice'); tap('.sc-m-practice [data-v="horde"]'); },
-  'practice-ar': () => { goHome(); tap('#btnPractice'); tap('#scWorld [data-v="room"]'); },
-  'practice-ar-2': () => { goHome(); tap('#btnPractice'); tap('#scWorld [data-v="field"]'); const b = document.querySelector('.sc-modal-body'); b.scrollTop = b.scrollHeight; },
-  settings: () => { goHome(); tap('#btnSettings'); },
-  'settings-2': () => { goHome(); tap('#btnSettings'); const b = document.querySelector('.sc-modal-body'); b.scrollTop = b.scrollHeight; },
+  practice: () => { goHome(); tap('#btnPracticeSet'); },               // nothing saved: a new player starts on Last Stand
+  'practice-ffa': () => { goHome(); tap('#btnPracticeSet'); tap('.sc-m-practice [data-v="ffa"]'); },
+  'practice-one': () => { goHome(); tap('#btnPracticeSet'); tap('.sc-m-practice [data-v="team"]'); tap('#btnPracticeMore'); tap('#scLives [data-v="1"]'); },
+  'practice-one-2': () => { goHome(); tap('#btnPracticeSet'); tap('.sc-m-practice [data-v="ffa"]'); tap('#btnPracticeMore'); tap('#scLives [data-v="1"]'); const b = document.querySelector('.sc-modal-body'); b.scrollTop = b.scrollHeight; },
+  'practice-horde': () => { goHome(); tap('#btnPracticeSet'); tap('.sc-m-practice [data-v="horde"]'); tap('#btnPracticeMore'); },
+  'practice-ar': () => { goHome(); tap('#btnPracticeSet'); tap('#scWorld [data-v="room"]'); },
+  'practice-ar-2': () => { goHome(); tap('#btnPracticeSet'); tap('#scWorld [data-v="field"]'); },
+  safety: () => { goHome(); G.cfg.arSafety = false; tap('#btnPracticeSet'); tap('#scWorld [data-v="room"]'); tap('#btnPracticeStart'); },
+  'safety-2': () => { goHome(); G.cfg.arSafety = false; tap('#btnPracticeSet'); tap('#scWorld [data-v="room"]'); tap('#btnPracticeStart'); tap('#btnSafetyMore'); },
+  settings: () => { goHome(); tap('#btnSettings'); tap('#cfgTab-controls'); },
+  ...Object.fromEntries(['sound', 'picture', 'place', 'more'].map((id) => ['settings-' + id, () => { goHome(); tap('#btnSettings'); tap('#cfgTab-' + id); }])),
   howto: () => { goHome(); tap('#btnHowTo'); },
-  'howto-2': () => { goHome(); tap('#btnHowTo'); const b = document.querySelector('.sc-modal-body'); b.scrollTop = b.scrollHeight; },
-  'howto-cover': () => { goHome(); tap('#btnHowTo'); const hs = [...document.querySelectorAll('.sc-m-howto .sc-h')].find((x) => x.textContent === 'Real cover'); hs.scrollIntoView(); },
-  'howto-boss': () => { goHome(); tap('#btnHowTo'); const hs = [...document.querySelectorAll('.sc-m-howto .sc-h')].find((x) => x.textContent === 'One-life rounds'); hs.scrollIntoView(); },
+  'howto-2': () => { goHome(); tap('#btnHowTo'); for (const d of document.querySelectorAll('.sc-m-howto .sc-fold')) d.open = true; const b = document.querySelector('.sc-modal-body'); b.scrollTop = b.scrollHeight; },
+  'howto-cover': () => howto('Cover and health'),
+  'howto-boss': () => howto('Bosses and upgrades'),
   'lobby-host': () => goLobby({}),
-  'lobby-host-2': async () => { goLobby({}); await frames(3); const b = document.querySelector('.sc-lb-body'); b.scrollTop = b.scrollHeight; },
+  'lobby-match': async () => { goLobby({}); await frames(3); tap('#btnMatch'); },
+  'lobby-match-2': async () => { goLobby({}); await frames(3); tap('#btnMatch'); tap('#btnMatchMore'); const b = document.querySelector('.sc-modal-body'); b.scrollTop = b.scrollHeight; },
+  'lobby-rules': async () => { goLobby({ guest: true }); await frames(3); tap('#btnMatch'); },
+  'lobby-name': async () => { goLobby({}); await frames(3); tap('[data-k="name"]'); },
   'lobby-ffa': () => goLobby({ mode: 'ffa' }),
   'lobby-one': () => goLobby({ mode: 'ffa', lives: 1 }),
   'lobby-one-team': () => goLobby({ mode: 'team', lives: 1, world: 'ar', ready: true }),
   'lobby-one-guest': () => goLobby({ mode: 'team', lives: 1, guest: true }),
-  'lobby-one-guest-2': async () => { goLobby({ mode: 'team', lives: 1, guest: true }); await frames(3); document.querySelector('#lbLivesNote').scrollIntoView({ block: 'center' }); },
-  'lobby-one-2': async () => { goLobby({ mode: 'ffa', lives: 1 }); await frames(3); const f = document.querySelector('#lbLives').closest('.sc-field'); f.scrollIntoView({ block: 'center' }); },
+  'lobby-one-guest-2': async () => { goLobby({ mode: 'team', lives: 1, guest: true }); await frames(3); tap('#btnMatch'); },
+  'lobby-one-2': async () => { goLobby({ mode: 'ffa', lives: 1 }); await frames(3); tap('#btnMatch'); tap('#btnMatchMore'); },
   'lobby-alone': () => goLobby({ alone: true }),
   'lobby-guest': () => goLobby({ guest: true }),
   'lobby-ar': () => goLobby({ world: 'ar', ready: true }),
   'lobby-ar-ask': () => goLobby({ world: 'ar' }),
   'lobby-ar-guest': () => goLobby({ world: 'ar', guest: true, ready: true, acc: 34 }),
-  'lobby-ar-2': async () => { goLobby({ world: 'ar', ready: true }); await frames(3); const b = document.querySelector('.sc-lb-body'); b.scrollTop = b.scrollHeight; },
+  'lobby-ar-2': async () => { goLobby({ world: 'ar', ready: true }); await frames(3); tap('#btnMatch'); tap('#btnMatchMore'); const b = document.querySelector('.sc-modal-body'); b.scrollTop = b.scrollHeight; },
   'lobby-reconnect': () => { goLobby({ guest: true }); bus.emit('net', { status: 'reconnecting' }); },
   qr: async () => { goLobby({}); await frames(3); tap('.sc-qr'); },
   'copy-fallback': async () => { goLobby({}); await frames(3); try { Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true }); } catch (e) { /* keep */ } tap('#btnCopy'); },
@@ -517,6 +527,7 @@ const Ads = {
 const mods = {
   Sensors: { support: () => ({ ...demo.sup }) },
   Sound: { play: (id) => { demo.sounds.push(id); if (demo.sounds.length > 200) demo.sounds.shift(); }, say: (line) => { demo.said.push(line); if (demo.said.length > 50) demo.said.shift(); } },
+  Input: { rumble: (ms) => { demo.buzz.push(ms); return true; } },
   Flow, Pay, Ads,
 };
 const ctx = { G, bus, View, Store, C, Arena, U, Flow, dom, mods, query, R: {} };

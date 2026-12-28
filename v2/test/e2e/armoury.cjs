@@ -102,7 +102,7 @@ const parts = {
       await g.ev((l) => { window.__pt.G.cfg.controls = l; window.__pt.bus.emit('cfg', { key: 'controls' }); }, layout); await play(g);
       check(t + 'the recordings of what the hands do are there soon', await g.until((ids) => { const E = window.__pt.mods.Sound.lab.engine(); return !!E && ids.every((id) => E.bank[id] && E.bank[id][0].rec); }, ['cloth', 'grip', 'slide_fwd', 'mag_out', 'mag_in', 'draw_blade'], 30000)); await g.log(); await g.heard();
       const icons = await g.ev(() => [0, 1, 2].map((i) => { const b = document.querySelector(`[data-act="slot:${i}"]`), u = b.querySelector('use'), r = b.getBoundingClientRect(); return { u: u && (u.getAttribute('href') || u.getAttribute('xlink:href')), w: Math.round(r.width), h: Math.round(r.height), r: Math.round(innerWidth - r.right) }; }));
-      check(t + 'three places with the picture of what is carried, big enough for a thumb, off the edge', icons.map((i) => i.u).join() === '#hi-pulse,#hi-hush,#hi-edge' && icons.every((i) => i.w >= 34 && i.h >= 34 && i.r >= (layout === 'pro' ? 8 : 20)), icons);
+      check(t + 'three places with the picture of what is carried, big enough for a thumb, off the edge', icons.map((i) => i.u).join() === '#hi-pulse,#hi-hush,#hi-edge' && icons.every((i) => i.w >= 34 && i.h >= 34 && i.r >= 8 && i.r + i.w / 2 >= 30), icons);      // since 27 December the simple places reach out to the edge under wide pictures: what counts is where the thumb aims, the middle
       const names = {};
       for (const [i, w, snd] of [[1, 'hush', 'slide_fwd'], [2, 'edge', 'draw_blade'], [0, 'pulse', 'grip']]) {
         await g.tap(`[data-act="slot:${i}"]`); const up = await g.until((w) => window.__pt.G.self.weapon === w, w, 3000);

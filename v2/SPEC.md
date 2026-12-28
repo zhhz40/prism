@@ -200,7 +200,8 @@ frozen, do not count that time). The same goes for hosting and joining: the 15 s
 (local 3 s) count only time awake (`patience`), and a guest whose line to the broker drops while it joins dials again
 until that wait is over. Host: `onPeer(id,'close')` when a guest drops; a `{t:'hostbye'}` from the host makes
 guests report `hostbye`. PeerJS is loaded lazily with the same URL + SRI as v1; if it cannot load or WebRTC is
-blocked, reject with "Online play is not available in this viewer. Open the game in a browser.".
+blocked, reject with "Online play is not available in this viewer. Open the game in a browser." when the page stands inside another one
+(`framed()`) or its own rules keep the library out; in a browser of its own it is the line, and the text says so.
 
 ### 6.1.1 The line: two lanes, short snapshots (`src/net/lane.js`, `src/net/lean.js`, numbers in `NET` of const.js)
 Friends 1 m and 100 m apart must see each other move alike, so nothing that is soon outdated may wait for a lost packet.
@@ -481,14 +482,42 @@ Calls `Flow.practice/host/join/start/again/leave/setOption/addBot/removeBot/setT
 inside click handlers). Works in portrait and landscape, keyboard reachable, readable outdoors.
 
 ### 6.14 `Sound` (src/audio/audio.js) — `init(ctx)`, `unlock()`, `update(dt, now)`, `play(id, opts)`, `say(line)`, `music(name)`
-WebAudio. Every sound has a synthesized version (layered noise/oscillators, good enough to ship). Optional recorded
-takes arrive as `window.PT_AUDIO = { id: base64 mp3 }` from `audio-pack.js` (load it with a `<script>` tag after
-unlock; ignore failure); when present they replace the synth for that id. Ids: `shot_pulse, shot_scatter,
-shot_longshot, shot_volt, dry, reload, swap, hit, hit_head, kill, hurt, shield_on, shield_break, throw, flash, boom,
-rocket, turret_place, turret_fire, strike_siren, strike_fall, drop, pickup, zone_cap, zone_lost, beep, go, ui_tap,
-ui_back, level_up, step, whiz, heartbeat, respawn, win, lose, wall_hard, wall_soft` (the last two: 18.1), voice `vo_<line>` for each `LINES` key, music
-`mus_menu, mus_match`; the armoury's own ids are in 14.11. Mixer: master/sfx/voice/music from `cfg`, limiter, distance + pan for world sounds relative to
-`G.self`, music ducks under the announcer. Subscribes to bus events itself; `opts = {x, z, vol, rate}`.
+WebAudio. The sounds are recordings: `assets/sfx-pack.js` sets `window.PT_SFX = { id: [peak dB, soft 0|1, [[seconds, base64
+MP3, head ms, share?], ...]] }` (made by `tools/sfx`, all CC0, sources in `tools/sfx/SOURCES.txt`; under 1.8 MB, with the voice under
+25 MB decoded). `head`: how far the first sample within half of the peak lies behind the true start, so that a take starts to
+the sample whatever a decoder puts before it (a fourth field: another share of the peak, where that is surer). The voice is `window.PT_AUDIO = { id: base64 mp3 }` from `audio-pack.js`. They are
+decoded one by one after the first tap, at the rate that is in them (`rateOf`): what I carry first. Until a take is there, and
+where a pack is missing, the made version of the id plays (noise, knocks, struck metal: no zap, no beam) or the nearest id that
+has one (`INSTEAD`). Ids: `shot_pulse, shot_scatter, shot_longshot, shot_volt, dry, reload, swap, hit, hit_head, kill, hurt,
+shield_on, shield_break, throw, flash, boom, rocket, turret_place, turret_fire, strike_siren, strike_fall, drop, pickup,
+zone_cap, zone_lost, beep, go, ui_tap, ui_back, level_up, step, whiz, heartbeat, respawn, win, lose, wall_hard, wall_soft`
+(the last two: 18.1), voice `vo_<line>` for each `LINES` key, music `mus_menu, mus_match`; the armoury's own ids are in 14.11.
+Recordings only: `mid_*, far_*, tail_*`, the steps of the hands, `case_*`, `step_in, step_grass, wall_stone, wall_wood, gear,
+friend_in, friend_ready, link_sent, ui_go` (the gold button), `ui_switch` (small switches), `ui_done` (the closing note of the
+results). Mixer: master/sfx/voice/music from `cfg`, limiter, music ducks under the announcer, the announcer goes 3 dB under a
+step, a reload or a shot close by, the world steps back 2 dB while my health is low. Subscribes to bus events itself;
+`opts = {x, y, z, vol, rate}`.
+- **Takes** (`takes.js`): four to six for every report, in turn: `nextTake` picks one of the two that rested longest. Every shot
+  gets 2 % of pitch and 1 dB of level of its own, the first after a rest is a little fuller.
+- **Distance**: `layers(d)`: the weapon's own report near, `mid_<calibre>` from 9 to 24 m on, `far_<calibre>` from 34 to 60 m
+  on, handed over with equal power, never more than two at once. The low push stays (`weight` in guns.py). Air takes the highs that the recording
+  has not lost already (`dull`), sound comes at 343 m/s. A silenced one has only its own.
+- **Walls** (`place.js`): `between(x, y, z)` asks the training yard (`Arena.los`) or the real things the phone knows
+  (`Room.between`), one to four looks (straight, over it, left and right of it) for a place, kept for 0.15 s: over a sofa 0.45,
+  round a corner 0.7, behind a wall 1. `muffle`: softer (up to 7 dB), down to 800 Hz, more of the room.
+- **The answer of the place** (`place.js`): one convolver. The training yard is a square of paving with house fronts that slap
+  back one by one. A room, a yard, a field as `set.space` says; and where the room is mapped, one ray a frame measures it
+  (12 round, one up): the echoes come from where the walls stand and the tail follows size. Built at the countdown and
+  while I am out, never in a fight. Every answer is made with the same energy (the browser's own levelling is off: it would give a
+  small hard room less than a field) and `wet` alone says how loud the place is: a small room about as loud as 9 dB under my
+  shot, a walled yard less, a field least and late. A small sound (send under `SMALL`: steps, hands, cases) gets half of it.
+- **Direction**: `cfg.ears`: `phone` (default): pan, and what is behind is 2 dB softer, much duller and more of the room, below a
+  little duller; `headphones`: eight of the voices can go through an HRTF panner, front, back, above and below (from the first sound on: the engine is made with the setting). What
+  sounds on stays where it is while I turn. A bot within 14 m that stands out of my view and is silent rattles now and then.
+- **Hits** come 20 ms (`HIT_GAP`) behind the crack of the shot that made them, which would swallow them.
+- **Time**: what falls due in the next 0.12 s (counted from `G.now`, the clock of the picture) is given to the audio clock
+  for its own moment, less what the output lags, so that one long frame makes nothing late: the steps of a reload are within 20 ms of the hands, and no two reloads sound quite the same (2 % of pitch, 1 dB).
+- Every source leaves the graph when it has ended (`lab.state().alive` counts those that have not).
 
 ## 7. Protocol (JSON objects with `t`)
 Guest/own client -> host:
@@ -1040,14 +1069,14 @@ and skins and other things like that which will make me money".
 ### 12.1 The simple play screen (done; keep it this way)
 - `cfg.controls` is `'simple'` by default: the play screen has three controls: **Scope** (left thumb),
   **Fire** (right thumb), **Reload** (beside Fire), plus the small
-  **grenade** ring of 13.14 above Scope (a setting hides it). The places under the ammo read-out switch blasters (14.4). Pause is a
+  **grenade** ring of 13.14 above Scope (a setting hides it). The next weapon stands over Fire and is taken by a tap (14.4). Pause is a
   small ring in the top corner. No other gear buttons, radar, compass or status chips unless something needs the
   player's attention. `'pro'` (a setting) brings swap and all the gear buttons back. Where everything stands and how
   it looks: 13.18.
 - The crosshair is a white dot with a dark shadow. Nothing else is drawn at the centre (hit markers excepted), and no
   ring lies on the floor under it (6.11).
 - In the real world the scope magnifies the camera picture and the 3D view together (`R.camZoom`).
-- Home: Create game · Join game · Solo practice. Every screen stays as short as that: one clear main action.
+- Home: Create game · Solo practice · Join. Every screen stays as short as that: one clear main action (15).
 
 ### 12.2 Economy: the single source of truth is `src/core/economy.js` (read it first; it is short)
 - One currency: **Cash** (earned by playing, or bought). Levels come from XP as before (`levelForXp`).
@@ -1096,18 +1125,15 @@ and skins and other things like that which will make me money".
   A repeated or replayed end message never pays twice. Spectators (no board row) earn nothing.
 
 ### 12.5 Shop and money screens (`src/ui/shop.js` + `src/style/shop.css`, opened from the home screen)
-- Home shows the wallet (cash) beside the level, and one **Shop** button that replaces "Loadout" (a dot on it when the
-  daily reward is waiting). The daily reward is claimed with one tap (a small card on the home screen or first thing in
-  the shop), never a blocking pop-up.
-- Shop tabs: **Blasters** (buy, upgrade, and choose the two slots: this is the old loadout) · **Finishes** · **Beams** ·
-  **Boosts** · **Cash** (today's tasks and daily reward; the real-money packs when `Pay.enabled`; the code field when
-  `Pay.canRedeem`). One card per item: what it is, price or "Owned"/"Equipped", one button (Buy / Equip / Upgrade).
-  A locked item says exactly what is missing ("Level 4", "240 more cash"). Buying asks once ("Buy Volt for 1,200?").
-- End screen: after the XP bar, a cash line with the same breakdown style (`G.result.pay.cash.parts`), level rewards,
-  finished tasks and the new balance. If `Ads.ready()`, one button "Watch an ad: double the match cash" (`Ads.rewarded()`
-  then `grant` the same amount once).
-- Lobby: the host sees the "Fair play" switch; everyone sees whether it is on. Players' levels stay visible.
-- Everything fits phone landscape from 640x360 up, with tap targets of at least 44 px, readable over the 3D backdrop,
+How they look and what stands where: 15.5 and 15.6. What stays true:
+- Home shows the cash beside the level, and one **Shop** button. The daily reward is claimed with one tap (a small card on the home screen while
+  there is one to take, or the Cash tab), never a blocking pop-up.
+- Tabs: **Weapons** · **Finishes** · **Tracers** · **Boosts** · **Cash** (today's tasks and the daily reward; the real-money packs when `Pay.enabled`;
+  the code field when `Pay.canRedeem`). Buying asks once ("Buy Volt for 1,200?").
+- Results: the cash of `G.result.pay.cash.parts`, level rewards, finished tasks and the new balance. If `Ads.ready()`, one button "Watch an ad:
+  double the match cash" (`Ads.rewarded()`, then `grant` the same amount once).
+- Fair play: the host has the switch in the Match sheet, everybody reads it in the rules, and the line of what is played says it when it is on.
+- Everything fits phone landscape from 640x360 up, with tap targets of at least 44 px, readable over the picture behind it,
   keyboard/gamepad reachable like the other screens, and no layout shift when cash changes.
 
 ### 12.6 Real money (`src/client/pay.js`, settings in const.js `PAY`)
@@ -1262,7 +1288,7 @@ lines `final_min`, `boss`, `boss_down`, `perk`). Use them; do not re-derive them
   normal size.
 
 ### 13.5 HUD (`src/hud/hud.js`, `src/style/hud.css`)
-- Healing: the health bar shows it while `G.self.healing` (`.h-vitals.is-heal`: a soft green pulse and a small plus).
+- Healing: the health bar shows it while `G.self.healing` (`.h-vitals.is-heal`: a soft green pulse and a small plus at its end).
   While `G.noHeal`: `#hud.noheal`, and a small "NO HEALING" tag hangs under the clock (pro) or stands as a line under
   the clock and the score (simple, 13.18).
 - One-life rounds: the score block shows who is still in instead of the tag target — ffa `#hudIn` ("IN" + number of
@@ -1279,30 +1305,25 @@ lines `final_min`, `boss`, `boss_down`, `perk`). Use them; do not re-derive them
 - Bring `test/e2e/hud.cjs` up to date with the simple interface of 12.1 (it still expects the pro layout by default).
 
 ### 13.6 Screens and Flow (`src/ui/screens.js`, `src/style/screens.css`, `src/flow.js`)
-- Lobby: the host has a "Lives" choice (`#lbLives`: Respawn | One life), shown for ffa and team only. Guests read it as a
-  summary row (`#lbLivesNote`). Practice: the same choice (`#scLives`), remembered with the other practice choices and
-  passed to `Flow.practice` as `lives`. Under "Bot skill" one line says that they follow the player (6.3.1): "Where they start.
-  Alone, they get harder or easier as you play." In the lobby the line under the bots ends with "Alone, they get harder or easier as
-  you play." as long as nobody else is in, and with "With friends, they keep the skill you pick." from the second person on; in Last
-  Stand with neither.
+- The host has a "Lives" choice in the Match sheet (`#lbLives`: Respawn | One life), shown for ffa and team only. Guests read it in the
+  rules (`#lbLivesNote`). Solo: the same choice (`#scLives`), remembered with the other choices of a solo match and
+  passed to `Flow.practice` as `lives`. That bots follow the player (6.3.1) is felt, not written.
 - `Flow.create()` starts the lobby with `{ lives: 1, mins: 3 }` in the real world and `{ lives: 0, mins: 5 }` on the
   range. `Flow.practice(opts)` passes `lives` on.
-- Practice starts a new player (nothing saved) on Last Stand. Its note says there is a boss every fifth wave and that
-  tagging an upgrade takes it.
+- Practice starts a new player (nothing saved) on Last Stand, in a room.
 - Results open `END_MOMENT` s after the end message. Headlines for a one-life round: the winner "LAST ONE STANDING"
   (team: "LAST TEAM STANDING"), everyone else "TAGGED OUT", or "DRAW". Last Stand adds the bosses brought down.
-- Podium `#scPodium` for ffa results with two or more players: places 1, 2, 3 from the board order as blocks
+- Podium `#scPodium` for ffa results with two or more people (bots alone: none): places 1, 2, 3 from the board order as blocks
   (`.sc-pod[data-place]`: name, the blaster's icon and name, tags), the winner's block the tallest and in the middle.
   It must fit 640x360 together with everything else; nothing may be pushed off screen.
 - The numbers on the results screen (cash, XP) count up from zero in about 0.8 s; at once with
   `prefers-reduced-motion` or `?test=1`. While they run (13.15): a soft tick (`ui_cash`) about every 75 ms that climbs
   in pitch, the lines the totals are made of arrive one after another, and "You have" climbs from the balance before
   the match to the new one. A tap anywhere on the results lands every number at once, without a sound.
-- How to play gains short lines on healing and real cover, one-life rounds, bosses and upgrades.
 - Real-world lobby: each phone tells the host whether its camera is on (`cam` in the `in` message, `cam` in the lobby
   row: true / false / null = not said). A player with a location and the camera off reads "No camera" instead of
   "Ready", and the host's foot line says "<name> has no camera on. You can still start." (start is not blocked). The
-  location row reads "Refused" after a refusal, never "Looking for satellites…".
+  location row reads "Searching…" while it is looked for and "Refused" after a refusal.
 - Fire rate (8): a blaster with a gap of 0.35 s or more (Scatter, Longshot) holds one shot and 0.2 s of slack in the
   host's bucket, never a second shot, so two pulls cannot land half a second apart; faster blasters keep the 0.35 s
   of bunched packets they had. The client keeps each blaster's own ready time across swaps (a swap away and back
@@ -1314,19 +1335,17 @@ lines `final_min`, `boss`, `boss_down`, `perk`). Use them; do not re-derive them
   whole. On a narrow stage (`#hud.slim`) it is 10ch, which still holds it, and the line gives up some air between its
   parts instead, so that two long names stay clear of the banner in the middle.
 - A phone that enters a running real-world match without its lobby (joined by code, back after a reload or a lost
-  connection) has camera, motion and location off: after 2.2 s the play screen offers one button, "Enable camera and
-  location" (`#btnAimAsk`, the same place as "Switch on motion aim" on the range), which goes through 13.12 and then
-  `Flow.prepAR()`. Not while the player is down, not in solo practice, and not again after a refusal. While a sheet is
+  connection) has camera, motion and location off: after 2.2 s the play screen offers one button, "Switch the camera
+  on" (`#btnAimAsk`, the same place as "Switch on motion aim" on the range), which goes through 13.12 and then
+  `Flow.prepAR()` with the location only where the match uses it (15.2). Not while the player is down, not in solo practice, and not again after a refusal. While a sheet is
   open over a match the HUD is hidden (stage class `sheet`), so no play button lies on top of it.
-- Solo practice in the real world when the camera or the motion sensors cannot be had: the match runs on the range
-  and the toast gives the sensors' own reason when there is one ("Camera access was refused. Allow the camera for
-  this site, then try again. Until then this match runs on the training range."); "Open the game on your phone" is
-  only said where the device has neither.
-- The first real-world start (after "Got it" in 13.12): a cover "Starting…" (`#scStarting`) stays over the home screen
+- Solo practice in the real world when the camera or the motion sensors cannot be had: a page gives the sensors' own
+  reason and two ways on, the range or try again (`askRange`, 15.2). Called without `refused` (tools, tests, a try-out)
+  `Flow.practice` goes on to the range by itself and a toast says why.
+- The first real-world start (after "Continue" in 13.12): a cover "Starting…" (`#scStarting`) stays over the home screen
   until `Flow.practice` is done, so nothing under it can be tapped in the seconds the phone takes over the camera.
 - Tap targets (12.5): choice buttons (`.sc-seg-b`) and the sliders' touch height are 44 px at every size; the sheets
-  scroll where that needs room. Labels that carry a message are never cut short: at 667x375 the home buttons stack
-  label over sub-line, and the armed "Tap again: …" button in the pause box wraps to two lines.
+  scroll where that needs room. Labels that carry a message are never cut short.
 
 ### 13.7 Render (`src/render/actors.js`, `src/render/fx.js`)
 - A boss is the drone rig scaled by its `size`, in its `tint`, with a larger plate (name and a health bar from
@@ -1348,13 +1367,17 @@ lines `final_min`, `boss`, `boss_down`, `perk`). Use them; do not re-derive them
 `src/core/const.js` and this file belong to the orchestrator: ask for changes in your report (`contractNotes`).
 
 ### 13.9 Edge pointers (`src/hud/pointers.js`, `src/style/pointers.css`) — orchestrator
-- A drone the player cannot see is the commonest reason to feel lost in the real world. `#ptr` (a sibling before
-  `#hud`) shows up to three pointers on the left edge and three on the right (thin chevrons and type, no plate; on the
-  simple screen between the health / ammo read-out and the Scope / Fire ring, the third under the ring, 13.18), one
-  per hostile drone that is outside the picture: one chevron for "turn a little", two for "behind you", the distance in metres (a boss or an upgrade
-  shows its name). Nearest first; colour = hostile red, or the boss / upgrade tint.
+- A bot the player cannot see is the commonest reason to feel lost in the real world. `#ptr` (a sibling before
+  `#hud`) points at the bots that are outside the picture, **two at most** (`MOST`): the nearest one, with its metres, and
+  whoever hit me in the last 4 s, without; when nobody did, a boss. An upgrade to pick is always pointed at (up to three a
+  side). One chevron for "turn a little", two for "behind you"; a boss or an upgrade shows its name; colour = hostile red, or
+  the boss / upgrade tint. Until 27 December there were three a side, all with metres: six numbers beside the thumbs.
+- `pick(list, w, was, mem, out)`: the arrow with the metres stays with its bot until another one is nearer by 1 m and 15 %
+  (`NEARER`), so it does not jump from side to side. An arrow moves twice towards the edge when it comes to a new bot, then
+  stands still. The first one a phone ever shows says "Turn" for 3 s (`Store` key `turned`), after that never again.
+- Places: on the simple screen at the edge, 5 px clear of a camera island, at 43 % of the height, between the read-outs and the thumbs.
 - Shown only in play while the player is alive, not paused, not scoped in and the scoreboard is closed. Never over a
-  button, the feed, the chips or a plate. Refreshed 10 times a second; reduced motion stops the nudge.
+  button, the feed, the chips or a plate. Refreshed 10 times a second; with reduced motion nothing moves when one comes.
 - `sideOf(x, behind, w, was)`: which edge. A drone straight behind keeps the side it had (no flicker); a drone
   behind is mirrored by the projection, so its side is the opposite of where it lands.
 - Tests: `test/unit/pointers.test.mjs`; `peek/ptr-check.cjs` style end-to-end (turning the way a pointer shows
@@ -1404,7 +1427,7 @@ numbers hang over the person in the picture, not over the spot their GPS reports
 ### 13.11 Ending early keeps what you earned (`Host.endNow`, `Flow.endMatch`) — orchestrator
 Leaving a run must never throw away what the player did in it.
 - The pause menu of whoever runs the match (solo, or the host online) says "End run" / "End match" instead of "Leave
-  match" while the match is in play. Two taps (the second within 3.2 s; solo: "Tap again: you keep your Cash", host:
+  match" while the match is in play. Two taps (the second within 3.2 s; solo: "Tap again: you keep your cash", host:
   "Tap again: ends it for everyone") call `Flow.endMatch()`: `Host.endNow()` ends the match with reason `'quit'`, the
   pause lifts, and the usual end follows for everyone in it: end moment, results, pay.
 - A `'quit'` result has no winner (`winner.draw` outside Last Stand) and `matchOutcome` is `'draw'` in every mode: tags,
@@ -1433,16 +1456,13 @@ Leaving a run must never throw away what the player did in it.
   went away untouched "left the round".
 
 ### 13.12 Before you play (`safetyFirst` in `src/ui/screens.js`) — orchestrator
-- Once per phone (`cfg.arSafety`), before the camera is first asked for in the real world (the practice sheet's start
-  with a real place picked, the lobby's "Enable camera and location" in a real-world match, and the phone check in
-  Settings): a sheet "Before you
-  play" with three safety lines (look around, clear the floor, keep away from stairs, roads, water and roofs; stop
-  walking before looking at the screen; mind people who are not playing) and what the camera and the position are
-  used for: the camera picture stays on the phone and is never sent or saved (it shows the game, tells who is in the sights and finds real
-  walls and furniture); with friends, the position, which bots this phone can see and a few open spots near the player (18.6) go only to the phones in the match, while it runs. "Got it" remembers it and carries straight on (the tap is the gesture the
-  permissions need). Closing the sheet any other way starts nothing.
-- The lobby of a real-world match has a note of its own: "Play in an open space with enough light to see where you walk. Watch for traffic and for people who are not playing. Stop walking before you
-  look at the screen." It does not ask for daylight: the game has a picture for the night.
+- Once per phone (`cfg.arSafety`), before the phone is first asked for its camera (15.2 says where): a sheet "Before you play" with a drawing and a
+  line each for Camera ("Shows your room. The picture never leaves this phone."), Motion ("You aim by moving the phone.") and Floor ("Clear it. Stay off
+  stairs, roads and roofs."): why the phone is about to ask, right before it asks ("Your phone asks next. Tap Allow."). "More" (`#btnSafetyMore`) has the whole
+  of it: stop walking before you look at the screen, mind people who are not playing, and (`#scPrivacy`) that the camera picture stays on the phone and is
+  never sent or saved; with friends, the position, which bots this phone can see and a few open spots near the player (18.6) go only to the phones in the match, while it runs.
+  "Continue" (`#btnSafetyOk`) remembers it and carries straight on (the tap is the gesture the permissions need). Closing the sheet any other way starts nothing.
+- It is said here and nowhere a second time: the lobby has no note of its own. How to play keeps the lines for later.
 - This is true and must stay true: no camera frame leaves the page (the person detector runs in the page, the depth network in its worker: 16.7), and nothing
   about a match is stored anywhere but the player's own profile on the phone.
 
@@ -1553,7 +1573,7 @@ middle, everything is off at once (`nightOff` in the Engine).
 
 ### 13.15 Rewards that count up (`src/ui/screens.js`) — orchestrator
 - Results outside `?test=1` and without `prefers-reduced-motion` carry the class `sc-count` on `.sc-end`: the parts of
-  "XP earned" and "Cash earned" (`.sc-xp-parts > span`, index in `--k`) rise in 80 ms apart; `stepEnd` plays `ui_cash`
+  "XP" and "Cash" (`.sc-paid`, `.sc-xp-parts > span`, index in `--k`) rise in 80 ms apart; `stepEnd` plays `ui_cash`
   with `{ rate: 0.85 .. 1.45, vol: 0.7 }` every `TICK_S` while the totals count; the wallet counter starts at
   `cash - gained` (never below 0) and is set to the profile's cash when the count begins. The wallet has to be in
   view while it climbs: on a phone on its side (`.sc-squat`) the "You have" row stands right under the "Cash earned"
@@ -1624,6 +1644,9 @@ A Last Stand run **played alone** (`isSolo()`) may be carried on **once**. Never
 The host's lines (section 8) are joined by lines the **client says itself**, from what it already knows: nothing new
 goes over the wire, and a guest hears them as the host does. Each is a key of `LINES` and goes out as the bus event
 `say {line, text}` like any other; a line without a recorded take (6.14) is silent.
+- What a sound tells already is not said as well (`TOLD`, `STREAK_NEWS` in audio.js): a tag, the first one, a head, two in a
+  row, a payback are told by `tagged` alone; the voice and the second blow come from three in a row on. The countdown
+  is the voice, or without it the knock. `low_hp` once a match; the heart says it every time.
 - Grenades: `nade_out` / `flash_out` when the host confirms my own throw. `nade_near` when a grenade that is neither
   mine nor a friend's will land within `GADGETS.nade.radius` of me while I stand: priority 3, dropped when 0.7 s late.
   In the real world, thrown by a person while we are not both placed (13.14: my phone has no position fix to report,
@@ -1653,7 +1676,7 @@ goes over the wire, and a guest hears them as the host does. Each is a key of `L
   (`(n + 1) % BOSS_EVERY === 0`); `boss_half`, once for each boss, when a hit leaves it at half its health or less;
   `perk_<id>` for the upgrade I take; `overcharge` when I pick one up.
 - Menus: `level_up` with the level-up sound on the results screen (`Sound.say`, no caption there).
-- Captions (`#hudSay`): what the screen already shows is only heard: the count, streak lines, `perk`, `nade_near`,
+- Captions (`#hudSay`): what the screen already shows is only heard: the count, `first`, `low_hp`, streak lines, `perk`, `nade_near`,
   `nade_out`, `flash_out`, `out`, `behind`, `side_l`, `side_r`, `low_hp_solo`, `mate_down`, `foe_down`, `overcharge`,
   `clutch`, `flawless`, every `boss_<id>` and `perk_<id>`. Every other line is written too. In a boss wave the
   simple play screen drops that line under the boss bar (`--drop`); the play screen's offer (`.sc-aimask`: "Switch on
@@ -1668,46 +1691,70 @@ screen that means: nothing opaque on the picture and no panels; thin white strok
 shadow; meters at the screen edges; the centre clear; the bottom centre free for the blaster and the hands. We keep our
 own names, icons, wording and art. This section overrides 6.12 and 12.1 where they differ; it is about the simple
 screen (`cfg.controls: 'simple'`, the default) unless it says "pro".
+- **Every fact once, and gone when it has been read** (27 December, after a walk with photographs on four phone sizes: 14 to 33
+  words were on the screen at a time, a tag was told in five places, a bot in the sights had two names and two bars). What
+  counts now stays: health, ammo, time, score, the dot, the buttons. Everything else comes when it is new and leaves:
+  - a tag: the mark at the dot and `OUT +23` under it, 0.8 s (with the name of a person 1.4 s; several in a breath `OUT x2`). No
+    line of the feed, no caption. A run of tags is said from three up, when that word has gone;
+  - a bot in the sights: a thin line of health and the metres under the dot, 0.6 s when it is new and 1.1 s after a hit; never
+    while the scope comes up or a grenade warning stands there. Its name hangs over its head. A person keeps the name under the dot;
+  - the feed: only what happens among the others, and only when friends play; two lines at most. Who caught me stands on the
+    out screen;
+  - a new wave: in the news line for 1.5 s, and only then in the score line (`#hud.waved`);
+  - low ammo and low health: number, bar and ring say it with their colour; the words ("Low ammo", "Take cover") once in a match;
+  - just back in: number and bar of my health in the colour of armor while nobody can hurt me (`.is-guard`) with a small shield beside the number (`.h-guard`),
+    no words, nothing in the middle (How to play says what it means); a note about the camera check or about GPS leaves after 6 s of play (`STATUS_READ`);
+  - out: no health and no rounds beside "You are out"; my own tag takes "You lost the lead" away, for it is old then;
+  - trying a weapon (14.9): no clock and no score, the name of the weapon (`#hud.trying`).
 - **The look** (`src/style/hud.css`): tokens on `#hud` — `--ln` the thin white stroke, `--pill` the see-through shade
   of a short capsule ("pill"), `--rim` the dark edge of all type (`--sh` the same as shadows, for older browsers),
   `--bsh` the soft dark edge of a thin bar. A control is an outlined ring (`box-shadow` with `--ln`, no filled disc):
-  transparent at rest, a soft fill (white at about a quarter) while pressed. No read-out and no control has a
+  transparent at rest; pressed, the whole ring is light (`--hold`) and its word dark in the same frame, and it fades back when let go.
+  Scope only takes the accent: it is held while somebody aims, and a light beside the picture would be in the way. No read-out and no control has a
   background of its own.
 - **Places** (shares of the stage, so the rotated stage and every size agree; `--vw` / `--vh`):
   - **Scope** lower left, **Fire** lower right: rings of `--rd = max(56px, 17% of the height)` with the word inside
     (`.h-wd`). Centres `max(15% of the width, safe area + 46f + rd/2)` in from their side edge (`--cl`, `--cr`) and 72%
     of the height down (`--cy`).
+    Every ring takes the touch some way past its line (`::before`, `--ht --hr --hb --hl`): most outwards and down, where nothing else is
+    (Fire 26 and 30 px), 16 px up, for a hot thumb lands high, and the gap to Reload is Fire's; never over a neighbour.
   - **Reload**: a ring of `--dr = max(44px, 70% of rd)` with the reload glyph, beside Fire on its inner side, same
     height. **Grenade** (`cfg.nade`): a ring of `--dr` directly above Scope, with the count badge; grey at 0.
   - **Pause**: a 44 px ring in the top corner on the scope side; the match clock (m:ss, thin) right beside it and the
     mode's score under the clock as plain thin text (you and the runner-up; team names over thin bars; zone owner and
     pips beside the clock; Last Stand lives, wave and drones; one-life rounds who is still in). "NO HEALING" is a line
     under that.
-  - **Health**: `#hudHp` above a slim standing bar on the scope-side edge, from under the pause corner to just above
-    the middle of the height. `data-lv` on `#hudVitals` colours number and bar by the share of full health: white from
-    60%, amber from 35%, orange from 18%, red under it. Armor is a thinner second bar beside it with "+n". The bars
-    are driven by `--k` (0..1): `scaleY` on the simple screen, `scaleX` on pro. Healing: the bar breathes green and a
-    small plus stands at its foot.
-  - **Ammo**: `#hudAmmo` on the fire-side edge, same band as health: "current/magazine" above `#hudTicks`, a slim
-    gauge of ticks (one per round up to 30; a bigger magazine shares the 30, the last round still shows one), the
-    other slot small beneath. Ticks turn amber when low (a quarter of the magazine or less), the number red at 0. The
-    whole read-out was the swap control; since chapter 14 the places under it are (14.4). There is no reserve in the rules, so none is shown.
+  - **Health**: `#hudHp`, a large number over a short leaning bar (`--meter` 72f wide, `--lean`: our own mark, the same on both
+    sides) on the scope-side edge, right under the pause corner. The number starts at the edge. `data-lv` on `#hudVitals` colours number and
+    bar by the share of full health: white from 60%, amber from 35%, orange from 18%, red under it. Armor is a thinner second bar
+    under it with "+n" beside the number. The bars are driven by `--k` (0..1), `scaleX`. Healing: the bar breathes green and a small plus stands at its end.
+  - **Ammo**: `#hudAmmo`, the same picture on the fire-side edge at the same height: the shots left and `#hudTicks`, ten parts (the last
+    round still lights one). While reloading they fill. Amber from a fifth down, with the Reload ring; red at 0, and the ring asks. No "/30", no
+    name and no sign of how it fires (the pro screen has them): nobody read them in a fight. There is no reserve in the rules, so none is shown.
+  - **The other weapons** (14.4): the next one stands over Fire at the edge (16 px of air between them, which are Fire's), large and with its shots; the third one small beside
+    it. The one in hand has no picture: its place lies unseen on the ammo number. Its name and family show under that number for about a second when it is taken.
   - **Notes** (far top corner on the fire side): status notes (lost link, camera off, no GPS ...; what is about GPS and
     finding people only while another real person is in the match, `realOthers()`), owned upgrades and
-    the newest tags, three lines in all (`NOTE_ROWS`), as plain text. With the radar switched on (`cfg.radar`) it sits
+    the newest tags of the others, three lines in all (`NOTE_ROWS`), two of them tags (`TAG_ROWS`), as plain text. With the radar switched on (`cfg.radar`) it sits
     small in that corner and the notes and the ammo read-out make room.
-  - **Top centre**, one under the other: a boss's bar (name over a thin bar), the announcer's line (a pill), then a
-    banner (streak, wave, boss wave, upgrade pick, "out this round" dock) as a short pill. `--drop` moves the lower
-    ones down while a boss's bar is up.
-  - **Under the centre dot**: the lock plate, who I tagged (13.20), then one word — RELOAD in red (empty magazine, no reload
-    running; the Reload ring turns red too), else why a pull did nothing, else LOW AMMO in white — or the amber
-    grenade / airstrike warning; under that the pill for what was picked up or earned. The blaster's name is not on
-    screen all the time: it shows as such a pill when the blaster in hand changes. The lock plate (name, thin health
-    line, distance) is the one block here that is not centred: it hangs from the dot towards the scope side and ends
-    22 px past the dot's centre line, because the blaster's muzzle points at the dot from the fire side (13.19);
-    left-handed mirrors it. On both layouts. It is no wider than 112 f + 18 px (a long name is cut short), so it stays
-    out of the thumb's side. An upgrade's plate (its name and what it does, no health line) stays centred.
-  - **Edge pointers** (13.9): thin chevrons and type at the two edges at 53% and 59% of the height, the third at 86%.
+  - **The news line** (`.h-say, .h-banner, .h-toast`, one at a time): a short pill beside the clock (`--nx --ny`), which ends before the
+    middle, for there hangs the name of the one I aim at. While a boss's bar or a notice has the top centre, and in Hold The Zone, where the marks
+    of the zone stand beside the clock, it is one line lower, right of the health.
+  - **Top centre**: a boss's bar (name over a thin bar), the upgrade pick, the "out this round" dock.
+  - **Under the centre dot**, one thing at a time: who I tagged, else RELOAD in red (empty magazine, no reload running), else why
+    a pull did nothing, else once a match LOW AMMO or "Take cover" — or the amber grenade / airstrike warning, which goes first.
+    The plate of a person in the sights (name, thin health line, distance) hangs from the dot towards the scope side and ends
+    22 px past the dot's centre line, because the weapon's muzzle points at the dot from the fire side (13.19); left-handed mirrors it.
+    It is no wider than 112 f + 18 px. For a bot it is only the line, 40 px under the dot, with the metres beside it (`.is-thin`), ending 14 px past the centre line.
+    An upgrade's plate (its name and what it does, no health line) stays centred.
+  - **Two sides**: "You 3 : 1 Them" under the clock, the numbers large in the colours of the sides, mine first whichever team I am in
+    (`#hud.mine2`). The names of the teams are for the lobby and the results.
+  - **Who hits me**: an arc 33 % of the way out, one for each shooter, two at most; more hits of the same one light the same arc again. From the
+    front (24 degrees) it is half as strong: I see them, and it would lie on them. The edge on that side glows, at most three times a second.
+  - **The marks of a hit** (`#hudHit`), five that differ in shape and not only in colour: body, head, armor (with a ring in its colour), a tag, a
+    tag by the head.
+  - **The 3-2-1**: what is played on a strip along the top, the number and "Go" under it at a third of the height; both above the heads. No score yet.
+  - **Edge pointers** (13.9): thin chevrons and type at the two edges at 42% of the height.
   - **The training range** has the very same screen as the real world: no joystick, the same rings in the same places.
   - **Left-handed** (`cfg.lefty`) mirrors all of it. Safe-area insets move the rings and the edge read-outs inwards.
   - The centre dot is unchanged: white, with a blackish shadow.
@@ -1738,13 +1785,13 @@ screen (`cfg.controls: 'simple'`, the default) unless it says "pro".
 - **Scope is held**: a thumb on Scope raises it, lifting the thumb lowers it. `cfg.scopeTap` ("Tap to scope", Settings,
   Controls, off by default) brings the switch back: a quick tap (under `ADS_TAP`) puts it up or takes it down; a hold
   still ends with the thumb. Switching the setting off lowers a scope a tap had left up. Mouse (right button), keys
-  and gamepad are unchanged. While the scope is held the ring takes the accent colour and its word hides; while it is
+  and gamepad are unchanged. While the scope is held the ring takes the accent colour; while it is
   up (`#hud.aiming`) health, the clock, the ammo read-out, the sights, a boss's bar and the Scope ring stay as they are;
   score, kill lines, chips and radar step back to 75%, still 3 : 1 over a sunlit floor; the buttons, which the thumb
   knows, go to 30%. None of it stands in the glass of a scope: the upgrade banner leaves while one is up.
 - **Fire**: held, an automatic blaster keeps firing at its own rate (Pulse 0.15 s, Volt 0.08 s between shots); a tap is
-  one shot. The semi-automatic ones (Scatter, Longshot) fire once per press by rule (8). Under the thumb a small disc
-  (`.h-tp`) follows the touch inside the ring: one `transform` write when the thumb moves a pixel, nothing per frame.
+  one shot. The semi-automatic ones (Scatter, Longshot) fire once per press by rule (8). Empty or
+  reloading, its ring and word step back (`.is-dry`). Until 27 December a white disc followed the thumb: it lay on the word.
 - **Auto reload** was already a rule of the client (`src/client/client.js`, tested in `test/unit/client.test.mjs`):
   an empty magazine reloads by itself a quarter of a second after the last shot. Unchanged; the host stays the judge.
 - **A phone that cannot sense its own motion** (`Sensors.support().motion` is false after the sensors were asked and
@@ -1753,7 +1800,7 @@ screen (`cfg.controls: 'simple'`, the default) unless it says "pro".
   the phone." Only while the device in use is touch (`G.input.touch`, no pointer lock): never for a mouse or a
   gamepad. Not while down, paused or behind a sheet. The "Switch on motion aim" plate stays for phones whose sensors
   can still be switched on.
-- **Notices of the menus during a match** (`#toasts .sc-toasts`, simple screen): thin pills beside the health bar,
+- **Notices of the menus during a match** (`#toasts .sc-toasts`, simple screen): thin pills beside the health number,
   under the pause corner; on the range right of the grenade and Scope rings. These rules, `.sc-noaim` and the controls
   picture of "How to play" are styled in `hud.css` (it loads after `screens.css`).
 - **Pro** (`cfg.controls: 'pro'`) keeps its places (score block and compass top centre, radar and chips, the dash at
@@ -1764,7 +1811,8 @@ screen (`cfg.controls: 'simple'`, the default) unless it says "pro".
   safe-area insets, left-handed, with the radar on, in a room and on the range: every touch target 44 px or more, no
   two blocks overlap, nothing cut, the middle of the view clear (`test/e2e/hud.cjs`, layout group).
 - Tests: `test/unit/input.test.mjs` (the default), `test/e2e/input.cjs` (hold, "Tap to scope", mouse),
-  `test/e2e/hud.cjs` (places, colours, the gauge, the fade, the disc, reduced motion), `test/e2e/screens.cjs` (the
+  `test/e2e/hud.cjs` (places, colours, the gauge, the fade, reduced motion; `--only once`: every fact in one place; `--only input`: presses
+  answer in the same frame, count beside a ring, and none is lost with two thumbs), `test/e2e/screens.cjs` (the
   setting, the standing line, "How to play"), `tools/playtest.cjs` `touch` `aim` `sizes` `heal` `boss`,
   `tools/artest.cjs` `solo`.
 
@@ -1938,9 +1986,9 @@ Said to everybody, in the noise of a real game, at arm's length: by shape and wo
   (`Lock.body`, from the whole `G.pose.box.body`, every frame). In a burst it is one
   light that stays, never more than three pulses a second. The health bar on their plate is 7 px high; what the hit took
   stays white for 0.35 s, then runs out. Other players' hits show the same, weaker.
-- **I got them**: a second shape at the dot (long white ticks with a black edge and a ring), "NAME [OUT]" right under the dot for
-  1.5 s (two in one breath share the line and it says what both paid; a grenade alert goes first), the sound `tagged` (three notes that
-  climb), a buzz of two knocks and a long one, and my count jumps in the same frame. While a pattern of the buzz plays, short knocks
+- **I got them**: a second shape at the dot (long white ticks with a black edge and a ring), "NAME [OUT] +15" (a bot: "[OUT] +15") right under the dot for
+  1.4 s (0.8 s; more in one breath share the line and it says what they paid together; a grenade alert goes first), the sound `tagged` (one dry
+  blow on steel, and nothing else of mine with it), a buzz of two knocks and a long one, and my count jumps in the same frame. While a pattern of the buzz plays, short knocks
   (under 100 ms: shots, hits, buttons) are left out: a new one would end it (`Input.rumble`).
 - **They are out, for everybody whose phone can tell that it is them**: one light runs down them from head to foot, then a dark cover with light
   stripes from the shoulders down for as long as they are out, and over the head their name, OUT and the seconds until they are
@@ -1998,9 +2046,9 @@ Said to everybody, in the noise of a real game, at arm's length: by shape and wo
 - **I am out**: one white light (not with "reduce motion"), then until I am back: the picture without colour and dark to its
   edges, black and white tape round the screen, the weapon down, YOU ARE OUT, "Caught by NAME", with what, and the seconds as
   large as they fit, clear of the buttons ("Out this round" and who is still in, in a one-life round). The sound `out` is made for the garden, not for my ears:
-  1 to 4 kHz, where a phone's speaker is strongest, over a second long. The buzz is three long ones. If we tagged each
-  other the last line says "You also got NAME". **Back in**: the words under the dot, light at the edges, a sound that climbs,
-  a buzz; not at the start of a match and not over "Second chance".
+  three blows on a steel plate, each lower, then gear going down, 1 to 4 kHz, where a phone's speaker is strongest, over a second long. The buzz is three long ones. If we tagged each
+  other the last line says "You also got NAME". **Back in**: nothing in the middle (the first bot stands there): the
+  colour is back, my health lands, light at the edges, the action worked and two strokes that climb, a buzz; not at the start of a match and not over "Second chance".
 - Everything comes from the host's word (`kill`, `spawn`; the players' list when an event is lost), once. One place, one message:
   the line under the dot is as wide as the buttons leave it (`sayRoom`), and while it stands (`#hud.said`) small notes, the
   name plate and the key hints wait. A plate makes way for the mark over its person (`Hud.marked(id)`).
@@ -2167,7 +2215,7 @@ and keeps what was in hand. No blaster can go into a slot twice and the blade ne
 
 ### 14.4 Input (`G.input`, one frame each unless said otherwise)
 `slot: 0 | 1 | 2 | null`, `swap` (last used), `zoom` (next scope step), `inspect`, `ads` (held), `fire` (held).
-Phone: the slot icons under the ammo read-out are tapped to switch; holding the one in hand for 0.45 s inspects it. The
+Phone: the pictures over Fire are tapped to switch; the one in hand lies unseen on the ammo number, and holding it for 0.45 s inspects it. The
 two main buttons stay Scope (left) and Fire (right) with Reload beside Fire; nothing else big is added. Hold to scope as
 before; while holding Scope with a blaster that has `zooms`, sliding the thumb up past 28 px picks step 2 and back down
 step 1. With "Tap to scope": tap = step 1, tap = step 2 (only with `zooms`), tap = off. Desktop: 1 2 3 = places, Q = last
@@ -2177,9 +2225,9 @@ Controls are `[data-act="slot:0|1|2"]` on both layouts (the old `swap` control i
 still give `swap`). Pad on the simple controls: d-pad up, right, down = the places, left = inspect, right stick press = `zoom`.
 The trigger reads false for one frame between two taps that fall into the same frame gap, so no tap is lost; a palm (a
 contact over 110 px, or a second one over 60 px) is not a thumb. Scope with the blade is one frame of `ads` a press.
-The switcher sits right under the ammo read-out, at least 24 px in from the side edge; the pro layout has it as a column over
-Fire. The name and family of the blaster taken in hand show beside it for about a second. The ammo read-out: shots big,
-magazine small, amber from a quarter down, three bars = burst, bars that run on = automatic.
+On the simple screen the next weapon (`.is-next`, the one `swap` would take) stands large over Fire with its shots beside it, the third one small
+on its inner side; the pro layout has the switcher as a column over Fire. The name and family of the weapon taken in hand show for about a second.
+The ammo read-out: 13.18. Pro only: the magazine small beside the shots, three bars = burst, bars that run on = automatic.
 
 ### 14.5 The blade
 `{ t: 'swing', heavy, hits: [{ id, zone, dist }] }` with at most one hit. Quick: `dmg`, `gap`. Heavy: `heavy.dmg`,
@@ -2209,7 +2257,7 @@ stage changes; later only the tube moves (a transform, at most 5 % of the glass)
 share code. HUD draws it, Settings edits it with a live preview over a bright and a dark picture. All free. Scope hides it.
 `src/hud/cross.js` draws it on whole device pixels on the exact middle, again only when it changes or opens. A scope hides it,
 and so does aiming over a 'dot' or 'ring' sight (the lit mark on the model stands there); over iron sights it stays. Hit
-marks: body white, head amber with a bar across each tick, a tag white in black, twice as long and heavy, with a ring.
+marks: body white, head amber with a bar across each tick, armor in its colour with a ring that opens, a tag white in black (by the head: amber), twice as long and heavy, with a ring.
 
 ### 14.8 Pictures of the blasters
 `Viewmodel.picture(id, skinId, cb, { w, h, mk })` calls back with a canvas of the real 3D model side-on (transparent
@@ -2269,30 +2317,33 @@ ring, 'spin' = turns while it fires). The light of the lit parts is the magazine
 Monsoon's cover is the group `cover` in `moving` (turned about `axis` by the right-hand rule, so `open: -64` lifts it).
 
 ### 14.11 Sound of the armoury
-All synthesised in `audio/audio.js`. One report per blaster, `shot_<id>`; Wasp and Hush are soft and carry half as far. Around
-them: `blade_quick | blade_heavy | blade_hit | blade_miss`, `bolt`, `scope_in | scope_step | scope_out`, `inspect`,
-`hit_shield` (it held), `hit_break` (I broke it), and a draw per family (`HANDS`): `swap` (rifles, SMGs), `draw_side`,
-`draw_sniper`, `draw_shotgun`, `draw_heavy`, `draw_blade`. `reload` and the draws are built to the length of the action
-(`dur`), with their clicks at the moments of `RL` and `RL_COVER` (viewmodel.js) and `DRAW` (gunmotion.js): change those and change them here.
+One report per weapon, `shot_<id>`: crack, body, action and tail of recordings that belong together (`tools/sfx/guns.py`);
+Wasp and Hush are soft and carry half as far. `audio/takes.js` says what goes with each: the tail of its calibre in the open, the
+case on what is there (`shedId`: stone, floor, cloth, grass), the last round (`lastRound`: the bolt or the slide stays open, and
+is heard 45 ms after the blow; the rounds before it have the low click), what a shot meets (`wallId`), and the steps of reload, draw and
+looking over at the moments of `RL`, `RL_COVER` (viewmodel.js) and `DRAW` (gunmotion.js): change those and change them here.
+The ids: `blade_quick | blade_heavy | blade_hit | blade_miss`, `bolt`, `scope_in | scope_step | scope_out`, `inspect`,
+`hit_shield` (it held), `hit_break` (I broke it), and a made draw per family (`HANDS`) for when the recordings are not
+there: `swap` (rifles, SMGs), `draw_side`, `draw_sniper`, `draw_shotgun`, `draw_heavy`, `draw_blade`; `reload` and these are
+built to the length of the action (`dur`). A weapon that is bought is taken in hand after the till (`econ {why: 'buy'}`).
 Driven by `shot {w}`, `swap {w, draw}`, `swing {heavy, hit, wind}` (mine is told at the press, the hit is heard `wind` later),
 `reload {w, dur}`, `damage {mine, absorbed}` followed by `hitconfirm`, `G.self.zoomLv`, and `inspect {by, w, mine}`, which
 the client tells when I ask for it with both hands free and the weapon up: the model and the sound both follow that one event. My hands have one voice: a swap, a reload or a shot silences what they were doing.
 Loudness: at most 20 voices; the more is sounding, the lower the next sound of the world comes in. The tail follows
-`set.space` (room, yard, field). A new sound is calibrated so that its peak meets its design level (the lab's `suggest`).
+`set.space` and the measured room (6.14). A made sound is calibrated so that its peak meets its design level (the lab's `suggest`);
+a recording by `tools/sfx/make.py`, and `tools/sfx/look.py` measures and draws it (attack, crest, loudness as it is and through a phone's speaker, bands, decay).
 Phones: `navigator.audioSession.type = 'playback'` (the ringer switch); a context stopped by a call is resumed once a second
 and on the page's return; if it stays stuck, the third tap builds a new one and keeps the rendered sounds.
 
 ### 14.12 The shop and Settings
-Armoury (`ui/shop.js`): the loadout on top (`#shopLo1..3`), a bar of kinds (`FAMS`, `#shopFams`), at most four cards. A card
-is one button and opens the blaster's page; with a place waiting (`#shopLo1` or `2` tapped) an owned card goes there instead.
-`Shop.open(tab, opener, gun)` opens the page of `gun`. "Try it" shows only on `home`;
+How the shop and Settings look: 15.6 and 15.7. `Shop.open(tab, opener, gun)` opens the page of `gun`. "Try it" shows only on `home`;
 back on `home` after a try-out screens.js opens that page again. The numbers come from `ui/gunfacts.js` (pure: `facts`,
-`compare`, `downsTable`, `traits`), never from text. The note goes to the top when it would lie on the control just used.
+`compare`, `downsTable`, `traits`), never from text.
 A boost bought with none in stock is switched on at once, and the results have a Shop button (`#btnEndShop`): so one bought
 between two matches counts in the rematch. One switched off while in stock stays off.
 Pictures (`ui/gunpic.js`): a place asks `Viewmodel.picture` only when it is on screen, at the size it is shown (at most
 2 px a point), 40 are kept while the shop is open, all are freed when it closes (with `Viewmodel.dropPictures()`). A null picture leaves the flat drawing: `GUN_ICON`.
-Crosshair page (`ui/cross.js`, `#btnCross` in Settings): the preview and the play screen are painted by the same
+Crosshair page (`ui/cross.js`, `#btnCross` in Settings, Controls): the preview and the play screen are painted by the same
 `paintCross` (hud/cross.js), at `View.h / 390`. `PRESETS` (the default first), `readCode(text)` finds a code inside a message.
 `cfg.cross` is an object: always set a new one, never change the one in use.
 
@@ -2395,7 +2446,7 @@ Everywhere else it is the browser's own offer, once, after the first match.
   address: the icon then carries nothing, and the page says so and shows only the way with the code (`Move.goes()`). `mayTake`: only into a place where nobody has won, played or bought anything, or over an
   older copy that came along itself and was not played with. An empty app on the Home Screen offers it in one line. The
   browser's own profile is never touched by any of this.
-- Tests: `test/unit/move.test.mjs`, `node test/e2e/app.cjs --only hint,move` (an empty context with `navigator.standalone`
+- Tests: `test/unit/move.test.mjs`, `node test/e2e/app.cjs --only hint,move,line` (an empty context with `navigator.standalone`
   stands in for the icon), `screens.cjs --only layout` at 806 x 353 and at 932 x 430 with the island on either side. That a
   real iPhone takes the address into the icon can only be seen on a real iPhone.
 **Measuring.** `node tools/phones.cjs [--dir tree] [--only 4x|6x]`.
@@ -2535,10 +2586,82 @@ seconds: `single-`, `burst-`, `last-`, `first-`, `scope-`, `walk-<w>`, `swingt-<
 - A live grenade that can hurt you gets a small sign over it; nothing glows.
 - Grenades: `makeGrenade('nade'|'flash')` (export of props.js) gives a THREE.Group for the hands with the meshes 'body', 'lever', 'pin': life size (6 and 4 cm across), metres, origin in the middle of the body, +y to the fuse, lever on +x, ring of the pin on -x. Standard material, needs your envMap. The one that flies is the same body without lever and pin, 1.55 times as large. `geoNade(part, lod)` / `geoFlash(part, lod)` give the bare geometries ('body' | 'lever' | 'pin', nothing = all; lod 0 hands, 1 near, 2 far).
 
+## 15. The menus and the way into the game — overrides 12.1 (Home), 12.5, 13.6, 13.12, 13.15, 14.12 and 17.4 where they disagree
+
+The owner's words: "I want prism tag to get realistic", "Specially the sounds, hands, guns, graphics, UI,UX". So: the real weapon in the
+real light large on the first screen, few words, strong type, pictures of the game in the place of grey boxes, and one clear next step on every
+page. The look (colours, type, lines, motion) is in `src/style/tokens.css` and nowhere else.
+
+### 15.1 What every page keeps to
+- **One gold button a page** (`.sc-primary`, in the shop `.sh-gold`): the next step. Everything else is glass. When the step is done, the gold moves on to
+  the next one (Send link, then Start match; Buy, then Take it).
+- Same thing, same word: Create game, Join, Solo practice, Range, Tags, Out, bots, weapons, tracers. Short sentences. A page says what is to be done, not how the game works.
+- On a phone on its side the lobby, the practice sheet, Settings and a weapon's page fit without scrolling at 932x430, 844x390, 667x375 and 640x360, inside the
+  safe areas. What is seldom wanted lies one step deeper ("More", "All numbers", a fold), never below the edge.
+- Letters 12 px and more, buttons 44 px and more, 17:1 on the glass. Nothing moves when a picture or a number arrives: its place is there before.
+- **One type scale for all menus**: ten steps in `tokens.css` (`--t1` 13 px to `--t10` 44 px) and three weights: 500 is read, 600 is named or pressed, 700 is a head. Only the title, the code, the headline of the results and the podium stand
+  above it. Corners are cut (`--r`, 2 px), what is chosen has the gold line under it, whatever it is.
+- A press is answered at once: by `:active`, by a sound (`pressed`: the gold button `ui_go`, a switch or a choice `ui_switch`, Close and Back `ui_back`, everything else `ui_tap`; `data-snd` names another one or "off") and, where the phone can and
+  Settings allow it, by a knock (`Input.rumble`: 14 ms gold, 8 ms switch). A friend who comes in or gets ready is felt too. Pages and sheets come in within `--m2` (180 ms), by opacity and transform alone, and not at all with reduced motion or `?test=1`.
+- Every way that can fail names the way on: no camera or a refused one → the range, or try again; nobody behind a link → Try again, or Create game; no line → "Solo practice works without it."
+
+### 15.2 The way in
+- **First screen** (`buildHome`): title, `Create game` (gold), `Solo practice` with what it will be ("Last Stand · Room") and `Change` beside it, a code and Join. Right: name, level, cash, and the daily reward as long as
+  there is one to take. Below: Shop, Settings, How to play. The version stands in Settings, More.
+- **Solo practice starts at once** (`startSolo`, with what was played last; the first time Last Stand, room, 5 minutes): two taps from the link to the 3-2-1 the first time ("Continue" on the note is the second), then one. `Change` (`#btnPracticeSet`) opens the sheet: four pictures of the modes, "Where do you play?", and behind
+  "More" (`#btnPracticeMore`) match length, lives, bots and their skill.
+- **The camera is refused** (`Flow.practice({ refused })`): the reason and two ways on, `Play on the range` (`#btnRange`) and `Try again` (`#btnCamAgain`). No match opens by itself in a world nobody chose. The heading names what was refused: "The camera is off", "Motion is off".
+- **The link** is `PLAY_URL?by=Name#CODE` (`inviteUrl`, `hashName`), and plain `PLAY_URL#CODE` from a host who gave himself no name. Behind the `#` stand the four letters alone: a phone that still shows the page from before the names (its stored copy answers
+  when the network takes more than 3 s, and a tab left open keeps it) reads `/^#([A-Za-z]{4})$/` there and nothing else. With the name behind the code (`#CODE-Name`, as this was first built) that page opened its plain first page and said nothing of an invitation; with the name in front
+  it fills in the code as ever, and the service worker answers a page load whatever its query. What it costs: the name stands in the part of an address a server is asked for, so the site's host sees the call sign of whoever invites when a phone without a stored page opens the link; the code,
+  and everything about the match, it does not see. The code counts whatever hangs on the link: a long name in another script, a full stop from a chat, a space written as `+`; `#CODE-Name` is read too. Both ways round with the live page: `tools/artest.cjs ages` (the link of each, opened on the other).
+  Where the link is shown to copy by hand (the clipboard is blocked) its letters get smaller down to 10 px; one that is still too long for its field, as with a name in another script (150 signs), ends in three dots there. What is selected and copied is the whole link.
+  Behind the link stands a page of its own (`buildInvite`): "Mia wants to play", my name, `Join`, `Not now`. The name is asked here and nowhere else; who leaves it empty plays under the call sign.
+- **Before you play** (`safetyFirst`, once a phone, `cfg.arSafety`): 13.12. It comes with Solo practice, Join, Start match, the motion offer of the play screen and the phone check, always in front of the phone's own questions: "Your phone asks next. Tap Allow."
+- An iPhone answers the motion question only inside a tap: `Flow.join`, `Flow.create` and `Flow.practice` ask it there (`wantAim`); the camera may be asked later.
+- The location is asked for only where it decides something (`needsPlace`: the tag check uses it, or Hold The Zone). A room uses the camera alone: choosing Room sets the tag check to `cam`, Yard and Field to `both`, unless the host picked it himself (`S.hitPicked`). `Flow.create` starts a room that way.
+
+### 15.3 The lobby
+- One screen, no scrolling. **Host**: the code large, the square to scan (a tap shows it over the whole screen, `.sc-qr-big`), `Send link` (the phone's own share sheet; `Copy link` where there is none, and beside it), who is in, what is played, `Start match`.
+  Heard: `link_sent` when the link is away, `friend_in` (from the list of players, 6.14), `friend_ready` when a friend's phone is ready. The gold stands on Send link until somebody is in, then on Start match. An open seat says "Your friend: Send the link", then "Waiting for your friend…"; `Add bot` is the seat beside it, in the smaller team's column. Under four rows they are tall (`.sc-few`), over four low (`.sc-many`): eight players and all buttons are in view on 640x360. A name too wide for its row is written smaller before it is cut.
+- **Friend**: one plate "Get ready" with `I am ready` (`#btnPrepAR`), then "You are ready. Waiting for Mia to start." Who came by the link and has seen the note is asked by the phone without another tap (`autoReady`).
+- Rows: `Ready` · `Host` · `Getting ready` · `No camera` (never `Ready` while his phone says its camera is off; the host is just `Host` until Start has asked him); on the range the level. Tapping my own row changes my name (`.sc-m-name`), the arrow in it my team.
+- **What is played** is one line with the picture of the mode (`#btnMatch`). The host opens the sheet "Match": four pictures, "Where do you play?", and behind "More" lives, length, bot skill, Fair play, tag check (`#lbMode #lbWorld`, `#lbLives #lbMins #lbSkill #lbFair #lbHit`). A friend opens "Rules": the same as a list
+  (`#lbLivesNote`, `#lbSpaceNote`, `#lbFairNote`). `#lbWorld` is one question for place and world: Room, Yard, Field, Range.
+- While Start cannot be pressed the line beside it says why ("Waiting for a friend, or add a bot.").
+- Start asks the host's phone for what it still needs. What is refused is said on a card (`askRefused`, the same as for Solo practice) with `Try again` and `Start without it` (`#btnGoWithout`); nothing starts by itself. Only where his place decides something (15.2) does the host have a plate of his own ("Your location is needed here.", `.sc-asking`). A friend without a camera: "Mia has no camera on. You can still start."
+
+### 15.4 The stage and the pictures (`src/ui/stage.js`, `assets/stage-pack.js`)
+- Home and invite: the weapon in my first slot, large, on a table in the sun with our yard behind it: a still (`assets/stage/still.webp`), a cut-out of the weapon and the shadow this very cut-out casts. Nothing 3D runs for it.
+- The four modes are pictures taken in the game itself: `tools/look/modes.cjs` (plays and photographs) → `tools/look/modes.py` (cuts) → `assets/stage/mode-<id>.webp` → `node tools/stagepack.cjs` (packs all of it). Each mode looks another way across the range, so the four are told apart before a word is read. `TAKES=6` takes six of each: the bots move, the best one is kept. Run them again when the look of the game changes. They stand on the mode
+  cards, in the lobby's line and in How to play (with the thumbs' rings drawn over them).
+- `stage-pack.js` is a file beside index.html; until it is in, a card has its colour and its words.
+
+### 15.5 Results
+Order: won or lost (gold, `#endTitle`) with one line why · my four numbers (`.sc-stats`) · XP and cash earned with the bar, the level and the balance · the table (Player, Tags, Out; more columns where there is room) · what every XP and cash was for (`.sc-paid`). `Play again` stands at the right of the bar at the bottom, always; `Shop` beside
+it. Alone in Last Stand there is no table (one row says nothing), against bots alone no podium, and where nothing was earned no list of it. The podium and the whole board stand together where both fit the screen (measured, `.sc-pod-swap`); where they do not, the podium stands in for the first three rows. After the first match in the real world a card under the table asks about real cover (17.4). A phone shows four columns of fixed width, so Tags and Out are whole beside any name; my own row is scrolled into view when it stands far down.
+
+The numbers count up with a soft tick and close with one note (`ui_done`); a tap lands them at once and nothing ticks any more.
+
+### 15.6 The shop
+- Tabs as before (`#shopTab-*`). **Weapons**: a bar of kinds, at most four large pictures with the price and "From level 8" together, all in one view without scrolling: two or three side by side, four in two rows and one alone with the words beside the picture (`data-n`). **A weapon's page** (`gunPage`): the picture, `Try it` on it, one gold button (`Buy 1,200`, then `Take it · Instead of Pulse Rifle`, then "In your hand"), and on the right four bars
+  in plain words (Power, Speed, Range, Steady) with a mark where the weapon in my hand stands, and an arrow only where the bars differ by enough to be seen (3 of 100; in the numbers every difference counts). "All numbers" (`#shopNums`) turns them into the exact ones of `gunfacts.js` with the shots to down. The upgrade says what it adds.
+- **Finishes and tracers**: the picture of what is looked at on the left with the one button (`#shopTake`), all of them on the right. Natural finishes first, bright ones after them; nothing anybody owns goes away.
+- A weapon taken in hand is heard being drawn (`econ` with `why: 'slot'` in audio.js).
+- Buying asks once, says what will be left, then shows the thing new in its place with the next step in gold.
+- **Nothing speaks of missing cash**: a button that costs more than there is keeps its word and price and is dim; a press shakes it and a screen reader hears why. No dot, no pop-up, no voice.
+
+### 15.7 Settings, How to play, pause
+- Settings: five tabs, `#cfgTab-` / `#cfgPane-` `controls sound picture place more`, the last one open is remembered while the page is. A control is there only where the device has the thing: vibration where the browser can, mouse settings where a mouse or a gamepad is. Sound has "You listen with: Phone / Headphones" (`cfg.ears`, 6.14). A key added to `DEFAULT_CFG` gets a control under More by itself.
+- How to play: Aim, Fire, Scope, Reload, a picture and a line each. Everything else is folded away under its heading (`.sc-fold`).
+- Pause: how the match stands in one line ("Wave 3 · 2 bots left · 3:12 left"), `Resume`, the volume, Settings, End run or Leave match (two taps).
+
+### 15.8 How it was measured (`tools/walk.cjs`)
+A new player's way in photos, with taps, seconds, words on the screen, how much of a page fits and the smallest letters: `node tools/walk.cjs --only first|friends|sheets|match|end|shop|buy|words|trouble|still --size 932|844|667|640 --tag name`. Photos go to `shots/walk/`, never into the repo.
+
 ## 16. The room: running the depth network, and the phone check (`src/room/`, `src/client/check.js`)
 
 `fit.js` and `memory.js` are chapter 19, what the game does with it all is 17 and 18. Here is everything that carries a camera picture to them and their answer to the game.
-(15, the look of the menus, is named in the code; its text is not in this file.)
 
 ### 16.1 The parts
 
@@ -2838,13 +2961,11 @@ each: living room with one bot 45 -> 18 (nobody in sight 27 -> 15 % of the time)
 
 ### 17.4 The question and the switch
 
-Once, before the first match in the real world on a phone that can: a card "Real cover", "Bots can hide behind your real sofa, walls and doors.", the size
-of the download (22 or 26 MB), "Get it" and "Not now". Alone it comes after the tap on Start. With friends: before the camera is switched on in the lobby; a phone whose camera is on already (from an earlier
-match) has nothing to tap there, so the host is asked when he taps Start match, and a guest when his phone is ready. If the match starts over the open question, that was no answer. Who walked into a match that
-runs is not asked there: one tap switches his camera, motion and location on, and the card comes in the next lobby or before his next match (`offer()` is null during the 3-2-1 and the fight). Never asked again, but for three cases: a line that broke for good; a graphics chip that got the known picture wrong (16.3); and a better
+Once, with the results of the first match in the real world on a phone that can: a card "Real cover", "Bots hide behind your real sofa and walls.", the size
+of the download (22 or 26 MB), that the picture stays on the phone, "Get it" and "Not now" (`coverCard`, `makeCoverCard`). There the player knows what it is for, Play again stands beside it, and nothing waits for the answer: before the first match every question
+too many is one between him and the first shot. Playing on over the open question was no answer: it comes with the next results. After a match on the range nothing is asked. Never asked again, but for three cases: a line that broke for good; a graphics chip that got the known picture wrong (16.3); and a better
 network in a new version of the game than the one on the phone: "Real cover got better. It needs one new download of 22 MB.", with the megabytes that are missing. "Not now" turns the switch off then, and what only the old network needed (up to 26 MB) goes from the phone (`Depth.tidy`). The note keeps which files the yes was for (`files`, `Depth.key`), so no other ones are ever loaded on it. The download never starts by itself; it runs behind the game with a thin
-line ("Real cover 80 %" at the lower edge, with the dark edge of the HUD, 13.18; in the lobby in the action bar beside the reason for the wait, because free over the page it lay across a line of the cards), and goes on where it stopped when the page was closed in the middle of it (16.4). A phone that cannot says so once in one short line, in the first quiet moment: not over the 3-2-1 and not over the
-name of the match (from 2 s into play). What the phone can do is a question to its graphics chip (`Room.learn`): asked when the practice sheet or a real-world lobby is open, never for the training yard, and
+line ("Real cover 80 %" at the lower edge, with the dark edge of the HUD, 13.18; in the lobby in the action bar beside the reason for the wait, because free over the page it lay across a line of the cards), and goes on where it stopped when the page was closed in the middle of it (16.4). A phone that cannot says so once in one short line, after its first match in the real world (on the results, or at home), never over a match. What the phone can do is a question to its graphics chip (`Room.learn`): asked once on the first screen of a phone that can play in the real world and in the lobby of a real-world match, and
 after a "Not now" or a phone that cannot only by the Settings. Settings has one switch "Real cover" with one line: what it does, how far the download is, or why
 this phone cannot. A phone that was judged too slow (at the try, by the pace, or by `order.js`), one that is out of memory and one whose page died twice (16.6): the switch goes off with it (`cfg.cover` false, the reason in the note), no later match begins it again,
 the line under the switch says why, and turning it on again is the new try; one that was too warm keeps its switch on and has real cover back with the next match. The night picture has no switch and no row in the
@@ -2871,7 +2992,7 @@ at a wall. At the edge of a thing, where it is open straight in front of or behi
 **How near.** Where the room lets them, bots keep the metres the sheet names (`SPACES.near`: 2.5 m in Room, never more than 3.5 asked here), and every way of the plan goes round the player.
 `plan.seats(near)`: when at least ten of the sixty directions are known and hardly any of them (under 40 %, and under fifteen) leaves so much room, the room is small. Then one or two bots are in it at a time (two when eight
 directions have 1.8 m), down to 1 m from the player; the others wait outside, and one comes in 0.8 to 1.6 s after a place gets free: the boss first, then somebody against the player when nobody there is, then who
-waited longest. More in it than it holds: one the player does not look at goes. With real cover on, the practice sheet says "Bots come as close as 2.5 m, closer in a small room."; the lobby of a host with real cover says the same, because with friends too bots come nearer to somebody whose phone knows no other place (18.3).
+waited longest. More in it than it holds: one the player does not look at goes. No page says these metres any more: the practice sheet and the sheet "Match" of the lobby (15.2, 15.3) name the place and nothing else, so the line "Bots come as close as 2.5 m, closer in a small room." of the older menus went with them. The rule stands, alone and with friends: bots come nearer to somebody whose phone knows no other place (18.3).
 Measured with `homes.mjs` of the builder (real host, bots and Room, made-up looks at five homes, 90 s each, before -> after): nearest 0.22 -> 1.00 m in a kitchen of 2.9 by 4.7 m, bots in sight there 3.3 -> 1.6;
 cut in pieces at a closed wall 4.4 -> 0.0 s (kitchen), 2.2 -> 0.1 s (living room); nearer than 2.4 m in a room with a door 83 -> 37 % of the time (the corridor behind the door leaves less).
 With teams the player's own side never holds every place: one stays for somebody to play against (before, two of his own could fill a small room and he had nobody to shoot at for up to two thirds of the match).
@@ -2959,7 +3080,7 @@ living room without any floor in it: no metres, the bot is drawn as before.
   far behind and right before a wall that fills the picture with nothing known, after lost graphics, switched off, the question, a phone that cannot. No network runs there.
 - `node test/e2e/room-real.cjs`: the real network in a rendered room. In the open 1 of 142 points is wrongly gone in the living room, 0 of 99 in the kitchen, 0 of 282 in the yard (limit 5 %), behind
   real things 131 of 137, 191 of 195 and 21 of 23 are found; how many depends on how many passes the machine finished.
-- `test/unit/friends.seats.test.mjs` (bots in reach of every friend, 18.3): two people with a real `Room` each, a line between them that takes its time, a real host and real bots (`friendmatch.mjs`); in one yard, in homes far apart, on a sofa with Yard picked, before a friend who stares across the street, two at one spot, Last Stand and its boss, an older page, junk on the
+- `test/unit/friends.seats.test.mjs` (bots in reach of every friend, 18.3): two people with a real `Room` each, a line between them that takes its time, a real host and real bots (`friendmatch.mjs`); in one yard, in homes far apart, on a sofa with Yard picked, before a friend who stares across the street, two at one spot, a Room as the lobby opens it (the camera as the tag check, nobody says where he is: one living room, and a kitchen next door), Last Stand and its boss, an older page, junk on the
   wire; the search with a room of numbers, the host's choice with people and bots of numbers (each rule was taken out once to see that a test notices). That without places all is to the tick as before is one of them. `node tools/artest.cjs seats`: two phones, the friend with real things of his own: his places arrive in the host's game as he said them, and a bot stands where his own phone sees him.
 - `test/unit/realcover.test.mjs`: the rules of chapter 18 in whole matches; each rule was taken out once to see that a test notices.
 - Expectations changed on purpose: the list of the host's functions has `room` and `posts`; the settings screen has the switch `cover`; a bot in the real world may be moved
@@ -3086,7 +3207,7 @@ Said earlier and true only with Real cover off: 11.3 "lie over everything".
 ### 18.1 Shots
 `client.js` asks `Room.wall(dir, max, out)` for the way of every pellet: metres, the normal, hard or soft. A target farther than what hides it (`veiled`) is no target:
 no tag, no name, no red dot, no help with aiming, no blade through a wall. It is left out before anything is compared, so a bot hidden behind a friend takes neither name nor red dot from them. The shot ends on the real thing: `hit { kind: 'world', real: true, soft }`, with a puff, chips and
-a mark at its distance and with its normal (`fx.js impactWorld`). Sounds `wall_hard` and `wall_soft` (add both to the list in 6.14). Soft: low and wide, a sofa or a bed.
+a mark at its distance and with its normal (`fx.js impactWorld`). Sounds by what was met (`wallId`, 14.11): `wall_hard` plaster indoors, `wall_stone` render outside, `wall_wood` a table or a floor, `wall_soft` a sofa, a bed, grass; heard where it was hit, left or right.
 Somebody else's shot that misses ends on my wall in my picture. A friend is a real thing too, and a shot that ends on him leaves nothing: 18.2. A turret can be hidden like a bot; an upgrade never is.
 
 The normal (`Memory.normal`) takes its points from the side that goes on evenly, or the top of a sofa 1.5 degrees before its back edge reads as the wall behind it.
@@ -3149,6 +3270,7 @@ the neighbour's kitchen, for whole matches. No phone can know the other one's su
 - **What `hid` teaches:** where a guest did not see a bot, there is something as tall as a man, and nobody is set down before his eyes, or for him, farther off on that side (36 directions, 20 s, until he has walked 2 m). Nobody comes in on the ring there either.
 - **How near:** the nearest metres of the space (3.5 in Yard and Field, 1.9 in Room); 1.9 round a person whose phone says places that near: there is no more room where he is. No step ends nearer than that to any person in the match.
 - **Two at one spot:** phones that never had a GPS fix are held at one point of the frame (`AT_SPOT`, 1 m). Is one of them in the garden and the other one indoors, the places of the one with less room count for both, and how near bots may come to him: nobody knows where they really are, and what fits him fits both.
+  This is how every Room with friends plays since the lobby opens it with the camera as its tag check (15.2): no phone is asked where it is. In a Room nobody counts as the one with less room (every place there is as near as a room allows), so each keeps his own places; the numbers are below.
 - **How far apart:** the match is a circle of 45 m round its middle (`AR_RADIUS`). Two friends more than about 90 m apart are both outside it: their places are not taken, and the bots do what they always did.
 - **Who says nothing is played with as before:** a phone without real cover, one that has not seen its room, an older page. When nobody in the match says any, bots do to the tick what they did (56 matches of 45 s against the version before, alone too: every number of everybody the same). Such a friend among others who do say some: bots about him are left alone, and new ones come in on the ring round him.
   Real things still hide nobody on purpose with friends, and nobody walks round them.
@@ -3173,6 +3295,18 @@ Homes that are harder, three bots, four matches of 60 s each, the same way, the 
 | the same, 21 m off on another side | 70 -> 16 %, 40 -> 2.9 s |
 | the same with real cover: he looks at his own wall all the time, and does without bots himself for 82 % (before 74) | 46 -> 9 %, 21 -> 4.7 s |
 | two held at one spot, one in a yard, one in a kitchen: the one in the kitchen | 100 -> 5 %, 60 -> 2.0 s |
+
+A Room as the lobby opens it (the camera as the tag check, no fix, both held at one spot; three bots, eight matches of 60 s a line, the same way), share of the time without a living bot in reach and the longest such time, from the best match to the worst:
+| who is where | Team Battle | Free For All |
+|---|---|---|
+| both in one living room, two steps apart: the host / the friend | 7 to 18 %, 4.0 s / 0 to 3 %, 1.8 s | 0 to 1 %, 0.9 s / 1 to 9 %, 3.6 s |
+| the host in the living room, the friend in the kitchen next door: the host / the friend | 9 to 19 %, 4.0 s / 3 to 13 %, 5.3 s | 0 %, 0 s / 27 to 45 %, 6.0 s |
+| the host in the kitchen, the friend in the living room: the host / the friend | 21 to 37 %, 12.8 s / 0 to 3 %, 1.8 s | 7 to 22 %, 5.5 s / 0 %, 0 s |
+
+Nobody was seen to jump, none came nearer than he may, none hit through what the phone knows (a ninth match of the friend in the kitchen, Free For All, gave 51 % and 8.1 s). Without the places the one in the kitchen had no bot for 94 to 100 % of the time (three matches). What is left: whoever
+stands in the small room next door (2.9 m by 4.7 m) still does without a bot a quarter to half of the time, more than with a yard picked (5 %, above), where his places count for both. Not tuned here: letting the places of whoever has the least reach count for both in a Room too was tried
+outside the tree, three matches a line: 12 to 15 % (before 33 to 49) for the friend in the kitchen in Free For All, but 22 to 45 % (before 25 to 29) for a host in the kitchen in Team Battle.
+`test/unit/friends.seats.test.mjs` holds five of these matches to bars of their own, and `node tools/artest.cjs spot` plays it in the browser with the lobby's own buttons: neither phone is asked where it is, the host holds both at one spot, and the friend's places arrive.
 
 No bot was gone before somebody's eyes or set down there nearer than the ring of the space in any of these matches, and nobody came nearer than he may; beyond that ring one was set down before the eyes of a friend who stares, one to three times a minute. Hits from bots wholly behind something the phone knows: at most 1.3 in 100 s (1.0 before; in Team Battle and Hold The Zone 3.5, before 1.0), of nine looked at one by one each within 0.5 s of his stepping behind it: a guest says it four times a second, and the line. Last Stand, each at home, two matches a scene: 33 to 95 -> 0 to 33 %, the longest 88 -> 7.9 s. The boss, whom in 7 of 10 waves nobody saw for a whole minute, is seen by one of them 62 to 100 % of it. Team Battle, two matches a scene: 22 to 99 -> 0 to 23 %; Hold The Zone 48 to 100 -> 4 to 40 %.
 Three friends in three living rooms, three bots: 56 to 70 -> 10 to 12 %, 61 -> 4.5 s. A friend with an older page far from one who knows places, the friend with the older page himself: three bots 51 -> 30 %, longest 24 -> 17 s; five 38 -> 19 %, 27 -> 6.9 s. What none of this helps: somebody in a hall 1.6 m wide who never turns round (54 before, 61 now). One bot cannot be with two people in different homes: there each has to do without him half the time.

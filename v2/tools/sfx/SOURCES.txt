@@ -15,18 +15,19 @@ Everything else: https://opengameart.org/content/<id>, all CC0
   2-gun-reloads                        StarNinjas             magazine, bolt
   equipment-clicks-iii                 LFA                    scope, grip, small clicks
   mechanical-sounds                    BMacZero               turret, heavy parts
-  metal-impact-sounds                  BMacZero               cases, plates, thuds
-  100-cc0-sfx                          rubberduck             slams, thuds
-  100-cc0-sfx-2                        rubberduck             stones, wood
-  100-cc0-metal-and-wood-sfx           rubberduck             knocks, plates, keys and springs (grenade pin, lever)
-  75-cc0-breaking-falling-hit-sfx      rubberduck             falls, breaks
+  metal-impact-sounds                  BMacZero               cases, plates, thuds, the struck steel plate (tag, out, back, strike alarm)
+  100-cc0-sfx                          rubberduck             slams, thuds, the body of the steel plate
+  100-cc0-sfx-2                        rubberduck             stones, wood, air and far road under the menu
+  100-cc0-metal-and-wood-sfx           rubberduck             knocks, plates, keys and springs (grenade pin, lever), a wooden top
+  75-cc0-breaking-falling-hit-sfx      rubberduck             falls, breaks, plaster and render, helmet and plate hits
   25-cc0-bang-firework-sfx             rubberduck             thumps
   202-more-sound-effects               OwlishMedia            cloth, velcro
   87-clickety-clips                    OwlishMedia            interface clicks
   zippo-click-sound                    dawith / qubodup       interface click
   small-metal-clasp-open-close-switching  sinny               clasps, belt, grenade pin and lever
   coin-drop                            Vinrax                 cash, cases
-  fantozzis-footsteps-grasssand-stone  Fantozzi / qubodup     boots on stone
+  fantozzis-footsteps-grasssand-stone  Fantozzi / qubodup     boots on stone, on grass
+  different-steps-on-wood-stone-leaves-gravel-and-mud  TinyWorlds   leaves and gravel under boots on grass
   metal-footsteps-on-concrete          Thimras                boots on stone
   punch                                qubodup                body hits, drums
   impact                               qubodup                body hits

@@ -482,7 +482,8 @@ async function gamePart(browser, srv) {
     me.hp = 100; bot.hp = bot.hpMax || 100;
     const wrap = (d) => ((d % 360) + 540) % 360 - 180, el = document.getElementById('hudTarget');
     for (let i = 0; i < 40 && !(el.classList.contains('is-on') && i > 6); i++) {
-      const b = s.yaw * Math.PI / 180; bot.x = me.x + Math.sin(b) * 8; bot.z = me.z - Math.cos(b) * 8; bot.hist.length = 0; bot.posAt = H.now;
+      const b = s.yaw * Math.PI / 180; bot.hp = i % 2 ? 100 : 80; bot.x = me.x + Math.sin(b) * 8;      // for a bot it is a thin line that stands a second after a change of its health
+      bot.z = me.z - Math.cos(b) * 8; bot.hist.length = 0; bot.posAt = H.now;
       window.__phone.look(window.__phone.yaw, -1.5, 0);
       await wait(150);
     }
