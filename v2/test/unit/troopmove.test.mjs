@@ -42,6 +42,29 @@ test('figures: the head is where a head shot counts, the chest, belly and legs i
     });
   }
 });
+test('figures: who somebody is (a number from their id) decides build and stance; every one stays in the volumes, feet on the floor, and no two of three stand alike', () => {
+  const seen = [];
+  for (const kin of [0.03, 0.21, 0.38, 0.52, 0.67, 0.81, 0.96]) for (const [name, o, sp] of [['stand', {}, 0], ['watch', { ads: 0, alert: 0 }, 0], ['run', {}, 4.2]]) {
+    const a = actor({ kin, ...o }); let low = 9, slid = 0, was = null;
+    walk(a, 0, sp, 6, (t) => {
+      if (t < 2) return;
+      const l = Math.hypot(at('head').x, at('head').y + 0.10 - HEAD_Y, at('head').z - 0.03), id = `kin ${kin} ${name}`;
+      assert.ok(l < HEAD_R + 0.03, `${id}: head ${l.toFixed(2)} m from the middle of the head volume`);
+      assert.ok(at('chest').y > BELLY_Y + 0.08 && Math.hypot(at('chest').x, at('chest').z) < 0.27, `${id}: chest`);
+      assert.ok(at('hips').y > LEGS_Y + 0.12 && at('hips').y < BELLY_Y + 0.08, `${id}: hips at ${at('hips').y.toFixed(2)}`);
+      for (const s of 'LR') { const f = at('foot' + s); low = Math.min(low, f.y); if (!sp && was) slid = Math.max(slid, Math.hypot(f.x - was[s].x, f.z - was[s].z)); }
+      if (!sp) was = { L: at('footL').clone(), R: at('footR').clone() };
+    });
+    assert.ok(low > 0.02 && low < 0.16, `kin ${kin} ${name}: ankles at ${low.toFixed(3)} m, on the floor and not in it`);
+    assert.ok(slid < 0.004, `kin ${kin} ${name}: a standing foot moved ${(slid * 1000).toFixed(1)} mm in a frame`);
+    if (name === 'watch') seen.push([at('head').y, at('hips').x, at('footL').z - at('footR').z, M.bones().q[M.B.head].y]);
+  }
+  const span = (i) => Math.max(...seen.map((v) => v[i])) - Math.min(...seen.map((v) => v[i]));
+  assert.ok(span(0) > 0.03 && span(0) < 0.10, `heights differ by ${(span(0) * 100).toFixed(1)} cm`); assert.ok(span(1) > 0.02, `weight on a leg: hips ${(span(1) * 100).toFixed(1)} cm apart`);
+  assert.ok(span(2) > 0.04, `stance: ${(span(2) * 100).toFixed(1)} cm`); assert.ok(span(3) > 0.08, `head turn: ${span(3).toFixed(3)}`);
+  const plain = actor({ ads: 0, alert: 0 }), same = actor({ ads: 0, alert: 0, kin: undefined }); walk(plain, 0, 0, 1); walk(same, 0, 0, 1);
+  assert.ok(Math.abs(plain.pt[1] - same.pt[1]) < 1e-9, 'no id: the plain figure');
+});
 test('figures: a foot that is down does not slide, at every speed and in every direction', () => {
   for (const dir of [0, 45, 90, 135, 180, 270]) for (const sp of [0.8, 1.6, 2.8, 4.4]) {
     const a = actor(); let was = null, worst = 0, down = 0, n = 0, drift = 0; const ball = [null, null];

@@ -1,169 +1,302 @@
-// Prism Tag v2 — the training range: "Salt Quay", a walled yard at an old harbour, in the sun. Our own place.
-// It stands on the exact collision rectangle of core/arena.js. Shapes, surfaces and light come from range-pack.js
-// (window.PT_RANGE, made in Blender: see tools/range/README in the pilot's notes): one mesh a surface, light baked into
-// two pictures (sun with its shadows; sky and bounce light with a wear mask in alpha), so a phone draws it with one
-// small shader and about a dozen draw calls. Until the pack is there (or if it never comes) four plain walls stand in.
+// Prism Tag v2 — the training yard: a real place, photographed. An empty asphalt lot of a driving school on a day of sun
+// and cloud (one all-round photograph, CC0: polyhaven.com "Driving School" by Sergej Majboroda; tools/range/photo.py).
+// The photograph is laid out as the place it shows: its ground on a flat ground, what stands round the lot on a wall
+// where it stood, its sky all round at no distance. Inside the yard the ground is the lot's own asphalt, sharp: the
+// photograph's slow tone from above (macro) times 12.8 m of its asphalt as grain (tile, micro). The yard stands on the
+// exact collision rectangle of core/arena.js; a ball net on steel poles marks its edge. Nothing stands inside.
+// The pictures come with range-pack.js (window.PT_RANGE); until they are there a plain grey ground stands in.
 import { ARENA } from '../core/arena.js';
 
 let T = null, R = null, CTX = null;
-const PACK = 'range-pack.js', LIGHT = 1.62;             // LIGHT: baked light (sky light = 1/pi on white) -> scene light
-const A = { group: null, plain: null, pack: null, asked: 0, state: 'none', quality: -1, mats: {}, meshes: {}, tex: {}, shade: null, sun: [-0.42, 0.743, 0.52], tris: 0, bytes: 0, buildMs: 0, proxy: null, sky: null, U: null };
-const YW = ARENA.w, YD = ARENA.d;
+const PACK = 'range-pack.js';
+const YW = ARENA.w / 2, YD = ARENA.d / 2;
+/** The place and its light (tools/range/photo.py measures them; the pack repeats them). Scene light: 1 = white paper. */
+export const PLACE = {
+  h: 1.5, c: [0, -6],                 // where the camera of the photograph stood: metres over the ground, and x, z in the yard
+  kerb: 20.3,                         // metres north of it the asphalt ends at a kerb
+  psi: -22.3, es: -2, e0: -4.5, e1: 18.5, gut: 8, half: 64, tile: 12.8, micro: 1.6, verge: 30,
+  far: [42, 60, 85, 85, 46, 56, 85, 60],   // metres from there to the first thing that stands up, every 45 degrees from north
+  sun: [-0.2014, 0.5354, 0.8203],     // towards the sun (north is -z)
+  sunE: [1.6427, 1.5698, 1.2597],     // the sun on white paper that faces it
+  skyE: [0.3818, 0.4858, 0.551],      // the sky on white paper that lies flat
+  shade: [0.3027, 0.3663, 0.4496],    // what a shadow leaves of the light on the ground
+  ground: [0.3128, 0.2773, 0.2051],   // the asphalt in the sun
+};
+const KEY_NOW = [1.86, 1.56, 1.161], HEMI_NOW = [0.165, 0.2075, 0.296];        // today's key lamp and hemisphere on the range (engine.js)
+const NET = { h: 4, mesh: 0.1, twine: 0.003, sag: 0.1, poleH: 4.25, poleR: 0.045, out: 0.07, spansX: 8, spansZ: 6 };
+const A = { group: null, plain: null, place: PLACE, asked: 0, state: 'none', quality: -1, mats: {}, tex: {}, ground: null, other: null, dome: null, tris: 0, buildMs: 0, light: null, U: null };
+
+// ------------------------------------------------------------------ shapes ----
+/** Distance from the camera of the photograph to the wall the far things are drawn on, towards bearing b (radians from north). */
+function farAt(far, b) {
+  const t = (((b / (Math.PI / 4)) % 8) + 8) % 8, i = Math.floor(t), u = t - i, s = u * u * (3 - 2 * u);
+  return far[i] * (1 - s) + far[(i + 1) % 8] * s;
+}
+/** Everything the yard draws, as plain numbers (no three.js): the builder below and test/unit/yard.test.mjs read it.
+ *  Each shape: { pos: [x, y, z, ...], idx: [...] } and what its shader needs. */
+export function yardShapes(P = PLACE) {
+  const N = 96, cx = P.c[0], cz = P.c[1];
+  const ground = { pos: [cx, 0, cz], idx: [] }, dome = { pos: [], idx: [] }, RISE = [0, 7, 13, P.e1 + 0.7], K = RISE.length;
+  for (let i = 0; i < N; i++) {
+    const b = (i / N) * Math.PI * 2, r = farAt(P.far, b), x = cx + Math.sin(b) * r, z = cz - Math.cos(b) * r, j = (i + 1) % N;
+    ground.pos.push(x, 0, z); ground.idx.push(0, 1 + j, 1 + i);
+    // the wall the far things are drawn on stands as high as the ring of the picture; over it a lid for the sky
+    for (let k = 0; k < K; k++) {
+      dome.pos.push(x, k ? P.h + r * Math.tan((RISE[k] * Math.PI) / 180) : 0, z);
+      if (k) { const a = i * K + k, c = j * K + k; dome.idx.push(a - 1, c - 1, a, c - 1, c, a); }
+    }
+    dome.idx.push(i * K + K - 1, j * K + K - 1, N * K);
+  }
+  dome.pos.push(cx, 400, cz);
+  // the net: four sides on the yard's edge, hung from a wire that sags a little between the poles
+  const net = { pos: [], uv: [], idx: [] }, poles = { pos: [], nor: [], idx: [], at: [] }, SEG = 6;
+  const sides = [[-YW, YD, 1, 0, NET.spansX], [YW, YD, 0, -1, NET.spansZ], [YW, -YD, -1, 0, NET.spansX], [-YW, -YD, 0, 1, NET.spansZ]];
+  let s0 = 0;
+  for (const [x0, z0, dx, dz, spans] of sides) {
+    const len = dx ? YW * 2 : YD * 2, n = spans * SEG, v0 = net.pos.length / 3;
+    for (let k = 0; k <= n; k++) {
+      const f = k / n, s = f * len, g = (k % SEG) / SEG, top = NET.h - NET.sag * 4 * g * (1 - g);
+      net.pos.push(x0 + dx * s, 0.03, z0 + dz * s, x0 + dx * s, top, z0 + dz * s); net.uv.push(s0 + s, top - 0.03, s0 + s, 0);
+      if (k < n) { const a = v0 + k * 2; net.idx.push(a, a + 2, a + 1, a + 2, a + 3, a + 1); }
+    }
+    s0 += len;
+  }
+  // the poles stand just outside the net
+  for (let i = 0; i <= NET.spansX; i++) for (const s of [-1, 1]) poles.at.push([-YW + (i * 2 * YW) / NET.spansX + (i === 0 ? -NET.out : i === NET.spansX ? NET.out : 0), s * (YD + NET.out)]);
+  for (let j = 1; j < NET.spansZ; j++) for (const s of [-1, 1]) poles.at.push([s * (YW + NET.out), -YD + (j * 2 * YD) / NET.spansZ]);
+  poles.col = [];
+  poles.at.forEach(([px, pz], n) => {
+    const v0 = poles.pos.length / 3, r = NET.poleR, K = 8, Y = [0, 0.28, NET.poleH], tone = 0.92 + 0.16 * (((n * 7919) % 13) / 12);
+    for (let k = 0; k < K; k++) {
+      const a = (k / K) * Math.PI * 2, c = Math.cos(a), s = Math.sin(a), k1 = (k + 1) % K;
+      for (let y = 0; y < 3; y++) { poles.pos.push(px + c * r, Y[y], pz + s * r); poles.nor.push(c, 0, s); poles.col.push(...(y ? [tone, tone, tone] : [0.5 * tone, 0.43 * tone, 0.36 * tone])); }   // dirt and rust at the foot
+      poles.pos.push(px + c * r, NET.poleH, pz + s * r); poles.nor.push(0, 1, 0); poles.col.push(tone, tone, tone);
+      const a0 = v0 + k * 4, a1 = v0 + k1 * 4;
+      for (let y = 0; y < 2; y++) poles.idx.push(a0 + y, a0 + y + 1, a1 + y, a1 + y, a0 + y + 1, a1 + y + 1);
+      poles.idx.push(v0 + K * 4, a1 + 3, a0 + 3);
+    }
+    poles.pos.push(px, NET.poleH, pz); poles.nor.push(0, 1, 0); poles.col.push(tone, tone, tone);
+  });
+  return { ground, dome, net, poles };
+}
 
 // ------------------------------------------------------------------ shaders ----
+const f1 = (n) => (Number.isInteger(n) ? n.toFixed(1) : String(n));
+/** The photograph. The picture holds the whole sky (top half) and, twice as sharp, the ring round the horizon in two rows.
+ *  The ring is cut out along the tops of trees and roofs (alpha) and its light is kept times alpha; light is kept as
+ *  t = sqrt(L / (L + 1)). The slopes are handed over by hand: no seam where the rows meet or the picture wraps. */
+const PANO = `
+uniform sampler2D tPano;
+vec3 light(vec3 t) { vec3 s = t * t; return s / max(1.0 - s, vec3(0.004)); }
+vec4 panoTap(vec2 uv, vec2 gx, vec2 gy) {
+  #ifdef TEXTURE_LOD_EXT
+  return texture2DGradEXT(tPano, uv, gx, gy);
+  #else
+  return texture2D(tPano, uv);
+  #endif
+}
+// a direction d (unit; dx, dy: its change over one pixel) -> turns from the picture's left edge, degrees up, and their slopes
+void aim(vec3 d, vec3 dx, vec3 dy, out vec2 be, out vec2 gx, out vec2 gy) {
+  float h2 = max(d.x * d.x + d.z * d.z, 0.0025), hl = sqrt(h2); vec2 k = vec2(0.15915494 / h2, 57.29578 / hl);
+  be = vec2(atan(d.x, -d.z) * 0.15915494 - PSI, degrees(atan(d.y, hl)));
+  gx = vec2(d.x * dx.z - d.z * dx.x, dx.y) * k; gy = vec2(d.x * dy.z - d.z * dy.x, dy.y) * k;
+}
+/** What stands round the horizon, and the ground: light times alpha, and alpha. */
+vec4 ring(vec3 d, vec3 dx, vec3 dy) {
+  vec2 be, gx, gy; aim(d, dx, dy, be, gx, gy);
+  float u = fract(be.x) * 2.0, band = floor(u), f = u - band, wide = 4096.0 - 2.0 * GUT, high = 512.0 - 2.0 * GUT;
+  vec2 uv = vec2((GUT + f * wide) / 4096.0, 1.0 - (1024.0 + band * 512.0 + GUT + clamp((E1 - be.y) / (E1 - E0), 0.0, 1.0) * high) / 2048.0);
+  vec2 s = vec2(2.0 * wide / 4096.0, high / 2048.0 / (E1 - E0));
+  vec4 t = panoTap(uv, gx * s, gy * s);
+  return vec4(light(t.rgb), t.a) * step(be.y, E1);
+}
+/** The sky, also behind what stands before it. */
+vec3 sky(vec3 d, vec3 dx, vec3 dy) {
+  vec2 be, gx, gy; aim(d, dx, dy, be, gx, gy);
+  vec2 s = vec2(1.0, 1016.0 / 2048.0 / (90.0 - ES));
+  return light(panoTap(vec2(be.x, 1.0 - (90.0 - max(be.y, ES)) / (90.0 - ES) * (1016.0 / 2048.0)), gx * s, gy * s).rgb);
+}`;
 const VS = `
-attribute vec2 uv2;
-attribute vec3 tint;
-varying vec2 vUv, vLm;
-varying vec3 vTint, vN, vW;
+varying vec3 vW;
 #include <common>
 #include <shadowmap_pars_vertex>
 void main() {
-  vUv = uv * UVK; vLm = uv2; vTint = tint * tint * 2.0;
-  vec3 objectNormal = normalize(normal), transformedNormal = normalMatrix * objectNormal;
-  vN = objectNormal;
-  vec4 worldPosition = vec4(position * POSK, 1.0);
-  vW = worldPosition.xyz;
+  vec3 objectNormal = vec3(0.0, 1.0, 0.0), transformedNormal = normalMatrix * objectNormal;
+  vec4 worldPosition = vec4(position, 1.0);
+  vW = position;
   gl_Position = projectionMatrix * viewMatrix * worldPosition;
   #include <shadowmap_vertex>
 }`;
-const FS = `
-uniform sampler2D map, tSun, tInd;
-uniform vec3 uSun, uSunC, uHaze, uEye;
-uniform float uLight;
-varying vec2 vUv, vLm;
-varying vec3 vTint, vN, vW;
-#ifdef LAYER
-uniform sampler2D map2;
+const GROUND_FS = `
+uniform sampler2D tMacro, tTile;
+#ifdef MICRO
+uniform sampler2D tMicro;
 #endif
-#ifdef NORMAL
-uniform sampler2D tNormal;
-#endif
-#ifdef GLASS
-uniform sampler2D tSky;
-#endif
+uniform vec3 uC, uShade;
+uniform float uGain;
+varying vec3 vW;
 #include <common>
 #include <packing>
 #include <bsdfs>
 #include <lights_pars_begin>
 #include <shadowmap_pars_fragment>
-vec3 lin(vec3 c) { return c * (c * (c * 0.305306011 + 0.682171111) + 0.012522878); }
+${PANO}
+// a tap inside an "if": the slopes are handed over, or the picture's level is anybody's guess along the edge
+vec3 tapG(sampler2D t, vec2 uv, vec2 gx, vec2 gy) {
+  #ifdef TEXTURE_LOD_EXT
+  return texture2DGradEXT(t, uv, gx, gy).rgb;
+  #else
+  return texture2D(t, uv).rgb;
+  #endif
+}
+// The fence's own shadow. Follow the sun back from the ground to one side of the fence: t metres along, it is met at
+// height t * SUN.y and at "a" along the side. A pole there leaves a line, the net a thin veil.
+float sideShadow(float t, float a, float span, float half_, float turn, float veil) {
+  float h = t * SUN.y, pen = max(t * 0.0093, 0.004) + fwidth(a) * turn, k = floor(a / span + 0.5) * span, q = abs(a - k) * turn;
+  float pole = clamp((POLE_R - q) / pen + 0.5, 0.0, 1.0) * min(1.0, 2.0 * POLE_R / pen) * step(h, POLE_H) * step(abs(k), half_ + 0.2);
+  float net = veil * clamp((NET_H - h) * 6.0, 0.0, 1.0) * step(abs(a), half_);
+  return step(0.0, t) * max(pole, net);
+}
+float fenceLit(vec2 p) {
+  float s = 0.0, hz = length(SUN.xz);
+  s = max(s, sideShadow((YD - p.y) / SUN.z, p.x + (YD - p.y) / SUN.z * SUN.x, SPAN_X, YW, abs(SUN.z) / hz, VEIL_Z));
+  s = max(s, sideShadow((-YD - p.y) / SUN.z, p.x + (-YD - p.y) / SUN.z * SUN.x, SPAN_X, YW, abs(SUN.z) / hz, VEIL_Z));
+  s = max(s, sideShadow((-YW - p.x) / SUN.x, p.y + (-YW - p.x) / SUN.x * SUN.z, SPAN_Z, YD, abs(SUN.x) / hz, VEIL_X));
+  s = max(s, sideShadow((YW - p.x) / SUN.x, p.y + (YW - p.x) / SUN.x * SUN.z, SPAN_Z, YD, abs(SUN.x) / hz, VEIL_X));
+  return 1.0 - s;
+}
 void main() {
-  #ifdef CUT
-  vec4 a4 = texture2D(map, vUv, -0.6);
-  float cut = (a4.a - 0.42) / max(fwidth(a4.a), 0.001) + 0.5;
-  if (cut < 0.35) discard;
-  vec3 a = lin(a4.rgb) * vec3(1.42, 1.36, 1.2);
+  vec2 p = vW.xz;
+  vec3 d = normalize(vW - uC), ddx = dFdx(d), ddy = dFdy(d);
+  float dist = length(cameraPosition - vW), north = KERB_Z - p.y, kerb = smoothstep(-0.15, 0.2, north);
+  // The lot's asphalt from above, sharp. Beyond the kerb in the north the photograph is thin (it was taken low over the
+  // ground, 20 m off): near the eye the verge is its tone and a grain; further off, and far out all round, the photograph.
+  #ifdef VERGE
+  float thin = smoothstep(VERGE * 0.45, VERGE, dist);
   #else
-  vec3 a = lin(texture2D(map, vUv, -0.35).rgb);
+  float thin = 1.0;
   #endif
-  vec4 ind4 = texture2D(tInd, vLm);
-  vec3 ind = ind4.rgb * ind4.rgb * INDK;
-  float sun = texture2D(tSun, vLm).g; sun = sun * sun * (SUNK / 0.85);
-  float grey = dot(a, vec3(0.3, 0.6, 0.1));
-  a *= vTint;
-  vec3 N = vN, G = vN;
-  #ifndef CUT
-  #ifdef NORMAL
-  {
-    vec3 q0 = dFdx(vW), q1 = dFdy(vW); vec2 s0 = dFdx(vUv), s1 = dFdy(vUv);
-    vec3 q1p = cross(q1, G), q0p = cross(G, q0);
-    vec3 tg = q1p * s0.x + q0p * s1.x, bt = q1p * s0.y + q0p * s1.y;
-    float k = inversesqrt(max(max(dot(tg, tg), dot(bt, bt)), 1e-12));
-    vec3 n = texture2D(tNormal, vUv, -0.4).xyz * 2.0 - 1.0;
-    N = normalize(tg * k * n.x + bt * k * n.y + G * n.z);
+  float far = max(kerb * thin, smoothstep(HALF - 9.0, HALF - 2.0, max(abs(p.x), abs(p.y))));
+  vec3 base = light(texture2D(tMacro, vec2(p.x, -p.y) * MACRO_K + 0.5).rgb);
+  if (far > 0.0) base = mix(base, ring(d, ddx, ddy).rgb, far);
+  vec2 tuv = vec2(p.x - uC.x, uC.z - p.y) * TILE_K + 0.5, gx = dFdx(tuv), gy = dFdy(tuv);
+  vec3 grain = texture2D(tTile, tuv, -0.35).rgb * 2.0;
+  #ifdef MICRO
+  grain *= mix(vec3(1.0), texture2D(tMicro, tuv * MICRO_K, -0.3).rgb * 2.0, smoothstep(7.0, 1.5, dist));
+  #endif
+  if (kerb > 0.0) {
+    vec3 rough = vec3(1.0);
+    #ifdef VERGE
+    if (thin < 1.0) {                                                    // rough ground without the asphalt's cracks
+      #ifdef MICRO
+      rough = tapG(tMicro, tuv * (MICRO_K * 0.41), gx * (MICRO_K * 0.41), gy * (MICRO_K * 0.41)) * tapG(tMicro, tuv.yx * (MICRO_K * 1.7), gx.yx * (MICRO_K * 1.7), gy.yx * (MICRO_K * 1.7)) * 4.0;
+      #else
+      rough = tapG(tTile, tuv * 2.9, gx * 2.9, gy * 2.9) * 2.0;
+      #endif
+    }
+    #endif
+    grain = mix(grain, mix(rough, vec3(1.0), thin), kerb);
   }
-  #endif
-  #endif
-  float gloss = GLOSS;
-  #ifdef LAYER
-  float m = ind4.a;
-  #if LAYER == 1
-  // sand and dust: fills the joints first, then the stones
-  float g1 = texture2D(map2, vUv * 0.61).g, g2 = texture2D(map2, vUv.yx * 2.3).g;
-  float k = clamp((m * 1.75 + (g1 - 0.74) * 2.2 - sqrt(grey) * 0.95) * 3.2, 0.0, 1.0) * 0.86;
-  vec3 b = vec3(0.37, 0.29, 0.19) * (0.25 + 0.45 * g1 + 0.62 * g2);
-  a = mix(a, b, k); gloss *= 1.0 - k; N = normalize(mix(N, G, k * 0.7));
-  #else
-  // plaster fallen off the rubble behind it
-  float e = m + (sqrt(grey) - 0.72) * 1.3;
-  float k = smoothstep(0.46, 0.54, e), rim = smoothstep(0.36, 0.48, e) * (1.0 - smoothstep(0.5, 0.62, e));
-  vec3 b = lin(texture2D(map2, vUv * (3.0 / 2.2)).rgb) * vec3(1.12, 1.04, 0.94);
-  a = mix(a, b, k) * (1.0 - 0.28 * rim); N = normalize(mix(N, G, k));
-  #endif
-  #endif
-  #ifdef NORMAL
-  #ifndef CUT
-  float nl = dot(N, uSun), gl = max(dot(G, uSun), 0.0);
-  sun *= clamp((nl + 0.02) / (gl + 0.06), 0.0, 1.8);
-  ind *= 0.45 + 0.55 * dot(N, G);
-  #endif
-  #endif
+  base *= grain;
+  float lit = fenceLit(p);
   #if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
   DirectionalLightShadow ds = directionalLightShadows[0];
-  float sh = receiveShadow ? getShadow(directionalShadowMap[0], ds.shadowMapSize, ds.shadowBias, ds.shadowRadius, vDirectionalShadowCoord[0]) : 1.0;
-  sun *= sh; ind *= 0.86 + 0.14 * sh;
+  lit *= receiveShadow ? getShadow(directionalShadowMap[0], ds.shadowMapSize, ds.shadowBias, ds.shadowRadius, vDirectionalShadowCoord[0]) : 1.0;
   #endif
-  vec3 col = a * (ind + uSunC * sun);
+  // where a pole stands on the ground
+  vec2 px = vec2(p.x - clamp(floor(p.x / SPAN_X + 0.5) * SPAN_X, -YW, YW), abs(p.y) - YD - POLE_OUT), pz = vec2(abs(p.x) - YW - POLE_OUT, p.y - floor(p.y / SPAN_Z + 0.5) * SPAN_Z);
+  float foot = smoothstep(POLE_R * 0.8, POLE_R + 0.13, min(length(px), length(pz)));
+  vec3 col = base * mix(uShade, vec3(1.0), lit) * (0.5 + 0.5 * foot);
   #if NUM_POINT_LIGHTS > 0
-  // the one live lamp (Fx): a muzzle flash or a blast on the stones round it
+  // the one live lamp (Fx): a muzzle flash or a blast on the ground round it
   if (pointLights[0].color.r > 0.002) {
     vec3 pd = pointLights[0].position - (viewMatrix * vec4(vW, 1.0)).xyz; float pl = length(pd), pf = clamp(1.0 - pl / pointLights[0].distance, 0.0, 1.0);
-    col += a * pointLights[0].color * (0.25 + 0.75 * max(dot((viewMatrix * vec4(N, 0.0)).xyz, pd / pl), 0.0)) * pf * pf * 0.55;
+    col += base * 0.76 * pointLights[0].color * (0.25 + 0.75 * max(dot((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz, pd / pl), 0.0)) * pf * pf * 0.55;
   }
   #endif
-  vec3 V = uEye - vW; float dist = length(V); V /= dist;
-  #ifdef NORMAL
-  float nv = clamp(dot(N, V), 0.0, 1.0), fr = pow(1.0 - nv, 5.0);
-  vec3 Hv = normalize(V + uSun);
-  col += (uSunC * sun * pow(max(dot(N, Hv), 0.0), 26.0) * 1.1 + uHaze * fr * 0.55) * gloss * (0.3 + sqrt(grey));
-  #ifdef GLASS
-  float g = smoothstep(0.022, 0.008, grey);
-  if (g > 0.01) {
-    vec3 r = reflect(-V, normalize(mix(G, N, 0.5)) + 0.02 * sin(vW.zxy * vec3(3.1, 2.3, 2.7)));
-    vec2 suv = vec2(atan(r.z, r.x) * 0.15915494 + 0.5, (degrees(asin(clamp(r.y, -1.0, 1.0))) + 3.75) / 93.75);
-    vec3 sk = texture2D(tSky, suv, -8.0).rgb; sk *= sk * 2.6;
-    if (r.y < 0.0) sk = a * 0.0 + vec3(0.16, 0.13, 0.10);
-    col += sk * g * (0.07 + 0.9 * pow(1.0 - clamp(dot(G, V), 0.0, 1.0), 4.0)) * (0.35 + 0.65 * min(1.0, dot(ind, vec3(1.4))));
-  }
-  #endif
-  #endif
-  col = mix(uHaze, col, exp(-dist * 0.0013));
-  gl_FragColor = vec4(col * uLight, 1.0);
-  #ifdef CUT
-  gl_FragColor.a = clamp(cut, 0.0, 1.0);
-  #endif
+  gl_FragColor = vec4(col * uGain, 1.0);
   #include <tonemapping_fragment>
   #include <encodings_fragment>
 }`;
-const SKY_VS = `
-varying vec3 vDir;
-void main() { vDir = position; vec4 p = projectionMatrix * vec4((viewMatrix * vec4(position, 0.0)).xyz, 1.0); gl_Position = p.xyww; }`;
-const SKY_FS = `
-uniform sampler2D tSky; uniform float uLight, uGround;
+// The far things and the sky. What stands round the lot is drawn on a wall where it stands, so it stays there when you
+// walk; behind it and above it the sky is looked up by the direction you look in: it is at no distance and never moves.
+const DOME_VS = `
+varying vec3 vW;
+void main() { vW = position; gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.0); gl_Position.z = gl_Position.w; }`;
+const DOME_FS = `
+uniform vec3 uC;
+uniform float uGain;
+varying vec3 vW;
+#include <common>
+${PANO}
+void main() {
+  vec3 dA = normalize(vW - uC), dV = normalize(vW - cameraPosition), ax = dFdx(dA), ay = dFdy(dA), vx = dFdx(dV), vy = dFdy(dV);
+  vec4 c = dA.y < TOP_SIN ? ring(dA, ax, ay) : vec4(0.0);
+  if (c.a < 0.996) c.rgb += (1.0 - c.a) * sky(dV, vx, vy);
+  gl_FragColor = vec4(c.rgb * uGain, 1.0);
+  #include <tonemapping_fragment>
+  #include <encodings_fragment>
+}`;
+// The same picture all round for the reflections (Engine.setRange): the photograph, and its asphalt below.
+const ENV_VS = 'varying vec3 vDir; void main() { vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }';
+const ENV_FS = `
+uniform vec3 uGround;
 varying vec3 vDir;
 #include <common>
+${PANO}
 void main() {
-  vec3 d = normalize(vDir);
-  vec2 uv = vec2(atan(d.z, d.x) * 0.15915494 + 0.5, (degrees(asin(clamp(d.y, -1.0, 1.0))) + 3.75) / 93.75);
-  vec3 c = texture2D(tSky, uv).rgb; c *= c * 2.6;
-  vec3 sd = SUNDIR; float s = max(dot(d, sd), 0.0);
-  c += vec3(1.0, 0.86, 0.66) * (pow(s, 40.0) * 0.35 + pow(s, 900.0) * 6.0);
-  if (uGround > 0.0) c = mix(c + vec3(1.0, 0.9, 0.75) * smoothstep(0.9975, 0.9985, s) * 60.0, vec3(0.30, 0.25, 0.185), smoothstep(0.015, -0.03, d.y));
-  gl_FragColor = vec4(c * uLight, 1.0);
+  vec3 d = normalize(vDir), sx = normalize(cross(d, vec3(0.03, 1.0, 0.0))) * 0.012, sy = cross(d, sx);
+  vec4 c = ring(d, sx, sy); c.rgb += (1.0 - c.a) * sky(d, sx, sy);
+  gl_FragColor = vec4(mix(c.rgb, uGround, smoothstep(-0.05, -0.075, d.y)), 1.0);
+  #include <encodings_fragment>
+}`;
+const NET_VS = 'varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }';
+// A net is thin: near, its twine is drawn; far, only how much of the view it covers is left (no shimmer in between).
+const NET_FS = `
+uniform vec3 uTwine, uWire;
+varying vec2 vUv;
+#include <common>
+float line(float q, float t, float w) { return clamp((t + 0.5 * w - q) / w, 0.0, min(1.0, 2.0 * t / w)); }
+void main() {
+  vec2 m = vUv + 0.018 * vec2(sin(vUv.y * 1.9 + vUv.x * 0.7), sin(vUv.x * 1.3 + vUv.y * 0.4));   // it does not hang dead straight
+  vec2 c = m / MESH, w = max(fwidth(c), vec2(1e-4)), q = abs(fract(c - 0.5) - 0.5);
+  float ax = mix(line(q.x, TWINE, w.x), 2.0 * TWINE, smoothstep(0.5, 1.0, w.x)), ay = mix(line(q.y, TWINE, w.y), 2.0 * TWINE, smoothstep(0.5, 1.0, w.y));
+  float wire = line(vUv.y, 0.005, max(fwidth(vUv.y), 1e-4)), a = max(1.0 - (1.0 - ax) * (1.0 - ay), wire);
+  gl_FragColor = vec4(mix(uTwine, uWire, wire), a);
   #include <tonemapping_fragment>
   #include <encodings_fragment>
 }`;
-
-// ------------------------------------------------------------------ stand-in ----
-/** Four walls and a floor in the colours of the place, lit by the Engine's lamps: shown until the pack is there. */
-function buildPlain() {
-  const g = new T.Group(), add = (w, h, d, x, y, z, c) => {
-    const m = new T.Mesh(new T.BoxGeometry(w, h, d), new T.MeshLambertMaterial({ color: c })); m.position.set(x, y, z); m.receiveShadow = true; g.add(m);
+function defines(P) {
+  const s = P.sun, hz = Math.hypot(s[0], s[2]), tw = NET.twine / NET.mesh;       // a net's shadow: its twine as the sun sees it
+  const veil = (n) => tw / (Math.abs(n) / Math.hypot(n, s[1])) + tw / (Math.abs(n) / hz);
+  return {
+    PSI: (P.psi / 360).toFixed(6), ES: f1(P.es), E0: f1(P.e0), E1: f1(P.e1), GUT: f1(P.gut), YW: f1(YW), YD: f1(YD), KERB_Z: f1(P.c[1] - P.kerb), HALF: f1(P.half), TOP_SIN: Math.sin(((P.e1 + 0.2) * Math.PI) / 180).toFixed(4),
+    MACRO_K: (0.5 / P.half).toFixed(6), TILE_K: (1 / P.tile).toFixed(6), MICRO_K: f1(P.tile / P.micro), SUN: 'vec3(' + s.map((v) => v.toFixed(4)).join(',') + ')',
+    SPAN_X: (2 * YW / NET.spansX).toFixed(4), SPAN_Z: (2 * YD / NET.spansZ).toFixed(4), POLE_R: f1(NET.poleR), POLE_H: f1(NET.poleH), POLE_OUT: f1(NET.out), NET_H: f1(NET.h - NET.sag * 0.5),
+    VEIL_Z: veil(s[2]).toFixed(3), VEIL_X: Math.min(0.4, veil(s[0])).toFixed(3), MESH: f1(NET.mesh), TWINE: (tw / 2).toFixed(4),
+    ...(P.verge > 0 ? { VERGE: f1(P.verge) } : {}),
   };
-  add(YW + 60, 0.2, YD + 60, 0, -0.1, 0, 0x9a8a72);
-  for (const s of [-1, 1]) { add(YW + 1, ARENA.wallH, 0.5, 0, ARENA.wallH / 2, s * (YD / 2 + 0.25), 0xc9b594); add(0.5, ARENA.wallH, YD + 1, s * (YW / 2 + 0.25), ARENA.wallH / 2, 0, 0xd2c3a6); }
-  return g;
+}
+
+// ------------------------------------------------------------------ the fence, and the stand-in ----
+function geometry(o) {
+  const g = new T.BufferGeometry(); g.setAttribute('position', new T.Float32BufferAttribute(o.pos, 3));
+  if (o.uv) g.setAttribute('uv', new T.Float32BufferAttribute(o.uv, 2));
+  if (o.nor) g.setAttribute('normal', new T.Float32BufferAttribute(o.nor, 3));
+  if (o.col) g.setAttribute('color', new T.Float32BufferAttribute(o.col, 3));
+  g.setIndex(o.idx); A.tris += o.idx.length / 3; return g;
+}
+/** The fence, and a plain ground lit by the Engine's lamps: this much is shown until the pack is there. */
+function buildYard() {
+  const g = new T.Group(), S = yardShapes(A.place), P = A.place;
+  const plain = new T.Mesh(new T.CircleGeometry(170, 24), new T.MeshLambertMaterial({ color: new T.Color(0.21, 0.185, 0.14) }));
+  plain.rotation.x = -Math.PI / 2; plain.receiveShadow = true; plain.name = 'yard-plain'; A.plain = plain; g.add(plain);
+  const k = 0.45 * (P.sunE[1] * 0.5 + P.skyE[1]);                           // light on twine and wire, more or less
+  const nm = new T.ShaderMaterial({ uniforms: { uTwine: { value: new T.Vector3(0.05 * k, 0.085 * k, 0.06 * k) }, uWire: { value: new T.Vector3(0.3 * k, 0.3 * k, 0.31 * k) } }, vertexShader: NET_VS, fragmentShader: NET_FS, defines: defines(P), side: T.DoubleSide, transparent: true, depthWrite: false });
+  nm.extensions.derivatives = true;
+  const net = new T.Mesh(geometry(S.net), nm); net.name = 'yard-net'; net.renderOrder = -10; net.frustumCulled = false; g.add(net);
+  const poles = new T.Mesh(geometry(S.poles), new T.MeshStandardMaterial({ color: new T.Color(0.25, 0.26, 0.265), metalness: 0.35, roughness: 0.7, vertexColors: true })); poles.name = 'yard-poles'; poles.frustumCulled = false; g.add(poles);
+  g.name = 'yard'; return g;
 }
 
 // ------------------------------------------------------------------ the pack ----
@@ -176,7 +309,6 @@ function askPack() {
   s.onerror = () => { A.state = 'missing'; };
   document.head.appendChild(s);
 }
-function bytes(b64) { const s = atob(b64), n = s.length, a = new Uint8Array(n); for (let i = 0; i < n; i++) a[i] = s.charCodeAt(i); return a; }
 function decode(p) {
   A.state = 'decoding';
   const names = Object.keys(p.i), left = { n: names.length }, pics = {};
@@ -186,90 +318,59 @@ function decode(p) {
     im.src = 'data:image/webp;base64,' + p.i[n];
   }
 }
+/** A weak chip gets the big pictures at half size: a quarter of the memory. */
+function fit(im, most) {
+  const cap = Math.min(most, R.renderer.capabilities.maxTextureSize || most);
+  if (im.width <= cap) return im;
+  const k = cap / im.width, c = document.createElement('canvas'); c.width = cap; c.height = Math.round(im.height * k);
+  c.getContext('2d').drawImage(im, 0, 0, c.width, c.height); return c;
+}
 function texture(im, o) {
-  if (!im) return null;
-  const t = new T.Texture(im); t.wrapS = t.wrapT = o && o.clamp ? T.ClampToEdgeWrapping : T.RepeatWrapping;
+  const t = new T.Texture(im); t.wrapS = o.clampS ? T.ClampToEdgeWrapping : T.RepeatWrapping; t.wrapT = o.clampT ? T.ClampToEdgeWrapping : T.RepeatWrapping;
   t.encoding = T.LinearEncoding;                                     // the shader does its own decoding
-  if (o && o.flat) { t.generateMipmaps = false; t.minFilter = T.LinearFilter; }
-  t.anisotropy = o && o.aniso ? Math.min(R.chip === 'low' ? 2 : R.chip === 'mid' ? 4 : 8, R.renderer.capabilities.getMaxAnisotropy()) : 1;
+  t.anisotropy = Math.min(o.aniso ? (R.chip === 'low' ? 2 : R.chip === 'mid' ? 4 : 8) : 1, R.renderer.capabilities.getMaxAnisotropy());
   t.needsUpdate = true; return t;
 }
-const LOOK = {     // surface -> picture, normals, second layer, gloss
-  paving: { n: 1, layer: 1, gloss: 0.42 }, setts: { n: 1, layer: 1, gloss: 0.5 }, plaster: { n: 1, layer: 2, map2: 'rubble', gloss: 0.05 },
-  rubble: { gloss: 0.05 }, ashlar: { n: 1, gloss: 0.12 }, roof: { gloss: 0.05 }, planks: { gloss: 0.08 }, atlas: { n: 1, gloss: 0.25, glass: 1 }, leaves: { cut: 1, gloss: 0 },
-};
-function material(name, q) {
-  const L = LOOK[name], X = A.tex, m = A.pack, d = { POSK: m.pr.toFixed(1), UVK: (32767 / m.mesh[name].uk).toFixed(6), INDK: m.im.toFixed(3), SUNK: m.sk.toFixed(4), GLOSS: L.gloss.toFixed(3) };
-  if (L.layer) d.LAYER = L.layer;
-  if (L.cut) d.CUT = 1;
-  if (q > 0 && L.n) d.NORMAL = 1;
-  if (q > 0 && L.glass) d.GLASS = 1;
-  const u = T.UniformsUtils.merge([T.UniformsLib.lights, {}]);
-  Object.assign(u, A.U, { map: { value: X[name] }, map2: { value: L.map2 ? X[L.map2] : X.plaster }, tNormal: { value: X[name + '_n'] || null } });
-  const M = new T.ShaderMaterial({ uniforms: u, vertexShader: VS, fragmentShader: FS, defines: d, lights: true, fog: false, side: L.cut ? T.DoubleSide : T.FrontSide });
-  M.extensions.derivatives = true; if (L.cut) M.alphaToCoverage = true;
-  return M;
-}
 function build(p, pics) {
-  const t0 = performance.now(), m = A.pack = p.m, raw = bytes(p.b), X = A.tex, buf = raw.buffer;
-  for (const n of Object.keys(pics)) X[n] = texture(pics[n], { clamp: n === 'sun' || n === 'ind' || n === 'leaves', flat: n === 'sun' || n === 'ind' || n === 'sky', aniso: n === 'paving' || n === 'setts' || n === 'plaster' || n === 'paving_n' || n === 'setts_n' });
-  X.sky.wrapT = T.ClampToEdgeWrapping; A.sun = m.sun;
-  A.U = {
-    tSun: { value: X.sun }, tInd: { value: X.ind }, tSky: { value: X.sky }, uSun: { value: new T.Vector3(...m.sun) }, uSunC: { value: new T.Vector3(1.1, 1.0, 0.86) },
-    uHaze: { value: new T.Vector3(0.36, 0.44, 0.56) }, uEye: { value: new T.Vector3() }, uLight: { value: LIGHT },
+  const t0 = performance.now(), P = A.place = Object.assign({}, PLACE, p.m), X = A.tex, low = R.chip === 'low', D = defines(P);
+  for (const n of ['pano', 'macro', 'tile', 'micro']) if (!pics[n]) throw new Error('no picture ' + n);
+  X.pano = texture(fit(pics.pano, low ? 2048 : 4096), { clampT: 1, aniso: 1 }); X.macro = texture(pics.macro, { clampS: 1, clampT: 1 });
+  X.tile = texture(fit(pics.tile, low ? 1024 : 2048), { aniso: 1 }); X.micro = texture(pics.micro, { aniso: 1 });
+  A.U = { tPano: { value: X.pano }, tMacro: { value: X.macro }, tTile: { value: X.tile }, tMicro: { value: X.micro }, uC: { value: new T.Vector3(P.c[0], P.h, P.c[1]) }, uShade: { value: new T.Vector3(...P.shade) }, uGain: { value: 1 }, uGround: { value: new T.Vector3(...P.ground) } };
+  const S = yardShapes(P), g = A.group;
+  const mat = (vs, fs, d, lights) => {
+    const u = lights ? Object.assign(T.UniformsUtils.merge([T.UniformsLib.lights, {}]), A.U) : A.U;
+    const M = new T.ShaderMaterial({ uniforms: u, vertexShader: vs, fragmentShader: fs, defines: Object.assign({}, D, d), lights: !!lights, fog: false });
+    M.extensions.derivatives = true; M.extensions.shaderTextureLOD = true; return M;
   };
-  const g = new T.Group(); g.name = 'yard'; g.matrixAutoUpdate = false; A.tris = 0;
-  const box = new T.Sphere(new T.Vector3(0, 0, 0), 2);
-  for (const n of Object.keys(m.mesh)) {
-    const o = m.mesh[n], geo = new T.BufferGeometry(), at = (name, Ty, off, k, pad) => {
-      // three-part attributes are padded to four: chips want them on whole words
-      const src = new Ty(buf, off, o.nv * k); let a = src, size = k;
-      if (pad) { a = new Ty(o.nv * 4); size = 4; for (let i = 0; i < o.nv; i++) for (let j = 0; j < 3; j++) a[i * 4 + j] = src[i * 3 + j]; }
-      geo.setAttribute(name, new T.BufferAttribute(a, size, true));
-    };
-    const pal = (name, Ty, off, table) => {                          // few different normals and tints: a byte points into a table
-      const ix = new Uint8Array(buf, off, o.nv), tb = new Ty(buf, table), a = new Ty(o.nv * 4);
-      for (let i = 0; i < o.nv; i++) for (let j = 0; j < 3; j++) a[i * 4 + j] = tb[ix[i] * 3 + j];
-      geo.setAttribute(name, new T.BufferAttribute(a, 4, true));
-    };
-    at('position', Int16Array, o.p, 3, true); pal('normal', Int8Array, o.n, o.np); pal('tint', Uint8Array, o.t, o.tp); at('uv', Int16Array, o.uv, 2); at('uv2', Uint16Array, o.lm, 2);
-    geo.setIndex(new T.BufferAttribute(new (o.nv < 65536 ? Uint16Array : Uint32Array)(buf, o.i, o.ni), 1));
-    geo.boundingSphere = box; A.tris += o.ni / 3;
-    const M = new T.Mesh(geo, null); M.name = 'yard-' + n; M.frustumCulled = false; M.matrixAutoUpdate = false; M.receiveShadow = true; M.renderOrder = n === 'paving' || n === 'setts' ? 6 : n === 'leaves' ? 7 : 5;
-    A.meshes[n] = M; g.add(M);
-  }
-  // what stands between the sun and the yard, as a few boxes in the live shadow map: figures in the shade are in the shade
-  const v = []; const quad = (a, b, c, d) => v.push(...a, ...b, ...c, ...a, ...c, ...d);
-  for (const b of m.occ) {
-    if (b.length === 9) { v.push(...b); continue; }
-    const [x0, y0, z0, x1, y1, z1] = b;
-    quad([x0, y1, z0], [x0, y1, z1], [x1, y1, z1], [x1, y1, z0]); quad([x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]); quad([x0, y0, z0], [x0, y1, z0], [x1, y1, z0], [x1, y0, z0]);
-    quad([x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0]); quad([x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]);
-  }
-  const pg = new T.BufferGeometry(); pg.setAttribute('position', new T.Float32BufferAttribute(v, 3));
-  const pm = new T.Mesh(pg, new T.MeshBasicMaterial({ colorWrite: false, depthWrite: false, side: T.DoubleSide })); pm.castShadow = true; pm.name = 'yard-shade'; pm.visible = false; A.proxy = pm; g.add(pm);
-  A.shade = new Uint8Array(buf, m.shade, 128 * 88);
-  const sg = new T.SphereGeometry(10, 32, 16), sm = (env) => new T.ShaderMaterial({ uniforms: { tSky: A.U.tSky, uLight: { value: LIGHT }, uGround: { value: env } }, vertexShader: SKY_VS, fragmentShader: SKY_FS, defines: { SUNDIR: 'vec3(' + m.sun.map((s) => s.toFixed(4)).join(',') + ')' }, side: T.BackSide, depthWrite: false });
-  A.sky = new T.Mesh(sg, sm(0)); A.sky.frustumCulled = false; A.sky.renderOrder = 1000; A.sky.name = 'yard-sky'; g.add(A.sky);
-  const es = new T.Mesh(sg, sm(1)); es.frustumCulled = false; const env = new T.Scene(); env.add(es);
-  applyQuality(R.quality, true);
-  if (A.group) { R.world.remove(A.group); }
-  A.group = g; R.world.add(g); g.visible = !R.isAR;
-  const E = CTX.mods && CTX.mods.Engine; if (E && E.setRange) E.setRange({ env, sun: m.sun, light: LIGHT, sunC: [1.1, 1.0, 0.86], sk: m.sk });
+  A.mats = { g0: mat(VS, GROUND_FS, {}, true), g1: mat(VS, GROUND_FS, { MICRO: 1 }, true) };
+  const ground = new T.Mesh(geometry(S.ground), A.mats.g0); ground.name = 'yard-ground'; ground.receiveShadow = true; ground.renderOrder = 6;
+  const dm = mat(DOME_VS, DOME_FS, {}); dm.side = T.DoubleSide; dm.depthWrite = false;
+  const dome = new T.Mesh(geometry(S.dome), dm); dome.name = 'yard-sky'; dome.renderOrder = 1000;
+  const other = new T.Mesh(ground.geometry, A.mats.g1); other.name = 'yard-ground-step'; other.receiveShadow = true; other.visible = false; other.userData.spare = 1;      // the ground of the other steps of the ladder: never seen, its shader is ready before the match (warm.js)
+  for (const m of [ground, dome, other]) { m.frustumCulled = false; m.matrixAutoUpdate = false; g.add(m); }
+  A.other = other; A.ground = ground; A.dome = dome;
+  if (A.plain) { g.remove(A.plain); A.plain.geometry.dispose(); A.plain.material.dispose(); A.plain = null; }
+  applyQuality(R.quality);
+  const em = mat(ENV_VS, ENV_FS, {}); em.side = T.BackSide; em.depthWrite = false;
+  const es = new T.Mesh(new T.SphereGeometry(10, 32, 16), em); es.frustumCulled = false; const env = new T.Scene(); env.add(es);
+  const E = CTX.mods && CTX.mods.Engine; if (E && E.setRange) E.setRange({ env, sun: P.sun, key: A.light.key, fill: A.light.fill });
   A.buildMs = Math.round(performance.now() - t0);
 }
-function applyQuality(q, first) {
-  A.quality = q;
-  for (const n of Object.keys(A.meshes)) { const k = n + (q > 0 ? 1 : 0); A.meshes[n].material = A.mats[k] || (A.mats[k] = material(n, q)); }
-  if (first && A.proxy) A.proxy.castShadow = true;
-}
+function applyQuality(q) { A.quality = q; if (A.ground) { A.ground.material = q > 0 ? A.mats.g1 : A.mats.g0; A.other.material = q > 0 ? A.mats.g0 : A.mats.g1; } }
 
 export const Arena3D = {
   init(ctx, Rin) {
     CTX = ctx; R = Rin;
     if (!R || !R.THREE) return;
     T = R.THREE;
-    A.group = buildPlain(); A.group.name = 'yard'; A.group.visible = !R.isAR; R.world.add(A.group);
+    const P = A.place, E = ctx.mods && ctx.mods.Engine;
+    if (E && E.KEYS) for (let i = 0; i < 3; i++) E.KEYS.sim[i] = P.sun[i];            // the sun of the photograph lights and shadows the yard
+    // The yard's own light, as shares of the Engine's usual key lamp and hemisphere there. The photograph (the reflections)
+    // holds the whole sky, so with it the hemisphere has little left to add (fill); sky is the sky's light alone.
+    // The Engine owns the lamps and R.roomLight: it gets these with the photograph (setRange) and everybody reads them there.
+    A.light = { key: P.sunE.map((v, i) => v / KEY_NOW[i]), fill: [0.3, 0.3, 0.3], sky: P.skyE.map((v, i) => v / HEMI_NOW[i]) };
+    A.tris = 0; A.group = buildYard(); A.group.visible = !R.isAR; R.world.add(A.group);
   },
   /** Ask for the range's pack now. By itself it is asked for once a match there is coming (lobby or later), never by the
    *  menus: they have a still of their own, and most matches are played in the real world. */
@@ -281,18 +382,12 @@ export const Arena3D = {
     const show = !R.isAR;
     if (A.group.visible !== show) A.group.visible = show;
     if (show && A.state === 'none' && CTX.G.phase !== 'home') askPack();
-    if (A.state !== 'ready') return;
-    if (R.quality !== A.quality) applyQuality(R.quality);
-    if (show) { A.U.uEye.value.copy(R.camera.position); A.proxy.visible = R.quality > 1; }
+    if (A.state === 'ready' && R.quality !== A.quality) applyQuality(R.quality);
   },
-  /** Share of the sun that reaches (x, y, z) in the yard, 0 shade .. 1 sun, from the baked light on the floor. */
-  sunAt(x, z, y = 1.2) {
-    const d = A.shade; if (!d) return 1;
-    const s = A.sun, k = y / s[1], fx = Math.min(126.999, Math.max(0, (x - s[0] * k + YW / 2) * 2 - 0.5)), fz = Math.min(86.999, Math.max(0, (z - s[2] * k + YD / 2) * 2 - 0.5)), ix = fx | 0, iz = fz | 0, tx = fx - ix, tz = fz - iz, i = iz * 128 + ix;
-    return ((d[i] * (1 - tx) + d[i + 1] * tx) * (1 - tz) + (d[i + 128] * (1 - tx) + d[i + 129] * tx) * tz) / 255;
-  },
+  /** Share of the sun that reaches a place in the yard: the yard is an open lot, the sun is everywhere. Kept for callers. */
+  sunAt() { return 1; },
   /** Lamp light on the ground: there are no lamps in this yard. Kept for callers. */
   lightAt(x, z, out) { const o = out || [0, 0, 0]; o[0] = o[1] = o[2] = 0; return o; },
   get state() { return A.state; },
-  info() { return { state: A.state, triangles: Math.round(A.tris), meshes: Object.keys(A.meshes).length, buildMs: A.buildMs }; },
+  info() { return { state: A.state, triangles: Math.round(A.tris), meshes: A.group ? A.group.children.length : 0, buildMs: A.buildMs, light: A.light }; },
 };

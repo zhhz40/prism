@@ -57,8 +57,11 @@ scene.add(key, key.target);
 
 const R = {
   THREE, renderer, scene, camera, world, viewScene, viewCam, quality: 2, isAR: false, env: null,
-  shake() {}, toScreen(x, y, z, out) { return out; }, muzzle: null,
+  shake() {}, muzzle: null,
+  /** As the engine's: a point of the arena -> stage px, and whether it lies behind the camera. */
+  toScreen(x, y, z, out) { const o = out || {}; camera.updateMatrixWorld(); V3.set(x, y, z).applyMatrix4(camera.matrixWorldInverse); o.behind = V3.z > -camera.near; V3.applyMatrix4(camera.projectionMatrix); o.x = (V3.x * 0.5 + 0.5) * View.w; o.y = (0.5 - V3.y * 0.5) * View.h; return o; },
 };
+const V3 = new THREE.Vector3();
 
 // ---- dusk sky (same palette as the engine) ----
 const hexRgb = (h) => [((h >> 16) & 255) / 255, ((h >> 8) & 255) / 255, (h & 255) / 255];

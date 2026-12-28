@@ -2,7 +2,7 @@
 // them a second, the host's bots go by them. Two people with real rooms and lines of their own: test/unit/friendmatch.mjs.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { friendMatch, watch, moved, YARD, CORNER, LIVING, KITCHEN } from './friendmatch.mjs';
+import { friendMatch, watch, moved, YARD, CORNER, LIVING, KITCHEN, PANTRY } from './friendmatch.mjs';
 import { packPose, openPose } from '../../src/net/lean.js';
 import { makeSeats, leastOf } from '../../src/room/seats.js';
 import { makePosts } from '../../src/host/posts.js';
@@ -102,6 +102,40 @@ test('two who are held at one spot: what fits the one who has the least room fit
   b.x = 9; D.say('h', [9, -2.1]); assert.equal(D.P.least(a), 3.5, 'not when he stands elsewhere'); assert.equal(D.P.of(a).length, 2); assert.equal(D.P.of(a)[0].x, 8);
 });
 
+// ---------- people held at one spot (a Room with the camera as its tag check: nobody says where he is) ----------
+const far = (s) => Math.hypot(s.x, s.z), deg = (s) => (Math.atan2(s.x, -s.z) * 180 / Math.PI + 360) % 360;
+test('held at one spot: a place counts for all of them when every one\'s own places speak for that side, that far out, and nothing is known to hide it; who stand apart share nothing', () => {
+  const D = desk('room'), P = D.P, g = D.q('g', 0, 0, 180), h = D.q('h', 0.2, 0, 180); D.say('g', [0, -3.1, 2.2, -2.2, -2.2, -2.2]); D.say('g', [3.1, 0, -3.1, 0, 0, 3.1]); D.say('h', [0, -2.1, 1.1, -1.8]);      // g has room all round, h only two steps to the north
+  assert.deepEqual(P.spot(g).map((q) => q.id), ['g', 'h']); assert.deepEqual(P.spot(h).map((q) => q.id), ['g', 'h']); assert.deepEqual(P.shared(g).map(spot), [[0, -2.1], [1.1, -1.8]], 'what h says is open for g too; what g says farther out is not known to be open for h');
+  assert.deepEqual(P.shared(h).map(spot), P.shared(g).map(spot)); assert.deepEqual(P.of(g).length, 6, 'his own are his own'); assert.deepEqual(spot(P.place(gone, g, true, P.shared(g))), spot(P.pick(gone, g, true, null, P.shared(g))), 'a bot can be asked to come to one of these');
+  assert.ok(P.shared(g).some((s) => spot(P.pick(gone, g, true, null, P.shared(g)))[0] === spot(s)[0]));
+  D.b('b1', 0, -2); D.hide('b1', 'g'); D.go(0.2); assert.deepEqual(P.shared(g).map(spot), [[1.1, -1.8]], 'a bot g did not see two metres to the north: that place is not for both any more');
+  D.show('b1', 'g'); D.H.players.delete('b1'); g.team = 1; h.team = 2; D.go(0.2); assert.equal(P.shared(g, 1), null, 'a bot of the first side fights one of them only'); assert.equal(P.shared(g, 2), null); assert.ok(P.shared(g, 0));
+  g.team = h.team = null; h.x = 3; D.say('h', [3, -2.1, 4.1, -1.8]); assert.equal(P.spot(g), null, 'three metres apart'); assert.equal(P.shared(g), null);
+  const A = desk('room'), a = A.q('g', 0, 0, 180), b = A.q('h', 0, 0, 0); A.say('g', [0, -2.1, 1.1, -1.8]); A.say('h', [0, 2.1, -1.1, 1.8]); assert.ok(A.P.spot(a)); assert.equal(A.P.shared(a), null, 'one has room to the north only, one to the south: no place for both'); assert.ok(b);
+});
+test('held at one spot, all his places before his eyes and a wall beside the picture: a bot comes in right behind that wall, where nobody looks, and not on the ring six metres off', () => {
+  const kitchen = { mapped: true, seats: { tick() {}, list: () => [{ x: 0, z: -2.1 }, { x: 1, z: -1.85 }] }, meets: (x, z) => x > -1.3 && x < 1.6 && z > -2.7 && z < 2, aside: () => 0 };
+  const D = desk('room', { eyes: kitchen }), P = D.P, k = D.q('host', 0, 0, 0), g = D.q('g', 0, 0, 180); D.say('g', [0, -3.1, 2.2, -2.2, -2.2, -2.2]); D.say('g', [3.1, 0, -3.1, 0, 0, 3.1]); assert.equal(P.of(k).length, 2); assert.ok(P.spot(k));
+  assert.equal(P.pick(gone, k, true), null, 'both are in his picture'); assert.equal(P.beside(gone, k), null, 'and beside it are his walls');
+  const s = P.place(gone, k, true); assert.ok(s, 'a spot behind his wall'); assert.ok(P.behind(k, s.x, s.z) && far(s) > 2.7 && far(s) < 4.7, `${far(s).toFixed(1)} m off`); assert.ok(deg(s) < 40 || deg(s) > 320, 'on the side of his places: ' + deg(s).toFixed(0)); assert.ok(far(s) - 2.1 < 2.6, 'a few steps from the place he walks to');
+  g.yaw = 0; D.go(0.1); const t = P.place(gone, k, true); assert.ok(!t || (P.behind(k, t.x, t.z) && deg(t) > 48 && deg(t) < 312), 'the other one looks that way and has no wall there: never where he would see him appear'); g.yaw = 180; D.go(0.1); assert.ok(P.place(gone, k, true));
+  D.b('b1', 0, -2.2); D.go(0.1); assert.equal(P.place(gone, k), null, 'one who is about already goes there only when the person has nobody'); D.H.players.delete('b1');
+  g.x = 9; D.say('g', [9, -3.1, 11.2, -2.2, 6.8, -2.2]); D.go(4); assert.equal(P.spot(k), null); assert.equal(P.place(gone, k, true), null, 'friends who stand apart: as it was, he comes in on the ring');
+});
+test('held at one spot: a place a friend says counts for the host only where his own room lets a bot stand and shows enough of him; his own places need no second look', () => {
+  const asked = []; let shut = (x) => x > 1; const D = desk('room', { eyes: { mapped: true, seats: { tick() {}, list: () => [{ x: 0, z: -3.1 }, { x: 2.2, z: -2.2 }, { x: -2.2, z: -2.2 }], shows: (x, z) => { asked.push([x, z]); return !shut(x, z); } }, meets: () => true, aside: () => 0 } });
+  const P = D.P, h = D.q('host', 0, 0, 180), g = D.q('g', 0, 0, 180); D.say('g', [0, -2.1, 1.4, -1.6, -1.4, -1.6]);      // the host has places farther out on all these sides: by them alone every place of g would be his too, also the one at the edge of his shelf
+  assert.deepEqual(P.shared(h).map(spot), [[0, -2.1], [-1.4, -1.6]], 'not the one where a bot would stand half in his shelf'); assert.deepEqual(P.shared(g).map(spot), [[0, -2.1], [-1.4, -1.6]], 'nor for the friend: it is not for both'); assert.ok(P.shares(g, h) && P.shares(h, g));
+  assert.ok(asked.length && asked.every(([x, z]) => Math.hypot(x, z) < 2.2), 'asked of the friend\'s places alone: his own he has looked at'); assert.equal(P.of(g).length, 3, 'the friend keeps all of his own');
+  shut = () => true; D.go(0.3); assert.equal(P.shared(h), null, 'none of them can be seen in the host\'s room: no place for both'); assert.equal(P.shares(g, h), false); D.b('b1', 1.4, -1.6); D.go(0.1); assert.ok(P.among(D.H.players.get('b1'), g), 'then each goes by his own');
+});
+test('held at one spot, behind a wall that a friend\'s phone has told of: a bot comes in there beside his picture and never in it, for the phone said in which direction a bot was hidden, and half a metre beside him it may be open', () => {
+  const D = desk('room'), P = D.P, g = D.q('g', 0, 0, 0), off = (s) => Math.abs((deg(s) - g.yaw + 540) % 360 - 180), wall = [-20, -10, 0, 10, 20]; D.q('h', 0, 0, 180); D.say('g', [0, -2.1, 1, -1.85]); D.say('h', [0, -3.1, 2.2, -2.2]);
+  for (const a of wall) { D.b('b' + a, 2.6 * Math.sin(a / 57.3), -2.6 * Math.cos(a / 57.3)); D.hide('b' + a, 'g'); } D.go(0.2); for (const a of wall) D.H.players.delete('b' + a); assert.ok(P.behind(g, 0, -3), 'it is known to be behind something');
+  const s = P.hidden(gone, g); assert.ok(!s || off(s) > 48, 'before his eyes, if the wall ends there: ' + spot(s)); g.yaw = 100; D.go(0.1); const t = P.hidden(gone, g); assert.ok(t && off(t) > 48 && far(t) > 2.6, 'he looks elsewhere: behind the wall, and in from there');
+});
+
 // ---------- the bots ----------
 const good = (W, i, share, most, words) => { const w = W.who[i]; assert.ok(w.none <= share, `${words}, ${i ? 'guest' : 'host'}: nobody in reach ${(100 * w.none).toFixed(0)} % of the time`); assert.ok(w.most <= most, `${words}, ${i ? 'guest' : 'host'}: ${w.most.toFixed(1)} s`); };
 test('two friends in one yard and three bots: nobody is without one in reach for long; nobody is seen to jump, none comes too near, none shoots through a wall the phone knows', async () => {
@@ -135,7 +169,7 @@ test('two whose phones never had a fix are held at one spot, one in the garden a
 const ROOMS = { one: () => [at(0, 0, LIVING), at(0, 0, moved(LIVING, -1.5, 1), { off: 9 })], next: () => [at(0, 0, LIVING), at(0, 0, KITCHEN, { off: 11 })], small: () => [at(0, 0, KITCHEN), at(0, 0, LIVING, { off: 11 })] };
 test('a Room as the lobby opens it, the camera as the tag check and nobody says where he is: two friends at one spot both have bots, in one living room and with one of them in the kitchen next door', async () => {
   // [who is where, mode, [share, longest] of the host and of the guest]
-  for (const [where, mode, host, guest] of [['one', 'team', [0.25, 7], [0.25, 7]], ['one', 'ffa', [0.25, 7], [0.25, 7]], ['next', 'team', [0.25, 8], [0.25, 8]], ['next', 'ffa', [0.1, 4], [0.6, 10]], ['small', 'team', [0.5, 15], [0.1, 4]]]) {
+  for (const [where, mode, host, guest] of [['one', 'team', [0.25, 7], [0.25, 7]], ['one', 'ffa', [0.25, 7], [0.25, 7]], ['next', 'team', [0.25, 8], [0.25, 8]], ['next', 'ffa', [0.1, 4], [0.15, 6]], ['small', 'team', [0.3, 9], [0.1, 4]]]) {
     const T = await play({ space: 'room', hit: 'cam', nofix: true, mode, bots: 3, seed: 'd1', people: ROOMS[where]() }), words = `Room, ${where}, ${mode}`;
     assert.equal(T.H.set.hit, 'cam'); for (const i of [0, 1]) { const q = T.who(i); assert.ok(!q.fix && q.x === 0 && q.z === 0, words + ': held at one spot, no place of his own'); }
     const W = await watch(T, 60, { shoot: 7, nearest: () => LEAST.room }); good(W, 0, ...host, words); good(W, 1, ...guest, words);
@@ -191,4 +225,49 @@ test('a guest with an older page, a phone without real cover: the bots do to the
 });
 test('alone nobody asks for places: no search, no place, nothing for the host to go by', async () => {
   const T = await play({ space: 'yard', bots: 2, people: [at(0, 0, YARD)] }); await T.run(12); assert.equal(T.api.posts.of(T.who(0)), null); assert.equal(T.people[0].room.seats.list(T.clock.t).length, 0); assert.equal(T.api.posts.any(), false);
+});
+
+// ---------- people held at one spot, whole matches (last in the file: the matches above are the ones they always were) ----------
+// Everybody at one spot, every room another one (SPEC 18.3, "Two and more at one spot"). A bot at a place is at that place for all of them: two bots stay where everybody there has them in reach, the
+// others go where anybody does. Bars: nobody is without a bot in reach for more than 15 % of a match, or for more than 6 s on end, when there is a bot for each person; nobody is seen to jump or to slide.
+const SPOT = { ...ROOMS, one3: () => [...ROOMS.one(), at(0, 0, moved(LIVING, 1.2, 1.8), { off: 17 })], next3: () => [...ROOMS.next(), at(0, 0, moved(LIVING, -1.5, 1), { off: 17 })], small4: () => [...ROOMS.small(), at(0, 0, moved(LIVING, -1.5, 1), { off: 17 }), at(0, 0, moved(KITCHEN, 0.4, 0.5), { off: 23 })], apart: () => [at(0, 0, KITCHEN), at(0, 0, PANTRY, { off: 11, yaw: 180 })] };
+const room = (where, mode, bots, seed) => play({ space: 'room', hit: 'cam', nofix: true, mode, bots, seed, people: SPOT[where]() });
+/** A match of 45 s -> what watch() says; nobody is seen to jump or to slide, nobody comes too near, nobody hits through what a phone knows. */
+async function spotMatch(where, mode, bots, seed, more = {}) {
+  const T = await room(where, mode, bots, seed), W = await watch(T, 45, { shoot: mode === 'horde' ? 2.5 : 7, nearest: () => LEAST.room, each(now) { if (more.each) more.each(T, now); } });
+  const words = `at one spot, ${where}, ${mode}, ${bots} bots, ${seed}`; assert.equal(W.jumps, 0, words + ': nobody is seen to jump'); assert.equal(W.slides, 0, words + ': nobody is seen to slide'); T.ids.forEach((_, i) => { assert.ok(W.who[i].near <= 5, `${words}: ${W.who[i].near} ticks too near`); assert.ok(W.who[i].blind <= 2, `${words}: ${W.who[i].blind} hits through what the phone knows`); });
+  return { T, W, words };
+}
+test('held at one spot, a living room and the small room next door, Free For All: both have a bot in reach nearly all the time, with three bots, with one, and whoever of them is the host', async () => {
+  for (const [where, bots, seed] of [['next', 3, 'd1'], ['next', 3, 'd3'], ['next', 1, 'd1'], ['small', 2, 'd3'], ['small', 1, 'd1']]) { const { T, W, words } = await spotMatch(where, 'ffa', bots, seed); for (const i of [0, 1]) good(W, i, bots > 1 ? 0.15 : 0.25, 6, words); if (bots > 1) assert.ok(T.bots().some((b) => b.ai && b.ai.rc.kept), words + ': somebody stays where both have him in reach'); }
+});
+test('held at one spot, three and four friends with fewer bots than people: where there is a place for all of them one bot is enough for everybody', async () => {
+  for (const [where, bots, seed] of [['next3', 2, 'd1'], ['small4', 3, 'd2']]) { const { T, W, words } = await spotMatch(where, 'ffa', bots, seed); T.ids.forEach((_, i) => good(W, i, 0.25, 6, words)); }
+});
+test('held at one spot, Last Stand: the waves reach the one in the small room too', async () => {
+  for (const where of ['small', 'next']) { const { W, words } = await spotMatch(where, 'horde', 0, 'd1'); for (const i of [0, 1]) good(W, i, 0.15, 6, words); }
+});
+test('held at one spot, Team Battle with one bot against the host in the small room: while that bot is up the host has him in reach, and when he comes back he is there within moments', async () => {
+  const came = [], born = new Map(), up = new Map();
+  const { T, W, words } = await spotMatch('small', 'team', 3, 'd1', { each(T, now) { const P = T.people[0], me = T.who(0); for (const b of T.bots()) { if (b.team === me.team) continue; const live = b.alive && !b.away; if (live && up.get(b.id) === false) born.set(b.id, now); up.set(b.id, live); if (!live) born.delete(b.id); else if (born.has(b.id) && P.true(b) > 0 && P.room.meets(b.x, b.z)) { came.push(now - born.get(b.id)); born.delete(b.id); } } } });
+  assert.equal(T.who(0).team === T.who(1).team, false); assert.ok(W.who[0].foes > 0.6 && W.who[0].foes <= 1, 'one bot against the host'); assert.ok(W.who[0].lone <= 0.15, `${words}, host: a bot against him is up and not in his reach ${(100 * W.who[0].lone).toFixed(0)} % of that time`); assert.ok(W.who[0].loneMost <= 4, `${words}, host: ${W.who[0].loneMost.toFixed(1)} s`);
+  good(W, 0, 0.3, 9, words); good(W, 1, 0.1, 4, words); assert.ok(came.length >= 1 && Math.max(...came) <= 4, `${words}: in his reach ${came.map((t) => t.toFixed(1))} s after coming in`);
+});
+test('held at one spot with no place in common, one small room open to the north and one to the south: one bot takes turns and neither has him twice as long as the other; with two each has one', async () => {
+  const a = await spotMatch('apart', 'ffa', 1, 'd2'), [x, y] = a.W.who.map((w) => w.none); assert.ok(Math.max(x, y) <= 0.7 && Math.max(x, y) <= 2 * Math.min(x, y), `${a.words}: without him ${(100 * x).toFixed(0)} and ${(100 * y).toFixed(0)} % of the time`);
+  const b = await spotMatch('apart', 'ffa', 2, 'd1'); for (const i of [0, 1]) good(b.W, i, 0.15, 6, b.words);
+});
+test('held at one spot, three friends in one living room, Team Battle with two bots: the bot against the host does not stay at the end of his shelf, where a friend a step beside him has room', async () => {
+  const all = []; let bad = 0, n = 0;
+  for (const seed of ['w1', 'w2', 'w3', 'w5', 'w6', 'w7']) {
+    const { T, W, words } = await spotMatch('one3', 'team', 2, seed, { each(T) { const h = T.who(0), R = T.people[0].room, b = T.bots().find((q) => q.team !== h.team), at = [0, 0]; for (const s of (b && T.api.posts.shared(h, b.team)) || []) { n++; if ((R.stand(s.x, s.z, at) && Math.hypot(at[0] - s.x, at[1] - s.z) > 0.35) || R.share(s) < 0.4) bad++; } } });
+    assert.notEqual(T.who(0).team, T.who(1).team, words); all.push(W.who[0].lone); assert.ok(W.who[0].loneMost <= 6, `${words}, host: ${W.who[0].loneMost.toFixed(1)} s`);
+  }
+  const mean = all.reduce((s, v) => s + v, 0) / all.length, list = all.map((v) => (100 * v).toFixed(0)).join(', '); assert.ok(n > 1000 && bad <= n * 0.03, `${bad} of ${n} times a place counted for the host where a bot stands in his things or is hardly to be seen (without one for ${list} % of the time)`);
+  assert.ok(mean <= 0.12 && Math.max(...all) <= 0.2, `the host has no bot in reach for ${list} % of the time a bot against him is up`);
+});
+test('held at one spot, a friend is tagged: the bots who stay with him wait for him, he is back in a moment; when he is out for good they go to those who still play', async () => {
+  const T = await room('next', 'ffa', 3, 'd1'), kept = () => T.bots().filter((b) => b.alive && b.ai.rc.to === 'g1' && b.ai.rc.met).length, down = (out) => () => { const q = T.who(1); T.who(0).hp = 100; T.who(0).alive = true; q.alive = false; q.hp = 0; q.out = out; q.respawnAt = Infinity; };
+  await T.run(25, () => { T.ids.forEach((_, i) => { T.who(i).hp = 100; }); }); assert.ok(kept() > 0, 'somebody stays with him'); await T.run(2, down(false)); assert.ok(kept() > 0, 'tagged out for a moment');
+  await T.run(1, down(true)); let n = 0; await T.run(15, () => { down(true)(); n += T.bots().filter((b) => b.alive && b.ai.rc.to === 'g1').length; }); assert.equal(n, 0, 'out for good: nobody is bound to him any more');
 });

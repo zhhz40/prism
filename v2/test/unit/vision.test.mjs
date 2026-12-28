@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { darkStep, meanLuma, meanColor, Vision, fresh } from '../../src/client/vision.js';
+import { darkStep, meanLuma, meanColor, Vision, fresh, grainStep } from '../../src/client/vision.js';
 
 const run = (samples, st = { dark: false, run: 0 }) => samples.map((l) => darkStep(st, l).dark);
 
@@ -57,10 +57,11 @@ test('meanColor: the mean of each channel, and the same brightness as meanLuma',
   assert.ok(Number.isNaN(out.luma), 'no pixels: no answer');
 });
 
-/** A stand-in for the page: one canvas (the module makes it once and keeps it) whose read-back is `page.data()`. */
-const page = { data: () => px(0, 0, 0), draws: [], reads: [], canvases: 0 };
+/** A stand-in for the page: one canvas (the module makes it once and keeps it) whose read-back is `page.data()` (8 x 8) with `page.patch` (8 x 8 greys) beside it. */
+const page = { data: () => px(0, 0, 0), patch: null, draws: [], reads: [], canvases: 0 };
+const wide = (d, patch) => { const o = new Uint8ClampedArray(512); for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) { const i = (y * 8 + x) * 4, k = (y * 16 + x) * 4, v = patch ? patch[y * 8 + x] : 0; o.set(d.subarray(i, i + 4), k); o.set([v, v, v, 255], k + 32); } return o; };
 function fakePage(data) {
-  const ctx2d = { drawImage(...a) { page.draws.push(a); }, getImageData(...a) { page.reads.push(a); return { data: page.data() }; } };
+  const ctx2d = { drawImage(...a) { page.draws.push(a); }, getImageData(...a) { page.reads.push(a); return { data: wide(page.data(), page.patch) }; } };
   page.data = data; page.draws.length = 0; page.reads.length = 0;
   globalThis.document = { hidden: false, createElement() { page.canvases++; return { width: 0, height: 0, getContext: () => ctx2d }; } };
   return page;
@@ -77,8 +78,11 @@ test('Vision.tone: with no detector running, the picture itself is sampled, 8 x 
     const a = Vision.tone(video, 100);
     assert.deepEqual([a.r, a.g, a.b, a.n], [40, 30, 20, 1]);
     assert.ok(Math.abs(a.luma - meanLuma(px(40, 30, 20))) < 1e-9);
-    assert.deepEqual(log.reads[0], [0, 0, 8, 8], 'the read-back is 8 x 8 px');
-    assert.deepEqual(log.draws[0].slice(1), [0, 0, 8, 8], 'the whole picture is drawn into those 8 x 8 px');
+    assert.deepEqual(log.reads[0], [0, 0, 16, 8], 'the read-back is 16 x 8 px: the sample and a patch beside it');
+    assert.deepEqual(log.draws[0].slice(1), [0, 0, 8, 8], 'the whole picture is drawn into the first 8 x 8 px');
+    assert.deepEqual(log.draws[1].slice(5), [8, 0, 8, 8], 'and 8 x 8 px of it beside them');
+    assert.deepEqual(log.draws[1].slice(3, 5), [8, 8], 'pixel for pixel');
+    assert.equal(log.draws.length, 2);
     rgb = [200, 200, 200];
     assert.equal(Vision.tone(video, 100.5).n, 1, 'half a second later: the same sample');
     assert.equal(log.reads.length, 1);
@@ -120,6 +124,55 @@ test('Vision.sides: out of the same 64 pixels, how bright the picture is from le
     assert.equal(c.length, 8); assert.ok(c[0] > 0.99 && c[1] > 0.99 && c[4] < 0.03); assert.equal(log.reads.length, 1, 'no second read-back');
     Vision.stop(); assert.equal(Vision.sides(), null);
   } finally { Vision.stop(); delete globalThis.document; }
+});
+
+test('Vision.grid: the 64 coarse dots of the last sample of the whole picture, and nothing after stop', () => {
+  const d = px(10, 20, 30); d.set([200, 150, 100, 255], 9 * 4);
+  fakePage(() => d);
+  try {
+    Vision.stop(); assert.equal(Vision.grid(), null, 'no sample yet');
+    Vision.tone(video, 400); const g = Vision.grid();
+    assert.equal(g.length, 256); assert.deepEqual([...g.subarray(0, 4)], [10, 20, 30, 255]); assert.deepEqual([...g.subarray(36, 40)], [200, 150, 100, 255]);
+    assert.equal(Vision.grid(), g, 'one array for good');
+    Vision.stop(); assert.equal(Vision.grid(), null);
+  } finally { Vision.stop(); page.patch = null; delete globalThis.document; }
+});
+
+// ---- how the camera draws: noise, sharpness and black of a patch pixel for pixel ----
+const rnd = (seed) => () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+const gauss = (r) => Math.sqrt(-2 * Math.log(r() + 1e-9)) * Math.cos(6.2831853 * r());
+test('grainStep: the noise of a flat patch is found, also on a slope; a pattern does not count when flat patches were seen', () => {
+  const r = rnd(7), flat = (sigma, slope = 0) => Float32Array.from({ length: 64 }, (_, i) => 120 + slope * (i % 8) + sigma * gauss(r));
+  Vision.stop(); let g = null;
+  for (let i = 0; i < 8; i++) g = grainStep(flat(6), 40);
+  assert.ok(Math.abs(g.noise * 255 - 6) < 1.8, 'sigma 6 of 255: ' + (g.noise * 255).toFixed(2));
+  Vision.stop();
+  for (let i = 0; i < 8; i++) g = grainStep(flat(2, 9), 40);
+  assert.ok(Math.abs(g.noise * 255 - 2) < 0.8, 'a slope is not noise: ' + (g.noise * 255).toFixed(2));
+  const checks = Float32Array.from({ length: 64 }, (_, i) => ((i + (i >> 3)) & 1 ? 200 : 60));
+  g = grainStep(checks, 40); g = grainStep(checks, 40);
+  assert.ok(g.noise * 255 < 3, 'two patterned patches among eight do not raise it: ' + (g.noise * 255).toFixed(2));
+  assert.ok(Math.abs(g.black - 40 / 255) < 1e-6, 'the darkest of patch and sample');
+  Vision.stop(); assert.equal(Vision.grain(), null, 'stopping forgets it');
+});
+test('grainStep: a sharp edge reads near 1, one spread over four pixels about a third; a flat patch says nothing', () => {
+  const edge = (w) => Float32Array.from({ length: 64 }, (_, i) => 40 + 160 * Math.min(1, Math.max(0, ((i % 8) - 3.5 + w / 2) / w)));
+  Vision.stop();
+  assert.equal(grainStep(new Float32Array(64).fill(90), 20).sharp, -1, 'no edge: not known');
+  assert.ok(grainStep(edge(1), 20).sharp > 0.9);
+  Vision.stop();
+  const s = grainStep(edge(4), 20).sharp; assert.ok(s > 0.2 && s < 0.4, String(s));
+  Vision.stop();
+});
+test('Vision.tone measures the patch with the sample: one read, 8 x 8 px of the picture pixel for pixel, another spot every time', () => {
+  const r = rnd(3); page.patch = Uint8ClampedArray.from({ length: 64 }, () => Math.round(100 + 5 * gauss(r)));
+  const log = fakePage(() => px(90, 90, 90));
+  try {
+    Vision.stop(); Vision.tone(video, 500);
+    const g = Vision.grain(); assert.ok(g && g.n === 1 && g.noise > 0.008 && g.noise < 0.035, JSON.stringify(g));
+    assert.deepEqual(log.draws[1].slice(3, 5), [8, 8]); assert.equal(log.reads.length, 1);
+    Vision.tone(video, 502); assert.notDeepEqual(log.draws[3].slice(1, 3), log.draws[1].slice(1, 3));
+  } finally { Vision.stop(); page.patch = null; delete globalThis.document; }
 });
 
 test('an old "nobody there" stays good while the next look is on its way, so cover holds on a slow phone', () => {

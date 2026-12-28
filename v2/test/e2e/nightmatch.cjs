@@ -1,6 +1,7 @@
-// The night picture in a real match of the built game (SPEC 13.13): node test/e2e/nightmatch.cjs [chip | leave]   (needs dist/, through the slot script; on a busy machine one part at a time)
+// The night picture in a real match of the built game (SPEC 13.13): node test/e2e/nightmatch.cjs [chip | leave | judge]   (needs dist/, through the slot script; on a busy machine one part at a time)
 // A fake phone whose camera shows a drawn dark street. Tagged out on a phone that has only the filter; the graphics chip taken away
-// and given back in the middle of a match; a match left in the middle; one joined while it is running.
+// and given back in the middle of a match; a match left in the middle; one joined while it is running; one that begins while things are
+// still being made ready, on a phone where handing the camera's picture over is slow.
 const fs = require('fs'), path = require('path');
 const { chromium } = require('playwright');
 const { ROOT } = require('../../build.cjs');
@@ -19,8 +20,40 @@ function clip() {
   }
   fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, Buffer.concat(out)); return file;
 }
+/** A match that begins before all the hidden stand-ins (warm.js) are ready, on a phone where each camera picture costs the page 9 ms. Nothing is made ready in play, so what is left stays
+ *  left for the whole match, and still the night picture has to notice what it costs and go over to the filter (night.js, upload). The clock is the test's: every frame comes on
+ *  the beat and the governor (which is not frozen here: no ?test=1) has nothing to say. What three.js would draw is not drawn, and a new
+ *  shader takes 3 ms of that clock. */
+async function judge(b, srv) {
+  const { page, ctx } = await newPage(b, { w: 844, h: 390, touch: true, scale: 1 }), errors = []; page.setDefaultTimeout(60000); page.on('pageerror', (e) => errors.push(String(e.message || e)));
+  await page.addInitScript(fakePhone, { abs: true, gps: false, hold: 90 });
+  await page.addInitScript(() => {
+    const now = performance.now.bind(performance), raf = window.requestAnimationFrame.bind(window); let T = 0, own = false, q = [];
+    performance.now = () => (own ? (T += 0.002) : now()); window.requestAnimationFrame = (f) => (own ? q.push(f) : raf((t) => { if (own) q.push(f); else f(t); }));
+    window.__slow = { ms: 0, n: 0 }; const put = WebGL2RenderingContext.prototype.texImage2D; WebGL2RenderingContext.prototype.texImage2D = function (...a) { if (a[a.length - 1] instanceof HTMLVideoElement && this.canvas.id === 'night') { T += window.__slow.ms; window.__slow.n++; } return put.apply(this, a); };
+    window.__clock = { take() { T = now(); own = true; }, pass(ms) { T += ms; }, step(ms) { T += ms; const at = T, l = q; q = []; for (const f of l) f(at); } };
+  });
+  const cdp = await ctx.newCDPSession(page); await cdp.send('Emulation.setDeviceMetricsOverride', { width: 844, height: 390, deviceScaleFactor: 1, mobile: true, screenOrientation: { type: 'landscapePrimary', angle: 90 } });
+  await page.goto(srv.url + '/dist/index.html'); await page.waitForFunction(() => window.__pt && window.__pt.ready && window.__pt.mods.Engine.stats().warming === 0);
+  const r = await page.evaluate(async () => {
+    const p = window.__pt, G = p.G, E = p.mods.Engine, R = E.R, T3 = window.THREE, C = window.__clock, out = {}, rest = (ms) => new Promise((k) => setTimeout(k, ms)), left = () => E.stats().warming;
+    p.mods.Flow.practice({ mode: 'ffa', world: 'ar', botCount: 1, botLevel: 0, mins: 9, space: 'room' }); while (G.phase !== 'countdown') await rest(20);
+    const make = R.renderer.compile; R.renderer.render = () => {}; R.renderer.compile = function (...a) { C.pass(3); return make.apply(this, a); }; C.take(); const go = async (secs, stop) => { for (let i = 0; i < secs * 60; i++) { C.step(1000 / 60); if (stop && stop()) return true; await rest(i % 3 ? 0 : 12); } return !stop; };
+    // new hidden stand-ins, each with a shader of its own, in the last moment of the 3-2-1: more than there is time for
+    await go(20, () => G.clock.countdown > 0 && G.clock.countdown < 0.5); const geo = new T3.BoxGeometry(1, 1, 1);
+    for (let i = 0; i < 200; i++) { const m = new T3.Mesh(geo, new T3.MeshStandardMaterial()); m.material.defines = { ...m.material.defines, ['LATE_' + i]: 1 }; m.visible = false; m.userData.spare = 2; R.world.add(m); }
+    out.play = await go(6, () => G.phase === 'play'); out.left = left(); const me = p.mods.Host.H.players.get(G.meId), keep = () => { me.hp = 100; return false; };
+    await go(5, () => keep() || (E.night().lift > 0.6 && window.__slow.n > 3)); await go(2.5, keep); out.before = E.night(); window.__slow.ms = 9; window.__slow.n = 0;      // the first two seconds of a phase say nothing about anybody
+    await go(12, () => keep() || E.night().how === 'filter'); return { ...out, still: left(), pics: window.__slow.n, after: E.night(), tier: E.stats().tier, phase: G.phase, errors: p.errors };
+  });
+  check('a match that began before everything was ready: the stand-ins left over stay left over', r.play && r.left > 0 && r.still > 0 && r.phase === 'play', { left: r.left, still: r.still });
+  check('...and still the night picture notices that handing the camera over is slow, and goes over to the filter', (r.before.how === 'full' || r.before.how === 'half') && r.after.how === 'filter' && r.after.why === 'slow' && r.pics <= 24, r);
+  errors.push(...r.errors); check('no errors on that page', !errors.length, errors); await page.close();
+}
 (async () => {
   const srv = await startServer(0), b = await chromium.launch({ args: [...ARGS, '--use-file-for-fake-video-capture=' + clip()] }), { page, ctx } = await newPage(b, { w: 844, h: 390, touch: true, scale: 1 }), errors = [];
+  const done = async () => { await b.close(); await srv.close(); const bad = results.filter((x) => !x).length; console.log(`${results.length - bad} of ${results.length} ok`); process.exit(bad ? 1 : 0); };
+  if (PART === 'judge') { await judge(b, srv); await done(); }
   page.setDefaultTimeout(40000); page.on('pageerror', (e) => errors.push(String(e.message || e)));
   await page.addInitScript(fakePhone, { abs: true, gps: false, hold: 90 }); const cdp = await ctx.newCDPSession(page); await cdp.send('Emulation.setDeviceMetricsOverride', { width: 844, height: 390, deviceScaleFactor: 1, mobile: true, screenOrientation: { type: 'landscapePrimary', angle: 90 } });
   await page.goto(srv.url + '/dist/index.html?test=1&seed=16&q=2'); await page.waitForFunction(() => window.__pt && window.__pt.ready); await page.evaluate(helpers);
@@ -60,5 +93,6 @@ function clip() {
   check('...and the line about the ground comes there too', told, (await see()).lines);
   }
   errors.push(...await page.evaluate(() => window.__pt.errors)); check('no errors on the page', !errors.length, errors);
-  await b.close(); await srv.close(); const bad = results.filter((x) => !x).length; console.log(`${results.length - bad} of ${results.length} ok`); process.exit(bad ? 1 : 0);
+  if (!PART) { await page.close(); await judge(b, srv); }
+  await done();
 })().catch((e) => { console.error(e); process.exit(2); });

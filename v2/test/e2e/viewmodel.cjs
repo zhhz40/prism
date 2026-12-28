@@ -1,5 +1,5 @@
 // E2E for src/render/viewmodel.js (SPEC 13.19): the blaster held in two gloved hands.
-//   node test/e2e/viewmodel.cjs [--only stage,held,scope,fire,reload,switch,moves,arms,picture,light,cost,game,throw]
+//   node test/e2e/viewmodel.cjs [--only stage,held,scope,fire,reload,switch,moves,arms,picture,light,sight,cost,game,throw]
 // Part one drives demo/viewmodel-engine.demo.js (the real Engine and Viewmodel on a manual clock, fake G state and bus
 // events) and measures what is drawn: where the blaster and both hands sit, how it trails a turn, where the sight
 // lands, what a shot and a reload do, how it takes the room's light, and what it costs.
@@ -48,7 +48,7 @@ async function demoPart(browser, srv) {
       check(tag + 'with its hands and forearms it stays in the lower right: nothing left of the bottom-centre', st.x0 >= 0.34 && st.x1 - st.x0 <= 0.62, { x0: st.x0, x1: st.x1 });
       check(tag + 'nothing over the centre dot, nothing in the upper half', st.clear >= (r.real ? 0.07 : 0.10) && st.top >= (r.real ? 0.51 : 0.52) && st.centre === 0, { clear: st.clear, top: st.top, centre: st.centre });
       check(tag + 'the support hand is clearly in the picture, with its wrist and forearm', st.handL >= (CUPPED.includes(w) || r.real ? 0.009 : 0.012) && inPic(pr.handL.back) && (r.real || inPic(pr.handL.wrist)) && (r.real || CUPPED.includes(w) || inPic(pr.handL.arm)), { px: st.handL, back: pr.handL.back, wrist: pr.handL.wrist, arm: pr.handL.arm });
-      check(tag + 'the trigger hand is in the picture', r.real ? st.handR > 0 : st.handR >= 0.005 && inPic(pr.handR.back, 1.02), { px: st.handR, back: pr.handR.back });
+      check(tag + 'the trigger hand is in the picture, or under its lower edge as a hand of true size is', r.real ? st.handR > 0 || pr.handR.back[1] < -1.2 : st.handR >= 0.005 && inPic(pr.handR.back, 1.02), { px: st.handR, back: pr.handR.back });
       check(tag + 'no arm ends in mid-air: both forearms leave by the edge of the picture', off(pr.handL.end) && off(pr.handR.end), { L: pr.handL.end, R: pr.handR.end });
       check(tag + 'the muzzle is below and right of the centre dot', pr.muzzle[0] > 0.02 && pr.muzzle[0] < 0.36 && pr.muzzle[1] < (r.real ? -0.12 : -0.14) && pr.muzzle[1] > -0.6, pr.muzzle);
       const same = ['p', 'r'].every((k) => r.sim.pr.rig[k].every((v, i) => Math.abs(v - r.ar.pr.rig[k][i]) < 1e-6));
@@ -379,6 +379,31 @@ async function demoPart(browser, srv) {
     check('light: the room counts once: the shader adds nothing to the engine\'s lamps, and what the blaster mirrors times the exposure is the room\'s level', r.dark.shader.every((v) => v === 1) && r.sun.shader.every((v) => v === 1) && Math.abs(r.dark.env * r.dark.expo - 0.35) < 0.02 && Math.abs(r.sun.env * r.sun.expo - 1.6) < 0.1, { dark: [r.dark.shader, r.dark.env, r.dark.expo], sun: [r.sun.shader, r.sun.env, r.sun.expo] });
     check('light: the value is read from ctx.mods.Engine.camLight and eased, with its tint', Math.abs(r.dark.room[1] - 0.35) < 0.03 && Math.abs(r.sun.room[1] - 1.6) < 0.05 && r.warm.room[0] > r.warm.room[1] && r.warm.room[1] > r.warm.room[2], { dark: r.dark.room, sun: r.sun.room, warm: r.warm.room });
     check('light: the training range keeps its own light, and a broken value is ignored', r.range.room.every((v) => v === 1) && Math.abs(r.range.body - r.rangeNone.body) < 1.5 && r.junk.room.every((v) => v === 1), { range: r.range, junk: r.junk.room });
+  }
+
+  // ---- 6b. what the eye sees through a sight with a lit mark: a white wall, white cloud and a dark corner, with the
+  //         black a camera has in a bright room (film.js)
+  if (want('sight')) for (const w of ['pulse', 'trident']) {
+    const r = await run((w) => {
+      const d = window.__demo, G = d.G, E = d.Engine, R = d.R, gl = R.renderer.getContext(), src = gl.canvas, out = {};
+      const cv = document.createElement('canvas'), N = 60, dpr = src.width / 844; cv.width = cv.height = N * 2; const g = cv.getContext('2d', { willReadFrequently: true });
+      const lab = (c) => { const l = c.map((v) => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }), x = [[0.4124, 0.3576, 0.1805], [0.2126, 0.7152, 0.0722], [0.0193, 0.1192, 0.9505]].map((k, i) => { const t = (k[0] * l[0] + k[1] * l[1] + k[2] * l[2]) / [0.95047, 1, 1.08883][i]; return t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116; }); return [116 * x[1] - 16, 500 * (x[0] - x[1]), 200 * (x[1] - x[2])]; };
+      const off = (a, b) => +Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]).toFixed(1);
+      for (const [name, light, wall] of [['dark', 30, [62, 54, 44]], ['cloud', 235, [250, 250, 250]], ['wall', 170, [205, 202, 196]]]) {
+        E.pinCamLight(light); d.reset(w, 'open', 'ar'); d.run(1.5); G.self.adsOn = true; d.run(0.6, (t) => { G.self.ads = Math.min(1, t / 0.2); }); d.draw();
+        for (const p of R.renderer.info.programs) { const at = gl.getUniformLocation(p.program, 'ptCam'); if (at) { R.renderer.state.useProgram(p.program); gl.uniform4f(at, 0, 0, 1, name === 'dark' ? 0.012 : 0.045); } }
+        d.draw(); g.fillStyle = `rgb(${wall})`; g.fillRect(0, 0, N * 2, N * 2); g.drawImage(src, src.width / 2 - N * dpr, src.height / 2 - N * dpr, N * 2 * dpr, N * 2 * dpr, 0, 0, N * 2, N * 2);
+        const px = g.getImageData(0, 0, N * 2, N * 2).data, ring = (a, b, ok) => { const s = [0, 0, 0]; let n = 0; for (let y = 0; y < N * 2; y++) for (let x = 0; x < N * 2; x++) { const X = x + 0.5 - N, Y = y + 0.5 - N, q = Math.hypot(X, Y); if (q >= a && q < b && (!ok || ok(X, Y))) { const i = (y * N * 2 + x) * 4; s[0] += px[i]; s[1] += px[i + 1]; s[2] += px[i + 2]; n++; } } return s.map((v) => v / Math.max(1, n)); };
+        const glass = lab(ring(8, 11)), heart = lab(ring(0, 1.5)), by = []; for (let q = 0.5; q < 8; q += 0.5) by.push(+lab(ring(q, q + 0.7))[0].toFixed(1));
+        const o = out[name] = { wall: +lab(wall)[0].toFixed(1), glass: +glass[0].toFixed(1), tint: off([0, glass[1], glass[2]], [0, lab(wall)[1], lab(wall)[2]]), heart: off(heart, glass), by, rim: Math.min(...by) };
+        if (w === 'trident') { const diag = (x, y) => Math.abs(Math.abs(x) - Math.abs(y)) < 0.4 * Math.max(Math.abs(x), Math.abs(y)); let best = 0; for (let q = 12; q < 24; q += 0.5) best = Math.max(best, off(lab(ring(q, q + 0.6, diag)), glass)); o.ring = best; }
+      }
+      E.pinCamLight(); d.reset('pulse', 'open', 'ar'); return out;
+    }, w);
+    const bright = [r.wall, r.cloud], all = [...bright, r.dark];
+    check(`sight ${w}: what is seen through the glass is a shade darker than without it, never lighter, and keeps its colour`, all.every((o) => o.glass < o.wall - 1 && o.glass > 0.8 * o.wall && o.tint < 4.5), r);
+    check(`sight ${w}: the lit mark stands out from a white wall and white cloud`, w === 'pulse' ? r.wall.heart >= 32 && r.cloud.heart >= 29 && r.dark.heart >= 65 : Math.min(r.wall.heart, r.wall.ring) >= 45 && Math.min(r.cloud.heart, r.cloud.ring) >= 40 && Math.min(r.dark.heart, r.dark.ring) >= 75, r);
+    check(`sight ${w}: a thin dark rim lies round the heart of the mark, as round the dot at the hip`, bright.every((o) => o.rim < o.glass - 25 && o.by[o.by.length - 1] > o.glass - 4) && all.every((o) => o.by[1] > o.rim + 20), r);
   }
 
   // ---- 7. cost, quality tiers, skins, a long soak

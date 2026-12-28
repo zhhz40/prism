@@ -206,7 +206,7 @@ function freshState() {
     lowUntil: 0, lowSaid: false, hpUntil: 0, hpSaid: false, streak: null, waved: false, noteKey: '', noteUntil: 0,
     cover: newCover(), blind: -1,
     tgtId: null, tgtHp: -1, tgtM: -1, tgtKind: '', tgtUntil: 0, confirmUntil: 0, tagName: '', tagWho: '', tagN: 0, tagCash: 0, mayAt: 0, mayQuiet: 0, buzz: null, hurtAt: -9, myK: -1, sumT: -1, lockOut: null, late: '', lateUntil: 0, lateAt: -9, outSaid: false, chanceAt: -9, too: '',
-    promptKind: '', needUntil: 0, needTxt: '', sightN: 0, pullAt: -9, sightUntil: 0, sightQuiet: 0, foundAt: -99, shotAt: -9, aimAt: -9, noteAt: -9, ring: -1,
+    promptKind: '', needUntil: 0, needTxt: '', sightN: 0, pullAt: -9, sightUntil: 0, sightQuiet: 0, foundAt: -99, shotAt: -9, aimAt: -9, noteAt: -9, ring: -1, wroteNew: false,
     alertIdx: -1, alertM: -1, alertTm: -1, alertRot: 999, warnRot: 999, warnOn: false,
     clock: -1, respawnN: -1, respawnBar: -1, cdN: -99, goUntil: 0, killer: null, offer: false,
     b1: -1, b2: -1, boardOn: false, qHead: 0, qLen: 0, toastUntil: 0, toastAt: 0, newsAt: -9, sayNext: '',
@@ -286,7 +286,7 @@ function collect() {
     energyN: $('hudEnergyN'), cells: all('#hudEnergy i'),
     ammo: $('hudAmmo'), gunUse: useOf(q('#hudAmmo .h-gun')), mag: $('hudMag'), magMax: $('hudMagMax'), weapon: $('hudWeapon'), mark: $('hudMark'), markTag: $('hudMarkTag'), modeUse: useOf(q('#hudAmmo .h-md')), mode: q('#hudAmmo .h-md'), altUse: useOf(q('#hudAmmo .h-alt')), altMag: $('hudAltMag'), ammoBar: $('hudAmmoBar'), ticks: all('#hudTicks i'),
     respawn: $('hudRespawn'), rsLab: $('hudRsLab'), rsBy: $('hudRsBy'), rsHow: $('hudRsHow'), rsGl: q('#hudRespawn .h-gl'), rsUse: useOf(q('#hudRespawn .h-gl')), rsN: $('hudRsN'), rsBar: $('hudRsBar'),
-    count: $('hudCount'), countN: q('#hudCount b'), briefB: q('#hudBrief b'), briefT: q('#hudBrief span'), briefE: q('#hudBrief em'),
+    count: $('hudCount'), countN: q('#hudCount b'), brief: $('hudBrief'), briefB: q('#hudBrief b'), briefT: q('#hudBrief span'), briefE: q('#hudBrief em'),
     board: $('hudBoard'), bdTitle: q('.h-bd-head b'), bdSub: q('.h-bd-head span'), bdClock: q('.h-bd-head i'), bdFoot: q('.h-bd-foot'),
     tabs: all('.h-bd-tab').map((node) => ({
       node, name: node.querySelector('.h-tn span'), total: node.querySelector('.h-tn b'),
@@ -444,7 +444,7 @@ const BUZZ = { tag: [45, 45, 170], out: [300, 90, 300, 90, 520], back: [70, 60, 
 function news(node, ms) {
   for (const n of [el.say, el.banner, el.toast]) if (n !== node && (n !== el.toast || !pro())) { const r = running.get(n); if (r) r.cancel(); }
   if (node !== el.say) S.sayNext = S.sayNext && node === el.banner ? S.sayNext : '';
-  S.newsAt = G.now; play(node, KF.line, ms, 'linear');
+  S.newsAt = G.now; S.wroteNew = true; play(node, KF.line, ms, 'linear');
 }
 const pro = () => !!G.cfg && G.cfg.controls === 'pro';
 const reading = (node) => { const r = running.get(node); return !!r && r.playState === 'running'; };
@@ -638,8 +638,8 @@ function update(dt, now) {
   tickRespawn(s, now); tickCountdown(now); tickClock(); tickBoss(now); tickPick();
   tickCounts(); tickBuzz();
   if (S.boostAt && now >= S.boostAt) { S.boostAt = 0; boostLine(s); }
-  if (now >= S.slowAt) { S.slowAt = now + 0.25; tickSlow(s, now); }
-  tickOuts(s, now);
+  const slow = now >= S.slowAt; if (slow) { S.slowAt = now + 0.25; tickSlow(s, now); }
+  tickOuts(s, now); tickWrote(slow);
   if (now >= S.sightAt) { S.sightAt = now + 0.1; tickSight(s, now); }
   const cf = G.cfg || {}; if (cf.radar) drawRadar(s, now, dt); if (cf.controls === 'pro') drawCompass(s);
 }
@@ -903,7 +903,7 @@ function tickTarget(s, now) {
     if (m !== S.tgtM) { S.tgtM = m; put(el.tgtM, m + ' m'); }
   }
   // a friend whose plate hangs over them in the picture needs no second label (SPEC 13.10), and no friend's name stands on somebody who is out, or may be
-  // a bot has its name over its head: here only a thin line and the metres, for a moment, when it is new in the sights and when its health changes
+  // a bot: only a thin line and the metres, for a moment, when it is new in the sights and when its health changes; nothing hangs over its head meanwhile (Hud.aims, actors.js)
   flag(el.target, 'is-on', !!t && (S.tgtKind !== 'bot' || (now < S.tgtUntil && !S.warnOn && !(s.ads > 0.5))) && !Lock.on(t.id) && !((Lock.out !== null || Lock.maybe !== null) && isReal(t.id)));
 }
 const isReal = (id) => { const p = G.players.get(id); return !!p && !(p.bot > 0) && G.world === 'ar'; };
@@ -1439,16 +1439,47 @@ function tapeMark(g, s, x, z, col, mid, ppd, H, d) {
   g.fillStyle = col; diamond(g, mid + off * ppd, H - 3.2 * d, 3 * d); g.fill();
 }
 
+// ---------------------------------------------------------------- what is written over the picture, for the renderer
+/** What the play screen writes over the picture for a while: the news line, a note, a boss's bar, the line of the upgrades, the card of the 3-2-1, the board and
+ *  "You are out". A bot's name over its head makes way under them (actors.js asks Hud.written): two things in one place are read as neither. A box is taken from
+ *  the layout in the frame its words come or change, and four times a second while they stand (with tickSlow): never in every frame. Stage px. */
+const wrote = [];      // { node, on(): its words stand, was, live: it has a box, x0, y0, x1, y1 }
+function initWrote() {
+  const has = (name) => () => !!(root._k && root._k[name]), runs = (node) => () => reading(node);
+  wrote.length = 0;
+  for (const [node, on] of [[el.say, runs(el.say)], [el.banner, runs(el.banner)], [el.toast, runs(el.toast)], [el.boss, has('boss')], [el.pick, has('picking')], [el.brief, has('cd')], [el.board, has('boarding')], [el.respawn, has('dead')]])
+    wrote.push({ node, on, was: false, live: false, x0: 0, y0: 0, x1: 0, y1: 0 });
+}
+function tickWrote(slow) {
+  const again = slow || S.wroteNew; S.wroteNew = false;
+  for (let i = 0; i < wrote.length; i++) {
+    const w = wrote[i], on = w.on();
+    if (on && (again || !w.was)) { const n = w.node, wd = n.offsetWidth; w.x0 = n.offsetLeft; w.y0 = n.offsetTop; w.x1 = w.x0 + wd; w.y1 = w.y0 + n.offsetHeight; w.live = wd > 0; } else if (!on) w.live = false;
+    w.was = on;
+  }
+}
+function written(x0, y0, x1, y1) {
+  if (!root || !(G.phase === 'play' || G.phase === 'countdown')) return false;
+  for (let i = 0; i < wrote.length; i++) { const w = wrote[i]; if (w.live && x1 > w.x0 && x0 < w.x1 && y1 > w.y0 && y0 < w.y1) return true; }
+  return false;
+}
+
 // ---------------------------------------------------------------- module
 export const Hud = {
   init(c) {
     ctx = c; root = c && c.dom ? c.dom.hud : null; if (!root) return;
     root.innerHTML = sprite() + tplFx() + tplMid() + tplTop() + tplCorners() + tplDash() + tplControls() + tplOverlays();
-    freshState(); collect(); bindPress(); bindBus();
+    freshState(); collect(); initWrote(); bindPress(); bindBus();
   },
   update,
   /** Stands my mark (OUT, BACK IN) over this person now? Then their plate makes way for it (actors.js). */
   marked(id) { for (const m of outs) if (m.on && m.id === id) return true; return false; },
-  /** Is this the one in my sights (or was it half a second ago)? Its health stands under the dot then: a bot needs no plate over its head meanwhile (actors.js). */
-  aims(id) { return S.tgtId === id && G.now - S.aimAt < 0.5; },
+  /** Is this the one in my sights (or was it half a second ago), with its health told under the dot? A bot needs no plate over its head meanwhile (actors.js).
+   *  Not through a scope and not under a grenade warning: the thin line never stands there (tickTarget), so the plate keeps its place and the health is still told once. */
+  aims(id) {
+    const s = G.self; if (!s || s.ads > 0.5 || S.warnOn) return false;
+    return (!!s.target && s.target.id === id) || (S.tgtId === id && G.now - S.aimAt < 0.5);
+  },
+  /** Does something the play screen has written just now lie on this box of the stage (px)? A bot's name makes way under it (actors.js). */
+  written,
 };

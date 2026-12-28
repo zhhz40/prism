@@ -36,6 +36,9 @@ async function sampleAllocations(page, run) {
     const step = (s) => page.evaluate((x) => { window.__step(x); return window.__info(); }, s);
     const ev = (fn, arg) => page.evaluate(fn, arg);
 
+    // Numbers jump off whoever I hit on the Pro screen only (SPEC 13.18): the rules below are its rules, and the simple screen has a check of its own.
+    await ev(() => { window.__fx.G.cfg.controls = 'pro'; });
+
     // --- scene objects ---------------------------------------------------------------------------------------------
     const objs = await ev(() => window.__fx.R.world.children.filter((o) => /^fx-/.test(o.name)).map((o) => [o.name, o.type, o.renderOrder]));
     check('adds exactly three meshes (particles, numbers, brass) and one light to R.world', objs.length === 4 && objs.filter((o) => o[1] === 'Mesh').length === 3 && objs.some((o) => o[1] === 'PointLight'), JSON.stringify(objs));
@@ -113,6 +116,21 @@ async function sampleAllocations(page, run) {
       fresh(); hit('a', 11, false, false); tick(3); out.gone = Fx.stats().digits;
       return out;
     });
+    // the simple screen says a hit once, at the dot (the mark, the thin line, OUT +23): no number over the fight
+    const plain = await ev(() => {
+      const { Fx, G, bus, tick, reset, place, addPlayer, addBoss } = window.__fx, out = {};
+      const hit = (to, dmg, head, kill) => bus.emit('hitconfirm', { to, zone: head ? 'head' : 'body', dmg, kill, head });
+      const fresh = () => { reset(); place(-28, -6, 90, 0); addPlayer('a', -20, -6, 270, 0); };
+      G.cfg.controls = 'simple';
+      fresh(); hit('a', 44, false, false); bus.emit('damage', { to: 'a', by: 'host', amt: 44, src: 'pulse', zone: 'body', hp: 50, absorbed: 0, me: false, mine: true, fromYaw: 0 }); tick(0.05); out.hit = Fx.stats().digits;
+      fresh(); hit('a', 154, true, true); bus.emit('kill', { by: 'host', to: 'a', mine: true, me: false, head: true }); tick(0.05); out.tag = Fx.stats().digits;
+      fresh(); addBoss('tempest', -20, -3, 270); hit('tempest', 24, false, false); tick(0.05); out.boss = Fx.stats().digits;
+      G.cfg.controls = 'pro'; hit('a', 44, false, false); tick(0.05); out.pro = Fx.stats().digits;
+      G.cfg.controls = 'simple'; tick(0.05); out.left = Fx.stats().digits; G.cfg.controls = 'pro';
+      return out;
+    });
+    check('the simple screen: no number jumps off a hit, a tag or a boss (the mark at the dot says it once); the Pro screen shows them', plain.hit === 0 && plain.tag === 0 && plain.boss === 0 && plain.pro === 2, JSON.stringify(plain));
+    check('... and one that was in the air when the buttons were changed is gone with them', plain.left === 0, JSON.stringify(plain));
     check('hitconfirm + damage{mine} for one hit show one number', nums.dedupe === 2 && nums.dedupeRev === 2, JSON.stringify([nums.dedupe, nums.dedupeRev]));
     check('damage by others shows no number', nums.notMine === 0);
     check('rapid hits merge into one running total', nums.merge === 3, `${nums.merge} digits`);

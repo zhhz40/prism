@@ -25,11 +25,21 @@ function grainTexture(aniso) {
     const i = (y * N + x) * 4, b = blotch(x, y), m = mid(x, y), f = fine(x, y);
     d[i] = Math.round(255 * (0.5 + 0.34 * (f - 0.5) + 0.16 * (m - 0.5)));           // R: bump height (fine grain)
     d[i + 1] = Math.round(255 * clamp(0.80 + 0.16 * b + 0.07 * m - 0.03 * f, 0, 1));  // G: roughness mottling
-    d[i + 2] = 255; d[i + 3] = 255;
+    d[i + 2] = Math.round(255 * clamp(0.25 + 0.42 * (m - 0.5) + 0.12 * (f - 0.5), 0.02, 0.5));   // B, lower half: patches rubbed smooth (above a quarter) or gone dull; upper half: scratches
+    d[i + 3] = 0;                                                             // A: dust
   }
   for (let s = 0; s < 46; s++) {                                           // handling marks: slightly shinier hairlines
     let x = rng() * N, y = rng() * N; const a = (rng() - 0.5) * 0.7 + (rng() < 0.2 ? 1.57 : 0), len = 6 + rng() * 34, k = 0.80 + rng() * 0.12;
     for (let t = 0; t < len; t++) { const i = ((Math.floor(y) & 255) * N + (Math.floor(x) & 255)) * 4; d[i + 1] = Math.round(d[i + 1] * k); x += Math.cos(a); y += Math.sin(a); }
+  }
+  const rub = makeRng(131);
+  for (let s = 0; s < 64; s++) {                                           // B: scratches, a few of them long and two wide
+    let x = rub() * N, y = rub() * N; const a = (rub() - 0.5) * 0.9 + (rub() < 0.25 ? 1.3 : 0), long = rub() < 0.10, len = long ? 40 + rub() * 70 : 6 + rub() * 30, k = 165 + rub() * 90, bend = (rub() - 0.5) * 0.012;
+    for (let t = 0; t < len; t++) { const u = Math.sin(Math.PI * t / len), c = a + bend * t; for (let w = 0; w < (long ? 2 : 1); w++) { const i = (((Math.floor(y) + w) & 255) * N + (Math.floor(x) & 255)) * 4; d[i + 2] = Math.max(d[i + 2], Math.round(k * u)); } x += Math.cos(c); y += Math.sin(c); }
+  }
+  for (let s = 0; s < 520; s++) {                                          // A: specks of dust, some of them fibres
+    const x = Math.floor(rub() * N), y = Math.floor(rub() * N), k = 90 + rub() * 165, n = rub() < 0.12 ? 3 + Math.floor(rub() * 5) : 1, a = rub() * 6.28;
+    for (let t = 0; t < n; t++) { const i = (((y + Math.round(Math.sin(a) * t)) & 255) * N + ((x + Math.round(Math.cos(a) * t)) & 255)) * 4; d[i + 3] = Math.max(d[i + 3], Math.round(k)); }
   }
   const t = new THREE.DataTexture(d, N, N, THREE.RGBAFormat);
   t.wrapS = t.wrapT = THREE.RepeatWrapping; t.generateMipmaps = true; t.minFilter = THREE.LinearMipmapLinearFilter; t.magFilter = THREE.LinearFilter;
@@ -54,7 +64,7 @@ function fxTexture() {
     for (let i = 0; i < 4; i++) { g.save(); g.rotate(i * Math.PI / 2); g.fillRect(-1.6, 34, 3.2, 12); g.restore(); }
   });
   // the aim marks are drawn at the size they have on screen, so they stay crisp
-  cell('aimdot', () => { glow(60, [[0, 1], [0.30, 1], [0.42, 0.30], [0.7, 0.08], [1, 0]]); });
+  cell('aimdot', () => { glow(60, [[0, 1], [0.30, 1], [0.42, 0.30], [0.7, 0.08], [1, 0]]); });      // a small lamp: hot heart, soft spill
   cell('aimring', () => {
     g.shadowColor = '#fff'; g.shadowBlur = 7; g.strokeStyle = g.fillStyle = '#fff'; g.lineWidth = 4.5; g.lineCap = 'round';
     for (let i = 0; i < 4; i++) { g.beginPath(); g.arc(0, 0, 48, i * Math.PI / 2 + 0.22, (i + 1) * Math.PI / 2 - 0.22); g.stroke(); }
@@ -98,6 +108,10 @@ function decalTexture(onRedraw) {
 // every blaster and a finish change is a handful of uniforms.
 const STYLE = { plain: 0, stripes: 1, camo: 2, weave: 3, metal: 4, glow: 5, flow: 6, holo: 7, fade: 8, patina: 9, contour: 10, circuit: 11, marble: 12 };
 export const VM_TIME = { value: 0 };          // seconds, shared by every finish that moves
+/** Where the weapon is, for all of them at once: rot turns a direction of the weapon's own view into one of the place (so what it
+ *  mirrors stays with the room when the phone turns), tint is the colour of the light there while the place itself is not known, hue how
+ *  much of its colour what comes from all round keeps on weapon and gloves (1 all of it). Made by the viewmodel. */
+export const PLACE = { rot: { value: null }, tint: { value: null }, hue: { value: 1 } };
 export const FINISH_PARS = `
 varying vec4 vSurf;
 varying vec4 vTone;
@@ -295,14 +309,16 @@ void main() {
   if ( k == 7 && uAim > 0.5 ) gl_Position.z = -0.99 * gl_Position.w;   // the aim mark is seen through the sight, not covered by it
 }`,
     // light adds and leaves the canvas alpha alone (see additive); the aim mark covers what is behind its heart and
-    // darkens it a little around, so it reads on a sunlit wall as well as in the dark
+    // darkens it around, most in a thin rim at its edge (as the dot at the hip has), so it reads on a white wall and on cloud as well as in the dark
     fragmentShader: `uniform sampler2D map; uniform float uFade; varying vec2 vUv; varying vec3 vCol; varying float vHow;${GAS_GLSL}
 void main() {
   if ( vHow > 2.5 ) { gl_FragColor = gas( vHow > 3.5 ? 1.0 : 0.0, vCol ) * uFade; return; }
   vec3 c = linearToOutputTexel( vec4( vCol, 1.0 ) ).rgb;
   float a = vHow < 0.5 ? 1.0 : texture2D( map, vUv ).a;
   if ( vHow < 1.5 ) gl_FragColor = vec4( c * a * uFade, 0.0 );
-  else { float core = smoothstep( 0.45, 0.85, a ); gl_FragColor = vec4( c * ( core + 0.22 * a * ( 1.0 - core ) ), max( core, 0.42 * smoothstep( 0.03, 0.35, a ) ) ) * uFade; }
+  else {      // a lamp seen in the glass: a full heart, a little light round it, and a dark shade under both that keeps it readable on any ground
+    float core = smoothstep( 0.45, 0.85, a );
+    gl_FragColor = vec4( c * ( core + 0.22 * a * ( 1.0 - core ) ), max( core, 0.42 * smoothstep( 0.03, 0.35, a ) + 0.26 * smoothstep( 0.10, 0.42, a ) ) ) * uFade; }
 }`,
   });
   m.blending = THREE.CustomBlending; m.blendEquation = THREE.AddEquation; m.blendSrc = m.blendSrcAlpha = THREE.OneFactor; m.blendDst = m.blendDstAlpha = THREE.OneMinusSrcAlphaFactor;
@@ -352,10 +368,19 @@ export function fadeLook(set, f) {
 }
 export function lightLook(set, env, glass) { const e = set.real ? REAL_ENV : PBR_ENV; set.solid.envMapIntensity = e * env; if (set.hand) set.hand.envMapIntensity = e * env; if (set.decal) set.decal.envMapIntensity = e * env; if (set.plain) set.plain.value = env; set.glass.envMapIntensity = GLASS_ENV * glass; }
 export const lookLevels = (set) => ({ env: set.solid.envMapIntensity / (set.real ? REAL_ENV : PBR_ENV), glass: set.glass.envMapIntensity / GLASS_ENV });
+const ORDER = ['REAL_HAND', 'REAL_BUMP', 'REAL_MIX', 'REAL_PULL', 'REAL_MARKS', 'REAL_PLAIN', 'REAL_LEFT'];
+/** Switch defines of a packed model's material on and off, always in the same order: three.js names a shader by them as they come, and one that is there must be found again. True if any changed. */
+export function setDefines(m, want) {
+  const d = m.defines, all = { ...d }; let moved = false;
+  for (const k of Object.keys(want)) if (want[k] !== (k in d)) { moved = true; if (want[k]) all[k] = 1; else delete all[k]; }
+  if (!moved) return false;
+  for (const k of ORDER) if (k in all) { const v = all[k]; delete all[k]; all[k] = v; }
+  m.defines = all; return true;
+}
 export function envLook(set, env) {
   for (const k of ['solid', 'hand', 'decal', 'glass']) if (set[k] && set[k].envMap !== env) {
     set[k].envMap = env; set[k].needsUpdate = true;
-    if (set.real && k !== 'glass') { if (env) delete set[k].defines.REAL_PLAIN; else set[k].defines.REAL_PLAIN = 1; }
+    if (set.real && k !== 'glass') setDefines(set[k], { REAL_PLAIN: !env });
   }
 }
 export function bumpLook(set, map) { if (!set.real && set.solid.bumpMap !== map) { set.solid.bumpMap = map; set.solid.needsUpdate = true; } }

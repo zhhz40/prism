@@ -34,6 +34,19 @@ export const BUILD = {
   colossus: { trunk: 1.22, arms: 1.26, legs: 1.24, head: 1, la: 1, ll: 0.95, sway: 0.5, hunch: 0.05, wide: 0.08 },
 };
 const builds = {};
+/** Eight men: slighter or broader, shorter or longer in the leg and the back (2.5 % of the height at most, so every one fills the volumes shots are counted in). */
+export const MEN = 8;
+for (let i = 0; i < MEN; i++) {
+  const r = (n) => ((i + 1) * n * 0.6180339887) % 1, g = 0.95 + 0.13 * r(1), tall = 0.972 + 0.056 * r(3);
+  BUILD['man' + i] = { trunk: g, arms: 0.95 + 0.13 * r(5), legs: 0.96 + 0.09 * r(1), head: 1, la: lerp(1, tall, 0.6), ll: tall, lt: lerp(1, tall, 0.8), sway: 0.85 + 0.3 * r(7), hunch: 0.022 * (r(11) - 0.4), wide: 0.012 * (r(1) - 0.5) };
+}
+/** Who somebody is in the way they stand: a few numbers from their id (a.kin, 0..1), the same in every frame. No id: the plain stance. */
+function ownOf(a, m) {
+  if (m.own && m.kin === a.kin) return m.own;
+  const k = a.kin, none = k === undefined || a.boss, r = (n) => (none ? 0.5 : (k * n) % 1), s = (n) => r(n) * 2 - 1;
+  m.kin = k;
+  return (m.own = { build: none ? 'man' : 'man' + Math.floor(r(13) * MEN) % MEN, w: s(17), stag: 0.78 + 0.44 * r(29), wide: 0.022 * s(43), head: 0.20 * s(59), tilt: 0.04 * s(67), low: 0.7 + 0.6 * r(83), yaw: 0.07 * s(97), lean: 0.03 * s(101), rate: 0.85 + 0.3 * r(113), at: none ? 0 : 6.283 * r(127) });
+}
 
 // ------------------------------------------------------------------------------------------------ the skeleton
 const frame = (f, n) => {                       // a hand: fingers along f, palm facing n (gun space)
@@ -70,6 +83,7 @@ function buildOf(id) {
     off[B['uarm' + x]].x *= b.trunk; off[B['clav' + x]].x *= b.trunk; off[B['thigh' + x]].x *= lerp(1, b.trunk, 0.8);
   }
   for (const n of ['hips', 'spine', 'chest', 'clavL', 'clavR', 'plB']) set(n, b.trunk, 1);
+  if (b.lt) for (const n of ['spine', 'chest', 'neck', 'head']) off[B[n]].y *= b.lt;
   set('neck', lerp(1, b.trunk, 0.5), 1); set('head', b.head, b.head); set('plA', b.arms, b.la);
   const dy = (LEN.thigh + LEN.shin) * (b.ll - 1);
   return (builds[id] = { ...b, id, off, s, any: s.some(Boolean), uarm: LEN.uarm * b.la, farm: LEN.farm * b.la, thigh: LEN.thigh * b.ll, shin: LEN.shin * b.ll, dy });
@@ -137,13 +151,13 @@ function toWorld(a, x, z) { const y = -a.bodyYaw * DEG, c = Math.cos(y), s = Mat
  *  steps when the body has left it behind or has turned away from it, one after the other. */
 /** Shooting makes the head lead: the whole figure stands this much further back, so the head stays over the spot the host aims at. */
 const backBy = (a, b) => 0.105 + 0.75 * Math.max(0, b.hunch) + 0.012 * a.spd * a.moveW;
-function stepFeet(a, m, b, dt, wide) {
+function stepFeet(a, m, b, dt, wide, own) {
   const mv = a.moveW, sp = a.spd, walk = mv > 0.12 && sp > 0.22, lam = stride(sp), duty = dutyAt(sp), per = lam / Math.max(0.2, sp), idle = 1 - mv, c = m.crouch;
-  const tw = angDiff(a.legYaw, a.bodyYaw) * DEG, ct = Math.cos(tw), st = Math.sin(tw), w = lerp(0.165, 0.105, mv) + wide + b.wide + 0.02 * c, dph = walk ? dt * sp / lam : 0;
+  const tw = angDiff(a.legYaw, a.bodyYaw) * DEG, ct = Math.cos(tw), st = Math.sin(tw), w = lerp(0.165 + own.wide, 0.105, mv) + wide + b.wide + 0.02 * c, dph = walk ? dt * sp / lam : 0;
   const back = backBy(a, b);
   for (let i = 0; i < 2; i++) {
     const f = m.feet[i], o = m.feet[1 - i], s = i ? 1 : -1;
-    const bx = s * w, bz = lerp(lerp(i ? 0.115 : -0.225, i ? 0.27 : -0.33, c), -0.145, mv);
+    const bx = s * w, bz = lerp(lerp(-0.055 + (i ? 0.17 : -0.17) * own.stag, i ? 0.27 : -0.33, c), -0.145, mv);
     let hx = bx * ct - bz * st + m.stX * idle, hz = bx * st + bz * ct + m.stZ * idle + back;        // its place under the body, actor space
     const yaw = a.legYaw + s * FOOT_YAW * (1 + 0.6 * c);
     if (m.fresh) { toWorld(a, hx, hz); f.x = LO[0]; f.z = LO[1]; f.yaw = yaw; f.h = 0; f.k = -1; f.age = 9; }
@@ -175,15 +189,17 @@ function stepFeet(a, m, b, dt, wide) {
 
 // ------------------------------------------------------------------------------------------------ standing, walking, shooting
 export function poseStand(a, dt, now, ts) {
-  const m = a.mo, b = buildOf(a.boss ? a.bossId : 'man'), t = now * (0.6 + 0.4 * b.sway) + a.seed * 40, mv = a.moveW, sp = a.spd, idle = 1 - mv, hold = HOLD[m.gun] || HOLD.rifle;
+  const m = a.mo, own = ownOf(a, m), b = buildOf(a.boss ? a.bossId : own.build), t = now * (0.6 + 0.4 * b.sway) + a.seed * 40, mv = a.moveW, sp = a.spd, idle = 1 - mv, hold = HOLD[m.gun] || HOLD.rifle;
   if (m.want !== m.gun) { if (!m.gun || m.fresh) { m.gun = m.want; m.swap = 9; } else { if (m.swap > 0.4) m.swap = 0; m.swap += dt; if (m.swap >= 0.16) m.gun = m.want; } } else m.swap += dt;
   const arrive = ts < 1.0 ? 1 - ease((ts - 0.12) / 0.85) : 0;
   m.crouch = m.fresh ? arrive : damp(m.crouch, Math.max(a.crouch || 0, arrive), arrive ? 30 : 7, dt);
   const brace = Math.max(a.hurt * 0.75, a.brace || 0), c = m.crouch;
   m.stX = damp(m.stX, 0, 1.7, dt); m.stZ = damp(m.stZ, 0, 1.7, dt);
-  stepFeet(a, m, b, dt, 0.03 * brace);
+  stepFeet(a, m, b, dt, 0.03 * brace, own);
   const tw = P.tw = a.tw, ct = Math.cos(tw), st = Math.sin(tw), mx = a.dirX, mz = a.dirZ, fwd = -(-mx * st + mz * ct), duty = dutyAt(sp), run = clamp((sp - 1.9) / 2.2, 0, 1);
-  const aim = Math.max(a.ads, a.alert), sway = Math.sin(t * 0.55) * idle, breath = Math.sin(t * 1.7), c2 = Math.cos(4 * Math.PI * (a.phase - duty * 0.5)), s1 = Math.sin(2 * Math.PI * a.phase), c1 = Math.cos(2 * Math.PI * a.phase);
+  const aim = Math.max(a.ads, a.alert), sway = Math.sin(t * 0.55) * idle, breath = Math.sin(t * 1.7 * own.rate), easy = idle * (1 - 0.55 * aim) * (1 - m.crouch),
+    wgt = clamp(own.w + 0.55 * Math.sin(t * 0.13 * own.rate + own.at), -1, 1) * easy,                       // the leg it rests on, and now and then the other
+    c2 = Math.cos(4 * Math.PI * (a.phase - duty * 0.5)), s1 = Math.sin(2 * Math.PI * a.phase), c1 = Math.cos(2 * Math.PI * a.phase);
   // weight: the body leans into a start, tips over its feet at a stop, and stands over the foot that is down
   const ax = clamp((a.accX || 0) * 0.022, -0.2, 0.2), az = clamp((a.accZ || 0) * 0.022, -0.2, 0.2), lx = pull(m.leanX, ax, 8.5, 0.5, dt), lz = pull(m.leanZ, az, 8.5, 0.5, dt);
   const back = backBy(a, b), L = m.feet[0], R = m.feet[1], wl = L.k >= 0 ? 0.3 : 1, wr = R.k >= 0 ? 0.3 : 1, k = lerp(0.62, 0.22, mv), ex = (P.fLx * wl + P.fRx * wr) / (wl + wr), ez = (P.fLz * wl + P.fRz * wr) / (wl + wr) + 0.055 * idle + 0.145 * mv - back;
@@ -191,20 +207,20 @@ export function poseStand(a, dt, now, ts) {
   m.hipX = damp(m.hipX, clamp(ex * k, -0.12, 0.12), 9, dt); m.hipZ = damp(m.hipZ, clamp(ez * k, -0.12, 0.12), 9, dt);
   const lean = (0.03 + 0.048 * sp) * mv * (fwd < 0 ? 0.4 : 1);
   P.k = 0; P.lie = 0; P.toe = -0.5; P.fx = 0; P.fy = 0; P.fz = 0; P.b = b; P.hw = 0; P.mag = 1; P.magX = P.magY = P.magZ = 0; P.pump = 0; P.limp = 0; P.free = false;
-  P.hipX = m.hipX + 0.014 * sway * b.sway - mx * lean * 0.2 + 0.014 * mv * s1 * ct;
-  P.hipY = 1.006 + b.dy - 0.032 - 0.024 * aim * idle - 0.085 * brace - mv * (0.018 + 0.045 * run) + lerp(0.014, -0.034, run) * c2 * mv + breath * 0.0025 - 0.42 * c - 0.05 * Math.abs(b.hunch);
+  P.hipX = m.hipX + 0.014 * sway * b.sway - mx * lean * 0.2 + 0.014 * mv * s1 * ct + 0.034 * wgt;
+  P.hipY = 1.006 + b.dy - 0.032 - 0.024 * aim * idle - 0.085 * brace - mv * (0.018 + 0.045 * run) + lerp(0.014, -0.034, run) * c2 * mv + breath * 0.0025 - 0.42 * c - 0.05 * Math.abs(b.hunch) - 0.007 * Math.abs(wgt);
   P.hipZ = back + m.hipZ - mz * lean * 0.2 + 0.02 * brace + 0.03 * c;
   P.hipYaw = -0.14 * mv * c1 * fwd; P.hipPitch = (-0.05 - 0.10 * brace) - 0.05 * mv * Math.max(0, fwd) - 0.10 * c;
-  P.hipRoll = 0.02 * sway + 0.045 * mv * s1 + 0.03 * ((L.k >= 0 ? 1 : 0) - (R.k >= 0 ? 1 : 0)) * idle;
-  P.leanX = mz * lean + lz * 0.9 - 0.075 - 0.055 * aim - 0.10 * brace - 0.16 * c - b.hunch; P.leanZ = -mx * lean - lx * 0.9;
+  P.hipRoll = 0.02 * sway + 0.045 * mv * s1 + 0.03 * ((L.k >= 0 ? 1 : 0) - (R.k >= 0 ? 1 : 0)) * idle - 0.042 * wgt;
+  P.leanX = mz * lean + lz * 0.9 - 0.075 - 0.055 * aim - 0.10 * brace - 0.16 * c - b.hunch + own.lean * easy; P.leanZ = -mx * lean - lx * 0.9 + 0.030 * wgt;
   P.hipX += lx * 0.18; P.hipZ += lz * 0.18;
   P.chestYaw = (hold.hold === 1 ? -0.08 : hold.hold === 2 ? 0.22 : -0.33) - P.hipYaw * 0.55 + 0.02 * Math.sin(t * 0.4) * idle - clamp(a.yawRate * 0.0009, -0.18, 0.18) - 0.05 * run * c1;
   P.hipZ += 0.14 * Math.max(0, -a.pitch); P.chestPitch = a.pitch * (a.pitch < 0 ? 0.30 : 0.42) + breath * 0.010 * (1 + brace); P.chestRoll = -0.03 * mv * s1;
   const scan = 0.22 * (ease(0.5 + Math.sin(t * 0.42) * 1.3) * 2 - 1) * idle * (1 - aim);
-  P.headYaw = scan + 0.02 * Math.sin(t * 0.9) + clamp(a.yawRate * 0.0012, -0.25, 0.25) * -1; P.headPitch = a.pitch * 0.92 - 0.05 - 0.05 * aim - 0.05 * brace; P.headRoll = (hold.hold ? -0.02 : -0.10) * aim - 0.02; P.neck = 0.012 * aim + 0.3 * Math.max(0, b.hunch) * 0.2;
+  P.headYaw = scan + own.head * idle * (1 - aim) + 0.02 * Math.sin(t * 0.9) + clamp(a.yawRate * 0.0012, -0.25, 0.25) * -1; P.headPitch = a.pitch * 0.92 - 0.05 - 0.05 * aim - 0.05 * brace; P.headRoll = (hold.hold ? -0.02 : -0.10) * aim - 0.02 + own.tilt * (1 - aim) - 0.02 * wgt; P.neck = 0.012 * aim + 0.3 * Math.max(0, b.hunch) * 0.2;
   // the weapon: level with the eye line when it means it, muzzle a hand lower while it only watches, across the chest at a run
-  const low = (1 - aim) * (0.55 + 0.45 * mv * run), carry = (1 - aim) * run * mv;
-  P.gunYaw = 0.10 * low + 0.014 * mv * s1 + 0.30 * carry; P.gunPitch = a.pitch * (1 - 0.6 * carry) - 0.40 * low + 0.010 * breath * (1 - 0.5 * aim); P.gunRoll = -0.05 + 0.10 * low + 0.18 * carry;
+  const low = (1 - aim) * (0.55 + 0.45 * mv * run) * lerp(1, own.low, idle), carry = (1 - aim) * run * mv;
+  P.gunYaw = 0.10 * low + 0.014 * mv * s1 + 0.30 * carry + own.yaw * idle * (1 - aim); P.gunPitch = a.pitch * (1 - 0.6 * carry) - 0.40 * low + 0.010 * breath * (1 - 0.5 * aim); P.gunRoll = -0.05 + 0.10 * low + 0.18 * carry;
   P.gunBack = 0; P.gunUp = 0.03 * aim - 0.045 * low + 0.006 * mv * Math.sin(4 * Math.PI * a.phase + 0.6) + breath * 0.002 - 0.02 * carry; P.gunSide = 0.004 * mv * s1;
   // recoil
   const gb = pull(m.back, 0, 24, 0.62, dt), gu = pull(m.up, 0, 17, 0.6, dt), gs = pull(m.side, 0, 17, 0.6, dt), bo = pull(m.body, 0, 13, 0.7, dt);

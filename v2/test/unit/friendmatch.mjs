@@ -11,6 +11,8 @@ export const YARD = [[-1.5, -1.15, 0, 3, -1.45, -1.1], [1.0, 1.35, 0, 3, -1.45, 
 export const CORNER = [[3, 22, 0, 3.2, -7, 7], [-12.3, -12, 0, 2.0, -19, 8], [-12, 22, 0, 2.0, -19.3, -19], [22, 22.3, 0, 2.0, -19, -7], [-12, 3, 0, 2.0, 7, 7.3], [-6, -4.4, 0, 1.1, -6, -4.6]];
 export const LIVING = [[-7.6, -3.6, 0, 2.6, -10, 6.5], [3.6, 7.6, 0, 2.6, -10, 6.5], [-7, 7, 0, 2.6, -10, -6.2], [-7, 7, 0, 2.6, 2.5, 6.5], [-7, 7, 2.6, 2.9, -10, 6.5], [-1.7, 0.5, 0, 0.85, -3.8, -2.9], [1.5, 2.7, 0, 2.1, -3.3, -2.7]];
 export const KITCHEN = [[-6, -1.3, 0, 2.6, -6, 6], [1.6, 6, 0, 2.6, -6, 6], [-6, 6, 0, 2.6, -6, -2.7], [-6, 6, 0, 2.6, 2, 6], [-6, 6, 2.6, 2.9, -6, 6]];
+/** A small room like the kitchen, the other way round: the long end is to the south. Whoever stands in it and whoever stands in the kitchen have no place in common. */
+export const PANTRY = [[-6, -1.6, 0, 2.6, -6, 6], [1.3, 6, 0, 2.6, -6, 6], [-6, 6, 0, 2.6, -6, -2], [-6, 6, 0, 2.6, 2.7, 6], [-6, 6, 2.6, 2.9, -6, 6]];
 export const wander = (t) => [70 * Math.sin(t * 0.31) + 35 * Math.sin(t * 0.83 + 1), -5 + 5 * Math.sin(t * 0.47)];
 
 /** Chance that is the same every time. */
@@ -73,24 +75,26 @@ export async function friendMatch(o) {
 
 const VIEW_HALF = 38, FAR = 25;
 /** secs of a match -> for every person { none: share of the time with a living bot somewhere and none in his reach, most: longest such stretch in s, empty: the same with nobody alive counted too, hits, through: hits of bots wholly
- *  behind real things his phone knows, near: ticks somebody stood nearer than allowed, least: the nearest }, and for all: jumps: bots gone in one step before somebody's eyes, or set down there nearer than the ring they come in on, afar: set down farther off before somebody's eyes, sets: all of them.
+ *  behind real things his phone knows, near: ticks somebody stood nearer than allowed, least: the nearest }, and for all: jumps: bots gone in one step before somebody's eyes, or set down there nearer than the ring they come in on, afar: set down farther off before somebody's eyes, sets: all of them, slides: steps of 0.2 to 0.6 m at once before somebody's eyes (nobody walks that fast in a Room).
+ *  lone, loneMost: the same counted only while a bot he can fight is alive (in Team Battle his own side's bots are no foes, and with one foe he has none for the 4 s that one is out).
  *  shoot: after so many s in the picture of a person a bot is tagged; each(now): asked once a step. */
 export async function watch(T, secs, o = {}) {
-  const W = { jumps: 0, sets: 0, afar: 0, tags: 0, who: T.people.map(() => ({ none: 0, most: 0, run: 0, empty: 0, emptyMost: 0, emptyRun: 0, hits: 0, through: 0, blind: 0, near: 0, least: 99, sees: 0 })) }, was = new Map(), aim = new Map(); let ev = T.events.length, n = 0, m = 0;
+  const W = { jumps: 0, slides: 0, sets: 0, afar: 0, tags: 0, who: T.people.map(() => ({ none: 0, most: 0, run: 0, empty: 0, emptyMost: 0, emptyRun: 0, hits: 0, through: 0, blind: 0, near: 0, least: 99, sees: 0, lone: 0, loneMost: 0, loneRun: 0, foes: 0 })) }, was = new Map(), aim = new Map(); let ev = T.events.length, n = 0, m = 0;
   const looked = (P, b) => Math.abs((Math.atan2(b.x - P.x, P.z - b.z) / DEG - P.yaw + 540 + 3600) % 360 - 180) < VIEW_HALF, sees = (P, b) => P.cover === false || (P.true(b) > 0 && P.room.meets(b.x, b.z));
   const nearest = o.nearest;
   await T.run(secs, (now) => {
     if (T.H.phase !== 'play') return; const bots = T.bots().filter((b) => b.alive && !b.away); m++; if (bots.length) n++;
     T.people.forEach((P, i) => {
-      const me = T.who(i), w = W.who[i]; me.hp = 100; me.alive = true; let there = 0;
-      for (const b of bots) { if (me.team && me.team === b.team) continue; const d = Math.hypot(b.x - P.x, b.z - P.z); w.least = Math.min(w.least, d); if (nearest && d < nearest(i) - 0.05) w.near++; if (d < FAR && sees(P, b)) there++; }
+      const me = T.who(i), w = W.who[i]; me.hp = 100; me.alive = true; let there = 0, foes = 0;
+      for (const b of bots) { if (me.team && me.team === b.team) continue; foes++; const d = Math.hypot(b.x - P.x, b.z - P.z); w.least = Math.min(w.least, d); if (nearest && d < nearest(i) - 0.05) w.near++; if (d < FAR && sees(P, b)) there++; }
       if (bots.length) { w.run = there ? 0 : w.run + T.STEP; if (!there) w.none++; w.most = Math.max(w.most, w.run); w.sees += there; } w.emptyRun = there ? 0 : w.emptyRun + T.STEP; if (!there) w.empty++; w.emptyMost = Math.max(w.emptyMost, w.emptyRun);
+      if (foes) { w.foes++; w.loneRun = there ? 0 : w.loneRun + T.STEP; if (!there) w.lone++; w.loneMost = Math.max(w.loneMost, w.loneRun); } else w.loneRun = 0;
     });
     for (; ev < T.events.length; ev++) { const e = T.events[ev]; if (e.k !== 'dmg') continue; const i = T.ids.indexOf(e.to), q = was.get(e.by); if (i < 0 || !q) continue; const P = T.people[i], w = W.who[i]; w.hits++; if (P.cover !== false && P.true(q) === 0) { w.through++; if (P.room.ready && !P.room.meets(q.x, q.z)) w.blind++; } }
-    for (const b of bots) { const q = was.get(b.id); if (q && q.live && Math.hypot(b.x - q.x, b.z - q.z) > 0.6) { W.sets++; const ring = T.SPACES[T.H.set.space].far; if (T.people.some((P) => (looked(P, q) && sees(P, q)) || (looked(P, b) && sees(P, b) && Math.hypot(b.x - P.x, b.z - P.z) <= ring))) W.jumps++; else if (T.people.some((P) => looked(P, b) && sees(P, b))) W.afar++; } }
+    for (const b of bots) { const q = was.get(b.id), d = q && q.live ? Math.hypot(b.x - q.x, b.z - q.z) : 0; if (d > 0.2 && d <= 0.6 && T.people.some((P) => (looked(P, q) && sees(P, q)) || (looked(P, b) && sees(P, b)))) W.slides++; if (d > 0.6) { W.sets++; const ring = T.SPACES[T.H.set.space].far; if (T.people.some((P) => (looked(P, q) && sees(P, q)) || (looked(P, b) && sees(P, b) && Math.hypot(b.x - P.x, b.z - P.z) <= ring))) W.jumps++; else if (T.people.some((P) => looked(P, b) && sees(P, b))) W.afar++; } }
     for (const b of T.bots()) was.set(b.id, { x: b.x, z: b.z, live: b.alive && !b.away });
     if (o.shoot) T.people.forEach((P, i) => { const me = T.who(i), t = bots.filter((b) => b.alive && looked(P, b) && Math.hypot(b.x - P.x, b.z - P.z) < FAR && sees(P, b) && !(me.team && me.team === b.team)).sort((a, b) => Math.hypot(a.x - P.x, a.z - P.z) - Math.hypot(b.x - P.x, b.z - P.z))[0]; if (!t) return; const k = i + t.id, s = (aim.get(k) || 0) + T.STEP; aim.set(k, s); if (s < o.shoot) return; aim.delete(k); t.guardUntil = 0; t.hp = 1; t.shield = 0; T.Host.onMessage(T.ids[i], { t: 'fire', w: 'pulse', yaw: P.self.yaw, pitch: 0, hits: [{ id: t.id, zone: 'body', dist: Math.hypot(t.x - P.x, t.z - P.z) }] }); if (!t.alive) W.tags++; });
     if (o.each) o.each(now);
   });
-  for (const w of W.who) { w.none /= Math.max(1, n); w.empty /= Math.max(1, m); w.sees /= Math.max(1, n); delete w.run; delete w.emptyRun; } return W;
+  for (const w of W.who) { w.none /= Math.max(1, n); w.empty /= Math.max(1, m); w.sees /= Math.max(1, n); w.lone /= Math.max(1, w.foes); w.foes /= Math.max(1, m); delete w.run; delete w.emptyRun; delete w.loneRun; } return W;
 }

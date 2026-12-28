@@ -134,7 +134,7 @@ function matchFields() {
     energy: RULES.energyStart, energyT: 0, k: 0, d: 0, a: 0, score: 0, obj: 0, streak: 0, best: 0, lives: 0, out: false, outAt: 0, hurtAt: -99,
     heads: 0, shots: 0, hits: 0, dmg: 0, tok: {}, tokAt: {}, open: [], swingAt: 0, ammo: {}, reloadUntil: 0, reloadW: null,
     swapUntil: 0, gadgetAt: 0, toldAt: { reload: -9, swap: -9 }, hurtBy: new Map(), lastKiller: null, removeAt: 0, hold: null,
-    veil: null, veilAt: -99, posts: null, shade: null, as: null, close: -99, struck: new Map(), hist: [], trail: [], poseAt: H.now, placedAt: -99, downAt: -99, ads: false, step: 1, pitch: 0, boosts: [], paid: false, armor: 0, inAt: 0, goneAt: 0, w0: 0, b0: 0 };
+    veil: null, veilAt: -99, posts: null, shade: null, as: null, known: null, close: -99, struck: new Map(), hist: [], trail: [], poseAt: H.now, placedAt: -99, downAt: -99, ads: false, step: 1, pitch: 0, boosts: [], paid: false, armor: 0, inAt: 0, goneAt: 0, w0: 0, b0: 0 };
 }
 // ---------- loadout: upgrades and boosts (SPEC 12.4) ----------
 /** The upgrade mark a player's blaster counts as right now: drones are always Mk I, and so is everyone in a fair match. */

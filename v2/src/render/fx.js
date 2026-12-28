@@ -1141,7 +1141,11 @@ function follow(m) {
   if (dx * dx + dz * dz > 9) { m.follow = false; return; }
   m.x = A[0]; m.y = A[1]; m.z = A[2];
 }
+/** Numbers jump off whoever I hit on the Pro screen only. The simple screen tells a hit once, close to the dot: the mark, the thin line of what is left and
+ *  OUT with what it paid (SPEC 13.18, "every fact once"); a number over the fight would say it a second time, large, and in the way. */
+const numbersOn = () => { const c = S.G && S.G.cfg; return !!c && c.controls === 'pro'; };
 function addNumber(id, amount, head, kill) {
+  if (!numbersOn()) return;
   amount = Math.round(amount);
   if (!(amount > 0) && !kill) return;
   let m = null;
@@ -1197,7 +1201,8 @@ function writeNumbers() {
   NF[0] = clamp(S.View.h * 0.036, 13, 26);               // digit height in CSS px before distance / emphasis
   NF[1] = 1 - Math.exp(-S.dt * 16);
   NF[2] = S.R.camera ? 0.5 * S.View.h * S.R.camera.projectionMatrix.elements[5] : S.View.h;
-  for (let i = 0; i < NUM_MAX; i++) if (NUMS[i].on) placeNumber(NUMS[i]);
+  const shown = numbersOn();                               // the buttons were changed in a pause: what hung in the air goes with them
+  for (let i = 0; i < NUM_MAX; i++) if (NUMS[i].on) { if (shown) placeNumber(NUMS[i]); else NUMS[i].on = false; }
   let n = 0;
   for (let i = 0; i < NUM_MAX; i++) {
     const m = NUMS[i];
@@ -1245,9 +1250,9 @@ function writeAmbient(out, n) {
     const y = 0.25 + (yy - BOXH * Math.floor(yy / BOXH));
     const dx = x - cx, dy = y - cy, dz = z - cz, dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
     const edge = smooth(BOXW * 0.5, BOXW * 0.36, Math.max(Math.abs(dx), Math.abs(dz))) * smooth(0, 0.6, y - 0.25) * smooth(BOXH, BOXH - 1.2, y - 0.25);
-    const a = edge * smooth(0.7, 2.4, dist) * (0.55 + 0.45 * Math.sin(t * (ember ? 5 : 1.3) + ph * 9)) * (ember ? 0.9 : 0.16);
+    const a = edge * smooth(0.7, 2.4, dist) * (0.55 + 0.45 * Math.sin(t * (ember ? 5 : 1.3) + ph * 9)) * (ember ? 0.9 : 0.05);      // dust in the air of a photographed place: hardly there, never white dots on its sky
     if (a < 0.01) continue;
-    const size = (ember ? 0.045 : 0.05) * (0.5 + MOTE[m + 4]);
+    const size = (ember ? 0.045 : 0.03) * (0.5 + MOTE[m + 4]);
     n = put(out, n, x, y, z, 0, 0, 0, 0, 0, size, size, 1, ember ? 0.9 : 0.4, SPR.dot, false, ember ? MOTE_EMBER : MOTE_DUST, 1, a);
   }
   return n;

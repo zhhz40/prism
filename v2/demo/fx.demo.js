@@ -20,7 +20,7 @@ const rng = U.makeRng(77);
 // Minimal engine: renderer on #gl, scene, camera, world group, weapon layer, standard lighting (SPEC 6.7)
 // ---------------------------------------------------------------------------------------------------------------
 View.init(dom.stage);
-G.test = true; G.profile = loadProfile(); G.cfg = G.profile.cfg; G.world = 'sim'; G.phase = 'play'; G.role = 'solo'; G.meId = 'host';
+G.test = true; G.profile = loadProfile(); G.cfg = G.profile.cfg; G.cfg.controls = 'pro'; G.world = 'sim'; G.phase = 'play'; G.role = 'solo'; G.meId = 'host';      // the Pro screen: this page shows everything Fx can draw, hit numbers too (the simple screen has none, SPEC 13.18)
 G.set.mode = 'ffa';
 resetSelf(['pulse', 'scatter']);
 

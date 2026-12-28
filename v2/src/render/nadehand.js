@@ -8,6 +8,8 @@ import { clamp, DEG } from '../core/util.js';
 import { keyPose, CH } from './gunmotion.js';
 import { Kit, buildHand, anchor, sat, smooth, seg } from './gunkit.js';
 import { askPack, packState, CARRIED, NOW } from './gunpack.js';
+import { pack } from './gunpack.js';
+import { handFit } from './handpose.js';
 import { realReady, realDef, realBounds, realSteps } from './realgun.js';
 
 /* global THREE */
@@ -72,6 +74,7 @@ function* handModel(id, real, lite) {
   let def, model;
   if (real) {
     def = realDef(id); def.poses.grip = { ...def.poses.grip }; def.free = { ...def.poses.open, ...((def.poses || {}).free || {}), arm: def.poses.grip.arm }; def.long = 1.4;
+    handFit(def, pack('hands'), pack(id), id);
     model = { names: [], geo: {}, parts: {}, tris: 0 }; yield; yield* realSteps(model, id, def, true);
     const s = realBounds(id).body; def.box = { lo: s[0], hi: s[1] };
   } else {

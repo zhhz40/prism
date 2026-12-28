@@ -86,6 +86,33 @@ export const HAND_GO = 26, HAND_SHOT = 60;
 /** The share of the way that is still before it t seconds later. */
 export const handLeft = (t, rate) => (t < 0.6 ? (1 + rate * t) * Math.exp(-rate * t) : 0);
 
+// ---------------------------------------------------------------- trigger finger
+/** Where the trigger finger wants to be `since` seconds after the last shot: 1 = pulled through, ON_TRIGGER = lying on the
+ *  trigger while more shots may follow, 0 = straight beside the guard. The caller goes there at TRIGGER_RATE a second. */
+export const ON_TRIGGER = 0.88, TRIGGER_RATE = 55;
+export function triggerFinger(since) {
+  if (since < 0.09) return 1;
+  if (since < 0.22) { const k = (since - 0.09) / 0.13; return 1 - (1 - ON_TRIGGER) * k * k * (3 - 2 * k); }
+  if (since < 0.60) return ON_TRIGGER;
+  if (since < 0.98) { const k = (since - 0.60) / 0.38; return ON_TRIGGER * (1 - k * k * (3 - 2 * k)); }
+  return 0;
+}
+
+// ---------------------------------------------------------------- living arms
+/** What the elbows do while the weapon is held: they breathe a little after the chest, swing with each step, trail a turn
+ *  further than the weapon does, and a kick drives them back, down and apart. Metres in the eye's space into out[0..2].
+ *  side: 1 the right arm, -1 the left. kick: metres the arms are pushed back just now (it follows the weapon's own kick
+ *  at ARM_KICK a second, so the arms come back after the weapon). k: how much of it all (0 = still).
+ *  Only the forearms turn by this: the weapon and its point of aim stay where they are. */
+export const ARM_KICK = 10;
+export function armLife(out, side, now, bobT, bobAmt, lagX, lagY, kick, k) {
+  const kk = Math.max(0, Math.min(kick, 0.06)), sb = Math.sin(bobT - 0.7) * bobAmt, cb = Math.cos(bobT * 2 - 0.9) * bobAmt;
+  out[0] = (side * (Math.sin(now * 0.93 + 0.4) * 0.003 + kk * 0.5) - lagX * 0.005 + sb * 0.010) * k;
+  out[1] = (Math.sin(now * 1.7 - 0.9) * 0.006 - lagY * 0.004 + cb * 0.009 - 0.004 * bobAmt - kk * 0.35) * k;
+  out[2] = (kk * 1.4 + Math.abs(sb) * 0.004) * k;
+  return out;
+}
+
 // ---------------------------------------------------------------- arms
 /** The wrist: the turn (quaternion into out) that brings the forearm from `fore` towards `want` (unit vectors in the
  *  hand's space). A small way is gone whole, a long one ever less, never past `max` degrees; none for one straight behind. */

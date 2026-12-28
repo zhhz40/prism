@@ -15,6 +15,7 @@ import { CALM, calmer } from '../core/calm.js';
 import { PERSON_GLSL, newLight, struck, wentOut, cameBack, lightNow } from './bodylight.js';
 import { Lock, markScale } from './lock.js';
 import { Trooper, LOOKS, BOSS_LOOKS } from './trooper.js';
+import { tintShare, dimOf } from './roomlight.js';
 /** How far a body or its lamp lights up when it is hit or fires (calm light: a quarter). */
 const blink = () => (calmer() ? CALM.light : 1);
 
@@ -980,6 +981,8 @@ function flushBatch(b) {
   b.buf.updateRange.offset = 0; b.buf.updateRange.count = b.n * STRIDE;
   b.buf.needsUpdate = true;
 }
+/** How much of the shade under a figure is its own to draw: none of what the floor drew for it last frame (floorShade). */
+const ownShade = (a) => (S.tick - a.floorAt <= 2 ? 1 - a.floorK : 1);
 const shadow = (x, z, rx, rz, rot, alpha) => put(S.ground, x, 0.02, z, rx * 2, rz * 2, 0, 0, 0, 0, alpha, 0, 0, 0, 0, 0, 0, 0, rot, 0);
 const ring = (x, z, r, c, alpha, w, fill) => put(S.ground, x, 0.03, z, r * 2, r * 2, 3, c.r, c.g, c.b, alpha, 0, 0, 0, 0, w, fill, 0, 0, 0);
 /** Additive glow. core 0 = soft halo, 1 = hot dot; body = how much it also covers what is behind it (AR). */
@@ -1132,9 +1135,9 @@ const S = { homeAt: -1,
   ok: false, ctx: null, G: null, R: null, View: null, time: 0, tick: 0, ar: false, quality: 2, env: null,
   list: [], byId: new Map(), pools: [[], [], null, null, []], geo: [null, null, null, null, null, null], rigs: 0, canPool: [], canGeo: null, cans: 0, ui: 1, perkBw: 0, perkNw: 0, pxTan: 422,
   uTime: { value: 0 }, uSolid: { value: 0 }, uRes: null, ground: null, over: null, atlas: null,
-  sparks: [], smoke: [], smokeAt: 0, camX: 0, camY: 1.6, camZ: 0, cols: new Map(), boneInv: [null, null], late: null, buildMs: 0,
+  sparks: [], smoke: [], smokeAt: 0, camX: 0, camY: 1.6, camZ: 0, cols: new Map(), boneInv: [null, null], late: null, buildMs: 0, steps: [], stepSig: '',
   // the camera's light as the engine reports it (Engine.camLight), eased; neutral on the range and when it is not there
-  lit: { level: 1, r: 1, g: 1, b: 1, env: 1, glow: 1, rim: 1, shade: 1 },
+  lit: { level: 1, r: 1, g: 1, b: 1, env: 1, glow: 1, rim: 1, shade: 1, dim: 0 },
   droneBones: { hull: D_HULL, head: D_HEAD, gun: D_GUN, podL: D_PODL, podR: D_PODR, col: D_COL, ant: D_ANT },
 };
 // drone pose scratch (actor space: -z is the aim): hull offset and turn, lean axis, head and emitter in actor space,
@@ -1155,7 +1158,7 @@ let T = null;   // three.js temporaries, created in init
 function makeTemps() {
   const q = () => new THREE.Quaternion(), v = () => new THREE.Vector3();
   T = { qLegs: q(), qHips: q(), qHipsInv: q(), qSpine: q(), qChest: q(), qChestInv: q(), qHead: q(), qGun: q(), qGunL: q(), qFoot: q(), qA: q(), qB: q(),
-    e: new THREE.Euler(), m: new THREE.Matrix4(), vx: v(), vy: v(), vz: v(), a: v(), b: v(), c: v(), chest: v(), gun: v(), gunL: v(), head: v(), hull: v(), black: new THREE.Color(0x0b0c0d),
+    e: new THREE.Euler(), m: new THREE.Matrix4(), vx: v(), vy: v(), vz: v(), a: v(), b: v(), c: v(), chest: v(), gun: v(), gunL: v(), head: v(), hull: v(), hue: [1, 1, 1], black: new THREE.Color(0x0b0c0d),
     X: new THREE.Vector3(1, 0, 0), Y: new THREE.Vector3(0, 1, 0), ident: new THREE.Matrix4(), cam: v(), tone: new THREE.Color(), inv: new THREE.Matrix4() };
 }
 const ease = (x) => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x));
@@ -1218,6 +1221,22 @@ function paintGun(rig, skin, now) {
   rig.skin = skin; rig.fin = f;
   u.uGunA.value.copy(f.body); u.uGunB.value.copy(f.second); u.uGunC.value.set(f.accent.r, f.accent.g, f.accent.b, f.lit);
   if (f.style === 'holo') { u.uGunB.value.setHSL((now * 0.22) % 1, 0.85, 0.55).convertSRGBToLinear(); u.uGunA.value.setHSL((now * 0.22 + 0.45) % 1, 0.7, 0.4).convertSRGBToLinear(); }
+}
+/** A figure for each step of the quality ladder that never plays: hidden in the scene, so that Engine's warm.js has the shaders of a step ready before the
+ *  match and they stay when the figures of the step before go. A step down has the fading one too; a step up never comes in a match. had: what stands already. */
+export function stepFigures(env, steps, now, had = []) {
+  if (steps.length < 2) return had;
+  for (const q of steps) {
+    let g = had.find((h) => h.tier === q); const spare = q > now ? 2 : 1;
+    if (!g) { g = Trooper.make(env, q); g.kind = K_TROOP; g.meshes = [g.mesh]; g.mesh.geometry = Trooper.geometry(1, 'rifle', ''); had.push(g); }
+    if (spare === 1 && g.meshes.length < 2) { const m = new THREE.Mesh(g.mesh.geometry, g.soft); m.customDepthMaterial = g.mesh.customDepthMaterial; m.receiveShadow = g.mesh.receiveShadow; g.meshes.push(m); }
+    for (const m of g.meshes) { m.visible = false; m.userData.spare = spare; }
+  }
+  return had;
+}
+function keepSteps() {
+  const steps = S.R.steps || [], sig = S.quality + '/' + steps.join(''); if (sig === S.stepSig) return;
+  S.stepSig = sig; stepFigures(S.env, steps, S.quality, S.steps); for (const g of S.steps) for (const m of g.meshes) if (!m.parent) S.R.world.add(m);
 }
 function acquireRig(kind) {
   const pool = S.pools[kind];
@@ -1552,9 +1571,16 @@ function stepSmoke(dt) {
 }
 
 // ---------------------------------------------------------------------------------------------- actors
+/** A number from 0 to 1 that belongs to an id: who somebody is (uniform, build, kit, how worn), the same in every frame and every match. */
+export function kinOf(id) { let h = 2166136261; const s = String(id); for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); h ^= h >>> 13; h = Math.imul(h, 0x5bd1e995); h ^= h >>> 15; return (h >>> 0) / 4294967296; }
+const part = (k, n) => (k * n) % 1;                 // another number of the same somebody
+/** Which uniform (index into LOOKS) and which kit somebody wears. The numbers are picked for the bots' ids (b1, b2, ...): the first is olive, the first four wear four uniforms, of eight each uniform twice, and no two of twelve are the same man. */
+const WORN = [1, 2, 0, 3];
+export const lookOf = (kin) => WORN[Math.floor(part(kin, 261) * 4) % 4];
+export const kitOf = (kin) => Math.floor(part(kin, 42) * 4) % 4;
 function makeActor(p) {
   return {
-    id: p.id, p, kind: -1, rig: null, seen: 0, seed: Math.random(), fresh: true, accX: 0, accZ: 0, away: false, mo: null, crouch: 0, brace: 0,
+    id: p.id, p, kind: -1, rig: null, seen: 0, seed: Math.random(), kin: kinOf(p.id), fresh: true, accX: 0, accZ: 0, away: false, mo: null, crouch: 0, brace: 0,
     x: 0, z: 0, vx: 0, vz: 0, spd: 0, dirX: 0, dirZ: -1, accLean: 0, moveW: 0, phase: Math.random(), bodyYaw: 0, legYaw: 0, tw: 0, turn: 0, back: false, pitch: 0,
     ads: 0, alert: 0, weapon: 'pulse', kick: 0, kickSide: 1, rec: 0, recAmp: 1, flare: 0, shotAt: -9,
     flinch: 0, flinchK: 0, pushX: 0, pushZ: 1, hitHead: false, hitZone: 'body', downWay: 0, look: null, gunX: 0, gunY: 1.4, gunZ: 0, gunQ: null, handP: null, handQ: null, flash: 0, hurtByMe: -9,
@@ -1563,7 +1589,7 @@ function makeActor(p) {
     reach: 0, legReach: 0, tint: -1, col: null, foe: true, dist: 10, mx: 0, my: 2.15, mz: 0, pt: new Float32Array(21),
     hullYaw: 0, yawRate: 0, antP: 0, antR: 0, hurt: 0, sput: 0, smokeT: 0, accent: 0,
     size: 1, hover: false, bossId: undefined, boss: null, perkId: undefined, perk: null, can: null, spin: 0,
-    plateName: null, plateBot: -1, plateAr: false, plateText: '', plateKey: '',
+    plateName: null, plateBot: -1, plateAr: false, plateText: '', plateKey: '', floorAt: -9, floorK: 0,
   };
 }
 const ALIVE = 0, DOWN = 1, GONE = 2;
@@ -1633,6 +1659,12 @@ function stepActor(a, dt, now) {
   let showPlate = a.state === ALIVE && (!a.foe || tgt || !!boss || now - Math.max(a.hurtByMe, 0) < 2 && a.hurtByMe > 0);
   // behind a real sofa or wall: the picture cuts the figure itself, and a plate over it would say who is there
   if (S.ar && kind !== K_MARK && showPlate && S.ctx.mods.Room && S.ctx.mods.Room.ready && S.ctx.mods.Room.share(p, sc) < SEEN) showPlate = false;
+  // every fact once (SPEC 13.18). While the results stand the names are in their table, and nothing hangs over anybody. A bot in my sights has its
+  // health under the dot on the play screen, from the frame it comes into them until half a second after (Hud.aims): no second bar and no name over
+  // its head meanwhile. Through a scope the play screen shows no such line, so there the plate stays. A person keeps the plate, and a boss its card.
+  const Hud = S.ctx.mods ? S.ctx.mods.Hud : null;
+  if (G.phase === 'end') showPlate = false;
+  else if (p.bot > 0 && !boss && Hud && Hud.aims && Hud.aims(p.id)) { showPlate = false; a.plate = 0; }
   a.plate = damp(a.plate, showPlate ? 1 : 0, showPlate ? 16 : 7, dt);
 
   if (kind === K_MARK) { a.x = px; a.z = pz; a.fresh = false; unhidden(drawMarker, a, p, now); return; }
@@ -1735,7 +1767,7 @@ function stepActor(a, dt, now) {
   const fade = a.state === DOWN ? clamp(1 - (td - 0.55) / 0.6, 0, 1) : ts < 0.4 ? ts / 0.4 : 1;
   const hy = a.pt[7] / sc - 0.2, spread = clamp((1.05 - hy) * 0.5, 0, 0.3);
   const sk = (S.ar ? 1.18 : 1) * sc;
-  shadow(a.pt[6], a.pt[8], (0.52 + spread) * sk, (0.4 + spread) * sk, -(a.bodyYaw * DEG + a.tw), (S.ar ? 0.66 : 0.5) * fade * (casts ? 0.5 : 1) * L.shade);
+  shadow(a.pt[6], a.pt[8], (0.52 + spread) * sk, (0.4 + spread) * sk, -(a.bodyYaw * DEG + a.tw), (S.ar ? 0.66 : 0.5) * fade * (casts ? 0.5 : 1) * L.shade * ownShade(a));
   // visor halo: fake bloom that also keeps the team colour readable at range; only from the front
   const vx = S.camX - a.pt[0], vy = S.camY - a.pt[1], vz = S.camZ - a.pt[2], vl = Math.sqrt(vx * vx + vy * vy + vz * vz) || 1;
   const facing = ease(((a.pt[9] * vx + a.pt[10] * vy + a.pt[11] * vz) / vl + 0.15) / 0.6) * vis;
@@ -1787,6 +1819,8 @@ function inView(a, r) {
   if (!FR.ok) return true;
   FR.s.center.set(a.x, 0.95 * a.size, a.z); FR.s.radius = r * a.size; return FR.f.intersectsSphere(FR.s);
 }
+/** How much stronger the outline of a figure 22 m away is than that of one at 8 m, for each step of the ladder. */
+const LINE_FAR = [0.7, 0.4, 1];
 /** An armed figure (render/trooper.js, troopmove.js): pose, material values, contact shadows, what it carries over its head. */
 function drawTrooper(a, p, rig, boss, slow, now, dt, tgt) {
   if (rig.tier !== S.quality) { rig.mesh.visible = false; dropRig(rig); rig = a.rig = acquireRig(K_TROOP); }
@@ -1805,21 +1839,29 @@ function drawTrooper(a, p, rig, boss, slow, now, dt, tgt) {
   mesh.visible = true; mesh.position.set(a.x, 0, a.z); mesh.rotation.y = -a.bodyYaw * DEG; mesh.scale.setScalar(sc);
   const lod = Trooper.levelFor(a.dist / sc, S.pxTan / 422, S.quality, rig.lod), bid = boss ? a.bossId : '';
   Trooper.move(a, u.uB.value, Math.min(0.1, dt) / Math.sqrt(sc), now, ts, down, td);
-  if (lod !== rig.lod || rig.boss !== bid || rig.gun !== m.gun) { rig.lod = lod; rig.boss = bid; rig.gun = m.gun; mesh.geometry = Trooper.geometry(lod, m.gun, bid); }
-  if (!a.look || a.bossLook !== a.bossId) { a.bossLook = a.bossId; a.look = (boss && BOSS_LOOKS[a.bossId]) || LOOKS[Math.floor(a.seed * 977) % LOOKS.length]; }
+  const kit = boss ? 0 : kitOf(a.kin);
+  if (lod !== rig.lod || rig.boss !== bid || rig.gun !== m.gun || rig.kit !== kit) { rig.lod = lod; rig.boss = bid; rig.gun = m.gun; rig.kit = kit; mesh.geometry = Trooper.geometry(lod, m.gun, bid, kit); if (rig.hull) rig.hull.geometry = mesh.geometry; }
+  if (!a.look || a.bossLook !== a.bossId) { a.bossLook = a.bossId; a.look = (boss && BOSS_LOOKS[a.bossId]) || LOOKS[lookOf(a.kin)]; a.wear = [0.15 + 0.75 * part(a.kin, 37), 0.78 + 0.22 * part(a.kin, 53), 0.9 + 0.18 * part(a.kin, 71)]; }
   const skin = p.bot ? '' : p.skin || 'stock';                // people show the finish they wear
-  if (rig.look !== a.look || rig.tint !== a.tint || rig.skin !== skin) { rig.look = a.look; rig.tint = a.tint; rig.skin = skin; Trooper.dress(u, a.look, c.l, skin && skin !== 'stock' ? finishOf(skin) : null); }
+  if (rig.look !== a.look || rig.tint !== a.tint || rig.skin !== skin) { rig.look = a.look; rig.tint = a.tint; rig.skin = skin; Trooper.dress(u, a.look, c.l, skin && skin !== 'stock' ? finishOf(skin) : null, a.wear); }
   mesh.castShadow = casts;
   if (rig.tier > 1) rig.mat.envMapIntensity = rig.soft.envMapIntensity = (L.mix || 1.4) * L.env;
   const fade = down ? 1 - ease((td - (TROOP_LIE - 0.75)) / 0.7) : ease(ts / 0.4), live = down ? Math.max(0, 1 - td / 0.35) * (calmer() || Math.sin(td * 70 + a.seed * 9) > -0.2 ? 1 : 0.1) : 1;
   u.uFade.value = fade; mesh.material = fade < 0.999 ? rig.soft : rig.mat;
-  // a thin edge in the team colour: enough to say "part of the game", never a glow, and calm when it stands right in front of you
-  const near = lerp(S.ar ? 0.12 : 0.28, 1, ease((a.dist / sc - 1.2) / (S.ar ? 5 : 3.2))), wide = R_.getPixelRatio ? R_.getPixelRatio() : 1;
-  const st = 0.6 * a.shield, kr = lerp(0.12, 1, st);                         // armour on: the outline goes from the team's colour to steel
-  u.uRim.value.set(lerp(c.l.r, 0.9, kr) * L.r, lerp(c.l.g, 0.95, kr) * L.g, lerp(c.l.b, 1, kr) * L.b, (0.27 * (1 + 0.5 * a.shield + 1.5 * a.shieldHit) * near * (0.35 + 0.65 * live) + 1.5 * a.over + (ts < 0.7 ? 0.9 * (1 - ts / 0.7) : 0)) * L.rim);
-  u.uFx.value.set(Math.max(a.flash * 0.45, 2.4 * lightNow(a.light, S.time, calmer(), LIT).hit), a.guard, live * (0.9 + 2.5 * a.flare) * L.glow, 1.1 + 0.6 * wide);
-  // contact shadows: one under each foot, a wide soft one under the body; lying down only the wide one
-  const lying = down ? ease((td - 0.4) / 0.5) : 0, al = (S.ar ? 0.8 : 0.65) * fade * (casts && !S.ar ? 0.7 : 1) * L.shade, legs = -(a.bodyYaw * DEG + a.tw);
+  // a thin line round the figure in the team colour: enough to say "part of the game", never a glow. Faint when it stands right in front of you,
+  // full where a figure is small or the place is dark
+  // (on the two lower steps the figure's own shader draws the line, and on a small figure it falls on folds inside the body too: there it grows less with the
+  // distance, by day and by night; the lowest step has so few dots that it needs more of it)
+  const near = lerp(S.ar ? 0.3 : 0.4, 1, ease((a.dist / sc - 1.2) / (S.ar ? 5 : 3.2))), away = ease((a.dist - 8) / 14), far = away * LINE_FAR[rig.tier], dark = Math.max(0.9 * L.dim, clamp((0.62 - L.level) / 0.3, 0, 1)), line = Math.max(far, dark * (rig.hull ? 1 : 1 - 0.5 * away)), ratio = R_.getPixelRatio ? R_.getPixelRatio() : 1;
+  const st = 0.6 * a.shield, kr = lerp(0.12, 1, st), lit = 0.55 + 0.45 * Math.min(1.2, L.level);                         // armour on: the outline goes from the team's colour to steel
+  u.uRim.value.set(lerp(c.l.r, 0.9, kr) * L.r * lit, lerp(c.l.g, 0.95, kr) * L.g * lit, lerp(c.l.b, 1, kr) * L.b * lit, Math.min(1, (0.42 + 0.48 * line) * (1 + 0.5 * a.shield + 1.5 * a.shieldHit) * near * (0.35 + 0.65 * live) + 0.8 * a.over + (ts < 0.7 ? 0.9 * (1 - ts / 0.7) : 0)));
+  if (rig.hull) { const share = lod > 1 ? Trooper.hullShare(a.dist / sc, S.pxTan / 422, S.quality) : 0, h = rig.hull.material.uniforms.uRim.value; rig.hull.visible = share > 0.01; h.copy(u.uRim.value); h.w *= share; u.uRim.value.w *= 1 - share; }   // far: the second figure draws the line, near: the shader
+  // the lamp and the patch are cloth and plastic in the light of the place; they glow a little only where nothing else would show whose side it is on
+  u.uFx.value.set(Math.max(a.flash * 0.45, 2.4 * lightNow(a.light, S.time, calmer(), LIT).hit), a.guard, live * (0.05 + 0.6 * Math.max(far, dark) + 2.5 * a.flare) * L.glow, live * Math.max(0.5 * dark, 0.7 * far));
+  u.uCut.value.set(clamp(3.6 * a.dist / (sc * S.pxTan * ratio), 0.004, 0.25), clamp(0.002 * sc * S.pxTan * ratio / Math.max(0.3, a.dist) - 1, 0, 1));
+  // contact shadows: one under each foot, a wide soft one under the body; lying down only the wide one. Where the floor draws
+  // a figure's shade (floor.js: the pool, the soles and what the light casts) these draw only the rest: far off, or where it does not run
+  const lying = down ? ease((td - 0.4) / 0.5) : 0, al = (S.ar ? 0.8 : 0.65) * fade * (casts && !S.ar ? 0.7 : 1) * L.shade * ownShade(a), legs = -(a.bodyYaw * DEG + a.tw);
   const hx = (a.pt[6] + a.pt[18]) / 2, hz = (a.pt[8] + a.pt[20]) / 2;
   shadow(lerp(a.pt[18], hx, lying), lerp(a.pt[20], hz, lying), lerp(0.40, 0.42, lying) * sc, lerp(0.36, 0.95, lying) * sc, lying > 0.5 ? Math.atan2(a.pt[6] - a.pt[18], a.pt[8] - a.pt[20]) : legs, al * lerp(0.62, 0.95, lying));
   if (a.dist < 24) for (let i = 12; i < 18; i += 3) {
@@ -1864,8 +1906,8 @@ function stepPerk(a, p, px, pz, dt, now) {
   glow(px, y, pz, 1.2, 1.45, c.s, (0.24 + 0.1 * pulse) * grow, 0, 0, -0.35, 0.35);
   glow(px, y, pz, 0.34, 0.34, c.pale, 0.55 * grow, 0.6, 6, 0.3, 0.4);            // still a dot of its colour far away
   if (Math.random() < dt * 5) { const an = Math.random() * 6.283; spark(px + Math.cos(an) * 0.3, y - 0.35 + Math.random() * 0.5, pz + Math.sin(an) * 0.3, 0, 0.45, 0, 0.8, 0.024, c.soft, -0.4); }
-  a.plate = damp(a.plate, 1, 10, dt);
-  drawPerkPlate(a, p, px, pz);
+  a.plate = damp(a.plate, S.G.phase === 'end' ? 0 : 1, 10, dt);       // the results have their own words
+  if (a.plate > 0.02) drawPerkPlate(a, p, px, pz);
 }
 /** The gap to the nearest other upgrade as the camera sees it (tangent of the angle): 24 degrees from where they were
  *  offered, less for someone who has stepped back or to the side since. */
@@ -1920,8 +1962,8 @@ function drawBossPlate(a, p) {
 /** Name, hp bar (and distance in AR) on a dark plate, with a chevron underneath; a drone's is thin and has no plate
  *  behind it (drawThinPlate). Sizes are stage pixels. */
 function drawPlateFor(a, p, x, y, z, ar) {
-  const H = ar && S.ctx.mods ? S.ctx.mods.Hud : null;
-  if (H && H.marked && H.marked(p.id)) return;              // OUT and BACK IN stand in the same place
+  const H = S.ctx.mods ? S.ctx.mods.Hud : null;
+  if (ar && H && H.marked && H.marked(p.id)) return;        // OUT and BACK IN stand in the same place
   const bot = p.bot | 0;
   if (a.plateName !== p.name || a.plateBot !== bot || a.plateAr !== ar) {    // strings are built only when the label changes
     a.plateName = p.name; a.plateBot = bot; a.plateAr = ar; a.plateText = cleanName(p.name); a.plateKey = a.plateText + '|' + bot + (ar ? '|ar' : '');
@@ -1935,6 +1977,8 @@ function drawPlateFor(a, p, x, y, z, ar) {
   const poor = ar ? clamp((num(p.acc, 6) - 6) / 24, 0, 1) * (1 - lk) : 0, wob = poor * (0.5 + 0.5 * Math.sin(S.time * 4 + a.seed * 6));
   const cw = (ar ? 24 + 14 * poor + 8 * wob : 13) * sc + 8 * poor, chh = (ar ? 14 + 4 * poor : 8) * sc + 8 * poor, bob = ar ? Math.sin(S.time * 3.2 + a.seed * 6) * 2.5 * sc : 0;
   const thin = bot > 0 && !ar ? 1 : 0;            // a drone's plate is thin and light (SPEC 13.21)
+  // a bot's name does not lie under what the play screen has written (the news line, a boss's bar, the card of the 3-2-1): two things in one place are read as neither
+  if (bot > 0 && H && H.written && S.R.toScreen) { S.R.toScreen(x, y, z, ON); if (!ON.behind && H.written(ON.x - w * 0.5, ON.y - (chh + 2 + bob + h * (p.shield > 0 ? 0.92 : 0.8)), ON.x + w * 0.5, ON.y)) return; }
   put(S.over, x, y, z, cw, chh, 5, c.s.r, c.s.g, c.s.b, al, 0, 0, 0, 0, (ar ? 2.3 : thin ? 1.2 : 1.5) * sc, poor, 0, 0, chh * 0.5 + 2 + bob, thin);
   const low = a.hp < 0.3 ? 0.6 + 0.4 * Math.sin(S.time * 12) : 1;
   put(S.over, x, y, z, w, h, top, c.s.r * low, c.s.g * low, c.s.b * low, al, s.x / AT_W, 1 - (s.y + SLOT_H) / AT_H, SLOT_W / AT_W, SLOT_H / AT_H, Math.min(0.999, a.hp) + Math.floor(a.was * 64), gd, s.hw, ar ? s.dx : -1, chh + 2 + bob + h * (p.shield > 0 ? 0.42 : 0.3), armourBits(thin, p.shield));
@@ -1958,7 +2002,7 @@ function drawMarker(a, p, now) {
     glow(a.x, 2.15, a.z, (0.7 + 1.5 * poor) * (1 + 0.2 * pulse * poor), 0.55 + 0.5 * poor, c.s, al * gps * (0.2 + 0.16 * poor * pulse), 0, 30, 0, 0.5);
   }
 }
-const MK = [0, 0, 0], LIT = { hit: 0, grow: 0, veil: 0, sweep: 0 };
+const MK = [0, 0, 0], LIT = { hit: 0, grow: 0, veil: 0, sweep: 0 }, ON = { x: 0, y: 0, behind: false };
 /** A real person was hit, is out or is back: light in the shape of somebody standing, where the camera has them (SPEC 13.20). It
  *  comes before the plates in the batch, so nothing that is read lies under it, and the blaster in my hands is in front of it. */
 function drawLight(a, p, now) {
@@ -2035,7 +2079,7 @@ export const Actors = {
     if (!R || !R.world || typeof THREE === 'undefined') return;
     S.ctx = ctx; S.G = ctx.G; S.R = R; S.View = ctx.View;
     makeTemps();
-    S.quality = num(R.quality, 2); S.env = R.env || null;
+    S.quality = num(R.quality, 2); S.env = (R.roomLight && R.roomLight.env) || R.env || null;
     S.uRes = { value: new THREE.Vector2(844, 390) };
     S.atlas = makeAtlas();
     const uni = { uRes: S.uRes, uAtlas: { value: S.atlas.tex }, uSolid: S.uSolid, uAtlasPx: { value: new THREE.Vector2(AT_W, AT_H) } };
@@ -2070,13 +2114,13 @@ export const Actors = {
     S.uRes.value.set(S.View ? S.View.w || 844 : 844, S.View ? S.View.h || 390 : 390);
     S.ui = clamp(S.uRes.value.y / 390, 0.92, 1.35);                       // cards grow a little with the stage
     S.pxTan = R.camera ? 0.5 * S.uRes.value.y * R.camera.projectionMatrix.elements[5] : 422;      // stage px per unit of view tangent
-    if ((R.env || null) !== S.env) setEnv(R.env || null);
+    { const env = (R.roomLight && R.roomLight.env) || R.env || null; if (env !== S.env) setEnv(env); }                 // what the place itself looks like all round, where the engine has it
     if (R.camera) {
       R.world.worldToLocal(T.cam.setFromMatrixPosition(R.camera.matrixWorld));
       S.camX = T.cam.x; S.camY = T.cam.y; S.camZ = T.cam.z;
     }
     readLight(dt);
-    if (Trooper.ready()) figureLight(R);
+    if (Trooper.ready()) { figureLight(R); if (G.phase !== 'play') keepSteps(); }
     S.ground.n = 0; S.over.n = 0; S.free.n = 0;
     if (G.phase === 'countdown' || G.phase === 'play' || G.phase === 'end') G.players.forEach(syncPlayer);
     for (let i = S.list.length - 1; i >= 0; i--) {
@@ -2101,6 +2145,10 @@ export const Actors = {
     out.x = a.pt[3]; out.y = a.pt[4]; out.z = a.pt[5];
     return true;
   },
+  /** A drawn figure by its player's id, for the floor's shadows: its joints (pt), kind, place (x, z) and state. Nothing when it is not drawn. */
+  figure(id) { return S.byId.get(id) || null; },
+  /** The floor draws the shade under this figure this frame, k of it (1 near, 0 where its own fades out): the blobs here draw the rest. */
+  floorShade(id, k) { const a = S.byId.get(id); if (a) { a.floorAt = S.tick; a.floorK = clamp(k, 0, 1); } },
   /** Internal state, for tests and demos only. */
   debug() { return S; },
   /** Counters for tests and demos. */
@@ -2126,17 +2174,28 @@ function readLight(dt) {
   // an engine that lights with the room itself (SPEC 13.20) carries part of the level in its exposure: what the
   // machines mirror takes the lamps' share then, and comes out at the room's level like their lit sides
   L.env = E && typeof E.lampShare === 'function' ? E.lampShare(L.level) : L.level;
-  L.glow = lerp(1, L.level, 0.25); L.rim = lerp(1, L.level, 0.7); L.shade = clamp(lerp(1, L.level, 0.6), 0.5, 1.3);
+  L.glow = lerp(1, L.level, 0.25); L.rim = lerp(1, L.level, 0.7); L.shade = clamp(lerp(1, L.level, 0.6), 0.5, 1.3); L.dim = dimOf(S.ar, L.level);
+}
+/** What a light is multiplied by where it falls on a figure: in a bright place 1, in a dim one it keeps 30 % of its colour and all of its brightness. A camera
+ *  shows a room by one warm lamp in one colour, and cloth in the whole of that colour sinks into the wall behind it. r, g, b: the light. */
+export function hueLeft(r, g, b, dim, out = []) {
+  const t = tintShare([r, g, b], 1 - 0.7 * dim, out), y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  if (!(dim > 0) || !(y > 0)) { t[0] = t[1] = t[2] = 1; return t; }
+  t[0] /= Math.max(r, 0.05 * y); t[1] /= Math.max(g, 0.05 * y); t[2] /= Math.max(b, 0.05 * y); return t;
 }
 /** How much of each light a figure takes. In the yard its own sun and sky as they are. Over the camera picture less of the
  *  even light from all sides, or a figure stands there pale and flat, like a sticker on the room; what is left has a side,
  *  and folds and pouches go dark. In a dark room the soft light from where you stand comes back: it must stay readable. */
-export function figureMix(ar, level) {
+export function figureMix(ar, level, against = 0, sky = 0) {
   if (!ar) return { env: 1.4, fill: 0.34, lamps: 1, key: 1 };
+  // under the open sky by day (sky 1) the ground and the sky light the shaded side, and a phone lifts its shadows: nobody is near black in the sun
+  const out = clamp(sky, 0, 1);
   // the light from all round flattens cloth and bleaches it, so most of the shape comes from the lamp; and a bright picture
   // (level above 1) must not make a man glow against the wall behind him
   const calm = level > 1 ? (1 + 0.25 * (level - 1)) / level : 1;
-  return { env: 0.42 * calm, fill: lerp(0.34, 0.09, ease((level - 0.4) / 0.5)), lamps: 0.7 * calm, key: 0.8 * calm };
+  // against the light (the camera looks at a window: against 1) the side one sees has only what the room throws back, and the
+  // engine has made everything dark for it already: the soft light comes back there too, or a man is a black shape before the glass
+  return { env: 0.42 * calm * (1 + 0.5 * against) * (1 + 0.35 * out), fill: lerp(lerp(lerp(0.34, 0.09, ease((level - 0.4) / 0.5)), 0.34, against), 0.3, out) + 0.1 * dimOf(true, level), lamps: 0.7 * calm * (1 + 0.25 * against) * (1 + 0.6 * out), key: 0.8 * calm };
 }
 /** What the light material of the figures needs: the scene's lamps as numbers, and where the picture ends. */
 function figureLight(R) {
@@ -2149,8 +2208,13 @@ function figureLight(R) {
       T.tone.copy(o.color).multiplyScalar(o.intensity); U.uSky.value.add(T.tone); if (o.groundColor) T.tone.copy(o.groundColor).multiplyScalar(o.intensity); U.uGround.value.add(T.tone);
     }
   }
-  const M = figureMix(S.ar, L.level); U.uSunCol.value.multiplyScalar(M.key); U.uSky.value.multiplyScalar(M.lamps); U.uGround.value.multiplyScalar(M.lamps); L.mix = M.env;
-  U.uEnvI.value = M.env * L.env; U.uFill.value.set(L.r, L.g, L.b, M.fill * L.env);       // a soft light from where you stand: a face in front of a window stays readable
+  const M = figureMix(S.ar, L.level, R.roomLight && R.roomLight.view < 1 ? clamp((1 - R.roomLight.view) / 0.25, 0, 1) : 0, (R.roomLight && R.roomLight.sky) || 0); U.uSunCol.value.multiplyScalar(M.key); U.uSky.value.multiplyScalar(M.lamps); U.uGround.value.multiplyScalar(M.lamps); L.mix = M.env;
+  { const r = R.renderer, k = r && r.getPixelRatio ? r.getPixelRatio() : 1; U.uHull.value.set(S.uRes.value.x * k, S.uRes.value.y * k, 0.5, Trooper.lineDots(k)); }
+  if (R.roomLight && R.roomLight.dir && best > 0) U.uSunDir.value.copy(R.roomLight.dir);             // the place's own brightest light, where the engine has found it
+  U.uEnvI.value = M.env * L.env;
+  // in a dim place each light keeps only a part of its colour on a figure: the lamp, what comes from all round, and the soft light from where you stand (a face in front of a window stays readable)
+  const k = U.uSunCol.value, up = U.uSky.value, dn = U.uGround.value; U.uKeyHue.value.fromArray(hueLeft(k.r, k.g, k.b, L.dim, T.hue)); U.uAllHue.value.fromArray(hueLeft(up.r + dn.r, up.g + dn.g, up.b + dn.b, L.dim, T.hue));
+  hueLeft(L.r, L.g, L.b, L.dim, T.hue); U.uFill.value.set(L.r * T.hue[0], L.g * T.hue[1], L.b * T.hue[2], M.fill * L.env);
   if (!FR.f) { FR.f = new THREE.Frustum(); FR.s = new THREE.Sphere(); FR.m = new THREE.Matrix4(); }
   FR.ok = !!cam; if (cam) { cam.updateMatrixWorld(); R.world.updateMatrixWorld(); FR.f.setFromProjectionMatrix(FR.m.multiplyMatrices(cam.projectionMatrix, T.inv.copy(cam.matrixWorld).invert()).multiply(R.world.matrixWorld)); }
 }
@@ -2160,5 +2224,5 @@ function setEnv(env) {
   const each = (rig) => { if (rig.kind === K_TROOP && rig.tier < 2) return; rig.mat.envMap = env; rig.mat.needsUpdate = true; if (rig.soft) { rig.soft.envMap = env; rig.soft.needsUpdate = true; } };
   for (const a of S.list) { if (a.rig) each(a.rig); if (a.can) each(a.can); }
   for (const pool of S.pools) if (pool) pool.forEach(each);
-  S.canPool.forEach(each);
+  S.canPool.forEach(each); S.steps.forEach(each);
 }

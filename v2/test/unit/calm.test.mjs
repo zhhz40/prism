@@ -29,9 +29,12 @@ test('a blast close by does not shake the picture', () => {
   const shaken = (calm) => { let sum = 0; const was = m.R.shake; m.R.shake = (a) => { sum += a; }; Calm.force = calm; for (const kind of ['nade', 'rocket', 'strike', 'turret', 'flash']) { m.clear(); m.bus.emit('boom', { kind, p: [0, 0.5, -3], r: 5 }); m.frame(); } Calm.force = null; m.R.shake = was; return sum; };
   assert.ok(shaken(false) > 1, 'it does for everybody else'); assert.equal(shaken(true), 0);
 });
-test('the number of a hit is the same', () => {
+test('the number of a hit is the same (the Pro screen has them; the simple screen has none either way)', () => {
   const digits = (calm) => { Calm.force = calm; m.clear(); m.G.players.set('b1', { id: 'b1', x: 0, z: -6, bot: 1, alive: true, hp: 60 }); m.frame(); m.bus.emit('hitconfirm', { to: 'b1', dmg: 34, head: true, zone: 'head' }); const n = m.frame().digits; Calm.force = null; return n; };
-  assert.equal(digits(false), 2); assert.equal(digits(true), 2);
+  const was = m.G.cfg;
+  m.G.cfg = { controls: 'pro' }; assert.equal(digits(false), 2); assert.equal(digits(true), 2);
+  m.G.cfg = { controls: 'simple' }; assert.equal(digits(false), 0); assert.equal(digits(true), 0);
+  m.G.cfg = was;
 });
 test('blinded by a flash grenade: as blind as anybody after a quarter of a second, but it comes up slowly', () => {
   const D = 2, F = 1 / 60;

@@ -87,6 +87,43 @@ const check = (name, ok, detail) => { results.push({ name, ok: !!ok, detail }); 
     });
     check('plate rule', plates.friend > 0.9 && plates.foe < 0.05 && plates.foeTargeted > 0.9 && plates.foeAfter < 0.05 && plates.foeHurt > 0.9 && plates.foeLater < 0.05 && plates.friendTint !== plates.foeTint, plates);
 
+    // 6b. the play screen and the plates (SPEC 13.18, "every fact once"): a bot in my sights has its health under the dot, so nothing hangs over its
+    //     head meanwhile; a person keeps the plate. Nothing hangs over anybody while the results stand, and no bot's name lies under what is written
+    const once = await page.evaluate(() => {
+      const { G, Actors, R, sim, reset, add, eye, mods } = window.__demo, bus = window.__demo.bus, S = Actors.debug(), o = {};
+      window.__demo.setWorld(false); reset('team', 1); eye(0, 1.5, 0, 0, 0);
+      const bot = add({ name: 'Echo', bot: 2, team: 2, x: -2, z: -7, yaw: 180 }), man = add({ name: 'Mara', bot: 0, team: 2, x: 2, z: -7, yaw: 180 }), mate = add({ name: 'Brick', bot: 1, team: 1, x: 0, z: -9, yaw: 180 });
+      const quads = (p) => { const a = S.byId.get(p.id), A = S.over.arr; let n = 0; for (let i = 0; i < S.over.n; i++) { const q = i * 20, m = A[q + 5]; if ((m === 2 || m === 4) && Math.abs(A[q] - a.pt[6]) < 0.01 && Math.abs(A[q + 2] - a.pt[8]) < 0.01) n++; } return n; };
+      const all = () => { const A = S.over.arr; let n = 0; for (let i = 0; i < S.over.n; i++) { const m = A[i * 20 + 5]; if (m === 2 || m === 4 || m === 5 || m === 6) n++; } return n; };
+      const aim = (p) => { G.self.target = p ? { id: p.id, dist: 7, zone: 'body' } : null; };
+      sim(0.6);
+      aim(bot); sim(0.4); o.alone = quads(bot);                                    // this page without a play screen: as it was
+      // a stand-in that answers as the play screen does (hud.js, Hud.aims): who is in my sights now, or was half a second ago; not through a scope
+      let aimed = null, scoped = false, box = null; mods.Hud = { marked: () => false, aims: (id) => !scoped && ((!!G.self.target && G.self.target.id === id) || id === aimed), written: (x0, y0, x1, y1) => !!box && x1 > box[0] && x0 < box[2] && y1 > box[1] && y0 < box[3] };
+      aim(null); sim(1); aim(bot); sim(1 / 60); o.first = quads(bot);                 // the frame in which it comes into the sights
+      aimed = bot.id; sim(0.4); o.bot = quads(bot); o.botPlate = +S.byId.get(bot.id).plate.toFixed(2);
+      scoped = true; sim(0.4); o.scope = quads(bot); scoped = false; sim(0.1); o.unscope = quads(bot);       // through a scope no line stands under the dot: the plate keeps its place
+      bus.emit('damage', { to: bot.id, by: 'me', amt: 20, zone: 'body', mine: true, absorbed: 0 }); sim(0.3); o.botHit = quads(bot);
+      aim(null); sim(0.3); o.justLeft = quads(bot);                                   // half a second after it has left the sights the play screen still stands for it
+      aimed = null; sim(0.3); o.after = quads(bot); sim(2.2); o.later = quads(bot);       // then, for what I did to it, as before
+      aim(man); aimed = man.id; sim(0.4); o.man = quads(man); o.manPlate = +S.byId.get(man.id).plate.toFixed(2); aim(null); aimed = null;
+      sim(0.5); o.mate = quads(mate);
+      G.phase = 'end'; sim(0.6); o.endMate = quads(mate); o.endAll = all(); G.phase = 'play'; sim(0.5); o.mateBack = quads(mate);
+      const at = R.toScreen(S.byId.get(mate.id).pt[6], 2, S.byId.get(mate.id).pt[8], {}); o.at = [Math.round(at.x), Math.round(at.y)];
+      box = [at.x - 20, at.y - 40, at.x + 20, at.y - 12]; sim(0.2); o.underWords = quads(mate); o.underPlate = +S.byId.get(mate.id).plate.toFixed(2);
+      const man2 = add({ name: 'Ines', bot: 0, team: 1, x: 0, z: -9, yaw: 180 }); mate.x = mate.rx = 6; sim(0.5); o.manUnder = quads(man2); o.mateBeside = quads(mate);
+      box = null; sim(0.2); o.wordsGone = quads(man2) + quads(mate);
+      mods.Hud = null; G.players.delete(man2.id);
+      return o;
+    });
+    check('this page has no play screen: a bot in my sights has its plate, as before', once.alone === 1, once);
+    check('a bot in my sights: its health stands under the dot, nothing hangs over its head (from the first frame, while I hit it, and half a second after)', once.first === 0 && once.bot === 0 && once.botPlate < 0.05 && once.botHit === 0 && once.justLeft === 0, once);
+    check('... through a scope the play screen shows no such line: there the plate stays, and goes again when the scope comes down', once.scope === 1 && once.unscope === 0, once);
+    check('... out of my sights its plate is there for what I did to it, and goes after 2 s', once.after === 1 && once.later === 0, once);
+    check('a person in my sights keeps the plate', once.man === 1 && once.manPlate > 0.9, once);
+    check('while the results stand nothing hangs over anybody; in the next match it is there again', once.mate === 1 && once.endMate === 0 && once.endAll === 0 && once.mateBack === 1, once);
+    check('a bot\'s name does not lie under what the play screen has written; a person\'s plate stays, and so does a bot\'s beside the words', once.underWords === 0 && once.underPlate > 0.9 && once.manUnder === 1 && once.mateBeside === 1 && once.wordsGone === 2, once);
+
     // 7. AR: people are markers (no body), drones keep their bodies
     const ar = await page.evaluate(() => {
       window.__step('ar');

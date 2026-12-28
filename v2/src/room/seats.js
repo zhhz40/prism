@@ -6,6 +6,7 @@
 //   tick(now, space)     looks at one direction closely (of N round the player; the whole circle takes about two seconds). Nothing while the room is not mapped. space: what was picked; where the
 //                        camera sees that the walls are nearer the places are those of a smaller one, as for a player alone (spaceSeen)
 //   list(now)            the best of what it knows: up to HOLD of [{ x, z }], round him, those beside his picture first
+//   shows(x, z)          would a bot who stands there be in reach? Asked by the host's desk of places that a friend beside him says (posts.js: firm)
 //   words(now)           for the pose: [x, z, x, z, x, z] in 0.1 m once every EVERY seconds, the places in turn; [] once when there are none any more; null: nothing to say now
 // It asks Room as a bot's step does (along, stand, meets, share, aside, beyond) and keeps nothing but the places. Room.plan is left alone: it belongs to the bots of a match alone.
 import { angDiff } from '../core/util.js';
@@ -27,11 +28,13 @@ export function makeSeats(R, self, rnd = Math.random) {
     let k = 0; for (let b = 0; b < N; b++) if (E[b] >= 0) FARS[k++] = E[b]; const reach = k < KNOWN ? Infinity : FARS.subarray(0, k).sort()[Math.floor(k * MOSTLY)], fresh = !size || k > by + MORE; if (fresh) by = k; size = spaceSeen({ space: sp.id }, reach, fresh ? sp : size);
   }
   const FARS = new Float64Array(N);
-  /** Somebody stands r metres off in the direction (ux, uz): is he seen there? Then it is a place. */
-  function good(b, ux, uz, r, now) {
-    const x = P.x = self().x + ux * r, z = P.z = self().z + uz * r; O[0] = x; O[1] = z; if (R.stand(x, z, O) && Math.hypot(O[0] - x, O[1] - z) > SLACK) return false;
-    if (!R.meets(P.x, P.z) || (R.aside && R.aside(P.x, P.z) !== 0) || R.share(P) < SHOWS) return false; X[b] = P.x; Z[b] = P.z; T[b] = now; return true;
+  /** Can somebody stand there, and is enough of him seen? */
+  function shows(x, z) {
+    P.x = x; P.z = z; O[0] = x; O[1] = z; if (R.stand(x, z, O) && Math.hypot(O[0] - x, O[1] - z) > SLACK) return false;
+    return R.meets(x, z) && !(R.aside && R.aside(x, z) !== 0) && R.share(P) >= SHOWS;
   }
+  /** Somebody stands r metres off in the direction (ux, uz): is he seen there? Then it is a place. */
+  function good(b, ux, uz, r, now) { const x = self().x + ux * r, z = self().z + uz * r; if (!shows(x, z)) return false; X[b] = x; Z[b] = z; T[b] = now; return true; }
   /** -> false: nothing is known there, and it cost next to nothing */
   function look(b, sp, now) {
     T[b] = -99; E[b] = -1; const ux = Math.sin(b * TURN), uz = -Math.cos(b * TURN); if (!R.beyond(self().x + ux, self().z + uz)) return false;
@@ -53,7 +56,7 @@ export function makeSeats(R, self, rnd = Math.random) {
     return order;
   }
   return {
-    clear, list,
+    clear, list, shows,
     tick(now, sp) {
       if (!R.mapped) { if (at >= 0) clear(); return; } if (now - at < GAP && now >= at) return; const s = self(); if (now < at || Math.hypot(s.x - px, s.z - pz) > JUMP) T.fill(-99); at = now; px = s.x; pz = s.z; if (!(Math.hypot(s.x - wx, s.z - wz) < JUMP)) draw();
       if (now - sizeAt >= SIZES || now < sizeAt) { sizeAt = now; measure(sp); } sp = size;

@@ -7,17 +7,17 @@ import vm from 'node:vm';
 import zlib from 'node:zlib';
 import * as C from '../../src/core/const.js';
 globalThis.self = globalThis; vm.runInThisContext(fs.readFileSync(new URL('../../vendor/three.min.js', import.meta.url), 'utf8'));
-const { Trooper: T, LOOKS, BOSS_LOOKS, LEVELS, geometry } = await import('../../src/render/trooper.js');
+const { Trooper: T, LOOKS, BOSS_LOOKS, LEVELS, KITS, geometry } = await import('../../src/render/trooper.js');
 const text = fs.readFileSync(new URL('../../assets/trooper-pack.js', import.meta.url), 'utf8');
 const D = JSON.parse(text.slice('window.PT_TROOPER='.length, text.lastIndexOf(';')));
 const GUNS = ['rifle', 'smg', 'shotgun', 'sniper', 'pistol', 'heavy', 'blade'], BOSSES = C.BOSSES.map((b) => b.id), B = T._b;
 const tris = (l, g, b) => geometry(l, g || 'rifle', b).index.count / 3;
 T._load(D);
 
-test('figures: the pack is at most 850 KB, two WebP pictures, one set of vertices, lists for every weapon and leader at four levels', () => {
-  assert.ok(text.length <= 850e3, String(text.length)); assert.equal(D.v, 2); assert.ok(D.verts < 32768);
+test('figures: the pack is at most 1.25 MB (1.6 MB is the budget), two WebP pictures of 1024, one set of vertices, lists for every weapon, leader and piece of kit at four levels', () => {
+  assert.ok(text.length <= 1250e3, String(text.length)); assert.equal(D.v, 2); assert.ok(D.verts < 32768);
   assert.match(D.a, /^data:image\/webp;base64,/); assert.match(D.b, /^data:image\/webp;base64,/);
-  for (const k of ['base', 'std', 'hv', ...GUNS.map((g) => 'g:' + g), ...BOSSES.map((b) => 'b:' + b)]) { assert.equal(D.sets[k].length, LEVELS, k); assert.ok(D.sets[k].every(([at, n], l) => n % 3 === 0 && (n > 0 || l > 1) && at + n <= D.idx), k); }
+  for (const k of ['base', 'std', 'hv', ...GUNS.map((g) => 'g:' + g), ...BOSSES.map((b) => 'b:' + b), ...new Set(KITS.flat().map((n) => 'k:' + n))]) { assert.equal(D.sets[k].length, LEVELS, k); assert.ok(D.sets[k].every(([at, n], l) => n % 3 === 0 && (n > 0 || l > 1) && at + n <= D.idx), k); }
   assert.deepEqual(D.bones, Object.keys(B).slice(0, D.bones.length)); assert.ok(Math.max(...geometry(0, 'heavy', 'anvil').attributes.aJoint.array.filter((v, i) => i % 4 < 3)) < T._count()); assert.ok(LOOKS.length >= 3); assert.deepEqual(Object.keys(BOSS_LOOKS).sort(), BOSSES.slice().sort());
 });
 test('figures: triangles for each distance, whoever it is and whatever it carries', () => {
@@ -65,6 +65,33 @@ test('figures: the five stand in the same volumes at their own size, and differ 
     const grid = new Set(v.filter((q) => q.main !== 'gun' && q.main !== 'mag').map((q) => Math.round(q.x / 0.06) + ':' + Math.round(q.y / 0.06))); box[b] = grid;
   }
   for (const a of BOSSES) for (const b of BOSSES) if (a < b) { let same = 0; box[a].forEach((k) => { if (box[b].has(k)) same++; }); const like = same / (box[a].size + box[b].size - same); assert.ok(like < 0.90, `${a} and ${b} are ${(like * 100).toFixed(0)} % the same shape`); }
+});
+test('figures: four ways a man is fitted out, each of them one list of triangles of the same vertices; head and mask are in all of them, and a leader wears his own', () => {
+  const tri = KITS.map((_, k) => geometry(0, 'rifle', '', k)), n = tri.map((g) => g.index.count / 3);
+  assert.equal(new Set(n).size, KITS.length, n.join()); assert.ok(Math.max(...n) === n[0] && Math.min(...n) > 0.8 * n[0], n.join());
+  for (const g of tri) { assert.equal(g.attributes.position, tri[0].attributes.position); const v = skin(g), head = v.filter(HEAD); assert.ok(share(head, (q) => Math.hypot(q.x, q.y - C.HEAD_Y, q.z) < C.HEAD_R + 0.03) > 0.86); assert.ok(v.some((q) => q.slot === 5), 'the lens: no bare face'); }
+  assert.equal(geometry(0, 'rifle', '', 0), geometry(0, 'rifle', '')); assert.equal(geometry(1, 'rifle', 'anvil', 3), geometry(1, 'rifle', 'anvil', 0));
+  for (let l = 1; l < LEVELS; l++) for (let k = 0; k < KITS.length; k++) assert.ok(tris(l, 'rifle', '') >= geometry(l, 'rifle', '', k).index.count / 3);
+});
+test('figures: the patch of the team is dyed cloth, darker than the colour itself, and the lens is dark glass', () => {
+  const u = { uTint: { value: Array.from({ length: 14 }, () => new THREE.Vector3()) }, uCloth: { value: [new THREE.Vector3(), new THREE.Vector3()] }, uBare: { value: new THREE.Vector4() }, uDust: { value: new THREE.Vector3() }, uWear: { value: new THREE.Vector3() }, uTeam: { value: new THREE.Color() } };
+  for (const l of [...LOOKS, ...Object.values(BOSS_LOOKS)]) for (const team of [new THREE.Color(1, 0.12, 0.08), new THREE.Color(0.1, 0.5, 1)]) {
+    T.dress(u, l, team, null, [0.5, 1, 1]); const t = u.uTint.value, patch = t[6], most = Math.max(team.r, team.g, team.b);
+    assert.ok(Math.max(patch.x, patch.y, patch.z) < 0.45 * most, 'the patch is no lamp'); assert.ok(Math.max(t[5].x, t[5].y, t[5].z) <= 0.035, 'the lens is dark');
+    assert.ok((team.r > team.b) === (patch.x > patch.z), 'and still the team\'s colour');
+  }
+  for (const l of LOOKS) { assert.equal(l.a.length, 3); assert.equal(l.c.length, 3); assert.equal(l.d.length, 3); const sat = (c) => (Math.max(...c) - Math.min(...c)) / Math.max(...c); assert.ok(sat(l.a) < 0.62, l.id + ' is no toy colour'); }
+});
+test('figures: who somebody is comes from the id alone: the same in every frame and match, and a squad of bots is spread over the uniforms and the kits', async () => {
+  const { kinOf, lookOf, kitOf } = await import('../../src/render/actors.js'), ids = Array.from({ length: 40 }, (_, i) => 'b' + (i + 1)).concat(['host', 'p7k2', 'x']);
+  for (const id of ids) { const k = kinOf(id); assert.ok(k >= 0 && k < 1, id + ' ' + k); assert.equal(kinOf(id), k); assert.ok(LOOKS[lookOf(k)] && KITS[kitOf(k)], id); }
+  const bots = ids.slice(0, 12).map(kinOf), looks = bots.map(lookOf), kits = bots.map(kitOf);
+  assert.equal(LOOKS[looks[0]].id, 'olive');                                                      // the first one a player meets
+  assert.equal(new Set(looks.slice(0, 4)).size, 4, 'the first four bots wear four uniforms: ' + looks);
+  for (const l of LOOKS.keys()) { assert.equal(looks.slice(0, 8).filter((x) => x === l).length, 2, 'of eight, each uniform twice: ' + looks); }
+  assert.equal(new Set(kits.slice(0, 3)).size, 3, 'the first three are fitted out three ways: ' + kits); assert.equal(new Set(kits).size, KITS.length);
+  assert.equal(new Set(bots.map((k, i) => looks[i] + '/' + kits[i])).size, 12, 'no two of twelve are the same man');
+  const n = LOOKS.map((_, l) => ids.filter((i) => lookOf(kinOf(i)) === l).length); assert.ok(Math.min(...n) >= 5, 'every uniform is worn: ' + n);
 });
 test('figures: the muzzle the tracers start from is where the drawn barrel ends', () => {
   for (const g of GUNS) { if (g === 'blade') continue; const a = actor({}); a.mo.want = g; settle(a, 0, 1); const v = skin(geometry(0, g, '')).filter((q) => q.main === 'gun'), end = v.reduce((m, q) => (q.z < m.z ? q : m)), d = Math.hypot(a.pt[3] - end.x, a.pt[4] - end.y, a.pt[5] - end.z); assert.ok(d < 0.06, `${g}: ${d.toFixed(3)} m`); }

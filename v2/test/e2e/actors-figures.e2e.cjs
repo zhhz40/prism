@@ -63,8 +63,9 @@ const check = (name, ok, detail) => { results.push(!!ok); console.log((ok ? 'ok 
     }
     if (PART === 'all' || PART === 'cost') {
       await page.evaluate(async () => { const { Trooper, want } = window.__demo; want(); for (let i = 0; i < 400 && Trooper.info().state === 'loading'; i++) await new Promise((r) => setTimeout(r, 50)); });
-      // the most: what the machines before them took in the same scene, and one for the soft shadows on the floor (all in one draw)
-      for (const [q, maxCalls, maxTris] of [[2, 22, 70100], [1, 12, 30100], [0, 12, 19500]]) {
+      // the most: what the machines before them took in the same scene, and one for the soft shadows on the floor (all in one draw).
+      // Top tier: a far figure is drawn once more for its outline (a call each, few triangles); the lower tiers draw the line in the figure's own shader.
+      for (const [q, maxCalls, maxTris] of [[2, 31, 70100], [1, 12, 30100], [0, 12, 19500]]) {
         const i = await page.evaluate(async (x) => { await window.__step(`q${x}_budget`); return window.__info(); }, q);
         check(`eight bots and a leader, tier ${q}: at most ${maxCalls} draw calls and ${maxTris} triangles`, i.actors.calls <= maxCalls && i.actors.triangles <= maxTris && !i.errors.length, { actors: i.actors, errors: i.errors });
       }

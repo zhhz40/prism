@@ -181,7 +181,7 @@ function makeAi(p) {
     standUntil: 0, trail: new Float64Array(TRAIL * 3), ti: 0, trailAt: 0, strafe: 0, strafeUntil: 0, repos: false, reposAt: 0, reposEnd: 0, closing: false,
     coverAt: 0, coverEnd: 0, inCover: false, escapeUntil: 0, reel: 0,
     gadgetAt: 0, shieldAt: 0, fearUntil: 0, fearX: 0, fearZ: 0, fearR: 0, skipDrop: null, flank: null, orbit: { dir: 1, r: 14, swingAt: 0, rangeAt: 0, dodgeAt: 0, hub: null, out: 0, outAt: -1 }, holdUntil: 0, told: { id: null, at: 0, seen: 0 },
-    rc: { mode: '', x: 0, z: 0, until: 0, end: 0, rounds: 0, at: 0, half: false, lostAt: -1, seen: false, turnAt: 0, aloneAt: 0, blind: 0, side: 0, hid: 0, to: null, met: false, till: 0, thrown: -1, outAt: -99, putAt: -99, sawAt: -99, no: -99, gone: 0, still: -99 },      // behind real things: hideStep, comeRound
+    rc: { mode: '', x: 0, z: 0, until: 0, end: 0, rounds: 0, at: 0, half: false, lostAt: -1, seen: false, turnAt: 0, aloneAt: 0, blind: 0, side: 0, hid: 0, to: null, met: false, till: 0, kept: false, intoAt: -99, thrown: -1, outAt: -99, putAt: -99, sawAt: -99, no: -99, gone: 0, still: -99 },      // behind real things: hideStep, comeRound
   };
 }
 
@@ -204,7 +204,7 @@ function spawn(p, a, now) {
   a.coverAt = now + 2; a.inCover = false; a.gadgetAt = now + rr(2, 5); a.skipDrop = null; a.flank = a.boss ? 0 : null;   // a boss comes straight on
   a.orbit.dir = rnd() < 0.5 ? 1 : -1; a.orbit.swingAt = now + rr(3, 8); a.orbit.rangeAt = 0;
   a.holdUntil = !sim() && duel(a) ? now + rr(1.1, RULES.spawnGuard) : 0; a.told.id = null;
-  a.rc.mode = ''; a.rc.lostAt = -1; a.rc.seen = false; a.rc.at = 0; a.rc.aloneAt = now; a.rc.blind = a.rc.hid = 0; a.rc.to = null;
+  a.rc.mode = ''; a.rc.lostAt = -1; a.rc.seen = false; a.rc.at = 0; a.rc.aloneAt = now; a.rc.blind = a.rc.hid = 0; a.rc.to = null; a.rc.kept = false; a.rc.intoAt = -99;
 }
 
 function enter(a, state) {
@@ -411,7 +411,7 @@ function breakAway(p, a, now) {
   const s = Arena.collide(H.world, p.x, p.z, 0.43), zone = zoneNow(), f = a.visible ? H.players.get(a.target) : null;
   const hold = zone && holdsZone(p, a, zone) && dist2(p.x, p.z, zone.x, zone.z) < (zone.r || 5) ? zone : null;
   if (a.rc.blind > RC.back / 2) a.rc.blind = RC.back * 2 + 1;                // he was coming round to where he can be seen, and something is in his way: doors()
-  const P = sim() ? null : postsOf(arHub(p, a.foes, null)); if (P) { a.trail.fill(Infinity); const s = otherPost(p, P); if (!s) { a.orbit.swingAt = 0; return; } enter(a, 'escape'); a.standUntil = 0; setGoal(a, s.x, s.z, 'escape', now); a.path = [a.goal]; a.wantPath = false; a.escapeUntil = now + 2.5; return; }      // a friend: to another of the places his phone says, and not behind his wall
+  const P = sim() ? null : placesOf(p, arHub(p, a.foes, null)); if (P) { a.trail.fill(Infinity); const s = otherPost(p, P); if (!s) { a.orbit.swingAt = 0; return; } enter(a, 'escape'); a.standUntil = 0; setGoal(a, s.x, s.z, 'escape', now); a.path = [a.goal]; a.wantPath = false; a.escapeUntil = now + 2.5; return; }      // a friend: to another of the places his phone says, and not behind his wall
   enter(a, 'escape');
   a.inCover = false; a.standUntil = 0;
   for (let i = 0; i < 14; i++) {
@@ -834,7 +834,7 @@ function sideOfMyOwn(p, a, hub, now) {
 function orbitStep(p, a, foes, now) {
   enter(a, a.visible ? 'engage' : 'patrol');
   const c = H.centre || ORIGIN, o = a.orbit, f = a.target ? H.players.get(a.target) : null, hub = arHub(p, foes, f) || c;
-  const keep = hub === c ? 0 : keepOf(a), P = postsOf(hub), out = P ? outTo(p, hub, P) : 0; let room = keep ? Math.min(AR.near + 0.5, keep - 1) : AR.near + 0.5;
+  const keep = hub === c ? 0 : keepOf(a), P = placesOf(p, hub), out = P ? outTo(p, hub, P) : 0; let room = keep ? Math.min(AR.near + 0.5, keep - 1) : AR.near + 0.5;
   const fights = duel(a) && hub !== c;
   if (fights && a.hurtAt === now && now > o.dodgeAt && rnd() < a.tr.dodge) { o.dodgeAt = now + 1.1; o.swingAt = now; }       // hit: the other way, at once
   if (now >= o.swingAt || a.bump >= 3) { o.dir = -o.dir; o.swingAt = now + (fights && a.visible ? span(a.tr.juke) : rr(3, 8)); a.bump = 0; if (fights) sideOfMyOwn(p, a, hub, now); }
@@ -852,9 +852,12 @@ function orbitStep(p, a, foes, now) {
   let rx = p.x - hub.x, rz = p.z - hub.z;
   const d = Math.hypot(rx, rz);
   if (d < 0.01) { rx = Math.sin(a.seed * 6.283); rz = Math.cos(a.seed * 6.283); } else { rx /= d; rz /= d; }
-  const off = back || !!veil || (!!a.rc.to && !a.rc.met && d > o.r + 1);                     // on his way to somebody who sees nobody: straight there, and no stopping to shoot
+  const near = P && !back && !veil && a.rc.to === hub.id && spotOf(hub) ? nearPlace(p, P) : null;      // sent to people at one spot and not where their places are: to the nearest of them, on foot and straight, if that is not a way round the people
+  const into = near && (d > out + PAST || api.posts.side(hub, P, p.x, p.z) !== 0) && dist2(p.x, p.z, near.x, near.z) < INTO && Math.abs(angDiff(bearing(hub.x, hub.z, p.x, p.z), bearing(hub.x, hub.z, near.x, near.z))) < ROUND ? near : null; if (into) a.rc.intoAt = now;
+  const off = back || !!veil || !!into || (!!a.rc.to && !a.rc.met && d > o.r + 1);                     // on his way to somebody who sees nobody: straight there, and no stopping to shoot
   const radial = clamp((o.r - d) * (alone ? 1.5 : 0.45), -1, 1), tang = off && !back && !veil ? 0.2 * o.dir : Math.sqrt(1 - 0.75 * radial * radial) * o.dir;
   let vx = rx * radial - rz * tang, vz = rz * radial + rx * tang, pressed = false;
+  if (into) { const l = dist2(p.x, p.z, into.x, into.z) || 1; vx = (into.x - p.x) / l; vz = (into.z - p.z) / l; }
   for (const q of H.players.values()) {                                  // never crowd a real person, tagged out or not
     if (q.bot || q.away || !finite(q)) continue;
     const qd = dist2(p.x, p.z, q.x, q.z);
@@ -950,19 +953,29 @@ const lone = new Map(); let visitAt = 0;                                   // pe
 function visits(now) {
   if (sim() || (now < visitAt && visitAt - now < 1)) return; visitAt = now + 0.25; let people = 0;
   for (const q of H.players.values()) if (!q.bot && q.alive && !q.away && finite(q)) people++;
-  for (const b of H.players.values()) { const c = b.bot && b.ai && b.ai.rc; if (!c || !c.to) continue; const q = H.players.get(c.to); if (people < 2 || !q || !q.alive || q.away || now > c.till) c.to = null; }
+  for (const b of H.players.values()) { const c = b.bot && b.ai && b.ai.rc; if (!c || !c.to) continue; const q = H.players.get(c.to), tie = q && !q.away && c.met && !zoneNow() ? spotOf(q) : null; if (tie && !q.alive && !q.out) continue;      // held at one spot and tagged out: he is back there in a moment, and so are the others; not if he is out for good
+    if (people < 2 || !q || !q.alive || q.away || (now > c.till && !(c.kept = !!tie))) { c.to = null; c.kept = false; } }
   if (people < 2) { lone.clear(); return; } const z = zoneNow();
   for (const q of H.players.values()) {
     if (q.bot) continue; let L = lone.get(q.id); if (!L) lone.set(q.id, L = { at: now, n: 0 }); L.n = 0; if (!q.alive || q.away || !finite(q)) { L.at = now; continue; }
-    let any = false, sent = false, best = null, least = Infinity, slow = false; const P = postsOf(q);
+    let any = false, sent = false, best = null, least = Infinity, slow = false; const P = postsOf(q), tie = P && !z ? spotOf(q) : null; let foes = 0, held = 0, spare = null, next = Infinity, there = false;
     for (const b of H.players.values()) {
-      const a = b.ai; if (!b.bot || !b.alive || b.perk || !a || !a.live || !a.foes || !a.foes.includes(q)) continue; any = true; const c = a.rc;
-      if (P ? api.posts.reaches(b, q) : api.canSee(b, q)) { L.n++; if (c.to === q.id && !c.met) { c.met = true; c.till = now + RC.stay; } }
-      if (c.to === q.id) { if (P && L.n && !c.met) c.to = null; else if (P && !c.met && api.posts.watched(b)) slow = true; else sent = true; } const K = c.to && c.met ? lone.get(c.to) : null, d = dist2(b.x, b.z, q.x, q.z) + (z && holdsZone(b, a, z) ? 100 : 0) + (P ? (onlyOne(b, q) ? 200 : 0) + (api.posts.watched(b) ? 400 : 0) : 0); if (d < least && (!c.to || (K && K.n > 1))) { least = d; best = a.rc; }
+      const a = b.ai; if (!b.bot || !b.alive || b.perk || !a || !a.live || !a.foes || !a.foes.includes(q)) continue; any = true; const c = a.rc, here = P ? api.posts.reaches(b, q) : api.canSee(b, q);
+      if (here) { L.n++; if (c.to === q.id && !c.met && (!tie || api.posts.among(b, q, b.team))) { c.met = true; c.till = now + RC.stay; } }
+      if (c.to === q.id) { if (P && L.n && !c.met && !tie) c.to = null; else if (P && !c.met && api.posts.watched(b)) slow = true; else sent = true; } const K = c.to && c.met ? lone.get(c.to) : null, d = dist2(b.x, b.z, q.x, q.z) + (z && holdsZone(b, a, z) ? 100 : 0) + (P ? (onlyOne(b, q) ? 200 : 0) + (api.posts.watched(b) ? 400 : 0) : 0); if (d < least && (!c.to || (K && K.n > 1) || (c.kept && c.to !== q.id))) { least = d; best = a.rc; }
+      if (!tie) continue; foes++; const mate = c.to && c.to !== q.id ? tie.find((h) => h.id === c.to) : null;      // who stays with him or with somebody at his spot where he has him too, or is on his way to that
+      if (c.to === q.id || (mate && (c.met ? here : api.posts.shares(mate, q, b.team)))) held++; else if (!c.to && !(z && holdsZone(b, a, z)) && !onlyOne(b, q)) { const on = here && api.posts.among(b, q, b.team), e = dist2(b.x, b.z, q.x, q.z) + (on ? 0 : here ? 25 : 50); if (e < next) { next = e; spare = c; there = on; } }
     }
-    if (L.n || !any) L.at = now; else if (!sent && best && !(slow && least >= 400) && now - L.at > RC.alone) { best.to = q.id; best.met = false; best.till = now + RC.trip + least % 100; best.aloneAt = -99; }
+    if (L.n || !any) L.at = now; else if (!sent && best && !(slow && least >= 400) && now - L.at > RC.alone) { best.to = q.id; best.met = false; best.kept = false; best.till = now + RC.trip + least % 100; best.aloneAt = -99; spare = null; }
+    if (spare && held < Math.min(KEPT, foes)) { spare.to = q.id; spare.met = there; spare.kept = false; spare.till = now + (there ? RC.stay : RC.trip + next % 25); if (!there) spare.aloneAt = -99; }
   }
 }
+/** People who are held at one spot (posts.spot; SPEC 18.3, "Two and more at one spot"): a bot at a place is at that place for all of them, so KEPT of the bots a person can fight stay with him, and when their time is up they
+ *  stay on (rc.kept) until they are tagged or somebody who has had nobody for RC.alone seconds takes one: with a place that counts for all (posts.shared) two bots are enough for everybody, without one the bots take turns. */
+const KEPT = 2, INTO = 4.5, ROUND = 75, spotOf = (q) => (api.posts && q && !q.bot ? api.posts.spot(q) : null);
+/** The places a bot keeps to round this person: his own; for a bot who is sent to one of several at one spot those that count for the most of them. */
+const placesOf = (p, hub) => { const P = postsOf(hub); return P && p.ai.rc.to === hub.id ? api.posts.shared(hub, p.team) || P : P; };
+const nearPlace = (p, P) => { let best = null, least = Infinity; for (const s of P) { const d = dist2(p.x, p.z, s.x, s.z); if (d < least) { least = d; best = s; } } return best; };
 
 /** Friends whose phones say where a bot is in their reach (api.posts, posts.js; SPEC 18.3). null: nobody said any for this person, or one player is alone; then nothing here is done at all. */
 const postsOf = (q) => (api.posts && q && !q.bot ? api.posts.of(q) : null);
@@ -977,9 +990,9 @@ function settle(dt, now) {
   for (const p of H.players.values()) {
     const a = p.ai, c = p.bot && p.alive && !p.away && !p.perk && a && a.live && a.foes ? a.rc : null; if (!c) continue; let man = null, seen = false, near = Infinity;
     for (const q of a.foes) { if (q.bot || q.away || !q.alive || !finite(q)) continue; const d = dist2(p.x, p.z, q.x, q.z); if (d < near) { near = d; man = q; } if (!seen) seen = api.posts.reaches(p, q); }
-    c.gone = seen || !postsOf(man) ? 0 : c.gone + dt; const to = c.to && !c.met ? H.players.get(c.to) : null; if (to ? !postsOf(to) : c.gone < GONE || (z && holdsZone(p, a, z))) { c.still = -99; continue; } if (now - c.putAt < AGAIN || api.posts.watched(p)) { c.still = -99; continue; }
+    c.gone = seen || !postsOf(man) ? 0 : c.gone + dt; const to = c.to && !c.met ? H.players.get(c.to) : null; if (to ? !postsOf(to) || now - c.intoAt < 0.2 : c.gone < GONE || (z && holdsZone(p, a, z))) { c.still = -99; continue; } if (now - c.putAt < AGAIN || api.posts.watched(p)) { c.still = -99; continue; }
     if (api.posts.faced(p)) { if (now - c.still > 1) c.still = now; if (now - c.still < STILL) continue; } c.still = -99; c.putAt = now;
-    for (const q of to ? [to] : api.posts.needy(p)) { const s = postsOf(q) && api.posts.place(p, q); if (!s) continue; api.set(p, s.x, s.z, q); spawn(p, a, now); a.armAt = now + SETTLED; c.to = q.id; c.met = false; c.till = now + RC.trip; c.gone = 0; break; }
+    for (const q of to ? [to] : api.posts.needy(p)) { const s = postsOf(q) && api.posts.place(p, q, false, to ? api.posts.shared(q, p.team) : null); if (!s) continue; api.set(p, s.x, s.z, q); spawn(p, a, now); a.armAt = now + SETTLED; c.to = q.id; c.met = false; c.till = now + RC.trip; c.gone = 0; break; }
   }
 }
 /** How far out the places of this person are on this side of him: a bot fights no farther than a little past them, and there may be a wall. */

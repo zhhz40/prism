@@ -1,6 +1,6 @@
 // Arena geometry shared by host, bots, client and renderer. READ-ONLY for module authors.
 // Frame: x east, y up, z south (north = -z), metres. World 'ar' = the real world (open ground, the camera shows it).
-// World 'sim' = Salt Quay: a walled, open yard for devices without a camera. Neither world has anything to hide behind.
+// World 'sim' = the training yard: an open, fenced lot (a photographed place, render/arena3d.js) for devices without a camera. Neither world has anything to hide behind.
 import { EYE, MOVE_R } from './const.js';
 import { clamp, DEG } from './util.js';
 

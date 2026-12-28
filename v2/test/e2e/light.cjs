@@ -1,7 +1,8 @@
-// The room's light (SPEC 13.20) end to end, in headless Chromium: node test/e2e/light.cjs [plain | camera]   (on a busy machine one part at a time)
+// The room's light (SPEC 13.20) end to end, in headless Chromium: node test/e2e/light.cjs [plain | camera | place]   (on a busy machine one part at a time)
 // Uses the Fx integration demo (real Engine, Actors, Viewmodel, Props, Fx). First without a camera: the mapping reaches
 // the lamps, the exposure and Fx, and the range stays neutral. Then with a camera clip: the light is read from the
-// picture, 8 x 8 px about once a second and nothing else, and follows a change over about a second.
+// picture, 16 x 8 px about once a second and nothing else, and follows a change over about a second. Last the light of a
+// whole place, learned while the player turns round: how much of its colour the glove and the weapon take.
 // Run it through the slot script like every browser suite.
 const fs = require('fs'), path = require('path');
 const { chromium } = require('playwright');
@@ -38,7 +39,7 @@ function wired() {     // raw: the test divides by the same values in a neutral 
   const srv = await startServer(0);
   let errs = [];
   // --- 1. no camera: the mapping reaches everything the Engine lights ------------------------------------------------
-  if (PART !== 'camera') {
+  if (!PART || PART === 'plain') {
     const browser = await chromium.launch({ args: ARGS });
     const { page, errors, logs } = await newPage(browser, { w: 844, h: 390, touch: true });
     try {
@@ -51,7 +52,7 @@ function wired() {     // raw: the test divides by the same values in a neutral 
         return (0, eval)('(' + fn + ')')();
       }, [step, pin, lamps.toString()]);
       const range = await at('room-tag');
-      check('the yard has its own afternoon light: light 1, exposure 1, a strong warm key and a weak blue sky', range.light.level === 1 && range.light.r === 1 && near(range.exposure, 1) && near(range.hemi, 0.34) && near(range.key, 1.86) && near(range.vHemi, 0.34) && range.vKey > 0 && range.vKey <= 1.861 && range.keyHex === 'ffd59f',
+      check('the yard has its own afternoon light: light 1, exposure 1, a strong warm key and a weak blue sky', range.light.level === 1 && range.light.r === 1 && near(range.exposure, 1) && near(range.hemi, 0.34) && near(range.key, 1.86) && near(range.vHemi, 0.34) && range.vKey > 0 && range.vKey <= 1.861 && range.keyHex === 'e1d7ac',      // the sun of the photographed lot (arena3d.js: PLACE.sunE), not the lamp colour of the drawn yard of before
         JSON.stringify(range));
       check('R.camLight is Engine.camLight (one object, for every module)', range.same);
       const blind = await at('ar-room-tag');
@@ -66,7 +67,7 @@ function wired() {     // raw: the test divides by the same values in a neutral 
       const sun = await at('ar-room-tag', [240]);
       check('sunlight (mean brightness 240): light 1.6, lamps and exposure up', sun.light.level === 1.6 && sun.exposure > blind.exposure * 1.15 && sun.key > blind.key * 1.25, JSON.stringify([sun.light, sun.exposure, sun.key]));
       const warm = await at('ar-room-tag', [0.2126 * 200 + 0.7152 * 150 + 0.0722 * 90, 200, 150, 90]);
-      check('a lamp-lit room: the lamps turn warmer, gently', warm.light.r > 1.03 && warm.light.b < 0.95 && warm.keyRB > range.keyRB * 1.1 && warm.keyRB < range.keyRB * 1.6 && warm.fxLit[0] > warm.fxLit[2], JSON.stringify([warm.light, warm.keyRB, range.keyRB]));
+      check('a lamp-lit room: the lamps turn warmer, as the picture is', warm.light.r > 1.1 && warm.light.b < 0.85 && warm.keyRB > range.keyRB * 1.2 && warm.keyRB < range.keyRB * 2.6 && warm.fxLit[0] > warm.fxLit[2], JSON.stringify([warm.light, warm.keyRB, range.keyRB]));
       // the blaster in hand and the drones are lit by the Engine's lamps; what they light themselves must not count the room twice
       const wire = async (pin) => page.evaluate(([p, fn]) => {
         const { Engine, tick, draw } = window.__demo;
@@ -91,8 +92,8 @@ function wired() {     // raw: the test divides by the same values in a neutral 
     } catch (err) { check('no camera: ran to the end', false, String(err && err.stack || err).slice(0, 600)); }
     await browser.close();
   }
-  // --- 2. a camera picture: read 8 x 8 px about once a second, followed over about a second -----------------------------
-  if (PART !== 'plain') {
+  // --- 2. a camera picture: read 16 x 8 px about once a second, followed over about a second -----------------------------
+  if (!PART || PART === 'camera') {
     const browser = await chromium.launch({ args: [...ARGS, '--use-file-for-fake-video-capture=' + clipFile('room')] });
     const { page, errors, logs } = await newPage(browser, { w: 844, h: 390, touch: true });
     try {
@@ -118,7 +119,7 @@ function wired() {     // raw: the test divides by the same values in a neutral 
       const lit = await play(3.2), spy1 = await page.evaluate(() => ({ reads: window.__spy.reads.map((r) => r.slice(0, 4).join('x')), n: window.__spy.reads.length, other: window.__spy.other }));
       const level = lit[lit.length - 1][1], first = await page.evaluate(lamps);
       check('a bright room in the camera: the light settles a little above neutral', level > 1.1 && level < 1.4 && first.light.r > first.light.b, JSON.stringify(first.light));
-      check('the picture is read 8 x 8 px, from an 8 x 8 px canvas, about once a second (3.2 s: 3 or 4 reads)', spy1.n >= 3 && spy1.n <= 4 && spy1.reads.every((r) => r === '8x8x8x8'), JSON.stringify(spy1.reads));
+      check('the picture is read 16 x 8 px (the sample, and a patch pixel for pixel beside it), from a canvas as small, about once a second (3.2 s: 3 or 4 reads)', spy1.n >= 3 && spy1.n <= 4 && spy1.reads.every((r) => r === '16x8x16x8'), JSON.stringify(spy1.reads));
       check('nothing else reads a picture back: no toDataURL, toBlob, captureStream or readPixels', spy1.other === 0, String(spy1.other));
       const fall = await play(4.5, 0.2);
       const turn = fall.findIndex((f) => f[1] < level - 0.005), after = fall.slice(Math.max(0, turn));
@@ -133,6 +134,37 @@ function wired() {     // raw: the test divides by the same values in a neutral 
       check('on the range the camera is not looked at: neutral', range.light.level === 1 && near(range.exposure, 1), JSON.stringify(range.light));
       errs = errs.concat(errors, logs, await page.evaluate(() => window.__info().errors));
     } catch (err) { check('camera: ran to the end', false, String(err && err.stack || err).slice(0, 600)); }
+    await browser.close();
+  }
+  // --- 3. the light of a whole place (R.roomLight): the camera shows one colour all round, orange as a lamp or a street at night, or grey ----------
+  if (!PART || PART === 'place') {
+    const browser = await chromium.launch({ args: [...ARGS, '--use-file-for-fake-video-capture=' + clipFile('room')] });
+    const { page, errors, logs } = await newPage(browser, { w: 844, h: 390, touch: true });
+    try {
+      await page.addInitScript(() => { const proto = CanvasRenderingContext2D.prototype, get = proto.getImageData; proto.getImageData = function (x, y, w, h) { const im = get.call(this, x, y, w, h), c = window.__all; if (c && w === 16 && h === 8) for (let i = 0; i < im.data.length; i += 4) { im.data[i] = c[0]; im.data[i + 1] = c[1]; im.data[i + 2] = c[2]; } return im; }; });
+      await page.goto(`${srv.url}/.tmp/fx.real.html?test=1&q=1&cam=1`);
+      await page.waitForFunction(() => window.__ready === true, null, { timeout: 40000 });
+      /** Turn once round in a place of this colour, then: the mean colour (linear) of the gloved arms and of the weapon, each found by what changes on the glass when it is taken away. */
+      const stand = (rgb) => page.evaluate(async (rgb) => {
+        const { G, R, Engine, Viewmodel, tick, draw } = window.__demo, real = Performance.prototype.now, cv = document.createElement('canvas'), x = cv.getContext('2d', { willReadFrequently: true }); window.__all = rgb;
+        let T = real.call(performance); performance.now = () => T; window.__step('ar-room-tag'); G.players.forEach((p, id) => { if (id !== 'host') G.players.delete(id); });
+        const go = async (n, turn) => { for (let i = 0; i < n; i++) { G.self.yaw = (G.self.yaw + turn) % 360; tick(1 / 25); draw(); T += 40; await new Promise((r) => setTimeout(r, i % 5 ? 0 : 6)); } };
+        await go(330, 1.2); for (let i = 0; i < 200 && !Viewmodel._dbg.probe().real; i++) await go(2, 0); await go(60, 0);
+        const lit = Engine.roomLight(), level = Engine.camLight.level, meshes = {}; R.viewScene.traverse((o) => { if (o.isMesh && (o.name === 'hand' || o.name === 'solid')) { let on = true; for (let q = o; q; q = q.parent) on = on && q.visible; if (on) meshes[o.name] = o; } });
+        cv.width = 422; cv.height = 195; const shot = () => { draw(); x.clearRect(0, 0, 422, 195); x.drawImage(R.renderer.domElement, 0, 0, 422, 195); return x.getImageData(0, 0, 422, 195).data; };
+        const lin = (v) => Math.pow(v / 255, 2.2), out = { level, real: Viewmodel._dbg.probe().real, sure: lit.sure, up: lit.up }, all = shot().slice();
+        for (const k of ['hand', 'solid']) { const m = meshes[k]; if (!m) { out[k] = null; continue; } m.visible = false; const no = shot(); m.visible = true; const c = [0, 0, 0]; let n = 0; for (let i = 0; i < all.length; i += 4) if (all[i + 3] > 250 && Math.abs(all[i] - no[i]) + Math.abs(all[i + 1] - no[i + 1]) + Math.abs(all[i + 2] - no[i + 2]) + Math.abs(all[i + 3] - no[i + 3]) > 24) { n++; for (let j = 0; j < 3; j++) c[j] += lin(all[i + j]); } out[k] = { n, c: c.map((v) => v / Math.max(1, n)) }; }
+        performance.now = real; window.__all = null; return out;
+      }, rgb);
+      const at = {}; for (const [name, rgb] of [['lamp', [120, 70, 30]], ['grey', [78, 78, 78]], ['sunset', [205, 122, 55]], ['white', [134, 134, 134]]]) at[name] = await stand(rgb);
+      // how much of the light's colour a thing takes: its red against its blue, beside the same thing in grey light, as a share (of the logarithm) of the same in the light itself
+      const rb = (c) => Math.log(c[0] / c[2]), took = (a, b, k) => +((rb(at[a][k].c) - rb(at[b][k].c)) / (rb(at[a].up) - rb(at[b].up))).toFixed(3), r = { dim: [took('lamp', 'grey', 'hand'), took('lamp', 'grey', 'solid')], bright: [took('sunset', 'white', 'hand'), took('sunset', 'white', 'solid')], own: { dim: +rb(at.grey.hand.c).toFixed(3), bright: +rb(at.white.hand.c).toFixed(3) } };
+      check('the light of a place all in one colour is learned by turning round, dim and bright, with the packed weapon and the gloves in hand', Object.values(at).every((o) => o.real && o.sure > 0.5 && o.hand.n > 300 && o.solid.n > 300) && at.lamp.level < 0.76 && at.grey.level < 0.76 && at.sunset.level > 0.95 && at.white.level > 0.95 && at.lamp.up[0] / at.lamp.up[2] > 3, JSON.stringify(at));
+      check('a dim room by lamp, a street at night: gloves and weapon take about a third of the colour, or the tan glove looks like a bare hand', r.dim.every((v) => v > 0.12 && v < 0.4), JSON.stringify(r));
+      check('...and the tan of the glove itself is greyer in a dim place than in a bright one', r.own.dim < 0.85 * r.own.bright, JSON.stringify(r.own));
+      check('...in a bright place they take most of it, as before', r.bright.every((v) => v > 0.42), JSON.stringify(r));
+      errs = errs.concat(errors, logs, await page.evaluate(() => window.__info().errors));
+    } catch (err) { check('place: ran to the end', false, String(err && err.stack || err).slice(0, 600)); }
     await browser.close();
   }
   await srv.close();

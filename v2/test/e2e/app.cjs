@@ -200,6 +200,9 @@ G.warm = async (b, site) => {
   check('a match brings at most eight new shaders, all built during the countdown (its opponents are loaded with the first match)', n0 > 20 && n1 - n0 <= 8, [n0, n1]);
   await page.mouse.move(717, 281); await page.mouse.down(); await sleep(1500); await page.mouse.up(); await sleep(500);
   const n2 = await count(); check('the first shots build none', n2 === n1, [n1, n2]);
+  // the quality ladder, told to the parts as the Engine tells it: what a step wears was made ready before the match
+  const seen = []; for (const q of [0, 1, 0]) { await page.evaluate((q) => { const c = window.__pt.ctx; c.R.quality = q; c.bus.emit('quality', { level: q }); }, q); await sleep(900); seen.push(await count()); }
+  check('nor does a step of the quality ladder, down or up', seen.every((n) => n === n2), [n2, seen]);
   check('no page errors', !errors.length, errors);
 };
 
@@ -294,12 +297,12 @@ G.every = async (b, site) => {
   // with nobody there who throws a shadow the shadow map rests: the same picture as with one far below the floor who does
   await page.goto(site.url + '?q=2'); await until(page, () => window.__pt && window.__pt.ready, null, 30000); await page.evaluate(() => { window.__pt.mods.Flow.practice({ mode: 'ffa', world: 'ar', botCount: 1, botLevel: 0, mins: 5 }); }); await until(page, () => window.__pt.G.phase === 'play', null, 40000); await sleep(600);
   const rest = await page.evaluate(() => {
-    const E = window.__pt.mods.Engine, R = E.R, T = R.THREE, g = R.renderer.getContext(), w = g.drawingBufferWidth, h = g.drawingBufferHeight, now = window.__pt.G.now, floor = R.scene.getObjectByName('real-floor');
+    const E = window.__pt.mods.Engine, R = E.R, T = R.THREE, g = R.renderer.getContext(), w = g.drawingBufferWidth, h = g.drawingBufferHeight, now = window.__pt.G.now;
     const shot = () => { E.render(0, now); const p = new Uint8Array(w * h * 4); g.readPixels(0, 0, w, h, g.RGBA, g.UNSIGNED_BYTE, p); return p; }; R.scene.traverse((o) => { if (o.isMesh && o.castShadow) o.visible = false; }); shot(); shot();
-    const bare = shot(), off = [floor.visible, R.renderer.shadowMap.autoUpdate], far = new T.Mesh(new T.BoxGeometry(1, 1, 1), new T.MeshBasicMaterial()); far.castShadow = true; far.position.set(0, -900, 0); far.updateMatrixWorld(); R.scene.add(far); shot();
-    const full = shot(), on = [floor.visible, R.renderer.shadowMap.autoUpdate]; R.scene.remove(far); let most = 0; for (let i = 0; i < full.length; i++) most = Math.max(most, Math.abs(full[i] - bare[i])); return { off, on, most };
+    const bare = shot(), off = [R.renderer.shadowMap.autoUpdate], far = new T.Mesh(new T.BoxGeometry(1, 1, 1), new T.MeshBasicMaterial()); far.castShadow = true; far.position.set(0, -900, 0); far.updateMatrixWorld(); R.scene.add(far); shot();
+    const full = shot(), on = [R.renderer.shadowMap.autoUpdate]; R.scene.remove(far); let most = 0; for (let i = 0; i < full.length; i++) most = Math.max(most, Math.abs(full[i] - bare[i])); return { off, on, most };
   });
-  check('nobody throws a shadow: the shadow map rests, the picture is the same', String(rest.off) === 'false,false' && String(rest.on) === 'true,true' && rest.most <= 2, rest); check('no page errors', !errors.length, errors); await page.close();
+  check('nobody throws a shadow: the shadow map rests, the picture is the same', String(rest.off) === 'false' && String(rest.on) === 'true' && rest.most <= 2, rest); check('no page errors', !errors.length, errors); await page.close();
 };
 
 G.back = async (b, site) => {

@@ -80,13 +80,15 @@ export function stepPacks(ms, renderer) {
   return true;
 }
 let ANISO = 4, SIDE = 1024;
-/** How the pictures are made: anisotropy, and the longest side (weak phones get half, a quarter of the memory). */
+/** How the pictures are made: anisotropy, and the longest side (weak phones get half, a quarter of the memory). Only the paint
+ *  is read at its full sharpness on a slanted face: what the surface is made of (orm) does without, its bumps (nrm) with half.
+ *  At 200 % no difference shows, and it pays for the wear the shader draws (realgun.js). */
 export function packAniso(a) { ANISO = a; }
 export function packSide(n) { SIDE = n; }
 function pictures(e) {
   const T = { n: 0, up: [], col: null, orm: null, nrm: null, gone: false };
   for (const k of KEYS) {
-    const t = T[k] = new THREE.Texture(); t.format = THREE.RGBFormat; t.flipY = false; t.anisotropy = ANISO; if (k === 'col') t.encoding = THREE.sRGBEncoding;
+    const t = T[k] = new THREE.Texture(); t.format = THREE.RGBFormat; t.flipY = false; t.anisotropy = k === 'orm' ? 1 : k === 'nrm' ? Math.min(2, ANISO) : ANISO; if (k === 'col') t.encoding = THREE.sRGBEncoding;
     t.onUpdate = () => { if (t.image && t.image.close) { t.image.close(); t.image = undefined; } };      // the chip has it: the copy here is given back
     paint(e, T, k);
   }

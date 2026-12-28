@@ -142,7 +142,7 @@ async function plates(srv, browser, lab, judge) {
   if (errors.length) { failed++; console.log('  FAIL page errors', errors); }
   await ctx.close();
 }
-/** The same for the numbers that jump off whoever I hit. */
+/** The same for the numbers that jump off whoever I hit: on the Pro screen (the simple screen has none, SPEC 13.18). */
 async function numbers(srv, browser, lab, judge) {
   await buildPage('demo/fx.demo.js', path.join(ROOT, '.tmp', 'sunfx.html'));
   const { ctx, page, errors } = await newPage(browser, { w: 806, h: 353, scale: SCALE });
@@ -150,7 +150,7 @@ async function numbers(srv, browser, lab, judge) {
   const list = await page.evaluate(() => {
     const { R, bus, reset, place, addPlayer, tick, render } = window.__fx, hits = [[6, 11, false, false], [14, 118, true, false], [26, 70, false, false], [40, 140, true, true]];
     window.requestAnimationFrame = () => 0; document.body.insertAdjacentHTML('afterbegin', '<div id="dmBg" style="position:fixed;inset:0"></div>');
-    reset({ ar: true }); place(-30, 0, 90, 0); document.body.style.background = 'none'; document.getElementById('stage').style.background = 'transparent';
+    reset({ ar: true }); window.__fx.G.cfg.controls = 'pro'; place(-30, 0, 90, 0); document.body.style.background = 'none'; document.getElementById('stage').style.background = 'transparent';
     for (const n of document.querySelectorAll('#stage canvas, #stage img, #stage div')) if (n.id !== 'gl') n.style.display = 'none';
     const ps = hits.map(([d, dmg, head, kill], i) => { const p = addPlayer('n' + i, -30 + d, (i - 1.5) * (0.5 + d * 0.16), 270, 0); bus.emit('hitconfirm', { to: p.id, zone: head ? 'head' : 'body', dmg, kill, head }); return p; });
     tick(0.2);

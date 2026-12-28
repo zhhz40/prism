@@ -59,3 +59,25 @@ export function handSkin(mesh, bones) {
   }
   return { pos, nrm, tan };
 }
+
+// ---------------------------------------------------------------- the hands on each blaster
+const FITTED = ['grip', 'hold', 'cell', 'pull'], SQUEEZE = [2, 9, 6];
+/** The hands as they were fitted on blaster `w` (gun-hands.js: fit[w], made by closing the glove on the blaster's own mesh).
+ *  def.poses: the fingers as fitted, the trigger finger straight beside the guard; def.free: that finger on the trigger and
+ *  pulled (a hand that opens instead keeps its own). P.shade: the light the gloves lose where they hold, for this hand mesh.
+ *  def.long: the sleeve is as long as an arm, so nothing draws it out. H: the hand pack, P: the blaster's pack. */
+export function handFit(def, H, P, w) {
+  if (!H.sleeve) return def;
+  def.long = 1e-6;
+  const f = H.fit && H.fit[w]; if (!f) return def;
+  for (const k of FITTED) if (f[k] && def.poses[k]) def.poses[k] = { ...def.poses[k], ...f[k] };
+  if (f.free && !def.free) def.free = { ...def.poses.grip, ...f.free, curl: f.free.curl.map((c, i) => (i ? c : [c[0] + SQUEEZE[0], c[1] + SQUEEZE[1], c[2] + SQUEEZE[2]])) };
+  if (f.shade && P) P.shade = { n: H.mesh.n, ...f.shade };
+  return def;
+}
+/** Where each forearm really ends (def.arms, once the hands are built): the checks that no arm ends in mid-air look there. */
+export function armEnds(def, H) {
+  if (!H.sleeve || !def.arms) return def;
+  for (const k of ['R', 'L']) { const a = def.arms[k]; if (a) { const l = H.sleeve / (Math.hypot(a.fore[0], a.fore[1], a.fore[2]) || 1); a.end = [a.fore[0] * l, a.fore[1] * l, a.fore[2] * l]; } }
+  return def;
+}

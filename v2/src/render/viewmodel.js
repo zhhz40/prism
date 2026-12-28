@@ -7,13 +7,17 @@ import { clamp, lerp, damp, DEG, angDiff, makeRng, LONGEST } from '../core/util.
 import { Calm, calmer } from '../core/calm.js';
 import { newFlash, flashNow, setGas, fitGas, CALM, gapOf, GLARE_T, threadOf } from './muzzle.js';
 import { Kit, KIT_DBG, buildMarks, flashCards, handQuat, PALM, FX_CELLS, MAX_PARTS, sat, smooth, seg, easeOut, easeIn, pulse01 } from './gunkit.js';
-import { VM_TIME, LIGHT, additive, makeTextures, skinUniforms, applySkin, gunLook, fadeLook, lightLook, lookLevels, envLook, bumpLook, disposeLook } from './gunskin.js';
+import { VM_TIME, PLACE, LIGHT, additive, makeTextures, skinUniforms, applySkin, gunLook, fadeLook, lightLook, lookLevels, envLook, bumpLook, disposeLook } from './gunskin.js';
 import { DRAW, SWING, makeMotion, resetMotion, stepMotion, takeOver, drawClock, stopMotion, playDraw, takeUp, playInspect, playSwing, drawAct, boltPull, pumpRack, swingOf, keyPose, CH } from './gunmotion.js';
 import { reloadBody, shellSeats, shellCell, shellTrack, boltTrack, boltBody, PUMP_BODY, CARRY, carryWant, firstDraw, bendArm, PRESS, pressRun, pressWant, HAND_GO, HAND_SHOT, handLeft } from './handmove.js';
+import { triggerFinger, TRIGGER_RATE, armLife, ARM_KICK } from './handmove.js';
+import { handFit, armEnds } from './handpose.js';
+import { pack as packOf } from './gunpack.js';
 import { BUILDERS, HIP, FEEL } from './guns/index.js';
 import { PACKED, NOW, CARRIED, SHOWN, askPack, packState, packsReady, packAniso, packSide, stepPacks, keepPacks, packsHeld, repaintPacks, repainting } from './gunpack.js';
 import { makeCases, caseOf, magOut } from './cases.js';
-import { realReady, realDef, realBounds, realSteps, realLook, roomEnv, forgetRoom, markLeft, LEFT } from './realgun.js';
+import { realReady, realDef, realBounds, realSteps, realLook, realLevel, stepLooks, stepMaterial, stepReady, roomEnv, forgetRoom, markLeft, LEFT } from './realgun.js';
+import { tintShare, dimOf } from './roomlight.js';
 import { initHands, stepHands, stepMake, dropHands, handThrew, handPoint, handLook, handGuns, handGear, handProbe, leverPoint } from './nadehand.js';
 
 export { HIP, FEEL };
@@ -127,7 +131,7 @@ const AIM = { dot: ['aimdot', 0.040, 0.55], ring: ['aimring', 0.105, 0.35], iron
 
 const aimOf = (w) => (!WEAPONS[w] || WEAPONS[w].melee ? null : AIM[WEAPONS[w].sight] || null);
 
-const S = { broken: {}, ctx: null, R: null, G: null, ok: false, tex: {}, skin: null, root: null, rig: null, light: null, trail: null, guns: {}, looks: {}, cur: null, lineup: null, env: undefined, fade: 1, lefty: false, lit: false, warmed: {}, queue: [], frame: 0, previews: {}, room: [1, 1, 1], roomSet: false, flashDiv: 1, rm: null, fill: null, warmRt: null, pics: { jobs: [], done: new Map(), rt: null, cam: null, last: '' }, next: null };
+const S = { broken: {}, ctx: null, R: null, G: null, ok: false, tex: {}, skin: null, root: null, rig: null, light: null, trail: null, guns: {}, looks: {}, steps: new Map(), stepSig: '', cur: null, lineup: null, env: undefined, fade: 1, lefty: false, lit: false, warmed: {}, queue: [], frame: 0, previews: {}, room: [1, 1, 1], roomSet: false, flashDiv: 1, rm: null, fill: null, warmRt: null, pics: { jobs: [], done: new Map(), rt: null, cam: null, last: '' }, next: null };
 const spring = () => ({ x: 0, v: 0 });
 const M = makeMotion();
 const A = {
@@ -188,6 +192,7 @@ function kickRecoil(kz, kp, f, a) { kick(kz, f.back * a, f.w, f.z); kick(kp, f.r
 function buildWeapon(w, lite, real) { const g = weaponSteps(w, lite, real); for (;;) { const r = g.next(); if (r.done) return r.value; } }
 function* weaponSteps(w, lite, real) {
   const t0 = performance.now(), W = WEAPONS[w], k = new Kit(WEAPON_IDS.indexOf(w) * 101 + 7, lite), def = real ? realDef(w) : (BUILDERS[w] || BUILDERS.pulse)(k), h = def.hands || (def.hands = {}), sizes = real ? realBounds(w) : null;
+  if (real) handFit(def, packOf('hands'), packOf(w), w);                  // the gloves as they were closed on this blaster
   const st = def.style = stylesOf(W, real && !W.melee && def.inspectStyle === 'spin' ? { ...def, inspectStyle: 'roll' } : def), has = (g) => !!(real ? sizes[g] : k.out[g]), skip = h.hold ? null : ['handL', 'handLopen'];
   def.hip = def.hip || HIP[w] || HIP.pulse; def.feel = def.feel || FEEL[w] || FEEL.pulse; def.muzzle = def.muzzle || [0, 0, -0.3]; def.sight = def.sight || [0, 0.05, 0]; def.relief = def.relief || 0.2;
   if (real) k.flash = def.flash; else buildMarks(k, def.mark);
@@ -216,9 +221,11 @@ function* weaponSteps(w, lite, real) {
   def.swings = W.melee ? { quick: swingOf(def, 'quick'), back: swingOf(def, 'back'), heavy: swingOf(def, 'heavy') } : null;
   def.pivot = def.grip || (h.R ? new THREE.Vector3().fromArray(PALM).applyQuaternion(h.R.q).add(h.R.p).setX(0).toArray() : [0, -0.06, 0.04]);
   const model = k.fuse(skip); if (real) { yield; yield* realSteps(model, w, def, true); }
+  if (real) armEnds(def, packOf('hands'));
   return { w, def, lite: !real && !!lite, ...model, ms: performance.now() - t0 };
 }
 const ORDER = { solid: 0, hand: 0.5, decal: 1, decalM: 1, glass: 2, light: 3 };
+const HAND_HUE = 0.65, ROOM_HUE = 2.5;                            // how much stronger than the lamps' tint the plain room is coloured in a mirror
 /** One blaster ready to draw: a node per kit group (plain groups the animation moves and hides) and one mesh per kind of
  *  surface. Before it is drawn the nodes' matrices are written into the uniform the shaders move the parts with. */
 function assemble(model, look, bare) {
@@ -258,13 +265,16 @@ function writeParts(gun) {
 /** Show the upgrade plate of mark `mk` (1 = none). */
 function setMark(gun, mk) { gun.mk = mk; const P = gun.parts; if (P.mk2) P.mk2.visible = mk === 2; if (P.mk3) P.mk3.visible = mk === 3; }
 function tintLook(look, hex) { look.tint.set(hex).convertSRGBToLinear(); look.shine.value[LIGHT.add].copy(look.tint).lerp(WHITE, 0.25); }
-/** What a look mirrors: the engine's yard, or for the packed models over a camera picture and in the menus a plain room. */
-const envFor = (real, room) => (!S.R.env ? null : real && (room || S.G.world === 'ar') ? roomEnv(S.R.renderer) || S.R.env : S.R.env);
+/** The place itself all round, once the engine has learned it from the camera (R.roomLight.env); null until then and on the range. */
+const placeEnv = () => { const L = S.R.roomLight; return (L && S.G.world === 'ar' && L.env) || null; };
+/** What a look mirrors: the engine's yard; for the packed models over a camera picture the place itself, or a plain room while
+ *  that is not known, and in the menus always the plain room. */
+const envFor = (real, room) => (!S.R.env ? null : real && (room || S.G.world === 'ar') ? (!room && placeEnv()) || roomEnv(S.R.renderer) || S.R.env : S.R.env);
 /** Can `w` be drawn from its pack? If not yet, it is asked for; the built model stands in until it is here. */
 function wantReal(w, pri) { if (!PACKED[w] || Viewmodel._dbg.built) return false; if (realReady(w)) return true; askPack(w, pri); return false; }
 const onItsWay = (w) => !!PACKED[w] && !Viewmodel._dbg.built && packState(w) !== 'gone' && packState('hands') !== 'gone';
 function lookFor(w, real) {
-  const key = real ? w + '+' : w, own = !!WEAPONS[w], look = S.looks[key] || (S.looks[key] = (real ? realLook.bind(null, w) : gunLook)(S.tex, own ? S.skin : S.plain, S.roomU, envFor(real, false), S.R.quality > 0));       // a finish is for blasters
+  const key = real ? w + '+' : w, own = !!WEAPONS[w], look = S.looks[key] || (S.looks[key] = (real ? realLook.bind(null, w) : gunLook)(S.tex, own ? S.skin : S.plain, S.roomU, envFor(real, false), real ? S.R.quality : S.R.quality > 0));       // a finish is for blasters
   tintLook(look, own ? WEAPONS[w].tint : 0xffffff); return look;
 }
 /** A pack has arrived while its stand-in is out. A little each frame: the model is put together, then drawn once where
@@ -319,6 +329,24 @@ function queueLoadout() {
   S.queue = all.filter((w, i) => BUILDERS[w] && all.indexOf(w) === i && !S.warmed[w]);
   S.queue.forEach((w, i) => { if (PACKED[w]) wantReal(w, i ? CARRIED : NOW); }); freePacks();
 }
+/** No shader is built at a step of the quality ladder: for each one the weapons in hand will ask for on another step a hidden mesh that wears it stands in
+ *  the weapon layer before the match, where Engine's warm.js finds it. It goes with the weapon it was taken from. */
+function keepSteps() {
+  const guns = [...Object.values(S.guns), ...handGuns()].filter((g) => g.model.real), steps = S.R.steps || [];
+  const sig = S.R.quality + '/' + steps.join('') + guns.map((g) => g.group.id + (g.look.solid.envMap ? '' : 'p') + ('REAL_LEFT' in g.look.solid.defines ? 'l' : '')).join(); toStep(); if (sig === S.stepSig) return;
+  S.stepSig = sig; const had = S.steps, now = new Map();
+  for (const e of stepLooks(guns.map((g) => g.look), steps, S.R.quality)) {
+    const old = had.get(e.key), gun = guns.find((g) => g.look === e.look), from = gun.meshes[e.hand ? 'hand' : 'solid'];
+    if (old && guns.includes(old.userData.gun)) { old.userData.spare = e.spare; had.delete(e.key); now.set(e.key, old); continue; }
+    if (!from) continue;
+    const m = new THREE.Mesh(from.geometry, stepMaterial(e)); m.visible = false; m.frustumCulled = false; m.userData = { gun, spare: e.spare }; S.root.add(m); now.set(e.key, m);
+  }
+  for (const m of had.values()) { S.root.remove(m); m.material.dispose(); }
+  S.steps = now;
+}
+/** The ladder has stepped: every packed weapon takes the material of the step. In a match only if its shader is there, or it would be built in the middle of a fight;
+ *  one that is not ready keeps what it has until the next menu or countdown. */
+function toStep() { const q = S.R.quality, fight = S.G.phase === 'play'; for (const w of Object.keys(S.looks)) { const l = S.looks[w]; if (l.real && l.level !== q && (!fight || stepReady(l, q, S.steps))) realLevel(l, q); } }
 function setSide(gun) { const m = gun.meshes; if (m.decal) m.decal.visible = !S.lefty; if (m.decalM) m.decalM.visible = S.lefty; if (S.lefty && gun.model.real) markLeft(gun.look); }
 /** Set moving parts, hand and heat back to where a blaster just taken in hand has them. */
 function show(w) {
@@ -444,7 +472,7 @@ function listen(bus) {
   bus.on('dry', () => { kick(A.jr, 0.5, 30, 0.5); kick(A.jy, -0.0012, 30, 0.5); A.strip = 1; });
   bus.on('spawn', (e) => { if (e && e.me) respawn(); });
   bus.on('phase', (e) => { if (e && e.to === 'countdown') { respawn(); freeGuns(); queueLoadout(); } });
-  bus.on('quality', () => { packSide(S.R.quality === 0 || (navigator.deviceMemory && navigator.deviceMemory <= 2) ? 512 : 1024); const b = S.R.quality > 0 ? S.tex.grain : null; for (const w of Object.keys(S.looks)) bumpLook(S.looks[w], b); });
+  bus.on('quality', () => { packSide(S.R.quality === 0 || (navigator.deviceMemory && navigator.deviceMemory <= 2) ? 512 : 1024); const b = S.R.quality > 0 ? S.tex.grain : null; for (const w of Object.keys(S.looks)) bumpLook(S.looks[w], b); toStep(); });
 }
 
 // ---- the light a blade leaves behind (one strip, drawn only while it swings)
@@ -501,6 +529,13 @@ function stepRoom(dt) {
   for (let i = 0; i < 3; i++) { r[i] += (t[i] - r[i]) * k; if (Math.abs(t[i] - r[i]) < 0.002) r[i] = t[i]; }
   const lum = 0.3 * r[0] + 0.6 * r[1] + 0.1 * r[2], own = E && typeof E.lampShare === 'function' ? E.lampShare(lum) : lum;
   lightLook(S.cur.look, own, own); const inHand = handLook(); if (inHand) lightLook(inHand, own, own);
+  // what is mirrored: the place itself has its own colours; the plain room that stands in for it takes the colour of the light here
+  // (the engine's tint is a gentle one, for lamps; walls and lamps seen in a mirror keep more of their colour)
+  const known = !!placeEnv() || !(lum > 0.001), tint = PLACE.tint.value, hue = (v) => (known ? 1 : Math.pow(v / lum, ROOM_HUE)); tint.setRGB(hue(r[0]), hue(r[1]), hue(r[2]));
+  if (!known) tint.multiplyScalar(1 / (0.3 * tint.r + 0.6 * tint.g + 0.1 * tint.b));
+  else if (lum > 0.001 && S.G.world === 'ar') { const h = tintShare(r, HAND_HUE, _t.hue || (_t.hue = [1, 1, 1])); tint.setRGB(h[0] / Math.max(r[0], 0.01), h[1] / Math.max(r[1], 0.01), h[2] / Math.max(r[2], 0.01)); }      // the place itself is mirrored: 65 % of its hue, as the lamps (engine.js)
+  PLACE.hue.value = 1 - 0.7 * dimOf(S.G.world === 'ar', lum);        // in a dim place three tenths of the colour, as the lamps (roomlight.js handHue)
+  PLACE.rot.value.setFromMatrix4(S.R.camera.matrixWorld);
   if (S.fill) { S.fill[0].intensity = S.fill[1] * own; S.fill[2].intensity = S.fill[3] * own; }
   return lum / own;
 }
@@ -546,10 +581,12 @@ function shoot(gun, w, h, dark, stage) {
   if (stage) { eye = P.eye || (P.eye = new THREE.PerspectiveCamera(24, 1, 0.01, 8)); const far = half * 1.13 * h / w / Math.tan(12 * Math.PI / 180); eye.aspect = w / h; eye.updateProjectionMatrix(); hold.position.set(-len * len / 8 * Math.sin(2 * tiltY) / far, 0, -far); }      // the near end looks longer: moved back to the middle
   const px = new Uint8Array(W * H * 4), col = new THREE.Color(), alpha = r.getClearAlpha(), was = r.getRenderTarget(), side = S.root.scale.x, auto = r.autoClear, expo = r.toneMappingExposure;
   r.getClearColor(col); S.root.scale.x = 1; LEFT.value = 0; r.toneMappingExposure = gun.model.real ? 2.5 : 1.5; if (gun.model.real) lightLook(gun.look, 1.7, 1);      // black steel before a dark wall: a studio lights it harder than a room does
+  const place = [PLACE.rot.value.clone(), PLACE.tint.value.clone(), PLACE.hue.value]; PLACE.rot.value.identity(); PLACE.tint.value.setRGB(1, 1, 1); PLACE.hue.value = 1;      // and it stands still there
   if (gun.meshes.light) gun.meshes.light.visible = !dark; if (gun.meshes.decal) gun.meshes.decal.visible = !dark; if (gun.meshes.decalM) gun.meshes.decalM.visible = false;
   const lamps = []; if (gun.model.real) S.R.viewScene.traverse((o) => { if (o.isLight && o !== S.light) for (const c of [o.color, o.groundColor]) if (c) { lamps.push([c, c.clone()]); const l = 0.3 * c.r + 0.6 * c.g + 0.1 * c.b; c.lerp(new THREE.Color(l * 1.02, l, l * 0.97), 0.8); } });      // white light, whatever place was played last
   offstage(hold, () => { r.setRenderTarget(P.rt); r.setClearColor(0x000000, 0); r.autoClear = true; r.clear(true, true, false); r.render(S.R.viewScene, eye); r.readRenderTargetPixels(P.rt, 0, 0, W, H, px); });
   for (const [c, own] of lamps) c.copy(own);
+  PLACE.rot.value.copy(place[0]); PLACE.tint.value.copy(place[1]); PLACE.hue.value = place[2];
   r.setRenderTarget(was); r.setClearColor(col, alpha); r.autoClear = auto; r.toneMappingExposure = expo; S.root.scale.x = side; LEFT.value = side < 0 ? 1 : 0; S.root.remove(hold);
   const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
   const ctx = cv.getContext('2d'), im = ctx.createImageData(w, h), d = im.data, n = ss * ss;
@@ -566,7 +603,7 @@ function shoot(gun, w, h, dark, stage) {
 /** A blaster nobody holds, in its own materials, freed by the caller. */
 function display(w, skinId, mk) {
   const real = wantReal(w, SHOWN), held = S.guns[w] && !S.guns[w].model.lite && !!S.guns[w].model.real === real ? S.guns[w] : null;
-  const look = (real ? realLook.bind(null, w) : gunLook)(S.tex, skinUniforms(skinId), S.roomOne, envFor(real, true), true), gun = assemble(held ? held.model : buildWeapon(w, false, real), look, true);
+  const look = (real ? realLook.bind(null, w) : gunLook)(S.tex, skinUniforms(skinId), S.roomOne, envFor(real, true), real ? 2 : true), gun = assemble(held ? held.model : buildWeapon(w, false, real), look, true);
   tintLook(look, WEAPONS[w].tint); setMark(gun, mk === 2 || mk === 3 ? mk : 1); showLights(gun, true); gun.own = !held;
   return gun;
 }
@@ -596,16 +633,16 @@ function syncScene(dt, now) {
   if (skin !== S.skin.id) applySkin(S.skin, SKINS.find((k) => k.id === skin) || SKINS[0]);
   const busy = G.phase === 'play' && !!self && self.alive !== false;
   if (stepPacks(busy ? 2.5 : 9, R.renderer)) { /* that was this frame's share */ } else if (stepMake(busy ? 2.5 : 9, G, armed(), Viewmodel._dbg.built, R.quality === 0)) { /* so was this */ } else if (S.arrived || S.next) swapIn(busy ? 2.5 : 9);
-  if (R.env !== S.env || G.world !== S.envWorld) { S.env = R.env; S.envWorld = G.world; for (const w of Object.keys(S.looks)) envLook(S.looks[w], envFor(S.looks[w].real, false)); }
+  if (R.env !== S.env || G.world !== S.envWorld || placeEnv() !== S.envPlace) { S.env = R.env; S.envWorld = G.world; S.envPlace = placeEnv(); for (const w of Object.keys(S.looks)) envLook(S.looks[w], envFor(S.looks[w].real, false)); }
   if (!((G.phase === 'countdown' || G.phase === 'play' || moment) && self)) {
     S.root.visible = false; A.raise = 0; A.fresh = true; A.rl.on = false; A.look = false; S.roomSet = false; resetMotion(M); A.stow = 0; dropHands();
     const slots = (G.self && G.self.slots) || (G.profile && G.profile.slots); if (slots !== S.slotsOf || (slots && slots.join() !== S.slotKey)) { S.slotsOf = slots; S.slotKey = slots ? slots.join() : ''; freeGuns(); queueLoadout(); }
-    warm(8, true); stepPictures(); return false;
+    warm(8, true); keepSteps(); stepPictures(); return false;
   }
   if (S.pics.rt) { S.pics.rt.dispose(); S.pics.rt = null; }
   const lefty = !!(G.cfg && G.cfg.lefty);
   if (lefty !== S.lefty) { S.lefty = lefty; S.root.scale.x = lefty ? -1 : 1; LEFT.value = lefty ? 1 : 0; for (const w of Object.keys(S.guns)) setSide(S.guns[w]); for (const g of handGuns()) setSide(g); }
-  if (G.phase === 'countdown') warm(8);
+  if (G.phase === 'countdown') { warm(8); keepSteps(); }
 
   const want = BUILDERS[self.weapon] ? self.weapon : 'pulse', left = (self.drawUntil || 0) - now, dur = self.drawDur || 0;
   M.calm = A.calm;
@@ -827,12 +864,15 @@ function poseHand(gun, dt, rlT, gdT) {
   A.hp.copy(_t.a).addScaledVector(A.rp, k); A.hq.copy(_t.q); if (k > 0) A.hq.premultiply(_t.q2.set(0, 0, 0, 1).slerp(A.rq, k)); A.hm = clamp(open + A.rm * k, 0, 1);
   node.position.copy(A.hp); node.quaternion.copy(A.hq); gun.look.open.value = A.hm;
   if (gun.look.cellK) { A.cellK += (A.onCell - A.cellK) * (1 - Math.exp(-30 * dt)); gun.look.cellK.value = A.cellK; A.pullK += (A.onPull - A.pullK) * (1 - Math.exp(-30 * dt)); gun.look.pullK.value = A.pullK; }
-  if (gun.look.pull) gun.look.pull.value = A.boltT < 0.09 ? 1 : 1 - smooth(seg(A.boltT, 0.09, 0.20));
+  if (gun.look.pull) { FINGER.k += (triggerFinger(A.boltT) - FINGER.k) * (1 - Math.exp(-TRIGGER_RATE * dt)); gun.look.pull.value = FINGER.k; }
 }
+const FINGER = { k: 0 };      // the trigger finger: 0 beside the guard, 1 pulled through
+const TAKEN = { x: 0, v: 0 }, LIFE = [0, 0, 0];      // the kick as the arms still hold it; what the elbows do just now
 /** The arms: each forearm keeps pointing at an elbow that stays with the body while the hand goes about its work, so no
  *  sleeve swings across the picture with the weapon. At the hip it is exactly as it was made. */
 const ELBOW = 0.42, GOES_ALONG = 0.32, WRIST = 62, ARMS = ['armR', 'armL'];
-function poseArms(gun) {
+function poseArms(gun, now, dt) {
+  critStep(TAKEN, A.kz.x, ARM_KICK, dt); const live = (0.3 + 0.7 * (1 - A.ads)) * (A.calm ? 0.4 : 1);
   for (const name of ARMS) {
     const n = gun.parts[name], a = n && n.userData.arm; if (!a) continue;
     const hand = n.userData.of, h = gun.def.hands;
@@ -844,7 +884,8 @@ function poseArms(gun) {
     }
     if (Viewmodel._dbg.pose) { n.quaternion.set(0, 0, 0, 1); continue; }
     _t.a.copy(hand.position).applyMatrix4(S.rig.matrix);                                      // the wrist, seen from the eye
-    _t.b.copy(_t.a).sub(a.at).multiplyScalar(GOES_ALONG).add(a.elbow).sub(_t.a).normalize();   // from it to the elbow
+    armLife(LIFE, name === 'armR' ? 1 : -1, now, A.bobT, A.bobAmt, A.lagX.x, A.lagY.x, TAKEN.x, live);
+    _t.b.copy(_t.a).sub(a.at).multiplyScalar(GOES_ALONG).add(a.elbow).sub(_t.a); _t.b.x += LIFE[0]; _t.b.y += LIFE[1]; _t.b.z += LIFE[2]; _t.b.normalize();   // from it to the elbow
     _t.b.applyQuaternion(_t.q3.copy(S.rig.quaternion).multiply(hand.quaternion).invert());
     bendArm(a.fore, _t.b.toArray(_t.want), WRIST, _t.bend); n.quaternion.fromArray(_t.bend);
   }
@@ -1068,6 +1109,7 @@ export const Viewmodel = {
     S.tex = makeTextures(aniso);
     beamColours();
     S.roomU = { value: new THREE.Vector3(1, 1, 1) }; S.roomOne = { value: new THREE.Vector3(1, 1, 1) }; _t.room = [1, 1, 1];
+    PLACE.rot.value = new THREE.Matrix3(); PLACE.tint.value = new THREE.Color(1, 1, 1);
     S.skin = skinUniforms((S.G.profile && S.G.profile.skin) || 'stock');
     S.plain = skinUniforms('stock');
     S.env = R.env;
@@ -1102,7 +1144,7 @@ export const Viewmodel = {
     const rlT = stepReload(dt, now, gun, self), gdT = stepGadget(dt), away = stepHands(dt, self.prime, handFeel(now), A.calm, this._dbg.built); if (armed()) A.stow = away;
     poseRig(gun, self, now, gdT);
     S.rig.updateMatrix();
-    poseParts(gun, self, rlT); poseHand(gun, dt, rlT, gdT); poseArms(gun); poseCell(gun, rlT); letFall(gun, rlT);
+    poseParts(gun, self, rlT); poseHand(gun, dt, rlT, gdT); poseArms(gun, now, dt); poseCell(gun, rlT); letFall(gun, rlT);
     const seen = W.scope ? 1 - smooth(seg(A.adsRaw, 0.85, 0.97)) * (1 - A.out) : 1;
     setFade(seen); gun.group.visible = seen > 0.02 && A.stow < 0.999;
     S.root.updateMatrixWorld(true);

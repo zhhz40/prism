@@ -32,6 +32,11 @@
 //   Vision.tone(video)         the room's light for the renderer (SPEC 13.20): {luma, r, g, b} means of the picture, 0..255,
 //                              and n, a count of samples; or null. The same 8 x 8 px sample as the too-dark check, about
 //                              once a second; works without the detector. Four numbers are kept, no picture.
+//   Vision.grid()              the same sample as it is: 64 coarse dots of the whole picture (RGBA, top row first), or null. The Engine lays them
+//                              into its sphere of where the light comes from (render/roomlight.js). Overwritten by the next sample.
+//   Vision.grain()             how the camera draws, for what is drawn over its picture to look the same: {noise: deviation of one pixel, 0..1;
+//                              sharp: the steepest step of an edge as a share of its height (1 = from one pixel to the next), black: the darkest
+//                              the picture gets, 0..1; n}. -1: not known. From 8 x 8 px of the picture, pixel for pixel, read beside the sample
 //
 //   Vision.calm                0 | 1 | 2: the phone is getting warm (set by the Engine): look less often
 //   Vision.light()             brightness of the picture, 0..255, or -1 while it is not known
@@ -157,6 +162,10 @@ const costs = [], light = { dark: false, run: 0 }, GREY = new Uint8Array(64);
 let shade = Infinity;                                        // V.luma without the lamps in it (unlamped): how the pictures are taken goes by it; Infinity: not known
 const tone = { luma: NaN, r: 0, g: 0, b: 0, n: 0 };       // the last sample; n = 0: none yet
 const cols = new Float32Array(8); let colsOn = false;     // the same sample, left to right: eight brightnesses (0..1, linear), of the whole picture only
+const GRID = new Uint8ClampedArray(256), TIGHT = new Uint8ClampedArray(256), PATCH = new Float32Array(64), DIFF = new Float32Array(96);   // the sample itself, and a patch of the picture pixel for pixel (brightness only)
+const GRAIN = { noise: -1, sharp: -1, black: -1, n: 0 }, KEPT = 8, NOISES = new Float32Array(KEPT), EDGES = new Float32Array(KEPT), DARKS = new Float32Array(KEPT), SORT = new Float32Array(KEPT);
+const SPOTS = [[0.5, 0.5], [0.3, 0.42], [0.7, 0.58], [0.42, 0.7], [0.58, 0.3], [0.2, 0.6], [0.8, 0.4]];   // where the patch is taken, as shares of the picture: another place every second
+let grainN = 0, noiseN = 0, edgeN = 0;
 const clockS = () => performance.now() / 1000;
 
 /** Is the last answer still good? After STALE seconds without a pass it is not, with one exception: "nobody in the sights"
@@ -199,6 +208,8 @@ const V = {
   cutAt: -9,
   calm: 0,            // 0 | 1 | 2 (the Engine's governor): a warm phone looks less often
   light() { return tone.n > 0 ? tone.luma : -1; },
+  grid() { return tone.n > 0 && colsOn ? GRID : null; },
+  grain() { return GRAIN.n > 0 ? GRAIN : null; },
   /** It is being loaded, or its first looks still make its shaders: frames are lost meanwhile, and that is nobody else's fault. Never for long: the line may be
    *  slow, and where nobody of the other side is a person no look is ever asked for. */
   get warming() { const t = performance.now() - warmAt; return V.state === 'loading' ? t < LOAD_MS : V.state === 'on' && V.passes < 3 && t < FIRST_MS; },
@@ -292,7 +303,7 @@ function judge(list, job, ms, now, duty, slow) {
   if (costs.length >= 6 && median(costs) > slow) { fail('slow'); return; }
   // How bright is it? Not part of the pass's cost. The light of the place is that of the whole view: a tight cut may show nothing but a dark coat.
   if (job.i === 0) { if (now - lumaAt >= LUMA_GAP) { lumaAt = now; toneAt = now; gauge(raw, true); } }
-  else if (now - closeAt >= LUMA_GAP) { closeAt = now; try { const px = sample(raw); close = unlamped(px, meanLuma(px)); } catch (e) { close = NaN; } }
+  else if (now - closeAt >= LUMA_GAP) { closeAt = now; try { const px = sample(raw, false, TIGHT); close = unlamped(px, meanLuma(px)); } catch (e) { close = NaN; } }
   nextAt = now + Math.min(MAX_GAP, Math.max(MIN_GAP, (ms / 1000) / duty) * (EASE[V.calm] || 1));
   // A look that only asks, and the answer that sends us back, are half a look each: the next one follows at once where that costs no frame,
   // but not again and again along a hedge (`lately`: a wider look has shown nobody a moment ago).
@@ -369,20 +380,48 @@ function boxNow() {
 
 function fail(why) { V.state = 'failed'; Crowd.clear(); V.why = why; V.seen = null; V.box = null; V.found = null; unlit(); return 'failed'; }
 function reset() { yawN = 0; wideAt = -9; Crowd.clear(); YAW_AT.fill(-9); warmAt = performance.now(); first = true; plan = null; for (const r of RING) r.t = -9; nextAt = 0; hurryAt = -9; passAt = -9; turn = 0; cycle = 0; hitAt = -9; sinceHit = 0; errors = 0; sent = null; looked = 0; leftAt = -1; ask = -1; K.on = false; S.id = -1; missAt.fill(-9); wanted = false; vainAt = -9; for (const h of HINTS) h.at = -9; costs.length = 0; V.seen = null; V.box = null; V.found = null; V.passes = 0; unlit(); }
-function unlit() { lumaAt = -9; toneAt = -9; darkAt = -9; closeAt = -9; close = NaN; light.dark = false; light.run = 0; litAt = clockS(); shade = Infinity; V.dark = V.blind = false; V.luma = null; tone.n = 0; tone.luma = NaN; }
-/** A tiny copy of a picture, read back: 64 pixels, overwritten by the next one. */
-function sample(src) {
-  if (!meter) { meter = document.createElement('canvas'); meter.width = meter.height = LUMA_N; meterCtx = meter.getContext('2d', { alpha: false, willReadFrequently: true }); }
+function unlit() { lumaAt = -9; toneAt = -9; darkAt = -9; closeAt = -9; close = NaN; light.dark = false; light.run = 0; litAt = clockS(); shade = Infinity; V.dark = V.blind = false; V.luma = null; tone.n = 0; tone.luma = NaN; colsOn = false; GRAIN.n = grainN = noiseN = edgeN = 0; GRAIN.noise = GRAIN.sharp = GRAIN.black = -1; }
+/** A tiny copy of a picture, read back: 64 pixels (-> `to`), overwritten by the next one. With `patch` 64 more beside them in the same read:
+ *  a spot of the picture pixel for pixel (-> PATCH, brightness only). Returns PATCH when a patch was read, else `to`. */
+function sample(src, patch, to = GRID) {
+  if (!meter) { meter = document.createElement('canvas'); meter.width = 2 * LUMA_N; meter.height = LUMA_N; meterCtx = meter.getContext('2d', { alpha: false, willReadFrequently: true }); }
   meterCtx.drawImage(src, 0, 0, LUMA_N, LUMA_N);
-  return meterCtx.getImageData(0, 0, LUMA_N, LUMA_N).data;
+  const w = src.videoWidth, h = src.videoHeight, side = LUMA_N, at = SPOTS[grainN % SPOTS.length]; patch = !!patch && w > 2 * side && h > 2 * side;
+  if (patch) meterCtx.drawImage(src, Math.round((w - side) * at[0]), Math.round((h - side) * at[1]), side, side, LUMA_N, 0, LUMA_N, LUMA_N);
+  const d = meterCtx.getImageData(0, 0, 2 * LUMA_N, LUMA_N).data;
+  for (let y = 0; y < LUMA_N; y++) for (let x = 0; x < LUMA_N; x++) {
+    const i = (y * 2 * LUMA_N + x) * 4, o = (y * LUMA_N + x) * 4, q = i + LUMA_N * 4; to[o] = d[i]; to[o + 1] = d[i + 1]; to[o + 2] = d[i + 2]; to[o + 3] = 255;
+    if (patch) PATCH[y * LUMA_N + x] = 0.2126 * d[q] + 0.7152 * d[q + 1] + 0.0722 * d[q + 2];
+  }
+  return patch ? PATCH : to;
+}
+const quart = (ring, n, k) => { const m = Math.min(n, KEPT); for (let i = 0; i < m; i++) SORT[i] = ring[i]; const a = SORT.subarray(0, m); a.sort(); return a[Math.min(m - 1, Math.max(0, Math.round(k * (m - 1))))]; };
+/** How the camera draws, from one patch p (64 brightnesses 0..255, pixel for pixel) and the darkest of the coarse dots -> GRAIN.
+ *  Noise: the middle one of the second differences, which a slope does not move; a patch with a pattern says too much, so of the
+ *  last eight patches a low one counts. Sharpness: where an edge runs through, its steepest step over its whole height; a high one counts. */
+export function grainStep(p, floor) {
+  let n = 0, lo = 255, hi = 0, steep = 0, mean = 0;
+  for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) {
+    const i = y * 8 + x, v = p[i]; mean += v / 64; if (v < lo) lo = v; if (v > hi) hi = v;
+    if (x > 0 && x < 7) DIFF[n++] = Math.abs(p[i - 1] - 2 * v + p[i + 1]); if (y > 0 && y < 7) DIFF[n++] = Math.abs(p[i - 8] - 2 * v + p[i + 8]);
+    if (x < 7) steep = Math.max(steep, Math.abs(p[i + 1] - v)); if (y < 7) steep = Math.max(steep, Math.abs(p[i + 8] - v));
+  }
+  DIFF.sort(); const sigma = DIFF[48] / 0.6745 / 2.449;
+  if (mean > 5 && mean < 246) NOISES[noiseN++ % KEPT] = sigma / 255;       // black and burnt-out spots have no noise left to measure
+  if (hi - lo > Math.max(28, 9 * sigma)) EDGES[edgeN++ % KEPT] = steep / (hi - lo);
+  DARKS[grainN++ % KEPT] = Math.min(lo, floor >= 0 ? floor : 255) / 255;
+  GRAIN.noise = noiseN ? quart(NOISES, noiseN, 0.3) : -1; GRAIN.sharp = edgeN ? quart(EDGES, edgeN, 0.75) : -1; GRAIN.black = quart(DARKS, grainN, 0); GRAIN.n = grainN;
+  return GRAIN;
 }
 /** How bright, and what colour, is the picture? A tiny copy is read back, about once a second: of the whole view the detector
  *  has just looked at (`cut`), or of the camera picture when no detector is looking or it has long looked at tight cuts only; while
  *  there is one, both say whether it is too dark, by the same middle of the picture and never twice within a second.
- *  Only the four means and eight column brightnesses are kept; the 64 pixels are overwritten by the next sample and never leave this function. */
+ *  Only the four means, eight column brightnesses, the 64 coarse dots and three numbers on how the camera draws (grainStep) are kept, all overwritten
+ *  by the next sample; nothing of them leaves the page. */
 function gauge(src, cut) {
   try {
-    const n = tone.n, px = sample(src), luma = meanColor(px, tone).luma;
+    const n = tone.n, patch = sample(src, !cut) === PATCH, px = GRID, luma = meanColor(px, tone).luma;
+    if (patch) { let lo = 255; for (let i = 0; i < 256; i += 4) lo = Math.min(lo, 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2]); grainStep(PATCH, lo); }
     colsOn = !cut; if (colsOn) for (let x = 0; x < 8; x++) { let v = 0; for (let y = 0; y < 6; y++) { const i = (y * 8 + x) * 4; v += Math.pow((0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2]) / 255, 2.2); } cols[x] = v / 6; }      // not the lowest rows: the floor
     if (luma >= 0) { tone.n = n + 1; const t = clockS(); if (cut || V.state === 'on') if (t - darkAt >= 0.8 * LUMA_GAP) { darkAt = t; V.luma = cut ? luma : middle(px); shade = cut ? unlamped(px, luma) : V.luma; V.dark = darkStep(light, V.luma).dark; if (!(V.luma < BLACK)) litAt = t; V.blind = V.luma < BLACK && t - litAt > BLACK_FOR; } }
     else tone.n = 0;

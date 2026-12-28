@@ -35,8 +35,9 @@ for (const id of [...Object.keys(PACKED), 'hands']) {
   });
 }
 test('the hand bends without tearing: every vertex stays near the hand in every pose', () => {
-  const { data } = read('hands'), m = openMesh(data.mesh), rig = handRig(data.joints, data.tback);
-  for (const p of [...Object.values(data.poses), ...Object.values(read('pulse').data.def.poses)]) { const s = handSkin(m, handBones(rig, { ...data.poses.hold, ...p })); assert.ok(s.pos.every((v) => Number.isFinite(v) && Math.abs(v) < 0.45)); }
+  const { data } = read('hands'), m = openMesh(data.mesh), rig = handRig(data.joints, data.tback), far = (data.sleeve || 0.35) + 0.1;      // the sleeve reaches that far behind the wrist
+  for (const p of [...Object.values(data.poses), ...Object.values(read('pulse').data.def.poses), ...['grip', 'free', 'hold', 'cell', 'pull'].map((k) => data.fit.pulse[k])]) { const s = handSkin(m, handBones(rig, { ...data.poses.hold, ...p })); assert.ok(s.pos.every((v) => Number.isFinite(v) && Math.abs(v) < far)); }
+  assert.ok(data.sleeve > 0.5 && data.sleeve < 0.7, 'an arm long, so that nothing has to draw it out'); for (const id of [...Object.keys(PACKED), 'nade', 'flash']) assert.ok(data.fit[id] && data.fit[id].grip.curl.length === 4 && data.fit[id].shade.R, 'fitted on ' + id);
 });
 for (const id of Object.keys(IN_HAND)) {
   test(`pack ${id}: what is thrown by hand, both hands on it, lever and ring apart`, () => {
