@@ -1849,7 +1849,7 @@ wallTest('drone API: api.H is the live host state; foes and canSee answer for re
   const T = droneDuel();
   const api = T.api, bot = T.p('b1'), me = T.p('host');
   assert.equal(api.H, Host.H);
-  assert.deepEqual(Object.keys(api).sort(), ['H', 'alone', 'canSee', 'eyes', 'fire', 'foes', 'reload', 'room', 'set', 'swap', 'use']);
+  assert.deepEqual(Object.keys(api).sort(), ['H', 'alone', 'canSee', 'eyes', 'fire', 'foes', 'posts', 'reload', 'room', 'set', 'swap', 'use']);
   for (const k of ['players', 'set', 'world', 'phase', 'now', 'centre', 'ents', 'rng']) assert.ok(k in api.H, 'api.H.' + k);
   assert.ok(api.H.players instanceof Map && api.H.players.get('b1') === bot);
   assert.deepEqual([api.H.phase, api.H.world, api.H.set.mode, api.H.centre], ['play', 'sim', 'team', { x: 0, z: 0 }]);
@@ -4283,10 +4283,11 @@ test('upgrade targets are immune to everything but a human shot: turrets, grenad
 test('host.js is pure logic: it imports core only and touches no DOM, network, timers or console', () => {
   const src = readFileSync(new URL('../../src/host/host.js', import.meta.url), 'utf8');
   const imports = [...src.matchAll(/^import [^;]* from '([^']+)';$/gm)].map((m) => m[1]);
-  assert.deepEqual(imports, ['../core/const.js', '../core/economy.js', '../core/arena.js', '../core/util.js', '../core/form.js'], 'rules tables, the economy tables, geometry, helpers and how good the bots of a match alone are');
+  assert.deepEqual(imports, ['../core/const.js', '../core/economy.js', '../core/arena.js', './posts.js', '../core/util.js', '../core/form.js'], 'rules tables, the economy tables, geometry, where bots are in reach of friends, helpers and how good the bots of a match alone are');
   assert.equal(src.split(/^import /m).length - 1, imports.length, 'no other import');
+  const more = ['host/posts.js', 'room/seats.js'].map((f) => readFileSync(new URL('../../src/' + f, import.meta.url), 'utf8')); assert.deepEqual(more.flatMap((s) => [...s.matchAll(/^import [^;]* from '([^']+)';$/gm)].map((m) => m[1])), ['../core/util.js', '../core/arena.js', '../core/const.js', '../room/seats.js', '../core/util.js', '../core/const.js']);
   for (const word of ['window', 'document', 'navigator', 'localStorage', 'setTimeout', 'setInterval', 'requestAnimationFrame', 'fetch(', 'XMLHttpRequest',
-    'WebSocket', 'performance', 'THREE', 'console.', 'alert(', 'TODO', 'FIXME', 'import(']) assert.equal(src.includes(word), false, 'no ' + word);
+    'WebSocket', 'performance', 'THREE', 'console.', 'alert(', 'TODO', 'FIXME', 'import(']) for (const s of [src, ...more]) assert.equal(s.includes(word), false, 'no ' + word);
   assert.equal(src.split('Math.random').length - 1, 1, 'Math.random only seeds an unseeded session');
   assert.equal(src.split('Date.now').length - 1, 1);
   assert.deepEqual(Object.keys(Host).sort(), ['H', '_place', 'active', 'addBot', 'alone', 'close', 'endNow', 'forms', 'init', 'onMessage', 'onPeer', 'open', 'rematch', 'removeBot', 'setOption', 'skipToWave', 'start', 'update'],

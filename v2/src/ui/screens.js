@@ -293,7 +293,7 @@ const SAFETY = [
   'Mind people who are not playing.',
 ];
 const PRIVACY = 'Your camera picture stays on this phone. It shows the game over your surroundings, tells the game who is in your sights and finds real walls and furniture; it is never sent or saved. '
-  + 'With friends, your position and which bots you can see go only to the phones in your match, while it runs.';
+  + 'With friends, your position, which bots you can see and a few open spots near you go only to the phones in your match, while it runs.';
 /** The stage says when a sheet is open (class "sheet"): a sheet can open over a running match (the note before the
  *  camera is first asked for), and the HUD's buttons must not lie on top of it then (hud.css). */
 const markSheet = () => { const st = ctx && ctx.dom && ctx.dom.stage; if (st) st.classList.toggle('sheet', !!S.modal); if (bus) bus.emit('sheet', !!S.modal); };
@@ -900,7 +900,7 @@ function paintSetup() {
   P.worldHint.textContent = !canAR && !ar ? 'Real world needs a phone with a camera, motion sensors and GPS, opened over https.' : WORLD_WHY[ar ? 'ar' : 'sim'];
   P.hitF.hidden = !ar;
   const sp = SPACES[set.space] || SPACES.yard;
-  P.space.set(sp.id); P.spaceF.hidden = !spaceMatters(); P.spaceHint.textContent = sp.hint + '. Bots come as close as ' + sp.near + ' m.';
+  P.space.set(sp.id); P.spaceF.hidden = !spaceMatters(); P.spaceHint.textContent = sp.hint + '. Bots come as close as ' + sp.near + (room() && room().about().on ? ' m, closer in a small room.' : ' m.');
   const horde = set.mode === 'horde', full = n >= RULES.maxPlayers;
   P.skill.el.hidden = horde; P.addBot.hidden = horde; P.addBot.disabled = full;
   const skill = ((G.lobby && G.lobby.players) || []).filter((p) => !p.bot).length < 2 ? ' Alone, they get harder or easier as you play.' : ' With friends, they keep the skill you pick.';

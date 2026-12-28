@@ -1,11 +1,13 @@
 // Prism Tag v2 — authoritative match rules (SPEC 6.2, 7, 8). Pure logic: no DOM, no three.js, runs under node --test.
 // The host owns health, score, energy, gadgets, drops, objectives and the clock. Every client (the host's own one
 // included, through the Net loopback) sends poses and hit claims; what they see comes back as one snap + one ev a tick.
-// Real things (src/room): the phone of the host answers for the host only (eyes, room), a guest's phone says which bots it cannot see (onHidden).
+// Real things (src/room): the phone of the host answers for the host only (eyes, room), a guest's phone says which bots it cannot see (onHidden)
+// and three places a second where one would be in his reach; with friends in the match the bots go by these (posts.js).
 import { VERSION, TICK_HZ, NET, EYE, HEAD_Y, RULES, WEAPONS, GUN_IDS, BLADE, ZONES, SHIELD_PEN, zoneMul, botDmg, botHead, WAVE_HP, BODY_R, DEFAULT_SLOTS, GADGETS, MODES, MODE_IDS, BOT_NAMES, STREAKS, DROPS, SKINS, BEAM_IDS,
   BOOSTS, SPACE_IDS, gunAt, livesOf, oneLife, noHeal, spaceOf, BOSS_EVERY, FIRST_WAVE, BOSSES, bossOf, PERKS, PERK_IDS, PICK_S, CHANCE, AT_SPOT } from '../core/const.js';
 import { MAX_ARMED, tagWorth } from '../core/economy.js';
 import * as RealArena from '../core/arena.js';
+import { makePosts } from './posts.js';
 import * as U from '../core/util.js';
 import { newForm, onTag, onDown, onRound, offOf, formKey } from '../core/form.js';
 
@@ -132,7 +134,7 @@ function matchFields() {
     energy: RULES.energyStart, energyT: 0, k: 0, d: 0, a: 0, score: 0, obj: 0, streak: 0, best: 0, lives: 0, out: false, outAt: 0, hurtAt: -99,
     heads: 0, shots: 0, hits: 0, dmg: 0, tok: {}, tokAt: {}, open: [], swingAt: 0, ammo: {}, reloadUntil: 0, reloadW: null,
     swapUntil: 0, gadgetAt: 0, toldAt: { reload: -9, swap: -9 }, hurtBy: new Map(), lastKiller: null, removeAt: 0, hold: null,
-    veil: null, veilAt: -99, struck: new Map(), hist: [], trail: [], poseAt: H.now, placedAt: -99, downAt: -99, ads: false, step: 1, pitch: 0, boosts: [], paid: false, armor: 0, inAt: 0, goneAt: 0, w0: 0, b0: 0 };
+    veil: null, veilAt: -99, posts: null, shade: null, as: null, close: -99, struck: new Map(), hist: [], trail: [], poseAt: H.now, placedAt: -99, downAt: -99, ads: false, step: 1, pitch: 0, boosts: [], paid: false, armor: 0, inAt: 0, goneAt: 0, w0: 0, b0: 0 };
 }
 // ---------- loadout: upgrades and boosts (SPEC 12.4) ----------
 /** The upgrade mark a player's blaster counts as right now: drones are always Mk I, and so is everyone in a fair match. */
@@ -513,6 +515,7 @@ function onIn(p, m) {
   if (Number.isFinite(m.yaw)) p.yaw = U.wrap360(m.yaw);
   if (Number.isFinite(m.pitch)) p.pitch = U.clamp(m.pitch, -80, 80);
   if (Number.isFinite(m.x) && Number.isFinite(m.z)) movePlayer(p, m.x, m.z);
+  if (m.seats !== undefined) posts.hear(p, m.seats);
   if ((!p.alive && H.world === 'sim') || (H.ents.wave && H.ents.wave.chance > 0)) return;     // down on the range they stay where they fell; while a second chance is on offer the clock stands
   p.poseAt = Math.max(p.poseAt, hostTime(m.when), hostNow() - NET.lookBack);
   leaveTrail(p, p.poseAt);
@@ -531,6 +534,8 @@ function apart(a, b) {
   if (man.id === selfId()) { const E = eyes(), R = room(); if (E && !E.meets(bot.x, bot.z, sizeOf(bot))) return true; if (!R || (E && Math.abs(U.angDiff(U.bearing(man.x, man.z, bot.x, bot.z), man.yaw)) < 25)) return false; return R.between(bot.x, CHEST_Y, bot.z, man.x, CHEST_Y, man.z) && R.between(bot.x, EYE, bot.z, man.x, EYE, man.z); }
   return !!man.veil && H.now - man.veilAt <= HID_S && man.veil.has(bot.id) && !(H.now - (man.struck.get(bot.id) || -99) < HIT_S) && U.dist2(man.x, man.z, bot.x, bot.z) > NOSE;
 }
+/** Friends: where each of them has a bot in reach, as the phones say (posts.js). */
+const posts = makePosts({ H, alone, eyes, space, apart, selfId, rng: () => H.rng() });
 function onTeam(p, m) {
   if (H.phase !== 'lobby' || !mode().teams) return;
   p.team = m.team === 1 || m.team === 2 ? m.team : p.team === 1 ? 2 : 1;
@@ -569,11 +574,12 @@ const APART = 60;                         // deg round the player between where 
  *  far that is (SPEC 11.4) - around one of the people playing, mostly in the arc they face (Arena.arrival), and not from where the last one fell. */
 function arSpawn(p) {
   const sp = space(), hs = humans().filter((h) => !h.away && Number.isFinite(h.x) && Number.isFinite(h.z));
-  const up = hs.filter((h) => h.alive), pool = up.length ? up : hs, hub = pool.length ? pool[Math.floor(H.rng() * pool.length) % pool.length] : null;
+  const said = posts.any() ? posts.come(p) : null; if (said && said.at) return said.at;      // friends whose phones know places: there, for whoever has the fewest
+  const up = hs.filter((h) => h.alive), pool = up.length ? up : hs, hub = said && said.hub ? said.hub : pool.length ? pool[Math.floor(H.rng() * pool.length) % pool.length] : null;
   let s = null, best = null, most = -Infinity;
   const R = room(), E = alone() ? eyes() : null, wave = !alone() || H.set.mode === 'horde' || !hub, from = (q) => U.bearing(hub.x, hub.z, q.x, q.z), fell = !wave && H.phase === 'play' && p.d > 0 && Number.isFinite(p.x) ? from(p) : NaN;
   for (let n = 0; n < 6; n++) {
-    s = inRoom(Arena.arrival(sp, hs, hub, H.centre, H.rng)); if (wave) { if (!crowded(p, s)) break; continue; }
+    s = inRoom(Arena.arrival(sp, hs, hub, H.centre, H.rng)); if (wave) { if (!crowded(p, s) && !(said && posts.behind(hub, s.x, s.z))) break; continue; }
     // not where he fell and not beside another one, seen from the player: he has to look round for him
     const at = from(s); let gap = fell === fell ? Math.abs(U.angDiff(at, fell)) : 180;
     for (const q of everyone()) if (q !== p && q.bot && q.alive && !q.away) gap = Math.min(gap, Math.abs(U.angDiff(at, from(q))));
@@ -640,12 +646,13 @@ function placeAll() {
   if (H.world !== 'sim') placeDrones();
 }
 /** The real world: put every lobby drone on its arrival ring around the people. At "Go" the host knows which way each
- *  phone points, so a drone that nobody is facing (`unseen`) is brought round to the front; the others stay put. */
+ *  phone points, so a drone that nobody is facing (`unseen`) is brought round to the front; the others stay put. Friends
+ *  whose phones say where a bot is in reach: all come to those places then, but for whoever is before somebody's eyes. */
 function placeDrones(unseen = false) {
   const hs = humans().filter((h) => h.alive && !h.away && Number.isFinite(h.yaw)), all = everyone().filter((p) => p.bot && !p.wave), R = room();
   if (R) { for (const p of all) p.away = true; if (hs[0] && hs[0].team) all.sort((a, b) => (a.team === hs[0].team) - (b.team === hs[0].team)); }      // the room is known now: everybody gets a place in it, those against the player first
   for (const p of all) {
-    const stays = unseen && hs.some((h) => Math.abs(U.angDiff(U.bearing(h.x, h.z, p.x, p.z), h.yaw)) <= 80); if (stays && !R) continue;
+    const stays = unseen && posts.any() ? posts.watched(p) : unseen && hs.some((h) => Math.abs(U.angDiff(U.bearing(h.x, h.z, p.x, p.z), h.yaw)) <= 80); if (stays && !R) continue;
     bring(p, stays ? { x: p.x, z: p.z, yaw: p.yaw } : arSpawn(p));
   }
 }
@@ -677,7 +684,7 @@ function setOrigin() {
 }
 function clearMatch() {
   M = freshMatch(); events = []; H.fx.length = 0; H.result = null; H.score[1] = 0; H.score[2] = 0;
-  H.ents.turrets.length = 0; H.ents.drops.length = 0; H.ents.zone = null; H.ents.wave = null; H.space = null;
+  H.ents.turrets.length = 0; H.ents.drops.length = 0; H.ents.zone = null; H.ents.wave = null; H.space = null; posts.reset();
 }
 function startMatch() {
   if (isSolo()) fillSolo();
@@ -1137,9 +1144,9 @@ const api = {
   use: (bot, g, at) => useGadget(bot, { ...(at || {}), g }),
   reload: botReload,
   swap: botSwap,
-  room, eyes: () => (alone() ? eyes() : null),
+  room, eyes: () => (alone() ? eyes() : null), posts,
   /** He stands there from now on, whole and at once: his figure appears there, nothing of it is seen on the way. */
-  set(p, x, z) { const h = humans().find((q) => !q.away); p.away = false; place(p, x, z, h ? U.bearing(x, z, h.x, h.z) : p.yaw); },
+  set(p, x, z, to) { const h = to || humans().find((q) => !q.away); p.away = false; place(p, x, z, h ? U.bearing(x, z, h.x, h.z) : p.yaw); },
 };
 
 // ---------- gadgets ----------
@@ -1609,7 +1616,7 @@ function tickPlayers() {
   }
 }
 function tickPlay() {
-  botCall('tick', STEP, H.now);
+  posts.tick(); botCall('tick', STEP, H.now);
   tickPlayers(); tickFx(); tickTurrets(); tickDrops();
   if (H.set.mode === 'zone') tickZone();
   if (H.set.mode === 'horde') tickHorde();
@@ -1626,7 +1633,7 @@ function step() {
     return;
   }
   if (H.phase === 'countdown' && H.world === 'ar' && alone() && ctx.mods.Room && ctx.mods.Room.hold) H.playAt = Math.max(H.playAt, H.now + RULES.countdown - 0.5);      // alone: the player still shows the phone his floor (src/room), some seconds at most
-  if (H.phase === 'countdown' && due(H.playAt)) beginPlay();
+  if (H.phase === 'countdown') posts.tick(); if (H.phase === 'countdown' && due(H.playAt)) beginPlay();
   if (H.phase === 'play') tickPlay();
   if (M.leftAt && sidesLeft() >= 2) M.leftAt = 0;
   if (M.leftAt && due(M.leftAt)) endMatch('left');

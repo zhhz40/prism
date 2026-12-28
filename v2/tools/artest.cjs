@@ -13,7 +13,7 @@
 //   network (tools/coverscene.cjs): the floor look, a bot in the open, behind a sofa, behind a wardrobe, the picture
 //   against the truth pixel by pixel, turning, scope, dark, the question, the switch, a phone that cannot, the yard.
 // rules, modes, mixed: what real things do to shots, grenades and bots; a whole match alone of each mode with them; two phones,
-//   one with them and one without (tools/coverrules.cjs).
+//   one with them and one without (tools/coverrules.cjs). seats: a friend far off says where a bot is in his reach, and they come there.
 // vision (needs the network; not in the default run): the real person detector on a fake camera picture. With a
 //   person in the sights the tag counts; with nobody in the picture (the friend is behind something real) it does not.
 const path = require('path'), fs = require('fs'), { execFileSync } = require('child_process'), { pathToFileURL } = require('url');
@@ -866,9 +866,9 @@ SC.cover = async (browser, base) => {
   return s;
 };
 
-// rules, modes, mixed, friend, ages: real things in the rules (tools/coverrules.cjs)
+// rules, modes, mixed, friend, ages, seats: real things in the rules (tools/coverrules.cjs)
 const withClip = (clip) => { const launch = { args: [...ARGS, '--use-file-for-fake-video-capture=' + clipFile(clip)] }; if (process.env.HTTPS_PROXY) launch.proxy = { server: process.env.HTTPS_PROXY, bypass: '127.0.0.1,localhost' }; return chromium.launch(launch); };
-const { rules, modes, mixed, friend, ages } = require('./coverrules.cjs')({ scenario, phonePage, duoLobby, st, until, sleep, withClip }); Object.assign(SC, { rules, modes, mixed, friend, ages });
+const { rules, modes, mixed, friend, ages, seats } = require('./coverrules.cjs')({ scenario, phonePage, duoLobby, st, until, sleep, withClip }); Object.assign(SC, { rules, modes, mixed, friend, ages, seats });
 
 // tools/show.cjs borrows the fake phone, the two-phone lobby and the scene clips for its pictures.
 module.exports = { fakePhone, helpers, clipFile, duoLobby, phonePage, scenario, st, until, withClip, ARGS };

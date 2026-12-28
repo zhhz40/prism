@@ -23,7 +23,7 @@ const quiet = (s) => s.mx === 0 && s.mz === 0 && s.lookX === 0 && s.lookY === 0 
 
 /** One page of the rig plus helpers. Coordinates given to the helpers are STAGE px. */
 async function openRig(browser, srv, { w, h, touch, query = '' }) {
-  const { page, errors, logs } = await newPage(browser, { w, h, touch });
+  const { page, errors, logs } = await newPage(browser, { w, h, touch, lock: true });
   await page.goto(`${srv.url}/.tmp/input.html?test=1&${query}`);
   await page.waitForFunction(() => window.__ready === true, null, { timeout: 30000 });
   await page.evaluate(() => { window.__demo.auto = false; window.__demo.client = false; });

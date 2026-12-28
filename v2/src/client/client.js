@@ -1748,8 +1748,12 @@ function report(now) {
     dark: ar && pose.dark === true ? true : undefined,               // is it night, or a hand over one lens? The others' phones know (whoIs)
   };
   const hid = ar && G.role === 'guest' ? behindThings(now) : null; if (hid !== null) m.hid = hid;
+  const at = ar && G.role === 'guest' ? inReach(now) : null; if (at) m.seats = at;
   send(m);
 }
+/** Friends: up to three places where a bot would be in this player's reach ([x, z, x, z, x, z], once a second), so that the host's bots do not stand behind the walls of a home he knows nothing of. Points in the match's
+ *  frame and no more: no wall, no distance to one, no plan (src/room/seats.js; SPEC 18.3, 18.6). Already in the countdown: they come in at "Go". null: nothing to say now. */
+function inReach(now) { const S = ctx.mods.Room && ctx.mods.Room.seats; if (!S) return null; S.tick(now, spaceOf(G.set)); return S.words(now); }
 /** With friends every phone knows only its own room: a guest's names the bots something real hides from it ('b1 b4'), so that they do not see him either (SPEC, real things in the rules).
  *  Names of bots and no more: nothing about the room goes out. null: nothing to say now. */
 const HID_GAP = 0.25, HID_MOST = 16;

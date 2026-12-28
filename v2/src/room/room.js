@@ -18,6 +18,7 @@
 //   Room.touch(p, i, n)       small things (render/physics.js): a ball at p[i..i+2], n[4] its radius -> n[0..3] the way out of what it touches and how deep it is, when deeper than n[3]
 //   Room.between(ax, ay, az, bx, by, bz)   does something real stand between these two points, as far as this phone can know? false: no, or not known
 //   Room.along(ux, uz, max, out)   the same for a whole way from the player: out: [a, b, c], he may stand up to a metres, and from b to c   Room.plan  the ways round the things (plan.js), for bots
+//   Room.seats                places where a bot would be in reach of the player (seats.js), for matches with friends: the only thing about the room a guest's phone says, three points a second
 //   Room.onChange(f)          f(state) whenever the state changes          Room.forget()  all that was seen, and the files, go
 //   For the screens: ask { part } while the player should point at the floor and turn, read(on): is that line on the screen; hold: a host who is alone waits with the 3-2-1; load { part } while files
 //   come; learn(), offer(), answered(), turnOn(), turnOff(), about(), cannot(): the question and the switch.
@@ -32,6 +33,7 @@ import { swapMemory } from './see.js';
 import { hidden, hideFrom, RIM } from './cut.js';
 import { makeCover } from '../render/cover.js';
 import { makePlan } from './plan.js';
+import { makeSeats } from './seats.js';
 
 const FADE = 0.33, OLD = 1.5, GONE = 6, ASIDE = 30;             // s: fading; a look that no new one confirms is taken off the screen; without any answer nobody is hidden any more; degrees the phone has turned from the last look with metres until one without them counts at once
 const UN = 80, VAGUE = 60, DOUBT = 0.8, WIDER = 45, WALLED = 7;  // see vague(): directions; s; so much of the distance from which on it hides; degrees; metres
@@ -379,7 +381,7 @@ export function createRoom(opt = {}) {
     /** For tests and the phone check. */
     debug: () => ({ ...P, floor: { ...F }, cover: cover && cover.state ? cover.state() : null, lag: D.lag, ms: D.ms }), get cover() { return cover; }, get memory() { return M; },
   }, ASK = { part: 0 };
-  room.plan = makePlan(room, () => G.self);
+  room.plan = makePlan(room, () => G.self); room.seats = makeSeats(room, () => G.self, opt.rnd);
   return room;
 }
 export const Room = createRoom();

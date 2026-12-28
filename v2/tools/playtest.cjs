@@ -624,12 +624,16 @@ const SC = {
     const a1 = await info(p.page), yaw = a0.self.yaw * Math.PI / 180;
     const fwd = (a1.self.x - a0.self.x) * Math.sin(yaw) + (a1.self.z - a0.self.z) * -Math.cos(yaw);
     s.check('W walks forward', fwd > 1.2 || Math.hypot(a1.self.x - a0.self.x, a1.self.z - a0.self.z) > 0.6, { fwd, a0: a0.self, a1: a1.self });
-    await p.page.mouse.move(640, 360); await p.page.mouse.down(); await sleep(700); await p.page.mouse.up();
+    await p.page.mouse.move(640, 360);
+    await p.page.evaluate(() => { window.__moves = 0; window.addEventListener('pointermove', (e) => { window.__moves += Math.max(1, e.getCoalescedEvents().length); }, true); });
+    await p.page.mouse.down(); await sleep(700); await p.page.mouse.up();
     const f1 = await info(p.page);
     s.check('mouse button shoots', f1.mine.shots >= 2, f1.mine.shots);
     await p.page.keyboard.press('r'); await sleep(200);
     s.check('R reloads', ((await info(p.page)).ev.reload || 0) > 0 || await p.page.evaluate(() => window.__pt.G.self.reloadUntil > window.__pt.G.now), (await info(p.page)).ev.reload);
     await sleep(2000);
+    // The shot has locked the mouse to the view and nobody moves it: a flood of empty moves costs the page gigabytes (stillLock in browser.cjs).
+    s.check('a locked mouse at rest sends no moves', await until(p.page, () => document.pointerLockElement === document.getElementById('gl')) && await p.page.evaluate(() => window.__moves < 50), await p.page.evaluate(() => window.__moves));
     const w0 = (await info(p.page)).self.weapon; await p.page.keyboard.press('q'); await sleep(700);
     s.check('Q swaps', (await info(p.page)).self.weapon !== w0, (await info(p.page)).self.weapon);
     // Gear belongs to the pro controls (SPEC 12.1): with the simple scheme the key does nothing, with pro it works (1 to 3 are the weapons, 4 to 9 the gear).

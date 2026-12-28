@@ -271,7 +271,8 @@ shield, energy, k, d, ...` and `p.ai` (yours). Bots move by writing `p.x, p.z, p
 - `api.fire(bot, { w, yaw, pitch, hit: null | { id, zone: 'head'|'body' } })` — one trigger pull (host applies
   fire-rate, damage, events). You decide hit or miss (see BOT_LEVELS: reaction, aim error, distance, target motion).
 - `api.use(bot, g, { x, z, yaw, pitch })` -> bool (same validation as humans) · `api.reload(bot)` · `api.swap(bot, w)`
-- `api.set(bot, x, z)` — he stands there from now on, whole and at once (event `spawn`; it carries `hp` for a bot who is hurt)
+- `api.posts` (`src/host/posts.js`) — with friends: the places where a bot is in reach of each of them, as their phones say (18.3)
+- `api.set(bot, x, z, to?)` — he stands there from now on, facing `to`, whole and at once (event `spawn`; it carries `hp` for a bot who is hurt)
 Behaviour: sim — navigate with `findPath`, hold angles, strafe, use cover (`findCover`) when hurt, push objectives
 (zone, drops), never walk through boxes, never jitter in place; ar — no geometry: orbit and approach real players at
 6-25 m around `H.centre`, keep moving so they are fun to track with a phone. Three clearly different skill levels;
@@ -284,7 +285,7 @@ Why: two matches of one player against one Veteran in the real world, read off a
 strolled at 0.7 m/s in the open while he shot; the player hit with 31 % and mostly the head. `AR_EASE` was what kept every skill from ever winning: 100 health of a player who does not move cost a Veteran 35 to 46 s.
 
 **Where it applies** (`alone()` in `host.js`, asked by `Host.alone()` and `api.alone()`): one person plays with or against bots. That is practice, and just as well a match of his own ("Create game") nobody else is in. A friend
-who is away for a moment is still in it. Never in Last Stand, and never on a boss. With a friend in the match bots are to the letter what they were before this section. Everything below goes by it, and so do the real room for bots
+who is away for a moment is still in it. Never in Last Stand, and never on a boss. With a friend in the match nothing of this section happens; where bots stand then is in 18.3 ("Friends: where a bot is in reach"). Everything below goes by it, and so do the real room for bots
 (18.3) and the wait of the 3-2-1 for the look at the floor (17.3); pausing, codes and the lobby do not. A friend who comes in or leaves while it runs changes it over at once: the skill picked holds again (or the following starts
 again from it), every bot stays where he stands, and nobody is left in a wall. The menu says so under "Bot skill" and in the lobby (13.6).
 
@@ -500,7 +501,7 @@ Guest/own client -> host:
   list too) and again on a repeated play message. The host takes one per player per match, only in countdown or
   play, only ids armed in that player's hello, and only `fair` boosts when `set.fair`.
 - `{t:'in', x, z, yaw, pitch, w, ads (bool; 2 = the second step of the scope), fix (bool), acc, seen, dark?}` — my pose. In AR `x,z` come from GPS via `G.origin`;
-  `dark: true` is said only while this phone's camera picture is too dark (13.13); with real cover also `hid` (18.6);
+  `dark: true` is said only while this phone's camera picture is too dark (13.13); with real cover also `hid` and `seats` (18.6);
   before an origin exists (lobby) send `{t:'in', lat, lon, acc, fix}` instead.
 - `{t:'fire', w, yaw, pitch, hits: [{id, zone, dist} | {turret: id, dist}], n?}` — one trigger pull (all pellets). `n` (real world only): this
   shot has found nobody yet and stays open, its running number.
@@ -1438,7 +1439,7 @@ Leaving a run must never throw away what the player did in it.
   play" with three safety lines (look around, clear the floor, keep away from stairs, roads, water and roofs; stop
   walking before looking at the screen; mind people who are not playing) and what the camera and the position are
   used for: the camera picture stays on the phone and is never sent or saved (it shows the game, tells who is in the sights and finds real
-  walls and furniture); with friends, the position and which bots this phone can see go only to the phones in the match, while it runs. "Got it" remembers it and carries straight on (the tap is the gesture the
+  walls and furniture); with friends, the position, which bots this phone can see and a few open spots near the player (18.6) go only to the phones in the match, while it runs. "Got it" remembers it and carries straight on (the tap is the gesture the
   permissions need). Closing the sheet any other way starts nothing.
 - The lobby of a real-world match has a note of its own: "Play in an open space with enough light to see where you walk. Watch for traffic and for people who are not playing. Stop walking before you
   look at the screen." It does not ask for daylight: the game has a picture for the night.
@@ -2750,7 +2751,7 @@ holds, word for word: bots are drawn over the picture and real things do not sto
 Rules that stand above everything here:
 - When unsure the soldier is SHOWN. A soldier wrongly cut in the open is a new fault; a soldier wrongly shown is the game as it was.
 - Each phone judges its own view of its own room. No picture, no depth and no memory of the room leaves the phone or is stored. What goes over the wire is in 18.6: the names of the bots a
-  phone cannot see, one height, one distance.
+  phone cannot see, up to three places where one would be in its player's reach, one height, one distance.
 - Off costs nothing: in the training yard, in menus, with the switch off, `Room.update` returns after a few comparisons and no worker runs.
 - No cover of any kind is built by the game. Real things are the only cover.
 
@@ -2865,12 +2866,12 @@ it. Can the player see him just now (inside the picture, and not hidden) and is 
 with one bot in a garden, 0 to 5 times in 25 minutes now). Any other is out of the game that moment (`p.away`: not drawn, not shot at, does not shoot, holds no zone, still counts as standing in a one-life round) and is set down whole at a place of the room
 near where he was (`api.set`, faded in like every arrival), at once when there is one, but for 1.5 s not inside the picture if the player saw him go. The same at "Go" for all of them. When the room becomes known only after "Go" (a slow phone), the floor plan is made whole in that moment, before anybody is set down; and nobody is set down on the player's side of a bed or a table at his feet: a bot without a place there asks a quarter turn round the player the next time. A step that would be thrown back by more than a hand's width is not taken: he stops as
 at a wall. At the edge of a thing, where it is open straight in front of or behind him as far as that step would have ended, he goes that way first, at his own pace, and so gets round the corner
-(`round()` in `src/host/bots.js`; `test/unit/room.bots.test.mjs`: the real `Room` and real bots). The other phones never see any of it (with friends the room places nobody); the client keeps such a bot as `v.outside`.
+(`round()` in `src/host/bots.js`; `test/unit/room.bots.test.mjs`: the real `Room` and real bots). The other phones never see any of it (this is for a player alone; with friends: 18.3); the client keeps such a bot as `v.outside`.
 
 **How near.** Where the room lets them, bots keep the metres the sheet names (`SPACES.near`: 2.5 m in Room, never more than 3.5 asked here), and every way of the plan goes round the player.
 `plan.seats(near)`: when at least ten of the sixty directions are known and hardly any of them (under 40 %, and under fifteen) leaves so much room, the room is small. Then one or two bots are in it at a time (two when eight
 directions have 1.8 m), down to 1 m from the player; the others wait outside, and one comes in 0.8 to 1.6 s after a place gets free: the boss first, then somebody against the player when nobody there is, then who
-waited longest. More in it than it holds: one the player does not look at goes. With real cover on, the practice sheet says "Bots come as close as 2.5 m, closer in a small room."; the lobby keeps the plain line, because with friends the room places nobody.
+waited longest. More in it than it holds: one the player does not look at goes. With real cover on, the practice sheet says "Bots come as close as 2.5 m, closer in a small room."; the lobby of a host with real cover says the same, because with friends too bots come nearer to somebody whose phone knows no other place (18.3).
 Measured with `homes.mjs` of the builder (real host, bots and Room, made-up looks at five homes, 90 s each, before -> after): nearest 0.22 -> 1.00 m in a kitchen of 2.9 by 4.7 m, bots in sight there 3.3 -> 1.6;
 cut in pieces at a closed wall 4.4 -> 0.0 s (kitchen), 2.2 -> 0.1 s (living room); nearer than 2.4 m in a room with a door 83 -> 37 % of the time (the corridor behind the door leaves less).
 With teams the player's own side never holds every place: one stays for somebody to play against (before, two of his own could fill a small room and he had nobody to shoot at for up to two thirds of the match).
@@ -2885,7 +2886,7 @@ With teams the player's own side never holds every place: one stays for somebody
   (it once stood still while he shifted because he was stuck, and ran back at the edge of the seen part: one stayed 36 s in the house behind the player).
 - The only bot there is (a match against one, or the others are out) comes in where the camera has looked, and that time runs `LONE` = 2.5 times faster for him: nobody else is there to play with. Before, he was set down in the house
   behind the player like any other, and the yard was empty for up to 14 s.
-- With friends nothing of this happens: no phone knows the other one's yard.
+- With friends nobody is moved by these rules: no phone knows the other one's yard. Each phone says instead where a bot would be in reach of its own player (18.3).
 Measured with `test/unit/yardmatch.mjs` (real host, bots and Room; made-up looks at a yard with a wall at 15 to 17 m, two pillars at 1.3 m, a house 2.2 m behind a player who never turns to it; 40 s each, on the ground and 0.35 m
 above it), share of the bots' time wholly behind something real, longest time one of them was, before -> after: Field against bots 69 / 44 -> 19 / 16 %, 40 -> 12 s; Field, Last Stand 53 / 16 -> 10 / 8 %, 34 -> 2 s; Yard 12 / 10 -> 9 / 9 %;
 Room 55 / 62 -> 28 / 19 %, 40 -> 11 s (five other matches of 60 s: 9 to 13 s). What is left is mostly the house behind the player and bots who hide on purpose. `test/unit/room.yard.test.mjs`.
@@ -2958,8 +2959,10 @@ living room without any floor in it: no metres, the bot is drawn as before.
   far behind and right before a wall that fills the picture with nothing known, after lost graphics, switched off, the question, a phone that cannot. No network runs there.
 - `node test/e2e/room-real.cjs`: the real network in a rendered room. In the open 1 of 142 points is wrongly gone in the living room, 0 of 99 in the kitchen, 0 of 282 in the yard (limit 5 %), behind
   real things 131 of 137, 191 of 195 and 21 of 23 are found; how many depends on how many passes the machine finished.
+- `test/unit/friends.seats.test.mjs` (bots in reach of every friend, 18.3): two people with a real `Room` each, a line between them that takes its time, a real host and real bots (`friendmatch.mjs`); in one yard, in homes far apart, on a sofa with Yard picked, before a friend who stares across the street, two at one spot, Last Stand and its boss, an older page, junk on the
+  wire; the search with a room of numbers, the host's choice with people and bots of numbers (each rule was taken out once to see that a test notices). That without places all is to the tick as before is one of them. `node tools/artest.cjs seats`: two phones, the friend with real things of his own: his places arrive in the host's game as he said them, and a bot stands where his own phone sees him.
 - `test/unit/realcover.test.mjs`: the rules of chapter 18 in whole matches; each rule was taken out once to see that a test notices.
-- Expectations changed on purpose: the list of the host's functions has `room`; the settings screen has the switch `cover`; a bot in the real world may be moved
+- Expectations changed on purpose: the list of the host's functions has `room` and `posts`; the settings screen has the switch `cover`; a bot in the real world may be moved
   out of real things.
 
 ### 17.9 After the two reviews
@@ -3076,7 +3079,7 @@ Rules that stand above everything here:
 - **One mask decides both.** What the picture hides cannot be hit, what it shows can be. Every question goes through `Room`, and `Room` answers from the same memory.
 - **Not known is open.** Where the camera has not looked, or is not sure, nothing stands: the game is as it was.
 - **Nothing virtual.** `ARENA.boxes` stays empty in both worlds. The yard is open ground and never asks (`theRoom()`, `host room()`, `realRoom()` are null there).
-- **Each phone knows its own room only.** Over the wire go: names of hidden bots, one height, one distance. No picture, no depth, no plan of the room.
+- **Each phone knows its own room only.** Over the wire go: names of hidden bots, up to three places near the player where a bot would be in reach (that it is open so far, in steps of a metre; no distance to a wall, 18.6), one height, one distance. No picture, no depth, no plan of the room.
 
 Said earlier and true only with Real cover off: 11.3 "lie over everything".
 
@@ -3105,7 +3108,7 @@ The normal (`Memory.normal`) takes its points from the side that goes on evenly,
   compass know it, of where his phone says he is; with one friend only, whom the camera had in the last 5 s, the camera's place alone). Nothing on a person ever looks like a hit in a wall. The price: near friends some walls get no marks.
 
 ### 18.3 Bots (hiding, coming round and walking by the furniture: only when one plays alone)
-Alone means one person in the match, whoever made it (`alone()`, 6.3.1): a match "for friends" nobody has come to yet is one. With friends the host gives his bots no room (`room()` in `host.js`): real things still stop sight and shots, for the host by his own room and for a guest by his `hid`, but no bot hides behind them or walks round them.
+Alone means one person in the match, whoever made it (`alone()`, 6.3.1): a match "for friends" nobody has come to yet is one. With friends the host gives his bots no room (`room()` in `host.js`): real things still stop sight and shots, for the host by his own room and for a guest by his `hid`, but no bot hides behind them or walks round them. Where they stand then: "Friends: where a bot is in reach", at the end of this section.
 
 `Room.plan` is a floor plan round the player: 60 directions, 18 steps, refreshed six directions a tick (all of it in 0.7 s). `Room.stand` has the last word at every step:
 nobody walks into a sofa or stands in a wall. What stands in a direction (a dozen rays through the memory) is found out once for each half degree and kept (`toward` in `room.js`) until a look has shown that part again, the player has moved 3 cm or
@@ -3128,6 +3131,52 @@ Where the side wall itself is out of sight (a corridor much wider than its door)
   Whoever has not been in the player's reach for `HID` 7 s on end (a pocket behind a door post, the house) steps out: unseen, he is set down where the player can see him, beside or outside the picture (`stepOut`). All of this only for bots, never for the picture: "when unsure, show him" stays.
   A made-up yard with a house wall at the player's back, one bot, 100 s, share of the time nobody can be reached, before / now: he stands still two steps before the wall 91 / 2 %; at one step, looking ahead 90 / 24 %; he looks at yard and house in turns of 20 s 32 / 16 %; of 8 s 13 / 2 %. Three bots, he looks about: hits on him from wholly
   behind real things 107 of 361 / 3 of 315.
+
+**Friends: where a bot is in reach** (`src/room/seats.js` on every phone, `src/host/posts.js` on the host, `settle` and `orbitStep` in `bots.js`). With one friend in the match no room places the bots, and the ring they come in on knows no walls: they stood behind the house, or in
+the neighbour's kitchen, for whole matches. No phone can know the other one's surroundings, so each says where a bot would do.
+- **The phone** looks round its own player, one of 24 directions at a time, not more than one in 0.06 s (all of them in about two seconds; 0.04 ms each in the middle, 0.13 the worst of 8,500, the least of five equal runs), from the countdown on. A place is where `Room.stand` lets one stand, `Room.meets` says that he is seen, at least 45 % of him, the camera has looked,
+  and no look says "nearer than that" (`aside`): on open ground, or half behind something low. **It never stands as near to a wall as there is room:** places lie on fixed steps, a metre apart, the first one 0.15 m farther out than bots may come (2.0, 3.0, 4.0 m … in a room), and how far out one is wanted (between the nearest and the fighting distance of the space) is drawn for each direction by the phone, told to
+  nobody and drawn anew only when he has walked 1.5 m. Before, a place stood 0.35 m before the wall, and whoever read the message had the wall to 0.1 m. The phone of the host does the same: guests see where bots are set down.
+  Where the camera sees that the walls are nearer than the space that was picked, it counts as a smaller one, as for a player alone (`spaceSeen`): asked twice a second of what is known by then, on whatever side it is, and asked afresh when he has seen a good deal more (the first look at a yard may be at its shed).
+  Of these it keeps up to six, at least 25 degrees apart, those beside the picture first; each for 4 s after it was looked at. A guest says three of them a second, in turn (`seats`, 18.6), the host asks his own room. Whoever has walked on by more than a step looks anew. A guest whose look at the floor did not succeed in the 3-2-1 says no places until he has looked down in the match.
+- **Coming in** (`arSpawn`; a start, a new life, a wave, a boss): at a free place of the person he is for, that is who has the fewest bots in reach. Not where somebody looks: not in the picture of anybody in the match (48 degrees from its middle), unless something hides that spot from him. Are all places in the picture, he comes in 8 degrees outside it, as far off as they are (not where a wall is known), and
+  walks round. Never nearer to any person than bots may come. Two never at one place (1.5 m). Of several the one farthest round from the other bots, not where he fell, and one that is not hidden from the other friends when there is a choice. The boss takes one that is farther off.
+  **When nothing is left** because somebody else has it all before his eyes, those who are farther from that spot than the far ring of the space (6, 13, 24 m: where bots have always come in before people's eyes) do not count: a friend across the street without real cover, who holds his phone this way, sees through every wall of mine, and would keep all bots away. They may see him appear there, as they see
+  one come in on the ring. A bot who is about already goes there so only when the person has nobody at all in reach; he never goes from before somebody's eyes.
+- **There he fights:** round the player only on the sides the places speak for (between two of them that are not more than 80 degrees apart, or up to 14 degrees past one), and not farther out than they are: there may be a wall. He is not pushed out through it by the others either. The way out of a spot where he hung about leads to another place.
+- **Out of reach:** whom nobody he is after has had in reach for 2.5 s (hidden, too far, or on a side a phone says nothing of), and whoever is sent to a friend who sees no bot at all (`visits`, below), is set down at a place, whole and at once (`api.set`). Only when nobody has him before his eyes: hidden from everybody whose picture he is in, for 1.2 s or well behind the thing, and he stands still for the last
+  0.45 s of it, for what a guest says is up to 0.4 s old. Until then he walks. He does not shoot for 0.8 s after it, by then every phone has said whether it sees him. Whoever holds a zone stays there.
+- **What `hid` teaches:** where a guest did not see a bot, there is something as tall as a man, and nobody is set down before his eyes, or for him, farther off on that side (36 directions, 20 s, until he has walked 2 m). Nobody comes in on the ring there either.
+- **How near:** the nearest metres of the space (3.5 in Yard and Field, 1.9 in Room); 1.9 round a person whose phone says places that near: there is no more room where he is. No step ends nearer than that to any person in the match.
+- **Two at one spot:** phones that never had a GPS fix are held at one point of the frame (`AT_SPOT`, 1 m). Is one of them in the garden and the other one indoors, the places of the one with less room count for both, and how near bots may come to him: nobody knows where they really are, and what fits him fits both.
+- **How far apart:** the match is a circle of 45 m round its middle (`AR_RADIUS`). Two friends more than about 90 m apart are both outside it: their places are not taken, and the bots do what they always did.
+- **Who says nothing is played with as before:** a phone without real cover, one that has not seen its room, an older page. When nobody in the match says any, bots do to the tick what they did (56 matches of 45 s against the version before, alone too: every number of everybody the same). Such a friend among others who do say some: bots about him are left alone, and new ones come in on the ring round him.
+  Real things still hide nobody on purpose with friends, and nobody walks round them.
+
+Measured with `test/unit/friendmatch.mjs` (real host and bots, a real `Room` for each of two people who look about, a line of 0.13 s between them; six matches of 100 s each, whoever is 7 s in a picture is tagged): share of the time a person has no living bot in reach, and the longest such time, before -> now, the worse off of the two:
+| who is where | 1 bot | 3 bots | 5 bots |
+|---|---|---|---|
+| one yard, the house behind them | 54 -> 10 %, 60 -> 7.1 s | 19 -> 2 %, 46 -> 2.3 s | 8 -> 0 %, 12 -> 0 s |
+| one yard, each on his side of a corner of the house | 58 -> 16 %, 45 -> 6.3 s | 22 -> 4 %, 21 -> 3.9 s | 16 -> 0 %, 40 -> 1.5 s |
+| the same yard, Field picked | 70 -> 22 %, 70 -> 4.9 s | 42 -> 8 %, 25 -> 2.9 s | 21 -> 1 %, 15 -> 1.7 s |
+| living room / kitchen 25 m off | 100 -> 54 %, 100 -> 12 s | 97 -> 8 %, 63 -> 3.4 s | 94 -> 4 %, 61 -> 2.3 s |
+| kitchen / living room 13 m off | 98 -> 54 %, 100 -> 12 s | 94 -> 9 %, 73 -> 3.0 s | 96 -> 5 %, 54 -> 2.6 s |
+| living room / a yard 28 m off, Yard picked | 93 -> 56 %, 97 -> 12 s | 75 -> 14 %, 56 -> 3.9 s | 72 -> 4 %, 100 -> 2.1 s |
+| one with real cover, one without (three scenes; the one with) | 60 -> 16 %, 61 -> 5.9 s | 40 -> 5 %, 26 -> 3.9 s | 26 -> 2 %, 23 -> 2.0 s |
+
+Homes that are harder, three bots, four matches of 60 s each, the same way, the one it is about:
+| who is where | before -> now |
+|---|---|
+| Yard picked; the friend sits indoors 25 m off and looks over half of his room | 95 -> 20 %, 60 -> 8.6 s |
+| the same, and it is the host who sits indoors | 93 -> 24 %, 60 -> 3.7 s |
+| a friend 25 m off without real cover holds his phone toward my home all the time: me | 37 -> 8 %, 30 -> 3.9 s |
+| the same, 21 m off on another side | 70 -> 16 %, 40 -> 2.9 s |
+| the same with real cover: he looks at his own wall all the time, and does without bots himself for 82 % (before 74) | 46 -> 9 %, 21 -> 4.7 s |
+| two held at one spot, one in a yard, one in a kitchen: the one in the kitchen | 100 -> 5 %, 60 -> 2.0 s |
+
+No bot was gone before somebody's eyes or set down there nearer than the ring of the space in any of these matches, and nobody came nearer than he may; beyond that ring one was set down before the eyes of a friend who stares, one to three times a minute. Hits from bots wholly behind something the phone knows: at most 1.3 in 100 s (1.0 before; in Team Battle and Hold The Zone 3.5, before 1.0), of nine looked at one by one each within 0.5 s of his stepping behind it: a guest says it four times a second, and the line. Last Stand, each at home, two matches a scene: 33 to 95 -> 0 to 33 %, the longest 88 -> 7.9 s. The boss, whom in 7 of 10 waves nobody saw for a whole minute, is seen by one of them 62 to 100 % of it. Team Battle, two matches a scene: 22 to 99 -> 0 to 23 %; Hold The Zone 48 to 100 -> 4 to 40 %.
+Three friends in three living rooms, three bots: 56 to 70 -> 10 to 12 %, 61 -> 4.5 s. A friend with an older page far from one who knows places, the friend with the older page himself: three bots 51 -> 30 %, longest 24 -> 17 s; five 38 -> 19 %, 27 -> 6.9 s. What none of this helps: somebody in a hall 1.6 m wide who never turns round (54 before, 61 now). One bot cannot be with two people in different homes: there each has to do without him half the time.
+Cost, the least of five equal runs (so without what else the machine does): a host step with five bots 0.02 -> 0.06 ms in the middle, 0.16 -> 0.30 the 99th of 100, 0.5 -> 0.75 the worst.
 
 Cost, one tick of the host with 5 bots (Node, not slowed, made-up room): 0.33 to 0.53 ms with the room, 0.07 to 0.13 ms without; the floor plan is about 0.16 ms of it. Fifteen ticks a second.
 In the browser at a processor slowed four times: about 1.5 to 2.5 ms more per tick with the room than without (software graphics, few frames, so only roughly).
@@ -3159,6 +3208,7 @@ Smoke and dust need no rule: the picture of chapter 17 cuts them by depth. A mar
 | where | field | what |
 |---|---|---|
 | pose, guest to host | `hid: 'b1 b4'` | bots my phone cannot see. At most 16 names, 4 times a second, `''` once when it is over; nothing without the room |
+| pose, guest to host | `seats: [x, z, x, z, x, z]` | up to three places where a bot would be in my player's reach (18.3), in the match's frame, to 0.1 m. Once a second while there are any, already in the countdown; `[]` once when it is over; nothing without the room |
 | `use`, thrower to host | `y` | metres above the floor where the grenade lies. Left out at 5 cm and below |
 | `use`, thrower to host | `far` | rocket: metres to the wall |
 | `gadget` event | `to[1]` | may be above 0 |
@@ -3166,12 +3216,19 @@ Smoke and dust need no rule: the picture of chapter 17 cuts them by depth. A mar
 
 `dark` (13.13) and `hid` go in the same message and know nothing of each other. Tried in the browser with the version before (`tools/artest.cjs ages`, PT_OLD = the older page's folder), as host and as guest: both play, each tags the other, a grenade that came back from the new page's wall goes off in the old one, no errors.
 The host keeps `hid` for one second, for that guest only. A bot he hit in the last 2 s, or one within 1.5 m, sees him whatever he says.
-**Known hole:** a changed game could name every bot and be left alone by those he does not shoot. It gains nothing against people.
+Of `seats` the host takes a plain list of two, four or six finite numbers, and of its places those inside the play circle, not nearer to that player than bots may come (1.875 m) and not farther than the far ring and 2 m; everything else is as if nothing had been said. It keeps eight of one player at most, each for 3.5 s after it was said (a message may be lost).
+The field is about 50 characters in the short form, never over 70, once a second. **What it tells:** that one can stand at these points and be seen. So whoever reads it learns that it is open so far on that side, in steps of a metre, and not where the wall is: it may be right behind the point or many metres on, for a nearer point than need be says nothing (18.3). No wall, no distance to one, no outline is in it.
+Measured: ten times 45 s in each of two homes, the farthest place said on each side, and somebody who knows these rules and guesses the wall with the best offset there is for that home: he is off by 0.24 m in the middle in the living room (0.14 before the steps) and by 0.25 m in the kitchen (0.09); who reads nothing and guesses the average distance is off by 0.58 and by 0.24.
+So of a small kitchen the places tell nothing one could not guess, of a bigger room at best which metre the wall is in, on some sides. A guest who walks about for a whole match tells more points, never a finer one.
+An older host does not read it; from an older guest it does not come (18.3).
+**Known hole:** a changed game could name every bot and be left alone by those he does not shoot. It gains nothing against people. The same with `seats`: bots would come where he likes them, never nearer than they may. And who names all of them hidden and says places can have a bot set down at him again and again (each at most once in 1.5 s): he only draws them to himself.
 
 ### 18.7 What is known to be rough
 - Only what the camera has seen counts, and not for long: what it knew loses weight from the 6th second on, and about 24 s after a thing was last in the picture the rules leave it out (they ask for a quarter of the full trust; after 30 s nothing is left). Then it stops no shot and no blast until the player looks there again (one look is enough: 19.3).
 - No answer from the network for 6 s (a very busy phone), or the phone turned while the page stood still for more than 1.2 s: the room is off, as chapter 17 says. Then the rules are those of before: nothing real stops a shot, nobody hides, until the player has looked round again.
-- With friends bots do not use real cover, and no room places them: one can stand in a sofa or behind a wall, or walk through one, until he has come near. Friends in rooms of their own share the bots: two of them, 8 m apart, wait at most 7 s for one to be seen with three bots and 12 s with a single one (simulated); three friends with two or three bots up to 21 s. One slow bot between two rooms 16 m apart: up to 31 s.
+- With friends bots do not hide behind real things and know no way round them: from one place to the next, or to another friend, one can walk through a sofa or a wall. Only the places are open ground (18.3).
+- One bot for two friends in homes of their own is with one of them at a time: each is without him about half of the time. The boss of a wave is the same: one of them has him, the other one his escorts.
+- Friends whose phones say no places (no real cover, an older page) and who are in rooms of their own share the bots as before: two of them, 8 m apart, wait at most 7 s for one to be seen with three bots and 12 s with a single one (simulated); three friends with two or three bots up to 21 s. One slow bot between two rooms 16 m apart: up to 31 s.
 - In a furnished room hiding places are rare. A hurt bot only looks where the camera has looked; in the rendered living room (sofa at the wall, table before the player, who turned 40 degrees to each side) he found one in 15 of 173 tries, always behind something low. In the kitchen (a doorway into a corridor as wide as the door) there was none in the simulated matches, 0 of 196 tries; in the running game a hurt bot found one in one of four runs of the final code (18.8).
 - A bot who walks or steps aside while he fights can still be moved back from a table or a wall the plan did not foresee, by more than 0.8 m, two to three times a minute in those two rooms. He is moved at the speed he runs with, so it looks like walking to and fro.
 - The network's own faults stay: far walls out of doors read too near, low tables read as floor, people and chairs too far. A table and chairs right before the player are the worst of it (18.8): then a shot goes through them.
