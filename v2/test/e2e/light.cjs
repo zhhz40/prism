@@ -85,6 +85,15 @@ function wired() {     // raw: the test divides by the same values in a neutral 
         const calm = level > 1 ? 1 + 0.25 * (level - 1) : level;                 // cloth in a very bright room rises a quarter as much, or it bleaches
         check(`${name}: what a figure takes from its surroundings comes out at ${calm.toFixed(2)} (reflections x exposure)`, w.droneEnv !== null && near(drone, calm, 0.03), JSON.stringify({ drone, env: w.droneEnv }));
       }
+      // a blast close by: in the real world the camera's picture stands still, so must what is drawn into it; R.jolt hands the shake to what is in the hands
+      const blast = (step) => page.evaluate((s) => {
+        const { R, tick, Viewmodel } = window.__demo, gun = () => Viewmodel._dbg.probe().rig.r, pose = () => { const c = R.camera; c.updateMatrixWorld(); return Array.from(c.matrixWorld.elements); }; window.__step(s); tick(1 / 60); const still = pose(), out = { before: R.jolt, moved: 0, jolt: [], calm: 0, gun: 0 }; let was = gun(); const swing = (k) => { const now = gun(); out[k] = Math.max(out[k], ...now.map((v, i) => Math.abs(v - was[i]))); was = now; };
+        for (let i = 0; i < 90; i++) { tick(1 / 60); swing('calm'); if (i < 60) out.calm = 0; }
+        R.shake(1); for (let i = 0; i < 45; i++) { tick(1 / 60); const now = pose(); out.moved = Math.max(out.moved, ...now.map((v, k) => Math.abs(v - still[k]))); out.jolt.push(+R.jolt.toFixed(3)); swing('gun'); } return out;
+      }, step);
+      const real = await blast('ar-room-tag'), sim = await blast('room-tag'), faded = (b) => b.before === 0 && b.jolt[0] === 1 && b.jolt.every((v, i) => !i || v <= b.jolt[i - 1]) && b.jolt[44] === 0;
+      check('a blast: in the real world the world does not shake, on the range it does; R.jolt tells how strong it is, from 1 to 0 in under a second', real.moved < 1e-6 && sim.moved > 0.01 && faded(real) && faded(sim), JSON.stringify([real, sim.moved]));
+      check('a blast: in the real world the weapon takes it, a degree and more in a frame and then quiet', real.calm < 0.2 && real.gun > 0.8 && real.gun < 3.5, JSON.stringify([real.calm, real.gun]));
       const back = await at('room-tag');
       check('back on the range: neutral again at once, colours as they were', back.light.level === 1 && back.light.r === 1 && near(back.exposure, 1) && near(back.key, 1.86) && back.keyHex === range.keyHex && back.hemiHex === range.hemiHex && back.fxLit.join() === '1,1,1', JSON.stringify(back));
       await page.evaluate(() => window.__demo.Engine.pinCamLight());
@@ -141,28 +150,36 @@ function wired() {     // raw: the test divides by the same values in a neutral 
     const browser = await chromium.launch({ args: [...ARGS, '--use-file-for-fake-video-capture=' + clipFile('room')] });
     const { page, errors, logs } = await newPage(browser, { w: 844, h: 390, touch: true });
     try {
-      await page.addInitScript(() => { const proto = CanvasRenderingContext2D.prototype, get = proto.getImageData; proto.getImageData = function (x, y, w, h) { const im = get.call(this, x, y, w, h), c = window.__all; if (c && w === 16 && h === 8) for (let i = 0; i < im.data.length; i += 4) { im.data[i] = c[0]; im.data[i + 1] = c[1]; im.data[i + 2] = c[2]; } return im; }; });
+      // (a dark spot is left in the middle, as every real picture has one: with none in it the camera's own black would be taken for grey, and everything drawn would be paled to it)
+      await page.addInitScript(() => { const proto = CanvasRenderingContext2D.prototype, get = proto.getImageData; proto.getImageData = function (x, y, w, h) { const im = get.call(this, x, y, w, h), a = window.__all; if (a && w === 16 && h === 8) for (let i = 0; i < im.data.length; i += 4) { const c = i >> 2 === 63 || i >> 2 === 64 ? [6, 6, 6] : typeof a === 'function' ? a(((i >> 2) % 8 + 0.5) / 8 - 0.5) : a; im.data[i] = c[0]; im.data[i + 1] = c[1]; im.data[i + 2] = c[2]; } return im; }; });
       await page.goto(`${srv.url}/.tmp/fx.real.html?test=1&q=1&cam=1`);
       await page.waitForFunction(() => window.__ready === true, null, { timeout: 40000 });
       /** Turn once round in a place of this colour, then: the mean colour (linear) of the gloved arms and of the weapon, each found by what changes on the glass when it is taken away. */
       const stand = (rgb) => page.evaluate(async (rgb) => {
         const { G, R, Engine, Viewmodel, tick, draw } = window.__demo, real = Performance.prototype.now, cv = document.createElement('canvas'), x = cv.getContext('2d', { willReadFrequently: true }); window.__all = rgb;
-        let T = real.call(performance); performance.now = () => T; window.__step('ar-room-tag'); G.players.forEach((p, id) => { if (id !== 'host') G.players.delete(id); });
+        let T = Math.max(real.call(performance), window.__late || 0) + 1000; performance.now = () => T; window.__step('ar-room-tag'); G.players.forEach((p, id) => { if (id !== 'host') G.players.delete(id); });
         const go = async (n, turn) => { for (let i = 0; i < n; i++) { G.self.yaw = (G.self.yaw + turn) % 360; tick(1 / 25); draw(); T += 40; await new Promise((r) => setTimeout(r, i % 5 ? 0 : 6)); } };
         await go(330, 1.2); for (let i = 0; i < 200 && !Viewmodel._dbg.probe().real; i++) await go(2, 0); await go(60, 0);
         const lit = Engine.roomLight(), level = Engine.camLight.level, meshes = {}; R.viewScene.traverse((o) => { if (o.isMesh && (o.name === 'hand' || o.name === 'solid')) { let on = true; for (let q = o; q; q = q.parent) on = on && q.visible; if (on) meshes[o.name] = o; } });
         cv.width = 422; cv.height = 195; const shot = () => { draw(); x.clearRect(0, 0, 422, 195); x.drawImage(R.renderer.domElement, 0, 0, 422, 195); return x.getImageData(0, 0, 422, 195).data; };
         const lin = (v) => Math.pow(v / 255, 2.2), out = { level, real: Viewmodel._dbg.probe().real, sure: lit.sure, up: lit.up }, all = shot().slice();
-        for (const k of ['hand', 'solid']) { const m = meshes[k]; if (!m) { out[k] = null; continue; } m.visible = false; const no = shot(); m.visible = true; const c = [0, 0, 0]; let n = 0; for (let i = 0; i < all.length; i += 4) if (all[i + 3] > 250 && Math.abs(all[i] - no[i]) + Math.abs(all[i + 1] - no[i + 1]) + Math.abs(all[i + 2] - no[i + 2]) + Math.abs(all[i + 3] - no[i + 3]) > 24) { n++; for (let j = 0; j < 3; j++) c[j] += lin(all[i + j]); } out[k] = { n, c: c.map((v) => v / Math.max(1, n)) }; }
-        performance.now = real; window.__all = null; return out;
+        for (const k of ['hand', 'solid']) { const m = meshes[k]; if (!m) { out[k] = null; continue; } m.visible = false; const no = shot(); m.visible = true; const c = [0, 0, 0], tan = [0, 0, 0]; let n = 0, nt = 0; for (let i = 0; i < all.length; i += 4) if (all[i + 3] > 250 && Math.abs(all[i] - no[i]) + Math.abs(all[i + 1] - no[i + 1]) + Math.abs(all[i + 2] - no[i + 2]) + Math.abs(all[i + 3] - no[i + 3]) > 24) { n++; const leather = all[i] > 1.04 * all[i + 1]; nt += leather; for (let j = 0; j < 3; j++) { c[j] += lin(all[i + j]); if (leather) tan[j] += lin(all[i + j]); } } out[k] = { n, nt, c: c.map((v) => v / Math.max(1, n)), tan: tan.map((v) => v / Math.max(1, nt)) }; }
+        performance.now = real; window.__late = T; window.__all = null; return out;       // (the clock never goes back: a fast machine is ahead of the real one here)
       }, rgb);
       const at = {}; for (const [name, rgb] of [['lamp', [120, 70, 30]], ['grey', [78, 78, 78]], ['sunset', [205, 122, 55]], ['white', [134, 134, 134]]]) at[name] = await stand(rgb);
       // how much of the light's colour a thing takes: its red against its blue, beside the same thing in grey light, as a share (of the logarithm) of the same in the light itself
-      const rb = (c) => Math.log(c[0] / c[2]), took = (a, b, k) => +((rb(at[a][k].c) - rb(at[b][k].c)) / (rb(at[a].up) - rb(at[b].up))).toFixed(3), r = { dim: [took('lamp', 'grey', 'hand'), took('lamp', 'grey', 'solid')], bright: [took('sunset', 'white', 'hand'), took('sunset', 'white', 'solid')], own: { dim: +rb(at.grey.hand.c).toFixed(3), bright: +rb(at.white.hand.c).toFixed(3) } };
+      const rb = (c) => Math.log(c[0] / c[2]), took = (a, b, k) => +((rb(at[a][k].c) - rb(at[b][k].c)) / (rb(at[a].up) - rb(at[b].up))).toFixed(3), r = { dim: [took('lamp', 'grey', 'hand'), took('lamp', 'grey', 'solid')], bright: [took('sunset', 'white', 'hand'), took('sunset', 'white', 'solid')], own: { dim: +rb(at.grey.hand.tan).toFixed(3), bright: +rb(at.white.hand.tan).toFixed(3), n: [at.grey.hand.nt, at.white.hand.nt] } };
       check('the light of a place all in one colour is learned by turning round, dim and bright, with the packed weapon and the gloves in hand', Object.values(at).every((o) => o.real && o.sure > 0.5 && o.hand.n > 300 && o.solid.n > 300) && at.lamp.level < 0.76 && at.grey.level < 0.76 && at.sunset.level > 0.95 && at.white.level > 0.95 && at.lamp.up[0] / at.lamp.up[2] > 3, JSON.stringify(at));
       check('a dim room by lamp, a street at night: gloves and weapon take about a third of the colour, or the tan glove looks like a bare hand', r.dim.every((v) => v > 0.12 && v < 0.4), JSON.stringify(r));
       check('...and the tan of the glove itself is greyer in a dim place than in a bright one', r.own.dim < 0.85 * r.own.bright, JSON.stringify(r.own));
       check('...in a bright place they take most of it, as before', r.bright.every((v) => v > 0.42), JSON.stringify(r));
+      // a place with one bright side (a window in the east): who stands before it stands against the light
+      const glare = await page.evaluate(async () => {
+        const { G, R, tick, draw } = window.__demo, real = Performance.prototype.now; let T = real.call(performance) + 3e5; performance.now = () => T; window.__step('ar-room-tag');      // (after the clock of the looks above)
+        window.__all = (x) => (Math.abs(((G.self.yaw + 70 * x - 90 + 540) % 360) - 180) < 40 ? [225, 205, 170] : [70, 70, 70]); for (let i = 0; i < 660; i++) { G.self.yaw = (G.self.yaw + 1.2) % 360; tick(1 / 25); draw(); T += 40; await new Promise((r) => setTimeout(r, i % 5 ? 0 : 6)); }
+        const L = R.roomLight, out = { west: L.glare(-5, 0, 0), north: L.glare(0, 0, -5), east: L.glare(5, 0, 0), col: L.glareCol.toArray() }; window.__step('room-tag'); tick(1 / 25); out.range = L.glare(5, 0, 0); performance.now = real; window.__all = null; return out;
+      });
+      check('R.roomLight.glare(x, y, z): towards a bright window near 1 and in its colour, elsewhere 0, on the range always 0', glare.east > 0.7 && glare.west < 0.1 && glare.north < 0.3 && glare.range === 0 && glare.col[0] > 1.05 && glare.col[2] < 0.95, JSON.stringify(glare));
       errs = errs.concat(errors, logs, await page.evaluate(() => window.__info().errors));
     } catch (err) { check('place: ran to the end', false, String(err && err.stack || err).slice(0, 600)); }
     await browser.close();

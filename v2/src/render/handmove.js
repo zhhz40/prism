@@ -52,6 +52,12 @@ export function shellTrack(seats, charge) {
   rows.push([1, 'hold', 0, 0, '']); return rows;
 }
 
+/** The hold at rest keeps clear of the dot as well: how much further right a weapon of this length is held than its file says (m); 0.8 of it lower. */
+export const aside = (muzzle) => (muzzle[2] < -0.26 ? 0.023 : 0);
+/** Loading goes on low on the right, so that the dot and somebody in front of it stay in sight: how far the reload stance of a
+ *  weapon is moved there (right, down; m), and the elbow of the support arm with it (right, up) (SPEC 13.19). */
+export const ASIDE = [0.122, 0.02, 0.34, -0.2];
+
 // ---------------------------------------------------------------- working the action after a shot (seconds since it)
 const HOME = 0.24;
 /** The support hand of a bolt action: off the handguard, onto the handle, back and forward with it, home. bo: def.bolt. */

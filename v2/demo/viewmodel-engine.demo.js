@@ -89,14 +89,16 @@ function sheet(list, back) {
   for (const make of list) make((cv) => { if (!cv) return; const c = document.createElement('canvas'); c.width = cv.width; c.height = cv.height; c.getContext('2d').drawImage(cv, 0, 0); c.style.margin = '4px'; box.appendChild(c); });
   run(1.5);
 }
-function toss(what, until, held) {
-  const [g, w] = what.split('_'); reset(w || 'pulse', query.get('spot'), query.get('world')); const p = G.self.prime = newPrime(), t0 = clock; beginPrime(p, g, clock);
-  run(until, () => {
+/** A grenade under way with weapon `w` in hand, one step a call (for test/e2e/viewmodel.cjs). */
+function throwing(g, w, held = 0) {
+  const p = G.self.prime = newPrime(), t0 = clock; beginPrime(p, g, clock);
+  return () => {
     if (!p.on) return; const m = stepPrime(p, clock + 1 / 60, clock - t0 < held);
     if (m & M_AWAY) { const at = [0, 0, 0], ok = Viewmodel.thrownFrom(at), d = U.dirFrom(G.self.yaw, G.self.pitch); toss.at = at; bus.emit('gadget', { by: 'host', g, from: ok ? at : null, to: [G.self.x + d[0] * 14, 0, G.self.z + d[2] * 14], dur: 0.9, mine: true }); }
     if (m & M_OVER) { const d = C.WEAPONS[G.self.weapon].draw; G.self.drawDur = d; G.self.drawUntil = clock + d; }
-  });
+  };
 }
+function toss(what, until, held) { const [g, w] = what.split('_'); reset(w || 'pulse', query.get('spot'), query.get('world')); run(until, throwing(g, w, held)); }
 const POSES = {
   hip(w) { reset(w, query.get('spot'), query.get('world')); tryPose(); },
   pool(w) { reset(w, 'pool'); },
@@ -262,7 +264,7 @@ function startReload(w, dur) {
 }
 window.__demo = {
   Fx,
-  G, bus, C, U, View, R, Engine, Viewmodel, tick, run, draw, reset, shoot, startReload, swapTo, stage, owned, brightness, grab,
+  G, bus, C, U, View, R, Engine, Viewmodel, tick, run, draw, reset, shoot, startReload, swapTo, throwing, stage, owned, brightness, grab,
   probe: () => Viewmodel._dbg.probe(), get clock() { return clock; }, set clock(v) { clock = v; }, errors,
 };
 bus.on('resize', () => draw());

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import { cutFrame, LONGEST, angDiff } from '../../src/core/util.js';
-import { HELD, critStep, lagTarget } from '../../src/render/viewmodel.js';
+import { HELD, trail, lagTarget } from '../../src/render/viewmodel.js';
 import { Playback } from '../../src/client/playback.js';
 vm.runInThisContext(fs.readFileSync(new URL('../../vendor/three.min.js', import.meta.url), 'utf8'));
 const src = (f) => fs.readFileSync(new URL('../../src/' + f, import.meta.url), 'utf8');
@@ -23,7 +23,7 @@ test('how a picture is cut: the rules step at most 50 ms, what is only drawn get
 });
 
 test('the weapon trails a turn alike, however the pictures come: within a twentieth of a degree', () => {
-  const at = (list) => { const s = { x: 0, v: 0 }, out = new Map(); let was = hand(0); play(list, 12, (t, seen) => { const y = hand(t); critStep(s, lagTarget(angDiff(y, was) / seen, HELD.maxYaw, false), HELD.w, seen); was = y; out.set(Math.round(t * 60), s.x); }); return out; };
+  const at = (list) => { const s = { x: 0, v: 0 }, out = new Map(); let was = hand(0); play(list, 12, (t, seen) => { const y = hand(t); trail(s, lagTarget(angDiff(y, was) / seen, HELD.maxYaw, false), seen); was = y; out.set(Math.round(t * 60), s.x); }); return out; };
   const even = at(CLOCKS.even); for (const how of ['turns', 'ragged']) { let worst = 0, n = 0; for (const [k, x] of at(CLOCKS[how])) if (even.has(k) && k > 60) { n++; worst = Math.max(worst, Math.abs(x - even.get(k))); } assert.ok(n > 100 && worst < 0.05, `${how}: ${worst.toFixed(3)} degrees apart (${n} pictures)`); }
 });
 

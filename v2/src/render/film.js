@@ -27,6 +27,11 @@ export function filmSoft(sharp, cell) {
   const z = cell > 0 ? cell : 1;
   return Math.min(SOFT_MAX, Math.max(0, (0.85 - Math.min(1, Math.max(0, sharp / z))) * 1.7));
 }
+/** The black of what is drawn, dt seconds on. seen: the darkest thing the camera showed in the last seconds (Vision.grain, 0..1 as displayed; a little under it, for it is
+ *  told from coarse dots; in the sun a phone picture has no real black). Down within a second, up slowly: a white wall has no black to show. */
+export const filmBlack = (was, seen, dt) => Math.max(0, was - Math.max(0, dt) * 0.3, Math.min(seen * 0.8, 0.18, was + Math.max(0, dt) * 0.01));
+/** How much of it goes on men and weapon (the shade on the floor ends on all of it): under the open sky (sky 1) little, for dark cloth is what a man is seen by before a pale, sunlit yard. */
+export const filmLift = (black, sky) => Math.min(black, 0.18 - 0.135 * sky);
 /** Where a shader takes the film's numbers: null if it has no film in it, undefined while the driver still builds it
  *  (asking then would wait for it: a stall in the middle of a fight). */
 export function filmSlot(gl, ext, program) {

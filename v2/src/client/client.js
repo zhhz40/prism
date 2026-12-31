@@ -34,7 +34,6 @@ const ACCEL = 34, FRICTION = 26;  // m/s^2
 const TURRET_Y = 0.7, TURRET_R = 0.5;
 const KICK_KEEP = { auto: 0.3, semi: 0.18 };   // share of every kick that stays in the view; the rest recovers by itself
 const KICK_RISE = 42;             // 1/s: how fast a kick travels into the view
-const AR_KICK = 0.4;              // view kick scale when the phone itself is the aim (all of it recovers)
 const BLOOM_SHOTS = 5, CALM_SHOTS = 20;   // bloom saturates after this many shots; one that steadies (bloom below zero) takes longer
 const SPRAY_LEVEL = 10;           // shots after which the climb of a spray has mostly levelled off
 const SPRAY_AR = 0.2;             // share of the spray that walks the shots off the dot where the phone is the aim (nothing can push that view)
@@ -509,6 +508,7 @@ const WALK = [0, 0], WALK2 = [0, 0];
 /** The kick of one shot. A blaster with a spray path climbs along it, the same way every time; the others jump a little
  *  differently with every pull. */
 function kick(s, w) {
+  if (G.pose.ok) return;                                           // the phone is the aim (both worlds): nothing else moves the view (SPEC 11.3). The kick is in the weapon, the spray and the hand
   const steady = lerp(1, STEADY, s.ads);
   let up, side;
   if (w.spray) {
@@ -519,7 +519,6 @@ function kick(s, w) {
     up = w.kick[0] * steady * climb * (0.9 + 0.2 * L.rng());
     side = w.kick[1] * steady * (0.55 * Math.sin(L.spray * 1.25 + L.sprayPhase) + 0.45 * (L.rng() * 2 - 1));
   }
-  if (G.pose.ok) { L.pendUp += up * AR_KICK; L.pendSide += side * AR_KICK; return; }   // the phone is the aim (both worlds): the hand holds it, so all of the kick recovers
   const keep = w.auto ? KICK_KEEP.auto : KICK_KEEP.semi;
   L.pendUp += up * (1 - keep); L.keepUp += up * keep;
   L.pendSide += side * (1 - keep); L.keepSide += side * keep;

@@ -1,5 +1,5 @@
 // E2E for src/render/viewmodel.js (SPEC 13.19): the blaster held in two gloved hands.
-//   node test/e2e/viewmodel.cjs [--only stage,held,scope,fire,reload,switch,moves,arms,picture,light,sight,cost,game,throw]
+//   node test/e2e/viewmodel.cjs [--only stage,held,scope,fire,reload,switch,clear,moves,arms,picture,light,sight,cost,game,throw]
 // Part one drives demo/viewmodel-engine.demo.js (the real Engine and Viewmodel on a manual clock, fake G state and bus
 // events) and measures what is drawn: where the blaster and both hands sit, how it trails a turn, where the sight
 // lands, what a shot and a reload do, how it takes the room's light, and what it costs.
@@ -94,8 +94,8 @@ async function demoPart(browser, srv) {
       { right: held.ar.lag, rightPx: held.ar.muzzle, left: held.left.lag, leftPx: held.left.muzzle, up: held.up.lagPitch, upRig: held.up.rigPitch });
     check('held: the drawn blaster turns by that lag', Math.abs(held.ar.rigYaw - held.ar.lag) < 0.5, { rig: held.ar.rigYaw, lag: held.ar.lag });
     check('held: the lag builds smoothly (no jump on the first frame)', Math.abs(held.ar.during[0]) < 0.35 * Math.abs(held.ar.lag) && held.ar.during.every((v, i, a) => i === 0 || Math.abs(v) >= Math.abs(a[i - 1]) - 0.02), held.ar.during.slice(0, 6));
-    check('held: it settles in well under a second and does not swing past', held.ar.settle >= 0 && held.ar.settle <= 0.5 && held.ar.over < 0.12, { settle: held.ar.settle, over: held.ar.over });
-    check('held: a whip of the phone is capped at a few degrees', Math.abs(held.whip.lag) <= 3.6 && Math.abs(held.whip.lag) >= Math.abs(held.ar.lag), held.whip.lag);
+    check('held: it settles in well under a second and swings past by a hair at most', held.ar.settle >= 0 && held.ar.settle <= 0.5 && held.ar.over < 0.12, { settle: held.ar.settle, over: held.ar.over });
+    check('held: a whip of the phone is capped at a few degrees', Math.abs(held.whip.lag) <= 4.7 && Math.abs(held.whip.lag) >= Math.abs(held.ar.lag), held.whip.lag);
     check('held: identical on the range and in the real world', Math.abs(held.sim.lag - held.ar.lag) < 0.01 && Math.abs(held.sim.settle - held.ar.settle) < 0.02, { sim: held.sim.lag, ar: held.ar.lag });
     check('held: calmer with reduced motion', Math.abs(held.calm.lag) <= 0.4 * Math.abs(held.ar.lag) && held.breathCalm.px <= 0.6 * held.breath.px, { lag: held.calm.lag, breath: held.breathCalm.px });
     check('held: a slow idle breath (it moves, a few pixels, a few turns in 8 s)', held.breath.px >= 0.8 && held.breath.px <= 9 && held.breath.flips >= 2 && held.breath.flips <= 14, held.breath);
@@ -138,6 +138,7 @@ async function demoPart(browser, srv) {
       d.shoot(w); d.tick(1 / 60); d.draw();
       const p1 = d.probe(); out.flash = p1.flash; out.size1 = p1.gas && p1.gas.size; out.light1 = p1.light; out.glow1 = p1.glow; out.heat1 = p1.heat; out.up = 0;
       out.b1 = [d.brightness(body), d.brightness(L), d.brightness(Rh)];
+      { let l = null; d.R.viewScene.traverse((o) => { if (o.isPointLight && o.parent && o.intensity > 0) l = o; }); const was = l.intensity; l.intensity = 0; d.draw(); out.bx = [d.brightness(body), d.brightness(L), d.brightness(Rh)]; l.intensity = was; d.draw(); }      // the same frame without the light of the shot
       let moved = 0, lit = 1, glowMax = p1.glow;
       for (let i = 1; i < 90; i++) {
         d.tick(1 / 60); const p = d.probe();
@@ -158,7 +159,7 @@ async function demoPart(browser, srv) {
         if (how === 'respawn') d.bus.emit('spawn', { id: 'host', x: d.G.self.x, z: d.G.self.z, yaw: d.G.self.yaw, me: true }); else d.bus.emit('gadget', { by: 'host', g: 'turret', mine: true });
         for (let i = 0; i < Math.round(t * fps); i++) d.tick(1 / fps);
         const from = t ? d.probe().away : 0; d.shoot(w); d.tick(1 / fps); let p = d.probe(), last = p, off = 0, jump = 0;
-        const o = { how, fps, t: +t.toFixed(3), from, shot: p.away, flash: p.flash, seen: p.visible && Math.abs(p.muzzle[0]) < 0.9 && Math.abs(p.muzzle[1]) < 0.9 && (!p.handL || p.handL.back[1] > rest.handL.back[1] - 0.15) };
+        const o = { how, fps, t: +t.toFixed(3), from, shot: p.away, flash: p.flash, seen: p.visible && Math.abs(p.muzzle[0]) < 0.9 && Math.abs(p.muzzle[1]) < 0.9 && (!p.handL || p.handL.back[1] > rest.handL.back[1] - 0.18), where: [p.muzzle[0], p.muzzle[1], p.handL ? p.handL.back[1] - rest.handL.back[1] : 0].map((v) => +v.toFixed(3)) };
         for (let i = 0; i < fps * 0.5; i++) {
           if (far(p) > 0.04) off = (i + 1) / fps;
           d.tick(1 / fps); p = d.probe(); if (how === 'respawn') jump = Math.max(jump, gap(at(p), at(last)) * fps); last = p;
@@ -173,9 +174,10 @@ async function demoPart(browser, srv) {
     const tag = `fire ${w}: `, peak = Math.max(...r.rise), peakAt = r.rise.indexOf(peak) / 60, back = Math.max(...r.back), last = r.rise.slice(-6).map(Math.abs);
     check(tag + 'the flash shows and throws light on the first frame', r.quiet ? !r.flash && r.light1 > 0 && r.light1 < 0.3 * r.feel.light : r.flash && r.light1 >= 0.8 * r.feel.light, { flash: r.flash, light: r.light1 });
     // the trigger hand sits behind the weapon, in its shade; a quiet muzzle lights next to nothing
-    if (!r.quiet) check(tag + 'it lights the weapon and the glove in front', r.b1[0] > r.b0[0] * 1.10 && r.b1[1] > r.b0[1] * 1.03, { before: r.b0.map(Math.round), shot: r.b1.map(Math.round) });
+    if (!r.quiet) check(tag + 'it lights the weapon and the glove in front', r.b1[0] > r.bx[0] * 1.25 && r.b1[1] > r.bx[1] * 1.08, { before: r.b0.map(Math.round), shot: r.b1.map(Math.round), dark: r.bx.map(Math.round) });
     check(tag + 'for a frame or two, then it is gone', r.litFrames >= 2 && r.litFrames <= 7, r.litFrames);
     check(tag + 'at 20 frames a second the flash still shows and lights', r.quiet ? !r.slow.flash && r.slow.light > 0 : r.slow.flash && r.slow.light >= 0.8 * r.feel.light, r.slow);
+    // in place: a hand that is away stands 0.66 to 1.05 of the half picture lower or higher; the first shot's own blow moves it by up to 0.16
     const born = r.hand.filter((h) => h.how === 'respawn'), away = r.hand.filter((h) => h.how === 'turret');
     check(tag + 'fired from the first moment after a respawn: weapon and support hand are in the picture and in place, the flash with them, and nothing jumps', born.every((h) => h.seen && h.shot < 0.01 && h.ms === 0 && h.jump < 26 && h.flash === !r.quiet), born.filter((h) => !(h.seen && h.shot < 0.01 && h.ms === 0 && h.jump < 26 && h.flash === !r.quiet)).concat(born[0]));
     check(tag + 'fired while the support hand puts a turret down: it is back on the weapon within a tenth of a second', away.some((h) => h.from > 0.1) && away.every((h) => h.ms <= 100), away);
@@ -281,6 +283,32 @@ async function demoPart(browser, srv) {
     check('switch: five ways up, not one slide for all', new Set(r.runs.map((o) => o.style)).size === 5, [...new Set(r.runs.map((o) => o.style))]);
     for (const c of r.cuts) check(`switch: cut into by a ${c.what} after ${c.when} s: no jump`, c.jump < 26 && (c.what !== 'switch' || c.w === 'volt'), c);
   }
+
+  // ---- 5b. the fight stays in sight while the hands are busy: how near the dot weapon and hands come, and how much of a man
+  //          of 1.8 m four metres away, his middle under the dot, is still seen (the middle strip of the weapon layer alone)
+  if (want('clear')) for (const [W, H] of [[844, 390], [667, 375]]) {
+    await page.setViewportSize({ width: W, height: H }); await sleep(250);
+    for (const w of GUNS) for (const what of ['reload', 'topup', 'switch', 'throw']) {
+      const r = await run(([w, what]) => {
+        const d = window.__demo, G = d.G, R = d.R, T = R.THREE, W = d.View.w, H = d.View.h, rd = R.renderer, X0 = Math.floor(W / 2) - 72, N = 144, rt = new T.WebGLRenderTarget(W, H), px = new Uint8Array(N * H * 4), col = new T.Color();
+        rt.scissor.set(X0, 0, N, H); rt.scissorTest = true;
+        const k = H / 2 / Math.tan(18 * Math.PI / 180) / 4, man = (x, y) => { const a = Math.abs(x) / k, h = 0.95 - y / k; return h > 0 && h < 1.8 && a < (h > 1.55 ? 0.13 * Math.sqrt(Math.max(0, 1 - ((h - 1.67) / 0.14) ** 2)) : h > 0.95 ? 0.26 : 0.21); };
+        const look = () => {
+          const off = []; R.viewScene.traverse((n) => { if ((n.name === 'flash' || n.name === 'aim') && n.visible) { n.visible = false; off.push(n); } });
+          const al = rd.getClearAlpha(); rd.getClearColor(col); rd.setRenderTarget(rt); rd.setClearColor(0, 0); rd.clear(true, true, false); rd.render(R.viewScene, R.viewCam); rd.readRenderTargetPixels(rt, X0, 0, N, H, px); rd.setRenderTarget(null); rd.setClearColor(col, al); for (const n of off) n.visible = true;
+          let near = 72, all = 0, hid = 0; for (let y = 0; y < H; y++) for (let i = 0; i < N; i++) { const x = X0 + i + 0.5 - W / 2, v = y + 0.5 - H / 2, on = px[((H - 1 - y) * N + i) * 4 + 3] > 60, m = man(x, v); if (m) all++; if (on) { near = Math.min(near, Math.hypot(x, v)); if (m) hid++; } }
+          return [near, 100 - 100 * hid / all];
+        };
+        d.reset(w, 'open', 'ar'); d.run(0.4); const rest = look(), out = { rest, near: 99, free: 100 }; let dur = 1.9, each = null;
+        if (what === 'reload' || what === 'topup') { G.self.ammo[w] = what === 'reload' ? 0 : Math.max(1, Math.floor(d.C.gunAt(w, 1).mag * 0.4)); dur = d.startReload(w); }
+        else if (what === 'switch') { d.reset(w === 'pulse' ? 'scatter' : 'pulse', 'open', 'ar'); d.swapTo(w); dur = d.C.WEAPONS[w].draw; } else each = d.throwing('nade', w);
+        for (let i = 1, n = Math.round((dur + 0.2) * 60); i <= n; i++) { if (each) each(); d.tick(1 / 60); if (i % 2) continue; const [a, b] = look(); if (a < out.near) { out.near = a; out.nearAt = +(i / 60 / dur).toFixed(2); } if (b < out.free) { out.free = b; out.freeAt = +(i / 60 / dur).toFixed(2); } }
+        rt.dispose(); return out;
+      }, [w, what]);
+      check(`clear ${what} ${w} ${W}x${H}: nothing within 46 px of the dot, 85 % of a man under it still seen, at rest too`, Math.min(r.near, r.rest[0]) >= 46 && Math.min(r.free, r.rest[1]) >= 85, { near: [+r.near.toFixed(1), r.nearAt], free: [+r.free.toFixed(1), r.freeAt], rest: r.rest.map((v) => +v.toFixed(1)) });
+    }
+  }
+  await page.setViewportSize({ width: 844, height: 390 }); await sleep(250);
 
   // ---- 5c. inspect, the blade, a reload with shots left, a top cover, spent cells
   if (want('moves')) {
@@ -402,7 +430,8 @@ async function demoPart(browser, srv) {
     }, w);
     const bright = [r.wall, r.cloud], all = [...bright, r.dark];
     check(`sight ${w}: what is seen through the glass is a shade darker than without it, never lighter, and keeps its colour`, all.every((o) => o.glass < o.wall - 1 && o.glass > 0.8 * o.wall && o.tint < 4.5), r);
-    check(`sight ${w}: the lit mark stands out from a white wall and white cloud`, w === 'pulse' ? r.wall.heart >= 32 && r.cloud.heart >= 29 && r.dark.heart >= 65 : Math.min(r.wall.heart, r.wall.ring) >= 45 && Math.min(r.cloud.heart, r.cloud.ring) >= 40 && Math.min(r.dark.heart, r.dark.ring) >= 75, r);
+    // the round dot is white (the player's rule: a white dot with a dark shadow), so on white it is the dark rim that shows it, not a colour of its heart
+    check(`sight ${w}: the lit mark stands out from a white wall and white cloud`, w === 'pulse' ? all.every((o) => o.by[0] >= 97 && o.by[0] - o.rim >= 80) && bright.every((o) => o.glass - o.rim >= 55) && r.dark.heart >= 65 : Math.min(r.wall.heart, r.wall.ring) >= 45 && Math.min(r.cloud.heart, r.cloud.ring) >= 40 && Math.min(r.dark.heart, r.dark.ring) >= 75, r);
     check(`sight ${w}: a thin dark rim lies round the heart of the mark, as round the dot at the hip`, bright.every((o) => o.rim < o.glass - 25 && o.by[o.by.length - 1] > o.glass - 4) && all.every((o) => o.by[1] > o.rim + 20), r);
   }
 

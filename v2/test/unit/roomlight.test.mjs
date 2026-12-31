@@ -1,7 +1,7 @@
 // The light of the place (SPEC 13.20, src/render/roomlight.js): coarse looks of the camera, laid into a sphere of directions.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { RL, makeLightMap, makeLight, lightLook, lightSolve, lightView, lightCells, lightAtlas, atlasValue, ATLAS, makeLightEnv } from '../../src/render/roomlight.js';
+import { RL, makeLightMap, makeLight, lightLook, lightSolve, lightView, lightCells, lightAtlas, atlasValue, ATLAS, makeLightEnv, clearLightMap, glareAt, glareStep, sunDir, keyWant, makeKeyHold } from '../../src/render/roomlight.js';
 import { castDark } from '../../src/render/floor.js';
 
 const D = Math.PI / 180, TAN_X = Math.tan(33 * D), TAN_Y = TAN_X / 1.78;
@@ -138,4 +138,48 @@ test('the 3D view was taken away and came back: the reflection map is another te
   assert.equal(first.mapping, 306); env.setPrior({}); const whole = drawn.length; assert.ok(whole >= 12 && drawn.every((id) => id === 1), 'painted whole at the start: ' + whole); assert.equal(env.texture, first, 'the same texture while nothing is lost');
   env.renew(); assert.notEqual(env.texture, first); assert.equal(env.texture.mapping, 306); assert.equal(gone, 1, 'the old one is given back');
   env.setPrior({}); assert.equal(drawn.length, 2 * whole); assert.ok(drawn.slice(whole).every((id) => id === 2), 'all of it into the new one'); assert.equal(target, null, 'and the renderer draws to the screen again');
+});
+
+test('glare: how much brighter than the place it is behind somebody, and in what colour; it comes and goes over about a second', () => {
+  const world = (a, el) => (near(a, 90) < 45 ? [1.2, 1.0, 0.7] : grey(0.15)), M = round(world, [20, 0, -20]), col = [1, 1, 1], at = (az, el = 0) => glareAt(M, Math.sin(az * D) * Math.cos(el * D), Math.sin(el * D), -Math.cos(az * D) * Math.cos(el * D), col);
+  lightSolve(M, makeLight()); assert.equal(at(90), 0, 'not in one frame');
+  for (let t = 0; t < 1; t += 1 / 60) glareStep(M, 1 / 60); const half = at(90); assert.ok(half > 0.4 && half < 0.8, 'after a second: ' + half);
+  for (let t = 0; t < 5; t += 1 / 60) glareStep(M, 1 / 60);
+  assert.ok(at(90) > 0.7 && at(80, 10) > 0.7, `towards the bright quarter: ${at(90).toFixed(2)}`); assert.ok(col[0] > 1.05 && col[2] < 0.95, 'its colour: ' + col); assert.ok(Math.abs(0.2126 * col[0] + 0.7152 * col[1] + 0.0722 * col[2] - 1) < 0.05, 'a colour, not a brightness');
+  for (const az of [180, 230, 270, 0]) assert.ok(at(az) < 0.1, `away from it, ${az}: ${at(az).toFixed(2)}`);
+  assert.equal(glareAt(M, 0, 0, 0, col), 0); assert.ok(Math.abs(glareAt(M, 5, 0, 0, col) - at(90)) < 1e-6, 'any length will do'); clearLightMap(M); assert.equal(at(90), 0, 'a new place');
+  const even = round(() => grey(0.2)); lightSolve(even, makeLight()); for (let i = 0; i < 300; i++) glareStep(even, 1 / 60); for (let az = 0; az < 360; az += 15) assert.ok(glareAt(even, Math.sin(az * D), 0, -Math.cos(az * D), col) < 0.05, 'an even room has none');
+});
+test('sunDir: where the sun stands, against the almanac', () => {
+  // the worked example of NREL's solar position algorithm (Reda and Andreas, TP-560-34302), and two sums of the Astronomical Almanac's formula
+  for (const [lat, lon, when, az, el] of [[39.742476, -105.1786, '2003-10-17T19:30:30Z', 194.34, 39.87], [-33.87, 151.21, '2026-01-15T05:30:00Z', 271.99, 43.17], [52, 13.4, '2026-06-21T05:00:00Z', 73.56, 17.06]]) {
+    const d = sunDir(lat, lon, Date.parse(when)), a = az * D, e = el * D, dot = d[0] * Math.sin(a) * Math.cos(e) + d[1] * Math.sin(e) - d[2] * Math.cos(a) * Math.cos(e);
+    assert.ok(Math.acos(Math.min(1, dot)) / D < 1, `${when}: ${near(Math.atan2(d[0], -d[2]) / D, az).toFixed(2)} and ${(Math.asin(d[1]) / D - el).toFixed(2)} degrees out`); assert.ok(Math.abs(Math.hypot(...d) - 1) < 1e-9);
+  }
+  assert.ok(sunDir(51.5, 0, Date.parse('2026-12-25T23:00:00Z'))[1] < 0, 'at night it is below the ground');
+});
+test('the key outdoors: the sun where it stands, if the player has given his position and the compass vouches; else a guess that is held', () => {
+  const noon = Date.parse('2026-12-25T12:00:00Z'), day = () => Object.assign(makeLight(), { sky: 1, clear: 1, dir: [0.6, 0.8, 0], aim: 0.7, sure: 0.9, known: 0.3 }), fix = { lat: 51.5, lon: 0, acc: 20 }, bearing = (d) => Math.atan2(d[0], -d[2]) / D;
+  for (const pose of [{ fix, heading: 40 }, { fix: null, last: fix, heading: 0 }]) { const H = makeKeyHold(), to = day(), d = keyWant(H, to, pose, noon, 1 / 60); assert.ok(near(bearing(d), 180) < 1 && Math.asin(d[1]) / D < 16 && to.aim === 1, JSON.stringify(d)); }
+  // what it needs and does not have: no position, no north, no sun in the sky, clouds, indoors
+  for (const [pose, o] of [[{ fix: null, last: null, heading: 40 }, {}], [{ fix, heading: null }, {}], [null, {}], [{ fix, heading: 40 }, { clear: 0.2 }], [{ fix, heading: 40 }, { sky: 0, clear: 0 }]]) { const to = Object.assign(day(), o); assert.deepEqual(Array.from(keyWant(makeKeyHold(), to, pose, noon, 1 / 60)), [0.6, 0.8, 0]); assert.equal(to.aim, 0.7); }
+  assert.deepEqual(Array.from(keyWant(makeKeyHold(), day(), { fix, heading: 40 }, noon + 11 * 36e5, 1 / 60)), [0.6, 0.8, 0], 'the sun is down: the bright evening sky');
+  // the compass falls silent for a while: the sun stays where it was
+  const H = makeKeyHold(); keyWant(H, day(), { fix, heading: 40 }, noon, 1 / 60); assert.ok(near(bearing(keyWant(H, day(), { fix, heading: null }, noon + 1e4, 1 / 60)), 180) < 1);
+  // once it is known it stays: behind a house or a wall of leaves the sphere sees less blue, and the shadows must not swing to a guess and back; only a good while under a roof ends it
+  const S = makeKeyHold(), step = (o, sec, pose = { fix, heading: 40 }, at = noon) => { let d; for (let t = 0; t < sec; t += 0.1) { const to = Object.assign(day(), o); d = keyWant(S, to, pose, at, 0.1); assert.equal(to.aim, d === to.dir ? 0.7 : 1); } return Array.from(d); };
+  const sun = step({}, 1); assert.deepEqual(step({ clear: 0.3 }, 60), sun, 'less blue in sight'); assert.deepEqual(step({ sky: 0.2, clear: 0 }, 10), sun, 'ten seconds close to a wall'); assert.deepEqual(step({ clear: 0.1 }, 1), sun);
+  assert.deepEqual(step({ sky: 0, clear: 0 }, 30), [0.6, 0.8, 0], 'indoors'); assert.deepEqual(step({ clear: 0.2 }, 5), [0.6, 0.8, 0], 'and out again under clouds: from the picture');
+  // at night it is worked out once in half a minute too, not in every frame
+  const N = makeKeyHold(); for (let i = 0; i < 600; i++) keyWant(N, day(), { fix, heading: 40 }, noon + 11 * 36e5 + i * 16, 1 / 60); assert.ok(N.at === noon + 11 * 36e5, 'worked out once: ' + N.at);
+  // a guess is held: another one a little beside it changes nothing, one far off only after five seconds
+  const G = makeKeyHold(), from = (az) => Object.assign(day(), { dir: [Math.sin(az * D) * 0.6, 0.8, -Math.cos(az * D) * 0.6] }), run = (az, sec) => { let d; for (let t = 0; t < sec; t += 0.1) d = keyWant(G, from(az), null, noon, 0.1); return bearing(d); };
+  keyWant(G, Object.assign(from(300), { known: 0.08 }), null, noon, 0.1);      // the first look: no guess yet
+  assert.ok(near(run(90, 1), 90) < 1); assert.ok(near(run(140, 20), 90) < 1, '50 degrees beside it'); assert.ok(near(run(200, 3), 90) < 1, 'far off, three seconds'); run(100, 1); assert.ok(near(run(200, 4), 90) < 1, 'and four more, with a break'); assert.ok(near(run(200, 2), 200) < 1, 'six in a row');
+  assert.ok(near(bearing(keyWant(G, Object.assign(from(230), { known: 0.42 }), null, noon, 0.1)), 230) < 1, 'more of the place was seen since: a better guess, taken at once (the lamp itself turns slowly)'); assert.ok(near(run(200, 20), 230) < 1);
+});
+test('the side the sun is on is read from the sky alone: a sunlit wall opposite it does not count', () => {
+  // the sun behind me at 200 degrees, its wall before me: white plaster in full sun, brighter than the sky above it
+  const place = (a, el) => (el > 30 || (el > 3 && near(a, 20) > 40) ? [0.25, 0.4, 0.75].map((v) => v * (1 + 0.6 * Math.cos((a - 200) * D))) : el > -4 && near(a, 20) < 40 ? [1.5, 1.45, 1.3] : [0.2, 0.19, 0.17]), M = round(place, [12, -10]);
+  const o = lightSolve(M, makeLight()), got = Math.atan2(o.dir[0], -o.dir[2]) / D; assert.ok(o.clear > 0.6, 'clear ' + o.clear); assert.ok(near(got, 200) < 45, `the sun at 200, found at ${((got + 360) % 360).toFixed(0)}`);
 });

@@ -1,12 +1,11 @@
 # The yard from a photograph. One all-round photograph of a real place (CC0, polyhaven.com: "Driving School" by Sergej
-# Majboroda) becomes the four pictures of assets/range-pack.js:
+# Majboroda) becomes the four pictures of assets/range-pack.js, two of them here:
 #   pano   4096 x 2048  the whole sky (top half) and, twice as sharp, the ring round the horizon (two rows of 180 degrees)
 #                       The ring is cut out along the tops of trees and roofs (alpha; its light is kept times alpha), and
 #                       the sky has the sky filled in behind them: the game draws the sky at no distance, the ring on a wall.
 #   macro   512 x 512   the lot's ground seen from above, 128 m across: only its slow changes of tone
 # Tyres lie about the real place. Those in the yard or within 4 m of it are painted out, in macro and in the ring.
-#   tile   2048 x 2048  the 12.8 m of asphalt round the tripod, seen from above, as detail that repeats (its mean is 0.5)
-#   micro   512 x 512   1.6 m of the sharpest asphalt, for the ground at one's feet
+# The other two, tile and micro (the asphalt as grain that repeats), are made by grain.py from the same photograph at its full size.
 # python photo.py <work folder with pano8k.npy> <out folder>      (numpy, scipy, Pillow; pano8k.npy: tools/range/exr.py)
 # Numbers are scene-linear, times EXPO. Pictures of light hold t = sqrt(L / (L + 1)): the shader reads L = t*t / (1 - t*t).
 import sys, json, numpy as np
@@ -22,7 +21,7 @@ EXPO = 1.0
 ES, E0, E1 = -2.0, -4.5, 18.5            # degrees: the sky picture starts at ES; the horizon ring holds E0..E1
 GUT, SW, SH = 8, 4096, 2048
 MACRO_HALF, TILE, MICRO = 64.0, 12.8, 1.6
-VERGE = 30.0          # m from the eye: beyond the kerb the photograph's own ground is shown from there on, nearer the verge's tone and a grain
+VERGE = 30.0          # m; not 0: there is a verge beyond the kerb. The game shows the photograph's own ground there, and its tone and a grain where the eye is much nearer to it than the lens was
 YW, YD, CLEAN = 32.0, 22.0, 4.0          # half the yard, and how far beyond it nothing lies about
 rng = np.random.default_rng(7)
 
@@ -170,35 +169,6 @@ vf = 1.0 - lf; gv = blur(g2 * vf[..., None], 1.0 / px) / np.maximum(blur(vf, 1.0
 gb = np.where(lot[..., None], gb, gv)
 macro = np.stack([at_ground(gb[..., c], mx_, mz_) for c in range(3)], -1)
 save('macro', enc(macro), 88)
-
-# ---- the asphalt round the tripod as detail that repeats
-def seamless(a, n, m):
-    """a holds n + 2m dots a side: the middle n, and m more all round to fade into"""
-    t = a[m:m + n, m:m + n].copy(); r = (np.arange(m) + 0.5) / m; r = (r * r * (3 - 2 * r)).astype(np.float32)
-    t[:, :m] = t[:, :m] * r[None, :, None] + a[m:m + n, m + n:m + n + m] * (1 - r)[None, :, None]            # the left edge fades from what lies beyond the right one
-    top = a[m + n:m + n + m, m:m + n].copy(); top[:, :m] = top[:, :m] * r[None, :, None] + a[m + n:m + n + m, m + n:m + n + m] * (1 - r)[None, :, None]
-    t[:m] = t[:m] * r[:, None, None] + top * (1 - r)[:, None, None]
-    return t
-def detail(half, n, margin, sigma, cx, cz, fix=None):
-    m = int(round(margin / (2 * half) * n)); a = ground(half + margin, n + 2 * m, cx, cz); px = 2 * half / n
-    rel = a / np.maximum(blur(a, sigma / px), 1e-4)
-    if fix: rel = fix(rel, px, half + margin, cx, cz)
-    return seamless(rel, n, m)
-def fix_tile(rel, px, half, cx, cz):
-    """tyres, their shadows, the paint dash, a leaf and the blurred spot under the tripod: asphalt from beside them instead"""
-    n = rel.shape[0]; X, Z = np.meshgrid(cx + (np.arange(n) + 0.5) * px - half, cz + (np.arange(n) + 0.5) * px - half)
-    def patch(mask, dx, dz):
-        s = ndi.gaussian_filter(mask.astype(np.float32), 0.06 / px)[..., None]; sh = np.roll(rel, (int(round(-dz / px)), int(round(-dx / px))), (0, 1)); return rel * (1 - s) + sh * s
-    r = rel
-    r = rel = patch(np.hypot(X, Z) < 1.35, 3.0, -2.4)                                   # under the tripod
-    r = rel = patch((X < -3.9) & (Z > 3.9) & (Z < 7.6), 3.6, -4.4)                      # the tyres in the south-west and their shadows
-    r = rel = patch((X > 0.6) & (X < 7.6) & (Z > 1.3) & (Z < 2.3), 0.0, -1.6)           # the paint dash
-    r = rel = patch((X > 0.45) & (X < 1.15) & (Z > 0.4) & (Z < 1.05), 0.0, -1.4)        # a leaf
-    return r
-tile = detail(TILE / 2, 2048, 1.0, 0.6, 0.0, 0.0, fix_tile)
-save('tile', tile * 0.5, 80, False)
-micro = detail(MICRO / 2, 512, 0.2, 0.10, -1.6, -1.6)
-save('micro', micro * 0.5, 84, False)
 
 # ---- the light of the place
 a = np.asarray(P, np.float32); el = (0.5 - (np.arange(PH) + 0.5) / PH) * np.pi; az = (np.arange(PW) + 0.5) / PW * 2 * np.pi

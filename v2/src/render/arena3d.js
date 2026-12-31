@@ -127,6 +127,15 @@ void main() {
   gl_Position = projectionMatrix * viewMatrix * worldPosition;
   #include <shadowmap_vertex>
 }`;
+// The ground (remarks inside a shader ship with the page, so they stand here):
+// - tMacro times tTile is the lot's asphalt from above, sharp. tMicro holds only what is finer than the tile: a few metres
+//   off its small levels are flat, and it is gone by itself.
+// - Beyond the kerb in the north, and (quality 1 up) a few metres outside the net elsewhere, it is the photograph itself (ring).
+//   But that was taken low over the ground, 20 m off and more: where the eye is much nearer to it than the lens was
+//   (thin < 1), its dots would be streaks, and the ground is its tone and a grain: north of the kerb a rough one without the
+//   asphalt's cracks. Far out all round, the photograph.
+// - fenceLit: of two sides that face each other only one can throw its shadow on a place: the one towards the sun, or, outside
+//   the yard on the shadow's side, the other (there the first would have to be 28 m high). So two sides are asked, not four, and none where the sun comes in over both (h).
 const GROUND_FS = `
 uniform sampler2D tMacro, tTile;
 #ifdef MICRO
@@ -151,61 +160,65 @@ vec3 tapG(sampler2D t, vec2 uv, vec2 gx, vec2 gy) {
 }
 // The fence's own shadow. Follow the sun back from the ground to one side of the fence: t metres along, it is met at
 // height t * SUN.y and at "a" along the side. A pole there leaves a line, the net a thin veil.
-float sideShadow(float t, float a, float span, float half_, float turn, float veil) {
-  float h = t * SUN.y, pen = max(t * 0.0093, 0.004) + fwidth(a) * turn, k = floor(a / span + 0.5) * span, q = abs(a - k) * turn;
+float sideShadow(float t, float a, float fw, float span, float half_, float turn, float veil) {
+  float h = t * SUN.y, pen = max(t * 0.0093, 0.004) + fw * turn, k = floor(a / span + 0.5) * span, q = abs(a - k) * turn;
   float pole = clamp((POLE_R - q) / pen + 0.5, 0.0, 1.0) * min(1.0, 2.0 * POLE_R / pen) * step(h, POLE_H) * step(abs(k), half_ + 0.2);
   float net = veil * clamp((NET_H - h) * 6.0, 0.0, 1.0) * step(abs(a), half_);
   return step(0.0, t) * max(pole, net);
 }
 float fenceLit(vec2 p) {
-  float s = 0.0, hz = length(SUN.xz);
-  s = max(s, sideShadow((YD - p.y) / SUN.z, p.x + (YD - p.y) / SUN.z * SUN.x, SPAN_X, YW, abs(SUN.z) / hz, VEIL_Z));
-  s = max(s, sideShadow((-YD - p.y) / SUN.z, p.x + (-YD - p.y) / SUN.z * SUN.x, SPAN_X, YW, abs(SUN.z) / hz, VEIL_Z));
-  s = max(s, sideShadow((-YW - p.x) / SUN.x, p.y + (-YW - p.x) / SUN.x * SUN.z, SPAN_Z, YD, abs(SUN.x) / hz, VEIL_X));
-  s = max(s, sideShadow((YW - p.x) / SUN.x, p.y + (YW - p.x) / SUN.x * SUN.z, SPAN_Z, YD, abs(SUN.x) / hz, VEIL_X));
-  return 1.0 - s;
+  vec2 s = sign(SUN.xz), e = vec2(YW, YD) * s; e = mix(e, -e, step(vec2(YW, YD), -p * s));
+  vec2 t = (e - p) / SUN.xz, a = p.yx + t * SUN.zx, fw = fwidth(p.yx - p * SUN.zx / SUN.xz), turn = abs(SUN.xz) / length(SUN.xz);
+  vec2 h = abs(2.0 * t * SUN.y - POLE_H);
+  if (min(h.x, h.y) > POLE_H) return 1.0;
+  return 1.0 - max(sideShadow(t.y, a.y, fw.y, SPAN_X, YW, turn.y, VEIL_Z), sideShadow(t.x, a.x, fw.x, SPAN_Z, YD, turn.x, VEIL_X));
 }
 void main() {
   vec2 p = vW.xz;
-  vec3 d = normalize(vW - uC), ddx = dFdx(d), ddy = dFdy(d);
-  float dist = length(cameraPosition - vW), north = KERB_Z - p.y, kerb = smoothstep(-0.15, 0.2, north);
-  // The lot's asphalt from above, sharp. Beyond the kerb in the north the photograph is thin (it was taken low over the
-  // ground, 20 m off): near the eye the verge is its tone and a grain; further off, and far out all round, the photograph.
+  vec3 d = vW - uC; float lens = length(d); d /= lens;
+  vec3 ddx = dFdx(d), ddy = dFdy(d);
+  float dist = length(cameraPosition - vW), kerb = smoothstep(-0.15, 0.2, KERB_Z - p.y), edge = max(abs(p.x) - YW, abs(p.y) - YD), foot = 1.0;
   #ifdef VERGE
-  float thin = smoothstep(VERGE * 0.45, VERGE, dist);
+  float thin = smoothstep(0.5, 0.8, dist / lens);
   #else
   float thin = 1.0;
   #endif
-  float far = max(kerb * thin, smoothstep(HALF - 9.0, HALF - 2.0, max(abs(p.x), abs(p.y))));
+  float far = kerb;
+  #ifdef MICRO
+  far = max(far, smoothstep(8.0, 11.0, edge));
+  #endif
+  far = max(far * thin, smoothstep(HALF - 9.0, HALF - 2.0, max(abs(p.x), abs(p.y))));
   vec3 base = light(texture2D(tMacro, vec2(p.x, -p.y) * MACRO_K + 0.5).rgb);
   if (far > 0.0) base = mix(base, ring(d, ddx, ddy).rgb, far);
   vec2 tuv = vec2(p.x - uC.x, uC.z - p.y) * TILE_K + 0.5, gx = dFdx(tuv), gy = dFdy(tuv);
   vec3 grain = texture2D(tTile, tuv, -0.35).rgb * 2.0;
   #ifdef MICRO
-  grain *= mix(vec3(1.0), texture2D(tMicro, tuv * MICRO_K, -0.3).rgb * 2.0, smoothstep(7.0, 1.5, dist));
+  grain *= texture2D(tMicro, tuv * MICRO_K, -0.3).rgb * 2.0;
   #endif
   if (kerb > 0.0) {
     vec3 rough = vec3(1.0);
     #ifdef VERGE
-    if (thin < 1.0) {                                                    // rough ground without the asphalt's cracks
+    if (thin < 1.0) {
       #ifdef MICRO
-      rough = tapG(tMicro, tuv * (MICRO_K * 0.41), gx * (MICRO_K * 0.41), gy * (MICRO_K * 0.41)) * tapG(tMicro, tuv.yx * (MICRO_K * 1.7), gx.yx * (MICRO_K * 1.7), gy.yx * (MICRO_K * 1.7)) * 4.0;
+      rough = tapG(tMicro, tuv * (MICRO_K * 0.41), gx * (MICRO_K * 0.41), gy * (MICRO_K * 0.41)) * tapG(tMicro, tuv.yx * (MICRO_K * 0.11), gx.yx * (MICRO_K * 0.11), gy.yx * (MICRO_K * 0.11)) * 4.0;
       #else
       rough = tapG(tTile, tuv * 2.9, gx * 2.9, gy * 2.9) * 2.0;
       #endif
     }
     #endif
-    grain = mix(grain, mix(rough, vec3(1.0), thin), kerb);
+    grain = mix(grain, rough, kerb);
   }
-  base *= grain;
+  base *= mix(grain, vec3(1.0), far);
   float lit = fenceLit(p);
   #if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
   DirectionalLightShadow ds = directionalLightShadows[0];
   lit *= receiveShadow ? getShadow(directionalShadowMap[0], ds.shadowMapSize, ds.shadowBias, ds.shadowRadius, vDirectionalShadowCoord[0]) : 1.0;
   #endif
   // where a pole stands on the ground
-  vec2 px = vec2(p.x - clamp(floor(p.x / SPAN_X + 0.5) * SPAN_X, -YW, YW), abs(p.y) - YD - POLE_OUT), pz = vec2(abs(p.x) - YW - POLE_OUT, p.y - floor(p.y / SPAN_Z + 0.5) * SPAN_Z);
-  float foot = smoothstep(POLE_R * 0.8, POLE_R + 0.13, min(length(px), length(pz)));
+  if (abs(edge) < 0.3) {
+    vec2 px = vec2(p.x - clamp(floor(p.x / SPAN_X + 0.5) * SPAN_X, -YW, YW), abs(p.y) - YD - POLE_OUT), pz = vec2(abs(p.x) - YW - POLE_OUT, p.y - floor(p.y / SPAN_Z + 0.5) * SPAN_Z);
+    foot = smoothstep(POLE_R * 0.8, POLE_R + 0.13, min(length(px), length(pz)));
+  }
   vec3 col = base * mix(uShade, vec3(1.0), lit) * (0.5 + 0.5 * foot);
   #if NUM_POINT_LIGHTS > 0
   // the one live lamp (Fx): a muzzle flash or a blast on the ground round it

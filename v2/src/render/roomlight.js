@@ -24,9 +24,9 @@ for (let r = 0; r < H; r++) {
 for (let i = 0; i < 256; i++) LIN[i] = Math.pow(i / 255, 2.2);
 const SUM = new Float32Array(CELLS * 7), HIT = [], RATIO = [];
 
-/** An empty sphere. ldr: what the camera showed (linear, in the sphere's own brightness); hdr: the same with white counted as HOT times; w: how well a cell is known, 0..1. */
-export function makeLightMap() { return { ldr: new Float32Array(CELLS * 3), hdr: new Float32Array(CELLS * 3), w: new Float32Array(CELLS), gain: 1, n: 0 }; }
-export function clearLightMap(M) { M.ldr.fill(0); M.hdr.fill(0); M.w.fill(0); M.gain = 1; M.n = 0; return M; }
+/** An empty sphere. ldr: what the camera showed (linear, in the sphere's own brightness); hdr: the same with white counted as HOT times; w: how well a cell is known, 0..1; over: how far it outshines the place, 0..1; glow: the same, eased. */
+export function makeLightMap() { return { ldr: new Float32Array(CELLS * 3), hdr: new Float32Array(CELLS * 3), w: new Float32Array(CELLS), over: new Float32Array(CELLS), glow: new Float32Array(CELLS), gain: 1, n: 0 }; }
+export function clearLightMap(M) { for (const k of ['ldr', 'hdr', 'w', 'over', 'glow']) M[k].fill(0); M.gain = 1; M.n = 0; return M; }
 
 /** One look. px: N x N dots, RGBA 0..255 as displayed, top row first. e: the camera's world matrix (16 numbers, three.js order).
  *  tanX, tanY: half the picture's width and height as tangents. turned: the picture lies on its side (its right is the view's up). */
@@ -98,13 +98,13 @@ export function lightSolve(M, out) {
     let sky = 0, seen = 0;
     for (let r = 0; r < H; r++) {
       const i = r * W + c, q = i * 3, w = Math.min(1, M.w[i] * 1.5), p = (1 - w) * prior(DY[i]), om = OM[i];
-      const hr = M.hdr[q] * w + mr * p, hg = M.hdr[q + 1] * w + mg * p, hb = M.hdr[q + 2] * w + mb * p, y = lum(hr, hg, hb), over = y > cap ? 1 - cap / y : 0, keep = 1 - over;
+      const hr = M.hdr[q] * w + mr * p, hg = M.hdr[q + 1] * w + mg * p, hb = M.hdr[q + 2] * w + mb * p, y = lum(hr, hg, hb), over = y > cap ? 1 - cap / y : 0, keep = 1 - over; M.over[i] = smooth(1.2, 2.6, y / ym);
       if (over > 0) { const e = over * om; xr += hr * e; xg += hg * e; xb += hb * e; xo += e; const ye = y * e; xs += ye; vx += DX[i] * ye; vy += DY[i] * ye; vz += DZ[i] * ye; }
       const a = keep * om; ar += hr * a; ag += hg * a; ab += hb * a; { const ya = y * a; la += ya; lx += DX[i] * ya; ly += DY[i] * ya; lz += DZ[i] * ya; }
       if (DY[i] > 0) { const k = a * DY[i]; ur += hr * k; ug += hg * k; ub += hb * k; } else { const k = -a * DY[i]; dr += hr * k; dg += hg * k; db += hb * k; }
       if (w > 0.5 && DY[i] > 0.08 && DY[i] < 0.75) {                    // above the horizon: is this open sky by day? (blue and bright, or white beyond what the camera holds)
         seen = 1; const l = lum(M.ldr[q], M.ldr[q + 1], M.ldr[q + 2]) / Math.max(M.gain, 1e-3), blue = M.ldr[q + 2] > 1.12 * M.ldr[q] && l > 0.2, white = y > 8 * Math.max(lum(M.ldr[q], M.ldr[q + 1], M.ldr[q + 2]), 1e-5) && l > 0.75;
-        if (blue || white) sky = 1; cellN++; if (blue) blueN++; const b = Math.max(0, lum(M.ldr[q], M.ldr[q + 1], M.ldr[q + 2]) - ym) * om; sx += DX[i] * b; sz += DZ[i] * b; sm += b;
+        cellN++; if (blue) blueN++; if (blue || white) { sky = 1; const b = Math.max(0, lum(M.ldr[q], M.ldr[q + 1], M.ldr[q + 2]) - ym) * om; sx += DX[i] * b; sz += DZ[i] * b; sm += b; }      // only the sky tells where the sun is: a sunlit wall stands opposite it
       }
     }
     skyN += sky; skyAll += seen;
@@ -148,6 +148,38 @@ export function lightSolve(M, out) {
     for (let c = 0; c < 3; c++) out.key[c] += ([1.06, 1.0, 0.9][c] - out.key[c]) * hid * col;
   }
   return out;
+}
+
+/** Glare: how far the picture behind a direction (x, y, z: from the eye, any length) outshines the place, 0..1, and its colour (-> col, unit brightness), as a window does behind
+ *  somebody who stands before it. glareStep eases it, dt seconds on: a new look comes about once a second. */
+export function glareStep(M, dt) { const f = 1 - Math.exp(-Math.max(0, dt)); for (let i = 0; i < CELLS; i++) M.glow[i] += (M.over[i] - M.glow[i]) * f; }
+export function glareAt(M, x, y, z, col) {
+  const l = Math.hypot(x, y, z); if (!(l > 0)) return 0;
+  const u = (Math.atan2(x, -z) / (2 * PI) + 0.5) * W - 0.5, v = clamp((Math.asin(y / l) / PI + 0.5) * H - 0.5, 0, H - 1.001), c = Math.floor(u), r = Math.floor(v); let g = 0, R = 0, G = 0, B = 0;
+  for (let k = 0; k < 4; k++) { const i = (r + (k >> 1)) * W + (c + (k & 1) + W) % W, w = Math.abs(1 - (k & 1) - u + c) * Math.abs(1 - (k >> 1) - v + r); g += M.glow[i] * w; R += M.ldr[i * 3] * w; G += M.ldr[i * 3 + 1] * w; B += M.ldr[i * 3 + 2] * w; }
+  tint(col, R, G, B, 1); return g;
+}
+/** Where the sun stands at a place (degrees) and a time (ms since 1970): unit, towards it, x east, y up, z south. Good to a tenth of a degree (the Astronomical Almanac's short sum). */
+export function sunDir(lat, lon, time) {
+  const D = PI / 180, d = time / 864e5 - 10957.5, g = (357.528 + 0.9856003 * d) * D, L = (280.46 + 0.9856474 * d + 1.915 * Math.sin(g) + 0.02 * Math.sin(2 * g)) * D, e = 23.439 * D;
+  const sd = Math.sin(e) * Math.sin(L), cd = Math.sqrt(1 - sd * sd), h = (280.4606 + 360.9856474 * d + lon) * D - Math.atan2(Math.cos(e) * Math.sin(L), Math.cos(L)), sl = Math.sin(lat * D), cl = Math.cos(lat * D);
+  return [-cd * Math.sin(h), sl * sd + cl * cd * Math.cos(h), sl * cd * Math.cos(h) - cl * sd];
+}
+/** Which way the key should stand, from what the sphere says (to) -> a direction. Out under a clear sky: where the sun is, if the player has given his position (pose.fix, or
+ *  pose.last, a rough one will do) and the compass vouches (pose.heading); time: ms since 1970. It is never asked for here. Then it stays there, however much blue is in sight,
+ *  until the player was under a roof for 20 seconds. Without them the guess from the sky, once a good part
+ *  of the place was seen, is held until clearly more of it was seen (k: how much when it was made), or until another one has pointed more than 60 degrees away for five
+ *  seconds: a shadow that wanders is worse than one that is somewhat out. H: makeKeyHold(), one a match. */
+export const makeKeyHold = () => ({ d: null, sun: false, at: 0, in: 0, off: 0, k: 0.1 });
+export function keyWant(H, to, pose, time, dt) {
+  const at = pose && pose.heading != null && (pose.fix || pose.last), t = to.dir, open = to.sky >= 0.5 && to.clear >= 0.5;
+  if (to.sky >= 0.5) H.in = 0; else if ((H.in += dt) > 20 && H.sun) { H.sun = false; H.d = null; }
+  if (open && at && !(time - H.at < 3e4)) { const d = sunDir(at.lat, at.lon, time); H.at = time; if (d[1] > 0.05) { H.d = d; H.sun = true; } }
+  if (H.sun) { to.aim = 1; return H.d; }
+  if (!open) return t;
+  if (to.known > H.k + 0.1) { H.k = to.known; H.d = null; } else if (!H.d) return t;      // (a look or two is no guess yet)
+  if (H.d && 2 * (H.d[0] * t[0] + H.d[2] * t[2]) >= Math.hypot(H.d[0], H.d[2]) * Math.hypot(t[0], t[2])) H.off = 0; else if (!H.d || (H.off += dt) > 5) { H.d = t.slice(); H.off = 0; }
+  return H.d;
 }
 
 /** How much brighter the place is all round than the part of it the camera looks at now (1: the same). e, tanX, tanY as for lightLook.

@@ -4,11 +4,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import { preprocess } from './glsl.mjs';
 globalThis.self = globalThis; vm.runInThisContext(fs.readFileSync(new URL('../../vendor/three.min.js', import.meta.url), 'utf8'));
-const { FILM, filmSoft, filmSlot, SOFT_MAX } = await import('../../src/render/film.js');
+const { FILM, filmSoft, filmSlot, filmBlack, filmLift, SOFT_MAX } = await import('../../src/render/film.js');
 const { hullShare, lineDots, LINE_FRAG, make, Trooper } = await import('../../src/render/trooper.js');
 { const text = fs.readFileSync(new URL('../../assets/trooper-pack.js', import.meta.url), 'utf8'); Trooper._load(JSON.parse(text.slice('window.PT_TROOPER='.length, text.lastIndexOf(';')))); }
-const { figureMix, hueLeft, stepFigures } = await import('../../src/render/actors.js');
+const { figureMix, hueLeft, lineOf, stepFigures, veilOf } = await import('../../src/render/actors.js');
 const { viewStep, tintShare, dimOf, handHue } = await import('../../src/render/roomlight.js');
 const { realLevel, realKey, stepLooks, stepReady } = await import('../../src/render/realgun.js');
 const { makeWarmer } = await import('../../src/render/warm.js');
@@ -25,6 +26,19 @@ test('film: what is drawn is never softened by more than a dot, however soft the
   assert.ok(0.55 + 0.9 * SOFT_MAX <= 1.0001);
 });
 
+test('film: the black of what is drawn follows the camera\'s own: a pale yard in the sun lifts it, a dark room does not, and it comes slowly and goes within a second', () => {
+  const after = (seen, sec, was = 0) => { for (let t = 0; t < sec; t += 1 / 60) was = filmBlack(was, seen, 1 / 60); return was; };
+  const yard = after(0.215, 40) * 255; assert.ok(Math.abs(yard - 0.8 * 0.215 * 255) < 1, `the yard shows its darkest things at 57 of 255, the drawn ones end at ${yard.toFixed(0)} (11 before)`);
+  assert.ok(after(0.5, 200) <= 0.18, 'fog or a white wall: no more than this'); assert.ok(after(0.004, 60) < 0.004, 'a dark room keeps its black'); assert.equal(after(-1, 60), 0, 'not known: nothing');
+  assert.ok(after(0.5, 5) < 0.06, 'five seconds before a white wall (after the eight that vision.js remembers) do not make the weapon grey'); assert.ok(after(0.14, 13) > 0.11 && after(0.215, 20) > 0.16, 'a quarter of a minute in the yard does its work');
+  // something dark comes into the picture: gone in under a second, and never a jump (1 of 255 is the least one can see)
+  let was = 0.172, step = 0; for (let t = 0; t < 0.9; t += 1 / 60) { const now = filmBlack(was, 0.02, 1 / 60); step = Math.max(step, was - now); was = now; } assert.ok(was < 0.017, 'after 0.9 s: ' + was); assert.ok(step * 255 < 1.5, 'at most in one frame: ' + step * 255);
+});
+
+test('film: under the open sky by day the lift is small, or every man and the weapon would be milky in the sun: how far a man is told from a pale yard is his dark cloth', () => {
+  assert.equal(filmLift(0.17, 0), 0.17, 'in a room as the camera shows it'); assert.ok(Math.abs(filmLift(0.17, 1) - 0.045) < 1e-9, 'under the sky no more than it was before'); assert.equal(filmLift(0.02, 1), 0.02); assert.ok(filmLift(0.18, 0.5) < 0.12);
+});
+
 test('film: a shader the driver still builds is not asked where its numbers go (that would wait for it); it is asked again later', () => {
   const calls = [], ext = { COMPLETION_STATUS_KHR: 0x91B1 }; let done = false;
   const gl = { getProgramParameter: (p, what) => { calls.push('param'); return what === ext.COMPLETION_STATUS_KHR ? done : true; }, getUniformLocation: (p, n) => { calls.push('loc'); return p.has ? { n } : null; } };
@@ -39,9 +53,11 @@ test('film: glass can leave the grain out, and the notice of the grain\'s number
   assert.match(src('realgun.js'), /ptFilm\( gl_FragColor\.rgb, 0\.0 \)/);
 });
 
-test('outline: only the top tier draws a far figure a second time for its line; the tiers below keep one draw a figure', () => {
+test('outline: a far figure is drawn a second time for its line: in a draw of its own on the top tier, in the same draw on the middle one, not at all on the lowest', () => {
   assert.equal(hullShare(8, 1, 2), 1); assert.equal(hullShare(3, 1, 2), 0); assert.equal(hullShare(15, 4, 2), 0, 'through a scope it is near again');
-  for (const d of [1, 5, 15, 40]) { assert.equal(hullShare(d, 1, 1), 0); assert.equal(hullShare(d, 1, 0), 0); }
+  for (const d of [1, 5, 15, 40]) assert.equal(hullShare(d, 1, 0), 0);
+  assert.equal(hullShare(15, 1, 1), 1); assert.equal(hullShare(20, 1, 1), 1); assert.equal(hullShare(15, 4, 1), 0, 'through a scope he is near'); assert.equal(hullShare(11.2, 1, 1), 0, 'nothing before the last level is surely there: ' + Trooper.levelFor(11.34, 1, 1, 2)); assert.equal(Trooper.levelFor(11.35, 1, 1, 2), 3);
+  const mat = (t) => make(null, t), lines = (t, s) => preprocess(mat(t).mat[s].replace(/^\s*#(include|define).*$/gm, ''), mat(t).mat.defines); assert.ok(mat(1).u.uRing && !mat(0).u.uRing); assert.match(lines(1, 'vertexShader'), /aTan\.w == 0\.0/); for (const s of ['vertexShader', 'fragmentShader']) assert.ok(!/uRing|vEdge\.x > 5/.test(lines(0, s)), 'the lowest step has no line of it');
 });
 
 test('outline: about a dot and a half wide on the screen, the same on every phone', () => {
@@ -65,12 +81,24 @@ test('figures in a dim place: a part of the lamp\'s colour stays on them and a l
   const lum = (c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2], lamp = [2.2, 1.1, 0.5], left = hueLeft(...lamp, 1), on = left.map((v, i) => v * lamp[i]);
   assert.ok(Math.abs(lum(on) - lum(lamp)) < 1e-6, 'as bright as before'); for (let i = 0; i < 3; i++) assert.ok(Math.abs((on[i] / lum(on) - 1) / (lamp[i] / lum(lamp) - 1) - 0.3) < 1e-6, 'still the colour of the lamp, three tenths of it');
   assert.deepEqual(hueLeft(...lamp, 0), [1, 1, 1]); assert.deepEqual(hueLeft(0, 0, 0, 1), [1, 1, 1], 'no lamp yet'); assert.ok(hueLeft(1, 0.2, 0, 1).every(Number.isFinite));
+  const own = [9, 9, 9]; assert.equal(hueLeft(1, 1, 1, 0, own), own); assert.equal(hueLeft(...lamp, 1, own), own); assert.doesNotMatch(hueLeft.toString(), /\[\s*\w+\s*,/, 'asked three times a frame: it makes no list of its own');
   assert.ok(figureMix(true, 0.73).fill > 0.22 && figureMix(true, 0.73).fill < 0.3, 'seen, but not lit up: ' + figureMix(true, 0.73).fill);
 });
 
 test('outline: every step of the ladder draws the same thin line, the lowest one too', () => {
   const kept = (m) => { const out = [], on = [true]; for (const l of m.fragmentShader.split('\n')) { const t = l.trim(), q = /^#ifdef (\w+)/.exec(t); if (q) on.push(on[on.length - 1] && q[1] in m.defines); else if (/^#if /.test(t)) on.push(on[on.length - 1]); else if (t === '#endif') on.pop(); else if (on[on.length - 1]) out.push(l); } return out.join('\n'); };
   for (const tier of [0, 1]) { const m = make(null, tier).mat; assert.ok(kept(m).includes(LINE_FRAG), 'step ' + tier); assert.ok(m.extensions && m.extensions.derivatives, 'fwidth on an old phone'); }
+});
+
+test('before a bright window a man gets the veil a lens lays over everything dark there, and a lit fringe; without the engine\'s number he is drawn as before', () => {
+  const glare = (k) => ({ dir: { x: 0, y: 0, z: -1 }, glare: () => k, glareCol: { r: 1, g: 0.9, b: 0.8 } }), v = new THREE.Vector4(9, 9, 9, 9);
+  for (const none of [null, undefined, {}, { glare: null }, { glare: () => null, dir: {} }, { glare: () => NaN }, glare(0)]) { assert.equal(veilOf(none, 0, 0, -5, v.set(9, 9, 9, 9)), 0); assert.deepEqual(v.toArray(), [0, 0, 0, 0]); }
+  assert.equal(veilOf(glare(1), 0, 0, -5, v), 1, 'how strong, for the outline: it must stand out from the lit edge'); assert.ok(v.x > 0.03 && v.x < 0.05 && v.y < v.x && v.z < v.y && v.w > 4, v.toArray().join()); const all = v.x;
+  veilOf(glare(0.5), 0, 0, -5, v); assert.ok(v.x < 0.6 * all); veilOf(glare(0.6), 0, 0, -5, v); assert.ok(v.x < 0.12 * all, 'with a corner of the sky somewhere over his head he stays as dark as the stone beside him: ' + (v.x / all).toFixed(2)); assert.ok(veilOf(glare(0.95), 0, 0, -5, v) > 0.9); veilOf(glare(0.8), 0, 0, -5, v); assert.ok(v.x < 0.6 * all, 'beside the window, before the wall: half'); veilOf(glare(1), 5, 0, 0, v); assert.ok(v.x > 0.03 && v.w < 0.05, 'the lamp stands beside him: no fringe'); veilOf(glare(1), 0, 0, 5, v); assert.equal(v.w, 0, 'the lamp is behind the player');
+  let asked = null; veilOf({ ...glare(1), glare: (...a) => { asked = a; return 1; } }, 3, 0, -4, v); assert.ok(Math.abs(Math.hypot(...asked) - 1) < 1e-6 && asked[0] > 0.59 && asked[2] < -0.79, 'asked with a direction: ' + asked);
+  // near by a man fills the glass and is dark in every photo; the air and the lens lay their light over the far ones. The lit edge stays, and is a thin one
+  const lay = [1.6, 3, 5, 9].map((d) => { veilOf(glare(1), 0, 0, -d, v); return [v.x, v.x * v.w]; }); assert.ok(lay[0][0] < 0.004 && lay[1][0] < 0.015, 'at 1.6 and 3 m his helmet stays as dark as the furniture: ' + lay); assert.ok(lay[2][0] > 0.6 * lay[3][0], 'at 5 m most of it');
+  assert.ok(lay.every((q) => q[1] > 0.08 && q[1] < 0.3), 'the edge: ' + lay);
 });
 
 test('the light against a window is eased: no jump from one camera sample to the next', () => {
@@ -146,4 +174,68 @@ test('in the middle of a match a weapon takes the material of the step only if i
   assert.equal(stepReady(l, 1, standing), true); assert.equal(stepReady(l, 0, standing), false, 'not ready yet: it would be built in the middle of a fight');
   assert.equal(stepReady(l, 2, standing), true, 'what it was made with is there'); assert.equal(stepReady(l, 0, new Map()), false);
   for (const m of standing.values()) m.userData.ready = true; assert.equal(stepReady(l, 0, standing), true);
+});
+
+// ---- the sight up: numbers read out of the shaders' own text
+const ss = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); }, mixed = (a, b, k) => a + (b - a) * k;
+const js = (text, names) => new Function('smoothstep', 'mix', 'cos', 'max', ...names, 'return ' + text.replace(/\bdot\( [^()]* \)/g, 'facing') + ';').bind(null, ss, mixed, Math.cos, Math.max);
+
+test('sight up: the flat of the receiver under it is no white slab, whatever its polish; bare metal and what faces the eye keep their gleam, and the lowest tier is not asked', () => {
+  const g = src('realgun.js'), at = g.indexOf('rgLid = mix( 0.05'), text = /rgLid = (mix\( [\d.]+, rgLid, .*\));/.exec(g); assert.ok(text, 'a limit by the slant');
+  const lid = js(text[1], ['rgLid', 'metalnessFactor', 'facing']);
+  for (const open of [0.2, 1, 3]) {                                            // the limit by polish alone: dull, half polished, polished
+    assert.ok(lid(open, 0, 0.15) <= 0.06, 'the deck, seen along it'); assert.ok(Math.abs(lid(open, 0, 0.8) - open) < 1e-9, 'a side that faces the eye'); assert.ok(Math.abs(lid(open, 1, 0.15) - open) < 1e-9, 'bare metal');
+  }
+  const gate = g.lastIndexOf('#if', at); assert.match(g.slice(gate, at), /^#if defined\( REAL_BUMP \) && ! defined\( REAL_HAND \)/, 'off on quality 0, and never on the gloves'); assert.ok(g.indexOf('#endif', gate) > at);
+});
+
+test('sight up: no coloured ring round the window; from the side the glass keeps the colour of its coating, and in the light of a lamp it takes the share of its colour the weapon takes', () => {
+  const g = src('realgun.js'), text = /vec3 gCoat = (.*);\n/.exec(g)[1], one = js(text.replace('vec3( 0.0, 0.33, 0.67 )', 'band').replace(/ \+ 0\.06 \* vRim\.x/, ''), ['gGrey', 'gNv', 'band']);
+  const strength = (thru, facing) => { const c = [0, 0.33, 0.67].map((b) => one(thru, facing, b)); return (Math.max(...c) - Math.min(...c)) / Math.max(...c); };
+  for (const facing of [0.9, 0.95, 1]) assert.ok(strength(1, facing) <= 0.2, `looked through: ${strength(1, facing).toFixed(2)}`);
+  assert.ok(strength(0, 0.75) > 0.6, 'from the side a coated lens is seen to be one');
+  const grey = js(/float gGrey = (.*?);/.exec(g)[1].replace('vRim.x', 'rim'), ['gThru', 'rim']);
+  assert.ok(grey(1, 0.75) === 1 && grey(1, 1) === 1 && grey(1, 0.4) === 0 && grey(0, 1) === 0, 'grey from the tube\'s wall outwards, not behind the lit mark, and not from the side');
+  assert.match(g, /gSee = mix\( vec3\( gLum \), gSee, uEnvHue \);/); assert.match(g, /uEnvTint: PLACE\.tint, uEnvHue: PLACE\.hue, uFade/);
+});
+
+test('the lit mark of a sight on a white sky: a rim that takes four fifths of the light all round its bright heart; the heart is as large as it was', () => {
+  const g = src('gunskin.js'), core = js(/float core = (smoothstep\(.*\));/.exec(g)[1], ['a']), cover = js('max( core, ' + /max\( core, (0\.42 .*? a \)) \) \) \* uFade/.exec(g)[1] + ' )', ['core', 'a']), glow = +/core \+ ([\d.]+) \* a/.exec(g)[1];
+  const sky = 0.94, seen = (a) => { const c = core(a); return 0.8 * (c + glow * a * (1 - c)) + (1 - cover(c, a)) * sky; };      // 0.8: the least bright of the marks
+  let dark = 1; for (let a = 0; a <= 1; a += 0.01) dark = Math.min(dark, seen(a));
+  assert.ok(dark <= 0.20, `the rim before a white sky: ${dark.toFixed(2)}`); assert.equal(core(1), 1); assert.equal(cover(0, 0.02), 0, 'and no veil beyond it');
+  const half = (() => { let a = 0; while (core(a) < 0.5) a += 0.001; return a; })(); assert.ok(half <= 0.655 && half >= 0.60, `the heart starts at ${half.toFixed(3)} of the picture's light, as it did at 0.65`);
+});
+
+test('weapon: a black coat turned flat to a window stays black; bare steel, rubbed edges and the paints of the shop may shine; the lowest step has no line of it', async () => {
+  const { SHEEN } = await import('../../src/render/realgun.js'), body = (src('realgun.js').match(/\{ vec3 rgSum = [^]*?\n[^\n]*\n/) || [''])[0]; assert.ok(body && SHEEN <= 0.12);
+  // the block itself, worked out for one grey: what is mirrored and what a lamp gleams go in, what is left of both comes out
+  const js = body.trim().replace(/^\{|\}$/g, '').replace('${SHEEN}', SHEEN).replace(/vec3 (rgSum)/, 'let $1').replace(/float (rgY)/, 'let $1').replace(/max\( rgSum\.r, max\( rgSum\.g, rgSum\.b \) \)/, 'rgSum').replace(/reflectedLight\./g, 'L.').replace(/\b(max|min)\(/g, 'Math.$1(').replace(/mix\(/g, 'mix(');
+  const run = new Function('L', 'metalnessFactor', 'uStock', 'mix', js + '; return L.indirectSpecular + L.directSpecular;'), f = (seen, lamp, metal = 0, stock = 1) => run({ indirectSpecular: seen, directSpecular: lamp }, metal, stock, (a, b, k) => a + (b - a) * k);
+  assert.ok(Math.abs(f(0.05, 0.02) - 0.07) < 1e-9, 'a dull day: as it was'); assert.ok(f(0.6, 0.2) < 0.2, 'a bright window: ' + f(0.6, 0.2)); assert.ok(Math.abs(f(0.6, 0.2, 1) - 0.8) < 1e-9, 'steel'); assert.ok(Math.abs(f(0.6, 0.2, 0, 0) - 0.8) < 1e-9, 'paint');
+  let was = 0; for (let v = 0; v < 3; v += 0.05) { assert.ok(f(v, 0) > was - 1e-9); was = f(v, 0); }
+  assert.match(src('realgun.js'), /#if defined\( REAL_BUMP \) && ! defined\( REAL_HAND \)\n\/\/ a black coat stays black/);
+});
+
+test('outline: near by the line stays out of the folds on the top tier as on the two below: a red line between vest and arm is no outline', () => {
+  const m = make(null, 2).mat, sh = { uniforms: {}, vertexShader: THREE.ShaderLib.standard.vertexShader, fragmentShader: THREE.ShaderLib.standard.fragmentShader }; m.onBeforeCompile.call(m, sh);
+  const at = (s) => s.slice(s.indexOf(LINE_FRAG) + LINE_FRAG.length).match(/^\*max\(uWear\.w, .*?saturate\([\w.]+\*2\.5 - 0\.5\)\*saturate\(3\.4 - [\w.]+\*4\.0\)\)/);
+  for (const s of [sh.fragmentShader, make(null, 1).mat.fragmentShader, make(null, 0).mat.fragmentShader]) { assert.ok(s.includes(LINE_FRAG)); assert.ok(at(s), s.slice(s.indexOf(LINE_FRAG), s.indexOf(LINE_FRAG) + 400)); }
+});
+
+test('outline: strong enough from a few steps away on, on the two lower tiers by day and on all three at night; and in a place that is nearly black it may fall on the weapon before his chest again', () => {
+  // off: metres as they look in a picture 90 degrees wide (5, 6 and 8 m on a phone held level are 3.2, 3.9 and 5.2)
+  const at = (tier, off, line, dark, level) => lineOf(tier, off, line, dark, level, []), was = (line) => 0.42 + 0.48 * line, night = 0.9;
+  for (const tier of [0, 1, 2]) for (const off of [0.7, 1.3, 2]) { assert.ok(Math.abs(at(tier, off, 0, 0, 1)[0] - was(0)) < 1e-9 && Math.abs(at(tier, off, night, night, 0.72)[0] - was(night)) < 1e-9, 'at arm\'s length and at three metres as it was: a red sticker edge is no outline'); }
+  for (const tier of [0, 1]) for (const [off, lo, hi] of [[3.2, 1.15, 1.25], [3.9, 1.25, 1.4], [5.2, 1.25, 1.4]]) { const k = at(tier, off, 0, 0, 1)[0] / was(0); assert.ok(k >= lo && k <= hi, `by day, tier ${tier}, ${off}: ${k.toFixed(2)}`); }
+  for (const off of [3.2, 5.2, 9, 20]) assert.ok(Math.abs(at(2, off, 0, 0, 1)[0] - was(0)) < 1e-9, 'the best tier by day needs none');
+  for (const tier of [0, 1, 2]) for (const off of [3.2, 3.9, 5.2]) { const k = at(tier, off, night, night, 0.72)[0]; assert.ok(k / was(night) >= 1.09 && k <= 1, `at night, tier ${tier}, ${off}: ${k.toFixed(2)}`); }
+  for (const tier of [0, 1, 2]) for (const line of [0, 0.5, 1]) assert.ok(at(tier, 30, line, 0, 1)[0] <= 0.9 + 1e-9, 'far off by day no stronger than it was');
+  // inside him: folds, belt and weapon
+  for (const off of [2, 5, 9, 18.9]) assert.equal(at(1, off, 0, 0, 1)[1], 0, 'by day only where nobody sees a fold any more'); assert.ok(Math.abs(at(1, 27, 1, 0, 1)[1] - 0.5) < 1e-9);
+  for (const level of [0.75, 0.72]) for (const off of [2, 5, 8]) assert.equal(at(1, off, night, 1, level)[1], 0, 'a dim room and a street at night: the edge alone');
+  for (const off of [0.7, 1.7, 3.2]) assert.ok(at(1, off, night, 1, 0.37)[1] < 0.05, 'nearly black, but near by: the edge alone'); for (const off of [5.2, 8, 12]) assert.ok(at(1, off, night, 1, 0.37)[1] >= 0.75, 'nearly black, eight metres off: the weapon shows whose he is'); assert.ok(at(1, 7.8, night, 1, 0.563)[1] >= 0.6, 'an unlit street');
+  let old = at(1, 6, night, 1, 0.8)[1]; for (let l = 0.8; l > 0.3; l -= 0.01) { const v = at(1, 6, night, 1, l)[1]; assert.ok(v >= old - 1e-9 && v - old < 0.08, 'no jump as it gets dark: ' + l); old = v; }
+  for (const [dark, level] of [[0, 1], [1, 0.4]]) { let p = at(1, 0, dark, dark, level).slice(); for (let o = 0; o < 40; o += 0.05) { const q = at(1, o, dark, dark, level); assert.ok(q[0] >= p[0] - 1e-9 && q[0] - p[0] < 0.02 && q[1] >= p[1] - 1e-9 && q[1] - p[1] < 0.03, 'no jump on the way: ' + o); p = q.slice(); } }
+  const own = [9, 9]; assert.equal(lineOf(1, 5, 0, 0, 1, own), own); assert.doesNotMatch(lineOf.toString(), /\[\s*\w+\s*,/, 'asked every frame for every man: no list of its own');
 });

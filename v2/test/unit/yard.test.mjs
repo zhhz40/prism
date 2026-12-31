@@ -51,8 +51,14 @@ test('the pack holds the four pictures of the place, none bigger than allowed, a
   assert.deepEqual(Object.keys(pack.i).sort(), ['macro', 'micro', 'pano', 'tile']);
   assert.deepEqual(size(pack.i.pano), [4096, 2048]);                                       // the one picture that may be this big
   for (const n of ['macro', 'tile', 'micro']) { const [w, h] = size(pack.i[n]); assert.ok(w <= 2048 && h <= 2048 && w === h, `${n} ${w} x ${h}`); }
-  assert.ok(text.length < 4e6, text.length + ' bytes');
+  assert.ok(text.length < 2.25e6, text.length + ' bytes');
   assert.match(pack.m.src, /polyhaven\.com.*CC0/);                                         // where the photograph is from, and that it is free
+});
+test('the asphalt is grain all over, not lines: nowhere smeared, nowhere without grain, and no crack twice within 6 m', () => {
+  const g = pack.m.grain; assert.ok(g, 'tools/range/pack.py measures the pictures it packs');      // streak: 0 = grain, 1 = lines, the worst of 16 x 16 windows of 0.8 m
+  assert.ok(g.streak <= 0.3, 'tile, most streaky window ' + g.streak); assert.ok(g.fine <= 0.3, 'micro, most streaky window ' + g.fine);
+  assert.ok(g.grain[0] >= 7 && g.grain[1] <= 3 * g.grain[0], 'weakest and strongest grain ' + g.grain);
+  assert.ok(g.twice < 0.85, 'two pieces of crack within 6 m are alike to ' + g.twice);              // 0.9 and more: the same crack again; two straight cracks with moss come to 0.77
 });
 test('the light the code knows before the pack is there is the light of the pack', () => {
   for (const k of ['h', 'c', 'kerb', 'psi', 'es', 'e0', 'e1', 'gut', 'half', 'tile', 'micro', 'verge', 'far', 'sun', 'sunE', 'skyE', 'shade', 'ground']) assert.deepEqual(PLACE[k], pack.m[k], k);

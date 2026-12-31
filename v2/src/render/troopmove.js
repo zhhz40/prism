@@ -38,7 +38,7 @@ const builds = {};
 export const MEN = 8;
 for (let i = 0; i < MEN; i++) {
   const r = (n) => ((i + 1) * n * 0.6180339887) % 1, g = 0.95 + 0.13 * r(1), tall = 0.972 + 0.056 * r(3);
-  BUILD['man' + i] = { trunk: g, arms: 0.95 + 0.13 * r(5), legs: 0.96 + 0.09 * r(1), head: 1, la: lerp(1, tall, 0.6), ll: tall, lt: lerp(1, tall, 0.8), sway: 0.85 + 0.3 * r(7), hunch: 0.022 * (r(11) - 0.4), wide: 0.012 * (r(1) - 0.5) };
+  BUILD['man' + i] = { trunk: g, arms: 0.95 + 0.13 * r(5), legs: 0.96 + 0.09 * r(1), head: 1, la: lerp(1, tall, 0.6), ll: tall, lt: lerp(1, tall, 0.8), sway: 0.85 + 0.3 * r(7), hunch: 0.022 * (r(11) - 0.4), wide: 0.012 * (r(1) - 0.5), sh: 0.95 + 0.1 * r(9) };
 }
 /** Who somebody is in the way they stand: a few numbers from their id (a.kin, 0..1), the same in every frame. No id: the plain stance. */
 function ownOf(a, m) {
@@ -80,7 +80,7 @@ function buildOf(id) {
   for (const x of 'LR') {
     for (const n of ['uarm', 'farm', 'ftw', 'elb']) set(n + x, b.arms, n === 'elb' ? 1 : b.la);
     set('thigh' + x, b.legs, b.ll); set('shin' + x, b.legs, b.ll); set('knee' + x, b.legs, 1); set('hand' + x, lerp(1, b.arms, 0.5), 1); set('foot' + x, lerp(1, b.legs, 0.5), 1); set('toe' + x, lerp(1, b.legs, 0.5), 1);
-    off[B['uarm' + x]].x *= b.trunk; off[B['clav' + x]].x *= b.trunk; off[B['thigh' + x]].x *= lerp(1, b.trunk, 0.8);
+    off[B['uarm' + x]].x *= b.trunk * (b.sh || 1); off[B['clav' + x]].x *= b.trunk; off[B['thigh' + x]].x *= lerp(1, b.trunk, 0.8);
   }
   for (const n of ['hips', 'spine', 'chest', 'clavL', 'clavR', 'plB']) set(n, b.trunk, 1);
   if (b.lt) for (const n of ['spine', 'chest', 'neck', 'head']) off[B[n]].y *= b.lt;
@@ -142,8 +142,8 @@ export function reset(m) { m.fresh = true; m.dn = null; m.free = false; m.relAt 
 
 // ------------------------------------------------------------------------------------------------ feet
 /** Metres covered by one full cycle (two steps) at a speed. */
-export const stride = (sp) => Math.max(0.42, sp / (0.58 + 1.62 * (1 - Math.exp(-sp / 3.0))));
-const dutyAt = (sp) => clamp(0.67 - 0.066 * sp, 0.36, 0.63);
+export const stride = (sp) => Math.max(0.42, sp / (0.45 + 1.25 * (1 - Math.exp(-sp / 2.6))));
+const dutyAt = (sp) => clamp(0.71 - 0.115 * sp, 0.34, 0.61);
 const P = {}, LO = [0, 0];
 function toLocal(a, X, Z) { const y = -a.bodyYaw * DEG, c = Math.cos(y), s = Math.sin(y), dx = (X - a.x) / a.size, dz = (Z - a.z) / a.size; LO[0] = dx * c - dz * s; LO[1] = dx * s + dz * c; }
 function toWorld(a, x, z) { const y = -a.bodyYaw * DEG, c = Math.cos(y), s = Math.sin(y); LO[0] = a.x + (x * c + z * s) * a.size; LO[1] = a.z + (z * c - x * s) * a.size; }
@@ -155,6 +155,8 @@ function stepFeet(a, m, b, dt, wide, own) {
   const mv = a.moveW, sp = a.spd, walk = mv > 0.12 && sp > 0.22, lam = stride(sp), duty = dutyAt(sp), per = lam / Math.max(0.2, sp), idle = 1 - mv, c = m.crouch;
   const tw = angDiff(a.legYaw, a.bodyYaw) * DEG, ct = Math.cos(tw), st = Math.sin(tw), w = lerp(0.165 + own.wide, 0.105, mv) + wide + b.wide + 0.02 * c, dph = walk ? dt * sp / lam : 0;
   const back = backBy(a, b);
+  if (walk && !m.walk) a.phase = wrap1(duty * 0.45 + (a.phase < 0.5 ? 0 : 0.5));                     // whoever sets off lifts a foot at once, the other one under him
+  m.walk = walk;
   for (let i = 0; i < 2; i++) {
     const f = m.feet[i], o = m.feet[1 - i], s = i ? 1 : -1;
     const bx = s * w, bz = lerp(lerp(-0.055 + (i ? 0.17 : -0.17) * own.stag, i ? 0.27 : -0.33, c), -0.145, mv);
@@ -167,11 +169,11 @@ function stepFeet(a, m, b, dt, wide, own) {
       let go = false;
       if (walk) go = (k0 >= 0 && k0 < 0.6) || (away > 0.62 * duty * lam + 0.22 && o.k < 0);
       else if (o.k < 0 || o.k > 0.75) go = away > (o.age < 0.3 ? 0.07 : 0.13) || dy > (o.age < 0.3 ? 9 : 24);
-      if (go) { f.k = walk ? clamp(k0, 0, 0.6) : 0; f.fx = f.x; f.fz = f.z; f.fy = f.yaw; f.dur = clamp(0.24 + away * 0.18, 0.24, 0.36) / Math.sqrt(b.sway < 0.8 ? 0.7 : 1); } else f.age += dt;
-    } else if (f.k >= 0) f.k += walk ? dph / (1 - duty) : dt / f.dur;
+      if (go) { f.s = walk ? clamp(k0, 0, 0.6) : 0; f.k = 0; f.fx = f.x; f.fz = f.z; f.fy = f.yaw; f.dur = clamp(0.24 + away * 0.18, 0.24, 0.36) / Math.sqrt(b.sway < 0.8 ? 0.7 : 1); } else f.age += dt;
+    } else if (f.k >= 0) f.k += walk ? Math.min(dt * 7, Math.max(dph / (1 - duty), k0 - f.s - f.k * (1 - f.s)) / (1 - f.s)) : dt / f.dur;      // as far as the step is, also while the speed comes up and the steps change
     const fwd = -(-a.dirX * st + a.dirZ * ct);
     if (f.k >= 0) {
-      if (walk) { const ahead = 0.43 - 0.10 * fwd; const rem = Math.max(0, 1 - f.k) * (1 - duty) * per; hx += a.dirX * (sp * rem + duty * lam * ahead); hz += a.dirZ * (sp * rem + duty * lam * ahead); }
+      if (walk) { const ahead = 0.43 - 0.10 * fwd; const rem = Math.max(0, 1 - f.k) * (1 - f.s) * (1 - duty) * per; hx += a.dirX * (sp * rem + duty * lam * ahead); hz += a.dirZ * (sp * rem + duty * lam * ahead); }
       toWorld(a, hx, hz); const e = ease(f.k); f.x = lerp(f.fx, LO[0], e); f.z = lerp(f.fz, LO[1], e); f.yaw = f.fy + angDiff(yaw, f.fy) * e;
       f.h = (walk ? 0.035 + 0.05 * sp : 0.065) * Math.pow(Math.max(0, Math.sin(Math.PI * Math.pow(clamp(f.k, 0, 1), 0.72))), 1.15);
       if (f.k >= 1) { f.k = -1; f.h = 0; f.age = 0; }
@@ -181,7 +183,7 @@ function stepFeet(a, m, b, dt, wide, own) {
     const push = 0.80 + 0.10 * sp;
     const roll = f.k >= 0 ? lerp(-push, 0.30, ease(f.k * 1.15)) : 0.30 * Math.max(0, 1 - ph / 0.18) - push * ease((ph - 0.52) / 0.48);
     toLocal(a, f.x, f.z); const L = i ? 'fR' : 'fL';
-    const ox = LO[0] - (bx * ct - bz * st), oz = LO[1] - (bx * st + bz * ct + back), far = Math.hypot(ox, oz), most = 0.42 + 0.075 * sp * mv;
+    const ox = LO[0] - (bx * ct - bz * st), oz = LO[1] - (bx * st + bz * ct + back), far = Math.hypot(ox, oz), most = 0.48 + 0.065 * sp * mv;
     if (far > most) { toWorld(a, LO[0] - ox * (1 - most / far), LO[1] - oz * (1 - most / far)); f.x = LO[0]; f.z = LO[1]; toLocal(a, f.x, f.z); }      // a phone that stutters: no leg is left behind
     P[L + 'x'] = LO[0]; P[L + 'z'] = LO[1]; P[L + 'y'] = f.h; P[L + 'p'] = roll * fwd * toe * mv - (walk ? 0 : 0.25 * Math.max(0, Math.sin(Math.PI * clamp(f.k, 0, 1)))) - (i ? 0.62 * c * idle : 0); P[L + 'w'] = -angDiff(f.yaw, a.bodyYaw) * DEG;
   }
@@ -244,13 +246,13 @@ export function poseStand(a, dt, now, ts) {
   P.hipX += m.stX * 0.55; P.hipZ += m.stZ * 0.55; P.leanX += m.stZ * 0.5; P.leanZ -= m.stX * 0.5;                      // caught off balance
   if (a.hurt > 0.05) { const g = a.hurt * mv * Math.max(0, s1); P.hipY -= 0.035 * g; P.leanZ += 0.05 * g; }             // it favours one leg
   if (arrive > 0) { P.headPitch -= 0.30 * arrive; P.gunPitch -= 0.45 * arrive; }                                      // rising from one knee
-  // never higher than the planted legs reach
+  // never higher than the planted legs reach; one that comes down or leaves has its say little by little
   for (let i = 0; i < 2; i++) {
     const n = i ? 'fR' : 'fL', th = b.off[B[i ? 'thighR' : 'thighL']], cy = Math.cos(-tw + P.hipYaw), sy = Math.sin(-tw + P.hipYaw), hx = P.hipX + th.x * cy, hz = P.hipZ - th.x * sy, w = P[n + 'w'];
-    if (P[n + 'y'] > 0.01) continue;
     const back = 0.145 * Math.cos(P[n + 'p']), ay = 0.10 + 0.145 * Math.max(0, -Math.sin(P[n + 'p'])), dx = P[n + 'x'] + Math.sin(w) * back - hx, dz = P[n + 'z'] + Math.cos(w) * back - hz, l = (b.thigh + b.shin) * 0.992;
-    P.hipY = Math.min(P.hipY, ay + Math.sqrt(Math.max(0.12, l * l - dx * dx - dz * dz)) - th.y);
+    P.hipY = Math.min(P.hipY, ay + Math.sqrt(Math.max(0.12, l * l - dx * dx - dz * dz)) - th.y + 2.5 * P[n + 'y']);
   }
+  P.hipY = m.hipY = m.fresh ? P.hipY : Math.min(P.hipY, m.hipY + 1.3 * dt);                                  // nobody is thrown up by his own legs
   m.fresh = false;
 }
 /** The support hand of a reload, r = 0..1: to the magazine, out and down to the belt, a fresh one up and in, the bolt, back.
@@ -490,6 +492,17 @@ export function writeRows(a, M) {
     M[o + 8] = r8; M[o + 9] = r9; M[o + 10] = r10; M[o + 11] = p[i].z - (r8 * c.x + r9 * c.y + r10 * c.z);
   }
   points(a);
+}
+const LIMBS = [['hips', 'chest', 0.16], ['chest', 'neck', 0.17], ['head', '', 0.13]]; for (const s of 'LR') LIMBS.push(['uarm' + s, 'farm' + s, 0.06], ['farm' + s, 'hand' + s, 0.05], ['thigh' + s, 'shin' + s, 0.09], ['shin' + s, 'foot' + s, 0.065]);
+/** Where a place on a figure as it stands (M: its bones, writeRows; x, y, z: actor space) is on the figure as it was modelled -> out. The nearest limb decides, and the place is on its skin. */
+export function bindPlace(M, x, y, z, out) {
+  let best = 9; const row = (o, p) => M[o] * p.x + M[o + 1] * p.y + M[o + 2] * p.z, at = (o, p, v) => v.set(row(o, p) + M[o + 3], row(o + 4, p) + M[o + 7], row(o + 8, p) + M[o + 11]);
+  for (const [i, j, r] of LIMBS) {
+    const o = B[i] * 12, p = BIND_P[B[i]], q = j ? BIND_P[B[j]] : T.d.set(p.x, p.y + 0.16, p.z); at(o, p, T.a); at(j ? B[j] * 12 : o, q, T.b).sub(T.a); const c = T.c.set(x, y, z).sub(T.a);
+    const k = clamp(c.dot(T.b) / T.b.lengthSq(), 0, 1), d = c.addScaledVector(T.b, -k).length() || 1e-3; if (d - r >= best) continue;
+    best = d - r; const s = r / d / Math.hypot(M[o], M[o + 4], M[o + 8]);
+    ['x', 'y', 'z'].forEach((e, n) => { out[n] = lerp(p[e], q[e], k) + s * (M[o + n] * c.x + M[o + 4 + n] * c.y + M[o + 8 + n] * c.z); });
+  }
 }
 const out3 = (a, v, o, c, s) => { const k = a.size; a.pt[o] = a.x + (v.x * c + v.z * s) * k; a.pt[o + 1] = v.y * k; a.pt[o + 2] = a.z + (v.z * c - v.x * s) * k; };
 /** Face, muzzle, chest, where the face looks, both feet, hips (arena space). */

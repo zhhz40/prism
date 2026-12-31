@@ -156,6 +156,8 @@ const PLACE_LIGHT = `
   radiance += rgHue( min( rgMirror( uEnvRot * rgRf, rgWide, fract( rgN * 3.17 + 0.61 ) ), rgTop ) * rgK ); }
 #endif
 #endif`;
+/** The most a black coat sends back of whatever stands before it (linear; about 100 of 255 on the screen with the coat's own grey). */
+export const SHEEN = 0.11;
 const LIGHTS = `
 #ifdef REAL_PLAIN
 // no picture of the surroundings on this phone: a bright ceiling, a dim floor, softer the rougher the surface
@@ -167,7 +169,17 @@ const LIGHTS = `
 reflectedLight.indirectDiffuse *= rgAo; reflectedLight.indirectSpecular *= mix( 1.0, rgAo, 0.85 ) * ( 0.35 + 0.65 * rgAo ); reflectedLight.directDiffuse *= 0.45 + 0.55 * rgAo; reflectedLight.directSpecular *= 0.25 + 0.75 * rgAo;
 // the lamp that stands for the window is a point far off: on a dull flat seen at a slant its gleam would be a white sheet, brighter
 // than the window in the camera picture. The window itself is in the mirror picture; a polished part may still flash
-reflectedLight.directSpecular = min( reflectedLight.directSpecular, vec3( mix( 3.0, 0.2, smoothstep( 0.15, 0.5, roughnessFactor / rgFine ) ) ) );
+float rgLid = mix( 3.0, 0.2, smoothstep( 0.15, 0.5, roughnessFactor / rgFine ) );
+#if defined( REAL_BUMP ) && ! defined( REAL_HAND )
+// along a flat that is no bare metal (the deck under the raised sight) the gleam is a breath, whatever its polish: a white slab there hides who stands behind it
+rgLid = mix( 0.05, rgLid, max( metalnessFactor, smoothstep( 0.25, 0.60, dot( geometry.normal, geometry.viewDir ) ) ) );
+#endif
+reflectedLight.directSpecular = min( reflectedLight.directSpecular, vec3( rgLid ) );
+#if defined( REAL_BUMP ) && ! defined( REAL_HAND )
+// a black coat stays black: held flat to a window (every reload) the whole side of the weapon mirrored it and was silver. Rubbed edges, bare steel and the shop's paints may shine
+{ vec3 rgSum = reflectedLight.indirectSpecular + reflectedLight.directSpecular; float rgY = max( rgSum.r, max( rgSum.g, rgSum.b ) ), rgCap = mix( ${SHEEN}, 4.0, max( metalnessFactor, 1.0 - uStock ) );
+  rgY = min( 1.0, ( rgCap + 0.12 * max( rgY - rgCap, 0.0 ) ) / max( rgY, 1e-4 ) ); reflectedLight.indirectSpecular *= rgY; reflectedLight.directSpecular *= rgY; }
+#endif
 reflectedLight.directDiffuse *= uRoom; reflectedLight.indirectDiffuse *= uRoom; reflectedLight.directSpecular *= uRoom; reflectedLight.indirectSpecular *= uRoom;`;
 /** Left-handed play mirrors the whole weapon; every printed mark is mirrored once more on its own ground, so it reads. */
 export const LEFT = { value: 0 };
@@ -292,7 +304,7 @@ else if ( uStock < 0.5 ) {                                    // another finish:
   // a second, paler paint of the stock look (cheek pad, handguard) comes out a shade lighter than the body, not white
   float rgR = rgL / rgMean; rgR = min( rgR / ( 1.0 + 0.55 * max( 0.0, rgR - 1.0 ) ), 1.45 - 0.40 * rgZone );
   vec3 rgOld = diffuseColor.rgb; diffuseColor.rgb = mix( rgOld, vec3( max( rgR, 0.25 ) ), step( 0.02, rgM.b ) );
-  ` + FINISH_MAIN.replace('float vmB = vSurf.z, vmA = vSurf.w;', 'float vmB = rgB, vmA = rgA;').replace('vTone.w > 0.02', 'false').replace(/vTone\.w/g, '0.0').replace('// handling:', 'if ( ( uStyle > 0.5 && uStyle < 2.5 ) || ( uStyle > 4.5 && uStyle < 5.5 ) || ( uStyle > 10.5 && uStyle < 11.5 ) ) { vmBody = mix( vmBody, uBody, rgZone ); vmGlow *= 1.0 - rgZone; }      // lettering stands on a plain field\n  // handling:') + `
+  ` + FINISH_MAIN.replace('float vmB = vSurf.z, vmA = vSurf.w;', 'float vmB = rgB, vmA = rgA;').replace('if ( vTone.w > 0.02', 'if ( ( uStyle > 0.5 && uStyle < 2.5 ) || ( uStyle > 4.5 && uStyle < 5.5 ) || ( uStyle > 10.5 && uStyle < 11.5 ) ) { vmBody = mix( vmBody, uBody, rgZone ); vmGlow *= 1.0 - rgZone; }      // lettering stands on a plain field\n  if ( false').replace(/vTone\.w/g, '0.0') + `
   rgOld *= rgDim * ( 1.0 - 0.92 * rgInk * smoothstep( 0.20, 0.29, dot( uBody, vec3( 0.3333 ) ) ) );
   diffuseColor.rgb = mix( rgOld, diffuseColor.rgb, smoothstep( 0.0, 0.6, rgM.b ) );
   rgCanWear = step( - 0.5, uBare ); rgInk *= 0.5;
@@ -318,28 +330,33 @@ function realGlass(set, env) {
   m.blending = THREE.CustomBlending; m.blendEquation = THREE.AddEquation; m.blendSrc = m.blendSrcAlpha = THREE.OneFactor; m.blendDst = m.blendDstAlpha = THREE.OneMinusSrcAlphaFactor;
   m.customProgramCacheKey = () => 'real6-glass';      // none of three.js's lights: what it shows is worked out below
   m.onBeforeCompile = (sh) => {
-    Object.assign(sh.uniforms, { uPart: set.part, uEnvRot: PLACE.rot, uEnvTint: PLACE.tint, uFade: set.fade, uRoom: set.room });
+    Object.assign(sh.uniforms, { uPart: set.part, uEnvRot: PLACE.rot, uEnvTint: PLACE.tint, uEnvHue: PLACE.hue, uFade: set.fade, uRoom: set.room });
     sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute vec4 rim; varying vec2 vRim; varying vec3 vRad;' + PART_PARS).replace('#include <beginnormal_vertex>', 'vec3 objectNormal = vmMove( normal, 0.0 );').replace('#include <begin_vertex>', 'vec3 transformed = vmMove( position, 1.0 ); vRim = rim.xy; vRad = normalMatrix * vmMove( vec3( rim.zw, 0.0 ), 0.0 );');
-    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec2 vRim; varying vec3 vRad; uniform mat3 uEnvRot; uniform vec3 uEnvTint; uniform float uFade; uniform vec3 uRoom;')
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec2 vRim; varying vec3 vRad; uniform mat3 uEnvRot; uniform vec3 uEnvTint; uniform float uEnvHue; uniform float uFade; uniform vec3 uRoom;')
       .replace('#include <lights_fragment_begin>', '').replace('#include <lights_fragment_maps>', '').replace('#include <lights_fragment_end>', '')
       .replace('gl_FragColor = vec4( outgoingLight, diffuseColor.a );', `vec3 gV = normalize( vViewPosition ), gN = normalize( normal + 0.32 * faceDirection * vRad );      // a lens bulges: each point of it mirrors another part of the place
   float gNv = saturate( dot( gN, gV ) ), gSlant = pow( 1.0 - gNv, 4.0 ), gEdge = smoothstep( 0.80, 1.0, vRim.x );
-  // the coating sends one band of colours back, which wanders as the glass tilts: blue-green head-on, pale, then amber at a slant
-  vec3 gCoat = 0.5 + 0.5 * cos( 6.2832 * ( 0.50 + 0.62 * ( 1.0 - gNv ) + 0.06 * vRim.x + vec3( 0.0, 0.33, 0.67 ) ) );
+  float gThru = smoothstep( 0.70, 0.92, saturate( dot( normal, gV ) ) );
+  // the coating sends one band of colours back, which wanders as the glass tilts: blue-green head-on, pale, then amber at a slant.
+  // Behind the sight no colour is left of it towards the rim (the tube round the window stood there as a green ring); the middle keeps
+  // its breath of blue, which sets the lit mark off
+  float gGrey = gThru * smoothstep( 0.45, 0.72, vRim.x ); vec3 gCoat = 0.5 + ( 0.5 - 0.45 * gGrey ) * cos( 6.2832 * ( 0.50 + 0.62 * ( 1.0 - gNv ) + vec3( 0.0, 0.33, 0.67 ) ) );
   vec3 gDir = uEnvRot * reflect( - gV, gN );
 #if defined( USE_ENVMAP ) && defined( ENVMAP_TYPE_CUBE_UV )
   vec3 gSee = min( bilinearCubeUV( envMap, gDir, 5.0 ) * envMapIntensity * uEnvTint, vec3( 1.5 ) );      // a window in it is bright, not a lamp of its own
 #else
   vec3 gSee = mix( vec3( 0.05 ), vec3( 0.8, 0.84, 0.9 ), smoothstep( - 0.2, 0.5, gDir.y ) ) * uEnvTint;
 #endif
+  // of the colour of a lamp it takes the share the weapon round it takes
+  float gLum = dot( gSee, vec3( 0.3333 ) ); gSee = mix( vec3( gLum ), gSee, uEnvHue );
   // looked through it is clear and a shade darker, with a breath of the coating's colour, and it darkens to the rim, where a
   // soft gleam of the place lies. From the side it mirrors the place in the coating's colours: a window brightly, a wall hardly
-  float gThru = smoothstep( 0.70, 0.92, saturate( dot( normal, gV ) ) ), gLit = 0.30 + 0.70 * smoothstep( 0.35, 1.8, dot( gSee, vec3( 0.3333 ) ) );
+  float gLit = 0.30 + 0.70 * smoothstep( 0.35, 1.8, gLum );
   vec3 gBack = gSee * uRoom * ( mix( 0.030, 0.001, gThru ) + 0.50 * gSlant + ( mix( 0.075, 0.002, gThru ) * gLit + 0.018 * gEdge ) * gCoat );
   // two panes lie in the way of the eye: together they take a fifth of the light, so a white wall behind the lit mark is
   // never as white as the wall beside the sight. No dark ring stands inside the tube
   float gDark = 0.105 + 0.10 * gEdge * gEdge + 0.25 * gSlant;
-  gl_FragColor = vec4( gBack + vec3( 0.015, 0.025, 0.036 ) * gDark * uRoom, gDark ) * uFade;`)
+  gl_FragColor = vec4( gBack + mix( vec3( 0.015, 0.025, 0.036 ), vec3( 0.020, 0.025, 0.031 ), gGrey ) * gDark * uRoom, gDark ) * uFade;`)
       // the grain and the black of the camera are on what is seen through the glass already: the glass adds neither a second time
       .replace('#include <tonemapping_fragment>', `#ifdef PT_FILM
   gl_FragColor.rgb = ptFilm( gl_FragColor.rgb, 0.0 );

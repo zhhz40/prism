@@ -38,6 +38,10 @@ async function buildRoom(dir) {
   return table;
 }
 
+/** Remarks inside shaders are text of the program and would be sent to every phone: a remark to the end of its line goes, a notice somebody asks to be kept stays.
+ *  (In minified code a new line stands only in such texts; one with a quote mark, a backtick or ${ in it is left alone.) */
+const unremark = (js) => js.replace(/(\n[ \t]*|[;{}),] +)\/\/([^\n`$]*)(?=\n)/g, (all, before, text) => (/\(c\)|licen[cs]e|\bMIT\b|CC0|notice/i.test(text) ? all : before.trimEnd()));
+
 async function buildPage(entry, outFile) {
   const game = path.resolve(ROOT, entry) === path.join(ROOT, 'src/main.js');   // demos stay readable and are not an app
   const room = game ? await buildRoom(path.dirname(outFile)) : null;
@@ -45,7 +49,7 @@ async function buildPage(entry, outFile) {
     entryPoints: [path.resolve(ROOT, entry)], bundle: true, format: 'iife', write: false,
     target: ['es2019'], charset: 'utf8', legalComments: 'none', logLevel: 'silent', minify: game, define: { __ROOM__: JSON.stringify(room), __APP__: JSON.stringify(game ? MANIFEST : null) },
   });
-  const js = res.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
+  const js = (game ? unremark : String)(res.outputFiles[0].text).replace(/<\/script/gi, '<\\/script');
   const css = CSS.map((f) => fs.readFileSync(path.join(ROOT, 'src/style', f), 'utf8')).join('\n').replace('/*__FONTS__*/', fontCss);
   let shell = fs.readFileSync(path.join(ROOT, 'src/index.html'), 'utf8');
   if (!game) shell = shell.replace(/<link rel="(icon|apple-touch-icon)"[^>]*>\n/g, '').replace(/<script>\/\* manifest[^\n]*\n/, '');
@@ -88,5 +92,5 @@ async function main() {
   const room = fs.readdirSync(path.join(ROOT, 'dist')).filter((f) => /^room-/.test(f)), mb = room.reduce((n, f) => n + fs.statSync(path.join(ROOT, 'dist', f)).size, 0) / 1e6;
   console.log('built dist/index.html', Math.round(r.bytes / 1024) + ' KB, with ' + files.slice(1).join(', ') + (room.length ? `, and for real cover ${room.length} files room-* (${mb.toFixed(1)} MB; a phone loads one route of them)` : ''));
 }
-module.exports = { buildPage, buildApp, buildRoom, ROOT };
+module.exports = { buildPage, buildApp, buildRoom, unremark, ROOT };
 if (require.main === module) main().catch((e) => { console.error(e.errors ? e.errors.map((x) => `${x.location ? x.location.file + ':' + x.location.line + ' ' : ''}${x.text}`).join('\n') : e); process.exit(1); });

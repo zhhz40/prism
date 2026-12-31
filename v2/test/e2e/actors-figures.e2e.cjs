@@ -66,13 +66,14 @@ const check = (name, ok, detail) => { results.push(!!ok); console.log((ok ? 'ok 
       // the most: what the machines before them took in the same scene, and one for the soft shadows on the floor (all in one draw).
       // Top tier: a far figure is drawn once more for its outline (a call each, few triangles); the lower tiers draw the line in the figure's own shader.
       for (const [q, maxCalls, maxTris] of [[2, 31, 70100], [1, 12, 30100], [0, 12, 19500]]) {
-        const i = await page.evaluate(async (x) => { await window.__step(`q${x}_budget`); return window.__info(); }, q);
+        const i = await page.evaluate(async (x) => { await window.__step(`q${x}_budget`); const { G, Actors } = window.__demo; return Object.assign(window.__info(), { casts: [...G.players.values()].map((p) => Actors.figure(p.id)).filter((a) => a && a.rig).map((a) => [a.casts, a.rig.mesh.castShadow && a.rig.mesh.visible, a.dist < 14]) }); }, q);
         check(`eight bots and a leader, tier ${q}: at most ${maxCalls} draw calls and ${maxTris} triangles`, i.actors.calls <= maxCalls && i.actors.triangles <= maxTris && !i.errors.length, { actors: i.actors, errors: i.errors });
+        check(`the floor is told who is in the shadow map, tier ${q}`, i.casts.length > 5 && i.casts.every((c) => c[0] === c[1] && (c[0] || !c[2] || q < 2)) && i.casts.some((c) => c[0]) === q > 1, i.casts.map((c) => +c[0]));
       }
       const h = await page.evaluate(async () => {
         const { begin, add, at, face, run, Actors } = window.__demo, S = Actors.debug(); await window.__step('d6'); begin('ffa', 0);
         const near = add(Object.assign({ name: 'Near', bot: 2, yaw: face(0) }, at(5, 0))), back = add(Object.assign({ name: 'Back', bot: 2, yaw: face(0) }, at(6, 180))); run(0.8);
-        const ab = S.byId.get(back.id), an = S.byId.get(near.id), row = Array.from(ab.rig.u.uB.value); run(0.5); return { back: ab.rig.mesh.visible, near: an.rig.mesh.visible, still: row.every((v, i) => v === ab.rig.u.uB.value[i]), muzzle: Actors.muzzle(back.id, { x: 0, y: 0, z: 0 }) };
+        const ab = S.byId.get(back.id), an = S.byId.get(near.id), row = Array.from(ab.rig.u.uB.value); run(0.5); return { casts: ab.casts, back: ab.rig.mesh.visible, near: an.rig.mesh.visible, still: row.every((v, i) => v === ab.rig.u.uB.value[i]), muzzle: Actors.muzzle(back.id, { x: 0, y: 0, z: 0 }) };
       });
       // far away too, and at 60 and 120 pictures a second: the bones of somebody who walks are new in each one (SPEC 14.13)
       const w = await page.evaluate(async () => {
@@ -82,7 +83,7 @@ const check = (name, ok, detail) => { results.push(!!ok); console.log((ok ? 'ok 
         return out;
       });
       check('somebody who walks is moved in every picture, 5, 30 and 60 m away, at 60 and at 120 a second', [60, 120].every((hz) => w[hz].every((x) => x[1] === 0)) && w[60][2][0] > w[60][0][0], w);
-      check('a figure behind me is neither drawn nor moved, its muzzle is still known', h.near && !h.back && h.still && h.muzzle === true, h);
+      check('a figure behind me is neither drawn nor moved, its muzzle is still known', h.near && !h.back && !h.casts && h.still && h.muzzle === true, h);
     }
     check('no page errors or console noise', errors.length === 0 && logs.length === 0, { errors, logs: logs.slice(0, 5), lost });
   } catch (e) { check('run', false, String(e && e.stack || e)); }

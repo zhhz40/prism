@@ -710,10 +710,10 @@ varying float vH;`;
 // Selectors: 1-9 = one blaster or emitter (uSel.x), 11-19 = trim up to a level (uSel.y: drone skill 1-3, boss 4),
 // 31-39 = one boss's accent (uSel.z: 1-5 in BOSSES order, 0 = none).
 const HIDE = `
- float ptHide = step( 0.5, aSel ) * step( aSel, 9.5 ) * step( 0.5, abs( aSel - uSel.x ) )
-   + step( 10.5, aSel ) * step( aSel, 19.5 ) * step( uSel.y + 0.5, aSel - 10.0 )
-   + step( 30.5, aSel ) * step( 0.5, abs( aSel - 30.0 - uSel.z ) );
- if ( ptHide > 0.5 ) transformed = vec3( 0.0 );`;
+ float ptHide = step(0.5, aSel)*step(aSel, 9.5)*step(0.5, abs(aSel - uSel.x))
+   + step(10.5, aSel)*step(aSel, 19.5)*step(uSel.y + 0.5, aSel - 10.0)
+   + step(30.5, aSel)*step(0.5, abs(aSel - 30.0 - uSel.z));
+ if (ptHide > 0.5) transformed = vec3(0.0);`;
 function bodyCompile(shader) {
   Object.assign(shader.uniforms, this.userData.u);
   shader.vertexShader = shader.vertexShader
@@ -726,26 +726,26 @@ function bodyCompile(shader) {
   shader.fragmentShader = shader.fragmentShader
     .replace('#include <common>', '#include <common>' + BODY_FRAG_PARS)
     .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
- float ptN = fract( sin( dot( floor( vBind * 30.0 ), vec3( 12.9898, 78.233, 37.719 ) ) ) * 43758.5453 );
- float ptT = mix( clamp( vH / 1.9, 0.0, 1.0 ), ptN, uFxA.y );
- if ( ptT > uFxA.x ) discard;
- float ptEdge = smoothstep( uFxA.x - uFxA.z, uFxA.x, ptT ) * step( uFxA.x, 1.5 );`)
+ float ptN = fract(sin(dot(floor(vBind*30.0), vec3(12.9898, 78.233, 37.719)))*43758.5453);
+ float ptT = mix(clamp(vH/1.9, 0.0, 1.0), ptN, uFxA.y);
+ if (ptT > uFxA.x) discard;
+ float ptEdge = smoothstep(uFxA.x - uFxA.z, uFxA.x, ptT)*step(uFxA.x, 1.5);`)
     .replace('#include <color_fragment>', `#include <color_fragment>
- float ptAcc = max( vFx.x, 0.0 );
- diffuseColor.rgb = mix( diffuseColor.rgb * ( 1.0 - 0.5 * uFxA.w ), uAccent, ptAcc );
- if ( vFx.x < -0.5 ) diffuseColor.rgb *= vFx.x < -2.5 ? uGunC.rgb : ( vFx.x < -1.5 ? uGunB : uGunA );`)
+ float ptAcc = max(vFx.x, 0.0);
+ diffuseColor.rgb = mix(diffuseColor.rgb*(1.0 - 0.5*uFxA.w), uAccent, ptAcc);
+ if (vFx.x < -0.5) diffuseColor.rgb *= vFx.x < -2.5 ? uGunC.rgb : (vFx.x < -1.5 ? uGunB : uGunA);`)
     .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n roughnessFactor = vFx.z;')
     .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\n metalnessFactor = vFx.w;')
     .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
- float ptF = pow( 1.0 - saturate( dot( normal, normalize( vViewPosition ) ) ), 3.0 );
- float ptBand = 0.5 + 0.5 * sin( vH * 34.0 - uFxB.z * 9.0 );
- totalEmissiveRadiance += uGlow * ( vFx.y * ( 1.0 + uFxB.w * ( 0.7 + 0.5 * sin( uFxB.z * 15.0 ) ) ) )
-   + uAccent * ( ptAcc * ( uFxB.w * ( 0.6 + 0.4 * sin( uFxB.z * 13.0 - vH * 11.0 ) ) + uFxA.w * ( 0.7 + 0.25 * sin( uFxB.z * 2.6 - vH * 3.0 ) ) ) )
-   + uGunC.rgb * ( step( vFx.x, -2.5 ) * uGunC.a )
-   + uRim.rgb * ( ptF * uRim.a )
-   + uEdge * ( ptEdge * 2.2 )
-   + vec3( uFxB.x * ( 0.13 + 0.6 * ptF ) )
-   + mix( uAccent, vec3( 1.0 ), 0.6 ) * ( uFxB.y * ( 0.03 + 0.5 * ptBand * ptBand ) * ( 0.14 + 0.86 * ptF ) );`);
+ float ptF = pow(1.0 - saturate(dot(normal, normalize(vViewPosition))), 3.0);
+ float ptBand = 0.5 + 0.5*sin(vH*34.0 - uFxB.z*9.0);
+ totalEmissiveRadiance += uGlow*(vFx.y*(1.0 + uFxB.w*(0.7 + 0.5*sin(uFxB.z*15.0))))
+   + uAccent*(ptAcc*(uFxB.w*(0.6 + 0.4*sin(uFxB.z*13.0 - vH*11.0)) + uFxA.w*(0.7 + 0.25*sin(uFxB.z*2.6 - vH*3.0))))
+   + uGunC.rgb*(step(vFx.x, -2.5)*uGunC.a)
+   + uRim.rgb*(ptF*uRim.a)
+   + uEdge*(ptEdge*2.2)
+   + vec3(uFxB.x*(0.13 + 0.6*ptF))
+   + mix(uAccent, vec3(1.0), 0.6)*(uFxB.y*(0.03 + 0.5*ptBand*ptBand)*(0.14 + 0.86*ptF));`);
 }
 // Shadow pass: same single-bone skinning, hidden variants stay hidden and the dissolve eats the shadow too.
 function depthCompile(shader) {
@@ -759,8 +759,8 @@ function depthCompile(shader) {
   shader.fragmentShader = shader.fragmentShader
     .replace('#include <common>', '#include <common>\nuniform vec4 uFxA;\nvarying vec3 vBind;\nvarying float vH;')
     .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
- float ptN = fract( sin( dot( floor( vBind * 30.0 ), vec3( 12.9898, 78.233, 37.719 ) ) ) * 43758.5453 );
- if ( mix( clamp( vH / 1.9, 0.0, 1.0 ), ptN, uFxA.y ) > uFxA.x ) discard;`);
+ float ptN = fract(sin(dot(floor(vBind*30.0), vec3(12.9898, 78.233, 37.719)))*43758.5453);
+ if (mix(clamp(vH/1.9, 0.0, 1.0), ptN, uFxA.y) > uFxA.x) discard;`);
 }
 function makeDepthMaterial(u) {
   const mat = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, skinning: true });
@@ -787,33 +787,33 @@ function canCompile(shader) {
   shader.vertexShader = shader.vertexShader
     .replace('#include <common>', '#include <common>\nattribute vec4 aFx;\nattribute float aSel;\nuniform vec4 uCan;\nvarying vec4 vFx;\nvarying float vH;')
     .replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>
- float ptC = cos( uCan.x ), ptS = sin( uCan.x );
- if ( aSel > 0.5 ) {
-  objectNormal.xz = vec2( objectNormal.x * ptC - objectNormal.z * ptS, objectNormal.x * ptS + objectNormal.z * ptC );
-  objectNormal.yz = vec2( objectNormal.y * 0.94 - objectNormal.z * 0.342, objectNormal.y * 0.342 + objectNormal.z * 0.94 );
+ float ptC = cos(uCan.x), ptS = sin(uCan.x);
+ if (aSel > 0.5) {
+  objectNormal.xz = vec2(objectNormal.x*ptC - objectNormal.z*ptS, objectNormal.x*ptS + objectNormal.z*ptC);
+  objectNormal.yz = vec2(objectNormal.y*0.94 - objectNormal.z*0.342, objectNormal.y*0.342 + objectNormal.z*0.94);
  }`)
     .replace('#include <begin_vertex>', `#include <begin_vertex>
  vFx = aFx;
- if ( aSel > 0.5 ) {
-  transformed.xz = vec2( transformed.x * ptC - transformed.z * ptS, transformed.x * ptS + transformed.z * ptC );
-  transformed.yz = vec2( transformed.y * 0.94 - transformed.z * 0.342, transformed.y * 0.342 + transformed.z * 0.94 );
+ if (aSel > 0.5) {
+  transformed.xz = vec2(transformed.x*ptC - transformed.z*ptS, transformed.x*ptS + transformed.z*ptC);
+  transformed.yz = vec2(transformed.y*0.94 - transformed.z*0.342, transformed.y*0.342 + transformed.z*0.94);
  }
  vH = transformed.y;`);
   shader.fragmentShader = shader.fragmentShader
     .replace('#include <common>', '#include <common>\nuniform vec3 uAccent;\nuniform vec3 uGlow;\nuniform vec4 uRim;\nuniform vec4 uCan;\nvarying vec4 vFx;\nvarying float vH;')
     .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
- float ptT = ( vH + 0.4 ) / 0.8;
- if ( ptT > uCan.y ) discard;
- float ptEdge = smoothstep( uCan.y - 0.14, uCan.y, ptT ) * step( uCan.y, 1.5 );`)
+ float ptT = (vH + 0.4)/0.8;
+ if (ptT > uCan.y) discard;
+ float ptEdge = smoothstep(uCan.y - 0.14, uCan.y, ptT)*step(uCan.y, 1.5);`)
     .replace('#include <color_fragment>', `#include <color_fragment>
- float ptAcc = max( vFx.x, 0.0 );
- diffuseColor.rgb = mix( diffuseColor.rgb, uAccent, ptAcc );`)
+ float ptAcc = max(vFx.x, 0.0);
+ diffuseColor.rgb = mix(diffuseColor.rgb, uAccent, ptAcc);`)
     .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n roughnessFactor = vFx.z;')
     .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\n metalnessFactor = vFx.w;')
     .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
- float ptF = pow( 1.0 - saturate( dot( normal, normalize( vViewPosition ) ) ), 3.0 );
- totalEmissiveRadiance += uGlow * ( vFx.y * ( 0.82 + 0.18 * sin( uCan.z * 3.1 + vH * 9.0 ) ) ) + uAccent * ( ptAcc * 0.5 )
-   + uRim.rgb * ( ptF * uRim.a ) + uGlow * ( ptEdge * 1.8 ) + vec3( uCan.w * ( 0.2 + 0.6 * ptF ) );`);
+ float ptF = pow(1.0 - saturate(dot(normal, normalize(vViewPosition))), 3.0);
+ totalEmissiveRadiance += uGlow*(vFx.y*(0.82 + 0.18*sin(uCan.z*3.1 + vH*9.0))) + uAccent*(ptAcc*0.5)
+   + uRim.rgb*(ptF*uRim.a) + uGlow*(ptEdge*1.8) + vec3(uCan.w*(0.2 + 0.6*ptF));`);
 }
 function makeCan() {
   if (!S.canGeo) { const B = newBuild(true); buildCanister(B); S.canGeo = finish(B, true); }
@@ -844,106 +844,106 @@ attribute vec3 iPos; attribute vec3 iSize; attribute vec4 iCol; attribute vec4 i
 uniform vec2 uRes;
 varying vec2 vUv; varying vec4 vCol; varying vec4 vRect; varying vec4 vMisc; varying vec3 vSize; varying float vThin; varying float vArm;
 void main() {
-  vUv = uv; vCol = iCol; vRect = iUv; vMisc = iMisc; vSize = iSize; vThin = mod( iExt.y, 2.0 ); vArm = floor( iExt.y * 0.5 ) / 20.0;
+  vUv = uv; vCol = iCol; vRect = iUv; vMisc = iMisc; vSize = iSize; vThin = mod(iExt.y, 2.0); vArm = floor(iExt.y*0.5)/20.0;
   float mode = iSize.z;
-  if ( mode < 0.5 || ( mode > 2.5 && mode < 3.5 ) ) {
-    float c = cos( iMisc.w ), s = sin( iMisc.w );
-    vec2 q = position.xy * iSize.xy;
-    gl_Position = projectionMatrix * modelViewMatrix * vec4( iPos + vec3( q.x * c - q.y * s, 0.0, q.x * s + q.y * c ), 1.0 );
-  } else if ( mode < 1.5 ) {
-    vec4 mv = modelViewMatrix * vec4( iPos, 1.0 );
-    float m = iMisc.z * max( 0.1, -mv.z ) / ( uRes.y * 0.5 * projectionMatrix[1][1] );
-    mv.xy += position.xy * max( iSize.xy, vec2( m ) );
+  if (mode < 0.5 || (mode > 2.5 && mode < 3.5)) {
+    float c = cos(iMisc.w), s = sin(iMisc.w);
+    vec2 q = position.xy*iSize.xy;
+    gl_Position = projectionMatrix*modelViewMatrix*vec4(iPos + vec3(q.x*c - q.y*s, 0.0, q.x*s + q.y*c), 1.0);
+  } else if (mode < 1.5) {
+    vec4 mv = modelViewMatrix*vec4(iPos, 1.0);
+    float m = iMisc.z*max(0.1, -mv.z)/(uRes.y*0.5*projectionMatrix[1][1]);
+    mv.xy += position.xy*max(iSize.xy, vec2(m));
     mv.z += iMisc.w;
-    gl_Position = projectionMatrix * mv;
+    gl_Position = projectionMatrix*mv;
   } else {
-    vec4 cp = projectionMatrix * modelViewMatrix * vec4( iPos, 1.0 );
-    if ( mode > 5.5 && mode < 6.5 ) {      // a card makes way for the HUD's top block (score, and the boss's bar under it: SPEC 13.5) instead of lying under it
-      float top = cp.y / cp.w + ( iSize.y + 2.0 * iExt.x ) / uRes.y, lim = mix( 0.66, 0.92, smoothstep( 0.45, 0.62, abs( cp.x / cp.w ) ) );
-      vCol.a *= 1.0 - smoothstep( 0.0, 0.07, top - lim );
+    vec4 cp = projectionMatrix*modelViewMatrix*vec4(iPos, 1.0);
+    if (mode > 5.5 && mode < 6.5) {      // a card makes way for the HUD's top block (score, and the boss's bar under it: SPEC 13.5) instead of lying under it
+      float top = cp.y/cp.w + (iSize.y + 2.0*iExt.x)/uRes.y, lim = mix(0.66, 0.92, smoothstep(0.45, 0.62, abs(cp.x/cp.w)));
+      vCol.a *= 1.0 - smoothstep(0.0, 0.07, top - lim);
     }
-    cp.xy += ( position.xy * iSize.xy + vec2( 0.0, iExt.x ) ) * 2.0 / uRes * cp.w;
-    if ( mode > 3.5 ) cp.z = -cp.w * 0.998;
+    cp.xy += (position.xy*iSize.xy + vec2(0.0, iExt.x))*2.0/uRes*cp.w;
+    if (mode > 3.5) cp.z = -cp.w*0.998;
     gl_Position = cp;
   }
 }`;
 const QUAD_FRAG = `
 uniform sampler2D uAtlas; uniform float uSolid; uniform vec2 uAtlasPx;
 varying vec2 vUv; varying vec4 vCol; varying vec4 vRect; varying vec4 vMisc; varying vec3 vSize; varying float vThin; varying float vArm;
-float seg( vec2 p, vec2 a, vec2 b ) { vec2 pa = p - a, ba = b - a; return length( pa - ba * clamp( dot( pa, ba ) / dot( ba, ba ), 0.0, 1.0 ) ); }
+float seg(vec2 p, vec2 a, vec2 b) { vec2 pa = p - a, ba = b - a; return length(pa - ba*clamp(dot(pa, ba)/dot(ba, ba), 0.0, 1.0)); }
 ${PERSON_GLSL}
 void main() {
   float mode = vSize.z;
-  float d = length( vUv - 0.5 ) * 2.0;
-  if ( mode < 0.5 ) {
-    float a = smoothstep( 1.0, 0.1, d );
-    gl_FragColor = vec4( 0.0, 0.0, 0.0, a * a * vCol.a );
-  } else if ( mode < 1.5 ) {
-    float t = max( 0.0, 1.0 - d );
-    float a = mix( t * t * ( 0.25 + 0.75 * t ), smoothstep( 0.0, 0.55, t ), vMisc.x ) * vCol.a;
-    gl_FragColor = vec4( vCol.rgb * a, a * ( vMisc.y > 1.5 ? vMisc.y - 2.0 : uSolid * vMisc.y ) );
-  } else if ( mode > 2.5 && mode < 3.5 ) {
+  float d = length(vUv - 0.5)*2.0;
+  if (mode < 0.5) {
+    float a = smoothstep(1.0, 0.1, d);
+    gl_FragColor = vec4(0.0, 0.0, 0.0, a*a*vCol.a);
+  } else if (mode < 1.5) {
+    float t = max(0.0, 1.0 - d);
+    float a = mix(t*t*(0.25 + 0.75*t), smoothstep(0.0, 0.55, t), vMisc.x)*vCol.a;
+    gl_FragColor = vec4(vCol.rgb*a, a*(vMisc.y > 1.5 ? vMisc.y - 2.0 : uSolid*vMisc.y));
+  } else if (mode > 2.5 && mode < 3.5) {
     float w = vMisc.x;
-    float a = ( smoothstep( 1.0, 1.0 - w, d ) * smoothstep( 1.0 - 3.0 * w, 1.0 - 1.4 * w, d ) + vMisc.y * smoothstep( 1.0, 0.2, d ) ) * vCol.a;
-    gl_FragColor = vec4( vCol.rgb * a, a * uSolid );
-  } else if ( mode > 6.5 ) {
-    vec2 at = ( vUv - 0.5 ) * vSize.xy, p = vec2( at.x / vRect.y, at.y / vRect.y + 0.5 );
-    float one = 1.0 / vRect.y, wide = vRect.x / ( vRect.y * ${FIG_W} ), dp = person( vec2( p.x / wide, p.y ) ) * min( 1.0, wide );
-    float inn = smoothstep( one, -one, dp ), lit = step( p.y, vMisc.y * 1.02 ), on = vMisc.x * ( 1.0 - lit );
+    float a = (smoothstep(1.0, 1.0 - w, d)*smoothstep(1.0 - 3.0*w, 1.0 - 1.4*w, d) + vMisc.y*smoothstep(1.0, 0.2, d))*vCol.a;
+    gl_FragColor = vec4(vCol.rgb*a, a*uSolid);
+  } else if (mode > 6.5) {
+    vec2 at = (vUv - 0.5)*vSize.xy, p = vec2(at.x/vRect.y, at.y/vRect.y + 0.5);
+    float one = 1.0/vRect.y, wide = vRect.x/(vRect.y * ${FIG_W}), dp = person(vec2(p.x/wide, p.y))*min(1.0, wide);
+    float inn = smoothstep(one, -one, dp), lit = step(p.y, vMisc.y*1.02), on = vMisc.x*(1.0 - lit);
     // out: from the shoulders down a dark cover with light stripes, soft at its edges: switched off, not hurt. The face stays as it is
-    float st = abs( fract( ( at.x + at.y ) / vMisc.z ) - 0.5 ) * vMisc.z, stripe = smoothstep( 0.9, -0.5, st - vMisc.z * 0.13 );
-    float cloth = smoothstep( 0.004, -0.03, dp ) * smoothstep( 0.86, 0.79, p.y ) * smoothstep( 0.0, 0.12, p.y ) * on;
-    vec4 c = vec4( 0.03, 0.04, 0.05, 1.0 ) * ( 0.62 * cloth );
-    float w = stripe * cloth * 0.72;
-    c = c * ( 1.0 - w ) + vec4( w );
+    float st = abs(fract((at.x + at.y)/vMisc.z) - 0.5)*vMisc.z, stripe = smoothstep(0.9, -0.5, st - vMisc.z*0.13);
+    float cloth = smoothstep(0.004, -0.03, dp)*smoothstep(0.86, 0.79, p.y)*smoothstep(0.0, 0.12, p.y)*on;
+    vec4 c = vec4(0.03, 0.04, 0.05, 1.0)*(0.62*cloth);
+    float w = stripe*cloth*0.72;
+    c = c*(1.0 - w) + vec4(w);
     // light: the whole shape and a ring that opens from it; the running light that leaves them (or comes back) from head to foot
-    float ring = exp( -abs( dp - vRect.w * 0.055 ) / max( 0.02, 2.4 * one ) ), halo = exp( -max( dp, 0.0 ) * 15.0 ) * 0.3;
-    float run = vMisc.x * step( 0.001, vMisc.y ) * max( lit * inn * 0.55, exp( -abs( p.y - vMisc.y ) * 34.0 ) * smoothstep( 0.05, 0.0, dp ) );
-    float edge = smoothstep( 0.0, 12.0 + 0.1 * vRect.x, min( vSize.x * 0.5 - abs( at.x ), vSize.y * 0.5 - abs( at.y ) ) );      // nothing of the square is left at its edge: on a black street it showed
-    float l = max( vRect.z * max( inn * 0.4, max( ring, halo ) ), run ) * vCol.a * edge;
-    c = c * vCol.a * ( 1.0 - l * 0.9 ) + vec4( vCol.rgb * l, l * 0.9 );
+    float ring = exp(-abs(dp - vRect.w*0.055)/max(0.02, 2.4*one)), halo = exp(-max(dp, 0.0)*15.0)*0.3;
+    float run = vMisc.x*step(0.001, vMisc.y)*max(lit*inn*0.55, exp(-abs(p.y - vMisc.y)*34.0)*smoothstep(0.05, 0.0, dp));
+    float edge = smoothstep(0.0, 12.0 + 0.1*vRect.x, min(vSize.x*0.5 - abs(at.x), vSize.y*0.5 - abs(at.y)));      // nothing of the square is left at its edge: on a black street it showed
+    float l = max(vRect.z*max(inn*0.4, max(ring, halo)), run)*vCol.a*edge;
+    c = c*vCol.a*(1.0 - l*0.9) + vec4(vCol.rgb*l, l*0.9);
     gl_FragColor = c;
-  } else if ( mode > 5.5 ) {
-    vec3 m = texture2D( uAtlas, vRect.xy + vUv * vRect.zw ).rgb;
-    float bx = ( vUv.x - 0.5 ) / max( 0.001, vMisc.z ), t = ( bx + 1.0 ) * 0.5;
-    float inBar = step( 0.0, vMisc.x ) * step( abs( bx ), 1.0 ) * step( 0.1, vUv.y ) * step( vUv.y, 0.32 );
-    inBar *= step( 0.014, abs( fract( t * 3.0 + 0.5 ) - 0.5 ) );
-    float fill = inBar * step( t, vMisc.x ), rest = ( inBar - fill ) * 0.2;
-    vec3 col = mix( vec3( 0.035, 0.045, 0.04 ), vCol.rgb, max( m.g, max( fill, rest ) ) );
-    col = mix( col, vec3( 1.0 ), fill * vMisc.y );
-    col = mix( col, vec3( 0.93, 0.95, 0.91 ), m.r );
-    float a = max( max( m.b * 0.86, max( m.g, fill ) ), m.r ) * vCol.a;
-    gl_FragColor = vec4( col * a, a );
-  } else if ( mode > 4.5 ) {
-    vec2 p = ( vUv - 0.5 ) * vSize.xy;
-    float sf = vMisc.y * 4.0;
-    float hw = vSize.x * 0.5 - vMisc.x - 1.5 - sf, hh = vSize.y * 0.5 - vMisc.x - 1.5 - sf;
-    float ds = min( seg( p, vec2( -hw, hh ), vec2( 0.0, -hh ) ), seg( p, vec2( hw, hh ), vec2( 0.0, -hh ) ) );
-    float ink = smoothstep( vMisc.x + 0.6 + sf, vMisc.x - 0.6, ds ), rim = smoothstep( vMisc.x + 2.2 + sf, vMisc.x + 0.8, ds ) * ( 1.0 - vMisc.y );
-    float a = max( ink, rim * mix( 0.8, 0.86, vThin ) ) * vCol.a;
-    gl_FragColor = vec4( vCol.rgb * ink * vCol.a, a );
+  } else if (mode > 5.5) {
+    vec3 m = texture2D(uAtlas, vRect.xy + vUv*vRect.zw).rgb;
+    float bx = (vUv.x - 0.5)/max(0.001, vMisc.z), t = (bx + 1.0)*0.5;
+    float inBar = step(0.0, vMisc.x)*step(abs(bx), 1.0)*step(0.1, vUv.y)*step(vUv.y, 0.32);
+    inBar *= step(0.014, abs(fract(t*3.0 + 0.5) - 0.5));
+    float fill = inBar*step(t, vMisc.x), rest = (inBar - fill)*0.2;
+    vec3 col = mix(vec3(0.035, 0.045, 0.04), vCol.rgb, max(m.g, max(fill, rest)));
+    col = mix(col, vec3(1.0), fill*vMisc.y);
+    col = mix(col, vec3(0.93, 0.95, 0.91), m.r);
+    float a = max(max(m.b*0.86, max(m.g, fill)), m.r)*vCol.a;
+    gl_FragColor = vec4(col*a, a);
+  } else if (mode > 4.5) {
+    vec2 p = (vUv - 0.5)*vSize.xy;
+    float sf = vMisc.y*4.0;
+    float hw = vSize.x*0.5 - vMisc.x - 1.5 - sf, hh = vSize.y*0.5 - vMisc.x - 1.5 - sf;
+    float ds = min(seg(p, vec2(-hw, hh), vec2(0.0, -hh)), seg(p, vec2(hw, hh), vec2(0.0, -hh)));
+    float ink = smoothstep(vMisc.x + 0.6 + sf, vMisc.x - 0.6, ds), rim = smoothstep(vMisc.x + 2.2 + sf, vMisc.x + 0.8, ds)*(1.0 - vMisc.y);
+    float a = max(ink, rim*mix(0.8, 0.86, vThin))*vCol.a;
+    gl_FragColor = vec4(vCol.rgb*ink*vCol.a, a);
   } else {
-    vec3 m = texture2D( uAtlas, vRect.xy + vUv * vRect.zw ).rgb;
-    float bx = ( vUv.x - 0.5 ) / max( 0.001, vMisc.z );
-    float big = step( 0.0, vMisc.w ), hp = fract( vMisc.x ), was = floor( vMisc.x ) / 64.0, bt = ( bx + 1.0 ) * 0.5;      // big: a real person's plate, with a bar that is seen at arm's length
-    float inBar = step( abs( bx ), 1.0 ) * step( mix( mix( 0.281, 0.3, vThin ), 0.17, big ), vUv.y ) * step( vUv.y, mix( 0.36, 0.348, vThin ) );
-    float fill = inBar * step( bt, hp ), lost = inBar * step( hp, bt ) * step( bt, was ), rest = ( inBar - fill ) * 0.32 * vThin;
-    float fx = ( vUv.x - vMisc.w ) / ( 46.0 / 256.0 ), fy = ( vUv.y - 0.5 ) / 0.4;
+    vec3 m = texture2D(uAtlas, vRect.xy + vUv*vRect.zw).rgb;
+    float bx = (vUv.x - 0.5)/max(0.001, vMisc.z);
+    float big = step(0.0, vMisc.w), hp = fract(vMisc.x), was = floor(vMisc.x)/64.0, bt = (bx + 1.0)*0.5;      // big: a real person's plate, with a bar that is seen at arm's length
+    float inBar = step(abs(bx), 1.0)*step(mix(mix(0.281, 0.3, vThin), 0.17, big), vUv.y)*step(vUv.y, mix(0.36, 0.348, vThin));
+    float fill = inBar*step(bt, hp), lost = inBar*step(hp, bt)*step(bt, was), rest = (inBar - fill)*0.32*vThin;
+    float fx = (vUv.x - vMisc.w)/(46.0/256.0), fy = (vUv.y - 0.5)/0.4;
     float ink = m.r;
-    if ( vMisc.w >= 0.0 && fx > 0.0 && fx < 1.0 && fy > 0.0 && fy < 1.0 ) {
-      float cell = floor( fx * 4.0 ), lx = 0.13 + 0.74 * fract( fx * 4.0 ), dv = floor( vMisc.y + 0.5 );
-      float gl = cell < 0.5 ? floor( dv / 100.0 ) : cell < 1.5 ? floor( mod( dv, 100.0 ) / 10.0 ) : cell < 2.5 ? mod( dv, 10.0 ) : 10.0;
-      float show = ( ( cell < 0.5 && dv < 100.0 ) || ( cell < 1.5 && dv < 10.0 ) ) ? 0.0 : 1.0;
-      vec2 guv = vec2( ( gl + lx ) * 32.0, 452.0 + ( 1.0 - fy ) * 48.0 ) / uAtlasPx;
-      ink = max( ink, texture2D( uAtlas, vec2( guv.x, 1.0 - guv.y ) ).r * show * 0.86 );
+    if (vMisc.w >= 0.0 && fx > 0.0 && fx < 1.0 && fy > 0.0 && fy < 1.0) {
+      float cell = floor(fx*4.0), lx = 0.13 + 0.74*fract(fx*4.0), dv = floor(vMisc.y + 0.5);
+      float gl = cell < 0.5 ? floor(dv/100.0) : cell < 1.5 ? floor(mod(dv, 100.0)/10.0) : cell < 2.5 ? mod(dv, 10.0) : 10.0;
+      float show = ((cell < 0.5 && dv < 100.0) || (cell < 1.5 && dv < 10.0)) ? 0.0 : 1.0;
+      vec2 guv = vec2((gl + lx)*32.0, 452.0 + (1.0 - fy)*48.0)/uAtlasPx;
+      ink = max(ink, texture2D(uAtlas, vec2(guv.x, 1.0 - guv.y)).r*show*0.86);
     }
-    vec3 col = mix( vec3( 0.035, 0.045, 0.04 ), mix( vCol.rgb, vec3( 0.95, 0.96, 0.93 ), 0.45 * vThin ), max( m.g, max( fill, rest ) ) );
-    col = mix( col, vec3( 0.93, 0.95, 0.91 ), max( ink, lost ) );
-    float a = max( max( m.b * mix( 0.8, 0.9, vThin ), max( m.g, max( max( fill, lost ), rest ) ) ), ink ), ay = vUv.y + 0.1 * big;
-    float arm = step( 0.01, vArm ) * step( abs( bx ), 1.02 ) * step( 0.1, ay ) * step( ay, 0.25 );      // steel on a dark strip: it reads in front of a window too
-    float left = arm * step( abs( bx ), 1.0 ) * step( bt, vArm ) * step( 0.14, ay ) * step( ay, 0.21 );
-    col = mix( col, mix( vec3( 0.035, 0.045, 0.04 ), vec3( 0.86, 0.90, 0.95 ), left ), arm ); a = max( a, arm * mix( 0.62, 1.0, left ) ) * vCol.a;
-    gl_FragColor = vec4( col * a, a );
+    vec3 col = mix(vec3(0.035, 0.045, 0.04), mix(vCol.rgb, vec3(0.95, 0.96, 0.93), 0.45*vThin), max(m.g, max(fill, rest)));
+    col = mix(col, vec3(0.93, 0.95, 0.91), max(ink, lost));
+    float a = max(max(m.b*mix(0.8, 0.9, vThin), max(m.g, max(max(fill, lost), rest))), ink), ay = vUv.y + 0.1*big;
+    float arm = step(0.01, vArm)*step(abs(bx), 1.02)*step(0.1, ay)*step(ay, 0.25);      // steel on a dark strip: it reads in front of a window too
+    float left = arm*step(abs(bx), 1.0)*step(bt, vArm)*step(0.14, ay)*step(ay, 0.21);
+    col = mix(col, mix(vec3(0.035, 0.045, 0.04), vec3(0.86, 0.90, 0.95), left), arm); a = max(a, arm*mix(0.62, 1.0, left))*vCol.a;
+    gl_FragColor = vec4(col*a, a);
   }
 }`;
 function makeBatch(max, order, uniforms) {
@@ -1158,7 +1158,7 @@ let T = null;   // three.js temporaries, created in init
 function makeTemps() {
   const q = () => new THREE.Quaternion(), v = () => new THREE.Vector3();
   T = { qLegs: q(), qHips: q(), qHipsInv: q(), qSpine: q(), qChest: q(), qChestInv: q(), qHead: q(), qGun: q(), qGunL: q(), qFoot: q(), qA: q(), qB: q(),
-    e: new THREE.Euler(), m: new THREE.Matrix4(), vx: v(), vy: v(), vz: v(), a: v(), b: v(), c: v(), chest: v(), gun: v(), gunL: v(), head: v(), hull: v(), hue: [1, 1, 1], black: new THREE.Color(0x0b0c0d),
+    e: new THREE.Euler(), m: new THREE.Matrix4(), vx: v(), vy: v(), vz: v(), a: v(), b: v(), c: v(), chest: v(), gun: v(), gunL: v(), head: v(), hull: v(), hue: [1, 1, 1], line: [0, 0], black: new THREE.Color(0x0b0c0d),
     X: new THREE.Vector3(1, 0, 0), Y: new THREE.Vector3(0, 1, 0), ident: new THREE.Matrix4(), cam: v(), tone: new THREE.Color(), inv: new THREE.Matrix4() };
 }
 const ease = (x) => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x));
@@ -1578,12 +1578,14 @@ const part = (k, n) => (k * n) % 1;                 // another number of the sam
 const WORN = [1, 2, 0, 3];
 export const lookOf = (kin) => WORN[Math.floor(part(kin, 261) * 4) % 4];
 export const kitOf = (kin) => Math.floor(part(kin, 42) * 4) % 4;
+/** Which of three glasses, masks and helmet colours: the first bot plain, the first four each unlike the others in two of them. */
+export const tintsOf = (kin) => [16, 17, 194].map((n) => Math.floor(part(kin, n) * 3) % 3);
 function makeActor(p) {
   return {
     id: p.id, p, kind: -1, rig: null, seen: 0, seed: Math.random(), kin: kinOf(p.id), fresh: true, accX: 0, accZ: 0, away: false, mo: null, crouch: 0, brace: 0,
     x: 0, z: 0, vx: 0, vz: 0, spd: 0, dirX: 0, dirZ: -1, accLean: 0, moveW: 0, phase: Math.random(), bodyYaw: 0, legYaw: 0, tw: 0, turn: 0, back: false, pitch: 0,
     ads: 0, alert: 0, weapon: 'pulse', kick: 0, kickSide: 1, rec: 0, recAmp: 1, flare: 0, shotAt: -9,
-    flinch: 0, flinchK: 0, pushX: 0, pushZ: 1, hitHead: false, hitZone: 'body', downWay: 0, look: null, gunX: 0, gunY: 1.4, gunZ: 0, gunQ: null, handP: null, handQ: null, flash: 0, hurtByMe: -9,
+    flinch: 0, flinchK: 0, pushX: 0, pushZ: 1, hitHead: false, hitZone: 'body', downWay: 0, look: null, gunX: 0, gunY: 1.4, gunZ: 0, gunQ: null, handP: null, handQ: null, flash: 0, hurtByMe: -9, hitP: [0, 0, 0], hitAt: -9, mark: [0, 0, 0], markAt: -9, casts: false /* it is in the shadow map now (floor.js asks) */,
     state: 0, downAt: -9, downHead: false, sparked: 0, spawnAt: -9, wasAlive: false,
     shield: 0, shieldHit: 0, hadShield: false, guard: 0, over: 0, plate: 0, hp: 1, was: 0, wasAt: -9, light: newLight(),
     reach: 0, legReach: 0, tint: -1, col: null, foe: true, dist: 10, mx: 0, my: 2.15, mz: 0, pt: new Float32Array(21),
@@ -1669,7 +1671,7 @@ function stepActor(a, dt, now) {
 
   if (kind === K_MARK) { a.x = px; a.z = pz; a.fresh = false; unhidden(drawMarker, a, p, now); return; }
   const rig = a.rig, mesh = rig.mesh;
-  if (a.state === GONE) { mesh.visible = false; a.x = px; a.z = pz; a.fresh = false; return; }
+  if (a.state === GONE) { mesh.visible = a.casts = false; a.x = px; a.z = pz; a.fresh = false; return; }
 
   // motion
   const yawT = num(p.ryaw, num(p.yaw, 0)), pitchT = clamp(num(p.rpitch, num(p.pitch, 0)), -80, 80) * DEG;
@@ -1748,7 +1750,7 @@ function stepActor(a, dt, now) {
   const wantHi = S.quality > 0 && a.dist < ((S.quality > 1 ? 9 : 6) + (rig.hi ? 2 : 0)) * sc;
   const wantBoss = drone && !!boss;             // a boss wears the model with the boss parts; its rig gives it back afterwards
   if (wantHi !== rig.hi || wantBoss !== rig.boss) { rig.hi = wantHi; rig.boss = wantBoss; mesh.geometry = geometryFor(kind, wantHi, wantBoss); }
-  const casts = S.quality > 1 && a.state === ALIVE && a.dist < (mesh.castShadow ? 28 : 26);
+  const casts = a.casts = S.quality > 1 && a.state === ALIVE && a.dist < (mesh.castShadow ? 28 : 26);
   mesh.castShadow = casts;
   // what this module lights itself follows the camera's light (S.lit; neutral on the range): reflections, own glow, rim
   rig.mat.envMapIntensity = 0.75 * L.env;
@@ -1819,8 +1821,6 @@ function inView(a, r) {
   if (!FR.ok) return true;
   FR.s.center.set(a.x, 0.95 * a.size, a.z); FR.s.radius = r * a.size; return FR.f.intersectsSphere(FR.s);
 }
-/** How much stronger the outline of a figure 22 m away is than that of one at 8 m, for each step of the ladder. */
-const LINE_FAR = [0.7, 0.4, 1];
 /** An armed figure (render/trooper.js, troopmove.js): pose, material values, contact shadows, what it carries over its head. */
 function drawTrooper(a, p, rig, boss, slow, now, dt, tgt) {
   if (rig.tier !== S.quality) { rig.mesh.visible = false; dropRig(rig); rig = a.rig = acquireRig(K_TROOP); }
@@ -1833,32 +1833,38 @@ function drawTrooper(a, p, rig, boss, slow, now, dt, tgt) {
       if (hp > PLATE_AT[i] + 0.05 && m.plate[i].s) { m.plate[i].s = 0; } else if (hp <= PLATE_AT[i] && !m.plate[i].s) { Trooper.breakPlate(a, i, a.pushX, a.pushZ); if (!a.fresh) { burst(a.pt[6], a.pt[7], a.pt[8], 14, 3.4, c, 1.4, 0.45); a.flash = 1; } else m.plate[i].s = 2; }
     }
   }
-  const casts = S.quality > 1 && a.dist < (mesh.castShadow ? 17 : 15);
-  if (!down && !inView(a, casts ? 3.4 : 1.5)) { mesh.visible = false; a.away = true; return; }        // nobody sees it: no bones, no draw. muzzle() asks for them if a shot needs them
+  const casts = a.casts = S.quality > 1 && a.dist < (mesh.castShadow ? 17 : 15);
+  if (!down && !inView(a, casts ? 3.4 : 1.5)) { mesh.visible = a.casts = false; a.away = true; return; }        // nobody sees it: no bones, no draw. muzzle() asks for them if a shot needs them
   if (a.away) { a.away = false; Trooper.reset(m); }
   mesh.visible = true; mesh.position.set(a.x, 0, a.z); mesh.rotation.y = -a.bodyYaw * DEG; mesh.scale.setScalar(sc);
   const lod = Trooper.levelFor(a.dist / sc, S.pxTan / 422, S.quality, rig.lod), bid = boss ? a.bossId : '';
   Trooper.move(a, u.uB.value, Math.min(0.1, dt) / Math.sqrt(sc), now, ts, down, td);
   const kit = boss ? 0 : kitOf(a.kin);
-  if (lod !== rig.lod || rig.boss !== bid || rig.gun !== m.gun || rig.kit !== kit) { rig.lod = lod; rig.boss = bid; rig.gun = m.gun; rig.kit = kit; mesh.geometry = Trooper.geometry(lod, m.gun, bid, kit); if (rig.hull) rig.hull.geometry = mesh.geometry; }
-  if (!a.look || a.bossLook !== a.bossId) { a.bossLook = a.bossId; a.look = (boss && BOSS_LOOKS[a.bossId]) || LOOKS[lookOf(a.kin)]; a.wear = [0.15 + 0.75 * part(a.kin, 37), 0.78 + 0.22 * part(a.kin, 53), 0.9 + 0.18 * part(a.kin, 71)]; }
+  if (lod !== rig.lod || rig.boss !== bid || rig.gun !== m.gun || rig.kit !== kit) { rig.lod = lod; rig.boss = bid; rig.gun = m.gun; rig.kit = kit; mesh.geometry = Trooper.geometry(lod, m.gun, bid, kit, rig.tier === 1); if (rig.hull) rig.hull.geometry = mesh.geometry; }
+  if (!a.look || a.bossLook !== a.bossId) { a.bossLook = a.bossId; a.look = (boss && BOSS_LOOKS[a.bossId]) || LOOKS[lookOf(a.kin)]; a.tints = boss ? undefined : tintsOf(a.kin); a.wear = [0.15 + 0.75 * part(a.kin, 37), 0.78 + 0.22 * part(a.kin, 53), 0.9 + 0.18 * part(a.kin, 71)]; }
   const skin = p.bot ? '' : p.skin || 'stock';                // people show the finish they wear
-  if (rig.look !== a.look || rig.tint !== a.tint || rig.skin !== skin) { rig.look = a.look; rig.tint = a.tint; rig.skin = skin; Trooper.dress(u, a.look, c.l, skin && skin !== 'stock' ? finishOf(skin) : null, a.wear); }
+  if (rig.look !== a.look || rig.tint !== a.tint || rig.skin !== skin) { rig.look = a.look; rig.tint = a.tint; rig.skin = skin; Trooper.dress(u, a.look, c.l, skin && skin !== 'stock' ? finishOf(skin) : null, a.wear, a.tints); }
   mesh.castShadow = casts;
   if (rig.tier > 1) rig.mat.envMapIntensity = rig.soft.envMapIntensity = (L.mix || 1.4) * L.env;
   const fade = down ? 1 - ease((td - (TROOP_LIE - 0.75)) / 0.7) : ease(ts / 0.4), live = down ? Math.max(0, 1 - td / 0.35) * (calmer() || Math.sin(td * 70 + a.seed * 9) > -0.2 ? 1 : 0.1) : 1;
   u.uFade.value = fade; mesh.material = fade < 0.999 ? rig.soft : rig.mat;
   // a thin line round the figure in the team colour: enough to say "part of the game", never a glow. Faint when it stands right in front of you,
   // full where a figure is small or the place is dark
-  // (on the two lower steps the figure's own shader draws the line, and on a small figure it falls on folds inside the body too: there it grows less with the
-  // distance, by day and by night; the lowest step has so few dots that it needs more of it)
-  const near = lerp(S.ar ? 0.3 : 0.4, 1, ease((a.dist / sc - 1.2) / (S.ar ? 5 : 3.2))), away = ease((a.dist - 8) / 14), far = away * LINE_FAR[rig.tier], dark = Math.max(0.9 * L.dim, clamp((0.62 - L.level) / 0.3, 0, 1)), line = Math.max(far, dark * (rig.hull ? 1 : 1 - 0.5 * away)), ratio = R_.getPixelRatio ? R_.getPixelRatio() : 1;
+  // (on the two lower steps the figure's own shader draws the line, on fewer dots of a smaller man: it grows later there)
+  const near = lerp(S.ar ? 0.3 : 0.4, 1, ease((a.dist / sc - 1.2) / (S.ar ? 5 : 3.2))), away = ease((a.dist - 8) / 14), far = rig.tier > 1 ? away : away * away, dark = Math.max(0.9 * L.dim, clamp((0.62 - L.level) / 0.3, 0, 1)), line = Math.max(far, dark), ratio = R_.getPixelRatio ? R_.getPixelRatio() : 1;
+  const off = a.dist * 422 / (sc * Math.max(84, S.pxTan)), small = ease((off - 7) / 6), ln = lineOf(rig.tier, off, line, dark, L.level, T.line);
   const st = 0.6 * a.shield, kr = lerp(0.12, 1, st), lit = 0.55 + 0.45 * Math.min(1.2, L.level);                         // armour on: the outline goes from the team's colour to steel
-  u.uRim.value.set(lerp(c.l.r, 0.9, kr) * L.r * lit, lerp(c.l.g, 0.95, kr) * L.g * lit, lerp(c.l.b, 1, kr) * L.b * lit, Math.min(1, (0.42 + 0.48 * line) * (1 + 0.5 * a.shield + 1.5 * a.shieldHit) * near * (0.35 + 0.65 * live) + 0.8 * a.over + (ts < 0.7 ? 0.9 * (1 - ts / 0.7) : 0)));
-  if (rig.hull) { const share = lod > 1 ? Trooper.hullShare(a.dist / sc, S.pxTan / 422, S.quality) : 0, h = rig.hull.material.uniforms.uRim.value; rig.hull.visible = share > 0.01; h.copy(u.uRim.value); h.w *= share; u.uRim.value.w *= 1 - share; }   // far: the second figure draws the line, near: the shader
+  u.uRim.value.set(lerp(c.l.r, 0.9, kr) * L.r * lit, lerp(c.l.g, 0.95, kr) * L.g * lit, lerp(c.l.b, 1, kr) * L.b * lit, Math.min(1, ln[0] * (1 + 0.5 * a.shield + 1.5 * a.shieldHit) * near * (0.35 + 0.65 * live) + 0.8 * a.over + (ts < 0.7 ? 0.9 * (1 - ts / 0.7) : 0)));
+  if (rig.tier) {                                                                    // far: the second figure draws the line (on the middle tier it is part of the first), near: the shader
+    const share = lod > (rig.hull ? 1 : 2) ? Trooper.hullShare(a.dist / sc, S.pxTan / 422, rig.tier) : 0; if (rig.hull) { const h = rig.hull.material.uniforms.uRim.value; rig.hull.visible = share > 0.01; h.copy(u.uRim.value); h.w *= share; } else u.uRing.value = share; u.uRim.value.w *= 1 - share;
+  }
   // the lamp and the patch are cloth and plastic in the light of the place; they glow a little only where nothing else would show whose side it is on
-  u.uFx.value.set(Math.max(a.flash * 0.45, 2.4 * lightNow(a.light, S.time, calmer(), LIT).hit), a.guard, live * (0.05 + 0.6 * Math.max(far, dark) + 2.5 * a.flare) * L.glow, live * Math.max(0.5 * dark, 0.7 * far));
-  u.uCut.value.set(clamp(3.6 * a.dist / (sc * S.pxTan * ratio), 0.004, 0.25), clamp(0.002 * sc * S.pxTan * ratio / Math.max(0.3, a.dist) - 1, 0, 1));
+  // a hit: near by light on the spot and a thin edge, so the man stays a solid man; where he is small the whole of him lights up, or nobody would see it
+  u.uWear.value.w = ln[1];
+  u.uFx.value.set(Math.max(a.flash * 0.45, lerp(0.9, rig.tier ? 1.7 : 2.4, small) * lightNow(a.light, S.time, calmer(), LIT, true).hit), a.guard, live * (0.05 + 0.6 * Math.max(far, dark) + 2.5 * a.flare) * L.glow, live * Math.max(0.5 * dark, 0.7 * far));
+  u.uCut.value.set(clamp(3.6 * a.dist / (sc * S.pxTan * ratio), 0.004, 0.25), clamp(1.7 - 317 * a.dist / (sc * S.pxTan * ratio), 0, 1), lerp(0.007, rig.tier ? 0.028 : 0.035, small), rig.tier ? lerp(0.12, 0.2, small) : 0.35);
+  if (rig.tier) { T.a.fromArray(a.pt).applyMatrix4(S.R.world.matrixWorld).sub(T.b.setFromMatrixPosition(S.R.camera.matrixWorld)); u.uRim.value.w = Math.min(1, u.uRim.value.w * Math.max(1, (1 + veilOf(S.ar ? S.R.roomLight : null, T.a.x, T.a.y, T.a.z, u.uVeil.value)) * (0.42 + 0.48 * line) / ln[0])); }      // his outline stands out from his lit edge: twice the plain line, not twice the stronger one
+  if (rig.tier) u.uMark.value.set(a.mark[0], a.mark[1], a.mark[2], clamp((2.2 - S.time + a.markAt) / 1.2, 0, 1));
   // contact shadows: one under each foot, a wide soft one under the body; lying down only the wide one. Where the floor draws
   // a figure's shade (floor.js: the pool, the soles and what the light casts) these draw only the rest: far off, or where it does not run
   const lying = down ? ease((td - 0.4) / 0.5) : 0, al = (S.ar ? 0.8 : 0.65) * fade * (casts && !S.ar ? 0.7 : 1) * L.shade * ownShade(a), legs = -(a.bodyYaw * DEG + a.tw);
@@ -1892,7 +1898,7 @@ function stepPerk(a, p, px, pz, dt, now) {
   const can = a.can, mesh = can.mesh, u = can.u, c = a.col;
   if (a.fresh) { a.spawnAt = now; a.spin = a.seed * 6; a.plate = 0; }
   a.x = px; a.z = pz; a.fresh = false;
-  if (p.alive === false) { mesh.visible = false; a.state = GONE; return; }
+  if (p.alive === false) { mesh.visible = a.casts = false; a.state = GONE; return; }
   a.state = ALIVE;
   a.spin = (a.spin + dt * 0.8) % (Math.PI * 2);
   const ts = now - a.spawnAt, grow = ease(ts / 0.45), pulse = 0.5 + 0.5 * Math.sin(now * 3.1 + a.seed * 6), y = PERK_Y + 0.05 * Math.sin(now * 1.7 + a.seed * 6);
@@ -2015,7 +2021,15 @@ function drawLight(a, p, now) {
 }
 
 // ---------------------------------------------------------------------------------------------- events
+/** The place (arena) on a figure's cloth where a round met it, on the figure as it was modelled -> a.mark. */
+function markOf(a, x, y, z) {
+  const t = a.bodyYaw * DEG, c = Math.cos(t), s = Math.sin(t), dx = (x - a.x) / a.size, dz = (z - a.z) / a.size;
+  Trooper.bindPlace(a.rig.u.uB.value, dx * c + dz * s, y / a.size, dz * c - dx * s, a.mark); a.hitP[0] = x; a.hitP[1] = y; a.hitP[2] = z; a.hitAt = S.time;
+}
+const drawnMan = (a) => a && a.kind === K_TROOP && a.rig && a.mo && !a.away;
 function onShot(e) {
+  const h = e && e.hit, v = h && h.kind === 'player' && h.p ? S.byId.get(h.id) : null, w0 = e && e.mine ? 0.02 : 0.2;
+  if (drawnMan(v)) markOf(v, h.p[0] - e.d[0] * w0, h.p[1] - e.d[1] * w0, h.p[2] - e.d[2] * w0);
   const a = e && S.byId.get(e.by);
   if (!a || a.kind === K_PERK) return;
   if (S.time - a.shotAt < 0.02) return;   // one kick per trigger pull, however many pellets
@@ -2025,6 +2039,7 @@ function onShot(e) {
   a.kick = 1; a.rec = Math.min(1.5, a.rec + 0.45 * a.recAmp); a.flare = blink(); a.shotAt = S.time; a.kickSide = Math.random() < 0.5 ? -1 : 1;
   if (w) a.weapon = e.w;
 }
+const ZONE_Y = { head: 1.62, belly: 1.0, legs: 0.5 };
 function onDamage(e) {
   const a = e && S.byId.get(e.to);
   if (!a) return;
@@ -2038,12 +2053,15 @@ function onDamage(e) {
   if (l > 0.05) { dx /= l; dz /= l; a.pushX = dx * cy + dz * sy; a.pushZ = -dx * sy + dz * cy; } else { a.pushX = 0; a.pushZ = 1; }
   const soaked = e.absorbed > 0 && !(e.amt > 0);
   if (e.absorbed > 0) { a.shieldHit = 1; if (a.rig && !a.away) burst(a.pt[6] - dx * 0.2, a.hitHead || e.zone === 'head' ? a.pt[1] : a.pt[7] + (Math.random() - 0.5) * 0.2, a.pt[8] - dz * 0.2, 4, 2.4, STEEL, 0.5, 0.22); }
-  const amp = clamp(num(e.amt, 12) / 34, 0.35, 1) * (soaked ? 0.25 : 1) * (a.boss ? 0.4 : 1), k = a.size;      // a boss barely flinches
+  const amp = clamp(num(e.amt, 12) / 34, 0.5, 1) * (soaked ? 0.25 : 1) * (a.boss ? 0.4 : 1), k = a.size;      // a boss barely flinches
   a.flinch = Math.max(a.flinch, amp); a.flinchK = Math.max(a.flinchK, amp); a.hitHead = e.zone === 'head'; a.hitZone = e.zone || 'body';
   if (a.mo && !soaked && num(e.amt, 0) >= 28 && !a.boss) Trooper.shove(a.mo, a.pushX * 0.17 * amp, a.pushZ * 0.17 * amp);      // a heavy hit: it has to catch itself
   if (!soaked) {
     a.flash = blink(); if (a.kind === K_TROOP) struck(a.light, S.time, e.mine ? 1 : 0.6);      // the figure itself lights up, as a friend does in the camera picture
-
+    if (drawnMan(a)) {                        // where: the round has said it, or (blade, blast) the side it came from
+      if (S.time - a.hitAt > 1) markOf(a, a.x - dx * 0.2 * k, (ZONE_Y[e.zone] || 1.25) * k, a.z - dz * 0.2 * k);
+      a.markAt = S.time; a.hitAt = -9; if (e.zone === 'body') burst(a.hitP[0], a.hitP[1], a.hitP[2], 4, 2, STEEL, 0.5, 0.16);      // chips of the plate he wears there
+    }
     if (a.kind === K_DRONE && a.col) burst(a.x - dx * 0.25 * k, (a.hitHead ? 1.62 : 1.15 + Math.random() * 0.25) * k, a.z - dz * 0.25 * k, 3, 2.2, a.col, 0.8, 0.3);
   }
 }
@@ -2176,11 +2194,24 @@ function readLight(dt) {
   L.env = E && typeof E.lampShare === 'function' ? E.lampShare(L.level) : L.level;
   L.glow = lerp(1, L.level, 0.25); L.rim = lerp(1, L.level, 0.7); L.shade = clamp(lerp(1, L.level, 0.6), 0.5, 1.3); L.dim = dimOf(S.ar, L.level);
 }
+/** The line round a man. off: how far away he is, in metres as they look in a picture 90 degrees wide (a scope brings him near); line: 0 near and bright .. 1 far off or in the dark;
+ *  dark: 0..1; level: how light the place is. -> out[0] how strong it is; out[1] how much of it may fall inside him, on folds, belt and weapon (0: round him alone).
+ *  From three to five steps away on it is stronger on the two lower tiers by day, and on all of them in the dark: there it goes round him and no longer lies in his folds, and that alone
+ *  was less of his side's colour than the version before had. Inside him it falls only where he is so small that nobody sees a fold any more, sooner in the dark, and from eight metres on where it
+ *  is nearly black: there the weapon before his chest is what one sees first. */
+export function lineOf(tier, off, line, dark, level, out) {
+  const from = ease(off - 2.2), lo = tier > 1 ? 0.42 : 0.42 + 0.14 * ease((off - 2.2) / 1.7);
+  out[0] = lo + (0.9 - lo) * line + 0.14 * from * dark;
+  out[1] = Math.max(clamp((off - 19 + 11 * dark) / (16 - 6 * dark), 0, 1), 0.8 * dark * clamp((0.66 - level) / 0.12, 0, 1) * clamp((off - 3.2) / 2, 0, 1));
+  return out;
+}
+const HUE = [1, 1, 1];
 /** What a light is multiplied by where it falls on a figure: in a bright place 1, in a dim one it keeps 30 % of its colour and all of its brightness. A camera
  *  shows a room by one warm lamp in one colour, and cloth in the whole of that colour sinks into the wall behind it. r, g, b: the light. */
 export function hueLeft(r, g, b, dim, out = []) {
-  const t = tintShare([r, g, b], 1 - 0.7 * dim, out), y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  if (!(dim > 0) || !(y > 0)) { t[0] = t[1] = t[2] = 1; return t; }
+  const y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  if (!(dim > 0) || !(y > 0)) { out[0] = out[1] = out[2] = 1; return out; }
+  HUE[0] = r; HUE[1] = g; HUE[2] = b; const t = tintShare(HUE, 1 - 0.7 * dim, out);
   t[0] /= Math.max(r, 0.05 * y); t[1] /= Math.max(g, 0.05 * y); t[2] /= Math.max(b, 0.05 * y); return t;
 }
 /** How much of each light a figure takes. In the yard its own sun and sky as they are. Over the camera picture less of the
@@ -2196,6 +2227,14 @@ export function figureMix(ar, level, against = 0, sky = 0) {
   // against the light (the camera looks at a window: against 1) the side one sees has only what the room throws back, and the
   // engine has made everything dark for it already: the soft light comes back there too, or a man is a black shape before the glass
   return { env: 0.42 * calm * (1 + 0.5 * against) * (1 + 0.35 * out), fill: lerp(lerp(lerp(0.34, 0.09, ease((level - 0.4) / 0.5)), 0.34, against), 0.3, out) + 0.1 * dimOf(true, level), lamps: 0.7 * calm * (1 + 0.25 * against) * (1 + 0.6 * out), key: 0.8 * calm };
+}
+/** A man before a bright window (hook H1: RL.glare(x, y, z) = how much brighter than the room the picture is in that direction, 0..1; RL.glareCol its colour): the veil a lens lays over
+ *  everything dark there (his head most, his legs hardly: windows and the sky are up), and how much more of it gets round his edge if the light comes from behind him. x, y, z: from the
+ *  camera to his head. Near by (3 m) next to nothing of the veil: he fills the glass himself, and is dark in every photo; the edge stays. Up to 0.6 there is none and at 1 all of it: the picture is coarse, and a head that is only near a bright corner of it stands before something dark. No number from the engine: nothing. -> 0..1 */
+export function veilOf(RL, x, y, z, out) {
+  const l = Math.hypot(x, y, z) || 1, c = RL && RL.glareCol, k = c && RL.glare ? ease(((+RL.glare(x / l, y / l, z / l) || 0) - 0.6) * 2.5) : 0, d = RL && RL.dir;
+  const n = Math.max(0.05, ease((l - 1.8) / 4.2)), g = 0.045 * k * n; out.set(0, 0, 0, 0); if (k > 0) out.set(c.r * g, c.g * g, c.b * g, d ? (2.5 / n + 2.5) * clamp((d.x * x + d.y * y + d.z * z) / l, 0, 1) : 0);
+  return k;
 }
 /** What the light material of the figures needs: the scene's lamps as numbers, and where the picture ends. */
 function figureLight(R) {

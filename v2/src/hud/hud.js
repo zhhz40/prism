@@ -244,6 +244,7 @@ const KF = {
   shield: [{ opacity: 1, transform: 'scale(1)' }, { opacity: 1, transform: 'scale(1.06)', offset: 0.45 }, { opacity: 0, transform: 'scale(1.14)' }],
   tag: [{ opacity: 1, transform: 'scale(1.15)' }, { opacity: 1, transform: 'scale(1)', offset: 0.08 }, { opacity: 1, transform: 'scale(1)', offset: 0.88 }, { opacity: 0, transform: 'scale(1)' }],
   drop: [{ opacity: 1, transform: 'scale(1.25)' }, { opacity: 1, transform: 'scale(1)' }],
+  card: [{ opacity: 0, transform: 'scale(.9)' }, { opacity: 1, transform: 'scale(1)' }],      // never larger than where it settles: it would lie over what stands beside it
   jump: [{ transform: 'scale(1)' }, { transform: 'scale(1.32)', offset: 0.25 }, { transform: 'scale(1)' }],
   pop: [{ transform: 'scale(1.18)' }, { transform: 'scale(1)' }],
   gain: [{ transform: 'scale(1.35)', backgroundColor: '#fff' }, { transform: 'scale(1)', backgroundColor: HOT }],
@@ -436,7 +437,7 @@ function outNow() {
   S.outSaid = true; S.buzz = BUZZ.out;
   for (const n of [el.hurt, el.inL]) { const r = running.get(n); if (r) r.cancel(); }
   if (!calmer()) play(el.wink, KF.wink, 420);
-  play(el.respawn, KF.drop, 180, 'cubic-bezier(.2,.75,.2,1)');
+  play(el.respawn, KF.card, 180, 'cubic-bezier(.2,.75,.2,1)');
   if (G.now < S.confirmUntil && S.tagWho) S.too = S.tagWho;      // we tagged each other: my tag is not lost
 }
 const BUZZ = { tag: [45, 45, 170], out: [300, 90, 300, 90, 520], back: [70, 60, 70] };      // ms on, off, on ...: a hit is one short knock (client.js), a tag two, out three long ones

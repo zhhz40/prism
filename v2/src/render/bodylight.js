@@ -6,6 +6,7 @@ import { CALM } from '../core/calm.js';
 
 const PULSE = 0.36;                 // seconds from one flash to the next at the least
 const FADE = 8, HOLD = 0.2;         // how fast a flash goes (per second); for how long after another hit it waits instead
+const LEFT = 0.4, SINK = 3.7;         // a drawn figure (`drawn`) that is hit again and again: its light sinks to this much of the first (per second), so what one sees is a man and no white shape
 const FALL = 0.5, RISE = 0.4;       // seconds: the light runs down them when they go out, and up again when they are back
 const SLOW = 0.3, WEAK = CALM.light * 1.2;      // reduce motion: everything comes and goes in this time, and this much of it
 
@@ -21,8 +22,8 @@ export function cameBack(L, now) { if (L.out) { L.out = false; L.backAt = now; }
 
 const ease = (v, to, step) => (v < to ? Math.min(to, v + step) : Math.max(to, v - step));
 /** The light now, once a frame -> out: hit 0..1, grow 0..1 (how far the ring has opened), veil 0..1 (the cover of somebody who is out),
- *  sweep 1..0 (what of them, from the feet up, the running light has not left yet). */
-export function lightNow(L, now, calm, out) {
+ *  sweep 1..0 (what of them, from the feet up, the running light has not left yet). drawn: a figure of the game, not a real person. */
+export function lightNow(L, now, calm, out, drawn) {
   const dt = Math.min(0.1, Math.max(0, now - L.at)), t = now - L.hitAt, u = now - L.lastAt, d = now - L.outAt, b = now - L.backAt;
   L.at = now; out.sweep = out.grow = 0;
   if (calm) {
@@ -31,7 +32,8 @@ export function lightNow(L, now, calm, out) {
     out.hit = L.v; out.veil = L.veil;
     return out;
   }
-  if (L.fresh) { L.fresh = false; L.v = Math.max(L.v, L.k); } else L.v *= Math.exp(-(L.lastAt > L.hitAt && u < HOLD ? 0.1 : 1) * FADE * dt);
+  const held = L.lastAt > L.hitAt && u < HOLD;
+  if (L.fresh) { L.fresh = false; L.v = Math.max(L.v, L.k); } else if (held && drawn) L.v = Math.max(Math.min(L.v, LEFT * L.k), L.v * Math.exp(-SINK * dt)); else L.v *= Math.exp(-(held ? 0.1 : 1) * FADE * dt);
   if (L.v < 0.004) L.v = 0; else out.grow = 1 - Math.exp(-9 * Math.max(0, t));
   out.hit = L.v; out.veil = 0;
   if (L.out) { out.veil = Math.min(1, d / 0.12); out.sweep = d < 0.06 ? 1 : Math.max(0, 1 - (d - 0.06) / FALL); }

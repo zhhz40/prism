@@ -5,9 +5,9 @@ import { newLight, struck, wentOut, cameBack, lightNow } from '../../src/render/
 
 const F = 1 / 60, out = { hit: 0, grow: 0, veil: 0, sweep: 0 };
 /** Plays `secs` seconds: `at(t, L)` may set things off. Returns a row per frame. */
-function play(secs, at, calm = false) {
+function play(secs, at, calm = false, drawn = false) {
   const L = newLight(), rows = [];
-  for (let i = 0; i < secs / F; i++) { const t = i * F; at(t, L, i); lightNow(L, t, calm, out); rows.push({ t, ...out }); }
+  for (let i = 0; i < secs / F; i++) { const t = i * F; at(t, L, i); lightNow(L, t, calm, out, drawn); rows.push({ t, ...out }); }
   return rows;
 }
 /** Flashes as the accessibility rules count them: how often the light climbs by more than a tenth of full after it fell by as much. */
@@ -48,4 +48,15 @@ test('with "reduce motion" on: nothing bright, nothing sudden, the same things s
   assert.ok(Math.max(...r.map((q) => q.hit)) <= 0.35, 'weak: ' + Math.max(...r.map((q) => q.hit)));
   for (let i = 1; i < r.length; i++) assert.ok(Math.abs(r[i].hit - r[i - 1].hit) < 0.08 && Math.abs(r[i].veil - r[i - 1].veil) < 0.12, 'slow');
   assert.ok(r[3].hit > 0 && r[110].veil === 1 && r[170].veil === 0); for (const q of r) assert.ok(q.sweep === 0 && q.grow === 0, 'nothing runs up or down');
+});
+
+test('a drawn figure under a whole magazine does not stay a white ghost: its light sinks to 40 % within a quarter of a second and climbs at most three times a second', () => {
+  const at = () => { let next = 0; return (t, L) => { if (t >= next) { struck(L, t, 1); next += 0.075; } }; }, r = play(3, at(), false, true), friend = play(3, at());
+  assert.ok(r[0].hit > 0.95, 'the first one is seen at once'); assert.ok(Math.min(...r.slice(0, 16).map((q) => q.hit)) <= 0.41, 'after 0.25 s: ' + r[15].hit);
+  assert.ok(Math.min(...r.slice(0, 170).map((q) => q.hit)) > 0.3, 'and no further, or it would blink dark'); for (let from = 0; from < 120; from += 6) assert.ok(flashes(r.slice(from, from + 60)) <= 3, 'from frame ' + from);
+  assert.ok(friend[15].hit > 0.5 && Math.min(...friend.slice(0, 170).map((q) => q.hit)) > 0.45, 'the light on a real friend stays as it was: ' + friend[15].hit);
+});
+
+test('and with "reduce motion" on a drawn figure is lit exactly as a friend is', () => {
+  const at = (t, L, i) => { if (i % 6 === 0 && i < 90) struck(L, t, 1); }; assert.deepEqual(play(2, at, true, true), play(2, at, true));
 });

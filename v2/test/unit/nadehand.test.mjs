@@ -40,7 +40,7 @@ test('held: the pose rests as long as the button does, and the clock keeps its h
 });
 
 test('held: the grenade is well inside the picture and leaves the middle free, on every phone', () => {
-  for (const aspect of [2.16, 1.78, 1.33, 0.5]) {
+  for (const aspect of [2.16, 1.78, 1.33]) {                          // the stage is always wider than high (view.js turns it)
     const [x, y, z] = onScreen(HOLD, aspect);
     assert.ok(Math.abs(x) < 0.75 && y > -0.9, `${aspect}: ${x} ${y}`);
     assert.ok(y + 0.055 / (z * 0.466) < 0, `${aspect}: its top stays under the crosshair`);
@@ -57,6 +57,13 @@ test('the arm goes back, comes over and lets go in full swing', () => {
   for (let a = 0; a < END; a += 0.004) { const v = span(r(a + 0.002), r(a - 0.002)) / 0.004; if (v > top) { top = v; when = a; } }
   assert.ok(top > 4, `${top} m/s`); assert.ok(when > THROW.wind && when < THROW.away + 0.02, `fastest at ${when}`);
   assert.ok(onScreen(r(END), 2.16)[1] < -1.2, 'the empty hand has sunk before the weapon comes up');
+});
+
+test('a grenade is primed and thrown past the right of the dot: the hand never crosses it or somebody under it', () => {
+  for (const [W, H] of [[844, 390], [667, 375]]) for (let t = THROW.down; t < 1 + END; t += 0.01) {
+    const [x, y] = onScreen([...at(t, 1).rig], W / H); if (Math.abs(y) > 1.1) continue;
+    assert.ok(x * W / 2 > 92, `${W}: ${(x * W / 2).toFixed(0)} px right of the dot ${t.toFixed(2)} s after the press`);
+  }
 });
 
 test('lever and grenade leave at the moments of the rules, the hand opens with it', () => {

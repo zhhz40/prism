@@ -12,6 +12,7 @@ import { Lock, markScale } from './lock.js';
 import { makePhysics } from './physics.js';
 import { makeWorldCases } from './worldcases.js';
 import { SHEET_COLOR, SHEET_ALPHA, SHEET_SEQ } from './fxsheet.js';
+import { tintShare } from './roomlight.js';
 
 const TAU = Math.PI * 2;
 const sat = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
@@ -72,7 +73,7 @@ for (let i = 0; i < 12; i++) {                               // twelve clear hue
   const h = i / 12 * 6, f = (n) => { const k = (n + h) % 6; return 1 - 0.74 * Math.max(0, Math.min(k, 4 - k, 1)); };
   CYCLE.push([f(5), f(3), f(1)]);
 }
-const AMBER = [1, 0.80, 0.46], WHITE = [1, 1, 1], HOT = [1, 0.93, 0.78], FIRE = [1, 0.72, 0.38];
+const HUE = [1, 1, 1], AMBER = [1, 0.80, 0.46], WHITE = [1, 1, 1], HOT = [1, 0.93, 0.78], FIRE = [1, 0.72, 0.38];
 const NUM_BODY = [1, 1, 1], NUM_HEAD = [1, 0.88, 0.66], NUM_KILL = NUM_BODY;            // small and white; a head hit is a little warmer
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -649,18 +650,18 @@ function writeBolt(t, out, n) {
     L[o] = a0; L[o + 1] = b; L[o + 2] = 0.018 + 0.05 * u; L[o + 3] = SPR.line; L[o + 4] = 1.15; L[o + 5] = 0.2 * (1 - u) * (1 - u); L[o + 6] = 0; L[o + 7] = 1.6 + 1.6 * u; L[o + 8] = 0; L[o + 9] = L_AIR; o += LW;
   }
   if (t.mine) { if (!t.bare && ownStreak(t.age, b, OWN)) { a = OWN[0]; b = OWN[1]; a2 = a + (b - a) * 0.2; } else a = a2 = b; }
-  const thin = t.mine ? 0.4 : 1;                            // mine is a step from the eye: as wide as anybody's it would be a bar
+  const thin = t.mine ? 0.4 : 1, px = t.mine ? clamp(1.1 - 0.2 * a, 0.5, 1) : 1;      // mine is a step from the eye: as wide as anybody's it would be a bar; and it gets finer on its way
   if (b - a > 0.02) {
     if (S.ar && t.dim === 1) {                              // dark underlay: the bolt reads on a bright camera image
-      L[o] = a; L[o + 1] = b; L[o + 2] = t.halo * 1.25 * thin; L[o + 3] = SPR.trail; L[o + 4] = 0.1; L[o + 5] = 0.55; L[o + 6] = 0; L[o + 7] = 6; L[o + 8] = 0; L[o + 9] = 0; o += LW;
+      L[o] = a; L[o + 1] = b; L[o + 2] = t.halo * 1.25 * thin; L[o + 3] = SPR.trail; L[o + 4] = 0.1; L[o + 5] = 0.55; L[o + 6] = 0; L[o + 7] = 6 * px; L[o + 8] = 0; L[o + 9] = 0; o += LW;
       if (b - a2 > 0.02) {                                  // and a tight dark casing round the hot streak, for pale beams
-        L[o] = a2; L[o + 1] = b; L[o + 2] = t.core * 3.4 * thin; L[o + 3] = SPR.core; L[o + 4] = 0.05; L[o + 5] = 0.8; L[o + 6] = 0; L[o + 7] = 5.5 * t.k; L[o + 8] = 0; L[o + 9] = 0; o += LW;
+        L[o] = a2; L[o + 1] = b; L[o + 2] = t.core * 3.4 * thin; L[o + 3] = SPR.core; L[o + 4] = 0.05; L[o + 5] = 0.8; L[o + 6] = 0; L[o + 7] = 5.5 * t.k * px; L[o + 8] = 0; L[o + 9] = 0; o += LW;
       }
     }
-    L[o] = a; L[o + 1] = b; L[o + 2] = t.halo * thin; L[o + 3] = SPR.trail; L[o + 4] = 1; L[o + 5] = 0.9 * t.k; L[o + 6] = 0; L[o + 7] = 4.5 * t.k; L[o + 8] = 1; L[o + 9] = 0; o += LW;
+    L[o] = a; L[o + 1] = b; L[o + 2] = t.halo * thin; L[o + 3] = SPR.trail; L[o + 4] = 1; L[o + 5] = 0.9 * t.k; L[o + 6] = 0; L[o + 7] = 4.5 * t.k * px; L[o + 8] = 1; L[o + 9] = 0; o += LW;
   }
   if (t.mine && b - a > 0.02) {                             // light alone is lost on pale ground in the sun: a body of its own colour
-    L[o] = a; L[o + 1] = b; L[o + 2] = t.core * 2.2 * thin; L[o + 3] = SPR.core; L[o + 4] = 1; L[o + 5] = 0.85; L[o + 6] = 0.35; L[o + 7] = 4; L[o + 8] = 0; L[o + 9] = 0; o += LW;
+    L[o] = a; L[o + 1] = b; L[o + 2] = t.core * 2.2 * thin; L[o + 3] = SPR.core; L[o + 4] = 1; L[o + 5] = 0.85; L[o + 6] = 0.35; L[o + 7] = 4 * px; L[o + 8] = 0; L[o + 9] = 0; o += LW;
   }
   if (b - a2 > 0.02) {                                      // white-hot streak
     L[o] = a2; L[o + 1] = b; L[o + 2] = t.core * thin; L[o + 3] = SPR.core; L[o + 4] = 1; L[o + 5] = t.dim < 1 ? 0.55 : 1; L[o + 6] = 1.5; L[o + 7] = 1.8 * t.k; L[o + 8] = 1; L[o + 9] = 0; o += LW;
@@ -760,8 +761,10 @@ function impactWorld(x, y, z, nx, ny, nz, ix, iy, iz, c, k, delay, real = false,
   let rx = ix - 2 * dn * nx + nx * 0.9, ry = iy - 2 * dn * ny + ny * 0.9, rz = iz - 2 * dn * nz + nz * 0.9;
   const rl = Math.hypot(rx, ry, rz) || 1; rx /= rl; ry /= rl; rz /= rl;
   if (!soft) sparks(g, many(3 * k), RAMP.spark, px, py, pz, rx, ry, rz, 0.8, 3, 9, 0.08, 0.22, 0.012, HOT, 0.9, delay, 9.8, 0);
-  if (real) { decal(HOLE + (rng() * 4 | 0), x, y, z, nx, ny, nz, (soft ? rnd(0.07, 0.1) : rnd(0.13, 0.19)) * Math.sqrt(k), 24 + rng() * 4, soft ? 0.8 : 1, delay); tint(P.decal.d, P.decal.last, soft ? DENT : stuff, Math.min(1, S.lit)); }      // a part of that wall: with the shader's root of the room's light it takes all of it
-  else if (!S.ar || ground) { decal((sim && !ground && y > 0.95 ? HOLE : STONE) + (rng() * 4 | 0), x, y, z, nx, ny, nz, rnd(0.22, 0.32) * Math.sqrt(k), 24 + rng() * 4, 1, delay); tint(P.decal.d, P.decal.last, stuff, sh * 1.12); }
+  const stay = S.ar ? rnd(8, 10) : 24 + rng() * 4;         // the seen room drifts a little under the player's own wall: there a hole is small, short and goes softly
+  if (real) { decal(HOLE + (rng() * 4 | 0), x, y, z, nx, ny, nz, (soft ? rnd(0.07, 0.1) : rnd(0.09, 0.13)) * Math.sqrt(k), stay, soft ? 0.8 : 1, delay); tint(P.decal.d, P.decal.last, soft ? DENT : stuff, Math.min(1, S.lit)); }      // a part of that wall: with the shader's root of the room's light it takes all of it
+  else if (!S.ar || ground) { decal((sim && !ground && y > 0.95 ? HOLE : STONE) + (rng() * 4 | 0), x, y, z, nx, ny, nz, rnd(0.22, 0.32) * (S.ar ? 0.63 : 1) * Math.sqrt(k), stay, 1, delay); tint(P.decal.d, P.decal.last, stuff, sh * 1.12); }
+  if (S.ar && (real || ground)) P.decal.d[P.decal.last + RAMPI] = RAMP.burst;
   basis(nx, ny, nz);
   const chips = soft ? 0 : S.q > 0 ? many(5 * k) : 2;
   for (let i = 0; i < chips; i++) {
@@ -769,14 +772,18 @@ function impactWorld(x, y, z, nx, ny, nz, ix, iy, iz, c, k, delay, real = false,
     o = emit(s, CHIPS + (rng() * 4 | 0), RAMP.stone, px, py, pz, rnd(0.6, 1.1), sz, sz); vel(sd, o, D[0] * v, D[1] * v + 0.8, D[2] * v);
     sd[o + GRAV] = 9.8; sd[o + BOUNCE] = 0.3; sd[o + ROT] = rng() * TAU; sd[o + SPIN] = rnd(-18, 18); sd[o + AGE] = -delay; tint(sd, o, stuff, sh * 1.1);
   }
-  const jets = S.q > 0 ? 3 : 1;
+  const thick = hangs(CLOUD, x, y, z, S.time + delay), jets = S.q > 0 && !thick ? 3 : 1;
   for (let i = 0; i < jets; i++) {                           // a quick narrow jet, then the cloud it leaves
     const v = i === 0 ? 3.4 : i === 1 ? 1.7 : 0.7, big = 0.55 + 0.35 * i;
     o = emit(s, i === 1 ? DUSTY : i & 1 ? PUFF : PUFF2, RAMP.smoke, px + nx * 0.04, py + ny * 0.04, pz + nz * 0.04, rnd(0.5, 0.75) + 0.35 * i, 0.07 * k, big * rnd(0.85, 1.15) * Math.sqrt(k));
     vel(sd, o, nx * v + rnd(-0.3, 0.3), ny * v + rnd(0, 0.35), nz * v + rnd(-0.3, 0.3)); sd[o + DRAG] = 5; sd[o + GROW] = 2.6; sd[o + GRAV] = 0.25;
-    sd[o + ROT] = rnd(-3, 3); sd[o + SPIN] = rnd(-0.5, 0.5); sd[o + AGE] = -delay; sd[o + ALPHA] = i === 0 ? 0.72 : 0.5; sd[o + SOFTG] = 0.05; tint(sd, o, stuff, sh);
+    sd[o + ROT] = rnd(-3, 3); sd[o + SPIN] = rnd(-0.5, 0.5); sd[o + AGE] = -delay; sd[o + ALPHA] = i === 0 ? (thick ? 0.36 : 0.72) : 0.5; sd[o + SOFTG] = 0.05; tint(sd, o, stuff, sh);
   }
 }
+const CLOUD = [0, 0, 0, -9];
+/** A burst into one spot: the dust of the round before still hangs there, and each next round only stirs it (three clouds a round stood there as a brown wall that hid the man
+ *  behind it). A new cloud half a second after the last one or half a metre from it. at: [x, y, z, when] of the last whole cloud, kept here. */
+export function hangs(at, x, y, z, t) { if (t >= at[3] && t - at[3] < 0.5 && Math.hypot(x - at[0], y - at[1], z - at[2]) < 0.5) return true; at[0] = x; at[1] = y; at[2] = z; at[3] = t; return false; }
 /** How bright a thing made of plain matter stands there: full in the sun of the range, about a third in its shade. */
 function shadeAt(x, y, z) { const m = S.ctx.mods && S.ctx.mods.Arena3D; return S.ar || !m || !m.sunAt ? 1 : 0.42 + 0.58 * m.sunAt(x, z, Math.max(0.05, y)); }
 const DENT = [0.42, 0.4, 0.38], PLASTER = [1.12, 1.02, 0.88], STONEDUST = [0.92, 0.80, 0.63], ROOMDUST = [0.92, 0.9, 0.87];
@@ -1549,7 +1556,7 @@ function syncEnv() {
   // what lights smoke, dust, marks and chips: the sun of the range (as bright as where I stand), or the room
   const u = S.mat.uniforms, KY = S.ctx.mods && S.ctx.mods.Engine && S.ctx.mods.Engine.KEYS, sd = KY ? KY[S.ar ? 'ar' : 'sim'] : null;
   if (sd && R.camera) { V1.set(sd[0], sd[1], sd[2]).transformDirection(R.camera.matrixWorldInverse); u.uSunV.value.copy(V1); }
-  if (S.ar) { const l = u.uLit.value; u.uAmb.value.copy(l).multiplyScalar(0.62); u.uSunC.value.copy(l).multiplyScalar(0.36); }
+  if (S.ar) { const l = tintShare(u.uLit.value.toArray(HUE), 0.45, HUE); u.uAmb.value.fromArray(l).multiplyScalar(0.62); u.uSunC.value.fromArray(l).multiplyScalar(0.36); }      // the picture's mean hue is half the hue of its things (warm wood): grey dust in all of it was orange before a grey wall
   else { u.uAmb.value.set(0.42, 0.47, 0.55); u.uSunC.value.set(0.66, 0.60, 0.50); }
   const cu = S.cases.uniforms; cu.uSunV.value.copy(u.uSunV.value); cu.uAmb.value.copy(u.uAmb.value); cu.uSunC.value.copy(u.uSunC.value); if (R.camera) cu.uUpV.value.set(0, 1, 0).transformDirection(R.camera.matrixWorldInverse);
   S.numMat.uniforms.uStyle.value.set(S.ar ? 1 : 0.9, S.ar ? 0.85 : 0.5, S.ar ? 0.03 : 0.1);

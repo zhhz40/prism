@@ -82,12 +82,16 @@ check 667x375 (small phone) and 1280x720 (desktop). Headless frame rate is not r
 `renderer.info.render.calls` and triangles instead.
 
 How real it looks is judged with the photo set: `node tools/realset.cjs <tag> [--dir <tree with dist>] [--half 1|2 |
---only name,name] [--tier high|phone] [--hud 1]` takes 20 photos of the built game (soldiers at 1.6 to 20 m in a bright
-room, behind a real sofa, outside, in a warm dim room, in a street at night; the weapon at the hip, in the sights and
-firing; a boss; the training yard) into `shots/set/<tag>-<tier>-<name>.png`. The page's clock, chance, poses and camera
-picture are held, so two runs give the same dots and every difference between two tags comes from the code. The tiers
-are quality 2 at full sharpness and quality 1 as an ordinary phone plays. `--list 1` prints the names. The all-round
-photographs behind it are fetched into `.tmp/panos` (or `PT_PANOS`) and are for looking only.
+--only name,name] [--tier high|phone|low] [--hud 1] [--jobs 1|2]` takes 31 photos of the built game (soldiers at 1.6 to
+20 m in a bright room, behind a real sofa, outside, in a warm dim room, in a street at night; the weapon at the hip, in
+the sights and firing; the frame of a hit on body and leg, near by and far away; the frame before and after a heavy shot;
+marks of rounds in a real wall; a boss; the training yard) into `shots/set/<tag>-<tier>-<name>.png`. The page's clock,
+chance, poses, clothes and camera picture are held, so two runs give the same dots and every difference between two tags
+comes from the code. The tiers are quality 2 at full sharpness, quality 1 as an ordinary phone plays, and quality 0 at
+half the sharpness. The real yard has a made-up day and place that put the sun where its picture has it; the report says
+where the picture has the sun and where the game draws it. `PT_COST=120` adds what one frame of each photo costs.
+`--list 1` prints the names. The all-round photographs behind it are fetched into `.tmp/panos` (or `PT_PANOS`) and are
+for looking only.
 
 ## 2. Conventions
 - Arena frame: metres; x east, y up, z south (north = -z). `yaw` = compass heading in DEGREES, clockwise from north
@@ -963,8 +967,10 @@ person than the one meant (somebody nearer, on the same line).
   browser gives it, else 70 ms; `G.pose.lag` seconds). Aim and overlay both use that pose.
 - The virtual camera IS the phone camera. In the real world nothing moves the 3D camera except the phone: no
   recoil on yaw/pitch (`kickYaw/kickPitch` stay 0 — the aim is exactly the middle of the picture; recoil shows in
-  the blaster model, the spread and the crosshair), no explosion shake on the world camera (flash, HUD jolt and
-  haptics instead), no pull-back when downed (a HUD treatment instead).
+  the blaster model, the spread and the crosshair; until 2026-12 40 % of every kick was put on the view all the same, and a man
+  3 m away hopped 30 dots of a 1688 wide picture at a Scatter shot: now 0, `client.test.mjs`), no explosion shake on the world camera (flash, HUD jolt and
+  haptics instead; `applyShake` in engine.js leaves the camera alone while `R.isAR` and only says how strong the shake is
+  just now: `R.jolt`, 0 to 1, new each frame, gone within 0.6 s, which the weapon takes as a jolt of its own), no pull-back when downed (a HUD treatment instead).
 - Aiming down sights in the real world is a digital zoom of both layers: `#cam` is scaled about its centre by the
   weapon zoom (eased with `G.self.ads`) and the 3D field of view narrows by the same factor, so overlays stay glued.
 - Smooth and true: orientation = the smooth relative sensor (gyro + accelerometer) with its yaw slowly corrected
@@ -1712,7 +1718,8 @@ screen (`cfg.controls: 'simple'`, the default) unless it says "pro".
   - low ammo and low health: number, bar and ring say it with their colour; the words ("Low ammo", "Take cover") once in a match;
   - just back in: number and bar of my health in the colour of armor while nobody can hurt me (`.is-guard`) with a small shield beside the number (`.h-guard`),
     no words, nothing in the middle (How to play says what it means); a note about the camera check or about GPS leaves after 6 s of play (`STATUS_READ`);
-  - out: no health and no rounds beside "You are out"; my own tag takes "You lost the lead" away, for it is old then;
+  - out: no health and no rounds beside "You are out"; my own tag takes "You lost the lead" away, for it is old then; the card comes in from nine
+    tenths of its size and is never larger than where it settles (it came in a quarter too large and lay over what stands beside it for a moment);
   - trying a weapon (14.9): no clock and no score, the name of the weapon (`#hud.trying`).
 - **The picture's own words follow the same rule** (28 December, when the real look met this screen: the name and bar over a bot's head said what the
   thin line under the dot says, soft like everything the finishing pass touches; "ECHO" and "BRICK" stood beside the results table; hit numbers hung
@@ -1846,7 +1853,8 @@ reload and fire times, scoring) are untouched: everything here is how the blaste
 
 **Staging at the hip.** One pose per blaster, the same on the range and in the real world (there is no real-world
 offset any more; `Viewmodel._dbg.arHip` stays `[0, 0, 0]` and exists only for tools). `HIP[w] = { p, r }` is the rig's
-place in metres and its pitch, yaw, roll in degrees for a 844x390 picture; narrower pictures pull it in (`edgeFor`).
+place in metres and its pitch, yaw, roll in degrees for a 844x390 picture; pictures narrower than 16:9 pull it in (`edgeFor`; from 16:9 to
+19.5:9 it is held alike). The packed weapons bring their own `hip`; those with a muzzle more than 26 cm in front of the hand are held 23 mm further right and 18 mm lower than it says (`aside`, handmove.js).
 
 | blaster | p | r |
 |---|---|---|
@@ -1863,14 +1871,17 @@ place in metres and its pitch, yaw, roll in degrees for a 844x390 picture; narro
   nothing in the upper half of the picture.
 - `stagePoint(pose, pt, aspect, out)` gives where a point of the blaster lands in the picture (unit tests use it).
 
-**Held feel.** `HELD = { gain: 0.011, maxYaw: 3.2, maxPitch: 2.4, w: 13, calm: 0.3 }`.
+**Held feel.** `HELD = { gain: 0.018, gainRoll: 0.012, maxYaw: 4.5, maxPitch: 3.2, maxRoll: 2.5, w: 11, z: 0.8, calm: 0.3 }`.
 - The blaster trails a quick turn by `gain` degrees per degree-a-second of turn, capped at `maxYaw` / `maxPitch`,
-  and settles through a critically damped follower (`critStep`, exact for any frame time): no overshoot, at rest
-  within half a second.
+  and settles through a spring (`trail`, exact for any frame time) that swings 1 to 3 % past: at 100 degrees a second it is 1.8 degrees behind (until
+  2026-12 1.1, with no swing), at rest again within 0.6 s. Tipping the phone makes it lag in roll too (`gainRoll`, at most `maxRoll`).
 - A slow breath (about 4 s) moves it by a millimetre or two. Reduced motion (the system setting) cuts the lag to
   `calm` of itself, and the breath and the walk bob to 0.4 of themselves.
-- Identical in both worlds. It never moves the aim: shots go to the centre dot, and every one of these motions is
-  multiplied by `1 - ads`, so at full aim the sight does not move at all.
+- Identical in both worlds. It never moves the aim: shots go to the centre dot. At full aim (`heldAim`) half of the roll is left, turned about the line of
+  sight and not about the hand, and half a millimetre of breath along that line: 0.45 degrees at 100 degrees a second (before: 0), and the sight stays
+  on the dot (under 0.05 degrees; within a pixel in the browser check). Everything else is multiplied by `1 - ads`.
+- A blast in the real world moves the weapon, not the view: `joltAt(R.jolt)`, up to 2.8 degrees at full strength (a grenade 5 m away about half a degree). `R.jolt`
+  is the square of the engine's shake, 0 to 1, new each frame (11.3); on the range the engine shakes its own camera with the same number. Reduced motion: no shake, so no jolt.
 
 **Scope.** Raising takes the blaster's aim time (`ADS_TIME`, 1.25 times for scoped blasters; the host's `self.ads`
 drives it) and puts the sight on the exact centre of the screen (within half a pixel on the first frame at full aim,
@@ -1887,7 +1898,12 @@ out for the HUD's scope as before.
 | longshot | 0.062 | 6.5 | - | 1.4 | 0.7 | 12, 0.7 | 3.4 |
 | volt | 0.011 | 1.35 | 0.22 | 1.8 | 0.8 | 30, 0.62 | 2.0 |
 
-- The kick is an exact underdamped spring step (the same at 20 and 240 frames a second). `climb` is what each shot
+- A shot is a blow: 45 % of the way is there at once, the rest goes in as speed (`blow`), and it comes back on a softer spring (0.75 of the pace, damped 0.9;
+  `stepBlow`). 80 % of the top after 10 to 16 ms (rifles, submachine weapons; Brute 18), Scatter 21, Longshot 26 (before: 19 to 29, 39, 46); from the top to half of it takes 2.4 times as long as
+  the way up (before 1.3). Exact as well: the step is cut where the weapon turns round, so it is the same at 20 and 240 frames a second.
+- No two shots alike: back and climb are 0.82 to 1.18 of the table, from the shot's own chance, the first of a string 1.15 of that. Over twenty shots the tops
+  differ by 6 to 10 % (standard deviation over mean; before 0). In held fire a shot lands on a weapon that is still back, which evens it out: with 0.88 to 1.12 the automatics had 4 to 5 %.
+- `climb` is what each shot
   of held fire leaves behind; it eases off at 5 a second. `recoilTrace(w, shots, dt)` replays it for tests.
 - The flash is a point light just behind and left of the muzzle (reach 2 m): it lights the blaster and both gloves
   on the frame of the shot and for two to seven frames after. Its strength is `glare^2 * light`.
@@ -1899,8 +1915,15 @@ perks shorten it): `RL = { reach: 0.11, pull: 0.20, away: 0.33, back: 0.46, read
 toCharge: 0.76, charge: 0.88 }`. The support hand reaches the cell, pulls it, drops it out of the picture, brings a
 fresh one back, seats it, then works the charge (bolt, pump or slap). `reloadCell(t)` names the state. The blaster
 tips into a reload stance near the hip (roll -58 pulse, -22 scatter, -26 longshot, -14 volt) so the cell and the
-hand are in the picture and the centre dot stays clear. It plays the same however the reload began (button, flick,
+hand are in the picture. `ASIDE` (handmove.js) takes that stance 12 cm to the right and 2 cm down (Trident: not down, its magazine sits far back), and the elbow of the support
+arm with it, so loading goes on low on the right. It plays the same however the reload began (button, flick,
 empty magazine): it follows the bus event `reload` and `self.reloadUntil / reloadDur`. Swapping blasters ends it.
+
+**The fight stays in sight while the hands are busy.** At rest and in every second frame of a reload, a top-up, a switch and a grenade throw no
+dot of weapon or hand is nearer than 46 px to the centre dot, and at least 85 % of a man of 1.8 m four metres away with the dot on his middle is
+seen (`test/e2e/viewmodel.cjs --only clear`: 17 weapons, Mk 1, at 844x390 and 667x375, 136 runs: nearest 47.0 px, least 85.1 %; before, reloads came to 1 to 33 px,
+the throwing arm crossed the dot, and the long weapons rested at 38 to 46 px). `muzzle.test.mjs`, `gunmotion.test.mjs` and `nadehand.test.mjs` hold the paths in Node.
+Not in that measure: the flash grenade, Mk 3 (the same poses in less time) and the left-handed hold (a mirror).
 
 **Detail.** In the existing meshes, no new draw calls: knuckle and finger guards, a seam and tab in the finish's
 accent colour on the back of each glove, a hard shell with an accent band on each forearm. Shop finishes colour
@@ -1972,7 +1995,7 @@ The art, colours and names are ours; nothing here is taken from another game.
 - `Engine.pinCamLight(luma, r, g, b)` lights the real world as that picture would (demos and suites without a camera);
   no arguments: follow the camera again. A pinned light is the plain one: the light of the place and the film rest.
 
-**The light of the place: `R.roomLight = { v, dir, key, fill, env, soft, share, view, axis }`** (`src/render/roomlight.js`, pure sums and one small shader; the Engine drives it)
+**The light of the place: `R.roomLight = { v, dir, key, fill, env, soft, share, view, sky, axis, glare(x, y, z), glareCol }`** (`src/render/roomlight.js`, pure sums and one small shader; the Engine drives it)
 - One owner. The Engine makes this object once and nobody else writes to it or puts another in its place, in the real world
   and in the yard alike (the yard hands its facts to the Engine, see "The training yard"). From the yard into a room or back the
   light of the other place is there at once (no easing across the change of world). `view` (1 on the range): below 1 the
@@ -2000,9 +2023,31 @@ The art, colours and names are ours; nothing here is taken from another game.
   the helmet. Colours keep between 0.32 and 1.9 of each channel and take the whole cast: a man in a deep yellow room is
   deep yellow.
 - Outside by day (blue above, `clear`): a sun and hard shadows even when the sun itself was never in a picture
-  (it burns out to white and the camera hides it): share 0.62, softness 0.03, from the brighter side of the sky and at least
-  38 degrees up; 53 degrees while less than half of the sphere was seen (which side the sun is on is a guess till then, and a
+  (it burns out to white and the camera hides it): share 0.62, softness 0.03, from the brighter side of the sky (of the sky
+  alone: a sunlit wall stands opposite the sun; it counted until now) and at least 38 degrees up; 53 degrees while less than half of the sphere was seen (which side the sun is on is a guess till then, and a
   short shadow that points the wrong way shows less than a long one). Under a grey sky or indoors: `soft` 0.12 to 0.3, the shadow of a window, not of a lamp.
+- **The sun stands where it stands** (`keyWant`, `sunDir`, roomlight.js). Under a clear sky by day, if the player has given his
+  position (`G.pose.fix`, or the rough or resting `G.pose.last`) and the compass vouches for the heading (`G.pose.heading`, not
+  null), bearing and height of the sun come from place and clock (the Astronomical Almanac's short sum, 0.1 degree; asked anew
+  every 30 s). The light never asks for a position, none leaves the page for it, and it is not used under cloud, at night or
+  in a room. When the compass falls silent later in the match the sun stays where it was. The compass points to magnetic
+  north: the shadow is out by the declination of the place (a few degrees in most of the world). Without a position (solo
+  practice has none) the side is a guess from the sky; it is made once a fifth of the sphere was seen, made again
+  when clearly more was, and otherwise held until another one has pointed more than 60 degrees away for five seconds: a shadow
+  that wanders is worse than one that is somewhat out. In the test yard (`tools/realset.cjs`, sun at 177 degrees) the key stood
+  at 294 to 331 degrees and now stands at 177 in every photo. The guess without a position was checked on eleven CC0
+  photographs of streets, parks and car parks with the sun in the picture: 14 degrees out in the mean after a look round, 12
+  of 13 looks within 45. In the test yard it stays wrong (320 degrees, the same in every photo): that place is drawn, its sun
+  is behind a house and its sky picture is bright on the other side. **A sun found that way stays** (`makeKeyHold`): how much sky is in the
+  picture says whether it is asked for the first time, not whether it still shines. It is let go after 20 seconds on end under a roof (`sky`
+  under 0.5). Before, a turn towards the house took it away and the guess came back: on one full turn in the yard the light walked from
+  177 to 232 degrees and every shadow with it; now it stays at 177.
+- **Glare** (H1): `R.roomLight.glare(x, y, z)` takes a direction from the eye (world, any length) and returns 0 to 1: how far the
+  camera picture behind it outshines the place (0 up to 1.2 times the mean of the sphere, 1 from 2.6 times on, white counted as
+  brighter than it looks), eased over a second (`glareStep`). 0 where nothing was seen, on the range and under a pinned
+  light. `R.roomLight.glareCol` (THREE.Color, linear, unit brightness) is the colour there, of the last call. For the haze and
+  the lit edge of somebody who stands before a window. actors.js asks it for every man on qualities 1 and 2 (`veilOf`): the veil over him and his stronger
+  outline before a bright window (13.22).
 - A bright background (`lightView`): when the part of the sphere now in the picture is brighter than the place as a whole,
   the camera has closed, and what stands in the room is darker by `view^0.7` (0.4..1.2), as in a photo against a window; the
   key lamp then stands behind the figure and lights its edges (never lower than 20 degrees above the horizon).
@@ -2031,7 +2076,10 @@ The art, colours and names are ours; nothing here is taken from another game.
 - Every lit and every basic material gets a few lines at the end of its shader (`film.js`, a chunk three.js includes
   anyway: no extra pass, no extra texture, so it reaches the ordinary phone at no cost one can measure): grain in cells as
   large as a camera pixel is on the screen, in brightness and a little in colour, new sixty times a second by the game's
-  clock (the same moment drawn twice is the same picture); the black lifted to the video's; and a softening that mixes each
+  clock (the same moment drawn twice is the same picture); the black lifted to the video's (`filmBlack`: 0.8 of the darkest value of the
+  last eight seconds, for that is told from coarse dots, and 0.18 at most; up by 0.01 a second, for a white wall has no black to show, down within a second and never in one step). Men and weapon take all of it in a room and only up to 0.045 under
+  the open sky (`filmLift`): in the sun dark cloth is what a man is seen by, and with the whole of it he was as pale as the grass (15 m off in the
+  yard, chest: 116 with it, 97 now, 85 before this look; tier 1). The shade on the floor still ends on all of it. And a softening that mixes each
   pixel with its neighbours in its block of 2 x 2 from the differences the chip has anyway (0.45 at most, or the blocks
   show; a little more while the phone turns quickly). One uniform, `ptCam` = (noise, softness, cell, black), sent only when
   it moved. The softness taken from the camera picture is 0.5 at most (`filmSoft`, `SOFT_MAX`), however soft that picture
@@ -2044,6 +2092,10 @@ The art, colours and names are ours; nothing here is taken from another game.
 - The finishing pass of the strong phones (14.13) does the softening properly, with the same numbers: as soft as the
   camera picture is on the screen, the grain on top, and a smear along the turn while the shutter is open (longer in the
   dark). There the chunk only lifts the black.
+- The black, measured on the photo set as the darkest 0.5 % of a box round the weapon (0 to 255): the limit was 0.045 until this round, and in
+  the sun a phone picture has no real black. yard6: 17 before, 55 now, 59 in the bare picture. yard15: 20, 63 and 53. Living room (sofa): 26, 39 and 47. Street at night: 22 before,
+  26 now. Reading room and firelit room unchanged (8 and 5). In the garden with the boss the picture's black is about 20 and everything drawn is up to 9 paler there than before.
+  These places are photographs and drawn rooms: a phone in real sun has not confirmed the numbers yet.
 - Measured on the photo set (`tools/realset.cjs`): in the yard the picture's edges are 0.30 to 0.36 steep, the drawn man
   was 0.64 to 0.67 and is 0.37; indoors both are 0.5 to 0.6. Nothing is drawn over the camera picture itself.
 
@@ -2079,7 +2131,7 @@ The art, colours and names are ours; nothing here is taken from another game.
 **Tests**: `test/unit/engine.test.mjs` (mapping, tint, smoothing, the lamps' share), `test/unit/vision.test.mjs` (`meanColor`,
 `Vision.tone`), `test/e2e/light.cjs` (lamps, exposure and Fx follow; the blaster, the gloves, what they mirror and what
 a drone mirrors come out at the room's level once, the shot flash keeps its strength; 16 x 8 px once a second and
-nothing else; a room going dark), `test/unit/roomlight.test.mjs` (a window, an even room, a yellow room, sun and grey sky, the camera's closing, fading, the reflection map after a lost 3D view), `test/unit/floor.test.mjs` (the quad of a shadow holds all of it and no more), `test/e2e/fx.e2e.cjs` (the line, the ring, no mark on a real person, the puff, debris and smoke, boss
+nothing else; a room going dark), `test/unit/roomlight.test.mjs` (a window, an even room, a yellow room, sun and grey sky, the sun's place against the almanac, the held guess, glare, the camera's closing, fading, the reflection map after a lost 3D view), `test/unit/floor.test.mjs` (the quad of a shadow holds all of it and no more; its shape against the soldier's own mesh, its darkness, colour and length: the shader itself is worked out in numbers, `test/unit/glsl.mjs`), `test/e2e/fx.e2e.cjs` (the line, the ring, no mark on a real person, the puff, debris and smoke, boss
 arrival, budgets). Pictures: `tools/fxlook.cjs` writes `shots/look/<label>-<scene>-<step>.png`.
 
 #### Who is hit, who is out (`src/client/stands.js`, `src/render/bodylight.js`, `lock.js`, `actors.js`, `src/hud/hud.js`, `src/audio/audio.js`)
@@ -2098,7 +2150,7 @@ Said to everybody, in the noise of a real game, at arm's length: by shape and wo
   the further one goes above the nearer one. The lock stays on a person who is out while the camera has them (`Lock.out` = their id), in the sights or beside them (13.10).
   When a look says that nobody stands there any more the cover goes at once (`Lock.body.k`, 24/s: no stripes on an empty path) and the mark fades where it is
   (`Lock.going`); it does not slide to where GPS puts them. At the edge of the picture the mark is held in and its arrow points out to them (`is-l`, `is-r`).
-  Somebody the camera does not have gets a mark by GPS only where it points better than 20 degrees and at nobody who is still in. A bot that is hit lights up itself (the same light, `uFx.x`) and falls as
+  Somebody the camera does not have gets a mark by GPS only where it points better than 20 degrees and at nobody who is still in. A bot that is hit is lit where the round met him and stays a solid man (14.16, "A hit"), and falls as
   before; the line under the dot, the mark at the dot and the sound are the same for bots.
 - **Everybody who is out carries it, not only the one under the dot** (`beside` in lock.js): when I aim at the next friend the first one keeps light, stripes and sign, up to three at once with the lock. The looks follow them by number
   (`crowd.js`, 11.2.1), `Who.beside` says who it is, once a look: more strictly than under the dot, where a shot would show the mistake. It has a memory of its own (`side` in stands.js): what the looks see
@@ -2243,6 +2295,11 @@ What had to be settled where the play screen, the blaster, the light and the dro
   smoke of 13.20 at hull height where it was tagged, and the machine itself tipping over, dropping and dissolving
   (13.21). A badly hurt drone trails its own dark smoke and sparks (13.21). The line of a drone's shot starts at
   `Actors.muzzle`, the emitter's tip.
+- **What the light and the men tell each other** (both do without it: a missing answer is the picture as before). The
+  light gives `R.roomLight.glare(x, y, z)` (0..1: how much brighter than the room the picture is in that direction) and
+  `glareCol`; a man in front of it gets a veil and a lit edge (14.16, "Before a bright window"). The man that
+  `Actors.figure(id)` returns carries `casts`: true while he is in the shadow map, false when he is far, out of the
+  picture, gone, or below the best quality; the floor then draws his shadow itself.
 - **Checks.** `test/e2e/light.cjs` (the blaster and gloves, what they mirror, the shot flash and what a drone mirrors,
   in a dark room and in sunlight, each at the room's level once), the `light` part of `test/e2e/viewmodel.cjs` (the
   same through the pinned camera light), its `game` part (the lock plate clear of the muzzle at 844x390 and 640x360,
@@ -2295,20 +2352,28 @@ What the judge and the review found, and what was done (`test/unit/reallook.test
   ground (`test/e2e/viewmodel.cjs --only sight`). Difference of the mark from the glass round it (Lab), in the game before and now,
   phone: white wall, dot 32.4 and 33.1, ring 45.5 and 45.6; bright window 20.1 and 20.5, 29.8 and 30.5; the rim at the
   heart of the dot is 11 to 14 steps of lightness darker than it was.
+  Since then the rim takes nearly nine tenths of the light at the edge of the heart (it took two thirds), because a small mark was still
+  lost on a white sky: on white and on sky, eight sights, the rim is at its weakest side 93 to 164 steps of 255 darker than the
+  field (before 63 to 103); the heart is as large as it was (half its light at 5.75 and 5.78 dots, 4.34 and 4.37, 4.62 and
+  4.62), in its old place. Against the glass (Lab) the ring stands at 55 (45). **The heart of the round dot is white** (`aimWhite`), as the dot at the hip is and as
+  the player asked; it kept seven tenths of the weapon's colour and was peach (255, 215, 173). So on white it is no longer its colour that shows it (heart against
+  glass 33 on a white wall before, 30 now; 30 and 17 on white cloud) but the dark rim: 58 and 69 steps of lightness under the glass, 85 and more under the heart (75 before).
+  `viewmodel.cjs --only sight` asks for just that: a white heart, and a rim far from both. The ring keeps the weapon's colour.
 - **The weapon.** The gleam of a lamp and what is mirrored use the roughness without the rubbed patches (the mirror half of
   them), and rubbed polymer pales by 0.12, not 0.5: seen at a slant a lit flat stood in pale clouds. No point of a dull coat
   mirrors brighter than a wide patch of the place would (`rgTop`). Weapon and gloves take 65 % of the hue of the place's light
   (`tintShare`, `handHue`), all of its brightness: the mean colour of a picture overstates the light where the things have a
   colour of their own. In a dim place (`dimOf`, above) 30 %, as the figures: the lamps through `handHue`, what comes from all
   round through `PLACE.hue` (`uEnvHue`), and there the tan of the glove goes darker and greyer, or by lamp and street light it
-  was a bare hand. Measured in `test/e2e/light.cjs place`: of an orange lamp's colour glove and weapon took 86 and 98 %, now 32 and 31.
+  was a bare hand. Measured in `test/e2e/light.cjs place`: of an orange lamp's colour glove and weapon took 86 and 98 %, now 37 and 37 (32 and 31 while the made-up place had no dark spot in it: the camera's black was taken for grey then and paled both). The leather
+  alone (red against blue, as a logarithm, in grey light): 0.37 dim and 0.53 bright, 0.50 dim without that term; the tan glove had 0.44 and 0.91.
 - **Review.** The view against the light is eased over a second (`viewStep`; a new look came once a second and every figure
   jumped with it). A packed weapon follows the ladder (`realLevel`: its bumps and its second mirror copy go and come with
   the step, where it kept the material it was made with). The hash's MIT notice is inside the shaders.
 - **Not a fault of the look:** men on a chair and the boss on a hedge in the test photos. The photo tool sets figures at fixed
   bearings into panoramas that have no depth; in the game Real cover (17) and the floor keep them off things.
-- **Open:** the glove has no stitching (the live one had; it is in the pictures of the hands pack); a cast shadow in the sun
-  reads as a cross where the arms are held out; the cloth of a man close up.
+- **Open:** the cloth of a man close up. (The cast shadow that read as a cross is a body's now: 14.16; the glove has its
+  stitching again: tools/hands.)
 
 ## 14. The armoury and the phones (owner direction) — overrides anything above that disagrees
 The owner asked for "all CS2 type weapons and the switch animations and the crosshairs and weapons and their damages and
@@ -2431,7 +2496,7 @@ drawn in its own style, ready exactly at `drawUntil` (`drawClock`, also after a 
 tier's plain model, at most 7 draw calls in hand, under 60 ms to build on this machine.
 
 `render/gunmotion.js` holds the moves as plain numbers (tested in Node): offsets from rest in seven channels, five draw
-styles (snap, lift, rack, heave, flick), three inspects, the swings. A move cut short hands its place and speed to the
+styles (snap, lift, rack, heave, flick; each settles to the right of the dot, not under it), three inspects, the swings. A move cut short hands its place and speed to the
 next one and dies out, so nothing jumps. `render/gunskin.js` holds the finishes, the light cards and the textures.
 A blaster is at most four meshes (solid, markings, glass, light); `kit.fuse()` writes the number of its kit group on each
 vertex and the shader moves it with that group's row of the `part` uniform, filled from the group nodes before the solid
@@ -2445,7 +2510,7 @@ Reloads: `RL`, or `RL_COVER` with a top cover; the control is worked only when t
 To see a move: `node tools/vm-try.cjs <name> --film 8 switch-pulse-scatter inspect-pulse swing-heavy reload-pulse` writes
 eight frames of each side by side to shots/look/.
 
-**What the packed weapons are made of** (`render/realgun.js`, program key `real4`; the packs in `assets/guns` are unchanged).
+**What the packed weapons are made of** (`render/realgun.js`, program key `real6`; the packs in `assets/guns` are unchanged).
 The pictures of a pack say how much metal a point holds; the shader reads four kinds of stuff from it and lets each answer the
 light in its own way: moulded polymer and rubber (none: dull, grainy), anodised aluminium (about a third: dark, an even satin
 sheen), phosphated steel (more than half: duller and greyer) and steel or brass left bright (all: a mirror in its own colour).
@@ -2474,10 +2539,21 @@ Sight glass (`realGlass`): clear to look through and a shade darker, a breath of
 amber at a slant), a touch darker to its rim (both panes together take a fifth of the light; it has neither grain nor the camera's black of its own, both are in the picture behind it); it bulges like a lens, so from the side each point of it mirrors another part of the
 place, a window brightly and a wall hardly. What it mirrors is held at 1.5 (the engine's picture of a room has windows many
 times as bright as the walls: unheld, the glass was a green lamp at the hip and a veil over the sight picture), and it is clear
-from 23 degrees off its axis inwards. On the weapon itself the gleam of the key lamp is held at 0.2 on dull faces (roughness
+from 23 degrees off its axis inwards. Looked through, its coating has no colour left from the tube's wall outwards (`gGrey`): the
+tube round the window stood there as a green ring. The middle keeps its breath of blue, which sets the lit mark off, and from
+the side the glass is as green as it was. Of the colour of a lamp it mirrors the share the weapon takes (`uEnvHue`, 13.22).
+Colour of the tube's wall in the aimed view of the lamp-lit room, 0 grey to 1: 0.33 before, 0.12 now (dot by dot, where the
+grain of the camera alone makes about 0.2: 0.41 and 0.19; phone 0.42 and 0.22, low 0.21). On the weapon itself the gleam of the key lamp is held at 0.2 on dull faces (roughness
 above 0.5; polished ones up to 3): the lamp stands for the window, which is in the mirror picture already, and its gleam on
-a dull flat seen at a slant was a white sheet in the middle of the aimed view. None of three.js's lights are worked out for it. The aim dot is a small lamp: a full
-heart, a little light round it, and a dark shade under both (0.42) so that it reads on a sunlit wall and in a dim room alike.
+a dull flat seen at a slant was a white sheet in the middle of the aimed view. Half polished flats still showed it (the anodised
+receiver top under the sight, window ahead), so from quality 1 up the limit also falls with the slant, to 0.05 for whatever
+is no bare metal (`rgLid`); what faces the eye, bare metal and the metal finishes of the shop keep their gleam. Dots brighter
+than 220 of 255 on that flat: 6.7 % before, 1.0 % now (phone 6.5 and 1.0; quality 0, untouched, 1.3). None of three.js's lights are worked out for it. The aim dot is a small lamp: a full
+heart, a little light round it, and a dark shade under both (0.42, 0.88 at the edge of the heart) so that it reads on a sunlit wall, on a white sky and in a dim room alike.
+**A black coat stays black** (`SHEEN`, qualities 1 and 2): what it mirrors and the gleam on it together are held at 0.11 (linear), with a soft end, wherever the thing is
+neither bare metal, nor rubbed bright, nor paint of the shop. Held flat to a window, as in every reload, the whole side of the rifle mirrored it and was silver. Film `reload`,
+phone, the side of the receiver (mean and brightest twentieth, 0 to 255): 181 and 252 before, 107 and 153 now; later in the move 155 and 249, now 90 and 141.
+
 Tried and taken back: reading the pictures coarser on the parts nearest to the eye (a phone lens is soft up close) cost a
 sixth of the weapon's drawing and softened no outline; choosing the mirror copy by lot showed as a pattern in the night picture;
 asking for the wear picture at an even width on slanted faces (`textureGrad`) cost a tenth of the weapon's drawing in software
@@ -2682,6 +2758,7 @@ hides the weapon (`A.stow`), feeds breath, walk and lag (`handFeel`) and plays o
 cameras and `THERE`, the size against life at which props.js draws a grenade as it leaves a hand (1). Change that first size in props.js and change
 `THERE` with it. The hand's own grenade is gone from the release on. It sets the camera of this frame first, so a turning phone moves nothing. `_dbg.probe().hands` tells all.
 Reduced motion: same steps and times, half the turning.
+Pin, wind-up and throw pass the dot on its right (before, the hand crossed it to 99 px on the left; nearest dot of glove, sleeve or weapon now 49 px); the arm that pulls the ring hangs down out of the picture's middle (13.19). The arm swings through, down and forward, so the hand is at its fastest when it lets go: the grenade goes on at 1.12 times its speed on the picture.
 
 **Models.** `assets/guns/gun-nade.js`, `gun-flash.js`: packs of the forge (groups body, lever, ring; both hands fitted: right hand round the
 body, left forefinger through the ring). `IN_HAND` in gunpack.js lists them; they are asked for with the loadout: nade always (unless
@@ -2721,6 +2798,13 @@ fingers, suede palm with two patches of grain leather, moulded guards over the k
 with a rubber tab, a ribbed cuff. A field-jacket sleeve 0.63 m long (`sleeve` in the pack) on an arm of true size (wrist 59 x 43 mm, forearm 91 x 81 mm):
 its folds come from a cloth run (the cloth bunches behind the cuff and at the elbow) and from pressed creases painted over it (height and shade),
 with hem band, tab, felled seam and elbow patch. No skin, no insignia.
+- **Seams.** By daylight the plain tan leather read as a bare hand. Now it is a sewn work glove: a groove 2 mm wide and dark for 1.4 mm along every
+  seam, thread about a third lighter than the leather beside it, dark piping along the back panel between the fingers, the thumb set in with a seam
+  all round and two rows of thread, three darts on the back of the hand, the edge over the strap and the hem of the sleeve sewn twice. The leather
+  is a greyer and darker one: colour strength (max - min) / max on photo `boss` 0.13 (was 0.26), the strap 0.06 (0.21); in the dim room and on the
+  night street the leather is 5 % darker than it was, on all three qualities. Across the base of the thumb on `cropgun`, plain before (3 steps of
+  lightness), a seam is a step of 22 to 25 within two dots. On the low quality the thread is faint; there the strap, the dark side of the thumb
+  and the patch say glove. Only the three pictures changed: mesh, sizes and fits are the same to the byte. 281 KB (was 272).
 - `handFit(def, hand pack, weapon pack, id)`, called in `weaponSteps` and in nadehand.js right after `realDef`: `fit[id]` of the hand pack holds, for
   each of the 18 weapons and both grenades, the fingers as they were closed on that weapon's own mesh (`grip`, `hold`, `cell`, `pull`) and `shade`, the
   light every glove point keeps in each of them. They go over the weapon's own `def.poses` and `shade` (those were made for the hand mesh before this
@@ -2732,8 +2816,10 @@ with hem band, tab, felled seam and elbow patch. No skin, no insignia.
 - Living arms. `armLife` (handmove.js) moves only the elbows, and by that the forearms: breath (6 mm, a little after the chest), a step (10 mm), a turn
   (5 mm for each degree the weapon trails) and a kick (back by 1.4 times the weapon's own way, down and apart; it follows the weapon's kick at 10 a
   second, so the arms come back after the weapon). A third of it at full aim, 0.4 of it in calm play. The weapon and the white dot do not move by it.
-- Made outside the game folder with the forge of the weapons: hands.py (model, bake, paint), tools/refit.py (close the fingers, open any that still
-  goes into the weapon, shade), tools/through.py (how deep any glove point is inside a weapon), tools/packhands.py. Material, all CC0: MakeHuman base
+- Paint: `tools/hands` (SOURCES.txt there says the steps; colours, seams and thread are in `surfaces` of hands.py; about a minute, no Blender) and
+  `tools/packhands.py`; from the raw bake they make the shipped pack byte for byte. Made outside the game folder with the forge of the weapons: the
+  model and raw bake (hands.py), tools/refit.py (close the fingers, open any that still
+  goes into the weapon, shade), tools/through.py (how deep any glove point is inside a weapon). Material, all CC0: MakeHuman base
   mesh (MPFB2 asset pack); ambientCG Fabric061, Fabric070, Fabric074, Fabric075, Fabric077, Leather037, Leather039.
 
 **Nothing in hand yet** (match start, respawn, after a throw): `playDraw(..., skip = true)` starts below the picture. Before, the weapon was seen at rest for
@@ -2759,23 +2845,28 @@ seconds: `single-`, `burst-`, `last-`, `first-`, `scope-`, `walk-<w>`, `swingt-<
 #### The place: src/render/arena3d.js
 - The yard is a real place, photographed: the empty asphalt lot of a driving school on a day of sun and cloud. One all-round photograph, CC0: polyhaven.com/a/driving_school ("Driving School" by Sergej Majboroda). Nothing else is in the pack. No people, no readable signs.
 - It is laid out as the place it shows. The camera of the photograph stood 1.5 m over the ground at x 0, z -6 of the yard (`PLACE`); north is -z.
-  - Ground: flat, to where things stand up (42 to 85 m off, `PLACE.far`). On the lot it is the lot's own asphalt seen from above: `macro` (its slow tone, 128 m across, tyres near the yard painted out) times `tile` (12.8 m of the asphalt round the tripod as grain that repeats) times `micro` (1.6 m, near the eye, quality 1 and up). Far out (55 m and more from the middle of the yard) it is the photograph's own ground, looked up from where the photograph was taken. So it is beyond the kerb in the north (20.3 m from the tripod, 4.3 m outside the net), but only from 13.5 to 30 m from the eye on (`PLACE.verge`): the photograph was taken low and 20 m off, so close up its verge is all streaks. Nearer than that the verge is its tone from `macro` and a rough grain.
+  - Ground: flat, to where things stand up (42 to 85 m off, `PLACE.far`). On the lot it is the lot's own asphalt seen from above: `macro` (its slow tone, 128 m across, tyres near the yard painted out) times `tile` (12.8 m of the asphalt round the tripod as grain that repeats) times `micro` (1.6 m of the finest grain, quality 1 and up; it holds nothing coarser than 2 cm, so a few metres off it is flat by itself and its 1.6 m never show). Far out (55 m and more from the middle of the yard) it is the photograph's own ground, looked up from where the photograph was taken. So it is beyond the kerb in the north (20.3 m from the tripod, 4.3 m outside the net) and, on quality 1 and up, from 8 to 11 m outside the net on the other sides (there the hedges throw their shadows), but only where the eye is not much nearer to it than the lens was (from 0.5 to 0.8 of the lens's distance on): the photograph was taken low and 20 m off, so seen from close by its verge is all streaks. There the ground is its tone from `macro` and a grain, a rough one north of the kerb.
+  - The asphalt is grain everywhere. A photograph taken from 1.5 m up holds the ground 6 m off in dots four times as long as they are wide; laid flat they are streaks that all point at the tripod. So `tile` keeps of the photograph what it holds in every direction alike (cracks, joints, stains, worn places), and the fine grain is laid on it in pieces from the sharp 3 m round the tripod, out of the same kind of lane. The pieces are only moved, never turned or mirrored: every stone of the lot is lit from the south, a turned one would be lit from elsewhere. The lanes' joints run straight through from tile to tile, and no crack comes again within 6 m.
+    Streakiness (0 = grain, 1 = lines; tools/range/streak.py) of the most streaky 0.8 m of `tile`: 0.26 (it was 0.81), of `micro` 0.27 (0.48). In the photo `trainlook`, bottom left, 0.23 on the high and 0.18 on the phone tier (0.57 and 0.64); no box of near ground above 0.35 except one that holds the shadow of a pole. The low tier is drawn small and stretched to the screen, so it stays rougher: 0.25 bottom left (0.65), single boxes up to 0.60 (0.69).
   - Far things (trees, houses): drawn on a wall where they stand, so they stay there when you walk. The ring of the picture is cut out along tree tops and roofs (alpha). Where the ring is clear it carries no light of its own: a thing counts as no brighter than 1.25 times what the photograph shows there, or pale bits of cloud would walk with the trees.
   - Sky: behind and above them, looked up by the direction you look in. It is at no distance: it never moves, stretches or swims. The picture has the sky filled in behind the trees and no twig is left in it: thin dark things are closed up, in the filled-in part and in the open sky within 2.5 degrees of a tree. Cloud shapes are borrowed from the open sky further round, only the bright ones (0.9 to 1.6 of the tone), fading in over half a degree from the outline of a tree: a dark shape or one that ends on the outline reads as a stain. One cloud in full sun on the willows in the north-east is named sky by hand (bearing 54 to 64, 4.7 to 8.5 degrees up).
   - The picture `pano` (4096 x 2048, the one picture that may be so big): top half the whole sky from -2 degrees up; bottom half the ring -4.5 to 18.5 degrees in two rows of 180 degrees, 22 dots a degree, 8 dots of margin all round. Light is stored as t = sqrt(L / (L + 1)), the ring times its alpha. The shader hands the slopes over itself (textureGrad): no seam.
-- The edge of the yard is a ball net (4 m, 10 cm mesh) on 28 steel poles, built in code (`NET`). It is the only thing that stands, and it stands on the wall line. The net is drawn as twine near and as the share of the view it covers far off. Its poles and the net throw their shadow on the ground in the ground's shader (the sun's way back to each side of the fence).
+- The edge of the yard is a ball net (4 m, 10 cm mesh) on 28 steel poles, built in code (`NET`). It is the only thing that stands, and it stands on the wall line. The net is drawn as twine near and as the share of the view it covers far off. Its poles and the net throw their shadow on the ground in the ground's shader (the sun's way back to the two sides of the fence that can shade a place; where the sun comes in over both, nothing is worked out). Remarks inside a shader ship with the page: they stand above it instead.
 - Light. The sun of the photograph is the key light: `PLACE.sun` goes into `Engine.KEYS.sim` at init, so live shadows, the weapon's light and the effects use it. Shadows on the ground are the ground times `PLACE.shade` (what the sky alone leaves). `Arena3D.sunAt()` is 1 everywhere: an open lot.
   - The yard does not own `R.roomLight`: the Engine does, here too. Arena3D hands over what the photograph says with `Engine.setRange({ env, sun, key, fill })` and keeps the same numbers as plain facts (`Arena3D.info().light = { key, fill, sky }`). key: the sun as a share of today's key lamp (0.88, 1.01, 1.09); in the yard the Engine multiplies its key lamp by it, so `R.roomLight.key`, the lamps the men read and the weapon's lamps all show the photograph's sun. fill 0.3: what the hemisphere lamp may add, because env (the photograph as reflections, the Engine's own filter) holds the whole sky; the Engine multiplies its hemisphere by it. sky (2.3, 2.3, 1.9): the sky's light alone as a share of today's hemisphere, for what is lit without env. `R.roomLight.env` is null in the yard: readers fall back to `R.env`, which is the photograph.
   - Numbers of the place (scene light, 1 = white paper): sun on paper facing it 1.64, 1.57, 1.26; sky on flat paper 0.38, 0.49, 0.55; sun 32.4 degrees up, from south-south-west.
 - A weak chip ('low') gets pano and tile at half size.
 
 #### Loading
-- assets/range-pack.js (2.1 MB; four WebP pictures and the numbers of the place) is asked for by Arena3D.update when !R.isAR and G.phase is not 'home'. The menus never load it.
+- assets/range-pack.js (2.25 MB at most, yard.test.mjs; four WebP pictures and the numbers of the place) is asked for by Arena3D.update when !R.isAR and G.phase is not 'home'. The menus never load it.
   A screen that knows a yard match is coming may call `Arena3D.load()` early (it only asks once). Until it is there the fence stands on a plain grey ground under the plain sky colour.
 - Service worker: names in build.cjs LATER are not fetched ahead; the first use stores them in cache 'prism-packs-1' under their content hash.
 
 #### Rebuilding the yard (tools/range)
-- Fetch driving_school_8k.exr from polyhaven.com (CC0). `bake.sh tools/range/exr.py <exr> <work>/pano8k.npy` (Blender's Python reads EXR), then `python tools/range/photo.py <work> <out>` (numpy, scipy, Pillow; 6 minutes) and `python tools/range/pack.py <out>` (writes assets/range-pack.js, PT_OUT overrides).
+- Fetch driving_school_8k.exr from polyhaven.com (CC0). `bake.sh tools/range/exr.py <exr> <work>/pano8k.npy` (Blender's Python reads EXR), then `python tools/range/photo.py <work> <out>` (numpy, scipy, Pillow; 6 minutes): pano, macro, the numbers of the place.
+- The asphalt comes from the same photograph at its full size: driving_school_16k.exr (306 MB, CC0, same page). `bake.sh tools/range/exr.py <16k.exr> <work>/ground16k.npy 0.5` (the ground alone), then `python tools/range/grain.py <work> <out>` (2 minutes): tile, micro. It writes v_crack.png to look at: what it took for a crack and kept sharp.
+- `python tools/range/pack.py <out>` packs the four (writes assets/range-pack.js, PT_OUT overrides) and measures the asphalt as it does (`m.grain` in the pack: most streaky window of tile and micro, weakest and strongest grain, how alike the two most alike pieces of crack within 6 m are). yard.test.mjs reads these and fails above 0.3, 0.3, 1 to 3, 0.85.
+- `python tools/range/streak.py <photo> [boxes]` measures the ground in a photo of the game.
 - photo.py holds every choice: where the tripod stood in the yard (CX, CZ), which way is north (PSI), the camera height, which tyres are painted out, how the skyline is cut (it writes v_cut.jpg and v_sky.jpg to look at: the ring over pink, and the sky behind). It prints the numbers of the place; `PLACE` in arena3d.js must repeat them (yard.test.mjs checks).
 - `node tools/range/clock.cjs <tree before> <tree after> --q 0|1|2` says what the yard costs: two built trees in a yard match, drawn in turn (A B B A) with the same sweep of the view, on the page's own clock.
 - `node tools/range/walk.cjs <tag>` takes the yard's own photos (standing, turned to every side, 10 m further each way, corners, fence, feet, sun): the test for "is it a place". It is tools/realset.cjs with other photos.
@@ -2789,17 +2880,29 @@ seconds: `single-`, `burst-`, `last-`, `first-`, `scope-`, `walk-<w>`, `swingt-<
 - Whatever is shorter than a frame is drawn for one frame at least (particles, muzzle light, tracers), however slow the phone.
 - Particle layout: height is size * ASPECT. STRETCH does nothing to a billboard but above 0.5 marks it as glare (iAxis.z), which walls and floor do not cut off.
 - `Fx.wisp(x,y,z,k)`: one piece of the thread of smoke off my muzzle, from middle quality up, nothing while a solo match is paused. When and how thick: `threadOf` (muzzle.js): under half a second after one shot, about one second off a hot barrel, none with the sight up, where it would stand before the target. Muzzle light: one PointLight; shots pulse it by themselves, and the yard's stones take it too.
+- A burst into one spot makes one cloud, not one a round (`hangs`): half a second and half a metre long the rounds after the first only stir it (one faint jet for three). Eight held rounds made 24 pieces of dust, now 10 at most, and the man behind them stays in sight. Dust and the dirt of holes take 45 % of the hue of the place's light: the mean colour of a picture is half the colour of its things, and grey dust stood orange before a grey wall in a wooden room (red to blue 1.78, now under 1.4).
 - Hits: bots = cloth puff and lint, metal = sparks, ground = dust and chips. Arrivals, pickups, upgrades: dust only. No rings, beams, columns, blood. Real people: only the number.
+- The hole of a round in the real world: 9 to 13 cm on a wall or thing the camera has seen (15 to 35 dots wide on a photo at 3.5 m before, 15 to 24 now), 14 to 20 cm on the floor, 8 to 10 s, the last 30 % of that fading (13 to 19 cm, 22 to 32 cm and 24 to 28 s before: the seen room drifts a little, and a hole that stays slides over the player's wall). Never on a wall the camera does not vouch for, never on a person. The yard keeps its holes. `bulletmark.test.mjs`.
 - BOOM[kind]: 60 ms of white, a small dark fire that is out in a fifth of a second, dust running out along the ground, stones, smoke that is gone after about three seconds, scorch (3.4 m for a grenade in the yard; 1.6 m at most in the real world, where only the spot under the blast is surely floor).
 - physics.js: makePhysics(boxes, yard) -> {step, run+io (no boxing), touch}; planThrow/sampleThrow plan a grenade's whole way from hand to the spot the host chose, with bounces off the floor and, in the yard, the outer walls. Pictures only, the host decides.
 
 #### Shadows and light
-- floor.js: `makeSoftShadows` (mesh 'soft-shadows', one draw call, every quality; in the real world for bots, on the range for players too) = one quad a figure on the floor; the shader works the shadow out from the figure's joints (head, chest, hips, both feet, muzzle; from the trooper's own bones while it is drawn where it stands, else from a standing figure). Three layers: the cast shadow (limbs as rods seen from the key light, sharp at the foot, softer with height by `R.roomLight.soft`, as dark as the key's share says: `castDark`), a soft pool for the light the body keeps off from all round, and a tight dark shade under each sole (3 to 5 cm soft, gone when the foot lifts). The same at 2 m and at 40 m. One owner for the shade under a figure: the floor reads the joints with `Actors.figure(id)` and tells `Actors.floorShade(id, k)` for every figure it shades (k = 1 near, falling to 0 between 18 and 30 m, where its own shade fades); the figures' own blobs (actors.js, `ownShade`) draw only the rest, so nothing is shaded twice: nothing near, the blob far off and wherever the floor does not run (the yard on the best tier, where the shadow map casts). The shadow map (best tier) only shades the figures themselves in the real world; the pale streaky floor of before is gone. The quad is no wider than its shadow can reach (each joint's shadow with its rod and blur, the pool's 0.75 m round hips and chest, the soles): 3.4 m2 under a room's light, as the plain blob of before, since every pixel of it is worked out on the slowest phone too (`floor.test.mjs`).
+- floor.js: `makeSoftShadows` (mesh 'soft-shadows', one draw call, every quality; in the real world for bots, on the range for players too) = one quad a figure on the floor; the shader works the shadow out from the figure's joints (head, chest, hips, both feet, muzzle; from the trooper's own bones while it is drawn where it stands, else from a standing figure). Three layers: the cast shadow, a soft pool for the light the body keeps off from all round, and a tight dark shade under each sole (3 to 5 cm soft, gone when the foot lifts; on the two better qualities it goes 45 % under the camera's black, for no light gets in there and a man without it hovers). The same at 2 m and at 40 m.
+  - **The cast shadow is a body** (define `BODY`, the two better qualities): seven round parts seen from the key light: two legs, the trunk, neck and helmet, two arms, the weapon. The joint of the head is the face, 11 cm before the helmet, and that of the chest lies under the shoulders: the shader puts both right, or there is a gap under the head. Fitted to the soldiers' own mesh: in 16 cases of pose and light the two shapes share 0.75 of what either covers in the mean, 0.70 at least; the five bars of before 0.54 (`floor.test.mjs`). The lowest quality keeps the five bars and their cost. The shader of the other kind lies ready beside the drawn one (`userData.spare`, 14.13).
+  - **How dark** (real world): `castDark`, what the key's share of the floor's light says; outdoors no darker than that (it was 1.3 times as much; indoors it still is, a shadow one cannot see holds nobody on the floor). It ends on the camera's own black (`roomLight` in the Engine hands over `black` and `film`) in the colour of the light from above, so it is a shade and not a hole. Softness: `soft` a metre of height, outdoors 0.06 at least, and more where the camera's picture is soft. Test yard, what is left of the ground's light in the shadow: 0.29 before, 0.63 now; the house's own shade beside it 0.67; blue against red 0.80 in it, 0.74 on the lit ground. A phone in real sun has not confirmed these numbers yet.
+  - **How long**: 1.6 times the height at most (a sun 32 degrees up); in a lower sun the shadow stays that long, for further out the floor is seldom flat and free.
+  - **The training yard** (`YARD`): as dark and as blue as the shadow map of the best quality draws it: 0.57 of the light left on the middle tier (0.49 before), 0.59 on the best. On the best tier the map draws those near by; whoever is not in it (`Actors.figure(id).casts === false`; where nobody says, as before: nothing) gets this shadow. At 20 m that is a dark shape 27 dots wide beside the boots where there was none, 0.56 of the light left in it. actors.js sets `casts` on every figure, so this shadow is there.
+  - One owner for the shade under a figure: the floor reads the joints with `Actors.figure(id)` and tells `Actors.floorShade(id, k)` for every figure it shades (k = 1 near, falling to 0 between 22 and 30 m, where its own shade fades); the figures' own blobs (actors.js, `ownShade`) draw only the rest, so nothing is shaded twice: nothing near, the blob far off and wherever the floor does not run. The shadow map (best tier) only shades the figures themselves in the real world. The quad is no wider than its shadow can reach (each joint's shadow with its part and blur, the pool's 0.75 m round hips and chest, the soles): under 4.6 m2 under a room's light, since every pixel of it is worked out on the slowest phone too (`floor.test.mjs`).
 - Real world light: 13.20, "The light of the place". Read directions from KEYS (or `R.roomLight.dir`), never copy them.
 - actors.js no longer draws rings on the ground for boss, last stand or guard, nor glows at the muzzles.
 
 #### The flash at my own weapon: src/render/muzzle.js (sums, painting, shader text), gunkit/gunskin/viewmodel (few lines)
 - The atlas cells hold density, not colour. The shader joins two of six clouds, tears them with grain and turns density into white, yellow, orange. Six shapes, turned and scaled by chance, never the same twice running. A bought tracer colour tints the rim only.
+- The heart is white on every frame. What is left on the second frame is thin and never got past orange, so its heat rises faster (`steep`, one number a shot, in `uGas[3].w`) and it is no longer dimmed (0.96, was 0.83). White dots of the flame on that frame, all channels 235 or more: high 47 %, phone 34 %, low 25 % (before 3 % on high and phone). In a dark place it is less white; for calm players it is as weak as it was and never white.
+- **Held fire does not flicker the weapon** (`newFlash(A, r, held, now, calm)`, `stepGlare`): the light of the flash on weapon, sight and glove went on and off with every round, ten times a second. From the second round of a held trigger (weapons that fire again within a third of a second) it stays at 0.55 until the string ends. Largest piece of the picture that goes light and dark more than three times a second (WCAG 2.3.1 allows 21,824 CSS px), phone, film `burst` and `dimburst`: 13,055 and 14,009 before, 2,446 and 2,312 now (11,790 and 15,458 before this look).
+- **Every shot has its flame.** The film of held fire shows why: with three flames a second most shots of a fast weapon had none, only a flat brown patch, and the weapon looked as if it did not fire. What goes light and dark more than three times a second at the muzzle is 2,396 (room) and 2,360 CSS px (dark room) on phone, about a tenth of the 21,824 that WCAG 2.3.1 allows.
+- **With reduced motion at most three bright flames in any one second** (`mayBlaze`), with a held trigger and with a quick finger, for every weapon; in fast fire evenly apart (Pulse: every fourth shot). A shot between them leaves a very faint glow (`A.dull`): all of it as red as the rim, 0.85 as large, and so weak (`flashNow`: 0.09 in daylight, 0.135 in a room, up to 0.235 in the dark) that it changes the light of what is behind it by less than a tenth, the step WCAG counts as a flash. Where a cloud lies over its plume it can be a little more. Weapons slower than three shots a second are as they were. Dots at the muzzle that go light and dark more than three times a second, films `burst` and `dimburst`, phone, with reduced motion on: none. In the whole picture 2,604 and 4,916 CSS px; without reduced motion 5,596 and 9,024 (15,784 and 20,012 before this look). What is left: bright and dark parts of a weapon that shakes with every shot, the spent cases that fly by, and his weapon: things that move, not light. The flames of others (fx.js) come with each of their shots as before.
+- The rim only adds light and is thin; how much the gas covers goes with its colour and thickness, so no part of a flame is darker than the wall behind it (on a white wall, before: 5 to 14 % of it on the first frame, 51 to 82 % on the second; now none). On a white wall the flame is therefore hardly more than a brighter patch, as on a real picture. The glow it throws on a dim room is night.js, once (13.20); there is no second one.
 - Two frames: under a third of the area is left on the second. Size at the hip is HIP / HIP_BIG, with the sight up SIGHT.
 - `fitGas` (first frame of every shot, from where the muzzle really is): gas leaves in front of the muzzle and is never moved back; where the dot or the middle of somebody at 9 m is closer than CLEAR it gets smaller. A new weapon needs no numbers for this, but one held with its muzzle close to the dot gets a small cloud: give it room in the `hip` of its pack (muzzle.test.mjs asks for it; the numbers in guns/*.js are the stand-in's). The recoil has lifted the muzzle to the height of the dot when the flash is drawn, so the room beside the dot counts. The hole round the dot (AIM_GAP) is there with the sight up only.
 - A.calm = the phone's "reduce motion": a core half as large (CALM) and a weak light, no cloud, no jets.
@@ -2807,7 +2910,7 @@ seconds: `single-`, `burst-`, `last-`, `first-`, `scope-`, `walk-<w>`, `swingt-<
 - A new bright, brief moment must follow it: add it to MOMENTS in test/unit/lightmeter.mjs; calm.test.mjs then demands a third of the light at most, and that dust, smoke and numbers stay.
 - The flash grenade's white-out is grey for calm players and takes 0.25 s to come up (`whiteOut`), then hides as much as for anybody: a second one while still blind starts from what is covered, and a pause makes the cover wait (`coverMore`, `coverStep`).
 - `takeUp` (gunmotion.js): where the rules let it fire at once (respawn, joining a running match) the weapon is held from the first frame and settles; otherwise it is drawn. A shot that breaks into a draw or a turret put down calls the support hand back at HAND_SHOT (handmove.js) and ends the gesture.
-- My own tracer is drawn in terms of the glass (`ownStreak`, 67 ms), because seen from behind it would hide under the dot. Through a scope the heavy rounds show their wake only.
+- My own tracer is drawn in terms of the glass (`ownStreak`, 67 ms), because seen from behind it would hide under the dot. It gets finer on its way (its least width in dots falls to half by 3 m), so that it is a streak and no bar. Through a scope the heavy rounds show their wake only.
 - `Viewmodel._dbg.probe().gas` = {gap, width, ahead, muzzle, size}: gap below 0 = touches dot or target, ahead below 0 = behind the muzzle. `probe().away` = metres between the support hand and its hold, `late` = the way left to where it should be (bolt rifles). `probe().real` = the real model is in the hands, not the stand-in.
 - Pictures: tools/flashlook.cjs holds the game at 0, 16, 33 ms after a shot (options in its head; --calm 1, --respawn 1).
 
@@ -2822,13 +2925,34 @@ seconds: `single-`, `burst-`, `last-`, `first-`, `scope-`, `walk-<w>`, `swingt-<
 - Why cloth was smeared: colour was a mix of two tints by a soft mask of 4 mm dots, weave only on the top tier and finer than a screen shows, one roughness for nearly everything. Now the pictures hold smooth FIELDS and the shader cuts them, so an edge is sharp at any distance: a = (tone: 0.5 is the colour as dyed; faded edges, rubbed knees and elbows, grime, dark seams), second pattern, occlusion; b = relief x, relief y, first pattern. Cloth: b.b above .5 = large shapes (40 % of the cloth), a.g above .62 = small dark shapes (20 %), below .30 = pale flecks (13 %). Hard things: b.b = dirt and dullness, a.g above .5 = paint chipped (scuffed lighter on a man, bare steel on a leader). Leather: dust and scuffs. An edge is never finer than a dot of the screen (fwidth on the top tier; on the lower tiers one number a man from his distance, `uCut.x`), so nothing glitters at 8 to 30 m; the small copies of the pictures do the rest.
 - `LOOKS` olive, sand, grey, navy: a (ground), b, c, d (the three cuts), gear, gearB, shell, skin, knit, cut (how much pattern shows). `BOSS_LOOKS` keep their colours; `bare` = steel under the paint: metal where chipped, and their paint is glossier (roughness -0.12).
 - What a slot is made of is a table in the vertex shader (no picture for it): roughness cloth .94, webbing .78, knit .96, shell .50, polymer .40, leather .62, lens .05, gun metal .36 (metal .66), gun furniture .46; dirt, chips and dust change it a pixel.
-- Weave. Top tier: a 256 x 256 tile drawn at start (no download), 72 times over the pictures = 58 mm: ripstop threads of 2.4 mm with a stronger one every 7 mm (a little coarser than life, a phone shows no finer), ribs for webbing and knit; mip-mapped, so it is gone before it could flicker. Middle tier: two sines, only while a man is so near that a thread is two dots wide (`uCut.y`, about 1.5 m), else nothing: a third lookup would cost every pixel. Lowest tier: no weave.
-- Lens: dark glass (tint .016 to .022, roughness .05, mirrors 8.5 %, 2.6 times the place's picture) of `R.roomLight.env`, or `R.env` if the engine has none. The key's direction is `R.roomLight.dir` if there; key and fill COLOURS are read from the scene's lamps as before (`figureLight`).
+- Weave. Top tier: a 256 x 256 tile drawn at start (no download), 72 times over the pictures = 58 mm: ripstop threads of 2.4 mm with a stronger one every 7 mm (a little coarser than life, a phone shows no finer), ribs for webbing and knit; mip-mapped, so it is gone before it could flicker. Middle tier: no threads (a phone shows them only within a step and a half), but the edges of the print are bent a little (`trW` in the light shader: two sines, themselves bent by the first pattern; `uCut.y`: whole up to 2 m, gone by 5 m). A dot of the pictures is 4 mm on the man, so an edge between two of them was a stair of straight pieces. The same sines in the tone and the relief of plain cloth were tried and taken out: at 1.6 m the scarf showed a check. What still runs dead straight is where two pieces of the picture meet (the sleeve's tan patch): only a new bake can change that. Lowest tier: neither.
+- Lens: dark glass (three tints, `GLASS`: black, amber, blue-green; roughness .05, mirrors about 8.5 % in its own tint, 2.6 times the place's picture) of `R.roomLight.env`, or `R.env` if the engine has none; the lower tiers read one copy of that picture (`bilinearCubeUV`), not two mixed. The key's direction is `R.roomLight.dir` if there; key and fill COLOURS are read from the scene's lamps as before (`figureLight`).
 - Team colour: the patches are dyed cloth (the colour, 30 % greyed, x 0.40), lit by the place. No glow in play. Only below light level .62 or beyond 8 m patch and lamp glow a little (`uFx.w`, `uFx.z`).
-- The outline, and what it may cost. The clean way is to draw the figure once more (`rig.hull`: same vertices and bones, back faces, one colour), pushed out by 1.1 CSS px in the picture and laid on a plane 0.5 m behind the figure's axis: an even line round the whole figure and none inside it; real cover in front cuts it like the figure. But it draws every triangle again: measured on the build machine (no graphics chip) it cost about as much as the figure itself (three men 2 to 5 m away, tier 1: 102 ms a picture with it, 75 ms without, 45 ms with no men). So: tier 2 draws it only for a far figure, from a little beyond where the third level of detail begins (`hullShare`: from 6.5 m, whole at 7.2 m), where a figure is 800 to 2000 triangles and needs the line most. Everywhere else, and always on tiers 1 and 0, the figure stays ONE call and the line is drawn in its own shader (`lineVert`, `LINE_FRAG`): where the smoothed normal (`aHull`) turns away from the eye, 0.78 of a CSS px wide (`lineDots`, never under 1.2 dots; the second figure is pushed out as far), soft-edged, and only where that normal points away from the body's middle line in the picture (neck to feet; from the neck alone for the head), so it follows the outer edge and not the underside of an arm, the top of a pouch or a sole. It is unbroken round the figure, but some lines stay inside it (under the weapon, at plates and legs), most of all on tier 1 from 10 m on, where the weapon across the chest is a few dots wide. On a hard edged part (weapon, pouch) the smoothed normal can point away from the eye over a whole face: the line is drawn only where it passes zero (`abs`), so such a face gets a thin line and is never filled with the colour. Tier 0 draws the same line (it had a soft rim, which nobody saw in a dim room). Alpha for all: 0.42 x near (0.3 at arm's length in the real world), up to 0.9 far off or in the dark (where the shader draws the line the distance adds only 0.4 of that on tier 1 and 0.7 on tier 0, `LINE_FAR`, and the dark half as much on a far figure as on a near one: its line fills a small figure where the second figure rings it) (0.6 before the parts were joined: on the darker patterned uniforms in the room's own light the line read as a red sticker edge near by). Counted in test/e2e/actors-figures.e2e.cjs (eight bots and a leader): tier 2 24 calls and 67 243 triangles (limit 31 and 70 100), tier 1 12 and 24 442, tier 0 12 and 16 613.
-- Who is who: `kinOf(id)` (a hash, 0..1) gives uniform (`lookOf`), kit (`kitOf`; both picked so that the bots b1, b2, ... are well mixed: the first is olive, the first four wear four uniforms), wear (dust .15 to .9, how much pattern is left, how faded) and, in troopmove.js `ownOf`, build (`BUILD.man0..7`: girth .95 to 1.08, height 0.972 to 1.028 by legs and back, so everybody fills the volumes shots are counted in) and stance (how far the feet are staggered and apart, the leg the weight is on and a slow shift to the other, head turn up to 0.2 rad, tilt, how low the weapon is carried, lean, breathing rate). All set once a man; feet stay planted in the world. No id = the plain figure (tests).
-- Made by: `tools/trooper/compose.py to=<bakes> size=1024` (numpy, scipy; bakes `b_*.npy` and `raw.json` of the earlier Blender run) -> a.png, b.png; WebP 80 / 84; `node tools/trooper/lod.mjs <folder> assets/trooper-pack.js`. Nothing new was downloaded: base mesh MakeHuman (CC0), relief and detail of the ambientCG scans named in tools/trooper/mats.py (CC0); camouflage, wear, seams and weave are our own noise and drawing.
-- Tests: test/unit/trooper.test.mjs (pack, kits, colours, patch and lens, who is who), test/unit/troopmove.test.mjs (every build and stance in the hit volumes, feet on the floor), test/e2e/actors-figures.e2e.cjs. Photos: `node tools/realset.cjs`.
+- The outline, and what it may cost. The clean way is to draw the figure once more (`rig.hull`: same vertices and bones, back faces, one colour), pushed out by 1.1 CSS px in the picture and laid on a plane 0.5 m behind the figure's axis: an even line round the whole figure and none inside it; real cover in front cuts it like the figure. But it draws every triangle again: measured on the build machine (no graphics chip) it cost about as much as the figure itself (three men 2 to 5 m away, tier 1: 102 ms a picture with it, 75 ms without, 45 ms with no men). So: tier 2 draws it only for a far figure, from a little beyond where the third level of detail begins (`hullShare`: from 6.5 m, whole at 7.2 m), where a figure is 800 to 2000 triangles and needs the line most. On tier 1 the last level alone has that line round it, without a call of its own (`geometry(.., ring)`: the corners once more at the end of the list, marked in `aTan.w`, laid flat and pushed out by the figure's own shader, `uRing`; from 11.3 m, whole at 12.6 m of the same metres): there the shader's line broke into red crumbs on chest and weapon. Tier 0 has none of it (no new line in its shader). Everywhere else the figure stays ONE call and the line is drawn in its own shader (`lineVert`, `LINE_FRAG`): where the smoothed normal (`aHull`) turns away from the eye, 0.78 of a CSS px wide (`lineDots`, never under 1.2 dots; the second figure is pushed out as far), soft-edged, and only where that normal points away from the body's middle line in the picture (neck to feet; from the neck alone for the head), so it follows the outer edge and not the underside of an arm, the top of a pouch or a sole. On the trunk nothing within 9 cm of the middle line is an outer edge, and only from 17 cm on it is one in full (a leg may stand on that line), so the belt buckle and the folds between the legs carry no red. On a hard edged part (weapon, pouch) the smoothed normal can point away from the eye over a whole face: the line is drawn only where it passes zero (`abs`), so such a face gets a thin line and is never filled with the colour. Tier 0 draws the same line (it had a soft rim, which nobody saw in a dim room). How strong it is and how much of it may fall inside him is one sum, `lineOf(tier, off, line, dark, level, out)` in actors.js: 0.42 x near (0.3 at arm's length in the real world), up to 0.9 far off or in the dark, and twice as strong before a bright window, where his edge is lit (`veilOf` says how bright). (0.6 near by before the parts were joined: on the darker patterned uniforms in the room's own light the line read as a red sticker edge). From three to five steps away on it is stronger: 0.56 instead of 0.42 on the two lower tiers (`off` 2.2 to 3.9, metres as they look in a picture 90 degrees wide: a man 3.4 to 6 m off on a phone), and in the dark up to 0.14 more on all three (`off` 2.2 to 3.2): there it no longer lies in his folds, and that alone had been up to a third less of his side's colour than in the version before. **On the two lower tiers, short of that ring, a dot covers a hand of the man: there the line rings him and does not fill him** (`LINE_LOW`): it leaves out folds (the picture of the folds says where they are; on tier 2 as well), faces that look at the camera and two thirds of the weapon. Only where he is so small that nobody sees a fold any more, sooner in the dark, all of it may fall on him, because then it helps to find him (`uWear.w`, from 19 to 35 m by day, from 8 to 18 m in the dark; metres as they look in a picture 90 degrees wide, `off` in actors.js: 15 m in the yard photo look like 9.7). **Where it is nearly black** (light level under 0.66, in full from 0.54 down: a dim room and a street with lamps are above that) it falls on him at 0.8 from `off` 3.2 to 5.2 on already (5 to 8 m on a phone): his weapon before his chest is what one sees of him first there. Red dots on the chest and weapon at 15 m in the yard: tier 1 from 16.4 to 9.7 %, tier 0 from 22.4 to 13.4 % (tier 2: 3.9 %); at 20 m tier 1 15.4 % as before, tier 0 from 22.3 to 19 % (tier 2: 15.8 %). How easily he is found against the version before (`body`: how far all his dots stand off what is behind him) is between 0.97 and 1.01 in nine scenes on tiers 1 and 0 (5, 12, 25 m at night, 2.7, 6, 10 m in a dim room, 6, 20, 30 m in sun); at 92 to 100 % of his edge some dot within two of it is 25 or more of 255 off the background. The coarse rings of tier 0 at 30 m are the weakest (0.95). Counted in test/e2e/actors-figures.e2e.cjs (eight bots and a leader): tier 2 24 calls and 65 233 triangles (limit 31 and 70 100), tier 1 12 and 25 481 (limit 12 and 30 100), tier 0 12 and 16 407. Time a picture takes against the version before (build machine, no graphics chip, the two in turn, three turns, the fastest picture of each, all scenes added up): tier 0 +0.2 %, tier 1 -2 %, tier 2 +0.2 %; single scenes swing up to 11 % either way from turn to turn. The new shader beside the old one in the same page: tier 1 -1.4 to +1.1 %, tier 0 -1.6 to +0.4 %.
+- A hit (`mark`, `HIT_LIGHT`, `markOf`): the man stays solid. The place that was hit is lit (gone 0.18 m from it) and keeps a smudge of pale dust, a hand wide, for two seconds; a thin light runs along his edge, and he flinches at half strength at the least. **Pale dust, never a dark or a red spot, which would read as a wound.** The place is found on the man as he was modelled (`bindPlace` in troopmove.js: the nearest limb), so it moves with him. Before, all of him went pale and see-through. Where he is small (more and more from 7 to 13 of the same metres) all of him still lights up, or nobody would see it (on tiers 1 and 2 by seven tenths of what it was, with a finer edge: at 15 m he was a white ghost for that moment). Hits that follow each other keep the light on at 40 % (`lightNow(.., drawn)`: at most three rises a second; the light on a real friend is as it was). The lowest tier has no spot and no dust, only the light. Measured in the photo `hit` on tier 1, the hip beside the spot: brightness 117 to 80 (not hit: 64), strength of colour 0.10 to 0.26; `hitleg`: the knee pad 43 brighter than the chest (before 7 darker: all of him was pale).
+- Before a bright window (`veilOf`, tiers 1 and 2; needs `R.roomLight.glare`, 13.22): the lens lays a thin veil over his dark head and shoulders, falling off to nothing at the legs, and light gets round his outer edge when the key light stands behind him. Both stay inside his shape: nothing glows round a soldier. **Near by there is next to no veil** (a twentieth of it up to 2.4 m, a fifth at 3 m, half at 4 m, all of it from 6 m on): he fills the glass himself and is dark in every photo; only the lit edge stays. A third stronger, reaching further in from his edge and the same at every distance, it made a ghost of him at arm's length, and three of 68 pairs were lost to the version before for that alone. It is asked for where his head is, so it goes when he falls. The number counts from 0.6 on, in full at 1: a head before a pane gives 0.96 to 1, one before the wall beside the window 0.8 (half a veil), and one that is only near the bright sky of the coarse picture (the boss before the dark arch: 0.5) stays as dark as the stone beside it. Photo `hip`, the helmet at about 4 m, its darkest hundredth and its mean: 39 and 77 before this look, 77 and 112 with the strong veil, 62 and 90 now (tier 1); 36 and 78, 79 and 110, 64 and 87 (tier 2).
+- Parts of the body shade each other (`KEY_SEEN`, tiers 1 and 2): how open a dot is (the picture of the folds) is read as a cone round its normal, and the key light counts only as far as it stands in that cone; four fifths of it, the rest as before. A dot half open with the light at 0.3 gets 0.18 of it, before 0.78. Tier 0 keeps the plain dimming.
+- Who is who: `kinOf(id)` (a hash, 0..1) gives uniform (`lookOf`), kit (`kitOf`; both picked so that the bots b1, b2, ... are well mixed: the first is olive, the first four wear four uniforms), wear (dust .15 to .9, how much pattern is left, how faded), the tint of his goggles, the cloth of his mask and of his helmet cover (`tintsOf`, three each; among the first four bots any two differ in at least two of the three) and, in troopmove.js `ownOf`, build (`BUILD.man0..7`: girth .95 to 1.08, height 0.972 to 1.028 by legs and back, shoulders .95 to 1.05 wide, so everybody fills the volumes shots are counted in) and stance (how far the feet are staggered and apart, the leg the weight is on and a slow shift to the other, head turn up to 0.2 rad, tilt, how low the weapon is carried, lean, breathing rate). All set once a man; feet stay planted in the world. No id = the plain figure (tests).
+- Steps: a man takes as many a second as a person does at that speed (`stride` in troopmove.js): 1.94, 2.33, 2.61 and 2.94 at 1.4, 2.2, 3 and 4.4 m/s (before 2.37, 2.84, 3.21, 3.65: a hurried patter). So his steps are longer; the foot stays down for less of each (`dutyAt`) and reaches further, and his hips rise and fall by 3.1, 2.9, 2.2 and 6.9 cm (at a run both feet leave the ground, as before). A foot that is down does not slide. **Whoever sets off** lifts a foot at once, and that step is as long as the step he is in needs, also while his speed comes up; his hips are never thrown up faster than 1.3 m/s, and a leg that comes down or leaves has its say little by little. Start to 4.4 m/s: both boots off the floor for at most 4 pictures and 62 mm (before 18 and 197: he sailed off; before this look 9 and 151), the hips dip 73 mm (172; 137).
+- Made by: `tools/trooper/compose.py to=<bakes> size=1024` (numpy, scipy; bakes `b_*.npy` and `raw.json` of the earlier Blender run) -> a.png, b.png; WebP 80 / 84; `node tools/trooper/lod.mjs <folder> assets/trooper-pack.js`. Nothing new was downloaded: base mesh MakeHuman (CC0), relief and detail of the ambientCG scans named in tools/trooper/mats.py (Fabric063, Fabric066, Leather032, Plastic018; CC0; the pack says so itself, `src`); camouflage, wear, seams and weave are our own noise and drawing.
+- Tests: test/unit/trooper.test.mjs (pack and its sources, kits, colours, patch and lens, who is who, the place of a hit, the key light in folds), test/unit/troopmove.test.mjs (every build and stance in the hit volumes, feet on the floor, steps a second, the rise of the hips), test/unit/bodylight.test.mjs (the light of hits that follow each other), test/unit/reallook.test.mjs (the veil), test/e2e/actors-figures.e2e.cjs (calls, triangles, `casts`). Photos: `node tools/realset.cjs`.
+
+#### The realism round of 2026-12, all parts in one picture (against the version before it)
+The first list is what stood when the parts were joined; the second is what was mended after two judges and a reviewer had looked at it.
+- **In the photos** (tier 1 / tier 2, before -> now; brightness 0 to 255): the hip beside a hit 117 -> 84 / 114 -> 82; red dots on the chest and weapon of the man 15 m off in the yard 16.4 -> 4.0 % / 3.9 -> 0.8 % (tier 0: 22.4 -> 6.1), his chest 85 -> 120 / 74 -> 118 (the sunlit yard round him no longer swallows him); a man 3 m away at a Scatter shot 30 dots down -> 0; the man 20 m off in the training yard has his shadow on tier 2 too (none before, now 0.57 of the ground beside it).
+- **How easily he is found** (`body`, 27 views, 2.7 to 30 m, dim room, night street, yard; 1.00 = as before): tier 2 0.99 to 1.02, tier 1 0.97 to 1.03, tier 0 0.95 to 1.01. The lowest is the yard at 6 m, where his shadow is counted with him and is no longer near black.
+- **Time a picture takes** (build machine, no graphics chip, the two in turn, three turns each, the fastest picture, six scenes added up): tier 0 205 -> 197 ms, tier 1 432 -> 413 ms, tier 2 1235 -> 1237 ms. Worst single scene: tier 0 +1.8 % (through the sight; its turns differ by 10 %), tier 1 +0.4 %, tier 2 +3.3 %. The weapon covers less of the picture at the hip, which pays for the rest.
+- **Bytes**: index.html 1,743,904 -> 1,750,533 (+6.6 KB); hands 272 -> 281 KB, soldiers 938 -> 938 KB, yard 2,146 -> 2,249 KB.
+
+After the mends (blind pairs of the joined version against the one before: 53 won, 12 even, 3 lost, all three to the veil on a near man):
+- **Mended**, each told where it belongs above: the veil near by, the silver rifle in the reload, the weapon that flickered in held fire, the peach dot, the sun that walked, the start of a run, orange dust in heaps, red crumbs on far men (tier 1) and in folds (tier 2), the white flash of a far man who is hit, the pale man in the yard. The 15 m man there, brightness of his chest, before this look / joined / now: tier 1 85 / 116 / 97, tier 2 76 / 115 / 95.
+- **How easily he is found** against the version before this look, 9 views a tier (`body` = all his dots, `edge` = his rim, `coarse` = as a blur; 1.00 = as before). Tier 1 at 20 and 30 m in the yard and at 25 m at night: edge 1.56, 1.75 and 1.65, coarse 1.36, 2.47 and 1.17, body 0.99, 1.25 and 0.93; its six other views 0.97 to 1.05 in all three. Tier 2: 0.98 to 1.04, but coarse 0.95 at 6 m and 0.93 at 20 m in the yard. Tier 0: 0.95 to 1.09. The red of the rim alone was weaker than before in some near views; mended in actors.js (`lineOf`) and counted again, how far the outermost three dots of him stand off towards his side's colour, and the same dots with the mend before: at 5 m on a street at night tier 1 0.76 -> 0.91, tier 0 0.89 -> 0.97, tier 2 0.86 -> 1.01; at 5 m in a bright room 0.85 -> 1.07 and 0.89 -> 1.06; 6 m in a dim room 0.77 -> 0.95, 0.89 -> 0.97, 0.77 -> 1.24; 6 m in the training yard 0.67 -> 0.95, 0.69 -> 0.94, tier 2 1.02 as it was; the man in tan at 8 m there 0.77 -> 0.96 and 0.83 -> 1.01, and at 5 m before a bright window 1.33 as it was and 0.92 -> 1.09.
+- **In a nearly black room** (a lit photograph at 0.12, a man at 8 m) the red on the weapon before his chest was gone. All the red of him, how he stands off the room seen as a blur of 8 px, and the colour of that blur, against the version before this look: tier 1 0.75 -> 1.01, 0.76 -> 0.99, 0.60 -> 0.95; tier 0 0.78 -> 1.05, 0.76 -> 1.01, 0.59 -> 0.96; tier 2 0.82 -> 1.06, 0.87 -> 1.03, 0.78 -> 1.02. At 2.7 m there nothing changed.
+- **Before a sunny camera picture** (two CC0 photographs, 4 to 25 m) `body` against the look before the real one, tiers 1 and 2: joined 0.74 to 0.98, now 0.84 to 1.10; the lowest is a man 4 m off.
+- **Time a picture takes** (as above, against the version before this look): tier 0 206.9 -> 191.1 ms, tier 1 427.7 -> 421.6 ms, tier 2 1302.1 -> 1293.0 ms. Worst single scene: tier 1 +3.9 % (through the sight), tier 2 +2.6 % (the same), tier 0 none above.
+- **Bytes**: index.html 1,742,437, 1.5 KB under the version before this look: remarks inside shader texts are no longer sent (`unremark` in build.cjs, for the game page; notices of licences stay). `unremark.test.mjs`.
+- **Known and left**: a black gap between vest and chest seen from the front (the soldiers' pack), the ring of far men on tier 0, V-shaped sparks of pellets, no weapon in hand for 5 to 7 pictures of a switch.
+- **Not yet known**: how it looks on a real phone in the sun, and what it costs on a real graphics chip.
 
 ## 15. The menus and the way into the game — overrides 12.1 (Home), 12.5, 13.6, 13.12, 13.15, 14.12 and 17.4 where they disagree
 
@@ -3056,6 +3180,7 @@ No picture, no distance.
 
 `getImageData` in `worker.js` is the one place where the camera picture becomes numbers for the network; the test that watches the source knows it by name. The picture stays in the
 worker's memory until the next look. Nothing about the room leaves the phone, nothing is stored.
+The light outdoors reads the position too, if the player has already given it, to know where the sun stands (13.20): a sum in the page, nothing is asked for and nothing sent.
 
 ### 16.8 The phone check (Settings, Real world, Phone check; only from the home screen)
 

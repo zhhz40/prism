@@ -259,12 +259,14 @@ async function layoutAt(browser, url, w, h) {
   await step(page, 'noheal+pro');
   b = await box('#hudNoHeal'); const clockPro = await box('#hudClock');
   check(g, 'pro: no-healing tag hangs under the clock', b && clockPro && b.y >= clockPro.y + clockPro.h - 2 && Math.abs(b.x + b.w / 2 - (clockPro.x + clockPro.w / 2)) < 3 && b.y + b.h < a.h * 0.2, JSON.stringify({ b, clockPro }));
-  // YOU ARE OUT: its box is no wider than what it shows, and keeps clear of Reload also while it drops in, larger than it is
+  // YOU ARE OUT: its box is no wider than what it shows, and while it comes in it is never larger than where it settles: it would lie over what stands beside it
   for (const s of ['respawn', 'respawn+lefty']) {
-    await step(page, s, 260); const wide = await page.evaluate(() => { const d = window.__demo, n = document.getElementById('hudRespawn'), b = d.rectOf(n), l = d.rectOf(document.querySelector('#hud [data-act="reload"]')), mid = b.x + b.w / 2, half = b.w / 2 * 1.25;
+    await step(page, s, 260); const wide = await page.evaluate(() => { const d = window.__demo, n = document.getElementById('hudRespawn'), b = d.rectOf(n), l = d.rectOf(document.querySelector('#hud [data-act="reload"]')), mid = b.x + b.w / 2, half = b.w / 2;
       const q = [...n.querySelectorAll('*')].filter((k) => d.shown(k) && (k.classList.contains('h-bar') || !k.children.length)).map((k) => d.rectOf(k));
       return { box: Math.round(b.w), shows: Math.round(Math.max(...q.map((r) => r.x + r.w)) - Math.min(...q.map((r) => r.x))), gap: Math.round(l.x > mid ? l.x - mid - half : mid - half - l.x - l.w) }; });
-    check(g, `${s}: the box is as wide as what it shows, and clear of Reload while it drops in`, wide.box <= wide.shows + 2 && wide.gap > 0, JSON.stringify(wide));
+    check(g, `${s}: the box is as wide as what it shows, and clear of Reload`, wide.box <= wide.shows + 2 && wide.gap > 0, JSON.stringify(wide));
+    await step(page, 'play'); const come = await page.evaluate(async (x) => { const d = window.__demo, n = document.getElementById('hudRespawn'); window.__step(x); let a = null; for (let i = 0; i < 20 && !a; i++) { await new Promise((q) => requestAnimationFrame(q)); a = n.getAnimations()[0]; } if (!a) return null; a.pause(); const at = [0, 30, 60, 100, 140, 179].map((t) => { a.currentTime = t; const b = d.rectOf(n); return [b.w, b.h]; }); a.cancel(); const e = d.rectOf(n); return { end: [e.w, e.h], most: Math.max(...at.map((r) => Math.max(r[0] / e.w, r[1] / e.h))) }; }, s);
+    check(g, `${s}: the card is never larger while it comes in than where it settles`, come && come.end[0] > 60 && come.most <= 1.001, JSON.stringify(come));
   }
   await step(page, 'outone');
   b = await box('#hudRespawn');

@@ -11,9 +11,9 @@ import { makeWarmer } from './warm.js';
 import { ROOM_ENV } from './roomenv.js';
 import { makeSoftShadows, makeShadowRest } from './floor.js';
 import { makeFinish } from './finish.js';
-import { FILM, filmSoft, filmSlot } from './film.js';
+import { FILM, filmSoft, filmSlot, filmBlack, filmLift } from './film.js';
 import { reflect } from './reflect.js';
-import { makeLightMap, clearLightMap, makeLight, lightLook, lightSolve, lightView, lightCells, makeLightEnv, viewStep, tintShare, handHue } from './roomlight.js';
+import { makeLightMap, clearLightMap, makeLight, lightLook, lightSolve, lightView, lightCells, makeLightEnv, viewStep, tintShare, handHue, keyWant, makeKeyHold, glareStep, glareAt } from './roomlight.js';
 import { makeNight, makeGlow, makeDusk, shown } from './night.js';
 import { calmer } from '../core/calm.js';
 
@@ -83,7 +83,7 @@ const ENV_MEAN = 0.5, ENV_CAST = [1.083, 0.987, 0.883];  // mean brightness and 
 const RL = {
   map: makeLightMap(), to: makeLight(), k: 0, aim: 0, keyK: 1, fillK: 1, soft: 0.12, sky: 0, share: 0.25, view: 1, viewNow: 1, hand: [1, 1, 1], stamp: 0,
   tints: [[1, 1, 1], [1, 1, 1], [1, 1, 1]],                // light from above, from below, key: what the lamps' own colours are multiplied by
-  fill: [1, 1, 1], cam: [1, 1, 1], cells: new Float32Array(32 * 16 * 4), rest: [1, 1, 1], env: null, envN: 0, fwd: [0, 0, -1], spin: 0, move: [0, 0], turning: false, want: [0, 0, 0], axis: [0, 1, 0],
+  fill: [1, 1, 1], cam: [1, 1, 1], cells: new Float32Array(32 * 16 * 4), rest: [1, 1, 1], env: null, envN: 0, fwd: [0, 0, -1], spin: 0, move: [0, 0], turning: false, want: [0, 0, 0], axis: [0, 1, 0], hold: makeKeyHold(), black: 0, film: 0, glareC: [1, 1, 1],
 };
 const FILM_U = { noise: 0, soft: 0, chroma: 0, black: 0, sent: [-1, -1, -1, -1], at: 0, progs: -1, seed: 0, open: 0.01, cell: 1, cam: { known: false, noise: 0, soft: 0, chroma: 0, cell: 1, move: [0, 0] }, locs: typeof WeakMap === 'function' ? new WeakMap() : null };
 
@@ -295,14 +295,15 @@ function setCamZoom(zoom, lens = 1) {
   if (video) video.style.transform = how;
   if (S.night) S.night.zoom(how);
 }
+/** The shake of a blast: R.jolt tells how strong it is just now, 0..1. In the real world it moves only what is in the hands (viewmodel.js): the camera's picture stands
+ *  still, so must what is drawn into it. */
 function applyShake(dt, now) {
-  if (S.trauma <= 0) return;
-  const k = S.trauma * S.trauma, t = now * 31, rot = R.camera.rotation;
+  const k = R.jolt = S.trauma * S.trauma, t = now * 31, rot = R.camera.rotation;
+  S.trauma = Math.max(0, S.trauma - dt * 1.7); if (!k || R.isAR) return;
   rot.x += k * 0.032 * Math.sin(t * 1.31 + 1.0);
   rot.y += k * 0.032 * Math.sin(t * 1.73 + 4.1);
   rot.z += k * 0.05 * Math.sin(t * 2.17 + 2.3);
   R.camera.position.y += k * 0.035 * Math.sin(t * 2.9);
-  S.trauma = Math.max(0, S.trauma - dt * 1.7);
 }
 /** The win or lose moment (SPEC 13.5): for END_MOMENT s after the result the view stays where the player stands. */
 const endMoment = (G, now) => G.phase === 'end' && G.endAt > 0 && now >= G.endAt && now - G.endAt < END_MOMENT;
@@ -312,7 +313,7 @@ function updateCamera(dt, now) {
   if (inMatch && !S.wasMatch) { S.matchAt = now; S.wasAlive = true; }
   S.wasMatch = inMatch;
   if (R.isAR) poseAR(s); else if (inMatch && s) poseMatch(s, dt, now); else poseFlight(dt);
-  if (inMatch || R.isAR) applyShake(dt, now); else S.trauma = 0;
+  if (inMatch || R.isAR) applyShake(dt, now); else S.trauma = R.jolt = 0;
   cam.updateMatrixWorld();
   cam.matrixWorldInverse.copy(cam.matrixWorld).invert();
   S.camStamp = now;
@@ -422,6 +423,7 @@ const mixTo = (cur, to, f) => cur + (to - cur) * f;
 function stepRoomLight(dt) {
   const moved = RL.ar !== R.isAR; RL.ar = R.isAR;                     // from the yard into a room or back: the light of the other place is there at once, not eased in over a second
   const to = RL.to, on = R.isAR && !S.camPin, sure = on ? to.sure : 0, f = on && !moved ? 1 - Math.exp(-Math.max(0, dt) / RL_TAU) : 1, T3 = RL.tints, L = R.roomLight;
+  const dir = on ? keyWant(RL.hold, to, S.ctx.G.pose, Date.now(), dt) : to.dir; if (on) glareStep(RL.map, dt);
   RL.k = mixTo(RL.k, sure, f); RL.aim = mixTo(RL.aim, on ? to.aim : 0, f);
   const k = RL.k, s = sure > 0 ? 1 : 0;                              // while nothing is known the targets are today's lamps
   RL.keyK = mixTo(RL.keyK, 1 + (to.keyK - 1) * sure, f); RL.fillK = mixTo(RL.fillK, 1 + (to.fillK - 1) * sure, f);
@@ -434,8 +436,8 @@ function stepRoomLight(dt) {
     T3[2][i] = mixTo(T3[2][i], ck[i] + (to.key[i] - ck[i]) * hue, f); RL.fill[i] = mixTo(RL.fill[i], cf[i] + (to.fill[i] - cf[i]) * hue, f);
   }
   if (on && sure * to.aim > 0.35 && dt > 0) {                         // the key lamp walks round, slowly, once it is clear where the light comes from
-    const K = KEYS.ar, w = RL.want, y = Math.max(KEY_LOW, to.dir[1]), h = Math.hypot(to.dir[0], to.dir[2]) || 1, g = Math.sqrt(1 - y * y) / h;
-    w[0] = to.dir[0] * g; w[1] = y; w[2] = to.dir[2] * g;
+    const K = KEYS.ar, w = RL.want, y = Math.max(KEY_LOW, dir[1]), h = Math.hypot(dir[0], dir[2]) || 1, g = Math.sqrt(1 - y * y) / h;
+    w[0] = dir[0] * g; w[1] = y; w[2] = dir[2] * g;
     const ang = Math.acos(clamp(K[0] * w[0] + K[1] * w[1] + K[2] * w[2], -1, 1));
     if (ang > 0.09 || RL.turning) {                                   // near enough: a shadow that keeps creeping is worse than one that is five degrees out
       RL.turning = ang > 0.01;
@@ -459,17 +461,16 @@ function stepRoomLight(dt) {
 /** How the camera draws (Vision.grain) -> what is drawn gets the same noise, softness and black (film.js, finish.js). Real world only. */
 function stepFilm(dt) {
   const U = FILM_U, g = R.isAR && !S.camPin ? Vision.grain() : null, N = S.night, f = 1 - Math.exp(-Math.max(0, dt) / 0.5);
-  let noise = 0, soft = 0, black = 0;
+  let noise = 0, soft = 0;
   if (g) {
     const lift = N && N.how !== 'off' ? N.lift : 0, t = lift > 0 ? Vision.tone(null) : null, gain = t && t.luma > 1 ? clamp(shown(t.luma, lift) / t.luma, 1, 6) * (N.how === 'filter' ? 1 : 0.45) : 1;   // the lifted night picture: its noise is lifted too, and calmed where pictures are laid over each other
     const z = U.cell > 0 ? U.cell : 1;                              // the camera's pixels are measured one by one; on the screen they are z of ours wide
     noise = g.noise >= 0 ? clamp(g.noise * gain * (z < 1 ? z : 0.85), 0, 0.09) : 0;
     soft = filmSoft(g.sharp, z);                                    // a picture shown smaller than it is looks sharper, one shown larger softer
-    black = clamp(g.black * 0.8, 0, 0.045);
   }
   U.noise = mixTo(U.noise, noise, f); U.chroma = mixTo(U.chroma, g ? 0.45 : 0, f); U.softTo = soft;
-  U.black = g ? Math.min(black, U.black + Math.max(0, dt) * 0.004) : 0;                           // down at once, up slowly: a white wall has no black to show
-  U.soft = clamp(mixTo(U.soft, soft, f), 0, 1);
+  U.black = g ? filmBlack(U.black, g.black, dt) : 0;
+  U.soft = clamp(mixTo(U.soft, soft, f), 0, 1); RL.black = U.black / 0.8; RL.film = U.soft;      // the shade on the floor ends on the camera's black (floor.js)
   // the finishing pass (best tier): the same numbers, and how far a turn smears the picture while the shutter is open (long in a dark room, where the noise is high)
   const C = U.cam, open = clamp(0.004 + U.noise * 1.2, 0.004, 0.033), tanY = Math.tan(R.camera.fov * DEG / 2), sx = RL.spin > 0.35 ? RL.move[0] * open / (2 * tanY * R.camera.aspect) : 0, sy = RL.spin > 0.35 ? RL.move[1] * open / (2 * tanY) : 0;
   C.known = !!g; C.noise = U.noise; C.soft = U.soft; C.chroma = U.chroma; C.cell = clamp(U.cell, 1, 4); C.move[0] = clamp(sx, -0.012, 0.012); C.move[1] = clamp(sy, -0.02, 0.02); U.open = open;
@@ -477,7 +478,7 @@ function stepFilm(dt) {
 /** Put the film's numbers on every shader that has the film in it (film.js). Rarely: when they have moved, or new shaders came. */
 function sendFilm(now) {
   const U = FILM_U, r = R.renderer, ps = r.info.programs, fin = R.quality >= 2 && S.finish.on && R.chip === 'high', turn = R.isAR && !fin ? clamp((RL.spin - 0.5) * 0.5, 0, 0.7) * clamp(U.open / 0.02, 0.3, 1) : 0; if (!ps || !U.locs) return;
-  const v = [fin ? 0 : U.noise, clamp(U.soft * (fin ? 0.4 : 1) + turn, 0, fin ? 0.4 : 0.45), clamp(U.cell, 1, 4), U.black], q = U.sent;      // where the finishing pass runs, it softens first and lays the grain on top
+  const v = [fin ? 0 : U.noise, clamp(U.soft * (fin ? 0.4 : 1) + turn, 0, fin ? 0.4 : 0.45), clamp(U.cell, 1, 4), filmLift(U.black, RL.sky)], q = U.sent;      // where the finishing pass runs, it softens first and lays the grain on top
   const moved = Math.abs(v[0] - q[0]) > 0.0006 || Math.abs(v[1] - q[1]) > 0.03 || Math.abs(v[2] - q[2]) > 0.05 || Math.abs(v[3] - q[3]) > 0.0015;
   if (!(ps.length !== U.progs || (moved && now - U.at > 0.1) || now - U.at > 2)) return;
   U.at = now; U.progs = ps.length; q[0] = v[0]; q[1] = v[1]; q[2] = v[2]; q[3] = v[3];
@@ -605,6 +606,7 @@ export const Engine = {
       camLate: 0,                                                       // at night: seconds the lifted picture reaches the glass later than the video would (Sensors adds them to the camera's delay)
       camLight: CAM,                                                    // the room's light, as Engine.camLight (SPEC 13.20)
       THREE: T, renderer, scene, camera, world, viewScene, viewCam, quality: 1, isAR: false, env: null,
+      jolt: 0,                                                          // how strong the shake of a blast is in this frame, 0..1 (applyShake)
       shake(amount) { S.trauma = Math.min(1, S.trauma + Math.max(0, +amount || 0)); },
       toScreen(x, y, z, out) {
         const o = out || {}, View = S.ctx.View;
@@ -618,8 +620,11 @@ export const Engine = {
       /** The light of the place (SPEC 13.20): v goes up when anything of it has moved enough to see; dir: unit, world, from the scene towards the
        *  brightest light; key, fill: linear, 1 = the usual key lamp and the usual light from all round; env: what the place looks like all round,
        *  for envMap (the same texture for good), null on the range; soft: blur of the key's shadow per metre of height; share: the key's part of all light;
-       *  axis: unit, where the fill comes from most (straight up, or leaning towards the window). */
-      roomLight: { v: 0, dir: new T.Vector3(KEYS.sim[0], KEYS.sim[1], KEYS.sim[2]), key: new T.Color(1, 1, 1), fill: new T.Color(1, 1, 1), env: null, soft: 0.12, share: 0.25, view: 1, sky: 0, axis: new T.Vector3(0, 1, 0) },
+       *  axis: unit, where the fill comes from most (straight up, or leaning towards the window).
+       *  glare(x, y, z): how far the camera picture outshines the place in that direction (from the eye, world, any length), 0 (as bright as the rest, not known, or on the
+       *  range) to 1 (a window or the white sky behind somebody), eased over a second; glareCol: the colour there, unit brightness, of the last call. */
+      roomLight: { v: 0, dir: new T.Vector3(KEYS.sim[0], KEYS.sim[1], KEYS.sim[2]), key: new T.Color(1, 1, 1), fill: new T.Color(1, 1, 1), env: null, soft: 0.12, share: 0.25, view: 1, sky: 0, axis: new T.Vector3(0, 1, 0), glareCol: new T.Color(1, 1, 1),
+        glare(x, y, z) { if (!R.isAR || S.camPin) return 0; const c = RL.glareC, g = glareAt(RL.map, x, y, z, c); this.glareCol.setRGB(c[0], c[1], c[2]); return g; } },
     };
 
     try { S.envRoom = buildRoomEnv(); RL.env = makeLightEnv(T, renderer, ENV_MEAN); RL.env.setPrior(S.envRoom.texture); } catch (err) { console.error('[Engine] reflections', err); if (!S.envRoom) S.envRoom = null; RL.env = null; }
@@ -642,7 +647,7 @@ export const Engine = {
       S.nightCalm = performance.now() / 1000 + 2; S.gov.settle(performance.now() / 1000, 2); S.scanAt = 0;
       const on = e && e.to !== 'home' && e.to !== 'lobby'; holdEffects(on); if (!on) { setShadows(); nightOff(); }
       if (e && (e.to === 'countdown' || (e.to === 'play' && e.from !== 'countdown'))) {      // a new match for this phone, or one that was running when it joined
-        S.order.start(); S.gov.begin(); S.fightAt = -99; S.unlit = 0; clearLightMap(RL.map); RL.to.sure = RL.to.known = RL.to.aim = 0; RL.view = RL.viewNow = 1; if (RL.env) RL.env.clear(); if (S.night) S.night.start(S.cls === 'low' || S.order.picture > 0 || (G.cfg && G.cfg.quality === 'low') ? 1 : 2);
+        S.order.start(); S.gov.begin(); S.fightAt = -99; S.unlit = 0; clearLightMap(RL.map); RL.hold = makeKeyHold(); RL.to.sure = RL.to.known = RL.to.aim = 0; RL.view = RL.viewNow = 1; if (RL.env) RL.env.clear(); if (S.night) S.night.start(S.cls === 'low' || S.order.picture > 0 || (G.cfg && G.cfg.quality === 'low') ? 1 : 2);
       }
     });
     bus.on('cfg', (e) => {
@@ -716,7 +721,7 @@ export const Engine = {
   roomLight() {
     const f = (a) => a.map((x) => +x.toFixed(3)), to = RL.to, g = Vision.grain();
     return { v: R ? R.roomLight.v : 0, known: +to.known.toFixed(3), sure: +RL.k.toFixed(3), aim: +RL.aim.toFixed(3), share: +RL.share.toFixed(3), keyK: +RL.keyK.toFixed(3), fillK: +RL.fillK.toFixed(3), dir: f(KEYS.ar), found: f(to.dir), up: f(RL.tints[0]), down: f(RL.tints[1]), key: f(RL.tints[2]),
-      soft: +RL.soft.toFixed(3), sky: +RL.sky.toFixed(2), clear: +to.clear.toFixed(2), view: +RL.view.toFixed(2), looks: RL.map.n, env: RL.env ? RL.env.count : -1, film: f([FILM_U.noise, FILM_U.soft, FILM_U.cell, FILM_U.black]), cam: g ? f([g.noise, g.sharp, g.black]) : null };
+      soft: +RL.soft.toFixed(3), sky: +RL.sky.toFixed(2), clear: +to.clear.toFixed(2), view: +RL.view.toFixed(2), looks: RL.map.n, env: RL.env ? RL.env.count : -1, film: f([FILM_U.noise, FILM_U.soft, FILM_U.cell, FILM_U.sent[3]]), cam: g ? f([g.noise, g.sharp, g.black]) : null };
   },
   /** Demos and tests without a camera: light the real world as a picture of this mean brightness and colour (0..255)
    *  would; pass nothing to follow the camera again. Takes effect with the next frame, at once. */

@@ -20,14 +20,15 @@ export const PEOPLE = {
 export async function load(tree) {
   const at = (f) => import(pathToFileURL(path.join(tree, 'src', f)).href);
   const F = await at('core/form.js').catch(() => ({})), [C, U, Ho, Bo, Cl] = await Promise.all(['core/const.js', 'core/util.js', 'host/host.js', 'host/bots.js', 'client/client.js'].map(at));
-  return { C, U, Host: Ho.Host, Bots: Bo.Bots, rayBody: Cl.rayBody, formKey: F.formKey };
+  return { C, U, Host: Ho.Host, Bots: Bo.Bots, rayBody: Cl.rayBody, sprayAt: Cl.sprayAt, formKey: F.formKey };
 }
 
 const DT = 1 / 60, SHOWN = 0.1, VIEW = 31, TRAIL = 64;
-/** One match alone. set: Host.open's; who: a row of PEOPLE; o: { seed, Room, form (how far off the skill picked the bots start), role: 'host' = a match of his own nobody else is in, each(t, H) }.
+/** One match alone. set: Host.open's; who: a row of PEOPLE; o: { seed, Room, form (how far off the skill picked the bots start), role: 'host' = a match of his own nobody else is in, each(t, H),
+ *  kick: share of every kick that lifts his view (none: only the phone moves it; 0.4 until 2026-12, when the pay of an hour alone was measured) }.
  *  -> { k, d, secs, heads, shots, hits, acc, bots: { shots, hits, acc }, lives: [s a bot lived], lost: [health he cost], first: [s from a new life to his first shot], ... } */
 export function solo(K, set, who, o = {}) {
-  const { C, U, Host, Bots, rayBody } = K, H = Host.H, P = who, rng = U.makeRng((o.seed || 1) * 7919 + 13), rr = (r) => r[0] + (r[1] - r[0]) * rng();
+  const { C, U, Host, Bots, rayBody, sprayAt } = K, H = Host.H, P = who, rng = U.makeRng((o.seed || 1) * 7919 + 13), rr = (r) => r[0] + (r[1] - r[0]) * rng();
   const gauss = () => (rng() + rng() + rng() + rng() + rng() + rng() - 3) * 1.414;
   const R = { k: 0, d: 0, secs: 0, heads: 0, shots: 0, hits: 0, lives: [], lost: [], first: [], seen2shot: [], seen2tag: [], tags: [], hurt: 0, result: null, pay: null };
   let result = null;
@@ -44,7 +45,7 @@ export function solo(K, set, who, o = {}) {
   Host.init(ctx); Host.open({ mode: 'ffa', world: 'ar', space: 'yard', mins: 5, lives: 0, botCount: 1, botLevel: 2, hit: 'both', ...set, ...(o.form !== undefined && K.formKey ? { form: { [K.formKey({ mode: 'ffa', world: 'ar', ...set }, set.botLevel || 2)]: o.form } } : {}) });
   Host.onMessage('host', { t: 'hello', pid: 'pid-player-x', name: 'me', ver: C.VERSION, slots: P.slots, mk: P.mk, skin: 'stock', level: 20 }); const fix = o.role === 'host' ? { fix: true, lat: 52, lon: 13, acc: 5 } : { fix: false, acc: null };
   if (o.role === 'host') { Host.onMessage('host', { t: 'in', x: 0, z: 0, yaw: 0, pitch: 0, w: P.slots[0], ...fix }); for (let i = 0; i < (set.botCount || 1); i++) Host.addBot(set.botLevel || 2); } Host.start();
-  let T = 0, yaw = 0, pitch = 0, x = 0, z = 0, way = 0, walkT = 0, walking = false, nx = 0, ny = 0, aim = null, ready = 0, on = 0, off = 0, w = P.slots[0], swapT = 0, loadT = 0, next = 0, zoom = 0, drift = 0, go = 0, climb = 0;
+  let T = 0, yaw = 0, pitch = 0, x = 0, z = 0, way = 0, walkT = 0, walking = false, nx = 0, ny = 0, aim = null, ready = 0, on = 0, off = 0, w = P.slots[0], swapT = 0, loadT = 0, next = 0, zoom = 0, drift = 0, go = 0, run = 0, last = -9, climb = 0; const off2 = [0, 0];
   const gun = (id) => C.gunAt(id, P.mk[P.slots.indexOf(id)]), mag = {}; for (const id of P.slots) mag[id] = gun(id).mag;
   const past = (t, b) => { const l = t.list; for (let i = l.length - 1; i >= 0; i--) if (l[i][0] <= b) return l[i]; return l[0]; };
   while (!result && T < 60 * 62) {
@@ -66,8 +67,8 @@ export function solo(K, set, who, o = {}) {
       const score = (inView ? 0 : 60) + Math.abs(a) * 0.5 + d * 0.8 - (aim === b.id ? 25 : 0); if (score < low) { low = score; best = { b, t, s, inView, d }; }
     }
     if (!me.alive) { aim = null; on = 0; continue; }
-    const k = Math.exp(-DT / 0.32), sx = zoom > 0.5 ? P.shake[1] : P.shake[0]; nx = nx * k + gauss() * sx * Math.sqrt(1 - k * k); ny = ny * k + gauss() * sx * Math.sqrt(1 - k * k); climb *= Math.exp(-DT * 5);
-    if (!best) { aim = null; on = 0; zoom = 0; if (mag[w] < gun(w).mag * 0.6 && T > loadT) { loadT = T + gun(w).reload + 0.3; mag[w] = gun(w).mag; } pitch += (0 - pitch) * 3 * DT; continue; }
+    const k = Math.exp(-DT / 0.32), sx = zoom > 0.5 ? P.shake[1] : P.shake[0]; nx = nx * k + gauss() * sx * Math.sqrt(1 - k * k); ny = ny * k + gauss() * sx * Math.sqrt(1 - k * k);
+    climb *= Math.exp(-DT * 5); if (!best) { aim = null; on = 0; zoom = 0; if (mag[w] < gun(w).mag * 0.6 && T > loadT) { loadT = T + gun(w).reload + 0.3; mag[w] = gun(w).mag; } pitch += (0 - pitch) * 3 * DT; continue; }
     if (aim !== best.b.id) { aim = best.b.id; ready = T + rr(best.inView ? P.react : P.point); on = 0; go = 0; }
     const s = past(best.t, T - SHOWN - P.lag), s0 = past(best.t, T - SHOWN - P.lag - 0.12), was = U.bearing(x, z, s[1], s[2]), rate = s[0] > s0[0] ? U.angDiff(was, U.bearing(x, z, s0[1], s0[2])) / (s[0] - s0[0]) : 0;
     drift += (rate - drift) * 6 * DT;
@@ -87,12 +88,14 @@ export function solo(K, set, who, o = {}) {
     const W = gun(w); if (!W.auto && !near) continue;
     next = Math.max(next + W.gap, T) ; if (!W.auto) next = T + Math.max(W.gap, 0.34) * (1 + 0.35 * rng());
     mag[w]--; const cone = zoom > 0.5 ? W.spreadAds : W.spreadHip, hits = [];
+    // nothing pushes the view of a phone; the later rounds of a held trigger land a fifth of the spray off the dot (client.js setSpread)
+    run = T - last > Math.max(0.3, W.gap * 2.5) ? 0 : run + 1; last = T; sprayAt(W, run, off2); const kept = 0.2 * (zoom > 0.5 ? 0.72 : 1);
     for (let i = 0; i < W.pellets; i++) {
-      const a = rng() * 6.283, c = cone * Math.sqrt(rng()), D = U.dirFrom(yaw + nx + Math.cos(a) * c, pitch + ny + climb + Math.sin(a) * c), h = rayBody(x, C.EYE, z, D[0], D[1], D[2], best.s[1], best.s[2], Math.min(0.22, 0.05 + d * 0.009));
+      const a = rng() * 6.283, c = cone * Math.sqrt(rng()), D = U.dirFrom(yaw + nx + off2[0] * kept + Math.cos(a) * c, pitch + ny + climb + off2[1] * kept + Math.sin(a) * c), h = rayBody(x, C.EYE, z, D[0], D[1], D[2], best.s[1], best.s[2], Math.min(0.22, 0.05 + d * 0.009));
       if (h) hits.push({ id: best.b.id, zone: h.zone, dist: +h.t.toFixed(2) });
     }
     if (open.has(best.b.id) && !best.t.shot) { best.t.shot = true; R.seen2shot.push(H.now - open.get(best.b.id)); }
-    climb += W.kick[0] * 0.4; Host.onMessage('host', { t: 'fire', w, yaw: U.wrap360(yaw + nx), pitch: pitch + ny, hits });
+    climb += W.kick[0] * (o.kick || 0); Host.onMessage('host', { t: 'fire', w, yaw: U.wrap360(yaw + nx), pitch: pitch + ny, hits });
   }
   function dist(a, b) { return Math.hypot(a[1] - b.x, a[2] - b.z); }
   const row = result && result.board.find((q) => !q.bot), foes = result ? result.board.filter((q) => q.bot) : [], me = H.players.get('host');

@@ -317,8 +317,8 @@ void main() {
   float a = vHow < 0.5 ? 1.0 : texture2D( map, vUv ).a;
   if ( vHow < 1.5 ) gl_FragColor = vec4( c * a * uFade, 0.0 );
   else {      // a lamp seen in the glass: a full heart, a little light round it, and a dark shade under both that keeps it readable on any ground
-    float core = smoothstep( 0.45, 0.85, a );
-    gl_FragColor = vec4( c * ( core + 0.22 * a * ( 1.0 - core ) ), max( core, 0.42 * smoothstep( 0.03, 0.35, a ) + 0.26 * smoothstep( 0.10, 0.42, a ) ) ) * uFade; }
+    float core = smoothstep( 0.42, 0.82, a );
+    gl_FragColor = vec4( c * ( core + 0.12 * a * ( 1.0 - core ) ), max( core, 0.42 * smoothstep( 0.03, 0.35, a ) + 0.46 * smoothstep( 0.10, 0.33, a ) ) ) * uFade; }
 }`,
   });
   m.blending = THREE.CustomBlending; m.blendEquation = THREE.AddEquation; m.blendSrc = m.blendSrcAlpha = THREE.OneFactor; m.blendDst = m.blendDstAlpha = THREE.OneMinusSrcAlphaFactor;

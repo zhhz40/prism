@@ -1,0 +1,12 @@
+The gloved hand and the sleeve (assets/guns/gun-hands.js). Everything outside this folder is CC0 1.0, checked on its page; everything else
+(shapes, seams, thread, piping, wear, folds) is made by the scripts here.
+
+ambientCG  https://ambientcg.com/view?id=<Id>   licence page https://docs.ambientcg.com/license/
+  Fabric061  Fabric070  Fabric074  Fabric075  Fabric077  Leather037  Leather039   (1K, Color and Displacement)
+MakeHuman / MPFB2 base mesh, rig and skin weights (the shape under the glove)
+  https://github.com/makehumancommunity/mpfb2   assets CC0 1.0
+
+1. hands.py  <out>            Blender (bpy): mesh, sleeve cloth run, raw bake -> hands.mesh.npz, hands.raw.npz (256 MB, not in this tree)
+2. paint.py  hands <out> 1024 no Blender, about a minute: `surfaces` in hands.py -> hands-1024-{col,nrm,orm}.png. Colours, seams and thread are here
+3. ../packhands.py <this folder> <out> <assets/guns>   mesh + pictures + <out>/fit (the fingers closed on every weapon) -> gun-hands.js
+PT_ACG and PT_MPFB name the folders of the two downloads. A change of paint only needs steps 2 and 3; mesh, sizes and fits stay as they are.

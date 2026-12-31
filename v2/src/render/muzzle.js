@@ -5,7 +5,7 @@
 //
 // A cell of the atlas holds how dense the gas is, not a picture: the shader joins two of the six clouds, each turned at
 // random, tears them with a cell of grain (another part of it every shot), burns them away on the second frame, and
-// turns density into colour: near-white inside, yellow, orange at the rim.
+// turns density into colour: white inside, yellow, a thin orange rim, on the second frame as on the first.
 import { clamp, lerp, makeRng } from '../core/util.js';
 
 export const FLASH_T = 0.030;        // two frames at 60 a second, one at 30
@@ -126,15 +126,25 @@ function clears(x, y, z, lx, ly, s, size, long) {
 }
 
 // ---- one shot
-/** A new flash: other clouds than the last one, turned, sized and torn at random (r: random numbers, 0 to 1). */
-export function newFlash(A, r) {
-  A.flash = FLASH_T; A.glare = 1; A.gasFit = 1;
+/** A new flash: other clouds than the last one, turned, sized and torn at random (r: random numbers, 0 to 1). held: a shot in a string of them: for how many
+ *  seconds the light on weapon, sight and glove stays on, so that it does not blink ten times a second with a held trigger. now: the game's clock. calm: reduced motion, then only three flames a second blaze (mayBlaze); otherwise every shot does. */
+export function newFlash(A, r, held = 0, now = 0, calm = false) {
+  A.dull = calm && !mayBlaze(A, now, held > 0 && held < 0.4); A.flash = FLASH_T; A.glare = held ? STEADY : A.dull ? DULL_GLARE : 1; A.hold = held; A.gasFit = 1;
   const was = A.gasA === undefined ? -1 : A.gasA;
   A.gasA = was < 0 ? (r() * SHAPES) | 0 : (was + 1 + ((r() * (SHAPES - 1)) | 0)) % SHAPES;
   A.gasB = (A.gasA + 1 + ((r() * (SHAPES - 1)) | 0)) % SHAPES;
   A.flashRoll = r() * Math.PI * 2; A.flashSize = 0.88 + r() * 0.22; A.flashLong = 0.8 + r() * 0.4; A.tearX = r() * 0.4; A.tearY = r() * 0.4; A.gasTurn = r() * Math.PI * 2;
 }
-const now = { on: false, power: 0, burn: 0, cool: 0, size: 1, drop: 0, glare: 0, hole: 0, core: 0 };
+const STEADY = 0.55, DULL_GLARE = 0.3;
+/** With reduced motion: whether a shot at `now` may blaze: at most three bright flames in any one second, whatever is fired and however; in fast fire evenly apart. The shots between leave a dull glow (flashNow). */
+export function mayBlaze(A, now, fast) {
+  const t = A.blaze || (A.blaze = [-9, -9, -9]); if (now < t[2]) t.fill(-9);      // the clock of the next match starts again
+  if (now - t[0] < 1.01 || (fast && now - t[2] < 0.335)) return false;
+  t[0] = t[1]; t[1] = t[2]; t[2] = now; return true;
+}
+/** That light, dt seconds on. */
+export function stepGlare(A, dt) { A.hold = (A.hold || 0) - dt; A.glare = Math.max(A.hold > 0 ? STEADY : 0, A.glare - dt / GLARE_T); }
+const now = { on: false, power: 0, burn: 0, cool: 0, steep: 1, size: 1, drop: 0, glare: 0, hole: 0, core: 0 };
 /** How large the core is for somebody who asked for less movement, against what everybody else sees. */
 export const CALM = 0.5;
 /** What the flash looks like at this moment. ads: 0 hip, 1 sight up; calm: the player asks for less movement and light: a
@@ -143,12 +153,14 @@ export const CALM = 0.5;
 export function flashNow(A, ads, calm, room, hip = HIP_BIG) {
   const k = clamp(A.flash / FLASH_T, 0, 1), dark = 1 - smooth(0.10, 0.60, room);
   now.on = A.flash > 0;
-  now.power = (0.70 + 0.30 * k) * (calm ? 0.5 : 1) * (1 - 0.15 * ads);
-  now.burn = 1.1 * (1 - k); now.cool = 0.22 * (1 - k) + 0.16 * dark;      // torn away and cooler on the second frame; less white in the dark
+  now.power = (calm ? 0.35 + 0.15 * k : 0.96 + 0.04 * k) * (1 - 0.15 * ads);
+  now.burn = 1.1 * (1 - k); now.cool = 0.10 * (1 - k) + 0.16 * dark;      // torn away and cooler on the second frame; less white in the dark
+  now.steep = calm ? 1 : 1 + 3.2 * now.burn;                              // what is left then is thin: it still goes from orange to white inside
   now.size = (0.66 + 0.34 * k) * (1 - 0.20 * dark) * (calm ? CALM : 1) * lerp(hip, SIGHT, ads);      // less than a third of it is left on the second frame
   now.hole = ads; now.core = calm ? 1 : 0;
   now.drop = 0.010 * ads;
   now.glare = A.glare * A.glare * (calm ? 0.4 : 1) * (1 - 0.35 * dark);
+  if (A.dull) { now.power *= 0.135 + 0.1 * dark - 0.045 * smooth(0.6, 1.1, room); now.cool = 9; now.size *= 0.85; }      // all of it as red as the rim, and so weak that it changes the light of no place by a tenth
   return now;
 }
 
@@ -158,7 +170,7 @@ export const RIM = [1.0, 0.25, 0.03];                                   // burni
  *  uShine). tint: a bought tracer's colour, or null; it tints the rim a little, never the core. */
 export function setGas(gas, shine, A, F, tint) {
   const a = ORIGIN[A.gasA], b = ORIGIN[A.gasB], ra = A.flashRoll, rb = A.gasTurn;
-  gas[0].set(a[0], a[1], b[0], b[1]); gas[1].set(A.tearX, A.tearY, F.burn, F.power); gas[2].set(Math.cos(ra), Math.sin(ra), Math.cos(rb), Math.sin(rb)); gas[3].set(F.cool, F.hole, F.core, 0);
+  gas[0].set(a[0], a[1], b[0], b[1]); gas[1].set(A.tearX, A.tearY, F.burn, F.power); gas[2].set(Math.cos(ra), Math.sin(ra), Math.cos(rb), Math.sin(rb)); gas[3].set(F.cool, F.hole, F.core, F.steep);
   for (let i = 4; i < 7; i++) { shine[i].setRGB(RIM[0], RIM[1], RIM[2]); if (tint) shine[i].lerp(tint, 0.3); }
 }
 const ORIGIN = BALL_CELLS.map((c, i) => shapeAt(i));
@@ -173,8 +185,8 @@ void gasPlace( int k, vec2 at ) {
   vGas = vec4( k == 6 ? at : gasTurn( at, uGas[ 2 ].xy ), gasTurn( at, uGas[ 2 ].zw ) * 1.16 + vec2( 0.05, -0.04 ) ); vUv = ( at + 0.5 ) * 0.55 + uGas[ 1 ].xy;
 }`;
 /** gas(joined: 1 for two clouds in one, rim colour): premultiplied colour and how much it covers. A flash is
- *  brighter than daylight, so it covers what is behind it instead of only adding to it: on a white wall it still has its
- *  orange rim. Fading gas gets cooler, not greyer. With the sight up it is torn open right round the aim point, so that what
+ *  brighter than daylight: its heart covers what is behind it, its thin rim only adds light, so no part of a flame is ever
+ *  darker than the wall behind it. Fading gas gets cooler, not greyer. With the sight up it is torn open right round the aim point, so that what
  *  is shot at stays in view; at the hip it never gets there (fitGas). Colours are linear. */
 export const GAS_GLSL = `
 #define AIM_GAP 0.85
@@ -184,9 +196,9 @@ vec4 gas( float joined, vec3 rim ) {
   if ( joined > 0.5 ) dens = max( dens, texture2D( map, uGas[ 0 ].zw + 0.125 + clamp( vGas.zw, -0.484, 0.484 ) * 0.25 ).a );
   float torn = texture2D( map, vec2( 0.004, 0.504 ) + clamp( vUv, 0.0, 1.0 ) * 0.242 ).a;      // the cell of grain
   float d = dens * 1.5 - 0.31 + ( torn - 0.5 ) * 0.42 - uGas[ 1 ].z;
-  d -= AIM_GAP * uGas[ 3 ].y * ( 1.0 - smoothstep( 0.035, 0.135, length( vEye.xy / vEye.z ) ) ); float h = d - uGas[ 3 ].x;
+  d -= AIM_GAP * uGas[ 3 ].y * ( 1.0 - smoothstep( 0.035, 0.135, length( vEye.xy / vEye.z ) ) ); float h = ( d - uGas[ 3 ].x ) * uGas[ 3 ].w;
   vec3 c = mix( rim, vec3( 1.0, 0.64, 0.15 ), smoothstep( 0.04, 0.40, h ) );
-  c = mix( c, vec3( 1.0, 0.965, 0.84 ), smoothstep( 0.28, 0.98, h ) );
+  c = mix( c, vec3( 1.0, 0.985, 0.94 ), smoothstep( 0.28, 0.90, h ) );
   float a = smoothstep( -0.05, 0.34, d ) * power;
-  return vec4( linearToOutputTexel( vec4( c, 1.0 ) ).rgb * a, a * ( 0.55 + 0.45 * a ) );
+  return vec4( linearToOutputTexel( vec4( c, 1.0 ) ).rgb * a, a * a * ( 0.78 + 0.22 * c.b ) );
 }`;

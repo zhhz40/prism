@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 vm.runInThisContext(fs.readFileSync(new URL('../../vendor/three.min.js', import.meta.url), 'utf8'));
-import { GAS_GLSL, BODY, CLEAR, gapOf, fitGas, SHAPES, FLASH_T, GLARE_T, WISP, flashSizes, flashNow, gasCell, gasCards, newFlash, threadOf } from '../../src/render/muzzle.js';
+import { GAS_GLSL, BODY, CLEAR, gapOf, fitGas, SHAPES, FLASH_T, GLARE_T, WISP, flashSizes, flashNow, stepGlare, gasCell, gasCards, newFlash, setGas, threadOf } from '../../src/render/muzzle.js';
 const { WEAPONS } = await import('../../src/core/const.js');
 const { Kit } = await import('../../src/render/gunkit.js');
 const { BUILDERS } = await import('../../src/render/guns/index.js');
@@ -61,6 +61,15 @@ test('by class: pistol small, shotgun broad, sniper largest with jets to the sid
   assert.equal(D.pulse.side, 0, 'no brake, no side jets');
 });
 
+test('held fire: the light on weapon, sight and glove comes up once, stays and goes; it does not blink with every shot', () => {
+  for (const gap of [0.07, 0.095, 0.13]) for (const dt of [1 / 60, 1 / 120, 1 / 30]) {
+    const A = {}, r = makeRng(5), L = []; let next = 0, n = 0;
+    for (let t = 0; t < 2; t += dt) { if (t >= next && n < 1 / gap) { newFlash(A, r, n ? gap * 1.6 + 0.03 : 0); next += gap; n++; } L.push(flashNow(A, 0, false, 1).glare); stepGlare(A, dt); }
+    let hi = L[0], lo = 9, up = 1; for (const v of L) { if (v > lo + 0.1) { up++; hi = v; lo = 9; } else if (v < hi - 0.1) lo = Math.min(lo, v); }
+    assert.ok(up <= 2, `every ${gap} s at ${Math.round(1 / dt)} a second: ${up} times up`); assert.equal(L[0], 1, 'a single shot as before'); assert.equal(L.at(-1), 0, 'and it goes out'); const on = L.slice(Math.ceil(2 * gap / dt), Math.floor(0.9 / dt)); assert.ok(Math.min(...on) > 0.2 && Math.max(...on) - Math.min(...on) < 0.02, 'steady between the shots');
+  }
+});
+
 test('seen by day, no blinding in the dark, softer behind the sight and for people who asked for less movement', () => {
   const A = {}; newFlash(A, makeRng(1)); const at = (ads, calm, room) => ({ ...flashNow(A, ads, calm, room) }), day = at(0, false, 1), dark = at(0, false, 0.05), sight = at(1, false, 1), calm = at(0, true, 1);
   assert.equal(day.power, 1); assert.ok(dark.cool > day.cool && dark.power >= 0.9 && dark.size <= 0.85 * day.size && dark.glare < day.glare, 'smaller, less white and with less glare in the dark');
@@ -105,6 +114,37 @@ test('less than a third of it is left on the second frame', () => {
   assert.ok(two > 0.08 * one && two <= one / 3, (two / one).toFixed(2));
 });
 
+/** The shader's own sum, read out of its text one colour at a time (0 red, 1 green, 2 blue): what the eye gets from gas this dense
+ *  before something `behind` (0 to 1 on the glass), and how much of the gas there is. */
+function gasSum(A, F, least = 0.1) {
+  const V = Array.from({ length: 4 }, () => ({ set(x, y, z, w) { Object.assign(this, { x, y, z, w }); } })), shine = Array.from({ length: 7 }, () => ({ setRGB(r, g, b) { this.c = [r, g, b]; }, lerp() {} })); setGas(V, shine, A, F, null);
+  const js = GAS_GLSL.slice(GAS_GLSL.indexOf('float d ='), GAS_GLSL.lastIndexOf('}')).replace(/\/\/.*$/gm, '').replace(/d -= AIM_GAP[^;]*;/, '').replace(/vec3\(([^()]*)\)/g, '[$1][ch]').replace(/\b(float|vec3) /g, 'let ')
+    .replace(/return vec4\( linearToOutputTexel\( vec4\( c, 1\.0 \) \)\.rgb \* a, (.*) \);/, (_, x) => `return [ enc( c ) * a, a, () => ${x.replace(/c\.b/g, 'blue')} ];`);
+  const mix = (p, q, k) => p + (q - p) * k, smoothstep = (p, q, x) => { const t = Math.min(1, Math.max(0, (x - p) / (q - p))); return t * t * (3 - 2 * t); }, enc = (c) => c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055;
+  const run = new Function('dens', 'torn', 'uGas', 'power', 'rim', 'ch', 'blue', 'mix', 'smoothstep', 'enc', js), rim = shine[4].c;
+  return (dens, torn, behind) => {
+    const one = (ch, blue) => run(dens, torn, V, V[1].w, rim[ch], ch, blue, mix, smoothstep, enc), a = one(2, 0)[1]; if (a < least) return null;
+    const dec = (v) => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4, cover = one(2, dec(one(2, 0)[0] / a))[2]();
+    return [0, 1, 2].map((ch) => Math.min(1, one(ch, 0)[0] + (1 - cover) * behind));
+  };
+}
+test('a flame is white inside on both frames, orange only at its rim, and nowhere darker than what is behind it', () => {
+  const N = 48, B = Array.from({ length: SHAPES }, (_, i) => gasCell('ball', i, N)), G = gasCell('grain', 0, N), lum = (c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+  const look = (left, behind, room, calm) => {
+    const r = makeRng(4), A = {}; let all = 0, white = 0, darker = 0, most = 0;
+    for (let s = 0; s < 24; s++) {
+      newFlash(A, r); A.flash = FLASH_T * left; const sum = gasSum(A, flashNow(A, 0, calm, room, 0.65));
+      for (let i = 0; i < N * N; i += 3) { const c = sum(Math.max(B[A.gasA][i], B[A.gasB][N * N - 1 - i]) / 255, G[(i * 5 + s * 97) % (N * N)] / 255, behind); if (!c) continue; all++; if (Math.min(...c) >= 235 / 255) white++; if (lum(c) < behind - 2 / 255) darker++; most = Math.max(most, Math.min(...c)); }
+    }
+    return { white: white / all, darker: darker / all, most };
+  };
+  for (const [frame, left] of [['first', 1], ['second', 0.444]]) {
+    const w = look(left, 0.35, 1, false).white; assert.ok(w >= 0.20 && w <= 0.75, `${frame} frame: ${(w * 100).toFixed(0)} % of it is white`);
+    for (const behind of [0.1, 0.35, 0.7, 0.94]) { const d = look(left, behind, behind < 0.2 ? 0.05 : 1, false).darker; assert.ok(d <= 0.005, `${frame} frame before ${behind}: ${(d * 100).toFixed(1)} % of it is darker than that`); }
+  }
+  assert.ok(look(1, 0.1, 1, true).most < 0.6 && look(0.444, 0.1, 1, true).most < 0.6, 'for somebody who asked for less movement it never gets white');
+});
+
 test('gas leaves in front of a muzzle: on the glass the middle of the cloud is never on the stock side of it, on the first frame and on the second', () => {
   const r = makeRng(11), A = {};
   for (const w of LOUD) {
@@ -146,4 +186,45 @@ test('the packed weapons are held so that their fire has room beside the dot: on
   }
   const all = Object.entries(wide).map(([w, v]) => w + ' ' + v.toFixed(3)).join(', '), of = (fam) => LOUD.filter((w) => WEAPONS[w].fam === fam).map((w) => wide[w]);
   assert.ok(Math.min(...of('shotgun')) >= wide.pulse, all); assert.ok(Math.min(...Object.values(wide)) >= 0.075, all);
+});
+test('loading and drawing go on low on the right: on both sizes of phone the muzzle, the magazine and whatever is pulled keep clear of the dot and of somebody under it', async () => {
+  const { stagePoint } = await import('../../src/render/viewmodel.js'), { ASIDE } = await import('../../src/render/handmove.js'), { raisePose, DRAW } = await import('../../src/render/gunmotion.js'), box = { window: {} }; vm.createContext(box); let n = 0;
+  for (const w of Object.keys(WEAPONS)) {
+    const file = new URL(`../../assets/guns/gun-${w}.js`, import.meta.url); if (WEAPONS[w].melee || !fs.existsSync(file)) continue; vm.runInContext(fs.readFileSync(file, 'utf8'), box); n++;
+    const d = box.window.PT_GUNS[w].def, h = d.hands, o = d.reload.pose, by = w === 'trident' ? [ASIDE[0], 0] : ASIDE, stance = { p: [o.p[0] + by[0], o.p[1] - by[1], o.p[2]], r: o.r }, style = stylesOf(WEAPONS[w], d).draw;
+    for (const [W, H] of [[844, 390], [667, 375]]) {
+      const px = (pose, p) => { const q = stagePoint(pose, p, W / H); return Math.hypot(q[0] * W / 2, q[1] * H / 2); };
+      assert.ok(px(stance, d.muzzle) > 60, `${w} ${W}: loading, the muzzle ${px(stance, d.muzzle).toFixed(0)} px from the dot`);
+      for (const k of ['cellAt', 'chargeAt', 'rackAt']) if (h[k]) assert.ok(px(stance, h[k]) > 115, `${w} ${W}: loading, ${k} ${px(stance, h[k]).toFixed(0)} px from the dot`);
+      const act = DRAW[style].act; if (!act) continue;
+      for (let u = act[0] + 0.05; u < act[1]; u += 0.02) { const m = raisePose(style, u, false, []), pose = { p: d.hip.p.map((v, i) => v + m[i]), r: d.hip.r.map((v, i) => v + m[i + 3]) }; assert.ok(px(pose, d.muzzle) > 50, `${w} ${W}: drawn, the muzzle ${px(pose, d.muzzle).toFixed(0)} px from the dot at ${u.toFixed(2)}`); if (h.chargeAt) assert.ok(px(pose, h.chargeAt) > 115, `${w} ${W}: drawn, the handle ${px(pose, h.chargeAt).toFixed(0)} px at ${u.toFixed(2)}`); }
+    }
+  }
+  assert.ok(n >= 17, n + ' weapons');
+});
+
+test('every shot blazes, whatever is fired and however fast', () => {
+  for (const w of LOUD) { const A = {}, r = makeRng(5), gap = WEAPONS[w].gap; for (let n = 0; n < 40; n++) { newFlash(A, r, n && gap <= 0.33 ? gap * 1.6 + 0.03 : 0, 50 + n * gap, false); assert.ok(!A.dull && flashNow(A, 0, false, 1).power > 0.5, `${w}, shot ${n + 1}`); } }
+});
+
+test('with reduced motion at most three bright flames in any one second, with a held trigger and with a quick finger, evenly apart in fast fire; every shot between them still leaves a faint glow', () => {
+  const fire = (gap, held, secs = 6) => { const A = {}, r = makeRng(7), out = []; for (let n = 0; n * gap < secs; n++) { newFlash(A, r, n && held ? gap * 1.6 + 0.03 : 0, 50 + n * gap, true); const F = flashNow(A, 0, true, 1); assert.ok(F.on && F.power > 0.02 && F.size > 0.2, 'something is seen of every shot'); out.push({ t: n * gap, bright: !A.dull && F.power > 0.4 }); } return out; };
+  const most = (s) => Math.max(...s.map((a) => s.filter((b) => b.bright && b.t >= a.t && b.t < a.t + 1).length));
+  for (const w of LOUD) { const s = fire(WEAPONS[w].gap, WEAPONS[w].gap <= 0.33); assert.ok(most(s) <= 3, `${w}: ${most(s)}`); assert.ok(s[0].bright, 'the first always'); const n = s.filter((a) => a.bright).length; assert.ok(n >= Math.min(s.length, 6 * 2.2), `${w}: ${n} bright ones in six seconds`); if (WEAPONS[w].gap > 0.34) assert.ok(s.every((a) => a.bright), w + ': fires so slowly that nothing changes'); }
+  for (const gap of [0.09, 0.14, 0.2, 0.25, 0.3]) assert.ok(most(fire(gap, false)) <= 3, 'a quick finger, every ' + gap);
+  for (const gap of [0.062, 0.095, 0.12]) { const t = fire(gap, true).filter((a) => a.bright).map((a) => a.t), d = t.slice(1).map((v, i) => v - t[i]); assert.ok(Math.max(...d) - Math.min(...d) < 1e-6 && d[0] < 0.42, 'evenly: ' + d.map((v) => v.toFixed(2))); }
+  const A = {}, r = makeRng(3); for (let i = 0; i < 9; i++) newFlash(A, r, 0, 200 + i * 0.1, true); newFlash(A, r, 0, 3, true); assert.equal(A.dull, false, 'the clock of the next match starts again');
+  for (let i = 1; i < 6; i++) newFlash(A, r, 0, 3 + i * 0.1, true); A.glare = 0; newFlash(A, r, 0, 3.65, true); assert.ok(A.dull && flashNow(A, 0, false, 1).glare < 0.12, 'and the light on weapon and glove does not blink for it');
+});
+
+test('the glow of a shot between two bright ones has no white in it and changes the light of a place by less than a tenth, by day and at night, in the room and in the dark', () => {
+  const N = 48, B = Array.from({ length: SHAPES }, (_, i) => gasCell('ball', i, N)), G = gasCell('grain', 0, N), lin = (v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4), lum = (c) => 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]);
+  for (const [room, walls] of [[0.05, [0.03, 0.1, 0.2]], [0.37, [0.1, 0.3, 0.45]], [0.75, [0.1, 0.35, 0.6]], [1.1, [0.2, 0.5, 0.75]]]) for (const behind of walls) for (const calm of [false, true]) {
+    const r = makeRng(4), A = {}; let all = 0, much = 0, seen = 0;
+    for (let s = 0; s < 12; s++) {
+      newFlash(A, r); A.dull = true; const sum = gasSum(A, flashNow(A, 0, calm, room, 0.65), 0.01);
+      for (let i = 0; i < N * N; i += 5) { const c = sum(Math.max(B[A.gasA][i], B[A.gasB][N * N - 1 - i]) / 255, G[(i * 5 + s * 97) % (N * N)] / 255, behind); if (!c) continue; all++; const d = Math.abs(lum(c) - lum([behind, behind, behind])); if (d >= 0.1) much++; if (Math.max(...c.map((v) => v - behind)) > 0.04) seen++; assert.ok(c[0] >= c[2], 'red, not white'); }
+    }
+    assert.ok(much <= 0.01 * all, `light ${room}, wall ${behind}: ${(100 * much / (all || 1)).toFixed(0)} % of it changes by a tenth or more`); if (!calm) assert.ok(all > 0 && seen > 0.2 * all, `light ${room}, wall ${behind}: it is seen`);
+  }
 });

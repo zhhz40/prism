@@ -78,6 +78,30 @@ test('figures: a foot that is down does not slide, at every speed and in every d
     assert.equal(worst, 0); assert.ok(drift < 0.012 + 0.006 * sp, `${dir} at ${sp}: the drawn foot slides ${(drift * 1000).toFixed(0)} mm in a frame`); assert.ok(down / n > 0.25, `${dir} at ${sp}: on the ground ${(down / n).toFixed(2)}`);
   }
 });
+test('figures: legs in the rhythm people have: how many steps a second at a walk, a brisk walk, a jog and a run; the hips rise and fall under 5 cm (a run with both feet off the ground: 7)', () => {
+  for (const [sp, want] of [[1.4, 1.9], [2.2, 2.4], [3, 2.7], [4.4, 3.0]]) { const n = 2 * sp / M.stride(sp); assert.ok(Math.abs(n / want - 1) < 0.08, `${sp} m/s: ${n.toFixed(2)} steps a second for ${want}`); }
+  for (const sp of [1.4, 2.2, 3, 4.4]) { const a = actor(), y = []; walk(a, 0, sp, 3, (t) => { if (t > 2.5) y.push(a.pt[19]); }); const d = Math.max(...y) - Math.min(...y); assert.ok(d < (sp > 4 ? 0.075 : 0.05) && d > 0.005, `${sp} m/s: ${(d * 100).toFixed(1)} cm`); }
+});
+/** Somebody starts to run, the way render/actors.js feeds it: the speed comes up to v, the phase of the step is what it happens to be. f sees every frame. */
+function start(v, phase, dir, sec, f) {
+  const a = actor({ phase }), g = (u, k) => u * (1 - Math.exp(-k * DT)), D = { x: Math.sin(dir * DEG), z: -Math.cos(dir * DEG) }; let own = 0, t = 1; a.dirX = D.x; a.dirZ = D.z;
+  for (let i = -36; i < sec / DT; i++) {
+    if (i >= 0) own += g(v - own, 9); const was = a.spd, step = own * DT; a.x += D.x * step; a.z += D.z * step; a.spd += g(own - a.spd, 10); a.phase = (a.phase + step / M.stride(a.spd)) % 1; const c = (a.spd - was) / DT; a.accX += g(c * D.x - a.accX, 14); a.accZ += g(c * D.z - a.accZ, 14);
+    const m = Math.min(1, Math.max(0, (a.spd - 0.3) / 0.8)); a.moveW += g(m * m * (3 - 2 * m) - a.moveW, 9); if (a.moveW > 0.3) { a.legYaw += g((dir > 112 ? 6 : Math.min(52, dir) + 6) - a.legYaw, 9); a.tw = a.legYaw * DEG; }
+    t += DT; M.move(a, ROWS, DT, t, 9, false, 0); if (i >= 0) f(i, a);
+  }
+}
+test('figures: starting to run is no hop: whatever the step was at, one boot stays on the floor until the other is nearly down, and no foot jumps', () => {
+  for (const dir of [0, 90, 180]) for (const [v, most, high] of [[1.4, 2, 0.02], [2.2, 4, 0.05], [3.6, 6, 0.09], [4.4, 7, 0.11]]) for (let ph = 0; ph < 1; ph += 0.05) {
+    let run = 0, worst = 0, up = 0, jump = 0, was = null, y0 = 0, low = 9;
+    start(v, ph, dir, 1.6, (i, a) => {
+      const h = Math.min(a.mo.feet[0].h, a.mo.feet[1].h), f = a.mo.feet.map((q) => [q.x, q.h, q.z]); run = h > 0.008 ? run + 1 : 0; worst = Math.max(worst, run); up = Math.max(up, h); if (!i) y0 = a.pt[19]; if (i < 45) low = Math.min(low, a.pt[19]);
+      if (was) f.forEach((q, n) => { jump = Math.max(jump, Math.hypot(q[0] - was[n][0], q[1] - was[n][1], q[2] - was[n][2])); }); was = f;
+    });
+    const id = `${v} m/s, ${dir} degrees, phase ${ph.toFixed(2)}`; assert.ok(worst <= most && up <= high, `${id}: both boots off the floor for ${worst} frames, ${(up * 1000).toFixed(0)} mm`);
+    assert.ok(jump < 0.06 + 0.055 * v, `${id}: a foot moved ${(jump * 1000).toFixed(0)} mm in one frame`); assert.ok(y0 - low < 0.115 + 0.0135 * v, `${id}: the hips drop ${((y0 - low) * 1000).toFixed(0)} mm`);
+  }
+});
 test('figures: turning on the spot is done in steps, and it stands still again', () => {
   const a = actor(); walk(a, 0, 0, 0.5); let lifted = 0; const seen = new Set();
   for (let i = 0; i < 40; i++) { a.bodyYaw += 3; a.legYaw += 3; walk(a, 0, 0, DT, () => a.mo.feet.forEach((f, k) => { if (f.k >= 0) { lifted++; seen.add(k); } })); assert.ok(!(a.mo.feet[0].k >= 0 && a.mo.feet[1].k >= 0 && a.mo.feet[0].k < 0.7 && a.mo.feet[1].k < 0.7), 'one foot after the other'); }

@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import { Viewmodel, HIP, HELD, FEEL, RL, RL_COVER, reloadTrack, drawTrack, stylesOf, critStep, lagTarget, recoilTrace, stagePoint, roomLight, reloadCell } from '../../src/render/viewmodel.js';
+import { Viewmodel, HIP, HELD, FEEL, RL, RL_COVER, reloadTrack, drawTrack, stylesOf, critStep, trail, heldAim, joltAt, lagTarget, recoilTrace, stagePoint, roomLight, reloadCell, aimWhite } from '../../src/render/viewmodel.js';
 import { WEAPONS } from '../../src/core/const.js';
 import { BUILDERS } from '../../src/render/guns/index.js';
 import { Kit, flashCards, buildMarks, MAX_PARTS } from '../../src/render/gunkit.js';
@@ -58,24 +58,35 @@ test('sidearms: all five have a model, a pose and a kick, and the blade moves by
   for (const h of ['quick', 'back', 'heavy']) assert.ok(SWING[h].rows.some((k) => k[0] === SWING[h].at), `${h}: a key at the moment of contact`);
 });
 
-test('held feel: the blaster trails a turn by a few degrees at most and settles without overshoot', () => {
-  assert.ok(HELD.maxYaw > 1 && HELD.maxYaw <= 4 && HELD.maxPitch > 0.8 && HELD.maxPitch <= 4);
-  for (const fps of [20, 60, 120]) {
-    const s = { x: 0, v: 0 }, dt = 1 / fps, want = lagTarget(150, HELD.maxYaw, false);
-    assert.ok(want > 0.8 && want < HELD.maxYaw, 'a brisk turn trails by more than a hair and less than the limit');
-    let peak = 0;
-    for (let t = 0; t < 1; t += dt) { critStep(s, want, HELD.w, dt); peak = Math.max(peak, s.x); }
-    assert.ok(Math.abs(s.x - want) < want * 0.03, `${fps} fps: settles on the lag (${s.x.toFixed(3)} of ${want.toFixed(3)})`);
-    assert.ok(peak <= want + 1e-6, `${fps} fps: never swings past it`);
-    let low = 0, at = -1;
-    for (let t = 0; t < 1; t += dt) { critStep(s, 0, HELD.w, dt); low = Math.min(low, s.x); if (at < 0 && Math.abs(s.x) < 0.05) at = t; }
-    assert.ok(low > -1e-6, `${fps} fps: comes back without crossing over`);
-    assert.ok(at >= 0 && at < 0.7, `${fps} fps: back at rest in ${at.toFixed(2)} s`);
+test('held feel: the weapon trails a turn, swings 1 to 3 % past where it settles, and is the same at any frame rate', () => {
+  assert.ok(HELD.maxYaw > 1 && HELD.maxYaw <= 4.5 && HELD.maxPitch > 0.8 && HELD.maxPitch <= 3.2 && HELD.maxRoll <= 2.5);
+  const want = lagTarget(100, HELD.maxYaw, false), ends = []; assert.ok(Math.abs(want - 1.8) <= 0.2, `100 degrees a second at the hip: ${want.toFixed(2)} degrees behind`);
+  for (const fps of [20, 60, 120, 480]) {
+    const s = { x: 0, v: 0 }, dt = 1 / fps; let peak = 0, low = 0, at = -1;
+    for (let i = 0; i < 0.4 * fps; i++) { trail(s, want, dt); peak = Math.max(peak, s.x); } ends.push(s.x);
+    for (let i = 0; i < 0.6 * fps; i++) { trail(s, want, dt); peak = Math.max(peak, s.x); }
+    assert.ok(Math.abs(s.x - want) < want * 0.01, `${fps} fps: settles on it (${s.x.toFixed(3)} of ${want.toFixed(3)})`);
+    if (fps > 20) assert.ok(peak > want * 1.01 && peak < want * 1.03, `${fps} fps: ${((peak / want - 1) * 100).toFixed(1)} % past it`);
+    for (let i = 0; i < fps; i++) { trail(s, 0, dt); low = Math.min(low, s.x); if (at < 0 && Math.abs(s.x) < 0.05) at = (i + 1) / fps; }
+    if (fps > 20) assert.ok(low < -want * 0.01 && low > -want * 0.03, `${fps} fps: ${((-low / want) * 100).toFixed(1)} % past rest`);
+    assert.ok(at > 0 && at < 0.6, `${fps} fps: back at rest in ${at.toFixed(2)} s`);
   }
-  const a = { x: 0, v: 0 }, b = { x: 0, v: 0 };
-  for (let i = 0; i < 6; i++) critStep(a, 2, HELD.w, 1 / 20);
-  for (let i = 0; i < 36; i++) critStep(b, 2, HELD.w, 1 / 120);
-  assert.ok(Math.abs(a.x - b.x) < 0.01, 'the same at any frame rate');
+  for (const x of ends) assert.ok(Math.abs(x - ends[0]) < 1e-6, 'the same at any frame rate: ' + ends);
+});
+
+test('held feel: at full aim the weapon still turns a little about the line of sight and breathes, and the sight stays on the dot', () => {
+  const lag = lagTarget(100, HELD.maxYaw, false), o = [0, 0, 0, 0], off = (s, z, rz) => { const c = Math.cos(rz * Math.PI / 180), n = Math.sin(rz * Math.PI / 180), x = -s[0] + o[0] + c * s[0] - n * s[1], y = -s[1] + o[1] + n * s[0] + c * s[1]; return Math.atan(Math.hypot(x, y) / z) * 180 / Math.PI; };
+  for (const s of [[0, 0.05, 0], [0.004, 0.083, 0.1], [-0.002, 0.03, -0.2]]) for (const now of [0, 0.4, 0.9, 2.2, 3.1]) for (const roll of [0, 1.2, -2.5]) {
+    heldAim(1, lag, roll, s, now, false, o); if (!roll) assert.ok(Math.abs(o[3]) >= 0.4 && Math.abs(o[3]) <= 1.2, `a turn of 100 degrees a second at full aim: ${o[3].toFixed(2)} degrees of roll`);
+    for (const z of [0.2, 0.5, 1]) assert.ok(off(s, z, o[3]) < 0.05, `${off(s, z, o[3]).toFixed(3)} degrees off the dot`); assert.ok(Math.abs(o[2]) <= 0.00051, 'the breath goes along the line of sight');
+  }
+  heldAim(0, lag, 0, [0, 0.05, 0], 1, false, o); assert.ok(o[0] === 0 && o[1] === 0 && o[2] === 0 && Math.abs(o[3] - lag / 2) < 1e-9, 'at the hip it turns about the hand as before'); let deep = 0; for (let t = 0; t < 4; t += 0.05) { heldAim(1, 0, 0, [0, 0.05, 0], t, false, o); deep = Math.max(deep, Math.abs(o[2])); } assert.ok(deep > 0.00045, 'half a millimetre of breath');
+});
+
+test('a blast in the real world jolts the weapon, not the view: as strong as the engine says, nothing where it says nothing, a third with reduced motion', () => {
+  const o = [0, 0, 0], most = (j, calm) => { let m = 0; for (let t = 0; t < 1; t += 1 / 60) { joltAt(j, t, calm, o); m = Math.max(m, ...o.map(Math.abs)); } return m; };
+  for (const j of [undefined, null, 0, NaN]) assert.equal(most(j, false), 0, String(j)); assert.ok(most(1, false) > 1.5 && most(1, false) <= 3, most(1, false).toFixed(2) + ' degrees'); assert.ok(Math.abs(most(0.25, false) / most(1, false) - 0.25) < 0.01, 'the engine has squared the strength of the shake already (applyShake): not once more'); assert.ok(Math.abs(most(1, true) / most(1, false) - 0.3) < 0.01); assert.equal(most(7, false), most(1, false), 'never more than the whole');
+  const src = fs.readFileSync(new URL('../../src/render/viewmodel.js', import.meta.url), 'utf8'); assert.match(src, /S\.R\.isAR/, 'on the range the engine shakes its own camera'); const eng = fs.readFileSync(new URL('../../src/render/engine.js', import.meta.url), 'utf8'); assert.match(eng, /R\.jolt = S\.trauma \* S\.trauma/);
 });
 
 test('held feel: a whip of the phone is capped, and reduced motion calms it', () => {
@@ -104,6 +115,28 @@ test('firing: each blaster climbs, comes back, and kicks as hard as it should', 
   assert.ok(one.scatter.peakRise > 2 * one.pulse.peakRise && one.longshot.peakRise > 2 * one.pulse.peakRise, 'the heavy blasters kick hardest');
   assert.ok(one.pulse.peakRise > one.volt.peakRise, 'the Volt is the lightest');
   for (const w of GUNS) assert.ok(FEEL[w].light >= 1.5, `${w}: the flash throws light`);
+});
+
+test('firing: a shot is a blow: nearly all of it is there on the next frame, and it comes back slower than it went', () => {
+  for (const w of GUNS) {
+    const r = recoilTrace(w, 1, 1 / 4000), slow = WEAPONS[w].fam === 'shotgun' || WEAPONS[w].fam === 'sniper', tag = `${w}: 80 % after ${(r.most * 1000).toFixed(0)} ms, half gone ${(r.half / r.top).toFixed(2)} times as long after the top as it took to get there`;
+    assert.ok(r.most <= (slow ? 0.031 : w === 'brute' ? 0.020 : 0.017), tag); assert.ok(r.half >= 1.8 * r.top, tag);
+    assert.ok(Math.abs(r.tops[0] / FEEL[w].back - 1) < 0.03, `${w}: as far as its table says (${(r.tops[0] / FEEL[w].back).toFixed(3)})`);
+  }
+});
+
+test('firing: no two shots alike: the tops of twenty shots differ by 6 to 10 %, the first of a string is the hardest blow, and the same chance gives the same burst', () => {
+  const chance = (k) => { let s = k * 7919 % 2147483647; const r = () => (s = s * 16807 % 2147483647) / 2147483647; for (let i = 0; i < 9; i++) r(); return r; };
+  for (const w of GUNS) {
+    let off = 0, first = 0; const N = 40;
+    for (let k = 1; k <= N; k++) { const all = recoilTrace(w, 21, 1 / 480, chance(k)).tops, own = all.slice(1), mean = own.reduce((a, b) => a + b) / 20; off += Math.sqrt(own.reduce((a, b) => a + (b - mean) ** 2, 0) / 20) / mean / N; first += all[0] / FEEL[w].back / N; }
+    assert.ok(off >= 0.06 && off <= 0.10, `${w}: ${(off * 100).toFixed(1)} %`); assert.ok(Math.abs(first - 1.15) < 0.05, `${w}: the first shot ${first.toFixed(3)}`);
+    assert.deepEqual(recoilTrace(w, 20, 1 / 480, chance(5)).tops, recoilTrace(w, 20, 1 / 480, chance(5)).tops);
+  }
+});
+
+test('firing: the blow is the same at any frame rate', () => {
+  for (const w of GUNS) { const a = recoilTrace(w, 1, 1 / 20), b = recoilTrace(w, 1, 1 / 960); assert.ok(Math.abs(a.end - b.end) < 1e-4 * FEEL[w].back + 1e-9, `${w}: ${a.end} ${b.end}`); }
 });
 
 test('reload: one timeline for every blaster: old cell out, dropped, a fresh one fetched and seated, then the hand comes back', () => {
@@ -147,6 +180,10 @@ test('draw: the support hand works the control in the very stretch in which that
   }
   assert.ok(drawTrack('lift', null, true).some((r) => r[1] === 'cell'), 'nothing to pull: a tap on the cell');
   assert.equal(drawTrack('flick', null, false), null, 'one hand for the blade');
+});
+
+test('aim mark: the round dot is white behind the eye, whatever the weapon\'s own colour; the ring keeps its colour', () => {
+  for (const kind of ['dot', 'iron']) assert.equal(aimWhite(kind, 1), 1); assert.equal(aimWhite('ring', 1), 0.3); assert.equal(aimWhite('dot', 0), 0, 'at the hip the lamp in its window has the weapon\'s colour');
 });
 
 test('styles: what the model says, or what suits its family', () => {

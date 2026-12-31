@@ -853,11 +853,12 @@ test('the training range on a phone: the phone is the aim. Its turn turns the vi
   near(s.yaw, 107, 1e-9, 'scoped in: still one degree for one degree');
   G.pose.pitch = 120; step(1 / 60); assert.equal(s.pitch, 80);
   G.pose.pitch = -120; step(1 / 60); assert.equal(s.pitch, -80);
-  // recoil is a small view kick that fully recovers, as in the real world: the hand holds the aim
+  // firing does not move the view here either: the kick is in the weapon, and the hand holds the aim
   G.input.ads = false; G.pose.pitch = 2; step(0.4);
   G.input.swap = true; step(1 / 60); step(1);                         // the automatic blaster
-  hold(0.6); assert.ok(s.kickPitch > 0.05 && s.kickPitch < 1.5, `kick ${s.kickPitch}`); near(s.pitch, 2 + s.kickPitch, 1e-9);
-  step(1.5); assert.equal(s.kickPitch, 0); assert.equal(s.pitch, 2); near(s.yaw, 107, 1e-6, 'the view is back where the phone points');
+  G.input.fire = true; let off = 0; step(0.6, 1 / 60, () => { off = Math.max(off, Math.abs(s.pitch - 2), Math.abs(U.angDiff(s.yaw, 107))); }); G.input.fire = false;
+  assert.ok(out('fire').length > 4, 'it fired'); near(off, 0, 1e-9, 'the view stays where the phone points, on every frame'); assert.equal(s.kickPitch, 0);
+  step(1.5); assert.equal(s.pitch, 2); near(s.yaw, 107, 1e-6);
   // the sensors stop: a drag aims again, from where the view is
   G.pose.ok = false; G.input.lookX = 10; G.input.lookY = -1; step(1 / 60);
   near(s.yaw, 117, 1e-6); near(s.pitch, 1, 1e-6);
@@ -2243,11 +2244,18 @@ test('AR: I stand where GPS says (smoothed) and stay there when the fix drops; t
   G.input.lookX = 15; step(1 / 60); assert.equal(G.self.yaw, 15);
 });
 
-test('AR: recoil is a small view kick that fully recovers; the phone stays the aim', () => {
-  playAR({ pose: { yaw: 50, pitch: 2 } });
-  const s = G.self;
-  hold(0.6); assert.ok(s.kickPitch > 0.1 && s.kickPitch < 1.2, `kick ${s.kickPitch}`); near(s.pitch, 2 + s.kickPitch, 1e-9);
-  step(1.5); assert.equal(s.kickPitch, 0); assert.equal(s.pitch, 2); assert.equal(s.yaw, 50);
+test('AR: only the phone moves the view: no weapon pushes it, held or a single shot, and the first round lands under the dot', () => {
+  for (const w of ['pulse', 'scatter', 'longshot', 'monsoon', 'volt']) {
+    playAR({ pose: { yaw: 50, pitch: 2 }, profile: { slots: [w, w === 'pulse' ? 'volt' : 'pulse'] } });
+    const s = G.self; let off = 0, n = 0;
+    const watch = () => { n++; off = Math.max(off, Math.abs(s.pitch - G.pose.pitch), Math.abs(U.angDiff(s.yaw, G.pose.yaw)), Math.abs(s.kickPitch), Math.abs(s.kickYaw)); };
+    G.input.fire = true; step(0.6, 1 / 60, watch); G.input.fire = false; step(0.4, 1 / 60, watch);
+    const shots = out('fire'); assert.ok(shots.length >= 1 && n >= 59, w + ': it fired, and every frame was looked at');
+    near(off, 0, 1e-9, `${w}: the drawn world stays on the real one while it fires`);
+    near(shots[0].yaw, 50, 0.051, w); near(shots[0].pitch, 2, 0.051, `${w}: the first round leaves where the phone points`);
+    // and when the phone turns while it fires, the view turns by exactly that
+    G.input.fire = true; step(0.5, 1 / 60, () => { watch(); G.pose.yaw += 0.7; G.pose.pitch -= 0.2; }); G.input.fire = false; near(off, 0, 1e-9, w + ': turned while firing');
+  }
 });
 
 test('AR: real opponents are claimed by compass + GPS, one per pull, zone body', () => {

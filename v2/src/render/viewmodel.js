@@ -5,11 +5,11 @@
 import { WEAPONS, WEAPON_IDS, SKINS, BEAMS, RULES, END_MOMENT, BLADE, gunAt } from '../core/const.js';
 import { clamp, lerp, damp, DEG, angDiff, makeRng, LONGEST } from '../core/util.js';
 import { Calm, calmer } from '../core/calm.js';
-import { newFlash, flashNow, setGas, fitGas, CALM, gapOf, GLARE_T, threadOf } from './muzzle.js';
+import { newFlash, flashNow, stepGlare, setGas, fitGas, CALM, gapOf, threadOf } from './muzzle.js';
 import { Kit, KIT_DBG, buildMarks, flashCards, handQuat, PALM, FX_CELLS, MAX_PARTS, sat, smooth, seg, easeOut, easeIn, pulse01 } from './gunkit.js';
 import { VM_TIME, PLACE, LIGHT, additive, makeTextures, skinUniforms, applySkin, gunLook, fadeLook, lightLook, lookLevels, envLook, bumpLook, disposeLook } from './gunskin.js';
 import { DRAW, SWING, makeMotion, resetMotion, stepMotion, takeOver, drawClock, stopMotion, playDraw, takeUp, playInspect, playSwing, drawAct, boltPull, pumpRack, swingOf, keyPose, CH } from './gunmotion.js';
-import { reloadBody, shellSeats, shellCell, shellTrack, boltTrack, boltBody, PUMP_BODY, CARRY, carryWant, firstDraw, bendArm, PRESS, pressRun, pressWant, HAND_GO, HAND_SHOT, handLeft } from './handmove.js';
+import { ASIDE, aside, reloadBody, shellSeats, shellCell, shellTrack, boltTrack, boltBody, PUMP_BODY, CARRY, carryWant, firstDraw, bendArm, PRESS, pressRun, pressWant, HAND_GO, HAND_SHOT, handLeft } from './handmove.js';
 import { triggerFinger, TRIGGER_RATE, armLife, ARM_KICK } from './handmove.js';
 import { handFit, armEnds } from './handpose.js';
 import { pack as packOf } from './gunpack.js';
@@ -27,8 +27,8 @@ export { HIP, FEEL };
 // ---------------------------------------------------------------- staging and feel (plain numbers, tested in Node)
 const CLIMB_FALL = 5;                            // per second: how fast the climb of held fire eases off
 const VIEW_TAN = Math.tan(25 * DEG);            // the weapon camera: 50 degrees top to bottom (SPEC 6.7)
-/** Narrow screens pull the blaster in a little, wide ones let it out. */
-export const edgeFor = (aspect) => lerp(1, clamp((aspect || 2.16) / 2.164, 0.72, 1.12), 0.6);
+/** Screens narrower than 16:9 pull the blaster in a little, wide ones let it out; on every phone in between it is as far from the dot. */
+export const edgeFor = (aspect) => lerp(1, clamp(aspect < 1.77 ? aspect / 1.77 : Math.max(1, (aspect || 0) / 2.164), 0.72, 1.12), 0.6);
 /** Where a point of a blaster held in `pose` lands on screen: [x, y, depth], x and y from -1 to 1 (y up). */
 export function stagePoint(pose, pt, aspect, out = [0, 0, 0]) {
   const cx = Math.cos(pose.r[0] * DEG), sx = Math.sin(pose.r[0] * DEG), cy = Math.cos(pose.r[1] * DEG), sy = Math.sin(pose.r[1] * DEG), cz = Math.cos(pose.r[2] * DEG), sz = Math.sin(pose.r[2] * DEG);
@@ -39,8 +39,18 @@ export function stagePoint(pose, pt, aspect, out = [0, 0, 0]) {
   out[0] = x / (-z * VIEW_TAN * aspect); out[1] = y / (-z * VIEW_TAN); out[2] = -z;
   return out;
 }
-/** Held feel: how the blaster trails the view. gain: seconds of trail; max: degrees; w: spring frequency (rad/s). */
-export const HELD = { gain: 0.011, maxYaw: 3.2, maxPitch: 2.4, w: 13, calm: 0.3 };
+/** Held feel: how the blaster trails the view. gain: seconds of trail (gainRoll: when the phone is tipped); max: degrees; w: pace (rad/s), z: damping of the spring. */
+export const HELD = { gain: 0.018, gainRoll: 0.012, maxYaw: 4.5, maxPitch: 3.2, maxRoll: 2.5, w: 11, z: 0.8, calm: 0.3 };
+/** One step after what it trails: a heavy thing in two hands, it swings past by a hair (exact for any dt). */
+export function trail(s, want, dt) { s.x -= want; stepSpring(s, dt, HELD.w, HELD.z); s.x += want; }
+/** What the hold is about the line of sight -> o [x, y, z (m), roll (degrees)]. a: how far the sight is raised; at full aim half of the roll is left, about the
+ *  sight and not about the hand (s: the sight), and half a millimetre of breath along that line, so the sight never leaves the dot. */
+export function heldAim(a, lag, roll, s, now, calm, o) {
+  const t = o[3] = (lag * 0.5 + roll) * (1 - 0.5 * a), c = 1 - Math.cos(t * DEG), n = Math.sin(t * DEG);
+  o[0] = a * (c * s[0] + n * s[1]); o[1] = a * (c * s[1] - n * s[0]); o[2] = a * 0.0005 * Math.sin(now * 1.7) * (calm ? HELD.calm : 1); return o;
+}
+/** A blast in the real world (R.jolt, 0 to 1, squared already as the engine shakes its own camera on the range: there the camera is the phone's, so the weapon takes it) -> o [pitch, yaw, roll (degrees)]. */
+export function joltAt(j, now, calm, o) { const k = Math.min(1, j || 0); for (let i = 0; i < 3; i++) o[i] = k * (2 + 0.4 * i) * (calm ? HELD.calm : 1) * Math.sin(now * (41 + 13 * i) + i); return o; }
 /** Critically damped follower, stepped exactly for any dt: x chases `target` and never swings past a steady one. */
 export function critStep(s, target, w, dt) {
   const e = Math.exp(-w * dt), d = s.x - target, c = s.v + w * d;
@@ -129,13 +139,15 @@ export function stylesOf(W, def = {}) {
 /** The aim mark of each kind of sight: which picture, its size as a part of the distance to the sight, how bright at the hip. */
 const AIM = { dot: ['aimdot', 0.040, 0.55], ring: ['aimring', 0.105, 0.35], iron: ['aimdot', 0.032, 0.0] };
 
+/** How white it is, on = how far the eye is behind it: the round dot is the player's white dot; the ring keeps the weapon's colour. */
+export const aimWhite = (kind, on) => (kind === 'ring' ? 0.3 : 1) * on;
 const aimOf = (w) => (!WEAPONS[w] || WEAPONS[w].melee ? null : AIM[WEAPONS[w].sight] || null);
 
 const S = { broken: {}, ctx: null, R: null, G: null, ok: false, tex: {}, skin: null, root: null, rig: null, light: null, trail: null, guns: {}, looks: {}, steps: new Map(), stepSig: '', cur: null, lineup: null, env: undefined, fade: 1, lefty: false, lit: false, warmed: {}, queue: [], frame: 0, previews: {}, room: [1, 1, 1], roomSet: false, flashDiv: 1, rm: null, fill: null, warmRt: null, pics: { jobs: [], done: new Map(), rt: null, cam: null, last: '' }, next: null };
 const spring = () => ({ x: 0, v: 0 });
 const M = makeMotion();
 const A = {
-  rng: null, look: false, calm: false, yaw: 0, pitch: 0, lagX: spring(), lagY: spring(), bobT: 0, bobAmt: 0, strafe: 0, fwd: 0, ads: 0, adsRaw: 0, sway: 0,
+  rng: null, look: false, calm: false, yaw: 0, pitch: 0, lagX: spring(), lagY: spring(), lagR: spring(), roll: 0, bobT: 0, bobAmt: 0, strafe: 0, fwd: 0, ads: 0, adsRaw: 0, sway: 0,
   climb: 0, kz: spring(), kp: spring(), kr: spring(), ky: spring(), jx: spring(), jy: spring(), jr: spring(), kw: 28, kzeta: 0.55,
   shotAt: -9, shotW: '', hue: 0, flash: 0, glare: 0, flashRoll: 0, flashSize: 1, flashLong: 1, gasA: 0, gasB: 1, heat: 0, wispAt: 0, boltT: 9, pumpAt: -1, pumpT: 9, pumpX: 0, boltX: 0, strip: 0, spin: 0, spinTo: 0,
   raise: 0, fresh: true, to: '', stow: 0,        // stow: how far the blaster is put away for a grenade in the hands
@@ -157,21 +169,35 @@ function stepSpring(s, dt, w, z) {
 }
 /** Impulse sized so the spring peaks near `peak`. */
 function kick(s, peak, w, z) { s.v += peak * w * (0.92 + 1.8 * z); }
+/** A shot is a blow: 45 % of the way at once, the rest as speed, sized for the same top; stepBlow lets it back on a softer spring
+ *  (0.75 of the pace, damped 0.9). Exact as well: where it turns round inside a step, the step is cut there. */
+function blow(s, peak, w, z) { s.x += 0.45 * peak; s.v += peak * w * (0.857 + 0.907 * z); }
+function stepBlow(s, dt, w, z) {
+  for (let i = 0; i < 3 && dt > 0 && (s.x || s.v); i++) {
+    const up = s.v > 0, W = up ? w : w * 0.75, Z = up ? z : 0.9, d = Math.sqrt(1 - Z * Z); let t = Math.atan(s.v * d / (s.x * W + Z * s.v)) / (W * d); if (!(t > 1e-7)) t += Math.PI / (W * d);
+    stepSpring(s, Math.min(t, dt), W, Z); if (t < dt) s.v = up ? 0 : 1e-12; dt -= t;
+  }
+}
+/** No two shots alike: 0.82 to 1.18 times what the table says, from the shot's own chance. */
+const uneven = (q) => 0.822 + 0.356 * (q * 97 % 1);
 
 /** One trigger pull (or `shots` of them at the blaster's own pace) through the recoil springs: how far it climbs
- *  (degrees) and pushes back (metres), when, how far it dips under the aim coming back, and when it is at rest. */
-export function recoilTrace(w, shots = 1, dt = 1 / 240) {
+ *  (degrees) and pushes back (metres), when, how far it dips under the aim coming back, and when it is at rest;
+ *  most: when it has 80 % of its top, half: how long from the top down to half of it (the last shot), tops: how far each shot pushes back.
+ *  r: the page's chance (none: every shot as strong as the table says). */
+export function recoilTrace(w, shots = 1, dt = 1 / 240, r = null) {
   const f = FEEL[w], gap = WEAPONS[w].gap, kz = spring(), kp = spring(), T = (shots - 1) * gap + 1.5;
-  const out = { peakRise: 0, peakBack: 0, peakAt: 0, dip: 0, settleAt: 0 };
+  const out = { peakRise: 0, peakBack: 0, peakAt: 0, dip: 0, settleAt: 0, most: 0, half: 0, tops: [] }, back = [];
   let n = 0, climb = 0;
   for (let t = 0; t < T; t += dt) {
-    if (n < shots && t >= n * gap - 1e-9) { kickRecoil(kz, kp, f, 1); climb += f.climb || 0; n++; }
-    stepSpring(kz, dt, f.w, f.z); stepSpring(kp, dt, f.w, f.z); climb *= Math.exp(-CLIMB_FALL * dt);
+    if (n < shots && t >= n * gap - 1e-9) { kickRecoil(kz, kp, f, r && !n ? FIRST : 1, r ? uneven(r()) : 1, r ? uneven(r()) : 1); climb += f.climb || 0; n++; out.tops.push(0); back.length = 0; }
+    stepBlow(kz, dt, f.w, f.z); stepBlow(kp, dt, f.w, f.z); climb *= Math.exp(-CLIMB_FALL * dt);
     const rise = kp.x + climb;
     if (rise > out.peakRise) { out.peakRise = rise; out.peakAt = t + dt - (n - 1) * gap; }
-    out.peakBack = Math.max(out.peakBack, kz.x); out.dip = Math.min(out.dip, rise);
+    out.tops[n - 1] = Math.max(out.tops[n - 1], kz.x); back.push(kz.x); out.peakBack = Math.max(out.peakBack, kz.x); out.dip = Math.min(out.dip, rise);
     if (n === shots && (Math.abs(rise) > 0.1 * out.peakRise || Math.abs(kz.x) > 0.1 * out.peakBack)) out.settleAt = t + dt - (shots - 1) * gap;
   }
+  const top = Math.max(...back), at = back.indexOf(top); out.most = back.findIndex((x) => x >= 0.8 * top) * dt; out.half = (back.findIndex((x, i) => i > at && x < top / 2) - at) * dt; out.top = at * dt; out.end = back[Math.round(0.2 / dt) - 1];      // 0.2 s after the last shot
   return out;
 }
 /** Held fire, leaned into (handmove.js): a slower spring that goes to where it is wanted and swings past rest once. */
@@ -185,8 +211,9 @@ export function pressTrace(w, shots, dt = 1 / 240) {
   }
   return out;
 }
-/** The straight-back and climb part of one shot (a: how much of it is left when scoped). */
-function kickRecoil(kz, kp, f, a) { kick(kz, f.back * a, f.w, f.z); kick(kp, f.rise * a, f.w, f.z); }
+/** The straight-back and climb part of one shot (a: how much of it is left when scoped; b, c: how strong this one is). The first of a string is the hardest. */
+const FIRST = 1.15;
+function kickRecoil(kz, kp, f, a, b, c) { blow(kz, f.back * a * b, f.w, f.z); blow(kp, f.rise * a * c, f.w, f.z); }
 
 // ---- building and showing blasters
 function buildWeapon(w, lite, real) { const g = weaponSteps(w, lite, real); for (;;) { const r = g.next(); if (r.done) return r.value; } }
@@ -195,6 +222,7 @@ function* weaponSteps(w, lite, real) {
   if (real) handFit(def, packOf('hands'), packOf(w), w);                  // the gloves as they were closed on this blaster
   const st = def.style = stylesOf(W, real && !W.melee && def.inspectStyle === 'spin' ? { ...def, inspectStyle: 'roll' } : def), has = (g) => !!(real ? sizes[g] : k.out[g]), skip = h.hold ? null : ['handL', 'handLopen'];
   def.hip = def.hip || HIP[w] || HIP.pulse; def.feel = def.feel || FEEL[w] || FEEL.pulse; def.muzzle = def.muzzle || [0, 0, -0.3]; def.sight = def.sight || [0, 0.05, 0]; def.relief = def.relief || 0.2;
+  if (real) { const p = def.hip.p, c = aside(def.muzzle); def.hip = { p: [p[0] + c, p[1] - c * 0.8, p[2]], r: def.hip.r }; }
   if (real) k.flash = def.flash; else buildMarks(k, def.mark);
   def.gas = flashCards(k, st.muzzle, W.fam);
   const aim = aimOf(w);
@@ -366,15 +394,15 @@ function setFade(f) { if (Math.abs(f - S.fade) < 0.002) return; S.fade = f; if (
 function onShot(e) {
   const now = S.G.now || 0;
   if (e.w === A.shotW && now - A.shotAt < 0.03) return;      // pellets of one trigger pull share one kick
-  if (WEAPONS[e.w]) A.run = pressRun(e.w === A.shotW ? A.run : 0, now - A.shotAt, WEAPONS[e.w].gap); A.shotAt = now; A.shotW = e.w;
+  const first = e.w !== A.shotW || now - A.shotAt > (WEAPONS[e.w] ? WEAPONS[e.w].gap : 0) * 1.6 + 0.03; if (WEAPONS[e.w]) A.run = pressRun(e.w === A.shotW ? A.run : 0, now - A.shotAt, WEAPONS[e.w].gap); A.shotAt = now; A.shotW = e.w;
   const gun = S.cur; if (!gun || (gun.w !== e.w && BUILDERS[e.w]) || M.kind === 'down') return;
   A.back = M.kind === 'up' || A.gd.on; A.gd.on = false;                  // fired while the support hand was elsewhere (right after a respawn, a turret put down): it comes back at once
   if (M.kind) stopMotion(M);
   syncBeam();
-  const f = gun.def.feel, a = 1 - 0.5 * A.ads, r = A.rng;
-  kickRecoil(A.kz, A.kp, f, a); A.climb += (f.climb || 0) * a;
-  kick(A.kr, f.roll * a * (r() * 2 - 1), f.w * 1.2, f.z * 0.8); kick(A.ky, f.yaw * a * (r() * 2 - 1), f.w * 1.1, f.z);
-  newFlash(A, r);
+  const f = gun.def.feel, a = 1 - 0.5 * A.ads, r = A.rng, q = r(), p = r();
+  kickRecoil(A.kz, A.kp, f, first ? a * FIRST : a, uneven(q), uneven(p)); A.climb += (f.climb || 0) * a;
+  kick(A.kr, f.roll * a * (q * 2 - 1), f.w * 1.2, f.z * 0.8); kick(A.ky, f.yaw * a * (p * 2 - 1), f.w * 1.1, f.z);
+  const gap = WEAPONS[e.w] ? WEAPONS[e.w].gap : 1; newFlash(A, r, first || gap > 0.33 ? 0 : gap * 1.6 + 0.03, now, A.calm);
   A.heat = Math.min(1, A.heat + f.heat); A.wispAt = 0; A.boltT = 0; A.strip = 1;
   for (const m of gun.def.moving) if (m.when === 'spin') A.spinTo += m.open;
   if (gun.def.pump) A.pumpAt = now + 0.2;
@@ -454,9 +482,9 @@ function heldHeavy(now, self) {
   if (held && !was && S.cur.def.swings && !armed() && now >= A.swing.next && self.alive !== false && !(self.drawUntil > now) && M.kind !== 'up' && !S.G.paused) startSwing(true, true);
 }
 function respawn() {
-  A.look = false; A.rl.on = false; A.gd.on = false; A.heat = 0; A.flash = 0; A.glare = 0; A.climb = 0; A.src = ''; A.fresh = true; A.swing.on = false; A.stow = 0; A.work.fill(0); A.carry = A.fast = 0; dropHands();
+  A.blaze = null; A.look = false; A.rl.on = false; A.gd.on = false; A.heat = 0; A.flash = 0; A.glare = 0; A.climb = 0; A.src = ''; A.fresh = true; A.swing.on = false; A.stow = 0; A.work.fill(0); A.carry = A.fast = 0; dropHands();
   resetMotion(M);
-  A.run = 0; for (const s of [A.press, A.kz, A.kp, A.kr, A.ky, A.jx, A.jy, A.jr, A.lagX, A.lagY]) { s.x = 0; s.v = 0; }
+  A.run = 0; for (const s of [A.press, A.kz, A.kp, A.kr, A.ky, A.jx, A.jy, A.jr, A.lagX, A.lagY, A.lagR]) { s.x = 0; s.v = 0; }
 }
 function listen(bus) {
   bus.on('shot', (e) => {
@@ -663,12 +691,13 @@ function syncScene(dt, now) {
 function markOf(self) { const m = self.marks && self.marks[S.cur.w]; return m > 1 ? m : 1; }
 function stepLook(dt, self) {
   const yaw = self.yaw - (self.kickYaw || 0), pitch = self.pitch - (self.kickPitch || 0);
-  if (!A.look) { A.yaw = yaw; A.pitch = pitch; A.look = true; }
-  // held feel: the blaster trails the view's turning speed by a few degrees and settles without swinging past
-  const m = S.lefty ? -1 : 1, vy = angDiff(yaw, A.yaw) / dt, vp = (pitch - A.pitch) / dt;
-  A.yaw = yaw; A.pitch = pitch;
-  critStep(A.lagX, lagTarget(vy, HELD.maxYaw, A.calm) * m, HELD.w, dt);
-  critStep(A.lagY, lagTarget(vp, HELD.maxPitch, A.calm), HELD.w, dt);
+  const P = S.G.pose, roll = P && P.ok ? P.roll || 0 : 0;
+  if (!A.look) { A.yaw = yaw; A.pitch = pitch; A.roll = roll; A.look = true; }
+  // held feel: the blaster trails the view's turning speed by a few degrees, swings a hair past and settles
+  const m = S.lefty ? -1 : 1, vy = angDiff(yaw, A.yaw) / dt, vp = (pitch - A.pitch) / dt, vr = angDiff(roll, A.roll) / dt;
+  A.yaw = yaw; A.pitch = pitch; A.roll = roll;
+  trail(A.lagX, lagTarget(vy, HELD.maxYaw, A.calm) * m, dt); trail(A.lagY, lagTarget(vp, HELD.maxPitch, A.calm), dt);
+  trail(A.lagR, lagTarget(vr * HELD.gainRoll / HELD.gain, HELD.maxRoll, A.calm) * m, dt);
 }
 function stepMove(dt, self) {
   const m = S.lefty ? -1 : 1, k = A.calm ? 0.3 : 0.75, sp = clamp((self.speed || 0) / RULES.walk, 0, 1.3) * k, yr = self.yaw * DEG;
@@ -681,7 +710,7 @@ function stepMove(dt, self) {
   A.strafe = damp(A.strafe, clamp(right, -1, 1) * m * k, 6, dt); A.fwd = damp(A.fwd, clamp(fwd, -1, 1) * k, 6, dt);
 }
 function stepRecoil(dt, now, gun, self) {
-  stepSpring(A.kz, dt, A.kw, A.kzeta); stepSpring(A.kp, dt, A.kw, A.kzeta);
+  stepBlow(A.kz, dt, A.kw, A.kzeta); stepBlow(A.kp, dt, A.kw, A.kzeta);
   stepSpring(A.kr, dt, A.kw * 1.2, A.kzeta * 0.8); stepSpring(A.ky, dt, A.kw * 1.1, A.kzeta);
   stepSpring(A.jx, dt, 24, 0.5); stepSpring(A.jy, dt, 24, 0.5); stepSpring(A.jr, dt, 22, 0.45);
   A.heat *= Math.exp(-1.1 * dt); A.strip = damp(A.strip, 0, 10, dt); A.climb *= Math.exp(-CLIMB_FALL * dt);
@@ -761,7 +790,7 @@ function poseRig(gun, self, now, gdT) {
   let rx = hip.r[0] * free, ry = hip.r[1] * free, rz = hip.r[2] * free - Math.sin(a * Math.PI) * 3.5;
   if (rl > 0.0005 && d.reload) {                                        // reload stance: the cell is turned towards the support hand
     const q = d.reload.pose;
-    px = lerp(px, q.p[0] * edge, rl); py = lerp(py, q.p[1], rl); pz = lerp(pz, q.p[2], rl);
+    px = lerp(px, q.p[0] * edge + ASIDE[0], rl); py = lerp(py, q.p[1] - (gun.w === 'trident' ? 0 : ASIDE[1]), rl); pz = lerp(pz, q.p[2], rl);
     rx = lerp(rx, q.r[0], rl); ry = lerp(ry, q.r[1], rl); rz = lerp(rz, q.r[2], rl);
   }
   // a slow idle breath
@@ -769,7 +798,9 @@ function poseRig(gun, self, now, gdT) {
   py += (Math.sin(now * 1.7) * 0.0016 + Math.sin(now * 0.93 + 1.3) * 0.0009) * br; rx += Math.sin(now * 1.31 + 0.5) * 0.28 * br; ry += Math.sin(now * 0.83) * 0.22 * br;
   // held feel: the muzzle trails a turn, then settles (stepLook)
   const lx = A.lagX.x * free, ly = A.lagY.x * free;
-  ry += lx; rx -= ly; rz += lx * 0.5; px -= lx * 0.0012; py -= ly * 0.0010;
+  ry += lx; rx -= ly; px -= lx * 0.0012; py -= ly * 0.0010;
+  const v = heldAim(a, A.lagX.x, A.lagR.x, s, now, A.calm, _t.aim); px += v[0]; py += v[1]; pz += v[2]; rz += v[3];
+  if (S.R.isAR) { joltAt(S.R.jolt, now, A.calm, v); rx += v[0]; ry += v[1]; rz += v[2]; }
   // walk bob and strafe lean
   const b = A.bobAmt * free, sb = Math.sin(A.bobT), cb = Math.cos(A.bobT * 2);
   px += sb * 0.0065 * b; py += (cb * 0.0042 - 0.004) * b; rz += sb * 1.1 * b; rx += cb * 0.5 * b; ry += sb * 0.45 * b;
@@ -885,7 +916,7 @@ function poseArms(gun, now, dt) {
     if (Viewmodel._dbg.pose) { n.quaternion.set(0, 0, 0, 1); continue; }
     _t.a.copy(hand.position).applyMatrix4(S.rig.matrix);                                      // the wrist, seen from the eye
     armLife(LIFE, name === 'armR' ? 1 : -1, now, A.bobT, A.bobAmt, A.lagX.x, A.lagY.x, TAKEN.x, live);
-    _t.b.copy(_t.a).sub(a.at).multiplyScalar(GOES_ALONG).add(a.elbow).sub(_t.a); _t.b.x += LIFE[0]; _t.b.y += LIFE[1]; _t.b.z += LIFE[2]; _t.b.normalize();   // from it to the elbow
+    _t.b.copy(_t.a).sub(a.at).multiplyScalar(GOES_ALONG).add(a.elbow).sub(_t.a); const wk = name === 'armL' ? Math.max(A.rl.w8, M.kind === 'up' ? pulse01(M.u, 0.3, 0.6, 0.8, 1) : 0) : 0; _t.b.x += LIFE[0] + ASIDE[2] * wk; _t.b.y += LIFE[1] + ASIDE[3] * wk; _t.b.z += LIFE[2]; _t.b.normalize();   // from it to the elbow
     _t.b.applyQuaternion(_t.q3.copy(S.rig.quaternion).multiply(hand.quaternion).invert());
     bendArm(a.fore, _t.b.toArray(_t.want), WRIST, _t.bend); n.quaternion.fromArray(_t.bend);
   }
@@ -945,7 +976,7 @@ function drawGlow(gun, self, now, rlT) {
   sh[LIGHT.heat].setRGB(1.7 * h, 0.42 * h * (0.5 + 0.5 * A.heat), 0.06 * h);
   // the aim mark: faint in its window at the hip, bright once the eye is behind it
   const aim = aimOf(gun.w);
-  if (aim) { const on = smooth(seg(A.ads, 0.55, 0.95)); sh[LIGHT.aim].copy(tint).lerp(WHITE, 0.30 * on).multiplyScalar(lerp(aim[2], 1.25, on)); L.aim.value = A.ads > 0.9 ? 1 : 0; gun.parts.aim.visible = on > 0.01 || aim[2] > 0; }
+  if (aim) { const on = smooth(seg(A.ads, 0.55, 0.95)); sh[LIGHT.aim].copy(tint).lerp(WHITE, aimWhite(WEAPONS[gun.w].sight, on)).multiplyScalar(lerp(aim[2], 1.25, on)); L.aim.value = A.ads > 0.9 ? 1 : 0; gun.parts.aim.visible = on > 0.01 || aim[2] > 0; }
 }
 /** For tests: how the gas really lies in the view, from the matrices it is drawn with. gap: the slope between its edge and the dot or
  *  the middle of somebody at nine metres (below 0: it touches); width: of the cloud, as a slope; ahead: how
@@ -976,7 +1007,7 @@ function drawFlash(gun, dt, now, room) {
   // the flash lights the blaster and the gloves: full on the frame of the shot whatever the frame rate, gone with it
   S.flashDiv = Math.max(0.3, room);
   S.light.intensity = F.glare * (gun.def.feel.light || 2.4) * (quiet ? 0.18 : gun.model.real ? 2 : 1) * S.fade / S.flashDiv;
-  A.flash -= dt; A.glare = Math.max(0, A.glare - dt / GLARE_T);
+  A.flash -= dt; stepGlare(A, dt);
   // firing leaves a thin wisp at the muzzle for a moment
   const thread = S.R.quality > 0 && S.fade > 0.5 && now >= A.wispAt ? threadOf(A.heat, quiet, now - A.shotAt, gunAt(gun.w, gun.mk).gap || 0.2, A.adsRaw) : 0;        // adsRaw: still aiming while a bolt is worked
   if (thread > 0) {
@@ -1099,7 +1130,7 @@ export const Viewmodel = {
     if (!R || !R.viewScene || !R.renderer || typeof THREE === 'undefined') return;
     const v = () => new THREE.Vector3(), q = () => new THREE.Quaternion();
     A.rng = makeRng(20260); A.hp = v(); A.hq = q(); A.rp = v(); A.rq = q(); A.rl.g = new THREE.Vector3(0, -1, 0); A.act = -1; A.hn = 0; A.out = 0; _m[0] = new THREE.Matrix4(); _m[1] = new THREE.Matrix4(); A.work = new Float64Array(CH);
-    _t.feel = { x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0 };
+    _t.aim = [0, 0, 0, 0]; _t.feel = { x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0 };
     Object.assign(_t, { a: v(), b: v(), c: v(), d: v(), port: v(), wasP: v(), wasQ: q(), one: new THREE.Vector3(1, 1, 1), q: q(), q2: q(), q3: q(), m: new THREE.Matrix4(), turn: new THREE.Matrix4(), pose: new THREE.Matrix4(), e: new THREE.Euler(), base: new Float64Array(6), key: new Float64Array(CH), root: [0, 0, 0], body: new Float64Array(CH), want: [0, 0, 0], bend: [0, 0, 0, 1], spent: [0, 0, 0], barrel: [0, 0, 0] });
     _t.low = { p: new THREE.Vector3(-0.09, -0.40, -0.26), q: null };
     _t.wind = { p: new THREE.Vector3(-0.07, -0.25, -0.20), q: handQuat([0.25, 0.75, -0.6], [-0.6, 0.45, 0.65]) };
