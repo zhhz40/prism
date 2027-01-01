@@ -66,7 +66,7 @@ const S = { ctx: null, gone: null, seenBox: null, box: null, liveAt: -9, foundAt
 const P2 = [0, 0], RAY = [0, 0, -1], F4 = [0, 0, 0, 0], AT = [0, 0, -1];
 
 /** A stage point as a direction in the arena (length 1), with the camera as it is now. */
-function worldDir(cam, x, y, out) {
+export function worldDir(cam, x, y, out) {
   const P = cam.projectionMatrix.elements, M = cam.matrixWorld.elements;
   rayOf(x, y, View.w, View.h, P[0], P[5], RAY);
   const a = M[0] * RAY[0] + M[4] * RAY[1] - M[8], b = M[1] * RAY[0] + M[5] * RAY[1] - M[9], c = M[2] * RAY[0] + M[6] * RAY[1] - M[10], l = Math.hypot(a, b, c) || 1;

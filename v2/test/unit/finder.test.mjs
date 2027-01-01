@@ -55,7 +55,7 @@ async function play(s, zoom = 1, on = null) {
   return false;
 }
 async function fresh(o = {}) {
-  Vision.stop(); Vision.calm = 0; document.hidden = false; Object.assign(world, { people: [], film: false, luma: 120, lamp: 0, sides: null, draws: [], looks: 0, ms: 40, asked: [], wall: false, hedge: false, late: 0, past: [], blind: () => false, aim: { yaw: 0, pitch: 0, roll: 0, tan: TAN, near: 0, far: 0 } }, o);
+  Vision.stop(); Vision.calm = 0; document.hidden = false; Object.assign(world, { people: [], film: false, luma: 120, lamp: 0, sides: null, draws: [], looks: 0, ms: 40, asked: [], wall: false, hedge: false, late: 0, past: [], blind: () => false, aim: { yaw: 0, pitch: 0, roll: 0, tan: TAN, near: 0, far: 0, folk: 0 } }, o);      // folk 0: the looks at the crosshair alone; those at the whole picture in between are in crowd.test.mjs
   View.w = W; View.h = H; View.rot = 0; await Vision.start(video);
 }
 const until = async (want, s, zoom = 1) => { const t = world.t; await play(s, zoom, (after) => after && Vision.seen === want); return Vision.seen === want ? world.t - t : Infinity; };
@@ -370,6 +370,25 @@ test('a slow phone swung round to somebody right in front of me: the wider look 
     }
     took.sort((a, b) => a - b); assert.ok(took[21] <= most, `looks of ${ms} ms: nine times of ten within ${took[21].toFixed(2)} s`);
   }
+});
+
+test('a Room without GPS: the looks go to the cut for people who stand near, and still somebody further off is found there', async () => {
+  const share = async (usual, ms) => { await fresh({ people: [], ms }); world.aim.usual = usual; await play(2); world.draws.length = 0; await play(12); return world.draws.filter((d) => d.side < 600).length / world.draws.filter((d) => d.side < 1200).length; };
+  for (const ms of [67, 167]) { const was = await share(0, ms), now = await share(9, ms); assert.ok(was > 0.45, 'as it was: every other look ' + was); assert.ok(now > 0.1 && now < 0.35, `${ms} ms: ${now.toFixed(2)} of the looks are tight`); }
+  for (const [d, most] of [[3, 0.5], [8, 0.5], [14, 1], [24, 1.6]]) { await fresh({ people: [{ yaw: 0, d }] }); world.aim.usual = 9; assert.ok(await until(true, 4) <= most, d + ' m'); let lost = 0; await play(4, 1, (after) => { if (after && Vision.seen !== true) lost++; }); assert.equal(lost, 0, d + ' m: and stays found'); }
+  await fresh({ people: [{ yaw: 0, d: 60 }] }); world.aim.usual = 9; world.aim.near = 40; world.aim.far = 80; assert.ok(await until(true, 2) <= 0.5, 'where GPS knows better it is believed');
+});
+
+test('the phone is swung to somebody and comes to rest: a look at once, whatever the pause after the last one would have been, and only one', async () => {
+  for (const [ms, mid, last] of [[67, 0.15, 0.3], [120, 0.25, 0.35], [167, 0.3, 0.45], [250, 0.45, 0.6]]) {
+    const took = []; for (let k = 0; k < 24; k++) {
+      await fresh({ people: [{ yaw: 0, d: 3 }], ms }); world.aim.usual = 9; world.aim.yaw = 70; await play(2 + 0.071 * k); let i = 0;
+      await play(0.5, 1, (after) => { if (!after) { const q = Math.min(1, ++i / 30); world.aim.yaw = 70 * (1 - q * q * (3 - 2 * q)); } }); took.push(await until(true, 4));
+    }
+    took.sort((a, b) => a - b); assert.ok(took[12] <= mid && took[21] <= last, `looks of ${ms} ms: ${took[12].toFixed(2)} s, nine times of ten within ${took[21].toFixed(2)} s`);
+  }
+  // swung to and fro for ever: not one look more than one every 0.6 s
+  for (const ms of [100, 250]) { const n = []; for (const rest of [0, 1]) { await fresh({ people: [], ms }); await play(2); const t0 = world.t; world.looks = 0; await play(20, 1, (after) => { if (!after) world.aim.yaw = rest ? 40 * Math.sin((world.t - t0) * 4) : 0; }); n.push(world.looks / 20); } assert.ok(n[1] <= n[0] + 1.7, `${ms} ms: ${n[1]} looks a second, ${n[0]} at rest`); }
 });
 
 test('the finder costs what it cost before: no more looks a second than the time a look takes allows', async () => {

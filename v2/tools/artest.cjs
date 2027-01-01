@@ -297,6 +297,8 @@ const SC = {
       await s.shot(p.page, 'late');
       const idle = await p.page.evaluate(() => { const V = window.__pt.mods.Sensors.vision; return [V.state, V.passes]; });
       s.check('alone with drones nobody is looked for: the finder of people is not even loaded', idle[0] === 'off' && idle[1] === 0, idle);
+      // a match under 5 s is not kept (lastmatch.js), and the bots are quick to hit: play on until there is enough of it
+      await p.page.evaluate(() => new Promise((done) => { let secs = 0, last = performance.now(); const t0 = last, f = () => { const n = performance.now(); if (n - last < 500 && window.__pt.G.phase === 'play') secs += n - last; last = n; if (secs > 7000 || n - t0 > 30000) done(); else requestAnimationFrame(f); }; requestAnimationFrame(f); }));
       const kept = await p.page.evaluate(async () => { const pt = window.__pt, was = pt.G.profile.last || null; pt.mods.Flow.leave(); for (let i = 0; i < 40 && !pt.G.profile.last; i++) await new Promise((r) => setTimeout(r, 50)); return { was, now: pt.G.profile.last, saved: JSON.parse(localStorage.getItem('prismtag2:profile')).last }; });
       s.check('how the match ran is kept for the phone check when it is over', !kept.was && kept.now && kept.now.secs > 5 && kept.now.end > 0 && kept.now.w > 0 && kept.now.find === 0 && JSON.stringify(kept.now) === JSON.stringify(kept.saved), kept);
     }

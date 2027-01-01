@@ -7,8 +7,8 @@
 //                              aim: where the phone points and what it may expect, one object the caller keeps up to date:
 //                              {yaw, pitch, roll} degrees, of the camera frame on the screen; tan = tangent of half the
 //                              width of the camera picture (with what the lens itself magnifies); near, far = how far away
-//                              the people to tag are, metres, as GPS knows it (far 0 = not known); shot = `now` of the last pull of the trigger: with
-//                              nobody in the sights it is worth a look at once. Without it: a phone held still, 66 degrees wide.
+//                              the people to tag are, metres, as GPS knows it (far 0 = not known); usual = as far as people stand where nobody knows it, in a Room (0 or left out: anywhere); shot = `now` of the last pull of the trigger: with
+//                              nobody in the sights it is worth a look at once; folk = how many real people play besides me (left out: not known). Without it: a phone held still, 66 degrees wide.
 //   Vision.stop()              stop looking (the loaded model is kept for the next match)
 //   Vision.state               'off' | 'loading' | 'on' | 'failed'
 //   Vision.why                 '' or why it failed: 'load' (could not fetch or start) | 'slow' (phone too slow) | 'error'
@@ -26,7 +26,7 @@
 //                              hw, hh: half its width and height, degrees; at: when the picture was taken (`now`); m, part, away, id}. One object. With it a
 //                              shot can be judged by the picture of its own moment, which comes back a little later (Client, SPEC 11.2.1)
 //   Vision.others              everybody the looks show, whoever is in the sights too (by box.id): crowd.js, one list, the same objects for as long as they are followed.
-//                              Whoever carries a mark and stands beside the square the looks take gets looks at the whole picture, between the others (wide)
+//                              Between the looks at the crosshair there are some at the whole picture (wide): half of its width is beside the square those take
 //   Vision.look                the last look at the crosshair that said something, or null: {at: when its picture was taken (`now`), yaw, pitch, half: half a side of its square, degrees}
 //   Vision.dark                true: the picture is too dark for a "nobody" to mean anything (SPEC 13.13)
 //   Vision.blind               true: it has been so black for so long that nobody can be seen at all: `seen` is then true or null, never false
@@ -87,6 +87,7 @@ const CLOTH = 2.5;        // ... that is, when they are this many times as tall 
 const GLANCE = 4;         // while GPS knows the distance, every so many looks one is at a cut for other distances
 const STALE = 2.5;        // no pass for this long = unknown (page hidden, camera stalled)
 const HURRY = 0.6;        // a trigger pulled at nobody asks for a look at once, but not again for this long (seconds)
+const SWUNG = 12, REST = 40;       // degrees from where the last look was, and degrees a second: the phone has been swung round and comes to rest, which asks for a look at once too
 const MIN_GAP = 0.085;    // never look more often than this (seconds)
 const MAX_GAP = 1.0;      // ... and never less often than this
 const DUTY = 0.22;        // share of the main thread the detector may take
@@ -104,7 +105,9 @@ const SCORE = FAINT;      // finds under this never leave the detector; what cou
 const DASH = 4;           // metres per second: faster than this past me is believed when a second look shows it too
 const WALK_MIN = 0.5;     // metres per second: slower than this nobody walks, the box only breathes
 const EDGE = 0.02;        // a box this close to the edge of the cut (share of its side) is cut off there
-const WIDE_GAP = 0.25;    // seconds: no more looks at the whole picture than this, for somebody marked beside the square
+const WIDE_GAP = 0.25;    // seconds from one look at the whole picture to the next, at the least: for somebody beside the square who is out and carries a mark
+const WIDE_ALL = 0.5, WIDE_SLOW = 1, WIDE_SPARE = 1.8, WIDE_MS = 120;      // ... for everybody else; on a warm phone, and on one whose looks take longer than WIDE_MS once it has somebody; and while all who play stand in the square (one of them may be a stranger)
+const POST = 0.01;        // ... and what it takes beside its own time to go to the worker and back
 const LUMA_GAP = 1;       // seconds between two looks at how bright the picture is
 const LUMA_N = 8;         // ... on a copy of the cut this many px a side
 const DARK = 38;          // mean brightness (0..255) under which the detector cannot be trusted
@@ -158,7 +161,7 @@ let aim = HERE, renew = false;                               // renew: a look ha
 const K = { on: false, at: -9, d: [0, 0, -1], hw: 0, hh: 0, score: 0, cut: false, next: 0, i: 0, tan: 0, up: 0, down: 0, side: 0, away: 0, wide: 0, over: 0, known: false, span: 0, v: 0, w: 0, id: 0, track: 0, sure: false, leap: false, lag: [0, 0, 0, 0, 0] };      // up, down, side: from the middle of the box to the ends of the whole body (tangents); away: metres; v: how fast they walk round me, radians a second (w: by the last two looks alone); sure: they were in the sights; leap: whoever that look showed was somewhere else than expected; lag: spun() at that look
 /** The body as it is drawn: what a new look changes (o) goes in a glide. */
 const S = { id: -1, at: -9, d: [0, 0, -1], o: [0, 0, 0], up: 0, down: 0, side: 0 }, BODY = { x: 0, y: 0, w: 0, h: 0 }, FOUND = { yaw: 0, pitch: 0, hw: 0, hh: 0, at: -9, m: 0, part: 0, away: 0, id: 0, miss: 0, body: BODY }, NOW = [0, 0, -1];
-let wideAt = -9, warmAt = 0, first = true;                                  // V.warming: when it began to load, was there, was first asked for a look (ms); first: nobody has asked yet
+let wideAt = -9, wideMs = 0, swung = false, lookYaw = NaN, restAt = -9, warmAt = 0, first = true;                                  // V.warming: when it began to load, was there, was first asked for a look (ms); first: nobody has asked yet
 let calmer = false, tracks = 0, frameAt = 0, clock = 0;      // calmer: K has the place of the look before the last one
 const YAWS = new Float64Array(64), YAW_AT = new Float64Array(64).fill(-9); let yawN = 0;      // the directions of the last frames, and when
 /** Faint finds of the last looks, waiting for a second one: which look, when, in which direction, half their height (tangent). */
@@ -264,6 +267,7 @@ const V = {
     follow(now); if (K.on) bodyNow(now, now - frameAt); Crowd.move(now, now - frameAt, aim, pageZoom); frameAt = now;
     if (sent && performance.now() - sent.at > LOST_MS) { sent = null; if (++errors > 3) { giveUp('error', true); return; } }
     if (now < nextAt && worker && V.seen !== true && aim.shot > passAt && aim.shot > hurryAt && now - passAt >= MIN_GAP) { hurryAt = aim.shot + HURRY; nextAt = now; }
+    swung = Math.abs(angDiff(aim.yaw, lookYaw)) > SWUNG; if (swung && !sent && now < nextAt && worker && V.seen !== true && now - restAt >= HURRY && Math.abs(spun(now, now - 0.06)) < REST * 0.06) { restAt = nextAt = now; }
     if (document.hidden || video.readyState < 2 || !video.videoWidth) return;
     const film = Math.min(FRAME, Math.max(FRAME / 2, aim.gap || FRAME)), dim = shade < DIM && V.luma >= VOID ? (shade < NIGHT || film < 0.75 * FRAME ? RING.length : RING.length / 2) : 0;
     if (dim && now >= nextAt - dim * film) try { gather(now, film); } catch (e) { if (++errors > 12) giveUp('error'); return; }
@@ -273,16 +277,21 @@ const V = {
     const job = plan || { t: now, i: 0, geo: 0, tan: aim.tan, lag: [0, 0, 0, 0, 0] }; job.id = ++sentN; job.at = performance.now(); if (first) { first = false; warmAt = job.at; }
     V.cutAt = now;
     try { if (plan) { plan = null; layOver(job); } else { point(job); cutOut(job); draw(ctx2d, job); raw = canvas; } } catch (e) { if (++errors > 12) giveUp('error'); return; }
-    if (worker) { post(job); return; }
+    lookYaw = job.yaw; if (worker) { post(job); return; }
     let list = null;
     try { list = boxes(detector.detect(canvas)); errors = 0; } catch (e) { if (++errors > 12) giveUp('error'); return; }
     judge(list, job, performance.now() - job.at, now, DUTY, V.slowMs);
   },
 };
 
-/** Somebody who carries a mark stands beside the square: a look at the whole width of the picture in the pause before the next one at the crosshair, which does not wait for it. */
+/** How long from one look at the whole picture to the next? */
+function wideGap(now, side) {
+  if (Crowd.asks(now, side) === 1) return WIDE_GAP * (EASE[V.calm] || 1);
+  return aim.folk === 0 ? Infinity : aim.folk > 0 && Crowd.inside(side) >= aim.folk ? WIDE_SPARE : V.calm > 0 || (V.ms > WIDE_MS && Crowd.list.length > 0) ? WIDE_SLOW : WIDE_ALL;
+}
+/** The looks at the crosshair see the square in the middle. In the pause between two of them, when it is long enough, there is one at the whole width of the picture: the next one at the crosshair does not wait for it. */
 function wide(now, dim) {
-  if (dim || V.calm > 1 || now - wideAt < WIDE_GAP * (EASE[V.calm] || 1) || nextAt - now < V.ms / 1000 + FRAME || Crowd.asks(now, View.h / 2 * pageZoom) !== 1) return false;
+  if (dim || swung || V.calm > 1 || V.passes < 2 || nextAt - now < Math.max(V.ms, wideMs) / 1000 + POST || now - wideAt < wideGap(now, View.h / 2 * pageZoom)) return false;
   const vw = video.videoWidth, vh = video.videoHeight, cover = Math.max((window.innerWidth || 1) / vw, (window.innerHeight || 1) / vh), side = View.w / cover, w = Math.min(vw, side), h = Math.min(vh, side), job = { t: now, i: 0, geo: View.w, tan: aim.tan, lag: [0, 0, 0, 0, 0], wide: true, bar: (1 - (View.rot ? w : h) / side) / 2 };
   job.id = ++sentN; job.at = performance.now(); wideAt = now; V.cutAt = now; point(job);
   try { ctx2d.setTransform(1, 0, 0, 1, 0, 0); ctx2d.fillRect(0, 0, N, N); if (View.rot) ctx2d.setTransform(0, -1, 1, 0, 0, N); ctx2d.drawImage(video, (vw - w) / 2, (vh - h) / 2, w, h, (1 - w / side) / 2 * N, (1 - h / side) / 2 * N, w / side * N, h / side * N); } catch (e) { return false; }
@@ -320,7 +329,7 @@ function heard(m) {
   if (job.known) { proved(knows(m.list), clockS()); return; }
   if (!m.list) { if (++errors > 12) giveUp('error'); return; }
   errors = 0; if (m.list.some((b) => b.score >= 0.5)) proved(true, clockS());
-  if (job.wide) { around(m.list, job); return; }
+  if (job.wide) { wideMs = m.ms; around(m.list, job); return; }
   judge(m.list, job, m.ms, clockS(), DUTY_OFF, Math.max(V.slowMs, SLOW_OFF));
 }
 /** What one pass means for `seen`, and when the next one is due. */
@@ -363,8 +372,9 @@ function choose(now, whole, f) {
   // they were tall in the scope and are small without it, or have walked away: the whole height alone does not make them "nobody"
   if (V.seen === true && leftAt < 0 && K.on && sinceHit === 1 && looked === 1 && 2 * K.hh * f < CUTS[1] * whole) return 1;
   if (V.seen === true && leftAt < 0 && K.on && now - K.at < Math.max(1.5, V.ms / 100) && sinceHit < 2 && turn++ % 3 !== 2) return K.next;      // three looks of a slow phone: they are half idle
-  fits(aim.near, aim.far, f, whole, FIT);
+  fits(aim.near, aim.far || aim.usual || 0, f, whole, FIT);
   const first = FIT[0], many = FIT[1] - first + 1; cycle++;
+  if (swung && V.seen !== true) { cycle = 2; return first; }      // after a swing: the widest of those, and the next look goes to the other one
   if (shade < NIGHT) return cycle % GLANCE ? 0 : n - 1;      // that dark, nobody far away is to be seen
   if (V.seen === null) for (let k = 0; k < n; k++) { const i = (first + k) % n; if (!(looked >> i & 1)) return i; }
   if (many === n) return cycle % n;
@@ -407,7 +417,7 @@ function boxNow() {
 }
 
 function fail(why) { V.state = 'failed'; Crowd.clear(); V.why = why; V.seen = null; V.box = null; V.found = null; unlit(); return 'failed'; }
-function reset() { yawN = 0; wideAt = -9; Crowd.clear(); YAW_AT.fill(-9); warmAt = performance.now(); first = true; plan = null; for (const r of RING) r.t = -9; nextAt = 0; hurryAt = -9; passAt = -9; turn = 0; cycle = 0; hitAt = -9; sinceHit = 0; errors = 0; sent = null; looked = 0; leftAt = -1; ask = -1; K.on = false; S.id = -1; missAt.fill(-9); wanted = false; vainAt = -9; for (const h of HINTS) h.at = -9; costs.length = 0; V.seen = null; V.box = null; V.found = null; V.passes = 0; unlit(); }
+function reset() { yawN = 0; wideAt = -9; wideMs = 0; swung = false; lookYaw = NaN; restAt = -9; Crowd.clear(); YAW_AT.fill(-9); warmAt = performance.now(); first = true; plan = null; for (const r of RING) r.t = -9; nextAt = 0; hurryAt = -9; passAt = -9; turn = 0; cycle = 0; hitAt = -9; sinceHit = 0; errors = 0; sent = null; looked = 0; leftAt = -1; ask = -1; K.on = false; S.id = -1; missAt.fill(-9); wanted = false; vainAt = -9; for (const h of HINTS) h.at = -9; costs.length = 0; V.seen = null; V.box = null; V.found = null; V.passes = 0; unlit(); }
 function unlit() { lumaAt = -9; toneAt = -9; darkAt = -9; closeAt = -9; close = NaN; light.dark = false; light.run = 0; litAt = clockS(); shade = Infinity; V.dark = V.blind = false; V.luma = null; tone.n = 0; tone.luma = NaN; colsOn = false; GRAIN.n = grainN = noiseN = edgeN = 0; GRAIN.noise = GRAIN.sharp = GRAIN.black = -1; }
 /** A tiny copy of a picture, read back: 64 pixels (-> `to`), overwritten by the next one. With `patch` 64 more beside them in the same read:
  *  a spot of the picture pixel for pixel (-> PATCH, brightness only). Returns PATCH when a patch was read, else `to`. */

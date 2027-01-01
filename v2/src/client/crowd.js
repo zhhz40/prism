@@ -20,10 +20,10 @@ const ON = 1.2, SLOW = 0.5, RUN = 5;        // seconds somebody goes on walking 
 export const BRIEF = 0.5;            // ... and somebody with a mark on them: they may just as well stop, and stripes that run on past them are worse than stripes that lag a step behind
 const GLIDE = 14;             // how fast the body on the glass comes to where a look shows it, a second
 const TURNS = 1.5;            // degrees in an eighth of a second: from here on the phone turns, and a place is only as good as its picture and its direction fit together
-const LATE = 0.5, STOOD = 1.8, WALKED = 1;   // seconds without a look that shows them, after which nobody knows; a slow phone needs longer, but not longer than this for somebody who stood there, or who walked
+const LATE = 0.5, STOOD = 1.8, WALKED = 1, WIDE_BEAT = 0.5;   // seconds without a look that shows them, after which nobody knows; a slow phone needs longer, but not longer than this for somebody who stood there, or who walked
 const LOOK_AT = 0.2;          // seconds: somebody who is marked (keep) and has not been seen for so long is worth a look at the whole picture
 
-let ids = 0;
+let ids = 0, births = 0;
 /** A number nobody has had. */
 export const newId = () => ++ids;
 /** The whole body behind a box whose half sides are hw, hh and whose middle is v above the crosshair (tangents) -> k: away (metres), up, down, side (from the middle of the box). The box ends where the
@@ -48,11 +48,11 @@ export function bodyOf(k, hw, hh, v, l, r, t, f, part, job, same) {
 }
 
 /** What the game sees of a track, as G.pose.box and G.pose.found: id, yaw and pitch (degrees, the middle of the body), away, m, part, at, body {x, y, w, h} (stage px, every frame), miss; late: no look has confirmed the place for so long that a mark there may stand on nobody. keep: whoever draws
- *  a mark on them says so every frame (`now`). who, asked: for the one who asks who it is. dye, dyes: the colour of their top, how likely each of the eight is, from so many readings (tops.js; 0: none yet); lu, lv: where the last look had the middle of their box. */
-const track = () => ({ on: false, id: 0, yaw: 0, pitch: 0, hw: 0, hh: 0, m: 0, away: 0, part: 0, at: -9, was: -9, miss: 0, late: false, body: { x: 0, y: 0, w: 0, h: 0 }, keep: -9, who: null, asked: -9,
-  d: [0, 0, -1], o: [0, 0, 0], w: 0, h: 0, up: 0, down: 0, side: 0, U: 0, D: 0, S: 0, v: 0, wide: 0, over: 0, known: false, home: [0, 0, -1], stood: -9, swap: false, turn: 0, cut: false, u: 0, seen: false, fresh: false, dye: new Float64Array(8), dyes: 0, dyeAt: -9, lu: 0, lv: 0 });
+ *  a mark on them says so every frame (`now`). who, asked: for the one who asks who it is. dye, dyes: the colour of their top, how likely each of the eight is, from so many readings (tops.js; 0: none yet); lu, lv: where the last look had the middle of their box. born: the same as long as the track goes on, whatever becomes of its number. */
+const track = () => ({ on: false, id: 0, born: 0, yaw: 0, pitch: 0, hw: 0, hh: 0, m: 0, away: 0, part: 0, at: -9, was: -9, miss: 0, late: false, body: { x: 0, y: 0, w: 0, h: 0 }, keep: -9, who: null, asked: -9,
+  d: [0, 0, -1], o: [0, 0, 0], w: 0, h: 0, up: 0, down: 0, side: 0, U: 0, D: 0, S: 0, v: 0, wide: 0, over: 0, known: false, home: [0, 0, -1], stood: -9, swap: false, turn: 0, cut: false, out: false, u: 0, seen: false, fresh: false, dye: new Float64Array(8), dyes: 0, dyeAt: -9, lu: 0, lv: 0 });
 const box = () => ({ u: 0, v: 0, w: 0, h: 0, hw: 0, hh: 0, score: 0, part: 0, l: false, r: false, t: false, f: false, to: -1 });
-const T = Array.from({ length: 6 }, track), B = Array.from({ length: 8 }, box), COST = new Float64Array(T.length * B.length); let n = 0, beat = 0, clock = 0;       // beat: how old a place gets before the next look confirms it
+const T = Array.from({ length: 6 }, track), B = Array.from({ length: 8 }, box), COST = new Float64Array(T.length * B.length), BEAT = [0, WIDE_BEAT]; let n = 0, clock = 0;       // BEAT: how old a place gets before the next look confirms it: in the square of the looks at the crosshair, and beside it, where only a look at the whole picture does
 const Q = [0, 0, 0], NOW = [0, 0, -1], RAY = [0, 0, -1];
 
 /** Where the person of track t is at `now`: they go on walking between two looks. */
@@ -64,7 +64,7 @@ function place(t, now, out, on = ON) {
 export const Crowd = {
   /** Everybody who is followed, whoever is in my sights too (their number is G.pose.box.id). The same objects for as long as they are followed. */
   list: [],
-  clear() { n = 0; beat = 0; for (const t of T) t.on = false; Crowd.list.length = 0; },
+  clear() { n = 0; BEAT[0] = 0; BEAT[1] = WIDE_BEAT; for (const t of T) t.on = false; Crowd.list.length = 0; },
   begin() { n = 0; },
   /** This look shows somebody: a box `b` {x, y, w, h: shares of the cut's side, score}, its middle and half sides as tangents. bar: the share of the cut above the picture, and below it (a look at
    *  the whole width). -> its place in the list of this look. */
@@ -90,9 +90,9 @@ export const Crowd = {
       let low = Infinity, a = 0, b = 0; for (let i = 0; i < T.length; i++) if (T[i].on && !T[i].seen) for (let j = 0; j < n; j++) if (B[j].to < 0 && COST[i * M + j] < low) { low = COST[i * M + j]; a = i; b = j; }
       if (low === Infinity) break;
       let next = Infinity; for (let j = 0; j < n; j++) if (j !== b) next = Math.min(next, COST[a * M + j]); for (let i = 0; i < T.length; i++) if (i !== a && T[i].on) next = Math.min(next, COST[i * M + b]);
-      const t = T[a]; if (next < low + DOUBT) { t.id = newId(); t.fresh = true; t.dyes = 0; } t.seen = true; B[b].to = a; const a0 = clock - t.at; if (!t.miss && a0 < 2) beat = a0 > beat ? a0 : beat + (a0 - beat) * 0.3; put(t, B[b], job, turn, true);
+      const t = T[a]; if (next < low + DOUBT) { t.id = newId(); t.fresh = true; t.dyes = 0; } t.seen = true; B[b].to = a; const a0 = clock - t.at, z = t.out ? 1 : 0; if (!t.miss && a0 < 2) BEAT[z] = a0 > BEAT[z] ? a0 : job.wide && !t.out ? BEAT[z] : BEAT[z] + (a0 - BEAT[z]) * 0.3; put(t, B[b], job, turn, true);
     }
-    for (let j = 0; j < n; j++) if (B[j].to < 0 && B[j].score >= NEW) for (let i = 0; i < T.length; i++) if (!T[i].on) { const t = T[i]; t.on = t.seen = t.fresh = true; t.id = newId(); t.keep = -9; t.who = null; t.asked = -9; t.was = -9; B[j].to = i; put(t, B[j], job, turn, false); swapped(t, job); break; }
+    for (let j = 0; j < n; j++) if (B[j].to < 0 && B[j].score >= NEW) for (let i = 0; i < T.length; i++) if (!T[i].on) { const t = T[i]; t.on = t.seen = t.fresh = true; t.id = newId(); t.born = ++births; t.keep = -9; t.who = null; t.asked = -9; t.was = -9; B[j].to = i; put(t, B[j], job, turn, false); swapped(t, job); break; }
     for (const t of T) if (t.on && !t.seen && t.at < job.t && Math.abs(t.u) + t.side < half && 2 * t.hh > SMALL * 2 * half && 2 * t.hh < 6 * high) t.miss++;
     fill();
   },
@@ -108,18 +108,20 @@ export const Crowd = {
   marked(id, now) { for (const t of T) if (t.on && t.id === id) return now - t.keep < 1; return false; },
   /** Every frame: where they are on the glass now, and whether that is still known. */
   move(now, dt, aim, zoom) {
-    clock = now; const most = Math.max(LATE, 1.8 * beat);
+    clock = now; const mid = View.h / 2 * zoom;
     const g = View.w / 2 / aim.tan * zoom, e = 1 - Math.exp(-GLIDE * Math.max(0, dt)); let gone = false;
     for (const t of T) {
       if (!t.on) continue;
       if (t.miss >= LOST || now - t.at > FORGET) { t.on = false; gone = true; continue; }
-      t.late = now - t.at > (t.miss ? LATE : Math.min(t.v ? WALKED : STOOD, most)); place(t, now, NOW, Crowd.marked(t.id, now) ? BRIEF : ON); for (let k = 0; k < 3; k++) t.o[k] *= 1 - e;
+      t.late = now - t.at > (t.miss ? LATE : Math.min(t.v ? WALKED : STOOD, Math.max(LATE, 1.8 * BEAT[t.out ? 1 : 0]))); place(t, now, NOW, Crowd.marked(t.id, now) ? BRIEF : ON); for (let k = 0; k < 3; k++) t.o[k] *= 1 - e;
       t.U += (t.up - t.U) * e; t.D += (t.down - t.D) * e; t.S += (t.side - t.S) * e;
       RAY[0] = NOW[0] + t.o[0]; RAY[1] = NOW[1] + t.o[1]; RAY[2] = NOW[2] + t.o[2]; rayIn(aim, RAY, Q); const b = t.body, back = Q[2] > 0 ? 0 : 1e5;
-      b.w = 2 * t.S * g; b.h = (t.U + t.D) * g; b.x = View.w / 2 + Q[0] * g - b.w / 2 + back; b.y = View.h / 2 - (Q[1] + t.U) * g;
+      b.w = 2 * t.S * g; b.h = (t.U + t.D) * g; b.x = View.w / 2 + Q[0] * g - b.w / 2 + back; b.y = View.h / 2 - (Q[1] + t.U) * g; t.out = Math.abs(b.x + b.w / 2 - View.w / 2) > mid - b.w / 4;
     }
     if (gone) fill();
   },
+  /** How many of them stand wholly in the square that the looks at the crosshair take (side: its half, stage px)? They need no look at the whole picture. */
+  inside(side) { let n = 0; for (const t of T) if (t.on && !t.late && t.miss === 0) { const b = t.body; if (Math.abs(b.x + b.w / 2 - View.w / 2) + b.w / 2 < side) n++; } return n; },
   /** Is there somebody with a mark on them on the glass? 1: only a look at the whole picture shows them, they are beside the square that the looks take (side: its half, stage px), or the looks have
    *  been at somebody far away; 2: the next look at the crosshair does; 0: nobody. */
   asks(now, side) {

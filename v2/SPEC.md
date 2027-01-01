@@ -722,11 +722,17 @@ person in its own input, so what it is shown decides everything.
 - Which one is next (`fits`, `better`, `choose`): after a sighting the one that suits that person's size (two looks of
   three); without one, those that suit the distance GPS puts the people to tag at (`expect`: everybody the compass
   points at within 30 degrees plus what GPS cannot tell; both phones' errors added), with a glance at the other cut
-  every fourth look, because GPS may be wrong; with nothing known, both in turn. The hand-over is at about 30 m: there a
+  every fourth look, because GPS may be wrong; with nothing known, both in turn. In a Room without GPS (`company` in sights.js, `aim.usual` = 9 m) nobody stands far away: the whole height, and the
+  glance at the tight cut every fourth look, which still finds somebody at the end of the garden (a friend at 24 m within 1.6 s). The hand-over is at about 30 m: there a
   person is a tenth of the whole height and half of the tight cut, so nobody falls between the two.
 - The size of the detector's input and the model are what they were, and so is the number of looks a second in nearly every place. Only
   where one look asks for the next (below) a slow or hot phone looks more often: 1.6 instead of 1.3 times a second with 250 ms a look and a
   friend at 24 m, 1.1 instead of 0.8 when it is hot. Along a hedge (`lately`) that is over after the first answer.
+
+**The phone is swung round and comes to rest** (`SWUNG`, `REST` in vision.js): when nobody is in the sights, the direction is more than 12 degrees from that of the last look and the phone turns slower than 40 degrees a second, the next look
+comes at once, like after a trigger pulled at nobody, at most one every 0.6 s, and it is the widest cut that fits; while the phone is that far from the last look no look is spent on the whole picture. Before, a slow phone waited out its pause
+first and every other look went to the tight cut. Measured with the game's own code and made-up people (a Room, a friend 2 m away, a turn of 80 degrees in 0.35 to 0.65 s, 60 turns each; from the dot on his body to his name; the middle one, the
+worst tenth): looks of 67 ms 0.20 and 0.42 s before, 0.17 and 0.30 now; 100 ms 0.28 and 0.55, now 0.18 and 0.22; 167 ms 0.78 and 0.88, now 0.27 and 0.30; 250 ms 0.35 and 0.60, now 0.35 and 0.40.
 
 **What counts as a person** (`counts`), by cut and size:
 
@@ -808,12 +814,16 @@ direction in the world with a number of their own (the same numbers as `box.id`)
   one who is out; a new one whenever two had crossed, and somebody who is out lost OUT to the red plate of the friend they walked past.)
 - The finder shows only the nearer one of two who stand in line. So when a track has just left the place where somebody stood (`HOME`, 0.45 m, not longer than 2 s ago) and somebody new is seen there, the track has gone off with whoever
   walked past: the number and the mark stay with the one who stands there.
-- `late`: no look has confirmed the place for 0.5 s, or on a slow phone for 1.8 times as long as a look takes to come round there, at most 1.8 s for somebody who stood and 1 s for somebody who walked. After a look that has their
+- `late`: no look has confirmed the place for 0.5 s, or on a slow phone for 1.8 times as long as a look takes to come round there (in the square and beside it these are two rhythms, `BEAT`), at most 1.8 s for somebody who stood and 1 s for somebody who walked. After a look that has their
   place and does not show them it is 0.5 s everywhere.
 - Whoever carries a mark walks on between two looks for 0.5 s at most (`BRIEF`; anybody else 1.1 s), and on a phone whose looks take more than 150 ms and that is not warm, the pause after a look is as long as the look, not twice as long.
-- **A look at the whole picture** (`wide`): the square of a look at the whole height shows 390 of 844 px. When somebody with a mark on them is beside it, the pause between two looks at the crosshair is used for one of the
-  whole width (letterboxed, at most four a second, only on the worker, not on a hot phone, not in the dark), which decides nothing about who is in the sights. It finds people up to about 11 m away.
-  A look at the crosshair waits no longer for it.
+- **A look at the whole picture** (`wide`, `wideGap` in vision.js): the square of a look at the whole height shows 390 of 844 px. Whoever stands beside it is found too: the pause between two looks at the crosshair is used for one of the
+  whole width (letterboxed, only on the worker, not on a hot phone, not in the dark), which decides nothing about who is in the sights. A look at the crosshair waits no longer for it: it is only sent when its answer is back
+  before the next one is due. How often: every 0.25 s for somebody beside the square who is out and carries a mark (`keep`); every 0.5 s otherwise; every second on a warm phone, and on one whose looks take longer than 120 ms as soon as it follows
+  somebody; every 1.8 s while as many people as play (`aim.folk`) stand in the square. It finds people up to about 11 m away; further off only the square does.
+  Measured with the game's own code and made-up people (67 and 167 ms a look): a friend who walks up and stops 24 degrees beside the dot was never followed and now is after 0.1 to 0.6 s; of everybody in the picture the finder knows, with two
+  friends, 84 and 75 % before, 94 and 85 % now; three 76 and 67, now 92 and 81; five 65 and 58, now 90 and 78. What it costs: the finder is at work 29 to 33 % of the time before, whatever the phone. Now with one friend in front of me 33 % (67 ms) and
+  40 to 42 % (167 ms), with three 41 and 47 to 48 %, and a warm phone 26 to 30 % instead of 22 to 23 %. The time between two looks at the crosshair is the same to a frame.
 
 **The aim.** The crosshair may be `SLACK` = 12 px of an 844 px wide screen beside a person: about one degree in the hand,
 the same on the glass at 1 m and at 100 m, for both sides alike. A scope magnifies the person, not the slack, so out

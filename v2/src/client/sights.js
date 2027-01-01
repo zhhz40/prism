@@ -151,6 +151,10 @@ export function expect(me, acc, heading, players, out) {
   return out;
 }
 
+const USUAL = 9;             // metres: in a Room nobody stands further off
+/** ... and who else there is to find: folk = how many real people besides me, usual = how far away they stand at most where no GPS says it (0: anywhere), into the same object. */
+export function company(players, room, out) { out.folk = 0; out.usual = room ? USUAL : 0; for (const q of players.values()) if (!q.isMe && !q.bot && !q.away) out.folk++; return out; }
+
 const GPS_K = 1.51;          // a phone that says "15 m" means: two of three times nearer than that. So its error east or north is that much smaller
 const SIZE_K = 0.25;         // the distance a size in the picture tells, is wrong by about this share
 const NORTH_K = 0.36;        // a phone's compass is wrong by about this much (radians: 20 degrees; it can be 40)

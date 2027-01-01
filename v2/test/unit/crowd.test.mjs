@@ -14,7 +14,7 @@ const W = 844, H = 390, VW = 1920, VH = 1080, TAN = Math.tan(33 * DEG), COVER = 
 const world = { t: 100, people: [], draws: [], asked: [], ms: 40, aim: null, looks: 0, wide: 0, blind: () => false };
 let line = null;
 globalThis.window = { innerWidth: W, innerHeight: H };
-const ctx = { setTransform() {}, fillRect() {}, globalAlpha: 1, drawImage(...a) { if (a.length > 5) world.draws.push({ side: a[3], high: a[4], pose: { ...world.aim }, people: world.people.map((p) => ({ ...p })) }); }, getImageData: () => ({ data: new Uint8ClampedArray(256).fill(120) }) };
+const ctx = { setTransform() {}, fillRect() {}, globalAlpha: 1, drawImage(...a) { if (a.length > 5) world.draws.push({ side: a[3], high: a[4], pose: { ...world.aim }, people: world.people.map((p) => ({ ...p })) }); }, getImageData: () => ({ data: new Uint8ClampedArray(512).fill(world.luma || 120) }) };
 globalThis.document = { hidden: false, createElement: () => ({ width: 0, height: 0, getContext: () => ctx }) };
 globalThis.OffscreenCanvas = class { getContext() { return {}; } };
 globalThis.createImageBitmap = async () => ({ close() {} });
@@ -37,13 +37,13 @@ function see(look) {
 const flush = async () => { for (let i = 0; i < 6; i++) await null; };
 async function play(s, on = null) {
   for (const end = world.t + s; world.t < end - 1e-9;) {
-    world.t += 1 / 60;
+    world.t += 1 / (world.fps || 60);
     while (world.asked.length && world.t - world.asked[0].at >= world.ms / 1000) { const a = world.asked.shift(); line.onmessage({ data: { id: a.id, list: see(a), ms: world.ms } }); }
-    if (on) on(false); Vision.update(world.t, 1, world.aim); await flush(); if (on) on(true);
+    if (on) on(false); if (world.plain) world.aim.folk = 0; Vision.update(world.t, 1, world.aim); await flush(); if (on) on(true);
   }
 }
 async function fresh(o = {}) {
-  Vision.stop(); Vision.calm = 0; Object.assign(world, { people: [], draws: [], asked: [], ms: 40, looks: 0, wide: 0, blind: () => false, aim: { yaw: 0, pitch: 0, roll: 0, tan: TAN, near: 0, far: 0 } }, o);
+  Vision.stop(); Vision.calm = 0; Object.assign(world, { people: [], draws: [], asked: [], ms: 40, looks: 0, wide: 0, fps: 60, plain: false, luma: 120, blind: () => false, aim: { yaw: 0, pitch: 0, roll: 0, tan: TAN, near: 0, far: 0 } }, o);
   View.w = W; View.h = H; View.rot = 0; await Vision.start(video);
 }
 const yawOf = (b) => world.aim.yaw + Math.atan((b.x + b.w / 2 - W / 2) / GLASS) / DEG;
@@ -103,6 +103,12 @@ test('a friend who is out walks past one who plays, and I go on aiming at them: 
   assert.ok(sum[1] > sum[0] * 0.4, `before: ${(100 * sum[1] / sum[0]).toFixed(1)} %`); assert.ok(sum[2] >= sum[1] * 0.995, `OUT on them for ${(100 * sum[2] / sum[0]).toFixed(1)} % of the time, ${(100 * sum[1] / sum[0]).toFixed(1)} % before`);
 });
 
+test('a track that begins is told apart from the one that used the same object before, and a new number is no new track', async () => {
+  await fresh({ people: [{ yaw: 0, d: 5 }, { yaw: 12, d: 5 }], ms: 120 }); await play(2); const o = at(12), born = o.born; assert.ok(born > 0 && born !== at(0).born); const to = async (yaw) => { for (let i = 0; i < 20; i++) { world.aim.yaw += (yaw - world.aim.yaw) * 0.3; await play(1 / 20); } };
+  const id = o.id; await to(12); await play(1); assert.notEqual(o.id, id, 'under the dot: a new number'); assert.equal(o.born, born, 'the same track'); world.people.length = 0; await play(3); assert.equal(Vision.others.length, 0);
+  world.people.push({ yaw: 9, d: 4 }); await play(1.5); assert.equal(Vision.others.length, 1); assert.ok(Vision.others[0].born > born, 'somebody else, or the same one again: another one');
+});
+
 test('whoever is gone is not followed for long, and nobody is followed who was never clearly there', async () => {
   for (const [ms, most] of [[40, 0.8], [120, 1.1], [250, 2]]) {
     await fresh({ people: [{ yaw: 0, d: 5 }, { yaw: 11, d: 4 }], ms }); await play(2.5); world.people.pop(); const t0 = world.t; let last = 0; await play(3, (after) => { if (after && at(11)) last = world.t - t0; });
@@ -121,15 +127,41 @@ test('a look at the whole picture, for somebody who is marked and stands beside 
         const n = world.looks - world.wide; if (n !== was) { r.gap = Math.max(r.gap, world.t - last); last = world.t; was = n; }
       }); r.wide = world.wide; return r;
     };
-    const plain = await run(false), marked = await run(true); assert.equal(plain.wide, 0, 'nobody is marked: no look at the whole picture'); assert.ok(marked.wide > 0);
+    const plain = await run(false), marked = await run(true); assert.ok(marked.wide > plain.wide, `${ms} ms: whoever carries a mark is looked for more often: ${marked.wide} > ${plain.wide}`);
     assert.ok(marked.same, `${ms} ms: still followed, the same track`); assert.ok(marked.old < late, `${ms} ms: seen ${marked.old.toFixed(2)} s ago at most`); assert.ok(marked.off < 3, `${ms} ms: ${marked.off.toFixed(1)} degrees beside them at most`);
     assert.ok(marked.gap <= plain.gap + 0.035, `${ms} ms: the crosshair waits ${marked.gap.toFixed(3)} s for a look, ${plain.gap.toFixed(3)} without`); assert.ok(marked.wide / 6 <= Math.min(5, 1 / (3 * ms / 1000) + 0.2), `${ms} ms: ${(marked.wide / 6).toFixed(1)} such looks a second`);
   }
 });
 
-test('no look at the whole picture where it is no use: in the square, out of the picture, on a hot phone, for whoever is not there', async () => {
-  const run = async (o, aim, calm = 0) => { await fresh({ people: [{ yaw: 0, d: 4, y: -0.6 }, { yaw: 12, d: 4, y: -0.6 }], ...o }); await play(2); const m = at(12); Vision.calm = calm; if (o.gone) world.people.pop(); world.aim.yaw = aim; world.wide = 0; await play(3, (after) => { if (!after) m.keep = m.on ? world.t : -9; }); return world.wide; };
-  assert.equal(await run({}, 2), 0, 'in the square'); assert.equal(await run({}, -30), 0, 'out of the picture'); assert.equal(await run({}, -12, 2), 0, 'a hot phone'); const n = await run({ gone: true }, -12); assert.ok(n >= 1 && n <= 4, 'somebody who has gone: ' + n);
+test('no look at the whole picture where it is no use: on a hot phone and in the dark', async () => {
+  const run = async (calm, luma) => { await fresh({ people: [{ yaw: 0, d: 4, y: -0.6 }, { yaw: 24, d: 4, y: -0.6 }], luma }); await play(3); Vision.calm = calm; world.wide = 0; await play(4); return world.wide; };
+  assert.equal(await run(2, 120), 0, 'a hot phone'); assert.equal(await run(0, 30), 0, 'in the dark'); assert.ok(await run(0, 120) > 0);
+});
+
+/** How long until somebody who comes up at a moment of no meaning is followed: the middle one and the worst of 24. */
+async function soon(ms, o = {}, person = { yaw: 24, d: 4, y: -0.6 }) {
+  const took = []; for (let k = 0; k < 24; k++) { await fresh({ ms, people: (o.people || []).slice(), fps: o.fps }); if (o.folk) world.aim.folk = o.folk; Vision.calm = o.calm || 0; await play(1.6 + 0.071 * k); world.people.push(person); const t0 = world.t; let t = 9; await play(3, (after) => { if (after && t === 9 && at(person.yaw, 4)) t = world.t - t0; }); took.push(t); }
+  took.sort((a, b) => a - b); return [took[12], took[23]];
+}
+test('the whole picture is searched for everybody, also for whoever is still in: a friend 24 degrees beside the dot is followed in a moment', async () => {
+  for (const [ms, mid, last] of [[15, 0.4, 0.65], [30, 0.4, 0.65], [40, 0.4, 0.65], [50, 0.45, 0.7], [67, 0.45, 0.75], [100, 0.5, 0.8], [167, 0.7, 1.05], [250, 0.85, 1.3]]) for (const fps of [60, 30]) {
+    const [m, w] = await soon(ms, { fps }); assert.ok(m <= mid && w <= last, `${ms} ms a look, ${fps} frames: followed after ${m.toFixed(2)} s, ${w.toFixed(2)} at worst`);
+  }
+});
+
+test('... and it never makes the crosshair wait: as many looks there as without, and no longer between two of them', async () => {
+  for (const ms of [20, 40, 67, 100, 167, 250]) for (const people of [[], [{ yaw: 0, d: 4, y: -0.6 }]]) for (const fps of [60, 30]) {
+    const run = async (calm) => { await fresh({ ms, people: people.slice(), fps, plain: calm }); let gap = 0, n = 0, was = 0, last = world.t; await play(2); was = world.looks - world.wide; last = world.t; await play(8, (after) => { const k = world.looks - world.wide; if (after && k !== was) { gap = Math.max(gap, world.t - last); last = world.t; was = k; n++; } }); return { gap, n, wide: world.wide }; };
+    const bare = await run(true), now = await run(false), say = `${ms} ms, ${people.length ? 'somebody' : 'nobody'} there, ${fps} frames: `; assert.equal(bare.wide, 0); assert.ok(now.wide > 2, say + now.wide + ' looks at the whole picture');
+    assert.ok(now.gap <= bare.gap + 1e-6 && now.n >= bare.n, `${say}the crosshair waits ${now.gap.toFixed(3)} s, ${bare.gap.toFixed(3)} without; ${now.n} looks, ${bare.n} without`);
+  }
+});
+
+test('how often: twice a second, once on a slow phone that has somebody and on a warm one, and hardly when all who play stand in the square', async () => {
+  const rate = async (ms, people, o = {}) => { await fresh({ ms, people, ...o }); Vision.calm = o.calm || 0; if (o.folk) world.aim.folk = o.folk; await play(2); world.wide = 0; await play(12); return world.wide / 12; }, one = [{ yaw: 0, d: 4, y: -0.6 }], two = [...one, { yaw: 9, d: 4, y: -0.6 }], off = [...one, { yaw: 22, d: 4, y: -0.6 }];
+  let r = await rate(67, one); assert.ok(r > 1.3 && r <= 2, 'as a rule ' + r); r = await rate(167, one); assert.ok(r > 0.6 && r <= 1, 'slow ' + r); r = await rate(167, []); assert.ok(r > 1.1 && r <= 2, 'slow, nobody found yet ' + r); r = await rate(67, one, { calm: 1 }); assert.ok(r > 0.6 && r <= 1, 'warm ' + r);
+  for (const [people, folk] of [[one, 1], [two, 2]]) { r = await rate(67, people, { folk }); assert.ok(r > 0.3 && r < 0.75, 'all are there ' + r); }
+  for (const [people, folk] of [[one, 2], [off, 2]]) { r = await rate(67, people, { folk }); assert.ok(r > 1.3, 'somebody is missing, or stands where only such a look shows them ' + r); }
 });
 
 test('late: no look has confirmed their place for about half a second, or for longer than the looks of a slow phone take; whoever stands there and is seen is never late', async () => {

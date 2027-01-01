@@ -14,6 +14,7 @@ import { DEG, clamp, lerp, damp, angDiff, LONGEST } from '../core/util.js';
 import { CALM, calmer } from '../core/calm.js';
 import { PERSON_GLSL, newLight, struck, touched, wentOut, cameBack, lightNow } from './bodylight.js';
 import { Lock, markScale } from './lock.js';
+import { Seen } from './seen.js';
 import { Trooper, LOOKS, BOSS_LOOKS } from './trooper.js';
 import { tintShare, dimOf } from './roomlight.js';
 import { Where, SEEN as IN_SIGHT } from '../client/whereis.js';
@@ -836,7 +837,9 @@ function releaseCan(can) { can.mesh.visible = false; S.canPool.push(can); }
 // 1.5 makes it a solid puff of that opacity minus 2: smoke), 2 plate (pixels, atlas + procedural hp bar and distance),
 // 3 ground ring, 4 plate drawn on top of everything, 5 chevron, 6 card on top of everything (atlas slot; a boss's
 // wide health bar with marks at the thirds when iMisc.x >= 0), 7 the light round a real person (bodylight.js; iUv = their
-// width and height in px, how strong, how far open; iMisc = cover, running light, width of a stripe). iExt.y = 1 draws a
+// width and height in px, how strong, how far open; iMisc = cover, running light, width of a stripe), 8 the mark round
+// somebody the camera sees (seen.js): four corners; iUv = half its width and height, how long a corner's sides are and how
+// round it is (px), iMisc.x = half as wide as the line. iExt.y = 1 draws a
 // plate or chevron thin (drones). iMisc.x of a plate = health (0..1) + what it was a moment ago in steps of a 64th.
 // Output is premultiplied, so shadows, additive glows and plates share one blend state and one draw call.
 const STRIDE = 20, FIG_W = 0.36;               // FIG_W: how wide the person of PERSON_GLSL is, by their height
@@ -863,7 +866,7 @@ void main() {
       float top = cp.y/cp.w + (iSize.y + 2.0*iExt.x)/uRes.y, lim = mix(0.66, 0.92, smoothstep(0.45, 0.62, abs(cp.x/cp.w)));
       vCol.a *= 1.0 - smoothstep(0.0, 0.07, top - lim);
     }
-    cp.xy += (position.xy*iSize.xy + vec2(0.0, iExt.x))*2.0/uRes*cp.w;
+    cp.xy += (position.xy*iSize.xy + vec2(mode > 5.5 && mode < 6.5 ? iMisc.w : 0.0, iExt.x))*2.0/uRes*cp.w;      // iMisc.w of a card: so many px to the right
     if (mode > 3.5) cp.z = -cp.w*0.998;
     gl_Position = cp;
   }
@@ -887,6 +890,12 @@ void main() {
     float w = vMisc.x;
     float a = (smoothstep(1.0, 1.0 - w, d)*smoothstep(1.0 - 3.0*w, 1.0 - 1.4*w, d) + vMisc.y*smoothstep(1.0, 0.2, d))*vCol.a;
     gl_FragColor = vec4(vCol.rgb*a, a*uSolid);
+  } else if (mode > 7.5) {
+    vec2 p = abs((vUv - 0.5)*vSize.xy), to = vRect.xy - p, q = p - vRect.xy + vRect.w;
+    float ds = abs(length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - vRect.w), end = max(to.x, to.y) - vRect.z;
+    float ink = smoothstep(vMisc.x + 0.6, vMisc.x - 0.5, ds)*smoothstep(0.6, -0.6, end), rim = smoothstep(vMisc.x + 2.4, vMisc.x + 0.4, ds)*smoothstep(1.8, 0.2, end);
+    float a = max(ink, rim*0.62)*vCol.a;
+    gl_FragColor = vec4(vCol.rgb*ink*vCol.a, a);
   } else if (mode > 6.5) {
     vec2 at = (vUv - 0.5)*vSize.xy, p = vec2(at.x/vRect.y, at.y/vRect.y + 0.5);
     float one = 1.0/vRect.y, wide = vRect.x/(vRect.y * ${FIG_W}), dp = person(vec2(p.x/wide, p.y))*min(1.0, wide);
@@ -1036,7 +1045,7 @@ function drawPlate(A, s) {
   c.globalCompositeOperation = 'source-over'; c.fillStyle = '#000'; c.fillRect(x, y, SLOT_W, SLOT_H);
   c.globalCompositeOperation = 'lighter';
   c.textBaseline = 'middle';
-  if (s.kind) { if (s.kind === CARD_BOSS) drawBossCard(c, s, x, y); else drawPerkCard(c, s, x, y); c.restore(); return; }
+  if (s.kind) { if (s.kind === CARD_BOSS) drawBossCard(c, s, x, y); else if (s.kind === CARD_NAME) drawNameCard(c, s, x, y); else drawPerkCard(c, s, x, y); c.restore(); return; }
   if (s.bot > 0 && !s.ar) { drawThinPlate(c, s, x, y); c.restore(); return; }
   c.font = PLATE_FONT; c.textAlign = 'left';
   const txt = s.name, tw = Math.min(c.measureText(txt).width, 150), pips = s.bot ? 6 + s.bot * 8 : 0, dig = s.ar ? 56 : 0;
@@ -1092,6 +1101,13 @@ function drawBossCard(c, s, x, y) {
   c.fillStyle = '#f00'; c.fillText(s.name, mid, y + 20.5, 176);
   s.hw = (bw / 2 - 4) / SLOT_W; s.dx = -1;
 }
+/** The name over somebody the camera sees beside the dot (seen.js): letters alone, with a tight dark edge and a breath of shade, as on a bot's plate. */
+function drawNameCard(c, s, x, y) {
+  const mid = x + SLOT_W / 2; c.font = THIN_FONT; c.textAlign = 'center'; s.bw = Math.min(c.measureText(s.name).width, 236);
+  c.strokeStyle = '#00f'; c.lineJoin = c.lineCap = 'round'; c.lineWidth = 7; c.strokeText(s.name, mid, y + 33, 236);
+  c.shadowColor = '#00f'; c.shadowBlur = 5; c.shadowOffsetX = 600; c.globalAlpha = 0.6; c.translate(-600, 0); c.fillText(s.name, mid, y + 33, 236); c.translate(600, 0);
+  c.shadowBlur = 0; c.shadowOffsetX = 0; c.shadowColor = 'transparent'; c.globalAlpha = 1; c.fillStyle = '#f00'; c.fillText(s.name, mid, y + 33, 236); s.hw = 0; s.dx = -1;
+}
 /** Small signs for the upgrades, drawn in a 24 px box at (ox, oy). Unknown ids get a diamond. */
 function drawPerkIcon(c, id, ox, oy) {
   c.lineWidth = 3.4; c.lineJoin = 'round'; c.lineCap = 'round';
@@ -1116,7 +1132,7 @@ function drawPerkCard(c, s, x, y) {
   s.bw = bw; s.hw = 0; s.dx = -1;
   if (!s.text) { if (bw > S.perkNw) S.perkNw = bw; } else if (bw > S.perkBw) S.perkBw = bw;
 }
-const CARD_BOSS = 1, CARD_PERK = 2;
+const CARD_BOSS = 1, CARD_PERK = 2, CARD_NAME = 3;
 const BOSS_FONT = '700 31px "Prism UI", "Arial Narrow", Arial, sans-serif', PERK_FONT = '700 28px "Prism UI", "Arial Narrow", Arial, sans-serif',
   PERK_TEXT_FONT = '600 22px "Prism UI", "Arial Narrow", Arial, sans-serif';
 function plateSlot(key, name, bot, ar, kind, text, icon) {
@@ -1995,6 +2011,22 @@ function drawPlateFor(a, p, x, y, z, ar) {
   const low = a.hp < 0.3 ? 0.6 + 0.4 * Math.sin(S.time * 12) : 1;
   put(S.over, x, y, z, w, h, top, c.s.r * low, c.s.g * low, c.s.b * low, al, s.x / AT_W, 1 - (s.y + SLOT_H) / AT_H, SLOT_W / AT_W, SLOT_H / AT_H, Math.min(0.999, a.hp) + Math.floor(a.was * 64), gd, s.hw, ar && (!man || a.exact || lk > 0.5) ? s.dx : -1, chh + 2 + bob + h * (p.shield > 0 ? 0.42 : 0.3), armourBits(thin, p.shield));
 }
+/** Everybody the camera sees (SPEC 13.10): a thin mark round the body, and the name where the game is sure of it and no plate of theirs says it already. Opponents have sharp corners, team-mates round ones,
+ *  and both the colour of their side; whoever nobody knows is neutral. Before all plates in the batch: they lie over it. */
+const LINE = 0.9, CORNER = 0.24, NAME_K = 0.5, NEUTRAL = TEAM[0].int;      // px: half the width of the line; a corner's share of the mark's width; stage px to one of the atlas
+function drawSeen() {
+  const Hud = S.ctx.mods ? S.ctx.mods.Hud : null;
+  for (const m of Seen.list) {
+    if (!m.on || m.k < 0.01) continue;
+    const c = colours(m.side && m.like ? tintOf(m.like, m.side > 0) : NEUTRAL).s, len = clamp(m.w * CORNER, 6, 22), round = m.side < 0 ? Math.min(len * 0.9, m.w * 0.4) : 1.5;
+    put(S.free, m.x, m.y, m.z, m.w + 8, m.h + 8, 8, c.r, c.g, c.b, m.k * 0.92, m.w / 2, m.h / 2, len, round, LINE * S.ui, 0, 0, 0, 0, 0);
+    if (m.nk < 0.02) continue;
+    const a = S.byId.get(m.who), p = a && a.p; if (!p || (a.plate > 0.02 && (a.known > 0.02 || Lock.on(p.id))) || (Hud && Hud.marked && Hud.marked(p.id))) continue;
+    if (a.seenName !== p.name) { a.seenName = p.name; a.seenText = cleanName(p.name); a.seenKey = 'N|' + a.seenText; }
+    const s = plateSlot(a.seenKey, a.seenText, 0, true, CARD_NAME, '', ''), sc = NAME_K * S.ui; if (!s) continue;
+    put(S.free, m.nx, m.ny, m.nz, SLOT_W * sc, SLOT_H * sc, 6, c.r, c.g, c.b, m.k * m.nk, s.x / AT_W, 1 - (s.y + SLOT_H) / AT_H, SLOT_W / AT_W, SLOT_H / AT_H, -1, 0, 0, m.beside * (s.bw * sc / 2 + 5), 0, 0);
+  }
+}
 const WHERE = { x: 0, z: 0, yaw: 0, dist: 0, off: 0, sure: 0 };
 /** Where does the marker of a real person stand (SPEC 13.24)? Where he was seen, moved as his phone has moved since, or where GPS is exact enough for the distance. Nobody knows: it fades where it was, for a name over
  *  an empty place is worse than none. exact: the camera has him, or that is known to a sixth of the way: then the plate says the metres. */
@@ -2117,7 +2149,7 @@ export const Actors = {
     S.uRes = { value: new THREE.Vector2(844, 390) };
     S.atlas = makeAtlas();
     const uni = { uRes: S.uRes, uAtlas: { value: S.atlas.tex }, uSolid: S.uSolid, uAtlasPx: { value: new THREE.Vector2(AT_W, AT_H) } };
-    S.ground = makeBatch(48, -6, uni); S.over = makeBatch(288, 30, uni); S.free = makeBatch(64, 31, uni); onTop(S.free.mesh);
+    S.ground = makeBatch(48, -6, uni); S.over = makeBatch(288, 30, uni); S.free = makeBatch(80, 31, uni); onTop(S.free.mesh);
     R.world.add(S.ground.mesh, S.over.mesh, S.free.mesh);
     for (let i = 0; i < 96; i++) S.sparks.push({ x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, life: 0, max: 1, size: 0.04, c: null, grav: 9.8 });
     for (let i = 0; i < 40; i++) S.smoke.push({ x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, life: 0, max: 1, size: 0.1 });
@@ -2163,7 +2195,7 @@ export const Actors = {
       if (a.kind === K_PERK && a.state === ALIVE && a.col) burst(a.x, a.pt[7], a.z, 8, 1.8, a.col.soft, 0.5, 0.4);     // taken or timed out: it fizzles
       dropActor(i);
     }
-    S.late = null;
+    S.late = null; Seen.update(dt, now, R); if (S.ar) drawSeen();
     for (let i = 0; i < S.list.length; i++) stepActor(S.list[i], dt, now);
     if (S.late) { const a = S.late, mk = a.kind === K_MARK; if (mk) unhidden(drawPlateFor, a, a.p, a.mx, a.my, a.mz, true); else drawPlateFor(a, a.p, a.pt[6], 2.0, a.pt[8], false); }
     stepSmoke(dt);

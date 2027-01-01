@@ -9,10 +9,10 @@
 //    that picture was taken (pose.lag seconds ago). Without this, everything virtual swims ahead of the video
 //    whenever the phone turns.
 import { DEG, clamp, wrap360, angDiff, nowS } from '../core/util.js';
-import { zoomAt, WEAPONS } from '../core/const.js';
+import { zoomAt, spaceOf, WEAPONS } from '../core/const.js';
 import { Store } from '../core/store.js';
 import { Vision } from './vision.js';
-import { expect } from './sights.js';
+import { expect, company } from './sights.js';
 import { selfZoom, lensRange, makeLens, thumb, growth, THUMB } from './zoom.js';
 import { isApple, pickRear, rearUnsure, cameraSize, crew, refusedText, lightLevel, evFor, bright } from './camera.js';
 
@@ -666,14 +666,14 @@ export function createSensors(opts = {}) {
   }
 
   /** What the detector is told every frame: where the camera frame on the screen points, how wide it is, and, four times a
-   *  second, how far away GPS puts the people I may be pointing at (SPEC 11.2.1). */
-  const aim = { yaw: 0, pitch: 0, roll: 0, tan: 0, near: 0, far: 0, at: -9, gap: 1 / 30 };
+   *  second, how far away GPS puts the people I may be pointing at, and how many there are (SPEC 11.2.1). */
+  const aim = { yaw: 0, pitch: 0, roll: 0, tan: 0, near: 0, far: 0, usual: 0, folk: 0, at: -9, gap: 1 / 30 };
   function takeAim(now) {
     const G = S.ctx.G, fix = P.fix && now - P.fix.t <= FIX_AGE ? P.fix : null;
     aim.yaw = M.yaw; aim.pitch = M.pitch; aim.roll = M.roll;
     aim.tan = Math.tan(clamp((G.cfg && G.cfg.arFov) || 66, 30, 120) * DEG / 2) / lens.on;
     aim.gap = C.gap; aim.shot = G.self ? G.self.lastShot : -9;                        // a trigger pulled at nobody asks for a look
-    if (now - aim.at >= 0.25 || now < aim.at) { aim.at = now; expect(G.self, fix ? fix.acc : 0, M.live && northKnown(now) ? M.yaw : null, G.players, aim); }
+    if (now - aim.at >= 0.25 || now < aim.at) { aim.at = now; expect(G.self, fix ? fix.acc : 0, M.live && northKnown(now) ? M.yaw : null, G.players, aim); company(G.players, !fix && spaceOf(G.set).id === 'room', aim); }
     return aim;
   }
 

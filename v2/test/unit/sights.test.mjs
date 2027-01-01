@@ -2,7 +2,7 @@
 // forgives, and where a person seen a moment ago is in the picture now.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CUTS, reachOf, fits, better, rayOut, rayIn, offOf, expect, counts, looksTo, partOf, holds, SLACK, FAINT } from '../../src/client/sights.js';
+import { CUTS, reachOf, fits, better, rayOut, rayIn, offOf, expect, company, counts, looksTo, partOf, holds, SLACK, FAINT } from '../../src/client/sights.js';
 import { DEG, dirFrom } from '../../src/core/util.js';
 
 const F = 960 / Math.tan(33 * DEG), WHOLE = 887;               // a 1080p camera, 66 degrees across, on a wide phone
@@ -120,6 +120,11 @@ test('expect: how far away is whoever the phone points at, as far as GPS can tel
   assert.deepEqual(at(0, [foe('a', 0, -100), foe('b', 0, 0, { acc: null })]), [0, 0], 'one nobody can place: not known');
   assert.deepEqual(at(0, [foe('a', 0, -100)], 0), [0, 0], 'I have no position: not known'); assert.deepEqual(at(0, []), [0, 0]);
   assert.deepEqual(at(0, [foe('a', 0, -100), foe('c', 0, -10, { bot: 2 }), foe('d', 0, -10, { alive: false }), foe('e', 0, -10, { foe: false }), foe('f', 0, -10, { rx: 0, rz: -90 })]), [79, 111], 'bots, friends and people who are out do not count; the smoothed place does');
+});
+
+test('company: how many real people there are to find, and how far away they stand where no GPS says it', () => {
+  const out = {}, of = (...list) => company(new Map(list.map((p, i) => [i, p])), false, out).folk; assert.equal(company(new Map(), true, out), out, 'one object'); assert.equal(out.usual, 9, 'a Room'); assert.equal(company(new Map(), false, out).usual, 0, 'anywhere else, or with GPS: not known');
+  assert.equal(of({ isMe: true }, { bot: 0, foe: true }, { bot: 0, foe: false }, { bot: 2, foe: true }, { bot: 0, foe: true, alive: false }, { bot: 0, foe: true, away: true }), 3, 'opponents and team-mates, whoever is out too; not me, no bots, nobody whose phone has gone');
 });
 
 test('who was hit a moment ago is them again while the camera stays on them, or when they come back to about the same place; a step beside them stands somebody else', () => {
