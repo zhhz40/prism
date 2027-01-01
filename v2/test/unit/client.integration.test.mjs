@@ -657,7 +657,7 @@ test('hosted match: lobby, teams, tagging a person, being tagged, results, remat
   assert.equal(s.alive, false); assert.equal(s.hp, 0); assert.equal(s.killedBy, 'Grace'); near(s.respawnAt - T, RULES.respawn, 0.1);
   assert.equal(got('shot').filter((e) => e.by === 'g1').length, 2, 'their tracers are drawn from the host event'); assert.equal(got('shot').filter((e) => e.by === 'g1')[0].hit.id, 'host');
   run(RULES.respawn + 0.3, guestIn);
-  assert.equal(s.alive, true); assert.equal(s.hp, RULES.hp); assert.equal(s.guard, true); assert.equal(s.x, rec().x); assert.equal(s.z, rec().z, 'respawned where the host put me');
+  assert.equal(s.alive, true); assert.equal(s.hp, RULES.hp); assert.equal(s.guard, false, 'back in and no shield'); assert.equal(s.x, rec().x); assert.equal(s.z, rec().z, 'respawned where the host put me');
   assert.equal(s.ammo.pulse, WEAPONS.pulse.mag, 'with full magazines');
 
   // to the whistle: one tag each is a draw

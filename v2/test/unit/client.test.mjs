@@ -1593,7 +1593,7 @@ test('spawn: I am placed, healed and reloaded; others appear where they spawn', 
   step(1); log.length = 0;
   host.ev({ k: 'spawn', id: 'me', x: 29.5, z: 15, yaw: 270 });
   assert.equal(s.alive, true); assert.equal(s.hp, 100); assert.equal(s.x, 29.5); assert.equal(s.z, 15); assert.equal(s.yaw, 270); assert.equal(s.pitch, 0);
-  assert.equal(s.ammo.pulse, 30); assert.equal(s.ammo.scatter, 6); assert.equal(s.guard, true); assert.equal(s.killedBy, null); assert.equal(s.respawnAt, 0);
+  assert.equal(s.ammo.pulse, 30); assert.equal(s.ammo.scatter, 6); assert.equal(s.guard, false); assert.equal(s.killedBy, null); assert.equal(s.respawnAt, 0);
   assert.equal(s.kickPitch, 0); assert.equal(s.reloadUntil, 0);
   assert.deepEqual(got('spawn'), [{ id: 'me', x: 29.5, z: 15, yaw: 270, me: true }]);
   host.ev({ k: 'spawn', id: 'b1', x: 0, z: 20.5, yaw: 0 });

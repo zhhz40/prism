@@ -622,7 +622,7 @@ Numbers on the wire: positions 2 decimals, angles 1 decimal.
 - Fire: token bucket per player from the weapon `gap` (v1 `p.tok`). Validate each claimed hit: victim alive, a foe,
   not spawn-guarded, distance (from host positions) within weapon range x 1.15 (+ GPS accuracy in ar), claimed
   distance roughly consistent, line of sight in sim (`canSee`), at most `pellets` hits. Damage = `dmg` x falloff x
-  (head ? weapon `headMul` : 1) x (overcharge ? 1.6 : 1), shield absorbs first. Firing ends your spawn guard.
+  (head ? weapon `headMul` : 1) x (overcharge ? 1.6 : 1), shield absorbs first. Who comes back has no guard: a shot at them counts at once (only bots hold their fire for `RULES.spawnGuard` seconds, until they fire). A guard (`guardUntil`) is left for the second chance, a wave bot's first second and a perk that is just there; firing ends it.
 - Down: victim `alive = false`, respawns after `RULES.respawn` (a bot of a match alone in ar: 3 s, 6.3.1) at `pickSpawn` (sim) or where they stand (ar humans);
   killer +1 tag, streak +1 (victim streak 0), energy +2; assists for anyone who hurt the victim in the last
   `assistWindow` s (+1 energy). No friendly fire. Self-damage from your own explosives: 50%.
@@ -2231,8 +2231,8 @@ Said to everybody, in the noise of a real game, at arm's length: by shape and wo
   the time beside the dot (harder scenes 9 > 23 %) and 73 > 76 % (51 > 56 %) under it. A mark beside the dot lies on somebody who plays on for 2.2 % of its time, 0.02 s a match: 1 to 2 % in a room, 1.5 to 3 % outside, and where a phone
   says 5 m and is 20 m wrong 5 to 16 % (0.04 s a match; before `ASIDE` 37 %, 0.3 s). OUT on somebody who plays, all marks together, is no longer than before (1.05 > 1.04 s a match, 2.11 > 2.05 s); only when somebody walks close past the
   one who is out, it is (2.30 > 2.55 s): the sign stays with the one who is out, and they stand in one place for a moment.
-  Back in: it says so there as long as their guard lasts (`RULES.spawnGuard`, 2.5 s), and 1.2 s where nothing is said of one. All lights are one draw call.
-- **Just back in, and nobody can hurt them yet** (`guard` of a real person in the real world): BACK IN stays with a small blue shield at its end, the shield of my own health; where no BACK IN stands (the first seconds of a round) the shield is
+  Back in: it says so there for 1.2 s; they can be hurt at once. Only a page of before, as host, still sends a guard of 2.5 s, and then it stands as long as that lasts. All lights are one draw call.
+- **Just back in, and nobody can hurt them yet** (`guard` of a real person in the real world; only with a host whose page is older, this host gives none): BACK IN stays with a small blue shield at its end, the shield of my own health; where no BACK IN stands (the first seconds of a round) the shield is
   on their plate beside the name. Round them in the picture stands a thin quiet blue line that does not move or blink (`edge` in bodylight.js). My shot at them is claimed as ever, but it has no first beat: the shield jumps and one low tick says that it arrived and did not
   count (`soaked`; before, 24 shots in a row said nothing at all). With their own first shot the guard is over: the next snapshot takes the line and the shield away, and BACK IN goes too once it has stood for 0.6 s.
 - **Where the signs may lie**: over the red name of the one my lock holds, never on it (above it, or past its end where there is no room above), and on no button: towards the sides of the glass a sign goes no lower than 48 % of the

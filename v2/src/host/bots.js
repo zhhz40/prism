@@ -89,7 +89,7 @@ const gauss = () => (rnd() + rnd() + rnd() - 1.5) * 2;
 const sim = () => H.world === 'sim';
 const finite = (q) => Number.isFinite(q.x) && Number.isFinite(q.z);
 const vitality = (q) => (q.hp || 0) + (q.shield || 0);
-const guarded = (q, now) => (q.guardUntil || 0) > now;
+const guarded = (q, now) => Math.max(q.guardUntil || 0, q.easyUntil || 0) > now;      // nobody can hurt them, or they have just come back
 const levelOf = (p) => clamp(Math.round(p.bot) || 1, 1, 3);
 const zoneNow = () => (H.set.mode === 'zone' && H.ents ? H.ents.zone || null : null);
 const run = (p, a) => (sim() ? RULES.walk * (WEAPONS[p.w] ? WEAPONS[p.w].move : 1) : AR_SPEED * arPace) * a.lvl.move;

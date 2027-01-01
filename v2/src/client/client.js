@@ -481,7 +481,7 @@ function hipFire(s) { s.ads = 0; s.adsOn = false; s.zoomLv = 0; s.zoom = 1; L.st
 
 function revive() {
   const s = G.self;
-  s.alive = true; s.hp = RULES.hp; s.respawnAt = 0; s.killedBy = null; s.guard = true; s.blindUntil = 0; L.lowSaid = false;
+  s.alive = true; s.hp = RULES.hp; s.respawnAt = 0; s.killedBy = null; s.guard = false; s.blindUntil = 0; L.lowSaid = false;
   for (const id of s.slots) s.ammo[id] = myGun(id).mag;
   s.reloadUntil = 0; s.reloadDur = 0; s.nextFire = 0; s.drawUntil = 0; s.drawDur = 0; s.kickPitch = 0; s.kickYaw = 0;
   L.energyHold = 0; L.open = 0;

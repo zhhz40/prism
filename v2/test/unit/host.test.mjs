@@ -536,9 +536,7 @@ test('countdown lasts RULES.countdown seconds: nobody can fire, drones do not th
   assert.deepEqual(T.last('phase'), { t: 'phase', phase: 'play', n: 1, set: T.last('phase').set, countdown: 0, origin: null });
   assert.equal(T.bots.ticks.length, 1, 'Bots.tick runs from the first play step');
   assert.ok(near(T.bots.ticks[0][0], STEP, 1e-9) && near(T.bots.ticks[0][1], H.now, 1e-9), 'tick(dt, now)');
-  assert.equal(T.last('snap').players.every((p) => p.guard), true, 'spawn guard at the start');
-  T.run(RULES.spawnGuard + 0.1);
-  assert.equal(T.last('snap').players.some((p) => p.guard), false);
+  assert.equal(T.last('snap').players.some((p) => p.guard), false, 'nobody is safe at the start: a shot counts from "Go" on');
 });
 
 test('alone, a stalled countdown frame is not caught up: the 3-2-1 waits for the page; with friends it keeps real time', () => {
@@ -1091,7 +1089,19 @@ test('foes only: no friendly fire, no self hits, nobody dead, away or unknown', 
   assert.deepEqual([T.p('g2').hp, T.p('host').hp, T.p('g1').hp], [100, 100, 100]);
 });
 
-test('spawn guard protects the victim and ends the moment the protected player fires', () => {
+test('who comes back can be hurt at once, as at the start of a round; only bots hold their fire for a moment', () => {
+  const T = duel(), g = T.p('g1');
+  assert.equal(H.now < g.guardUntil, false, 'the start of a round');
+  T.tag('host', 'g1'); T.run(RULES.respawn + 0.1);
+  assert.equal(g.alive, true); assert.equal(g.hp, RULES.hp);
+  assert.equal(T.last('snap').players.find((p) => p.id === 'g1').guard, false, 'no shield is shown either');
+  assert.ok(g.easyUntil > H.now + 1, 'a bot gives them a moment');
+  T.clear(); T.fire('host', 'g1'); T.tick();
+  assert.equal(T.ev('dmg').length, 1, 'the first shot at them counts'); assert.ok(g.hp < RULES.hp);
+  T.fire('g1', 'host'); assert.equal(g.easyUntil, 0, 'who fires is fair game for bots too');
+});
+
+test('a guard (the second chance) protects the victim and ends the moment the protected player fires', () => {
   const T = duel();
   T.p('g1').guardUntil = H.now + 2;
   T.p('host').guardUntil = H.now + 2;
@@ -1400,7 +1410,7 @@ test('energy: +1 every energyEvery seconds alive, never past energyMax, and the 
   assert.equal(g.energy, 1, 'it picks up where it left off');
 });
 
-test('respawn: a spawn away from the foes, a spawn event, fresh health and guard; stale poses are ignored', () => {
+test('respawn: a spawn away from the foes, a spawn event, fresh health and no guard; stale poses are ignored', () => {
   const T = boot({ set: { mode: 'team', mins: 5 } });
   T.join('g1', 'Bo'); Host.addBot(2, 2);
   T.begin();
@@ -1413,7 +1423,7 @@ test('respawn: a spawn away from the foes, a spawn event, fresh health and guard
   assert.deepEqual(sp, { k: 'spawn', id: 'g1', x: 29.5, z: g.z, yaw: 270 });
   assert.ok(Arena.ARENA.spawns[2].some((s) => s.x === g.x && s.z === g.z), 'a Frost spawn');
   assert.deepEqual([g.alive, g.hp, g.shield], [true, RULES.hp, 0]);
-  assert.equal(T.last('snap').players.find((p) => p.id === 'g1').guard, true);
+  assert.equal(T.last('snap').players.find((p) => p.id === 'g1').guard, false);
   // the guest's client has not heard yet and still reports where it fell
   Host.onMessage('g1', { t: 'in', x: 3, z: 0, yaw: 10, pitch: 0, w: 'pulse', ads: false });
   assert.deepEqual([g.x, g.z], [29.5, sp.z], 'held at the spawn');
@@ -1421,7 +1431,7 @@ test('respawn: a spawn away from the foes, a spawn event, fresh health and guard
   assert.deepEqual([g.x, g.yaw, g.pitch, g.w, g.ads], [28.9, 265, 3, 'scatter', true], 'a pose from the new place is accepted');
   T.fire('host', 'g1');
   T.tick();
-  assert.equal(g.hp, RULES.hp, 'guarded');
+  assert.ok(g.hp < RULES.hp, 'no guard: the first shot counts');
   T.run(RULES.spawnGuard);
   assert.equal(T.last('snap').players.find((p) => p.id === 'g1').guard, false);
   // two tagged at once do not come back on top of each other
@@ -2732,7 +2742,7 @@ test('a guest who drops mid-match keeps score and health for a rejoin by pid on 
   assert.deepEqual([cy.name, cy.k, T.ev('toast').length], ['Cy', 1, 0]);
 });
 
-test('joining a running match: a team, a spawn, spawn guard, and the running state at once', () => {
+test('joining a running match: a team, a spawn, no guard, and the running state at once', () => {
   const T = squad({ g1: 2, g2: 2 });
   T.clear();
   const late = T.join('g9', 'Late');
@@ -2740,7 +2750,7 @@ test('joining a running match: a team, a spawn, spawn guard, and the running sta
   assert.equal(late.team, 1, 'the smaller team');
   assert.ok(Arena.ARENA.spawns[1].some((s) => s.x === late.x && s.z === late.z), 'an Ember spawn');
   assert.deepEqual([late.alive, late.hp, late.energy, late.k], [true, 100, RULES.energyStart, 0]);
-  assert.ok(T.sent[2].m.players.some((p) => p.id === 'g9' && p.guard), 'already in the snapshot it gets');
+  assert.ok(T.sent[2].m.players.some((p) => p.id === 'g9' && !p.guard), 'already in the snapshot it gets, and no shield');
   T.tick();
   assert.deepEqual(T.ev('toast'), [{ k: 'toast', text: 'Late joined the match.', to: null }]);
   assert.deepEqual(T.ev('spawn').map((e) => e.id), ['g9']);

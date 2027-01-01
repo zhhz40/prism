@@ -131,7 +131,7 @@ const foesOf = (p) => everyone().filter((q) => q.alive && !q.away && q.lostAt ==
 
 // ---------- player records ----------
 function matchFields() {
-  return { hp: RULES.hp, alive: true, respawnAt: 0, guardUntil: 0, shield: 0, shieldUntil: 0, overUntil: 0, blindUntil: 0,
+  return { hp: RULES.hp, alive: true, respawnAt: 0, guardUntil: 0, easyUntil: 0, shield: 0, shieldUntil: 0, overUntil: 0, blindUntil: 0,
     energy: RULES.energyStart, energyT: 0, k: 0, d: 0, a: 0, score: 0, obj: 0, streak: 0, best: 0, lives: 0, out: false, outAt: 0, hurtAt: -99,
     heads: 0, shots: 0, hits: 0, dmg: 0, tok: {}, tokAt: {}, open: [], swingAt: 0, nearAt: -9, ammo: {}, reloadUntil: 0, reloadW: null,
     swapUntil: 0, gadgetAt: 0, toldAt: { reload: -9, swap: -9 }, hurtBy: new Map(), lastKiller: null, removeAt: 0, hold: null,
@@ -628,7 +628,7 @@ function edgeSpawn(p) {
 function respawn(p) {
   p.alive = true; p.hp = RULES.hp; p.shield = 0; p.armor = 0; p.shieldUntil = 0; p.blindUntil = 0; p.reloadUntil = 0; p.hurtBy.clear();
   addArmor(p);
-  p.guardUntil = Math.max(H.now, H.playAt) + RULES.spawnGuard;
+  p.guardUntil = 0; p.easyUntil = Math.max(H.now, H.playAt) + RULES.spawnGuard;      // no shield: a shot at who is back counts at once; only bots hold their fire for a moment
   if (p.bot) for (const w of p.slots) p.ammo[w] = gun(p, w).mag;
   if (p.bot) bring(p, spawnPoint(p));
   else if (H.world === 'sim') { const s = spawnPoint(p); place(p, s.x, s.z, s.yaw); }
@@ -719,7 +719,7 @@ function startMatch() {
   setOrigin();
   H.phase = 'countdown'; H.playAt = H.now + startSeconds(H.set, humans().length); matchN++;
   H.form = null; setForm();
-  for (const p of everyone()) { resetForMatch(p); p.guardUntil = H.playAt + RULES.spawnGuard; }
+  for (const p of everyone()) { resetForMatch(p); p.easyUntil = H.playAt + RULES.spawnGuard; }
   // Two sides at the start make it a round somebody can be the last of, whoever is still here at "Go": an opponent
   // who drops in the countdown ends it there (practice alone on the range is no such round)
   M.contest = sidesIn().n > 1;
@@ -756,7 +756,7 @@ function beginPlay() {
   H.phase = 'play'; H.endsAt = H.now + H.set.mins * 60; M.t0 = H.now;
   M.contest = M.contest || sidesIn().n > 1; // ... and so does somebody who joined in the countdown
   M.dropAt = H.now + U.rand(H.rng, RULES.dropEvery[0], RULES.dropEvery[1]);
-  for (const p of everyone()) p.guardUntil = H.now + RULES.spawnGuard;
+  for (const p of everyone()) p.easyUntil = H.now + RULES.spawnGuard;
   if (H.world !== 'sim') placeDrones(true);
   if (H.set.mode === 'zone') newZone(null);
   if (H.set.mode === 'horde') H.ents.wave = { n: 0, left: 0, next: FIRST_WAVE, boss: null, perks: Object.fromEntries(PERK_IDS.map((id) => [id, 0])), pick: 0, chance: 0, chanced: false, held: false };
@@ -1051,7 +1051,7 @@ function onSwing(p, m) {
   const w = WEAPONS[BLADE], heavy = m.heavy === true, blow = heavy ? w.heavy : w, ft = firedAt(m), t = ft === null ? H.now : ft;
   if (t < p.swingAt - SLOW_SLACK) return;
   p.swingAt = Math.max(t, p.swingAt) + (heavy ? w.heavy.gap - w.heavy.wind : w.gap);   // from here to when the next one can land
-  p.w = BLADE; p.guardUntil = 0;
+  p.w = BLADE; p.guardUntil = p.easyUntil = 0;
   const yaw = U.wrap360(num(m.yaw, p.yaw)), c = Array.isArray(m.hits) ? m.hits[0] : null, v = c && typeof c === 'object' ? H.players.get(c.id) : null;
   const tv = v ? seenAt(p, c, ft) : null, ok = !!v && v !== p && v.alive && !v.away && (isFoe(p, v) || v.perk) && !(H.now < v.guardUntil) && !lifeBefore(v, c, m) && (H.world === 'sim' || v.bot);
   const from = whereAt(p, ft), to = ok ? whereAt(v, tv) : v, d = ok ? U.dist2(from.x, from.z, to.x, to.z) : 0, r = ok ? BODY_R * sizeOf(v) : 0;
@@ -1072,7 +1072,7 @@ function onFire(p, m) {
   if (H.phase !== 'play' || M.ending || !(p.alive || (ft !== null && ft - wayOf(p) < p.downAt))) return;
   const w = own(WEAPONS, m.w) && p.slots.includes(m.w) ? gun(p, m.w) : null;
   if (!w || !takeToken(p, w, ft === null ? H.now : ft)) return;
-  p.w = w.id; p.guardUntil = 0; p.shots++;
+  p.w = w.id; p.guardUntil = p.easyUntil = 0; p.shots++;
   const yaw = U.wrap360(num(m.yaw, p.yaw)), pitch = U.clamp(num(m.pitch, p.pitch), -89, 89);
   const over = (H.now < p.overUntil ? OVER_MUL : 1) * (1 + PERKS.overclock.dmg * perkN('overclock'));
   const claims = Array.isArray(m.hits) ? m.hits.slice(0, w.pellets) : [];
@@ -1156,7 +1156,7 @@ function botFire(bot, a) {
   if (!due(bot.swapUntil) || bot.reloadUntil) return false;
   if (bot.ammo[w.id] <= 0) { botReload(bot); return false; }
   if (!takeToken(bot, w)) return false;
-  bot.ammo[w.id]--; bot.guardUntil = 0; bot.shots++;
+  bot.ammo[w.id]--; bot.guardUntil = bot.easyUntil = 0; bot.shots++;
   const v = a.hit ? H.players.get(a.hit.id) : null;
   const dist = v && v.alive && !v.away && isFoe(bot, v) && !(H.now < v.guardUntil) ? U.dist2(bot.x, bot.z, v.x, v.z) : -1;
   if (dist < 0 || dist > w.range || !sees(bot, v)) {
@@ -1223,7 +1223,7 @@ function useGadget(p, m) {
     emit('gadget', { by: p.id, g: g.id, dur: g.dur });
     return true;
   }
-  p.guardUntil = 0;                         // going on the attack ends spawn protection, like firing
+  p.guardUntil = p.easyUntil = 0;           // going on the attack ends any protection, like firing
   if (g.id === 'flash' || g.id === 'nade') {
     H.fx.push({ kind: g.id, owner: p.id, x: spot.x, y: BLAST_Y + up, z: spot.z, at: H.now + g.flight + g.fuse });
     emit('gadget', { by: p.id, g: g.id, from: P3(p.x, EYE - 0.2, p.z), to: P3(spot.x, up, spot.z), dur: g.flight, fuse: g.fuse });

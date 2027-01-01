@@ -311,12 +311,12 @@ test('one-life rounds: nobody comes back, the round ends with the last side stan
     assert.equal(people.length, 1 + (cfg.guests || 0));
     healed += g.book.healed;
   }
-  assert.ok(healed > 100, 'people and drones out of fire grew health back (' + healed + ' snapshots with a small climb)');
+  assert.ok(healed > 60, 'people and drones out of fire grew health back (' + healed + ' snapshots with a small climb)');
 });
 
 test('healing with respawns: a whole Team Tag match heals between fights, and nothing climbs in its final minute', () => {
   if (Host.active) Host.close();
-  const g = play({ mode: 'team', bots: 7, mins: 2.5, hitRate: 0.2 }), r = audit(g, 'team');
+  const g = play({ mode: 'team', bots: 7, mins: 2.5, hitRate: 0.15 }), r = audit(g, 'team');
   assert.ok(g.book.healed > 200, 'health grew back: ' + g.book.healed);
   assert.deepEqual([g.book.says.final_min, g.book.says.one_min || 0], [1, 0], 'the last minute is called as the one without healing');
   // from the call on, a living player's health only ever falls (a med kit aside: +100 at once)

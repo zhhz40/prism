@@ -31,7 +31,7 @@ export const MOVE_R = 0.38;
 export const RULES = {
   hp: 100,
   respawn: 4,            // seconds down before respawn
-  spawnGuard: 2.5,       // seconds of spawn protection (ends early when you fire)
+  spawnGuard: 2.5,       // seconds bots hold their fire at who has just come back (until they fire); shots of people count at once
   walk: 4.4,             // m/s in the sim arena
   adsWalk: 2.6,
   energyMax: 10,

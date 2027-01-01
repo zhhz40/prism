@@ -251,7 +251,7 @@ export function lengthMul(result, row) {
 /** What a tag of a bot is worth to somebody who is alone, by how good they were at that moment (q of form.js: 1 = Rookie .. 3 = Elite), how many were against him and with him, and where. Against better
  *  ones an hour brings fewer tags; this way it brings the same (SPEC 13.2). Only what a tag pays grows: who idles or loses on purpose gains nothing.
  *  Rows: with one, three and seven against him; measured with tools/solo.mjs. ONE: a round with one life each, where a better bot ends it sooner. */
-const WORTH = { room: [0.18, 0.5, 0.27], yard: [0.34, 0.65, 0.7], field: [0.27, 0.5, 0.68] }, WORTH_ONE = { room: [0, 0.14, 0.35], yard: [0.22, 0.4, 0.4], field: [0.12, 0.35, 0.28] }, WORTH_MOST = [2.7, 3.5];
+const WORTH = { room: [0.14, 0.4, 0.22], yard: [0.31, 0.6, 0.65], field: [0.27, 0.5, 0.68] }, WORTH_ONE = { room: [0, 0.14, 0.35], yard: [0.22, 0.4, 0.4], field: [0.12, 0.35, 0.28] }, WORTH_MOST = [2.7, 3.5];
 export function tagWorth(q, foes, mates, space, one) {
   const T = one ? WORTH_ONE : WORTH, W = has(T, space) ? T[space] : T.yard, n = one ? foes : foes / Math.sqrt(1 + mates);
   const k = (n <= 3 ? W[0] + (W[1] - W[0]) * Math.max(0, n - 1) / 2 : W[1] + (W[2] - W[1]) * Math.min(1, (n - 3) / 4)) * (one ? 1 + 0.25 * mates : 1);
