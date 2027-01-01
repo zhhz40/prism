@@ -356,6 +356,7 @@ function cleanName(p) {
 function say(line) {
   const text = own(LINES, line);
   if (!text || G.now - (L.said[line] || -9) < 1) return;          // the host and this client may both call a line
+  if (line === 'drop' && oneLife(G.set) && !G.self.alive) return; // out for this round, or in the next one: nothing for me
   L.said[line] = G.now; L.spoke = true;
   bus.emit('say', { line, text });
 }

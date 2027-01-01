@@ -112,7 +112,7 @@ export async function play({ src = SRC, line = LINES.perfect, view = 'guest', se
       const at = !Number.isFinite(T) || i < 0 ? h : i === 0 ? b[0] : { x: b[i - 1].x + (b[i].x - b[i - 1].x) * (J - b[i - 1].t) / (b[i].t - b[i - 1].t), z: b[i - 1].z + (b[i].z - b[i - 1].z) * (J - b[i - 1].t) / (b[i].t - b[i - 1].t) };
       out.off.push(Math.hypot(at.x - s.x, at.z - s.z)); out.late.push(clock.t - s.t); if (Number.isFinite(T)) out.age.push(clock.t - T - (hostZero || 0));
     };
-    const was = hostNet.toAll; hostNet.toAll = (m) => { if (live && m.t === 'ev') for (const e of m.e) if (e.k === 'shot' && e.by === (view === 'host' ? 'host' : myNet.id) && e.hits.some((h) => h.id === friend.id)) out.hits++; was(m); };
+    const was = hostNet.toAll; hostNet.toAll = (m, more) => { if (live && m.t === 'ev') for (const e of m.e) if (e.k === 'shot' && e.by === (view === 'host' ? 'host' : myNet.id) && e.hits.some((h) => h.id === friend.id)) out.hits++; was(m, more); };
     beat(mine, watchFrame, 0.0021);
     if (view !== 'host') beat(hp, (now) => { hostNet.update(now); people.find((p) => p.net === hostNet).frame(now); Host.update(now); }, 0.0093);
     people.filter((p) => p.net !== hostNet).forEach((p, i) => beat(p.ph, p.frame, 0.0047 + i * 0.0031));

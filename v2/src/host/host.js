@@ -183,7 +183,7 @@ function resetForMatch(p) {
   p.lives = p.wave ? 0 : livesOf(H.set);
 }
 function cleanName(raw, id, pid) {
-  const said = String(raw == null ? '' : raw).replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 14).trim(), base = !said || isOldName(said) ? readyName(String(pid || id)) : said;      // an older page may still call itself "Player 9747"
+  const said = String(raw == null ? '' : raw).replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 14).trim(), base = !said || isOldName(said) ? readyName(String(pid || id)) : said;      // an older page may still call itself "Player 9747"
   const taken = (s) => everyone().some((q) => q.id !== id && q.name.toLowerCase() === s.toLowerCase());
   if (!taken(base)) return base;
   for (let n = 2; n < 30; n++) { const s = base.slice(0, 12).trim() + ' ' + n; if (!taken(s)) return s; }
@@ -399,7 +399,7 @@ function onHello(id, m) {
   else if (!p.paid) p.use = cleanBoosts(m.use);          // back mid-match without a receipt: what is armed now is what may be used
   p.top = Number.isInteger(m.top) && m.top >= 0 && m.top < 8 ? m.top : -1;      // what colour they say their top is (client/tops.js), also when they say it a moment late
   if (pid) H.byPid.set(pid, id);
-  const held = p.lostAt !== null; p.seen = H.now; p.away = false; p.lostAt = null;
+  const held = p.lostAt !== null; if (!back) onLine(p); p.seen = H.now; p.away = false; p.lostAt = null;
   if (inMatch() && (fresh || back)) { setForm(); enterRunning(p, fresh, held); }
   net().to(id, { t: 'welcome', id, ver: VERSION, set: { ...H.set }, phase: H.phase, hid: 1 });      // hid: this host understands onHidden()
   if (inMatch()) { net().to(id, phaseMsg(p)); net().to(id, snapMsg()); }
@@ -437,6 +437,11 @@ function loseLine(id) {
   if (!p || p.bot || id === selfId() || !inMatch() || p.lostAt !== null) { if (p && p.lostAt === null) dropPlayer(id); return; }
   p.lostAt = H.now; p.away = false;
   if (!p.out) emit('toast', { text: p.name + ' lost the line.', who: p.name, left: LINE_KEEP, to: null });
+}
+/** He is heard again on the same wire, a hello of his first or anything else: whoever read "lost the line" and sees the number run reads that he is back. */
+function onLine(p) {
+  const at = p.lostAt; if (at === null) return; p.lostAt = null;
+  if (inMatch() && (!p.out || p.outAt > at)) emit('toast', { text: p.name + ' is back.', who: p.name, to: null });
 }
 /** A guest left or was lost (v1 hostDrop). Mid-match the record is kept for the results and for a rejoin by pid. */
 function dropPlayer(id) {
@@ -744,11 +749,12 @@ function countRound(r) {
 const worthNow = () => (H.world === 'ar' ? r3(tagWorth(H.form.q, H.form.foes, H.form.mates, H.set.space, H.form.one)) : 1);
 function keepForm() { if (H.form) forms[formKey(H.set, H.form.level)] = offOf(H.form); }
 /** A friend's phone may still be loading what finds people in its picture. Everybody walks apart meanwhile; when the 3-2-1 would come the clock stands for it, and the
- *  phase is said again with the names. An older page knows no names: it is told twice a second, or it would count on by itself. */
+ *  phase is said again with the names. An older page knows no names: it is told twice a second, or it would count on by itself. M.held: when "Go" was to be; it is never more than PHONE_WAIT s later,
+ *  however often a phone says "loading" again. */
 function holdForPhones() {
   if (H.world !== 'ar' || H.set.hit === 'gps' || H.playAt - H.now > PHONE_HOLD) return;
-  const who = M.held < PHONE_WAIT * TICK_HZ && humans().length > 1 ? humans().filter((p) => p.find === 'loading' && !p.away && p.lostAt === null).map((p) => p.id) : [];
-  if (who.length) { H.playAt = H.now + PHONE_HOLD; M.held++; } else if (!M.holdAt) return;
+  const who = (!M.held || H.playAt < M.held + PHONE_WAIT - 1e-6) && humans().length > 1 ? humans().filter((p) => p.find === 'loading' && !p.away && p.lostAt === null).map((p) => p.id) : [];
+  if (who.length) { M.held = M.held || H.playAt; H.playAt = Math.min(H.now + PHONE_HOLD, M.held + PHONE_WAIT); } else if (!M.holdAt) return;
   if (who.length && H.now - M.holdAt < 0.5 - 1e-6 && who.join() === M.holdFor) return;
   M.holdAt = who.length ? H.now : 0; M.holdFor = who.join(); net().toAll({ ...phaseMsg(), wait: who });
 }
@@ -1734,7 +1740,7 @@ export const Host = {
     if (msg.t === 'hello') { onHello(fromId, msg); return; }
     const p = H.players.get(fromId);
     if (!p || p.bot) return;
-    p.seen = H.now; p.away = false; if (p.lostAt !== null) { p.lostAt = null; if (inMatch() && !p.out) emit('toast', { text: p.name + ' is back.', who: p.name, to: null }); }
+    p.seen = H.now; p.away = false; onLine(p);
     if (msg.t === 'in') onIn(p, msg);
     else if (msg.t === 'fire') { onFire(p, msg); tellSoon(); }
     else if (msg.t === 'late') { onLate(p, msg); tellSoon(); }

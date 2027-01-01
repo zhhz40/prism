@@ -447,6 +447,12 @@
 .sc-link { font-size: var(--t2); font-weight: 500; text-overflow: ellipsis; }
 .sc-lb-code:has(.sc-link:not([hidden])) .sc-code { font-size: var(--t10); }      /* the code makes room for the link and the line under it */
 .sc-lb-code:has(.sc-link:not([hidden])) .sc-btn { min-height: 46px; }
+@media (max-height: 379px) {      /* a low phone: all four stand closer, so that the line under the link is whole and does not touch the card below */
+  .compact .sc-lb-col > .sc-plate.sc-lb-players { padding-bottom: 6px; }
+  .compact .sc-lb-code:has(.sc-link:not([hidden])) { padding: 6px 12px; gap: 4px; }
+  .compact .sc-lb-code .sc-link { min-height: 34px; }
+  .compact .sc-lb-code:has(.sc-link:not([hidden])) .sc-btn { min-height: 44px; }
+}
 .sc-m-qr { width: auto; }
 .sc-m-qr .sc-modal-body { display: grid; justify-items: center; gap: 10px; text-align: center; }
 .sc-m-qr .sc-code { font-size: var(--t10); text-indent: .08em; }
@@ -509,7 +515,6 @@
 .sc-stack .sc-tops { grid-template-columns: 1fr 1fr; }
 .sc-topc { min-height: 84px; padding: 8px; border: 2px solid rgba(255, 255, 255, .22); border-radius: 10px; font: 700 var(--t5)/1.1 var(--ui); display: flex; align-items: flex-end; justify-content: flex-start; text-align: left; }
 .sc-topc.is-on, .sc-topc:focus-visible { border-color: #fff; box-shadow: 0 0 0 3px #0b0d0f, 0 0 0 5px #fff; }
-.sc-same { padding-top: 6px; }
 
 /* this phone: one gold button until it is ready, then that it is */
 .sc-as-guest .sc-lb-ar { align-content: center; }

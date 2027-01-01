@@ -40,6 +40,14 @@ test('asking the browser: a graphics chip that never answers does not hold the m
   const t = Date.now(), a = await askRoute({ ...env, wait: 40, gpu: { requestAdapter: () => new Promise(() => {}) } });
   assert.equal(a.route, 'cpu'); assert.ok(Date.now() - t < 1000);
 });
+test('too slow in a busy moment is no verdict: it is tried again, and the best try counts', async () => {
+  const env = { secure: true, worker: true, caches: true, crypto: true, canvas: true, gunzip: true, jspi: true, memory: 8, cores: 8, gpu: null, again: [1, 1, 1] };
+  const from = (...ms) => { let n = 0; const f = () => ms[Math.min(n++, ms.length - 1)]; f.asked = () => n; return f; };
+  let g = from(2600, 1500, 420); const a = await askRoute({ ...env, guess: g }); assert.equal(a.route, 'cpu'); assert.equal(a.guess, 420); assert.equal(g.asked(), 3);
+  g = from(300); assert.equal((await askRoute({ ...env, guess: g })).route, 'cpu'); assert.equal(g.asked(), 1, 'a quick phone is asked once');
+  g = from(1400, 1300, 1350, 1500); const b = await askRoute({ ...env, guess: g }); assert.deepEqual([b.route, b.why, b.guess], ['', 'slow', 1300]); assert.equal(g.asked(), 4, 'a slow phone stays slow');
+  g = from(1400); assert.equal((await askRoute({ ...env, cores: 2, guess: g })).why, 'slow'); assert.ok(g.asked() <= 1, 'two cores stay two cores');
+});
 test('the short try really runs here and gives a sensible time', () => {
   assert.equal(simdHere(), true);
   const ms = predict(); assert.ok(ms > 40 && ms < 20000, String(ms));

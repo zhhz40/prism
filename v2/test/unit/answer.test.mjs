@@ -26,6 +26,12 @@ test('the first beat is far less than what a real hit on a wall or on armour sho
 test('held fire at a friend: sparks at most three times a second, and the dust between them does not blink', () => {
   for (const gap of [4, 6, 9]) { let bursts = 0, was = 0; const r = play((i) => i % gap === 0 && beat()); for (const q of r) { const n = q.all.filter((p) => p.name === 'glow').length; if (n > was) bursts++; was = n; } assert.ok(bursts >= 2 && bursts <= 3, `${gap} frames between shots: ${bursts} bursts`); for (const q of r.slice(1, 50)) assert.ok(q.all.some((p) => p.name === 'smoke'), 'dust all the time'); assert.ok(Math.max(...r.map((q) => q.all.filter((p) => p.name === 'smoke').length)) <= 5, 'and never a cloud'); }
 });
+/** How much of what is behind the dot the dust hides in this frame, and how often a row of such numbers falls by more than `by`. */
+const hidden = () => { const o = S.buf.array; let c = 1; for (let i = 0; i < S.count * 20; i += 20) if (Math.hypot(o[i], o[i + 1] - 1.3, o[i + 2] + 6) < 0.5 && o[i + 10] < 0.5) c *= 1 - o[i + 19]; return 1 - c; };
+const falls = (row, by) => { let n = 0, lo = 9, hi = 0, up = true; for (const v of row) { if (up) { hi = Math.max(hi, v); if (v < hi - by) { up = false; lo = v; n++; } } else { lo = Math.min(lo, v); if (v > lo + by) { up = true; hi = v; } } } return n; };
+test('held fire at a friend with every weapon, fast or slow: what lies on a person never goes on and off more than three times a second', () => {
+  for (const calm of [null, true]) for (const gap of [4, 6, 9, 16, 18, 21, 24, 30]) { Calm.force = calm; m.clear(); m.frame(); const row = []; for (let i = 0; i < 240; i++) { if (i % gap === 0) beat(); m.frame(); row.push(hidden()); } Calm.force = null; const late = row.slice(60); assert.ok(falls(late, 0.1) <= 9, `${gap} frames between shots: ${(falls(late, 0.1) / 3).toFixed(1)} a second, ${Math.min(...late).toFixed(2)} to ${Math.max(...late).toFixed(2)}`); assert.ok(Math.max(...late) > 0.2, 'and it is there to be seen'); }
+});
 test('the first beat with "reduce motion" on: a little dust that stands still, no sparks', () => {
   Calm.force = true; const r = play((i) => i === 0 && beat()); Calm.force = null; const a = r[0].all; assert.deepEqual(a.map((p) => p.name), ['smoke']); assert.equal(a[0].s0, a[0].s1, 'it does not grow'); assert.equal(r[6].all[0].x, a[0].x); assert.equal(r[6].all[0].y, a[0].y); assert.equal(r[11].all.length, 0);
 });

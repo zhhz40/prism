@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { NET } from '../../src/core/const.js';
 import { createNet } from '../../src/net/net.js';
-import { createOffset, createLane } from '../../src/net/lane.js';
+import { createBook, createOffset, createLane } from '../../src/net/lane.js';
 import { take, diff, packPose } from '../../src/net/lean.js';
 import { Clock, LINES, makePeers, asPage } from './line.mjs';
 
@@ -186,6 +186,21 @@ test('a snapshot from before a message that must be read in order is not shown a
   lane.start(); lane.control();
   lane.frame(snap(3), true); lane.frame(['r', 1, 6, 0, { t: 'phase', phase: 'play' }], false); lane.frame(snap(5), true); lane.frame(snap(7), true);
   assert.deepEqual(got.map((m) => (m.t === 'snap' ? Math.round((m.at - 1000) * 15 / 1000) : m.t)), [3, 'phase', 7], 'number 5 is from before that phase');
+});
+
+/** A host and one guest, and the test decides what arrives when. got: 's100' = a snapshot with this health, 'e78' = the word of a hit that left so much, '(e78)' = the same, told as old news. */
+function pair() {
+  const book = createBook(), out = [], got = [], H = createLane({ host: true, book, clock: () => 5, put: (t) => out.push([t, false]), fling: (t) => out.push([t, true]) > 0, give() {} });
+  const g = createLane({ clock: () => 5, put() {}, fling: () => true, give: (m) => got.push(m.t === 'snap' ? 's' + m.players[0].hp : m.old ? `(e${m.e[0].hp})` : 'e' + m.e[0].hp) }), since = (fn) => { out.length = 0; fn(); return out.slice(); };
+  g.start(); H.control(); g.control(); H.frame(['k', 0, 1, []], true);      // the host has heard that the fast lane gets through
+  return { got, snap: (n, hp, more = false) => since(() => { const s = snapOf(n); s.players[0].hp = hp; book.add(s); H.snap(more); }), hit: (hp) => since(() => H.send({ t: 'ev', e: [{ k: 'dmg', hp }] })),
+    take(list, copies = true) { for (const [t, fast] of list) { const a = JSON.parse(t); if (!copies) a[3] = []; g.frame(a, fast); } } };
+}
+test('the word of a hit that leaves before the tick: a snapshot from before the hit does not put the health back, and one that knows of it is not overruled', () => {
+  let P = pair(); P.take(P.snap(1, 100)); const late = P.snap(2, 100), hit = P.hit(78), next = P.snap(3, 78); P.take(hit); P.take(late); P.take(next); assert.deepEqual(P.got, ['s100', 'e78', 's78'], 'number 2 left before the hit and comes after the word of it');
+  P = pair(); P.take(P.snap(1, 100)); const one = P.hit(78), two = P.hit(56); P.take(P.snap(2, 56), false); P.take(one); P.take(two); assert.deepEqual(P.got, ['s100', 's56', '(e78)', '(e56)'], 'the snapshot that knows of both is here: the words of them are shown and change nothing');
+  P = pair(); P.take(P.snap(1, 100)); P.hit(78); P.take(P.snap(2, 78)); assert.deepEqual(P.got, ['s100', 'e78', 's78'], 'a word that got lost comes along with the next snapshot, and before it');
+  P = pair(); P.take(P.snap(1, 100)); assert.equal(P.snap(2, 78, true).length, 0, 'the snapshot of a tick waits for its events'); P.take(P.hit(78).filter(([, fast]) => fast)); assert.deepEqual(P.got, ['s100', 's78', 'e78'], 'they come after it, and count');
 });
 
 test('messages that lead from one state to the next never overtake each other', async () => {

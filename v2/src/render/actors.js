@@ -1669,7 +1669,7 @@ function stepActor(a, dt, now) {
   // health under the dot on the play screen, from the frame it comes into them until half a second after (Hud.aims): no second bar and no name over
   // its head meanwhile. Through a scope the play screen shows no such line, so there the plate stays. A person keeps the plate, and a boss its card.
   const Hud = S.ctx.mods ? S.ctx.mods.Hud : null;
-  if (G.phase === 'end') showPlate = false;
+  if (G.phase === 'end' || (kind === K_MARK && G.phase === 'countdown' && G.clock.walk)) showPlate = false;      // nor while friends walk apart (15.9)
   else if (p.bot > 0 && !boss && Hud && Hud.aims && Hud.aims(p.id)) { showPlate = false; a.plate = 0; }
   a.plate = damp(a.plate, showPlate ? 1 : 0, showPlate ? 16 : 7, dt);
 

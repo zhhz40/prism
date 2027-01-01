@@ -824,7 +824,7 @@ body:has(#hud.watch) #cam.lifted { filter: brightness(var(--lift)) grayscale(1) 
 .h-respawn.is-pals .h-in b { display: none; }
 .h-respawn.is-pals.is-dock .h-in { font-size: calc(14 * var(--f)); }
 #hud.late .h-respawn:not(.is-dock) .h-out { font-size: calc(30 * var(--f)); }
-#hud.late :is(.h-btn, .h-slots, .h-name, .h-vitals, .h-ammo, .h-dash, .h-off, .h-radar, .h-compass, .h-feed) { visibility: hidden; }
+#hud.late :is(.h-side, .h-btn, .h-slots, .h-name, .h-vitals, .h-ammo, .h-dash, .h-off, .h-radar, .h-compass, .h-feed) { visibility: hidden; }
 #hud.blank .h-dim { background: linear-gradient(rgba(9, 11, 13, .74), rgba(9, 11, 13, .86)), #14171a var(--still, none) 60% 30% / cover no-repeat; }
 #hud.blank .h-respawn { bottom: calc(76 * var(--f)); }
 

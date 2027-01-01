@@ -839,7 +839,7 @@ async function behaviour(browser, url, w, h) {
   check(g, 'status chips in AR: quiet while the fix is good', r === '', r);
   await ev(() => { const G = window.__demo.G; G.phase = 'countdown'; G.pose.vision = 'failed'; }); await sleep(320);
   const told = [await chips()]; await ev(() => { window.__demo.G.phase = 'play'; }); await sleep(320); told.push(await chips()); await ev(() => { window.__demo.G.now += 7; }); await sleep(320); told.push(await chips());
-  check(g, 'status chips in AR: the camera does not look for players: said in the 3-2-1 and in the first seconds of play, then quiet', /check/i.test(told[0]) && /check/i.test(told[1]) && told[2] === '', JSON.stringify(told));
+  check(g, 'status chips in AR: the camera does not look for players: said in the 3-2-1 and for as long as the match lasts', told.every((t) => /^This phone can.t see people$/.test(t)), JSON.stringify(told));
   await ev(() => { window.__demo.G.pose.vision = ''; });
   await ev(() => { window.__demo.G.pose.acc = 20; }); await sleep(320);
   r = await chips(); check(g, 'status chips in AR: a poor GPS fix shows', /GPS ±20 m/.test(r), r);
@@ -964,10 +964,10 @@ async function behaviour(browser, url, w, h) {
   await step(page, 'outfriends'); await sleep(400); await frames(page); r = await card();
   check(g, 'out with friends: step aside and watch, and the names of those still in', r.shown && r.out === 'You are out' && r.lab === 'Caught by' && r.how === 'Step aside and watch' && /^Still in: \S+, \S+/.test(r.inLab) && r.n === '' && !r.bar, JSON.stringify(r));
   await step(page, 'latefriend'); await sleep(400); await frames(page); r = await card();
-  const quiet = () => D(() => { const d = window.__demo, on = (q) => [...document.querySelectorAll(q)].some((n) => d.shown(n) && getComputedStyle(n).visibility !== 'hidden'); return { btn: on('#hud .h-btn'), slots: on('#hud .h-slots'), dash: on('#hud .h-vitals') || on('#hud .h-ammo'), tape: on('#hud .h-off'), chips: document.querySelectorAll('#hudChips .h-chip.is-on').length, page: getComputedStyle(document.querySelector('#hud .h-dim')).backgroundColor }; });
+  const quiet = () => D(() => { const d = window.__demo, on = (q) => [...document.querySelectorAll(q)].some((n) => d.shown(n) && getComputedStyle(n).visibility !== 'hidden'); return { btn: on('#hud .h-btn'), slots: on('#hud .h-slots'), dash: on('#hud .h-vitals') || on('#hud .h-ammo'), score: on('#hud .h-side'), tape: on('#hud .h-off'), chips: document.querySelectorAll('#hudChips .h-chip.is-on').length, page: getComputedStyle(document.querySelector('#hud .h-dim')).backgroundColor }; });
   let q0 = await quiet();
   check(g, 'late friend: a page that says he is in the next round, how long this one lasts and who plays', r.shown && r.out === 'You are in the next round' && !r.who && r.how === '1:12 left' && /^Still in: Mia, /.test(r.inLab) && r.n === '', JSON.stringify(r));
-  check(g, '...no weapon, no buttons, no tape, no black picture, no "Camera is off"', has(r.cls, 'blank') && !q0.btn && !q0.slots && !q0.dash && !q0.tape && q0.chips === 0 && q0.page === 'rgb(20, 23, 26)', JSON.stringify(q0));
+  check(g, '...no weapon, no buttons, no score, no tape, no black picture, no "Camera is off"', has(r.cls, 'blank') && !q0.score && !q0.btn && !q0.slots && !q0.dash && !q0.tape && q0.chips === 0 && q0.page === 'rgb(20, 23, 26)', JSON.stringify(q0));
   await D(() => { window.__demo.G.now += 6; }); await frames(page, 3); await sleep(450); r = await card(); check(g, '...and it stays as long as his camera is off', !/is-dock/.test(r.card) && r.out === 'You are in the next round', JSON.stringify(r));
   await step(page, 'latewatch'); await sleep(500); await frames(page); r = await card(); check(g, 'camera on: after a moment he can watch', has(r.cls, 'watch') && !has(r.cls, 'blank') && /is-dock/.test(r.card) && r.out === 'You are in the next round' && /^Still in: /.test(r.inLab), JSON.stringify(r));
 

@@ -293,8 +293,8 @@ const sign = (name) => svg('0 0 48 48', 'sc-sign', SIGNS[name]);
 /** Once per phone, before the camera is first asked for in the real world (SPEC 13.12): what the phone asks and why, how
  *  to play safely, and behind More the whole of it. then() runs inside the tap on Continue, so it may ask for permissions. */
 function safetyFirst(then, opener, always) {
-  if (G.cfg.arSafety && !always) { then(); return; }
-  openModal('safety', 'Before you play', (body, foot) => {
+  if (G.cfg.arSafety && !always) { then(); return null; }
+  return openModal('safety', 'Before you play', (body, foot) => {
     const card = (pic, head, text) => h('li', { class: 'sc-ask' }, sign(pic), h('b', { text: head }), h('span', { text }));
     const rest = h('div', { class: 'sc-ask-more', hidden: true }, h('ul', { class: 'sc-list' }, SAFETY.map((t) => h('li', { text: t }))), h('p', { class: 'sc-note', id: 'scPrivacy', text: PRIVACY }));
     add(body, [h('ul', { class: 'sc-asks' }, card('camera', 'Camera', 'Shows what you see. The picture stays on this phone.'), card('move', 'Motion', 'You aim by moving the phone.'),
@@ -368,8 +368,8 @@ function openModal(name, title, build, opener) {
   const box = h('div', { class: 'sc-modal sc-m-' + name, role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'scModalTitle', tabindex: '-1' },
     h('header', { class: 'sc-modal-head' }, h('h2', { id: 'scModalTitle', text: title }), x), body, foot);
   const veil = h('div', { class: 'sc-veil' }, box);
-  veil.addEventListener('click', (e) => { if (e.target === veil) { sfx('ui_back'); closeModal(); } });
-  const m = { name, veil, box, opener: opener || document.activeElement, onclose: null, sync: null };
+  veil.addEventListener('click', (e) => { if (e.target !== veil) return; if (m.stay) { m.stay(e); return; } sfx('ui_back'); closeModal(); });
+  const m = { name, veil, box, opener: opener || document.activeElement, onclose: null, sync: null, stay: null };      // stay: the sheet opened by itself, maybe under a finger on its way to something else, so a tap beside it does not close it
   S.modal = m; markSheet();
   build(body, foot, m);
   if (!foot.firstChild) foot.remove();
@@ -567,7 +567,7 @@ function paintWallet(instant) {
   clear(b.children[2]); if (d.ready) b.children[2].append(cashAmount(d.cash, { plus: true }));
   S.dayShown = new Date().toDateString();
 }
-function homeError(text) { const p = S.parts; if (S.screen === 'home' && p && p.err) p.err.textContent = text || ''; }
+function homeError(text) { const p = S.parts; if (S.screen === 'home' && p && p.err) p.err.textContent = !text || /^Cancelled/.test(text) ? '' : text; }
 function homeBusy(which) {
   const p = S.parts; S.busyToken++;
   if (S.screen !== 'home' || !p) return;
@@ -593,6 +593,7 @@ async function doHost() {
  *  straight on to the phone's own questions: a friend who opens the link is in with one tap, and ready with the next. */
 function doJoin() {
   const p = S.parts, code = p.invite || cleanCode(p.code.value);
+  if (p.join.disabled || p.join.hidden || p.waiting) return;      // it is on its way in already: Enter in the field again would cancel that try and begin anew
   if (code.length !== 4) { homeError('Enter the 4 letters your friend sent you.'); p.code.focus(); return; }
   if (p.invite) {
     saveName(p.name.value);
@@ -891,8 +892,8 @@ function buildLobby() {
       h('div', { class: 'sc-lb-coderow' }, h('div', { class: 'sc-lb-codecol' }, h('h2', { class: 'sc-h', text: 'Match code' }), P.code, P.net), P.qr),
       h('div', { class: 'sc-lb-send' }, P.share, P.copy), P.link, P.linkNote);
   }
-  P.count = h('span', { class: 'sc-mono sc-count' }); P.list = h('div', { class: 'sc-plist' }); P.same = h('p', { class: 'sc-hint sc-same', role: 'status' });
-  const players = h('section', { class: 'sc-plate sc-lb-players', 'aria-label': 'Players' }, h('div', { class: 'sc-lb-head' }, h('h2', { class: 'sc-h', text: 'Players' }), host ? null : h('span', { class: 'sc-lb-in' }, 'Match ', P.code), host ? null : P.net, P.count), P.list, P.same);
+  P.count = h('span', { class: 'sc-mono sc-count' }); P.list = h('div', { class: 'sc-plist' });
+  const players = h('section', { class: 'sc-plate sc-lb-players', 'aria-label': 'Players' }, h('div', { class: 'sc-lb-head' }, h('h2', { class: 'sc-h', text: 'Players' }), host ? null : h('span', { class: 'sc-lb-in' }, 'Match ', P.code), host ? null : P.net, P.count), P.list);
   // what is played, in one line; the host changes it, a friend reads it, one step deeper
   P.pic = h('span', { class: 'sc-lb-pic' }); P.what = h('b'); P.how = h('small');
   P.match = h('button', { type: 'button', class: 'sc-lb-match', id: 'btnMatch', 'data-k': 'match' }, P.pic, h('span', { class: 'sc-lb-mt' }, P.what, P.how), h('span', { class: 'sc-lb-change' }, h('span', { text: host ? 'Change' : 'Rules' }), icon('arrow')));
@@ -1003,7 +1004,8 @@ const topsMatter = () => G.set.world === 'ar' && (G.phase === 'end' ? ((S.end &&
 const lateTop = () => { const E = S.end; if (E && (E.done || !E.xp) && G.role !== 'solo' && !S.topAsked && !S.modal && topsMatter() && Tops.mine() === null) askTop(); };
 function askTop(opener) {
   S.topAsked = true;
-  openTop({ h, button, openModal, closeModal }, { opener, skip: () => (G.phase === 'lobby' || G.phase === 'end') && Tops.mine() === null, say: () => { try { ctx.mods.Net.send(ctx.mods.Client.hello()); } catch (e) { /* no line right now: it goes along with the next one */ } } });
+  const m = openTop({ h, button, openModal, closeModal }, { opener, skip: () => (G.phase === 'lobby' || G.phase === 'end') && Tops.mine() === null, say: () => { try { ctx.mods.Net.send(ctx.mods.Client.hello()); } catch (e) { /* no line right now: it goes along with the next one */ } } });
+  if (!opener) m.stay = () => {};
 }
 function paintPlayers() {
   const P = S.parts, list = (G.lobby && G.lobby.players) || [], teams = hasTeams(G.set.mode) && !(list.length < 3 && people().length === list.length), host = isHost();      // one or two friends and no bot: a duel, no team columns
@@ -1014,7 +1016,7 @@ function paintPlayers() {
   const set = new Set(o.ar ? list.filter((p) => !p.bot && p.id !== G.meId && readyWord(p, o)[0] === 'Ready').map((p) => p.id) : []);
   if (S.set && [...set].some((id) => !S.set.has(id) && S.seen && S.seen.has(id))) { sfx('friend_ready'); buzz(25); }
   S.set = set; S.seen = ids;
-  P.count.textContent = list.length + ' of ' + RULES.maxPlayers; P.same.textContent = o.ar ? sameTops(list) : '';      // two who wear the same: the phones cannot tell them apart by it
+  P.count.textContent = list.length + ' of ' + RULES.maxPlayers;
   const more = host && G.set.mode !== 'horde' && list.length < RULES.maxPlayers, alone = host && people().length < 2;
   P.list.className = 'sc-plist' + (teams ? ' sc-teams' : '') + (list.length + (alone ? 1 : 0) + (more ? 1 : 0) > 4 ? ' sc-many' : list.length + (alone ? 1 : 0) + (more ? 1 : 0) < 4 ? ' sc-few' : '');
   if (!list.length) { swapKids(P.list, [h('p', { class: 'sc-hint', text: 'One moment…' })]); return; }
@@ -1076,8 +1078,9 @@ function paintAR() {
   if (P.ar.hidden) return;
   // the phone said no: what is missing stands in the headline, the one step that helps on this phone under it, and the button tries again
   const stuck = !host && wants && !on && S.arAsked && !S.arBusy && errs.length > 0, p = G.pose || {};
-  P.ar.classList.toggle('is-done', on); P.ar.classList.toggle('is-stuck', stuck);
-  if (!host) P.arHead.textContent = !wants || on ? 'You are ready' : !stuck ? 'Get ready' : ar && !p.camera ? 'Your camera is off' : !p.ok ? 'Your phone cannot aim yet' : 'Your location is off';
+  const finds = ar && on && p.vision === 'loading';      // what finds people in its picture is still coming in: the same word as in his row
+  P.ar.classList.toggle('is-done', on && !finds); P.ar.classList.toggle('is-stuck', stuck);
+  if (!host) P.arHead.textContent = finds ? 'Getting ready' : !wants || on ? 'You are ready' : !stuck ? 'Get ready' : ar && !p.camera ? 'Your camera is off' : !p.ok ? 'Your phone cannot aim yet' : 'Your location is off';
   P.arLine.textContent = !wants || on ? (host ? '' : 'Waiting for ' + hostName() + ' to start.') : host ? 'Your location is needed here.' : ar ? 'Your camera shows your surroundings. The picture never leaves this phone.' : 'You aim by moving your phone.';
   P.arLine.hidden = !!errs.length;
   swapKids(P.arList, (ar ? c.rows : aim ? [['Motion', on ? ['ok', 'On'] : ['wait', 'Off']]] : []).map(([k, [state, text]]) => h('li', { class: 'sc-check sc-' + state }, h('i', { 'aria-hidden': 'true' }), h('b', { text: k }), h('span', { text }))));
@@ -1112,7 +1115,10 @@ function autoReady(inTap) {
   if (!host) { if (G.cfg.arSafety && S.inviteOff) { S.arFor = want; prepAR(); } return; }
   const tap = !G.pose.ok && Move.apple();                                 // an iPhone answers the motion question only inside a tap
   if (!canAR() || (inTap ? !G.cfg.arSafety : people().length < 2 && !(S.sent && performance.now() - S.sentAt > 1200))) return;
-  S.arFor = want; if (inTap) hostAR(); else safetyFirst(hostAR, S.parts.start, tap);
+  S.arFor = want; if (inTap) { hostAR(); return; }
+  let meant = false;                                                    // a tap meant for Start that the note got
+  const b = S.parts.start, m = safetyFirst(() => (meant ? startMatch() : hostAR()), b, tap);
+  if (m) m.stay = (e) => { const r = b.getBoundingClientRect(); if (!b.disabled && e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) meant = true; };
 }
 /** Start: what this phone still needs is asked for here, then the match opens. A camera that was refused is said once; the next tap starts without it. */
 function startMatch() {
@@ -1135,6 +1141,12 @@ function startMatch() {
     }
   }, S.parts.start);
 }
+/** The colour of the tops, when nothing matters more: who has not said his, or the phones may take him for somebody else (a page that says nothing of its finder is older than the question), then how many wear the same. */
+function topLine(list, asks) {
+  if (G.set.world !== 'ar') return '';
+  const no = asks && topsMatter() && G.set.mode !== 'horde' ? list.filter((p) => !p.bot && p.find && !(p.top >= 0)) : [];
+  return !no.length ? sameTops(list) : no.some((p) => p.id === G.meId) ? 'What colour is your top? Tap your name.' : (no.length < 3 ? no.map((p) => p.name || 'A player').join(', ') : no.length + ' of you') + ': what colour is your top?';
+}
 function paintFoot() {
   const P = S.parts, L = G.lobby || {}, list = L.players || [];
   if (P.start) {
@@ -1148,9 +1160,9 @@ function paintFoot() {
     P.why.textContent = dark.length ? (dark.length === 1 ? (dark[0].name || 'A player') + ' has no camera on.' : dark.length + ' players have no camera on.') + ' You can still start.'
       : lame.length ? (lame.length === 1 ? (lame[0].name || 'A player') + "'s phone" : lame.length + ' phones') + ' cannot aim yet. You can still start.'
       : astray.length ? 'No location ' + (astray.length > 1 ? 'from ' + astray.length + ' players' : astray[0].id === G.meId ? 'on this phone' : 'from ' + astray[0].name) + '. You can still start.'
-      : L.canStart ? '' : late ? 'Waiting for the location of ' + late[1] + '.' : people().length < 2 && list.length < 2 ? (S.sent ? 'Stay on this page. Your friends come in here.' : 'Waiting for a friend, or add a bot.') : (L.why || 'One moment…');
+      : L.canStart ? topLine(list, true) : late ? 'Waiting for the location of ' + late[1] + '.' : people().length < 2 && list.length < 2 ? (S.sent ? 'Stay on this page. Your friends come in here.' : 'Waiting for a friend, or add a bot.') : (L.why || 'One moment…');
     P.why.classList.toggle('sc-blocked', !L.canStart && !!P.why.textContent);
-  } else P.why.textContent = S.net === 'reconnecting' ? 'Reconnecting to ' + hostName() + '…' : '';
+  } else P.why.textContent = S.net === 'reconnecting' ? 'Reconnecting to ' + hostName() + '…' : topLine(list, false);
   if (P.full) P.full.hidden = fullscreenOn();
   const busy = S.net === 'reconnecting' || S.net === 'connecting';
   P.net.textContent = busy ? NET_TEXT[S.net] : ''; P.net.className = 'sc-net' + (busy ? ' sc-warn' : ''); P.net.hidden = !busy;
@@ -1163,8 +1175,8 @@ function syncLobby() {
   if (changed('code', G.net.code || '')) paintCode();
   if (changed('players', [list, L.canStart, set.mode, set.hit, ar, S.sent, S.arAsked, S.startAsked, S.arBusy, p.camera, p.ok, p.vision])) paintPlayers();
   if (changed('setup', [set, list.map((q) => [q.id, q.name]), S.botSkill, support()])) paintMatch();
-  if (changed('ar', [ar, S.arLate, set.hit, set.mode, people().length, hostName(), p.camera, p.ok, p.fix ? Math.round(p.fix.acc != null ? p.fix.acc : p.acc) : null, p.err, S.arAsked, S.arBusy, S.arErrors, support(), motionAimHere()])) paintAR();
-  if (changed('foot', [L.canStart, L.why, list.map((q) => [q.id, q.name, q.cam, q.fix, q.aim]), set.hit, set.mode, S.sent, S.net, fullscreenOn(), ar])) paintFoot();
+  if (changed('ar', [ar, S.arLate, set.hit, set.mode, people().length, hostName(), p.camera, p.ok, p.vision, p.fix ? Math.round(p.fix.acc != null ? p.fix.acc : p.acc) : null, p.err, S.arAsked, S.arBusy, S.arErrors, support(), motionAimHere()])) paintAR();
+  if (changed('foot', [L.canStart, L.why, list.map((q) => [q.id, q.name, q.cam, q.fix, q.aim, q.find, q.top]), set.hit, set.mode, S.sent, S.net, fullscreenOn(), ar])) paintFoot();
   autoReady();
   if (topsMatter() && !S.topAsked && !S.modal && !S.arBusy && G.phase === 'lobby' && Tops.mine() === null) askTop();
 }
@@ -1775,7 +1787,7 @@ function syncAimAsk(now) {
   if (S.aimAsk.ar !== ar || S.aimAsk.late !== late) {
     S.aimAsk.ar = ar; S.aimAsk.late = late; delete b.dataset.idle; S.aimAsk.classList.toggle('is-late', late);
     setLabel(b, late ? 'Get ready' : ar ? 'Switch the camera on' : 'Switch on motion aim');
-    S.aimAsk.lastChild.textContent = late ? '' : ar ? 'You play over your own surroundings.' : 'Move your phone to aim.';
+    S.aimAsk.lastChild.textContent = late ? '' : ar ? 'The camera shows your real place.' : 'Move your phone to aim.';
   }
   b.disabled = S.aimBusy; setBusy(b, S.aimBusy ? 'Asking your phone…' : null);
   S.aimAsk.hidden = false;

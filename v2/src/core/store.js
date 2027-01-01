@@ -41,7 +41,7 @@ const CFG_CHOICE = { quality: ['auto', 'low', 'high'], arSpace: ['room', 'yard',
 const STAT_CAP = 1e9;
 export const NAME_MAX = 14;
 /** A name as the game writes it: one line, no control signs, at most NAME_MAX characters and no half of one at the end. */
-export const cleanName = (v) => String(v || '').replace(/[\u0000-\u001f\u007f]/g, '').replace(/\s+/g, ' ').trim().slice(0, NAME_MAX).replace(/[\ud800-\udbff]$/, '').trim();
+export const cleanName = (v) => String(v || '').replace(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, '').replace(/\s+/g, ' ').trim().slice(0, NAME_MAX).replace(/[\ud800-\udbff]$/, '').trim();
 
 const bareProfile = () => ({ pid: uid(10), name: '', xp: 0, skin: 'stock', slots: DEFAULT_SLOTS.slice(), cfg: { ...DEFAULT_CFG },
   stats: { matches: 0, wins: 0, tags: 0, downs: 0, assists: 0, heads: 0, bestStreak: 0, shots: 0, hits: 0, waves: 0, bestWave: 0 } });

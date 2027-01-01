@@ -1670,6 +1670,11 @@ test('announcer and toasts reach the right ears', () => {
   assert.deepEqual(got('toast').map((x) => x.text), ['Supply drop landed.', 'Frost only', 'Just you']); assert.equal(got('toast')[0].kind, 'info');
 });
 
+test('"Supply drop inbound" is for those who play: nobody hears it who is out of a one-life round, or waits for the next one', () => {
+  const said = (lives, alive) => { play({ mode: 'team', lives, team: 2, others: [P('a', { team: 1 })] }); G.set.lives = lives; G.self.alive = alive; host.ev({ k: 'say', line: 'drop', to: null }); return got('say').length; };
+  assert.equal(said(1, true), 1); assert.equal(said(1, false), 0); assert.equal(said(0, false), 1, 'with respawn he is back in a moment');
+});
+
 test('match events are ignored outside a match, announcer lines are not', () => {
   boot({ role: 'guest' }); host.welcome(); host.lobby();
   host.ev({ k: 'kill', by: 'x', to: 'me', src: 'pulse' }, { k: 'spawn', id: 'me', x: 5, z: 5, yaw: 0 }, { k: 'dmg', to: 'me', by: 'x', amt: 50, hp: 50 }, { k: 'say', line: 'drop', to: null }, { k: 'toast', text: 'Bo joined.', to: null });

@@ -11,7 +11,7 @@
 //   ["i", got, hears, copies, n, sent, newest snapshot, pose]  guest: its pose, sent at its own time `sent` (ms)
 //   ["k", got, hears, copies]                                  either: just the news
 // got: every sure message up to this number is handled. hears: 1 = the fast lane reaches me. copies: [[number, mark, gate, message], ...].
-// mark: with the host's messages the snapshot they followed, with a guest's the time it was sent. gate: a copy may be handled
+// mark: with the host's messages the snapshot they followed (events that leave between two: half a number more, for the first one does not know of them and the second one does), with a guest's the time it was sent. gate: a copy may be handled
 // before ones that are still on their way, once all up to this number are: a shot does not wait for the one before it.
 import { NET } from '../core/const.js';
 import { take, give as giveSnap, diff, join, packMsg, openMsg, packPose, openPose } from './lean.js';
@@ -187,7 +187,7 @@ export function createLane({ host = false, put, fling, give, clock, book = null,
     /** A message of the game. json: its short form as text, when the caller has it at hand. */
     send(msg, json = JSON.stringify(packMsg(msg))) {
       const n = ++sure; if (!loose(msg)) gate = n;
-      const at = host ? book.last : Math.max(0, Math.round(clock() * 1000)), text = `[${n},${at},${gate === n ? n - 1 : gate},${json}]`;
+      const at = host ? book.last + (msg.t === 'ev' && !held ? 0.5 : 0) : Math.max(0, Math.round(clock() * 1000)), text = `[${n},${at},${gate === n ? n - 1 : gate},${json}]`;
       put(`["r",${text.slice(1)}`, false);
       const size = bytes(text);
       if (size <= NET.packet - 60) owed.push({ n, at: clock(), text, size, told: 0 });

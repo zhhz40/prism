@@ -23,6 +23,7 @@ export const WHY = {
 };
 export const PASS_MAX = { gpu: 400, cpu: 600 };      // ms a pass may take: over it the network steps down (pace.js)
 const GUESS_MAX = 900;                               // the short try may be off by half: over this the download is not worth it
+const AGAIN = [500, 2000, 5000];                     // ms: too slow may be a busy moment (the finder of people comes up, the page has just opened): it is tried again after these, and the best try counts
 const MEMORY_MIN = 4, CORES_MIN = 4;                 // GB as the browser rounds it (0 = it does not say); processor cores
 
 /** Facts -> { route, why }. guess: ms a pass on the processor will probably take (0 = not known). */
@@ -69,6 +70,9 @@ export async function askRoute(env) {
     if (a) { const i = a.info || {}; f.gpu = true; f.soft = !!(i.isFallbackAdapter || a.isFallbackAdapter); f.f16 = a.features.has('shader-f16'); chip = [i.vendor, i.architecture].filter(Boolean).join(' '); }
   }
   let r = routeOf(f);
-  if (r.route === 'cpu') { f.guess = Math.round((typeof e.guess === 'function' ? e.guess() : e.guess) || 0); r = routeOf(f); }
+  if (r.route === 'cpu') {
+    const guess = () => Math.round((typeof e.guess === 'function' ? e.guess() : e.guess) || 0); f.guess = guess(); r = routeOf(f);
+    for (const ms of e.again || AGAIN) { if (r.why !== 'slow') break; await new Promise((ok) => setTimeout(ok, ms)); f.guess = Math.min(f.guess, guess() || f.guess); r = routeOf(f); }
+  }
   return { ...r, chip, guess: f.guess, f16: f.f16, jspi: !!f.jspi, gpu: f.gpu };
 }

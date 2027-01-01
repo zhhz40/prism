@@ -1407,13 +1407,13 @@ function drawnBody(id) {
   return !!p && p.bot > 0;
 }
 /** The first beat (SPEC 13.20), all that is ever drawn at the dot on a real person: a breath of pale dust and a few short sparks, gone in 0.15 s. Nothing red, nothing dark, no mark. Held fire shares one burst of
- *  sparks (never more than three a second) over dust that hangs on a little longer, so that it does not blink. "Reduce motion": dust that stands still, no sparks. */
+ *  sparks (never more than three a second) over thin dust that hangs on until two or three more rounds have come, fast weapon or slow, so that it does not blink. "Reduce motion": dust that stands still, no sparks. */
 const BEAT = { life: 0.15, near: 0.16, far: 0.5, wide: 0.08, gap: 0.36 };      // seconds; metres at least and at most, and metres for every metre away: a little wider than the dot, which would hide less; seconds from burst to burst
 let beatAt = -9, shotOn = -9;
 function onMaybe(e) {
   if (!S.ready || !e || stopped()) return;
-  const c = S.R.camera.position, dx = e.x - c.x, dy = e.y - c.y, dz = e.z - c.z, d = Math.hypot(dx, dy, dz) || 1, m = clamp(BEAT.wide * d, BEAT.near, BEAT.far), calm = S.calm, on = S.time - shotOn < BEAT.gap, s = P.smoke, sd = s.d; shotOn = S.time;
-  const o = emit(s, rng() < 0.5 ? PUFF : PUFF2, RAMP.smoke, e.x, e.y, e.z, on && !calm ? 0.24 : BEAT.life, calm ? m : m * 0.45, m); tint(sd, o, ROOMDUST); sd[o + ALPHA] = on ? 0.4 : 0.7; sd[o + ROT] = rnd(-3, 3); sd[o + GROW] = 2;
+  const c = S.R.camera.position, dx = e.x - c.x, dy = e.y - c.y, dz = e.z - c.z, d = Math.hypot(dx, dy, dz) || 1, m = clamp(BEAT.wide * d, BEAT.near, BEAT.far), calm = S.calm, since = S.time - shotOn, on = since < BEAT.gap, s = P.smoke, sd = s.d; shotOn = S.time;
+  const o = emit(s, rng() < 0.5 ? PUFF : PUFF2, RAMP.smoke, e.x, e.y, e.z, on ? BEAT.life + 2.4 * since : BEAT.life, calm ? m : m * 0.45, m); tint(sd, o, ROOMDUST); sd[o + ALPHA] = on ? 0.15 : 0.7; sd[o + ROT] = rnd(-3, 3); sd[o + GROW] = 2;
   if (calm || S.time - beatAt < BEAT.gap) return; beatAt = S.time;
   sparks(P.glow, 3 + Math.round(2 * (e.k || 0)), RAMP.flash, e.x, e.y, e.z, -dx / d, -dy / d + 0.3, -dz / d, 1.1, m * 4, m * 9, 0.06, 0.12, 0.011, HOT, 0.9, 0, 4, 0);
 }

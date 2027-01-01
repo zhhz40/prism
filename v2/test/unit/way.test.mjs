@@ -66,6 +66,12 @@ test('a phone never holds the others for more than 10 s; one that failed, said n
   T = game({ who: ['ann', 'ben'], mode: 'ffa' }); T.tell.ann = { find: 'loading' }; T.run(0.2); Host.start(); T.run(1); T.lost('ann'); T.run(WALK_APART.room - 0.8); assert.equal(H.phase, 'play');
   T = game({ hit: 'gps' }); T.tell.ann = { find: 'loading' }; T.run(0.2); Host.start(); T.run(WALK_APART.room + 0.2); assert.equal(H.phase, 'play', 'where the places alone decide, no finder is needed');
 });
+test('a page that says "loading" now and then, whenever the clock is nearly through, holds nobody for longer than that either', () => {
+  for (const say of [(left) => left < 0.2, () => Math.floor(H.now * 5) % 2 === 0]) {
+    const T = game(); T.tell.ann = { find: 'loading' }; T.run(0.2); assert.ok(Host.start()); const t0 = H.now; let on = 0;
+    T.run(60, () => { if (H.phase === 'countdown') T.tell.ann = { find: say(H.playAt - H.now) ? 'loading' : 'on' }; else on = on || H.now; }); assert.ok(on && on - t0 <= WALK_APART.room + PHONE_WAIT + 0.2, 'after ' + (on ? on - t0 : 'more than 60') + ' s');
+  }
+});
 test('the phone of the host himself counts the same, and an older page sees a countdown that stands still above the 3', () => {
   const T = game(); T.tell.host = { find: 'loading' }; T.run(0.2); Host.start(); T.run(9); const L = phases(T).slice(1); assert.ok(L.length >= 3, 'said again and again: an older page counts on by itself'); for (const m of L) { assert.deepEqual(m.wait, ['host']); assert.ok(Math.ceil(m.countdown) === 4, 'four: nobody hears "three" twice'); }
 });
@@ -86,6 +92,10 @@ test('a name of the old kind that is still stored is replaced, one that somebody
 test('nobody is ever "Player 9747" in a game: a phone without a name, or with an older page, gets a friendly one from the host, two of them never the same', () => {
   const T = game({ who: ['ann', 'ben', 'cat'] }); T.hello('ann', { name: 'Player 9747' }); T.hello('ben', { name: 'Player 1234' }); Host.onMessage('cat', { t: 'hello', pid: 'pid-cat-x', name: '', ver: VERSION, slots: ['pulse', 'scatter'] }); T.run(0.2);
   const names = ['ann', 'ben', 'cat'].map((id) => T.row(id).name); for (const n of names) assert.match(n, /^[A-Z][a-z]+ [A-Z][a-z]+( \d)?$/); assert.equal(new Set(names).size, 3, names.join()); T.hello('ann', { name: 'Player 9747' }); assert.equal(T.row('ann').name, names[0], 'the same again after the line was lost');
+});
+
+test('a name of signs that nobody can see counts as none, and no name turns the sentence it stands in round', () => {
+  const T = game({ who: ['ann', 'ben'] }); T.hello('ann', { name: '\u200b\u2060\ufeff' }); T.hello('ben', { name: '\u202eBen\u2066' }); T.run(0.2); assert.ok(isReadyName(T.row('ann').name), T.row('ann').name); assert.equal(T.row('ben').name, 'Ben');
 });
 
 // ---- waiting for the host
@@ -123,6 +133,12 @@ test('somebody whose line goes away keeps place, health and score for 20 s, and 
 });
 test('the same wire comes back by itself: he goes on, and nobody has to say hello again', () => {
   const T = game(THREE); T.play(); T.lost('ann'); T.run(6); T.on.add('ann'); T.run(0.3); assert.deepEqual([T.p('ann').alive, T.p('ann').lostAt, T.says().pop()], [true, null, 'ann is back.']); T.run(25); assert.equal(H.phase, 'play'); assert.equal(H.players.size, 3);
+});
+test('... as the real line does it: the phone dials again and says hello with its old id, and everybody reads that he is back, every time and once', () => {
+  const T = game(THREE), said = () => T.says().filter((t) => /^ann/.test(t)); T.play();
+  for (let i = 1; i <= 3; i++) { T.lost('ann'); T.run(0.3); T.join('ann'); T.run(1); assert.deepEqual(said().slice(-2), ['ann lost the line.', 'ann is back.']); assert.equal(said().length, 2 * i); }
+  T.lost('ann'); T.run(0.3); T.shoot('host', 'ann', 12); assert.equal(T.p('ann').out, true); T.join('ann'); T.run(0.3); assert.equal(said().pop(), 'ann is back.', 'tagged while he was away: the number still runs on the other phones, so it is taken back too');
+  T.lost('ann'); T.run(0.3); T.join('ann'); T.run(0.3); assert.equal(said().length, 8, 'who was out before his line went: nobody waits for him, nothing is said'); T.hello('ann'); T.run(0.1); assert.equal(said().length, 8);
 });
 test('25 s away is out of the round: with three the other two play on, and he is back in the next one', () => {
   const T = game(THREE); T.play(); T.lost('ann'); T.run(25); assert.deepEqual([H.phase, H.players.has('ann'), T.p('ben').out], ['play', false, false]); T.join('ann2', { pid: 'ann', name: 'ann' }); T.run(0.1); assert.deepEqual([T.p('ann2').alive, T.p('ann2').out], [false, true]);
@@ -199,4 +215,12 @@ test('the host moves the game outdoors: everybody has 10 s from then', () => {
 test('the host tells everybody whose phone cannot aim; an older page that says nothing counts as unknown', () => {
   const T = game({ who: ['ann', 'ben'] }); T.run(0.2); assert.equal(T.row('ann').aim, null); T.tell.ann = { aim: false }; T.run(0.1); assert.equal(T.row('ann').aim, false, 'at once'); assert.equal(T.msgs.filter((q) => q.t === 'lobby').pop().canStart, true, 'nobody is held up by it');
   T.tell.ann = { aim: true }; T.run(0.1); assert.equal(T.row('ann').aim, true); T.tell.ann = { aim: 'no' }; T.run(0.1); assert.equal(T.row('ann').aim, true);
+});
+test('while everybody walks apart nothing hangs over a friend and no ring lies at his feet: "Look up" and not "aim here"; with the 3-2-1 they come', async () => {
+  const m = await (await import('./lightmeter.mjs')).openMeter(), { Actors } = await import('../../src/render/actors.js'), { Trooper } = await import('../../src/render/trooper.js'), { G, R, bus } = m; Trooper.want = () => {};
+  R.isAR = true; G.world = 'ar'; G.role = 'host'; G.set = { ...G.set, mode: 'team', hit: 'both', world: 'ar', space: 'field' }; Actors.init({ G, bus, View: { w: 844, h: 390 }, mods: {} }, R);
+  const pose = G.pose; G.pose = { ...pose, ok: true, heading: 0, anchor: false, fix: { lat: 52, lon: 13, acc: 3, t: 0 } };      // a field, and both phones know where they are: in a yard no plate hangs over anybody the camera has not seen yet (13.24)
+  const near = { bot: 0, alive: true, hp: 100, shield: 25, fix: true, acc: 3 }; G.players.clear(); G.players.set('me', { ...near, id: 'me', isMe: true, team: 1, x: 0, z: 0 }); G.players.set('a', { ...near, id: 'a', name: 'Ben', team: 1, x: 0, z: -25 }); G.players.set('b', { ...near, id: 'b', name: 'Zoe', team: 2, x: 2, z: -25 }); G.self.target = { id: 'b' };
+  let t = 50; const drawn = (phase, walk) => { G.phase = phase; G.clock.walk = walk; for (let i = 0; i < 60; i++) { t += 1 / 60; G.now = t; Actors.update(1 / 60, t); } let n = 0; R.world.traverse((o) => { if (o.visible && o.geometry && o.geometry.instanceCount !== undefined && (o.renderOrder === 31 || o.renderOrder === -6)) n += o.geometry.instanceCount; }); return n; };
+  assert.equal(drawn('countdown', true), 0); assert.ok(drawn('countdown', false) > 4, 'the last three seconds'); assert.ok(drawn('play', false) > 4); G.phase = 'home'; G.clock.walk = false; G.players.clear(); G.pose = pose;
 });

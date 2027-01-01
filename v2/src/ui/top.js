@@ -16,4 +16,5 @@ export function openTop(ui, o = {}) {
     foot.append(h('p', { class: 'sc-hint', text: 'So the game can tell you apart.' }), button('Skip', { id: 'btnTopSkip', snd: 'ui_back', on: answer(-1) }));
   }, o.opener);
   m.onclose = () => { if (!said && o.skip && o.skip()) Tops.say(-1); };
+  return m;
 }
