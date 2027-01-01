@@ -4,6 +4,7 @@ import { bus } from './core/bus.js';
 import { View } from './core/view.js';
 import { END_MOMENT } from './core/const.js';
 import { Store } from './core/store.js';
+import { Cloth } from './client/outfit.js';
 
 let M = null, dom = null, lastPractice = null, wake = null, aimAsked = false;
 let endFrom = -1;                      // G.now when a match I was in ended (-1 = no end moment to wait for)
@@ -192,6 +193,7 @@ export const Flow = {
     try { if (M.Host.active) M.Host.close(); } catch (e) { console.error(e); }
     try { M.Net.close(); } catch (e) { console.error(e); }
     resetMatch(); resetSelf(G.profile && G.profile.slots);
+    Cloth.clear();                                                        // what we wore is forgotten with the lobby
     G.role = null; G.meId = null; G.net.code = ''; G.net.status = 'idle'; G.paused = false; G.lobby = { players: [], canStart: false, why: '' };
     aimAsked = false;
   },

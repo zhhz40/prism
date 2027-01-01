@@ -2,7 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Seen } from '../../src/render/seen.js';
-import { nameOf } from '../../src/client/named.js';
+import { signOf } from '../../src/client/named.js';
+import { undress } from '../../src/client/dress.js';
 import { Lock } from '../../src/render/lock.js';
 import { Who } from '../../src/client/stands.js';
 import { G } from '../../src/core/state.js';
@@ -23,7 +24,7 @@ function world(players, { fix = { acc: 5 }, mode = 'ffa', space = 'field' } = {}
   now = 1000; yaw = 0; View.w = W; View.h = H; R = { isAR: true, camera: camera() }; G.now = now; G.meId = 'me'; G.phase = 'play'; G.world = 'ar'; G.set = { mode, hit: 'both', space, world: 'ar' };
   G.self = { alive: true, x: 0, z: 0, target: null }; G.players = new Map(players.map((p) => [p.id, p]));
   G.pose = { ok: true, yaw: 0, pitch: 0, roll: 0, heading: 0, seen: false, box: null, found: null, others: [], fix, anchor: !fix, acc: fix ? fix.acc : 999 };
-  Calm.force = false; Lock.init({ R }); Lock.id = Lock.out = Lock.maybe = null; Lock.k = 0; Lock.near = false; for (const m of Lock.marks) m.id = null; Object.assign(Lock.state(), { seenBox: null, box: null, has: false, liveAt: -9, no: 0 }); Who.clear(); Seen.clear();
+  Calm.force = false; Lock.init({ R }); Lock.id = Lock.out = Lock.maybe = null; Lock.k = 0; Lock.near = false; for (const m of Lock.marks) m.id = null; Object.assign(Lock.state(), { seenBox: null, box: null, has: false, liveAt: -9, no: 0 }); Who.clear(); Seen.clear(); undress();
 }
 /** Play on: a look every `every` seconds shows everybody in G.pose.others (but those with blind: true). */
 function run(secs, each = null, every = 0.2) {
@@ -133,5 +134,5 @@ test('before "Go" there are marks and no names; outside a match, on the range an
 test('six at once, the same six objects all the time, and next to no work', () => {
   const folk = Array.from({ length: 7 }, (_, i) => person('p' + i, -18 + i * 6, -40)); world(folk); for (let i = 0; i < 6; i++) G.pose.others.push(track(-25 + i * 9, 40)); const list = Seen.list, had = list.slice(); run(1); assert.equal(shown().length, 6); assert.ok(list === Seen.list && had.every((m, i) => m === list[i]) && list.length === 6);
   const t0 = process.cpuUsage(); run(20); const ms = process.cpuUsage(t0).user / 1000 / 1200; assert.ok(ms < 1, ms.toFixed(3) + ' ms a frame, with the lock, seven players and six people in the picture');
-  const out = {}; assert.equal(nameOf(G.pose.others[0], out), out, 'one object');
+  const out = {}; assert.equal(signOf(G.pose.others[0], out), out, 'one object');
 });

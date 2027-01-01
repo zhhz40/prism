@@ -15,8 +15,9 @@ import { BY_HAND, M_PIN, M_ARM, M_LEVER, M_AWAY, M_OVER, beginPrime, stepPrime, 
 import { Playback } from './playback.js';
 import { looksTo, matchOf, metres, together, holds, passed, MISFIT, FLOOR } from './sights.js';
 import { Who, dyeOf } from './stands.js';
-import { Tops, cleanTop } from './tops.js';
+import { Cloth, aimsAt, dress, nowOf, seenAt, undress, stranger, isBeside } from './dress.js';
 import { Where, SEEN } from './whereis.js';
+import { Ties } from './ties.js';
 import { makePhysics, throwAt, PLAN_N, NADE_R } from '../render/physics.js';
 import { ITEMS, MAX_ARMED, MAX_COUNT, CHANCE_COST, owns, markOf, stock, takeBoosts, applyMatch, payChance, tally, matchXp as econXp } from '../core/economy.js';
 
@@ -49,7 +50,7 @@ const ASSIST = { slow: 0.6, cone: 2.6, lock: 0.8, grow: 0.05, growPerM: 0.009, g
 /** Snapshot fields copied onto a player view. Anything that is not of its kind is ignored: the view stays usable. */
 const SNAP_NUM = ['team', 'bot', 'x', 'z', 'yaw', 'pitch', 'hp', 'shield', 'energy', 'k', 'd', 'a', 'score', 'streak', 'lives'];
 const SNAP_FLAG = ['ads', 'alive', 'guard', 'over', 'away'];
-const SNAP_RARE = ['dark', 'adrift'];         // ... said only while they are so: not said means no
+const SNAP_RARE = ['dark', 'adrift', 'still'];         // ... said only while they are so: not said means no
 const SRC_NAME = { nade: 'grenade', rocket: 'rocket', strike: 'airstrike', turret: 'turret' };
 const HEAL_SHOW = 0.4;            // G.self.healing stays on this long after my health last grew (s)
 const HEAL_JUMP = 8;              // more health than this between two snapshots is a med kit or a respawn, not healing
@@ -171,10 +172,10 @@ const FIT = [0, 0];
  *  Camera only: no position is asked for, and the name they had a moment ago counts for little: enough not to blink, too little to keep a wrong one (tried on whole matches played in numbers). */
 function whoIsIt(q) {
   const cam = q.mode === 'cam', limit = q.limit || MISFIT, size = q.size > 0 ? q.size : q.near, part = q.size > 0 ? q.part || 0 : 0, me = cam ? null : q.me, heading = q.heading == null ? null : q.heading, only = q.foes.length === 1;
-  let best = null, top = -Infinity, next = -Infinity, foe = -Infinity, mate = -Infinity; const all = !!me && heading !== null && !!q.beside && q.beside.length > 0;
+  let best = null, top = -Infinity, next = -Infinity, foe = -Infinity, mate = -Infinity; const all = heading !== null && !!q.beside && q.beside.length > 0;
   if (all) together(me, heading, size, part, q.beside, [q.foes, q.mates, q.gone], q.floor, q.dye);      // more than one person in the picture: the names have to fit all of them
   for (const o of q.foes) {
-    if (me && located(o)) { const d = U.dist2(me.x, me.z, o.x, o.z), slack = (me.acc || 20) + (o.acc || 20); if (!only && (d > q.range + slack || !couldBe(q, d, slack))) continue; }
+    if (me && located(o)) { const d = U.dist2(me.x, me.z, o.x, o.z), slack = (me.acc || 20) + (o.acc || 20); if (!only && !o.tie && (d > q.range + slack || !couldBe(q, d, slack))) continue; }
     matchOf(me, heading, o, size, part, FIT, q.floor, q.dye);
     if (!only && FIT[1] > limit) continue;
     if (all) FIT[0] = o.all; const held = cam ? clamp(o.held || 0, 0, KEEPS) : o.held || 0, l = FIT[0] + held;
@@ -212,7 +213,8 @@ function elsewhere(foe, q) {
  *        is them, or less, because of who got the tags of the last seconds (sights.js holds); floor: metres, no phone is believed to be more exact
  *        than that when the camera asks who it sees; limit: how badly somebody may fit and still be them (MISFIT);
  *        beside: who else the same look shows [{yaw, m, part, away}], gone: [{x, z, acc}] who is out and may be one of those (sights.js together);
- *        a player's `aims`: how likely it is that they aim at me (camera only: sights.js facing), `top`: what colour they say their top is; dye: what the looks have read of it (tops.js), or null }.
+ *        a player's `aims`: how likely it is that they aim at me (camera only: sights.js facing), `top`: their number in outfit.js; dye: how likely each number is by what the person in the sights wears, or null;
+ *        odd: by the clothes it is nobody of us }.
  *  Returns one of q.foes or null, and says in q.lead how sure that is (Infinity: it can be nobody else). A foe with acc null (or >= 500) has no known position.
  *  When the camera shows somebody and how large they are, the best match gets the tag (sights.js matchOf): in a room GPS says nothing about who is
  *  where, and refusing whoever is not "that way" lost every third shot among three friends. Camera only asks no position at all: there the compasses say who it is. Nobody fits at all: no player, a passer-by. */
@@ -222,7 +224,8 @@ export function resolveVictim(q) {
   const seen = q.mode === 'gps' ? null : q.seen;
   if (q.mode !== 'gps' && seen === false) return null;           // the camera works and nobody is in the sights
   const me = q.me;
-  const told = q.mode === 'cam' && !!q.dye && !!q.mates && q.mates.some((o) => cleanTop(o.top) >= 0);      // one opponent left: only a colour can say that this is a team-mate
+  if (seen === true && q.odd) return null;                       // somebody who wears nothing that one of us wears
+  const told = q.mode === 'cam' && !!q.dye && !!q.mates && q.mates.some((o) => o.top >= 0 && q.dye[o.top] > 0.8);      // one opponent left: only the clothes can say that this is a team-mate
   if ((q.mode === 'both' || (q.mode === 'cam' && (foes.length > 1 || told))) && seen === true && (q.size > 0 || q.near > 0)) return whoIsIt(q);
   if (q.mode !== 'cam' && me && q.heading != null) {
     let best = null, low = Infinity;
@@ -295,7 +298,7 @@ function resetGun() {
   });
 }
 function resetRound() {
-  resetGun(); Where.clear();
+  resetGun(); Where.clear(); undress();
   Object.assign(L, {
     placed: false, drift: 0, arLive: false, snapT: 0, at: 0, sendAt: 0, counted: 0, cdAt: null, gadgetAt: -9, energyHold: 0, noteAt: -9,
     victim: null, vague: false, victimAt: -9, victimW: '', vainId: 0, vainAt: -9, vainN: 0, boomAt: -9, boomX: 0, boomZ: 0, confirmTo: null, confirmAt: -9, confirmKill: false,
@@ -658,8 +661,8 @@ function realVictim(now, fresh) {
     if (fresh && !box && lock.refused) lock.refused(now);
     L.victim = null; L.victimAt = -9; L.vague = false; return null;
   }
-  if (!fresh && now - L.victimAt < 0.12 && L.victimW === w.id && L.victimBox === box) return L.victim && L.victim.alive && G.players.has(L.victim.id) ? L.victim : null;
-  L.victimBox = box;
+  const look = box ? seenAt(box.id) : 0; if (!fresh && now - L.victimAt < 0.12 && L.victimW === w.id && L.victimBox === box && L.victimLook === look) return L.victim && L.victim.alive && G.players.has(L.victim.id) ? L.victim : null;
+  L.victimBox = box; L.victimLook = look;      // a new look may say who it is
   const eye = fresh ? onGlass(now) : null, was = L.victim; L.victim = whoIs(w, pose.seen === undefined ? null : pose.seen, eye ? eye.look : pose.yaw, box); L.victimAt = now; L.victimW = w.id;
   L.vague = L.victim !== null && leads < (L.victim === was && !L.vague ? CLEAR / 2 : CLEAR);      // a name that stands there goes only when it is a toss-up, or it would blink
   return L.victim;
@@ -688,10 +691,7 @@ function besideOf(box) {
   if (NEXT.length > 2) { NEXT.sort((a, b) => off(a) - off(b)); NEXT.length = 2; }
   return NEXT;
 }
-/** How likely is it that they aim at me (sights.js facing)? Tried on whole matches of 3 to 8 friends played in numbers: an opponent every third moment; whoever has just hit me most likely still does, whoever hit somebody else does not. */
-const AIMS = 0.35, AIMS_MATE = 0.05, AIMED = 3;      // AIMED: seconds a hit tells where they aim
-function aimsAt(v, now) { const a = v.foe && v.alive ? AIMS : AIMS_MATE, d = now - v._hitAt; return d < AIMED && v.alive ? a + ((v._hitMe ? 0.9 : 0.1) - a) * Math.exp(-d / 2) : a; }
-const CLEAR = 0.8; let leads = 0;                    // logarithm: from this lead on a name is said; the lead of the last answer
+const CLEAR = 1; let leads = 0;      // logarithm: from this lead on a name is said where the finder gives nobody a number (with one it is dress.js that says it); the lead of the last answer
 /** Which opponent is it, when the camera says `seen` and shows `box` {m, part, away, id} in this direction? Remembers when, where and as which number they were hit. */
 function whoIs(w, seen, yaw, box, peek = false) {
   const s = G.self, pose = G.pose, foes = [], mates = [], gone = [], blind = seen === null && pose.blind === true, cam = G.set.hit === 'cam', there = box ? aimOf(box) : yaw, no = box ? idOf(box) : 0;
@@ -699,18 +699,23 @@ function whoIs(w, seen, yaw, box, peek = false) {
     const v = L.list[i];
     if (blind && !v.dark) continue;                                 // my picture is black and theirs is not: that is a hand over my lens, and walls stay walls
     if (box && !v.alive) {                                          // it is not them: isOut. But they still stand there, maybe beside whoever it is
-      if (!v.bot && !v.away && !v.isMe) gone.push({ x: v.rx, z: v.rz, acc: v.acc, yaw: v.ryaw, top: v.top });
+      if (!v.bot && !v.away && !v.isMe) gone.push({ x: v.rx, z: v.rz, acc: v.acc, yaw: v.ryaw, top: v.top, tie: Ties.of(v, G.now, num(there)) });
       continue;
     }
-    if (!v.bot && !v.away && !v.isMe) (v.foe && v.alive ? foes : mates).push({ id: v.id, x: v.rx, z: v.rz, acc: v.acc, yaw: v.ryaw, top: v.top, aims: cam ? aimsAt(v, G.now) : -1, hp: v.hp, view: v, held: box ? holds(no > 0 && no === v._tagId, G.now - v._tagAt, Math.abs(U.angDiff(there, v._tagYaw)) * DEG * (num(box.away) || 2)) : 0 });
+    if (no > 0 && !v.bot && !v.isMe && isBeside(v.id, no)) continue;      // the same look shows him over there
+    if (!v.bot && !v.away && !v.isMe) (v.foe && v.alive ? foes : mates).push({ id: v.id, x: v.rx, z: v.rz, acc: v.acc, yaw: v.ryaw, top: v.top, aims: cam ? aimsAt(v, G.now) : -1, hp: v.hp, view: v, tie: Ties.of(v, G.now, num(there)), held: box ? holds(no > 0 && no === v._tagId, G.now - v._tagAt, Math.abs(U.angDiff(there, v._tagYaw)) * DEG * (num(box.away) || 2)) : 0 });
   }
-  const fix = !pose.anchor && pose.fix ? pose.fix : null;
+  const fix = !pose.anchor && pose.fix ? pose.fix : null, it = no > 0 ? nowOf(no) : null;
   const q = {
     me: fix ? { x: s.x, z: s.z, acc: num(fix.acc) || num(pose.acc) || 20 } : null,
     heading: pose.heading != null && pose.ok ? num(there) : null,
     foes, mates, gone, beside: box ? besideOf(box) : null, range: w.range, cone: w.cone, mode: G.set.hit, seen,
-    size: box ? num(box.m) : 0, part: box ? num(box.part) : 0, near: box ? num(box.away) : 0, floor: FLOOR[spaceOf(G.set).id] || 0, limit: meant(box) ? MEANT_FIT : MISFIT, dye: dyeOf(no),
-  }, hit = resolveVictim(q); leads = box ? q.lead : Infinity;
+    size: box ? num(box.m) : 0, part: box ? num(box.part) : 0, near: box ? num(box.away) : 0, floor: FLOOR[spaceOf(G.set).id] || 0, limit: meant(box) ? MEANT_FIT : MISFIT, dye: dyeOf(no), odd: no > 0 && ((!!it && it.odd && it.all) || (!meant(box) && (!!(it && it.odd) || stranger(no)))),
+  };
+  // one answer for the mark round them, the plate and the shot (dress.js): who has a name there is him. Without one the shot goes to the likeliest, and no name is said: nobody is sure, or it stands on somebody else; nor while the dot has left the person of the last look, and no look has shown the next one
+  const said = it && !q.odd && it.who !== null && foes.find((o) => o.id === it.who) || null, hit = said || resolveVictim(q);
+  leads = said || !box ? Infinity : it || (!no && box.id > 0 && foes.length + mates.length > 1) ? -1 : q.lead;
+  if (hit && !peek && no > 0 && meant(box) && foes.length === 1 && !mates.length) Cloth.admit(no, hit.id);      // my only friend, in clothes the phone did not know
   if (hit && box && !peek) {                                          // peek: only asked, nobody was hit
     const v = hit.view; for (let i = 0; i < L.list.length; i++) if (no > 0 && L.list[i]._tagId === no) { L.list[i]._tagId = -1; L.list[i]._tagAt = -99; }      // it was somebody else all the time
     v._tagAt = G.now; v._tagYaw = there; v._tagId = no > 0 ? no : -1;
@@ -1344,7 +1349,7 @@ function onSnap(m) {
   const now = G.now, due = L.snapT + TICK;
   // arrival times jitter; a slowly corrected tick clock keeps the samples evenly spaced
   L.snapT = L.snapT > 0 && Math.abs(now - due) < 0.25 ? Math.min(now, due + (now - due) * 0.1) : now;
-  L.at = Number.isFinite(m.at) ? m.at : 0;                         // the time of the match, from hosts that say it
+  L.at = Number.isFinite(m.at) ? m.at : 0; Ties.clock(L.at, now);  // the time of the match, from hosts that say it
   if (Number.isFinite(m.left)) G.clock.left = m.left;
   if (m.score && typeof m.score === 'object') G.teamScore = { 1: num(+m.score[1]), 2: num(+m.score[2]) };
   if (Array.isArray(m.players)) { readRoster(m.players); callRound(); }
@@ -1443,17 +1448,16 @@ function readRoster(players) {
     const boss = p.boss === undefined ? null : bossOf(p.boss);
     v.boss = boss ? boss.id : null; v._size = boss ? boss.size : 1;
     v.hpMax = Number.isFinite(p.hpMax) && p.hpMax > 0 ? p.hpMax : RULES.hp;
-    v.perk = own(PERKS, p.perk) ? p.perk : null; v.top = cleanTop(p.top);
+    v.perk = own(PERKS, p.perk) ? p.perk : null; v.top = Cloth.ids.indexOf(p.id);
     v._mark = mark; v.isMe = p.id === G.meId; v.outside = v.bot > 0 && v.away; if (v.outside) v.away = false;      // a bot who waits outside a real room that is full: he is nowhere to be seen, and nobody's phone went quiet
     if (v.isMe) { mine = p; continue; }
     if (fresh || (v.alive && !wasAlive) || U.dist2(px, pz, v.x, v.z) > 8) snapTo(v, v.x, v.z, v.yaw, v.pitch);
-    hearPose(v, p.at);
+    hearPose(v, p.at); if (p.see !== undefined) Ties.hear(v, p.see, G.now);      // whom his camera has, and where (ties.js)
   }
   for (const [id, v] of G.players) if (v._mark !== mark) G.players.delete(id);      // they left the match
   relist();
   const me = G.players.get(G.meId) || null;
-  let people = 0, told = false; for (let i = 0; i < L.list.length; i++) { const v = L.list[i]; v.foe = isFoe(me, v); if (!v.bot) { people++; if (!v.isMe && v.top >= 0) told = true; } }
-  Tops.on = told && people > 2 && G.set.world === 'ar';                    // two players: there is nobody to mix up
+  for (let i = 0; i < L.list.length; i++) { const v = L.list[i]; v.foe = isFoe(me, v); }
   if (mine) { syncSelf(mine); mirrorSelf(); }
 }
 
@@ -1843,7 +1847,9 @@ function localResult() {
     secs: Math.max(0, Math.floor(num(G.set.mins) * 60 - num(G.clock.left))), board: rows };
 }
 
-const HANDLERS = Object.assign(Object.create(null), { welcome: onWelcome, kick: onKick, lobby: onLobby, phase: onPhase, snap: onSnap, ev: onEv, end: onEnd });
+const HANDLERS = Object.assign(Object.create(null), { welcome: onWelcome, kick: onKick, lobby: onLobby, phase: onPhase, snap: onSnap, ev: onEv, end: onEnd, wear: onWear });
+/** Somebody has held a roll call (SPEC 11.2.1): what one of us wears. was: they are back under another id. */
+function onWear(m) { if (typeof m.of !== 'string') return; if (typeof m.was === 'string') Cloth.rename(m.was, m.of); const w = U.cleanWear(m.w); if (w) Cloth.named(m.of, w, G.now); }
 
 /** Is there a fast lane to the host (SPEC 6.1.1)? */
 const fastLine = () => { const net = ctx && ctx.mods && ctx.mods.Net, l = net && typeof net.line === 'function' ? net.line() : null; return !!l && l.fast; };
@@ -1864,6 +1870,7 @@ function report(now) {
     fix: ar ? !!fix : true, acc: ar ? (fix ? r1(num(fix.acc)) : null) : 0, seen: ar && pose.seen !== undefined ? pose.seen : null,
     dark: ar && pose.dark === true ? true : undefined,               // is it night, or a hand over one lens? The others' phones know (whoIs)
     adrift: ar && (pose.ok === false || pose.heading === null) ? true : undefined,      // no compass vouches for where I point: my yaw tells nobody where I stand (whereis.js)
+    see: ar ? Ties.look(now) || undefined : undefined, still: ar && Ties.still(now) ? true : undefined,      // whom my camera has, and at which bearing of my own gyro: a direction and a distance, no picture (SPEC 13.25)
   };
   if (ar && G.phase === 'countdown') m.find = pose.vision || 'off';           // the host holds the 3-2-1 for a phone that is still loading
   const hid = ar && G.role === 'guest' ? behindThings(now) : null; if (hid !== null) m.hid = hid;
@@ -1924,9 +1931,9 @@ export const Client = {
     if (G.tryOut && (G.role !== 'solo' || (host && host.H && !host.H.set.free))) endTry();      // this is some other match
     const p = G.profile || {}, mine = loadout(p);
     L.slots = mine.slots; L.mk = mine.mk;
-    const use = L.settled && inMatch() && G.self ? cleanBoosts(G.self.boosts, false) : mine.use, top = cleanTop(Tops.mine());      // top: the number of a colour, only when I have said it this evening
+    const use = L.settled && inMatch() && G.self ? cleanBoosts(G.self.boosts, false) : mine.use;
     return { t: 'hello', pid: String(p.pid || anonPid), name: cleanName(p), ver: VERSION, slots: mine.slots.slice(), mk: mine.mk.slice(),
-      skin: mine.skin, beam: mine.beam, use, level: levelForXp(num(p.xp)), ...(top >= 0 ? { top } : null) };
+      skin: mine.skin, beam: mine.beam, use, level: levelForXp(num(p.xp)) };
   },
 
   onMessage(msg) {
@@ -1940,6 +1947,7 @@ export const Client = {
     if (!live) dropPrime(s);
     if (live) {
       if (L.list.length !== G.players.size) relist();
+      if (G.world === 'ar') dress(now);
       const held = G.paused && G.role === 'solo';                  // a paused practice match: the host stands still too
       if (held) shiftTimers(dt); else tickClock(dt, now);
       if (G.paused) idle(); else simulate(dt, now);

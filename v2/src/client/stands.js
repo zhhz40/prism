@@ -7,6 +7,7 @@ import { G } from '../core/state.js';
 import { spaceOf } from '../core/const.js';
 import { DEG, angDiff, clamp, located } from '../core/util.js';
 import { FLOOR, MISFIT, matchOf } from './sights.js';
+import { Ties } from './ties.js';
 
 const STILL = 0.2, WALK = 0.8, SHAKE = 0.15, HAND = 0.01;       // metres; metres a second; metres; radians: how far somebody who stands, and somebody who walks, is from where they were seen, and what a phone in the hand adds
 const STAYS = 6, FORGET = 3, ELSE = 1 / 28;        // seconds: how long one stays where one stood; how long the memory is worth something; how many other people stand on a square metre round there
@@ -31,7 +32,7 @@ const LONG = 3, MEANT = 1.5, MEANT_N = 4;          // refused(): seconds out, se
 const GUESS = 1.8, KEPT = 4;                       // ... and when their name was only a guess: seconds out (half of it where it could be two others or more), then the first shot is enough; and seconds until nobody is said to be out there any more, shot at or not
 
 const S = { seen: new Map(), side: new Map(), box: null, mark: 0, lead: 0, is: null, strict: false, known: false, notId: null, notBox: 0, vainAt: -9, vainT: -9, vainN: 0 };      // seen: who the camera had, and where: id -> { yaw (degrees), away (m), t, box (its number, 0 = none), guess (how many others it could have been, Who.guess), any (the same, whoever was out counted too: named.js) }; side: the same, and what the looks beside the dot have added to it
-const ME = { x: 0, z: 0, acc: 0 }, P = { x: 0, z: 0, acc: 0, yaw: 0, top: -1 }, FIT = [0, 0];
+const ME = { x: 0, z: 0, acc: 0 }, P = { x: 0, z: 0, acc: 0, yaw: 0, top: -1, tie: null }, FIT = [0, 0];
 const others = (p) => !(p.bot > 0) && !p.isMe && p.id !== G.meId && !p.away;
 /** Who is out and who is in, as one number: when it changes, the same picture is judged anew. */
 function roll() { let n = 1; for (const p of G.players.values()) if (others(p)) n = (n * 3 + (p.alive === false ? 2 : 1)) % 1000003; return n; }
@@ -79,8 +80,8 @@ export const Who = {
   /** How many others who are in could it be as well, by GPS, my compass and the size in the picture? 0: it is them. More: their name is a guess, and what follows from it is no more than that. all: whoever is out counts too. */
   guess(id, s, yaw, away, all = false) {
     const me = whereIAm(), h = aimed(yaw), size = s.m > 0 ? s.m : away, part = s.m > 0 ? Number(s.part) || 0 : 0, dye = dyeOf(s.id), it = G.players.get(id); if (!it) return 0;
-    fitOf(it, me, h, size, part, dye); const top = FIT[0]; let n = 0;
-    for (const p of G.players.values()) if (p !== it && others(p) && (all || p.alive !== false)) { fitOf(p, me, h, size, part, dye); if (top - FIT[0] < SURE) n++; }
+    fitOf(it, me, h, yaw, size, part, dye); const top = FIT[0]; let n = 0;
+    for (const p of G.players.values()) if (p !== it && others(p) && (all || p.alive !== false)) { fitOf(p, me, h, yaw, size, part, dye); if (top - FIT[0] < SURE) n++; }
     return n;
   },
 
@@ -112,15 +113,15 @@ function note(M, id, s, yaw, away, now, guess, any) {
   for (const q of M.values()) if (q !== m && q.box > 0 && q.box === s.id) { q.box = 0; q.t = -99; }      // it was somebody else all the time
   m.yaw = yaw; m.away = away; m.t = now; m.box = s.id > 0 ? s.id : 0;
 }
-/** What the looks have read of the colour of the top of whoever has this number (tops.js, crowd.js), or null. */
-export function dyeOf(id) { const l = id > 0 && G.pose.others; if (l) for (const o of l) if (o.id === id) return o.dyes > 0 ? o.dye : null; return null; }
+/** How likely is each of us whoever has this number, by what they wear (outfit.js, crowd.js)? null: nothing known. */
+export function dyeOf(id) { const l = id > 0 && G.pose.others; if (l) for (const o of l) if (o.id === id) return o.dye || null; return null; }
 /** By how much a phone may be wrong, metres. */
 const least = () => Math.max(S.strict ? ASIDE : 0, FLOOR[spaceOf(G.set).id] || 0), off = (o) => Math.max(least(), o.acc || 20);
 const aimed = (yaw) => (G.pose.heading !== null && G.pose.heading !== undefined && G.pose.ok !== false ? yaw : null);
 /** Where I am, by GPS; null: no fix. */
 function whereIAm() { const pose = G.pose, fix = !pose.anchor && pose.fix ? pose.fix : null; if (!fix) return null; ME.x = G.self.x; ME.z = G.self.z; ME.acc = Number(fix.acc) || Number(pose.acc) || 20; return ME; }
-/** How well do the phones, the size in the picture and the colour of their top fit this one -> FIT (matchOf). */
-function fitOf(p, me, h, size, part, dye) { P.x = p.rx !== undefined ? p.rx : p.x; P.z = p.rz !== undefined ? p.rz : p.z; P.acc = p.acc; P.yaw = p.ryaw; P.top = p.top; matchOf(me, h, P, size, part, FIT, least(), dye); }
+/** How well do the phones, the size in the picture and the clothes fit this one -> FIT (matchOf). */
+function fitOf(p, me, h, yaw, size, part, dye) { P.x = p.rx !== undefined ? p.rx : p.x; P.z = p.rz !== undefined ? p.rz : p.z; P.acc = p.acc; P.yaw = p.ryaw; P.top = p.top; P.tie = Ties.of(p, G.now, yaw); matchOf(me, h, P, size, part, FIT, least(), dye); }
 /** The looks follow people beside the dot too, by number (crowd.js): the memory of where somebody is goes with them. here: their number is still there, so whoever has another one is somebody else. */
 function keepUp() {
   const l = G.pose && G.pose.others; if (!l) return;
@@ -134,7 +135,7 @@ function weigh(s, yaw, away, now) {
   let gone = null, top = -Infinity, sure = false, cut = 0, free = -Infinity, known = false, is = null, best = -Infinity, next = -Infinity;
   for (const p of G.players.values()) {
     if (!others(p) || (p.alive === false && p.id === S.notId && S.notBox > 0 && S.notBox === s.id)) continue;
-    fitOf(p, me, h, size, part, dye);
+    fitOf(p, me, h, yaw, size, part, dye);
     const m = M.get(p.id), secs = m ? now - m.t : 99; let l = FIT[0], held = 0;
     if (secs < 60) { const near = Math.min(away, m.away); held = heldOf(Math.max(0, secs), apart(yaw, m.yaw, near), near, m.box > 0 && m.box === s.id, m.box > 0 && s.id > 0 && m.box !== s.id && ((S.strict && m.here && p.alive === false) || secs < 0.5)); if (m.guess > 0 && p.alive === false && now - p.diedAt > KEPT) held = Math.min(held, 0); l += held; }
     if (p.alive === false) { if (l > top) { top = l; gone = p; cut = S.strict && held > 0 && (m.guess > 0 || m.box !== s.id) ? held : 0; sure = FIT[1] <= ASTRAY || held > SURE; known = held > 0 || (!!me && located(p) && FIT[1] <= MISFIT && (!S.strict || Math.hypot(off(me), off(P)) < away / 2)); } } else { if (S.strict) free = Math.max(free, FIT[0] + Math.max(0, held)); if (l > best) { next = best; best = l; is = p; } else if (l > next) next = l; }

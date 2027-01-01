@@ -42,6 +42,7 @@ export const G = {
   cfg: null,              // settings (core/store DEFAULT_CFG)
   profile: null,
   paused: false,
+  calling: false,         // a roll call is on in the lobby (ui/roll.js): the finder looks there too
   tryOut: null,           // id of the blaster being tried on the range from the shop (Client.tryOut, SPEC 14.9), else null
   test: false,            // true when the page was opened with ?test=1
 };

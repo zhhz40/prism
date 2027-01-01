@@ -9,6 +9,7 @@ import { MAX_ARMED, tagWorth } from '../core/economy.js';
 import * as RealArena from '../core/arena.js';
 import { makePosts } from './posts.js';
 import * as U from '../core/util.js';
+import { AGE, KEEP, STOOD, TELL, cleanLook } from '../core/told.js';
 import { newForm, onTag, onDown, onRound, offOf, formKey } from '../core/form.js';
 
 const STEP = 1 / TICK_HZ;
@@ -64,6 +65,8 @@ const H = {
   fx: [],                                 // grenades, rockets and strike blasts in flight
   gone: new Map(),                        // pid -> record of a player who dropped mid-match (results, rejoin)
   byPid: new Map(),                       // pid -> current connection id
+  wear: new Map(),                        // id -> the numbers of what they wear, as a roll call said (onWear); gone with the lobby
+  idOf: new Map(),                        // pid -> the last connection id, also of who has gone: whoever comes back wears the same (sameWear)
   playAt: 0, endsAt: 0, result: null,
   form: null,                             // alone against bots: how good they are right now (src/core/form.js), else null
 };
@@ -135,7 +138,7 @@ function matchFields() {
     energy: RULES.energyStart, energyT: 0, k: 0, d: 0, a: 0, score: 0, obj: 0, streak: 0, best: 0, lives: 0, out: false, outAt: 0, hurtAt: -99,
     heads: 0, shots: 0, hits: 0, dmg: 0, tok: {}, tokAt: {}, open: [], swingAt: 0, nearAt: -9, ammo: {}, reloadUntil: 0, reloadW: null,
     swapUntil: 0, gadgetAt: 0, toldAt: { reload: -9, swap: -9 }, hurtBy: new Map(), lastKiller: null, removeAt: 0, hold: null,
-    veil: null, veilAt: -99, posts: null, shade: null, as: null, known: null, close: -99, struck: new Map(), hist: [], trail: [], poseAt: H.now, placedAt: -99, downAt: -99, ads: false, step: 1, pitch: 0, boosts: [], paid: false, armor: 0, inAt: 0, goneAt: 0, w0: 0, b0: 0 };
+    veil: null, veilAt: -99, see: null, seeAt: -99, stoodAt: -99, posts: null, shade: null, as: null, known: null, close: -99, struck: new Map(), hist: [], trail: [], poseAt: H.now, placedAt: -99, downAt: -99, ads: false, step: 1, pitch: 0, boosts: [], paid: false, armor: 0, inAt: 0, goneAt: 0, w0: 0, b0: 0 };
 }
 // ---------- loadout: upgrades and boosts (SPEC 12.4) ----------
 /** The upgrade mark a player's blaster counts as right now: drones are always Mk I, and so is everyone in a fair match. */
@@ -295,6 +298,7 @@ function pubPlayer(p) {
   if (p.dark && !p.bot) o.dark = true;
   if (p.adrift && !p.bot) o.adrift = true;
   if (p.top >= 0) o.top = p.top;
+  if (p.see && H.now - p.seeAt < KEEP) o.see = p.see; if (H.now - p.stoodAt < STOOD) o.still = true;
   return o;
 }
 function pubEnts() {
@@ -397,15 +401,23 @@ function onHello(id, m) {
   }
   if (fresh || H.phase === 'lobby' || H.phase === 'end') { Object.assign(p, profileOf(m)); p.name = cleanName(m.name, id, m.pid); loadWeapons(p); }
   else if (!p.paid) p.use = cleanBoosts(m.use);          // back mid-match without a receipt: what is armed now is what may be used
-  p.top = Number.isInteger(m.top) && m.top >= 0 && m.top < 8 ? m.top : -1;      // what colour they say their top is (client/tops.js), also when they say it a moment late
-  if (pid) H.byPid.set(pid, id);
+  p.top = Number.isInteger(m.top) && m.top >= 0 && m.top < 8 ? m.top : -1;      // an older page says what colour its top is, and another older page wants to know: handed on, nothing more
+  if (pid) { const was = H.idOf.get(pid); H.byPid.set(pid, id); H.idOf.set(pid, id); if (was && was !== id) sameWear(was, id); }
   const held = p.lostAt !== null; if (!back) onLine(p); p.seen = H.now; p.away = false; p.lostAt = null;
   if (inMatch() && (fresh || back)) { setForm(); enterRunning(p, fresh, held); }
   net().to(id, { t: 'welcome', id, ver: VERSION, set: { ...H.set }, phase: H.phase, hid: 1 });      // hid: this host understands onHidden()
+  for (const [of, w] of H.wear) if (of !== id) net().to(id, { t: 'wear', of, w });
   if (inMatch()) { net().to(id, phaseMsg(p)); net().to(id, snapMsg()); }
   else if (H.phase === 'lobby') pushLobby();
   else helloAtEnd(id, back);
 }
+/** A roll call (ui/roll.js): one phone has seen who is who, and all phones of the match hear it. Numbers about clothes, which the host keeps while the lobby is open, for whoever comes in later. */
+function onWear(m) {
+  const p = typeof m.of === 'string' ? H.players.get(m.of) : null, w = U.cleanWear(m.w); if (!p || p.bot || !w) return;
+  H.wear.set(p.id, w); net().toAll({ t: 'wear', of: p.id, w });
+}
+/** The same player under another id: the phones know what they wear under the old one. */
+function sameWear(was, id) { const w = H.wear.get(was); if (w) { H.wear.set(id, w); H.wear.delete(was); } if (H.world === 'ar') net().toAll({ t: 'wear', of: id, was }); }
 /** Hello while the result is up. Whoever played gets the result (a client that already has it ignores a repeat).
  *  Before it, a new connection gets the roster: a page that was reloaded has no match to end and waits in the lobby,
  *  while a client still in its match is not moved by roster news. Strangers get the roster alone. */
@@ -548,6 +560,13 @@ function onIn(p, m) {
   if ((!p.alive && H.world === 'sim') || (H.ents.wave && H.ents.wave.chance > 0)) return;     // down on the range they stay where they fell; while a second chance is on offer the clock stands
   p.poseAt = Math.max(p.poseAt, hostTime(m.when), hostNow() - NET.lookBack);
   leaveTrail(p, p.poseAt);
+  if (m.still === true && H.world === 'ar') p.stoodAt = H.now; if (m.see !== undefined) onSee(p, m.see);
+}
+/** {see}: whom his camera has, and where (SPEC 13.25, core/told.js). The others work out from it where he is; nothing here goes by it. The word of a stranger: somebody who is really in the match and not he himself, numbers that
+ *  can be, and no more of them than a phone says. */
+function onSee(p, l) {
+  if (H.world !== 'ar' || (H.now >= p.seeAt && H.now - p.seeAt < TELL * 0.75)) return; const o = cleanLook(l, AGE); if (!o) return;
+  if (typeof o[0] === 'string') { const q = H.players.get(o[0]); if (!q || q.bot || q === p) return; } o[4] = Math.max(0, ms(p.poseAt) - o[4]); p.see = o; p.seeAt = H.now;
 }
 /** {hid: 'b1 b4'}: the bots a guest's phone cannot see because something real stands before them (SPEC, real things in the rules). Good for a second, for this guest only:
  *  they do not see him either. A bot he has just hit, and one right before him, see him whatever he says. */
@@ -1696,7 +1715,7 @@ function seedOf() {
 }
 /** Back to nothing. The session clock restarts too, so a seeded session replays exactly whatever was played before. */
 function wipe() {
-  H.players.clear(); H.gone.clear(); H.byPid.clear();
+  H.players.clear(); H.gone.clear(); H.byPid.clear(); H.wear.clear(); H.idOf.clear();
   clearMatch();
   H.phase = 'lobby'; H.origin = null; H.centre.x = 0; H.centre.z = 0;
   botSeq = 0; turretSeq = 0; dropSeq = 0; matchN = 0; skipTo = 0; soonAt = 0; lastWall = null; acc = 0; stepN = 0; H.now = 0; lobbyAt = 0; placeAt = 0;
@@ -1751,6 +1770,7 @@ export const Host = {
     else if (msg.t === 'team') onTeam(p, msg);
     else if (msg.t === 'boost') onBoost(p, msg);
     else if (msg.t === 'chance') onChance(p, msg);
+    else if (msg.t === 'wear') onWear(msg);
     else if (msg.t === 'bye') dropPlayer(fromId);
   },
   onPeer(id, what) {

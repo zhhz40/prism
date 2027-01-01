@@ -10,6 +10,7 @@ import { DEFAULT_CFG, newProfile } from '../../src/core/store.js';
 import { View } from '../../src/core/view.js';
 import { Client } from '../../src/client/client.js';
 import { Where, SEEN, TOLD } from '../../src/client/whereis.js';
+import { Ties } from '../../src/client/ties.js';
 
 const { EYE } = C, ORIGIN = { lat: 52, lon: 13 }, sent = [], log = []; let T = 100;
 for (const k of ['shot', 'damage', 'gadget', 'boom', 'reload', 'spawn', 'near']) bus.on(k, (e) => log.push({ k, e }));
@@ -137,4 +138,41 @@ test('a bot is where the rules have it: nothing changes', () => {
 test('my phone says when its heading has no north, and hears it of the others', () => {
   const M = match({ folk: [{ id: 'b', x: 5, z: 0, adrift: true }, { id: 'c', x: 5, z: 5 }] }); assert.equal(G.players.get('b').adrift, true); assert.equal(G.players.get('c').adrift, false, 'not said, as by an older page: it is as it always was');
   M.run(0.2); assert.equal(sent.filter((m) => m.t === 'in').pop().adrift, undefined); G.pose.heading = null; M.run(0.2); assert.equal(sent.filter((m) => m.t === 'in').pop().adrift, true);
+});
+
+/* Two phones that see each other (SPEC 13.25). His gyro has another zero than mine: `zero` degrees further. */
+const ZERO = 130, w360 = (a) => ((a % 360) + 360) % 360;
+/** b as his own phone tells it: he has me at `yaw` (degrees on my map, from him to me), m metres away. */
+const hisLook = (yaw, m, at, to = 'me', born = 7) => [to, Math.round(w360(yaw - ZERO)) % 360, Math.round(m * 10), 3, Math.round(at * 1000), born, ZERO];
+function pairUp(o = {}) {
+  const b = { id: 'b', x: 0, z: 0, acc: null, yaw: 180, see: undefined, ...o.b }, M = match({ me: null, space: 'room', ...o, folk: [b, ...(o.folk || [])] }); G.pose.turn = 40; G.pose.gaps = 0; G.pose.moving = null; const snap = () => Client.onMessage({ t: 'snap', at: Math.round((T - 50) * 1000), left: 200, players: [{ ...ROW, id: 'me', name: 'Ada' }, { ...ROW, name: 'b', ...b }, ...(o.folk || []).map((p) => ({ ...ROW, name: p.id, acc: null, ...p }))], ents: { turrets: [], drops: [], zone: null, wave: null }, score: { 1: 0, 2: 0 } });
+  let n = 0; const go = (sec, f) => M.run(sec, M.each(() => { if (f) f(); if (++n % 4 === 0) snap(); })); return { b, M, go, v: () => G.players.get('b') };
+}
+const track = (id, yaw, m, o = {}) => ({ id, yaw: w360(yaw), pitch: -3, away: m, m, part: 0, at: G.now, miss: 0, late: false, who: null, ...o });
+const placed = (v) => Where.place(v, G.now, { x: 0, z: 0, yaw: 0, dist: 0, off: 0, sure: 0 });
+
+test('we look at each other for a second, he walks round behind me and goes on looking at me: every phone knows where he is, without GPS', () => {
+  const P = pairUp(); let n = 0; P.go(1.2, () => { if (++n % 9 === 0) { G.pose.others = [track(3, 0, 3)]; P.b.see = hisLook(180, 3, T - 50.1); } }); const me = sent.filter((m) => m.t === 'in' && m.see);
+  assert.ok(me.length >= 3 && me.length <= 7, me.length + ' looks told in 1.2 s'); assert.deepEqual(me.at(-1).see.slice(0, 4), ['b', 40, 30, 3], 'whom, the degrees of my own gyro, decimetres, for sure and whole'); assert.equal(me.at(-1).see.length, 7); assert.ok(JSON.stringify(me.at(-1).see).length < 40);
+  G.pose.others = []; n = 0; let w = 0; P.go(4, () => { if (++n % 12 === 0) { w = Math.min(150, w + 8); P.b.see = hisLook(w + 180, 3, T - 50.1); P.b.yaw = w + 180; } }); const p = placed(P.v()); assert.equal(p.sure, TOLD); assert.ok(off(p.yaw, 150) < 8 && Math.abs(p.dist - 3) < 0.6, JSON.stringify(p));
+  say(hurt('b')); assert.ok(off(last('damage').fromYaw, 150) < 8, 'and the arc of a hit whose shot I have not seen points there: ' + last('damage').fromYaw);
+  P.b.see = undefined; P.go(1); assert.ok(off(placed(P.v()).yaw, 150) < 8); P.go(30); assert.equal(placed(P.v()).sure, 0, 'half a minute later nobody knows');
+});
+test('a friend whose phone stands still is where he was for longer; an older page says nothing of it, and then he may have walked', () => {
+  const held = []; for (const still of [true, undefined]) { const P = pairUp({ space: 'yard' }); let n = 0; P.go(1.2, () => { G.pose.moving = false; if (++n % 9 === 0) { G.pose.others = [track(3, 0, 6)]; P.b.see = hisLook(180, 6, T - 50.1); } }); G.pose.others = []; P.b.see = undefined; P.b.still = still; let s = 0; for (; s < 60 && placed(P.v()).sure; s++) P.go(1, () => { G.pose.moving = false; }); held.push(s); }
+  assert.ok(held[0] > 3 * held[1] && held[1] >= 2, held.join(' s, ') + ' s');
+});
+test('the turn between our phones is known: his shot tells the side although both compasses are wrong by 60 degrees together', () => {
+  const P = pairUp({ space: 'yard' }); let n = 0; const north = 50; P.go(1.2, () => { if (++n % 9 === 0) { G.pose.others = [track(3, 0, 6)]; P.b.see = hisLook(180, 6, T - 50.1); P.b.see[6] = Math.round(((ZERO + north + 540) % 360) - 180); P.b.yaw = 180 + north; } });
+  G.pose.others = []; P.b.see = undefined; P.go(6); say(shot('b', 270 + north), hurt('b')); assert.ok(off(last('damage').fromYaw, 90) < 14, 'he stands on my right, and his compass says 50 degrees more: ' + last('damage').fromYaw);
+});
+test('two friends before me, and GPS has each where the other one is: once the turn is known the right one gets the name', () => {
+  const fix = { lat: 52, lon: 13, acc: 6, t: 0 }, P = pairUp({ space: 'yard', me: { acc: 6 }, b: { x: 4, z: -7, acc: 6, hp: 50 }, folk: [{ id: 'c', x: -4, z: -7, acc: 6 }] }), c = P.v() && G.players.get('c'); let n = 0, w = 0;
+  const ask = () => { G.pose.fix = fix; const l = []; for (const id of ['b', 'c']) { const o = G.players.get(id); l.push([id, Where.of(o, G.now)]); } return l; }; ask();
+  P.go(14, () => { if (++n % 9 === 0) { w = 25 * Math.sin(n / 200); G.pose.others = [track(3, -28 + w * 0.6, 8), track(4, 28, 8)]; P.b.see = hisLook(180 - 28 + w * 0.6, 8, T - 50.1, 'me'); } });
+  const at = Ties.of(P.v(), G.now); assert.ok(at && off(at.yaw, -28 + w * 0.6) < 6, JSON.stringify(at)); assert.ok(off(Where.of(P.v(), G.now).yaw, -28 + w * 0.6) < 4, 'b is the left one'); const q = Where.of(c, G.now); assert.ok(q.sure !== SEEN || off(q.yaw, 28) < 4, 'and c is not him');
+});
+test('rows with nonsense in `see` and a friend who lies about it: nothing breaks, and nothing is believed of anybody else', () => {
+  const P = pairUp({ folk: [{ id: 'c' }] }), junk = [5, 'me', [], ['me'], ['me', NaN, 1, 2, 3, 4], ['me', 1e9, 3, 3, 1, 1], [{}, 1, 30, 3, 1, 1], ['me', 1, 30, 3, 1e15, 1], ['me', 1, 30, 3, -1, 1], ['c', 1, 30, 3, 1, 1], null]; let n = 0;
+  P.go(3, () => { P.b.see = junk[++n % junk.length]; if (n % 9 === 0) G.pose.others = [track(3, 0, 3)]; }); for (const id of ['b', 'c']) { const p = placed(G.players.get(id)); assert.ok(Number.isFinite(p.yaw) && Number.isFinite(p.off), id); assert.equal(Ties.state(G.players.get(id)).tied, false); }
 });

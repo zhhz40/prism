@@ -2,7 +2,7 @@
 // forgives, and where a person seen a moment ago is in the picture now.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CUTS, reachOf, fits, better, rayOut, rayIn, offOf, expect, company, counts, looksTo, partOf, holds, SLACK, FAINT } from '../../src/client/sights.js';
+import { CUTS, reachOf, fits, better, rayOut, rayIn, offOf, expect, company, counts, looksTo, partOf, holds, SLACK, FAINT, MISFIT, matchOf, together } from '../../src/client/sights.js';
 import { DEG, dirFrom } from '../../src/core/util.js';
 
 const F = 960 / Math.tan(33 * DEG), WHOLE = 887;               // a 1080p camera, 66 degrees across, on a wide phone
@@ -131,4 +131,25 @@ test('who was hit a moment ago is them again while the camera stays on them, or 
   assert.ok(holds(true, 0.1, 0) > 0 && holds(true, 9, 5) > 0, 'never lost: however long'); assert.ok(holds(false, 0.3, 0.2) > 0 && holds(false, 2, 1.8) > 0, 'an arm; a slow walk behind a tree');
   for (const [secs, moved] of [[0.3, 1], [0.6, 1.5], [1, 2], [3, 6]]) assert.ok(holds(false, secs, moved) < -1, `${moved} m in ${secs} s`);
   assert.equal(holds(false, 4, 0), 0); assert.equal(holds(false, 60, 9), 0); assert.equal(holds(false, Infinity, 0), 0, 'never hit');
+});
+
+test('a tie between two phones says who it is better than GPS and compass do; a wrong tie alone keeps nobody from being himself', () => {
+  const me = { x: 0, z: 0, acc: 8 }, tie = (yaw, dist) => ({ yaw, dist, aside: 3, along: 0.8, dir: null }), ask = (o, h = 0, m = 6) => { const out = [0, 0]; matchOf(me, h, o, m, 0, out, 8); return out; };
+  const b = { x: 3, z: -5, acc: 8 }, c = { x: 0, z: -6, acc: 8 }; assert.ok(ask(c)[0] > ask(b)[0], 'GPS alone takes c for him'); b.tie = tie(0, 6); c.tie = tie(35, 6); assert.ok(ask(b)[0] > ask(c)[0] + 3, 'the ties say b');
+  const wrong = ask({ x: 0, z: -6, acc: 8, tie: tie(180, 20) }); assert.ok(wrong[1] < MISFIT, 'the misfit is the better one of the two'); assert.ok(wrong[0] > ask(c)[0] - 5 && wrong[0] < ask({ x: 0, z: -6, acc: 8 })[0] - 3);
+  const blind = { acc: null, tie: { ...tie(20, 6), dir: 20 } }, out = [0, 0]; matchOf(null, null, blind, 6, 0, out); const near = out[0]; blind.tie.dir = 60; matchOf(null, null, blind, 6, 0, out); assert.ok(near > out[0] + 2, 'without a compass and a fix too');
+});
+
+test('a tie and the clothes: sure clothes outweigh a wrong tie, a tie outweighs clothes that are half sure, and where both say the same the name is surer than by either', () => {
+  const tie = (yaw, dist) => ({ yaw, dist, aside: 3, along: 0.4, dir: 0 }), dye = (a, b) => Float64Array.from({ length: 8 }, (_, i) => (i === 0 ? a : i === 1 ? b : (1 - a - b) / 6)), out = [0, 0];
+  for (const [space, floor, me] of [['room', 25, null], ['yard', 8, { x: 0, z: 0, acc: 6 }]]) for (const d of [2, 4, 8]) {
+    const one = (top, t) => ({ x: 0, z: -d, acc: me ? 6 : null, yaw: NaN, top, tie: t }), lead = (b, c, w, all) => { if (all) { together(me, 0, d, 0, [], [[b, c]], floor, w); return b.all - c.all; } matchOf(me, 0, b, d, 0, out, floor, w); const l = out[0]; matchOf(me, 0, c, d, 0, out, floor, w); return l - out[0]; };
+    for (const all of [false, true]) {
+      const say = `${space}, ${d} m, ${all ? 'together' : 'alone'}: `, here = tie(0, d);
+      const a = lead(one(0, null), one(1, here), dye(0.99, 0.004), all); assert.ok(a > 0.6, say + 'the clothes of a roll call say b, a wrong tie c: ' + a.toFixed(1));
+      const b = lead(one(0, here), one(1, null), dye(0.1, 0.8), all); assert.ok(b > 0.6, say + 'the tie says b, clothes that are half sure c: ' + b.toFixed(1));
+      const c = lead(one(0, tie(120, d)), one(1, null), dye(0.99, 0.004), all); assert.ok(c > 0, say + 'the clothes say b, whom a wrong tie has somewhere else: ' + c.toFixed(1));
+      const both = lead(one(0, here), one(1, null), dye(0.99, 0.004), all), t = lead(one(0, here), one(1, null), null, all), w = lead(one(0, null), one(1, null), dye(0.99, 0.004), all); assert.ok(both > Math.max(4, w + 2), `${say}both ${both.toFixed(1)}, the tie ${t.toFixed(1)}, the clothes ${w.toFixed(1)}`);
+    }
+  }
 });

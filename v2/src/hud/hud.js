@@ -13,6 +13,7 @@ import { DEG, clamp, angDiff, bearing, fmtClock, located } from '../core/util.js
 import { calmer, newCover, coverMore, coverStep } from '../core/calm.js';
 import { Lock, markScale } from '../render/lock.js';
 import { Who } from '../client/stands.js';
+import { noneOfUs } from '../client/dress.js';
 import { Where } from '../client/whereis.js';
 import { passed } from '../client/sights.js';
 import { FLOOR, ringSvg, ringAt } from '../ui/realcover.js';
@@ -548,7 +549,7 @@ function onShot(e) {
   if (Lock.out !== null && !past && !(G.pose && G.pose.seen === false) && !(e.hit && (e.hit.kind === 'player' || e.hit.kind === 'turret')) && lateShot()) return;
   if (G.set.hit === 'gps') return;
   const now = G.now, struck = !!e.hit && (e.hit.kind === 'player' || e.hit.kind === 'turret');
-  if (struck || !G.pose || !(G.pose.seen === false || G.pose.blind) || !someoneToTag() || droneInView(G.self)) { S.sightN = 0; return; }
+  if (struck || !G.pose || !(G.pose.seen === false || G.pose.blind || noneOfUs(G.pose.box)) || !someoneToTag() || droneInView(G.self)) { S.sightN = 0; return; }
   if (now - S.pullAt > SIGHT_GAP) S.sightN = 0;
   S.pullAt = now;
   if (++S.sightN < SIGHT_PULLS || now < S.sightQuiet) return;
@@ -562,8 +563,8 @@ function onNotYet() { if (live()) S.learnUntil = G.now + 1.8; }
 function onNote(e) { if (e && live()) S.noteAt = G.now; if (e && e.ground && live()) { S.sightUntil = 0; S.sightQuiet = Math.max(S.sightQuiet, G.now + GROUND_READ); } }
 /** Too dark to see players: only when it is so. The finder sees people in the dark too, some metres away: while it does, a pull at nobody is just that. */
 const tooDark = (now) => !!G.pose && (G.pose.blind === true || (G.pose.dark === true && now - S.foundAt > DARK_NOBODY));
-/** The camera has shown somebody a moment ago, in the sights or beside them: "no player" would not be true. */
-const justSeen = (now) => !!(G.pose && G.pose.found) && now - G.pose.found.at < 3;
+/** The camera has shown somebody a moment ago, in the sights or beside them, and not somebody who is none of us: "no player" would not be true. */
+const justSeen = (now) => !!(G.pose && G.pose.found) && now - G.pose.found.at < 3 && !noneOfUs(G.pose.found);
 /** The person in my sights is out: the shot says so at once instead of doing nothing. */
 function lateShot() {
   const p = G.players.get(Lock.out), now = G.now; if (!p || p.alive !== false) return false;
@@ -738,7 +739,7 @@ function tickCross(s, w, ads) {
   if (cross !== S.cross || open !== S.open) { S.cross = cross; S.open = open; drawCross(el.marks, cross, open, k, View.w, View.h, S.dpr); }
   flag(el.cross, 'is-off', !shown);
   flag(el.cross, 'is-bare', ads > 0.85 && (w.sight === 'dot' || w.sight === 'ring'));      // the lit mark of the blaster's own sight stands there now
-  flag(el.cross, 'is-seen', G.world === 'ar' && !!G.pose && G.pose.seen === true && !s.target);
+  flag(el.cross, 'is-seen', G.world === 'ar' && !!G.pose && G.pose.seen === true && !s.target && !noneOfUs(G.pose.box));
 }
 const LAG = 0.05;                                               // how far the tube may trail the hand, as a share of the glass
 /** Scopes (SPEC 14.6): two still pictures, drawn when the blaster is taken in hand; after that only transforms and the read-outs. */

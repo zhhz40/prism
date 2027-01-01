@@ -16,6 +16,7 @@ const { PRODUCTS, packBonus, deliver, grant, equip, setSlot, arm, claimDaily, ap
 import { G, setPhase, resetSelf } from '../src/core/state.js';
 import { Screens } from '../src/ui/screens.js';
 import { Move } from '../src/client/move.js';
+import { Cloth } from '../src/client/outfit.js';
 import { Flow as RealFlow } from '../src/flow.js';
 
 const $ = (id) => document.getElementById(id);
@@ -312,16 +313,17 @@ function matchXp(r, row, won) {
   const X = C.XP, short = typeof r.secs === 'number' ? Math.min(1, r.secs / 90) : 1;
   return Math.round((X.played + (won ? X.win : 0)) * short + X.tag * row.k + X.assist * row.a + X.head * row.heads + (r.mode === 'horde' ? X.wave * r.waves + X.boss * (r.bosses || 0) : 0));
 }
+const WEAR = [[5, 5, -60, 10, 0], [10, -60, -20, 10, 0], [40, 20, 10, 10, 0], [-30, 45, -40, 5, 10]];
 function fullLobby(o = {}) {
   const lvl = C.levelForXp(G.profile.xp), ar = o.world === 'ar';
   G.role = o.guest ? 'guest' : 'host'; G.meId = ME; G.net.code = 'KRWT'; G.net.status = 'open';
-  G.set = { mode: o.mode || 'team', mins: o.lives ? 3 : 5, lives: o.lives ? 1 : 0, world: o.world || 'sim', botCount: 0, botLevel: 2, hit: 'both', space: 'yard', fair: !!o.fair }; G.world = G.set.world;
+  G.set = { mode: o.mode || 'team', mins: o.lives ? 3 : 5, lives: o.lives ? 1 : 0, world: o.world || 'sim', botCount: 0, botLevel: 2, hit: o.roll || o.same ? 'cam' : 'both', space: o.roll || o.same ? 'room' : 'yard', fair: !!o.fair }; G.world = G.set.world;
   const mika = human('h2', 'Mika', o.duel && !o.guest ? 2 : 1, 9, { host: !!o.guest }), me = human(ME, G.profile.name, o.guest ? 2 : 1, lvl, { host: !o.guest });
   const list = ar
-    ? o.duel ? [me, mika] : [me, mika, human('h3', 'Jonas', 2, 4, { fix: false }), human('h4', 'Priya', 2, 12)]
+    ? o.duel ? [me, mika] : [me, mika, human('h3', 'Jonas', 2, 4, { fix: !!(o.roll || o.same) }), human('h4', 'Priya', 2, 12)]
     : [me, mika, drone('b1', 'Viper', 1, 2), human('h3', 'Jonas', 2, 4), human('h4', 'Priya', 2, 12), drone('b2', 'Mako', 2, 3)];
-  Store.set('top', o.top ? null : { c: -1, t: Date.now() });                 // asked already, unless the step is about the question
-  if (o.tops) [me, mika, ...list.filter((p) => p !== me && p !== mika)].forEach((p, i) => { if (o.tops[i] !== undefined) p.top = o.tops[i]; });
+  Cloth.clear(); if (!o.roll) for (const [i, p] of list.entries()) if (p !== me) Cloth.named(p.id, [o.same ? WEAR[1] : WEAR[i % 4]]);      // a roll call was held already, unless the step is about it
+  G.pose.vision = o.roll ? 'on' : 'off'; G.pose.box = null;
   G.lobby = { players: o.alone ? [me] : list, canStart: false, why: '' };
   G.pose.camera = !!o.ready; G.pose.ok = !!o.ready; G.pose.fix = o.ready ? { lat: 52.52, lon: 13.405, acc: o.acc || 6, t: Date.now() } : null; G.pose.acc = o.ready ? (o.acc || 6) : 999; G.pose.err = '';
   me.fix = !ar || !!o.ready;
@@ -414,13 +416,15 @@ const STEPS = {
   'lobby-guest': () => goLobby({ guest: true }),
   'lobby-ar': () => goLobby({ world: 'ar', ready: true }),
   'lobby-ar-ask': () => goLobby({ world: 'ar', alone: true }),       // no friend is in and no link sent: what is missing is asked on Start
-  'lobby-top': () => goLobby({ world: 'ar', ready: true, top: true }),
-  'lobby-same': () => goLobby({ world: 'ar', ready: true, tops: [0, 6, 0, 3] }),
+  'lobby-roll': () => goLobby({ world: 'ar', ready: true, roll: true }),
+  'lobby-same': () => goLobby({ world: 'ar', ready: true, same: true }),
+  roll: async () => { setCfg(G, 'arSafety', true); goLobby({ world: 'ar', ready: true, roll: true }); await frames(3); tap('#btnRoll'); await frames(3); },
   'lobby-ar-guest': () => goLobby({ world: 'ar', guest: true, ready: true, acc: 34 }),
   'lobby-ar-2': async () => { goLobby({ world: 'ar', ready: true }); await frames(3); tap('#btnMatch'); tap('#btnMatchMore'); const b = document.querySelector('.sc-modal-body'); b.scrollTop = b.scrollHeight; },
   'lobby-reconnect': () => { goLobby({ guest: true }); bus.emit('net', { status: 'reconnecting' }); },
   qr: async () => { goLobby({}); await frames(3); tap('.sc-qr'); },
   'copy-fallback': async () => { goLobby({}); await frames(3); try { Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true }); } catch (e) { /* keep */ } tap('#btnCopy'); },
+  'end-round': () => { setCfg(G, 'arSafety', true); goEnd('win'); fullLobby({ world: 'ar', ready: true, roll: true }); },      // a round with friends in the real world has ended; nobody has been in a roll call
   'end-win': () => goEnd('win'),
   'end-lose': () => goEnd('lose'),
   'end-horde': () => goEnd('horde', 'solo'),
@@ -543,7 +547,7 @@ const mods = {
   Sensors: { support: () => ({ ...demo.sup }) },
   Sound: { play: (id) => { demo.sounds.push(id); if (demo.sounds.length > 200) demo.sounds.shift(); }, say: (line) => { demo.said.push(line); if (demo.said.length > 50) demo.said.shift(); } },
   Input: { rumble: (ms) => { demo.buzz.push(ms); return true; } },
-  Flow, Pay, Ads,
+  Net: { send: (m) => rec(m.t, m) }, Flow, Pay, Ads,
 };
 const ctx = { G, bus, View, Store, C, Arena, U, Flow, dom, mods, query, R: {} };
 mods.Screens = Screens;
@@ -562,7 +566,7 @@ function frame(t) {
 window.requestAnimationFrame(frame);
 
 window.__calls = calls;
-window.__demo = { rec, setCfg, DEFAULT_CFG, RealFlow, bench, setPhase, reEnd, G, bus, ctx, demo, Flow, Screens, View, Store, C, results, fullLobby, relobby, STEPS, Pay, Ads, DEMO_CODE, Econ, reseed, goHome, goLobby, goEnd, tap, frames, get steps() { return Object.keys(STEPS); } };
+window.__demo = { rec, Cloth, setCfg, DEFAULT_CFG, RealFlow, bench, setPhase, reEnd, G, bus, ctx, demo, Flow, Screens, View, Store, C, results, fullLobby, relobby, STEPS, Pay, Ads, DEMO_CODE, Econ, reseed, goHome, goLobby, goEnd, tap, frames, get steps() { return Object.keys(STEPS); } };
 window.__audit = audit;
 window.__step = async (name) => {
   if (!STEPS[name]) throw new Error('demo: unknown step ' + name);

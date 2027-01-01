@@ -17,8 +17,8 @@ import { openCheck } from './check.js';
 import { makeCoverCard, makeCoverRow, makeFloorAsk, makeLoadLine } from './realcover.js';
 import { runCheck } from '../client/check.js';
 import { openMove } from './move.js';
-import { openTop } from './top.js';
-import { Tops, sameTops } from '../client/tops.js';
+import { openRoll, twinsLine } from './roll.js';
+import { Cloth } from '../client/outfit.js';
 import { installed, again } from '../client/app.js';
 import { Move, blank } from '../client/move.js';
 import { makeStage, askStill, modePic } from './stage.js';
@@ -29,7 +29,7 @@ let root = null, layerEl = null, pauseHost = null, modalHost = null, toastBox = 
 const S = {
   phase: null, screen: null, el: null, parts: null, sig: {},
   modal: null, pause: null, chance: null, net: 'idle', introDone: false,
-  lobbyAt: 0, inviteOff: '', inviteOver: '', cfgTab: 'controls', hitPicked: false, sent: false, seen: null, fresh: null, startAsked: false, backTried: false, arFor: '', arAsked: false, arErrors: [], arBusy: false, botSkill: 2,
+  lobbyAt: 0, inviteOff: '', inviteOver: '', cfgTab: 'controls', hitPicked: false, sent: false, seen: null, fresh: null, startAsked: false, noRoll: new Set(), backTried: false, arFor: '', arAsked: false, arErrors: [], arBusy: false, botSkill: 2,
   end: null, toasts: [], sticky: {}, lost: {}, clock: 0, sup: null, supAt: -9, busyToken: 0, xpShown: -1, dayShown: '', dayAt: 0,
   matchAt: 0, tried: '', aimAsk: null, aimBusy: false, aimOff: false, aimHold: 0, endHold: false,
 };
@@ -356,8 +356,9 @@ const SAFETY = [
   'Stop walking before you look at the screen.',
   'Mind people who are not playing.',
 ];
-const PRIVACY = 'Your camera picture stays on this phone. It shows the game over your surroundings, tells the game who is in your sights, also by the colour of their top, and finds real walls and furniture; it is never sent or saved. '
-  + 'With friends, the colour of your top if you say it, your position, which bots you can see and a few open spots near you go only to the phones in your match, while it runs.';
+const PRIVACY = 'Your camera picture stays on this phone. It shows the game over your surroundings, tells the game who is in your sights and finds real walls and furniture; it is never sent or saved. '
+  + 'With friends, your position, which way and how far off you see the others, which bots you can see and a few open spots near you go only to the phones in your match, while it runs. '
+  + 'To tell you apart, the phones keep a few numbers about the colours you wear: no picture, no face, only the phones in your match, and gone when the lobby closes.';
 /** The stage says when a sheet is open (class "sheet"): a sheet can open over a running match (the note before the
  *  camera is first asked for), and the HUD's buttons must not lie on top of it then (hud.css). */
 const markSheet = () => { const st = ctx && ctx.dom && ctx.dom.stage; if (st) st.classList.toggle('sheet', !!S.modal); if (bus) bus.emit('sheet', !!S.modal); };
@@ -893,7 +894,8 @@ function buildLobby() {
       h('div', { class: 'sc-lb-send' }, P.share, P.copy), P.link, P.linkNote);
   }
   P.count = h('span', { class: 'sc-mono sc-count' }); P.list = h('div', { class: 'sc-plist' });
-  const players = h('section', { class: 'sc-plate sc-lb-players', 'aria-label': 'Players' }, h('div', { class: 'sc-lb-head' }, h('h2', { class: 'sc-h', text: 'Players' }), host ? null : h('span', { class: 'sc-lb-in' }, 'Match ', P.code), host ? null : P.net, P.count), P.list);
+  P.roll = button('Roll call', { id: 'btnRoll', k: 'roll', cls: 'sc-lb-roll', on: () => rollAgain(P.roll) });
+  const players = h('section', { class: 'sc-plate sc-lb-players', 'aria-label': 'Players' }, h('div', { class: 'sc-lb-head' }, h('h2', { class: 'sc-h', text: 'Players' }), host ? null : h('span', { class: 'sc-lb-in' }, 'Match ', P.code), host ? null : P.net, P.roll, P.count), P.list);
   // what is played, in one line; the host changes it, a friend reads it, one step deeper
   P.pic = h('span', { class: 'sc-lb-pic' }); P.what = h('b'); P.how = h('small');
   P.match = h('button', { type: 'button', class: 'sc-lb-match', id: 'btnMatch', 'data-k': 'match' }, P.pic, h('span', { class: 'sc-lb-mt' }, P.what, P.how), h('span', { class: 'sc-lb-change' }, h('span', { text: host ? 'Change' : 'Rules' }), icon('arrow')));
@@ -907,7 +909,7 @@ function buildLobby() {
   const foot = h('footer', { class: 'sc-lb-foot' }, P.leave, P.load.el, P.why, P.full, P.start);
 
   if (host && BOT_LEVELS[G.set.botLevel]) S.botSkill = G.set.botLevel;
-  S.parts = P; S.sig = {}; S.arErrors = []; S.arAsked = false; S.arBusy = false; S.arAt = 0; S.arLate = false; S.arFor = ''; S.sent = false; S.sentAt = 0; S.seen = null; S.set = null; S.startAsked = false; S.topAsked = false;
+  S.parts = P; S.sig = {}; S.arErrors = []; S.arAsked = false; S.arBusy = false; S.arAt = 0; S.arLate = false; S.arFor = ''; S.sent = false; S.sentAt = 0; S.seen = null; S.set = null; S.startAsked = false;
   return h('section', { class: 'sc-screen sc-lobby' + (host ? ' sc-as-host' : ' sc-as-guest'), 'aria-label': 'Lobby' },
     h('div', { class: 'sc-lb-body' }, h('div', { class: 'sc-lb-col sc-lb-a' }, left, P.ar), h('div', { class: 'sc-lb-col sc-lb-b' }, players), P.match), foot);
 }
@@ -995,18 +997,24 @@ function openName(opener, then) {
   openModal('name', 'What should friends call you?', (body, foot) => {
     const f = nameField('Your name', { own: true, placeholder: 'Your name' }), save = () => { saveName(f.input.value); if (!G.cfg.named) setCfg(G, 'named', true); closeModal(); if (then) { then(); return; } try { ctx.mods.Net.send(ctx.mods.Client.hello()); } catch (e) { /* no line right now: it goes along with the next one */ } };
     f.input.setAttribute('data-autofocus', ''); f.input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.stopPropagation(); save(); } });
-    body.append(f.el, button(then ? 'Continue' : 'Save', { id: 'btnNameOk', cls: 'sc-primary', tail: then ? 'arrow' : null, on: save })); if (!then && topsMatter()) foot.append(button('Colour of my top', { id: 'btnTop', on: () => { save(); askTop(opener); } }));
+    body.append(f.el, button(then ? 'Continue' : 'Save', { id: 'btnNameOk', cls: 'sc-primary', tail: then ? 'arrow' : null, on: save }));
   }, opener);
 }
-/** Three people or more in the real world: the phones are told what colour everybody's top is, to tell them apart. Each is asked once an evening; the pen on my row changes it. */
-const topsMatter = () => G.set.world === 'ar' && (G.phase === 'end' ? ((S.end && S.end.r && S.end.r.board) || []).filter((b) => !b.bot).length : people().length) > 2;
-/** Who came in while a round ran has seen no lobby, and after "Next round" sees none: asked over the results, once the count is through. */
-const lateTop = () => { const E = S.end; if (E && (E.done || !E.xp) && G.role !== 'solo' && !S.topAsked && !S.modal && topsMatter() && Tops.mine() === null) askTop(); };
-function askTop(opener) {
-  S.topAsked = true;
-  const m = openTop({ h, button, openModal, closeModal }, { opener, skip: () => (G.phase === 'lobby' || G.phase === 'end') && Tops.mine() === null, say: () => { try { ctx.mods.Net.send(ctx.mods.Client.hello()); } catch (e) { /* no line right now: it goes along with the next one */ } } });
-  if (!opener) m.stay = () => {};
+/** Three people or more in the real world: whoever starts the match points the phone at each of the others once, and all phones know who is who by what they wear (ui/roll.js). Who was skipped is not asked for again; the button in
+ *  the lobby, on every phone, holds it at any time, also again when somebody has changed. */
+const rollMatters = () => G.set.world === 'ar' && G.phase === 'lobby' && people().length > 2;
+const others = () => people().filter((p) => p.id !== G.meId).map((p) => ({ id: p.id, name: p.name || 'Player' }));
+const finds = () => G.pose.vision === 'on' || G.pose.vision === 'loading';
+/** How well do the phones know us? One short line under Start, when there is nothing of more weight to say. */
+const knownLine = () => { if (!rollMatters()) return ''; const t = Cloth.twins(); return t ? twinsLine(t, G.lobby.players || []) : unknown().length ? '' : 'The phones know who is who.'; };
+const unknown = () => others().filter((p) => !Cloth.knows(p.id));
+function holdRoll(list, opener, done) {
+  const at = G.phase; openRoll({ h, button, openModal, closeModal, sfx, buzz }, { people: list, opener, here: () => (G.phase === at ? others() : null), tell: (m) => { try { ctx.mods.Net.send({ t: 'wear', ...m }); } catch (e) { /* no line right now: this phone knows it all the same */ } },
+    done: (skipped, off) => { if (skipped && !off) for (const p of unknown()) S.noRoll.add(p.id); if (S.screen === 'lobby' && G.phase === at) { S.sig = {}; syncLobby(); } if (done && !off) done(); } });
 }
+function rollAgain(opener) { safetyFirst(async () => { if (!G.pose.camera || !G.pose.ok) await prepAR(); if (S.screen !== 'lobby' || S.modal) return; if (!G.pose.camera || !finds()) { toast(G.pose.camera ? 'This phone cannot find people in the picture.' : 'The camera has to be on for that.', 'warn'); return; } const u = unknown(); holdRoll(u.length ? u : others(), opener); }, opener); }
+/** Before the match starts, and before the next round (that one does not go through the lobby: somebody may have come in meanwhile): whoever is not known yet. */
+function rollFirst(then, opener = S.parts.start) { const u = (rollMatters() || (G.phase === 'end' && G.set.world === 'ar' && others().length > 1)) && G.pose.camera && G.pose.ok && finds() ? unknown().filter((p) => !S.noRoll.has(p.id)) : []; if (u.length) holdRoll(u, opener, then); else then(); }
 function paintPlayers() {
   const P = S.parts, list = (G.lobby && G.lobby.players) || [], teams = hasTeams(G.set.mode) && !(list.length < 3 && people().length === list.length), host = isHost();      // one or two friends and no bot: a duel, no team columns
   const o = { teams, ar: G.set.world === 'ar', host, place: needsPlace(G.set) && (G.set.hit === 'gps' || G.set.mode === 'zone' || people().length > 2) };
@@ -1016,7 +1024,7 @@ function paintPlayers() {
   const set = new Set(o.ar ? list.filter((p) => !p.bot && p.id !== G.meId && readyWord(p, o)[0] === 'Ready').map((p) => p.id) : []);
   if (S.set && [...set].some((id) => !S.set.has(id) && S.seen && S.seen.has(id))) { sfx('friend_ready'); buzz(25); }
   S.set = set; S.seen = ids;
-  P.count.textContent = list.length + ' of ' + RULES.maxPlayers;
+  P.count.textContent = list.length + ' of ' + RULES.maxPlayers; P.roll.hidden = !rollMatters();
   const more = host && G.set.mode !== 'horde' && list.length < RULES.maxPlayers, alone = host && people().length < 2;
   P.list.className = 'sc-plist' + (teams ? ' sc-teams' : '') + (list.length + (alone ? 1 : 0) + (more ? 1 : 0) > 4 ? ' sc-many' : list.length + (alone ? 1 : 0) + (more ? 1 : 0) < 4 ? ' sc-few' : '');
   if (!list.length) { swapKids(P.list, [h('p', { class: 'sc-hint', text: 'One moment…' })]); return; }
@@ -1122,7 +1130,7 @@ function autoReady(inTap) {
 }
 /** Start: what this phone still needs is asked for here, then the match opens. A camera that was refused is said once; the next tap starts without it. */
 function startMatch() {
-  const go = () => { goFull(); Flow.start(); };
+  const go = () => { goFull(); rollFirst(() => Flow.start()); };
   if (G.set.world !== 'ar') { if (motionAimHere() && !(G.pose && G.pose.ok)) Flow.prepAR({ motion: true }); go(); return; }
   if (S.arBusy) return;                                                 // the phone is asking already: a second quick tap changes nothing
   safetyFirst(async () => {
@@ -1134,18 +1142,12 @@ function startMatch() {
       await prepAR();
       if (S.screen !== 'lobby' || !S.parts.start) return;
       setBusy(S.parts.start, null);
-      if (arChecks().on) { Flow.start(); return; }
+      if (arChecks().on) { rollFirst(() => Flow.start()); return; }
       say = await askHost({ id: 'btnGoWithout', label: 'Start without it' });
       if (S.screen !== 'lobby') return;
       if (say === 'on') { Flow.start(); return; }
     }
   }, S.parts.start);
-}
-/** The colour of the tops, when nothing matters more: who has not said his, or the phones may take him for somebody else (a page that says nothing of its finder is older than the question), then how many wear the same. */
-function topLine(list, asks) {
-  if (G.set.world !== 'ar') return '';
-  const no = asks && topsMatter() && G.set.mode !== 'horde' ? list.filter((p) => !p.bot && p.find && !(p.top >= 0)) : [];
-  return !no.length ? sameTops(list) : no.some((p) => p.id === G.meId) ? 'What colour is your top? Tap your name.' : (no.length < 3 ? no.map((p) => p.name || 'A player').join(', ') : no.length + ' of you') + ': what colour is your top?';
 }
 function paintFoot() {
   const P = S.parts, L = G.lobby || {}, list = L.players || [];
@@ -1160,9 +1162,9 @@ function paintFoot() {
     P.why.textContent = dark.length ? (dark.length === 1 ? (dark[0].name || 'A player') + ' has no camera on.' : dark.length + ' players have no camera on.') + ' You can still start.'
       : lame.length ? (lame.length === 1 ? (lame[0].name || 'A player') + "'s phone" : lame.length + ' phones') + ' cannot aim yet. You can still start.'
       : astray.length ? 'No location ' + (astray.length > 1 ? 'from ' + astray.length + ' players' : astray[0].id === G.meId ? 'on this phone' : 'from ' + astray[0].name) + '. You can still start.'
-      : L.canStart ? topLine(list, true) : late ? 'Waiting for the location of ' + late[1] + '.' : people().length < 2 && list.length < 2 ? (S.sent ? 'Stay on this page. Your friends come in here.' : 'Waiting for a friend, or add a bot.') : (L.why || 'One moment…');
+      : L.canStart ? knownLine() : late ? 'Waiting for the location of ' + late[1] + '.' : people().length < 2 && list.length < 2 ? (S.sent ? 'Stay on this page. Your friends come in here.' : 'Waiting for a friend, or add a bot.') : (L.why || 'One moment…');
     P.why.classList.toggle('sc-blocked', !L.canStart && !!P.why.textContent);
-  } else P.why.textContent = S.net === 'reconnecting' ? 'Reconnecting to ' + hostName() + '…' : topLine(list, false);
+  } else P.why.textContent = S.net === 'reconnecting' ? 'Reconnecting to ' + hostName() + '…' : knownLine();
   if (P.full) P.full.hidden = fullscreenOn();
   const busy = S.net === 'reconnecting' || S.net === 'connecting';
   P.net.textContent = busy ? NET_TEXT[S.net] : ''; P.net.className = 'sc-net' + (busy ? ' sc-warn' : ''); P.net.hidden = !busy;
@@ -1173,12 +1175,11 @@ function syncLobby() {
   S.arLate = S.arAsked && !S.arBusy && performance.now() - S.arAt > FIX_WAIT * 1000;      // it has looked long enough for its place
   if (changed('who', [G.role, G.meId])) { showScreen('lobby', true); return; }
   if (changed('code', G.net.code || '')) paintCode();
-  if (changed('players', [list, L.canStart, set.mode, set.hit, ar, S.sent, S.arAsked, S.startAsked, S.arBusy, p.camera, p.ok, p.vision])) paintPlayers();
+  if (changed('players', [list, L.canStart, set.mode, set.hit, ar, S.sent, S.arAsked, S.startAsked, S.arBusy, p.camera, p.ok, p.vision, Cloth.said])) paintPlayers();
   if (changed('setup', [set, list.map((q) => [q.id, q.name]), S.botSkill, support()])) paintMatch();
   if (changed('ar', [ar, S.arLate, set.hit, set.mode, people().length, hostName(), p.camera, p.ok, p.vision, p.fix ? Math.round(p.fix.acc != null ? p.fix.acc : p.acc) : null, p.err, S.arAsked, S.arBusy, S.arErrors, support(), motionAimHere()])) paintAR();
-  if (changed('foot', [L.canStart, L.why, list.map((q) => [q.id, q.name, q.cam, q.fix, q.aim, q.find, q.top]), set.hit, set.mode, S.sent, S.net, fullscreenOn(), ar])) paintFoot();
+  if (changed('foot', [L.canStart, L.why, list.map((q) => [q.id, q.name, q.cam, q.fix, q.aim]), set.hit, set.mode, S.sent, S.net, fullscreenOn(), ar])) paintFoot();
   autoReady();
-  if (topsMatter() && !S.topAsked && !S.modal && !S.arBusy && G.phase === 'lobby' && Tops.mine() === null) askTop();
 }
 function linkSent() { S.sent = true; S.sentAt = performance.now(); sfx('link_sent'); syncLobby(); }
 function showLink(url, note) {
@@ -1563,9 +1564,11 @@ async function watchAd() {
   } else if (!(res && res.ok)) { sfx('ui_deny'); c.note.textContent = 'No reward this time. The ad did not finish.'; }
   if (S.end === E) paintAd();
 }
-async function doAgain() {
+function doAgain() {
   const b = S.end && S.end.again; if (!b) return;
-  goFull();
+  goFull(); rollFirst(() => nextRound(b), b);
+}
+async function nextRound(b) {
   b.disabled = true; setBusy(b, 'Starting…');
   try { await Flow.again(); } catch (e) { toast(errText(e, 'Could not start another match. Try again.'), 'warn'); }
   setTimeout(() => { if (b.isConnected) { b.disabled = false; setBusy(b, null); } }, 4000);
@@ -1826,6 +1829,7 @@ function onPhase(e) {
   if (inMatch(to) && !inMatch(was) && (View.rot || View.h > View.w)) toast('Turn your phone sideways to play.', 'info');      // the match is drawn for a phone on its side, whatever way it is held
   if (to === 'countdown' && G.role === 'guest' && G.clock.walk) sfx('ui_go');      // the host has just heard his own tap: his friends hear the start as well
   syncPause(); syncChance();
+  if (to === 'home') S.noRoll.clear();
   if (to === 'home' && S.tried) { const gun = S.tried; S.tried = ''; Shop.open('blasters', document.getElementById('btnShop'), gun); }      // tried a blaster out: back to its page (SPEC 14.9)
 }
 function onNet(e) {
@@ -1902,8 +1906,9 @@ export const Screens = {
     if (S.pause) S.pause.tick();
     if (!!S.chance !== (!!G.chance && G.phase === 'play')) syncChance();
     if (S.chance) S.chance.step();
+    if (S.modal && S.modal.tick) S.modal.tick();
     if (S.screen === 'lobby') { if (Math.abs(now - S.lobbyAt) > 0.2) { S.lobbyAt = now; syncLobby(); } }
-    else if (S.screen === 'end') { stepEnd(dt); walletInView(false); if (Math.abs(now - S.dayAt) > 0.5) { S.dayAt = now; paintAd(); lateTop(); } }   // an ad can become ready a moment later
+    else if (S.screen === 'end') { stepEnd(dt); walletInView(false); if (Math.abs(now - S.dayAt) > 0.5) { S.dayAt = now; paintAd(); } }   // an ad can become ready a moment later
     else if (S.screen === 'home') {
       const xp = (G.profile && G.profile.xp) || 0; if (xp !== S.xpShown) { S.xpShown = xp; paintProfile(); }
       if (Math.abs(now - S.dayAt) > 5) { S.dayAt = now; if (new Date().toDateString() !== S.dayShown) paintWallet(); }   // midnight: the daily reward is back
