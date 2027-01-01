@@ -356,7 +356,7 @@ const SC = {
     s.check('with camera and location on, the friend\'s row reads Ready', /Ready$/.test((await rowOf(a.page, 'BRAVO')) || '') && (await st(a.page)).lobby.players.every((q) => q.cam === true), [await rowOf(a.page, 'BRAVO'), (await st(a.page)).lobby.players.map((q) => [q.name, q.cam])]);
     await s.shot(a.page, 'lobby-ready');
     await a.page.evaluate(() => window.__pt.mods.Flow.start());
-    const pa = await until(a.page, () => window.__pt.G.phase === 'play', null, 20000), pb = await until(page, () => window.__pt.G.phase === 'play', null, 20000);
+    const pa = await until(a.page, () => window.__pt.G.phase === 'play', null, 32000), pb = await until(page, () => window.__pt.G.phase === 'play', null, 32000);
     s.check('both phones reach play', pa && pb, [(await st(a.page)).phase, (await st(page)).phase]);
     await sleep(1500);
     let A = await st(a.page), B = await st(page);
@@ -395,13 +395,13 @@ const SC = {
     await a.page.evaluate(() => window.__pt.mods.Flow.prepAR()); await page.evaluate(() => window.__pt.mods.Flow.prepAR());
     await until(a.page, () => window.__pt.G.lobby.canStart === true, null, 15000);
     await a.page.evaluate(() => window.__pt.mods.Flow.start());
-    const again = await until(a.page, () => window.__pt.G.phase === 'play', null, 20000) && await until(page, () => window.__pt.G.phase === 'play', null, 20000);
+    const again = await until(a.page, () => window.__pt.G.phase === 'play', null, 32000) && await until(page, () => window.__pt.G.phase === 'play', null, 32000);
     s.check('a second match, with respawns, is running on both phones', again && (await a.page.evaluate(() => window.__pt.G.set.lives)) === 0, [(await st(a.page)).phase, (await st(page)).phase]);
     await sleep(1000);
     await page.reload(); await page.waitForFunction(() => window.__pt && window.__pt.ready, null, { timeout: 25000 }); await page.evaluate(helpers);
     await page.evaluate(() => { window.__pt.G.profile.name = 'BRAVO'; });
     let rerr = null; try { await page.evaluate((c) => window.__pt.mods.Flow.join(c), code2); } catch (e) { rerr = e.message; }
-    const back = await until(page, () => window.__pt.G.phase === 'play', null, 20000);
+    const back = await until(page, () => window.__pt.G.phase === 'play', null, 32000);
     B = await st(page);
     s.check('the friend is back in the running match, with camera and location still off', !rerr && back && B.world === 'ar' && B.pose.camera === false && !B.pose.fix, [rerr, B.phase, B.world, B.pose.camera, B.pose.fix, await a.page.evaluate(() => [window.__pt.G.phase, window.__pt.G.result && window.__pt.G.result.reason, window.__pt.G.clock.left])]);
     const offer = await until(page, () => { const b = document.getElementById('btnAimAsk'); return !!b && b.offsetParent !== null && /Switch the camera on/.test(b.textContent); }, null, 12000);
@@ -479,7 +479,7 @@ async function visionDuel(s, base, clip, hit, metres = 12) {
     await until(a.page, () => window.__pt.G.lobby.canStart === true, null, 15000);
     await a.page.bringToFront();
     await a.page.evaluate(() => window.__pt.mods.Flow.start());
-    const play = await until(a.page, () => window.__pt.G.phase === 'play', null, 20000) && await until(page, () => window.__pt.G.phase === 'play', null, 20000);
+    const play = await until(a.page, () => window.__pt.G.phase === 'play', null, 32000) && await until(page, () => window.__pt.G.phase === 'play', null, 32000);
     s.check(tag + ': both phones reach play', play, [(await st(a.page)).phase, (await st(page)).phase]);
     if (!play) return;
     const playAt = await a.page.evaluate(() => window.__pt.G.now);
@@ -613,7 +613,7 @@ SC.onelife = async (browser, base) => {
   const set = await page.evaluate(() => ({ lives: window.__pt.G.set.lives, mins: window.__pt.G.set.mins, world: window.__pt.G.set.world, n: window.__pt.G.lobby.players.length, note: (document.getElementById('btnMatch').click(), window.__a.text('#lbLivesNote')) }));
   s.check('a real-world lobby starts as a one-life round of 3 minutes', set.lives === 1 && set.mins === 3 && set.world === 'ar' && set.n === 3 && /one life/i.test(set.note || ''), set);
   await a.page.evaluate(() => window.__pt.mods.Flow.start());
-  const pa = await until(a.page, () => window.__pt.G.phase === 'play', null, 20000), pb = await until(page, () => window.__pt.G.phase === 'play', null, 20000);
+  const pa = await until(a.page, () => window.__pt.G.phase === 'play', null, 32000), pb = await until(page, () => window.__pt.G.phase === 'play', null, 32000);
   s.check('both phones reach play', pa && pb, [(await st(a.page)).phase, (await st(page)).phase]);
   await a.page.evaluate(() => window.__a.watchEnd()); await page.evaluate(() => window.__a.watchEnd());
   await sleep(1200);
@@ -626,7 +626,7 @@ SC.onelife = async (browser, base) => {
   s.check('the host tags the friend out', !B.self.alive && B.mine.deaths === 1 && A.mine.kills === 1, [A.mine, B.mine]);
   await page.bringToFront(); await sleep(900);
   const card = await page.evaluate(() => { const c = document.getElementById('hudRespawn'), o = c.querySelector('.h-out'), cam = document.getElementById('cam'), g = window.__pt.G; return { card: window.__a.shown('#hudRespawn'), head: o.textContent.trim(), headShown: getComputedStyle(o).display !== 'none', by: window.__a.text('#hudRsBy'), n: window.__a.text('#hudRsN'), lab: window.__a.text('#hudRsInLab'), dead: document.getElementById('hud').classList.contains('dead'), camFilter: getComputedStyle(cam).filter, camLive: cam.videoWidth > 0 && !cam.paused && getComputedStyle(cam).display !== 'none', ar: document.body.classList.contains('ar'), phase: g.phase, respawnAt: g.self.respawnAt, lives: g.self.lives }; });
-  s.check('the friend gets OUT THIS ROUND, with who did it and how many are still in', card.card && card.headShown && /^out this round$/i.test(card.head) && card.by === 'ALPHA' && card.n === '2' && /^still in$/i.test(card.lab || ''), card);
+  s.check('the friend reads that he is out, who did it and who is still in by name', card.card && card.headShown && card.head === 'You are out' && card.by === 'ALPHA' && /^Still in: .*ALPHA/.test(card.lab || ''), card);
   s.check('over a grey camera picture', card.dead && card.ar && card.camLive && /grayscale\(1\)/.test(card.camFilter), [card.camFilter, card.camLive]);
   await s.shot(page, 'friend-out');
   await sleep((K.RULES.respawn + 1.2) * 1000);
@@ -863,7 +863,7 @@ SC.cover = async (browser, base) => {
     await g.evaluate(() => { window.__cover.slow = 150; const e = document.getElementById('cfg-cover'); (e.matches('button,input') ? e : e.querySelector('button,input') || e).click(); }); await sleep(600); s.check('switched on there: it is brought, once', (await g.evaluate(() => window.__cover.gets)) === 1, await g.evaluate(() => window.__cover.gets)); await until(g, () => window.__pt.mods.Room.have, null, 10000); t = await row(); s.check('and the line says what it does', /hide/.test(t) && !/MB/.test(t), t);
     await g.evaluate(() => { window.__pt.mods.Flow.go ? window.__pt.mods.Flow.go('home') : 0; return window.__pt.mods.Flow.practice({ mode: 'ffa', world: 'sim', botCount: 2, botLevel: 1, mins: 5 }); }); await until(g, () => window.__pt.G.phase === 'play', null, 25000); await sleep(500); const y = await g.evaluate(() => ({ state: window.__pt.mods.Room.state, looks: window.__cover.looks, cover: !!window.__pt.ctx.R.scene.getObjectByName('cover'), world: window.__pt.G.world })); s.check('in the training yard it is off and costs nothing', y.world === 'sim' && y.state === 'off' && y.looks === 0 && !y.cover, y); await g.evaluate(() => window.__pt.mods.Flow.leave()); await sleep(900);
     // nobody has to do the floor look
-    await g.evaluate(() => window.__pt.mods.Flow.practice({ mode: 'ffa', world: 'ar', botCount: 1, botLevel: 1, mins: 5 })); const t0 = Date.now(); await until(g, () => window.__pt.G.phase === 'countdown', null, 15000); await glide(g, 0, 10, 0, 100); const went = await until(g, () => window.__pt.G.phase === 'play', null, 20000); s.check('a player who does not look at the floor plays all the same, soon', went && Date.now() - t0 < 16000, (Date.now() - t0) / 1000); s.check('and nobody is hidden from him', (await g.evaluate(() => window.__pt.mods.Room.ready)) === false, await g.evaluate(() => window.__pt.mods.Room.state));
+    await g.evaluate(() => window.__pt.mods.Flow.practice({ mode: 'ffa', world: 'ar', botCount: 1, botLevel: 1, mins: 5 })); const t0 = Date.now(); await until(g, () => window.__pt.G.phase === 'countdown', null, 15000); await glide(g, 0, 10, 0, 100); const went = await until(g, () => window.__pt.G.phase === 'play', null, 32000); s.check('a player who does not look at the floor plays all the same, soon', went && Date.now() - t0 < 16000, (Date.now() - t0) / 1000); s.check('and nobody is hidden from him', (await g.evaluate(() => window.__pt.mods.Room.ready)) === false, await g.evaluate(() => window.__pt.mods.Room.state));
     // held up all the while: nobody has told what a metre is, so the line comes in the match itself, once he has played a few seconds, and goes when he looks down (it could never be seen here: the stand-in left out the look's word for it)
     const line = () => g.evaluate(() => { const e = document.getElementById('hudPrompt'); return window.__pt.G.phase === 'play' && /is-on/.test(e.className) && e.getClientRects().length ? e.innerText.replace(/\s+/g, ' ').trim() : ''; }); await g.evaluate(() => { window.__pt.mods.Bots.tick = () => {}; }); let said = ''; for (let i = 0; i < 60 && !said; i++) { await sleep(400); said = await line(); }
     s.check('held up all through the 3-2-1: the line for the floor comes in the match', /^Point at the floor and turn slowly/.test(said), said || await g.evaluate(() => window.__pt.mods.Room.debug().floor)); await s.shot(g, 'floor-in-play');

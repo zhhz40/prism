@@ -51,6 +51,20 @@ export function heldAim(a, lag, roll, s, now, calm, o) {
 }
 /** A blast in the real world (R.jolt, 0 to 1, squared already as the engine shakes its own camera on the range: there the camera is the phone's, so the weapon takes it) -> o [pitch, yaw, roll (degrees)]. */
 export function joltAt(j, now, calm, o) { const k = Math.min(1, j || 0); for (let i = 0; i < 3; i++) o[i] = k * (2 + 0.4 * i) * (calm ? HELD.calm : 1) * Math.sin(now * (41 + 13 * i) + i); return o; }
+/** A hit on me: weapon and hands are knocked away from the side it came from and a spring brings them back, in the real world and on the range (SPEC 14.16). The dot, the aim and the picture of the
+ *  camera stay where they are. x, back: metres; yaw, roll: degrees, each at its top; gap: seconds between two knocks; light: of a hit under 30; calm: with reduced motion; ads: with Scope up. */
+export const KNOCK = { w: 30, z: 0.7, gap: 0.34, light: 0.58, calm: 0.3, ads: 0.35, x: 0.025, back: 0.022, yaw: 2, roll: 3 };
+export const newKnock = () => ({ at: -9, side: spring(), back: spring() });
+/** fromYaw: where it came from (degrees; null: nobody knows: straight back at me), yaw: where I look, amt: what it took. -> was it a knock? */
+export function knock(s, now, fromYaw, yaw, amt, calm) {
+  if (!(amt > 0) || (now >= s.at && now - s.at < KNOCK.gap)) return false;
+  const k = (amt < 30 ? KNOCK.light : 1) * (calm ? KNOCK.calm : 1), a = Number.isFinite(fromYaw) ? (fromYaw - yaw) * DEG : 0; s.at = now; kick(s.side, -Math.sin(a) * k, KNOCK.w, KNOCK.z); kick(s.back, Math.cos(a) * k, KNOCK.w, KNOCK.z); return true;
+}
+/** One frame on -> o [right, back (m), yaw, roll (degrees)]. */
+export function stepKnock(s, dt, ads, o) {
+  stepSpring(s.side, dt, KNOCK.w, KNOCK.z); stepSpring(s.back, dt, KNOCK.w, KNOCK.z); const k = 1 - (1 - KNOCK.ads) * ads, x = s.side.x * k;
+  o[0] = x * KNOCK.x; o[1] = s.back.x * k * KNOCK.back; o[2] = -x * KNOCK.yaw; o[3] = -x * KNOCK.roll; return o;
+}
 /** Critically damped follower, stepped exactly for any dt: x chases `target` and never swings past a steady one. */
 export function critStep(s, target, w, dt) {
   const e = Math.exp(-w * dt), d = s.x - target, c = s.v + w * d;
@@ -152,6 +166,7 @@ const A = {
   shotAt: -9, shotW: '', hue: 0, flash: 0, glare: 0, flashRoll: 0, flashSize: 1, flashLong: 1, gasA: 0, gasB: 1, heat: 0, wispAt: 0, boltT: 9, pumpAt: -1, pumpT: 9, pumpX: 0, boltX: 0, strip: 0, spin: 0, spinTo: 0,
   raise: 0, fresh: true, to: '', stow: 0,        // stow: how far the blaster is put away for a grenade in the hands
   rl: { on: false, w: '', dur: 1, t: 0, pt: 0, synced: false, w8: 0, g: null, empty: true, body: null, track: null, seats: null },
+  knock: newKnock(), shove: [0, 0, 0, 0],       // a hit on me: its springs, and what they do to what is held in this frame
   press: spring(), run: 0,                       // held fire: how far it is leaned into, and shots without a pause
   carry: 0, fast: 0,                             // how far it is lowered at a fast walk, and how long that walk has lasted
   gd: { on: false, t: 0, dur: 0.5, amp: 1 },
@@ -483,7 +498,7 @@ function heldHeavy(now, self) {
 }
 function respawn() {
   A.blaze = null; A.look = false; A.rl.on = false; A.gd.on = false; A.heat = 0; A.flash = 0; A.glare = 0; A.climb = 0; A.src = ''; A.fresh = true; A.swing.on = false; A.stow = 0; A.work.fill(0); A.carry = A.fast = 0; dropHands();
-  resetMotion(M);
+  resetMotion(M); A.knock = newKnock();
   A.run = 0; for (const s of [A.press, A.kz, A.kp, A.kr, A.ky, A.jx, A.jy, A.jr, A.lagX, A.lagY, A.lagR]) { s.x = 0; s.v = 0; }
 }
 function listen(bus) {
@@ -497,6 +512,7 @@ function listen(bus) {
   bus.on('gadget', (e) => { if (e && e.mine) startGadget(e.g); });
   bus.on('inspect', (e) => { if (!e || e.mine !== false) startInspect(); });
   bus.on('swing', (e) => { if (e && e.mine) onSwing(e); });
+  bus.on('damage', (e) => { if (e && e.me && S.G.self && S.G.self.alive) knock(A.knock, S.G.now || 0, e.fromYaw, S.G.self.yaw, (e.amt || 0) + (e.absorbed || 0), A.calm); });
   bus.on('dry', () => { kick(A.jr, 0.5, 30, 0.5); kick(A.jy, -0.0012, 30, 0.5); A.strip = 1; });
   bus.on('spawn', (e) => { if (e && e.me) respawn(); });
   bus.on('phase', (e) => { if (e && e.to === 'countdown') { respawn(); freeGuns(); queueLoadout(); } });
@@ -662,7 +678,7 @@ function syncScene(dt, now) {
   const busy = G.phase === 'play' && !!self && self.alive !== false;
   if (stepPacks(busy ? 2.5 : 9, R.renderer)) { /* that was this frame's share */ } else if (stepMake(busy ? 2.5 : 9, G, armed(), Viewmodel._dbg.built, R.quality === 0)) { /* so was this */ } else if (S.arrived || S.next) swapIn(busy ? 2.5 : 9);
   if (R.env !== S.env || G.world !== S.envWorld || placeEnv() !== S.envPlace) { S.env = R.env; S.envWorld = G.world; S.envPlace = placeEnv(); for (const w of Object.keys(S.looks)) envLook(S.looks[w], envFor(S.looks[w].real, false)); }
-  if (!((G.phase === 'countdown' || G.phase === 'play' || moment) && self)) {
+  if (!(((G.phase === 'countdown' && !(G.clock && G.clock.walk)) || G.phase === 'play' || moment) && self)) {      // while friends walk apart the weapon is down: it is drawn with the 3-2-1
     S.root.visible = false; A.raise = 0; A.fresh = true; A.rl.on = false; A.look = false; S.roomSet = false; resetMotion(M); A.stow = 0; dropHands();
     const slots = (G.self && G.self.slots) || (G.profile && G.profile.slots); if (slots !== S.slotsOf || (slots && slots.join() !== S.slotKey)) { S.slotsOf = slots; S.slotKey = slots ? slots.join() : ''; freeGuns(); queueLoadout(); }
     warm(8, true); keepSteps(); stepPictures(); return false;
@@ -712,7 +728,7 @@ function stepMove(dt, self) {
 function stepRecoil(dt, now, gun, self) {
   stepBlow(A.kz, dt, A.kw, A.kzeta); stepBlow(A.kp, dt, A.kw, A.kzeta);
   stepSpring(A.kr, dt, A.kw * 1.2, A.kzeta * 0.8); stepSpring(A.ky, dt, A.kw * 1.1, A.kzeta);
-  stepSpring(A.jx, dt, 24, 0.5); stepSpring(A.jy, dt, 24, 0.5); stepSpring(A.jr, dt, 22, 0.45);
+  stepSpring(A.jx, dt, 24, 0.5); stepSpring(A.jy, dt, 24, 0.5); stepSpring(A.jr, dt, 22, 0.45); stepKnock(A.knock, dt, A.ads, A.shove); if (S.lefty) for (const i of [0, 2, 3]) A.shove[i] *= -1;      // the left hand's picture is mirrored
   A.heat *= Math.exp(-1.1 * dt); A.strip = damp(A.strip, 0, 10, dt); A.climb *= Math.exp(-CLIMB_FALL * dt);
   A.spin = damp(A.spin, A.spinTo, 26, dt);
   const bo = gun.def.bolt, b0 = A.boltT; A.boltT += dt;
@@ -807,6 +823,7 @@ function poseRig(gun, self, now, gdT) {
   rz -= A.strafe * 2.4 * free; px -= A.strafe * 0.005 * free; pz += A.fwd * 0.006 * free; py -= Math.abs(A.fwd) * 0.002 * free;
   // recoil (back, climb, a twist) and handling jolts
   pz += A.kz.x; py += A.kz.x * 0.12 + A.kp.x * 0.0006 + A.jy.x; px += A.jx.x; rx += A.kp.x + A.climb; rz += A.kr.x + A.jr.x; ry += A.ky.x;
+  const hit = A.shove; px += hit[0]; pz += hit[1]; ry += hit[2]; rz += hit[3];      // knocked by a hit on me
   // the gun sags while the support hand is away throwing
   if (gdT >= 0) { const k = pulse01(gdT, 0, 0.25, 0.6, 1) * A.gd.amp; py -= 0.010 * k; rx -= 2.2 * k; rz -= 3 * k; px += 0.006 * k; }
   // what the hands' work does to it (handmove.js): a reload, the bolt or the pump after a shot; and a fast walk carries it low
@@ -833,7 +850,7 @@ function handFeel(now) {
   f.x = sb * 0.0075 * b - A.strafe * 0.005 - A.lagX.x * 0.0016; f.z = A.fwd * 0.006 + low * 0.03;
   f.y = (Math.sin(now * 1.7) * 0.0026 + Math.sin(now * 0.93 + 1.3) * 0.0013) * br + (cb * 0.0050 - 0.004) * b - A.lagY.x * 0.0014 - low * 0.30;
   f.rx = Math.sin(now * 1.31 + 0.5) * 0.9 * br + cb * 0.8 * b - A.lagY.x; f.ry = Math.sin(now * 0.83) * 0.6 * br + sb * 0.6 * b + A.lagX.x; f.rz = Math.sin(now * 1.7 - 0.6) * 0.5 * br + sb * 1.4 * b - A.strafe * 2.4 + A.lagX.x * 0.5;
-  return f;
+  const hit = A.shove; f.x += hit[0]; f.z += hit[1]; f.ry += hit[2]; f.rz += hit[3]; return f;
 }
 /** Named hand keys, resolved into gun space. 'low', 'wind' and 'throw' live in view space, so they look the same with
  *  every blaster; the rest are places on the blaster, wherever its parts are at the moment. */

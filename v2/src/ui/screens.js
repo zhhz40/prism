@@ -4,10 +4,12 @@
 // Only the screen that is showing is attached, so #btnLeave always means "the leave button you can see".
 import qrcode from 'qrcode-generator';
 import { DEFAULT_CFG, NAME_MAX, cleanName, setCfg, saveProfile, commit } from '../core/store.js';
+import { nextTry } from '../net/net.js';
 import {
   VERSION, RULES, WEAPONS, GADGETS, GADGET_IDS, MODES, MODE_IDS, MINUTES, BOT_LEVELS, SPACES, SPACE_IDS,
-  TEAM, XP, BOSS_EVERY, PERKS, PERK_IDS, oneLife, xpForLevel, levelForXp, rankForLevel,
+  TEAM, XP, BOSS_EVERY, PERKS, PERK_IDS, oneLife, xpForLevel, levelForXp, rankForLevel, isReadyName, readyName, FIX_WAIT,
 } from '../core/const.js';
+import { duelEnd, duelFor, rival } from '../core/duel.js';
 import { ITEMS, CHANCE_COST, grant, lengthMul, tally, worthOf } from '../core/economy.js';
 import { Shop, cashAmount, counter, dailyInfo, claimDailyNow, gunArt } from './shop.js';
 import { openCross, putCross } from './cross.js';
@@ -15,6 +17,8 @@ import { openCheck } from './check.js';
 import { makeCoverCard, makeCoverRow, makeFloorAsk, makeLoadLine } from './realcover.js';
 import { runCheck } from '../client/check.js';
 import { openMove } from './move.js';
+import { openTop } from './top.js';
+import { Tops, sameTops } from '../client/tops.js';
 import { installed, again } from '../client/app.js';
 import { Move, blank } from '../client/move.js';
 import { makeStage, askStill, modePic } from './stage.js';
@@ -25,8 +29,8 @@ let root = null, layerEl = null, pauseHost = null, modalHost = null, toastBox = 
 const S = {
   phase: null, screen: null, el: null, parts: null, sig: {},
   modal: null, pause: null, chance: null, net: 'idle', introDone: false,
-  lobbyAt: 0, inviteOff: '', inviteOver: '', cfgTab: 'controls', hitPicked: false, sent: false, seen: null, fresh: null, startAsked: false, arFor: '', arAsked: false, arErrors: [], arBusy: false, botSkill: 2,
-  end: null, toasts: [], sticky: {}, clock: 0, sup: null, supAt: -9, busyToken: 0, xpShown: -1, dayShown: '', dayAt: 0,
+  lobbyAt: 0, inviteOff: '', inviteOver: '', cfgTab: 'controls', hitPicked: false, sent: false, seen: null, fresh: null, startAsked: false, backTried: false, arFor: '', arAsked: false, arErrors: [], arBusy: false, botSkill: 2,
+  end: null, toasts: [], sticky: {}, lost: {}, clock: 0, sup: null, supAt: -9, busyToken: 0, xpShown: -1, dayShown: '', dayAt: 0,
   matchAt: 0, tried: '', aimAsk: null, aimBusy: false, aimOff: false, aimHold: 0, endHold: false,
 };
 const adPaid = new WeakSet();          // results whose "double the match cash" was already granted
@@ -147,7 +151,7 @@ function fitText(el, min) {
 function ensureName() {
   const p = G.profile; if (!p) return;
   if (cleanName(p.name)) return;
-  p.name = 'Player ' + (G.test ? 4821 : 1000 + Math.floor(Math.random() * 9000));
+  p.name = readyName(G.test ? 7 : Math.random() * 1e6);
   saveProfile(p);
 }
 const fullscreenOn = () => !!(document.fullscreenElement || document.webkitFullscreenElement);
@@ -260,6 +264,13 @@ function toast(text, kind, stickyKey) {
   if (!t.sticky) t.timer = setTimeout(() => dropToast(t), TOAST_MS[k]);
   return t;
 }
+/** "Sam lost the line. 20": stands and counts while his place is kept, until he is back or gone (Host says so with the same name). True when this line was one of those. */
+function lineToast(e) {
+  const key = 'line ' + e.who, n = h('b', { class: 'sc-mono', 'aria-hidden': 'true' }), end = performance.now() + e.left * 1000; clearInterval(S.lost[key]); sticky(key, null); if (!(e.left > 0)) return false;
+  sticky(key, e.text, 'warn'); const t = S.sticky[key]; if (!t) return true; t.el.append(n); let was = 0;
+  const tick = () => { const left = Math.ceil((end - performance.now()) / 1000); if (left <= 0 || !inMatch(G.phase)) { clearInterval(S.lost[key]); sticky(key, null); } else if (left !== was) n.textContent = was = left; };
+  tick(); S.lost[key] = setInterval(tick, 200); return true;
+}
 /** A toast that stays until it is cleared (connection trouble). text = null clears it. */
 function sticky(key, text, kind) {
   const old = S.sticky[key];
@@ -273,21 +284,24 @@ const SIGNS = {
   camera: [['rect', { x: 5, y: 12, width: 38, height: 24, rx: 3 }], ['circle', { cx: 24, cy: 24, r: 6.5 }], ['path', { d: 'M38 17h.1' }]],
   move: [['rect', { x: 12, y: 16, width: 24, height: 15, rx: 2, transform: 'rotate(-14 24 24)' }], ['path', { d: 'M5 27a20 20 0 0 1 5-14M4 18l6-5 2 7M43 21a20 20 0 0 1-5 14M44 30l-6 5-2-7' }]],
   floor: [['circle', { cx: 24, cy: 8, r: 4 }], ['path', { d: 'M24 12v13M17 17l7-2 7 2M24 25l-5 12M24 25l5 12' }], ['path', { d: 'M13 33c-5 1-8 3-8 5 0 4 8 6 19 6s19-2 19-6c0-2-3-4-8-5' }]],
+  dot: [['circle', { cx: 24, cy: 8, r: 4.5 }], ['path', { d: 'M24 13v16M14 21l10-4 10 4M24 29l-6 14M24 29l6 14' }], ['circle', { cx: 24, cy: 20, r: 2.5, fill: 'currentColor' }]],
+  hold: [['circle', { cx: 24, cy: 19, r: 14 }], ['path', { d: 'M19 44V21a5 5 0 0 1 10 0v23' }]],
+  hide: [['rect', { x: 5, y: 20, width: 24, height: 24, rx: 1 }], ['circle', { cx: 36, cy: 11, r: 4.5 }], ['path', { d: 'M36 16v15M36 31l-3 13M36 31l5 13M36 20l-7 4' }]],
   turn: [['rect', { x: 6, y: 5, width: 15, height: 26, rx: 2.5 }], ['rect', { x: 17, y: 27, width: 26, height: 15, rx: 2.5 }], ['path', { d: 'M28 9c7 0 11 4 11 11M35 17l4 4 4-4' }]],
 };
 const sign = (name) => svg('0 0 48 48', 'sc-sign', SIGNS[name]);
 /** Once per phone, before the camera is first asked for in the real world (SPEC 13.12): what the phone asks and why, how
  *  to play safely, and behind More the whole of it. then() runs inside the tap on Continue, so it may ask for permissions. */
-function safetyFirst(then, opener) {
-  if (G.cfg.arSafety) { then(); return; }
+function safetyFirst(then, opener, always) {
+  if (G.cfg.arSafety && !always) { then(); return; }
   openModal('safety', 'Before you play', (body, foot) => {
     const card = (pic, head, text) => h('li', { class: 'sc-ask' }, sign(pic), h('b', { text: head }), h('span', { text }));
     const rest = h('div', { class: 'sc-ask-more', hidden: true }, h('ul', { class: 'sc-list' }, SAFETY.map((t) => h('li', { text: t }))), h('p', { class: 'sc-note', id: 'scPrivacy', text: PRIVACY }));
-    add(body, [h('ul', { class: 'sc-asks' }, card('camera', 'Camera', 'Shows your room. The picture never leaves this phone.'), card('move', 'Motion', 'You aim by moving the phone.'),
-      card('floor', 'Floor', 'Clear it. Stay off stairs, roads and roofs.')), rest]);
+    add(body, [h('ul', { class: 'sc-asks' }, card('camera', 'Camera', 'Shows what you see. The picture stays on this phone.'), card('move', 'Motion', 'You aim by moving the phone.'),
+      card('floor', 'Look up', 'Keep apart. Stay off roads and stairs. Never aim at strangers.')), rest]);
     const ok = button('Continue', { id: 'btnSafetyOk', cls: 'sc-primary', tail: 'arrow', on: () => { setCfg(G, 'arSafety', true); closeModal(); then(); } });
     ok.setAttribute('data-autofocus', '');
-    add(foot, [moreButton('btnSafetyMore', rest), h('p', { class: 'sc-hint sc-foot-text', text: 'Your phone asks next. Tap Allow.' }), ok]);
+    add(foot, [moreButton('btnSafetyMore', rest), h('p', { class: 'sc-hint sc-foot-text', text: 'Next, tap Allow.' }), ok]);
   }, opener);
 }
 /** A quiet button that opens the rest of a sheet under what is there, and brings it into view. */
@@ -304,14 +318,14 @@ const room = () => (ctx && ctx.mods && ctx.mods.Room) || null;
 function syncRoom(now) {
   const R = room(); if (!R) return; const fight = G.phase === 'countdown' || G.phase === 'play', ask = R.ask;
   if (!S.rcAsk && (ask || R.load)) { S.rcAsk = makeFloorAsk(h); S.rcLoad = makeLoadLine(h); ctx.dom.toasts.append(S.rcAsk.el, S.rcLoad.el); }
-  if (S.rcAsk) { const on = !!ask && G.phase === 'countdown' && !G.paused;      /* in the match it is one of the HUD's lines, the last of them */ S.rcAsk.set(on ? ask.part : null); if (on !== S.rcOn) { S.rcOn = on; ctx.dom.stage.classList.toggle('asking', on); } S.rcLoad.set(R.load && !S.modal && S.screen !== 'lobby' ? R.load : null); }
+  if (S.rcAsk) { const on = !!ask && G.phase === 'countdown' && !G.clock.walk && !G.paused;      /* in the match it is one of the HUD's lines, the last of them */ S.rcAsk.set(on ? ask.part : null); if (on !== S.rcOn) { S.rcOn = on; ctx.dom.stage.classList.toggle('asking', on); } S.rcLoad.set(R.load && !S.modal && S.screen !== 'lobby' ? R.load : null); }
   if (S.screen === 'lobby' && S.parts && S.parts.floor) { S.parts.floor.set(ask ? ask.part : null); S.parts.load.set(R.load || null); }
   if (now - (S.rcAt || 0) < 0.5 && now >= (S.rcAt || 0)) return; S.rcAt = now;
   if (S.modal && S.modal.cover) S.modal.cover.set();
   if (S.screen === 'home' && !S.rcKnew && canAR()) { S.rcKnew = true; R.learn(true); R.warm(); }      // what this phone can do is known by the time a match starts
   if (S.screen === 'lobby' && G.set.world === 'ar') { R.learn(true); if (G.pose && G.pose.camera) R.warm(); }
-  // a phone that cannot: said once, after a match in the real world, never over one
-  if (fight) S.rcFought = G.world === 'ar'; else if (S.rcFought && (S.screen === 'end' || S.screen === 'home')) { const t = R.cannot(); if (t) toast(t, 'info'); }
+  // a phone that cannot: said once, after a match in the real world with a bot in it, never over one
+  if (fight) S.rcFought = G.world === 'ar' && [...G.players.values()].some((p) => p.bot); else if (S.rcFought && (S.screen === 'end' || S.screen === 'home')) { const t = R.cannot(); if (t) toast(t, 'info'); }
 }
 /** A cover over the menu while a match that was just asked for is starting. Returns the function that takes it away. */
 function starting() {
@@ -342,8 +356,8 @@ const SAFETY = [
   'Stop walking before you look at the screen.',
   'Mind people who are not playing.',
 ];
-const PRIVACY = 'Your camera picture stays on this phone. It shows the game over your surroundings, tells the game who is in your sights and finds real walls and furniture; it is never sent or saved. '
-  + 'With friends, your position, which bots you can see and a few open spots near you go only to the phones in your match, while it runs.';
+const PRIVACY = 'Your camera picture stays on this phone. It shows the game over your surroundings, tells the game who is in your sights, also by the colour of their top, and finds real walls and furniture; it is never sent or saved. '
+  + 'With friends, the colour of your top if you say it, your position, which bots you can see and a few open spots near you go only to the phones in your match, while it runs.';
 /** The stage says when a sheet is open (class "sheet"): a sheet can open over a running match (the note before the
  *  camera is first asked for), and the HUD's buttons must not lie on top of it then (hud.css). */
 const markSheet = () => { const st = ctx && ctx.dom && ctx.dom.stage; if (st) st.classList.toggle('sheet', !!S.modal); if (bus) bus.emit('sheet', !!S.modal); };
@@ -382,7 +396,7 @@ function trapTab(e, box) {
 }
 
 // ---------------------------------------------------------------- home
-const plainName = (n) => (/^Player \d{4}$/.test(n || '') ? '' : cleanName(n || ''));      // '' for the name the game gave itself
+const plainName = (n) => (isReadyName(n) ? '' : cleanName(n || ''));      // '' for the name the game gave itself
 const canAR = () => { const s = support(); return !!(s.secure && s.camera && s.motion); };
 function nameField(label, o = {}) {
   const el = h('input', { id: 'nameInput', class: 'sc-in', type: 'text', maxlength: String(NAME_MAX), autocomplete: 'off', autocapitalize: 'words', autocorrect: 'off', spellcheck: 'false', enterkeyhint: 'done', placeholder: o.placeholder });
@@ -406,7 +420,7 @@ const placeOf = (set) => (set.world === 'ar' ? (SPACES[set.space] ? set.space : 
 const soloWords = (set) => MODES[set.mode].name + ' · ' + (placeOf(set) === 'sim' ? 'Range' : SPACES[placeOf(set)].name);
 
 function buildHome() {
-  const invite = hashCode(), no3d = !ctx.R, intro = !S.introDone && !G.test;
+  const invite = hashCode() || (S.inviteOff ? '' : Flow.seat()), no3d = !ctx.R, intro = !S.introDone && !G.test;
   const stage = makeStage({ h, G, vm: () => (ctx.mods && ctx.mods.Viewmodel) || null });
   if (intro) setTimeout(() => { S.introDone = true; if (S.el) S.el.classList.remove('sc-intro'); }, 500);
   S.introDone = S.introDone || !intro;
@@ -460,23 +474,59 @@ function buildHome() {
   paintProfile(); paintWallet(true);
   return el;
 }
+/** The link was opened inside another app (a chat's own little browser), and no camera comes through there: the browser it has to go to. '': all is well here. */
+function elsewhere() {
+  const ua = navigator.userAgent || '', apple = /iPhone|iPad/.test(ua);
+  if (!window.isSecureContext || navigator.standalone || !(navigator.maxTouchPoints > 0)) return '';
+  return (apple ? !/Safari\//.test(ua) : /; wv\)/.test(ua)) || !(navigator.mediaDevices && navigator.mediaDevices.getUserMedia) ? (apple ? 'Safari' : 'Chrome') : '';
+}
 /** A friend's link opens here: who asks, my name, Join. When the game is over the same place says so. */
 function buildInvite(code, stage, err, intro) {
   const from = hashName(), title = h('h1', { class: 'sc-title sc-inv-title', text: from ? from + ' wants to play' : 'You are invited' });
   const line = h('p', { class: 'sc-promise', text: 'Prism Tag. Your phone is the weapon.' }), turn = h('p', { class: 'sc-turn' }, sign('turn'), h('span', { text: 'Play it sideways.' }));
   const name = nameField('What should friends call you?', { own: true, placeholder: 'Your name' });
-  const join = button('Join', { id: 'btnJoin', cls: 'sc-big sc-primary', tail: 'arrow', on: doJoin }), no = button('Not now', { id: 'btnNotNow', snd: 'ui_back', on: () => { S.inviteOff = code; showScreen('home', true); } });
+  const join = button('Join', { id: 'btnJoin', cls: 'sc-big sc-primary', tail: 'arrow', on: doJoin }), no = button('Not now', { id: 'btnNotNow', snd: 'ui_back', on: () => { S.inviteOff = code; const wait = S.parts.waiting; showScreen('home', true); if (wait) Flow.reset(); } });
   const host = button('Create game', { id: 'btnHost', cls: 'sc-big sc-primary', sub: 'Send a link, play together', tail: 'arrow', on: doHost, });
+  name.input.setAttribute('enterkeyhint', 'go'); name.input.addEventListener('keydown', (e) => { if (e.key === 'Enter') doJoin(); });
   const ask = h('div', { class: 'sc-inv-ask' }, name.el, join), over = h('div', { class: 'sc-inv-ask', hidden: true }, host);
   S.parts = { stage, invite: code, title, line, join, host, ask, over, err, name: name.input };
+  const to = elsewhere();
+  if (to) {
+    line.textContent = 'Open this link in ' + to + ' to play.';
+    const copy = button('Copy link', { id: 'btnElsewhere', cls: 'sc-big sc-primary', on: async () => { let ok = false; try { await navigator.clipboard.writeText(window.location.href); ok = true; } catch (e) { /* not allowed here */ } setLabel(copy, ok ? 'Link copied' : 'Copy link'); homeError(ok ? 'Now open ' + to + ' and paste it there.' : 'Hold the link in your chat and choose ' + to + '.'); } });
+    ask.replaceChildren(copy);
+  }
   return h('section', { class: 'sc-screen sc-home sc-invited' + (intro ? ' sc-intro' : ''), 'aria-label': 'Invite' }, stage.el,
     h('div', { class: 'sc-home-head' }, title, line, turn), h('div', { class: 'sc-actions' }, ask, over, no), err);
 }
+/** Nobody answers behind this link yet. That is the normal moment right after a link was sent: his phone still shows the chat, and a phone lets a page sleep then. So this page waits: it knocks again every 3 s (later
+ *  every 8 s, ten minutes long, and only while somebody looks at it) and goes in by itself. Only a host who said that the game is over ends this at once. */
+function paintWaiting(p) {
+  if (S.parts !== p || p.waiting) return;
+  p.waiting = true; p.title.textContent = 'Waiting for ' + (hashName() || 'your friend'); p.line.textContent = 'It goes on by itself.';
+  p.join.hidden = true; setLabel(S.el.querySelector('#btnNotNow'), 'Home'); homeError(''); fitText(p.title, 24);
+}
+async function waitForHost(p, why) {
+  const here = () => S.screen === 'home' && S.parts === p; let waited = 0;
+  for (let every = nextTry(0); every && here(); every = nextTry(waited)) {
+    paintWaiting(p); homeError(NO_ANSWER.test(why) ? '' : why);
+    if (waited > 60000) p.line.textContent = 'Ask ' + (hashName() || 'your friend') + ' to open the game.';
+    const t = performance.now(); await new Promise((r) => setTimeout(r, every));
+    while (document.hidden) await new Promise((r) => document.addEventListener('visibilitychange', r, { once: true }));
+    if (!here()) return;
+    try { await Flow.join(p.invite, { again: true }); S.inviteOff = p.invite; releaseLater(); return; } catch (e) { why = errText(e, ''); }
+    if (here() && /host ended/i.test(why)) { inviteOver(true); return; }
+    waited += Math.min(performance.now() - t, every + 15000);
+  }
+  if (here()) inviteOver(false);
+}
+const NO_ANSWER = /no match with that code|could not connect to that match/i;
 /** Nobody answers behind this link: said in the place of the invite. Closed by the friend: that is over, and a game of one's
  *  own is the next step. No answer: his phone may just show another app (the one the link was sent with), so try again. */
 function inviteOver(gone) {
   const p = S.parts; if (!p || !p.invite) return;
   if (gone) S.inviteOver = p.invite;
+  p.waiting = false; p.join.hidden = false;
   p.title.textContent = gone ? 'This game has ended' : 'Your friend is not there yet'; p.line.textContent = '';
   p.ask.hidden = gone; p.over.hidden = !gone;
   setLabel(S.el.querySelector('#btnNotNow'), 'Home'); if (!gone) setLabel(p.join, 'Try again');
@@ -486,7 +536,12 @@ function inviteOver(gone) {
 }
 function afterHomeShown() {
   const p = S.parts; p.stage.paint();
-  if (p.invite) fitText(p.title, 24);
+  if (!p.invite) return; fitText(p.title, 24);
+  if (!S.backTried && Flow.seat() === p.invite) { S.backTried = true; backIn(p); }      // this very page was in that game a moment ago: no question, no card, straight back
+}
+async function backIn(p) {
+  p.join.hidden = true; p.title.textContent = 'Going back in…'; p.line.textContent = ''; fitText(p.title, 24);
+  try { await Flow.join(p.invite, { again: true }); S.inviteOff = p.invite; releaseLater(); } catch (e) { if (S.parts === p) { if (/host ended/i.test(errText(e, ''))) inviteOver(true); else waitForHost(p, errText(e, '')); } }
 }
 function saveName(raw) {
   const v = cleanName(raw);
@@ -524,6 +579,7 @@ function homeBusy(which) {
 /** Why a game with friends did not open, with the way on that always works. */
 const lineText = (e, fallback) => { const why = errText(e, fallback); return why + (navigator.onLine === false || /match server/.test(why) ? ' Solo practice works without it.' : ''); };
 async function doHost() {
+  if (!G.cfg.named && !plainName(G.profile.name)) { openName(S.parts.host, doHost); return; }
   homeError(''); homeBusy('host');
   const saved = Store.get('hostSet', null) || {}, set = {};
   if (MODE_IDS.includes(saved.mode)) set.mode = saved.mode;
@@ -538,20 +594,22 @@ async function doHost() {
 function doJoin() {
   const p = S.parts, code = p.invite || cleanCode(p.code.value);
   if (code.length !== 4) { homeError('Enter the 4 letters your friend sent you.'); p.code.focus(); return; }
-  if (p.invite) saveName(p.name.value);
+  if (p.invite) {
+    saveName(p.name.value);
+    if (!G.cfg.named && !plainName(G.profile.name)) { setCfg(G, 'named', true); homeError('Type your name, or tap Join again.'); p.name.focus(); return; }      // once: the next tap goes on with the name he has
+  }
   homeError('');
   const go = async () => {
     if (S.screen !== 'home') return;
     if (motionAimHere()) goFull();
-    homeBusy('join');
+    homeBusy('join'); const slow = p.invite ? setTimeout(() => paintWaiting(p), 4000) : 0;
     try { await Flow.join(code); } catch (e) {
       homeBusy(null); const why = lineText(e, 'Could not join. Check the code and try again.');
-      if (p.invite && S.parts === p && /no match with that code|host ended/i.test(why)) { inviteOver(/ended/i.test(why)); return; }
+      if (p.invite) { if (S.parts === p) { if (/host ended/i.test(why)) inviteOver(true); else waitForHost(p, why); } return; }
       homeError(why);
-      if (p.invite) { setLabel(p.join, 'Try again'); return; }
       if (S.screen === 'home') { p.code.focus(); p.code.select(); }
       return;
-    }
+    } finally { clearTimeout(slow); }
     S.inviteOff = code; releaseLater();
   };
   if (canAR() && motionAimHere()) safetyFirst(go, p.join); else go();
@@ -652,7 +710,7 @@ const CFG_GROUPS = [
     { k: 'invertY', type: 'toggle', label: 'Invert vertical look', when: hasMouse },
   ] },
 ];
-const CFG_HIDDEN = new Set(['arSafety']);             // notes the game keeps for itself, not choices
+const CFG_HIDDEN = new Set(['arSafety', 'named']);             // notes the game keeps for itself, not choices
 /** Any number or switch added to DEFAULT_CFG later still gets a control, under More. */
 function cfgGroups() {
   const known = new Set(CFG_HIDDEN);
@@ -791,7 +849,7 @@ const FAIR_WHY = ['Upgrades and boosts count.', 'Stock weapons, no boosts.'];
 const NET_TEXT = { connecting: 'Connecting…', open: 'Connected', reconnecting: 'Reconnecting…', lost: 'Connection lost', hostbye: 'Host left', closed: 'Offline', idle: '' };
 const isHost = () => G.role !== 'guest';
 /** What a tag needs: the location only where it decides something (host.js, needFix). In a room it never does, so there no phone is asked for it. */
-const needsPlace = (set) => set.hit !== 'cam' || set.mode === 'zone';
+const needsPlace = (set) => set.hit !== 'cam' || set.mode === 'zone', placeOnly = (set) => set.hit === 'gps' || set.mode === 'zone';      // it helps; nothing goes without it
 const people = () => ((G.lobby && G.lobby.players) || []).filter((p) => !p.bot);
 const hostName = () => { const p = people().find((q) => q.host); return (p && p.name) || 'your friend'; };
 
@@ -817,8 +875,9 @@ function buildLobby() {
   P.code = h(host ? 'div' : 'b', { id: 'lobbyCode', class: 'sc-code sc-mono' }); P.net = h('span', { class: 'sc-net', role: 'status' });
   P.arList = h('ul', { class: 'sc-checks' }); P.arErr = h('div', { class: 'sc-ar-errs', role: 'alert' }); P.floor = makeFloorAsk(h);
   P.arBtn = button('I am ready', { id: 'btnPrepAR', k: 'prep', cls: (host ? '' : 'sc-primary ') + 'sc-go', on: () => (G.set.world === 'ar' ? safetyFirst(host ? hostAR : prepAR, P.arBtn) : prepAR()) });
+  P.arTips = h('ul', { class: 'sc-tips', hidden: true }, [['dot', 'Put the dot on a friend.'], ['hold', 'Keep Fire pressed.'], ['hide', 'Hide behind real things.']].map(([k, t]) => h('li', {}, sign(k), h('span', { text: t }))));      // the only quiet minute the group has (SPEC 15.9)
   P.arHead = h('h2', { class: 'sc-h', text: 'Your phone' }); P.arLine = h('p', { class: 'sc-hint', role: 'status' });
-  P.ar = h('section', { class: 'sc-plate sc-lb-ar', 'aria-label': 'Your phone', hidden: host }, host ? null : P.arHead, P.arLine, P.arList, P.arBtn, P.floor.el, P.arErr);
+  P.ar = h('section', { class: 'sc-plate sc-lb-ar', 'aria-label': 'Your phone', hidden: host }, host ? null : P.arHead, P.arLine, P.arErr, P.arList, P.arBtn, P.arTips, P.floor.el);
   let left;
   if (host) {
     P.qrCanvas = h('canvas', { class: 'sc-qr-c' });
@@ -832,8 +891,8 @@ function buildLobby() {
       h('div', { class: 'sc-lb-coderow' }, h('div', { class: 'sc-lb-codecol' }, h('h2', { class: 'sc-h', text: 'Match code' }), P.code, P.net), P.qr),
       h('div', { class: 'sc-lb-send' }, P.share, P.copy), P.link, P.linkNote);
   }
-  P.count = h('span', { class: 'sc-mono sc-count' }); P.list = h('div', { class: 'sc-plist' });
-  const players = h('section', { class: 'sc-plate sc-lb-players', 'aria-label': 'Players' }, h('div', { class: 'sc-lb-head' }, h('h2', { class: 'sc-h', text: 'Players' }), host ? null : h('span', { class: 'sc-lb-in' }, 'Match ', P.code), host ? null : P.net, P.count), P.list);
+  P.count = h('span', { class: 'sc-mono sc-count' }); P.list = h('div', { class: 'sc-plist' }); P.same = h('p', { class: 'sc-hint sc-same', role: 'status' });
+  const players = h('section', { class: 'sc-plate sc-lb-players', 'aria-label': 'Players' }, h('div', { class: 'sc-lb-head' }, h('h2', { class: 'sc-h', text: 'Players' }), host ? null : h('span', { class: 'sc-lb-in' }, 'Match ', P.code), host ? null : P.net, P.count), P.list, P.same);
   // what is played, in one line; the host changes it, a friend reads it, one step deeper
   P.pic = h('span', { class: 'sc-lb-pic' }); P.what = h('b'); P.how = h('small');
   P.match = h('button', { type: 'button', class: 'sc-lb-match', id: 'btnMatch', 'data-k': 'match' }, P.pic, h('span', { class: 'sc-lb-mt' }, P.what, P.how), h('span', { class: 'sc-lb-change' }, h('span', { text: host ? 'Change' : 'Rules' }), icon('arrow')));
@@ -847,7 +906,7 @@ function buildLobby() {
   const foot = h('footer', { class: 'sc-lb-foot' }, P.leave, P.load.el, P.why, P.full, P.start);
 
   if (host && BOT_LEVELS[G.set.botLevel]) S.botSkill = G.set.botLevel;
-  S.parts = P; S.sig = {}; S.arErrors = []; S.arAsked = false; S.arBusy = false; S.arFor = ''; S.sent = false; S.seen = null; S.set = null; S.startAsked = false;
+  S.parts = P; S.sig = {}; S.arErrors = []; S.arAsked = false; S.arBusy = false; S.arAt = 0; S.arLate = false; S.arFor = ''; S.sent = false; S.sentAt = 0; S.seen = null; S.set = null; S.startAsked = false; S.topAsked = false;
   return h('section', { class: 'sc-screen sc-lobby' + (host ? ' sc-as-host' : ' sc-as-guest'), 'aria-label': 'Lobby' },
     h('div', { class: 'sc-lb-body' }, h('div', { class: 'sc-lb-col sc-lb-a' }, left, P.ar), h('div', { class: 'sc-lb-col sc-lb-b' }, players), P.match), foot);
 }
@@ -903,7 +962,10 @@ function paintCode() {
 /** Ready, or what is still to come: the camera, and the location only where it decides something. */
 function readyWord(p, o) {
   const mine = p.id === G.meId, cam = (mine && G.pose.camera) || p.cam;                                  // true, false, or null: not said
+  if (cam !== false && (mine ? G.pose.vision : p.find) === 'loading') return ['Getting ready', 2];        // what finds people in its picture is still coming in
+  if (cam && (p.aim === false || (mine && S.arAsked && !S.arBusy)) && !(mine && G.pose.ok)) return ['Cannot aim yet', 1];      // it has a picture and does not feel its own motion
   if (cam !== false && (o.place ? p.fix : cam || p.fix)) return ['Ready', 0];
+  if (cam && o.place && !placeOnly(G.set) && G.lobby.canStart) return ['No location', 1];      // the game no longer waits for it
   if (p.host && !(mine && S.startAsked)) return ['Host', 0];                                            // the host's phone is asked on Start: nothing is wrong with it before
   return cam === false && (!mine || S.arAsked) ? ['No camera', 1] : ['Getting ready', 2];
 }
@@ -913,7 +975,7 @@ function playerRow(p, o) {
   const [word, wait] = o.ar && !p.bot ? readyWord(p, o) : ['', 0];
   if (p.host && word !== 'Host') bits.push('Host');
   if (p.bot) bits.push(typeof p.bot === 'number' && BOT_LEVELS[p.bot] ? 'Bot · ' + BOT_LEVELS[p.bot].name : 'Bot');
-  if (word) { if (wait === 1 && mine) bits.length = 0; bits.push(word); }      // his own row is the light one: what is wrong needs the room more than "You"
+  if (word) { if (wait && mine) bits.length = 0; bits.push(word); }      // his own row is the light one: what is wrong needs the room more than "You"
   if (!o.ar && !p.bot && !mine && p.level) bits.push('Level ' + p.level);
   const team = p.team === 1 || p.team === 2 ? p.team : 0;
   const row = h('div', { class: 'sc-prow' + (mine ? ' sc-me' : '') + (p.bot ? ' sc-drone' : '') + (wait === 1 ? ' sc-nofix' : '') + (word === 'Ready' ? ' sc-ok' : '') + (S.fresh && S.fresh.has(p.id) ? ' sc-new' : ''), 'data-pid': p.id },
@@ -927,16 +989,24 @@ function playerRow(p, o) {
   } else if (p.bot && o.host) act('rm:' + p.id, 'Remove ' + (p.name || 'bot'), 'close', () => Flow.removeBot(p.id));
   return row;
 }
-/** My name, from the lobby: the friends see it at once. */
-function openName(opener) {
+/** My name, from the lobby: the friends see it at once. Or (then) once a phone, before the first game is made: with friends in one room "who is that" has to have an answer. */
+function openName(opener, then) {
   openModal('name', 'What should friends call you?', (body, foot) => {
-    const f = nameField('Your name', { own: true, placeholder: 'Your name' }), save = () => { saveName(f.input.value); closeModal(); try { ctx.mods.Net.send(ctx.mods.Client.hello()); } catch (e) { /* no line right now: it goes along with the next one */ } };
+    const f = nameField('Your name', { own: true, placeholder: 'Your name' }), save = () => { saveName(f.input.value); if (!G.cfg.named) setCfg(G, 'named', true); closeModal(); if (then) { then(); return; } try { ctx.mods.Net.send(ctx.mods.Client.hello()); } catch (e) { /* no line right now: it goes along with the next one */ } };
     f.input.setAttribute('data-autofocus', ''); f.input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.stopPropagation(); save(); } });
-    body.append(f.el); foot.append(button('Save', { id: 'btnNameOk', cls: 'sc-primary', on: save }));
+    body.append(f.el, button(then ? 'Continue' : 'Save', { id: 'btnNameOk', cls: 'sc-primary', tail: then ? 'arrow' : null, on: save })); if (!then && topsMatter()) foot.append(button('Colour of my top', { id: 'btnTop', on: () => { save(); askTop(opener); } }));
   }, opener);
 }
+/** Three people or more in the real world: the phones are told what colour everybody's top is, to tell them apart. Each is asked once an evening; the pen on my row changes it. */
+const topsMatter = () => G.set.world === 'ar' && (G.phase === 'end' ? ((S.end && S.end.r && S.end.r.board) || []).filter((b) => !b.bot).length : people().length) > 2;
+/** Who came in while a round ran has seen no lobby, and after "Next round" sees none: asked over the results, once the count is through. */
+const lateTop = () => { const E = S.end; if (E && (E.done || !E.xp) && G.role !== 'solo' && !S.topAsked && !S.modal && topsMatter() && Tops.mine() === null) askTop(); };
+function askTop(opener) {
+  S.topAsked = true;
+  openTop({ h, button, openModal, closeModal }, { opener, skip: () => (G.phase === 'lobby' || G.phase === 'end') && Tops.mine() === null, say: () => { try { ctx.mods.Net.send(ctx.mods.Client.hello()); } catch (e) { /* no line right now: it goes along with the next one */ } } });
+}
 function paintPlayers() {
-  const P = S.parts, list = (G.lobby && G.lobby.players) || [], teams = hasTeams(G.set.mode), host = isHost();
+  const P = S.parts, list = (G.lobby && G.lobby.players) || [], teams = hasTeams(G.set.mode) && !(list.length < 3 && people().length === list.length), host = isHost();      // one or two friends and no bot: a duel, no team columns
   const o = { teams, ar: G.set.world === 'ar', host, place: needsPlace(G.set) && (G.set.hit === 'gps' || G.set.mode === 'zone' || people().length > 2) };
   const ids = new Set(list.map((p) => p.id));
   S.fresh = S.seen ? new Set(list.filter((p) => !p.bot && p.id !== G.meId && !S.seen.has(p.id)).map((p) => p.id)) : null;
@@ -944,7 +1014,7 @@ function paintPlayers() {
   const set = new Set(o.ar ? list.filter((p) => !p.bot && p.id !== G.meId && readyWord(p, o)[0] === 'Ready').map((p) => p.id) : []);
   if (S.set && [...set].some((id) => !S.set.has(id) && S.seen && S.seen.has(id))) { sfx('friend_ready'); buzz(25); }
   S.set = set; S.seen = ids;
-  P.count.textContent = list.length + ' of ' + RULES.maxPlayers;
+  P.count.textContent = list.length + ' of ' + RULES.maxPlayers; P.same.textContent = o.ar ? sameTops(list) : '';      // two who wear the same: the phones cannot tell them apart by it
   const more = host && G.set.mode !== 'horde' && list.length < RULES.maxPlayers, alone = host && people().length < 2;
   P.list.className = 'sc-plist' + (teams ? ' sc-teams' : '') + (list.length + (alone ? 1 : 0) + (more ? 1 : 0) > 4 ? ' sc-many' : list.length + (alone ? 1 : 0) + (more ? 1 : 0) < 4 ? ' sc-few' : '');
   if (!list.length) { swapKids(P.list, [h('p', { class: 'sc-hint', text: 'One moment…' })]); return; }
@@ -967,14 +1037,15 @@ function paintPlayers() {
 function setupSummary() {
   const set = G.set, m = MODES[set.mode] || MODES.ffa, ar = set.world === 'ar', hit = HITS.find((x) => x.v === set.hit) || HITS[0], sp = SPACES[set.space] || SPACES.yard;
   const row = (k, v, why, id) => [h('dt', { text: k }), h('dd', { id }, h('b', { text: v }), why ? h('small', { text: why }) : null)];
-  return h('dl', { class: 'sc-facts' }, row('Mode', m.name, modeDesc(set)), livesMatter(set.mode) ? row('Lives', oneLife(set) ? 'One life' : 'Respawn', livesWhy(set), 'lbLivesNote') : null,
+  const foe = rival((G.lobby && G.lobby.players) || [], G.meId, set.mode);
+  return h('dl', { class: 'sc-facts' }, foe ? row('Mode', 'You against ' + foe.name, duelFor(set)) : row('Mode', m.name, modeDesc(set)), livesMatter(set.mode) ? row('Lives', oneLife(set) ? 'One life' : 'Respawn', livesWhy(set), 'lbLivesNote') : null,
     row('Match length', set.mins + ' minutes'), row('Where', ar ? sp.name : 'Range', ar ? sp.hint + '.' : 'Everyone on their own range, from anywhere.', 'lbSpaceNote'),
     ar ? row('Tag check', hit.label, hit.why) : null, row('Fair play', set.fair ? 'On' : 'Off', FAIR_WHY[set.fair ? 1 : 0], 'lbFairNote'));
 }
 /** The line under the players: what is played. */
 function paintMatch() {
-  const P = S.parts, set = G.set, m = MODES[set.mode] || MODES.ffa;
-  P.what.textContent = m.name;
+  const P = S.parts, set = G.set, m = MODES[set.mode] || MODES.ffa, foe = rival((G.lobby && G.lobby.players) || [], G.meId, set.mode);
+  P.what.textContent = foe ? 'You against ' + foe.name : m.name; fitText(P.what, 12);
   P.how.textContent = [livesMatter(set.mode) ? (oneLife(set) ? 'One life' : 'Respawn') : null, set.mins + ' min', set.world === 'ar' ? (SPACES[set.space] || SPACES.yard).name : 'Range', set.fair ? 'Fair play' : null].filter(Boolean).join(' · '); fitText(P.how, 11);
   if (P.pic.dataset.mode !== m.id) { P.pic.dataset.mode = m.id; P.pic.replaceChildren(modePic(h, m.id)); }
   if (S.modal && S.modal.sync && (S.modal.name === 'match' || S.modal.name === 'rules')) S.modal.sync();
@@ -982,13 +1053,14 @@ function paintMatch() {
 function arChecks() {
   const p = G.pose || {}, sup = support(), place = needsPlace(G.set);
   const none = ['bad', 'Not on this device'];
-  const cam = !sup.camera ? none : p.camera ? ['ok', 'On'] : ['wait', 'Off'];
+  const must = placeOnly(G.set), cam = !sup.camera ? none : p.camera ? ['ok', 'On'] : ['wait', 'Off'];
   const mot = !sup.motion ? none : p.ok ? ['ok', 'On'] : ['wait', 'Off'];
   let loc = none;
   if (sup.gps) {
     const a = p.fix ? Math.round(p.fix.acc != null ? p.fix.acc : p.acc) : null;
     const refused = [p.err].concat(S.arErrors).some((t) => /location access was refused/i.test(t || ''));        // waiting will not help: say so
-    loc = a == null ? (refused ? ['bad', 'Refused'] : ['wait', S.arAsked ? 'Searching…' : 'Off']) : a <= 20 ? ['ok', 'Good'] : ['warn', 'Rough: go into the open'];
+    loc = a == null ? (!must && (refused || S.arLate) ? ['warn', 'Off'] : refused ? ['bad', 'Refused'] : ['wait', S.arAsked ? 'Searching…' : 'Off'])      // where the camera does without it, a no is no mistake
+      : a <= 20 ? ['ok', 'Good'] : ['warn', 'Rough: go into the open'];
   }
   const rows = [['Camera', cam], ['Motion', mot]]; if (place) rows.push(['Location', loc]);
   return { rows, on: cam[0] === 'ok' && mot[0] === 'ok', ready: cam[0] === 'ok' && mot[0] === 'ok' && (!place || loc[0] === 'ok' || loc[0] === 'warn'), rough: place && loc[0] === 'warn', secure: !!sup.secure };
@@ -996,21 +1068,24 @@ function arChecks() {
 /** This phone. A friend sees one gold button until it is ready and then that it is. The host sees it only where the game needs his place before he may start; all else Start asks, and a refusal is said on a card. */
 function paintAR() {
   const P = S.parts, host = isHost(), ar = G.set.world === 'ar', aim = !ar && motionAimHere(), c = arChecks(), on = ar ? c.ready : !!(G.pose && G.pose.ok), wants = ar || aim;
-  const errs = on ? [] : S.arErrors.slice();
+  const errs = on ? [] : S.arErrors.filter((t) => placeOnly(G.set) || !/location/i.test(t));
   if (ar && !c.secure) errs.unshift('Open the game over https so the camera can work.');
-  const pe = ar && G.pose && G.pose.err; if (pe && !errs.includes(pe) && (needsPlace(G.set) || !/location/i.test(pe))) errs.push(pe);
-  const mustPlace = ar && needsPlace(G.set) && people().length > 2 && !(G.pose && G.pose.fix);
+  const pe = ar && G.pose && G.pose.err; if (pe && !errs.includes(pe) && (placeOnly(G.set) || !/location/i.test(pe))) errs.push(pe);
+  const mustPlace = ar && placeOnly(G.set) && !(G.pose && G.pose.fix);
   P.ar.hidden = host && !(wants && !on && mustPlace); P.ar.closest('.sc-lobby').classList.toggle('sc-asking', host && !P.ar.hidden);
   if (P.ar.hidden) return;
-  P.ar.classList.toggle('is-done', on);
-  if (!host) P.arHead.textContent = !wants || on ? 'You are ready' : 'Get ready';
+  // the phone said no: what is missing stands in the headline, the one step that helps on this phone under it, and the button tries again
+  const stuck = !host && wants && !on && S.arAsked && !S.arBusy && errs.length > 0, p = G.pose || {};
+  P.ar.classList.toggle('is-done', on); P.ar.classList.toggle('is-stuck', stuck);
+  if (!host) P.arHead.textContent = !wants || on ? 'You are ready' : !stuck ? 'Get ready' : ar && !p.camera ? 'Your camera is off' : !p.ok ? 'Your phone cannot aim yet' : 'Your location is off';
   P.arLine.textContent = !wants || on ? (host ? '' : 'Waiting for ' + hostName() + ' to start.') : host ? 'Your location is needed here.' : ar ? 'Your camera shows your surroundings. The picture never leaves this phone.' : 'You aim by moving your phone.';
   P.arLine.hidden = !!errs.length;
   swapKids(P.arList, (ar ? c.rows : aim ? [['Motion', on ? ['ok', 'On'] : ['wait', 'Off']]] : []).map(([k, [state, text]]) => h('li', { class: 'sc-check sc-' + state }, h('i', { 'aria-hidden': 'true' }), h('b', { text: k }), h('span', { text }))));
-  P.arList.hidden = !S.arAsked && !on;
-  P.arBtn.hidden = !wants || on; P.arBtn.disabled = S.arBusy; setBusy(P.arBtn, S.arBusy ? 'Asking your phone…' : null);
+  P.arList.hidden = on ? !c.rough : !S.arAsked;
+  P.arTips.hidden = host || !on || !ar;
+  P.arBtn.hidden = !wants || on; P.arBtn.disabled = S.arBusy; if (P.arStuck !== stuck) { P.arStuck = stuck; delete P.arBtn.dataset.idle; setLabel(P.arBtn, stuck ? 'Try again' : 'I am ready'); } setBusy(P.arBtn, S.arBusy ? 'Asking your phone…' : null);
   P.arBtn.classList.toggle('sc-primary', !host);
-  swapKids(P.arErr, host ? [] : errs.map((t) => h('p', { text: t })));
+  swapKids(P.arErr, host ? [] : errs.map((t) => h('p', { text: stuck ? t.replace(/^[\w ]+ access was refused\. (?=\S)/, '') : t })));
 }
 /** The host's phone said no: the reasons on a card. */
 const askHost = (o) => askRefused(S.arErrors.join('\n') || 'The camera could not be turned on. Check the permissions for this site and try again.', { again: true, ...o });
@@ -1020,7 +1095,7 @@ async function prepAR() {
   let res = null;
   try { res = await (G.set.world === 'ar' ? Flow.prepAR({ camera: true, motion: true, gps: needsPlace(G.set), vision: true }) : Flow.prepAR({ motion: true })); }
   catch (e) { res = { errors: [errText(e, 'The camera could not be turned on. Check the permissions for this site and try again.')] }; }
-  S.arBusy = false; S.arErrors = Array.isArray(res && res.errors) ? res.errors.map(String) : [];
+  S.arBusy = false; S.arAt = performance.now(); S.arErrors = Array.isArray(res && res.errors) ? res.errors.map(String) : [];
   if (S.screen === 'lobby') syncLobby();
 }
 /** The host's own "I am ready" (his place is needed): the same questions, a refusal on the card. */
@@ -1028,12 +1103,16 @@ async function hostAR() {
   await prepAR();
   if (S.screen === 'lobby' && S.arErrors.length && !arChecks().ready && await askHost({}) === 'again') hostAR();
 }
-/** A friend who said yes to the note on Join goes straight on: the phone's own questions come one after another. Once for
- *  the camera, and once more when the host moves the game to a place where the location counts. */
-function autoReady() {
-  if (isHost() || G.set.world !== 'ar' || !G.cfg.arSafety || S.arBusy || S.modal || !S.inviteOff || arChecks().ready) return;
-  const want = needsPlace(G.set) ? 'place' : 'camera'; if (S.arFor === want || S.arFor === 'place') return;
-  S.arFor = want; prepAR();
+/** A friend who said yes to the note on Join goes straight on: the phone's own questions come one after another. Once for the camera, and once more when the host
+ *  moves the game to a place where the location counts. The host is asked the same as soon as his link is on its way or the first friend is in (SPEC 15.9), so that
+ *  after Start nothing is asked any more: behind the note where he has not read it, or where the phone answers only inside a tap. */
+function autoReady(inTap) {
+  const host = isHost(), want = needsPlace(G.set) ? 'place' : 'camera';
+  if (G.set.world !== 'ar' || S.arBusy || S.modal || S.arFor === want || S.arFor === 'place' || arChecks().ready) return;
+  if (!host) { if (G.cfg.arSafety && S.inviteOff) { S.arFor = want; prepAR(); } return; }
+  const tap = !G.pose.ok && Move.apple();                                 // an iPhone answers the motion question only inside a tap
+  if (!canAR() || (inTap ? !G.cfg.arSafety : people().length < 2 && !(S.sent && performance.now() - S.sentAt > 1200))) return;
+  S.arFor = want; if (inTap) hostAR(); else safetyFirst(hostAR, S.parts.start, tap);
 }
 /** Start: what this phone still needs is asked for here, then the match opens. A camera that was refused is said once; the next tap starts without it. */
 function startMatch() {
@@ -1063,9 +1142,13 @@ function paintFoot() {
     const gold = !L.canStart || people().length < 2 && !list.some((p) => p.bot);
     for (const b of [P.share, P.copy]) if (b && b.classList.contains('sc-go')) b.classList.toggle('sc-primary', gold);
     const dark = G.set.world === 'ar' && L.canStart ? list.filter((p) => !p.bot && p.cam === false && p.id !== G.meId) : [];      // would play without a picture
+    const lame = G.set.world === 'ar' && L.canStart ? list.filter((p) => !p.bot && p.cam !== false && p.aim === false && p.id !== G.meId) : [];
+    const astray = G.set.world === 'ar' && L.canStart && needsPlace(G.set) && people().length > 2 ? people().filter((p) => p.fix === false) : [];
     const late = /^Waiting for a location fix from (.+)\.$/.exec(L.why || '');
     P.why.textContent = dark.length ? (dark.length === 1 ? (dark[0].name || 'A player') + ' has no camera on.' : dark.length + ' players have no camera on.') + ' You can still start.'
-      : L.canStart ? '' : late ? 'Waiting for the location of ' + late[1] + '.' : people().length < 2 && list.length < 2 ? 'Waiting for a friend, or add a bot.' : (L.why || 'One moment…');
+      : lame.length ? (lame.length === 1 ? (lame[0].name || 'A player') + "'s phone" : lame.length + ' phones') + ' cannot aim yet. You can still start.'
+      : astray.length ? 'No location ' + (astray.length > 1 ? 'from ' + astray.length + ' players' : astray[0].id === G.meId ? 'on this phone' : 'from ' + astray[0].name) + '. You can still start.'
+      : L.canStart ? '' : late ? 'Waiting for the location of ' + late[1] + '.' : people().length < 2 && list.length < 2 ? (S.sent ? 'Stay on this page. Your friends come in here.' : 'Waiting for a friend, or add a bot.') : (L.why || 'One moment…');
     P.why.classList.toggle('sc-blocked', !L.canStart && !!P.why.textContent);
   } else P.why.textContent = S.net === 'reconnecting' ? 'Reconnecting to ' + hostName() + '…' : '';
   if (P.full) P.full.hidden = fullscreenOn();
@@ -1075,15 +1158,17 @@ function paintFoot() {
 function syncLobby() {
   if (S.screen !== 'lobby' || !S.parts) return;
   const set = G.set, L = G.lobby || {}, list = L.players || [], ar = set.world === 'ar', p = G.pose || {};
+  S.arLate = S.arAsked && !S.arBusy && performance.now() - S.arAt > FIX_WAIT * 1000;      // it has looked long enough for its place
   if (changed('who', [G.role, G.meId])) { showScreen('lobby', true); return; }
   if (changed('code', G.net.code || '')) paintCode();
-  if (changed('players', [list, set.mode, set.hit, ar, S.sent, S.arAsked, S.startAsked, p.camera])) paintPlayers();
-  if (changed('setup', [set, list.length, S.botSkill, support()])) paintMatch();
-  if (changed('ar', [ar, set.hit, set.mode, people().length, hostName(), p.camera, p.ok, p.fix ? Math.round(p.fix.acc != null ? p.fix.acc : p.acc) : null, p.err, S.arAsked, S.arBusy, S.arErrors, support(), motionAimHere()])) paintAR();
-  if (changed('foot', [L.canStart, L.why, list.map((q) => [q.id, q.name, q.cam]), S.net, fullscreenOn(), ar])) paintFoot();
+  if (changed('players', [list, L.canStart, set.mode, set.hit, ar, S.sent, S.arAsked, S.startAsked, S.arBusy, p.camera, p.ok, p.vision])) paintPlayers();
+  if (changed('setup', [set, list.map((q) => [q.id, q.name]), S.botSkill, support()])) paintMatch();
+  if (changed('ar', [ar, S.arLate, set.hit, set.mode, people().length, hostName(), p.camera, p.ok, p.fix ? Math.round(p.fix.acc != null ? p.fix.acc : p.acc) : null, p.err, S.arAsked, S.arBusy, S.arErrors, support(), motionAimHere()])) paintAR();
+  if (changed('foot', [L.canStart, L.why, list.map((q) => [q.id, q.name, q.cam, q.fix, q.aim]), set.hit, set.mode, S.sent, S.net, fullscreenOn(), ar])) paintFoot();
   autoReady();
+  if (topsMatter() && !S.topAsked && !S.modal && !S.arBusy && G.phase === 'lobby' && Tops.mine() === null) askTop();
 }
-function linkSent() { S.sent = true; sfx('link_sent'); syncLobby(); }
+function linkSent() { S.sent = true; S.sentAt = performance.now(); sfx('link_sent'); syncLobby(); }
 function showLink(url, note) {
   const P = S.parts; if (S.screen !== 'lobby' || !P || !P.link) return;
   P.link.hidden = false; P.link.value = url; P.linkNote.textContent = note;
@@ -1093,7 +1178,7 @@ function showLink(url, note) {
 }
 async function copyLink() {
   const url = inviteUrl(), P = S.parts; let ok = false;
-  try { if (navigator.clipboard && navigator.clipboard.writeText) { await navigator.clipboard.writeText(url); ok = true; } } catch (e) { ok = false; }
+  try { if (navigator.clipboard && navigator.clipboard.writeText) { const w = navigator.clipboard.writeText(url); autoReady(true); await w; ok = true; } } catch (e) { ok = false; }
   if (S.parts !== P) return;
   if (!ok) { sfx('ui_tap'); showLink(url, 'Copy this link and send it to your friends.'); return; }
   P.link.hidden = true; P.linkNote.textContent = '';
@@ -1133,12 +1218,13 @@ function tiedNames(r, mine) {
 }
 /** A one-life round (SPEC 13.2): it ended with one side left, or somebody on its board is out for the round. */
 const oneLifeResult = (r) => r.mode !== 'horde' && (r.reason === 'last' || (r.board || []).some((b) => b.out === true));
+const fell = (b) => (!b.out ? { kind: 'lose', title: 'Defeat' } : b.d > 0 ? { kind: 'lose', title: 'Tagged out' } : { kind: 'over', title: 'Round over' });      // out without a tag: the line was gone, or the round was running already
 function outcome(r, mine) {
   const mode = MODES[r.mode] || MODES.ffa, w = r.winner || {}, board = r.board || [];
   if (r.mode === 'horde') return { kind: 'horde', title: r.waves > 0 ? 'Wave ' + r.waves + ' reached' : 'Run over' };      // no wave cleared: no "Wave 0"
   // ended from the menu, the host was lost in the middle of it, or the host's own phone slept until the others were gone
   if (r.reason === 'quit' || r.reason === 'lost' || (r.reason === 'left' && w.draw)) return { kind: 'draw', title: 'Match ended' };
-  if (w.draw && mine && below(r, mine)) return { kind: 'lose', title: mine.out ? 'Tagged out' : 'Defeat' };
+  if (w.draw && mine && below(r, mine)) return fell(mine);
   if (w.draw) return { kind: 'draw', title: 'Draw' };
   if (!mine) {
     const who = mode.teams ? (TEAM[w.team] && TEAM[w.team].name) : (board.find((b) => b.id === w.id) || {}).name;
@@ -1151,7 +1237,7 @@ function outcome(r, mine) {
   const left = board.filter((b) => !b.out), sides = mode.teams ? new Set(left.map((b) => b.team)).size : left.length;
   const alone = board.some((b) => typeof b.out === 'boolean') ? sides === 1 : r.reason === 'last';
   if (won) return { kind: 'win', title: !alone ? 'Victory' : mode.teams ? 'Last team standing' : 'Last one standing' };
-  return { kind: 'lose', title: mine.out ? 'Tagged out' : 'Defeat' };
+  return fell(mine);
 }
 /** How a one-life round ended, in one line. A round also ends when no player who is present is still in. */
 function lastLine(r, mine, out) {
@@ -1294,7 +1380,7 @@ function boardTable(r, mine, pod) {
   };
   const groups = [];
   if (r.mode === 'horde') groups.push({ title: 'Squad', score: null, rows: board.filter((b) => !b.bot) });
-  else if (mode.teams) {
+  else if (mode.teams && !rival(board, G.meId, r.mode)) {
     const order = mine && mine.team === 2 ? [2, 1] : [1, 2];
     for (const t of order) groups.push({ team: t, title: TEAM[t].name, score: ts[t] || 0, rows: board.filter((b) => b.team === t) });
   } else groups.push({ title: null, score: null, rows: board });
@@ -1321,21 +1407,21 @@ function bestLine(r) {
 /** What I did, in four numbers under the headline. */
 function myStats(r, mine) {
   const cell = (v, k) => h('div', { class: 'sc-stat' }, h('b', { class: 'sc-mono', text: String(v) }), h('span', { text: k }));
-  return h('div', { class: 'sc-stats', role: 'group', 'aria-label': 'What you did' }, cell(mine.k || 0, mine.k === 1 ? 'Tag' : 'Tags'), cell(mine.heads || 0, mine.heads === 1 ? 'Headshot' : 'Headshots'), cell(accOf(mine), 'Accuracy'), cell(mine.d || 0, 'Times out'));
+  return h('div', { class: 'sc-stats', role: 'group', 'aria-label': 'What you did' }, cell(mine.k || 0, mine.k === 1 ? 'Tag' : 'Tags'), cell(mine.heads || 0, mine.heads === 1 ? 'Headshot' : 'Headshots'), cell(accOf(mine), 'Accuracy'), cell(mine.d || 0, 'Out'));
 }
 /** Real cover, asked once, after the first match in the real world (SPEC 17.4): one line and two buttons, never in the way of Play again. */
-function coverCard() {
-  const R = room(); if (!R || G.world !== 'ar' || !R.offer()) return null;
+function coverCard(r) {
+  const R = room(); if (!R || G.world !== 'ar' || !(r.board || []).some((b) => b.bot) && r.mode !== 'horde' || !R.offer()) return null;      // it is for bots: without one in the match nobody is asked
   return makeCoverCard({ h, button, room: R });
 }
 function buildEnd() {
   const r = G.result || { mode: G.set.mode, reason: 'time', winner: {}, board: [], teamScore: {}, waves: 0 };
-  const mine = (r.board || []).find((b) => b.id === G.meId) || null, out = outcome(r, mine), E = { r, out, xp: null, n: 0, t: 0, hold: 0.2, done: false, lvl: 0, tick: 0, still: stillNumbers() };
+  const mine = (r.board || []).find((b) => b.id === G.meId) || null, due = duelEnd(r, G.meId), out = { ...outcome(r, mine), ...(due && { title: due.title }) }, E = { r, out, xp: null, n: 0, t: 0, hold: 0.2, done: false, lvl: 0, tick: 0, still: stillNumbers() };
   const myAwards = mine ? (mine.awards || []).filter((a) => AWARDS[a]) : [];
   const bosses = r.mode === 'horde' && r.bosses > 0 ? h('b', { id: 'endBosses', text: ' ' + plural(Math.round(r.bosses), 'boss', 'bosses') + ' brought down.' }) : null;
   const head = h('div', { class: 'sc-end-head sc-' + out.kind },
     E.title = h('h1', { id: 'endTitle', class: 'sc-end-title', text: out.title }),
-    h('p', { class: 'sc-end-why' }, reasonLine(r, mine, out), bosses, bestLine(r)));
+    h('p', { class: 'sc-end-why' }, due ? due.line : reasonLine(r, mine, out), bosses, bestLine(r)));
   const awards = myAwards.length ? h('p', { class: 'sc-end-awards' }, myAwards.map((a) => h('span', { class: 'sc-award', text: AWARDS[a][0] + ' · ' + AWARDS[a][1] }))) : null;
   S.end = E; S.parts = {}; S.sig = {};
 
@@ -1357,20 +1443,23 @@ function buildEnd() {
       list('XP', h('p', { class: 'sc-xp-parts' }, x.parts.map((p, i) => h('span', { style: '--k:' + i }, h('span', { text: p.label }), ' ', h('b', { class: 'sc-mono', text: '+' + num(p.xp) }))))),
       E.cash ? list('Cash', [E.cash.parts, E.cash.extra]) : null);
     if (!x.parts.length && !(E.cash && (E.cash.parts.firstChild || E.cash.extra.firstChild))) paid = null;      // nothing earned: no empty lists
+    if (G.world === 'ar' && (r.board || []).filter((b) => !b.bot).length > 1) paid = null;      // with friends in the real world the two sums are enough (SPEC 15.9)
   }
   const canAgain = G.role === 'solo' || G.role === 'host';
-  E.again = canAgain ? button('Play again', { id: 'btnAgain', cls: 'sc-primary', tail: 'arrow', on: doAgain }) : null;
-  const wait = canAgain ? null : h('p', { class: 'sc-why', role: 'status', text: r.reason === 'lost' ? 'The host is gone. Leave to start or join another match.' : 'Waiting for ' + hostName() + ' to start the next match.' });
+  const friends = G.role === 'host' && (r.board || []).filter((b) => !b.bot).length > 1;
+  E.again = canAgain ? button(friends ? 'Next round' : 'Play again', { id: 'btnAgain', cls: 'sc-primary', tail: 'arrow', on: doAgain }) : null;
+  const wait = canAgain ? null : h('p', { class: 'sc-why', role: 'status', text: r.reason === 'lost' ? 'The host is gone. Leave to start or join another match.' : hostName() + ' starts the next round.' });
   const leave = button(G.role === 'host' ? 'Close the game' : G.role === 'solo' ? 'Home' : 'Leave', { id: 'btnLeave', snd: 'ui_back', on: () => Flow.leave() });
   const shop = button('Shop', { id: 'btnEndShop', on: () => Shop.open(null, shop) });      // what is bought here counts in the rematch
+  const lobby = G.role === 'host' ? button('Lobby', { id: 'btnLobby', on: () => { goFull(); Flow.toLobby(); } }) : null;      // one tap is the next round; to change the match or to wait for somebody this way
   E.pod = podium(r, mine);
   const alone = r.mode === 'horde' && (r.board || []).filter((b) => !b.bot).length < 2;    // a table of one says what stands beside it
   E.board = alone && mine ? null : boardTable(r, mine, !!E.pod);
   const el = h('section', { class: 'sc-screen sc-end' + (E.still ? '' : ' sc-count'), 'aria-label': 'Match results' },
     h('div', { class: 'sc-end-body' },
       h('div', { class: 'sc-end-sum' }, head, mine ? myStats(r, mine) : null, mine ? h('div', { class: 'sc-earn' }, xpBox, cashBox) : null, news, E.cash ? E.cash.ad : null, E.cash ? E.cash.note : null, awards),
-      h('div', { class: 'sc-end-side' }, E.pod || E.board ? h('div', { class: 'sc-plate sc-end-board' }, E.pod, E.board) : null, coverCard(), paid)),
-    h('footer', { class: 'sc-lb-foot' }, leave, shop, wait, E.again));
+      h('div', { class: 'sc-end-side' }, E.pod || E.board ? h('div', { class: 'sc-plate sc-end-board' }, E.pod, E.board) : null, coverCard(r), paid)),
+    h('footer', { class: 'sc-lb-foot' }, leave, shop, lobby, wait, E.again));
   if (E.xp) {
     paintXp(E.xp.before);
     if (E.still) stepEnd(99);
@@ -1651,10 +1740,13 @@ function netToast() {
  *  open without a tap on this phone (a friend started it), and an iPhone only answers the motion question inside a
  *  tap: so the play screen offers that tap, in both worlds, and keeps offering it until the phone's motion is live. */
 const NO_AIM = 'This device cannot sense its own motion, so it cannot aim. Prism Tag is aimed by moving the phone.';
+/** In the real world with friends, and in from the next round: his phone said hello while this one runs (the HUD's page `late`). */
+const lateFriend = () => G.role === 'guest' && G.world === 'ar' && G.phase === 'play' && !!G.self && G.self.alive === false && !!document.querySelector('#hud.late');
 function syncAimAsk(now) {
   // 2.2 s: Flow asked the sensors when the match opened, and they get 1.5 s to send a first reading
-  // not while I am down: there is nothing to aim, and the respawn / out card stands where the offer would
-  const base = inMatch(G.phase) && !G.paused && !S.modal && now - S.matchAt > 2.2 && now > S.aimHold && !(G.self && G.self.alive === false), p = G.pose || {};
+  // not while I am down: there is nothing to aim, and the respawn / out card stands where the offer would. But a friend who came in while the round runs
+  // gets ready now, under his card (SPEC 15.9): he has the time, and the next round finds his camera on
+  const late = lateFriend(), base = inMatch(G.phase) && !G.paused && !S.modal && now - S.matchAt > (late ? 0.6 : 2.2) && now > S.aimHold && (late || !(G.self && G.self.alive === false)), p = G.pose || {};
   let want = false, ar = false, none = false;
   if (base) {
     S.supAt = -9;                                                      // ask the sensors afresh: a device that turned out to have none is not offered this
@@ -1665,7 +1757,7 @@ function syncAimAsk(now) {
     // A real-world match with friends that this phone entered without its lobby (joined by code while it ran, came
     // back after a reload or a lost connection): the camera and the position were never asked for. One tap asks
     // for everything; refused once, that question is not put again (S.aimOff).
-    ar = G.world === 'ar' && G.role !== 'solo' && !S.aimOff && !!sup.secure && ((sup.camera && !p.camera) || (sup.motion && !p.ok));
+    ar = G.world === 'ar' && G.role !== 'solo' && (late || !S.aimOff) && !!sup.secure && ((sup.camera && !p.camera) || (sup.motion && !p.ok));
     want = ar || aim;
   }
   if (none !== S.noAimOn) {
@@ -1680,10 +1772,10 @@ function syncAimAsk(now) {
     ctx.dom.toasts.append(S.aimAsk);
   }
   const b = S.aimAsk.firstChild;
-  if (S.aimAsk.ar !== ar || !S.aimAsk.lastChild.textContent) {
-    S.aimAsk.ar = ar; delete b.dataset.idle;
-    setLabel(b, ar ? 'Switch the camera on' : 'Switch on motion aim');
-    S.aimAsk.lastChild.textContent = ar ? 'You play over your own surroundings.' : 'Move your phone to aim.';
+  if (S.aimAsk.ar !== ar || S.aimAsk.late !== late) {
+    S.aimAsk.ar = ar; S.aimAsk.late = late; delete b.dataset.idle; S.aimAsk.classList.toggle('is-late', late);
+    setLabel(b, late ? 'Get ready' : ar ? 'Switch the camera on' : 'Switch on motion aim');
+    S.aimAsk.lastChild.textContent = late ? '' : ar ? 'You play over your own surroundings.' : 'Move your phone to aim.';
   }
   b.disabled = S.aimBusy; setBusy(b, S.aimBusy ? 'Asking your phone…' : null);
   S.aimAsk.hidden = false;
@@ -1698,7 +1790,7 @@ async function askAim() {
   const why = res && Array.isArray(res.errors) && res.errors[0] ? String(res.errors[0]) : '';
   if (ar) {
     S.arAsked = true;
-    if (res && res.camera && res.motion) { toast(why || 'The camera is on. Turn your phone to look around.', why ? 'warn' : 'good'); return; }
+    if (res && res.camera && res.motion) { toast(why || (lateFriend() ? 'You are ready.' : 'The camera is on. Turn your phone to look around.'), why ? 'warn' : 'good'); return; }
     S.aimOff = true;                                                   // asked and refused: do not nag for the rest of this visit
     toast(why || 'The camera could not be turned on. Check the permissions for this site.', 'warn');
     return;
@@ -1720,6 +1812,7 @@ function onPhase(e) {
   showScreen(to === 'home' || to === 'lobby' || (to === 'end' && !S.endHold) ? to : null);
   netToast();
   if (inMatch(to) && !inMatch(was) && (View.rot || View.h > View.w)) toast('Turn your phone sideways to play.', 'info');      // the match is drawn for a phone on its side, whatever way it is held
+  if (to === 'countdown' && G.role === 'guest' && G.clock.walk) sfx('ui_go');      // the host has just heard his own tap: his friends hear the start as well
   syncPause(); syncChance();
   if (to === 'home' && S.tried) { const gun = S.tried; S.tried = ''; Shop.open('blasters', document.getElementById('btnShop'), gun); }      // tried a blaster out: back to its page (SPEC 14.9)
 }
@@ -1729,6 +1822,7 @@ function onNet(e) {
   if (was === 'reconnecting' && S.net === 'open' && G.role === 'guest') toast('Back online.', 'good');
   netToast();
   if (S.screen === 'lobby') syncLobby();
+  if (S.net === 'connecting' && e && e.detail && S.screen === 'home' && S.parts.invite) { paintWaiting(S.parts); homeError(e.detail); }      // why it takes so long, said while it goes on trying
 }
 function onResize() {
   if (!root) return;
@@ -1773,7 +1867,7 @@ export const Screens = {
     bus.on('pause', syncPause);
     bus.on('chance', onChance);
     bus.on('move', () => { if (G.phase === 'home') movePage(null, false); });
-    bus.on('toast', (e) => { if (e) toast(e.text, e.kind); });
+    bus.on('toast', (e) => { if (e && !(e.who && lineToast(e))) toast(e.text, e.kind); });
     bus.on('net', onNet);
     const lefty = () => toastBox.classList.toggle('sc-lefty', !!G.cfg.lefty);
     bus.on('cfg', () => { lefty(); if (S.modal && S.modal.sync) S.modal.sync(); if (S.pause) S.pause.sync(); });
@@ -1797,7 +1891,7 @@ export const Screens = {
     if (!!S.chance !== (!!G.chance && G.phase === 'play')) syncChance();
     if (S.chance) S.chance.step();
     if (S.screen === 'lobby') { if (Math.abs(now - S.lobbyAt) > 0.2) { S.lobbyAt = now; syncLobby(); } }
-    else if (S.screen === 'end') { stepEnd(dt); walletInView(false); if (Math.abs(now - S.dayAt) > 0.5) { S.dayAt = now; paintAd(); } }   // an ad can become ready a moment later
+    else if (S.screen === 'end') { stepEnd(dt); walletInView(false); if (Math.abs(now - S.dayAt) > 0.5) { S.dayAt = now; paintAd(); lateTop(); } }   // an ad can become ready a moment later
     else if (S.screen === 'home') {
       const xp = (G.profile && G.profile.xp) || 0; if (xp !== S.xpShown) { S.xpShown = xp; paintProfile(); }
       if (Math.abs(now - S.dayAt) > 5) { S.dayAt = now; if (new Date().toDateString() !== S.dayShown) paintWallet(); }   // midnight: the daily reward is back

@@ -1093,8 +1093,8 @@ const SC = {
     await s.shot(guest, 'end-guest');
 
     // Rematch without Fair play: now the upgrade and the boost count
-    await tap('#btnAgain');
-    s.check('Play again returns both to the lobby', await until(page, () => window.__pt.G.phase === 'lobby', null, 10000) && await until(guest, () => window.__pt.G.phase === 'lobby', null, 10000), null);
+    await tap('#btnLobby');
+    s.check('Lobby on the results takes both back to the lobby', await until(page, () => window.__pt.G.phase === 'lobby', null, 10000) && await until(guest, () => window.__pt.G.phase === 'lobby', null, 10000), null);
     await sleep(600);
     await tap('#btnMatch'); await tap('#btnMatchMore'); await tap('#lbFair'); await guest.evaluate(() => document.getElementById('btnMatch').click());
     s.check('Fair play goes off for both', await until(guest, () => window.__pt.G.set.fair === false, null, 8000) && /Off/.test((await text('#lbFairNote', guest)) || ''), await text('#lbFairNote', guest));

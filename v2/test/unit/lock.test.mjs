@@ -493,6 +493,10 @@ test('back in: the mark beside the dot stays for the moment in which BACK IN is 
   group([['b', 1, 0, 5], ['c', 2, 14, 4]]); let t = 0; for (const [i, id] of [[0, 'b'], [1, 'c']]) { const p = G.players.get(id); G.self.target = { id, dist: 5, zone: 'body' }; dot(i); t = tick(0.4, t); p.alive = false; p.diedAt = t; G.self.target = null; t = tick(0.3, t); }
   G.players.get('b').alive = true; t = tick(1.1, t); assert.ok(markOf('b') && Lock.on('b')); t = tick(1, t); assert.equal(Lock.of('b'), null); assert.equal(Lock.out, 'c');
 });
+test('back in and guarded: the mark beside the dot stays as long as nobody can hurt them, and goes when they fire', () => {
+  group([['b', 1, 0, 5], ['c', 2, 14, 4]]); let t = 0; for (const [i, id] of [[0, 'b'], [1, 'c']]) { const p = G.players.get(id); G.self.target = { id, dist: 5, zone: 'body' }; dot(i); t = tick(0.4, t); p.alive = false; p.diedAt = t; G.self.target = null; t = tick(0.3, t); }
+  const b = G.players.get('b'); b.alive = true; b.guard = true; t = tick(2.4, t); assert.ok(markOf('b') && Lock.on('b')); b.guard = false; t = tick(1, t); assert.equal(Lock.of('b'), null);
+});
 
 // ---- no mark on empty air: `late` says that no look has confirmed the place for about half a second (crowd.js)
 test('no look has confirmed for a while that whoever is out still stands there: the stripes go first, the sign shortly after; the next look that shows them brings both back', () => {

@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { View } from '../../src/core/view.js';
 import { DEG } from '../../src/core/util.js';
 import { Vision } from '../../src/client/vision.js';
+import { Tops } from '../../src/client/tops.js';
 import { rayIn } from '../../src/client/sights.js';
 
 const W = 844, H = 390, VW = 1920, VH = 1080, TAN = Math.tan(33 * DEG), COVER = Math.max(W / VW, H / VH), GLASS = W / 2 / TAN;
@@ -529,4 +530,23 @@ test('slow looks: one that clearly shows them gone is enough once half a second 
     await fresh({ people: [{ yaw: 0, d }], ms, film: true }); await until(true, 4); let n = -1, off = 0;
     await play(8, 1, (after) => { if (after) { if (Vision.seen !== true) off++; } else if (world.looks !== n) { n = world.looks; world.people[0].score = (n + k) % 4 ? 0.7 : 0.15; } }); assert.equal(off, 0, `${d} m, looks of ${ms} ms, ${k}: frames without them`);
   }
+});
+
+// ---- too close (SPEC 13.10) ----
+test('the box says how wide somebody is in the picture, also where the picture ends before they do, and where a tight cut shows only their shirt', async () => {
+  for (const [d, across, lo, hi] of [[0.6, 0.6, 0.42, 1], [0.9, 0.5, 0.5, 0.6], [1, 0.5, 0.45, 0.55], [2.5, 0.6, 0.2, 0.3], [3, 0.5, 0.1, 0.2], [10, 0.5, 0.03, 0.07]]) {
+    await fresh({ people: [{ yaw: 0, d, across }] }); await until(true, 2); let least = 9, most = 0; await play(3, 1, (after) => { if (after && Vision.box) { least = Math.min(least, Vision.box.span); most = Math.max(most, Vision.box.span); } });
+    assert.ok(least >= lo && most <= hi, `${d} m: ${least.toFixed(2)} to ${most.toFixed(2)}`);
+  }
+});
+test('somebody who steps back from 1 m to 4 m is no longer wide with the next looks', async () => {
+  await fresh({ people: [{ yaw: 0, d: 1 }] }); await until(true, 2); await play(1); assert.ok(Vision.box.span > 0.42); world.people[0].d = 4; await play(1); assert.ok(Vision.box && Vision.box.span < 0.2, String(Vision.box && Vision.box.span));
+});
+
+// ---- the colour of a top (SPEC 11.2.1) ----
+test('the colour is read where the chest is: of somebody the look shows from side to side, not of one whom its edge cuts through', async () => {
+  const read = async (...people) => { await fresh({ people }); Tops.on = true; await play(4); Tops.on = false; return Object.fromEntries(Vision.others.map((t) => [Math.round(Math.atan2(t.d[0], -t.d[2]) / DEG), t.dyes])); };
+  for (const d of [0.9, 2, 5, 12, 30]) { const r = await read({ yaw: 0, d }); assert.ok(r[0] >= 4, `${d} m: ${JSON.stringify(r)}`); }
+  const r = await read({ yaw: 0, d: 6 }, { yaw: 10, d: 6 }, { yaw: 15, d: 3, across: 0.6 }), edge = Object.keys(r).filter((k) => +k > 11);
+  assert.ok(r[0] >= 4 && r[10] >= 4, 'two who stand whole in the picture: ' + JSON.stringify(r)); assert.ok(edge.length === 1 && r[edge[0]] === 0, 'the middle of half a person is an arm, or the wall: ' + JSON.stringify(r));
 });

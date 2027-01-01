@@ -87,6 +87,11 @@ test('events of a fight: the frequent ones are short, all of them come back exac
   const lobby = { t: 'lobby', players: [] }; assert.equal(packMsg(lobby), lobby); assert.equal(openMsg(lobby), lobby);
 });
 
+test('a round that went past somebody: a few letters after the shot, and a page that does not know them leaves them out', () => {
+  const m = { t: 'ev', e: [{ k: 'shot', by: 'pabc123', w: 'pulse', o: [1, 1.62, 2], d: [0, 0, -1], len: 90, n: 1, hits: [] }, { k: 'near', by: 'pabc123', to: 'pdef456', off: -12 }] }, short = wire(packMsg(m));
+  assert.deepEqual(openMsg(short), m); assert.ok(size(short.e[1]) <= 32, size(short.e[1]) + ' characters'); assert.equal(short.e[1].length, 4, 'a list of its own: what an older page does not know it skips, and the shot before it is what it was');
+});
+
 test('a pose is short and exact, with or without a place', () => {
   for (const m of [{ t: 'in', x: 1.25, z: -3.5, yaw: 270.1, pitch: -12.3, w: 'pulse', ads: true, fix: true, acc: 0, seen: null }, { t: 'in', lat: 52.123456, lon: 13.1, acc: 12.3, fix: true, cam: false },
     { t: 'in', lat: null, lon: null, acc: null, fix: false, cam: true }, { t: 'in', x: 0.123, z: 1, wish: [1] }, { t: 'in', x: 1, z: 1, dark: true }, { t: 'in' }]) assert.deepEqual(openPose(wire(packPose(m))), m);

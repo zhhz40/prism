@@ -146,7 +146,8 @@ const namesOf = (list) => list.flatMap((s) => s.photos.map((p) => p.name)), NAME
 /** Before anything of the page runs: time, timers, frames and chance are ours. __clock.step(ms) goes that far on and draws one frame. */
 function clock(o) {
   const later = window.setTimeout.bind(window), D0 = Date, base = o.base || D0.UTC(2026, 5, 1, 10), timers = new Map(), chan = new MessageChannel(), asks = []; let frames = [], films = [], ids = 0, seed = 1, n = 0, filmAt = 0;
-  const C = window.__clock = { t: 1000, bad: [], hold: null, skip: true, dry: false, busy: 0, later };
+  // C.fresh: the page hears of a camera picture when there is a new one, as a browser tells it (tools/irlset.cjs); else at every frame
+  const C = window.__clock = { t: 1000, bad: [], hold: null, skip: true, dry: false, busy: 0, fresh: false, later };
   const call = (f, a) => { try { f(...a); } catch (e) { C.bad.push(String(e && e.stack || e).slice(0, 300)); } };
   // whoever measures inside one frame how long something takes sees time go by with every look at the clock, not with the speed of this machine
   let looks = 0; performance.now = () => C.t + Math.max(0, ++looks - 3000) * 0.01;
@@ -176,7 +177,7 @@ function clock(o) {
   C.step = (ms) => {
     looks = 0; own(); if (C.hold) call(C.hold, []); const to = C.t + ms;
     for (let i = 0; i < 20000; i++) { let id = 0, a = null; for (const [k, q] of timers) if (q.at <= to && (!a || q.at < a.at)) { a = q; id = k; } if (!a) break; C.t = Math.max(C.t, a.at); if (a.every) a.at = Math.max(a.at, C.t) + a.every; else timers.delete(id); call(a.f, a.a); }
-    C.t = to; const film = !C.dry || C.t - filmAt >= 500, now = film ? films.concat(frames) : frames; frames = []; if (film) { films = []; filmAt = C.t; if (C.dry && window.__room && window.__room.redraw) window.__room.redraw(); } for (const q of now) call(q[1], [C.t]);
+    C.t = to; const got = window.__room ? window.__room.frames : 0, film = C.dry ? C.t - filmAt >= 500 : !C.fresh || got !== C.got, now = film ? films.concat(frames) : frames; frames = []; if (film) { films = []; filmAt = C.t; C.got = got; if (C.dry && window.__room && window.__room.redraw) window.__room.redraw(); } for (const q of now) call(q[1], [C.t]);
   };
   chan.port1.onmessage = () => { const f = asks.shift(); if (f) f(); };
   const rest = (ms) => new Promise((ok) => { if (ms) later(ok, ms); else { asks.push(ok); chan.port2.postMessage(0); } });
@@ -313,7 +314,8 @@ async function scene(browser, url, S, want, report) {
   const bad = await page.evaluate(() => [...window.__clock.bad, ...window.__pt.errors, window.__room && window.__room.error].filter(Boolean)); report.errors.push(...p.errors, ...bad.map((b) => S.id + ': ' + b)); await p.ctx.close(); report.seconds[S.id] = Math.round((Date.now() - t0) / 1000);
 }
 
-(async () => {
+if (require.main !== module) module.exports = { clock, redraw, steady, TIERS, W, H };      // tools/irlset.cjs has the same clock
+else (async () => {
   if (opt('list', '0') === '1') { console.log(NAMES.join(',')); return; }
   const want = opt('only', (HALF[opt('half', '0')] || NAMES).join(',')).split(','), odd = want.filter((n) => !NAMES.includes(n)); if (odd.length || !TIERS[TIER]) throw new Error('unknown: ' + (odd.join(', ') || TIER) + '; names: ' + NAMES.join(','));
   if (!fs.existsSync(path.join(DIR, 'dist', 'index.html'))) throw new Error('no dist in ' + DIR);

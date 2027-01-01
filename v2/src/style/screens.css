@@ -445,6 +445,8 @@
 .sc-qr-c, .sc-qr-big { display: block; image-rendering: pixelated; }
 /* the link to copy by hand: fitText makes its letters smaller first; one that is too long even then (a long name, a name in another script) ends in three dots. What is selected and copied is the whole link */
 .sc-link { font-size: var(--t2); font-weight: 500; text-overflow: ellipsis; }
+.sc-lb-code:has(.sc-link:not([hidden])) .sc-code { font-size: var(--t10); }      /* the code makes room for the link and the line under it */
+.sc-lb-code:has(.sc-link:not([hidden])) .sc-btn { min-height: 46px; }
 .sc-m-qr { width: auto; }
 .sc-m-qr .sc-modal-body { display: grid; justify-items: center; gap: 10px; text-align: center; }
 .sc-m-qr .sc-code { font-size: var(--t10); text-indent: .08em; }
@@ -489,7 +491,7 @@
 .sc-lb-pic { flex: none; width: 108px; height: 56px; overflow: hidden; background: #2a2f33; }
 .sc-lb-pic .st-mode { aspect-ratio: auto; height: 100%; }
 .sc-lb-mt { flex: 1 1 auto; display: grid; gap: 3px; min-width: 0; }
-.sc-lb-mt b { font: 700 var(--t6)/1.1 var(--ui); }
+.sc-lb-mt b { font: 700 var(--t6)/1.1 var(--ui); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sc-lb-mt small { font: 500 var(--t3)/1.2 var(--ui); color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sc-lb-change { flex: none; display: flex; align-items: center; gap: 8px; font: 600 var(--t4)/1 var(--ui); }
 .sc-facts { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 12px 8px; align-items: baseline; }
@@ -497,7 +499,17 @@
 .sc-facts dd b { display: block; font: 700 var(--t6)/1.05 var(--display); }
 .sc-facts dd small { display: block; margin-top: 2px; font: 500 var(--t3)/1.3 var(--ui); color: var(--dim); }
 .sc-m-rules, .sc-m-name { max-width: 520px; }
-.sc-m-name .sc-modal-foot { justify-content: flex-end; }
+.sc-veil:has(> .sc-m-name) { align-items: flex-start; }      /* above the keyboard of the phone */
+.sc-m-name .sc-modal-body { display: flex; align-items: center; gap: 10px; }
+.sc-m-name .sc-namef { flex: 1 1 auto; } .sc-m-name .sc-namef .sc-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); } .sc-m-name .sc-btn { flex: none; }
+/* what colour is your top: eight fields to tap, and no */
+.sc-m-top { max-width: 620px; }
+.sc-m-top .sc-modal-foot { justify-content: space-between; }
+.sc-tops { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.sc-stack .sc-tops { grid-template-columns: 1fr 1fr; }
+.sc-topc { min-height: 84px; padding: 8px; border: 2px solid rgba(255, 255, 255, .22); border-radius: 10px; font: 700 var(--t5)/1.1 var(--ui); display: flex; align-items: flex-end; justify-content: flex-start; text-align: left; }
+.sc-topc.is-on, .sc-topc:focus-visible { border-color: #fff; box-shadow: 0 0 0 3px #0b0d0f, 0 0 0 5px #fff; }
+.sc-same { padding-top: 6px; }
 
 /* this phone: one gold button until it is ready, then that it is */
 .sc-as-guest .sc-lb-ar { align-content: center; }
@@ -519,6 +531,11 @@
 .sc-check.sc-bad span { color: #ff9aa4; }
 .sc-ar-errs { display: grid; gap: 4px; font: 500 var(--t3)/1.3 var(--ui); color: #ffc2c8; }
 .sc-ar-errs:empty { display: none; }
+.sc-lb-ar.is-stuck .sc-ar-errs { font: 600 var(--t4)/1.3 var(--ui); color: var(--ink); }
+.sc-tips { list-style: none; display: grid; gap: 4px; margin-top: 8px; font: 600 var(--t4)/1.2 var(--ui); }
+.sc-tips[hidden] { display: none; }
+.sc-tips li { display: flex; align-items: center; gap: 12px; }
+.sc-tips .sc-sign { flex: none; width: 34px; height: clamp(25px, calc(var(--vh) * 19 - 41px), 34px); }      /* smaller on a short phone, so that all three lines are whole */
 
 /* short stages */
 .compact .sc-lb-body { gap: 8px; }
@@ -792,6 +809,7 @@
   animation: sc-rise .18s both; transition: opacity .2s, transform .2s;
 }
 .sc-toast i { flex: none; width: 4px; background: var(--ink); }
+.sc-toast b { flex: none; min-width: 2ch; align-self: center; font-size: var(--t5); text-align: right; }
 .sc-toast-good i { background: var(--ok); }
 .sc-toast-warn i { background: var(--warn); }
 .sc-toast.sc-out { opacity: 0; transform: translateY(-6px); }
@@ -806,6 +824,8 @@
 /* a boss wave on the simple play screen: the HUD drops its announcer line under the boss bar (hud.css: --drop, the
    line then ends at --pt + 81 * --f), and the offer starts under that line instead of lying on it */
 #hud.simple.boss ~ #toasts .sc-aimask { top: max(22%, calc(max(8px, var(--sa-t)) + 86 * clamp(1px, calc(var(--vh) * .2564), 1.22px))); }
+.sc-aimask.is-late { top: 62%; }
+.sc-aimask small:empty { display: none; }
 .sc-aimask .sc-btn { pointer-events: auto; min-height: 48px; padding: 0 20px; }
 .sc-aimask small { font: 600 var(--t2)/1.2 var(--ui); color: var(--ink); background: rgba(13, 16, 18, .85); padding: 4px 9px; border-radius: var(--r); }
 

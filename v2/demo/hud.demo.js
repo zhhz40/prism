@@ -134,6 +134,21 @@ function base(mode, opts) {
   if (mode === 'horde') { G.ents.wave = { n: 4, left: 9, next: 0, boss: null, perks: { medic: 0, overclock: 0, plating: 0, siphon: 0 }, pick: 0 }; s.lives = 2; G.players.get('p0').lives = 1; }
   if (mode === 'team' || mode === 'zone') s.target = null;
 }
+/** Me and one real friend of the other side, in the real world. */
+function two(name = 'Pink Frog') {
+  base('team', { lives: 1 }); G.world = G.set.world = 'ar'; G.set.space = 'room'; G.pose.ok = G.pose.camera = true;
+  const foe = [...G.players.values()].find((p) => p.team === 2); two.id = foe.id; foe.bot = 0; foe.name = name; foe.alive = true;
+  for (const id of [...G.players.keys()]) if (id !== 'me' && id !== foe.id) G.players.delete(id);
+  G.ents.turrets = []; G.ents.drops = []; G.teamScore = { 1: 0, 2: 0 };
+}
+/** Me, three real friends and a bot in a one-life round in the real world. */
+function friends() {
+  base('team', { lives: 1 }); G.world = G.set.world = 'ar'; G.set.space = 'yard'; G.pose.ok = G.pose.camera = true; G.ents.turrets = []; G.ents.drops = [];
+  const names = ['Mia', 'Noah', 'Lina']; let i = 0;
+  for (const p of [...G.players.values()]) if (p.id !== 'me') { if (i < 3) { p.name = names[i++]; p.bot = 0; p.alive = true; } else if (i++ > 3) G.players.delete(p.id); }
+  phase('play'); G.clock.left = 118;
+}
+const duelBoard = (won) => [...G.players.values()].map((p) => ({ id: p.id, name: p.name, team: p.team, bot: 0, k: (p.id === 'me') === won ? 1 : 0, d: (p.id === 'me') === won ? 0 : 1, out: (p.id === 'me') !== won }));
 function phase(to) {
   setPhase('home'); setPhase(to);
   dom.stage.dataset.phase = to;
@@ -290,8 +305,16 @@ const SCENES = {
     base('horde'); phase('play');
     const s = G.self; s.alive = false; s.hp = 0; s.lives = 0; s.respawnAt = 0; G.players.get('me').alive = false; kill('p5', 'me', 'pulse');
   },
+  /** Two friends and nobody else (SPEC 15.9): the card of the 3-2-1, the score in play, the end of it for each of them; and three friends, where the small line names the last tag. */
+  duelcount() { two(); G.clock.walk = false; G.clock.countdown = 2.6; G.clock.left = 180; G.teamScore = { 1: 0, 2: 0 }; phase('countdown'); every(0.1, () => { if (G.clock.countdown < 2.1) G.clock.countdown = 2.9; }); },
+  duel() { two(); phase('play'); },
+  endduel() { two(); phase('play'); outNow([two.id]); state.ending = { reason: 'last', winner: { team: 1, id: null, draw: false }, board: duelBoard(true) }; },
+  endduellose() { two('Maximilian Bo'); phase('play'); outNow(['me']); state.ending = { reason: 'last', winner: { team: 2, id: null, draw: false }, board: duelBoard(false) }; },
+  endthree() { two(); const q = { ...G.players.get(two.id), id: 'p9', name: 'Omar', alive: false }; G.players.set('p9', q); G.players.get(two.id).team = 1; phase('play'); kill(two.id, 'p9', 'pulse', false, { byName: 'Pink Frog', toName: 'Omar' }); state.ending = { reason: 'last', winner: { team: 1, id: null, draw: false } }; },
+  /** With friends in the real world: the first seconds of the countdown, in which they walk apart. */
+  walk() { base('team'); G.set.space = 'room'; G.clock.countdown = 7.6; G.clock.walk = true; G.clock.left = 180; G.teamScore = { 1: 0, 2: 0 }; phase('countdown'); every(0.1, () => { if (G.clock.countdown < 7.1) G.clock.countdown = 7.9; }); },
   countdown() {
-    base('team'); G.clock.countdown = 2.6; G.clock.left = 300; G.teamScore = { 1: 0, 2: 0 }; phase('countdown');
+    base('team'); G.clock.walk = false; G.clock.countdown = 2.6; G.clock.left = 300; G.teamScore = { 1: 0, 2: 0 }; phase('countdown');
     for (const p of G.players.values()) { p.k = 0; p.d = 0; p.a = 0; p.score = 0; }
     every(0.1, () => { if (G.clock.countdown < 2.1) G.clock.countdown = 2.9; });
   },
@@ -422,6 +445,12 @@ const SCENES = {
   oneteam() { base('team', { lives: 1 }); phase('play'); G.set.mins = 3; G.clock.left = 96; outNow(['p1', 'p3', 'p4', 'p6']); kill('p5', 'p1', 'volt'); kill('me', 'p3', 'pulse'); },
   /** Tagged out: the card of a one-life round, and (outdock) what is left of it a moment later. */
   outone() { base('ffa', { lives: 1 }); phase('play'); G.clock.left = 118; outNow(['p1', 'p4', 'p6']); kill('p2', 'p4', 'pulse'); tagMeOut('p0', 'longshot', true); },
+  /** Friends in the real world (SPEC 15.9): I am out; I came in while the round runs, with the camera still off and then on. */
+  outfriends() { friends(); tagMeOut([...G.players.values()].find((p) => p.name === 'Mia').id, 'pulse'); },
+  latefriend(on) { friends(); tagMeOut(null); G.pose.camera = on === true; G.clock.left = 72; },
+  /** Nobody knows whether it is them in my sights: the loud line says who is out. */
+  outloud() { friends(); const p = [...G.players.values()].find((q) => q.name === 'Noah'); phase('play'); outNow([p.id]); G.self.target = null; every(0.1, () => { Lock.maybe = p.id; }); },
+  latewatch() { SCENES.latefriend(true); state.jump = 4; },
   outdock() { SCENES.outone(); state.jump = 4; },
   outteam() { base('team', { lives: 1 }); phase('play'); G.clock.left = 77; outNow(['p1', 'p4']); tagMeOut('p5', 'nade'); },
   outjoin() { base('ffa', { lives: 1 }); phase('play'); G.clock.left = 64; outNow(['p1']); tagMeOut(null); },

@@ -21,6 +21,7 @@ const MSG = {
   code: 'Enter the 4-letter match code.',
   none: 'No match with that code.',
   unreachable: 'Could not connect to that match. Check the code, or try a different network.',
+  blocked: 'Your two phones cannot reach each other yet. Join the same Wi-Fi.',
   server: 'Could not reach the match server. Check your internet and try again.',
   viewer: 'Online play is not available in this viewer. Open the game in a browser.',
   offline: 'You are offline. Connect to the internet and try again.',
@@ -45,7 +46,7 @@ const TO_HOST = 0, TO_CLIENT = 1;
 const SILENCE = 4, HELLO_EVERY = 1.5, LOST_AFTER = 30, SLEEP_GAP = 3, PING_EVERY = 2, REDIAL_EVERY = 3;
 // Milliseconds.
 const OPEN_TIMEOUT = 15000, LOCAL_JOIN_TIMEOUT = 3000, LOCAL_JOIN_RETRY = 400, LOCAL_PROBE = 120;
-const SCRIPT_SLOW = 5000, SCRIPT_DEADLINE = 25000, STALE_DIAL = 10000, LINGER = 250, OLD_WIRE = 2000;
+const SCRIPT_SLOW = 5000, SCRIPT_DEADLINE = 25000, STALE_DIAL = 10000, UNHEARD = 4000, LINGER = 250, OLD_WIRE = 2000;
 const REJOIN = 700, LINE = ['network', 'server-error', 'socket-error', 'socket-closed', 'unavailable-id'];   // a dropped line, or our own old line still registered
 const HOST_TRIES = 5, DRAIN_MAX = 5000;
 
@@ -64,6 +65,9 @@ export function patience(ms, fn) {
   }, beat);
   return () => clearInterval(iv);
 }
+/** Nobody answered behind a friend's link, most likely because his phone still shows the app the link was sent with (SPEC 15.9): ms from the start of one
+ *  try to the next, by how long this page has been waiting in front of somebody. 0 = long enough, now a person decides. */
+export const nextTry = (waited) => (waited < 60000 ? 3000 : waited < 600000 ? 8000 : 0);
 const taken = () => Object.assign(new Error(MSG.codes), { taken: true });
 function parse(frame) {
   try { const m = JSON.parse(frame); return m && typeof m === 'object' ? m : null; } catch (e) { return null; }
@@ -289,9 +293,11 @@ function peerHost(Peer, code, hooks) {
     },
   };
 }
+/** The other phone has sent its half of the line: from here on it is the way between the two that decides. */
+const answered = (c) => !!(c.peerConnection && c.peerConnection.remoteDescription);
 function peerGuest(Peer, code, id, hooks) {
   const hostId = NET_PREFIX + code;
-  let peer = null, conn = null, dial = null, dialAt = 0, brokerSeen = false, rtcTrouble = false, dead = false, pending = null, timer = null, wasIn = false, again = 1;
+  let peer = null, conn = null, dial = null, dialAt = 0, brokerSeen = false, rtcTrouble = false, dead = false, pending = null, timer = null, wasIn = false, again = 1, walled = false;
   const blocked = () => settle(new Error(MSG.viewer));
   function settle(err) {
     if (!pending) return;
@@ -327,7 +333,12 @@ function peerGuest(Peer, code, id, hooks) {
   return {
     open: () => new Promise((resolve, reject) => {
       pending = { resolve, reject };
-      timer = patience(OPEN_TIMEOUT, () => settle(new Error(rtcTrouble && framed() ? MSG.viewer : rtcTrouble || brokerSeen ? MSG.unreachable : MSG.server)));
+      const long = patience(OPEN_TIMEOUT, () => settle(new Error(rtcTrouble && framed() ? MSG.viewer : walled ? MSG.blocked : rtcTrouble || brokerSeen ? MSG.unreachable : MSG.server)));
+      const iv = setInterval(() => {
+        if (!dial || dial.open || Date.now() - dialAt <= UNHEARD) return;
+        if (!answered(dial)) startDial(); else if (!walled) { walled = true; hooks.walled(); }      // both have answered and no line comes: their two networks
+      }, 1000);      // his phone was asleep when we called: what it missed is not said again by itself
+      timer = () => { long(); clearInterval(iv); };
       cspWaiters.add(blocked);
       try { peer = new Peer(hostId + '-' + id); } catch (e) { settle(new Error(MSG.viewer)); return; }
       peer.on('open', () => { brokerSeen = wasIn = true; if (!conn && !dial) startDial(); });
@@ -568,6 +579,8 @@ export function createNet(opts = {}) {
     return {
       /** A new wire: ask again what the other end understands (the first time join() does, once it holds the link). */
       wire() { if (my === gen && link) lane.start(); },
+      /** The other phone is there and the line to it does not come up. */
+      walled() { if (my === gen && net.status === 'connecting' && typeof net.onStatus === 'function') net.onStatus('connecting', MSG.blocked); },
       /** The wire came back after a drop. */
       up() {
         if (my !== gen) return;

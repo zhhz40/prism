@@ -1,5 +1,5 @@
 // E2E and measurement for src/audio/audio.js, against demo/audio.demo.js (the sound lab), in headless Chromium.
-//   node test/e2e/audio.cjs [--only measure,mix,music,live,events,pack,sfx,hands,fight,where,platform,old,gesture]
+//   node test/e2e/audio.cjs [--only measure,mix,music,live,events,pack,sfx,hands,fight,where,friend,platform,old,gesture]
 // measure  every synthesized id rendered through its builder on an OfflineAudioContext; numbers asserted, table printed
 // mix      overlapping shots and a firefight through the whole mixer and limiter, offline
 // music    the two generated beds, offline
@@ -10,6 +10,7 @@
 // hands    drawing, loading, the last round: every step and its moment
 // fight    others near and far, blasts, indoors, everybody at once, ten rounds of each weapon
 // where    real walls, front and back, phone and headphones, a bot out of sight, the lobby, a weapon bought, letting go
+// friend   a real person in the real world: heard where the camera has him, from the middle when nobody knows, softer beside me
 // platform browsers without WebAudio and with a broken one, a call that comes in, a context that is lost, the back-forward cache
 // old      the old prefixed, callback-only, panner-less WebKit; no OfflineAudioContext
 // gesture  the phone unlock flow in a browser that enforces the autoplay policy (the others run with it switched off)
@@ -398,13 +399,19 @@ async function events(rig) {
   await is('shot (mine) into the wall', emit('shot', mine('pulse', { len: 5, hit: real(false, [0, 1.5, -5]) })), { shot_pulse: 1, wall_hard: 1 });
   await is('eight pellets into the wall are one crack', rig.delta((e) => { for (let i = 0; i < 8; i++) window.__audio.bus.emit('shot', { ...e, pellet: i }); }, mine('scatter', { len: 5, hit: real(false, [0, 1.5, -5]) })), { shot_scatter: 1, wall_hard: 1 });
   await is('shot (another player) into the wall beside me', emit('shot', theirs({ o: [6, 1.5, -5], d: [-1, 0, 0], len: 9, hit: real(false, [-3, 1.5, -5]) })), { shot_pulse: 1, wall_hard: 1 });
-  await is('shot (mine) into the ground: as before', emit('shot', mine('pulse', { hit: { kind: 'world', p: [0, 0, -4], n: [0, 1, 0] } })), { shot_pulse: 1 });
+  await is('shot (mine) into the ground of the real world: heard there, as it is seen there', emit('shot', mine('pulse', { hit: { kind: 'world', p: [0, 0, -4], n: [0, 1, 0] } })), { shot_pulse: 1, wall_hard: 1 });
   await is('shot (another player, aimed away): their gun, at their position', emit('shot', theirs()), { shot_pulse: 1 });
   await is('shot (another player) passing my head: gun and whiz', emit('shot', theirs({ o: [10, 1.6, -0.5], d: [-1, 0, 0] })), { shot_pulse: 1, whiz: 1 });
+  await page.evaluate(() => { const { G } = window.__audio; G.players.set('p9', { ...G.players.get('b1'), id: 'p9', bot: 0 }); });
+  await is('a friend\'s shot that GPS has passing my head: only the gun, GPS says nothing about that', emit('shot', theirs({ by: 'p9', sure: 1, o: [10, 1.6, -0.5], d: [-1, 0, 0] })), { shot_pulse: 1 });
+  await is('a friend\'s shot that their camera saw go past me: the whistle', emit('near', { by: 'p9', w: 'pulse', x: 0, z: -0.8, d: [-1, 0, 0], miss: 0.8, far: 10 }), { whiz: 1 });
   await is('shot (another player) that hits me: no whiz', emit('shot', theirs({ o: [10, 1.6, 0], d: [-1, 0, 0], len: 10, hit: { kind: 'player', id: 'me', zone: 'body' } })), { shot_pulse: 1 });
   await is('shot (another player) passing 5 m away: no whiz', emit('shot', theirs({ o: [10, 1.6, -5], d: [-1, 0, 0] })), { shot_pulse: 1 });
   await is('shot with an unknown weapon is ignored', emit('shot', mine('banana')), {});
 
+  await is('shot (mine) that ends where a friend may stand: no mark, but heard', emit('shot', mine('pulse', { len: 5, hit: { ...real(false, [0, 1.5, -5]), bare: true } })), { shot_pulse: 1, wall_hard: 1 });
+  await is('the first beat on a friend', emit('maybe', { id: 'b1', x: 0, y: 1.3, z: -4, part: 'body', k: 1 }), { wall_soft: 1 });
+  await is('my shot at a friend who is just back in and cannot be hurt: one low tick', emit('soaked', { id: 'b1' }), { hit_shield: 1 });
   await is('hitconfirm body', emit('hitconfirm', { to: 'b1', zone: 'body', dmg: 12, kill: false, head: false }), { hit: 1 });
   await is('hitconfirm head', emit('hitconfirm', { to: 'b1', zone: 'head', dmg: 30, kill: false, head: true }), { hit_head: 1 });
   await is('hitconfirm with a kill: the tag leads, no tick under it', emit('hitconfirm', { to: 'b1', zone: 'body', dmg: 12, kill: true, head: false }), { tagged: 1 });
@@ -856,6 +863,44 @@ async function fight(browser, srv) {
 
 // ---------- platform ----------
 /** Fresh pages with parts of WebAudio taken away or broken before any game code runs. */
+/** A real person in the real world (SPEC 13.21). The client says where he is (`sure` on his shot); what has no such word asks whereis.js. */
+async function friend(browser, srv) {
+  group = 'friend';
+  const T = await import('../../src/audio/takes.js'), rig = await range(browser, srv, T), { page } = rig, ms = (fn, arg, t = 500) => rig.rec(t, fn, arg);
+  await page.evaluate(() => { const { G, Sound } = window.__audio; G.players.clear(); G.meId = 'me'; G.players.set('me', { id: 'me', isMe: true, bot: 0, alive: true, x: 0, z: 0, rx: 0, rz: 0, speed: 0, shield: 0 });
+    G.players.set('f', { id: 'f', bot: 0, isMe: false, alive: true, team: 2, w: 'pulse', x: 9, z: 0, rx: 9, rz: 0, ryaw: 0, acc: null, speed: 0, shield: 0 }); G.world = 'ar'; Object.assign(G.pose, { ok: true, yaw: 0, heading: 0, fix: null, box: null, found: null, others: [], seen: false, vision: 'on' }); Object.assign(G.self, { x: 0, z: 0, yaw: 0, alive: true });
+    window.__theirs = (o) => { const E = Sound.lab.engine(); E.turn = {}; const rnd = E.k.rnd; E.k.rnd = () => 0; window.__audio.bus.emit('shot', { by: 'f', w: 'forge', o: [0, 1.2, -3], d: [0, 0, 1], len: 40, pellet: 0, mine: false, hit: { kind: 'player', id: 'me', zone: 'body', p: [0, 1, 0] }, ...o }); E.k.rnd = rnd; }; });
+  const put = async (o, t) => { await rig.quiet(); await sleep(350); return ms((x) => window.__theirs(x), o, t); };
+  const pans = () => page.evaluate(() => { const E = window.__audio.Sound.lab.engine(), t = E.ac.currentTime; return E.strips.filter((q) => q.t1 > t && !q.fading && !q.ui).map((q) => Math.round(q.pan.pan.value * 100) / 100); });
+  // side: within 5 degrees of where the picture has him
+  for (const yaw of [-60, -20, 0, 35, 90]) { await rig.quiet(); const a = yaw * Math.PI / 180; await page.evaluate((o) => window.__theirs({ o, sure: 2 }), [Math.sin(a) * 10, 1.2, -Math.cos(a) * 10]); await sleep(40); const p = (await pans())[0], got = Math.asin(Math.max(-1, Math.min(1, p / 0.95))) * 180 / Math.PI; check(`his gun is heard ${yaw} degrees off, where the camera has him`, Math.abs(got - yaw) < 5, [p, got]); }
+  const lost = await put({ sure: 0, o: [9, 1.2, 0] }), right = await put({ sure: 1, o: [9, 1.2, 0] }); check('nobody knows where he is: from the middle, and as far off as people stand here', Math.abs(lost.peakL - lost.peakR) < 0.5 && lost.peak > 0.02 && right.peakR - right.peakL > 3, [lost.peakL, lost.peakR, right.peakL, right.peakR]);
+  // near by his own phone is heard too
+  const at = (d, o) => put({ o: [0, 1.2, -d], ...o }), rows = {}; for (const d of [3, 20]) { rows[d] = { bot: await at(d), seen: await at(d, { sure: 2 }), told: await at(d, { sure: 1 }) }; note(`his shot ${d} m away, dBFS: peak | first 10 ms`, Object.entries(rows[d]).map(([k, r]) => `${k} ${r.peakL} | ${r.first10}`).join(', ')); }
+  check('three metres away and in the picture: about 6 dB softer, and without the first crack', rows[3].bot.peakL - rows[3].seen.peakL > 4.5 && rows[3].bot.peakL - rows[3].seen.peakL < 10 && rows[3].bot.first10 - rows[3].seen.first10 > 10, rows[3]);
+  check('not seen, or twenty metres away: as loud as ever', Math.abs(rows[3].bot.peakL - rows[3].told.peakL) < 1 && Math.abs(rows[20].bot.peakL - rows[20].seen.peakL) < 1, [rows[3].told.peakL, rows[20]]);
+  await page.evaluate(() => { const { G, bus } = window.__audio; G.cfg.ears = 'headphones'; bus.emit('cfg', { key: 'ears', value: 'headphones' }); }); await at(3); await at(3);
+  const inEar = { bot: await at(3), seen: await at(3, { sure: 2 }) }; check('with headphones his own phone is not heard: as loud as ever', Math.abs(inEar.bot.peakL - inEar.seen.peakL) < 1.5, [inEar.bot.peakL, inEar.seen.peakL]); await page.evaluate(() => { const { G, bus } = window.__audio; G.cfg.ears = 'phone'; bus.emit('cfg', { key: 'ears', value: 'phone' }); });
+  // the line has used up the time the sound takes
+  const wait = async (ping, sure) => { await rig.quiet(); return page.evaluate(([p, q]) => { const { G, Sound } = window.__audio; G.net.ping = p; G.now = performance.now() / 1000; const a = Sound.lab.state().started; window.__theirs({ o: [0, 1.2, -20], sure: q }); G.net.ping = 0; return Sound.lab.state().started - a; }, [ping, sure]); };
+  check('twenty metres: a sound is late like the real one, and not later than that when the line was slow', await wait(0, 2) === 0 && await wait(90, 2) > 0 && await wait(90, undefined) === 0); await rig.run(0.4);
+  const is = async (name, got, want) => { const g = await got; check(name, same(g, want), [g, want]); }, miss = (o) => rig.delta((x) => window.__theirs({ hit: null, ...x }), o), by = (o, ...ids) => miss(o).then((d) => ids.map((k) => d[k] || 0));
+  const past = (o, ...ids) => rig.delta((x) => window.__audio.bus.emit('near', { by: 'f', w: 'pulse', x: 0.6, z: 0, d: [0, 0, 1], miss: 0.6, far: 9, ...x }), o).then((d) => ids.map((k) => d[k] || 0));
+  await is('a round that his camera saw pass me: it whistles and cracks', past({}, 'whiz', 'snap'), [1, 1]); await is('... also when nobody knows where he is', past({ x: null, z: null, d: null }, 'whiz', 'snap'), [1, 1]);
+  await is('nobody says so, and his place is worked out only: no whistle from sums', by({ sure: 1, o: [0.3, 1.5, -9] }, 'whiz', 'snap'), [0, 0]);
+  await is('nobody says so, and my camera has him: by where he stands', by({ sure: 2, o: [0.3, 1.5, -9] }, 'whiz', 'snap'), [1, 1]); await page.evaluate(() => { window.__audio.G.players.get('f')._told = true; }); await is('... not once his phone has told of one: then it is its word alone', by({ sure: 2, o: [0.3, 1.5, -9] }, 'whiz', 'snap'), [0, 0]);
+  const sides = []; for (const s of [1, -1, null]) { await rig.quiet(); await page.evaluate((k) => window.__audio.bus.emit('near', { by: 'f', w: 'pulse', x: k && -k, z: 0, d: [0, 0, 1], miss: 1, far: 9 }), s); await sleep(30); sides.push(await page.evaluate(() => { const E = window.__audio.Sound.lab.engine(), q = E.strips.find((v) => v.grp === 'whiz' && v.t1 > E.ac.currentTime); return q ? Math.round(q.pan.pan.value * 100) / 100 : null; })); }
+  check('it passes on my left, on my right, and in the middle when nobody knows where he is', sides[0] < -0.4 && sides[1] > 0.4 && Math.abs(sides[2] || 0) < 0.05, sides);
+  await is('a friend goes down: no gear falls, no weapon lands', rig.delta(() => window.__audio.bus.emit('kill', { by: 'me', to: 'f', src: 'pulse', mine: true, me: false })), { tagged: 1 });
+  await rig.quiet(); await sleep(300); const back = await ms(() => window.__audio.bus.emit('spawn', { id: 'f', x: 9, z: 0, yaw: 0, me: false })); check('he comes back in and nobody knows where: from the middle', Math.abs(back.peakL - back.peakR) < 0.5 && back.peak > 0.005, [back.peakL, back.peakR]);
+  // I am hit: what the hand does not feel, the ear does
+  const hurt = (amt, o) => rig.delta((e) => window.__audio.bus.emit('damage', { to: 'me', by: 'b1', src: 'pulse', hp: 60, absorbed: 0, me: true, fromYaw: 90, ...e }), { amt, ...o }), buzz = (on) => page.evaluate((v) => { if (v) delete navigator.vibrate; else Object.defineProperty(navigator, 'vibrate', { value: undefined, configurable: true }); }, on);
+  const loud = async () => { await rig.quiet(); await sleep(400); return ms(() => window.__audio.bus.emit('damage', { to: 'me', by: 'b1', src: 'pulse', amt: 34, hp: 60, absorbed: 0, me: true, fromYaw: null })); };
+  await is('a hit on a phone that buzzes', hurt(34), { hurt: 1 }); const felt = await loud(); await buzz(false); await sleep(400); await is('... on one that cannot: twice, and the second one low', hurt(34), { hurt: 2 }); const heard = await loud();
+  await sleep(400); await is('... not when the shield took all of it', hurt(0, { absorbed: 20, hp: 100 }), { hurt: 1 }); note('a hit, dBFS: between 90 and 200 Hz | peak', `buzzes ${felt.low} | ${felt.peakL}, cannot ${heard.low} | ${heard.peakL}`);
+  check('at least 4 dB more of it between 90 and 200 Hz, and nothing clips', heard.low - felt.low >= 4 && heard.peak < 0.9, [felt.low, heard.low, heard.peak]); await buzz(true);
+  check('no page errors', rig.errors.length === 0, rig.errors); await page.close();
+}
 async function platform(browser, srv) {
   group = 'platform';
   const poke = () => {
@@ -1033,6 +1078,7 @@ async function gesture(srv) {
     if (wanted('hands')) await hands(browser, srv);
     if (wanted('fight')) await fight(browser, srv);
     if (wanted('where')) await where(browser, srv);
+    if (wanted('friend')) await friend(browser, srv);
     if (wanted('platform')) await platform(browser, srv);
     if (wanted('old')) await old(browser, srv);
     if (wanted('gesture')) await gesture(srv);

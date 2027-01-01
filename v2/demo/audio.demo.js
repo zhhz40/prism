@@ -260,7 +260,9 @@ function recStop(winMs = 100) {
   const n = Math.max(1, L.length), tailFrom = Math.max(0, L.length - Math.round(sr * 0.25)), win = Math.round(sr * winMs / 1000); let tail = 0, quiet = Infinity;
   for (let i = tailFrom; i < L.length; i++) tail = Math.max(tail, Math.abs(L[i]), Math.abs(R[i]));
   for (let p = 0; p + win <= L.length; p += win) { let e = 0; for (let i = p; i < p + win; i++) e += mono[i] * mono[i]; quiet = Math.min(quiet, Math.sqrt(e / win)); }
-  return { quietestDb: r1(dB(quiet === Infinity ? 0 : quiet)), seconds: Math.round(n / sr * 100) / 100, peak: Math.round(Math.max(pl, pr) * 1e4) / 1e4, peakL: r1(dB(pl)), peakR: r1(dB(pr)), rmsL: r1(dB(Math.sqrt(sl / n))), rmsR: r1(dB(Math.sqrt(sr2 / n))),
+  let start = 0; for (let i = Math.max(0, first), e = Math.min(L.length, i + Math.round(sr * 0.01)); i < e; i++) start = Math.max(start, Math.abs(L[i]), Math.abs(R[i]));
+  let low = 0; const from = Math.max(0, first), m = Math.min(L.length - from, Math.round(sr * 0.2)); for (let f = 90; f <= 200; f += 5) { let c = 0, q = 0; const w = 2 * Math.PI * f / sr; for (let i = 0; i < m; i++) { const v = L[from + i] + R[from + i]; c += v * Math.cos(w * i); q += v * Math.sin(w * i); } low += (c * c + q * q) / (m * m); }
+  return { low: r1(10 * Math.log10(low + 1e-12)), first10: r1(dB(start)), quietestDb: r1(dB(quiet === Infinity ? 0 : quiet)), seconds: Math.round(n / sr * 100) / 100, peak: Math.round(Math.max(pl, pr) * 1e4) / 1e4, peakL: r1(dB(pl)), peakR: r1(dB(pr)), rmsL: r1(dB(Math.sqrt(sl / n))), rmsR: r1(dB(Math.sqrt(sr2 / n))),
     nan, onsetMs: first < 0 ? -1 : Math.round(first / sr * 1000), lastQuarterSecondPeakDb: r1(dB(tail)), centroid: Math.round(centroid(mono, sr, 0, mono.length, 2)), airDb: r1(dB(above(mono, sr, 3000).rms)),
     shape: [1000, 2000, 4000, 8000, 12000].map((hz) => r1(dB(above(mono, sr, hz).rms))) };
 }

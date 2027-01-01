@@ -97,14 +97,18 @@
 .h-low::after { content: ''; position: absolute; inset: 0; background: inherit; opacity: 0; }
 .h-low.is-on::after { animation: h-pulse var(--beat, 1s) ease-in-out infinite; }
 @keyframes h-pulse { 0%, 100% { opacity: 0; } 42% { opacity: 1; } }
-.h-hurt { opacity: 0; background: radial-gradient(ellipse 80% 92% at var(--hx, 50%) var(--hy, 50%), rgba(178, 36, 30, 0) 56%, rgba(178, 36, 30, .76) 96%); }      /* --hx, --hy: away from the side it came from */
+.h-hurt { --c: 178, 36, 30; --d: calc(var(--vh) * var(--hd, 11.5)); opacity: 0; background:      /* how red each edge is, and how deep: arcs.js. The half of it is gone after a third of the way in */
+  linear-gradient(to bottom, rgba(var(--c), var(--ht, 0)), 32%, rgba(var(--c), 0)) top / 100% var(--d) no-repeat, linear-gradient(to top, rgba(var(--c), var(--hb, 0)), 32%, rgba(var(--c), 0)) bottom / 100% var(--d) no-repeat,
+  linear-gradient(to left, rgba(var(--c), var(--hr, 0)), 32%, rgba(var(--c), 0)) right / var(--d) 100% no-repeat, linear-gradient(to right, rgba(var(--c), var(--hl, 0)), 32%, rgba(var(--c), 0)) left / var(--d) 100% no-repeat; }
 .h-blind { opacity: 0; background: #f6f8f1; }
 .h-blind.is-calm { background: #5a5e5b; }      /* reduced motion: it hides as much, without the white (core/calm.js) */
 
 .h-arc { position: absolute; left: 50%; top: 50%; width: 0; height: 0; opacity: 0; }
-/* who hit me: an arc a shooter, two at most, outside the picture's middle (a head never lies under it), and at the rim of the glass while I look through a scope */
-.h-arc svg { position: absolute; left: calc(var(--u) * -47); top: calc(var(--vh) * var(--ar, -33) - var(--u) * 10); width: calc(var(--u) * 94); height: calc(var(--u) * 20); fill: #ff5145; stroke: rgba(0, 0, 0, .72); stroke-width: 1.6; transform: scale(var(--s, 1)); transform-origin: 50% 60%; }
-.h-arc.is-warn svg { fill: var(--warn); }
+/* who hit me: an arc a shooter, two at most, along the rim of the glass on the side it came from, outside the plate of a friend, every head and the fire button (arcs.js puts it there); the amber one of a grenade stands on a ring of its own further in */
+.h-arc svg { position: absolute; left: calc(var(--u) * -47); top: calc(var(--u) * -10); width: calc(var(--u) * 94); height: calc(var(--u) * 20); fill: #ff5145; stroke: rgba(0, 0, 0, .72); stroke-width: 1.6; transform: scale(var(--s, 1)); transform-origin: 50% 60%; }
+.h-arc.is-warn svg { top: calc(var(--vh) * var(--ar, -33) - var(--u) * 10); fill: var(--warn); }
+.h-arcs { --in: calc(var(--pr) - 10px); }      /* the cut-out of the phone beside the weapon */
+#hud.lefty .h-arcs { --in: calc(var(--pl) - 10px); }
 #hud.scoped .h-arcs { --ar: -42; }
 
 /* ---------------- crosshair, hit marker, reload ring ---------------- */
@@ -183,6 +187,9 @@
 .h-om.is-l svg { transform: translateX(calc(-37 * var(--f))) rotate(90deg); }      /* held in at the edge of the picture: the arrow points out to them */
 .h-om.is-r svg { transform: translateX(calc(37 * var(--f))) rotate(-90deg); }
 .h-om.is-back .h-om-b b { background: #0b0d0f; color: #fff; box-shadow: inset 0 0 0 2px #fff; }
+.h-om-g { display: none; align-self: center; margin: 0 calc(6 * var(--f)) 0 calc(5 * var(--f)); width: calc(15 * var(--f)); height: calc(18 * var(--f)); background: #a6e4ff; clip-path: polygon(50% 0, 100% 15%, 100% 50%, 88% 74%, 50% 100%, 12% 74%, 0 50%, 0 15%); }
+.h-om.is-back .h-om-b { background: #0b0d0f; }
+.h-om.is-back.is-safe .h-om-g { display: block; }      /* just back in, nobody can hurt them: the shield of my own plate */
 #hud.dead:not(.watch) .h-oms, #hud.boarding .h-oms, #hud.ending .h-oms, #hud.cd .h-oms { visibility: hidden; }
 #hud.dead:not(.watch) .h-om.is-on, #hud.boarding .h-om.is-on { visibility: hidden; }
 
@@ -205,7 +212,8 @@
 .h-prompt[data-k="reload"] { color: var(--bad-ink); font-weight: 700; background: var(--pill); border-radius: var(--cut); }
 .h-prompt[data-k="energy"] { color: var(--hot); }
 .h-prompt[data-k="hp"] { font-size: calc(17 * var(--f)); font-weight: 700; }
-.h-prompt[data-k="late"] { top: calc(50% + 30px); height: calc(30 * var(--f)); padding: 0 calc(11 * var(--f)); background: rgba(8, 10, 12, .74); border-radius: var(--cut); font: 700 calc(19 * var(--f)) / 1 var(--ui); }      /* I shot at somebody who is out: as large as the line that said it */
+.h-prompt[data-k="learn"] { height: calc(26 * var(--f)); background: rgba(8, 10, 12, .74); border-radius: var(--cut); }
+.h-prompt:is([data-k="late"], [data-k="near"]) { top: calc(50% + 30px); height: calc(30 * var(--f)); padding: 0 calc(11 * var(--f)); background: rgba(8, 10, 12, .74); border-radius: var(--cut); font: 700 calc(19 * var(--f)) / 1 var(--ui); }      /* I shot at somebody who is out: as large as the line that said it */
 .h-prompt kbd, .h-keys kbd, .h-key { font: 620 calc(10 * var(--f)) / 1 var(--ui); letter-spacing: 0; color: #fff; padding: calc(3 * var(--f)) calc(5 * var(--f)); border-radius: 3px; background: rgba(0, 0, 0, .25); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .5); }
 .h-prompt kbd, .h-prompt .rc-ring { display: none; }
 .h-prompt[data-k="floor"] { top: calc(50% + 32px); font-size: calc(15 * var(--f)); }      /* advice: only when nothing else is to be said and nobody is in the sights, so it has the place of the target's name, above the buttons on both sides */
@@ -248,7 +256,7 @@
 .h-riv { display: flex; align-items: baseline; gap: calc(6 * var(--f)); min-width: 0; }
 .h-riv > span { font: 600 calc(15 * var(--f)) / .88 var(--ui); letter-spacing: .01em; color: var(--foe); max-width: calc(66 * var(--f)); overflow: hidden; text-overflow: ellipsis; }
 /* team battle / hold the zone */
-.h-tn { font: 600 calc(11 * var(--f)) / 1 var(--ui); letter-spacing: .008em; }
+.h-tn { font: 600 calc(11 * var(--f)) / 1 var(--ui); letter-spacing: .008em; max-width: 14ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .h-tn.is-me::after { content: ''; display: inline-block; width: 5px; height: 5px; margin-left: 5px; background: currentColor; vertical-align: 1px; transform: rotate(45deg); }
 .h-tbar { width: calc(58 * var(--f)); height: 3px; background: var(--hole); box-shadow: var(--bsh); overflow: hidden; }
 .h-tbar i { display: block; height: 100%; transform-origin: 0 50%; transform: scaleX(0); transition: transform .25s; }
@@ -634,6 +642,7 @@ body:has(#hud.watch) #cam.lifted { filter: brightness(var(--lift)) grayscale(1) 
 #hud.simple.locked { --nx: calc(58 * var(--f)); }
 #hud.simple:is(.boss, .picking, [data-mode="zone"]) { --nx: calc(86 * var(--f)); --ny: calc(50 * var(--f)); }
 #hud.simple :is(.h-say, .h-banner, .h-toast) { top: calc(var(--pt) + var(--ny)); bottom: auto; left: calc(var(--pl) + var(--nx)); right: auto; margin: 0; height: calc(18 * var(--f)); line-height: calc(18 * var(--f)); padding: 0 calc(8 * var(--f)); max-width: calc(50% - 26 * var(--f) - var(--pl) - var(--nx)); }
+#hud.simple .h-say.is-loud, #hud.simple.lefty .h-say.is-loud { left: 0; right: 0; margin: 0 auto; top: calc(var(--pt) + 30 * var(--f)); height: auto; max-width: 60%; padding: 0; background: none; box-shadow: none; border: 0; font: 680 calc(21 * var(--f)) / 1.1 var(--ui); color: #fff; text-shadow: var(--sh), 0 0 3px #000, 0 0 3px #000; }
 #hud.simple.lefty :is(.h-say, .h-banner, .h-toast) { left: auto; right: calc(var(--pr) + var(--nx)); max-width: calc(50% - 26 * var(--f) - var(--pr) - var(--nx)); }
 #hud.simple .h-banner :is(b, i) { min-width: 0; overflow: hidden; text-overflow: ellipsis; padding: 2px; margin: -2px; }
 #hud.simple .h-banner b { flex: none; }
@@ -642,11 +651,20 @@ body:has(#hud.watch) #cam.lifted { filter: brightness(var(--lift)) grayscale(1) 
 /* the 3-2-1: what is played on a strip along the top, the number under it, both above the dot and above the heads. Nothing is counted yet: no score */
 #hud.simple .h-brief { top: calc(var(--pt) + 4 * var(--f)); max-width: min(calc(330 * var(--f)), calc(var(--vw) * 50)); padding: calc(6 * var(--f)) calc(14 * var(--f)) calc(7 * var(--f)); background: rgba(10, 12, 14, .88); }
 #hud.simple .h-brief span { font-size: calc(13.5 * var(--f)); opacity: 1; }
+/* time to walk apart: the picture is clear. Only the pause button, one large line with the seconds and a small one under it */
+#hud.walk :is(.h-dash, .h-btn, .h-slots, .h-name, .h-oms, .h-cross, .h-target, .h-prompt, .h-chips, .h-top, .h-keys, .h-count, .h-radar, .h-compass) { visibility: hidden; }
+#hud.walk .h-brief, #hud.simple.walk .h-brief { display: grid; grid-template-columns: auto 1.3em; justify-content: center; align-items: baseline; gap: calc(4 * var(--f)) calc(12 * var(--f)); max-width: none; padding: calc(2 * var(--f)) 0 0; background: none; box-shadow: none; text-shadow: var(--sh); font-size: calc(36 * var(--f)); word-spacing: .14em; }
+#hud.walk .h-brief :is(b, em) { font: 720 calc(36 * var(--f)) / 1 var(--ui); letter-spacing: .005em; }
+#hud.walk .h-brief em { order: 1; text-align: left; font-variant-numeric: tabular-nums; }
+#hud.walk .h-brief span, #hud.simple.walk .h-brief span { order: 2; grid-column: 1 / 3; font: 650 calc(17 * var(--f)) / 1.2 var(--ui); opacity: 1; }
 #hud:not(.simple) .h-prompt { font: 600 calc(13 * var(--f)) / 1 var(--ui); }      /* between the gear of the left hand and Fire there is no room for more */
 #hud.simple.cd .h-side { display: none; }
 #hud.simple .h-count { top: 34%; }
 #hud.simple .h-count b { top: 0; font-size: calc(72 * var(--u)); }
 #hud.simple .h-count.is-wait b { font-size: calc(26 * var(--u)); }
+/* with friends in the real world "Go" stands low and smaller: a friend and the name over him are in the middle (SPEC 15.9) */
+#hud.pals .h-count.is-go { top: 80%; }
+#hud.pals .h-count.is-go b { top: 0; font-size: calc(44 * var(--u)); }
 
 /* health at the scope-side edge, ammo at the fire-side edge: the same picture twice, a large number over a short leaning bar. Nothing else stands there */
 #hud.simple .h-dash { inset: 0; width: auto; margin: 0; display: block; pointer-events: none; }
@@ -800,6 +818,15 @@ body:has(#hud.watch) #cam.lifted { filter: brightness(var(--lift)) grayscale(1) 
 .h-respawn.is-dock .h-in { margin: 0; }
 .h-respawn.is-dock .h-in b { font-size: calc(15 * var(--f)); }
 #hud.watch .h-dim { opacity: .2; }
+/* friends in the real world: what to do now and who is still in, by name; who came in while the round runs has a page of his own (SPEC 15.9) */
+.h-respawn.is-pals { max-width: none; }
+.h-respawn.is-pals .h-in { font-size: calc(17 * var(--f)); white-space: nowrap; }
+.h-respawn.is-pals .h-in b { display: none; }
+.h-respawn.is-pals.is-dock .h-in { font-size: calc(14 * var(--f)); }
+#hud.late .h-respawn:not(.is-dock) .h-out { font-size: calc(30 * var(--f)); }
+#hud.late :is(.h-btn, .h-slots, .h-name, .h-vitals, .h-ammo, .h-dash, .h-off, .h-radar, .h-compass, .h-feed) { visibility: hidden; }
+#hud.blank .h-dim { background: linear-gradient(rgba(9, 11, 13, .74), rgba(9, 11, 13, .86)), #14171a var(--still, none) 60% 30% / cover no-repeat; }
+#hud.blank .h-respawn { bottom: calc(76 * var(--f)); }
 
 /* the boss: name and a thin health bar; under the score block (pro) or at the very top centre (simple). It stays readable while scoped in. */
 .h-boss { --tint: var(--foe); top: calc(var(--pt) + 41 * var(--f)); z-index: 3; width: calc(210 * var(--f)); display: none; flex-direction: column; gap: calc(4 * var(--f)); padding: calc(3 * var(--f)) calc(6 * var(--f)) calc(4 * var(--f)); background: var(--pill); border-radius: var(--cut); }
@@ -844,6 +871,12 @@ body:has(#hud.watch) #cam.lifted { filter: brightness(var(--lift)) grayscale(1) 
 #hud.ending .h-respawn, #hud.ending .h-count, #hud.ending .h-brief, #hud.ending .h-board, #hud.ending .h-fx, #hud.ending .h-radar, #hud.ending .h-noheal, #hud.ending .h-compass { display: none; }
 .h-end { top: calc(50% - 56 * var(--u)); z-index: 7; display: none; flex-direction: column; align-items: center; gap: calc(12 * var(--u)); text-align: center; white-space: nowrap; }
 #hud.ending .h-end { display: flex; }
+.h-end.is-high { top: calc(var(--pt) + 62 * var(--f)); gap: calc(7 * var(--u)); }      /* friends in the real place: off the friend and the OUT over him */
+#hud.simple .h-end.is-high { top: calc(var(--pt) + 4 * var(--u)); }
+#hud.simple.pals.ending .h-top { visibility: hidden; }      /* the band has the place of the score */
+.h-end.is-high b { font-size: calc(46 * var(--u)); }
+.h-end.is-high span { font-size: calc(14 * var(--f)); }
+.h-end span:empty { display: none; }
 .h-end::before { content: ''; position: absolute; inset: calc(-14 * var(--u)) calc(-100 * var(--vw)) calc(-14 * var(--u)); z-index: -1; background: rgba(10, 12, 14, .52); }
 .h-end b { font: 720 calc(62 * var(--u)) / .95 var(--title); letter-spacing: -.01em; text-shadow: 0 1px 2px rgba(0, 0, 0, .55); }
 .h-end span { font: 600 calc(12 * var(--f)) / 1 var(--ui); letter-spacing: .008em; }

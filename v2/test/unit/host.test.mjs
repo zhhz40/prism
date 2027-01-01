@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { Host } from '../../src/host/host.js';
 import { VERSION, TICK_HZ, NET, RULES, WEAPONS, GADGETS, MODES, DROPS, LINES, STREAKS, EYE, HEAD_Y, MOVE_R, BOOSTS, MARKS, gunAt,
-  BOSS_EVERY, BOSSES, bossOf, PERKS, PERK_IDS, PICK_S, SPACES, WEAPON_IDS, GUN_IDS, CHANCE, WAVE_HP, SHIELD_PEN, zoneMul, botDmg, botHead, BLADE, BODY_R, ZONES } from '../../src/core/const.js';
+  BOSS_EVERY, BOSSES, bossOf, PERKS, PERK_IDS, PICK_S, SPACES, WEAPON_IDS, GUN_IDS, CHANCE, WAVE_HP, SHIELD_PEN, zoneMul, botDmg, botHead, BLADE, BODY_R, ZONES, isReadyName } from '../../src/core/const.js';
 import * as Arena from '../../src/core/arena.js';
 import * as U from '../../src/core/util.js';
 
@@ -20,7 +20,7 @@ const WAVE_FIELDS = ['n', 'left', 'next', 'boss', 'perks', 'pick', 'chance'];
 const MSG = { welcome: ['id', 'ver', 'set', 'phase', 'hid'], kick: ['why'], hostbye: [], lobby: ['set', 'players', 'canStart', 'why'],
   phase: ['phase', 'n', 'set', 'countdown', 'origin'], snap: ['at', 'left', 'players', 'ents', 'score'], ev: ['e'], end: ['n', 'result'] };
 /** Fields a message may carry on top: phase.boosts is only in the copy for a player whose boost receipt the host holds. */
-const MSG_MAY = { phase: ['boosts'] };
+const MSG_MAY = { phase: ['boosts', 'wait'] };
 const EV = {
   shot: { must: ['by', 'w', 'o', 'd', 'len', 'n', 'hits'] }, dmg: { must: ['to', 'by', 'amt', 'src', 'zone', 'hp', 'absorbed'] },
   kill: { must: ['by', 'to', 'src', 'head', 'streak', 'assists', 'first'] }, spawn: { must: ['id', 'x', 'z', 'yaw'] },
@@ -28,11 +28,11 @@ const EV = {
   gadget: { must: ['by', 'g'], may: ['from', 'to', 'dur', 'd', 'speed', 'maxT', 'fuse', 'id'] },
   boom: { must: ['kind', 'p', 'r'] }, blind: { must: ['id', 'dur'] }, turret: { must: ['op', 'id'], may: ['to', 'hit'] },
   drop: { must: ['op', 'id', 'kind', 'x', 'z'], may: ['eta', 'by'] }, zone: { must: ['op', 'team', 'x', 'z'] },
-  wave: { must: ['n', 'count', 'boss'] }, say: { must: ['line', 'to'] }, energy: { must: ['id', 'amt', 'why'] }, toast: { must: ['text', 'to'] },
-  perk: { must: ['op'], may: ['ids', 'id', 'by', 'at'] }, chance: { must: ['op'], may: ['secs'] },
+  wave: { must: ['n', 'count', 'boss'] }, say: { must: ['line', 'to'] }, energy: { must: ['id', 'amt', 'why'] }, toast: { must: ['text', 'to'], may: ['who', 'left', 'id'] },
+  near: { must: ['by', 'to', 'off'] }, perk: { must: ['op'], may: ['ids', 'id', 'by', 'at'] }, chance: { must: ['op'], may: ['secs'] },
 };
 const SET_FIELDS = ['mode', 'mins', 'world', 'botCount', 'botLevel', 'hit', 'space', 'fair', 'lives'];
-const LOBBY_ROW = ['id', 'name', 'team', 'bot', 'host', 'fix', 'cam', 'level', 'skin', 'beam', 'mk'];
+const LOBBY_ROW = ['id', 'name', 'team', 'bot', 'host', 'fix', 'cam', 'find', 'aim', 'level', 'skin', 'beam', 'mk'];
 const seen = { msg: new Set(), ev: new Set(), line: new Set() };
 const perkIds = new Set();                   // ids of upgrade targets of the session under test (cleared by boot)
 const dec = (v, n, what) => assert.ok(Number.isFinite(v) && Math.abs(v * 10 ** n - Math.round(v * 10 ** n)) < 1e-6, what + ' has at most ' + n + ' decimals: ' + v);
@@ -211,7 +211,7 @@ function boot({ role = 'host', set = {}, seed = '1', hello = 'Ann', test = false
   /** Start and run through the countdown into play, spawn guards off, everyone parked far apart unless placed later. */
   T.begin = () => {
     assert.equal(Host.start(), true, 'match starts');
-    T.run(RULES.countdown + 0.2);
+    T.run(H.playAt - H.now + 0.2);
     assert.equal(H.phase, 'play');
     for (const p of H.players.values()) p.guardUntil = 0;
     T.clear();
@@ -238,7 +238,7 @@ test('hello is answered with welcome then lobby; the row carries the public prof
   assert.deepEqual(T.sent.map((s) => s.to + ':' + s.m.t), ['host:welcome', '*:lobby']);
   const w = T.sent[0].m, l = T.sent[1].m;
   assert.deepEqual(w, { t: 'welcome', id: 'host', ver: VERSION, set: { mode: 'ffa', mins: 5, world: 'sim', botCount: 0, botLevel: 2, hit: 'both', space: 'yard', fair: false, lives: 0 }, phase: 'lobby', hid: 1 });
-  assert.deepEqual(l.players, [{ id: 'host', name: 'Ann Lee', team: 0, bot: 0, host: true, fix: false, cam: null, level: 7, skin: 'frost', beam: 'ice', mk: 3 }]);
+  assert.deepEqual(l.players, [{ id: 'host', name: 'Ann Lee', team: 0, bot: 0, host: true, fix: false, cam: null, find: null, aim: null, level: 7, skin: 'frost', beam: 'ice', mk: 3 }]);
   assert.deepEqual(Object.keys(l).sort(), ['canStart', 'players', 'set', 't', 'why']);
   assert.deepEqual(T.p('host').slots, ['longshot', 'volt']);
   assert.deepEqual([T.p('host').mk, T.p('host').beam, T.p('host').use], [[3, 2], 'ice', ['armor']], 'the loadout is kept on the record');
@@ -251,7 +251,7 @@ test('names are trimmed to 14 characters, defaulted and kept unique; bad loadout
   const e = T.join('g5', 'Zed', { slots: ['pulse', 'pulse'], skin: 'nope', level: 'x' }), f = T.join('g6', 42, { slots: ['pulse', 'laser'] });
   assert.equal(a.name, 'Ann 2');
   assert.equal(b.name, 'ann 3');
-  assert.equal(c.name, 'Player');
+  assert.ok(isReadyName(c.name), 'no name: a friendly one (' + c.name + ')');
   assert.equal(d.name, 'A very long pl');
   assert.equal(d.name.length, 14);
   assert.deepEqual([e.slots, e.skin, e.level], [['pulse', 'scatter'], 'stock', 1]);
@@ -1773,7 +1773,7 @@ wallTest('turret: foes shoot it down (its own side cannot), explosions break it,
   Host.onMessage('g1', { t: 'bye' });
   T.tick();
   assert.deepEqual(T.ev('turret'), [{ k: 'turret', op: 'expire', id: 't4' }]);
-  assert.deepEqual(T.ev('toast'), [{ k: 'toast', text: 'G1 left the match.', to: null }]);
+  assert.deepEqual(T.ev('toast'), [{ k: 'toast', text: 'G1 left the match.', who: 'G1', to: null }]);
   assert.deepEqual(tur(), []);
 });
 
@@ -2398,7 +2398,8 @@ test('real world: start waits for a fresh location fix from every human whenever
   Host.setOption('hit', 'both');
   assert.equal(lobby()[0], true, 'two people: the camera settles a duel');
   T.join('g2', 'Cy');
-  assert.deepEqual(lobby(), [false, 'Waiting for a location fix from Ann, Bo, Cy.'], 'three people: positions decide who was hit');
+  assert.deepEqual(lobby(), [false, 'Waiting for a location fix from Cy.'], 'three people: the place helps, so who has just come gets 10 s; the others had theirs');
+  T.run(12); assert.deepEqual(lobby(), [true, ''], '... and then it starts without');
   Host.setOption('hit', 'cam');
   assert.equal(lobby()[0], true, 'camera only');
   Host.setOption('mode', 'zone');
@@ -2422,7 +2423,7 @@ test('real world: origin at the centroid of the fixes, people placed from GPS, d
   assert.deepEqual(T.last('snap').players.map((p) => p.acc), [6, 9, 0], 'GPS accuracy is published for people');
   const me = T.p('host'), bo = T.p('g1'), bot = T.p('b1');
   assert.equal(T.api.canSee(bot, me), true, 'no boxes out here');
-  T.run(RULES.countdown + 0.1);
+  T.run(H.playAt - H.now + 0.1);
   for (const p of H.players.values()) p.guardUntil = 0;
   Host.onMessage('g1', { t: 'in', x: 12.34, z: -7.89, yaw: 181.26, pitch: 4, w: 'pulse', ads: false, fix: true, acc: 4.6, seen: true });
   assert.deepEqual([bo.x, bo.z], [12.34, -7.89]);
@@ -2483,6 +2484,15 @@ test('real world: a shot that was left open is claimed a moment later, once, for
   stand(); for (let k = 0; k < 40; k++) fire({ n: 100 + k }); let sum = 0; for (let k = 0; k < 40; k++) { v.hp = 100; late({ n: 100 + k }); sum += 100 - v.hp; } assert.ok(sum <= one * 8 + 1e-6, 'a cheat gets no more shots than the weapon has: ' + sum / one);
   for (const m of [{ hits: 'x' }, { hits: null }, { n: 'a' }, { n: NaN }, { n: {} }]) late(m);
 });
+test('real world: a round that went past a friend is passed on to them, with the side and how far, right after the shot; seven times a second at most, and never about anybody else', () => {
+  const T = boot({ set: { mode: 'team', world: 'ar', hit: 'both', mins: 5, botCount: 1 } }); T.join('g1', 'Bo'); T.join('g2', 'Cy'); T.join('g3', 'Di'); for (const id of ['host', 'g1', 'g2', 'g3']) fix(id, 52.52, 13.405, 5); T.begin();
+  const bo = T.p('g1'), foe = [...H.players.values()].find((p) => !p.bot && p.team !== bo.team), mate = [...H.players.values()].find((p) => !p.bot && p !== bo && p.team === bo.team), bot = [...H.players.values()].find((p) => p.bot && p.team !== bo.team) || [...H.players.values()].find((p) => p.bot);
+  const fire = (near, o = {}) => { for (let i = 0; i < 4; i++) T.tick(); T.sent.length = 0; bo.tok = {}; bo.tokAt = {}; Host.onMessage('g1', { t: 'fire', w: 'pulse', yaw: 0, pitch: 0, hits: [], near, ...o }); T.tick(); return T.sent.filter((s) => s.m.t === 'ev').flatMap((s) => s.m.e).filter((e) => e.k === 'near' || e.k === 'shot'); };
+  let e = fire([foe.id, -12]); assert.deepEqual(e.map((q) => q.k), ['shot', 'near'], 'right after its shot'); assert.deepEqual(e[1], { k: 'near', by: 'g1', to: foe.id, off: -12 }); assert.equal(fire([foe.id, 900])[1].off, 25); assert.equal(fire([foe.id, 4.6])[1].off, 5);
+  for (const bad of [undefined, null, 'x', [], [foe.id], [foe.id, 'a'], [foe.id, NaN], [{}, 3], ['nobody', 3], [mate.id, 3], ['g1', 3], [bot && bot.id, 3], ['__proto__', 3]]) assert.deepEqual(fire(bad).map((q) => q.k), ['shot'], JSON.stringify(bad));
+  foe.alive = false; foe.respawnAt = Infinity; assert.equal(fire([foe.id, 3]).length, 1, 'somebody who is out'); foe.alive = true; foe.guardUntil = 0; live('g1', 0, 0, 5); live(foe.id, 0, -3, 5); e = fire([foe.id, 3], { hits: [{ id: foe.id, zone: 'body', dist: 3 }] }); assert.deepEqual(e.map((q) => q.k), ['shot'], 'who is hit hears that');
+  let n = 0; for (let i = 0; i < 15; i++) { T.sent.length = 0; for (let j = 0; j < 2; j++) { bo.tok = {}; bo.tokAt = {}; Host.onMessage('g1', { t: 'fire', w: 'pulse', yaw: 0, pitch: 0, hits: [], near: [foe.id, 5] }); } T.tick(); n += T.sent.filter((s) => s.m.t === 'ev').flatMap((s) => s.m.e).filter((q) => q.k === 'near').length; } assert.ok(n >= 4 && n <= 7, n + ' in a second');
+});
 test('real world: one trigger pull is one hit, also when a pellet lands at once and the others count a moment later', () => {
   const T = boot({ set: { mode: 'ffa', world: 'ar', hit: 'both', mins: 5 } }); T.join('g1', 'Bo', { slots: ['scatter', 'pulse'] }); T.join('g2', 'Cy'); for (const id of ['host', 'g1', 'g2']) fix(id, 52.52, 13.405, 5); T.begin();
   const bo = T.p('g1'), go = (now, then) => { for (const p of H.players.values()) { p.guardUntil = 0; p.hp = 100; } live('g1', 0, 0, 5); live('g2', 0, -3, 5); live('host', 1, -3, 5); bo.tok = {}; bo.tokAt = {}; const h = bo.hits, s = bo.shots, n = 100 + s;
@@ -2527,7 +2537,7 @@ test('real world: the play space decides where drones arrive, and at "Go" the on
     const off = (b) => Math.abs(U.angDiff(U.bearing(me.x, me.z, b.x, b.z), 135));
     const before = new Map([...H.players.values()].filter((p) => p.bot).map((b) => [b.id, { x: b.x, z: b.z, behind: off(b) > 80 }]));
     T.clear();
-    T.run(RULES.countdown + 0.1);
+    T.run(H.playAt - H.now + 0.1);
     assert.equal(H.phase, 'play');
     const moved = new Set(T.ev('spawn').map((e) => e.id));
     let front = 0;
@@ -2562,7 +2572,7 @@ test('real world practice needs no GPS: the player is pinned at the origin, the 
   assert.deepEqual(spawns[0], { k: 'spawn', id: 'host', x: 0, z: 0, yaw: 0 });
   assert.ok(spawns.slice(1).every((e) => Math.hypot(e.x, e.z) >= 13 - 1e-6 && Math.hypot(e.x, e.z) <= 18 + 1e-6), 'the default space is the yard: drones arrive 13-18 m out');
   assert.deepEqual(T.last('snap').players.map((p) => p.acc), [null, 0, 0, 0], 'acc null tells the clients there is no position');
-  T.run(RULES.countdown + 0.1);
+  T.run(H.playAt - H.now + 0.1);
   const z = T.ev('zone')[0];
   assert.ok(z.op === 'move' && Math.hypot(z.x, z.z) <= 18 * 0.6 + 1e-6, 'the zone is marked within reach of the yard (' + Math.hypot(z.x, z.z).toFixed(1) + ' m)');
   for (const p of H.players.values()) p.guardUntil = 0;
@@ -2691,10 +2701,10 @@ test('a guest who drops mid-match keeps score and health for a rejoin by pid on 
   const bo = T.p('g1');
   bo.hp = 40;
   T.clear();
-  Host.onPeer('g1', 'close');
+  Host.onPeer('g1', 'close'); T.guests = ['g2'];
   T.tick();
-  assert.deepEqual(T.ev('toast'), [{ k: 'toast', text: 'Bo left the match.', to: null }]);
-  assert.deepEqual(T.last('snap').players.map((p) => p.id), ['host', 'g2']);
+  assert.deepEqual(T.ev('toast'), [{ k: 'toast', text: 'Bo lost the line.', who: 'Bo', left: 20, to: null }]);
+  assert.deepEqual(T.last('snap').players.map((p) => p.id), ['host', 'g1', 'g2'], 'his place is kept');
   T.clear();
   Host.onMessage('g1x', { t: 'hello', pid: 'pid-g1-x', name: 'Renamed', ver: VERSION, slots: ['volt', 'longshot'], skin: 'gold', level: 50 });
   assert.deepEqual(T.sent.map((s) => s.to + ':' + s.m.t), ['g1x:welcome', 'g1x:phase', 'g1x:snap'], 'straight back into the running match');
@@ -2705,7 +2715,7 @@ test('a guest who drops mid-match keeps score and health for a rejoin by pid on 
   assert.equal(T.sent[2].m.players.find((p) => p.id === 'g1x').k, 1);
   T.guests = ['g1x', 'g2'];
   T.tick();
-  assert.deepEqual(T.ev('toast'), [{ k: 'toast', text: 'Bo is back.', to: null }]);
+  assert.deepEqual(T.ev('toast'), [{ k: 'toast', who: 'Bo', text: 'Bo is back.', to: null }]);
   assert.deepEqual(T.ev('spawn'), [{ k: 'spawn', id: 'g1x', x: 3, z: 0, yaw: 0 }], 'its client is told where it stands');
   // the grudge follows the new id: Cy tags Bo back
   const cy = T.p('g2');
@@ -2750,7 +2760,7 @@ test('when one side is gone the match waits 20 s for it to return, then ends wit
   T.run(5);
   assert.equal(H.phase, 'play', 'Frost came back in time');
   assert.equal(T.p('g1b').k, 1);
-  Host.onPeer('g1b', 'close');
+  Host.onPeer('g1b', 'close'); T.guests = [];
   T.run(19.8);
   assert.equal(H.phase, 'play');
   T.run(0.4);
@@ -3433,7 +3443,7 @@ test('one life: the round waits for a shot the last guest out had already fired:
   assert.deepEqual(duelOf(0.08, 0.12).r.winner, { team: 0, id: 'g1', draw: false }, 'a shot that is there before the host fires wins');
   // nobody whose shots are here at once is waited for: a drone, the host itself, a guest who left
   const T = round({ guests: 1 }); T.put('host', 0, 0); T.put('g1', 0, -10); poseBy(T, 'g1', 0, -10, 0.3); T.tag('g1', 'host'); T.tick(); assert.equal(H.phase, 'end');
-  const S = round({ guests: 2 }); S.put('host', 0, 0); S.put('g1', 0, -10); S.put('g2', 9, 9); poseBy(S, 'g1', 0, -10, 0.3); S.tag('host', 'g1'); S.tick(); Host.onPeer('g1', 'close'); Host.onPeer('g2', 'close'); S.tick(); assert.equal(H.phase, 'end');
+  const S = round({ guests: 2 }); S.put('host', 0, 0); S.put('g1', 0, -10); S.put('g2', 9, 9); poseBy(S, 'g1', 0, -10, 0.3); S.tag('host', 'g1'); S.tick(); Host.onMessage('g1', { t: 'bye' }); Host.onMessage('g2', { t: 'bye' }); S.tick(); assert.equal(H.phase, 'end');
 });
 
 test('one life: a player who leaves mid-round ends it as soon as one side is left - no 20 s wait', () => {
@@ -3443,7 +3453,7 @@ test('one life: a player who leaves mid-round ends it as soon as one side is lef
   T.run(2);
   assert.equal(H.phase, 'play', 'two are still in');
   T.clear();
-  Host.onPeer('g1', 'close');
+  Host.onMessage('g1', { t: 'bye' });
   T.tick();
   assert.equal(H.phase, 'end');
   const r = T.last('end').result;
@@ -3473,16 +3483,16 @@ test('one life: whoever joins or comes back to a running round is out until the 
   const row = T.last('snap', 'g9').players.find((p) => p.id === 'g9');
   assert.deepEqual([row.alive, row.hp, row.lives], [false, 0, 0], 'the snap it gets says so');
   T.tick();
-  assert.deepEqual(T.ev('toast'), [{ k: 'toast', text: 'Late joined. In from the next round.', to: null }]);
+  assert.deepEqual(T.ev('toast'), [{ k: 'toast', text: 'Late joined. In from the next round.', to: null, id: 'g9' }]);
   assert.equal(T.ev('spawn').length, 0);
   T.run(RULES.respawn + 1);
   assert.deepEqual([late.alive, late.out, H.phase], [false, true, 'play']);
   Host.onMessage('g9', { t: 'fire', w: 'pulse', yaw: 0, pitch: 0, hits: [{ id: 'host', zone: 'body', dist: 3 }] });
   assert.equal(me.hp, RULES.hp, 'and cannot fire');
-  // g2 has a tag, loses the connection and comes back on a new one: out, but the tag stays on the board
+  // g2 has a tag, leaves and comes back on a new connection: out, but the tag stays on the board
   T.tag('g2', 'g3'); T.tick();
   assert.equal(b.k, 1);
-  Host.onPeer('g2', 'close');
+  Host.onMessage('g2', { t: 'bye' });
   const went = H.now;
   T.guests = ['g1', 'g9'];
   T.run(1);
@@ -3493,7 +3503,7 @@ test('one life: whoever joins or comes back to a running round is out until the 
   const back = T.p('g2b');
   assert.deepEqual([back === b, back.alive, back.out, back.lives, back.hp, back.k, back.outAt], [true, false, true, 0, 0, 1, went], 'the same record, out since it went');
   T.tick();
-  assert.deepEqual(T.ev('toast'), [{ k: 'toast', text: 'G2 is back. In from the next round.', to: null }]);
+  assert.deepEqual(T.ev('toast'), [{ k: 'toast', who: 'G2', text: 'G2 is back. In from the next round.', to: null }]);
   assert.equal(T.ev('spawn').length + T.ev('kill').length, 0, 'no tag, no way back in');
   assert.equal(H.phase, 'play', 'two are still at it');
   // g1 was tagged out, reloads the page and says hello again: still out, and told nothing new
@@ -3525,17 +3535,17 @@ test('one life: joining during the countdown is in time; coming back after being
   T.clear();
   Host.onMessage('g1b', { t: 'hello', pid: 'pid-g1-x', name: 'Bo', ver: VERSION }); T.guests.push('g1b');
   T.tick();
-  assert.deepEqual(T.ev('toast'), [{ k: 'toast', text: 'Bo is back.', to: null }]);
+  assert.deepEqual(T.ev('toast'), [{ k: 'toast', who: 'Bo', text: 'Bo is back.', to: null }]);
   assert.deepEqual([T.p('g1b').out, T.p('g1b').outAt, T.p('g1b').d, H.phase], [true, at, 1, 'play']);
 });
 
-test('one life: the only opponent drops in the countdown - the round is over at "Go", not three minutes later', () => {
+test('one life: the only opponent leaves in the countdown - the round is over at "Go", not three minutes later', () => {
   for (const mode of ['team', 'ffa']) {
     const T = boot({ set: { mode, mins: 3, lives: 1 } });
     T.join('g1', 'Bo');
     assert.equal(Host.start(), true);
     T.run(2);
-    Host.onPeer('g1', 'close'); T.guests = [];
+    Host.onMessage('g1', { t: 'bye' }); T.guests = [];
     T.run(RULES.countdown - 2 + 0.2);
     assert.equal(H.phase, 'end', mode + ': nobody is left to play against');
     const r = T.last('end').result;
@@ -4290,7 +4300,7 @@ test('host.js is pure logic: it imports core only and touches no DOM, network, t
     'WebSocket', 'performance', 'THREE', 'console.', 'alert(', 'TODO', 'FIXME', 'import(']) for (const s of [src, ...more]) assert.equal(s.includes(word), false, 'no ' + word);
   assert.equal(src.split('Math.random').length - 1, 1, 'Math.random only seeds an unseeded session');
   assert.equal(src.split('Date.now').length - 1, 1);
-  assert.deepEqual(Object.keys(Host).sort(), ['H', '_place', 'active', 'addBot', 'alone', 'close', 'endNow', 'forms', 'init', 'onMessage', 'onPeer', 'open', 'rematch', 'removeBot', 'setOption', 'skipToWave', 'start', 'update'],
+  assert.deepEqual(Object.keys(Host).sort(), ['H', '_place', 'active', 'addBot', 'alone', 'close', 'endNow', 'forms', 'init', 'next', 'onMessage', 'onPeer', 'open', 'rematch', 'removeBot', 'setOption', 'skipToWave', 'start', 'update'],
     'the SPEC 6.2 interface (alone, forms: 6.3.1), plus two hooks for the browser playtest: _place stands players where a scene needs them, skipToWave (SPEC 13.3) reaches a boss wave at once');
   for (const id of [...src.matchAll(/say\('([a-z_]+)'/g)].map((m) => m[1])) assert.ok(typeof LINES[id] === 'string', 'announcer line ' + id + ' exists in LINES');
 });
@@ -4328,7 +4338,7 @@ test('a host whose own page stood still for half a minute is not handed the win 
     O.run(5);
     O.clock += 45; Host.update(O.clock);
     Host.onPeer('g1', 'close'); O.guests = [];
-    O.tick();
+    O.run(20.2);
     assert.equal(H.phase, 'end');
     r = O.last('end').result;
     assert.deepEqual([r.reason, r.winner], ['left', { team: 0, id: null, draw: true }], mode + ': no "last one standing" for the phone that slept');
@@ -4336,7 +4346,7 @@ test('a host whose own page stood still for half a minute is not handed the win 
   // a short hitch (3 to 28 s) blames nobody: a guest who then leaves has left
   const S = round({ mode: 'team', guests: 1 });
   S.run(5); S.clock += 10; Host.update(S.clock);
-  Host.onPeer('g1', 'close'); S.guests = []; S.tick();
+  Host.onMessage('g1', { t: 'bye' }); S.guests = []; S.tick();
   assert.deepEqual([S.last('end').result.reason, S.last('end').result.winner.team], ['last', 1]);
 });
 

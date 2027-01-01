@@ -4,7 +4,7 @@
 // Real things (src/room): the phone of the host answers for the host only (eyes, room), a guest's phone says which bots it cannot see (onHidden)
 // and three places a second where one would be in his reach; with friends in the match the bots go by these (posts.js).
 import { VERSION, TICK_HZ, NET, EYE, HEAD_Y, RULES, WEAPONS, GUN_IDS, BLADE, ZONES, SHIELD_PEN, zoneMul, botDmg, botHead, WAVE_HP, BODY_R, DEFAULT_SLOTS, GADGETS, MODES, MODE_IDS, BOT_NAMES, STREAKS, DROPS, SKINS, BEAM_IDS,
-  BOOSTS, SPACE_IDS, gunAt, livesOf, oneLife, noHeal, spaceOf, BOSS_EVERY, FIRST_WAVE, BOSSES, bossOf, PERKS, PERK_IDS, PICK_S, CHANCE, AT_SPOT } from '../core/const.js';
+  BOOSTS, SPACE_IDS, gunAt, livesOf, oneLife, noHeal, spaceOf, startSeconds, PHONE_HOLD, PHONE_WAIT, LINE_KEEP, FIX_WAIT, isOldName, readyName, BOSS_EVERY, FIRST_WAVE, BOSSES, bossOf, PERKS, PERK_IDS, PICK_S, CHANCE, AT_SPOT } from '../core/const.js';
 import { MAX_ARMED, tagWorth } from '../core/economy.js';
 import * as RealArena from '../core/arena.js';
 import { makePosts } from './posts.js';
@@ -45,10 +45,11 @@ const SET_KEYS = ['mode', 'mins', 'world', 'botCount', 'botLevel', 'hit', 'space
 /** The geometry in use: core/arena.js, or ctx.Arena when the caller hands one in (tests stand blockers on the open range). */
 let Arena = RealArena;
 let ctx = null, gen = U.makeRng(1), events = [], M = freshMatch();
-let lastWall = null, acc = 0, stepN = 0, lobbyAt = 0, botSeq = 0, turretSeq = 0, dropSeq = 0, botErr = null;
+let lastWall = null, acc = 0, stepN = 0, lobbyAt = 0, placeAt = 0, botSeq = 0, turretSeq = 0, dropSeq = 0, botErr = null;
 let matchN = 0;                           // matches started in this session: phase and end messages carry it
 let forms = {};                           // how far off the skill picked the bots start: what the last matches alone came to, by formKey (form.js)
 let skipTo = 0;                           // test hook (skipToWave): the number of the next wave that starts
+let soonAt = 0;                           // the word of a shot may leave again from then on (tellSoon)
 
 /** Host state. One object for the whole session (the drone AI keeps a live reference through api.H). */
 const H = {
@@ -69,7 +70,7 @@ const H = {
 
 function defaultSet() { return { mode: 'ffa', mins: 5, world: 'sim', botCount: 3, botLevel: 2, hit: 'both', space: 'yard', fair: false, lives: 0 }; }
 function freshMatch() {
-  return { firstTag: false, leader: null, oneMin: false, tenSec: false, dropAt: 0, queue: [], spawnAt: 0, waves: 0, bosses: 0, ending: null, leftAt: 0,
+  return { firstTag: false, leader: null, oneMin: false, tenSec: false, dropAt: 0, queue: [], spawnAt: 0, waves: 0, bosses: 0, ending: null, leftAt: 0, held: 0, holdAt: 0, holdFor: '',
     t0: 0, contest: false, stallAt: -1e9, smoke: [], worth: 0, tags: 0 };
 }
 
@@ -126,13 +127,13 @@ function isFoe(a, b) {
   if (a.team && b.team) return a.team !== b.team;
   return true;
 }
-const foesOf = (p) => everyone().filter((q) => q.alive && !q.away && isFoe(p, q));
+const foesOf = (p) => everyone().filter((q) => q.alive && !q.away && q.lostAt === null && isFoe(p, q));
 
 // ---------- player records ----------
 function matchFields() {
   return { hp: RULES.hp, alive: true, respawnAt: 0, guardUntil: 0, shield: 0, shieldUntil: 0, overUntil: 0, blindUntil: 0,
     energy: RULES.energyStart, energyT: 0, k: 0, d: 0, a: 0, score: 0, obj: 0, streak: 0, best: 0, lives: 0, out: false, outAt: 0, hurtAt: -99,
-    heads: 0, shots: 0, hits: 0, dmg: 0, tok: {}, tokAt: {}, open: [], swingAt: 0, ammo: {}, reloadUntil: 0, reloadW: null,
+    heads: 0, shots: 0, hits: 0, dmg: 0, tok: {}, tokAt: {}, open: [], swingAt: 0, nearAt: -9, ammo: {}, reloadUntil: 0, reloadW: null,
     swapUntil: 0, gadgetAt: 0, toldAt: { reload: -9, swap: -9 }, hurtBy: new Map(), lastKiller: null, removeAt: 0, hold: null,
     veil: null, veilAt: -99, posts: null, shade: null, as: null, known: null, close: -99, struck: new Map(), hist: [], trail: [], poseAt: H.now, placedAt: -99, downAt: -99, ads: false, step: 1, pitch: 0, boosts: [], paid: false, armor: 0, inAt: 0, goneAt: 0, w0: 0, b0: 0 };
 }
@@ -171,8 +172,8 @@ function onBoost(p, m) {
 function loadWeapons(p) { p.w = p.slots[0]; p.ammo = {}; for (const w of p.slots) p.ammo[w] = gun(p, w).mag; }
 function newPlayer(id, over) {
   const p = { id, pid: null, name: 'Player', team: 0, bot: 0, host: false, level: 1, skin: 'stock', beam: 'stock', wave: false,
-    slots: DEFAULT_SLOTS.slice(), mk: [1, 1], use: [], w: DEFAULT_SLOTS[0], x: 0, z: 0, yaw: 0, fix: null, fixAt: -99, acc: 99, cam: null,
-    seen: H.now, away: false, posAt: H.now, ai: null, ...matchFields(), ...over };
+    slots: DEFAULT_SLOTS.slice(), mk: [1, 1], use: [], w: DEFAULT_SLOTS[0], x: 0, z: 0, yaw: 0, fix: null, fixAt: -99, acc: 99, cam: null, find: null, aim: null, cameAt: H.now,
+    seen: H.now, away: false, lostAt: null, posAt: H.now, ai: null, ...matchFields(), ...over };
   loadWeapons(p);
   return p;
 }
@@ -181,8 +182,8 @@ function resetForMatch(p) {
   loadWeapons(p);
   p.lives = p.wave ? 0 : livesOf(H.set);
 }
-function cleanName(raw, id) {
-  const base = String(raw == null ? '' : raw).replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 14).trim() || 'Player';
+function cleanName(raw, id, pid) {
+  const said = String(raw == null ? '' : raw).replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 14).trim(), base = !said || isOldName(said) ? readyName(String(pid || id)) : said;      // an older page may still call itself "Player 9747"
   const taken = (s) => everyone().some((q) => q.id !== id && q.name.toLowerCase() === s.toLowerCase());
   if (!taken(base)) return base;
   for (let n = 2; n < 30; n++) { const s = base.slice(0, 12).trim() + ' ' + n; if (!taken(s)) return s; }
@@ -292,6 +293,8 @@ function pubPlayer(p) {
   if (p.hpMax && p.hpMax !== RULES.hp) o.hpMax = p.hpMax;
   if (p.perk) o.perk = p.perk;
   if (p.dark && !p.bot) o.dark = true;
+  if (p.adrift && !p.bot) o.adrift = true;
+  if (p.top >= 0) o.top = p.top;
   return o;
 }
 function pubEnts() {
@@ -318,15 +321,23 @@ function sendTick() {
   net().toAll(snapMsg(), events.length > 0);
   if (events.length) { const e = events; events = []; net().toAll({ t: 'ev', e }); }
 }
+/** The word of a hit does not wait for the tick (SPEC 6.1.2): what a person's trigger has done to somebody leaves at once, one message every SOON seconds at the most. While anything else waits,
+ *  a tag above all, everything waits with it: the end of a round, a player who comes in and the next wave belong to the snapshot that knows of them, and nothing overtakes them. */
+const SOON = 0.02, QUICK = new Set(['shot', 'near', 'dmg', 'energy', 'reload', 'swap']);
+function tellSoon() {
+  if (!events.length || H.phase !== 'play' || hostNow() < soonAt || !events.every((e) => QUICK.has(e.k)) || !events.some((e) => e.k === 'dmg')) return;
+  soonAt = hostNow() + SOON; const e = events; events = []; net().toAll({ t: 'ev', e });
+}
 
 // ---------- lobby ----------
 /** Humans who still owe a location fix before a real-world match may start. Port of v1 needFix: positions decide
  *  hits in 'gps' mode and in 'both' with more than two people (a duel is settled by the camera), and Hold The Zone
  *  is about where you stand. */
+const placed = (set) => set.world === 'ar' && (set.hit !== 'cam' || set.mode === 'zone');
 function needFix() {
-  const hs = humans();
-  const must = H.set.hit === 'gps' || H.set.mode === 'zone' || (H.set.hit === 'both' && hs.length > 2);
-  return must ? hs.filter((p) => !freshFix(p)).map((p) => p.name) : [];
+  const hs = humans(), must = H.set.hit === 'gps' || H.set.mode === 'zone';
+  if (!must && !(H.set.hit === 'both' && hs.length > 2)) return [];
+  return hs.filter((p) => !freshFix(p) && (must || H.now - Math.max(p.cameAt, placeAt) < FIX_WAIT)).map((p) => p.name);      // the place only helps here: he who has none is waited for FIX_WAIT s, no longer (SPEC 15.9)
 }
 function startState() {
   if (H.phase !== 'lobby') return { ok: false, why: 'Waiting for the host to open the lobby.' };
@@ -338,9 +349,9 @@ function startState() {
   }
   return { ok: true, why: '' };
 }
-/** cam: what the phone last said about its camera (true on, false off; null = it has not said, and for a drone). */
-const lobbyRow = (p) => ({ id: p.id, name: p.name, team: p.team, bot: p.bot, host: p.host, fix: freshFix(p), cam: p.cam, level: p.level, skin: p.skin,
-  beam: p.beam, mk: markOf(p, p.w) });
+/** cam: what the phone last said about its camera (true on, false off; null = it has not said, and for a drone); find: how far its finder of people is (FINDER); aim: does it feel its own motion (null = not said). */
+const lobbyRow = (p) => ({ id: p.id, name: p.name, team: p.team, bot: p.bot, host: p.host, fix: freshFix(p), cam: p.cam, find: p.find, aim: p.aim, level: p.level, skin: p.skin,
+  beam: p.beam, mk: markOf(p, p.w), ...(p.top >= 0 ? { top: p.top } : null) });      // top: only when they have said it
 function lobbyMsg() {
   const st = startState();
   return { t: 'lobby', set: { ...H.set }, players: everyone().filter((p) => !p.wave).map(lobbyRow), canStart: st.ok, why: st.why };
@@ -372,7 +383,7 @@ function onHello(id, m) {
   let p = H.players.get(id), back = false;
   if (!p && pid) {                         // a known device on a new connection keeps its record: score, health, team
     const oid = H.byPid.get(pid), old = oid && oid !== id ? H.players.get(oid) : null, gone = H.gone.get(pid);
-    if (old && (oid === selfId() || H.now - old.seen < TWIN_S)) pid = null;   // that record is alive: two devices share a pid
+    if (old && (oid === selfId() || (old.lostAt === null && H.now - old.seen < TWIN_S))) pid = null;   // that record is alive: two devices share a pid
     else if (old) { H.players.delete(oid); p = old; }
     else if (gone && seats() < RULES.maxPlayers) { H.gone.delete(pid); p = gone; }
     if (p) { reId(p.id, id); p.id = id; H.players.set(id, p); back = true; }
@@ -384,11 +395,12 @@ function onHello(id, m) {
     H.players.set(id, p);
     p.team = mode().teams ? smallerTeam(p) : 0;
   }
-  if (fresh || H.phase === 'lobby') { Object.assign(p, profileOf(m)); p.name = cleanName(m.name, id); loadWeapons(p); }
+  if (fresh || H.phase === 'lobby' || H.phase === 'end') { Object.assign(p, profileOf(m)); p.name = cleanName(m.name, id, m.pid); loadWeapons(p); }
   else if (!p.paid) p.use = cleanBoosts(m.use);          // back mid-match without a receipt: what is armed now is what may be used
+  p.top = Number.isInteger(m.top) && m.top >= 0 && m.top < 8 ? m.top : -1;      // what colour they say their top is (client/tops.js), also when they say it a moment late
   if (pid) H.byPid.set(pid, id);
-  p.seen = H.now; p.away = false;
-  if (inMatch() && (fresh || back)) { setForm(); enterRunning(p, fresh); }
+  const held = p.lostAt !== null; p.seen = H.now; p.away = false; p.lostAt = null;
+  if (inMatch() && (fresh || back)) { setForm(); enterRunning(p, fresh, held); }
   net().to(id, { t: 'welcome', id, ver: VERSION, set: { ...H.set }, phase: H.phase, hid: 1 });      // hid: this host understands onHidden()
   if (inMatch()) { net().to(id, phaseMsg(p)); net().to(id, snapMsg()); }
   else if (H.phase === 'lobby') pushLobby();
@@ -405,9 +417,9 @@ function helloAtEnd(id, back) {
 /** Someone joins or returns while the match is running. A one-life round that is being played has no way in:
  *  whoever is new to it or comes back to it is out until the next round. A newcomer is listed last on the board; a
  *  returning player keeps the record they had and is listed by when they went. */
-function enterRunning(p, fresh) {
-  const shut = oneLife(H.set) && H.phase === 'play', late = shut && (fresh || !p.out);
-  emit('toast', { text: p.name + (fresh ? (late ? ' joined.' : ' joined the match.') : ' is back.') + (late ? ' In from the next round.' : ''), to: null });
+function enterRunning(p, fresh, held = false) {
+  const shut = oneLife(H.set) && H.phase === 'play' && !held, late = shut && (fresh || !p.out);      // held: back within LINE_KEEP s, he goes on as he was
+  emit('toast', { ...(!fresh && { who: p.name }), text: p.name + (fresh ? (late ? ' joined.' : ' joined the match.') : ' is back.') + (late ? ' In from the next round.' : ''), to: null, ...(fresh && late && { id: p.id }) });
   if (fresh) { resetForMatch(p); if (H.phase === 'play') Object.assign(p, { inAt: H.now, w0: M.waves, b0: M.bosses }); }   // paid from here on (buildResult)
   if (late) Object.assign(p, { alive: false, hp: 0, shield: 0, armor: 0, lives: 0, out: true, outAt: fresh ? 0 : p.outAt || H.now, respawnAt: Infinity });
   else if (fresh) respawn(p);
@@ -417,6 +429,14 @@ function enterRunning(p, fresh) {
 function dropOwned(id) {
   for (let i = H.ents.turrets.length - 1; i >= 0; i--) if (H.ents.turrets[i].owner === id) endTurret(i, 'expire');
   for (let i = H.fx.length - 1; i >= 0; i--) if (H.fx[i].owner === id) H.fx.splice(i, 1);
+}
+/** The line of a guest is gone and nobody said goodbye: a page that is loaded again, a call, a dead spot. In a match the place, the health and the score are kept for LINE_KEEP s and the round
+ *  goes on with him in it (SPEC 15.9). The real person still stands there, so he can be tagged all the same (or a reload would be a way out of a fight); only bots leave him alone. */
+function loseLine(id) {
+  const p = H.players.get(id);
+  if (!p || p.bot || id === selfId() || !inMatch() || p.lostAt !== null) { if (p && p.lostAt === null) dropPlayer(id); return; }
+  p.lostAt = H.now; p.away = false;
+  if (!p.out) emit('toast', { text: p.name + ' lost the line.', who: p.name, left: LINE_KEEP, to: null });
 }
 /** A guest left or was lost (v1 hostDrop). Mid-match the record is kept for the results and for a rejoin by pid. */
 function dropPlayer(id) {
@@ -430,9 +450,9 @@ function dropPlayer(id) {
   if (!inMatch()) return;
   setForm();
   if (!p.out) p.outAt = H.now;              // a one-life board lists whoever walked away by when they went
-  p.goneAt = H.now;
-  emit('toast', { text: p.name + ' left the match.', to: null });
-  if (sidesLeft() < 2 && !M.leftAt) M.leftAt = H.now + LEFT_GRACE;
+  p.goneAt = p.lostAt ?? H.now; p.lostAt = null;
+  emit('toast', { text: p.name + ' left the match.', who: p.name, to: null });
+  if (sidesLeft() < 2 && !M.leftAt) M.leftAt = p.goneAt + LEFT_GRACE;
 }
 /** How many sides can still fight each other. Last Stand never ends because someone left. */
 function sidesLeft() {
@@ -445,6 +465,7 @@ function tickLinks() {
   for (const p of everyone()) {
     if (p.bot || p.id === me) continue;
     const quiet = H.now - p.seen;
+    if (p.lostAt !== null) { if (H.now - p.lostAt >= LINE_KEEP) dropPlayer(p.id); continue; }
     if (quiet > DROP_AFTER) dropPlayer(p.id); else p.away = quiet > AWAY_AFTER;
   }
 }
@@ -499,9 +520,12 @@ const wayOf = (p) => (p.trip === undefined ? 0 : Math.min(p.trip, NET.lookBack) 
 const seenAt = (p, c, ft) => (Number.isFinite(c.at) ? Math.max(lately(c.at / 1000), p.trip === undefined ? 0 : (ft === null ? hostNow() : ft) - p.trip - NET.delayMax - SEEN_SLACK) : ft);
 /** The claim is about the life before: they came back into the match after the picture (or the shot), whenever that was. */
 const lifeBefore = (v, c, m) => (Number.isFinite(c.at) ? c.at / 1000 : m.when === undefined ? Infinity : hostTime(m.when)) < v.placedAt;
+const FINDER = ['off', 'loading', 'on', 'failed'];
 function onIn(p, m) {
   if (Number.isFinite(m.trip)) p.trip = m.trip;                                           // how long their line is, there and back
   if (typeof m.cam === 'boolean' && m.cam !== p.cam) { p.cam = m.cam; pushLobby(); }      // the lobby says whose camera is still off
+  if (m.find !== p.find && FINDER.includes(m.find)) { p.find = m.find; pushLobby(); }
+  if (typeof m.aim === 'boolean' && m.aim !== p.aim) { p.aim = m.aim; pushLobby(); }
   if (okPos(m.lat, m.lon) && m.fix !== false) {
     const had = freshFix(p);
     p.fix = { lat: m.lat, lon: m.lon, acc: U.clamp(num(m.acc, 30), 3, 150), at: H.now };
@@ -511,7 +535,7 @@ function onIn(p, m) {
   if (m.fix === true) { p.fixAt = H.now; p.acc = U.clamp(num(m.acc, 30), 3, 150); }
   if (carries(p, m.w)) p.w = m.w;
   if (m.hid !== undefined) onHidden(p, m.hid);
-  p.ads = !!m.ads && p.alive; p.step = m.ads === 2 ? 2 : 1; p.dark = m.dark === true;
+  p.ads = !!m.ads && p.alive; p.step = m.ads === 2 ? 2 : 1; p.dark = m.dark === true; p.adrift = m.adrift === true;
   if (Number.isFinite(m.yaw)) p.yaw = U.wrap360(m.yaw);
   if (Number.isFinite(m.pitch)) p.pitch = U.clamp(m.pitch, -80, 80);
   if (Number.isFinite(m.x) && Number.isFinite(m.z)) movePlayer(p, m.x, m.z);
@@ -693,7 +717,7 @@ function startMatch() {
   clearMatch(); H.gone.clear();
   H.world = H.set.world;
   setOrigin();
-  H.phase = 'countdown'; H.playAt = H.now + RULES.countdown; matchN++;
+  H.phase = 'countdown'; H.playAt = H.now + startSeconds(H.set, humans().length); matchN++;
   H.form = null; setForm();
   for (const p of everyone()) { resetForMatch(p); p.guardUntil = H.playAt + RULES.spawnGuard; }
   // Two sides at the start make it a round somebody can be the last of, whoever is still here at "Go": an opponent
@@ -719,6 +743,15 @@ function countRound(r) {
 /** What a tag is worth to somebody alone right now (economy.js). The range counts as ever: its bots only follow him, they do not fight any other way. */
 const worthNow = () => (H.world === 'ar' ? r3(tagWorth(H.form.q, H.form.foes, H.form.mates, H.set.space, H.form.one)) : 1);
 function keepForm() { if (H.form) forms[formKey(H.set, H.form.level)] = offOf(H.form); }
+/** A friend's phone may still be loading what finds people in its picture. Everybody walks apart meanwhile; when the 3-2-1 would come the clock stands for it, and the
+ *  phase is said again with the names. An older page knows no names: it is told twice a second, or it would count on by itself. */
+function holdForPhones() {
+  if (H.world !== 'ar' || H.set.hit === 'gps' || H.playAt - H.now > PHONE_HOLD) return;
+  const who = M.held < PHONE_WAIT * TICK_HZ && humans().length > 1 ? humans().filter((p) => p.find === 'loading' && !p.away && p.lostAt === null).map((p) => p.id) : [];
+  if (who.length) { H.playAt = H.now + PHONE_HOLD; M.held++; } else if (!M.holdAt) return;
+  if (who.length && H.now - M.holdAt < 0.5 - 1e-6 && who.join() === M.holdFor) return;
+  M.holdAt = who.length ? H.now : 0; M.holdFor = who.join(); net().toAll({ ...phaseMsg(), wait: who });
+}
 function beginPlay() {
   H.phase = 'play'; H.endsAt = H.now + H.set.mins * 60; M.t0 = H.now;
   M.contest = M.contest || sidesIn().n > 1; // ... and so does somebody who joined in the countdown
@@ -730,7 +763,8 @@ function beginPlay() {
   net().toAll(phaseMsg());
 }
 /** Back to the lobby with the same people (and lobby drones). */
-function toLobby() {
+/** A match is over and put away: clean scores, nobody out, no wave drones left. */
+function putAway() {
   for (const p of everyone()) {
     if (p.wave) { removeBotRec(p); continue; }
     resetForMatch(p);
@@ -738,9 +772,8 @@ function toLobby() {
   }
   clearMatch(); H.gone.clear(); H.origin = null;
   H.phase = 'lobby';
-  net().toAll(phaseMsg());
-  pushLobby();
 }
+function toLobby() { putAway(); net().toAll(phaseMsg()); pushLobby(); }
 function tickClock() {
   const left = H.endsAt - H.now, total = H.set.mins * 60;
   if (!M.oneMin && total > 90 && left <= 60) { M.oneMin = true; say(noHeal(H.set, left) ? 'final_min' : 'one_min'); }
@@ -1044,8 +1077,14 @@ function onFire(p, m) {
   const over = (H.now < p.overUntil ? OVER_MUL : 1) * (1 + PERKS.overclock.dmg * perkN('overclock'));
   const claims = Array.isArray(m.hits) ? m.hits.slice(0, w.pellets) : [];
   if (H.world !== 'sim' && Number.isSafeInteger(m.n) && claims.length < w.pellets) { p.open = p.open.filter((q) => H.now - q.at <= LATE).slice(-7); p.open.push({ n: m.n, m, w, yaw, over, ft: ft === null ? H.now : ft, left: w.pellets - claims.length, at: H.now, hit: false }); }
-  if (!land(p, w, claims, m, ft, yaw, over, (hits, reach) => shotEvent(p, w, U.dirFrom(yaw, pitch), hits, w.pellets === 1 ? reach : Infinity))) return;
+  if (!land(p, w, claims, m, ft, yaw, over, (hits, reach) => shotEvent(p, w, U.dirFrom(yaw, pitch), hits, w.pellets === 1 ? reach : Infinity))) { if (H.world !== 'sim' && !claims.length) wentBy(p, m.near); return; }
   p.hits++; const o = p.open.length && p.open[p.open.length - 1]; if (o && o.m === m) o.hit = true;
+}
+/** near: [id, decimetres to the side]: the shooter's camera saw this round go past a real person of the other side. They are told, for the whistle; no oftener than every 0.15 s (SPEC 6.1.3). */
+function wentBy(p, near) {
+  const v = Array.isArray(near) && typeof near[0] === 'string' ? H.players.get(near[0]) : null, off = v && Number.isFinite(near[1]) ? Math.round(U.clamp(near[1], -25, 25)) : 0;
+  if (!off || v === p || v.bot || p.bot || !v.alive || v.away || !isFoe(p, v) || H.now - v.nearAt < 0.15) return;
+  v.nearAt = H.now; emit('near', { by: p.id, to: v.id, off });
 }
 /** {t:'late', n, hits} - what the open shot n has hit after all: the shooter's camera was still looking when it was fired
  *  (SPEC 11.2.1). Judged as the shot itself would have been, once, for the pellets it had left. */
@@ -1604,7 +1643,7 @@ function tickPlayers() {
     }
     if (p.shield > p.armor && due(p.shieldUntil)) { p.shield = p.armor; p.shieldUntil = 0; }   // the timed part ends, armor stays
     // out of fire for a while: health grows back (never a wave drone's, never in the final minute)
-    if (heal && !p.wave && p.hp < RULES.hp && H.now - p.hurtAt >= RULES.regenDelay - 1e-6) p.hp = Math.min(RULES.hp, p.hp + RULES.regenRate * STEP);
+    if (heal && !p.wave && p.lostAt === null && p.hp < RULES.hp && H.now - p.hurtAt >= RULES.regenDelay - 1e-6) p.hp = Math.min(RULES.hp, p.hp + RULES.regenRate * STEP);
     if (!p.away && p.energy < RULES.energyMax) {
       p.energyT += STEP;
       if (p.energyT >= RULES.energyEvery - 1e-6) { p.energyT = 0; gain(p, 1, 'time'); }
@@ -1633,7 +1672,7 @@ function step() {
     return;
   }
   if (H.phase === 'countdown' && H.world === 'ar' && alone() && ctx.mods.Room && ctx.mods.Room.hold) H.playAt = Math.max(H.playAt, H.now + RULES.countdown - 0.5);      // alone: the player still shows the phone his floor (src/room), some seconds at most
-  if (H.phase === 'countdown') posts.tick(); if (H.phase === 'countdown' && due(H.playAt)) beginPlay();
+  if (H.phase === 'countdown') { holdForPhones(); posts.tick(); } if (H.phase === 'countdown' && due(H.playAt)) beginPlay();
   if (H.phase === 'play') tickPlay();
   if (M.leftAt && sidesLeft() >= 2) M.leftAt = 0;
   if (M.leftAt && due(M.leftAt)) endMatch('left');
@@ -1654,7 +1693,7 @@ function wipe() {
   H.players.clear(); H.gone.clear(); H.byPid.clear();
   clearMatch();
   H.phase = 'lobby'; H.origin = null; H.centre.x = 0; H.centre.z = 0;
-  botSeq = 0; turretSeq = 0; dropSeq = 0; matchN = 0; skipTo = 0; lastWall = null; acc = 0; stepN = 0; H.now = 0; lobbyAt = 0;
+  botSeq = 0; turretSeq = 0; dropSeq = 0; matchN = 0; skipTo = 0; soonAt = 0; lastWall = null; acc = 0; stepN = 0; H.now = 0; lobbyAt = 0; placeAt = 0;
   botCall('reset');
 }
 
@@ -1695,10 +1734,10 @@ export const Host = {
     if (msg.t === 'hello') { onHello(fromId, msg); return; }
     const p = H.players.get(fromId);
     if (!p || p.bot) return;
-    p.seen = H.now; p.away = false;
+    p.seen = H.now; p.away = false; if (p.lostAt !== null) { p.lostAt = null; if (inMatch() && !p.out) emit('toast', { text: p.name + ' is back.', who: p.name, to: null }); }
     if (msg.t === 'in') onIn(p, msg);
-    else if (msg.t === 'fire') onFire(p, msg);
-    else if (msg.t === 'late') onLate(p, msg);
+    else if (msg.t === 'fire') { onFire(p, msg); tellSoon(); }
+    else if (msg.t === 'late') { onLate(p, msg); tellSoon(); }
     else if (msg.t === 'swing') onSwing(p, msg);
     else if (msg.t === 'use') useGadget(p, msg);
     else if (msg.t === 'reload') onReload(p, msg);
@@ -1709,15 +1748,15 @@ export const Host = {
     else if (msg.t === 'bye') dropPlayer(fromId);
   },
   onPeer(id, what) {
-    if (this.active && what === 'close') dropPlayer(id);
+    if (this.active && what === 'close') loseLine(id);
   },
   /** Host-only lobby settings: mode, mins, world, botCount, botLevel, hit, space, fair (stock blasters, no boosts),
    *  lives (0 respawn, 1 one life each: ffa and team only). */
   setOption(key, value) {
     if (!this.active || H.phase !== 'lobby') return false;
-    const before = H.set.mode;
+    const before = H.set.mode, out = placed(H.set);
     if (key === 'free' || !applyOption(H.set, key, value)) return false;      // free: only from open()
-    if (H.set.mode !== before) reTeam();
+    if (H.set.mode !== before) reTeam(); if (!out && placed(H.set)) placeAt = H.now;
     H.world = H.set.world;
     if (key === 'botCount' && !isSolo()) {
       const want = H.set.mode === 'horde' ? 0 : Math.min(H.set.botCount, RULES.maxPlayers - humans().length);
@@ -1776,6 +1815,12 @@ export const Host = {
     toLobby();
     return isSolo() ? startMatch() : true;
   },
+  /** After a match with friends: straight into the next round, with the same settings (SPEC 15.9). Where it cannot start the lobby opens and says what is missing. True when it started. */
+  next() {
+    if (!this.active || H.phase !== 'end') return false;
+    putAway(); if (startState().ok) return startMatch();
+    net().toAll(phaseMsg()); pushLobby(); return false;
+  },
   /** Fixed steps of 1 / TICK_HZ. A sleep is forgiven, a solo pause stops the clock (every timer runs on H.now). */
   update(now) {
     if (!this.active) return;
@@ -1789,6 +1834,7 @@ export const Host = {
     const most = H.phase === 'countdown' && isSolo() ? STALL_GAP : SLEEP_GAP;
     if (gap > 0) acc += gap > SLEEP_GAP ? STEP : Math.min(gap, most);
     while (acc >= STEP - 1e-9) { acc -= STEP; step(); }
+    tellSoon();                                                  // what had to wait because one had just left
     if (botErr) { const err = botErr; botErr = null; throw err; }
   },
 };

@@ -10,6 +10,7 @@
 //
 // Tangents: a point of the picture is (u, v) = right and up from the crosshair, as the tangent of the angle. Nothing in
 // here allocates.
+import { wears } from './tops.js';
 import { DEG, angDiff, bearing, clamp, located } from '../core/util.js';
 
 /** The cuts, as shares of the visible height of the camera picture (measured: SPEC 11.2.1). */
@@ -39,6 +40,21 @@ export const SLACK = 12 / 844;
 /** G.pose.box is the last look's; its body moves with the phone. Has the crosshair (in the middle of a stage `w` wide) left that body by more than half of it? Then who is under it now
  *  is for the next look to say. */
 export function passed(box, w) { const b = box && box.body; return !!b && Math.abs(b.x + b.w / 2 - w / 2) > b.w + 2 * SLACK * w; }
+/** Too close (SPEC 13.10)? Both of us look at our phones, so somebody at arm's length is told to step back. What the finder says about the distance of somebody the picture cuts off is a guess (3 m at 0.9 m);
+ *  how wide they are in it (box.span, metres per metre away) is seen. Of 86 people in photographs 93 in 100 are wider than NEAR at 1 m, 45 at 1.5 m, 2 at 2 m and nobody at 2.5 m and beyond (the widest: 0.35).
+ *  s: nearState(); at: when that look was taken. For 0.6 s and two looks, then it says so for 1.5 to 3 s, and not again for 5 s. */
+const NEAR = 0.42, NEARISH = 0.36;
+/** Half the width and half the height the finder has of them (tangents) -> how wide that makes them for tooClose. Much wider than tall, and not so tall as the picture is: their arms are out to the sides, which says nothing. */
+export const spanOf = (hw, hh) => (hw > 1.4 * hh && hh < 0.24 ? 0 : 2 * hw);
+/** ... and from look to look, had: what the last look at the same person gave. Cut off at the side they are at least as wide as they ever were; but arms held out say nothing, also about the look before. */
+export const spanNext = (had, hw, hh, cut) => { const s = spanOf(hw, hh); return cut && s ? Math.max(had, s) : s; };
+export const nearState = () => ({ on: false, since: -1, from: -99, to: -99 });
+export function tooClose(s, span, at, now) {
+  if (now < s.from || now < s.to) { s.on = false; s.since = -1; s.from = s.to = now - 99; }
+  if (!(span >= (s.since >= 0 ? NEARISH : NEAR))) s.since = -1; else if (s.since < 0) s.since = now;
+  if (s.on) { if (now - s.from >= (s.since < 0 ? 1.5 : 3)) { s.on = false; s.to = now; } } else if (s.since >= 0 && now - s.since >= 0.6 && at > s.since && now - s.to >= 5) { s.on = true; s.from = now; }
+  return s.on;
+}
 
 /** How far away (m) a cut with a side of `px` camera pixels still shows a person large enough. f: focal length, camera px. */
 export const reachOf = (px, f) => (TALL * f) / (SMALL * px);
@@ -130,6 +146,11 @@ const SIZE_K = 0.25;         // the distance a size in the picture tells, is wro
 const NORTH_K = 0.36;        // a phone's compass is wrong by about this much (radians: 20 degrees; it can be 40)
 const SOMEWHERE = Math.log(Math.PI * 40 * 40);     // somebody without a position: anywhere within 40 m
 const FACING = 0.3;          // whoever points their phone at me is a little more likely to be the one I see than who looks away
+const TURN = 0.5;            // radians: two compasses and an aim, each a little wrong
+/** Without a position the compasses have to say more. A phone points `off` degrees past me, and whoever holds it aims at me with the likelihood `aims`: how much more likely (logarithm) does that make them the one I see? */
+export function facing(off, aims) { const x = off * DEG / TURN; return Math.log(1 - aims + aims * Math.sqrt(2 * Math.PI) / TURN * Math.exp(-0.5 * x * x)); }
+/** ... of `o`, while I look in the direction `yaw`. aims: only where there are no positions (client.js, camera only). */
+function points(o, yaw) { if (!Number.isFinite(o.yaw)) return 0; const off = Math.abs(angDiff(o.yaw, yaw + 180)); return o.aims >= 0 ? facing(off, o.aims) : off < 45 ? FACING : -FACING; }
 /** Metres: no phone is believed to be more exact than this (matchOf's floor), by the size of the place. Many a phone says "5 m" and is 15 m wrong. In a room
  *  whoever the camera shows is most likely one of us, so GPS says next to nothing there about who it is; behind a house it says a little less than it claims. */
 export const FLOOR = { room: 25, yard: 8 };
@@ -142,8 +163,9 @@ export function holds(same, secs, moved) { return same ? SAME : !(secs < LATELY)
 /** How well does `o` {x, z, acc, yaw} fit the person the camera shows `size` metres away (part: partOf) in the direction `heading` (degrees), seen
  *  from me {x, z, acc}? -> out = [likelihood (logarithm, larger is better), misfit (squared, in errors: 0 = exactly there)]. Both phones' GPS errors,
  *  the error of the size and that of the compass count for what they are, so across a room, where GPS says nothing, everybody fits a little and the best
- *  one is taken, and across a field only who stands there. My fix, theirs or north missing: they may be anywhere. floor: no phone is believed to be more exact. */
-export function matchOf(me, heading, o, size, part, out, floor = 0) {
+ *  one is taken, and across a field only who stands there. My fix, theirs or north missing: they may be anywhere. floor: no phone is believed to be more exact. dye: what the looks have read of the colour of their top
+ *  (tops.js; null: nothing yet); it changes the likelihood, never the misfit: a stranger in red is no friend of mine. */
+export function matchOf(me, heading, o, size, part, out, floor = 0, dye = null) {
   let l = -SOMEWHERE, miss = 0;
   if (me && heading !== null && located(o)) {
     const h = heading * DEG, dx = o.x - me.x, dz = o.z - me.z, away = dx * Math.sin(h) - dz * Math.cos(h), side = dx * Math.cos(h) + dz * Math.sin(h);
@@ -151,8 +173,8 @@ export function matchOf(me, heading, o, size, part, out, floor = 0) {
     const g = (Math.max(floor, me.acc || 20) ** 2 + Math.max(floor, o.acc || 20) ** 2) / (GPS_K * GPS_K) + 0.5, along = g + (SIZE_K * at) ** 2, across = g + (NORTH_K * at) ** 2;
     miss = (away - at) ** 2 / along + side * side / across; l = -0.5 * (miss + Math.log(along * across)) - 1.84;
   }
-  if (heading !== null && Number.isFinite(o.yaw)) l += Math.abs(angDiff(o.yaw, heading + 180)) < 45 ? FACING : -FACING;
-  out[0] = l; out[1] = miss; return out;
+  if (heading !== null) l += points(o, heading);
+  out[0] = l + wears(dye, o.top); out[1] = miss; return out;
 }
 
 /* Two people or more in one picture. My own GPS and my compass are wrong by the same for all of them, so who stands left of whom, and who is nearer, says more about the names than where each phone puts
@@ -162,8 +184,8 @@ const SUM = Array.from({ length: MORE + 2 }, () => new Float64Array(9)), NAMED =
 const T = { me: null, beside: null, lists: null, floor: 0, base: 0, top: 0, sum: 0 };
 function tell(S, x, z, t, y, v) { S[0] += x * x / v; S[1] += x * z / v; S[2] += x * t / v; S[3] += z * z / v; S[4] += z * t / v; S[5] += t * t / v; S[6] += x * y / v; S[7] += z * y / v; S[8] += t * y / v; }
 /** The person in the direction yaw, who looks `size` metres away, is o -> how likely (logarithm), and SUM[n + 1]. */
-function name(n, yaw, size, part, o) {
-  const S = SUM[n + 1], l = Number.isFinite(o.yaw) ? (Math.abs(angDiff(o.yaw, yaw + 180)) < 45 ? FACING : -FACING) : 0; S.set(SUM[n]); NAMED[n] = o;
+function name(n, yaw, size, part, o, dye) {
+  const S = SUM[n + 1], l = points(o, yaw) + wears(dye, o.top); S.set(SUM[n]); NAMED[n] = o;
   if (!located(o)) return l - SOMEWHERE;
   const h = yaw * DEG, s = Math.sin(h), c = Math.cos(h), dx = o.x - T.me.x, dz = o.z - T.me.z, away = dx * s - dz * c, side = dx * c + dz * s, at = clamp(away, size / (1 + 2.6 * part), size);
   const v = (Math.max(T.floor, o.acc || 20) / GPS_K) ** 2 + 0.5, w = v + (SIZE_K * at) ** 2; tell(S, s, -c, 0, away - at, w); tell(S, c, s, at, side, v);
@@ -177,13 +199,13 @@ function shared(S) {
 function ways(n, l) {
   if (n > T.beside.length || n > MORE) { l += shared(SUM[n]); if (l > T.top) { T.sum = T.sum * Math.exp(T.top - l) + 1; T.top = l; } else T.sum += Math.exp(l - T.top); return; }
   const b = T.beside[n - 1], size = b.m > 0 ? b.m : b.away, part = b.m > 0 ? b.part || 0 : 0;
-  for (const list of T.lists) if (list) for (const o of list) if (o !== NAMED[0] && (n < 2 || o !== NAMED[1])) ways(n + 1, l + name(n, b.yaw, size, part, o));
+  for (const list of T.lists) if (list) for (const o of list) if (o !== NAMED[0] && (n < 2 || o !== NAMED[1])) ways(n + 1, l + name(n, b.yaw, size, part, o, b.dyes > 0 ? b.dye : null));
   NAMED[n] = null; SUM[n + 1].set(SUM[n]); ways(n + 1, l - SOMEWHERE - NOBODY);
 }
-/** Who is the person `size` metres away in the direction `heading`, while `beside` [{yaw, m, part, away}] stand beside them? -> `all` of everybody in `lists` (players as in matchOf, in one or more lists): how likely
+/** Who is the person `size` metres away in the direction `heading`, while `beside` [{yaw, m, part, away, dye, dyes}] stand beside them? -> `all` of everybody in `lists` (players as in matchOf, in one or more lists): how likely
  *  it is them (logarithm), whoever the others are. With nobody beside them that is matchOf's likelihood. */
-export function together(me, heading, size, part, beside, lists, floor = 0) {
+export function together(me, heading, size, part, beside, lists, floor = 0, dye = null) {
   const g = (Math.max(floor, me.acc || 20) / GPS_K) ** 2, S = SUM[0]; T.me = me; T.beside = beside; T.lists = lists; T.floor = floor; T.base = Math.log((g * NORTH_K) ** 2);
   S.fill(0); S[0] = S[3] = 1 / g; S[5] = 1 / (NORTH_K * NORTH_K);
-  for (const list of lists) if (list) for (const o of list) { T.top = -Infinity; T.sum = 0; NAMED[1] = NAMED[2] = null; ways(1, name(0, heading, size, part, o)); o.all = T.top + Math.log(T.sum); }
+  for (const list of lists) if (list) for (const o of list) { T.top = -Infinity; T.sum = 0; NAMED[1] = NAMED[2] = null; ways(1, name(0, heading, size, part, o, dye)); o.all = T.top + Math.log(T.sum); }
 }

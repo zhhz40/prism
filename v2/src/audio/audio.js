@@ -15,6 +15,7 @@ import { los } from '../core/arena.js';
 import { GUNS, EXTRA, INSTEAD, reloadPlan, drawPlan, inspectPlan, lastRound, ground, stepOn, shedId, wallId, midId, farId, layers, nextTake, rateOf, RATES, decodeOrder } from './takes.js';
 import { PLACES, placeOf, makeGauge, gaugeStep, measured, shade, muffle } from './place.js';
 import { clamp, lerp, DEG, dist2, bearing, angDiff, makeRng } from '../core/util.js';
+import { Where, SEEN } from '../client/whereis.js';
 
 const MAX_VOICES = 20, STRIPS = 24;          // audible voices; the spare strips cover the fade of stolen ones
 const LOOKAHEAD = 0.4;                       // seconds of music scheduled ahead of the audio clock
@@ -788,6 +789,7 @@ function startVoice(E, id, o, sp, at) {
   const stereo = e ? e.buf.numberOfChannels > 1 : !!def.st, ui = !!def.ui && !sp, rate = o.rate || 1, ear = round && !!s.ear;
   const level = (o.vol != null ? o.vol : 1) * (sp ? sp.gain * crowd(E.active) : 1) * (e ? e.gain : def.g) * (stereo || !s.pan || ear ? 1 : Math.SQRT2);
   setStrip(s, at, level, sp ? (ear ? sp.lpEar : sp.lp) : E.mix.open, sp ? sp.pan : o.pan || 0, ui, ui ? 0 : Math.min(1, (sp ? sp.wet * (def.wet < SMALL ? 0.5 : 1) : def.wet) * E.room.wet), ear);
+  if (o.blunt) { s.in.gain.setValueAtTime(0, at); s.in.gain.linearRampToValueAtTime(level, at + BLUNT); }
   if (ear) aim(s, sp, E.ac);
   s.src = []; s.grp = grp; s.prio = prio; s.ui = ui; s.t0 = at; s.fading = false; s.px = sp && o.x != null ? o.x : null; s.pz = o.z || 0; s.py = o.y != null ? o.y : 1.3; s.inEar = ear;
   let dur;
@@ -1173,10 +1175,11 @@ function addTake(E, id, buf) {
 
 // ---------- playing ----------
 function count(table, id) { table[id] = (table[id] || 0) + 1; }
-const HIT_GAP = 0.02;
+const HIT_GAP = 0.02, BLUNT = 0.03;          // o.blunt: a sound without its first crack comes up in this time (s)
 const DUE = 0.002;                           // the soonest a sound can be asked for (seconds from now)
 /** Play a sound now, or `wait` seconds from now to the sample. With o.x / o.z it is a world sound: attenuated, panned,
- *  filtered, dulled by what stands between, and (far away) late. o.y: its height. */
+ *  filtered, dulled by what stands between, and (far away) late. o.y: its height. o.away: so many metres off, and nobody
+ *  knows where: as far as that, from the middle. o.lag: how late the news of it already is (s). */
 function emit(id, o, arrived, wait) {
   const E = live(); if (!E) return false;
   if (coming(id) && !ready(E, id)) hurry(id);
@@ -1186,15 +1189,15 @@ function emit(id, o, arrived, wait) {
     const s = G.self, lx = s ? s.x : 0, lz = s ? s.z : 0, y = o.y != null ? o.y : 1.3;
     sp = spatial(lx, lz, s ? s.yaw : 0, o.x, o.z, (def && def.ref) || REF, SP, def && def.dull, y);
     if (sp.dist > HEAR) return false;
-    if (!arrived && sp.dist > 12) { later(Math.min(sp.dist / SOUND_SPEED, MAX_LAG), id, o); return true; }
+    if (!arrived && sp.dist > 12 && !(o.lag >= sp.dist / SOUND_SPEED)) { later(Math.max(0, Math.min(sp.dist / SOUND_SPEED, MAX_LAG) - (o.lag || 0)), id, o); return true; }
     if (sp.dist > 1) { const k = between(o.x, y, o.z); if (k > 0) { muffle(sp, k); sp.lpEar = Math.min(sp.lpEar, sp.lp); } }
-  }
+  } else if (o.away > 0) sp = spatial(0, 0, 0, 0, -o.away, (def && def.ref) || REF, SP, def && def.dull, 1.3);
   if (!startVoice(E, id, o, sp, E.ac.currentTime + DUE + (wait > 0 ? wait : 0))) return false;
   if (E.ac.state !== 'running') S.early++;
   count(S.stats.by, id); if (E.bank[id] && E.bank[id][0].rec) count(S.stats.rec, id);
   return true;
 }
-const FIELDS = ['x', 'y', 'z', 'vol', 'rate', 'pan', 'dur', 'kind', 'part', 'key', 'grp', 'poly', 'prio'];
+const FIELDS = ['x', 'y', 'z', 'vol', 'rate', 'pan', 'dur', 'kind', 'part', 'key', 'grp', 'poly', 'prio', 'away', 'blunt', 'lag'];
 function fill(to, o) { for (let i = 0; i < FIELDS.length; i++) to[FIELDS[i]] = o[FIELDS[i]]; return to; }
 /** Options for a sound that is played at once: one record used again and again, so a firefight leaves no litter. */
 const ONE = fill({}, NONE);
@@ -1232,7 +1235,7 @@ function steps(plan, o) {
   for (let i = 0; i < plan.length; i++) if (!ready(E, plan[i].id)) { hurry(plan[i].id); all = false; }
   if (!all) return false;
   for (let i = 0; i < plan.length; i++) {
-    const p = plan[i]; opt((o ? o.vol : 1) * p.vol * (0.91 + S.rnd() * 0.18), p.rate * (0.98 + S.rnd() * 0.04), o ? o.x : null, o ? o.z : null); ONE.grp = o ? 'hands@' + o.key : 'hands'; ONE.poly = 3; if (o) { ONE.y = 1.2; ONE.prio = 2; ONE.key = p.id + o.key; }
+    const p = plan[i]; opt((o ? o.vol : 1) * p.vol * (0.91 + S.rnd() * 0.18), p.rate * (0.98 + S.rnd() * 0.04), o ? o.x : null, o ? o.z : null); if (o) ONE.away = o.away; ONE.grp = o ? 'hands@' + o.key : 'hands'; ONE.poly = 3; if (o) { ONE.y = 1.2; ONE.prio = 2; ONE.key = p.id + o.key; }
     if (p.at < 0.012) emit(p.id, ONE); else later(p.at, p.id, ONE);
   }
   return true;
@@ -1279,10 +1282,21 @@ function resetMatch() {
   if (S.E) S.E.last.clear();
 }
 const posX = (p) => (p.rx != null ? p.rx : p.x), posZ = (p) => (p.rz != null ? p.rz : p.z);
+/** Where somebody else is heard -> { x, z }, or { away } when nobody knows: a real person is where the camera has him or where he is worked out to be (SPEC 13.24). */
+const AT = {};
+function spot(p) {
+  if (!Where.real(p)) { AT.x = posX(p); AT.z = posZ(p); AT.away = undefined; return AT; }
+  const w = Where.of(p, G.now), s = G.self; AT.x = AT.z = AT.away = undefined;
+  if (w.sure && s) { AT.x = s.x + Math.sin(w.yaw * DEG) * w.dist; AT.z = s.z - Math.cos(w.yaw * DEG) * w.dist; } else AT.away = w.dist; return AT;
+}
+/** A shot of a friend is heard twice when he stands beside me: from his own phone at once and from mine after the line. So near by, mine comes softer and without its crack (headphones hear only mine). */
+const CLOSE = 8, CLOSE_VOL = 0.5;
+/** How late the news of what a real person does is when it gets here (s): my half of the line, and his, as long as mine. */
+const lineLag = (by) => { const ms = (G.net && G.net.ping) || 0; return Math.min(0.3, ms / (by === 'host' ? 2000 : 1000)); };
 /** Play at a player's position, or centred when it is me. */
 function atPlayer(id, sound, o) {
   const p = G.players.get(id); if (!p) return;
-  if (p.isMe || id === G.meId) emit(sound, o); else emit(sound, { ...o, x: posX(p), z: posZ(p) });
+  if (p.isMe || id === G.meId) emit(sound, o); else emit(sound, { ...o, ...spot(p) });
 }
 /** Names for the reports of one other player's blaster: [rate-limit key, group]. */
 function shotNames(by, id) {
@@ -1316,6 +1330,7 @@ function chirp(rate, step) {
 function whiz(e) {
   const s = G.self, o = e.o, d = e.d; if (!s || !s.alive || !o || !d) return;
   if (e.hit && e.hit.kind === 'player' && e.hit.id === G.meId) return;
+  if (e.sure !== undefined && (e.sure !== SEEN || (G.players.get(e.by) || NONE)._told)) return;      // a friend: GPS does not know where his round went. His camera does (near); until it has told a first one, mine, if it has him
   const along = (s.x - o[0]) * d[0] + (EYE - o[1]) * d[1] + (s.z - o[2]) * d[2];
   if (along < 3 || along > (e.len || 0) - 0.2) return;
   const cx = o[0] + d[0] * along, cy = o[1] + d[1] * along, cz = o[2] + d[2] * along, miss = Math.hypot(cx - s.x, cy - EYE, cz - s.z);
@@ -1379,17 +1394,17 @@ const ON = {
     const id = SHOT_ID[e.w];
     if (!e.mine) {
       if (e.o) {                                // near: its own report; further off the one recorded there, of its calibre
-        const s = G.self, E = live(), g = GUNS[e.w] || GUNS.pulse, d = s ? dist2(s.x, s.z, e.o[0], e.o[2]) : 0, n = shotNames(e.by, id), L = layers(d, LAYERS);
+        const s = G.self, E = live(), g = GUNS[e.w] || GUNS.pulse, lost = e.sure === 0, d = lost ? spaceOf(G.set).fight : s ? dist2(s.x, s.z, e.o[0], e.o[2]) : 0, lag = e.sure === undefined ? 0 : lineLag(e.by), beside = e.sure === SEEN && d <= CLOSE && !!E && !E.ears, n = shotNames(e.by, id), L = layers(d, LAYERS);
         const mid = midId(e.w), far = farId(e.w); if (!g.air || !E || !ready(E, far) || !ready(E, mid)) { L.near = 1; L.mid = L.far = 0; }
         if (E && d < 16) giveWay(E);
-        const rate = 0.97 + S.rnd() * 0.06, put = (what, v, key, grp, poly, prio) => { if (v < 0.08) return; const o = opt(v, rate, e.o[0], e.o[2]); o.y = e.o[1]; o.key = key; o.grp = grp; o.poly = poly; o.prio = prio; emit(what, o); };
+        const rate = 0.97 + S.rnd() * 0.06, put = (what, v, key, grp, poly, prio) => { if (v < 0.08) return; const o = opt(beside ? v * CLOSE_VOL : v, rate, lost ? null : e.o[0], e.o[2]); if (lost) o.away = d; o.blunt = beside; o.lag = lag; o.y = e.o[1]; o.key = key; o.grp = grp; o.poly = poly; o.prio = prio; emit(what, o); };
         put(id, L.near, n[0], n[1], undefined, 2); put(mid, L.mid, n[3], 'mid@', 3, 2); put(far, L.far, n[2], 'far@', 3, 1);
-        if (L.near > 0.3 && d > 2) aftermath(e.w, e.o[0], e.o[2]);
+        if (L.near > 0.3 && d > 2 && !beside && !lost) aftermath(e.w, e.o[0], e.o[2]);
       }
       const t = S.trk.get(e.by); if (t) t.heard = S.now;
       whiz(e); if (e.hit && e.hit.real) meets(e, 0.8); return;
     }
-    if (e.hit && e.hit.real) meets(e, 1);
+    if (e.hit && (e.hit.real || (G.world === 'ar' && e.hit.kind === 'world'))) meets(e, 1);      // the ground out there too, which needs no finder
     // no two shots are the same: a take of its own, a hair of pitch, a hair of level, and the first after a rest a little fuller
     const r = opt((0.93 + S.rnd() * 0.11) * (S.now - S.shotAt > 0.6 ? 1.04 : 1), 0.982 + S.rnd() * 0.036); if (S.E && ready(S.E, id)) r.poly = 2;       // a recording rings on: the round after next cuts it
     if (!emit(id, r)) return;
@@ -1407,10 +1422,19 @@ const ON = {
     const vol = !h ? 1 : h.kind === 'player' || h.kind === 'turret' ? (e.heavy ? 1.1 : 0.85) : 0.55, rate = (e.heavy ? 0.82 : 1) * (h && h.kind !== 'player' ? 1.35 : 1);
     if (e.mine) { busy(); emit(e.heavy ? 'blade_heavy' : 'blade_quick', opt(1, 0.96 + S.rnd() * 0.08)); later(wind + 0.06, what, opt(vol, rate)); return; }
     const p = G.players.get(e.by); if (!p) return;
-    const o = opt(e.heavy ? 1.2 : 1, e.heavy ? 0.72 : 1, posX(p), posZ(p)); o.key = shotNames(e.by, 'blade')[0]; emit('blade_quick', o);
-    if (h) emit('blade_hit', opt(vol, rate, posX(p), posZ(p)));
+    const q = spot(p), o = opt(e.heavy ? 1.2 : 1, e.heavy ? 0.72 : 1, q.x, q.z); o.away = q.away; o.key = shotNames(e.by, 'blade')[0]; emit('blade_quick', o);
+    if (h) { const b = opt(vol, rate, q.x, q.z); b.away = q.away; emit('blade_hit', b); }
   },
   inspect(e) { if (e && e.mine !== false) lookOver(S.now); },
+  /** A friend's round went past me, as their camera saw it (SPEC 6.1.3): the whistle on that side, and the crack of what flies faster than sound. */
+  near(e) {
+    const g = GUNS[e.w]; emit('whiz', opt(1.15 - 0.5 * Math.min(1, e.miss / WHIZ_R), 0.9 + S.rnd() * 0.25, e.x, e.z));
+    if (g && g.air && g.cls !== 'light' && e.miss < SNAP_R) emit('snap', opt(1 - 0.75 * e.miss / SNAP_R, 0.92 + S.rnd() * 0.16, e.x, e.z));
+  },
+  /** My shot is at a friend (SPEC 13.20), and nobody has said yet what it did: short and dull, as a round goes into cloth, and at once, behind the crack of the shot. */
+  maybe() { emit('wall_soft', opt(0.75, 0.95 + S.rnd() * 0.1), false, HIT_GAP); },
+  /** My shot is at a friend who is just back in, and does not count: a low tick, nothing of the crisp one of a hit. */
+  soaked() { emit('hit_shield', opt(0.45, 0.7), false, HIT_GAP); },
   /** Body, head, a shield that held, a shield I just broke, a tag: five different answers, one at a time, and each a
    *  moment behind the crack of the shot that would swallow it. */
   hitconfirm(e) {
@@ -1433,22 +1457,24 @@ const ON = {
     if (e.hp != null) S.hp = e.hp;
     emit('hurt', { vol: soft ? 0.5 : clamp(0.65 + (e.amt || 0) / 80, 0.65, 1.2), rate: soft ? (S.E && ready(S.E, 'hurt') ? 1.25 : 1.7) : 1,
       pan: s && e.fromYaw != null ? Math.sin(angDiff(e.fromYaw, s.yaw) * DEG) * 0.7 : 0 });
+    // a phone that cannot buzz (an iPhone): the same blow again, slower, so that it has a body between 90 and 200 Hz
+    if (!soft && !(typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function')) emit('hurt', { vol: (e.amt || 0) >= 30 ? 1.1 : 0.8, rate: S.E && ready(S.E, 'hurt') ? 0.6 : 1.2, key: 'body' });
   },
   kill(e) {
     if (e.me) { S.ringUntil = 0; handsOff(); emit('out', NONE); setTimeout(settle, 1700); return; }
     if (e.mine) emit('tagged', opt(1, e.head ? 1.1 : 1));
     const p = G.players.get(e.to);
     if (p && p.boss) { emit('boom', { x: posX(p), z: posZ(p), vol: 1.15, rate: 0.72 }); later(0.35, 'level_up', { vol: 0.8, key: 'bossdown' }); return; }   // a boss goes down with a blast and a fanfare
-    if (p && !emit('fall', { x: posX(p), z: posZ(p), rate: 0.94 + S.rnd() * 0.12, prio: 2 })) emit('shield_break', { x: posX(p), z: posZ(p), vol: 0.5, rate: 1.25, prio: 1 });   // gear and weapon hit the ground
+    if (p && !Where.real(p) && !emit('fall', { x: posX(p), z: posZ(p), rate: 0.94 + S.rnd() * 0.12, prio: 2 })) emit('shield_break', { x: posX(p), z: posZ(p), vol: 0.5, rate: 1.25, prio: 1 });   // gear and weapon hit the ground; nothing falls off somebody real
   },
   /** Three in a row and more is news: a second blow and the voice. Two are told by the tag itself. */
   streak(e) { if (!((e.n || 0) >= STREAK_NEWS)) return; later(0.26, 'kill', { vol: 0.8, rate: 1.05 + Math.min(e.n, 10) * 0.03, key: 'streak' }); if (e.line) Sound.say(e.line); },
-  spawn(e) { if (G.phase !== 'play') return; if (e.me) emit('back', NONE); else emit('respawn', { x: e.x, z: e.z, vol: 0.6, prio: 1 }); },
+  spawn(e) { if (G.phase !== 'play') return; if (e.me) emit('back', NONE); else { const p = G.players.get(e.id), at = Where.real(p) ? spot(p) : e; emit('respawn', { x: at.x, z: at.z, away: at.away, vol: at.away ? 0.4 : 0.6, prio: 1 }); } },
   reload(e) {
     const w = WEAPONS[e.w], dur = e.dur || (w ? w.reload : 2), kind = w ? HANDS[w.fam].load : 'cell';
     const left = e.mine && G.self && G.self.ammo ? G.self.ammo[e.w] || 0 : 0, plan = GUNS[e.w] ? reloadPlan(e.w, dur, left) : null, p = e.mine ? null : G.players.get(e.by);
     if (e.mine) { S.lookEnd = 0; handsOff(); if (!plan || !steps(plan)) hands('reload', dur, kind, 0, left > 0); }
-    else if (!plan || !p || !steps(plan.filter((s) => s.id !== 'cloth' && s.id !== 'sling'), { x: posX(p), z: posZ(p), vol: 1.25, key: e.by })) atPlayer(e.by, 'reload', { dur, kind, vol: 0.7, prio: 1, key: 'reload' + e.by });
+    else if (!plan || !p || !steps(plan.filter((s) => s.id !== 'cloth' && s.id !== 'sling'), { ...spot(p), vol: 1.25, key: e.by })) atPlayer(e.by, 'reload', { dur, kind, vol: 0.7, prio: 1, key: 'reload' + e.by });
   },
   swap(e) {
     const w = WEAPONS[e.w]; if (!e.mine || !w) return;
@@ -1599,7 +1625,7 @@ function eachPlayer(p) {
   if (p.isMe || p.id === G.meId) return;
   let t = S.trk.get(p.id); if (!t) { t = { acc: 0, shield: 0, heard: S.now, gear: S.now + 0.8 + S.rnd() * 1.2 }; S.trk.set(p.id, t); }
   const sh = p.shield || 0, x = posX(p), z = posZ(p), s = G.self;
-  if (t.shield > 0 && sh <= 0 && p.alive) emit('shield_break', { x, z, vol: 0.6, prio: 1 });
+  if (t.shield > 0 && sh <= 0 && p.alive) emit('shield_break', { ...spot(p), vol: 0.6, prio: 1 });
   t.shield = sh;
   if (!p.alive || !s || (G.world !== 'sim' && !p.bot)) return;
   const d = dist2(s.x, s.z, x, z);

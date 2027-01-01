@@ -65,9 +65,10 @@ const Flow = {
     relobby(); setPhase('lobby');
     return 'KRWT';
   },
-  async join(code) {
-    rec('join', code);
+  async join(code, o) {
+    rec('join', ...(o ? [code, o] : [code]));
     await new Promise((r) => setTimeout(r, 30));
+    if (demo.joinFails === 'end') throw new Error('The host ended the match.');
     if (demo.joinFails || code === 'NOPE') throw new Error('No match with that code.');      // net.js, in its own words
     G.role = 'guest'; G.meId = ME; G.net.code = code; G.net.status = 'open';
     G.set = { mode: 'team', mins: 8, lives: 0, world: 'sim', botCount: 0, botLevel: 2, hit: 'both', space: 'yard', fair: false }; G.world = 'sim';
@@ -89,6 +90,8 @@ const Flow = {
   },
   start() { rec('start'); if (G.lobby.canStart) setPhase('countdown'); },
   again() { rec('again'); setPhase('countdown'); },
+  toLobby() { rec('toLobby'); setPhase('lobby'); },
+  seat() { return demo.seat || ''; },
   endWait() { return RealFlow.endWait(); },                       // the real gate: Screens opens the results when it says 0
   setOption(key, value) {
     rec('setOption', key, value);
@@ -249,6 +252,10 @@ function results(kind) {
     const out = [row('b1', 'Viper', 0, 2, 2, 0, 0, 1, 120, 33), row('b2', 'Mako', 0, 2, 1, 0, 0, 0, 61, 9), row(ME, n, 0, 0, 3, 1, 0, 2, 96, 41, ['mvp']), row('h2', 'Mika', 0, 0, 1, 1, 0, 0, 88, 19), row('b3', 'Onyx', 0, 2, 0, 1, 0, 0, 40, 5)];
     return stamp({ mode: 'ffa', reason: 'last', winner: { id: 'b1' }, teamScore: { 1: 0, 2: 0 }, waves: 0, board: out }, { out: [ME, 'h2', 'b3'], secs: 52 });
   }
+  if (one('duel') || one('duel-lose')) {
+    const won = one('duel'), a = row(ME, n, 1, 0, won ? 1 : 0, won ? 0 : 1, 0, 0, 30, 14, won ? ['mvp'] : []), b = row('h2', 'Mika', 2, 0, won ? 0 : 1, won ? 1 : 0, 0, 0, 41, 9, won ? [] : ['mvp']);
+    return stamp({ mode: 'team', reason: 'last', winner: { team: won ? 1 : 2 }, teamScore: { 1: won ? 1 : 0, 2: won ? 0 : 1 }, waves: 0, board: won ? [a, b] : [b, a] }, { out: [won ? 'h2' : ME], secs: 48 });
+  }
   if (one('team') || one('team-lose')) {
     const won = one('team');
     return stamp({ mode: 'team', reason: 'last', winner: { team: won ? 1 : 2 }, teamScore: { 1: won ? 3 : 1, 2: won ? 1 : 3 }, waves: 0, board: [
@@ -309,10 +316,12 @@ function fullLobby(o = {}) {
   const lvl = C.levelForXp(G.profile.xp), ar = o.world === 'ar';
   G.role = o.guest ? 'guest' : 'host'; G.meId = ME; G.net.code = 'KRWT'; G.net.status = 'open';
   G.set = { mode: o.mode || 'team', mins: o.lives ? 3 : 5, lives: o.lives ? 1 : 0, world: o.world || 'sim', botCount: 0, botLevel: 2, hit: 'both', space: 'yard', fair: !!o.fair }; G.world = G.set.world;
-  const mika = human('h2', 'Mika', 1, 9, { host: !!o.guest }), me = human(ME, G.profile.name, o.guest ? 2 : 1, lvl, { host: !o.guest });
+  const mika = human('h2', 'Mika', o.duel && !o.guest ? 2 : 1, 9, { host: !!o.guest }), me = human(ME, G.profile.name, o.guest ? 2 : 1, lvl, { host: !o.guest });
   const list = ar
-    ? [me, mika, human('h3', 'Jonas', 2, 4, { fix: false }), human('h4', 'Priya', 2, 12)]
+    ? o.duel ? [me, mika] : [me, mika, human('h3', 'Jonas', 2, 4, { fix: false }), human('h4', 'Priya', 2, 12)]
     : [me, mika, drone('b1', 'Viper', 1, 2), human('h3', 'Jonas', 2, 4), human('h4', 'Priya', 2, 12), drone('b2', 'Mako', 2, 3)];
+  Store.set('top', o.top ? null : { c: -1, t: Date.now() });                 // asked already, unless the step is about the question
+  if (o.tops) [me, mika, ...list.filter((p) => p !== me && p !== mika)].forEach((p, i) => { if (o.tops[i] !== undefined) p.top = o.tops[i]; });
   G.lobby = { players: o.alone ? [me] : list, canStart: false, why: '' };
   G.pose.camera = !!o.ready; G.pose.ok = !!o.ready; G.pose.fix = o.ready ? { lat: 52.52, lon: 13.405, acc: o.acc || 6, t: Date.now() } : null; G.pose.acc = o.ready ? (o.acc || 6) : 999; G.pose.err = '';
   me.fix = !ar || !!o.ready;
@@ -399,10 +408,14 @@ const STEPS = {
   'lobby-one-guest': () => goLobby({ mode: 'team', lives: 1, guest: true }),
   'lobby-one-guest-2': async () => { goLobby({ mode: 'team', lives: 1, guest: true }); await frames(3); tap('#btnMatch'); },
   'lobby-one-2': async () => { goLobby({ mode: 'ffa', lives: 1 }); await frames(3); tap('#btnMatch'); tap('#btnMatchMore'); },
+  'lobby-duel': () => goLobby({ mode: 'team', lives: 1, world: 'ar', ready: true, duel: true }),
+  'lobby-duel-guest': async () => { goLobby({ mode: 'team', lives: 1, world: 'ar', ready: true, duel: true, guest: true }); await frames(3); tap('#btnMatch'); },
   'lobby-alone': () => goLobby({ alone: true }),
   'lobby-guest': () => goLobby({ guest: true }),
   'lobby-ar': () => goLobby({ world: 'ar', ready: true }),
-  'lobby-ar-ask': () => goLobby({ world: 'ar' }),
+  'lobby-ar-ask': () => goLobby({ world: 'ar', alone: true }),       // no friend is in and no link sent: what is missing is asked on Start
+  'lobby-top': () => goLobby({ world: 'ar', ready: true, top: true }),
+  'lobby-same': () => goLobby({ world: 'ar', ready: true, tops: [0, 6, 0, 3] }),
   'lobby-ar-guest': () => goLobby({ world: 'ar', guest: true, ready: true, acc: 34 }),
   'lobby-ar-2': async () => { goLobby({ world: 'ar', ready: true }); await frames(3); tap('#btnMatch'); tap('#btnMatchMore'); const b = document.querySelector('.sc-modal-body'); b.scrollTop = b.scrollHeight; },
   'lobby-reconnect': () => { goLobby({ guest: true }); bus.emit('net', { status: 'reconnecting' }); },
@@ -422,6 +435,8 @@ const STEPS = {
   'end-one-draw': () => goEnd('one-draw'),
   'end-one-team': () => goEnd('one-team', 'host'),
   'end-one-team-lose': () => goEnd('one-team-lose', 'guest'),
+  'end-one-duel': () => goEnd('one-duel', 'host'),
+  'end-one-duel-lose': () => goEnd('one-duel-lose', 'guest'),
   'end-two': () => goEnd('two', 'host'),
   'end-eight': () => goEnd('eight', 'host'),
   'end-eight-2': async () => { goEnd('eight', 'host'); await frames(3); const b = document.querySelector('.sc-end-body'); b.scrollTop = b.scrollHeight; },

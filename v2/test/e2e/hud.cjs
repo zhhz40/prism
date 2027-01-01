@@ -20,7 +20,7 @@ const RED = /^rgb\(2\d\d, (\d\d|1[0-3]\d), (\d\d|1[0-3]\d)\)$/;      // the red 
 const ACTS = ['fire', 'ads', 'reload', 'slot:0', 'slot:1', 'slot:2', 'pause', 'board', 'g:shield', 'g:flash', 'g:nade', 'g:rocket', 'g:turret', 'g:strike'];
 const SIMPLE_ACTS = ['fire', 'ads', 'reload', 'slot:0', 'slot:1', 'slot:2', 'pause', 'g:nade'];     // Scope, Fire, Reload, the three places (14.4), pause and the grenade
 const ARMS = ['longshot', 'skylark', 'skylark2', 'cadence', 'cadence2', 'sight', 'auto100', 'burst', 'cross-open', 'hitkill'];      // armoury round (SPEC 14)
-const FEEL = ['heal', 'noheal', 'one', 'oneteam', 'outone', 'outdock', 'outteam', 'outjoin', 'boss', 'bossaim', 'pick', 'perktake', 'perks', 'stress3', 'stress4', 'endwin', 'endlose', 'enddraw', 'endteam', 'endwave'];   // 13.5
+const FEEL = ['heal', 'noheal', 'one', 'oneteam', 'outone', 'outdock', 'outteam', 'outjoin', 'walk', 'boss', 'bossaim', 'pick', 'perktake', 'perks', 'stress3', 'stress4', 'endwin', 'endlose', 'enddraw', 'endteam', 'endwave'];   // 13.5
 const SCENES = ['play', 'team', 'zone', 'horde', 'lowhp', 'scope', 'blind', 'respawn', 'out', 'countdown', 'board', 'boardffa', 'ar', 'lefty', 'desk', 'alert', 'empty', 'reload', 'stress', 'stress2', 'deadwave', 'tagged', 'outmark', 'floor'].concat(FEEL, ARMS);
 const MODDED = ['floor', 'tagged', 'outmark', 'play', 'team', 'zone', 'horde', 'stress', 'stress2', 'respawn', 'deadwave', 'board', 'alert', 'countdown', 'scope', 'noheal', 'one', 'oneteam', 'outone', 'outdock', 'boss', 'pick', 'perks', 'stress3', 'stress4', 'endwin', 'endwave', 'places', 'blade', 'longshot2', 'meridian'];
 const MODS = ['lefty', 'sa', 'lefty+sa', 'ar', 'ar+sa', 'ar+lefty+sa', 'radar+sa', 'ar+radar+lefty'];      // radar: the simple screen with cfg.radar on (13.18)
@@ -275,6 +275,9 @@ async function layoutAt(browser, url, w, h) {
   b = await box('#hudRespawn');
   check(g, 'out card: centred, then docks in the top third so the round can be watched', card && b && Math.abs(card.y + card.h / 2 - a.h / 2) < a.h * 0.12 && b.y + b.h < a.h / 2 - 30 && b.h < card.h * 0.6 && Math.abs(b.x + b.w / 2 - a.w / 2) < 2, JSON.stringify({ card, dock: b }));
   await step(page, 'endwin+ar+lefty+sa', 500);
+  b = await box('#hudEnd'); a = await audit(page); const top = await page.evaluate(() => getComputedStyle(document.getElementById('hudScore')).visibility);
+  check(g, 'end moment with friends in the real world: at the top, off the friend, in the place of the score', b && Math.abs(b.x + b.w / 2 - a.w / 2) < 2 && b.y >= 0 && b.y + b.h < a.h * 0.34 && top === 'hidden', JSON.stringify({ b, top }));
+  await step(page, 'endwin+lefty+sa', 500);
   b = await box('#hudEnd'); c = await controls(page); a = await audit(page);
   const pressable = ACTS.filter((x) => c[x] > 0);
   check(g, 'end moment: the word across the middle, every control gone', b && Math.abs(b.x + b.w / 2 - a.w / 2) < 2 && Math.abs(b.y + b.h / 2 - a.h / 2) < a.h * 0.12 && b.x >= 0 && b.x + b.w <= a.w && pressable.length === 0, JSON.stringify({ b, pressable }));
@@ -338,6 +341,12 @@ async function tagged(browser, url, w, h) {
   r = await mark(); check(g, 'back in: the mark says so for a moment', r.n === 1 && r.all[0].word === 'BACK IN' && r.all[0].sec === '', JSON.stringify(r));
   r = await ev(() => [window.__demo.Hud.marked('p4'), window.__demo.Hud.marked('p5')]); check(g, 'their plate knows that the mark stands there', r[0] === true && r[1] === false, JSON.stringify(r));
   await sleep(1600); await frames(page, 2); r = await mark(); check(g, '... and goes', r.n === 0, JSON.stringify(r));
+  // as long as nobody can hurt them: BACK IN and a small shield, which jumps when a shot of mine arrives and does not count; gone with the first shot of theirs
+  await step(page, 'outmark', 260); const shield = () => ev(() => { const n = document.querySelector('#hudOuts .h-om.is-on .h-om-g'), b = n && n.getBoundingClientRect(); return { on: !!n && getComputedStyle(n).display !== 'none' && b.width >= 12, w: b ? Math.round(b.width) : 0, runs: n ? n.getAnimations().length : 0 }; });
+  await ev(() => { const d = window.__demo, p = d.G.players.get('p4'); p.alive = true; p.hp = 100; p.guard = true; d.Lock.out = null; }); await sleep(1600); await frames(page, 2); r = [await mark(), await shield()];
+  check(g, 'just back in and guarded: BACK IN stays as long as that, with a small shield', r[0].n === 1 && r[0].all[0].word === 'BACK IN' && r[1].on, JSON.stringify(r));
+  await ev(() => window.__demo.bus.emit('soaked', { id: 'p4' })); r = await shield(); check(g, 'a shot that does not count: the shield jumps', r.runs === 1, JSON.stringify(r));
+  await ev(() => { window.__demo.G.players.get('p4').guard = false; }); await sleep(900); await frames(page, 2); r = await mark(); check(g, 'they have fired: the mark is gone', r.n === 0, JSON.stringify(r));
   // two are out at once: the lock has one of them, the other one keeps the mark beside the dot (Lock.marks), and it goes, or says BACK IN, by itself
   await step(page, 'outmark', 260); await ev(() => { const d = window.__demo, p = d.G.players.get('p5'); Object.assign(p, { alive: false, hp: 0, diedAt: d.G.now - 1, acc: null }); Object.assign(d.Lock.marks[0], { id: 'p5', k: 1, x: d.View.w * 0.7, y: d.View.h * 0.45, z: -4, dist: 4, going: false }); }); await sleep(300); await frames(page, 2);
   r = await mark(); const two = r.all.slice().sort((a, b) => a.x - b.x); check(g, 'two friends out at once: a sign over each', r.n === 2 && two[0].name === 'Rook' && Math.abs(two[0].x - r.W * 0.42) < 2 && two[1].word === 'OUT' && Math.abs(two[1].x - r.W * 0.7) < 2 && +two[1].sec < +two[0].sec, JSON.stringify(r));
@@ -361,8 +370,9 @@ async function tagged(browser, url, w, h) {
   r = { out: await readout({ out: 'p4', maybe: null }), clear: await readout({ out: null, maybe: null }), maybe: await readout({ out: null, maybe: 'p4' }) };
   check(g, 'nobody else\'s name stands under the dot while the person there is out, or may be', r.clear === true && r.out === false && r.maybe === false, JSON.stringify(r));
   await ev(() => { window.__demo.G.now += 2; }); await sleep(350); await frames(page, 2); await ev(() => { window.__demo.G.now += 0.4; }); await frames(page, 2); await sleep(160);
-  r = await mark(); r.say = await ev(() => { const d = window.__demo, n = document.getElementById('hudSay'), q = d.rectOf(n); return { on: n.getAnimations().length, text: n.textContent, bottom: q.y + q.h, h: d.View.h }; });
+  r = await mark(); r.say = await ev(() => { const d = window.__demo, n = document.getElementById('hudSay'), q = d.rectOf(n); const c = getComputedStyle(n), k = document.querySelector('#hud .h-clock'); return { on: n.getAnimations().length, text: n.textContent, bottom: q.y + q.h, h: d.View.h, mid: Math.abs(q.x + q.w / 2 - d.View.w / 2), px: parseFloat(c.fontSize), clock: parseFloat(getComputedStyle(k).fontSize), col: c.color, bg: c.backgroundColor, ms: n.getAnimations()[0] ? n.getAnimations()[0].effect.getTiming().duration : 0 }; });
   check(g, 'nobody knows who stands there: no OUT on them; the news line, away from them, says who is out', r.n === 0 && r.say.on === 1 && r.say.text === 'Rook is out' && r.say.bottom < r.say.h * 0.42, JSON.stringify(r));
+  check(g, '...white with a dark edge, in the middle, as large as the clock, for 2.5 s', r.say.px === r.say.clock && r.say.mid < 2 && r.say.col === 'rgb(255, 255, 255)' && r.say.bg === 'rgba(0, 0, 0, 0)' && r.say.ms === 2500, JSON.stringify(r.say));
   await ev(() => { const n = document.getElementById('hudSay'); n.getAnimations().forEach((a) => a.cancel()); window.__demo.G.now += 2; }); await frames(page, 3); r = await ev(() => document.getElementById('hudSay').getAnimations().length);
   check(g, '... once, not all the time', r === 0, String(r));
   await step(page, 'outmarkone', 60); r = await mark(); check(g, 'one life: OUT without seconds', r.n === 1 && r.all[0].word === 'OUT' && r.all[0].sec === '', JSON.stringify(r));
@@ -405,8 +415,10 @@ async function tagged(browser, url, w, h) {
   // hits in a burst
   await step(page, 'play');
   r = await ev(() => new Promise((res) => { const D = window.__demo, n = document.getElementById('hudHurt'), was = n.animate.bind(n), at = []; let i = 0; D.state.tickers.length = 0; n.animate = (...a) => { at.push(Math.round(performance.now())); return was(...a); };
-    const t = setInterval(() => { D.bus.emit('damage', { to: 'me', by: 'p0', amt: 9, src: 'pulse', zone: 'body', hp: 80, absorbed: 0, me: true, mine: false, fromYaw: D.G.self.yaw + 90 }); if (++i >= 16) { clearInterval(t); delete n.animate; res({ n: at.length, hx: n.style.getPropertyValue('--hx'), hy: n.style.getPropertyValue('--hy') }); } }, 60); }));
-  check(g, 'hits in a burst: the edge on that side glows, at most three times a second', r.n >= 1 && r.n <= 3 && parseFloat(r.hx) < 40 && Math.abs(parseFloat(r.hy) - 50) < 3, JSON.stringify(r));
+    const t = setInterval(() => { D.bus.emit('damage', { to: 'me', by: 'p0', amt: 9, src: 'pulse', zone: 'body', hp: 80, absorbed: 0, me: true, mine: false, fromYaw: D.G.self.yaw + 90 }); if (++i >= 16) { clearInterval(t); delete n.animate; res({ n: at.length, e: ['--hr', '--hl', '--ht', '--hb'].map((k) => +n.style.getPropertyValue(k)) }); } }, 60); }));
+  check(g, 'hits in a burst: the edge on that side glows, at most three times a second', r.n >= 1 && r.n <= 3 && r.e[0] >= 0.75 && r.e.slice(1).every((v) => v < 0.02), JSON.stringify(r));
+  r = await ev(() => { const D = window.__demo, n = document.getElementById('hudHurt'), out = []; for (const [yaw, lost] of [[0, false], [null, true]]) { D.G.now += 2; D.G.self.lastDamageYaw = null; D.bus.emit('damage', { to: 'me', by: 'p0', amt: 20, src: 'pulse', zone: 'body', hp: 60, absorbed: 0, me: true, mine: false, fromYaw: lost ? null : D.G.self.yaw }); out.push(['--hr', '--hl', '--ht', '--hb'].map((k) => +n.style.getPropertyValue(k))); } out.push((getComputedStyle(n).backgroundImage.match(/linear-gradient/g) || []).length); return out; });
+  check(g, 'a hit from the front is as strong as one from the side; from nobody knows where: all four edges, even', r[0][2] >= 0.75 && r[0][0] + r[0][1] + r[0][3] < 0.02 && r[1].every((v) => v === r[1][0] && v > 0.3) && r[2] === 4, JSON.stringify(r));
   // at night (body.night): every state keeps its own colour, what is white steps back to a calm grey, and nothing that fills the view is white
   const tints = () => ev(() => {
     const sel = { ink: '.h-prompt', reload: '.h-prompt', energy: '.h-prompt', late: '.h-prompt', word: '.h-confirm i', cash: '.h-confirm em', name: '.h-confirm b', out: '.h-om-b b', secs: '.h-om-b i', wink: '.h-wink', edge: '.h-in-l', tape: '.h-off', hurt: '.h-hurt' }, r = {}, hud = document.getElementById('hud'), p = hud.querySelector('.h-prompt'), k0 = p.dataset.k;
@@ -587,6 +599,10 @@ async function behaviour(browser, url, w, h) {
   const by = await ev(() => { const d = window.__demo, { G, bus, Lock, View } = d, p2 = G.players.get('p2'), el = document.getElementById('hudPrompt'), was = [G.world, G.set.hit, G.pose], say = (x, wait = 40, pulls = 4) => { G.now += wait; G.world = 'ar'; G.set.hit = 'both'; const body = { x, y: 100, w: 70, h: 200 }; G.pose = { ...G.pose, seen: true, box: { x, y: 110, w: 60, h: 180, m: 5, part: 0, away: 5, id: 7, yaw: 0, body } }; p2.alive = false; p2.hp = 0; p2.diedAt = G.now - 3; Lock.id = Lock.out = 'p2'; Lock.k = 1; for (let i = 0; i < pulls; i++) { G.now += 0.3; bus.emit('shot', { by: G.meId, mine: true, pellet: 0, w: 'pulse', hit: null }); } G.now += 0.05; d.Hud.update(0.016, G.now); return el.classList.contains('is-on') ? el.textContent.trim() : ''; };
     const r = [say(View.w / 2 - 35), say(20), say(View.w / 2 - 35), say(20, 0.1, 1)]; Lock.id = Lock.out = null; Lock.k = 0; G.now += 5; p2.alive = true; p2.hp = 100; [G.world, G.set.hit, G.pose] = was; return r; });
   check(g, 'the camera still has somebody who is out, and I have swung past them: nobody under the dot is called out', / is out$/.test(by[0]) && by[1] === '' && by[2] === by[0] && by[3] === '', JSON.stringify(by));
+  // somebody at arm's length (Lock.near, SPEC 13.10): one line, before every other one; the trigger is free and the name beside the dot makes room
+  const close = await ev(() => { const d = window.__demo, { G, Lock, View } = d, s = G.self, el = document.getElementById('hudPrompt'), n = s.ammo[s.weapon], was = [G.world, s.target], see = (on) => { Lock.near = on; G.now += 0.02; d.Hud.update(0.016, G.now); return el.classList.contains('is-on') ? el.textContent.trim() : ''; }; G.now += 30; G.world = 'ar'; s.ammo[s.weapon] = 0; s.target = { id: 'p2', dist: 1, zone: 'body' };
+    const r = { empty: see(false), near: see(true), name: document.getElementById('hudTarget').classList.contains('is-on'), fire: getComputedStyle(document.querySelector('[data-act="fire"]')).pointerEvents }, b = d.rectOf(el); r.mid = Math.abs(b.x + b.w / 2 - View.w / 2) < 3; r.y = [b.y / View.h, (b.y + b.h) / View.h]; s.ammo[s.weapon] = n; r.after = see(false); [G.world, s.target] = was; return r; });
+  check(g, "somebody at arm's length: one line under the dot, before Reload, no name beside it, the trigger free; then it is gone", /Reload$/.test(close.empty) && close.near === 'Too close. Step back.' && !close.name && close.fire !== 'none' && close.mid && close.y[0] > 0.52 && close.y[1] < 0.8 && close.after === '', JSON.stringify(close));
   const next = await pulls({ ago: 1, out: true, late: true }); check(g, '... and a hit on somebody else a moment later takes that back', next === '', next);
   check(g, 'the line about the ground goes first: no second line about the dark beside it', wait === '', wait);
   // the real room asks for a look at the floor: the same place under the dot, and every other line first. What the player can read is told to the room (Room.read)
@@ -614,14 +630,19 @@ async function behaviour(browser, url, w, h) {
   await ev(() => { const D = window.__demo, s = D.G.self; D.bus.emit('damage', { to: 'me', by: 'p0', amt: 30, src: 'pulse', zone: 'body', hp: 60, absorbed: 0, me: true, mine: false, fromYaw: s.yaw + 90 }); });
   await frames(page);
   r = await ev(() => Array.from(document.querySelectorAll('#hudArcs .h-arc:not(.is-warn)')).filter((n) => +n.style.opacity > 0.4).map((n) => n.style.transform));
-  check(g, 'damage arc points at the shooter (90 deg to my right)', r.length === 1 && r[0] === 'rotate(90deg)', JSON.stringify(r));
+  const turn = (t) => +((t.match(/rotate\((-?\d+)deg\)/) || [])[1]);
+  check(g, 'damage arc points at the shooter (90 deg to my right)', r.length === 1 && turn(r[0]) === 90, JSON.stringify(r));
+  const spot = (off) => ev(async (off) => { const D = window.__demo, s = D.G.self; D.state.tickers.length = 0; D.G.now += 3; await new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok))); D.bus.emit('damage', { to: 'me', by: 'p0', amt: 30, src: 'pulse', zone: 'body', hp: 60, absorbed: 0, me: true, mine: false, fromYaw: s.yaw + off }); await new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok))); const n = [...document.querySelectorAll('#hudArcs .h-arc:not(.is-warn)')].find((a) => +a.style.opacity > 0), b = n.querySelector('path').getBoundingClientRect(), h = document.getElementById('hud').getBoundingClientRect(), f = document.querySelector('#hud [data-act="fire"]'), q = f && f.getBoundingClientRect(); return { x: (b.left + b.width / 2 - h.left) / h.width, y: (b.top + b.height / 2 - h.top) / h.height, in: b.left >= h.left - 2 && b.right <= h.right + 2 && b.top >= h.top - 2 && b.bottom <= h.bottom + 2, op: +n.style.opacity, fire: !!q && b.right > q.left && b.left < q.right && b.bottom > q.top && b.top < q.bottom }; }, off);
+  const round = [await spot(0), await spot(-90), await spot(90), await spot(120), await spot(-135)];
+  check(g, 'the arcs stand along the rim of the glass: the one from the front at the very top and as strong as one from the side, none on Fire', round.every((q) => q.in && !q.fire && q.op === round[1].op && q.op >= 0.9) && round[0].y < 0.07 && Math.abs(round[0].x - 0.5) < 0.01 && round[1].x < 0.3 && round[2].x > 0.9 && round[3].x > 0.9 && round[4].x < 0.35 && round[4].y > 0.75, JSON.stringify(round));
+  await ev(() => { const D = window.__demo, s = D.G.self; D.G.now += 3; D.bus.emit('damage', { to: 'me', by: 'p0', amt: 30, src: 'pulse', zone: 'body', hp: 60, absorbed: 0, me: true, mine: false, fromYaw: s.yaw + 90 }); }); await frames(page);
   await ev(() => { const D = window.__demo, s = D.G.self; for (let i = 0; i < 9; i++) D.bus.emit('damage', { to: 'me', by: 'p' + (i % 6), amt: 12, me: true, mine: false, fromYaw: s.yaw + i * 40 }); });
   await frames(page);
   r = await ev(() => Array.from(document.querySelectorAll('#hudArcs .h-arc:not(.is-warn)')).filter((n) => +n.style.opacity > 0).length);
   check(g, 'hits from everywhere at once: two arcs at most, the newest', r === 2, String(r));       // until 27 December six: a ring of red that points nowhere
   await step(page, 'play'); await ev(() => { const D = window.__demo, s = D.G.self; D.state.tickers.length = 0; for (let i = 0; i < 5; i++) D.bus.emit('damage', { to: 'me', by: 'p1', amt: 12, me: true, mine: false, fromYaw: s.yaw + 80 + i * 9 }); }); await frames(page);
   r = await ev(() => Array.from(document.querySelectorAll('#hudArcs .h-arc:not(.is-warn)')).filter((n) => +n.style.opacity > 0).map((n) => n.style.transform));
-  check(g, 'one shooter, five hits: one arc, and it follows them', r.length === 1 && r[0] === 'rotate(116deg)', r.join());
+  check(g, 'one shooter, five hits: one arc, and it follows them', r.length === 1 && turn(r[0]) === 116, r.join());
   // blind
   await ev(() => { const D = window.__demo; D.G.self.blindUntil = D.G.now + 2; D.bus.emit('blind', { id: 'me', dur: 2, me: true }); });
   const b0 = (await q('#hudBlind')).op; await sleep(1500); await frames(page); const b1 = (await q('#hudBlind')).op; await sleep(800); await frames(page); const b2 = (await q('#hudBlind')).op;
@@ -765,10 +786,21 @@ async function behaviour(browser, url, w, h) {
     lab: document.getElementById('hudRsInLab').textContent, out: window.__demo.shown(document.querySelector('#hudRespawn .h-out')), title: document.getElementById('hudRsOut').textContent, words: ['hudRsLab', 'hudRsBy', 'hudRsHow'].map((id) => parseFloat(getComputedStyle(document.getElementById(id)).fontSize)), big: parseFloat(getComputedStyle(document.getElementById('hudRsOut')).fontSize), digit: parseFloat(getComputedStyle(document.getElementById('hudRsN')).fontSize), bar: window.__demo.shown(document.querySelector('#hudRespawn .h-bar')) }));
   check(g, 'out: the words, who, with what, countdown', r.shown && r.by === 'Kestrel' && r.how === 'Longshot' && r.n >= 1 && r.n <= 4 && /is-head/.test(r.head) && r.hp === '0' && /is-off/.test(r.cross)
     && r.lab === 'Back in' && r.out && r.title === 'You are out' && r.big >= 38 && r.digit >= 60 && r.words.every((n) => n >= 16) && r.bar && !/is-one|is-dock/.test(r.head), JSON.stringify(r));
+  // with friends in the real world: first the time to walk apart
+  await step(page, 'walk+ar');
+  r = await ev(() => { const D = window.__demo, E = (id) => document.getElementById(id), px = (e) => parseFloat(getComputedStyle(e).fontSize), B = E('hudBrief'), all = [...document.querySelectorAll('#hud button, #hud b, #hud span, #hud em')].filter((e) => D.shown(e) && (e.textContent.trim() || e.dataset.act) && !B.contains(e)).map((e) => e.dataset.act || e.textContent.trim()); return { text: [...B.children].map((e) => e.textContent), px: [...B.children].map(px), plate: getComputedStyle(B).backgroundColor, all, low: D.rectOf(B).y + D.rectOf(B).h, H: D.View.h }; });
+  check(g, 'time to walk apart: one large line with the seconds, one small one, and nothing else but the pause button on a clear picture', r.text.join('|') === 'Walk apart|Look up. Three big steps or more.|8' && r.px[0] >= 34 && r.px[2] >= 34 && r.px[1] >= 16 && /, 0\)$/.test(r.plate) && r.all.every((a) => a === 'pause') && r.low < r.H * 0.3, JSON.stringify(r));
+  await ev(() => { const G = window.__demo.G; G.set.space = 'yard'; G.clock.countdown = 13.5; }); await frames(page, 3); r = await ev(() => document.getElementById('hudBrief').textContent); check(g, 'out of doors: spread out', /Look up\. Spread out\./.test(r) && /14/.test(r), r);
+  // the clock stands for a phone that is still loading: the small line says for whose
+  for (const [who, want] of [[(G) => [[...G.players.values()].find((p) => p.name === 'Kestrel').id], "Getting Kestrel's phone ready"], [(G) => [G.meId], 'Getting your phone ready'], [() => ['a', 'b'], 'Getting 2 phones ready']]) { await ev((f) => { const G = window.__demo.G; G.clock.countdown = 3.9; G.clock.wait = (0, eval)(f)(G); }, who.toString()); await frames(page, 3); r = await ev(() => document.getElementById('hudBrief').textContent); check(g, 'the clock stands: ' + want, r.includes(want), r); }
+  await ev(() => { window.__demo.G.clock.wait = null; }); await frames(page, 3); r = await ev(() => document.getElementById('hudBrief').textContent); check(g, '... and goes on', /Spread out/.test(r), r);
+  await step(page, 'play+ar'); await ev(() => { const D = window.__demo; D.G.pose.vision = 'loading'; D.bus.emit('notyet', {}); }); await frames(page, 4); const learn = () => ev(() => { const e = document.querySelector('.h-prompt'); return e.classList.contains('is-on') ? e.textContent.trim() : ''; }); r = await learn(); check(g, 'a pull while the finder of people loads: one line says why nothing happens', r === 'One moment, your phone learns to see people.', r); await ev(() => { window.__demo.G.pose.vision = 'on'; }); await frames(page, 4); r = await learn(); check(g, '... gone the moment it is there', r === '', r);
   await step(page, 'countdown');
   r = await ev(() => ({ n: document.querySelector('#hudCount b').textContent, brief: document.getElementById('hudBrief').textContent, solid: +(getComputedStyle(document.getElementById('hudBrief')).backgroundColor.split(',')[3] || '1)').slice(0, -1), cd: document.getElementById('hud').className }));
   check(g, 'countdown: the mode card is nearly solid: no name plate of a friend standing there reads through it', r.solid >= 0.88, JSON.stringify(r));
   check(g, 'countdown: 3-2-1 digit and the mode card', r.n === '3' && /Team battle/i.test(r.brief) && /You are Ember/.test(r.brief) && /\bcd\b/.test(r.cd), JSON.stringify(r));
+  for (const [s, id, want] of [['duelcount', 'hudBrief', /^You against Pink FrogOne life each\.$/], ['duel', 'hudScore', /You1.*1Pink Frog/]]) { await step(page, s); await frames(page, 3); const got = await ev((i) => [document.getElementById(i), ...document.querySelectorAll('#hudT1Name, #hudT2Name')].map((e) => e.textContent.replace(/\s+/g, ' ')), id); check(g, s + ': two friends read each other\'s name and no team', !/Ember|Frost|Them|[Tt]eam/.test(got.join()) && (s === 'duelcount' ? want.test(got[0]) : got[1] === 'You' && got[2] === 'Pink Frog'), JSON.stringify(got)); }
+  await step(page, 'countdown');
   // the line of the floor look (src/ui/realcover.js) stands in the 3-2-1 too: not on the number, not on a word of the HUD; and nobody's name before "Go"
   r = await ev(async () => {
     const D = window.__demo, { G } = D, T = document.getElementById('toasts'), n = document.createElement('div'), on = (a, b) => Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x) > 0 && Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y) > 0, box = (e) => { const g = document.createRange(); g.selectNodeContents(e); const q = g.getBoundingClientRect(); return { x: q.x, y: q.y, w: q.width, h: q.height }; };
@@ -798,7 +830,7 @@ async function behaviour(browser, url, w, h) {
   r = await chips();
   check(g, 'status chips: the simple screen keeps quiet when all is well', r === '', r);
   await ev(() => { window.__demo.G.net.status = 'reconnecting'; }); await sleep(320);
-  r = await chips(); check(g, 'status chips: a lost link still shows', /No link|Reconnecting/.test(r), r);
+  r = await chips(); check(g, 'status chips: a lost link is said once, by the line beside the health (screens.js)', r === '', r);
   await step(page, 'play+pro'); await sleep(280);
   r = await chips();
   check(g, 'pro: status chips: drones and aim assist', /Bots/.test(r) && /assist/i.test(r), r);
@@ -928,6 +960,17 @@ async function behaviour(browser, url, w, h) {
   r = await card();
   check(g, 'joined mid-round: the card says when I get in', r.shown && r.out === 'Out this round' && !r.who && r.how === 'You join the next round' && r.inLab === 'still in' && r.n === '6' && !has(r.cls, 'watch') && !/is-dock/.test(r.card), JSON.stringify(r));
 
+  // friends in the real world: what to do now, and who is still in by name (SPEC 15.9)
+  await step(page, 'outfriends'); await sleep(400); await frames(page); r = await card();
+  check(g, 'out with friends: step aside and watch, and the names of those still in', r.shown && r.out === 'You are out' && r.lab === 'Caught by' && r.how === 'Step aside and watch' && /^Still in: \S+, \S+/.test(r.inLab) && r.n === '' && !r.bar, JSON.stringify(r));
+  await step(page, 'latefriend'); await sleep(400); await frames(page); r = await card();
+  const quiet = () => D(() => { const d = window.__demo, on = (q) => [...document.querySelectorAll(q)].some((n) => d.shown(n) && getComputedStyle(n).visibility !== 'hidden'); return { btn: on('#hud .h-btn'), slots: on('#hud .h-slots'), dash: on('#hud .h-vitals') || on('#hud .h-ammo'), tape: on('#hud .h-off'), chips: document.querySelectorAll('#hudChips .h-chip.is-on').length, page: getComputedStyle(document.querySelector('#hud .h-dim')).backgroundColor }; });
+  let q0 = await quiet();
+  check(g, 'late friend: a page that says he is in the next round, how long this one lasts and who plays', r.shown && r.out === 'You are in the next round' && !r.who && r.how === '1:12 left' && /^Still in: Mia, /.test(r.inLab) && r.n === '', JSON.stringify(r));
+  check(g, '...no weapon, no buttons, no tape, no black picture, no "Camera is off"', has(r.cls, 'blank') && !q0.btn && !q0.slots && !q0.dash && !q0.tape && q0.chips === 0 && q0.page === 'rgb(20, 23, 26)', JSON.stringify(q0));
+  await D(() => { window.__demo.G.now += 6; }); await frames(page, 3); await sleep(450); r = await card(); check(g, '...and it stays as long as his camera is off', !/is-dock/.test(r.card) && r.out === 'You are in the next round', JSON.stringify(r));
+  await step(page, 'latewatch'); await sleep(500); await frames(page); r = await card(); check(g, 'camera on: after a moment he can watch', has(r.cls, 'watch') && !has(r.cls, 'blank') && /is-dock/.test(r.card) && r.out === 'You are in the next round' && /^Still in: /.test(r.inLab), JSON.stringify(r));
+
   // the boss
   const boss = () => D(() => { const d = window.__demo, id = (x) => document.getElementById(x), b = id('hudBoss'), p = d.G.players.get('b1'), m = /scaleX\(([\d.]+)\)/.exec(id('hudBossFill').style.transform); return { cls: id('hud').className, shown: d.shown(b), name: id('hudBossName').textContent,
     fill: m ? +m[1] : -1, want: p ? p.hp / p.hpMax : -1, tip: /is-tip/.test(b.className), hint: d.shown(b.querySelector('em')) ? b.querySelector('em').textContent : '', tint: b.style.getPropertyValue('--tint'), op: +getComputedStyle(b).opacity }; });
@@ -1015,6 +1058,13 @@ async function behaviour(browser, url, w, h) {
   check(g, 'end moment: DRAW', has(r.cls, 'ending') && r.word === 'Draw' && !/is-win|is-lose/.test(r.end) && /^team battle · /i.test(r.line), JSON.stringify(r));
   await step(page, 'endteam', 300); r = await end();
   check(g, 'end moment: my team wins a one-life round', has(r.cls, 'ending') && r.word === 'Victory' && /^team battle · 8 players$/i.test(r.line), JSON.stringify(r));
+  await step(page, 'endduel', 300); r = await end(); const where = () => D(() => { const b = document.getElementById('hudEnd').getBoundingClientRect(); return (b.bottom + 14) / innerHeight; }); let under = await where();
+  check(g, 'the score makes room for that line', await D(() => getComputedStyle(document.getElementById('hudScore')).visibility === 'hidden'));
+  check(g, 'two friends: "You got Pink Frog" and nothing else, in the top third, off the friend and the OUT over him', r.word === 'You got Pink Frog' && r.line === '' && /is-win/.test(r.end) && under < 0.34, JSON.stringify([r, under]));
+  await step(page, 'endduellose', 300); r = await end(); under = await where(); const fits = await D(() => { const b = document.querySelector('#hudEnd b').getBoundingClientRect(); return b.left > 0 && b.right < innerWidth; });
+  check(g, '...and the other way round, with a long name', r.word === 'Maximilian Bo got you' && /is-lose/.test(r.end) && fits && under < 0.34, JSON.stringify([r, under]));
+  await step(page, 'endthree', 300); r = await end(); under = await where();
+  check(g, 'three friends: Victory, and who got whom last', r.word === 'Victory' && r.line === 'Pink Frog got Omar' && under < 0.4, JSON.stringify([r, under]));
   await step(page, 'endwave', 300); r = await end();
   check(g, 'end moment: Last Stand shows WAVE n', has(r.cls, 'ending') && r.word === 'Wave 12' && !/is-win|is-lose/.test(r.end) && /^Last stand · \d+ players?( · \d+ bots?)? · 2 bosses down$/i.test(r.line), JSON.stringify(r));
   await D(() => { window.__demo.setPhase('results'); document.getElementById('stage').dataset.phase = 'results'; }); await frames(page, 2);

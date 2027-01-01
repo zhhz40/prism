@@ -19,9 +19,9 @@ function lobby({ role = 'host', mode = 'ffa', world = 'ar', space = 'yard', live
   const hello = (id) => Host.onMessage(id, { t: 'hello', pid: 'pid-' + id + '-x', name: id, ver: VERSION, slots: ['pulse', 'scatter'], skin: 'stock', level: 9 }), at = (id) => (id === 'host' ? 0 : 1.5);
   hello('host'); if (role === 'host') for (const l of levels) Host.addBot(l);
   T.p = (id) => H.players.get(id); T.bots = () => [...H.players.values()].filter((p) => p.bot && !p.perk);
-  T.join = (id) => { friends.add(id); hello(id); }; T.leave = (id) => { friends.delete(id); Host.onPeer(id, 'close'); }; T.mute = (id) => friends.delete(id);
+  T.join = (id) => { friends.add(id); hello(id); }; T.leave = (id) => { friends.delete(id); Host.onMessage(id, { t: 'bye' }); }; T.mute = (id) => friends.delete(id);
   T.run = (secs, every) => { for (let i = 0; i < Math.round(secs * TICK_HZ); i++) { for (const id of ['host', ...friends]) if (T.p(id)) Host.onMessage(id, { t: 'in', x: at(id), z: 0, yaw: U.wrap360(T.look(T.t, id)), pitch: 0, w: 'pulse', ads: false, fix: true, acc: 5, lat: 52, lon: 13 + at(id) * 1.46e-5 }); T.t += STEP; Host.update(T.t); if (every) every(H.now); } return T; };
-  T.full = () => { for (const p of H.players.values()) if (!p.bot && p.alive) p.hp = RULES.hp; }; T.play = () => { T.run(0.2); assert.ok(Host.start()); T.run(RULES.countdown + 0.2); assert.equal(H.phase, 'play'); return T; };
+  T.full = () => { for (const p of H.players.values()) if (!p.bot && p.alive) p.hp = RULES.hp; }; T.play = () => { T.run(0.2); assert.ok(Host.start()); T.run(H.playAt - H.now + 0.2); assert.equal(H.phase, 'play'); return T; };
   T.tag = (b) => { b.guardUntil = 0; b.hp = 0.5; Host.onMessage('host', { t: 'fire', w: 'pulse', yaw: from(T.p('host'), b), pitch: 0, hits: [{ id: b.id, zone: 'body', dist: dist(b, T.p('host')) }] }); return T; };
   T.run(0.1); return T;
 }
@@ -58,7 +58,7 @@ test('a friend comes and goes in the middle of a match: the bots change over at 
 });
 test('the same in the countdown and in the lobby: at "Go" everybody is what he should be, and has a place', () => {
   for (const seed of ['1', '3', '5', '7']) for (const room of [null, HOME, KITCHEN]) for (const [first, then] of [['join', 'stay'], ['here', 'leave']]) {
-    const T = lobby({ seed, room, space: 'room', levels: [2, 2, 2, 2] }); if (first === 'here') T.join('ann'); T.run(0.2); assert.ok(Host.start()); T.run(1.5); if (first === 'join') T.join('ann'); else T.leave('ann'); T.run(RULES.countdown); assert.equal(H.phase, 'play'); T.run(2, () => T.full());
+    const T = lobby({ seed, room, space: 'room', levels: [2, 2, 2, 2] }); if (first === 'here') T.join('ann'); T.run(0.2); assert.ok(Host.start()); T.run(1.5); if (first === 'join') T.join('ann'); else T.leave('ann'); T.run(H.playAt - H.now + STEP); assert.equal(H.phase, 'play'); T.run(2, () => T.full());
     judge(T, then === 'stay', 'countdown, ' + first); if (then === 'stay') for (const b of T.bots()) assert.equal(b.away, false, 'nobody waits outside a room that counts no more'); else if (room) for (const b of T.bots()) assert.ok(b.away || !T.room.inside(b.x, b.z, 0.05), 'in a wall');
   }
   const T = lobby(); T.join('ann'); T.run(1); T.leave('ann'); T.run(1); T.play(); T.run(1); judge(T, false, 'she left the lobby'); const S = lobby(); S.run(1); S.join('ann'); S.play(); S.run(1); judge(S, true, 'she came into the lobby');
@@ -72,9 +72,9 @@ test('alone he plays in his real room also in a match of his own; with a friend 
 });
 test('the 3-2-1 waits for the look round the floor when he is alone, in a match of his own too, and never with a friend', () => {
   for (const [role, friend, waits] of [['solo', false, true], ['host', false, true], ['host', true, false]]) {
-    const T = lobby({ role, room: HOME, space: 'room' }); T.room.hold = true; if (friend) T.join('ann'); T.run(0.2); assert.ok(Host.start()); T.run(RULES.countdown + 1); assert.equal(H.phase, waits ? 'countdown' : 'play', role + (friend ? ' with a friend' : '')); if (!waits) continue; T.room.hold = false; T.run(RULES.countdown); assert.equal(H.phase, 'play');
+    const T = lobby({ role, room: HOME, space: 'room' }); T.room.hold = true; if (friend) T.join('ann'); T.run(0.2); assert.ok(Host.start()); T.run(H.playAt - H.now + 1); assert.equal(H.phase, waits ? 'countdown' : 'play', role + (friend ? ' with a friend' : '')); if (!waits) continue; T.room.hold = false; T.run(H.playAt - H.now + STEP); assert.equal(H.phase, 'play');
   }
-  const T = lobby({ room: HOME, space: 'room' }); T.room.hold = true; assert.ok(Host.start()); T.run(3); T.join('ann'); T.run(RULES.countdown); assert.equal(H.phase, 'play', 'somebody came: no more waiting');
+  const T = lobby({ room: HOME, space: 'room' }); T.room.hold = true; assert.ok(Host.start()); T.run(3); T.join('ann'); T.run(H.playAt - H.now + STEP); assert.equal(H.phase, 'play', 'somebody came: no more waiting');
 });
 test('what the last match came to is looked up when a match starts, by what is set then: world, skill and lives', () => {
   const forms = { [formKey({ mode: 'ffa', world: 'ar', lives: 0 }, 2)]: 0.5, [formKey({ mode: 'ffa', world: 'ar', lives: 0 }, 1)]: -0.25 }; const T = lobby({ forms }); T.play(); assert.ok(Math.abs(H.form.q - (2 + 0.5 * GROW.keep)) < 1e-9);

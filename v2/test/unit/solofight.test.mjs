@@ -26,7 +26,7 @@ function stand({ role = 'solo', friend = false, mode = 'ffa', space = 'yard', bo
   if (friend) Host.onMessage('ann', { t: 'hello', pid: 'pid-ann-xx', name: 'ann', ver: VERSION, slots: ['pulse', 'scatter'], skin: 'stock', level: 9 });
   T.me = () => H.players.get('host'); T.bots = () => [...H.players.values()].filter((p) => p.bot);
   T.run = (secs, every) => { for (let i = 0; i < Math.round(secs * TICK_HZ); i++) { Host.onMessage('host', { t: 'in', x: 0, z: 0, yaw: U.wrap360(T.look(T.t)), pitch: 0, w: T.w, ads: T.ads, fix: false, acc: null, ...T.fix }); T.t += STEP; Host.update(T.t); if (!T.mortal && T.me().alive) T.me().hp = RULES.hp; if (every) every(H.now); } return T; };
-  T.run(0.2); Host.start(); T.run(RULES.countdown + 0.3); assert.equal(H.phase, 'play'); return T;
+  T.run(0.2); Host.start(); T.run(H.playAt - H.now + 0.3); assert.equal(H.phase, 'play'); return T;
 }
 
 // ---------- how a match goes ----------

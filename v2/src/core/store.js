@@ -1,6 +1,6 @@
 // Safe persistence (localStorage may be missing or throw) + player profile and settings. READ-ONLY for module authors.
 import { CROSS_DEFAULT, cleanCross } from './crosshair.js';
-import { DEFAULT_SLOTS, levelForXp } from './const.js';
+import { DEFAULT_SLOTS, isOldName, levelForXp, readyName } from './const.js';
 import { bus } from './bus.js';
 import { uid } from './util.js';
 import { upgradeProfile, XP_CAP } from './economy.js';
@@ -27,6 +27,7 @@ export const DEFAULT_CFG = {
   arSpace: 'room',    // play space a new real-world match starts with: room | yard | field (Settings; the lobby and practice can change it per match)
   cover: false,       // real cover: real things the camera sees hide the bots behind them (src/room; the switch in Settings brings the files)
   arSafety: false,    // the one-time "look where you walk" note has been read
+  named: false,       // has been asked once what friends should call him
   controls: 'simple', // simple = scope, fire, reload and the grenade on the play screen | pro = also swap and all the gear buttons
   nade: true,         // simple controls: show the grenade button (SPEC 13.14)
   scopeTap: false,    // false = hold Scope to raise it, lift the thumb to lower it | true = a quick tap switches it (SPEC 13.18)
@@ -61,6 +62,7 @@ export function cleanProfile(saved) {
     for (const k of Object.keys(bare.stats)) p.stats[k] = between(Math.floor(kept(0, p.stats[k])), 0, STAT_CAP);
     p.name = cleanName(kept('', p.name)); p.xp = between(Math.floor(kept(0, p.xp)), 0, XP_CAP);
     if (typeof p.pid !== 'string' || !p.pid) p.pid = uid(10);
+    if (isOldName(p.name)) p.name = readyName(p.pid);
     if (!Array.isArray(p.slots) || p.slots.length !== 2) p.slots = DEFAULT_SLOTS.slice();
   }
   return upgradeProfile(p);

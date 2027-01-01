@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import { Viewmodel, HIP, HELD, FEEL, RL, RL_COVER, reloadTrack, drawTrack, stylesOf, critStep, trail, heldAim, joltAt, lagTarget, recoilTrace, stagePoint, roomLight, reloadCell, aimWhite } from '../../src/render/viewmodel.js';
+import { Viewmodel, HIP, HELD, FEEL, RL, RL_COVER, reloadTrack, drawTrack, stylesOf, critStep, trail, heldAim, joltAt, newKnock, knock, stepKnock, lagTarget, recoilTrace, stagePoint, roomLight, reloadCell, aimWhite } from '../../src/render/viewmodel.js';
 import { WEAPONS } from '../../src/core/const.js';
 import { BUILDERS } from '../../src/render/guns/index.js';
 import { Kit, flashCards, buildMarks, MAX_PARTS } from '../../src/render/gunkit.js';
@@ -83,6 +83,26 @@ test('held feel: at full aim the weapon still turns a little about the line of s
   heldAim(0, lag, 0, [0, 0.05, 0], 1, false, o); assert.ok(o[0] === 0 && o[1] === 0 && o[2] === 0 && Math.abs(o[3] - lag / 2) < 1e-9, 'at the hip it turns about the hand as before'); let deep = 0; for (let t = 0; t < 4; t += 0.05) { heldAim(1, 0, 0, [0, 0.05, 0], t, false, o); deep = Math.max(deep, Math.abs(o[2])); } assert.ok(deep > 0.00045, 'half a millimetre of breath');
 });
 
+/** A hit from `from` degrees beside where I look (null: nobody knows) -> how far the muzzle and the grip go on a phone's glass (844 x 390), every 1/120 s. */
+const struck = (w, from, { amt = 34, calm = false, secs = 0.5, ads = 0 } = {}) => {
+  const s = newKnock(), o = [0, 0, 0, 0], way = []; assert.ok(knock(s, 5, from === null ? null : 300 + from, 300, amt, calm)); const H = HIP[w], at = (p) => { const e = { p: [H.p[0] + o[0], H.p[1], H.p[2] + o[1]], r: [H.r[0], H.r[1] + o[2], H.r[2] + o[3]] }, q = stagePoint(e, p, 844 / 390); return [q[0] * 422, q[1] * 195, q[2]]; };
+  const m0 = at(MUZZLE[w]), g0 = at([0, -0.07, 0.03]); for (let t = 0; t < secs; t += 1 / 120) { stepKnock(s, 1 / 120, ads, o); const m = at(MUZZLE[w]), g = at([0, -0.07, 0.03]); way.push({ t: t + 1 / 120, x: m[0] - m0[0], y: m[1] - m0[1], grip: g[0] - g0[0], deep: m[2] - m0[2], far: Math.hypot(m[0] - m0[0], m[1] - m0[1]) }); } return way;
+};
+const top = (way, k = 'x') => way.reduce((a, b) => (Math.abs(b[k]) > Math.abs(a[k]) ? b : a));
+test('a hit on me knocks the weapon away from its side by 10 to 25 dots of the glass, and it is back in a quarter of a second', () => {
+  for (const w of GUNS) for (const [from, sign] of [[90, -1], [-90, 1]]) {
+    const way = struck(w, from), m = top(way), g = top(way, 'grip'); assert.ok(Math.sign(m.x) === sign && Math.abs(m.x) >= 10 && Math.abs(m.x) <= 27, `${w} hit from ${from}: the muzzle goes ${m.x.toFixed(1)}`); assert.ok(Math.sign(g.grip) === sign && Math.abs(g.grip) <= 27, `${w}: the grip goes ${g.grip.toFixed(1)}`);
+    assert.ok(m.t > 0.02 && m.t < 0.07, 'a blow: at its top after ' + m.t.toFixed(3)); assert.ok(way.filter((q) => q.t >= 0.25).every((q) => q.far < 1.5), w + ': back by then'); assert.ok(way.filter((q) => q.t > 0.12).every((q) => q.far < 0.5 * Math.abs(m.x)), w + ': most of it is over after 0.12 s');
+  }
+});
+test('a hit from ahead, or from nobody knows where, pushes the weapon back at me, one from behind pushes it on; a light hit less, reduced motion much less, and with Scope up less', () => {
+  for (const from of [0, null]) { const way = struck('pulse', from); assert.ok(top(way, 'deep').deep < -0.008, 'nearer to me: ' + top(way, 'deep').deep); assert.ok(Math.abs(top(way).x) < 8); } assert.ok(top(struck('pulse', 180), 'deep').deep > 0.008);
+  const x = (o) => Math.abs(top(struck('pulse', 90, o)).x), full = x(); assert.ok(x({ amt: 14 }) < 0.7 * full && x({ amt: 14 }) >= 8, 'light: ' + x({ amt: 14 })); assert.ok(x({ calm: true }) < 0.35 * full && x({ calm: true }) > 1); assert.ok(x({ ads: 1 }) < 0.45 * full);
+});
+test('held fire does not shake the weapon all the time: three knocks a second at most, and none for a hit that took nothing', () => {
+  const s = newKnock(); let n = 0; for (let t = 0; t < 4; t += 0.05) if (knock(s, 10 + t, 0, 0, 12, false)) n++; assert.ok(n >= 10 && n <= 12, 'in four seconds: ' + n); assert.equal(knock(newKnock(), 1, 0, 0, 0, false), false);
+  assert.equal(knock(s, 2, 0, 0, 12, false), true, 'a new match has a new clock');
+});
 test('a blast in the real world jolts the weapon, not the view: as strong as the engine says, nothing where it says nothing, a third with reduced motion', () => {
   const o = [0, 0, 0], most = (j, calm) => { let m = 0; for (let t = 0; t < 1; t += 1 / 60) { joltAt(j, t, calm, o); m = Math.max(m, ...o.map(Math.abs)); } return m; };
   for (const j of [undefined, null, 0, NaN]) assert.equal(most(j, false), 0, String(j)); assert.ok(most(1, false) > 1.5 && most(1, false) <= 3, most(1, false).toFixed(2) + ' degrees'); assert.ok(Math.abs(most(0.25, false) / most(1, false) - 0.25) < 0.01, 'the engine has squared the strength of the shake already (applyShake): not once more'); assert.ok(Math.abs(most(1, true) / most(1, false) - 0.3) < 0.01); assert.equal(most(7, false), most(1, false), 'never more than the whole');

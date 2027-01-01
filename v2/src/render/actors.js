@@ -12,7 +12,7 @@
 import { TEAM, HOSTILE, FRIENDLY, WEAPONS, GADGETS, RULES, SKINS, PERKS, BOSSES, bossOf } from '../core/const.js';
 import { DEG, clamp, lerp, damp, angDiff, located, LONGEST } from '../core/util.js';
 import { CALM, calmer } from '../core/calm.js';
-import { PERSON_GLSL, newLight, struck, wentOut, cameBack, lightNow } from './bodylight.js';
+import { PERSON_GLSL, newLight, struck, touched, wentOut, cameBack, lightNow } from './bodylight.js';
 import { Lock, markScale } from './lock.js';
 import { Trooper, LOOKS, BOSS_LOOKS } from './trooper.js';
 import { tintShare, dimOf } from './roomlight.js';
@@ -902,7 +902,9 @@ void main() {
     float edge = smoothstep(0.0, 12.0 + 0.1*vRect.x, min(vSize.x*0.5 - abs(at.x), vSize.y*0.5 - abs(at.y)));      // nothing of the square is left at its edge: on a black street it showed
     float l = max(vRect.z*max(inn*0.4, max(ring, halo)), run)*vCol.a*edge;
     c = c*vCol.a*(1.0 - l*0.9) + vec4(vCol.rgb*l, l*0.9);
-    gl_FragColor = c;
+    // just back in, nobody can hurt them yet: a thin quiet blue line that stands still round them
+    float g = vMisc.w*max(exp(-abs(dp - 0.03)/max(0.005, 1.3*one)), 0.22*exp(-max(dp - 0.03, 0.0)*22.0)*step(0.03, dp))*vCol.a*edge*0.85;
+    gl_FragColor = c*(1.0 - g) + vec4(vec3(0.42, 0.78, 1.0)*g, g);
   } else if (mode > 5.5) {
     vec3 m = texture2D(uAtlas, vRect.xy + vUv*vRect.zw).rgb;
     float bx = (vUv.x - 0.5)/max(0.001, vMisc.z), t = (bx + 1.0)*0.5;
@@ -1037,11 +1039,12 @@ function drawPlate(A, s) {
   if (s.bot > 0 && !s.ar) { drawThinPlate(c, s, x, y); c.restore(); return; }
   c.font = PLATE_FONT; c.textAlign = 'left';
   const txt = s.name, tw = Math.min(c.measureText(txt).width, 150), pips = s.bot ? 6 + s.bot * 8 : 0, dig = s.ar ? 56 : 0;
-  const bw = Math.max(78, Math.min(250, tw + 24 + pips + dig)), bx = x + (SLOT_W - bw) / 2;
+  const bw = Math.max(78, Math.min(250, tw + 24 + pips + dig + (s.icon ? 24 : 0))), bx = x + (SLOT_W - bw) / 2;
   c.fillStyle = '#00f'; roundRect(c, bx, y + 3, bw, 33, 3); c.fill();
   roundRect(c, bx, y + 39, bw, s.ar ? 16 : 9, 2); c.fill();
   c.fillStyle = '#0f0'; c.fillRect(bx, y + 3, 4, 33);
   c.fillStyle = '#f00'; c.fillText(txt, bx + 13, y + 20.5, 150);
+  if (s.icon) { const q = bx + 13 + tw + 15; c.beginPath(); c.moveTo(q, y + 8); c.lineTo(q + 9, y + 11.5); c.lineTo(q + 9, y + 20); c.quadraticCurveTo(q + 8, y + 27, q, y + 32); c.quadraticCurveTo(q - 8, y + 27, q - 9, y + 20); c.lineTo(q - 9, y + 11.5); c.closePath(); c.fill(); }
   c.strokeStyle = '#0f0'; c.lineWidth = 2.6; c.lineJoin = 'miter';
   for (let i = 0; i < s.bot; i++) {
     const px = bx + 13 + tw + 9 + i * 8;
@@ -1591,7 +1594,7 @@ function makeActor(p) {
     reach: 0, legReach: 0, tint: -1, col: null, foe: true, dist: 10, mx: 0, my: 2.15, mz: 0, pt: new Float32Array(21),
     hullYaw: 0, yawRate: 0, antP: 0, antR: 0, hurt: 0, sput: 0, smokeT: 0, accent: 0,
     size: 1, hover: false, bossId: undefined, boss: null, perkId: undefined, perk: null, can: null, spin: 0,
-    plateName: null, plateBot: -1, plateAr: false, plateText: '', plateKey: '', floorAt: -9, floorK: 0,
+    plateName: null, plateBot: -1, plateAr: false, plateVague: false, plateText: '', plateKey: '', floorAt: -9, floorK: 0,
   };
 }
 const ALIVE = 0, DOWN = 1, GONE = 2;
@@ -1970,18 +1973,20 @@ function drawBossPlate(a, p) {
 function drawPlateFor(a, p, x, y, z, ar) {
   const H = S.ctx.mods ? S.ctx.mods.Hud : null;
   if (ar && H && H.marked && H.marked(p.id)) return;        // OUT and BACK IN stand in the same place
-  const bot = p.bot | 0;
-  if (a.plateName !== p.name || a.plateBot !== bot || a.plateAr !== ar) {    // strings are built only when the label changes
-    a.plateName = p.name; a.plateBot = bot; a.plateAr = ar; a.plateText = cleanName(p.name); a.plateKey = a.plateText + '|' + bot + (ar ? '|ar' : '');
+  if (ar && Lock.near && Lock.id === p.id) return;          // at arm's length, "Too close. Step back.": I should see their face, not a plate
+  const bot = p.bot | 0, vague = ar && Lock.id === p.id && Lock.vague;      // vague: two of us fit as well, so the plate says no name
+  const safe = ar && !bot && !!p.guard;                       // just back in, nobody can hurt them: a small shield beside the name, which jumps when a shot arrives
+  if (a.plateName !== p.name || a.plateBot !== bot || a.plateAr !== ar || a.plateSafe !== safe || a.plateVague !== vague) {    // strings are built only when the label changes
+    a.plateName = p.name; a.plateBot = bot; a.plateAr = ar; a.plateSafe = safe; a.plateVague = vague; a.plateText = vague ? '' : cleanName(p.name); a.plateKey = a.plateText + '|' + bot + (ar ? '|ar' : '') + (safe ? '|safe' : '');
   }
-  const s = plateSlot(a.plateKey, a.plateText, bot, ar);
+  const s = plateSlot(a.plateKey, a.plateText, bot, ar, 0, '', safe ? 'safe' : '');
   if (!s) return;
   const G = S.G, me = G.self, gd = me ? Math.hypot(x - me.x, z - me.z) : a.dist, d = a.dist, c = a.col;
   const sc = ar ? markScale(d, !a.foe) : clamp(1.12 - d / 70, 0.78, 1.12) * (d < 4 ? Math.min(1.3, 4 / Math.max(2, d)) : 1);
   const lk = ar && Lock.on(p.id) ? Lock.of(p.id).k : 0;                 // the camera has them: the plate is sure of its place (SPEC 13.10)
   const w = 138 * sc, h = 34.5 * sc, top = a.foe && !ar ? 2 : 4, al = a.plate * (ar ? lerp(clamp(1.15 - num(p.acc, 5) / 60, 0.55, 1), 1, lk) * (located(p) ? 1 : lk) : 1);
   const poor = ar ? clamp((num(p.acc, 6) - 6) / 24, 0, 1) * (1 - lk) : 0, wob = poor * (0.5 + 0.5 * Math.sin(S.time * 4 + a.seed * 6));
-  const cw = (ar ? 24 + 14 * poor + 8 * wob : 13) * sc + 8 * poor, chh = (ar ? 14 + 4 * poor : 8) * sc + 8 * poor, bob = ar ? Math.sin(S.time * 3.2 + a.seed * 6) * 2.5 * sc : 0;
+  const cw = (ar ? 24 + 14 * poor + 8 * wob : 13) * sc + 8 * poor, chh = (ar ? 14 + 4 * poor : 8) * sc + 8 * poor, bob = (ar ? Math.sin(S.time * 3.2 + a.seed * 6) * 2.5 * sc : 0) + (safe ? 8 * a.shieldHit * sc : 0);
   const thin = bot > 0 && !ar ? 1 : 0;            // a drone's plate is thin and light (SPEC 13.21)
   // a bot's name does not lie under what the play screen has written (the news line, a boss's bar, the card of the 3-2-1): two things in one place are read as neither
   if (bot > 0 && H && H.written && S.R.toScreen) { S.R.toScreen(x, y, z, ON); if (!ON.behind && H.written(ON.x - w * 0.5, ON.y - (chh + 2 + bob + h * (p.shield > 0 ? 0.92 : 0.8)), ON.x + w * 0.5, ON.y)) return; }
@@ -2014,10 +2019,10 @@ const MK = [0, 0, 0], LIT = { hit: 0, grow: 0, veil: 0, sweep: 0 }, ON = { x: 0,
 function drawLight(a, p, now) {
   const L = a.light;
   if (p.alive === false) { if (!L.out) wentOut(L, now - (now - num(p.diedAt, -9) < 0.5 ? 0 : 9)); } else if (L.out) cameBack(L, now);      // the events say it first; a player who joined late has only the players' list
-  lightNow(L, now, calmer(), LIT);
-  if (!(LIT.hit > 0 || LIT.veil > 0) || !Lock.on(p.id)) return;
+  lightNow(L, now, calmer(), LIT, false, !!p.guard && p.alive !== false);
+  if (!(LIT.hit > 0 || LIT.veil > 0 || LIT.edge > 0) || !Lock.on(p.id)) return;
   const B = Lock.of(p.id).body;                               // the lock's, or that of a mark beside the dot: one draw call for all
-  put(S.over, B.x, B.y, B.z, B.w * 1.5 + 24, B.h * 1.2 + 24, 7, 1, 1, 1, B.k, B.w, B.h, LIT.hit, LIT.grow, LIT.veil, LIT.sweep, clamp(B.h * 0.06, 7, 18), 0, 0, 0);
+  put(S.over, B.x, B.y, B.z, B.w * 1.5 + 24, B.h * 1.2 + 24, 7, 1, 1, 1, B.k, B.w, B.h, LIT.hit, LIT.grow, LIT.veil, LIT.sweep, clamp(B.h * 0.06, 7, 18), LIT.edge, 0, 0);
 }
 
 // ---------------------------------------------------------------------------------------------- events
@@ -2065,6 +2070,9 @@ function onDamage(e) {
     if (a.kind === K_DRONE && a.col) burst(a.x - dx * 0.25 * k, (a.hitHead ? 1.62 : 1.15 + Math.random() * 0.25) * k, a.z - dz * 0.25 * k, 3, 2.2, a.col, 0.8, 0.3);
   }
 }
+function onSoaked(e) { const a = e && S.byId.get(e.id); if (a && a.kind === K_MARK) a.shieldHit = 1; }      // their shield jumps (drawPlateFor)
+/** The first beat (SPEC 13.20): my shot is at them, the host has not said a word yet. */
+function onMaybe(e) { const a = e && S.byId.get(e.id); if (a && a.kind === K_MARK) touched(a.light, S.time); }
 function onReload(e) {
   const a = e && S.byId.get(e.by);
   if (a && a.mo) Trooper.reload(a.mo, S.time, num(e.dur, 1.8));
@@ -2106,7 +2114,7 @@ export const Actors = {
     for (let i = 0; i < 96; i++) S.sparks.push({ x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, life: 0, max: 1, size: 0.04, c: null, grav: 9.8 });
     for (let i = 0; i < 40; i++) S.smoke.push({ x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, life: 0, max: 1, size: 0.1 });
     const bus = ctx.bus;
-    bus.on('shot', onShot); bus.on('damage', onDamage); bus.on('kill', onKill); bus.on('spawn', onSpawn); bus.on('hitconfirm', onHitConfirm); bus.on('reload', onReload);
+    bus.on('shot', onShot); bus.on('maybe', onMaybe); bus.on('soaked', onSoaked); bus.on('damage', onDamage); bus.on('kill', onKill); bus.on('spawn', onSpawn); bus.on('hitconfirm', onHitConfirm); bus.on('reload', onReload);
     bus.on('phase', (e) => { if (e && (e.to === 'home' || e.to === 'lobby')) clearAll(); });
     S.ok = true;
     warmGeometry();

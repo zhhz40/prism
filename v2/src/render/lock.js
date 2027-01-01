@@ -14,7 +14,7 @@ import { View } from '../core/view.js';
 import { REACH } from '../core/const.js';
 import { clamp, damp, located, DEG } from '../core/util.js';
 import { Who } from '../client/stands.js';
-import { passed } from '../client/sights.js';
+import { passed, nearState, tooClose } from '../client/sights.js';
 
 const HEIGHT = 1.7;                  // metres: a standing person, for telling the distance from the box
 const OVER = 0.05;                   // the anchor sits this share of the box height above the box
@@ -65,7 +65,7 @@ export function figureOf(box, out) {
 
 /** Where somebody is, as directions from me: seen (to, midTo, td, tw, th) and drawn (dir, mid, d, w, h), which glides there. */
 const place = () => ({ has: false, rough: false, smooth: false, wholeAt: -9, d: 0, td: 0, dir: [0, 0, -1], to: [0, 0, -1], mid: [0, 0, -1], midTo: [0, 0, -1], w: 0, h: 0, tw: 0, th: 0 });
-const S = { ctx: null, gone: null, seenBox: null, box: null, liveAt: -9, foundAt: -9, beside: false, no: 0, lost: 0, was: null, wasK: 0, wasB: 0, ...place() };      // no: the number of whom the lock speaks about; lost: since when no look has confirmed that they still stand there (0: one has); was, wasK, wasB: whom it has just left, who is out, how firm it was and its light
+const S = { ctx: null, gone: null, seenBox: null, box: null, liveAt: -9, foundAt: -9, beside: false, no: 0, lost: 0, was: null, wasK: 0, wasB: 0, close: nearState(), ...place() };      // no: the number of whom the lock speaks about; lost: since when no look has confirmed that they still stand there (0: one has); was, wasK, wasB: whom it has just left, who is out, how firm it was and its light
 const P2 = [0, 0], RAY = [0, 0, -1], F4 = [0, 0, 0, 0], AT = [0, 0, -1];
 
 /** A stage point as a direction in the arena (length 1), with the camera as it is now. */
@@ -154,7 +154,7 @@ function beside(dt, now) {
       m.id = p.id; m.at.has = false; m.lost = 0; m.k = p.id === S.was ? S.wasK : 0; m.body.k = p.id === S.was ? S.wasB : 0;
       if (Lock.id === p.id) { m.k = Lock.k; m.body.k = S.lost ? Lock.body.k : Lock.k; Lock.id = Lock.out = null; Lock.k = 0; Lock.going = false; S.has = false; S.box = null; }      // the lock has just left them
     }
-    if (p.alive === false) m.back = 0; else { if (!m.back) m.back = now + STAYS; if (now >= m.back) { o.who = null; continue; } }
+    if (p.alive === false) m.back = 0; else { if (!m.back) m.back = now + STAYS; if (now >= m.back && !p.guard) { o.who = null; continue; } }
     o.keep = now; m.lost = o.late ? m.lost || now : 0; if ((m.lost && now - m.lost > SIGN) || !inView(o.body)) continue;      // nobody knows whether they still stand there; or I have turned away from them
     m.track = o; m.going = false; sight(m.at, cam, o, p, me, now);
   }
@@ -171,6 +171,10 @@ export const Lock = {
   out: null,
   /** The id of somebody who is out when the person in the picture may be them, or somebody who is in, and nothing tells which; else null. */
   maybe: null,
+  /** Two of us fit the person in the picture about as well (client.js): the plate over them says no name. */
+  vague: false,
+  /** Whoever is in the sights stands at arm's length (tooClose in sights.js): the line under the dot says so and no plate hangs over the face meanwhile. True in the countdown too. */
+  near: false,
   /** The person themself: the arena point in their middle, how large they are on the stage now (px), and how firmly the light on them holds (0..1). Valid while the lock is on. */
   body: { x: 0, y: 0, z: 0, w: 0, h: 0, k: 0 },
   /** It lets go: nobody stands where it is any more, or nobody knows. */
@@ -188,7 +192,7 @@ export const Lock = {
   one(dt, now) {
     const R = S.ctx && S.ctx.R, cam = R && R.camera, me = G.self, pose = G.pose, t = me && me.target, box = pose && pose.seen === true ? pose.box : null;
     const see = !!(cam && R.isAR && G.phase === 'play' && me && box), was = Lock.id !== null ? G.players.get(Lock.id) : null;
-    let p = null, look = box; Lock.maybe = null; S.beside = false;
+    let p = null, look = box; Lock.maybe = null; S.beside = false; Lock.near = tooClose(S.close, cam && R.isAR && box ? box.span : 0, pose && pose.found ? pose.found.at : -9, now);
     if (see) {
       if (box !== S.seenBox) { S.seenBox = box; whereIs(cam, box); }
       Who.ask(box, W2.yaw, W2.away, now); Lock.maybe = Who.maybe;            // the answer Client has given the shot by
@@ -200,6 +204,7 @@ export const Lock = {
     }
     const live = !!p; S.no = look && look.id > 0 ? look.id : 0;
     let late = false, at = look; if (live && p.alive === false && S.no && pose.others) for (const o of pose.others) if (o.id === S.no) { late = o.late; if (pose.found && o.at > pose.found.at + 0.05) at = o; }      // a look at the whole picture has shown them since
+    Lock.vague = live ? p.alive !== false && !!t && t.id === p.id && t.vague === true : Lock.vague && Lock.id !== null;
     if (live) {
       if (Lock.id !== p.id) { S.was = Lock.out; S.wasK = Lock.k; S.wasB = Lock.body.k; Lock.id = p.id; drop(p.id); S.has = false; S.box = null; }     // somebody else: start over, or go on from the mark they have
       if (look !== S.box || look.body) sight(S, cam, at, p, me, now);

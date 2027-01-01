@@ -17,7 +17,7 @@ const SPEC_IDS = ('shot_pulse shot_scatter shot_longshot shot_volt shot_forge sh
 const EVENTS = {
   phase: { from: 'countdown', to: 'play' }, cfg: { key: 'vol', value: 0.5 }, pause: { on: true },
   shot: { by: 'b1', w: 'pulse', o: [3, 1.5, 0], d: [-1, 0, 0], len: 30, pellet: 0, mine: false, hit: null },
-  hitconfirm: { to: 'b1', zone: 'head', dmg: 30, kill: true, head: true },
+  soaked: { id: 'b1' }, maybe: { id: 'b1', x: 0, y: 1.3, z: -4, part: 'body', k: 1 }, hitconfirm: { to: 'b1', zone: 'head', dmg: 30, kill: true, head: true },
   damage: { to: 'me', by: 'b1', amt: 12, src: 'pulse', zone: 'body', hp: 70, absorbed: 0, me: true, mine: false, fromYaw: 90 },
   kill: { by: 'me', to: 'b1', src: 'pulse', head: false, streak: 2, assists: [], first: true, mine: true, me: false },
   streak: { n: 2, label: 'Double', line: 'double' }, spawn: { id: 'me', x: 0, z: 0, yaw: 0, me: true },

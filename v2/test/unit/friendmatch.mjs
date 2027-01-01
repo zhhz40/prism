@@ -69,7 +69,7 @@ export async function friendMatch(o) {
       Host.update(clock.t); for (const P of T.people) P.phase(H.phase === 'lobby' ? 'lobby' : H.phase); await null; await null; await null; if (each) each(H.now);
     }
   };
-  T.start = async () => { await T.run(0.4); Host.onMessage('host', { t: 'start' }); if (H.phase === 'lobby') Host.start(); if (H.phase === 'lobby') throw new Error('no start'); await T.run(RULES.countdown + 0.3); return T; };
+  T.start = async () => { await T.run(0.4); Host.onMessage('host', { t: 'start' }); if (H.phase === 'lobby') Host.start(); if (H.phase === 'lobby') throw new Error('no start'); await T.run(H.playAt - H.now + 0.3); return T; };
   return T;
 }
 

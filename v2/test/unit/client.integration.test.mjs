@@ -32,7 +32,7 @@ Net.onStatus = (status) => { G.net.status = status; };
 
 /** Every Client bus event with the exact field list of SPEC section 5. */
 const SHAPES = {
-  shot: 'by,w,o,d,len,pellet,mine,hit', hitconfirm: 'to,zone,dmg,kill,head', damage: 'to,by,amt,src,zone,hp,absorbed,me,mine,fromYaw',
+  shot: 'by,w,o,d,len,pellet,mine,hit', hitconfirm: 'to,zone,dmg,kill,head', maybe: 'id,x,y,z,part,k', mark: 'w,d,p,n,soft', near: 'by,w,x,z,d,miss,far', soaked: 'id', damage: 'to,by,amt,src,zone,hp,absorbed,me,mine,fromYaw',
   kill: 'by,to,src,head,streak,assists,first,mine,me,byName,toName', streak: 'n,label,line', spawn: 'id,x,z,yaw,me',
   reload: 'by,w,dur,mine', swap: 'by,w,from,draw,mine', swing: 'by,heavy,hit,wind,mine', tryout: 'id,on', dry: '', gadget: 'by,g,from,to,dur,d,speed,maxT,mine', boom: 'kind,p,r', blind: 'id,dur,me',
   turret: 'op,id,to,hit', drop: 'op,id,kind,x,z,eta,by,me', zone: 'op,team,x,z,mine', wave: 'n,count,boss', perk: 'op,ids,id,by,at,mine', say: 'line,text', energy: 'amt,why',
@@ -775,14 +775,14 @@ test('real-world match with GPS: fixes in the lobby, the origin, compass tags on
   run(0.2);
   assert.equal(G.lobby.canStart, false); assert.match(G.lobby.why, /location fix/);
   const m = sent('in').pop();
-  assert.deepEqual(Object.keys(m), ['t', 'lat', 'lon', 'acc', 'fix', 'cam'], 'no arena frame yet: raw GPS, and whether the camera is on'); near(m.lat, gps(0, -10).lat, 1e-9); assert.equal(m.fix, true); assert.equal(m.acc, 5);
+  assert.deepEqual(Object.keys(m), ['t', 'lat', 'lon', 'acc', 'fix', 'cam', 'find', 'aim'], 'no arena frame yet: raw GPS, whether the camera is on, how far the finder of people is and whether it can aim'); near(m.lat, gps(0, -10).lat, 1e-9); assert.equal(m.fix, true); assert.equal(m.acc, 5);
   run(2, () => { for (const id in people) { const p = gps(people[id].x, people[id].z, 6); Host.onMessage(id, { t: 'in', lat: p.lat, lon: p.lon, acc: 6, fix: true }); } });
   assert.deepEqual(G.lobby.players.map((p) => p.fix), [true, true, true]); assert.equal(G.lobby.canStart, true);
   Host.start(); Net.flush();
   assert.equal(G.phase, 'countdown'); assert.ok(G.origin && Number.isFinite(G.origin.lat), 'the host named the arena origin');
   const arena = (x, z) => { const p = gps(x, z); return U.toArena(p.lat, p.lon, G.origin); };
   const peopleIn = () => { for (const id in people) { const a = arena(people[id].x, people[id].z); Host.onMessage(id, { t: 'in', x: a.x, z: a.z, yaw: 0, pitch: 0, w: 'pulse', ads: false, fix: true, acc: 6, seen: null }); } };
-  run(RULES.countdown + RULES.spawnGuard + 0.3, peopleIn);
+  run(Host.H.playAt - Host.H.now + RULES.spawnGuard + 0.3, peopleIn);
   const s = G.self, here = arena(0, -10);
   assert.equal(G.phase, 'play'); near(s.x, here.x, 0.01, 'I stand where my GPS says'); near(s.z, here.z, 0.01); near(rec().x, here.x, 0.02, 'and so does my record on the host');
   near(U.dist2(s.x, s.z, G.players.get('g1').rx, G.players.get('g1').rz), 20, 0.1); assert.equal(G.players.get('g1').acc, 6);
@@ -821,7 +821,7 @@ test('real-world match with GPS: fixes in the lobby, the origin, compass tags on
   // back to raw GPS once the match is over, for the next origin
   run(70, () => { peopleIn(); return G.phase !== 'end'; });
   assert.equal(G.phase, 'end'); outbox.length = 0; G.pose.fix = gps(1, 1); G.pose.anchor = false; run(1.1);
-  assert.ok(sent('in').length >= 2 && sent('in').every((q) => Object.keys(q).join() === 't,lat,lon,acc,fix,cam' && q.fix === true));
+  assert.ok(sent('in').length >= 2 && sent('in').every((q) => Object.keys(q).join() === 't,lat,lon,acc,fix,cam,find,aim' && q.fix === true));
   Host.rematch(); Net.flush(); assert.equal(G.phase, 'lobby'); assert.equal(G.origin, null);
   assert.deepEqual(misshapen, []); assert.deepEqual(left, []);
 });

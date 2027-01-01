@@ -35,6 +35,10 @@ function endMoment() {
   else { delete dom.stage.dataset.moment; if (G.phase === 'end' && View.lock) View.setLock(false); }
 }
 
+/** The game a friend is in, kept for a page that goes away under him (a reload, a call that closes the browser): within SEAT ms this same tab opens on the way back into it (SPEC 15.9). Leave forgets it. */
+const SEAT = 5 * 60000, SEAT_KEY = 'prismtag2:seat';
+function seat(code) { try { if (code) window.sessionStorage.setItem(SEAT_KEY, code + Date.now()); else window.sessionStorage.removeItem(SEAT_KEY); } catch (e) { /* no storage: the page of the invite asks */ } }
+
 function onPhase({ from, to }) {
   const inMatch = to === 'countdown' || to === 'play';
   endFrom = to === 'end' && (from === 'countdown' || from === 'play') ? G.now : -1;
@@ -55,6 +59,7 @@ export const Flow = {
   init(ctx) {
     M = ctx.mods; dom = ctx.dom;
     bus.on('phase', onPhase);
+    window.addEventListener('pagehide', () => { if (G.role === 'guest' && G.phase !== 'home') seat(G.net.code); });
     document.addEventListener('visibilitychange', () => { if (!document.hidden && G.phase !== 'home') keepAwake(true); });
   },
 
@@ -133,14 +138,16 @@ export const Flow = {
     return code;
   },
 
-  /** Join a lobby by code. Throws with a readable message on failure. */
-  async join(code) {
+  /** Join a lobby by code. Throws with a readable message on failure. again: the page tries by itself (SPEC 15.9), there is no tap to ask the phone anything in. */
+  async join(code, { again = false } = {}) {
     this.reset();
-    wantAim();
+    if (!again) wantAim();
     await M.Net.join(String(code || '').toUpperCase());
-    G.role = 'guest'; G.net.code = M.Net.code;
+    G.role = 'guest'; G.net.code = M.Net.code; seat(G.net.code);
     return true;
   },
+  /** The code of the game this page was in a moment ago, '' = none. */
+  seat() { try { const s = window.sessionStorage.getItem(SEAT_KEY) || '', ago = Date.now() - s.slice(4); return ago >= 0 && ago < SEAT ? s.slice(0, 4) : ''; } catch (e) { return ''; } },
 
   /** Ask for what a real-world match with friends needs: camera, motion, location and the person detector.
    *  Call from a click handler. On the training range only the motion sensors are wanted: prepAR({ motion: true }). */
@@ -149,8 +156,10 @@ export const Flow = {
   start() { if (M.Host.active) M.Host.start(); },
   again() {
     if (G.role === 'solo' && lastPractice) return this.practice(lastPractice);
-    if (M.Host.active) M.Host.rematch();
+    if (M.Host.active) M.Host.next();
   },
+  /** After a match with friends: back to the lobby, to change the match or to wait for somebody. */
+  toLobby() { if (M.Host.active) M.Host.rematch(); },
   setOption(key, value) { if (M.Host.active) M.Host.setOption(key, value); },
   addBot(level) { if (M.Host.active) M.Host.addBot(level || G.set.botLevel || 2); },
   removeBot(id) { if (M.Host.active) M.Host.removeBot(id); },
@@ -172,8 +181,8 @@ export const Flow = {
   hostGone(reason) {
     let ended = false;
     try { ended = G.role === 'guest' && G.phase === 'play' && M.Client.endLocal(); } catch (e) { console.error(e); }
-    if (!ended) { this.leave(reason); return false; }
-    this.pause(false);
+    if (!ended) { seat(''); this.leave(reason); return false; }
+    seat(''); this.pause(false);
     if (reason) M.Screens.toast(reason, 'warn');
     return true;
   },
@@ -188,6 +197,7 @@ export const Flow = {
   },
   /** Leave to the home screen. reason (optional) is shown as a toast. */
   leave(reason) {
+    if (G.role === 'guest') { M.Net.send({ t: 'bye' }); seat(''); }      // said as a word of the game: a line that is only gone keeps its place for a while (Host)
     this.reset();
     M.Sensors.stop();
     G.world = 'sim';

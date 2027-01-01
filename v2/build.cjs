@@ -50,7 +50,7 @@ async function buildPage(entry, outFile) {
     target: ['es2019'], charset: 'utf8', legalComments: 'none', logLevel: 'silent', minify: game, define: { __ROOM__: JSON.stringify(room), __APP__: JSON.stringify(game ? MANIFEST : null) },
   });
   const js = (game ? unremark : String)(res.outputFiles[0].text).replace(/<\/script/gi, '<\\/script');
-  const css = CSS.map((f) => fs.readFileSync(path.join(ROOT, 'src/style', f), 'utf8')).join('\n').replace('/*__FONTS__*/', fontCss);
+  const css = CSS.map((f) => fs.readFileSync(path.join(ROOT, 'src/style', f), 'utf8')).join('\n').replace(/\/\*[\s\S]*?\*\//g, (c) => (!game || c === '/*__FONTS__*/' || /\(c\)|licen[cs]e/i.test(c) ? c : '')).replace('/*__FONTS__*/', fontCss);      // the remarks of the style sheets stay here as well (29 KB)
   let shell = fs.readFileSync(path.join(ROOT, 'src/index.html'), 'utf8');
   if (!game) shell = shell.replace(/<link rel="(icon|apple-touch-icon)"[^>]*>\n/g, '').replace(/<script>\/\* manifest[^\n]*\n/, '');
   const html = shell

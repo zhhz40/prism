@@ -43,7 +43,7 @@ export function yardMatch(o = {}) {
       if (T.t - at > (sweeping ? 0.3 : 0.5) && D.state === 'on') { at = T.t; see(); } R.update(STEP, T.t); Host.update(T.t); phase(H.phase === 'lobby' ? 'home' : H.phase); await null; await null; await null; if (each) each(H.now);
     }
   };
-  T.start = async (go) => { if (H.phase === 'lobby') Host.start(); await T.run(RULES.countdown + 0.4, go); return T; };
+  T.start = async (go) => { if (H.phase === 'lobby') Host.start(); await T.run(H.playAt - H.now + 0.4, go); return T; };
   /** Is the straight way from the player's eye to (x, y, z) of the GAME free of real things? The game takes his eye for EYE over the ground, so what is `up` higher is that much farther than it says. */
   T.open = (x, y, z) => { const d = [x, y - EYE, z], l = Math.hypot(...d); return cast(boxes, 0, EYE + up, 0, ...d) > l * (EYE + up) / EYE * 0.98; };
   /** How much of a figure there stands before every real thing (0..1), by the truth. */

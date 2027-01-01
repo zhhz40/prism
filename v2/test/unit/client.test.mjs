@@ -18,7 +18,7 @@ const { EYE, WEAPONS, GADGETS, RULES, BOOSTS, gunAt } = C;
 const near = (a, b, eps = 1e-6, msg = '') => assert.ok(Math.abs(a - b) <= eps, `${msg} expected ${b} +/- ${eps}, got ${a}`);
 
 // ------------------------------------------------------------------------------------------------ harness
-const EVENT_NAMES = ['econ', 'phase', 'shot', 'hitconfirm', 'damage', 'kill', 'streak', 'spawn', 'reload', 'swap', 'inspect', 'dry', 'gadget', 'boom',
+const EVENT_NAMES = ['econ', 'phase', 'shot', 'maybe', 'mark', 'near', 'soaked', 'hitconfirm', 'damage', 'kill', 'streak', 'spawn', 'reload', 'swap', 'inspect', 'dry', 'notyet', 'gadget', 'boom',
   'blind', 'turret', 'drop', 'zone', 'wave', 'perk', 'say', 'energy', 'result', 'toast', 'need', 'chance', 'swing', 'tryout', 'prime'];
 const log = [];
 for (const name of EVENT_NAMES) bus.on(name, (data) => log.push({ name, data }));
@@ -134,6 +134,7 @@ const host = {
   phase(phase, o = {}) {
     const m = { t: 'phase', phase, n: o.n === undefined ? 1 : o.n, set: { ...G.set, ...o.set }, countdown: o.countdown, origin: o.origin === undefined ? null : o.origin };
     if (o.boosts) m.boosts = o.boosts;
+    if (o.wait) m.wait = o.wait;
     Client.onMessage(m);
   },
   snap(players, o = {}) { Client.onMessage({ t: 'snap', left: o.left === undefined ? 200 : o.left, players, ents: o.ents || NO_ENTS(), score: o.score || { 1: 0, 2: 0 } }); },
@@ -516,7 +517,7 @@ test('hello carries the profile and its loadout: only what the profile owns', ()
   // a new player: the two starters, stock looks, nothing armed
   boot({ profile: { name: '', xp: 0 } });
   const h = Client.hello();
-  assert.match(h.name, /^Player\d\d$/, 'an unnamed player gets a stable placeholder');
+  assert.ok(C.isReadyName(h.name), 'an unnamed player gets one of the ready names, the same one every time: ' + h.name);
   assert.equal(Client.hello().name, h.name);
   assert.deepEqual([h.slots, h.mk, h.skin, h.beam, h.use, h.level], [['pulse', 'scatter'], [1, 1], 'stock', 'stock', [], 1]);
   // a finish is worn because it is owned, whatever the level
@@ -598,6 +599,20 @@ test('practice skips the lobby; the countdown runs locally and is announced', ()
   host.snap([P('me')], { left: 170 }); step(1); near(G.clock.left, 169, 1e-6, 'the match clock runs between snapshots');
 });
 
+test('time to walk apart: a countdown longer than the 3-2-1 says so until three seconds are left, buzzes at its start and at 3, and counts as ever', () => {
+  boot({ role: 'guest' }); host.welcome({ mode: 'team', world: 'ar', space: 'room' }); host.phase('countdown', { countdown: 10, set: { world: 'ar' } });
+  assert.equal(G.clock.walk, true); assert.equal(rumbles.length, 1, 'it has begun'); step(6.9); assert.equal(G.clock.walk, true); assert.deepEqual(got('say'), []); assert.equal(rumbles.length, 1);
+  step(0.2); assert.equal(G.clock.walk, false); assert.equal(rumbles.length, 2, 'three, two, one'); assert.deepEqual(got('say').map((s) => s.line), ['three']);
+  boot({ role: 'guest' }); host.welcome({ mode: 'team', world: 'ar' }); host.phase('countdown', { countdown: 4, set: { world: 'ar' } }); assert.equal(!!G.clock.walk, false, 'an older host: the 3-2-1 alone'); assert.equal(rumbles.length, 0);
+  boot({ role: 'guest' }); host.welcome({ mode: 'team', world: 'ar' }); host.phase('countdown', { countdown: 15, set: { world: 'ar' } }); host.phase('countdown', { countdown: 3.4, set: { world: 'ar' } }); assert.equal(!!G.clock.walk, false, 'back on the line late: straight to the numbers'); host.phase('play'); assert.equal(!!G.clock.walk, false);
+});
+
+test('a friend\'s phone is still loading: my clock stands with the host\'s, nobody counts, the line says for whom, and then the 3-2-1 comes as ever', () => {
+  boot({ role: 'guest' }); host.welcome({ mode: 'team', world: 'ar', space: 'room' }); host.phase('countdown', { n: 4, countdown: 10, set: { world: 'ar' } }); host.snap([P('me'), P('p2', { name: 'Mia' })]); step(6.2); rumbles.length = 0;
+  for (let i = 0; i < 8; i++) { host.phase('countdown', { n: 4, countdown: 3.9, wait: ['p2'], set: { world: 'ar' } }); step(0.5); }
+  assert.deepEqual(G.clock.wait, ['p2']); near(G.clock.countdown, 3.9, 1e-6, 'it stands'); assert.equal(G.clock.walk, true); assert.deepEqual(got('say'), []); assert.equal(rumbles.length, 0); assert.equal(G.players.get('p2').name, 'Mia', 'nobody is forgotten meanwhile');
+  host.phase('countdown', { n: 4, countdown: 3.9, wait: [], set: { world: 'ar' } }); assert.equal(G.clock.wait, null); step(1); assert.equal(G.clock.walk, false); step(2.2); assert.deepEqual(got('say').map((s) => s.line), ['three', 'two', 'one']);
+});
 /** One frame that took `gap` seconds, stepped as main.js steps it: slices of 50 ms, a quarter second at most. */
 function stall(gap) {
   T += gap; const real = Math.min(0.25, gap), n = Math.ceil(real / 0.05 - 1e-9), d = real / n;
@@ -2472,9 +2487,11 @@ test('AR: drones are ray-tested like on the range, and the nearer target wins', 
 test('AR lobby: raw GPS goes to the host until the match has an origin', () => {
   boot({ role: 'guest' }); host.welcome({ world: 'ar' }); host.lobby(undefined, { set: { world: 'ar' } });
   step(1.1);
-  assert.deepEqual(out('in')[0], { t: 'in', lat: null, lon: null, acc: null, fix: false, cam: false }, 'no fix yet');
+  assert.deepEqual(out('in')[0], { t: 'in', lat: null, lon: null, acc: null, fix: false, cam: false, find: 'off' }, 'no fix yet');
   Object.assign(G.pose, { anchor: false, fix: { lat: 52.00012345, lon: 13.00054321, acc: 7.26, t: 0 }, acc: 7.26 }); sent.length = 0; step(1.1);
-  assert.deepEqual(out('in')[0], { t: 'in', lat: 52.00012345, lon: 13.00054321, acc: 7.3, fix: true, cam: false });
+  assert.deepEqual(out('in')[0], { t: 'in', lat: 52.00012345, lon: 13.00054321, acc: 7.3, fix: true, cam: false, find: 'off' });
+  // a phone that does not feel its own motion says so, 2 s after its camera came on; before that it is not said
+  G.pose.ok = false; G.pose.camera = true; sent.length = 0; step(1.1); assert.ok(!('aim' in out('in').pop())); step(1.6); assert.equal(out('in').pop().aim, false); G.pose.ok = true; step(0.6); assert.equal(out('in').pop().aim, true); G.pose.ok = G.pose.camera = false; step(0.6); assert.ok(!('aim' in out('in').pop()), 'no camera: that is said already');
   host.phase('countdown', { countdown: 4, origin: { lat: 52.0001, lon: 13.0005 } }); sent.length = 0; step(0.2);
   const m = out('in')[0]; assert.ok('x' in m && !('lat' in m), 'arena metres once the origin exists'); near(m.z, -(52.00012345 - 52.0001) * 110540, 0.011);
 });
@@ -3451,18 +3468,82 @@ test('real things, friends: nobody is cover for themselves: a friend whom the ca
   withFriend({ seen: null, vision: 'off' }); ctx.mods.Room = fakeRoom([[-2, 2, 0, 2.4, -2.2, -2], ...WALLS], () => G.self); point(0, 1.2, -4); tap(); assert.equal(fired().hits.length, 1, 'without a word from the camera compass and GPS decide, as ever: a real thing keeps out of what is between people');
   withFriend({ seen: false }); ctx.mods.Room = fakeRoom([[-2, 2, 0, 2.4, -2.2, -2], ...WALLS], () => G.self); point(0, 1.2, -4); tap(); assert.deepEqual(fired().hits, [], 'the camera has nobody there: they are behind the wall'); ctx.mods.Room = undefined;
 });
-test('real things, friends: nothing is drawn on a person: a shot that ends on a body the depth network sees leaves no mark, one beside it does', () => {
-  const bare = (why) => { const e = shots().at(-1); assert.equal(e.hit, null, why); assert.ok(e.len > 3.5 && e.len < 4.2, 'but it ends there: ' + e.len); }, mark = (why) => { const h = shots().at(-1).hit; assert.ok(h && h.real, why); };
+test('real things, friends: nothing is drawn on a person: a shot that ends on a body the depth network sees leaves no mark and is heard, one beside it leaves one', () => {
+  const bare = (why) => { const e = shots().at(-1); assert.ok(e.hit && e.hit.real && e.hit.bare, why); assert.ok(e.len > 3.5 && e.len < 4.2, 'but it ends there: ' + e.len); }, mark = (why) => { const h = shots().at(-1).hit; assert.ok(h && h.real && !h.bare, why); };
   withFriend({ seen: false }); point(0, 1.2, -4); tap(); assert.deepEqual(fired().hits, []); bare('the next look may show them there'); withFriend({ seen: null }); point(0, 1.2, -4); tap(); bare('the camera has not said anything yet');
-  withFriend({ seen: false }); point(6, 1.2, -4); tap(); mark('the wall far beside them'); withFriend({ seen: false, found: found({ yaw: 40, at: T, m: 4 }) }); ctx.mods.Room = fakeRoom([[2.2, 2.9, 0, 1.78, -3.2, -2.9], ...WALLS], () => G.self); point(2.57, 1.2, -3.06); G.pose.found.at = T; tap(); assert.equal(shots().at(-1).hit, null, 'where the camera had somebody a moment ago, whatever GPS says');
-  withFriend({ seen: false, found: found({ yaw: -60, at: T, m: 4 }) }); point(2.2, 1.2, -7); G.pose.found.at = T - 1; tap(); mark('17 degrees beside where GPS has them: the camera had the only friend over there a second ago'); G.pose.found.at = T - 9; step(1); tap(); assert.equal(shots().at(-1).hit, null, 'that is long ago');
+  withFriend({ seen: false }); point(6, 1.2, -4); tap(); mark('the wall far beside them'); withFriend({ seen: false, found: found({ yaw: 40, at: T, m: 4 }) }); ctx.mods.Room = fakeRoom([[2.2, 2.9, 0, 1.78, -3.2, -2.9], ...WALLS], () => G.self); point(2.57, 1.2, -3.06); G.pose.found.at = T; tap(); bare('where the camera had somebody a moment ago, whatever GPS says');
+  withFriend({ seen: false, found: found({ yaw: -60, at: T, m: 4 }) }); point(2.2, 1.2, -7); G.pose.found.at = T - 1; tap(); mark('17 degrees beside where GPS has them: the camera had the only friend over there a second ago'); G.pose.found.at = T - 9; step(1); tap(); assert.equal(shots().at(-1).hit.bare, true, 'that is long ago');
   withFriend({ seen: false }); host.ev({ k: 'shot', by: 'p2', w: 'pulse', o: [3, 1.2, -4], d: [-1, 0, 0], len: 40, n: 1, hits: [] }); const e = got('shot').at(-1); assert.equal(e.hit, null, 'nor by the shot of somebody else'); assert.ok(e.len < 3.2);
   withFriend({ seen: false }); G.players.get('p2').away = true; point(0, 1.2, -4); tap(); mark('a phone that is gone is nobody'); ctx.mods.Room = undefined;
 });
-test('real things, friends: a grenade or a flash at a friend in the sights goes to their place in the rules, not to where it would roll in my room: the host measures the blast to that place', () => {
+/** What the finder says of a look: when, which way, how much of the world it shows (degrees to each side); and somebody beside the dot as crowd.js has them. */
+const look = (o = {}) => ({ at: T, yaw: G.pose.yaw, pitch: G.pose.pitch, half: 20, ...o }), walker = (o = {}) => ({ id: 31, yaw: 0, pitch: -6, hw: 0.07, hh: 0.21, side: 0.07, up: 0.21, down: 0.21, away: 4, at: T, miss: 0, late: false, v: 0, ...o });
+test('real things, friends: where a fresh look shows that nobody is, a miss leaves its mark, whatever GPS says; on somebody it never does, whoever it is', () => {
+  const at = (x, z, pose, o) => { withFriend({ seen: false, others: [], ...pose }, o); ctx.mods.Room = fakeRoom(WALLS, () => G.self); point(x, 1.2, z); G.pose.look = look(pose && pose.look); if (pose && pose.others) for (const t of pose.others) if (t.at > T - 0.3) t.at = T; step(1 / 60); tap(1 / 60); return shots().at(-1).hit; };
+  assert.ok(!at(0, -7).bare, 'GPS has them right there, the picture shows the wall'); assert.ok(at(0, -7, { look: { at: T - 1 } }).bare, 'a look that is a second old says nothing'); assert.ok(at(0, -7, { look: { yaw: 40 } }).bare, 'nor one that looked elsewhere');
+  assert.ok(at(0, -7, { dark: true }).bare, 'nor one in the dark: there GPS keeps its word');
+  for (const v of [walker(), walker({ miss: 1, at: T - 0.9 })]) { const h = at(0, -7, { others: [v] }); assert.ok(h.bare && h.real && h.p, 'somebody is there, or was until the last look missed them'); }
+  const wide = (x, z, o) => at(x, z, { others: [walker(o)] }).bare; assert.ok(wide(0.5 * 7 / 4, -7), 'half a metre beside their middle is still at their sleeve'); assert.ok(!wide(0.8 * 7 / 4, -7), 'the wall three metres behind them shows at 0.8 m');
+  assert.ok(wide(0.8 * 7 / 6.5, -7, { away: 6.5, side: 0.04 }), '... but not when they stand at that very wall'); assert.ok(!wide(2.2, -7, { away: 6.5, side: 0.04 }), 'well beside them it does');
+  assert.ok(at(0, -7, { look: {} }, { others: [P('p3', { x: 0, z: -40, acc: 5 })] }).bare === undefined, 'the wall is far before whoever is 40 m away');
+  ctx.mods.Room = fakeRoom([[-30, 30, 0, 9, -41, -40.5]], () => G.self); step(0.5); point(0, 1.2, -40); G.pose.look = look(); tap(1 / 60); assert.ok(shots().at(-1).hit.bare, 'so far away the finder misses people: there GPS keeps its word'); ctx.mods.Room = undefined;
+});
+test('real things, friends: whoever the finder misses for some looks gets no mark, not even when it has forgotten them', () => {
+  withFriend({ seen: false, others: [walker()] }); ctx.mods.Room = fakeRoom([BODY, ...WALLS], () => G.self); G.players.get('p2').acc = null; G.pose.anchor = true; G.pose.fix = null; point(0, 1.2, -4); G.pose.look = look(); G.pose.others[0].at = T; step(1 / 60); let marks = 0;
+  for (let i = 0; i < 12; i++) { if (i === 2) G.pose.others = []; G.pose.look = look(); tap(1 / 60); step(0.12); const h = shots().at(-1).hit; if (!h.bare) marks++; }
+  assert.equal(marks, 0, 'two looks without them, and the track is gone: for two seconds they may still stand there'); assert.equal(got('mark').length, 0);
+  for (let i = 0; i < 6; i++) { step(0.3); G.pose.look = look(); } tap(1 / 60); assert.ok(!shots().at(-1).hit.bare, 'after that it is the wall of the room'); ctx.mods.Room = undefined;
+});
+test('real things, friends: a miss the picture could not judge is heard at once and seen when the next look says that nobody is there, within a quarter of a second', () => {
+  const at = () => { withFriend({ seen: false, others: [] }); ctx.mods.Room = fakeRoom(WALLS, () => G.self); point(0, 1.2, -7); log.length = 0; tap(1 / 60); assert.ok(shots().at(-1).hit.bare); step(0.1); assert.equal(got('mark').length, 0); };
+  at(); G.pose.look = look(); step(0.1); assert.equal(got('mark').length, 1); const m = got('mark')[0], h = shots().at(-1).hit; assert.deepEqual(Object.keys(m), ['w', 'd', 'p', 'n', 'soft']); assert.deepEqual(m.p, h.p); assert.equal(m.w, 'pulse'); step(0.5); assert.equal(got('mark').length, 1, 'once');
+  at(); step(0.2); G.pose.look = look(); step(0.2); assert.equal(got('mark').length, 0, 'later it would be a mark without a shot');
+  at(); G.pose.others = [walker({ at: T })]; G.pose.look = look(); step(0.3); assert.equal(got('mark').length, 0, 'somebody is there');
+  at(); G.pose.found = found({ yaw: 0, pitch: 0, at: T - 0.1, m: 4 }); G.pose.look = look(); step(0.3); assert.equal(got('mark').length, 0); assert.equal(got('maybe').length, 1, 'and it was a hit'); ctx.mods.Room = undefined;
+});
+test('near misses: a shot that goes past a friend in the picture tells the host whom, on which side and how far; the picture decides, not GPS', () => {
+  const at = (yaw, o = {}, pose = {}) => { withFriend({ seen: false, others: [walker({ miss: 0, at: T, ...o })], ...pose }); ctx.mods.Room = undefined; G.pose.yaw = yaw; G.pose.pitch = 0; step(1 / 60); for (const t of G.pose.others || []) if (t.at > T - 1) t.at = T; G.pose.look = look(); tap(1 / 60); assert.deepEqual(fired().hits, []); return fired().near; };
+  const d = (m) => Math.atan(m / 4) * 180 / Math.PI;
+  for (const m of [0.5, 1, 1.6]) for (const k of [1, -1]) { const n = at(k * d(m)); assert.ok(Array.isArray(n), k * m + ' m'); assert.equal(n[0], 'p2'); assert.ok(Math.abs(n[1] - k * m * 10) <= 2.5, `${k * m} m: ${n[1]}`); assert.ok(Number.isInteger(n[1]) && n[1] !== 0); }
+  assert.equal(at(d(2.3)), undefined, 'that is no near miss any more'); assert.equal(at(d(1), { at: T - 2, miss: 1 }), undefined, 'whoever is not in the picture any more'); assert.equal(at(d(1), {}, { others: null }), undefined); assert.ok(at(d(1), {}, { anchor: true, fix: null }), 'GPS is not needed: with one opponent nobody else can be meant');
+  withFriend(IN); point(0, 1.2, -4); G.pose.others = [walker({ at: T })]; tap(1 / 60); assert.equal(fired().hits.length, 1); assert.equal('near' in fired(), false, 'who is hit is not missed');
+  withFriend({ seen: false, others: [walker()] }); ctx.mods.Room = fakeRoom([[-3, 3, 0, 2.4, -2.2, -2], ...WALLS], () => G.self); G.pose.yaw = d(1); G.pose.pitch = 0; G.pose.look = look(); step(1 / 60); tap(1 / 60); assert.equal(fired().near, undefined, 'it ended on a wall before them'); ctx.mods.Room = undefined;
+  play(); tap(1 / 60); assert.equal('near' in fired(), false, 'nothing of it in the yard');
+});
+test('near misses: on the phone of the friend it goes by on that side, as far as that, wherever GPS has the two of them', () => {
+  for (const gps of [{ x: 0, z: -9 }, { x: 14, z: 3 }]) for (const off of [-12, 6]) {
+    withFriend({ seen: false }, { others: [P('p3', { x: 5, z: 5 })] }); host.snap([P('me', { name: 'Ada' }), P('p2', { ...gps, acc: 8 }), P('p3', { x: 5, z: 5 })]); log.length = 0; const g = G.self, s = { k: 'shot', by: 'p2', w: 'pulse', o: [gps.x, C.EYE, gps.z], d: [0.6, 0.1, 0.7937], len: 90, n: 1, hits: [] };
+    host.ev(s, { k: 'near', by: 'p2', to: 'me', off }); const n = got('near'); assert.equal(n.length, 1); const e = n[0]; assert.deepEqual(Object.keys(e), ['by', 'w', 'x', 'z', 'd', 'o', 'miss', 'far']); assert.equal(e.w, 'pulse'); near(e.miss, Math.abs(off) / 10, 1e-9); near(Math.hypot(e.x - g.x, e.z - g.z), e.miss, 1e-6);
+    near(e.d[0] * (e.x - g.x) + e.d[2] * (e.z - g.z), 0, 1e-6, 'beside me'); const right = (e.x - g.x) * -e.d[2] + (e.z - g.z) * e.d[0]; assert.equal(Math.sign(right), Math.sign(off), 'on the right of whoever shoots: ' + right); assert.ok(e.far >= 4 && e.far <= 14);
+    log.length = 0; host.ev(s, { k: 'near', by: 'p2', to: 'p3', off }); assert.equal(got('near').length, 0, 'past somebody else'); host.ev({ k: 'near', by: 'p3', to: 'me', off }); host.ev({ k: 'near', by: 'p2', to: 'me' }); assert.equal(got('near').length, 0, 'nonsense');
+  }
+});
+test('the real world without real cover: a shot into the ground leaves its mark there, but not where the picture shows somebody before it', () => {
+  const at = (others) => { withFriend({ seen: false, others }); ctx.mods.Room = undefined; point(0, 0, -6); G.pose.look = look(); for (const t of others) t.at = T; step(1 / 60); tap(1 / 60); return shots().at(-1).hit; };
+  const h = at([]); assert.equal(h.kind, 'world'); assert.ok(!h.bare); assert.ok(at([walker({ pitch: -12, up: 0.25, down: 0.25 })]).bare);
+});
+test('the first beat: my shot at a friend whom the camera has is answered in the same frame, before the host has said a word; once a shot, and only for them', () => {
+  const beats = () => got('maybe'), at = (pose, o) => { withFriend(pose, o); point(0, 1.2, -4); step(1 / 60); log.length = 0; tap(1 / 60); };
+  at(IN); assert.equal(beats().length, 1); const e = beats()[0], g = G.self; assert.deepEqual(Object.keys(e), ['id', 'x', 'y', 'z', 'part', 'k']); assert.equal(e.id, 'p2'); assert.equal(e.part, 'body'); assert.ok(e.k >= 0.5 && e.k <= 1);
+  const d = Math.hypot(e.x - g.x, e.y - C.EYE, e.z - g.z); near(d, fired().hits[0].dist, 0.05, 'as far away as the picture says'); near(U.angDiff(Math.atan2(e.x - g.x, -(e.z - g.z)) * 180 / Math.PI, g.yaw), 0, 0.2, 'at the dot'); near(Math.asin((e.y - C.EYE) / d) * 180 / Math.PI, g.pitch, 0.2, 'at the dot');
+  assert.deepEqual([got('hitconfirm').length, got('damage').length, G.players.get('p2').hp], [0, 0, 100], 'no number, no word and no health before the host has spoken');
+  for (const [why, pose, o] of [['nobody there', { seen: false }], ['the camera has said nothing yet', { seen: null }], ['no finder: compass and GPS only guess', { seen: null, vision: 'off' }]]) { at(pose, o); assert.equal(out('fire').length, 1); assert.equal(beats().length, 0, why); }
+  withFriend(IN); host.ev({ k: 'kill', by: 'x', to: 'p2', src: 'pulse', head: false, streak: 1, assists: [], first: false }); point(0, 1.2, -4); step(1 / 60); log.length = 0; tap(1 / 60); assert.equal(beats().length, 0, 'they are out');
+  withFriend({ seen: false }, { others: [BOT('b', 0, -2.5)] }); G.players.get('p2').away = true; point(0, 1.2, -2.5); step(1 / 60); log.length = 0; tap(1 / 60); assert.equal(fired().hits[0].id, 'b'); assert.equal(beats().length, 0, 'a bot has his own answer: he is drawn'); ctx.mods.Room = undefined;
+});
+test('a friend who is just back in: my shot arrives and does not count, and says so at once; no first beat, until the guard is over or they have fired', () => {
+  const guard = (on) => { host.snap([P('me', { name: 'Ada' }), P('p2', { x: 0, z: -4, guard: on })]); step(1 / 60); log.length = 0; sent.length = 0; step(0.3); tap(1 / 60); };
+  withFriend(IN); point(0, 1.2, -4); guard(true); assert.equal(fired().hits.length, 1, 'the host is told as ever'); assert.equal(got('maybe').length, 0, 'no first beat'); assert.deepEqual(got('soaked'), [{ id: 'p2' }]);
+  guard(false); assert.equal(got('maybe').length, 1); assert.equal(got('soaked').length, 0);
+});
+test('the first beat: a shot the camera could not judge yet is answered when the look has come, with the claim that goes to the host', () => {
+  withFriend({ seen: null, anchor: false, fix: { acc: 8 } }); ctx.mods.Room = undefined; G.pose.seen = false; point(0, 1.2, -4); step(1 / 60); log.length = 0; sent.length = 0; tap(1 / 60); const t = T; assert.ok(fired().n > 0, 'open'); assert.equal(got('maybe').length, 0);
+  step(0.15); G.pose.found = found({ yaw: 0, pitch: 0, at: t, m: 4 }); step(1 / 60); assert.equal(out('late').length, 1); assert.equal(got('maybe').length, 1); const e = got('maybe')[0]; assert.equal(e.id, 'p2'); near(Math.hypot(e.x, e.z), 4, 1.5); step(0.5); assert.equal(got('maybe').length, 1, 'once');
+});
+test('real things, friends: a grenade or a flash at a friend in the sights goes to their place in the rules, not to where it would roll in my room: the host measures the blast to that place; my picture flies it to the friend I see', () => {
   for (const id of ['nade', 'flash']) for (const far of [4, 9, 14]) {        // the wall is 7 m away, the friend 4 m away in the picture and `far` by GPS
     withFriend(IN); host.snap([P('me', { name: 'Ada' }), P('p2', { x: 0, z: -far, acc: 8 })]); G.self.energy = 9; point(0, 1.2, -4); step(1); assert.equal(G.self.target && G.self.target.id, 'p2'); press(id); let n = 0; while (!out('use').length && n++ < 120) step(1 / 60);
-    const u = out('use').at(-1), v = G.players.get('p2'), e = got('gadget').at(-1); assert.ok(u, 'thrown'); assert.equal(u.g, id); near(u.x, v.rx, 0.05); near(u.z, v.rz, 0.05); assert.equal(u.y, undefined, 'at their feet'); assert.equal(e.plan, undefined, 'the picture flies to the same place, as on the other phones'); assert.deepEqual([e.to[0], e.to[2]], [u.x, u.z]);
+    const u = out('use').at(-1), v = G.players.get('p2'), e = got('gadget').at(-1); assert.ok(u, 'thrown'); assert.equal(u.g, id); near(u.x, v.rx, 0.05); near(u.z, v.rz, 0.05); assert.equal(u.y, undefined, 'at their feet'); assert.equal(e.plan, undefined, 'nor through my room in the picture'); near(e.to[0], 0, 0.1); near(e.to[2], -3.5, 0.15);      // it flies to the friend I see, half a metre before their feet (SPEC 13.24)
   }
   withFriend({ seen: false }); G.self.energy = 9; point(-3, 1.6, -7); step(1 / 60); press('nade'); let n = 0; while (!out('use').length && n++ < 120) step(1 / 60); assert.ok(got('gadget').at(-1).plan, 'at nobody it flies through my room as before'); ctx.mods.Room = undefined;
 });
@@ -3517,4 +3598,19 @@ test('real things: a long throw that would roll on ends where the host lets it e
 });
 test('real things: without the room a throw is what it was, to the letter', () => {
   indoors([]); ctx.mods.Room.ready = false; G.self.energy = 9; point(-3, 0, -7); step(1 / 60); press('nade'); let n = 0; while (!out('use').length && n++ < 120) step(1 / 60); assert.deepEqual(Object.keys(out('use')[0]), ['t', 'g', 'x', 'z', 'yaw', 'pitch']); assert.equal(got('gadget')[0].plan, undefined); step(0.6); G.self.energy = 9; Client.useGadget('rocket'); assert.deepEqual(Object.keys(out('use').at(-1)), ['t', 'g', 'x', 'z', 'yaw', 'pitch']); ctx.mods.Room = undefined;
+});
+
+// ---------------------------------------------------------------- the finder of people is still loading (SPEC 15.9)
+test('the host hears how far my finder of people is: in the lobby and while everybody walks apart, not in play', () => {
+  boot({ role: 'guest' }); host.welcome({ mode: 'team', world: 'ar' }); setPhase('lobby'); Object.assign(G.pose, { ok: true, camera: true, vision: 'loading' }); host.phase('lobby', { set: { world: 'ar' } }); step(0.6); assert.equal(out('in').pop().find, 'loading');
+  host.phase('countdown', { countdown: 10, set: { world: 'ar' } }); step(0.3); assert.equal(out('in').pop().find, 'loading'); G.pose.vision = 'on'; step(0.3); assert.equal(out('in').pop().find, 'on'); host.phase('play'); step(0.3); assert.equal('find' in JSON.parse(JSON.stringify(out('in').pop())), false);
+});
+test('while it loads a pull costs no round and says why; with a bot in the match, at close range, and once it has failed, the weapon works', () => {
+  const pull = () => { G.input.fire = true; step(0.05); G.input.fire = false; step(0.3); }, full = () => G.self.ammo.pulse;
+  playAR({ hit: 'cam', others: [P('p2', { x: 0, z: -4 })], pose: { vision: 'loading', seen: null } }); let n = full(); for (let i = 0; i < 4; i++) pull(); assert.equal(full(), n); assert.equal(out('fire').length, 0); assert.ok(got('notyet').length >= 4, 'the screen is told at every pull');
+  G.pose.vision = 'on'; G.pose.seen = false; pull(); assert.equal(full(), n - 1, 'and then it fires');
+  playAR({ hit: 'cam', others: [P('p2', { x: 0, z: -4 })], pose: { vision: 'failed', seen: null } }); n = full(); pull(); assert.equal(full(), n - 1, 'it will never come');
+  playAR({ hit: 'cam', others: [P('p2', { x: 0, z: -4 }), P('b1', { bot: 2, x: 5, z: 2 })], pose: { vision: 'loading', seen: null } }); n = full(); pull(); assert.equal(full(), n - 1, 'bots need no finder');
+  playAR({ hit: 'gps', others: [P('p2', { x: 0, z: -4 })], pose: { vision: 'loading', seen: null } }); n = full(); pull(); assert.equal(full(), n - 1, 'the places decide there');
+  playAR({ hit: 'cam', others: [P('p2', { x: 0, z: -4, alive: false })], pose: { vision: 'loading', seen: null } }); n = full(); pull(); assert.equal(full(), n - 1, 'nobody is left to be found');
 });

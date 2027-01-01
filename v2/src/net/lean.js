@@ -159,8 +159,9 @@ const SHORT = {
       hits: a.slice(11).map((h) => (h[5] ? { turret: h[0], zone: h[1], p: back(h, 2, 100) } : { id: h[0], zone: h[1], p: back(h, 2, 100) })) }) },
   dmg: { in: (e) => ['d', e.to, e.by, e.amt, e.src, e.zone, e.hp, e.absorbed], out: (a) => ({ k: 'dmg', to: a[1], by: a[2], amt: a[3], src: a[4], zone: a[5], hp: a[6], absorbed: a[7] }) },
   energy: { in: (e) => ['e', e.id, e.amt, e.why], out: (a) => ({ k: 'energy', id: a[1], amt: a[2], why: a[3] }) },
+  near: { in: (e) => ['n', e.by, e.to, e.off], out: (a) => ({ k: 'near', by: a[1], to: a[2], off: a[3] }) },      // an older page skips a list it does not know
 };
-const OPEN = { s: [11, SHORT.shot.out], d: [8, SHORT.dmg.out], e: [4, SHORT.energy.out] };      // the least there must be of each
+const OPEN = { n: [4, SHORT.near.out], s: [11, SHORT.shot.out], d: [8, SHORT.dmg.out], e: [4, SHORT.energy.out] };      // the least there must be of each
 const sorted = (o) => (Array.isArray(o) ? o.map(sorted) : plain(o) ? Object.fromEntries(Object.keys(o).sort().map((k) => [k, sorted(o[k])])) : o);
 function packEvent(e) {
   const s = plain(e) && Object.prototype.hasOwnProperty.call(SHORT, e.k) ? SHORT[e.k] : null;

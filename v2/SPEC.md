@@ -29,6 +29,7 @@ src/core/*.js              const, util, bus, view, store, state, arena  (orchest
 src/style/base.css         tokens + page frame                         (orchestrator — do not edit)
 src/net/net.js             transport + session                         (platform agent)
 src/client/sensors.js      camera, GPS, compass, person detector       (platform agent)
+src/client/whereis.js      where a real friend is when he acts: 13.24
 src/host/host.js           authoritative match rules                   (host agent)
 src/host/bots.js           drone AI                                    (bots agent)
 src/client/client.js       local player sim, snapshots, hit claims     (client agent)
@@ -43,6 +44,7 @@ src/render/cover.js, src/ui/realcover.js   real cover: the cut on the screen; th
 assets/room/               the network, its runtime, their licences (16.4)
 src/hud/hud.js, src/style/hud.css            in-match HUD + touch controls (hud agent)
 src/hud/ink.js             a side's colour as ink: lifted until it can be read over a dark edge (13.18)
+src/hud/arcs.js            who hits me: where the red arc stands on the glass and which edge glows (13.18); sums only
 src/ui/screens.js, src/style/screens.css     menus, lobby, end, settings   (screens agent)
 src/client/app.js, src/client/move.js, src/ui/move.js, src/style/app.css, app/   the game on the Home Screen, and the player's progress on its way there (14.13)
 src/audio/audio.js         sound engine                                (audio agent)
@@ -93,6 +95,13 @@ where the picture has the sun and where the game draws it. `PT_COST=120` adds wh
 `--list 1` prints the names. The all-round photographs behind it are fetched into `.tmp/panos` (or `PT_PANOS`) and are
 for looking only.
 
+Play with friends is judged with photographed people in the same places: `node tools/irlset.cjs <tag> [--only day8,room3,...]
+[--moments all|hit,missed,struck,beside,...] [--tier phone|high|low]` writes `shots/irl/<tag>-<tier>-<scene>-<moment>.png` and, in
+`<tag>-<tier>-numbers.json`, what the game knew at that moment beside what is true (`tools/irlfolk.cjs`: where his shot is drawn and
+where his phone is, where the arc of a hit points and where he stands, how much of an edge glows). `tools/irlfilms.cjs` makes the
+films, `tools/irlway.cjs` walks the way in (15.9) with two to six phones and, with `--only photo`, with a photographed friend.
+`PT_PANOS`, `PT_PEOPLE` and `PT_FINDER` say where the places, the cut-out people and the finder lie; none of them is in this folder.
+
 ## 2. Conventions
 - Arena frame: metres; x east, y up, z south (north = -z). `yaw` = compass heading in DEGREES, clockwise from north
   (0 = looking at -z, 90 = +x). `pitch` in degrees, up positive, clamp to [-80, 80]. Use `U.dirFrom(yaw, pitch)`.
@@ -131,7 +140,7 @@ rotates `#stage` by 90 degrees. So: sizes come from `View.w / View.h`, pointer p
 Menus (home/lobby/end) are not locked: they must work in portrait and landscape.
 
 ## 4. State `G` (core/state.js)
-4.1 Top level: `phase, world ('sim'|'ar'), role (null|'solo'|'host'|'guest'), meId, now, dt, set, clock {left, countdown},
+4.1 Top level: `phase, world ('sim'|'ar'), role (null|'solo'|'host'|'guest'), meId, now, dt, set, clock {left, countdown, walk},
 players (Map), self, ents {turrets, drops, zone, wave}, teamScore {1,2}, lobby {players, canStart, why}, result,
 input, pose, net {code, status, ping}, origin {lat,lon}|null, cfg, profile, paused, test`.
 `set = { mode: 'ffa'|'team'|'zone'|'horde', mins, world, botCount, botLevel (1-3), hit: 'both'|'cam'|'gps' }`.
@@ -164,7 +173,7 @@ on the training range: applied 1:1 by the Client, never scaled by a sensitivity,
 correction in it: arbitrary zero, never nudged; what the training range aims by), heading (raw compass or null),
 fix {lat, lon, acc, t}|null, acc, camera (stream live), seen (true/false = person in the sights, null = unknown),
 box and found (that person on the stage, and as directions: 13.10), others (everybody the looks show, the person in the
-sights too: the list of 11.2.1; null while the camera check does not look), dark, blind (13.13), anchor (true = no usable GPS, player is pinned at the arena origin), last (where GPS had me before it was let rest, `{lat, lon, acc}`; null as soon as there is a new fix),
+sights too: the list of 11.2.1; null while the camera check does not look), look (the last look at the crosshair that said something: `{at, yaw, pitch, half}`, when, which way, half a side of its square in degrees), dark, blind (13.13), anchor (true = no usable GPS, player is pinned at the arena origin), last (where GPS had me before it was let rest, `{lat, lon, acc}`; null as soon as there is a new fix),
 thin (how bright each picture of the camera is beside one of the rate it was asked for before: 30 a second in dim light, 24 in the dark; by day 1, else 0.65 to 1, on every phone; the night picture makes up for it, 14.13), err (readable)`.
 
 ## 5. Bus events
@@ -175,16 +184,23 @@ Emitted by Client unless noted. `mine` = I did it, `me` = it happened to me. Pos
   `result {result}` (Client: the match ended and was paid; `G.result` is set)
 - `shot {by, w, o, d, len, pellet, mine, hit: null | {kind: 'player'|'turret'|'world', id, zone, p, n}}` — one per
   tracer. For my own shots Client emits immediately from the local raycast; for others when the host event arrives.
+  `hit.real`: a thing of the real room, `hit.soft`: cloth, `hit.bare`: somebody may stand there, it is heard and not drawn (18.2).
+  A real friend's also has `sure` (2 the camera has him, 1 worked out, 0 nobody knows where he is; `o` is the phone in his hands: 13.24).
+- `mark {w, d, p, n, soft}` — a look has shown that nobody stands where a bare miss of mine went in: its hole and dust now (18.2).
+- `maybe {id, x, y, z, part, k}` — the first beat (13.20): my shot is at a real person whom the camera has, said in the frame of the shot (with the claim, when a later look found them), before the
+  host's word. `x, y, z` the point at the dot, as far away as they are; `part` head, body or legs by where the dot lies on them (only a guess, the host counts a body hit); `k` 0.5 to 1 how hard.
+- `near {by, w, x, z, d, o, miss, far}` — a friend's round went past me (6.1.3): `x, z` the point beside me, `miss` metres off, `d` the way it flew (level), `o` the phone in his hand, `far` metres to whoever shot; `x`, `z`, `d` and `o` are null when nobody knows where he is (13.24).
+- `soaked {id}` — my shot is at a real person who is just back in and cannot be hurt yet (13.20): it arrived and does not count. In the place of `maybe`.
 - `hitconfirm {to, zone, dmg, kill, head}` — my shot or gadget hurt someone (host-confirmed).
 - `flick {}` — the phone was snapped towards the ground (Sensors); Input reloads on it.
-- `damage {to, by, amt, src, zone, hp, absorbed, me, mine, fromYaw}` — anyone hurt. `src` = weapon id or
+- `damage {to, by, amt, src, zone, hp, absorbed, me, mine, fromYaw}` — anyone hurt. `fromYaw` is null when a friend did it and nobody knows from where (13.24). `src` = weapon id or
   `nade|rocket|turret|strike`.
 - `kill {by, to, src, head, streak, assists, first, mine, me, byName, toName}`
 - `streak {n, label, line}` — my streak milestone (from `STREAKS`).
 - `spawn {id, x, z, yaw, me}` · `reload {by, w, dur, mine}` · `swap {by, w, mine}` · `dry {}` (I pulled the trigger, empty)
 - `need {g}` — simple controls only: I asked for the grenade and none is ready (13.14); the HUD answers on its prompt line.
 - `chance {op, ...}` — the second chance of a run played alone (13.16): offered, an ad started or ended, taken, gone.
-- `gadget {by, g, from, to, dur, d, speed, maxT, mine}` — shield: dur; flash/nade: arc from->to over dur (boom follows);
+- `gadget {by, g, from, to, dur, d, speed, maxT, mine}` — `from` of a real friend is his hand as he is seen, or null (13.24). shield: dur; flash/nade: arc from->to over dur (boom follows);
   turret: placed at to; strike: target to, dur = warning; rocket: from + unit dir `d`, speed, maxT.
 - `boom {kind: 'nade'|'rocket'|'strike'|'flash'|'turret', p, r}` · `blind {id, dur, me}`
 - `turret {op: 'fire'|'die'|'expire', id, to, hit}` · `drop {op: 'call'|'land'|'pick', id, kind, x, z, eta, by, me}`
@@ -245,12 +261,21 @@ Friends 1 m and 100 m apart must see each other move alike, so nothing that is s
 - A shot fired before its shooter's own tag counts, their way (`trip` / 2) allowed for: both can go down. One life (13.2): when the
   last guest out went down less than that way + 0.1 s ago the round waits, not "in the tick"; if their shot tags the last one in,
   it is a draw. Nobody waits for drones, the host's own player, guests who left or older versions.
+- **The word of a hit does not wait for the tick** (`tellSoon` in host.js): what a person's shot has done to somebody (`shot`, `dmg`, with the `energy`, `reload` and `swap` that wait before it) leaves as soon as the host has
+  judged it, one message every 20 ms at the most. A tag (`kill`) goes with its tick as before, and whatever comes after it waits behind it; so does everything while a `spawn`, a wave or an upgrade waits: the
+  end of a round and the players' list belong together. So an event may come before the snapshot of its tick, which both versions always could read (`old`, 6.1.1). From the trigger to the mark at my dot, medians, two
+  guests: home Wi-Fi 47 -> 11 ms, good line 86 -> 59, mobile 177 -> 153, bad line 295 -> 275; the host's own hits 50 -> 0; a friend hit by the host at home 54 -> 6. Costs 2 % more bytes to a guest. Shots that hit nobody go with the tick.
 ### 6.1.3 Drawing other people (`src/client/playback.js`, one per player in client.js)
 - Poses are played by when they were true, not by when they came. The delay covers 85 % of the waits of the last 4 s, 0.03 to
   0.35 s behind the quickest news, and moves by at most 0.1 s per second. Gaps: up to 0.25 s of fading last movement, then the
   figure stands still; a wrong guess is mended at up to 8 m/s, never by a jump. A respawn is a jump on purpose (`reset`).
 - News 0.4 s fresher than ever: my own phone slept, the line is learned anew at once.
 - Hosts without `at`: the old fixed 0.12 s; two snapshots less than 20 ms apart count as one.
+- **A friend's round that goes past me** is heard by what their camera saw, not by GPS. When a shot of a person in the real world hits nobody, and a look of the last 0.5 s shows somebody of the other side whose
+  body it passed by less than 1.5 m (`PAST_BY`, at their distance, and not if a wall before them stopped it), the shooter's phone names them as it would for a hit and says so with the shot (`near`, section 7). The
+  host passes it on right behind the shot, one every 0.15 s for each player; my phone lets it whistle and crack by on that side and that far off, and the bolt of this shot passes there too. What GPS says about a
+  friend's shot makes no whistle any more; bots and the yard are as before. With one opponent in the picture 90 to 100 of 100 such rounds are told, all on the right side, 0.1 m wrong, at any GPS and without a fix
+  (by GPS it was 20 to 26 of 100 at 5 m, 6 to 9 at 15 m, none without a fix). Among three friends close together the name is as often wrong as the name of a hit is (11.2.1): then the one beside them hears it.
 ### Tests and the line simulator
 - `test/unit/line.mjs`: clock and wires of our own (delay, jitter, loss in bursts, overtaking, a hole). `line.test.mjs` runs real
   Net + Host + Client, each phone on its own clock, over five lines (`far` = 0.4 s each way), and without the second channel.
@@ -264,7 +289,7 @@ Friends 1 m and 100 m apart must see each other move alike, so nothing that is s
 
 ### 6.2 `Host` (src/host/host.js) — authoritative rules. Pure logic: NO DOM, NO three.js. Must run in Node for tests.
 `active`, `H` (state), `init(ctx)`, `open(set)` (fresh lobby, active = true), `close()`, `onMessage(fromId, msg)`,
-`onPeer(id, what)`, `setOption(key, value)`, `addBot(level, team?)`, `removeBot(id?)`, `start()`, `rematch()`,
+`onPeer(id, what)`, `setOption(key, value)`, `addBot(level, team?)`, `removeBot(id?)`, `start()`, `next()` (15.9), `rematch()`,
 `alone()` and `forms` (6.3.1), `update(now)` (fixed steps of 1/TICK_HZ with an accumulator; forgive sleeps > 3 s like v1; skip while
 `G.paused && role === 'solo'`, shifting timers so nothing expires during a pause). Sends with
 `ctx.mods.Net.toAll / to`. `Host.init` calls `ctx.mods.Bots.init(ctx, api)`; `addBot` creates the player record then
@@ -454,7 +479,7 @@ Tracers (from `R.muzzle` for my shots, from the shooter's gun otherwise), muzzle
 sparks + small decals on boxes/ground (use hit normal `n`), energy bursts on player hits (bigger for head), kill
 bursts (neither on a real person in the real world: 13.20), explosions (flash, shockwave ring, sparks, smoke, scorch, `R.shake` by distance), flash burst, floating
 damage numbers for my hits (white body, yellow head, red kill; on the Pro screen only: 13.18), respawn beam, pickup sparkle, ambient dust.
-All pooled, scaled by `R.quality`, additive glow done with sprites (no post-processing).
+All pooled, scaled by `R.quality`, additive glow done with sprites (no post-processing). Whatever a real friend does is drawn where 13.24 has him.
 
 ### 6.11 `Props` (src/render/props.js) — `init(ctx, R)`, `update(dt, now)`; reads `G.ents` + bus events
 Turrets (tripod, rotating head following `yaw`, team light, firing flash, wreck on `die`), supply drops (crate under
@@ -527,49 +552,56 @@ step, a reload or a shot close by, the world steps back 2 dB while my health is 
   little duller; `headphones`: eight of the voices can go through an HRTF panner, front, back, above and below (from the first sound on: the engine is made with the setting). What
   sounds on stays where it is while I turn. A bot within 14 m that stands out of my view and is silent rattles now and then.
 - **Hits** come 20 ms (`HIT_GAP`) behind the crack of the shot that made them, which would swallow them.
+- **A real friend** is heard from where 13.24 has him, and from the middle, as far off as people stand in this place, when nobody knows. His own phone is heard too: does the camera have him within 8 m (`CLOSE`),
+  my copy of his shot is 6 dB softer and comes up over 30 ms (`BLUNT`), so that it has no second crack; never with headphones, never by GPS alone. The way the news took (`lineLag`) comes off the time the sound
+  would take, never below 0. A round that goes by whistles and cracks where his camera says so (`near`); until his phone has told a first one (`_told`: an older page never does), where mine has him; worked-out places make no whistle. Nobody real drops gear (`fall`).
+- **Being hit** on a phone that cannot buzz (no `navigator.vibrate`: an iPhone): the same blow again at 0.6 of its speed, which puts 7 dB more between 90 and 200 Hz.
 - **Time**: what falls due in the next 0.12 s (counted from `G.now`, the clock of the picture) is given to the audio clock
   for its own moment, less what the output lags, so that one long frame makes nothing late: the steps of a reload are within 20 ms of the hands, and no two reloads sound quite the same (2 % of pitch, 1 dB).
 - Every source leaves the graph when it has ended (`lab.state().alive` counts those that have not).
 
 ## 7. Protocol (JSON objects with `t`)
 Guest/own client -> host:
-- `{t:'hello', pid, name, ver, slots, mk: [m0, m1], skin, beam, use: [boost ids], level}` -> host answers `welcome`
+- `{t:'hello', pid, name, ver, slots, mk: [m0, m1], skin, beam, use: [boost ids], level, top?}` -> host answers `welcome`
   then `lobby` (or `phase`+`snap` when rejoining a running match; restore the record by `pid` as v1). The client sends
   only what its profile owns. The host sanitises every field: unknown or repeated blasters fall back to the defaults,
   marks outside 1-3 become 1, an unknown finish or beam becomes 'stock', `use` is cut to known boost ids, each once.
   The loadout is taken in the lobby; mid-match a hello only refreshes `use`, and only while the host holds no receipt.
+  `top` is the colour of my top, 0 to 7, only once I have said it (11.2.1, 15.3); a hello without it means: not said. It is taken in any phase.
 - `{t:'boost', use: [boost ids]}` — the receipt for the boosts the client used up, sent when play begins (an empty
   list too) and again on a repeated play message. The host takes one per player per match, only in countdown or
   play, only ids armed in that player's hello, and only `fair` boosts when `set.fair`.
 - `{t:'in', x, z, yaw, pitch, w, ads (bool; 2 = the second step of the scope), fix (bool), acc, seen, dark?}` — my pose. In AR `x,z` come from GPS via `G.origin`;
-  `dark: true` is said only while this phone's camera picture is too dark (13.13); with real cover also `hid` and `seats` (18.6);
-  before an origin exists (lobby) send `{t:'in', lat, lon, acc, fix}` instead.
-- `{t:'fire', w, yaw, pitch, hits: [{id, zone, dist} | {turret: id, dist}], n?}` — one trigger pull (all pellets). `n` (real world only): this
-  shot has found nobody yet and stays open, its running number.
+  `dark: true` is said only while this phone's camera picture is too dark (13.13), `adrift: true` only while no compass vouches for its `yaw` (13.24); with real cover also `hid` and `seats` (18.6);
+  before an origin exists (lobby) send `{t:'in', lat, lon, acc, fix, cam, find, aim?}` instead. `aim`: does the phone feel its own motion (true; false only once its camera has been on for 2 s without it; left out while nobody knows). `find` ('off', 'loading', 'on', 'failed': how far the finder of people is) goes along in the countdown too (15.9).
+- `{t:'fire', w, yaw, pitch, hits: [{id, zone, dist} | {turret: id, dist}], n?, near?}` — one trigger pull (all pellets). `n` (real world only): this
+  shot has found nobody yet and stays open, its running number. `near: [id, decimetres]` (real world only): it hit nobody and went past this player, minus = on their left as the shooter sees them (6.1.3).
 - `{t:'late', n, hits: [{id, zone, dist}]}` — whom the open shot `n` has hit after all (11.2.1). Judged as the shot itself would have been, once, no
   more pellets than it had left, at most 1.2 s after it. Not loose (`net/lane.js`): it must not overtake its own shot.
   **An older page at the other end** (somebody has the game of before open; `VERSION` is the same, both ways were played: hit, tagged, back in, the end of the round).
-  A new guest with an older host: `n`, `late` and `dark` mean nothing there and are skipped, so a shot that was fired before the camera had looked does not count after
+  A new guest with an older host: `n`, `near`, `late`, `adrift` and `dark` mean nothing there and are skipped, so a shot that was fired before the camera had looked does not count after
   all; everything else does. An older guest with a new host plays as it did before. In the short form of a pose `dark` stands where the older page keeps "the rest" and is
   a plain number there, which it skips (`lean.test.mjs`): a next field needs the same thought.
 - `{t:'reload', w}` · `{t:'swap', w}` · `{t:'use', g, x, z, yaw, pitch}` · `{t:'team', team}` · `{t:'bye'}`
 Host -> guests:
 - `{t:'welcome', id, ver, set, phase, hid: 1}` (`hid`: this host understands the `hid` of 18.6) · `{t:'kick', why}` · `{t:'hostbye'}`
-- `{t:'lobby', set, players: [{id, name, team, bot, host, fix, level, skin, beam, mk}], canStart, why}`; `set` also
-  carries `space` and `fair`.
+- `{t:'lobby', set, players: [{id, name, team, bot, host, fix, cam, find, aim, level, skin, beam, mk, top?}], canStart, why}` (`cam`, `find`, `aim`: null = the phone has not said, as an older page); `set` also
+  carries `space` and `fair`. `top` stands in this row and in the snapshot's only for who has said it. An older page does not know it, as host or as guest: nobody is asked
+  twice, no colour goes round, and who is who is told as without it (played both ways: `artest ages`).
 - `{t:'phase', phase: 'countdown'|'play'|'lobby', n, set, countdown, origin}` — `n` is the match number, counted up at
   every start. Only the copy that answers a hello may also carry `boosts: [ids]`: the receipt the host already holds
-  for that player, so a reloaded page does not use its boosts up again.
+  for that player, so a reloaded page does not use its boosts up again. `wait: [ids]` comes with a countdown that is said again while it stands still for a phone that is loading, `[]` when it goes on (15.9).
 - `{t:'snap', left, players: [4.2 fields without the derived ones], ents (4.4), score: {1, 2}}` every tick. Players
   carry `beam` and `mk` (the mark of the blaster in hand; 1 for drones and in fair matches), and `dark: true` while their own
-  phone says that its picture is too dark (13.13).
+  phone says that its picture is too dark (13.13), `adrift: true` while it says that its yaw is not tied to north (13.24; not said: it is).
 - `{t:'ev', e: [...]}` batched per tick, in order. Event kinds (`k`):
   `shot {by, w, o, d, len, n (pellets), hits: [{id | turret, zone, p}]}` (client ignores its own),
+  `near {by, to, off}` (right behind its `shot`: the shooter's camera saw it pass this player, `off` decimetres beside him, minus = on his left as the shooter sees him: 13.24),
   `dmg {to, by, amt, src, zone, hp, absorbed}`, `kill {by, to, src, head, streak, assists, first, worth?}` (worth: 13.2),
   `spawn {id, x, z, yaw}`, `reload {by, w, dur}` (the real time: mark and Fast Hands included), `swap {by, w}`, `gadget {by, g, from, to, dur, d, speed, maxT}`,
   `boom {kind, p, r}`, `blind {id, dur}`, `turret {op, id, to, hit}`, `drop {op, id, kind, x, z, eta, by}`,
   `zone {op, team, x, z}`, `wave {n, count}`, `say {line, to}` (`to`: null = all, a player id, or 't1'/'t2'),
-  `energy {id, amt, why}`, `toast {text, to}`.
+  `energy {id, amt, why}`, `toast {text, to}`, `near {by, to, off}` (right behind its `shot`; real world, real people only; -25 to 25 decimetres, 6.1.3; in short `['n', by, to, off]`, which an older page skips).
 - `{t:'end', n, result: {mode, reason: 'time'|'limit'|'wiped'|'left'|'last'|'quit', winner: {team, id, draw}, teamScore, waves, worth?,
   board: [{id, name, team, bot, k, d, a, score, heads, shots, hits, dmg, best (streak), awards: []}]}}`
   awards: `mvp, sharpshooter, headhunter, survivor, support` (humans and bots both eligible; at most one each).
@@ -582,7 +614,7 @@ Numbers on the wire: positions 2 decimals, angles 1 decimal.
   `set.botLevel` — FFA: all hostile; team/zone: split so teams are even with the human on Ember; horde: no fill.
   `ar` world: start needs a fresh GPS fix from every human (v1 `needFix`), except solo practice where a missing
   fix just pins the player at the origin. `canStart/why` explain what is missing. Origin = centroid of human fixes.
-- Countdown `RULES.countdown` s (players are placed on spawns in sim, cannot fire), then play for `set.mins`.
+- Countdown `RULES.countdown` s, or the time to walk apart when two or more real people are in the real world (`startSeconds`, 15.9) (players are placed on spawns in sim, cannot fire), then play for `set.mins`.
   The countdown is seen and heard in full: alone, a countdown frame that stalled (the range being built and first drawn)
   counts as a quarter second on the host, the most the page's own clocks step for one frame; with friends the host keeps
   real time and every client's countdown follows real time too, so after a stalled frame the numbers skip ahead and GO
@@ -615,7 +647,8 @@ Numbers on the wire: positions 2 decimals, angles 1 decimal.
   `strike_in` to players inside the radius whom the strike can hurt (real world: never its caller, 13.14),
   `strike_out` to the caller otherwise, `turret_up` to the owner, `last_life` in horde. `win/lose/draw` are said
   by the client from the result.
-- Connection: v1 behaviour — `away` after 15 s without `in`, dropped at 75 s, record kept for rejoin by `pid`;
+- Connection: v1 behaviour — `away` after 15 s without `in`, dropped at 75 s, record kept for rejoin by `pid`. A line that is
+  cut keeps its place in a running match for `LINE_KEEP` (20 s, 15.9); who taps Leave (`{t:'bye'}`) is gone at once;
   bots fill nothing automatically online. Host leaving ends the match for everyone (`hostbye`).
 - Results: board sorted by score; awards as in section 7.
 
@@ -840,6 +873,30 @@ distance and GPS error) cannot be them, not even at point blank: one opponent 70
 another one stands behind. `seen === false` is still the first question asked and still means nobody. A shot at somebody who is out is nobody's, however few are left, and one that is judged late as well: `Who` in
 stands.js says whether it is them, with these same sums (13.20). The host believes the distance the camera saw as far as
 both phones' GPS errors allow it (`claimDist`): a blast across the room is a whole blast.
+
+**Camera only, several opponents** (`set.hit: 'cam'`, every Room; `facing` in sights.js, `aimsAt` in client.js). No phone says where it is there, and before, the opponent with the least health got every shot. Now the same sum is used with what
+there is: where their phone points and where mine does. Whoever aims at me points their phone at me; an opponent does so at about every third moment (`AIMS`), nearly always for a second or two after they have hit me, hardly when they have just
+hit somebody else (`AIMED` = 3 s, from `dmg` events). Nothing tells them apart (no compass): the one with the least health, as before. The name of a moment ago counts for little (`KEEPS`). With one opponent left the person in the sights is
+them, as before. **The plate says no name while two fit about as well** (`q.lead` under `CLEAR`, also the gap to a team-mate; a name that stands goes at half of that, so it does not blink): `Lock.vague` for the plate over them,
+`G.self.target.vague` for the line under the dot; the health bar stays, and the shot goes to the more likely one. Compasses alone do not name a friend for sure: most of the people I look at are not aiming at me.
+  Five friends in a Room, Free For All, a stand-in finder, twelve looks at each: with every phone pointing at me 60 of 60 looks are right, with phones pointing any way 24 of 180 (a guess is one in five, 36 of 180 before); with five different tops 168 of 180.
+Tests: `test/unit/rightname.test.mjs`.
+
+**The colour of the tops** (`src/client/tops.js`; the question and the line in the lobby: 15.3). Compasses alone do not tell five friends apart, a top does. Who says it sends one number, 0 to 7: black, white, grey, red, yellow or orange,
+green, blue, pink or purple. Three real people or more in the real world and somebody else's colour known (`Tops.on`): then, when a look of the finder has found a body and only then, vision.js draws the chest (`chestOf`: the middle 40 % of
+the width, under the head, lower the more the box is only head and shoulders) and beside it the whole cut (that is the light of the place) into the small canvas that reads the brightness, and reads its 16 x 8 dots once: the first four
+looks at a body, then twice a second at most. Nothing is read of somebody whom the edge of the look cuts through: the middle of what is left is an arm or the wall. `readTop` makes eight likelihoods of them (a net of 209 numbers, learned on 668 tops in free photographs by day, in the shade, by lamp light and at night with a phone's grain). The dots are
+overwritten by the next look, never kept and never sent. The likelihoods are averaged for the track (`dye` in crowd.js); two who cross and swap keep their own.
+- **One more weight, never the judge** (`wears`, at most about 2.6 up and 2.8 down, in the same logarithms as the compass and the position): it is added to how likely somebody is, for opponents, team-mates and who is out alike, and never to
+  the misfit, so a wrong colour alone rules nobody out. Nothing read or nothing said weighs 0. The same colour twice says nothing between those two. stands.js uses the same weight.
+- With one opponent left the person in the sights is them, as before, unless a colour was read and a team-mate has said theirs: then the team-mate may be the better one.
+- **How good is the reading?** On photographs it has not learned from, the right one of eight comes first in 65 of 100 and is among the first two in 84 (day 68 and 86, shade 69 and 87, lamp 67 and 84, night 57 and 79). Yellow, green and blue
+  are read best; grey and white are often taken for each other, red under a lamp for pink.
+- **How good is the name?** Whole matches played in numbers by the real client, compass 20 degrees wrong, GPS 5 and 15 m outdoors, 3 to 8 players, with exactly those reading errors; looks with the right name, the wrong opponent, and
+  team-mates taken for an opponent, in 100. Room, Free For All: 36 and 42 before, 55 and 31 by the compasses, 79 and 11 with a colour each. Room, Team Battle: 53, 31 and 80 before, 69, 21 and 76, then 83, 6 and 17. Outdoors, Free For All: 56 and 31
+  before, 75 and 15. Outdoors, Team Battle: 65, 18 and 51 before, 77, 9 and 13. In the clothes people really wear (half of them black, white or grey, so some wear the same) the wrong ones are about twice as many as with a colour each, and still
+  fewer than without.
+Tests: `test/unit/tops.test.mjs`.
 
 **Two people or more in the picture: named together** (`together` in sights.js, `besideOf` in client.js). My own GPS and my compass are wrong by the same for everybody I see, so who stands left of whom, and who is nearer, says
 more about the names than where each phone puts one of them alone. The look that shows whoever is under the dot shows others too (`G.pose.others`, 11.2.1: the two nearest to them, seen within 0.4 s, not missed since). Every way to give
@@ -1236,8 +1293,8 @@ lines `final_min`, `boss`, `boss_down`, `perk`). Use them; do not re-derive them
   - A draw in free for all names the players who share the top: `winner.ids` (two or more ids; respawn rounds too).
     `matchOutcome` is `'draw'` for them and `'lose'` for everyone below; the results name them ("You and Viper tied
     at the top with 4 tags."). A host that sends no `ids` gives everyone a draw, as before.
-  - A player who joins or rejoins a running one-life round is out until the next round (a returning player keeps the
-    state their record had).
+  - A player who joins a running one-life round, or comes back to it after his place was given up (Leave, or 20 s without
+    a line: 15.9), is out until the next round (a returning player keeps the state their record had).
 - Result: `reason` may be `'last'`; board rows gain `out` (bool) and `w` (the blaster in hand at the end; all modes).
   The result gains `secs` (whole seconds of play, 0 when it ended in the countdown; the time a second chance stood on
   offer, 13.16, is not play).
@@ -1307,7 +1364,7 @@ lines `final_min`, `boss`, `boss_down`, `perk`). Use them; do not re-derive them
   the clock and the score (simple, 13.18).
 - One-life rounds: the score block shows who is still in instead of the tag target — ffa `#hudIn` ("IN" + number of
   players still in); team: each team's players still in. Tagged out: the screen reads "OUT THIS ROUND", keeps who tagged
-  me and with what, and shows "n still in" where the countdown was. No "BACK IN".
+  me and with what, and shows "n still in" where the countdown was. No "BACK IN". With friends in the real world: 15.9, "Who is out".
 - Boss: `#hudBoss` at the top centre (pro: under the score block; simple: at the very top, 13.18) — the boss's name and a health bar (`hp / hpMax`) while
   `G.ents.wave.boss` is alive; the first time in a match a hint "Aim for the head".
 - Upgrades: while `G.ents.wave.pick > 0` a banner "PICK AN UPGRADE" with the seconds left and "Tag one to take it" (simple: on the
@@ -1345,13 +1402,13 @@ lines `final_min`, `boss`, `boss_down`, `perk`). Use them; do not re-derive them
 - Names (originality): the rank names are Recruit, Runner, Marksman, Vanguard, Specter, Paragon, Apex. No name a
   player can read may be one of another game's names (`test/unit/names.test.mjs` holds the list and checks every
   `name` in `const.js` and `economy.js` and the phrases in `src/`).
-- The tag feed gives a name 11ch (as the target plate does), so a default call sign, "Player " and four digits, is read
+- The tag feed gives a name 11ch (as the target plate does), so a name of two words (`readyName`, 15.9) is read
   whole. On a narrow stage (`#hud.slim`) it is 10ch, which still holds it, and the line gives up some air between its
   parts instead, so that two long names stay clear of the banner in the middle.
 - A phone that enters a running real-world match without its lobby (joined by code, back after a reload or a lost
   connection) has camera, motion and location off: after 2.2 s the play screen offers one button, "Switch the camera
   on" (`#btnAimAsk`, the same place as "Switch on motion aim" on the range), which goes through 13.12 and then
-  `Flow.prepAR()` with the location only where the match uses it (15.2). Not while the player is down, not in solo practice, and not again after a refusal. While a sheet is
+  `Flow.prepAR()` with the location only where the match uses it (15.2). Not while the player is down (but a friend who came in while the round runs: 15.9), not in solo practice, and not again after a refusal. While a sheet is
   open over a match the HUD is hidden (stage class `sheet`), so no play button lies on top of it.
 - Solo practice in the real world when the camera or the motion sensors cannot be had: a page gives the sensors' own
   reason and two ways on, the range or try again (`askRange`, 15.2). Called without `refused` (tools, tests, a try-out)
@@ -1433,7 +1490,12 @@ numbers hang over the person in the picture, not over the spot their GPS reports
   4. else "No player in your sights". Friends found and tagged in the dark never make it say that it is too dark.
   A hit confirmed in the meantime (11.2.1) takes the words back, all four. The ground line of 13.13 goes first: for 4 s no hint comes beside it. Never in GPS-only matches or
   while the camera check is off.
-- **One place, one message.** Everything that is said while a match runs stands under the dot (`.h-prompt`), one line at a time. In this order (`promptKind`): a grenade beside me, a gadget without energy, who I got and "back in",
+- **"Too close. Step back."** (`tooClose` in sights.js, `Lock.near`). We both look at our phones, so two friends can walk into each other. Whoever is under the dot and fills so much of the picture stands at arm's length: one line under
+  the dot, one short buzz, and no plate over the face meanwhile (actors.js) nor a name beside the dot. It goes by how wide the looks see them (`box.span`, metres per metre away), not by the distance, which is a guess for somebody whom the
+  picture cuts off (3 m at 0.9 m). Wider than 0.42 in two looks and for 0.6 s; it stays 1.5 s at least and 3 s at most (it stands where Reload stands) and comes again after 5 s at the earliest. It never blocks the trigger, and it is for
+  anybody the camera sees, a player or not. Measured with the real finder on 86 people of free photographs, cut as a phone at that distance shows them: wide enough are 95 % at 0.9 m, 93 % at 1 m, 77 % at 1.25 m, 45 % at 1.5 m, 2 % at 2 m and nobody at
+  2.5, 3 and 4 m (the widest there: 0.35). Somebody much wider than tall, and not as tall as the picture is, holds the arms out to the sides: that is no measure and says nothing (`spanOf`), also about the looks before it. Otherwise, cut off at the side, they stay as wide as the widest look had them (`spanNext`). Tests: `near.test.mjs`, `finder.test.mjs`. `Lock.near` is true in the countdown as well, but the line itself stands only in play.
+- **One place, one message.** Everything that is said while a match runs stands under the dot (`.h-prompt`), one line at a time. In this order (`promptKind`): a grenade beside me, somebody at arm's length, a gadget without energy, who I got and "back in",
   "NAME is out", RELOAD, the hints above, low ammo, and last of all advice about the room: "Point at the floor and turn slowly" with its ring (17.3; `floorLine` in hud.js, kind `floor`). That one gives way to every other line, for 3 s to somebody in the sights, to every shot of mine and every hit on me (with 1.5 s it came for a blink again and again while somebody fought), for 4 s to a note in the corner, and comes
   back when the place is free; it is not there while I am out and not in a picture too dark for the network. The HUD tells the room in every frame whether its line is on the screen (`Room.read`), so its 7 s only run while somebody can read it.
   Before the match there is no fight: in the 3-2-1 the line stands under the number and nobody's name stands in the sights before "Go", in the lobby in the box with the camera and GPS checks, and "It is dark here ..." waits until it is gone (`careful` in engine.js).
@@ -1471,10 +1533,10 @@ Leaving a run must never throw away what the player did in it.
 
 ### 13.12 Before you play (`safetyFirst` in `src/ui/screens.js`) — orchestrator
 - Once per phone (`cfg.arSafety`), before the phone is first asked for its camera (15.2 says where): a sheet "Before you play" with a drawing and a
-  line each for Camera ("Shows your room. The picture never leaves this phone."), Motion ("You aim by moving the phone.") and Floor ("Clear it. Stay off
-  stairs, roads and roofs."): why the phone is about to ask, right before it asks ("Your phone asks next. Tap Allow."). "More" (`#btnSafetyMore`) has the whole
+  line each for Camera ("Shows what you see. The picture stays on this phone."), Motion ("You aim by moving the phone.") and Look up ("Keep apart. Stay off
+  roads and stairs. Never aim at strangers."): why the phone is about to ask, right before it asks ("Next, tap Allow."). True in a room and in a garden. "More" (`#btnSafetyMore`) has the whole
   of it: stop walking before you look at the screen, mind people who are not playing, and (`#scPrivacy`) that the camera picture stays on the phone and is
-  never sent or saved; with friends, the position, which bots this phone can see and a few open spots near the player (18.6) go only to the phones in the match, while it runs.
+  never sent or saved, also where the game tells friends apart by the colour of their top; with friends, the position, which bots this phone can see, a few open spots near the player (18.6) and the colour of the top, if they say it, go only to the phones in the match, while it runs.
   "Continue" (`#btnSafetyOk`) remembers it and carries straight on (the tap is the gesture the permissions need). Closing the sheet any other way starts nothing.
 - It is said here and nowhere a second time: the lobby has no note of its own. How to play keeps the lines for later.
 - This is true and must stay true: no camera frame leaves the page (the person detector runs in the page, the depth network in its worker: 16.7), and nothing
@@ -1567,7 +1629,7 @@ middle, everything is off at once (`nightOff` in the Engine).
 - A tap throws it at the spot under the crosshair (pulled in to the grenade's range), exactly as the pro button does.
   In the real world a phone held level looks at the horizon, so there a gadget thrown at nobody lands no farther
   than the play space's far ring (`spaceOf(set).far`: Room 6 m, Yard 13 m, Field 24 m). With someone in the sights
-  it lands at their feet, up to the gadget's own range.
+  it lands at their feet, up to the gadget's own range. What I see and hear of it is at the feet of the friend in my picture, whatever place the rules have for them (13.24); the message to the host is as it was.
 - In the real world nobody can step back from their own blast, so there a blast never hurts the player who caused it
   (grenade, rocket, airstrike), their own flash never blinds them, their own grenade raises no "get clear" warning,
   and the caller of an airstrike hears `strike_out`, never `strike_in`, from their own strike. On the training range a
@@ -1779,11 +1841,14 @@ screen (`cfg.controls: 'simple'`, the default) unless it says "pro".
     An upgrade's plate (its name and what it does, no health line) stays centred.
   - **Two sides**: "You 3 : 1 Them" under the clock, the numbers large in the colours of the sides, mine first whichever team I am in
     (`#hud.mine2`). The names of the teams are for the lobby and the results.
-  - **Who hits me**: an arc 33 % of the way out, one for each shooter, two at most; more hits of the same one light the same arc again. From the
-    front (24 degrees) it is half as strong: I see them, and it would lie on them. The edge on that side glows, at most three times a second.
+  - **Who hits me** (`hud/arcs.js`): a red arc on the rim of the glass, on the side it came from, one for each shooter, two at most; more hits of the same one light the same arc again.
+    The arcs stand on a flat ring, 47 % of the height up and down and 30 % of the width to the sides, so the one from the front is at the very top, above the plate of a friend three metres away
+    and no weaker than the others; on the side of the weapon and behind me they go out to the rim, outside Fire, and clear of the cut-out of the phone. Through a scope, with a boss's bar and on the
+    full screen: a circle (42 and 33 % of the height). **The edge** on that side glows, at most three times a second: a red band 11.5 % of the height deep on the edge it came from (two when it came from between them),
+    less than 12 % of the glass. Where a friend's arc points: 13.24; when nobody knows, there is no arc and all four edges glow, half as deep and softer.
   - **The marks of a hit** (`#hudHit`), five that differ in shape and not only in colour: body, head, armor (with a ring in its colour), a tag, a
     tag by the head.
-  - **The 3-2-1**: what is played on a strip along the top, the number and "Go" under it at a third of the height; both above the heads. No score yet.
+  - **The 3-2-1**: what is played on a strip along the top, the number and "Go" under it at a third of the height; both above the heads. With friends in the real world "Go" stands low and smaller (`#hud.pals`), so that it lies on nobody's name. No score yet.
   - **Edge pointers** (13.9): thin chevrons and type at the two edges at 42% of the height.
   - **The training range** has the very same screen as the real world: no joystick, the same rings in the same places.
   - **Left-handed** (`cfg.lefty`) mirrors all of it. Safe-area insets move the rings and the edge read-outs inwards.
@@ -2106,10 +2171,9 @@ The art, colours and names are ours; nothing here is taken from another game.
   Longshot's beam was already a line; it starts at the muzzle now and hangs 0.6 s.
 - A hit on a rig, a boss, or a body drawn on the range: the energy splash as before, plus one ring that opens where
   the shot lands (the pellets of one blast share a ring).
-- **A real person in the real world: nothing is drawn where the shot lands: no spark, no hole, nothing like a wound.** The
-  line from the muzzle is drawn, the Hud's marks at the dot, the number that counts up (13.10), and light in the shape of the
-  whole person ("Who is hit, who is out" below). This holds for my shots, other players' shots and turrets (a turret's event
-  names a place: a real person within 1.5 m of it counts).
+- **A real person in the real world: no mark, no hole, nothing red, nothing dark, nothing like a wound, ever.** Allowed at the dot, for my own shots, is one thing: the dust of the first beat ("The first beat"
+  below). Else the line from the muzzle is drawn, the Hud's marks at the dot, the number that counts up (13.10), and light in the shape of the whole person ("Who is hit, who is out"
+  below). Other players' shots and turrets draw nothing on a person (a turret's event names a place: a real person within 1.5 m of it counts).
 - A shot that lands on nothing ends in a small puff where it runs out (a glow and a wisp), when the bolt gets there;
   it is larger the further away it is, so it can be seen.
 - A rig going down: the rings and sparks as before with a white-hot heart, 10 chips of casing that leave glowing, tumble,
@@ -2136,6 +2200,12 @@ arrival, budgets). Pictures: `tools/fxlook.cjs` writes `shots/look/<label>-<scen
 
 #### Who is hit, who is out (`src/client/stands.js`, `src/render/bodylight.js`, `lock.js`, `actors.js`, `src/hud/hud.js`, `src/audio/audio.js`)
 Said to everybody, in the noise of a real game, at arm's length: by shape and word, never by colour alone.
+- **The first beat** (`firstBeat` in client.js, event `maybe`, 5): the host's word needs 11 to 800 ms, so what my own picture knows is said in the frame of the shot. When the last look shows a living opponent under the shot
+  (`G.pose.seen`, and somebody is named; never by compass and GPS alone): a soft light round them, 0.4 of that of a hit, standing (`touched` in bodylight.js); at the dot a breath of pale dust (8 cm for every metre, at least 16 cm, at most half a metre: a little wider than the dot), and three to
+  five short sparks, gone in 0.15 s (`onMaybe` in fx.js); a short dull thud 20 ms after the bang (the recording `wall_soft`, a round into cloth), 8 dB under the sound of a hit. No mark, no number, no word, no health: those are the host's. When his word comes the light climbs
+  on to the whole one: one flash, not two (`upAt`; never more than three climbs a second, whatever the line, also when he refuses all). If none comes it has faded after 0.6 s. Held fire: a light that stays, dust that
+  hangs, sparks at most every 0.36 s. "Reduce motion": weaker, the dust stands still, no sparks. A shot that stays open (11.2.1) has its first beat when the look has come, with the claim.
+  From the trigger to the first answer: 0 ms on every line (before: 47 to 814 ms, the host's word). Of 324 such shots the host refused none.
 - **I hit them**: the person themselves lights up: white light in the shape of somebody standing, where the camera has them
   (`Lock.body`, from the whole `G.pose.box.body`, every frame). In a burst it is one
   light that stays, never more than three pulses a second. The health bar on their plate is 7 px high; what the hit took
@@ -2146,7 +2216,7 @@ Said to everybody, in the noise of a real game, at arm's length: by shape and wo
   (under 100 ms: shots, hits, buttons) are left out: a new one would end it (`Input.rumble`).
 - **They are out, for everybody whose phone can tell that it is them**: one light runs down them from head to foot, then a dark cover with light
   stripes from the shoulders down for as long as they are out, and over the head their name, OUT and the seconds until they are
-  back (one life: no seconds). Then BACK IN for 1.2 s. The mark never covers the dot. Two marks that would lie on each other:
+  back (one life: no seconds). Then BACK IN, as long as nobody can hurt them (below). The mark never covers the dot. Two marks that would lie on each other:
   the further one goes above the nearer one. The lock stays on a person who is out while the camera has them (`Lock.out` = their id), in the sights or beside them (13.10).
   When a look says that nobody stands there any more the cover goes at once (`Lock.body.k`, 24/s: no stripes on an empty path) and the mark fades where it is
   (`Lock.going`); it does not slide to where GPS puts them. At the edge of the picture the mark is held in and its arrow points out to them (`is-l`, `is-r`).
@@ -2161,7 +2231,10 @@ Said to everybody, in the noise of a real game, at arm's length: by shape and wo
   the time beside the dot (harder scenes 9 > 23 %) and 73 > 76 % (51 > 56 %) under it. A mark beside the dot lies on somebody who plays on for 2.2 % of its time, 0.02 s a match: 1 to 2 % in a room, 1.5 to 3 % outside, and where a phone
   says 5 m and is 20 m wrong 5 to 16 % (0.04 s a match; before `ASIDE` 37 %, 0.3 s). OUT on somebody who plays, all marks together, is no longer than before (1.05 > 1.04 s a match, 2.11 > 2.05 s); only when somebody walks close past the
   one who is out, it is (2.30 > 2.55 s): the sign stays with the one who is out, and they stand in one place for a moment.
-  Back in: it says so there for 1.2 s. All lights are one draw call.
+  Back in: it says so there as long as their guard lasts (`RULES.spawnGuard`, 2.5 s), and 1.2 s where nothing is said of one. All lights are one draw call.
+- **Just back in, and nobody can hurt them yet** (`guard` of a real person in the real world): BACK IN stays with a small blue shield at its end, the shield of my own health; where no BACK IN stands (the first seconds of a round) the shield is
+  on their plate beside the name. Round them in the picture stands a thin quiet blue line that does not move or blink (`edge` in bodylight.js). My shot at them is claimed as ever, but it has no first beat: the shield jumps and one low tick says that it arrived and did not
+  count (`soaked`; before, 24 shots in a row said nothing at all). With their own first shot the guard is over: the next snapshot takes the line and the shield away, and BACK IN goes too once it has stood for 0.6 s.
 - **Where the signs may lie**: over the red name of the one my lock holds, never on it (above it, or past its end where there is no room above), and on no button: towards the sides of the glass a sign goes no lower than 48 % of the
   height, in the middle 86 % (`tickOuts` in hud.js). When I turn away, the mark of whoever has left the picture leaves the glass with them, on the side they left it on (`inView` in lock.js), and does not wait for a look.
 - **No mark on empty air**: when no look has confirmed the place for a while (`late`, 11.2.1: about half a second, longer on a phone with slow looks) light and stripes go 0.15 s later and the sign 0.3 s later, under the dot and beside it: the next look is often only a little
@@ -2180,7 +2253,7 @@ Said to everybody, in the noise of a real game, at arm's length: by shape and wo
   - 1: more likely the one who is out than anybody who is in, but not for sure: no sign, and the shot counts for nobody either, unless the player means it (a second of shots
     at the same person, `meant`).
   - 0: the tag goes to whoever is in and fits best (11.2.1). In between nobody knows (`Who.maybe`: in a room, or without GPS, somebody I have not seen since they were in):
-    nobody gets a name or a mark, and the news line, away from them, says "NAME is out", at most every 5 s and every 30 s in a one-life round.
+    nobody gets a name or a mark, and the news line, away from them, says "NAME is out", at most every 5 s and every 30 s in a one-life round: white with a dark edge, in the middle under the top, as large as the clock, for 2.5 s (`.h-say.is-loud`).
   - **The first name may be the wrong one** (three phones or more; in a match of two there is nobody else): in a room, without GPS, or where it is 15 m wrong, nothing tells two
     friends apart, so whom my first shot at somebody counts for is a guess (`Who.guess`: GPS, compass and size say `SURE` for nobody). If it was wrong, the host puts the other one out
     and the one in front of me plays on under their OUT. A name that was a guess therefore settles nothing for long: 1.8 s after the tag (`GUESS`; 0.9 s where it could have been two
@@ -2195,11 +2268,11 @@ Said to everybody, in the noise of a real game, at arm's length: by shape and wo
   that would last: four shots within 1.5 s or more at "somebody who is out", 3 s or later after they went out, and this person (`box.id`) is not them any more (`Who.refused`); the last of these shots counts already.
 - **A shot on the way from one friend to the next**: with looks of 200 to 350 ms the dot is on the second one before the camera has shown them. As soon as it has left the body of the last look (`passed`), a shot goes where
   the phone points by now (`aimOf`), under nobody's number (`idOf`), so it is not one more hit on the friend I have left, and a tag by it does not put OUT on them; the plate stays with the friend it stands over.
-- **I am hit**: the edge on the side it came from turns dark red, in three strengths, at most every 0.5 s; the arc is thicker
+- **I am hit**: what I hold is knocked away from the side it came from (13.24, "Being hit"); the edge on the side it came from turns dark red (a narrow band: 13.18), in three strengths, at most every 0.5 s; the arc is thicker
   for a harder hit; the number of my health jumps.
 - **I am out**: one white light (not with "reduce motion"), then until I am back: the picture without colour and dark to its
   edges, black and white tape round the screen, the weapon down, YOU ARE OUT, "Caught by NAME", with what, and the seconds as
-  large as they fit, clear of the buttons ("Out this round" and who is still in, in a one-life round). The sound `out` is made for the garden, not for my ears:
+  large as they fit, clear of the buttons ("Out this round" and who is still in, in a one-life round; with friends "Step aside and watch", 15.9). The sound `out` is made for the garden, not for my ears:
   three blows on a steel plate, each lower, then gear going down, 1 to 4 kHz, where a phone's speaker is strongest, over a second long. The buzz is three long ones. If we tagged each
   other the last line says "You also got NAME". **Back in**: nothing in the middle (the first bot stands there): the
   colour is back, my health lands, light at the edges, the action worked and two strokes that climb, a buzz; not at the start of a match and not over "Second chance".
@@ -2374,6 +2447,29 @@ What the judge and the review found, and what was done (`test/unit/reallook.test
   bearings into panoramas that have no depth; in the game Real cover (17) and the floor keep them off things.
 - **Open:** the cloth of a man close up. (The cast shadow that read as a cross is a body's now: 14.16; the glove has its
   stitching again: tools/hands.)
+
+### 13.24 Where a friend is when he acts (`src/client/whereis.js`)
+A bot stands where the rules have it. A real person stands where he stands, and his GPS place lies metres beside that: with phones that say 10 m, the red arc was wrong by 52 degrees in the median at 5 m and by 147 in
+the worst tenth, and in a room it never moved from the front. So everything that shows or sounds where a friend is goes through one helper: the arc, the edge, the pointer, his flame, light and tracer, his gun,
+his reload, a round that goes by, the hand that throws, his coming back in. The rules do not ask it: nothing of it is sent.
+- **`Where.of(v, now, shot, out)`** -> `{yaw, dist, height, wide, sure}`, from the first of these that knows:
+  1. the camera, which has him now or had him less than 1 s ago (`SEEN`, 2). `Where.see` remembers it every frame by the body on the glass: the person under the dot by the name the tag goes to, the others by the number
+     they had there, by `who`, or because they fit this friend clearly better than any other (`guess`, with the sums of sights.js);
+  2. he has just hit me, or just missed me as his camera saw it (`near`): the way his phone pointed, turned round, weighed with GPS (`turned`; near by GPS says next to nothing), for 2 s (`TOLD`, 1). Not while his phone says `adrift` (no compass, or none yet) or
+     mine has no compass;
+  3. GPS, where both errors together are under 0.35 of the distance (`TOLD`);
+  4. nobody knows (`sure` 0, `yaw` null). `dist` is always a guess at least.
+- **Shown**: his flame, the soft light on him and on the ground, and the tracer start at the phone in his hands: 72 % of his height, a quarter of his width beside the middle, never the face, at the distance of his body.
+  Three bright flames a second at most from one person (`BRIGHT`); every shot has the tracer the weapon gives it. Worked out only: tracer, no flame while the camera looks and does not show him. Not known: nothing is
+  drawn, no arc, all four edges glow softly, the sound is in the middle. A round that his camera saw pass me (`onNear`) goes by on that side of me as seen from where this helper has him.
+- **A grenade or flash at the friend I see** flies to half a metre before his feet and goes off there in my picture and in my ears (`seenThrow`, `seenBoom`); the message and the sums of the host are the old ones. Nobody
+  seen: where the rules have him, or 2.5 m straight ahead when the rules know no metre.
+- **Being hit**: weapon and hands are knocked away from the side it came from (`knock`, `KNOCK` in viewmodel.js): 17 to 22 px from 30 damage up, about 11 below, back within a quarter of a second, a third as far with the
+  sight up, 0.3 of it with reduced motion, three a second at most. The dot, the aim and the camera do not move. Bots' hits do it too.
+- **Measured** (sums of the game, 3 to 40 m, phones that say 5 to 15 m; before and now): the arc on a friend who hits me is off by 8 to 74 degrees in the median and 20 to 158 in the worst tenth, now 8 to 11 and 19 to 25.
+  The flight of my grenade is off by 14 to 59 degrees and 6 to 17 m, now on the friend in the picture. Real near misses that I hear: 6 to 26 % whistled, now 100 % when his camera tells, 83 % at 5 m and 35 % at 20 m when only mine
+  has him, none when nobody knows. By my camera alone 3 % whistle at 5 m that passed wider, and 42 % crack (7 % at 10 m, 1 % at 20 m); told by his camera none.
+- Tests: `whereis.test.mjs`, `friendplace.test.mjs`, `friendfx.test.mjs`, `viewmodel.test.mjs` (the knock), `client.test.mjs` (the throw), `test/e2e/audio.cjs --only friend`.
 
 ## 14. The armoury and the phones (owner direction) — overrides anything above that disagrees
 The owner asked for "all CS2 type weapons and the switch animations and the crosshairs and weapons and their damages and
@@ -2881,9 +2977,9 @@ seconds: `single-`, `burst-`, `last-`, `first-`, `scope-`, `walk-<w>`, `swingt-<
 - Particle layout: height is size * ASPECT. STRETCH does nothing to a billboard but above 0.5 marks it as glare (iAxis.z), which walls and floor do not cut off.
 - `Fx.wisp(x,y,z,k)`: one piece of the thread of smoke off my muzzle, from middle quality up, nothing while a solo match is paused. When and how thick: `threadOf` (muzzle.js): under half a second after one shot, about one second off a hot barrel, none with the sight up, where it would stand before the target. Muzzle light: one PointLight; shots pulse it by themselves, and the yard's stones take it too.
 - A burst into one spot makes one cloud, not one a round (`hangs`): half a second and half a metre long the rounds after the first only stir it (one faint jet for three). Eight held rounds made 24 pieces of dust, now 10 at most, and the man behind them stays in sight. Dust and the dirt of holes take 45 % of the hue of the place's light: the mean colour of a picture is half the colour of its things, and grey dust stood orange before a grey wall in a wooden room (red to blue 1.78, now under 1.4).
-- Hits: bots = cloth puff and lint, metal = sparks, ground = dust and chips. Arrivals, pickups, upgrades: dust only. No rings, beams, columns, blood. Real people: only the number.
+- Hits: bots = cloth puff and lint, metal = sparks, ground = dust and chips. Arrivals, pickups, upgrades: dust only, and none at all where somebody real comes back in. No rings, beams, columns, blood. Real people: only the breath of pale dust and the few short sparks of the first beat (13.20), the light round them, the quiet blue line of somebody who is just back in, and the number: no mark, nothing red or dark.
 - The hole of a round in the real world: 9 to 13 cm on a wall or thing the camera has seen (15 to 35 dots wide on a photo at 3.5 m before, 15 to 24 now), 14 to 20 cm on the floor, 8 to 10 s, the last 30 % of that fading (13 to 19 cm, 22 to 32 cm and 24 to 28 s before: the seen room drifts a little, and a hole that stays slides over the player's wall). Never on a wall the camera does not vouch for, never on a person. The yard keeps its holes. `bulletmark.test.mjs`.
-- BOOM[kind]: 60 ms of white, a small dark fire that is out in a fifth of a second, dust running out along the ground, stones, smoke that is gone after about three seconds, scorch (3.4 m for a grenade in the yard; 1.6 m at most in the real world, where only the spot under the blast is surely floor).
+- BOOM[kind]: 60 ms of white, a small dark fire that is out in a fifth of a second, dust running out along the ground, stones, smoke that is gone after about three seconds (over a real person pale and half as thick, `friendBy`), scorch (3.4 m for a grenade in the yard; 1.6 m at most in the real world, where only the spot under the blast is surely floor).
 - physics.js: makePhysics(boxes, yard) -> {step, run+io (no boxing), touch}; planThrow/sampleThrow plan a grenade's whole way from hand to the spot the host chose, with bounces off the floor and, in the yard, the outer walls. Pictures only, the host decides.
 
 #### Shadows and light
@@ -2984,20 +3080,23 @@ page. The look (colours, type, lines, motion) is in `src/style/tokens.css` and n
   it fills in the code as ever, and the service worker answers a page load whatever its query. What it costs: the name stands in the part of an address a server is asked for, so the site's host sees the call sign of whoever invites when a phone without a stored page opens the link; the code,
   and everything about the match, it does not see. The code counts whatever hangs on the link: a long name in another script, a full stop from a chat, a space written as `+`; `#CODE-Name` is read too. Both ways round with the live page: `tools/artest.cjs ages` (the link of each, opened on the other).
   Where the link is shown to copy by hand (the clipboard is blocked) its letters get smaller down to 10 px; one that is still too long for its field, as with a name in another script (150 signs), ends in three dots there. What is selected and copied is the whole link.
-  Behind the link stands a page of its own (`buildInvite`): "Mia wants to play", my name, `Join`, `Not now`. The name is asked here and nowhere else; who leaves it empty plays under the call sign.
-- **Before you play** (`safetyFirst`, once a phone, `cfg.arSafety`): 13.12. It comes with Solo practice, Join, Start match, the motion offer of the play screen and the phone check, always in front of the phone's own questions: "Your phone asks next. Tap Allow."
+  Behind the link stands a page of its own (`buildInvite`): "Mia wants to play", my name, `Join`, `Not now`. What happens while nobody answers, and who has no name yet: 15.9.
+- **Before you play** (`safetyFirst`, once a phone, `cfg.arSafety`): 13.12. It comes with Solo practice, Join, by itself in the host's lobby (15.9), Start match, the motion offer of the play screen and the phone check, always in front of the phone's own questions: "Your phone asks next. Tap Allow."
 - An iPhone answers the motion question only inside a tap: `Flow.join`, `Flow.create` and `Flow.practice` ask it there (`wantAim`); the camera may be asked later.
 - The location is asked for only where it decides something (`needsPlace`: the tag check uses it, or Hold The Zone). A room uses the camera alone: choosing Room sets the tag check to `cam`, Yard and Field to `both`, unless the host picked it himself (`S.hitPicked`). `Flow.create` starts a room that way.
 
 ### 15.3 The lobby
 - One screen, no scrolling. **Host**: the code large, the square to scan (a tap shows it over the whole screen, `.sc-qr-big`), `Send link` (the phone's own share sheet; `Copy link` where there is none, and beside it), who is in, what is played, `Start match`.
   Heard: `link_sent` when the link is away, `friend_in` (from the list of players, 6.14), `friend_ready` when a friend's phone is ready. The gold stands on Send link until somebody is in, then on Start match. An open seat says "Your friend: Send the link", then "Waiting for your friend…"; `Add bot` is the seat beside it, in the smaller team's column. Under four rows they are tall (`.sc-few`), over four low (`.sc-many`): eight players and all buttons are in view on 640x360. A name too wide for its row is written smaller before it is cut.
-- **Friend**: one plate "Get ready" with `I am ready` (`#btnPrepAR`), then "You are ready. Waiting for Mia to start." Who came by the link and has seen the note is asked by the phone without another tap (`autoReady`).
-- Rows: `Ready` · `Host` · `Getting ready` · `No camera` (never `Ready` while his phone says its camera is off; the host is just `Host` until Start has asked him); on the range the level. Tapping my own row changes my name (`.sc-m-name`), the arrow in it my team.
+- **Friend**: one plate "Get ready" with `I am ready` (`#btnPrepAR`), then "You are ready. Waiting for Mia to start." Who came by the link and has seen the note is asked by the phone without another tap (`autoReady`). While he waits three lines with small pictures teach the game (`.sc-tips`): "Put the dot on a friend.", "Keep Fire pressed.", "Hide behind real things." Where his phone said no, the headline says what is missing ("Your camera is off", "Your phone cannot aim yet", "Your location is off"), one line what helps on this phone, and the button tries again.
+- Rows: `Ready` · `Host` · `Getting ready` · `No camera` · `Cannot aim yet` · `No location` (never `Ready` while his phone says its camera is off or its finder of people is still loading; the host is just `Host` until he has been asked); on the range the level. Tapping my own row changes my name (`.sc-m-name`), the arrow in it my team.
 - **What is played** is one line with the picture of the mode (`#btnMatch`). The host opens the sheet "Match": four pictures, "Where do you play?", and behind "More" lives, length, bot skill, Fair play, tag check (`#lbMode #lbWorld`, `#lbLives #lbMins #lbSkill #lbFair #lbHit`). A friend opens "Rules": the same as a list
   (`#lbLivesNote`, `#lbSpaceNote`, `#lbFairNote`). `#lbWorld` is one question for place and world: Room, Yard, Field, Range.
 - While Start cannot be pressed the line beside it says why ("Waiting for a friend, or add a bot.").
-- Start asks the host's phone for what it still needs. What is refused is said on a card (`askRefused`, the same as for Solo practice) with `Try again` and `Start without it` (`#btnGoWithout`); nothing starts by itself. Only where his place decides something (15.2) does the host have a plate of his own ("Your location is needed here.", `.sc-asking`). A friend without a camera: "Mia has no camera on. You can still start."
+- **Three real people or more, in the real world**: every phone asks once an evening (6 h) "What colour is your top?" (`src/ui/top.js`): eight fields with a shirt and a word, one tap is the answer, `Skip` (`#btnTopSkip`) is one too. It comes when
+  nothing else is open and never with two players. Who came in while a round ran has seen no lobby: he is asked over the results, once the count is through (`lateTop`). It can be changed in the sheet with my name ("Colour of my top", `#btnTop`). Two or more in the same colour: one line under the players, "Two of you wear black. A jacket or a cap helps." (`.sc-same`),
+  and nothing more. What it is for: 11.2.1.
+- The host gets ready in the lobby (15.9); what his phone still needs when he taps Start is asked there. What is refused is said on a card (`askRefused`, the same as for Solo practice) with `Try again` and `Start without it` (`#btnGoWithout`); nothing starts by itself. Only where his place decides something (15.2) does the host have a plate of his own ("Your location is needed here.", `.sc-asking`). A friend without a camera: "Mia has no camera on. You can still start."
 
 ### 15.4 The stage and the pictures (`src/ui/stage.js`, `assets/stage-pack.js`)
 - Home and invite: the weapon in my first slot, large, on a table in the sun with our yard behind it: a still (`assets/stage/still.webp`), a cut-out of the weapon and the shadow this very cut-out casts. Nothing 3D runs for it.
@@ -3008,7 +3107,7 @@ page. The look (colours, type, lines, motion) is in `src/style/tokens.css` and n
 
 ### 15.5 Results
 Order: won or lost (gold, `#endTitle`) with one line why · my four numbers (`.sc-stats`) · XP and cash earned with the bar, the level and the balance · the table (Player, Tags, Out; more columns where there is room) · what every XP and cash was for (`.sc-paid`). `Play again` stands at the right of the bar at the bottom, always; `Shop` beside
-it. Alone in Last Stand there is no table (one row says nothing), against bots alone no podium, and where nothing was earned no list of it. The podium and the whole board stand together where both fit the screen (measured, `.sc-pod-swap`); where they do not, the podium stands in for the first three rows. After the first match in the real world a card under the table asks about real cover (17.4). A phone shows four columns of fixed width, so Tags and Out are whole beside any name; my own row is scrolled into view when it stands far down.
+it. Alone in Last Stand there is no table (one row says nothing), against bots alone no podium, and where nothing was earned no list of it. The podium and the whole board stand together where both fit the screen (measured, `.sc-pod-swap`); where they do not, the podium stands in for the first three rows. With friends in the real world the two sums are enough and what each XP and cash was for stays away. After the first match in the real world with a bot in it a card under the table asks about real cover (17.4). A phone shows four columns of fixed width, so Tags and Out are whole beside any name; my own row is scrolled into view when it stands far down.
 
 The numbers count up with a soft tick and close with one note (`ui_done`); a tap lands them at once and nothing ticks any more.
 
@@ -3027,6 +3126,48 @@ The numbers count up with a soft tick and close with one note (`ui_done`); a tap
 
 ### 15.8 How it was measured (`tools/walk.cjs`)
 A new player's way in photos, with taps, seconds, words on the screen, how much of a page fits and the smallest letters: `node tools/walk.cjs --only first|friends|sheets|match|end|shop|buy|words|trouble|still --size 932|844|667|640 --tag name`. Photos go to `shots/walk/`, never into the repo.
+
+### 15.9 With friends in the real world: into the match, out of it and back
+Overrides 13.5, 13.6, 13.12, 13.16, 15.2, 15.3 and 15.5 where they disagree. Walked and photographed with `tools/irlway.cjs` (two to six phones, a scene for the camera, a stand-in for the finder); host rules in `test/unit/way.test.mjs`.
+- **Time to walk apart.** Friends stand beside each other when the host taps Start. In the real world with two or more real people in, the countdown is `WALK_APART` (const.js) from Start to "Go": Room 10 s, Yard 15 s, Field 20 s (`startSeconds`; the host sends it as `phase.countdown`, an older page counts it
+  down like any other). Solo, practice, the range and a host alone with bots keep `RULES.countdown`. Until three seconds are left `G.clock.walk` is true: the picture is clear, the weapon is down, nothing of the HUD shows but the pause button, one large line "Walk apart" with the seconds and one small line
+  ("Look up. Three big steps or more." in a Room, "Look up. Spread out." in a Yard and a Field). The phone buzzes once at the start and once at three; a friend's phone gives the sound of the start too. Then the 3-2-1 as ever, with the card of the match, its sounds and its voice. The line of the floor look waits until the 3-2-1.
+- **Everybody gets ready in the lobby.** The host is asked what a friend is asked, as soon as his link is on its way (1.2 s later, so that "Link copied" can be read) or the first friend is in, whatever comes first (`autoReady`): the note "Before you play" once a phone, and its tap asks for camera, motion and, where the place counts, location.
+  Who knows the note is asked in the tap on Copy link itself; an iPhone, which answers only inside a tap, shows the note in between. A refusal is said once, on a card with `Try again`. A note that was closed does not come back: Start asks then. After Start nothing is asked any more.
+- **A phone that is still loading.** What finds people in the picture is about 9 MB the first time. Every phone says how far it is (`find`), and its row reads "Getting ready" meanwhile. Start is never refused for it: everybody walks apart, and if it is still not there `PHONE_HOLD` (3.9 s) before "Go" the clock stands (`holdForPhones`), `PHONE_WAIT` (10 s) at most, and the small line says for whom
+  ("Getting Mia's phone ready"). A phone that failed, said no, lost its line or says nothing (an older page) holds nobody; nor does any where the places alone decide (`hit: 'gps'`). An older page is told the same countdown twice a second and stands at 4. In play, a pull while my own phone still loads and there is nobody but people to hit uses no round (`notYet`, client.js),
+  and one line under the dot says "One moment, your phone learns to see people." With a bot in the match, or a person known by place, the weapon fires as ever.
+- **Names.** In one garden "who is that" has to have an answer, so nobody is "Player 9747". Create game asks once a phone, before the first code is made, "What should friends call you?" (`openName(opener, then)`, `cfg.named`): one field and one button beside each other in the upper half, above the keyboard; Enter goes on. Who has typed a name before is not asked. On the page of an invite
+  the field stands there anyway; the first Join with an empty field puts the cursor into it ("Type your name, or tap Join again."), the next one goes on. Who gives no name gets two short words, a colour and an animal (`readyName`, const.js: 104 of them, none of a bot, a weapon or a team). A stored name of the old kind is replaced when the page loads (`cleanProfile`), one that was typed never is;
+  a phone with an older page that still calls itself so gets such a name from the host (`cleanName`, host.js). The link carries only a name somebody typed.
+- **The friend is faster than the host.** Right after a link was sent the host's phone shows the chat, and a phone lets a page sleep then. So the page of an invite waits: 4 s without an answer, or a code nobody knows yet, and it reads "Waiting for Mia" ("Waiting for your friend" without a name), "It goes on by itself.", with my name and `Home` (`waitForHost`). It knocks again every 3 s, after
+  a minute every 8 s, for ten minutes (`nextTry`, net.js), only while the page is in front, and goes straight into the lobby; nothing is asked of the phone on the way, there is no tap (`Flow.join(code, { again: true })`). After a minute the line says "Ask Mia to open the game.". While one try is open the guest calls again every 4 s as long as the other phone has sent nothing back (`UNHEARD`).
+  A host who says that the game is over ends this at once ("This game has ended"). In the host's lobby the line beside Start says after the link is sent "Stay on this page. Your friends come in here."
+- **A lost line.** A reload, a call or a dead spot is not leaving. Whoever's line goes away in a match without `bye` keeps place, health and score for `LINE_KEEP` (20 s, `loseLine`, host.js; `p.lostAt`), and the round goes on with him in it. The others read "Sam lost the line. 20", and the number runs (`toast {text, who, left}`, `lineToast`; an older page reads the words alone), then "Sam is back." or "Sam left the match.".
+  Back with the same `pid` or on the same wire he goes on as he was; after the 20 s it is as when somebody leaves. The real person still stands there, so his friends can tag him all the same: his row in the snapshot is not `away`, for older pages too, and a reload is no way out of a fight. Bots leave him alone and his health does not grow. In the lobby and after the match nothing is kept. Leave says `bye` and is gone at once.
+  The page that was loaded again goes back by itself, without the card and without a tap ("Going back in…", `backIn`; `Flow.seat()` keeps the code for five minutes in the storage of this one tab; Leave and the end of the game forget it). Who is out of a round without having been tagged reads "Round over", not "Tagged out" (`fell`).
+- **The next round.** With friends the gold button of the results reads "Next round": one tap of the host and every phone is in the countdown, with its time to walk apart and no lobby in between (`Host.next`, `Flow.again`). Where it cannot start (nobody left, a place missing that the match needs) the lobby opens and says what is missing. To change the match or to wait for somebody there is the quiet
+  button "Lobby" (`#btnLobby`, `Flow.toLobby`, `Host.rematch`). His friends read "Mia starts the next round." Their phones say a `hello` when the result is in and whenever something is bought or put on over it, and the host takes that for the next round (`onHello` in phase `end`); a friend with an older page plays on with what he had until the lobby opens again. Alone it stays "Play again".
+- **Two friends are a duel** (`src/core/duel.js`, `rival`: I, one more real person and no bot, in any mode but Last Stand). Inside it is the same match; in words there is no team: the lobby has no team columns (not for one alone either), its match line and the card of the 3-2-1 read "You against Mia", "One life each.", the score reads "You 1 : 1 Mia", and the end says what happened in one line (`duelEnd`): "You got Sam", "Mia got you",
+  "You got each other", "Sam left". A win by number or time keeps Victory and Defeat with "You 40, Sam 31.". The results show one table without Ember and Frost. As soon as a bot or a third friend is in, everything reads as before. With three and more friends the small line of the end names the last tag: "Mia got Omar" (`lastTag`). With friends in the real world the band of the end stands at the top of the
+  picture (`.h-end.is-high`), off the friend and the OUT over him, in the place of the score.
+- **A phone without a location.** Outdoors with three and more the place helps to tell people apart (`hit: 'both'`); no phone can hold the others up with it. Who has none is waited for `FIX_WAIT` (10 s) from the moment he came or the game was moved outdoors (`needFix`, host.js); then the host reads "No location from Sam. You can still start.", and that row reads "No location". On his own page a no to the location is no mistake there:
+  "You are ready", nothing red. Only Hold The Zone and the tag check by location alone (`placeOnly`) still need every place.
+- **A phone that cannot aim.** Every phone tells the host whether it feels its own motion (`aim`, 4.2). Its row reads "Cannot aim yet" on every phone and the host "Sam's phone cannot aim yet. You can still start.": nobody is called ready who would stand there with a dot that does not move.
+- **Who is out, who comes late** (one-life rounds with friends in the real world, `tickRespawn`, `.h-respawn.is-pals`). Out: "You are out", "Caught by Mia", "Step aside and watch", and who is still in by name ("Still in: Noah, Lina", four names and "+ 2"); after 3.5 s it docks at the top and the round can be watched. Somebody who joins while a round runs has a page of his own
+  (`#hud.late`): "You are in the next round", how long this one lasts at most, who plays, and the gold button "Get ready" (`#btnAimAsk`), which asks for camera and motion now, in his tap, so that the next round finds him ready. No weapon, no buttons, no tape round the screen, and no black picture while his camera is off (`#hud.blank`: the page of the lobby). It goes by itself when the next round starts.
+- **When joining fails** every reason has its own sentence on the page of the invite, within 5 s, and one way on:
+
+  | What | What he reads | What helps |
+  |---|---|---|
+  | nobody answers (his phone shows the chat) | "Waiting for Mia", "It goes on by itself.", after a minute "Ask Mia to open the game." | nothing to do; `Home` |
+  | both phones answer, no line comes up (`walled`, net.js) | "Your two phones cannot reach each other yet. Join the same Wi-Fi." | goes on trying |
+  | no internet | "You are offline. Connect to the internet and try again." | goes on trying |
+  | the match server | "Could not reach the match server. Check your internet and try again." | goes on trying |
+  | opened inside another app, no camera there (`elsewhere`) | "Open this link in Safari to play." (Chrome on Android) | `Copy link` |
+  | the host closed the game | "This game has ended", "Ask your friend for a new link." | `Create game` |
+  | camera, motion or location refused | the headline of his lobby, see 15.2 | `Try again` |
+  | his line is lost in the match | "Reconnecting…" beside the health, once (no second one in the corner) | goes back in by itself |
 
 ## 16. The room: running the depth network, and the phone check (`src/room/`, `src/client/check.js`)
 
@@ -3331,11 +3472,11 @@ each: living room with one bot 45 -> 18 (nobody in sight 27 -> 15 % of the time)
 
 ### 17.4 The question and the switch
 
-Once, with the results of the first match in the real world on a phone that can: a card "Real cover", "Bots hide behind your real sofa and walls.", the size
+Once, with the results of the first match in the real world that had a bot in it, on a phone that can: a card "Real cover", "Bots hide behind your real sofa and walls.", the size
 of the download (22 or 26 MB), that the picture stays on the phone, "Get it" and "Not now" (`coverCard`, `makeCoverCard`). There the player knows what it is for, Play again stands beside it, and nothing waits for the answer: before the first match every question
 too many is one between him and the first shot. Playing on over the open question was no answer: it comes with the next results. After a match on the range nothing is asked. Never asked again, but for three cases: a line that broke for good; a graphics chip that got the known picture wrong (16.3); and a better
 network in a new version of the game than the one on the phone: "Real cover got better. It needs one new download of 22 MB.", with the megabytes that are missing. "Not now" turns the switch off then, and what only the old network needed (up to 26 MB) goes from the phone (`Depth.tidy`). The note keeps which files the yes was for (`files`, `Depth.key`), so no other ones are ever loaded on it. The download never starts by itself; it runs behind the game with a thin
-line ("Real cover 80 %" at the lower edge, with the dark edge of the HUD, 13.18; in the lobby in the action bar beside the reason for the wait, because free over the page it lay across a line of the cards), and goes on where it stopped when the page was closed in the middle of it (16.4). A phone that cannot says so once in one short line, after its first match in the real world (on the results, or at home), never over a match. What the phone can do is a question to its graphics chip (`Room.learn`): asked once on the first screen of a phone that can play in the real world and in the lobby of a real-world match, and
+line ("Real cover 80 %" at the lower edge, with the dark edge of the HUD, 13.18; in the lobby in the action bar beside the reason for the wait, because free over the page it lay across a line of the cards), and goes on where it stopped when the page was closed in the middle of it (16.4). A phone that cannot says so once in one short line, after its first match in the real world with a bot in it (on the results, or at home), never over a match. What the phone can do is a question to its graphics chip (`Room.learn`): asked once on the first screen of a phone that can play in the real world and in the lobby of a real-world match, and
 after a "Not now" or a phone that cannot only by the Settings. Settings has one switch "Real cover" with one line: what it does, how far the download is, or why
 this phone cannot. A phone that was judged too slow (at the try, by the pace, or by `order.js`), one that is out of memory and one whose page died twice (16.6): the switch goes off with it (`cfg.cover` false, the reason in the note), no later match begins it again,
 the line under the switch says why, and turning it on again is the new try; one that was too warm keeps its switch on and has real cover back with the next match. The night picture has no switch and no row in the
@@ -3595,8 +3736,14 @@ The normal (`Memory.normal`) takes its points from the side that goes on evenly,
 - A bot behind a friend is hidden by him, as by a door.
 - **A friend behind a real wall.** Whom the finder does not see is not hit: it says "nobody" and that is that (11.2.1). Where it has no word (still loading, failed, switched off, or black for 20 s: 13.13) GPS and compass decide, as in the version without real cover, also through a wall.
   Real cover adds nothing there on purpose: at 5 m of GPS error nobody can tell the wall before him from his own body, and a friend who cannot be tagged in the open would be worse.
-- A shot that meets nobody and ends on a real thing where a friend may stand draws no hole, no dust and no chips; the tracer still ends there (`towardsFriend` in client.js: within 4 degrees of where the camera last had somebody, for 2 s; or within 12 degrees, and up to 25 more as GPS and
-  compass know it, of where his phone says he is; with one friend only, whom the camera had in the last 5 s, the camera's place alone). Nothing on a person ever looks like a hit in a wall. The price: near friends some walls get no marks.
+- **A miss near friends.** A shot that meets nobody is always heard where it ends (`hit` of `shot` is the real wall; the ground of the real world too). Its hole, dust and chips are drawn too, unless somebody may stand there: then `hit.bare` is true and nothing at all is drawn
+  (`towardsFriend`, `pictured` in client.js). Nothing on a person ever looks like a hit in a wall. Who decides:
+  - *The picture*, whoever they are (a friend, a stranger, somebody who is out), when the last look (`G.pose.look`) is under 0.4 s old and had that direction in it, and it is not too dark: nothing within 0.3 m of a body it showed, or within 1 m where the wall is not at least 1 m behind them; else the mark is drawn, whatever GPS says.
+    Everybody it has shown in the last 2 s counts (`FOLK`), with 1.5 m/s for what they may have walked: a look that misses somebody never frees their place, also when crowd.js has let them go.
+  - *GPS and compass*, as ever, where the picture cannot tell (no finder, no fresh look, dark): within 4 degrees of where the camera last had somebody, for 2 s; or within 12 degrees, and up to 25 more as GPS and compass know it, of where his phone says he is; with one friend only, whom the camera had in the last 5 s, the
+    camera's place alone. They also keep their word about whoever is certainly more than 30 m away, where the finder misses people, if the wall is not well before them.
+  - A miss nobody could vouch for waits 0.25 s for the next look (the trigger asks for one at once): when that shows nobody there, the hole and the dust come then, 0.7 as large (event `mark {w, d, p, n, soft}`), else never.
+  Measured with looks every 0.1 s that find somebody 9 times of 10 and friends who walk (1, 2, 3, 5 of them, GPS 5 to 15 m), shots 8 degrees or more beside everybody: without a hole 0.3 to 4.3 % (before: 13 to 77 %), without a sound none (before: the same 13 to 77 %). Of 13,000 marks none lay on a body; with a finder that misses 4 looks of 10, or a phone that looks every 0.5 s, about one of a thousand.
 
 ### 18.3 Bots (hiding, coming round and walking by the furniture: only when one plays alone)
 Alone means one person in the match, whoever made it (`alone()`, 6.3.1): a match "for friends" nobody has come to yet is one. With friends the host gives his bots no room (`room()` in `host.js`): real things still stop sight and shots, for the host by his own room and for a guest by his `hid`, but no bot hides behind them or walks round them. Where they stand then: "Friends: where a bot is in reach", at the end of this section.
@@ -3729,7 +3876,7 @@ it came to rest: `x`, `z` and `y` (only above 5 cm). The host holds it to its ow
 same place and height. On the thrower's phone the picture is that very flight (`gadget` event, bus only: `plan`, `knocks`); other phones draw an ordinary way to the same place.
 14.14 holds: one grenade from the hand to the ground.
 - **At a friend in the sights** the room is not asked (`aimsAtPerson`): the grenade or flash flies to their place in the rules, as without real cover (13.14), in the picture and on the wire. That place is GPS's and lies 5 to 20 m from where the camera
-  shows them; the host measures the blast to it. Flown through the room the grenade stopped at the wall behind them, metres from it, and missed: in a made-up living room, 400 throws a case, GPS 15 m off hit 65 of 100 instead of 91.
+  shows them, so the thrower's phone shows and sounds the flight and the blast at the friend it sees (13.24) and sends the place of the rules; the host measures the blast to it. Flown through the room the grenade stopped at the wall behind them, metres from it, and missed: in a made-up living room, 400 throws a case, GPS 15 m off hit 65 of 100 instead of 91.
 - One that rolls on past the reach of the throw (26 m) or the edge of the field stops there on the thrower's phone too: every point of the flight is held to the host's limits before it is drawn and sent. Before, the
   picture could show it lying at 37 m while the blast went off at 26.
 - Aimed at the top of a thing it is thrown so that it stays there. When the first tries come off the edge, twelve more places and heights are looked at. Whether something can lie at the point is asked of the room (`Room.wall`, `flat`): the surface looks up, or 20 cm above the point one sees past it; a wall goes on upwards. In the made-up room, from the crosshair to where it lies, 1,132 of 1,152 throws at a sofa's top stay there. At a wall inside the play space it meets the wall where one aims; past the play space it lands on the far ring, on the floor.

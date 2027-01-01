@@ -17,7 +17,7 @@ const { launch, newPage, sleep } = require('../../tools/browser.cjs');
 const argv = process.argv.slice(2), opt = (k, d) => { const i = argv.indexOf('--' + k); return i >= 0 ? argv[i + 1] : d; };
 const SIZES = opt('sizes', '806x353,932x430').split(',').map((s) => s.split('x').map(Number));
 const GROUNDS = opt('grounds', 'sky,sand,floor,brick,dark').split(',');
-const STEPS = opt('steps', 'sun,sunlow,sunempty,sunreload,sunreload0,sunalert,sunnews,sunsaid,sunteam,sunhorde,sunscope,sunaim,countdown+ar,heal+ar,noheal+ar,boost+ar,respawn+ar,one+ar,oneteam+ar,floor+ar,floorcd+ar,load,enddraw+ar').split(',');
+const STEPS = opt('steps', 'sun,sunlow,sunempty,sunreload,sunreload0,sunalert,sunnews,sunsaid,sunteam,sunhorde,sunscope,sunaim,countdown+ar,walk+ar,heal+ar,noheal+ar,boost+ar,respawn+ar,one+ar,oneteam+ar,floor+ar,floorcd+ar,load,enddraw+ar,duelcount+ar,duel+ar,outfriends+ar,latefriend+ar,latewatch+ar,outloud+ar,endduel+ar,endduellose+ar').split(',');
 const LIST = argv.includes('--list'), PLATES = !argv.includes('--noplates'), RESULTS = !argv.includes('--noresults'), PICS = opt('pics', ''), TAG = opt('tag', 'now'), SCALE = 2;
 let failed = 0, total = 0;
 
@@ -211,6 +211,7 @@ async function drawn(page, lab, list, name, judge) {
     await page.goto(srv.url + '/.tmp/sun.html?test=1'); await page.waitForFunction(() => window.__ready === true, null, { timeout: 30000 });
     // the glass of a 14 Pro Max: in a browser tab the page starts right of the camera cut-out by itself; from the home screen it has all of it and the safe areas
     await page.evaluate((s) => window.__step(s), step + (w === 932 ? '+sa' : '')); await sleep(420);
+    if (step.startsWith('outloud')) await page.waitForFunction(() => { const n = document.getElementById('hudSay'); return n.classList.contains('is-loud') && +getComputedStyle(n).opacity > 0.99; }, null, { timeout: 6000 }).catch(() => { failed++; console.log('  FAIL the loud line never came'); });
     if (step === 'sunnews') await page.waitForFunction(() => +getComputedStyle(document.getElementById('hudBanner')).opacity > 0.99, null, { timeout: 6000 }).catch(() => {});      // a run of tags is said when the word OUT has gone
     await page.evaluate((on) => document.getElementById('hud').classList.toggle('ring0', on), step.startsWith('sunreload0'));
     await page.evaluate(halt); await page.evaluate(ink, null);

@@ -41,7 +41,7 @@ test('no picture can leave the phone: the source has no call that could send or 
   }
   assert.deepEqual(reads, {
     'client/sensors.js': 1,          // 32 x 32 grey, while the lens moves: has it moved yet?
-    'client/vision.js': 1,           // 8 x 8: how bright is the room?
+    'client/vision.js': 2,           // 8 x 8: how bright is the room? And 16 x 8: what colour are the tops (only when three friends or more have said theirs); the same small canvas, written over by the next
     'render/night.js': 1,            // one pixel, once, of the picture's coarsest copy: does this phone hand its camera over at all, or only black?
     'render/fx.js': 2,               // our own pictures of smoke, no camera
     'room/worker.js': 1,             // the small camera picture for the network: in the worker, overwritten by the next look

@@ -15,7 +15,7 @@ export const G = {
   dt: 0,
   // space: room | yard | field (real world); fair: stock blasters, no boosts; lives: 0 = respawn, 1 = one life each (ask livesOf / oneLife)
   set: { mode: 'ffa', mins: 5, world: 'sim', botCount: 3, botLevel: 2, hit: 'both', space: 'yard', fair: false, lives: 0 },
-  clock: { left: 0, countdown: 0 },
+  clock: { left: 0, countdown: 0, walk: false, wait: null },
   noHeal: false,          // the final minute of a match against people: health no longer grows back (SPEC 13.1)
   chance: null,           // the second chance on offer to me: { secs, cost, how: null | 'cash' | 'ad' | 'no', adUsed } (SPEC 13.16)
   endAt: 0,               // G.now when the result arrived; 0 outside a finished match
@@ -77,7 +77,7 @@ export function resetSelf(slots, marks) {
 }
 export function resetMatch() {
   G.players.clear(); G.ents = { turrets: [], drops: [], zone: null, wave: null };
-  G.teamScore = { 1: 0, 2: 0 }; G.result = null; G.clock = { left: 0, countdown: 0 }; G.paused = false; G.noHeal = false; G.endAt = 0; G.chance = null;
+  G.teamScore = { 1: 0, 2: 0 }; G.result = null; G.clock = { left: 0, countdown: 0, walk: false, wait: null }; G.paused = false; G.noHeal = false; G.endAt = 0; G.chance = null;
 }
 export const me = () => G.players.get(G.meId) || null;
 /** The numbers of the blaster in hand of a self-shaped object (weapon + marks), upgrades included. */

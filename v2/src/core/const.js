@@ -41,7 +41,7 @@ export const RULES = {
   energyPerAssist: 1,
   headMul: 1.6,
   assistWindow: 8,       // seconds: damage dealt this recently counts as an assist
-  countdown: 4,          // seconds of 3-2-1 before play
+  countdown: 4,          // seconds of 3-2-1 before play (with friends in the real world: WALK_APART)
   dropEvery: [40, 60],   // supply drop interval range (s)
   maxPlayers: 8,
   regenDelay: 5,         // seconds out of fire before health starts to grow back (SPEC 13.1)
@@ -152,6 +152,15 @@ export const SPACES = {
 export const SPACE_IDS = ['room', 'yard', 'field'];
 /** The space of a match settings object (unknown or missing -> yard). */
 export function spaceOf(set) { return SPACES[set && set.space] || SPACES.yard; }
+/** Seconds from Start to "Go" in the real world with two or more real people in: time to walk apart, by place (SPEC 13.5). Everybody else has RULES.countdown. */
+export const WALK_APART = { room: 10, yard: 15, field: 20 };
+/** A phone that is still loading its finder of people holds that clock PHONE_HOLD s before "Go", PHONE_WAIT s at most (SPEC 15.9). */
+export const PHONE_HOLD = 3.9, PHONE_WAIT = 10;
+/** Seconds a place in the round is kept for somebody whose line went away without a goodbye: a reload, a call, a dead spot (SPEC 15.9). Who taps Leave is gone at once. */
+export const LINE_KEEP = 20;
+/** With three and more outdoors the place helps to tell people apart. Nobody waits longer than this many s for a phone that has none (or said no): the game starts without it. Only Hold The Zone and the tag check by location need every place. */
+export const FIX_WAIT = 10;
+export const startSeconds = (set, people) => (set && set.world === 'ar' && people > 1 ? WALK_APART[spaceOf(set).id] : RULES.countdown);
 /** The same with real cover on, when the camera has seen how far the walls are (reach, metres; Infinity: open country, or not known): what was picked, and never bigger than the place is. was: the
  *  space it counted as until now; it does not go to and fro between two. */
 export function spaceSeen(set, reach, was) {
@@ -176,6 +185,14 @@ export const botHead = (w) => (w.pellets > 1 ? 1.25 : 1.6);
 export const botDmg = (w) => (BOT_DMG[w.fam] || BOT_DMG.rifle) * w.gap / (w.pellets * (w.burst || 1));
 /** Health of an ordinary Last Stand drone. More than a player's, so a wave still lasts with blasters that down a player in five hits. */
 export const WAVE_HP = 330;
+/** The name of somebody who gave himself none (SPEC 15.9): two short friendly words, never one of a bot or a thing in the game. readyName(number or text): the same one for the same. */
+const NAME_WORDS = [['Gold', 'Green', 'Pink', 'Lime', 'Mint', 'Plum', 'Grey', 'Coral'], ['Fox', 'Bear', 'Owl', 'Frog', 'Tiger', 'Panda', 'Koala', 'Otter', 'Seal', 'Lion', 'Duck', 'Robin', 'Goose']];
+export function readyName(of) {
+  let n = 0; if (typeof of === 'string') for (const c of of) n = (n * 31 + c.charCodeAt(0)) >>> 0; else n = Math.abs(Math.floor(of)) % 1e6 || 0;
+  const [a, b] = NAME_WORDS; return a[n % a.length] + ' ' + b[n % b.length];      // 8 and 13 have no divisor in common: 104 names one after another
+}
+const OLD_NAME = /^Player(\d\d| \d{4})$/;      // what the game of before gave: "Player 9747"
+export const isOldName = (n) => OLD_NAME.test(n || ''), isReadyName = (n) => { const [a, b, c] = String(n || '').split(' '); return isOldName(n) || (!c && NAME_WORDS[0].includes(a) && NAME_WORDS[1].includes(b)); };
 export const BOT_NAMES = ['Viper', 'Mako', 'Onyx', 'Rook', 'Kestrel', 'Jinx', 'Talon', 'Echo', 'Brick', 'Nova', 'Sable', 'Flint'];
 
 /** Last Stand bosses (SPEC 13.3): every BOSS_EVERY-th wave brings the next one. hp is for one human (+35% for each

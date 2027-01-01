@@ -13,6 +13,7 @@ import { makePhysics } from './physics.js';
 import { makeWorldCases } from './worldcases.js';
 import { SHEET_COLOR, SHEET_ALPHA, SHEET_SEQ } from './fxsheet.js';
 import { tintShare } from './roomlight.js';
+import { Where, SEEN } from '../client/whereis.js';
 
 const TAU = Math.PI * 2;
 const sat = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
@@ -879,9 +880,9 @@ function flame(x, y, z, dx, dy, dz, len, wide, k) {
   const g = P.glow, d = g.d, o = emit(g, SPR.cone, RAMP.flash, x + dx * len * 0.46, y + dy * len * 0.46, z + dz * len * 0.46, FLASH_LIFE, wide, wide * 0.8);
   axis(d, o, M_AXIS, dx, dy, dz); d[o + STRETCH] = len; d[o + MINPX] = 1.6; tint(d, o, FIRE, k); d[o + HOTK] = 1.4;
 }
-function muzzleFlash(w, x, y, z, dx, dy, dz, k) {
+function muzzleFlash(w, x, y, z, dx, dy, dz, k, bright = true) {
   const f = flashOf(w), g = P.glow, d = g.d, s = P.smoke, sd = s.d, size = k * rnd(0.85, 1.15) * (S.ar ? 1.12 : 1);
-  if (f.star > 0) {
+  if (bright && f.star > 0) {
     const o = emit(g, SPR.muzzle, RAMP.flash, x + dx * 0.05, y + dy * 0.05, z + dz * 0.05, FLASH_LIFE, f.star * size, f.star * size * 0.7);
     tint(d, o, FIRE, 1.15); d[o + ROT] = rng() * TAU; d[o + HOTK] = 1.6;
     flame(x, y, z, dx, dy, dz, f.tongue[0] * size * rnd(0.8, 1.2), f.tongue[1] * size, 1.1);
@@ -896,6 +897,15 @@ function muzzleFlash(w, x, y, z, dx, dy, dz, k) {
   if (S.q === 0 && f.smoke < 0.3) return;
   const o = emit(s, rng() < 0.5 ? PUFF : PUFF2, RAMP.smoke, x + dx * 0.12, y + dy * 0.12, z + dz * 0.12, rnd(0.35, 0.6) + f.smoke * 0.5, 0.05, f.smoke * rnd(0.85, 1.2) * k);
   vel(sd, o, dx * (1.2 + 2.4 * f.smoke), 0.3, dz * (1.2 + 2.4 * f.smoke)); sd[o + DRAG] = 4; sd[o + GROW] = 2; sd[o + ROT] = rnd(-3, 3); sd[o + ALPHA] = 0.16 + 0.24 * f.smoke; tint(sd, o, WISP, shadeAt(x, y, z));
+}
+/** A real person fires: is this shot's flame a bright one? Not more than three a second from one of them (SPEC 13.20). */
+const BRIGHT = 0.335, litAt = new Map();
+function brightNow(id) { const at = litAt.get(id); if (at !== undefined && S.time - at < BRIGHT && S.time >= at) return false; litAt.set(id, S.time); return true; }
+/** What his flame throws on him and on the ground before him: no drawn figure is there to take the light, so the light itself is drawn, soft and wide. */
+function softLight(w, x, y, z) {
+  const k = flashOf(w).star / FLASH.rifle.star * (S.calm ? CALM.light : 1), g = P.glow, d = g.d; if (!(k > 0) || S.q < 1) return;
+  let o = emit(g, SPR.glow, RAMP.fade, x, y - 0.1, z, 0.09, 1.5, 1.2); tint(d, o, FIRE); d[o + ALPHA] = 0.3 * k; d[o + HOTK] = 0; d[o + SOFTG] = 0.3;
+  o = emit(g, SPR.glow, RAMP.fade, x, 0.03, z, 0.09, 2.6, 2.2); axis(d, o, M_PLANE, 0, 1, 0); tint(d, o, FIRE); d[o + ALPHA] = 0.26 * k; d[o + HOTK] = 0;
 }
 /** After a burst a barrel smokes: how hot each of the last few shooters' is, and where its muzzle was (8 are remembered). */
 const HOTS = Array.from({ length: 8 }, () => ({ id: null, heat: 0, at: -9, x: 0, y: 0, z: 0 }));
@@ -1000,6 +1010,9 @@ function groundRing(x, y, z, fb, sh) {
     vel(d, o, ca * sp, rnd(0.1, 0.5), sa * sp); d[o + DRAG] = 5.5; d[o + GROW] = 2.4; d[o + ROT] = rnd(-3, 3); d[o + SPIN] = rnd(-0.8, 0.8); d[o + ALPHA] = 0.5; d[o + SOFTG] = 0.35 * size; tint(d, o, S.ar ? ROOMDUST : DUST, sh * 0.9);
   }
 }
+/** Real world: 1 where a friend stands within two steps, as far as my phone knows (whereis.js); else 0. */
+function friendBy(x, z) { if (S.ar) for (const p of S.G.players.values()) { const w = Where.real(p) && p.alive !== false && Where.of(p, S.G.now); if (w && w.sure && Where.hand(w, NEARBY) && Math.hypot(NEARBY[0] - x, NEARBY[2] - z) < 1.6) return 1; } return 0; }
+const NEARBY = [0, 0, 0];
 function explode(kind, x, y, z, r) {
   if (kind === 'flash') { flashBang(x, y, z, r); return; }
   const b = BOOM[kind] || BOOM.nade, g = P.glow, d = g.d, s = P.smoke, sd = s.d;
@@ -1007,6 +1020,7 @@ function explode(kind, x, y, z, r) {
   else if (!(r > 0)) r = 4;                                 // event without a radius
   const fb = Math.max(0.6, r * b.fb), floor = onThing(kind, y) ? -1 : floorUnder(x, y, z, 1.6), grounded = floor >= 0;
   const cy = grounded ? Math.max(y, floor + fb * 0.5) : y, sh = shadeAt(x, cy, z);
+  const by = friendBy(x, z), SMOG = by ? ROOMDUST : SMOKE, thin = by ? 0.5 : 1;      // over somebody real only pale, thin dust
   pushSmoke(x, cy, z, fb * 4, 9);
   // 1. the flash: sixty milliseconds of white light with a ragged heart
   let o = emit(g, SPR.glow, RAMP.flash, x, cy, z, 0.06, fb * 3.8, fb * 2.6); tint(d, o, HOT, 1.2); d[o + HOTK] = 1.6; d[o + AZ] = 1;
@@ -1017,14 +1031,14 @@ function explode(kind, x, y, z, r) {
     const a = (i + 0.3 * rng()) * 2.4, rad = i ? fb * rnd(0.45, 0.8) : 0, k = i ? rnd(0.5, 0.75) : 1;
     o = emit(s, i ? BALL : BURST, RAMP.burst, x + Math.cos(a) * rad, cy - size * k * 0.05 + (i ? rnd(0, 0.4) * fb : 0), z + Math.sin(a) * rad, b.last * rnd(0.85, 1.1) * (i ? 0.85 : 1), size * k, size * k);
     vel(sd, o, Math.cos(a) * (i ? 0.7 : 0) * fb, (i ? 0.45 : 0.3) * b.rise, Math.sin(a) * (i ? 0.7 : 0) * fb); sd[o + DRAG] = 1.2; sd[o + GRAV] = -0.12;
-    sd[o + ROT] = (i & 1 ? -1 : 1) * rnd(0.02, 0.35); sd[o + SPIN] = rnd(-0.05, 0.05); sd[o + HOTK] = i ? 0.55 : 0.9; sd[o + SOFTG] = fb * 0.35; sd[o + ALPHA] = 0.97; sd[o + AGE] = i ? -rnd(0, 0.04) : 0; tint(sd, o, SMOKE, sh * 0.86);
+    sd[o + ROT] = (i & 1 ? -1 : 1) * rnd(0.02, 0.35); sd[o + SPIN] = rnd(-0.05, 0.05); sd[o + HOTK] = i ? 0.55 : 0.9; sd[o + SOFTG] = fb * 0.35; sd[o + ALPHA] = by ? 0.7 : 0.97; sd[o + AGE] = i ? -rnd(0, 0.04) : 0; tint(sd, o, SMOG, by || sh * 0.86);
   }
   // the ground thrown up: dirt in jets, quick and steep, that hang for a moment as dust
   if (grounded) for (let i = 0, m = S.q > 0 ? 7 : 3; i < m; i++) {
     const a = (i + rng()) / m * TAU, lean = rnd(0.25, 0.9), v = rnd(4.5, 8) * Math.sqrt(fb / 1.9);
     o = emit(s, i % 3 ? DUSTY : PUFF, RAMP.smoke, x + Math.cos(a) * fb * 0.25, floor + 0.15, z + Math.sin(a) * fb * 0.25, rnd(0.9, 1.7), fb * 0.3, fb * rnd(0.9, 1.4));
     vel(sd, o, Math.cos(a) * v * lean, v * (1.1 - 0.5 * lean), Math.sin(a) * v * lean); sd[o + DRAG] = 4.2; sd[o + GRAV] = 1.2; sd[o + GROW] = 2.6; sd[o + ROT] = rnd(-3, 3); sd[o + SPIN] = rnd(-0.5, 0.5);
-    sd[o + ALPHA] = 0.85; sd[o + SOFTG] = fb * 0.2; tint(sd, o, S.ar ? ROOMDUST : DUST, sh * 0.72);
+    sd[o + ALPHA] = 0.85 * thin; sd[o + SOFTG] = fb * 0.2; tint(sd, o, S.ar ? ROOMDUST : DUST, by || sh * 0.72);
   }
   // 3. what is left hangs, drifts off on the wind and thins out
   const ns = Math.max(1, Math.round(b.smoke * SOFT.count[S.q]));
@@ -1033,12 +1047,12 @@ function explode(kind, x, y, z, r) {
     o = emit(s, i & 1 ? PUFF : PUFF2, RAMP.smoke, x + Math.cos(a) * rad, cy + fb * rnd(0.1, 0.9), z + Math.sin(a) * rad, rnd(1.7, 2.6) * b.hang, fb * rnd(1.0, 1.4), fb * rnd(2.8, 3.8));
     vel(sd, o, 0.35 + Math.cos(a) * 0.4, rnd(0.6, 1.1) * b.rise, 0.12 + Math.sin(a) * 0.4);
     sd[o + DRAG] = 0.35; sd[o + GRAV] = -0.08; sd[o + GROW] = 1.7; sd[o + ROT] = rnd(-0.6, 0.6); sd[o + SPIN] = rnd(-0.12, 0.12);
-    sd[o + AGE] = -rnd(0.15, 0.4); sd[o + ALPHA] = 0.5; sd[o + SOFTG] = fb * 0.5; tint(sd, o, SMOKE, sh * 1.1);
+    sd[o + AGE] = -rnd(0.15, 0.4); sd[o + ALPHA] = 0.5 * thin; sd[o + SOFTG] = fb * 0.5; tint(sd, o, SMOG, by || sh * 1.1);
   }
   // 4. sparks, thrown stones, and dust lifted off the floor
   sparks(g, many(b.sparks * 0.7), RAMP.spark, x, cy, z, 0, 1, 0, 1.05, 8, 20 * Math.sqrt(fb / 1.9) + 6, 0.18, 0.55, 0.018, HOT, 1.1, 0, 12, 0.3);
   if (grounded) {
-    const big = Math.min(fb * b.scorch * 2, S.ar ? 1.6 : 99);           // in a real room only the spot under the blast is surely floor: a wide mark would lie across a wall
+    const big = Math.min(fb * b.scorch * 2, by ? 0.9 : S.ar ? 1.6 : 99);           // in a real room only the spot under the blast is surely floor: a wide mark would lie across a wall
     decal(SOOTED, x, floor, z, 0, 1, 0, big, 26, 1, 0.03); P.decal.d[P.decal.last + HOTK] = 5; tint(P.decal.d, P.decal.last, CHAR);      // HOTK on a cold picture: denser
     groundRing(x, floor, z, fb, sh);
     dustRing(x, z, S.q > 0 ? 6 : 3, fb * 3.4, fb * 0.8, 0.5);
@@ -1306,6 +1320,7 @@ function myMuzzle(e, out) {
 }
 /** Where another shooter's bolts start: the muzzle Actors drew, else about 0.4 m ahead of their eye, lowered to the gun at 1.4 m. */
 function gunOf(e, out) {
+  if (e.sure !== undefined) { out[0] = e.o[0]; out[1] = e.o[1]; out[2] = e.o[2]; return; }      // a friend: the phone in his hands (whereis.js)
   const actors = S.ctx.mods && S.ctx.mods.Actors;
   if (actors && typeof actors.muzzle === 'function') {
     try {
@@ -1339,15 +1354,19 @@ function onShot(e) {
     const h = S.Arena.ray('sim', A[0], A[1], A[2], D[0], D[1], D[2], Math.max(len, 1) + 0.3);
     if (h.kind !== 'none') { len = h.t; ex = A[0] + D[0] * len; ey = A[1] + D[1] * len; ez = A[2] + D[2] * len; kind = 'world'; nx = h.nx; ny = h.ny; nz = h.nz; }
   }
+  // a friend (SPEC 13.24): nobody knows where he is: nothing is drawn. Worked out only: his tracer and its light, and no flame in empty air as long as the camera could show him there
+  const friend = e.sure !== undefined, pose = G.pose, near = !friend || e.sure === SEEN || pose.vision !== 'on' || pose.blind === true; if (friend && !e.sure) return;
   if (e.mine) myMuzzle(e, B); else gunOf(e, B);
   const sx = B[0], sy = B[1], sz = B[2];
   let dx = ex - sx, dy = ey - sy, dz = ez - sz;
   const L = Math.hypot(dx, dy, dz);
   if (L > 1e-3) { dx /= L; dy /= L; dz /= L; } else { dx = D[0]; dy = D[1]; dz = D[2]; }
   if (e.mine && !e.pellet && look.flash !== 0) pulseLight(sx + dx * 0.4, sy + dy * 0.4 + 0.1, sz + dz * 0.4, FIRE, 1.1 * (look.flash || 1), 6, 0.05);      // on the walls and people round me; the hands have their own
-  if (!e.mine && !e.pellet && look.flash !== 0) pulseLight(sx + dx * 0.3, sy + 0.1, sz + dz * 0.3, FIRE, 1.2 * (look.flash || 1), 6, 0.05);
+  const bright = !friend || (!e.pellet && brightNow(e.by));
+  if (!e.mine && !e.pellet && look.flash !== 0 && bright) pulseLight(sx + dx * 0.3, sy + 0.1, sz + dz * 0.3, FIRE, 1.2 * (look.flash || 1), 6, 0.05);
   if (S.q > 0 && !e.mine && !e.pellet && WEAPONS[e.w]) casing(e, sx, sy, sz, dx, dy, dz);
-  if (!e.mine && !e.pellet) { muzzleFlash(e.w, sx, sy, sz, dx, dy, dz, FLASH_SIZE[S.q]); if (S.q > 0) heatUp(e.by, e.w, sx, sy, sz); }
+  if (friend && near && bright && look.flash !== 0) softLight(e.w, sx, sy, sz);
+  if (!e.mine && !e.pellet && near) { muzzleFlash(e.w, sx, sy, sz, dx, dy, dz, FLASH_SIZE[S.q], bright); if (S.q > 0) heatUp(e.by, e.w, sx, sy, sz); }
   const bought = Array.isArray(c) && (CYCLE.includes(c) || Object.values(BEAM_TINT).includes(c)), every = bought ? Math.min(2, look.every) : look.every;
   if (L > 1.2 && (S.shots = (S.shots + 1) % 5040) % every === 0) addTracer(look, bought ? c : AMBER, sx, sy, sz, dx, dy, dz, L, !!e.mine);
   const delay = L > 1.2 ? Math.min(L / look.speed, 0.45) : 0, k = look.hit;
@@ -1357,8 +1376,24 @@ function onShot(e) {
   } else if (kind === 'turret') {
     metalSparks(ex, ey, ez, dx, dy, dz, c, k, delay);
     if (e.mine && hit.id != null) rememberHit(hit.id, ex, ey, ez);
-  } else if (kind === 'world') impactWorld(ex, ey, ez, nx, ny, nz, dx, dy, dz, c, k, delay, !!(hit && hit.real), !!(hit && hit.soft));
+  } else if (hit && hit.bare) return;                         // somebody may stand there (SPEC 18.2): nothing at all
+  else if (kind === 'world') impactWorld(ex, ey, ez, nx, ny, nz, dx, dy, dz, c, k, delay, !!(hit && hit.real), !!(hit && hit.soft));
   else if (L > 1.2 && (e.mine || S.q > 0)) fizzle(ex, ey, ez, L, c, k, delay);
+}
+/** A friend's round went past me, as their camera saw it (SPEC 6.1.3): the bolt of this shot (the last one drawn, if it drew one) passes where the whistle is, and not where GPS put it. In held fire that shows no bolt just now: one of its own, three a second. */
+let pastAt = -9;
+function onNear(e) {
+  if (!S.ready || !e || !vec3of(e.d, D) || !S.G.self) return;
+  const me = S.G.self, last = trN ? TRC[trN - 1] : null, own = last && !last.mine && last.age === 0 ? last : null; if (!own && S.time - pastAt < 0.33) return; pastAt = S.time;
+  let sx = me.x - D[0] * e.far, sy = EYE - 0.2, sz = me.z - D[2] * e.far; if (vec3of(e.o, A)) { sx = A[0]; sy = A[1]; sz = A[2]; }      // where they shoot from: the phone in their hand, or the gun that is drawn if that lies there
+  if (own) { const ax = own.x - me.x, az = own.z - me.z, far = Math.hypot(ax, az); if (far > 0.8 && -(ax * D[0] + az * D[2]) > far * 0.77) { sx = own.x; sy = own.y; sz = own.z; } }
+  const dx = e.x - sx, dy = EYE - 0.1 - sy, dz = e.z - sz, L = Math.hypot(dx, dy, dz) || 1;
+  if (own) { own.x = sx; own.y = sy; own.z = sz; own.dx = dx / L; own.dy = dy / L; own.dz = dz / L; own.len = L; } else addTracer(TRACER[e.w] || TRACER.pulse, AMBER, sx, sy, sz, dx / L, dy / L, dz / L, L, false);      // it ends beside me, where it leaves my sight: a slow frame shows it too
+}
+/** A look has shown that nobody stands where a shot of mine went in a moment ago (SPEC 18.2): its hole and its dust now, a little smaller. */
+function onMark(e) {
+  if (!S.ready || !e || !vec3of(e.p, A) || !vec3of(e.n, B) || !vec3of(e.d, D)) return;
+  impactWorld(A[0], A[1], A[2], B[0], B[1], B[2], D[0], D[1], D[2], AMBER, 0.7 * (TRACER[e.w] || TRACER.pulse).hit, 0, true, !!e.soft);
 }
 /** Is whoever was hit something this game draws (a rig, a body on the range)? In the real world a real person is the
  *  person in the camera picture: nothing is ever drawn on them where a shot lands or when they are tagged out - the
@@ -1367,6 +1402,17 @@ function drawnBody(id) {
   if (!S.ar) return true;
   const p = id == null ? undefined : S.G.players.get(id);
   return !!p && p.bot > 0;
+}
+/** The first beat (SPEC 13.20), all that is ever drawn at the dot on a real person: a breath of pale dust and a few short sparks, gone in 0.15 s. Nothing red, nothing dark, no mark. Held fire shares one burst of
+ *  sparks (never more than three a second) over dust that hangs on a little longer, so that it does not blink. "Reduce motion": dust that stands still, no sparks. */
+const BEAT = { life: 0.15, near: 0.16, far: 0.5, wide: 0.08, gap: 0.36 };      // seconds; metres at least and at most, and metres for every metre away: a little wider than the dot, which would hide less; seconds from burst to burst
+let beatAt = -9, shotOn = -9;
+function onMaybe(e) {
+  if (!S.ready || !e || stopped()) return;
+  const c = S.R.camera.position, dx = e.x - c.x, dy = e.y - c.y, dz = e.z - c.z, d = Math.hypot(dx, dy, dz) || 1, m = clamp(BEAT.wide * d, BEAT.near, BEAT.far), calm = S.calm, on = S.time - shotOn < BEAT.gap, s = P.smoke, sd = s.d; shotOn = S.time;
+  const o = emit(s, rng() < 0.5 ? PUFF : PUFF2, RAMP.smoke, e.x, e.y, e.z, on && !calm ? 0.24 : BEAT.life, calm ? m : m * 0.45, m); tint(sd, o, ROOMDUST); sd[o + ALPHA] = on ? 0.4 : 0.7; sd[o + ROT] = rnd(-3, 3); sd[o + GROW] = 2;
+  if (calm || S.time - beatAt < BEAT.gap) return; beatAt = S.time;
+  sparks(P.glow, 3 + Math.round(2 * (e.k || 0)), RAMP.flash, e.x, e.y, e.z, -dx / d, -dy / d + 0.3, -dz / d, 1.1, m * 4, m * 9, 0.06, 0.12, 0.011, HOT, 0.9, 0, 4, 0);
 }
 /** Real world: does a real person other than me stand within 1.5 m of this spot? (A turret's event names a place, not a player.) */
 function personAt(x, z) {
@@ -1443,7 +1489,7 @@ function onSpawn(e) {
   const p = S.G.players.get(e.id);
   if (p && p.perk) return;                                  // an upgrade target is set down (see onPerk)
   if (!e.me && p && own(BOSS_C, p.boss)) { bossArrive(e.x, e.z, BOSS_K[p.boss]); return; }
-  if (!e.me) arrive(e.x, e.z);
+  if (!e.me && (!p || drawnBody(e.id))) arrive(e.x, e.z);      // somebody real walks back in: nothing stirs the ground
 }
 function onDrop(e) {
   if (!S.ready || !e || typeof e.x !== 'number') return;
@@ -1477,7 +1523,7 @@ function clearAll() {
   P.decal.n = P.smoke.n = P.glow.n = 0; trN = 0; S.cases.clear();
   for (let i = 0; i < HOTS.length; i++) { HOTS[i].id = null; HOTS[i].heat = 0; HOTS[i].at = -9; }
   for (let i = 0; i < NUM_MAX; i++) NUMS[i].on = false;
-  lastHit.clear(); seenH.clear(); seenD.clear();
+  lastHit.clear(); seenH.clear(); seenD.clear(); litAt.clear();
   PEND.fill(null); PD[0] = 0;
   S.lightPeak = 0; S.light.intensity = 0;
   S.count = S.digits = 0; S.inst.instanceCount = 0; S.numInst.instanceCount = 0; S.mesh.visible = S.numMesh.visible = false;
@@ -1580,7 +1626,7 @@ export const Fx = {
     const yard = S.Arena.ARENA; S.roomPhys = makePhysics([], null, realRoom); S.yardPhys = yard ? makePhysics(yard.boxes, yard) : S.roomPhys; S.phys = S.roomPhys;
     S.cases = makeWorldCases(THREE, R.world);
     const bus = ctx.bus;
-    bus.on('shot', onShot); bus.on('swing', onSwing); bus.on('hitconfirm', onHitConfirm); bus.on('damage', onDamage); bus.on('kill', onKill);
+    bus.on('shot', onShot); bus.on('maybe', onMaybe); bus.on('mark', onMark); bus.on('near', onNear); bus.on('swing', onSwing); bus.on('hitconfirm', onHitConfirm); bus.on('damage', onDamage); bus.on('kill', onKill);
     bus.on('spawn', onSpawn); bus.on('drop', onDrop); bus.on('boom', onBoom); bus.on('turret', onTurret); bus.on('perk', onPerk);
     bus.on('phase', (e) => { if (e && (e.to === 'countdown' || e.to === 'home' || e.to === 'lobby')) clearAll(); });
     S.ready = true;
@@ -1619,5 +1665,5 @@ export const Fx = {
     return S.ready ? { instances: S.count, digits: S.digits, decals: P.decal.n, smoke: P.smoke.n, glow: P.glow.n, tracers: trN, cases: S.cases.count,
       drawCalls: (S.mesh.visible ? 1 : 0) + (S.numMesh.visible ? 1 : 0) + (S.cases.count ? 1 : 0), triangles: (S.count + S.digits) * 2 + S.cases.count * S.cases.triangles, quality: S.q, ar: S.ar } : null;
   },
-  _debug: { TRACER, ownStreak, OWN_T, caseKind, flashOf, FLASH_LIFE, S, P, SPR, atlas: () => ATLAS, rect: () => RECT, AW, AH, F: { PX, PY, PZ, AGE, S0, S1, TR, TG, TBL, SPRITE, STRIDE } },
+  _debug: { TRACER, TRC, tracers: () => trN, ownStreak, OWN_T, caseKind, flashOf, FLASH_LIFE, S, P, SPR, atlas: () => ATLAS, rect: () => RECT, AW, AH, F: { PX, PY, PZ, AGE, S0, S1, TR, TG, TBL, SPRITE, STRIDE } },
 };
