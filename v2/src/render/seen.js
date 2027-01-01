@@ -10,16 +10,17 @@ import { Who } from '../client/stands.js';
 import { Lock, figureOf, worldDir } from './lock.js';
 
 const LAST = 0.8, FADE = 0.3;            // seconds: so long a mark outlives the look that should have shown them and did not; the last of them it fades
-const FIRST = 0.6, IN = 14, HIDE = 24;   // how strong it is after one look, before a second one has shown them too; easing per second: coming, making way
+const FIRST = 0.7, IN = 20, HIDE = 24;   // how strong it is after one look, before a second one has shown them too; easing per second: coming, making way
 const CLOSE_IN = 0.3, FROM = 0.4, FROM_MOST = 46;      // the first time it closes in on them: seconds, from so much outside the body (a share of it, and px at most)
 const AGAIN = 3;                         // ... not when somebody stood marked about there so many seconds ago
 const BACK = 1.6, OLD = 1.2;             // whoever I turn away from keeps theirs so long, they may walk on; and a look that misses somebody who was last seen so long ago takes the mark away at once
 const STEP = 0.7, WALK = 1.5;            // metres, metres a second: whoever is found again so near to a mark that is going has it on
 const GLIDE = 14;                        // easing per second: from where the old mark stood to where the new look has them
 const AIR = 0.03, AIR_MIN = 4, AIR_MOST = 7, LEAST_W = 10, LEAST_H = 16;      // room between body and mark: a share of the body, px; half of the smallest one, px
-const HIGH = 0.215, OVER = 12;            // the name stands so many px over the mark, and never higher on the glass than this share of it: there it goes beside the head
+const HIGH = 0.215, OVER = 12;           // the name stands so many px over the mark, and never higher on the glass than this share of it (the score): there it goes beside the corner
+const UP = 0.185, EDGE = 8;              // whoever is taller than the picture has the mark as far as the glass goes: its top at this share of it, its foot so many px from the edge
 
-const mark = () => ({ on: false, o: null, born: 0, no: 0, at: -9, n: 0, t0: -9, good: -9, k: 0, out: true, from: 0, x: 0, y: 0, z: 0, w: 0, h: 0, nx: 0, ny: 0, nz: 0, beside: 0, nk: 0, who: null, side: 0, like: null, sure: 0, gone: false, asked: -9, sum: 0,
+const mark = () => ({ on: false, o: null, born: 0, no: 0, at: -9, n: 0, t0: -9, good: -9, k: 0, from: 0, x: 0, y: 0, z: 0, w: 0, h: 0, nx: 0, ny: 0, nz: 0, beside: 0, nk: 0, who: null, side: 0, like: null, sure: 0, gone: false, asked: -9, sum: 0,
   dir: [0, 0, -1], away: 0, px: 0, py: 0, bw: 0, bh: 0, ox: 0, oy: 0, ow: 0, oh: 0, off: -9 });
 const MARKS = Array.from({ length: 6 }, mark), F4 = [0, 0, 0, 0], DIR = [0, 0, -1], P2 = [0, 0], SAID = { who: null, like: null, side: 0, sure: 0, gone: false };
 
@@ -28,6 +29,8 @@ function onStage(cam, d, out) {
   const M = cam.matrixWorld.elements, P = cam.projectionMatrix.elements, a = M[0] * d[0] + M[1] * d[1] + M[2] * d[2], b = M[4] * d[0] + M[5] * d[1] + M[6] * d[2], c = -(M[8] * d[0] + M[9] * d[1] + M[10] * d[2]);
   if (!(c > 0.05)) return false; out[0] = (a * P[0] / c * 0.5 + 0.5) * View.w; out[1] = (0.5 - b * P[5] / c * 0.5) * View.h; return true;
 }
+/** The arena point that stands at px, py on the glass, as far away as they are. */
+function onGlass(cam, M, m, px, py, x, y, z) { worldDir(cam, px, py, DIR); m[x] = M[12] + DIR[0] * m.away; m[y] = M[13] + DIR[1] * m.away; m[z] = M[14] + DIR[2] * m.away; }
 /** How many metres is this direction beside the place where the mark stands? */
 const offBy = (m, d, away) => Math.hypot(m.dir[0] - d[0], m.dir[2] - d[2]) * Math.min(away, m.away || away);
 const yawDir = (o) => { DIR[0] = Math.sin(o.yaw * DEG); DIR[1] = 0; DIR[2] = -Math.cos(o.yaw * DEG); return DIR; };
@@ -50,7 +53,7 @@ function stand(m, o, cam, now, dt) {
   m.px = F4[0] + m.ox; m.py = F4[1] + m.oy; m.bw = F4[2] + m.ow; m.bh = F4[3] + m.oh; m.away = o.away; worldDir(cam, m.px, m.py, m.dir);
   if (o.at !== m.at) { m.at = o.at; m.n++; }
   // whom I have turned away from no look could have shown: the mark is there when I come back, until a look that should show them does not
-  const off = m.px + m.bw / 2 < 0 || m.px - m.bw / 2 > View.w; if (!(o.miss > 0) && (!o.late || (off && now - o.at < BACK))) m.good = now; else if (o.miss > 0 && now - o.at > OLD) m.good = Math.min(m.good, now - LAST + FADE * m.k);
+  const off = m.px + m.bw / 2 < 0 || m.px - m.bw / 2 > View.w; if (fresh(o) || (!(o.miss > 0) && off && now - o.at < BACK)) m.good = now; else if (o.miss > 0 && now - o.at > OLD) m.good = Math.min(m.good, now - LAST + FADE * m.k);
 }
 /** The mark of the person whom the lock's own plate hangs over: the nearest one there; null: none. By place, not by name or number: for a moment it hangs on where the last one stood. */
 function underPlate(M) {
@@ -59,11 +62,14 @@ function underPlate(M) {
   for (const q of MARKS) if (q.on) { const off = offBy(q, DIR, q.away); if (off < near) { near = off; m = q; } }
   return m;
 }
+/** Has a look shown them lately, and none missed them? */
+const fresh = (o) => o !== null && !o.late && !(o.miss > 0);
 /** May a mark stand on them now? Not on somebody who is out, or most likely is; not under the lock's own plate, as far as it is there; not at arm's length. */
 function allowed(m, held) {
   const o = m.o, no = Lock.state().no; if (m.gone) return 0;
   if (o && o.who !== null && o.who !== undefined) { const p = G.players.get(o.who); if (p && p.alive === false) return 0; }
   if (o && no > 0 && o.id === no && (Lock.near || Lock.maybe !== null)) return 0;
+  if (m !== held && m.who !== null && m.who === Lock.id && Lock.k > 0.3 && !fresh(o)) return 0;      // they stand over there by now, under the plate
   return m === held ? 1 - Lock.k : 1;
 }
 /** Who is it? One question a frame at most, the new ones first. The name goes with the number: as long as the finder follows the same person it stays, unless the looks say somebody else. */
@@ -71,9 +77,10 @@ function ask(sum) {
   let m = null; for (const q of MARKS) if (q.on && q.o && (q.asked !== q.at || q.sum !== sum || q.no !== q.o.id) && (!m || (q.asked === -9 && m.asked !== -9) || (q.asked === m.asked && q.at < m.at))) m = q;
   if (!m) return;
   const kept = m.no === m.o.id ? m.who : null, p = kept !== null ? G.players.get(kept) : null; nameOf(m.o, SAID); m.asked = m.at; m.sum = sum; m.no = m.o.id; m.gone = SAID.gone; m.side = SAID.side; m.like = SAID.like; m.sure = SAID.sure; m.who = SAID.who;
-  if (m.who === null && p && p.alive !== false && !m.gone) { m.who = kept; m.like = p; m.side = p.foe ? 1 : -1; }
+  if (p && p.alive === false) { m.gone = true; m.who = kept; return; }                // they have been tagged, and it is still them
+  if (p && (m.gone || m.who === null)) { m.gone = false; m.who = kept; m.like = p; m.side = p.foe ? 1 : -1; }
   if (m.who === null) return;
-  for (const q of MARKS) if (q !== m && q.on && q.who === m.who) { const a = kept === m.who ? q : m, b = a === q ? m : q, c = a.sure > b.sure + 1 ? b : a; c.who = null; }      // one name, one person: whoever had it keeps it, unless the other fits clearly better
+  for (const q of MARKS) if (q !== m && q.on && q.who === m.who) { const a = kept === m.who ? q : m, b = a === q ? m : q, c = a.sure > b.sure + 1 ? b : a; c.who = null; if (!fresh(c.o)) c.good = -9; }      // one name, one person: whoever had it keeps it, unless the other fits clearly better. What is left of a mark where nobody has been seen since goes with the name
 }
 
 export const Seen = {
@@ -94,14 +101,14 @@ export const Seen = {
       if (!m.on) continue;
       const o = m.o; if (o) stand(m, o, cam, now, dt); else if (onStage(cam, m.dir, P2)) { m.px = P2[0]; m.py = P2[1]; } else m.px = 1e5;
       const gone = now - m.good; if (gone >= LAST) { if (!o) { m.on = false; m.off = now; m.k = m.nk = 0; continue; } m.k = 0; }
-      const may = m.asked === -9 ? 0 : allowed(m, held), want = may * (m.n > 1 && !(o && o.late) ? 1 : FIRST), left = clamp((LAST - gone) / FADE, 0, 1);
+      // round the body, as far as the glass goes; the first time it closes in on them from outside
+      const t = clamp((now - m.t0) / CLOSE_IN, 0, 1), open = calm ? 0 : (1 - t) ** 3, air = clamp(m.bh * AIR, AIR_MIN, AIR_MOST), hw = Math.max(m.bw / 2 + air, LEAST_W), hh = Math.max(m.bh / 2 + air, LEAST_H), H = View.h;
+      m.w = 2 * (hw + Math.min(FROM_MOST, hw * FROM) * open); const half = hh + Math.min(FROM_MOST, hh * FROM) * open, top = Math.max(m.py - half, H * UP), foot = Math.min(m.py + half, H - EDGE), here = Math.min(m.py + hh, H) - Math.max(m.py - hh, 0) > LEAST_H;
+      m.h = Math.max(2 * LEAST_H, foot - top); onGlass(cam, M, m, m.px, (top + foot) / 2, 'x', 'y', 'z');
+      const may = m.asked === -9 || !here || G.self.alive === false ? 0 : allowed(m, held), want = may * (m.n > 1 && !(o && o.late) ? 1 : FIRST), left = clamp((LAST - gone) / FADE, 0, 1);
       m.k = Math.min(left, m.k + (want - m.k) * (1 - Math.exp(-(want < m.k ? HIDE : IN) * dt)));
-      const t = clamp((now - m.t0) / CLOSE_IN, 0, 1), open = calm ? 0 : (1 - t) ** 3, air = clamp(m.bh * AIR, AIR_MIN, AIR_MOST);
-      const hw = Math.max(m.bw / 2 + air, LEAST_W), hh = Math.max(m.bh / 2 + air, LEAST_H); m.w = 2 * (hw + Math.min(FROM_MOST, hw * FROM) * open); m.h = 2 * (hh + Math.min(FROM_MOST, hh * FROM) * open);
-      m.x = M[12] + m.dir[0] * m.away; m.y = M[13] + m.dir[1] * m.away; m.z = M[14] + m.dir[2] * m.away;
-      // the name: over the mark, or beside the head where the glass ends or the score stands
-      const top = m.py - m.h / 2 - OVER, high = View.h * HIGH; m.beside = top >= high ? 0 : m.px < View.w / 2 ? 1 : -1;
-      worldDir(cam, m.px + m.beside * (m.w / 2 + 4), Math.max(top, high), DIR); m.nx = M[12] + DIR[0] * m.away; m.ny = M[13] + DIR[1] * m.away; m.nz = M[14] + DIR[2] * m.away;
+      // the name: over the mark, or at its corner where the glass ends or the score stands
+      const over = top - OVER, high = H * HIGH; m.beside = over >= high ? 0 : m.px < View.w / 2 ? 1 : -1; onGlass(cam, M, m, m.px + m.beside * (m.w / 2 + 2), Math.max(over, high), 'nx', 'ny', 'nz');
       m.nk += ((named && m.who !== null && (m === held || m.who !== Lock.id || !(Lock.k > 0)) ? 1 : 0) - m.nk) * (1 - Math.exp(-IN * dt)); if (m.who === null) m.nk = 0;
     }
   },

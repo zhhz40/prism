@@ -30,7 +30,7 @@ const ASIDE = 20;                                  // metres: beside the dot no 
 const LONG = 3, MEANT = 1.5, MEANT_N = 4;          // refused(): seconds out, seconds of shooting, shots
 const GUESS = 1.8, KEPT = 4;                       // ... and when their name was only a guess: seconds out (half of it where it could be two others or more), then the first shot is enough; and seconds until nobody is said to be out there any more, shot at or not
 
-const S = { seen: new Map(), side: new Map(), box: null, mark: 0, lead: 0, is: null, strict: false, known: false, notId: null, notBox: 0, vainAt: -9, vainT: -9, vainN: 0 };      // seen: who the camera had, and where: id -> { yaw (degrees), away (m), t, box (its number, 0 = none), guess (how many others it could have been, Who.guess) }; side: the same, and what the looks beside the dot have added to it
+const S = { seen: new Map(), side: new Map(), box: null, mark: 0, lead: 0, is: null, strict: false, known: false, notId: null, notBox: 0, vainAt: -9, vainT: -9, vainN: 0 };      // seen: who the camera had, and where: id -> { yaw (degrees), away (m), t, box (its number, 0 = none), guess (how many others it could have been, Who.guess), any (the same, whoever was out counted too: named.js) }; side: the same, and what the looks beside the dot have added to it
 const ME = { x: 0, z: 0, acc: 0 }, P = { x: 0, z: 0, acc: 0, yaw: 0, top: -1 }, FIT = [0, 0];
 const others = (p) => !(p.bot > 0) && !p.isMe && p.id !== G.meId && !p.away;
 /** Who is out and who is in, as one number: when it changes, the same picture is judged anew. */
@@ -71,16 +71,16 @@ export const Who = {
 
   /** The camera has this person here, now. guess: what is known about their name (left out: what the phones say now, or, for somebody who is out, what they said before that). */
   remember(id, s, yaw, away, now, guess) {
-    const p = G.players.get(id), strict = S.strict; let aside; if (guess === undefined && p && p.alive !== false) guess = Who.guess(id, s, yaw, away);
+    const p = G.players.get(id), strict = S.strict; let aside, any = guess; if (guess === undefined && p && p.alive !== false) { any = Who.guess(id, s, yaw, away, true); guess = Who.guess(id, s, yaw, away); }
     if (guess !== undefined) { S.strict = true; aside = Math.max(guess, Who.guess(id, s, yaw, away)); S.strict = strict; }
-    note(S.side, id, s, yaw, away, now, aside); if (!strict) note(S.seen, id, s, yaw, away, now, guess);
+    note(S.side, id, s, yaw, away, now, aside, any); if (!strict) note(S.seen, id, s, yaw, away, now, guess, any);
   },
 
-  /** How many others who are in could it be as well, by GPS, my compass and the size in the picture? 0: it is them. More: their name is a guess, and what follows from it is no more than that. */
-  guess(id, s, yaw, away) {
+  /** How many others who are in could it be as well, by GPS, my compass and the size in the picture? 0: it is them. More: their name is a guess, and what follows from it is no more than that. all: whoever is out counts too. */
+  guess(id, s, yaw, away, all = false) {
     const me = whereIAm(), h = aimed(yaw), size = s.m > 0 ? s.m : away, part = s.m > 0 ? Number(s.part) || 0 : 0, dye = dyeOf(s.id), it = G.players.get(id); if (!it) return 0;
     fitOf(it, me, h, size, part, dye); const top = FIT[0]; let n = 0;
-    for (const p of G.players.values()) if (p !== it && others(p) && p.alive !== false) { fitOf(p, me, h, size, part, dye); if (top - FIT[0] < SURE) n++; }
+    for (const p of G.players.values()) if (p !== it && others(p) && (all || p.alive !== false)) { fitOf(p, me, h, size, part, dye); if (top - FIT[0] < SURE) n++; }
     return n;
   },
 
@@ -106,9 +106,9 @@ export const Who = {
 };
 /** The memory a question goes by: whoever is under the dot is judged by what was seen there, whoever stands beside it by all that was seen. */
 const had = () => (S.strict ? S.side : S.seen);
-function note(M, id, s, yaw, away, now, guess) {
-  let m = M.get(id); if (!m) M.set(id, m = { yaw: 0, away: 0, t: -99, box: 0, guess: 0, here: false });
-  if (guess !== undefined) m.guess = guess;
+function note(M, id, s, yaw, away, now, guess, any) {
+  let m = M.get(id); if (!m) M.set(id, m = { yaw: 0, away: 0, t: -99, box: 0, guess: 0, any: 0, here: false });
+  if (guess !== undefined) m.guess = guess; if (any !== undefined) m.any = any;
   for (const q of M.values()) if (q !== m && q.box > 0 && q.box === s.id) { q.box = 0; q.t = -99; }      // it was somebody else all the time
   m.yaw = yaw; m.away = away; m.t = now; m.box = s.id > 0 ? s.id : 0;
 }
