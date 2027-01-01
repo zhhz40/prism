@@ -14,9 +14,9 @@ const { buildRoom } = createRequire(import.meta.url)('../../build.cjs');
 const files = (dir) => readdirSync(dir).flatMap((f) => { const p = join(dir, f); return statSync(p).isDirectory() ? files(p) : /\.(js|css|html)$/.test(f) ? [p] : []; });
 
 test('every file is the one the notice names, byte for byte, and under GitHub\'s 100 MB', () => {
-  const note = readFileSync(join(ROOM, 'NOTICE.txt'), 'utf8'), rows = [...note.matchAll(/^\s*(\S+\.gz)\s+\S+\s+(\d+) bytes\s+([0-9a-f]{64})$/gm)]; assert.equal(rows.length, 4);
+  const note = readFileSync(join(ROOM, 'NOTICE.txt'), 'utf8'), rows = [...note.matchAll(/^\s*(\S+\.gz)\s+\S+\s+(\d+) bytes\s+([0-9a-f]{64})$/gm)]; assert.equal(rows.length, 5);
   for (const [, name, bytes, sum] of rows) { const z = readFileSync(join(ROOM, name)), raw = gunzipSync(z); assert.equal(raw.length, +bytes, name); assert.equal(sha(raw), sum, name); assert.ok(z.length < 30e6); }
-  assert.match(note, /Apache License 2\.0/); assert.match(note, /MIT License/); assert.match(note, /CHANGED for this game by tools\/room-net\.py/, 'the licence wants to be told');
+  assert.match(note, /Apache License 2\.0/); assert.match(note, /MIT License/); assert.match(note, /CHANGED for this game by tools\/room-net\.py/, 'the licence wants to be told'); assert.match(note, /EfficientDet-Lite0 \(the finder of people\), Apache License 2\.0/); assert.match(note, /CHANGED for this game by tools\/room-people\.py/);
 });
 test('the pieces of dist/: right length and sum, half a MB each at most, so that a slow line shows how far it is, and together the file again; the same input gives the same pieces', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'room-'));
@@ -27,8 +27,10 @@ test('the pieces of dist/: right length and sum, half a MB each at most, so that
       const raw = gunzipSync(Buffer.concat(parts)); assert.equal(raw.length, t[route][kind].len);
       if (kind === 'run') { const js = raw.toString(); assert.ok(raw.length < 200e3, 'worker ' + raw.length); assert.match(js, /ONNX Runtime Web v1\.31\.1/); }
     }
-    assert.equal(names.filter((f) => /\.bin$/.test(f)).length, n); const said = readFileSync(join(dir, 'room-notice.txt'), 'utf8'); assert.match(said, /Depth Anything V2 Small/); assert.match(said, /Apache License/);
+    const said = readFileSync(join(dir, 'room-notice.txt'), 'utf8'); assert.match(said, /Depth Anything V2 Small/); assert.match(said, /Apache License/);
     for (const [who, words] of [['protocolbuffers/protobuf', 'Google Inc'], ['Eigen', 'MPL'], ['google/flatbuffers', 'Apache License'], ['abseil-cpp', 'Apache License'], ['nlohmann/json', 'Niels Lohmann'], ['dawn', 'Dawn']]) { const at = said.indexOf('\n' + who + '\n'); assert.ok(at > 0, 'the parts inside ONNX Runtime are named, with their licences: ' + who); assert.ok(said.indexOf(words, at) > at, who + ': ' + words); }
+    { const run = gunzipSync(readFileSync(join(dir, 'room-find-run-1.bin'))).toString(); assert.ok(run.length < 120e3, 'the finder\'s worker ' + run.length); assert.match(run, /ONNX Runtime Web v1\.31\.1/); assert.deepEqual(t.find.ort, { ...t.cpu.ort, of: 'cpu' }, 'the runtime lies there once'); let net = t.find.net.parts.map(([len, sum], i) => { const b = readFileSync(join(dir, `room-find-net-${i + 1}.bin`)); assert.equal(b.length, len); assert.equal(sha(b), sum); assert.ok(len <= 0.53e6); n++; return b; }); n++; net = gunzipSync(Buffer.concat(net)); assert.equal(net.length, t.find.net.len); assert.ok(['run', 'ort', 'net'].reduce((s, k) => s + t.find[k].parts.reduce((q, p) => q + p[0], 0), 0) < 10.2e6, 'no more to load than the finder before'); }
+    assert.equal(names.filter((f) => /\.bin$/.test(f)).length, n);
     const mb = (r) => ['run', 'ort', 'net'].reduce((s, k) => s + t[r][k].parts.reduce((q, p) => q + p[0], 0), 0) / 1e6; assert.ok(mb('gpu') < 23 && mb('cpu') < 27, mb('gpu') + ' ' + mb('cpu'));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -40,6 +42,7 @@ test('no picture can leave the phone: the source has no call that could send or 
     const n = (s.match(/getImageData|readPixels|copyTo\(/g) || []).length; if (n) reads[name] = n;
   }
   assert.deepEqual(reads, {
+    'client/finder.worker.js': 1,    // the cut of the camera picture for the finder of people, as numbers: in the worker, overwritten by the next look
     'client/sensors.js': 1,          // 32 x 32 grey, while the lens moves: has it moved yet?
     'client/vision.js': 2,           // 8 x 8: how bright is the room? And 16 x 8: what colour are the tops (only when three friends or more have said theirs); the same small canvas, written over by the next
     'render/night.js': 1,            // one pixel, once, of the picture's coarsest copy: does this phone hand its camera over at all, or only black?

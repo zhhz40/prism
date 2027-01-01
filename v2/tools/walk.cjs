@@ -81,7 +81,7 @@ async function phone(way, browser, url, o = {}) {
   if (!o.ctx) {
     const cors = { 'access-control-allow-origin': '*' };
     await ctx.route(/cdnjs\.cloudflare\.com\/.*three(\.min)?\.js/, (r) => r.fulfill({ path: path.join(VENDOR, 'three.min.js'), contentType: 'application/javascript', headers: cors }));
-    await ctx.route(/mediapipe|storage\.googleapis\.com|peerjs/, (r) => r.abort());
+    await ctx.route(/mediapipe|storage\.googleapis\.com|peerjs|room-find-/, (r) => r.abort());
   }
   const page = await ctx.newPage(), cdp = await ctx.newCDPSession(page), me = { page, ctx, taps: 0, log: rep.ways[way] = rep.ways[way] || [], t0: Date.now(), asked: 0 };
   page.setDefaultTimeout(20000); page.on('pageerror', (e) => bad.push(way + ': ' + (e.message || e)));

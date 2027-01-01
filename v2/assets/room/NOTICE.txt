@@ -13,7 +13,14 @@ test/unit/room.assets.test.mjs checks them.
    net-cpu.onnx.gz  onnx/model_quantized.onnx  27258799 bytes  3b54a9c13b74ea292eb24e205aa3aa8ae22bf9de9d3b8bde420888f06a9c87e6
    License text: https://www.apache.org/licenses/LICENSE-2.0
 
-2. ONNX Runtime Web 1.31.1 (runs the network), MIT License, Copyright (c) Microsoft Corporation
+   EfficientDet-Lite0 (the finder of people), Apache License 2.0
+   (c) The TensorFlow Authors (Google): https://github.com/google/automl/tree/master/efficientdet, as the MediaPipe Authors hand it out:
+   https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite
+   (4b59100025bea1235a84c1038879a6cccc9f6c49f5e41144e91e74d99e780993)
+   CHANGED for this game by tools/room-people.py: the same numbers written down as an ONNX file, and of its 90 answers only "person" is kept. As it is here:
+   net-find.onnx.gz  efficientdet_lite0.tflite  6643016 bytes  c31c2fc4efc267804d88df0200434f4b3778dce20396c98723212dfb0c63280b
+
+2. ONNX Runtime Web 1.31.1 (runs the networks), MIT License, Copyright (c) Microsoft Corporation
    https://github.com/microsoft/onnxruntime, npm package onnxruntime-web 1.31.1, folder dist/
    What is built into it (protobuf, Eigen, FlatBuffers, Abseil, nlohmann/json, Dawn and more) and the licences of those parts: ORT-NOTICES.txt,
    which is ThirdPartyNotices.txt of the same release, unchanged; build.cjs puts all of this into room-notice.txt beside the game.

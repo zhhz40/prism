@@ -9,15 +9,16 @@
 export const CACHE = 'prismroom-1';
 const AT_ONCE = 3, TRIES = 4, WAITS = [0, 600, 1800, 4500];                 // pieces at a time; tries a piece; ms before each
 
-/** o: { table, caches, subtle: crypto.subtle, base: address of the game's folder, notice: name of the page with the licences, wait(ms) } */
+/** o: { table, caches, subtle: crypto.subtle, base: address of the game's folder, notice: name of the page with the licences, wait(ms), cache: another cache than CACHE (the finder of people: finder.js) }
+ *  A file that two routes share lies there once, under the name of the one (table[route][kind].of). */
 export function makeFiles(o) {
-  const { table, caches, subtle, base = '' } = o, wait = o.wait || ((ms) => new Promise((r) => setTimeout(r, ms)));
+  const { table, caches, subtle, base = '', cache = CACHE } = o, wait = o.wait || ((ms) => new Promise((r) => setTimeout(r, ms)));
   const list = (route) => {
     const t = table && table[route], out = []; if (!t) return out;
-    for (const kind of ['run', 'ort', 'net']) t[kind].parts.forEach(([len, sum], i) => out.push({ kind, len, sum, url: `${base}room-${route}-${kind}-${i + 1}.bin?v=${sum.slice(0, 12)}` }));
+    for (const kind of ['run', 'ort', 'net']) t[kind].parts.forEach(([len, sum], i) => out.push({ kind, len, sum, url: `${base}room-${t[kind].of || route}-${kind}-${i + 1}.bin?v=${sum.slice(0, 12)}` }));
     return out;
   };
-  const open = () => caches.open(CACHE);
+  const open = () => caches.open(cache);
   const kept = async (c) => new Set((await c.keys()).map((r) => r.url));
   const hex = (b) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, '0')).join('');
   /** The piece as it lies in the cache, or null when it is missing or not what it should be (then it is thrown out). */
@@ -48,7 +49,7 @@ export function makeFiles(o) {
       }
     };
     await Promise.all(Array.from({ length: AT_ONCE }, async () => { while (todo.length && !why && !halt) await bring(todo.shift()); }));
-    if (why === 'space') { const h = await kept(c); if (!all.every((p) => p.kind === 'run' || h.has(p.url))) await caches.delete(CACHE); }      // what did fit is of no use on a phone that has no room
+    if (why === 'space') { const h = await kept(c); if (!all.every((p) => p.kind === 'run' || h.has(p.url))) await caches.delete(cache); }      // what did fit is of no use on a phone that has no room
     if (!halt && !why && said && !have.has(said)) await c.add(ask(said)).catch(() => {});
     return halt ? { ok: false, why: 'stopped' } : why ? { ok: false, why } : { ok: true, why: '' };
   }
@@ -56,12 +57,12 @@ export function makeFiles(o) {
     /** Is it on this phone? A new version of the game brings a new (small) worker: that alone is no reason to ask the player again. all: the worker too. */
     async has(route, all) {
       const l = list(route).filter((p) => all || p.kind !== 'run'); if (!l.length || !caches) return false;
-      try { if (!(await caches.has(CACHE))) return false; const have = await kept(await open()); return l.every((p) => have.has(p.url)); } catch (e) { return false; }
+      try { if (!(await caches.has(cache))) return false; const have = await kept(await open()); return l.every((p) => have.has(p.url)); } catch (e) { return false; }
     },
     /** Bytes: over the wire, and on the phone afterwards. */
     size(route) { const n = list(route).reduce((s, p) => s + p.len, 0); return { wire: n, disk: n }; },
     /** What is still to come of it, in bytes: with another network, nearly all of it; the runtime may be the same. */
-    async left(route) { const l = list(route); try { if (!caches || !(await caches.has(CACHE))) return this.size(route).wire; const have = await kept(await open()); return l.reduce((n, p) => n + (have.has(p.url) ? 0 : p.len), 0); } catch (e) { return this.size(route).wire; } },
+    async left(route) { const l = list(route); try { if (!caches || !(await caches.has(cache))) return this.size(route).wire; const have = await kept(await open()); return l.reduce((n, p) => n + (have.has(p.url) ? 0 : p.len), 0); } catch (e) { return this.size(route).wire; } },
     /** Which files these are (the small worker does not count, as in has()): a yes to them is no yes to others. */
     key(route) { let a = 0; for (const p of list(route)) if (p.kind !== 'run') for (const c of p.sum) a = (Math.imul(a, 31) + c.charCodeAt(0)) >>> 0; return route + a.toString(36); },
     /** Bring what is missing. onProgress({ done, total }) in bytes. -> { ok, why: '' | 'net' | 'space' | 'store' | 'files' | 'stale' | 'stopped' }. Never throws. Right after stop(): it waits for that and goes on. */
@@ -73,8 +74,8 @@ export function makeFiles(o) {
     /** No more pieces, and those under way are cut off. */
     stop() { halt = true; if (cut) cut.abort(); },
     /** Pieces of an older network, or of the other route, that this one has no use for: they go. Nothing is loaded. */
-    async tidy(route) { try { if (job || !caches || !(await caches.has(CACHE))) return; const c = await open(), use = new Set(list(route).map((p) => p.url)); for (const url of await kept(c)) if (!use.has(url)) await c.delete(url); } catch (e) { /* they stay: no harm */ } },
-    async forget() { this.stop(); if (job) await job; try { if (caches) await caches.delete(CACHE); } catch (e) { /* nothing to forget */ } },
+    async tidy(route) { try { if (job || !caches || !(await caches.has(cache))) return; const c = await open(), use = new Set(list(route).map((p) => p.url)); for (const url of await kept(c)) if (!use.has(url)) await c.delete(url); } catch (e) { /* they stay: no harm */ } },
+    async forget() { this.stop(); if (job) await job; try { if (caches) await caches.delete(cache); } catch (e) { /* nothing to forget */ } },
     /** One whole file, checked and unpacked. Throws an Error with why = 'files' when a piece is missing or damaged (it is thrown out: get() brings it again). */
     async take(route, kind) {
       const c = await open(), parts = []; let bad = false;

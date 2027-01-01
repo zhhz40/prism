@@ -14,7 +14,7 @@ import { View } from '../core/view.js';
 import { REACH } from '../core/const.js';
 import { clamp, damp, located, DEG } from '../core/util.js';
 import { Who } from '../client/stands.js';
-import { passed, nearState, tooClose } from '../client/sights.js';
+import { metres, passed, nearState, tooClose } from '../client/sights.js';
 
 const HEIGHT = 1.7;                  // metres: a standing person, for telling the distance from the box
 const OVER = 0.05;                   // the anchor sits this share of the box height above the box
@@ -41,12 +41,9 @@ export function rayOf(x, y, w, h, p0, p5, out) {
   return out;
 }
 
-/** Distance (m) to a person whose box is `bh` px tall; pxTan = stage px per unit of view tangent. With a GPS distance
- *  and its slack (both m) the camera only refines it: the answer stays within the slack of the GPS distance. */
-export function distOf(bh, pxTan, gps, slack) {
-  const cam = (HEIGHT * pxTan) / Math.max(1, bh);
-  return clamp(Number.isFinite(gps) ? clamp(cam, gps - slack, gps + slack) : cam, NEAR, FAR);
-}
+/** Distance (m) to a person whose box is `bh` px tall; pxTan = stage px per unit of view tangent. A GPS distance and its
+ *  slack (both m) refine it, as far as the size can be wrong (metres in sights.js; part: a piece of them looks further away). */
+export const distOf = (bh, pxTan, gps, slack, part = 0, tall = 0) => clamp(metres((HEIGHT * pxTan) / Math.max(1, bh), gps, slack, part, tall), NEAR, FAR);
 
 /** How large the plate of a real person is drawn, by distance (m): a little larger at arm's length, full size to 40 m,
  *  and never so small that name, health and metres cannot be read, as far as a weapon reaches. Actors draws the plate,
@@ -95,11 +92,11 @@ function sight(S, cam, box, p, me, now) {
   headPoint(body || box, View.w, View.h, P2);
   worldDir(cam, P2[0], P2[1], to);
   figureOf(box, F4); worldDir(cam, F4[0], F4[1], S.midTo); S.tw = F4[2] / pxTan; S.th = F4[3] / pxTan;
-  // GPS tells the distance only when both of us have a fix; the camera refines it within what GPS cannot tell
+  // GPS has a say in the distance only when both of us have a fix
   const fix = pose && !pose.anchor && pose.fix ? pose.fix : null, px = p.rx !== undefined ? p.rx : p.x, pz = p.rz !== undefined ? p.rz : p.z;
   const known = fix && located(p) && Number.isFinite(px) && Number.isFinite(pz);
   const gps = known ? Math.hypot(px - me.x, pz - me.z) : NaN, slack = known ? (Number(fix.acc) || 20) + (Number(p.acc) || 20) : 0;
-  S.td = distOf(body && box.away > 0 ? HEIGHT * pxTan / box.away : box.h, pxTan, gps, slack);
+  S.td = distOf(body && box.away > 0 ? HEIGHT * pxTan / box.away : box.h, pxTan, gps, slack, box.cut ? 1 : Number(box.part) || 0, Number(box.m) || 0);
   if (!S.has) { S.has = true; S.d = S.td; S.w = S.tw; S.h = S.th; for (let i = 0; i < 3; i++) { S.dir[i] = to[i]; S.mid[i] = S.midTo[i]; } }      // the first one: no glide from nowhere
 }
 

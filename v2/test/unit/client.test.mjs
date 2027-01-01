@@ -2455,14 +2455,20 @@ test('AR: a shot that hits a drone and, a moment later, a friend is one hit of o
   step(0.1); G.pose.found = found({ at: T - 0.09 }); step(1 / 60); assert.equal(out('late').length, 1); assert.equal(G.self.stats.shots, 1); assert.equal(G.self.stats.hits, 1, 'no more hits than shots');
 });
 
+test('AR: my page was loaded again and my phone has no place yet: the host says where I stood, and there I am', () => {
+  playAR({ hit: 'both', others: [P('p2', { x: 0, z: -17, acc: 5 })], pose: { fix: null, anchor: true } }); Client.onMessage({ t: 'ev', e: [{ k: 'spawn', id: 'me', x: 4, z: -6, yaw: 0 }] }); step(0.2); near(G.self.x, 4, 1e-6); near(G.self.z, -6, 1e-6);
+  G.pose.fix = fixAt(5, -7, 5); G.pose.anchor = false; step(0.2); Client.onMessage({ t: 'ev', e: [{ k: 'spawn', id: 'me', x: 20, z: 20, yaw: 0 }] }); step(0.1); near(G.self.x, 5, 1e-6, 'with a fix of my own nobody tells me where I am');
+});
+
 test('AR: how far away somebody is, the camera knows better than two phones that are 15 m wrong: a blast across the room is a whole blast', () => {
   const box = (m, o) => ({ x: 300, y: 40, w: 200, h: 300, score: 0.8, cut: false, m, part: 0, id: 1, ...o });
   const pull = (b, others = [P('p2', { x: 0, z: -17, acc: 15 })], pose = {}) => { playAR({ hit: 'both', others, profile: { slots: ['scatter', 'pulse'] }, pose: { seen: true, box: b, fix: fixAt(0, 0, 15), acc: 15, ...pose } }); tap(); return out('fire')[0].hits; };
   const near2 = pull(box(2.2)); assert.equal(near2.length, 8, 'the phones say 17 m, the picture 2.2 m'); for (const h of near2) assert.deepEqual(h, { id: 'p2', zone: 'body', dist: 2.2 });
   assert.equal(pull(box(0, { cut: true, away: 1.3 })).length, 8, 'cut off by the edge of the picture: right in front of me');
   assert.equal(pull(box(17)).length, 2, 'as far as the phones say');
-  assert.equal(pull(box(2.2), [P('p2', { x: 0, z: -17, acc: 4 })], { fix: fixAt(0, 0, 4), acc: 4 })[0].dist, 9, 'never further off than both phones can be wrong');
+  assert.equal(pull(box(2.2), [P('p2', { x: 0, z: -17, acc: 4 })], { fix: fixAt(0, 0, 4), acc: 4 })[0].dist, 2.86, 'phones that say 4 m and are 15 m wrong: what is seen whole is believed (the host still takes no more than both phones can be wrong)');
   assert.equal(pull(box(2.2), undefined, { fix: null, anchor: true }).length, 8, 'no position of mine: the camera alone');
+  const blind = pull(null, [P('p2', { x: 0, z: -12, yaw: 180, acc: 15 })], { seen: null, vision: 'failed', box: null }); assert.ok(blind.length && Math.abs(blind[0].dist - 12) < 0.01, 'no camera: as far as the two phones say');
 });
 
 test('AR: drones are ray-tested like on the range, and the nearer target wins', () => {

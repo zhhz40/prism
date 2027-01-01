@@ -43,8 +43,10 @@
 //   Vision.light()             brightness of the picture, 0..255, or -1 while it is not known
 //   Vision.cutAt               `now` of the update() that last cut a picture out: other work on the camera picture waits a frame (src/room)
 //
-// Where it runs: in a worker, so a pass never holds up a frame; the page only cuts out the square. A browser that will not
-// have that (an old one, a strict embedding page) runs it on the page, as rarely as its cost asks for.
+// Where it runs: in a worker, so a pass never holds up a frame; the page only cuts out the square. There are two of them (finder.js): our own, which needs
+// no graphics chip and comes from the game's own address, first on an iPhone, and MediaPipe's, first elsewhere. Whichever it is has to find the person in
+// a known picture before it is believed, and again while a match runs and nobody is found (prove()); one that cannot goes, and the other comes (giveUp()).
+// A browser that has neither (an old one, a strict embedding page) runs it on the page, as rarely as its cost asks for.
 //
 // How it looks (SPEC 11.2.1): each pass feeds the detector a square cut out around the crosshair: the full height of the
 // view, or a tight cut for people a hundred metres away (sights.js). After a sighting the next looks take the cut that
@@ -65,6 +67,9 @@ import { DEG, angDiff } from '../core/util.js';
 import { CUTS, FAINT, SLACK, fits, better, counts, looksTo, partOf, spanNext, rayOut, rayIn, offOf } from './sights.js';
 import { BRIEF, Crowd, bodyOf, newId } from './crowd.js';
 import { Tops, chestOf, readTop } from './tops.js';
+import { KNOWN, knows, waysOf } from './finder.js';
+import { isApple } from './camera.js';
+import { makeFiles } from '../room/files.js';
 
 const VER = '0.10.14';
 const LIB = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@' + VER;
@@ -114,19 +119,21 @@ const WORKER = `
 let det = null, how = '';
 const make = async (m) => {
   const v = await import(m.lib + '/vision_bundle.mjs'), files = await v.FilesetResolver.forVisionTasks(m.lib + '/wasm');
-  const blank = new OffscreenCanvas(m.n, m.n); blank.getContext('2d').fillRect(0, 0, m.n, m.n);
+  const blank = m.known || new OffscreenCanvas(m.n, m.n); if (!m.known) blank.getContext('2d').fillRect(0, 0, m.n, m.n);
+  const k = m.is, knows = (r) => !m.known || r.detections.some((d) => { const b = d.boundingBox, x = b.originX / m.n, y = b.originY / m.n, w = b.width / m.n, h = b.height / m.n,
+    c = Math.max(0, Math.min(x + w, k.x + k.w) - Math.max(x, k.x)) * Math.max(0, Math.min(y + h, k.y + k.h) - Math.max(y, k.y)); return d.categories[0].score >= k.sure && c / (w * h + k.w * k.h - c) > 0.5; });
   const one = async (delegate) => {
     let d = null;
     try {
       d = await v.ObjectDetector.createFromOptions(files, { baseOptions: { modelAssetPath: m.model, delegate }, canvas: new OffscreenCanvas(1, 1), runningMode: 'IMAGE', scoreThreshold: m.score, categoryAllowlist: ['person'], maxResults: 10 });
-      d.detect(blank); d.detect(blank); const t = performance.now(); d.detect(blank); return { d, ms: performance.now() - t, delegate };
+      d.detect(blank); d.detect(blank); const t = performance.now(); if (!knows(d.detect(blank))) throw new Error('wrong answer'); return { d, ms: performance.now() - t, delegate };
     } catch (e) { try { if (d) d.close(); } catch (x) { } return null; }
   };
   const gpu = await one('GPU'), cpu = gpu && gpu.ms <= 70 ? null : await one('CPU');
   if (!gpu && !cpu) throw new Error('no detector');
   const best = gpu && (!cpu || gpu.ms <= cpu.ms) ? gpu : cpu, other = best === gpu ? cpu : gpu;
   if (other) try { other.d.close(); } catch (e) { }
-  det = best.d; how = best.delegate;
+  if (m.known) m.known.close(); det = best.d; how = best.delegate;
 };
 self.onmessage = async (e) => {
   const m = e.data;
@@ -206,8 +213,10 @@ const V = {
   luma: null,         // mean brightness of the last sampled cut, 0..255 (about once a second), or null
   ms: 0,              // cost of the last pass, milliseconds
   passes: 0,          // passes run since start()
-  delegate: '',       // 'GPU' | 'CPU'
+  delegate: '',       // 'GPU' | 'CPU' | 'OWN' (the processor too, without any graphics chip)
   where: '',          // 'worker' | 'page'
+  way: '',            // 'own' | 'gl' | 'page' (finder.js)
+  ways: null,         // tests: the ways to try, instead of those of this phone
   cutAt: -9,
   calm: 0,            // 0 | 1 | 2 (the Engine's governor): a warm phone looks less often
   light() { return tone.n > 0 ? tone.luma : -1; },
@@ -223,7 +232,7 @@ const V = {
   async start(el) {
     video = el || video;
     if (V.state === 'on') return 'on';
-    if (V.state === 'failed' && V.why === 'slow') return 'failed';   // this phone cannot afford it: do not try again
+    if (V.state === 'failed') { if (V.why === 'slow') return 'failed'; falls.clear(); }   // this phone cannot afford it: do not try again. Otherwise every way gets another chance
     V.state = 'loading'; V.why = '';
     warmAt = performance.now();
     if (loading) return loading;                                     // stopped and wanted again before it was there: the same load answers both
@@ -253,19 +262,20 @@ const V = {
     pageZoom = zoom > 1 ? zoom : 1; aim = where || HERE; clock = now; YAWS[yawN & 63] = aim.yaw; YAW_AT[yawN++ & 63] = now;
     if (renew) { renew = false; if (V.seen === true) V.box = boxNow(); }
     follow(now); if (K.on) bodyNow(now, now - frameAt); Crowd.move(now, now - frameAt, aim, pageZoom); frameAt = now;
-    if (sent && performance.now() - sent.at > LOST_MS) { sent = null; if (++errors > 3) { fail('error'); return; } }
+    if (sent && performance.now() - sent.at > LOST_MS) { sent = null; if (++errors > 3) { giveUp('error', true); return; } }
     if (now < nextAt && worker && V.seen !== true && aim.shot > passAt && aim.shot > hurryAt && now - passAt >= MIN_GAP) { hurryAt = aim.shot + HURRY; nextAt = now; }
     if (document.hidden || video.readyState < 2 || !video.videoWidth) return;
     const film = Math.min(FRAME, Math.max(FRAME / 2, aim.gap || FRAME)), dim = shade < DIM && V.luma >= VOID ? (shade < NIGHT || film < 0.75 * FRAME ? RING.length : RING.length / 2) : 0;
-    if (dim && now >= nextAt - dim * film) try { gather(now, film); } catch (e) { if (++errors > 12) fail('error'); return; }
+    if (dim && now >= nextAt - dim * film) try { gather(now, film); } catch (e) { if (++errors > 12) giveUp('error'); return; }
     if (worker && !sent && now < nextAt && wide(now, dim)) return;
     if (sent || now < nextAt || (dim && plan && laid(now) < dim && now - plan.t < dim * 1.3 * film)) return;
+    if (worker && V.seen !== true && now - provedAt > Math.max(aim.shot > provedAt ? DOUBT : PROVE, PROOF_SHARE * V.ms / 1000) && prove(now)) return;
     const job = plan || { t: now, i: 0, geo: 0, tan: aim.tan, lag: [0, 0, 0, 0, 0] }; job.id = ++sentN; job.at = performance.now(); if (first) { first = false; warmAt = job.at; }
     V.cutAt = now;
-    try { if (plan) { plan = null; layOver(job); } else { point(job); cutOut(job); draw(ctx2d, job); raw = canvas; } } catch (e) { if (++errors > 12) fail('error'); return; }
+    try { if (plan) { plan = null; layOver(job); } else { point(job); cutOut(job); draw(ctx2d, job); raw = canvas; } } catch (e) { if (++errors > 12) giveUp('error'); return; }
     if (worker) { post(job); return; }
     let list = null;
-    try { list = boxes(detector.detect(canvas)); errors = 0; } catch (e) { if (++errors > 12) fail('error'); return; }
+    try { list = boxes(detector.detect(canvas)); errors = 0; } catch (e) { if (++errors > 12) giveUp('error'); return; }
     judge(list, job, performance.now() - job.at, now, DUTY, V.slowMs);
   },
 };
@@ -301,14 +311,15 @@ function tops(job, g) {
 /** Hand the cut to the worker. The answer comes a few frames later (heard()). */
 function post(job) {
   sent = job;
-  createImageBitmap(canvas).then((pic) => { if (sent === job && worker) worker.postMessage({ id: job.id, n: N, pic }, [pic]); else pic.close(); }, () => { if (sent === job) sent = null; if (++errors > 12) fail('error'); });
+  createImageBitmap(canvas).then((pic) => { if (sent === job && worker) worker.postMessage({ id: job.id, n: N, pic }, [pic]); else pic.close(); }, () => { if (sent === job) sent = null; if (++errors > 12) giveUp('error'); });
 }
 function heard(m) {
   const job = sent; if (!job || job.id !== m.id) return;
   sent = null;
   if (V.state !== 'on' || V.force !== null) return;
-  if (!m.list) { if (++errors > 12) fail('error'); return; }
-  errors = 0;
+  if (job.known) { proved(knows(m.list), clockS()); return; }
+  if (!m.list) { if (++errors > 12) giveUp('error'); return; }
+  errors = 0; if (m.list.some((b) => b.score >= 0.5)) proved(true, clockS());
   if (job.wide) { around(m.list, job); return; }
   judge(m.list, job, m.ms, clockS(), DUTY_OFF, Math.max(V.slowMs, SLOW_OFF));
 }
@@ -316,7 +327,7 @@ function heard(m) {
 function judge(list, job, ms, now, duty, slow) {
   V.ms = ms; V.passes++; passAt = now;
   if (V.passes > 2) { costs.push(ms); if (costs.length > 9) costs.shift(); }          // the first passes compile shaders
-  if (costs.length >= 6 && median(costs) > slow) { fail('slow'); return; }
+  if (costs.length >= 6 && median(costs) > slow) { giveUp('slow'); return; }
   // How bright is it? Not part of the pass's cost. The light of the place is that of the whole view: a tight cut may show nothing but a dark coat.
   if (job.i === 0) { if (now - lumaAt >= LUMA_GAP) { lumaAt = now; toneAt = now; gauge(raw, true); } }
   else if (now - closeAt >= LUMA_GAP) { closeAt = now; try { const px = sample(raw, false, TIGHT); close = unlamped(px, meanLuma(px)); } catch (e) { close = NaN; } }
@@ -327,7 +338,7 @@ function judge(list, job, ms, now, duty, slow) {
   if (worker && ms > SLOW_PASS && V.calm === 0 && Crowd.asks(now, View.h / 2 * pageZoom) === 2) nextAt = Math.min(nextAt, now + ms / 1000 / DUTY_MARK);
   if (found === null) { nextAt = soon; return; }                      // this look says nothing: the wider cut is asked, next
   LOOK.at = job.t; LOOK.yaw = job.yaw; LOOK.pitch = job.pitch; LOOK.half = Math.atan(job.geo * job.tan / View.w) / DEG; V.look = LOOK;
-  if (found) { hitAt = now; sinceHit = 0; looked = 0; leftAt = -1; V.seen = true; V.box = boxNow(); renew = !!worker; return; }
+  if (found) { provedAt = now; flunks = 0; hitAt = now; sinceHit = 0; looked = 0; leftAt = -1; V.seen = true; V.box = boxNow(); renew = !!worker; return; }
   if (job.wanted) { vainAt = now; ask = job.i + 1; nextAt = soon; }                  // the wider one does not show them either: back to the tight one, which decides now, there
   if (V.seen === true && leftAt < 0 && now - hitAt < BLIND && 2 * K.hh > CLOTH * job.geo * 2 * job.tan / View.w) return;      // a picture full of cloth
   missAt[job.i] = now; looked |= 1 << job.i; if (!job.wanted || lately || K.i === job.i) sinceHit++;      // an asked look counts when it is the second one of its kind, or a hedge I search along would hold them for ever, and when it is the cut that showed them
@@ -459,33 +470,77 @@ function middle(d) {
 }
 function median(a) { const s = a.slice().sort((x, y) => x - y); return s[s.length >> 1]; }
 
-/** Bring the worker up; resolves to true when it is ready to look. */
-function hire() {
+const PROVE = 8, DOUBT = 3, PROOF_SHARE = 20, FLUNKS = 2, UP_MS = 60000;      // s without anybody before the finder has to show that it works, and when a shot was fired at somebody it does not see; never more than one look in twenty; wrong answers in a row that end it; ms a worker may take to come up, its files included where it brings them itself
+const OWN = typeof __ROOM__ === 'undefined' ? null : __ROOM__, FILES = 'prismfind-1', falls = new Map();      // the table of the files (build.cjs); their cache; how often a way was given up
+let provedAt = -9, flunks = 0, still = null, files = null, changing = false;      // still: the known picture, there or on its way; changing: another way is coming up in the middle of a match
+const left = () => (V.ways || waysOf(typeof navigator !== 'undefined' && isApple(navigator.userAgent || '', navigator.maxTouchPoints || 0))).filter((w) => !(falls.get(w) > 1));
+
+/** The known picture, through the same canvas and the same hands as every look -> what a worker can be given, or null where there are no pictures. */
+async function known() {
+  if (typeof Image !== 'function') return null;
+  if (!still) still = new Promise((ok) => { const im = new Image(); im.onload = () => ok(im); im.onerror = () => ok(null); im.src = KNOWN.src; });
+  const im = await still; if (!im) return null; ctx2d.setTransform(1, 0, 0, 1, 0, 0); ctx2d.globalAlpha = 1; ctx2d.globalCompositeOperation = 'source-over'; ctx2d.drawImage(im, 0, 0, N, N); still.im = im;
+  try { return await createImageBitmap(canvas); } catch (e) { return null; }
+}
+/** Nobody was found for a while: is that so, or is the finder broken? A graphics chip that has lost its memory says "nobody" for ever. -> true: this look is for that. */
+function prove(now) {
+  if (!still || !still.im) { provedAt = now; return false; }
+  const job = { id: ++sentN, at: performance.now(), t: now, known: true };      // the pictures of a night look (`plan`) go on being gathered meanwhile
+  try { ctx2d.setTransform(1, 0, 0, 1, 0, 0); ctx2d.globalAlpha = 1; ctx2d.globalCompositeOperation = 'source-over'; ctx2d.drawImage(still.im, 0, 0, N, N); } catch (e) { provedAt = now; return false; }
+  post(job); return true;
+}
+function proved(yes, now) { if (yes) { provedAt = now; flunks = 0; } else if (++flunks >= FLUNKS) { flunks = 0; giveUp('error'); } }
+/** The finder we have is broken or too slow. Until the next one is there nobody knows who is in the sights (`seen` null: GPS decides, as without a finder); only when none is left, or the
+ *  other one does not come up either, this phone has none. lost: the worker is gone, which says nothing against its way: that gets a second try. */
+function giveUp(why, lost) {
+  if (changing) return 'on';
+  falls.set(V.way, lost ? (falls.get(V.way) || 0) + 1 : 9); if (worker) { try { worker.terminate(); } catch (e) { /* gone */ } } worker = null; sent = null; detector = null;
+  errors = 0; costs.length = 0; V.seen = null; V.box = null; V.found = null; Crowd.clear();
+  if (!left().length) return fail(why);
+  changing = true; const over = (ok) => { changing = false; if (V.state === 'on' && !ok) fail(why); else if (ok) { provedAt = clockS(); nextAt = 0; } };
+  workers().then(over, () => over(false)); return 'on';
+}
+
+/** The files of our own finder, brought to this phone if they are not there yet -> the text of its worker, or null. */
+async function ownRun() {
+  const has = (n) => typeof self !== 'undefined' && n in self; if (!OWN || !OWN.find || !has('caches') || !has('crypto') || !self.crypto.subtle || !has('DecompressionStream')) return null;
+  if (!files) files = makeFiles({ table: OWN, caches: self.caches, subtle: self.crypto.subtle, base: home(), cache: FILES, notice: 'room-notice.txt' });
+  const r = await files.get('find'); return r.ok ? files.take('find', 'run') : null;
+}
+const home = () => new URL('.', location.href.split(/[?#]/)[0]).href;
+/** Bring the worker of this way up; resolves to true when it has found the person in the known picture and is ready to look. */
+function hire(way) {
   return new Promise((done) => {
-    let w = null;
-    const no = () => { try { if (w) w.terminate(); } catch (e) { /* gone */ } if (worker === w) worker = null; done(false); };
+    let w = null, late = 0;
+    const no = () => { clearTimeout(late); try { if (w) w.terminate(); } catch (e) { /* gone */ } if (worker === w) worker = null; done(false); };
+    const go = (run, first) => {
+      const url = URL.createObjectURL(new Blob([run], { type: 'text/javascript' }));
+      w = new Worker(url); URL.revokeObjectURL(url); late = setTimeout(no, UP_MS);
+      w.onerror = (e) => { if (worker === w) { sent = null; if (V.state === 'on') giveUp('error', true); else worker = null; return; } no(e); };
+      w.onmessage = (e) => { const m = e.data; if (m.up) { clearTimeout(late); worker = w; V.delegate = m.up; V.where = 'worker'; V.way = way; provedAt = clockS(); flunks = 0; done(true); } else if (m.down) no(); else if (worker === w) heard(m); };
+      known().then((pic) => w.postMessage({ ...first, score: SCORE, n: N, known: pic, is: { x: KNOWN.x, y: KNOWN.y, w: KNOWN.w, h: KNOWN.h, sure: KNOWN.sure } }, pic ? [pic] : [])).catch(no);
+    };
     try {
       if (typeof Worker !== 'function' || typeof OffscreenCanvas !== 'function' || typeof createImageBitmap !== 'function' || !new OffscreenCanvas(1, 1).getContext('2d')) { done(false); return; }
-      const url = URL.createObjectURL(new Blob([WORKER], { type: 'text/javascript' }));
-      w = new Worker(url); URL.revokeObjectURL(url);
-      w.onerror = (e) => { if (worker === w) { worker = null; sent = null; if (V.state === 'on') fail('error'); } no(e); };
-      w.onmessage = (e) => { const m = e.data; if (m.up) { worker = w; V.delegate = m.up; V.where = 'worker'; done(true); } else if (m.down) no(); else heard(m); };
-      w.postMessage({ lib: LIB, model: MODEL, score: SCORE, n: N });
+      if (way === 'own') ownRun().then((run) => { if (run) go(run, { own: { find: OWN.find }, base: home(), cache: FILES }); else no(); }).catch(no); else go(WORKER, { lib: LIB, model: MODEL });
     } catch (e) { no(); }
   });
 }
+/** One of the two workers, the better one for this phone first -> true: there is one. */
+async function workers() { for (const way of left()) { if (await hire(way)) return true; falls.set(way, 9); } return false; }
 
 async function boot() {
   if (!canvas) { canvas = document.createElement('canvas'); canvas.width = canvas.height = N; ctx2d = canvas.getContext('2d', { alpha: false }); ctx2d.imageSmoothingQuality = 'medium'; }
-  if (detector || worker || await hire()) return;
-  V.where = 'page';
+  if (detector || worker || await workers()) return;
+  V.where = 'page'; V.way = 'page';
   if (!lib) lib = await load('vision_bundle.mjs');
-  const files = await lib.FilesetResolver.forVisionTasks(LIB + '/wasm');
-  const make = (delegate) => lib.ObjectDetector.createFromOptions(files, {
-    baseOptions: { modelAssetPath: MODEL, delegate }, runningMode: 'IMAGE', scoreThreshold: SCORE, categoryAllowlist: ['person'], maxResults: 10,
+  const fileset = await lib.FilesetResolver.forVisionTasks(LIB + '/wasm');
+  const make = (delegate) => lib.ObjectDetector.createFromOptions(fileset, {
+    baseOptions: { modelAssetPath: MODEL, delegate }, canvas: document.createElement('canvas'), runningMode: 'IMAGE', scoreThreshold: SCORE, categoryAllowlist: ['person'], maxResults: 10,      // a canvas of the page: left to itself it takes an OffscreenCanvas, which has no WebGL in some browsers; that is why the worker has just failed there
   });
-  /** Warm a detector up and time one pass (ms). Throws when it cannot run at all. */
-  const trial = (d) => { d.detect(canvas); d.detect(canvas); const t = performance.now(); d.detect(canvas); return performance.now() - t; };
+  const pic = await known(); if (pic) pic.close();                     // it lies in `canvas` now
+  /** Warm a detector up and time one pass (ms). Throws when it cannot run at all, or does not find the person in the known picture. */
+  const trial = (d) => { d.detect(canvas); d.detect(canvas); const t = performance.now(), r = d.detect(canvas); if (pic && !knows(boxes(r))) throw new Error('wrong answer'); return performance.now() - t; };
   let gpu = null, gpuMs = Infinity;
   try { gpu = await make('GPU'); gpuMs = trial(gpu); } catch (e) { try { if (gpu) gpu.close(); } catch (x) { /* gone */ } gpu = null; }
   if (gpu && gpuMs <= 70) { detector = gpu; V.delegate = 'GPU'; return; }

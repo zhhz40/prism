@@ -13,6 +13,7 @@ import { DEG, clamp, angDiff, bearing, fmtClock, located } from '../core/util.js
 import { calmer, newCover, coverMore, coverStep } from '../core/calm.js';
 import { Lock, markScale } from '../render/lock.js';
 import { Who } from '../client/stands.js';
+import { Where } from '../client/whereis.js';
 import { passed } from '../client/sights.js';
 import { FLOOR, ringSvg, ringAt } from '../ui/realcover.js';
 import { GUN_ICON } from './gunicons.js';
@@ -1281,8 +1282,7 @@ function tickChips(s) {
     // on the simple screen these are for the 3-2-1, or for a few seconds when they come up: in the fight nobody can do anything about them
     const gps = !people || S.lateOn || (G.set.hit === 'cam' && G.set.mode !== 'zone') ? '' : pose.anchor || !pose.fix ? 'none' : pose.acc > 12 ? 'poor' : '', wait = G.phase !== 'play'; if (gps !== S.noteKey) { S.noteKey = gps; S.noteUntil = G.now + STATUS_READ; }
     const told = simple && !wait && G.now > S.noteUntil;
-    const blind = people && pose.vision === 'failed'; if (wait || blind !== S.blindKey) { S.blindKey = blind; S.blindUntil = G.now + STATUS_READ; }
-    if (blind && (!simple || G.now < S.blindUntil)) chip(n++, sh ? 'No check' : 'Camera check off', 'warn');
+    if (people && pose.vision === 'failed') chip(n++, sh ? 'People not seen' : 'This phone can\'t see people', 'warn');      // it stays: shots and places go by GPS alone, and whoever plays has to know why they are off
     if (gps === 'none' && !told) chip(n++, sh ? 'No GPS' : 'Waiting for GPS', 'warn');
     else if (gps === 'poor' && !told) chip(n++, 'GPS ±' + Math.round(pose.acc || 0) + ' m', 'warn');
     else if (pro && people) chip(n++, 'GPS ±' + Math.round(pose.acc || 0) + ' m', 'ok');
@@ -1356,9 +1356,9 @@ function tickSight(s, now) {
   const sim = G.world === 'sim';
   for (let i = 0; i < plist.length; i++) {
     const p = plist[i]; if (!p.alive || p.perk || p.outside || rel(p) !== 'fo') continue;
-    const px = p.rx != null ? p.rx : p.x, pz = p.rz != null ? p.rz : p.z, dx = px - s.x, dz = pz - s.z;
+    const w = Where.real(p) ? Where.place(p, now, STOOD) : null, px = w ? w.x : p.rx != null ? p.rx : p.x, pz = w ? w.z : p.rz != null ? p.rz : p.z, dx = px - s.x, dz = pz - s.z;
     if (Lock.on(p.id)) { seenAt.set(p.id, now); continue; }                   // the camera has them in my sights, however far
-    if (!(dx * dx + dz * dz <= SEEN_RANGE * SEEN_RANGE)) continue;
+    if ((w && !w.sure) || !(dx * dx + dz * dz <= SEEN_RANGE * SEEN_RANGE)) continue;
     if (Math.abs(angDiff(bearing(s.x, s.z, px, pz), s.yaw)) > S.hfov) continue;
     if (sim && !canSee('sim', s.x, s.z, px, pz)) continue;
     seenAt.set(p.id, now);
@@ -1435,23 +1435,26 @@ function radarEnts(s, now) {
     if (p.state === 'ground') { g.fillStyle = INK; g.fill(); g.strokeStyle = 'rgba(0,0,0,.75)'; g.stroke(); } else if ((now * 3 | 0) % 2 === 0) { g.strokeStyle = INK; g.lineWidth = 1.5 * d; g.stroke(); g.lineWidth = d; }
   }
 }
+const STOOD = {};
+/** Real people: where whereis.js has them, in a cloud as wide as that may be wrong; nobody knows: the cloud alone, no dot. */
 function radarPlayers(s, now, ar) {
   const g = rd.g, d = rd.d;
   for (let i = 0; i < plist.length; i++) {
     const p = plist[i]; if (!p.alive || p.perk || p.outside) continue;
     const r = rel(p); if (r === 'me' || !r) continue;
     let px = p.rx != null ? p.rx : p.x, pz = p.rz != null ? p.rz : p.z; if (px == null || pz == null) continue;
-    if (ar && Lock.on(p.id)) { Lock.anchor(p.id, px, 0, pz, located(p), AT); px = AT[0]; pz = AT[2]; }        // where the camera sees them, not where GPS puts them
+    const w = Where.real(p) ? Where.place(p, now, STOOD) : null, on = ar && Lock.on(p.id), sure = !w || on || w.sure > 0; if (w) { if (!sure && w.off > 90) continue; px = w.x; pz = w.z; }
+    if (on) { Lock.anchor(p.id, px, 0, pz, !w || w.sure > 0, AT); px = AT[0]; pz = AT[2]; }        // where the camera sees them, not where GPS puts them
     let ping = 0;
     if (r === 'fo') {
       const shot = now - (p.lastShot != null ? p.lastShot : -9);
       if (shot >= 0 && shot < SHOT_PING) ping = 1 - shot / SHOT_PING; else if (now - (seenAt.get(p.id) || -9) > 0.35) continue;
     }
-    if (ar && r === 'fo') rd.far = Math.max(rd.far, Math.hypot(px - s.x, pz - s.z));
+    if (ar && r === 'fo' && sure) rd.far = Math.max(rd.far, Math.hypot(px - s.x, pz - s.z));
     place(px - s.x, pz - s.z);
     if (rd.out && r === 'fo' && !ping) continue;
     const col = r === 'fo' ? S.foe : S.friend; g.fillStyle = col;
-    if (ar && !p.bot && p.acc > 4 && !rd.out) { g.globalAlpha = 0.16; g.beginPath(); g.arc(rd.bx, rd.by, Math.min(p.acc * rd.k, rd.R * 0.4), 0, TAU); g.fill(); g.globalAlpha = 1; }
+    if (w && !on && !rd.out) { g.globalAlpha = 0.16; g.beginPath(); g.arc(rd.bx, rd.by, clamp(w.off * rd.k, 0, rd.R * 0.4), 0, TAU); g.fill(); g.globalAlpha = 1; } if (!sure) continue;
     g.beginPath(); g.arc(rd.bx, rd.by, (rd.out ? 2.3 : 3.3) * d, 0, TAU); g.fill();
     g.lineWidth = d; g.strokeStyle = 'rgba(0,0,0,.7)'; g.stroke();
     if (ping) { g.globalAlpha = ping; g.strokeStyle = col; g.lineWidth = 1.4 * d; g.beginPath(); g.arc(rd.bx, rd.by, (4 + 7 * (1 - ping)) * d, 0, TAU); g.stroke(); g.globalAlpha = 1; }

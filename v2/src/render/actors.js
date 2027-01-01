@@ -10,12 +10,13 @@
 // target is a pooled hex canister with a two-line plate.
 /* global THREE */
 import { TEAM, HOSTILE, FRIENDLY, WEAPONS, GADGETS, RULES, SKINS, PERKS, BOSSES, bossOf } from '../core/const.js';
-import { DEG, clamp, lerp, damp, angDiff, located, LONGEST } from '../core/util.js';
+import { DEG, clamp, lerp, damp, angDiff, LONGEST } from '../core/util.js';
 import { CALM, calmer } from '../core/calm.js';
 import { PERSON_GLSL, newLight, struck, touched, wentOut, cameBack, lightNow } from './bodylight.js';
 import { Lock, markScale } from './lock.js';
 import { Trooper, LOOKS, BOSS_LOOKS } from './trooper.js';
 import { tintShare, dimOf } from './roomlight.js';
+import { Where, SEEN as IN_SIGHT } from '../client/whereis.js';
 /** How far a body or its lamp lights up when it is hit or fires (calm light: a quarter). */
 const blink = () => (calmer() ? CALM.light : 1);
 
@@ -1590,7 +1591,7 @@ function makeActor(p) {
     ads: 0, alert: 0, weapon: 'pulse', kick: 0, kickSide: 1, rec: 0, recAmp: 1, flare: 0, shotAt: -9,
     flinch: 0, flinchK: 0, pushX: 0, pushZ: 1, hitHead: false, hitZone: 'body', downWay: 0, look: null, gunX: 0, gunY: 1.4, gunZ: 0, gunQ: null, handP: null, handQ: null, flash: 0, hurtByMe: -9, hitP: [0, 0, 0], hitAt: -9, mark: [0, 0, 0], markAt: -9, casts: false /* it is in the shadow map now (floor.js asks) */,
     state: 0, downAt: -9, downHead: false, sparked: 0, spawnAt: -9, wasAlive: false,
-    shield: 0, shieldHit: 0, hadShield: false, guard: 0, over: 0, plate: 0, hp: 1, was: 0, wasAt: -9, light: newLight(),
+    shield: 0, shieldHit: 0, hadShield: false, guard: 0, over: 0, plate: 0, known: 0, poor: 0, exact: false, hp: 1, was: 0, wasAt: -9, light: newLight(),
     reach: 0, legReach: 0, tint: -1, col: null, foe: true, dist: 10, mx: 0, my: 2.15, mz: 0, pt: new Float32Array(21),
     hullYaw: 0, yawRate: 0, antP: 0, antR: 0, hurt: 0, sput: 0, smokeT: 0, accent: 0,
     size: 1, hover: false, bossId: undefined, boss: null, perkId: undefined, perk: null, can: null, spin: 0,
@@ -1672,7 +1673,7 @@ function stepActor(a, dt, now) {
   else if (p.bot > 0 && !boss && Hud && Hud.aims && Hud.aims(p.id)) { showPlate = false; a.plate = 0; }
   a.plate = damp(a.plate, showPlate ? 1 : 0, showPlate ? 16 : 7, dt);
 
-  if (kind === K_MARK) { a.x = px; a.z = pz; a.fresh = false; unhidden(drawMarker, a, p, now); return; }
+  if (kind === K_MARK) { placeMark(a, p, dt, now); a.fresh = false; unhidden(drawMarker, a, p, now); return; }
   const rig = a.rig, mesh = rig.mesh;
   if (a.state === GONE) { mesh.visible = a.casts = false; a.x = px; a.z = pz; a.fresh = false; return; }
 
@@ -1984,30 +1985,37 @@ function drawPlateFor(a, p, x, y, z, ar) {
   const G = S.G, me = G.self, gd = me ? Math.hypot(x - me.x, z - me.z) : a.dist, d = a.dist, c = a.col;
   const sc = ar ? markScale(d, !a.foe) : clamp(1.12 - d / 70, 0.78, 1.12) * (d < 4 ? Math.min(1.3, 4 / Math.max(2, d)) : 1);
   const lk = ar && Lock.on(p.id) ? Lock.of(p.id).k : 0;                 // the camera has them: the plate is sure of its place (SPEC 13.10)
-  const w = 138 * sc, h = 34.5 * sc, top = a.foe && !ar ? 2 : 4, al = a.plate * (ar ? lerp(clamp(1.15 - num(p.acc, 5) / 60, 0.55, 1), 1, lk) * (located(p) ? 1 : lk) : 1);
-  const poor = ar ? clamp((num(p.acc, 6) - 6) / 24, 0, 1) * (1 - lk) : 0, wob = poor * (0.5 + 0.5 * Math.sin(S.time * 4 + a.seed * 6));
+  const w = 138 * sc, h = 34.5 * sc, top = a.foe && !ar ? 2 : 4, man = a.kind === K_MARK, al = a.plate * (man ? lerp(a.known * (1 - 0.3 * a.poor), 1, lk) : 1);
+  const poor = man ? a.poor * (1 - lk) : 0, wob = poor * (0.5 + 0.5 * Math.sin(S.time * 4 + a.seed * 6));
   const cw = (ar ? 24 + 14 * poor + 8 * wob : 13) * sc + 8 * poor, chh = (ar ? 14 + 4 * poor : 8) * sc + 8 * poor, bob = (ar ? Math.sin(S.time * 3.2 + a.seed * 6) * 2.5 * sc : 0) + (safe ? 8 * a.shieldHit * sc : 0);
   const thin = bot > 0 && !ar ? 1 : 0;            // a drone's plate is thin and light (SPEC 13.21)
   // a bot's name does not lie under what the play screen has written (the news line, a boss's bar, the card of the 3-2-1): two things in one place are read as neither
   if (bot > 0 && H && H.written && S.R.toScreen) { S.R.toScreen(x, y, z, ON); if (!ON.behind && H.written(ON.x - w * 0.5, ON.y - (chh + 2 + bob + h * (p.shield > 0 ? 0.92 : 0.8)), ON.x + w * 0.5, ON.y)) return; }
   put(S.over, x, y, z, cw, chh, 5, c.s.r, c.s.g, c.s.b, al, 0, 0, 0, 0, (ar ? 2.3 : thin ? 1.2 : 1.5) * sc, poor, 0, 0, chh * 0.5 + 2 + bob, thin);
   const low = a.hp < 0.3 ? 0.6 + 0.4 * Math.sin(S.time * 12) : 1;
-  put(S.over, x, y, z, w, h, top, c.s.r * low, c.s.g * low, c.s.b * low, al, s.x / AT_W, 1 - (s.y + SLOT_H) / AT_H, SLOT_W / AT_W, SLOT_H / AT_H, Math.min(0.999, a.hp) + Math.floor(a.was * 64), gd, s.hw, ar ? s.dx : -1, chh + 2 + bob + h * (p.shield > 0 ? 0.42 : 0.3), armourBits(thin, p.shield));
+  put(S.over, x, y, z, w, h, top, c.s.r * low, c.s.g * low, c.s.b * low, al, s.x / AT_W, 1 - (s.y + SLOT_H) / AT_H, SLOT_W / AT_W, SLOT_H / AT_H, Math.min(0.999, a.hp) + Math.floor(a.was * 64), gd, s.hw, ar && (!man || a.exact || lk > 0.5) ? s.dx : -1, chh + 2 + bob + h * (p.shield > 0 ? 0.42 : 0.3), armourBits(thin, p.shield));
 }
-/** Real person in AR: no body, a floating marker at their GPS position, softer and wider when the fix is poor.
+const WHERE = { x: 0, z: 0, yaw: 0, dist: 0, off: 0, sure: 0 };
+/** Where does the marker of a real person stand (SPEC 13.24)? Where he was seen, moved as his phone has moved since, or where GPS is exact enough for the distance. Nobody knows: it fades where it was, for a name over
+ *  an empty place is worse than none. exact: the camera has him, or that is known to a sixth of the way: then the plate says the metres. */
+function placeMark(a, p, dt, now) {
+  const w = Where.place(p, now, WHERE); if (w.sure) { a.x = w.x; a.z = w.z; a.poor = w.sure === IN_SIGHT ? 0 : clamp((w.off / Math.max(0.5, w.dist) - 0.1) * 4, 0, 1); }
+  a.exact = w.sure === IN_SIGHT || (w.sure > 0 && w.off < 0.15 * w.dist); a.known = damp(a.known, w.sure ? 1 : 0, w.sure ? 16 : 7, dt);
+}
+/** Real person in AR: no body, a floating marker where he stands, softer and wider when that is not known so well.
  *  While the camera has them in my sights (SPEC 13.10) the plate hangs over the person in the picture instead, and the
- *  GPS pad on the ground makes way. Someone without a GPS position is only drawn while the camera has them. */
+ *  pad on the ground makes way. Someone whose place nobody knows is only drawn while the camera has them. */
 function drawMarker(a, p, now) {
   drawLight(a, p, now);
   if (a.plate < 0.02 || p.alive === false) return;
-  const here = located(p), lk = Lock.anchor(p.id, a.x, 2.15, a.z, here, MK), gps = here ? 1 - lk : 0;
+  const here = a.known > 0.02, lk = Lock.anchor(p.id, a.x, 2.15, a.z, here, MK), gps = here ? a.known * (1 - lk) : 0;
   a.mx = MK[0]; a.my = MK[1]; a.mz = MK[2];
   if (!here && lk < 0.02) return;
   if (lk > 0) { const d = Lock.of(p.id).dist; a.dist = here ? lerp(a.dist, d, lk) : d; }
-  const acc = clamp(num(p.acc, 6), 1, 60), poor = clamp((acc - 6) / 24, 0, 1), c = a.col, pulse = 0.5 + 0.5 * Math.sin(now * (2.2 + 2.5 * poor) + a.seed * 6);
+  const poor = a.poor, c = a.col, pulse = 0.5 + 0.5 * Math.sin(now * (2.2 + 2.5 * poor) + a.seed * 6);
   const al = a.plate * (1 - 0.35 * poor), tgt = S.G.self && S.G.self.target && S.G.self.target.id === p.id;
   if (tgt) S.late = a; else drawPlateFor(a, p, a.mx, a.my, a.mz, true);
-  if (gps > 0.02) {                                         // where GPS says they stand: a soft pad that swells and breathes when the fix is vague
+  if (gps > 0.02) {                                         // where they stand: a soft pad that swells and breathes when that is vague
     const pad = (0.55 + 1.5 * poor) * (1 + 0.12 * pulse * poor);
     ring(a.x, a.z, pad, c.s, al * gps * (0.6 - 0.25 * poor), lerp(0.2, 0.5, poor), 0.16 + 0.12 * pulse * poor);
     glow(a.x, 2.15, a.z, (0.7 + 1.5 * poor) * (1 + 0.2 * pulse * poor), 0.55 + 0.5 * poor, c.s, al * gps * (0.2 + 0.16 * poor * pulse), 0, 30, 0, 0.5);

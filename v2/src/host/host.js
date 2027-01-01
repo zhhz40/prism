@@ -538,7 +538,7 @@ function onIn(p, m) {
   p.ads = !!m.ads && p.alive; p.step = m.ads === 2 ? 2 : 1; p.dark = m.dark === true; p.adrift = m.adrift === true;
   if (Number.isFinite(m.yaw)) p.yaw = U.wrap360(m.yaw);
   if (Number.isFinite(m.pitch)) p.pitch = U.clamp(m.pitch, -80, 80);
-  if (Number.isFinite(m.x) && Number.isFinite(m.z)) movePlayer(p, m.x, m.z);
+  if (Number.isFinite(m.x) && Number.isFinite(m.z) && (H.world === 'sim' || m.fix === true || p.fixAt < 0)) movePlayer(p, m.x, m.z);      // no fix now, but there was one: a page that was loaded again says 0, 0. They stand where they were last known to be
   if (m.seats !== undefined) posts.hear(p, m.seats);
   if ((!p.alive && H.world === 'sim') || (H.ents.wave && H.ents.wave.chance > 0)) return;     // down on the range they stay where they fell; while a second chance is on offer the clock stands
   p.poseAt = Math.max(p.poseAt, hostTime(m.when), hostNow() - NET.lookBack);

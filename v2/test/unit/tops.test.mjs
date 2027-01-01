@@ -75,7 +75,7 @@ test('the number that goes to the others is 0 to 7 or nothing; and the lobby say
 });
 
 test('the picture stays where it is: the dots are read in one small canvas that the next reading writes over, only when friends have said a colour, and never in a frame of its own', () => {
-  const v = src('client/vision.js'), t = src('client/tops.js'); assert.ok(!/getImageData|drawImage|document/.test(t), 'the sums never see a canvas'); assert.equal((v.match(/getImageData/g) || []).length, 2); assert.equal((v.match(/Tops\.on/g) || []).length, 1); assert.equal((v.match(/createElement\('canvas'\)/g) || []).length, 3, 'no canvas of its own');
+  const v = src('client/vision.js'), t = src('client/tops.js'); assert.ok(!/getImageData|drawImage|document/.test(t), 'the sums never see a canvas'); assert.equal((v.match(/getImageData/g) || []).length, 2); assert.equal((v.match(/Tops\.on/g) || []).length, 1); assert.equal((v.match(/createElement\('canvas'\)/g) || []).length, 4, 'no canvas of its own: the fourth is the one MediaPipe draws on where it runs on the page (11.2.3)');
   assert.match(src('client/client.js'), /Tops\.on = /);
 });
 

@@ -16,6 +16,8 @@ function stillLock() {
   Element.prototype.requestPointerLock = function () { return new Promise((given) => { setTimeout(() => { set(this); given(); }, 0); }); };
   Document.prototype.exitPointerLock = () => { setTimeout(set, 0, null); };
 }
+/** No finder of people: its cache does not open, so our own one gives up at once instead of trying the line four times. */
+function noFinder() { const open = window.caches && CacheStorage.prototype.open; if (open) CacheStorage.prototype.open = function (name) { return name === 'prismfind-1' ? Promise.reject(new Error('no finder in this test')) : open.call(this, name); }; }
 /** opts: {w, h, touch, scale, geo:{latitude, longitude, accuracy}, vision, lock}. Returns {ctx, page, errors, logs}.
  *  errors = uncaught page errors; logs = console.error lines. CDN scripts are served from ./vendor; the fonts are in the page.
  *  The person detector's files are blocked (fast, offline) unless opts.vision is true (needs a browser with a proxy).
@@ -26,7 +28,7 @@ async function newPage(browser, opts = {}) {
   const cors = { 'access-control-allow-origin': '*' };
   await ctx.route(/cdnjs\.cloudflare\.com\/.*three(\.min)?\.js/, (r) => r.fulfill({ path: path.join(VENDOR, 'three.min.js'), contentType: 'application/javascript', headers: cors }));
   await ctx.route(/cdn\.jsdelivr\.net\/npm\/peerjs/, (r) => r.fulfill({ path: path.join(VENDOR, 'peerjs.min.js'), contentType: 'application/javascript', headers: cors }));
-  if (!vision) await ctx.route(/mediapipe|storage\.googleapis\.com/, (r) => r.abort());
+  if (!vision) { await ctx.route(/mediapipe|storage\.googleapis\.com|room-find-/, (r) => r.abort()); await ctx.addInitScript(noFinder); }
   if (!lock) await ctx.addInitScript(stillLock);
   const page = await ctx.newPage(); const errors = [], logs = [];
   page.on('pageerror', (e) => errors.push(String(e && e.message || e)));

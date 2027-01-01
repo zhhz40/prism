@@ -6,6 +6,7 @@ import { G } from '../../src/core/state.js';
 import { View } from '../../src/core/view.js';
 import { DEG, angDiff } from '../../src/core/util.js';
 import { Where, turned, SEEN, TOLD } from '../../src/client/whereis.js';
+import { metres } from '../../src/client/sights.js';
 
 const GONE = -99;
 /** me at the origin with this fix (null: none); the phone knows north unless `north` is false. folk: everybody else. */
@@ -36,7 +37,8 @@ test('whoever stands under my dot is where the camera has him, not where GPS has
   assert.equal(p.sure, SEEN); assert.ok(off(p.yaw, 12) < 0.01 && Math.abs(p.dist - 6) < 0.01, JSON.stringify(p));
   G.self.target = null; G.pose.seen = false; G.pose.box = null; G.now += 0.8; Where.see(G.now);
   assert.equal(ask('b').sure, SEEN, 'I look away: he is still there');
-  G.now += 0.4; p = ask('b'); assert.equal(p.sure, 0, 'after that nobody knows: GPS is 14 m out at 12 m'); assert.equal(p.yaw, null);
+  G.now += 0.4; p = ask('b'); assert.equal(p.sure, TOLD, 'after that he is about there, not where GPS has him, 14 m out at 12 m'); assert.ok(off(p.yaw, 12) < 6, JSON.stringify(p));
+  G.now += 60; p = ask('b'); assert.equal(p.sure, 0, 'a minute later nobody knows'); assert.equal(p.yaw, null);
 });
 
 test('his number goes on telling where he is when my dot has left him', () => {
@@ -99,4 +101,55 @@ test('only real people in the real world are asked for', () => {
   rig({ folk: [{ id: 'b' }, { id: 'd', bot: 2 }] });
   assert.equal(Where.real(at('b')), true); assert.equal(Where.real(at('d')), false); assert.equal(Where.real(at('me')), false); assert.equal(Where.real(undefined), false);
   G.world = 'sim'; assert.equal(Where.real(at('b')), false); G.world = 'ar';
+});
+
+// ---- where he stands between two looks (Where.place): what was seen last corrects what the two phones say
+const stand = (id) => Where.place(at(id), G.now), rel = (p) => Math.hypot(p.x - G.self.x, p.z - G.self.z);
+/** He is under my dot, `away` metres off in the direction `yaw`. */
+const seen = (id, yaw, away) => { G.self.target = { id }; G.pose.seen = true; G.pose.box = { x: 380, y: 60, w: 80, h: 250, yaw, away, m: away, part: 0, id: 4 }; Where.see(G.now); G.self.target = null; G.pose.seen = false; G.pose.box = null; };
+const walk = (secs, f) => { for (let i = 0; i < secs * 10; i++) { G.now += 0.1; if (f) f(0.1); Where.see(G.now); } };
+
+test('both phones are 17 m wrong and he stands 8 m off: after one look he is where the look had him, not where GPS has him', () => {
+  rig({ me: { acc: 17 }, folk: [{ id: 'b', x: 14, z: 9, acc: 17 }] }); assert.equal(stand('b').sure, 0, 'never seen: nobody knows');
+  seen('b', -20, 8); walk(3); const p = stand('b'); assert.equal(p.sure, TOLD); assert.ok(off(p.yaw, -20) < 6 && Math.abs(rel(p) - 8) < 1, JSON.stringify(p));
+  assert.equal(ask('b').sure, TOLD); assert.ok(off(ask('b').yaw, -20) < 6, 'his shots, his gun and his magazine too');
+  walk(60); assert.equal(stand('b').sure, 0, 'a minute later he may be anywhere');
+});
+
+test('phones that are exact: he walks after the look, and his GPS MOVEMENT counts, not its error', () => {
+  rig({ me: { acc: 4 }, space: 'field', folk: [{ id: 'b', x: 5, z: -20, acc: 4 }] }); seen('b', 0, 20);            // GPS has him 5 m too far to the right
+  walk(8, (dt) => { at('b').rx += 1.5 * dt; }); const p = stand('b'); assert.ok(p.sure > 0);      // 12 m to the right
+  assert.ok(Math.abs(p.x - 12) < 2.5 && Math.abs(p.z + 20) < 2.5, 'about 12 m to the right: ' + JSON.stringify(p));
+});
+
+test('in a room nobody is placed by GPS, however exact the phone says it is; what was seen holds for a moment', () => {
+  rig({ space: 'room', me: { acc: 5 }, folk: [{ id: 'b', x: 3, z: -3, acc: 5 }] }); assert.equal(stand('b').sure, 0);
+  seen('b', 30, 3); walk(0.5); assert.equal(stand('b').sure, SEEN); walk(0.8); assert.equal(stand('b').sure, TOLD); walk(6); assert.equal(stand('b').sure, 0);
+});
+
+test('far away and exact: GPS alone says where he is; without any compass it says nothing, but a look still does', () => {
+  rig({ space: 'field', folk: [{ id: 'b', x: 0, z: -40, acc: 5 }] }); let p = stand('b'); assert.equal(p.sure, TOLD); assert.ok(Math.abs(p.z + 40) < 0.1 && p.off < 7);
+  rig({ space: 'field', north: false, folk: [{ id: 'b', x: 0, z: -40, acc: 5 }] }); assert.equal(stand('b').sure, 0);
+  seen('b', 90, 10); walk(2); p = stand('b'); assert.equal(p.sure, TOLD); assert.ok(off(p.yaw, 90) < 1, 'GPS has no say in which way');
+  rig({ me: null, folk: [{ id: 'b' }] }); seen('b', 90, 10); walk(2); assert.ok(off(stand('b').yaw, 90) < 1, 'no fix at all');
+});
+
+test('a name that is only a guess is not remembered longer than a look', () => {
+  rig({ me: { acc: 15 }, folk: [{ id: 'b', x: 2, z: -6, acc: 15 }, { id: 'c', x: -2, z: -6, acc: 15 }] }); seen('b', 0, 6); walk(3); assert.equal(stand('b').sure, TOLD);
+  rig({ me: { acc: 15 }, folk: [{ id: 'b', x: 2, z: -6, acc: 15 }, { id: 'c', x: -2, z: -6, acc: 15 }] }); G.self.target = { id: 'b', vague: true }; G.pose.seen = true; G.pose.box = { x: 380, y: 60, w: 80, h: 250, yaw: 0, away: 6, m: 6, part: 0, id: 4 }; Where.see(G.now);
+  G.self.target = null; G.pose.seen = false; G.pose.box = null; walk(3); assert.equal(stand('b').sure, 0);
+});
+
+test('how far away: whom the camera shows whole is not pushed to where GPS has him', () => {
+  assert.ok(Math.abs(metres(6, 30, 8, 0) - 7.8) < 1e-9, 'GPS says 22 m at least, he looks 6: GPS is wrong'); assert.ok(metres(20, 4, 6, 0) > 15, 'and the other way round');
+  assert.equal(metres(20, 4, 6, 2), 10, 'only his head is to be seen: that looks far away wherever it is'); assert.equal(metres(9, 8, 5, 0), 9); assert.equal(metres(9, NaN, 0, 0), 9);
+});
+
+test('phones that say 5 m and had him 20 m beside where he was seen: a while later their word counts for that much less', () => {
+  rig({ me: { acc: 5 }, space: 'field', folk: [{ id: 'b', x: 20, z: -20, acc: 5 }] }); seen('b', 0, 20); walk(3); assert.equal(stand('b').sure, TOLD); walk(60); assert.equal(stand('b').sure, 0, JSON.stringify(stand('b')));
+  rig({ me: { acc: 5 }, space: 'field', folk: [{ id: 'b', x: 1, z: -20, acc: 5 }] }); seen('b', 0, 20); walk(63); assert.equal(stand('b').sure, TOLD, 'the same phones, and they had him right');
+});
+
+test('never seen, and GPS has him 50 m away in a yard: that is the error of two phones, and no plate hangs there', () => {
+  rig({ me: { acc: 17 }, folk: [{ id: 'b', x: 30, z: -40, acc: 17 }] }); assert.equal(stand('b').sure, 0); assert.ok(stand('b').off > 15);
 });

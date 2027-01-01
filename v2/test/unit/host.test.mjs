@@ -2418,6 +2418,15 @@ test('real world: start waits for a fresh location fix from every human whenever
   assert.equal(lobby()[0], true, 'the yard needs no GPS');
 });
 
+test('real world: a page that was loaded again knows no place yet and says 0, 0: the friend stays where he stood, he is not put at the centre of the map', () => {
+  const T = boot({ set: { mode: 'ffa', world: 'ar', hit: 'both', mins: 5 } }); T.join('g1', 'Bo'); fix('host', 52.52, 13.405, 6); fix('g1', 52.52018, 13.405, 9); T.begin();
+  live('host', 0, 10); live('g1', 2, -10, 9); T.tick(); Host.onPeer('g1', 'close'); T.guests = []; T.run(3);
+  Host.onMessage('g1x', { t: 'hello', pid: 'pid-g1-x', name: 'Bo', ver: VERSION, slots: ['pulse', 'scatter'], skin: 'stock', level: 1 });
+  T.guests = ['g1x']; const row = () => T.last('snap').players.find((q) => q.id === 'g1x'), blind = () => Host.onMessage('g1x', { t: 'in', x: 0, z: 0, yaw: 90, fix: false, acc: null });
+  for (let i = 0; i < 30; i++) { blind(); T.tick(); } assert.deepEqual([row().x, row().z, row().yaw], [2, -10, 90], 'where he was last known to be'); assert.ok(row().acc >= 9);
+  live('g1x', 3, -9, 9); T.tick(); assert.deepEqual([row().x, row().z], [3, -9], 'his phone knows again');
+});
+
 test('real world: origin at the centroid of the fixes, people placed from GPS, drones on a ring; poses are metres from the origin', () => {
   const T = boot({ set: { mode: 'ffa', world: 'ar', hit: 'gps', mins: 5 } });
   T.join('g1', 'Bo'); Host.addBot(2);

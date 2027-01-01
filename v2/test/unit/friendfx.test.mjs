@@ -56,3 +56,12 @@ test('a blast beside a friend: pale dust, nothing dark over him; elsewhere the s
 test('somebody real comes back in: no ring of dust out of the grass or the carpet; a bot has his', () => {
   for (const [q, n] of [[0, 4], [2, 7]]) { scene(q); bus.emit('spawn', { id: 'b', x: 3, z: -4, yaw: 0, me: false }); assert.deepEqual(all(), { glow: 0, smoke: 0, tracers: 0, cases: 0 }); bus.emit('spawn', { id: 'd', x: 3, z: -4, yaw: 0, me: false }); assert.equal(P.smoke.n, n); }
 });
+
+test('hit numbers hang where he was seen, not at his GPS place; nobody knows where he is: where my shot went', () => {
+  scene(); G.cfg = { controls: 'pro' }; G.set = { ...G.set, space: 'yard', hit: 'both' }; G.now = T; Where.clear(); const b = G.players.get('b'); Object.assign(b, { x: 12, z: 6, rx: 12, rz: 6, acc: 17, isMe: false, _tagId: -1 });
+  Object.assign(G.pose, { ok: true, yaw: 0, pitch: 0, roll: 0, heading: 0, anchor: false, fix: { acc: 17 }, acc: 17, seen: false, box: null, others: [] });
+  const hit = () => { bus.emit('damage', { to: 'b', by: 'me', amt: 20, zone: 'body', mine: true, absorbed: 0, hp: 80 }); return Fx._debug.nums().filter((m) => m.on).pop(); };
+  assert.equal(hit(), undefined, 'never seen, and no shot of mine: both phones are 17 m wrong, nothing hangs at the GPS place');
+  G.self.target = { id: 'b' }; G.pose.seen = true; G.pose.box = { x: 0, y: 0, w: 1, h: 1, yaw: 0, away: 6, m: 6, part: 0, id: 3 }; Where.see(T); G.self.target = null; G.pose.seen = false; G.pose.box = null; tick(2);
+  const m = hit(); assert.ok(m.follow && Math.hypot(m.x, m.z + 6) < 1, JSON.stringify([m.x, m.z]));
+});

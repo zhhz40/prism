@@ -330,7 +330,7 @@ const SC = {
     if (!code) { await a.ctx.close(); return s; }
     const page = await a.ctx.newPage(), berr = [];
     page.on('pageerror', (e) => berr.push(String(e.message || e)));
-    await page.addInitScript(() => { try { window.localStorage.removeItem('prismtag2:profile'); } catch (e) { /* none */ } });
+    await page.addInitScript(() => { try { const own = window.sessionStorage.getItem('own'); if (own) window.localStorage.setItem('prismtag2:profile', own); else window.localStorage.removeItem('prismtag2:profile'); } catch (e) { /* none */ } });      // both pages share one store here: the friend's own profile is kept beside it, as his own phone would
     await page.addInitScript(fakePhone, { abs: true, gps: true, lat: LAT + north, lon: LON, acc: 4, hold: 90 });
     const cdp = await a.ctx.newCDPSession(page);
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 844, height: 390, deviceScaleFactor: SCALE, mobile: true, screenOrientation: { type: 'landscapePrimary', angle: 90 } });
@@ -398,6 +398,7 @@ const SC = {
     const again = await until(a.page, () => window.__pt.G.phase === 'play', null, 32000) && await until(page, () => window.__pt.G.phase === 'play', null, 32000);
     s.check('a second match, with respawns, is running on both phones', again && (await a.page.evaluate(() => window.__pt.G.set.lives)) === 0, [(await st(a.page)).phase, (await st(page)).phase]);
     await sleep(1000);
+    await page.evaluate(() => window.sessionStorage.setItem('own', JSON.stringify(window.__pt.G.profile)));
     await page.reload(); await page.waitForFunction(() => window.__pt && window.__pt.ready, null, { timeout: 25000 }); await page.evaluate(helpers);
     await page.evaluate(() => { window.__pt.G.profile.name = 'BRAVO'; });
     let rerr = null; try { await page.evaluate((c) => window.__pt.mods.Flow.join(c), code2); } catch (e) { rerr = e.message; }
@@ -405,6 +406,8 @@ const SC = {
     B = await st(page);
     s.check('the friend is back in the running match, with camera and location still off', !rerr && back && B.world === 'ar' && B.pose.camera === false && !B.pose.fix, [rerr, B.phase, B.world, B.pose.camera, B.pose.fix, await a.page.evaluate(() => [window.__pt.G.phase, window.__pt.G.result && window.__pt.G.result.reason, window.__pt.G.clock.left])]);
     const offer = await until(page, () => { const b = document.getElementById('btnAimAsk'); return !!b && b.offsetParent !== null && /Switch the camera on/.test(b.textContent); }, null, 12000);
+    const stood = (await st(a.page)).players.filter((q) => q.id !== 'host' && !q.bot).map((q) => [q.name, q.x, q.z]);
+    s.check('...until their phone knows its place again the host has them where they stood, once, not at the centre of the map', stood.filter((q) => q[0].startsWith('BRAVO')).length === 1 && stood.some((q) => q[0] === 'BRAVO' && Math.abs(q[2] + 6) < 2), stood);
     await sleep(300); await s.shot(page, 'friend-back-offer');
     s.check('the play screen offers "Switch the camera on"', offer, await page.evaluate(() => { const b = document.getElementById('btnAimAsk'); return b ? [b.textContent, b.offsetParent !== null] : null; }));
     if (offer) {
@@ -423,7 +426,7 @@ const SC = {
       const seen = A.players.find((q) => q.name === 'BRAVO');
       s.check('one tap switches camera, motion and location on', on, [B.pose.camera, B.pose.ok, B.pose.fix, B.toasts, await page.evaluate(() => { const b = document.getElementById('btnAimAsk'); return { note: !!document.querySelector('.sc-m-safety'), btn: b ? [b.textContent, b.disabled, b.parentNode.hidden] : null, err: window.__pt.G.pose.err, phase: window.__pt.G.phase, alive: window.__pt.G.self.alive }; })]);
       s.check('...the offer goes away', await page.evaluate(() => { const b = document.getElementById('btnAimAsk'); return !b || b.offsetParent === null; }));
-      s.check('...and the host has the friend where they stand again, not at the centre of the map', !!seen && Math.abs(seen.z + 6) < 2 && Math.abs(B.self.z + 6) < 1.5, [seen && [seen.x, seen.z], [B.self.x, B.self.z]]);
+      s.check('...and the host has the friend where they stand again, not at the centre of the map', !!seen && Math.abs(seen.z + 6) < 2 && Math.abs(B.self.z + 6) < 1.5 && A.players.length === 2, [A.players.map((q) => [q.name, q.x, q.z]), [B.self.x, B.self.z]]);
       await s.shot(page, 'friend-back-on');
     }
     B = await st(page);

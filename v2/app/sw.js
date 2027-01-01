@@ -1,7 +1,7 @@
 // Prism Tag service worker. build.cjs fills in the version and the list of files. Online the newest page always wins; the
 // stored copy is only for a dead or very slow network. Kept: the game's own files and the few libraries it names. Nothing
 // else is ever answered or stored: no camera picture, nothing of another player, no other site.
-// The files of real cover (room-*.bin, 22 MB and more) are none of this worker's business: src/room/files.js keeps them in a cache of
+// The files of real cover and of the finder of people (room-*.bin, 22 MB and more; the finder's 10 MB in "prismfind-1") are none of this worker's business: src/room/files.js keeps them in a cache of
 // its own, "prismroom-1", once the player asked for them, and there also the page with their licences, which opens from there when there is no network. Only caches that start with "prism-" are cleaned up here, so they outlive a new version.
 const VERSION = '/*__VERSION__*/', FILES = JSON.parse('/*__FILES__*/'), LIBS = JSON.parse('/*__LIBS__*/');
 // Heavy files, by name: a short sum of what is in them. Fetched when the game first wants one and kept from then on, also

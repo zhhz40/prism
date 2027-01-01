@@ -6,7 +6,7 @@
 // on nothing ends in a puff, a rig going down throws debris and smoke; smoke, dust and debris take the room's light
 // (R.camLight). On a real person in the real world nothing is drawn where the shot lands.
 import { WEAPONS, TEAM, HOSTILE, FRIENDLY, EYE, BEAMS, BOSSES, PERKS } from '../core/const.js';
-import { clamp, DEG, makeRng, located, LONGEST } from '../core/util.js';
+import { clamp, DEG, makeRng, LONGEST } from '../core/util.js';
 import { CALM, calmer } from '../core/calm.js';
 import { Lock, markScale } from './lock.js';
 import { makePhysics } from './physics.js';
@@ -1139,14 +1139,17 @@ function plateBox(kind, dist) {
   else { sc = markScale(dist); PL[1] = 24.4 * sc + 2; }
   PL[0] = 69 * sc;
 }
+const PLACED = {};
 /** Where a number for this target hangs -> anchor kind (0 = unknown target). */
 function anchorOf(id, out) {
   const G = S.G, p = G.players.get(id);
   if (p) {
     const mark = S.ar && !(p.bot > 0);                      // a real person in AR is a floating marker
     out[0] = p.rx !== undefined ? p.rx : p.x; out[1] = mark ? MARK_Y : PLATE_Y; out[2] = p.rz !== undefined ? p.rz : p.z;
-    if (mark && !located(p) && !Lock.on(id)) return N_NONE;                                 // nobody knows where they stand: where my shot went
-    if (mark && Lock.on(id)) Lock.anchor(id, out[0], MARK_Y, out[2], located(p), out);      // the camera has them: beside the plate over the person (SPEC 13.10)
+    if (mark) {
+      const w = Where.place(p, G.now, PLACED), on = Lock.on(id); if (!w.sure && !on) return N_NONE;      // nobody knows where they stand: where my shot went
+      out[0] = w.x; out[2] = w.z; if (on) Lock.anchor(id, w.x, MARK_Y, w.z, w.sure > 0, out);              // the camera has them: beside the plate over the person (SPEC 13.10)
+    }
     if (p.bot > 0 && own(BOSS_K, p.boss)) { NK[0] = BOSS_K[p.boss]; out[1] = BOSS_NUM_Y * NK[0]; return N_BOSS; }
     return mark ? N_MARK : N_PLATE;
   }
@@ -1665,5 +1668,5 @@ export const Fx = {
     return S.ready ? { instances: S.count, digits: S.digits, decals: P.decal.n, smoke: P.smoke.n, glow: P.glow.n, tracers: trN, cases: S.cases.count,
       drawCalls: (S.mesh.visible ? 1 : 0) + (S.numMesh.visible ? 1 : 0) + (S.cases.count ? 1 : 0), triangles: (S.count + S.digits) * 2 + S.cases.count * S.cases.triangles, quality: S.q, ar: S.ar } : null;
   },
-  _debug: { TRACER, TRC, tracers: () => trN, ownStreak, OWN_T, caseKind, flashOf, FLASH_LIFE, S, P, SPR, atlas: () => ATLAS, rect: () => RECT, AW, AH, F: { PX, PY, PZ, AGE, S0, S1, TR, TG, TBL, SPRITE, STRIDE } },
+  _debug: { TRACER, TRC, tracers: () => trN, nums: () => NUMS, ownStreak, OWN_T, caseKind, flashOf, FLASH_LIFE, S, P, SPR, atlas: () => ATLAS, rect: () => RECT, AW, AH, F: { PX, PY, PZ, AGE, S0, S1, TR, TG, TBL, SPRITE, STRIDE } },
 };

@@ -461,8 +461,8 @@ bank into their travel, head and emitter following `ryaw` / `rpitch` ahead of th
 flinch on `damage`, lights out, tumble and sparks on `kill`, arrive from above on `spawn`, skill shown by subtle trim
 (1-3 chevrons). Remote humans in `sim`: an operator figure in team colours who walks (procedural gait from `speed`,
 torso and arms following `rpitch`).
-Real humans in `ar`: NO body (the camera shows them) — only a floating marker at their GPS position: name, hp bar,
-distance, team colour, softened by `acc`. Actor attachments: armour (`shield > 0`: a steel bar under the health on the plate, a steel outline, sparks where it stops a round; never a glowing ball), spawn-guard shimmer,
+Real humans in `ar`: NO body (the camera shows them) — only a floating marker where 13.24 has them (nobody knows: none): name, hp bar,
+distance (while the camera has them), team colour. Actor attachments: armour (`shield > 0`: a steel bar under the health on the plate, a steel outline, sparks where it stops a round; never a glowing ball), spawn-guard shimmer,
 overcharge glow, blob shadow. Nameplates as sprites: friends always; foes only while they are my `self.target` or
 were hurt by me in the last 2 s (a bot in the sights has none, and nobody has one while the results stand: 13.18, "The picture's own words"). Share geometries/materials; <= 14 meshes per actor; 12 actors on screen.
 
@@ -1016,6 +1016,24 @@ may make "before" look a little worse than it was (the pasted people, whose plac
 one in seven of the 1 m scenes is a drawing, a painting or a statue. Of the 100 m finds about one in ten is a larger
 person than the one meant (somebody nearer, on the same line).
 
+### 11.2.3 What finds people, and how a phone knows that it does (`src/client/finder.js`, `finder.worker.js`, `vision.js`)
+
+The owner on an iPhone: "It still can't recognise the opponents". The finder was MediaPipe from two other sites: on the graphics chip, or on the processor, but even then the picture goes through the chip (WebGL in a worker). Which of the
+two was settled by how quick each was on a black picture. Nobody ever asked whether it finds anybody. A chip that loses its memory or answers wrongly says "nobody" for ever: shots go through people, and friends stand where GPS puts them.
+
+- **Two ways, the same network** (EfficientDet-Lite0): `gl`, MediaPipe as before, and `own`, the network written down anew (`tools/room-people.py`) and run on the processor by the runtime of real cover, without any graphics chip and without any other
+  site: `room-find-run-1.bin` 30 KB, `room-find-net-1..12.bin` 6.1 MB, and `room-cpu-ort-*` 3.8 MB, which real cover brings too. Together 9.9 MB, as much as the finder before, at the same moment (the first match with friends, or the phone check); kept in
+  `prismfind-1`. Worker to page it speaks as MediaPipe's does. Same picture, same answer: on three photographs (one person, a street, two animals) it finds the same people, as sure to within 0.02.
+- **An iPhone or iPad takes `own` first, every other phone `gl`** (`waysOf`); the other one is behind it, and behind both the finder on the page, which now gets a canvas of the page (without one MediaPipe takes an `OffscreenCanvas`, and a browser without WebGL there had
+  neither worker nor page).
+- **Nobody is believed before he has found the person in a known picture** (`KNOWN`: the legs of one of our own soldiers, 1.8 KB, in the page): through the same canvas and the same hands as every look, 0.4 sure and half of the box right. A way that cannot goes.
+- **In a match it is asked again**: when nobody was found for 8 s, or 3 s after a shot at somebody it does not see, one look goes to the known picture (one look in about forty). Wrong twice: this finder goes (`giveUp`), `seen` is null (unknown: GPS decides, as without
+  a finder) and not false (nobody: the shot does not count) until the other one is up. A way that is broken or too slow does not come back in this visit; one whose worker was lost once may.
+- **When no way is left the phone says so as long as the match lasts**: "This phone can't see people" ("People not seen" on a narrow screen).
+
+Measured: both engines that matter, WebKitGTK 2.52 (what an iPhone's browsers are made of, here on a computer and without a real chip) and Chromium, in the whole game page with a clip for the camera. `own`: a person 0.93 in both, nobody in a picture of two animals. The
+worker of `gl` made blind in the middle: the other one was up and saw the person again, 15 s later on a machine under load. Not measured on a real iPhone: which of the faults the owner's phone had is not known.
+
 ### 11.3 The real-world view is the main view — quality bar
 (With real cover on, what the game draws is hidden behind real things instead of lying over everything: 17.)
 - Registration: drones, markers, tracers and effects stay glued to the world while the phone pans, tilts and rolls.
@@ -1048,7 +1066,7 @@ person than the one meant (somebody nearer, on the same line).
   drones are hovering machines (13.21: head, hull and lift pods over a thruster column, floating and bobbing — the
   same hit volumes as on the range), turrets hover, supply drops are glowing pods that hang at chest height, the zone is
   a tall light column with a soft ring. Real people are never drawn as bodies: a friend or foe who is a real person
-  is one HUD marker (name, team colour, health, metres) at their GPS position, drawn by `Hud`.
+  is one marker (name, team colour, health, metres) where 13.24 has them.
 - Readable over anything: the camera may show a white wall in sunlight or a dark room. HUD text sits on dark plates
   or carries an outline, the crosshair has a dark edge, additive glows get a dark core or outline so tracers and
   hit sparks survive a bright background.
@@ -1471,8 +1489,8 @@ numbers hang over the person in the picture, not over the spot their GPS reports
 - `Lock.of(id)`: the lock on this player, or their mark beside the dot (`Lock.marks`, 13.20), with the same fields (x, y, z, dist, k, going, body). Light, sign, plate and radar read it, so there is one way to draw both.
 - A sighting without a body (a test, an older finder) does as before: one a pass, a box on the edge of the cut (`box.cut`) counts only when there was none of the whole
   person in the last 1.5 s.
-- `Lock.anchor(id, x, y, z, known, out)` blends from the GPS spot to the lock by `Lock.k` (or jumps to the lock when
-  the GPS spot is unknown). Actors draw the plate with its bars there and fade the ground ring and the glow out;
+- `Lock.anchor(id, x, y, z, known, out)` blends from the place of 13.24 to the lock by `Lock.k` (or jumps to the lock when
+  nobody knows that place). Actors draw the plate with its bars there and fade the ground ring and the glow out;
   Fx anchors hit numbers there. A friend with no usable position gets a plate only while locked.
 - For whoever draws on the person: `box.body` {x, y, w, h} is the whole body on the stage at this moment, hair to shoes, also where the picture cuts it off (then it
   reaches beyond the glass). One object, moved every frame, smooth between looks; `box` itself is still a new object every pass. `box.away`: how far away
@@ -2457,8 +2475,16 @@ his reload, a round that goes by, the hand that throws, his coming back in. The 
      they had there, by `who`, or because they fit this friend clearly better than any other (`guess`, with the sums of sights.js);
   2. he has just hit me, or just missed me as his camera saw it (`near`): the way his phone pointed, turned round, weighed with GPS (`turned`; near by GPS says next to nothing), for 2 s (`TOLD`, 1). Not while his phone says `adrift` (no compass, or none yet) or
      mine has no compass;
-  3. GPS, where both errors together are under 0.35 of the distance (`TOLD`);
+  3. where he stands by all that is known (`standing`), when that is wrong by less than 0.35 of the distance (`TOLD`): where he was seen last, which gets worse as he and I walk, and where GPS has him **less the error it
+     had when he was seen**. That error stays for a minute or two (`DRIFT`), so it is the movement of GPS that counts, and only as much as the two phones are exact: as they say, or as far off as they had him when he was seen, whichever is more. Never seen: GPS alone, and in a room never;
   4. nobody knows (`sure` 0, `yaw` null). `dist` is always a guess at least.
+- **`Where.place(v, now)`** -> `{x, z, yaw, dist, off, sure}`: the same for whatever hangs over him or marks his place: the marker and its plate, hit numbers, the radar. Never seen, he has to stand where GPS is exact enough for the size of the place (`radius`): forty metres away in a yard is the error of GPS. `sure` 0: nothing is shown there (the radar shows a
+  cloud `off` metres wide and no dot). The metres on the plate are said only while the camera has him, or where `off` is under 0.15 of the distance. A name that was a guess between two (`target.vague`) is not remembered. Nothing of it is sent.
+- **How far away** somebody is whom the camera has (`metres`, sights.js): by their size. GPS moves that by 1.3 times at most, for many a phone says 5 m and is 15 m wrong; a piece of somebody, who looks further away than
+  he is, it may bring nearer.
+  A wide shape is head and shoulders near by, or somebody far away with both arms out: where only the second fits what GPS says, it is that one. GPS chooses between the two and drags nobody to a place neither of them means.
+- **Measured** (`standing`; two phones 3 to 20 m apart, each 3 to 18 m wrong, compass 0 to 35 degrees off): a plate hung 10 m and 36 degrees beside the person in the median, 122 in the worst tenth, whenever the camera did
+  not have him. Now 0.9 m and 2 degrees 1 s after a look, 1.7 m and 4 after 3 s, 3.4 m and 7 after 10 s, 5.2 m and 10 after 30 s, and then only where that is good enough for the distance (90, 63, 37, 22 %); else none. Never seen: in a room and a yard no plate, in a field in 23 %, 6 m and 19 degrees beside them.
 - **Shown**: his flame, the soft light on him and on the ground, and the tracer start at the phone in his hands: 72 % of his height, a quarter of his width beside the middle, never the face, at the distance of his body.
   Three bright flames a second at most from one person (`BRIGHT`); every shot has the tracer the weapon gives it. Worked out only: tracer, no flame while the camera looks and does not show him. Not known: nothing is
   drawn, no arc, all four edges glow softly, the sound is in the middle. A round that his camera saw pass me (`onNear`) goes by on that side of me as seen from where this helper has him.
@@ -3145,7 +3171,7 @@ Overrides 13.5, 13.6, 13.12, 13.16, 15.2, 15.3 and 15.5 where they disagree. Wal
   A host who says that the game is over ends this at once ("This game has ended"). In the host's lobby the line beside Start says after the link is sent "Stay on this page. Your friends come in here."
 - **A lost line.** A reload, a call or a dead spot is not leaving. Whoever's line goes away in a match without `bye` keeps place, health and score for `LINE_KEEP` (20 s, `loseLine`, host.js; `p.lostAt`), and the round goes on with him in it. The others read "Sam lost the line. 20", and the number runs (`toast {text, who, left}`, `lineToast`; an older page reads the words alone), then "Sam is back." or "Sam left the match.".
   Back with the same `pid` or on the same wire he goes on as he was; after the 20 s it is as when somebody leaves. The real person still stands there, so his friends can tag him all the same: his row in the snapshot is not `away`, for older pages too, and a reload is no way out of a fight. Bots leave him alone and his health does not grow. In the lobby and after the match nothing is kept. Leave says `bye` and is gone at once.
-  The page that was loaded again goes back by itself, without the card and without a tap ("Going back in…", `backIn`; `Flow.seat()` keeps the code for five minutes in the storage of this one tab; Leave and the end of the game forget it). Who is out of a round without having been tagged reads "Round over", not "Tagged out" (`fell`).
+  The page that was loaded again goes back by itself, without the card and without a tap ("Going back in…", `backIn`; `Flow.seat()` keeps the code for five minutes in the storage of this one tab; Leave and the end of the game forget it). Until that page has a fix of its own it says 0, 0: the host leaves him where he was last known to stand, and tells his page (`spawn`). Who is out of a round without having been tagged reads "Round over", not "Tagged out" (`fell`).
 - **The next round.** With friends the gold button of the results reads "Next round": one tap of the host and every phone is in the countdown, with its time to walk apart and no lobby in between (`Host.next`, `Flow.again`). Where it cannot start (nobody left, a place missing that the match needs) the lobby opens and says what is missing. To change the match or to wait for somebody there is the quiet
   button "Lobby" (`#btnLobby`, `Flow.toLobby`, `Host.rematch`). His friends read "Mia starts the next round." Their phones say a `hello` when the result is in and whenever something is bought or put on over it, and the host takes that for the next round (`onHello` in phase `end`); a friend with an older page plays on with what he had until the lobby opens again. Alone it stays "Play again".
 - **Two friends are a duel** (`src/core/duel.js`, `rival`: I, one more real person and no bot, in any mode but Last Stand). Inside it is the same match; in words there is no team: the lobby has no team columns (not for one alone either), its match line and the card of the 3-2-1 read "You against Mia", "One life each.", the score reads "You 1 : 1 Mia", and the end says what happened in one line (`duelEnd`): "You got Sam", "Mia got you",
@@ -3266,9 +3292,9 @@ the other. 252 x 140 is never used: it hid 64 to 109 of 1254 open soldiers, 322 
 
 ### 16.4 The files
 
-- `assets/room/`: `net-gpu.onnx.gz` 17.6 MB, `net-cpu.onnx.gz` 21.8 MB, `ort-gpu.wasm.gz` 4.4 MB, `ort-cpu.wasm.gz` 3.8 MB, `ort-*.mjs`, `NOTICE.txt` (page, commit,
-  sums, what was changed, both licences), `LICENSE-Apache-2.0.txt`. Largest file 21.8 MB, all together 47.6 MB in the repository.
-- **The two networks are not the published files as they come**: `tools/room-net.py` makes them out of those (17.10). Whoever takes a newer file runs it again, puts the sums into `NOTICE.txt`, makes the answer
+- `assets/room/`: `net-gpu.onnx.gz` 17.6 MB, `net-cpu.onnx.gz` 21.8 MB, `ort-gpu.wasm.gz` 4.4 MB, `ort-cpu.wasm.gz` 3.8 MB, `net-find.onnx.gz` 6.1 MB (the finder of people, 11.2.3), `ort-*.mjs`, `NOTICE.txt` (page, commit,
+  sums, what was changed, both licences), `LICENSE-Apache-2.0.txt`. Largest file 21.8 MB, all together 53.7 MB in the repository.
+- **The two networks of real cover are not the published files as they come**: `tools/room-net.py` makes them out of those (17.10). Whoever takes a newer file runs it again, puts the sums into `NOTICE.txt`, makes the answer
   under Python for `test/e2e/room.cjs` anew and looks whether the known picture (16.6) still gives over 0.99. A phone that has the older network brings the new one before its next match in the real world.
 - `build.cjs` (`buildRoom`) bundles the worker twice (once with each runtime), packs it, and cuts everything into pieces of half a MB:
   `dist/room-<route>-<run|ort|net>-<n>.bin`, already gzipped. The table of pieces (length, SHA-256) goes into the game as `__ROOM__`. The page only learns that a piece has come (it may not use `fetch`), so the pieces are

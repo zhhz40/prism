@@ -13,7 +13,7 @@ import { G, resetSelf, resetMatch, isFoe, setPhase, gunOf, unplaced } from '../c
 import { commit, DEFAULT_CFG } from '../core/store.js';
 import { BY_HAND, M_PIN, M_ARM, M_LEVER, M_AWAY, M_OVER, beginPrime, stepPrime, endPrime, stageOf } from '../core/throwing.js';
 import { Playback } from './playback.js';
-import { looksTo, matchOf, together, holds, passed, MISFIT, FLOOR } from './sights.js';
+import { looksTo, matchOf, metres, together, holds, passed, MISFIT, FLOOR } from './sights.js';
 import { Who, dyeOf } from './stands.js';
 import { Tops, cleanTop } from './tops.js';
 import { Where, SEEN } from './whereis.js';
@@ -741,7 +741,7 @@ function judgeOpen(now) {
     if (f && Math.abs(f.at - o.t) <= LATE_OFF) {
       const slack = o.slack + Math.atan(LATE_WALK * Math.abs(f.at - o.t) / Math.max(0.5, f.away)) / DEG;
       if (Math.abs(U.angDiff(f.yaw, o.yaw)) <= f.hw + slack && Math.abs(f.pitch - o.pitch) <= f.hh + o.slack && !isOut(f, now, true)) v = whoIs(o.w, true, o.yaw, f);
-      if (v) { d = distTo(v, num(f.m) || num(f.away)); shotAt(v, f); seen = true; }
+      if (v) { d = distTo(v, num(f.m) || num(f.away), f.m > 0 ? num(f.part) : 1); shotAt(v, f); seen = true; }
     }
     if (!v && old && o.blank) { v = whoIs(o.w, null, o.yaw, null); if (v) d = distTo(v, 0); }
     if (v) { const claim = { id: v.id, zone: 'body', dist: r2(d) }, n = Math.min(o.left, realPellets(o.w, d)); send({ t: 'late', n: o.n, hits: Array.from({ length: n }, () => claim) }); if (seen) firstBeat(v, o.w, f.yaw, f.pitch, d, n, null); if (!o.hit) G.self.stats.hits++; for (let j = HELD.length; j-- > 0;) if (HELD[j].t === o.t) HELD.splice(j, 1); }      // it was no miss
@@ -915,15 +915,16 @@ function landSwing(s, w, heavy, b) {
 
 /** My shot is at them, and this is where the camera had them: once the host says that it was the tag, this is who stands there (Lock.landed). */
 function shotAt(v, box) { v._shotAt = G.now; v._shotYaw = aimOf(box); v._shotAway = num(box.away) || num(box.m) || 2; v._shotId = idOf(box); v._shotGuess = Who.guess(v.id, box, v._shotYaw, v._shotAway); }
+const PLACE = {};
 /** How far away is the real person in the sights? By their size in the picture, as far as both phones can be wrong: in a room GPS says anything. */
-function personDist(v) { const pose = G.pose, box = pose.seen === true && G.set.hit !== 'gps' ? pose.box : null; return distTo(v, box ? num(box.m) || num(box.away) : 0); }
-/** ... cam: what the picture says, metres (0 = nothing). */
-function distTo(v, cam) {
+function personDist(v) { const pose = G.pose, box = pose.seen === true && G.set.hit !== 'gps' ? pose.box : null; return distTo(v, box ? num(box.m) || num(box.away) : 0, box && box.m > 0 ? num(box.part) : 1); }
+/** ... cam: what the picture says, metres (0 = nothing); part: how much of a piece of them it shows (partOf). */
+function distTo(v, cam, part = 0) {
   const s = G.self, gps = U.dist2(s.x, s.z, v.rx, v.rz), pose = G.pose;
-  if (!(cam > 0)) return Math.max(0.5, gps);
+  if (!(cam > 0)) { const w = Where.place(v, G.now, PLACE); return Math.max(0.5, w.off > 90 ? gps : w.dist); }      // no compass and never seen: the metres between the two places are right all the same
   const mine = pose.anchor || !pose.fix ? null : num(pose.fix.acc) || num(pose.acc) || 20;
   if (mine === null || !located(v)) return Math.max(0.5, cam);
-  const slack = mine + (v.acc || 20); return Math.max(0.5, clamp(cam, gps - slack, gps + slack));
+  const slack = mine + (v.acc || 20); return Math.max(0.5, metres(cam, gps, slack, part));
 }
 /** How many pellets of a blast reach a real person at this distance (they are claimed, not ray-tested). */
 const realPellets = (w, dist) => (w.pellets === 1 ? 1 : Math.max(1, Math.round(w.pellets * clamp(1.15 - dist / (w.range * 0.75), 0.15, 1))));
@@ -1584,7 +1585,7 @@ function onSpawn(e, old) {
     v.alive = true; v.outside = false; v.hp = Number.isFinite(e.hp) ? e.hp : v.hpMax || RULES.hp; v.x = x; v.z = z; v.yaw = yaw; v.pitch = 0;       // a boss arrives with its own health
     if (!isMe) { snapTo(v, x, z, yaw, 0); if (L.at) v._play.push(L.at / 1000, x, z, yaw, 0, G.now); else pushSample(v, Math.min(G.now, L.snapT || G.now), x, z, yaw, 0); }
   }
-  if (isMe && !(old && L.placed)) { revive(); if (G.world === 'sim') place(x, z, yaw); L.placed = true; L.drift = 0; mirrorSelf(); }
+  if (isMe && !(old && L.placed)) { revive(); if (G.world === 'sim') place(x, z, yaw); else if (!L.arLive && (G.pose.anchor || !G.pose.fix)) { G.self.x = x; G.self.z = z; } L.placed = true; L.drift = 0; mirrorSelf(); }
   bus.emit('spawn', { id: e.id, x, z, yaw, me: isMe });
 }
 

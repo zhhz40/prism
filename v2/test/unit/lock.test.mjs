@@ -62,15 +62,22 @@ test('a stage point becomes the direction that projects back onto it', () => {
   }
 });
 
-test('distance: from the height of the box, kept within what GPS cannot tell', () => {
+test('distance: from the height of the box, which GPS refines as far as a size can be wrong', () => {
   near(distOf(200, PX_TAN), 1.7 * PX_TAN / 200, 1e-9, 'no GPS: a standing person 200 px tall');
   assert.equal(distOf(2000, PX_TAN), 1.5, 'never nearer than 1.5 m');
   assert.equal(REACH, Math.max(...Object.values(WEAPONS).map((w) => w.range)), 'the longest range a weapon has');
   assert.equal(distOf(0.5, PX_TAN), REACH, 'never further than a weapon reaches');
   for (const d of [1.5, 3, 10, 30, 60, 100, 150]) near(distOf(1.7 * PX_TAN / d, PX_TAN), d, 1e-9, 'a standing person ' + d + ' m away is placed at ' + d + ' m');
-  assert.equal(distOf(200, PX_TAN, 30, 8), 22, 'GPS says 30 m ± 8: the camera may pull it in to 22 m, no further');
-  assert.equal(distOf(60, PX_TAN, 3, 2), 5, 'GPS says 3 m ± 2: a small box (someone crouching) may push it out to 5 m');
+  const cam = (px) => 1.7 * PX_TAN / px;
+  near(distOf(200, PX_TAN, 30, 8), cam(200) * 1.3, 1e-9, 'GPS says 30 m ± 8 of somebody who stands right there, whole: many a phone is further off than it says');
+  near(distOf(60, PX_TAN, 3, 2), cam(60) / 1.3, 1e-9, '... and the other way round'); near(distOf(60, PX_TAN, cam(60) + 3, 2), cam(60) + 1, 1e-9, 'a metre or so it does move them');
+  assert.equal(distOf(60, PX_TAN, 3, 2, 1), 5, 'GPS says 3 m ± 2 and only head and shoulders are to be seen: 5 m');
   near(distOf(200, PX_TAN, 4, 10), 1.7 * PX_TAN / 200, 1e-9, 'inside the slack the camera decides');
+  // a wide shape: head and shoulders near by, or somebody far away with both arms out. GPS says which of the two, and drags nobody anywhere between them
+  const px = (m) => 1.7 * PX_TAN / m;
+  near(distOf(px(16.5), PX_TAN, 60, 8, 2.2, 59.6), 59.6, 1e-9, 'arms out, sixty metres away, and GPS says sixty');
+  near(distOf(px(3), PX_TAN, 21, 8, 2, 10), 3 * 1.3, 1e-9, 'head and shoulders over a sofa, 3 m away, two phones 18 m wrong: neither reading fits, the near one stays');
+  near(distOf(px(3), PX_TAN, 21, 36, 2, 10), 3, 1e-9, '... phones that say how wrong they are decide nothing');
 });
 
 test('the lock takes hold of the person in my sights and its anchor is over their head in the picture', () => {
@@ -105,10 +112,10 @@ test('between detector passes the anchor stays put in the world; a new pass move
   near(now.x, 545, 0.5); near(now.y, 130 - 210 * 0.05, 0.5);
 });
 
-test('GPS decides the distance when it is good enough; no GPS at all still works', () => {
+test('whoever is seen whole is as far away as they look, whatever GPS says; no GPS at all still works', () => {
   world({ acc: 3, fix: { acc: 3 }, at: [0, -30] });
   run(0.5);
-  near(Lock.dist, 24, 1e-6, '30 m ± 6 by GPS: the box (2.9 m) cannot pull it nearer than 24 m');
+  near(Lock.dist, 1.3 * 1.7 * PX_TAN / 200, 1e-6, '30 m ± 6 by GPS: they look 2.9 m away and stand there');
   world({ acc: null, fix: null, at: [0, 0] });            // indoors: nobody has a fix
   run(0.5);
   near(Lock.dist, 1.7 * PX_TAN / 200, 1e-6);

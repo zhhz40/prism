@@ -563,7 +563,7 @@ G.insecure = async (srv) => {
   } finally { await browser.close(); }
 };
 
-/** A stand-in for MediaPipe's vision_bundle.mjs: records what Sensors asks of it and answers what the test says. */
+/** A stand-in for MediaPipe's vision_bundle.mjs: records what Sensors asks of it and answers what the test says; the known picture (grey behind somebody's legs, 11.2.3) it knows. */
 const STUB = `
 const S = { boxes: [], throwAll: false, looks: 0 }, line = new BroadcastChannel('det'), where = typeof window === 'undefined' ? 'worker' : 'page';
 line.onmessage = (e) => { if (e.data.set) Object.assign(S, e.data.set); };
@@ -573,6 +573,8 @@ export const ObjectDetector = { createFromOptions: async (files, opt) => {
   return { detect(frame) {
     S.looks++; line.postMessage({ look: { where, w: frame.width, h: frame.height, n: S.looks } });
     if (S.throwAll) throw new Error('detector broke');
+    const c = new OffscreenCanvas(1, 1).getContext('2d'); c.drawImage(frame, 4, 4, 1, 1, 0, 0, 1, 1); const [r, g, b] = c.getImageData(0, 0, 1, 1).data;
+    if (Math.abs(r - g) < 14 && Math.abs(g - b) < 14 && r > 120 && r < 185) return { detections: [{ boundingBox: { originX: 0.33 * 320, originY: 0.06 * 320, width: 0.39 * 320, height: 0.85 * 320 }, categories: [{ categoryName: 'person', score: 0.8 }] }] };
     return { detections: S.boxes.map((b) => ({ boundingBox: { originX: b[0] * frame.width, originY: b[1] * frame.height, width: b[2] * frame.width, height: b[3] * frame.height }, categories: [{ categoryName: 'person', score: 0.9 }] })) };
   }, close() { line.postMessage({ closed: where }); } };
 } };`;

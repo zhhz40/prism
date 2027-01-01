@@ -20,6 +20,7 @@ const AIMED = 2.3;                    // how much more likely (logarithm) a shot
 const APART = 1, SAME = 12;           // logarithm: the next best in the picture fits this much worse, or stands within so many degrees
 const ENOUGH = 0.35;                  // GPS counts alone when it is wrong by less than this share of the distance: about 20 degrees
 const GPS_K = 1.51;                   // a phone that says "15 m" means: two of three times nearer than that (sights.js)
+const WALKS = 1 / 8, DRIFT = 90, CLEAR = 0.2;      // m2/s for each metre people stand apart in this place: how far he and I may have walked since he was seen (one axis); seconds in which the error of GPS becomes another one; how wrong the distance of a look is, a share of it
 const TALL = 1.7, WIDTH = 0.5, HELD = 0.72, FRONT = 0.5;       // metres: somebody who stands; where a phone is held, as a share of that; and how far before his feet my grenade goes off
 
 /** He has hit me, so his phone pointed at me. said: that direction turned round (degrees); gx, gz: where GPS has him from me (metres); err: how wrong both places are together, one axis -> which way
@@ -30,9 +31,9 @@ export function turned(said, gx, gz, err) {
 }
 
 let px = 0, had = new WeakMap();      // px: stage px to one of tangent; had: where each of them was last seen, and the way the last shot that hit me came from
-const FIT = [0, 0], RAY = [0, 0, -1], P = { x: 0, z: 0, acc: 0, yaw: 0, top: -1 }, ME = { x: 0, z: 0, acc: 0 };
+const LOOK = { yaw: 0, dist: 0, height: 0, wide: 0, sure: 0 }, FIT = [0, 0], RAY = [0, 0, -1], P = { x: 0, z: 0, acc: 0, yaw: 0, top: -1 }, ME = { x: 0, z: 0, acc: 0 };
 const blank = () => ({ yaw: null, dist: 0, height: 0, wide: 0, sure: 0 });
-const memo = (v) => { let m = had.get(v); if (!m) had.set(v, m = { ...blank(), at: -99, said: 0, saidAt: -99 }); return m; };
+const memo = (v) => { let m = had.get(v); if (!m) had.set(v, m = { ...blank(), at: -99, said: 0, saidAt: -99, x: 0, z: 0, gx: 0, gz: 0, gps: false, kept: false }); return m; };      // x, z: where he stood, from me; gx, gz: where GPS had him at that moment (gps: it did); kept: by a name that is more than a guess
 const north = () => G.pose.ok !== false && G.pose.heading !== null && G.pose.heading !== undefined;
 /** My place by GPS, or null. */
 function mine() { const p = G.pose, f = !p.anchor && p.fix ? p.fix : null; if (!f) return null; ME.x = G.self.x; ME.z = G.self.z; ME.acc = Number(f.acc) || 20; return ME; }
@@ -72,6 +73,17 @@ function guess(v, now, said) {
   return best && !(next && top - second < APART && Math.abs(angDiff(best.yaw, next.yaw)) > SAME) ? best : null;
 }
 
+const E = { x: 0, z: 0, off: 99 };
+/** Where he stands by all that is known while no camera has him -> E: metres from me, as my phone points, and how wrong that may be (one axis). Two answers, each weighed by how wrong it can be: where he was seen last,
+ *  which gets worse as he and I walk; and where GPS has him, less the error it had when he was seen. That error lasts for a minute or two, so for that long it is the MOVEMENT of GPS that counts; and where it was further off than the two phones say, they are believed that much less. */
+function standing(v, m, now) {
+  const me = mine(), both = !!me && located(v) && north(), space = spaceOf(G.set), least = FLOOR[space.id] || 0, age = Math.max(0, now - m.at), had = m.kept && G.pose.ok !== false && age < 300;
+  const gx = both ? posX(v) - me.x : 0, gz = both ? posZ(v) - me.z : 0, g = both ? (Math.max(least, me.acc) ** 2 + Math.max(least, v.acc || 20) ** 2) / GPS_K ** 2 : 99 * 99;
+  if (!had) { E.x = gx; E.z = gz; E.off = Math.sqrt(g); return both; }
+  const look = (CLEAR * m.dist) ** 2, a = look + space.fight * Math.min(WALKS * age, space.fight), k = both && m.gps ? Math.exp(-age / DRIFT) : 0, wide = k ? Math.max(g, ((m.gx - m.x) ** 2 + (m.gz - m.z) ** 2) / 2) : g, b = look * k * k + wide * (1 - k * k) + 0.25, c = look * k, w = clamp((a - c) / (a + b - 2 * c), 0, 1);
+  E.x = m.x + w * (gx - k * (m.gx - m.x) - m.x); E.z = m.z + w * (gz - k * (m.gz - m.z) - m.z); E.off = Math.sqrt((a * b - c * c) / (a + b - 2 * c)); return both;
+}
+
 export const Where = {
   /** Somebody who is really there, and not me. */
   real: (v) => G.world === 'ar' && !!v && !(v.bot > 0) && !v.isMe && v.id !== G.meId,
@@ -80,7 +92,16 @@ export const Where = {
   /** Every frame, after the one under the dot has a name: remember where the camera has whom. cam: the camera of the picture. */
   see(now, cam = null) {
     px = cam ? 0.5 * View.w * cam.projectionMatrix.elements[0] : 0;
-    for (const v of G.players.values()) { if (!Where.real(v)) continue; const o = known(v); if (!o || (o !== G.pose.box && !fresh(o, now))) continue; const m = memo(v); sight(o, m); m.at = o === G.pose.box ? now : o.at; }
+    for (const v of G.players.values()) { if (!Where.real(v)) continue; const o = known(v); if (!o || (o !== G.pose.box && !fresh(o, now))) continue; const m = memo(v), me = mine(), a = sight(o, m).yaw * DEG; m.at = o === G.pose.box ? now : o.at;
+      m.x = Math.sin(a) * m.dist; m.z = -Math.cos(a) * m.dist; m.kept = !(o === G.pose.box && G.self.target.vague); m.gps = !!me && located(v) && north(); if (m.gps) { m.gx = posX(v) - me.x; m.gz = posZ(v) - me.z; }
+    }
+  },
+  /** Where does he stand? For whatever hangs over him or marks his place: { x, z: arena, on my map, so that it lies that way as I see it; yaw; dist; off: how wrong that may be, metres; sure: SEEN, TOLD, or 0: then
+   *  nothing may be shown there }. */
+  place(v, now, out = { x: 0, z: 0, yaw: 0, dist: 0, off: 0, sure: 0 }) {
+    const m = memo(v), o = now - m.at < LATELY ? m : guess(v, now, null);
+    if (o) { const p = o === m ? m : sight(o, LOOK), a = p.yaw * DEG; E.x = Math.sin(a) * p.dist; E.z = -Math.cos(a) * p.dist; E.off = CLEAR * p.dist; out.sure = SEEN; } else { standing(v, m, now); const d = Math.hypot(E.x, E.z); out.sure = E.off < ENOUGH * (m.kept ? d : Math.min(d, spaceOf(G.set).radius)) ? TOLD : 0; }      // never seen, and further away than this place is wide: that is the error of GPS
+    out.x = G.self.x + E.x; out.z = G.self.z + E.z; out.off = E.off; out.dist = Math.hypot(E.x, E.z); out.yaw = wrap360(Math.atan2(E.x, -E.z) / DEG); return out;
   },
 
   /** Where is he? shot: he has just hit me, and his phone pointed this way (degrees, as his own compass has it). -> { yaw: degrees, null = not known; dist: metres, always a guess at least; height: of the
@@ -91,10 +112,9 @@ export const Where = {
     const said = n && now - m.saidAt < RECENT ? m.said : null;
     if (now - m.at < LATELY && !(said !== null && Math.abs(angDiff(said, m.yaw)) > ASTRAY)) { out.yaw = m.yaw; out.dist = m.dist; out.height = m.height; out.wide = m.wide; out.sure = SEEN; return out; }
     const o = guess(v, now, said); if (o) return sight(o, out);
-    const me = mine(), both = me && located(v), gx = both ? posX(v) - me.x : 0, gz = both ? posZ(v) - me.z : 0, least = FLOOR[spaceOf(G.set).id] || 0, g = Math.hypot(gx, gz);
-    const err = both ? Math.hypot(Math.max(least, me.acc), Math.max(least, v.acc || 20)) / GPS_K : 99, good = err < ENOUGH * g;
-    out.height = HELD * TALL; out.wide = WIDTH; out.dist = good ? g : Math.max(2.5, Math.min(both ? g : 99, spaceOf(G.set).fight));
-    out.yaw = said !== null ? wrap360(turned(said, gx, gz, err)) : good && north() ? wrap360(Math.atan2(gx, -gz) / DEG) : null; out.sure = out.yaw === null ? 0 : TOLD; return out;
+    standing(v, m, now); const g = Math.hypot(E.x, E.z), good = E.off < ENOUGH * g;
+    out.height = HELD * TALL; out.wide = WIDTH; out.dist = good ? g : Math.max(2.5, Math.min(g > 0 ? g : 99, spaceOf(G.set).fight));
+    out.yaw = said !== null ? wrap360(turned(said, E.x, E.z, E.off)) : good ? wrap360(Math.atan2(E.x, -E.z) / DEG) : null; out.sure = out.yaw === null ? 0 : TOLD; return out;
   },
 
   /** The phone in his hands -> out [x, y, z] in the arena: beside the middle of him, on his right as he faces me, never before his face. */

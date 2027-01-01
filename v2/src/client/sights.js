@@ -123,6 +123,16 @@ export function offOf(u, v, hw, hh) {
   return x === 0 ? y : y === 0 ? x : Math.sqrt(x * x + y * y);
 }
 
+const LOOKS = 1.3;           // somebody seen whole stands at most this much nearer or further than they look
+/** How far away (m) is the person the picture shows `cam` metres away, and GPS `gps` +- slack (NaN: it does not know)? GPS refines it, but many a phone is further off than it says: so it only moves somebody who is seen
+ *  whole as far as their size can be wrong, and a piece of somebody (part: partOf) nearer, which looks further away than it is.
+ *  tall: as far as they are if the box shows all of them (0: it does not). A wide shape is head and shoulders near by, or somebody far away with both arms out: where only the second fits what GPS says, it is that. */
+export function metres(cam, gps, slack, part, tall = 0) {
+  if (!Number.isFinite(gps)) return cam;
+  if (tall > cam * LOOKS && Math.abs(tall - gps) <= slack && Math.abs(cam - gps) > slack) cam = tall;
+  return clamp(clamp(cam, gps - slack, gps + slack), cam / (LOOKS + 2.5 * part), cam * LOOKS);
+}
+
 const BESIDE = 30;           // degrees a person may be off the compass and still be the one the phone points at, plus what GPS cannot tell
 /** How far away are the people I may be pointing at -> out.near, out.far (metres; far 0 = not known, because somebody has no
  *  position). me {x, z}; acc: my own accuracy, 0 = no fix; heading: degrees or null. Nobody that way: all of them. */
