@@ -15,7 +15,6 @@
 //           perks (Last Stand) · endwin endlose enddraw endteam endwave (the end moment) · stress3 stress4
 // By hand: open the page (?scene=team+lefty), drag to look, use the buttons; [ and ] change scene.
 // test/e2e/hud.cjs drives the same page through window.__demo.
-import { nameOf } from '../src/client/dress.js';
 import { G, resetSelf, resetMatch, setPhase, isFoe, gunOf } from '../src/core/state.js';
 import { bus } from '../src/core/bus.js';
 import { View } from '../src/core/view.js';
@@ -704,7 +703,7 @@ function frame(t) {
   Hud.update(dt, G.now); Pointers.update(dt, G.now);
   requestAnimationFrame(frame);
 }
-window.__demo = { nameOf, G, bus, Hud, Pointers, Lock, View, C, ctx, state, step, audit, taps, rectOf, shown, tapOn, useGadget, kill, say, setPhase, useInput };
+window.__demo = { G, bus, Hud, Pointers, Lock, View, C, ctx, state, step, audit, taps, rectOf, shown, tapOn, useGadget, kill, say, setPhase, useInput };
 window.__step = (name) => step(name);
 window.__info = () => { const a = audit(); return { size: a.w + 'x' + a.h, rot: a.rot, cls: a.cls, mode: a.mode, overlaps: a.overlaps, small: a.small, unsafe: a.unsafe, outside: a.outside, centre: a.centre, board: a.board, blocks: a.blocks.length }; };
 step(query.get('scene') || 'play');

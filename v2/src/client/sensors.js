@@ -660,7 +660,6 @@ export function createSensors(opts = {}) {
   /** Somebody I could tag is out there and a match is on. */
   function watching() {
     const G = S.ctx.G;
-    if (G.calling) return true;                                        // a roll call in the lobby (ui/roll.js)
     if (G.phase !== 'play' && G.phase !== 'countdown') return false;
     for (const q of G.players.values()) if (q.foe && !q.bot && !q.isMe) return true;
     return false;
@@ -674,7 +673,7 @@ export function createSensors(opts = {}) {
     aim.yaw = M.yaw; aim.pitch = M.pitch; aim.roll = M.roll;
     aim.tan = Math.tan(clamp((G.cfg && G.cfg.arFov) || 66, 30, 120) * DEG / 2) / lens.on;
     aim.gap = C.gap; aim.shot = G.self ? G.self.lastShot : -9;                        // a trigger pulled at nobody asks for a look
-    if (now - aim.at >= 0.25 || now < aim.at) { aim.at = now; expect(G.self, fix && !G.calling ? fix.acc : 0, M.live && northKnown(now) ? M.yaw : null, G.players, aim); company(G.players, (!fix || G.calling) && spaceOf(G.set).id === 'room', aim); }
+    if (now - aim.at >= 0.25 || now < aim.at) { aim.at = now; expect(G.self, fix ? fix.acc : 0, M.live && northKnown(now) ? M.yaw : null, G.players, aim); company(G.players, !fix && spaceOf(G.set).id === 'room', aim); }
     return aim;
   }
 
@@ -687,7 +686,7 @@ export function createSensors(opts = {}) {
   }
   function publish(now, looking) {
     const p = S.ctx.G.pose, fix = P.fix && now - P.fix.t <= FIX_AGE ? P.fix : null, cam = camLive() || clock() < C.holdTo, video = C.video;
-    p.ok = M.live; p.gaps = gaps;
+    p.ok = M.live;
     if (M.live) { p.yaw = M.yaw; p.pitch = M.pitch; p.turn = M.turn; }
     p.roll = M.live ? M.roll : 0;
     p.heading = M.live && northKnown(now) ? M.yaw : null;

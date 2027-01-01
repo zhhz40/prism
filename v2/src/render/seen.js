@@ -5,8 +5,7 @@ import { G } from '../core/state.js';
 import { View } from '../core/view.js';
 import { clamp, DEG } from '../core/util.js';
 import { calmer } from '../core/calm.js';
-import { signOf } from '../client/named.js';
-import { saidOf } from '../client/dress.js';
+import { nameOf } from '../client/named.js';
 import { Who } from '../client/stands.js';
 import { Lock, figureOf, worldDir } from './lock.js';
 
@@ -21,9 +20,9 @@ const AIR = 0.03, AIR_MIN = 4, AIR_MOST = 7, LEAST_W = 10, LEAST_H = 16;      //
 const HIGH = 0.215, OVER = 12;           // the name stands so many px over the mark, and never higher on the glass than this share of it (the score): there it goes beside the corner
 const UP = 0.185, EDGE = 8;              // whoever is taller than the picture has the mark as far as the glass goes: its top at this share of it, its foot so many px from the edge
 
-const mark = () => ({ on: false, o: null, born: 0, no: 0, at: -9, n: 0, t0: -9, good: -9, k: 0, from: 0, x: 0, y: 0, z: 0, w: 0, h: 0, nx: 0, ny: 0, nz: 0, beside: 0, nk: 0, who: null, side: 0, like: null, gone: false, asked: -9, sum: 0,
+const mark = () => ({ on: false, o: null, born: 0, no: 0, at: -9, n: 0, t0: -9, good: -9, k: 0, from: 0, x: 0, y: 0, z: 0, w: 0, h: 0, nx: 0, ny: 0, nz: 0, beside: 0, nk: 0, who: null, side: 0, like: null, sure: 0, gone: false, asked: -9, sum: 0,
   dir: [0, 0, -1], away: 0, px: 0, py: 0, bw: 0, bh: 0, ox: 0, oy: 0, ow: 0, oh: 0, off: -9 });
-const MARKS = Array.from({ length: 6 }, mark), F4 = [0, 0, 0, 0], DIR = [0, 0, -1], P2 = [0, 0], SAID = { who: null, like: null, side: 0, gone: false };
+const MARKS = Array.from({ length: 6 }, mark), F4 = [0, 0, 0, 0], DIR = [0, 0, -1], P2 = [0, 0], SAID = { who: null, like: null, side: 0, sure: 0, gone: false };
 
 /** A direction of the arena -> stage px, through the camera as it is now; false: behind me. */
 function onStage(cam, d, out) {
@@ -73,16 +72,15 @@ function allowed(m, held) {
   if (m !== held && m.who !== null && m.who === Lock.id && Lock.k > 0.3 && !fresh(o)) return 0;      // they stand over there by now, under the plate
   return m === held ? 1 - Lock.k : 1;
 }
-/** What may stand on it (client/named.js). */
-function tell(m) { signOf(m.o, SAID); m.gone = SAID.gone; m.side = SAID.side; m.like = SAID.like; m.who = SAID.who; m.no = m.o.id; }
-/** Who is it? One question a frame at most, the new ones first. Who has whose name is settled there, for all of them: whoever has lost it to somebody else says it no longer, and what is left of a mark where nobody has been seen since goes with the name. */
+/** Who is it? One question a frame at most, the new ones first. The name goes with the number: as long as the finder follows the same person it stays, unless the looks say somebody else. */
 function ask(sum) {
   let m = null; for (const q of MARKS) if (q.on && q.o && (q.asked !== q.at || q.sum !== sum || q.no !== q.o.id) && (!m || (q.asked === -9 && m.asked !== -9) || (q.asked === m.asked && q.at < m.at))) m = q;
-  if (m) { tell(m); m.asked = m.at; m.sum = sum; }
-  for (const q of MARKS) if (q !== m && q.on && q.who !== null) {
-    const r = saidOf(q.no); if (q.o && r && r.who === q.who && r.id === q.o.id) continue; if (q.o && r && r.who !== null && r.id === q.o.id && r.at === q.o.at) { tell(q); continue; }      // the plate has asked meanwhile
-    let other = !!r && r.who === null; for (const w of MARKS) if (w !== q && w.on && w.who === q.who) other = true; if (other) { q.who = null; if (!fresh(q.o)) q.good = -9; }
-  }
+  if (!m) return;
+  const kept = m.no === m.o.id ? m.who : null, p = kept !== null ? G.players.get(kept) : null; nameOf(m.o, SAID); m.asked = m.at; m.sum = sum; m.no = m.o.id; m.gone = SAID.gone; m.side = SAID.side; m.like = SAID.like; m.sure = SAID.sure; m.who = SAID.who;
+  if (p && p.alive === false) { m.gone = true; m.who = kept; return; }                // they have been tagged, and it is still them
+  if (p && (m.gone || m.who === null)) { m.gone = false; m.who = kept; m.like = p; m.side = p.foe ? 1 : -1; }
+  if (m.who === null) return;
+  for (const q of MARKS) if (q !== m && q.on && q.who === m.who) { const a = kept === m.who ? q : m, b = a === q ? m : q, c = a.sure > b.sure + 1 ? b : a; c.who = null; if (!fresh(c.o)) c.good = -9; }      // one name, one person: whoever had it keeps it, unless the other fits clearly better. What is left of a mark where nobody has been seen since goes with the name
 }
 
 export const Seen = {

@@ -508,26 +508,13 @@
 .sc-veil:has(> .sc-m-name) { align-items: flex-start; }      /* above the keyboard of the phone */
 .sc-m-name .sc-modal-body { display: flex; align-items: center; gap: 10px; }
 .sc-m-name .sc-namef { flex: 1 1 auto; } .sc-m-name .sc-namef .sc-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); } .sc-m-name .sc-btn { flex: none; }
-/* the button for the roll call stands in the head of the list: a whole thumb high, and no row of its own */
-.sc-lb-roll { flex: none; min-height: 44px; margin: -12px 0 -12px auto; padding: 0 10px; background: none; border-color: transparent; color: var(--ink); font-size: var(--t3); text-decoration: underline; text-decoration-color: rgba(222, 230, 236, .4); text-underline-offset: 4px; }
-.sc-lb-roll:not([hidden]) + .sc-count { margin-left: 0; }
-/* the roll call: the camera's picture, a ring round whoever the phone points at, the name on top, two buttons for the thumbs */
-.sc-root:has(.sc-m-roll) .sc-layer { visibility: hidden; }
-.sc-veil:has(> .sc-m-roll) { background: none; padding: 0; animation: none; }
-.sc-m-roll { position: absolute; inset: 0; width: auto; background: none; border: 0; border-radius: 0; animation: none; pointer-events: none; }
-.sc-m-roll .sc-modal-head { justify-content: center; border: 0; padding: max(12px, var(--sa-t)) max(16px, var(--sa-r)) 0 max(16px, var(--sa-l)); }
-.sc-m-roll .sc-modal-head h2, .compact .sc-m-roll .sc-modal-head h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 4px 8px 6px; font-size: 34px; color: #fff; }
-.sc-m-roll .sc-modal-body { position: static; overflow: visible; padding: 0; text-align: center; }
-.sc-roll-mid { flex: 1 1 0; min-width: 0; align-self: flex-end; text-align: center; }
-.sc-roll-say { display: inline-block; padding: 5px 4px 6px; font: 650 18px/1.25 var(--ui); color: #fff; }
-.sc-roll-say:empty { visibility: hidden; }
-.sc-m-roll .sc-modal-foot, .compact .sc-m-roll .sc-modal-foot { border: 0; justify-content: space-between; padding: 0 max(16px, var(--sa-r)) max(14px, var(--sa-b)) max(16px, var(--sa-l)); }
-.sc-m-roll .sc-modal-foot .sc-btn { flex: none; min-width: 112px; min-height: 52px; pointer-events: auto; background: rgba(6, 8, 10, .72); }
-.sc-roll-ring { position: absolute; left: 0; top: 0; width: 100px; height: 100px; margin: -50px 0 0 -50px; overflow: visible; fill: none; filter: drop-shadow(0 0 1.5px rgba(0, 0, 0, .9)); }
-.sc-roll-ring circle { stroke: rgba(255, 255, 255, .5); stroke-width: 1.5; }
-.sc-roll-ring .sc-roll-full { stroke: #fff; stroke-width: 4; stroke-dasharray: 100; stroke-dashoffset: 100; transform: rotate(-90deg); transform-origin: 50px 50px; }
-.sc-roll-ring.is-done .sc-roll-full { stroke: #5fe08c; }
-.sc-roll-dot { position: absolute; left: 50%; top: 50%; width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 1.5px rgba(0, 0, 0, .75); }
+/* what colour is your top: eight fields to tap, and no */
+.sc-m-top { max-width: 620px; }
+.sc-m-top .sc-modal-foot { justify-content: space-between; }
+.sc-tops { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.sc-stack .sc-tops { grid-template-columns: 1fr 1fr; }
+.sc-topc { min-height: 84px; padding: 8px; border: 2px solid rgba(255, 255, 255, .22); border-radius: 10px; font: 700 var(--t5)/1.1 var(--ui); display: flex; align-items: flex-end; justify-content: flex-start; text-align: left; }
+.sc-topc.is-on, .sc-topc:focus-visible { border-color: #fff; box-shadow: 0 0 0 3px #0b0d0f, 0 0 0 5px #fff; }
 
 /* this phone: one gold button until it is ready, then that it is */
 .sc-as-guest .sc-lb-ar { align-content: center; }
@@ -927,8 +914,8 @@
 .rc-ring .on { stroke: var(--accent); transition: stroke-dashoffset .25s linear; }
 #toasts .rc-ask { position: absolute; left: 50%; top: calc(50% + 65 * clamp(.9px, calc(var(--vh) * .2564), 1.3px)); transform: translateX(-50%); white-space: nowrap; pointer-events: none; }
 /* over the bare picture, a sunlit floor too: the tight dark edge of the HUD (hud.css, "the same edge as one stroke"; test/e2e/sun.cjs measures it) */
-:is(#toasts .rc-ask, #toasts .rc-load, .sc-m-roll h2, .sc-roll-say) { --rim: rgba(6, 8, 10, .94); color: #fff; text-shadow: 1.15px 0 .4px var(--rim), -1.15px 0 .4px var(--rim), 0 1.15px .4px var(--rim), 0 -1.15px .4px var(--rim), .8px .8px .4px var(--rim), -.8px .8px .4px var(--rim), .8px -.8px .4px var(--rim), -.8px -.8px .4px var(--rim), 0 0 3px rgba(6, 8, 10, .5); }
-@supports (color: light-dark(#000, #fff)) or (font: -apple-system-body) { :is(#toasts .rc-ask, #toasts .rc-load, .sc-m-roll h2, .sc-roll-say) { text-shadow: none; -webkit-text-stroke: 2.2px var(--rim); paint-order: stroke fill; stroke-linejoin: round; } }
+#toasts :is(.rc-ask, .rc-load) { --rim: rgba(6, 8, 10, .94); color: #fff; text-shadow: 1.15px 0 .4px var(--rim), -1.15px 0 .4px var(--rim), 0 1.15px .4px var(--rim), 0 -1.15px .4px var(--rim), .8px .8px .4px var(--rim), -.8px .8px .4px var(--rim), .8px -.8px .4px var(--rim), -.8px -.8px .4px var(--rim), 0 0 3px rgba(6, 8, 10, .5); }
+@supports (color: light-dark(#000, #fff)) or (font: -apple-system-body) { #toasts :is(.rc-ask, .rc-load) { text-shadow: none; -webkit-text-stroke: 2.2px var(--rim); paint-order: stroke fill; stroke-linejoin: round; } }
 #stage.asking #hud .h-count.is-wait b { display: none; }
 .sc-lb-ar .rc-ask { justify-content: flex-start; padding: 6px 0 2px; font-size: var(--t4); }
 .rc-load { position: absolute; left: 50%; bottom: max(6px, var(--sa-b)); transform: translateX(-50%); display: flex; align-items: center; gap: 8px; pointer-events: none; font: 600 var(--t2)/1 var(--ui); color: var(--ink); font-variant-numeric: tabular-nums; }

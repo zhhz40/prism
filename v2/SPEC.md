@@ -30,10 +30,7 @@ src/style/base.css         tokens + page frame                         (orchestr
 src/net/net.js             transport + session                         (platform agent)
 src/client/sensors.js      camera, GPS, compass, person detector       (platform agent)
 src/client/whereis.js      where a real friend is when he acts: 13.24
-src/client/named.js        what may stand on the mark of somebody the camera sees: name, side or nothing; src/render/seen.js: the marks round everybody it sees: 13.10
-src/client/outfit.js       who is who by what they wear: numbers only, in memory only (11.2.1, "The clothes")
-src/client/dress.js        ... and what the phones say about it, at every look; who is this: nameOf, one answer for marks, plate and shot (11.2.1)
-src/client/ties.js, src/client/pair.js, src/core/told.js   two phones that see each other: whose is tied to mine; the filter for one pair; the word that goes over the line: 13.25
+src/client/named.js        whose name may stand on somebody the camera sees beside the dot; src/render/seen.js: the marks round everybody it sees: 13.10
 src/host/host.js           authoritative match rules                   (host agent)
 src/host/bots.js           drone AI                                    (bots agent)
 src/client/client.js       local player sim, snapshots, hit claims     (client agent)
@@ -50,7 +47,6 @@ src/hud/hud.js, src/style/hud.css            in-match HUD + touch controls (hud 
 src/hud/ink.js             a side's colour as ink: lifted until it can be read over a dark edge (13.18)
 src/hud/arcs.js            who hits me: where the red arc stands on the glass and which edge glows (13.18); sums only
 src/ui/screens.js, src/style/screens.css     menus, lobby, end, settings   (screens agent)
-src/ui/roll.js             the roll call: "Point at Ben" (15.3)
 src/client/app.js, src/client/move.js, src/ui/move.js, src/style/app.css, app/   the game on the Home Screen, and the player's progress on its way there (14.13)
 src/audio/audio.js         sound engine                                (audio agent)
 test/unit/*.test.mjs       node --test (pure logic);  test/e2e/*.cjs  Playwright;  demo/*.demo.js  module demos
@@ -175,7 +171,7 @@ stats {shots, hits, heads}`.
 on the training range: applied 1:1 by the Client, never scaled by a sensitivity, the scope or the aim assist).
 
 4.6 `G.pose` (written by Sensors): `ok, yaw, pitch, roll (degrees, camera pose), turn (the same yaw with no compass
-correction in it: arbitrary zero, never nudged; what the training range aims by), gaps (how often the motion sensors were away and came back: then `turn` is another one: 13.25), heading (raw compass or null),
+correction in it: arbitrary zero, never nudged; what the training range aims by), heading (raw compass or null),
 fix {lat, lon, acc, t}|null, acc, camera (stream live), seen (true/false = person in the sights, null = unknown),
 box and found (that person on the stage, and as directions: 13.10), others (everybody the looks show, the person in the
 sights too: the list of 11.2.1; null while the camera check does not look), look (the last look at the crosshair that said something: `{at, yaw, pitch, half}`, when, which way, half a side of its square in degrees), dark, blind (13.13), anchor (true = no usable GPS, player is pinned at the arena origin), last (where GPS had me before it was let rest, `{lat, lon, acc}`; null as soon as there is a new fix),
@@ -568,17 +564,17 @@ step, a reload or a shot close by, the world steps back 2 dB while my health is 
 
 ## 7. Protocol (JSON objects with `t`)
 Guest/own client -> host:
-- `{t:'hello', pid, name, ver, slots, mk: [m0, m1], skin, beam, use: [boost ids], level}` -> host answers `welcome`
+- `{t:'hello', pid, name, ver, slots, mk: [m0, m1], skin, beam, use: [boost ids], level, top?}` -> host answers `welcome`
   then `lobby` (or `phase`+`snap` when rejoining a running match; restore the record by `pid` as v1). The client sends
   only what its profile owns. The host sanitises every field: unknown or repeated blasters fall back to the defaults,
   marks outside 1-3 become 1, an unknown finish or beam becomes 'stock', `use` is cut to known boost ids, each once.
   The loadout is taken in the lobby; mid-match a hello only refreshes `use`, and only while the host holds no receipt.
-  An older page may say `top`, the colour of its top as a number: the host hands it on to other older pages (also in the rows of `lobby` and `snap`) and nobody else reads it.
+  `top` is the colour of my top, 0 to 7, only once I have said it (11.2.1, 15.3); a hello without it means: not said. It is taken in any phase.
 - `{t:'boost', use: [boost ids]}` — the receipt for the boosts the client used up, sent when play begins (an empty
   list too) and again on a repeated play message. The host takes one per player per match, only in countdown or
   play, only ids armed in that player's hello, and only `fair` boosts when `set.fair`.
-- `{t:'in', x, z, yaw, pitch, w, ads (bool; 2 = the second step of the scope), fix (bool), acc, seen, dark?, see?, still?}` — my pose. In AR `x,z` come from GPS via `G.origin`;
-  `dark: true` is said only while this phone's camera picture is too dark (13.13), `adrift: true` only while no compass vouches for its `yaw` (13.24); `see: [who, degrees, decimetres, sure, age, born, north?]` whom my camera has, at most five times a second, and `still: true` while my phone stands still, twice a second (both: 13.25); with real cover also `hid` and `seats` (18.6);
+- `{t:'in', x, z, yaw, pitch, w, ads (bool; 2 = the second step of the scope), fix (bool), acc, seen, dark?}` — my pose. In AR `x,z` come from GPS via `G.origin`;
+  `dark: true` is said only while this phone's camera picture is too dark (13.13), `adrift: true` only while no compass vouches for its `yaw` (13.24); with real cover also `hid` and `seats` (18.6);
   before an origin exists (lobby) send `{t:'in', lat, lon, acc, fix, cam, find, aim?}` instead. `aim`: does the phone feel its own motion (true; false only once its camera has been on for 2 s without it; left out while nobody knows). `find` ('off', 'loading', 'on', 'failed': how far the finder of people is) goes along in the countdown too (15.9).
 - `{t:'fire', w, yaw, pitch, hits: [{id, zone, dist} | {turret: id, dist}], n?, near?}` — one trigger pull (all pellets). `n` (real world only): this
   shot has found nobody yet and stays open, its running number. `near: [id, decimetres]` (real world only): it hit nobody and went past this player, minus = on their left as the shooter sees them (6.1.3).
@@ -587,22 +583,19 @@ Guest/own client -> host:
   **An older page at the other end** (somebody has the game of before open; `VERSION` is the same, both ways were played: hit, tagged, back in, the end of the round).
   A new guest with an older host: `n`, `near`, `late`, `adrift` and `dark` mean nothing there and are skipped, so a shot that was fired before the camera had looked does not count after
   all; everything else does. An older guest with a new host plays as it did before. In the short form of a pose `dark` stands where the older page keeps "the rest" and is
-  a plain number there, which it skips (`lean.test.mjs`): a next field needs the same thought. `see` and `still` (13.25) travel in "the rest" both ways: an older host drops them, an older guest skips them, and then no two phones are tied.
+  a plain number there, which it skips (`lean.test.mjs`): a next field needs the same thought.
 - `{t:'reload', w}` · `{t:'swap', w}` · `{t:'use', g, x, z, yaw, pitch}` · `{t:'team', team}` · `{t:'bye'}`
-- `{t:'wear', of: <player id>, w: [[whole numbers], ...]}`: a roll call (15.3) on this phone says what this player wears (11.2.1, "The clothes"): one to three lists of 5 or 11 whole numbers, each ten times what `readCloth` says, and a `1` more at the end when it
-  was dark (`cleanWear` in util.js: anything else is dropped). In any phase, from anybody; the last one counts. The host keeps it with the lobby and sends the same message to everybody.
 Host -> guests:
 - `{t:'welcome', id, ver, set, phase, hid: 1}` (`hid`: this host understands the `hid` of 18.6) · `{t:'kick', why}` · `{t:'hostbye'}`
-- `{t:'lobby', set, players: [{id, name, team, bot, host, fix, cam, find, aim, level, skin, beam, mk}], canStart, why}` (`cam`, `find`, `aim`: null = the phone has not said, as an older page); `set` also
-  carries `space` and `fair`.
-- `{t:'wear', of, w}` as above, to everybody, and all there are to whoever comes in; `{t:'wear', of, was}`: this player has come back under a new id, what he wears is known under the old one. Kept in the host's memory until the lobby closes (`wipe`).
-  An older page at either end does not know this message and drops it: who is who is told there as it was before (played both ways: `artest ages`).
+- `{t:'lobby', set, players: [{id, name, team, bot, host, fix, cam, find, aim, level, skin, beam, mk, top?}], canStart, why}` (`cam`, `find`, `aim`: null = the phone has not said, as an older page); `set` also
+  carries `space` and `fair`. `top` stands in this row and in the snapshot's only for who has said it. An older page does not know it, as host or as guest: nobody is asked
+  twice, no colour goes round, and who is who is told as without it (played both ways: `artest ages`).
 - `{t:'phase', phase: 'countdown'|'play'|'lobby', n, set, countdown, origin}` — `n` is the match number, counted up at
   every start. Only the copy that answers a hello may also carry `boosts: [ids]`: the receipt the host already holds
   for that player, so a reloaded page does not use its boosts up again. `wait: [ids]` comes with a countdown that is said again while it stands still for a phone that is loading, `[]` when it goes on (15.9).
 - `{t:'snap', left, players: [4.2 fields without the derived ones], ents (4.4), score: {1, 2}}` every tick. Players
   carry `beam` and `mk` (the mark of the blaster in hand; 1 for drones and in fair matches), and `dark: true` while their own
-  phone says that its picture is too dark (13.13), `adrift: true` while it says that its yaw is not tied to north (13.24; not said: it is), and in the real world `see` for 0.4 s after it has come (its age turned into the time of the match, so that it is the same in every snapshot until the next one) and `still: true` for 1.2 s (13.25).
+  phone says that its picture is too dark (13.13), `adrift: true` while it says that its yaw is not tied to north (13.24; not said: it is).
 - `{t:'ev', e: [...]}` batched per tick, in order. Event kinds (`k`):
   `shot {by, w, o, d, len, n (pellets), hits: [{id | turret, zone, p}]}` (client ignores its own),
   `near {by, to, off}` (right behind its `shot`: the shooter's camera saw it pass this player, `off` decimetres beside him, minus = on his left as the shooter sees him: 13.24),
@@ -898,67 +891,24 @@ there is: where their phone points and where mine does. Whoever aims at me point
 hit somebody else (`AIMED` = 3 s, from `dmg` events). Nothing tells them apart (no compass): the one with the least health, as before. The name of a moment ago counts for little (`KEEPS`). With one opponent left the person in the sights is
 them, as before. **The plate says no name while two fit about as well** (`q.lead` under `CLEAR`, also the gap to a team-mate; a name that stands goes at half of that, so it does not blink): `Lock.vague` for the plate over them,
 `G.self.target.vague` for the line under the dot; the health bar stays, and the shot goes to the more likely one. Compasses alone do not name a friend for sure: most of the people I look at are not aiming at me.
-  That is the rule where the finder gives nobody a number. With one, which is nearly always, `nameOf` says whether there is a name (below, "Who is this?").
+  Five friends in a Room, Free For All, a stand-in finder, twelve looks at each: with every phone pointing at me 60 of 60 looks are right, with phones pointing any way 24 of 180 (a guess is one in five, 36 of 180 before); with five different tops 168 of 180.
 Tests: `test/unit/rightname.test.mjs`.
 
-**The clothes** (`src/client/outfit.js`, `src/client/dress.js`; the roll call: 15.3). The phones alone do not tell five friends apart, and whoever turns his back points his phone at nobody. Clothes stay with whoever wears them. When a look of the
-finder has found a body, and only then, vision.js (`tops`) draws the chest and the legs (`partsOf`: never the head; for head and shoulders over a wall only the chest) into the small canvas that reads the brightness, four by six dots each, and reads them
-once: the first four looks at somebody, then two a second. Nothing is read of somebody whom the edge of the look cuts through. `readCloth` makes eleven numbers of the dots: how red, how blue and how light the chest is, how much that varies, whether it is lighter above
-than below, the same for the legs, and how much lighter the chest is than the legs. The dots are overwritten by the next look. No face, no shape of a body, no picture; the numbers are never stored and go nowhere, but for a roll call to the phones in the same match.
-- **Outfits** (`Outfits.look`). Looks that are alike are one outfit, whoever wears it (`NEW`, `ALIKE`, in units of how much one person differs from sun to shade to lamp light, measured on 98 people in free photographs). At most twelve are kept. An outfit belongs to the
-  light it was seen in: once it has become dark (13.13) new ones are learnt.
-- **What the phones say** (`dress`, `tell`). At every look, for everybody in it, not only for the one under the dot: how well does each of us fit, by compass and by GPS? That is added up for the outfit, not for the number of the track, which is gone when two cross. Two seconds of looking are
-  not twice as good as one (`TAU`): a compass that is wrong stays wrong. An outfit looked at a few times counts half (`HEARD`). GPS is wrong in the same way for minutes and says no more than `CAP_GPS`. What compasses said is forgotten in a minute (`FADE`).
-- **Names are given out together** (`names`): every way to give one name to each outfit is weighed; an outfit can be nobody's (`NOBODY`), and a name can have a second one (`AGAIN`: his back, another light). So whoever held the roll call, and was not called himself, is known on
-  all other phones: he is the one who is left.
-- **A roll call says it at once** (`call`, `named`; `TOLD`): this outfit is Ben's. It goes on learning after that: a track that looks different from one moment to the next (he has turned round, the sun has gone) keeps its name for the new outfit, and what was called wrong is
-  outweighed by the phones after some time, or put right by a new roll call, whose numbers take the place of the old ones for the same light.
-- **What it does to a name** (`wears`): in the sum of sights.js it is one more weight, from -3.2 to 1.4. The surer the clothes are, the less it matters where a phone says somebody stands (`blur`: up to 60 m of doubt), so that a compass 35 degrees off and a GPS 18 m off
-  take no name away that was sure. Nothing read: 0, and all is as it was. stands.js uses the same weight (13.20).
-- **Two of us: nothing is asked.** With one opponent left, the person in the sights is him, as before. What the phone learns by itself is one thing: what he wears. **A stranger** (`stranger`): in a duel, somebody who for two looks running clearly wears something else (`OTHER`, or `NEW` from what
-  a roll call has shown; by the chest alone `CHEST_ONLY` more) is not tagged as the friend, unless the friend's phone points at me and he is not seen elsewhere in the same look. Whoever goes on shooting at the same person (at least the third shot and a second, `meant`) means it: it counts, and these clothes are his from then on (`admit`). In the first
-  half second, before two looks have read him, the stranger is still taken for the friend: a shot at the real friend must never feel refused. With three or more the same holds only when everybody's clothes are known for sure.
-- **Who is this?** One answer, `nameOf(o)` in dress.js, for everybody in the picture (`G.pose.others`), and everything goes by it: the mark round them (13.10), the plate and the name under the dot, the shot, and where a friend is said to stand (`guess` and `known` in
-  whereis.js). So nobody has two names and nobody's name stands on two people. At each look it adds up once, for every one of us, whoever is out too: compass, GPS and size, a tie of two phones (13.25), the clothes, how the names fit all who are in the picture (`together`), and whom I have
-  had in my sights under a name that was no guess (`before`). A name is said when it fits better than the next one by 0.8 (`LEAD`); by 0.3 more for every friend above two where no phone says its place (`MORE`: a room, before a roll call, where only compasses have said who wears what); by 0.6 after a roll call (`CALLED`).
-  It stays with the number of the track until another one fits better by 0.4 (`LET_GO`) or has it clearly; where two claim it whoever had it keeps it, unless the other fits better by 1. Is nobody sure, the shot goes to the likeliest opponent as before, and no name is said. While the dot has left the person of the last look, and no look has shown
-  the next one, no name is said either.
-  Measured with the matches of the table below (12 of 30 s; before: marks, plate and shots each with sums of their own), at every look at everybody in the picture, in 100: plate and mark of one person said two names 1 to 8 times, now never; wrong names on marks, Room with 2, 3, 5 friends 1.0, 4.4, 14.7 > 1.1, 3.9, 6.3, Yard 3 4.9 > 5.4, Field 3
-  8.6 > 6.2, after a roll call 0.1 to 2.2; wrong names on the plate, Yard 3 12.9 > 5.1, Field 3 14.5 > 5.4, after a roll call 1.2 to 5.9 > 0.1 to 2.3. Tags on the right person (12 matches of 40 s): the same in the Room, Yard 3 74 > 79, after a roll call 92 > 95. The price: with five friends in a Room and no roll call a name is said less often (marks 20 > 13, plate 34 > 16).
-  Tests: `clothes.test.mjs` ("one answer").
-- **None of us** (`none` in dress.js, `odd`): somebody who walks by or watches gets a thin white mark without a name, no shot at him counts, and the words on the screen do not take him for an opponent. In doubt he is an opponent, for a friend without his red mark is worse. Two things say it. *Everybody who is still in is seen somewhere else in
-  the same look*, by his clothes or by the tie of our phones (`elsewhere`), and this one looks like none of them: two looks over 0.6 s. Or *everybody's clothes are known for sure and he wears none of them*, and looks even more unlike them than a refused shot asks for (`CLEARLY`), since it may be my friend's back: three looks over 1.5 s. Never somebody who stands
-  where a tie has a friend. A look that cannot tell (my friend's phone points at me and the look does not show him) changes nothing for 3 s (`DOUBT`); one that says it may be him ends it at once. Shooting on at him makes him my friend only while my friend is not seen somewhere else. What a compass says for a stranger while my friend, known by
-  his clothes, stands somewhere else in the same look is not learnt for those clothes.
-  Measured (12 made-up matches each, white marks without a name on the stranger, before > now): a duel, both in the picture, three seconds after he came: 0 > 96 in 100; he alone in the picture: 0 > 75, the others kept my friend's name; I go on shooting at him with my friend in the picture: 0 > 100; three friends and a fourth person: 5 > 70, the
-  others wear nearly what one of us wears. My friends had their red mark in 100 of 100 looks in all of these, also when they came back in a slightly different outfit. The made-up people look the same from behind: a friend who looks quite different from behind, comes back like that, alone, with his phone pointing away, can have a white mark until he turns or is shot at for a second. Tests: `clothes.test.mjs`, `test/e2e/hud.cjs`.
-  What a friend wore at the roll call outranks whatever has been learnt since (`rather` in outfit.js): where the look shows him over there in it, the one under the dot is not him, gets neither his name nor a shot for him, also when I insist (`isBeside` in dress.js),
-  and nothing is learnt of it for him. "Over there" is the same look, or one up to `BOTH` ago while the looks have been following this one without a doubt (`since` in crowd.js). Nobody of us is also whoever each of us either stands beside or is ruled out for by his clothes. After a roll call an outfit is his when that has shown it or I have insisted on it (`his` in outfit.js), never by compasses alone: whoever stood beside him for a while got his name that way. Measured (`clothes.test.mjs`): with two friends and somebody else in one picture 6 of 100 shots at him cost a friend something, 65 before; the shots at friends are as good as before.
-- **Cost**: under 0.02 ms for a look and as much for what the phones say, about two a second for each person (desk machine); nothing between looks, nothing allocated once everybody has been seen. Reading the 48 dots back is part of the same look.
-- **How good is it?** Whole matches played in numbers by the game's own code (finder 100 ms a look, compass 15 degrees and GPS 6 m wrong, trembling hands, people who walk, turn and hide), with the numbers of real photographs of 98 people in sun and shade
-  for the clothes; 24 matches of 60 s. Names right / wrong over the person under the dot, and tags on the right / a wrong person, in 100:
-
-  | place, opponents | names before | tags before | names, learnt by itself | tags | names after a roll call | tags |
-  |---|---|---|---|---|---|---|
-  | Room, 2 | 62 / 11 | 85 / 13 | 79 / 12 | 90 / 11 | 87 / 9 | 94 / 6 |
-  | Room, 3 | 50 / 12 | 75 / 23 | 59 / 18 | 78 / 22 | 84 / 11 | 93 / 8 |
-  | Room, 5 | 28 / 22 | 56 / 42 | 19 / 12 | 56 / 44 | 77 / 12 | 85 / 15 |
-  | Yard, 2 | 79 / 17 | 83 / 17 | 83 / 8 | 92 / 7 | 90 / 7 | 96 / 3 |
-  | Yard, 3 | 61 / 32 | 65 / 35 | 67 / 15 | 78 / 22 | 90 / 6 | 96 / 4 |
-  | Yard, 5 | 53 / 39 | 57 / 42 | 46 / 23 | 60 / 39 | 86 / 7 | 92 / 8 |
-  | Field, 2 | 88 / 8 | 91 / 6 | 90 / 5 | 95 / 3 | 92 / 4 | 97 / 2 |
-  | Field, 3 | 83 / 12 | 88 / 10 | 80 / 9 | 88 / 10 | 92 / 4 | 97 / 2 |
-  | Field, 5 | 77 / 18 | 80 / 17 | 69 / 16 | 77 / 21 | 92 / 5 | 96 / 4 |
-
-  (The two columns "before" are older and were played with other dice: a point or two up or down says nothing.) With the same dice, `nameOf` against the separate sums it took the place of: fewer wrong names in all 18 cases (Yard 5 42 > 23, Yard 3 26 > 15, Room 5 27 > 12; after a roll call 7 to 15 > 4 to 12), tags on the right person the same or up to 4 more;
-  names said less often where nobody has held a roll call (Room 5 38 > 19 right ones).
-  The next three paragraphs were measured before that and not again.
-  Learnt by itself from the 20th second on: Room 82 / 10, 69 / 14 and 40 / 26 (names), 94 / 6, 82 / 17 and 59 / 41 (tags). In the first seconds of a match with five opponents it is no better than it was.
-  The bad moments in a Room (60 each; names right before, by itself, after a roll call): a friend turns his back 0, 50, 97; two cross 6, 11, 99; my compass 35 degrees off and every GPS 18 m wrong, three opponents 27, 33, 98. In the Yard 89, 85, 100; 59, 59, 99; 31, 37, 94.
-  Two against two with the dot on my team-mate: an opponent is hit in the Room in 97, 73, 28 of 100 shots, in the Yard 42, 26, 7, on the Field 11, 12, 2. A duel: name and tag 100, also when the friend puts on other clothes; a stranger in the sights gets the friend's tags for half a second, then 55 to 66, and after a second and a half of
-  shooting on nearly all. From under the dot to the name nothing takes longer than before (0.1 to 0.8 s, the same in every row).
-- **Not known**: no real phone and no real friends have been part of these numbers. The clothes come from photographs, each person read a few times in different light; a phone's own changes of exposure and white balance while it turns are not in them.
-Tests: `test/unit/outfit.test.mjs`, `test/unit/clothes.test.mjs` (whole matches, with made-up clothes: `clothmatch.mjs`).
+**The colour of the tops** (`src/client/tops.js`; the question and the line in the lobby: 15.3). Compasses alone do not tell five friends apart, a top does. Who says it sends one number, 0 to 7: black, white, grey, red, yellow or orange,
+green, blue, pink or purple. Three real people or more in the real world and somebody else's colour known (`Tops.on`): then, when a look of the finder has found a body and only then, vision.js draws the chest (`chestOf`: the middle 40 % of
+the width, under the head, lower the more the box is only head and shoulders) and beside it the whole cut (that is the light of the place) into the small canvas that reads the brightness, and reads its 16 x 8 dots once: the first four
+looks at a body, then twice a second at most. Nothing is read of somebody whom the edge of the look cuts through: the middle of what is left is an arm or the wall. `readTop` makes eight likelihoods of them (a net of 209 numbers, learned on 668 tops in free photographs by day, in the shade, by lamp light and at night with a phone's grain). The dots are
+overwritten by the next look, never kept and never sent. The likelihoods are averaged for the track (`dye` in crowd.js); two who cross and swap keep their own.
+- **One more weight, never the judge** (`wears`, at most about 2.6 up and 2.8 down, in the same logarithms as the compass and the position): it is added to how likely somebody is, for opponents, team-mates and who is out alike, and never to
+  the misfit, so a wrong colour alone rules nobody out. Nothing read or nothing said weighs 0. The same colour twice says nothing between those two. stands.js uses the same weight.
+- With one opponent left the person in the sights is them, as before, unless a colour was read and a team-mate has said theirs: then the team-mate may be the better one.
+- **How good is the reading?** On photographs it has not learned from, the right one of eight comes first in 65 of 100 and is among the first two in 84 (day 68 and 86, shade 69 and 87, lamp 67 and 84, night 57 and 79). Yellow, green and blue
+  are read best; grey and white are often taken for each other, red under a lamp for pink.
+- **How good is the name?** Whole matches played in numbers by the real client, compass 20 degrees wrong, GPS 5 and 15 m outdoors, 3 to 8 players, with exactly those reading errors; looks with the right name, the wrong opponent, and
+  team-mates taken for an opponent, in 100. Room, Free For All: 36 and 42 before, 55 and 31 by the compasses, 79 and 11 with a colour each. Room, Team Battle: 53, 31 and 80 before, 69, 21 and 76, then 83, 6 and 17. Outdoors, Free For All: 56 and 31
+  before, 75 and 15. Outdoors, Team Battle: 65, 18 and 51 before, 77, 9 and 13. In the clothes people really wear (half of them black, white or grey, so some wear the same) the wrong ones are about twice as many as with a colour each, and still
+  fewer than without.
+Tests: `test/unit/tops.test.mjs`.
 
 **Two people or more in the picture: named together** (`together` in sights.js, `besideOf` in client.js). My own GPS and my compass are wrong by the same for everybody I see, so who stands left of whom, and who is nearer, says
 more about the names than where each phone puts one of them alone. The look that shows whoever is under the dot shows others too (`G.pose.others`, 11.2.1: the two nearest to them, seen within 0.4 s, not missed since). Every way to give
@@ -968,11 +918,6 @@ nobody beside them, without a position or a compass, it is the same number as be
 Measured with made-up people in a row, 1.3 to 8 m apart (119 scenes of 100 matches; the real rules, finder errors, no real phone), live against this: shots at somebody who is in that count for them 59 > 63 %, for another one 14.2 > 13.9 %;
 in teams 65 > 74 % and 7.7 > 7.0 %; everybody 1.3 m apart, outside, 54 > 60 % (two friends and no teams 55 > 58 %); 8 m apart nothing changes, in a room little. In no scene fewer right shots beyond chance (the ones that looked worse were played 300 to 1200 times more).
 What it does not do: with the dot on my team-mate the opponent right beside them is still tagged as often as before (about two shots in five at 1.3 m, outside): I pull the trigger at opponents (`MATE`).
-
-**Two phones that have seen each other** (13.25): as soon as the turn between them is known to 6 degrees, `o.tie` says where he stands from me without compass and GPS, and that is what his name is measured by (`tieOf` in sights.js; here, in `together`, in
-`guess` of whereis.js and for who is out, stands.js). It is never the only word: what GPS and compass say stays in it with 3 %, and of the two misfits the smaller one counts, so that a wrong tie alone keeps nobody from being himself. **With the clothes** (11.2.1) it adds up like this: the clothes learn
-from compass and GPS alone, never from a tie, and the tie comes in once, where the name is given, so that nothing counts twice. Where the clothes are sure a tie is a place like any other and makes nobody more than 3.2 (a logarithm) likelier than he would be without
-it: then what a roll call has said outweighs one wrong tie, a tie outweighs clothes that are only half sure, and where both say the same the name is surer than by either of them.
 
 **Plates, lock, radar.** `REACH` (const.js) is the longest range any weapon has, 160 m. The lock works to there (it
 stopped at 40 m); `markScale(d)` draws the plate at full size to 40 m and never under 0.72 of it, so that name, health and
@@ -1570,7 +1515,7 @@ numbers hang over the person in the picture, not over the spot their GPS reports
   false`, not hitting a drone or a turret, no hostile drone in the picture) while a real opponent is in the match:
   the prompt line says why, for 2.4 s, at most once every 8 s. One line, the first that is true:
   1. the camera has shown somebody in the last 3 s (`G.pose.found`) and they are out (13.20): "NAME is out";
-  2. it has shown somebody who is in: "Keep the dot on them"; not somebody who is none of us (11.2.1): three pulls at them count as pulls at nobody, and the ring round the dot stays that of an empty sight;
+  2. it has shown somebody who is in: "Keep the dot on them";
   3. the picture is black (`pose.blind`), or it is dark (`pose.dark`) and the camera has found nobody for 20 s of play: "Too dark to see players. Play near a lamp.";
   4. else "No player in your sights". Friends found and tagged in the dark never make it say that it is too dark.
   A hit confirmed in the meantime (11.2.1) takes the words back, all four. The ground line of 13.13 goes first: for 4 s no hint comes beside it. Never in GPS-only matches or
@@ -1592,10 +1537,10 @@ numbers hang over the person in the picture, not over the spot their GPS reports
     has it on. Whoever I have turned away from no look could have shown: when I come back within 1.6 s it is there at once; a look that misses somebody seen last more than 1.2 s ago takes it away. What is left of a mark goes at once when its name is seen somewhere else.
   - None on somebody who is out (they have their sign, 13.20), on whom the lock's plate hangs (it makes way as the plate comes, `1 - Lock.k`, at the place where the plate hangs, whatever name it says), at arm's length, where a look cannot tell whether it is the one who is
     out (`Lock.maybe`), while I am out, and for nobody at all when no real friend is in the match: whoever walks by is none of us. In the countdown there are marks and no names.
-  - The name (`signOf` in named.js, asked once for every look) stands there when the game is sure: it is the one answer of `nameOf` (11.2.1, "Who is this?"), the same that the plate and the shot go by. With one friend it is always them. Otherwise the phones, a tie of two phones, the size in the picture, the clothes and the others in
-    the picture together (`together`) have to fit the best name clearly better than the next one, or I have had them in my sights under a name that was no guess. A name that was a guess counts nothing (`any` in stands.js: how many others it could have been, whoever was out too); measured in a Room with two friends such names were wrong in 56 of 100 cases. Once it stands there it stays as
+  - The name (`nameOf`, asked once for every look) stands there when the game is sure. With one friend it is always them. Otherwise the phones, the size in the picture, the colour of the top and the others in the picture together (`together`) have to fit the best name better than the next one by 0.8 (`CLEAR`, as on the plate),
+    or I have had them in my sights under a name that was no guess. A name that was a guess counts nothing (`any` in stands.js: how many others it could have been, whoever was out too); measured in a Room with two friends such names were wrong in 56 of 100 cases. Once it stands there it stays as
     long as the finder is sure that it follows the same person (their number), also when they are tagged. One name stands on one mark, and not beside the plate that says it; where a plate or a sign of theirs says it already it is left out.
-  - The side: with the name, or when everybody it could be is on the same side, so in a free-for-all everybody is an opponent. White: both sides fit, or none (a passer-by where no phone of ours is), or it is none of us (11.2.1, "None of us"). Somebody who is out fits by one in ten (`MAYBE`): white. By one in four (`OUT`): no mark.
+  - The side: with the name, or when everybody it could be is on the same side, so in a free-for-all everybody is an opponent. White: both sides fit, or none (a passer-by where no phone of ours is). Somebody who is out fits by one in ten (`MAYBE`): white. By one in four (`OUT`): no mark.
   - Measured in the lab with the game's own code and made-up people (friends 3 to 12 m away who walk, GPS 5 m and the compass 10 degrees wrong, I look from one to the next every 2 s; 20 matches of 16 s): of the friends in the picture, a mark or the plate is on
     95, 93 and 92 % of 2, 3 and 5 friends with looks of 67 ms, 89, 86 and 83 % with 167 ms; the plate alone is on 71, 56 and 41 %. A friend 24 degrees beside the dot has it 0.4 s after the phone has come to rest (0.5 s with looks of 250 ms). Of the marks beside the plate 54, 15 and under 1 % say a name, and fewer than one
     in a hundred of those a wrong one; in a Room without GPS none does with two friends or more, for nothing tells them apart until the lock is sure. Where nobody stands any more there is one 1 to 4 % of the time (somebody walks on while I look elsewhere). When one friend is out they carry a mark 1 to 2 % of the time with two friends, 2 to 13 %
@@ -1641,8 +1586,7 @@ Leaving a run must never throw away what the player did in it.
   line each for Camera ("Shows what you see. The picture stays on this phone."), Motion ("You aim by moving the phone.") and Look up ("Keep apart. Stay off
   roads and stairs. Never aim at strangers."): why the phone is about to ask, right before it asks ("Next, tap Allow."). True in a room and in a garden. "More" (`#btnSafetyMore`) has the whole
   of it: stop walking before you look at the screen, mind people who are not playing, and (`#scPrivacy`) that the camera picture stays on the phone and is
-  never sent or saved; with friends, the position, in which direction and how far away this phone sees others (13.25), which bots this phone can see and a few open spots near the player (18.6) go only to the phones in the match, while it runs. And one sentence on the clothes: "To tell you apart, the phones keep a few numbers about the colours you wear:
-  no picture, no face, only the phones in your match, and gone when the lobby closes." (11.2.1: in memory only, `Cloth.clear` when the match or the lobby is left, `wipe` on the host.)
+  never sent or saved, also where the game tells friends apart by the colour of their top; with friends, the position, which bots this phone can see, a few open spots near the player (18.6) and the colour of the top, if they say it, go only to the phones in the match, while it runs.
   "Continue" (`#btnSafetyOk`) remembers it and carries straight on (the tap is the gesture the permissions need). Closing the sheet any other way starts nothing.
 - It is said here and nowhere a second time: the lobby has no note of its own. How to play keeps the lines for later.
 - This is true and must stay true: no camera frame leaves the page (the person detector runs in the page, the depth network in its worker: 16.7), and nothing
@@ -2557,17 +2501,17 @@ What the judge and the review found, and what was done (`test/unit/reallook.test
 ### 13.24 Where a friend is when he acts (`src/client/whereis.js`)
 A bot stands where the rules have it. A real person stands where he stands, and his GPS place lies metres beside that: with phones that say 10 m, the red arc was wrong by 52 degrees in the median at 5 m and by 147 in
 the worst tenth, and in a room it never moved from the front. So everything that shows or sounds where a friend is goes through one helper: the arc, the edge, the pointer, his flame, light and tracer, his gun,
-his reload, a round that goes by, the hand that throws, his coming back in. The rules do not ask it. What the phones tell each other for it is in 13.25.
+his reload, a round that goes by, the hand that throws, his coming back in. The rules do not ask it: nothing of it is sent.
 - **`Where.of(v, now, shot, out)`** -> `{yaw, dist, height, wide, sure}`, from the first of these that knows:
   1. the camera, which has him now or had him less than 1 s ago (`SEEN`, 2). `Where.see` remembers it every frame by the body on the glass: the person under the dot by the name the tag goes to, the others by the number
      they had there, by `who`, or because they fit this friend clearly better than any other (`guess`, with the sums of sights.js);
   2. he has just hit me, or just missed me as his camera saw it (`near`): the way his phone pointed, turned round, weighed with GPS (`turned`; near by GPS says next to nothing), for 2 s (`TOLD`, 1). Not while his phone says `adrift` (no compass, or none yet) or
-     mine has no compass; but once our two phones are tied (13.25) that way is known without any compass, to about 5 degrees instead of 11 (`AIM`, `SWAY`), and it counts that much more against GPS;
-  3. where he stands by all that is known (`standing`), when that is wrong by less than 0.35 of the distance (`TOLD`): where he was seen last, by my camera or by his own word that he has me (13.25), which gets worse as he and I walk (1.2 m2 a second and more in large places, as far as people in recorded walks got; for whoever's phone says that it stands still next to nothing), and where GPS has him **less the error it
+     mine has no compass;
+  3. where he stands by all that is known (`standing`), when that is wrong by less than 0.35 of the distance (`TOLD`): where he was seen last, which gets worse as he and I walk, and where GPS has him **less the error it
      had when he was seen**. That error stays for a minute or two (`DRIFT`), so it is the movement of GPS that counts, and only as much as the two phones are exact: as they say, or as far off as they had him when he was seen, whichever is more. Never seen: GPS alone, and in a room never;
   4. nobody knows (`sure` 0, `yaw` null). `dist` is always a guess at least.
 - **`Where.place(v, now)`** -> `{x, z, yaw, dist, off, sure}`: the same for whatever hangs over him or marks his place: the marker and its plate, hit numbers, the radar. Never seen, he has to stand where GPS is exact enough for the size of the place (`radius`): forty metres away in a yard is the error of GPS. `sure` 0: nothing is shown there (the radar shows a
-  cloud `off` metres wide and no dot). The metres on the plate are said only while the camera has him, or where `off` is under 0.15 of the distance. A name that was a guess between two (`target.vague`) is not remembered.
+  cloud `off` metres wide and no dot). The metres on the plate are said only while the camera has him, or where `off` is under 0.15 of the distance. A name that was a guess between two (`target.vague`) is not remembered. Nothing of it is sent.
 - **How far away** somebody is whom the camera has (`metres`, sights.js): by their size. GPS moves that by 1.3 times at most, for many a phone says 5 m and is 15 m wrong; a piece of somebody, who looks further away than
   he is, it may bring nearer.
   A wide shape is head and shoulders near by, or somebody far away with both arms out: where only the second fits what GPS says, it is that one. GPS chooses between the two and drags nobody to a place neither of them means.
@@ -2584,32 +2528,6 @@ his reload, a round that goes by, the hand that throws, his coming back in. The 
   The flight of my grenade is off by 14 to 59 degrees and 6 to 17 m, now on the friend in the picture. Real near misses that I hear: 6 to 26 % whistled, now 100 % when his camera tells, 83 % at 5 m and 35 % at 20 m when only mine
   has him, none when nobody knows. By my camera alone 3 % whistle at 5 m that passed wider, and 42 % crack (7 % at 10 m, 1 % at 20 m); told by his camera none.
 - Tests: `whereis.test.mjs`, `friendplace.test.mjs`, `friendfx.test.mjs`, `viewmodel.test.mjs` (the knock), `client.test.mjs` (the throw), `test/e2e/audio.cjs --only friend`.
-
-### 13.25 Two phones that see each other (`src/client/ties.js`, `src/client/pair.js`, `src/core/told.js`)
-My phone knows that it has a friend at 31 degrees, 4 metres away; his knows the same of me, in degrees of its own gyro. Put together that is the turn between the two gyros: my direction to him, turned round, less his direction to me. From then
-on every look of his at me says where he stands on my map, also behind my back, without compass, without GPS, and no picture goes anywhere.
-- **What is said**: `see: [who, degrees, decimetres, sure, age, born, north?]` in my pose: whom my camera has (a player's id; somebody it cannot name: a whole number under 100, its own number of them), the degrees of my smooth gyro
-  (`pose.turn`), how far, `sure` (1: the name is no guess, 2: seen whole), how old the look is (ms), `born` (a number by chance that changes when my gyro starts anew, a page is loaded or a match begins: then the turn is another one), and what
-  my compass has more than my gyro, if there is one. Everybody in the picture in turn, only while it is true, never while the phone is swung (120 degrees a second), at most five a second. `still: true` twice a second while the phone stands still.
-  `cleanLook` is the one place that reads it, at the host and on every phone: a number out of range, and the whole word is dropped.
-- **The host** passes it on and does nothing with it: at most one in 0.15 s, the id has to be somebody else in this match, and the age becomes the time of the match.
-- **One filter for each friend** (`makePair`, an extended Kalman filter of five numbers: where he is from me, the turn, how wrong both phones' metres are as a whole). What a look of his says of his place is never better than the turn, and looking at me
-  for a minute does not make the turn surer than one look from both sides does. While nobody sees anybody, both may have walked (`stride`). Three looks that contradict it: if my camera has not had him lately he has gone there, else the turn was wrong and is forgotten.
-- **A wrong name must not tie two phones.** At once they are tied only where just the two of us play, one person is in my picture, he names me for sure and our compasses do not contradict each other by 60 degrees. Else every pair of one whom I see and one
-  whom he sees is tried (`match`): the turn such a pair makes has to stay the same, look after look, while we walk; how much that says, the names, the two sizes and both compasses are added up for each turn that could be (logarithms), and the same turn says more when it
-  comes back out of other directions. It has to stand well above the next best, and the more people play the higher (`NEED`, `CLEAR`, `CROWD`). **A tie that is wrong is thrown out by itself**: another turn that has more to say takes its place; somebody who fits him for 3 s while nothing
-  confirms the tie, or a friend who has me and should stand at my dot where nobody is, end it. Then nothing is tied, and nothing is shown that comes from it.
-- **What it is used for**: 13.24 (whatever shows or sounds where he is: the arc of a hit, his gun, his tracer, his plate and the radar, and nothing of it when it is not sure), and who is who (11.2.1). The camera comes first while it has him. Nobody is pointed at who has not
-  hit me: finding people is the game (13.9).
-- **Older pages**: whoever does not say it is not tied, and all is as without it.
-- **A guest with a hostile page** can say of himself that he is somewhere else, and nothing of anybody else.
-- **Measured in numbers** (recorded walks of people with a phone in their hands, made-up looks: 1.3 degrees and 8 % of the distance, both with a steady error, one in 12 missed, 5 % of the messages lost; the game's own modules; median / worst tenth). The turn after the first second of looking at
-  each other: 1.6 / 3.9 degrees in a room, 1.0 / 2.9 in a yard. Ten seconds after my camera had him last, while he goes on seeing me: 7 / 28 degrees and 0.4 / 0.8 m in a room (before: 83 / 160, and nothing was shown), 3 / 8 degrees and 1.0 / 2.1 m in a yard
-  (before: 33 / 126). He sees me 1.5 s in every 5: in a yard 17 / 61, shown in 73 % of the cases and then 13 / 36. **He does not see me either: as unknown as before** (89 / 157 in a room, 43 / 115 in a yard), and in a room nothing is shown then: for that a phone would have to feel its own steps.
-- **Three to six people** (made-up people who walk and look at each other 60 % of the time; share of all pairs tied after 30 s, 1, 2 and 3 minutes): three 63, 88, 100, 100 %; four 23, 54, 92, 88 %; six 6, 18, 47, 61 %. Wrong by more than 15 degrees: 0 to 3 % of the time that pairs are tied, also with every
-  tenth name wrong, a fifth of the messages lost and 200 ms of delay, the longest for 21 s; worst with six people and every fifth name wrong: 9 % of the little that is tied in the first minute, the longest for 37 s. Two with a stranger about: 1 %, 5 s at most; with three strangers 3 %, 7 s.
-- **What it costs**: under 0.01 ms a frame on a desk machine with five friends in the picture. Over the line with five people, everybody seeing somebody all the time: up 2.8 > 2.9 kB a second, down 4.3 > 5.2, on a mobile line 8.9 > 11.7.
-- Tests: `pair.test.mjs` (the filter), `ties.test.mjs` with `tieworld.mjs` (people who walk, a bad line, late joiners, a gyro that starts anew, a page loaded again, old pages, an old host, a hostile guest), `friendplace.test.mjs` (the live Client), `host.test.mjs` (what is passed on).
 
 ## 14. The armoury and the phones (owner direction) — overrides anything above that disagrees
 The owner asked for "all CS2 type weapons and the switch animations and the crosshairs and weapons and their damages and
@@ -3221,7 +3139,7 @@ page. The look (colours, type, lines, motion) is in `src/style/tokens.css` and n
   and everything about the match, it does not see. The code counts whatever hangs on the link: a long name in another script, a full stop from a chat, a space written as `+`; `#CODE-Name` is read too. Both ways round with the live page: `tools/artest.cjs ages` (the link of each, opened on the other).
   Where the link is shown to copy by hand (the clipboard is blocked) its letters get smaller down to 10 px; one that is still too long for its field, as with a name in another script (150 signs), ends in three dots there. What is selected and copied is the whole link.
   Behind the link stands a page of its own (`buildInvite`): "Mia wants to play", my name, `Join`, `Not now`. What happens while nobody answers, and who has no name yet: 15.9.
-- **Before you play** (`safetyFirst`, once a phone, `cfg.arSafety`): 13.12. It comes with Solo practice, Join, by itself in the host's lobby (15.9), Start match, the motion offer of the play screen and the phone check, always in front of the phone's own questions: "Your phone asks next. Tap Allow." The sheet that comes by itself in the lobby can open under a finger: a tap beside it does not close it (`m.stay`; X does), and if that tap was meant for Start the match starts after `Continue`. In the roll call a tap beside the two buttons does nothing either.
+- **Before you play** (`safetyFirst`, once a phone, `cfg.arSafety`): 13.12. It comes with Solo practice, Join, by itself in the host's lobby (15.9), Start match, the motion offer of the play screen and the phone check, always in front of the phone's own questions: "Your phone asks next. Tap Allow." The sheet that comes by itself in the lobby can open under a finger: a tap beside it does not close it (`m.stay`; X does), and if that tap was meant for Start the match starts after `Continue`. The question about the colour of the top, when it comes by itself, stays in the same way: an accidental tap is no `Skip`.
 - An iPhone answers the motion question only inside a tap: `Flow.join`, `Flow.create` and `Flow.practice` ask it there (`wantAim`); the camera may be asked later.
 - The location is asked for only where it decides something (`needsPlace`: the tag check uses it, or Hold The Zone). A room uses the camera alone: choosing Room sets the tag check to `cam`, Yard and Field to `both`, unless the host picked it himself (`S.hitPicked`). `Flow.create` starts a room that way.
 
@@ -3233,13 +3151,9 @@ page. The look (colours, type, lines, motion) is in `src/style/tokens.css` and n
 - **What is played** is one line with the picture of the mode (`#btnMatch`). The host opens the sheet "Match": four pictures, "Where do you play?", and behind "More" lives, length, bot skill, Fair play, tag check (`#lbMode #lbWorld`, `#lbLives #lbMins #lbSkill #lbFair #lbHit`). A friend opens "Rules": the same as a list
   (`#lbLivesNote`, `#lbSpaceNote`, `#lbFairNote`). `#lbWorld` is one question for place and world: Room, Yard, Field, Range.
 - While Start cannot be pressed the line beside it says why ("Waiting for a friend, or add a bot.").
-- **Three real people or more, in the real world: the roll call** (`src/ui/roll.js`). Who taps Start points the phone at each of the others once. The camera fills the screen, "Point at Ben" stands at the top, a white ring lies round whoever is under the dot and fills in about a second and a half
-  while the finder reads what he wears; then a sound, a short buzz and the next name. Somebody who looks nearly like one who has just been called takes three seconds and a half, and whoever has just been named is not taken again. `Skip` (`#btnRollSkip`) ends it and the match starts;
-  `Not here` (`#btnRollLater`) puts a name behind the others. When all are named: "Everyone is known", and "Ben and Lina look alike. A jacket or a cap helps." if the phones can hardly tell two of them apart. Then the match starts.
-  One phone's roll call serves everybody: it sends the numbers to all phones of the match (`wear`, 7). Nobody is asked a second time: only who came in since is called before the next match, also before `Next round`, which does not go through the lobby; and whoever was skipped is not asked for again until the lobby is left. Without a camera, without a finder that runs, or with two people there is none.
-  It never stands in the way. One tap on `Skip` starts the match. Whoever leaves the lobby meanwhile is not asked for any more, whoever comes in is (`RollCall.keep`, four times a second); when only one friend is left the match starts, when nobody is left the lobby is there again and nothing starts. A finder that gives up, or is not ready after 20 seconds (`WAIT`), ends it
-  and the match starts. Where the match starts on another phone, or the game is closed, it goes away and starts nothing. A phone with an older page in the match skips the message `wear` and plays as before. The words have no plates: big, with the dark edge of the words on the play screen.
-  `Roll call` (`#btnRoll`) in the lobby, on every phone, holds a new one, whenever somebody has put on a jacket or a name was wrong; it stands in the head of the list of players. Under Start one short line says how things are, when there is nothing of more weight to say: "The phones know who is who." or who looks alike. What it is for: 11.2.1.
+- **Three real people or more, in the real world**: every phone asks once an evening (6 h) "What colour is your top?" (`src/ui/top.js`): eight fields with a shirt and a word, one tap is the answer, `Skip` (`#btnTopSkip`) is one too. It comes when
+  nothing else is open and never with two players. Who came in while a round ran has seen no lobby: he is asked over the results, once the count is through (`lateTop`). It can be changed in the sheet with my name ("Colour of my top", `#btnTop`). Two or more in the same colour: one line over Start, "Two of you wear black. A jacket or a cap helps.",
+  and nothing more. Before that, for the host, who has not said a colour (skipped it, or has not answered yet), because the phones may take him for somebody else: "Lina: what colour is your top?" (`topLine`; not in Last Stand, and not for a page older than the question). It stands where the other hints stand, comes last of them, and the match can always start. What it is for: 11.2.1.
 - The host gets ready in the lobby (15.9); what his phone still needs when he taps Start is asked there. What is refused is said on a card (`askRefused`, the same as for Solo practice) with `Try again` and `Start without it` (`#btnGoWithout`); nothing starts by itself. Only where his place decides something (15.2) does the host have a plate of his own ("Your location is needed here.", `.sc-asking`). A friend without a camera: "Mia has no camera on. You can still start."
 
 ### 15.4 The stage and the pictures (`src/ui/stage.js`, `assets/stage-pack.js`)

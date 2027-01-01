@@ -1,4 +1,4 @@
-// The right name on the right friend when three or more play (SPEC 11.2.1, "Which of us is it?"): the compasses where no position tells, the clothes, and the plate that says no name while two fit about as well.
+// The right name on the right friend when three or more play (SPEC 11.2.1, "Which of us is it?"): the compasses where no position tells, the colour of the tops, and the plate that says no name while two fit about as well.
 // The rules in numbers, and the real Client with the real Lock and a made-up finder; no browser. The numbers for whole matches come from the lab (six players, walking, aiming, shooting), not from here.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -63,7 +63,7 @@ function room(others, { team = 0 } = {}) {
   play(0.1, null, team); sent.length = 0;
 }
 const snap = (team = 0) => Client.onMessage({ t: 'snap', at: Math.round(T * 1000), left: 200, players: [{ ...NOBODY, id: 'me', name: 'Ada', team }, ...folk.map((p) => ({ ...p, at: Math.round(T * 1000) - 50 }))], ents: { turrets: [], drops: [], zone: null, wave: null }, score: { 1: 0, 2: 0 } });
-/** `secs` of play with somebody three metres away under the dot (null: nobody). dye: what the looks have read of their clothes. */
+/** `secs` of play with somebody three metres away under the dot (null: nobody). dye: what the looks have read of their top. */
 function play(secs, on, team = 0, dye = null) {
   for (let i = 0, n = Math.max(1, Math.round(secs * 60)); i < n; i++) {
     T += 1 / 60; G.now = T; G.dt = 1 / 60; if (i % 6 === 0) snap(team);

@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { View } from '../../src/core/view.js';
 import { DEG } from '../../src/core/util.js';
 import { Vision } from '../../src/client/vision.js';
-import { Cloth } from '../../src/client/outfit.js';
+import { Tops } from '../../src/client/tops.js';
 import { rayIn } from '../../src/client/sights.js';
 
 const W = 844, H = 390, VW = 1920, VH = 1080, TAN = Math.tan(33 * DEG), COVER = Math.max(W / VW, H / VH), GLASS = W / 2 / TAN;
@@ -562,10 +562,10 @@ test('somebody who steps back from 1 m to 4 m is no longer wide with the next lo
   await fresh({ people: [{ yaw: 0, d: 1 }] }); await until(true, 2); await play(1); assert.ok(Vision.box.span > 0.42); world.people[0].d = 4; await play(1); assert.ok(Vision.box && Vision.box.span < 0.2, String(Vision.box && Vision.box.span));
 });
 
-// ---- the clothes (SPEC 11.2.1) ----
-test('the clothes are read where chest and legs are: of somebody the look shows from side to side, not of one whom its edge cuts through; four looks at once, then two a second', async () => {
-  const read = async (s, ...people) => { await fresh({ people }); Cloth.clear(); await play(s); return Object.fromEntries(Vision.others.map((t) => [Math.round(Math.atan2(t.d[0], -t.d[2]) / DEG), (Cloth.find(t.id) || { all: 0 }).all])); };
-  for (const d of [0.9, 2, 5, 12, 30]) { const r = await read(4, { yaw: 0, d }); assert.ok(r[0] >= 4 && r[0] <= 12, `${d} m: ${JSON.stringify(r)}`); }
-  const r = await read(4, { yaw: 0, d: 6 }, { yaw: 10, d: 6 }, { yaw: 15, d: 3, across: 0.6 }), edge = Object.keys(r).filter((k) => +k > 11);
-  assert.ok(r[0] >= 4 && r[10] >= 4, 'two who stand whole in the picture: ' + JSON.stringify(r)); assert.ok(edge.length === 1 && r[edge[0]] === 0, 'the middle of half a person is an arm, or the wall: ' + JSON.stringify(r)); Cloth.clear();
+// ---- the colour of a top (SPEC 11.2.1) ----
+test('the colour is read where the chest is: of somebody the look shows from side to side, not of one whom its edge cuts through', async () => {
+  const read = async (...people) => { await fresh({ people }); Tops.on = true; await play(4); Tops.on = false; return Object.fromEntries(Vision.others.map((t) => [Math.round(Math.atan2(t.d[0], -t.d[2]) / DEG), t.dyes])); };
+  for (const d of [0.9, 2, 5, 12, 30]) { const r = await read({ yaw: 0, d }); assert.ok(r[0] >= 4, `${d} m: ${JSON.stringify(r)}`); }
+  const r = await read({ yaw: 0, d: 6 }, { yaw: 10, d: 6 }, { yaw: 15, d: 3, across: 0.6 }), edge = Object.keys(r).filter((k) => +k > 11);
+  assert.ok(r[0] >= 4 && r[10] >= 4, 'two who stand whole in the picture: ' + JSON.stringify(r)); assert.ok(edge.length === 1 && r[edge[0]] === 0, 'the middle of half a person is an arm, or the wall: ' + JSON.stringify(r));
 });

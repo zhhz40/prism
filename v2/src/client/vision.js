@@ -66,7 +66,7 @@ import { View } from '../core/view.js';
 import { DEG, angDiff } from '../core/util.js';
 import { CUTS, FAINT, SLACK, fits, better, counts, looksTo, partOf, spanNext, rayOut, rayIn, offOf } from './sights.js';
 import { BRIEF, Crowd, bodyOf, newId } from './crowd.js';
-import { Cloth, partsOf, readCloth } from './outfit.js';
+import { Tops, chestOf, readTop } from './tops.js';
 import { KNOWN, knows, waysOf } from './finder.js';
 import { isApple } from './camera.js';
 import { makeFiles } from '../room/files.js';
@@ -304,18 +304,16 @@ function around(list, job) {
   Crowd.end(job, g / 2, g / 2 * (1 - 2 * job.bar)); tops(job, g);
 }
 
-const PARTS = new Float64Array(8), LOOKS_LIKE = new Float64Array(11);
-/** What do those this look shows wear (outfit.js)? Only with friends about. Eight by six dots are read back, half of them their chest and half their legs; the next reading writes over them, and eleven numbers are all that is kept.
+const CHEST = [0, 0, 0, 0], DYE = new Float64Array(8);
+/** What colour are the tops of those this look shows (tops.js)? Only when friends have said one. Sixteen by eight dots are read back, half of them their chest and half the whole cut, which says what light it is; the next reading writes over them.
  *  Four looks at somebody, then two a second: their light changes as they walk. g: the side of the cut (tangent). */
 function tops(job, g) {
-  Cloth.night = V.dark;
-  for (const t of Crowd.list) {
-    if (t.at !== job.t || !Cloth.due(t.id, job.t)) continue;
-    const w = 2 * t.hw / g, h = 2 * t.hh / g, x = 0.5 + t.lu / g - w / 2, c = partsOf(x, 0.5 - t.lv / g - h / 2, w, h, t.up / g, t.down / g, t.part >= 0.3, PARTS);
+  if (Tops.on) for (const t of Crowd.list) {
+    if (t.at !== job.t || (t.dyes > 3 && job.t - t.dyeAt < 0.5)) continue;
+    const w = 2 * t.hw / g, h = 2 * t.hh / g, x = 0.5 + t.lu / g - w / 2, c = chestOf(x, 0.5 - t.lv / g - h / 2, w, h, CHEST);
     if (!(c[2] * N >= 3 && c[3] * N >= 4) || (x < EDGE) !== (x + w > 1 - EDGE)) continue;      // too small to have a colour; or the edge cuts through them: the middle of what is left is an arm, or the wall beside it
-    const legs = c[7] * N >= 4;
-    try { for (let i = 0; i < (legs ? 8 : 4); i += 4) meterCtx.drawImage(canvas, c[i] * N, c[i + 1] * N, c[i + 2] * N, c[i + 3] * N, i, 0, 4, 6); readCloth(meterCtx.getImageData(0, 0, 8, 6).data, legs, LOOKS_LIKE); } catch (e) { return; }
-    Cloth.look(t.id, LOOKS_LIKE, legs, job.t);
+    try { const b = (job.bar || 0) * N; meterCtx.drawImage(canvas, 0, b, N, N - 2 * b, LUMA_N, 0, LUMA_N, LUMA_N); meterCtx.drawImage(canvas, c[0] * N, c[1] * N, c[2] * N, c[3] * N, 0, 0, LUMA_N, LUMA_N); readTop(meterCtx.getImageData(0, 0, 2 * LUMA_N, LUMA_N).data, DYE); } catch (e) { return; }
+    const e = 1 / Math.min(++t.dyes, 4); t.dyeAt = job.t; for (let k = 0; k < 8; k++) t.dye[k] += (DYE[k] - t.dye[k]) * e;
   }
 }
 

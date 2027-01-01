@@ -124,9 +124,7 @@ test('phones that are exact: he walks after the look, and his GPS MOVEMENT count
 
 test('in a room nobody is placed by GPS, however exact the phone says it is; what was seen holds for a moment', () => {
   rig({ space: 'room', me: { acc: 5 }, folk: [{ id: 'b', x: 3, z: -3, acc: 5 }] }); assert.equal(stand('b').sure, 0);
-  seen('b', 30, 5); walk(0.5); assert.equal(stand('b').sure, SEEN); walk(0.8); assert.equal(stand('b').sure, TOLD); walk(6); assert.equal(stand('b').sure, 0);
-  seen('b', 30, 3); walk(1.3); assert.equal(stand('b').sure, 0, 'near by a step is a wide angle: as far as people really walk in a room (recorded walks), his side is not known any more');
-  seen('b', 30, 3); at('b').still = true; G.pose.moving = false; walk(6); assert.equal(stand('b').sure, TOLD, 'unless both phones say that they stand still');
+  seen('b', 30, 3); walk(0.5); assert.equal(stand('b').sure, SEEN); walk(0.8); assert.equal(stand('b').sure, TOLD); walk(6); assert.equal(stand('b').sure, 0);
 });
 
 test('far away and exact: GPS alone says where he is; without any compass it says nothing, but a look still does', () => {
