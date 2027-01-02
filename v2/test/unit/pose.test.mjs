@@ -50,4 +50,10 @@ test('a faint box inside a surer one is a piece of the same person, unless the p
   const her = { ...box(), score: 0.6 }, piece = { x: 0.44, y: 0.15, w: 0.12, h: 0.28, score: 0.16 }; her.o = bodyOf(person(), her); assert.equal(isPiece(piece, [her, piece]), true, 'no points: nobody knows'); piece.o = { ...her.o }; assert.equal(isPiece(piece, [her, piece]), true, 'the same trunk'); assert.equal(isPiece(her, [her, piece]), false);
   piece.o = { ...her.o, sx: her.o.sx + 0.6 * her.o.torso, hx: her.o.hx + 0.6 * her.o.torso }; assert.equal(isPiece(piece, [her, piece]), false, 'two trunks beside each other'); assert.equal(isPiece({ ...piece, x: 0.7, o: null }, [her]), false, 'somewhere else');
 });
+test('a faint box beside them in which the points find their own shoulders and hips is them as well, however little the two boxes overlap', () => {
+  const her = { x: 0.45, y: 0.35, w: 0.12, h: 0.42, score: 0.69 }, faint = { x: 0.31, y: 0.44, w: 0.2, h: 0.3, score: 0.07 }; her.p = figure(0.49, 0.36, 0.41); faint.p = figure(0.487, 0.362, 0.405);      // two boxes of one look at one friend in the dark
+  for (const b of [her, faint]) { b.o = bodyOf(b.p, b); assert.ok(b.o && isSomebody(b.p, b, true)); } assert.ok(Math.hypot(her.o.sx - faint.o.sx, her.o.sy - faint.o.sy) < 0.05 * her.o.torso + 0.01);
+  assert.equal(isPiece(faint, [her, faint]), true, 'one friend, not two'); assert.equal(isPiece(her, [her, faint]), false, 'the surer box is them'); assert.equal(isPiece({ ...faint, o: null }, [her]), false, 'no trunk in it: the boxes say that it is beside them');
+  const other = { ...faint }; other.p = figure(0.4, 0.44, 0.41); other.o = bodyOf(other.p, other); assert.ok(other.o); assert.equal(isPiece(other, [her, other]), false, 'a friend at their elbow has a trunk of their own');
+});
 test('the known picture', () => { const p = new Float32Array(36); [[8, 0.43, 0.47], [9, 0.61, 0.5], [10, 0.4, 0.81], [11, 0.58, 0.84]].forEach(([j, x, y]) => p.set([x, y, 0.5], 3 * j)); assert.equal(stands(p), true); p[24] = 0.61; p[27] = 0.43; assert.equal(stands(p), false, 'left and right mixed up'); assert.equal(stands(null), false); });

@@ -33,7 +33,7 @@ export function makeFiles(o) {
   async function fetchAll(route, say) {
     const all = list(route); if (!all.length || !caches) return { ok: false, why: 'files' };
     let c; try { c = await open(); } catch (e) { return { ok: false, why: e && e.name === 'QuotaExceededError' ? 'space' : 'store' }; }
-    const said = o.notice ? base + o.notice : '', have = await kept(c), use = new Set(all.map((p) => p.url)).add(said), total = all.reduce((n, p) => n + p.len, 0), todo = all.filter((p) => !have.has(p.url));
+    const said = o.notice ? base + o.notice : '', have = await kept(c), use = new Set(all.map((p) => p.url)).add(said), total = all.reduce((n, p) => n + p.len, 0), todo = all.filter((p) => !have.has(p.url)), other = todo.length > 0;      // other: something new comes, so its page with the licences may be another one too
     for (const url of have) if (!use.has(url)) await c.delete(url);             // an older model, the other route
     let done = total - todo.reduce((n, p) => n + p.len, 0), why = '';
     const tell = () => { if (say && !halt) say({ done, total }); }; tell();
@@ -50,7 +50,7 @@ export function makeFiles(o) {
     };
     await Promise.all(Array.from({ length: AT_ONCE }, async () => { while (todo.length && !why && !halt) await bring(todo.shift()); }));
     if (why === 'space') { const h = await kept(c); if (!all.every((p) => p.kind === 'run' || h.has(p.url))) await caches.delete(cache); }      // what did fit is of no use on a phone that has no room
-    if (!halt && !why && said && !have.has(said)) await c.add(ask(said)).catch(() => {});
+    if (!halt && !why && said && (other || !have.has(said))) await c.add(ask(said)).catch(() => {});
     return halt ? { ok: false, why: 'stopped' } : why ? { ok: false, why } : { ok: true, why: '' };
   }
   return {

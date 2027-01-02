@@ -119,7 +119,7 @@ export const Crowd = {
       if (!t.on || t.at > job.t) continue;
       rayIn(job, place(t, job.t, NOW), Q); t.u = Q[2] > 0 ? Q[0] : 99; const dt = job.t - t.at, here = Math.abs(t.u) + t.side < half, reach = here ? Math.min(FAR, STEP + WALK * dt) : Math.min(dt, 0.6);
       for (let j = 0; j < n; j++) {
-        const o = B[j], one = Math.max(o.hh, t.hh) / 0.85, off = Math.abs(o.u - t.u), k = o.hh / t.hh;
+        const o = B[j], one = Math.max(o.hh, t.hh) / 0.85, off = Math.abs(o.u - t.u); let k = o.hh / t.hh; if (o.o && t.told && !(k < SIZE && k > 1 / SIZE)) k = (o.o.whole ? o.o.tall : o.o.torso / t.share) * 2 * o.hh / o.b.h * t.away / MET;      // one look shows half of them, the next one all: how tall they are by shoulders and hips
         if (off < reach * one + (here ? blur : Math.max(t.side, o.hw)) + (here && (o.l || o.r) ? o.hw : 0) && (o.t || o.f || t.cut || (k < SIZE && k > 1 / SIZE))) COST[i * M + j] = off / one;
       }
     }

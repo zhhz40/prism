@@ -2,10 +2,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { gzipSync } from 'node:zlib';
+import { createContext, runInContext } from 'node:vm';
+import { readFileSync } from 'node:fs';
 import { createHash, webcrypto } from 'node:crypto';
 import { makeFiles, CACHE } from '../../src/room/files.js';
 import { WHY } from '../../src/room/route.js';
 
+const SW = readFileSync(new URL('../../app/sw.js', import.meta.url), 'utf8').replace(/\/\*__LATER__\*\//, '{}').replace(/\/\*__(FIRST|FILES|LIBS)__\*\//g, '[]');
 const sha = (b) => createHash('sha256').update(b).digest('hex'), rnd = (n, s) => { const o = Buffer.alloc(n); for (let i = 0; i < n; i++) { s = (s * 16807) % 2147483647; o[i] = s & 255; } return o; };
 /** Three files cut into pieces, as build.cjs does it. */
 function site(size = 5000) {
@@ -106,4 +109,13 @@ test('a browser window that keeps nothing says so: that is no full phone', async
 test('the page with the licences comes along, so that it opens without a network too; a missing one is no reason to fail', async () => {
   const s = site(), c = fakeCaches({ ...s.web, 'room-notice.txt': Buffer.from('Apache License') }), f = make(s, c, { notice: 'room-notice.txt' }); assert.equal((await f.get('gpu')).ok, true); assert.ok(c.all.get(CACHE).has('https://x/prism/room-notice.txt')); const n = c.log.length; assert.equal((await f.get('gpu')).ok, true); assert.equal(c.log.length, n, 'and stays'); assert.ok(c.all.get(CACHE).has('https://x/prism/room-notice.txt'));
   const d = fakeCaches(s.web); assert.deepEqual(await make(s, d, { notice: 'room-notice.txt' }).get('gpu'), { ok: true, why: '' });
+});
+test('a new version brings its page with the licences along, for it may name more than the old one; without a network the phone shows the one that came with the finder of people, whichever lies there longer', async () => {
+  const s = site(), name = 'room-notice.txt', at = 'https://x/prism/' + name, c = fakeCaches({ ...s.web, [name]: Buffer.from('old') }); await make(s, c, { notice: name }).get('gpu');
+  const z = gzipSync(Buffer.from('/* new worker */')), b = { table: JSON.parse(JSON.stringify(s.table)) }; b.table.gpu.run = { len: 16, parts: [[z.length, sha(z)]] }; const d = fakeCaches({ ...s.web, 'room-gpu-run-1.bin': z, [name]: Buffer.from('old and new') }); d.all.set(CACHE, c.all.get(CACHE));
+  assert.equal((await make(b, d, { notice: name }).get('gpu')).ok, true); assert.equal(d.all.get(CACHE).get(at).toString(), 'old and new'); const n = d.log.length; assert.equal((await make(b, d, { notice: name }).get('gpu')).ok, true); assert.equal(d.log.length, n, 'and no second time');
+  const e = fakeCaches(s.web); e.all.set(CACHE, new Map(d.all.get(CACHE))); b.table.gpu.run.parts[0][1] = sha(s.web['room-gpu-run-1.bin']); b.table.gpu.run.parts[0][0] = s.web['room-gpu-run-1.bin'].length; assert.equal((await make(b, e, { notice: name }).get('gpu')).ok, true); assert.equal(e.all.get(CACHE).get(at).toString(), 'old and new', 'the line broke: the old one is better than none');
+  // the service worker, without a network
+  const on = {}, kept = { [CACHE]: 'of real cover', 'prismfind-1': 'of the finder' }, answer = async (list) => { const ctx = { self: { location: new URL('https://x/prism/sw.js'), registration: { scope: 'https://x/prism/' }, addEventListener: (k, f) => { on[k] = f; } }, URL, Response, fetch: async () => { throw new TypeError('offline'); }, caches: { match: async (u, o) => { const k = o && o.cacheName ? [o.cacheName] : list; for (const q of k) if (list.includes(q) && u === at) return new Response(kept[q]); } } }; createContext(ctx); runInContext(SW, ctx); let r = null; on.fetch({ request: { method: 'GET', url: at, headers: new Headers() }, respondWith: (p) => { r = p; } }); return (await r).text(); };
+  assert.equal(await answer([CACHE, 'prismfind-1']), 'of the finder'); assert.equal(await answer([CACHE]), 'of real cover');
 });

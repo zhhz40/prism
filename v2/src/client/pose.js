@@ -43,8 +43,8 @@ export const isSomebody = (p, b, dark = false) => Math.min(Math.max(p[2], p[5]),
 const SPARE = {};
 /* The finder often tells of one person more than once: all of them, and fainter their trunk, or a leg, or something wider. */
 const lies = (a, b) => { const w = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x), h = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y); return w > 0 && h > 0 && w * h > 0.5 * Math.min(a.w * a.h, b.w * b.h); };      // the smaller of the two lies for the most part in the other
-/** Is b (a box of this list) such a piece of somebody who has a surer box? Not when the points show two trunks, half a torso apart (o: bodyOf; where one has none nobody knows). */
-export const isPiece = (b, list) => list.some((a) => a !== b && a.score > b.score && lies(a, b) && !(a.o && b.o && Math.hypot(a.o.sx + a.o.hx - b.o.sx - b.o.hx, a.o.sy + a.o.hy - b.o.sy - b.o.hy) >= Math.max(a.o.torso, b.o.torso)));
+/** Is b (a box of this list) such a piece of somebody who has a surer box? Where both have a trunk (o: bodyOf) the trunks say it, half a torso apart or not, wherever the boxes lie: asked about a faint box beside somebody the network finds that somebody. Where one has none the boxes do. */
+export const isPiece = (b, list) => list.some((a) => a !== b && a.score > b.score && (a.o && b.o ? Math.hypot(a.o.sx + a.o.hx - b.o.sx - b.o.hx, a.o.sy + a.o.hy - b.o.sy - b.o.hy) < Math.max(a.o.torso, b.o.torso) : lies(a, b)));
 const offMiddle = (b) => Math.hypot(Math.max(0, Math.abs(b.x + b.w / 2 - 0.5) - b.w / 2), Math.max(0, Math.abs(b.y + b.h / 2 - 0.5) - b.h / 2)) + 1e-3 * Math.hypot(b.x + b.w / 2 - 0.5, b.y + b.h / 2 - 0.5);
 /** Whom does a look ask next how they stand? Of those who have no points yet (p) the one nearest to the crosshair, which is the middle of the square. A box inside one that is twice as sure waits until nobody else is left: unless that one was asked and has shown nobody. null: all have been asked. */
 export function nextOf(list) {

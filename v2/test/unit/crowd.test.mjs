@@ -9,6 +9,8 @@ import { partOf, rayIn } from '../../src/client/sights.js';
 import { G } from '../../src/core/state.js';
 import { Crowd, bodyOf } from '../../src/client/crowd.js';
 import { Who } from '../../src/client/stands.js';
+import { bodyOf as stance } from '../../src/client/pose.js';
+import { figure } from './bodypoints.mjs';
 
 const W = 844, H = 390, VW = 1920, VH = 1080, TAN = Math.tan(33 * DEG), COVER = Math.max(W / VW, H / VH), GLASS = W / 2 / TAN;
 const world = { t: 100, people: [], draws: [], asked: [], ms: 40, aim: null, looks: 0, wide: 0, blind: () => false };
@@ -233,4 +235,24 @@ test('... and a friend who carries a mark and walks off keeps it, also when some
 test('somebody who bends towards me has a short back in the picture, and is not far away for that; who crouches is no further away than when they stand', () => {
   const at = (h, torso, whole = false) => { const k = {}, b = { x: 0.4, y: 0.3, w: 0.15, h }, o = { sx: 0.47, sy: 0.35, hx: 0.47, hy: 0.35 + torso, torso, whole, tall: torso / 0.3, share: torso / h }; bodyOf(k, b.w / 2, h / 2, 0.5 - b.y - h / 2, false, false, false, false, partOf(b.w / h), { pitch: 0, t: 0 }, false, o, b); return k.away; };
   const real = 1.7 / 0.5; assert.ok(Math.abs(at(0.3, 0.15) / real - 1) < 0.01, 'crouching, 0.3 of the look instead of 0.5'); assert.ok(at(0.4, 0.05) < 1.3 * 1.7 / 0.4, 'bent over'); assert.ok(Math.abs(at(0.5, 0.15, true) / real - 1) < 0.01);
+});
+
+// ---- what the points of the body tell of one look and the next (SPEC 11.2.4) ----
+/** One look, straight ahead, a square of half side 0.6: people { x: metres to the right, d: metres away, arm: how far one reaches out to the right, part: so much of them the box shows, from the hair down, asked, torso: shoulders to hips as a share of their height }. */
+function one(t, ...people) {
+  Crowd.begin(); for (const p of people) {
+    const h = 1.7 / p.d / 1.2, x = 0.5 + (p.x - 0.23) / p.d / 1.2, w = (0.46 + (p.arm || 0)) / p.d / 1.2, b = { x, y: 0.5 - h / 2, w, h: h * (p.part || 1), score: 0.8, p: null, o: null };
+    if (p.asked) { b.p = figure(0.5 + p.x / p.d / 1.2, b.y, h); for (const j of [6, 7]) b.p[3 * j + 1] = b.y + (0.18 + (p.torso || 0.3)) * h; b.o = stance(b.p, b); }
+    Crowd.add(b, (b.x + b.w / 2 - 0.5) * 1.2, 0, b.w * 0.6, b.h * 0.6);
+  }
+  Crowd.end({ t, yaw: 0, pitch: 0, roll: 0, tan: 0.6, lag: [0, 0, 0, 0, 0] }, 0.6); return Crowd.list;
+}
+test('one look shows the upper half of a friend and the next one all of them: shoulders and hips say that it is the same one, and no second track stays beside them', () => {
+  for (const parts of [[0.55, 1], [1, 0.55]]) {
+    Crowd.clear(); let t = 50; for (let i = 0; i < 4; i++) one(t += 0.2, { x: 0, d: 7.4, asked: true, part: parts[0] }); const a = Crowd.list[0], id = a.id; assert.ok(a.told && Math.abs(a.away - 7.4) < 0.8, String(a.away));
+    one(t += 0.2, { x: 0.1, d: 8.2, asked: true, part: parts[1] }); assert.equal(Crowd.list.length, 1, `${parts}: one friend, one track`); assert.equal(Crowd.list[0].id, id, 'and the same number');
+  }
+  // somebody twice as far away, in the same direction, is somebody else, whatever the box shows of them; and so is a smaller box of which nothing is known
+  Crowd.clear(); let t = 50; for (let i = 0; i < 4; i++) one(t += 0.2, { x: 0, d: 4, asked: true }); one(t += 0.2, { x: 0.1, d: 8, asked: true }); assert.equal(Crowd.list.length, 2);
+  Crowd.clear(); for (let i = 0; i < 4; i++) one(t += 0.2, { x: 0, d: 4, asked: true }); one(t += 0.2, { x: 0.1, d: 4, part: 0.55 }); assert.equal(Crowd.list.length, 2);
 });

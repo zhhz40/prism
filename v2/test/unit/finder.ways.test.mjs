@@ -81,12 +81,12 @@ test('this phone cannot see people: it says so, and goes on saying it', () => {
 
 /* ---------- the points of the body: a second network for the same worker (SPEC 11.2.4) ---------- */
 /** The files of our own finder and of the points beside the game, as build.cjs lays them, and a cache for them. */
-function shelf(t, fault = () => false) {
+function shelf(t, fault = () => false, other = () => false) {
   const web = {}, lay = (route, kind, text) => { const z = gzipSync(Buffer.from(text)); web[`room-${route}-${kind}-1.bin`] = z; return { len: text.length, parts: [[z.length, createHash('sha256').update(z).digest('hex')]] }; }, all = new Map(), asked = [];
   const table = { cpu: { ort: lay('cpu', 'ort', 'runtime') }, find: { run: lay('find', 'run', '/* worker */'), net: lay('find', 'net', 'finder') }, pose: { net: lay('pose', 'net', 'points') } }; table.find.ort = { ...table.cpu.ort, of: 'cpu' };
   const url = (r) => (typeof r === 'string' ? r : r.url), keep = {}, set = (k, value) => { keep[k] = Object.getOwnPropertyDescriptor(globalThis, k); Object.defineProperty(globalThis, k, { configurable: true, writable: true, value }); };
   set('self', globalThis); set('location', { href: 'https://x/prism/index.html' }); set('__ROOM__', t === null ? null : { ...table, ...t });
-  set('caches', { has: async (n) => all.has(n), delete: async (n) => all.delete(n), open: async (n) => { if (!all.has(n)) all.set(n, new Map()); const m = all.get(n); return { async add(r) { const f = url(r).split('/').pop().split('?')[0]; asked.push(f); if (fault(f) || !web[f]) throw new TypeError('Failed to fetch'); m.set(url(r), web[f]); }, async match(r) { const b = m.get(url(r)); return b && { arrayBuffer: async () => b.buffer.slice(b.byteOffset, b.byteOffset + b.length) }; }, async delete(r) { return m.delete(url(r)); }, async keys() { return [...m.keys()].map((u) => ({ url: u })); } }; } });
+  set('caches', { has: async (n) => all.has(n), delete: async (n) => all.delete(n), open: async (n) => { if (!all.has(n)) all.set(n, new Map()); const m = all.get(n); return { async add(r) { const f = url(r).split('/').pop().split('?')[0]; asked.push(f); const no = fault(f); if (no === 'space') throw Object.assign(new Error('full'), { name: 'QuotaExceededError' }); if (no || !web[f]) throw new TypeError('Failed to fetch'); m.set(url(r), other(f) ? gzipSync(Buffer.from('another network')) : web[f]); }, async match(r) { const b = m.get(url(r)); return b && { arrayBuffer: async () => b.buffer.slice(b.byteOffset, b.byteOffset + b.length) }; }, async delete(r) { return m.delete(url(r)); }, async keys() { return [...m.keys()].map((u) => ({ url: u })); } }; } });
   return { asked, all, end: () => { for (const k in keep) if (keep[k]) Object.defineProperty(globalThis, k, keep[k]); else delete globalThis[k]; } };
 }
 const soon = async (is, n = 400) => { for (let i = 0; i < n && !is(); i++) await new Promise((r) => setTimeout(r, 5)); assert.ok(is(), 'in time: ' + is); }, THEM = { x: 0.4, y: 0.2, w: 0.2, h: 0.7, score: 0.9 };
@@ -113,6 +113,12 @@ test('the points do not come up: the game is exactly as before, and it does not 
 test('the line broke while their network came: the next match asks again, and gets what is missing', async () => {
   let broken = true; const S = shelf({}, (f) => broken && /pose/.test(f)); await fresh(); const L = phone(['up'], (n, known) => (known ? [LEGS] : [THEM])); L.points = () => ({ posed: true }); Vision.ways = ['own'];
   try { await Vision.start(video); await soon(() => S.asked.filter((f) => /pose/.test(f)).length === 4, 2000); await new Promise((r) => setTimeout(r, 30)); assert.equal(Vision.points, false); Vision.stop(); broken = false; assert.equal(await Vision.start(video), 'on'); await soon(() => Vision.points); } finally { Vision.ways = null; L.end(); S.end(); }
+});
+test('a phone that has no room for their network, and a page that is older than the game beside it: the files would come to nothing at every match again, so they are not asked for a second time', async () => {
+  for (const [name, fault, other, n] of [['no room', (f) => /pose/.test(f) && 'space', undefined, 1], ['another version', undefined, (f) => /pose/.test(f), 4]]) {
+    const S = shelf({}, fault, other), pose = () => S.asked.filter((f) => /pose/.test(f)).length; await fresh(); const L = phone(['up'], (k, known) => (known ? [LEGS] : [THEM])); L.points = () => ({ posed: true }); Vision.ways = ['own'];
+    try { await Vision.start(video); await soon(() => pose() === n, 2000); await new Promise((r) => setTimeout(r, 30)); for (let i = 0; i < 3; i++) { Vision.stop(); assert.equal(await Vision.start(video), 'on', name); await new Promise((r) => setTimeout(r, 30)); } assert.equal(pose(), n, name + ': asked for ' + pose() + ' times'); assert.equal(Vision.points, false); await L.run(2); assert.equal(Vision.seen, true, 'the finder is as good as ever'); } finally { Vision.ways = null; L.end(); S.end(); }
+  }
 });
 test('the worker dies of the second network: another one comes, without it, and that is not held against our finder', async () => {
   const S = shelf(); await fresh(); const L = phone(['up', 'up', 'up'], (n, known) => (known ? [LEGS] : [THEM])); L.points = () => null; Vision.ways = ['own'];

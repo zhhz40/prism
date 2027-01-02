@@ -575,7 +575,7 @@ function hire(way) {
 function standing(w) {
   if (!OWN.pose || (stance !== '' && stance !== 'late')) return;
   if (!bodyFiles) bodyFiles = makeFiles({ table: OWN, caches: self.caches, subtle: self.crypto.subtle, base: home(), cache: BODY_FILES });
-  stance = 'files'; bodyFiles.get('pose').then((r) => { if (worker !== w || stance !== 'files') return; stance = r.ok ? 'here' : 'late'; if (r.ok && !sent) learn(); });
+  stance = 'files'; bodyFiles.get('pose').then((r) => { if (worker !== w || stance !== 'files') return; stance = r.ok ? 'here' : r.why === 'net' || r.why === 'stopped' ? 'late' : 'no'; if (r.ok && !sent) learn(); });      // no: a phone without room for them, or another version beside the game; the next match would load it all again for nothing
 }
 /** The files are here and the worker has nothing to do: it learns the second network and shows on the known picture that it can. That takes about half a second, in which no look lies waiting and grows old;
  *  a worker that does not answer is treated like one that does not answer a look, and a late yes counts. */
