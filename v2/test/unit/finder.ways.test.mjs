@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
+import { gzipSync } from 'node:zlib';
+import { createHash } from 'node:crypto';
 import { KNOWN, knows, people, places, toNumbers, waysOf } from '../../src/client/finder.js';
 let Vision; const fresh = async () => { ({ Vision } = await import('../../src/client/vision.js?' + Math.random())); };
 import { View } from '../../src/core/view.js';
@@ -32,15 +34,16 @@ const LEGS = { x: KNOWN.x, y: KNOWN.y, w: KNOWN.w, h: KNOWN.h, score: 0.9 }, px 
 /** ways: what each worker says when it comes up: 'up' or 'down'. L.says(worker, known) -> the list it answers with */
 function phone(ways, says) {
   const keep = {}; for (const k of ['document', 'window', 'Worker', 'OffscreenCanvas', 'createImageBitmap', 'Image']) keep[k] = Object.getOwnPropertyDescriptor(globalThis, k);
-  const make = URL.createObjectURL, off = URL.revokeObjectURL, L = { workers: [], looks: 0, known: 0, drawn: null }; URL.createObjectURL = () => 'blob:x'; URL.revokeObjectURL = () => {};
+  const make = URL.createObjectURL, off = URL.revokeObjectURL, L = { workers: [], looks: 0, known: 0, drawn: null, taught: [], points: null, asked: [] }; URL.createObjectURL = () => 'blob:x'; URL.revokeObjectURL = () => {};
   const set = (k, value) => Object.defineProperty(globalThis, k, { configurable: true, writable: true, value });
   set('document', { hidden: false, createElement: () => ({ getContext: () => ({ setTransform() {}, drawImage(what) { L.drawn = what; }, getImageData: () => ({ data: px(190, 190, 190) }) }) }) });
   set('Image', class { set src(v) { this.data = v; queueMicrotask(() => this.onload()); } });
   set('Worker', class {
     constructor() { this.n = L.workers.push(this) - 1; }
     postMessage(m) {
+      if (m.pose) { L.taught.push(m); const a = L.points && L.points(this.n, m); if (a) queueMicrotask(() => { if (!this.gone) this.onmessage({ data: a }); }); return; }
       if (m.lib || m.own) { this.hello = m; const a = ways[this.n] || 'down'; queueMicrotask(() => this.onmessage({ data: a === 'down' ? { down: 'wrong answer' } : { up: 'GPU' } })); return; }
-      const known = m.pic.of === 'known'; L.looks++; if (known) L.known++; queueMicrotask(() => { if (!this.gone) this.onmessage({ data: { id: m.id, list: says(this.n, known), ms: 30 } }); });
+      const known = m.pic.of === 'known'; L.looks++; L.asked.push(m); if (known) L.known++; queueMicrotask(() => { if (!this.gone) this.onmessage({ data: { id: m.id, list: says(this.n, known), ms: 30 } }); });
     }
     terminate() { this.gone = true; }
   });
@@ -74,4 +77,66 @@ test('the worker passes its canvas and the page too: without one the page takes 
 });
 test('this phone cannot see people: it says so, and goes on saying it', () => {
   const s = readFileSync(join(ROOT, 'src/hud/hud.js'), 'utf8'); assert.match(s, /pose\.vision === 'failed'\) chip\(n\+\+, sh \? 'People not seen' : 'This phone can\\'t see people', 'warn'\)/);
+});
+
+/* ---------- the points of the body: a second network for the same worker (SPEC 11.2.4) ---------- */
+/** The files of our own finder and of the points beside the game, as build.cjs lays them, and a cache for them. */
+function shelf(t, fault = () => false) {
+  const web = {}, lay = (route, kind, text) => { const z = gzipSync(Buffer.from(text)); web[`room-${route}-${kind}-1.bin`] = z; return { len: text.length, parts: [[z.length, createHash('sha256').update(z).digest('hex')]] }; }, all = new Map(), asked = [];
+  const table = { cpu: { ort: lay('cpu', 'ort', 'runtime') }, find: { run: lay('find', 'run', '/* worker */'), net: lay('find', 'net', 'finder') }, pose: { net: lay('pose', 'net', 'points') } }; table.find.ort = { ...table.cpu.ort, of: 'cpu' };
+  const url = (r) => (typeof r === 'string' ? r : r.url), keep = {}, set = (k, value) => { keep[k] = Object.getOwnPropertyDescriptor(globalThis, k); Object.defineProperty(globalThis, k, { configurable: true, writable: true, value }); };
+  set('self', globalThis); set('location', { href: 'https://x/prism/index.html' }); set('__ROOM__', t === null ? null : { ...table, ...t });
+  set('caches', { has: async (n) => all.has(n), delete: async (n) => all.delete(n), open: async (n) => { if (!all.has(n)) all.set(n, new Map()); const m = all.get(n); return { async add(r) { const f = url(r).split('/').pop().split('?')[0]; asked.push(f); if (fault(f) || !web[f]) throw new TypeError('Failed to fetch'); m.set(url(r), web[f]); }, async match(r) { const b = m.get(url(r)); return b && { arrayBuffer: async () => b.buffer.slice(b.byteOffset, b.byteOffset + b.length) }; }, async delete(r) { return m.delete(url(r)); }, async keys() { return [...m.keys()].map((u) => ({ url: u })); } }; } });
+  return { asked, all, end: () => { for (const k in keep) if (keep[k]) Object.defineProperty(globalThis, k, keep[k]); else delete globalThis[k]; } };
+}
+const soon = async (is, n = 400) => { for (let i = 0; i < n && !is(); i++) await new Promise((r) => setTimeout(r, 5)); assert.ok(is(), 'in time: ' + is); }, THEM = { x: 0.4, y: 0.2, w: 0.2, h: 0.7, score: 0.9 };
+test('the points of the body: once our own finder is up their network is brought, the same worker learns it on the known picture; before that each look is as it always was', async () => {
+  const S = shelf(); await fresh(); const L = phone(['up'], (n, known) => (known ? [LEGS] : [THEM])); let say = null; L.points = () => null; Vision.ways = ['own'];
+  try {
+    assert.equal(await Vision.start(video), 'on', 'the finder does not wait for them'); assert.equal(Vision.way, 'own'); assert.equal(Vision.points, false);
+    await soon(() => L.taught.length === 1); assert.ok(S.all.has('prismpose-1') && S.all.get('prismpose-1').size === 1, 'in a cache of their own'); assert.equal(S.all.get('prismfind-1').size > 0, true);
+    const m = L.taught[0]; assert.equal(m.cache, 'prismpose-1'); assert.equal(m.n, 320); assert.ok(m.pose.pose.net && m.known && m.known.of === 'known'); assert.deepEqual(m.is, { x: KNOWN.x, y: KNOWN.y, w: KNOWN.w, h: KNOWN.h });
+    await L.run(1); assert.equal(L.looks, 0, 'the worker is busy with it: no look lies waiting and grows old'); say = L.workers[0]; say.onmessage({ data: { posed: true } }); assert.equal(Vision.points, true);
+    await L.run(2); assert.ok(L.looks > 3); assert.ok(L.asked.every((a) => a.most === 2), 'every look asks how the two nearest to the crosshair stand'); assert.equal(Vision.seen, true); assert.equal(L.workers.length, 1, 'one worker, one runtime'); assert.equal(L.taught.length, 1);
+  } finally { Vision.ways = null; L.end(); S.end(); }
+});
+test('the points do not come up: the game is exactly as before, and it does not try again; their files do not come: the same; a phone whose finder is the other one never asks for them', async () => {
+  for (const [name, t, ways, points, fault, n] of [['wrong answer on the known picture', {}, ['own'], () => ({ unposed: 'wrong answer' }), undefined, 1], ['no such files in this version', { pose: undefined }, ['own'], null, undefined, 0], ['the line is broken', {}, ['own'], null, (f) => /pose/.test(f), 0], ['the other finder', {}, ['gl'], null, undefined, 0]]) {
+    const S = shelf(t, fault); await fresh(); const L = phone(['up', 'up'], (w, known) => (known ? [LEGS] : [THEM])); L.points = points; Vision.ways = ways;
+    try {
+      assert.equal(await Vision.start(video), 'on', name); if (n) await soon(() => L.taught.length === n); else await new Promise((r) => setTimeout(r, 40));
+      await L.run(3); assert.equal(L.taught.length, n, name); assert.equal(Vision.points, false); assert.ok(L.looks > 5, name + ' ' + L.looks); assert.ok(L.asked.every((a) => !a.most), name); assert.equal(Vision.seen, true, name); assert.equal(Vision.state, 'on');
+      if (ways[0] === 'gl') assert.equal(S.asked.length, 0, 'nothing of ours is loaded there');
+    } finally { Vision.ways = null; L.end(); S.end(); }
+  }
+});
+test('the line broke while their network came: the next match asks again, and gets what is missing', async () => {
+  let broken = true; const S = shelf({}, (f) => broken && /pose/.test(f)); await fresh(); const L = phone(['up'], (n, known) => (known ? [LEGS] : [THEM])); L.points = () => ({ posed: true }); Vision.ways = ['own'];
+  try { await Vision.start(video); await soon(() => S.asked.filter((f) => /pose/.test(f)).length === 4, 2000); await new Promise((r) => setTimeout(r, 30)); assert.equal(Vision.points, false); Vision.stop(); broken = false; assert.equal(await Vision.start(video), 'on'); await soon(() => Vision.points); } finally { Vision.ways = null; L.end(); S.end(); }
+});
+test('the worker dies of the second network: another one comes, without it, and that is not held against our finder', async () => {
+  const S = shelf(); await fresh(); const L = phone(['up', 'up', 'up'], (n, known) => (known ? [LEGS] : [THEM])); L.points = () => null; Vision.ways = ['own'];
+  try {
+    await Vision.start(video); await soon(() => L.taught.length === 1); L.clock = L.t; L.workers[0].onerror({}); await soon(() => L.workers.length === 2 && Vision.way === 'own');
+    await L.run(2); assert.equal(L.workers[0].gone, true); assert.equal(Vision.seen, true); assert.equal(L.taught.length, 1, 'not again'); assert.equal(Vision.points, false);
+    L.workers[1].onerror({}); await soon(() => L.workers.length === 3); await L.run(1); assert.equal(Vision.state, 'on', 'it has still its second try');
+  } finally { Vision.ways = null; L.end(); S.end(); }
+});
+test('no memory is left for the second network: the runtime is broken from then on and no look has an answer. Another worker of our own comes at once, with the finder alone; only if that one fails too the other finder has its turn', async () => {
+  for (const [name, say] of [['while it is loaded', { unposed: "Can't create a session. ERROR_CODE: 6, ERROR_MESSAGE: std::bad_alloc" }], ['while it runs', { posed: true }]]) {
+    const S = shelf(); await fresh(); let sick = false, both = false; const L = phone(['up', 'up', 'up'], (n, known) => ((n === 0 && sick) || (n === 1 && both) ? null : known ? [LEGS] : [THEM])); L.points = () => { sick = true; return say; }; Vision.ways = ['own', 'gl'];
+    try {
+      assert.equal(await Vision.start(video), 'on'); await soon(() => L.taught.length === 1); await L.run(1.2); assert.equal(L.workers[0].gone, true, name + ': it goes');
+      await soon(() => L.workers.length === 2 && Vision.way === 'own'); assert.ok(L.workers[1].hello.own, name + ': our own finder again, not the one that needs a graphics chip'); await L.run(2); assert.equal(Vision.seen, true, name); assert.equal(L.taught.length, 1, 'and it is not taught again'); assert.equal(Vision.points, false);
+      both = true; await L.run(4); await soon(() => L.workers.length === 3); assert.ok(L.workers[2].hello.lib, 'the finder itself is broken: the other way, as ever'); await L.run(2); assert.equal(Vision.seen, true);
+    } finally { Vision.ways = null; L.end(); S.end(); }
+  }
+});
+test('the worker never says whether it has learnt them: after a while the looks go on without', async () => {
+  const S = shelf(); await fresh(); const L = phone(['up', 'up'], (n, known) => (known ? [LEGS] : [THEM])); L.points = () => null; Vision.ways = ['own'];
+  try { await Vision.start(video); await soon(() => L.taught.length === 1); await L.run(1); assert.equal(L.looks, 0); await L.run(8); assert.ok(L.looks > 5); assert.ok(L.asked.every((a) => !a.most)); assert.equal(Vision.seen, true); } finally { Vision.ways = null; L.end(); S.end(); }
+});
+test('the worker itself: a second network for it, never a point of a face, and the looks go on when it fails', () => {
+  const s = readFileSync(join(ROOT, 'src/client/finder.worker.js'), 'utf8'); assert.match(s, /unposed/); assert.match(s, /new Float32Array\(36\)/, 'twelve points, three numbers each'); assert.match(s, /catch \(x\) \{ for \(const b of list\) b\.p = null; \}/);
+  const p = readFileSync(join(ROOT, 'src/client/pose.js'), 'utf8'); assert.ok(!/nose|eye[LR]|ear[LR]/.test(p));
 });

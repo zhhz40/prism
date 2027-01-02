@@ -20,6 +20,13 @@ test/unit/room.assets.test.mjs checks them.
    CHANGED for this game by tools/room-people.py: the same numbers written down as an ONNX file, and of its 90 answers only "person" is kept. As it is here:
    net-find.onnx.gz  efficientdet_lite0.tflite  6643016 bytes  c31c2fc4efc267804d88df0200434f4b3778dce20396c98723212dfb0c63280b
 
+   RTMPose-t (the points of the body), Apache License 2.0
+   Copyright 2018-2020 Open-MMLab. All rights reserved. https://github.com/open-mmlab/mmpose/tree/main/projects/rtmpose, weights "rtmpose-t_simcc-body7_pt-body7_420e-256x192-026a1439_20230504":
+   https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/onnx_sdk/rtmpose-t_simcc-body7_pt-body7_420e-256x192-026a1439_20230504.zip
+   (end2end.onnx in it: a6c2f6a3896a4d51131d14d7a80a3d08b50f559af5a58a45d5b098aef510a70f)
+   CHANGED for this game by tools/room-pose.py: one person at a time; of its 17 points the five of the face are never given out; the weights in 8 bits or half numbers. As it is here:
+   net-pose.onnx.gz  end2end.onnx  3964153 bytes  9a6ebe171c8231ac73443f28e5cb1597f3122ae234032d33151f61298c98a8c7
+
 2. ONNX Runtime Web 1.31.1 (runs the networks), MIT License, Copyright (c) Microsoft Corporation
    https://github.com/microsoft/onnxruntime, npm package onnxruntime-web 1.31.1, folder dist/
    What is built into it (protobuf, Eigen, FlatBuffers, Abseil, nlohmann/json, Dawn and more) and the licences of those parts: ORT-NOTICES.txt,

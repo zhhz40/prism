@@ -230,3 +230,7 @@ test('... and a friend who carries a mark and walks off keeps it, also when some
     await play(1.4, (after) => { if (after) for (const o of Vision.others) if (o.id === id) o.keep = world.t; }); world.people.push({ yaw: 8, d: 4.6, y: -0.6 }); await play(1.2); assert.equal(at(world.people[1].yaw, 5).id, id, ms + ' ms, two seconds after');
   }
 });
+test('somebody who bends towards me has a short back in the picture, and is not far away for that; who crouches is no further away than when they stand', () => {
+  const at = (h, torso, whole = false) => { const k = {}, b = { x: 0.4, y: 0.3, w: 0.15, h }, o = { sx: 0.47, sy: 0.35, hx: 0.47, hy: 0.35 + torso, torso, whole, tall: torso / 0.3, share: torso / h }; bodyOf(k, b.w / 2, h / 2, 0.5 - b.y - h / 2, false, false, false, false, partOf(b.w / h), { pitch: 0, t: 0 }, false, o, b); return k.away; };
+  const real = 1.7 / 0.5; assert.ok(Math.abs(at(0.3, 0.15) / real - 1) < 0.01, 'crouching, 0.3 of the look instead of 0.5'); assert.ok(at(0.4, 0.05) < 1.3 * 1.7 / 0.4, 'bent over'); assert.ok(Math.abs(at(0.5, 0.15, true) / real - 1) < 0.01);
+});

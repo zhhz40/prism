@@ -24,6 +24,7 @@ export const CUTS = [1, 0.2];
  *  picture has a few shades left, and (SHAPE) one picture with next to nothing in it; and in the tight cut in the dark, as large as GPS says or
  *  with nothing known: a dark wall shows next to nothing there. */
 const WHOLE = [0.32, 0.2], TALLISH = [0.25, 0.15], TIGHT = [0.2, 0.1], EXPECTED = [0.13, 0.05], SURE = [0.32, 1], LAID = [0.32, 0.22], FILLS = [0.4, 0.32], SHAPE = [0.4, 1], DUSKY = [0.16, 0.13], FOG = [0.2, 0.13];
+const BYDAY = 0.08;          // so sure the finder has to be by day, where GPS does not say that somebody is there, for shoulders and hips to speak for a find: below it they are more often people in a picture on a wall than friends
 const TALL_H = 0.6;          // what "tall" is, a share of the cut's side: somebody nearer than five metres
 /** The lowest of these: the detector need not report anything fainter. */
 export const FAINT = 0.05;
@@ -81,8 +82,10 @@ export const looksTo = (far, part) => Math.max(far, CLOSE) * (ABOUT + (PIECE - A
  *  same in the same place; 0 = no. m: how far away it would be (metres); near, far: where GPS puts the people to tag,
  *  far 0 = not known; dark: 1 = the picture is too dark to trust, 2 = it is, but made of several, 3 = the same next to black, 4 = next to nothing in it. A walker much further away than any of them is nobody
  *  (looksTo): a tag would go through the wall a friend stands behind. The tight cut is for people who are wholly in it: a find that is
- *  wide, tall or cut off at an edge is a piece of a wall, a car or a bush (nearly every false one is), or somebody so near that the wider cut shows them better. */
-export function counts(i, b, m, near, far, dark) {
+ *  wide, tall or cut off at an edge is a piece of a wall, a car or a bush (nearly every false one is), or somebody so near that the wider cut shows them better.
+ *  body: shoulders and hips are where a body has them (pose.js isSomebody). Then the finder need not be sure: by day (from BYDAY on) a second look has to show it, since pictures of people have shoulders too, in the dark the first one does
+ *  (of 88 places without people one came in by that, and it was there at the second look too; to ask for that look cost a quarter of the smallest people). But not where GPS has all of us somewhere else, nor in a picture with nothing in it. */
+export function counts(i, b, m, near, far, dark, body = false) {
   const part = partOf(b.w / b.h);
   if (far > 0 && m > looksTo(far, part)) return 0;
   if (i > 0 && (b.h > FULL || b.w > 1.4 * b.h || b.x < EDGE || b.y < EDGE || b.x + b.w > 1 - EDGE || b.y + b.h > 1 - EDGE)) return 0;
@@ -90,6 +93,7 @@ export function counts(i, b, m, near, far, dark) {
   const other = far > 0 && !(part >= 1 && m > far);                   // GPS knows better, but a head looks far away wherever it is
   const lim = i > 0 ? (other && !fit ? SURE : dark ? (fit ? DUSKY : FOG) : fit ? EXPECTED : TIGHT) : dark > 1 ? (dark > 3 ? SHAPE : dark > 2 || (b.w > 0.55 && b.h > 0.8) ? FILLS : LAID) : dark ? SURE : b.h >= TALL_H ? TALLISH : WHOLE;
   if (b.score >= lim[0]) return 2;
+  if (body && (dark || fit || b.score >= BYDAY) && !(dark > 3) && !(i > 0 && other && !fit)) return i === 0 && (dark === 1 || dark === 2) ? 2 : 1;
   return b.score >= lim[1] && !(fit && i > 0 && b.w > 0.75 * b.h) ? 1 : 0;
 }
 

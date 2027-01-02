@@ -752,7 +752,7 @@ function checkPage(opener) {
   openCheck({ h, button, openModal }, { run, opener, back: () => { openSettings(opener); const b = document.getElementById('btnCheck'); if (b) b.focus({ preventScroll: true }); } });
 }
 function checkRow() {
-  const el = h('button', { type: 'button', class: 'sc-toggle cr-open', id: 'btnCheck' }, h('span', { class: 'sc-toggle-t' }, h('b', { text: 'Phone check' }), h('small', { text: 'Uses the camera for 20 seconds. Loads about 9 MB the first time. Nothing is sent.' })), icon('arrow'));
+  const el = h('button', { type: 'button', class: 'sc-toggle cr-open', id: 'btnCheck' }, h('span', { class: 'sc-toggle-t' }, h('b', { text: 'Phone check' }), h('small', { text: 'Uses the camera for 20 seconds. Loads up to 14 MB the first time. Nothing is sent.' })), icon('arrow'));
   el.addEventListener('click', () => { sfx('ui_tap'); const opener = S.modal && S.modal.opener; safetyFirst(() => checkPage(opener), opener); }); return el;
 }
 /** "Move my progress" (move.js), in place of Settings, on an iPhone or iPad: only there the Home Screen starts from nothing. */

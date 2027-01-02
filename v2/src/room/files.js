@@ -10,12 +10,12 @@ export const CACHE = 'prismroom-1';
 const AT_ONCE = 3, TRIES = 4, WAITS = [0, 600, 1800, 4500];                 // pieces at a time; tries a piece; ms before each
 
 /** o: { table, caches, subtle: crypto.subtle, base: address of the game's folder, notice: name of the page with the licences, wait(ms), cache: another cache than CACHE (the finder of people: finder.js) }
- *  A file that two routes share lies there once, under the name of the one (table[route][kind].of). */
+ *  A file that two routes share lies there once, under the name of the one (table[route][kind].of). 'pose' (the points of the body: client/pose.js) is a network and nothing else. */
 export function makeFiles(o) {
   const { table, caches, subtle, base = '', cache = CACHE } = o, wait = o.wait || ((ms) => new Promise((r) => setTimeout(r, ms)));
   const list = (route) => {
     const t = table && table[route], out = []; if (!t) return out;
-    for (const kind of ['run', 'ort', 'net']) t[kind].parts.forEach(([len, sum], i) => out.push({ kind, len, sum, url: `${base}room-${t[kind].of || route}-${kind}-${i + 1}.bin?v=${sum.slice(0, 12)}` }));
+    for (const kind of ['run', 'ort', 'net']) if (t[kind]) t[kind].parts.forEach(([len, sum], i) => out.push({ kind, len, sum, url: `${base}room-${t[kind].of || route}-${kind}-${i + 1}.bin?v=${sum.slice(0, 12)}` }));
     return out;
   };
   const open = () => caches.open(cache);

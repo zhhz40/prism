@@ -732,6 +732,8 @@ function leaveOpen(now, w, left, hit) {
   if (OPEN.length >= 8) OPEN.shift();
   const eye = onGlass(now); OPEN.push({ n: ++L.shotN, t: now, yaw: eye ? eye.look : num(p.yaw), pitch: eye ? eye.tilt : num(p.pitch), w, left, blank: awaiting(), slack: 0.8 / Math.max(1, num(G.self.zoom)), hit }); return L.shotN;
 }
+/** ... and did that shot go past them (besideThem)? They may have gone a step since. */
+function lateBy(f, o) { EYE_NOW.yaw = EYE_NOW.look = o.yaw; EYE_NOW.pitch = EYE_NOW.tilt = o.pitch; return besideThem(f, EYE_NOW, o.t, wide(o.w, G.self, f.away) + LATE_WALK * Math.abs(f.at - o.t)); }
 /** Every frame: has a look shown who was where the open shots went? */
 function judgeOpen(now) {
   if (!OPEN.length) return;
@@ -741,7 +743,7 @@ function judgeOpen(now) {
     const o = OPEN[i], old = now - o.t > LATE_WAIT; let v = null, d = 0, seen = false;
     if (f && Math.abs(f.at - o.t) <= LATE_OFF) {
       const slack = o.slack + Math.atan(LATE_WALK * Math.abs(f.at - o.t) / Math.max(0.5, f.away)) / DEG;
-      if (Math.abs(U.angDiff(f.yaw, o.yaw)) <= f.hw + slack && Math.abs(f.pitch - o.pitch) <= f.hh + o.slack && !isOut(f, now, true)) v = whoIs(o.w, true, o.yaw, f);
+      if (Math.abs(U.angDiff(f.yaw, o.yaw)) <= f.hw + slack && Math.abs(f.pitch - o.pitch) <= f.hh + o.slack && !(f.meets && lateBy(f, o)) && !isOut(f, now, true)) v = whoIs(o.w, true, o.yaw, f);
       if (v) { d = distTo(v, num(f.m) || num(f.away), f.m > 0 ? num(f.part) : 1); shotAt(v, f); seen = true; }
     }
     if (!v && old && o.blank) { v = whoIs(o.w, null, o.yaw, null); if (v) d = distTo(v, 0); }
@@ -927,6 +929,15 @@ function distTo(v, cam, part = 0) {
   if (mine === null || !located(v)) return Math.max(0.5, cam);
   const slack = mine + (v.acc || 20); return Math.max(0.5, metres(cam, gps, slack, part));
 }
+/** Does a shot at the moment t go past the person in this sighting, through the empty corner of their box: beside the legs, above the shoulders, under an arm that reaches out? Only where the points of the body say so beyond doubt (vision.js `meets`; SPEC 11.2.4);
+ *  when in doubt it counts. Both the dot on the glass and the way the phone points, which the kick parts, have to miss. more: metres by which the shot is wider than a line. */
+function besideThem(sight, eye, t, more = 0) {
+  const off = (yaw, pitch) => { const m = sight.meets(yaw, pitch, t, more); return !!m && m.beside === true; };
+  return !!sight && typeof sight.meets === 'function' && off(eye.look, eye.tilt) && off(eye.yaw, eye.pitch);
+}
+const wide = (w, s, away) => (w.pellets > 1 ? Math.tan(Math.min(20, num(s.spread)) * DEG) * away : 0), EYE_NOW = { yaw: 0, pitch: 0, look: 0, tilt: 0 };
+/** Where the shot goes of this moment: the picture on the glass (SHOWN), or what the phone says when there is none. */
+function eyeOf(now) { const g = onGlass(now); if (g) return g; EYE_NOW.yaw = EYE_NOW.look = num(G.pose.yaw); EYE_NOW.pitch = EYE_NOW.tilt = num(G.pose.pitch); return EYE_NOW; }
 /** How many pellets of a blast reach a real person at this distance (they are claimed, not ray-tested). */
 const realPellets = (w, dist) => (w.pellets === 1 ? 1 : Math.max(1, Math.round(w.pellets * clamp(1.15 - dist / (w.range * 0.75), 0.15, 1))));
 
@@ -934,8 +945,8 @@ const realPellets = (w, dist) => (w.pellets === 1 ? 1 : Math.max(1, Math.round(w
  *  box: how they were seen; n: how many pellets were on them. */
 function firstBeat(v, w, yaw, pitch, d, n, box) {
   if (v.guard) { bus.emit('soaked', { id: v.id }); return; }                            // just back in: it arrives, and does not count
-  const b = box && box.body, at = b && b.h > 0 ? (View.h / 2 - b.y) / b.h : 0.3; setDir(yaw, pitch);
-  bus.emit('maybe', { id: v.id, x: G.self.x + D[0] * d, y: EYE + D[1] * d, z: G.self.z + D[2] * d, part: at < 0.14 ? 'head' : at > 0.55 ? 'legs' : 'body', k: clamp(0.5 + w.dmg * n / 60, 0.5, 1) });
+  const b = box && box.body, at = b && b.h > 0 ? (View.h / 2 - b.y) / b.h : 0.3, m = box && box.meets ? box.meets(yaw, pitch, G.now) : null, part = m && m.part; setDir(yaw, pitch);
+  bus.emit('maybe', { id: v.id, x: G.self.x + D[0] * d, y: EYE + D[1] * d, z: G.self.z + D[2] * d, part: part ? (part === 'head' || part === 'legs' ? part : 'body') : at < 0.14 ? 'head' : at > 0.55 ? 'legs' : 'body', k: clamp(0.5 + w.dmg * n / 60, 0.5, 1) });
 }
 
 /** Nobody is hit: whom of the other side, as the picture shows them, did the shot go past within PAST_BY metres of their body? -> [who, decimetres from the middle of them, minus: on their left as I see them]: their phone
@@ -957,8 +968,9 @@ function shoot(now, s, w, follow = false) {
   setSpread(s, w);
   const eye = onGlass(now) || s, ar = G.world === 'ar', ox = s.x, oz = s.z, yaw = U.wrap360(eye.yaw + s.sprayX), pitch = eye.pitch + s.sprayY, me = G.meId, assist = assistOn();
   const turrets = G.ents.turrets, hits = []; let reach = 0;
-  const person = ar && !awaiting() ? realVictim(now, true) : null, personT = person ? personDist(person) : Infinity;
-  if (ar && G.pose.seen === true && G.pose.box) { if (person) shotAt(person, G.pose.box); else if (G.pose.box.id > 0 && !L.past) refused(G.pose.box); }
+  const shown = ar && G.pose.seen === true && G.set.hit !== 'gps' ? G.pose.box : null, goesBy = !!shown && besideThem(shown, eyeOf(now), now, wide(w, s, num(shown.away) || 5));      // past them: they are in the sights and keep their plate, and this shot is not at them
+  const person = ar && !awaiting() && !goesBy ? realVictim(now, true) : null, personT = person ? personDist(person) : Infinity;
+  if (ar && G.pose.seen === true && G.pose.box) { if (person) shotAt(person, G.pose.box); else if (G.pose.box.id > 0 && !L.past && !goesBy) refused(G.pose.box); }
   let personLeft = person ? realPellets(w, personT) : 0, head = false; const Room = ar ? theRoom() : null, waits = !!Room && awaiting() && L.list.some((v) => !v.bot && !v.isMe && !v.away);      // waits: the camera has not said yet who is there
   s.ammo[w.id]--; s.lastShot = now; s.guard = false;
   if (!follow) {

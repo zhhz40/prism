@@ -1046,6 +1046,59 @@ two was settled by how quick each was on a black picture. Nobody ever asked whet
 Measured: both engines that matter, WebKitGTK 2.52 (what an iPhone's browsers are made of, here on a computer and without a real chip) and Chromium, in the whole game page with a clip for the camera. `own`: a person 0.93 in both, nobody in a picture of two animals. The
 worker of `gl` made blind in the middle: the other one was up and saw the person again, 15 s later on a machine under load. Not measured on a real iPhone: which of the faults the owner's phone had is not known.
 
+### 11.2.4 How they stand: the points of the body (`src/client/pose.js`, `finder.worker.js`, `vision.js`)
+
+A box says where somebody is and no more: only half of it is the person, it is wrong by 84 % in distance when a wall hides the legs, and a small one is not believed (of people 60 px tall in the picture 28 looks in 100 found them). A second network looks at the
+person in a box and says where twelve points of the body are: shoulders, elbows, wrists, hips, knees, ankles.
+
+- **The network**: RTMPose-t (Apache License 2.0, 3.38 MB packed, `tools/room-pose.py` makes it out of the published file). In goes the person, cut out 192 x 256 px round the box from the same 320 x 320 picture the finder has looked at; out come 36 numbers, x, y and how sure
+  for each point. Of the 17 points it was made with, the five of the face are cut off inside the file: no point of a face is ever worked out of it, given out or used.
+- **Where it runs**: in the worker of our own finder, by the same runtime: one worker, one runtime, one more network. A phone whose finder is MediaPipe's (`gl`) goes on without it.
+- **How it comes** (`standing()`, `learn()`): once our own finder is up, `room-pose-net-1..7.bin` are brought into a cache of their own, `prismpose-1`, by the same hands as all the others (16.4), so only after the player has said yes to play with real people or to the phone
+  check. Nothing waits for it, the first match least of all. When the files are here and the worker has nothing to do it learns the network, about half a second in which no look is sent, and has to find the knees and ankles in the known picture (11.2.3) within 0.07.
+- **Which looks ask** (`bodies()`; `nextOf()` in `pose.js`): the looks at the crosshair, for the two people nearest to it (a box under the crosshair comes before one beside it; a box that lies for the most part in one at least twice as sure is a piece of the same person and comes after everybody else, unless the surer one has just shown no shoulders and hips: then it may show them). One of them costs a third of a look, and the answer waits for it. Up to 80 ms a look
+  nobody sees that; from there to 120 ms (`EACH_MS`, `WIDE_MS`), and on a warm phone, only every other look asks, and above 80 ms for one person; where a look takes longer than 120 ms none does, and the game is as without points: there a friend who comes back from behind a wall would be known 0.1 to 0.2 s
+  later, shots at them would be lost (93.9 to 86.0 % counted at 300 ms a look, 6 m away) and names would be wrong more often (2.3 points more, 167 ms a look, three to five friends, 120 matches each). The looks at the whole picture do not ask. What the points take is told apart (`Vision.poseMs`) and never held
+  against the finder; half of it comes out of the pause before the next look. When a look and its points together take longer than the 420 ms a worker may take, in the middle of six to nine looks, the points go for the rest of the visit.
+- **Finding people** (`isSomebody()`, `counts()`, `bodied()` in `vision.js`). What the finder is sure of counts as ever. A fainter find, by day down to 0.08 (to the 0.05 from which the finder reports anything, where GPS says that somebody is that far), in the dark down to 0.05, counts when shoulders
+  and hips are seen where a body has them (the surer shoulder and the surer hip above 0.45, in the dark above 0.4): by day when a second look shows the same in the same place, which comes at once and at the same cut, in the dark the first time at the whole height and the second time in the tight cut. A look that did
+  not ask, or asked for two who stand nearer, believes the one before it in the same place. What GPS says, the edges of the tight cut and a picture with nothing in it have the last word as before; in a Room without GPS somebody faint who looks further away than anybody can be there is on a screen.
+  Measured with the packed worker itself and the real `vision.js` on 64 pictures of people set into 8 places, two looks each, a few pixels and new noise apart, found after the first and the second look, without -> with points: by day 45 px tall (in a picture 720 px high) 28 and
+  25 % -> 28 and 34 %, 60 px 31 and 38 % -> 31 and 72 %, 90 px 78 and 78 % -> 78 and 94 %, 120 px 97 and 100 % -> the same; in the dark 45 px 0 -> 0 %, 60 px 9 and 9 % -> 9 and 19 %, 90 px 31 and 34 % -> 56 and 59 %, 120 px 63 and 66 % -> 72 and 75 %.
+  Those are people cut out cleanly, who stand upright. In photographs as they are (one person who sits, rides, bends or stands, made smaller; 24 to 33 pictures a row) the gain is smaller by day and as large in the dark: after two looks by day 60 px 39 -> 48 %, 90 px 74 -> 84 %, 140 px 92 -> 96 %, in the dark 12 -> 24 %, 32 -> 42 %,
+  75 -> 88 %. Another measurement, before the limits of this paragraph were set, found in photographs 50 -> 53 % at 54 to 75 px and 82 -> 84 % at 105 to 140 px by day, and for cut-outs 60 px tall 29 -> 69 % near the dot and 25 -> 51 % beside it. In a whole match, where one look follows the other, whoever stands under the dot is found as
+  often without the points (60 px and less: 96 % of the time by day, 84 % in the dark, with them and without); with the dot beside them they are followed 62 instead of 42 % of the time by day, 42 instead of 33 % in the dark. So what the points give most is the distance and the friends beside the dot.
+  Things: of 88 photographs without people somebody was followed in 3 by day, with points and without, and in the dark in 6 instead of 5: a motorcycle that fills the picture has shoulders and hips too (0.46 and 0.51), and it has them at every look, so to ask for a second one there would not help, and would cost a quarter to a third of the people 60 px
+  tall. With 0.4 by day too it would have been 5: that motorcycle and a dog that sits. In the 48 rendered views of the 8 places 3 by day instead of 2, players on a television: pictures of people are people to both networks. Fainter than 0.08 by day, two more came in, players on a television and figures painted on a wall.
+- **One person, one track** (`isPiece()`): the finder often has a second, fainter box on somebody, their trunk or a leg, and shoulders and hips are seen in that one too. A box that lies for the most part in a surer one that counts is believed by the finder alone, as if it had no points, unless the points
+  show two trunks at least half a torso apart. Looks in which more people were followed than were there, of pictures shown six times to the real `vision.js`, without points / with them before this rule / now: cut-outs 90 to 120 px tall in the dark 0 / 18 / 0 %, by day 5 / 14 / 7 %.
+- **What the points do not do: take anybody away.** The finder is sure of a dark wall or a car window now and then. But such a find fills the look and has no point surer than 0.3, and that is just how a friend's shirt looks who stands so near that nothing else is to be seen (of 62 looks that were cut out of people's
+  trunks by day, six had no point above 0.2). So a sure find stays what it was, whatever the points say.
+- **How far away** (`bodyOf()` in `pose.js`, `bodyOf()` and `tallIn()` in `crowd.js`, for the person in my sights and for everybody beside them): from the middle of the shoulders to the middle of the hips is 0.3 of somebody's height. So shoulders and hips tell how tall they are in the
+  picture, hair to shoes, also when a wall hides their legs, the edge of the picture cuts them off, they crouch or they sit, and 1.7 m of that are their metres (`away`, and `m`, which is no longer 0 there; `part` is 0 then: this is no guess by a piece of them). Whoever is seen whole is
+  measured by box and points together, and their own share is learnt from it for the moment in which a wall hides their legs. A look that asked others, or nobody, goes by what the box showed of them at the look before, for 3 s and as long as the box has about the same size. Nobody is smaller than
+  0.8 of their box: who bends towards me has a short back in the picture. A child looks further away than they are, as before; what GPS says counts within its slack, as before (`metres()` in `sights.js`).
+  **Who crouches or sits is read too far away**, mostly by 10 to 50 %: they lean towards me, and somebody whose trunk leans by 30 degrees looks 15 % further away, by 45 degrees 41 %. Measured on people who crouch or sit: 31 % off in the middle and 52 % in the worst tenth, by the box alone 38 and 47 %. So this distance alone
+  never rules a friend out: it is held against them only beyond the factor of 1.6 that every size in the picture has (`looksTo()` in `sights.js`).
+  Measured with the packed worker and the game's own sums on people in photographs who stand upright (133 of them, their height labelled by hand), how far off in the middle / in the worst tenth, by the box alone -> with points: whole 3 / 35 % -> 3 / 14 %, legs behind a wall 36 / 100 % ->
+  7 / 20 %, one side behind a wall 16 / 56 % -> 6 / 22 %; in the dark whole 6 / 43 % -> 4 / 15 %, one side hidden 20 / 51 % -> 9 / 31 %.
+  These were 420 px tall in a picture 720 px high. Small ones, 90 / 135 / 200 px: whole 10, 4, 4 % -> 6, 4, 3 % in the middle, legs behind a wall 61, 32, 30 % -> 10, 8, 7 %.
+- **The middle of them** (`chestAt()` in `crowd.js`; `body.cx`, `body.cy`, stage px, every frame): the middle of their chest, 0.65 of the way up from hips to shoulders. Plate, hit numbers, OUT sign and light hang on that line (13.10), for an arm that reaches out makes a box wider on one side and pulls its middle
+  a third of a metre aside. Between looks it goes on with them and glides as the body does; how fast somebody walks is told by it too. A look without points goes on from the last chest, by as much as both sides of the box went the same way. Without points at all it is the middle of the box, as before.
+- **Does a shot meet them** (`meets()` of a sighting, `vision.js`; `partAt()`, `sticksOut()` in `pose.js`; `there()` in `crowd.js`; `besideThem()` in `client.js`)? Whoever is in the sights is hit, on the whole body. Only where the points say beyond doubt that there is nobody, in the empty corner of a box
+  beside the legs, above the shoulders or under an arm that reaches out, the shot goes past: nobody is hit, it whistles by them (13.20), the plate stays, and it is no shot that was refused (`meant`). Beyond doubt is: further than 30 cm (0.6 of the length of a torso) from head, trunk, arms and legs; 10 cm more when an
+  arm or a leg is not seen; and by as much more as they may have gone since that look (0.5 m a second, their own pace, and 3 m for every second squared: nobody starts quicker than that) and as a blast is wide; with the dot on the glass and with the phone's own direction, which a kick parts. And only inside their box: outside it the finder has
+  the last word, as ever. Whoever walked may have stopped since, so the place where that look had them and the place where they are if they walk on both have to be empty there. And only when the points fill the box: the finder's box ends where somebody ends, so one that reaches further than an eighth of a metre beyond
+  the points on any side holds a leg or an arm that they have not found, or somebody else, and counts as a whole. Nothing is refused either where somebody else stands in that corner, whom the looks follow too (two friends nearly in line), nor by a look older than 0.7 s, one without points, or one that does not see shoulders or hips.
+  A shot that stayed open (11.2.1) is judged the same way. Measured against the outlines drawn by hand round people in photographs, 90 to 200 px tall in a picture 720 px high, by day and in the dark, whole and with their legs behind a wall (815 looks): of the places on their bodies 0.013 % would be refused in the moment of the look, 0.002 % a tenth of a
+  second later and none from 0.15 s on; of the empty places in the box 0.7 %, 0.3 % and 0.1 % (wide boxes 2.5, 1.4 and 0.9 %). So it is a rule for an arm held out and little else: of the corner under an arm of 0.9 m a look of 67 ms leaves 26 % empty on average, one of 167 ms 3 %. Played in numbers with the dot always on a friend who dodges as
+  quickly as people can (looks of 67 to 167 ms, 4 and 9 m, also with an arm of 0.9 m out), who runs 2 or 4 m/s and turns back, or who stands 60 m away before a phone that sways and a camera 0.1 s late: no shot refused. Only with an arm held out and a jump that is at full speed from one frame to the next, which nobody can do, was it up to 1 in 100. The first beat (13.20) says head, body or legs by these points.
+- **Without it everything is as it was**: no such files in this version, a wrong answer on the known picture, a worker that does not answer. Then it is not tried again in this visit; only when the line was broken the next match asks again. A worker that was given the
+  second network and is lost, or answers no more (four looks in a row without a list, or wrong about the known picture), is replaced by one that has the finder alone, and that does not count against the finder. So it is when there is no memory left for two: played with the packed worker in node, a memory
+  that cannot grow while the second network is loaded or afterwards breaks the runtime they share, and from then on no look has an answer, while the finder alone goes on working in the same memory. Without this rule MediaPipe's way would have come, for the rest of the visit. Whether an iPhone ever gets there is not known.
+- **Tests**: `finder.worker.test.mjs` (the packed worker itself in node, with the networks and the runtime that ship, on the known picture; also when a file is not whole and when there is no memory), `pose.test.mjs` (the sums), `finder.test.mjs` with points and, by `finder.points.test.mjs`, the whole of it once more with them, `crowd`, `sights`, `lock`, `client`. In a browser: `PT_OWN=1 node tools/artest.cjs vision duo friend` makes every page take our own finder first, as an iPhone does;
+  without it a browser on a computer takes MediaPipe's, and there are no points.
+
 ### 11.3 The real-world view is the main view — quality bar
 (With real cover on, what the game draws is hidden behind real things instead of lying over everything: 17.)
 - Registration: drones, markers, tracers and effects stay glued to the world while the phone pans, tilts and rolls.
@@ -1494,7 +1547,7 @@ numbers hang over the person in the picture, not over the spot their GPS reports
   (`G.pose.found` with its live `body`; until two looks with their place in the picture have not shown them, or 1.2 s without a look), never over to somebody at quite another
   distance (`Who.near`: a passer-by, a lamp far down the street). It outlives a
   blink of the detector by 0.3 s, then lets go (eases out; in 18/s, out 7/s). A different person starts a new lock.
-- The lock hangs on `box.body`, the whole body, which the finder moves every frame: a point 5 % of its height above it, in the middle,
+- The lock hangs on `box.body`, the whole body, which the finder moves every frame: a point 5 % of its height above it, in the middle (over their chest, `body.cx`, where the points of the body tell it: 11.2.4),
   clamped to 27–80 % of the screen height and 10–90 % of its width, becomes a direction in the world with the camera as it is in that frame, and the plate, the OUT
   sign and the light on the person follow it at 45/s, by day and in the dark. The distance is `box.away`, kept within the GPS distance ± both phones' error when there is a
   live fix. When nobody is seen for a moment it stays put in the world (it does not swim with the phone).
@@ -1504,7 +1557,7 @@ numbers hang over the person in the picture, not over the spot their GPS reports
 - `Lock.anchor(id, x, y, z, known, out)` blends from the place of 13.24 to the lock by `Lock.k` (or jumps to the lock when
   nobody knows that place). Actors draw the plate with its bars there and fade the ground ring and the glow out;
   Fx anchors hit numbers there. A friend with no usable position gets a plate only while locked.
-- For whoever draws on the person: `box.body` {x, y, w, h} is the whole body on the stage at this moment, hair to shoes, also where the picture cuts it off (then it
+- For whoever draws on the person: `box.body` {x, y, w, h, cx, cy} is the whole body on the stage at this moment (cx, cy: the middle of the chest), hair to shoes, also where the picture cuts it off (then it
   reaches beyond the glass). One object, moved every frame, smooth between looks; `box` itself is still a new object every pass. `box.away`: how far away
   they are, metres, always a number. `box.id`: the same number as long as it is the same person without a break; a new one as well when the phone
   has turned away from where they were by more than they can have walked, or when somebody else in the picture is nearer to that place (`place`). `box.yaw`: the direction they were seen in. `G.pose.found`: the last person a look showed, in the
@@ -1594,7 +1647,7 @@ Leaving a run must never throw away what the player did in it.
 
 **Phone check** (`src/client/check.js`, `src/ui/check.js`; Settings, only from the home screen): 20 seconds of looking with the
 game's own parts, then twelve rows in plain words and a code of 24 letters with the numbers (`node tools/phone-code.mjs CODE`).
-Nothing is sent. The button says that the camera is used and that about 9 MB (the finder of people) load the first time. After a match in the real world a 13th row says how that one ran (16.8).
+Nothing is sent. The button says that the camera is used and that up to 14 MB (the finder of people, on an iPhone also the points of the body) load the first time. After a match in the real world a 13th row says how that one ran (16.8).
 "Not allowed" and "No sensor" are never mixed up. Closing it lets the camera go at that moment, not later. It does not say
 whether the network lets friends through (both ends are on this phone).
 
@@ -2251,7 +2304,7 @@ arrival, budgets). Pictures: `tools/fxlook.cjs` writes `shots/look/<label>-<scen
 #### Who is hit, who is out (`src/client/stands.js`, `src/render/bodylight.js`, `lock.js`, `actors.js`, `src/hud/hud.js`, `src/audio/audio.js`)
 Said to everybody, in the noise of a real game, at arm's length: by shape and word, never by colour alone.
 - **The first beat** (`firstBeat` in client.js, event `maybe`, 5): the host's word needs 11 to 800 ms, so what my own picture knows is said in the frame of the shot. When the last look shows a living opponent under the shot
-  (`G.pose.seen`, and somebody is named; never by compass and GPS alone): a soft light round them, 0.4 of that of a hit, standing (`touched` in bodylight.js); at the dot a breath of pale dust (8 cm for every metre, at least 16 cm, at most half a metre: a little wider than the dot), and three to
+  (`G.pose.seen`, and somebody is named; never by compass and GPS alone; nor when the shot goes past them through the empty corner of their box, 11.2.4): a soft light round them, 0.4 of that of a hit, standing (`touched` in bodylight.js); at the dot a breath of pale dust (8 cm for every metre, at least 16 cm, at most half a metre: a little wider than the dot), and three to
   five short sparks, gone in 0.15 s (`onMaybe` in fx.js); a short dull thud 20 ms after the bang (the recording `wall_soft`, a round into cloth), 8 dB under the sound of a hit. No mark, no number, no word, no health: those are the host's. When his word comes the light climbs
   on to the whole one: one flash, not two (`upAt`; never more than three climbs a second, whatever the line, also when he refuses all). If none comes it has faded after 0.6 s. Held fire: a light that stays, thin dust that
   hangs over the next two or three rounds, fast weapon or slow (it hides a fifth to two fifths of what is behind it and never goes on and off more than three times a second), sparks at most every 0.36 s. "Reduce motion": weaker, the dust stands still, no sparks. A shot that stays open (11.2.1) has its first beat when the look has come, with the claim.
@@ -3324,8 +3377,8 @@ the other. 252 x 140 is never used: it hid 64 to 109 of 1254 open soldiers, 322 
 
 ### 16.4 The files
 
-- `assets/room/`: `net-gpu.onnx.gz` 17.6 MB, `net-cpu.onnx.gz` 21.8 MB, `ort-gpu.wasm.gz` 4.4 MB, `ort-cpu.wasm.gz` 3.8 MB, `net-find.onnx.gz` 6.1 MB (the finder of people, 11.2.3), `ort-*.mjs`, `NOTICE.txt` (page, commit,
-  sums, what was changed, both licences), `LICENSE-Apache-2.0.txt`. Largest file 21.8 MB, all together 53.7 MB in the repository.
+- `assets/room/`: `net-gpu.onnx.gz` 17.6 MB, `net-cpu.onnx.gz` 21.8 MB, `ort-gpu.wasm.gz` 4.4 MB, `ort-cpu.wasm.gz` 3.8 MB, `net-find.onnx.gz` 6.1 MB (the finder of people, 11.2.3), `net-pose.onnx.gz` 3.4 MB (the points of the body, 11.2.4), `ort-*.mjs`, `NOTICE.txt` (page, commit,
+  sums, what was changed, both licences), `LICENSE-Apache-2.0.txt`. Largest file 21.8 MB, all together 57.1 MB in the repository.
 - **The two networks of real cover are not the published files as they come**: `tools/room-net.py` makes them out of those (17.10). Whoever takes a newer file runs it again, puts the sums into `NOTICE.txt`, makes the answer
   under Python for `test/e2e/room.cjs` anew and looks whether the known picture (16.6) still gives over 0.99. A phone that has the older network brings the new one before its next match in the real world.
 - `build.cjs` (`buildRoom`) bundles the worker twice (once with each runtime), packs it, and cuts everything into pieces of half a MB:
@@ -3378,8 +3431,8 @@ No picture, no distance.
 
 ### 16.7 Privacy
 
-`getImageData` in `worker.js` is the one place where the camera picture becomes numbers for the network; the test that watches the source knows it by name. The picture stays in the
-worker's memory until the next look. Nothing about the room leaves the phone, nothing is stored.
+`getImageData` in `worker.js` is the one place where the camera picture becomes numbers for the network of real cover; the test that watches the source knows it by name. The picture stays in the
+worker's memory until the next look. The finder's worker has one of its own (11.2.3): the cut round a person (11.2.4) is made from the same picture, in the same memory, and is gone with the next look; what comes out are numbers about shoulders, arms, hips and legs, never about a face, which stay in the page too. Nothing about the room leaves the phone, nothing is stored.
 The light outdoors reads the position too, if the player has already given it, to know where the sun stands (13.20): a sum in the page, nothing is asked for and nothing sent.
 
 ### 16.8 The phone check (Settings, Real world, Phone check; only from the home screen)

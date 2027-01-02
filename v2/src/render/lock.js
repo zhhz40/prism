@@ -28,9 +28,9 @@ const LONG = 8, ANSWER = 1.5;        // Lock.landed: seconds they must have been
 const BODY_W = 0.44, BODY_THIN = 0.26;          // how wide a standing person is, by their height: facing me, from the side
 const IN = 18, OUT = 7, GONE = 24, TURN = 16, FOLLOW = 45;   // easing per second: taking hold, letting go, the cover when nobody stands there any more, following a new sighting, following a body that moves smoothly already
 
-/** The stage point (px) a locked plate hangs from: just over the top middle of the person's box, kept on the stage. */
+/** The stage point (px) a locked plate hangs from: just over the top middle of the person's box, kept on the stage. cx: where their chest is, which the box alone does not know: an arm that reaches out makes it wider on one side. */
 export function headPoint(box, w, h, out) {
-  out[0] = clamp(box.x + box.w / 2, w * SIDE, w * (1 - SIDE));
+  out[0] = clamp(Number.isFinite(box.cx) ? box.cx : box.x + box.w / 2, w * SIDE, w * (1 - SIDE));
   out[1] = clamp(box.y - box.h * OVER, h * TOP, h * LOW);
   return out;
 }
@@ -55,7 +55,7 @@ export const markScale = (d, mate) => 1.18 * (d < 5 ? Math.min(1.45, 5 / Math.ma
  *  them, hair to shoes, also where the picture cuts them off. Without it: the detector's box, which is as wide as their arms reach and ends where a wall hides the rest. */
 export function figureOf(box, out) {
   const b = box.body, whole = !!b && b.w > 0 && b.h > 0, h = whole ? b.h : box.h * (1 + 1.5 * clamp(Number(box.part) || 0, 0, 1.4));
-  out[0] = whole ? b.x + b.w / 2 : box.x + box.w / 2; out[1] = (whole ? b.y : box.y) + h / 2;
+  out[0] = whole ? (Number.isFinite(b.cx) ? b.cx : b.x + b.w / 2) : box.x + box.w / 2; out[1] = (whole ? b.y : box.y) + h / 2;
   out[2] = clamp(whole ? b.w : box.w, h * BODY_THIN, h * BODY_W); out[3] = h;
   return out;
 }

@@ -132,3 +132,10 @@ test('who was hit a moment ago is them again while the camera stays on them, or 
   for (const [secs, moved] of [[0.3, 1], [0.6, 1.5], [1, 2], [3, 6]]) assert.ok(holds(false, secs, moved) < -1, `${moved} m in ${secs} s`);
   assert.equal(holds(false, 4, 0), 0); assert.equal(holds(false, 60, 9), 0); assert.equal(holds(false, Infinity, 0), 0, 'never hit');
 });
+test('shoulders and hips where a body has them: a faint find counts when a second look shows it, in the dark at once; GPS, the edges of the tight cut and a picture with nothing in it say no all the same', () => {
+  const b = (score, h = 0.1, w = 0.35 * h, y = 0.45) => ({ x: 0.5 - w / 2, y, w, h, score }), c = (i, box, dark = 0, body = true, m = 20, near = 0, far = 0) => counts(i, box, m, near, far, dark, body);
+  assert.equal(c(0, b(0.09)), 1); assert.equal(c(0, b(0.06)), 0, 'so faint by day: people in a picture on the wall'); assert.equal(c(0, b(0.06), 0, true, 20, 12, 30), 1, 'GPS says that somebody is there'); assert.equal(c(0, b(0.09), 0, false), 0); assert.equal(c(0, b(0.33)), 2); assert.equal(c(0, b(0.33), 0, false), 2, 'what the finder is sure of needs nobody');
+  for (const dark of [1, 2]) { assert.equal(c(0, b(0.06), dark), 2); assert.equal(c(0, b(0.06), dark, false), 0); assert.equal(c(1, b(0.06, 0.3), dark), 1, 'a few dots in the tight cut: twice'); }
+  assert.equal(c(0, b(0.06), 3), 1); assert.equal(c(0, b(0.06), 4), 0, 'next to nothing in the picture');
+  assert.equal(c(0, b(0.09), 0, true, 80, 5, 20), 0, 'far behind all of us'); assert.equal(c(1, b(0.09, 0.3)), 1); assert.equal(c(1, b(0.09, 0.3, 0.1, 0.69)), 0, 'cut off'); assert.equal(c(1, b(0.09, 0.3), 0, true, 20, 60, 80), 0, 'GPS has all of us somewhere else');
+});

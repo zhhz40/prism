@@ -19,23 +19,22 @@ const starters = () => { const s = fs.readFileSync(path.join(ROOT, 'src/core/con
 const copyPack = (dir, f) => { const from = path.join(ROOT, 'assets', f); if (fs.existsSync(from)) fs.copyFileSync(from, path.join(dir, f)); };
 
 /** Real cover (src/room): the network, the runtime and the worker of both routes, packed with gzip and cut into pieces of half a MB beside the page (the page cannot see how far a piece is, only that it has come: SPEC 16.4).
- *  -> the table src/room/files.js works with: { gpu: { run, ort, net }, cpu: { ... } }, each { len, parts: [[bytes, sha-256], ...] }; null without assets/room. */
+ *  -> the table src/room/files.js works with: { gpu: { run, ort, net }, cpu: { ... } }, each { len, parts: [[bytes, sha-256], ...] }; null without assets/room. 'pose', the points of the body (src/client/pose.js), is a network alone: the finder's worker and runtime run it. */
 const PIECE = 512 * 1024;
 async function buildRoom(dir) {
   const from = path.join(ROOT, 'assets/room'), table = {}; if (!fs.existsSync(path.join(from, 'net-gpu.onnx.gz'))) return null;
+  const file = (f) => { const z = fs.readFileSync(path.join(from, f)); return [z.readUInt32LE(z.length - 4), z]; };      // gzip ends with the length of what is in it
+  const lay = (route, kind, [len, z]) => { const list = []; for (let at = 0; at < z.length; at += PIECE) { const b = z.subarray(at, at + PIECE); fs.writeFileSync(path.join(dir, `room-${route}-${kind}-${list.length + 1}.bin`), b); list.push([b.length, crypto.createHash('sha256').update(b).digest('hex')]); } return { len, parts: list }; };
   fs.mkdirSync(dir, { recursive: true }); for (const f of fs.readdirSync(dir)) if (/^room-[\w-]+\.bin$/.test(f)) fs.unlinkSync(path.join(dir, f));
   for (const route of ['gpu', 'cpu', 'find']) {                                     // 'find': the finder of people (src/client/finder.js), with the runtime of 'cpu'
     const find = route === 'find'; if (find && !fs.existsSync(path.join(from, 'net-find.onnx.gz'))) continue;
     const r = await esbuild.build({ entryPoints: [path.join(ROOT, find ? 'src/client/finder.worker.js' : 'src/room/worker.js')], bundle: true, format: 'iife', write: false, target: ['es2020'], charset: 'utf8', legalComments: 'inline', logLevel: 'silent', minify: true,
       alias: { 'room-ort': path.join(from, 'ort-' + (find ? 'cpu' : route) + '.mjs') }, define: { 'import.meta.url': 'self.location.href' } });
-    const run = Buffer.from(r.outputFiles[0].contents), file = (f) => { const z = fs.readFileSync(path.join(from, f)); return [z.readUInt32LE(z.length - 4), z]; };      // gzip ends with the length of what is in it
-    const parts = { run: [run.length, zlib.gzipSync(run, { level: 9 })], ...(find ? {} : { ort: file('ort-' + route + '.wasm.gz') }), net: file('net-' + route + '.onnx.gz') }; table[route] = {};
-    for (const [kind, [len, z]] of Object.entries(parts)) {
-      const list = []; for (let at = 0; at < z.length; at += PIECE) { const b = z.subarray(at, at + PIECE); fs.writeFileSync(path.join(dir, `room-${route}-${kind}-${list.length + 1}.bin`), b); list.push([b.length, crypto.createHash('sha256').update(b).digest('hex')]); }
-      table[route][kind] = { len, parts: list };
-    }
+    const run = Buffer.from(r.outputFiles[0].contents), parts = { run: [run.length, zlib.gzipSync(run, { level: 9 })], ...(find ? {} : { ort: file('ort-' + route + '.wasm.gz') }), net: file('net-' + route + '.onnx.gz') }; table[route] = {};
+    for (const [kind, what] of Object.entries(parts)) table[route][kind] = lay(route, kind, what);
     if (find) table.find.ort = { ...table.cpu.ort, of: 'cpu' };
   }
+  if (table.find && fs.existsSync(path.join(from, 'net-pose.onnx.gz'))) table.pose = { net: lay('pose', 'net', file('net-pose.onnx.gz')) };
   fs.writeFileSync(path.join(dir, 'room-notice.txt'), fs.readFileSync(path.join(from, 'NOTICE.txt'), 'utf8') + '\n\n' + fs.readFileSync(path.join(from, 'LICENSE-Apache-2.0.txt'), 'utf8') + '\n\n' + fs.readFileSync(path.join(from, 'ORT-NOTICES.txt'), 'utf8'));
   return table;
 }

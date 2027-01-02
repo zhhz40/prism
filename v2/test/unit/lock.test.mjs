@@ -52,6 +52,11 @@ test('the anchor sits just over the head, and stays on the stage', () => {
   near(o[1], H * 0.8, 1e-9, 'never down among the buttons');
 });
 
+test('the plate, the numbers and the light follow the chest, where somebody knows it: an arm that reaches out pulls nothing to the side', () => {
+  const o = [0, 0], body = { x: 380, y: 120, w: 84, h: 200, cx: 405, cy: 170 }; headPoint(body, W, H, o); assert.deepEqual([o[0], o[1]], [405, 110]);
+  const R = world(); G.pose.box = { ...G.pose.box, away: 6, body }; run(1); const at = project(R.camera, Lock.x, Lock.y, Lock.z), mid = project(R.camera, Lock.body.x, Lock.body.y, Lock.body.z); near(at.x, 405, 1); near(mid.x, 405, 1); near(mid.y, 220, 1);
+});
+
 test('a stage point becomes the direction that projects back onto it', () => {
   const r = [0, 0, 0];
   rayOf(W / 2, H / 2, W, H, P0, F, r);

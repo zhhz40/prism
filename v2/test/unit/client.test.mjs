@@ -2476,6 +2476,15 @@ test('AR: how far away somebody is, the camera knows better than two phones that
   const blind = pull(null, [P('p2', { x: 0, z: -12, yaw: 180, acc: 15 })], { seen: null, vision: 'failed', box: null }); assert.ok(blind.length && Math.abs(blind[0].dist - 12) < 0.01, 'no camera: as far as the two phones say');
 });
 
+test('AR: a shot into the empty corner beside them, where the camera knows how they stand: nobody is hit, it whistles by, and it is no shot that was refused', () => {
+  const box = (meets, o) => ({ x: 300, y: 40, w: 200, h: 300, score: 0.8, cut: false, m: 6, away: 6, part: 0, id: 1, yaw: 0, meets, ...o }), other = { id: 1, yaw: 0, pitch: 0, side: 0.1, up: 0.15, down: 0.15, away: 6, m: 6, part: 0, at: T, miss: 0 };
+  const pull = (meets, slots = ['pulse', 'scatter'], n = 1) => { playAR({ hit: 'both', profile: { slots }, others: [P('p2', { x: 0, z: -6, acc: 5 })], pose: { seen: true, box: box(meets), others: [{ ...other, at: T + 0.3 }], fix: fixAt(0, 0, 5), acc: 5 } }); for (let i = 0; i < n; i++) { G.pose.others[0].at = T; tap(); step(0.5); } return out('fire'); };
+  const asked = []; let f = pull((yaw, pitch, t, more) => { asked.push([yaw, pitch, t, more]); return { part: 'legs', off: 2, beside: true }; }); assert.deepEqual(f[0].hits, []); assert.deepEqual(f[0].near[0], 'p2'); assert.equal(f[0].n, undefined, 'no look will tell more than this one'); assert.equal(G.self.target.id, 'p2', 'the plate stays'); assert.ok(asked.length >= 1);
+  f = pull(() => ({ part: 'legs', off: 2, beside: true }), undefined, 6); assert.ok(f.every((m) => !m.hits.length), 'whoever goes on like that hits nobody either');
+  for (const m of [() => null, () => ({ part: 'legs', off: 0.2, beside: false }), undefined]) assert.equal(pull(m)[0].hits.length, 1, 'on them, or nobody knows: it counts');
+  f = pull((yaw, pitch, t, more) => ({ part: 'legs', off: 2, beside: !(more > 0) }), ['scatter', 'pulse']); assert.ok(f[0].hits.length, 'a blast is wider');
+});
+
 test('AR: drones are ray-tested like on the range, and the nearer target wins', () => {
   playAR({ hit: 'gps', profile: { slots: ['longshot', 'pulse'] }, others: [P('b1', { bot: 2, x: 0, z: -12 })] });
   G.input.ads = true; step(0.3); tap();
@@ -3539,6 +3548,7 @@ test('the first beat: my shot at a friend whom the camera has is answered in the
   const d = Math.hypot(e.x - g.x, e.y - C.EYE, e.z - g.z); near(d, fired().hits[0].dist, 0.05, 'as far away as the picture says'); near(U.angDiff(Math.atan2(e.x - g.x, -(e.z - g.z)) * 180 / Math.PI, g.yaw), 0, 0.2, 'at the dot'); near(Math.asin((e.y - C.EYE) / d) * 180 / Math.PI, g.pitch, 0.2, 'at the dot');
   assert.deepEqual([got('hitconfirm').length, got('damage').length, G.players.get('p2').hp], [0, 0, 100], 'no number, no word and no health before the host has spoken');
   for (const [why, pose, o] of [['nobody there', { seen: false }], ['the camera has said nothing yet', { seen: null }], ['no finder: compass and GPS only guess', { seen: null, vision: 'off' }]]) { at(pose, o); assert.equal(out('fire').length, 1); assert.equal(beats().length, 0, why); }
+  for (const [part, want] of [['head', 'head'], ['torso', 'body'], ['arms', 'body'], ['legs', 'legs']]) { at({ ...IN, box: { ...IN.box, meets: () => ({ part, off: 0, beside: false }) } }); assert.equal(beats()[0].part, want, 'the part that the points say'); }
   withFriend(IN); host.ev({ k: 'kill', by: 'x', to: 'p2', src: 'pulse', head: false, streak: 1, assists: [], first: false }); point(0, 1.2, -4); step(1 / 60); log.length = 0; tap(1 / 60); assert.equal(beats().length, 0, 'they are out');
   withFriend({ seen: false }, { others: [BOT('b', 0, -2.5)] }); G.players.get('p2').away = true; point(0, 1.2, -2.5); step(1 / 60); log.length = 0; tap(1 / 60); assert.equal(fired().hits[0].id, 'b'); assert.equal(beats().length, 0, 'a bot has his own answer: he is drawn'); ctx.mods.Room = undefined;
 });

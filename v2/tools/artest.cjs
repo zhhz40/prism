@@ -17,6 +17,7 @@
 //   spot: the same in a Room as the lobby opens it (the camera as the tag check, no phone is asked where it is): the host holds both friends at one spot.
 // vision (needs the network; not in the default run): the real person detector on a fake camera picture. With a
 //   person in the sights the tag counts; with nobody in the picture (the friend is behind something real) it does not.
+// PT_OWN=1: every page looks for people by our own finder first, as an iPhone does: then the points of the body are there too (SPEC 11.2.4).
 const path = require('path'), fs = require('fs'), { execFileSync } = require('child_process'), { pathToFileURL } = require('url');
 const { chromium } = require('playwright');
 const { ROOT } = require('../build.cjs');
@@ -171,8 +172,11 @@ function helpers() {
 
 /** Another build of the game than the one in dist/ for this page: files under dist/ come from that folder. */
 const otherBuild = (page, dir) => page.route(/\/dist\//, (r) => { const f = path.join(dir, decodeURIComponent(new URL(r.request().url()).pathname).split('/dist/')[1]); return fs.existsSync(f) ? r.fulfill({ path: f }) : r.fulfill({ status: 404, body: '' }); });
+/** In the page (PT_OWN): our own finder first, before any look is asked for; and the points too, however slow this machine is. */
+function ownFinder() { const t = setInterval(() => { const m = window.__pt && window.__pt.mods, V = m && m.Sensors && m.Sensors.vision; if (V) { V.ways = ['own', 'gl']; V.bodyMs = 1e9; clearInterval(t); } }, 10); }
 async function phonePage(browser, url, o = {}) {
   const p = await newPage(browser, { w: o.w || 844, h: o.h || 390, touch: true, vision: !!o.vision, scale: SCALE });
+  if (process.env.PT_OWN) await p.page.addInitScript(ownFinder);
   await p.page.addInitScript(fakePhone, { abs: o.abs, gps: o.gps, lat: o.lat, lon: o.lon, acc: o.acc, hold: 90 });
   if ((o.w || 844) > (o.h || 390)) {   // a phone in landscape reports screen angle 90
     const cdp = await p.ctx.newCDPSession(p.page);
@@ -473,6 +477,7 @@ async function visionDuel(s, base, clip, hit, metres = 12) {
     const page = await a.ctx.newPage(), berr = [];
     page.on('pageerror', (e) => berr.push(String(e.message || e)));
     await page.addInitScript(() => { try { window.localStorage.removeItem('prismtag2:profile'); } catch (e) { /* none */ } });
+    if (process.env.PT_OWN) await page.addInitScript(ownFinder);
     await page.addInitScript(fakePhone, { abs: true, gps: true, lat: LAT + north, lon: LON, acc: 4, hold: 90 });
     const cdp = await a.ctx.newCDPSession(page);
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 844, height: 390, deviceScaleFactor: SCALE, mobile: true, screenOrientation: { type: 'landscapePrimary', angle: 90 } });
@@ -506,6 +511,7 @@ async function visionDuel(s, base, clip, hit, metres = 12) {
         return { id: L.id, friend: f && f.id, k: +L.k.toFixed(2), dist: +L.dist.toFixed(1), tgt: pt.G.self.target && pt.G.self.target.dist, pos: f && [f.x, f.z, f.rx, f.rz, f.acc], me: [pt.G.self.x, pt.G.self.z], box: b && { x: Math.round(b.x), y: Math.round(b.y), w: Math.round(b.w), h: Math.round(b.h), cut: b.cut }, at: { x: Math.round(at.x), y: Math.round(at.y), behind: at.behind }, h: pt.View.h };
       });
       s.check(tag + ': the lock is on the friend', held && lock.id === lock.friend, lock);
+      if (process.env.PT_OWN) s.check(tag + ': the points of the body tell how far away they are, by shoulders and hips', await until(a.page, () => window.__pt.mods.Sensors.vision.points === true && window.__pt.G.pose.box && window.__pt.G.pose.box.m > 0, null, 30000), null);
       if (metres > 40) s.check(tag + ': the plate says how far away they really are', Math.abs(lock.dist - metres) < 0.35 * metres, lock.dist);
       const top = lock.box ? Math.max(lock.h * 0.27, lock.box.y - lock.box.h * 0.05) : 0;
       s.check(tag + ': their plate hangs over the person in the picture', !!lock.box && !lock.at.behind && lock.at.x > lock.box.x && lock.at.x < lock.box.x + lock.box.w && Math.abs(lock.at.y - top) < 16, [lock, top]);
@@ -574,6 +580,7 @@ async function duoLobby(browser, base, set, o = {}) {
   const page = await a.ctx.newPage(), berr = [];
   page.on('pageerror', (e) => berr.push(String(e.message || e)));
   await page.addInitScript(() => { try { window.localStorage.removeItem('prismtag2:profile'); } catch (e) { /* none */ } });
+  if (process.env.PT_OWN) await page.addInitScript(ownFinder);
   await page.addInitScript(fakePhone, { abs: true, gps, lat: LAT + north, lon: LON + east, acc: 4, hold: 90 });
   const cdp = await a.ctx.newCDPSession(page);
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: 844, height: 390, deviceScaleFactor: SCALE, mobile: true, screenOrientation: { type: 'landscapePrimary', angle: 90 } });
