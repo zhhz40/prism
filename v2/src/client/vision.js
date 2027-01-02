@@ -67,11 +67,11 @@
 import { View } from '../core/view.js';
 import { DEG, angDiff } from '../core/util.js';
 import { CUTS, FAINT, SLACK, fits, better, counts, looksTo, partOf, spanNext, rayOut, rayIn, offOf } from './sights.js';
-import { BRIEF, CHEST_UP, Crowd, bodyOf, chestAt, going, newId } from './crowd.js';
-import { Tops, chestOf, readTop } from './tops.js';
+import { BRIEF, CHEST_UP, Crowd, bodyOf, chestAt, going, hairOf, newId } from './crowd.js';
+import { Cloth, partsOf, readCloth } from './outfit.js';
 import { KNOWN, knows, waysOf } from './finder.js';
 import { isApple } from './camera.js';
-import { bodyOf as stanceOf, isPiece, isSeen, isSomebody, metres, partAt, sticksOut } from './pose.js';
+import { bodyOf as stanceOf, clothOf, isPiece, isSeen, isSomebody, metres, partAt, sticksOut } from './pose.js';
 import { makeFiles } from '../room/files.js';
 
 const VER = '0.10.14';
@@ -274,7 +274,7 @@ const V = {
     if (V.seen !== null && !fresh(V.seen, now - passAt, !!sent)) { V.seen = null; V.box = null; V.found = null; sinceHit = 0; looked = 0; }   // no fresh look: unknown
     pageZoom = zoom > 1 ? zoom : 1; aim = where || HERE; clock = now; YAWS[yawN & 63] = aim.yaw; YAW_AT[yawN++ & 63] = now;
     if (renew) { renew = false; if (V.seen === true) V.box = boxNow(); }
-    follow(now); if (K.on) bodyNow(now, now - frameAt); Crowd.move(now, now - frameAt, aim, pageZoom); frameAt = now;
+    follow(now); if (K.on) bodyNow(now, now - frameAt); Crowd.move(now, now - frameAt, aim, pageZoom, V.seen === true && K.on ? K : null, S); frameAt = now;
     if (stance === 'here' && !sent) learn();
     if (sent && performance.now() - sent.at > LOST_MS) { sent = null; if (++errors > 3) { giveUp('error', true); return; } }
     if (now < nextAt && worker && V.seen !== true && aim.shot > passAt && aim.shot > hurryAt && now - passAt >= MIN_GAP) { hurryAt = aim.shot + HURRY; nextAt = now; }
@@ -312,19 +312,22 @@ function wide(now, dim) {
 function around(list, job) {
   const g = 2 * job.tan; ahead(job, job.t); Crowd.begin();
   for (const b of list) if (counts(0, b, 1.7 / (b.h * g), aim.near, aim.far, 0)) Crowd.add(b, (b.x + b.w / 2 - 0.5) * g, (0.5 - b.y - b.h / 2) * g, b.w * g / 2, b.h * g / 2, job.bar);
-  Crowd.end(job, g / 2, g / 2 * (1 - 2 * job.bar)); tops(job, g);
+  Crowd.end(job, g / 2, g / 2 * (1 - 2 * job.bar)); if (V.seen === true && K.on) Crowd.paced(K.id, K.v); tops(job, g);
 }
 
-const CHEST = [0, 0, 0, 0], DYE = new Float64Array(8);
-/** What colour are the tops of those this look shows (tops.js)? Only when friends have said one. Sixteen by eight dots are read back, half of them their chest and half the whole cut, which says what light it is; the next reading writes over them.
- *  Four looks at somebody, then two a second: their light changes as they walk. g: the side of the cut (tangent). */
+const PARTS = new Float64Array(8), LOOKS_LIKE = new Float64Array(11);
+/** What do those this look shows wear (outfit.js)? Only with friends about. Eight by six dots are read back, half of them their chest and half their legs; they are painted over at once, and eleven numbers are all that is kept.
+ *  Four looks at somebody, then two a second: their light changes as they walk. g: the side of the cut (tangent). Where? A look that asked how they stand goes by their shoulders and hips and by nothing else, and while it shows none (t.bare; where the edge of the look cuts them off nobody knows) no look at the box reads anything either:
+ *  a head over a wall looks like all of somebody further away. A look that asked others, or nobody, goes by the box, and by how tall they are as soon as that has been told. */
 function tops(job, g) {
-  if (Tops.on) for (const t of Crowd.list) {
-    if (t.at !== job.t || (t.dyes > 3 && job.t - t.dyeAt < 0.5)) continue;
-    const w = 2 * t.hw / g, h = 2 * t.hh / g, x = 0.5 + t.lu / g - w / 2, c = chestOf(x, 0.5 - t.lv / g - h / 2, w, h, CHEST);
-    if (!(c[2] * N >= 3 && c[3] * N >= 4) || (x < EDGE) !== (x + w > 1 - EDGE)) continue;      // too small to have a colour; or the edge cuts through them: the middle of what is left is an arm, or the wall beside it
-    try { const b = (job.bar || 0) * N; meterCtx.drawImage(canvas, 0, b, N, N - 2 * b, LUMA_N, 0, LUMA_N, LUMA_N); meterCtx.drawImage(canvas, c[0] * N, c[1] * N, c[2] * N, c[3] * N, 0, 0, LUMA_N, LUMA_N); readTop(meterCtx.getImageData(0, 0, 2 * LUMA_N, LUMA_N).data, DYE); } catch (e) { return; }
-    const e = 1 / Math.min(++t.dyes, 4); t.dyeAt = job.t; for (let k = 0; k < 8; k++) t.dye[k] += (DYE[k] - t.dye[k]) * e;
+  Cloth.night = V.dark;
+  for (const t of Crowd.list) {
+    if (t.at !== job.t) continue; const b = t.b, asked = !!b.p, cut = (b.x < EDGE) !== (b.x + b.w > 1 - EDGE); if (asked) { clothOf(b.p, b.o, b, PARTS); if (!cut || PARTS[3]) t.bare = !PARTS[3]; } if (t.bare || !Cloth.due(t.id, job.t)) continue;
+    const w = 2 * t.hw / g, h = 2 * t.hh / g, x = 0.5 + t.lu / g - w / 2, up = (!asked && t.told ? hairOf(t, job) : t.up) / g, tall = t.told ? metres(t.away, g) : 0, c = asked ? PARTS : partsOf(x, 0.5 - t.lv / g - h / 2, w, h, up, tall ? tall - up : t.down / g, !tall && t.part > 0, PARTS);
+    if (!(c[2] * N >= 3 && c[3] * N >= 4) || (cut && !(asked && isSeen(b.p, 0, b) && isSeen(b.p, 1, b)))) continue;      // too small to have a colour; or the edge of the look cuts through them: the middle of what is left is an arm, or the wall beside it, but between two shoulders is their chest
+    const legs = c[7] * N >= 4;
+    try { for (let i = 0; i < (legs ? 8 : 4); i += 4) meterCtx.drawImage(canvas, c[i] * N, c[i + 1] * N, c[i + 2] * N, c[i + 3] * N, i, 0, 4, 6); readCloth(meterCtx.getImageData(0, 0, 8, 6).data, legs, LOOKS_LIKE); } catch (e) { return; }
+    Cloth.look(t.id, LOOKS_LIKE, legs, job.t); LOOKS_LIKE.fill(0); meterCtx.fillRect(0, 0, 8, 6);
   }
 }
 
@@ -414,11 +417,11 @@ function follow(now) {
   else if (off <= slack && age <= KEEP) { V.seen = true; V.box = boxNow(); hitAt = K.at; sinceHit = 0; looked = 0; leftAt = -1; }
 }
 /** How the person in K stood when a look last asked: the points, the box they belong to, where that look was taken, the side of its cut (tangent); all: the points show everything that is in the box. */
-const FORM = { at: -9, track: -1, p: null, b: null, o: null, g: 1, loose: 0, all: false, pose: { yaw: 0, pitch: 0, roll: 0 } }, MEETS = { part: '', off: 0, beside: false };
+const FORM = { at: -9, track: -1, p: null, b: null, o: null, g: 1, loose: 0, all: false, pose: { yaw: 0, pitch: 0, roll: 0 } }, MEETS = { part: '', off: 0, beside: false, other: false };
 const LIMBS = [2, 3, 4, 5, 8, 9, 10, 11], STAYS = [0, WALK_ON];
 const ROOM = 0.6, LOOSE = 0.2, UNTOLD = 0.25, STIR = 0.5, LEAP = 3, FORM_FOR = 0.7, TORSO_M = 0.51;      // lengths of a torso round a body that count as the body: 30 cm; so much more when an arm or a leg is not seen; a box that reaches further than this beyond the points holds something they do not show; metres a second they may have moved besides walking, and metres for each second squared: somebody who stood and jumps aside; seconds after which nobody knows any more; metres
 /** Does a shot in this direction (degrees) at the moment t meet the body of the person in this sighting (`this`: V.box, V.found), or the empty corner of their box -> { part: 'head' | 'torso' | 'arms' | 'legs', off: how far beside it, in lengths of their torso,
- *  beside: it meets nobody, for certain }; null: nobody knows, and the box counts. What is refused here has to be empty beyond doubt: by 30 cm, and by as much more as they may have moved since, as the shot is wide (`more`, metres) and as an arm that nobody has seen may reach; and it lies in
+ *  beside: it meets nobody, for certain; other: nothing of them is there, but somebody else stands in that place, and the next look will have them in the sights }; null: nobody knows, and the box counts. What is refused here has to be empty beyond doubt: by 30 cm, and by as much more as they may have moved since, as the shot is wide (`more`, metres) and as an arm that nobody has seen may reach; and it lies in
  *  their box, where that look had them and where they are if they walk on: outside it the finder has the last word. Where the points do not fill the box nothing is refused at all: a leg that they have not found is a leg; nor where somebody else stands there. */
 function meets(yaw, pitch, t, more = 0) {
   const age = Math.abs(t - FORM.at); if (!K.on || !this || K.id !== this.id || FORM.track !== K.track || age > FORM_FOR || V.state !== 'on') return null;
@@ -429,15 +432,15 @@ function meets(yaw, pitch, t, more = 0) {
     const u = CHEST_UP * o.sx + (1 - CHEST_UP) * o.hx + (x - Q[0]) / g, v = CHEST_UP * o.sy + (1 - CHEST_UP) * o.hy - (y - Q[1]) / g; partAt(FORM.p, o, b, u, v, MEETS); MEETS.off /= o.torso;
     empty = empty && MEETS.off > room && u > b.x && u < b.x + b.w && v > b.y && v < b.y + b.h;
   }
-  MEETS.beside = empty && !Crowd.there(RAY, t, K.id); return MEETS;
+  MEETS.other = empty && Crowd.there(RAY, t, K.id); MEETS.beside = empty && !MEETS.other; return MEETS;
 }
 /** The whole body on the stage, every frame: the same object moves. */
 function bodyNow(now, dt) {
   const on = Crowd.marked(K.id, now) ? BRIEF : WALK_ON; kNow(now, NOW, on); going(K, K.c, now, MID, on); const same = S.id === K.track, e = same ? 1 - Math.exp(-GLIDE * Math.max(0, dt)) : 1, look = same && S.at !== K.at; S.id = K.track; S.at = K.at;
   for (let i = 0; i < 3; i++) { S.o[i] = same ? (look ? S.d[i] - NOW[i] : S.o[i]) * (1 - e) : 0; S.d[i] = NOW[i] + S.o[i]; S.q[i] = same ? (look ? S.c[i] - MID[i] : S.q[i]) * (1 - e) : 0; S.c[i] = MID[i] + S.q[i]; }
   S.up += (K.up - S.up) * e; S.down += (K.down - S.down) * e; S.side += (K.side - S.side) * e;
-  rayIn(aim, S.d, Q); const g = View.w / 2 / aim.tan * pageZoom;
-  BODY.w = 2 * S.side * g; BODY.h = (S.up + S.down) * g; BODY.x = View.w / 2 + Q[0] * g - BODY.w / 2; BODY.y = View.h / 2 - (Q[1] + S.up) * g; rayIn(aim, S.c, Q); BODY.cx = View.w / 2 + Q[0] * g; BODY.cy = View.h / 2 - Q[1] * g;
+  rayIn(aim, S.d, Q); const g = View.w / 2 / aim.tan * pageZoom, back = angDiff(Math.atan2(S.d[0], -S.d[2]) / DEG, aim.yaw) < 0 ? -1e5 : 1e5;      // behind me: on no place of the glass, and on the side where they are
+  BODY.w = 2 * S.side * g; BODY.h = (S.up + S.down) * g; BODY.x = View.w / 2 + Q[0] * g - BODY.w / 2 + (Q[2] > 0 ? 0 : back); BODY.y = View.h / 2 - (Q[1] + S.up) * g; rayIn(aim, S.c, Q); BODY.cx = View.w / 2 + Q[0] * g + (Q[2] > 0 ? 0 : back); BODY.cy = View.h / 2 - Q[1] * g;
 }
 /** The slack of the crosshair as a tangent in a picture `tan` wide (half), so that it is the same on the glass however much is magnified. */
 const slackOf = (tan) => 2 * tan * SLACK / pageZoom;
@@ -726,7 +729,7 @@ function place(b, u, g, job) {
 }
 /** The look `job` (side of its cut: g, a tangent) has shown the person b, whose middle is at (u, v): K is about them now. The box ends where the picture
  *  ends, the person does not (bodyOf). */
-function keep(b, u, v, g, job, sure) {
+function keep(b, u, v, g, job, sure, other) {
   const hw = b.w * g / 2, hh = b.h * g / 2, dt = job.t - K.at; rayOut(job, u, v, NEW);
   if (!calmer) ahead(K, K.at); ahead(job, job.t);      // known only now
   rayIn(job, kNow(job.t, NOW), Q); const one = hh / 0.85, old = place(b, u, g, job), most = (sure && K.sure && V.seen === true ? RUN : RUN / 3) * one * Math.max(0, dt);      // one: a metre where they stand; in the sights both times: I have followed them
@@ -741,7 +744,7 @@ function keep(b, u, v, g, job, sure) {
   if (!same && !sure && V.seen === true && under(job, K)) return false;      // somebody else beside the one I am on, who has not come out in this look: that is a miss, and K stays with them
   const had = K.told; bodyOf(K, hw, hh, v, l, r, t, f, part, job, same && !turned, b.o || null, b); chestAt(K, job, u, v, hw, hh, u, b.o || null, b, WALK_ON, MID); const torso = had && K.told, by = torso ? MID : NEW, from = torso ? K.c : K.d;      // how fast they walk: by their chest where it is known, for an arm that reaches out moves the middle of the box too
   calmer = false;
-  if (!same) K.track = ++tracks; if (!same || turned) K.id = newId();
+  if (!same || (turned && other)) K.track = ++tracks; if (!same || turned) { K.id = newId(); FORM.at = -9; }      // maybe somebody else: nothing that was told of the one before is theirs; and when the crowd has been following this one under another number (other) the body, and the name over it, does not glide over from there
   if (!same) { K.v = K.w = 0; K.leap = false; }
   else if (dt > 0.03 && !(l || r) && !K.cut) {      // only sideways, only somebody who really walks: a box that breathes is no walk
     // A picture is a little older than the direction the phone says it points in, nobody knows how much: while the phone turns, and just after it, somebody who
@@ -757,17 +760,21 @@ function keep(b, u, v, g, job, sure) {
   }
   K.span = spanNext(same ? K.span : 0, hw, hh, l || r);
   if (!calmer) for (let i = 0; i < 3; i++) K.c[i] = MID[i];
-  if (b.o) { FORM.at = job.t; FORM.track = K.track; FORM.p = b.p; FORM.b = b; FORM.o = b.o; FORM.g = g; FORM.pose.yaw = job.yaw; FORM.pose.pitch = job.pitch; FORM.pose.roll = job.roll; FORM.loose = 0; for (const j of LIMBS) if (!isSeen(b.p, j, b)) FORM.loose = LOOSE; FORM.all = sticksOut(b.p, b.o, b) < UNTOLD; }
+  if (b.o) { FORM.at = job.t; FORM.track = K.track; FORM.p = b.p; FORM.b = b; FORM.o = b.o; FORM.g = g; FORM.pose.yaw = job.yaw; FORM.pose.pitch = job.pitch; FORM.pose.roll = job.roll; FORM.loose = looseOf(b); FORM.all = sticksOut(b.p, b.o, b) < UNTOLD; }
   K.on = true; K.at = job.t; for (let i = 0; i < 5; i++) K.lag[i] = job.lag[i]; K.hw = hw; K.hh = hh; K.d[0] = NEW[0]; K.d[1] = NEW[1]; K.d[2] = NEW[2];
   rayOut(job, u, v + (K.up - K.down) / 2, NOW); FOUND.yaw = Math.atan2(NOW[0], -NOW[2]) / DEG; FOUND.pitch = Math.atan2(NOW[1], Math.hypot(NOW[0], NOW[2])) / DEG;
   FOUND.hw = Math.atan(K.side) / DEG; FOUND.hh = Math.atan((K.up + K.down) / 2) / DEG; FOUND.at = job.t; FOUND.away = K.away; FOUND.part = K.told ? 0 : part; FOUND.m = K.told ? K.away : l || r || t ? 0 : 0.85 / hh; FOUND.id = K.id; FOUND.miss = 0; V.found = FOUND; return true;
 }
+/** Is the place x, y of the picture a hand's width and more beside everything that the points of this box show, and do they show all that is in it? */
+const HAND = 0.3, AT = {};
+function isEmpty(b, x, y) { return !!b.o && partAt(b.p, b.o, b, x, y, AT).off > (HAND + looseOf(b)) * b.o.torso && sticksOut(b.p, b.o, b) < UNTOLD; }
+const looseOf = (b) => { for (const j of LIMBS) if (!isSeen(b.p, j, b)) return LOOSE; return 0; };
 /** Is one of them in the sights: under the crosshair in the picture that was looked at, or now? null: this cut cannot tell. The person is remembered
- *  in K; whoever the crosshair is on comes before somebody it is only close to; when nobody is, the one nearest to it. */
+ *  in K; whoever the crosshair is on comes before somebody it is only close to, and before somebody in whose box there is nothing at that place (isEmpty: two nearly in line, and the dot is on the farther one, under the arm of the nearer one); when nobody is, the one nearest to it. */
 function pick(list, job) {
   const g = job.geo * 2 * job.tan / View.w;                            // side of the cut, as a tangent
   const dim = shade < DARK || (job.i > 0 && close < DARK && !(V.luma >= DUSK)) ? (job.laid >= 3 ? (V.luma < BLACK ? 3 : 2) : V.luma < VOID ? 4 : 1) : 0;
-  half = false; let best = null, sure = false, on = false, bodyOn = false, low = Infinity, bu = 0, bv = 0, bi = -1; V.last.length = 0; for (const b of list) { V.last.push(b); b.o = b.p ? stanceOf(b.p, b) : null; }
+  half = false; let best = null, sure = false, on = 0, bodyOn = false, low = Infinity, bu = 0, bv = 0, bi = -1; V.last.length = 0; for (const b of list) { V.last.push(b); b.o = b.p ? stanceOf(b.p, b) : null; }
   const far = (b) => (b.o ? Math.min(1.7 / (b.h * g), metres(b.o.tall, g)) : 1.7 / (b.h * g)), t = performance.now() / 1000, between = job.i > 0 && t - missAt[job.i - 1] < 2;
   if (job.i > 0 && !(t - vainAt < 2 && under(job, A))) for (const b of list) if (fills(b) && !(between && stands(b, far(b)))) {
     ask = job.i - 1; wanted = true; A.hw = b.w * g / 2; A.hh = b.h * g / 2; rayOut(job, (b.x + b.w / 2 - 0.5) * g, (0.5 - b.y - b.h / 2) * g, A.d); return null;
@@ -783,17 +790,18 @@ function pick(list, job) {
     if (!sureness) { if (job.i > 0 && b.h > 0.5 && b.score >= 0.13) ask = job.i - 1; continue; }      // somebody too near for this cut? The wider one will tell
     if (hh < held && offOf(u, v, hw, hh) > 0) { ask = job.i - 1; continue; }
     const twice = again(job, u, v, hh, body && !!b.p), i = Crowd.add(b, u, v, hw, hh, 0, body && (twice || sureness > 1)); if (!twice && sureness < 2) { if (body && !half && t - halfAt > HALF) { half = true; ask = job.i; } continue; }
-    COUNTED.push(b); let off = offOf(u, v, hw, hh), hit = off <= slackOf(job.tan);
-    if (!hit) { rayOut(job, u, v, RAY); rayIn(aim, RAY, Q); const then = Q[2] > 0 ? offOf(Q[0], Q[1], hw, hh) : 9; hit = then <= slackOf(aim.tan); if (hit) off = then; }
-    if (hit ? !sure || (on !== (off === 0) ? !on : b.score > best.score) : !sure && off < low) { best = b; sure = hit; on = off === 0; low = off; bu = u; bv = v; bi = i; bodyOn = body; }
+    COUNTED.push(b); let off = offOf(u, v, hw, hh), hit = off <= slackOf(job.tan), x = u, y = v;
+    if (!hit) { rayOut(job, u, v, RAY); rayIn(aim, RAY, Q); const then = Q[2] > 0 ? offOf(Q[0], Q[1], hw, hh) : 9; hit = then <= slackOf(aim.tan); if (hit) { off = then; x = Q[0]; y = Q[1]; } }
+    const at = !hit || off > 0 ? 0 : isEmpty(b, b.x + b.w / 2 - x / g, b.y + b.h / 2 + y / g) || isPiece(b, COUNTED) ? 1 : 2;      // the dot is beside their box; in it, but for all the points say not on them; on them, or nobody knows better
+    if (hit ? !sure || (at !== on ? at > on : b.score > best.score) : !sure && off < low) { best = b; sure = hit; on = at; low = off; bu = u; bv = v; bi = i; bodyOn = body; }
   }
   Crowd.end(job, g / 2); tops(job, g);
   if (sure) ask = -1;
   if (!best) return false;
   // Only somebody beside the crosshair: the one I am on may be too small for this cut. The cut that showed them comes next, or they blink.
   if (!sure && V.seen === true && leftAt < 0 && K.i !== job.i) ask = K.i;
-  if (!keep(best, bu, bv, g, job, sure)) return false;
-  K.id = FOUND.id = Crowd.mine(bi, K.id);      // the same number here and there
+  const other = Crowd.another(bi, K.id), was = K.track; if (!keep(best, bu, bv, g, job, sure, other)) return false; if (other && K.track !== was) { K.v = K.w = Crowd.pace(bi); K.leap = false; }      // from one to the next is no walk: how they walk the crowd knows
+  const no = Crowd.mine(bi, K.id); if (no !== K.id && !best.o) FORM.at = -9; K.id = FOUND.id = no; if (!other) Crowd.paced(no, K.v);      // the same number here and there, and the same pace
   K.sure = sure; K.body = bodyOn;
   K.i = job.i; K.tan = job.tan; K.score = best.score; K.cut = best.y < EDGE || best.x < EDGE || best.x + best.w > 1 - EDGE;
   // The next look takes the cut that shows all of them, which is what a plate over their head needs, unless that one has

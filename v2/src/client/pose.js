@@ -53,17 +53,18 @@ export function nextOf(list) {
 /** Metres to somebody who is so tall in the picture. g: the side of the square as a tangent (vision.js geo): what the sights call 1.7 m. */
 export const metres = (tall, g) => 1.7 / (tall * g);
 
-/** The cloth of the top -> out: four corners (x, y) of a patch between shoulders and hips, as it lies in the picture; it leans and turns with them. */
-export function topOf(p, o, out) {
-  const ax = (o.hx - o.sx) / o.torso, ay = (o.hy - o.sy) / o.torso, w = Math.max(0.36 * Math.abs((p[0] - p[3]) * -ay + (p[1] - p[4]) * ax), 0.13 * o.torso); let n = 0;
-  for (const [a, s] of CORNERS) { const d = a * o.torso; out[n++] = o.sx + ax * d - ay * w * s; out[n++] = o.sy + ay * d + ax * w * s; } return out;
-}
-const CORNERS = [[0.12, -1], [0.12, 1], [0.62, 1], [0.62, -1]];
-/** The cloth of the trousers -> out: the same of the thigh that is seen better; null: neither is seen down to the knee. */
-export function legOf(p, o, b, out) {
-  const l = isSeen(p, 6, b) && isSeen(p, 8, b) ? p[26] : 0, r = isSeen(p, 7, b) && isSeen(p, 9, b) ? p[29] : 0; if (!l && !r) return null;
-  const a = l >= r ? 18 : 21, k = a + 6, x = p[a], y = p[a + 1], dx = p[k] - x, dy = p[k + 1] - y, e = Math.hypot(dx, dy) || 1, w = 0.08 * o.torso, nx = -dy / e * w, ny = dx / e * w;
-  out[0] = x + 0.25 * dx - nx; out[1] = y + 0.25 * dy - ny; out[2] = x + 0.25 * dx + nx; out[3] = y + 0.25 * dy + ny; out[4] = x + 0.8 * dx + nx; out[5] = y + 0.8 * dy + ny; out[6] = x + 0.8 * dx - nx; out[7] = y + 0.8 * dy - ny; return out;
+const CHEST_AT = 0.5, BOTH = 0.35, BUST = 0.4, FEW = 0.15;      // the chest is read from here on, in lengths of the torso under the shoulders; hips hidden: both shoulders have to be so sure, no nearer to the hair, and there has to be so much under them
+/** Where are the clothes of their chest and legs -> out [x, y, w, h of the chest, x, y, w, h of the legs] (shares of the square; h 0: not to be seen). The chest is the lower half of the trunk, between shoulders and hips: a phone that knows only the box reads it there as well
+ *  (partsOf in outfit.js), so the numbers of both are of one kind. A wall that hides the hips leaves what is between the shoulders and the wall; how long the trunk is say the shoulders, by how far they are apart. No shoulders, no chest: a head over a wall. o: bodyOf of them, or null. */
+export function clothOf(p, o, b, out) {
+  for (let i = 0; i < 8; i++) out[i] = 0; const foot = b.y + b.h, a = Math.hypot(p[0] - p[3], p[1] - p[4]); let sx, sy, ax = 0, ay = 1, t, wide; if (o && o.torso < a / FRONT / 2) o = null;      // hips that close under the shoulders are a guess at the edge of the wall
+  if (o) { sx = o.sx; sy = o.sy; t = o.torso; ax = (o.hx - sx) / t; ay = (o.hy - sy) / t; wide = 0.36 * Math.abs((p[0] - p[3]) * ay - (p[1] - p[4]) * ax); }
+  else { t = a / FRONT; sx = (p[0] + p[3]) / 2; sy = Math.max(p[1], p[4]); wide = 0.36 * a; if (!isSeen(p, 0, b) || !isSeen(p, 1, b) || Math.min(p[2], p[5]) < BOTH || sy - b.y < BUST * t || foot - sy < (CHEST_AT + FEW) * t) return out; }
+  // half of the patch along the body, half across it: as a rectangle that lies straight in the picture, also for somebody who leans or lies
+  const along = (1 - CHEST_AT) / 2 * t, mid = (1 + CHEST_AT) / 2 * t, w = Math.max(wide, 0.13 * t), hw = Math.max(along * Math.abs(ax), w * Math.abs(ay)), hh = Math.max(along * Math.abs(ay), w * Math.abs(ax)), x = sx + ax * mid, y = sy + ay * mid, top = Math.max(b.y, y - hh), h = Math.min(foot, y + hh) - top;
+  out[0] = x - hw; out[1] = top; out[2] = 2 * hw; out[3] = h > (o ? hh : FEW * t) ? h : 0;
+  let l = Infinity, r = -Infinity, u = Infinity, d = -Infinity; if (o) for (let j = 6; j < 8; j++) if (isSeen(p, j, b) && isSeen(p, j + 2, b)) for (let k = j; k < 10; k += 2) { l = Math.min(l, p[3 * k]); r = Math.max(r, p[3 * k]); u = Math.min(u, p[3 * k + 1]); d = Math.max(d, p[3 * k + 1]); }      // from the thighs to under the knees, as wide as the two stand
+  if (d - u > 0.25 * t) { out[4] = l - 0.05 * t; out[6] = r - l + 0.1 * t; out[5] = u + 0.3 * (d - u); out[7] = Math.min(foot, d + 0.3 * (d - u)) - out[5]; } return out;
 }
 
 /* ---------- which part of them is there ---------- */

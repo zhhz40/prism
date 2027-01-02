@@ -237,7 +237,7 @@ test('somebody who bends towards me has a short back in the picture, and is not 
   const real = 1.7 / 0.5; assert.ok(Math.abs(at(0.3, 0.15) / real - 1) < 0.01, 'crouching, 0.3 of the look instead of 0.5'); assert.ok(at(0.4, 0.05) < 1.3 * 1.7 / 0.4, 'bent over'); assert.ok(Math.abs(at(0.5, 0.15, true) / real - 1) < 0.01);
 });
 
-// ---- what the points of the body tell of one look and the next (SPEC 11.2.4) ----
+// ---- a new number, and what the points of the body have told (SPEC 11.2.4) ----
 /** One look, straight ahead, a square of half side 0.6: people { x: metres to the right, d: metres away, arm: how far one reaches out to the right, part: so much of them the box shows, from the hair down, asked, torso: shoulders to hips as a share of their height }. */
 function one(t, ...people) {
   Crowd.begin(); for (const p of people) {
@@ -247,6 +247,18 @@ function one(t, ...people) {
   }
   Crowd.end({ t, yaw: 0, pitch: 0, roll: 0, tan: 0.6, lag: [0, 0, 0, 0, 0] }, 0.6); return Crowd.list;
 }
+const chestOf = (t) => Math.atan2(t.c[0], -t.c[2]) / DEG, middleOf = (t) => Math.atan(t.lu) / DEG;
+test('whoever could be the one or the other has a new number, and it takes nothing with it that the points have told of one of them: not their build, not their chest, not their distance', () => {
+  Crowd.clear(); let t = 50; for (let i = 0; i < 12; i++) one(t += 0.2, { x: 0, d: 4, arm: 0.5, asked: true, torso: 0.25 }); const a = Crowd.list[0], id = a.id; assert.ok(a.told && a.share < 0.26 && Math.abs(chestOf(a)) < 0.1 && middleOf(a) > 3);
+  one(t += 0.2, { x: 0, d: 4, arm: 0.5 }); assert.ok(a.id === id && a.told && Math.abs(chestOf(a)) < 0.1, 'the same one in a look that asks nobody: their chest is still where it was');
+  one(t += 0.2, { x: -0.1, d: 4, arm: 0.5 }, { x: 0.25, d: 4, arm: 0.5 }); assert.notEqual(a.id, id, 'two of them so near: nobody knows which'); assert.equal(a.told, false); assert.equal(a.share, 0.3); assert.ok(Math.abs(chestOf(a) - middleOf(a)) < 0.01, 'the middle of the box again: ' + chestOf(a));
+  one(t += 0.2, { x: a.lu > 0.06 ? 0.25 : -0.1, d: 4, arm: 0.5, asked: true }); assert.ok(a.told && a.share > 0.29 && Math.abs(chestOf(a) - middleOf(a)) > 2, 'until a look asks again');
+});
+test('somebody walks past in front, and the track goes off with them: the one who comes out behind them keeps the number, and the other one the build of nobody', () => {
+  Crowd.clear(); let t = 50; for (let i = 0; i < 12; i++) one(t += 0.2, { x: 0, d: 5, asked: true, torso: 0.25 }); const a = Crowd.list[0], id = a.id; assert.ok(a.share < 0.26);
+  for (const x of [0.15, 0.5, 0.9]) one(t += 0.2, { x, d: 4.6 }); one(t += 0.2, { x: 1.3, d: 4.6 }, { x: 0, d: 5 }); const back = Crowd.list.find((q) => q !== a); assert.ok(back && back.id === id && a.id !== id, 'the number stays where they stood');
+  assert.equal(a.share, 0.3, 'whoever walked past has a build of their own'); assert.equal(a.shown, 0, 'and nothing was told of them yet');
+});
 test('one look shows the upper half of a friend and the next one all of them: shoulders and hips say that it is the same one, and no second track stays beside them', () => {
   for (const parts of [[0.55, 1], [1, 0.55]]) {
     Crowd.clear(); let t = 50; for (let i = 0; i < 4; i++) one(t += 0.2, { x: 0, d: 7.4, asked: true, part: parts[0] }); const a = Crowd.list[0], id = a.id; assert.ok(a.told && Math.abs(a.away - 7.4) < 0.8, String(a.away));

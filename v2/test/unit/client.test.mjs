@@ -2393,6 +2393,17 @@ test('AR: swung from somebody who is out to the friend beside them before the ne
     assert.deepEqual(out('late').map((m) => m.hits[0].id), beside ? ['p3'] : []);
   } } finally { View.w = 0; }
 });
+test('AR: two nearly in line, and the dot has just gone over from my team-mate, or from somebody who is out, to the opponent behind them, under their arm: that shot stays open, and counts when the next look shows who stands there', () => {
+  const box = { x: 390, y: 110, w: 60, h: 180, m: 4, part: 0, away: 4, id: 7, yaw: 0, cut: false, body: { x: 384, y: 100, w: 76, h: 220 } }, by = (o) => () => ({ part: 'arms', off: 1, beside: false, other: false, ...o }); View.w = 844;
+  try { for (const [who, mate] of [['my team-mate', { team: 1 }], ['somebody who is out', { team: 0, alive: false }]]) for (const other of [true, false]) {
+    const say = `${who}, ${other ? 'and somebody stands there' : 'the dot is on them'}: `, others = [P('p2', { x: 0, z: -4, acc: 3, ...mate }), P('p3', { x: 2.5, z: -20, acc: 3 })], a = { id: 7, yaw: 0, pitch: -5, side: 0.1, up: 0.2, down: 0.2, away: 4, m: 4, part: 0, at: T, miss: 0 }, b = { ...a, id: 8, yaw: 7, away: 20, m: 20 };
+    lateAR({ mode: 'team', team: 1, others, pose: { seen: true, box: { ...box, meets: by({ other }) }, others: [a, b], found: found() } }); if (other) G.pose.yaw = G.pose.heading = 6; step(0.05); for (const o of G.pose.others) o.at = T; tap(); const f = out('fire')[0]; assert.deepEqual(f.hits, [], say); assert.equal(f.n > 0, other, say + 'open'); assert.equal(f.near, undefined, say + 'no round whistles past somebody it may have hit');
+    step(0.1); for (const o of G.pose.others) o.at = T - 0.06; if (other) G.pose.box = { ...box, m: 20, away: 20, id: 8, yaw: 7, meets: by() }; G.pose.found = other ? found({ yaw: 7, at: T - 0.06, id: 8, m: 20, away: 20, hw: 4, meets: by() }) : found({ at: T - 0.06, meets: by() }); step(1 / 60);
+    assert.deepEqual(out('late').flatMap((m) => m.hits.map((h) => h.id)), other ? ['p3'] : [], say);
+  }
+  lateAR({ pose: { seen: true, box: { ...box, meets: by({ other: true }) }, found: found() } }); tap(); assert.deepEqual(out('fire')[0].hits.map((h) => h.id), ['p2'], 'an opponent in front of an opponent: one shot, one hit, at once'); assert.equal(out('fire')[0].n, undefined);
+  } finally { View.w = 0; }
+});
 test('AR: every open shot of a burst and every pellet of a blast counts, and only those that were on them', () => {
   lateAR({ profile: { slots: ['scatter', 'pulse'] } }); tap(); step(0.1); G.pose.found = found({ away: 2, m: 2, at: T - 0.05 }); G.players.get('p2').rz = -2; step(1 / 60);
   const n = out('late')[0].hits.length; assert.ok(n >= 7, 'a blast from 2 m: ' + n);

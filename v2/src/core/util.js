@@ -67,3 +67,9 @@ export function falloffMul(dist, f, range) {
 export function blastDmg(dist, radius, dmg) { return dist >= radius ? 0 : dmg[0] + (dmg[1] - dmg[0]) * (dist / radius); }
 /** Escape text for innerHTML use. Prefer textContent. */
 export const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+/** What a roll call on another phone says somebody wears (client/outfit.js) -> up to three lists of whole numbers (five for the chest, eleven with the legs, and a 1 more at the end: it was dark), or null. */
+export function cleanWear(w) {
+  if (!Array.isArray(w) || !w.length || w.length > 3) return null; const ok = w.every((q) => Array.isArray(q) && [5, 6, 11, 12].includes(q.length) && q.every((v) => Number.isInteger(v) && Math.abs(v) <= 400));
+  return ok ? w.map((q) => q.slice()) : null;
+}

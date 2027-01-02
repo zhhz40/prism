@@ -36,7 +36,7 @@ function phone(ways, says) {
   const keep = {}; for (const k of ['document', 'window', 'Worker', 'OffscreenCanvas', 'createImageBitmap', 'Image']) keep[k] = Object.getOwnPropertyDescriptor(globalThis, k);
   const make = URL.createObjectURL, off = URL.revokeObjectURL, L = { workers: [], looks: 0, known: 0, drawn: null, taught: [], points: null, asked: [] }; URL.createObjectURL = () => 'blob:x'; URL.revokeObjectURL = () => {};
   const set = (k, value) => Object.defineProperty(globalThis, k, { configurable: true, writable: true, value });
-  set('document', { hidden: false, createElement: () => ({ getContext: () => ({ setTransform() {}, drawImage(what) { L.drawn = what; }, getImageData: () => ({ data: px(190, 190, 190) }) }) }) });
+  set('document', { hidden: false, createElement: () => ({ getContext: () => ({ setTransform() {}, fillRect() {}, drawImage(what) { L.drawn = what; }, getImageData: () => ({ data: px(190, 190, 190) }) }) }) });
   set('Image', class { set src(v) { this.data = v; queueMicrotask(() => this.onload()); } });
   set('Worker', class {
     constructor() { this.n = L.workers.push(this) - 1; }

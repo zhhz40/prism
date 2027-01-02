@@ -81,6 +81,8 @@ export function chestAt(k, job, u, v, hw, hh, mid, o, b, on, out) {
   }
   rayOut(job, x, y, out);
 }
+/** In a look (job) that has not asked how they stand: how far above the middle of their box does track k's hair begin (tangent)? As far above their chest as they are large, and both have been told a moment ago. Not above their box, unless it is the picture that ends there: then the box alone cannot say it, for a wall may hide their shoes. */
+export function hairOf(k, job) { rayIn(job, k.c, Q); const up = Q[1] + CHEST * MET / k.away - k.lv; return k.up > k.hh ? up : Math.min(k.hh, up); }
 const both = (a, b) => (a * b > 0 ? (Math.abs(a) < Math.abs(b) ? a : b) : 0);
 /** A direction that goes with them (d: k.d or k.c) at `now`, when they go on walking for `on` seconds at the most. */
 export function going(k, d, now, out, on) {
@@ -89,9 +91,9 @@ export function going(k, d, now, out, on) {
 }
 
 /** What the game sees of a track, as G.pose.box and G.pose.found: id, yaw and pitch (degrees, the middle of the body), away, m, part, at, body {x, y, w, h, cx, cy: the middle of their chest} (stage px, every frame), miss; late: no look has confirmed the place for so long that a mark there may stand on nobody. keep: whoever draws
- *  a mark on them says so every frame (`now`). who, asked: for the one who asks who it is. dye, dyes: the colour of their top, how likely each of the eight is, from so many readings (tops.js; 0: none yet); lu, lv: where the last look had the middle of their box. born: the same as long as the track goes on, whatever becomes of its number. */
-const track = () => ({ on: false, id: 0, born: 0, yaw: 0, pitch: 0, hw: 0, hh: 0, m: 0, away: 0, part: 0, at: -9, was: -9, miss: 0, late: false, body: { x: 0, y: 0, w: 0, h: 0, cx: 0, cy: 0 }, keep: -9, who: null, asked: -9,
-  d: [0, 0, -1], o: [0, 0, 0], c: [0, 0, -1], q: [0, 0, 0], w: 0, h: 0, up: 0, down: 0, side: 0, U: 0, D: 0, S: 0, v: 0, wide: 0, over: 0, known: false, share: TORSO, shown: 0, size: 0, toldAt: -9, told: false, home: [0, 0, -1], stood: -9, swap: false, turn: 0, cut: false, out: false, u: 0, seen: false, fresh: false, dye: new Float64Array(8), dyes: 0, dyeAt: -9, lu: 0, lv: 0 });
+ *  a mark on them says so every frame (`now`). who, asked: for the one who asks who it is. dye: how likely each of us is by what they wear (outfit.js), or null; lu, lv: where the last look had the middle of their box, b: that box (with the points, p, if it was asked for them); bare: when it was asked last it showed no clothes. born: the same as long as the track goes on, whatever becomes of its number; since: the looks have been following this one person without a doubt from then on. */
+const track = () => ({ on: false, id: 0, born: 0, since: -9, yaw: 0, pitch: 0, hw: 0, hh: 0, m: 0, away: 0, part: 0, at: -9, was: -9, miss: 0, late: false, body: { x: 0, y: 0, w: 0, h: 0, cx: 0, cy: 0 }, keep: -9, who: null, asked: -9,
+  d: [0, 0, -1], o: [0, 0, 0], c: [0, 0, -1], q: [0, 0, 0], w: 0, h: 0, up: 0, down: 0, side: 0, U: 0, D: 0, S: 0, v: 0, wide: 0, over: 0, known: false, share: TORSO, shown: 0, size: 0, toldAt: -9, told: false, home: [0, 0, -1], stood: -9, swap: false, turn: 0, cut: false, out: false, u: 0, seen: false, fresh: false, dye: null, odd: false, lu: 0, lv: 0, b: null, bare: false });
 const box = () => ({ u: 0, v: 0, w: 0, h: 0, hw: 0, hh: 0, score: 0, sure: false, b: null, o: null, part: 0, l: false, r: false, t: false, f: false, to: -1 });
 const T = Array.from({ length: 6 }, track), B = Array.from({ length: 8 }, box), COST = new Float64Array(T.length * B.length), BEAT = [0, WIDE_BEAT]; let n = 0, clock = 0;       // BEAT: how old a place gets before the next look confirms it: in the square of the looks at the crosshair, and beside it, where only a look at the whole picture does
 const Q = [0, 0, 0], NOW = [0, 0, -1], MID = [0, 0, -1], RAY = [0, 0, -1];
@@ -128,9 +130,9 @@ export const Crowd = {
       let low = Infinity, a = 0, b = 0; for (let i = 0; i < T.length; i++) if (T[i].on && !T[i].seen) for (let j = 0; j < n; j++) if (B[j].to < 0 && COST[i * M + j] < low) { low = COST[i * M + j]; a = i; b = j; }
       if (low === Infinity) break;
       let next = Infinity; for (let j = 0; j < n; j++) if (j !== b) next = Math.min(next, COST[a * M + j]); for (let i = 0; i < T.length; i++) if (i !== a && T[i].on) next = Math.min(next, COST[i * M + b]);
-      const t = T[a]; if (next < low + DOUBT) { t.id = newId(); t.fresh = true; t.dyes = 0; } t.seen = true; B[b].to = a; const a0 = clock - t.at, z = t.out ? 1 : 0; if (!t.miss && a0 < 2) BEAT[z] = a0 > BEAT[z] ? a0 : job.wide && !t.out ? BEAT[z] : BEAT[z] + (a0 - BEAT[z]) * 0.3; put(t, B[b], job, turn, true);
+      const t = T[a]; if (next < low + DOUBT) { t.id = newId(); t.since = job.t; t.fresh = true; t.dye = null; forget(t); } t.seen = true; B[b].to = a; const a0 = clock - t.at, z = t.out ? 1 : 0; if (!t.miss && a0 < 2) BEAT[z] = a0 > BEAT[z] ? a0 : job.wide && !t.out ? BEAT[z] : BEAT[z] + (a0 - BEAT[z]) * 0.3; put(t, B[b], job, turn, true);
     }
-    for (let j = 0; j < n; j++) if (B[j].to < 0 && (B[j].score >= NEW || B[j].sure)) for (let i = 0; i < T.length; i++) if (!T[i].on) { const t = T[i]; t.on = t.seen = t.fresh = true; t.id = newId(); t.born = ++births; t.keep = -9; t.who = null; t.asked = -9; t.was = -9; B[j].to = i; put(t, B[j], job, turn, false); swapped(t, job); break; }
+    for (let j = 0; j < n; j++) if (B[j].to < 0 && (B[j].score >= NEW || B[j].sure)) for (let i = 0; i < T.length; i++) if (!T[i].on) { const t = T[i]; t.on = t.seen = t.fresh = true; t.id = newId(); t.born = ++births; t.since = job.t; t.keep = -9; t.who = null; t.asked = -9; t.was = -9; B[j].to = i; put(t, B[j], job, turn, false); swapped(t, job); break; }
     for (const t of T) if (t.on && !t.seen && t.at < job.t && Math.abs(t.u) + t.side < half && 2 * t.hh > SMALL * 2 * half && 2 * t.hh < 6 * high) t.miss++;
     fill();
   },
@@ -142,20 +144,27 @@ export const Crowd = {
     for (const o of T) if (o !== t && o.on && o.id === id) { if (o.seen && !o.fresh && beside(t.d, o.d, Math.min(t.away, o.away)) > APART) id = newId(); else o.id = newId(); break; }
     t.id = id; return id;
   },
+  /** Is the box `i` of this look somebody whom the looks have been following already, under another number than `id`? */
+  another(i, id) { const t = i >= 0 && B[i].to >= 0 ? T[B[i].to] : null; return !!t && t.was > 0 && !t.fresh && t.id !== id; },
+  /** How fast they walk, sideways: radians a second. */
+  pace(i) { return T[B[i].to].v; },
+  /** ... and what the sights say of it, for whoever is in them: they know how much of it was the phone's own turning. */
+  paced(id, v) { for (const t of T) if (t.on && t.id === id) { t.v = v; return; } },
   /** Does whoever has this number carry a mark? */
   marked(id, now) { for (const t of T) if (t.on && t.id === id) return now - t.keep < 1; return false; },
-  /** Every frame: where they are on the glass now, and whether that is still known. */
-  move(now, dt, aim, zoom) {
+  /** Every frame: where they are on the glass now, and whether that is still known. Whoever is in the sights (k and s: K and S in vision.js) is one person in one place: their body here is the
+   *  one the plate hangs on, as long as no look at the whole picture has shown them since. How the boxes of the next look are told apart stays this file's own affair. */
+  move(now, dt, aim, zoom, k = null, s = null) {
     clock = now; const mid = View.h / 2 * zoom;
     const g = View.w / 2 / aim.tan * zoom, e = 1 - Math.exp(-GLIDE * Math.max(0, dt)); let gone = false;
     for (const t of T) {
       if (!t.on) continue;
       if (t.miss >= LOST || now - t.at > FORGET) { t.on = false; gone = true; continue; }
-      t.late = now - t.at > (t.miss ? LATE : Math.min(t.v ? WALKED : STOOD, Math.max(LATE, 1.8 * BEAT[t.out ? 1 : 0]))); place(t, now, NOW, Crowd.marked(t.id, now) ? BRIEF : ON); for (let k = 0; k < 3; k++) { t.o[k] *= 1 - e; t.q[k] *= 1 - e; }
-      t.U += (t.up - t.U) * e; t.D += (t.down - t.D) * e; t.S += (t.side - t.S) * e;
+      t.late = now - t.at > (t.miss ? LATE : Math.min(t.v ? WALKED : STOOD, Math.max(LATE, 1.8 * BEAT[t.out ? 1 : 0]))); const held = k !== null && t.id === k.id && t.at <= k.at, on = Crowd.marked(t.id, now) ? BRIEF : ON; place(t, now, NOW, on); for (let i = 0; i < 3; i++) t.o[i] = held ? s.d[i] - NOW[i] : t.o[i] * (1 - e);
+      t.U = held ? s.up : t.U + (t.up - t.U) * e; t.D = held ? s.down : t.D + (t.down - t.D) * e; t.S = held ? s.side : t.S + (t.side - t.S) * e;
       RAY[0] = NOW[0] + t.o[0]; RAY[1] = NOW[1] + t.o[1]; RAY[2] = NOW[2] + t.o[2]; rayIn(aim, RAY, Q); const b = t.body, back = Q[2] > 0 ? 0 : 1e5;
       b.w = 2 * t.S * g; b.h = (t.U + t.D) * g; b.x = View.w / 2 + Q[0] * g - b.w / 2 + back; b.y = View.h / 2 - (Q[1] + t.U) * g; t.out = Math.abs(b.x + b.w / 2 - View.w / 2) > mid - b.w / 4;
-      going(t, t.c, now, NOW, Crowd.marked(t.id, now) ? BRIEF : ON); RAY[0] = NOW[0] + t.q[0]; RAY[1] = NOW[1] + t.q[1]; RAY[2] = NOW[2] + t.q[2]; rayIn(aim, RAY, Q); b.cx = View.w / 2 + Q[0] * g + (Q[2] > 0 ? 0 : 1e5); b.cy = View.h / 2 - Q[1] * g;
+      going(t, t.c, now, NOW, on); for (let i = 0; i < 3; i++) t.q[i] = held ? s.c[i] - NOW[i] : t.q[i] * (1 - e); RAY[0] = NOW[0] + t.q[0]; RAY[1] = NOW[1] + t.q[1]; RAY[2] = NOW[2] + t.q[2]; rayIn(aim, RAY, Q); b.cx = View.w / 2 + Q[0] * g + (Q[2] > 0 ? 0 : 1e5); b.cy = View.h / 2 - Q[1] * g;
     }
     if (gone) fill();
   },
@@ -181,10 +190,12 @@ export const Crowd = {
 function fill() { const L = Crowd.list; let k = 0; for (const t of T) if (t.on) L[k++] = t; L.length = k; }
 /** Metres between two directions at this distance, along the ground. */
 const beside = (a, b, away) => Math.abs(angDiff(Math.atan2(a[0], -a[2]) / DEG, Math.atan2(b[0], -b[2]) / DEG)) * DEG * away;
+/** Track t may be about somebody else from now on: how they are built, how tall they are in the picture and where their chest is has been told of the one before. */
+function forget(t) { t.share = TORSO; t.shown = 0; t.told = false; }
 /** Somebody new (n) is seen. Whose track has just gone from there? While two are in line the finder shows only the nearer one, so it may well have gone off with them: the number stays with the one who stands where they stood. */
 function swapped(n, job) {
   for (const t of T) if (t !== n && t.on && !t.fresh && !t.swap && t.stood < t.at && job.t - t.stood < AWAY && beside(n.d, t.home, n.away) < HOME && beside(t.d, t.home, t.away) > HOME) {
-    n.id = t.id; n.keep = t.keep; n.who = t.who; n.fresh = false; n.dye.set(t.dye); n.dyes = t.dyes; t.dyes = 0; t.id = newId(); t.keep = -9; t.who = null; t.asked = -9; t.swap = true; return;
+    n.id = t.id; n.keep = t.keep; n.who = t.who; n.fresh = false; n.dye = t.dye; t.dye = null; if (t.toldAt < job.t) forget(t); t.share = TORSO; t.id = newId(); t.keep = -9; t.who = null; t.asked = -9; t.swap = true; return;
   }
 }
 /** Track t is about the person in the box o now. known: it was before. */
@@ -201,7 +212,7 @@ function put(t, o, job, turn, known) {
     const v = a && t.v * a > 0 ? a + (t.v - a) * Math.max(0, 0.5 - dt) : a; t.v = Math.abs(v) > SLOW * one && Math.abs(v) < RUN * one ? v : 0;
     t.d[0] = RAY[0]; t.d[1] = RAY[1]; t.d[2] = RAY[2]; t.turn = turn; for (let k = 0; k < 3; k++) t.c[k] = MID[k];
   }
-  if (!known) t.dyes = 0; t.lu = o.u; t.lv = o.v; t.hw = o.hw; t.hh = o.hh; t.cut = o.t || o.f; t.part = t.told ? 0 : o.part; t.m = t.told ? t.away : o.l || o.r || o.t ? 0 : 0.85 / o.hh; t.was = known ? t.at : -9; t.at = job.t; t.miss = 0;
+  if (!known) t.dye = null; if (t.fresh) t.bare = false; t.b = o.b; t.lu = o.u; t.lv = o.v; t.hw = o.hw; t.hh = o.hh; t.cut = o.t || o.f; t.part = t.told ? 0 : o.part; t.m = t.told ? t.away : o.l || o.r || o.t ? 0 : 0.85 / o.hh; t.was = known ? t.at : -9; t.at = job.t; t.miss = 0;
   if (was) { place(t, job.t, NOW); t.o[0] += x - NOW[0]; t.o[1] += y - NOW[1]; t.o[2] += z - NOW[2]; if (Math.abs(l / l0 - 1) > 0.5) t.o[0] = t.o[1] = t.o[2] = 0; going(t, t.c, job.t, NOW, ON); t.q[0] += cx - NOW[0]; t.q[1] += cy - NOW[1]; t.q[2] += cz - NOW[2]; if (Math.abs(l / l0 - 1) > 0.5) t.q.fill(0); } else { t.o[0] = t.o[1] = t.o[2] = 0; t.q.fill(0); t.U = t.up; t.D = t.down; t.S = t.side; if (!known) t.v = 0; }
   rayOut(job, u, o.v + (t.up - t.down) / 2, RAY); t.yaw = Math.atan2(RAY[0], -RAY[2]) / DEG; t.pitch = Math.atan2(RAY[1], Math.hypot(RAY[0], RAY[2])) / DEG;
   if (stay) t.yaw = Math.atan2(t.d[0], -t.d[2]) / DEG;

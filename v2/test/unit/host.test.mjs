@@ -13,14 +13,14 @@ const near = (a, b, eps = 0.011) => Math.abs(a - b) <= eps;
 const SNAP_FIELDS = ['id', 'name', 'team', 'bot', 'skin', 'beam', 'mk', 'w', 'x', 'z', 'yaw', 'pitch', 'ads', 'hp', 'alive', 'guard', 'shield', 'over', 'energy',
   'k', 'd', 'a', 'score', 'streak', 'lives', 'away', 'acc', 'at'];
 /** SPEC 13.3 / 13.4: only a boss carries boss, only a record whose full health is not RULES.hp carries hpMax, only an upgrade target carries perk. */
-const SNAP_MAY = ['boss', 'hpMax', 'perk', 'dark'];
+const SNAP_MAY = ['boss', 'hpMax', 'perk', 'dark', 'see', 'still'];
 const WAVE_FIELDS = ['n', 'left', 'next', 'boss', 'perks', 'pick', 'chance'];
 
 // SPEC section 7, checked on every message the host sends in every test below.
 const MSG = { welcome: ['id', 'ver', 'set', 'phase', 'hid'], kick: ['why'], hostbye: [], lobby: ['set', 'players', 'canStart', 'why'],
-  phase: ['phase', 'n', 'set', 'countdown', 'origin'], snap: ['at', 'left', 'players', 'ents', 'score'], ev: ['e'], end: ['n', 'result'] };
+  wear: ['of'], phase: ['phase', 'n', 'set', 'countdown', 'origin'], snap: ['at', 'left', 'players', 'ents', 'score'], ev: ['e'], end: ['n', 'result'] };
 /** Fields a message may carry on top: phase.boosts is only in the copy for a player whose boost receipt the host holds. */
-const MSG_MAY = { phase: ['boosts', 'wait'] };
+const MSG_MAY = { phase: ['boosts', 'wait'], wear: ['w', 'was'] };
 const EV = {
   shot: { must: ['by', 'w', 'o', 'd', 'len', 'n', 'hits'] }, dmg: { must: ['to', 'by', 'amt', 'src', 'zone', 'hp', 'absorbed'] },
   kill: { must: ['by', 'to', 'src', 'head', 'streak', 'assists', 'first'] }, spawn: { must: ['id', 'x', 'z', 'yaw'] },
@@ -4312,7 +4312,7 @@ test('upgrade targets are immune to everything but a human shot: turrets, grenad
 test('host.js is pure logic: it imports core only and touches no DOM, network, timers or console', () => {
   const src = readFileSync(new URL('../../src/host/host.js', import.meta.url), 'utf8');
   const imports = [...src.matchAll(/^import [^;]* from '([^']+)';$/gm)].map((m) => m[1]);
-  assert.deepEqual(imports, ['../core/const.js', '../core/economy.js', '../core/arena.js', './posts.js', '../core/util.js', '../core/form.js'], 'rules tables, the economy tables, geometry, where bots are in reach of friends, helpers and how good the bots of a match alone are');
+  assert.deepEqual(imports, ['../core/const.js', '../core/economy.js', '../core/arena.js', './posts.js', '../core/util.js', '../core/told.js', '../core/form.js'], 'rules tables, the economy tables, geometry, where bots are in reach of friends, helpers, what one phone tells the others about whom it sees and how good the bots of a match alone are');
   assert.equal(src.split(/^import /m).length - 1, imports.length, 'no other import');
   const more = ['host/posts.js', 'room/seats.js'].map((f) => readFileSync(new URL('../../src/' + f, import.meta.url), 'utf8')); assert.deepEqual(more.flatMap((s) => [...s.matchAll(/^import [^;]* from '([^']+)';$/gm)].map((m) => m[1])), ['../core/util.js', '../core/arena.js', '../core/const.js', '../room/seats.js', '../core/util.js', '../core/const.js']);
   for (const word of ['window', 'document', 'navigator', 'localStorage', 'setTimeout', 'setInterval', 'requestAnimationFrame', 'fetch(', 'XMLHttpRequest',
@@ -4470,6 +4470,26 @@ test('a player whose own phone says its picture is dark: the others hear it, whi
   const row = () => { T.clock += STEP; Host.update(T.clock); return T.last('snap').players.find((p) => p.id === 'g1'); };
   assert.ok(!('dark' in row())); Host.onMessage('g1', { t: 'in', x: 1, z: 1, yaw: 0, pitch: 0, dark: true }); assert.equal(row().dark, true);
   Host.onMessage('g1', { t: 'in', x: 1, z: 1, yaw: 0, pitch: 0, dark: 'yes' }); assert.ok(!('dark' in row()), 'anything but true is no'); Host.onMessage('g1', { t: 'in', x: 1, z: 1, yaw: 0, pitch: 0 }); assert.ok(!('dark' in row()));
+});
+
+test('a phone says whom its camera has and where: the others hear it with the time of the match it was true, for as long as a lost snapshot needs; and that somebody stands still', () => {
+  const T = boot({ set: { mode: 'ffa', mins: 3, world: 'ar', hit: 'both' } }); T.join('g1', 'Bo'); T.join('g2', 'Cy'); for (const id of ['host', 'g1', 'g2']) fix(id, 52.52, 13.405, 5); T.begin();
+  const row = (id = 'g1') => { T.clock += STEP; Host.update(T.clock); return T.last('snap').players.find((p) => p.id === id); }, say = (see, id = 'g1', o = {}) => Host.onMessage(id, { t: 'in', x: 1, z: 1, yaw: 0, pitch: 0, see, ...o });
+  assert.ok(!('see' in row()) && !('still' in row())); say(['host', 213, 42, 3, 120, 417, -132]); const r = row(); assert.deepEqual([...r.see.slice(0, 4), ...r.see.slice(5)], ['host', 213, 42, 3, 417, -132]); assert.ok(Math.abs(r.at - 120 - r.see[4]) <= 1, r.at + ' ' + r.see[4]);
+  const at = r.see[4]; say(undefined); assert.equal(row().see[4], at, 'the next pose says nothing of it: it is still that look, taken then'); for (let i = 0; i < 8; i++) row(); assert.ok(!('see' in row()), 'and then it is gone');
+  say([17, 1, 30, 2, 0, 5]); assert.equal(row().see[0], 17, 'somebody'); for (let i = 0; i < 8; i++) row();
+  say(['g2', 5, 30, 3, 0, 5], 'host'); assert.equal(row('host').see[0], 'g2', 'the phone of the host is one like the others');
+  say(undefined, 'g1', { still: true }); assert.equal(row().still, true); for (let i = 0; i < 20; i++) row(); assert.ok(!('still' in row())); say(undefined, 'g1', { still: 1 }); assert.ok(!('still' in row()));
+});
+
+test('whom a phone sees is the word of a stranger: nonsense, a name that is nobody, a bot or himself, and too many of them, go no further', () => {
+  const T = boot({ set: { mode: 'ffa', mins: 3, world: 'ar', hit: 'both', botCount: 1 } }); T.join('g1', 'Bo'); for (const id of ['host', 'g1']) fix(id, 52.52, 13.405, 5); T.begin(); const bot = [...H.players.values()].find((p) => p.bot);
+  const row = () => { T.clock += STEP; Host.update(T.clock); return T.last('snap').players.find((p) => p.id === 'g1'); }, ok = ['host', 213, 42, 3, 120, 417, -132], say = (see) => { for (let i = 0; i < 9; i++) row(); Host.onMessage('g1', { t: 'in', x: 1, z: 1, yaw: 0, pitch: 0, see }); return row().see; };
+  assert.ok(say(ok)); const swap = (i, v) => ok.map((w, k) => (k === i ? v : w));
+  for (const bad of [null, 1, 'host', {}, [], ok.slice(0, 5), ['host'], swap(0, 'nobody'), swap(0, 'g1'), swap(0, bot && bot.id), swap(0, null), swap(0, 100), swap(0, -1), swap(0, 1.5), swap(0, '__proto__'), swap(0, 'x'.repeat(9000)), swap(1, 360), swap(1, -1), swap(1, 1e99), swap(1, 2.5), swap(1, 'x'), swap(1, NaN), swap(2, 0), swap(2, 99999), swap(2, null), swap(3, 9), swap(4, -5), swap(4, 60000), swap(5, 1e6), swap(5, [1])])
+    assert.equal(say(bad), undefined, JSON.stringify(bad) || String(bad));
+  assert.equal(say(swap(6, 999)).length, 6, 'a compass that cannot be is left out'); const more = [...ok, 'x'.repeat(5000), { a: 1 }]; assert.equal(say(more).length, 7, 'and so is whatever else he puts in');
+  let n = 0, last = null; for (let i = 0; i < 9; i++) row(); for (let i = 0; i < 60; i++) { Host.onMessage('g1', { t: 'in', x: 1, z: 1, yaw: 0, pitch: 0, see: swap(1, i) }); const s = row().see; if (s && s[1] !== last) { n++; last = s[1]; } } assert.ok(n <= 60 * STEP / 0.15 + 1 && n >= 15, n + ' looks in 4 s');
 });
 
 test('drones carry blasters from the whole table: easy ones from the simple half, distance decides, never the blade', () => {

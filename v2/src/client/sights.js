@@ -10,7 +10,7 @@
 //
 // Tangents: a point of the picture is (u, v) = right and up from the crosshair, as the tangent of the angle. Nothing in
 // here allocates.
-import { wears } from './tops.js';
+import { BLURRED, wears, blur } from './outfit.js';
 import { DEG, angDiff, bearing, clamp, located } from '../core/util.js';
 
 /** The cuts, as shares of the visible height of the camera picture (measured: SPEC 11.2.1). */
@@ -168,7 +168,7 @@ const TURN = 0.5;            // radians: two compasses and an aim, each a little
 /** Without a position the compasses have to say more. A phone points `off` degrees past me, and whoever holds it aims at me with the likelihood `aims`: how much more likely (logarithm) does that make them the one I see? */
 export function facing(off, aims) { const x = off * DEG / TURN; return Math.log(1 - aims + aims * Math.sqrt(2 * Math.PI) / TURN * Math.exp(-0.5 * x * x)); }
 /** ... of `o`, while I look in the direction `yaw`. aims: only where there are no positions (client.js, camera only). */
-function points(o, yaw) { if (!Number.isFinite(o.yaw)) return 0; const off = Math.abs(angDiff(o.yaw, yaw + 180)); return o.aims >= 0 ? facing(off, o.aims) : off < 45 ? FACING : -FACING; }
+export function points(o, yaw) { if (!Number.isFinite(o.yaw)) return 0; const off = Math.abs(angDiff(o.yaw, yaw + 180)); return o.aims >= 0 ? facing(off, o.aims) : off < 45 ? FACING : -FACING; }
 /** Metres: no phone is believed to be more exact than this (matchOf's floor), by the size of the place. Many a phone says "5 m" and is 15 m wrong. In a room
  *  whoever the camera shows is most likely one of us, so GPS says next to nothing there about who it is; behind a house it says a little less than it claims. */
 export const FLOOR = { room: 25, yard: 8 };
@@ -178,19 +178,31 @@ const SAME = 1, OTHER = -2, BACK = 0.5, LATELY = 4;      // logarithms, and seco
 /** Somebody got the tag `secs` ago: how much more likely (logarithm) is it them again? same: the camera has not lost them since. Else whoever is in the sights now stands
  *  `moved` metres beside the place they were hit: an arm's length and a slow walk further and it is them again, more than that and I have swung to somebody else. */
 export function holds(same, secs, moved) { return same ? SAME : !(secs < LATELY) ? 0 : moved > 0.6 + 0.8 * secs ? OTHER : BACK; }
+/** Our two phones have seen each other (SPEC 13.25): o.tie { yaw, dist, aside, along } says where he is from me, without compass and GPS. -> how likely it is then that he is the one in the direction `dir` who looks `size` metres
+ *  away (logarithm), and TIE.miss. One tie in so many is wrong: what GPS and compass say is never quite out of it, and the misfit is the better one of the two, so that a wrong tie alone keeps nobody from being himself. */
+const TIE = { miss: 0 }, TRUST = 0.97, LOOK_K = 3 * DEG, LIFT = 3.2;
+function tieOf(t, dir, size, part) {
+  const at = clamp(t.dist, size / (1 + 2.6 * part), size), along = t.along ** 2 + (SIZE_K * at) ** 2, across = (Math.max(t.dist, 0.5) ** 2) * ((t.aside * DEG) ** 2 + LOOK_K ** 2), side = angDiff(t.yaw, dir) * DEG * t.dist;
+  TIE.miss = (t.dist - at) ** 2 / along + side * side / across; return -0.5 * (TIE.miss + Math.log(along * across)) - 1.84;
+}
+/** ... and where the clothes are sure (dye) a tie is a place like any other: it makes him no more than so much likelier (LIFT, a logarithm) than he would be without it. What a roll call has said outweighs one wrong tie then, and a tie outweighs clothes
+ *  that are only half sure. without: how likely somebody is there whom nothing but GPS places. */
+const lifted = (tie, without, dye) => (dye ? tie - Math.max(0, tie - without - LIFT) * blur(dye) / BLURRED : tie);
+const mixed = (tie, rest) => { const a = tie + Math.log(TRUST), b = Math.max(rest, -SOMEWHERE - 2) + Math.log(1 - TRUST), m = Math.max(a, b); return m + Math.log(Math.exp(a - m) + Math.exp(b - m)); };
 /** How well does `o` {x, z, acc, yaw} fit the person the camera shows `size` metres away (part: partOf) in the direction `heading` (degrees), seen
  *  from me {x, z, acc}? -> out = [likelihood (logarithm, larger is better), misfit (squared, in errors: 0 = exactly there)]. Both phones' GPS errors,
  *  the error of the size and that of the compass count for what they are, so across a room, where GPS says nothing, everybody fits a little and the best
- *  one is taken, and across a field only who stands there. My fix, theirs or north missing: they may be anywhere. floor: no phone is believed to be more exact. dye: what the looks have read of the colour of their top
- *  (tops.js; null: nothing yet); it changes the likelihood, never the misfit: a stranger in red is no friend of mine. */
+ *  one is taken, and across a field only who stands there. My fix, theirs or north missing: they may be anywhere. floor: no phone is believed to be more exact. o.tie: his phone and mine have seen each other. dye: how likely each of us is by
+ *  what this person wears (outfit.js; null: nothing known), o.top: their number in there. The surer the clothes are, the less it counts where a phone says they stand: a compass and a GPS that are wrong take no name away that was sure. */
 export function matchOf(me, heading, o, size, part, out, floor = 0, dye = null) {
-  let l = -SOMEWHERE, miss = 0;
+  let l = -SOMEWHERE, miss = 0; const t = o.tie || null, dir = heading !== null ? heading : t ? t.dir : null; if (dye) floor += blur(dye);
   if (me && heading !== null && located(o)) {
     const h = heading * DEG, dx = o.x - me.x, dz = o.z - me.z, away = dx * Math.sin(h) - dz * Math.cos(h), side = dx * Math.cos(h) + dz * Math.sin(h);
     const at = clamp(away, size / (1 + 2.6 * part), size);          // a piece of somebody looks further away than they are, by up to that much
     const g = (Math.max(floor, me.acc || 20) ** 2 + Math.max(floor, o.acc || 20) ** 2) / (GPS_K * GPS_K) + 0.5, along = g + (SIZE_K * at) ** 2, across = g + (NORTH_K * at) ** 2;
     miss = (away - at) ** 2 / along + side * side / across; l = -0.5 * (miss + Math.log(along * across)) - 1.84;
   }
+  if (t && dir !== null) { l = mixed(lifted(tieOf(t, dir, size, part), l, dye), l); miss = Math.min(miss, TIE.miss); }
   if (heading !== null) l += points(o, heading);
   out[0] = l + wears(dye, o.top); out[1] = miss; return out;
 }
@@ -199,31 +211,36 @@ export function matchOf(me, heading, o, size, part, out, floor = 0, dye = null) 
  * one of them alone. Every way to give out the names is weighed as a whole, the shared error (metres east, metres south, radians) taken out of it. Nothing in here allocates. */
 const NOBODY = 1, MORE = 2;  // logarithm: whoever stands beside them is no player; so many beside them are asked for
 const SUM = Array.from({ length: MORE + 2 }, () => new Float64Array(9)), NAMED = [null, null, null];      // what the names given out so far say about the shared error: a symmetric matrix (6 numbers) and a vector (3)
-const T = { me: null, beside: null, lists: null, floor: 0, base: 0, top: 0, sum: 0 };
-function tell(S, x, z, t, y, v) { S[0] += x * x / v; S[1] += x * z / v; S[2] += x * t / v; S[3] += z * z / v; S[4] += z * t / v; S[5] += t * t / v; S[6] += x * y / v; S[7] += z * y / v; S[8] += t * y / v; }
-/** The person in the direction yaw, who looks `size` metres away, is o -> how likely (logarithm), and SUM[n + 1]. */
-function name(n, yaw, size, part, o, dye) {
-  const S = SUM[n + 1], l = points(o, yaw) + wears(dye, o.top); S.set(SUM[n]); NAMED[n] = o;
-  if (!located(o)) return l - SOMEWHERE;
+const T = { me: null, beside: null, lists: null, worn: true, floor: 0, base: 0, top: 0, sum: 0 };
+const AT = new Float64Array(3 * (MORE + 1)), SAY = new Float64Array(MORE + 3);      // of the person n: direction, size and part; and how likely the names given out so far are. Numbers that go from one function to the next make garbage, so they stand in here
+function stand(n, yaw, size, part) { AT[3 * n] = yaw; AT[3 * n + 1] = size; AT[3 * n + 2] = part; }
+/** The person n is o: how likely is that (logarithm, on top of SAY[n] -> SAY[n + 1]), and SUM[n + 1]. */
+function name(n, o, dye) {
+  const yaw = AT[3 * n], size = AT[3 * n + 1], part = AT[3 * n + 2], S = SUM[n + 1], l = SAY[n] + points(o, yaw) + wears(dye, o.top); S.set(SUM[n]); NAMED[n] = o;
+  const placed = T.me && located(o), floor = dye ? T.floor + blur(dye) : T.floor, off = placed ? (Math.max(floor, o.acc || 20) / GPS_K) ** 2 + 0.5 : 0;
+  if (o.tie) { SAY[n + 1] = l + mixed(lifted(tieOf(o.tie, yaw, size, part), placed ? -Math.log(off) - 1.84 : -SOMEWHERE, dye), -SOMEWHERE); return; }      // he is placed without my compass and my GPS, so he says nothing about what is wrong with them
+  if (!placed) { SAY[n + 1] = l - SOMEWHERE; return; }
   const h = yaw * DEG, s = Math.sin(h), c = Math.cos(h), dx = o.x - T.me.x, dz = o.z - T.me.z, away = dx * s - dz * c, side = dx * c + dz * s, at = clamp(away, size / (1 + 2.6 * part), size);
-  const v = (Math.max(T.floor, o.acc || 20) / GPS_K) ** 2 + 0.5, w = v + (SIZE_K * at) ** 2; tell(S, s, -c, 0, away - at, w); tell(S, c, s, at, side, v);
-  return l - 0.5 * ((away - at) ** 2 / w + side * side / v + Math.log(w * v)) - 1.84;
+  const v = off, w = v + (SIZE_K * at) ** 2, far = away - at;
+  S[0] += s * s / w + c * c / v; S[1] += -s * c / w + c * s / v; S[2] += c * at / v; S[3] += c * c / w + s * s / v; S[4] += s * at / v; S[5] += at * at / v; S[6] += s * far / w + c * side / v; S[7] += -c * far / w + s * side / v; S[8] += at * side / v;      // one sum along my look, one across it
+  SAY[n + 1] = l - 0.5 * (far ** 2 / w + side * side / v + Math.log(w * v)) - 1.84;
 }
-/** Everybody who is asked for has a name: the shared error goes out of the sum. */
-function shared(S) {
-  const a = S[0], b = S[1], c = S[2], d = S[3], e = S[4], f = S[5], x = S[6], y = S[7], z = S[8], A = d * f - e * e, B = c * e - b * f, C = b * e - c * d, D = a * f - c * c, E = b * c - a * e, F = a * d - b * b, det = a * A + b * B + c * C;
-  return -0.5 * (T.base + Math.log(det) - (x * (A * x + 2 * (B * y + C * z)) + y * (D * y + 2 * E * z) + F * z * z) / det);
+/** Everybody who is asked for has a name: the shared error goes out of the sum, and this way of giving them out is weighed with the others. */
+function shared(n) {
+  const S = SUM[n], a = S[0], b = S[1], c = S[2], d = S[3], e = S[4], f = S[5], x = S[6], y = S[7], z = S[8], A = d * f - e * e, B = c * e - b * f, C = b * e - c * d, D = a * f - c * c, E = b * c - a * e, F = a * d - b * b, det = a * A + b * B + c * C;
+  const l = SAY[n] - 0.5 * (T.base + Math.log(det) - (x * (A * x + 2 * (B * y + C * z)) + y * (D * y + 2 * E * z) + F * z * z) / det);
+  if (l > T.top) { T.sum = T.sum * Math.exp(T.top - l) + 1; T.top = l; } else T.sum += Math.exp(l - T.top);
 }
-function ways(n, l) {
-  if (n > T.beside.length || n > MORE) { l += shared(SUM[n]); if (l > T.top) { T.sum = T.sum * Math.exp(T.top - l) + 1; T.top = l; } else T.sum += Math.exp(l - T.top); return; }
-  const b = T.beside[n - 1], size = b.m > 0 ? b.m : b.away, part = b.m > 0 ? b.part || 0 : 0;
-  for (const list of T.lists) if (list) for (const o of list) if (o !== NAMED[0] && (n < 2 || o !== NAMED[1])) ways(n + 1, l + name(n, b.yaw, size, part, o, b.dyes > 0 ? b.dye : null));
-  NAMED[n] = null; SUM[n + 1].set(SUM[n]); ways(n + 1, l - SOMEWHERE - NOBODY);
+function ways(n) {
+  if (n > T.beside.length || n > MORE) { shared(n); return; }
+  const b = T.beside[n - 1], dye = (T.worn && b.dye) || null; stand(n, b.yaw, b.m > 0 ? b.m : b.away, b.m > 0 ? b.part || 0 : 0);
+  for (let j = 0; j < T.lists.length; j++) { const list = T.lists[j]; if (list) for (let i = 0; i < list.length; i++) { const o = list[i]; if (o !== NAMED[0] && (n < 2 || o !== NAMED[1])) { name(n, o, dye); ways(n + 1); } } }
+  NAMED[n] = null; SUM[n + 1].set(SUM[n]); SAY[n + 1] = SAY[n] - SOMEWHERE - NOBODY; ways(n + 1);
 }
-/** Who is the person `size` metres away in the direction `heading`, while `beside` [{yaw, m, part, away, dye, dyes}] stand beside them? -> `all` of everybody in `lists` (players as in matchOf, in one or more lists): how likely
- *  it is them (logarithm), whoever the others are. With nobody beside them that is matchOf's likelihood. */
-export function together(me, heading, size, part, beside, lists, floor = 0, dye = null) {
-  const g = (Math.max(floor, me.acc || 20) / GPS_K) ** 2, S = SUM[0]; T.me = me; T.beside = beside; T.lists = lists; T.floor = floor; T.base = Math.log((g * NORTH_K) ** 2);
+/** Who is the person `size` metres away in the direction `heading`, while `beside` [{yaw, m, part, away, dye}] stand beside them? -> `all` of everybody in `lists` (players as in matchOf, in one or more lists): how likely
+ *  it is them (logarithm), whoever the others are. With nobody beside them that is matchOf's likelihood. worn: do the clothes of those beside them count? me: null where no position is asked for: then the compasses and the clothes say it, and no two of them get the same name. */
+export function together(me, heading, size, part, beside, lists, floor = 0, dye = null, worn = true) {
+  const g = (Math.max(floor, (me && me.acc) || 20) / GPS_K) ** 2, S = SUM[0]; T.me = me; T.worn = worn; T.beside = beside; T.lists = lists; T.floor = floor; T.base = Math.log((g * NORTH_K) ** 2);
   S.fill(0); S[0] = S[3] = 1 / g; S[5] = 1 / (NORTH_K * NORTH_K);
-  for (const list of lists) if (list) for (const o of list) { T.top = -Infinity; T.sum = 0; NAMED[1] = NAMED[2] = null; ways(1, name(0, heading, size, part, o, dye)); o.all = T.top + Math.log(T.sum); }
+  stand(0, heading, size, part); SAY[0] = 0; for (let j = 0; j < lists.length; j++) { const list = lists[j]; if (list) for (let i = 0; i < list.length; i++) { const o = list[i]; T.top = -Infinity; T.sum = 0; NAMED[1] = NAMED[2] = null; name(0, o, dye); ways(1); o.all = T.top + Math.log(T.sum); } }
 }

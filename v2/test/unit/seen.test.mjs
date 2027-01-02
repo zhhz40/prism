@@ -2,9 +2,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Seen } from '../../src/render/seen.js';
-import { nameOf } from '../../src/client/named.js';
+import { signOf } from '../../src/client/named.js';
+import { undress } from '../../src/client/dress.js';
 import { Lock } from '../../src/render/lock.js';
 import { Who } from '../../src/client/stands.js';
+import { Cloth, readCloth, NUMS } from '../../src/client/outfit.js';
 import { G } from '../../src/core/state.js';
 import { View } from '../../src/core/view.js';
 import { Calm } from '../../src/core/calm.js';
@@ -23,7 +25,7 @@ function world(players, { fix = { acc: 5 }, mode = 'ffa', space = 'field' } = {}
   now = 1000; yaw = 0; View.w = W; View.h = H; R = { isAR: true, camera: camera() }; G.now = now; G.meId = 'me'; G.phase = 'play'; G.world = 'ar'; G.set = { mode, hit: 'both', space, world: 'ar' };
   G.self = { alive: true, x: 0, z: 0, target: null }; G.players = new Map(players.map((p) => [p.id, p]));
   G.pose = { ok: true, yaw: 0, pitch: 0, roll: 0, heading: 0, seen: false, box: null, found: null, others: [], fix, anchor: !fix, acc: fix ? fix.acc : 999 };
-  Calm.force = false; Lock.init({ R }); Lock.id = Lock.out = Lock.maybe = null; Lock.k = 0; Lock.near = false; for (const m of Lock.marks) m.id = null; Object.assign(Lock.state(), { seenBox: null, box: null, has: false, liveAt: -9, no: 0 }); Who.clear(); Seen.clear();
+  Calm.force = false; Lock.init({ R }); Lock.id = Lock.out = Lock.maybe = null; Lock.k = 0; Lock.near = false; for (const m of Lock.marks) m.id = null; Object.assign(Lock.state(), { seenBox: null, box: null, has: false, liveAt: -9, no: 0 }); Who.clear(); Seen.clear(); undress(); Cloth.clear();
 }
 /** Play on: a look every `every` seconds shows everybody in G.pose.others (but those with blind: true). */
 function run(secs, each = null, every = 0.2) {
@@ -33,6 +35,8 @@ function run(secs, each = null, every = 0.2) {
     Lock.update(1 / 60, now); Seen.update(1 / 60, now, R); if (each) each();
   }
 }
+const cloth = (top, legs) => { const px = new Uint8ClampedArray(192); for (let i = 0; i < 48; i++) { const c = i % 8 < 4 ? top : legs; for (let k = 0; k < 3; k++) px[i * 4 + k] = c[k]; px[i * 4 + 3] = 255; } return readCloth(px, true, new Float64Array(NUMS)); };
+const WEARS = { b: cloth([176, 34, 38], [70, 86, 120]), c: cloth([42, 76, 168], [190, 170, 130]), d: cloth([225, 225, 222], [30, 30, 33]) };
 const markOf = (o) => Seen.list.find((m) => m.on && m.o === o) || null, shown = () => Seen.list.filter((m) => m.on && m.k > 0.05);
 
 test('whoever the finder has gets a mark round the body, from the first look on, which moves with them and with the phone in every frame', () => {
@@ -82,8 +86,9 @@ test('a duel: there is only one it can be, so the mark has their name and colour
 test('three friends: with positions that tell them apart the names stand there, without them none does; the name goes with the number, and a new number asks anew', () => {
   world([person('b', 0, -40), person('c', 40, -40), person('d', -40, -40)]); const o = track(0, 40), p = track(45, 56); G.pose.others.push(o, p); run(0.6); assert.equal(markOf(o).who, 'b'); assert.equal(markOf(p).who, 'c'); assert.equal(markOf(o).side, 1);
   world([person('b', 0, 0, { acc: null }), person('c', 0, 0, { acc: null })], { fix: null, space: 'room' }); const q = track(5, 3); G.pose.others.push(q); run(0.6); const m = markOf(q); assert.equal(m.who, null, 'nobody can tell'); assert.equal(m.side, 1, 'but it is an opponent, whoever it is');
-  Who.remember('c', q, q.yaw, q.away, now, 0); run(0.3); assert.equal(m.who, 'c', 'I have had them in my sights, and the game was sure'); run(2); assert.equal(m.who, 'c');
-  q.id += 1000; G.players.get('c'); Who.state().side.clear(); Who.state().seen.clear(); run(0.3); assert.equal(m.who, null, 'the finder does not know any more whether it is the same one');
+  Who.remember('c', q, q.yaw, q.away, now, 0); run(0.3); assert.equal(m.who, null, 'I have had them in my sights: the plate says it there, and that came of the clothes as well, which nobody has shown me'); assert.equal(m.side, 1);
+  for (const id of ['b', 'c', 'd']) { const k = track(0, 3); for (let i = 0; i < 4; i++) Cloth.look(k.id, WEARS[id], true, now - 3 + i * 0.2); Cloth.call(k.id, id, now - 2); } for (let i = 0; i < 4; i++) Cloth.look(q.id, WEARS.c, true, now - 0.6 + i * 0.2); run(0.3); assert.equal(m.who, 'c', 'a roll call has shown him'); run(2); assert.equal(m.who, 'c');
+  Cloth.clear(); q.id += 1000; Who.state().side.clear(); Who.state().seen.clear(); run(0.3); assert.equal(m.who, null, 'the finder does not know any more whether it is the same one');
   Who.remember('c', q, q.yaw, q.away, now, 1); run(0.3); assert.equal(m.who, null, 'a name that was a guess is none');
 });
 
@@ -117,6 +122,18 @@ test('the lock has somebody: its plate says all of it, and the mark makes way; i
   world([person('b', 0, -6)], { fix: null }); const l = track(14, 5); G.pose.others.push(l); run(0.6); const left = markOf(l); assert.ok(left.k > 0.9); l.blind = true; l.miss = 1; const n = track(0, 5); G.pose.others.push(n); const at = () => { G.pose.seen = true; G.pose.box = { x: n.body.x, y: n.body.y, w: n.body.w, h: n.body.h, body: n.body, id: n.id, at: n.at, yaw: 0, away: 5, m: 5, part: 0, score: 0.8 }; G.self.target = { id: 'b', dist: 5, zone: 'body', vague: false }; }; stand(n); run(0.25, at); assert.ok(left.k < 0.1, 'left: ' + left.k);
 });
 
+test('the lock has a friend who runs, and a look has taken him for somebody new a step behind him: when the next look shows nobody there, that mark goes at once; whoever has been standing there for a while does not blink', () => {
+  const go = (named) => {
+    world([person('b', 0, -6), person('c', 1, -6)], { fix: null, space: 'room' }); const o = track(0, 6, { since: 990 }), p = track(18, 6, { since: 990 }); G.pose.others.push(o, p);
+    const aimed = () => { G.pose.seen = true; G.pose.box = { x: o.body.x, y: o.body.y, w: o.body.w, h: o.body.h, body: o.body, id: o.id, at: o.at, yaw: 0, away: 6, m: 6, part: 0, score: 0.8 }; G.self.target = { id: 'b', dist: 6, zone: 'body', vague: false }; };
+    stand(o); aimed(); run(1, aimed); assert.ok(Lock.id === 'b' && Lock.k > 0.9); return { o, p, aimed, named };
+  };
+  const a = go(), ghost = track(-10, 6, { since: now }); G.pose.others.push(ghost); run(0.15, a.aimed); const m = markOf(ghost); assert.ok(m && m.who === null && m.k > 0.4, 'one look has shown somebody: ' + m.k); ghost.blind = true; ghost.miss = 1; run(0.15, a.aimed); assert.ok(m.k < 0.1, 'and the next one nobody: ' + m.k);
+  const q = markOf(a.p); assert.equal(q.who, null); a.p.blind = true; a.p.miss = 1; let low = 1; run(0.3, () => { a.aimed(); low = Math.min(low, q.k); }); assert.ok(low > 0.9, 'one look missed somebody who stands there: ' + low);
+  // the name that stood on it is gone to whoever has the plate now: it was the same friend
+  const b = go(), left = track(-12, 6, { since: 990 }); G.pose.others.push(left); run(0.3, b.aimed); const l = markOf(left); l.who = 'c'; l.nk = 1; run(0.3, b.aimed); assert.equal(l.who, null); assert.ok(l.k > 0.9, 'as long as the looks show somebody there'); left.blind = true; left.miss = 1; run(0.15, b.aimed); assert.ok(l.k < 0.1, 'left behind: ' + l.k);
+});
+
 test('I turn away and come back: whoever could not have been seen meanwhile still has their mark, and a look that does not find them there takes it away at once', () => {
   world([person('b', 0, -6), person('c', 3, -6)]); const o = track(3, 6); G.pose.others.push(o); run(1); const m = markOf(o); o.blind = true; run(0.15, () => { yaw += 7; }); run(1.2); yaw = 0; run(1 / 60); assert.ok(m.on && m.o === o && m.k > 0.4, 'there in the first frame: ' + m.k); o.blind = false; run(0.3); assert.ok(m.k > 0.95);
   o.blind = true; run(0.15, () => { yaw += 7; }); run(1.2); yaw = 0; run(0.1); o.miss = 1; run(0.35); assert.ok(m.k < 0.05, 'they have walked on');
@@ -133,5 +150,5 @@ test('before "Go" there are marks and no names; outside a match, on the range an
 test('six at once, the same six objects all the time, and next to no work', () => {
   const folk = Array.from({ length: 7 }, (_, i) => person('p' + i, -18 + i * 6, -40)); world(folk); for (let i = 0; i < 6; i++) G.pose.others.push(track(-25 + i * 9, 40)); const list = Seen.list, had = list.slice(); run(1); assert.equal(shown().length, 6); assert.ok(list === Seen.list && had.every((m, i) => m === list[i]) && list.length === 6);
   const t0 = process.cpuUsage(); run(20); const ms = process.cpuUsage(t0).user / 1000 / 1200; assert.ok(ms < 1, ms.toFixed(3) + ' ms a frame, with the lock, seven players and six people in the picture');
-  const out = {}; assert.equal(nameOf(G.pose.others[0], out), out, 'one object');
+  const out = {}; assert.equal(signOf(G.pose.others[0], out), out, 'one object');
 });

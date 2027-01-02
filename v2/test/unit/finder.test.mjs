@@ -6,17 +6,17 @@ import assert from 'node:assert/strict';
 import { View } from '../../src/core/view.js';
 import { DEG } from '../../src/core/util.js';
 import { Vision } from '../../src/client/vision.js';
-import { Tops } from '../../src/client/tops.js';
+import { Cloth, readCloth, apart } from '../../src/client/outfit.js';
 import { rayIn } from '../../src/client/sights.js';
 import { nextOf } from '../../src/client/pose.js';
 import { figure } from './bodypoints.mjs';
 
 const W = 844, H = 390, VW = 1920, VH = 1080, TAN = Math.tan(33 * DEG), COVER = Math.max(W / VW, H / VH), GLASS = W / 2 / TAN;
-const world = { t: 100, people: [], draws: [], laid: [], looks: 0, ms: 40, aim: null, asked: [], wall: false, late: 0, past: [], blind: () => false, heavy: 1 / 3 };      // heavy: the points of one person, as a share of a look
+const world = { t: 100, people: [], draws: [], laid: [], looks: 0, ms: 40, aim: null, asked: [], wall: false, late: 0, past: [], cloth: [], look: null, blind: () => false, heavy: 1 / 3 };      // heavy: the points of one person, as a share of a look
 let line = null, small = null;                                                 // the page's end of the worker
 globalThis.window = { innerWidth: W, innerHeight: H };
 globalThis.document = { hidden: false, createElement: () => ({ width: 0, height: 0, getContext: () => ({ setTransform() {}, globalAlpha: 1, fillRect() { world.laid = []; },
-  drawImage(...a) { if (a.length > 5 && a[5] !== 0) return; if (a.length > 5) { const old = world.late > 0 ? world.past.find((h) => h.t >= world.t - world.late - 1e-6) : null; world.draws.push({ side: a[3], pose: { ...world.aim, ...(old ? old.aim : {}) }, people: old ? old.people : world.people.map((p) => ({ ...p })) }); } else if (a.length === 3) world.laid.push({ pic: a[0], x: a[1], y: a[2], a: this.globalAlpha }); else small = a[0]; }, getImageData: (x, y, w) => { const data = new Uint8ClampedArray(256).fill(world.luma); if (world.lamp) data.fill(250, 0, world.lamp * 4); if (small === video && world.sides !== null) for (let i = 0; i < 64; i++) { const k = View.rot ? i >> 3 : i % 8; if (k < 2 || k > 5) data.fill(world.sides, i * 4, i * 4 + 4); } if (w !== 16) return { data }; const wide = new Uint8ClampedArray(512).fill(world.luma); for (let r = 0; r < 8; r++) wide.set(data.subarray(r * 32, r * 32 + 32), r * 64); return { data: wide }; } }) }) };      // the meter reads 16 x 8: the whole picture on the left, a spot of it pixel for pixel on the right
+  drawImage(...a) { if (a.length === 9 && a[7] === 4 && a[8] === 6) { world.cloth.push({ legs: a[5] > 0, x: a[1], y: a[2], w: a[3], h: a[4], look: world.look }); return; } if (a.length > 5 && a[5] !== 0) return; if (a.length > 5) { const old = world.late > 0 ? world.past.find((h) => h.t >= world.t - world.late - 1e-6) : null; world.draws.push({ side: a[3], pose: { ...world.aim, ...(old ? old.aim : {}) }, people: old ? old.people : world.people.map((p) => ({ ...p })) }); } else if (a.length === 3) world.laid.push({ pic: a[0], x: a[1], y: a[2], a: this.globalAlpha }); else small = a[0]; }, getImageData: (x, y, w) => { const data = new Uint8ClampedArray(256).fill(world.luma); if (world.lamp) data.fill(250, 0, world.lamp * 4); if (small === video && world.sides !== null) for (let i = 0; i < 64; i++) { const k = View.rot ? i >> 3 : i % 8; if (k < 2 || k > 5) data.fill(world.sides, i * 4, i * 4 + 4); } if (w !== 16) return { data }; const wide = new Uint8ClampedArray(512).fill(world.luma); for (let r = 0; r < 8; r++) wide.set(data.subarray(r * 32, r * 32 + 32), r * 64); return { data: wide }; } }) }) };      // the meter reads 16 x 8: the whole picture on the left, a spot of it pixel for pixel on the right
 globalThis.OffscreenCanvas = class { getContext() { return {}; } };
 globalThis.createImageBitmap = async () => ({ close() {} });
 globalThis.Worker = class { constructor() { line = this; } postMessage(m) { if (m.lib) queueMicrotask(() => this.onmessage({ data: { up: 'GPU' } })); else { world.looks++; world.asked.push({ id: m.id, at: world.t, most: m.most || 0, ...world.draws[world.draws.length - 1] }); } } terminate() {} };
@@ -28,6 +28,7 @@ const video = { readyState: 4, videoWidth: VW, videoHeight: VH };
  *  fat: whoever fills a tight cut comes back about as wide as tall, as half the photos of people at 3 to 6 m did;
  *  arm: so many metres an arm reaches out to the right (numb: the points do not show it);
  *  torn: it tells of more boxes on the same person, fainter ones: their trunk with an arm, and a leg; 'pale': the surer box shows no trunk, the other does;
+ *  guess: points that a wall hides are guessed at its edge, as the network does, a little less sure;
  *  tight: how sure it is of them there (0: it shows nobody, as in one photo of four at 3 to 5 m). */
 function see(look) {
   const q = [0, 0, 0], half = look.side * COVER / 2 / GLASS * (look.pose.tan / TAN), out = [];
@@ -38,6 +39,8 @@ function see(look) {
     if (x1 <= x0 || y1 <= y0) continue;
     const body = world.points ? figure((q[0] / half + 1) / 2, (1 - (q[1] + hh) / half) / 2, (p.tall || 1.7) / p.d / half / 2, p.face, p.plain, p.how) : null;
     if (body && p.arm && !p.numb) for (const [j, k] of [[2, 0.5], [4, 0.95]]) { const i = 3 * (j + (p.face < 0 ? 1 : 0)), end = ((q[0] + hw + p.arm / p.d) / half + 1) / 2, from = body[3 * (p.face < 0 ? 1 : 0)]; body[i] = from + (end - from) * k; body[i + 1] = body[1]; }
+    if (body && p.guess) for (let j = 0, end = (1 - y0 / half) / 2; j < 12; j++) if (body[3 * j + 1] > end - 0.01) { body[3 * j + 1] = end - 0.004; body[3 * j + 2] = p.guess; }
+    if (body) for (let j = 0; j < 12; j++) if (body[3 * j] < 0 || body[3 * j] > 1 || body[3 * j + 1] < 0 || body[3 * j + 1] > 1) body[3 * j + 2] = Math.min(0.1, body[3 * j + 2]);      // beyond the edge of the look there is nothing to be seen
     if (p.tight !== undefined && look.side < 600 && size > 1) { if (p.tight) out.push({ x: 0.03, y: 0.01, w: 0.93, h: 0.98, score: p.tight }); continue; }
     if (p.fat && look.side < 600 && size > 1) { out.push({ x: 0.03, y: 0.01, w: 0.93, h: 0.98, score: 0.55 }); continue; }
     out.push({ x: (x0 / half + 1) / 2, y: (1 - y1 / half) / 2, w: (x1 - x0) / half / 2, h: (y1 - y0) / half / 2, score: p.score || (size * look.side < 70 ? 0.24 : 0.7), ...(body ? { body } : null) });
@@ -47,10 +50,12 @@ function see(look) {
 }
 /** What a piece of a hedge looks like in a tight cut: a "person" from its top to its bottom. */
 const HEDGE = { x: 0.02, y: 0.01, w: 0.95, h: 0.98, score: 0.55 };
+let nextOfAll = nextOf;      // whom the worker asks next: tests put their own in
 /** What the worker answers: the boxes, and for as many as it was asked for, those nearest to the middle, how they stand; the time it took, each of them a third of a look. */
 function answer(a) {
+  world.look = a;
   const list = world.hedge && a.side < 600 && (world.hedge === true || world.hedge(a)) ? [...see(a), HEDGE] : see(a);
-  let asked = 0; for (let b; asked < a.most && (b = nextOf(list)); asked++) b.p = b.body || new Float32Array(36);
+  let asked = 0; for (let b; asked < a.most && (b = nextOfAll(list)); asked++) b.p = b.body || new Float32Array(36);
   return { id: a.id, list, ms: world.ms * (1 + asked * world.heavy), pose: world.ms * asked * world.heavy };
 }
 const flush = async () => { for (let i = 0; i < 6; i++) await null; };
@@ -68,7 +73,7 @@ async function play(s, zoom = 1, on = null) {
   return false;
 }
 async function fresh(o = {}) {
-  Vision.stop(); Vision.calm = 0; document.hidden = false; Object.assign(world, { people: [], film: false, luma: 120, lamp: 0, sides: null, draws: [], looks: 0, ms: 40, asked: [], wall: false, hedge: false, late: 0, past: [], blind: () => false, heavy: 1 / 3, points: process.env.POINTS === '1', aim: { yaw: 0, pitch: 0, roll: 0, tan: TAN, near: 0, far: 0, folk: 0 } }, o);      // folk 0: the looks at the crosshair alone; those at the whole picture in between are in crowd.test.mjs
+  Vision.stop(); Vision.calm = 0; document.hidden = false; Object.assign(world, { people: [], film: false, luma: 120, lamp: 0, sides: null, draws: [], looks: 0, ms: 40, asked: [], wall: false, hedge: false, late: 0, past: [], cloth: [], blind: () => false, heavy: 1 / 3, points: process.env.POINTS === '1', aim: { yaw: 0, pitch: 0, roll: 0, tan: TAN, near: 0, far: 0, folk: 0 } }, o);      // folk 0: the looks at the crosshair alone; those at the whole picture in between are in crowd.test.mjs
   View.w = W; View.h = H; View.rot = 0; await Vision.start(video); line.onmessage({ data: world.points ? { posed: true } : { unposed: 'not in this test' } });
 }
 const until = async (want, s, zoom = 1) => { const t = world.t; await play(s, zoom, (after) => after && Vision.seen === want); return Vision.seen === want ? world.t - t : Infinity; };
@@ -511,6 +516,20 @@ test('two friends nearly in line, and the dot is on the farther one, under the a
     assert.equal(await shot({ yaw, d: 9 }), 0, `${d} m, ${pitch} degrees`); if (d > 3 && pitch) assert.ok(await shot() > 60, 'nobody behind the nearer one: that corner is empty');
   }
 });
+test('two friends nearly in line, and the dot is on the farther one, under the arm of the nearer one or beside their legs: he is the one in the sights, for the plate, the mark and the shot, however much surer the finder is of the nearer one', async () => {
+  for (const d of [3, 4]) for (const pitch of [0, -3]) for (const ms of [40, 75]) {      // looks up to 80 ms ask both of them (bodies)
+    const yaw = Math.atan(0.75 / d) / DEG, what = `${d} m, ${pitch} degrees, looks of ${ms} ms`; await fresh({ people: [{ yaw: 0, d, arm: 0.9, score: 0.85 }, { yaw, d: 9, score: 0.5 }], ms, points: true }); await until(true, 2); await play(1.5); assert.ok(Math.abs(Vision.box.away / d - 1) < 0.25, what + ': the dot is on the nearer one');
+    world.aim.yaw = yaw; world.aim.pitch = pitch; await play(0.6); let n = 0, far = 0; await play(3, 1, (after) => { if (!after || Vision.seen !== true) return; n++; if (Math.abs(Vision.box.away / 9 - 1) < 0.25) far++; }); assert.ok(n > 170 && far === n, `${what}: the farther one in ${far} of ${n} frames`);
+    world.aim.yaw = 0; world.aim.pitch = 0; await play(1); assert.ok(Math.abs(Vision.box.away / d - 1) < 0.25, what + ': and back');
+  }
+});
+test('... and in the moment before a look has shown that, the sighting says of a shot there: not at them, and somebody else stands there', async () => {
+  const d = 4, yaw = Math.atan(0.75 / d) / DEG; for (const more of [true, false]) {
+    await fresh({ people: [{ yaw: 0, d, arm: 0.9 }, ...(more ? [{ yaw, d: 9 }] : [])], points: true, ms: 40 }); await until(true, 2); await play(1.5); let n = 0, other = 0, beside = 0;
+    await play(2, 1, (after) => { const m = after && Vision.seen === true && world.t - Vision.found.at < 0.12 && Vision.box.meets(yaw, -3, world.t); if (!m) return; n++; if (m.other) other++; if (m.beside) beside++; assert.ok(!(m.other && m.beside)); });
+    assert.ok(other + beside > 8 && (more ? !beside : !other), `${more ? 'somebody' : 'nobody'} there: ${other} and ${beside} of ${n}`); const m = Vision.box.meets(0, 0, world.t); assert.ok(!m.other && !m.beside, 'on them');
+  }
+});
 test('the points come in the middle of a match and go again: whoever is followed stays who they are, and is never lost', async () => {
   for (const [d, arm] of [[2.6, 0.8], [1.8, 0], [6, 0.7], [40, 0]]) {
     await fresh({ people: [{ yaw: 0, d, arm, plain: 0.1 }], points: true }); await until(true, 2); await play(1.5); const ids = new Set(); let lost = 0, n = 0, jump = 0, was = NaN, told = 0;
@@ -700,10 +719,75 @@ test('somebody who steps back from 1 m to 4 m is no longer wide with the next lo
   await fresh({ people: [{ yaw: 0, d: 1 }] }); await until(true, 2); await play(1); assert.ok(Vision.box.span > 0.42); world.people[0].d = 4; await play(1); assert.ok(Vision.box && Vision.box.span < 0.2, String(Vision.box && Vision.box.span));
 });
 
-// ---- the colour of a top (SPEC 11.2.1) ----
-test('the colour is read where the chest is: of somebody the look shows from side to side, not of one whom its edge cuts through', async () => {
-  const read = async (...people) => { await fresh({ people }); Tops.on = true; await play(4); Tops.on = false; return Object.fromEntries(Vision.others.map((t) => [Math.round(Math.atan2(t.d[0], -t.d[2]) / DEG), t.dyes])); };
-  for (const d of [0.9, 2, 5, 12, 30]) { const r = await read({ yaw: 0, d }); assert.ok(r[0] >= 4, `${d} m: ${JSON.stringify(r)}`); }
-  const r = await read({ yaw: 0, d: 6 }, { yaw: 10, d: 6 }, { yaw: 15, d: 3, across: 0.6 }), edge = Object.keys(r).filter((k) => +k > 11);
-  assert.ok(r[0] >= 4 && r[10] >= 4, 'two who stand whole in the picture: ' + JSON.stringify(r)); assert.ok(edge.length === 1 && r[edge[0]] === 0, 'the middle of half a person is an arm, or the wall: ' + JSON.stringify(r));
+// ---- the clothes (SPEC 11.2.1) ----
+test('the clothes are read where chest and legs are: of somebody the look shows from side to side, not of one whom its edge cuts through; four looks at once, then two a second', async () => {
+  const read = async (s, ...people) => { await fresh({ people }); Cloth.clear(); await play(s); return Object.fromEntries(Vision.others.map((t) => [Math.round(Math.atan2(t.d[0], -t.d[2]) / DEG), (Cloth.find(t.id) || { all: 0 }).all])); };
+  for (const [d, y] of [[1.3, -0.35], [2, 0], [5, 0], [12, 0], [30, 0]]) { const r = await read(4, { yaw: 0, d, y }); assert.ok(r[0] >= 4 && r[0] <= 12, `${d} m: ${JSON.stringify(r)}`); }      // y: that close the phone points at his chest, not at his belt
+  const belt = await read(4, { yaw: 0, d: 1.3 }); assert.ok(world.points ? belt[0] === 0 : belt[0] >= 4, 'so close that the picture ends under his shoulders: the points say nothing then ' + JSON.stringify(belt));
+  const r = await read(4, { yaw: 0, d: 6 }, { yaw: 10, d: 6 }, { yaw: 15, d: 3, across: 0.6 }), edge = Object.keys(r).filter((k) => +k > 11);
+  assert.ok(r[0] >= 4 && r[10] >= 4, 'two who stand whole in the picture: ' + JSON.stringify(r)); assert.ok(edge.length === 1 && r[edge[0]] === 0, 'the middle of half a person is an arm, or the wall: ' + JSON.stringify(r)); Cloth.clear();
+});
+/** What was read of a friend who is painted in metres under his hair: skin, then his top, then his trousers, and the wall he stands behind -> [{ asked: the look asked how he stands, face: so many dots on his face, low: the highest of them, metres, m, legs }]. */
+const SKIN = [196, 150, 124], TOP = [42, 76, 168], TROUSERS = [70, 86, 120], WALL = [150, 148, 140];
+function painted(p) {
+  const out = [], colour = (m) => (m > p.shown ? WALL : m < 0.3 ? SKIN : m < 0.85 ? TOP : TROUSERS);
+  for (let i = 0; i < world.cloth.length; i++) { const chest = world.cloth[i]; if (chest.legs) continue; const legs = world.cloth[i + 1] && world.cloth[i + 1].legs ? world.cloth[i + 1] : null, px = new Uint8ClampedArray(192); let face = 0, low = 9;
+    for (const [c, k] of [[chest, 0], [legs, 4]]) if (c) for (let y = 0; y < 6; y++) for (let x = 0; x < 4; x++) { const half = c.look.side * COVER / 2 / GLASS, m = p.shown / 2 - (1 - 2 * (c.y + c.h * (y + 0.5) / 6) / 320) * half * p.d; if (!k) { low = Math.min(low, m); if (m < 0.24) face++; } px.set([...colour(m), 255], (y * 8 + k + x) * 4); }
+    out.push({ asked: chest.look.most > 0, face, low, legs: !!legs, m: readCloth(px, !!legs, new Float64Array(11)) }); }
+  return out;
+}
+test('behind a wall, whatever it hides: no dot is read of a face, in no look, and what is read is still him; where the points show his shoulders his top is read, without them nothing', async () => {
+  const behind = async (shown, d, o = {}) => { const p = { yaw: 0, d, shown, across: shown < 0.24 ? 0.17 : shown < 0.33 ? 0.24 : 0.46, ...o }; await fresh({ people: [p], ms: o.ms || 40 }); Cloth.clear(); Vision.calm = o.calm || 0; world.aim.folk = o.folk || 0; await play(3); Vision.calm = 0; return painted(p); };
+  const whole = (await behind(1.7, 4))[3]; assert.ok(whole.legs);
+  for (const how of [{}, { guess: 0.4 }, { guess: 0.4, calm: 1 }, { folk: 2 }, { guess: 0.4, folk: 2 }]) for (const d of [2, 5]) for (const shown of [0.24, 0.3, 0.36, 0.42, 0.5, 0.6, 0.7, 0.85, 1, 1.2, 1.45, 1.7]) {
+    const r = await behind(shown, d, how), what = `${JSON.stringify(how)}, ${d} m away, seen down to ${shown} m: `; for (const q of r) { assert.equal(q.face, 0, what + 'a face, from ' + q.low.toFixed(2)); assert.ok(apart(q, whole) < 2, what + 'somebody else, ' + apart(q, whole).toFixed(1)); }
+    if (shown < 0.4) assert.equal(r.length, 0, what + 'a head has no clothes'); if (world.points && shown >= 0.7) assert.ok(r.filter((q) => q.asked).length >= 3, what + 'his top is there to be seen');
+  }
+  if (world.points) for (const shown of [0.5, 1, 1.7]) for (const folk of [0, 2]) assert.equal((await behind(shown, 4, { plain: 0.1, folk })).length, 0, 'the points show no shoulders: nothing, and the box is not asked instead');
+  Cloth.clear();
+});
+test('somebody beside the dot whom the edge of the square cuts through: that look sees no shoulders, and says nothing of whether they are there to be seen; the looks at the whole picture go on reading what he wears. Where both shoulders are in it, his chest is read there too', async () => {
+  for (const yaw of [12, 13, 14, 15, 16, 17, 18]) for (const ms of [40, 100]) {
+    await fresh({ people: [{ yaw: 0, d: 6 }, { yaw, d: 6 }], ms }); Cloth.clear(); world.aim.folk = 3; const ids = new Set(), look = Cloth.look; let n = 0; Cloth.look = function (id, ...a) { const o = Vision.others.find((q) => Math.abs(q.yaw - yaw) < 4); if (o && o.id === id) { n++; ids.add(id); } return look.call(this, id, ...a); }; await play(8); delete Cloth.look; Cloth.clear();
+    assert.ok(n >= 7, `${yaw} degrees, looks of ${ms} ms: read ${n} times in 8 s`); if (world.points && yaw === 15) assert.ok(world.cloth.some((c) => !c.legs && c.look.side < 1200 && c.x / 320 > 0.8), `${yaw} degrees: read in the square too`); assert.equal(ids.size, 1, `${yaw} degrees, looks of ${ms} ms: one number`);
+  }
+});
+// ---- a new number for the one in the sights, and what the points have told of the one before ----
+test('from one friend to the next: whoever is in the sights under a new number is somebody else for everything that goes by it. No shot at him is judged by the shoulders of the first, his distance is his own, and where the looks at the whole picture had him already, his name does not slide over to him from there', async () => {
+  for (const [ms, turn] of [[40, -7], [120, -20], [150, -20], [200, -16], [300, -12]]) for (const folk of [0, 2]) {
+    await fresh({ people: [{ yaw: 0, d: 5, arm: 0.5, face: 1 }, { yaw: turn, d: 5.5, face: 1 }], ms }); world.aim.folk = folk; const what = `${ms} ms, ${turn} degrees: `; await play(3); const was = Vision.box.id, asked = () => !!Vision.box && !!Vision.box.meets(0, 0, world.t);
+    if (world.points) { await play(2, 1, (after) => after && !asked()); await play(2, 1, (after) => after && asked()); } nextOfAll = () => null; world.aim.yaw = turn;      // just now a look has asked about the first one, and from now on none asks anybody
+    let n = 0, told = 0, off = 0; await play(1.5, 1, (after) => { const b = Vision.box; if (!after || Vision.seen !== true || b.id === was) return; n++; if (b.meets(turn, 0, world.t)) told++; off = Math.max(off, Math.abs((b.body.cx - W / 2) / GLASS / DEG), Math.abs((b.body.x + b.body.w / 2 - W / 2) / GLASS / DEG)); }); nextOfAll = nextOf;
+    assert.ok(n > 10, what + 'he has a number of his own'); assert.equal(told, 0, what + "somebody else's shoulders"); assert.ok(Math.abs(Vision.box.away - 5.5) < 0.4, what + Vision.box.away); if (folk) assert.ok(off < 1, what + `his name was ${off.toFixed(1)} degrees beside him`);
+  }
+});
+// ---- the plate hangs on the one in the sights, the mark on the one the crowd follows: one person, one place ----
+test('one person, one place: where the plate hangs the mark of the same number is too, while friends walk, reach out an arm and step behind a low wall, and the dot goes from one to the next', async () => {
+  const sum = { n: 0, apart: 0, two: 0 }; for (const [ms, calm] of [[40, 0], [100, 0], [100, 1], [250, 0]]) for (const seed of [1, 2, 3]) {
+    const ps = [0, 1, 2].map((i) => ({ yaw: 9 * (i - 1), d: 4 + 1.5 * ((i + seed) % 3), face: 1 })); await fresh({ people: ps, ms }); world.aim.folk = 3; Vision.calm = calm; const t0 = world.t; await play(1.5);
+    await play(14, 1, (after) => {
+      const t = world.t - t0; if (!after) { Vision.calm = calm; ps.forEach((p, i) => { const low = Math.sin(t * 0.5 + i * 2 + seed) > 0.5; p.yaw = 9 * (i - 1) + 2.5 * Math.sin(t * (0.5 + 0.2 * i) + seed); p.arm = Math.max(0, 0.9 * Math.sin(t * 0.9 + i)); p.shown = low ? 1 : 1.7; p.y = low ? 0.35 : 0; }); const q = ps[Math.floor((t + seed) / 3) % 3]; world.aim.yaw += (q.yaw - world.aim.yaw) * 0.12; return; }
+      const b = Vision.seen === true && Vision.box, o = b && Vision.others.find((e) => e.id === b.id); if (!o || o.miss) return; const at = (x) => Math.atan((x - W / 2) / GLASS) / DEG + world.aim.yaw, whose = (x) => ps.reduce((u, v) => (Math.abs(v.yaw - at(x)) < Math.abs(u.yaw - at(x)) ? v : u));
+      sum.n++; if (Math.abs(b.body.cx - o.body.cx) * b.away / GLASS > 0.25) sum.apart++; if (whose(b.body.cx) !== whose(o.body.cx)) sum.two++;
+    }); Vision.calm = 0;
+  }
+  assert.ok(sum.n > 5000 && sum.apart < 0.025 * sum.n && sum.two < 0.012 * sum.n, JSON.stringify(sum));      // what is left: a look at the whole picture has shown the mark where they are now, and the plate comes after at the next look at the crosshair
+});
+
+test('whoever walks in my sights while the phone turns after them, in jerks: the mark of the same number walks with the plate, not by the pace the phone turned at', async () => {
+  for (const ms of [40, 100, 200]) {
+    const p = { yaw: 0, d: 5 }; await fresh({ people: [p], ms }); world.aim.folk = 2; await play(2); let n = 0; const off = [], t0 = world.t; let goal = 0;
+    await play(10, 1, (after) => {
+      if (!after) { const t = world.t - t0; p.yaw = 20 * Math.sin(t * 0.6); if (Math.floor(t * 2.5) !== goal) goal = Math.floor(t * 2.5); world.aim.yaw += (20 * Math.sin(goal / 2.5 * 0.6) - world.aim.yaw) * 0.25; return; }
+      const b = Vision.seen === true && Vision.box, o = b && Vision.others.find((e) => e.id === b.id); if (o && !o.miss) { n++; off.push(Math.abs(b.body.cx - o.body.cx) * b.away / GLASS); }
+    }); off.sort((a, b) => a - b); const say = `${ms} ms: ${n} frames, half ${off[n >> 1]?.toFixed(3)}, 95 % ${off[Math.floor(0.95 * n)]?.toFixed(2)} m, most ${off[n - 1]?.toFixed(2)}`; assert.ok(n > 300 && off[n >> 1] < 0.02 && off[Math.floor(0.95 * n)] < 0.08 + ms / 1000, say);
+  }
+});
+
+test('I spin round, away from the one in my sights: their plate goes off the glass on the side where they are, and never stands in the middle of it', async () => {
+  for (const way of [1, -1]) {
+    await fresh({ people: [{ yaw: 0, d: 4 }], ms: 150 }); await play(2); assert.equal(Vision.seen, true); let n = 0, away = 0;
+    await play(0.4, 1, (after) => { if (!after) { world.aim.yaw += way * 7; return; } if (Vision.seen !== true || Math.abs(world.aim.yaw) < 60) return; n++; const b = Vision.box.body; if (Math.abs(world.aim.yaw) > 92) away++; assert.ok(way > 0 ? b.x + b.w < 0 && b.cx < 0 : b.x > W && b.cx > W, `dot at ${world.aim.yaw} degrees: body at ${b.cx} px`); });
+    assert.ok(n > 3 && away > 2, `${n} frames, ${away} with them behind me`);
+  }
 });

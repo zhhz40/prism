@@ -1,4 +1,4 @@
-// The right name on the right friend when three or more play (SPEC 11.2.1, "Which of us is it?"): the compasses where no position tells, the colour of the tops, and the plate that says no name while two fit about as well.
+// The right name on the right friend when three or more play (SPEC 11.2.1, "Which of us is it?"): the compasses where no position tells, the clothes, and the plate that says no name while two fit about as well.
 // The rules in numbers, and the real Client with the real Lock and a made-up finder; no browser. The numbers for whole matches come from the lab (six players, walking, aiming, shooting), not from here.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -63,11 +63,11 @@ function room(others, { team = 0 } = {}) {
   play(0.1, null, team); sent.length = 0;
 }
 const snap = (team = 0) => Client.onMessage({ t: 'snap', at: Math.round(T * 1000), left: 200, players: [{ ...NOBODY, id: 'me', name: 'Ada', team }, ...folk.map((p) => ({ ...p, at: Math.round(T * 1000) - 50 }))], ents: { turrets: [], drops: [], zone: null, wave: null }, score: { 1: 0, 2: 0 } });
-/** `secs` of play with somebody three metres away under the dot (null: nobody). dye: what the looks have read of their top. */
-function play(secs, on, team = 0, dye = null) {
+/** `secs` of play with somebody three metres away under the dot (null: nobody). dye: what the looks have read of their clothes; no: the finder's number for them; also: a second one it follows, { id, yaw, miss }. */
+function play(secs, on, team = 0, dye = null, no = 1, also = null) {
   for (let i = 0, n = Math.max(1, Math.round(secs * 60)); i < n; i++) {
     T += 1 / 60; G.now = T; G.dt = 1 / 60; if (i % 6 === 0) snap(team);
-    if (i % 7 === 0) { const p = G.pose, h = 1.7 * PX / 3, b = { x: W / 2 - h * 0.17, y: H * 0.2, w: h * 0.34, h }; p.seen = !!on; p.box = on ? { ...b, m: 3, away: 3, part: 0, id: 1, yaw: 0, score: 0.8, cut: false, body: { ...b } } : null; p.found = on ? { yaw: 0, pitch: -5, hw: 4, hh: 20, at: T, m: 3, part: 0, away: 3, id: 1 } : null; p.others = on ? [{ id: 1, yaw: 0, away: 3, m: 3, part: 0, at: T, miss: 0, late: false, body: { ...b }, dye: dye || new Float64Array(8), dyes: dye ? 3 : 0 }] : []; }
+    if (i % 7 === 0) { const p = G.pose, h = 1.7 * PX / 3, b = { x: W / 2 - h * 0.17, y: H * 0.2, w: h * 0.34, h }; p.seen = !!on; p.box = on ? { ...b, m: 3, away: 3, part: 0, id: no, yaw: 0, score: 0.8, cut: false, body: { ...b } } : null; p.found = on ? { yaw: 0, pitch: -5, hw: 4, hh: 20, at: T, m: 3, part: 0, away: 3, id: no } : null; p.others = on ? [{ id: no, yaw: 0, away: 3, m: 3, part: 0, at: T, miss: 0, late: false, body: { ...b }, dye: dye || new Float64Array(8), dyes: dye ? 3 : 0 }] : []; if (also) p.others.push({ away: 3, m: 3, part: 0, at: T, miss: 0, late: false, body: { ...b, x: b.x + 90 }, dye: new Float64Array(8), dyes: 0, ...also }); }
     Client.update(1 / 60, T); Lock.update(1 / 60, T);
   }
 }
@@ -84,6 +84,15 @@ test('two fit about as well: the plate over them says no name, and the shot stil
   folk[1].yaw = 20; play(0.5, true); assert.equal(named(), 'p2'); assert.equal(Lock.vague, false, 'and when one of them turns away the name comes');
   folk.length = 1; play(0.5, true); assert.equal(Lock.vague, false, 'one opponent: always their name');
   play(0.5, false); assert.equal(G.self.target, null);
+});
+
+test('a duel, and the finder follows my friend as two for a moment: whoever of them has his name, it does not go from the plate, for only he can be meant', () => {
+  for (const miss of [0, 1]) {
+    room([{ id: 'p2', yaw: 180 }]); play(0.6, true, 0, null, 2); assert.equal(named(), 'p2'); assert.equal(Lock.vague, false);
+    let gone = 0; for (let i = 0; i < 40; i++) { play(1 / 60, true, 0, null, 1, { id: 2, yaw: 6, miss }); if (Lock.vague || !G.self.target || G.self.target.vague || named() !== 'p2') gone++; } assert.equal(gone, 0, `frames without his name (miss ${miss})`);
+  }
+  // with two opponents the other one can be meant: there it stays unsaid as before
+  room([{ id: 'p2', yaw: 180 }, { id: 'p3', yaw: 176 }]); play(0.6, true, 0, null, 1, { id: 2, yaw: 6 }); assert.equal(G.self.target.vague, true);
 });
 
 test('whoever has just hit me is most likely the one I have turned to', () => {

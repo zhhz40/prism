@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { PW, PH, cutFor, pointsOf, isSeen, bodyOf, metres, topOf, legOf, partAt, sticksOut, isSomebody, stands, nextOf, isPiece } from '../../src/client/pose.js';
-import { figure } from './bodypoints.mjs';
+import { PW, PH, cutFor, pointsOf, isSeen, bodyOf, metres, clothOf, partAt, sticksOut, isSomebody, stands, nextOf, isPiece } from '../../src/client/pose.js';
+import { partsOf } from '../../src/client/outfit.js';
+import { figure, CROUCHES } from './bodypoints.mjs';
 
 /** Somebody who stands, tall 1.7 m in shares: box from y 0.1, height h. mirror: seen from the back. wide: how far they have turned (1 front, 0 side). */
 const person = (h = 0.6, face = 1, cx = 0.5, y = 0.1) => figure(cx, y, h, face), box = (h = 0.6, cx = 0.5, y = 0.1) => ({ x: cx - 0.14 * h, y, w: 0.28 * h, h, score: 0.9 });
@@ -18,16 +19,24 @@ test('the highest number of each row is the place, the lower of the two how sure
 test('whole or behind a wall: as tall, as far away', () => {
   const p = person(), all = bodyOf(p, box()); assert.equal(all.whole, true); near(all.tall, 0.6, 0.02);
   const half = { ...box(), h: 0.32 }, cut = bodyOf(p, half); assert.equal(cut.whole, false); near(cut.tall, 0.6, 0.02, 'legs hidden'); near(metres(cut.tall, 0.73), metres(0.6, 0.73), 0.15);
-  assert.equal(isSeen(p, 8, half), false); assert.equal(isSeen(p, 6, half), true); assert.equal(legOf(p, cut, half, []), null);
+  assert.equal(isSeen(p, 8, half), false); assert.equal(isSeen(p, 6, half), true); const c = clothOf(p, cut, half, []); assert.ok(c[3] > 0.05 && c[7] === 0, 'no knee: no legs');
   near(bodyOf(p, half, {}, 0.25).tall, 0.72, 0.01, 'their own torso');
 });
 test('hips or shoulders not seen: nothing is said', () => { const p = person(); p[20] = p[23] = 0.1; assert.equal(bodyOf(p, box()), null); });
 test('somebody, or a thing', () => { const p = person(); assert.equal(isSomebody(p, box()), true); assert.equal(isSomebody(p, { ...box(), h: 0.32 }), true, 'behind a wall'); for (const j of [0, 1, 6, 7]) p[3 * j + 2] = 0.3; assert.equal(isSomebody(p, box()), false); assert.equal(isSomebody(p, box(), true), false);
   for (const j of [0, 1, 6, 7]) p[3 * j + 2] = 0.43; assert.equal(isSomebody(p, box()), false, 'by day a motorcycle or a dog that sits comes that far'); assert.equal(isSomebody(p, box(), true), true, 'in the dark people are no surer'); });
 test('which way they face', () => { assert.ok(bodyOf(person(0.6, 1), box()).turn > 0.8); assert.ok(bodyOf(person(0.6, -1), box()).turn < -0.8); near(bodyOf(person(0.6, 0.05), box()).turn, 0, 0.1); });
-test('the cloth: between shoulders and hips, and on the thigh', () => {
-  const p = person(), b = box(), o = bodyOf(p, b), q = topOf(p, o, []); for (let i = 0; i < 8; i += 2) { assert.ok(q[i + 1] > o.sy && q[i + 1] < o.hy - 0.3 * o.torso); assert.ok(Math.abs(q[i] - 0.5) < 0.093 * 0.6); }
-  const l = legOf(p, o, b, []); for (let i = 0; i < 8; i += 2) { assert.ok(l[i + 1] > 0.1 + 0.5 * 0.6 && l[i + 1] < 0.1 + 0.72 * 0.6); assert.equal(partAt(p, o, b, l[i], l[i + 1]).off < 0, true); }
+test('the cloth: the lower half of the trunk, never above the shoulders, and both legs round the knees: where the box has them too, when it shows all of somebody', () => {
+  const p = person(), b = box(), o = bodyOf(p, b), c = clothOf(p, o, b, []), w = partsOf(b.x, b.y, b.w, b.h, b.h / 2, b.h / 2, false, []); assert.ok(c[1] > o.sy + 0.4 * o.torso && c[1] + c[3] < o.hy + 0.01); for (const x of [c[0], c[0] + c[2]]) assert.ok(Math.abs(x - 0.5) < 0.093 * 0.6, 'no arm, no wall beside them');
+  for (const i of [1, 5]) { near(c[i], w[i], 0.05 * 0.6, 'the same place'); near(c[i] + c[i + 2], w[i] + w[i + 2], 0.05 * 0.6, 'the same end'); } assert.ok(c[4] > b.x && c[4] + c[6] < b.x + b.w);
+  for (const face of [-1, 0.1]) { const q = clothOf(person(0.6, face), bodyOf(person(0.6, face), b), b, []); near(q[1], c[1], 0.001); assert.ok(q[2] > 0.03 && q[2] <= c[2] + 1e-6, 'their back, and from the side'); }
+  const low = figure(0.5, 0.1, 0.6, 1, 0.7, CROUCHES), k = { x: 0.38, y: 0.1, w: 0.24, h: 0.36, score: 0.8 }, kc = clothOf(low, bodyOf(low, k), k, []); assert.ok(kc[1] > 0.1 + 0.25 * 0.6 && kc[1] + kc[3] < 0.1 + 0.45 * 0.6, 'whoever crouches');
+  const lies = person(); for (let j = 0; j < 12; j++) { const x = p[3 * j] - 0.5, y = p[3 * j + 1] - 0.4; lies[3 * j] = 0.5 + y; lies[3 * j + 1] = 0.5 + x; } const lb = { x: 0.2, y: 0.41, w: 0.6, h: 0.18, score: 0.8 }, lo = bodyOf(lies, lb), lc = clothOf(lies, lo, lb, []); assert.ok(lc[0] > lo.sx && lc[0] + lc[2] < lo.hx + 0.02 && lc[3] > 0, 'whoever lies');
+});
+test('the cloth of somebody whose hips a wall hides: under both shoulders, as far as there is anything; a head alone has none', () => {
+  const p = person(), b = { ...box(), h: 0.25 }; for (let j = 6; j < 12; j++) p[3 * j + 2] = 0.1; assert.equal(bodyOf(p, b), null); const c = clothOf(p, null, b, []); assert.ok(c[3] > 0.02 && c[1] > p[1] + 0.3 * 0.18 && c[1] + c[3] <= b.y + b.h + 1e-9 && c[7] === 0);
+  p[2] = 0.3; assert.equal(clothOf(p, null, b, [])[3], 0, 'one shoulder is a guess'); p[2] = 0.7; assert.equal(clothOf(p, null, { ...b, h: 0.13 }, [])[3], 0, 'the wall ends at the shoulders'); assert.equal(clothOf(new Float32Array(36), null, b, [])[3], 0);
+  for (const j of [0, 1]) p[3 * j + 1] = 0.12; assert.equal(clothOf(p, null, b, [])[3], 0, 'shoulders in the hair are none');
 });
 test('which part a shot meets, and that it goes past', () => {
   const p = person(), b = box(), o = bodyOf(p, b), at = (x, y) => partAt(p, o, b, x, 0.1 + y * 0.6); let r = at(0.5, 0.35); assert.ok(r.part === 'torso' && r.off < 0); r = at(0.5 + 0.06 * 0.6, 0.85); assert.ok(r.part === 'legs' && r.off < 0); r = at(0.5, 0.07); assert.ok(r.part === 'head' && r.off < 0);
